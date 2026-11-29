@@ -430,7 +430,7 @@ burst_status() {
 }
 
 verify_toggle_authorization() {
-  local username expected got verb command
+  local username expected got verb helper command
   local -a verbs=(on off status)
   local -a helpers=("$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS")
   local -a forbidden=(verify resume run-slot clean-slot check-disk verification-status storage-status)
@@ -457,13 +457,17 @@ verify_toggle_authorization() {
   done
   runuser -u "$WSL_CI_OPERATOR" -- "$WSL_CI_CLI" status ||
     fail 'unprivileged operator status failed'
-  got=0
-  runuser -u "$prefix" -- "$WSL_CI_CLI" status >/dev/null 2>&1 || got=$?
-  ((got == 127)) || fail 'CI identity did not get an authorization denial from pkexec'
-  got=0
-  runuser -u "$WSL_CI_OPERATOR" -- /run/wrappers/bin/pkexec --disable-internal-agent \
-    "$WSL_CI_TOGGLE_STATUS" unexpected >/dev/null 2>&1 || got=$?
-  ((got == 64)) || fail 'the root toggle helper accepted an argument'
+  for helper in "${helpers[@]}"; do
+    # Extra operands make even a mistaken authorization non-mutating.
+    got=0
+    runuser -u "$prefix" -- /run/wrappers/bin/pkexec --disable-internal-agent \
+      "$helper" unexpected >/dev/null 2>&1 || got=$?
+    ((got == 127)) || fail "CI identity did not get a pkexec denial for ${helper##*/}"
+    got=0
+    runuser -u "$WSL_CI_OPERATOR" -- /run/wrappers/bin/pkexec --disable-internal-agent \
+      "$helper" unexpected >/dev/null 2>&1 || got=$?
+    ((got == 64)) || fail "the root toggle helper accepted an argument: ${helper##*/}"
+  done
   got=0
   runuser -u "$WSL_CI_OPERATOR" -- /run/wrappers/bin/pkexec --disable-internal-agent \
     "$WSL_CI_CLI" status >/dev/null 2>&1 || got=$?
@@ -681,7 +685,7 @@ verify() {
   [[ $(canary_stats "${reachable[@]}") == "$stats" ]] || fail 'runner probes reached a listener'
   printf '%s\n' 'PASS: runner TCP and UDP did not reach the listeners'
   slot_docker "$slot" exec -i dind docker --host unix:///var/run/engine/docker.sock \
-    run --rm -i --privileged --network host --entrypoint /bin/bash "$runner_image" -s -- "$@" <"$probe"
+    run --rm -i --privileged --network host --entrypoint /bin/bash "$runner_image" -s -- --privileged-dind "$@" <"$probe"
   [[ $(canary_stats "${reachable[@]}") == "$stats" ]] || fail 'privileged DinD probes reached a listener'
   printf '%s\n' 'PASS: privileged DinD TCP and UDP did not reach the listeners'
   verify_core_suppression "$slot"

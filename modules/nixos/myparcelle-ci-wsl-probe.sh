@@ -12,6 +12,7 @@ fail() {
 pass() { printf 'PASS: %s\n' "$1"; }
 
 mode=worker
+expect_enosys=0
 case ${1:-} in
   --crash)
     ulimit -c 0
@@ -44,6 +45,12 @@ case ${1:-} in
     mode=network
     shift
     ;;
+  --privileged-dind)
+    # The ordinary Docker seccomp profile can mask the systemd filter.
+    # Privileged DinD removes that mask, so require the exact errno here.
+    expect_enosys=1
+    shift
+    ;;
 esac
 
 if [ "$mode" = worker ]; then
@@ -71,7 +78,7 @@ if [ "$mode" = worker ]; then
     if (socket(40, 1, 0) >= 0) process.exit(1); // AF_VSOCK
   ' || fail 'VSOCK is open or socket positive control failed'
   pass 'Windows VSOCK socket creation denied'
-  bun -e '
+  CI_VERIFY_IO_URING_ENOSYS=$expect_enosys bun -e '
     import { dlopen, read } from "bun:ffi";
     const { syscall, __errno_location } = dlopen("libc.so.6", {
       syscall: { args: ["i64", "i64", "i64", "i64", "i64", "i64", "i64"], returns: "i64" },
@@ -79,11 +86,16 @@ if [ "$mode" = worker ]; then
     }).symbols;
     if (process.arch !== "x64") process.exit(2);
     const errno = __errno_location();
+    const allowed = process.env.CI_VERIFY_IO_URING_ENOSYS === "1" ? [38] : [1, 38];
     for (const number of [425, 426, 427]) { // io_uring setup, enter and register
-      if (Number(syscall(number, 0, 0, 0, 0, 0, 0)) !== -1 || ![1, 38].includes(read.i32(errno))) process.exit(1);
+      if (Number(syscall(number, 0, 0, 0, 0, 0, 0)) !== -1 || !allowed.includes(read.i32(errno))) process.exit(1);
     }
   ' || fail 'io_uring syscalls did not return a denial'
-  pass 'io_uring syscalls denied without killing the caller'
+  if ((expect_enosys)); then
+    pass 'all three io_uring syscalls return ENOSYS in privileged DinD'
+  else
+    pass 'io_uring syscalls denied without killing the caller'
+  fi
 fi
 
 # The host runs a positive control against the same tagged TCP and UDP

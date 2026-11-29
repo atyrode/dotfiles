@@ -37,6 +37,8 @@ The home Windows machine deliberately has two ownership domains:
 
 - NixOS-WSL owns the Linux guest, its system generation, the `alex` account,
   integrated Home Manager profile, and WSL interoperability settings.
+  [Converge the guest locally](day-to-day.md#converging-a-machine); the
+  Windows interop boundary does not include SSH administration.
 - Native Windows remains outside Nix. `fleet/windows-packages.nix` is a reviewed
   package declaration consumed by `atyrode windows plan/apply`; the controller
   invokes the existing `winget.exe` as the interactive Windows user to
@@ -113,6 +115,9 @@ with WSL off. Off stops new registrations and waits
 for busy jobs, but a runner acquiring its job just as the idle check runs can
 fail that merge-group check. Shutting down the PC also fails its in-flight
 jobs. Re-arm an affected pull request in the merge queue.
+While the pool is enabled or draining, `atyrode apply` on WSL refuses to
+switch generations. Wait for `ci-burst off` to finish before applying;
+non-mutating previews still work.
 To resume an enabled toggle at Windows sign-in without a terminal, configure
 a Task Scheduler
 **At log on** task owned by the Windows user who owns `atyrode-nixos`, with

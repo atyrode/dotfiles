@@ -223,13 +223,11 @@ self-hosted is the upgrade path with the same properties. Tailscale is not
 wrong; it is the least aligned with the constraints above.
 
 *(amended 2026-09-06)* Landed as clan's `wireguard` service, one instance
-named `fleet` in `lib/configurations.nix`: `dev-01` is the controller because
-it is the one machine with a public address, every other registered host is a
-peer, keys and ULA addresses are clan vars, and every machine resolves every
-other as `<name>.fleet`. `atyrode fleet apply wsl` targets that name; the
-public SSH port stays on the workshop alone. The overlay is substrate and
-nothing else: it exists for deployment to machines that expose no port and for
-the Data row's `localbackup`.
+named `fleet` in `lib/configurations.nix`, with `dev-01` as the public
+controller. Clan vars supply keys and ULA
+addresses, and overlay members resolve each other as `<name>.fleet`. At the
+time, `atyrode fleet apply wsl` targeted that name; see the local-only
+amendment below. The overlay also serves the Data row's `localbackup`.
 *(amended 2026-11-22)* Manifold, the application layer that once ran over
 these machines, was retired on 2026-11-22; the overlay is unaffected.
 
@@ -238,6 +236,14 @@ only role is to run myParcelle's CI jobs, one throwaway container set per
 job, so the workshop's cores and memory stay the workshop's. It follows the
 workshop's shape (registry entry, `fleet/machines/ci-01/`, clan vars) and
 serves no web port. The qualification VM deleted above is unrelated to it.
+
+*(amended 2026-11-29; [#909](https://github.com/atyrode/dotfiles/issues/909))*
+The WSL guest is administered locally, superseding the WSL remote-deployment
+path above. WSL interop reaches the Windows workstation, so an inbound SSH
+login would extend fleet administration across that boundary without a
+deployment need. The guest runs no OpenSSH server, authorizes no SSH login
+keys, and advertises no Clan deployment target. Its overlay address and
+separately authorized private Tern endpoint remain.
 
 ### Presentation
 

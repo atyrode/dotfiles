@@ -21,6 +21,13 @@ assert lib.assertMsg config.wsl.wslConf.interop.appendWindowsPath
   "wsl.conf must append the Windows path";
 assert lib.assertMsg (config.networking.hostName == "wsl") "the WSL hostname must be stable";
 assert lib.assertMsg config.users.users.alex.isNormalUser "the managed WSL user must exist";
+assert lib.assertMsg (!config.services.openssh.enable) "the WSL guest must not run OpenSSH";
+assert lib.assertMsg (lib.all (
+  user: user.openssh.authorizedKeys.keys == [ ] && user.openssh.authorizedKeys.keyFiles == [ ]
+) (lib.attrValues config.users.users)) "the WSL guest must not authorize SSH keys for any user";
+assert lib.assertMsg (
+  config.clan.core.networking.targetHost == null
+) "the WSL guest must not advertise a remote deployment target";
 assert lib.assertMsg (builtins.hasAttr "alex" config.home-manager.users)
   "Home Manager must be integrated into NixOS-WSL";
 assert lib.assertMsg (

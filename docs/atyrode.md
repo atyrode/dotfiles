@@ -252,11 +252,11 @@ built closure and asks the target's CLI to preview its local transition. Only
 a safe report permits vars upload and fingerprint-pinned activation of that
 same candidate, and after activation the machine is asked who it is, so a
 deployment that activated the wrong closure fails there rather than exiting
-zero. The target needs no checkout. Both verbs refuse a machine clan does not
-deploy -- a portable profile has no system closure -- and say which command
-converges it instead; the run stops before touching the machine when its vars
-are not generated (the remedy names `clan vars generate <host>`) or when it
-does not answer a strict-host-key check.
+zero. The target needs no checkout. Both verbs refuse targets that must
+converge locally, including WSL, and name the local apply command. For a
+deployable host, the run stops before touching the machine when its vars are
+not generated (the remedy names `clan vars generate <host>`) or when it does
+not answer a strict-host-key check.
 The initiating operator explicitly selects the checkout with `--repo PATH`;
 the plan reports its revision and whether it is dirty.
 

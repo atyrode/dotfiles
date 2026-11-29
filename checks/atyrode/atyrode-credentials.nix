@@ -416,6 +416,20 @@ pkgs.runCommand "check-atyrode-credentials"
     test "$fleet_status" = 64
     grep -qF 'atyrode apply' "$TMPDIR/fleet-portable.err"
 
+    # WSL is local-only even with a valid deployment checkout.
+    for action in plan apply; do
+      set +e
+      "''${fleet_test_env[@]}" atyrode fleet "$action" wsl --repo "$TMPDIR/repo" \
+        >"$TMPDIR/fleet-wsl.out" 2>"$TMPDIR/fleet-wsl.err"
+      fleet_status="$?"
+      set -e
+      test "$fleet_status" = 64
+      grep -qF 'run atyrode apply wsl from a local WSL terminal' "$TMPDIR/fleet-wsl.err"
+      test ! -e "$TMPDIR/fleet-nix-args"
+      test ! -e "$TMPDIR/fleet-ssh-args"
+      test ! -e "$TMPDIR/clan-args"
+    done
+
     # A conventional checkout is not consent to select a deployment source.
     if "''${fleet_test_env[@]}" atyrode fleet plan fixture-nixos --json \
       >"$TMPDIR/fleet-implicit.out" 2>"$TMPDIR/fleet-implicit.err"; then

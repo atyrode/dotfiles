@@ -923,13 +923,14 @@ pkgs.runCommand "check-atyrode-apply"
     # working. Every reading is a state of the environment file and the success
     # stamp, judged for a fleet machine because a portable profile has no var
     # at all.
-    archive_probe() { # host status code
+    archive_probe() { # host status code [remediation]
       ATYRODE_HOST="$1" atyrode doctor provisioning --json |
-        jq -e --arg status "$2" --arg code "$3" '
+        jq -e --arg status "$2" --arg code "$3" --arg remediation "''${4:-}" '
           .surfaces[] | select(.id == "omp-session-archive")
           | .status == $status and (.code // "") == $code
+          and ($remediation == "" or .remediation == $remediation)
         ' >/dev/null ||
-        { echo "atyrode: omp-session-archive on $1 was not $2/$3" >&2; exit 1; }
+        { echo "atyrode: omp-session-archive on $1 did not match $2/$3 ''${4:-}" >&2; exit 1; }
     }
     archive_probe development-x86_64-linux not-applicable portable-profile
     archive_probe fixture-nixos degraded archive-input-unavailable
@@ -939,11 +940,14 @@ pkgs.runCommand "check-atyrode-apply"
     mkdir -p "$XDG_CONFIG_HOME/omp-session-archive"
     printf "RESTIC_PASSWORD_FILE='%s'\n" "$XDG_CONFIG_HOME/omp-session-archive/repository-password" > "$XDG_CONFIG_HOME/omp-session-archive/restic.env"
     printf 'fixture-password\n' > "$XDG_CONFIG_HOME/omp-session-archive/repository-password"
-    archive_probe fixture-nixos degraded never-succeeded
+    archive_probe fixture-nixos degraded never-succeeded \
+      'systemctl --user start omp-session-archive.service (or run omp-session-archive-push)'
+    archive_probe macbook degraded never-succeeded omp-session-archive-push
     # A stamp older than the staleness window is degraded; a fresh one is fine.
     mkdir -p "$XDG_STATE_HOME/omp-session-archive"
     date -u -d '3 days ago' +%FT%TZ > "$XDG_STATE_HOME/omp-session-archive/last-success"
-    archive_probe fixture-nixos degraded archive-stale
+    archive_probe fixture-nixos degraded archive-stale 'journalctl --user -u omp-session-archive.service'
+    archive_probe macbook degraded archive-stale omp-session-archive-push
     date -u +%FT%TZ > "$XDG_STATE_HOME/omp-session-archive/last-success"
     archive_probe fixture-nixos ok ""
     # A recent success must not hide a lost or unreadable input.

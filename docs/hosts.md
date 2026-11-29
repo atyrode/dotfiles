@@ -259,8 +259,9 @@ unavailable upstream.
 `wsl` is a deliberate local-workstation exception: this flake exports its
 complete `nixosConfigurations` entry and owns that WSL guest, while native
 Windows packages and state retain their separate WinGet/application boundary.
-The guest has no SSH login or remote deployment target; see
-[local convergence](day-to-day.md#converging-a-machine).
+The guest has no general SSH login or remote deployment target. Its sole SSH
+key reaches only [the CI toggle](system-boundary.md#windows-and-nixos-wsl).
+See [local convergence](day-to-day.md#converging-a-machine).
 The full Home Manager, nix-darwin, NixOS-WSL, and Windows ownership model is
 documented in [Home Manager and system boundary](system-boundary.md).
 

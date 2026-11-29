@@ -9,6 +9,12 @@ let
   inherit (nixosConfig) config;
   markerFile = pkgs.writeText "wsl-host.json" config.environment.etc."atyrode/wsl-host.json".text;
   packageFile = pkgs.writeText "atyrode-windows-packages.json" (builtins.toJSON windowsPackages);
+  overlay = import ../../fleet/wsl-tern-host.nix;
+  devPrefix = lib.removeSuffix "\n" (
+    builtins.readFile ../../vars/per-machine/dev-01/wireguard-network-fleet/prefix/value
+  );
+  ssh = config.services.openssh;
+  toggle = config.users.users.wsl-ci-toggle;
 in
 assert lib.assertMsg config.wsl.enable "the managed Windows host must enable NixOS-WSL";
 assert lib.assertMsg (config.wsl.defaultUser == "alex") "NixOS-WSL must launch as the managed user";
@@ -21,10 +27,44 @@ assert lib.assertMsg config.wsl.wslConf.interop.appendWindowsPath
   "wsl.conf must append the Windows path";
 assert lib.assertMsg (config.networking.hostName == "wsl") "the WSL hostname must be stable";
 assert lib.assertMsg config.users.users.alex.isNormalUser "the managed WSL user must exist";
-assert lib.assertMsg (!config.services.openssh.enable) "the WSL guest must not run OpenSSH";
-assert lib.assertMsg (lib.all (
-  user: user.openssh.authorizedKeys.keys == [ ] && user.openssh.authorizedKeys.keyFiles == [ ]
-) (lib.attrValues config.users.users)) "the WSL guest must not authorize SSH keys for any user";
+assert lib.assertMsg (
+  ssh.enable
+  && ssh.startWhenNeeded
+  && !ssh.openFirewall
+  &&
+    ssh.listenAddresses == [
+      {
+        addr = "[${overlay.address}]";
+        port = 22;
+      }
+    ]
+  && config.systemd.sockets.sshd.socketConfig.BindToDevice == overlay.interface
+) "WSL SSH must bind only to its fleet-interface socket";
+assert lib.assertMsg (
+  ssh.authorizedKeysFiles == [ "/etc/ssh/authorized_keys.d/%u" ]
+  && ssh.settings.AllowUsers == [ "wsl-ci-toggle@${devPrefix}::1/128" ]
+  && ssh.settings.AuthenticationMethods == "publickey"
+  && !ssh.settings.PasswordAuthentication
+  && !ssh.settings.KbdInteractiveAuthentication
+  && ssh.settings.PermitRootLogin == "no"
+  && !ssh.settings.PermitTTY
+  && !ssh.settings.PermitUserRC
+  && !ssh.settings.PermitUserEnvironment
+  && ssh.settings.DisableForwarding
+  && lib.hasSuffix "/bin/ci-burst-remote" ssh.settings.ForceCommand
+) "WSL SSH must allow only the forced CI command from the dev-01 overlay address";
+assert lib.assertMsg (
+  toggle.isSystemUser
+  && toggle.extraGroups == [ ]
+  && builtins.length toggle.openssh.authorizedKeys.keys == 1
+  && lib.hasPrefix ''restrict,from="${devPrefix}::1/128",command="${ssh.settings.ForceCommand}" ssh-ed25519 '' (
+    builtins.head toggle.openssh.authorizedKeys.keys
+  )
+  && lib.all (user: user.openssh.authorizedKeys.keyFiles == [ ]) (lib.attrValues config.users.users)
+  && lib.all (user: user.openssh.authorizedKeys.keys == [ ]) (
+    lib.attrValues (builtins.removeAttrs config.users.users [ "wsl-ci-toggle" ])
+  )
+) "the sole WSL SSH key must be a restricted dev-01 toggle key";
 assert lib.assertMsg (
   config.clan.core.networking.targetHost == null
 ) "the WSL guest must not advertise a remote deployment target";

@@ -38,10 +38,11 @@ machine's own `clan.core.networking.targetHost`: a deployment cannot be aimed
 somewhere the reviewed configuration does not name. `dev-01` names its public
 address.
 
-WSL is local-only: run `atyrode apply wsl` from a local WSL terminal. The
-guest does not run an SSH server or authorize any fleet key for SSH login.
-Its `wsl.fleet` overlay name still serves the
-[private Tern endpoint](tern-workspace.md#wsl-host-picker), not deployment.
+WSL system administration is local-only: run `atyrode apply wsl` from a
+local WSL terminal. Its `wsl.fleet` overlay name serves the
+[private Tern endpoint](tern-workspace.md#wsl-host-picker) and a
+[forced CI toggle command](system-boundary.md#windows-and-nixos-wsl),
+not login or deployment.
 
 ### Knowing when to apply
 

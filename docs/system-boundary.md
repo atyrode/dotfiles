@@ -135,6 +135,27 @@ a Task Scheduler
 program `wsl.exe` and arguments
 `-d atyrode-nixos -u root --exec /run/current-system/sw/bin/ci-burst resume`.
 
+Agents may operate the already-attested pool from `dev-01` as `alex`, using
+its mode-`0600` key at `~/.ssh/atyrode-wsl-ci-toggle` and the separately
+verified host pin at `~/.ssh/atyrode-wsl-ci-toggle.known_hosts`:
+
+```sh
+ssh -6 -T -i ~/.ssh/atyrode-wsl-ci-toggle -o IdentitiesOnly=yes \
+  -o BatchMode=yes -o StrictHostKeyChecking=yes \
+  -o UserKnownHostsFile=~/.ssh/atyrode-wsl-ci-toggle.known_hosts \
+  -o KexAlgorithms=curve25519-sha256 wsl-ci-toggle@wsl.fleet status
+```
+
+Replace `status` with exactly `on` or `off` when authorized. There is no shell,
+PTY, forwarding, or remote attestation verb. The command and any refusal are
+logged under `ci-burst-remote` in the WSL journal. After a change invalidates
+attestation, the operator runs `sudo ci-burst verify name=address:port ...`
+locally with controlled TCP/UDP canaries for `host`, `windows`, `lan`, `fleet`,
+and `imds` in both address families; IPv6 addresses are bracketed. Expect
+`PASS: all 3 WSL slots passed runner/DinD probes and teardown` for the full
+pool. Then `on` reports `WSL burst on: 3 slots` if all resources still fit;
+`off` returns after drain and reports `WSL burst off: no listening runners`.
+
 ## Installed is not operational
 
 Package presence proves only that a program can be invoked. Operational

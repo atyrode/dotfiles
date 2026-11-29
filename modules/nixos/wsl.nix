@@ -107,9 +107,9 @@ in
 
   programs.zsh.enable = true;
 
-  # The guest converges locally. Its overlay address is not an SSH target.
+  # System administration remains local; the CI module owns the separate
+  # forced-command SSH transport and never enables fleet deployment.
   clan.core.networking.targetHost = null;
-  services.openssh.enable = false;
 
   users.users.${username} = {
     shell = pkgs.zsh;

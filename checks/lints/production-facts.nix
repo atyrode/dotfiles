@@ -16,12 +16,15 @@
 # tooling publish their servers' addresses for exactly that reason. The
 # provider stays forbidden everywhere: that is a business fact, not a
 # security one.
+# The preview VM's named address fixture may declare RFC 5737 TEST-NET values
+# only. No real/global addresses are exempted outside fleet/machines.
 pkgs.runCommand "check-production-facts" { repo = ../../.; } ''
   cd "$repo"
   fail=0
   if matches="$(grep -rInE --exclude=production-facts.nix \
     '\b([0-9]{1,3}\.){3}[0-9]{1,3}\b' . \
     | grep -vE '^\./fleet/machines/' \
+    | grep -vE '^\./checks/fleet/myparcelle-preview-address/address\.nix:[0-9]+:[[:space:]]+[a-zA-Z0-9]+ = "(192\.0\.2|198\.51\.100|203\.0\.113)\.[0-9]{1,3}(/30)?";$' \
     | grep -vE '0\.0\.0\.0|127\.0\.0\.1')"; then
     printf 'address literal in a public artifact:\n%s\n' "$matches" >&2
     fail=1

@@ -7,7 +7,8 @@
   ...
 }:
 let
-  inherit (import (machineDirectory + "/address.nix")) ipv4;
+  inherit (import (machineDirectory + "/address.nix")) ipv4 previewIPv4;
+  inherit (previewIPv4) gateway guest;
   owner = host.username;
   group = "myparcelle-preview-work";
   root = "/var/lib/myparcelle-preview";
@@ -17,8 +18,6 @@ let
   namespace = "myparcelle-preview";
   hostLink = "mpreview-host";
   peerLink = "mpreview-peer";
-  gateway = "10.254.253.1";
-  guest = "10.254.253.2";
   socket = "myparcelle-preview@%i.socket";
   stage = "${root}/%i";
   resolver = "/run/systemd/resolve/resolv.conf";
@@ -121,7 +120,7 @@ let
           # Refuse to take over foreign links or an already routed host.
           [[ ! -e /run/netns/${namespace} && $(sysctl -n net.ipv4.ip_forward) == 0 ]]
           if ip link show dev ${hostLink} >/dev/null 2>&1; then exit 1; fi
-          if [[ "$(ip -4 route show exact 10.254.253.0/30)" ]]; then exit 1; fi
+          if [[ "$(ip -4 route show exact ${previewIPv4.subnet})" ]]; then exit 1; fi
           if nft list table ip myparcelle_preview >/dev/null 2>&1; then exit 1; fi
           touch "$ownership"
           nft --file ${rules}

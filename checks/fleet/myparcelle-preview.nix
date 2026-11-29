@@ -41,7 +41,7 @@ let
   public = pkgs.writeText "preview-routed-fixture.py" ''
     import socket
 
-    with socket.create_server(("198.51.100.2", 9444)) as listener:
+    with socket.create_server(("${address.publicPeer}", 9444)) as listener:
         while True:
             client, source = listener.accept()
             with client:
@@ -79,8 +79,8 @@ let
             raise AssertionError("owner connection admitted")
     with socket.create_connection(("${address.ipv4}", 443), timeout=2) as allowed:
         assert allowed.recv(32) == b"owner-listener\n"
-    with socket.create_connection(("198.51.100.2", 9444), timeout=2) as routed:
-        assert routed.recv(32) == b"198.51.100.1", "host did not masquerade preview traffic"
+    with socket.create_connection(("${address.publicPeer}", 9444), timeout=2) as routed:
+        assert routed.recv(32) == b"${address.publicGateway}", "host did not masquerade preview traffic"
     for path in ${hidden}:
         with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as unrelated:
             try:
@@ -159,9 +159,9 @@ pkgs.testers.runNixOSTest {
         machine.wait_until_succeeds(f"nc -w 2 {host} 9443 | grep -x owner-listener")
     for path in ${hidden}:
         machine.succeed(f"test -S {path}")
-    machine.succeed("ip netns add preview-public; ip link add vm-public type veth peer name remote netns preview-public; ip addr add 198.51.100.1/30 dev vm-public; ip link set vm-public up; ip -n preview-public addr add 198.51.100.2/30 dev remote; ip -n preview-public link set remote up")
+    machine.succeed("ip netns add preview-public; ip link add vm-public type veth peer name remote netns preview-public; ip addr add ${address.publicGateway}/30 dev vm-public; ip link set vm-public up; ip -n preview-public addr add ${address.publicPeer}/30 dev remote; ip -n preview-public link set remote up")
     machine.succeed("systemd-run --unit=preview-public -- ip netns exec preview-public ${python} ${public}")
-    machine.wait_until_succeeds("nc -w 2 198.51.100.2 9444 | grep -Fx 198.51.100.1")
+    machine.wait_until_succeeds("nc -w 2 ${address.publicPeer} 9444 | grep -Fx ${address.publicGateway}")
     machine.fail(f"su - receiver -c 'sudo -n {wrapper} start runtime ../invalid'")
     machine.succeed(f"su - receiver -c 'sudo -n {wrapper} prepare stage ${instance}'")
     machine.fail(f"su - receiver -c 'sudo -n {wrapper} prepare stage ${instance}'")
@@ -173,7 +173,7 @@ pkgs.testers.runNixOSTest {
     machine.wait_until_succeeds(f"test -s {stage}/var/ephemeral-port", timeout=60)
     counter = "nft -j list chain ip myparcelle_preview output | jq '[.nftables[].rule?.expr[]? | .counter?.packets // empty] | add'"
     before = int(machine.succeed(counter))
-    machine.fail(f"nc -w 2 10.254.253.2 $(cat {stage}/var/ephemeral-port) </dev/null")
+    machine.fail(f"nc -w 2 ${address.previewIPv4.guest} $(cat {stage}/var/ephemeral-port) </dev/null")
     assert int(machine.succeed(counter)) > before
     machine.succeed(f"su - receiver -c 'sudo -n {wrapper} start ingress ${instance}'")
     machine.succeed(f"su - receiver -c '${python} ${ingressClient} {ingress}'")

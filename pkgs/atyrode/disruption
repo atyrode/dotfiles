@@ -228,6 +228,16 @@ def unit_value(unit, section, key):
     return values[-1] if values else None
 
 
+def socket_listen_streams(unit):
+    streams = set()
+    for value in unit.get("Socket", {}).get("ListenStream", []):
+        if value:
+            streams.add(value)
+        else:
+            streams.clear()
+    return streams
+
+
 def unit_bool(unit, section, key, default):
     value = unit_value(unit, section, key)
     if value is None:
@@ -604,10 +614,12 @@ class Report:
             except Unreadable as error:
                 self.unknown(scope, name, str(error), user)
                 continue
-            if scope == "system" and engine == "stc" and name in SSH_LISTENER_UNITS and old is not None and new is None:
-                # Socket activation may leave the template unloaded until a client
-                # connects. Losing the next login matters even with no live unit.
-                self.refusals.append(f"system:{name} is removed or masked; this removes a declared OpenSSH access path")
+            if scope == "system" and engine == "stc" and name in SSH_LISTENER_UNITS and old is not None:
+                # Even an unloaded socket-activated listener matters to the next login.
+                if new is None:
+                    self.refusals.append(f"system:{name} is removed or masked; this removes a declared OpenSSH access path")
+                elif name == "sshd.socket" and socket_listen_streams(old) - socket_listen_streams(new):
+                    self.refusals.append("system:sshd.socket drops a declared ListenStream endpoint")
             if action is None:
                 continue
             protected = self.protected(scope, name, owners)

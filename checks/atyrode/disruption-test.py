@@ -261,6 +261,17 @@ with tempfile.TemporaryDirectory(prefix="disruption-contract-") as directory:
         assert report(old_system, new_system, "nixos-wsl", extra=runtime)["status"] == "blocked"
         (new_system / path).unlink()
         put(new_system, path, (old_system / path).read_text())
+    put(new_system, socket, "[Socket]\nListenStream=2222\nAccept=yes\n")
+    endpoint_removed = report(old_system, new_system, "nixos-wsl", extra=runtime)
+    assert endpoint_removed["status"] == "blocked", endpoint_removed
+    assert any("ListenStream endpoint" in reason for reason in endpoint_removed["reasons"]), endpoint_removed
+    put(new_system, socket, "[Socket]\nListenStream=22\nListenStream=2222\nAccept=yes\n")
+    assert report(old_system, new_system, "nixos-wsl", extra=runtime)["status"] == "safe"
+    reset = put(new_system, f"{socket}.d/reset.conf", "[Socket]\nListenStream=\nListenStream=2222\n")
+    assert report(old_system, new_system, "nixos-wsl", extra=runtime)["status"] == "blocked"
+    reset.unlink()
+    put(new_system, socket, (old_system / socket).read_text())
+
     put(new_system, keys, "ssh-ed25519 retained\n")
     fewer_keys = report(old_system, new_system, "nixos-wsl", extra=runtime)
     assert fewer_keys["status"] == "blocked" and not fewer_keys["fingerprint"], fewer_keys

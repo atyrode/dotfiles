@@ -122,6 +122,10 @@ STC_NEVER_RESTARTED = {
 HM_GENERATION_SUFFIX = "-home-manager-generation"
 HM_UNITS_SUBDIR = os.path.join("home-files", ".config", "systemd", "user")
 SSH_LISTENER_UNITS = {"sshd.service", "sshd.socket", "sshd@.service"}
+SOCKET_OTHER_PORT_DIRECTIVES = {
+    "ListenDatagram", "ListenSequentialPacket", "ListenFIFO", "ListenSpecial",
+    "ListenNetlink", "ListenMessageQueue", "ListenUSBFunction",
+}
 SSH_KEYS_SUBDIR = os.path.join("etc", "ssh", "authorized_keys.d")
 
 
@@ -217,7 +221,13 @@ def parse_unit_text(text, origin):
         key = key.strip()
         if not key:
             raise Unreadable(f"{origin}: empty key in {stripped!r}")
-        sections[current].setdefault(key, []).append(value.strip())
+        value = value.strip()
+        section = sections[current]
+        if current == "Socket" and not value and key in SOCKET_OTHER_PORT_DIRECTIVES:
+            # All Listen address directives share one list. Keep the reset
+            # in stream order, including when this text is a drop-in.
+            section.setdefault("ListenStream", []).append("")
+        section.setdefault(key, []).append(value)
     if pending:
         raise Unreadable(f"{origin}: unterminated line continuation")
     return sections

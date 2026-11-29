@@ -269,6 +269,10 @@ with tempfile.TemporaryDirectory(prefix="disruption-contract-") as directory:
     assert report(old_system, new_system, "nixos-wsl", extra=runtime)["status"] == "safe"
     reset = put(new_system, f"{socket}.d/reset.conf", "[Socket]\nListenStream=\nListenStream=2222\n")
     assert report(old_system, new_system, "nixos-wsl", extra=runtime)["status"] == "blocked"
+    reset.write_text("[Socket]\nListenStream=22\nListenDatagram=\nListenStream=2222\n")
+    assert report(old_system, new_system, "nixos-wsl", extra=runtime)["status"] == "blocked"
+    reset.write_text("[Socket]\nListenDatagram=\nListenStream=22\n")
+    assert report(old_system, new_system, "nixos-wsl", extra=runtime)["status"] == "safe"
     reset.unlink()
     reset.parent.rmdir()
     put(new_system, socket, (old_system / socket).read_text())

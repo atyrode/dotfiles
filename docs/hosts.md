@@ -168,7 +168,9 @@ declares four identically sized ephemeral runners under a local
 `ci-01`, `ci-01-heavy` and `ci-01-small`; PR and merge-group jobs can use the
 first available matching slot. Each slot has a 2.5 GiB engine and no CPU
 pinning (cgroup weights share the account's 11-core quota); each
-runner gets `GATE_CORES=3` so four concurrent jobs size their workers for the
+runner uses the shared CPU budget. All ci-01 slots also carry `ci-01-host`
+so jobs with write credentials stay on the dedicated CI host.
+Each runner gets `GATE_CORES=3` so four concurrent jobs size their workers for the
 12 vCPUs together, not 12 each. Runner containers have no memory limit of their own
 (the application under test reads its cgroup limit and refuses heavy work near it);
 the account's 29 GiB slice bounds them together (four browser jobs are about 23 GiB).

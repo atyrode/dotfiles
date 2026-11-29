@@ -109,10 +109,11 @@ launchers so the managed guest boots alone.
 
 Optional myParcelle CI capacity: as `alex`, run `ci-burst on`,
 `ci-burst status`, or `ci-burst off` (best-effort drain) without sudo.
-The single WSL slot matches ci-01's four engine-backed slots and can run
-PR, merge-group, and scheduled jobs. Fork PRs are disabled. Routing labels
-do not grant privileges. Its worker has a 10 GiB memory pressure threshold,
-a 12 GiB memory cap without swap, and one fixed 16 GiB disk slice. Admission
+The single WSL slot matches ci-01's four engine-backed slots for read-only
+PR, merge-group, and scheduled jobs. Jobs with write credentials stay on
+dedicated hosts. Fork PRs are disabled. Labels are not an access-control gate.
+The worker has a 10 GiB memory pressure threshold, a 12 GiB memory cap
+without swap, and one fixed 16 GiB disk slice. Admission
 leaves 12 GiB of guest RAM and 15 GiB on the Windows drive holding the VHD.
 The root-only verifier must first pass isolation checks and clone a public
 repository with the bundled JavaScript action runtime. ci-01 serves the queue

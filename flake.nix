@@ -175,7 +175,7 @@
             omp
             omp-agents
             omp-configured
-            omp-seed
+            omp-settings
             ;
           # One verification root per system; CI builds each host closure.
           # Members are named by host id for inspection.

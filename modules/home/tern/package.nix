@@ -1,6 +1,5 @@
 {
   fetchFromGitHub,
-  jq,
   lib,
   platform,
   python3,
@@ -9,30 +8,30 @@
 }:
 
 let
-  name = "atyrode-tern-seed" + lib.optionalString (platform == "windows") "-windows";
-  seed = lib.recursiveUpdate (lib.importJSON ./settings.json) (import ./overrides.nix).${platform};
+  name = "atyrode-tern-settings" + lib.optionalString (platform == "windows") "-windows";
   plugin = fetchFromGitHub {
     owner = "atyrode";
     repo = "tern-omp-quota";
     rev = "f73d7ed688dc832b116a629974dee855e0a89f9f";
     hash = "sha256-Y64ZwANdc2XJlISkZ7i02KZCtZv3cUsHoOehZlNy1mo=";
   };
-  seedFile = builtins.toFile "tern-${platform}-defaults.json" (builtins.toJSON seed);
-  classifier = ../../../pkgs/omp-seed/classify.jq;
-  bundle = runCommand "tern-seed-${platform}-bundle" { } ''
+  sources = runCommand "tern-settings-tool" { } ''
     mkdir "$out"
-    cp ${./seed.py} "$out/seed.py"
-    cp ${seedFile} "$out/settings.json"
-    cp ${classifier} "$out/classify.jq"
+    cp ${./tern.py} "$out/tern.py"
+    cp ${../../../pkgs/apply-settings/apply_settings.py} "$out/apply_settings.py"
+  '';
+  bundle = runCommand "tern-settings-bundle" { } ''
+    mkdir "$out"
+    cp ${sources}/*.py "$out/"
+    cp ${./settings.json} "$out/settings.json"
     cp -R ${plugin} "$out/omp-quota"
   '';
 in
 (writeShellApplication {
   inherit name;
-  runtimeInputs = [ jq ];
   text = ''
-    exec ${python3.interpreter} ${./seed.py} --platform ${platform} \
-      --seed ${seedFile} --plugin ${plugin} --classifier ${classifier} "$@"
+    exec ${python3.interpreter} ${sources}/tern.py --platform ${platform} \
+      --settings ${./settings.json} --plugin ${plugin} "$@"
   '';
   meta.mainProgram = name;
 }).overrideAttrs

@@ -35,6 +35,70 @@ apply_scratch_cleanup() {
   [[ -z "${adapter_dir:-}" ]] || rm -rf -- "$adapter_dir"
   [[ -z "${candidate_link:-}" ]] || rm -f -- "$candidate_link"
 }
+
+# Settings helpers are selected from the inspected closure, never $PATH.
+# The arrays and change report belong to the enclosing apply_config call.
+settings_plan() { # candidate user
+  local root="$1" user="$2" source bin program plan
+  for source in omp tern; do
+    for bin in "$root/home-path/bin" "$root/etc/profiles/per-user/$user/bin" "$root/sw/bin"; do
+      program="$bin/atyrode-$source-settings"
+      [[ -x "$program" ]] || continue
+      if plan="$("$program" plan --json)"; then
+        settings_programs+=("$program")
+        settings_plans+=("$plan")
+        settings_append_changes "$plan" "$source"
+      else
+        settings_failed=1
+      fi
+      break
+    done
+  done
+}
+
+settings_append_changes() { # plan source
+  settings_changes="$(jq -c --arg source "$2" --argjson plan "$1" \
+    '. + [($plan.changes // [])[] | . + {source:$source}]' <<<"$settings_changes")"
+}
+
+settings_print_changes() {
+  jq -r '.[] | "  \(if .source then "[\(.source)] " else "" end)\(.key): \(.live // "(absent)") -> \(.declared)"' \
+    <<<"$1" >&2
+}
+
+settings_confirm() { # change array
+  if [[ "$1" == '[]' ]]; then
+    printf 'Declared settings are in place.\n' >&2
+    return 0
+  fi
+  if [[ ! -t 0 || ! -t 2 ]]; then
+    printf 'Applying declared settings (no terminal):\n' >&2
+    settings_print_changes "$1"
+    return 0
+  fi
+  settings_print_changes "$1"
+  if confirm 'Apply these declared settings?' yes >&2; then
+    return 0
+  fi
+  printf 'Live settings kept; the next apply will offer the changes again.\n' >&2
+  return 1
+}
+
+settings_apply() {
+  local index plan fingerprint
+  for index in "${!settings_programs[@]}"; do
+    plan="${settings_plans[index]}"
+    [[ "$(jq -c '.changes' <<<"$plan")" != '[]' ]] || continue
+    fingerprint="$(jq -r '.fingerprint' <<<"$plan")"
+    "${settings_programs[index]}" apply --expect "$fingerprint" --json >/dev/null || settings_failed=1
+  done
+}
+
+settings_preview() { # current JSON report
+  jq -c --argjson settingsChanges "$settings_changes" --argjson failed "$settings_failed" \
+    '. + {settingsChanges:$settingsChanges,settingsReadable:($failed == 0)}' <<<"$1"
+}
+
 apply_config() {
   local requested="" repo="" ref="" git_auth_mode="${ATYRODE_GIT_AUTH_MODE:-}" plan=0 dry=0 json=0 preview_json=0 restart=0
   local expected_disruption="" candidate_path=""
@@ -43,6 +107,8 @@ apply_config() {
   # is not a clean apply, so it is carried to the exit code rather than being
   # printed and forgotten.
   local apply_status=0
+  local -a settings_programs=() settings_plans=()
+  local settings_changes='[]' settings_failed=0 windows_settings_expected=""
   local -a original_args=("$@")
   if [[ $# -gt 0 && "$1" != --* ]]; then
     requested="$1"
@@ -291,7 +357,7 @@ apply_config() {
     if [[ "$json" == 1 ]]; then
       # WSL builds first, then reports the candidate's preflight or native
       # result, rather than printing an incomplete object from the launcher.
-      if [[ "$activation" != nixos-wsl || "$plan" == 1 ]]; then
+      if [[ "$plan" == 1 || ("$activation" != nixos-wsl && "$dry" == 0) ]]; then
         printf '%s\n' "$output"
       fi
     else
@@ -321,6 +387,7 @@ apply_config() {
       esac
       planned+=("Activate the inspected closure through $backend.")
       planned+=("Record $host as the activated host.")
+      planned+=("Apply the declared OMP and Tern settings.")
       [[ "$activation" != nixos-wsl ]] ||
         planned+=("Reconcile native Windows packages, then the reserved Tern tunnel.")
       planned+=("Converge the account login shell.")
@@ -452,7 +519,7 @@ apply_config() {
     fi
     output="$(jq -c --argjson windowsPlan "$windows_preflight" '.windowsPlan = $windowsPlan' <<<"$output")"
     if [[ "$json" == 0 && "$preview_json" == 0 ]]; then
-      windows_render_plan "$windows_preflight"
+      windows_render_plan "$(jq -c 'del(.settings.changes)' <<<"$windows_preflight")"
     fi
     local readiness_field=canApply
     [[ "$dry" == 0 ]] || readiness_field=ready
@@ -466,7 +533,6 @@ apply_config() {
       die "$EX_UNAVAILABLE" "candidate Windows preflight refused; nothing was activated"
     fi
     if [[ "$preview_json" == 0 ]]; then
-      if [[ "$json" == 1 && "$dry" == 1 ]]; then printf '%s\n' "$output"; fi
       step_ok
     fi
   fi
@@ -474,8 +540,16 @@ apply_config() {
   [[ "$preview_json" == 1 ]] || step_begin 'Analyse what activating the candidate does to services'
   report="$(disruption_analyze "$host" "$activation" "$current" "$candidate" "$expected_user" "${scopes[@]+"${scopes[@]}"}")" ||
     die "$EX_UNAVAILABLE" "the disruption analyzer did not produce a report, and an activation without one cannot be shown safe"
+  if [[ "$dry" == 1 ]]; then
+    settings_plan "$candidate" "$expected_user"
+    if [[ "$activation" == nixos-wsl ]]; then
+      settings_append_changes "$(jq -c '.settings // {}' <<<"$windows_preflight")" "Windows Tern"
+      if jq -e '.settings.status == "unknown"' <<<"$windows_preflight" >/dev/null; then settings_failed=1; fi
+    fi
+  fi
   if [[ "$preview_json" == 1 ]]; then
     preview_output="$(jq -c --argjson disruption "$report" '. + {disruption:$disruption}' <<<"$preview_output")"
+    preview_output="$(settings_preview "$preview_output")"
     if [[ "$activation" == nixos-wsl ]]; then
       jq -c --argjson windowsPlan "$windows_preflight" \
         '. + {windowsPlan:$windowsPlan,windowsTransactional:false}' <<<"$preview_output"
@@ -492,6 +566,12 @@ apply_config() {
     *) step_fail 'this activation is refused by default' ;;
   esac
   if [[ "$dry" == 1 ]]; then
+    if [[ "$json" == 1 ]]; then
+      settings_preview "$output"
+    elif [[ "$settings_changes" != '[]' ]]; then
+      printf 'Pending declared settings:\n' >&2
+      settings_print_changes "$settings_changes"
+    fi
     apply_scratch_cleanup
     trap - EXIT
     apply_epilogue "$dry" "$restart" "$activation" "$expected_home" "$host" "$apply_status"
@@ -577,25 +657,62 @@ apply_config() {
     step_detail "wrote $git_auth_mode_file ($git_auth_mode)"
   fi
   step_ok
+  step_begin 'Apply the declared OMP and Tern settings'
+  settings_plan "$candidate" "$expected_user"
+  local native_settings=null
+  if [[ "$activation" == nixos-wsl ]]; then
+    if native_settings="$("$windows_cli" windows settings-plan "$host" --json)"; then
+      settings_append_changes "$native_settings" "Windows Tern"
+      if jq -e '.status == "unknown"' <<<"$native_settings" >/dev/null; then settings_failed=1; fi
+    else
+      native_settings=null
+      settings_failed=1
+    fi
+  fi
+  local settings_declined=0
+  if [[ "${#settings_programs[@]}" != 0 || "$native_settings" != null ]]; then
+    if [[ "$settings_changes" != '[]' || "$settings_failed" == 0 ]]; then
+      if settings_confirm "$settings_changes"; then
+        settings_apply
+        windows_settings_expected="$(jq -r 'select((.changes // []) | length > 0) | .fingerprint' <<<"$native_settings")"
+      else
+        settings_declined=1
+      fi
+    fi
+  fi
+  if [[ "$settings_failed" != 0 ]]; then
+    step_fail 'one or more settings files could not be reconciled; see the warning above'
+    apply_status="$EX_UNAVAILABLE"
+  elif [[ "$settings_declined" == 1 ]]; then
+    step_skip 'settings changes declined'
+  elif [[ "${#settings_programs[@]}" == 0 && "$native_settings" == null ]]; then
+    step_skip 'no settings commands in the selected closure'
+  else
+    step_ok
+  fi
   if [[ "$activation" == nixos-wsl ]]; then
     local windows_result windows_status=0
     step_begin 'Reconcile native Windows packages, then the reserved Tern tunnel'
     step_why 'native Windows state is not covered by a Nix generation or rollback'
-    windows_result="$("$windows_cli" windows apply "$host" --json)" || windows_status=$?
+    windows_result="$("$windows_cli" windows apply "$host" --json --expect "$windows_settings_expected")" || windows_status=$?
     if ! jq -e '.tunnel | type == "object"' <<<"$windows_result" >/dev/null 2>&1; then
       windows_result=null
     fi
     if [[ "$json" == 1 ]]; then
       jq -c --argjson windowsResult "$windows_result" '. + {windowsResult:$windowsResult}' <<<"$output"
     elif [[ "$windows_result" != null ]]; then
-      windows_render_plan "$windows_result"
+      windows_render_plan "$(jq -c 'del(.settings.changes)' <<<"$windows_result")"
     fi
-    if [[ "$windows_status" != 0 ]] || ! jq -e '.nativeConverged' <<<"$windows_result" >/dev/null; then
+    if ! jq -e '.nativeConverged' <<<"$windows_result" >/dev/null; then
       step_fail 'the non-transactional Windows phase did not complete'
       die "$EX_SOFTWARE" "NixOS activation succeeded, but the non-transactional Windows phase failed; rerun 'atyrode windows apply'"
+    elif [[ "$windows_status" != 0 ]]; then
+      step_fail 'native packages and tunnel converged, but Tern settings did not'
+      apply_status="$EX_SOFTWARE"
+    else
+      jq -e '.enrollmentPending' <<<"$windows_result" >/dev/null && tern_enrollment_pending=1
+      step_ok
     fi
-    jq -e '.enrollmentPending' <<<"$windows_result" >/dev/null && tern_enrollment_pending=1
-    step_ok
   fi
   # Declared state first, decisions second. Convergence is not a question:
   # the login shell is part of what this host says it is, so apply fixes it
@@ -611,7 +728,7 @@ apply_config() {
   # The checkout this apply built from is the only writable source it knows;
   # a published revision or a copied closure is nothing a ceremony can commit
   # into, and the review says so rather than picking one.
-  review_provisioning "$json" "$host" "${repo:-}" || apply_status="$EX_UNAVAILABLE"
+  review_provisioning "$host" "${repo:-}" || apply_status="$EX_UNAVAILABLE"
   # Keep the final render owned by the inspected generation, including when
   # activation did not render its personal policy snapshot.
   step_begin "Render this machine's agent context"

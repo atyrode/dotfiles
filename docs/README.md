@@ -15,8 +15,8 @@ not in a checklist.
 | [bootstrap.md](bootstrap.md) | The only supported path from an unmanaged machine to a registered host: what bootstrap owns before it relays to `atyrode apply`, repairs, failure codes, recovery |
 | [atyrode.md](atyrode.md) | What the `atyrode` CLI promises: the mutation boundary, what reaches the terminal, and where its identities and surfaces come from (`atyrode --help` is the syntax) |
 | [secrets.md](secrets.md) | Secrets and their audience: sops-nix, the operator and machine identities, enrolment and revocation |
-| [tern-workspace.md](tern-workspace.md) | Private Tern workspace: service ownership, DNS, device enrollment, verification and recovery |
-| [agent-tools.md](agent-tools.md) | Plain OMP, seeded defaults, shared authentication, bundled agents, and skills |
+| [tern-workspace.md](tern-workspace.md) | Private Tern workspace and desktop settings: service ownership, device enrollment, verification and recovery |
+| [agent-tools.md](agent-tools.md) | Plain OMP, declared settings, shared authentication, bundled agents, and skills |
 | [`tui-visual-verification`](../modules/home/agents/skills/tui-visual-verification/SKILL.md) | Headless TUI verification — character-exact geometry, data-dependent responsive contracts, and conditional pixel inspection |
 | [agent-security.md](agent-security.md) | Plain OMP's authority and precautions for untrusted repositories |
 | [shell.md](shell.md) | The interactive shell surface (a launcher, not a dev environment) |

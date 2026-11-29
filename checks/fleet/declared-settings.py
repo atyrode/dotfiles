@@ -1,0 +1,238 @@
+"""Exercise the shared file applicator and the single apply confirmation."""
+
+import json
+import os
+from pathlib import Path
+import pty
+import select
+import shlex
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from unittest.mock import patch
+
+from ruamel.yaml import YAML
+
+
+bundle, omp_exe, tern_exe, apply_lib = map(Path, sys.argv[1:])
+sys.path.insert(0, str(bundle))
+import apply_settings
+import tern
+
+
+def snapshot(path):
+    info = path.stat()
+    return path.read_bytes(), info.st_ino, info.st_mtime_ns, stat.S_IMODE(info.st_mode)
+
+
+def command(*args):
+    return subprocess.run(args, text=True, capture_output=True)
+
+
+def assert_success(result):
+    assert result.returncode == 0, result.stdout + result.stderr
+    return result.stdout
+
+
+def apply_tool(root):
+    for suffix in ("json", "yml"):
+        live, defaults = (root / f"{name}.{suffix}" for name in ("live", "declared"))
+        live.write_text('''{
+  "nested": {"local": "untouched", "x/y.z": ["old", "extra"]},
+  "flag": false, "profile": "local", "decimal": 0.12345678901234567890123456789,
+  "order": [3, 2, 1]
+}
+''')
+        defaults.write_text('{"nested":{"x/y.z":["new"]},"flag":true,"profile":"declared","fresh":null}')
+        if suffix == "yml":
+            defaults.write_text('nested:\n  x/y.z: [new]\nflag: true\nprofile: declared\nfresh: null\n')
+        live.chmod(0o640)
+        run = (sys.executable, bundle / "apply_settings.py", "--target", live, "--settings", defaults)
+        before = snapshot(live)
+        preview = json.loads(assert_success(command(*run, "plan", "--json")))
+        assert preview["changes"] == [
+            {"key": 'nested."x/y.z"', "live": '["old", "extra"]', "declared": '["new"]'},
+            {"key": "flag", "live": "false", "declared": "true"},
+            {"key": "profile", "live": '"local"', "declared": '"declared"'},
+            {"key": "fresh", "live": None, "declared": "null"},
+        ]
+        assert snapshot(live) == before
+        live.write_text(live.read_text().replace("untouched", "tool edited"))
+        concurrent = snapshot(live)
+        stale = command(*run, "apply", "--expect", preview["fingerprint"])
+        assert stale.returncode == 1 and "changed since inspection" in stale.stderr
+        assert snapshot(live) == concurrent
+
+        target = apply_settings.Settings(live, defaults)
+        read = apply_settings.read_target
+
+        def raced(path):
+            path.write_text(path.read_text().replace("tool edited", "edited again"))
+            return read(path)
+
+        with patch.object(apply_settings, "read_target", raced):
+            try:
+                target.apply()
+            except ValueError as error:
+                assert "changed since inspection" in str(error)
+            else:
+                raise AssertionError("write did not detect the concurrent edit")
+        assert "edited again" in live.read_text()
+        assert not list(root.glob(f".{live.name}.*"))
+
+        assert_success(command(*run, "apply"))
+        after = snapshot(live)
+        assert after[1] != concurrent[1] and after[3] == 0o640
+        parsed = YAML(typ="safe", pure=True).load(live.read_text())
+        assert list(parsed) == ["nested", "flag", "profile", "decimal", "order", "fresh"]
+        assert parsed["nested"] == {"local": "edited again", "x/y.z": ["new"]}
+        assert parsed["flag"] is True and parsed["profile"] == "declared" and parsed["fresh"] is None
+        assert parsed["order"] == [3, 2, 1]
+        if suffix == "json":
+            assert "0.12345678901234567890123456789" in live.read_text()
+        assert "in place" in assert_success(command(*run, "apply"))
+        assert snapshot(live) == after
+
+        for text, mode in (("{broken", 0o640), ("[]", 0o640), ("{}", 0o440), ("{}", 0o000)):
+            live.write_text(text)
+            live.chmod(mode)
+            old = live.stat()
+            result = command(*run, "apply")
+            assert result.returncode == 1 and str(live) in result.stderr, result
+            assert stat.S_IMODE(live.stat().st_mode) == mode and live.stat().st_ino == old.st_ino
+            live.chmod(0o640)
+            assert live.read_text() == text
+
+
+def plugin_publication(root):
+    profile = root / "tern-profile"
+    plugins = profile / "plugins"
+    plugins.mkdir(parents=True)
+    source = bundle / "omp-quota"
+    linked, duplicate = plugins / "omp-quota.path", plugins / "omp-quota"
+    linked.write_text("/development/omp-quota\n")
+    duplicate.mkdir()
+    (duplicate / "local.txt").write_text("old copy")
+    sibling = plugins / "other-plugin"
+    sibling.mkdir()
+    plug = tern.Plugin(plugins, source, False)
+    publish = plug.publish
+
+    def inspect_stage(stage):
+        assert stage.parents[1] == profile.parent, stage
+        assert duplicate.is_dir() and linked.read_text().startswith("/development/")
+        publish(stage)
+
+    with patch.object(plug, "publish", inspect_stage):
+        plug.apply()
+    assert linked.read_text() == str(source) + "\n"
+    assert not duplicate.exists() and sibling.is_dir()
+    assert not list(root.glob(".atyrode-omp-quota.*"))
+    after = snapshot(linked)
+    plug = tern.Plugin(plugins, source, False)
+    assert plug.changes == []
+    plug.apply()
+    assert snapshot(linked) == after
+
+
+def terminal(argv, reply):
+    master, slave = pty.openpty()
+    try:
+        with subprocess.Popen(argv, stdin=slave, stdout=slave, stderr=slave) as child:
+            os.close(slave)
+            slave = None
+            output, answered = b"", False
+            deadline = time.monotonic() + 20
+            try:
+                while time.monotonic() < deadline:
+                    if not select.select([master], [], [], 0.1)[0]:
+                        continue
+                    try:
+                        part = os.read(master, 65536)
+                    except OSError:
+                        break  # Linux's PTY returns EIO on slave close.
+                    if not part:
+                        break
+                    output += part
+                    if not answered and b"Apply these declared settings?" in output:
+                        os.write(master, reply)
+                        answered = True
+                assert child.poll() is not None or child.wait(timeout=1) == 0
+                assert child.returncode == 0, output.decode()
+            finally:
+                if child.poll() is None:
+                    child.kill()
+            assert answered and output.count(b"Apply these declared settings?") == 1, output.decode()
+            return output.decode()
+    finally:
+        if slave is not None:
+            os.close(slave)
+        os.close(master)
+
+
+def combined_confirmation(root):
+    os.environ["HOME"] = str(root / "home")
+    os.environ["XDG_CONFIG_HOME"] = str(root / "config")
+    os.environ["XDG_STATE_HOME"] = str(root / "unused-state")
+    omp = Path.home() / ".omp/agent/config.yml"
+    omp.parent.mkdir(parents=True)
+    omp.write_text("tools:\n  approvalMode: fixture\n  local: keep\n")
+    config = tern.profile("darwin" if sys.platform == "darwin" else "linux") / "settings.json"
+    config.parent.mkdir(parents=True)
+    config.write_text('{"theme":"fixture","local":"keep"}')
+    candidate = root / "candidate"
+    bin_dir = candidate / "home-path/bin"
+    bin_dir.mkdir(parents=True)
+    (bin_dir / "atyrode-omp-settings").symlink_to(omp_exe)
+    (bin_dir / "atyrode-tern-settings").symlink_to(tern_exe)
+    shell = f'''set -euo pipefail
+source {shlex.quote(str(apply_lib.with_name('narrate.sh')))}
+source {shlex.quote(str(apply_lib))}
+settings_programs=() settings_plans=() settings_changes='[]' settings_failed=0
+settings_plan {shlex.quote(str(candidate))} fixture
+if [[ "$1" == preview ]]; then
+  settings_preview '{{}}'
+else
+  if [[ "$settings_changes" != '[]' || "$settings_failed" == 0 ]] && settings_confirm "$settings_changes"; then
+    settings_apply
+  fi
+  printf 'follow-up continued\\n'
+  exit "$settings_failed"
+fi'''
+    invocation = ("bash", "-c", shell, "fixture")
+    before = snapshot(omp), snapshot(config)
+    preview = json.loads(assert_success(command(*invocation, "preview")))
+    keys = {change["key"] for change in preview["settingsChanges"]}
+    assert preview["settingsReadable"] and {"tools.approvalMode", "theme", "omp-quota plugin"} <= keys
+    assert (snapshot(omp), snapshot(config)) == before
+
+    declined = terminal((*invocation, "apply"), b"n\n")
+    assert "next apply will offer the changes again" in declined
+    assert "tools.approvalMode" in declined and "omp-quota plugin" in declined
+    assert (snapshot(omp), snapshot(config)) == before
+    assert json.loads(assert_success(command(*invocation, "preview"))) == preview
+
+    accepted = terminal((*invocation, "apply"), b"\n")
+    assert "follow-up continued" in accepted
+    assert "in place" in command(*invocation, "apply").stderr
+    assert json.loads(config.read_text())["local"] == "keep"
+    assert YAML(typ="safe").load(omp.read_text())["tools"]["local"] == "keep"
+    assert (config.parent / "plugins/omp-quota.path").is_file()
+
+    omp.write_text("{broken")
+    config.write_text('{"theme":"fixture","local":"keep"}')
+    failed = command(*invocation, "apply")
+    assert failed.returncode == 1 and "follow-up continued" in failed.stdout
+    assert f"warning: {omp}" in failed.stderr and "(no terminal)" in failed.stderr
+    assert 'theme: "fixture" -> ' in failed.stderr and "Apply these declared settings?" not in failed.stderr
+    assert omp.read_text() == "{broken" and json.loads(config.read_text())["theme"] != "fixture"
+    assert not Path(os.environ["XDG_STATE_HOME"]).exists()
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    apply_tool(root)
+    plugin_publication(root)
+    combined_confirmation(root)

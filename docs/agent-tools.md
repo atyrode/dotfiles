@@ -8,7 +8,7 @@ OMP, agents, rules and generic skills are part of the Home Manager profile.
 Dotfiles owns deployment and the operator's authored configuration:
 
 - the pinned OMP package and generated Zsh completion;
-- the curated plain-omp seed and its drift-aware activation step;
+- the declared plain-OMP settings reconciled by `atyrode apply`;
 - the OMP passthrough, upstream bundled agents, and shared generic skills;
 - personal policy from `modules/home/agents/AGENTS.md`, rendered by
   `atyrode context render` into `$XDG_CONFIG_HOME/agents/AGENTS.md` (default
@@ -262,9 +262,10 @@ permissions allow UID 1000 access. Do not mount an operator home, credentials,
 host Nix store or Docker socket as part of the default environment.
 
 Every start runs Home Manager activation, including its generation management,
-managed-file conflict checks, OMP and Codex seeds, migrations and context
-rendering. Automatic speech-model downloads, Ollama, resource-guard and ssh-agent
-services are disabled; no systemd manager or model supervisor is started.
+managed-file conflict checks, Codex seeding, migrations and context rendering.
+Home Manager does not reconcile plain-OMP settings. Automatic speech-model
+downloads, Ollama, resource-guard and ssh-agent services are disabled; no
+systemd manager or model supervisor is started.
 Provider authentication is not bundled. Native tools remain
 responsible for their sign-in flow and current model availability.
 
@@ -324,41 +325,26 @@ with `startup.setupWizard: false`; otherwise first-run onboarding intercepts
 input before the composer is available. This checks attachment handling, not
 model image understanding, and does not activate a machine.
 
-The plain seed uses `task.isolation.enabled` and `isolation.backend`.
+The declared settings use `task.isolation.enabled` and `isolation.backend`.
 Enablement permits per-spawn requests; it does not isolate every task.
-The seed no longer writes the retired `task.isolation.mode` or
-`providers.memoryModel`: OMP migrates both away and deletes them, so seeding
-them only produced `deleted-locally` drift.
-OMP's migration prefers an existing `task.isolation.enabled` over a legacy
-`mode`, so a machine whose config still holds an unmigrated `mode: none`
-opt-out is seeded back to enabled; set `task.isolation.enabled: false` there.
+Dotfiles does not declare the retired `task.isolation.mode` or
+`providers.memoryModel`; OMP migrates those keys itself.
 
-The plain seed disables `startup.checkUpdate`: Nix owns
+The declared settings disable `startup.checkUpdate`: Nix owns
 upgrades and repository pin-update automation still reports release drift.
 This removes the interactive upstream release reminder (and its startup network
 check), not the pinned-version check or the repository's latest-release warning.
-The ordinary seed merge preserves an operator's divergent local preference.
 
 OMP 18.18.7 splits `codexResets.autoRedeem` into `autoRedeem5h` and
-`autoRedeemWeekly`. The plain seed sets both to `"no"`,
-preserving the existing no-automatic-credit-spending preference. OMP migrates
-legacy values to both windows unless a window already has an explicit value.
-Before its three-way merge, the plain seeder translates that owned preference
-in both the live configuration and the prior seed baseline, removing the legacy
-key. Custom boolean/tri-state choices and explicit window values stay local
-choices instead of being shadowed by newly seeded defaults.
+`autoRedeemWeekly`. Dotfiles declares both as `"no"` to prevent automatic
+credit spending. OMP owns upstream migration of legacy keys; reconciliation
+writes the declared keys and does not remove the unowned `autoRedeem` key.
 
 ### Agent role identity and fallback
 
-Fresh plain-OMP seeds configure only OMP's shared roles:
-
-| Shared roles | Routine model | Effort |
-| --- | --- | --- |
-| `default`, `task` | Sonnet 5.5 | medium |
-| `smol`, `memory` | Haiku 5.5 | medium |
-| `slow`, `plan` | Sonnet 5.5 | high |
-| `advisor`, `tiny`, `commit`, `widget` | Haiku 5.5 | low |
-| `vision` | Sonnet 5.5 | low |
+Dotfiles configures only OMP's shared roles. The declarations for their
+models, effort and fallback chains are in
+[`plain-seed.yml`](../pkgs/omp-configured/config/plain-seed.yml).
 
 The bundled OMP 18.22.2 agents retain their upstream prompts, tools and routing:
 
@@ -377,45 +363,29 @@ their structured `yield` contract.
 There is no bundled `librarian`. Agent names are not additional model roles:
 do not create `scout`, `sonic`, `reviewer`, `security-reviewer` or `librarian`
 role rows, custom replacement agents, or per-agent model overrides to route
-them. The seed does not emit or own `task.agentModelOverrides`.
+them. Dotfiles does not declare or own `task.agentModelOverrides`.
 OMP 18.20.3 [removed `seance`, `/seance`, and the task tool's `sourceSession`
 parameter](https://github.com/can1357/oh-my-pi/blob/v18.22.0/packages/coding-agent/CHANGELOG.md#18203---2026-11-16);
 there is no replacement or replay shim.
 
 An existing explicit writable override can still take precedence; source
-publication does not remove it. See [seed preservation](#seeded-plain-omp-defaults).
+publication and apply do not remove it. See [Declared plain-OMP settings](#declared-plain-omp-settings).
 
 Role-keyed fallback chains follow native shared-role identity rather than an
-agent-name alias policy. Sonnet default/task fall back to Sol 6.2 then Terra
-6.1 at medium; slow/plan use the same cross-provider order at high. Haiku
-`smol` falls back to Luna at medium, advisor uses Luna at low, and tiny and
-commit use Luna at low. Vision stays on its own empty chain, without a GPT-quota
-dependency. Widget and memory each also have an explicit empty chain, so
-neither inherits the default chain or escalates to a utility fallback.
-OMP 18.20.1 widget calls use
-`disableReasoning: true`: the declared low suffix is inert for those calls.
-Hosted memory requests use the native `memory` role at Haiku medium, not smol
-or tiny. Mnemopi consolidation is deterministic (`llm_used: false`), not an
-LLM call. The memory role does not enable a backend or learning: the seed
-retains mnemopi, and existing enablement/autolearn preferences are unchanged.
-Empty chains prevent inheriting the default chain. No routine chain silently
-promotes to Opus, Astra or Fable, and a main-role high/max choice is not a
-utility-role effort setting. Advisor enablement and other local feature
-preferences remain separate from model selection.
-
-Usage-aware fallback retains the 5% reserve with confirmation, explicit account
-pools and provider capability/consent checks. It does not grant access to a new
-account or automatically spend either reset-credit window. A fallback entry
-is not evidence that a provider is currently served or above reserve.
+agent-name alias policy. Usage-aware fallback retains the 5% reserve and can
+switch without a prompt; it does not grant access to a new account or spend
+either reset-credit window. A fallback entry is not evidence that a provider
+is currently served or above reserve.
 
 Historical OMP 18.1.14 role-identity failures cannot establish current
 behavior. When changing routing or the OMP pin, use disposable
 credential-free state and a deterministic local provider: spawn real bundled
 task/scout/sonic/reviewer children, fail shared leads, and inspect child calls
-and outputs for the intended role, effort and role-specific fallback,
-including empty chains. Check security-reviewer native inheritance without
-adding aliases. No paid provider call or host activation is required.
-`omp-seed` covers fresh routing and three-way preservation, not live cleanup.
+and outputs for the intended role, effort and role-specific fallback. Check
+security-reviewer native inheritance without adding aliases. No paid provider
+call or host activation is required.
+The settings reconciliation check covers writing declared settings without
+removing undeclared keys; it does not clean up retired routing overrides.
 `omp-native-routing` runs the offline experiment against the pinned bundle,
 including strict native specialist output schemas.
 
@@ -476,23 +446,20 @@ an independent agent-tool ceremony.
 | `~/.omp/agent/` and named profile roots | OMP/operator mutable configuration, authentication, sessions, and UI state; the one exception is `~/.omp/agent/AGENTS.md`, a Home Manager symlink to the generated agent context |
 | `~/.omp/auth-broker.token` | Home Manager link to the `omp-auth-broker` clan var sops-nix places; the shared bearer token the broker checks and every client sends, mode `0600` |
 | `$XDG_CACHE_HOME/atyrode/omp-auth-broker/` | Broker client snapshot cache |
-| `~/.local/state/atyrode/omp-plain-seed/` | Plain-OMP seeder; last-applied seed and drift state |
 | `~/.omp/agent/managed-skills` | OMP; project-specific auto-learned mutable skills |
 
-## Seeded plain-omp defaults
+## Declared plain-OMP settings
 
-`pkgs/omp-configured/config/plain-seed.yml` holds the repository's defaults for plain `omp`: trusted-machine
-guardrails, the bundled-role model map and fallback chains, and interface
-preferences. It is deliberately not a managed launch layer. During activation,
-`atyrode-omp-seed apply` three-way merges it into OMP's selected writable
-machine configuration against the last-applied seed stored at the fixed seed
-state root `~/.local/state/atyrode/omp-plain-seed/`. A caller's profile-scoped
-environment never redirects that root, and named profile roots are never
-seeded.
+[`plain-seed.yml`](../pkgs/omp-configured/config/plain-seed.yml) declares
+trusted-machine guardrails, shared-role routing and interface preferences. It
+is not a managed launch layer. After the switch, `atyrode apply` reconciles
+the declared keys in the writable machine configuration (`~/.omp/agent/config.yml`),
+using settings from the selected closure. Home Manager does not write them,
+and named OMP profiles are outside this operation.
 
-- A key the operator never touched is written and follows repository updates.
-- A key the operator changed or deleted is left alone and reported until reviewed.
-- Unmanaged keys are never modified.
+Declared keys are set to the repository values, whether missing or locally
+changed. Mappings are overlaid by key; lists are replaced as a whole.
+Undeclared keys are not removed, including keys dropped from a prior declaration.
 
 The primary agent uses Opus; workers and review use Codex primaries. Each
 role can fall back to the other provider, including widget, memory and vision.
@@ -501,42 +468,24 @@ the role chain wherever Fable is active and carries the active thinking level
 to the fallback model. The advisor uses a larger-context model at low effort
 and does not block the primary agent while catching up.
 
-Reserve fallback switches without prompting in unattended sessions. The seed
-also enables the Git guard to protect uncommitted work in shared main checkouts
-and automatic recall relevance filtering to keep unrelated memories out of the
-session.
+The declaration also enables the Git guard to protect uncommitted work in
+shared main checkouts and automatic recall relevance filtering to keep
+unrelated memories out of the session.
 
-`atyrode apply` reports drift after activation and, on a terminal, offers a
-per-key keep-or-reset review. Direct commands are `atyrode-omp-seed status
-[--json]` and `atyrode-omp-seed resolve [--reset-all]`.
-Keeping a value records that exact local choice and default privately in
-`kept.json` beside the last-applied seed; it does not make the local value
-follow future repository updates. Unchanged choices appear under `accepted`
-in JSON status and do not prompt again. A changed local value or default
-requires another review. Quit and EOF leave remaining choices unreviewed;
-`--reset-all` also resets previously accepted choices.
-`AGENT_TOOLS_DRY_RUN=1` prints the plan without writing, and
-`ATYRODE_SEED_REVIEW=0` suppresses apply-time interactive review for
-PTY-backed automation.
+Use `atyrode-omp-settings plan` for a read-only comparison and
+`atyrode-omp-settings apply` to reconcile directly. For confirmation and
+preview as part of a generation switch, see [After activation](atyrode.md#after-activation).
 
-The source seed no longer emits per-agent overrides or named-agent special
-roles. Fresh configurations use the native grid above. For an existing
-configuration, removal from the seed retires ownership; it does not delete
-the live leaf, even if that leaf matched the old seed. Existing explicit
-`task.agentModelOverrides` and custom role rows therefore remain operator-owned
-until a separately authorized local cleanup. Untouched still-seeded role
-leaves follow the new defaults; deliberate shared-role edits and unrelated
-preferences remain local and reviewable.
-Fresh and untouched seeded `defaultThinkingLevel` intentionally moves from
-`auto` to `medium`; a deliberate local `auto` change remains reviewable drift
-under the same three-way merge. No per-agent effort declaration is rewritten.
+Existing `task.agentModelOverrides` and custom role rows remain operator-owned.
+Reconciliation sets declared shared-role values and `defaultThinkingLevel`
+(`medium`); it does not rewrite per-agent effort declarations.
 
 Before explicitly removing old live routing, compare each override and custom
 agent file with the intended native shared role, effort and fallback chain.
 Review wanted local behavior instead of converting old agent aliases into new
 custom roles or resetting unrelated preferences. Removing custom files and
-writable overrides is a local migration, not an effect of publication,
-catalog regeneration, or activation's ordinary three-way seed merge.
+writable overrides is a separate local migration, not an effect of publication,
+catalog regeneration, or settings reconciliation.
 
 Inspect the supported whole-setting records before an approved cleanup:
 
@@ -551,13 +500,6 @@ native-routing cutover clears only the retired override record with
 `omp config reset task.agentModelOverrides`. Review custom definitions under
 `~/.omp/agent/agents/` (or the corresponding profile root) and migrate their
 callers before retiring them; do not publish a private file inventory.
-
-`--reset-all` intentionally resets still-seeded preferences; it is not the
-native-routing cleanup command and does not delete retired unowned leaves.
-
-Seed writes abort if the machine configuration changes between read and write;
-rerun to evaluate the new state. Apply re-reads the state after review and names
-any remaining keys.
 
 ## Session archive
 

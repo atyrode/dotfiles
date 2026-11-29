@@ -6,33 +6,33 @@ on:
     paths:
       - .github/workflows/tern-windows.yml
       - checks/fleet/tern-windows.ps1
-      - checks/fleet/tern-seed.py
+      - checks/fleet/tern-settings-windows.py
       - fleet/machines/dev-01/tern-network.json
       - fleet/tern-workspace.nix
       - modules/home/tern/**
+      - pkgs/apply-settings/apply_settings.py
       - pkgs/atyrode/default.nix
       - pkgs/atyrode/lib/windows.sh
       - pkgs/atyrode/windows/default.nix
       - pkgs/atyrode/windows/TernPlatform.cs
       - pkgs/atyrode/windows/TernProfileStore.cs
       - pkgs/atyrode/windows/TernTunnel.cs
-      - pkgs/omp-seed/classify.jq
   push:
     branches: [main]
     paths:
       - .github/workflows/tern-windows.yml
       - checks/fleet/tern-windows.ps1
-      - checks/fleet/tern-seed.py
+      - checks/fleet/tern-settings-windows.py
       - fleet/machines/dev-01/tern-network.json
       - fleet/tern-workspace.nix
       - modules/home/tern/**
+      - pkgs/apply-settings/apply_settings.py
       - pkgs/atyrode/default.nix
       - pkgs/atyrode/lib/windows.sh
       - pkgs/atyrode/windows/default.nix
       - pkgs/atyrode/windows/TernPlatform.cs
       - pkgs/atyrode/windows/TernProfileStore.cs
       - pkgs/atyrode/windows/TernTunnel.cs
-      - pkgs/omp-seed/classify.jq
 
 permissions:
   contents: read
@@ -56,7 +56,7 @@ jobs:
           github_access_token: ''
           enable_kvm: 'false'
           nix_conf: substituters = https://cache.nixos.org
-      - name: Build the Windows helper and shared Tern seed inputs
+      - name: Build the Windows helper and Tern settings bundle
         id: build
         run: |
           nix build --impure --print-build-logs \
@@ -66,11 +66,11 @@ jobs:
           printf 'sha256=%s\n' "${digest%% *}" >> "$GITHUB_OUTPUT"
           nix build --impure --print-build-logs \
             --expr 'let p=(builtins.getFlake (toString ./.)).inputs.nixpkgs.legacyPackages.x86_64-linux; in (p.callPackage ./modules/home/tern/package.nix { platform = "windows"; }).bundle' \
-            --out-link seed-result
+            --out-link settings-result
           mkdir -p "$RUNNER_TEMP/tern-windows"
           cp result/bin/tern-tunnel.exe "$RUNNER_TEMP/tern-windows/"
-          cp -RL seed-result "$RUNNER_TEMP/tern-windows/seed"
-      - name: Transfer the helper and shared seed inputs
+          cp -RL settings-result "$RUNNER_TEMP/tern-windows/settings"
+      - name: Transfer the helper and Tern settings bundle
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -89,16 +89,16 @@ jobs:
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
         with:
           persist-credentials: false
-      - name: Download this run's helper and seed inputs
+      - name: Download this run's helper and settings bundle
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           artifact-ids: ${{ needs.build.outputs.artifact-id }}
           path: ${{ runner.temp }}/tern-tunnel-wsl
           merge-multiple: true
-      - name: Seed and update a fixture Windows profile
+      - name: Apply declared settings to a fixture Windows profile
         shell: powershell
         run: |
-          python ./checks/fleet/tern-seed.py "$env:RUNNER_TEMP/tern-tunnel-wsl/seed" windows
+          python ./checks/fleet/tern-settings-windows.py "$env:RUNNER_TEMP/tern-tunnel-wsl/settings"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Exercise shipped Tern helper with native WireGuard and DPAPI
         env:

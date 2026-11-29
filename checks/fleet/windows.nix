@@ -116,7 +116,7 @@ pkgs.runCommand "check-windows-control-plane"
             printf '%s\n' '{"schemaVersion":2,"command":"windows plan","host":"wsl","ready":true,"canApply":false}'
             ;;
           settings-unreadable)
-            printf '%s\n' '{"schemaVersion":2,"command":"windows plan","host":"wsl","ready":true,"canApply":true,"settings":{"status":"unknown"},"settingsConverged":false}'
+            printf '%s\n' '{"schemaVersion":2,"command":"windows plan","host":"wsl","ready":true,"canApply":true,"settings":{"status":"unknown","mode":"plan"},"settingsConverged":false}'
             touch "$WSL_STATE/preflight"
             ;;
           *)
@@ -148,7 +148,7 @@ pkgs.runCommand "check-windows-control-plane"
         test -f "$WSL_STATE/restarted"
         touch "$WSL_STATE/reconciled"
         if [[ "''${BOOTSTRAP_PREFLIGHT:-}" == settings-unreadable ]]; then
-          printf '%s\n' 'Tern settings: unknown'
+          printf '%s\n' 'Tern settings: unknown — could not read or apply the interactive Windows user profile'
           exit 69
         fi
         ;;
@@ -297,8 +297,12 @@ pkgs.runCommand "check-windows-control-plane"
       > "$TMPDIR/bootstrap-settings.out" 2> "$TMPDIR/bootstrap-settings.err"; then
       exit 1
     fi
-    grep -qF '"settings":{"status":"unknown"}' "$TMPDIR/bootstrap-settings.out"
+    grep -qF '"settings":{"status":"unknown","mode":"plan"}' "$TMPDIR/bootstrap-settings.out"
+    grep -qF 'Tern settings: unknown' "$TMPDIR/bootstrap-settings.out"
     grep -qF 'NixOS activation succeeded, but native Windows reconciliation failed' "$TMPDIR/bootstrap-settings.err"
+    grep -qF -- "$CANDIDATE/bin/switch-to-configuration switch" "$WSL_STUB_LOG"
+    grep -qF -- '--terminate atyrode-nixos' "$WSL_STUB_LOG"
+    grep -qF -- "$CANDIDATE_CLI windows apply wsl" "$WSL_STUB_LOG"
     test -f "$WSL_STATE/managed"
     test -f "$WSL_STATE/reconciled"
     test ! -e "$WSL_STATE/pending"

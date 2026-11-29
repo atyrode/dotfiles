@@ -44,11 +44,11 @@ The home Windows machine deliberately has two ownership domains:
   The same phase manages one named native WireGuard tunnel for the
   [Tern workspace](tern-workspace.md). Its private key stays on Windows:
   WSL supplies public desired state, not a VPN configuration containing keys.
-  It also previews and seeds the interactive user's
-  [Tern client defaults and quota plugin](tern-workspace.md#shared-desktop-settings-and-quota-widget).
-  The guest resolves Windows roaming and local application-data folders through
-  WSL interop. Plan reads the native profile without writing; apply preserves
-  local edits and records its seed history in the native user's local data.
+  It also previews and reconciles the interactive user's declared
+  [Tern client settings and quota plugin](tern-workspace.md#shared-desktop-settings-and-quota-widget).
+  The guest resolves Windows roaming application data through WSL interop.
+  Plan reads the native profile without writing; apply reconciles the declared
+  values and pinned plugin entry without recording a settings history.
 
 `get.ps1` is the one native bootstrap boundary. Its default action is a
 non-mutating plan. Apply requires PowerShell elevated as the Windows account

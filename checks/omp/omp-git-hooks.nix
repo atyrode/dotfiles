@@ -36,7 +36,7 @@ pkgs.runCommand "check-omp-git-hooks"
       pkgs.coreutils
       pkgs.gitMinimal
       pkgs.jq
-      pkgs.omp-seed
+      pkgs.omp-settings
     ];
   }
   ''
@@ -57,7 +57,7 @@ pkgs.runCommand "check-omp-git-hooks"
     cd "$project"
     mkdir -p .omp/extensions
 
-    atyrode-omp-seed apply
+    atyrode-omp-settings apply
     cp ${./omp-git-hooks-provider.ts} .omp/extensions/git-hooks-fixture.ts
     cp ${commands} "$TMPDIR/commands.json"
     if ! env -i HOME="$HOME" PATH="$PATH" TMPDIR="$TMPDIR" \
@@ -71,7 +71,7 @@ pkgs.runCommand "check-omp-git-hooks"
       exit 1
     fi
 
-    # Inference is scripted; the real seeded launcher decides whether the native
+    # Inference is scripted; the real OMP configuration controls whether the native
     # bash tool runs. Reject unrelated tool errors as proof of a denial.
     if ! jq -e --argjson denied ${toString (builtins.length denied)} \
       --slurpfile commands ${commands} '

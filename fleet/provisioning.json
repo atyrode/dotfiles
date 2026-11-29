@@ -1,8 +1,6 @@
 {
   "schemaVersion": 1,
   "surfaceOrder": [
-    "omp-seed",
-    "tern-seed",
     "machine-key",
     "operator-identity",
     "agent-context",
@@ -14,18 +12,6 @@
     "convergence"
   ],
   "surfaces": {
-    "omp-seed": {
-      "label": "omp settings seed",
-      "command": "atyrode-omp-seed resolve",
-      "implies": "Reviews settings this machine kept over the repository defaults. Local only: no secret, no network, nothing downloaded.",
-      "declinable": false
-    },
-    "tern-seed": {
-      "label": "Tern settings seed",
-      "command": "atyrode-tern-seed resolve",
-      "implies": "Reviews local Tern settings against the shared defaults without changing the running daemon.",
-      "declinable": false
-    },
     "machine-key": {
       "label": "machine key",
       "command": "atyrode provision machine-key --repo PATH",

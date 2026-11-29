@@ -1,5 +1,0 @@
-{
-  darwin = { };
-  linux = { };
-  windows = { };
-}

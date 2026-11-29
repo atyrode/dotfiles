@@ -6,6 +6,7 @@
 - On adoption, supersedes [0004](0004-agent-trust-tiers.md) and the OMP
   launch-layer decision in [0006](0006-managed-layering-over-profiles.md).
   The Codex seed and the choice not to curate profile matrices still stand.
+- The OMP settings-seed policy below is superseded by [0010](0010-reconcile-settings-at-apply.md).
 
 ## Context
 

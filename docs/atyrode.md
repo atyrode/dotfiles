@@ -65,10 +65,10 @@ Context rendering re-enters the inspected candidate's CLI, never an unrelated
 global profile. These checks prevent accidental disruption through supported
 tools, not raw commands run outside them by an unrestricted account.
 
-Activation success and apply completion are distinct. A failed requested
-provisioning ceremony, login-shell convergence, timer start, or context render
-produces a nonzero exit and an incomplete apply verdict, including in the
-supervised job result. Optional surfaces left unconfigured are listed as
+Activation success and apply completion are distinct. A failed settings step
+or provisioning ceremony, login-shell convergence, timer start, or context
+render produces a nonzero exit and an incomplete apply verdict, including
+in the supervised job result. Optional surfaces left unconfigured are listed as
 outstanding rather than labelled a complete apply; explicitly declining an
 optional surface is not a failure.
 
@@ -80,10 +80,12 @@ apply. `atyrode windows plan` still reports what it can read; its JSON
 `atyrode apply --plan` does not build the candidate, so unless a built closure
 is supplied with `--candidate`, it shows the invoking CLI's Windows plan.
 
-After the guest switches, the candidate installs the reviewed WinGet packages
-and reconciles the [`atyrode-tern` WireGuard tunnel](tern-workspace.md#first-provision).
-It distinguishes a working local tunnel from a public key not yet enrolled on
-the server. For setup and updates, open Windows Terminal as Administrator,
+After the guest switches, the candidate installs the reviewed WinGet packages,
+reconciles the [`atyrode-tern` WireGuard tunnel](tern-workspace.md#first-provision),
+and reconciles declared native Tern settings and the pinned plugin entry.
+The tunnel step distinguishes a working local tunnel from a public key not yet
+enrolled on the server. A settings error does not stop package or tunnel work.
+For setup and updates, open Windows Terminal as Administrator,
 enter the managed WSL distro, and run `atyrode apply wsl`; WSL `sudo` does not
 elevate the Windows token. If only the native phase failed after the switch,
 `atyrode windows apply` retries it without switching WSL again.
@@ -179,10 +181,25 @@ user manager keep the direct, interactive activation path.
 
 ### After activation
 
-Apply reports plain-omp settings that drifted from the seeded repository
-defaults (see [Agent tools](agent-tools.md#seeded-plain-omp-defaults)) and,
-on a terminal without `--json`, offers a per-key keep-or-reset review. Drift is
-never resolved automatically; skipping the review keeps every local value.
+Apply reconciles [declared plain-OMP settings](agent-tools.md#declared-plain-omp-settings)
+and [Tern settings and the pinned quota plugin](tern-workspace.md#shared-desktop-settings-and-quota-widget)
+using the selected closure after activation. Bare rebuilds and Home Manager
+activation do not write these settings. `--dry-run` and `--preview-json`
+show the changes without writing; `atyrode windows plan` previews the same
+changes for native Tern as part of the Windows plan.
+
+Each changed key shows its live and declared values, including missing keys;
+the Tern plugin entry is one row. On a terminal, apply asks once before
+writing these changes: press Enter or `y` to accept, or `n` to leave them
+alone. Skipping is not an error and creates no saved exception: the changes
+will appear on the next apply. Without a terminal, apply writes the declared
+values and lists what it overwrote. Malformed or read-only settings fail the
+settings step without replacing the file.
+
+The obsolete `$XDG_STATE_HOME/atyrode/omp-plain-seed` and
+`$XDG_STATE_HOME/atyrode/tern-seed` directories (default state root:
+`~/.local/state`) and Windows `%LOCALAPPDATA%\atyrode\tern-seed` directory
+can be deleted.
 
 Apply then reviews the provisioning surfaces this machine has left
 unconfigured. Every surface is declared once in `fleet/provisioning.json` with

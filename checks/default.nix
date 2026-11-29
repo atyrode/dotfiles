@@ -329,8 +329,7 @@ let
       );
     };
     get-entrypoint = import ./atyrode/get-sh.nix { inherit pkgs; };
-    omp-seed = import ./omp/omp-seed.nix { inherit pkgs; };
-    tern-seed = import ./fleet/tern-seed.nix {
+    declared-settings = import ./fleet/declared-settings.nix {
       inherit
         hosts
         lib

@@ -114,17 +114,18 @@ refuse() { # program text
   printf '%s %s\n' "$(paint '1;31' "$1:")" "$2" >&2
 }
 
-# Ask a yes/no question; default no, and no on a non-interactive stream.
+# Ask a yes/no question; default no unless the caller has declared a default.
 #
 # A terminal echoes the operator's Enter and ends the prompt line for us. A
 # piped answer echoes nothing, so without this the next thing printed -- the
 # command the answer just authorised -- lands on the prompt's own line.
-confirm() { # question
-  local reply
+confirm() { # question [yes]
+  local reply default="${2:-no}" choices='[y/N]'
+  [[ "$default" != yes ]] || choices='[Y/n]'
   interactive || return 1
   if declare -F apply_job_waiting >/dev/null; then apply_job_waiting "$1"; fi
   printf '%s %s %s ' "$(paint 1 "${NARRATE_NAME:-atyrode}:")" \
-    "$(paint 1 "$1")" "$(paint 2 '[y/N]')" >&2
+    "$(paint 1 "$1")" "$(paint 2 "$choices")" >&2
   read -r reply || {
     if declare -F apply_job_resumed >/dev/null; then apply_job_resumed; fi
     [[ -t 0 ]] || printf '\n' >&2
@@ -132,7 +133,7 @@ confirm() { # question
   }
   if declare -F apply_job_resumed >/dev/null; then apply_job_resumed; fi
   [[ -t 0 ]] || printf '\n' >&2
-  [[ "$reply" == [yY] || "$reply" == [yY][eE][sS] ]]
+  [[ "$reply" == [yY] || "$reply" == [yY][eE][sS] || ("$default" == yes && -z "$reply") ]]
 }
 
 # --- steps --------------------------------------------------------------------

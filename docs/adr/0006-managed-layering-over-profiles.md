@@ -3,6 +3,7 @@
 - Status: Accepted
 - Date: 2026-07-14
 - Proposed OMP replacement: [0009](0009-plain-omp-only.md); the Codex seed decision remains unchanged.
+- The OMP settings-seed policy is superseded by [0010](0010-reconcile-settings-at-apply.md).
 
 ## Context
 

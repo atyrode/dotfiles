@@ -574,8 +574,10 @@ turn_off() {
       suite=$(jq -er 'if . == "absent" or .busy == false then "idle" elif .busy == true then "busy" else error("runner busy state unknown") end' <<<"$entry")
       active=$(slot_docker "$slot" inspect --format '{{.State.Running}}' runner) ||
         fail "cannot determine slot $slot runner state; retry off"
+      # Docker's top parser also requires the PID column, even when only
+      # process names are relevant to the drain decision.
       if [[ $active == true ]]; then
-        workers=$(slot_docker "$slot" top runner -eo comm) ||
+        workers=$(slot_docker "$slot" top runner -eo pid,comm | awk 'NR > 1 {print $2}') ||
           fail "cannot inspect slot $slot; retry off"
         if [[ $suite == busy ]] || grep -Fxq Runner.Worker <<<"$workers"; then
           slot_unlock
@@ -788,6 +790,8 @@ verify_slot() {
     --volume socket:/var/run/engine --volume work:/home/runner/_work \
     --entrypoint sleep "$runner_image" infinity
   verify_worker_resources "$slot"
+  slot_docker "$slot" top verifier -eo pid,comm | awk '$2 == "sleep" { found = 1 } END { exit !found }' ||
+    fail 'Docker cannot inspect the process table used for draining'
   slot_docker "$slot" exec -i verifier /bin/bash -s -- --checkout <"$probe"
   slot_docker "$slot" exec -i verifier /bin/bash -s -- "$@" <"$probe"
   [[ $(canary_stats "${reachable[@]}") == "$stats" ]] || fail 'runner probes reached a listener'

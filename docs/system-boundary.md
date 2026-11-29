@@ -109,16 +109,17 @@ launchers so the managed guest boots alone.
 
 Optional myParcelle CI capacity: as `alex`, run `ci-burst on`,
 `ci-burst status`, or `ci-burst off` (best-effort drain) without sudo.
-The single WSL slot matches ci-01's four engine-backed slots for read-only
-PR, merge-group, and scheduled jobs. Jobs with write credentials stay on
-dedicated hosts. Fork PRs are disabled. Labels are not an access-control gate.
-The worker has a 10 GiB memory pressure threshold, a 12 GiB memory cap
-without swap, and one fixed 16 GiB disk slice. Admission leaves 12 GiB of
-guest RAM and requires 31 GiB on the Windows VHD drive (the full job slice
-plus a 15 GiB reserve). External writes to that drive can still exhaust it.
-The offline verifier can extend the original single 13 GiB slice without
-moving its control filesystem. An older generation cannot use the enlarged
-store; if rolling back, leave burst off.
+Checked-in read-only PR, merge-group, and scheduled jobs use `ci-shared`
+on WSL or ci-01. Jobs with protected credentials and old workflow reruns
+remain on dedicated hosts. Fork PRs are disabled; a same-repo PR can
+change its workflow and request a write-scoped job token. Labels are
+placement, not an access-control gate.
+The configurable pool defaults to at most three slots. Each reserves
+three logical CPUs, 10 GiB RAM without swap, and a fixed 16 GiB disk slice.
+Admission reserves two logical CPUs, 5 GiB guest RAM, and 15 GiB native disk
+in addition to the job slices (63 GiB free for three workers). The offline
+verifier can expand the original store without moving its control filesystem.
+If rolling back to an older generation that cannot use it, leave burst off.
 The root-only verifier must first pass isolation checks and clone a public
 repository with the bundled JavaScript action runtime. ci-01 serves the queue
 with WSL off. Off stops new registrations and waits for busy jobs, but a job

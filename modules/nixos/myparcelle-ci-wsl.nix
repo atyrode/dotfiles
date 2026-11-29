@@ -10,8 +10,7 @@ let
   subIdStart = 265536;
   subIdCount = 65536;
   subIdEnd = subIdStart + subIdCount - 1;
-  # The operator requires ten successful jobs before increasing concurrency.
-  maxSlots = 1;
+  maxSlots = config.services.myparcelle-ci-wsl.maxSlots;
   prefix = "myparcelle-ci-wsl";
   operator = "alex";
   toggleOperations = [
@@ -33,9 +32,9 @@ let
   # Base plus 1.5x the job writes exceeds the old filesystem's usable bytes.
   slotDiskGiB = 16;
   previousSlotDiskGiB = 13;
-  memoryHighGiB = 10;
-  memoryMaxGiB = 12;
-  memoryReserveGiB = 12;
+  memoryHighGiB = 8;
+  memoryMaxGiB = 10;
+  memoryReserveGiB = 5;
 
   # This is an independent nft table, not a change to WSL's iptables firewall.
   # Cover even IPv4-mapped connections at the packet layer and reject all IPv6.
@@ -188,18 +187,19 @@ let
       fi
 
       if [[ $action == expand ]]; then
-        [[ $number == 1 && -f $image && ! -L $image ]]
-        old_size=$((control_bytes + ${toString previousSlotDiskGiB} * 1024 * 1024 * 1024))
-        [[ $(stat -c %s "$image") -eq $old_size ]]
+        [[ $number -gt 0 && -f $image && ! -L $image ]]
+        old_size=$(stat -c %s "$image")
+        new_size=$((control_bytes + number * slot_bytes))
+        [[ $old_size -ge $control_bytes && $old_size -lt $new_size ]]
         offsets=$(losetup --list --noheadings --output OFFSET --associated "$image")
         while read -r offset; do
           [[ -z $offset || $offset == 0 ]]
         done <<<"$offsets"
-        # Preserve the control filesystem and the fixed offset of the only
-        # worker. Reserve the tail before committing the new logical size.
-        fallocate --keep-size --offset "$old_size" --length "$((control_bytes + slot_bytes - old_size))" -- "$image"
+        # Preserve the control filesystem. Reserve the tail before committing
+        # the new logical size; disposable worker slices are reformatted.
+        fallocate --keep-size --offset "$old_size" --length "$((new_size - old_size))" -- "$image"
         sync "$image"
-        truncate --size "$((control_bytes + slot_bytes))" -- "$image"
+        truncate --size "$new_size" -- "$image"
         sync "$image"
         exit 0
       fi
@@ -330,6 +330,16 @@ let
   };
 in
 {
+  imports = [
+    {
+      options.services.myparcelle-ci-wsl.maxSlots = lib.mkOption {
+        type = lib.types.ints.between 1 4;
+        default = 3;
+        description = "Maximum concurrent WSL CI jobs, additionally limited by measured CPU, RAM and disk.";
+      };
+    }
+  ];
+
   assertions = [
     {
       assertion = reported == "/no-such-path" || reported == tokenFile;

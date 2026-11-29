@@ -24,7 +24,7 @@
 #              by sops-nix. Only root's ExecStartPre reads it; the CI account
 #              receives the single-use runner configuration and nothing else.
 #   labels     slots 1–4 all carry
-#              `self-hosted linux x64 ci-01 ci-01-heavy ci-01-small ci-01-host`.
+#              `self-hosted linux x64 ci-01 ci-01-heavy ci-01-small ci-shared ci-01-host`.
 #              PR and merge-group jobs can use any available slot. Labels
 #              select capacity, never privilege. Names are `ci-01-<slot>-<epoch>`.
 #              A fifth runner (slot 5) carries
@@ -91,6 +91,7 @@ let
     "ci-01"
     "ci-01-heavy"
     "ci-01-small"
+    "ci-shared"
     "ci-01-host"
   ];
   # Memory limit of every slot's engine, and the core budget each job sizes

@@ -77,11 +77,15 @@ verify_fingerprint() {
 }
 
 check_verification() {
-  local actual
+  local actual saved
   [[ -s $state/verified ]] || fail 'run the local isolation verifier first'
+  read -r saved verified_slots <"$state/verified"
+  if [[ ! $verified_slots =~ ^[1-4]$ ]] || ((verified_slots > max_slots)); then
+    fail 'verified slot count missing; run the local isolation verifier first'
+  fi
   systemctl start "$prefix-egress.service"
   actual=$(verify_fingerprint)
-  [[ $actual == "$(<"$state/verified")" ]] || fail 'isolation verification is stale'
+  [[ $actual == "$saved" ]] || fail 'isolation verification is stale'
 }
 
 check_slot() {
@@ -200,12 +204,15 @@ wait_runner() {
 }
 
 run_slot() {
-  local slot=$1 body response encoded id name
+  local slot=$1 count body response encoded id name verified_slots
   check_slot "$slot"
   [[ -f $state/on ]] || return 0
   [[ -f $activation_inhibit ]] || fail 'WSL apply interlock is not active'
-  check_disk_reserve
+  count=$(pool_slots) || fail 'missing configured slot count'
+  ((slot <= count)) || fail 'slot is not part of this burst'
+  check_disk_reserve "$count"
   check_verification
+  ((count <= verified_slots)) || fail 'burst exceeds verified slot capacity'
   slot_lock
   forget "$slot"
   slot_unlock
@@ -213,12 +220,15 @@ run_slot() {
   start_dind "$slot"
   slot_lock
   [[ -f $state/on ]] || return 0
-  check_disk_reserve
+  count=$(pool_slots) || fail 'missing configured slot count'
+  ((slot <= count)) || fail 'slot is not part of this burst'
+  check_disk_reserve "$count"
   check_verification
+  ((count <= verified_slots)) || fail 'burst exceeds verified slot capacity'
   [[ ! -e $state/registration-$slot ]] || fail "slot $slot still owns a runner registration"
   name="wsl-merge-$slot-$(</proc/sys/kernel/random/uuid)"
   body=$(jq -cn --arg name "$name" \
-    '{name:$name,runner_group_id:1,labels:["self-hosted","linux","x64","ci-01","ci-01-heavy","ci-01-small"],work_folder:"_work"}')
+    '{name:$name,runner_group_id:1,labels:["self-hosted","linux","x64","ci-shared"],work_folder:"_work"}')
   record_registration "$slot" "$name"
   response=$(request POST /generate-jitconfig --fail --data "$body")
   id=$(jq -er '.runner.id | select(type == "number" and . > 0 and floor == .)' <<<"$response")
@@ -310,57 +320,86 @@ windows_capacity_ok() {
   [[ $free =~ ^[0-9]+$ ]] && ((free >= minimum))
 }
 
+pool_slots() {
+  local count
+  count=$(<"$state/on") || return 1
+  [[ $count =~ ^[1-4]$ ]] && ((count <= max_slots)) || return 1
+  printf '%s\n' "$count"
+}
+
 check_disk_reserve() {
-  windows_capacity_ok "$admission_kib" windows_disk ||
-    fail 'Windows VHD drive cannot cover a full job slice above its native reserve'
+  local count=${1:-1}
+  windows_capacity_ok "$((reserve_kib + count * slot_kib))" windows_disk ||
+    fail "Windows VHD drive cannot cover $count full job slices above its native reserve"
 }
 
 guard_disk() {
   [[ -f $store ]] || return 0
   open_state
   [[ -f $state/on ]] || return 0
-  if windows_capacity_ok "$admission_kib" windows_disk; then return 0; fi
+  local count
+  if count=$(pool_slots) &&
+    windows_capacity_ok "$((reserve_kib + count * slot_kib))" windows_disk; then return 0; fi
   printf '%s\n' 'ci-burst: Windows disk or network headroom check failed; draining' >&2
   turn_off
 }
 
 cpu_memory_slots() {
   local count mem_slots
-  count=$((($(nproc) - 4) / 4))
+  count=$((($(nproc) - 2) / 3))
   mem_slots=$((($(awk '/^MemTotal:/ {print $2}' /proc/meminfo) - WSL_CI_MEMORY_RESERVE_GIB * gib_kib) / (WSL_CI_MEMORY_MAX_GIB * gib_kib)))
   ((count <= mem_slots)) || count=$mem_slots
   ((count <= max_slots)) || count=$max_slots
   printf '%d\n' "$count"
 }
 
+capacity_slots() {
+  local available=$1 native count disk_slots
+  count=$(cpu_memory_slots)
+  native=$(windows_disk) || fail 'Windows disk or network headroom is unverified'
+  ((available <= native)) || available=$native
+  disk_slots=$(((available - reserve_kib) / slot_kib))
+  ((count <= disk_slots)) || count=$disk_slots
+  ((count > 0)) || fail 'not enough CPU, RAM or disk for one WSL CI slot with headroom'
+  printf '%s\n' "$count"
+}
+
+store_capacity() {
+  local size blocks payload
+  [[ -f $store && ! -L $store ]] || fail 'fixed store unavailable'
+  read -r size blocks < <(stat -c '%s %b' -- "$store")
+  payload=$((size - control_kib * 1024))
+  ((blocks * 512 >= size && payload > 0 && payload % (slot_kib * 1024) == 0)) ||
+    fail 'fixed-size store allocation or slot layout changed'
+  printf '%d\n' "$((payload / (slot_kib * 1024)))"
+}
+
 prepare_store() {
-  local available native size blocks old_bytes new_bytes need_kib
-  (($(cpu_memory_slots) > 0)) || fail 'not enough CPU or RAM for one WSL CI slot with headroom'
-  old_bytes=$(((control_kib + WSL_CI_PREVIOUS_DISK_GIB * gib_kib) * 1024))
-  new_bytes=$(((control_kib + slot_kib) * 1024))
-  need_kib=$((new_bytes / 1024))
+  local available size=0 blocks old_bytes existing=0 count
   if [[ -e $store ]]; then
     read -r size blocks < <(stat -c '%s %b' -- "$store")
-    if ((size == new_bytes && blocks * 512 >= new_bytes)); then
-      open_state
-      return
+    old_bytes=$(((control_kib + WSL_CI_PREVIOUS_DISK_GIB * gib_kib) * 1024))
+    if ((size != old_bytes)); then
+      existing=$(store_capacity)
+    else
+      ((blocks * 512 >= size)) || fail 'legacy fixed store is not fully allocated'
     fi
-    ((size == old_bytes && blocks * 512 >= old_bytes)) || fail 'unexpected fixed store layout'
-    need_kib=$(((new_bytes - old_bytes) / 1024))
   fi
   available=$(df --output=avail "$store_dir" | tail -n 1)
-  native=$(windows_disk)
-  ((available <= native)) || available=$native
-  ((available >= reserve_kib + need_kib)) || fail 'not enough backing space to reserve one WSL CI slot'
-  if [[ -e $store ]]; then
-    "$storage" expand 1
-  else
-    "$storage" prepare 1
+  # Existing guest blocks count toward provisioning. The native-side check
+  # still budgets the entire possible guest-to-VHD expansion.
+  count=$(capacity_slots "$((available + size / 1024 - control_kib))")
+  if ((count > existing)); then
+    if [[ -e $store ]]; then
+      "$storage" expand "$count"
+    else
+      "$storage" prepare "$count"
+    fi
   fi
-  read -r size blocks < <(stat -c '%s %b' -- "$store")
-  ((size == new_bytes && blocks * 512 >= size)) || fail 'fixed store allocation failed'
-  check_disk_reserve
+  (($(store_capacity) >= count)) || fail 'fixed store allocation failed'
+  check_disk_reserve "$count"
   open_state
+  provisioned_slots=$count
 }
 
 storage_status() {
@@ -420,7 +459,7 @@ exclude_activation() {
 }
 
 turn_on() {
-  local count store_slots bytes blocks slot
+  local count store_slots available slot verified_slots
   local mode=${1:-on}
   control_lock
   exclude_activation
@@ -428,19 +467,19 @@ turn_on() {
   open_state
   if [[ $mode == resume && ! -f $state/on ]]; then return 0; fi
   check_host
-  check_disk_reserve
+  if [[ -f $state/on && $mode == on ]]; then
+    fail 'already enabled; run ci-burst off before changing the slot count'
+  fi
   [[ -s $token_file ]] || fail 'place the separate per-repository minting token first'
   check_verification
-  read -r bytes blocks < <(stat -c '%s %b' "$store")
-  ((blocks * 512 >= bytes && (bytes / 1024 - control_kib) % slot_kib == 0)) ||
-    fail 'fixed-size store allocation or slot layout changed'
-  store_slots=$(((bytes / 1024 - control_kib) / slot_kib))
-  count=$(cpu_memory_slots)
-  ((count <= store_slots)) || count=$store_slots
-  ((count > 0)) || fail 'no fixed-size slot with WSL CPU and memory headroom'
+  store_slots=$(store_capacity)
+  ((store_slots <= verified_slots)) || store_slots=$verified_slots
+  available=$((reserve_kib + store_slots * slot_kib))
+  count=$(capacity_slots "$available")
+  check_disk_reserve "$count"
   touch "$activation_inhibit"
   systemctl start "$prefix-space-guard.timer"
-  touch "$state/on"
+  printf '%s\n' "$count" >"$state/on"
   for ((slot = 1; slot <= count; slot++)); do systemctl start "$(slot_unit "$slot")"; done
   printf 'WSL burst on: %d slots\n' "$count"
 }
@@ -569,7 +608,7 @@ canary_stats() {
 }
 
 verify_worker_resources() {
-  local slot=$1 unit cgroup quota period source engine_pid dind_pid worker_pid pid path root
+  local slot=$1 unit cgroup quota period source offset backing engine_pid dind_pid worker_pid pid path root
   unit=$(engine_unit "$slot")
   cgroup=$(systemctl show -p ControlGroup --value "$unit")
   [[ -n $cgroup && -d /sys/fs/cgroup$cgroup ]] || fail 'engine cgroup missing'
@@ -604,6 +643,9 @@ verify_worker_resources() {
   source=$(findmnt --mountpoint "/var/lib/$prefix-engine-$slot" --noheadings --output SOURCE)
   [[ $source =~ ^/dev/loop[0-9]+$ && $(blockdev --getsize64 "$source") == "$((slot_kib * 1024))" ]] ||
     fail 'worker storage is not a fixed-size loop slice'
+  read -r offset backing < <(losetup --list --noheadings --output OFFSET,BACK-FILE "$source")
+  [[ $offset == "$(((control_kib + (slot - 1) * slot_kib) * 1024))" && $backing == "$store" ]] ||
+    fail "slot $slot is mounted at the wrong backing file or offset"
   printf '%s\n' 'PASS: effective CPU, task, memory and no-swap limits, mount boundary and fixed slice'
 }
 
@@ -651,7 +693,7 @@ verify_apply_interlock() (
 )
 
 verify() {
-  local item name endpoint endpoint_key address port gateway4 tcp_before udp_before tcp_after udp_after fingerprint route_state stats slot=1
+  local item name endpoint endpoint_key address port gateway4 tcp_before udp_before tcp_after udp_after fingerprint route_state stats slot provisioned_slots
   local -a reachable=()
   control_lock
   exclude_activation
@@ -726,7 +768,20 @@ verify() {
   [[ $(canary_stats "${reachable[@]}") == "$stats" ]] || fail 'CI-UID network probes reached a listener'
   prepare_store
   verify_toggle_authorization
-  trap 'stop_engine 1' EXIT
+  trap 'stop_engine "$slot"' EXIT
+  for ((slot = 1; slot <= provisioned_slots; slot++)); do
+    verify_slot "$slot" "$@"
+  done
+  trap - EXIT
+  [[ $(verify_fingerprint) == "$fingerprint" ]] || fail 'host or worker policy changed during verification'
+  printf '%s %s\n' "$fingerprint" "$provisioned_slots" >"$state/verified"
+  sync "$state"
+  printf 'PASS: all %d WSL slots passed runner/DinD probes and teardown\n' "$provisioned_slots"
+}
+
+verify_slot() {
+  local slot=$1
+  shift
   start_engine "$slot"
   start_dind "$slot"
   slot_docker "$slot" run --detach --rm --name verifier --network container:dind --user 1001:1001 \
@@ -736,11 +791,11 @@ verify() {
   slot_docker "$slot" exec -i verifier /bin/bash -s -- --checkout <"$probe"
   slot_docker "$slot" exec -i verifier /bin/bash -s -- "$@" <"$probe"
   [[ $(canary_stats "${reachable[@]}") == "$stats" ]] || fail 'runner probes reached a listener'
-  printf '%s\n' 'PASS: runner TCP and UDP did not reach the listeners'
+  printf 'PASS: slot %d runner TCP and UDP did not reach the listeners\n' "$slot"
   slot_docker "$slot" exec -i dind docker --host unix:///var/run/engine/docker.sock \
     run --rm -i --privileged --network host --entrypoint /bin/bash "$runner_image" -s -- --privileged-dind "$@" <"$probe"
   [[ $(canary_stats "${reachable[@]}") == "$stats" ]] || fail 'privileged DinD probes reached a listener'
-  printf '%s\n' 'PASS: privileged DinD TCP and UDP did not reach the listeners'
+  printf 'PASS: slot %d privileged DinD TCP and UDP did not reach the listeners\n' "$slot"
   verify_core_suppression "$slot"
   slot_docker "$slot" exec verifier sh -c 'echo canary > /home/runner/_work/.isolation-sentinel'
   stop_engine "$slot"
@@ -750,12 +805,7 @@ verify() {
     --entrypoint sh "$runner_image" -c 'test ! -e /home/runner/_work/.isolation-sentinel'
   stop_engine "$slot"
   ! mountpoint --quiet "/var/lib/$prefix-engine-$slot" || fail 'restarted worker slice remained mounted'
-  printf '%s\n' 'PASS: fresh restart has no prior worker data'
-  trap - EXIT
-  [[ $(verify_fingerprint) == "$fingerprint" ]] || fail 'host or worker policy changed during verification'
-  printf '%s\n' "$fingerprint" >"$state/verified"
-  sync "$state"
-  printf 'PASS: both WSL worker probes and teardown\n'
+  printf 'PASS: slot %d fresh restart has no prior worker data\n' "$slot"
 }
 
 case ${1:-} in
@@ -777,9 +827,9 @@ case ${1:-} in
   verification-status)
     [[ -f $store && -s $state/verified ]] || fail 'no mounted verification stamp'
     check_host
-    check_disk_reserve
     check_verification
-    printf '%s\n' 'PASS: installed WSL isolation attestation and native disk reserve'
+    check_disk_reserve "$verified_slots"
+    printf 'PASS: installed WSL isolation attestation and native disk reserve for %d slots\n' "$verified_slots"
     ;;
   check-disk) guard_disk ;;
   run-slot) run_slot "$2" ;;

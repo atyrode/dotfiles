@@ -90,10 +90,15 @@ let
       pkgs.procps
     ];
     text = ''
+      ownership="''${RUNTIME_DIRECTORY:?}/owns-network"
       cleanup() {
+        [[ -f $ownership ]] || return 0
+        # Leave the nft boundary in place until the link is known to be gone.
         sysctl -qw net.ipv4.ip_forward=0
-        ip link delete ${hostLink} 2>/dev/null || true
-        ip netns delete ${namespace} 2>/dev/null || true
+        if ip link show dev ${hostLink} >/dev/null 2>&1; then ip link delete ${hostLink}; fi
+        if [[ -e /run/netns/${namespace} ]]; then ip netns delete ${namespace}; fi
+        nft destroy table ip myparcelle_preview
+        rm -f "$ownership"
       }
       case "$1" in
         start)
@@ -101,8 +106,9 @@ let
           [[ ! -e /run/netns/${namespace} && $(sysctl -n net.ipv4.ip_forward) == 0 ]]
           if ip link show dev ${hostLink} >/dev/null 2>&1; then exit 1; fi
           if [[ "$(ip -4 route show exact 10.254.253.0/30)" ]]; then exit 1; fi
+          if nft list table ip myparcelle_preview >/dev/null 2>&1; then exit 1; fi
+          touch "$ownership"
           nft --file ${rules}
-          trap cleanup ERR
           ip netns add ${namespace}
           ip netns exec ${namespace} sysctl -qw net.ipv6.conf.all.disable_ipv6=1 net.ipv6.conf.default.disable_ipv6=1
           ip link add ${hostLink} type veth peer name ${peerLink} netns ${namespace}
@@ -113,7 +119,6 @@ let
           ip -n ${namespace} route add default via ${gateway}
           sysctl -qw net.ipv4.ip_forward=1
           ip link set ${hostLink} up
-          trap - ERR
           ;;
         stop) cleanup ;;
         *) exit 2 ;;
@@ -253,8 +258,10 @@ in
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
+        RuntimeDirectory = "myparcelle-preview-network";
+        RuntimeDirectoryMode = "0700";
         ExecStart = "${network}/bin/myparcelle-preview-network start";
-        ExecStop = "${network}/bin/myparcelle-preview-network stop";
+        ExecStopPost = "${network}/bin/myparcelle-preview-network stop";
       };
     };
     "myparcelle-preview-build@" = service true;

@@ -25,6 +25,7 @@ activation_lease=/run/atyrode-wsl-ci-activation.lock
 activation_inhibit=/run/atyrode-wsl-ci-enabled
 control_kib=$((64 * 1024))
 reserve_kib=$((15 * 1024 * 1024))
+gib_kib=$((1024 * 1024))
 slot_kib=$((slot_disk_gib * 1024 * 1024))
 
 fail() {
@@ -215,7 +216,7 @@ run_slot() {
   [[ ! -e $state/registration-$slot ]] || fail "slot $slot still owns a runner registration"
   name="wsl-merge-$slot-$(</proc/sys/kernel/random/uuid)"
   body=$(jq -cn --arg name "$name" \
-    '{name:$name,runner_group_id:1,labels:["self-hosted","linux","x64","ci-01","ci-01-small"],work_folder:"_work"}')
+    '{name:$name,runner_group_id:1,labels:["self-hosted","linux","x64","ci-01","ci-01-heavy","ci-01-small"],work_folder:"_work"}')
   record_registration "$slot" "$name"
   response=$(request POST /generate-jitconfig --fail --data "$body")
   id=$(jq -er '.runner.id | select(type == "number" and . > 0 and floor == .)' <<<"$response")
@@ -323,24 +324,39 @@ guard_disk() {
 cpu_memory_slots() {
   local count mem_slots
   count=$((($(nproc) - 4) / 4))
-  mem_slots=$((($(awk '/^MemTotal:/ {print $2}' /proc/meminfo) - 8 * 1024 * 1024) / (6 * 1024 * 1024)))
+  mem_slots=$((($(awk '/^MemTotal:/ {print $2}' /proc/meminfo) - WSL_CI_MEMORY_RESERVE_GIB * gib_kib) / (WSL_CI_MEMORY_MAX_GIB * gib_kib)))
   ((count <= mem_slots)) || count=$mem_slots
   ((count <= max_slots)) || count=$max_slots
   printf '%d\n' "$count"
 }
 
 prepare_store() {
-  local available native count space_slots
-  if [[ ! -e $store ]]; then
-    available=$(df --output=avail "$store_dir" | tail -n 1)
-    native=$(windows_disk)
-    ((available <= native)) || available=$native
-    count=$(cpu_memory_slots)
-    space_slots=$(((available - reserve_kib - control_kib) / slot_kib))
-    ((count <= space_slots)) || count=$space_slots
-    ((count > 0)) || fail 'not enough host resources for one preallocated CI slot'
-    "$storage" prepare "$count"
+  local available native size blocks old_bytes new_bytes need_kib
+  (($(cpu_memory_slots) > 0)) || fail 'not enough CPU or RAM for one WSL CI slot with headroom'
+  old_bytes=$(((control_kib + WSL_CI_PREVIOUS_DISK_GIB * gib_kib) * 1024))
+  new_bytes=$(((control_kib + slot_kib) * 1024))
+  need_kib=$((new_bytes / 1024))
+  if [[ -e $store ]]; then
+    read -r size blocks < <(stat -c '%s %b' -- "$store")
+    if ((size == new_bytes && blocks * 512 >= new_bytes)); then
+      open_state
+      return
+    fi
+    ((size == old_bytes && blocks * 512 >= old_bytes)) || fail 'unexpected fixed store layout'
+    need_kib=$(((new_bytes - old_bytes) / 1024))
   fi
+  available=$(df --output=avail "$store_dir" | tail -n 1)
+  native=$(windows_disk)
+  ((available <= native)) || available=$native
+  ((available >= reserve_kib + need_kib)) || fail 'not enough backing space to reserve one WSL CI slot'
+  if [[ -e $store ]]; then
+    "$storage" expand 1
+  else
+    "$storage" prepare 1
+  fi
+  read -r size blocks < <(stat -c '%s %b' -- "$store")
+  ((size == new_bytes && blocks * 512 >= size)) || fail 'fixed store allocation failed'
+  check_disk_reserve
   open_state
 }
 
@@ -554,9 +570,10 @@ verify_worker_resources() {
   unit=$(engine_unit "$slot")
   cgroup=$(systemctl show -p ControlGroup --value "$unit")
   [[ -n $cgroup && -d /sys/fs/cgroup$cgroup ]] || fail 'engine cgroup missing'
-  [[ $(<"/sys/fs/cgroup$cgroup/memory.max") == 6442450944 &&
+  [[ $(<"/sys/fs/cgroup$cgroup/memory.high") == "$((WSL_CI_MEMORY_HIGH_GIB * gib_kib * 1024))" &&
+  $(<"/sys/fs/cgroup$cgroup/memory.max") == "$((WSL_CI_MEMORY_MAX_GIB * gib_kib * 1024))" &&
   $(<"/sys/fs/cgroup$cgroup/memory.swap.max") == 0 ]] ||
-    fail 'engine effective memory/swap limits mismatch'
+    fail 'engine memory.high, memory.max or no-swap limit mismatch'
   read -r quota period <"/sys/fs/cgroup$cgroup/cpu.max"
   [[ $quota =~ ^[0-9]+$ && $period =~ ^[0-9]+$ ]] || fail 'engine CPU quota is not numeric'
   ((period > 0 && quota == 3 * period)) || fail 'engine effective CPU quota is not 300%'

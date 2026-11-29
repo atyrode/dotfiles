@@ -107,11 +107,13 @@ user session. Recovery is `wsl --shutdown` followed by starting
 `atyrode-nixos` first; keep other distributions free of logon autostart
 launchers so the managed guest boots alone.
 
-Optional myParcelle small-job CI capacity: as `alex`, run `ci-burst on`,
+Optional myParcelle CI capacity: as `alex`, run `ci-burst on`,
 `ci-burst status`, or `ci-burst off` (best-effort drain) without sudo.
-The WSL runner takes small jobs from PRs, merge groups, and other workflows,
-but not jobs that require `ci-01-heavy`. Fork PRs are disabled. Routing
-labels do not grant privileges or restrict what same-repository code may run.
+The single WSL slot matches ci-01's four engine-backed slots and can run
+PR, merge-group, and scheduled jobs. Fork PRs are disabled. Routing labels
+do not grant privileges. Its worker has a 10 GiB memory pressure threshold,
+a 12 GiB memory cap without swap, and one fixed 16 GiB disk slice. Admission
+leaves 12 GiB of guest RAM and 15 GiB on the Windows drive holding the VHD.
 The root-only verifier must first pass isolation checks and clone a public
 repository with the bundled JavaScript action runtime. ci-01 serves the queue
 with WSL off. Off stops new registrations and waits for busy jobs, but a job

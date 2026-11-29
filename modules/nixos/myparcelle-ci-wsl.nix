@@ -10,7 +10,8 @@ let
   subIdStart = 265536;
   subIdCount = 65536;
   subIdEnd = subIdStart + subIdCount - 1;
-  maxSlots = 4;
+  # The operator requires ten successful jobs before increasing concurrency.
+  maxSlots = 1;
   prefix = "myparcelle-ci-wsl";
   operator = "alex";
   toggleOperations = [
@@ -28,10 +29,13 @@ let
   address = import ../../fleet/machines/wsl/address.nix;
   natProbe = builtins.head address.publicResolvers;
   windowsOnLinkIPv4 = blockedJobIPv4 ++ address.windowsOnLinkAdditionalIPv4;
-  # ci-01 sampled peak: 4.27 GB combined job work/DinD (Keycloak).
-  # At 1.5x plus 5.78 GB of pinned outer images and filesystem overhead,
-  # use a 13 GiB hard slice. See the PR for the browser/typecheck readings.
-  slotDiskGiB = 13;
+  # The real Keycloak job used 11.19 GB including 5.78 GB of base images.
+  # Base plus 1.5x the job writes exceeds the old filesystem's usable bytes.
+  slotDiskGiB = 16;
+  previousSlotDiskGiB = 13;
+  memoryHighGiB = 10;
+  memoryMaxGiB = 12;
+  memoryReserveGiB = 12;
 
   # This is an independent nft table, not a change to WSL's iptables firewall.
   # Cover even IPv4-mapped connections at the packet layer and reject all IPv6.
@@ -183,6 +187,23 @@ let
         exit 0
       fi
 
+      if [[ $action == expand ]]; then
+        [[ $number == 1 && -f $image && ! -L $image ]]
+        old_size=$((control_bytes + ${toString previousSlotDiskGiB} * 1024 * 1024 * 1024))
+        [[ $(stat -c %s "$image") -eq $old_size ]]
+        offsets=$(losetup --list --noheadings --output OFFSET --associated "$image")
+        while read -r offset; do
+          [[ -z $offset || $offset == 0 ]]
+        done <<<"$offsets"
+        # Preserve the control filesystem and the fixed offset of the only
+        # worker. Reserve the tail before committing the new logical size.
+        fallocate --keep-size --offset "$old_size" --length "$((control_bytes + slot_bytes - old_size))" -- "$image"
+        sync "$image"
+        truncate --size "$((control_bytes + slot_bytes))" -- "$image"
+        sync "$image"
+        exit 0
+      fi
+
       if [[ $number == 0 ]]; then
         dir=/var/lib/${prefix}/control
         offset=0
@@ -278,6 +299,10 @@ let
       export WSL_CI_NAT_PROBE=${lib.escapeShellArg natProbe}
       export WSL_CI_METADATA_IPV4=${lib.escapeShellArg address.metadataIPv4}
       export WSL_CI_WINDOWS_ONLINK_IPV4=${lib.escapeShellArg (builtins.toJSON windowsOnLinkIPv4)}
+      export WSL_CI_MEMORY_HIGH_GIB=${toString memoryHighGiB}
+      export WSL_CI_MEMORY_MAX_GIB=${toString memoryMaxGiB}
+      export WSL_CI_MEMORY_RESERVE_GIB=${toString memoryReserveGiB}
+      export WSL_CI_PREVIOUS_DISK_GIB=${toString previousSlotDiskGiB}
       exec ${lib.getExe pkgs.bash} -e -u -o pipefail ${./myparcelle-ci-wsl-control.sh} \
         ${prefix} ${toString maxSlots} ${toString slotDiskGiB} \
         ${
@@ -473,8 +498,8 @@ in
         ExecStart = lib.getExe daemon;
         TimeoutStopSec = "20s";
         Delegate = true;
-        MemoryHigh = "5G";
-        MemoryMax = "6G";
+        MemoryHigh = "${toString memoryHighGiB}G";
+        MemoryMax = "${toString memoryMaxGiB}G";
         MemorySwapMax = 0;
         LimitCORE = 0;
         CPUQuota = "300%";

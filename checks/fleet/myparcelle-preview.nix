@@ -100,13 +100,13 @@ let
                 pass
             else:
                 raise AssertionError("socketpair admitted an external Unix datagram")
+    assert "CREDENTIALS_DIRECTORY" not in os.environ
+    assert not os.path.exists("/control/runtime.env")
     if sys.argv[1] == "build":
-        assert not os.environ["CREDENTIALS_DIRECTORY"]
         with open("/work/src/built", "w") as artifact:
             artifact.write("from build")
     else:
         assert open("/work/src/built").read() == "from build"
-        assert not os.path.exists(os.environ["CREDENTIALS_DIRECTORY"] + "/runtime.env")
         with socket.socket() as ephemeral, socket.socket(socket.AF_UNIX) as private:
             ephemeral.listen()
             private.bind("/socket/app.sock")
@@ -163,13 +163,13 @@ pkgs.testers.runNixOSTest {
     machine.succeed("systemd-run --unit=preview-public -- ip netns exec preview-public ${python} ${public}")
     machine.wait_until_succeeds("nc -w 2 198.51.100.2 9444 | grep -Fx 198.51.100.1")
     machine.fail(f"su - receiver -c 'sudo -n {wrapper} start runtime ../invalid'")
-    machine.succeed(f"install -d -m 2770 -o receiver -g myparcelle-preview-work {stage} " + ' '.join(f"{stage}/{path}" for path in ("src", "build-home", "home", "var", "control")))
+    machine.succeed(f"su - receiver -c 'umask 077; mkdir -m 2700 {stage}; mkdir -m 2770 " + ' '.join(f"{stage}/{path}" for path in ("src", "build-home", "home", "var", "control")) + "'")
     machine.succeed("touch /home/receiver/host-control")
-    machine.succeed(f"printf '%s\\n' 'exec ${python} ${probe} \"$@\"' > {stage}/control/launcher.sh; chmod 644 {stage}/control/launcher.sh")
+    machine.succeed(f"printf '%s\\n' 'exec ${python} ${probe} \"$@\"' | su - receiver -c 'umask 027; cat > {stage}/control/launcher.sh'")
     machine.succeed(f"su - receiver -c 'sudo -n {wrapper} start build ${instance}'")
-    machine.wait_until_succeeds(f"test -f {stage}/src/built && systemctl is-active myparcelle-preview-build@${instance}.service | grep -Fx inactive")
+    machine.wait_until_succeeds(f"test -f {stage}/src/built && test \"$(systemctl show -p ActiveState --value myparcelle-preview-build@{instance}.service)\" = inactive", timeout=60)
     machine.succeed(f"su - receiver -c 'sudo -n {wrapper} start runtime ${instance}'")
-    machine.wait_until_succeeds(f"test -s {stage}/var/ephemeral-port")
+    machine.wait_until_succeeds(f"test -s {stage}/var/ephemeral-port", timeout=60)
     counter = "nft -j list chain ip myparcelle_preview output | jq '[.nftables[].rule?.expr[]? | .counter?.packets // empty] | add'"
     before = int(machine.succeed(counter))
     machine.fail(f"nc -w 2 10.254.253.2 $(cat {stage}/var/ephemeral-port) </dev/null")

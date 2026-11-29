@@ -141,7 +141,7 @@ let
       StandardError = "null";
       # These are staged by the trusted receiver outside candidate mounts.
       # env -i also protects against host-manager environment inherited by Bash.
-      ExecStart = "${closeFds}/bin/close-fds ${pkgs.coreutils}/bin/env -i CREDENTIALS_DIRECTORY=\${CREDENTIALS_DIRECTORY} ${pkgs.bash}/bin/bash --noprofile --norc /control/launcher.sh ${
+      ExecStart = "${closeFds}/bin/close-fds ${pkgs.coreutils}/bin/env -i ${pkgs.bash}/bin/bash --noprofile --norc /control/launcher.sh ${
         if build then "build" else "runtime"
       }";
       RootDirectory = emptyRoot;
@@ -224,9 +224,6 @@ let
       MemoryHigh = "1536M";
       RuntimeDirectory = "myparcelle-preview-app-%i";
       RuntimeDirectoryMode = "0700";
-      # A credential-free proof supplies no file. The trusted launcher refuses
-      # a missing credential outside that explicit locally admitted proof.
-      LoadCredential = "runtime.env:${stage}/runtime.env";
     };
   };
 in

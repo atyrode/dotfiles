@@ -275,7 +275,6 @@ let
         echo 'ci-burst: unprivileged usage: ci-burst on | off | status' >&2
         exit 64
       fi
-      export WSL_CI_PKCHECK=${pkgs.polkit}/bin/pkcheck
       export WSL_CI_NAT_PROBE=${lib.escapeShellArg natProbe}
       export WSL_CI_METADATA_IPV4=${lib.escapeShellArg address.metadataIPv4}
       export WSL_CI_WINDOWS_ONLINK_IPV4=${lib.escapeShellArg (builtins.toJSON windowsOnLinkIPv4)}

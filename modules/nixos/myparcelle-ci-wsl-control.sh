@@ -430,20 +430,11 @@ burst_status() {
 }
 
 verify_toggle_authorization() {
-  local username expected got verb helper command
+  local username got helper command denial
   local -a verbs=(on off status)
   local -a helpers=("$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS")
   local -a forbidden=(verify resume run-slot clean-slot check-disk verification-status storage-status)
   for username in "$WSL_CI_OPERATOR" "$prefix"; do
-    expected=1
-    if [[ $username == "$WSL_CI_OPERATOR" ]]; then expected=0; fi
-    for verb in "${!verbs[@]}"; do
-      got=0
-      # shellcheck disable=SC2016 # Expand the subject PID in the target account.
-      runuser -u "$username" -- bash -c 'exec "$1" --action-id "$2" --process "$$" --detail program "$3"' \
-        bash "$WSL_CI_PKCHECK" "org.atyrode.ci-burst.${verbs[verb]}" "${helpers[verb]}" || got=$?
-      ((got == expected)) || fail "$username toggle authorization for ${verbs[verb]}: expected $expected, got $got"
-    done
     for command in "${forbidden[@]}"; do
       got=0
       runuser -u "$username" -- "$WSL_CI_CLI" "$command" >/dev/null 2>&1 || got=$?
@@ -455,21 +446,25 @@ verify_toggle_authorization() {
       ((got == 64)) || fail "$username passed arguments to ci-burst $command"
     done
   done
-  runuser -u "$WSL_CI_OPERATOR" -- "$WSL_CI_CLI" status ||
+  runuser -u "$WSL_CI_OPERATOR" -- env -u SHELL "$WSL_CI_CLI" status ||
     fail 'unprivileged operator status failed'
   for helper in "${helpers[@]}"; do
+    # runuser supplies the account's shell, which may not be in /etc/shells.
+    # Let pkexec reach polkit rather than mistaking that precheck for a denial.
     # Extra operands make even a mistaken authorization non-mutating.
     got=0
-    runuser -u "$prefix" -- /run/wrappers/bin/pkexec --disable-internal-agent \
-      "$helper" unexpected >/dev/null 2>&1 || got=$?
-    ((got == 127)) || fail "CI identity did not get a pkexec denial for ${helper##*/}"
+    denial=$(runuser -u "$prefix" -- env -u SHELL LC_ALL=C \
+      /run/wrappers/bin/pkexec --disable-internal-agent "$helper" unexpected 2>&1) || got=$?
+    if ((got != 127)) || ! grep -Fq 'Not authorized' <<<"$denial"; then
+      fail "CI identity did not get a polkit authorization denial for ${helper##*/}"
+    fi
     got=0
-    runuser -u "$WSL_CI_OPERATOR" -- /run/wrappers/bin/pkexec --disable-internal-agent \
+    runuser -u "$WSL_CI_OPERATOR" -- env -u SHELL /run/wrappers/bin/pkexec --disable-internal-agent \
       "$helper" unexpected >/dev/null 2>&1 || got=$?
     ((got == 64)) || fail "the root toggle helper accepted an argument: ${helper##*/}"
   done
   got=0
-  runuser -u "$WSL_CI_OPERATOR" -- /run/wrappers/bin/pkexec --disable-internal-agent \
+  runuser -u "$WSL_CI_OPERATOR" -- env -u SHELL /run/wrappers/bin/pkexec --disable-internal-agent \
     "$WSL_CI_CLI" status >/dev/null 2>&1 || got=$?
   ((got == 127)) || fail 'the generic dispatcher was available through pkexec'
   printf '%s\n' 'PASS: polkit grants alex only fixed on/off/status operations and denies the CI UID'

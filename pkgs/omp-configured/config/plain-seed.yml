@@ -4,12 +4,15 @@
 # may change any of these values on the fly, local edits always win over a
 # reseed, and drift is reported by `atyrode apply` instead of overwritten.
 #
-# Decision log: operator settings reviews, 2026-07-11 (issue #61) and 2026-08-20.
+# Decision log: 2026-11-29 — cross-provider routing and unattended defaults.
 
-# Trusted-machine autonomy with the two cheap guardrails kept on: secret
-# obfuscation in outbound requests and copy-on-write task isolation.
+# Trusted-machine autonomy with secret obfuscation in outbound requests and
+# copy-on-write task isolation.
 tools:
   approvalMode: yolo
+bash:
+  # Protect uncommitted work in a shared main checkout.
+  gitGuard: true
 secrets:
   enabled: true
 isolation:
@@ -27,64 +30,74 @@ task:
   # silently killing subagent spawns.
   disabledAgents: []
 
-# Everyday shared roles. Local changes to these leaves survive future
-# reseeding.
+# Workers (task) and review (slow) run on a different provider than the
+# primary agent. Local changes to these roles survive reseeding.
 modelRoles:
-  default: anthropic/claude-sonnet-5-5:medium
-  advisor: anthropic/claude-haiku-5-5:low
+  default: anthropic/claude-opus-5-5:medium
+  advisor: openai-codex/gpt-6.1-terra:low
   smol: anthropic/claude-haiku-5-5:medium
-  slow: anthropic/claude-sonnet-5-5:high
-  task: anthropic/claude-sonnet-5-5:medium
-  plan: anthropic/claude-sonnet-5-5:high
+  slow: openai-codex/gpt-6.2-astra:xhigh
+  task: openai-codex/gpt-6.2-sol:medium
+  plan: anthropic/claude-fable-5-2:xhigh
   tiny: anthropic/claude-haiku-5-5:low
   commit: anthropic/claude-haiku-5-5:low
   widget: anthropic/claude-haiku-5-5:low
   memory: anthropic/claude-haiku-5-5:medium
   vision: anthropic/claude-sonnet-5-5:low
 
-# Cross-provider fallback for shared roles, without premium-tier promotion.
+# Every role's chain reaches the other provider, including the single-entry
+# widget, memory and vision chains. Routing can continue when either provider
+# or just the primary planning model is unavailable.
 retry:
   enabled: true
   modelFallback: true
   fallbackRevertPolicy: cooldown-expiry
-  # Preserve 5% of reported coding-plan quota for emergencies, falling through
-  # sibling accounts and then these model chains before a hard exhaustion.
+  # Fall through to available accounts and then these model chains before
+  # hard exhaustion. Unattended sessions can switch without a prompt.
   usageAwareFallback: true
   usageReservePct: 5
-  usageReservePolicy: confirm
+  usageReservePolicy: auto
   fallbackChains:
     default:
       - openai-codex/gpt-6.2-sol:medium
       - openai-codex/gpt-6.1-terra:medium
-    task:
-      - openai-codex/gpt-6.2-sol:medium
-      - openai-codex/gpt-6.1-terra:medium
-    advisor:
-      - openai-codex/gpt-6-luna:low
-    smol:
-      - openai-codex/gpt-6-luna:medium
-    slow:
-      - openai-codex/gpt-6.2-sol:high
-      - openai-codex/gpt-6.1-terra:high
     plan:
-      - openai-codex/gpt-6.2-sol:high
-      - openai-codex/gpt-6.1-terra:high
+      - openai-codex/gpt-6.2-astra:xhigh
+      - anthropic/claude-opus-5-5:xhigh
+      - openai-codex/gpt-6.2-sol:xhigh
+    slow:
+      - anthropic/claude-opus-5-5:high
+      - openai-codex/gpt-6.2-sol:xhigh
+    task:
+      - openai-codex/gpt-6.1-terra:medium
+      - anthropic/claude-sonnet-5-5:medium
+    smol:
+      - openai-codex/gpt-6.1-terra:low
+    advisor:
+      - anthropic/claude-haiku-5-5:low
     tiny:
       - openai-codex/gpt-6-luna:low
     commit:
       - openai-codex/gpt-6-luna:low
-    vision: []
-    widget: []
-    memory: []
+    widget:
+      - openai-codex/gpt-6-luna:low
+    memory:
+      - openai-codex/gpt-6-luna:medium
+    vision:
+      - openai-codex/gpt-6.2-sol:low
+    # Model-selector key: applies wherever this model is active (plan mode or a
+    # session switched to it by hand) and wins over the role chain. Bare entries
+    # inherit the failing model's thinking level.
+    anthropic/claude-fable-5-2:
+      - openai-codex/gpt-6.2-astra
+      - anthropic/claude-opus-5-5
+      - openai-codex/gpt-6.2-sol
 
-# Advisor on a cheap fast model. xhigh thinking on a per-turn watchdog buys
-# latency, not much review quality. Subagent advisors (17.3.0: per-agent
-# `task.agentAdvisor`, formerly `advisor.subagents`) stay off — they multiply
-# calls and can derail cheap mechanical agents (2026-07 advisor drift cost
-# ~$265/day).
+# A mid-tier, larger-context advisor runs at low effort. It never holds the
+# primary agent's progress while catching up.
 advisor:
   enabled: true
-  syncBacklog: "3"
+  syncBacklog: "off"
 
 autolearn:
   enabled: true
@@ -111,7 +124,7 @@ edit:
 
 # Local-first memory: mnemopi SQLite banks, one global bank so recall works
 # across projects (provenance stays in each memory's metadata). Hosted memory
-# requests use the native memory role (Haiku medium), not smol or tiny.
+# requests use the native memory role, not smol or tiny.
 # Mnemopi consolidation is deterministic (llm_used: false), not an LLM call.
 # Storage never leaves the machine.
 memory:
@@ -119,6 +132,8 @@ memory:
 mnemopi:
   llmMode: smol
   scoping: global
+  # Filter unrelated recalled memories before including them in the session.
+  recallRelevance: auto
   retainEveryNTurns: 3
 providers:
   anthropic:

@@ -21,6 +21,8 @@ runtime=/run/$prefix
 store_dir=/var/lib/$prefix
 store=$store_dir/jobs.img
 state=$store_dir/control
+activation_lease=/run/atyrode-wsl-ci-activation.lock
+activation_inhibit=/run/atyrode-wsl-ci-enabled
 control_kib=$((64 * 1024))
 reserve_kib=$((15 * 1024 * 1024))
 slot_kib=$((slot_disk_gib * 1024 * 1024))
@@ -198,6 +200,7 @@ run_slot() {
   local slot=$1 body response encoded id name
   check_slot "$slot"
   [[ -f $state/on ]] || return 0
+  [[ -f $activation_inhibit ]] || fail 'WSL apply interlock is not active'
   check_disk_reserve
   check_verification
   slot_lock
@@ -390,10 +393,18 @@ deny_packets() {
         '
 }
 
+# An apply holds a shared lease from preflight to completion. No startup or
+# proof may overlap it; once jobs can start the marker survives until drain.
+exclude_activation() {
+  exec 7<"$activation_lease" || fail 'WSL apply interlock is missing'
+  flock -x -n 7 || fail 'atyrode apply is in progress; wait before enabling or verifying WSL CI'
+}
+
 turn_on() {
   local count store_slots bytes blocks slot
   local mode=${1:-on}
   control_lock
+  exclude_activation
   if [[ $mode == resume && ! -f $store ]]; then return 0; fi
   open_state
   if [[ $mode == resume && ! -f $state/on ]]; then return 0; fi
@@ -408,6 +419,7 @@ turn_on() {
   count=$(cpu_memory_slots)
   ((count <= store_slots)) || count=$store_slots
   ((count > 0)) || fail 'no fixed-size slot with WSL CPU and memory headroom'
+  touch "$activation_inhibit"
   systemctl start "$prefix-space-guard.timer"
   touch "$state/on"
   for ((slot = 1; slot <= count; slot++)); do systemctl start "$(slot_unit "$slot")"; done
@@ -475,6 +487,7 @@ turn_off() {
   local -a registration
   control_lock
   if [[ ! -f $store ]]; then
+    rm -f -- "$activation_inhibit"
     printf 'WSL burst off: no store or runners\n'
     return 0
   fi
@@ -521,6 +534,7 @@ turn_off() {
     forget "$slot"
     slot_unlock
   done
+  rm -f -- "$activation_inhibit"
   printf 'WSL burst off: no listening runners\n'
 }
 
@@ -597,10 +611,31 @@ verify_core_suppression() {
   printf '%s\n' 'PASS: crashing runner and privileged child wrote no host core or journal artifact'
 }
 
+verify_apply_interlock() (
+  local result cli=/etc/profiles/per-user/$WSL_CI_OPERATOR/bin/atyrode
+  local invalid_candidate=/run/atyrode-wsl-ci-no-such-candidate
+  [[ ! -e $activation_inhibit && ! -e $invalid_candidate ]] ||
+    fail 'expected an off pool and absent candidate for apply checks'
+  # The candidate cannot activate even if the preflight wrongly permits it.
+  if result=$(runuser -u "$WSL_CI_OPERATOR" -- "$cli" apply wsl --candidate "$invalid_candidate" 2>&1) ||
+    [[ $result != *'WSL CI verification or switch-on is in progress'* ]]; then
+    fail 'atyrode apply did not refuse while the verifier held its lease'
+  fi
+  trap 'rm -f -- "$activation_inhibit"' EXIT
+  touch "$activation_inhibit"
+  if result=$(runuser -u "$WSL_CI_OPERATOR" -- "$cli" apply wsl --candidate "$invalid_candidate" 2>&1) ||
+    [[ $result != *'WSL CI burst is on; run ci-burst off first'* ]]; then
+    fail 'atyrode apply did not require drain before activation'
+  fi
+  printf '%s\n' 'PASS: atyrode apply refuses during verification and until an enabled pool is drained'
+)
+
 verify() {
   local item name endpoint endpoint_key address port gateway4 tcp_before udp_before tcp_after udp_after fingerprint route_state stats slot=1
   local -a reachable=()
   control_lock
+  exclude_activation
+  verify_apply_interlock
   check_host
   check_disk_reserve
   if windows_capacity_ok 1152921504606846976 windows_disk; then fail 'forced low-space guard did not close'; fi
@@ -707,6 +742,7 @@ case ${1:-} in
   resume)
     # Called by a Windows logon task without an interactive WSL terminal.
     turn_on resume
+    exec 7<&-
     control_unlock
     exec sleep infinity
     ;;

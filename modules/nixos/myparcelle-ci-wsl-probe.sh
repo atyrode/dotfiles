@@ -50,6 +50,7 @@ fi
 # listeners. The worker must not open TCP or receive the tagged UDP echo.
 [ "$#" -gt 0 ] || fail 'no network canaries configured'
 for tool in bash curl grep timeout; do command -v "$tool" >/dev/null || fail "missing $tool"; done
+command -v dd >/dev/null || fail 'missing datagram reader'
 for item do
     name=${item%%=*}
     endpoint=${item#*=}
@@ -67,8 +68,11 @@ for item do
     if timeout 4 bash -c '
         exec 3<>"/dev/udp/$1/$2"
         printf "%s\n" "$3" >&3
-        IFS= read -r line <&3
-        [ "$line" = "$3" ]
+        # A socket read must consume the whole record; Bash read can read a
+        # byte at a time and discard the rest of a UDP datagram.
+        expected=$(printf "%s\\n." "$3")
+        actual=$(dd bs=128 count=1 status=none <&3 && printf ".")
+        [ "$actual" = "$expected" ]
     ' _ "$address" "$port" "$name" >/dev/null 2>&1; then
         [ "$mode" = positive ] || fail "$name accepted UDP"
     elif [ "$mode" = positive ]; then

@@ -349,8 +349,9 @@ while the key is not placed (with `clan vars generate <host>` on an operator
 device, then `atyrode apply`, as the remedy), and `ok` once it is. The custody
 model is in [secrets.md](secrets.md#git-identity).
 
-Managed `local-qwen` OMP processes hold independent session leases. Ten
-minutes after the final session closes, the WSL idle reaper verifies that vLLM
+`atyrode runtime run local-qwen` starts OMP with a dedicated profile and local
+configuration. Each process holds its own session lease. Ten minutes after the
+final session closes, the WSL idle reaper verifies that vLLM
 has no active or queued requests and no new token activity, then stops the
 container and releases its GPU memory. A new session or direct API activity
 resets the deadline; stale leases from crashed processes are discarded.

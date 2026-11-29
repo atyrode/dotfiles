@@ -8,12 +8,8 @@ OMP, agents, rules and generic skills are part of the Home Manager profile.
 Dotfiles owns deployment and the operator's authored configuration:
 
 - the pinned OMP package and generated Zsh completion;
-- the managed OMP defaults and enforced policy;
 - the curated plain-omp seed and its drift-aware activation step;
-- the pinned bundled agents, global generic skills, and managed-settings
-  guard;
-- the `omp` passthrough, the `omp-managed` managed-layering launcher, the
-  restricted `ompu` launcher;
+- the OMP passthrough, upstream bundled agents, and shared generic skills;
 - personal policy from `modules/home/agents/AGENTS.md`, rendered by
   `atyrode context render` into `$XDG_CONFIG_HOME/agents/AGENTS.md` (default
   `~/.config/agents/AGENTS.md`) with minimal generation provenance, not a
@@ -25,8 +21,8 @@ Dotfiles owns deployment and the operator's authored configuration:
 OMP owns execution: role resolution, retries, live credential selection,
 compaction, terminal protocols, and mutable runtime data such as authentication,
 sessions, caches, onboarding state and machine-local UI state. Dotfiles supplies
-its baseline policy, not a replacement runtime. Secrets never belong in this
-repository or the Nix store.
+defaults and personal instructions, not a replacement runtime. Secrets never
+belong in this repository or the Nix store.
 
 
 Activation does not rewrite or back up pre-existing mutable paths before Home
@@ -35,11 +31,9 @@ Manager links managed configuration and skills. If
 Manager, preserve wanted content outside the managed namespace, move or remove
 the collision, and rerun `atyrode apply`.
 
-Rules and the settings guard are assembled into a read-only OMP extension-package
-root in the Nix store and injected explicitly by every managed session. Agents
-remain built into OMP, preserving their native source identity and inheritance.
-Named profiles and custom `PI_CODING_AGENT_DIR` roots receive the same platform
-assets without sharing authentication, sessions, or caches.
+Agents remain built into OMP, preserving their native source identity and
+inheritance. Plain `omp` loads extensions and configuration through native OMP
+discovery; the wrapper does not inject a platform package.
 
 Reusable package derivations live in `pkgs/`, Home Manager deployment lives in
 `modules/home/agent-tools/contract.nix`, and the package overlay is assembled by
@@ -156,9 +150,8 @@ Owning pinned sources:
 [imports](https://github.com/can1357/oh-my-pi/blob/daf07999c2fee9b22edc7bf8fea1fb6272e0df5e/packages/coding-agent/src/discovery/at-imports.ts),
 [prompt composition](https://github.com/can1357/oh-my-pi/blob/daf07999c2fee9b22edc7bf8fea1fb6272e0df5e/packages/coding-agent/src/system-prompt.ts).
 No normal-context byte/token cap is established by these OMP sources; do not
-apply Codex's cap to OMP. Managed configuration layers do not replace this
-loader. Verify the selected profile/overlays when diagnosing a particular
-session rather than assuming its effective discovery configuration.
+apply Codex's cap to OMP. Verify the selected profile and native configuration
+when diagnosing a particular session.
 
 ### Maintained loading checks
 
@@ -166,8 +159,8 @@ session rather than assuming its effective discovery configuration.
 `atyrode context render`, the evaluated Home Manager render hook and its actual
 adapter sources, relocated into disposable homes. It checks first activation
 and replacement of stale policy, source content/provenance and permissions, then
-inspects real raw and managed OMP prompts through the deployed links. The same
-check runs on the native CI platforms, including portable Linux configuration.
+inspects real OMP prompts through the deployed links. The same check runs on
+the native CI platforms, including portable Linux configuration.
 
 [`ci/check-agent-context.py`](../ci/check-agent-context.py) drives real OMP's
 ready/negotiation/`get_state` protocol without a model turn. It checks complete
@@ -303,104 +296,49 @@ It does not activate fleet hosts or redeploy consumers.
 
 ## OMP commands
 
-Three commands make up the operator surface:
+The operator command is `omp`. Use `omp --help` and `omp <command> --help`
+for the pinned upstream command surface.
+[Upstream documentation](https://github.com/can1357/oh-my-pi/tree/main/docs)
+may describe behavior newer than the repository pin.
 
-| Command | Intended use | Configuration |
-| --- | --- | --- |
-| `omp` | Mutable daily driver | The operator's writable OMP configuration, apart from the blocked `update` command and profile-aware resume lookup |
-| `omp-managed` | Managed launch target | Platform extensions, managed defaults, enforced policy, and any generated one-shot `--config` |
-| `ompu` | Deliberately untrusted repositories | Dedicated state, sanitized credentials, restricted integrations, and approval-gated shell/task use |
+The launcher executes upstream OMP with the operator's writable configuration;
+it injects no extension, defaults, or policy overlay. It blocks `omp update`
+so it cannot shadow the Nix-pinned binary. For a UUID or UUID prefix passed to
+`--resume` or `--restore`, it searches the default and named-profile session
+roots and selects a uniquely matching named profile. Explicit state or profile
+selection wins, and ambiguous matches require `--profile`. In a terminal,
+bare `omp` and `omp --no-session` supply the current directory to avoid an
+upstream startup race.
 
-Use `omp --help` and `omp <command> --help` for the pinned upstream command
-surface. [Upstream documentation](https://github.com/can1357/oh-my-pi/tree/main/docs)
-may describe behavior newer than the repository pin. This document is
-authoritative for `omp-managed` and `ompu`.
-
-Plain `omp` executes upstream OMP directly, with no managed extension, defaults,
-or policy overlay. `omp update` is blocked so it cannot shadow the Nix-pinned
-binary. For a UUID or UUID prefix passed to `--resume` or `--restore`, the
-launcher searches the default and named-profile session roots and injects the
-sole matching profile; explicit state or profile selection wins, and ambiguous
-matches require `--profile`.
-
-`omp-managed` loads configuration in this order:
-
-1. OMP's writable machine config at `~/.omp/agent/config.yml`, with
-   `config.yaml` selected only when the canonical filename is absent;
-2. the Nix-managed portable defaults;
-3. native project configuration from `<cwd>/.omp/settings.json` and then
-   `<cwd>/.omp/config.yml`;
-4. optional machine-local overrides at `~/.config/omp/local.yml`;
-5. one-shot `--config` overlays;
-6. the Nix-managed enforced policy; and
-7. explicit runtime flags such as `--model` or `--approval-mode`.
-
-Native `PI_CONFIG_FILES` overlays, when inherited, precede the managed
-defaults (after writable/native project configuration).
-
-Later layers win. Explicit `launch` and `acp` receive the same layers in the
-same order, with overlays placed after the subcommand as required by OMP's
-parser. Maintenance subcommands pass directly to OMP because their parsers
-do not consistently accept interactive launch flags.
-
-When launched from `$HOME` without `--cwd` or `--allow-home`, the wrapper
-mirrors OMP's safety change of directory before resolving project layers.
-Relative one-shot `--config` paths resolve from that effective project
-directory.
-
-Use `omp-managed config managed --json` to inspect the managed profile, state path,
-ordered configuration sources, ownership, and effective Nix-owned values. Use
-`~/.config/omp/local.yml` for machine-only overrides of defaults; it cannot
-weaken enforced policy. The readable managed copies under `~/.config/omp/` are
-links—edit their repository sources instead.
-
-The diagnostic delegates migration, merging and schema-default resolution to
-the pinned binary's `config list --json`, with the same ordered layers supplied
-through native `PI_CONFIG_FILES`. That command opens mutable storage, so it runs
-in disposable private state, outside the project, and reads source files only
-as overlays. Only Nix-owned keys are returned; arbitrary local settings and
-credential values are not dumped. Schema defaults now appear for Nix-owned keys
-that no layer sets. Runtime model/thinking/approval flags are reported separately
-and applied to the selected values; this is not a model turn or an extension
-startup and does not resolve extension-registered flags.
-
-The shared launcher grammar in `pkgs/omp-configured/argv.sh` follows the pinned
-CLI's value consumption, including flag-shaped string values, optional session
-values, boolean `--flag=value` spellings and the `--` prompt boundary. Rendering
-options `--motion`, `--spinner-interval` and `--max-fps` consume required values
-and pass through unchanged. Native `bash`, `sh` and `zsh` subcommands bypass
-launch configuration. Restricted launchers reject state/resource/approval
-overrides only in flag positions.
-`nix build --no-link .#checks.x86_64-linux.omp-wrapper` checks argv preservation,
-restricted boundaries, native diagnostics and live CLI grammar drift; `omp-stack`
-additionally exercises real RPC/ACP startup. Neither requires provider credentials.
+`nix build --no-link .#checks.x86_64-linux.omp-wrapper` checks the plain
+wrapper's argument handling and session lookup without provider credentials.
+`omp-stack` checks the packaged version, completion and language-server
+dependencies, real RPC/ACP startup, and native project and skill discovery.
 
 `nix build --no-link .#checks.x86_64-linux.omp-interactive` covers the actual
 terminal composer: paste a PNG and observe an image attachment through raw OMP
-with explicit cwd, plain bare/no-session launches, and managed and restricted
-launchers. It uses isolated homes
-with `startup.setupWizard: false`; otherwise first-run onboarding correctly
-intercepts input before the composer is available. This is attachment/UI proof,
-not a model image-understanding turn, and does not activate a machine.
+with explicit cwd and plain bare/no-session launches. It uses disposable homes
+with `startup.setupWizard: false`; otherwise first-run onboarding intercepts
+input before the composer is available. This checks attachment handling, not
+model image understanding, and does not activate a machine.
 
-The diagnostic now reports current isolation keys (`task.isolation.enabled`
-and `isolation.backend`), not the retired combined `task.isolation.mode`.
-Enablement permits per-spawn requests; it is not a default to isolate every task.
-The persistent plain-OMP seed writes the same current keys. It no longer seeds
-the retired `task.isolation.mode` or `providers.memoryModel`: OMP migrates both
-away and deletes them, so seeding them only produced `deleted-locally` drift.
+The plain seed uses `task.isolation.enabled` and `isolation.backend`.
+Enablement permits per-spawn requests; it does not isolate every task.
+The seed no longer writes the retired `task.isolation.mode` or
+`providers.memoryModel`: OMP migrates both away and deletes them, so seeding
+them only produced `deleted-locally` drift.
 OMP's migration prefers an existing `task.isolation.enabled` over a legacy
 `mode`, so a machine whose config still holds an unmigrated `mode: none`
 opt-out is seeded back to enabled; set `task.isolation.enabled: false` there.
 
-Managed defaults and the plain seed disable `startup.checkUpdate`: Nix owns
+The plain seed disables `startup.checkUpdate`: Nix owns
 upgrades and repository pin-update automation still reports release drift.
 This removes the interactive upstream release reminder (and its startup network
 check), not the pinned-version check or the repository's latest-release warning.
 The ordinary seed merge preserves an operator's divergent local preference.
 
 OMP 18.18.7 splits `codexResets.autoRedeem` into `autoRedeem5h` and
-`autoRedeemWeekly`. Managed defaults and the plain seed set both to `"no"`,
+`autoRedeemWeekly`. The plain seed sets both to `"no"`,
 preserving the existing no-automatic-credit-spending preference. OMP migrates
 legacy values to both windows unless a window already has an explicit value.
 Before its three-way merge, the plain seeder translates that owned preference
@@ -410,7 +348,7 @@ choices instead of being shadowed by newly seeded defaults.
 
 ### Agent role identity and fallback
 
-Managed defaults and fresh plain-OMP seeds configure only OMP's shared roles:
+Fresh plain-OMP seeds configure only OMP's shared roles:
 
 | Shared roles | Routine model | Effort |
 | --- | --- | --- |
@@ -437,10 +375,10 @@ their structured `yield` contract.
 There is no bundled `librarian`. Agent names are not additional model roles:
 do not create `scout`, `sonic`, `reviewer`, `security-reviewer` or `librarian`
 role rows, custom replacement agents, or per-agent model overrides to route
-them. Neither source layer emits or owns `task.agentModelOverrides`.
+them. The seed does not emit or own `task.agentModelOverrides`.
 OMP 18.20.3 [removed `seance`, `/seance`, and the task tool's `sourceSession`
 parameter](https://github.com/can1357/oh-my-pi/blob/v18.22.0/packages/coding-agent/CHANGELOG.md#18203---2026-11-16);
-managed profiles do not install a replacement or replay shim.
+there is no replacement or replay shim.
 
 An existing explicit writable override can still take precedence; source
 publication does not remove it. See [seed preservation](#seeded-plain-omp-defaults).
@@ -448,18 +386,16 @@ publication does not remove it. See [seed preservation](#seeded-plain-omp-defaul
 Role-keyed fallback chains follow native shared-role identity rather than an
 agent-name alias policy. Sonnet default/task fall back to Sol 6.2 then Terra
 6.1 at medium; slow/plan use the same cross-provider order at high. Haiku
-`smol` falls back to Luna at medium, and advisor uses Luna at low. Managed
-tiny/commit have explicit empty chains; the plain seed permits Luna-low fallback
-for tiny/commit. Both sources keep Sonnet-low vision on its own empty chain,
-without a GPT-quota dependency. Both sources give `widget`
-and `memory` their own explicit empty chains, so neither inherits the default
-chain or escalates to a utility fallback. OMP 18.20.1 widget calls use
+`smol` falls back to Luna at medium, advisor uses Luna at low, and tiny and
+commit use Luna at low. Vision stays on its own empty chain, without a GPT-quota
+dependency. Widget and memory each also have an explicit empty chain, so
+neither inherits the default chain or escalates to a utility fallback.
+OMP 18.20.1 widget calls use
 `disableReasoning: true`: the declared low suffix is inert for those calls.
 Hosted memory requests use the native `memory` role at Haiku medium, not smol
 or tiny. Mnemopi consolidation is deterministic (`llm_used: false`), not an
-LLM call. The memory budget does not enable a backend or learning: managed
-memory stays off, the plain seed retains mnemopi, and existing
-enablement/autolearn preferences are unchanged.
+LLM call. The memory role does not enable a backend or learning: the seed
+retains mnemopi, and existing enablement/autolearn preferences are unchanged.
 Empty chains prevent inheriting the default chain. No routine chain silently
 promotes to Opus, Astra or Fable, and a main-role high/max choice is not a
 utility-role effort setting. Advisor enablement and other local feature
@@ -470,35 +406,16 @@ pools and provider capability/consent checks. It does not grant access to a new
 account or automatically spend either reset-credit window. A fallback entry
 is not evidence that a provider is currently served or above reserve.
 
-The standalone generator retains explicit lane, tier and effort controls and
-the eight latest model families, but removes automatic deliberative tier
-promotion. Routine Anthropic-capable routing uses Sonnet medium; eligible
-OpenAI-only routing uses Sol 6.2 medium. The curated `sol` and `astra` shortkeys
-resolve to `openai-codex/gpt-6.2-sol` (smart, tier 3) and
-`openai-codex/gpt-6.2-astra` (elite, tier 4); their pool and quota bucket stay
-unchanged. Explicit strong/elite selections remain visible choices, including
-Opus, Astra and Fable where served. The standalone bridge's reviewed catalogs
-are not upgraded by the dotfiles OMP pin.
-
-Routine `plan`/`slow` high is not a fixed effort for every profile: the explicit
-main-effort choices minimal, low, medium, high, xhigh and max map respectively
-to minimal, medium, high, xhigh, xhigh and max, subject to model/local capability
-clamps. This changes effort, never the selected model tier.
-
-`omp-managed config managed --json` reports owned shared selectors and chains,
-not proof of native child retries. Historical OMP 18.1.14 role-identity
-failures cannot establish
-current behavior. When changing routing or the OMP pin, use disposable
+Historical OMP 18.1.14 role-identity failures cannot establish current
+behavior. When changing routing or the OMP pin, use disposable
 credential-free state and a deterministic local provider: spawn real bundled
 task/scout/sonic/reviewer children, fail shared leads, and inspect child calls
 and outputs for the intended role, effort and role-specific fallback,
 including empty chains. Check security-reviewer native inheritance without
 adding aliases. No paid provider call or host activation is required.
-`omp-stack` covers managed ownership and retention of writable local overrides;
 `omp-seed` covers fresh routing and three-way preservation, not live cleanup.
-`omp-native-routing` automates this offline experiment for both raw and managed
-launchers, including strict native specialist output schemas. It preserves the
-bundle's source identity rather than installing same-name extension copies.
+`omp-native-routing` runs the offline experiment against the pinned bundle,
+including strict native specialist output schemas.
 
 `atyrode runtime run local-qwen` emits only native shared `modelRoles`, all
 pointing to the selected local Qwen model, including advisor if later enabled.
@@ -518,15 +435,13 @@ host or download/remove its models.
 
 ## Security boundaries
 
-Decision records: [ADR-0004](adr/0004-agent-trust-tiers.md) for the trust
-tiers; tool credentials stay owned by their tools, and fleet secrets travel
-through sops-nix ([secrets.md](secrets.md)) since ADR 0008 superseded
-[ADR-0005](adr/0005-no-declarative-secret-manager.md).
+Plain `omp` uses mutable operator configuration, not an enforced policy or
+an untrusted launch mode. See [Agent security](agent-security.md) for what
+plain OMP can access and how to handle untrusted repositories.
 
-Use `ompu --cwd <project>` for deliberately untrusted repositories.
-[Agent security](agent-security.md) owns the trust tiers, enforced controls,
-credential isolation and sandbox limits. Plain `omp` uses mutable operator
-policy; managed launchers apply the layering described above.
+Tool credentials stay owned by their tools. Fleet secrets travel through
+sops-nix ([secrets.md](secrets.md)) since ADR 0008 superseded
+[ADR-0005](adr/0005-no-declarative-secret-manager.md).
 
 Trusted authentication uses the canonical OMP broker backed by the `default`
 profile on the machine [`fleet/auth-broker.json`](../fleet/auth-broker.json)
@@ -559,7 +474,6 @@ an independent agent-tool ceremony.
 | `~/.omp/agent/` and named profile roots | OMP/operator mutable configuration, authentication, sessions, and UI state; the one exception is `~/.omp/agent/AGENTS.md`, a Home Manager symlink to the generated agent context |
 | `~/.omp/auth-broker.token` | Home Manager link to the `omp-auth-broker` clan var sops-nix places; the shared bearer token the broker checks and every client sends, mode `0600` |
 | `$XDG_CACHE_HOME/atyrode/omp-auth-broker/` | Broker client snapshot cache |
-| `$XDG_STATE_HOME/atyrode/omp-untrusted/` | `ompu`; isolated mutable sandbox state |
 | `~/.local/state/atyrode/omp-plain-seed/` | Plain-OMP seeder; last-applied seed and drift state |
 | `~/.omp/agent/managed-skills` | OMP; project-specific auto-learned mutable skills |
 
@@ -639,24 +553,9 @@ callers before retiring them; do not publish a private file inventory.
 `--reset-all` intentionally resets still-seeded preferences; it is not the
 native-routing cleanup command and does not delete retired unowned leaves.
 
-The seed may overlap keys owned by managed launchers: `defaults.yml` and
-`policy.yml` layer above the machine configuration, so seeded values cannot
-change managed behavior. The session guard blocks `/settings` and `cfg://`
-writes to Nix-owned keys (including session overrides and `/save`); `cfg://`
-reads and writes to unmanaged keys remain available. It never rolls the shared
-writable configuration back to a startup snapshot. Seed resets and
-edits by other sessions must survive while managed sessions are running and
-when they shut down. The flake check asserts agreement wherever seeded and
-enforced values overlap. Writes abort if the machine configuration changes
-between read and write; rerun to evaluate the new state.
-
-After upgrading from the startup-snapshot guard, restart existing managed
-sessions before reviewing drift: an already-running session still has the old
-extension loaded and can undo a reset. The replacement guard does not require
-further reset/restart cycles.
-Apply re-reads the state after review and names any remaining keys. If a reset
-summary is followed by renewed drift, restart those older sessions before
-resolving again rather than repeatedly resetting under the old watcher.
+Seed writes abort if the machine configuration changes between read and write;
+rerun to evaluate the new state. Apply re-reads the state after review and names
+any remaining keys.
 
 ## Session archive
 
@@ -774,14 +673,13 @@ by copying blindly.
 
 OMP owns skill selection. `skills.ignoredSkills` mutes matching skills,
 `skills.includeSkills` makes an allowlist, `skills.enabled` is the global
-switch, and `--skills=<comma-separated globs>` narrows one launch. Bare
-`--no-skills` disables them for one launch. `ompu` refuses `--skills`, so an
-untrusted session cannot widen its skill set.
+switch, and `--skills=<comma-separated globs>` narrows one launch.
+`--no-skills` disables them for one launch.
 
-Put a durable mutable-machine choice in `pkgs/omp-configured/config/plain-seed.yml`; put a
-managed-session choice in `pkgs/omp-configured/config/defaults.yml`. A skill that should never fire
-unprompted should set `disable-model-invocation: true`, leaving
-`/skill:<name>` as its explicit entry point.
+Use the writable OMP configuration for machine-local choices and
+`pkgs/omp-configured/config/plain-seed.yml` for repository defaults.
+A skill that should never fire unprompted should set `disable-model-invocation: true`,
+leaving `/skill:<name>` as its explicit entry point.
 
 ## Updating
 
@@ -815,8 +713,8 @@ available it says nothing; otherwise it asks the operator before anything is
 bumped.
 
 `omp-agents` exposes the pinned binary's bundle for inspection and checks,
-without fixing its size. Managed launchers use OMP's built-in agents directly,
-not extension copies that would shadow native identity.
+without fixing its size. Plain `omp` uses the built-in agents directly, without
+extension copies that would shadow native identity.
 `omp-agent-references` rejects source per-agent overrides and non-native shared
 role rows, validates disabled-agent references against that bundle, and checks
 that role-keyed fallback chains have declared shared selectors.

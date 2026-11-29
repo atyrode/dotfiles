@@ -156,9 +156,8 @@ let
             repository = home / "repository"
             check.put(repository / "AGENTS.md", root)
             (repository / ".git").mkdir()
-            for executable, managed in (("${lib.getExe pkgs.omp}", False),
-                                        ("${pkgs.omp-configured}/bin/omp-managed", True)):
-                with check.Rpc(executable, home, repository, managed=managed, config_home=config_home) as rpc:
+            for executable in ("${lib.getExe pkgs.omp}", "${lib.getExe pkgs.omp-configured}"):
+                with check.Rpc(executable, home, repository, config_home=config_home) as rpc:
                     check.check_prompt(rpc.prompt(), [("activated personal", personal), ("root", root)],
                                        common=common)
             print("ok: actual context activation and adapters: " + item["name"], flush=True)
@@ -166,8 +165,6 @@ let
         # The same reusable runner used by consumer policy actions; here its
         # personal input is an actual packaged render, not a prose fixture.
         check.exercise("${lib.getExe pkgs.omp}", root, check.document(reference_path), common)
-        check.exercise("${pkgs.omp-configured}/bin/omp-managed", root,
-                       check.document(reference_path), common, managed=True)
   '';
 in
 pkgs.runCommand "check-omp-context"

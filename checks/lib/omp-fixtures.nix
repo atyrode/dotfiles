@@ -1,10 +1,6 @@
 { lib, pkgs }:
 
 let
-  defaultsConfig = ../../pkgs/omp-configured/config/defaults.yml;
-  policyConfig = ../../pkgs/omp-configured/config/policy.yml;
-  untrustedConfig = ../../pkgs/omp-configured/config/untrusted.yml;
-  yoloConfig = ../../pkgs/omp-configured/config/yolo-session.yml;
   stubOmp =
     pkgs.runCommand "omp-stub"
       {
@@ -17,10 +13,6 @@ let
             mkdir -p "$out/bin" "$out/share/zsh/site-functions"
             cat > "$out/bin/omp" <<'EOF'
         #!${pkgs.runtimeShell}
-        # Diagnostics delegate to the real pinned resolver, not an emulation.
-        if [[ "$*" == "config list --json" ]]; then
-          exec ${lib.getExe pkgs.omp} "$@"
-        fi
         if [[ " $* " == *" auth-broker serve "* ]]; then
           printf '%s\n' "$@" >> "''${BROKER_STUB_LOG:?}"
           trap 'exit 0' INT TERM
@@ -192,13 +184,8 @@ in
     brokerTokenFile
     configuredStub
     darwinAgentTools
-    defaultsConfig
     evalAgentTools
     linuxAgentTools
     linuxClientAgentTools
-    policyConfig
-    stubOmp
-    untrustedConfig
-    yoloConfig
     ;
 }

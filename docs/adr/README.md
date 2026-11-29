@@ -35,8 +35,9 @@ to this repository.
 | [0001](0001-capability-based-host-composition.md) | Capability-based host composition |
 | [0002](0002-home-manager-primary-authority.md) | Home Manager as primary authority; minimal system layer |
 | [0003](0003-layered-package-ownership.md) | Layered package ownership |
-| [0004](0004-agent-trust-tiers.md) | Agent trust tiers and restricted untrusted execution |
+| [0004](0004-agent-trust-tiers.md) | Agent trust tiers and restricted untrusted execution (proposed replacement: ADR 0009) |
 | [0005](0005-no-declarative-secret-manager.md) | No declarative secret manager until a concrete secret needs it (superseded by ADR 0008: sops-nix) |
-| [0006](0006-managed-layering-over-profiles.md) | Managed layering and seeding over curated profiles |
+| [0006](0006-managed-layering-over-profiles.md) | Managed layering and seeding over curated profiles (proposed OMP replacement: ADR 0009) |
 | [0007](0007-explicit-generation-cleanup.md) | Explicit, policy-driven generation and store cleanup |
 | [0008](0008-fleet-shape-and-substrate.md) | Fleet shape, substrate, and the road there (supersedes 0005) |
+| [0009](0009-plain-omp-only.md) | Ship only the plain OMP launcher (proposed) |

@@ -45,7 +45,7 @@ pkgs.runCommand "check-atyrode-runtime"
     # The local model reserves its full maximum response plus tokenizer/tool
     # envelope headroom. Otherwise OMP's default 15% reserve compacts too late:
     # 150000 input+output capacity minus 32768 output is only 117232 input.
-    # Generate the managed OMP profiles with the packaged runtime helper and
+    # Generate the dedicated OMP profile with the packaged runtime helper and
     # assert the emitted YAML contracts instead of pinning its heredoc source.
     runtime_helper=${atyrode}/libexec/atyrode-runtime
     runtime_profile_data="$TMPDIR/runtime-profile-data"

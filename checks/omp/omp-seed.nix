@@ -2,7 +2,6 @@
 
 let
   seedConfig = ../../pkgs/omp-configured/config/plain-seed.yml;
-  policyConfig = ../../pkgs/omp-configured/config/policy.yml;
 in
 pkgs.runCommand "check-omp-seed"
   {
@@ -21,38 +20,9 @@ pkgs.runCommand "check-omp-seed"
     }
 
     seed='${seedConfig}'
-    policy='${policyConfig}'
 
     # The seed must parse and stay a mapping.
     yq eval '.' "$seed" >/dev/null || fail "plain-seed.yml is not valid YAML"
-
-    # Where the seed overlaps enforced policy, the values must agree so plain
-    # omp is never seeded weaker (or differently) than managed launchers are
-    # forced. The shared-leaf count is asserted non-zero so this can never
-    # silently become vacuous.
-    seed_json="$(yq eval -o=json '.' "$seed")"
-    policy_json="$(yq eval -o=json '.' "$policy")"
-    overlap="$(jq -n --argjson seed "$seed_json" --argjson policy "$policy_json" '
-      def haspath($doc; $p):
-        $doc
-        | try (reduce ($p[:-1])[] as $k (.; .[$k]) | (type == "object") and has($p[-1]))
-          catch false;
-      [ $policy
-        | paths as $p
-        | select((($p | map(type) | any(. == "number")) | not)
-                 and (($policy | getpath($p) | type) != "object"))
-        | $p ] as $pleaves
-      | { shared: [ $pleaves[] as $p
-            | if haspath($seed; $p) then ($p | join(".")) else empty end ],
-          mismatched: [ $pleaves[] as $p
-            | if haspath($seed; $p) and (($seed | getpath($p)) != ($policy | getpath($p)))
-              then ($p | join("."))
-              else empty
-              end ] }')"
-    [ "$(jq -r '.shared | length' <<<"$overlap")" != 0 ] \
-      || fail "seed/policy overlap assertion is vacuous: no shared leaves found"
-    [ "$(jq -r '.mismatched | length' <<<"$overlap")" = 0 ] \
-      || fail "seed disagrees with enforced policy on: $(jq -r '.mismatched | join(", ")' <<<"$overlap")"
 
     # Scenario: dry run on a pristine machine writes nothing at all — not
     # even the state directory or lock file.

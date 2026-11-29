@@ -16,9 +16,9 @@ not in a checklist.
 | [atyrode.md](atyrode.md) | What the `atyrode` CLI promises: the mutation boundary, what reaches the terminal, and where its identities and surfaces come from (`atyrode --help` is the syntax) |
 | [secrets.md](secrets.md) | Secrets and their audience: sops-nix, the operator and machine identities, enrolment and revocation |
 | [tern-workspace.md](tern-workspace.md) | Private Tern workspace: service ownership, DNS, device enrollment, verification and recovery |
-| [agent-tools.md](agent-tools.md) | OMP launchers, shared authentication, agents, and rules |
+| [agent-tools.md](agent-tools.md) | Plain OMP, seeded defaults, shared authentication, bundled agents, and skills |
 | [`tui-visual-verification`](../modules/home/agents/skills/tui-visual-verification/SKILL.md) | Headless TUI verification — character-exact geometry, data-dependent responsive contracts, and conditional pixel inspection |
-| [agent-security.md](agent-security.md) | Trust tiers and the managed OMP policy for untrusted content |
+| [agent-security.md](agent-security.md) | Plain OMP's authority and precautions for untrusted repositories |
 | [shell.md](shell.md) | The interactive shell surface (a launcher, not a dev environment) |
 | [codex-state.md](codex-state.md) | Codex mutable configuration and the one-time defaults seed |
 | [adr/](adr/README.md) | Architecture decision records — the *why* behind the conventions above |

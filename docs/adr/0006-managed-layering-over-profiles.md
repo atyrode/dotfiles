@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-07-14
+- Proposed OMP replacement: [0009](0009-plain-omp-only.md); the Codex seed decision remains unchanged.
 
 ## Context
 

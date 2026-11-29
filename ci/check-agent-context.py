@@ -43,8 +43,9 @@ NESTED = (
 )
 PROFILE = "Context acceptance: named profile body 3c985bf8.\n"
 OVERRIDE = "Context acceptance: explicit agent directory body 5c9ca737.\n"
-CLAUDE = "Context acceptance: shadowed Claude body a52f178a.\n"
-CODEX = "Context acceptance: shadowed Codex body 716ca833.\n"
+CLAUDE = "Context acceptance: foreign Claude user body a52f178a.\n"
+CODEX = "Context acceptance: foreign Codex user body 716ca833.\n"
+PROJECT_CLAUDE = "Context acceptance: project Claude body e772842d.\n"
 CHANGED = "Context acceptance: new process revision 9e8107c5.\n"
 
 
@@ -106,13 +107,13 @@ def clean_environment(home, config_home=None):
 
 class Rpc:
     def __init__(self, executable, home, cwd, *, profile=None, agent_dir=None,
-                 user_adapters=False, config_home=None):
+                 legacy_user_adapters=False, config_home=None):
         self.executable = executable
         self.home = Path(home)
         self.cwd = Path(cwd)
         self.profile = profile
         self.agent_dir = agent_dir
-        self.user_adapters = user_adapters
+        self.legacy_user_adapters = legacy_user_adapters
         self.config_home = config_home
         self.process = None
         self.selector = selectors.DefaultSelector()
@@ -141,7 +142,7 @@ class Rpc:
                 "startup": {"checkUpdate": False},
                 "marketplace": {"autoUpdate": False},
                 "mcp": {"enabled": False},
-                **({"enabledProviders": ["claude", "codex"]} if self.user_adapters else {}),
+                **({"enabledProviders": ["claude", "codex"]} if self.legacy_user_adapters else {}),
             }))
             args = [str(self.executable), "--mode", "rpc", "--no-session", "--no-tools",
                     "--no-lsp", "--no-title", "--no-skills", "--no-rules", "--no-extensions",
@@ -390,20 +391,25 @@ def exercise(executable, root, personal, common):
         inspect("outside repository", outside, [("personal", personal)],
                 [("repository", root), ("common", common), ("nested", NESTED)])
 
-        # Distinct opt-in adapters defeat whole-file deduplication: native user
-        # precedence must exclude both, not merely collapse identical documents.
+        # Distinct adapter bodies cannot be hidden by whole-file deduplication.
+        # The legacy opt-in no longer enables foreign user guidance, even when
+        # OMP has no native user document.
         for adapter, body in ((ADAPTERS[1], CLAUDE), (ADAPTERS[2], CODEX)):
             (home / adapter).unlink()
             put(home / adapter, body)
-        inspect("native user precedence", absent=[("Claude adapter", CLAUDE), ("Codex adapter", CODEX)],
-                user_adapters=True)
+        foreign_user = [("Claude user adapter", CLAUDE), ("Codex user adapter", CODEX)]
+        inspect("native user guidance with foreign adapters present",
+                absent=foreign_user, legacy_user_adapters=True)
         (home / ADAPTERS[0]).unlink()
-        inspect("opted-in Claude fallback", ordered=[("Claude", CLAUDE), ("root", root)],
-                absent=[("personal", personal), ("Codex", CODEX)], user_adapters=True)
-        (home / ADAPTERS[1]).unlink()
-        inspect("opted-in Codex fallback", ordered=[("Codex", CODEX), ("root", root)],
-                absent=[("personal", personal), ("Claude", CLAUDE)], user_adapters=True)
+        inspect("legacy opt-in does not load foreign user guidance",
+                ordered=[("root", root)], absent=[("personal", personal), *foreign_user],
+                legacy_user_adapters=True)
         (home / ADAPTERS[0]).symlink_to(home / ".config/agents/AGENTS.md")
+
+        claude_project = repository / "claude-project"
+        put(claude_project / ".claude/CLAUDE.md", PROJECT_CLAUDE)
+        inspect("project Claude guidance still loads", cwd=claude_project,
+                ordered=base + [("project Claude guidance", PROJECT_CLAUDE)], absent=foreign_user)
 
         with Rpc(executable, home, repository) as rpc:
             check_prompt(rpc.prompt(), base, common=common)

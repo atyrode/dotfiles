@@ -26,6 +26,8 @@
     username = "alex";
     homeDirectory = "/home/alex";
     hostname = "wsl";
+    # Ed25519 key fingerprint verified on the WSL console by the operator.
+    sshHostPublicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDwTFrpGFhgCTCCYVKGObDv9dXZUdVjD63qF0WB7KV5t";
     capabilities = [
       "base"
       "development"

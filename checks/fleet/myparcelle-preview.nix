@@ -68,9 +68,17 @@ pkgs.testers.runNixOSTest {
       isNormalUser = true;
       uid = 1000;
     };
-    networking.interfaces.lo.ipv4.addresses = [ { address = address.ipv4; prefixLength = 32; } ];
+    networking.interfaces.lo.ipv4.addresses = [
+      {
+        address = address.ipv4;
+        prefixLength = 32;
+      }
+    ];
     services.resolved.enable = true;
-    environment.systemPackages = [ pkgs.curl pkgs.netcat ];
+    environment.systemPackages = [
+      pkgs.curl
+      pkgs.netcat
+    ];
     systemd.services.fixture-preview-target = {
       after = [ "network-online.target" ];
       wants = [ "network-online.target" ];

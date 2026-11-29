@@ -799,6 +799,12 @@ to a specific release: the four asset hashes and the version are the whole
 pin. Bumps consume upstream `can1357/oh-my-pi` releases directly; there is no
 fork.
 
+Claude Code uses the locked nixpkgs installer and wrapper with a
+[repository-owned release manifest](../lib/packages.nix). For a targeted bump,
+update its version and the three supported platform checksums from the vendor's
+uncompressed `manifest.json`. Nix still owns binary updates; a Claude release
+does not require changing the shared nixpkgs input.
+
 When the pin PR has been open for more than a day, the workflow's
 `report-stalled` job opens the issue "Pin refresh PR is not landing". The issue
 names the required checks that are missing or not green on the PR head, any

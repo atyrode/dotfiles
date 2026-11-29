@@ -76,7 +76,8 @@ fleet_target_host() { # requested
   data="$(host_json "$host")"
   activation="$(jq -r '.activation' <<<"$data")"
   case "$activation" in
-    nixos | nixos-wsl) ;;
+    nixos) ;;
+    nixos-wsl) die "$EX_USAGE" "$host does not accept SSH logins; run atyrode apply $host from a local WSL terminal" ;;
     nix-darwin) die "$EX_USAGE" "$host is a nix-darwin machine; its closure builds only on macOS and clan's darwin deployment activates without reading service impact, so it converges with atyrode apply on the machine itself" ;;
     *) die "$EX_USAGE" "$host activates with $activation, which the fleet does not deploy; it converges with atyrode apply on the machine itself" ;;
   esac

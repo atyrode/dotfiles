@@ -164,7 +164,8 @@ after activation, and offers to run the provisioning command for each surface
 it finds unconfigured instead of only naming it.
 fleet deploys a machine of this clan that the operator is not sitting at:
 apply converges the machine it runs on, fleet apply converges another one over
-SSH. plan checks that the machine's vars are generated, that it answers a
+SSH. WSL does not accept SSH logins; run atyrode apply wsl from a local WSL
+terminal. plan checks that the machine's vars are generated, that it answers a
 strict host-key check, and that its configuration evaluates, without activating
 anything. apply builds the closure here, copies it there, has the machine read
 it against its own running generation and show the disruption report, places

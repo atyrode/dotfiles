@@ -37,6 +37,8 @@ The home Windows machine deliberately has two ownership domains:
 
 - NixOS-WSL owns the Linux guest, its system generation, the `alex` account,
   integrated Home Manager profile, and WSL interoperability settings.
+  [Converge the guest locally](day-to-day.md#converging-a-machine); the
+  Windows interop boundary does not include SSH administration.
 - Native Windows remains outside Nix. `fleet/windows-packages.nix` is a reviewed
   package declaration consumed by `atyrode windows plan/apply`; the controller
   invokes the existing `winget.exe` as the interactive Windows user to

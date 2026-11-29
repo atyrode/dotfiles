@@ -18,8 +18,8 @@ let
   tern = "${binaryDirectory}/tern";
   # Approved vendor executable for dev-01.
   approvedTern = {
-    version = "0.9.33";
-    sha256 = "13c714f3f8cb24a8fcbdd37ec98a4e9c87d51cb35746d2adad6f117459e298c7";
+    version = "0.9.38";
+    sha256 = "6c623bbdb25bf707d091e0690601bdc11a6d4a72564284d83b8d7466c7f45dc7";
   };
   installUnit = "tern-workspace-install.service";
   installTern = pkgs.writeShellApplication {

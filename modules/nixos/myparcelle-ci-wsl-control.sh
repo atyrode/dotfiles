@@ -27,6 +27,8 @@ control_kib=$((64 * 1024))
 reserve_kib=$((15 * 1024 * 1024))
 gib_kib=$((1024 * 1024))
 slot_kib=$((slot_disk_gib * 1024 * 1024))
+# ext4 preallocation may not have materialized in the dynamic Windows VHD.
+admission_kib=$((reserve_kib + slot_kib))
 
 fail() {
   printf 'ci-burst: %s\n' "$*" >&2
@@ -302,21 +304,22 @@ windows_disk() {
 }
 
 windows_capacity_ok() {
-  local minimum=$1 measure=$2 free
-  free=$("$measure") || return 1
+  local minimum=$1 free
+  shift
+  free=$("$@") || return 1
   [[ $free =~ ^[0-9]+$ ]] && ((free >= minimum))
 }
 
 check_disk_reserve() {
-  windows_capacity_ok "$reserve_kib" windows_disk ||
-    fail 'Windows VHD drive has insufficient or unverified headroom'
+  windows_capacity_ok "$admission_kib" windows_disk ||
+    fail 'Windows VHD drive cannot cover a full job slice above its native reserve'
 }
 
 guard_disk() {
   [[ -f $store ]] || return 0
   open_state
   [[ -f $state/on ]] || return 0
-  if windows_capacity_ok "$reserve_kib" windows_disk; then return 0; fi
+  if windows_capacity_ok "$admission_kib" windows_disk; then return 0; fi
   printf '%s\n' 'ci-burst: Windows disk or network headroom check failed; draining' >&2
   turn_off
 }
@@ -656,8 +659,11 @@ verify() {
   check_host
   check_disk_reserve
   if windows_capacity_ok 1152921504606846976 windows_disk; then fail 'forced low-space guard did not close'; fi
-  if windows_capacity_ok "$reserve_kib" false; then fail 'failed-measurement guard did not close'; fi
-  printf '%s\n' 'PASS: native low-space and failed-measurement admission/drain predicate'
+  if windows_capacity_ok "$admission_kib" false; then fail 'failed-measurement guard did not close'; fi
+  if windows_capacity_ok "$admission_kib" printf '%s\n' "$((admission_kib - 1))"; then
+    fail 'native admission omitted the unmaterialized job slice'
+  fi
+  printf '%s\n' 'PASS: failed measurement and insufficient native reserve plus job slice both denied admission'
   if [[ -f $store ]]; then
     open_state
     [[ ! -f $state/on ]] || fail 'turn burst off before running the tokenless verifier'

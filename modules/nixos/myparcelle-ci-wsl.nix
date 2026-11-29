@@ -7,6 +7,9 @@
 let
   user = "myparcelle-ci-wsl";
   uid = 941;
+  subIdStart = 265536;
+  subIdCount = 65536;
+  subIdEnd = subIdStart + subIdCount - 1;
   maxSlots = 4;
   prefix = "myparcelle-ci-wsl";
   tokenFile = "/run/secrets/vars/myparcelle-ci-github-token/token";
@@ -47,6 +50,51 @@ let
     add rule inet myparcelle_ci_wsl output meta skuid ${toString uid} oifname != "eth0" goto deny
   '';
 
+  egress = pkgs.writeShellApplication {
+    name = "myparcelle-ci-wsl-egress";
+    runtimeInputs = [ pkgs.iproute2 pkgs.jq pkgs.nftables ];
+    text = ''
+      gateway=$(ip -j -4 route get 1.1.1.1 | jq -er '.[0] | select(.dev == "eth0") | .gateway')
+      [[ $gateway =~ ^(10|172\.(1[6-9]|2[0-9]|3[01])|192\.168)\.[0-9.]+$ ]]
+      nft -f ${rules}
+      # Use one pinned next hop for this UID. A new connected route in the
+      # guest's main routing table never becomes a path for a live worker.
+      # If the pinned route disappears, fall through to unreachable, not main.
+      table=${toString uid}
+      existing=$(ip -4 -j route show table all | jq -ce --arg t "$table" '[.[] | select((.table | tostring) == $t)]')
+      if [[ $existing == '[]' ]]; then
+        ip -4 route add table "$table" default via "$gateway" dev eth0 onlink
+      else
+        jq -e --arg gateway "$gateway" 'length == 1 and .[0].dst == "default" and .[0].dev == "eth0" and .[0].gateway == $gateway' <<<"$existing" >/dev/null
+      fi
+      for priority in 1942 1941; do
+        if [[ $priority == 1942 ]]; then verdict=(unreachable); else verdict=(lookup "$table"); fi
+        rule=$(ip -4 rule show priority "$priority")
+        if [[ -z $rule ]]; then
+          ip -4 rule add priority "$priority" uidrange "$table-$table" "''${verdict[@]}"
+        else
+          [[ $rule =~ ^$priority:[[:space:]]+from\ all\ uidrange\ $table-$table\ ''${verdict[*]}$ ]]
+        fi
+      done
+    '';
+  };
+
+  # Linux ignores RLIMIT_CORE=0 when core_pattern pipes to a userspace
+  # handler. Reject the WSL CI host IDs before invoking systemd-coredump.
+  coreFilter = pkgs.writeShellApplication {
+    name = "wsl-ci-core";
+    text = ''
+      crashing_uid=''${2:-}
+      if [[ $crashing_uid =~ ^[0-9]+$ ]] &&
+         (( crashing_uid == ${toString uid} ||
+            (crashing_uid >= ${toString subIdStart} && crashing_uid <= ${toString subIdEnd}) )); then
+        exit 0
+      fi
+      exec ${config.systemd.package}/lib/systemd/systemd-coredump "$@"
+    '';
+  };
+  corePattern = "|${lib.getExe coreFilter} %P %u %g %s %t %c %h %d %F %I";
+
   # Only these files are visible to the outer rootless engine. In particular
   # there is no root mount, /run/WSL socket, or directory containing drvfs.
   engineRoot = pkgs.runCommand "myparcelle-ci-wsl-engine-root" { } ''
@@ -58,7 +106,7 @@ let
     printf 'root:x:0:0:root:/root:/bin/sh\n${user}:x:${toString uid}:${toString uid}::/var/lib/%s:/bin/sh\n' ${prefix} > "$out/etc/passwd"
     printf 'root:x:0:\n${user}:x:${toString uid}:\n' > "$out/etc/group"
     printf 'hosts: files dns\npasswd: files\ngroup: files\n' > "$out/etc/nsswitch.conf"
-    printf '${user}:265536:65536\n' > "$out/etc/subuid"
+    printf '${user}:${toString subIdStart}:${toString subIdCount}\n' > "$out/etc/subuid"
     cp "$out/etc/subuid" "$out/etc/subgid"
     printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > "$out/etc/resolv.conf"
   '';
@@ -150,6 +198,7 @@ let
       coreutils
       curl
       docker
+      findutils
       gawk
       gnugrep
       iproute2
@@ -164,7 +213,7 @@ let
         ${prefix} ${toString maxSlots} ${toString slotDiskGiB} \
         ${lib.escapeShellArgs [ runnerImage dindImage tokenFile ]} ${./myparcelle-ci-wsl-probe.sh} \
         ${./myparcelle-ci-wsl-canary.py} ${lib.escapeShellArgs [ ciAddress.ipv4 devAddress.ipv4 ]} \
-        ${lib.getExe storage} "$@"
+        ${lib.getExe storage} ${lib.escapeShellArgs [ (toString uid) (toString subIdStart) (toString subIdEnd) corePattern ]} "$@"
     '';
   };
 in
@@ -194,13 +243,25 @@ in
     '';
   };
 
+  boot.kernel.sysctl."kernel.core_pattern" = lib.mkForce corePattern;
+
   users.groups.${user}.gid = uid;
   users.users.${user} = {
     inherit uid;
     group = user;
     isSystemUser = true;
-    subUidRanges = [{ startUid = 265536; count = 65536; }];
-    subGidRanges = [{ startGid = 265536; count = 65536; }];
+    subUidRanges = [
+      {
+        startUid = subIdStart;
+        count = subIdCount;
+      }
+    ];
+    subGidRanges = [
+      {
+        startGid = subIdStart;
+        count = subIdCount;
+      }
+    ];
   };
 
   environment.systemPackages = [ manager ];
@@ -232,8 +293,8 @@ in
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
-        ExecStart = "${lib.getExe pkgs.nftables} -f ${rules}";
-        ExecReload = "${lib.getExe pkgs.nftables} -f ${rules}";
+        ExecStart = lib.getExe egress;
+        ExecReload = lib.getExe egress;
       };
     };
     "${prefix}-engine@" = {
@@ -275,6 +336,8 @@ in
         Delegate = true;
         MemoryHigh = "5G";
         MemoryMax = "6G";
+        MemorySwapMax = 0;
+        LimitCORE = 0;
         CPUQuota = "300%";
         CPUWeight = 25;
         IOWeight = 25;

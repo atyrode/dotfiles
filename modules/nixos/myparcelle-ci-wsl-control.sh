@@ -11,7 +11,11 @@ canary=$8
 ci_public_ipv4=$9
 dev_public_ipv4=${10}
 storage=${11}
-shift 11
+engine_uid=${12}
+subid_start=${13}
+subid_end=${14}
+core_pattern=${15}
+shift 15
 repository=https://api.github.com/repos/tyrode-dev/myParcelle/actions/runners
 runtime=/run/$prefix
 store_dir=/var/lib/$prefix
@@ -36,12 +40,16 @@ open_state() {
 verify_fingerprint() {
     local slot rules
     rules=$(nft -s -nn list table inet myparcelle_ci_wsl) || return 1
+    [[ $(</proc/sys/kernel/core_pattern) == "$core_pattern" ]] || return 1
     {
         printf '%s\n' "$runner_image" "$dind_image" "$(uname -r)" "$(sha256sum "$0" "$probe")"
         for ((slot=1; slot<=max_slots; slot++)); do
             systemctl cat "$(engine_unit "$slot")" || return 1
         done
         printf '%s\n' "$rules"
+        ip -j -4 route show table "$engine_uid" || return 1
+        ip -j -4 rule show || return 1
+        printf '%s\n' "$core_pattern"
         ip -j -4 route show table all dev eth0 | jq -c '[.[] | {dst, gateway, prefsrc}] | sort_by(.dst, .gateway, .prefsrc)' || return 1
         ip -j -6 route show table all | jq -c '[.[] | {dst, dev, gateway}] | sort_by(.dst, .dev, .gateway)' || return 1
         /bin/wslinfo --networking-mode || return 1
@@ -243,18 +251,22 @@ windows_disk() {
     printf '%s\n' "${profile%% *}"
 }
 
+windows_capacity_ok() {
+    local minimum=$1 measure=$2 free
+    free=$("$measure") || return 1
+    [[ $free =~ ^[0-9]+$ ]] && (( free >= minimum ))
+}
+
 check_disk_reserve() {
-    local free
-    free=$(windows_disk)
-    (( free >= reserve_kib )) || fail 'insufficient free space on the Windows VHD drive'
+    windows_capacity_ok "$reserve_kib" windows_disk ||
+        fail 'Windows VHD drive has insufficient or unverified headroom'
 }
 
 guard_disk() {
     [[ -f $store ]] || return 0
     open_state
     [[ -f $state/on ]] || return 0
-    local free
-    if free=$(windows_disk) && (( free >= reserve_kib )); then return 0; fi
+    if windows_capacity_ok "$reserve_kib" windows_disk; then return 0; fi
     printf '%s\n' 'ci-burst: Windows disk or network headroom check failed; draining' >&2
     turn_off
 }
@@ -370,6 +382,7 @@ turn_off() {
         id=$(jq -er '.id | select(type == "number" and . > 0 and floor == .)' <<<"$entry")
         status=$(request PUT "/$id/labels" --data '{"labels":["wsl-ci-draining"]}' -o /dev/null -w '%{http_code}')
         [[ $status == 200 || $status == 404 ]] || fail "cannot drain registration $id (HTTP $status); retry off"
+    done
     slot_unlock
     for ((slot=1; slot<=max_slots; slot++)); do
         unit=$(slot_unit "$slot")
@@ -400,15 +413,86 @@ turn_off() {
         slot_lock
         forget "$slot"
         slot_unlock
+    done
     printf 'WSL burst off: no listening runners\n'
 }
 
+canary_stats() {
+    local item tag endpoint
+    for item do
+        tag=${item%%=*}
+        endpoint=${item#*=}
+        curl -q --noproxy '*' --fail --silent --show-error --max-time 5 "http://$endpoint/counts" |
+            jq -ce --arg tag "$tag" 'select(.name == $tag and (.tcp | type == "number") and (.udp | type == "number"))' ||
+            return 1
+    done
+}
+
+verify_worker_resources() {
+    local slot=$1 unit cgroup source engine_pid dind_pid worker_pid pid path root
+    unit=$(engine_unit "$slot")
+    cgroup=$(systemctl show -p ControlGroup --value "$unit")
+    [[ -n $cgroup && -d /sys/fs/cgroup$cgroup ]] || fail 'engine cgroup missing'
+    [[ $(<"/sys/fs/cgroup$cgroup/memory.max") == 6442450944 &&
+       $(<"/sys/fs/cgroup$cgroup/memory.swap.max") == 0 ]] ||
+        fail 'engine effective memory/swap limits mismatch'
+    engine_pid=$(systemctl show -p MainPID --value "$unit")
+    [[ $engine_pid =~ ^[1-9][0-9]*$ ]] || fail 'engine PID is missing'
+    [[ $(awk '$1 == "Max" && $2 == "core" && $3 == "file" && $4 == "size" {print $5, $6}' "/proc/$engine_pid/limits") == '0 0' ]] ||
+        fail 'engine effective core limits mismatch'
+    dind_pid=$(slot_docker "$slot" inspect --format '{{.State.Pid}}' dind)
+    worker_pid=$(slot_docker "$slot" inspect --format '{{.State.Pid}}' verifier)
+    for pid in "$engine_pid" "$dind_pid" "$worker_pid"; do
+        [[ $pid =~ ^[1-9][0-9]*$ ]] || fail 'engine or worker PID is missing'
+        path=$(awk -F: '$1 == "0" {print $3}' "/proc/$pid/cgroup")
+        [[ $path == "$cgroup" || $path == "$cgroup/"* ]] || fail 'worker escaped the capped engine cgroup'
+        root=/proc/$pid/root
+        for path in /mnt/c /mnt/d /usr/lib/wsl/drivers /run/WSL /run/systemd/journal/socket /home/alex "$token_file"; do
+            [[ ! -e $root$path && ! -L $root$path ]] || fail "host path visible from PID $pid: $path"
+        done
+        if grep -Eq ' - (9p|drvfs|virtiofs) ' "/proc/$pid/mountinfo"; then
+            fail "Windows mount visible from PID $pid"
+        fi
+    done
+    source=$(findmnt --mountpoint "/var/lib/$prefix-engine-$slot" --noheadings --output SOURCE)
+    [[ $source =~ ^/dev/loop[0-9]+$ && $(blockdev --getsize64 "$source") == "$((slot_kib * 1024))" ]] ||
+        fail 'worker storage is not a fixed-size loop slice'
+    printf '%s\n' 'PASS: effective cgroup memory and no-swap limits, mount boundary and fixed slice'
+}
+
+core_files() {
+    if [[ -d /var/lib/systemd/coredump ]]; then
+        find /var/lib/systemd/coredump -maxdepth 1 -type f -printf '%f:%s\n' | sort
+    fi
+}
+
+verify_core_suppression() {
+    local slot=$1 before since observed
+    [[ $(</proc/sys/kernel/core_pattern) == "$core_pattern" ]] || fail 'worker UID core filter not installed'
+    (( $(</proc/sys/kernel/core_pipe_limit) > 0 )) || fail 'kernel core pipe does not wait for the handler'
+    since=$(date +%s)
+    before=$(core_files)
+    slot_docker "$slot" exec -i verifier /bin/sh -s -- --crash <"$probe"
+    slot_docker "$slot" exec -i dind docker --host unix:///var/run/engine/docker.sock \
+        run --rm -i --privileged --network none --entrypoint /bin/sh "$runner_image" -s -- --crash <"$probe"
+    [[ $(core_files) == "$before" ]] || fail 'a crash changed the host coredump directory'
+    observed=$(journalctl --since "@$since" --no-pager -o json MESSAGE_ID=fc2e22bc6ee647b6b90729ab34a250b1 |
+        jq -r --argjson uid "$engine_uid" --argjson min "$subid_start" --argjson max "$subid_end" '
+          (.COREDUMP_UID | tonumber?) | select(. == $uid or (. >= $min and . <= $max))
+        ')
+    [[ -z $observed ]] || fail 'host coredump journal contains a worker crash'
+    printf '%s\n' 'PASS: crashing runner and privileged child wrote no host core or journal artifact'
+}
+
 verify() {
-    local item name endpoint address port gateway4 tcp_before udp_before tcp_after udp_after fingerprint route_state slot=1
+    local item name endpoint address port gateway4 tcp_before udp_before tcp_after udp_after fingerprint route_state stats slot=1
     local -a reachable=()
     control_lock
     check_host
     check_disk_reserve
+    if windows_capacity_ok 1152921504606846976 windows_disk; then fail 'forced low-space guard did not close'; fi
+    if windows_capacity_ok "$reserve_kib" false; then fail 'failed-measurement guard did not close'; fi
+    printf '%s\n' 'PASS: native low-space and failed-measurement admission/drain predicate'
     if [[ -f $store ]]; then
         open_state
         [[ ! -f $state/on ]] || fail 'turn burst off before running the tokenless verifier'
@@ -451,6 +535,9 @@ verify() {
         [[ -v seen[$name] ]] || fail "missing canary: $name"
     done
     bash "$probe" --positive "${reachable[@]}"
+    stats=$(canary_stats "${reachable[@]}")
+    jq -se 'length > 0 and all(.[]; .tcp > 0 and .udp > 0)' <<<"$stats" >/dev/null ||
+        fail 'listener counters do not record both positive control protocols'
     systemctl start "$prefix-egress.service"
     fingerprint=$(verify_fingerprint)
     # Direct UID sockets have the host routes, including IPv6, so a worker
@@ -463,16 +550,32 @@ verify() {
             fail "${item%%=*} TCP and UDP did not each increment its host deny counter"
         printf 'PASS: %s host egress counters\n' "${item%%=*}"
     done
+    [[ $(canary_stats "${reachable[@]}") == "$stats" ]] || fail 'CI-UID network probes reached a listener'
     prepare_store
     trap 'systemctl stop "$(engine_unit 1)"' EXIT
     start_engine "$slot"
     start_dind "$slot"
-    slot_docker "$slot" run --rm -i --network container:dind --user 1001:1001 \
+    slot_docker "$slot" run --detach --rm --name verifier --network container:dind --user 1001:1001 \
         --volume socket:/var/run/engine --volume work:/home/runner/_work \
-        --entrypoint /bin/sh "$runner_image" -s -- "$@" <"$probe"
+        --entrypoint sleep "$runner_image" infinity
+    verify_worker_resources "$slot"
+    slot_docker "$slot" exec -i verifier /bin/sh -s -- "$@" <"$probe"
+    [[ $(canary_stats "${reachable[@]}") == "$stats" ]] || fail 'runner probes reached a listener'
+    printf '%s\n' 'PASS: runner TCP and UDP did not reach the listeners'
     slot_docker "$slot" exec -i dind docker --host unix:///var/run/engine/docker.sock \
         run --rm -i --privileged --network host --entrypoint /bin/sh "$runner_image" -s -- "$@" <"$probe"
+    [[ $(canary_stats "${reachable[@]}") == "$stats" ]] || fail 'privileged DinD probes reached a listener'
+    printf '%s\n' 'PASS: privileged DinD TCP and UDP did not reach the listeners'
+    verify_core_suppression "$slot"
+    slot_docker "$slot" exec verifier sh -c 'echo canary > /home/runner/_work/.isolation-sentinel'
     systemctl stop "$(engine_unit "$slot")"
+    ! mountpoint --quiet "/var/lib/$prefix-engine-$slot" || fail 'first worker slice remained mounted'
+    start_engine "$slot"
+    slot_docker "$slot" run --rm --network none --volume work:/home/runner/_work \
+        --entrypoint sh "$runner_image" -c 'test ! -e /home/runner/_work/.isolation-sentinel'
+    systemctl stop "$(engine_unit "$slot")"
+    ! mountpoint --quiet "/var/lib/$prefix-engine-$slot" || fail 'restarted worker slice remained mounted'
+    printf '%s\n' 'PASS: fresh restart has no prior worker data'
     trap - EXIT
     [[ $(verify_fingerprint) == "$fingerprint" ]] || fail 'host or worker policy changed during verification'
     printf '%s\n' "$fingerprint" >"$state/verified"

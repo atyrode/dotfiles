@@ -8,6 +8,13 @@ pass() { printf 'PASS: %s\n' "$1"; }
 
 mode=worker
 case ${1:-} in
+  --crash)
+    ulimit -c 0
+    status=0
+    sh -c 'kill -SEGV "$$"' || status=$?
+    [ "$status" -eq 139 ] || fail 'expected a real SIGSEGV from a worker child'
+    exit 0
+    ;;
   --positive) mode=positive; shift ;;
   --network-only) mode=network; shift ;;
 esac

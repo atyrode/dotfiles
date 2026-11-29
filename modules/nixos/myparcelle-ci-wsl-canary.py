@@ -8,11 +8,13 @@ import sys
 
 
 def listen(arguments):
+    counts = {}
     with selectors.DefaultSelector() as events:
         for argument in arguments:
             name, endpoint = argument.split("=", 1)
             address, port = endpoint.rsplit(":", 1)
             address = ipaddress.ip_address(address.strip("[]"))
+            counts[name] = {"tcp": 0, "udp": 0}
             family = socket.AF_INET if address.version == 4 else socket.AF_INET6
             for transport in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
                 listener = socket.socket(family, transport)
@@ -21,7 +23,7 @@ def listen(arguments):
                 listener.bind((str(address), int(port)))
                 if transport == socket.SOCK_STREAM:
                     listener.listen(8)
-                events.register(listener, selectors.EVENT_READ, (transport, name.encode("ascii")))
+                events.register(listener, selectors.EVENT_READ, (transport, name))
         print("READY: synthetic TCP and UDP canaries", flush=True)
         while True:
             for key, _ in events.select():
@@ -29,17 +31,30 @@ def listen(arguments):
                 transport, name = key.data
                 if transport == socket.SOCK_DGRAM:
                     request, peer = listener.recvfrom(64)
-                    if request == name + b"\n":
+                    if request == name.encode("ascii") + b"\n":
+                        counts[name]["udp"] += 1
                         listener.sendto(request, peer)
                 else:
                     peer, _ = listener.accept()
                     with peer:
                         peer.settimeout(1)
                         try:
-                            if peer.recv(1024).startswith(b"GET "):
-                                peer.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" + name)
+                            request = peer.recv(1024)
                         except OSError:
-                            pass
+                            request = b""
+                        status_query = request.startswith(b"GET /counts ")
+                        if not status_query:
+                            counts[name]["tcp"] += 1
+                        if request.startswith(b"GET "):
+                            body = (
+                                json.dumps({"name": name, **counts[name]}).encode("ascii")
+                                if status_query
+                                else name.encode("ascii")
+                            )
+                            try:
+                                peer.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" + body)
+                            except OSError:
+                                pass
 
 
 

@@ -22,7 +22,7 @@
 #   limits     each job's containers are capped (CPU, memory), and the CI
 #              account's whole slice is capped below what dev, Keycloak and
 #              the agents need.
-#   routing    deployment and preview workflows select `dev-01-ops`.
+#   routing    deployment and preview jobs run on this runner.
 #              PR checks and merge-queue jobs go to ci-01 instead.
 #
 # Docker Hub limits anonymous pulls per address, and every job's engine starts

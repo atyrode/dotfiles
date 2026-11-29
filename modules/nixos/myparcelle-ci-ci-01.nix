@@ -23,11 +23,12 @@
 #              on the one repository, Administration: write), placed root-only
 #              by sops-nix. Only root's ExecStartPre reads it; the CI account
 #              receives the single-use runner configuration and nothing else.
-#   labels     every slot carries `self-hosted linux x64 ci-01 ci-01-heavy
-#              ci-01-small`: slots are identical and take any job, so
-#              workflows and the router need no size-specific routing. The
-#              labels select capacity, never privilege. Names are
-#              `ci-01-<slot>-<epoch>`. A fifth runner (slot 5) carries only
+#   labels     slots 1–4 share `self-hosted linux x64 ci-01`. Slots 1–2 add
+#              `ci-01-heavy ci-01-small` for ordinary checks; slots 3–4 add
+#              only `ci-01-queue`, reserving them for merge groups, which
+#              request the common labels and can use all four. Labels select
+#              capacity, never privilege. Names are `ci-01-<slot>-<epoch>`.
+#              A fifth runner (slot 5) carries only
 #              `self-hosted linux x64 ci-01-light`: capped at 0.5 CPU and
 #              1 GiB, no engine, for the tiny jobs that would otherwise queue
 #              behind four heavy ones. It has no `ci-01` label, so no gate or
@@ -90,10 +91,17 @@ let
     "x64"
     "ci-01"
   ];
-  slotLabels = labels ++ [
-    "ci-01-heavy"
-    "ci-01-small"
-  ];
+  slotLabels =
+    slot:
+    if slot == lightSlot then
+      lightLabels
+    else if slot == 3 || slot == 4 then
+      labels ++ [ "ci-01-queue" ]
+    else
+      labels ++ [
+        "ci-01-heavy"
+        "ci-01-small"
+      ];
   # Memory limit of every slot's engine, and the core budget each job sizes
   # its parallelism to (4 slots x 3 = the 12 vCPUs).
   engineMemory = "2560m";
@@ -499,7 +507,7 @@ in
               "${asCI} ${lib.getExe prepare} ${slotNetwork slot}"
               "${lib.getExe reserveSlot} ${toString slot}"
               "${lib.getExe mintRunner} ${toString slot} ${
-                lib.escapeShellArg (builtins.toJSON (if slot == lightSlot then lightLabels else slotLabels))
+                lib.escapeShellArg (builtins.toJSON (slotLabels slot))
               }"
             ];
             ExecStart =

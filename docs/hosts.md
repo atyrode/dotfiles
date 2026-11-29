@@ -163,12 +163,12 @@ the runner registration token: none of the operator's shared secrets (agent
 broker token, session archive, custody keys), no Git identity, and no place on
 the fleet overlay; it is reached at its public name over SSH.
 [`modules/nixos/myparcelle-ci-ci-01.nix`](../modules/nixos/myparcelle-ci-ci-01.nix)
-declares four identical ephemeral runners under a local `myparcelle-ci` account
-with a rootless Docker engine. Every slot carries all of `ci-01`,
-`ci-01-heavy` and `ci-01-small`, so any slot takes any job and no workflow or
-router variable depends on a slot size. This replaced a fixed split of large
-and small slots because browser jobs queued about 18 minutes for the two
-large slots while the small slots sat idle. Each slot has a 2.5 GiB engine and
+declares four identically sized ephemeral runners under a local
+`myparcelle-ci` account with a rootless Docker engine. Slots 1–4 all carry
+`ci-01`; slots 1–2 also carry `ci-01-heavy` and `ci-01-small` for ordinary
+checks, while slots 3–4 instead carry `ci-01-queue`. Merge groups request
+only the common labels and can run on all four; ordinary checks cannot take
+the reserved slots. Each slot has a 2.5 GiB engine and
 no CPU pinning (cgroup weights share the account's 11-core quota); each
 runner gets `GATE_CORES=3` so four concurrent jobs size their workers for the
 12 vCPUs together, not 12 each. Runner containers have no memory limit of their own

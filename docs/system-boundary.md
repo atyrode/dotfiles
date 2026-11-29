@@ -107,14 +107,16 @@ user session. Recovery is `wsl --shutdown` followed by starting
 `atyrode-nixos` first; keep other distributions free of logon autostart
 launchers so the managed guest boots alone.
 
-Optional myParcelle merge-queue capacity: as `alex`, run `ci-burst on`,
+Optional myParcelle small-job CI capacity: as `alex`, run `ci-burst on`,
 `ci-burst status`, or `ci-burst off` (best-effort drain) without sudo.
+The WSL runner takes small jobs from PRs, merge groups, and other workflows,
+but not jobs that require `ci-01-heavy`. Fork PRs are disabled. Routing
+labels do not grant privileges or restrict what same-repository code may run.
 The root-only verifier must first pass isolation checks and clone a public
 repository with the bundled JavaScript action runtime. ci-01 serves the queue
-with WSL off. Off stops new registrations and waits
-for busy jobs, but a runner acquiring its job just as the idle check runs can
-fail that merge-group check. Shutting down the PC also fails its in-flight
-jobs. Re-arm an affected pull request in the merge queue.
+with WSL off. Off stops new registrations and waits for busy jobs, but a job
+acquired just as the idle check runs can fail. Shutting down the PC also
+fails its in-flight jobs. Re-arm an affected pull request in the merge queue.
 While the pool is enabled or draining, `atyrode apply` on WSL refuses to
 switch generations. Wait for `ci-burst off` to finish before applying;
 non-mutating previews still work.

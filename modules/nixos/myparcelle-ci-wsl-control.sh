@@ -215,7 +215,7 @@ run_slot() {
   [[ ! -e $state/registration-$slot ]] || fail "slot $slot still owns a runner registration"
   name="wsl-merge-$slot-$(</proc/sys/kernel/random/uuid)"
   body=$(jq -cn --arg name "$name" \
-    '{name:$name,runner_group_id:1,labels:["self-hosted","linux","x64","ci-01"],work_folder:"_work"}')
+    '{name:$name,runner_group_id:1,labels:["self-hosted","linux","x64","ci-01","ci-01-small"],work_folder:"_work"}')
   record_registration "$slot" "$name"
   response=$(request POST /generate-jitconfig --fail --data "$body")
   id=$(jq -er '.runner.id | select(type == "number" and . > 0 and floor == .)' <<<"$response")

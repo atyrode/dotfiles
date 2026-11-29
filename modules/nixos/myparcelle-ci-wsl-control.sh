@@ -44,7 +44,7 @@ verify_fingerprint() {
     {
         printf '%s\n' "$runner_image" "$dind_image" "$(uname -r)" "$(sha256sum "$0" "$probe")"
         for ((slot=1; slot<=max_slots; slot++)); do
-            systemctl cat "$(engine_unit "$slot")" || return 1
+            systemctl cat "$(engine_unit "$slot")" "$(slice_unit "$slot")" || return 1
         done
         printf '%s\n' "$rules"
         ip -j -4 route show table "$engine_uid" || return 1
@@ -67,6 +67,8 @@ check_verification() {
 check_slot() { [[ $1 =~ ^[1-4]$ ]] && (( $1 <= max_slots )) || fail 'invalid slot'; }
 slot_unit() { printf '%s-slot@%s.service' "$prefix" "$1"; }
 engine_unit() { printf '%s-engine@%s.service' "$prefix" "$1"; }
+slice_unit() { printf '%s-slice@%s.service' "$prefix" "$1"; }
+stop_engine() { systemctl stop "$(engine_unit "$1")" "$(slice_unit "$1")"; }
 slot_docker() {
     local slot=$1
     shift
@@ -213,7 +215,7 @@ forget() {
 clean_slot() {
     local slot=$1
     check_slot "$slot"
-    systemctl stop "$(engine_unit "$slot")"
+    stop_engine "$slot"
     mountpoint --quiet "$state" || return 0
     slot_lock
     forget "$slot"
@@ -505,7 +507,7 @@ verify() {
         rm -f "$state/verified"
     fi
     for ((slot=1; slot<=max_slots; slot++)); do
-        ! systemctl is-active --quiet "$(slot_unit "$slot")" "$(engine_unit "$slot")" ||
+        ! systemctl is-active --quiet "$(slot_unit "$slot")" "$(engine_unit "$slot")" "$(slice_unit "$slot")" ||
             fail "slot $slot has not drained"
     done
     slot=1
@@ -558,7 +560,7 @@ verify() {
     done
     [[ $(canary_stats "${reachable[@]}") == "$stats" ]] || fail 'CI-UID network probes reached a listener'
     prepare_store
-    trap 'systemctl stop "$(engine_unit 1)"' EXIT
+    trap 'stop_engine 1' EXIT
     start_engine "$slot"
     start_dind "$slot"
     slot_docker "$slot" run --detach --rm --name verifier --network container:dind --user 1001:1001 \
@@ -574,12 +576,12 @@ verify() {
     printf '%s\n' 'PASS: privileged DinD TCP and UDP did not reach the listeners'
     verify_core_suppression "$slot"
     slot_docker "$slot" exec verifier sh -c 'echo canary > /home/runner/_work/.isolation-sentinel'
-    systemctl stop "$(engine_unit "$slot")"
+    stop_engine "$slot"
     ! mountpoint --quiet "/var/lib/$prefix-engine-$slot" || fail 'first worker slice remained mounted'
     start_engine "$slot"
     slot_docker "$slot" run --rm --network none --volume work:/home/runner/_work \
         --entrypoint sh "$runner_image" -c 'test ! -e /home/runner/_work/.isolation-sentinel'
-    systemctl stop "$(engine_unit "$slot")"
+    stop_engine "$slot"
     ! mountpoint --quiet "/var/lib/$prefix-engine-$slot" || fail 'restarted worker slice remained mounted'
     printf '%s\n' 'PASS: fresh restart has no prior worker data'
     trap - EXIT

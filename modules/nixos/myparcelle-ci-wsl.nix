@@ -170,9 +170,10 @@ let
       fi
       if mountpoint --quiet "$dir"; then umount -- "$dir"; fi
       if [[ -f $image ]]; then
+        attached=$(losetup --list --noheadings --output NAME,OFFSET --associated "$image")
         while read -r loop loop_offset; do
           if [[ $loop_offset == "$offset" ]]; then losetup --detach "$loop"; fi
-        done < <(losetup --list --noheadings --bytes --output NAME,OFFSET --associated "$image")
+        done <<<"$attached"
       fi
       [[ $action == start ]] || exit 0
       [[ -f $image && ! -L $image && $(stat -c %s "$image") -ge $((offset + size)) ]]
@@ -293,15 +294,31 @@ in
         ExecReload = lib.getExe egress;
       };
     };
+    # Host mounts must be made before the private engine mount namespace
+    # exists, and torn down only once its processes have exited.
+    "${prefix}-slice@" = {
+      description = "Mount bounded WSL CI backing slice %i";
+      bindsTo = [ "${prefix}-store.service" ];
+      after = [ "${prefix}-store.service" ];
+      unitConfig.StopWhenUnneeded = true;
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        StateDirectory = "${prefix}-engine-%i";
+        StateDirectoryMode = "0700";
+        ExecStart = "${lib.getExe storage} start %i";
+        ExecStopPost = "${lib.getExe storage} stop %i";
+      };
+    };
     "${prefix}-engine@" = {
       description = "Fresh chrooted rootless Docker engine for WSL CI slot %i";
       bindsTo = [
         "${prefix}-egress.service"
-        "${prefix}-store.service"
+        "${prefix}-slice@%i.service"
       ];
       after = [
         "${prefix}-egress.service"
-        "${prefix}-store.service"
+        "${prefix}-slice@%i.service"
       ];
       serviceConfig = {
         User = user;
@@ -313,7 +330,6 @@ in
         ProtectProc = "invisible";
         MountFlags = "private";
         PrivateDevices = true;
-        BindPaths = [ "/dev/net/tun" ];
         DeviceAllow = [ "/dev/net/tun rw" ];
         TemporaryFileSystem = [ "/tmp:mode=1777" ];
         # NixOS supplies capability-bearing newuidmap/newgidmap. Do not let the
@@ -322,13 +338,11 @@ in
         RestrictAddressFamilies = [ "AF_UNIX" "AF_INET" "AF_INET6" "AF_NETLINK" "AF_PACKET" ];
         SystemCallArchitectures = "native";
         SystemCallFilter = [ "~io_uring_setup io_uring_enter io_uring_register" ];
-        StateDirectory = "${prefix}-engine-%i";
-        StateDirectoryMode = "0700";
+        BindPaths = [ "/var/lib/${prefix}-engine-%i" "/dev/net/tun" ];
+        Environment = [ "STATE_DIRECTORY=/var/lib/${prefix}-engine-%i" ];
         RuntimeDirectory = "${prefix}-engine-%i";
         RuntimeDirectoryMode = "0700";
-        ExecStartPre = "+${lib.getExe storage} start %i";
         ExecStart = lib.getExe daemon;
-        ExecStopPost = "+${lib.getExe storage} stop %i";
         Delegate = true;
         MemoryHigh = "5G";
         MemoryMax = "6G";

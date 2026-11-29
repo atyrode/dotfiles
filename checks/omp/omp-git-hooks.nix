@@ -42,14 +42,20 @@ pkgs.runCommand "check-omp-git-hooks"
   ''
     export HOME="$TMPDIR/home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
     project="$TMPDIR/project"
-    mkdir -p "$HOME" "$project/.omp/extensions"
-    cd "$project"
+    mkdir -p "$HOME" "$TMPDIR/repo"
+    cd "$TMPDIR/repo"
     git init -q
     git config user.name Fixture
     git config user.email fixture@example.invalid
     printf '%s\n' core.hooksPath > tracked
     git add tracked
     git commit -qm "fixture setup"
+
+    # The amend control is legitimate in a private worktree, but OMP's
+    # independent Git workspace guard refuses it in a main checkout.
+    git worktree add -qb hook-fixture "$project"
+    cd "$project"
+    mkdir -p .omp/extensions
 
     atyrode-omp-seed apply
     cp ${./omp-git-hooks-provider.ts} .omp/extensions/git-hooks-fixture.ts

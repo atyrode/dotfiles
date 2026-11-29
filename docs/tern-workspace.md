@@ -69,6 +69,34 @@ on its own daemon host for quota data; the widget's display without `omp`
 and Windows rendering of `material`, `opacity`, `blur` and
 `system_traffic_lights` have not been verified on hardware.
 
+### Windows browser blocks: WebGL
+
+Tern 0.9.39 with ABKit 0.2.6 cannot render WebGL maps in Windows browser
+blocks: the [ABKit Windows build notes](https://github.com/stencil-hq/abkit/blob/main/docs/building.md#windows)
+list WebGL as disabled. To switch to Edge WebView2, run this in native
+PowerShell as the Windows user who runs Tern, then fully quit and relaunch Tern:
+
+```powershell
+[Environment]::SetEnvironmentVariable('STENCIL_WEBKIT','webview2','User')
+```
+
+This is a Windows user environment variable, not a managed Tern JSON setting.
+[ABKit documents the selector](https://github.com/stencil-hq/abkit/blob/main/docs/installing.md#where),
+but not the `webview2` value. [WebGL Report](https://webglreport.com/) confirmed
+WebGL inside a block after the switch. The trade-off: agents cannot drive
+Windows WebView2 blocks ([tern-sdk #80](https://github.com/stencil-hq/tern-sdk/issues/80)).
+
+To undo, run the following in native PowerShell and fully restart Tern again:
+
+```powershell
+[Environment]::SetEnvironmentVariable('STENCIL_WEBKIT',$null,'User')
+```
+
+Revisit in [dotfiles #916](https://github.com/atyrode/dotfiles/issues/916)
+when ABKit no longer lists WebGL as off on Windows or Tern's release notes
+announce WebGL in Windows browser blocks. Clear the override and check WebGL
+inside a block on the default engine before leaving it unset.
+
 ## First provision
 
 1. **Name and certificate.** Create a DNS-only A record for `tern.tyrode.dev` using `serverAddress` from the [dev-01 overlay addresses](../fleet/machines/dev-01/tern-network.json). From the checkout root, print the value with `jq -r '.serverAddress' fleet/machines/dev-01/tern-network.json`. No proxy, public-address A, or AAAA. `dev-01.tyrode.dev` must still resolve publicly: it is the WireGuard endpoint, not the private website. Issue a dedicated Cloudflare API token with Zone:Read and DNS:Edit restricted to the DNS-01 validation zone. To avoid granting write access to the primary zone, delegate `_acme-challenge.tern.tyrode.dev` by CNAME into a separately managed zone and scope the token there. Where the server has a stable egress IP, restrict the token to it. In an authorized writable checkout, enter the token only at the hidden prompt:

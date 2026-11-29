@@ -60,12 +60,13 @@ hash-pinned stock NixOS-WSL image, marks it pending, and builds the exact Git
 revision. Before the guest switches, the candidate checks readiness of WinGet
 and the reserved tunnel. If either blocks, the stock guest stays pending for a
 retry without switching generations or changing native state. Bootstrap then
-switches the same closure it checked and reconciles native state through it.
-An unreadable Tern settings file is reported separately: it does not block
-the guest switch or package and tunnel reconciliation, but the native phase
-exits nonzero after those steps. The activation marker at
+switches the same closure it checked. As the managed user, it applies the
+declared guest and native settings without prompting and reconciles the
+Windows packages and tunnel. An unreadable settings file does not block the
+guest switch or native package and tunnel work, but bootstrap reports an
+incomplete result after those steps. The activation marker at
 `/etc/atyrode/wsl-host.json` identifies the managed guest, not the state of
-Windows reconciliation.
+post-switch reconciliation.
 
 The guest switch and native reconciliation are separate. Nix generations can
 roll back the WSL guest; they cannot roll back Windows state. A failed Windows

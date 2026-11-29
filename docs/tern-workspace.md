@@ -47,9 +47,9 @@ The `omp-quota` package is content-pinned in the
 the package into `plugins\omp-quota`. Either platform removes the competing
 entry name because Tern treats it as a duplicate. The pinned plugin entry is
 part of the settings changes, reported as one row; accepting the changes
-replaces a differing entry. Other plugins are left alone. Applying the settings does
-not reload plugins or restart Tern; a running daemon may continue using the
-settings and plugins it already loaded.
+replaces a differing entry, recursively removing a differing plugin directory.
+Other plugins are left alone. Applying settings does not reload plugins or
+restart Tern; a running daemon may continue using what it already loaded.
 
 The Windows runner tests the native profile files and package publication,
 not the deployed WSL-to-DrvFS path. The Linux CLI fixture substitutes the

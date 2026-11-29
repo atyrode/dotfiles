@@ -2,6 +2,7 @@
 
 import argparse
 from decimal import Decimal
+from functools import cache
 import hashlib
 import json
 import os
@@ -53,6 +54,39 @@ def reject_json_constant(value):
     raise ValueError(f"invalid JSON constant {value}")
 
 
+@cache
+def round_trip_yaml():
+    from ruamel.yaml import YAML
+    from ruamel.yaml.comments import TaggedScalar
+    from ruamel.yaml.constructor import RoundTripConstructor
+
+    class LiteralScalar(TaggedScalar):
+        def __eq__(self, other):
+            return isinstance(other, LiteralScalar) and self.tag == other.tag and self.value == other.value
+
+        def __hash__(self):
+            return hash((str(self.tag), self.value))
+
+    class Constructor(RoundTripConstructor):
+        pass
+
+    def literal(loader, node):
+        value = LiteralScalar(loader.construct_scalar(node), style=node.style, tag=node.ctag)
+        if node.anchor:
+            value.yaml_set_anchor(node.anchor, always_dump=True)
+        return value
+
+    # Ruamel's round-trip defaults still round floats and timestamps when it
+    # constructs Python numbers and datetimes. Keep these scalars in YAML form.
+    for tag in ("float", "timestamp"):
+        Constructor.add_constructor(f"tag:yaml.org,2002:{tag}", literal)
+    yaml = YAML(typ="rt")
+    yaml.Constructor = Constructor
+    yaml.Representer.add_representer(LiteralScalar, yaml.Representer.represent_tagged_scalar)
+    yaml.preserve_quotes = True
+    return yaml
+
+
 def document(path, raw):
     if raw is None:
         return {}
@@ -62,10 +96,10 @@ def document(path, raw):
         if format_name == "JSON":
             value = json.loads(text, parse_float=Decimal, parse_constant=reject_json_constant)
         else:
-            from ruamel.yaml import YAML, YAMLError
+            from ruamel.yaml import YAMLError
 
             try:
-                value = YAML(typ="safe", pure=True).load(text)
+                value = round_trip_yaml().load(text)
             except YAMLError:
                 raise ValueError from None
     except (ValueError, RecursionError):
@@ -91,11 +125,8 @@ def encode(path, value):
         rows = (f"  {json.dumps(key)}: {json_value(item)}" for key, item in value.items())
         return ("{\n" + ",\n".join(rows) + "\n}\n").encode("ascii")
     from io import StringIO
-    from ruamel.yaml import YAML
 
-    yaml = YAML(typ="safe", pure=True)
-    yaml.default_flow_style = False
-    yaml.sort_base_mapping_type_on_output = False
+    yaml = round_trip_yaml()
     output = StringIO()
     yaml.dump(value, output)
     return output.getvalue().encode("utf-8")
@@ -129,12 +160,15 @@ MISSING = object()
 
 def merge(live, declared, changes, path=()):
     # Do not mutate input mappings, which may be shared through YAML anchors.
-    merged = dict(live) if isinstance(live, dict) else {}
+    merged = live.copy() if isinstance(live, dict) else {}
     for key, value in declared.items():
         parts = (*path, key)
         current = merged.get(key, MISSING)
-        if isinstance(value, dict) and value:
-            merged[key] = merge(current, value, changes, parts)
+        if isinstance(value, dict) and value and (current is MISSING or isinstance(current, dict)):
+            previous_count = len(changes)
+            updated = merge(current, value, changes, parts)
+            if len(changes) != previous_count:
+                merged[key] = updated
         elif not equal(current, value):
             changes.append({
                 "key": display_key(parts),

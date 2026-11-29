@@ -263,7 +263,8 @@ host Nix store or Docker socket as part of the default environment.
 
 Every start runs Home Manager activation, including its generation management,
 managed-file conflict checks, Codex seeding, migrations and context rendering.
-Home Manager does not reconcile plain-OMP settings. Automatic speech-model
+After Home Manager succeeds, the image runs `atyrode-omp-settings apply`
+noninteractively before launching the supplied command. Automatic speech-model
 downloads, Ollama, resource-guard and ssh-agent services are disabled; no
 systemd manager or model supervisor is started.
 Provider authentication is not bundled. Native tools remain

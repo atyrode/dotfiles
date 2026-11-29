@@ -206,7 +206,7 @@ windows_inventory_plan() { # host, after caller identity check
 }
 
 windows_render_plan() {
-  jq -r '
+  jq -r --arg detail "${2:-full}" '
     "windows backend: \(.backend) (\(.wingetVersion))",
     (.packages[] | "  \(.status): \(.name) [\(.id)]"
       + (if (.detectedConflicts | length) > 0 then "\n    conflicts: \(.detectedConflicts | join(", "))\n    remediation: \(.remediation)" else "" end)),
@@ -215,7 +215,9 @@ windows_render_plan() {
      elif .settings.status == "unknown" then "  Tern settings: unknown — \(.settings.detail)"
      else .settings | (if .mode == "apply" then "applied" else "pending" end) as $action
       | "  Tern settings: \(.changes | length) \($action) — \(.settings)",
-      (.changes[] | "    \(.key): \(.live // "(absent)") -> \(.declared)")
+      (if $detail == "summary" then empty
+       else .changes[] | "    \(.key): \(.live // "(absent)") -> \(.declared)"
+       end)
      end),
     (if .tunnel.publicKey != null then "  Tern public key: \(.tunnel.publicKey)" else empty end),
     (if .enrollmentPending then "  Tern enrollment: pending; add the public key to the reviewed Windows peer inventory"

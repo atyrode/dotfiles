@@ -75,6 +75,13 @@ let
     printf '%s\n' '{"schemaVersion":2,"host":"fixture","flake":".","generators":[],"links":[]}' \
       > "$out/etc/atyrode/declared-inputs.json"
   '';
+  guestTernSettings = pkgs.callPackage ../../modules/home/tern/package.nix { platform = "linux"; };
+  bootstrapCandidate = pkgs.runCommand "fixture-wsl-bootstrap-settings-generation" { } ''
+    mkdir -p "$out/etc/profiles/per-user/alex/bin"
+    ln -s ${targetAtyrode}/bin/atyrode "$out/etc/profiles/per-user/alex/bin/atyrode"
+    ln -s ${pkgs.omp-settings}/bin/atyrode-omp-settings "$out/etc/profiles/per-user/alex/bin/"
+    ln -s ${guestTernSettings}/bin/atyrode-tern-settings "$out/etc/profiles/per-user/alex/bin/"
+  '';
 in
 pkgs.runCommand "check-atyrode-apply"
   {
@@ -1010,20 +1017,22 @@ pkgs.runCommand "check-atyrode-apply"
     atyrode doctor provisioning --json |
       jq -e '.surfaces[] | select(.id == "git-identity")
         | .status == "not-applicable" and .code == "portable-profile"' >/dev/null
-    # Supervised submission must finish without echoing its inherited
-    # environment to the operator.
+    # Redirected diagnostics do not turn terminal input into a detached apply.
+    # The supervised handoff must still keep the forwarded environment private.
     rm -rf "$XDG_STATE_HOME/atyrode/apply-jobs" "$TMPDIR/fake-systemd"
-    live_out="$(_ATYRODE_TEST_TTY=1 \
-      _ATYRODE_TEST_SYSTEMD_AVAILABLE=1 \
+    live_out="$(_ATYRODE_TEST_SYSTEMD_AVAILABLE=1 \
       ATYRODE_SYSTEMD_RUN="$TMPDIR/bin/fake-systemd-run" \
       ATYRODE_SYSTEMCTL="$TMPDIR/bin/fake-systemctl" \
-      atyrode apply --repo "$HOME/nix-dotfiles" 2>&1 </dev/null)" ||
+      SHELL=${pkgs.runtimeShell} ${pkgs.util-linux}/bin/script -q -e \
+      -c 'atyrode apply --repo "$HOME/nix-dotfiles" 2>"$TMPDIR/live-job-stderr"' /dev/null </dev/null)" ||
       { printf '%s\n' "$live_out" >&2; exit 1; }
     if grep -qF -- '--setenv=PATH=' <<<"$live_out"; then
       echo 'the systemd handoff printed its forwarded environment to the terminal' >&2
       exit 1
     fi
     live_job="$(cat "$XDG_STATE_HOME/atyrode/apply-jobs/latest")"
+    jq -e '.live and (.originTty | length > 0)' \
+      "$XDG_STATE_HOME/atyrode/apply-jobs/$live_job/metadata.json" >/dev/null
     jq -e '.phase == "succeeded" and .exitCode == 0 and .activationCompleted == true' \
       "$XDG_STATE_HOME/atyrode/apply-jobs/$live_job/result.json" >/dev/null
     rm -rf "$XDG_STATE_HOME/atyrode/apply-jobs" "$TMPDIR/fake-systemd"
@@ -1693,6 +1702,31 @@ pkgs.runCommand "check-atyrode-apply"
     mv "$TMPDIR/operator-key.saved" "$operator_key"
     rm "$SOPS_CIPHERTEXT"
     unset SOPS_CIPHERTEXT
+
+    # Both human-readable paths pass an intact settings report to the renderer.
+    rm -f "$TMPDIR/native-tern-settings" "$TMPDIR/nh-activations"
+    atyrode apply wsl --repo "$HOME/nix-dotfiles" --dry-run \
+      >"$TMPDIR/wsl-dry-human.out" 2>"$TMPDIR/wsl-dry-human.err"
+    grep -qF 'Tern settings: 1 pending' "$TMPDIR/wsl-dry-human.out"
+    grep -qF '[Windows Tern] theme: (absent) -> "Dark"' "$TMPDIR/wsl-dry-human.err"
+    test ! -e "$TMPDIR/native-tern-settings"
+    test ! -s "$TMPDIR/nh-activations"
+    atyrode apply wsl --repo "$HOME/nix-dotfiles" \
+      >"$TMPDIR/wsl-apply-human.out" 2>"$TMPDIR/wsl-apply-human.err"
+    grep -qF 'Tern settings: 1 applied' "$TMPDIR/wsl-apply-human.out"
+    test "$(grep -Fc '[Windows Tern] theme: (absent) -> "Dark"' "$TMPDIR/wsl-apply-human.err")" = 1
+    test -f "$TMPDIR/native-tern-settings"
+
+    # Exercise the managed-user bootstrap handoff with both real guest tools.
+    rm -f "$TMPDIR/native-tern-settings"
+    XDG_CONFIG_HOME="$TMPDIR/bootstrap-config" \
+      ${bootstrapCandidate}/etc/profiles/per-user/alex/bin/atyrode settings-bootstrap wsl ${bootstrapCandidate} \
+      >"$TMPDIR/bootstrap-settings.out" 2>"$TMPDIR/bootstrap-settings.err"
+    grep -qF 'approvalMode: yolo' "$HOME/.omp/agent/config.yml"
+    grep -qF 'no-veri' "$HOME/.omp/agent/config.yml"
+    jq -e '.theme != null' "$TMPDIR/bootstrap-config/tern/settings.json" >/dev/null
+    test -f "$TMPDIR/bootstrap-config/tern/plugins/omp-quota.path"
+    test -f "$TMPDIR/native-tern-settings"
     # The installed CLI has a different expected key and cannot Plan this
     # identity. A reviewed closure with the corrected manifest can recover
     # without losing the already-placed machine key or issuing a new identity.

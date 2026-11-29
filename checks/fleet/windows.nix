@@ -151,9 +151,9 @@ pkgs.runCommand "check-windows-control-plane"
         test ! -e "$WSL_STATE/pending"
         touch "$WSL_STATE/restarted"
         ;;
-      "-d atyrode-nixos -u alex --cd /home/alex --exec $CANDIDATE_CLI windows apply wsl")
+      "-d atyrode-nixos -u alex --cd /home/alex --exec $CANDIDATE_CLI settings-bootstrap wsl $CANDIDATE")
         test -f "$WSL_STATE/restarted"
-        touch "$WSL_STATE/reconciled"
+        touch "$WSL_STATE/post-switch"
         if [[ "''${BOOTSTRAP_PREFLIGHT:-}" == settings-unreadable ]]; then
           printf '%s\n' 'Tern settings: unknown — could not read or apply the interactive Windows user profile'
           exit 69
@@ -211,6 +211,7 @@ pkgs.runCommand "check-windows-control-plane"
     EOF
 
     export BOOTSTRAP_ADMIN=1
+    post_switch_command="-d atyrode-nixos -u alex --cd /home/alex --exec $CANDIDATE_CLI settings-bootstrap wsl $CANDIDATE"
 
     # Plan is read-only even for a completely fresh machine.
     : > "$WSL_STUB_LOG"
@@ -261,7 +262,7 @@ pkgs.runCommand "check-windows-control-plane"
     test ! -e "$WSL_STATE/distro"
 
     # Provision only the pinned stock image if the native probe cannot apply.
-    # It stays pending, without a new profile, activated marker or native apply.
+    # It stays pending, without a new profile, activated marker or post-switch apply.
     : > "$WSL_STUB_LOG"
     if env OS=Windows_NT BOOTSTRAP_APPLY=1 BOOTSTRAP_PREFLIGHT=inspect \
       BOOTSTRAP_FAKE_HASH=e7180ad555fdcb8e1e057e2ef056de467603a5e502ff8531053738371be3f6b9 \
@@ -272,29 +273,31 @@ pkgs.runCommand "check-windows-control-plane"
     grep -qF 'no generation was activated' "$TMPDIR/bootstrap-inspect.err"
     grep -qF -- '--install --from-file' "$WSL_STUB_LOG"
     grep -qF -- "$CANDIDATE_CLI windows bootstrap-preflight --json" "$WSL_STUB_LOG"
-    grep -qE -- 'nix-env|switch-to-configuration switch|windows apply|--terminate' "$WSL_STUB_LOG" && false
+    grep -qE -- 'nix-env|switch-to-configuration switch|settings-bootstrap|windows apply|--terminate' "$WSL_STUB_LOG" && false
     test -f "$WSL_STATE/distro"
     test -f "$WSL_STATE/pending"
     test ! -e "$WSL_STATE/managed"
     test ! -e "$WSL_STATE/profile"
 
     # A retry reuses the pending stock guest. The stub requires the exact
-    # revision's candidate to pass preflight before that same closure switches.
+    # revision's candidate to pass preflight, switch, then apply once as alex.
     : > "$WSL_STUB_LOG"
     env OS=Windows_NT BOOTSTRAP_APPLY=1 \
       BOOTSTRAP_FAKE_HASH=e7180ad555fdcb8e1e057e2ef056de467603a5e502ff8531053738371be3f6b9 \
       pwsh -NoLogo -NoProfile -NonInteractive -File "$TMPDIR/run-bootstrap.ps1" \
-      >/dev/null
+      > "$TMPDIR/bootstrap-resume.out"
     grep -qF -- '--install --from-file' "$WSL_STUB_LOG" && false
     grep -qF -- "$CANDIDATE_CLI windows bootstrap-preflight --json" "$WSL_STUB_LOG"
     grep -qF -- "$CANDIDATE/bin/switch-to-configuration switch" "$WSL_STUB_LOG"
-    grep -qF -- "$CANDIDATE_CLI windows apply wsl" "$WSL_STUB_LOG"
-    test -f "$WSL_STATE/reconciled"
+    test "$(grep -Fxc -- "$post_switch_command" "$WSL_STUB_LOG")" -eq 1
+    grep -qF -- ' windows apply ' "$WSL_STUB_LOG" && false
+    grep -qF 'Bootstrap complete.' "$TMPDIR/bootstrap-resume.out"
+    test -f "$WSL_STATE/post-switch"
     test -f "$WSL_STATE/managed"
     test ! -e "$WSL_STATE/pending"
 
-    # An authorized bootstrap still switches the guest and calls native
-    # reconciliation when only the Tern settings probe is unreadable.
+    # Native settings unreadability does not block activation or the managed-user
+    # handoff; a failed handoff still leaves bootstrap incomplete.
     rm -rf "$WSL_STATE" "$INSTALL_LOCATION"
     mkdir -p "$WSL_STATE"
     : > "$WSL_STUB_LOG"
@@ -306,12 +309,16 @@ pkgs.runCommand "check-windows-control-plane"
     fi
     grep -qF '"settings":{"status":"unknown","mode":"plan"}' "$TMPDIR/bootstrap-settings.out"
     grep -qF 'Tern settings: unknown' "$TMPDIR/bootstrap-settings.out"
-    grep -qF 'NixOS activation succeeded, but native Windows reconciliation failed' "$TMPDIR/bootstrap-settings.err"
+    grep -qF 'NixOS activation succeeded, but post-switch reconciliation failed' "$TMPDIR/bootstrap-settings.err"
+    grep -qF '(exit 69)' "$TMPDIR/bootstrap-settings.err"
+    grep -qF 'atyrode apply wsl' "$TMPDIR/bootstrap-settings.err"
+    grep -qF 'Bootstrap complete.' "$TMPDIR/bootstrap-settings.out" && false
     grep -qF -- "$CANDIDATE/bin/switch-to-configuration switch" "$WSL_STUB_LOG"
     grep -qF -- '--terminate atyrode-nixos' "$WSL_STUB_LOG"
-    grep -qF -- "$CANDIDATE_CLI windows apply wsl" "$WSL_STUB_LOG"
+    test "$(grep -Fxc -- "$post_switch_command" "$WSL_STUB_LOG")" -eq 1
+    grep -qF -- ' windows apply ' "$WSL_STUB_LOG" && false
     test -f "$WSL_STATE/managed"
-    test -f "$WSL_STATE/reconciled"
+    test -f "$WSL_STATE/post-switch"
     test ! -e "$WSL_STATE/pending"
 
     mkdir "$out"

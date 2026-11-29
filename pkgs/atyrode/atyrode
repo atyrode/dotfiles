@@ -259,6 +259,7 @@ main() {
   esac
   case "$subcommand" in
     apply) apply_config "$@" ;;
+    settings-bootstrap) settings_bootstrap "$@" ;;
     changelog) cmd_changelog "$@" ;;
     __update-notice) changelog_shell_notice ;;
     apply-status) cmd_apply_status "$@" ;;

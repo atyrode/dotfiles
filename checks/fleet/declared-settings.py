@@ -42,12 +42,16 @@ def apply_tool(root):
         live.write_text('''{
   "nested": {"local": "untouched", "x/y.z": ["old", "extra"]},
   "flag": false, "profile": "local", "decimal": 0.12345678901234567890123456789,
-  "order": [3, 2, 1]
+  "order": [3, 2, 1], "blocked": "old-value", "blockedList": ["old"]
 }
 ''')
-        defaults.write_text('{"nested":{"x/y.z":["new"]},"flag":true,"profile":"declared","fresh":null}')
+        defaults.write_text('{"nested":{"x/y.z":["new"]},"flag":true,"profile":"declared","fresh":null,'
+                            '"blocked":{"leaf":true},"blockedList":{"leaf":false}}')
         if suffix == "yml":
-            defaults.write_text('nested:\n  x/y.z: [new]\nflag: true\nprofile: declared\nfresh: null\n')
+            live.write_text(live.read_text().rstrip().removesuffix("}") +
+                            ', "timestamp": 2026-03-04T15:12:13.123456789Z}\n')
+            defaults.write_text('nested:\n  x/y.z: [new]\nflag: true\nprofile: declared\nfresh: null\n'
+                                'blocked:\n  leaf: true\nblockedList:\n  leaf: false\n')
         live.chmod(0o640)
         run = (sys.executable, bundle / "apply_settings.py", "--target", live, "--settings", defaults)
         before = snapshot(live)
@@ -57,6 +61,8 @@ def apply_tool(root):
             {"key": "flag", "live": "false", "declared": "true"},
             {"key": "profile", "live": '"local"', "declared": '"declared"'},
             {"key": "fresh", "live": None, "declared": "null"},
+            {"key": "blocked", "live": '"old-value"', "declared": '{"leaf": true}'},
+            {"key": "blockedList", "live": '["old"]', "declared": '{"leaf": false}'},
         ]
         assert snapshot(live) == before
         live.write_text(live.read_text().replace("untouched", "tool edited"))
@@ -86,12 +92,16 @@ def apply_tool(root):
         after = snapshot(live)
         assert after[1] != concurrent[1] and after[3] == 0o640
         parsed = YAML(typ="safe", pure=True).load(live.read_text())
-        assert list(parsed) == ["nested", "flag", "profile", "decimal", "order", "fresh"]
+        expected_order = ["nested", "flag", "profile", "decimal", "order", "blocked", "blockedList"]
+        if suffix == "yml":
+            expected_order.append("timestamp")
+            assert "2026-03-04T15:12:13.123456789Z" in live.read_text()
+        assert list(parsed) == expected_order + ["fresh"]
         assert parsed["nested"] == {"local": "edited again", "x/y.z": ["new"]}
         assert parsed["flag"] is True and parsed["profile"] == "declared" and parsed["fresh"] is None
         assert parsed["order"] == [3, 2, 1]
-        if suffix == "json":
-            assert "0.12345678901234567890123456789" in live.read_text()
+        assert parsed["blocked"] == {"leaf": True} and parsed["blockedList"] == {"leaf": False}
+        assert "0.12345678901234567890123456789" in live.read_text()
         assert "in place" in assert_success(command(*run, "apply"))
         assert snapshot(live) == after
 
@@ -140,7 +150,7 @@ def plugin_publication(root):
 def terminal(argv, reply):
     master, slave = pty.openpty()
     try:
-        with subprocess.Popen(argv, stdin=slave, stdout=slave, stderr=slave) as child:
+        with tempfile.TemporaryFile() as log, subprocess.Popen(argv, stdin=slave, stdout=slave, stderr=log) as child:
             os.close(slave)
             slave = None
             output, answered = b"", False
@@ -161,6 +171,8 @@ def terminal(argv, reply):
                         answered = True
                 assert child.poll() is not None or child.wait(timeout=1) == 0
                 assert child.returncode == 0, output.decode()
+                log.seek(0)
+                assert b"Apply these declared settings?" not in log.read()
             finally:
                 if child.poll() is None:
                     child.kill()

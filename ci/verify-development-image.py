@@ -197,6 +197,10 @@ def verify_runtime(f):
     name = f.create("runtime", command)
     f.start(name)
     eventually(lambda: "APPLICATION-READY" in f.logs(name), "supplied command starts", 120)
+    settings = json.loads(f.exec(name, "omp config list --scope global --json").stdout)
+    patterns = settings.get("bash.patterns", {}).get("value", [])
+    require({"match": "*git *--no-veri*", "approval": "deny"} in patterns,
+            "OMP machine configuration lacks the declared Git-hook denial")
     f.exec(name, r'''set -eu
 [ "$(id -u)" = 1000 ] && [ "$(id -g)" = 1000 ]
 [ "$HOME" = /home/developer ]

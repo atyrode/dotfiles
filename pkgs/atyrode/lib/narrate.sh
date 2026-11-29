@@ -55,6 +55,11 @@ interactive() {
   [[ -t 0 && -t 1 ]]
 }
 
+# Apply can hold a dialog even when its report or diagnostics are redirected.
+dialog_terminal() {
+  [[ -t 0 ]]
+}
+
 # Whether the progress channel is a live terminal, so a collector can choose
 # between an animated line and streaming its raw output.
 stderr_is_tty() {

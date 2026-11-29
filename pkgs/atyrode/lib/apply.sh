@@ -66,22 +66,29 @@ settings_print_changes() {
     <<<"$1" >&2
 }
 
-settings_confirm() { # change array
-  if [[ "$1" == '[]' ]]; then
-    printf 'Declared settings are in place.\n' >&2
-    return 0
-  fi
-  if [[ ! -t 0 || ! -t 2 ]]; then
-    printf 'Applying declared settings (no terminal):\n' >&2
-    settings_print_changes "$1"
-    return 0
-  fi
+settings_dialog() {
   settings_print_changes "$1"
   if confirm 'Apply these declared settings?' yes >&2; then
     return 0
   fi
   printf 'Live settings kept; the next apply will offer the changes again.\n' >&2
   return 1
+}
+
+settings_confirm() { # change array
+  if [[ "$1" == '[]' ]]; then
+    printf 'Declared settings are in place.\n' >&2
+    return 0
+  fi
+  if ! dialog_terminal; then
+    printf 'Applying declared settings (no terminal):\n' >&2
+    settings_print_changes "$1"
+    return 0
+  fi
+  # The terminal supplying input is also where the choices must be visible.
+  local terminal
+  terminal="$(tty)" || return 1
+  settings_dialog "$1" 2>"$terminal"
 }
 
 settings_apply() {
@@ -97,6 +104,34 @@ settings_apply() {
 settings_preview() { # current JSON report
   jq -c --argjson settingsChanges "$settings_changes" --argjson failed "$settings_failed" \
     '. + {settingsChanges:$settingsChanges,settingsReadable:($failed == 0)}' <<<"$1"
+}
+
+settings_bootstrap() {
+  [[ $# == 2 && "$1" == wsl && "$2" == /nix/store/* ]] ||
+    die "$EX_USAGE" "settings-bootstrap requires wsl and its activated store path"
+  guard_production_mutation settings-bootstrap
+  windows_check_host "$1"
+  windows_check_guest "$1"
+  windows_environment
+  local -a settings_programs=() settings_plans=()
+  local settings_changes='[]' settings_failed=0 native expected="" windows_status=0 result
+  settings_plan "$2" "$(actual_user)"
+  if [[ "${#settings_programs[@]}" != 2 && "$settings_failed" == 0 ]]; then
+    printf 'warning: the activated WSL closure must provide both guest settings commands\n' >&2
+    settings_failed=1
+  fi
+  native="$(windows_tern_settings plan)"
+  settings_append_changes "$native" "Windows Tern"
+  if jq -e '.status == "unknown"' <<<"$native" >/dev/null; then settings_failed=1; fi
+  if [[ "$settings_changes" != '[]' ]] || jq -e '.status == "readable"' <<<"$native" >/dev/null; then
+    settings_confirm "$settings_changes" </dev/null
+    settings_apply
+    expected="$(jq -r 'select((.changes // []) | length > 0) | .fingerprint' <<<"$native")"
+  fi
+  result="$(windows_reconcile apply "$1" 1 "$expected")" || windows_status=$?
+  [[ -z "$result" ]] || windows_render_plan "$result" summary
+  [[ "$windows_status" == 0 ]] || return "$windows_status"
+  [[ "$settings_failed" == 0 ]] || return "$EX_UNAVAILABLE"
 }
 
 apply_config() {
@@ -247,7 +282,7 @@ apply_config() {
   if [[ "$apply_job_worker" == 0 && "$plan" == 0 && "$dry" == 0 ]] &&
     apply_supervision_available; then
     local report_json=false
-    [[ "$activation" != nixos-wsl || "$json" != 1 ]] || report_json=true
+    [[ "$json" != 1 ]] || report_json=true
     submit_apply_job "$report_json" "${original_args[@]}"
     return $?
   fi
@@ -377,7 +412,7 @@ apply_config() {
       windowsPlan:$windowsPlan,mutationBoundary:$mutationBoundary}')"
   # Preserve stdout for the JSON report even when nh prints its diff there.
   local activation_output=1
-  [[ "$activation" != nixos-wsl || "$json" != 1 ]] || activation_output=2
+  [[ "$json" != 1 ]] || activation_output=2
   if [[ "$preview_json" == 0 ]]; then
     if [[ "$json" == 1 ]]; then
       # WSL builds first, then reports the candidate's preflight or native
@@ -544,7 +579,7 @@ apply_config() {
     fi
     output="$(jq -c --argjson windowsPlan "$windows_preflight" '.windowsPlan = $windowsPlan' <<<"$output")"
     if [[ "$json" == 0 && "$preview_json" == 0 ]]; then
-      windows_render_plan "$(jq -c 'del(.settings.changes)' <<<"$windows_preflight")"
+      windows_render_plan "$windows_preflight" summary
     fi
     local readiness_field=canApply
     [[ "$dry" == 0 ]] || readiness_field=ready
@@ -726,7 +761,7 @@ apply_config() {
     if [[ "$json" == 1 ]]; then
       jq -c --argjson windowsResult "$windows_result" '. + {windowsResult:$windowsResult}' <<<"$output"
     elif [[ "$windows_result" != null ]]; then
-      windows_render_plan "$(jq -c 'del(.settings.changes)' <<<"$windows_result")"
+      windows_render_plan "$windows_result" summary
     fi
     if ! jq -e '.nativeConverged' <<<"$windows_result" >/dev/null; then
       step_fail 'the non-transactional Windows phase did not complete'

@@ -9,9 +9,6 @@ let
   cfg = config.atyrode.agentTools;
   rgcfg = cfg.resourceGuard;
   managedSkills = ../agents/skills;
-  defaultsConfig = ../../../pkgs/omp-configured/config/defaults.yml;
-  policyConfig = ../../../pkgs/omp-configured/config/policy.yml;
-  untrustedConfig = ../../../pkgs/omp-configured/config/untrusted.yml;
 
   # Trusted sessions share one credential pool in OMP's default profile.
   #
@@ -229,12 +226,6 @@ in
           cfg.ompPackage
         ]
         ++ lib.optional cfg.seedPlainConfig cfg.seedPackage;
-
-        xdg.configFile = {
-          "omp/defaults.yml".source = defaultsConfig;
-          "omp/policy.yml".source = policyConfig;
-          "omp/untrusted.yml".source = untrustedConfig;
-        };
 
         home.file.".agents/skills" = {
           source = managedSkills;

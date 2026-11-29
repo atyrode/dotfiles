@@ -105,12 +105,11 @@ def clean_environment(home, config_home=None):
 
 
 class Rpc:
-    def __init__(self, executable, home, cwd, *, managed=False, profile=None, agent_dir=None,
+    def __init__(self, executable, home, cwd, *, profile=None, agent_dir=None,
                  user_adapters=False, config_home=None):
         self.executable = executable
         self.home = Path(home)
         self.cwd = Path(cwd)
-        self.managed = managed
         self.profile = profile
         self.agent_dir = agent_dir
         self.user_adapters = user_adapters
@@ -145,10 +144,8 @@ class Rpc:
                 **({"enabledProviders": ["claude", "codex"]} if self.user_adapters else {}),
             }))
             args = [str(self.executable), "--mode", "rpc", "--no-session", "--no-tools",
-                    "--no-lsp", "--no-title", "--no-skills", "--no-rules",
+                    "--no-lsp", "--no-title", "--no-skills", "--no-rules", "--no-extensions",
                     "--model", "openai/gpt-4.1", "--config", str(config), "--cwd", str(self.cwd)]
-            if not self.managed:
-                args.append("--no-extensions")
             if self.profile:
                 args.extend(["--profile", self.profile])
             self.process = subprocess.Popen(args, cwd=self.cwd, env=environment,
@@ -343,7 +340,7 @@ def personal_home(home, personal):
         link.symlink_to(source)
 
 
-def exercise(executable, root, personal, common, *, managed=False):
+def exercise(executable, root, personal, common):
     with tempfile.TemporaryDirectory(prefix="agent-context-") as temporary:
         fixture = Path(temporary)
         home = fixture / "home"
@@ -358,10 +355,10 @@ def exercise(executable, root, personal, common, *, managed=False):
         base = [("personal", personal), ("repository root", root)]
 
         def inspect(label, cwd=repository, ordered=base, absent=(), **options):
-            with Rpc(executable, home, cwd, managed=managed, **options) as rpc:
+            with Rpc(executable, home, cwd, **options) as rpc:
                 prompt = rpc.prompt()
                 check_prompt(prompt, ordered, absent, common if any(body == root for _, body in ordered) else None)
-            print(f"ok: {'managed ' if managed else ''}{label}", flush=True)
+            print(f"ok: {label}", flush=True)
             return prompt
 
         inspect("default root and identical adapters", absent=[("nested body", NESTED)])
@@ -408,21 +405,21 @@ def exercise(executable, root, personal, common, *, managed=False):
                 absent=[("personal", personal), ("Claude", CLAUDE)], user_adapters=True)
         (home / ADAPTERS[0]).symlink_to(home / ".config/agents/AGENTS.md")
 
-        with Rpc(executable, home, repository, managed=managed) as rpc:
+        with Rpc(executable, home, repository) as rpc:
             check_prompt(rpc.prompt(), base, common=common)
             put(repository / "AGENTS.md", root + "\n" + CHANGED)
             check_prompt(rpc.prompt(), base, [("unloaded edit", CHANGED)], common)
         inspect("changed file in new process", ordered=base + [("new revision", CHANGED)])
 
         portable_home = fixture / "portable-home"
-        with Rpc(executable, portable_home, repository, managed=managed) as rpc:
+        with Rpc(executable, portable_home, repository) as rpc:
             check_prompt(rpc.prompt(), [("root", root), ("new revision", CHANGED)],
                          [("personal", personal), ("nested", NESTED)], common)
-        print(f"ok: {'managed ' if managed else ''}portable repository without personal policy", flush=True)
-        with Rpc(executable, portable_home, outside, managed=managed) as rpc:
+        print("ok: portable repository without personal policy", flush=True)
+        with Rpc(executable, portable_home, outside) as rpc:
             check_prompt(rpc.prompt(), [], [("personal", personal), ("repository", root),
                                            ("common", common), ("nested", NESTED)])
-        print(f"ok: {'managed ' if managed else ''}outside repository without personal policy", flush=True)
+        print("ok: outside repository without personal policy", flush=True)
 
 
 def main():
@@ -431,7 +428,6 @@ def main():
     parser.add_argument("--repository", required=True, type=Path)
     parser.add_argument("--personal-context", required=True, type=Path)
     parser.add_argument("--common-policy", required=True, type=Path)
-    parser.add_argument("--managed-omp", type=Path)
     args = parser.parse_args()
     root = document(args.repository / "AGENTS.md")
     personal = document(args.personal_context)
@@ -439,11 +435,9 @@ def main():
     require(root.count(common) == 1, "candidate root must contain the exact common source once")
     require(common not in personal, "personal context must not duplicate common repository policy")
     require(personal not in root, "candidate root must not embed the personal document")
-    for executable, managed in ((args.omp, False), (args.managed_omp, True)):
-        if executable is not None:
-            executable = executable.absolute()
-            require(executable.is_file() and os.access(executable, os.X_OK), f"not executable: {executable}")
-            exercise(executable, root, personal, common, managed=managed)
+    executable = args.omp.absolute()
+    require(executable.is_file() and os.access(executable, os.X_OK), f"not executable: {executable}")
+    exercise(executable, root, personal, common)
 
 
 if __name__ == "__main__":

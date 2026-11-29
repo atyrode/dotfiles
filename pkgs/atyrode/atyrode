@@ -27,6 +27,7 @@ readonly test_hooks='@test_hooks@'
 readonly tool_inventory='@tools@'
 readonly windows_package_inventory='@windows_packages@'
 readonly windows_tunnel_exe='@windows_tunnel_exe@'
+readonly windows_tern_seed='@windows_tern_seed@'
 readonly managed_git_allowed_signers='@git_allowed_signers@'
 readonly sops_directory='@sops_directory@'
 readonly clan_var_names='@clan_var_names@'
@@ -214,10 +215,12 @@ window (--keep / --keep-since), and collects the store. nh shows its plan and
 asks first (--yes skips the prompt, --dry-run only previews); on macOS clean
 also sweeps stale Home Manager Apps aliases. Commands reserved for later issues:
 workspace and agent.
-windows plan reads WinGet package state and the reserved native Tern tunnel.
+windows plan reads WinGet package state, the reserved native Tern tunnel,
+and pending native Tern settings and plugin changes.
 windows apply installs exact package IDs before reconciling that tunnel through
 the packaged native executable over WSL interop, without PowerShell or any
 execution policy change. It refuses conflicts and reports public-key enrollment.
+It also seeds writable Tern settings and the pinned plugin, preserving local edits.
 If protected state must be inspected or changed, run the Windows phase from
 an administrator Windows Terminal. Native changes are outside Nix rollback.
 EOF

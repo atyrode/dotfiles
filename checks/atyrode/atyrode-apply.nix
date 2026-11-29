@@ -194,7 +194,7 @@ pkgs.runCommand "check-atyrode-apply"
       grep -qF ATYRODE_NIX_ENV "$TMPDIR/prod-guard.err" \
         || { echo "production $prod_cmd refusal must name the offending override" >&2; exit 1; }
     done
-    for override in ATYRODE_SYSTEMD_RUN ATYRODE_SYSTEMCTL ATYRODE_FETCH ATYRODE_TERN_TUNNEL; do
+    for override in ATYRODE_SYSTEMD_RUN ATYRODE_SYSTEMCTL ATYRODE_FETCH ATYRODE_TERN_TUNNEL ATYRODE_TERN_SETTINGS; do
       set +e
       env -u ATYRODE_NH -u ATYRODE_NIX_ENV -u ATYRODE_GIT -u ATYRODE_GEN_PROFILE \
         "$override=/bin/true" ${productionAtyrode}/bin/atyrode apply --plan \
@@ -1463,6 +1463,23 @@ pkgs.runCommand "check-atyrode-apply"
     EOF
     chmod +x "$TMPDIR/tunnel-fixture"
     export ATYRODE_TERN_TUNNEL="$TMPDIR/tunnel-fixture"
+    cat > "$TMPDIR/tern-settings-fixture" <<'EOF'
+    #!${pkgs.runtimeShell}
+    set -euo pipefail
+    if [[ "$1" == status ]]; then
+      if [[ -f "$TMPDIR/native-tern-settings" ]]; then
+        printf '%s\n' '{"pending":[],"drift":[],"accepted":[],"plugin":{"status":"configured"}}'
+      else
+        printf '%s\n' '{"pending":[{"key":"theme","reason":"new","to":"Dark"}],"drift":[],"accepted":[],"plugin":{"status":"missing"}}'
+      fi
+    else
+      test "$1" = apply
+      touch "$TMPDIR/native-tern-settings"
+      printf '%s\n' '{"applied":[{"key":"theme","reason":"new","to":"Dark"}],"drift":[],"accepted":[],"plugin":{"status":"configured"}}'
+    fi
+    EOF
+    chmod +x "$TMPDIR/tern-settings-fixture"
+    export ATYRODE_TERN_SETTINGS="$TMPDIR/tern-settings-fixture"
     rm -f "$WINGET_STATE/twilight" "$WINGET_STATE/stable" "$WINGET_STATE/jetbrains-nerd-font" "$WINGET_STATE/wireguard"
     export _ATYRODE_TEST_HOSTNAME=wsl
     : > "$WINGET_LOG"
@@ -1502,12 +1519,15 @@ pkgs.runCommand "check-atyrode-apply"
       and .tunnel.status == "missing"
       and (.tunnel.enrolled | not)
       and .tunnel.publicKey == null
+      and .settings.plugin.status == "missing"
+      and [.settings.pending[].key] == ["theme"]
     ' <<<"$windows_plan" >/dev/null \
       || { echo "Windows plan contract is wrong: $windows_plan" >&2; exit 1; }
     test ! -e "$WINGET_STATE/twilight"
     test ! -e "$WINGET_STATE/jetbrains-nerd-font"
     test ! -e "$WINGET_STATE/wireguard"
     test ! -e "$TUNNEL_STATE"
+    test ! -e "$TMPDIR/native-tern-settings"
     grep -q '^Apply ' "$TUNNEL_LOG" && false
     grep -qF 'list --id Zen-Team.Zen-Browser.Twilight --exact --accept-source-agreements --disable-interactivity' \
       "$WINGET_LOG"
@@ -1876,8 +1896,10 @@ pkgs.runCommand "check-atyrode-apply"
     rm -f "$WINGET_STATE/wireguard"
     : > "$WINGET_LOG"
     repaired="$(atyrode windows apply wsl --json)"
-    jq -e --arg key "$TUNNEL_PUBLIC_KEY" '.nativeConverged and .tunnel.publicKey == $key' \
+    jq -e --arg key "$TUNNEL_PUBLIC_KEY" '.nativeConverged and .tunnel.publicKey == $key
+      and .settings.plugin.status == "configured" and [.settings.applied[].key] == ["theme"]' \
       <<<"$repaired" >/dev/null
+    test -f "$TMPDIR/native-tern-settings"
     test "$(awk '/^install / { print $3 }' "$WINGET_LOG")" = \
       "$(printf '%s\n' WireGuard.WireGuard Zen-Team.Zen-Browser.Twilight)"
     test ! -e "$TMPDIR/nh-activations"
@@ -2013,7 +2035,7 @@ pkgs.runCommand "check-atyrode-apply"
     grep -qF '(exit 45)' "$TMPDIR/windows-query-error.err"
     grep -qF 'install --id' "$WINGET_LOG" && false
 
-    unset ATYRODE_WINGET ATYRODE_TERN_TUNNEL WINGET_LOG WINGET_STATE TUNNEL_LOG TUNNEL_STATE TUNNEL_PUBLIC_KEY _ATYRODE_TEST_WSL
+    unset ATYRODE_WINGET ATYRODE_TERN_TUNNEL ATYRODE_TERN_SETTINGS WINGET_LOG WINGET_STATE TUNNEL_LOG TUNNEL_STATE TUNNEL_PUBLIC_KEY _ATYRODE_TEST_WSL
     export ATYRODE_TEST_CANDIDATE="$before_wsl_candidate"
     export _ATYRODE_TEST_HOSTNAME=fixture-linux
     printf '%s\n' development-x86_64-linux > "$XDG_STATE_HOME/atyrode/dotfiles-config"

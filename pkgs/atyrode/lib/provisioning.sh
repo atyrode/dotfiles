@@ -166,6 +166,7 @@ collect_provisioning_checks() {
   jq -e '.schemaVersion == 1' "$provisioning_policy" >/dev/null ||
     die "$EX_SOFTWARE" "unsupported provisioning policy schema"
   probe_omp_seed
+  probe_tern_seed
   probe_machine_key
   probe_operator_identity
   probe_agent_context
@@ -300,16 +301,20 @@ review_degraded_surface() { # json index
   remediation="$(jq -r ".[$2].remediation // empty" <<<"$provisioning_checks")"
   code="$(jq -r ".[$2].code // empty" <<<"$provisioning_checks")"
   printf '%s: %s\n' "$id" "$summary" >&2
-  # Seed drift is the one surface whose remediation is itself a review: running
-  # it asks the questions rather than answering them, so on a terminal it runs
-  # instead of being quoted. Every other fix is a command to type.
+  # Settings drift remediation is itself a review: running it asks the
+  # questions rather than answering them. Other fixes are commands to type.
   #
   # Shown before it runs for the same reason as any other: the next thing on
   # this terminal is an interactive dialogue from another program, and an
   # operator should never be prompted by something they did not see start.
-  if [[ "$id" == omp-seed && "$code" == seed-drift && "$json" == 0 && "${ATYRODE_SEED_REVIEW:-1}" == 1 ]] && interactive; then
-    apply_job_waiting "Review OMP local settings"
-    run_visible atyrode-omp-seed resolve || resolve_status=$?
+  if [[ "$id" == omp-seed || "$id" == tern-seed ]] &&
+    [[ "$code" == seed-drift && "$json" == 0 && "${ATYRODE_SEED_REVIEW:-1}" == 1 ]] && interactive; then
+    if [[ "$id" == omp-seed ]]; then
+      apply_job_waiting "Review OMP local settings"
+    else
+      apply_job_waiting "Review Tern local settings"
+    fi
+    run_visible "atyrode-$id" resolve || resolve_status=$?
     apply_job_resumed
     return "$resolve_status"
   fi

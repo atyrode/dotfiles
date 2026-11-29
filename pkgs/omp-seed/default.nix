@@ -24,6 +24,7 @@ in
   text = ''
     : "''${OMP_SEED_FILE:=${seedConfig}}"
     export OMP_SEED_FILE
+    export ATYRODE_SEED_CLASSIFIER=${./classify.jq}
     # The seeder's resolve dialogue asks the operator questions on a terminal
     # `atyrode apply` handed it, so it answers in the CLI's own voice.
     export ATYRODE_NARRATE=${../../pkgs/atyrode/lib/narrate.sh}

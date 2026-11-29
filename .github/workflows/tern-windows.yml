@@ -6,25 +6,33 @@ on:
     paths:
       - .github/workflows/tern-windows.yml
       - checks/fleet/tern-windows.ps1
+      - checks/fleet/tern-seed.py
       - fleet/machines/dev-01/tern-network.json
       - fleet/tern-workspace.nix
+      - modules/home/tern/**
       - pkgs/atyrode/default.nix
+      - pkgs/atyrode/lib/windows.sh
       - pkgs/atyrode/windows/default.nix
       - pkgs/atyrode/windows/TernPlatform.cs
       - pkgs/atyrode/windows/TernProfileStore.cs
       - pkgs/atyrode/windows/TernTunnel.cs
+      - pkgs/omp-seed/classify.jq
   push:
     branches: [main]
     paths:
       - .github/workflows/tern-windows.yml
       - checks/fleet/tern-windows.ps1
+      - checks/fleet/tern-seed.py
       - fleet/machines/dev-01/tern-network.json
       - fleet/tern-workspace.nix
+      - modules/home/tern/**
       - pkgs/atyrode/default.nix
+      - pkgs/atyrode/lib/windows.sh
       - pkgs/atyrode/windows/default.nix
       - pkgs/atyrode/windows/TernPlatform.cs
       - pkgs/atyrode/windows/TernProfileStore.cs
       - pkgs/atyrode/windows/TernTunnel.cs
+      - pkgs/omp-seed/classify.jq
 
 permissions:
   contents: read
@@ -48,7 +56,7 @@ jobs:
           github_access_token: ''
           enable_kvm: 'false'
           nix_conf: substituters = https://cache.nixos.org
-      - name: Build the Windows executable used by the WSL package
+      - name: Build the Windows helper and shared Tern seed inputs
         id: build
         run: |
           nix build --impure --print-build-logs \
@@ -56,12 +64,18 @@ jobs:
             --out-link result
           digest="$(sha256sum result/bin/tern-tunnel.exe)"
           printf 'sha256=%s\n' "${digest%% *}" >> "$GITHUB_OUTPUT"
-      - name: Transfer only the Windows executable
+          nix build --impure --print-build-logs \
+            --expr 'let p=(builtins.getFlake (toString ./.)).inputs.nixpkgs.legacyPackages.x86_64-linux; in (p.callPackage ./modules/home/tern/package.nix { platform = "windows"; }).bundle' \
+            --out-link seed-result
+          mkdir -p "$RUNNER_TEMP/tern-windows"
+          cp result/bin/tern-tunnel.exe "$RUNNER_TEMP/tern-windows/"
+          cp -RL seed-result "$RUNNER_TEMP/tern-windows/seed"
+      - name: Transfer the helper and shared seed inputs
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: tern-tunnel-wsl-${{ github.run_attempt }}
-          path: result/bin/tern-tunnel.exe
+          path: ${{ runner.temp }}/tern-windows/
           if-no-files-found: error
           retention-days: 1
 
@@ -75,12 +89,17 @@ jobs:
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
         with:
           persist-credentials: false
-      - name: Download this run's Windows executable
+      - name: Download this run's helper and seed inputs
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           artifact-ids: ${{ needs.build.outputs.artifact-id }}
           path: ${{ runner.temp }}/tern-tunnel-wsl
           merge-multiple: true
+      - name: Seed and update a fixture Windows profile
+        shell: powershell
+        run: |
+          python ./checks/fleet/tern-seed.py "$env:RUNNER_TEMP/tern-tunnel-wsl/seed" windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Exercise shipped Tern helper with native WireGuard and DPAPI
         env:
           TERN_TUNNEL_ARTIFACT_SHA256: ${{ needs.build.outputs.sha256 }}

@@ -1,0 +1,39 @@
+{
+  "theme": "Dark",
+  "theme_dark": "dark-ember",
+  "layout": "Rail",
+  "tab_slide": false,
+  "font_size": 12,
+  "ui_font_size": 12,
+  "font_weight": 500,
+  "tabs": "Vertical",
+  "wheel_tabs": true,
+  "system_traffic_lights": false,
+  "pane_headers": "Split",
+  "widgets": [
+    {"id": "spacer"},
+    {"id": "omp-quota/usage"},
+    {"id": "load", "style": "graph"},
+    {"id": "cpu", "style": "graph"},
+    {"id": "network"},
+    {"id": "disk"},
+    {"id": "memory", "style": "pressure"},
+    {"id": "spacer"}
+  ],
+  "widget_look": "divided",
+  "material": "Glass",
+  "opacity": 65,
+  "blur": 40,
+  "density": "Islands",
+  "expand_thoughts": true,
+  "agents_tray": false,
+  "composer_text": "Markdown",
+  "surface_chat": "Spine",
+  "chat_width": "Wide",
+  "carly": {
+    "model": "@default",
+    "voice": "sol",
+    "voice_on_open": true
+  },
+  "spine_width": "Wide"
+}

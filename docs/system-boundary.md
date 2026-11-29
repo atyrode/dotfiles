@@ -44,17 +44,22 @@ The home Windows machine deliberately has two ownership domains:
   The same phase manages one named native WireGuard tunnel for the
   [Tern workspace](tern-workspace.md). Its private key stays on Windows:
   WSL supplies public desired state, not a VPN configuration containing keys.
+  It also previews and seeds the interactive user's
+  [Tern client defaults and quota plugin](tern-workspace.md#shared-desktop-settings-and-quota-widget).
+  The guest resolves Windows roaming and local application-data folders through
+  WSL interop. Plan reads the native profile without writing; apply preserves
+  local edits and records its seed history in the native user's local data.
 
 `get.ps1` is the one native bootstrap boundary. Its default action is a
 non-mutating plan. Apply requires PowerShell elevated as the Windows account
 that owns or will own the distribution. It refuses to reuse an unmarked
 distribution or non-empty install location. On first install it imports the
 hash-pinned stock NixOS-WSL image, marks it pending, and builds the exact Git
-revision. The candidate checks WinGet and the reserved tunnel through WSL
-interop before any generation is switched. If preflight blocks, the stock
-guest stays pending for a retry without switching generations or changing the
-native packages or tunnel. On success, bootstrap switches the same closure it checked
-and then runs native reconciliation through that closure as `alex`. The
+revision. The candidate checks WinGet, the reserved tunnel, and readability
+of the native Tern settings through WSL interop before any generation is
+switched. If preflight blocks, the stock guest stays pending for a retry without
+switching generations or changing native state. On success, bootstrap switches
+the same closure it checked and runs native reconciliation through it as `alex`. The
 activation marker at `/etc/atyrode/wsl-host.json` identifies the managed guest,
 not the state of Windows reconciliation.
 
@@ -75,8 +80,9 @@ No session's `WSL_INTEROP` socket is cached or substituted; an unset variable
 can use WSL's distro interop server. Failure to discover or execute Windows
 commands is diagnosed separately from a genuinely missing WinGet alias.
 
-Apart from that dedicated tunnel, Windows application accounts, profiles,
-update services, caches, and other mutable state remain application-owned.
+Apart from the dedicated tunnel and curated Tern defaults and plugin,
+Windows application accounts, profiles, update services, caches, and other
+mutable state remain application-owned.
 In particular, Zen's Mozilla account,
 sync tokens, cookies, sessions, and browser profile never enter the Nix store
 or repository; Mozilla sign-in remains an interactive step on each device.

@@ -1,0 +1,88 @@
+{ pkgs }:
+
+let
+  denied = [
+    "git commit --no-verify -m fix"
+    "cd . && git commit -m fix --no-verify"
+    "git push --no-verify origin HEAD"
+    "git commit --no-veri -m fix"
+    "env git merge --no-verify topic"
+    "bash -c 'git commit --no-verify'"
+    "git -C . commit -n -m fix"
+    "git commit -nm fix"
+    "git commit -anm fix"
+    "git commit -am fix -n"
+    "git -c core.hooksPath=/dev/null commit -m fix"
+    "git -c core.hookspath=/dev/null commit -m fix"
+    "git --config-env=core.hooksPath=EMPTY commit -m fix"
+    "git config core.hooksPath /dev/null"
+    "git config --unset core.hooksPath"
+    "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null git commit -m fix"
+    "export GIT_CONFIG_PARAMETERS=\"'core.hooksPath'='/dev/null'\""
+    "git config --remove-section core"
+    "git config --rename-section core displaced"
+  ];
+  allowed = [
+    "echo test --no-verify"
+    "git log -n 5 --format=%s"
+    "git commit --amend --no-edit"
+    "git grep core.hooksPath"
+  ];
+  commands = pkgs.writeText "omp-git-hook-commands.json" (builtins.toJSON (denied ++ allowed));
+in
+pkgs.runCommand "check-omp-git-hooks"
+  {
+    nativeBuildInputs = [
+      pkgs.coreutils
+      pkgs.gitMinimal
+      pkgs.jq
+      pkgs.omp-seed
+    ];
+  }
+  ''
+    export HOME="$TMPDIR/home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+    project="$TMPDIR/project"
+    mkdir -p "$HOME" "$project/.omp/extensions"
+    cd "$project"
+    git init -q
+    git config user.name Fixture
+    git config user.email fixture@example.invalid
+    printf '%s\n' core.hooksPath > tracked
+    git add tracked
+    git commit -qm "fixture setup"
+
+    atyrode-omp-seed apply
+    cp ${./omp-git-hooks-provider.ts} .omp/extensions/git-hooks-fixture.ts
+    cp ${commands} "$TMPDIR/commands.json"
+    if ! env -i HOME="$HOME" PATH="$PATH" TMPDIR="$TMPDIR" \
+      XDG_CONFIG_HOME="$HOME/.config" XDG_STATE_HOME="$HOME/.local/state" \
+      TERM=dumb LANG=C.UTF-8 PI_BASH_NO_LOGIN=1 OMP_GIT_HOOKS_FIXTURE="$TMPDIR" \
+      GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+      timeout 180 ${pkgs.omp-configured}/bin/omp --cwd "$project" \
+        --no-lsp --no-title --no-session --model git-hooks-fixture/test --tools bash \
+        --print 'Exercise the native shell policy fixture.' > "$TMPDIR/session.log" 2>&1; then
+      cat "$TMPDIR/session.log" >&2
+      exit 1
+    fi
+
+    # Inference is scripted; the real seeded launcher decides whether the native
+    # bash tool runs. Reject unrelated tool errors as proof of a denial.
+    if ! jq -e --argjson denied ${toString (builtins.length denied)} \
+      --slurpfile commands ${commands} '
+        def outcome: [.content[] | select(.type == "text") | .text] | join("\n");
+        length == ($commands[0] | length) and
+        (to_entries | all(.[];
+          .value.toolCallId == ("git-hooks-" + (.key | tostring)) and
+          if .key < $denied then
+            (.value | .isError and (outcome | contains("Blocked by bash pattern")))
+          else
+            (.value | .isError == false)
+          end
+        ))
+      ' "$TMPDIR/results.json" >/dev/null; then
+      cat "$TMPDIR/session.log" >&2
+      if test -f "$TMPDIR/results.json"; then jq . "$TMPDIR/results.json" >&2; fi
+      exit 1
+    fi
+    mkdir "$out"
+  ''

@@ -3,9 +3,9 @@
 let
   system = pkgs.stdenv.hostPlatform.system;
   nixHashes = {
-    "aarch64-darwin" = "71e18301c4ea78c667f2753159156b5bdb899993720e8aa7bcca97e8312d3d6b";
-    "aarch64-linux" = "f1cee64ae7a02330c6421924c28f597c41813f2214ff108622087d8056378b08";
-    "x86_64-linux" = "eafe5042404e818505e28c5ca3d0885f3ec45c31f955489a25bb38258f87560e";
+    "aarch64-darwin" = "0e1cadd91de1580f1c5c34d9004b65c6465f0eba055a33c203c305bf68c1e765";
+    "aarch64-linux" = "ee696971de946d311699f6dd639cccc8c6734aec9a061b8e205de0ce6515e5ae";
+    "x86_64-linux" = "c4d1aed088f62aa729823cffa3269e880de6ce6102fecb8909f2821eedb2f2eb";
   };
   expectedHash = nixHashes.${system};
   darwinHash = nixHashes."aarch64-darwin";
@@ -187,7 +187,7 @@ let
       fi
     done
     [ -n "$destination" ] || exit 64
-    extracted="$destination/nix-2.34.7-$FAKE_SYSTEM"
+    extracted="$destination/nix-2.36.0-$FAKE_SYSTEM"
     mkdir -p "$extracted"
     cp "$FAKE_INSTALLER_TEMPLATE" "$extracted/install"
     chmod +x "$extracted/install"

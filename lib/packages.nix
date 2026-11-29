@@ -116,16 +116,16 @@ let
         let
           sources = {
             "aarch64-darwin" = final.fetchurl {
-              url = "https://github.com/oven-sh/bun/releases/download/bun-v1.4.2/bun-darwin-aarch64.zip";
-              hash = "sha256-kJh6OhbX21VtiGrD1VHnttPt8KHPQ6yu1iLoZ2vh0S8=";
+              url = "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-darwin-aarch64.zip";
+              hash = "sha256-tda8LhPK8U5XyJZh6J79Bz/xYWW0G/5DiCYWQQYJzRA=";
             };
             "aarch64-linux" = final.fetchurl {
-              url = "https://github.com/oven-sh/bun/releases/download/bun-v1.4.2/bun-linux-aarch64.zip";
-              hash = "sha256-VDKLvC2cjgyfiSxUTWbFeoO4QTnjSQnl7oF1jxrI/ac=";
+              url = "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-aarch64.zip";
+              hash = "sha256-GGVqO/DqVkH1eWrkITt1JVV5pwoP3tLzN5M3hVaM34Q=";
             };
             "x86_64-linux" = final.fetchurl {
-              url = "https://github.com/oven-sh/bun/releases/download/bun-v1.4.2/bun-linux-x64-baseline.zip";
-              hash = "sha256-xngEDxT+BEDrg503y9DOTAUaMtpygGrJfeamqra/co8=";
+              url = "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-x64-baseline.zip";
+              hash = "sha256-3LI6GKHC//EtV7zvaW27tC62f94p9DgW7LWVRZokxGM=";
             };
           };
         in
@@ -135,7 +135,7 @@ let
           # nixpkgs derivation's patchelf, Darwin ICU signing, and completions,
           # replacing only its official release source set.
           bun = previous.bun.overrideAttrs (old: {
-            version = "1.4.2";
+            version = "1.4.5";
             src = sources.${previous.stdenv.hostPlatform.system};
             passthru = old.passthru // {
               inherit sources;

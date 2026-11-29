@@ -6,7 +6,7 @@ set -Eeuo pipefail
 
 readonly REPO_HTTPS_URL="https://github.com/atyrode/dotfiles.git"
 readonly REPO_SSH_URL="git@github.com:atyrode/dotfiles.git"
-readonly NIX_VERSION="2.34.7"
+readonly NIX_VERSION="2.36.0"
 readonly PROFILE_BACKUP_SUFFIX=".backup-before-nix"
 readonly NIX_VOLUME_LABEL="Nix Store"
 readonly ISSUE_URL="https://github.com/atyrode/dotfiles/issues/new"
@@ -334,13 +334,13 @@ configure_coder_runtime() {
 select_nix_artifact() {
   case "$SYSTEM" in
     aarch64-darwin)
-      NIX_SHA256="71e18301c4ea78c667f2753159156b5bdb899993720e8aa7bcca97e8312d3d6b"
+      NIX_SHA256="0e1cadd91de1580f1c5c34d9004b65c6465f0eba055a33c203c305bf68c1e765"
       ;;
     aarch64-linux)
-      NIX_SHA256="f1cee64ae7a02330c6421924c28f597c41813f2214ff108622087d8056378b08"
+      NIX_SHA256="ee696971de946d311699f6dd639cccc8c6734aec9a061b8e205de0ce6515e5ae"
       ;;
     x86_64-linux)
-      NIX_SHA256="eafe5042404e818505e28c5ca3d0885f3ec45c31f955489a25bb38258f87560e"
+      NIX_SHA256="c4d1aed088f62aa729823cffa3269e880de6ce6102fecb8909f2821eedb2f2eb"
       ;;
     *) die "no pinned Nix artifact for $SYSTEM" ;;
   esac

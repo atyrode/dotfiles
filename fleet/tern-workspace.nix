@@ -65,7 +65,7 @@ in
     };
     iphone = {
       address = network.clients.iphone;
-      publicKey = null;
+      publicKey = "YVHNY2Y+hm9GcmAzarPPON0DeSIxToNSzy/gOEfb23U=";
       nativePublicKey = null;
     };
     android = {

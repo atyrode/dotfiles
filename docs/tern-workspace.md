@@ -148,6 +148,24 @@ Revoke Android native access with `peers.android.nativePublicKey = null`; revoke
 - To revoke only native access, set that peer's `nativePublicKey` to `null`. To revoke all access, set both `nativePublicKey` and `publicKey` to `null`. Publish and apply on `dev-01`. For the Mac, replace the WireGuard public-key reference rather than deleting Clan's generated files. No other device's key needs to change. If browser authorization may have leaked, also rotate Tern's browser token during an announced **frontend-only** maintenance window and pair the remaining browsers again. The daemon owns the panes.
 - Both frontend credentials grant control of the shared development shell. This is not read-only guest access or a per-user permission model. Do not hand out a peer's private key or browser link. Guests are outside this deployment.
 
+### Workspace tool updates and daemon maintenance
+
+OMP and Git updates no longer restart the workspace daemon or its frontends.
+Activation updates `/etc/tern-workspace/tools/bin`; newly launched tools use the
+activated versions even in an existing pane. Running tool processes are not
+replaced.
+
+The first activation of the stable tool path changes the protected daemon unit
+itself. Schedule a maintenance window, drain the workspace sessions (finish
+or save running work), run `sudo systemctl stop tern-workspace-daemon.service`
+on `dev-01`, then apply the published revision with `atyrode apply dev-01`.
+Verify the daemon and frontends are active and reconnect. Do not bypass a
+blocked activation preview.
+
+Future changes to the daemon's own service definition still require this
+maintenance. Staging a new approved Tern executable does not restart the
+daemon; run a separate maintenance window to start using the new build.
+
 ## WSL host picker
 
 The Mac's Tern desktop host picker also offers **`alex@wsl.fleet:944`**: the Linux guest of the Windows machine, as the account `alex`. It is a **separate host** with its own panes, not the `dev-01` workspace and not a shared session. Windows PowerShell and the Windows desktop are not on this host; a native Windows host is a separate design and is not included.

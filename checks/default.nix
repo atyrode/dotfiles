@@ -362,6 +362,10 @@ let
     tern-workspace-ingress = import ./fleet/tern-workspace-ingress.nix {
       inherit pkgs;
     };
+    tern-workspace-tool-path = import ./fleet/tern-workspace-tool-path.nix {
+      inherit pkgs;
+      hostConfig = canonicalNixosConfigs.dev-01;
+    };
     wsl-tern-network = import ./fleet/wsl-tern-network.nix {
       inherit pkgs;
     };

@@ -210,10 +210,16 @@ cmd_apply_status() {
     return "$EX_SOFTWARE"
 }
 
+# Detached workers never have an operator to answer optional questions,
+# even if a service wrapper gives their stdin a terminal.
+apply_optional_prompt_available() {
+  [[ ${apply_job_live:-true} == true ]] && interactive
+}
+
 run_apply_job_worker() {
   local job_dir="${1:-}"
   shift || true
-  local root job_id metadata unit live started_at finished_at status phase result
+  local root job_id metadata unit apply_job_live started_at finished_at status phase result
   root="$(apply_jobs_root)"
   [[ -n "$job_dir" && "$job_dir" == "$root/"* ]] ||
     die "$EX_USAGE" "invalid private apply job directory"
@@ -229,8 +235,8 @@ run_apply_job_worker() {
 
   apply_job_worker=1
   apply_job_directory="$job_dir"
-  live=false
-  [[ "$(jq -r '.live' <<<"$metadata")" != true ]] || live=true
+  apply_job_live=false
+  [[ "$(jq -r '.live' <<<"$metadata")" != true ]] || apply_job_live=true
   started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   write_apply_job_json "$job_dir/running.json" \
     "$(jq -nc --arg startedAt "$started_at" \
@@ -243,7 +249,7 @@ run_apply_job_worker() {
   # down (and reporting the job as succeeded). `|| status=$?` cannot replace
   # this: bash propagates errexit suppression into the callee.
   set +e
-  if [[ "$live" == true ]]; then
+  if [[ "$apply_job_live" == true ]]; then
     # The operator's terminal is this job's stdio, so the activation writes to
     # it directly: nh renders as it works and anything the activation asks for
     # (sudo, the vault, the provisioning offers below) reaches the human who

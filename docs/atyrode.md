@@ -164,6 +164,10 @@ answerable in place, but closing that terminal does not reliably end its
 worker: it can remain waiting for an answer. Live output is streamed rather
 than copied, so status does not promise a transcript it never captured.
 
+Without an interactive terminal, apply skips optional provisioning questions
+and prints the commands to run later. Use `ssh -T` for unattended applies;
+forcing a pseudo-terminal with `ssh -t` enables the interactive path.
+
 `atyrode apply-status [JOB] [--json]` reports the current step, whether it is
 waiting for input, the originating terminal, and whether activation completed.
 If that terminal is gone, inspect the named job and explicitly cancel it with

@@ -1900,7 +1900,7 @@ pkgs.runCommand "check-atyrode-apply"
 
     # A broken UI settings file cannot prevent an independently authorized
     # repair of the missing native WireGuard client or the existing tunnel.
-    rm -f "$WINGET_STATE/wireguard"
+    rm -f "$WINGET_STATE/wireguard" "$TMPDIR/native-tern-settings"
     : > "$WINGET_LOG"
     unreadable_status=0
     unreadable="$(TERN_SETTINGS_UNREADABLE=1 atyrode windows apply wsl --json)" ||
@@ -1912,7 +1912,7 @@ pkgs.runCommand "check-atyrode-apply"
       "$(printf '%s\n' WireGuard.WireGuard Zen-Team.Zen-Browser.Twilight)"
     grep -q '^Apply ' "$TUNNEL_LOG"
     test ! -e "$TMPDIR/native-tern-settings"
-    rm -f "$WINGET_STATE/twilight" "$TUNNEL_STATE"
+    rm -f "$WINGET_STATE/twilight"
 
     rm -f "$WINGET_STATE/wireguard"
     : > "$WINGET_LOG"

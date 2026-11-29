@@ -463,7 +463,7 @@ turn_on() {
   local mode=${1:-on}
   control_lock
   exclude_activation
-  if [[ $mode == resume && ! -f $store ]]; then return 0; fi
+  if [[ $mode == resume && ( ! -f $store || -e $activation_inhibit ) ]]; then return 0; fi
   open_state
   if [[ $mode == resume && ! -f $state/on ]]; then return 0; fi
   check_host

@@ -66,7 +66,7 @@ in
     vballu = {
       address = network.clients.vballu;
       publicKey = "YVHNY2Y+hm9GcmAzarPPON0DeSIxToNSzy/gOEfb23U=";
-      nativePublicKey = null;
+      nativePublicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGD3wpowiwV8fQkBuD9OpbR3m/HVZCTgItwdWpBDv9hQ";
     };
     android = {
       address = network.clients.android;

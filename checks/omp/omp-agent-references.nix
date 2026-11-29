@@ -1,7 +1,7 @@
 { pkgs }:
 
 let
-  plainSeedConfig = ../../pkgs/omp-configured/config/plain-seed.yml;
+  plainSettings = ../../pkgs/omp-configured/config/plain-seed.yml;
 in
 # Native routing must remain shared-role-only; disabled agent references must
 # still exist in the pinned bundle.
@@ -17,7 +17,7 @@ pkgs.runCommand "check-omp-agent-references"
       | sed 's/\.md$//' > "$TMPDIR/agents"
 
     status=0
-    config=${plainSeedConfig}
+    config=${plainSettings}
     yq eval '.modelRoles // {} | keys | .[]' "$config" > "$TMPDIR/roles"
     if [ "$(yq eval '.task // {} | has("agentModelOverrides")' "$config")" != false ]; then
       printf 'per-agent model routing emitted by %s\n' "$config" >&2

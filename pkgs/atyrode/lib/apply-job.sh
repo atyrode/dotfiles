@@ -210,12 +210,6 @@ cmd_apply_status() {
     return "$EX_SOFTWARE"
 }
 
-# Detached workers never have an operator to answer optional questions,
-# even if a service wrapper gives their stdin a terminal.
-apply_optional_prompt_available() {
-  [[ ${apply_job_live:-true} == true ]] && interactive
-}
-
 run_apply_job_worker() {
   local job_dir="${1:-}"
   shift || true
@@ -258,10 +252,17 @@ run_apply_job_worker() {
     # rather than a copy of it.
     printf 'atyrode: apply job %s streamed live to the operator terminal; no transcript was captured here\n' \
       "$job_id" >>"$job_dir/output.log"
-    (
-      set -e
-      apply_config "$@"
-    )
+    if [[ "$(jq -r '.separateReport // false' <<<"$metadata")" == true ]]; then
+      (
+        set -e
+        apply_config "$@"
+      ) >"$job_dir/report.json"
+    else
+      (
+        set -e
+        apply_config "$@"
+      )
+    fi
   elif [[ "$(jq -r '.separateReport // false' <<<"$metadata")" == true ]]; then
     (
       set -e
@@ -305,17 +306,16 @@ submit_apply_job() {
   created_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   # A supervised apply an operator is watching gets that operator's terminal
   # (see --pty below), and the worker reads this flag to stream rather than
-  # capture. Anything without a terminal on both ends - CI, a pipe, a timer -
-  # keeps the detached job whose output apply-status replays.
-  ! interactive || live=true
-  [[ ! -t 0 ]] || origin_tty="$(tty)"
-  # Keep the WSL JSON apply report separate from detached progress and
-  # Windows diagnostics so the submitter can still read it as JSON.
-  if [[ "$separate_report" == true && "$live" == false ]]; then
+  # capture. A pipe on either output does not prevent an operator from
+  # answering prompts on terminal stdin.
+  if interactive; then
+    origin_tty="$(tty)"
+    live=true
+  fi
+  # Keep a structured apply report separate from the PTY stream or log.
+  if [[ "$separate_report" == true ]]; then
     : >"$job_dir/report.json"
     chmod 600 "$job_dir/report.json"
-  else
-    separate_report=false
   fi
   metadata="$(jq -nc --arg jobId "$job_id" --arg unit "$unit" \
     --arg createdAt "$created_at" --argjson live "$live" --arg originTty "$origin_tty" \
@@ -388,7 +388,7 @@ submit_apply_job() {
       "atyrode: this apply runs in $unit, holding this terminal; it outlives the terminal, not the other way round")" >&2
     # A live run returns the activation's own status, so a failure here is not
     # evidence the job never started; the worker's own files are.
-    "${run_args[@]}" -- "${job_argv[@]}" || status=$?
+    "${run_args[@]}" -- "${job_argv[@]}" >"$origin_tty" || status=$?
     [[ -e "$job_dir/running.json" || -f "$job_dir/result.json" ]] || submitted=0
   else
     printf '%s\n' "$(paint 2 \
@@ -404,6 +404,7 @@ submit_apply_job() {
   fi
   if [[ "$live" == true ]]; then
     if [[ -f "$job_dir/result.json" ]]; then
+      [[ "$separate_report" != true ]] || cat "$job_dir/report.json"
       return "$(jq -r '.exitCode' "$job_dir/result.json")"
     fi
     # The terminal the job was streaming to is gone or the worker died with it,

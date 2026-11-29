@@ -1175,69 +1175,6 @@ doctor_system() {
   [[ "$ok" == true ]] || return "$EX_UNAVAILABLE"
 }
 
-probe_omp_seed() {
-  local seed_status drift_count pending_count accepted_count drift_keys
-
-  if ! command -v atyrode-omp-seed >/dev/null 2>&1; then
-    provisioning_check_add omp-seed not-applicable capability-not-selected \
-      "the omp seeder is not installed on this machine" ""
-    return 0
-  fi
-  if ! seed_status="$(atyrode-omp-seed status --json 2>/dev/null)" ||
-    ! jq -e '(.drift | type == "array") and (.pending | type == "array")' <<<"$seed_status" >/dev/null 2>&1; then
-    provisioning_check_add omp-seed degraded seed-status-unreadable \
-      "the omp seeder is installed but its status could not be read" \
-      "atyrode-omp-seed status"
-    return 0
-  fi
-  drift_count="$(jq -r '.drift | length' <<<"$seed_status")"
-  pending_count="$(jq -r '.pending | length' <<<"$seed_status")"
-  accepted_count="$(jq -r '(.accepted // []) | length' <<<"$seed_status")"
-  if [[ "$drift_count" == 0 && "$pending_count" == 0 ]]; then
-    provisioning_check_add omp-seed ok "" \
-      "omp settings are settled ($accepted_count accepted local choices)" ""
-  elif [[ "$drift_count" == 0 ]]; then
-    provisioning_check_add omp-seed degraded seed-pending \
-      "$pending_count omp default(s) await seeding" "atyrode-omp-seed apply"
-  else
-    drift_keys="$(jq -r '.drift | map(.key + " [" + .reason + "]") | join(", ")' <<<"$seed_status")"
-    provisioning_check_add omp-seed degraded seed-drift \
-      "$drift_count omp setting(s) need review in $(jq -r '.config' <<<"$seed_status") against $(jq -r '.seed' <<<"$seed_status"): $drift_keys" \
-      "atyrode-omp-seed resolve"
-  fi
-}
-
-probe_tern_seed() {
-  local status drift pending plugin
-  if ! command -v atyrode-tern-seed >/dev/null 2>&1; then
-    provisioning_check_add tern-seed not-applicable capability-not-selected \
-      "the Tern seeder is not installed on this machine" ""
-    return 0
-  fi
-  if ! status="$(atyrode-tern-seed status --json 2>/dev/null)" ||
-    ! jq -e '(.drift | type == "array") and (.pending | type == "array") and (.plugin.status | type == "string")' \
-      <<<"$status" >/dev/null 2>&1; then
-    provisioning_check_add tern-seed degraded seed-status-unreadable \
-      "the Tern seeder is installed but its status could not be read" "atyrode-tern-seed status"
-    return 0
-  fi
-  drift="$(jq -r '.drift | map(.key + " [" + .reason + "]") | join(", ")' <<<"$status")"
-  pending="$(jq -r '.pending | length' <<<"$status")"
-  plugin="$(jq -r '.plugin.status' <<<"$status")"
-  if [[ -n "$drift" ]]; then
-    provisioning_check_add tern-seed degraded seed-drift \
-      "Tern settings need review: $drift; omp-quota: $plugin" "atyrode-tern-seed resolve"
-  elif [[ "$pending" != 0 || "$plugin" == missing ]]; then
-    provisioning_check_add tern-seed degraded seed-pending \
-      "$pending Tern default(s) await seeding; omp-quota: $plugin" "atyrode-tern-seed apply"
-  elif [[ "$plugin" == drift ]]; then
-    provisioning_check_add tern-seed degraded plugin-drift \
-      "local omp-quota entry kept; move it aside only to adopt the pinned package" "atyrode-tern-seed status"
-  else
-    provisioning_check_add tern-seed ok "" "Tern settings and plugin are settled" ""
-  fi
-}
-
 # The Git identity is a clan var placed by activation, so this probe never
 # offers a ceremony: a portable profile cannot have one, a clan machine either
 # has the placed key or is owed a generation on an operator device. No vault,

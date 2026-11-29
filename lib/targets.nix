@@ -257,7 +257,7 @@ let
       "macbook"
       "dev-01"
       "wsl"
-    ]) (import ../modules/home/tern { windows = name == "wsl"; });
+    ]) ../modules/home/tern;
 in
 {
   inherit

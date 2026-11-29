@@ -83,18 +83,8 @@ in
   options.atyrode.agentTools = {
     enable = lib.mkEnableOption "the declarative OMP stack";
 
-    seedPlainConfig = lib.mkOption {
-      type = lib.types.bool;
-      default = true;
-      description = ''
-        Seed the curated plain-omp defaults into the writable machine
-        configuration with drift reporting. Local edits always win.
-      '';
-    };
-
     ompPackage = lib.mkPackageOption pkgs "omp-configured" { };
     ompAgentsPackage = lib.mkPackageOption pkgs "omp-agents" { };
-    seedPackage = lib.mkPackageOption pkgs "omp-seed" { };
 
     authBroker = {
       # Set by modules/shared/omp-auth-broker.nix on every clan machine. A
@@ -224,8 +214,8 @@ in
       {
         home.packages = [
           cfg.ompPackage
-        ]
-        ++ lib.optional cfg.seedPlainConfig cfg.seedPackage;
+          pkgs.omp-settings
+        ];
 
         home.file.".agents/skills" = {
           source = managedSkills;
@@ -237,25 +227,6 @@ in
         home.file.".claude/skills" = {
           source = managedSkills;
           recursive = true;
-        };
-
-        home.activation = lib.mkIf cfg.seedPlainConfig {
-          # Seeding is a convenience: a failure (for example unparseable
-          # operator YAML) warns instead of failing the whole activation.
-          seedPlainOmpConfig =
-            lib.hm.dag.entryAfter
-              [
-                "installPackages"
-                "linkGeneration"
-              ]
-              ''
-                if [[ -v DRY_RUN ]]; then
-                  export AGENT_TOOLS_DRY_RUN=1
-                fi
-                if ! ${lib.getExe cfg.seedPackage} apply; then
-                  echo "warning: plain-omp seeding failed; inspect with atyrode-omp-seed status" >&2
-                fi
-              '';
         };
       }
 

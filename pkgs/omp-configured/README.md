@@ -16,7 +16,7 @@ race.
 Agent prompts and routing come from the pinned OMP bundle: task uses `task`,
 scout/sonic use `smol`, reviewer uses `slow`, and security-reviewer retains native
 inheritance. The launcher does not emit per-agent model overrides.
-Existing writable overrides are preserved, not silently migrated by seeding;
+Existing writable overrides are not owned by settings reconciliation;
 review and remove those separately before expecting native routing.
 
 Use `omp --help` and `omp <command> --help` for the pinned upstream command surface.
@@ -30,7 +30,7 @@ any machine that has Nix and uses `omp`:
 nix profile install github:atyrode/dotfiles#omp-configured
 ```
 
-This installs `omp` without the Home Manager defaults seed or auth broker setup.
+This installs `omp` without the dotfiles settings helper or auth broker setup.
 
 Home Manager supervises the shared OMP auth broker on managed machines.
 Its supported commands and credential custody remain OMP's.
@@ -39,6 +39,6 @@ Its supported commands and credential custody remain OMP's.
 
 Normally consumed via the Home-Manager module in
 [`../../modules/home/agent-tools/contract.nix`](../../modules/home/agent-tools/contract.nix), which installs the
-package and separately seeds the default profile's writable configuration. See
-[Agent tools](../../docs/agent-tools.md#seeded-plain-omp-defaults) for the seed's
-ownership and review rules.
+package. `atyrode apply` separately reconciles declared keys in the writable
+machine profile. See [Agent tools](../../docs/agent-tools.md#declared-plain-omp-settings)
+for the ownership boundary and standalone commands.

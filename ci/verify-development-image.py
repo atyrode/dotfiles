@@ -197,6 +197,10 @@ def verify_runtime(f):
     name = f.create("runtime", command)
     f.start(name)
     eventually(lambda: "APPLICATION-READY" in f.logs(name), "supplied command starts", 120)
+    settings = json.loads(f.exec(name, "omp config list --scope global --json").stdout)
+    patterns = settings.get("bash.patterns", {}).get("value", [])
+    require({"match": "*git *--no-veri*", "approval": "deny"} in patterns,
+            "OMP machine configuration lacks the declared Git-hook denial")
     f.exec(name, r'''set -eu
 [ "$(id -u)" = 1000 ] && [ "$(id -g)" = 1000 ]
 [ "$HOME" = /home/developer ]
@@ -206,6 +210,15 @@ printf 'build-users-group =\n' > "$HOME/.config/nix/nix.conf"
 printf 'export DOTFILES_IMAGE_SMOKE=preserved\n' > "$HOME/.config/zsh/local.zsh"
 touch "$HOME/image-smoke-marker"
 ''')
+    f.exec(name, '''printf '%s' '{broken' > "$HOME/.omp/agent/config.yml"''')
+    run("docker", "stop", "--time", "10", name, timeout=20)
+    since = str(time.time())
+    f.start(name)
+    require("warning: /home/developer/.omp/agent/config.yml:" in f.logs(name, since),
+            "invalid OMP settings did not warn during image startup")
+    require(f.exec(name, 'cat "$HOME/.omp/agent/config.yml"').stdout == "{broken",
+            "image startup replaced the malformed OMP settings")
+    f.exec(name, 'rm "$HOME/.omp/agent/config.yml"')
     # Repeat shutdown to expose races between daemon exit and the command's handler.
     for cycle in range(5):
         started = time.monotonic()

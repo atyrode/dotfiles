@@ -10,50 +10,46 @@ The workspace runs as `tern-workspace`, not the SSH administrator. Its writable 
 
 ## Shared desktop settings and quota widget
 
-Edit [the shared JSON](../modules/home/tern/settings.json) to change a default.
-For an exception, set the key under `darwin`, `linux` or `windows` in
-[the overrides](../modules/home/tern/overrides.nix). Objects merge by key;
-arrays such as `widgets` are replaced in full. An override should contain
-only the values the platform needs to change.
+Edit [the shared JSON](../modules/home/tern/settings.json) to change a declared
+value durably. Objects merge by key; arrays such as `widgets` are replaced
+in full.
 
-Apply seeds the primary user's real, writable `settings.json`:
+The settings step reconciles declared keys in the primary user's real,
+writable `settings.json`:
 
 | Target | File | Delivery |
 |---|---|---|
-| macOS (`macbook`) | `~/Library/Application Support/Tern/settings.json` | Home Manager activation |
-| Linux (`dev-01`, `wsl`) | `$XDG_CONFIG_HOME/tern/settings.json` (default `~/.config/tern/settings.json`) | Home Manager activation |
+| macOS (`macbook`) | `~/Library/Application Support/Tern/settings.json` | `atyrode apply` after the generation switch |
+| Linux (`dev-01`, `wsl`) | `$XDG_CONFIG_HOME/tern/settings.json` (default `~/.config/tern/settings.json`) | `atyrode apply` after the generation switch |
 | Native Windows | `%APPDATA%\Tern\settings.json` | `atyrode windows apply` from NixOS-WSL; `atyrode windows plan` previews without writing |
 
-Keys that the repository does not declare stay untouched. Once seeded,
-unchanged values follow new defaults; local edits and deletions are kept and
-reported. When a pre-existing value differs from a default on first apply,
-that also counts as a local choice. A custom `TERN_CONFIG_DIR` is outside
-these managed profiles. No endpoint, identity file, token or daemon is changed.
+Missing and different declared keys are listed as changes. An accepted or
+unattended apply restores the declared values; until then, a change made in
+Tern stays in effect. Undeclared keys stay untouched. A custom
+`TERN_CONFIG_DIR` is outside these managed profiles. No endpoint, identity
+file, token or daemon is changed.
 
-`atyrode apply` reports drift and offers a review for the primary user's
-profile when interactive. The Windows phase shows its separate native report.
-If Tern's local file is malformed or read-only, the user activation warns and
-leaves it intact. Fix the JSON or restore writability, then rerun the seeder.
-
-Use `atyrode-tern-seed status` to inspect pending changes and drift; use
-`atyrode-tern-seed resolve` to review each changed value and keep it or restore
-the current default. `resolve --reset-all` also resets previously reviewed
-choices. From the WSL guest, add the `-windows` suffix to the seeder command
-name to review the native profile. Review stays local: a keep is valid for
-that value and default, not an override for other machines. The last-applied
-snapshot, review decisions and drift report are in `atyrode/tern-seed` under
-`$XDG_STATE_HOME` (default `~/.local/state`) or Windows `%LOCALAPPDATA%`.
+`atyrode apply` uses the selected closure's settings after switching, including
+the native Windows profile when applying WSL. Home Manager activation alone
+does not write these files. Preview with `atyrode apply --dry-run` or
+`atyrode apply --preview-json`, or `atyrode windows plan` for the native phase
+alone. Use `atyrode-tern-settings plan` and `atyrode-tern-settings apply` to
+invoke the low-level helper directly on macOS or Linux. If the local settings
+file is malformed or read-only, the settings step fails and leaves it intact.
+Fix the JSON or restore writability, then rerun apply. On Windows, declining
+the settings changes or encountering a settings error does not stop package
+or tunnel reconciliation; a settings error still fails the Windows phase.
+On a terminal, `atyrode windows apply` asks about the settings changes only.
 
 The `omp-quota` package is content-pinned in the
-[seed package](../modules/home/tern/package.nix). macOS and Linux write
+[settings package](../modules/home/tern/package.nix). macOS and Linux write
 `plugins/omp-quota.path` pointing at the read-only package; Windows copies
-the package into `plugins\omp-quota`. A differing existing package or
-development link is preserved and reported, not replaced. To switch to the
-repository package, move the local entry aside while Tern is closed and
-apply again. Keeping it in place does not prevent settings from being seeded.
-The plugin step requires the Tern config directory and its parent to be on the same filesystem.
-Activation does not reload plugins or restart Tern; a running daemon may
-continue using the settings and plugins it already loaded.
+the package into `plugins\omp-quota`. Either platform removes the competing
+entry name because Tern treats it as a duplicate. The pinned plugin entry is
+part of the settings changes, reported as one row; accepting the changes
+replaces a differing entry, recursively removing a differing plugin directory.
+Other plugins are left alone. Applying settings does not reload plugins or
+restart Tern; a running daemon may continue using what it already loaded.
 
 The Windows runner tests the native profile files and package publication,
 not the deployed WSL-to-DrvFS path. The Linux CLI fixture substitutes the
@@ -63,10 +59,10 @@ to verify writing there.
 
 The `omp-quota/usage` widget invokes `omp` where the session daemon runs,
 not on the desktop displaying it. The separate `tern-workspace` account on
-`dev-01` is intentionally not seeded; its hosted sessions do not gain this
-plugin from the primary user's activation. Native Windows also needs `omp`
-on its own daemon host for quota data; the widget's display without `omp`
-and Windows rendering of `material`, `opacity`, `blur` and
+`dev-01` is intentionally outside this operation; its hosted sessions do not
+gain this plugin from the primary user's settings step. Native Windows also
+needs `omp` on its own daemon host for quota data; the widget's display
+without `omp` and Windows rendering of `material`, `opacity`, `blur` and
 `system_traffic_lights` have not been verified on hardware.
 
 ### Windows browser blocks: WebGL

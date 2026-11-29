@@ -47,12 +47,12 @@ paint() {
 # the wall of white this palette exists to break.
 muted() { paint 90 "$*"; }
 
-# Whether we can hold a yes/no dialogue with a human: both ends of the pipe are
-# a terminal. The override forces it on so confirm gates stay exercisable from a
-# harness that has no tty.
+# A detached apply has no operator, even if a wrapper supplies a terminal.
+# Otherwise, terminal input is enough: either output can be redirected.
 interactive() {
+  [[ ${apply_job_live:-true} == true ]] || return 1
   [[ -n "${_ATYRODE_TEST_TTY:-}" ]] && return 0
-  [[ -t 0 && -t 1 ]]
+  [[ -t 0 ]]
 }
 
 # Whether the progress channel is a live terminal, so a collector can choose
@@ -114,17 +114,28 @@ refuse() { # program text
   printf '%s %s\n' "$(paint '1;31' "$1:")" "$2" >&2
 }
 
-# Ask a yes/no question; default no, and no on a non-interactive stream.
+# Ask a yes/no question; default no unless the caller has declared a default.
 #
 # A terminal echoes the operator's Enter and ends the prompt line for us. A
 # piped answer echoes nothing, so without this the next thing printed -- the
 # command the answer just authorised -- lands on the prompt's own line.
-confirm() { # question
-  local reply
+confirm() { # question [yes]
+  local terminal
   interactive || return 1
+  if [[ -t 0 && ! -t 2 ]]; then
+    terminal="$(tty)" || return 1
+    confirm_reply "$@" 2>"$terminal"
+  else
+    confirm_reply "$@"
+  fi
+}
+
+confirm_reply() {
+  local reply default="${2:-no}" choices='[y/N]'
+  [[ "$default" != yes ]] || choices='[Y/n]'
   if declare -F apply_job_waiting >/dev/null; then apply_job_waiting "$1"; fi
   printf '%s %s %s ' "$(paint 1 "${NARRATE_NAME:-atyrode}:")" \
-    "$(paint 1 "$1")" "$(paint 2 '[y/N]')" >&2
+    "$(paint 1 "$1")" "$(paint 2 "$choices")" >&2
   read -r reply || {
     if declare -F apply_job_resumed >/dev/null; then apply_job_resumed; fi
     [[ -t 0 ]] || printf '\n' >&2
@@ -132,7 +143,7 @@ confirm() { # question
   }
   if declare -F apply_job_resumed >/dev/null; then apply_job_resumed; fi
   [[ -t 0 ]] || printf '\n' >&2
-  [[ "$reply" == [yY] || "$reply" == [yY][eE][sS] ]]
+  [[ "$reply" == [yY] || "$reply" == [yY][eE][sS] || ("$default" == yes && -z "$reply") ]]
 }
 
 # --- steps --------------------------------------------------------------------

@@ -56,12 +56,6 @@ let
     platformPkgs: extraAgentTools:
     (lib.evalModules {
       specialArgs.pkgs = platformPkgs;
-      specialArgs.lib = lib // {
-        hm.dag.entryAfter = after: data: {
-          inherit after data;
-          before = [ ];
-        };
-      };
       modules = [
         (
           { lib, ... }:
@@ -76,10 +70,6 @@ let
                 default = { };
               };
               home.file = lib.mkOption {
-                type = lib.types.attrsOf lib.types.anything;
-                default = { };
-              };
-              home.activation = lib.mkOption {
                 type = lib.types.attrsOf lib.types.anything;
                 default = { };
               };
@@ -122,7 +112,6 @@ let
               # scratch tree that the broker check populates itself.
               atyrode.agentTools = {
                 enable = true;
-                seedPlainConfig = false;
                 ompPackage = configuredStub;
                 authBroker = {
                   role = "serve";

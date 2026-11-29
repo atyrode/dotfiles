@@ -164,7 +164,7 @@ Write-Host "  image:            NixOS-WSL $NixosWslVersion ($NixosWslSha256)"
 Write-Host '  apply token:      elevated PowerShell as the same Windows user that owns the distribution'
 Write-Host '  phase 1:          provision a pinned stock image if needed and build the exact dotfiles revision'
 Write-Host '  phase 2:          preflight Windows through the candidate, then activate only that closure'
-Write-Host '  phase 3:          reconcile WinGet packages and the reserved Tern tunnel'
+Write-Host '  phase 3:          apply guest and native settings, reconcile WinGet packages and the reserved Tern tunnel'
 Write-Host '  rollback boundary: Nix generations cover guest activation only; Windows state is non-transactional'
 
 if (-not $Apply) {
@@ -286,16 +286,16 @@ if (-not (Test-DistroPath -Path $ManagedMarker)) {
 Invoke-ManagedDistro -Arguments @('/run/current-system/sw/bin/rm', '-f', $PendingMarker)
 Invoke-Wsl -Arguments @('--terminate', $DistroName) | Out-Null
 
-Write-Host 'Reconciling native Windows packages and the reserved Tern tunnel from the managed WSL control plane...'
-$windowsArguments = @(
+Write-Host 'Applying declared guest and native Windows settings and reconciling WinGet packages and the reserved Tern tunnel...'
+$bootstrapArguments = @(
     '-d', $DistroName,
     '-u', $Username,
     '--cd', "/home/$Username",
-    '--exec', $candidateAtyrode, 'windows', 'apply', $HostId
+    '--exec', $candidateAtyrode, 'settings-bootstrap', $HostId, $candidate
 )
-$status = Invoke-Wsl -Arguments $windowsArguments -AllowFailure
+$status = Invoke-Wsl -Arguments $bootstrapArguments -AllowFailure
 if ($status -ne 0) {
-    throw "NixOS activation succeeded, but native Windows reconciliation failed. Start '$DistroName' and run 'atyrode windows plan', then 'atyrode windows apply' after resolving its remediation."
+    throw "NixOS activation succeeded, but post-switch reconciliation failed (exit $status). Resolve the errors above, then enter '$DistroName' from elevated PowerShell and run 'atyrode apply $HostId' as $Username."
 }
 
 Write-Host "Bootstrap complete. Enter the managed environment with: wsl.exe -d $DistroName"

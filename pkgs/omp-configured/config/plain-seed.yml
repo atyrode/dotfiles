@@ -1,9 +1,9 @@
-# Curated defaults for plain `omp`, seeded into the writable machine
-# configuration (`~/.omp/agent/config.yml`) by `atyrode-omp-seed` during
-# activation. The operator may change these values on the fly; local edits
-# win over a reseed and `atyrode apply` reports drift instead of overwriting it.
+# Declared settings for plain `omp` in its writable machine configuration
+# (`~/.omp/agent/config.yml`). `atyrode apply` reconciles these keys after the
+# generation switch; keys not declared here stay local.
 #
-# Decision log: 2026-11-29 — cross-provider routing and unattended defaults.
+# Decision log: 2026-11-29 — cross-provider routing and unattended defaults;
+# ADR 0010 replaces local-edits-win seeding with apply-time reconciliation.
 
 # Trusted-machine autonomy with secret obfuscation in outbound requests and
 # copy-on-write task isolation.
@@ -69,15 +69,12 @@ task:
     merge: patch
   showResolvedModelBadge: true
   # Native bundled agents choose shared roles. Retired per-agent overrides in
-  # existing writable configurations remain local until explicitly reviewed.
-  # All bundled agents stay spawnable in plain omp. An unattributed machine
-  # edit once disabled every one of them (issue #173); seeding the empty list
-  # makes any future non-empty value surface as reviewable drift instead of
-  # silently killing subagent spawns.
+  # existing writable configurations remain local until explicitly removed.
+  # Keep all bundled agents spawnable by declaring an empty disabled list.
   disabledAgents: []
 
 # Workers (task) and review (slow) run on a different provider than the
-# primary agent. Local changes to these roles survive reseeding.
+# primary agent.
 modelRoles:
   default: anthropic/claude-opus-5-5:medium
   advisor: openai-codex/gpt-6.1-terra:low

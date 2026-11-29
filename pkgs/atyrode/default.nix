@@ -316,7 +316,7 @@ stdenvNoCC.mkDerivation {
       --replace-fail '@test_hooks@' '${if enableTestHooks then "1" else "0"}' \
       --replace-fail '@tools@' '${tools}' \
       --replace-fail '@windows_packages@' '${windowsPackageInventory}' \
-      --replace-fail '@windows_tern_seed@' '${
+      --replace-fail '@windows_tern_settings_exe@' '${
         lib.optionalString (buildsTernTunnel || enableTestHooks) (lib.getExe ternSettings)
       }' \
       --replace-fail '@windows_tunnel_exe@' "$out/libexec/atyrode/windows/tern-tunnel.exe"

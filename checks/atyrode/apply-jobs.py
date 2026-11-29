@@ -41,7 +41,6 @@ set -euo pipefail
 . {shlex.quote(str(library / 'narrate.sh'))}
 . {shlex.quote(str(library / 'apply-job.sh'))}
 EX_USAGE=64 EX_DATAERR=65 EX_NOINPUT=66 EX_UNAVAILABLE=69 EX_SOFTWARE=70
-interactive() {{ [[ -t 0 ]]; }}
 die() {{ printf '%s\\n' "$2" >&2; exit "$1"; }}
 guard_production_mutation() {{ :; }}
 start_run_log() {{ :; }}

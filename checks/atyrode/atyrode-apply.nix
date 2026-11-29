@@ -75,6 +75,13 @@ let
     printf '%s\n' '{"schemaVersion":2,"host":"fixture","flake":".","generators":[],"links":[]}' \
       > "$out/etc/atyrode/declared-inputs.json"
   '';
+  guestTernSettings = pkgs.callPackage ../../modules/home/tern/package.nix { platform = "linux"; };
+  bootstrapCandidate = pkgs.runCommand "fixture-wsl-bootstrap-settings-generation" { } ''
+    mkdir -p "$out/etc/profiles/per-user/alex/bin"
+    ln -s ${targetAtyrode}/bin/atyrode "$out/etc/profiles/per-user/alex/bin/atyrode"
+    ln -s ${pkgs.omp-settings}/bin/atyrode-omp-settings "$out/etc/profiles/per-user/alex/bin/"
+    ln -s ${guestTernSettings}/bin/atyrode-tern-settings "$out/etc/profiles/per-user/alex/bin/"
+  '';
 in
 pkgs.runCommand "check-atyrode-apply"
   {
@@ -429,7 +436,7 @@ pkgs.runCommand "check-atyrode-apply"
       mkfifo "$TMPDIR/provisioning-stdin"
       exec 8<>"$TMPDIR/provisioning-stdin"
       export provisioning_checks
-      export -f review_incomplete_surface apply_optional_prompt_available interactive
+      export -f review_incomplete_surface interactive
       timeout 5s bash -ec 'review_incomplete_surface 0 fixture-nixos ""' \
         <&8 >"$TMPDIR/noninteractive-offer.out" 2>"$TMPDIR/noninteractive-offer.err"
       test ! -s "$TMPDIR/noninteractive-offer.out"
@@ -1037,50 +1044,25 @@ pkgs.runCommand "check-atyrode-apply"
     atyrode doctor provisioning --json |
       jq -e '.surfaces[] | select(.id == "git-identity")
         | .status == "not-applicable" and .code == "portable-profile"' >/dev/null
-    # Supervised submission must finish without echoing its inherited
-    # environment to the operator.
+    # Redirected diagnostics do not turn terminal input into a detached apply.
+    # The supervised handoff must still keep the forwarded environment private.
     rm -rf "$XDG_STATE_HOME/atyrode/apply-jobs" "$TMPDIR/fake-systemd"
-    live_out="$(_ATYRODE_TEST_TTY=1 \
-      _ATYRODE_TEST_SYSTEMD_AVAILABLE=1 \
+    live_out="$(_ATYRODE_TEST_SYSTEMD_AVAILABLE=1 \
       ATYRODE_SYSTEMD_RUN="$TMPDIR/bin/fake-systemd-run" \
       ATYRODE_SYSTEMCTL="$TMPDIR/bin/fake-systemctl" \
-      atyrode apply --repo "$HOME/nix-dotfiles" 2>&1 </dev/null)" ||
+      ${pkgs.python3.interpreter} -c 'import os, pty, sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))' \
+      ${pkgs.runtimeShell} -c 'atyrode apply --repo "$HOME/nix-dotfiles" 2>"$TMPDIR/live-job-stderr"' </dev/null)" ||
       { printf '%s\n' "$live_out" >&2; exit 1; }
     if grep -qF -- '--setenv=PATH=' <<<"$live_out"; then
       echo 'the systemd handoff printed its forwarded environment to the terminal' >&2
       exit 1
     fi
     live_job="$(cat "$XDG_STATE_HOME/atyrode/apply-jobs/latest")"
+    jq -e '.live and (.originTty | length > 0)' \
+      "$XDG_STATE_HOME/atyrode/apply-jobs/$live_job/metadata.json" >/dev/null
     jq -e '.phase == "succeeded" and .exitCode == 0 and .activationCompleted == true' \
       "$XDG_STATE_HOME/atyrode/apply-jobs/$live_job/result.json" >/dev/null
     rm -rf "$XDG_STATE_HOME/atyrode/apply-jobs" "$TMPDIR/fake-systemd"
-
-    # A degraded surface whose remedy is itself a dialogue. The seeder asks the
-    # questions rather than answering them, so apply runs it instead of quoting
-    # it -- which is exactly what makes announcing it non-negotiable: the next
-    # thing on this terminal is a prompt from another program, and an operator
-    # must never be questioned by something they did not see start.
-    {
-      printf '#!${pkgs.runtimeShell}\n'
-      printf 'case "$1" in\n'
-      printf '  status) printf %s ;;\n' \
-        "'"'{"pending":[],"drift":[{"key":"recap.enabled","reason":"local-edit"},{"key":"extendedContext","reason":"local-edit"}]}\n'"'"
-      printf '  resolve) printf %s ;;\n' "'"'seeder: reviewing 2 kept settings\n'"'"
-      printf 'esac\n'
-    } > "$TMPDIR/bin/atyrode-omp-seed"
-    chmod +x "$TMPDIR/bin/atyrode-omp-seed"
-    # Decline what can be declined first, so the only surface still acting on
-    # the next run is the degraded one under test.
-    printf 'n\nn\nn\n' | _ATYRODE_TEST_TTY=1 \
-      atyrode apply --repo "$HOME/nix-dotfiles" >/dev/null 2>&1 || true
-    seed_out="$(_ATYRODE_TEST_TTY=1 atyrode apply --repo "$HOME/nix-dotfiles" 2>&1)" ||
-      { printf '%s\n' "$seed_out" >&2; exit 1; }
-    printf '%s\n' "$seed_out" | grep -qE '^  \$ atyrode-omp-seed resolve$'
-    # The dialogue's own output follows the line that named it, in that order.
-    printf '%s\n' "$seed_out" | grep -qF 'seeder: reviewing 2 kept settings'
-    test "$(printf '%s\n' "$seed_out" | grep -n 'atyrode-omp-seed resolve' | head -1 | cut -d: -f1)" \
-      -lt "$(printf '%s\n' "$seed_out" | grep -n 'seeder: reviewing' | head -1 | cut -d: -f1)"
-    rm -f "$TMPDIR/bin/atyrode-omp-seed" "$XDG_STATE_HOME/atyrode/provisioning-declined"
 
     printf '%s\n' sentinel > "$XDG_STATE_HOME/atyrode/dotfiles-config"
     export ATYRODE_NH_FAIL=1
@@ -1504,22 +1486,35 @@ pkgs.runCommand "check-atyrode-apply"
     cat > "$TMPDIR/tern-settings-fixture" <<'EOF'
     #!${pkgs.runtimeShell}
     set -euo pipefail
-    [[ "''${TERN_SETTINGS_UNREADABLE:-0}" != 1 ]] || exit 1
-    if [[ "$1" == status ]]; then
-      if [[ -f "$TMPDIR/native-tern-settings" ]]; then
-        printf '%s\n' '{"pending":[],"drift":[],"accepted":[],"plugin":{"status":"configured"}}'
-      else
-        printf '%s\n' '{"pending":[{"key":"theme","reason":"new","to":"Dark"}],"drift":[],"accepted":[],"plugin":{"status":"missing"}}'
-      fi
+    settings='C:\Users\Fixture\AppData\Roaming\Tern\settings.json'
+    if [[ "''${TERN_SETTINGS_UNREADABLE:-0}" == 1 ]]; then
+      printf 'invalid JSON: %s\n' "$settings" >&2
+      exit 1
+    fi
+    if [[ -f "$TMPDIR/native-tern-settings" ]]; then
+      changes='[]'
+      fingerprint=settled
     else
-      test "$1" = apply
+      changes='[{"key":"theme","live":null,"declared":"\"Dark\""}]'
+      fingerprint=pending
+    fi
+    if [[ "$1" == apply ]]; then
+      test "$*" = "apply --json --expect $fingerprint"
+      test -f "$TUNNEL_STATE"
       if [[ "''${TERN_SETTINGS_NEEDS_RECOVERED_PATH:-0}" == 1 ]]; then
         test "$WSLPATH" = "$TMPDIR/recovered-windows"
         command -v tern-interop-fixture.exe >/dev/null
       fi
+      if [[ "''${TERN_SETTINGS_APPLY_FAILED:-0}" == 1 ]]; then
+        printf 'could not write: %s\n' "$settings" >&2
+        exit 1
+      fi
       touch "$TMPDIR/native-tern-settings"
-      printf '%s\n' '{"applied":[{"key":"theme","reason":"new","to":"Dark"}],"drift":[],"accepted":[],"plugin":{"status":"configured"}}'
+    else
+      test "$*" = 'plan --json'
     fi
+    jq -nc --arg settings "$settings" --arg fingerprint "$fingerprint" --argjson changes "$changes" \
+      '{settings:$settings,fingerprint:$fingerprint,changes:$changes}'
     EOF
     chmod +x "$TMPDIR/tern-settings-fixture"
     export ATYRODE_TERN_SETTINGS="$TMPDIR/tern-settings-fixture"
@@ -1562,8 +1557,9 @@ pkgs.runCommand "check-atyrode-apply"
       and .tunnel.status == "missing"
       and (.tunnel.enrolled | not)
       and .tunnel.publicKey == null
-      and .settings.plugin.status == "missing"
-      and [.settings.pending[].key] == ["theme"]
+      and .settings.status == "readable" and .settings.mode == "plan"
+      and .settings.fingerprint == "pending"
+      and .settings.changes == [{"key":"theme","live":null,"declared":"\"Dark\""}]
     ' <<<"$windows_plan" >/dev/null \
       || { echo "Windows plan contract is wrong: $windows_plan" >&2; exit 1; }
     test ! -e "$WINGET_STATE/twilight"
@@ -1571,6 +1567,9 @@ pkgs.runCommand "check-atyrode-apply"
     test ! -e "$WINGET_STATE/wireguard"
     test ! -e "$TUNNEL_STATE"
     test ! -e "$TMPDIR/native-tern-settings"
+    atyrode windows plan wsl | grep -F 'theme: (absent) -> "Dark"' >/dev/null
+    native_settings="$(ATYRODE_WINGET="$TMPDIR/bin/missing-winget.exe" atyrode windows settings-plan wsl --json)"
+    jq -e --argjson plan "$windows_plan" '. == $plan.settings' <<<"$native_settings" >/dev/null
     grep -q '^Apply ' "$TUNNEL_LOG" && false
     grep -qF 'list --id Zen-Team.Zen-Browser.Twilight --exact --accept-source-agreements --disable-interactivity' \
       "$WINGET_LOG"
@@ -1730,6 +1729,31 @@ pkgs.runCommand "check-atyrode-apply"
     mv "$TMPDIR/operator-key.saved" "$operator_key"
     rm "$SOPS_CIPHERTEXT"
     unset SOPS_CIPHERTEXT
+
+    # Both human-readable paths pass an intact settings report to the renderer.
+    rm -f "$TMPDIR/native-tern-settings" "$TMPDIR/nh-activations"
+    atyrode apply wsl --repo "$HOME/nix-dotfiles" --dry-run \
+      >"$TMPDIR/wsl-dry-human.out" 2>"$TMPDIR/wsl-dry-human.err"
+    grep -qF 'Tern settings: 1 pending' "$TMPDIR/wsl-dry-human.out"
+    grep -qF '[Windows Tern] theme: (absent) -> "Dark"' "$TMPDIR/wsl-dry-human.err"
+    test ! -e "$TMPDIR/native-tern-settings"
+    test ! -s "$TMPDIR/nh-activations"
+    atyrode apply wsl --repo "$HOME/nix-dotfiles" \
+      >"$TMPDIR/wsl-apply-human.out" 2>"$TMPDIR/wsl-apply-human.err"
+    grep -qF 'Tern settings: 1 applied' "$TMPDIR/wsl-apply-human.out"
+    test "$(grep -Fc '[Windows Tern] theme: (absent) -> "Dark"' "$TMPDIR/wsl-apply-human.err")" = 1
+    test -f "$TMPDIR/native-tern-settings"
+
+    # Exercise the managed-user bootstrap handoff with both real guest tools.
+    rm -f "$TMPDIR/native-tern-settings"
+    XDG_CONFIG_HOME="$TMPDIR/bootstrap-config" \
+      ${bootstrapCandidate}/etc/profiles/per-user/alex/bin/atyrode settings-bootstrap wsl ${bootstrapCandidate} \
+      >"$TMPDIR/bootstrap-settings.out" 2>"$TMPDIR/bootstrap-settings.err"
+    grep -qF 'approvalMode: yolo' "$HOME/.omp/agent/config.yml"
+    grep -qF 'no-veri' "$HOME/.omp/agent/config.yml"
+    jq -e '.theme != null' "$TMPDIR/bootstrap-config/tern/settings.json" >/dev/null
+    test -f "$TMPDIR/bootstrap-config/tern/plugins/omp-quota.path"
+    test -f "$TMPDIR/native-tern-settings"
     # The installed CLI has a different expected key and cannot Plan this
     # identity. A reviewed closure with the corrected manifest can recover
     # without losing the already-placed machine key or issuing a new identity.
@@ -1763,7 +1787,8 @@ pkgs.runCommand "check-atyrode-apply"
     test "$bad_profile_status" = 70
     jq -se 'length == 1 and (.[0] |
       .windowsPlan.ready and .windowsPlan.canApply and .windowsPlan.settings.status == "unknown"
-      and .windowsResult.nativeConverged and (.windowsResult.settingsConverged | not))' \
+      and .windowsResult.ready and .windowsResult.canApply and .windowsResult.nativeConverged
+      and .windowsResult.settings.status == "unknown" and (.windowsResult.settingsConverged | not))' \
       <<<"$bad_profile" >/dev/null
     grep -Fx "os switch ${wslCandidate} --diff always" "$TMPDIR/nh-activations" >/dev/null
     grep -q '^Apply ' "$TUNNEL_LOG"
@@ -1956,6 +1981,10 @@ pkgs.runCommand "check-atyrode-apply"
     # A broken UI settings file cannot prevent an independently authorized
     # repair of the missing native WireGuard client or the existing tunnel.
     rm -f "$WINGET_STATE/wireguard" "$TMPDIR/native-tern-settings"
+    : > "$TUNNEL_LOG"
+    unreadable_plan="$(TERN_SETTINGS_UNREADABLE=1 atyrode windows plan wsl --json)"
+    jq -e '.ready and (.canApply | not) and .tunnel.status == "client-missing"
+      and .settings.status == "unknown" and .settings.mode == "plan"' <<<"$unreadable_plan" >/dev/null
     : > "$WINGET_LOG"
     unreadable_status=0
     unreadable="$(TERN_SETTINGS_UNREADABLE=1 atyrode windows apply wsl --json)" ||
@@ -1967,13 +1996,43 @@ pkgs.runCommand "check-atyrode-apply"
       "$(printf '%s\n' WireGuard.WireGuard Zen-Team.Zen-Browser.Twilight)"
     grep -q '^Apply ' "$TUNNEL_LOG"
     test ! -e "$TMPDIR/native-tern-settings"
+
+    # Declining at the actual terminal prompt skips settings but still runs
+    # the tunnel and leaves package/tunnel readiness and convergence intact.
+    : > "$TUNNEL_LOG"
+    ${pkgs.python3.interpreter} - > "$TMPDIR/windows-declined.json" <<'PY'
+    import os
+    import subprocess
+    import sys
+
+    terminal, slave = os.openpty()
+    try:
+        os.write(terminal, b"n\n")
+        result = subprocess.run(
+            ["atyrode", "windows", "apply", "wsl", "--json"],
+            stdin=slave, stderr=slave, stdout=subprocess.PIPE, timeout=30, check=False,
+        )
+        os.set_blocking(terminal, False)
+        transcript = os.read(terminal, 65536)
+        assert result.returncode == 0, transcript
+        assert transcript.count(b"Apply these declared settings?") == 1 and b"[Y/n]" in transcript, transcript
+        assert transcript.count(b'theme: (absent) -> "Dark"') == 1, transcript
+        sys.stdout.buffer.write(result.stdout)
+    finally:
+        os.close(slave)
+        os.close(terminal)
+    PY
+    jq -e '.ready and .canApply and .nativeConverged
+      and .settings.mode == "plan" and (.settingsConverged | not)' "$TMPDIR/windows-declined.json" >/dev/null
+    grep -q '^Apply ' "$TUNNEL_LOG"
+    test ! -e "$TMPDIR/native-tern-settings"
     rm -f "$WINGET_STATE/twilight"
 
     rm -f "$WINGET_STATE/wireguard"
     : > "$WINGET_LOG"
     repaired="$(atyrode windows apply wsl --json)"
     jq -e --arg key "$TUNNEL_PUBLIC_KEY" '.nativeConverged and .tunnel.publicKey == $key
-      and .settings.plugin.status == "configured" and [.settings.applied[].key] == ["theme"]' \
+      and .settingsConverged and .settings.mode == "apply" and [.settings.changes[].key] == ["theme"]' \
       <<<"$repaired" >/dev/null
     test -f "$TMPDIR/native-tern-settings"
     test "$(awk '/^install / { print $3 }' "$WINGET_LOG")" = \
@@ -1984,15 +2043,20 @@ pkgs.runCommand "check-atyrode-apply"
     # settings step. The tunnel still reconciles and keeps its enrollment.
     : > "$TUNNEL_LOG"
     : > "$WINGET_LOG"
+    rm -f "$TMPDIR/native-tern-settings"
     enrolled_status=0
-    enrolled_unreadable="$(TERN_SETTINGS_UNREADABLE=1 \
-      ${enrolledWslLauncher}/bin/atyrode windows apply wsl --json)" || enrolled_status=$?
+    enrolled_unreadable="$(TERN_SETTINGS_APPLY_FAILED=1 \
+      ${enrolledWslLauncher}/bin/atyrode windows apply wsl --json 2>"$TMPDIR/windows-settings-write.err")" ||
+      enrolled_status=$?
     test "$enrolled_status" = 69
     jq -e '.ready and .canApply and .nativeConverged and .tunnel.enrolled
-      and .settings.status == "unknown" and (.settingsConverged | not) and (.converged | not)' \
+      and .settings.status == "unknown" and .settings.mode == "apply"
+      and (.settingsConverged | not) and (.converged | not)' \
       <<<"$enrolled_unreadable" >/dev/null
     grep -q '^Apply ' "$TUNNEL_LOG"
     grep -q '^install ' "$WINGET_LOG" && false
+    grep -qF 'could not write: C:\Users\Fixture\AppData\Roaming\Tern\settings.json' "$TMPDIR/windows-settings-write.err"
+    test ! -e "$TMPDIR/native-tern-settings"
 
     # A native collision (even with a valid nonzero report) or unreadable
     # native status stops before any guest or Windows mutation.
@@ -2104,7 +2168,7 @@ pkgs.runCommand "check-atyrode-apply"
       "$TMPDIR/recovered-windows/tern-interop-fixture.exe"
     env -u WSLPATH -u ATYRODE_WINGET TERN_SETTINGS_NEEDS_RECOVERED_PATH=1 \
       atyrode windows apply wsl --json > "$TMPDIR/windows-recovered-path.out"
-    jq -e '.nativeConverged and .settings.status == "readable"' \
+    jq -e '.nativeConverged and .settings.status == "readable" and .settings.mode == "apply"' \
       "$TMPDIR/windows-recovered-path.out" >/dev/null
     : > "$WINGET_LOG"
     : > "$TUNNEL_LOG"

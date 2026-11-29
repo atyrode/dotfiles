@@ -27,7 +27,7 @@ readonly test_hooks='@test_hooks@'
 readonly tool_inventory='@tools@'
 readonly windows_package_inventory='@windows_packages@'
 readonly windows_tunnel_exe='@windows_tunnel_exe@'
-readonly windows_tern_seed='@windows_tern_seed@'
+readonly windows_tern_settings_exe='@windows_tern_settings_exe@'
 readonly managed_git_allowed_signers='@git_allowed_signers@'
 readonly sops_directory='@sops_directory@'
 readonly clan_var_names='@clan_var_names@'
@@ -128,6 +128,8 @@ apply preview modes are non-activating: --plan resolves and validates the target
 then prints preflight metadata without invoking nh; --dry-run invokes the normal
 nh switch backend with --dry; --preview-json runs that dry backend and emits its
 normalized package/action preview as JSON.
+--dry-run and --preview-json also show the declared OMP and Tern settings
+changes without writing them.
 changelog reads what main has that this machine does not: the commits between
 the revision this CLI was built from and the head of main, and whether CI has
 passed that head. An hourly timer runs it with --record, and every new shell
@@ -149,8 +151,7 @@ outside the services listed. Neither flag lifts a refusal: there is no
 argument that approves disrupting a protected service, and a refused switch
 is a deliberate maintenance on the machine itself. --candidate activates a
 closure already built and copied here (the fleet's path) after the same
-reading. apply validates everything before building, and afterwards reports
-plain-omp settings that drifted from the seeded defaults. Mutating Linux Home
+reading. apply validates everything before building. Mutating Linux Home
 Manager applies run as manager-owned jobs rather than as children of the
 invoking shell. Started from a terminal the job is handed that terminal:
 activation output streams as it happens, every prompt it raises (sudo) is
@@ -159,8 +160,11 @@ detached and its output captured. apply-status reports the current step,
 whether it is waiting for input, the originating terminal, and whether
 activation completed. To stop an abandoned job explicitly, use
 atyrode apply-status JOB --cancel; cancellation does not roll back activation.
-On a terminal apply also offers an interactive keep-or-reset review
-after activation, and offers to run the provisioning command for each surface
+After activation, apply shows differences in declared OMP and Tern settings
+and the pinned Tern plugin from the selected closure. On a terminal it asks
+once before writing them (Enter or y to accept, n to leave them unchanged).
+Without a terminal, apply writes declared values and lists what it overwrote.
+On a terminal apply offers to run the provisioning command for each surface
 it finds unconfigured instead of only naming it.
 fleet deploys a machine of this clan that the operator is not sitting at:
 apply converges the machine it runs on, fleet apply converges another one over
@@ -221,7 +225,9 @@ and pending native Tern settings and plugin changes.
 windows apply installs exact package IDs before reconciling that tunnel through
 the packaged native executable over WSL interop, without PowerShell or any
 execution policy change. It refuses conflicts and reports public-key enrollment.
-It also seeds writable Tern settings and the pinned plugin, preserving local edits.
+It also reviews and applies declared Tern settings and the pinned plugin,
+retaining undeclared settings. A settings error or decline does not stop
+package or tunnel work.
 If protected state must be inspected or changed, run the Windows phase from
 an administrator Windows Terminal. Native changes are outside Nix rollback.
 EOF
@@ -253,6 +259,7 @@ main() {
   esac
   case "$subcommand" in
     apply) apply_config "$@" ;;
+    settings-bootstrap) settings_bootstrap "$@" ;;
     changelog) cmd_changelog "$@" ;;
     __update-notice) changelog_shell_notice ;;
     apply-status) cmd_apply_status "$@" ;;

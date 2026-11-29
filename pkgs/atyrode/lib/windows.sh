@@ -92,22 +92,29 @@ windows_tunnel() { # Plan|Apply
     windows_tunnel_unknown "native Tern tunnel $mode returned no valid public status (exit $status); check WSL interop and Windows App Control"
 }
 
-windows_tern_settings() { # status|apply
+windows_tern_settings() { # plan|apply [expected fingerprint]
   local mode="$1" output visibility=quiet
-  [[ "$mode" != apply ]] || visibility=visible
-  if [[ -n "$windows_tern_seed" ]] &&
-    output="$(tool_exec "$visibility" ATYRODE_TERN_SETTINGS "$windows_tern_seed" "$mode" --json </dev/null)" &&
+  local -a args=("$mode" --json)
+  if [[ "$mode" == apply ]]; then
+    visibility=visible
+    args+=(--expect "$2")
+  fi
+  if [[ -n "$windows_tern_settings_exe" ]] &&
+    output="$(tool_exec "$visibility" ATYRODE_TERN_SETTINGS "$windows_tern_settings_exe" "${args[@]}" </dev/null)" &&
     jq -cse --arg mode "$mode" '
       select(length == 1) | .[0]
-      | select((.plugin.status | IN("missing","configured","drift"))
-        and (.drift | type == "array") and (.accepted | type == "array")
-        and (if $mode == "status" then (.pending | type == "array")
-             else (.applied | type == "array") end))
-      | .status = "readable"
-    ' <<<"$output"; then
+      | select(type == "object" and keys == ["changes","fingerprint","settings"])
+      | select((.settings | type == "string" and length > 0)
+        and (.fingerprint | type == "string" and length > 0)
+        and (.changes | type == "array" and all(.[];
+          (.key | type == "string" and length > 0)
+          and (.live | type == "string" or type == "null")
+          and (.declared | type == "string"))))
+      | . + {status:"readable",mode:$mode}
+    ' <<<"$output" 2>/dev/null; then
     return
   fi
-  jq -nc '{status:"unknown",detail:"could not seed or inspect the interactive Windows user profile; check WSL interop and Tern settings.json"}'
+  jq -nc --arg mode "$mode" '{status:"unknown",mode:$mode,detail:"could not read or apply the interactive Windows user profile; check WSL interop and Tern settings.json"}'
 }
 
 windows_with_native() {
@@ -116,8 +123,8 @@ windows_with_native() {
     | .ready = (all(.packages[]; .status != "blocked") and ($tunnel.status != "blocked" and $tunnel.status != "unknown"))
     | .canApply = (.ready and ($tunnel.status as $status | ["missing","change","configured"] | index($status) != null))
     | .nativeConverged = (all(.packages[]; .status == "installed") and $tunnel.status == "configured")
-    | .settingsConverged = ($settings.status == "readable" and ($settings.pending // [] | length == 0)
-      and ($settings.plugin.status | IN("configured","drift")))
+    | .settingsConverged = ($settings.status == "readable"
+      and ($settings.mode == "apply" or ($settings.changes | length == 0)))
     | .enrollmentPending = ($tunnel.publicKey != null and
         ($tunnel.status == "configured" or $tunnel.status == "change") and ($tunnel.enrolled | not))
     | .converged = (.nativeConverged and $tunnel.enrolled and .settingsConverged)
@@ -194,23 +201,23 @@ windows_inventory_plan() { # host, after caller identity check
     mutationBoundary: "Native Windows packages, tunnel and Tern settings are outside Nix generations and rollback"
   }')"
   tunnel="$(windows_tunnel Plan)"
-  settings="$(windows_tern_settings status)"
+  settings="$(windows_tern_settings plan)"
   windows_with_native "$packages" "$tunnel" "$settings"
 }
 
 windows_render_plan() {
-  jq -r '
+  jq -r --arg detail "${2:-full}" '
     "windows backend: \(.backend) (\(.wingetVersion))",
     (.packages[] | "  \(.status): \(.name) [\(.id)]"
       + (if (.detectedConflicts | length) > 0 then "\n    conflicts: \(.detectedConflicts | join(", "))\n    remediation: \(.remediation)" else "" end)),
     "  Tern tunnel: \(.tunnel.status) — \(.tunnel.detail)",
     (if .settings == null then empty
      elif .settings.status == "unknown" then "  Tern settings: unknown — \(.settings.detail)"
-     else .settings | "  Tern settings: \((.pending // []) | length) pending, \((.applied // []) | length) applied, \(.drift | length) local changes kept",
-      ((.pending // [])[] | "    + \(.key) = \(.to | tojson) [\(.reason)]"),
-      (.drift[] | "    ~ \(.key) [\(.reason)]"),
-      (if (.drift | length) > 0 then "    review with: atyrode-tern-seed-windows resolve" else empty end),
-      "  Tern plugin omp-quota: \(.plugin.status) [\(.plugin.reason)]"
+     else .settings | (if .mode == "apply" then "applied" else "pending" end) as $action
+      | "  Tern settings: \(.changes | length) \($action) — \(.settings)",
+      (if $detail == "summary" then empty
+       else .changes[] | "    \(.key): \(.live // "(absent)") -> \(.declared)"
+       end)
      end),
     (if .tunnel.publicKey != null then "  Tern public key: \(.tunnel.publicKey)" else empty end),
     (if .enrollmentPending then "  Tern enrollment: pending; add the public key to the reviewed Windows peer inventory"
@@ -262,6 +269,9 @@ windows_install_package() { # winget package
 
 windows_reconcile() {
   local action="$1" host="$2" json="$3" plan winget package tunnel settings final repair_package
+  # Omission leaves review to this command. An explicit empty fingerprint
+  # means the caller declined or had no readable settings to review.
+  local expected="${4:-}" changes
   # Both the reporting subprocess and the subsequent mutators need the
   # recovered PATH, not just the planning subshell.
   windows_check_host "$host"
@@ -312,20 +322,29 @@ windows_reconcile() {
   # protected state. In particular, "inspect" never proves convergence.
   tunnel="$(windows_tunnel Apply)"
   settings="$(jq -c '.settings' <<<"$plan")"
-  if jq -e '.status == "configured"' <<<"$tunnel" >/dev/null &&
-    jq -e '.status != "unknown"' <<<"$settings" >/dev/null; then
-    settings="$(windows_tern_settings apply)"
+  # Always finish package and tunnel reconciliation before touching settings.
+  if jq -e '.status == "configured"' <<<"$tunnel" >/dev/null; then
+    if [[ $# == 3 ]] && jq -e '.status == "readable"' <<<"$settings" >/dev/null; then
+      changes="$(jq -c '.changes' <<<"$settings")"
+      if settings_confirm "$changes"; then
+        expected="$(jq -r '.fingerprint' <<<"$settings")"
+      fi
+    fi
+    if [[ -n "$expected" ]]; then
+      settings="$(windows_tern_settings apply "$expected")"
+    fi
   fi
   final="$(windows_with_native "$plan" "$tunnel" "$settings")"
   windows_emit "$final" "$json"
   jq -e '.ready' <<<"$final" >/dev/null || return "$EX_UNAVAILABLE"
   jq -e '.nativeConverged' <<<"$final" >/dev/null || return "$EX_SOFTWARE"
   jq -e '.settings.status != "unknown"' <<<"$final" >/dev/null || return "$EX_UNAVAILABLE"
-  jq -e '.settingsConverged' <<<"$final" >/dev/null || return "$EX_SOFTWARE"
+  return 0
 }
 
 cmd_windows() {
   local action="${1:-}" requested="" json=0 host
+  local -a expected=()
   # The verified stock guest does not have the managed Linux user or hostname
   # yet. Its root can inspect native state, never reconcile it via this path.
   if [[ "$action" == bootstrap-preflight ]]; then
@@ -338,6 +357,18 @@ cmd_windows() {
     jq -e '.ready' <<<"$plan" >/dev/null || return "$EX_UNAVAILABLE"
     return 0
   fi
+  # The activated guest refreshes this part of its candidate plan immediately
+  # before the shared review, without repeating package or tunnel probes.
+  if [[ "$action" == settings-plan ]]; then
+    [[ $# == 3 && "$3" == --json ]] ||
+      die "$EX_USAGE" "windows settings-plan requires a host and --json"
+    host="$(resolve_host "$2")"
+    windows_check_host "$host"
+    windows_check_guest "$host"
+    windows_environment
+    windows_tern_settings plan
+    return
+  fi
   case "$action" in
     plan | apply) shift ;;
     *) die "$EX_USAGE" "windows expects plan or apply" ;;
@@ -349,11 +380,17 @@ cmd_windows() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --json) json=1 ;;
+      --expect)
+        [[ "$action" == apply && $# -ge 2 && ${#expected[@]} == 0 ]] ||
+          die "$EX_USAGE" "--expect requires one settings fingerprint on windows apply"
+        expected=("$2")
+        shift
+        ;;
       *) die "$EX_USAGE" "unknown windows option: $1" ;;
     esac
     shift
   done
   [[ "$action" != apply ]] || guard_production_mutation "windows apply"
   host="$(resolve_host "$requested")"
-  windows_reconcile "$action" "$host" "$json"
+  windows_reconcile "$action" "$host" "$json" "${expected[@]}"
 }

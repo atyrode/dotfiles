@@ -165,8 +165,6 @@ collect_provisioning_checks() {
   provisioning_checks='[]'
   jq -e '.schemaVersion == 1' "$provisioning_policy" >/dev/null ||
     die "$EX_SOFTWARE" "unsupported provisioning policy schema"
-  probe_omp_seed
-  probe_tern_seed
   probe_machine_key
   probe_operator_identity
   probe_agent_context
@@ -241,8 +239,8 @@ clever_logged_out() {
 #
 # Declining an optional surface is not an activation failure. Accepting a
 # ceremony that then fails is an incomplete apply, and must reach its caller.
-review_provisioning() { # json host authoring_repo
-  local json="$1" host="$2" authoring_repo="$3" count index status acted=0 tally leftovers review_status=0 omp_summary
+review_provisioning() { # host authoring_repo
+  local host="$1" authoring_repo="$2" count index status acted=0 tally leftovers review_status=0
 
   collect_provisioning_checks
   count="$(jq -r 'length' <<<"$provisioning_checks")"
@@ -252,7 +250,7 @@ review_provisioning() { # json host authoring_repo
     status="$(jq -r ".[$index].status" <<<"$provisioning_checks")"
     case "$status" in
       degraded)
-        review_degraded_surface "$json" "$index" || review_status="$EX_UNAVAILABLE"
+        report_degraded_surface "$index"
         acted=1
         ;;
       incomplete)
@@ -266,12 +264,6 @@ review_provisioning() { # json host authoring_repo
   # is now, not as it was before a ceremony ran. Only worth the second pass when
   # something actually acted -- an untouched machine already has its answer.
   [[ "$acted" == 0 ]] || collect_provisioning_checks
-  if [[ "$acted" != 0 ]]; then
-    omp_summary="$(jq -r '.[] | select(.id == "omp-seed" and .status == "degraded") | .summary' <<<"$provisioning_checks")"
-    if [[ -n "$omp_summary" ]]; then
-      step_detail "OMP state after review: $omp_summary"
-    fi
-  fi
   # Settled first, outstanding last, so the tail of the line is the part that
   # still wants an operator. Alphabetical order would bury it in the middle.
   tally="$(jq -r '
@@ -293,31 +285,13 @@ review_provisioning() { # json host authoring_repo
   return "$review_status"
 }
 
-review_degraded_surface() { # json index
-  local json="$1" id summary remediation code resolve_status=0
+report_degraded_surface() { # index
+  local id summary remediation
 
-  id="$(jq -r ".[$2].id" <<<"$provisioning_checks")"
-  summary="$(jq -r ".[$2].summary" <<<"$provisioning_checks")"
-  remediation="$(jq -r ".[$2].remediation // empty" <<<"$provisioning_checks")"
-  code="$(jq -r ".[$2].code // empty" <<<"$provisioning_checks")"
+  id="$(jq -r ".[$1].id" <<<"$provisioning_checks")"
+  summary="$(jq -r ".[$1].summary" <<<"$provisioning_checks")"
+  remediation="$(jq -r ".[$1].remediation // empty" <<<"$provisioning_checks")"
   printf '%s: %s\n' "$id" "$summary" >&2
-  # Settings drift remediation is itself a review: running it asks the
-  # questions rather than answering them. Other fixes are commands to type.
-  #
-  # Shown before it runs for the same reason as any other: the next thing on
-  # this terminal is an interactive dialogue from another program, and an
-  # operator should never be prompted by something they did not see start.
-  if [[ "$id" == omp-seed || "$id" == tern-seed ]] &&
-    [[ "$code" == seed-drift && "$json" == 0 && "${ATYRODE_SEED_REVIEW:-1}" == 1 ]] && apply_optional_prompt_available; then
-    if [[ "$id" == omp-seed ]]; then
-      apply_job_waiting "Review OMP local settings"
-    else
-      apply_job_waiting "Review Tern local settings"
-    fi
-    run_visible "atyrode-$id" resolve || resolve_status=$?
-    apply_job_resumed
-    return "$resolve_status"
-  fi
   [[ -z "$remediation" ]] || printf '  fix with: %s\n' "$remediation" >&2
 }
 
@@ -346,7 +320,7 @@ review_incomplete_surface() { # index host authoring_repo
   if [[ "$id" == machine-key && -n "$3" ]]; then
     surface_command="${surface_command/--repo PATH/--repo $(printf '%q' "$3")}"
   fi
-  if ! apply_optional_prompt_available; then
+  if ! interactive; then
     printf '%s: skipped (no interactive terminal); run %s later.\n' "$label" "$surface_command" >&2
     return 0
   fi

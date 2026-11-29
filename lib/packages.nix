@@ -76,7 +76,7 @@ let
         omp = final.callPackage ../pkgs/omp { };
         omp-agents = final.callPackage ../pkgs/omp-agents { };
         omp-configured = final.callPackage ../pkgs/omp-configured { };
-        omp-seed = final.callPackage ../pkgs/omp-seed { };
+        omp-settings = final.callPackage ../pkgs/omp-configured/settings.nix { };
         # The fleet CLI, from the same clan-core revision that builds the
         # machines, so `clan secrets` and `clan vars` on the operator's
         # machine speak the layout the machines evaluate.

@@ -1,11 +1,11 @@
 # Agent security
 
 Plain `omp` uses native OMP discovery and the operator's writable configuration.
-The activation seed supplies trusted-machine defaults, not an enforced security
-boundary. It does not sanitize the launch environment, limit which integrations
-load, or prevent local and project configuration from changing the effective
-settings. The shared auth broker is for trusted clients; its token and connected
-accounts should not be exposed to untrusted code.
+`atyrode apply` reconciles declared trusted-machine settings, not an enforced
+security boundary. The plain launcher does not sanitize the launch environment,
+limit which integrations load, or prevent local and project configuration from
+changing the effective settings. The shared auth broker is for trusted clients;
+its token and connected accounts should not be exposed to untrusted code.
 
 See [Agent tools](agent-tools.md#security-boundaries) for credential custody and
 [ADR 0009](adr/0009-plain-omp-only.md) for the changed boundary.
@@ -23,16 +23,17 @@ merging them back into the trusted environment.
 ## Git hooks
 
 Fix what a hook refuses rather than bypassing it. Home Manager's personal
-instructions carry this rule, and the plain OMP seed supplies `bash.patterns`
+instructions carry this rule, and the declared OMP settings supply `bash.patterns`
 denials that apply even in `yolo` approval mode. They cover common no-verify
 flags, `core.hooksPath` overrides through Git configuration and environment
 variables, and Git commands that remove or rename the `[core]` section.
 
 These case-sensitive globs are a guard against routine bypasses, not a
 sandbox. They do not inspect scripts or commands assembled at runtime, and
-may also deny harmless commands that mention a blocked form. The seeder does
-not replace an existing local `bash.patterns` list; review drift and incorporate
-the denials into a customized list rather than assuming they are active.
+may also deny harmless commands that mention a blocked form. Accepting settings
+reconciliation in `atyrode apply` replaces the whole `bash.patterns` list;
+add durable changes in the declaration rather than expecting local list edits
+to survive apply.
 
 ## Limits
 

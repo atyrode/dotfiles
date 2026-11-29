@@ -1092,7 +1092,7 @@ def finish(report):
         if report.refusals:
             status = "blocked"
             report.reasons.extend(report.refusals)
-    acknowledgeable = status == "safe" and bool(report.ssh_removals)
+    acknowledgeable = status == "safe" and report.scopes is None and bool(report.ssh_removals)
     if report.ssh_removals:
         if status == "safe":
             status = "blocked"

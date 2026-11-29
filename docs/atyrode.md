@@ -68,8 +68,8 @@ For an intentional retirement, run `atyrode apply HOST --ref REV --preview-json`
 at the local console and inspect `.disruption.reasons`. If this is an SSH-only
 refusal, it has an `.disruption.sshRemovalFingerprint`. Run
 `atyrode apply HOST --ref REV --acknowledge-ssh-removal FINGERPRINT` with that
-exact value instead of `--expected-disruption`. An unrelated refusal, unknown
-impact, or changed generation cannot be acknowledged this way.
+exact value instead of `--expected-disruption`. Scoped applies, an unrelated
+refusal, unknown impact, or a changed generation cannot be acknowledged this way.
 
 Context rendering re-enters the inspected candidate's CLI, never an unrelated
 global profile. These checks prevent accidental disruption through supported

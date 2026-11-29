@@ -300,9 +300,15 @@ with tempfile.TemporaryDirectory(prefix="disruption-contract-") as directory:
     assert len(ack) == 64 and enforce(fewer_keys) == 69
     assert enforce(fewer_keys, ack) == 0
     assert enforce(fewer_keys, "0" * 64) == 65
-    scoped = report(old_system, new_system, "nixos-wsl", scope="system:sshd.socket", extra=runtime)
-    assert scoped["status"] == "blocked" and "sshRemovalFingerprint" not in scoped, scoped
-    assert enforce(scoped, ack) == 65
+    key_old, key_new = root / "old-key-only", root / "new-key-only"
+    for system in (key_old, key_new):
+        put(system, socket, (old_system / socket).read_text())
+    put(key_old, keys, "ssh-ed25519 retired\n")
+    unscoped_keys = report(key_old, key_new, "nixos-wsl", extra=runtime)
+    scoped = report(key_old, key_new, "nixos-wsl", scope="system:sshd.socket", extra=runtime)
+    assert scoped["status"] == "blocked" and not scoped["effects"], scoped
+    assert "sshRemovalFingerprint" not in scoped, scoped
+    assert enforce(scoped, unscoped_keys["sshRemovalFingerprint"]) == 65
     (new_system / keys).unlink()
     all_keys = report(old_system, new_system, "nixos-wsl", extra=runtime)
     assert all_keys["status"] == "blocked", all_keys

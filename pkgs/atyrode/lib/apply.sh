@@ -224,8 +224,8 @@ apply_config() {
     die "$EX_USAGE" "--candidate activates a closure already built and copied here; it cannot be combined with --repo or --ref"
   [[ -z "$expected_disruption" || "$expected_disruption" =~ ^[0-9a-f]{64}$ ]] ||
     die "$EX_USAGE" "--expected-disruption expects the 64-hex fingerprint printed by apply --preview-json"
-  [[ -z "$acknowledge_ssh_removal" || ("$dry" == 0 && "$plan" == 0 && -z "$expected_disruption") ]] ||
-    die "$EX_USAGE" "--acknowledge-ssh-removal is for activation only and replaces --expected-disruption"
+  [[ -z "$acknowledge_ssh_removal" || ("$dry" == 0 && "$plan" == 0 && -z "$expected_disruption" && ${#scopes[@]} == 0) ]] ||
+    die "$EX_USAGE" "--acknowledge-ssh-removal is for unscoped activation only and replaces --expected-disruption"
   # WSL: take a shared lease before resolving/re-executing a published ref.
   # A ref can contain an older CLI without this preflight. A supervised
   # worker takes its own shared lease, so detaching the caller is safe too.

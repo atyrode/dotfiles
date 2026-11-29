@@ -270,6 +270,7 @@ with tempfile.TemporaryDirectory(prefix="disruption-contract-") as directory:
     reset = put(new_system, f"{socket}.d/reset.conf", "[Socket]\nListenStream=\nListenStream=2222\n")
     assert report(old_system, new_system, "nixos-wsl", extra=runtime)["status"] == "blocked"
     reset.unlink()
+    reset.parent.rmdir()
     put(new_system, socket, (old_system / socket).read_text())
 
     put(new_system, keys, "ssh-ed25519 retained\n")

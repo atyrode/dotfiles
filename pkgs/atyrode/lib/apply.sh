@@ -162,6 +162,9 @@ apply_config() {
         die "$EX_UNAVAILABLE" "could not build the apply CLI for $ref; nothing was activated"
       [[ -x "$target_cli/bin/atyrode" ]] ||
         die "$EX_UNAVAILABLE" "the target revision provides no atyrode executable"
+      if [[ -n "${wsl_ci_lease:-}" && ! -f "$target_cli/libexec/atyrode/wsl-ci-activation-lease-v1" ]]; then
+        die "$EX_UNAVAILABLE" 'target revision predates the WSL CI apply interlock; select a newer revision'
+      fi
       show_command "$target_cli/bin/atyrode" apply "${original_args[@]}" --ref "$ref"
       "$target_cli/bin/atyrode" apply "${original_args[@]}" --ref "$ref"
       return $?

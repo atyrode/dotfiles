@@ -98,7 +98,8 @@ let
     else if slot == 3 || slot == 4 then
       labels ++ [ "ci-01-queue" ]
     else
-      labels ++ [
+      labels
+      ++ [
         "ci-01-heavy"
         "ci-01-small"
       ];
@@ -506,9 +507,7 @@ in
             ExecStartPre = [
               "${asCI} ${lib.getExe prepare} ${slotNetwork slot}"
               "${lib.getExe reserveSlot} ${toString slot}"
-              "${lib.getExe mintRunner} ${toString slot} ${
-                lib.escapeShellArg (builtins.toJSON (slotLabels slot))
-              }"
+              "${lib.getExe mintRunner} ${toString slot} ${lib.escapeShellArg (builtins.toJSON (slotLabels slot))}"
             ];
             ExecStart =
               if slot == lightSlot then

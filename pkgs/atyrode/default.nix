@@ -275,6 +275,7 @@ stdenvNoCC.mkDerivation {
     install -D -m755 "$src" "$out/bin/atyrode"
     install -d -m755 "$out/libexec/atyrode/lib"
     install -m644 "$libSrc"/*.sh "$out/libexec/atyrode/lib/"
+    touch "$out/libexec/atyrode/wsl-ci-activation-lease-v1"
     install -D -m755 "$runtimeSrc" "$out/libexec/atyrode-runtime"
     substituteInPlace "$out/libexec/atyrode-runtime" \
       --replace-fail '@shell@' '${runtimeShell}' \

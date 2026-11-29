@@ -373,6 +373,7 @@ in
   systemd.tmpfiles.rules = [
     "d /run/${prefix} 0700 root root -"
     "d /var/lib/${prefix} 0700 root root -"
+    "f /run/atyrode-wsl-ci-activation.lock 0644 root root -"
   ];
   systemd.services = {
     "${prefix}-store" = {

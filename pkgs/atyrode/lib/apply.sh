@@ -116,6 +116,28 @@ apply_config() {
     die "$EX_USAGE" "--candidate activates a closure already built and copied here; it cannot be combined with --repo or --ref"
   [[ -z "$expected_disruption" || "$expected_disruption" =~ ^[0-9a-f]{64}$ ]] ||
     die "$EX_USAGE" "--expected-disruption expects the 64-hex fingerprint printed by apply --preview-json"
+  # WSL: take a shared lease before resolving/re-executing a published ref.
+  # A ref can contain an older CLI without this preflight. A supervised
+  # worker takes its own shared lease, so detaching the caller is safe too.
+  local wsl_ci_lease
+  if [[ "$dry" == 0 && "$plan" == 0 ]]; then
+    local wsl_ci_lock=/run/atyrode-wsl-ci-activation.lock
+    local wsl_ci_enabled=/run/atyrode-wsl-ci-enabled
+    if [[ -e "$wsl_ci_enabled" ]]; then
+      die "$EX_UNAVAILABLE" 'WSL CI burst is on; run ci-burst off first'
+    fi
+    if [[ -e "$wsl_ci_lock" ]]; then
+      if ! { exec {wsl_ci_lease}<"$wsl_ci_lock" &&
+        /run/current-system/sw/bin/flock --shared --nonblock "$wsl_ci_lease"; }; then
+        die "$EX_UNAVAILABLE" 'WSL CI verification or switch-on is in progress; wait, or run ci-burst off first'
+      fi
+      # If on finished before we locked, it no longer holds the exclusive
+      # lease, but its live marker still forbids an apply.
+      if [[ -e "$wsl_ci_enabled" ]]; then
+        die "$EX_UNAVAILABLE" 'WSL CI burst is on; run ci-burst off first'
+      fi
+    fi
+  fi
   local git_command=git
   if [[ "$test_hooks" == 1 && -n "${ATYRODE_GIT:-}" ]]; then
     git_command="$ATYRODE_GIT"
@@ -140,6 +162,9 @@ apply_config() {
         die "$EX_UNAVAILABLE" "could not build the apply CLI for $ref; nothing was activated"
       [[ -x "$target_cli/bin/atyrode" ]] ||
         die "$EX_UNAVAILABLE" "the target revision provides no atyrode executable"
+      if [[ -n "${wsl_ci_lease:-}" && ! -f "$target_cli/libexec/atyrode/wsl-ci-activation-lease-v1" ]]; then
+        die "$EX_UNAVAILABLE" 'target revision predates the WSL CI apply interlock; select a newer revision'
+      fi
       show_command "$target_cli/bin/atyrode" apply "${original_args[@]}" --ref "$ref"
       "$target_cli/bin/atyrode" apply "${original_args[@]}" --ref "$ref"
       return $?

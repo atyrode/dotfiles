@@ -48,10 +48,15 @@ verify_fingerprint() {
         done
         printf '%s\n' "$rules"
         ip -j -4 route show table "$engine_uid" || return 1
-        ip -j -4 rule show || return 1
+        # Root-only fixture routes cannot affect the slirp socket owner's IPv4
+        # policy. Still bind approval to every rule that can match that UID.
+        ip -j -4 rule show |
+            jq -c --argjson uid "$engine_uid" '[.[] | select(.uid_start == null or (.uid_start <= $uid and $uid <= .uid_end))]' ||
+            return 1
         printf '%s\n' "$core_pattern"
         ip -j -4 route show table all dev eth0 | jq -c '[.[] | {dst, gateway, prefsrc}] | sort_by(.dst, .gateway, .prefsrc)' || return 1
-        ip -j -6 route show table all | jq -c '[.[] | {dst, dev, gateway}] | sort_by(.dst, .dev, .gateway)' || return 1
+        # IPv6 is dropped unconditionally at the host nft hook, independently
+        # of its routing table. Temporary IPv6 canaries must not stale a pass.
         /bin/wslinfo --networking-mode || return 1
     } | sha256sum | cut -d ' ' -f 1
 }
@@ -613,8 +618,15 @@ case ${1:-} in
         exec sleep infinity ;;
     verify) shift; verify "$@" ;;
     storage-status) storage_status ;;
+    verification-status)
+        [[ -f $store && -s $state/verified ]] || fail 'no mounted verification stamp'
+        check_host
+        check_disk_reserve
+        check_verification
+        printf '%s\n' 'PASS: installed WSL isolation attestation and native disk reserve'
+        ;;
     check-disk) guard_disk ;;
     run-slot) run_slot "$2" ;;
     clean-slot) clean_slot "$2" ;;
-    *) fail 'usage: ci-burst on | off | verify name=address:port ... | storage-status' ;;
+    *) fail 'usage: ci-burst on | off | verify name=address:port ... | verification-status | storage-status' ;;
 esac

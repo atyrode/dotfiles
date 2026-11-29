@@ -11,7 +11,6 @@ let
     "git -C . commit -n -m fix"
     "git commit -nm fix"
     "git commit -anm fix"
-    "git commit -am fix -n"
     "git -c core.hooksPath=/dev/null commit -m fix"
     "git -c core.hookspath=/dev/null commit -m fix"
     "git --config-env=core.hooksPath=EMPTY commit -m fix"
@@ -27,14 +26,28 @@ let
     "git log -n 5 --format=%s"
     "git commit --amend --no-edit"
     "git grep core.hooksPath"
+    "git commit --allow-empty -m history && git log -n 1"
+    "git rev-parse HEAD && echo --commit && sed -n 1p tracked"
+    "git rev-parse HEAD && echo --match-head-commit && sed -n 1p tracked"
+    "git commit --allow-empty -m inspect && head -n 1 tracked && find . -name tracked"
+    "set -e\ngit commit --allow-empty -m multiline\ntail -n 1 tracked"
   ];
-  commands = pkgs.writeText "omp-git-hook-commands.json" (builtins.toJSON (denied ++ allowed));
+  # A short hook-skip flag after intervening arguments is deliberately not
+  # matched: a wildcard there would also span unrelated shell commands.
+  allowedByTradeoff = [
+    "git commit -am fix -n"
+  ];
+  commands = pkgs.writeText "omp-git-hook-commands.json" (
+    builtins.toJSON (denied ++ allowed ++ allowedByTradeoff)
+  );
 in
 pkgs.runCommand "check-omp-git-hooks"
   {
     nativeBuildInputs = [
       pkgs.coreutils
+      pkgs.findutils
       pkgs.gitMinimal
+      pkgs.gnused
       pkgs.jq
       pkgs.omp-settings
     ];
@@ -55,6 +68,8 @@ pkgs.runCommand "check-omp-git-hooks"
     # independent Git workspace guard refuses it in a main checkout.
     git worktree add -qb hook-fixture "$project"
     cd "$project"
+    # Give the late-flag commit a tracked change to commit with -a.
+    printf '%s\n' fixture >> tracked
     mkdir -p .omp/extensions
 
     atyrode-omp-settings apply

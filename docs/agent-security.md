@@ -23,17 +23,27 @@ merging them back into the trusted environment.
 ## Git hooks
 
 Fix what a hook refuses rather than bypassing it. Home Manager's personal
-instructions carry this rule, and the declared OMP settings supply `bash.patterns`
-denials that apply even in `yolo` approval mode. They cover common no-verify
-flags, `core.hooksPath` overrides through Git configuration and environment
-variables, and Git commands that remove or rename the `[core]` section.
+instructions carry this rule. The declared OMP `bash.patterns` deny matches even
+in `yolo` approval mode:
 
-These case-sensitive globs are a guard against routine bypasses, not a
-sandbox. They do not inspect scripts or commands assembled at runtime, and
-may also deny harmless commands that mention a blocked form. Accepting settings
-reconciliation in `atyrode apply` replaces the whole `bash.patterns` list;
-add durable changes in the declaration rather than expecting local list edits
-to survive apply.
+- `--no-veri` text (including `--no-verify`) following `git `.
+- `-n`, `-an`, `-sn`, `-qn`, `-vn`, `-asn`, or `-san` prefixes immediately
+  after `commit ` following `git `, including when `git` has global options.
+- `core.hooksPath` overrides via Git's `-c` family, `git config`, or
+  `GIT_CONFIG_*`, in the spellings listed in the declaration, and Git config
+  matches for removing or renaming the `[core]` section.
+
+These case-sensitive text globs collapse whitespace, including newlines, and
+cannot see shell command boundaries. Short flags separated from `commit` by
+other arguments are deliberately not covered: a wildcard there could match
+unrelated options such as `git log -n 1` after a normal commit. Globs can still
+match harmless text and cannot inspect scripts or commands assembled at runtime.
+The written instruction still forbids bypassing hooks even when no glob matches;
+denials are a backstop, not containment.
+
+Accepting settings reconciliation in `atyrode apply` replaces the whole
+`bash.patterns` list; add durable changes in the declaration rather than
+expecting local list edits to survive apply.
 
 ## Limits
 

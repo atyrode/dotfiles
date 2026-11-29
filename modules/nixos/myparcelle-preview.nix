@@ -37,10 +37,26 @@ let
   };
   control = pkgs.writeShellApplication {
     name = "myparcelle-preview-unit";
+    runtimeInputs = [ pkgs.coreutils ];
     text = ''
-      [[ $# == 3 && $1 =~ ^(start|stop)$ && $2 =~ ^(build|runtime|ingress)$ &&
-         $3 =~ ^[1-9][0-9]{0,9}-[0-9a-f]{32}$ ]] || {
-        printf 'usage: myparcelle-preview-unit start|stop build|runtime|ingress INSTANCE\n' >&2
+      [[ $# == 3 && $3 =~ ^[1-9][0-9]{0,9}-[0-9a-f]{32}$ ]] || {
+        printf 'usage: myparcelle-preview-unit prepare stage INSTANCE | start|stop build|runtime|ingress INSTANCE\n' >&2
+        exit 2
+      }
+      if [[ $1 == prepare && $2 == stage ]]; then
+        stage="${root}/$3"
+        # Do not expose the stage to its owner until the directory group and
+        # setgid mount sources exist. Candidate units can never traverse it.
+        mkdir -m 0700 -- "$stage"
+        install -d -o ${owner} -g ${group} -m 2770 "$stage"/{src,build-home,home,var}
+        install -d -o ${owner} -g ${group} -m 2750 "$stage/control"
+        install -d -o ${owner} -g ${group} -m 2750 "$stage/control/vite-env"
+        chown ${owner}:${group} "$stage"
+        chmod 2700 "$stage"
+        exit 0
+      fi
+      [[ $1 =~ ^(start|stop)$ && $2 =~ ^(build|runtime|ingress)$ ]] || {
+        printf 'invalid preview unit operation\n' >&2
         exit 2
       }
       case "$2" in

@@ -51,7 +51,9 @@ verify_fingerprint() {
         # Root-only fixture routes cannot affect the slirp socket owner's IPv4
         # policy. Still bind approval to every rule that can match that UID.
         ip -j -4 rule show |
-            jq -c --argjson uid "$engine_uid" '[.[] | select(.uid_start == null or (.uid_start <= $uid and $uid <= .uid_end))]' ||
+            jq -c --argjson uid "$engine_uid" '
+              [.[] | select(has("not") or .uid_start == null or .uid_end == null or (.uid_start <= $uid and $uid <= .uid_end))]
+            ' ||
             return 1
         printf '%s\n' "$core_pattern"
         ip -j -4 route show table all dev eth0 | jq -c '[.[] | {dst, gateway, prefsrc}] | sort_by(.dst, .gateway, .prefsrc)' || return 1

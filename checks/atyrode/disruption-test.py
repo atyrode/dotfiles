@@ -9,6 +9,20 @@ import tempfile
 
 
 analyzer = sys.argv[1]
+enforcer = sys.argv[2]
+
+
+def enforce(document, acknowledge=""):
+    return subprocess.run(
+        ["bash", "-ec", '''
+          die() { exit "$1"; }
+          log_event() { :; }
+          EX_DATAERR=65 EX_UNAVAILABLE=69
+          source "$1"
+          disruption_enforce "$2" "" /fixture/generation "$3"
+        ''', "fixture", enforcer, json.dumps(document), acknowledge],
+        check=False,
+    ).returncode
 
 
 def unit(executable, machine="dev-01", owner=None):
@@ -282,9 +296,18 @@ with tempfile.TemporaryDirectory(prefix="disruption-contract-") as directory:
     assert fewer_keys["status"] == "blocked" and not fewer_keys["fingerprint"], fewer_keys
     assert any("authorized keys are removed for alex" in reason for reason in fewer_keys["reasons"]), fewer_keys
     assert "ssh-ed25519 removed" not in json.dumps(fewer_keys), fewer_keys
+    ack = fewer_keys["sshRemovalFingerprint"]
+    assert len(ack) == 64 and enforce(fewer_keys) == 69
+    assert enforce(fewer_keys, ack) == 0
+    assert enforce(fewer_keys, "0" * 64) == 65
+    scoped = report(old_system, new_system, "nixos-wsl", scope="system:sshd.socket", extra=runtime)
+    assert scoped["status"] == "blocked" and "sshRemovalFingerprint" not in scoped, scoped
+    assert enforce(scoped, ack) == 65
     (new_system / keys).unlink()
-    assert report(old_system, new_system, "nixos-wsl", extra=runtime)["status"] == "blocked"
-    assert report(new_system, old_system, "nixos-wsl", extra=runtime)["status"] == "safe"
+    all_keys = report(old_system, new_system, "nixos-wsl", extra=runtime)
+    assert all_keys["status"] == "blocked", all_keys
+    restored = report(new_system, old_system, "nixos-wsl", extra=runtime)
+    assert restored["status"] == "safe" and enforce(restored, ack) == 65, restored
     for path in (socket, template):
         (new_system / path).unlink()
         (old_system / path).unlink()

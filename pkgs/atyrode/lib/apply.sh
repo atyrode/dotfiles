@@ -136,7 +136,7 @@ settings_bootstrap() {
 
 apply_config() {
   local requested="" repo="" ref="" git_auth_mode="${ATYRODE_GIT_AUTH_MODE:-}" plan=0 dry=0 json=0 preview_json=0 restart=0
-  local expected_disruption="" candidate_path=""
+  local expected_disruption="" acknowledge_ssh_removal="" candidate_path=""
   local -a scopes=()
   # Activation can succeed while a state apply owns is left unconverged. That
   # is not a clean apply, so it is carried to the exit code rather than being
@@ -192,6 +192,13 @@ apply_config() {
         expected_disruption="$2"
         shift 2
         ;;
+      --acknowledge-ssh-removal)
+        [[ $# -ge 2 ]] || die "$EX_USAGE" "--acknowledge-ssh-removal requires the fingerprint of a previewed SSH access removal"
+        acknowledge_ssh_removal="$2"
+        [[ "$acknowledge_ssh_removal" =~ ^[0-9a-f]{64}$ ]] ||
+          die "$EX_USAGE" "--acknowledge-ssh-removal expects the 64-hex sshRemovalFingerprint printed by apply --preview-json"
+        shift 2
+        ;;
       --scope)
         [[ $# -ge 2 ]] || die "$EX_USAGE" "--scope requires scope:service"
         validate_scope "$2"
@@ -217,6 +224,8 @@ apply_config() {
     die "$EX_USAGE" "--candidate activates a closure already built and copied here; it cannot be combined with --repo or --ref"
   [[ -z "$expected_disruption" || "$expected_disruption" =~ ^[0-9a-f]{64}$ ]] ||
     die "$EX_USAGE" "--expected-disruption expects the 64-hex fingerprint printed by apply --preview-json"
+  [[ -z "$acknowledge_ssh_removal" || ("$dry" == 0 && "$plan" == 0 && -z "$expected_disruption") ]] ||
+    die "$EX_USAGE" "--acknowledge-ssh-removal is for activation only and replaces --expected-disruption"
   # WSL: take a shared lease before resolving/re-executing a published ref.
   # A ref can contain an older CLI without this preflight. A supervised
   # worker takes its own shared lease, so detaching the caller is safe too.
@@ -623,6 +632,13 @@ apply_config() {
   disruption_render "$report"
   case "$(jq -r '.status' <<<"$report")" in
     safe) step_ok ;;
+    blocked)
+      if [[ -n "$acknowledge_ssh_removal" && "$acknowledge_ssh_removal" == "$(jq -r '.sshRemovalFingerprint // empty' <<<"$report")" ]]; then
+        step_ok 'exact SSH access removal acknowledged'
+      else
+        step_fail 'this activation is refused by default'
+      fi
+      ;;
     *) step_fail 'this activation is refused by default' ;;
   esac
   if [[ "$dry" == 1 ]]; then
@@ -637,7 +653,7 @@ apply_config() {
     apply_epilogue "$dry" "$restart" "$activation" "$expected_home" "$host" "$apply_status"
     return 0
   fi
-  disruption_enforce "$report" "$expected_disruption" "$candidate"
+  disruption_enforce "$report" "$expected_disruption" "$candidate" "$acknowledge_ssh_removal"
 
   if [[ "$identity_mode" != runtime ]]; then
     local inputs_manifest="$candidate/etc/atyrode/declared-inputs.json" inputs_result clan

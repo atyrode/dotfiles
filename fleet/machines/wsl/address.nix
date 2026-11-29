@@ -1,0 +1,22 @@
+# Public DNS and reserved destinations used by the WSL CI containment policy.
+# No Windows, workstation or private LAN address is configured here.
+{
+  publicResolvers = [
+    "1.1.1.1"
+    "8.8.8.8"
+  ];
+  metadataIPv4 = "169.254.169.254";
+  blockedAdditionalIPv4 = [
+    "0.0.0.0/8"
+    "127.0.0.0/8"
+    "192.0.0.0/24"
+    "198.18.0.0/15"
+    "224.0.0.0/4"
+    "240.0.0.0/4"
+  ];
+  windowsOnLinkAdditionalIPv4 = [
+    "127.0.0.0/8"
+    "224.0.0.0/4"
+    "240.0.0.0/4"
+  ];
+}

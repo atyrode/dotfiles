@@ -2,6 +2,7 @@
 
 import ipaddress
 import json
+import os
 import selectors
 import socket
 import sys
@@ -61,17 +62,8 @@ def listen(arguments):
 def windows_disk():
     state = json.load(sys.stdin)
     permitted = [
-        ipaddress.ip_network(range_)
-        for range_ in (
-            "10.0.0.0/8",
-            "100.64.0.0/10",
-            "127.0.0.0/8",
-            "169.254.0.0/16",
-            "172.16.0.0/12",
-            "192.168.0.0/16",
-            "224.0.0.0/4",
-            "240.0.0.0/4",
-        )
+        ipaddress.ip_network(prefix)
+        for prefix in json.loads(os.environ["WSL_CI_WINDOWS_ONLINK_IPV4"])
     ]
     if not state["onLink"]:
         sys.exit("could not inspect Windows connected IPv4 networks")

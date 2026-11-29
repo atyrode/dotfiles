@@ -18,6 +18,9 @@ let
   ciAddress = import ../../fleet/machines/ci-01/address.nix;
   devAddress = import ../../fleet/machines/dev-01/address.nix;
   inherit (ciAddress) blockedJobIPv4;
+  address = import ../../fleet/machines/wsl/address.nix;
+  natProbe = builtins.head address.publicResolvers;
+  windowsOnLinkIPv4 = blockedJobIPv4 ++ address.windowsOnLinkAdditionalIPv4;
   # ci-01 sampled peak: 4.27 GB combined job work/DinD (Keycloak).
   # At 1.5x plus 5.78 GB of pinned outer images and filesystem overhead,
   # use a 13 GiB hard slice. See the PR for the browser/typecheck readings.
@@ -37,24 +40,28 @@ let
     add rule inet myparcelle_ci_wsl deny meta l4proto udp counter name deny_udp
     add rule inet myparcelle_ci_wsl deny drop
     add rule inet myparcelle_ci_wsl output meta skuid ${toString uid} meta nfproto ipv6 goto deny
-    add rule inet myparcelle_ci_wsl output meta skuid ${toString uid} ip daddr { ${lib.concatStringsSep ", " (blockedJobIPv4 ++ [
-      ciAddress.ipv4
-      devAddress.ipv4
-      "0.0.0.0/8"
-      "127.0.0.0/8"
-      "192.0.0.0/24"
-      "198.18.0.0/15"
-      "224.0.0.0/4"
-      "240.0.0.0/4"
-    ])} } goto deny
+    add rule inet myparcelle_ci_wsl output meta skuid ${toString uid} ip daddr { ${
+      lib.concatStringsSep ", " (
+        blockedJobIPv4
+        ++ [
+          ciAddress.ipv4
+          devAddress.ipv4
+        ]
+        ++ address.blockedAdditionalIPv4
+      )
+    } } goto deny
     add rule inet myparcelle_ci_wsl output meta skuid ${toString uid} oifname != "eth0" goto deny
   '';
 
   egress = pkgs.writeShellApplication {
     name = "myparcelle-ci-wsl-egress";
-    runtimeInputs = [ pkgs.iproute2 pkgs.jq pkgs.nftables ];
+    runtimeInputs = [
+      pkgs.iproute2
+      pkgs.jq
+      pkgs.nftables
+    ];
     text = ''
-      gateway=$(ip -j -4 route get 1.1.1.1 | jq -er '.[0] | select(.dev == "eth0") | .gateway')
+      gateway=$(ip -j -4 route get ${natProbe} | jq -er '.[0] | select(.dev == "eth0") | .gateway')
       [[ $gateway =~ ^(10|172\.(1[6-9]|2[0-9]|3[01])|192\.168)\.[0-9.]+$ ]]
       nft -f ${rules}
       # Use one pinned next hop for this UID. A new connected route in the
@@ -110,11 +117,14 @@ let
     printf 'hosts: files dns\npasswd: files\ngroup: files\n' > "$out/etc/nsswitch.conf"
     printf '${user}:${toString subIdStart}:${toString subIdCount}\n' > "$out/etc/subuid"
     cp "$out/etc/subuid" "$out/etc/subgid"
-    printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > "$out/etc/resolv.conf"
+    printf 'nameserver %s\n' ${lib.escapeShellArgs address.publicResolvers} > "$out/etc/resolv.conf"
   '';
   daemon = pkgs.writeShellApplication {
     name = "myparcelle-ci-wsl-engine";
-    runtimeInputs = [ pkgs.coreutils pkgs.docker ];
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.docker
+    ];
     text = ''
       export HOME="$STATE_DIRECTORY"
       export TMPDIR="$STATE_DIRECTORY/tmp"
@@ -132,7 +142,11 @@ let
   };
   storage = pkgs.writeShellApplication {
     name = "myparcelle-ci-wsl-storage";
-    runtimeInputs = [ pkgs.coreutils pkgs.e2fsprogs pkgs.util-linux ];
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.e2fsprogs
+      pkgs.util-linux
+    ];
     text = ''
       action=$1
       number=$2
@@ -208,11 +222,32 @@ let
       util-linux
     ];
     text = ''
+      export WSL_CI_NAT_PROBE=${lib.escapeShellArg natProbe}
+      export WSL_CI_METADATA_IPV4=${lib.escapeShellArg address.metadataIPv4}
+      export WSL_CI_WINDOWS_ONLINK_IPV4=${lib.escapeShellArg (builtins.toJSON windowsOnLinkIPv4)}
       exec ${lib.getExe pkgs.bash} -e -u -o pipefail ${./myparcelle-ci-wsl-control.sh} \
         ${prefix} ${toString maxSlots} ${toString slotDiskGiB} \
-        ${lib.escapeShellArgs [ runnerImage dindImage tokenFile ]} ${./myparcelle-ci-wsl-probe.sh} \
-        ${./myparcelle-ci-wsl-canary.py} ${lib.escapeShellArgs [ ciAddress.ipv4 devAddress.ipv4 ]} \
-        ${lib.getExe storage} ${lib.escapeShellArgs [ (toString uid) (toString subIdStart) (toString subIdEnd) corePattern ]} "$@"
+        ${
+          lib.escapeShellArgs [
+            runnerImage
+            dindImage
+            tokenFile
+          ]
+        } ${./myparcelle-ci-wsl-probe.sh} \
+        ${./myparcelle-ci-wsl-canary.py} ${
+          lib.escapeShellArgs [
+            ciAddress.ipv4
+            devAddress.ipv4
+          ]
+        } \
+        ${lib.getExe storage} ${
+          lib.escapeShellArgs [
+            (toString uid)
+            (toString subIdStart)
+            (toString subIdEnd)
+            corePattern
+          ]
+        } "$@"
     '';
   };
 in
@@ -264,7 +299,10 @@ in
   };
 
   environment.systemPackages = [ manager ];
-  systemd.tmpfiles.rules = [ "d /run/${prefix} 0700 root root -" "d /var/lib/${prefix} 0700 root root -" ];
+  systemd.tmpfiles.rules = [
+    "d /run/${prefix} 0700 root root -"
+    "d /var/lib/${prefix} 0700 root root -"
+  ];
   systemd.services = {
     "${prefix}-store" = {
       description = "Mount control state in the fixed-size WSL CI store";
@@ -326,7 +364,10 @@ in
         User = user;
         Group = user;
         RootDirectory = engineRoot;
-        BindReadOnlyPaths = [ "/nix/store:/nix/store:norbind" "/run/wrappers:/run/wrappers:norbind" ];
+        BindReadOnlyPaths = [
+          "/nix/store:/nix/store:norbind"
+          "/run/wrappers:/run/wrappers:norbind"
+        ];
         MountAPIVFS = true;
         BindLogSockets = false;
         ProtectProc = "invisible";
@@ -337,10 +378,19 @@ in
         # NixOS supplies capability-bearing newuidmap/newgidmap. Do not let the
         # address-family restriction implicitly set NoNewPrivileges: install
         # the filter as root with the system unit, before dropping identity.
-        RestrictAddressFamilies = [ "AF_UNIX" "AF_INET" "AF_INET6" "AF_NETLINK" "AF_PACKET" ];
+        RestrictAddressFamilies = [
+          "AF_UNIX"
+          "AF_INET"
+          "AF_INET6"
+          "AF_NETLINK"
+          "AF_PACKET"
+        ];
         SystemCallArchitectures = "native";
         SystemCallFilter = [ "~io_uring_setup io_uring_enter io_uring_register" ];
-        BindPaths = [ "/var/lib/${prefix}-engine-%i" "/dev/net/tun" ];
+        BindPaths = [
+          "/var/lib/${prefix}-engine-%i"
+          "/dev/net/tun"
+        ];
         Environment = [ "STATE_DIRECTORY=/var/lib/${prefix}-engine-%i" ];
         RuntimeDirectory = "${prefix}-engine-%i";
         RuntimeDirectoryMode = "0700";

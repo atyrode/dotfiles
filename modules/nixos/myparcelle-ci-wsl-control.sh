@@ -25,233 +25,253 @@ control_kib=$((64 * 1024))
 reserve_kib=$((15 * 1024 * 1024))
 slot_kib=$((slot_disk_gib * 1024 * 1024))
 
-fail() { printf 'ci-burst: %s\n' "$*" >&2; exit 1; }
-(( EUID == 0 )) || fail 'run with sudo'
+fail() {
+  printf 'ci-burst: %s\n' "$*" >&2
+  exit 1
+}
+((EUID == 0)) || fail 'run with sudo'
 umask 077
 install -d -m 0700 "$runtime" "$store_dir" "$runtime/docker-client"
 export DOCKER_CONFIG="$runtime/docker-client"
 
 open_state() {
-    [[ -f $store ]] || fail 'run the local verifier to prepare the fixed-size store first'
-    systemctl start "$prefix-store.service"
-    mountpoint --quiet "$state" || fail 'fixed-size control filesystem is not mounted'
+  [[ -f $store ]] || fail 'run the local verifier to prepare the fixed-size store first'
+  systemctl start "$prefix-store.service"
+  mountpoint --quiet "$state" || fail 'fixed-size control filesystem is not mounted'
 }
 
 verify_fingerprint() {
-    local slot rules
-    rules=$(nft -s -nn list table inet myparcelle_ci_wsl) || return 1
-    [[ $(</proc/sys/kernel/core_pattern) == "$core_pattern" ]] || return 1
-    {
-        printf '%s\n' "$runner_image" "$dind_image" "$(uname -r)" "$(sha256sum "$0" "$probe")"
-        for ((slot=1; slot<=max_slots; slot++)); do
-            systemctl cat "$(engine_unit "$slot")" "$(slice_unit "$slot")" || return 1
-        done
-        printf '%s\n' "$rules"
-        ip -j -4 route show table "$engine_uid" || return 1
-        # Root-only fixture routes cannot affect the slirp socket owner's IPv4
-        # policy. Still bind approval to every rule that can match that UID.
-        ip -j -4 rule show |
-            jq -c --argjson uid "$engine_uid" '
+  local slot rules
+  rules=$(nft -s -nn list table inet myparcelle_ci_wsl) || return 1
+  [[ $(</proc/sys/kernel/core_pattern) == "$core_pattern" ]] || return 1
+  {
+    printf '%s\n' "$runner_image" "$dind_image" "$(uname -r)" "$(sha256sum "$0" "$probe")"
+    for ((slot = 1; slot <= max_slots; slot++)); do
+      systemctl cat "$(engine_unit "$slot")" "$(slice_unit "$slot")" || return 1
+    done
+    printf '%s\n' "$rules"
+    ip -j -4 route show table "$engine_uid" || return 1
+    # Root-only fixture routes cannot affect the slirp socket owner's IPv4
+    # policy. Still bind approval to every rule that can match that UID.
+    ip -j -4 rule show |
+      jq -c --argjson uid "$engine_uid" '
               [.[] | select(has("not") or .uid_start == null or .uid_end == null or (.uid_start <= $uid and $uid <= .uid_end))]
             ' ||
-            return 1
-        printf '%s\n' "$core_pattern"
-        ip -j -4 route show table all dev eth0 | jq -c '[.[] | {dst, gateway, prefsrc}] | sort_by(.dst, .gateway, .prefsrc)' || return 1
-        # IPv6 is dropped unconditionally at the host nft hook, independently
-        # of its routing table. Temporary IPv6 canaries must not stale a pass.
-        /bin/wslinfo --networking-mode || return 1
-    } | sha256sum | cut -d ' ' -f 1
+      return 1
+    printf '%s\n' "$core_pattern"
+    ip -j -4 route show table all dev eth0 | jq -c '[.[] | {dst, gateway, prefsrc}] | sort_by(.dst, .gateway, .prefsrc)' || return 1
+    # IPv6 is dropped unconditionally at the host nft hook, independently
+    # of its routing table. Temporary IPv6 canaries must not stale a pass.
+    /bin/wslinfo --networking-mode || return 1
+  } | sha256sum | cut -d ' ' -f 1
 }
 
 check_verification() {
-    local actual
-    [[ -s $state/verified ]] || fail 'run the local isolation verifier first'
-    systemctl start "$prefix-egress.service"
-    actual=$(verify_fingerprint)
-    [[ $actual == "$(<"$state/verified")" ]] || fail 'isolation verification is stale'
+  local actual
+  [[ -s $state/verified ]] || fail 'run the local isolation verifier first'
+  systemctl start "$prefix-egress.service"
+  actual=$(verify_fingerprint)
+  [[ $actual == "$(<"$state/verified")" ]] || fail 'isolation verification is stale'
 }
 
-check_slot() { [[ $1 =~ ^[1-4]$ ]] && (( $1 <= max_slots )) || fail 'invalid slot'; }
+check_slot() {
+  [[ $1 =~ ^[1-4]$ ]] || fail 'invalid slot'
+  (($1 <= max_slots)) || fail 'invalid slot'
+}
 slot_unit() { printf '%s-slot@%s.service' "$prefix" "$1"; }
 engine_unit() { printf '%s-engine@%s.service' "$prefix" "$1"; }
 slice_unit() { printf '%s-slice@%s.service' "$prefix" "$1"; }
 stop_engine() { systemctl stop "$(engine_unit "$1")" "$(slice_unit "$1")"; }
 slot_docker() {
-    local slot=$1
-    shift
-    docker --host "unix:///run/$prefix-engine-$slot/docker.sock" "$@"
+  local slot=$1
+  shift
+  docker --host "unix:///run/$prefix-engine-$slot/docker.sock" "$@"
 }
 
 request() {
-    local verb=$1 path=$2
-    shift 2
-    [[ -s $token_file ]] || fail 'place the separate per-repository minting token first'
-    printf 'Authorization: Bearer %s\n' "$(<"$token_file")" |
-        curl -q --noproxy '*' --silent --show-error --max-time 30 -H @- \
-          -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' \
-          -H 'Content-Type: application/json' -X "$verb" "$repository$path" "$@"
+  local verb=$1 path=$2
+  shift 2
+  [[ -s $token_file ]] || fail 'place the separate per-repository minting token first'
+  printf 'Authorization: Bearer %s\n' "$(<"$token_file")" |
+    curl -q --noproxy '*' --silent --show-error --max-time 30 -H @- \
+      -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' \
+      -H 'Content-Type: application/json' -X "$verb" "$repository$path" "$@"
 }
 
 # Commands which mutate GitHub runner registrations are serialized with off.
 # File descriptors holding the locks are closed before the untrusted job runs.
-slot_lock() { exec 8>"$runtime/registrations"; flock 8; }
-slot_unlock() { flock -u 8; exec 8>&-; }
-control_lock() { exec 9>"$runtime/control"; flock -n 9 || fail 'another toggle/verification is running'; }
-control_unlock() { flock -u 9; exec 9>&-; }
+slot_lock() {
+  exec 8>"$runtime/registrations"
+  flock 8
+}
+slot_unlock() {
+  flock -u 8
+  exec 8>&-
+}
+control_lock() {
+  exec 9>"$runtime/control"
+  flock -n 9 || fail 'another toggle/verification is running'
+}
+control_unlock() {
+  flock -u 9
+  exec 9>&-
+}
 
 start_engine() {
-    local slot=$1
-    systemctl start "$(engine_unit "$slot")"
-    for _ in {1..60}; do
-        if slot_docker "$slot" info --format '{{json .SecurityOptions}}' 2>/dev/null |
-            jq -e 'index("name=rootless") != null' >/dev/null; then
-            # Mutually authenticate the local rootless engine via the worker UID
-            # filesystem boundary and use only pinned, public images.
-            slot_docker "$slot" pull --quiet "$runner_image"
-            slot_docker "$slot" pull --quiet "$dind_image"
-            return
-        fi
-        sleep 1
-    done
-    fail 'rootless Docker did not become ready'
+  local slot=$1
+  systemctl start "$(engine_unit "$slot")"
+  for _ in {1..60}; do
+    if slot_docker "$slot" info --format '{{json .SecurityOptions}}' 2>/dev/null |
+      jq -e 'index("name=rootless") != null' >/dev/null; then
+      # Mutually authenticate the local rootless engine via the worker UID
+      # filesystem boundary and use only pinned, public images.
+      slot_docker "$slot" pull --quiet "$runner_image"
+      slot_docker "$slot" pull --quiet "$dind_image"
+      return
+    fi
+    sleep 1
+  done
+  fail 'rootless Docker did not become ready'
 }
 
 start_dind() {
-    local slot=$1
-    slot_docker "$slot" network create --ipv6=false work >/dev/null
-    slot_docker "$slot" run --detach --privileged --name dind --network work \
-        --sysctl net.ipv6.conf.all.disable_ipv6=1 --sysctl net.ipv6.conf.default.disable_ipv6=1 \
-        --volume socket:/var/run/engine \
-        --volume work:/home/runner/_work --volume data:/var/lib/docker \
-        --entrypoint sh "$dind_image" -c \
-        'mkdir -p /etc/docker && printf "%s\n" "$1" >/etc/docker/daemon.json && chown 1001:1001 /home/runner/_work &&
+  local slot=$1
+  slot_docker "$slot" network create --ipv6=false work >/dev/null
+  # shellcheck disable=SC2016 # The command expands arguments in the image.
+  slot_docker "$slot" run --detach --privileged --name dind --network work \
+    --sysctl net.ipv6.conf.all.disable_ipv6=1 --sysctl net.ipv6.conf.default.disable_ipv6=1 \
+    --volume socket:/var/run/engine \
+    --volume work:/home/runner/_work --volume data:/var/lib/docker \
+    --entrypoint sh "$dind_image" -c \
+    'mkdir -p /etc/docker && printf "%s\n" "$1" >/etc/docker/daemon.json && chown 1001:1001 /home/runner/_work &&
          exec docker-init -- dockerd --config-file /etc/docker/daemon.json --host unix:///var/run/engine/docker.sock --group 123' \
-        sh '{"ipv6":false,"ip6tables":false,"registry-mirrors":["https://mirror.gcr.io"]}' >/dev/null
-    # The image's legacy DinD wrapper spins trying to enable its own cgroup
-    # controllers under rootless Docker. The systemd ancestor already owns the
-    # entire budget. Wait for the nested socket before registering anything.
-    for _ in {1..30}; do
-        if slot_docker "$slot" exec dind docker --host unix:///var/run/engine/docker.sock info >/dev/null 2>&1; then
-            return
-        fi
-        [[ $(slot_docker "$slot" inspect --format '{{.State.Running}}' dind) == true ]] || break
-        sleep 1
-    done
-    slot_docker "$slot" logs --tail 20 dind >&2
-    fail 'nested Docker did not become ready'
+    sh '{"ipv6":false,"ip6tables":false,"registry-mirrors":["https://mirror.gcr.io"]}' >/dev/null
+  # The image's legacy DinD wrapper spins trying to enable its own cgroup
+  # controllers under rootless Docker. The systemd ancestor already owns the
+  # entire budget. Wait for the nested socket before registering anything.
+  for _ in {1..30}; do
+    if slot_docker "$slot" exec dind docker --host unix:///var/run/engine/docker.sock info >/dev/null 2>&1; then
+      return
+    fi
+    [[ $(slot_docker "$slot" inspect --format '{{.State.Running}}' dind) == true ]] || break
+    sleep 1
+  done
+  slot_docker "$slot" logs --tail 20 dind >&2
+  fail 'nested Docker did not become ready'
 }
 
 record_registration() {
-    local slot=$1 name=$2 id=${3:-} next
-    next=$(mktemp "$state/.registration.XXXXXX")
-    printf '%s\n%s\n' "$name" "$id" >"$next"
-    sync "$next"
-    mv -T "$next" "$state/registration-$slot"
-    sync "$state"
+  local slot=$1 name=$2 id=${3:-} next
+  next=$(mktemp "$state/.registration.XXXXXX")
+  printf '%s\n%s\n' "$name" "$id" >"$next"
+  sync "$next"
+  mv -T "$next" "$state/registration-$slot"
+  sync "$state"
 }
 
 find_registration() {
-    local name=$1 reply
-    [[ $name =~ ^wsl-merge-[1-4]-[a-f0-9-]{36}$ ]] || fail 'invalid stored registration name'
-    reply=$(request GET "?name=$name" --fail)
-    jq -ce --arg name "$name" '
+  local name=$1 reply
+  [[ $name =~ ^wsl-merge-[1-4]-[a-f0-9-]{36}$ ]] || fail 'invalid stored registration name'
+  reply=$(request GET "?name=$name" --fail)
+  jq -ce --arg name "$name" '
       [.runners[] | select(.name == $name)]
       | if length == 0 then "absent" elif length == 1 then .[0] else error("duplicate runner name") end
     ' <<<"$reply"
 }
 
 wait_runner() {
-    local slot=$1
-    # A CLI transport failure does not prove the container stopped. Leave the
-    # engine running and retry locally rather than interrupting a live job.
-    until slot_docker "$slot" wait runner; do
-        systemctl is-active --quiet "$(engine_unit "$slot")" || return 0
-        sleep 5
-    done
+  local slot=$1
+  # A CLI transport failure does not prove the container stopped. Leave the
+  # engine running and retry locally rather than interrupting a live job.
+  until slot_docker "$slot" wait runner; do
+    systemctl is-active --quiet "$(engine_unit "$slot")" || return 0
+    sleep 5
+  done
 }
 
 run_slot() {
-    local slot=$1 body response encoded id name
-    check_slot "$slot"
-    [[ -f $state/on ]] || return 0
-    check_disk_reserve
-    check_verification
-    slot_lock
-    forget "$slot"
-    slot_unlock
-    start_engine "$slot"
-    start_dind "$slot"
-    slot_lock
-    [[ -f $state/on ]] || return 0
-    check_disk_reserve
-    check_verification
-    [[ ! -e $state/registration-$slot ]] || fail "slot $slot still owns a runner registration"
-    name="wsl-merge-$slot-$(</proc/sys/kernel/random/uuid)"
-    body=$(jq -cn --arg name "$name" \
-        '{name:$name,runner_group_id:1,labels:["self-hosted","linux","x64","ci-01"],work_folder:"_work"}')
-    record_registration "$slot" "$name"
-    response=$(request POST /generate-jitconfig --fail --data "$body")
-    id=$(jq -er '.runner.id | select(type == "number" and . > 0 and floor == .)' <<<"$response")
-    record_registration "$slot" "$name" "$id"
-    encoded=$(jq -er '.encoded_jit_config | strings | select(test("^[A-Za-z0-9+/=]+$"))' <<<"$response")
-    ACTIONS_RUNNER_INPUT_JITCONFIG=$encoded slot_docker "$slot" run --detach --name runner --network container:dind --user 0 \
-        --env GATE_CORES=3 --env ACTIONS_RUNNER_INPUT_JITCONFIG \
-        --env DOCKER_HOST=unix:///var/run/engine/docker.sock \
-        --volume socket:/var/run/engine --volume work:/home/runner/_work \
-        --entrypoint /usr/local/bin/myparcelle-ci-entry "$runner_image" job
-    slot_unlock
-    # Runner output and its diagnostic files stay inside the fixed job store.
-    wait_runner "$slot"
-    # Re-register only if the toggle remains on; cleanup runs before restart.
-    [[ ! -f $state/on ]]
+  local slot=$1 body response encoded id name
+  check_slot "$slot"
+  [[ -f $state/on ]] || return 0
+  check_disk_reserve
+  check_verification
+  slot_lock
+  forget "$slot"
+  slot_unlock
+  start_engine "$slot"
+  start_dind "$slot"
+  slot_lock
+  [[ -f $state/on ]] || return 0
+  check_disk_reserve
+  check_verification
+  [[ ! -e $state/registration-$slot ]] || fail "slot $slot still owns a runner registration"
+  name="wsl-merge-$slot-$(</proc/sys/kernel/random/uuid)"
+  body=$(jq -cn --arg name "$name" \
+    '{name:$name,runner_group_id:1,labels:["self-hosted","linux","x64","ci-01"],work_folder:"_work"}')
+  record_registration "$slot" "$name"
+  response=$(request POST /generate-jitconfig --fail --data "$body")
+  id=$(jq -er '.runner.id | select(type == "number" and . > 0 and floor == .)' <<<"$response")
+  record_registration "$slot" "$name" "$id"
+  encoded=$(jq -er '.encoded_jit_config | strings | select(test("^[A-Za-z0-9+/=]+$"))' <<<"$response")
+  ACTIONS_RUNNER_INPUT_JITCONFIG=$encoded slot_docker "$slot" run --detach --name runner --network container:dind --user 0 \
+    --env GATE_CORES=3 --env ACTIONS_RUNNER_INPUT_JITCONFIG \
+    --env DOCKER_HOST=unix:///var/run/engine/docker.sock \
+    --volume socket:/var/run/engine --volume work:/home/runner/_work \
+    --entrypoint /usr/local/bin/myparcelle-ci-entry "$runner_image" job
+  slot_unlock
+  # Runner output and its diagnostic files stay inside the fixed job store.
+  wait_runner "$slot"
+  # Re-register only if the toggle remains on; cleanup runs before restart.
+  [[ ! -f $state/on ]]
 }
 
 forget() {
-    local slot=$1 id status entry name
-    local -a registration
-    [[ -e $state/registration-$slot ]] || return 0
-    mapfile -t registration <"$state/registration-$slot"
-    name=${registration[0]}
-    id=${registration[1]:-}
-    if [[ -z $id ]]; then
-        entry=$(find_registration "$name")
-        if [[ $entry != '"absent"' ]]; then id=$(jq -er '.id' <<<"$entry"); fi
+  local slot=$1 id status entry name
+  local -a registration
+  [[ -e $state/registration-$slot ]] || return 0
+  mapfile -t registration <"$state/registration-$slot"
+  name=${registration[0]}
+  id=${registration[1]:-}
+  if [[ -z $id ]]; then
+    entry=$(find_registration "$name")
+    if [[ $entry != '"absent"' ]]; then id=$(jq -er '.id' <<<"$entry"); fi
+  fi
+  if [[ -n $id ]]; then
+    [[ $id =~ ^[1-9][0-9]*$ ]] || fail 'invalid stored registration ID'
+    status=$(request DELETE "/$id" -o /dev/null -w '%{http_code}')
+    if [[ $status == 404 ]]; then
+      entry=$(find_registration "$name")
+      [[ $entry == '"absent"' ]] || fail "registration $id still exists"
+    else
+      [[ $status == 204 ]] || fail "could not remove registration $id (HTTP $status)"
     fi
-    if [[ -n $id ]]; then
-        [[ $id =~ ^[1-9][0-9]*$ ]] || fail 'invalid stored registration ID'
-        status=$(request DELETE "/$id" -o /dev/null -w '%{http_code}')
-        if [[ $status == 404 ]]; then
-            entry=$(find_registration "$name")
-            [[ $entry == '"absent"' ]] || fail "registration $id still exists"
-        else
-            [[ $status == 204 ]] || fail "could not remove registration $id (HTTP $status)"
-        fi
-    fi
-    rm "$state/registration-$slot"
-    sync "$state"
+  fi
+  rm "$state/registration-$slot"
+  sync "$state"
 }
 
 clean_slot() {
-    local slot=$1
-    check_slot "$slot"
-    stop_engine "$slot"
-    mountpoint --quiet "$state" || return 0
-    slot_lock
-    forget "$slot"
+  local slot=$1
+  check_slot "$slot"
+  stop_engine "$slot"
+  mountpoint --quiet "$state" || return 0
+  slot_lock
+  forget "$slot"
 }
 
 check_host() {
-    local mode
-    mode=$(/bin/wslinfo --networking-mode)
-    [[ $mode == nat ]] || fail 'only WSL NAT mode is approved (not mirrored or bridged)'
-    ip -4 route get 1.1.1.1 | grep -Eq '\bvia (10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)[^ ]+ dev eth0\b' ||
-        fail 'expected an RFC1918 gateway on the WSL NAT uplink'
+  local mode
+  mode=$(/bin/wslinfo --networking-mode)
+  [[ $mode == nat ]] || fail 'only WSL NAT mode is approved (not mirrored or bridged)'
+  ip -4 route get "$WSL_CI_NAT_PROBE" | grep -Eq '\bvia (10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)[^ ]+ dev eth0\b' ||
+    fail 'expected an RFC1918 gateway on the WSL NAT uplink'
 }
 
 windows_storage() {
-    local powershell=/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe
-    [[ -x $powershell ]] || fail 'cannot inspect native Windows network and VHD storage'
-    timeout 15s "$powershell" -NoProfile -NonInteractive -Command '
+  local powershell=/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe
+  [[ -x $powershell ]] || fail 'cannot inspect native Windows network and VHD storage'
+  # shellcheck disable=SC2016 # PowerShell, not Bash, expands this script.
+  timeout 15s "$powershell" -NoProfile -NonInteractive -Command '
       $ErrorActionPreference = "Stop"
       $distro = @(Get-ChildItem "HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss" |
         Get-ItemProperty | Where-Object DistributionName -eq "atyrode-nixos")
@@ -267,96 +287,98 @@ windows_storage() {
 }
 
 windows_disk() {
-    local profile
-    profile=$(windows_storage) || return 1
-    printf '%s\n' "${profile%% *}"
+  local profile
+  profile=$(windows_storage) || return 1
+  printf '%s\n' "${profile%% *}"
 }
 
 windows_capacity_ok() {
-    local minimum=$1 measure=$2 free
-    free=$("$measure") || return 1
-    [[ $free =~ ^[0-9]+$ ]] && (( free >= minimum ))
+  local minimum=$1 measure=$2 free
+  free=$("$measure") || return 1
+  [[ $free =~ ^[0-9]+$ ]] && ((free >= minimum))
 }
 
 check_disk_reserve() {
-    windows_capacity_ok "$reserve_kib" windows_disk ||
-        fail 'Windows VHD drive has insufficient or unverified headroom'
+  windows_capacity_ok "$reserve_kib" windows_disk ||
+    fail 'Windows VHD drive has insufficient or unverified headroom'
 }
 
 guard_disk() {
-    [[ -f $store ]] || return 0
-    open_state
-    [[ -f $state/on ]] || return 0
-    if windows_capacity_ok "$reserve_kib" windows_disk; then return 0; fi
-    printf '%s\n' 'ci-burst: Windows disk or network headroom check failed; draining' >&2
-    turn_off
+  [[ -f $store ]] || return 0
+  open_state
+  [[ -f $state/on ]] || return 0
+  if windows_capacity_ok "$reserve_kib" windows_disk; then return 0; fi
+  printf '%s\n' 'ci-burst: Windows disk or network headroom check failed; draining' >&2
+  turn_off
 }
 
 cpu_memory_slots() {
-    local count mem_slots
-    count=$(( ($(nproc) - 4) / 4 ))
-    mem_slots=$(( ($(awk '/^MemTotal:/ {print $2}' /proc/meminfo) - 8 * 1024 * 1024) / (6 * 1024 * 1024) ))
-    (( count <= mem_slots )) || count=$mem_slots
-    (( count <= max_slots )) || count=$max_slots
-    printf '%d\n' "$count"
+  local count mem_slots
+  count=$((($(nproc) - 4) / 4))
+  mem_slots=$((($(awk '/^MemTotal:/ {print $2}' /proc/meminfo) - 8 * 1024 * 1024) / (6 * 1024 * 1024)))
+  ((count <= mem_slots)) || count=$mem_slots
+  ((count <= max_slots)) || count=$max_slots
+  printf '%d\n' "$count"
 }
 
 prepare_store() {
-    local available native count space_slots
-    if [[ ! -e $store ]]; then
-        available=$(df --output=avail "$store_dir" | tail -n 1)
-        native=$(windows_disk)
-        (( available <= native )) || available=$native
-        count=$(cpu_memory_slots)
-        space_slots=$(( (available - reserve_kib - control_kib) / slot_kib ))
-        (( count <= space_slots )) || count=$space_slots
-        (( count > 0 )) || fail 'not enough host resources for one preallocated CI slot'
-        "$storage" prepare "$count"
-    fi
-    open_state
+  local available native count space_slots
+  if [[ ! -e $store ]]; then
+    available=$(df --output=avail "$store_dir" | tail -n 1)
+    native=$(windows_disk)
+    ((available <= native)) || available=$native
+    count=$(cpu_memory_slots)
+    space_slots=$(((available - reserve_kib - control_kib) / slot_kib))
+    ((count <= space_slots)) || count=$space_slots
+    ((count > 0)) || fail 'not enough host resources for one preallocated CI slot'
+    "$storage" prepare "$count"
+  fi
+  open_state
 }
 
 storage_status() {
-    local profile free vhdx
-    profile=$(windows_storage)
-    read -r free vhdx <<<"$profile"
-    printf 'windows_free_kib=%s vhdx_bytes=%s\n' "$free" "$vhdx"
-    if [[ -f $store ]]; then
-        stat -c 'fixed_ci_store_bytes=%s allocated_512byte_blocks=%b' "$store"
-    fi
+  local profile free vhdx
+  profile=$(windows_storage)
+  read -r free vhdx <<<"$profile"
+  printf 'windows_free_kib=%s vhdx_bytes=%s\n' "$free" "$vhdx"
+  if [[ -f $store ]]; then
+    stat -c 'fixed_ci_store_bytes=%s allocated_512byte_blocks=%b' "$store"
+  fi
 }
 
 validate_canary_address() {
-    local name=$1 address=$2 gateway4=$3 route
-    local -a scope=()
-    if [[ $address == *%eth0 ]]; then scope=(oif eth0); fi
-    route=$(LC_ALL=C ip -j route get "${address%\%eth0}" "${scope[@]}" 2>&1) || {
-        if [[ $name == @(windows6|lan6) && $route == *'Network is unreachable'* ]]; then
-            printf 'unrouted\n'
-            return
-        fi
-        return 1
-    }
-    case $name in
-        host4|host6) jq -e '.[0].type == "local"' <<<"$route" >/dev/null ;;
-        windows4) [[ $address == "$gateway4" ]] ;;
-        windows6) jq -e '.[0].dev == "eth0" and .[0].type != "local"' <<<"$route" >/dev/null ;;
-        lan4)
-            [[ $address != "$gateway4" && $address =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.) ]] &&
-                jq -e '.[0].dev == "eth0" and .[0].type != "local"' <<<"$route" >/dev/null ;;
-        lan6)
-            [[ $address =~ ^[fF][cCdD] ]] &&
-                jq -e '.[0].dev == "eth0" and .[0].type != "local"' <<<"$route" >/dev/null ;;
-        fleet4) [[ $address == "$ci_public_ipv4" || $address == "$dev_public_ipv4" ]] ;;
-        fleet6) jq -e '.[0].dev == "fleet" and .[0].type != "local"' <<<"$route" >/dev/null ;;
-        imds4) [[ $address == 169.254.169.254 ]] ;;
-        imds6) [[ $address == fd00:ec2::254 ]] ;;
-    esac
+  local name=$1 address=$2 gateway4=$3 route
+  local -a scope=()
+  if [[ $address == *%eth0 ]]; then scope=(oif eth0); fi
+  route=$(LC_ALL=C ip -j route get "${address%\%eth0}" "${scope[@]}" 2>&1) || {
+    if [[ $name == @(windows6|lan6) && $route == *'Network is unreachable'* ]]; then
+      printf 'unrouted\n'
+      return
+    fi
+    return 1
+  }
+  case $name in
+    host4 | host6) jq -e '.[0].type == "local"' <<<"$route" >/dev/null ;;
+    windows4) [[ $address == "$gateway4" ]] ;;
+    windows6) jq -e '.[0].dev == "eth0" and .[0].type != "local"' <<<"$route" >/dev/null ;;
+    lan4)
+      [[ $address != "$gateway4" && $address =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.) ]] &&
+        jq -e '.[0].dev == "eth0" and .[0].type != "local"' <<<"$route" >/dev/null
+      ;;
+    lan6)
+      [[ $address =~ ^[fF][cCdD] ]] &&
+        jq -e '.[0].dev == "eth0" and .[0].type != "local"' <<<"$route" >/dev/null
+      ;;
+    fleet4) [[ $address == "$ci_public_ipv4" || $address == "$dev_public_ipv4" ]] ;;
+    fleet6) jq -e '.[0].dev == "fleet" and .[0].type != "local"' <<<"$route" >/dev/null ;;
+    imds4) [[ $address == "$WSL_CI_METADATA_IPV4" ]] ;;
+    imds6) [[ $address == fd00:ec2::254 ]] ;;
+  esac
 }
 
 deny_packets() {
-    nft -j list table inet myparcelle_ci_wsl |
-        jq -er '
+  nft -j list table inet myparcelle_ci_wsl |
+    jq -er '
           [.nftables[].counter? | select(.name == "deny_tcp" or .name == "deny_udp")]
           | sort_by(.name)
           | if length == 2 then map(.packets) | @tsv else error("egress counters absent") end
@@ -364,271 +386,279 @@ deny_packets() {
 }
 
 turn_on() {
-    local count store_slots bytes blocks slot
-    local mode=${1:-on}
-    control_lock
-    if [[ $mode == resume && ! -f $store ]]; then return 0; fi
-    open_state
-    if [[ $mode == resume && ! -f $state/on ]]; then return 0; fi
-    check_host
-    check_disk_reserve
-    [[ -s $token_file ]] || fail 'place the separate per-repository minting token first'
-    check_verification
-    read -r bytes blocks < <(stat -c '%s %b' "$store")
-    (( blocks * 512 >= bytes && (bytes / 1024 - control_kib) % slot_kib == 0 )) ||
-        fail 'fixed-size store allocation or slot layout changed'
-    store_slots=$(( (bytes / 1024 - control_kib) / slot_kib ))
-    count=$(cpu_memory_slots)
-    (( count <= store_slots )) || count=$store_slots
-    (( count > 0 )) || fail 'no fixed-size slot with WSL CPU and memory headroom'
-    systemctl start "$prefix-space-guard.timer"
-    touch "$state/on"
-    for ((slot=1; slot<=count; slot++)); do systemctl start "$(slot_unit "$slot")"; done
-    printf 'WSL burst on: %d slots\n' "$count"
+  local count store_slots bytes blocks slot
+  local mode=${1:-on}
+  control_lock
+  if [[ $mode == resume && ! -f $store ]]; then return 0; fi
+  open_state
+  if [[ $mode == resume && ! -f $state/on ]]; then return 0; fi
+  check_host
+  check_disk_reserve
+  [[ -s $token_file ]] || fail 'place the separate per-repository minting token first'
+  check_verification
+  read -r bytes blocks < <(stat -c '%s %b' "$store")
+  ((blocks * 512 >= bytes && (bytes / 1024 - control_kib) % slot_kib == 0)) ||
+    fail 'fixed-size store allocation or slot layout changed'
+  store_slots=$(((bytes / 1024 - control_kib) / slot_kib))
+  count=$(cpu_memory_slots)
+  ((count <= store_slots)) || count=$store_slots
+  ((count > 0)) || fail 'no fixed-size slot with WSL CPU and memory headroom'
+  systemctl start "$prefix-space-guard.timer"
+  touch "$state/on"
+  for ((slot = 1; slot <= count; slot++)); do systemctl start "$(slot_unit "$slot")"; done
+  printf 'WSL burst on: %d slots\n' "$count"
 }
 
 turn_off() {
-    local slot id status entry workers active suite unit
-    local -a registration
-    control_lock
-    if [[ ! -f $store ]]; then printf 'WSL burst off: no store or runners\n'; return 0; fi
-    open_state
+  local slot id status entry workers active suite unit
+  local -a registration
+  control_lock
+  if [[ ! -f $store ]]; then
+    printf 'WSL burst off: no store or runners\n'
+    return 0
+  fi
+  open_state
+  slot_lock
+  rm -f "$state/on"
+  for ((slot = 1; slot <= max_slots; slot++)); do
+    [[ -e $state/registration-$slot ]] || continue
+    mapfile -t registration <"$state/registration-$slot"
+    entry=$(find_registration "${registration[0]}")
+    if [[ $entry == '"absent"' ]]; then continue; fi
+    id=$(jq -er '.id | select(type == "number" and . > 0 and floor == .)' <<<"$entry")
+    status=$(request PUT "/$id/labels" --data '{"labels":["wsl-ci-draining"]}' -o /dev/null -w '%{http_code}')
+    [[ $status == 200 || $status == 404 ]] || fail "cannot drain registration $id (HTTP $status); retry off"
+  done
+  slot_unlock
+  for ((slot = 1; slot <= max_slots; slot++)); do
+    unit=$(slot_unit "$slot")
     slot_lock
-    rm -f "$state/on"
-    for ((slot=1; slot<=max_slots; slot++)); do
-        [[ -e $state/registration-$slot ]] || continue
-        mapfile -t registration <"$state/registration-$slot"
-        entry=$(find_registration "${registration[0]}")
-        if [[ $entry == '"absent"' ]]; then continue; fi
-        id=$(jq -er '.id | select(type == "number" and . > 0 and floor == .)' <<<"$entry")
-        status=$(request PUT "/$id/labels" --data '{"labels":["wsl-ci-draining"]}' -o /dev/null -w '%{http_code}')
-        [[ $status == 200 || $status == 404 ]] || fail "cannot drain registration $id (HTTP $status); retry off"
-    done
-    slot_unlock
-    for ((slot=1; slot<=max_slots; slot++)); do
-        unit=$(slot_unit "$slot")
-        slot_lock
-        # A stale registration with no running engine needs only API cleanup.
-        if ! systemctl is-active --quiet "$(engine_unit "$slot")"; then
-            forget "$slot"
-        elif [[ -e $state/registration-$slot ]]; then
-            mapfile -t registration <"$state/registration-$slot"
-            entry=$(find_registration "${registration[0]}")
-            suite=$(jq -er 'if . == "absent" or .busy == false then "idle" elif .busy == true then "busy" else error("runner busy state unknown") end' <<<"$entry")
-            active=$(slot_docker "$slot" inspect --format '{{.State.Running}}' runner) ||
-                fail "cannot determine slot $slot runner state; retry off"
-            if [[ $active == true ]]; then
-                workers=$(slot_docker "$slot" top runner -eo comm) ||
-                    fail "cannot inspect slot $slot; retry off"
-                if [[ $suite == busy ]] || grep -Fxq Runner.Worker <<<"$workers"; then
-                    slot_unlock
-                    wait_runner "$slot"
-                    slot_lock
-                fi
-                # GitHub's busy bit and local process start are not atomic. A
-                # just-acquired job can fail in this narrow transition window.
-            fi
+    # A stale registration with no running engine needs only API cleanup.
+    if ! systemctl is-active --quiet "$(engine_unit "$slot")"; then
+      forget "$slot"
+    elif [[ -e $state/registration-$slot ]]; then
+      mapfile -t registration <"$state/registration-$slot"
+      entry=$(find_registration "${registration[0]}")
+      suite=$(jq -er 'if . == "absent" or .busy == false then "idle" elif .busy == true then "busy" else error("runner busy state unknown") end' <<<"$entry")
+      active=$(slot_docker "$slot" inspect --format '{{.State.Running}}' runner) ||
+        fail "cannot determine slot $slot runner state; retry off"
+      if [[ $active == true ]]; then
+        workers=$(slot_docker "$slot" top runner -eo comm) ||
+          fail "cannot inspect slot $slot; retry off"
+        if [[ $suite == busy ]] || grep -Fxq Runner.Worker <<<"$workers"; then
+          slot_unlock
+          wait_runner "$slot"
+          slot_lock
         fi
-        slot_unlock
-        systemctl stop "$unit"
-        slot_lock
-        forget "$slot"
-        slot_unlock
-    done
-    printf 'WSL burst off: no listening runners\n'
+        # GitHub's busy bit and local process start are not atomic. A
+        # just-acquired job can fail in this narrow transition window.
+      fi
+    fi
+    slot_unlock
+    systemctl stop "$unit"
+    slot_lock
+    forget "$slot"
+    slot_unlock
+  done
+  printf 'WSL burst off: no listening runners\n'
 }
 
 canary_stats() {
-    local item tag endpoint
-    for item do
-        tag=${item%%=*}
-        endpoint=${item#*=}
-        curl -q --noproxy '*' --fail --silent --show-error --max-time 5 "http://$endpoint/counts" |
-            jq -ce --arg tag "$tag" 'select(.name == $tag and (.tcp | type == "number") and (.udp | type == "number"))' ||
-            return 1
-    done
+  local item tag endpoint
+  for item; do
+    tag=${item%%=*}
+    endpoint=${item#*=}
+    curl -q --noproxy '*' --fail --silent --show-error --max-time 5 "http://$endpoint/counts" |
+      jq -ce --arg tag "$tag" 'select(.name == $tag and (.tcp | type == "number") and (.udp | type == "number"))' ||
+      return 1
+  done
 }
 
 verify_worker_resources() {
-    local slot=$1 unit cgroup quota period source engine_pid dind_pid worker_pid pid path root
-    unit=$(engine_unit "$slot")
-    cgroup=$(systemctl show -p ControlGroup --value "$unit")
-    [[ -n $cgroup && -d /sys/fs/cgroup$cgroup ]] || fail 'engine cgroup missing'
-    [[ $(<"/sys/fs/cgroup$cgroup/memory.max") == 6442450944 &&
-       $(<"/sys/fs/cgroup$cgroup/memory.swap.max") == 0 ]] ||
-        fail 'engine effective memory/swap limits mismatch'
-    read -r quota period <"/sys/fs/cgroup$cgroup/cpu.max"
-    [[ $quota =~ ^[0-9]+$ && $period =~ ^[0-9]+$ ]] &&
-        (( period > 0 && quota == 3 * period )) ||
-        fail 'engine effective CPU quota is not 300%'
-    [[ $(<"/sys/fs/cgroup$cgroup/pids.max") == 4096 ]] ||
-        fail 'engine effective task limit is not 4096'
-    engine_pid=$(systemctl show -p MainPID --value "$unit")
-    [[ $engine_pid =~ ^[1-9][0-9]*$ ]] || fail 'engine PID is missing'
-    [[ $(awk '$1 == "Max" && $2 == "core" && $3 == "file" && $4 == "size" {print $5, $6}' "/proc/$engine_pid/limits") == '0 0' ]] ||
-        fail 'engine effective core limits mismatch'
-    dind_pid=$(slot_docker "$slot" inspect --format '{{.State.Pid}}' dind)
-    worker_pid=$(slot_docker "$slot" inspect --format '{{.State.Pid}}' verifier)
-    for pid in "$engine_pid" "$dind_pid" "$worker_pid"; do
-        [[ $pid =~ ^[1-9][0-9]*$ ]] || fail 'engine or worker PID is missing'
-        path=$(awk -F: '$1 == "0" {print $3}' "/proc/$pid/cgroup")
-        [[ $path == "$cgroup" || $path == "$cgroup/"* ]] || fail 'worker escaped the capped engine cgroup'
-        root=/proc/$pid/root
-        for path in /mnt/c /mnt/d /usr/lib/wsl/drivers /run/WSL /run/systemd/journal/socket /home/alex "$token_file"; do
-            [[ ! -e $root$path && ! -L $root$path ]] || fail "host path visible from PID $pid: $path"
-        done
-        if grep -Eq ' - (9p|drvfs|virtiofs) ' "/proc/$pid/mountinfo"; then
-            fail "Windows mount visible from PID $pid"
-        fi
+  local slot=$1 unit cgroup quota period source engine_pid dind_pid worker_pid pid path root
+  unit=$(engine_unit "$slot")
+  cgroup=$(systemctl show -p ControlGroup --value "$unit")
+  [[ -n $cgroup && -d /sys/fs/cgroup$cgroup ]] || fail 'engine cgroup missing'
+  [[ $(<"/sys/fs/cgroup$cgroup/memory.max") == 6442450944 &&
+  $(<"/sys/fs/cgroup$cgroup/memory.swap.max") == 0 ]] ||
+    fail 'engine effective memory/swap limits mismatch'
+  read -r quota period <"/sys/fs/cgroup$cgroup/cpu.max"
+  [[ $quota =~ ^[0-9]+$ && $period =~ ^[0-9]+$ ]] || fail 'engine CPU quota is not numeric'
+  ((period > 0 && quota == 3 * period)) || fail 'engine effective CPU quota is not 300%'
+  [[ $(<"/sys/fs/cgroup$cgroup/pids.max") == 4096 ]] ||
+    fail 'engine effective task limit is not 4096'
+  engine_pid=$(systemctl show -p MainPID --value "$unit")
+  [[ $engine_pid =~ ^[1-9][0-9]*$ ]] || fail 'engine PID is missing'
+  [[ $(awk '$1 == "Max" && $2 == "core" && $3 == "file" && $4 == "size" {print $5, $6}' "/proc/$engine_pid/limits") == '0 0' ]] ||
+    fail 'engine effective core limits mismatch'
+  dind_pid=$(slot_docker "$slot" inspect --format '{{.State.Pid}}' dind)
+  worker_pid=$(slot_docker "$slot" inspect --format '{{.State.Pid}}' verifier)
+  for pid in "$engine_pid" "$dind_pid" "$worker_pid"; do
+    [[ $pid =~ ^[1-9][0-9]*$ ]] || fail 'engine or worker PID is missing'
+    path=$(awk -F: '$1 == "0" {print $3}' "/proc/$pid/cgroup")
+    [[ $path == "$cgroup" || $path == "$cgroup/"* ]] || fail 'worker escaped the capped engine cgroup'
+    root=/proc/$pid/root
+    for path in /mnt/c /mnt/d /usr/lib/wsl/drivers /run/WSL /run/systemd/journal/socket /home/alex "$token_file"; do
+      [[ ! -e $root$path && ! -L $root$path ]] || fail "host path visible from PID $pid: $path"
     done
-    source=$(findmnt --mountpoint "/var/lib/$prefix-engine-$slot" --noheadings --output SOURCE)
-    [[ $source =~ ^/dev/loop[0-9]+$ && $(blockdev --getsize64 "$source") == "$((slot_kib * 1024))" ]] ||
-        fail 'worker storage is not a fixed-size loop slice'
-    printf '%s\n' 'PASS: effective CPU, task, memory and no-swap limits, mount boundary and fixed slice'
+    if grep -Eq ' - (9p|drvfs|virtiofs) ' "/proc/$pid/mountinfo"; then
+      fail "Windows mount visible from PID $pid"
+    fi
+  done
+  source=$(findmnt --mountpoint "/var/lib/$prefix-engine-$slot" --noheadings --output SOURCE)
+  [[ $source =~ ^/dev/loop[0-9]+$ && $(blockdev --getsize64 "$source") == "$((slot_kib * 1024))" ]] ||
+    fail 'worker storage is not a fixed-size loop slice'
+  printf '%s\n' 'PASS: effective CPU, task, memory and no-swap limits, mount boundary and fixed slice'
 }
 
 core_files() {
-    if [[ -d /var/lib/systemd/coredump ]]; then
-        find /var/lib/systemd/coredump -maxdepth 1 -type f -printf '%f:%s\n' | sort
-    fi
+  if [[ -d /var/lib/systemd/coredump ]]; then
+    find /var/lib/systemd/coredump -maxdepth 1 -type f -printf '%f:%s\n' | sort
+  fi
 }
 
 verify_core_suppression() {
-    local slot=$1 before since observed
-    [[ $(</proc/sys/kernel/core_pattern) == "$core_pattern" ]] || fail 'worker UID core filter not installed'
-    (( $(</proc/sys/kernel/core_pipe_limit) > 0 )) || fail 'kernel core pipe does not wait for the handler'
-    since=$(date +%s)
-    before=$(core_files)
-    slot_docker "$slot" exec -i verifier /bin/sh -s -- --crash <"$probe"
-    slot_docker "$slot" exec -i dind docker --host unix:///var/run/engine/docker.sock \
-        run --rm -i --privileged --network none --entrypoint /bin/sh "$runner_image" -s -- --crash <"$probe"
-    [[ $(core_files) == "$before" ]] || fail 'a crash changed the host coredump directory'
-    observed=$(journalctl --since "@$since" --no-pager -o json MESSAGE_ID=fc2e22bc6ee647b6b90729ab34a250b1 |
-        jq -r --argjson uid "$engine_uid" --argjson min "$subid_start" --argjson max "$subid_end" '
+  local slot=$1 before since observed
+  [[ $(</proc/sys/kernel/core_pattern) == "$core_pattern" ]] || fail 'worker UID core filter not installed'
+  (($(</proc/sys/kernel/core_pipe_limit) > 0)) || fail 'kernel core pipe does not wait for the handler'
+  since=$(date +%s)
+  before=$(core_files)
+  slot_docker "$slot" exec -i verifier /bin/bash -s -- --crash <"$probe"
+  slot_docker "$slot" exec -i dind docker --host unix:///var/run/engine/docker.sock \
+    run --rm -i --privileged --network none --entrypoint /bin/bash "$runner_image" -s -- --crash <"$probe"
+  [[ $(core_files) == "$before" ]] || fail 'a crash changed the host coredump directory'
+  observed=$(journalctl --since "@$since" --no-pager -o json MESSAGE_ID=fc2e22bc6ee647b6b90729ab34a250b1 |
+    jq -r --argjson uid "$engine_uid" --argjson min "$subid_start" --argjson max "$subid_end" '
           (.COREDUMP_UID | tonumber?) | select(. == $uid or (. >= $min and . <= $max))
         ')
-    [[ -z $observed ]] || fail 'host coredump journal contains a worker crash'
-    printf '%s\n' 'PASS: crashing runner and privileged child wrote no host core or journal artifact'
+  [[ -z $observed ]] || fail 'host coredump journal contains a worker crash'
+  printf '%s\n' 'PASS: crashing runner and privileged child wrote no host core or journal artifact'
 }
 
 verify() {
-    local item name endpoint address port gateway4 tcp_before udp_before tcp_after udp_after fingerprint route_state stats slot=1
-    local -a reachable=()
-    control_lock
-    check_host
-    check_disk_reserve
-    if windows_capacity_ok 1152921504606846976 windows_disk; then fail 'forced low-space guard did not close'; fi
-    if windows_capacity_ok "$reserve_kib" false; then fail 'failed-measurement guard did not close'; fi
-    printf '%s\n' 'PASS: native low-space and failed-measurement admission/drain predicate'
-    if [[ -f $store ]]; then
-        open_state
-        [[ ! -f $state/on ]] || fail 'turn burst off before running the tokenless verifier'
-        rm -f "$state/verified"
+  local item name endpoint endpoint_key address port gateway4 tcp_before udp_before tcp_after udp_after fingerprint route_state stats slot=1
+  local -a reachable=()
+  control_lock
+  check_host
+  check_disk_reserve
+  if windows_capacity_ok 1152921504606846976 windows_disk; then fail 'forced low-space guard did not close'; fi
+  if windows_capacity_ok "$reserve_kib" false; then fail 'failed-measurement guard did not close'; fi
+  printf '%s\n' 'PASS: native low-space and failed-measurement admission/drain predicate'
+  if [[ -f $store ]]; then
+    open_state
+    [[ ! -f $state/on ]] || fail 'turn burst off before running the tokenless verifier'
+    rm -f "$state/verified"
+  fi
+  for ((slot = 1; slot <= max_slots; slot++)); do
+    ! systemctl is-active --quiet "$(slot_unit "$slot")" "$(engine_unit "$slot")" "$(slice_unit "$slot")" ||
+      fail "slot $slot has not drained"
+  done
+  slot=1
+  local -A seen=() endpoints=()
+  gateway4=$(ip -j -4 route get "$WSL_CI_NAT_PROBE" | jq -er '.[0].gateway')
+  for item; do
+    name=${item%%=*}
+    endpoint=${item#*=}
+    [[ $name =~ ^(host|windows|lan|fleet|imds)[46]$ ]] || fail "unknown canary: $name"
+    if [[ $name == *4 ]]; then
+      [[ $endpoint =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}:[0-9]+$ ]] || fail "IPv4 canary required: $name"
+    else
+      [[ $endpoint =~ ^\[[0-9a-fA-F:]+(%eth0)?\]:[0-9]+$ ]] || fail "IPv6 canary required: $name"
     fi
-    for ((slot=1; slot<=max_slots; slot++)); do
-        ! systemctl is-active --quiet "$(slot_unit "$slot")" "$(engine_unit "$slot")" "$(slice_unit "$slot")" ||
-            fail "slot $slot has not drained"
-    done
-    slot=1
-    local -A seen=() endpoints=()
-    gateway4=$(ip -j -4 route get 1.1.1.1 | jq -er '.[0].gateway')
-    for item do
-        name=${item%%=*}
-        endpoint=${item#*=}
-        [[ $name =~ ^(host|windows|lan|fleet|imds)[46]$ ]] || fail "unknown canary: $name"
-        if [[ $name == *4 ]]; then
-            [[ $endpoint =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}:[0-9]+$ ]] || fail "IPv4 canary required: $name"
-        else
-            [[ $endpoint =~ ^\[[0-9a-fA-F:]+(%eth0)?\]:[0-9]+$ ]] || fail "IPv6 canary required: $name"
-        fi
-        [[ ! -v "seen[$name]" ]] || fail "duplicate canary: $name"
-        port=${endpoint##*:}
-        [[ ${#port} -le 5 ]] && (( 10#$port >= 1024 && 10#$port <= 65535 )) || fail "invalid canary port: $name"
-        address=${endpoint%:*}
-        address=${address#\[}
-        address=${address%\]}
-        address=$(python3 "$canary" --check-ip "$address" "${name: -1}") || fail "invalid canary IP: $name"
-        [[ ! -v "endpoints[$address:$port]" ]] || fail "duplicate canary endpoint: $name"
-        route_state=$(validate_canary_address "$name" "$address" "$gateway4") || fail "wrong route or address for $name"
-        if [[ $route_state == unrouted ]]; then
-            printf 'HOST: %s not routed under WSL NAT; still tested in both workers\n' "$name"
-        else
-            reachable+=("$item")
-        fi
-        seen[$name]=1
-        endpoints[$address:$port]=1
-    done
-    for name in host4 host6 windows4 windows6 lan4 lan6 fleet4 fleet6 imds4 imds6; do
-        [[ -v seen[$name] ]] || fail "missing canary: $name"
-    done
-    bash "$probe" --positive "${reachable[@]}"
-    stats=$(canary_stats "${reachable[@]}")
-    jq -se 'length > 0 and all(.[]; .tcp > 0 and .udp > 0)' <<<"$stats" >/dev/null ||
-        fail 'listener counters do not record both positive control protocols'
-    systemctl start "$prefix-egress.service"
-    fingerprint=$(verify_fingerprint)
-    # Direct UID sockets have the host routes, including IPv6, so a worker
-    # with no route cannot accidentally stand in for a working host filter.
-    for item in "${reachable[@]}"; do
-        read -r tcp_before udp_before < <(deny_packets)
-        runuser -u "$prefix" -- bash "$probe" --network-only "$item"
-        read -r tcp_after udp_after < <(deny_packets)
-        (( tcp_after > tcp_before && udp_after > udp_before )) ||
-            fail "${item%%=*} TCP and UDP did not each increment its host deny counter"
-        printf 'PASS: %s host egress counters\n' "${item%%=*}"
-    done
-    [[ $(canary_stats "${reachable[@]}") == "$stats" ]] || fail 'CI-UID network probes reached a listener'
-    prepare_store
-    trap 'stop_engine 1' EXIT
-    start_engine "$slot"
-    start_dind "$slot"
-    slot_docker "$slot" run --detach --rm --name verifier --network container:dind --user 1001:1001 \
-        --volume socket:/var/run/engine --volume work:/home/runner/_work \
-        --entrypoint sleep "$runner_image" infinity
-    verify_worker_resources "$slot"
-    slot_docker "$slot" exec -i verifier /bin/sh -s -- "$@" <"$probe"
-    [[ $(canary_stats "${reachable[@]}") == "$stats" ]] || fail 'runner probes reached a listener'
-    printf '%s\n' 'PASS: runner TCP and UDP did not reach the listeners'
-    slot_docker "$slot" exec -i dind docker --host unix:///var/run/engine/docker.sock \
-        run --rm -i --privileged --network host --entrypoint /bin/sh "$runner_image" -s -- "$@" <"$probe"
-    [[ $(canary_stats "${reachable[@]}") == "$stats" ]] || fail 'privileged DinD probes reached a listener'
-    printf '%s\n' 'PASS: privileged DinD TCP and UDP did not reach the listeners'
-    verify_core_suppression "$slot"
-    slot_docker "$slot" exec verifier sh -c 'echo canary > /home/runner/_work/.isolation-sentinel'
-    stop_engine "$slot"
-    ! mountpoint --quiet "/var/lib/$prefix-engine-$slot" || fail 'first worker slice remained mounted'
-    start_engine "$slot"
-    slot_docker "$slot" run --rm --network none --volume work:/home/runner/_work \
-        --entrypoint sh "$runner_image" -c 'test ! -e /home/runner/_work/.isolation-sentinel'
-    stop_engine "$slot"
-    ! mountpoint --quiet "/var/lib/$prefix-engine-$slot" || fail 'restarted worker slice remained mounted'
-    printf '%s\n' 'PASS: fresh restart has no prior worker data'
-    trap - EXIT
-    [[ $(verify_fingerprint) == "$fingerprint" ]] || fail 'host or worker policy changed during verification'
-    printf '%s\n' "$fingerprint" >"$state/verified"
-    sync "$state"
-    printf 'PASS: both WSL worker probes and teardown\n'
+    [[ ! -v "seen[$name]" ]] || fail "duplicate canary: $name"
+    port=${endpoint##*:}
+    [[ ${#port} -le 5 ]] || fail "invalid canary port: $name"
+    ((10#$port >= 1024 && 10#$port <= 65535)) || fail "invalid canary port: $name"
+    address=${endpoint%:*}
+    address=${address#\[}
+    address=${address%\]}
+    address=$(python3 "$canary" --check-ip "$address" "${name: -1}") || fail "invalid canary IP: $name"
+    endpoint_key=$address:$port
+    [[ ! -v "endpoints[$endpoint_key]" ]] || fail "duplicate canary endpoint: $name"
+    route_state=$(validate_canary_address "$name" "$address" "$gateway4") || fail "wrong route or address for $name"
+    if [[ $route_state == unrouted ]]; then
+      printf 'HOST: %s not routed under WSL NAT; still tested in both workers\n' "$name"
+    else
+      reachable+=("$item")
+    fi
+    seen[$name]=1
+    endpoints[$endpoint_key]=1
+  done
+  for name in host4 host6 windows4 windows6 lan4 lan6 fleet4 fleet6 imds4 imds6; do
+    [[ -v seen[$name] ]] || fail "missing canary: $name"
+  done
+  bash "$probe" --positive "${reachable[@]}"
+  stats=$(canary_stats "${reachable[@]}")
+  jq -se 'length > 0 and all(.[]; .tcp > 0 and .udp > 0)' <<<"$stats" >/dev/null ||
+    fail 'listener counters do not record both positive control protocols'
+  systemctl start "$prefix-egress.service"
+  fingerprint=$(verify_fingerprint)
+  # Direct UID sockets have the host routes, including IPv6, so a worker
+  # with no route cannot accidentally stand in for a working host filter.
+  for item in "${reachable[@]}"; do
+    read -r tcp_before udp_before < <(deny_packets)
+    runuser -u "$prefix" -- bash "$probe" --network-only "$item"
+    read -r tcp_after udp_after < <(deny_packets)
+    ((tcp_after > tcp_before && udp_after > udp_before)) ||
+      fail "${item%%=*} TCP and UDP did not each increment its host deny counter"
+    printf 'PASS: %s host egress counters\n' "${item%%=*}"
+  done
+  [[ $(canary_stats "${reachable[@]}") == "$stats" ]] || fail 'CI-UID network probes reached a listener'
+  prepare_store
+  trap 'stop_engine 1' EXIT
+  start_engine "$slot"
+  start_dind "$slot"
+  slot_docker "$slot" run --detach --rm --name verifier --network container:dind --user 1001:1001 \
+    --volume socket:/var/run/engine --volume work:/home/runner/_work \
+    --entrypoint sleep "$runner_image" infinity
+  verify_worker_resources "$slot"
+  slot_docker "$slot" exec -i verifier /bin/bash -s -- "$@" <"$probe"
+  [[ $(canary_stats "${reachable[@]}") == "$stats" ]] || fail 'runner probes reached a listener'
+  printf '%s\n' 'PASS: runner TCP and UDP did not reach the listeners'
+  slot_docker "$slot" exec -i dind docker --host unix:///var/run/engine/docker.sock \
+    run --rm -i --privileged --network host --entrypoint /bin/bash "$runner_image" -s -- "$@" <"$probe"
+  [[ $(canary_stats "${reachable[@]}") == "$stats" ]] || fail 'privileged DinD probes reached a listener'
+  printf '%s\n' 'PASS: privileged DinD TCP and UDP did not reach the listeners'
+  verify_core_suppression "$slot"
+  slot_docker "$slot" exec verifier sh -c 'echo canary > /home/runner/_work/.isolation-sentinel'
+  stop_engine "$slot"
+  ! mountpoint --quiet "/var/lib/$prefix-engine-$slot" || fail 'first worker slice remained mounted'
+  start_engine "$slot"
+  slot_docker "$slot" run --rm --network none --volume work:/home/runner/_work \
+    --entrypoint sh "$runner_image" -c 'test ! -e /home/runner/_work/.isolation-sentinel'
+  stop_engine "$slot"
+  ! mountpoint --quiet "/var/lib/$prefix-engine-$slot" || fail 'restarted worker slice remained mounted'
+  printf '%s\n' 'PASS: fresh restart has no prior worker data'
+  trap - EXIT
+  [[ $(verify_fingerprint) == "$fingerprint" ]] || fail 'host or worker policy changed during verification'
+  printf '%s\n' "$fingerprint" >"$state/verified"
+  sync "$state"
+  printf 'PASS: both WSL worker probes and teardown\n'
 }
 
 case ${1:-} in
-    on) turn_on ;;
-    off) turn_off ;;
-    resume)
-        # Called by a Windows logon task without an interactive WSL terminal.
-        turn_on resume
-        control_unlock
-        exec sleep infinity ;;
-    verify) shift; verify "$@" ;;
-    storage-status) storage_status ;;
-    verification-status)
-        [[ -f $store && -s $state/verified ]] || fail 'no mounted verification stamp'
-        check_host
-        check_disk_reserve
-        check_verification
-        printf '%s\n' 'PASS: installed WSL isolation attestation and native disk reserve'
-        ;;
-    check-disk) guard_disk ;;
-    run-slot) run_slot "$2" ;;
-    clean-slot) clean_slot "$2" ;;
-    *) fail 'usage: ci-burst on | off | verify name=address:port ... | verification-status | storage-status' ;;
+  on) turn_on ;;
+  off) turn_off ;;
+  resume)
+    # Called by a Windows logon task without an interactive WSL terminal.
+    turn_on resume
+    control_unlock
+    exec sleep infinity
+    ;;
+  verify)
+    shift
+    verify "$@"
+    ;;
+  storage-status) storage_status ;;
+  verification-status)
+    [[ -f $store && -s $state/verified ]] || fail 'no mounted verification stamp'
+    check_host
+    check_disk_reserve
+    check_verification
+    printf '%s\n' 'PASS: installed WSL isolation attestation and native disk reserve'
+    ;;
+  check-disk) guard_disk ;;
+  run-slot) run_slot "$2" ;;
+  clean-slot) clean_slot "$2" ;;
+  *) fail 'usage: ci-burst on | off | verify name=address:port ... | verification-status | storage-status' ;;
 esac

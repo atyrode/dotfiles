@@ -16,6 +16,8 @@ let
   socket = "${configDir}/daemon.sock";
   binaryDirectory = "/var/lib/tern-workspace-bin";
   tern = "${binaryDirectory}/tern";
+  workspaceEtc = "tern-workspace";
+  toolsDirectory = "${workspaceEtc}/tools";
   # Approved vendor executable for dev-01.
   approvedTern = {
     version = "0.9.38";
@@ -24,6 +26,7 @@ let
   installUnit = "tern-workspace-install.service";
   installTern = pkgs.writeShellApplication {
     name = "tern-workspace-install";
+    inheritPath = false;
     runtimeInputs = [
       pkgs.coreutils
       pkgs.util-linux
@@ -79,13 +82,8 @@ let
       # System services do not inherit nix-ld's login environment.
       inherit (config.environment.sessionVariables) NIX_LD NIX_LD_LIBRARY_PATH;
       HOME = home;
-      # Native agent blocks need the fleet's pinned omp, not the operator's user profile.
-      PATH = lib.mkForce "${binaryDirectory}:${
-        lib.makeBinPath [
-          pkgs.omp
-          pkgs.git
-        ]
-      }:/run/current-system/sw/bin";
+      # NixOS atomically repoints /etc/static, unlike the managed directory link in /etc.
+      PATH = lib.mkForce "${binaryDirectory}:/etc/static/${toolsDirectory}/bin:/run/current-system/sw/bin";
       SHELL = "${pkgs.bashInteractive}/bin/bash";
       TERN_CONFIG_DIR = configDir;
       TERN_DAEMON_SOCKET = socket;
@@ -110,6 +108,22 @@ let
   };
 in
 {
+  environment.etc = {
+    # Make pinned tools available without exposing them globally.
+    ${toolsDirectory}.source = pkgs.buildEnv {
+      name = "tern-workspace-tools";
+      paths = [
+        pkgs.omp
+        pkgs.git
+      ];
+      pathsToLink = [ "/bin" ];
+    };
+    # These run only at service start. A Git update can rebuild their
+    # dependencies (including iproute2) without changing the unit files.
+    "${workspaceEtc}/install".source = lib.getExe installTern;
+    "${workspaceEtc}/wait-for-daemon".source = waitForDaemon;
+  };
+
   users.groups.${user} = { };
   users.users.${user} = {
     isSystemUser = true;
@@ -125,9 +139,11 @@ in
     # NixOS starts the active target again on switch. The oneshot stages a new
     # executable without restarting the protected daemon or its frontends.
     wantedBy = [ "multi-user.target" ];
+    # The installer wrapper supplies the full path it needs.
+    path = lib.mkForce [ ];
     serviceConfig = {
       Type = "oneshot";
-      ExecStart = "${lib.getExe installTern} ${host.username} ${host.homeDirectory} ${binaryDirectory} ${approvedTern.version} ${approvedTern.sha256}";
+      ExecStart = "/etc/${workspaceEtc}/install ${host.username} ${host.homeDirectory} ${binaryDirectory} ${approvedTern.version} ${approvedTern.sha256}";
       TimeoutStartSec = "45s";
       UMask = "0077";
       NoNewPrivileges = true;
@@ -154,7 +170,7 @@ in
       # The last client can leave an empty owner to exit cleanly. Restart it
       # without connecting at startup, which would arm that idle timeout again.
       Restart = "always";
-      ExecStartPost = "${waitForDaemon}";
+      ExecStartPost = "/etc/${workspaceEtc}/wait-for-daemon";
       TimeoutStartSec = "15s";
     };
   };
@@ -211,7 +227,7 @@ in
         ExecStartPre = [
           # The root probe must not load jq modules or shell state from the workspace.
           "+${pkgs.coreutils}/bin/env -i -C / HOME=/var/empty ${requireNativeFilters}"
-          "${waitForDaemon}"
+          "/etc/${workspaceEtc}/wait-for-daemon"
         ];
         TimeoutStartSec = "15s";
         # The built-in user-mode policy authenticates the explicit SSH key

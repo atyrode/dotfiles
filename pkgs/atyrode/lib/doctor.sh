@@ -1300,10 +1300,13 @@ probe_declared_inputs() {
 # A success stamp describes an earlier run, not whether the files activation
 # placed are still usable. Check the archive's inputs before trusting it.
 probe_omp_session_archive() {
-  local host env_file password_file stamp_file last="" last_epoch now
+  local host data env_file password_file stamp_file last="" last_epoch now
+  local push_hint="systemctl --user start omp-session-archive.service (or run omp-session-archive-push)"
+  local stale_hint="journalctl --user -u omp-session-archive.service"
 
   host="$(resolve_host)"
-  if [[ "$(jq -r '.identityMode // "fixed"' <<<"$(host_json "$host")")" == runtime ]]; then
+  data="$(host_json "$host")"
+  if [[ "$(jq -r '.identityMode // "fixed"' <<<"$data")" == runtime ]]; then
     provisioning_check_add omp-session-archive not-applicable portable-profile \
       "a portable profile is not a clan machine, so no archive environment is generated for it" ""
     return 0
@@ -1329,18 +1332,22 @@ probe_omp_session_archive() {
       "check the declared omp-session-archive vars on an operator device, then atyrode apply to place them"
     return 0
   fi
+  if [[ "$(jq -r '.platform' <<<"$data")" == darwin ]]; then
+    push_hint="omp-session-archive-push"
+    stale_hint="$push_hint"
+  fi
   [[ ! -f "$stamp_file" ]] || read -r last <"$stamp_file" || true
   if [[ -z "$last" ]]; then
     provisioning_check_add omp-session-archive degraded never-succeeded \
       "the session archive is configured here but has never succeeded" \
-      "systemctl --user start omp-session-archive.service (or run omp-session-archive-push)"
+      "$push_hint"
     return 0
   fi
   if last_epoch="$(date -u -d "$last" +%s 2>/dev/null)"; then
     now="$(date -u +%s)"
     if ((now - last_epoch > 48 * 3600)); then
       provisioning_check_add omp-session-archive degraded archive-stale \
-        "the last successful session archive was $last" "journalctl --user -u omp-session-archive.service"
+        "the last successful session archive was $last" "$stale_hint"
       return 0
     fi
   fi

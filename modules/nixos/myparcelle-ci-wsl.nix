@@ -27,7 +27,13 @@ let
     add table inet myparcelle_ci_wsl
     flush table inet myparcelle_ci_wsl
     add chain inet myparcelle_ci_wsl output { type filter hook output priority filter; policy accept; }
-    add rule inet myparcelle_ci_wsl output meta skuid ${toString uid} meta nfproto ipv6 counter drop
+    add counter inet myparcelle_ci_wsl deny_tcp
+    add counter inet myparcelle_ci_wsl deny_udp
+    add chain inet myparcelle_ci_wsl deny
+    add rule inet myparcelle_ci_wsl deny meta l4proto tcp counter name deny_tcp
+    add rule inet myparcelle_ci_wsl deny meta l4proto udp counter name deny_udp
+    add rule inet myparcelle_ci_wsl deny drop
+    add rule inet myparcelle_ci_wsl output meta skuid ${toString uid} meta nfproto ipv6 goto deny
     add rule inet myparcelle_ci_wsl output meta skuid ${toString uid} ip daddr { ${lib.concatStringsSep ", " (blockedJobIPv4 ++ [
       ciAddress.ipv4
       devAddress.ipv4
@@ -37,8 +43,8 @@ let
       "198.18.0.0/15"
       "224.0.0.0/4"
       "240.0.0.0/4"
-    ])} } counter drop
-    add rule inet myparcelle_ci_wsl output meta skuid ${toString uid} oifname != "eth0" counter drop
+    ])} } goto deny
+    add rule inet myparcelle_ci_wsl output meta skuid ${toString uid} oifname != "eth0" goto deny
   '';
 
   # Only these files are visible to the outer rootless engine. In particular

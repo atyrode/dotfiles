@@ -13,8 +13,8 @@ case ${1:-} in
 esac
 
 if [ "$mode" = worker ]; then
-  for path in /mnt/c /mnt/wsl /mnt/wslg /run/WSL /init /dev/dxg /dev/vsock \
-    /home/alex /root/.ssh /root/.config/gh /var/run/docker.sock \
+  for path in /mnt/c /mnt/d /mnt/wsl /mnt/wslg /usr/lib/wsl/drivers /run/WSL /init \
+    /dev/dxg /dev/vsock /dev/loop-control /home/alex /root/.ssh /root/.config/gh /var/run/docker.sock \
     /run/secrets/vars/myparcelle-ci-github-token/token; do
     [ ! -e "$path" ] && [ ! -L "$path" ] || fail "host path visible: $path"
   done

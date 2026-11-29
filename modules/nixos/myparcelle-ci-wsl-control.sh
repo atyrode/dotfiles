@@ -323,7 +323,11 @@ validate_canary_address() {
 
 deny_packets() {
     nft -j list table inet myparcelle_ci_wsl |
-        jq -er '[.nftables[] | .rule?.expr[]? | .counter?.packets // empty] | if length > 0 then add else error("egress counters absent") end'
+        jq -er '
+          [.nftables[].counter? | select(.name == "deny_tcp" or .name == "deny_udp")]
+          | sort_by(.name)
+          | if length == 2 then map(.packets) | @tsv else error("egress counters absent") end
+        '
 }
 
 turn_on() {
@@ -400,7 +404,7 @@ turn_off() {
 }
 
 verify() {
-    local item name endpoint address port gateway4 before after fingerprint route_state slot=1
+    local item name endpoint address port gateway4 tcp_before udp_before tcp_after udp_after fingerprint route_state slot=1
     local -a reachable=()
     control_lock
     check_host
@@ -452,10 +456,11 @@ verify() {
     # Direct UID sockets have the host routes, including IPv6, so a worker
     # with no route cannot accidentally stand in for a working host filter.
     for item in "${reachable[@]}"; do
-        before=$(deny_packets)
+        read -r tcp_before udp_before < <(deny_packets)
         runuser -u "$prefix" -- bash "$probe" --network-only "$item"
-        after=$(deny_packets)
-        (( after >= before + 2 )) || fail "${item%%=*} TCP and UDP did not increment host deny counters"
+        read -r tcp_after udp_after < <(deny_packets)
+        (( tcp_after > tcp_before && udp_after > udp_before )) ||
+            fail "${item%%=*} TCP and UDP did not each increment its host deny counter"
         printf 'PASS: %s host egress counters\n' "${item%%=*}"
     done
     prepare_store

@@ -36,12 +36,42 @@ let
   };
   control = pkgs.writeShellApplication {
     name = "myparcelle-preview-unit";
-    runtimeInputs = [ pkgs.coreutils ];
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.util-linux
+    ];
     text = ''
       [[ $# == 3 && $3 =~ ^[1-9][0-9]{0,9}-[0-9a-f]{32}$ ]] || {
-        printf 'usage: myparcelle-preview-unit prepare stage INSTANCE | start|stop build|runtime|ingress INSTANCE\n' >&2
+        printf 'usage: myparcelle-preview-unit prepare|retire stage INSTANCE | start|stop build|runtime|ingress INSTANCE\n' >&2
         exit 2
       }
+      # Serialize this wrapper's starts/stops with validation and retirement.
+      # The candidate cannot access the root-only lock or ask PID 1 to start units.
+      exec 9>/run/myparcelle-preview-control/lock
+      flock 9
+      if [[ $1 == retire && $2 == stage ]]; then
+        for unit in "myparcelle-preview@$3.socket" "myparcelle-preview-build@$3.service" \
+                    "myparcelle-preview-runtime@$3.service" "myparcelle-preview-proxy@$3.service"; do
+          state=$(${pkgs.coreutils}/bin/env -i ${pkgs.systemd}/bin/systemctl --system --no-ask-password show --property=ActiveState --value "$unit")
+          [[ $state == inactive ]] || { printf 'preview unit is not inactive: %s\n' "$unit" >&2; exit 1; }
+        done
+        stage="${root}/$3"
+        [[ ! -L ${root} && -d ${root} && ! -L $stage ]] || exit 1
+        if [[ ! -e $stage ]]; then exit 0; fi
+        [[ -d $stage ]] || exit 1
+        mounts=$(findmnt --raw --noheadings --output TARGET)
+        while IFS= read -r target; do
+          if [[ $target == "$stage" || $target == "$stage/"* ]]; then
+            printf 'preview stage contains a host mount\n' >&2
+            exit 1
+          fi
+        done <<<"$mounts"
+        # GNU rm traverses physical entries, not symlink referents; mode-000
+        # subtrees can be retired as root without making them writable to peers.
+        rm -rf --one-file-system -- "$stage"
+        [[ ! -e $stage && ! -L $stage ]]
+        exit
+      fi
       if [[ $1 == prepare && $2 == stage ]]; then
         stage="${root}/$3"
         # Do not expose the stage to its owner until the directory group and
@@ -259,6 +289,7 @@ in
   systemd.tmpfiles.rules = [
     "d ${root} 2700 ${owner} ${group} -"
     "d ${ingress} 0700 ${owner} root -"
+    "d /run/myparcelle-preview-control 0700 root root -"
   ];
   systemd.slices.myparcellepreview.description = "Isolated myParcelle pull-request previews";
   systemd.services = {

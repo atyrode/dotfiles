@@ -61,6 +61,7 @@ let
   '';
   probe = pkgs.writeText "preview-network-probe.py" ''
     import os
+    import signal
     import socket
     import stat
     import sys
@@ -105,9 +106,16 @@ let
     if sys.argv[1] == "build":
         with open("/work/src/built", "w") as artifact:
             artifact.write("from build")
+        os.chmod("/work/src/built", 0o644)
     else:
         assert open("/work/src/built").read() == "from build"
+        os.mkdir("/work/var/nontraversable", 0o700)
+        with open("/work/var/nontraversable/item", "w") as item:
+            item.write("candidate-owned")
+        os.chmod("/work/var/nontraversable", 0)
+        os.symlink("/home/receiver/host-control", "/work/var/owner-link")
         with socket.socket() as ephemeral, socket.socket(socket.AF_UNIX) as private:
+            signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
             ephemeral.listen()
             private.bind("/socket/app.sock")
             private.listen()
@@ -163,14 +171,17 @@ pkgs.testers.runNixOSTest {
     machine.succeed("systemd-run --unit=preview-public -- ip netns exec preview-public ${python} ${public}")
     machine.wait_until_succeeds("nc -w 2 ${address.publicPeer} 9444 | grep -Fx ${address.publicGateway}")
     machine.fail(f"su - receiver -c 'sudo -n {wrapper} start runtime ../invalid'")
+    machine.fail(f"su - receiver -c 'sudo -n {wrapper} retire stage ../invalid'")
     machine.succeed(f"su - receiver -c 'sudo -n {wrapper} prepare stage ${instance}'")
     machine.fail(f"su - receiver -c 'sudo -n {wrapper} prepare stage ${instance}'")
     machine.succeed("touch /home/receiver/host-control")
     machine.succeed(f"printf '%s\\n' 'exec ${python} ${probe} \"$@\"' | su - receiver -c 'umask 027; cat > {stage}/control/launcher.sh'")
     machine.succeed(f"su - receiver -c 'sudo -n {wrapper} start build ${instance}'")
     machine.wait_until_succeeds(f"test -f {stage}/src/built && test \"$(systemctl show -p ActiveState --value myparcelle-preview-build@${instance}.service)\" = inactive", timeout=60)
+    machine.succeed(f"su - receiver -c 'cat {stage}/src/built' | grep -Fx 'from build'")
     machine.succeed(f"su - receiver -c 'sudo -n {wrapper} start runtime ${instance}'")
     machine.wait_until_succeeds(f"test -s {stage}/var/ephemeral-port", timeout=60)
+    machine.fail(f"su - receiver -c 'sudo -n {wrapper} retire stage ${instance}'")
     counter = "nft -j list chain ip myparcelle_preview output | jq '[.nftables[].rule?.expr[]? | .counter?.packets // empty] | add'"
     before = int(machine.succeed(counter))
     machine.fail(f"nc -w 2 ${address.previewIPv4.guest} $(cat {stage}/var/ephemeral-port) </dev/null")
@@ -179,6 +190,21 @@ pkgs.testers.runNixOSTest {
     machine.succeed(f"su - receiver -c '${python} ${ingressClient} {ingress}'")
     machine.succeed(f"su - receiver -c 'sudo -n {wrapper} stop ingress ${instance}'")
     machine.succeed(f"su - receiver -c 'sudo -n {wrapper} stop runtime ${instance}'")
+    machine.succeed(f"su - receiver -c 'sudo -n {wrapper} start ingress ${instance}'")
+    machine.fail(f"su - receiver -c 'sudo -n {wrapper} retire stage ${instance}'")
+    machine.succeed(f"su - receiver -c 'sudo -n {wrapper} stop ingress ${instance}'")
+    machine.fail(f"su - receiver -c 'ls {stage}/var/nontraversable'")
+    machine.succeed(f"su - receiver -c 'sudo -n {wrapper} retire stage ${instance}'")
+    machine.succeed(f"test ! -e {stage}; test -f /home/receiver/host-control")
+    machine.succeed(f"ln -s /home/receiver/host-control {stage}")
+    machine.fail(f"su - receiver -c 'sudo -n {wrapper} retire stage ${instance}'")
+    machine.succeed(f"test -L {stage}; test -f /home/receiver/host-control; unlink {stage}")
+    machine.succeed(f"mkdir {stage}; mount --bind /home/receiver {stage}")
+    machine.fail(f"su - receiver -c 'sudo -n {wrapper} retire stage ${instance}'")
+    machine.succeed(f"test -f /home/receiver/host-control; umount {stage}; rmdir {stage}")
+    machine.succeed(f"mkdir -p {stage}/nested; mount --bind /home/receiver {stage}/nested")
+    machine.fail(f"su - receiver -c 'sudo -n {wrapper} retire stage ${instance}'")
+    machine.succeed(f"test -f /home/receiver/host-control; umount {stage}/nested; rmdir {stage}/nested {stage}")
     machine.succeed(f"test ! -e {ingress}")
     machine.succeed("systemctl stop myparcelle-preview-fence.service; test $(sysctl -n net.ipv4.ip_forward) = 0; test ! -e /run/netns/myparcelle-preview")
     machine.fail("ip link show dev mpreview-host")

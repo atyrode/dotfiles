@@ -10,7 +10,8 @@ source @sessionVariables@
 # Driver 0 owns generation/profile installation and the managed-file conflict
 # checks. Activation must run on every start, including a reused writable home.
 if @activation@ >&2; then
-  @ompSettings@ apply </dev/null >&2
+  # The settings helper names an invalid file; the user still needs a shell to repair it.
+  @ompSettings@ apply </dev/null >&2 || true
   exec "$@"
 else
   status=$?

@@ -84,6 +84,7 @@ def round_trip_yaml():
     yaml.Constructor = Constructor
     yaml.Representer.add_representer(LiteralScalar, yaml.Representer.represent_tagged_scalar)
     yaml.preserve_quotes = True
+    yaml.indent(mapping=2, sequence=4, offset=2)  # Match the OMP emitter.
     return yaml
 
 
@@ -152,6 +153,8 @@ def display_value(value, key=""):
         return "{" + ", ".join(f"{json.dumps(str(k))}: {display_value(v, str(k))}" for k, v in value.items()) + "}"
     if isinstance(value, list):
         return "[" + ", ".join(display_value(v, key) for v in value) + "]"
+    if str(getattr(value, "tag", "")) == "tag:yaml.org,2002:float":
+        return str(value)
     return json_value(value)
 
 

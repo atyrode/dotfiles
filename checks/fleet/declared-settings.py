@@ -49,9 +49,11 @@ def apply_tool(root):
                             '"blocked":{"leaf":true},"blockedList":{"leaf":false}}')
         if suffix == "yml":
             live.write_text(live.read_text().rstrip().removesuffix("}") +
-                            ', "timestamp": 2026-03-04T15:12:13.123456789Z}\n')
+                            ', "timestamp": 2026-03-04T15:12:13.123456789Z, '
+                            '"number": 3.1415, "numericString": "3.1415"}\n')
             defaults.write_text('nested:\n  x/y.z: [new]\nflag: true\nprofile: declared\nfresh: null\n'
-                                'blocked:\n  leaf: true\nblockedList:\n  leaf: false\n')
+                                'blocked:\n  leaf: true\nblockedList:\n  leaf: false\n'
+                                'number: 5\nnumericString: 5\n')
         live.chmod(0o640)
         run = (sys.executable, bundle / "apply_settings.py", "--target", live, "--settings", defaults)
         before = snapshot(live)
@@ -63,7 +65,10 @@ def apply_tool(root):
             {"key": "fresh", "live": None, "declared": "null"},
             {"key": "blocked", "live": '"old-value"', "declared": '{"leaf": true}'},
             {"key": "blockedList", "live": '["old"]', "declared": '{"leaf": false}'},
-        ]
+        ] + ([
+            {"key": "number", "live": '3.1415', "declared": "5"},
+            {"key": "numericString", "live": '"3.1415"', "declared": "5"},
+        ] if suffix == "yml" else [])
         assert snapshot(live) == before
         live.write_text(live.read_text().replace("untouched", "tool edited"))
         concurrent = snapshot(live)
@@ -94,7 +99,7 @@ def apply_tool(root):
         parsed = YAML(typ="safe", pure=True).load(live.read_text())
         expected_order = ["nested", "flag", "profile", "decimal", "order", "blocked", "blockedList"]
         if suffix == "yml":
-            expected_order.append("timestamp")
+            expected_order += ["timestamp", "number", "numericString"]
             assert "2026-03-04T15:12:13.123456789Z" in live.read_text()
         assert list(parsed) == expected_order + ["fresh"]
         assert parsed["nested"] == {"local": "edited again", "x/y.z": ["new"]}
@@ -114,6 +119,14 @@ def apply_tool(root):
             assert stat.S_IMODE(live.stat().st_mode) == mode and live.stat().st_ino == old.st_ino
             live.chmod(0o640)
             assert live.read_text() == text
+
+    live, defaults = root / "layout.yml", root / "layout-declared.yml"
+    live.write_text("task:\n  showResolvedModelBadge: true\nlocal:\n  list:\n    - a: b\n      c: d\n")
+    defaults.write_text("task:\n  disabledAgents: []\n")
+    before = live.read_text()
+    assert_success(command(sys.executable, bundle / "apply_settings.py", "--target", live,
+                           "--settings", defaults, "apply"))
+    assert live.read_text() == before.replace("\nlocal:", "\n  disabledAgents: []\nlocal:")
 
 
 def plugin_publication(root):

@@ -210,6 +210,15 @@ printf 'build-users-group =\n' > "$HOME/.config/nix/nix.conf"
 printf 'export DOTFILES_IMAGE_SMOKE=preserved\n' > "$HOME/.config/zsh/local.zsh"
 touch "$HOME/image-smoke-marker"
 ''')
+    f.exec(name, '''printf '%s' '{broken' > "$HOME/.omp/agent/config.yml"''')
+    run("docker", "stop", "--time", "10", name, timeout=20)
+    since = str(time.time())
+    f.start(name)
+    require("warning: /home/developer/.omp/agent/config.yml:" in f.logs(name, since),
+            "invalid OMP settings did not warn during image startup")
+    require(f.exec(name, 'cat "$HOME/.omp/agent/config.yml"').stdout == "{broken",
+            "image startup replaced the malformed OMP settings")
+    f.exec(name, 'rm "$HOME/.omp/agent/config.yml"')
     # Repeat shutdown to expose races between daemon exit and the command's handler.
     for cycle in range(5):
         started = time.monotonic()

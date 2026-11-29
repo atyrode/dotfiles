@@ -1466,6 +1466,7 @@ pkgs.runCommand "check-atyrode-apply"
     cat > "$TMPDIR/tern-settings-fixture" <<'EOF'
     #!${pkgs.runtimeShell}
     set -euo pipefail
+    [[ "''${TERN_SETTINGS_UNREADABLE:-0}" != 1 ]] || exit 1
     if [[ "$1" == status ]]; then
       if [[ -f "$TMPDIR/native-tern-settings" ]]; then
         printf '%s\n' '{"pending":[],"drift":[],"accepted":[],"plugin":{"status":"configured"}}'
@@ -1474,6 +1475,10 @@ pkgs.runCommand "check-atyrode-apply"
       fi
     else
       test "$1" = apply
+      if [[ "''${TERN_SETTINGS_NEEDS_RECOVERED_PATH:-0}" == 1 ]]; then
+        test "$WSLPATH" = "$TMPDIR/recovered-windows"
+        command -v tern-interop-fixture.exe >/dev/null
+      fi
       touch "$TMPDIR/native-tern-settings"
       printf '%s\n' '{"applied":[{"key":"theme","reason":"new","to":"Dark"}],"drift":[],"accepted":[],"plugin":{"status":"configured"}}'
     fi
@@ -1893,6 +1898,22 @@ pkgs.runCommand "check-atyrode-apply"
     test ! -e "$WINGET_STATE/twilight"
     grep -q '^Apply ' "$TUNNEL_LOG" && false
 
+    # A broken UI settings file cannot prevent an independently authorized
+    # repair of the missing native WireGuard client or the existing tunnel.
+    rm -f "$WINGET_STATE/wireguard"
+    : > "$WINGET_LOG"
+    unreadable_status=0
+    unreadable="$(TERN_SETTINGS_UNREADABLE=1 atyrode windows apply wsl --json)" ||
+      unreadable_status=$?
+    test "$unreadable_status" = 69
+    jq -e '.nativeReady and (.ready | not) and .tunnel.status == "configured"
+      and .settings.status == "unknown"' <<<"$unreadable" >/dev/null
+    test "$(awk '/^install / { print $3 }' "$WINGET_LOG")" = \
+      "$(printf '%s\n' WireGuard.WireGuard Zen-Team.Zen-Browser.Twilight)"
+    grep -q '^Apply ' "$TUNNEL_LOG"
+    test ! -e "$TMPDIR/native-tern-settings"
+    rm -f "$WINGET_STATE/twilight" "$TUNNEL_STATE"
+
     rm -f "$WINGET_STATE/wireguard"
     : > "$WINGET_LOG"
     repaired="$(atyrode windows apply wsl --json)"
@@ -1997,8 +2018,27 @@ pkgs.runCommand "check-atyrode-apply"
     : > "$TUNNEL_LOG"
     mv "$XDG_CONFIG_HOME/atyrode/host.json" "$TMPDIR/host.json.before-worker"
     printf '%s\n' '{"id":"alex-x86_64-linux-wsl"}' > "$XDG_CONFIG_HOME/atyrode/host.json"
-    printf '#!${pkgs.runtimeShell}\nexit 0\n' > "$TMPDIR/bin/cmd.exe"
-    chmod +x "$TMPDIR/bin/cmd.exe"
+    mkdir -p "$TMPDIR/recovered-windows"
+    cat > "$TMPDIR/bin/cmd.exe" <<'EOF'
+    #!${pkgs.runtimeShell}
+    if [[ "$*" == "/d /u /c path" ]]; then
+      ${pkgs.python3.interpreter} -c 'import sys; sys.stdout.buffer.write("PATH=C:\\Fixture\r\n".encode("utf-16-le"))'
+    fi
+    EOF
+    cat > "$TMPDIR/bin/wslpath" <<'EOF'
+    #!${pkgs.runtimeShell}
+    test "$*" = '-u C:\Fixture' || exit 1
+    printf '%s\n' "$TMPDIR/recovered-windows"
+    EOF
+    printf '#!${pkgs.runtimeShell}\nexit 0\n' > "$TMPDIR/recovered-windows/tern-interop-fixture.exe"
+    chmod +x "$TMPDIR/bin/cmd.exe" "$TMPDIR/bin/wslpath" \
+      "$TMPDIR/recovered-windows/tern-interop-fixture.exe"
+    env -u WSLPATH -u ATYRODE_WINGET TERN_SETTINGS_NEEDS_RECOVERED_PATH=1 \
+      atyrode windows apply wsl --json > "$TMPDIR/windows-recovered-path.out"
+    jq -e '.nativeConverged and .settings.status == "readable"' \
+      "$TMPDIR/windows-recovered-path.out" >/dev/null
+    : > "$WINGET_LOG"
+    : > "$TUNNEL_LOG"
     set +e
     env -u ATYRODE_WINGET \
       WSLPATH="$TMPDIR/bin" \

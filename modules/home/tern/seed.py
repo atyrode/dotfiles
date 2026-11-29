@@ -1,8 +1,10 @@
 """Seed writable Tern settings without contacting a running Tern process."""
 
 import argparse
+import base64
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
+from decimal import Decimal
 import json
 import os
 from pathlib import Path, PureWindowsPath
@@ -51,7 +53,13 @@ def profile(platform):
 
 
 def special(path):
-    return path.is_symlink() or getattr(path, "is_junction", lambda: False)()
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
 
 
 def read(path):
@@ -68,14 +76,29 @@ def read(path):
 def document(path, data, default):
     if data is None:
         return default
-    value = json.loads(data.decode("utf-8-sig"))
+    value = json.loads(data.decode("utf-8-sig"), parse_float=Decimal)
     if type(value) is not type(default):
         raise ValueError(f"unexpected JSON type in {path}")
     return value
 
 
+def json_value(value):
+    # Keep fractional numbers exact, including values the seed does not own.
+    if isinstance(value, Decimal):
+        return str(value)
+    if isinstance(value, list):
+        return "[" + ", ".join(map(json_value, value)) + "]"
+    if isinstance(value, dict):
+        return "{" + ", ".join(f"{json_value(key)}: {json_value(item)}"
+                               for key, item in value.items()) + "}"
+    return json.dumps(value, allow_nan=False)
+
+
 def encode(value):
-    return (json.dumps(value, ensure_ascii=False, allow_nan=False, indent=2) + "\n").encode("utf-8")
+    if isinstance(value, dict):
+        rows = (f"  {json_value(key)}: {json_value(item)}" for key, item in value.items())
+        return ("{\n" + ",\n".join(rows) + "\n}\n").encode("ascii")
+    return (json_value(value) + "\n").encode("ascii")
 
 
 def write(path, data, expected=None, check=False):
@@ -93,10 +116,63 @@ def write(path, data, expected=None, check=False):
         Path(tmp).unlink(missing_ok=True)
 
 
+def owned_directory(root, *parts, create=False):
+    path = root
+    for part in parts:
+        path /= part
+        if special(path):
+            raise ValueError(f"refusing to follow a seed directory link at {path}")
+        if create:
+            path.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if special(path) or (path.exists() and not path.is_dir()):
+            raise ValueError(f"expected a real seed directory at {path}")
+    return path
+
+
+def open_lock(path):
+    if special(path):
+        raise ValueError(f"refusing to follow a lock link at {path}")
+    if os.name != "nt":
+        return os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+
+    # O_NOFOLLOW is not available on Windows. Open the reparse point itself
+    # and inspect the handle before handing it to the CRT for locking.
+    import ctypes
+    from ctypes import wintypes
+    import msvcrt
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    create = kernel.CreateFileW
+    create.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                       wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    create.restype = wintypes.HANDLE
+    close = kernel.CloseHandle
+    close.argtypes = (wintypes.HANDLE,)
+    attributes = kernel.GetFileInformationByHandleEx
+    attributes.argtypes = (wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD)
+    generic_write, read_attributes, share_read_write, open_always = 0x40000000, 0x80, 3, 4
+    open_reparse_point, file_attribute_tag_info = 0x00200000, 9
+    handle = create(str(path), generic_write | read_attributes, share_read_write, None,
+                    open_always, open_reparse_point, None)
+    if handle == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        tag = (wintypes.DWORD * 2)()
+        if not attributes(handle, file_attribute_tag_info, ctypes.byref(tag), ctypes.sizeof(tag)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if tag[0] & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise ValueError(f"refusing to follow a lock link at {path}")
+        return msvcrt.open_osfhandle(handle, os.O_WRONLY)
+    except BaseException:
+        close(handle)
+        raise
+
+
 @contextmanager
 def lock(state):
-    state.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with (state / ".lock").open("ab") as file:
+    with os.fdopen(open_lock(state / ".lock"), "wb") as file:
+        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+            raise ValueError("expected a regular Tern seed lock file")
         if os.name == "nt":
             import msvcrt
 
@@ -122,7 +198,13 @@ def classify(classifier, live, seed, snapshot, kept):
     output = subprocess.check_output(
         ["jq", "-c", program], input=encode({"live": live, "seed": seed, "snapshot": snapshot, "kept": kept}),
     )
-    return json.loads(output)
+    return json.loads(output, parse_float=Decimal)
+
+
+def get_leaf(doc, path):
+    for key in path:
+        doc = doc[key]
+    return doc
 
 
 def set_leaf(doc, path, value):
@@ -133,7 +215,7 @@ def set_leaf(doc, path, value):
     doc[path[-1]] = value
 
 
-def review(result, live, kept, reset_all):
+def review(result, live, seed, kept, reset_all):
     drift = result["drift"] + (result["accepted"] if reset_all else [])
     dirty = False
     keep_all = False
@@ -144,7 +226,7 @@ def review(result, live, kept, reset_all):
         elif keep_all:
             answer = "k"
         else:
-            print(f"{key}\n  local:   {json.dumps(item['live'])}\n  default: {json.dumps(item['seed'])}")
+            print(f"{key}\n  local:   {json_value(item['live'])}\n  default: {json_value(item['seed'])}")
             try:
                 answer = input("[k]eep local / [r]eset to default / keep [a]ll / [q]uit: ").lower()
             except EOFError:
@@ -153,7 +235,7 @@ def review(result, live, kept, reset_all):
             break
         kept = [previous for previous in kept if previous["path"] != item["path"]]
         if answer == "r":
-            set_leaf(live, item["path"], item["seed"])
+            set_leaf(live, item["path"], get_leaf(seed, item["path"]))
             dirty = True
             print(f"  reset {key}")
         else:
@@ -193,22 +275,61 @@ def plugin_status(directory, source, windows):
     return {"status": "drift", "reason": "local-plugin-entry"}
 
 
+def publish_windows(stage, destination):
+    # DrvFS's Linux rename can replace an empty directory; use the native
+    # no-replace primitive. Paths cross as JSON on stdin, never as shell code.
+    paths = [str(stage), str(destination)]
+    if os.name != "nt":
+        converter = shutil.which("wslpath") or "/bin/wslpath"
+        paths = [subprocess.check_output([converter, "-w", path], text=True, timeout=5).rstrip("\r\n")
+                 for path in paths]
+    script = """
+      $ErrorActionPreference = 'Stop'
+      $paths = ConvertFrom-Json -InputObject ([Console]::In.ReadToEnd())
+      [IO.Directory]::Move($paths[0], $paths[1])
+    """
+    command = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    result = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", command],
+        input=json.dumps(paths).encode("ascii"), stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL, timeout=15,
+    )
+    if result.returncode:
+        if destination.exists() or special(destination):
+            raise FileExistsError(destination)
+        raise ValueError("could not publish omp-quota in the native Windows profile")
+
+
 def install_plugin(directory, source, windows):
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-    if not windows:
-        if plugin_status(directory, source, False)["status"] != "missing":
-            raise ValueError("omp-quota changed during seeding; retry")
-        link = directory / f"{PLUGIN}.path"
-        write(link, os.fsencode(source) + b"\n", check=True)
-        return
-    # Stage on the same filesystem as the destination, but outside plugins/
-    # so Tern cannot discover an incomplete package.
-    with tempfile.TemporaryDirectory(prefix=".omp-quota.", dir=directory.parent) as tmp:
-        stage = Path(tmp) / PLUGIN
-        shutil.copytree(source, stage, copy_function=shutil.copyfile)
-        if plugin_status(directory, source, True)["status"] != "missing":
-            raise ValueError("omp-quota changed during seeding; retry")
-        stage.rename(directory / PLUGIN)
+    try:
+        if not windows:
+            link = directory / f"{PLUGIN}.path"
+            with tempfile.TemporaryDirectory(prefix=".omp-quota.", dir=directory.parent) as tmp:
+                stage = Path(tmp) / link.name
+                stage.write_bytes(os.fsencode(source) + b"\n")
+                current = plugin_status(directory, source, False)
+                if current["status"] != "missing":
+                    return current
+                os.link(stage, link)  # Atomic and never replaces a local entry.
+        else:
+            # Roaming data can be on a different volume from LOCALAPPDATA.
+            staging = owned_directory(directory.parent.parent, "atyrode", "tern-seed", "staging", create=True)
+            if staging.stat().st_dev != directory.stat().st_dev:
+                raise ValueError("omp-quota staging and destination must be on the same filesystem")
+            with tempfile.TemporaryDirectory(prefix="omp-quota.", dir=staging) as tmp:
+                stage = Path(tmp) / PLUGIN
+                shutil.copytree(source, stage, copy_function=shutil.copyfile)
+                current = plugin_status(directory, source, True)
+                if current["status"] != "missing":
+                    return current
+                publish_windows(stage, directory / PLUGIN)
+    except FileExistsError:
+        current = plugin_status(directory, source, windows)
+        if current["status"] == "missing":
+            raise
+        return current
+    return {"status": "configured", "reason": "new"}
 
 
 def report(result, settings, seed, plugin, applied=False):
@@ -230,13 +351,20 @@ def run(args):
         raise ValueError("Tern configuration and state folders must be absolute")
     if special(config):
         raise ValueError(f"refusing to follow a Tern configuration link at {config}")
-    state = state_home / "atyrode/tern-seed"
+    apply = args.command == "apply" and os.environ.get("AGENT_TOOLS_DRY_RUN") != "1"
+    mutating = apply or args.command == "resolve"
+    state = owned_directory(state_home, "atyrode", "tern-seed")
+    if special(state / ".lock"):
+        raise ValueError("refusing to follow a Tern seed lock link")
     settings, directory = config / "settings.json", config / "plugins"
     last, decisions = state / "last-applied.json", state / "kept.json"
     native_windows = args.platform == "windows"
-    apply = args.command == "apply" and os.environ.get("AGENT_TOOLS_DRY_RUN") != "1"
-    with lock(state) if apply or args.command == "resolve" else nullcontext():
+    if mutating:
+        owned_directory(state_home, "atyrode", "tern-seed", create=True)
+    with lock(state) if mutating else nullcontext():
         raw = read(settings)
+        if raw is not None and (not settings.stat().st_mode & stat.S_IWUSR or not os.access(settings, os.W_OK)):
+            raise ValueError(f"{settings} is read-only; make it writable in your profile and retry")
         live = document(settings, raw, {})
         seed = document(args.seed, args.seed.read_bytes(), {})
         snapshot = document(last, read(last), {})
@@ -245,15 +373,14 @@ def run(args):
         plugin = plugin_status(directory, args.plugin, native_windows)
         if apply:
             for change in result["set"]:
-                set_leaf(live, change["path"], change["to"])
+                set_leaf(live, change["path"], get_leaf(seed, change["path"]))
             if result["set"]:
                 write(settings, encode(live), raw, check=True)
             write(last, encode(seed))
             if plugin["status"] == "missing":
-                install_plugin(directory, args.plugin, native_windows)
-                plugin["status"] = "configured"
+                plugin = install_plugin(directory, args.plugin, native_windows)
         elif args.command == "resolve":
-            dirty, kept = review(result, live, kept, args.reset_all)
+            dirty, kept = review(result, live, seed, kept, args.reset_all)
             if dirty:
                 write(settings, encode(live), raw, check=True)
             elif read(settings) != raw:
@@ -287,17 +414,17 @@ def main():
         print(f"Tern seed: {detail}", file=sys.stderr)
         return 1
     if args.json:
-        print(json.dumps(result))
+        print(json_value(result))
     else:
         verb = "applied" if "applied" in result else "pending"
         changes = result[verb]
         print(f"Tern seed: {len(changes)} {verb}, {len(result['drift'])} unreviewed local changes, "
               f"{result['inSyncCount']} in sync; {len(result['accepted'])} reviewed")
         for change in changes:
-            print(f"  + {change['key']} = {json.dumps(change['to'])} [{change['reason']}]")
+            print(f"  + {change['key']} = {json_value(change['to'])} [{change['reason']}]")
         for item in result["drift"]:
-            print(f"  ~ {item['key']}: local {json.dumps(item['live'])} / "
-                  f"default {json.dumps(item['seed'])} [{item['reason']}]")
+            print(f"  ~ {item['key']}: local {json_value(item['live'])} / "
+                  f"default {json_value(item['seed'])} [{item['reason']}]")
         if result["drift"]:
             suffix = "-windows" if args.platform == "windows" else ""
             print(f"  review with: atyrode-tern-seed{suffix} resolve")

@@ -32,6 +32,8 @@ these managed profiles. No endpoint, identity file, token or daemon is changed.
 
 `atyrode apply` reports drift and offers a review for the primary user's
 profile when interactive. The Windows phase shows its separate native report.
+If Tern's local file is malformed or read-only, the user activation warns and
+leaves it intact. Fix the JSON or restore writability, then rerun the seeder.
 
 Use `atyrode-tern-seed status` to inspect pending changes and drift; use
 `atyrode-tern-seed resolve` to review each changed value and keep it or restore
@@ -51,6 +53,12 @@ repository package, move the local entry aside while Tern is closed and
 apply again. Keeping it in place does not prevent settings from being seeded.
 Activation does not reload plugins or restart Tern; a running daemon may
 continue using the settings and plugins it already loaded.
+
+The Windows runner tests the native profile files and package publication,
+not the deployed WSL-to-DrvFS path. The Linux CLI fixture substitutes the
+settings helper. The first `atyrode windows plan` on the real host verifies
+profile discovery and reading over that path; an authorized apply is needed
+to verify writing there.
 
 The `omp-quota/usage` widget invokes `omp` where the session daemon runs,
 not on the desktop displaying it. The separate `tern-workspace` account on

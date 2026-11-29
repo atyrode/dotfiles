@@ -1,18 +1,21 @@
 """Exercise the shipped Tern seed against an isolated local or Windows profile."""
 
+from decimal import Decimal
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
+from unittest.mock import patch
 
 
 bundle, platform = Path(sys.argv[1]), sys.argv[2]
 
 
 def read(path):
-    return json.loads(path.read_text(encoding="utf-8"))
+    return json.loads(path.read_text(encoding="utf-8"), parse_float=Decimal)
 
 
 def write(path, document):
@@ -35,12 +38,22 @@ def user_env(root):
     return env, config, root / ".state/atyrode/tern-seed"
 
 
-def run(*args, env, seed=bundle / "settings.json", input=None):
+def invoke(args, env, seed=bundle / "settings.json", input=None):
     invocation = [sys.executable, str(bundle / "seed.py"), "--platform", platform,
                   "--seed", str(seed), "--classifier", str(bundle / "classify.jq"),
                   "--plugin", str(bundle / "omp-quota"), *args]
-    output = subprocess.check_output(invocation, env=env, input=input, text=True)
-    return json.loads(output) if "--json" in args else output
+    return subprocess.run(invocation, env=env, input=input, text=True, capture_output=True)
+
+
+def run(*args, env, seed=bundle / "settings.json", input=None):
+    process = invoke(args, env, seed, input)
+    assert process.returncode == 0, process.stderr
+    return json.loads(process.stdout) if "--json" in args else process.stdout
+
+
+def fail(args, env, message):
+    process = invoke(args, env)
+    assert process.returncode != 0 and message in process.stderr, (process.stdout, process.stderr)
 
 
 with tempfile.TemporaryDirectory(prefix="tern seed fixture ") as tmp:
@@ -63,6 +76,12 @@ with tempfile.TemporaryDirectory(prefix="tern seed fixture ") as tmp:
     assert first["plugin"] == {"status": "configured", "reason": "new"}
     assert read(settings) == defaults and not settings.is_symlink()
     assert read(state / "last-applied.json") == defaults
+    settings.chmod(0o444)
+    try:
+        fail(["apply"], env, "make it writable")
+        assert read(settings) == defaults
+    finally:
+        settings.chmod(0o600)
     if platform == "windows":
         files = {item.name: item.read_bytes() for item in (bundle / "omp-quota").iterdir()}
         assert {item.name: item.read_bytes() for item in plugin_package.iterdir()} == files
@@ -75,7 +94,10 @@ with tempfile.TemporaryDirectory(prefix="tern seed fixture ") as tmp:
 
     edited = defaults | {"theme_dark": "local-theme", "unmanaged": {"hello": "世界"}}
     del edited["pane_headers"]
-    write(settings, edited)
+    exact = "0.1234567890123456789"
+    settings.write_text(json.dumps(edited | {"extra_precision": "number fixture"})
+                        .replace('"number fixture"', exact), encoding="utf-8")
+    edited["extra_precision"] = Decimal(exact)
     updated = root / "new-seed.json"
     revised = defaults | {"opacity": defaults["opacity"] + 1, "widgets": [{"id": "spacer"}]}
     write(updated, revised)
@@ -101,7 +123,9 @@ with tempfile.TemporaryDirectory(prefix="tern seed fixture ") as tmp:
     reviewed = run("status", "--json", env=env, seed=updated)
     assert not reviewed["pending"] and not reviewed["drift"] and len(reviewed["accepted"]) == 2
     run("resolve", "--reset-all", env=env, seed=updated)
-    assert read(settings) == revised | {"unmanaged": edited["unmanaged"]}
+    assert read(settings) == revised | {
+        "unmanaged": edited["unmanaged"], "extra_precision": Decimal(exact),
+    }
 
     # A pre-existing development link with no history is never adopted or
     # replaced, including when the Windows delivery would normally copy.
@@ -112,5 +136,66 @@ with tempfile.TemporaryDirectory(prefix="tern seed fixture ") as tmp:
     assert run("apply", "--json", env=new_env)["plugin"]["status"] == "drift"
     assert dev_link.read_text() == "development-copy\n"
     assert not (other / "plugins/omp-quota").exists()
+
+    bad_env, bad_config, bad_state = user_env(root / "invalid home")
+    bad_config.mkdir(parents=True)
+    bad_settings = bad_config / "settings.json"
+    for malformed in (b"", b'{"truncated":'):
+        bad_settings.write_bytes(malformed)
+        fail(["apply"], bad_env, "Tern seed:")
+        if len(sys.argv) > 3:
+            activation = subprocess.run(
+                ["bash", "-e", sys.argv[3]], env=bad_env, text=True, capture_output=True,
+            )
+            assert activation.returncode == 0, activation.stderr
+            assert "warning: Tern seeding failed" in activation.stderr
+        assert bad_settings.read_bytes() == malformed
+
+    link_env, _, link_state = user_env(root / "linked home")
+    external = root / "outside state"
+    external.mkdir()
+    link_state.parent.mkdir(parents=True)
+    if platform == "windows":
+        subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(link_state), str(external)],
+                       check=True, capture_output=True)
+    else:
+        link_state.symlink_to(external, target_is_directory=True)
+    fail(["apply"], link_env, "seed directory link")
+    assert not list(external.iterdir())
+    if platform == "windows":
+        link_state.rmdir()
+    else:
+        link_state.unlink()
+        link_state.mkdir()
+        (link_state / ".lock").symlink_to(external / "outside-lock")
+        fail(["apply"], link_env, "seed lock link")
+        assert not list(external.iterdir())
+
+    # A destination created at the publication boundary is never replaced.
+    module = runpy.run_path(str(bundle / "seed.py"))
+    install = module["install_plugin"]
+    race_plugins = root / "race home/Tern/plugins"
+    if platform == "windows":
+        publish = module["publish_windows"]
+
+        def publish_collision(stage, destination):
+            assert not stage.is_relative_to(race_plugins.parent)
+            destination.mkdir()
+            return publish(stage, destination)
+
+        with patch.dict(install.__globals__, publish_windows=publish_collision):
+            status = install(race_plugins, bundle / "omp-quota", True)
+        assert not list((race_plugins / "omp-quota").iterdir())
+    else:
+        publish = os.link
+
+        def link_collision(stage, destination):
+            destination.write_bytes(b"new local entry\n")
+            return publish(stage, destination)
+
+        with patch.object(os, "link", link_collision):
+            status = install(race_plugins, bundle / "omp-quota", False)
+        assert (race_plugins / "omp-quota.path").read_bytes() == b"new local entry\n"
+    assert status["status"] == "drift"
 
 print(f"Tern seed verified for {platform}")

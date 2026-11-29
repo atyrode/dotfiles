@@ -113,9 +113,10 @@ windows_tern_settings() { # status|apply
 windows_with_native() {
   jq -c --argjson tunnel "$2" --argjson settings "$3" '
     .tunnel = $tunnel | .settings = $settings
-    | .ready = (all(.packages[]; .status != "blocked") and ($tunnel.status != "blocked" and $tunnel.status != "unknown")
-      and $settings.status != "unknown")
-    | .canApply = (.ready and ($tunnel.status as $status | ["missing","change","configured"] | index($status) != null))
+    | .nativeReady = (all(.packages[]; .status != "blocked") and ($tunnel.status != "blocked" and $tunnel.status != "unknown"))
+    | .nativeCanApply = (.nativeReady and ($tunnel.status as $status | ["missing","change","configured"] | index($status) != null))
+    | .ready = (.nativeReady and $settings.status != "unknown")
+    | .canApply = (.ready and .nativeCanApply)
     | .nativeConverged = (.ready and all(.packages[]; .status == "installed") and $tunnel.status == "configured"
       and ($settings.pending // [] | length == 0) and ($settings.plugin.status | IN("configured","drift")))
     | .enrollmentPending = ($tunnel.publicKey != null and
@@ -124,21 +125,30 @@ windows_with_native() {
   ' <<<"$1"
 }
 
-windows_plan() {
-  local host="$1"
-  doctor_host "$host" 1 >/dev/null ||
-    die "$EX_DATAERR" "host identity does not match the registered NixOS-WSL host $host"
-  windows_inventory_plan "$host"
-}
-
-windows_inventory_plan() { # host, after caller identity check
-  local host="$1" data winget winget_version package id name installed status remediation
-  local rows='[]' conflicts conflict_id packages tunnel settings
-  data="$(host_json "$host")"
+windows_check_guest() {
+  local data
+  data="$(host_json "$1")"
   [[ "$(jq -r '.activation' <<<"$data")" == nixos-wsl ]] ||
     die "$EX_USAGE" "Windows reconciliation is owned only by a registered nixos-wsl host"
   is_wsl ||
     die "$EX_UNAVAILABLE" "Windows reconciliation requires a live WSL session"
+}
+
+windows_check_host() {
+  local host="$1"
+  doctor_host "$host" 1 >/dev/null ||
+    die "$EX_DATAERR" "host identity does not match the registered NixOS-WSL host $host"
+}
+
+windows_plan() {
+  windows_check_host "$1"
+  windows_inventory_plan "$1"
+}
+
+windows_inventory_plan() { # host, after caller identity check
+  windows_check_guest "$1"
+  local host="$1" winget winget_version package id name installed status remediation
+  local rows='[]' conflicts conflict_id packages tunnel settings
   windows_environment
   jq -e '
     .schemaVersion == 2
@@ -253,7 +263,12 @@ windows_install_package() { # winget package
 
 windows_reconcile() {
   local action="$1" host="$2" json="$3" plan winget package tunnel settings final repair_package
-  plan="$(windows_plan "$host")"
+  # Both the reporting subprocess and the subsequent mutators need the
+  # recovered PATH, not just the planning subshell.
+  windows_check_host "$host"
+  windows_check_guest "$host"
+  windows_environment
+  plan="$(windows_inventory_plan "$host")"
   if [[ "$action" == plan ]]; then
     windows_emit "$plan" "$json"
     jq -e '.ready' <<<"$plan" >/dev/null || return "$EX_UNAVAILABLE"
@@ -263,7 +278,7 @@ windows_reconcile() {
   # against. Standalone reconciliation can restore the declared client only,
   # then repeat the protected identity and conflict checks before continuing.
   if repair_package="$(jq -ce '
-    select(.ready and .tunnel.status == "client-missing")
+    select(.nativeReady and .tunnel.status == "client-missing")
     | [.packages[] | select(.id == "WireGuard.WireGuard" and .source == "winget" and .status == "missing")]
     | select(length == 1) | .[0]
   ' <<<"$plan")"; then
@@ -271,14 +286,14 @@ windows_reconcile() {
     printf 'atyrode: restoring the native WireGuard client before verifying the retained Tern identity\n' >&2
     windows_install_package "$winget" "$repair_package" || return "$EX_SOFTWARE"
     plan="$(windows_plan "$host")"
-    if ! jq -e '.canApply and (.tunnel.publicKey != null)
+    if ! jq -e '.nativeCanApply and (.tunnel.publicKey != null)
       and (.tunnel.status == "configured" or .tunnel.status == "change")
       and any(.packages[]; .id == "WireGuard.WireGuard" and .status == "installed")' <<<"$plan" >/dev/null; then
       windows_emit "$plan" "$json"
       return "$EX_UNAVAILABLE"
     fi
   fi
-  if ! jq -e '.canApply' <<<"$plan" >/dev/null; then
+  if ! jq -e '.nativeCanApply' <<<"$plan" >/dev/null; then
     windows_emit "$plan" "$json"
     return "$EX_UNAVAILABLE"
   fi
@@ -289,7 +304,7 @@ windows_reconcile() {
       windows_install_package "$winget" "$package" || return "$EX_SOFTWARE"
     done < <(jq -c '.packages[] | select(.source == "winget" and .status == "missing")' <<<"$plan")
     plan="$(windows_plan "$host")"
-    if ! jq -e '.canApply and .changes == 0' <<<"$plan" >/dev/null; then
+    if ! jq -e '.nativeCanApply and .changes == 0' <<<"$plan" >/dev/null; then
       windows_emit "$plan" "$json"
       return "$EX_UNAVAILABLE"
     fi
@@ -298,7 +313,8 @@ windows_reconcile() {
   # protected state. In particular, "inspect" never proves convergence.
   tunnel="$(windows_tunnel Apply)"
   settings="$(jq -c '.settings' <<<"$plan")"
-  if jq -e '.status == "configured"' <<<"$tunnel" >/dev/null; then
+  if jq -e '.status == "configured"' <<<"$tunnel" >/dev/null &&
+    jq -e '.status != "unknown"' <<<"$settings" >/dev/null; then
     settings="$(windows_tern_settings apply)"
   fi
   final="$(windows_with_native "$plan" "$tunnel" "$settings")"

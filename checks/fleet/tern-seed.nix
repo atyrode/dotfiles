@@ -12,6 +12,8 @@ let
   activation =
     name: hostConfigs.${name}.config.home-manager.users.${hosts.${name}.username}.home.activation;
   wired = name: lib.hasInfix "/bin/atyrode-tern-seed apply" (activation name).ternSeed.data;
+  host = if platform == "darwin" then "macbook" else "dev-01";
+  activationScript = pkgs.writeText "tern-seed-activation" (activation host).ternSeed.data;
 in
 assert lib.assertMsg (
   platform != "darwin" || wired "macbook"
@@ -28,6 +30,8 @@ pkgs.runCommand "check-tern-seed"
   }
   ''
     ${lib.getExe seed} --help >/dev/null
-    python3 ${./tern-seed.py} ${seed.bundle} ${platform}
+    python3 ${./tern-seed.py} ${seed.bundle} ${platform} ${
+      lib.optionalString (system != "aarch64-linux") "${activationScript}"
+    }
     touch "$out"
   ''

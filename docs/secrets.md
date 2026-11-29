@@ -238,9 +238,13 @@ the shared var followed by an apply on every machine.
 
 The VPS alone also carries [`cloudflare-dns`](../modules/nixos/cloudflare-dns.nix):
 the Cloudflare API token, scoped to `Zone.DNS: Edit` on `tyrode.dev` and
-client-IP filtered to that machine, that the operator's agents use to manage
-the zone's records. It is per machine and prompted, never shared or minted;
-Home Manager links `~/.config/cloudflare/api-token` to the placed file.
+filtered by client address to that machine's IPv4 address. The operator's
+agents use it to manage the zone's records. Requests must use IPv4: Cloudflare
+refuses requests sent over IPv6 with an access-from-location error. The token
+is per machine and prompted, never shared or minted; Home Manager links
+`~/.config/cloudflare/api-token` to the placed file. Use the Cloudflare HTTP
+API directly; no provider CLI is needed. Read the token from that linked file
+into the request's `Authorization: Bearer` header, never onto the command line.
 Rotation is a new token in Cloudflare followed by
 `clan vars generate --regenerate` of the var and an apply.
 

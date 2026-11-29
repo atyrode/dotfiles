@@ -578,6 +578,18 @@ seeded.
 - A key the operator changed or deleted is left alone and reported until reviewed.
 - Unmanaged keys are never modified.
 
+The primary agent uses Opus; workers and review use Codex primaries. Each
+role can fall back to the other provider, including widget, memory and vision.
+Fable is the planning primary. Its model-specific chain takes precedence over
+the role chain wherever Fable is active and carries the active thinking level
+to the fallback model. The advisor uses a larger-context model at low effort
+and does not block the primary agent while catching up.
+
+Reserve fallback switches without prompting in unattended sessions. The seed
+also enables the Git guard to protect uncommitted work in shared main checkouts
+and automatic recall relevance filtering to keep unrelated memories out of the
+session.
+
 `atyrode apply` reports drift after activation and, on a terminal, offers a
 per-key keep-or-reset review. Direct commands are `atyrode-omp-seed status
 [--json]` and `atyrode-omp-seed resolve [--reset-all]`.

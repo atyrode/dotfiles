@@ -76,32 +76,46 @@ pkgs.runCommand "check-omp-seed"
       || fail "first boot seeded settings omp migrates away"
     yq eval -o=json '.' "$config" | jq -e '
       (.task | has("agentModelOverrides") | not)
-      and (.modelRoles | keys) ==
-        ["advisor", "commit", "default", "memory", "plan", "slow", "smol", "task", "tiny", "vision", "widget"]
-      and (.retry.fallbackChains |
-        .default == ["openai-codex/gpt-6.2-sol:medium", "openai-codex/gpt-6.1-terra:medium"]
-        and .task == ["openai-codex/gpt-6.2-sol:medium", "openai-codex/gpt-6.1-terra:medium"]
-        and .plan == ["openai-codex/gpt-6.2-sol:high", "openai-codex/gpt-6.1-terra:high"]
-        and .slow == ["openai-codex/gpt-6.2-sol:high", "openai-codex/gpt-6.1-terra:high"])
-      and .modelRoles.widget == "anthropic/claude-haiku-5-5:low"
-      and (.retry.fallbackChains | has("widget"))
-      and .retry.fallbackChains.widget == []
-      and .modelRoles.memory == "anthropic/claude-haiku-5-5:medium"
-      and (.retry.fallbackChains | has("memory"))
-      and .retry.fallbackChains.memory == []
-      and .modelRoles.vision == "anthropic/claude-sonnet-5-5:low"
-      and (.retry.fallbackChains | has("vision"))
-      and .retry.fallbackChains.vision == []
+      and .modelRoles == {
+        default: "anthropic/claude-opus-5-5:medium",
+        advisor: "openai-codex/gpt-6.1-terra:low",
+        smol: "anthropic/claude-haiku-5-5:medium",
+        slow: "openai-codex/gpt-6.2-astra:xhigh",
+        task: "openai-codex/gpt-6.2-sol:medium",
+        plan: "anthropic/claude-fable-5-2:xhigh",
+        tiny: "anthropic/claude-haiku-5-5:low",
+        commit: "anthropic/claude-haiku-5-5:low",
+        widget: "anthropic/claude-haiku-5-5:low",
+        memory: "anthropic/claude-haiku-5-5:medium",
+        vision: "anthropic/claude-sonnet-5-5:low"
+      }
+      and .retry.fallbackChains == {
+        default: ["openai-codex/gpt-6.2-sol:medium", "openai-codex/gpt-6.1-terra:medium"],
+        plan: ["openai-codex/gpt-6.2-astra:xhigh", "anthropic/claude-opus-5-5:xhigh", "openai-codex/gpt-6.2-sol:xhigh"],
+        slow: ["anthropic/claude-opus-5-5:high", "openai-codex/gpt-6.2-sol:xhigh"],
+        task: ["openai-codex/gpt-6.1-terra:medium", "anthropic/claude-sonnet-5-5:medium"],
+        smol: ["openai-codex/gpt-6.1-terra:low"],
+        advisor: ["anthropic/claude-haiku-5-5:low"],
+        tiny: ["openai-codex/gpt-6-luna:low"],
+        commit: ["openai-codex/gpt-6-luna:low"],
+        widget: ["openai-codex/gpt-6-luna:low"],
+        memory: ["openai-codex/gpt-6-luna:medium"],
+        vision: ["openai-codex/gpt-6.2-sol:low"],
+        "anthropic/claude-fable-5-2": ["openai-codex/gpt-6.2-astra", "anthropic/claude-opus-5-5", "openai-codex/gpt-6.2-sol"]
+      }
       and .memory.backend == "mnemopi"
       and .mnemopi.llmMode == "smol"
+      and .mnemopi.recallRelevance == "auto"
+      and .bash.gitGuard == true
+      and .advisor.syncBacklog == "off"
       and .autolearn.enabled == true
       and .autolearn.autoContinue == false
       and .defaultThinkingLevel == "medium"
       and .retry.usageReservePct == 5
-      and .retry.usageReservePolicy == "confirm"
+      and .retry.usageReservePolicy == "auto"
       and .codexResets.autoRedeem5h == "no"
       and .codexResets.autoRedeemWeekly == "no"
-    ' >/dev/null || fail "fresh seed lost native routing or quota guardrails"
+    ' >/dev/null || fail "fresh seed lost routing or activation defaults"
 
     # A deliberate AUTO choice made after the fresh medium baseline is local
     # drift, not permission to reset that choice or other operator preferences.
@@ -131,6 +145,8 @@ pkgs.runCommand "check-omp-seed"
       .modelRoles.scout = "fixture/previous-scout:medium" |
       .modelRoles.vision = "fixture/previous-vision:low" |
       .retry.fallbackChains.vision = ["fixture/previous-vision-backup:low"] |
+      .retry.usageReservePolicy = "confirm" |
+      .advisor.syncBacklog = "3" |
       .task.agentModelOverrides = {
         "task": "fixture/previous-task:medium",
         "scout": "fixture/previous-scout:medium"
@@ -189,7 +205,8 @@ pkgs.runCommand "check-omp-seed"
           and .providers.anthropic.serverSideFallback == true
           and .unrelatedPreference == "preserved"
           and .retry.usageReservePct == 5
-          and .retry.usageReservePolicy == "confirm"
+          and .retry.usageReservePolicy == "auto"
+          and .advisor.syncBacklog == "off"
           and .codexResets.autoRedeem5h == "no"
           and .codexResets.autoRedeemWeekly == "no"
         ' >/dev/null || fail "routing refresh reset operator preferences or quota boundaries"
@@ -202,21 +219,59 @@ pkgs.runCommand "check-omp-seed"
           || fail "untouched task role did not follow the seed update"
         yq eval -o=json '.' "$config" | jq -e '
           .modelRoles.widget == "anthropic/claude-haiku-5-5:low"
-          and (.retry.fallbackChains | has("widget"))
-          and .retry.fallbackChains.widget == []
+          and .retry.fallbackChains.widget == ["openai-codex/gpt-6-luna:low"]
           and .modelRoles.memory == "anthropic/claude-haiku-5-5:medium"
-          and (.retry.fallbackChains | has("memory"))
-          and .retry.fallbackChains.memory == []
+          and .retry.fallbackChains.memory == ["openai-codex/gpt-6-luna:medium"]
           and .modelRoles.vision == "anthropic/claude-sonnet-5-5:low"
-          and (.retry.fallbackChains | has("vision"))
-          and .retry.fallbackChains.vision == []
-        ' >/dev/null || fail "new utility role inherited the default fallback chain"
+          and .retry.fallbackChains.vision == ["openai-codex/gpt-6.2-sol:low"]
+        ' >/dev/null || fail "utility roles did not follow the seed update"
       fi
       before="$(sha256sum "$config" | sha256sum)"
       atyrode-omp-seed apply >/dev/null
       [ "$(sha256sum "$config" | sha256sum)" = "$before" ] \
         || fail "routing refresh was not idempotent"
     done
+
+    # The real Fable selector has a slash; this fixture also has a dot.
+    # Both characters belong to one mapping key, and its array is one leaf.
+    export HOME="$TMPDIR/selector"
+    mkdir -p "$HOME"
+    config="$HOME/.omp/agent/config.yml"
+    state="$HOME/.local/state/atyrode/omp-plain-seed"
+    selector_seed="$TMPDIR/selector-seed.yml"
+    printf '%s\n' 'retry:' '  fallbackChains:' '    fixture/model.v1: [first, second]' >"$selector_seed"
+    OMP_SEED_FILE="$selector_seed" atyrode-omp-seed apply >/dev/null
+    yq eval -o=json '.' "$config" | jq -e '
+      .retry.fallbackChains == {"fixture/model.v1": ["first", "second"]}
+    ' >/dev/null || fail "selector key or list was split on first seed"
+    yq eval -i '.retry.fallbackChains["fixture/model.v1"] = ["next"]' "$selector_seed"
+    OMP_SEED_FILE="$selector_seed" atyrode-omp-seed apply >/dev/null
+    yq eval -o=json '.' "$config" | jq -e '
+      .retry.fallbackChains == {"fixture/model.v1": ["next"]}
+    ' >/dev/null || fail "untouched selector list was not replaced as a whole"
+    yq eval -i '.retry.fallbackChains["fixture/model.v1"] = ["local", "local-backup"]' "$config"
+    yq eval -i '.retry.fallbackChains["fixture/model.v1"] = ["new"]' "$selector_seed"
+    OMP_SEED_FILE="$selector_seed" atyrode-omp-seed apply >/dev/null
+    yq eval -o=json '.' "$config" | jq -e '
+      .retry.fallbackChains == {"fixture/model.v1": ["local", "local-backup"]}
+    ' >/dev/null || fail "reseed overwrote a locally edited selector list"
+    yq eval -o=json '.' "$state/last-applied.yml" | jq -e '
+      .retry.fallbackChains == {"fixture/model.v1": ["new"]}
+    ' >/dev/null || fail "selector snapshot lost the new default at its literal key"
+    jq -e '
+      .drift == [{
+        key: "retry.fallbackChains.fixture/model.v1", reason: "local-edit",
+        live: ["local", "local-backup"], seed: ["new"]
+      }]
+    ' "$state/drift.json" >/dev/null || fail "selector list was not reported as one drifted leaf"
+    printf 'k\n' | OMP_SEED_FILE="$selector_seed" atyrode-omp-seed resolve >/dev/null
+    jq -e '
+      map(.path) == [["retry", "fallbackChains", "fixture/model.v1"]]
+    ' "$state/kept.json" >/dev/null || fail "keep decision split the selector path"
+    OMP_SEED_FILE="$selector_seed" atyrode-omp-seed apply >/dev/null
+    jq -e '
+      .drift == [] and ([.accepted[].key] == ["retry.fallbackChains.fixture/model.v1"])
+    ' "$state/drift.json" >/dev/null || fail "reseed did not honor the selector keep decision"
 
     # Scenario: a profile-scoped agent environment must never redirect the
     # seeder. PI_CODING_AGENT_DIR points at a decoy profile root; apply must
@@ -351,7 +406,7 @@ pkgs.runCommand "check-omp-seed"
     [ "$(yq eval '.secrets.enabled' "$config")" = "true" ] || fail "fresh seed did not write secrets.enabled"
     [ "$(yq eval '.task.isolation.enabled' "$config")" = "true" ] || fail "fresh seed did not write task.isolation.enabled"
     [ "$(yq eval '.isolation.backend' "$config")" = "auto" ] || fail "fresh seed did not write isolation.backend"
-    [ "$(yq eval '.advisor.syncBacklog' "$config")" = "3" ] || fail "fresh seed did not write advisor.syncBacklog"
+    [ "$(yq eval '.advisor.syncBacklog' "$config")" = "off" ] || fail "fresh seed did not write advisor.syncBacklog"
     [ "$(yq eval '.todo.eager' "$config")" = "always" ] || fail "fresh seed did not require todo creation"
     [ "$(yq eval '.todo.reminders' "$config")" = "true" ] || fail "fresh seed did not enable todo reminders"
     [ "$(yq eval '.todo.remindersMax' "$config")" = "5" ] || fail "fresh seed did not set the todo reminder limit"
@@ -403,7 +458,7 @@ pkgs.runCommand "check-omp-seed"
     jq -e '.drift[] | select(.key == "advisor.syncBacklog")' <<<"$status_json" >/dev/null \
       || fail "status --json misses drift"
     atyrode-omp-seed resolve --reset-all >"$TMPDIR/resolve.log"
-    [ "$(yq eval '.advisor.syncBacklog' "$config")" = "3" ] || fail "reset-all did not restore the seed value"
+    [ "$(yq eval '.advisor.syncBacklog' "$config")" = "off" ] || fail "reset-all did not restore the seed value"
     [ "$(yq eval '.branchSummary.enabled' "$config")" = "true" ] || fail "reset-all did not restore the deleted key"
     [ "$(jq -r '.drift | length' "$state/drift.json")" = 0 ] || fail "drift report not refreshed after resolve"
 
@@ -411,7 +466,7 @@ pkgs.runCommand "check-omp-seed"
     # key, keep the rest via keep-all, then quit paths stay safe.
     yq eval -i '.advisor.syncBacklog = "5" | .todo.eager = "default"' "$config"
     printf 'r\na\n' | atyrode-omp-seed resolve >"$TMPDIR/resolve-2.log"
-    [ "$(yq eval '.advisor.syncBacklog' "$config")" = "3" ] || fail "interactive reset did not apply"
+    [ "$(yq eval '.advisor.syncBacklog' "$config")" = "off" ] || fail "interactive reset did not apply"
     [ "$(yq eval '.todo.eager' "$config")" = "default" ] || fail "keep-all reset a kept value"
     yq eval -i '.advisor.syncBacklog = "5"' "$config"
     printf 'k\nq\n' | atyrode-omp-seed resolve >"$TMPDIR/resolve-3.log"

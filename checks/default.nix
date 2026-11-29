@@ -373,9 +373,6 @@ let
     mac-tern-fleet = import ./fleet/mac-tern-fleet.nix {
       inherit pkgs;
     };
-    myparcelle-ci-clever-guard-budget = import ./fleet/myparcelle-ci-clever-guard-budget.nix {
-      inherit pkgs;
-    };
     # Two unrelated reasons land checks on this one leg.
     #
     # Platform-independent lints: their output is a pure function of the

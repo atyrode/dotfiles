@@ -35,7 +35,7 @@
 #   image      the public image myParcelle publishes, pinned by digest like
 #              every other input of this repository (Chromium, Firefox and
 #              WebKit included). To follow a new image, bump `runnerImage` from
-#              `bun deploy/ci-runners/image.ts digest` in a myParcelle checkout.
+#              `bun deploy/ci-runner-image/image.ts digest` in a myParcelle checkout.
 #
 # Sizing (a starting point, tuned from the queue's real load). The machine has
 # 12 shared vCPUs and 32 GiB; about 3 GiB stay with the host (kernel, sshd, the
@@ -65,8 +65,8 @@
 # Network: jobs reach the public internet only (nftables table below); ci-01
 # is not on the fleet overlay at all.
 #
-# Each fresh engine uses the same public Docker Hub mirror as myParcelle's
-# Clever runners. There is no shared on-host registry cache or Bun generation.
+# Each fresh engine uses a public Docker Hub mirror. There is no shared
+# on-host registry cache or Bun generation.
 {
   config,
   lib,

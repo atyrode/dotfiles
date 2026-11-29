@@ -221,8 +221,6 @@ let
         ../modules/nixos/tern-workspace-network.nix
         ../modules/nixos/mac-tern-fleet.nix
         ../modules/nixos/myparcelle-ci-runners.nix
-        ../modules/nixos/myparcelle-ci-clever.nix
-        ../modules/nixos/myparcelle-ci-clever-guard.nix
         ../modules/nixos/dev-cpu-shares.nix
         ../modules/nixos/resource-shares.nix
         ../modules/nixos/dev-host-services.nix

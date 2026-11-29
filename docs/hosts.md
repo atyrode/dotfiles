@@ -210,46 +210,6 @@ LLMNR and mDNS responders (their sockets listen on every address even with the
 per-link switches off) and systemd-oomd, because user-level earlyoom is the
 host memory guard.
 
-After the cutover to `ci-01` the Clever controller and its cost guard are retired: neither is
-started at boot, and both stay stopped. The router's watchdog keeps running. What follows describes
-the retired fallback.
-
-[`modules/nixos/myparcelle-ci-clever.nix`](../modules/nixos/myparcelle-ci-clever.nix)
-runs the controller of myParcelle's on-demand CI machines on Clever Cloud
-(labels `self-hosted`, `linux`, `x64`, `clever`; a trial until 2026-11-30).
-The machines run on Clever; only the controller runs here, as the
-`myparcelle-ci-clever` system account, from a root-owned copy of
-myParcelle's `deploy/ci-runners/` at `/var/lib/myparcelle-ci-clever-source`,
-placed by hand from a reviewed commit (the module's header has the refresh
-commands). A watchdog timer, apart from the controller, sends CI back to
-dev-01 and alerts `#alertes` when `clever` jobs wait three minutes with
-nothing serving them. Its credentials are systemd
-credentials from root-only files: the runners' GitHub token and the
-controller's own Clever OAuth token at
-`/var/lib/myparcelle-ci-runners/clever-oauth.json`, which myParcelle's
-`deploy/ci-runners/mint-clever-token.ts` writes after the operator approves
-the consumer in his browser. Until that file and the source copy exist, the
-units do not start.
-Its cost ledger and daily cost lines are in `/var/lib/myparcelle-ci-clever`.
-
-[`modules/nixos/myparcelle-ci-clever-guard.nix`](../modules/nixos/myparcelle-ci-clever-guard.nix)
-is its cost guard, apart from it and sharing no state with it: every two
-minutes it reads Clever itself and stops CI machines running over 70 min, any
-beyond the controller's limit (60, `CI_CLEVER_MAX_MACHINES`: keep both equal), and all of them when it cannot read Clever for
-15 min. Reaching an active cap pulls a kill switch:
-the controller stopped and refused, every machine stopped, CI back on dev-01,
-and a latch in `/var/lib/myparcelle-ci-clever-guard` that only a human removes;
-it outlives the Paris midnight, and CI goes back to Clever only when that human
-also sets `CI_RUNS_ON` again (the module's header has the commands).
-`/etc/myparcelle-ci-clever-guard.env` sets the host defaults: €70 per Paris day
-and €900 per month. The installed `myparcelle-ci-budget show` prints the
-active monthly cap; `sudo myparcelle-ci-budget set <EUR>` writes its optional
-root-owned override at `/var/lib/myparcelle-ci-budget/monthly-eur`.
-The guard reads it on its next tick without a restart. A missing override uses
-the default; an invalid one pulls the latch. Neither command clears the latch
-or changes the daily cap, runner routing, or production.
-The watchdog reports the guard's configured daily ceiling in Livraison.
-
 The games edge sends `games.tyrode.dev` to `127.0.0.1:8093`. The
 [game checkout](https://github.com/atyrode/scrabble/tree/dev) owns its path
 routing and Docker Compose runtime, including hot reload during development.

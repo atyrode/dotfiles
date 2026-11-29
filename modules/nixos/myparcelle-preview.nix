@@ -17,6 +17,19 @@ let
   socket = "myparcelle-preview@%i.socket";
   stage = "${root}/%i";
   resolver = "/run/systemd/resolve/resolv.conf";
+  backend = "/run/myparcelle-preview-app-%i";
+  emptyRoot = pkgs.runCommand "myparcelle-preview-root" { } ''
+    mkdir -p "$out"/{backend,bin,control,dev,etc/ssl/certs,nix/store,proc,run,socket,sys,tmp,usr/bin,var/tmp,work}
+    touch "$out"/{bin/sh,etc/resolv.conf,etc/ssl/certs/ca-certificates.crt,usr/bin/env}
+  '';
+  unixScope = pkgs.stdenv.mkDerivation {
+    pname = "myparcelle-preview-unix-scope";
+    version = "1";
+    src = ./myparcelle-preview-unix-scope.c;
+    dontUnpack = true;
+    buildPhase = ''$CC -Wall -Wextra -Werror "$src" -o unix-scope'';
+    installPhase = ''install -Dm755 unix-scope "$out/bin/unix-scope"'';
+  };
   control = pkgs.writeShellApplication {
     name = "myparcelle-preview-unit";
     text = ''
@@ -38,6 +51,10 @@ let
   rules = pkgs.writeText "myparcelle-preview.nft" ''
     destroy table inet myparcelle_preview
     table inet myparcelle_preview {
+      chain input {
+        type filter hook input priority filter; policy accept;
+        meta l4proto { tcp, udp } ct state != { established, related } socket cgroupv2 level 1 "${slice}" counter reject
+      }
       chain output {
         type filter hook output priority filter; policy accept;
         socket cgroupv2 level 1 "${slice}" jump preview
@@ -53,8 +70,8 @@ let
   '';
   service = build: {
     description = "myParcelle preview ${if build then "build" else "runtime"} (%i)";
-    after = [ fence ] ++ lib.optional (!build) socket;
-    bindsTo = [ fence ] ++ lib.optional (!build) socket;
+    after = [ fence ];
+    bindsTo = [ fence ];
     serviceConfig = {
       Type = "exec";
       Slice = slice;
@@ -62,12 +79,18 @@ let
       SupplementaryGroups = [ group ];
       UMask = "0007";
       WorkingDirectory = "/work/src";
+      StandardInput = "null";
+      StandardOutput = "null";
+      StandardError = "null";
       # These are staged by the trusted receiver outside candidate mounts.
       # env -i also protects against host-manager environment inherited by Bash.
-      ExecStart = "${pkgs.coreutils}/bin/env -i LISTEN_FDS=\${LISTEN_FDS} LISTEN_PID=\${LISTEN_PID} LISTEN_FDNAMES=\${LISTEN_FDNAMES} CREDENTIALS_DIRECTORY=\${CREDENTIALS_DIRECTORY} ${pkgs.bash}/bin/bash --noprofile --norc /control/launcher.sh ${
+      ExecStart = "${unixScope}/bin/unix-scope ${
+        if build then "build" else "runtime"
+      } ${pkgs.coreutils}/bin/env -i CREDENTIALS_DIRECTORY=\${CREDENTIALS_DIRECTORY} ${pkgs.bash}/bin/bash --noprofile --norc /control/launcher.sh ${
         if build then "build" else "runtime"
       }";
-      ProtectHome = "tmpfs";
+      RootDirectory = emptyRoot;
+      MountAPIVFS = true;
       ProtectSystem = "strict";
       PrivatePIDs = true;
       PrivateUsers = true;
@@ -76,22 +99,32 @@ let
       PrivateDevices = true;
       NoNewPrivileges = true;
       RestrictNamespaces = true;
-      # The runtime accepts the Unix listener from PID 1; neither service can
-      # create AF_UNIX sockets or explicitly bind IPv4/IPv6 ports on the host.
+      # AF_UNIX is safe only inside the curated pathname root and Landlock
+      # peer scope. Block named IP binds; the input fence rejects unsolicited
+      # packets even if listen() allocates an implicit ephemeral port.
       RestrictAddressFamilies = [
         "AF_INET"
         "AF_INET6"
+        "AF_UNIX"
       ];
       SocketBindDeny = "any";
       SystemCallArchitectures = "native";
-      SystemCallFilter = "~io_uring_setup";
+      SystemCallFilter = [
+        "@system-service"
+        "~io_uring_setup"
+      ];
       CapabilityBoundingSet = "";
       TemporaryFileSystem = [
         "/work"
         "/control"
+        "/run"
         "/dev/shm"
       ];
       BindReadOnlyPaths = [
+        "/nix/store"
+        "${pkgs.coreutils}/bin/env:/usr/bin/env"
+        "${pkgs.bash}/bin/bash:/bin/sh"
+        "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt:/etc/ssl/certs/ca-certificates.crt"
         "${stage}/control:/control"
         "${resolver}:/etc/resolv.conf"
       ]
@@ -99,17 +132,42 @@ let
       BindPaths = [
         "${stage}/${if build then "build-home" else "home"}:/work/home"
       ]
-      ++ (if build then [ "${stage}/src:/work/src" ] else [ "${stage}/var:/work/var" ]);
-      ReadWritePaths = [ "/work/home" ] ++ (if build then [ "/work/src" ] else [ "/work/var" ]);
-      InaccessiblePaths = [ "-/nix/var/nix/daemon-socket" ];
+      ++ (
+        if build then
+          [ "${stage}/src:/work/src" ]
+        else
+          [
+            "${stage}/var:/work/var"
+            "${backend}:/socket"
+          ]
+      );
+      ReadWritePaths = [
+        "/work/home"
+      ]
+      ++ (
+        if build then
+          [ "/work/src" ]
+        else
+          [
+            "/work/var"
+            "/socket"
+          ]
+      );
       KillMode = "control-group";
       TimeoutStopSec = 20;
       MemoryMax = if build then "8G" else "2G";
     }
-    // lib.optionalAttrs build { RuntimeMaxSec = 900; }
+    // lib.optionalAttrs build {
+      RuntimeMaxSec = 900;
+      SystemCallFilter = [
+        "@system-service"
+        "~io_uring_setup listen"
+      ];
+    }
     // lib.optionalAttrs (!build) {
       MemoryHigh = "1536M";
-      Sockets = [ socket ];
+      RuntimeDirectory = "myparcelle-preview-app-%i";
+      RuntimeDirectoryMode = "0700";
       # A credential-free proof supplies no file. The trusted launcher refuses
       # a missing credential outside that explicit locally admitted proof.
       LoadCredential = "runtime.env:${stage}/runtime.env";
@@ -155,6 +213,32 @@ in
     };
     "myparcelle-preview-build@" = service true;
     "myparcelle-preview-runtime@" = service false;
+    "myparcelle-preview-proxy@" = {
+      description = "Relay private ingress to the myParcelle preview (%i)";
+      after = [ "myparcelle-preview-runtime@%i.service" ];
+      bindsTo = [ "myparcelle-preview-runtime@%i.service" ];
+      partOf = [ socket ];
+      serviceConfig = {
+        ExecStart = "${pkgs.systemd}/lib/systemd/systemd-socket-proxyd /backend/app.sock";
+        RootDirectory = emptyRoot;
+        BindReadOnlyPaths = [
+          "/nix/store"
+          "${backend}:/backend"
+        ];
+        PrivateNetwork = true;
+        ProtectSystem = "strict";
+        PrivateDevices = true;
+        RestrictAddressFamilies = [ "AF_UNIX" ];
+        # The relay moves stream bytes only. Never relay ancillary FDs between
+        # Caddy and an app, even if one peer sends SCM_RIGHTS on the stream.
+        SystemCallFilter = [
+          "@system-service"
+          "~io_uring_setup sendmsg sendmmsg recvmsg recvmmsg"
+        ];
+        CapabilityBoundingSet = "CAP_DAC_OVERRIDE";
+        NoNewPrivileges = true;
+      };
+    };
   };
   systemd.sockets."myparcelle-preview@" = {
     description = "Private ingress for a myParcelle preview generation (%i)";
@@ -165,8 +249,7 @@ in
       SocketMode = "0600";
       SocketUser = owner;
       RemoveOnStop = true;
-      Service = "myparcelle-preview-runtime@%i.service";
-      FileDescriptorName = "preview-ingress";
+      Service = "myparcelle-preview-proxy@%i.service";
     };
   };
 }

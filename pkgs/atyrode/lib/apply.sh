@@ -80,7 +80,7 @@ settings_confirm() { # change array
     printf 'Declared settings are in place.\n' >&2
     return 0
   fi
-  if ! dialog_terminal; then
+  if ! interactive; then
     printf 'Applying declared settings (no terminal):\n' >&2
     settings_print_changes "$1"
     return 0

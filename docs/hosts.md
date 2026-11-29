@@ -137,6 +137,22 @@ A tier registers its zone there instead of setting `on_demand_tls` itself;
 dispatcher through real Caddy. The extra `preview.` label keeps the wildcard
 off `auth.myparcelle.tyrode.dev`, whose managed certificate a covering
 wildcard site would suppress.
+
+PID 1 owns the development preview build/runtime templates, the isolated
+slice, and a per-generation Unix ingress relay (`systemd-socket-proxyd`).
+The receiver can start or stop only the fixed units through
+`myparcelle-preview-unit`; candidate services run under disposable UIDs.
+One root-managed IPv4 network namespace serves all preview generations. Its
+veth and nftables rules deny unsolicited IP ingress and local/private egress;
+the only local exception is TCP port 443 on the public edge for OIDC. No
+Caddy site may grant trust based on source address. Preview-to-preview IP
+and abstract socket isolation is not a goal. The mount view hides host
+pathname sockets and other generations' backend sockets, and the relay
+cannot transfer file descriptors between peers.
+The VM check is `nix build .#checks.x86_64-linux.myparcelle-preview`; the
+deployed receiver's credential-free proof remains required before admitting
+normal previews.
+
 Source delivery does not authorize activation: any future activation needs
 an independently reviewed service-disruption plan.
 
@@ -168,7 +184,9 @@ declares four identically sized ephemeral runners under a local
 `ci-01`, `ci-01-heavy` and `ci-01-small`; PR and merge-group jobs can use the
 first available matching slot. Each slot has a 2.5 GiB engine and no CPU
 pinning (cgroup weights share the account's 11-core quota); each
-runner gets `GATE_CORES=3` so four concurrent jobs size their workers for the
+runner uses the shared CPU budget. All ci-01 slots also carry `ci-01-host`
+so jobs with write credentials stay on the dedicated CI host.
+Each runner gets `GATE_CORES=3` so four concurrent jobs size their workers for the
 12 vCPUs together, not 12 each. Runner containers have no memory limit of their own
 (the application under test reads its cgroup limit and refuses heavy work near it);
 the account's 29 GiB slice bounds them together (four browser jobs are about 23 GiB).

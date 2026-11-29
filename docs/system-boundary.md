@@ -108,14 +108,24 @@ user session. Recovery is `wsl --shutdown` followed by starting
 `atyrode-nixos` first; keep other distributions free of logon autostart
 launchers so the managed guest boots alone.
 
-Optional myParcelle merge-queue capacity: as `alex`, run `ci-burst on`,
+Optional myParcelle CI capacity: as `alex`, run `ci-burst on`,
 `ci-burst status`, or `ci-burst off` (best-effort drain) without sudo.
+Checked-in read-only PR, merge-group, and scheduled jobs use `ci-shared`
+on WSL or ci-01. Jobs with protected credentials and old workflow reruns
+remain on dedicated hosts. Fork PRs are disabled; a same-repo PR can
+change its workflow and request a write-scoped job token. Labels are
+placement, not an access-control gate.
+The configurable pool defaults to at most three slots. Each reserves
+three logical CPUs, 10 GiB RAM without swap, and a fixed 16 GiB disk slice.
+Admission reserves two logical CPUs, 5 GiB guest RAM, and 15 GiB native disk
+in addition to the job slices (63 GiB free for three workers). The offline
+verifier can expand the original store without moving its control filesystem.
+If rolling back to an older generation that cannot use it, leave burst off.
 The root-only verifier must first pass isolation checks and clone a public
 repository with the bundled JavaScript action runtime. ci-01 serves the queue
-with WSL off. Off stops new registrations and waits
-for busy jobs, but a runner acquiring its job just as the idle check runs can
-fail that merge-group check. Shutting down the PC also fails its in-flight
-jobs. Re-arm an affected pull request in the merge queue.
+with WSL off. Off stops new registrations and waits for busy jobs, but a job
+acquired just as the idle check runs can fail. Shutting down the PC also
+fails its in-flight jobs. Re-arm an affected pull request in the merge queue.
 While the pool is enabled or draining, `atyrode apply` on WSL refuses to
 switch generations. Wait for `ci-burst off` to finish before applying;
 non-mutating previews still work.

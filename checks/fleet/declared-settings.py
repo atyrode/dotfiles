@@ -253,6 +253,13 @@ fi'''
     assert f"warning: {omp}" in failed.stderr and "(no terminal)" in failed.stderr
     assert 'theme: "fixture" -> ' in failed.stderr and "Apply these declared settings?" not in failed.stderr
     assert omp.read_text() == "{broken" and json.loads(config.read_text())["theme"] != "fixture"
+
+    config.write_text('{"theme":"detached"}')
+    detached = subprocess.run([*invocation, "apply"], capture_output=True, text=True, timeout=5,
+                              env=dict(os.environ, apply_job_live="false", _ATYRODE_TEST_TTY="1"))
+    assert detached.returncode == 1 and 'theme: "detached" -> ' in detached.stderr
+    assert "Apply these declared settings?" not in detached.stderr
+    assert json.loads(config.read_text())["theme"] != "detached"
     assert not Path(os.environ["XDG_STATE_HOME"]).exists()
 
 

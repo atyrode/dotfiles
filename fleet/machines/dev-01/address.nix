@@ -26,4 +26,11 @@
   ipv6 = "2a0a:4cc0:80:41e4:e4fa:afff:fef1:7b6a";
   ipv6PrefixLength = 64;
   ipv6Gateway = "fe80::1";
+
+  # Routed preview namespace: these addresses never leave this host un-NATed.
+  previewIPv4 = {
+    subnet = "10.254.253.0/30";
+    gateway = "10.254.253.1";
+    guest = "10.254.253.2";
+  };
 }

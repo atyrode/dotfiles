@@ -429,13 +429,19 @@ canary_stats() {
 }
 
 verify_worker_resources() {
-    local slot=$1 unit cgroup source engine_pid dind_pid worker_pid pid path root
+    local slot=$1 unit cgroup quota period source engine_pid dind_pid worker_pid pid path root
     unit=$(engine_unit "$slot")
     cgroup=$(systemctl show -p ControlGroup --value "$unit")
     [[ -n $cgroup && -d /sys/fs/cgroup$cgroup ]] || fail 'engine cgroup missing'
     [[ $(<"/sys/fs/cgroup$cgroup/memory.max") == 6442450944 &&
        $(<"/sys/fs/cgroup$cgroup/memory.swap.max") == 0 ]] ||
         fail 'engine effective memory/swap limits mismatch'
+    read -r quota period <"/sys/fs/cgroup$cgroup/cpu.max"
+    [[ $quota =~ ^[0-9]+$ && $period =~ ^[0-9]+$ ]] &&
+        (( period > 0 && quota == 3 * period )) ||
+        fail 'engine effective CPU quota is not 300%'
+    [[ $(<"/sys/fs/cgroup$cgroup/pids.max") == 4096 ]] ||
+        fail 'engine effective task limit is not 4096'
     engine_pid=$(systemctl show -p MainPID --value "$unit")
     [[ $engine_pid =~ ^[1-9][0-9]*$ ]] || fail 'engine PID is missing'
     [[ $(awk '$1 == "Max" && $2 == "core" && $3 == "file" && $4 == "size" {print $5, $6}' "/proc/$engine_pid/limits") == '0 0' ]] ||
@@ -457,7 +463,7 @@ verify_worker_resources() {
     source=$(findmnt --mountpoint "/var/lib/$prefix-engine-$slot" --noheadings --output SOURCE)
     [[ $source =~ ^/dev/loop[0-9]+$ && $(blockdev --getsize64 "$source") == "$((slot_kib * 1024))" ]] ||
         fail 'worker storage is not a fixed-size loop slice'
-    printf '%s\n' 'PASS: effective cgroup memory and no-swap limits, mount boundary and fixed slice'
+    printf '%s\n' 'PASS: effective CPU, task, memory and no-swap limits, mount boundary and fixed slice'
 }
 
 core_files() {

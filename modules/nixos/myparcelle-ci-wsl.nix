@@ -147,11 +147,7 @@ let
         [[ $number -gt 0 && ! -e $image && ! -L $image ]]
         next=$(mktemp /var/lib/${prefix}/.store.XXXXXX)
         loop=
-        cleanup() {
-          if [[ -n $loop ]]; then losetup --detach "$loop"; fi
-          rm -f -- "$next"
-        }
-        trap cleanup EXIT
+        trap 'if [[ -n $loop ]]; then losetup --detach "$loop"; fi; rm -f -- "$next"' EXIT
         fallocate --length "$((control_bytes + number * slot_bytes))" -- "$next"
         loop=$(losetup --find --show --sizelimit "$control_bytes" "$next")
         mkfs.ext4 -E nodiscard,lazy_itable_init=0,lazy_journal_init=0 -q -F "$loop"

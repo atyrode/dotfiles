@@ -252,7 +252,12 @@ let
       inherit name;
       inherit (host) capabilities system;
     }
-    ++ [ (mkHostIdentityModule { inherit host name; }) ];
+    ++ [ (mkHostIdentityModule { inherit host name; }) ]
+    ++ lib.optional (builtins.elem name [
+      "macbook"
+      "dev-01"
+      "wsl"
+    ]) (import ../modules/home/tern { windows = name == "wsl"; });
 in
 {
   inherit

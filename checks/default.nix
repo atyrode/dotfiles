@@ -329,6 +329,15 @@ let
     };
     get-entrypoint = import ./atyrode/get-sh.nix { inherit pkgs; };
     omp-seed = import ./omp/omp-seed.nix { inherit pkgs; };
+    tern-seed = import ./fleet/tern-seed.nix {
+      inherit
+        hosts
+        lib
+        pkgs
+        system
+        ;
+      hostConfigs = canonicalDarwinConfigs // canonicalNixosConfigs;
+    };
     home-evaluation = homeEvaluation;
     host-registry = registryCheck;
     shell-surface = import ./fleet/shell-surface.nix {

@@ -97,63 +97,15 @@ file_digest() {
   fi
 }
 
-# Classify every seed leaf against the live config and the last-applied
-# snapshot. Arrays are atomic leaves; path segments are always object keys
-# because the seed never indexes into arrays. A leaf whose intermediate
-# path is blocked by a local scalar, null or array is drift, never a write —
-# setpath would otherwise error (or the merge would destroy the local
-# value), so blocked leaves must not reach the set list.
 classify() {
   local live_json="$1" seed_json="$2" snap_json="$3"
   jq -n \
     --argjson live "$live_json" \
     --argjson seed "$seed_json" \
     --argjson snap "$snap_json" \
-    --argjson decisions "$decisions_json" '
-    def leafpaths:
-      [ paths as $p
-        | select((($p | map(type) | any(. == "number")) | not)
-                 and ((getpath($p) | type) != "object"))
-        | $p ];
-    def haspath($p):
-      try (reduce ($p[:-1])[] as $k (.; .[$k]) | (type == "object") and has($p[-1]))
-      catch false;
-    def localstate($p):
-      reduce range(0; $p | length) as $i (
-        {present: true, value: ., blocked: null};
-        if .blocked != null or (.present | not) then .
-        elif (.value | type) != "object" then .blocked = $p[:$i]
-        elif (.value | has($p[$i])) then .value = .value[$p[$i]]
-        else .present = false | .value = null
-        end
-      );
-    ($seed | leafpaths) as $paths
-    | reduce $paths[] as $p (
-        {set: [], drift: [], insync: []};
-        ($seed | getpath($p)) as $s
-        | ($live | localstate($p)) as $state
-        | ($live | haspath($p)) as $lh
-        | ($snap | haspath($p)) as $sh
-        | (if $lh then ($live | getpath($p)) else null end) as $l
-        | (if $sh then ($snap | getpath($p)) else null end) as $v0
-        | {path: $p, key: ($p | join(".")), live: $l, seed: $s, localState: $state} as $d
-        | if $state.blocked != null
-          then .drift += [$d + {reason: "blocked-by-local-value"}]
-          elif ($lh | not) and ($sh | not) and (any($decisions[]; .path == $p and .localState == $state) | not)
-          then .set += [{path: $p, key: ($p | join(".")), to: $s, reason: "new"}]
-          elif ($lh | not)
-          then .drift += [$d + {reason: "deleted-locally"}]
-          elif $l == $s
-          then .insync += [{key: ($p | join("."))}]
-          elif any($decisions[]; .path == $p and .localState == $state)
-          then .drift += [$d + {reason: "local-edit"}]
-          elif $sh and ($l == $v0)
-          then .set += [{path: $p, key: ($p | join(".")), from: $l, to: $s, reason: "seed-updated"}]
-          else .drift += [$d + {reason: "local-edit"}]
-          end
-      )
-    | .accepted = [.drift[] | select(. as $d | $decisions | index($d))]
-    | .drift -= .accepted'
+    --argjson decisions "$decisions_json" \
+    "$(cat "${ATYRODE_SEED_CLASSIFIER:?the seed classifier was not provided}")
+      classify(\$live; \$seed; \$snap; \$decisions)"
 }
 
 # Atomically replace the target with the rendered JSON document. Refuses

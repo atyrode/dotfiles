@@ -64,6 +64,10 @@ let
   mismatchedWslLauncher = developmentAtyrode.override {
     ternWorkspace = withWindowsPublicKey mismatchedWindowsKey;
   };
+  enrolledWindowsKey = builtins.concatStringsSep "" (builtins.genList (_: "0") 42) + "4=";
+  enrolledWslLauncher = developmentAtyrode.override {
+    ternWorkspace = withWindowsPublicKey enrolledWindowsKey;
+  };
   wslCandidate = pkgs.runCommand "fixture-wsl-generation-with-atyrode" { } ''
     mkdir -p "$out/etc/systemd/system" "$out/etc/systemd/user" \
       "$out/etc/profiles/per-user" "$out/etc/atyrode"
@@ -194,7 +198,7 @@ pkgs.runCommand "check-atyrode-apply"
       grep -qF ATYRODE_NIX_ENV "$TMPDIR/prod-guard.err" \
         || { echo "production $prod_cmd refusal must name the offending override" >&2; exit 1; }
     done
-    for override in ATYRODE_SYSTEMD_RUN ATYRODE_SYSTEMCTL ATYRODE_FETCH ATYRODE_TERN_TUNNEL; do
+    for override in ATYRODE_SYSTEMD_RUN ATYRODE_SYSTEMCTL ATYRODE_FETCH ATYRODE_TERN_TUNNEL ATYRODE_TERN_SETTINGS; do
       set +e
       env -u ATYRODE_NH -u ATYRODE_NIX_ENV -u ATYRODE_GIT -u ATYRODE_GEN_PROFILE \
         "$override=/bin/true" ${productionAtyrode}/bin/atyrode apply --plan \
@@ -1415,7 +1419,7 @@ pkgs.runCommand "check-atyrode-apply"
     export _ATYRODE_TEST_WSL=1
     export TUNNEL_LOG="$TMPDIR/tunnel.log"
     export TUNNEL_STATE="$TMPDIR/tunnel-installed"
-    export TUNNEL_PUBLIC_KEY="$(printf '%043d=' 4)"
+    export TUNNEL_PUBLIC_KEY='${enrolledWindowsKey}'
     cat > "$TMPDIR/tunnel-fixture" <<'EOF'
     #!${pkgs.runtimeShell}
     set -eu
@@ -1424,6 +1428,8 @@ pkgs.runCommand "check-atyrode-apply"
     expectedKey='${builtins.toJSON ternWorkspace.peers.windows.publicKey}'
     if [[ "$1" == '${mismatchedWslLauncher}/libexec/atyrode/windows/tern-tunnel.exe' ]]; then
       expectedKey='${builtins.toJSON mismatchedWindowsKey}'
+    elif [[ "$1" == '${enrolledWslLauncher}/libexec/atyrode/windows/tern-tunnel.exe' ]]; then
+      expectedKey='${builtins.toJSON enrolledWindowsKey}'
     fi
     jq -e \
       --arg address '${ternWorkspace.peers.windows.address}' \
@@ -1457,12 +1463,35 @@ pkgs.runCommand "check-atyrode-apply"
         status=configured
       fi
     fi
-    jq -nc --arg status "$status" --arg key "$TUNNEL_PUBLIC_KEY" '
-      {status:$status,publicKey:(if $status == "configured" then $key else null end),enrolled:false,detail:$status}'
+    jq -nc --arg status "$status" --arg key "$TUNNEL_PUBLIC_KEY" --argjson expected "$expectedKey" '
+      {status:$status,publicKey:(if $status == "configured" then $key else null end),
+        enrolled:($status == "configured" and $expected == $key),detail:$status}'
     if [[ "$status" == blocked || ("$2" == Apply && "$status" == inspect) ]]; then exit 1; fi
     EOF
     chmod +x "$TMPDIR/tunnel-fixture"
     export ATYRODE_TERN_TUNNEL="$TMPDIR/tunnel-fixture"
+    cat > "$TMPDIR/tern-settings-fixture" <<'EOF'
+    #!${pkgs.runtimeShell}
+    set -euo pipefail
+    [[ "''${TERN_SETTINGS_UNREADABLE:-0}" != 1 ]] || exit 1
+    if [[ "$1" == status ]]; then
+      if [[ -f "$TMPDIR/native-tern-settings" ]]; then
+        printf '%s\n' '{"pending":[],"drift":[],"accepted":[],"plugin":{"status":"configured"}}'
+      else
+        printf '%s\n' '{"pending":[{"key":"theme","reason":"new","to":"Dark"}],"drift":[],"accepted":[],"plugin":{"status":"missing"}}'
+      fi
+    else
+      test "$1" = apply
+      if [[ "''${TERN_SETTINGS_NEEDS_RECOVERED_PATH:-0}" == 1 ]]; then
+        test "$WSLPATH" = "$TMPDIR/recovered-windows"
+        command -v tern-interop-fixture.exe >/dev/null
+      fi
+      touch "$TMPDIR/native-tern-settings"
+      printf '%s\n' '{"applied":[{"key":"theme","reason":"new","to":"Dark"}],"drift":[],"accepted":[],"plugin":{"status":"configured"}}'
+    fi
+    EOF
+    chmod +x "$TMPDIR/tern-settings-fixture"
+    export ATYRODE_TERN_SETTINGS="$TMPDIR/tern-settings-fixture"
     rm -f "$WINGET_STATE/twilight" "$WINGET_STATE/stable" "$WINGET_STATE/jetbrains-nerd-font" "$WINGET_STATE/wireguard"
     export _ATYRODE_TEST_HOSTNAME=wsl
     : > "$WINGET_LOG"
@@ -1502,12 +1531,15 @@ pkgs.runCommand "check-atyrode-apply"
       and .tunnel.status == "missing"
       and (.tunnel.enrolled | not)
       and .tunnel.publicKey == null
+      and .settings.plugin.status == "missing"
+      and [.settings.pending[].key] == ["theme"]
     ' <<<"$windows_plan" >/dev/null \
       || { echo "Windows plan contract is wrong: $windows_plan" >&2; exit 1; }
     test ! -e "$WINGET_STATE/twilight"
     test ! -e "$WINGET_STATE/jetbrains-nerd-font"
     test ! -e "$WINGET_STATE/wireguard"
     test ! -e "$TUNNEL_STATE"
+    test ! -e "$TMPDIR/native-tern-settings"
     grep -q '^Apply ' "$TUNNEL_LOG" && false
     grep -qF 'list --id Zen-Team.Zen-Browser.Twilight --exact --accept-source-agreements --disable-interactivity' \
       "$WINGET_LOG"
@@ -1688,6 +1720,23 @@ pkgs.runCommand "check-atyrode-apply"
     grep -qF "${mismatchedWslLauncher}/libexec/atyrode/windows/tern-tunnel.exe" "$TUNNEL_LOG" && false
     grep -Fx "os switch ${wslCandidate} --diff always" "$TMPDIR/nh-activations" >/dev/null
     test ! -e "$TMPDIR/clan-args"
+
+    # An unreadable native Tern preference file is not a guest-switch gate.
+    # The existing packages and tunnel still reconcile, then apply reports
+    # its incomplete Windows phase without claiming settings convergence.
+    rm -f "$TMPDIR/nh-activations" "$WINGET_STATE/twilight"
+    : > "$TUNNEL_LOG"
+    bad_profile_status=0
+    bad_profile="$(TERN_SETTINGS_UNREADABLE=1 WANT_WSL_SWITCH_FIRST=1 \
+      atyrode apply wsl --repo "$HOME/nix-dotfiles" --json)" || bad_profile_status=$?
+    test "$bad_profile_status" = 70
+    jq -se 'length == 1 and (.[0] |
+      .windowsPlan.ready and .windowsPlan.canApply and .windowsPlan.settings.status == "unknown"
+      and .windowsResult.nativeConverged and (.windowsResult.settingsConverged | not))' \
+      <<<"$bad_profile" >/dev/null
+    grep -Fx "os switch ${wslCandidate} --diff always" "$TMPDIR/nh-activations" >/dev/null
+    grep -q '^Apply ' "$TUNNEL_LOG"
+    test -f "$WINGET_STATE/twilight"
     # A spoke applies a published revision, not a checkout: the key is read
     # from the flake's fetched tree -- the bytes nh builds -- and never from
     # whatever ~/nix-dotfiles happens to hold. Here the checkout is stale
@@ -1873,14 +1922,46 @@ pkgs.runCommand "check-atyrode-apply"
     test ! -e "$WINGET_STATE/twilight"
     grep -q '^Apply ' "$TUNNEL_LOG" && false
 
+    # A broken UI settings file cannot prevent an independently authorized
+    # repair of the missing native WireGuard client or the existing tunnel.
+    rm -f "$WINGET_STATE/wireguard" "$TMPDIR/native-tern-settings"
+    : > "$WINGET_LOG"
+    unreadable_status=0
+    unreadable="$(TERN_SETTINGS_UNREADABLE=1 atyrode windows apply wsl --json)" ||
+      unreadable_status=$?
+    test "$unreadable_status" = 69
+    jq -e '.ready and .canApply and .nativeConverged and .tunnel.status == "configured"
+      and .settings.status == "unknown" and (.settingsConverged | not)' <<<"$unreadable" >/dev/null
+    test "$(awk '/^install / { print $3 }' "$WINGET_LOG")" = \
+      "$(printf '%s\n' WireGuard.WireGuard Zen-Team.Zen-Browser.Twilight)"
+    grep -q '^Apply ' "$TUNNEL_LOG"
+    test ! -e "$TMPDIR/native-tern-settings"
+    rm -f "$WINGET_STATE/twilight"
+
     rm -f "$WINGET_STATE/wireguard"
     : > "$WINGET_LOG"
     repaired="$(atyrode windows apply wsl --json)"
-    jq -e --arg key "$TUNNEL_PUBLIC_KEY" '.nativeConverged and .tunnel.publicKey == $key' \
+    jq -e --arg key "$TUNNEL_PUBLIC_KEY" '.nativeConverged and .tunnel.publicKey == $key
+      and .settings.plugin.status == "configured" and [.settings.applied[].key] == ["theme"]' \
       <<<"$repaired" >/dev/null
+    test -f "$TMPDIR/native-tern-settings"
     test "$(awk '/^install / { print $3 }' "$WINGET_LOG")" = \
       "$(printf '%s\n' WireGuard.WireGuard Zen-Team.Zen-Browser.Twilight)"
     test ! -e "$TMPDIR/nh-activations"
+
+    # Enrollment and package/tunnel convergence do not excuse a failed
+    # settings step. The tunnel still reconciles and keeps its enrollment.
+    : > "$TUNNEL_LOG"
+    : > "$WINGET_LOG"
+    enrolled_status=0
+    enrolled_unreadable="$(TERN_SETTINGS_UNREADABLE=1 \
+      ${enrolledWslLauncher}/bin/atyrode windows apply wsl --json)" || enrolled_status=$?
+    test "$enrolled_status" = 69
+    jq -e '.ready and .canApply and .nativeConverged and .tunnel.enrolled
+      and .settings.status == "unknown" and (.settingsConverged | not) and (.converged | not)' \
+      <<<"$enrolled_unreadable" >/dev/null
+    grep -q '^Apply ' "$TUNNEL_LOG"
+    grep -q '^install ' "$WINGET_LOG" && false
 
     # A native collision (even with a valid nonzero report) or unreadable
     # native status stops before any guest or Windows mutation.
@@ -1975,8 +2056,27 @@ pkgs.runCommand "check-atyrode-apply"
     : > "$TUNNEL_LOG"
     mv "$XDG_CONFIG_HOME/atyrode/host.json" "$TMPDIR/host.json.before-worker"
     printf '%s\n' '{"id":"alex-x86_64-linux-wsl"}' > "$XDG_CONFIG_HOME/atyrode/host.json"
-    printf '#!${pkgs.runtimeShell}\nexit 0\n' > "$TMPDIR/bin/cmd.exe"
-    chmod +x "$TMPDIR/bin/cmd.exe"
+    mkdir -p "$TMPDIR/recovered-windows"
+    cat > "$TMPDIR/bin/cmd.exe" <<'EOF'
+    #!${pkgs.runtimeShell}
+    if [[ "$*" == "/d /u /c path" ]]; then
+      ${pkgs.python3.interpreter} -c 'import sys; sys.stdout.buffer.write("PATH=C:\\Fixture\r\n".encode("utf-16-le"))'
+    fi
+    EOF
+    cat > "$TMPDIR/bin/wslpath" <<'EOF'
+    #!${pkgs.runtimeShell}
+    test "$*" = '-u C:\Fixture' || exit 1
+    printf '%s\n' "$TMPDIR/recovered-windows"
+    EOF
+    printf '#!${pkgs.runtimeShell}\nexit 0\n' > "$TMPDIR/recovered-windows/tern-interop-fixture.exe"
+    chmod +x "$TMPDIR/bin/cmd.exe" "$TMPDIR/bin/wslpath" \
+      "$TMPDIR/recovered-windows/tern-interop-fixture.exe"
+    env -u WSLPATH -u ATYRODE_WINGET TERN_SETTINGS_NEEDS_RECOVERED_PATH=1 \
+      atyrode windows apply wsl --json > "$TMPDIR/windows-recovered-path.out"
+    jq -e '.nativeConverged and .settings.status == "readable"' \
+      "$TMPDIR/windows-recovered-path.out" >/dev/null
+    : > "$WINGET_LOG"
+    : > "$TUNNEL_LOG"
     set +e
     env -u ATYRODE_WINGET \
       WSLPATH="$TMPDIR/bin" \
@@ -2013,7 +2113,7 @@ pkgs.runCommand "check-atyrode-apply"
     grep -qF '(exit 45)' "$TMPDIR/windows-query-error.err"
     grep -qF 'install --id' "$WINGET_LOG" && false
 
-    unset ATYRODE_WINGET ATYRODE_TERN_TUNNEL WINGET_LOG WINGET_STATE TUNNEL_LOG TUNNEL_STATE TUNNEL_PUBLIC_KEY _ATYRODE_TEST_WSL
+    unset ATYRODE_WINGET ATYRODE_TERN_TUNNEL ATYRODE_TERN_SETTINGS WINGET_LOG WINGET_STATE TUNNEL_LOG TUNNEL_STATE TUNNEL_PUBLIC_KEY _ATYRODE_TEST_WSL
     export ATYRODE_TEST_CANDIDATE="$before_wsl_candidate"
     export _ATYRODE_TEST_HOSTNAME=fixture-linux
     printf '%s\n' development-x86_64-linux > "$XDG_STATE_HOME/atyrode/dotfiles-config"

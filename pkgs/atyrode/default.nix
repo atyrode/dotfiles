@@ -89,6 +89,7 @@ let
   # Keep the native helper in that platform's CLI package for conformance too.
   buildsTernTunnel = stdenvNoCC.hostPlatform.system == "x86_64-linux";
   ternTunnel = callPackage ./windows { };
+  ternSettings = callPackage ../../modules/home/tern/package.nix { platform = "windows"; };
   ternTunnelManifest = builtins.toFile "atyrode-tern-tunnel.json" (
     builtins.toJSON {
       inherit (ternWorkspace)
@@ -314,6 +315,9 @@ stdenvNoCC.mkDerivation {
       --replace-fail '@test_hooks@' '${if enableTestHooks then "1" else "0"}' \
       --replace-fail '@tools@' '${tools}' \
       --replace-fail '@windows_packages@' '${windowsPackageInventory}' \
+      --replace-fail '@windows_tern_seed@' '${
+        lib.optionalString (buildsTernTunnel || enableTestHooks) (lib.getExe ternSettings)
+      }' \
       --replace-fail '@windows_tunnel_exe@' "$out/libexec/atyrode/windows/tern-tunnel.exe"
     wrapProgram "$out/bin/atyrode" \
       --prefix PATH : ${

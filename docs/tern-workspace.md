@@ -8,6 +8,67 @@ When the last client leaves an empty workspace, Tern can shut down cleanly. Syst
 
 The workspace runs as `tern-workspace`, not the SSH administrator. Its writable home is `/var/lib/tern-workspace`, not `/home/alex`. Clone projects and authorize development tools in that account through their normal login flows; do not copy another account's sessions. Loss of this disk is not a reconnect: protect the workspace home with an appropriately private backup if recovery is required. [Stencil Tern](https://stencil.so/tern#everywhere) is a closed beta, not FOSS. WireGuard and Caddy are self-hosted; Tern's default web client fetches a versioned, integrity-checked WebAssembly asset from `build.stencil.so`. This setup is not a promise of offline operation or zero vendor contact.
 
+## Shared desktop settings and quota widget
+
+Edit [the shared JSON](../modules/home/tern/settings.json) to change a default.
+For an exception, set the key under `darwin`, `linux` or `windows` in
+[the overrides](../modules/home/tern/overrides.nix). Objects merge by key;
+arrays such as `widgets` are replaced in full. An override should contain
+only the values the platform needs to change.
+
+Apply seeds the primary user's real, writable `settings.json`:
+
+| Target | File | Delivery |
+|---|---|---|
+| macOS (`macbook`) | `~/Library/Application Support/Tern/settings.json` | Home Manager activation |
+| Linux (`dev-01`, `wsl`) | `$XDG_CONFIG_HOME/tern/settings.json` (default `~/.config/tern/settings.json`) | Home Manager activation |
+| Native Windows | `%APPDATA%\Tern\settings.json` | `atyrode windows apply` from NixOS-WSL; `atyrode windows plan` previews without writing |
+
+Keys that the repository does not declare stay untouched. Once seeded,
+unchanged values follow new defaults; local edits and deletions are kept and
+reported. When a pre-existing value differs from a default on first apply,
+that also counts as a local choice. A custom `TERN_CONFIG_DIR` is outside
+these managed profiles. No endpoint, identity file, token or daemon is changed.
+
+`atyrode apply` reports drift and offers a review for the primary user's
+profile when interactive. The Windows phase shows its separate native report.
+If Tern's local file is malformed or read-only, the user activation warns and
+leaves it intact. Fix the JSON or restore writability, then rerun the seeder.
+
+Use `atyrode-tern-seed status` to inspect pending changes and drift; use
+`atyrode-tern-seed resolve` to review each changed value and keep it or restore
+the current default. `resolve --reset-all` also resets previously reviewed
+choices. From the WSL guest, add the `-windows` suffix to the seeder command
+name to review the native profile. Review stays local: a keep is valid for
+that value and default, not an override for other machines. The last-applied
+snapshot, review decisions and drift report are in `atyrode/tern-seed` under
+`$XDG_STATE_HOME` (default `~/.local/state`) or Windows `%LOCALAPPDATA%`.
+
+The `omp-quota` package is content-pinned in the
+[seed package](../modules/home/tern/package.nix). macOS and Linux write
+`plugins/omp-quota.path` pointing at the read-only package; Windows copies
+the package into `plugins\omp-quota`. A differing existing package or
+development link is preserved and reported, not replaced. To switch to the
+repository package, move the local entry aside while Tern is closed and
+apply again. Keeping it in place does not prevent settings from being seeded.
+The plugin step requires the Tern config directory and its parent to be on the same filesystem.
+Activation does not reload plugins or restart Tern; a running daemon may
+continue using the settings and plugins it already loaded.
+
+The Windows runner tests the native profile files and package publication,
+not the deployed WSL-to-DrvFS path. The Linux CLI fixture substitutes the
+settings helper. The first `atyrode windows plan` on the real host verifies
+profile discovery and reading over that path; an authorized apply is needed
+to verify writing there.
+
+The `omp-quota/usage` widget invokes `omp` where the session daemon runs,
+not on the desktop displaying it. The separate `tern-workspace` account on
+`dev-01` is intentionally not seeded; its hosted sessions do not gain this
+plugin from the primary user's activation. Native Windows also needs `omp`
+on its own daemon host for quota data; the widget's display without `omp`
+and Windows rendering of `material`, `opacity`, `blur` and
+`system_traffic_lights` have not been verified on hardware.
+
 ## First provision
 
 1. **Name and certificate.** Create a DNS-only A record for `tern.tyrode.dev` using `serverAddress` from the [dev-01 overlay addresses](../fleet/machines/dev-01/tern-network.json). From the checkout root, print the value with `jq -r '.serverAddress' fleet/machines/dev-01/tern-network.json`. No proxy, public-address A, or AAAA. `dev-01.tyrode.dev` must still resolve publicly: it is the WireGuard endpoint, not the private website. Issue a dedicated Cloudflare API token with Zone:Read and DNS:Edit restricted to the DNS-01 validation zone. To avoid granting write access to the primary zone, delegate `_acme-challenge.tern.tyrode.dev` by CNAME into a separately managed zone and scope the token there. Where the server has a stable egress IP, restrict the token to it. In an authorized writable checkout, enter the token only at the hidden prompt:

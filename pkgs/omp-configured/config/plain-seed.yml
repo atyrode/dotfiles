@@ -16,20 +16,21 @@ bash:
   patterns:
     - match: "*git *--no-veri*"
       approval: deny
-    # Commit's short no-verify flag, including common flag bundles.
-    - match: "*git *commit* -n*"
+    # Match short no-verify flag prefixes immediately after commit so the glob
+    # cannot stretch from commit to a flag in a later command.
+    - match: "*git *commit -n*"
       approval: deny
-    - match: "*git *commit* -an*"
+    - match: "*git *commit -an*"
       approval: deny
-    - match: "*git *commit* -sn*"
+    - match: "*git *commit -sn*"
       approval: deny
-    - match: "*git *commit* -qn*"
+    - match: "*git *commit -qn*"
       approval: deny
-    - match: "*git *commit* -vn*"
+    - match: "*git *commit -vn*"
       approval: deny
-    - match: "*git *commit* -asn*"
+    - match: "*git *commit -asn*"
       approval: deny
-    - match: "*git *commit* -san*"
+    - match: "*git *commit -san*"
       approval: deny
     # Git keys are case-insensitive; the shell globs are not.
     - match: "*git *-c*.hooksPath*"

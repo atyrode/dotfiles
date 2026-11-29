@@ -105,6 +105,18 @@ user session. Recovery is `wsl --shutdown` followed by starting
 `atyrode-nixos` first; keep other distributions free of logon autostart
 launchers so the managed guest boots alone.
 
+Optional myParcelle merge-queue capacity: `sudo ci-burst on` (only after the
+local isolation verifier passes) or `sudo ci-burst off` (best-effort drain);
+ci-01 serves the queue with WSL off. Off stops new registrations and waits
+for busy jobs, but a runner acquiring its job just as the idle check runs can
+fail that merge-group check. Shutting down the PC also fails its in-flight
+jobs. Re-arm an affected pull request in the merge queue.
+To resume an enabled toggle at Windows sign-in without a terminal, configure
+a Task Scheduler
+**At log on** task owned by the Windows user who owns `atyrode-nixos`, with
+program `wsl.exe` and arguments
+`-d atyrode-nixos -u root --exec /run/current-system/sw/bin/ci-burst resume`.
+
 ## Installed is not operational
 
 Package presence proves only that a program can be invoked. Operational

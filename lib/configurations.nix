@@ -47,6 +47,11 @@ let
   # identity, and no place on the fleet overlay.
   ciMachineModules = [ ../modules/shared/clan-machine.nix ];
 
+  fleetKnownHosts = lib.mapAttrs (_: host: {
+    hostNames = [ "${host.hostname}.${overlayInstance}" ];
+    publicKey = host.sshHostPublicKey;
+  }) (lib.filterAttrs (_: host: host ? sshHostPublicKey) hosts);
+
   # Home Manager inside a NixOS machine of this fleet: the package overlay
   # reads this flake's own registry, so no machine restates it.
   dotfilesHomeNixosModule =
@@ -57,6 +62,7 @@ let
         home-manager.useGlobalPkgs = lib.mkDefault true;
         home-manager.useUserPackages = lib.mkDefault true;
         nixpkgs.overlays = [ (mkPackageOverlay { hostRegistry = hosts; }) ];
+        programs.ssh.knownHosts = fleetKnownHosts;
         nixpkgs.config.allowUnfreePredicate = lib.mkDefault (
           package: builtins.elem (lib.getName package) allowedUnfreePackages
         );
@@ -156,6 +162,7 @@ let
       darwinModule
       {
         nixpkgs.hostPlatform = host.system;
+        programs.ssh.knownHosts = fleetKnownHosts;
         nixpkgs.overlays = [ agentToolsOverlay ];
         nixpkgs.config.allowUnfreePredicate =
           package: builtins.elem (lib.getName package) allowedUnfreePackages;

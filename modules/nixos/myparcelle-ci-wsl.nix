@@ -1,0 +1,430 @@
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+let
+  user = "myparcelle-ci-wsl";
+  uid = 941;
+  subIdStart = 265536;
+  subIdCount = 65536;
+  subIdEnd = subIdStart + subIdCount - 1;
+  maxSlots = 4;
+  prefix = "myparcelle-ci-wsl";
+  tokenFile = "/run/secrets/vars/myparcelle-ci-github-token/token";
+  reported = config.clan.core.vars.generators.myparcelle-ci-github-token.files.token.path;
+  inherit (import ./myparcelle-ci-images.nix) runnerImage dindImage;
+  ciAddress = import ../../fleet/machines/ci-01/address.nix;
+  devAddress = import ../../fleet/machines/dev-01/address.nix;
+  inherit (ciAddress) blockedJobIPv4;
+  address = import ../../fleet/machines/wsl/address.nix;
+  natProbe = builtins.head address.publicResolvers;
+  windowsOnLinkIPv4 = blockedJobIPv4 ++ address.windowsOnLinkAdditionalIPv4;
+  # ci-01 sampled peak: 4.27 GB combined job work/DinD (Keycloak).
+  # At 1.5x plus 5.78 GB of pinned outer images and filesystem overhead,
+  # use a 13 GiB hard slice. See the PR for the browser/typecheck readings.
+  slotDiskGiB = 13;
+
+  # This is an independent nft table, not a change to WSL's iptables firewall.
+  # Cover even IPv4-mapped connections at the packet layer and reject all IPv6.
+  # Only the NAT uplink is eligible, not the overlay or another host interface.
+  rules = pkgs.writeText "myparcelle-ci-wsl-egress.nft" ''
+    add table inet myparcelle_ci_wsl
+    flush table inet myparcelle_ci_wsl
+    add chain inet myparcelle_ci_wsl output { type filter hook output priority filter; policy accept; }
+    add counter inet myparcelle_ci_wsl deny_tcp
+    add counter inet myparcelle_ci_wsl deny_udp
+    add chain inet myparcelle_ci_wsl deny
+    add rule inet myparcelle_ci_wsl deny meta l4proto tcp counter name deny_tcp
+    add rule inet myparcelle_ci_wsl deny meta l4proto udp counter name deny_udp
+    add rule inet myparcelle_ci_wsl deny drop
+    add rule inet myparcelle_ci_wsl output meta skuid ${toString uid} meta nfproto ipv6 goto deny
+    add rule inet myparcelle_ci_wsl output meta skuid ${toString uid} ip daddr { ${
+      lib.concatStringsSep ", " (
+        blockedJobIPv4
+        ++ [
+          ciAddress.ipv4
+          devAddress.ipv4
+        ]
+        ++ address.blockedAdditionalIPv4
+      )
+    } } goto deny
+    add rule inet myparcelle_ci_wsl output meta skuid ${toString uid} oifname != "eth0" goto deny
+  '';
+
+  egress = pkgs.writeShellApplication {
+    name = "myparcelle-ci-wsl-egress";
+    runtimeInputs = [
+      pkgs.iproute2
+      pkgs.jq
+      pkgs.nftables
+    ];
+    text = ''
+      gateway=$(ip -j -4 route get ${natProbe} | jq -er '.[0] | select(.dev == "eth0") | .gateway')
+      [[ $gateway =~ ^(10|172\.(1[6-9]|2[0-9]|3[01])|192\.168)\.[0-9.]+$ ]]
+      nft -f ${rules}
+      # Use one pinned next hop for this UID. A new connected route in the
+      # guest's main routing table never becomes a path for a live worker.
+      # If the pinned route disappears, fall through to unreachable, not main.
+      table=${toString uid}
+      existing=$(ip -4 -j route show table all | jq -ce --arg t "$table" '[.[] | select((.table | tostring) == $t)]')
+      if [[ $existing == '[]' ]]; then
+        ip -4 route add table "$table" default via "$gateway" dev eth0 onlink
+      else
+        jq -e --arg gateway "$gateway" 'length == 1 and .[0].dst == "default" and .[0].dev == "eth0" and .[0].gateway == $gateway' <<<"$existing" >/dev/null
+      fi
+      for priority in 1942 1941; do
+        if [[ $priority == 1942 ]]; then verdict=(unreachable); else verdict=(lookup "$table"); fi
+        rule=$(ip -4 rule show priority "$priority")
+        if [[ -z $rule ]]; then
+          ip -4 rule add priority "$priority" uidrange "$table-$table" "''${verdict[@]}"
+        else
+          [[ $rule =~ ^$priority:[[:space:]]+from\ all\ uidrange\ $table-$table\ ''${verdict[*]}$ ]]
+        fi
+      done
+    '';
+  };
+
+  # Linux ignores RLIMIT_CORE=0 when core_pattern pipes to a userspace
+  # handler. Reject the WSL CI host IDs before invoking systemd-coredump.
+  coreFilter = pkgs.writeShellApplication {
+    name = "wsl-ci-core";
+    text = ''
+      crashing_uid=''${2:-}
+      if [[ $crashing_uid =~ ^[0-9]+$ ]] &&
+         (( crashing_uid == ${toString uid} ||
+            (crashing_uid >= ${toString subIdStart} && crashing_uid <= ${toString subIdEnd}) )); then
+        exit 0
+      fi
+      exec ${config.systemd.package}/lib/systemd/systemd-coredump "$@"
+    '';
+  };
+  corePattern = "|${lib.getExe coreFilter} %P %u %g %s %t %c %h %d %F %I";
+
+  # Only these files are visible to the outer rootless engine. In particular
+  # there is no root mount, /run/WSL socket, or directory containing drvfs.
+  engineRoot = pkgs.runCommand "myparcelle-ci-wsl-engine-root" { } ''
+    mkdir -p "$out"/{bin,dev/net,etc,nix/store,proc,run/{host,wrappers},sys,tmp,var/lib}
+    for slot in ${lib.concatStringsSep " " (map toString (lib.range 1 maxSlots))}; do
+      mkdir -p "$out/run/${prefix}-engine-$slot" "$out/var/lib/${prefix}-engine-$slot"
+    done
+    ln -s ${pkgs.runtimeShell} "$out/bin/sh"
+    ln -s /run "$out/var/run"
+    printf '127.0.0.1 localhost\n::1 localhost\n' > "$out/etc/hosts"
+    printf 'root:x:0:0:root:/root:/bin/sh\n${user}:x:${toString uid}:${toString uid}::/var/lib/%s:/bin/sh\n' ${prefix} > "$out/etc/passwd"
+    printf 'root:x:0:\n${user}:x:${toString uid}:\n' > "$out/etc/group"
+    printf 'hosts: files dns\npasswd: files\ngroup: files\n' > "$out/etc/nsswitch.conf"
+    printf '${user}:${toString subIdStart}:${toString subIdCount}\n' > "$out/etc/subuid"
+    cp "$out/etc/subuid" "$out/etc/subgid"
+    printf 'nameserver %s\n' ${lib.escapeShellArgs address.publicResolvers} > "$out/etc/resolv.conf"
+  '';
+  daemon = pkgs.writeShellApplication {
+    name = "myparcelle-ci-wsl-engine";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.docker
+    ];
+    text = ''
+      export HOME="$STATE_DIRECTORY"
+      export TMPDIR="$STATE_DIRECTORY/tmp"
+      export XDG_RUNTIME_DIR="$RUNTIME_DIRECTORY"
+      export DOCKERD_ROOTLESS_ROOTLESSKIT_NET=slirp4netns
+      export DOCKERD_ROOTLESS_ROOTLESSKIT_STATE_DIR="$STATE_DIRECTORY/rootlesskit"
+      export SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
+      export PATH=/run/wrappers/bin:$PATH
+      mkdir -p "$TMPDIR"
+      exec dockerd-rootless --host "unix://$RUNTIME_DIRECTORY/docker.sock" \
+        --data-root "$STATE_DIRECTORY/docker" --exec-root "$STATE_DIRECTORY/exec" \
+        --pidfile "$STATE_DIRECTORY/docker.pid" --ipv6=false --ip6tables=false --live-restore=false \
+        >>"$STATE_DIRECTORY/daemon.log" 2>&1
+    '';
+  };
+  storage = pkgs.writeShellApplication {
+    name = "myparcelle-ci-wsl-storage";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.e2fsprogs
+      pkgs.util-linux
+    ];
+    text = ''
+      action=$1
+      number=$2
+      [[ "$number" =~ ^[0-${toString maxSlots}]$ ]]
+      umask 077
+      install -d -m 0700 /run/${prefix} /var/lib/${prefix}
+      exec 9>/run/${prefix}/storage-lock
+      flock 9
+      image=/var/lib/${prefix}/jobs.img
+      control_bytes=$((64 * 1024 * 1024))
+      slot_bytes=$((${toString slotDiskGiB} * 1024 * 1024 * 1024))
+
+      if [[ $action == prepare ]]; then
+        [[ $number -gt 0 && ! -e $image && ! -L $image ]]
+        next=$(mktemp /var/lib/${prefix}/.store.XXXXXX)
+        loop=
+        trap 'if [[ -n $loop ]]; then losetup --detach "$loop"; fi; rm -f -- "$next"' EXIT
+        fallocate --length "$((control_bytes + number * slot_bytes))" -- "$next"
+        loop=$(losetup --find --show --sizelimit "$control_bytes" "$next")
+        mkfs.ext4 -E nodiscard,lazy_itable_init=0,lazy_journal_init=0 -q -F "$loop"
+        losetup --detach "$loop"
+        loop=
+        sync "$next"
+        mv -T -- "$next" "$image"
+        sync /var/lib/${prefix}
+        exit 0
+      fi
+
+      if [[ $number == 0 ]]; then
+        dir=/var/lib/${prefix}/control
+        offset=0
+        size=$control_bytes
+      else
+        dir="/var/lib/${prefix}-engine-$number"
+        offset=$((control_bytes + (number - 1) * slot_bytes))
+        size=$slot_bytes
+      fi
+      if mountpoint --quiet "$dir"; then umount -- "$dir"; fi
+      if [[ -f $image ]]; then
+        attached=$(losetup --list --noheadings --output NAME,OFFSET --associated "$image")
+        while read -r loop loop_offset; do
+          if [[ $loop_offset == "$offset" ]]; then losetup --detach "$loop"; fi
+        done <<<"$attached"
+      fi
+      [[ $action == start ]] || exit 0
+      [[ -f $image && ! -L $image && $(stat -c %s "$image") -ge $((offset + size)) ]]
+      loop=$(losetup --find --show --offset "$offset" --sizelimit "$size" "$image")
+      if [[ $number != 0 ]]; then
+        # Discard would punch holes in the fixed backing file and let the
+        # VHD allocate new extents on subsequent jobs. Never discard here.
+        mkfs.ext4 -E nodiscard,lazy_itable_init=0,lazy_journal_init=0 -q -F "$loop"
+      fi
+      mount -o nodev,nosuid,noatime -- "$loop" "$dir"
+      mount --make-private "$dir"
+      if [[ $number != 0 ]]; then chown ${toString uid}:${toString uid} "$dir"; fi
+      chmod 0700 "$dir"
+    '';
+  };
+  manager = pkgs.writeShellApplication {
+    name = "ci-burst";
+    runtimeInputs = with pkgs; [
+      coreutils
+      curl
+      docker
+      findutils
+      gawk
+      gnugrep
+      iproute2
+      jq
+      nftables
+      python3
+      systemd
+      util-linux
+    ];
+    text = ''
+      export WSL_CI_NAT_PROBE=${lib.escapeShellArg natProbe}
+      export WSL_CI_METADATA_IPV4=${lib.escapeShellArg address.metadataIPv4}
+      export WSL_CI_WINDOWS_ONLINK_IPV4=${lib.escapeShellArg (builtins.toJSON windowsOnLinkIPv4)}
+      exec ${lib.getExe pkgs.bash} -e -u -o pipefail ${./myparcelle-ci-wsl-control.sh} \
+        ${prefix} ${toString maxSlots} ${toString slotDiskGiB} \
+        ${
+          lib.escapeShellArgs [
+            runnerImage
+            dindImage
+            tokenFile
+          ]
+        } ${./myparcelle-ci-wsl-probe.sh} \
+        ${./myparcelle-ci-wsl-canary.py} ${
+          lib.escapeShellArgs [
+            ciAddress.ipv4
+            devAddress.ipv4
+          ]
+        } \
+        ${lib.getExe storage} ${
+          lib.escapeShellArgs [
+            (toString uid)
+            (toString subIdStart)
+            (toString subIdEnd)
+            corePattern
+          ]
+        } "$@"
+    '';
+  };
+in
+{
+  assertions = [
+    {
+      assertion = reported == "/no-such-path" || reported == tokenFile;
+      message = "WSL CI expects the per-machine GitHub minting token at ${tokenFile}.";
+    }
+  ];
+
+  clan.core.vars.generators.myparcelle-ci-github-token = {
+    prompts.token = {
+      description = "WSL's separate fine-grained tyrode-dev/myParcelle token (repository Administration: write)";
+      type = "hidden";
+    };
+    files.token = {
+      secret = true;
+      owner = "root";
+      group = "root";
+      mode = "0400";
+    };
+    script = ''
+      token=$(tr -d '\n' <"$prompts/token")
+      [[ "$token" =~ ^[A-Za-z0-9_]{20,}$ ]] || { echo 'Invalid GitHub token' >&2; exit 1; }
+      printf '%s\n' "$token" >"$out/token"
+    '';
+  };
+
+  boot.kernel.sysctl."kernel.core_pattern" = lib.mkForce corePattern;
+
+  users.groups.${user}.gid = uid;
+  users.users.${user} = {
+    inherit uid;
+    group = user;
+    isSystemUser = true;
+    subUidRanges = [
+      {
+        startUid = subIdStart;
+        count = subIdCount;
+      }
+    ];
+    subGidRanges = [
+      {
+        startGid = subIdStart;
+        count = subIdCount;
+      }
+    ];
+  };
+
+  environment.systemPackages = [ manager ];
+  systemd.tmpfiles.rules = [
+    "d /run/${prefix} 0700 root root -"
+    "d /var/lib/${prefix} 0700 root root -"
+  ];
+  systemd.services = {
+    "${prefix}-store" = {
+      description = "Mount control state in the fixed-size WSL CI store";
+      unitConfig.ConditionPathExists = "/var/lib/${prefix}/jobs.img";
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        StateDirectory = "${prefix}/control";
+        StateDirectoryMode = "0700";
+        ExecStart = "${lib.getExe storage} start 0";
+        ExecStopPost = "${lib.getExe storage} stop 0";
+      };
+    };
+    "${prefix}-space-guard" = {
+      description = "Drain WSL CI if Windows native disk headroom falls below reserve";
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${lib.getExe manager} check-disk";
+        TimeoutStartSec = "infinity";
+      };
+    };
+    "${prefix}-egress" = {
+      description = "Host-enforced public-internet-only egress for WSL CI";
+      # A stop does not remove the filter, even during switch/shutdown.
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStart = lib.getExe egress;
+        ExecReload = lib.getExe egress;
+      };
+    };
+    # Host mounts must be made before the private engine mount namespace
+    # exists, and torn down only once its processes have exited.
+    "${prefix}-slice@" = {
+      description = "Mount bounded WSL CI backing slice %i";
+      bindsTo = [ "${prefix}-store.service" ];
+      after = [ "${prefix}-store.service" ];
+      unitConfig.StopWhenUnneeded = true;
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        StateDirectory = "${prefix}-engine-%i";
+        StateDirectoryMode = "0700";
+        ExecStart = "${lib.getExe storage} start %i";
+        ExecStopPost = "${lib.getExe storage} stop %i";
+      };
+    };
+    "${prefix}-engine@" = {
+      description = "Fresh chrooted rootless Docker engine for WSL CI slot %i";
+      bindsTo = [
+        "${prefix}-egress.service"
+        "${prefix}-slice@%i.service"
+      ];
+      after = [
+        "${prefix}-egress.service"
+        "${prefix}-slice@%i.service"
+      ];
+      serviceConfig = {
+        User = user;
+        Group = user;
+        RootDirectory = engineRoot;
+        BindReadOnlyPaths = [
+          "/nix/store:/nix/store:norbind"
+          "/run/wrappers:/run/wrappers:norbind"
+        ];
+        MountAPIVFS = true;
+        BindLogSockets = false;
+        ProtectProc = "invisible";
+        MountFlags = "private";
+        PrivateDevices = true;
+        DeviceAllow = [ "/dev/net/tun rw" ];
+        TemporaryFileSystem = [ "/tmp:mode=1777" ];
+        # NixOS supplies capability-bearing newuidmap/newgidmap. Do not let the
+        # address-family restriction implicitly set NoNewPrivileges: install
+        # the filter as root with the system unit, before dropping identity.
+        RestrictAddressFamilies = [
+          "AF_UNIX"
+          "AF_INET"
+          "AF_INET6"
+          "AF_NETLINK"
+          "AF_PACKET"
+        ];
+        SystemCallArchitectures = "native";
+        SystemCallFilter = [ "~io_uring_setup io_uring_enter io_uring_register" ];
+        BindPaths = [
+          "/var/lib/${prefix}-engine-%i"
+          "/dev/net/tun"
+        ];
+        Environment = [ "STATE_DIRECTORY=/var/lib/${prefix}-engine-%i" ];
+        RuntimeDirectory = "${prefix}-engine-%i";
+        RuntimeDirectoryMode = "0700";
+        ExecStart = lib.getExe daemon;
+        TimeoutStopSec = "20s";
+        Delegate = true;
+        MemoryHigh = "5G";
+        MemoryMax = "6G";
+        MemorySwapMax = 0;
+        LimitCORE = 0;
+        CPUQuota = "300%";
+        CPUWeight = 25;
+        IOWeight = 25;
+        TasksMax = 4096;
+      };
+    };
+    "${prefix}-slot@" = {
+      description = "Disposable myParcelle merge-queue runner (WSL slot %i)";
+      serviceConfig = {
+        Type = "exec";
+        ExecStart = "${lib.getExe manager} run-slot %i";
+        ExecStopPost = "${lib.getExe manager} clean-slot %i";
+        Restart = "on-failure";
+        RestartSec = "15s";
+        TimeoutStopSec = "90s";
+      };
+      startLimitIntervalSec = 0;
+      # Do not implicitly stop an active job on a routine generation switch.
+      restartIfChanged = false;
+      stopIfChanged = false;
+    };
+  };
+  systemd.timers."${prefix}-space-guard".timerConfig = {
+    OnActiveSec = "30s";
+    OnUnitInactiveSec = "30s";
+  };
+}

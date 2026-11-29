@@ -250,11 +250,13 @@ Rotation is a new token in Cloudflare followed by
 
 `ci-01` is deliberately outside the fleet-wide generators above (no shared
 secret, no Git identity, no overlay key; `checks/default.nix` asserts its
-declared set). Its machine key decrypts its one var, and it alone carries [`myparcelle-ci-github-token`](../modules/nixos/myparcelle-ci-ci-01.nix):
-the GitHub token (fine-grained, myParcelle only, Administration: write) that
-mints its single-use runner registrations. Per machine and prompted, placed
-root-only; only the units' root pre-start reads it. Rotation is
-`clan vars generate --regenerate` of the var and an apply.
+declared set). `ci-01` and the optional WSL burst pool each have a **separate**
+`myparcelle-ci-github-token`: a fine-grained GitHub token with access only to
+`tyrode-dev/myParcelle` and repository Administration: write, used to mint
+single-use runner registrations. It is prompted per machine and placed
+root-only at activation. Generate or rotate just this var with
+`clan vars generate <host> --generator myparcelle-ci-github-token` (add
+`--regenerate` for rotation), publish the encrypted output, then apply.
 
 The [private Tern workspace](tern-workspace.md#first-provision) has separate
 per-machine WireGuard keys and a dev-01-only DNS-01 credential. Windows and

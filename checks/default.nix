@@ -183,6 +183,7 @@ let
     else
       lib.sort builtins.lessThan (
         fleetGenerators
+        ++ lib.optional (name == "wsl") "myparcelle-ci-github-token"
         ++ lib.optionals (name == "dev-01") [
           "cloudflare-dns"
           "tern-workspace-dns"

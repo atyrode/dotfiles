@@ -120,8 +120,10 @@ These source links are historical; the maintained checks below exercise the
 current pin. Recheck upstream source when changing discovery behavior:
 
 - Native user `AGENTS.md` follows the active profile or explicit agent directory.
-  Foreign user adapters require opt-in; when enabled, native context wins the
-  single user scope over Claude and Codex (priorities 100, 80 and 70).
+  As of [OMP 19.3](https://github.com/can1357/oh-my-pi/blob/v19.3.0/docs/context-files.md#other-supported-context-conventions),
+  OMP no longer loads `~/.claude/CLAUDE.md` or `~/.codex/AGENTS.md`, even
+  with those providers enabled. Those links serve Claude and Codex themselves.
+  Put OMP guidance in the active native agent directory instead.
 - Context deduplication can omit a farther file whose entire normalized paragraph
   sequence occurs contiguously in a closer file. It does not remove arbitrary
   overlapping spans or paraphrases from retained documents. Keep personal and
@@ -172,11 +174,12 @@ check runs on the native CI platforms, including portable Linux configuration.
 [`ci/check-agent-context.py`](../ci/check-agent-context.py) drives real OMP's
 ready/negotiation/`get_state` protocol without a model turn. It checks complete
 rendered documents, accounting for OMP's trailing-whitespace, table-padding and
-blank-line formatting without discarding directive text or meaningful indentation;
-negative cases reject changed directives and code indentation. It checks single copies and ordering; root versus nested
-cwd; default, named and explicitly selected agent directories; opted-in adapter precedence;
-portable/outside-repository contexts; and loaded snapshots versus a changed file
-in a new process.
+blank-line formatting without discarding directive text or meaningful indentation.
+Negative cases reject missing, truncated and duplicated policy, as well as changed
+directives and code indentation. The check verifies single copies and ordering;
+root versus nested cwd; default, named and explicitly selected native agent
+directories; independence from foreign home adapters; portable/outside-repository
+contexts; and loaded snapshots versus a changed file in a new process.
 
 The existing `agent-policy` action also runs this acceptance against the
 repository's **current candidate** `AGENTS.md`. Runtime, common source and

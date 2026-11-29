@@ -43,8 +43,8 @@ NESTED = (
 )
 PROFILE = "Context acceptance: named profile body 3c985bf8.\n"
 OVERRIDE = "Context acceptance: explicit agent directory body 5c9ca737.\n"
-CLAUDE = "Context acceptance: shadowed Claude body a52f178a.\n"
-CODEX = "Context acceptance: shadowed Codex body 716ca833.\n"
+CLAUDE = "Context acceptance: foreign Claude body a52f178a.\n"
+CODEX = "Context acceptance: foreign Codex body 716ca833.\n"
 CHANGED = "Context acceptance: new process revision 9e8107c5.\n"
 
 
@@ -106,14 +106,13 @@ def clean_environment(home, config_home=None):
 
 class Rpc:
     def __init__(self, executable, home, cwd, *, managed=False, profile=None, agent_dir=None,
-                 user_adapters=False, config_home=None):
+                 config_home=None):
         self.executable = executable
         self.home = Path(home)
         self.cwd = Path(cwd)
         self.managed = managed
         self.profile = profile
         self.agent_dir = agent_dir
-        self.user_adapters = user_adapters
         self.config_home = config_home
         self.process = None
         self.selector = selectors.DefaultSelector()
@@ -142,7 +141,6 @@ class Rpc:
                 "startup": {"checkUpdate": False},
                 "marketplace": {"autoUpdate": False},
                 "mcp": {"enabled": False},
-                **({"enabledProviders": ["claude", "codex"]} if self.user_adapters else {}),
             }))
             args = [str(self.executable), "--mode", "rpc", "--no-session", "--no-tools",
                     "--no-lsp", "--no-title", "--no-skills", "--no-rules",
@@ -334,6 +332,31 @@ def check_prompt(prompt, ordered, absent=(), common=None):
                 "common policy: expected exactly one complete rendered document")
 
 
+def check_policy_rejections(prompt, personal, common):
+    # Mutate the prompt we actually received. Appending a full copy simulates
+    # duplicate injection after OMP has applied its own file deduplication.
+    for label, document in (("personal", personal), ("common policy", common)):
+        rendered = rendered_document(document)
+        for defect, replacement in (
+            ("missing", ""),
+            ("truncated", rendered[:len(rendered) // 2]),
+            ("duplicated", rendered + rendered),
+        ):
+            damaged = prompt.replace(rendered, replacement, 1)
+            require(damaged != prompt, f"{label}: mutation did not change the real prompt")
+            try:
+                if label == "personal":
+                    check_prompt(damaged, [(label, document)])
+                else:
+                    check_prompt(damaged, [], common=document)
+            except AssertionError as error:
+                require(str(error) == f"{label}: expected exactly one complete rendered document",
+                        f"{label}: wrong rejection for {defect} document: {error}")
+            else:
+                raise AssertionError(f"{label}: accepted a {defect} document")
+    print("ok: rejected missing, truncated and duplicated personal and common policy", flush=True)
+
+
 def personal_home(home, personal):
     source = home / ".config/agents/AGENTS.md"
     put(source, personal)
@@ -364,7 +387,8 @@ def exercise(executable, root, personal, common, *, managed=False):
             print(f"ok: {'managed ' if managed else ''}{label}", flush=True)
             return prompt
 
-        inspect("default root and identical adapters", absent=[("nested body", NESTED)])
+        prompt = inspect("native personal and repository policy", absent=[("nested body", NESTED)])
+        check_policy_rejections(prompt, personal, common)
         nested_order = base + [("nested", NESTED)]
         nested_prompt = inspect("nested cwd ancestor order", nested, nested_order)
         for label, before, after in (
@@ -393,19 +417,16 @@ def exercise(executable, root, personal, common, *, managed=False):
         inspect("outside repository", outside, [("personal", personal)],
                 [("repository", root), ("common", common), ("nested", NESTED)])
 
-        # Distinct opt-in adapters defeat whole-file deduplication: native user
-        # precedence must exclude both, not merely collapse identical documents.
-        for adapter, body in ((ADAPTERS[1], CLAUDE), (ADAPTERS[2], CODEX)):
+        # Home Manager also links these paths for Claude and Codex themselves.
+        # Distinct files distinguish exclusion from deduplication of identical bytes.
+        foreign = (("Claude home adapter", CLAUDE), ("Codex home adapter", CODEX))
+        for adapter, (_, body) in zip(ADAPTERS[1:], foreign, strict=True):
             (home / adapter).unlink()
             put(home / adapter, body)
-        inspect("native user precedence", absent=[("Claude adapter", CLAUDE), ("Codex adapter", CODEX)],
-                user_adapters=True)
+        inspect("native policy with distinct foreign adapters", absent=foreign)
         (home / ADAPTERS[0]).unlink()
-        inspect("opted-in Claude fallback", ordered=[("Claude", CLAUDE), ("root", root)],
-                absent=[("personal", personal), ("Codex", CODEX)], user_adapters=True)
-        (home / ADAPTERS[1]).unlink()
-        inspect("opted-in Codex fallback", ordered=[("Codex", CODEX), ("root", root)],
-                absent=[("personal", personal), ("Claude", CLAUDE)], user_adapters=True)
+        inspect("without native personal policy", ordered=[("root", root)],
+                absent=[("personal", personal), *foreign])
         (home / ADAPTERS[0]).symlink_to(home / ".config/agents/AGENTS.md")
 
         with Rpc(executable, home, repository, managed=managed) as rpc:

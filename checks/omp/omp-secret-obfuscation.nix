@@ -107,6 +107,8 @@ pkgs.runCommand "check-omp-secret-obfuscation"
     # launcher without network access. It proves plaintext user content is
     # redacted before provider dispatch; HTTP serialization itself is outside
     # this sandboxed check's boundary.
+    # Select a single built-in tool instead of --no-tools, which forbids
+    # explicit extensions as of OMP 19.3.
     ${pkgs.omp-configured}/bin/omp-managed \
       --extension ${captureProvider} \
       --config ${runtimeConfig} \
@@ -114,7 +116,7 @@ pkgs.runCommand "check-omp-secret-obfuscation"
       --cwd "$project" \
       --thinking off \
       --no-session \
-      --no-tools \
+      --tools read \
       --no-lsp \
       --no-title \
       --print \

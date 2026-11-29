@@ -174,6 +174,8 @@ runner gets `GATE_CORES=3` so four concurrent jobs size their workers for the
 12 vCPUs together, not 12 each. Runner containers have no memory limit of their own
 (the application under test reads its cgroup limit and refuses heavy work near it);
 the account's 29 GiB slice bounds them together (four browser jobs are about 23 GiB).
+A fifth runner (slot 5) carries only `ci-01-light`: no engine, 0.5 CPU, 1 GiB, taking
+only the tiny jobs a workflow routes to it, so they do not queue behind heavy ones.
 The labels distinguish capacity, not privilege. The count and budget are a
 starting point to tune. Each slot runs one job in a fresh runner and
 Docker-in-Docker engine, on its own network, with no writable state that

@@ -27,7 +27,11 @@
 #              ci-01-small`: slots are identical and take any job, so
 #              workflows and the router need no size-specific routing. The
 #              labels select capacity, never privilege. Names are
-#              `ci-01-<slot>-<epoch>`.
+#              `ci-01-<slot>-<epoch>`. A fifth runner (slot 5) carries only
+#              `self-hosted linux x64 ci-01-light`: capped at 0.5 CPU and
+#              1 GiB, no engine, for the tiny jobs that would otherwise queue
+#              behind four heavy ones. It has no `ci-01` label, so no gate or
+#              heavy route reaches it.
 #   image      the public image myParcelle publishes, pinned by digest like
 #              every other input of this repository (Chromium, Firefox and
 #              WebKit included). To follow a new image, bump `runnerImage` from
@@ -94,7 +98,22 @@ let
   # its parallelism to (4 slots x 3 = the 12 vCPUs).
   engineMemory = "2560m";
   gateCores = 3;
-  slotNumbers = lib.range 1 4;
+  slotNumbers = lib.range 1 lightSlot;
+
+  # The fifth runner takes only the tiny jobs (typecheck aggregates, report
+  # jobs, push-scope, queue hygiene) so they never queue behind four heavy
+  # ones. Its labels exclude `ci-01`, so no gate or heavy route can reach it;
+  # a workflow opts in with `ci-01-light`. No engine: those jobs run no
+  # containers.
+  lightSlot = 5;
+  lightLabels = [
+    "self-hosted"
+    "linux"
+    "x64"
+    "ci-01-light"
+  ];
+  lightMemory = "1g";
+  lightCpus = "0.5";
 
   # Root-only, placed by sops-nix from the clan var below.
   tokenFile = "/run/secrets/vars/myparcelle-ci-github-token/token";
@@ -235,6 +254,23 @@ let
     '';
   };
 
+  # The light runner: one container, capped, with no engine and no Docker socket.
+  runLightJob = pkgs.writeShellApplication {
+    name = "myparcelle-ci-run-light-job";
+    runtimeInputs = [ docker ];
+    text = ''
+      slot=$1
+      name=myparcelle-ci-runner-$slot
+      IFS= read -r ACTIONS_RUNNER_INPUT_JITCONFIG
+      export ACTIONS_RUNNER_INPUT_JITCONFIG
+      docker run --rm --name "$name" --user 1001:1001 \
+        --memory=${lightMemory} --memory-swap=${lightMemory} --cpus=${lightCpus} \
+        --env HOME=/home/runner --env ACTIONS_RUNNER_INPUT_JITCONFIG \
+        --volume "$name-work:/home/runner/_work" \
+        --entrypoint /home/runner/run.sh ${runnerImage}
+    '';
+  };
+
   # Env and identity are dropped only for Docker calls and job startup. No
   # root helper reads a configuration file from the CI account's home.
   asCI =
@@ -247,6 +283,15 @@ let
       exec 3<"$RUNTIME_DIRECTORY/jitconfig"
       ${lib.getExe' pkgs.coreutils "rm"} "$RUNTIME_DIRECTORY/jitconfig"
       exec ${asCI} ${lib.getExe runJob} "$@" <&3 3<&-
+    '';
+  };
+
+  startLightJob = pkgs.writeShellApplication {
+    name = "myparcelle-ci-start-light-job";
+    text = ''
+      exec 3<"$RUNTIME_DIRECTORY/jitconfig"
+      ${lib.getExe' pkgs.coreutils "rm"} "$RUNTIME_DIRECTORY/jitconfig"
+      exec ${asCI} ${lib.getExe runLightJob} "$@" <&3 3<&-
     '';
   };
 
@@ -453,9 +498,15 @@ in
             ExecStartPre = [
               "${asCI} ${lib.getExe prepare} ${slotNetwork slot}"
               "${lib.getExe reserveSlot} ${toString slot}"
-              "${lib.getExe mintRunner} ${toString slot} ${lib.escapeShellArg (builtins.toJSON slotLabels)}"
+              "${lib.getExe mintRunner} ${toString slot} ${
+                lib.escapeShellArg (builtins.toJSON (if slot == lightSlot then lightLabels else slotLabels))
+              }"
             ];
-            ExecStart = "${lib.getExe startJob} ${toString slot} ${engineMemory} ${slotNetwork slot}";
+            ExecStart =
+              if slot == lightSlot then
+                "${lib.getExe startLightJob} ${toString slot}"
+              else
+                "${lib.getExe startJob} ${toString slot} ${engineMemory} ${slotNetwork slot}";
             ExecStopPost = "${lib.getExe stopJob} ${toString slot}";
             Restart = "always";
             RestartSec = 5;

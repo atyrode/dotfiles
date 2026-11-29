@@ -142,11 +142,15 @@ class Rpc:
                 "marketplace": {"autoUpdate": False},
                 "mcp": {"enabled": False},
             }))
-            args = [str(self.executable), "--mode", "rpc", "--no-session", "--no-tools",
+            args = [str(self.executable), "--mode", "rpc", "--no-session",
                     "--no-lsp", "--no-title", "--no-skills", "--no-rules",
                     "--model", "openai/gpt-4.1", "--config", str(config), "--cwd", str(self.cwd)]
-            if not self.managed:
-                args.append("--no-extensions")
+            if self.managed:
+                # The managed launcher can supply trusted extensions, which
+                # OMP 19.3 does not allow in a --no-tools session.
+                args.extend(["--tools", "read"])
+            else:
+                args.extend(["--no-tools", "--no-extensions"])
             if self.profile:
                 args.extend(["--profile", self.profile])
             self.process = subprocess.Popen(args, cwd=self.cwd, env=environment,

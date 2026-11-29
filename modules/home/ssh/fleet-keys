@@ -20,7 +20,5 @@
 
 alex-windows      ssh-ed25519  AAAAC3NzaC1lZDI1NTE5AAAAIE46zTCcblt3gILmUZWpus7QtKgfpybAJkL0iH0IabUG
 alex-macbook-air  ssh-ed25519  AAAAC3NzaC1lZDI1NTE5AAAAIMRcKLAXoDVuzSVgqi8KokRBFYMAAj10rpoD5aMdO4Bd
-# Carried no comment in the source file, so its owner is not recorded here.
-# Fingerprint SHA256:4ZJea1WdhdmhG+IaaZbOP6VAuW+z1zbtluHDB7X3joI — rename it to
-# its machine in a reviewed commit, or drop the line to retire the key.
-unidentified-1    ssh-ed25519  AAAAC3NzaC1lZDI1NTE5AAAAIOG2gDla8zu6J8xeBsssLwx5BL3AyduQtkNeMYV4MjbS
+# Default SSH device key on dev-01.
+dev-01-device     ssh-ed25519  AAAAC3NzaC1lZDI1NTE5AAAAIOG2gDla8zu6J8xeBsssLwx5BL3AyduQtkNeMYV4MjbS

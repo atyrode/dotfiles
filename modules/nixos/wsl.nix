@@ -4,7 +4,6 @@
   hostId,
   homeModules,
   lib,
-  overlayDomain,
   pkgs,
   ...
 }:
@@ -108,24 +107,13 @@ in
 
   programs.zsh.enable = true;
 
-  # Reached only over the overlay: a WSL guest has no address of its own that
-  # the fleet could name, and the Windows side forwards nothing in. sshd
-  # exists for `atyrode fleet apply wsl` from the workshop and for the
-  # operator's own devices, so it answers the operator's key and nothing
-  # else; the overlay is what stands between it and the internet.
-  clan.core.networking.targetHost = "${username}@${host.hostname}.${overlayDomain}";
-  services.openssh = {
-    enable = true;
-    startWhenNeeded = true;
-    settings.PasswordAuthentication = false;
-  };
+  # The guest converges locally. Its overlay address is not an SSH target.
+  clan.core.networking.targetHost = null;
+  services.openssh.enable = false;
 
   users.users.${username} = {
     shell = pkgs.zsh;
     extraGroups = [ "docker" ];
-    openssh.authorizedKeys.keys = [
-      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOG2gDla8zu6J8xeBsssLwx5BL3AyduQtkNeMYV4MjbS"
-    ];
   };
 
   home-manager = {

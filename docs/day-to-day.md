@@ -23,7 +23,7 @@ on any machine. It prints a numbered plan, then walks it: every command that
 changes something is shown as its argv before it runs, and every step ends in
 one verdict. Nothing else is expected to be run by hand on a normal day.
 
-A machine the operator is not sitting at is the same operation over SSH:
+A remotely deployable machine can converge over SSH:
 
 ```sh
 atyrode fleet plan dev-01 --repo ~/nix-dotfiles     # vars, reachability, evaluation
@@ -36,10 +36,12 @@ and activates through the target's own `atyrode apply --candidate`, so the
 target needs no toolchain and no checkout. Where it is reached is the
 machine's own `clan.core.networking.targetHost`: a deployment cannot be aimed
 somewhere the reviewed configuration does not name. `dev-01` names its public
-address; `wsl` names `wsl.fleet`, its address on the fleet's WireGuard overlay
-(clan's `wireguard` service, `dev-01` as controller; ADR 0008), which is the
-only way in to a machine that exposes no port. Every machine resolves every
-other as `<name>.fleet` once it has applied a revision carrying the overlay.
+address.
+
+WSL is local-only: run `atyrode apply wsl` from a local WSL terminal. The
+guest does not run an SSH server or authorize any fleet key for SSH login.
+Its `wsl.fleet` overlay name still serves the
+[private Tern endpoint](tern-workspace.md#wsl-host-picker), not deployment.
 
 ### Knowing when to apply
 

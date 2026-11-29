@@ -199,7 +199,11 @@ systemctl is-active --quiet wsl-tern-native.service &&
 
 Share only the fingerprint; never read out or copy `host_key`. Verify once with `systemctl is-active wireguard-fleet wsl-tern-daemon wsl-tern-native`.
 
-**Deployment and Manifold.** Old Manifold sessions are not migrated into Tern. Before applying WSL, review `atyrode apply wsl --preview-json` and save or exit any Manifold sessions that the activation would retire. Do not override a blocked preview.
+**Deployment and Manifold.** The Tern endpoint is not an SSH login or deploy
+target. [Converge WSL from a local terminal](day-to-day.md#converging-a-machine).
+Review `atyrode apply wsl --preview-json` first; old Manifold sessions are not
+migrated into Tern. Save or exit any sessions that the activation would retire.
+Do not override a blocked preview.
 
 ## Mac host picker (Windows to Mac)
 

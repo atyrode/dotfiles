@@ -47,11 +47,6 @@ let
   # identity, and no place on the fleet overlay.
   ciMachineModules = [ ../modules/shared/clan-machine.nix ];
 
-  fleetKnownHosts = lib.mapAttrs (_: host: {
-    hostNames = [ "${host.hostname}.${overlayInstance}" ];
-    publicKey = host.sshHostPublicKey;
-  }) (lib.filterAttrs (_: host: host ? sshHostPublicKey) hosts);
-
   # Home Manager inside a NixOS machine of this fleet: the package overlay
   # reads this flake's own registry, so no machine restates it.
   dotfilesHomeNixosModule =
@@ -62,7 +57,6 @@ let
         home-manager.useGlobalPkgs = lib.mkDefault true;
         home-manager.useUserPackages = lib.mkDefault true;
         nixpkgs.overlays = [ (mkPackageOverlay { hostRegistry = hosts; }) ];
-        programs.ssh.knownHosts = fleetKnownHosts;
         nixpkgs.config.allowUnfreePredicate = lib.mkDefault (
           package: builtins.elem (lib.getName package) allowedUnfreePackages
         );
@@ -162,7 +156,6 @@ let
       darwinModule
       {
         nixpkgs.hostPlatform = host.system;
-        programs.ssh.knownHosts = fleetKnownHosts;
         nixpkgs.overlays = [ agentToolsOverlay ];
         nixpkgs.config.allowUnfreePredicate =
           package: builtins.elem (lib.getName package) allowedUnfreePackages;
@@ -177,10 +170,6 @@ let
       inherit host;
       hostId = name;
       homeModules = modulesForHost name host;
-      # The only address this machine has that the fleet can name: a WSL guest
-      # sits behind Windows and the home NAT, so it is deployed over the
-      # overlay or not at all.
-      overlayDomain = overlayInstance;
     };
     imports = [
       nixos-wsl.nixosModules.default
@@ -257,14 +246,10 @@ let
   #
   # The overlay (ADR 0008 "Identity and reachability", #582) is clan's
   # wireguard service, one instance named `fleet`: the workshop is the
-  # controller because it is the one machine with a public address, and every
-  # other machine is a peer that dials it from behind whatever NAT it sits
-  # in. Keys and the ULA addresses are clan vars, minted by `clan vars
-  # generate` and placed at activation; every machine resolves every other as
-  # `<name>.fleet` through the hosts file the service writes. What the
-  # overlay is for is the substrate: `fleet apply` reaching a machine that
-  # exposes no port, and the backup routine reaching the disk at home. It is
-  # not an agent transport: nothing but the fleet's own substrate uses it.
+  # controller. The Mac and WSL peer with it from behind NAT; ci-01 stays
+  # off the overlay. Clan generates keys and ULA addresses and writes the
+  # `<name>.fleet` host mappings. WSL uses this network for its private Tern
+  # endpoint, not for deployment.
   overlayInstance = "fleet";
   overlayController = "dev-01";
   clan = clan-core.lib.clan {

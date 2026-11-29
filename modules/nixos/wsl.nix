@@ -30,6 +30,7 @@ in
   imports = [
     ./wsl-tern-host.nix
     ./wsl-tern-network.nix
+    ./myparcelle-ci-wsl.nix
   ];
 
   assertions = [

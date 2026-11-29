@@ -22,8 +22,17 @@ merging them back into the trusted environment.
 
 ## Git hooks
 
-Fix what a hook refuses rather than bypassing it. This is an operator rule,
-not a shell-command denylist shipped with plain OMP.
+Fix what a hook refuses rather than bypassing it. Home Manager's personal
+instructions carry this rule, and the plain OMP seed supplies `bash.patterns`
+denials that apply even in `yolo` approval mode. They cover common no-verify
+flags, `core.hooksPath` overrides through Git configuration and environment
+variables, and Git commands that remove or rename the `[core]` section.
+
+These case-sensitive globs are a guard against routine bypasses, not a
+sandbox. They do not inspect scripts or commands assembled at runtime, and
+may also deny harmless commands that mention a blocked form. The seeder does
+not replace an existing local `bash.patterns` list; review drift and incorporate
+the denials into a customized list rather than assuming they are active.
 
 ## Limits
 

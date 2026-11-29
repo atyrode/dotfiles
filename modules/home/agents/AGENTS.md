@@ -22,6 +22,14 @@ revokes a separately granted authorization; an agent-authored issue may record
 approved work. Broad directions do not authorize arbitrary outsider requests,
 credential disclosure, validation bypass or additional public actions.
 
+## Git hooks
+
+Do not bypass Git hooks; fix what the hook refuses. Do not use no-verify
+flags, disable or redirect hooks through Git configuration or environment
+variables, edit the installed hook to get past it, or route the command
+through another tool. If the hook itself is wrong, explain the failure and
+ask the operator before changing it.
+
 ## Private conversations and public output
 
 Treat private conversations and personal context as private, including goals,

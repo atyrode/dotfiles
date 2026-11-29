@@ -137,6 +137,22 @@ A tier registers its zone there instead of setting `on_demand_tls` itself;
 dispatcher through real Caddy. The extra `preview.` label keeps the wildcard
 off `auth.myparcelle.tyrode.dev`, whose managed certificate a covering
 wildcard site would suppress.
+
+PID 1 owns the development preview build/runtime templates, the isolated
+slice, and a per-generation Unix ingress relay (`systemd-socket-proxyd`).
+The receiver can start or stop only the fixed units through
+`myparcelle-preview-unit`; candidate services run under disposable UIDs.
+One root-managed IPv4 network namespace serves all preview generations. Its
+veth and nftables rules deny unsolicited IP ingress and local/private egress;
+the only local exception is TCP port 443 on the public edge for OIDC. No
+Caddy site may grant trust based on source address. Preview-to-preview IP
+and abstract socket isolation is not a goal. The mount view hides host
+pathname sockets and other generations' backend sockets, and the relay
+cannot transfer file descriptors between peers.
+The VM check is `nix build .#checks.x86_64-linux.myparcelle-preview`; the
+deployed receiver's credential-free proof remains required before admitting
+normal previews.
+
 Source delivery does not authorize activation: any future activation needs
 an independently reviewed service-disruption plan.
 

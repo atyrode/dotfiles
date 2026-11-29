@@ -360,6 +360,9 @@ let
         zones = canonicalNixosConfigs.dev-01.config.atyrode.caddy.onDemandAsk;
       };
     };
+    myparcelle-preview = import ./fleet/myparcelle-preview.nix {
+      inherit pkgs;
+    };
     tern-workspace-ingress = import ./fleet/tern-workspace-ingress.nix {
       inherit pkgs;
     };

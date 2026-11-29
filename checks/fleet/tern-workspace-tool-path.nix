@@ -48,7 +48,7 @@ assert lib.all (
   lib.assertMsg (baseline == bumped) "${name}.service changed with the tool packages"
   && lib.assertMsg (!hasToolStorePath baseline) "${name}.service embeds a tool store path"
 ) services;
-assert lib.assertMsg (lib.hasInfix ":/etc/tern-workspace/tools/bin:" daemon.environment.PATH)
+assert lib.assertMsg (lib.hasInfix ":/etc/static/tern-workspace/tools/bin:" daemon.environment.PATH)
   "The daemon must launch tools through the activation-managed profile";
 pkgs.runCommand "check-tern-workspace-tool-path" { } ''
   test -x ${tools}/bin/omp

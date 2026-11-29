@@ -150,10 +150,19 @@ Revoke Android native access with `peers.android.nativePublicKey = null`; revoke
 
 ### Workspace tool updates and daemon maintenance
 
-OMP and Git updates no longer restart the workspace daemon or its frontends.
-Activation updates `/etc/tern-workspace/tools/bin`; newly launched tools use the
-activated versions even in an existing pane. Running tool processes are not
-replaced.
+Updating only OMP or Git leaves the daemon, installer, web and native unit
+definitions unchanged. The daemon keeps running and preserves its sessions.
+Native connections can still be interrupted if an update restarts WireGuard or
+the ingress filter, which the native frontend depends on.
+
+NixOS activation atomically repoints `/etc/static`, so new processes that
+resolve tools on the daemon's `PATH` (for example, a
+[host plugin's direct process launches](https://docs.stencil.so/tern/guides/io.html#processes))
+find the activated versions. This is not the workspace user's login `PATH`:
+shell panes start in a fresh login environment, and the
+[agent-block command](https://docs.stencil.so/tern/scripts/sessions.html#shell-and-agent-blocks)
+also runs through a login shell. This change does not add tools to either shell's
+`PATH`.
 
 The first activation of the stable tool path changes the protected daemon unit
 itself. Schedule a maintenance window, drain the workspace sessions (finish

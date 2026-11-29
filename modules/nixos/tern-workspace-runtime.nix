@@ -82,9 +82,8 @@ let
       # System services do not inherit nix-ld's login environment.
       inherit (config.environment.sessionVariables) NIX_LD NIX_LD_LIBRARY_PATH;
       HOME = home;
-      # Native agent blocks need the fleet's pinned omp, not the operator's user profile.
-      # Resolve pinned tools through the active generation without restarting the daemon.
-      PATH = lib.mkForce "${binaryDirectory}:/etc/${toolsDirectory}/bin:/run/current-system/sw/bin";
+      # NixOS atomically repoints /etc/static, unlike the managed directory link in /etc.
+      PATH = lib.mkForce "${binaryDirectory}:/etc/static/${toolsDirectory}/bin:/run/current-system/sw/bin";
       SHELL = "${pkgs.bashInteractive}/bin/bash";
       TERN_CONFIG_DIR = configDir;
       TERN_DAEMON_SOCKET = socket;

@@ -11,10 +11,8 @@ The workspace runs as `tern-workspace`, not the SSH administrator. Its writable 
 ## Shared desktop settings and quota widget
 
 Edit [the shared JSON](../modules/home/tern/settings.json) to change a declared
-value. For an exception, set the key under `darwin`, `linux` or `windows` in
-[the overrides](../modules/home/tern/overrides.nix). Objects merge by key;
-arrays such as `widgets` are replaced in full. An override should contain
-only the values the platform needs to change.
+value durably. Objects merge by key; arrays such as `widgets` are replaced
+in full.
 
 The settings step reconciles declared keys in the primary user's real,
 writable `settings.json`:
@@ -25,8 +23,9 @@ writable `settings.json`:
 | Linux (`dev-01`, `wsl`) | `$XDG_CONFIG_HOME/tern/settings.json` (default `~/.config/tern/settings.json`) | `atyrode apply` after the generation switch |
 | Native Windows | `%APPDATA%\Tern\settings.json` | `atyrode windows apply` from NixOS-WSL; `atyrode windows plan` previews without writing |
 
-Missing and different declared keys are listed as changes. Accepting them
-sets the declared values; undeclared keys stay untouched. A custom
+Missing and different declared keys are listed as changes. An accepted or
+unattended apply restores the declared values; until then, a change made in
+Tern stays in effect. Undeclared keys stay untouched. A custom
 `TERN_CONFIG_DIR` is outside these managed profiles. No endpoint, identity
 file, token or daemon is changed.
 
@@ -45,10 +44,10 @@ On a terminal, `atyrode windows apply` asks about the settings changes only.
 The `omp-quota` package is content-pinned in the
 [settings package](../modules/home/tern/package.nix). macOS and Linux write
 `plugins/omp-quota.path` pointing at the read-only package; Windows copies
-the package into `plugins\omp-quota` and removes a competing
-`plugins\omp-quota.path` pointer. The pinned plugin entry is part of the
-settings changes, reported as one row; accepting the changes replaces a
-differing entry. Other plugins are left alone. Applying the settings does
+the package into `plugins\omp-quota`. Either platform removes the competing
+entry name because Tern treats it as a duplicate. The pinned plugin entry is
+part of the settings changes, reported as one row; accepting the changes
+replaces a differing entry. Other plugins are left alone. Applying the settings does
 not reload plugins or restart Tern; a running daemon may continue using the
 settings and plugins it already loaded.
 

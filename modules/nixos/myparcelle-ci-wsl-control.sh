@@ -112,14 +112,26 @@ start_engine() {
 start_dind() {
     local slot=$1
     slot_docker "$slot" network create --ipv6=false work >/dev/null
-    slot_docker "$slot" run --detach --rm --privileged --name dind --network work \
+    slot_docker "$slot" run --detach --privileged --name dind --network work \
         --sysctl net.ipv6.conf.all.disable_ipv6=1 --sysctl net.ipv6.conf.default.disable_ipv6=1 \
-        --env DOCKER_TLS_CERTDIR= --volume socket:/var/run/engine \
+        --volume socket:/var/run/engine \
         --volume work:/home/runner/_work --volume data:/var/lib/docker \
         --entrypoint sh "$dind_image" -c \
         'mkdir -p /etc/docker && printf "%s\n" "$1" >/etc/docker/daemon.json && chown 1001:1001 /home/runner/_work &&
-         exec dockerd-entrypoint.sh dockerd --config-file /etc/docker/daemon.json --host unix:///var/run/engine/docker.sock --group 123' \
+         exec docker-init -- dockerd --config-file /etc/docker/daemon.json --host unix:///var/run/engine/docker.sock --group 123' \
         sh '{"ipv6":false,"ip6tables":false,"registry-mirrors":["https://mirror.gcr.io"]}' >/dev/null
+    # The image's legacy DinD wrapper spins trying to enable its own cgroup
+    # controllers under rootless Docker. The systemd ancestor already owns the
+    # entire budget. Wait for the nested socket before registering anything.
+    for _ in {1..30}; do
+        if slot_docker "$slot" exec dind docker --host unix:///var/run/engine/docker.sock info >/dev/null 2>&1; then
+            return
+        fi
+        [[ $(slot_docker "$slot" inspect --format '{{.State.Running}}' dind) == true ]] || break
+        sleep 1
+    done
+    slot_docker "$slot" logs --tail 20 dind >&2
+    fail 'nested Docker did not become ready'
 }
 
 record_registration() {

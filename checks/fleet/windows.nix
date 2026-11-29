@@ -111,12 +111,19 @@ pkgs.runCommand "check-windows-control-plane"
       *"--exec /run/current-system/sw/bin/test -x $CANDIDATE_CLI"|*"--exec /run/current-system/sw/bin/test -x $CANDIDATE/bin/switch-to-configuration")
         ;;
       "-d atyrode-nixos -u root --exec $CANDIDATE_CLI windows bootstrap-preflight --json")
-        if [[ "''${BOOTSTRAP_PREFLIGHT:-}" == inspect ]]; then
-          printf '%s\n' '{"schemaVersion":2,"command":"windows plan","host":"wsl","ready":true,"canApply":false}'
-        else
-          printf '%s\n' '{"schemaVersion":2,"command":"windows plan","host":"wsl","ready":true,"canApply":true}'
-          touch "$WSL_STATE/preflight"
-        fi
+        case "''${BOOTSTRAP_PREFLIGHT:-}" in
+          inspect)
+            printf '%s\n' '{"schemaVersion":2,"command":"windows plan","host":"wsl","ready":true,"canApply":false}'
+            ;;
+          settings-unreadable)
+            printf '%s\n' '{"schemaVersion":2,"command":"windows plan","host":"wsl","ready":true,"canApply":true,"settings":{"status":"unknown"},"settingsConverged":false}'
+            touch "$WSL_STATE/preflight"
+            ;;
+          *)
+            printf '%s\n' '{"schemaVersion":2,"command":"windows plan","host":"wsl","ready":true,"canApply":true}'
+            touch "$WSL_STATE/preflight"
+            ;;
+        esac
         ;;
       "-d atyrode-nixos -u root --exec /run/current-system/sw/bin/nix-env --profile /nix/var/nix/profiles/system --set $CANDIDATE")
         test -f "$WSL_STATE/preflight"
@@ -140,6 +147,10 @@ pkgs.runCommand "check-windows-control-plane"
       "-d atyrode-nixos -u alex --cd /home/alex --exec $CANDIDATE_CLI windows apply wsl")
         test -f "$WSL_STATE/restarted"
         touch "$WSL_STATE/reconciled"
+        if [[ "''${BOOTSTRAP_PREFLIGHT:-}" == settings-unreadable ]]; then
+          printf '%s\n' 'Tern settings: unknown'
+          exit 69
+        fi
         ;;
       *)
         exit 97
@@ -273,6 +284,23 @@ pkgs.runCommand "check-windows-control-plane"
     grep -qF -- "$CANDIDATE_CLI windows apply wsl" "$WSL_STUB_LOG"
     test -f "$WSL_STATE/reconciled"
     test -f "$WSL_STATE/managed"
+    test ! -e "$WSL_STATE/pending"
+
+    # An authorized bootstrap still switches the guest and calls native
+    # reconciliation when only the Tern settings probe is unreadable.
+    rm -rf "$WSL_STATE" "$INSTALL_LOCATION"
+    mkdir -p "$WSL_STATE"
+    : > "$WSL_STUB_LOG"
+    if env OS=Windows_NT BOOTSTRAP_APPLY=1 BOOTSTRAP_PREFLIGHT=settings-unreadable \
+      BOOTSTRAP_FAKE_HASH=e7180ad555fdcb8e1e057e2ef056de467603a5e502ff8531053738371be3f6b9 \
+      pwsh -NoLogo -NoProfile -NonInteractive -File "$TMPDIR/run-bootstrap.ps1" \
+      > "$TMPDIR/bootstrap-settings.out" 2> "$TMPDIR/bootstrap-settings.err"; then
+      exit 1
+    fi
+    grep -qF '"settings":{"status":"unknown"}' "$TMPDIR/bootstrap-settings.out"
+    grep -qF 'NixOS activation succeeded, but native Windows reconciliation failed' "$TMPDIR/bootstrap-settings.err"
+    test -f "$WSL_STATE/managed"
+    test -f "$WSL_STATE/reconciled"
     test ! -e "$WSL_STATE/pending"
 
     mkdir "$out"

@@ -1713,6 +1713,23 @@ pkgs.runCommand "check-atyrode-apply"
     grep -qF "${mismatchedWslLauncher}/libexec/atyrode/windows/tern-tunnel.exe" "$TUNNEL_LOG" && false
     grep -Fx "os switch ${wslCandidate} --diff always" "$TMPDIR/nh-activations" >/dev/null
     test ! -e "$TMPDIR/clan-args"
+
+    # An unreadable native Tern preference file is not a guest-switch gate.
+    # The existing packages and tunnel still reconcile, then apply reports
+    # its incomplete Windows phase without claiming settings convergence.
+    rm -f "$TMPDIR/nh-activations" "$WINGET_STATE/twilight"
+    : > "$TUNNEL_LOG"
+    bad_profile_status=0
+    bad_profile="$(TERN_SETTINGS_UNREADABLE=1 WANT_WSL_SWITCH_FIRST=1 \
+      atyrode apply wsl --repo "$HOME/nix-dotfiles" --json)" || bad_profile_status=$?
+    test "$bad_profile_status" = 70
+    jq -se 'length == 1 and (.[0] |
+      .windowsPlan.ready and .windowsPlan.canApply and .windowsPlan.settings.status == "unknown"
+      and .windowsResult.nativeConverged and (.windowsResult.settingsConverged | not))' \
+      <<<"$bad_profile" >/dev/null
+    grep -Fx "os switch ${wslCandidate} --diff always" "$TMPDIR/nh-activations" >/dev/null
+    grep -q '^Apply ' "$TUNNEL_LOG"
+    test -f "$WINGET_STATE/twilight"
     # A spoke applies a published revision, not a checkout: the key is read
     # from the flake's fetched tree -- the bytes nh builds -- and never from
     # whatever ~/nix-dotfiles happens to hold. Here the checkout is stale
@@ -1906,8 +1923,8 @@ pkgs.runCommand "check-atyrode-apply"
     unreadable="$(TERN_SETTINGS_UNREADABLE=1 atyrode windows apply wsl --json)" ||
       unreadable_status=$?
     test "$unreadable_status" = 69
-    jq -e '.nativeReady and (.ready | not) and .tunnel.status == "configured"
-      and .settings.status == "unknown"' <<<"$unreadable" >/dev/null
+    jq -e '.ready and .canApply and .nativeConverged and .tunnel.status == "configured"
+      and .settings.status == "unknown" and (.settingsConverged | not)' <<<"$unreadable" >/dev/null
     test "$(awk '/^install / { print $3 }' "$WINGET_LOG")" = \
       "$(printf '%s\n' WireGuard.WireGuard Zen-Team.Zen-Browser.Twilight)"
     grep -q '^Apply ' "$TUNNEL_LOG"

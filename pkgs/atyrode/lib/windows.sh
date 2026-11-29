@@ -113,12 +113,11 @@ windows_tern_settings() { # status|apply
 windows_with_native() {
   jq -c --argjson tunnel "$2" --argjson settings "$3" '
     .tunnel = $tunnel | .settings = $settings
-    | .nativeReady = (all(.packages[]; .status != "blocked") and ($tunnel.status != "blocked" and $tunnel.status != "unknown"))
-    | .nativeCanApply = (.nativeReady and ($tunnel.status as $status | ["missing","change","configured"] | index($status) != null))
-    | .ready = (.nativeReady and $settings.status != "unknown")
-    | .canApply = (.ready and .nativeCanApply)
-    | .nativeConverged = (.ready and all(.packages[]; .status == "installed") and $tunnel.status == "configured"
-      and ($settings.pending // [] | length == 0) and ($settings.plugin.status | IN("configured","drift")))
+    | .ready = (all(.packages[]; .status != "blocked") and ($tunnel.status != "blocked" and $tunnel.status != "unknown"))
+    | .canApply = (.ready and ($tunnel.status as $status | ["missing","change","configured"] | index($status) != null))
+    | .nativeConverged = (all(.packages[]; .status == "installed") and $tunnel.status == "configured")
+    | .settingsConverged = ($settings.status == "readable" and ($settings.pending // [] | length == 0)
+      and ($settings.plugin.status | IN("configured","drift")))
     | .enrollmentPending = ($tunnel.publicKey != null and
         ($tunnel.status == "configured" or $tunnel.status == "change") and ($tunnel.enrolled | not))
     | .converged = (.nativeConverged and $tunnel.enrolled)
@@ -278,7 +277,7 @@ windows_reconcile() {
   # against. Standalone reconciliation can restore the declared client only,
   # then repeat the protected identity and conflict checks before continuing.
   if repair_package="$(jq -ce '
-    select(.nativeReady and .tunnel.status == "client-missing")
+    select(.ready and .tunnel.status == "client-missing")
     | [.packages[] | select(.id == "WireGuard.WireGuard" and .source == "winget" and .status == "missing")]
     | select(length == 1) | .[0]
   ' <<<"$plan")"; then
@@ -286,14 +285,14 @@ windows_reconcile() {
     printf 'atyrode: restoring the native WireGuard client before verifying the retained Tern identity\n' >&2
     windows_install_package "$winget" "$repair_package" || return "$EX_SOFTWARE"
     plan="$(windows_plan "$host")"
-    if ! jq -e '.nativeCanApply and (.tunnel.publicKey != null)
+    if ! jq -e '.canApply and (.tunnel.publicKey != null)
       and (.tunnel.status == "configured" or .tunnel.status == "change")
       and any(.packages[]; .id == "WireGuard.WireGuard" and .status == "installed")' <<<"$plan" >/dev/null; then
       windows_emit "$plan" "$json"
       return "$EX_UNAVAILABLE"
     fi
   fi
-  if ! jq -e '.nativeCanApply' <<<"$plan" >/dev/null; then
+  if ! jq -e '.canApply' <<<"$plan" >/dev/null; then
     windows_emit "$plan" "$json"
     return "$EX_UNAVAILABLE"
   fi
@@ -304,7 +303,7 @@ windows_reconcile() {
       windows_install_package "$winget" "$package" || return "$EX_SOFTWARE"
     done < <(jq -c '.packages[] | select(.source == "winget" and .status == "missing")' <<<"$plan")
     plan="$(windows_plan "$host")"
-    if ! jq -e '.nativeCanApply and .changes == 0' <<<"$plan" >/dev/null; then
+    if ! jq -e '.canApply and .changes == 0' <<<"$plan" >/dev/null; then
       windows_emit "$plan" "$json"
       return "$EX_UNAVAILABLE"
     fi
@@ -321,6 +320,8 @@ windows_reconcile() {
   windows_emit "$final" "$json"
   jq -e '.ready' <<<"$final" >/dev/null || return "$EX_UNAVAILABLE"
   jq -e '.nativeConverged' <<<"$final" >/dev/null || return "$EX_SOFTWARE"
+  jq -e '.settings.status != "unknown"' <<<"$final" >/dev/null || return "$EX_UNAVAILABLE"
+  jq -e '.settingsConverged' <<<"$final" >/dev/null || return "$EX_SOFTWARE"
 }
 
 cmd_windows() {

@@ -302,34 +302,36 @@ def publish_windows(stage, destination):
 
 def install_plugin(directory, source, windows):
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    # Roaming data can be on a different volume from LOCALAPPDATA; on Unix
+    # XDG state may also use a different volume. Stage alongside Tern's config
+    # directory under the seeder's own namespace, not inside Tern's profile.
+    staging = owned_directory(directory.parent.parent, "atyrode", "tern-seed", "staging", create=True)
+    if staging.stat().st_dev != directory.stat().st_dev:
+        raise ValueError("omp-quota staging and destination must be on the same filesystem")
     try:
-        if not windows:
-            link = directory / f"{PLUGIN}.path"
-            with tempfile.TemporaryDirectory(prefix=".omp-quota.", dir=directory.parent) as tmp:
-                stage = Path(tmp) / link.name
-                stage.write_bytes(os.fsencode(source) + b"\n")
-                current = plugin_status(directory, source, False)
-                if current["status"] != "missing":
-                    return current
-                os.link(stage, link)  # Atomic and never replaces a local entry.
-        else:
-            # Roaming data can be on a different volume from LOCALAPPDATA.
-            staging = owned_directory(directory.parent.parent, "atyrode", "tern-seed", "staging", create=True)
-            if staging.stat().st_dev != directory.stat().st_dev:
-                raise ValueError("omp-quota staging and destination must be on the same filesystem")
-            with tempfile.TemporaryDirectory(prefix="omp-quota.", dir=staging) as tmp:
-                stage = Path(tmp) / PLUGIN
+        with tempfile.TemporaryDirectory(prefix="omp-quota.", dir=staging) as tmp:
+            entry = PLUGIN if windows else f"{PLUGIN}.path"
+            stage = Path(tmp) / entry
+            if windows:
                 shutil.copytree(source, stage, copy_function=shutil.copyfile)
-                current = plugin_status(directory, source, True)
-                if current["status"] != "missing":
-                    return current
-                publish_windows(stage, directory / PLUGIN)
+            else:
+                stage.write_bytes(os.fsencode(source) + b"\n")
+            current = plugin_status(directory, source, windows)
+            if current["status"] != "missing":
+                return current
+            if windows:
+                publish_windows(stage, directory / entry)
+            else:
+                os.link(stage, directory / entry)  # Never replaces a local entry.
     except FileExistsError:
         current = plugin_status(directory, source, windows)
         if current["status"] == "missing":
             raise
         return current
-    return {"status": "configured", "reason": "new"}
+    current = plugin_status(directory, source, windows)
+    if current["status"] == "configured":
+        current["reason"] = "new"
+    return current
 
 
 def report(result, settings, seed, plugin, applied=False):
@@ -363,7 +365,7 @@ def run(args):
         owned_directory(state_home, "atyrode", "tern-seed", create=True)
     with lock(state) if mutating else nullcontext():
         raw = read(settings)
-        if raw is not None and (not settings.stat().st_mode & stat.S_IWUSR or not os.access(settings, os.W_OK)):
+        if raw is not None and not os.access(settings, os.W_OK):
             raise ValueError(f"{settings} is read-only; make it writable in your profile and retry")
         live = document(settings, raw, {})
         seed = document(args.seed, args.seed.read_bytes(), {})

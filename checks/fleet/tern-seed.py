@@ -7,6 +7,7 @@ from pathlib import Path
 import runpy
 import subprocess
 import sys
+from types import SimpleNamespace
 import tempfile
 from unittest.mock import patch
 
@@ -137,7 +138,7 @@ with tempfile.TemporaryDirectory(prefix="tern seed fixture ") as tmp:
     assert dev_link.read_text() == "development-copy\n"
     assert not (other / "plugins/omp-quota").exists()
 
-    bad_env, bad_config, bad_state = user_env(root / "invalid home")
+    bad_env, bad_config, _ = user_env(root / "invalid home")
     bad_config.mkdir(parents=True)
     bad_settings = bad_config / "settings.json"
     for malformed in (b"", b'{"truncated":'):
@@ -191,11 +192,48 @@ with tempfile.TemporaryDirectory(prefix="tern seed fixture ") as tmp:
 
         def link_collision(stage, destination):
             destination.write_bytes(b"new local entry\n")
+            assert stage.is_relative_to(race_plugins.parent.parent / "atyrode/tern-seed/staging")
+            assert not stage.is_relative_to(race_plugins.parent)
             return publish(stage, destination)
 
         with patch.object(os, "link", link_collision):
             status = install(race_plugins, bundle / "omp-quota", False)
         assert (race_plugins / "omp-quota.path").read_bytes() == b"new local entry\n"
     assert status["status"] == "drift"
+
+    # The other valid entry name can appear even when the no-replace publish
+    # succeeds. Report the conflict on the current apply, not the next one.
+    other_plugins = root / "other race home/Tern/plugins"
+    if platform == "windows":
+        def publish_other(stage, destination):
+            (destination.parent / "omp-quota.path").write_bytes(b"local link\n")
+            return publish(stage, destination)
+
+        with patch.dict(install.__globals__, publish_windows=publish_other):
+            status = install(other_plugins, bundle / "omp-quota", True)
+        assert (other_plugins / "omp-quota/plugin.toml").is_file()
+        assert (other_plugins / "omp-quota.path").read_bytes() == b"local link\n"
+    else:
+        def link_other(stage, destination):
+            (destination.parent / "omp-quota").mkdir()
+            return publish(stage, destination)
+
+        with patch.object(os, "link", link_other):
+            status = install(other_plugins, bundle / "omp-quota", False)
+        assert (other_plugins / "omp-quota.path").is_file()
+        assert (other_plugins / "omp-quota").is_dir()
+    assert status["status"] == "drift"
+
+    if platform != "windows":
+        # The build user cannot chown. Give the file no owner write bit and
+        # simulate the positive access(2) result of a writable group/ACL.
+        settings.chmod(0o464)
+        seed_args = SimpleNamespace(platform=platform, command="status",
+                                    seed=bundle / "settings.json", plugin=bundle / "omp-quota",
+                                    classifier=bundle / "classify.jq")
+        with patch.dict(os.environ, env), patch.object(os, "access", return_value=True) as access:
+            result = module["run"](seed_args)
+            access.assert_called_once_with(settings, os.W_OK)
+        assert result["config"] == str(settings)
 
 print(f"Tern seed verified for {platform}")

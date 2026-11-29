@@ -55,13 +55,15 @@ non-mutating plan. Apply requires PowerShell elevated as the Windows account
 that owns or will own the distribution. It refuses to reuse an unmarked
 distribution or non-empty install location. On first install it imports the
 hash-pinned stock NixOS-WSL image, marks it pending, and builds the exact Git
-revision. The candidate checks WinGet, the reserved tunnel, and readability
-of the native Tern settings through WSL interop before any generation is
-switched. If preflight blocks, the stock guest stays pending for a retry without
-switching generations or changing native state. On success, bootstrap switches
-the same closure it checked and runs native reconciliation through it as `alex`. The
-activation marker at `/etc/atyrode/wsl-host.json` identifies the managed guest,
-not the state of Windows reconciliation.
+revision. Before the guest switches, the candidate checks readiness of WinGet
+and the reserved tunnel. If either blocks, the stock guest stays pending for a
+retry without switching generations or changing native state. Bootstrap then
+switches the same closure it checked and reconciles native state through it.
+An unreadable Tern settings file is reported separately: it does not block
+the guest switch or package and tunnel reconciliation, but the native phase
+exits nonzero after those steps. The activation marker at
+`/etc/atyrode/wsl-host.json` identifies the managed guest, not the state of
+Windows reconciliation.
 
 The guest switch and native reconciliation are separate. Nix generations can
 roll back the WSL guest; they cannot roll back Windows state. A failed Windows

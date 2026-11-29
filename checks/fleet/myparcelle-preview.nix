@@ -136,12 +136,6 @@ pkgs.testers.runNixOSTest {
       isNormalUser = true;
       uid = 1000;
     };
-    networking.interfaces.lo.ipv4.addresses = [
-      {
-        address = address.ipv4;
-        prefixLength = 32;
-      }
-    ];
     networking.firewall.allowedTCPPorts = [ 443 ];
     services.resolved.enable = true;
     environment.systemPackages = [
@@ -151,9 +145,6 @@ pkgs.testers.runNixOSTest {
       pkgs.netcat
     ];
     systemd.services.fixture-preview-target = {
-      after = [ "network-online.target" ];
-      wants = [ "network-online.target" ];
-      wantedBy = [ "multi-user.target" ];
       serviceConfig.ExecStart = "${python} ${target}";
     };
   };
@@ -162,6 +153,7 @@ pkgs.testers.runNixOSTest {
     stage = "/var/lib/myparcelle-preview/${instance}"
     wrapper = "/run/current-system/sw/bin/myparcelle-preview-unit"
     ingress = "/run/myparcelle-preview-ingress/${instance}.sock"
+    machine.succeed("ip -4 addr add ${address.ipv4}/32 dev lo; systemctl start fixture-preview-target.service")
     machine.wait_for_unit("fixture-preview-target.service")
     for host in ("127.0.0.1", "::1", "${address.ipv4}"):
         machine.wait_until_succeeds(f"nc -w 2 {host} 9443 | grep -x owner-listener")

@@ -60,6 +60,9 @@ live user manager proves it; an inaccessible manager is unknown, not evidence
 of absence. Owner-to-transport role changes refuse while the old owner remains
 loaded, even if this activation would retain it, because the next activation
 must not inherit permission to kill a process that still owns sessions.
+Removing or masking NixOS OpenSSH listener units, or dropping entries from
+NixOS-managed SSH authorized-key files, refuses even if no SSH service is
+currently running: the next login could be lost.
 
 Context rendering re-enters the inspected candidate's CLI, never an unrelated
 global profile. These checks prevent accidental disruption through supported

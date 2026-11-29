@@ -121,6 +121,8 @@ STC_NEVER_RESTARTED = {
 }
 HM_GENERATION_SUFFIX = "-home-manager-generation"
 HM_UNITS_SUBDIR = os.path.join("home-files", ".config", "systemd", "user")
+SSH_LISTENER_UNITS = {"sshd.service", "sshd.socket", "sshd@.service"}
+SSH_KEYS_SUBDIR = os.path.join("etc", "ssh", "authorized_keys.d")
 
 
 class Unreadable(Exception):
@@ -602,6 +604,10 @@ class Report:
             except Unreadable as error:
                 self.unknown(scope, name, str(error), user)
                 continue
+            if scope == "system" and engine == "stc" and name in SSH_LISTENER_UNITS and old is not None and new is None:
+                # Socket activation may leave the template unloaded until a client
+                # connects. Losing the next login matters even with no live unit.
+                self.refusals.append(f"system:{name} is removed or masked; this removes a declared OpenSSH access path")
             if action is None:
                 continue
             protected = self.protected(scope, name, owners)
@@ -896,12 +902,32 @@ def darwin_hm_generations(system_dir):
 # --- the analyses per activation owner ----------------------------------------------
 
 
+def guard_nixos_ssh_keys(report, current, candidate):
+    def entries(directory, account):
+        path = os.path.join(directory, account)
+        if not is_file(path):
+            if os.path.lexists(path):
+                raise Unreadable(f"{path}: not a regular authorized-keys file")
+            return set()
+        return {
+            line.strip() for line in read_text(path).splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        }
+
+    old, new = (os.path.join(generation, SSH_KEYS_SUBDIR) for generation in (current, candidate))
+    for account in list_dir(old) or []:
+        if entries(old, account) - entries(new, account):
+            report.refusals.append(f"system: OpenSSH authorized keys are removed for {account}")
+
+
 def analyze_nixos(report, current, candidate):
     old_etc = os.path.join(current, "etc", "systemd") if current else None
     new_etc = os.path.join(candidate, "etc", "systemd")
     if not is_dir(new_etc):
         report.unknown("system", "*", f"{new_etc}: the candidate carries no systemd tree")
         return
+    if current:
+        guard_nixos_ssh_keys(report, current, candidate)
     report.compare_systemd(
         "system",
         os.path.join(old_etc, "system") if old_etc else None,

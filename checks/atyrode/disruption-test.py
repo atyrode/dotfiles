@@ -240,6 +240,40 @@ with tempfile.TemporaryDirectory(prefix="disruption-contract-") as directory:
     (new_system / ssh).unlink()
     assert report(old_system, new_system, "nixos")["status"] == "blocked"
     (old_system / ssh).unlink()
+
+    # Socket-activated WSL has no sshd.service. The template can be inactive
+    # normally; that must not clear a refusal to remove the next login path.
+    socket = "etc/systemd/system/sshd.socket"
+    template = "etc/systemd/system/sshd@.service"
+    keys = "etc/ssh/authorized_keys.d/alex"
+    for system in (old_system, new_system):
+        put(system, socket, "[Socket]\nListenStream=22\nAccept=yes\n")
+        put(system, template, "[Service]\nExecStart=/fixture/sshd -i\n")
+        put(system, keys, "ssh-ed25519 retained\nssh-ed25519 removed\n")
+    manager_answer("print('LoadState=loaded\\nActiveState=inactive')")
+    assert report(old_system, new_system, "nixos-wsl", extra=runtime)["status"] == "safe"
+    for path in (socket, template):
+        (new_system / path).unlink()
+        removal = report(old_system, new_system, "nixos-wsl", extra=runtime)
+        assert removal["status"] == "blocked" and not removal["fingerprint"], removal
+        assert any(Path(path).name in reason for reason in removal["reasons"]), removal
+        (new_system / path).symlink_to("/dev/null")
+        assert report(old_system, new_system, "nixos-wsl", extra=runtime)["status"] == "blocked"
+        (new_system / path).unlink()
+        put(new_system, path, (old_system / path).read_text())
+    put(new_system, keys, "ssh-ed25519 retained\n")
+    fewer_keys = report(old_system, new_system, "nixos-wsl", extra=runtime)
+    assert fewer_keys["status"] == "blocked" and not fewer_keys["fingerprint"], fewer_keys
+    assert any("authorized keys are removed for alex" in reason for reason in fewer_keys["reasons"]), fewer_keys
+    assert "ssh-ed25519 removed" not in json.dumps(fewer_keys), fewer_keys
+    (new_system / keys).unlink()
+    assert report(old_system, new_system, "nixos-wsl", extra=runtime)["status"] == "blocked"
+    assert report(new_system, old_system, "nixos-wsl", extra=runtime)["status"] == "safe"
+    for path in (socket, template):
+        (new_system / path).unlink()
+        (old_system / path).unlink()
+    (old_system / keys).unlink()
+
     put(candidate, agent, unit(new_exe, owner=True))
     embedded = report(old_system, new_system, "nixos")
     assert embedded["status"] == "blocked", embedded

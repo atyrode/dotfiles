@@ -3,6 +3,13 @@ let
   instance = "1-0123456789abcdef0123456789abcdef";
   address = import ./myparcelle-preview-address/address.nix;
   python = "${pkgs.python3}/bin/python3";
+  hidden = builtins.toJSON [
+    "/run/user/1000/preview-owner-canary.sock"
+    "/run/docker.sock"
+    "/run/systemd/preview-owner-canary.sock"
+    "/tmp/.X11-unix/preview-owner-canary.sock"
+    "/run/preview-owner-canary.sock"
+  ];
   target = pkgs.writeText "preview-network-target.py" ''
     import os
     import selectors
@@ -15,7 +22,9 @@ let
         listener.bind((host, port))
         listener.listen()
         selector.register(listener, selectors.EVENT_READ)
-    for path in ("\0preview-owner-canary", "/run/preview-owner-canary.sock"):
+    for path in ["\0preview-owner-canary"] + ${hidden}:
+        if not path.startswith("\0"):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
         listener = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
         listener.bind(path)
         if not path.startswith("\0"):
@@ -49,18 +58,19 @@ let
             raise AssertionError("owner connection admitted")
     with socket.create_connection(("${address.ipv4}", 443), timeout=2) as allowed:
         assert allowed.recv(32) == b"owner-listener\n"
-    with socket.socket(socket.AF_UNIX) as unrelated:
-        try:
-            unrelated.bind("/work/home/denied.sock")
-        except PermissionError:
-            pass
-        else:
-            raise AssertionError("candidate created a Unix socket outside its private directory")
+    for path in ${hidden}:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as unrelated:
+            try:
+                unrelated.connect(path)
+            except OSError:
+                pass
+            else:
+                raise AssertionError(f"candidate reached a host pathname socket: {path}")
     left, right = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
     with left, right:
         left.send(b"own")
         assert right.recv(16) == b"own"
-        for target in ("\0preview-owner-canary", "/run/preview-owner-canary.sock"):
+        for target in ["\0preview-owner-canary"] + ${hidden}:
             try:
                 left.sendto(b"outside", target)
             except OSError:
@@ -75,11 +85,12 @@ let
         assert open("/work/src/built").read() == "from build"
         assert not os.path.exists(os.environ["CREDENTIALS_DIRECTORY"] + "/runtime.env")
         with socket.socket() as ephemeral, socket.socket(socket.AF_UNIX) as private:
+            ephemeral.bind(("0.0.0.0", 0))
             ephemeral.listen()
-            with open("/work/var/ephemeral-port", "w") as target:
-                target.write(str(ephemeral.getsockname()[1]))
             private.bind("/socket/app.sock")
             private.listen()
+            with open("/work/var/ephemeral-port", "w") as target:
+                target.write(str(ephemeral.getsockname()[1]))
             with private.accept()[0] as client:
                 client.recv(1024)
                 client.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK")
@@ -137,8 +148,8 @@ pkgs.testers.runNixOSTest {
     machine.wait_until_succeeds(f"test -f {stage}/src/built && systemctl is-active myparcelle-preview-build@${instance}.service | grep -Fx inactive")
     machine.succeed(f"su - receiver -c 'sudo -n {wrapper} start runtime ${instance}'")
     machine.wait_until_succeeds(f"test -s {stage}/var/ephemeral-port")
-    machine.fail(f"nc -w 2 127.0.0.1 $(cat {stage}/var/ephemeral-port) </dev/null")
-    machine.succeed("nft -j list chain inet myparcelle_preview input | jq -e 'any(.nftables[].rule?.expr[]?; (.counter?.packets // 0) > 0)'")
+    machine.fail(f"nc -w 2 10.254.253.2 $(cat {stage}/var/ephemeral-port) </dev/null")
+    machine.succeed("nft -j list chain ip myparcelle_preview output | jq -e 'any(.nftables[].rule?.expr[]?; (.counter?.packets // 0) > 0)'")
     machine.succeed(f"su - receiver -c 'sudo -n {wrapper} start ingress ${instance}'")
     machine.succeed(f"su - receiver -c 'curl --fail --max-time 10 --unix-socket {ingress} http://preview/api/v1/health' | grep -Fx OK")
     machine.succeed(f"su - receiver -c 'sudo -n {wrapper} stop ingress ${instance}'")

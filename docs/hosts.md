@@ -142,13 +142,13 @@ PID 1 owns the development preview build/runtime templates, the isolated
 slice, and a per-generation Unix ingress relay (`systemd-socket-proxyd`).
 The receiver can start or stop only the fixed units through
 `myparcelle-preview-unit`; candidate services run under disposable UIDs.
-Their private pathname root and Landlock scope deny access to external Unix
-peers, and the relay cannot transfer file descriptors between its peers.
-A cgroup-scoped nftables policy blocks local/private egress and unsolicited
-IP ingress. The only local egress exception is TCP port 443 on the public
-edge for OIDC; no Caddy site may grant trust based on source address.
-Named IP binds are blocked. Linux may still allocate an implicit ephemeral
-listener, but the input fence makes it unreachable.
+One root-managed IPv4 network namespace serves all preview generations. Its
+veth and nftables rules deny unsolicited IP ingress and local/private egress;
+the only local exception is TCP port 443 on the public edge for OIDC. No
+Caddy site may grant trust based on source address. Preview-to-preview IP
+and abstract socket isolation is not a goal. The mount view hides host
+pathname sockets and other generations' backend sockets, and the relay
+cannot transfer file descriptors between peers.
 The VM check is `nix build .#checks.x86_64-linux.myparcelle-preview`; the
 deployed receiver's credential-free proof remains required before admitting
 normal previews.

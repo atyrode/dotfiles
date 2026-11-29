@@ -7,28 +7,33 @@
   ...
 }:
 let
-  inherit (import (machineDirectory + "/address.nix")) ipv4 ipv6;
+  inherit (import (machineDirectory + "/address.nix")) ipv4;
   owner = host.username;
   group = "myparcelle-preview-work";
   root = "/var/lib/myparcelle-preview";
   ingress = "/run/myparcelle-preview-ingress";
   slice = "myparcellepreview.slice";
   fence = "myparcelle-preview-fence.service";
+  namespace = "myparcelle-preview";
+  hostLink = "mpreview-host";
+  peerLink = "mpreview-peer";
+  gateway = "10.254.253.1";
+  guest = "10.254.253.2";
   socket = "myparcelle-preview@%i.socket";
   stage = "${root}/%i";
   resolver = "/run/systemd/resolve/resolv.conf";
   backend = "/run/myparcelle-preview-app-%i";
   emptyRoot = pkgs.runCommand "myparcelle-preview-root" { } ''
-    mkdir -p "$out"/{backend,bin,control,dev,etc/ssl/certs,nix/store,proc,run,socket,sys,tmp,usr/bin,var/tmp,work}
+    mkdir -p "$out"/{backend,bin,control,dev,etc/ssl/certs,home,nix/store,proc,root,run,socket,sys,tmp,usr/bin,var/tmp,work}
     touch "$out"/{bin/sh,etc/resolv.conf,etc/ssl/certs/ca-certificates.crt,usr/bin/env}
   '';
-  unixScope = pkgs.stdenv.mkDerivation {
-    pname = "myparcelle-preview-unix-scope";
+  closeFds = pkgs.stdenv.mkDerivation {
+    pname = "myparcelle-preview-close-fds";
     version = "1";
-    src = ./myparcelle-preview-unix-scope.c;
+    src = ./myparcelle-preview-close-fds.c;
     dontUnpack = true;
-    buildPhase = ''$CC -Wall -Wextra -Werror "$src" -o unix-scope'';
-    installPhase = ''install -Dm755 unix-scope "$out/bin/unix-scope"'';
+    buildPhase = ''$CC -Wall -Wextra -Werror "$src" -o close-fds'';
+    installPhase = ''install -Dm755 close-fds "$out/bin/close-fds"'';
   };
   control = pkgs.writeShellApplication {
     name = "myparcelle-preview-unit";
@@ -45,29 +50,76 @@ let
       exec ${pkgs.coreutils}/bin/env -i ${pkgs.systemd}/bin/systemctl --system --no-ask-password "$1" "$unit"
     '';
   };
-  # Host identity also lives on this edge. Match its exact public addresses
-  # and TLS port, never all of the owner's ports or loopback. Caddy must not
-  # trust requests by source IP. The local FIB guard covers future host IPs.
+  # Forward only this namespace; the host otherwise has IPv4 forwarding off.
+  # Install the boundary before enabling forwarding or attaching the veth.
   rules = pkgs.writeText "myparcelle-preview.nft" ''
-    destroy table inet myparcelle_preview
-    table inet myparcelle_preview {
+    destroy table ip myparcelle_preview
+    table ip myparcelle_preview {
       chain input {
         type filter hook input priority filter; policy accept;
-        meta l4proto { tcp, udp } ct state != { established, related } socket cgroupv2 level 1 "${slice}" counter reject
+        iifname "${hostLink}" ip saddr ${guest} ip daddr ${ipv4} tcp dport 443 accept
+        iifname "${hostLink}" counter drop
       }
       chain output {
         type filter hook output priority filter; policy accept;
-        socket cgroupv2 level 1 "${slice}" jump preview
+        oifname "${hostLink}" ct state { established, related } accept
+        oifname "${hostLink}" counter drop
       }
-      chain preview {
-        ip daddr ${ipv4} tcp dport 443 accept
-        ip6 daddr ${ipv6} tcp dport 443 accept
-        fib daddr type { local, broadcast, anycast, multicast } counter reject
-        ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4 } counter reject
-        ip6 daddr != 2000::/3 counter reject
+      chain forward {
+        type filter hook forward priority filter; policy drop;
+        oifname "${hostLink}" ip daddr ${guest} ct state { established, related } accept
+        iifname "${hostLink}" ip saddr ${guest} jump public
+      }
+      chain public {
+        oifname "${hostLink}" counter drop
+        fib daddr type { local, broadcast, anycast, multicast } counter drop
+        ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4 } counter drop
+        accept
+      }
+      chain postrouting {
+        type nat hook postrouting priority srcnat; policy accept;
+        iifname "${hostLink}" ip saddr ${guest} masquerade
       }
     }
   '';
+  network = pkgs.writeShellApplication {
+    name = "myparcelle-preview-network";
+    runtimeInputs = [
+      pkgs.iproute2
+      pkgs.nftables
+      pkgs.procps
+    ];
+    text = ''
+      cleanup() {
+        sysctl -qw net.ipv4.ip_forward=0
+        ip link delete ${hostLink} 2>/dev/null || true
+        ip netns delete ${namespace} 2>/dev/null || true
+      }
+      case "$1" in
+        start)
+          # Refuse to take over foreign links or an already routed host.
+          [[ ! -e /run/netns/${namespace} && $(sysctl -n net.ipv4.ip_forward) == 0 ]]
+          if ip link show dev ${hostLink} >/dev/null 2>&1; then exit 1; fi
+          if [[ "$(ip -4 route show exact 10.254.253.0/30)" ]]; then exit 1; fi
+          nft --file ${rules}
+          trap cleanup ERR
+          ip netns add ${namespace}
+          ip netns exec ${namespace} sysctl -qw net.ipv6.conf.all.disable_ipv6=1 net.ipv6.conf.default.disable_ipv6=1
+          ip link add ${hostLink} type veth peer name ${peerLink} netns ${namespace}
+          ip address add ${gateway}/30 dev ${hostLink}
+          ip -n ${namespace} address add ${guest}/30 dev ${peerLink}
+          ip -n ${namespace} link set lo up
+          ip -n ${namespace} link set ${peerLink} up
+          ip -n ${namespace} route add default via ${gateway}
+          sysctl -qw net.ipv4.ip_forward=1
+          ip link set ${hostLink} up
+          trap - ERR
+          ;;
+        stop) cleanup ;;
+        *) exit 2 ;;
+      esac
+    '';
+  };
   service = build: {
     description = "myParcelle preview ${if build then "build" else "runtime"} (%i)";
     after = [ fence ];
@@ -84,14 +136,14 @@ let
       StandardError = "null";
       # These are staged by the trusted receiver outside candidate mounts.
       # env -i also protects against host-manager environment inherited by Bash.
-      ExecStart = "${unixScope}/bin/unix-scope ${
-        if build then "build" else "runtime"
-      } ${pkgs.coreutils}/bin/env -i CREDENTIALS_DIRECTORY=\${CREDENTIALS_DIRECTORY} ${pkgs.bash}/bin/bash --noprofile --norc /control/launcher.sh ${
+      ExecStart = "${closeFds}/bin/close-fds ${pkgs.coreutils}/bin/env -i CREDENTIALS_DIRECTORY=\${CREDENTIALS_DIRECTORY} ${pkgs.bash}/bin/bash --noprofile --norc /control/launcher.sh ${
         if build then "build" else "runtime"
       }";
       RootDirectory = emptyRoot;
       MountAPIVFS = true;
       ProtectSystem = "strict";
+      ProtectHome = true;
+      NetworkNamespacePath = "/run/netns/${namespace}";
       PrivatePIDs = true;
       PrivateUsers = true;
       PrivateTmp = "disconnected";
@@ -99,9 +151,8 @@ let
       PrivateDevices = true;
       NoNewPrivileges = true;
       RestrictNamespaces = true;
-      # AF_UNIX is safe only inside the curated pathname root and Landlock
-      # peer scope. Block named IP binds; the input fence rejects unsolicited
-      # packets even if listen() allocates an implicit ephemeral port.
+      # AF_UNIX abstract peers and IP listeners stay in the shared preview
+      # netns. Pathname peers are limited by the curated filesystem root.
       RestrictAddressFamilies = [
         "AF_INET"
         "AF_INET6"
@@ -195,20 +246,15 @@ in
   systemd.slices.myparcellepreview.description = "Isolated myParcelle pull-request previews";
   systemd.services = {
     myparcelle-preview-fence = {
-      description = "Install the dev-only preview egress boundary";
+      description = "Set up the fenced dev-only preview network namespace";
       requires = [ slice ];
       after = [ slice ];
-      restartTriggers = [ rules ];
+      restartTriggers = [ network ];
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
-        # One nft transaction replaces only this table. Leave it installed if
-        # this unit stops; BindsTo also stops preview units on that transition.
-        ExecStart = "${pkgs.nftables}/bin/nft --file ${rules}";
-        CapabilityBoundingSet = "CAP_NET_ADMIN";
-        NoNewPrivileges = true;
-        ProtectSystem = "strict";
-        ProtectHome = true;
+        ExecStart = "${network}/bin/myparcelle-preview-network start";
+        ExecStop = "${network}/bin/myparcelle-preview-network stop";
       };
     };
     "myparcelle-preview-build@" = service true;

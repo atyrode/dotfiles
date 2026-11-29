@@ -1023,8 +1023,8 @@ pkgs.runCommand "check-atyrode-apply"
     live_out="$(_ATYRODE_TEST_SYSTEMD_AVAILABLE=1 \
       ATYRODE_SYSTEMD_RUN="$TMPDIR/bin/fake-systemd-run" \
       ATYRODE_SYSTEMCTL="$TMPDIR/bin/fake-systemctl" \
-      SHELL=${pkgs.runtimeShell} ${pkgs.util-linux}/bin/script -q -e \
-      -c 'atyrode apply --repo "$HOME/nix-dotfiles" 2>"$TMPDIR/live-job-stderr"' /dev/null </dev/null)" ||
+      ${pkgs.python3.interpreter} -c 'import os, pty, sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))' \
+      ${pkgs.runtimeShell} -c 'atyrode apply --repo "$HOME/nix-dotfiles" 2>"$TMPDIR/live-job-stderr"' </dev/null)" ||
       { printf '%s\n' "$live_out" >&2; exit 1; }
     if grep -qF -- '--setenv=PATH=' <<<"$live_out"; then
       echo 'the systemd handoff printed its forwarded environment to the terminal' >&2

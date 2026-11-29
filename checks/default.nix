@@ -274,6 +274,7 @@ let
     omp-interactive = import ./omp/omp-interactive.nix { inherit lib pkgs; };
     omp-agent-references = import ./omp/omp-agent-references.nix { inherit pkgs; };
     omp-native-routing = import ./omp/omp-native-routing.nix { inherit pkgs; };
+    omp-git-hooks = import ./omp/omp-git-hooks.nix { inherit pkgs; };
     agent-tools-terminal-viewing = import ./atyrode/agent-terminal-viewing.nix { inherit pkgs; };
     omp-session-archive = import ./atyrode/omp-session-archive.nix {
       inherit lib pkgs;

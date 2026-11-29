@@ -103,6 +103,8 @@ let
       mkdir -p "$out/run/${prefix}-engine-$slot" "$out/var/lib/${prefix}-engine-$slot"
     done
     ln -s ${pkgs.runtimeShell} "$out/bin/sh"
+    ln -s /run "$out/var/run"
+    printf '127.0.0.1 localhost\n::1 localhost\n' > "$out/etc/hosts"
     printf 'root:x:0:0:root:/root:/bin/sh\n${user}:x:${toString uid}:${toString uid}::/var/lib/%s:/bin/sh\n' ${prefix} > "$out/etc/passwd"
     printf 'root:x:0:\n${user}:x:${toString uid}:\n' > "$out/etc/group"
     printf 'hosts: files dns\npasswd: files\ngroup: files\n' > "$out/etc/nsswitch.conf"
@@ -343,6 +345,7 @@ in
         RuntimeDirectory = "${prefix}-engine-%i";
         RuntimeDirectoryMode = "0700";
         ExecStart = lib.getExe daemon;
+        TimeoutStopSec = "20s";
         Delegate = true;
         MemoryHigh = "5G";
         MemoryMax = "6G";

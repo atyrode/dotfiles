@@ -142,6 +142,9 @@ PID 1 owns the development preview build/runtime templates, the isolated
 slice, and a per-generation Unix ingress relay (`systemd-socket-proxyd`).
 The receiver can start or stop only the fixed units through
 `myparcelle-preview-unit`; candidate services run under disposable UIDs.
+Its `retire stage INSTANCE` operation removes only that generation, after
+all four units are inactive and the stage has no host mounts. Start and stop
+through the wrapper; do not change generation mounts during retirement.
 One root-managed IPv4 network namespace serves all preview generations. Its
 veth and nftables rules deny unsolicited IP ingress and local/private egress;
 the only local exception is TCP port 443 on the public edge for OIDC. No

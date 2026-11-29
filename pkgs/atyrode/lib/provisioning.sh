@@ -308,7 +308,7 @@ review_degraded_surface() { # json index
   # this terminal is an interactive dialogue from another program, and an
   # operator should never be prompted by something they did not see start.
   if [[ "$id" == omp-seed || "$id" == tern-seed ]] &&
-    [[ "$code" == seed-drift && "$json" == 0 && "${ATYRODE_SEED_REVIEW:-1}" == 1 ]] && interactive; then
+    [[ "$code" == seed-drift && "$json" == 0 && "${ATYRODE_SEED_REVIEW:-1}" == 1 ]] && apply_optional_prompt_available; then
     if [[ "$id" == omp-seed ]]; then
       apply_job_waiting "Review OMP local settings"
     else
@@ -340,21 +340,21 @@ review_incomplete_surface() { # index host authoring_repo
   declinable="$(jq -r ".[$1].declinable" <<<"$provisioning_checks")"
   summary="$(jq -r ".[$1].summary" <<<"$provisioning_checks")"
 
-  printf '%s is not configured: %s\n' "$label" "$summary" >&2
-  printf '  %s\n' "$implies" >&2
   # The policy names the ceremony as an operator would type it, with `--repo
   # PATH` left for them to fill; when this apply built from a checkout, that
   # checkout fills it, and the offer runs exactly the line it shows.
-  if [[ "$id" == machine-key ]]; then
-    if [[ -z "$3" ]]; then
-      printf '  configure with: %s\n' "$surface_command" >&2
-      printf '  it commits into a checkout of this repository; this apply built the published revision, which is not one, so name the checkout you will push from\n' >&2
-      return 0
-    fi
+  if [[ "$id" == machine-key && -n "$3" ]]; then
     surface_command="${surface_command/--repo PATH/--repo $(printf '%q' "$3")}"
   fi
-  if ! interactive; then
+  if ! apply_optional_prompt_available; then
+    printf '%s: skipped (no interactive terminal); run %s later.\n' "$label" "$surface_command" >&2
+    return 0
+  fi
+  printf '%s is not configured: %s\n' "$label" "$summary" >&2
+  printf '  %s\n' "$implies" >&2
+  if [[ "$id" == machine-key && -z "$3" ]]; then
     printf '  configure with: %s\n' "$surface_command" >&2
+    printf '  it commits into a checkout of this repository; this apply built the published revision, which is not one, so name the checkout you will push from\n' >&2
     return 0
   fi
   # The prompt names the machine, not just the command: these ceremonies write

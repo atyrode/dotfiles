@@ -417,6 +417,33 @@ pkgs.runCommand "check-atyrode-apply"
     # the ceremony. A portable profile is not a device and refuses outright.
     test ! -e "$operator_key"
     operator_probe fixture-nixos incomplete not-configured
+    # With stdin still open and silent, reviewing an optional key must return
+    # immediately without asking, creating a key, or declining the offer.
+    (
+      source ${../../pkgs/atyrode/lib/narrate.sh}
+      source ${../../pkgs/atyrode/lib/apply-job.sh}
+      source ${../../pkgs/atyrode/lib/provisioning.sh}
+      provisioning_checks="$(ATYRODE_HOST=fixture-nixos atyrode doctor provisioning --json |
+        jq -c '[.surfaces[] | select(.id == "operator-identity")]')"
+      label="$(jq -r '.[0].label' <<<"$provisioning_checks")"
+      mkfifo "$TMPDIR/provisioning-stdin"
+      exec 8<>"$TMPDIR/provisioning-stdin"
+      export provisioning_checks
+      export -f review_incomplete_surface apply_optional_prompt_available interactive
+      timeout 5s bash -ec 'review_incomplete_surface 0 fixture-nixos ""' \
+        <&8 >"$TMPDIR/noninteractive-offer.out" 2>"$TMPDIR/noninteractive-offer.err"
+      test ! -s "$TMPDIR/noninteractive-offer.out"
+      test "$(cat "$TMPDIR/noninteractive-offer.err")" = \
+        "$label: skipped (no interactive terminal); run atyrode operator init later."
+
+      # A detached worker must never enter the dialogue, even in a harness
+      # that would otherwise present a terminal.
+      _ATYRODE_TEST_TTY=1 apply_job_live=false timeout 5s bash -ec \
+        'review_incomplete_surface 0 fixture-nixos ""' <&8 2>"$TMPDIR/detached-offer.err"
+      cmp "$TMPDIR/noninteractive-offer.err" "$TMPDIR/detached-offer.err"
+    )
+    test ! -e "$operator_key"
+    test ! -e "$XDG_STATE_HOME/atyrode/provisioning-declined/operator-identity"
     set +e
     ATYRODE_HOST=fixture-nixos atyrode operator show > "$TMPDIR/operator-none.out" 2> "$TMPDIR/operator-none.err"
     operator_status="$?"

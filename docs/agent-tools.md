@@ -114,8 +114,9 @@ These source links are historical; the maintained checks below exercise the
 current pin. Recheck upstream source when changing discovery behavior:
 
 - Native user `AGENTS.md` follows the active profile or explicit agent directory.
-  Foreign user adapters require opt-in; when enabled, native context wins the
-  single user scope over Claude and Codex (priorities 100, 80 and 70).
+  Starting in OMP 19.3, other tools' user configurations are no longer loaded.
+  OMP offers a one-time migration for previously inherited settings. The Claude
+  and Codex user adapters still serve those tools directly.
 - Context deduplication can omit a farther file whose entire normalized paragraph
   sequence occurs contiguously in a closer file. It does not remove arbitrary
   overlapping spans or paraphrases from retained documents. Keep personal and
@@ -124,8 +125,8 @@ current pin. Recheck upstream source when changing discovery behavior:
   multiple depths root-first. Native discovery selects the nearest non-empty
   `.omp` directory and only its non-empty `AGENTS.md`; a missing file there
   does not resume the search farther up. Same-depth provider priority can
-  shadow a standalone file. Claude/Gemini/GitHub adapter project paths are
-  cwd-only; OMP's Codex adapter has no project `.codex/AGENTS.md` reader.
+  shadow a standalone file. Project `.claude/CLAUDE.md` remains cwd-only;
+  OMP does not load project `.codex/AGENTS.md`.
 - Loaded context bodies are fully injected, not lazy. Deeper files beneath cwd
   are discovery pointers requiring an explicit read. `@path` expands inline,
   relative to its importer, up to five recursive levels; it is not a deferred
@@ -165,11 +166,12 @@ the native CI platforms, including portable Linux configuration.
 [`ci/check-agent-context.py`](../ci/check-agent-context.py) drives real OMP's
 ready/negotiation/`get_state` protocol without a model turn. It checks complete
 rendered documents, accounting for OMP's trailing-whitespace, table-padding and
-blank-line formatting without discarding directive text or meaningful indentation;
-negative cases reject changed directives and code indentation. It checks single copies and ordering; root versus nested
-cwd; default, named and explicitly selected agent directories; opted-in adapter precedence;
-portable/outside-repository contexts; and loaded snapshots versus a changed file
-in a new process.
+blank-line formatting without discarding directive text or meaningful indentation.
+Negative cases reject changed directives and code indentation. The check covers
+complete documents and ordering; root versus nested cwd; default, named and
+explicitly selected agent directories; foreign user exclusion and project Claude
+loading; portable and outside-repository contexts; and loaded snapshots versus a
+changed file in a new process.
 
 The existing `agent-policy` action also runs this acceptance against the
 repository's **current candidate** `AGENTS.md`. Runtime, common source and

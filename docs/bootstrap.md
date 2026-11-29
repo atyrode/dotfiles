@@ -117,7 +117,7 @@ read-only probes -- described in [the CLI's page](atyrode.md#what-the-cli-shows-
 
 ## Nix installer decision
 
-Fresh machines install upstream Nix 2.34.7 from the official
+Fresh machines install upstream Nix 2.36.0 from the official
 `releases.nixos.org` archive, whose SHA-256 values for x86_64/aarch64 Linux
 and aarch64 Darwin are embedded in `install.sh`. Bootstrap downloads into a
 private temporary directory, verifies the complete archive before extraction,

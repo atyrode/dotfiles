@@ -1,8 +1,7 @@
-# Self-hosted GitHub Actions runners for myParcelle's CI (myParcelle's
-# docs/workflows/DELIVERY.md § Self-hosted runners), on dev-01.
+# Self-hosted GitHub Actions operations runner for myParcelle on dev-01
+# (myParcelle's deploy/README.md § CI runners).
 #
-# The runners execute pull-request code, so nothing of the operator's reaches
-# them:
+# Deployment and preview jobs run under a dedicated account:
 #
 #   user       `myparcelle-ci`, a system account with its own home under
 #              /var/lib and its own rootless Docker engine; no wheel, no
@@ -23,11 +22,8 @@
 #   limits     each job's containers are capped (CPU, memory), and the CI
 #              account's whole slice is capped below what dev, Keycloak and
 #              the agents need.
-#   queue      the first `pullRequestRunners` slots carry the extra label
-#              `pull-request`, the others do not. myParcelle's pull-request
-#              jobs ask for that label (its CI_RUNS_ON_PR variable), so they
-#              never hold the last slots; merge-queue groups, main and deploys
-#              ask for `dev-01` alone and take any slot.
+#   routing    deployment and preview jobs run on this runner.
+#              PR checks and merge-queue jobs go to ci-01 instead.
 #
 # Docker Hub limits anonymous pulls per address, and every job's engine starts
 # empty, so a pull-through mirror of Docker Hub serves the jobs' images.
@@ -216,21 +212,10 @@ let
         'chown 1001:1001 /home/runner/_work && exec dockerd-entrypoint.sh dockerd --host unix:///var/run/engine/docker.sock --group 123 --registry-mirror http://${mirrorName}:5000' \
         >/dev/null
 
-      # The Clever CI controller's state directory (its cost ledger, daily
-      # costs, status; world-readable, nothing secret), read-only at
-      # /clever-ledger, for myParcelle's CI observatory collector
-      # (.github/workflows/ci-metrics.yml): the cost data reaches the dataset
-      # without any credential. Absent until that controller runs here.
-      ledger=()
-      if [[ -d /var/lib/myparcelle-ci-clever ]]; then
-        ledger=(--mount "type=bind,source=/var/lib/myparcelle-ci-clever,target=/clever-ledger,readonly")
-      fi
-
       docker run --rm --name "$name" --network "container:$name-engine" \
         ${lib.escapeShellArgs runnerLimits} \
         --env ACTIONS_RUNNER_INPUT_JITCONFIG --env DOCKER_HOST=unix:///var/run/engine/docker.sock \
         --volume "$name-socket:/var/run/engine" --volume "$name-work:/home/runner/_work" \
-        "''${ledger[@]}" \
         --entrypoint bash ${runnerImage} -c \
         'for _ in $(seq 60); do docker version >/dev/null 2>&1 && exec /home/runner/run.sh; sleep 1; done; echo "the job engine did not start" >&2; exit 1'
     '';

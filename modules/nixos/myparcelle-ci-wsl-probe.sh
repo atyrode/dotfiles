@@ -1,3 +1,4 @@
+# shellcheck shell=sh
 # Executed byte-for-byte by the local verifier, both as runner and from DinD.
 # Uses only synthetic canaries; never print or inspect credential contents.
 set -eu

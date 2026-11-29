@@ -188,10 +188,6 @@ in
     '';
   };
 
-  security.wrappers = {
-    newuidmap = { source = "${pkgs.shadow}/bin/newuidmap"; owner = "root"; group = "root"; setuid = true; };
-    newgidmap = { source = "${pkgs.shadow}/bin/newgidmap"; owner = "root"; group = "root"; setuid = true; };
-  };
   users.groups.${user}.gid = uid;
   users.users.${user} = {
     inherit uid;
@@ -257,7 +253,7 @@ in
         BindPaths = [ "/dev/net/tun" ];
         DeviceAllow = [ "/dev/net/tun rw" ];
         TemporaryFileSystem = [ "/tmp:mode=1777" ];
-        # The launcher needs setuid newuidmap/newgidmap. Do not let the
+        # NixOS supplies capability-bearing newuidmap/newgidmap. Do not let the
         # address-family restriction implicitly set NoNewPrivileges: install
         # the filter as root with the system unit, before dropping identity.
         RestrictAddressFamilies = [ "AF_UNIX" "AF_INET" "AF_INET6" "AF_NETLINK" "AF_PACKET" ];

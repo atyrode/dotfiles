@@ -64,6 +64,10 @@ let
   mismatchedWslLauncher = developmentAtyrode.override {
     ternWorkspace = withWindowsPublicKey mismatchedWindowsKey;
   };
+  enrolledWindowsKey = builtins.concatStringsSep "" (builtins.genList (_: "0") 42) + "4=";
+  enrolledWslLauncher = developmentAtyrode.override {
+    ternWorkspace = withWindowsPublicKey enrolledWindowsKey;
+  };
   wslCandidate = pkgs.runCommand "fixture-wsl-generation-with-atyrode" { } ''
     mkdir -p "$out/etc/systemd/system" "$out/etc/systemd/user" \
       "$out/etc/profiles/per-user" "$out/etc/atyrode"
@@ -1415,7 +1419,7 @@ pkgs.runCommand "check-atyrode-apply"
     export _ATYRODE_TEST_WSL=1
     export TUNNEL_LOG="$TMPDIR/tunnel.log"
     export TUNNEL_STATE="$TMPDIR/tunnel-installed"
-    export TUNNEL_PUBLIC_KEY="$(printf '%043d=' 4)"
+    export TUNNEL_PUBLIC_KEY='${enrolledWindowsKey}'
     cat > "$TMPDIR/tunnel-fixture" <<'EOF'
     #!${pkgs.runtimeShell}
     set -eu
@@ -1424,6 +1428,8 @@ pkgs.runCommand "check-atyrode-apply"
     expectedKey='${builtins.toJSON ternWorkspace.peers.windows.publicKey}'
     if [[ "$1" == '${mismatchedWslLauncher}/libexec/atyrode/windows/tern-tunnel.exe' ]]; then
       expectedKey='${builtins.toJSON mismatchedWindowsKey}'
+    elif [[ "$1" == '${enrolledWslLauncher}/libexec/atyrode/windows/tern-tunnel.exe' ]]; then
+      expectedKey='${builtins.toJSON enrolledWindowsKey}'
     fi
     jq -e \
       --arg address '${ternWorkspace.peers.windows.address}' \
@@ -1457,8 +1463,9 @@ pkgs.runCommand "check-atyrode-apply"
         status=configured
       fi
     fi
-    jq -nc --arg status "$status" --arg key "$TUNNEL_PUBLIC_KEY" '
-      {status:$status,publicKey:(if $status == "configured" then $key else null end),enrolled:false,detail:$status}'
+    jq -nc --arg status "$status" --arg key "$TUNNEL_PUBLIC_KEY" --argjson expected "$expectedKey" '
+      {status:$status,publicKey:(if $status == "configured" then $key else null end),
+        enrolled:($status == "configured" and $expected == $key),detail:$status}'
     if [[ "$status" == blocked || ("$2" == Apply && "$status" == inspect) ]]; then exit 1; fi
     EOF
     chmod +x "$TMPDIR/tunnel-fixture"
@@ -1941,6 +1948,20 @@ pkgs.runCommand "check-atyrode-apply"
     test "$(awk '/^install / { print $3 }' "$WINGET_LOG")" = \
       "$(printf '%s\n' WireGuard.WireGuard Zen-Team.Zen-Browser.Twilight)"
     test ! -e "$TMPDIR/nh-activations"
+
+    # Enrollment and package/tunnel convergence do not excuse a failed
+    # settings step. The tunnel still reconciles and keeps its enrollment.
+    : > "$TUNNEL_LOG"
+    : > "$WINGET_LOG"
+    enrolled_status=0
+    enrolled_unreadable="$(TERN_SETTINGS_UNREADABLE=1 \
+      ${enrolledWslLauncher}/bin/atyrode windows apply wsl --json)" || enrolled_status=$?
+    test "$enrolled_status" = 69
+    jq -e '.ready and .canApply and .nativeConverged and .tunnel.enrolled
+      and .settings.status == "unknown" and (.settingsConverged | not) and (.converged | not)' \
+      <<<"$enrolled_unreadable" >/dev/null
+    grep -q '^Apply ' "$TUNNEL_LOG"
+    grep -q '^install ' "$WINGET_LOG" && false
 
     # A native collision (even with a valid nonzero report) or unreadable
     # native status stops before any guest or Windows mutation.

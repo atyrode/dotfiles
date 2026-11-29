@@ -120,7 +120,7 @@ windows_with_native() {
       and ($settings.plugin.status | IN("configured","drift")))
     | .enrollmentPending = ($tunnel.publicKey != null and
         ($tunnel.status == "configured" or $tunnel.status == "change") and ($tunnel.enrolled | not))
-    | .converged = (.nativeConverged and $tunnel.enrolled)
+    | .converged = (.nativeConverged and $tunnel.enrolled and .settingsConverged)
   ' <<<"$1"
 }
 

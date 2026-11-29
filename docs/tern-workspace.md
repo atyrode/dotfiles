@@ -51,6 +51,7 @@ the package into `plugins\omp-quota`. A differing existing package or
 development link is preserved and reported, not replaced. To switch to the
 repository package, move the local entry aside while Tern is closed and
 apply again. Keeping it in place does not prevent settings from being seeded.
+The plugin step requires the Tern config directory and its parent to be on the same filesystem.
 Activation does not reload plugins or restart Tern; a running daemon may
 continue using the settings and plugins it already loaded.
 

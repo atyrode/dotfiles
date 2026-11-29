@@ -1,8 +1,7 @@
-# Self-hosted GitHub Actions runners for myParcelle's CI (myParcelle's
-# docs/workflows/DELIVERY.md § Self-hosted runners), on dev-01.
+# Self-hosted GitHub Actions operations runner for myParcelle on dev-01
+# (myParcelle's deploy/README.md § CI runners).
 #
-# The runners execute pull-request code, so nothing of the operator's reaches
-# them:
+# Deployment and preview jobs run under a dedicated account:
 #
 #   user       `myparcelle-ci`, a system account with its own home under
 #              /var/lib and its own rootless Docker engine; no wheel, no
@@ -23,11 +22,8 @@
 #   limits     each job's containers are capped (CPU, memory), and the CI
 #              account's whole slice is capped below what dev, Keycloak and
 #              the agents need.
-#   queue      the first `pullRequestRunners` slots carry the extra label
-#              `pull-request`, the others do not. myParcelle's pull-request
-#              jobs ask for that label (its CI_RUNS_ON_PR variable), so they
-#              never hold the last slots; merge-queue groups, main and deploys
-#              ask for `dev-01` alone and take any slot.
+#   routing    deployment and preview workflows select `dev-01-ops`.
+#              PR checks and merge-queue jobs go to ci-01 instead.
 #
 # Docker Hub limits anonymous pulls per address, and every job's engine starts
 # empty, so a pull-through mirror of Docker Hub serves the jobs' images.

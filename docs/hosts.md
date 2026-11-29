@@ -140,12 +140,11 @@ wildcard site would suppress.
 Source delivery does not authorize activation: any future activation needs
 an independently reviewed service-disruption plan.
 
-myParcelle's CI also runs here:
+myParcelle's deployment and preview jobs run here:
 [`modules/nixos/myparcelle-ci-runners.nix`](../modules/nixos/myparcelle-ci-runners.nix)
 declares one ephemeral self-hosted GitHub Actions runner after CI moved to
 `ci-01` (labels `self-hosted`, `linux`, `x64`, `dev-01`, `dev-01-ops`; named
-`dev-01-ops-1-…`), for the jobs that act on this machine (deploys, previews and
-the CI observatory), under the `myparcelle-ci` system
+`dev-01-ops-1-…`) under the `myparcelle-ci` system
 account and its own rootless Docker engine. Each job runs in a fresh
 Docker-in-Docker engine and runner container pair, capped per job and as a
 whole slice, and deleted when the job ends; each start mints a single-use
@@ -189,9 +188,8 @@ before starting; it releases the lease only after verifying removal of all
 its job containers and volumes. Failed verification logs a critical journal
 entry. An administrator verifies cleanup, clears
 `/var/lib/myparcelle-ci-slot-<n>/lease`, and starts the unit again.
-It is not a registry fact that CI is routed there: myParcelle's router
-(`bun run ci:pool`) decides that. To follow a new runner image, bump its
-digest in the module.
+myParcelle's workflow labels route CI jobs here. To follow a new runner image,
+bump its digest in the module.
 
 Within the operator's own account,
 [`modules/nixos/dev-cpu-shares.nix`](../modules/nixos/dev-cpu-shares.nix)

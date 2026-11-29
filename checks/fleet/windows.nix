@@ -29,7 +29,7 @@ assert lib.assertMsg (config.networking.hostName == "wsl") "the WSL hostname mus
 assert lib.assertMsg config.users.users.alex.isNormalUser "the managed WSL user must exist";
 assert lib.assertMsg (
   ssh.enable
-  && ssh.startWhenNeeded
+  && !ssh.startWhenNeeded
   && !ssh.openFirewall
   &&
     ssh.listenAddresses == [
@@ -38,8 +38,11 @@ assert lib.assertMsg (
         port = 22;
       }
     ]
-  && config.systemd.sockets.sshd.socketConfig.BindToDevice == overlay.interface
-) "WSL SSH must bind only to its fleet-interface socket";
+  && builtins.elem "wireguard-${overlay.interface}.service" config.systemd.services.sshd.after
+  && builtins.elem "wsl-ci-toggle-ingress.service" config.systemd.services.sshd.after
+  && builtins.elem "wsl-ci-toggle-ingress.service" config.systemd.services.sshd.bindsTo
+  && lib.hasSuffix "-wsl-ci-toggle-ingress.nft" config.systemd.services.wsl-ci-toggle-ingress.serviceConfig.ExecStart
+) "WSL SSH must listen only on its fleet address, behind its independent ingress guard";
 assert lib.assertMsg (
   ssh.authorizedKeysFiles == [ "/etc/ssh/authorized_keys.d/%u" ]
   && ssh.settings.AllowUsers == [ "wsl-ci-toggle@${devPrefix}::1/128" ]

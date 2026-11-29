@@ -135,13 +135,14 @@ a Task Scheduler
 program `wsl.exe` and arguments
 `-d atyrode-nixos -u root --exec /run/current-system/sw/bin/ci-burst resume`.
 
-Agents may operate the already-attested pool from `dev-01` as `alex`, using
-its mode-`0600` key at `~/.ssh/atyrode-wsl-ci-toggle` and the separately
-verified host pin at `~/.ssh/atyrode-wsl-ci-toggle.known_hosts`:
+Agents may operate the already-attested pool from `dev-01` as `alex`. The
+private key exists only there, owned by `alex` at mode `0600` in the private
+`~/.ssh`; any process running as that account shares its toggle authority.
+Use the separately verified WSL host pin:
 
 ```sh
-ssh -6 -T -i ~/.ssh/atyrode-wsl-ci-toggle -o IdentitiesOnly=yes \
-  -o BatchMode=yes -o StrictHostKeyChecking=yes \
+ssh -F /dev/null -6 -T -i ~/.ssh/atyrode-wsl-ci-toggle -o IdentitiesOnly=yes \
+  -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null \
   -o UserKnownHostsFile=~/.ssh/atyrode-wsl-ci-toggle.known_hosts \
   -o KexAlgorithms=curve25519-sha256 wsl-ci-toggle@wsl.fleet status
 ```

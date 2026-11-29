@@ -21,6 +21,17 @@ let
   controllerAddress = "${controllerPrefix}::1";
   remotePublicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM9Pytwz9LinW9BH+T78GUFuQh+Ztx1mSOCu8aI3qvLj dev-01-wsl-ci-toggle";
   remoteCommand = "/run/current-system/sw/bin/ci-burst-remote";
+  remoteIngress = "wsl-ci-toggle-ingress";
+  remoteIngressRules = pkgs.writeText "${remoteIngress}.nft" ''
+    destroy table inet wsl_ci_toggle
+    table inet wsl_ci_toggle {
+      chain input {
+        type filter hook input priority -150; policy accept;
+        iifname "${overlay.interface}" ip6 saddr ${controllerAddress} ip6 daddr ${overlay.address} tcp dport 22 accept
+        tcp dport 22 drop
+      }
+    }
+  '';
   toggleOperations = [
     "on"
     "off"
@@ -422,7 +433,6 @@ in
 
   services.openssh = {
     enable = true;
-    startWhenNeeded = true;
     openFirewall = false;
     listenAddresses = [
       {
@@ -444,14 +454,21 @@ in
       ForceCommand = remoteCommand;
     };
   };
-  systemd.sockets.sshd = {
-    bindsTo = [ "wireguard-${overlay.interface}.service" ];
-    after = [ "wireguard-${overlay.interface}.service" ];
-    socketConfig.BindToDevice = overlay.interface;
+  # WSL disables the standard firewall and udev-backed device units. Bind
+  # sshd to the WireGuard service and a standalone ingress rule instead.
+  systemd.services.sshd = {
+    bindsTo = [ "wireguard-${overlay.interface}.service" "${remoteIngress}.service" ];
+    after = [ "wireguard-${overlay.interface}.service" "${remoteIngress}.service" ];
   };
-  networking.firewall.extraCommands = ''
-    ip6tables -A nixos-fw -i ${overlay.interface} -s ${controllerAddress}/128 -d ${overlay.address}/128 -p tcp --dport 22 -j nixos-fw-accept
-  '';
+  systemd.services.${remoteIngress} = {
+    description = "Admit the WSL CI toggle only from dev-01 over fleet WireGuard";
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      ExecStart = "${lib.getExe pkgs.nftables} -f ${remoteIngressRules}";
+      ExecReload = "${lib.getExe pkgs.nftables} -f ${remoteIngressRules}";
+    };
+  };
 
   security.polkit = {
     enable = true;

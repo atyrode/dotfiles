@@ -167,7 +167,7 @@ pkgs.testers.runNixOSTest {
     machine.succeed("touch /home/receiver/host-control")
     machine.succeed(f"printf '%s\\n' 'exec ${python} ${probe} \"$@\"' | su - receiver -c 'umask 027; cat > {stage}/control/launcher.sh'")
     machine.succeed(f"su - receiver -c 'sudo -n {wrapper} start build ${instance}'")
-    machine.wait_until_succeeds(f"test -f {stage}/src/built && test \"$(systemctl show -p ActiveState --value myparcelle-preview-build@{instance}.service)\" = inactive", timeout=60)
+    machine.wait_until_succeeds(f"test -f {stage}/src/built && test \"$(systemctl show -p ActiveState --value myparcelle-preview-build@${instance}.service)\" = inactive", timeout=60)
     machine.succeed(f"su - receiver -c 'sudo -n {wrapper} start runtime ${instance}'")
     machine.wait_until_succeeds(f"test -s {stage}/var/ephemeral-port", timeout=60)
     counter = "nft -j list chain ip myparcelle_preview output | jq '[.nftables[].rule?.expr[]? | .counter?.packets // empty] | add'"

@@ -37,7 +37,7 @@ points; OMP profiles and Codex's `~/.codex` remain harness-specific mutable-stat
   diagnostics, and Home Manager itself.
 - `development`: cross-repository Nix, shell, and workflow quality tools, not
   project language runtimes.
-- `agent-tools`: Codex, OMP, managed agents, and their configuration.
+- `agent-tools`: Codex and OMP, their configuration seeds, and shared personal instructions and skills.
 - `desktop`: operator-selected graphical applications.
 - `mobile`: Android device tooling.
 - `media`: audio/video conversion and inspection.

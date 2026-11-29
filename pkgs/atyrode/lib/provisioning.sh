@@ -269,7 +269,6 @@ review_provisioning() { # json host authoring_repo
     omp_summary="$(jq -r '.[] | select(.id == "omp-seed" and .status == "degraded") | .summary' <<<"$provisioning_checks")"
     if [[ -n "$omp_summary" ]]; then
       step_detail "OMP state after review: $omp_summary"
-      step_detail 'If reset values returned, restart OMP sessions opened before the managed-settings guard upgrade, then run atyrode-omp-seed resolve again; those sessions can still run the old rollback watcher.'
     fi
   fi
   # Settled first, outstanding last, so the tail of the line is the part that

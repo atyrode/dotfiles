@@ -1,4 +1,4 @@
-# Only public topology and peer keys belong here. Windows, iPhone and Android
+# Only public topology and peer keys belong here. Windows, vballu and Android
 # generate their private keys in the native WireGuard clients (Android also
 # generates its native SSH key locally); null means not enrolled.
 let
@@ -63,10 +63,10 @@ in
       publicKey = "wnyugZMgI7mxhMyHJm8hi2KP4ULgyNlVyWFisjAuhAo=";
       nativePublicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIE46zTCcblt3gILmUZWpus7QtKgfpybAJkL0iH0IabUG";
     };
-    iphone = {
-      address = network.clients.iphone;
-      publicKey = null;
-      nativePublicKey = null;
+    vballu = {
+      address = network.clients.vballu;
+      publicKey = "YVHNY2Y+hm9GcmAzarPPON0DeSIxToNSzy/gOEfb23U=";
+      nativePublicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGD3wpowiwV8fQkBuD9OpbR3m/HVZCTgItwdWpBDv9hQ";
     };
     android = {
       address = network.clients.android;

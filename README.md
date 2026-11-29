@@ -35,7 +35,7 @@ Apply verifies a pinned NixOS-WSL image, checks native Windows readiness before 
 - **Git** - Pre-configured with useful aliases
 - **tmux** - Terminal multiplexer
 - **Nix/shell/workflow quality tooling** - nixd, nixfmt, ShellCheck, shfmt, and actionlint
-- **OMP** - Pinned coding agent, managed and untrusted launchers, agents, and skills
+- **OMP** - Pinned coding agent with writable configuration, bundled agents, and shared skills
 - **mise** - Declaratively installed runtime/version manager
 - **Project-owned runtimes** - Python/uv, general JavaScript runtimes, Go, Rust,
   and native compilers come from committed dev shells, `mise.toml`, or native

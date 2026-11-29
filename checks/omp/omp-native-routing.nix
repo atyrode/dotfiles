@@ -112,9 +112,9 @@ pkgs.runCommand "check-omp-native-routing"
     ];
   }
   ''
-    # Use the real pinned binary and the real managed launcher independently.
-    # Only model inference is scripted; native discovery, task, schemas, saved
-    # sessions, effort selection and retry recovery remain in the runtime.
+    # Use the real pinned binary. Only model inference is scripted; native
+    # discovery, task, schemas, saved sessions, effort selection and retry
+    # recovery remain in the runtime.
     # No agents directory, prompt replacement, model override or per-call model
     # selector is installed. agentSource below also detects same-name shadows.
     mkdir "$out"
@@ -137,7 +137,7 @@ pkgs.runCommand "check-omp-native-routing"
       local label="$1"
       shift
       if ! jq -e "$@" >/dev/null; then
-        printf 'Native routing assertion failed: %s (%s)\n' "$label" "$launcher_name" >&2
+        printf 'Native routing assertion failed: %s\n' "$label" >&2
         dump_evidence
         exit 1
       fi
@@ -155,112 +155,105 @@ pkgs.runCommand "check-omp-native-routing"
         XDG_DATA_HOME="$home/data" XDG_STATE_HOME="$home/state" \
         TERM=dumb LANG=C.UTF-8 PI_BASH_NO_LOGIN=1 \
         OMP_NATIVE_ROUTING_OBSERVATION="$trace" \
-        timeout 240 "$launcher" \
+        timeout 240 ${pkgs.omp}/bin/omp \
           --cwd "$project" --no-lsp --no-title --print "$@" \
-          > "$fixture/$launcher_name-$label.out" \
-          2> "$fixture/$launcher_name-$label.err"; then
-        cat "$fixture/$launcher_name-$label.out" "$fixture/$launcher_name-$label.err" >&2
+          > "$fixture/$label.out" 2> "$fixture/$label.err"; then
+        cat "$fixture/$label.out" "$fixture/$label.err" >&2
         dump_evidence
         exit 1
       fi
     }
 
-    for launcher_name in native managed; do
-      case "$launcher_name" in
-        native) launcher=${pkgs.omp}/bin/omp ;;
-        managed) launcher=${pkgs.omp-configured}/bin/omp-managed ;;
-      esac
-      home="$fixture/$launcher_name-home"
-      project="$fixture/$launcher_name-project"
-      trace="$out/$launcher_name-calls.jsonl"
-      mkdir -p "$home" "$project/.omp/extensions"
-      cp ${./omp-native-routing-provider.ts} "$project/.omp/extensions/native-routing-fixture.ts"
-      install -m600 ${gridConfig} "$project/.omp/config.yml"
-      run_omp grid \
-        --model native-routing-fixture/main --thinking max --no-session \
-        'OMP_NATIVE_ROUTING:grid:parent'
+    home="$fixture/home"
+    project="$fixture/project"
+    trace="$out/native-calls.jsonl"
+    mkdir -p "$home" "$project/.omp/extensions"
+    cp ${./omp-native-routing-provider.ts} "$project/.omp/extensions/native-routing-fixture.ts"
+    install -m600 ${gridConfig} "$project/.omp/config.yml"
+    run_omp grid \
+      --model native-routing-fixture/main --thinking max --no-session \
+      'OMP_NATIVE_ROUTING:grid:parent'
 
-      # Compare actual provider calls, not aliases, config rendering, source
-      # strings or version text. Every continuation must retain its effort.
-      # Security inherits main's active model, but a fresh child's effort is
-      # the configured session default (low), not main's CLI-only max.
-      assert_json 'five native child model/effort choices' -s '
-        def calls($agent): [.[] | select(.scenario == "grid" and .kind == "child" and .agent == $agent)];
-        . as $all
-        | {
-            task: ["task", "medium"],
-            scout: ["smol", "medium"],
-            sonic: ["smol", "medium"],
-            reviewer: ["slow", "high"],
-            "security-reviewer": ["main", "low"]
-          }
-        | to_entries
-        | all(.[]; . as $expected
-            | ($all | calls($expected.key)) as $calls
-            | ($calls | length > 0)
-              and all($calls[];
-                .provider == "native-routing-fixture"
-                and [.model, .thinking] == $expected.value))
-      ' "$trace"
-      assert_json 'main max control' -s '
-        any(.[]; .scenario == "grid" and .agent == "parent" and .model == "main" and .thinking == "max")
-      ' "$trace"
-      # Native task UI labels are separate tiny-role requests with no tools;
-      # they are not widget requests or child turns. Native utility inference
-      # forces reasoning off, so the observed effort is null, not role low.
-      assert_json 'auxiliary tiny labels remain cheap with reasoning disabled' -s '
-        any(.[]; .scenario == "grid" and .kind == "auxiliary")
-        and all(.[] | select(.kind == "auxiliary");
-          .provider == "native-routing-fixture" and .model == "smol"
-          and .thinking == null and .disableReasoning == true and .tools == [])
-      ' "$trace"
-      assert_json 'task keeps native full tools; specialists stay read-only' -s '
-        def child($name): [.[] | select(.scenario == "grid" and .kind == "child" and .agent == $name)];
-        (child("task") | all(.[]; (.tools | index("write")) != null and (.tools | index("bash")) != null))
-        and all(.[] | select(.scenario == "grid" and .kind == "child" and (.agent == "scout" or .agent == "security-reviewer"));
-          (.tools | index("write")) == null and (.tools | index("bash")) == null)
-      ' "$trace"
-      assert_json 'five bundled identities complete without schema overrides' '
-        length == 5
-        and all(.[]; (.isError | not) and (.details.results | length == 1))
-        and ([.[].details.results[0].agent] | sort) == ["reviewer", "scout", "security-reviewer", "sonic", "task"]
-        and all(.[].details.results[0];
-          .agentSource == "bundled" and .exitCode == 0 and (.error == null) and (.aborted != true)
-          and all(.extractedToolData.yield[]?; .schemaOverridden != true))
-        and all(.[].details.results[0] | select(.agent == "reviewer" or .agent == "scout" or .agent == "security-reviewer");
-          .structuredOutput.source == "agent" and .structuredOutput.mode == "strict" and .structuredOutput.status == "valid")
-        and any(.[].details.results[0]; .agent == "reviewer" and .structuredOutput.data.overall_correctness == "correct")
-        and any(.[].details.results[0]; .agent == "security-reviewer" and .structuredOutput.data.findings == [])
-      ' "$trace.grid-results.json"
+    # Compare actual provider calls, not aliases, config rendering, source
+    # strings or version text. Every continuation must retain its effort.
+    # Security inherits main's active model, but a fresh child's effort is
+    # the configured session default (low), not main's CLI-only max.
+    assert_json 'five native child model/effort choices' -s '
+      def calls($agent): [.[] | select(.scenario == "grid" and .kind == "child" and .agent == $agent)];
+      . as $all
+      | {
+          task: ["task", "medium"],
+          scout: ["smol", "medium"],
+          sonic: ["smol", "medium"],
+          reviewer: ["slow", "high"],
+          "security-reviewer": ["main", "low"]
+        }
+      | to_entries
+      | all(.[]; . as $expected
+          | ($all | calls($expected.key)) as $calls
+          | ($calls | length > 0)
+            and all($calls[];
+              .provider == "native-routing-fixture"
+              and [.model, .thinking] == $expected.value))
+    ' "$trace"
+    assert_json 'main max control' -s '
+      any(.[]; .scenario == "grid" and .agent == "parent" and .model == "main" and .thinking == "max")
+    ' "$trace"
+    # Native task UI labels are separate tiny-role requests with no tools;
+    # they are not widget requests or child turns. Native utility inference
+    # forces reasoning off, so the observed effort is null, not role low.
+    assert_json 'auxiliary tiny labels remain cheap with reasoning disabled' -s '
+      any(.[]; .scenario == "grid" and .kind == "auxiliary")
+      and all(.[] | select(.kind == "auxiliary");
+        .provider == "native-routing-fixture" and .model == "smol"
+        and .thinking == null and .disableReasoning == true and .tools == [])
+    ' "$trace"
+    assert_json 'task keeps native full tools; specialists stay read-only' -s '
+      def child($name): [.[] | select(.scenario == "grid" and .kind == "child" and .agent == $name)];
+      (child("task") | all(.[]; (.tools | index("write")) != null and (.tools | index("bash")) != null))
+      and all(.[] | select(.scenario == "grid" and .kind == "child" and (.agent == "scout" or .agent == "security-reviewer"));
+        (.tools | index("write")) == null and (.tools | index("bash")) == null)
+    ' "$trace"
+    assert_json 'five bundled identities complete without schema overrides' '
+      length == 5
+      and all(.[]; (.isError | not) and (.details.results | length == 1))
+      and ([.[].details.results[0].agent] | sort) == ["reviewer", "scout", "security-reviewer", "sonic", "task"]
+      and all(.[].details.results[0];
+        .agentSource == "bundled" and .exitCode == 0 and (.error == null) and (.aborted != true)
+        and all(.extractedToolData.yield[]?; .schemaOverridden != true))
+      and all(.[].details.results[0] | select(.agent == "reviewer" or .agent == "scout" or .agent == "security-reviewer");
+        .structuredOutput.source == "agent" and .structuredOutput.mode == "strict" and .structuredOutput.status == "valid")
+      and any(.[].details.results[0]; .agent == "reviewer" and .structuredOutput.data.overall_correctness == "correct")
+      and any(.[].details.results[0]; .agent == "security-reviewer" and .structuredOutput.data.findings == [])
+    ' "$trace.grid-results.json"
 
-      # Genuine retry oracle: task/slow/smol AND default share one lead and
-      # effort. Distinct fallbacks make role loss observable at the provider;
-      # an explicitly empty smol chain must fail, not borrow another role.
-      install -m600 ${retryConfig} "$project/.omp/config.yml"
-      run_omp retry \
-        --model native-routing-fixture/lead --thinking medium --no-session \
-        'OMP_NATIVE_ROUTING:retry:parent'
-      assert_json 'retry uses each native role own fallback' -s '
-        def calls($agent): [.[] | select(.scenario == "retry" and .kind == "child" and .agent == $agent)];
-        def route($agent): calls($agent) | map(.model)
-          | reduce .[] as $model ([]; if .[-1] == $model then . else . + [$model] end);
-        (route("task") == ["lead", "task-fallback"])
-        and (route("reviewer") == ["lead", "slow-fallback"])
-        and (calls("scout") | length > 0 and all(.[]; .model == "lead"))
-        and all(.[] | select(.scenario == "retry" and .kind != "auxiliary"); .thinking == "medium")
-        and all(.[] | select(.scenario == "retry" and .kind == "child"); .model != "default-fallback")
-        and all(.[] | select(.scenario == "retry" and .kind == "auxiliary");
-          .provider == "native-routing-fixture" and .model == "smol"
-          and .thinking == null and .disableReasoning == true and .tools == [])
-      ' "$trace"
-      assert_json 'own chains succeed; explicit empty chain surfaces failure' '
-        length == 3
-        and all(.[]; .details.results | length == 1)
-        and all(.[].details.results[0]; .agentSource == "bundled")
-        and all(.[].details.results[0] | select(.agent == "task" or .agent == "reviewer");
-          .exitCode == 0 and (.error == null) and .resolvedModelIsFallback == true)
-        and any(.[].details.results[0]; .agent == "scout" and (.exitCode != 0 or .error != null))
-        and any(.[].details.results[0]; .agent == "reviewer" and .structuredOutput.status == "valid")
-      ' "$trace.retry-results.json"
-    done
+    # Genuine retry oracle: task/slow/smol AND default share one lead and
+    # effort. Distinct fallbacks make role loss observable at the provider;
+    # an explicitly empty smol chain must fail, not borrow another role.
+    install -m600 ${retryConfig} "$project/.omp/config.yml"
+    run_omp retry \
+      --model native-routing-fixture/lead --thinking medium --no-session \
+      'OMP_NATIVE_ROUTING:retry:parent'
+    assert_json 'retry uses each native role own fallback' -s '
+      def calls($agent): [.[] | select(.scenario == "retry" and .kind == "child" and .agent == $agent)];
+      def route($agent): calls($agent) | map(.model)
+        | reduce .[] as $model ([]; if .[-1] == $model then . else . + [$model] end);
+      (route("task") == ["lead", "task-fallback"])
+      and (route("reviewer") == ["lead", "slow-fallback"])
+      and (calls("scout") | length > 0 and all(.[]; .model == "lead"))
+      and all(.[] | select(.scenario == "retry" and .kind != "auxiliary"); .thinking == "medium")
+      and all(.[] | select(.scenario == "retry" and .kind == "child"); .model != "default-fallback")
+      and all(.[] | select(.scenario == "retry" and .kind == "auxiliary");
+        .provider == "native-routing-fixture" and .model == "smol"
+        and .thinking == null and .disableReasoning == true and .tools == [])
+    ' "$trace"
+    assert_json 'own chains succeed; explicit empty chain surfaces failure' '
+      length == 3
+      and all(.[]; .details.results | length == 1)
+      and all(.[].details.results[0]; .agentSource == "bundled")
+      and all(.[].details.results[0] | select(.agent == "task" or .agent == "reviewer");
+        .exitCode == 0 and (.error == null) and .resolvedModelIsFallback == true)
+      and any(.[].details.results[0]; .agent == "scout" and (.exitCode != 0 or .error != null))
+      and any(.[].details.results[0]; .agent == "reviewer" and .structuredOutput.status == "valid")
+    ' "$trace.retry-results.json"
   ''

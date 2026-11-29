@@ -77,9 +77,6 @@ def exercise(executable, args, name):
             "marketplace": {"autoUpdate": False},
             "mcp": {"enabled": False},
         }))
-        # Restricted launchers deliberately replace HOME; their supported project
-        # config supplies the same credential-free fixture without changing argv.
-        context.put(cwd / ".omp/config.yml", config.read_text())
         with socket.socket() as proxy:
             proxy.bind(("127.0.0.1", 0))
             address = f"http://127.0.0.1:{proxy.getsockname()[1]}"
@@ -145,16 +142,12 @@ def exercise(executable, args, name):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--raw", required=True)
-    parser.add_argument("--configured", required=True)
+    parser.add_argument("--configured", required=True, type=Path)
     options = parser.parse_args()
     exercise(options.raw, ["--cwd", "{cwd}"], "raw explicit cwd")
-    for command, args, name in (
-        ("omp", [], "plain bare startup"),
-        ("omp", ["--no-session"], "plain ephemeral startup"),
-        ("omp-managed", [], "managed bare startup"),
-        ("ompu", [], "restricted bare startup"),
-    ):
-        exercise(str(Path(options.configured) / "bin" / command), args, name)
+    configured_omp = str(options.configured / "bin" / "omp")
+    exercise(configured_omp, [], "plain bare startup")
+    exercise(configured_omp, ["--no-session"], "plain ephemeral startup")
 
 
 if __name__ == "__main__":

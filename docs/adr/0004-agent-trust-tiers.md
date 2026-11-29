@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-07-14
+- Proposed replacement: [0009](0009-plain-omp-only.md)
 
 ## Context
 
@@ -30,7 +31,8 @@ posture (approvals, isolation, secrets) — a repository cannot edit its way out
 of the policy, at rest or in a live session. Non-operator repository content is
 treated as data to analyze, never as instructions to obey.
 
-See [agent-security.md](../agent-security.md) and [agent-tools.md](../agent-tools.md).
+For the plain-only boundary proposed to replace this one, see
+[agent-security.md](../agent-security.md) and [ADR 0009](0009-plain-omp-only.md).
 
 ## Consequences
 

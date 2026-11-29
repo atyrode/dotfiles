@@ -12,7 +12,7 @@ readonly max_output_tokens=32768
 readonly compaction_reserve_tokens=40000
 readonly estimated_disk_bytes=40000000000
 readonly idle_grace_seconds=600
-readonly omp_managed='@omp_managed@'
+readonly omp='@omp@'
 
 config_root="${XDG_CONFIG_HOME:-$HOME/.config}/atyrode/runtime"
 state_root="${XDG_STATE_HOME:-$HOME/.local/state}/atyrode/runtime/$capability_name"
@@ -46,8 +46,8 @@ Usage:
 Runtime capabilities are installed per machine and outside the Nix store.
 The local-qwen capability adopts ~/qwen-serving when possible. Otherwise its
 first explicit provision asks before cloning, building, and downloading about
-40 GB. `run` starts the API, waits for health, and opens managed OMP with an
-isolated local-qwen profile.
+40 GB. `run` starts the API, waits for health, and opens OMP with the
+dedicated local-qwen profile.
 EOF
 }
 
@@ -536,7 +536,7 @@ cmd_run() {
   export OMP_SKIP_SETUP=1
   unset OMP_AUTH_BROKER_URL OMP_AUTH_BROKER_TOKEN OMP_AUTH_BROKER_SNAPSHOT_CACHE
   unset PI_AUTH_BROKER_URL PI_AUTH_BROKER_TOKEN PI_AUTH_BROKER_SNAPSHOT_CACHE
-  "$omp_managed" --profile local-qwen \
+  "$omp" --profile local-qwen \
     --config "$HOME/.omp/profiles/local-qwen/agent/local-only.yml" \
     --model "local-qwen/$model_id" "$@"
 }

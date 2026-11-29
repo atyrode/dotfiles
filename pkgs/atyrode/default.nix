@@ -277,7 +277,7 @@ stdenvNoCC.mkDerivation {
     install -D -m755 "$runtimeSrc" "$out/libexec/atyrode-runtime"
     substituteInPlace "$out/libexec/atyrode-runtime" \
       --replace-fail '@shell@' '${runtimeShell}' \
-      --replace-fail '@omp_managed@' '${lib.getExe' omp-configured "omp-managed"}'
+      --replace-fail '@omp@' '${lib.getExe omp-configured}'
     install -D -m755 "$disruptionSrc" "$out/libexec/atyrode-disruption"
     substituteInPlace "$out/libexec/atyrode-disruption" \
       --replace-fail '@python3@' '${python3.interpreter}' \

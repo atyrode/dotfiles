@@ -272,7 +272,7 @@ let
     };
     omp-wrapper = import ./omp/omp-wrapper.nix { inherit lib pkgs; };
     omp-interactive = import ./omp/omp-interactive.nix { inherit lib pkgs; };
-    omp-agent-references = import ./omp/omp-agent-references.nix { inherit lib pkgs; };
+    omp-agent-references = import ./omp/omp-agent-references.nix { inherit pkgs; };
     omp-native-routing = import ./omp/omp-native-routing.nix { inherit pkgs; };
     agent-tools-terminal-viewing = import ./atyrode/agent-terminal-viewing.nix { inherit pkgs; };
     omp-session-archive = import ./atyrode/omp-session-archive.nix {
@@ -328,9 +328,6 @@ let
     };
     get-entrypoint = import ./atyrode/get-sh.nix { inherit pkgs; };
     omp-seed = import ./omp/omp-seed.nix { inherit pkgs; };
-    omp-secret-obfuscation = import ./omp/omp-secret-obfuscation.nix { inherit pkgs; };
-    omp-isolated-writer = import ./omp/omp-isolated-writer.nix { inherit pkgs; };
-    omp-forced-tool-choice = import ./omp/omp-forced-tool-choice.nix { inherit pkgs; };
     home-evaluation = homeEvaluation;
     host-registry = registryCheck;
     shell-surface = import ./fleet/shell-surface.nix {
@@ -386,10 +383,6 @@ let
       darwinConfigs = canonicalDarwinConfigs;
     };
     treefmt = treefmtCheck;
-    omp-managed-keys = import ./omp/omp-managed-keys.nix {
-      inherit lib pkgs;
-      ompConfigured = pkgs.omp-configured;
-    };
 
     # windows is neither a lint nor source-pure: it stubs wsl.exe and
     # winget.exe and drives pwsh, which makes it the heaviest check in the

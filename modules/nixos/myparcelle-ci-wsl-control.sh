@@ -31,7 +31,9 @@ fail() {
 }
 ((EUID == 0)) || fail 'run with sudo'
 umask 077
-install -d -m 0700 "$runtime" "$store_dir" "$runtime/docker-client"
+if [[ ${1:-} != status ]]; then
+  install -d -m 0700 "$runtime" "$store_dir" "$runtime/docker-client"
+fi
 export DOCKER_CONFIG="$runtime/docker-client"
 
 open_state() {
@@ -45,7 +47,10 @@ verify_fingerprint() {
   rules=$(nft -s -nn list table inet myparcelle_ci_wsl) || return 1
   [[ $(</proc/sys/kernel/core_pattern) == "$core_pattern" ]] || return 1
   {
-    printf '%s\n' "$runner_image" "$dind_image" "$(uname -r)" "$(sha256sum "$0" "$probe")"
+    printf '%s\n' "$runner_image" "$dind_image" "$(uname -r)"
+    sha256sum "$0" "$probe" "$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS" \
+      /etc/polkit-1/rules.d/10-nixos.rules \
+      /run/current-system/sw/share/polkit-1/actions/org.atyrode.ci-burst.policy || return 1
     for ((slot = 1; slot <= max_slots; slot++)); do
       systemctl cat "$(engine_unit "$slot")" "$(slice_unit "$slot")" || return 1
     done
@@ -409,6 +414,62 @@ turn_on() {
   printf 'WSL burst on: %d slots\n' "$count"
 }
 
+burst_status() {
+  local status=off active=0 slot
+  if mountpoint --quiet "$state"; then
+    if [[ -f $state/on ]]; then status=on; fi
+  elif [[ -f $store ]]; then
+    status='stopped (saved toggle not mounted)'
+  fi
+  for ((slot = 1; slot <= max_slots; slot++)); do
+    if systemctl is-active --quiet "$(slot_unit "$slot")"; then
+      active=$((active + 1))
+    fi
+  done
+  printf 'WSL burst %s: %d active slots\n' "$status" "$active"
+}
+
+verify_toggle_authorization() {
+  local username got helper command denial
+  local -a verbs=(on off status)
+  local -a helpers=("$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS")
+  local -a forbidden=(verify resume run-slot clean-slot check-disk verification-status storage-status)
+  for username in "$WSL_CI_OPERATOR" "$prefix"; do
+    for command in "${forbidden[@]}"; do
+      got=0
+      runuser -u "$username" -- "$WSL_CI_CLI" "$command" >/dev/null 2>&1 || got=$?
+      ((got == 64)) || fail "$username reached privileged ci-burst verb $command"
+    done
+    for command in "${verbs[@]}"; do
+      got=0
+      runuser -u "$username" -- "$WSL_CI_CLI" "$command" unexpected >/dev/null 2>&1 || got=$?
+      ((got == 64)) || fail "$username passed arguments to ci-burst $command"
+    done
+  done
+  runuser -u "$WSL_CI_OPERATOR" -- env -u SHELL "$WSL_CI_CLI" status ||
+    fail 'unprivileged operator status failed'
+  for helper in "${helpers[@]}"; do
+    # runuser supplies the account's shell, which may not be in /etc/shells.
+    # Let pkexec reach polkit rather than mistaking that precheck for a denial.
+    # Extra operands make even a mistaken authorization non-mutating.
+    got=0
+    denial=$(runuser -u "$prefix" -- env -u SHELL LC_ALL=C \
+      /run/wrappers/bin/pkexec --disable-internal-agent "$helper" unexpected 2>&1) || got=$?
+    if ((got != 127)) || ! grep -Fq 'Not authorized' <<<"$denial"; then
+      fail "CI identity did not get a polkit authorization denial for ${helper##*/}"
+    fi
+    got=0
+    runuser -u "$WSL_CI_OPERATOR" -- env -u SHELL /run/wrappers/bin/pkexec --disable-internal-agent \
+      "$helper" unexpected >/dev/null 2>&1 || got=$?
+    ((got == 64)) || fail "the root toggle helper accepted an argument: ${helper##*/}"
+  done
+  got=0
+  runuser -u "$WSL_CI_OPERATOR" -- env -u SHELL /run/wrappers/bin/pkexec --disable-internal-agent \
+    "$WSL_CI_CLI" status >/dev/null 2>&1 || got=$?
+  ((got == 127)) || fail 'the generic dispatcher was available through pkexec'
+  printf '%s\n' 'PASS: polkit grants alex only fixed on/off/status operations and denies the CI UID'
+}
+
 turn_off() {
   local slot id status entry workers active suite unit
   local -a registration
@@ -498,7 +559,8 @@ verify_worker_resources() {
     path=$(awk -F: '$1 == "0" {print $3}' "/proc/$pid/cgroup")
     [[ $path == "$cgroup" || $path == "$cgroup/"* ]] || fail 'worker escaped the capped engine cgroup'
     root=/proc/$pid/root
-    for path in /mnt/c /mnt/d /usr/lib/wsl/drivers /run/WSL /run/systemd/journal/socket /home/alex "$token_file"; do
+    for path in /mnt/c /mnt/d /usr/lib/wsl/drivers /run/WSL /run/systemd/journal/socket /run/dbus/system_bus_socket \
+      /run/wrappers/bin/pkexec /home/alex "$token_file"; do
       [[ ! -e $root$path && ! -L $root$path ]] || fail "host path visible from PID $pid: $path"
     done
     if grep -Eq ' - (9p|drvfs|virtiofs) ' "/proc/$pid/mountinfo"; then
@@ -605,6 +667,7 @@ verify() {
   done
   [[ $(canary_stats "${reachable[@]}") == "$stats" ]] || fail 'CI-UID network probes reached a listener'
   prepare_store
+  verify_toggle_authorization
   trap 'stop_engine 1' EXIT
   start_engine "$slot"
   start_dind "$slot"
@@ -612,11 +675,12 @@ verify() {
     --volume socket:/var/run/engine --volume work:/home/runner/_work \
     --entrypoint sleep "$runner_image" infinity
   verify_worker_resources "$slot"
+  slot_docker "$slot" exec -i verifier /bin/bash -s -- --checkout <"$probe"
   slot_docker "$slot" exec -i verifier /bin/bash -s -- "$@" <"$probe"
   [[ $(canary_stats "${reachable[@]}") == "$stats" ]] || fail 'runner probes reached a listener'
   printf '%s\n' 'PASS: runner TCP and UDP did not reach the listeners'
   slot_docker "$slot" exec -i dind docker --host unix:///var/run/engine/docker.sock \
-    run --rm -i --privileged --network host --entrypoint /bin/bash "$runner_image" -s -- "$@" <"$probe"
+    run --rm -i --privileged --network host --entrypoint /bin/bash "$runner_image" -s -- --privileged-dind "$@" <"$probe"
   [[ $(canary_stats "${reachable[@]}") == "$stats" ]] || fail 'privileged DinD probes reached a listener'
   printf '%s\n' 'PASS: privileged DinD TCP and UDP did not reach the listeners'
   verify_core_suppression "$slot"
@@ -639,6 +703,7 @@ verify() {
 case ${1:-} in
   on) turn_on ;;
   off) turn_off ;;
+  status) burst_status ;;
   resume)
     # Called by a Windows logon task without an interactive WSL terminal.
     turn_on resume
@@ -660,5 +725,5 @@ case ${1:-} in
   check-disk) guard_disk ;;
   run-slot) run_slot "$2" ;;
   clean-slot) clean_slot "$2" ;;
-  *) fail 'usage: ci-burst on | off | verify name=address:port ... | verification-status | storage-status' ;;
+  *) fail 'usage: ci-burst on | off | status | verify name=address:port ... | verification-status | storage-status' ;;
 esac

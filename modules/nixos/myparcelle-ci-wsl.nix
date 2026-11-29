@@ -12,6 +12,13 @@ let
   subIdEnd = subIdStart + subIdCount - 1;
   maxSlots = 4;
   prefix = "myparcelle-ci-wsl";
+  operator = "alex";
+  toggleOperations = [
+    "on"
+    "off"
+    "status"
+  ];
+  toggleAction = verb: "org.atyrode.ci-burst.${verb}";
   tokenFile = "/run/secrets/vars/myparcelle-ci-github-token/token";
   reported = config.clan.core.vars.generators.myparcelle-ci-github-token.files.token.path;
   inherit (import ./myparcelle-ci-images.nix) runnerImage dindImage;
@@ -105,7 +112,8 @@ let
   # Only these files are visible to the outer rootless engine. In particular
   # there is no root mount, /run/WSL socket, or directory containing drvfs.
   engineRoot = pkgs.runCommand "myparcelle-ci-wsl-engine-root" { } ''
-    mkdir -p "$out"/{bin,dev/net,etc,nix/store,proc,run/{host,wrappers},sys,tmp,var/lib}
+    mkdir -p "$out"/{bin,dev/net,etc,nix/store,proc,run/{host,wrappers/bin},sys,tmp,var/lib}
+    touch "$out"/run/wrappers/bin/{newuidmap,newgidmap}
     for slot in ${lib.concatStringsSep " " (map toString (lib.range 1 maxSlots))}; do
       mkdir -p "$out/run/${prefix}-engine-$slot" "$out/var/lib/${prefix}-engine-$slot"
     done
@@ -205,6 +213,35 @@ let
       chmod 0700 "$dir"
     '';
   };
+  # Authorize three fixed, zero-argument executables, not a privileged
+  # dispatcher or systemd's general manage-units API.
+  toggles = lib.genAttrs toggleOperations (
+    verb:
+    pkgs.writeShellApplication {
+      name = "ci-burst-${verb}";
+      text = ''
+        [[ $# == 0 ]] || exit 64
+        exec /run/current-system/sw/bin/ci-burst ${verb}
+      '';
+    }
+  );
+  togglePolicy = pkgs.writeTextDir "share/polkit-1/actions/org.atyrode.ci-burst.policy" ''
+    <?xml version="1.0" encoding="UTF-8"?>
+    <policyconfig>
+      ${lib.concatMapStringsSep "\n" (verb: ''
+        <action id="${toggleAction verb}">
+          <description>Run ci-burst ${verb} for the myParcelle WSL backup runners</description>
+          <message>Authorization is required to run ci-burst ${verb}</message>
+          <defaults>
+            <allow_any>no</allow_any>
+            <allow_inactive>no</allow_inactive>
+            <allow_active>no</allow_active>
+          </defaults>
+          <annotate key="org.freedesktop.policykit.exec.path">${lib.getExe toggles.${verb}}</annotate>
+        </action>
+      '') toggleOperations}
+    </policyconfig>
+  '';
   manager = pkgs.writeShellApplication {
     name = "ci-burst";
     runtimeInputs = with pkgs; [
@@ -222,6 +259,23 @@ let
       util-linux
     ];
     text = ''
+      export WSL_CI_OPERATOR=${lib.escapeShellArg operator}
+      export WSL_CI_CLI=${lib.escapeShellArg "/run/current-system/sw/bin/ci-burst"}
+      ${lib.concatMapStringsSep "\n" (
+        verb: "export WSL_CI_TOGGLE_${lib.toUpper verb}=${lib.getExe toggles.${verb}}"
+      ) toggleOperations}
+      if (( EUID != 0 )); then
+        if [[ $# == 1 ]]; then
+          case "$1" in
+            ${lib.concatMapStringsSep "\n" (verb: ''
+              ${verb}) exec /run/wrappers/bin/pkexec --disable-internal-agent "$WSL_CI_TOGGLE_${lib.toUpper verb}" ;;
+            '') toggleOperations}
+          esac
+        fi
+        echo 'ci-burst: unprivileged usage: ci-burst on | off | status' >&2
+        exit 64
+      fi
+      export WSL_CI_PKCHECK=${pkgs.polkit}/bin/pkcheck
       export WSL_CI_NAT_PROBE=${lib.escapeShellArg natProbe}
       export WSL_CI_METADATA_IPV4=${lib.escapeShellArg address.metadataIPv4}
       export WSL_CI_WINDOWS_ONLINK_IPV4=${lib.escapeShellArg (builtins.toJSON windowsOnLinkIPv4)}
@@ -298,7 +352,25 @@ in
     ];
   };
 
-  environment.systemPackages = [ manager ];
+  security.polkit = {
+    enable = true;
+    enablePkexecWrapper = true;
+    extraConfig = ''
+      polkit.addRule(function(action, subject) {
+        ${lib.concatMapStringsSep "\n" (verb: ''
+          if (action.id === "${toggleAction verb}") {
+            return subject.user === "${operator}" && action.lookup("program") === "${lib.getExe toggles.${verb}}"
+              ? polkit.Result.YES : polkit.Result.NO;
+          }
+        '') toggleOperations}
+      });
+    '';
+  };
+
+  environment.systemPackages = [
+    manager
+    togglePolicy
+  ];
   systemd.tmpfiles.rules = [
     "d /run/${prefix} 0700 root root -"
     "d /var/lib/${prefix} 0700 root root -"
@@ -366,7 +438,8 @@ in
         RootDirectory = engineRoot;
         BindReadOnlyPaths = [
           "/nix/store:/nix/store:norbind"
-          "/run/wrappers:/run/wrappers:norbind"
+          "/run/wrappers/bin/newuidmap"
+          "/run/wrappers/bin/newgidmap"
         ];
         MountAPIVFS = true;
         BindLogSockets = false;
@@ -386,7 +459,10 @@ in
           "AF_PACKET"
         ];
         SystemCallArchitectures = "native";
-        SystemCallFilter = [ "~io_uring_setup io_uring_enter io_uring_register" ];
+        # Node 24 probes io_uring_setup before JavaScript runs. Report the
+        # API unavailable rather than killing the process; still deny all
+        # three syscalls, including to nested privileged containers.
+        SystemCallFilter = [ "~io_uring_setup:ENOSYS io_uring_enter:ENOSYS io_uring_register:ENOSYS" ];
         BindPaths = [
           "/var/lib/${prefix}-engine-%i"
           "/dev/net/tun"

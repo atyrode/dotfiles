@@ -505,6 +505,18 @@ pkgs.testers.runNixOSTest {
       def scenario_warm():
           attest("warm")
 
+      def scenario_held():
+          # The operator's starting state: attested before, then
+          # `ci-burst off --hold` on the console, then attest --release-hold.
+          wsl.succeed(
+              "runuser -l alex -c \"script -qec 'sudo ci-burst off --hold' /dev/null\" | tee /dev/stderr"
+              " | grep -F 'Operator hold set'"
+          )
+          wsl.succeed("ci-burst status | grep -F 'operator hold=yes'")
+          _, log = attest("held")
+          assert "Operator hold released" in log, "held: the operator's hold was not released"
+          wsl.succeed("ci-burst status | grep -F 'operator hold=no'")
+
 
       def scenario_fetch_retry():
           # No archive and a stalled registry for root: FETCH, RETRY, then success.
@@ -544,6 +556,7 @@ pkgs.testers.runNixOSTest {
       scenarios = {
           "cold": scenario_cold,
           "warm": scenario_warm,
+          "held": scenario_held,
           "fetch-retry": scenario_fetch_retry,
           "slot2-fault": scenario_slot2_fault,
       }

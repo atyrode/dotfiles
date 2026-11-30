@@ -90,6 +90,11 @@ let
   ) darwinConfigs;
 in
 assert lib.all (name: checkNixos name nixosConfigs.${name}) (lib.attrNames nixosConfigs);
+# The Windows phase reads the placed secret with `sudo -n` from the supervised
+# apply job, which has no terminal: it needs passwordless sudo for the wheel.
+assert lib.assertMsg (
+  !(nixosConfigs ? wsl) || !nixosConfigs.wsl.config.security.sudo.wheelNeedsPassword
+) "wsl: the native osquery secret placement needs passwordless sudo for the wheel group";
 pkgs.runCommand "check-fleet-osquery" { } (
   lib.concatMapStrings (flagfile: ''
     flagfile=${flagfile}

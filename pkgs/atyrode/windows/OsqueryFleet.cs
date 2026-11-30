@@ -15,7 +15,7 @@ namespace Atyrode.Windows
     internal static class OsqueryFleet
     {
         private const string ServiceName = "osqueryd";
-        private const string SecretPlacement = "Place the Fleet enrollment secret in Program Files\\Atyrode Fleet\\osquery-enroll-secret with access restricted to Administrators and SYSTEM.";
+        private const string SecretPlacement = "The WSL guest has no readable placed enrollment secret. Run atyrode apply wsl first so it is placed, then apply again from an Administrator terminal.";
         private static readonly TimeSpan ServiceTimeout = TimeSpan.FromSeconds(30);
         private static readonly SecurityIdentifier Admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
         private static readonly SecurityIdentifier SystemUser = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
@@ -34,7 +34,7 @@ namespace Atyrode.Windows
                 using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
                     if (!new WindowsPrincipal(identity).IsInRole(Admins))
                         return Report("inspect", "Open Windows Terminal as Administrator and rerun atyrode windows apply from WSL to verify or configure osquery.");
-                return Reconcile(args[0] == "Apply");
+                return Reconcile(args[0] == "Apply", ReadSecret());
             }
             catch (UnauthorizedAccessException)
             {
@@ -68,7 +68,52 @@ namespace Atyrode.Windows
             return status == "blocked" || status == "permission" ? 1 : 0;
         }
 
-        private static int Reconcile(bool apply)
+        private const int SecretLength = 64;
+
+        private static byte[] ReadSecret()
+        {
+            // The guest pipes the placed secret over stdin; it is never an argument,
+            // environment value, temporary file or output. Read one byte past the
+            // longest valid input so an oversized stream is refused, not buffered.
+            using (Stream input = Console.OpenStandardInput())
+            {
+                var buffer = new byte[SecretLength + 2];
+                int count = 0, read;
+                while (count < buffer.Length && (read = input.Read(buffer, count, buffer.Length - count)) > 0)
+                    count += read;
+                if (count == 0) return null;
+                var bytes = new byte[count];
+                Array.Copy(buffer, bytes, count);
+                Array.Clear(buffer, 0, buffer.Length);
+                if (!ValidSecret(bytes))
+                    throw new UnsafeState("The guest's placed enrollment secret is not exactly 64 hexadecimal characters; regenerate the fleet-osquery var.");
+                return bytes;
+            }
+        }
+
+        private static bool ValidSecret(byte[] bytes)
+        {
+            int length = bytes.Length;
+            if (length == SecretLength + 1 && bytes[SecretLength] == (byte)'\n') length--;
+            if (length != SecretLength) return false;
+            for (int i = 0; i < length; i++)
+            {
+                byte b = bytes[i];
+                if (!((b >= (byte)'0' && b <= (byte)'9') || (b >= (byte)'a' && b <= (byte)'f') || (b >= (byte)'A' && b <= (byte)'F')))
+                    return false;
+            }
+            return true;
+        }
+
+        private static void RemoveStaleTemporaries(string directory, string name)
+        {
+            // Only this helper's own pattern: a crash between creating and renaming
+            // the temporary file must not leave a stray copy in the protected tree.
+            foreach (string stale in Directory.GetFiles(directory, name + ".tmp-*"))
+                File.Delete(stale);
+        }
+
+        private static int Reconcile(bool apply, byte[] secretBytes)
         {
             string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
             string root = Path.GetPathRoot(programFiles);
@@ -78,10 +123,12 @@ namespace Atyrode.Windows
                 !InspectPath(root, true, false, true) || !InspectPath(programFiles, true))
                 throw new UnsafeState("Program Files is not a protected directory at the root of a local fixed drive.");
 
+            if (secretBytes == null)
+                return Report("missing-secret", SecretPlacement);
             string secretDirectory = Path.Combine(programFiles, "Atyrode Fleet");
             string secret = Path.Combine(secretDirectory, "osquery-enroll-secret");
-            if (!InspectPath(secretDirectory, true, true) || !InspectPath(secret, false, true) || new FileInfo(secret).Length == 0)
-                return Report("missing-secret", SecretPlacement);
+            bool hasDirectory = InspectPath(secretDirectory, true, true);
+            bool secretChanged = !hasDirectory || !InspectPath(secret, false, true) || !FlagsMatch(secret, secretBytes);
 
             string directory = Path.Combine(programFiles, "osquery");
             string binaryDirectory = Path.Combine(directory, "osqueryd");
@@ -104,7 +151,13 @@ namespace Atyrode.Windows
                 throw new UnsafeState("The osquery MSI TLS bundle is missing. Repair the native osquery package first.");
 
             byte[] wanted = Encoding.UTF8.GetBytes(RenderFlags(programFiles));
-            bool changed = !hasFlags || !FlagsMatch(flags, wanted);
+            bool flagsChanged = !hasFlags || !FlagsMatch(flags, wanted);
+            bool changed = flagsChanged || secretChanged;
+            if (apply)
+            {
+                if (hasDirectory) RemoveStaleTemporaries(secretDirectory, "osquery-enroll-secret");
+                if (directoryExists) RemoveStaleTemporaries(directory, "osquery.flags");
+            }
             using (var service = new ServiceController(ServiceName))
             {
                 ServiceControllerStatus status = service.Status;
@@ -120,9 +173,9 @@ namespace Atyrode.Windows
                 if (status != ServiceControllerStatus.Running && status != ServiceControllerStatus.Stopped)
                     throw new UnsafeState("The osquery service is not running or stopped. Inspect it before retrying.");
                 if (!changed && status == ServiceControllerStatus.Running)
-                    return Report("configured", "The Fleet flagfile matches and the native service is running (server enrollment not probed).");
+                    return Report("configured", "The Fleet flagfile and enrollment secret match and the native service is running (server enrollment not probed).");
                 if (!apply)
-                    return Report("change", changed ? "Reconcile the Fleet flagfile and restart the osquery service." : "Start the stopped osquery service with its matching Fleet flagfile.");
+                    return Report("change", changed ? "Reconcile the Fleet enrollment secret and flagfile and restart the osquery service." : "Start the stopped osquery service with its matching Fleet flagfile.");
 
                 // Stop before replacing the file so a failed start leaves a stopped
                 // service, never a running service using the previous configuration.
@@ -135,12 +188,22 @@ namespace Atyrode.Windows
                         service.Stop();
                         service.WaitForStatus(ServiceControllerStatus.Stopped, ServiceTimeout);
                     }
-                    ReplaceFlags(flags, wanted, hasFlags);
+                    if (secretChanged)
+                    {
+                        if (!hasDirectory)
+                        {
+                            var directoryAcl = new DirectorySecurity();
+                            directoryAcl.SetSecurityDescriptorSddlForm("O:BAD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)");
+                            Directory.CreateDirectory(secretDirectory, directoryAcl);
+                        }
+                        ReplaceProtectedFile(secret, secretBytes, File.Exists(secret));
+                    }
+                    if (flagsChanged) ReplaceProtectedFile(flags, wanted, hasFlags);
                 }
                 service.Start();
                 service.WaitForStatus(ServiceControllerStatus.Running, ServiceTimeout);
             }
-            return Report("configured", "The Fleet flagfile matches and the native service is running (server enrollment not probed).");
+            return Report("configured", "The Fleet flagfile and enrollment secret match and the native service is running (server enrollment not probed).");
         }
 
         private static string RenderFlags(string programFiles)
@@ -164,9 +227,9 @@ namespace Atyrode.Windows
             }
         }
 
-        private static void ReplaceFlags(string path, byte[] bytes, bool exists)
+        private static void ReplaceProtectedFile(string path, byte[] bytes, bool exists)
         {
-            string temporary = Path.Combine(Path.GetDirectoryName(path), Path.GetRandomFileName());
+            string temporary = path + ".tmp-" + Path.GetRandomFileName();
             var acl = new FileSecurity();
             acl.SetSecurityDescriptorSddlForm("O:BAD:P(A;;FA;;;BA)(A;;FA;;;SY)");
             bool created = false;

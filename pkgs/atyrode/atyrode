@@ -229,8 +229,9 @@ prerequisite, the reserved Tern tunnel, and pending Tern settings.
 windows apply installs exact package IDs before reconciling that tunnel through
 the packaged native executable over WSL interop, without PowerShell or any
 execution policy change. It refuses conflicts and reports public-key enrollment.
-The osquery flagfile is also managed. Plan reports when a missing credential
-or an unelevated terminal defers osquery work.
+The osquery flagfile and its enrollment secret are also managed: an elevated
+run installs the guest-placed secret over stdin; a missing guest secret or an
+unelevated terminal defers osquery work and plan reports it.
 It also reviews and applies declared Tern settings and the pinned plugin,
 retaining undeclared settings. A settings error or decline does not stop
 package or tunnel work.

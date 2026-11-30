@@ -49,5 +49,12 @@ internal static class WindowsOsqueryFixture
         Require(!check(image + " --config_plugin=filesystem", "LocalSystem", 2), "extra arguments must be refused");
         Require(!check(image, "LocalService", 2), "a foreign service account must be refused");
         Require(!check(image, "LocalSystem", 4), "a disabled service must be left alone");
+
+        var validSecret = helper.GetMethod("ValidSecret", privateStatic);
+        Func<string, bool> secret = text => (bool)validSecret.Invoke(null, new object[] { Encoding.UTF8.GetBytes(text) });
+        string hex = new string('a', 64);
+        Require(secret(hex) && secret(hex + "\n") && secret(new string('F', 32) + new string('0', 32)), "64 hex characters, with an optional newline, are valid");
+        Require(!secret(hex.Substring(1)) && !secret(hex + "a") && !secret(hex + "\n\n") && !secret(hex + "\r\n"), "wrong lengths and trailing whitespace must be refused");
+        Require(!secret(new string('g', 64)) && !secret(" " + hex.Substring(1)) && !secret(""), "non-hex input must be refused");
     }
 }

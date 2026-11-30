@@ -1,12 +1,7 @@
 # shellcheck shell=bash
 [[ $EUID == 0 && $(cat /proc/sys/kernel/osrelease) == *microsoft* ]]
 if [[ $# == 1 && $1 == --hold-id ]]; then
-  hold=/var/lib/myparcelle-ci-wsl/operator-hold
-  if [[ -e $hold ]]; then
-    stat -c '%d:%i:%y:%z' -- "$hold"
-  else
-    printf '%s\n' absent
-  fi
+  hold_id /var/lib/myparcelle-ci-wsl/operator-hold
   exit
 fi
 [[ $# == 3 ]]

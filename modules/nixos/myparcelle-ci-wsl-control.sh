@@ -37,6 +37,7 @@ fail() {
 }
 ((EUID == 0)) || fail 'run with sudo'
 umask 077
+source "$WSL_CI_HOLD_LIB"
 if [[ ${1:-} != status ]]; then
   install -d -m 0700 "$runtime" "$store_dir" "$runtime/docker-client"
 fi
@@ -111,14 +112,6 @@ request() {
     curl -q --noproxy '*' --silent --show-error --max-time 30 -H @- \
       -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' \
       -H 'Content-Type: application/json' -X "$verb" "$repository$path" "$@"
-}
-
-hold_id() {
-  if [[ -e $hold ]]; then
-    stat -c '%d:%i:%y:%z' -- "$hold"
-  else
-    printf '%s\n' absent
-  fi
 }
 
 # Commands which mutate GitHub runner registrations are serialized with off.
@@ -880,7 +873,7 @@ case ${1:-} in
       # Publish under the admission lock, before waiting for any in-flight
       # toggle. No worker may start its listener after this marker is set.
       slot_lock
-      touch "$hold"
+      replace_hold "$hold"
       sync "$store_dir"
       slot_unlock
       printf '%s\n' 'Operator hold set; automatic starts are disabled.'
@@ -889,9 +882,12 @@ case ${1:-} in
       # Do not retouch an existing hold. A manual --hold refreshes its
       # identity so the final conditional release cannot undo it.
       slot_lock
-      [[ $(hold_id) == "$3" ]] || fail 'operator hold changed during cutover preflight; preserving current state'
-      if [[ $3 == absent ]]; then touch "$hold"; sync "$store_dir"; fi
-      hold_id
+      [[ $(hold_id "$hold") == "$3" ]] || fail 'operator hold changed during cutover preflight; preserving current state'
+      if [[ $3 == absent ]]; then
+        replace_hold "$hold"
+        sync "$store_dir"
+      fi
+      hold_id "$hold"
       slot_unlock
       turn_off wait >&2
     elif [[ $# == 1 ]]; then
@@ -901,12 +897,12 @@ case ${1:-} in
     fi
     ;;
   release)
-    [[ -t 0 && ( $# == 1 || ( $# == 3 && $2 == --if-hold-unchanged ) ) ]] ||
+    [[ -t 0 && ($# == 1 || ($# == 3 && $2 == --if-hold-unchanged)) ]] ||
       fail 'use sudo ci-burst release from the local console'
     control_lock
     slot_lock
     if [[ $# == 3 ]]; then
-      current_hold=$(hold_id)
+      current_hold=$(hold_id "$hold")
       if [[ $current_hold == absent || $current_hold != "$3" ]]; then
         printf '%s\n' 'Operator hold changed during cutover; leaving it as is.'
         exit 0

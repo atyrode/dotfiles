@@ -29,7 +29,7 @@ pkgs.runCommand "check-wsl-ci-cutover" { nativeBuildInputs = [ pkgs.powershell ]
   (
     PATH=/nonexistent
     eval "$runtime_path"
-    for tool in awk bash blockdev curl cut date dd df docker env find findmnt flock grep install ip journalctl jq losetup mktemp mountpoint mv nft nproc python3 readlink rm runuser sha256sum sleep sort stat sync systemctl tail timeout touch tr uname; do
+    for tool in awk bash blockdev cat curl cut date dd df docker env find findmnt flock grep install ip journalctl jq losetup mktemp mountpoint mv nft nproc python3 readlink rm runuser sha256sum sleep sort stat sync systemctl tail timeout touch tr uname; do
       command -v "$tool" >/dev/null || { echo "ci-burst runtime PATH lacks $tool" >&2; exit 1; }
     done
     endpoint=host4=127.0.0.1:45938
@@ -42,6 +42,22 @@ pkgs.runCommand "check-wsl-ci-cutover" { nativeBuildInputs = [ pkgs.powershell ]
       sleep 0.05
     done
     bash ${probe} --positive "$endpoint"
+
+    # A manual off --hold calls this same marker writer under the admission
+    # lock. No sleep: two assertions on an already-held pool must differ.
+    source ${../../modules/nixos/myparcelle-ci-wsl-hold.sh}
+    hold=$PWD/operator-hold
+    test "$(hold_id "$hold")" = absent
+    touch "$hold"
+    legacy=$(hold_id "$hold")
+    test "$legacy" != absent
+    replace_hold "$hold"
+    first=$(hold_id "$hold")
+    replace_hold "$hold"
+    second=$(hold_id "$hold")
+    test "$first" != "$legacy"
+    test "$second" != "$first"
+    echo 'PASS: reasserting an existing operator hold invalidates the prior release identity'
   )
 
   PRIVATE_FIXTURE=${privateFixture} NATIVE_SCRIPT=${../../pkgs/atyrode/wsl-ci-cutover-native.ps1} pwsh -NoProfile -NonInteractive -Command '

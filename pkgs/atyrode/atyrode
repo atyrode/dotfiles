@@ -70,6 +70,8 @@ apply_job_worker=0
 . "$lib_dir/apply.sh"
 # shellcheck source=lib/disruption.sh
 . "$lib_dir/disruption.sh"
+# shellcheck source=lib/maintenance.sh
+. "$lib_dir/maintenance.sh"
 # shellcheck source=lib/changelog.sh
 . "$lib_dir/changelog.sh"
 # shellcheck source=lib/apply-job.sh
@@ -153,7 +155,11 @@ fingerprint that binds host, both generations and every effect;
 report, and --scope SCOPE:SERVICE (system, user or launchd) refuses any effect
 outside the services listed. Neither flag lifts a refusal. For intentional
 SSH retirement at the local console, use --acknowledge-ssh-removal with the
-exact SSH-only blocked preview's sshRemovalFingerprint. --candidate activates a
+exact SSH-only blocked preview's sshRemovalFingerprint. At a terminal, apply
+instead offers to stop the protected services a blocked report names (and
+starts them again afterwards), to drain a running WSL CI burst, to accept an
+SSH access removal, and, after a kernel change on NixOS, to reboot; unattended
+runs only refuse, naming the commands. --candidate activates a
 closure already built and copied here (the fleet's path) after the same
 reading. apply validates everything before building. Mutating Linux Home
 Manager applies run as manager-owned jobs rather than as children of the

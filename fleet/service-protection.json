@@ -1,25 +1,30 @@
 {
   "schemaVersion": 1,
   "ownerProperty": "X-Atyrode-SessionOwner",
+  "sessionOwnerImpact": "it hosts live Tern workspace sessions, and stopping it disconnects every one of them",
   "protected": [
     {
       "scope": "system",
       "service": "sshd.service",
       "owner": "modules/nixos/vps.nix (services.openssh)",
       "reason": "the deployer's own way in; removing or stopping the listener strands every session, while a restart or reload keeps established sessions only because NixOS declares KillMode=process, which the analyzer requires to see on both definitions",
+      "impact": "it is how SSH logins reach this machine, and stopping it ends every SSH session, including the one running this update",
+      "drainable": false,
       "sessionsSurvive": { "killMode": "process" }
     },
     {
       "scope": "system",
       "service": "docker.service",
       "owner": "modules/nixos/wsl.nix (virtualisation.docker)",
-      "reason": "every container on the machine stops with the engine"
+      "reason": "every container on the machine stops with the engine",
+      "impact": "it runs the containers on this machine, such as CI job containers, and stopping it interrupts every one of them"
     },
     {
       "scope": "user",
       "service": "docker.service",
       "owner": "modules/nixos/vps.nix (virtualisation.docker.rootless)",
-      "reason": "the development hub's containers run under the rootless engine and stop with it"
+      "reason": "the development hub's containers run under the rootless engine and stop with it",
+      "impact": "it runs the development hub's containers, and stopping it interrupts every one of them"
     }
   ]
 }

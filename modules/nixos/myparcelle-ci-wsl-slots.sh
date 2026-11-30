@@ -122,8 +122,11 @@ load_image() {
   read -r manifest config diff_ids <<<"$identity"
   python3 "$WSL_CI_IMAGES" stream "$(image_archive "$pin")" "$pin" | "$@" load --quiet >/dev/null ||
     fail "could not load the verified archive for $manifest"
+  # stdin from /dev/null: "$@" may be `docker exec -i`, which would otherwise
+  # read the operator's terminal from the probe's background process group
+  # (under `timeout`) and be stopped by SIGTTIN.
   for id in "$manifest" "$config"; do
-    if state=$("$@" image inspect --format '{{.Id}} {{json .RootFS.Layers}}' "$id" 2>/dev/null); then
+    if state=$("$@" image inspect --format '{{.Id}} {{json .RootFS.Layers}}' "$id" 2>/dev/null </dev/null); then
       read -r _ layers <<<"$state"
       [[ ${state%% *} == "$id" && $layers == "$diff_ids" ]] || fail "loaded image $id does not match its pinned layers"
       printf '%s\n' "$id"

@@ -65,14 +65,19 @@ windows_native_available() { # helper description
   fi
 }
 
-windows_native_exec() { # helper Plan|Apply
+windows_native_exec() { # helper Plan|Apply [stdin]
   # WSLInterop launches the immutable PE in place; Windows still controls
-  # execution and elevation. Only the fixed operation crosses on argv.
-  [[ "$2" != Apply ]] || show_command "$@"
+  # execution and elevation. Only the fixed operation crosses on argv; the
+  # optional third word keeps the caller's stdin for data that must not.
+  [[ "$2" != Apply ]] || show_command "$1" "$2"
+  local -a command=("$1" "$2")
   if [[ "$test_hooks" == 1 && -n "${ATYRODE_TERN_TUNNEL:-}" ]]; then
-    "$ATYRODE_TERN_TUNNEL" "$@" </dev/null
+    command=("$ATYRODE_TERN_TUNNEL" "${command[@]}")
+  fi
+  if [[ "${3:-}" == stdin ]]; then
+    "${command[@]}"
   else
-    "$@" </dev/null
+    "${command[@]}" </dev/null
   fi
 }
 
@@ -104,32 +109,26 @@ windows_tunnel() { # Plan|Apply
 }
 
 # The placed guest secret reaches the native helper over stdin only: never argv,
-# environment, a file or output. A missing or unreadable secret yields empty
-# input, which the helper reports as missing-secret.
+# environment, a file or output. alex has passwordless sudo on this guest
+# (wheel NOPASSWD, asserted by checks/fleet/osquery.nix), so sudo -n works in the
+# supervised apply job, the live apply and a direct run; root (the settings
+# bootstrap) reads it directly. An unreadable secret yields empty input, which
+# the helper reports as missing-secret.
 windows_guest_secret() {
   local path=/run/secrets/vars/fleet-osquery/enroll-secret
+  local -a elevate=()
+  [[ "$(id -u)" -eq 0 ]] || elevate=(sudo -n)
   if [[ "$test_hooks" == 1 && -n "${_ATYRODE_TEST_OSQUERY_SECRET:-}" ]]; then
-    cat -- "$_ATYRODE_TEST_OSQUERY_SECRET" 2>/dev/null || true
-  elif [[ "$(id -u)" -eq 0 ]]; then
-    cat -- "$path" 2>/dev/null || true
-  else
-    sudo -n cat -- "$path" 2>/dev/null || true
+    path="$_ATYRODE_TEST_OSQUERY_SECRET"
+    elevate=(sudo -n)
   fi
-}
-
-windows_native_exec_stdin() { # helper Plan|Apply, with the secret on stdin
-  [[ "$2" != Apply ]] || show_command "$@"
-  if [[ "$test_hooks" == 1 && -n "${ATYRODE_TERN_TUNNEL:-}" ]]; then
-    "$ATYRODE_TERN_TUNNEL" "$@"
-  else
-    "$@"
-  fi
+  "${elevate[@]}" cat -- "$path" 2>/dev/null || true
 }
 
 windows_osquery() { # Plan|Apply
   local mode="$1" output status=0 detail
   if detail="$(windows_native_available "$windows_osquery_exe" osquery)"; then
-    output="$(windows_guest_secret | windows_native_exec_stdin "$windows_osquery_exe" "$mode")" || status=$?
+    output="$(windows_guest_secret | windows_native_exec "$windows_osquery_exe" "$mode" stdin)" || status=$?
     if jq -cse --arg mode "$mode" --argjson exitCode "$status" '
       select(length == 1) | .[0]
       | select(type == "object" and keys == ["detail","status"])

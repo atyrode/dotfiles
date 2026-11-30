@@ -287,20 +287,29 @@ Windows has no sops-nix, so the elevated native phase installs the credential
 from the WSL guest, which is a recipient of the same shared var. When
 `atyrode windows apply wsl` (or the native phase of `atyrode apply wsl`) runs
 from an Administrator terminal, the guest reads its placed
-`/run/secrets/vars/fleet-osquery/enroll-secret` with sudo and pipes it over
-standard input to the native helper. It never appears in arguments,
-environment, a temporary file, logs, or output. The helper creates
+`/run/secrets/vars/fleet-osquery/enroll-secret` with `sudo -n` (the guest's
+wheel group has passwordless sudo, which `checks/fleet/osquery.nix` asserts, so
+the supervised apply job and a direct run both work) and pipes it over standard
+input to the native helper. It never appears in arguments, environment, logs,
+or output. The helper accepts only exactly 64 hexadecimal characters with an
+optional trailing newline. It creates
 `%ProgramFiles%\Atyrode Fleet\osquery-enroll-secret` with access for
 Administrators and SYSTEM only, replaces its content when it differs
 (compared inside the helper), and restarts `osqueryd` only when the secret or
-the flagfile changed.
+the flagfile changed. The only temporary file is written inside that protected
+directory and then renamed into place; leftovers from an interrupted run are
+removed on the next one.
 
-A non-elevated run defers the osquery step. A guest without the placed secret
-reports `missing-secret`; run `atyrode apply wsl` first (or `sudo -v`, then
-retry), without preventing unrelated WSL provisioning. To rotate, regenerate
-the shared var with `clan vars generate dev-01 ci-01 wsl macbook --generator
-fleet-osquery --regenerate`, publish it, then `atyrode apply wsl` from an
-Administrator terminal, and update the Fleet server's enrollment secret.
+A non-elevated run defers the osquery step. A guest without a readable placed
+secret reports `missing-secret`; run `atyrode apply wsl` first, without
+preventing unrelated WSL provisioning.
+
+To rotate without a gap, in this order: add the new enrollment secret to the
+Fleet server (it accepts several), regenerate the shared var with `clan vars
+generate dev-01 ci-01 wsl macbook --generator fleet-osquery --regenerate`,
+publish it, apply every recipient (`dev-01`, `ci-01`, `macbook`, and `wsl` from
+an Administrator terminal so Windows receives it), then remove the old secret
+from the Fleet server.
 
 A WinGet upgrade of osquery replaces the installer-owned
 `%ProgramFiles%\osquery\osquery.flags` with the stock file, so the PC stops

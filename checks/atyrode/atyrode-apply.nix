@@ -1509,6 +1509,30 @@ pkgs.runCommand "check-atyrode-apply"
     export TUNNEL_PUBLIC_KEY='${enrolledWindowsKey}'
     export _ATYRODE_TEST_OSQUERY_SECRET="$TMPDIR/guest-osquery-secret"
     printf 'FIXTURE_ONLY_OSQUERY_SECRET_ONE\n' > "$_ATYRODE_TEST_OSQUERY_SECRET"
+    # The guest has passwordless sudo but no terminal. A shim records every
+    # non-interactive (-n) call, never the secret itself, and hands any other
+    # caller to the next sudo on PATH, the stand-in the machine-key steps use.
+    mkdir -p "$TMPDIR/sudo-bin"
+    cat > "$TMPDIR/sudo-bin/sudo" <<'EOF'
+    #!${pkgs.runtimeShell}
+    here="$(dirname "$0")"
+    if [[ "$1" == -n ]]; then
+      shift
+      printf 'sudo -n %s\n' "$*" >> "$here/sudo.log"
+      exec "$@"
+    fi
+    # Drop every copy of this directory so the delegate can never be this shim.
+    rest=""
+    IFS=: read -ra directories <<<"$PATH"
+    for directory in "''${directories[@]}"; do
+      [[ "$directory" == "$here" ]] || rest="''${rest:+$rest:}$directory"
+    done
+    PATH="$rest" exec sudo "$@"
+    EOF
+    chmod +x "$TMPDIR/sudo-bin/sudo"
+    : > "$TMPDIR/sudo-bin/sudo.log"
+    fixture_path_before_sudo="$PATH"
+    export PATH="$TMPDIR/sudo-bin:$PATH"
     cat > "$TMPDIR/tunnel-fixture" <<'EOF'
     #!${pkgs.runtimeShell}
     set -eu
@@ -2090,7 +2114,7 @@ pkgs.runCommand "check-atyrode-apply"
     printf 'FIXTURE_ONLY_OSQUERY_SECRET_TWO\n' > "$_ATYRODE_TEST_OSQUERY_SECRET"
     report="$(OSQUERY_FRESH=1 atyrode windows plan wsl --json)"
     jq -e '.osquery.status == "change"' <<<"$report" >/dev/null
-    report="$(OSQUERY_FRESH=1 atyrode windows apply wsl --json)"
+    report="$(OSQUERY_FRESH=1 atyrode windows apply wsl --json 2> "$TMPDIR/rotation.err")"
     jq -e '.nativeConverged and .osquery.status == "configured"' <<<"$report" >/dev/null
     test "$(wc -l < "$TMPDIR/osquery.log")" -eq 2
     grep -qx FIXTURE_ONLY_OSQUERY_SECRET_TWO "$WINGET_STATE/osquery-secret"
@@ -2099,8 +2123,10 @@ pkgs.runCommand "check-atyrode-apply"
     report="$(OSQUERY_FRESH=1 atyrode windows apply wsl --json)"
     jq -e '.nativeConverged and .osquery.status == "missing-secret"' <<<"$report" >/dev/null
     test "$(wc -l < "$TMPDIR/osquery.log")" -eq 2
-    # The secret never appears in logs or reports.
-    ! grep -rq FIXTURE_ONLY_OSQUERY_SECRET "$TMPDIR/osquery.log" "$WINGET_LOG" "$TUNNEL_LOG"
+    # The secret never appears in logs, reports or stderr.
+    grep -rqF FIXTURE_ONLY_OSQUERY_SECRET "$TMPDIR/osquery.log" "$WINGET_LOG" "$TUNNEL_LOG" && false
+    grep -qF FIXTURE_ONLY_OSQUERY_SECRET <<<"$report" && false
+    grep -qF FIXTURE_ONLY_OSQUERY_SECRET "$TMPDIR/rotation.err" && false
     printf 'FIXTURE_ONLY_OSQUERY_SECRET_ONE\n' > "$_ATYRODE_TEST_OSQUERY_SECRET"
     rm "$WINGET_STATE/osquery" "$WINGET_STATE/osquery-configured" "$WINGET_STATE/osquery-secret" "$TMPDIR/osquery.log"
 
@@ -2362,6 +2388,7 @@ pkgs.runCommand "check-atyrode-apply"
       atyrode windows apply wsl --json > "$TMPDIR/windows-recovered-path.out"
     jq -e '.nativeConverged and .settings.status == "readable" and .settings.mode == "apply"' \
       "$TMPDIR/windows-recovered-path.out" >/dev/null
+    : > "$TMPDIR/sudo-bin/sudo.log"
     : > "$WINGET_LOG"
     : > "$TUNNEL_LOG"
     set +e
@@ -2385,6 +2412,12 @@ pkgs.runCommand "check-atyrode-apply"
     jq -se 'length == 1 and .[0].windowsResult.nativeConverged and .[0].windowsResult.enrollmentPending' \
       "$TMPDIR/wsl-path.out" >/dev/null
     atyrode apply-status --json | jq -e '.result.activationCompleted and .report.windowsResult.enrollmentPending' >/dev/null
+    # The supervised job worker has no terminal and reads the guest secret
+    # through passwordless sudo -n; the helper received it (configured, not
+    # missing-secret) and nothing leaked into the job's output.
+    grep -q '^sudo -n cat -- ' "$TMPDIR/sudo-bin/sudo.log"
+    jq -se '.[0].windowsResult.osquery.status == "configured"' "$TMPDIR/wsl-path.out" >/dev/null
+    grep -rqF FIXTURE_ONLY_OSQUERY_SECRET "$TMPDIR/wsl-path.out" "$TMPDIR/wsl-path.err" "$XDG_STATE_HOME/atyrode/apply-jobs" && false
 
     # Without elevation the apply still switches the guest and reconciles the
     # packages, and the unchecked tunnel is a skipped step, not a failure. The
@@ -2437,7 +2470,8 @@ pkgs.runCommand "check-atyrode-apply"
     grep -qF '(exit 45)' "$TMPDIR/windows-query-error.err"
     grep -qF 'install --id' "$WINGET_LOG" && false
 
-    unset ATYRODE_WINGET ATYRODE_TERN_TUNNEL ATYRODE_TERN_SETTINGS WINGET_LOG WINGET_STATE TUNNEL_LOG TUNNEL_STATE TUNNEL_PUBLIC_KEY _ATYRODE_TEST_WSL
+    export PATH="$fixture_path_before_sudo"
+    unset fixture_path_before_sudo ATYRODE_WINGET ATYRODE_TERN_TUNNEL ATYRODE_TERN_SETTINGS WINGET_LOG WINGET_STATE TUNNEL_LOG TUNNEL_STATE TUNNEL_PUBLIC_KEY _ATYRODE_TEST_WSL
     export ATYRODE_TEST_CANDIDATE="$before_wsl_candidate"
     export _ATYRODE_TEST_HOSTNAME=fixture-linux
     printf '%s\n' development-x86_64-linux > "$XDG_STATE_HOME/atyrode/dotfiles-config"

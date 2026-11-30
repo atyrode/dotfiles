@@ -15,7 +15,7 @@ namespace Atyrode.Windows
     internal static class OsqueryFleet
     {
         private const string ServiceName = "osqueryd";
-        private const string SecretPlacement = "The WSL guest has no readable placed enrollment secret. Run atyrode apply wsl first, or sudo -v and retry, so it can be installed from the guest.";
+        private const string SecretPlacement = "The WSL guest has no readable placed enrollment secret. Run atyrode apply wsl first so it is placed, then apply again from an Administrator terminal.";
         private static readonly TimeSpan ServiceTimeout = TimeSpan.FromSeconds(30);
         private static readonly SecurityIdentifier Admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
         private static readonly SecurityIdentifier SystemUser = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
@@ -68,17 +68,49 @@ namespace Atyrode.Windows
             return status == "blocked" || status == "permission" ? 1 : 0;
         }
 
+        private const int SecretLength = 64;
+
         private static byte[] ReadSecret()
         {
             // The guest pipes the placed secret over stdin; it is never an argument,
-            // environment value, temporary file or output.
+            // environment value, temporary file or output. Read one byte past the
+            // longest valid input so an oversized stream is refused, not buffered.
             using (Stream input = Console.OpenStandardInput())
-            using (var buffer = new MemoryStream())
             {
-                input.CopyTo(buffer);
-                byte[] bytes = buffer.ToArray();
-                return Encoding.UTF8.GetString(bytes).Trim().Length == 0 ? null : bytes;
+                var buffer = new byte[SecretLength + 2];
+                int count = 0, read;
+                while (count < buffer.Length && (read = input.Read(buffer, count, buffer.Length - count)) > 0)
+                    count += read;
+                if (count == 0) return null;
+                var bytes = new byte[count];
+                Array.Copy(buffer, bytes, count);
+                Array.Clear(buffer, 0, buffer.Length);
+                if (!ValidSecret(bytes))
+                    throw new UnsafeState("The guest's placed enrollment secret is not exactly 64 hexadecimal characters; regenerate the fleet-osquery var.");
+                return bytes;
             }
+        }
+
+        private static bool ValidSecret(byte[] bytes)
+        {
+            int length = bytes.Length;
+            if (length == SecretLength + 1 && bytes[SecretLength] == (byte)'\n') length--;
+            if (length != SecretLength) return false;
+            for (int i = 0; i < length; i++)
+            {
+                byte b = bytes[i];
+                if (!((b >= (byte)'0' && b <= (byte)'9') || (b >= (byte)'a' && b <= (byte)'f') || (b >= (byte)'A' && b <= (byte)'F')))
+                    return false;
+            }
+            return true;
+        }
+
+        private static void RemoveStaleTemporaries(string directory, string name)
+        {
+            // Only this helper's own pattern: a crash between creating and renaming
+            // the temporary file must not leave a stray copy in the protected tree.
+            foreach (string stale in Directory.GetFiles(directory, name + ".tmp-*"))
+                File.Delete(stale);
         }
 
         private static int Reconcile(bool apply, byte[] secretBytes)
@@ -121,6 +153,11 @@ namespace Atyrode.Windows
             byte[] wanted = Encoding.UTF8.GetBytes(RenderFlags(programFiles));
             bool flagsChanged = !hasFlags || !FlagsMatch(flags, wanted);
             bool changed = flagsChanged || secretChanged;
+            if (apply)
+            {
+                if (hasDirectory) RemoveStaleTemporaries(secretDirectory, "osquery-enroll-secret");
+                if (directoryExists) RemoveStaleTemporaries(directory, "osquery.flags");
+            }
             using (var service = new ServiceController(ServiceName))
             {
                 ServiceControllerStatus status = service.Status;
@@ -192,7 +229,7 @@ namespace Atyrode.Windows
 
         private static void ReplaceProtectedFile(string path, byte[] bytes, bool exists)
         {
-            string temporary = Path.Combine(Path.GetDirectoryName(path), Path.GetRandomFileName());
+            string temporary = path + ".tmp-" + Path.GetRandomFileName();
             var acl = new FileSecurity();
             acl.SetSecurityDescriptorSddlForm("O:BAD:P(A;;FA;;;BA)(A;;FA;;;SY)");
             bool created = false;

@@ -50,6 +50,7 @@ let
       case "''${SSH_ORIGINAL_COMMAND:-}" in
         on|off|status)
           logger -t ci-burst-remote -- "request: $SSH_ORIGINAL_COMMAND"
+          unset SHELL
           exec /run/current-system/sw/bin/ci-burst "$SSH_ORIGINAL_COMMAND"
           ;;
         *)
@@ -322,6 +323,7 @@ let
     ];
     text = ''
       export WSL_CI_OPERATOR=${lib.escapeShellArg operator}
+      export WSL_CI_REMOTE_OPERATOR=${lib.escapeShellArg remoteOperator}
       export WSL_CI_CLI=${lib.escapeShellArg "/run/current-system/sw/bin/ci-burst"}
       ${lib.concatMapStringsSep "\n" (
         verb: "export WSL_CI_TOGGLE_${lib.toUpper verb}=${lib.getExe toggles.${verb}}"
@@ -374,7 +376,7 @@ in
   imports = [
     {
       options.services.myparcelle-ci-wsl.maxSlots = lib.mkOption {
-        type = lib.types.ints.between 1 4;
+        type = lib.types.ints.between 1 3;
         default = 3;
         description = "Maximum concurrent WSL CI jobs, additionally limited by measured CPU, RAM and disk.";
       };
@@ -504,6 +506,7 @@ in
   systemd.services = {
     "${prefix}-store" = {
       description = "Mount control state in the fixed-size WSL CI store";
+      wantedBy = [ "multi-user.target" ];
       unitConfig.ConditionPathExists = "/var/lib/${prefix}/jobs.img";
       serviceConfig = {
         Type = "oneshot";
@@ -625,8 +628,11 @@ in
       stopIfChanged = false;
     };
   };
-  systemd.timers."${prefix}-space-guard".timerConfig = {
-    OnActiveSec = "30s";
-    OnUnitInactiveSec = "30s";
+  systemd.timers."${prefix}-space-guard" = {
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnActiveSec = "30s";
+      OnUnitInactiveSec = "30s";
+    };
   };
 }

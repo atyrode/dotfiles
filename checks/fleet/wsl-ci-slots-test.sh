@@ -243,3 +243,60 @@ status=$(run 0 budget 3 WSL_CI_ATTEST_HOST_SECONDS=-3 WSL_CI_ATTEST_SLOT_SECONDS
 { [[ $status != 0 ]] && grep -q '^ci-burst: attestation budget exhausted before slot 1 ' "$root/out" &&
   ! grep -q '^DIAG' "$root/out"; } || die 'budget not enforced'
 echo 'PASS: a slot that could outlive the budget is not started'
+
+# Fetch: a registry stall is retried with timestamps and backoff, wrong bytes
+# from the registry fail at once, and a verified archive is committed read-only.
+{
+  printf '#!%s\n' "$(command -v bash)"
+  cat <<'EOF'
+set -eu
+n=$(($(cat "$FAKE_STATE/skopeo" 2>/dev/null || echo 0) + 1))
+echo "$n" >"$FAKE_STATE/skopeo"
+if ((n <= ${FAKE_SKOPEO_FAILS:-0})); then
+  echo 'net/http: timeout awaiting response headers' >&2
+  exit 1
+fi
+verb= ref= dest=
+for a; do
+  case $a in
+    inspect | copy) verb=${verb:-$a} ;;
+    docker://*@sha256:*) ref=${a#*@} ;;
+    oci:*) dest=${a#oci:} ;;
+  esac
+done
+if [[ $verb == inspect ]]; then
+  if [[ -n ${FAKE_SKOPEO_WRONG:-} ]]; then echo '{}'; else cat "$FAKE_ARCHIVE/blobs/sha256/${ref#sha256:}"; fi
+else
+  mkdir -p "$dest"
+  cp -r "$FAKE_ARCHIVE/blobs" "$dest/"
+fi
+EOF
+} >"$root/bin/skopeo"
+chmod +x "$root/bin/skopeo"
+fetch() {
+  # Usage: fetch [env...]; prints the status; output in $root/out.
+  local status=0
+  chmod -R u+w "$images_root"
+  rm -rf "${images_root:?}"/* "$root/fake"
+  mkdir -p "$root/fake"
+  # shellcheck disable=SC2016 # The child shell expands its own script.
+  env "$@" FAKE_STATE="$root/fake" FAKE_ARCHIVE="$root/archive" PATH="$root/bin:$PATH" SLOTS_LIB="$slots_lib" \
+    bash -euo pipefail -c "$(declare -p prefix store_dir state images_root runner_image dind_image)"'
+      source "$SLOTS_LIB"
+      fail() { printf "ci-burst: %s\n" "$*" >&2; exit 1; }
+      sleep() { printf "slept %s\n" "$1" >&2; }
+      ensure_images fetch' >"$root/out" 2>&1 || status=$?
+  printf '%s\n' "$status"
+}
+status=$(fetch FAKE_SKOPEO_FAILS=2)
+{ [[ $status == 0 ]] && [[ $(grep -cE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z RETRY: fetch attempt [12] failed' "$root/out") == 2 ]] &&
+  grep -q '^slept 10$' "$root/out" && grep -q '^slept 30$' "$root/out" &&
+  [[ $(grep -c ' FETCHED: ' "$root/out") == 2 ]] &&
+  [[ -z $(find "$images_root" -mindepth 2 -perm /0222 -print -quit) ]]; } || die 'fetch retry'
+status=$(fetch FAKE_SKOPEO_FAILS=9)
+{ [[ $status != 0 ]] && grep -q 'could not fetch .* after 4 attempts' "$root/out" &&
+  [[ -z $(find "$images_root" -mindepth 1 -maxdepth 1 ! -name .lock -print -quit) ]]; } || die 'persistent fetch failure'
+status=$(fetch FAKE_SKOPEO_WRONG=1)
+{ [[ $status != 0 ]] && grep -q 'does not match its pinned digest' "$root/out" && ! grep -q 'RETRY' "$root/out"; } ||
+  die 'wrong registry bytes were retried'
+echo 'PASS: fetches retry with timestamps and backoff, give up after four attempts, and never retry wrong bytes'

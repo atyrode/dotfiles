@@ -61,8 +61,9 @@ fetch_image() {
     rm -rf -- "$work"
     fail "fetched $reference does not verify against its pinned digest"
   }
-  find "$work/oci" -type f -exec chmod 0444 {} + -o -type d -exec chmod 0555 {} +
+  find "$work/oci" -mindepth 1 \( -type f -exec chmod 0444 {} + \) -o \( -type d -exec chmod 0555 {} + \)
   mv -T -- "$work/oci" "$(image_archive "$pin")"
+  chmod 0555 "$(image_archive "$pin")"
   rm -rf -- "$work"
   sync "$images_root"
   stamp "FETCHED: $repository@$pin into the root-only image archive"

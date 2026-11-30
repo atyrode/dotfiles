@@ -379,6 +379,7 @@ let
           python3 ${./fleet/wsl-autoscale-test.py} ${../modules/nixos/myparcelle-ci-wsl-autoscale.py}
           touch "$out"
         '';
+    wsl-ci-cutover = import ./fleet/wsl-ci-cutover.nix { inherit pkgs; };
     mac-tern-fleet = import ./fleet/mac-tern-fleet.nix {
       inherit pkgs;
     };

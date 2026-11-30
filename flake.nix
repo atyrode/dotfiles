@@ -222,6 +222,18 @@
           default = atyrodeApp;
           atyrode = atyrodeApp;
         }
+        // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          wsl-ci-cutover = {
+            type = "app";
+            program = nixpkgs.lib.getExe (
+              import ./pkgs/atyrode/wsl-ci-cutover.nix {
+                inherit pkgs;
+                revision = self.rev or "";
+              }
+            );
+            meta.description = "Apply and attest a pinned WSL CI generation, leaving burst off";
+          };
+        }
       );
     };
 }

@@ -838,13 +838,13 @@ verify_apply_interlock() (
   [[ ! -e $activation_inhibit && ! -e $invalid_candidate ]] ||
     fail 'expected an off pool and absent candidate for apply checks'
   # The candidate cannot activate even if the preflight wrongly permits it.
-  if result=$(runuser -u "$WSL_CI_OPERATOR" -- "$cli" apply wsl --candidate "$invalid_candidate" 2>&1) ||
+  if result=$(runuser -u "$WSL_CI_OPERATOR" -- "$cli" apply wsl --candidate "$invalid_candidate" 2>&1 </dev/null) ||
     [[ $result != *'WSL CI verification or switch-on is in progress'* ]]; then
     fail 'atyrode apply did not refuse while the verifier held its lease'
   fi
   trap 'rm -f -- "$activation_inhibit"' EXIT
   touch "$activation_inhibit"
-  if result=$(runuser -u "$WSL_CI_OPERATOR" -- "$cli" apply wsl --candidate "$invalid_candidate" 2>&1) ||
+  if result=$(runuser -u "$WSL_CI_OPERATOR" -- "$cli" apply wsl --candidate "$invalid_candidate" 2>&1 </dev/null) ||
     [[ $result != *'WSL CI burst is on; run ci-burst off first'* ]]; then
     fail 'atyrode apply did not require drain before activation'
   fi

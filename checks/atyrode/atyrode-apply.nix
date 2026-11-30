@@ -1335,7 +1335,7 @@ pkgs.runCommand "check-atyrode-apply"
         [[ "''${MAINT_START_FAIL:-0}" != 1 ]] || exit 1
         for unit in "''${units[@]}"; do : > "$state/$unit"; done
         ;;
-      is-active) [[ -e "$state/''${units[-1]}" ]] ;;
+      is-active) [[ -e "$state/''${units[-1]}" ]] || exit 3 ;;
       is-enabled) printf 'enabled\n' ;;
       *) exit 64 ;;
     esac
@@ -1353,6 +1353,20 @@ pkgs.runCommand "check-atyrode-apply"
       : > "$TMPDIR/maint/docker.socket"
       : > "$TMPDIR/maint/log"
       sentinel_before="$(cat "$XDG_STATE_HOME/atyrode/dotfiles-config")"
+    }
+    # Negative assertions that fail the check: a bare `! grep` or the first
+    # half of `test && test` is exempt from errexit.
+    refute_grep() { # text file
+      if grep -qF -- "$1" "$2"; then
+        echo "unexpected '$1' in $2" >&2
+        exit 1
+      fi
+    }
+    assert_absent() { # path
+      if [[ -e "$1" ]]; then
+        echo "unexpected $1" >&2
+        exit 1
+      fi
     }
     (
       export ATYRODE_SYSTEMCTL="$TMPDIR/bin/maint-systemctl"
@@ -1398,8 +1412,29 @@ pkgs.runCommand "check-atyrode-apply"
       test "$status" = 69
       test "$(cat "$TMPDIR/maint/log")" = ""
       test ! -e "$TMPDIR/nh-activations"
-      ! grep -F 'Stop them now' "$TMPDIR/maint-unattended.out"
+      refute_grep 'Stop them now' "$TMPDIR/maint-unattended.out"
       grep -F 'systemctl --user stop docker.socket docker.service' "$TMPDIR/maint-unattended.out"
+
+      # Bound to a fingerprint or a scope, the run is automation: no offer and
+      # nothing stopped, whatever the terminal holds.
+      maint_reset
+      set +e
+      "''${pty[@]}" y "$TMPDIR/maint-bound.out" -- "''${apply_argv[@]}" --expected-disruption "$(printf '%064d' 0)"
+      status="$?"
+      set -e
+      test "$status" = 69
+      refute_grep 'Stop them now' "$TMPDIR/maint-bound.out"
+      test "$(cat "$TMPDIR/maint/log")" = ""
+      assert_absent "$TMPDIR/nh-activations"
+      maint_reset
+      set +e
+      "''${pty[@]}" y "$TMPDIR/maint-scoped.out" -- "''${apply_argv[@]}" --scope user:docker.service
+      status="$?"
+      set -e
+      test "$status" = 69
+      refute_grep 'Stop them now' "$TMPDIR/maint-scoped.out"
+      test "$(cat "$TMPDIR/maint/log")" = ""
+      assert_absent "$TMPDIR/nh-activations"
 
       # Activation fails after the stop: the units are started again before exit.
       maint_reset
@@ -1418,7 +1453,8 @@ pkgs.runCommand "check-atyrode-apply"
       set +e
       MAINT_START_FAIL=1 ATYRODE_NH_FAIL_SWITCH=1 "''${pty[@]}" y "$TMPDIR/maint-startfail.out" -- "''${apply_argv[@]}"
       set -e
-      grep -F 'could not be started: user:docker.service' "$TMPDIR/maint-startfail.out"
+      grep -F 'could not be started:' "$TMPDIR/maint-startfail.out"
+      grep -F 'user:docker.service' "$TMPDIR/maint-startfail.out"
       grep -F 'start it with: systemctl --user start docker.service' "$TMPDIR/maint-startfail.out"
 
       # A blocked report with another refusal never offers the drain.
@@ -1429,9 +1465,9 @@ pkgs.runCommand "check-atyrode-apply"
       status="$?"
       set -e
       test "$status" = 69
-      ! grep -F 'Stop them now' "$TMPDIR/maint-extra.out"
+      refute_grep 'Stop them now' "$TMPDIR/maint-extra.out"
       test "$(cat "$TMPDIR/maint/log")" = ""
-      test ! -e "$TMPDIR/nh-activations"
+      assert_absent "$TMPDIR/nh-activations"
       export ATYRODE_TEST_CANDIDATE=${ownerNew}
 
       # WSL CI burst: the marker blocks an activation until drained.
@@ -1456,7 +1492,8 @@ pkgs.runCommand "check-atyrode-apply"
       set -e
       test "$status" = 69
       grep -F 'WSL CI burst is on; run ci-burst off first' "$TMPDIR/burst-no.out"
-      test ! -e "$TMPDIR/ci-burst.log" && test ! -e "$TMPDIR/nh-activations"
+      assert_absent "$TMPDIR/ci-burst.log"
+      assert_absent "$TMPDIR/nh-activations"
       test -e "$_ATYRODE_TEST_WSL_CI_DIR/atyrode-wsl-ci-enabled"
       burst_reset
       set +e
@@ -1465,8 +1502,34 @@ pkgs.runCommand "check-atyrode-apply"
       set -e
       test "$status" = 69
       grep -F 'WSL CI burst is on; run ci-burst off first' "$TMPDIR/burst-unattended.out"
-      ! grep -F 'Drain CI now' "$TMPDIR/burst-unattended.out"
-      test ! -e "$TMPDIR/ci-burst.log" && test ! -e "$TMPDIR/nh-activations"
+      refute_grep 'Drain CI now' "$TMPDIR/burst-unattended.out"
+      assert_absent "$TMPDIR/ci-burst.log"
+      assert_absent "$TMPDIR/nh-activations"
+
+      # A run bound to a fingerprint or a scope never offers the drain, even
+      # with a terminal and a yes waiting to be read.
+      bound_fingerprint="$(atyrode apply --repo "$HOME/nix-dotfiles" --preview-json |
+        jq -er '.disruption | select(.status == "safe") | .fingerprint')"
+      burst_reset
+      set +e
+      "''${pty[@]}" y "$TMPDIR/burst-bound.out" -- "''${apply_argv[@]}" --expected-disruption "$bound_fingerprint"
+      status="$?"
+      set -e
+      test "$status" = 69
+      grep -F 'WSL CI burst is on; run ci-burst off first' "$TMPDIR/burst-bound.out"
+      refute_grep 'Drain CI now' "$TMPDIR/burst-bound.out"
+      assert_absent "$TMPDIR/ci-burst.log"
+      assert_absent "$TMPDIR/nh-activations"
+      test -e "$_ATYRODE_TEST_WSL_CI_DIR/atyrode-wsl-ci-enabled"
+      burst_reset
+      set +e
+      "''${pty[@]}" y "$TMPDIR/burst-scoped.out" -- "''${apply_argv[@]}" --scope user:caddy.service
+      status="$?"
+      set -e
+      test "$status" = 69
+      refute_grep 'Drain CI now' "$TMPDIR/burst-scoped.out"
+      assert_absent "$TMPDIR/ci-burst.log"
+      test -e "$_ATYRODE_TEST_WSL_CI_DIR/atyrode-wsl-ci-enabled"
     )
     ln -sfn "$ATYRODE_TEST_CURRENT" "$XDG_STATE_HOME/home-manager/gcroots/current-home"
     rm -rf "$TMPDIR/maint" "$TMPDIR/nh-activations"

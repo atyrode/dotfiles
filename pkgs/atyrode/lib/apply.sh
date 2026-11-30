@@ -259,6 +259,15 @@ apply_config() {
   # WSL: take a shared lease before resolving/re-executing a published ref.
   # A ref can contain an older CLI without this preflight. A supervised
   # worker takes its own shared lease, so detaching the caller is safe too.
+  # Whether anything below may ask a person a question, decided once from the
+  # invocation as typed: structured output, previews, plans, and runs bound to
+  # a fingerprint or a scope are automation, whatever terminal they hold. What
+  # a drain later writes into expected_disruption must not change the answer.
+  local maintenance_eligible=0
+  if [[ "$json" == 0 && "$dry" == 0 && "$plan" == 0 && -z "$expected_disruption" &&
+    -z "$acknowledge_ssh_removal" && ${#scopes[@]} == 0 ]]; then
+    maintenance_eligible=1
+  fi
   local wsl_ci_lease
   if [[ "$dry" == 0 && "$plan" == 0 ]]; then
     local wsl_ci_lock
@@ -275,7 +284,9 @@ apply_config() {
       fi
       # If on finished before we locked, it no longer holds the exclusive
       # lease, but its live marker still forbids an apply.
-      if [[ -e "$wsl_ci_enabled" ]] && ! maintenance_drain_ci "$wsl_ci_enabled"; then
+      if [[ -e "$wsl_ci_enabled" ]]; then
+        # Holding the shared lease, a drain cannot take its exclusive one:
+        # this is a refusal, never an offer.
         die "$EX_UNAVAILABLE" 'WSL CI burst is on; run ci-burst off first'
       fi
     fi

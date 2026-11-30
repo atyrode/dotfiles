@@ -26,6 +26,7 @@ OWNER = {"scope": "system", "service": "tern-workspace-daemon.service", "action"
          "reason": "restart", "impact": "it hosts live Tern workspace sessions", "drainable": True}
 USER_DOCKER = {"scope": "user", "service": "docker.service", "action": "restart", "protected": True,
                "reason": "restart", "impact": "it runs the hub's containers", "drainable": True}
+OWN_USER_DOCKER = {**USER_DOCKER, "user": "alex"}
 SSHD = {"scope": "system", "service": "sshd.service", "action": "stop", "protected": True,
         "reason": "stop", "impact": "it is how SSH logins arrive", "drainable": False}
 
@@ -61,6 +62,8 @@ def note(text):
         handle.write(text + "\\n")
 active = root / "active"
 if verb == "show":
+    if os.environ.get("FIXTURE_SHOW_FAILS") == "1":
+        sys.exit(1)
     if "--property=TriggeredBy" in args:
         print(os.environ.get("FIXTURE_TRIGGERS", "") if units == ["docker.service"] else "")
     sys.exit(0)
@@ -68,6 +71,9 @@ if verb in ("stop", "start"):
     note(f"{scope} {verb} {' '.join(units)}")
     if verb == "start" and os.environ.get("FIXTURE_START_FAILS") == "1":
         sys.exit(1)
+    if verb == "start" and os.environ.get("FIXTURE_SLOW") == "1":
+        import time
+        time.sleep(1)
     for unit in units:
         if verb == "stop":
             (active / unit).unlink(missing_ok=True)
@@ -75,6 +81,8 @@ if verb in ("stop", "start"):
             (active / unit).touch()
     sys.exit(0)
 if verb == "is-active":
+    if (root / "bus-down").exists():
+        sys.exit(1)
     sys.exit(0 if (active / units[-1]).exists() else 3)
 if verb == "is-enabled":
     if os.environ.get("FIXTURE_UNWANTED") == "1":
@@ -111,6 +119,7 @@ disruption_analyze() {{
 disruption_render() {{ printf 'rendered: %s\\n' "$(jq -r .status <<<"$1")" >&2; }}
 host=fixture activation=nixos current=/c candidate=/n expected_user=alex
 json=0 dry=0 plan=0 expected_disruption="" acknowledge_ssh_removal="" scopes=() original_args=(wsl --ref abc)
+maintenance_eligible=${{FIXTURE_ELIGIBLE:-1}}
 report="$(cat "$FIXTURE_ROOT/report")"
 '''
 
@@ -252,7 +261,7 @@ disruption_enforce "$report" "$expected_disruption" /n "" "$(maintenance_protect
 
     # --- unattended: unchanged refusal, plus the commands --------------------------
     root = sandbox()
-    fixture(root, blocked(USER_DOCKER))
+    fixture(root, blocked(OWN_USER_DOCKER))
     run = Run(root, "unattended", DRAIN + '''
 disruption_enforce "$report" "$expected_disruption" /n "" "$(maintenance_protected_hint "$report")" ""
 ''', tty=False)
@@ -279,7 +288,7 @@ disruption_enforce "$report" "$expected_disruption" /n "" "$(maintenance_protect
         assert status == 0 and "Stop them now" not in text and log(root) == [], (label, text, log(root))
     root = sandbox()
     fixture(root, blocked(DOCKER))
-    run = Run(root, "scoped", 'scopes=(system:docker.service)\n' + DRAIN, b"y\n")
+    run = Run(root, "scoped", 'scopes=(system:docker.service) maintenance_eligible=0\n' + DRAIN, b"y\n")
     status, text = run.finish()
     assert "Stop them now" not in text and log(root) == [], (text, log(root))
 
@@ -411,5 +420,97 @@ if maintenance_drain_ci "$marker"; then echo drained >&2; else echo refused >&2;
     (root / "atyrode-wsl-ci-enabled").touch()
     status, text = Run(root, "burst-unattended", burst, tty=False).finish()
     assert "refused" in text and "Drain CI" not in text and (root / "atyrode-wsl-ci-enabled").exists(), text
+
+    # --- eligibility is decided once, from the invocation --------------------------------
+    # A run bound to a fingerprint or a scope, or producing structured output,
+    # never prompts, for any of the four offers, even on a terminal.
+    for label, report, scenario in (
+        ("drain", blocked(DOCKER), DRAIN),
+        ("ssh", ssh_report, "maintenance_confirm_ssh_removal\nprintf 'ack=%s\\n' \"$acknowledge_ssh_removal\" >&2\n"),
+        ("ci", safe("1" * 64), burst),
+        ("reboot", safe("1" * 64), reboot),
+    ):
+        root = sandbox()
+        fixture(root, report)
+        (root / "atyrode-wsl-ci-enabled").touch()
+        (root / "ci-burst").write_text("#!/bin/sh\nexit 0\n")
+        (root / "ci-burst").chmod(0o755)
+        env = {"FIXTURE_ELIGIBLE": "0", "ATYRODE_CI_BURST": str(root / "ci-burst"), **kernels(root, "old", "new")}
+        status, text = Run(root, f"ineligible-{label}", scenario, b"y\n", extra_env=env).finish()
+        for prompt in ("Stop them now", "Remove this SSH access", "Drain CI now", "Reboot now"):
+            assert prompt not in text, (label, text)
+        assert log(root) == [] and not (root / "ci-burst.log").exists(), (label, text, log(root))
+        assert (root / "atyrode-wsl-ci-enabled").exists(), (label, text)
+
+    # Production builds need a real stdin terminal; the override is for test builds.
+    root = sandbox()
+    fixture(root, safe("1" * 64))
+    (root / "atyrode-wsl-ci-enabled").touch()
+    status, text = Run(root, "production-pipe", "test_hooks=0\n" + burst, tty=False,
+                       extra_env={"_ATYRODE_TEST_TTY": "1"}).finish()
+    assert "refused" in text and "Drain CI" not in text and (root / "atyrode-wsl-ci-enabled").exists(), text
+
+    # --- recovery -------------------------------------------------------------------------
+    # A signal in the middle of recovery does not abandon the units after it.
+    root = sandbox()
+    fixture(root, blocked(DOCKER, OWNER))
+    (root / "active" / "tern-workspace-daemon.service").touch()
+    status, text = Run(root, "signal-in-recovery", DRAIN + "(sleep 0.4; kill -TERM $$) &\ndie 70 'activation failed'\n", b"y\n",
+                       extra_env={"FIXTURE_SLOW": "1"}).finish()
+    assert status == 70, (status, text)
+    assert log(root)[-2:] == ["system start docker.service", "system start tern-workspace-daemon.service"], (log(root), text)
+
+    # Sockets are judged on their own: a socket the switch left down is started
+    # even though its service came back, and failure recovery starts only what ran.
+    root = sandbox()
+    fixture(root, blocked(DOCKER))
+    status, text = Run(root, "socket-left-down", DRAIN + ": > \"$FIXTURE_ROOT/active/docker.service\"\nmaintenance_restore wanted\n", b"y\n",
+                       extra_env={"FIXTURE_TRIGGERS": "docker.socket"}).finish()
+    assert log(root) == ["system stop docker.socket docker.service", "system start docker.socket"], (log(root), text)
+    root = sandbox()
+    fixture(root, blocked(DOCKER), running=("docker.service",))
+    status, text = Run(root, "socket-was-down", DRAIN + "die 70 'activation failed'\n", b"y\n",
+                       extra_env={"FIXTURE_TRIGGERS": "docker.socket"}).finish()
+    assert log(root) == ["system stop docker.service", "system start docker.service"], (log(root), text)
+
+    # A manager that cannot say what triggers a unit is not guessed at.
+    root = sandbox()
+    fixture(root, blocked(DOCKER))
+    status, text = Run(root, "triggers-unreadable", DRAIN, b"y\n", extra_env={"FIXTURE_SHOW_FAILS": "1"}).finish()
+    assert "Stop them now" not in text and log(root) == [] and "will not stop it for you" in text, (text, log(root))
+
+    # A state that cannot be read after activation is a failed restore, not an unwanted unit.
+    root = sandbox()
+    fixture(root, blocked(DOCKER))
+    status, text = Run(root, "bus-down", DRAIN + "touch \"$FIXTURE_ROOT/bus-down\"\nmaintenance_restore wanted\necho \"restore=$?\" >&2\n", b"y\n").finish()
+    assert "restore=1" in text and "could not be started: system:docker.service (its state could not be read)" in text, text
+    assert "left stopped" not in text, text
+
+    # A user unit named without an account is every live manager's: only the sole manager is drained.
+    global_user = {**USER_DOCKER}
+    for label, others, offered in (("sole", [], True), ("other-manager", ["4242"], False)):
+        root = sandbox()
+        fixture(root, blocked(global_user))
+        run_dir = root / "run-user"
+        run_dir.mkdir()
+        for entry in [str(os.getuid()), *others]:
+            (run_dir / entry).mkdir()
+        status, text = Run(root, f"user-{label}", DRAIN, b"n\n", extra_env={"_ATYRODE_TEST_RUN_USER_DIR": str(run_dir)}).finish()
+        assert ("Stop them now" in text) == offered, (label, text)
+    # ...while a unit the report ties to this account needs no such proof.
+    root = sandbox()
+    fixture(root, blocked({**USER_DOCKER, "user": "alex"}))
+    run_dir = root / "run-user"
+    run_dir.mkdir()
+    (run_dir / "4242").mkdir()
+    status, text = Run(root, "user-own", DRAIN, b"n\n", extra_env={"_ATYRODE_TEST_RUN_USER_DIR": str(run_dir)}).finish()
+    assert "Stop them now" in text, text
+
+    # --- reboot inside a supervised job is requested, not performed -------------------------
+    root = sandbox()
+    fixture(root, safe("1" * 64))
+    status, text = Run(root, "reboot-job", f"apply_job_worker=1 apply_job_directory={shlex.quote(str(root))}\n" + reboot, b"y\n",
+                       extra_env=kernels(root, "old", "new")).finish()
+    assert (root / "reboot-requested").exists() and log(root) == [], (text, log(root))
 
 print("apply maintenance: protected-service drain and restore, CI drain, SSH removal and reboot prompts passed")

@@ -1,7 +1,6 @@
-import pathlib
+import re
 import socket
 import subprocess
-import sys
 import threading
 import time
 
@@ -38,7 +37,8 @@ if check_canary_stats runner "$base" "$2"; then exit 9; fi
                                     check=True, capture_output=True, text=True, timeout=9)
             assert time.monotonic() - start >= 4.9
             lines = result.stderr.splitlines()
-            assert f'canary unreachable: {tag.replace("=", " ")} (5s timeout budget)' in lines
+            message = re.escape(f'canary unreachable: {tag.replace("=", " ")} after ')
+            assert any(re.fullmatch(message + r'\d+s \(5s budget\)', line) for line in lines)
             hits = [line for line in lines if 'probes reached a listener' in line]
             assert len(hits) == 1
             assert hits[0].startswith(f'runner: probes reached a listener: host4 {live_endpoint} TCP 0->1 UDP 0->0; listener event: host4 TCP from ')

@@ -1,11 +1,12 @@
 # shellcheck shell=bash
 canary_stats() {
-  local item tag endpoint response
+  local item tag endpoint response started
   for item; do
     tag=${item%%=*}
     endpoint=${item#*=}
+    started=$SECONDS
     if ! response=$(curl -q --noproxy '*' --fail --silent --show-error --max-time 5 "http://$endpoint/counts"); then
-      printf 'canary unreachable: %s %s (5s timeout budget)\n' "$tag" "$endpoint" >&2
+      printf 'canary unreachable: %s %s after %ss (5s budget)\n' "$tag" "$endpoint" "$((SECONDS - started))" >&2
       return 1
     fi
     if ! jq -ce --arg tag "$tag" --arg endpoint "$endpoint" '

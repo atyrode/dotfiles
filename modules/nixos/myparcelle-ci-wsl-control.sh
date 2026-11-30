@@ -908,7 +908,7 @@ verify() {
 }
 
 verify_slot() {
-  local slot=$1 image nested_image volumes
+  local slot=$1 image outer_layers nested_layers volumes
   shift
   printf 'PHASE: slot %d start fresh engine and pull pinned images\n' "$slot"
   start_engine "$slot"
@@ -917,15 +917,19 @@ verify_slot() {
   slot_docker "$slot" run --detach --name verifier --network container:dind --user 1001:1001 \
     --volume socket:/var/run/engine --volume work:/home/runner/_work \
     --entrypoint sleep "$runner_image" infinity
-  image=$(slot_docker "$slot" image inspect --format '{{.Id}}' "$runner_image")
-  [[ $image =~ ^sha256:[a-f0-9]{64}$ ]] || fail 'invalid pinned runner image ID'
-  nested_image=$(slot_docker "$slot" exec dind docker --host unix:///var/run/engine/docker.sock image ls -aq)
-  [[ -z $nested_image ]] || fail 'fresh DinD unexpectedly contains images'
+  outer_layers=$(slot_docker "$slot" image inspect --format '{{json .RootFS.Layers}}' "$runner_image")
+  [[ $outer_layers == '["sha256:'* ]] || fail 'pinned runner image has no layers'
+  image=$(slot_docker "$slot" exec dind docker --host unix:///var/run/engine/docker.sock image ls -aq)
+  [[ -z $image ]] || fail 'fresh DinD unexpectedly contains images'
   printf 'PHASE: slot %d seed fresh DinD from pinned outer image\n' "$slot"
-  slot_docker "$slot" image save "$image" |
+  slot_docker "$slot" image save "$runner_image" |
     slot_docker "$slot" exec -i dind docker --host unix:///var/run/engine/docker.sock image load
-  nested_image=$(slot_docker "$slot" exec dind docker --host unix:///var/run/engine/docker.sock image inspect --format '{{.Id}}' "$image")
-  [[ $nested_image == "$image" ]] || fail 'seeded DinD image ID differs from pinned runner'
+  # Docker 29's containerd store reports the manifest digest; Docker 28's
+  # legacy store reports the config digest. Compare the ordered content IDs.
+  image=$(slot_docker "$slot" exec dind docker --host unix:///var/run/engine/docker.sock image ls -aq --no-trunc)
+  [[ $image =~ ^sha256:[a-f0-9]{64}$ ]] || fail 'expected exactly one seeded DinD image'
+  nested_layers=$(slot_docker "$slot" exec dind docker --host unix:///var/run/engine/docker.sock image inspect --format '{{json .RootFS.Layers}}' "$image")
+  [[ $nested_layers == "$outer_layers" ]] || fail 'seeded DinD layers differ from the pinned runner'
   printf 'PASS: slot %d seeded verified image into empty DinD\n' "$slot"
   verify_worker_resources "$slot"
   if [[ $(container_process "$slot" verifier sleep) != present ]]; then

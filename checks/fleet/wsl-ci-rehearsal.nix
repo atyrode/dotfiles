@@ -431,6 +431,19 @@ pkgs.testers.runNixOSTest {
           return log
 
 
+      def diagnose():
+          """Print what a stuck attestation is waiting on."""
+          for command in (
+              "systemctl list-units 'myparcelle-ci-wsl*' --all --no-pager",
+              "ps -eo pid,ppid,stat,etime,wchan:32,args --forest | grep -v ' \\[' | tail -n 120",
+              "losetup -l; findmnt -R /var/lib/myparcelle-ci-wsl; df -h",
+              "journalctl -b --no-pager -n 400 -u 'myparcelle-ci-wsl*'",
+              "dmesg | grep -v drop_caches | tail -n 60",
+          ):
+              print(f"DIAGNOSE $ {command}")
+              print(wsl.execute(f"timeout 60 sh -c {shlex.quote(command)} 2>&1")[1])
+
+
       def print_timings(log):
           for seconds, line in phase_timings(log)[0]:
               print(f"TIMING {seconds:7.0f}s  {line}")
@@ -464,6 +477,7 @@ pkgs.testers.runNixOSTest {
                   return done, text
               if time.monotonic() > deadline:
                   print_timings(text)
+                  diagnose()
                   raise Exception(f"{name}: attestation still running after {timeout}s")
               time.sleep(20)
 

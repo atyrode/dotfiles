@@ -74,9 +74,9 @@ let
   # Base plus 1.5x the job writes exceeds the old filesystem's usable bytes.
   slotDiskGiB = 16;
   previousSlotDiskGiB = 13;
-  memoryHighGiB = 8;
-  memoryMaxGiB = 10;
-  memoryReserveGiB = 5;
+  memoryHighGiB = config.services.myparcelle-ci-wsl.memoryGiB.high;
+  memoryMaxGiB = config.services.myparcelle-ci-wsl.memoryGiB.max;
+  memoryReserveGiB = config.services.myparcelle-ci-wsl.memoryGiB.reserve;
 
   # This is an independent nft table, not a change to WSL's iptables firewall.
   # Cover even IPv4-mapped connections at the packet layer and reject all IPv6.
@@ -388,10 +388,28 @@ in
 {
   imports = [
     {
-      options.services.myparcelle-ci-wsl.maxSlots = lib.mkOption {
-        type = lib.types.ints.between 1 3;
-        default = 3;
-        description = "Maximum concurrent WSL CI jobs, additionally limited by measured CPU, RAM and disk.";
+      options.services.myparcelle-ci-wsl = {
+        maxSlots = lib.mkOption {
+          type = lib.types.ints.between 1 3;
+          default = 3;
+          description = "Maximum concurrent WSL CI jobs, additionally limited by measured CPU, RAM and disk.";
+        };
+        # Production values; only the offline VM rehearsal lowers them so
+        # that three slots fit a small VM. Each one is part of the attestation.
+        memoryGiB = {
+          high = lib.mkOption {
+            type = lib.types.ints.positive;
+            default = 8;
+          };
+          max = lib.mkOption {
+            type = lib.types.ints.positive;
+            default = 10;
+          };
+          reserve = lib.mkOption {
+            type = lib.types.ints.unsigned;
+            default = 5;
+          };
+        };
       };
     }
   ];

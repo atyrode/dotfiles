@@ -7,7 +7,7 @@ elif [[ $# != 0 ]]; then
   exit 64
 fi
 # Assigned in the immutable NixOS wrapper.
-: "${operator:?}" "${fixture:?}" "${native_canary:?}" "${nat_probe:?}"
+: "${operator:?}" "${fixture:?}" "${native_canary:?}" "${nat_probe:?}" "${listener_seconds:?}" "${native_kill_seconds:?}"
 umask 077
 phase='local console preflight'
 work=
@@ -41,6 +41,10 @@ burst=$candidate/sw/bin/ci-burst
 initial_hold=$(hold_id /var/lib/myparcelle-ci-wsl/operator-hold)
 phase='reserve local operator hold'
 reserved_hold=$("$burst" attest-reserve "$candidate" "$initial_hold")
+# Fetch before any listener starts, so a slow registry never eats into the
+# Windows canaries' lifetime. Cached by digest: usually no network at all.
+phase='fetch pinned images into the root-only archive'
+"$burst" attest-images
 printf '%s\n' 'PHASE: starting scoped Windows canaries'
 work=$(mktemp -d /tmp/wsl-ci-attest.XXXXXXXX)
 # Windows resolves \\wsl.localhost as the distro's default user. Allow it
@@ -59,11 +63,11 @@ private_ipv4='^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)'
 [[ $gateway =~ $private_ipv4 && $source4 =~ $private_ipv4 ]]
 [[ $gateway =~ ^[0-9.]+$ && $source4 =~ ^[0-9.]+$ && $source6 =~ ^[0-9a-fA-F:]+$ ]]
 payload=$({
-  printf "\$stopEncoded='%s'; \$gateway='%s'; \$source4='%s'; \$source6='%s'; \$port=%d;\n" \
-    "$(printf %s "$windows_stop" | base64 -w0)" "$gateway" "$source4" "$source6" 45938
+  printf "\$stopEncoded='%s'; \$gateway='%s'; \$source4='%s'; \$source6='%s'; \$port=%d; \$lifetime=%d;\n" \
+    "$(printf %s "$windows_stop" | base64 -w0)" "$gateway" "$source4" "$source6" 45938 "$listener_seconds"
   cat "$native_canary"
 } | iconv -f UTF-8 -t UTF-16LE | base64 -w0)
-timeout -k 5s 15m /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe \
+timeout -k 5s "${native_kill_seconds}s" /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe \
   -NoProfile -NonInteractive -EncodedCommand "$payload" >"$work/native.log" 2>&1 6>&- &
 native_pid=$!
 for _ in {1..30}; do

@@ -305,7 +305,20 @@ let
       '') toggleOperations}
     </policyconfig>
   '';
-  attest = import ./myparcelle-ci-wsl-attest.nix { inherit pkgs operator; };
+  budget = import ./myparcelle-ci-wsl-budget.nix config.services.myparcelle-ci-wsl.attestBudget;
+  attest = import ./myparcelle-ci-wsl-attest.nix { inherit pkgs operator budget; };
+  # Pinned references are verified by digest; signatures are not used.
+  skopeoPolicy = pkgs.writeText "myparcelle-ci-wsl-skopeo-policy.json" (
+    builtins.toJSON {
+      default = [ { type = "reject"; } ];
+      # The repositories of runnerImage and dindImage, as normalized by
+      # myparcelle-ci-wsl-images.py reference.
+      transports.docker = lib.genAttrs [
+        "ghcr.io/tyrode-dev/myparcelle-ci-runner"
+        "docker.io/library/docker"
+      ] (_: [ { type = "insecureAcceptAnything"; } ]);
+    }
+  );
   manager = pkgs.writeShellApplication {
     name = "ci-burst";
     runtimeInputs = with pkgs; [
@@ -320,6 +333,7 @@ let
       jq
       nftables
       python3
+      skopeo
       systemd
       util-linux
     ];
@@ -359,6 +373,13 @@ let
       export WSL_CI_PROCESSES=${./myparcelle-ci-wsl-processes.py}
       export WSL_CI_SLOT_REPORT=${./myparcelle-ci-wsl-slot-report.sh}
       export WSL_CI_COUNTS=${./myparcelle-ci-wsl-counts.sh}
+      export WSL_CI_SLOTS=${./myparcelle-ci-wsl-slots.sh}
+      export WSL_CI_IMAGES=${./myparcelle-ci-wsl-images.py}
+      export WSL_CI_SKOPEO_POLICY=${skopeoPolicy}
+      export WSL_CI_ATTEST_HOST_SECONDS=${toString budget.hostSeconds}
+      export WSL_CI_ATTEST_SLOT_SECONDS=${toString budget.slotSeconds}
+      export WSL_CI_ATTEST_PROBE_SECONDS=${toString budget.probeSeconds}
+      export WSL_CI_ATTEST_LISTENER_SECONDS=${toString budget.listenerSeconds}
       exec ${lib.getExe pkgs.bash} -e -u -o pipefail ${./myparcelle-ci-wsl-control.sh} \
         ${prefix} ${toString maxSlots} ${toString slotDiskGiB} \
         ${
@@ -396,6 +417,17 @@ in
         };
         # Production values; only the offline VM rehearsal lowers them so
         # that three slots fit a small VM. Each one is part of the attestation.
+        # Deadlines of `sudo ci-burst attest`; see myparcelle-ci-wsl-budget.nix.
+        attestBudget = {
+          hostSeconds = lib.mkOption {
+            type = lib.types.ints.positive;
+            default = 240;
+          };
+          slotSeconds = lib.mkOption {
+            type = lib.types.ints.positive;
+            default = 420;
+          };
+        };
         memoryGiB = {
           high = lib.mkOption {
             type = lib.types.ints.positive;

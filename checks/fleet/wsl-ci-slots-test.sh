@@ -1,0 +1,238 @@
+# shellcheck shell=bash
+# Drives every failure branch of the three-slot attestation orchestrator
+# (modules/nixos/myparcelle-ci-wsl-slots.sh) under `set -euo pipefail`, with
+# fake docker/systemctl/mountpoint and the real image-archive verifier. Each
+# numbered external step is made to fail once; a failing run must print the
+# DIAG block, then its cleanup line, then the FAIL line, in that order, and
+# never an unbound variable. Also checks resumption and its invalidation.
+# Usage: wsl-ci-slots-test.sh SLOTS_LIB SLOT_REPORT_LIB HOLD_LIB IMAGES_PY FAKE_SH
+set -euo pipefail
+slots_lib=$1 hold_lib=$3 images_py=$4 fake=$5
+root=$(mktemp -d)
+trap 'rm -rf -- "$root"' EXIT
+mkdir -p "$root/bin" "$root/archive"
+for tool in docker systemctl mountpoint; do
+  printf '#!%s\nexec %s %s %s "$@"\n' "$(command -v bash)" "$(command -v bash)" "$fake" "$tool" >"$root/bin/$tool"
+  chmod +x "$root/bin/$tool"
+done
+
+# Synthetic pinned images: a plain manifest (runner) and an index (dind).
+read -r runner_pin dind_pin runner_manifest dind_manifest <<<"$(
+  python3 - "$root/archive" "$root" <<'EOF'
+import gzip, hashlib, io, json, os, sys, tarfile
+root, images = sys.argv[1:3]
+blobs = os.path.join(root, "blobs", "sha256")
+os.makedirs(blobs)
+def put(data):
+    d = "sha256:" + hashlib.sha256(data).hexdigest()
+    open(os.path.join(blobs, d[7:]), "wb").write(data)
+    return d, len(data)
+def image(name):
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w") as t:
+        info = tarfile.TarInfo(name); data = name.encode(); info.size = len(data)
+        t.addfile(info, io.BytesIO(data))
+    diff = "sha256:" + hashlib.sha256(raw.getvalue()).hexdigest()
+    layer, layer_size = put(gzip.compress(raw.getvalue(), mtime=0))
+    config, config_size = put(json.dumps({"os": "linux", "architecture": "amd64",
+        "rootfs": {"type": "layers", "diff_ids": [diff]}}).encode())
+    manifest = {"schemaVersion": 2, "mediaType": "application/vnd.docker.distribution.manifest.v2+json",
+        "config": {"mediaType": "application/vnd.docker.container.image.v1+json", "digest": config, "size": config_size},
+        "layers": [{"mediaType": "application/vnd.docker.image.rootfs.diff.tar.gzip", "digest": layer, "size": layer_size}]}
+    m, m_size = put(json.dumps(manifest).encode())
+    return m, m_size, config, json.dumps([diff], separators=(",", ":"))
+rm, _, rc, rl = image("runner")
+dm, dm_size, dc, dl = image("dind")
+index = {"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json", "manifests": [
+    {"mediaType": "application/vnd.docker.distribution.manifest.v2+json", "digest": dm, "size": dm_size,
+     "platform": {"os": "linux", "architecture": "amd64"}}]}
+di, _ = put(json.dumps(index).encode())
+open(os.path.join(images, "outer.map"), "w").write(f"{rm} {rl}\n{dm} {dl}\n")
+open(os.path.join(images, "nested.map"), "w").write(f"{rc} {rl}\n")
+print(rm, di, rm, dm)
+EOF
+)"
+
+# Controller globals the library expects.
+prefix=wsltest
+store_dir=$root/store
+state=$store_dir/control
+images_root=$store_dir/images
+store=$store_dir/jobs.img
+hold=$store_dir/operator-hold
+probe=$root/probe
+token_file=$root/token
+engine_uid=941 subid_start=265536 subid_end=331071 core_pattern=none
+control_kib=65536 slot_kib=16777216 gib_kib=1048576
+runner_image=ghcr.io/test/runner@$runner_pin
+dind_image=docker:28-dind@$dind_pin
+export WSL_CI_IMAGES=$images_py WSL_CI_ATTEST_SLOT_SECONDS=420 WSL_CI_SKOPEO_POLICY=/dev/null
+mkdir -p "$state" "$images_root"
+: >"$probe"
+for pin in "$runner_pin" "$dind_pin"; do cp -r "$root/archive" "$images_root/${pin#sha256:}"; done
+
+harness() {
+  # shellcheck source=modules/nixos/myparcelle-ci-wsl-hold.sh
+  source "$hold_lib"
+  # shellcheck source=modules/nixos/myparcelle-ci-wsl-slots.sh
+  source "$slots_lib"
+  fail() {
+    printf 'ci-burst: %s\n' "$*" >&2
+    exit 1
+  }
+  # Host inspections are exercised on a real engine by the VM rehearsal.
+  # Here each one is a numbered step that can fail like any other.
+  inject() { bash "$fake" inject "$@"; }
+  sleep() { :; }
+  slot_report() { printf 'DIAG slot %s: test snapshot\n' "$1"; }
+  slot_residue() { return 1; }
+  verify_worker_resources() { inject resources || fail 'engine cgroup missing'; }
+  verify_core_suppression() { inject core || fail 'a crash changed the host coredump directory'; }
+  container_process() { if inject process; then echo present; else echo absent; fi; }
+  check_canary_stats() { inject canary; }
+  stats='{}'
+  reachable=(host4=127.0.0.1:1)
+  ensure_images offline
+  attest_slots "$1" "$2" host4=127.0.0.1:1
+}
+
+die() {
+  cat "$root/out" >&2
+  printf 'FAILED: %s\n' "$*" >&2
+  exit 1
+}
+
+run() {
+  # Usage: run FAIL_AT BINDING SLOTS [env...]; prints status, output in $root/out.
+  local at=$1 binding=$2 slots=$3 status=0
+  shift 3
+  rm -f "$root/fake"/* 2>/dev/null || :
+  mkdir -p "$root/fake"
+  cp "$root/outer.map" "$root/nested.map" "$root/fake/"
+  env "$@" FAKE_STATE="$root/fake" FAKE_FAIL_AT="$at" PATH="$root/bin:$PATH" \
+    bash -euo pipefail -c "$(declare -f harness); $(declare -p prefix store_dir state images_root store hold probe token_file \
+      engine_uid subid_start subid_end core_pattern control_kib slot_kib gib_kib runner_image dind_image hold_lib slots_lib fake); harness $binding $slots" \
+    >"$root/out" 2>&1 || status=$?
+  printf '%s\n' "$status"
+}
+
+# A clean pass establishes the number of steps. Every slot runs the same
+# code, so walk each step of one slot; resumption below covers slots 2-3.
+rm -f "$state/attest-progress"
+status=$(run 0 clean 3)
+[[ $status == 0 && $(grep -c '^PASS: slot [123] fresh restart has no prior worker data$' "$root/out") == 3 ]] ||
+  die 'clean three-slot run'
+rm -f "$state/attest-progress"
+status=$(run 0 clean 1)
+[[ $status == 0 ]] || die 'clean one-slot run'
+steps=$(<"$root/fake/count")
+echo "clean slot run: $steps fallible steps"
+
+failed=0
+for ((at = 1; at <= steps; at++)); do
+  rm -f "$state/attest-progress" "$state"/attest-owned-*
+  status=$(run "$at" "walk-$at" 1)
+  if grep -q 'unbound variable' "$root/out"; then
+    cat "$root/out"
+    echo "step $at: unbound variable" >&2
+    exit 1
+  fi
+  if [[ $status == 0 ]]; then
+    # A tolerated failure (a readiness poll or a probe for the other store).
+    [[ $(grep -c '^PASS: slot 1 fresh restart' "$root/out") == 1 ]] || die "step $at: tolerated failure but no pass"
+    continue
+  fi
+  failed=$((failed + 1))
+  slot=$(sed -n 's/^FAIL: slot \([123]\) did not pass.*/\1/p' "$root/out")
+  [[ $slot =~ ^[123]$ ]] || {
+    cat "$root/out"
+    echo "step $at: no FAIL line" >&2
+    exit 1
+  }
+  order=$(grep -n -E "^(DIAG slot $slot:|HOST: failed attestation slot $slot was cleaned up|FAIL: slot $slot did not pass)" "$root/out" |
+    sed -E 's/^[0-9]+:(DIAG|HOST|FAIL).*/\1/' | tr '\n' ' ')
+  [[ $order == 'DIAG HOST FAIL ' ]] || {
+    cat "$root/out"
+    echo "step $at: expected DIAG, cleanup, FAIL in order; got: $order" >&2
+    exit 1
+  }
+  [[ ! -e $state/attest-owned-$slot ]] || {
+    echo "step $at: cleaned slot kept its marker" >&2
+    exit 1
+  }
+  # Slots before the failing one are recorded for resumption.
+  expected=
+  for ((i = 1; i < slot; i++)); do expected+="$i "; done
+  [[ $(awk 'NR > 1 {printf "%s ", $2}' "$state/attest-progress") == "$expected" ]] || {
+    cat "$state/attest-progress"
+    echo "step $at: progress record does not list exactly the passed slots" >&2
+    exit 1
+  }
+done
+((failed > 0))
+echo "PASS: $failed injected failures each printed DIAG, cleanup and FAIL in order; none hit an unbound variable"
+
+# A cleanup that cannot stop the engine keeps the ownership marker.
+rm -f "$state/attest-progress"
+status=$(run 3 stopfail 1 FAKE_STOP_FAILS=1)
+{ [[ $status != 0 ]] && grep -q '^HOST: slot 1 still requires cleanup; its ownership marker was retained' "$root/out" &&
+  [[ -e $state/attest-owned-1 ]] && grep -q '^FAIL: slot 1 did not pass' "$root/out"; } || die 'unstoppable slot'
+rm -f "$state/attest-owned-1"
+echo 'PASS: an unstoppable slot reports retained cleanup and keeps its marker for the next preflight'
+
+# Resume: fail in slot 2, then re-run under the same binding.
+rm -f "$state/attest-progress"
+status=$(run 0 clean-count 3)
+[[ $status == 0 ]] || die 'clean count run'
+# An errexit three frames deep: `network create` in start_dind, slot 2.
+at=$(awk '$4 == "wsltest-engine@2.service" {seen = 1} seen && $2 == "docker" && /network create/ {print $1; exit}' "$root/fake/calls")
+[[ $at =~ ^[0-9]+$ ]] || die 'no slot 2 network creation'
+at=$((at - 1))
+rm -f "$state/attest-progress"
+status=$(run "$((at + 1))" resume 3)
+{ [[ $status != 0 ]] && grep -q '^FAIL: slot 2 did not pass (exit [0-9]*); already proven and kept for resume: 1$' "$root/out"; } ||
+  die 'slot 2 failure did not keep slot 1'
+status=$(run 0 resume 3)
+{ [[ $status == 0 ]] && grep -q '^RESUME: slot 1 already passed' "$root/out" &&
+  ! grep -q 'wsltest-engine@1' "$root/fake/calls" && [[ $(grep -c '^PASS: slot [23] fresh restart' "$root/out") == 2 ]]; } ||
+  die 'resume did not skip only slot 1'
+[[ ! -e $state/attest-progress || $(awk 'NR > 1 {printf "%s ", $2}' "$state/attest-progress") == '1 2 3 ' ]] || die 'progress after resume'
+echo 'PASS: a re-run under the same binding proves only the unproven slots'
+
+# Any binding change, or an expired record, starts over.
+rm -f "$state/attest-progress"
+status=$(run "$((at + 1))" resume 3)
+status=$(run 0 changed 3)
+{ [[ $status == 0 ]] && ! grep -q '^RESUME:' "$root/out" && [[ $(grep -c '^PASS: slot [123] fresh restart' "$root/out") == 3 ]]; } ||
+  die 'changed binding resumed'
+rm -f "$state/attest-progress"
+status=$(run "$((at + 1))" aged 3)
+read -r saved _ <"$state/attest-progress"
+printf '%s %s\n' "$saved" "$(($(date +%s) - 6 * 3600))" >"$root/head"
+tail -n +2 "$state/attest-progress" >>"$root/head"
+mv "$root/head" "$state/attest-progress"
+status=$(run 0 aged 3)
+{ [[ $status == 0 ]] && ! grep -q '^RESUME:' "$root/out"; } || die 'expired record resumed'
+echo 'PASS: a different binding or an expired record re-proves every slot'
+
+# The verifier refuses tampered archives before anything is streamed.
+chmod -R u+w "$images_root"
+archive=$images_root/${runner_pin#sha256:}
+layer=$(python3 -c 'import json, sys; m = json.load(open(sys.argv[1])); print(m["layers"][0]["digest"][7:], m["config"]["digest"][7:])' \
+  "$archive/blobs/sha256/${runner_manifest#sha256:}")
+for victim in "${runner_manifest#sha256:}" $layer; do
+  victim=$archive/blobs/sha256/$victim
+  cp "$victim" "$root/saved"
+  printf 'x' >>"$victim"
+  if python3 "$images_py" stream "$images_root/${runner_pin#sha256:}" "$runner_pin" >/dev/null 2>&1; then
+    echo 'tampered archive streamed' >&2
+    exit 1
+  fi
+  cp "$root/saved" "$victim"
+done
+ln -sf /etc/passwd "$root/link"
+cp -a "$root/link" "$images_root/${runner_pin#sha256:}/blobs/sha256/${dind_manifest#sha256:}"
+if python3 "$images_py" verify "$images_root/${runner_pin#sha256:}" "${dind_manifest}" 2>/dev/null; then die 'symlinked blob accepted'; fi
+if python3 "$images_py" verify "$images_root/${runner_pin#sha256:}" "sha256:../../etc" 2>/dev/null; then die 'path name accepted'; fi
+python3 "$images_py" verify "$images_root/${runner_pin#sha256:}" "$runner_pin" >/dev/null
+echo 'PASS: the archive verifier rejects modified blobs, symlinks and non-digest names'

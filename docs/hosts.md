@@ -296,10 +296,31 @@ created by this run, use `sudo ci-burst attest --release-hold` for step two.
 The command cannot tell who originally set a hold; one set or reasserted
 during the run is never cleared. Wait for the final `OK` and confirm
 `operator hold=no` before enabling automatic starts.
-On failure, keep the timestamped receipt, including any canary endpoint or
-`DIAG slot` block and the final `FAIL`.
-Attestation cleans up resources it owns and refuses to stop unexpected
-resources. A failed run does not arm the pool.
+
+**Images.** Each pinned runner and DinD image is fetched once per machine,
+by digest, into a root-only archive (`/var/lib/myparcelle-ci-wsl/images`).
+The fetch is retried up to four times with timestamped `FETCH`/`RETRY` lines.
+Every slot start (attestation and every CI job) loads that archive into
+the slot's fresh engine after re-hashing it against the pin; no slot pulls
+from a registry. A new pin fetches once and prunes the old archive.
+
+**On failure**, keep the timestamped receipt, including any `DIAG slot`
+block, the `HOST:` cleanup line and the final `FAIL`. A failed run does not
+arm the pool, keeps the operator hold, and cleans up the slot it owned. The
+next run removes anything it could not clean. For a transient failure
+(registry or network timeout), simply run the same command again; no apply
+is needed:
+
+```sh
+sudo ci-burst attest --release-hold
+```
+
+Slots that already passed are not repeated (`RESUME: slot N ...`) if the
+installed policy, images, boot, operator hold and canary addresses are all
+unchanged and the earlier pass is under six hours old; any difference
+re-proves every slot. A failure that repeats with the same `FAIL` is not
+transient: report the receipt instead of retrying.
+Attestation refuses to stop resources it does not own.
 
 The full Home Manager, nix-darwin, NixOS-WSL, and Windows ownership model is
 documented in [Home Manager and system boundary](system-boundary.md).

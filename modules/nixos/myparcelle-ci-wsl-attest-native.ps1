@@ -34,8 +34,8 @@ using System.Net.Sockets;
 using System.Text;
 using System.Threading;
 public static class WslCiCanary {
-  public const int LifetimeSeconds = 900;
-  public static void Run(string gateway, string link, string source, string source6, int port, string stop, Func<long> elapsed = null) {
+  public static void Run(string gateway, string link, string source, string source6, int port, string stop, int lifetimeSeconds, Func<long> elapsed = null) {
+    if (lifetimeSeconds <= 0) throw new ArgumentOutOfRangeException("lifetimeSeconds");
     var clock = System.Diagnostics.Stopwatch.StartNew();
     if (elapsed == null) elapsed = () => clock.ElapsedMilliseconds;
     var addresses = new[] { IPAddress.Parse(gateway), IPAddress.Parse(link) };
@@ -54,7 +54,7 @@ public static class WslCiCanary {
         udp[i] = new UdpClient(endpoint);
       }
       Console.WriteLine("READY:" + addresses[1].ToString().Split('%')[0]);
-      long until = elapsed() + LifetimeSeconds * 1000;
+      long until = elapsed() + lifetimeSeconds * 1000L;
       while (elapsed() < until && !File.Exists(stop)) {
         for (int i = 0; i < 2; i++) {
           if (udp[i].Available > 0) {
@@ -103,4 +103,4 @@ public static class WslCiCanary {
   }
 }
 '@
-[WslCiCanary]::Run($gateway, ($link[0].IPAddress.Split('%')[0] + '%' + $index), $source4, ($source6 + '%' + $index), $port, $stop)
+[WslCiCanary]::Run($gateway, ($link[0].IPAddress.Split('%')[0] + '%' + $index), $source4, ($source6 + '%' + $index), $port, $stop, $lifetime)

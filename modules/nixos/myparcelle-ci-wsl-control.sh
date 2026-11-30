@@ -22,6 +22,7 @@ store_dir=/var/lib/$prefix
 store=$store_dir/jobs.img
 state=$store_dir/control
 hold=$store_dir/operator-hold
+images_root=$store_dir/images
 activation_lease=/run/atyrode-wsl-ci-activation.lock
 activation_inhibit=/run/atyrode-wsl-ci-enabled
 control_kib=$((64 * 1024))
@@ -43,6 +44,8 @@ source "$WSL_CI_HOLD_LIB"
 source "$WSL_CI_SLOT_REPORT"
 # shellcheck source=modules/nixos/myparcelle-ci-wsl-counts.sh
 source "$WSL_CI_COUNTS"
+# shellcheck source=modules/nixos/myparcelle-ci-wsl-slots.sh
+source "$WSL_CI_SLOTS"
 if [[ ${1:-} != status ]]; then
   install -d -m 0700 "$runtime" "$store_dir" "$runtime/docker-client"
 fi
@@ -60,7 +63,8 @@ verify_fingerprint() {
   [[ $(</proc/sys/kernel/core_pattern) == "$core_pattern" ]] || return 1
   {
     printf '%s\n' "$runner_image" "$dind_image" "$(uname -r)"
-    sha256sum "$0" "$probe" "$WSL_CI_COUNTS" "$WSL_CI_PROCESSES" "$WSL_CI_ATTEST" "$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS" \
+    sha256sum "$0" "$probe" "$WSL_CI_COUNTS" "$WSL_CI_PROCESSES" "$WSL_CI_SLOTS" "$WSL_CI_IMAGES" "$WSL_CI_SKOPEO_POLICY" \
+      "$WSL_CI_ATTEST" "$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS" \
       /etc/polkit-1/rules.d/10-nixos.rules \
       /run/current-system/sw/share/polkit-1/actions/org.atyrode.ci-burst.policy || return 1
     for ((slot = 1; slot <= max_slots; slot++)); do
@@ -99,43 +103,6 @@ check_slot() {
   [[ $1 =~ ^[1-4]$ ]] || fail 'invalid slot'
   (($1 <= max_slots)) || fail 'invalid slot'
 }
-slot_unit() { printf '%s-slot@%s.service' "$prefix" "$1"; }
-engine_unit() { printf '%s-engine@%s.service' "$prefix" "$1"; }
-slice_unit() { printf '%s-slice@%s.service' "$prefix" "$1"; }
-stop_engine() { systemctl stop "$(engine_unit "$1")" "$(slice_unit "$1")"; }
-slot_docker() {
-  local slot=$1
-  shift
-  docker --host "unix:///run/$prefix-engine-$slot/docker.sock" "$@"
-}
-
-container_process() {
-  local slot=$1 container=$2 name=$3 before after running pid engine result
-  before=$(slot_docker "$slot" inspect --format '{{.State.Running}} {{.State.Pid}} {{.Id}}' "$container") || return 1
-  read -r running pid _ <<<"$before"
-  if [[ $running == false && $pid == 0 ]]; then
-    printf '%s\n' stopped
-    return
-  fi
-  [[ $running == true && $pid =~ ^[1-9][0-9]*$ ]] || return 1
-  engine=$(systemctl show -p ControlGroup --value "$(engine_unit "$slot")") || return 1
-  result=$(python3 "$WSL_CI_PROCESSES" "$pid" "$engine" "$name") || return 1
-  after=$(slot_docker "$slot" inspect --format '{{.State.Running}} {{.State.Pid}} {{.Id}}' "$container") || return 1
-  [[ $before == "$after" ]] || return 1
-  printf '%s\n' "$result"
-}
-
-verify_slot_clean() {
-  local slot=$1 residue
-  if slot_residue "$slot"; then
-    slot_report "$slot" >&2
-    fail "slot $slot is not clean"
-  else
-    residue=$?
-    ((residue == 1)) || fail "cannot establish that slot $slot is clean"
-  fi
-}
-
 attest_preflight() {
   local slot residue marker
   for ((slot = 1; slot <= max_slots; slot++)); do
@@ -155,21 +122,6 @@ attest_preflight() {
     rm -f -- "$marker"
   done
   printf '%s\n' 'PASS: no leftover slot units, cgroups, mounts or Docker sockets' >&2
-}
-
-verify_slot_failed() {
-  local status=$? slot=$1
-  trap - EXIT
-  if [[ $slot_reported == no ]]; then slot_report "$slot" >&2 || :; fi
-  if stop_engine "$slot"; then
-    if (verify_slot_clean "$slot"); then
-      rm -f -- "$state/attest-owned-$slot" || :
-      printf 'HOST: failed attestation slot %d was cleaned up\n' "$slot" >&2
-    fi
-  else
-    printf 'HOST: slot %d still requires cleanup; its ownership marker was retained\n' "$slot" >&2
-  fi
-  exit "$status"
 }
 
 request() {
@@ -203,49 +155,6 @@ control_lock() {
 control_unlock() {
   flock -u 9
   exec 9>&-
-}
-
-start_engine() {
-  local slot=$1
-  systemctl start "$(engine_unit "$slot")"
-  for _ in {1..60}; do
-    if slot_docker "$slot" info --format '{{json .SecurityOptions}}' 2>/dev/null |
-      jq -e 'index("name=rootless") != null' >/dev/null; then
-      # Mutually authenticate the local rootless engine via the worker UID
-      # filesystem boundary and use only pinned, public images.
-      slot_docker "$slot" pull --quiet "$runner_image"
-      slot_docker "$slot" pull --quiet "$dind_image"
-      return
-    fi
-    sleep 1
-  done
-  fail 'rootless Docker did not become ready'
-}
-
-start_dind() {
-  local slot=$1
-  slot_docker "$slot" network create --ipv6=false work >/dev/null
-  # shellcheck disable=SC2016 # The command expands arguments in the image.
-  slot_docker "$slot" run --detach --privileged --name dind --network work \
-    --sysctl net.ipv6.conf.all.disable_ipv6=1 --sysctl net.ipv6.conf.default.disable_ipv6=1 \
-    --volume socket:/var/run/engine \
-    --volume work:/home/runner/_work --volume data:/var/lib/docker \
-    --entrypoint sh "$dind_image" -c \
-    'mkdir -p /etc/docker && printf "%s\n" "$1" >/etc/docker/daemon.json && chown 1001:1001 /home/runner/_work &&
-         exec docker-init -- dockerd --config-file /etc/docker/daemon.json --host unix:///var/run/engine/docker.sock --group 123' \
-    sh '{"ipv6":false,"ip6tables":false,"registry-mirrors":["https://mirror.gcr.io"]}' >/dev/null
-  # The image's legacy DinD wrapper spins trying to enable its own cgroup
-  # controllers under rootless Docker. The systemd ancestor already owns the
-  # entire budget. Wait for the nested socket before registering anything.
-  for _ in {1..30}; do
-    if slot_docker "$slot" exec dind docker --host unix:///var/run/engine/docker.sock info >/dev/null 2>&1; then
-      return
-    fi
-    [[ $(slot_docker "$slot" inspect --format '{{.State.Running}}' dind) == true ]] || break
-    sleep 1
-  done
-  slot_docker "$slot" logs --tail 20 dind >&2
-  fail 'nested Docker did not become ready'
 }
 
 record_registration() {
@@ -297,7 +206,8 @@ run_slot() {
   slot_lock
   forget "$slot"
   slot_unlock
-  start_engine "$slot"
+  ensure_images fetch
+  start_engine "$slot" images
   start_dind "$slot"
   slot_lock
   [[ -f $state/on && ! -f $state/draining && ! -f $hold ]] || return 0
@@ -321,7 +231,7 @@ run_slot() {
     --env GATE_CORES=3 --env ACTIONS_RUNNER_INPUT_JITCONFIG \
     --env DOCKER_HOST=unix:///var/run/engine/docker.sock \
     --volume socket:/var/run/engine --volume work:/home/runner/_work \
-    --entrypoint /usr/local/bin/myparcelle-ci-entry "$runner_image" job
+    --entrypoint /usr/local/bin/myparcelle-ci-entry --pull never "$runner_id" job
   slot_unlock
   # Runner output and its diagnostic files stay inside the fixed job store.
   wait_runner "$slot"
@@ -611,7 +521,7 @@ verify_toggle_authorization() {
   local username got helper command denial
   local -a verbs=(on off status)
   local -a helpers=("$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS")
-  local -a forbidden=(attest attest-reserve attest-probe attest-finish verify resume run-slot clean-slot check-disk verification-status storage-status release)
+  local -a forbidden=(attest attest-reserve attest-images attest-probe attest-finish verify resume run-slot clean-slot check-disk verification-status storage-status release)
   for username in "$WSL_CI_OPERATOR" "$WSL_CI_REMOTE_OPERATOR" "$prefix"; do
     for command in "${forbidden[@]}"; do
       got=0
@@ -723,72 +633,6 @@ turn_off() {
   printf 'WSL burst off: no listening runners\n'
 }
 
-verify_worker_resources() {
-  local slot=$1 unit cgroup quota period source offset backing engine_pid dind_pid worker_pid pid path root
-  unit=$(engine_unit "$slot")
-  cgroup=$(systemctl show -p ControlGroup --value "$unit")
-  [[ -n $cgroup && -d /sys/fs/cgroup$cgroup ]] || fail 'engine cgroup missing'
-  [[ $(<"/sys/fs/cgroup$cgroup/memory.high") == "$((WSL_CI_MEMORY_HIGH_GIB * gib_kib * 1024))" &&
-  $(<"/sys/fs/cgroup$cgroup/memory.max") == "$((WSL_CI_MEMORY_MAX_GIB * gib_kib * 1024))" &&
-  $(<"/sys/fs/cgroup$cgroup/memory.swap.max") == 0 ]] ||
-    fail 'engine memory.high, memory.max or no-swap limit mismatch'
-  read -r quota period <"/sys/fs/cgroup$cgroup/cpu.max"
-  [[ $quota =~ ^[0-9]+$ && $period =~ ^[0-9]+$ ]] || fail 'engine CPU quota is not numeric'
-  ((period > 0 && quota == 3 * period)) || fail 'engine effective CPU quota is not 300%'
-  [[ $(<"/sys/fs/cgroup$cgroup/pids.max") == 4096 ]] ||
-    fail 'engine effective task limit is not 4096'
-  engine_pid=$(systemctl show -p MainPID --value "$unit")
-  [[ $engine_pid =~ ^[1-9][0-9]*$ ]] || fail 'engine PID is missing'
-  [[ $(awk '$1 == "Max" && $2 == "core" && $3 == "file" && $4 == "size" {print $5, $6}' "/proc/$engine_pid/limits") == '0 0' ]] ||
-    fail 'engine effective core limits mismatch'
-  dind_pid=$(slot_docker "$slot" inspect --format '{{.State.Pid}}' dind)
-  worker_pid=$(slot_docker "$slot" inspect --format '{{.State.Pid}}' verifier)
-  for pid in "$engine_pid" "$dind_pid" "$worker_pid"; do
-    [[ $pid =~ ^[1-9][0-9]*$ ]] || fail 'engine or worker PID is missing'
-    path=$(awk -F: '$1 == "0" {print $3}' "/proc/$pid/cgroup")
-    [[ $path == "$cgroup" || $path == "$cgroup/"* ]] || fail 'worker escaped the capped engine cgroup'
-    root=/proc/$pid/root
-    for path in /mnt/c /mnt/d /usr/lib/wsl/drivers /run/WSL /run/systemd/journal/socket /run/dbus/system_bus_socket \
-      /run/wrappers/bin/pkexec /home/alex "$token_file"; do
-      [[ ! -e $root$path && ! -L $root$path ]] || fail "host path visible from PID $pid: $path"
-    done
-    if grep -Eq ' - (9p|drvfs|virtiofs) ' "/proc/$pid/mountinfo"; then
-      fail "Windows mount visible from PID $pid"
-    fi
-  done
-  source=$(findmnt --mountpoint "/var/lib/$prefix-engine-$slot" --noheadings --output SOURCE)
-  [[ $source =~ ^/dev/loop[0-9]+$ && $(blockdev --getsize64 "$source") == "$((slot_kib * 1024))" ]] ||
-    fail 'worker storage is not a fixed-size loop slice'
-  read -r offset backing < <(losetup --list --noheadings --output OFFSET,BACK-FILE "$source")
-  [[ $offset == "$(((control_kib + (slot - 1) * slot_kib) * 1024))" && $backing == "$store" ]] ||
-    fail "slot $slot is mounted at the wrong backing file or offset"
-  printf '%s\n' 'PASS: effective CPU, task, memory and no-swap limits, mount boundary and fixed slice'
-}
-
-core_files() {
-  if [[ -d /var/lib/systemd/coredump ]]; then
-    find /var/lib/systemd/coredump -maxdepth 1 -type f -printf '%f:%s\n' | sort
-  fi
-}
-
-verify_core_suppression() {
-  local slot=$1 image=$2 before since observed
-  [[ $(</proc/sys/kernel/core_pattern) == "$core_pattern" ]] || fail 'worker UID core filter not installed'
-  (($(</proc/sys/kernel/core_pipe_limit) > 0)) || fail 'kernel core pipe does not wait for the handler'
-  since=$(date +%s)
-  before=$(core_files)
-  slot_docker "$slot" exec -i verifier /bin/bash -s -- --crash <"$probe"
-  slot_docker "$slot" exec -i dind docker --host unix:///var/run/engine/docker.sock \
-    run --pull never --rm -i --privileged --network none --entrypoint /bin/bash "$image" -s -- --crash <"$probe"
-  [[ $(core_files) == "$before" ]] || fail 'a crash changed the host coredump directory'
-  observed=$(journalctl --since "@$since" --no-pager -o json MESSAGE_ID=fc2e22bc6ee647b6b90729ab34a250b1 |
-    jq -r --argjson uid "$engine_uid" --argjson min "$subid_start" --argjson max "$subid_end" '
-          (.COREDUMP_UID | tonumber?) | select(. == $uid or (. >= $min and . <= $max))
-        ')
-  [[ -z $observed ]] || fail 'host coredump journal contains a worker crash'
-  printf '%s\n' 'PASS: crashing runner and privileged child wrote no host core or journal artifact'
-}
-
 verify_apply_interlock() (
   local result cli=/etc/profiles/per-user/$WSL_CI_OPERATOR/bin/atyrode
   local invalid_candidate=/run/atyrode-wsl-ci-no-such-candidate
@@ -809,11 +653,14 @@ verify_apply_interlock() (
 )
 
 verify() {
-  local expected_generation=$1 item name endpoint endpoint_key address port gateway4 tcp_before udp_before tcp_after udp_after fingerprint route_state stats slot provisioned_slots
-  local slot_reported=no
+  local expected_generation=$1 item name endpoint endpoint_key address port gateway4 tcp_before udp_before tcp_after udp_after fingerprint route_state stats slot provisioned_slots binding started=$SECONDS
   shift
   local -a reachable=()
   control_lock
+  printf 'BUDGET: host checks <= %ss, each slot <= %ss, all three <= %ss; probe timeout %ss; Windows listener lifetime %ss\n' \
+    "$WSL_CI_ATTEST_HOST_SECONDS" "$WSL_CI_ATTEST_SLOT_SECONDS" \
+    "$((WSL_CI_ATTEST_HOST_SECONDS + 3 * WSL_CI_ATTEST_SLOT_SECONDS))" \
+    "$WSL_CI_ATTEST_PROBE_SECONDS" "$WSL_CI_ATTEST_LISTENER_SECONDS"
   exclude_activation
   [[ $(readlink -f /run/current-system) == "$expected_generation" && -f $hold ]] ||
     fail 'generation changed or operator hold disappeared before verification'
@@ -836,7 +683,7 @@ verify() {
     ! systemctl is-active --quiet "$(slot_unit "$slot")" "$(engine_unit "$slot")" "$(slice_unit "$slot")" ||
       fail "slot $slot has not drained"
   done
-  slot=1
+  ensure_images offline
   local -A seen=() endpoints=()
   gateway4=$(ip -j -4 route get "$WSL_CI_NAT_PROBE" | jq -er '.[0].gateway')
   for item; do
@@ -891,73 +738,19 @@ verify() {
   check_canary_stats 'CI UID' "$stats" "${reachable[@]}" || exit 1
   prepare_store
   verify_toggle_authorization
-  trap 'verify_slot_failed "$slot"' EXIT
-  for ((slot = 1; slot <= provisioned_slots; slot++)); do
-    touch "$state/attest-owned-$slot"
-    sync "$state"
-    verify_slot "$slot" "$@"
-    verify_slot_clean "$slot"
-    rm -f -- "$state/attest-owned-$slot"
-    sync "$state"
-  done
-  trap - EXIT
+  printf 'TIME: host checks took %ds (budget %ds)\n' "$((SECONDS - started))" "$WSL_CI_ATTEST_HOST_SECONDS"
+  # Any change to what the slots were proven against discards earlier passes.
+  binding=$(
+    printf '%s\n' "$fingerprint" "$(</proc/sys/kernel/random/boot_id)" "$(hold_id "$hold")" "$provisioned_slots" \
+      "$runner_image_identity" "$dind_image_identity" "$@" | sha256sum | cut -d ' ' -f 1
+  )
+  attest_slots "$binding" "$provisioned_slots" "$@"
   [[ $(verify_fingerprint) == "$fingerprint" ]] || fail 'host or worker policy changed during verification'
   printf '%s %s\n' "$fingerprint" "$provisioned_slots" >"$state/verified.pending"
   sync "$state"
+  rm -f -- "$(progress_file)"
+  sync "$state"
   printf 'PASS: all %d WSL slots passed runner/DinD probes and teardown\n' "$provisioned_slots"
-}
-
-verify_slot() {
-  local slot=$1 image outer_layers nested_layers volumes
-  shift
-  printf 'PHASE: slot %d start fresh engine and pull pinned images\n' "$slot"
-  start_engine "$slot"
-  start_dind "$slot"
-  # Preserve Docker State for diagnostics if init unexpectedly exits.
-  slot_docker "$slot" run --detach --name verifier --network container:dind --user 1001:1001 \
-    --volume socket:/var/run/engine --volume work:/home/runner/_work \
-    --entrypoint sleep "$runner_image" infinity
-  outer_layers=$(slot_docker "$slot" image inspect --format '{{json .RootFS.Layers}}' "$runner_image")
-  [[ $outer_layers == '["sha256:'* ]] || fail 'pinned runner image has no layers'
-  image=$(slot_docker "$slot" exec dind docker --host unix:///var/run/engine/docker.sock image ls -aq)
-  [[ -z $image ]] || fail 'fresh DinD unexpectedly contains images'
-  printf 'PHASE: slot %d seed fresh DinD from pinned outer image\n' "$slot"
-  slot_docker "$slot" image save "$runner_image" |
-    slot_docker "$slot" exec -i dind docker --host unix:///var/run/engine/docker.sock image load
-  # Docker 29's containerd store reports the manifest digest; Docker 28's
-  # legacy store reports the config digest. Compare the ordered content IDs.
-  image=$(slot_docker "$slot" exec dind docker --host unix:///var/run/engine/docker.sock image ls -aq --no-trunc)
-  [[ $image =~ ^sha256:[a-f0-9]{64}$ ]] || fail 'expected exactly one seeded DinD image'
-  nested_layers=$(slot_docker "$slot" exec dind docker --host unix:///var/run/engine/docker.sock image inspect --format '{{json .RootFS.Layers}}' "$image")
-  [[ $nested_layers == "$outer_layers" ]] || fail 'seeded DinD layers differ from the pinned runner'
-  printf 'PASS: slot %d seeded verified image into empty DinD\n' "$slot"
-  verify_worker_resources "$slot"
-  if [[ $(container_process "$slot" verifier sleep) != present ]]; then
-    slot_report "$slot" >&2 || :
-    slot_reported=yes
-    fail 'cannot find the verifier process in its real host cgroup'
-  fi
-  printf 'PHASE: slot %d runner checkout and isolation\n' "$slot"
-  slot_docker "$slot" exec -i verifier /bin/bash -s -- --checkout <"$probe"
-  slot_docker "$slot" exec -i verifier /bin/bash -s -- "$@" <"$probe"
-  check_canary_stats "slot $slot runner" "$stats" "${reachable[@]}" || exit 1
-  printf 'PASS: slot %d runner TCP and UDP did not reach the listeners\n' "$slot"
-  printf 'PHASE: slot %d privileged DinD isolation\n' "$slot"
-  slot_docker "$slot" exec -i dind docker --host unix:///var/run/engine/docker.sock \
-    run --pull never --rm -i --privileged --network host --entrypoint /bin/bash "$image" -s -- --privileged-dind "$@" <"$probe"
-  check_canary_stats "slot $slot privileged DinD" "$stats" "${reachable[@]}" || exit 1
-  printf 'PASS: slot %d privileged DinD TCP and UDP did not reach the listeners\n' "$slot"
-  printf 'PHASE: slot %d crash suppression and clean restart\n' "$slot"
-  verify_core_suppression "$slot" "$image"
-  slot_docker "$slot" exec verifier sh -c 'echo canary > /home/runner/_work/.isolation-sentinel'
-  stop_engine "$slot"
-  ! mountpoint --quiet "/var/lib/$prefix-engine-$slot" || fail 'first worker slice remained mounted'
-  start_engine "$slot"
-  volumes=$(slot_docker "$slot" volume ls -q)
-  [[ -z $volumes ]] || fail 'restarted engine retained the work volume'
-  stop_engine "$slot"
-  ! mountpoint --quiet "/var/lib/$prefix-engine-$slot" || fail 'restarted worker slice remained mounted'
-  printf 'PASS: slot %d fresh restart has no prior worker data\n' "$slot"
 }
 
 case ${1:-} in
@@ -1014,6 +807,11 @@ case ${1:-} in
     fi
     attest_preflight
     hold_id "$hold"
+    ;;
+  attest-images)
+    [[ $# == 1 && -t 0 ]] || fail 'run sudo ci-burst attest'
+    ensure_images fetch
+    printf 'PASS: pinned images present in the root-only archive and verified against their digests\n'
     ;;
   attest-probe)
     [[ $# == 12 && -t 0 ]] || fail 'run sudo ci-burst attest'

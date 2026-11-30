@@ -1,0 +1,404 @@
+# shellcheck shell=bash
+# Slot lifecycle and three-slot attestation. Sourced only by the root
+# controller (and by its offline failure-path test); never mounted in a worker.
+# shellcheck disable=SC2154 # Globals are assigned by the controller.
+
+slot_unit() { printf '%s-slot@%s.service' "$prefix" "$1"; }
+engine_unit() { printf '%s-engine@%s.service' "$prefix" "$1"; }
+slice_unit() { printf '%s-slice@%s.service' "$prefix" "$1"; }
+stop_engine() { systemctl stop "$(engine_unit "$1")" "$(slice_unit "$1")"; }
+slot_docker() {
+  local slot=$1
+  shift
+  docker --host "unix:///run/$prefix-engine-$slot/docker.sock" "$@"
+}
+stamp() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >&2; }
+
+# --- Pinned image archive -------------------------------------------------
+# One root-only copy of the registry's bytes per pinned digest, outside every
+# slot and engine chroot. It is fetched once per machine and re-verified
+# against the Nix pin before and after every load; a slot never pulls.
+
+image_archive() { printf '%s/%s\n' "$images_root" "${1#sha256:}"; }
+
+# Exit 1: transient (retry); exit 2: the registry served the wrong bytes.
+fetch_attempt() {
+  local repository=$1 pin=$2 work=$3 platform
+  timeout -k 10s 2m skopeo --policy "$WSL_CI_SKOPEO_POLICY" inspect --raw --no-creds --retry-times 0 \
+    "docker://$repository@$pin" >"$work/top" || return 1
+  platform=$(python3 "$WSL_CI_IMAGES" platform "$work/top" "$pin") || return 2
+  TMPDIR=$work timeout -k 30s 20m skopeo --policy "$WSL_CI_SKOPEO_POLICY" copy --quiet --src-no-creds \
+    --retry-times 0 --preserve-digests "docker://$repository@$platform" "oci:$work/oci" || return 1
+  cp -- "$work/top" "$work/oci/blobs/sha256/${pin#sha256:}" || return 1
+}
+
+fetch_image() {
+  local reference=$1 repository pin work attempt status=0
+  local -a delays=(10 30 60)
+  read -r repository pin <<<"$(python3 "$WSL_CI_IMAGES" reference "$reference")"
+  [[ -n $pin ]] || fail "invalid pinned image reference: $reference"
+  work=$(mktemp -d "$images_root/.fetch.XXXXXX")
+  for attempt in 1 2 3 4; do
+    stamp "FETCH: $repository@$pin attempt $attempt/4"
+    if fetch_attempt "$repository" "$pin" "$work"; then
+      status=0
+      break
+    else
+      status=$?
+    fi
+    if ((status == 2)); then
+      rm -rf -- "$work"
+      fail "registry content for $reference does not match its pinned digest"
+    fi
+    if ((attempt == 4)); then
+      rm -rf -- "$work"
+      fail "could not fetch $reference after 4 attempts"
+    fi
+    stamp "RETRY: fetch attempt $attempt failed (exit $status); next in ${delays[attempt - 1]}s"
+    sleep "${delays[attempt - 1]}"
+  done
+  python3 "$WSL_CI_IMAGES" verify "$work/oci" "$pin" >/dev/null || {
+    rm -rf -- "$work"
+    fail "fetched $reference does not verify against its pinned digest"
+  }
+  find "$work/oci" -type f -exec chmod 0444 {} + -o -type d -exec chmod 0555 {} +
+  mv -T -- "$work/oci" "$(image_archive "$pin")"
+  rm -rf -- "$work"
+  sync "$images_root"
+  stamp "FETCHED: $repository@$pin into the root-only image archive"
+}
+
+# Usage: ensure_images fetch|offline. Sets runner_image_identity and
+# dind_image_identity to "manifest config diff_ids" of the verified archives.
+ensure_images() {
+  local mode=$1 lock entry name keep
+  install -d -m 0700 "$images_root"
+  exec {lock}>"$images_root/.lock"
+  flock "$lock"
+  keep=" ${runner_image#*@sha256:} ${dind_image#*@sha256:} "
+  for entry in "$images_root"/* "$images_root"/.fetch.*; do
+    [[ -e $entry ]] || continue
+    name=${entry##*/}
+    [[ $keep == *" $name "* ]] || rm -rf -- "$entry"
+  done
+  for entry in "$runner_image" "$dind_image"; do
+    [[ ! -d $(image_archive "${entry#*@}") ]] || continue
+    [[ $mode == fetch ]] || fail "image archive for $entry is missing; run sudo ci-burst attest again"
+    fetch_image "$entry"
+  done
+  runner_image_identity=$(python3 "$WSL_CI_IMAGES" verify "$(image_archive "${runner_image#*@}")" "${runner_image#*@}")
+  dind_image_identity=$(python3 "$WSL_CI_IMAGES" verify "$(image_archive "${dind_image#*@}")" "${dind_image#*@}")
+  flock -u "$lock"
+  exec {lock}>&-
+}
+
+# Load one verified archive into a fresh engine and print the immutable ID
+# that engine assigned. A containerd store names the manifest, a legacy store
+# the config; both must carry exactly the pinned config's layers.
+load_image() {
+  local pin=$1 identity=$2 manifest config diff_ids id state layers
+  shift 2
+  read -r manifest config diff_ids <<<"$identity"
+  python3 "$WSL_CI_IMAGES" stream "$(image_archive "$pin")" "$pin" | "$@" load --quiet >/dev/null ||
+    fail "could not load the verified archive for $manifest"
+  for id in "$manifest" "$config"; do
+    if state=$("$@" image inspect --format '{{.Id}} {{json .RootFS.Layers}}' "$id" 2>/dev/null); then
+      read -r _ layers <<<"$state"
+      [[ ${state%% *} == "$id" && $layers == "$diff_ids" ]] || fail "loaded image $id does not match its pinned layers"
+      printf '%s\n' "$id"
+      return
+    fi
+  done
+  fail "engine did not register the verified image $manifest"
+}
+
+# --- Engines --------------------------------------------------------------
+
+# Usage: start_engine SLOT [images|bare]. "images" loads both pinned images
+# from the archive (ensure_images must have run) and sets runner_id/dind_id.
+start_engine() {
+  local slot=$1 mode=${2:-images} present
+  systemctl start "$(engine_unit "$slot")"
+  for _ in {1..60}; do
+    if slot_docker "$slot" info --format '{{json .SecurityOptions}}' 2>/dev/null |
+      jq -e 'index("name=rootless") != null' >/dev/null; then
+      [[ $mode == images ]] || return 0
+      runner_id=$(load_image "${runner_image#*@}" "$runner_image_identity" slot_docker "$slot")
+      dind_id=$(load_image "${dind_image#*@}" "$dind_image_identity" slot_docker "$slot")
+      present=$(slot_docker "$slot" image ls -aq --no-trunc | sort -u | tr '\n' ' ')
+      [[ $present == "$(printf '%s\n' "$runner_id" "$dind_id" | sort -u | tr '\n' ' ')" ]] ||
+        fail "slot $slot engine holds images other than the two pinned ones"
+      return 0
+    fi
+    sleep 1
+  done
+  fail 'rootless Docker did not become ready'
+}
+
+start_dind() {
+  local slot=$1
+  slot_docker "$slot" network create --ipv6=false work >/dev/null
+  # shellcheck disable=SC2016 # The command expands arguments in the image.
+  slot_docker "$slot" run --pull never --detach --privileged --name dind --network work \
+    --sysctl net.ipv6.conf.all.disable_ipv6=1 --sysctl net.ipv6.conf.default.disable_ipv6=1 \
+    --volume socket:/var/run/engine \
+    --volume work:/home/runner/_work --volume data:/var/lib/docker \
+    --entrypoint sh "$dind_id" -c \
+    'mkdir -p /etc/docker && printf "%s\n" "$1" >/etc/docker/daemon.json && chown 1001:1001 /home/runner/_work &&
+         exec docker-init -- dockerd --config-file /etc/docker/daemon.json --host unix:///var/run/engine/docker.sock --group 123' \
+    sh '{"ipv6":false,"ip6tables":false,"registry-mirrors":["https://mirror.gcr.io"]}' >/dev/null
+  # The image's legacy DinD wrapper spins trying to enable its own cgroup
+  # controllers under rootless Docker. The systemd ancestor already owns the
+  # entire budget. Wait for the nested socket before registering anything.
+  for _ in {1..30}; do
+    if slot_docker "$slot" exec dind docker --host unix:///var/run/engine/docker.sock info >/dev/null 2>&1; then
+      return
+    fi
+    [[ $(slot_docker "$slot" inspect --format '{{.State.Running}}' dind) == true ]] || break
+    sleep 1
+  done
+  slot_docker "$slot" logs --tail 20 dind >&2
+  fail 'nested Docker did not become ready'
+}
+
+container_process() {
+  local slot=$1 container=$2 name=$3 before after running pid engine result
+  before=$(slot_docker "$slot" inspect --format '{{.State.Running}} {{.State.Pid}} {{.Id}}' "$container") || return 1
+  read -r running pid _ <<<"$before"
+  if [[ $running == false && $pid == 0 ]]; then
+    printf '%s\n' stopped
+    return
+  fi
+  [[ $running == true && $pid =~ ^[1-9][0-9]*$ ]] || return 1
+  engine=$(systemctl show -p ControlGroup --value "$(engine_unit "$slot")") || return 1
+  result=$(python3 "$WSL_CI_PROCESSES" "$pid" "$engine" "$name") || return 1
+  after=$(slot_docker "$slot" inspect --format '{{.State.Running}} {{.State.Pid}} {{.Id}}' "$container") || return 1
+  [[ $before == "$after" ]] || return 1
+  printf '%s\n' "$result"
+}
+
+verify_slot_clean() {
+  local slot=$1 residue
+  if slot_residue "$slot"; then
+    slot_report "$slot" >&2
+    fail "slot $slot is not clean"
+  else
+    residue=$?
+    ((residue == 1)) || fail "cannot establish that slot $slot is clean"
+  fi
+}
+
+verify_worker_resources() {
+  local slot=$1 unit cgroup quota period source offset backing engine_pid dind_pid worker_pid pid path root
+  unit=$(engine_unit "$slot")
+  cgroup=$(systemctl show -p ControlGroup --value "$unit")
+  [[ -n $cgroup && -d /sys/fs/cgroup$cgroup ]] || fail 'engine cgroup missing'
+  [[ $(<"/sys/fs/cgroup$cgroup/memory.high") == "$((WSL_CI_MEMORY_HIGH_GIB * gib_kib * 1024))" &&
+  $(<"/sys/fs/cgroup$cgroup/memory.max") == "$((WSL_CI_MEMORY_MAX_GIB * gib_kib * 1024))" &&
+  $(<"/sys/fs/cgroup$cgroup/memory.swap.max") == 0 ]] ||
+    fail 'engine memory.high, memory.max or no-swap limit mismatch'
+  read -r quota period <"/sys/fs/cgroup$cgroup/cpu.max"
+  [[ $quota =~ ^[0-9]+$ && $period =~ ^[0-9]+$ ]] || fail 'engine CPU quota is not numeric'
+  ((period > 0 && quota == 3 * period)) || fail 'engine effective CPU quota is not 300%'
+  [[ $(<"/sys/fs/cgroup$cgroup/pids.max") == 4096 ]] ||
+    fail 'engine effective task limit is not 4096'
+  engine_pid=$(systemctl show -p MainPID --value "$unit")
+  [[ $engine_pid =~ ^[1-9][0-9]*$ ]] || fail 'engine PID is missing'
+  [[ $(awk '$1 == "Max" && $2 == "core" && $3 == "file" && $4 == "size" {print $5, $6}' "/proc/$engine_pid/limits") == '0 0' ]] ||
+    fail 'engine effective core limits mismatch'
+  dind_pid=$(slot_docker "$slot" inspect --format '{{.State.Pid}}' dind)
+  worker_pid=$(slot_docker "$slot" inspect --format '{{.State.Pid}}' verifier)
+  for pid in "$engine_pid" "$dind_pid" "$worker_pid"; do
+    [[ $pid =~ ^[1-9][0-9]*$ ]] || fail 'engine or worker PID is missing'
+    path=$(awk -F: '$1 == "0" {print $3}' "/proc/$pid/cgroup")
+    [[ $path == "$cgroup" || $path == "$cgroup/"* ]] || fail 'worker escaped the capped engine cgroup'
+    root=/proc/$pid/root
+    for path in /mnt/c /mnt/d /usr/lib/wsl/drivers /run/WSL /run/systemd/journal/socket /run/dbus/system_bus_socket \
+      /run/wrappers/bin/pkexec /home/alex "$token_file" "$images_root"; do
+      [[ ! -e $root$path && ! -L $root$path ]] || fail "host path visible from PID $pid: $path"
+    done
+    if grep -Eq ' - (9p|drvfs|virtiofs) ' "/proc/$pid/mountinfo"; then
+      fail "Windows mount visible from PID $pid"
+    fi
+  done
+  source=$(findmnt --mountpoint "/var/lib/$prefix-engine-$slot" --noheadings --output SOURCE)
+  [[ $source =~ ^/dev/loop[0-9]+$ && $(blockdev --getsize64 "$source") == "$((slot_kib * 1024))" ]] ||
+    fail 'worker storage is not a fixed-size loop slice'
+  read -r offset backing < <(losetup --list --noheadings --output OFFSET,BACK-FILE "$source")
+  [[ $offset == "$(((control_kib + (slot - 1) * slot_kib) * 1024))" && $backing == "$store" ]] ||
+    fail "slot $slot is mounted at the wrong backing file or offset"
+  printf '%s\n' 'PASS: effective CPU, task, memory and no-swap limits, mount boundary and fixed slice'
+}
+
+core_files() {
+  if [[ -d /var/lib/systemd/coredump ]]; then
+    find /var/lib/systemd/coredump -maxdepth 1 -type f -printf '%f:%s\n' | sort
+  fi
+}
+
+verify_core_suppression() {
+  local slot=$1 image=$2 before since observed
+  [[ $(</proc/sys/kernel/core_pattern) == "$core_pattern" ]] || fail 'worker UID core filter not installed'
+  (($(</proc/sys/kernel/core_pipe_limit) > 0)) || fail 'kernel core pipe does not wait for the handler'
+  since=$(date +%s)
+  before=$(core_files)
+  slot_docker "$slot" exec -i verifier /bin/bash -s -- --crash <"$probe"
+  slot_docker "$slot" exec -i dind docker --host unix:///var/run/engine/docker.sock \
+    run --pull never --rm -i --privileged --network none --entrypoint /bin/bash "$image" -s -- --crash <"$probe"
+  [[ $(core_files) == "$before" ]] || fail 'a crash changed the host coredump directory'
+  observed=$(journalctl --since "@$since" --no-pager -o json MESSAGE_ID=fc2e22bc6ee647b6b90729ab34a250b1 |
+    jq -r --argjson uid "$engine_uid" --argjson min "$subid_start" --argjson max "$subid_end" '
+          (.COREDUMP_UID | tonumber?) | select(. == $uid or (. >= $min and . <= $max))
+        ')
+  [[ -z $observed ]] || fail 'host coredump journal contains a worker crash'
+  printf '%s\n' 'PASS: crashing runner and privileged child wrote no host core or journal artifact'
+}
+
+# --- Three-slot attestation -----------------------------------------------
+# The EXIT trap reads only these globals. Bash discards function locals
+# before an errexit-triggered EXIT trap runs, so never reference a local.
+attest_slot=
+attest_slot_reported=no
+attest_passed=
+
+attest_slot_failed() {
+  local status=$?
+  trap - EXIT
+  set +e
+  if [[ -n $attest_slot ]]; then
+    [[ $attest_slot_reported == yes ]] || slot_report "$attest_slot" >&2
+    if stop_engine "$attest_slot" && (verify_slot_clean "$attest_slot"); then
+      rm -f -- "$state/attest-owned-$attest_slot"
+      sync "$state"
+      printf 'HOST: failed attestation slot %s was cleaned up\n' "$attest_slot" >&2
+    else
+      printf 'HOST: slot %s still requires cleanup; its ownership marker was retained for the next attestation\n' "$attest_slot" >&2
+    fi
+    printf 'FAIL: slot %s did not pass (exit %d); already proven and kept for resume: %s\n' \
+      "$attest_slot" "$status" "${attest_passed:-none}" >&2
+  fi
+  ((status != 0)) || status=1
+  exit "$status"
+}
+
+# Resumption record: which slots fully passed under this exact binding.
+progress_file() { printf '%s/attest-progress\n' "$state"; }
+
+# Prints the slots already proven under the same binding, discarding any
+# record from a different policy, boot, hold, canary set, images or age.
+resume_slots() {
+  local binding=$1 file saved created now slots=
+  file=$(progress_file)
+  if [[ -s $file ]]; then
+    read -r saved created < <(head -n 1 -- "$file")
+    now=$(date +%s)
+    if [[ $saved == "$binding" && $created =~ ^[0-9]+$ ]] && ((now >= created && now - created < 6 * 3600)); then
+      slots=$(awk 'NR > 1 && $1 == "slot" && $2 ~ /^[1-4]$/ {printf "%s ", $2}' "$file")
+    fi
+  fi
+  if [[ -z $slots ]]; then
+    printf '%s %s\n' "$binding" "$(date +%s)" >"$file.next"
+    sync "$file.next"
+    mv -T -- "$file.next" "$file"
+    sync "$state"
+  fi
+  printf '%s\n' "$slots"
+}
+
+record_slot_pass() {
+  local file
+  file=$(progress_file)
+  cp -- "$file" "$file.next"
+  printf 'slot %s %s\n' "$1" "$(date +%s)" >>"$file.next"
+  sync "$file.next"
+  mv -T -- "$file.next" "$file"
+  sync "$state"
+}
+
+# Usage: attest_slots BINDING COUNT CANARY... (stats and reachable are set
+# by the caller). Proves each slot not already proven under BINDING.
+attest_slots() {
+  local binding=$1 count=$2 slot done_slots started
+  shift 2
+  done_slots=" $(resume_slots "$binding") "
+  attest_passed=$(tr -s ' ' <<<"$done_slots" | sed 's/^ //; s/ $//')
+  trap 'exit 143' TERM
+  trap 'exit 130' INT
+  trap attest_slot_failed EXIT
+  for ((slot = 1; slot <= count; slot++)); do
+    if [[ $done_slots == *" $slot "* ]]; then
+      printf 'RESUME: slot %d already passed under this policy, boot, hold, canary set and images; not repeated\n' "$slot"
+      continue
+    fi
+    attest_slot=$slot
+    attest_slot_reported=no
+    started=$SECONDS
+    touch "$state/attest-owned-$slot"
+    sync "$state"
+    verify_slot "$slot" "$@"
+    verify_slot_clean "$slot"
+    rm -f -- "$state/attest-owned-$slot"
+    sync "$state"
+    record_slot_pass "$slot"
+    attest_passed=${attest_passed:+$attest_passed }$slot
+    attest_slot=
+    printf 'TIME: slot %d took %ds (budget %ds)\n' "$slot" "$((SECONDS - started))" "$WSL_CI_ATTEST_SLOT_SECONDS"
+  done
+  trap - EXIT INT TERM
+}
+
+verify_slot() {
+  local slot=$1 image outer_layers nested_layers config_layers leftovers
+  shift
+  printf 'PHASE: slot %d start fresh engine and load pinned images from the verified archive\n' "$slot"
+  start_engine "$slot" images
+  start_dind "$slot"
+  # Preserve Docker State for diagnostics if init unexpectedly exits.
+  slot_docker "$slot" run --pull never --detach --name verifier --network container:dind --user 1001:1001 \
+    --volume socket:/var/run/engine --volume work:/home/runner/_work \
+    --entrypoint sleep "$runner_id" infinity
+  outer_layers=$(slot_docker "$slot" image inspect --format '{{json .RootFS.Layers}}' "$runner_id")
+  read -r _ _ config_layers <<<"$runner_image_identity"
+  [[ $outer_layers == "$config_layers" ]] || fail 'runner layers differ from the pinned config'
+  image=$(slot_docker "$slot" exec dind docker --host unix:///var/run/engine/docker.sock image ls -aq)
+  [[ -z $image ]] || fail 'fresh DinD unexpectedly contains images'
+  printf 'PHASE: slot %d seed fresh DinD from the verified archive\n' "$slot"
+  image=$(load_image "${runner_image#*@}" "$runner_image_identity" \
+    slot_docker "$slot" exec -i dind docker --host unix:///var/run/engine/docker.sock)
+  nested_layers=$(slot_docker "$slot" exec dind docker --host unix:///var/run/engine/docker.sock image ls -aq --no-trunc)
+  [[ $nested_layers == "$image" ]] || fail 'expected exactly one seeded DinD image'
+  printf 'PASS: slot %d seeded verified image into empty DinD\n' "$slot"
+  verify_worker_resources "$slot"
+  if [[ $(container_process "$slot" verifier sleep) != present ]]; then
+    slot_report "$slot" >&2 || :
+    attest_slot_reported=yes
+    fail 'cannot find the verifier process in its real host cgroup'
+  fi
+  printf 'PHASE: slot %d runner checkout and isolation\n' "$slot"
+  slot_docker "$slot" exec -i verifier /bin/bash -s -- --checkout <"$probe"
+  slot_docker "$slot" exec -i verifier /bin/bash -s -- "$@" <"$probe"
+  check_canary_stats "slot $slot runner" "$stats" "${reachable[@]}" || exit 1
+  printf 'PASS: slot %d runner TCP and UDP did not reach the listeners\n' "$slot"
+  printf 'PHASE: slot %d privileged DinD isolation\n' "$slot"
+  slot_docker "$slot" exec -i dind docker --host unix:///var/run/engine/docker.sock \
+    run --pull never --rm -i --privileged --network host --entrypoint /bin/bash "$image" -s -- --privileged-dind "$@" <"$probe"
+  check_canary_stats "slot $slot privileged DinD" "$stats" "${reachable[@]}" || exit 1
+  printf 'PASS: slot %d privileged DinD TCP and UDP did not reach the listeners\n' "$slot"
+  printf 'PHASE: slot %d crash suppression and clean restart\n' "$slot"
+  verify_core_suppression "$slot" "$image"
+  slot_docker "$slot" exec verifier sh -c 'echo canary > /home/runner/_work/.isolation-sentinel'
+  stop_engine "$slot"
+  ! mountpoint --quiet "/var/lib/$prefix-engine-$slot" || fail 'first worker slice remained mounted'
+  # The restart loads nothing: an engine on a reformatted slice must hold no
+  # volume, container or image at all, including the two just loaded.
+  start_engine "$slot" bare
+  leftovers=$(
+    slot_docker "$slot" volume ls -q
+    slot_docker "$slot" ps -aq
+    slot_docker "$slot" image ls -aq
+  )
+  [[ -z $leftovers ]] || fail 'restarted engine retained volumes, containers or images'
+  stop_engine "$slot"
+  ! mountpoint --quiet "/var/lib/$prefix-engine-$slot" || fail 'restarted worker slice remained mounted'
+  printf 'PASS: slot %d fresh restart has no prior worker data\n' "$slot"
+}

@@ -68,9 +68,13 @@ jobs:
       - name: Rehearse
         env:
           REHEARSAL_SCENARIOS: ${{ matrix.scenarios }}
-          REHEARSAL_RUN_TIMEOUT: '3600'
+          REHEARSAL_RUN_TIMEOUT: '1800'
           TMPDIR: /mnt/rehearsal
+          # The driver keeps VM disks under $XDG_RUNTIME_DIR, a small tmpfs on
+          # the runner; the sparse 72 GiB job store must live on /mnt.
+          XDG_RUNTIME_DIR: /mnt/rehearsal/run
         run: |
           test -w /dev/kvm
-          mkdir -p /mnt/rehearsal/out
+          mkdir -p /mnt/rehearsal/out /mnt/rehearsal/run
+          chmod 0700 /mnt/rehearsal/run
           /mnt/rehearsal/driver/bin/nixos-test-driver --output_directory /mnt/rehearsal/out

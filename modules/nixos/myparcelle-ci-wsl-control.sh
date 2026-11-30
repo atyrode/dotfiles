@@ -469,7 +469,7 @@ deny_packets() {
 # proof may overlap it; once jobs can start the marker survives until drain.
 exclude_activation() {
   exec 7<"$activation_lease" || fail 'WSL apply interlock is missing'
-  flock -x -n 7 || fail 'atyrode apply is in progress; wait before enabling or verifying WSL CI'
+  flock -x -n 7 || fail 'atyrode apply is in progress; wait before changing or verifying WSL CI'
 }
 
 turn_on() {
@@ -579,6 +579,7 @@ turn_off() {
   local slot id status entry workers active suite unit
   local -a registration
   control_lock "${1:-}"
+  exclude_activation
   if [[ ! -f $store ]]; then
     rm -f -- "$activation_inhibit"
     printf 'WSL burst off: no store or runners\n'
@@ -587,6 +588,7 @@ turn_off() {
   open_state
   slot_lock
   touch "$state/draining"
+  touch "$activation_inhibit"
   sync "$state"
   rm -f "$state/on"
   for ((slot = 1; slot <= max_slots; slot++)); do

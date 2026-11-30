@@ -281,13 +281,23 @@ the `osquery.app` bundle Full Disk Access in System Settings only if a required
 inventory table cannot see macOS-protected data without it.
 
 The agents use TLS for Fleet enrollment, configuration, logging, and live
-queries. Each daemon keeps its own identifier in its database so Windows
-and WSL register separately. No Orbit/fleetd, agent auto-updates, extensions,
-carving (including the SQL function), Fleet scripts, MDM, software deployment,
-or usage analytics are used. The disabled tables include HTTP clients, file
-carving and YARA, cloud metadata and active Wi-Fi scans, arbitrary file metadata
-and hashes, plist and Augeas parsers, and process environments. This limits the
-query surface; inventory and query results can still contain sensitive host data.
+queries. Each daemon identifies itself by its hardware UUID, which survives
+database resets and in-place rebuilds; WSL2 has no usable one and stores a
+random identifier, so it does not collide with the Windows host. No
+Orbit/fleetd, agent auto-updates, extensions, carving (including the SQL
+function), Fleet scripts, MDM, software deployment, or usage analytics are
+used. The disabled tables include HTTP clients, file carving and YARA, cloud
+metadata and active Wi-Fi scans, file hashing, plist and Augeas parsers, and
+process environments. The `file` table stays enabled because Fleet's software
+inventory depends on it; it returns path metadata, never file contents. This
+limits the query surface; inventory and query results can still contain
+sensitive host data.
+
+The NixOS module's `osqueryi` on PATH uses the Fleet flagfile and tries to
+enroll, so it is not for ad-hoc local queries. For those, run the plain shell
+from the package: `nix shell nixpkgs#osquery -c osqueryi --disable_database`
+on Linux, or `/opt/osquery/lib/osquery.app/Contents/MacOS/osqueryd -S` on the
+Mac. Fleet-wide questions go through `fleetctl` on `dev-01`.
 
 `atyrode doctor provisioning` reports the daemon and runtime secret on the
 Unix hosts. `atyrode windows plan` reports the native service and Windows

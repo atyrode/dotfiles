@@ -18,7 +18,7 @@ let
     distributed_tls_write_endpoint = "/api/v1/osquery/distributed/write";
     enroll_secret_path = secretPath;
     enroll_tls_endpoint = "/api/v1/osquery/enroll";
-    host_identifier = "instance";
+    host_identifier = "uuid";
     disable_carver = "true";
     carver_disable_function = "true";
     disable_extensions = "true";
@@ -33,7 +33,6 @@ let
     "device_hash"
     "ec2_instance_metadata"
     "ec2_instance_tags"
-    "file"
     "file_events"
     "hash"
     "plist"
@@ -73,6 +72,7 @@ let
       && lib.hasSuffix "/etc/ssl/certs/ca-bundle.crt" flags.tls_server_certs
       && !(flags ? enroll_secret_env)
       && lib.all (table: lib.elem table (lib.splitString "," flags.disable_tables)) forbiddenTables
+      && !(lib.elem "file" (lib.splitString "," flags.disable_tables))
     ) "${name}: unsafe or incomplete osquery flags";
   darwinFlagfiles = lib.mapAttrsToList (
     name: machine:

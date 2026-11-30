@@ -16,14 +16,14 @@
   "--distributed_plugin=tls"
   "--distributed_tls_read_endpoint=/api/v1/osquery/distributed/read"
   "--distributed_tls_write_endpoint=/api/v1/osquery/distributed/write"
-  # Persist an identifier in the agent database. Neither the hostname nor the
-  # hardware UUID is guaranteed to distinguish Windows from its WSL guest.
-  "--host_identifier=instance"
+  # Fleet's recommended identifier: stable across database resets and in-place
+  # rebuilds. A host without a usable hardware UUID (WSL2) stores a random one.
+  "--host_identifier=uuid"
   "--disable_extensions=true"
   "--disable_carver=true"
   "--carver_disable_function=true"
-  # file exposes arbitrary path metadata; hash reads arbitrary files to
-  # fingerprint them. Neither is needed for endpoint inventory.
-  "--disable_tables=augeas,azure_instance_metadata,carves,curl,curl_certificate,device_file,device_hash,ec2_instance_metadata,ec2_instance_tags,file,file_events,hash,plist,process_envs,prometheus_metrics,wifi_scan,yara,yara_events,yara_file,ycloud_instance_metadata"
+  # hash and the content-reading tables stay off. file returns metadata only,
+  # and Fleet's software inventory queries depend on it.
+  "--disable_tables=augeas,azure_instance_metadata,carves,curl,curl_certificate,device_file,device_hash,ec2_instance_metadata,ec2_instance_tags,file_events,hash,plist,process_envs,prometheus_metrics,wifi_scan,yara,yara_events,yara_file,ycloud_instance_metadata"
 ]
 ++ (if certsPath == null then [ ] else [ "--tls_server_certs=${certsPath}" ])

@@ -31,7 +31,7 @@
       name = "osquery";
       source = "winget";
       conflicts = [ ];
-      versionPolicy = "installed; WinGet owns normal updates";
+      versionPolicy = "installed; WinGet owns normal updates. An upgrade replaces the installer-owned osquery.flags with the stock file, so the PC stops reporting until an elevated atyrode apply wsl rewrites it";
       mutableStateOwner = "osquery owns its database and logs; atyrode owns the Fleet flagfile";
     }
   ];

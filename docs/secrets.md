@@ -326,6 +326,11 @@ changes through the `osqueryd` service; it never writes the enrollment
 credential. A missing credential is reported without preventing unrelated
 WSL provisioning.
 
+A WinGet upgrade of osquery replaces the installer-owned
+`%ProgramFiles%\osquery\osquery.flags` with the stock file, so the PC stops
+reporting until an elevated `atyrode apply wsl` (or `atyrode windows apply wsl`)
+rewrites it.
+
 ## Git identity
 
 A machine's Git identity is the `git-identity` var and nothing else: no vault,

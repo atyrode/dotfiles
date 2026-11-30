@@ -1424,7 +1424,7 @@ osquery_enrollment_secret_state() { # path
 }
 
 doctor_osquery_surface() {
-  local data activation unit secret_path daemon="" secret="" status code summary detail
+  local data activation unit secret_path daemon="" secret="" status code summary detail remediation=""
   data="$(host_json "$(resolve_host)")"
   activation="$(jq -r '.activation' <<<"$data")"
   if [[ "$(jq -r '.identityMode // "fixed"' <<<"$data")" == runtime ]]; then
@@ -1457,12 +1457,23 @@ doctor_osquery_surface() {
       status=ok code=""
     else
       status=degraded code=local-health-degraded
+      case "$secret" in
+        missing | not-a-file) remediation="atyrode apply places the encrypted fleet-osquery var; if it stays missing, check it with clan vars check <host>" ;;
+        permission-unknown) remediation="inspect $secret_path with sudo; it must be a root-only regular file" ;;
+        *)
+          if [[ "$activation" == nix-darwin ]]; then
+            remediation="sudo launchctl print system/org.nixos.osqueryd, then apply again"
+          else
+            remediation="journalctl -u osqueryd.service, then atyrode apply"
+          fi
+          ;;
+      esac
     fi
   fi
   jq -nc --arg status "$status" --arg code "$code" --arg summary "$summary" \
-    --arg daemon "$daemon" --arg secret "$secret" \
+    --arg daemon "$daemon" --arg secret "$secret" --arg remediation "$remediation" \
     '{id:"fleet-osquery",label:"Fleet osquery",command:"",implies:"",declinable:false,
-      status:$status,code:(if $code == "" then null else $code end),summary:$summary,remediation:null,
+      status:$status,code:(if $code == "" then null else $code end),summary:$summary,remediation:(if $remediation == "" then null else $remediation end),
       daemon:(if $daemon == "" then null else $daemon end),
       enrollmentSecret:(if $secret == "" then null else $secret end)}'
 }

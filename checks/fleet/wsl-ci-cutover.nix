@@ -5,9 +5,9 @@ let
     revision = "0123456789abcdef0123456789abcdef01234567";
   };
   privateFixture = (import ../../fleet/machines/wsl/address.nix).cutoverFixture.lan4;
-  manager = pkgs.lib.findFirst (p: pkgs.lib.getName p == "ci-burst") (
-    throw "ci-burst is missing from the WSL system packages"
-  ) wslConfig.environment.systemPackages;
+  manager = pkgs.lib.findFirst (
+    p: pkgs.lib.getName p == "ci-burst"
+  ) (throw "ci-burst is missing from the WSL system packages") wslConfig.environment.systemPackages;
   probe = ../../modules/nixos/myparcelle-ci-wsl-probe.sh;
   canary = ../../modules/nixos/myparcelle-ci-wsl-canary.py;
 in

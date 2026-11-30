@@ -95,8 +95,6 @@ before, and a refusal ends with the exact commands to run.
   new preview is not safe, activation fails, Ctrl-C or SIGTERM), the exit path
   starts the stopped units again and says which were started and which could
   not be, with the command for the latter.
-- **WSL CI burst.** `Drain CI now (ci-burst off) and continue? [y/N]` runs the
-  existing drain and continues; declining refuses with `run ci-burst off first`.
 - **SSH access removal.** The removal reasons are shown and
   `Remove this SSH access? [y/N]` proceeds exactly as
   `--acknowledge-ssh-removal` with the report's own fingerprint. The flag
@@ -106,6 +104,9 @@ before, and a refusal ends with the exact commands to run.
   reboot is needed to run the new kernel and, at a terminal, asks
   `Reboot now? [y/N]`. It never reboots unattended. A WSL guest runs the
   Windows kernel, so it is not checked.
+
+A running WSL CI burst is not offered a drain: apply refuses as before and the
+message says to run `ci-burst off` and apply again.
 
 Context rendering re-enters the inspected candidate's CLI, never an unrelated
 global profile. These checks prevent accidental disruption through supported

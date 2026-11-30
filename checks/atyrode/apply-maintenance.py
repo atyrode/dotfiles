@@ -83,7 +83,14 @@ if verb in ("stop", "start"):
 if verb == "is-active":
     if (root / "bus-down").exists():
         sys.exit(1)
-    sys.exit(0 if (active / units[-1]).exists() else 3)
+    if (root / "activating" / units[-1]).exists():
+        print("activating")
+        sys.exit(3)
+    if (active / units[-1]).exists():
+        print("active")
+        sys.exit(0)
+    print("inactive")
+    sys.exit(3)
 if verb == "is-enabled":
     if os.environ.get("FIXTURE_UNWANTED") == "1":
         print("disabled")
@@ -399,56 +406,28 @@ printf 'enforced\\n' >&2
                        extra_env=kernels(root, "old", "new")).finish()
     assert "reboot" not in text.lower() and log(root) == [], (text, log(root))
 
-    # --- WSL CI burst ----------------------------------------------------------------------
-    burst = '''
-marker="$FIXTURE_ROOT/atyrode-wsl-ci-enabled"
-if maintenance_drain_ci "$marker"; then echo drained >&2; else echo refused >&2; fi
-'''
-    drain_command = {"ATYRODE_CI_BURST": ""}
-    for name, answer, expected in (("burst-yes", b"y\n", "drained"), ("burst-no", b"n\n", "refused")):
-        root = sandbox()
-        fixture(root, safe("1" * 64))
-        (root / "atyrode-wsl-ci-enabled").touch()
-        (root / "ci-burst").write_text(f'#!/bin/sh\necho "$@" >> "{root}/ci-burst.log"\nrm -f "{root}/atyrode-wsl-ci-enabled"\n')
-        (root / "ci-burst").chmod(0o755)
-        status, text = Run(root, name, burst, answer, extra_env={"ATYRODE_CI_BURST": str(root / "ci-burst")}).finish()
-        assert expected in text and text.count("Drain CI now (ci-burst off) and continue? [y/N]") == 1, text
-        assert (root / "ci-burst.log").exists() == (expected == "drained"), text
-        assert (root / "atyrode-wsl-ci-enabled").exists() == (expected == "refused"), text
-    root = sandbox()
-    fixture(root, safe("1" * 64))
-    (root / "atyrode-wsl-ci-enabled").touch()
-    status, text = Run(root, "burst-unattended", burst, tty=False).finish()
-    assert "refused" in text and "Drain CI" not in text and (root / "atyrode-wsl-ci-enabled").exists(), text
-
     # --- eligibility is decided once, from the invocation --------------------------------
     # A run bound to a fingerprint or a scope, or producing structured output,
     # never prompts, for any of the four offers, even on a terminal.
     for label, report, scenario in (
         ("drain", blocked(DOCKER), DRAIN),
         ("ssh", ssh_report, "maintenance_confirm_ssh_removal\nprintf 'ack=%s\\n' \"$acknowledge_ssh_removal\" >&2\n"),
-        ("ci", safe("1" * 64), burst),
         ("reboot", safe("1" * 64), reboot),
     ):
         root = sandbox()
         fixture(root, report)
-        (root / "atyrode-wsl-ci-enabled").touch()
-        (root / "ci-burst").write_text("#!/bin/sh\nexit 0\n")
-        (root / "ci-burst").chmod(0o755)
-        env = {"FIXTURE_ELIGIBLE": "0", "ATYRODE_CI_BURST": str(root / "ci-burst"), **kernels(root, "old", "new")}
+        env = {"FIXTURE_ELIGIBLE": "0", **kernels(root, "old", "new")}
         status, text = Run(root, f"ineligible-{label}", scenario, b"y\n", extra_env=env).finish()
-        for prompt in ("Stop them now", "Remove this SSH access", "Drain CI now", "Reboot now"):
+        for prompt in ("Stop them now", "Remove this SSH access", "Reboot now"):
             assert prompt not in text, (label, text)
-        assert log(root) == [] and not (root / "ci-burst.log").exists(), (label, text, log(root))
-        assert (root / "atyrode-wsl-ci-enabled").exists(), (label, text)
+        assert log(root) == [], (label, text, log(root))
 
     # Production builds need a real stdin terminal; the override is for test builds.
     root = sandbox()
     fixture(root, safe("1" * 64))
-    (root / "atyrode-wsl-ci-enabled").touch()
-    status, text = Run(root, "production-pipe", "test_hooks=0\n" + burst, tty=False,
-                       extra_env={"_ATYRODE_TEST_TTY": "1"}).finish()
-    assert "refused" in text and "Drain CI" not in text and (root / "atyrode-wsl-ci-enabled").exists(), text
+    status, text = Run(root, "production-pipe", "test_hooks=0\n" + reboot, tty=False,
+                       extra_env={"_ATYRODE_TEST_TTY": "1", **kernels(root, "old", "new")}).finish()
+    assert "Reboot now" not in text and log(root) == [], (text, log(root))
 
     # --- recovery -------------------------------------------------------------------------
     # A signal in the middle of recovery does not abandon the units after it.
@@ -459,6 +438,23 @@ if maintenance_drain_ci "$marker"; then echo drained >&2; else echo refused >&2;
                        extra_env={"FIXTURE_SLOW": "1"}).finish()
     assert status == 70, (status, text)
     assert log(root)[-2:] == ["system start docker.service", "system start tern-workspace-daemon.service"], (log(root), text)
+
+    # SIGHUP (a closed terminal) is ignored during recovery just like INT and TERM.
+    root = sandbox()
+    fixture(root, blocked(DOCKER, OWNER))
+    (root / "active" / "tern-workspace-daemon.service").touch()
+    status, text = Run(root, "hup-in-recovery", DRAIN + "(sleep 0.4; kill -HUP $$) &\ndie 70 'activation failed'\n", b"y\n",
+                       extra_env={"FIXTURE_SLOW": "1"}).finish()
+    assert status == 70, (status, text)
+    assert log(root)[-2:] == ["system start docker.service", "system start tern-workspace-daemon.service"], (log(root), text)
+
+    # An auto-restarting daemon is running, not stopped: it is stopped and started again.
+    root = sandbox()
+    fixture(root, blocked(DOCKER), running=())
+    (root / "activating").mkdir()
+    (root / "activating" / "docker.service").touch()
+    status, text = Run(root, "activating", DRAIN + "die 70 'activation failed'\n", b"y\n").finish()
+    assert log(root) == ["system stop docker.service", "system start docker.service"], (log(root), text)
 
     # Sockets are judged on their own: a socket the switch left down is started
     # even though its service came back, and failure recovery starts only what ran.
@@ -513,4 +509,4 @@ if maintenance_drain_ci "$marker"; then echo drained >&2; else echo refused >&2;
                        extra_env=kernels(root, "old", "new")).finish()
     assert (root / "reboot-requested").exists() and log(root) == [], (text, log(root))
 
-print("apply maintenance: protected-service drain and restore, CI drain, SSH removal and reboot prompts passed")
+print("apply maintenance: protected-service drain and restore, SSH removal and reboot prompts passed")

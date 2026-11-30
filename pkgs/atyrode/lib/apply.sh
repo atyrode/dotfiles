@@ -270,12 +270,10 @@ apply_config() {
   fi
   local wsl_ci_lease
   if [[ "$dry" == 0 && "$plan" == 0 ]]; then
-    local wsl_ci_lock
-    wsl_ci_lock="$(wsl_ci_runtime_dir)/atyrode-wsl-ci-activation.lock"
-    local wsl_ci_enabled
-    wsl_ci_enabled="$(wsl_ci_runtime_dir)/atyrode-wsl-ci-enabled"
-    if [[ -e "$wsl_ci_enabled" ]] && ! maintenance_drain_ci "$wsl_ci_enabled"; then
-      die "$EX_UNAVAILABLE" 'WSL CI burst is on; run ci-burst off first'
+    local wsl_ci_lock=/run/atyrode-wsl-ci-activation.lock
+    local wsl_ci_enabled=/run/atyrode-wsl-ci-enabled
+    if [[ -e "$wsl_ci_enabled" ]]; then
+      die "$EX_UNAVAILABLE" 'WSL CI burst is on; run ci-burst off first'$'\n''then apply again'
     fi
     if [[ -e "$wsl_ci_lock" ]]; then
       if ! { exec {wsl_ci_lease}<"$wsl_ci_lock" &&
@@ -285,9 +283,7 @@ apply_config() {
       # If on finished before we locked, it no longer holds the exclusive
       # lease, but its live marker still forbids an apply.
       if [[ -e "$wsl_ci_enabled" ]]; then
-        # Holding the shared lease, a drain cannot take its exclusive one:
-        # this is a refusal, never an offer.
-        die "$EX_UNAVAILABLE" 'WSL CI burst is on; run ci-burst off first'
+        die "$EX_UNAVAILABLE" 'WSL CI burst is on; run ci-burst off first'$'\n''then apply again'
       fi
     fi
   fi

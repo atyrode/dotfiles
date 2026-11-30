@@ -157,7 +157,7 @@ outside the services listed. Neither flag lifts a refusal. For intentional
 SSH retirement at the local console, use --acknowledge-ssh-removal with the
 exact SSH-only blocked preview's sshRemovalFingerprint. At a terminal, apply
 instead offers to stop the protected services a blocked report names (and
-starts them again afterwards), to drain a running WSL CI burst, to accept an
+starts them again afterwards), to accept an
 SSH access removal, and, after a kernel change on NixOS, to reboot; unattended
 runs only refuse, naming the commands. --candidate activates a
 closure already built and copied here (the fleet's path) after the same

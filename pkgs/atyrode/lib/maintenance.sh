@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 #
 # Maintenance an operator at a terminal can approve instead of being told to
-# go and do it by hand: draining protected services, draining WSL CI, removing
+# go and do it by hand: draining protected services, removing
 # SSH access, rebooting into a new kernel.
 #
 # Sourced by bin/atyrode. Everything here is gated by interactive() -- a live
@@ -72,13 +72,15 @@ maintenance_sockets() { # scope service
 }
 
 # 1 running, 0 not running; failure when the manager could not answer, which
-# is not evidence of either.
+# is not evidence of either. A unit that is activating (an automatic restart in
+# progress), reloading or deactivating still counts as running: it is started
+# again rather than left down.
 maintenance_state() { # scope unit
-  local status=0
-  maintenance_query "$1" is-active --quiet -- "$2" 2>/dev/null || status=$?
-  case "$status" in
-    0) printf '1\n' ;;
-    3 | 4) printf '0\n' ;;
+  local state
+  state="$(maintenance_query "$1" is-active -- "$2" 2>/dev/null)" || true
+  case "$state" in
+    active | reloading | activating | deactivating) printf '1\n' ;;
+    inactive | failed) printf '0\n' ;;
     *) return 1 ;;
   esac
 }
@@ -88,8 +90,10 @@ maintenance_wanted() { # scope unit
   local state
   state="$(maintenance_query "$1" is-enabled -- "$2" 2>/dev/null)" || true
   case "$state" in
-    enabled* | alias) return 0 ;;
-    disabled | static | masked* | indirect | generated | transient | not-found) return 1 ;;
+    # Only units that were running are asked about, so a static unit (pulled
+    # in by a dependency, not enabled itself) is wanted if it was running.
+    enabled* | alias | linked* | static) return 0 ;;
+    disabled | masked* | indirect | generated | transient | not-found) return 1 ;;
     *) return 2 ;;
   esac
 }
@@ -221,6 +225,7 @@ maintenance_drain_protected() {
   # termination run the EXIT trap, which starts them again.
   trap 'maintenance_on_signal 130' INT
   trap 'maintenance_on_signal 143' TERM
+  trap 'maintenance_on_signal 129' HUP
   for entry in "${captured[@]}"; do
     # Listed before the stop, so a stop that fails half way is still undone.
     maintenance_pending+=("$entry")
@@ -251,7 +256,7 @@ maintenance_restore() { # all|wanted
   [[ -z "$maintenance_restoring" ]] || return 0
   maintenance_restoring=1
   # A signal during recovery must not abandon the units after the current one.
-  trap '' INT TERM
+  trap '' INT TERM HUP
   local mode="$1" entry scope service up sockets socket_up unit state want
   local -a stopped=() started=() failed=() left=() running=() todo=() begin=() commands=()
   while [[ ${#maintenance_pending[@]} -gt 0 ]]; do
@@ -303,7 +308,7 @@ maintenance_restore() { # all|wanted
   [[ ${#running[@]} == 0 ]] || printf '  running again after the switch: %s\n' "${running[*]}" >&2
   [[ ${#left[@]} == 0 ]] || printf '  left stopped, the new generation does not run them: %s\n' "${left[*]}" >&2
   maintenance_restoring=""
-  trap - INT TERM
+  trap - INT TERM HUP
   if [[ ${#failed[@]} != 0 ]]; then
     printf '  %s %s\n' "$(paint '1;31' 'could not be started:')" "${failed[*]}" >&2
     for entry in "${commands[@]}"; do
@@ -316,26 +321,6 @@ maintenance_restore() { # all|wanted
     done
     return 1
   fi
-}
-
-# --- WSL CI burst --------------------------------------------------------------
-
-wsl_ci_runtime_dir() {
-  if [[ "$test_hooks" == 1 && -n "${_ATYRODE_TEST_WSL_CI_DIR:-}" ]]; then
-    printf '%s\n' "$_ATYRODE_TEST_WSL_CI_DIR"
-  else
-    printf '/run\n'
-  fi
-}
-
-# The burst marker stood in the way of an activation. Returns 0 only when a
-# person agreed and the drain removed the marker.
-maintenance_drain_ci() { # marker
-  maintenance_attended || return 1
-  printf '\n%s\n' 'CI jobs are running on this PC (WSL CI burst is on). An update switches the system under them, so the pool has to be drained first: it stops taking new jobs and waits for the busy ones.' >&2
-  confirm 'Drain CI now (ci-burst off) and continue?' || return 1
-  tool_exec visible ATYRODE_CI_BURST /run/current-system/sw/bin/ci-burst off || return 1
-  [[ ! -e "$1" ]]
 }
 
 # --- SSH access removal --------------------------------------------------------

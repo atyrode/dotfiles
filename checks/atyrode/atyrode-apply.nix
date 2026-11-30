@@ -1335,17 +1335,19 @@ pkgs.runCommand "check-atyrode-apply"
         [[ "''${MAINT_START_FAIL:-0}" != 1 ]] || exit 1
         for unit in "''${units[@]}"; do : > "$state/$unit"; done
         ;;
-      is-active) [[ -e "$state/''${units[-1]}" ]] || exit 3 ;;
+      is-active)
+        if [[ -e "$state/''${units[-1]}" ]]; then
+          printf 'active\n'
+        else
+          printf 'inactive\n'
+          exit 3
+        fi
+        ;;
       is-enabled) printf 'enabled\n' ;;
       *) exit 64 ;;
     esac
     EOF
-    cat > "$TMPDIR/bin/fake-ci-burst" <<'EOF'
-    #!${pkgs.runtimeShell}
-    printf '%s\n' "$*" >> "$TMPDIR/ci-burst.log"
-    rm -f "$_ATYRODE_TEST_WSL_CI_DIR/atyrode-wsl-ci-enabled"
-    EOF
-    chmod +x "$TMPDIR/bin/maint-systemctl" "$TMPDIR/bin/fake-ci-burst"
+    chmod +x "$TMPDIR/bin/maint-systemctl"
     maint_reset() {
       rm -rf "$TMPDIR/maint" "$TMPDIR/nh-activations"
       mkdir -p "$TMPDIR/maint"
@@ -1469,67 +1471,6 @@ pkgs.runCommand "check-atyrode-apply"
       test "$(cat "$TMPDIR/maint/log")" = ""
       assert_absent "$TMPDIR/nh-activations"
       export ATYRODE_TEST_CANDIDATE=${ownerNew}
-
-      # WSL CI burst: the marker blocks an activation until drained.
-      export _ATYRODE_TEST_WSL_CI_DIR="$TMPDIR/ci-run"
-      export ATYRODE_CI_BURST="$TMPDIR/bin/fake-ci-burst"
-      mkdir -p "$_ATYRODE_TEST_WSL_CI_DIR"
-      ln -sfn ${scopedOld} "$XDG_STATE_HOME/home-manager/gcroots/current-home"
-      export ATYRODE_TEST_CANDIDATE=${scopedNew}
-      burst_reset() {
-        rm -f "$TMPDIR/ci-burst.log" "$TMPDIR/nh-activations"
-        : > "$_ATYRODE_TEST_WSL_CI_DIR/atyrode-wsl-ci-enabled"
-      }
-      burst_reset
-      "''${pty[@]}" y "$TMPDIR/burst-yes.out" -- "''${apply_argv[@]}"
-      test "$(cat "$TMPDIR/ci-burst.log")" = off
-      test -s "$TMPDIR/nh-activations"
-      test "$(grep -cF 'Drain CI now (ci-burst off) and continue? [y/N]' "$TMPDIR/burst-yes.out")" = 1
-      burst_reset
-      set +e
-      "''${pty[@]}" n "$TMPDIR/burst-no.out" -- "''${apply_argv[@]}"
-      status="$?"
-      set -e
-      test "$status" = 69
-      grep -F 'WSL CI burst is on; run ci-burst off first' "$TMPDIR/burst-no.out"
-      assert_absent "$TMPDIR/ci-burst.log"
-      assert_absent "$TMPDIR/nh-activations"
-      test -e "$_ATYRODE_TEST_WSL_CI_DIR/atyrode-wsl-ci-enabled"
-      burst_reset
-      set +e
-      "''${apply_argv[@]}" </dev/null >"$TMPDIR/burst-unattended.out" 2>&1
-      status="$?"
-      set -e
-      test "$status" = 69
-      grep -F 'WSL CI burst is on; run ci-burst off first' "$TMPDIR/burst-unattended.out"
-      refute_grep 'Drain CI now' "$TMPDIR/burst-unattended.out"
-      assert_absent "$TMPDIR/ci-burst.log"
-      assert_absent "$TMPDIR/nh-activations"
-
-      # A run bound to a fingerprint or a scope never offers the drain, even
-      # with a terminal and a yes waiting to be read.
-      bound_fingerprint="$(atyrode apply --repo "$HOME/nix-dotfiles" --preview-json |
-        jq -er '.disruption | select(.status == "safe") | .fingerprint')"
-      burst_reset
-      set +e
-      "''${pty[@]}" y "$TMPDIR/burst-bound.out" -- "''${apply_argv[@]}" --expected-disruption "$bound_fingerprint"
-      status="$?"
-      set -e
-      test "$status" = 69
-      grep -F 'WSL CI burst is on; run ci-burst off first' "$TMPDIR/burst-bound.out"
-      refute_grep 'Drain CI now' "$TMPDIR/burst-bound.out"
-      assert_absent "$TMPDIR/ci-burst.log"
-      assert_absent "$TMPDIR/nh-activations"
-      test -e "$_ATYRODE_TEST_WSL_CI_DIR/atyrode-wsl-ci-enabled"
-      burst_reset
-      set +e
-      "''${pty[@]}" y "$TMPDIR/burst-scoped.out" -- "''${apply_argv[@]}" --scope user:caddy.service
-      status="$?"
-      set -e
-      test "$status" = 69
-      refute_grep 'Drain CI now' "$TMPDIR/burst-scoped.out"
-      assert_absent "$TMPDIR/ci-burst.log"
-      test -e "$_ATYRODE_TEST_WSL_CI_DIR/atyrode-wsl-ci-enabled"
     )
     ln -sfn "$ATYRODE_TEST_CURRENT" "$XDG_STATE_HOME/home-manager/gcroots/current-home"
     rm -rf "$TMPDIR/maint" "$TMPDIR/nh-activations"

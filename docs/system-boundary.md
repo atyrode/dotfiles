@@ -136,8 +136,8 @@ with WSL off. Off stops new registrations and waits for busy jobs, but a job
 acquired just as the idle check runs can fail. Shutting down the PC also
 fails its in-flight jobs. Re-arm an affected pull request in the merge queue.
 While the pool is enabled or draining, `atyrode apply` on WSL refuses to
-switch generations unattended. At a terminal it offers to run `ci-burst off`
-and continues once the drain finishes; non-mutating previews still work.
+switch generations. Wait for `ci-burst off` to finish before applying;
+non-mutating previews still work.
 To resume an enabled toggle at Windows sign-in without a terminal, configure
 a Task Scheduler
 **At log on** task owned by the Windows user who owns `atyrode-nixos`, with

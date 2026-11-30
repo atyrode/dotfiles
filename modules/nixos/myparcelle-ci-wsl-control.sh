@@ -37,6 +37,7 @@ fail() {
 }
 ((EUID == 0)) || fail 'run with sudo'
 umask 077
+# shellcheck source=modules/nixos/myparcelle-ci-wsl-hold.sh
 source "$WSL_CI_HOLD_LIB"
 if [[ ${1:-} != status ]]; then
   install -d -m 0700 "$runtime" "$store_dir" "$runtime/docker-client"

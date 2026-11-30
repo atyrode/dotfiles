@@ -189,10 +189,11 @@ also runs through a login shell. This change does not add tools to either shell'
 
 The first activation of the stable tool path changes the protected daemon unit
 itself. Schedule a maintenance window, drain the workspace sessions (finish
-or save running work), run `sudo systemctl stop tern-workspace-daemon.service`
-on `dev-01`, then apply the published revision with `atyrode apply dev-01`.
-Verify the daemon and frontends are active and reconnect. Do not bypass a
-blocked activation preview.
+or save running work), then run `atyrode apply dev-01` from a terminal on
+`dev-01`. Apply lists the daemon as protected, asks whether to stop it so the
+update can restart it, and starts it again afterwards. Verify the daemon and
+frontends are active and reconnect. Unattended applies still refuse; do not
+bypass a blocked activation preview.
 
 Future changes to the daemon's own service definition still require this
 maintenance. Staging a new approved Tern executable does not restart the

@@ -285,6 +285,11 @@ run_apply_job_worker() {
     '{schemaVersion:1,phase:$phase,exitCode:$exitCode,startedAt:$startedAt,finishedAt:$finishedAt,
       activationCompleted:$activated}')"
   write_apply_job_json "$job_dir/result.json" "$result"
+  # An accepted reboot waits for the durable result above.
+  if [[ -e "$job_dir/reboot-requested" ]]; then
+    rm -f "$job_dir/reboot-requested"
+    maintenance_reboot_now || true
+  fi
   return "$status"
 }
 

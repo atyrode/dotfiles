@@ -63,7 +63,10 @@ protected unit may be started (nothing is running yet) or retained (keep);
 anything else blocks. A listed unit whose policy entry names the KillMode
 under which its restart keeps established sessions (sshd: KillMode=process on
 both sides) is not protected against a restart or reload proven to run under
-that mode; its stop and removal stay protected. Handing the owner role away --
+that mode; its stop and removal stay protected. A protected effect also carries
+`impact`, one sentence on what stopping the unit interrupts (its policy entry's,
+else the policy's sessionOwnerImpact), and `drainable`, false for a unit whose
+stop would cut the operator off; neither enters the fingerprint. Handing the owner role away --
 a running owner retained under a candidate that declares it is no longer the
 owner -- is refused even when the engine keeps it running, because the next
 activation would then stop it as an ordinary unit; it is allowed only once
@@ -570,6 +573,10 @@ class Report:
         }
         if user is not None:
             effect["user"] = user
+        if protected:
+            entry = self.entry(scope, service) or {}
+            effect["impact"] = entry.get("impact") or self.policy["sessionOwnerImpact"]
+            effect["drainable"] = entry.get("drainable", True)
         self.effects.append(effect)
 
     def unknown(self, scope, service, reason, user=None):
@@ -1119,7 +1126,11 @@ def load_policy(path):
         raise SystemExit(f"atyrode-disruption: cannot read the protection policy {path}: {error}")
     if policy.get("schemaVersion") != 1 or not isinstance(policy.get("protected"), list):
         raise SystemExit(f"atyrode-disruption: {path} is not a schemaVersion 1 protection policy")
+    if not (isinstance(policy.get("sessionOwnerImpact"), str) and policy["sessionOwnerImpact"]):
+        raise SystemExit(f"atyrode-disruption: {path}: sessionOwnerImpact must say what stopping a session owner interrupts")
     for entry in policy["protected"]:
+        if not (isinstance(entry.get("impact"), str) and entry["impact"]):
+            raise SystemExit(f"atyrode-disruption: {path}: every protected entry needs an impact sentence: {entry!r}")
         if entry.get("scope") not in ("system", "user", "launchd") or not entry.get("service"):
             raise SystemExit(f"atyrode-disruption: {path}: malformed protected entry {entry!r}")
         survive = entry.get("sessionsSurvive")

@@ -259,12 +259,21 @@ apply_config() {
   # WSL: take a shared lease before resolving/re-executing a published ref.
   # A ref can contain an older CLI without this preflight. A supervised
   # worker takes its own shared lease, so detaching the caller is safe too.
+  # Whether anything below may ask a person a question, decided once from the
+  # invocation as typed: structured output, previews, plans, and runs bound to
+  # a fingerprint or a scope are automation, whatever terminal they hold. What
+  # a drain later writes into expected_disruption must not change the answer.
+  local maintenance_eligible=0
+  if [[ "$json" == 0 && "$dry" == 0 && "$plan" == 0 && -z "$expected_disruption" &&
+    -z "$acknowledge_ssh_removal" && ${#scopes[@]} == 0 ]]; then
+    maintenance_eligible=1
+  fi
   local wsl_ci_lease
   if [[ "$dry" == 0 && "$plan" == 0 ]]; then
     local wsl_ci_lock=/run/atyrode-wsl-ci-activation.lock
     local wsl_ci_enabled=/run/atyrode-wsl-ci-enabled
     if [[ -e "$wsl_ci_enabled" ]]; then
-      die "$EX_UNAVAILABLE" 'WSL CI burst is on; run ci-burst off first'
+      die "$EX_UNAVAILABLE" 'WSL CI burst is on; run ci-burst off first'$'\n''then apply again'
     fi
     if [[ -e "$wsl_ci_lock" ]]; then
       if ! { exec {wsl_ci_lease}<"$wsl_ci_lock" &&
@@ -274,7 +283,7 @@ apply_config() {
       # If on finished before we locked, it no longer holds the exclusive
       # lease, but its live marker still forbids an apply.
       if [[ -e "$wsl_ci_enabled" ]]; then
-        die "$EX_UNAVAILABLE" 'WSL CI burst is on; run ci-burst off first'
+        die "$EX_UNAVAILABLE" 'WSL CI burst is on; run ci-burst off first'$'\n''then apply again'
       fi
     fi
   fi
@@ -510,7 +519,7 @@ apply_config() {
   # The adapter and the candidate link are this invocation's alone and are
   # removed however it ends: a refused activation must not leave a GC root
   # pinning the closure it refused, nor an adapter flake in /tmp.
-  trap 'apply_scratch_cleanup' EXIT
+  trap 'apply_exit_cleanup' EXIT
 
   local nh_command=nh
   if [[ "$test_hooks" == 1 && -n "${ATYRODE_NH:-}" ]]; then
@@ -674,6 +683,10 @@ apply_config() {
     return 0
   fi
   disruption_render "$report"
+  # An operator at the terminal is offered the maintenance a refusal would
+  # otherwise leave to them; either may replace the report or acknowledge it.
+  maintenance_drain_protected
+  maintenance_confirm_ssh_removal
   case "$(jq -r '.status' <<<"$report")" in
     safe) step_ok ;;
     blocked)
@@ -697,7 +710,8 @@ apply_config() {
     apply_epilogue "$dry" "$restart" "$activation" "$expected_home" "$host" "$apply_status"
     return 0
   fi
-  disruption_enforce "$report" "$expected_disruption" "$candidate" "$acknowledge_ssh_removal"
+  disruption_enforce "$report" "$expected_disruption" "$candidate" "$acknowledge_ssh_removal" \
+    "$(maintenance_protected_hint "$report")" "$(maintenance_ssh_hint "$report")"
 
   if [[ "$identity_mode" != runtime ]]; then
     local inputs_manifest="$candidate/etc/atyrode/declared-inputs.json" inputs_result clan
@@ -751,6 +765,7 @@ apply_config() {
   }
   apply_job_activated
   step_ok
+  maintenance_restore wanted || apply_status="$EX_UNAVAILABLE"
   apply_scratch_cleanup
   trap - EXIT
   local state_dir state_file temp
@@ -882,6 +897,7 @@ apply_config() {
     provisioning_leftovers="${provisioning_leftovers:+$provisioning_leftovers, }Tern peer enrollment"
   fi
   apply_epilogue "$dry" "$restart" "$activation" "$expected_home" "$host" "$apply_status"
+  maintenance_reboot_offer "$activation"
   return "$apply_status"
 }
 

@@ -56,6 +56,13 @@ let
   scopedOld = serviceGeneration "scoped-old" "caddy" "/nix/store/fixture-caddy-1.0/bin/caddy --old";
   scopedNew = serviceGeneration "scoped-new" "caddy" "/nix/store/fixture-caddy-1.0/bin/caddy --new";
   unknownCandidate = pkgs.runCommand "fixture-unknown-generation" { } ''mkdir "$out"'';
+  # Another refusal alongside the protected restart: an unreadable owner claim.
+  ownerUnknownNew = pkgs.runCommand "owner-unknown-new-home-manager-generation" { } ''
+    cp -r ${ownerNew} "$out"
+    chmod -R u+w "$out"
+    printf '[Unit]\nX-Atyrode-SessionOwner=maybe\n[Service]\nExecStart=/nix/store/fixture-x/bin/x\n' \
+      > "$out/home-files/.config/systemd/user/unreadable.service"
+  '';
   contextCandidate = pkgs.runCommand "context-candidate-home-manager-generation" { } ''
     mkdir -p "$out/home-files/.config/systemd/user"
     ln -s ${targetAtyrode} "$out/home-path"
@@ -100,6 +107,7 @@ pkgs.runCommand "check-atyrode-apply"
     ${fixtures.identity}
     ${pkgs.python3.interpreter} ${./declared-inputs.py} ${../../pkgs/atyrode/inputs}
     ${pkgs.python3.interpreter} ${./apply-jobs.py} ${../../pkgs/atyrode/lib} ${pkgs.runtimeShell}
+    ${pkgs.python3.interpreter} ${./apply-maintenance.py} ${../../pkgs/atyrode/lib} ${pkgs.runtimeShell}
     ${pkgs.python3.interpreter} ${./wsl-path.py} ${../../pkgs/atyrode/wsl-path}
 
     # Assertions here are bare `test` and `grep`, so without this a failure
@@ -1246,6 +1254,226 @@ pkgs.runCommand "check-atyrode-apply"
       test ! -e "$TMPDIR/nh-activations"
       ln -s "$ATYRODE_TEST_CURRENT" "$XDG_STATE_HOME/home-manager/gcroots/current-home"
     )
+
+    # An operator at the terminal is offered the maintenance a refusal would
+    # leave to them. The same blocked report that refuses an unattended run
+    # (docker restart under a protected owner) is drained, activated and
+    # restored here, each answer typed on a real pseudo-terminal.
+    cat > "$TMPDIR/pty-run.py" <<'PY'
+    import os
+    import select
+    import signal
+    import subprocess
+    import sys
+    import time
+
+    answers, transcript, command = sys.argv[1], sys.argv[2], sys.argv[4:]
+    terminal, slave = os.openpty()
+    # The first answers are the ones the case is about; any later prompt
+    # (optional provisioning offers) is declined rather than left to hang.
+    os.write(terminal, (answers.replace(",", "\n") + "\n" + "n\n" * 12).encode())
+    process = subprocess.Popen(command, stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+    os.close(slave)
+    captured = b""
+    deadline = time.monotonic() + 240
+    while True:
+        ready = select.select([terminal], [], [], 0.1)[0]
+        if ready:
+            try:
+                chunk = os.read(terminal, 65536)
+            except OSError:
+                chunk = b""
+            captured += chunk
+            # End of terminal output: every holder of the slave has exited.
+            if not chunk:
+                process.wait()
+                break
+        if process.poll() is not None and not ready:
+            break
+        if time.monotonic() > deadline:
+            os.killpg(process.pid, signal.SIGKILL)
+            captured += b"\npty-run: timed out\n"
+            process.wait()
+            break
+    with open(transcript, "wb") as handle:
+        handle.write(captured.replace(b"\r", b""))
+    sys.exit(process.returncode)
+    PY
+    cat > "$TMPDIR/bin/maint-systemctl" <<'EOF'
+    #!${pkgs.runtimeShell}
+    scope=system
+    clean=()
+    for argument in "$@"; do
+      if [[ "$argument" == --user ]]; then scope=user; else clean+=("$argument"); fi
+    done
+    verb="''${clean[0]:-}"
+    units=()
+    for argument in "''${clean[@]:1}"; do
+      [[ "$argument" == -* ]] || units+=("$argument")
+    done
+    state="$TMPDIR/maint"
+    case "$verb" in
+      show-environment) exit 64 ;;
+      show)
+        case "$*" in
+          *LoadState,ActiveState*)
+            if [[ -e "$state/docker.service" ]]; then
+              printf 'LoadState=loaded\nActiveState=active\n'
+            else
+              printf 'LoadState=loaded\nActiveState=inactive\n'
+            fi
+            ;;
+          *TriggeredBy*) printf 'docker.socket\n' ;;
+        esac
+        ;;
+      stop)
+        printf '%s stop %s\n' "$scope" "''${units[*]}" >> "$state/log"
+        for unit in "''${units[@]}"; do rm -f "$state/$unit"; done
+        ;;
+      start)
+        printf '%s start %s\n' "$scope" "''${units[*]}" >> "$state/log"
+        [[ "''${MAINT_START_FAIL:-0}" != 1 ]] || exit 1
+        for unit in "''${units[@]}"; do : > "$state/$unit"; done
+        ;;
+      is-active)
+        if [[ -e "$state/''${units[-1]}" ]]; then
+          printf 'active\n'
+        else
+          printf 'inactive\n'
+          exit 3
+        fi
+        ;;
+      is-enabled) printf 'enabled\n' ;;
+      *) exit 64 ;;
+    esac
+    EOF
+    chmod +x "$TMPDIR/bin/maint-systemctl"
+    maint_reset() {
+      rm -rf "$TMPDIR/maint" "$TMPDIR/nh-activations"
+      mkdir -p "$TMPDIR/maint"
+      : > "$TMPDIR/maint/docker.service"
+      : > "$TMPDIR/maint/docker.socket"
+      : > "$TMPDIR/maint/log"
+      sentinel_before="$(cat "$XDG_STATE_HOME/atyrode/dotfiles-config")"
+    }
+    # Negative assertions that fail the check: a bare `! grep` or the first
+    # half of `test && test` is exempt from errexit.
+    refute_grep() { # text file
+      if grep -qF -- "$1" "$2"; then
+        echo "unexpected '$1' in $2" >&2
+        exit 1
+      fi
+    }
+    assert_absent() { # path
+      if [[ -e "$1" ]]; then
+        echo "unexpected $1" >&2
+        exit 1
+      fi
+    }
+    (
+      export ATYRODE_SYSTEMCTL="$TMPDIR/bin/maint-systemctl"
+      export _ATYRODE_TEST_SYSTEMD_AVAILABLE=0
+      # Transcripts are matched as text; colour escapes would split a prompt.
+      export NO_COLOR=1
+      export ATYRODE_TEST_CANDIDATE=${ownerNew}
+      ln -sfn ${ownerOld} "$XDG_STATE_HOME/home-manager/gcroots/current-home"
+      apply_argv=(atyrode apply --repo "$HOME/nix-dotfiles")
+      pty=(${pkgs.python3.interpreter} "$TMPDIR/pty-run.py")
+
+      # Yes: stopped (socket with its service), re-previewed safe, activated,
+      # started again, and the operator is told what happened.
+      maint_reset
+      "''${pty[@]}" y "$TMPDIR/maint-yes.out" -- "''${apply_argv[@]}"
+      grep -F 'user:docker.service -- it runs the development hub' "$TMPDIR/maint-yes.out"
+      test "$(grep -cF 'Stop them now so the update can restart them? [y/N]' "$TMPDIR/maint-yes.out")" = 1
+      test "$(cat "$TMPDIR/maint/log")" = "$(printf '%s\n' 'user stop docker.socket docker.service' 'user start docker.socket docker.service')"
+      test -s "$TMPDIR/nh-activations"
+      grep -F 'started again: user:docker.service' "$TMPDIR/maint-yes.out"
+      test -e "$TMPDIR/maint/docker.service"
+      echo '--- sample: Docker drain, answered yes ---'
+      grep -E 'protected|Stop them|stopped for this update|started again|\$ ' "$TMPDIR/maint-yes.out" | sed 's/^/    /'
+
+      # No: refused as before, nothing stopped, and the commands to run.
+      maint_reset
+      set +e
+      "''${pty[@]}" n "$TMPDIR/maint-no.out" -- "''${apply_argv[@]}"
+      status="$?"
+      set -e
+      test "$status" = 69
+      test "$(cat "$TMPDIR/maint/log")" = ""
+      test ! -e "$TMPDIR/nh-activations"
+      grep -F 'systemctl --user stop docker.socket docker.service' "$TMPDIR/maint-no.out"
+      grep -F 'activation refused: it would disrupt a protected service' "$TMPDIR/maint-no.out"
+
+      # Unattended: the same refusal, no prompt, nothing stopped; hints only.
+      maint_reset
+      set +e
+      "''${apply_argv[@]}" </dev/null >"$TMPDIR/maint-unattended.out" 2>&1
+      status="$?"
+      set -e
+      test "$status" = 69
+      test "$(cat "$TMPDIR/maint/log")" = ""
+      test ! -e "$TMPDIR/nh-activations"
+      refute_grep 'Stop them now' "$TMPDIR/maint-unattended.out"
+      grep -F 'systemctl --user stop docker.socket docker.service' "$TMPDIR/maint-unattended.out"
+
+      # Bound to a fingerprint or a scope, the run is automation: no offer and
+      # nothing stopped, whatever the terminal holds.
+      maint_reset
+      set +e
+      "''${pty[@]}" y "$TMPDIR/maint-bound.out" -- "''${apply_argv[@]}" --expected-disruption "$(printf '%064d' 0)"
+      status="$?"
+      set -e
+      test "$status" = 69
+      refute_grep 'Stop them now' "$TMPDIR/maint-bound.out"
+      test "$(cat "$TMPDIR/maint/log")" = ""
+      assert_absent "$TMPDIR/nh-activations"
+      maint_reset
+      set +e
+      "''${pty[@]}" y "$TMPDIR/maint-scoped.out" -- "''${apply_argv[@]}" --scope user:docker.service
+      status="$?"
+      set -e
+      test "$status" = 69
+      refute_grep 'Stop them now' "$TMPDIR/maint-scoped.out"
+      test "$(cat "$TMPDIR/maint/log")" = ""
+      assert_absent "$TMPDIR/nh-activations"
+
+      # Activation fails after the stop: the units are started again before exit.
+      maint_reset
+      set +e
+      ATYRODE_NH_FAIL_SWITCH=1 "''${pty[@]}" y "$TMPDIR/maint-fail.out" -- "''${apply_argv[@]}"
+      status="$?"
+      set -e
+      test "$status" != 0
+      test "$(cat "$TMPDIR/maint/log")" = "$(printf '%s\n' 'user stop docker.socket docker.service' 'user start docker.socket docker.service')"
+      grep -F 'started again: user:docker.service' "$TMPDIR/maint-fail.out"
+      test -e "$TMPDIR/maint/docker.service"
+      test "$(cat "$XDG_STATE_HOME/atyrode/dotfiles-config")" = "$sentinel_before"
+
+      # ...and one that cannot be started again says so, with the command.
+      maint_reset
+      set +e
+      MAINT_START_FAIL=1 ATYRODE_NH_FAIL_SWITCH=1 "''${pty[@]}" y "$TMPDIR/maint-startfail.out" -- "''${apply_argv[@]}"
+      set -e
+      grep -F 'could not be started:' "$TMPDIR/maint-startfail.out"
+      grep -F 'user:docker.service' "$TMPDIR/maint-startfail.out"
+      grep -F 'start it with: systemctl --user start docker.service' "$TMPDIR/maint-startfail.out"
+
+      # A blocked report with another refusal never offers the drain.
+      export ATYRODE_TEST_CANDIDATE=${ownerUnknownNew}
+      maint_reset
+      set +e
+      "''${pty[@]}" y "$TMPDIR/maint-extra.out" -- "''${apply_argv[@]}"
+      status="$?"
+      set -e
+      test "$status" = 69
+      refute_grep 'Stop them now' "$TMPDIR/maint-extra.out"
+      test "$(cat "$TMPDIR/maint/log")" = ""
+      assert_absent "$TMPDIR/nh-activations"
+      export ATYRODE_TEST_CANDIDATE=${ownerNew}
+    )
+    ln -sfn "$ATYRODE_TEST_CURRENT" "$XDG_STATE_HOME/home-manager/gcroots/current-home"
+    rm -rf "$TMPDIR/maint" "$TMPDIR/nh-activations"
 
     # The target revision must govern the whole apply, including host
     # resolution and post-switch diagnostics, even when the launcher is old.

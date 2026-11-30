@@ -213,14 +213,25 @@ disruption_render() { # report
 # `expected` tightens: an acknowledgement for a different report is a stale
 # one, and a stale acknowledgement is worse than none because it says the
 # operator looked at something other than what is about to happen.
-disruption_enforce() { # report expected candidate
-  local report="$1" expected="$2" candidate="$3" status fingerprint
+disruption_enforce() { # report expected candidate [acknowledged SSH removal]
+  local report="$1" expected="$2" candidate="$3" ssh_ack="${4:-}" status fingerprint ssh_removal
   status="$(jq -r '.status' <<<"$report")"
   fingerprint="$(jq -r '.fingerprint' <<<"$report")"
+  if [[ -n "$ssh_ack" ]]; then
+    ssh_removal="$(jq -r '.sshRemovalFingerprint // empty' <<<"$report")"
+    [[ "$status" == blocked && "$ssh_ack" == "$ssh_removal" ]] ||
+      die "$EX_DATAERR" "activation refused: --acknowledge-ssh-removal must match the exact SSH-only blocked report; preview this transition again"
+    log_event "accepted exact SSH access removal: $ssh_ack"
+    log_event "disruption report: $(jq -c . <<<"$report")"
+    return 0
+  fi
   log_event "disruption report: $(jq -c . <<<"$report")"
   case "$status" in
     safe) ;;
     blocked)
+      if jq -e 'has("sshRemovalFingerprint")' <<<"$report" >/dev/null; then
+        die "$EX_UNAVAILABLE" "activation refused: this removes declared SSH access; if intentional, preview exactly this transition and use --acknowledge-ssh-removal with its sshRemovalFingerprint at the local console"
+      fi
       die "$EX_UNAVAILABLE" "activation refused: it would disrupt a protected service (see the report above); the inspected closure is $candidate and switching it is a deliberate operator maintenance -- drain its sessions first -- not an unattended apply"
       ;;
     *)

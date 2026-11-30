@@ -89,7 +89,7 @@ apply_job_worker=0
 usage() {
   cat <<'EOF'
 Usage:
-  atyrode apply [HOST] [--ref REF | --repo PATH | --candidate STOREPATH] [--git-auth-mode ssh|https-gh] [--plan|--dry-run|--preview-json] [--json] [--restart-shell] [--expected-disruption FINGERPRINT] [--scope SCOPE:SERVICE]...
+  atyrode apply [HOST] [--ref REF | --repo PATH | --candidate STOREPATH] [--git-auth-mode ssh|https-gh] [--plan|--dry-run|--preview-json] [--json] [--restart-shell] [--expected-disruption FINGERPRINT | --acknowledge-ssh-removal FINGERPRINT] [--scope SCOPE:SERVICE]...
   atyrode changelog [--json] [--record]
   atyrode apply-status [JOB] [--json] [--cancel]
   atyrode capabilities list [--json]
@@ -147,9 +147,9 @@ bootstrap). --preview-json carries the report under `disruption` with a
 fingerprint that binds host, both generations and every effect;
 --expected-disruption FINGERPRINT refuses to activate anything but that exact
 report, and --scope SCOPE:SERVICE (system, user or launchd) refuses any effect
-outside the services listed. Neither flag lifts a refusal: there is no
-argument that approves disrupting a protected service, and a refused switch
-is a deliberate maintenance on the machine itself. --candidate activates a
+outside the services listed. Neither flag lifts a refusal. For intentional
+SSH retirement at the local console, use --acknowledge-ssh-removal with the
+exact SSH-only blocked preview's sshRemovalFingerprint. --candidate activates a
 closure already built and copied here (the fleet's path) after the same
 reading. apply validates everything before building. Mutating Linux Home
 Manager applies run as manager-owned jobs rather than as children of the

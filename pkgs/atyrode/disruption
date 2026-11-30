@@ -121,6 +121,12 @@ STC_NEVER_RESTARTED = {
 }
 HM_GENERATION_SUFFIX = "-home-manager-generation"
 HM_UNITS_SUBDIR = os.path.join("home-files", ".config", "systemd", "user")
+SSH_LISTENER_UNITS = {"sshd.service", "sshd.socket", "sshd@.service"}
+SOCKET_OTHER_PORT_DIRECTIVES = {
+    "ListenDatagram", "ListenSequentialPacket", "ListenFIFO", "ListenSpecial",
+    "ListenNetlink", "ListenMessageQueue", "ListenUSBFunction",
+}
+SSH_KEYS_SUBDIR = os.path.join("etc", "ssh", "authorized_keys.d")
 
 
 class Unreadable(Exception):
@@ -215,7 +221,13 @@ def parse_unit_text(text, origin):
         key = key.strip()
         if not key:
             raise Unreadable(f"{origin}: empty key in {stripped!r}")
-        sections[current].setdefault(key, []).append(value.strip())
+        value = value.strip()
+        section = sections[current]
+        if current == "Socket" and not value and key in SOCKET_OTHER_PORT_DIRECTIVES:
+            # All Listen address directives share one list. Keep the reset
+            # in stream order, including when this text is a drop-in.
+            section.setdefault("ListenStream", []).append("")
+        section.setdefault(key, []).append(value)
     if pending:
         raise Unreadable(f"{origin}: unterminated line continuation")
     return sections
@@ -224,6 +236,16 @@ def parse_unit_text(text, origin):
 def unit_value(unit, section, key):
     values = unit.get(section, {}).get(key)
     return values[-1] if values else None
+
+
+def socket_listen_streams(unit):
+    streams = set()
+    for value in unit.get("Socket", {}).get("ListenStream", []):
+        if value:
+            streams.add(value)
+        else:
+            streams.clear()
+    return streams
 
 
 def unit_bool(unit, section, key, default):
@@ -497,6 +519,8 @@ class Report:
         self.effects = []
         self.reasons = []
         self.refusals = []
+        self.ssh_removals = []
+        self.ssh_listener_removals = set()
         self.current = ""
         self.candidate = ""
 
@@ -602,10 +626,20 @@ class Report:
             except Unreadable as error:
                 self.unknown(scope, name, str(error), user)
                 continue
+            if scope == "system" and engine == "stc" and name in SSH_LISTENER_UNITS and old is not None:
+                # Even an unloaded socket-activated listener matters to the next login.
+                if new is None:
+                    self.ssh_removals.append(f"system:{name} is removed or masked; this removes a declared OpenSSH access path")
+                    self.ssh_listener_removals.add(name)
+                elif name == "sshd.socket" and socket_listen_streams(old) - socket_listen_streams(new):
+                    self.ssh_removals.append("system:sshd.socket drops a declared ListenStream endpoint")
             if action is None:
                 continue
             protected = self.protected(scope, name, owners)
             reason = describe(engine, action)
+            if scope == "system" and name in self.ssh_listener_removals:
+                self.add(scope, name, action, True, reason, user)
+                continue
             if protected and self.sessions_survive(scope, name, action, old, new):
                 protected = False
                 reason = f"{reason}; KillMode={unit_value(new, 'Service', 'KillMode')} on both definitions keeps established sessions"
@@ -896,12 +930,32 @@ def darwin_hm_generations(system_dir):
 # --- the analyses per activation owner ----------------------------------------------
 
 
+def guard_nixos_ssh_keys(report, current, candidate):
+    def entries(directory, account):
+        path = os.path.join(directory, account)
+        if not is_file(path):
+            if os.path.lexists(path):
+                raise Unreadable(f"{path}: not a regular authorized-keys file")
+            return set()
+        return {
+            line.strip() for line in read_text(path).splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        }
+
+    old, new = (os.path.join(generation, SSH_KEYS_SUBDIR) for generation in (current, candidate))
+    for account in list_dir(old) or []:
+        if entries(old, account) - entries(new, account):
+            report.ssh_removals.append(f"system: OpenSSH authorized keys are removed for {account}")
+
+
 def analyze_nixos(report, current, candidate):
     old_etc = os.path.join(current, "etc", "systemd") if current else None
     new_etc = os.path.join(candidate, "etc", "systemd")
     if not is_dir(new_etc):
         report.unknown("system", "*", f"{new_etc}: the candidate carries no systemd tree")
         return
+    if current:
+        guard_nixos_ssh_keys(report, current, candidate)
     report.compare_systemd(
         "system",
         os.path.join(old_etc, "system") if old_etc else None,
@@ -996,7 +1050,7 @@ def analyze_darwin(report, current, candidate, user):
 # --- verdict ---------------------------------------------------------------------
 
 
-def fingerprint(report):
+def fingerprint(report, *, ssh_removal=False):
     material = json.dumps(
         {
             "host": report.host,
@@ -1006,6 +1060,7 @@ def fingerprint(report):
                 [e["scope"], e.get("user", ""), e["service"], e["action"], e["protected"]]
                 for e in report.effects
             ],
+            **({"sshRemovals": report.ssh_removals} if ssh_removal else {}),
         },
         sort_keys=True,
         separators=(",", ":"),
@@ -1027,7 +1082,8 @@ def finish(report):
     if status == "safe":
         for effect in report.effects:
             location = f"{where(effect['scope'], effect.get('user'))}:{effect['service']}"
-            if effect["protected"] and effect["action"] in ("stop", "restart", "reload"):
+            ssh_listener_removal = effect["scope"] == "system" and effect["service"] in report.ssh_listener_removals
+            if not ssh_listener_removal and effect["protected"] and effect["action"] in ("stop", "restart", "reload"):
                 status = "blocked"
                 report.reasons.append(f"{location} is a protected service and this would {effect['action']} it")
             elif report.scopes is not None and effect["action"] != "keep" and not in_scope(effect, report.scopes):
@@ -1036,6 +1092,11 @@ def finish(report):
         if report.refusals:
             status = "blocked"
             report.reasons.extend(report.refusals)
+    acknowledgeable = status == "safe" and report.scopes is None and bool(report.ssh_removals)
+    if report.ssh_removals:
+        if status == "safe":
+            status = "blocked"
+        report.reasons.extend(report.ssh_removals)
     document = {
         "schemaVersion": SCHEMA_VERSION,
         "status": status,
@@ -1045,6 +1106,8 @@ def finish(report):
         "effects": report.effects,
         "reasons": report.reasons,
     }
+    if acknowledgeable:
+        document["sshRemovalFingerprint"] = fingerprint(report, ssh_removal=True)
     return document
 
 

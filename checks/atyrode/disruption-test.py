@@ -9,6 +9,20 @@ import tempfile
 
 
 analyzer = sys.argv[1]
+enforcer = sys.argv[2]
+
+
+def enforce(document, acknowledge=""):
+    return subprocess.run(
+        ["bash", "-ec", '''
+          die() { exit "$1"; }
+          log_event() { :; }
+          EX_DATAERR=65 EX_UNAVAILABLE=69
+          source "$1"
+          disruption_enforce "$2" "" /fixture/generation "$3"
+        ''', "fixture", enforcer, json.dumps(document), acknowledge],
+        check=False,
+    ).returncode
 
 
 def unit(executable, machine="dev-01", owner=None):
@@ -240,6 +254,71 @@ with tempfile.TemporaryDirectory(prefix="disruption-contract-") as directory:
     (new_system / ssh).unlink()
     assert report(old_system, new_system, "nixos")["status"] == "blocked"
     (old_system / ssh).unlink()
+
+    # Socket-activated WSL has no sshd.service. The template can be inactive
+    # normally; that must not clear a refusal to remove the next login path.
+    socket = "etc/systemd/system/sshd.socket"
+    template = "etc/systemd/system/sshd@.service"
+    keys = "etc/ssh/authorized_keys.d/alex"
+    for system in (old_system, new_system):
+        put(system, socket, "[Socket]\nListenStream=22\nAccept=yes\n")
+        put(system, template, "[Service]\nExecStart=/fixture/sshd -i\n")
+        put(system, keys, "ssh-ed25519 retained\nssh-ed25519 removed\n")
+    manager_answer("print('LoadState=loaded\\nActiveState=inactive')")
+    assert report(old_system, new_system, "nixos-wsl", extra=runtime)["status"] == "safe"
+    for path in (socket, template):
+        (new_system / path).unlink()
+        removal = report(old_system, new_system, "nixos-wsl", extra=runtime)
+        assert removal["status"] == "blocked" and not removal["fingerprint"], removal
+        assert any(Path(path).name in reason for reason in removal["reasons"]), removal
+        (new_system / path).symlink_to("/dev/null")
+        assert report(old_system, new_system, "nixos-wsl", extra=runtime)["status"] == "blocked"
+        (new_system / path).unlink()
+        put(new_system, path, (old_system / path).read_text())
+    put(new_system, socket, "[Socket]\nListenStream=2222\nAccept=yes\n")
+    endpoint_removed = report(old_system, new_system, "nixos-wsl", extra=runtime)
+    assert endpoint_removed["status"] == "blocked", endpoint_removed
+    assert any("ListenStream endpoint" in reason for reason in endpoint_removed["reasons"]), endpoint_removed
+    put(new_system, socket, "[Socket]\nListenStream=22\nListenStream=2222\nAccept=yes\n")
+    assert report(old_system, new_system, "nixos-wsl", extra=runtime)["status"] == "safe"
+    reset = put(new_system, f"{socket}.d/reset.conf", "[Socket]\nListenStream=\nListenStream=2222\n")
+    assert report(old_system, new_system, "nixos-wsl", extra=runtime)["status"] == "blocked"
+    reset.write_text("[Socket]\nListenStream=22\nListenDatagram=\nListenStream=2222\n")
+    assert report(old_system, new_system, "nixos-wsl", extra=runtime)["status"] == "blocked"
+    reset.write_text("[Socket]\nListenDatagram=\nListenStream=22\n")
+    assert report(old_system, new_system, "nixos-wsl", extra=runtime)["status"] == "safe"
+    reset.unlink()
+    reset.parent.rmdir()
+    put(new_system, socket, (old_system / socket).read_text())
+
+    put(new_system, keys, "ssh-ed25519 retained\n")
+    fewer_keys = report(old_system, new_system, "nixos-wsl", extra=runtime)
+    assert fewer_keys["status"] == "blocked" and not fewer_keys["fingerprint"], fewer_keys
+    assert any("authorized keys are removed for alex" in reason for reason in fewer_keys["reasons"]), fewer_keys
+    assert "ssh-ed25519 removed" not in json.dumps(fewer_keys), fewer_keys
+    ack = fewer_keys["sshRemovalFingerprint"]
+    assert len(ack) == 64 and enforce(fewer_keys) == 69
+    assert enforce(fewer_keys, ack) == 0
+    assert enforce(fewer_keys, "0" * 64) == 65
+    key_old, key_new = root / "old-key-only", root / "new-key-only"
+    for system in (key_old, key_new):
+        put(system, socket, (old_system / socket).read_text())
+    put(key_old, keys, "ssh-ed25519 retired\n")
+    unscoped_keys = report(key_old, key_new, "nixos-wsl", extra=runtime)
+    scoped = report(key_old, key_new, "nixos-wsl", scope="system:sshd.socket", extra=runtime)
+    assert scoped["status"] == "blocked" and not scoped["effects"], scoped
+    assert "sshRemovalFingerprint" not in scoped, scoped
+    assert enforce(scoped, unscoped_keys["sshRemovalFingerprint"]) == 65
+    (new_system / keys).unlink()
+    all_keys = report(old_system, new_system, "nixos-wsl", extra=runtime)
+    assert all_keys["status"] == "blocked", all_keys
+    restored = report(new_system, old_system, "nixos-wsl", extra=runtime)
+    assert restored["status"] == "safe" and enforce(restored, ack) == 65, restored
+    for path in (socket, template):
+        (new_system / path).unlink()
+        (old_system / path).unlink()
+    (old_system / keys).unlink()
+
     put(candidate, agent, unit(new_exe, owner=True))
     embedded = report(old_system, new_system, "nixos")
     assert embedded["status"] == "blocked", embedded

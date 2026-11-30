@@ -60,6 +60,16 @@ live user manager proves it; an inaccessible manager is unknown, not evidence
 of absence. Owner-to-transport role changes refuse while the old owner remains
 loaded, even if this activation would retain it, because the next activation
 must not inherit permission to kill a process that still owns sessions.
+Removing or masking NixOS OpenSSH listener units, dropping a socket's listen
+endpoint, or revoking NixOS-managed SSH authorized keys refuses even if no SSH
+service is currently running: the next login could be lost.
+
+For an intentional retirement, run `atyrode apply HOST --ref REV --preview-json`
+at the local console and inspect `.disruption.reasons`. If this is an SSH-only
+refusal, it has an `.disruption.sshRemovalFingerprint`. Run
+`atyrode apply HOST --ref REV --acknowledge-ssh-removal FINGERPRINT` with that
+exact value instead of `--expected-disruption`. Scoped applies, an unrelated
+refusal, unknown impact, or a changed generation cannot be acknowledged this way.
 
 Context rendering re-enters the inspected candidate's CLI, never an unrelated
 global profile. These checks prevent accidental disruption through supported

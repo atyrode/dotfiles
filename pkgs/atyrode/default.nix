@@ -317,7 +317,9 @@ stdenvNoCC.mkDerivation {
       --replace-fail '@tools@' '${tools}' \
       --replace-fail '@windows_packages@' '${windowsPackageInventory}' \
       --replace-fail '@windows_tern_settings_exe@' '${
-        lib.optionalString (buildsTernTunnel || enableTestHooks) (lib.getExe ternSettings)
+        lib.optionalString (
+          buildsTernTunnel || enableTestHooks
+        ) "${ternSettings}/libexec/atyrode/tern-settings-windows"
       }' \
       --replace-fail '@windows_tunnel_exe@' "$out/libexec/atyrode/windows/tern-tunnel.exe"
     wrapProgram "$out/bin/atyrode" \

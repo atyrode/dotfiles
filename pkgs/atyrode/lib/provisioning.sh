@@ -399,6 +399,27 @@ provision_machine_key() { # repo
   say "review the commit clan made in $checkout, then push it; apply on $host places the key"
 }
 
+cmd_archive() {
+  [[ $# == 1 && "$1" == push ]] || die "$EX_USAGE" "usage: atyrode archive push"
+
+  local user root program
+  user="$(actual_user)"
+  for root in "$(current_system_link)" "$(home_manager_gcroot "$user")"; do
+    [[ -e "$root" ]] || continue
+    root="$(readlink -f "$root")"
+    if program="$(profile_helper "$root" "$user" archive-push)"; then
+      exec "$program"
+    fi
+  done
+
+  # Portable profiles do not ship an archive helper or receive archive vars.
+  if [[ ! -f "${XDG_CONFIG_HOME:-$HOME/.config}/omp-session-archive/restic.env" ]]; then
+    printf "Session archive: not configured; run 'atyrode apply' to set this machine up\n" >&2
+    return 0
+  fi
+  die "$EX_UNAVAILABLE" "the active generation has no session archive helper; run 'atyrode apply' to update it"
+}
+
 # Arm the hourly archive timer once activation has placed the archive
 # environment. modules/shared/omp-session-archive.nix gates the timer with a
 # ConditionPathExists on that file so that an unconfigured machine never

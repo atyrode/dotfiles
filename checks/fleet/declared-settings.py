@@ -208,10 +208,10 @@ def combined_confirmation(root):
     config.parent.mkdir(parents=True)
     config.write_text('{"theme":"fixture","local":"keep"}')
     candidate = root / "candidate"
-    bin_dir = candidate / "home-path/bin"
-    bin_dir.mkdir(parents=True)
-    (bin_dir / "atyrode-omp-settings").symlink_to(omp_exe)
-    (bin_dir / "atyrode-tern-settings").symlink_to(tern_exe)
+    helpers = candidate / "home-path/libexec/atyrode"
+    helpers.mkdir(parents=True)
+    (helpers / "omp-settings").symlink_to(omp_exe)
+    (helpers / "tern-settings").symlink_to(tern_exe)
     shell = f'''set -euo pipefail
 source {shlex.quote(str(apply_lib.with_name('narrate.sh')))}
 source {shlex.quote(str(apply_lib))}

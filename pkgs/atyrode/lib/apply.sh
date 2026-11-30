@@ -36,23 +36,31 @@ apply_scratch_cleanup() {
   [[ -z "${candidate_link:-}" ]] || rm -f -- "$candidate_link"
 }
 
-# Settings helpers are selected from the inspected closure, never $PATH.
+# Helpers are selected from the inspected or active generation, never $PATH.
+profile_helper() { # generation user helper
+  local root="$1" user="$2" name="$3" profile program
+  for profile in "$root/home-path" "$root/etc/profiles/per-user/$user" "$root/sw"; do
+    program="$profile/libexec/atyrode/$name"
+    if [[ -x "$program" ]]; then
+      printf '%s\n' "$program"
+      return 0
+    fi
+  done
+  return 1
+}
+
 # The arrays and change report belong to the enclosing apply_config call.
 settings_plan() { # candidate user
-  local root="$1" user="$2" source bin program plan
+  local root="$1" user="$2" source program plan
   for source in omp tern; do
-    for bin in "$root/home-path/bin" "$root/etc/profiles/per-user/$user/bin" "$root/sw/bin"; do
-      program="$bin/atyrode-$source-settings"
-      [[ -x "$program" ]] || continue
-      if plan="$("$program" plan --json)"; then
-        settings_programs+=("$program")
-        settings_plans+=("$plan")
-        settings_append_changes "$plan" "$source"
-      else
-        settings_failed=1
-      fi
-      break
-    done
+    program="$(profile_helper "$root" "$user" "$source-settings")" || continue
+    if plan="$("$program" plan --json)"; then
+      settings_programs+=("$program")
+      settings_plans+=("$plan")
+      settings_append_changes "$plan" "$source"
+    else
+      settings_failed=1
+    fi
   done
 }
 

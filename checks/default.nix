@@ -279,6 +279,7 @@ let
     agent-tools-terminal-viewing = import ./atyrode/agent-terminal-viewing.nix { inherit pkgs; };
     omp-session-archive = import ./atyrode/omp-session-archive.nix {
       inherit lib pkgs;
+      atyrode = systemDoctorAtyrode;
       clanMachine = canonicalNixosConfigs.dev-01.config;
       darwinMachine = canonicalDarwinConfigs.macbook.config;
     };

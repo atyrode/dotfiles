@@ -49,7 +49,6 @@ pkgs.runCommand "check-omp-git-hooks"
       pkgs.gitMinimal
       pkgs.gnused
       pkgs.jq
-      pkgs.omp-settings
     ];
   }
   ''
@@ -72,7 +71,7 @@ pkgs.runCommand "check-omp-git-hooks"
     printf '%s\n' fixture >> tracked
     mkdir -p .omp/extensions
 
-    atyrode-omp-settings apply
+    ${pkgs.omp-settings}/libexec/atyrode/omp-settings apply
     cp ${./omp-git-hooks-provider.ts} .omp/extensions/git-hooks-fixture.ts
     cp ${commands} "$TMPDIR/commands.json"
     if ! env -i HOME="$HOME" PATH="$PATH" TMPDIR="$TMPDIR" \

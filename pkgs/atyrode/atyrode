@@ -92,6 +92,7 @@ Usage:
   atyrode apply [HOST] [--ref REF | --repo PATH | --candidate STOREPATH] [--git-auth-mode ssh|https-gh] [--plan|--dry-run|--preview-json] [--json] [--restart-shell] [--expected-disruption FINGERPRINT | --acknowledge-ssh-removal FINGERPRINT] [--scope SCOPE:SERVICE]...
   atyrode changelog [--json] [--record]
   atyrode apply-status [JOB] [--json] [--cancel]
+  atyrode archive push
   atyrode capabilities list [--json]
   atyrode capabilities show [HOST] [--json]
   atyrode runtime list [--json]
@@ -135,6 +136,8 @@ the revision this CLI was built from and the head of main, and whether CI has
 passed that head. An hourly timer runs it with --record, and every new shell
 prints one line from that record until the update is taken; nothing is ever
 activated without an operator running apply.
+archive push runs one foreground archive of this machine's agent session
+history. With no archive configuration it prints a note and exits successfully.
 apply builds the candidate closure first, then reads it against the generation
 this machine runs -- every systemd unit, including the Home Manager units a
 system generation embeds, and every launchd plist -- and reports what the
@@ -263,6 +266,7 @@ main() {
     changelog) cmd_changelog "$@" ;;
     __update-notice) changelog_shell_notice ;;
     apply-status) cmd_apply_status "$@" ;;
+    archive) cmd_archive "$@" ;;
     __apply-job) run_apply_job_worker "$@" ;;
     __converge-notice) converge_shell_notice ;;
     clean) cmd_clean "$@" ;;

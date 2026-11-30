@@ -1,4 +1,5 @@
 {
+  atyrode,
   lib,
   pkgs,
   clanMachine,
@@ -45,7 +46,7 @@ let
       linuxHome.xdg.configFile."omp-session-archive/restic.env".source.buildCommand;
 
   # The very script the units run, built for the runner's own system.
-  push = import ../../modules/shared/omp-session-archive-push.nix {
+  push = import ../../modules/shared/archive-push.nix {
     inherit lib pkgs;
     machine = "fixture-host";
   };
@@ -59,7 +60,13 @@ pkgs.runCommand "check-omp-session-archive"
     ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.systemd ];
   }
   ''
-    script=${lib.getExe push}
+    script=${push}/libexec/atyrode/archive-push
+    export _ATYRODE_TEST_CURRENT_SYSTEM="$TMPDIR/generation" _ATYRODE_TEST_USER=fixture
+    helpers="$_ATYRODE_TEST_CURRENT_SYSTEM/etc/profiles/per-user/fixture/libexec/atyrode"
+    mkdir -p "$helpers"
+    ln -s "$script" "$helpers/archive-push"
+    archive() { ${atyrode}/bin/atyrode archive push; }
+    ${atyrode}/bin/atyrode --help | grep -x '  atyrode archive push'
 
     # Append-only, and never the one that creates: a repository is made once, by
     # hand, because a mistyped locator would silently become a second, empty
@@ -75,7 +82,8 @@ pkgs.runCommand "check-omp-session-archive"
     (
       export HOME="$TMPDIR/unconfigured-home"
       mkdir -p "$HOME"
-      "$script"
+      archive 2>"$TMPDIR/not-configured"
+      grep -Fx "Session archive: not configured; run 'atyrode apply' to set this machine up" "$TMPDIR/not-configured"
       test ! -e "$HOME/.local/state/omp-session-archive/last-success"
     )
 
@@ -94,15 +102,18 @@ pkgs.runCommand "check-omp-session-archive"
     RESTIC_PASSWORD_FILE='$TMPDIR/push-password'
     ENV
       # Not initialised: the push must fail loudly and record no success.
-      if "$script" 2>/dev/null; then
-        echo 'the push succeeded against a repository nobody created' >&2
+      status=0
+      archive 2>"$TMPDIR/push-failure" || status=$?
+      if [[ "$status" != 10 ]]; then
+        cat "$TMPDIR/push-failure" >&2
+        echo "expected restic's repository-not-found exit status 10, got $status" >&2
         exit 1
       fi
       test ! -e "$XDG_STATE_HOME/omp-session-archive/last-success"
       test ! -e "$TMPDIR/push-repo"
 
       RESTIC_REPOSITORY="$TMPDIR/push-repo" RESTIC_PASSWORD_FILE="$TMPDIR/push-password" restic init --quiet >/dev/null
-      "$script"
+      archive
       test -s "$XDG_STATE_HOME/omp-session-archive/last-success"
       export RESTIC_REPOSITORY="$TMPDIR/push-repo" RESTIC_PASSWORD_FILE="$TMPDIR/push-password"
       restic snapshots --json --tag omp-sessions |
@@ -117,8 +128,8 @@ pkgs.runCommand "check-omp-session-archive"
     test ${lib.escapeShellArg (lib.concatStringsSep " " service.Unit.After)} = 'network.target'
     test ${if service ? Install then "1" else "0"} = 0
     case ${lib.escapeShellArg (inspect execStart)} in
-      /nix/store/*-omp-session-archive-push/bin/omp-session-archive-push) ;;
-      *) echo 'the service does not run omp-session-archive-push' >&2; exit 1 ;;
+      /nix/store/*-archive-push/libexec/atyrode/archive-push) ;;
+      *) echo 'the service does not run the session archive helper' >&2; exit 1 ;;
     esac
     case ${lib.escapeShellArg (inspect execStart)} in
       *babel*) echo 'the service names babel' >&2; exit 1 ;;
@@ -176,8 +187,8 @@ pkgs.runCommand "check-omp-session-archive"
     # gate on, so the wrapper's own check of the environment file is the gate.
     test ${lib.escapeShellArg (toString darwinAgent.enable)} = 1
     case ${lib.escapeShellArg (inspect (builtins.head darwinAgent.config.ProgramArguments))} in
-      /nix/store/*-omp-session-archive-push/bin/omp-session-archive-push) ;;
-      *) echo 'the launchd agent does not run omp-session-archive-push' >&2; exit 1 ;;
+      /nix/store/*-archive-push/libexec/atyrode/archive-push) ;;
+      *) echo 'the launchd agent does not run the session archive helper' >&2; exit 1 ;;
     esac
     test ${lib.escapeShellArg (toString darwinAgent.config.StartInterval)} = 3600
     test ${lib.escapeShellArg (toString darwinAgent.config.RunAtLoad)} = 1

@@ -8,7 +8,7 @@
 }:
 
 let
-  name = "atyrode-tern-settings" + lib.optionalString (platform == "windows") "-windows";
+  name = "tern-settings" + lib.optionalString (platform == "windows") "-windows";
   plugin = fetchFromGitHub {
     owner = "atyrode";
     repo = "tern-omp-quota";
@@ -33,9 +33,9 @@ in
     exec ${python3.interpreter} ${sources}/tern.py --platform ${platform} \
       --settings ${./settings.json} --plugin ${plugin} "$@"
   '';
-  meta.mainProgram = name;
 }).overrideAttrs
   (previous: {
+    destination = "/libexec/atyrode/${name}";
     passthru = (previous.passthru or { }) // {
       inherit bundle;
     };

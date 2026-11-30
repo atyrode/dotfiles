@@ -10,9 +10,7 @@ let
   platform = if pkgs.stdenv.hostPlatform.isDarwin then "darwin" else "linux";
   tern = pkgs.callPackage ../../modules/home/tern/package.nix { inherit platform; };
   home = name: hostConfigs.${name}.config.home-manager.users.${hosts.${name}.username}.home;
-  hasTern =
-    name:
-    builtins.any (pkg: (pkg.meta.mainProgram or "") == "atyrode-tern-settings") (home name).packages;
+  hasTern = name: builtins.any (pkg: lib.getName pkg == "tern-settings") (home name).packages;
   python = pkgs.python3.withPackages (ps: [ ps.ruamel-yaml ]);
 in
 assert lib.assertMsg (
@@ -30,7 +28,8 @@ pkgs.runCommand "check-declared-settings"
     ];
   }
   ''
-    python3 ${./declared-settings.py} ${tern.bundle} ${lib.getExe pkgs.omp-settings} ${lib.getExe tern} \
+    python3 ${./declared-settings.py} ${tern.bundle} ${pkgs.omp-settings}/libexec/atyrode/omp-settings \
+      ${tern}/libexec/atyrode/tern-settings \
       ${../../pkgs/atyrode/lib}/apply.sh
     touch "$out"
   ''

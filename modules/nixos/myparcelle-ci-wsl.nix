@@ -13,12 +13,53 @@ let
   maxSlots = config.services.myparcelle-ci-wsl.maxSlots;
   prefix = "myparcelle-ci-wsl";
   operator = "alex";
+  remoteOperator = "wsl-ci-toggle";
+  overlay = import ../../fleet/wsl-tern-host.nix;
+  controllerPrefix = lib.removeSuffix "\n" (
+    builtins.readFile ../../vars/per-machine/dev-01/wireguard-network-fleet/prefix/value
+  );
+  controllerAddress = "${controllerPrefix}::1";
+  remotePublicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM9Pytwz9LinW9BH+T78GUFuQh+Ztx1mSOCu8aI3qvLj dev-01-wsl-ci-toggle";
+  remoteCommand = "/run/current-system/sw/bin/ci-burst-remote";
+  remoteIngress = "wsl-ci-toggle-ingress";
+  remoteRequires = [
+    "wireguard-${overlay.interface}.service"
+    "${remoteIngress}.service"
+  ];
+  remoteIngressRules = pkgs.writeText "${remoteIngress}.nft" ''
+    add table inet wsl_ci_toggle
+    flush table inet wsl_ci_toggle
+    table inet wsl_ci_toggle {
+      chain input {
+        type filter hook input priority -150; policy accept;
+        iifname "${overlay.interface}" ip6 saddr ${controllerAddress} ip6 daddr ${overlay.address} tcp dport 22 accept
+        tcp dport 22 drop
+      }
+    }
+  '';
   toggleOperations = [
     "on"
     "off"
     "status"
   ];
   toggleAction = verb: "org.atyrode.ci-burst.${verb}";
+  remoteToggle = pkgs.writeShellApplication {
+    name = "ci-burst-remote";
+    runtimeInputs = [ pkgs.util-linux ];
+    text = ''
+      case "''${SSH_ORIGINAL_COMMAND:-}" in
+        on|off|status)
+          logger -t ci-burst-remote -- "request: $SSH_ORIGINAL_COMMAND"
+          exec /run/current-system/sw/bin/ci-burst "$SSH_ORIGINAL_COMMAND"
+          ;;
+        *)
+          logger -t ci-burst-remote -- 'refused: unsupported or missing command'
+          echo 'Only on, off, and status are available on this SSH endpoint.' >&2
+          exit 64
+          ;;
+      esac
+    '';
+  };
   tokenFile = "/run/secrets/vars/myparcelle-ci-github-token/token";
   reported = config.clan.core.vars.generators.myparcelle-ci-github-token.files.token.path;
   inherit (import ./myparcelle-ci-images.nix) runnerImage dindImage;
@@ -385,6 +426,55 @@ in
       }
     ];
   };
+  users.groups.${remoteOperator} = { };
+  users.users.${remoteOperator} = {
+    isSystemUser = true;
+    group = remoteOperator;
+    shell = pkgs.bash;
+    openssh.authorizedKeys.keys = [
+      ''restrict,from="${controllerAddress}/128",command="${remoteCommand}" ${remotePublicKey}''
+    ];
+  };
+
+  services.openssh = {
+    enable = true;
+    openFirewall = false;
+    listenAddresses = [
+      {
+        addr = "[${overlay.address}]";
+        port = 22;
+      }
+    ];
+    authorizedKeysFiles = lib.mkForce [ "/etc/ssh/authorized_keys.d/%u" ];
+    settings = {
+      AllowUsers = [ "${remoteOperator}@${controllerAddress}/128" ];
+      AuthenticationMethods = "publickey";
+      PasswordAuthentication = false;
+      KbdInteractiveAuthentication = false;
+      PermitRootLogin = "no";
+      PermitTTY = false;
+      PermitUserRC = false;
+      PermitUserEnvironment = false;
+      DisableForwarding = true;
+      ForceCommand = remoteCommand;
+    };
+  };
+  # WSL disables the standard firewall and udev-backed device units. Bind
+  # sshd to the WireGuard service and a standalone ingress rule instead.
+  systemd.services.sshd = {
+    bindsTo = remoteRequires;
+    after = remoteRequires;
+    wantedBy = remoteRequires;
+  };
+  systemd.services.${remoteIngress} = {
+    description = "Admit the WSL CI toggle only from dev-01 over fleet WireGuard";
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      ExecStart = "${lib.getExe pkgs.nftables} -f ${remoteIngressRules}";
+      ExecReload = "${lib.getExe pkgs.nftables} -f ${remoteIngressRules}";
+    };
+  };
 
   security.polkit = {
     enable = true;
@@ -393,7 +483,7 @@ in
       polkit.addRule(function(action, subject) {
         ${lib.concatMapStringsSep "\n" (verb: ''
           if (action.id === "${toggleAction verb}") {
-            return subject.user === "${operator}" && action.lookup("program") === "${lib.getExe toggles.${verb}}"
+            return (subject.user === "${operator}" || subject.user === "${remoteOperator}") && action.lookup("program") === "${lib.getExe toggles.${verb}}"
               ? polkit.Result.YES : polkit.Result.NO;
           }
         '') toggleOperations}
@@ -403,6 +493,7 @@ in
 
   environment.systemPackages = [
     manager
+    remoteToggle
     togglePolicy
   ];
   systemd.tmpfiles.rules = [

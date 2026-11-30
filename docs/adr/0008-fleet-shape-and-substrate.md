@@ -245,6 +245,10 @@ deployment need. The guest runs no OpenSSH server, authorizes no SSH login
 keys, and advertises no Clan deployment target. Its overlay address and
 separately authorized private Tern endpoint remain.
 
+The later CI-only exception allows a single, dev-01-bound forced SSH command
+for burst `on`, `off`, and `status`. It does not restore SSH login, Windows
+administration, or Clan deployment.
+
 ### Presentation
 
 *(amended 2026-09-06)* The Go terminal interface that bare `atyrode` used to

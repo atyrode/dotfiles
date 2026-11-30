@@ -117,12 +117,27 @@ windows_tern_settings() { # plan|apply [expected fingerprint]
   jq -nc --arg mode "$mode" '{status:"unknown",mode:$mode,detail:"could not read or apply the interactive Windows user profile; check WSL interop and Tern settings.json"}'
 }
 
-windows_with_native() {
-  jq -c --argjson tunnel "$2" --argjson settings "$3" '
+# A terminal without the Windows administrator token cannot read or change the
+# protected tunnel or its profile; the rest of the native phase does not need
+# it. That unchecked tunnel stays "inspect" so it is never mistaken for a
+# verified one. Without the declared WireGuard client the retained identity
+# cannot be vetted before packages change, so only an elevated run may proceed.
+windows_tunnel_skip_note() {
+  printf '%s' 'Windows tunnel not checked: this terminal is not elevated. To verify or change the tunnel, open Windows Terminal as Administrator, run `wsl -d atyrode-nixos`, then `atyrode apply wsl`.'
+}
+
+windows_unelevated_refusal() {
+  printf '%s' 'this terminal is not elevated and the WireGuard client is not installed. Open Windows Terminal as Administrator, run `wsl -d atyrode-nixos`, then run `atyrode apply wsl` again.'
+}
+
+windows_with_native() { # plan tunnel settings [tunnel skipped: true|false]
+  jq -c --argjson tunnel "$2" --argjson settings "$3" --argjson skipped "${4:-false}" '
     .tunnel = $tunnel | .settings = $settings
     | .ready = (all(.packages[]; .status != "blocked") and ($tunnel.status != "blocked" and $tunnel.status != "unknown"))
-    | .canApply = (.ready and ($tunnel.status as $status | ["missing","change","configured"] | index($status) != null))
-    | .nativeConverged = (all(.packages[]; .status == "installed") and $tunnel.status == "configured")
+    | .canApply = (.ready and ((["missing","change","configured"] | index($tunnel.status) != null)
+      or ($tunnel.status == "inspect" and any(.packages[]; .id == "WireGuard.WireGuard" and .status == "installed"))))
+    | .nativeConverged = (all(.packages[]; .status == "installed")
+      and ($tunnel.status == "configured" or ($skipped and $tunnel.status == "inspect")))
     | .settingsConverged = ($settings.status == "readable"
       and ($settings.mode == "apply" or ($settings.changes | length == 0)))
     | .enrollmentPending = ($tunnel.publicKey != null and
@@ -268,7 +283,7 @@ windows_install_package() { # winget package
 }
 
 windows_reconcile() {
-  local action="$1" host="$2" json="$3" plan winget package tunnel settings final repair_package
+  local action="$1" host="$2" json="$3" plan winget package tunnel settings final repair_package tunnel_skipped=false
   # Omission leaves review to this command. An explicit empty fingerprint
   # means the caller declined or had no readable settings to review.
   local expected="${4:-}" changes
@@ -303,6 +318,10 @@ windows_reconcile() {
     fi
   fi
   if ! jq -e '.canApply' <<<"$plan" >/dev/null; then
+    # Without elevation the retained profile is unread; with no WireGuard
+    # client the identity cannot be vetted before packages change.
+    ! jq -e '.ready and .tunnel.status == "inspect"' <<<"$plan" >/dev/null ||
+      printf 'atyrode: %s\n' "$(windows_unelevated_refusal)" >&2
     windows_emit "$plan" "$json"
     return "$EX_UNAVAILABLE"
   fi
@@ -318,12 +337,20 @@ windows_reconcile() {
       return "$EX_UNAVAILABLE"
     fi
   fi
-  # Do not replace Apply's proof with a Plan that lacks permission to read
-  # protected state. In particular, "inspect" never proves convergence.
-  tunnel="$(windows_tunnel Apply)"
+  # Only the tunnel needs the administrator token, and "inspect" in the
+  # latest Plan means this terminal lacks it: report the tunnel as not
+  # checked rather than asking the helper for protected state or a change.
+  # Any other status keeps Apply's own proof, since "inspect" from Apply
+  # after a readable Plan still never proves convergence.
+  if jq -e '.tunnel.status == "inspect"' <<<"$plan" >/dev/null; then
+    tunnel="$(jq -c '.tunnel' <<<"$plan")"
+    tunnel_skipped=true
+  else
+    tunnel="$(windows_tunnel Apply)"
+  fi
   settings="$(jq -c '.settings' <<<"$plan")"
   # Always finish package and tunnel reconciliation before touching settings.
-  if jq -e '.status == "configured"' <<<"$tunnel" >/dev/null; then
+  if [[ "$tunnel_skipped" == true ]] || jq -e '.status == "configured"' <<<"$tunnel" >/dev/null; then
     if [[ $# == 3 ]] && jq -e '.status == "readable"' <<<"$settings" >/dev/null; then
       changes="$(jq -c '.changes' <<<"$settings")"
       if settings_confirm "$changes"; then
@@ -334,8 +361,9 @@ windows_reconcile() {
       settings="$(windows_tern_settings apply "$expected")"
     fi
   fi
-  final="$(windows_with_native "$plan" "$tunnel" "$settings")"
+  final="$(windows_with_native "$plan" "$tunnel" "$settings" "$tunnel_skipped")"
   windows_emit "$final" "$json"
+  [[ "$tunnel_skipped" != true || "$json" == 1 ]] || printf 'atyrode: %s\n' "$(windows_tunnel_skip_note)" >&2
   jq -e '.ready' <<<"$final" >/dev/null || return "$EX_UNAVAILABLE"
   jq -e '.nativeConverged' <<<"$final" >/dev/null || return "$EX_SOFTWARE"
   jq -e '.settings.status != "unknown"' <<<"$final" >/dev/null || return "$EX_UNAVAILABLE"

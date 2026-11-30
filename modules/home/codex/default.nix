@@ -14,7 +14,7 @@
       export AGENT_TOOLS_DRY_RUN=1
     fi
     if ! ${pkgs.codex-seed}/libexec/atyrode/codex-seed apply; then
-      echo "warning: codex config seeding failed; its one-time marker lives under ~/.local/state/atyrode/codex-seed" >&2
+      echo "warning: codex config seeding failed; its one-time marker lives under ''${XDG_STATE_HOME:-$HOME/.local/state}/atyrode/codex-seed" >&2
     fi
   '';
 }

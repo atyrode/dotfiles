@@ -70,8 +70,30 @@ settings_append_changes() { # plan source
 }
 
 settings_print_changes() {
-  jq -r '.[] | "  \(if .source then "[\(.source)] " else "" end)\(.key): \(.live // "(absent)") -> \(.declared)"' \
-    <<<"$1" >&2
+  jq -r '
+    def array_value: try fromjson catch null | if type == "array" then . else null end;
+    # Cancel one occurrence at a time so duplicates and source order survive.
+    def list_diff($live; $declared):
+      reduce $live[] as $entry ({removed: [], added: $declared};
+        .added as $added
+        | (first(range(0; $added | length) | select($added[.] == $entry)) // null) as $i
+        | if $i == null then .removed += [$entry] else del(.added[$i]) end);
+    .[] | "  \(if .source then "[\(.source)] " else "" end)\(.key): " as $label
+    | (.live | array_value) as $live | (.declared | array_value) as $declared
+    | if $live == null or $declared == null then
+        "\($label)\(.live // "(absent)") -> \(.declared)"
+      else
+        list_diff($live; $declared)
+        | if (.removed | length) == 0 and (.added | length) == 0 then
+            if $live == $declared then "\($label)entries changed (no visible difference)"
+            else "\($label)entries reordered" end
+          else
+            "\($label)\(.removed | length) of \($live | length) entries removed; \(.added | length) added",
+            (.removed[] | "      - \(tojson)"),
+            (.added[] | "      + \(tojson)")
+          end
+      end
+  ' <<<"$1" >&2
 }
 
 settings_dialog() {
@@ -601,16 +623,30 @@ apply_config() {
     local readiness_field=canApply
     [[ "$dry" == 0 ]] || readiness_field=ready
     if ! jq -e --arg field "$readiness_field" '.[$field] == true' <<<"$windows_preflight" >/dev/null; then
+      local step_reason='native Windows readiness was not established'
+      local refusal='candidate Windows preflight refused; nothing was activated'
+      # Refused solely because a non-elevated terminal cannot vet the tunnel
+      # profile before the missing WireGuard client would be installed.
+      if jq -e '.ready and .tunnel.status == "inspect"' <<<"$windows_preflight" >/dev/null; then
+        step_reason="$(windows_unelevated_refusal)"
+        refusal="candidate Windows preflight refused; nothing was activated: $step_reason"
+      fi
       if [[ "$preview_json" == 1 ]]; then
         jq -c '. + {windowsTransactional:false}' <<<"$output"
       else
         [[ "$json" == 0 ]] || printf '%s\n' "$output"
-        step_fail 'native Windows readiness was not established'
+        step_fail "$step_reason"
       fi
-      die "$EX_UNAVAILABLE" "candidate Windows preflight refused; nothing was activated"
+      die "$EX_UNAVAILABLE" "$refusal"
     fi
     if [[ "$preview_json" == 0 ]]; then
-      step_ok
+      # A terminal without the Windows administrator token still applies:
+      # only the protected tunnel is unchecked, and the native phase says so.
+      if jq -e '.tunnel.status == "inspect"' <<<"$windows_preflight" >/dev/null; then
+        step_ok 'tunnel not checked: this terminal is not elevated'
+      else
+        step_ok
+      fi
     fi
   fi
 
@@ -791,11 +827,21 @@ apply_config() {
       step_fail 'the non-transactional Windows phase did not complete'
       die "$EX_SOFTWARE" "NixOS activation succeeded, but the non-transactional Windows phase failed; rerun 'atyrode windows apply'"
     elif [[ "$windows_status" != 0 ]]; then
-      step_fail 'native packages and tunnel converged, but Tern settings did not'
+      if jq -e '.tunnel.status == "inspect"' <<<"$windows_result" >/dev/null; then
+        step_fail 'native packages converged and the tunnel was not checked, but Tern settings did not'
+      else
+        step_fail 'native packages and tunnel converged, but Tern settings did not'
+      fi
       apply_status="$EX_SOFTWARE"
     else
       jq -e '.enrollmentPending' <<<"$windows_result" >/dev/null && tern_enrollment_pending=1
-      step_ok
+      # Unchecked, not unverified-and-refused: nothing declared was refused,
+      # so this is a skip like any other and the apply stays complete.
+      if jq -e '.tunnel.status == "inspect"' <<<"$windows_result" >/dev/null; then
+        step_skip "$(windows_tunnel_skip_note)"
+      else
+        step_ok
+      fi
     fi
   fi
   # Declared state first, decisions second. Convergence is not a question:

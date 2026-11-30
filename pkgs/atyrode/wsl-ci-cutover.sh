@@ -32,7 +32,7 @@ work=$(mktemp -d)
 phase='preview'
 "$atyrode" apply wsl --ref "$revision" --preview-json >"$work/preview.json"
 if ! fingerprint=$(jq -er --arg rev "$revision" '
-  select(.resolvedRevision == $rev and .disruption.status == "safe" and .windowsPlan.canApply == true)
+  select(.resolvedRevision == $rev and .disruption.status == "safe" and .windowsPlan.canApply == true and .windowsPlan.tunnel.status != "inspect")
   | .disruption.fingerprint | select(test("^[0-9a-f]{64}$"))
 ' "$work/preview.json"); then
   jq '{resolvedRevision, disruption, nativeCanApply:.windowsPlan.canApply, tunnel:.windowsPlan.tunnel}' "$work/preview.json" >&2

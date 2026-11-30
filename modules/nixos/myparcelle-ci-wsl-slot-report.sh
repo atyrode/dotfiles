@@ -2,7 +2,7 @@
 # Sourced only by the root controller; never read a job's command line.
 # shellcheck disable=SC2154
 slot_report() {
-  local slot=$1 engine slice parent socket template id pid actual legacy_path
+  local slot=$1 engine slice parent socket template id pid actual legacy_path running code oom finished
   engine=$(engine_unit "$slot")
   slice=$(slice_unit "$slot")
   socket=/run/$prefix-engine-$slot/docker.sock
@@ -16,13 +16,25 @@ slot_report() {
   [[ -S $socket ]] || return 0
   timeout 3s docker -H "unix://$socket" info --format 'Docker cgroup driver={{.CgroupDriver}} version={{.CgroupVersion}}' || :
   timeout 3s docker -H "unix://$socket" ps -a --format 'Container {{.ID}} {{.Names}} {{.Status}}' || :
-  read -r id pid parent < <(timeout 3s docker -H "unix://$socket" inspect --format '{{.Id}} {{.State.Pid}} {{.HostConfig.CgroupParent}}' verifier) || return 0
-  [[ $id =~ ^[a-f0-9]{64}$ && $pid =~ ^[1-9][0-9]*$ ]] || return 0
-  actual=$(<"/proc/$pid/cgroup") || actual=unavailable
-  printf 'Verifier host PID=%s cgroup=%s (Docker parent=%s)\n' "$pid" "$actual" "${parent:-default}"
+  read -r id pid running code oom finished parent < <(timeout 3s docker -H "unix://$socket" inspect \
+    --format '{{.Id}} {{.State.Pid}} {{.State.Running}} {{.State.ExitCode}} {{.State.OOMKilled}} {{.State.FinishedAt}} {{.HostConfig.CgroupParent}}' verifier) || return 0
+  [[ $id =~ ^[a-f0-9]{64}$ ]] || return 0
+  printf 'Verifier Running=%s PID=%s ExitCode=%s OOMKilled=%s FinishedAt=%s DockerParent=%s\n' \
+    "$running" "$pid" "$code" "$oom" "$finished" "${parent:-default}"
+  if [[ $pid =~ ^[1-9][0-9]*$ ]] && actual=$(<"/proc/$pid/cgroup") && [[ $actual == 0::/* ]]; then
+    printf 'Verifier kernel cgroup=%s (exists=%s)\n' "$actual" "$([[ -d /sys/fs/cgroup${actual#0::} ]] && echo yes || echo no)"
+  else
+    printf '%s\n' 'Verifier kernel cgroup unavailable (PID stopped or no unified cgroup).'
+  fi
   if [[ $template == system-*.slice ]]; then
     legacy_path=/sys/fs/cgroup/system.slice/$template/$id
     printf 'Previous runc lookup pattern: %s (exists=%s)\n' "$legacy_path" "$([[ -d $legacy_path ]] && echo yes || echo no)"
+  fi
+  if [[ $running == true ]]; then
+    # Only diagnostic: let the old resolver print any error verbatim while
+    # the engine and verifier are still up. Never use it to decide on drain.
+    printf '%s\n' 'Previous Docker top resolver (stderr only):'
+    timeout 3s docker -H "unix://$socket" top verifier -eo pid,comm >/dev/null || :
   fi
 }
 

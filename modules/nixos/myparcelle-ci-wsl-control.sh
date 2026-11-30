@@ -158,7 +158,7 @@ attest_preflight() {
 verify_slot_failed() {
   local status=$? slot=$1
   trap - EXIT
-  slot_report "$slot" >&2 || :
+  if [[ $slot_reported == no ]]; then slot_report "$slot" >&2 || :; fi
   if stop_engine "$slot"; then
     if (verify_slot_clean "$slot"); then
       rm -f -- "$state/attest-owned-$slot" || :
@@ -808,6 +808,7 @@ verify_apply_interlock() (
 
 verify() {
   local expected_generation=$1 item name endpoint endpoint_key address port gateway4 tcp_before udp_before tcp_after udp_after fingerprint route_state stats slot provisioned_slots
+  local slot_reported=no
   shift
   local -a reachable=()
   control_lock
@@ -908,12 +909,16 @@ verify_slot() {
   shift
   start_engine "$slot"
   start_dind "$slot"
-  slot_docker "$slot" run --detach --rm --name verifier --network container:dind --user 1001:1001 \
+  # Preserve Docker State for diagnostics if init unexpectedly exits.
+  slot_docker "$slot" run --detach --name verifier --network container:dind --user 1001:1001 \
     --volume socket:/var/run/engine --volume work:/home/runner/_work \
     --entrypoint sleep "$runner_image" infinity
   verify_worker_resources "$slot"
-  [[ $(container_process "$slot" verifier sleep) == present ]] ||
+  if [[ $(container_process "$slot" verifier sleep) != present ]]; then
+    slot_report "$slot" >&2 || :
+    slot_reported=yes
     fail 'cannot find the verifier process in its real host cgroup'
+  fi
   slot_docker "$slot" exec -i verifier /bin/bash -s -- --checkout <"$probe"
   slot_docker "$slot" exec -i verifier /bin/bash -s -- "$@" <"$probe"
   [[ $(canary_stats "${reachable[@]}") == "$stats" ]] || fail 'runner probes reached a listener'

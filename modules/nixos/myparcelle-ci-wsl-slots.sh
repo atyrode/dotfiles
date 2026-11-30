@@ -208,7 +208,7 @@ start_dind() {
 # the same egress policy. A file that fails while streaming (it changed after
 # its check) does fail the slot.
 
-declare -A warm_identity=()
+declare -gA warm_identity=()
 warm_pins=()
 warm_bun_cache=no
 

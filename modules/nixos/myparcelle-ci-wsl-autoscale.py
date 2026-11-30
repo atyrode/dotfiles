@@ -14,9 +14,11 @@ REPO = "repos/tyrode-dev/myParcelle/actions"
 MAX_GAP = 300
 IDLE_SECONDS = 20 * 60
 COOLDOWN_SECONDS = 15 * 60
-STATUS = re.compile(r"WSL burst (on|off): (\d+) active slots; operator hold=(yes|no)")
+STATUS = re.compile(r"WSL burst (on|off|draining): (\d+) active slots; operator hold=(yes|no); configured slots=(\d+)")
 WORKFLOW_EVENTS = {"pull_request", "merge_group"}
 ACTIVE_RUNS = {"queued", "in_progress"}
+MAX_SLOTS = 3
+SHARED_LABELS = {"self-hosted", "linux", "x64", "ci-shared"}
 ORIGINS = {
     "git@github.com:tyrode-dev/myParcelle.git",
     "https://github.com/tyrode-dev/myParcelle.git",
@@ -34,9 +36,9 @@ def decide(previous, now, *, pool_on=False, held=False, slots=0, saturated=False
     if not observed:
         return state, None
     cooled = last_flip is None or now - last_flip >= COOLDOWN_SECONDS
-    if not held and not pool_on and slots == 0 and saturated and queued:
+    if not held and not pool_on and slots == 0 and saturated:
         state["pressure"] = min(3, previous.get("pressure", 0) + 1)
-        if cooled and state["pressure"] == 3:
+        if queued and cooled and state["pressure"] == 3:
             return state, "on"
     if pool_on and idle:
         since = previous.get("idle_since")
@@ -70,7 +72,7 @@ def occupancy(document, slots):
                 raise ValueError("ambiguous runner occupancy")
             group[number] = busy
     return len(dedicated) == 4 and all(dedicated.values()), (
-        slots > 0 and len(pc) == slots and not any(pc.values())
+        slots > 0 and pc.keys() == set(range(1, slots + 1)) and not any(pc.values())
     )
 
 
@@ -132,12 +134,37 @@ def workflow_catalog(checkout):
     return catalog
 
 
-def has_backlog(document, catalog):
-    return any(
-        run["status"] in ACTIVE_RUNS
+def eligible_runs(document, catalog):
+    runs = document["workflow_runs"]
+    if document["total_count"] != len(runs):
+        raise ValueError("recent workflow inventory exceeds one page")
+    ids = [
+        run["id"] for run in runs
+        if run["status"] in ACTIVE_RUNS
         and run["event"] in catalog.get(run["path"].partition("@")[0], ())
-        for run in document["workflow_runs"]
-    )
+        and (run["event"] != "workflow_dispatch" or run["head_branch"] == "main")
+    ]
+    if any(type(run_id) is not int or run_id <= 0 for run_id in ids):
+        raise ValueError("invalid active workflow run ID")
+    return sorted(set(ids))
+
+
+def has_queued_job(document):
+    jobs = document["jobs"]
+    if document["total_count"] != len(jobs):
+        raise ValueError("job inventory exceeds one page")
+    eligible = False
+    for job in jobs:
+        if job["status"] != "queued":
+            continue
+        if not isinstance(job["labels"], list) or not all(isinstance(label, str) for label in job["labels"]):
+            raise ValueError("invalid queued job labels")
+        group = job.get("runner_group_id")
+        if group is not None and (type(group) is not int or group < 0):
+            raise ValueError("invalid queued job runner group")
+        labels = set(job["labels"])
+        eligible |= group in (None, 0, 1) and "ci-shared" in labels and labels <= SHARED_LABELS
+    return eligible
 
 
 def api(path):
@@ -166,42 +193,59 @@ def save(path, boot, state):
 def main():
     path = Path(os.environ["STATE_DIRECTORY"]) / "decision.json"
     boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    now = time.monotonic()
     try:
         previous = json.loads(path.read_text())
         if previous.get("boot") != boot:
-            previous = {}
-    except (OSError, ValueError):
+            previous = {"last_flip": now} if previous.get("last_flip") is not None else {}
+    except FileNotFoundError:
         previous = {}
+    except (AttributeError, OSError, ValueError) as error:
+        print(f"decision=wait; state unreadable: {error}", file=sys.stderr)
+        save(path, boot, {"last_flip": now})
+        return 1
+    sampled = previous.get("sampled_run", 0)
     try:
         status = ssh("status")
         match = STATUS.fullmatch(status)
         if not match:
             raise ValueError(f"WSL status is unavailable: {status!r}")
-        pool_on, slots, held = match[1] == "on", int(match[2]), match[3] == "yes"
-        if not 0 <= slots <= 3:
+        pool_on, active, held, configured = match[1] == "on", int(match[2]), match[3] == "yes", int(match[4])
+        if not 0 <= active <= MAX_SLOTS or not 0 <= configured <= MAX_SLOTS:
             raise ValueError("WSL pool exceeds the three-slot authorization")
-        saturated, idle = occupancy(api("runners?per_page=100"), slots)
+        if not (path.parent / "armed").is_file():
+            print(f"{status}; decision=status-only (waiting for operator attestation)", flush=True)
+            save(path, boot, decide(previous, now, observed=False)[0])
+            return 0
+        saturated, idle = occupancy(api("runners?per_page=100"), configured)
+        idle = idle and active == configured
         queued = False
         catalog = workflow_catalog(Path.home() / "myParcelle")
-        if saturated and not pool_on and slots == 0 and not held:
-            queued = has_backlog(api("runs?per_page=100"), catalog)
+        if saturated and match[1] == "off" and active == 0 and not held:
+            candidates = eligible_runs(api("runs?status=queued&per_page=100"), catalog)
+            if not candidates:
+                candidates = eligible_runs(api("runs?status=in_progress&per_page=100"), catalog)
+            if candidates:
+                sampled = next((run for run in candidates if run > sampled), candidates[0])
+                queued = has_queued_job(api(f"runs/{sampled}/jobs?filter=latest&per_page=100"))
         now = time.monotonic()
-        state, action = decide(previous, now, pool_on=pool_on, held=held, slots=slots,
-                               saturated=saturated, queued=queued, idle=idle)
+        state, action = decide(previous, now, pool_on=pool_on, held=held,
+                               slots=active, saturated=saturated, queued=queued, idle=idle)
         idle_for = 0 if state["idle_since"] is None else int(now - state["idle_since"])
-        print(f"{status}; saturated={saturated}; queued-proxy={queued}; "
+        print(f"{status}; saturated={saturated}; sampled-run={sampled or '-'}; queued-shared={queued}; "
               f"pressure-samples={state['pressure']}; idle-seconds={idle_for}; decision={action or 'wait'}", flush=True)
         if action:
             # A disconnected command may still finish on WSL. Commit the
             # cooldown before issuing it so an ambiguous result cannot flap.
-            previous = {**state, "last_flip": now}
+            previous = {**state, "last_flip": now, "sampled_run": sampled}
             save(path, boot, previous)
             print(ssh(action, deadline=900), flush=True)
             state = decide(previous, time.monotonic(), observed=False)[0]
-        save(path, boot, state)
+        save(path, boot, {**state, "sampled_run": sampled})
     except (AttributeError, KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError, yaml.YAMLError) as error:
         print(f"decision=wait; observation or toggle failed: {error}", file=sys.stderr)
-        save(path, boot, decide(previous, time.monotonic(), observed=False)[0])
+        reset, _ = decide(previous, time.monotonic(), observed=False)
+        save(path, boot, {**reset, "sampled_run": sampled})
         return 1
     return 0
 

@@ -1,12 +1,17 @@
 import runpy
+import os
+from pathlib import Path
 import sys
 import unittest
+import tempfile
+from unittest.mock import patch
 
 module = runpy.run_path(sys.argv.pop())
 decide = module["decide"]
 occupancy = module["occupancy"]
 eligible_events = module["eligible_events"]
-has_backlog = module["has_backlog"]
+eligible_runs = module["eligible_runs"]
+has_queued_job = module["has_queued_job"]
 
 
 class AutoscalerTest(unittest.TestCase):
@@ -18,6 +23,9 @@ class AutoscalerTest(unittest.TestCase):
         self.assertIsNone(action)
         self.assertEqual(decide(state, 360, **pressure)[1], "on")
         self.assertIsNone(decide(state, 360, saturated=True, queued=False)[1])
+        no_match, action = decide(state, 360, saturated=True)
+        self.assertIsNone(action)
+        self.assertEqual(decide(no_match, 480, **pressure)[1], "on")
         self.assertIsNone(decide(state, 360, saturated=False, queued=True)[1])
         self.assertIsNone(decide(state, 360, held=True, **pressure)[1])
         self.assertIsNone(decide(state, 360, slots=1, **pressure)[1])
@@ -83,17 +91,48 @@ class AutoscalerTest(unittest.TestCase):
             self.assertEqual(eligible_events({"on": "pull_request", "jobs": {"job": job}}), set())
 
         catalog = {".github/workflows/check.yml": eligible_events(mixed)}
-        runs = {"workflow_runs": [
-            {"path": ".github/workflows/ci-runner-image.yml", "event": "pull_request", "status": "queued"},
-            {"path": ".github/workflows/check.yml", "event": "workflow_dispatch", "status": "queued"},
-            {"path": ".github/workflows/check.yml", "event": "merge_group", "status": "completed"},
-        ]}
-        self.assertFalse(has_backlog(runs, catalog))
-        runs["workflow_runs"].append(
-            {"path": ".github/workflows/check.yml@refs/pull/1/merge",
+        runs = {"total_count": 4, "workflow_runs": [
+            {"id": 1, "path": ".github/workflows/ci-runner-image.yml", "event": "pull_request", "status": "queued"},
+            {"id": 2, "path": ".github/workflows/check.yml", "event": "workflow_dispatch", "status": "queued"},
+            {"id": 3, "path": ".github/workflows/check.yml", "event": "merge_group", "status": "completed"},
+            {"id": 4, "path": ".github/workflows/check.yml@refs/pull/1/merge",
              "event": "pull_request", "status": "in_progress"},
-        )
-        self.assertTrue(has_backlog(runs, catalog))
+        ]}
+        self.assertEqual(eligible_runs(runs, catalog), [4])
+        with self.assertRaises(ValueError):
+            eligible_runs({**runs, "total_count": 5}, catalog)
+
+    def test_effective_job_labels_and_incomplete_responses(self):
+        jobs = {"total_count": 3, "jobs": [
+            {"status": "queued", "labels": ["self-hosted", "ci-01-host"]},
+            {"status": "queued", "labels": ["self-hosted", "ci-shared", "ci-01-host"]},
+            {"status": "in_progress", "labels": ["self-hosted", "linux", "x64", "ci-shared"]},
+        ]}
+        self.assertFalse(has_queued_job(jobs))
+        jobs["jobs"][-1].update(status="queued", runner_group_id=2)
+        self.assertFalse(has_queued_job(jobs))
+        jobs["jobs"][-1].pop("runner_group_id")
+        jobs["jobs"][-1]["status"] = "queued"
+        self.assertTrue(has_queued_job(jobs))
+        with self.assertRaises(ValueError):
+            has_queued_job({**jobs, "total_count": 4})
+        jobs["jobs"][0]["labels"] = None
+        with self.assertRaises(ValueError):
+            has_queued_job(jobs)
+
+    def test_unarmed_tick_calls_only_ssh_status(self):
+        main = module["main"]
+        with tempfile.TemporaryDirectory() as directory, patch.dict(
+            os.environ, {"STATE_DIRECTORY": directory},
+        ), patch.dict(main.__globals__, {
+            "ssh": lambda verb: (
+                "WSL burst off: 0 active slots; operator hold=no; configured slots=0"
+                if verb == "status" else self.fail(f"unarmed SSH command {verb}")
+            ),
+            "api": lambda path: self.fail(f"unarmed API call {path}"),
+        }):
+            self.assertEqual(main(), 0)
+            self.assertFalse(Path(directory, "armed").exists())
 
 
 

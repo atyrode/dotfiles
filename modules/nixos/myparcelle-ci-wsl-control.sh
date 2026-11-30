@@ -125,7 +125,11 @@ slot_unlock() {
 }
 control_lock() {
   exec 9>"$runtime/control"
-  flock -n 9 || fail 'another toggle/verification is running'
+  if [[ ${1:-} == wait ]]; then
+    flock 9
+  else
+    flock -n 9 || fail 'another toggle/verification is running'
+  fi
 }
 control_unlock() {
   flock -u 9
@@ -207,7 +211,7 @@ wait_runner() {
 run_slot() {
   local slot=$1 count body response encoded id name verified_slots
   check_slot "$slot"
-  [[ -f $state/on ]] || return 0
+  [[ -f $state/on && ! -f $hold ]] || return 0
   [[ -f $activation_inhibit ]] || fail 'WSL apply interlock is not active'
   count=$(pool_slots) || fail 'missing configured slot count'
   ((slot <= count)) || fail 'slot is not part of this burst'
@@ -220,7 +224,7 @@ run_slot() {
   start_engine "$slot"
   start_dind "$slot"
   slot_lock
-  [[ -f $state/on ]] || return 0
+  [[ -f $state/on && ! -f $hold ]] || return 0
   count=$(pool_slots) || fail 'missing configured slot count'
   ((slot <= count)) || fail 'slot is not part of this burst'
   check_disk_reserve "$count"
@@ -230,11 +234,13 @@ run_slot() {
   name="wsl-merge-$slot-$(</proc/sys/kernel/random/uuid)"
   body=$(jq -cn --arg name "$name" \
     '{name:$name,runner_group_id:1,labels:["self-hosted","linux","x64","ci-shared"],work_folder:"_work"}')
+  [[ ! -f $hold ]] || return 0
   record_registration "$slot" "$name"
   response=$(request POST /generate-jitconfig --fail --data "$body")
   id=$(jq -er '.runner.id | select(type == "number" and . > 0 and floor == .)' <<<"$response")
   record_registration "$slot" "$name" "$id"
   encoded=$(jq -er '.encoded_jit_config | strings | select(test("^[A-Za-z0-9+/=]+$"))' <<<"$response")
+  [[ ! -f $hold ]] || return 0
   ACTIONS_RUNNER_INPUT_JITCONFIG=$encoded slot_docker "$slot" run --detach --name runner --network container:dind --user 0 \
     --env GATE_CORES=3 --env ACTIONS_RUNNER_INPUT_JITCONFIG \
     --env DOCKER_HOST=unix:///var/run/engine/docker.sock \
@@ -244,7 +250,7 @@ run_slot() {
   # Runner output and its diagnostic files stay inside the fixed job store.
   wait_runner "$slot"
   # Re-register only if the toggle remains on; cleanup runs before restart.
-  [[ ! -f $state/on ]]
+  [[ ! -f $state/on || -f $hold ]]
 }
 
 forget() {
@@ -335,13 +341,18 @@ check_disk_reserve() {
 }
 
 guard_disk() {
-  [[ -f $store ]] || return 0
-  open_state
-  [[ -f $state/on ]] || return 0
+  mountpoint --quiet "$state" || return 0
+  if [[ ! -f $state/on ]]; then
+    if [[ -f $activation_inhibit ]]; then
+      printf '%s\n' 'ci-burst: completing an interrupted drain' >&2
+      turn_off
+    fi
+    return
+  fi
   local count
-  if count=$(pool_slots) &&
+  if [[ ! -f $hold && -f $activation_inhibit ]] && count=$(pool_slots) &&
     windows_capacity_ok "$((reserve_kib + count * slot_kib))" windows_disk; then return 0; fi
-  printf '%s\n' 'ci-burst: Windows disk or network headroom check failed; draining' >&2
+  printf '%s\n' 'ci-burst: operator hold or Windows disk/network guard requires drain' >&2
   turn_off
 }
 
@@ -471,6 +482,9 @@ turn_on() {
   if [[ $mode == resume && (! -f $store || -e $activation_inhibit) ]]; then return 0; fi
   open_state
   if [[ $mode == resume && ! -f $state/on ]]; then return 0; fi
+  if [[ $mode == on && -f $activation_inhibit && ! -f $state/on ]]; then
+    fail 'an interrupted drain still holds the apply interlock; finish it with ci-burst off'
+  fi
   check_host
   if [[ -f $state/on && $mode == on ]]; then
     fail 'already enabled; run ci-burst off before changing the slot count'
@@ -482,19 +496,27 @@ turn_on() {
   available=$((reserve_kib + store_slots * slot_kib))
   count=$(capacity_slots "$available")
   check_disk_reserve "$count"
+  slot_lock
+  [[ ! -f $hold ]] || fail 'operator hold was set during startup'
   touch "$activation_inhibit"
   systemctl start "$prefix-space-guard.timer"
   printf '%s\n' "$count" >"$state/on"
+  slot_unlock
   for ((slot = 1; slot <= count; slot++)); do systemctl start "$(slot_unit "$slot")"; done
+  [[ ! -f $hold ]] || fail 'operator hold was set during startup; pool is draining'
   printf 'WSL burst on: %d slots\n' "$count"
 }
 
 burst_status() {
-  local status=off active=0 slot
-  local held=no
+  local status=off active=0 configured=0 slot held=no
   [[ ! -f $hold ]] || held=yes
   if mountpoint --quiet "$state"; then
-    if [[ -f $state/on ]]; then status=on; fi
+    if [[ -f $state/on ]]; then
+      configured=$(pool_slots) || fail 'invalid saved slot count'
+      status=on
+    elif [[ -f $activation_inhibit ]]; then
+      status=draining
+    fi
   elif [[ -f $store ]]; then
     status='stopped (saved toggle not mounted)'
   fi
@@ -503,7 +525,7 @@ burst_status() {
       active=$((active + 1))
     fi
   done
-  printf 'WSL burst %s: %d active slots; operator hold=%s\n' "$status" "$active" "$held"
+  printf 'WSL burst %s: %d active slots; operator hold=%s; configured slots=%d\n' "$status" "$active" "$held" "$configured"
 }
 
 verify_toggle_authorization() {
@@ -553,11 +575,7 @@ verify_toggle_authorization() {
 turn_off() {
   local slot id status entry workers active suite unit
   local -a registration
-  control_lock
-  if [[ ${1:-} == --hold ]]; then
-    touch "$hold"
-    printf '%s\n' 'Operator hold set; automatic starts are disabled.'
-  fi
+  control_lock "${1:-}"
   if [[ ! -f $store ]]; then
     rm -f -- "$activation_inhibit"
     printf 'WSL burst off: no store or runners\n'
@@ -830,7 +848,13 @@ case ${1:-} in
   on) turn_on ;;
   off)
     if [[ $# == 2 && $2 == --hold && -t 0 ]]; then
-      turn_off --hold
+      # Publish under the admission lock, before waiting for any in-flight
+      # toggle. No worker may start its listener after this marker is set.
+      slot_lock
+      touch "$hold"
+      slot_unlock
+      printf '%s\n' 'Operator hold set; automatic starts are disabled.'
+      turn_off wait
     elif [[ $# == 1 ]]; then
       turn_off
     else

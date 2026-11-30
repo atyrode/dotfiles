@@ -628,8 +628,11 @@ in
       stopIfChanged = false;
     };
   };
-  systemd.timers."${prefix}-space-guard".timerConfig = {
-    OnActiveSec = "30s";
-    OnUnitInactiveSec = "30s";
+  systemd.timers."${prefix}-space-guard" = {
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnActiveSec = "30s";
+      OnUnitInactiveSec = "30s";
+    };
   };
 }

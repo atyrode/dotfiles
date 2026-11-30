@@ -72,6 +72,8 @@ apply_job_worker=0
 . "$lib_dir/disruption.sh"
 # shellcheck source=lib/changelog.sh
 . "$lib_dir/changelog.sh"
+# shellcheck source=lib/store.sh
+. "$lib_dir/store.sh"
 # shellcheck source=lib/apply-job.sh
 . "$lib_dir/apply-job.sh"
 # shellcheck source=lib/clean.sh
@@ -137,6 +139,10 @@ the revision this CLI was built from and the head of main, and whether CI has
 passed that head. An hourly timer runs it with --record, and every new shell
 prints one line from that record until the update is taken; nothing is ever
 activated without an operator running apply.
+An unreferenced store is noticed, not collected: a daily timer records how much
+of /nix/store a clean would reclaim and how full its disk is, and a new shell
+prints one line when that is 50 GB or the disk is over 85% full. The line
+names atyrode clean --dry-run to review and atyrode clean to take it.
 archive push runs one foreground archive of this machine's agent session
 history. With no archive configuration it prints a note and exits successfully.
 apply builds the candidate closure first, then reads it against the generation
@@ -269,7 +275,11 @@ main() {
     apply) apply_config "$@" ;;
     settings-bootstrap) settings_bootstrap "$@" ;;
     changelog) cmd_changelog "$@" ;;
-    __update-notice) changelog_shell_notice ;;
+    __update-notice)
+      changelog_shell_notice
+      store_shell_notice
+      ;;
+    __store-check) cmd_store_check "$@" ;;
     apply-status) cmd_apply_status "$@" ;;
     archive) cmd_archive "$@" ;;
     __apply-job) run_apply_job_worker "$@" ;;

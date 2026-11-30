@@ -274,6 +274,17 @@ provisioning` reports the same drift under `convergence`. The hourly timer and
 the shell hook are declared in
 [`modules/home/atyrode`](../modules/home/atyrode/default.nix).
 
+### What a clean would reclaim
+
+Cleanup stays an explicit command. A daily user timer measures the
+unreferenced part of `/nix/store` (no root needed; it can take a minute on a
+store with tens of thousands of dead paths) and the fullness of the disk
+holding it, and records both in `~/.local/state/atyrode/store.json`. A failed
+look leaves the previous record in place. Every new interactive shell prints
+one muted line from that record when at least 50 GB would be reclaimed or the
+disk is over 85% full, naming `atyrode clean --dry-run` to review and
+`atyrode clean` to take it. Nothing is collected until an operator runs clean.
+
 ## Deploying another machine
 
 `apply` converges the machine it runs on; `fleet apply` transfers an exact

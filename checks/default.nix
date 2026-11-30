@@ -372,6 +372,13 @@ let
     wsl-tern-network = import ./fleet/wsl-tern-network.nix {
       inherit pkgs;
     };
+    wsl-ci-autoscale =
+      pkgs.runCommand "check-wsl-ci-autoscale"
+        { nativeBuildInputs = [ (pkgs.python3.withPackages (p: [ p.pyyaml ])) ]; }
+        ''
+          python3 ${./fleet/wsl-autoscale-test.py} ${../modules/nixos/myparcelle-ci-wsl-autoscale.py}
+          touch "$out"
+        '';
     mac-tern-fleet = import ./fleet/mac-tern-fleet.nix {
       inherit pkgs;
     };

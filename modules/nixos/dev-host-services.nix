@@ -11,9 +11,53 @@
 # systemd-oomd is off because the host memory guard is the user-level earlyoom
 # in modules/home/agent-tools/contract.nix, which prefers expendable agent
 # workers; a second, cgroup-wide killer would overlap it unpredictably.
-{ host, ... }:
 {
-  home-manager.users.${host.username}.services.ollama.enable = false;
+  host,
+  lib,
+  pkgs,
+  ...
+}:
+let
+  autoscaler = pkgs.writeShellApplication {
+    name = "myparcelle-wsl-autoscale";
+    runtimeInputs = [
+      pkgs.gh
+      pkgs.git
+      pkgs.openssh
+      (pkgs.python3.withPackages (p: [ p.pyyaml ]))
+    ];
+    text = ''
+      exec python3 ${./myparcelle-ci-wsl-autoscale.py}
+    '';
+  };
+in
+{
+  home-manager.users.${host.username} = {
+    services.ollama.enable = false;
+    systemd.user.services.myparcelle-wsl-autoscale = {
+      Unit.Description = "Adapt myParcelle WSL CI capacity to hosted queue pressure";
+      Service = {
+        Type = "oneshot";
+        ExecStart = lib.getExe autoscaler;
+        Environment = [
+          "GH_PROMPT_DISABLED=1"
+          "GH_NO_UPDATE_NOTIFIER=1"
+        ];
+        StateDirectory = "myparcelle-wsl-autoscale";
+        StateDirectoryMode = "0700";
+        TimeoutStartSec = "17min";
+      };
+    };
+    systemd.user.timers.myparcelle-wsl-autoscale = {
+      Unit.Description = "Observe workload before changing myParcelle WSL CI capacity";
+      Timer = {
+        OnStartupSec = "2min";
+        OnUnitInactiveSec = "2min";
+        AccuracySec = "1s";
+      };
+      Install.WantedBy = [ "timers.target" ];
+    };
+  };
 
   services.resolved.settings.Resolve = {
     LLMNR = "no";

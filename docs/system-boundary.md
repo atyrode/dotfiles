@@ -157,6 +157,23 @@ and `imds` in both address families; IPv6 addresses are bracketed. Expect
 pool. Then `on` reports `WSL burst on: 3 slots` if all resources still fit;
 `off` returns after drain and reports `WSL burst off: no listening runners`.
 
+The dev-01 `myparcelle-wsl-autoscale.timer` checks about every two minutes.
+Three consecutive observations of all four dedicated shared runners busy
+and eligible active work can start the attested PC pool. Eligible workflow
+paths and events come from `origin/main` in the canonical myParcelle checkout;
+the workflow-run status is a demand estimate, not a per-job queue. Twenty
+observed idle minutes can drain the pool, and toggle attempts are spaced by
+at least 15 minutes. If GitHub, the checkout, or WSL cannot be read, it leaves
+the pool unchanged. Read decisions on dev-01 with
+`journalctl --user -u myparcelle-wsl-autoscale.service`; each observation uses
+at most two GitHub REST calls.
+
+Before gaming, run `sudo ci-burst off --hold` in the local `atyrode-nixos`
+terminal. This drains the pool and persists the hold across reboots. Run
+`sudo ci-burst release` locally when the PC may take work again; release does
+not start jobs. `ci-burst status` includes the operator hold on the same
+line. The dev-01 key cannot set or release it, and `on` refuses while held.
+
 ## Installed is not operational
 
 Package presence proves only that a program can be invoked. Operational

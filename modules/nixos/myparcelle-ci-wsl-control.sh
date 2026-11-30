@@ -21,6 +21,7 @@ runtime=/run/$prefix
 store_dir=/var/lib/$prefix
 store=$store_dir/jobs.img
 state=$store_dir/control
+hold=$store_dir/operator-hold
 activation_lease=/run/atyrode-wsl-ci-activation.lock
 activation_inhibit=/run/atyrode-wsl-ci-enabled
 control_kib=$((64 * 1024))
@@ -463,6 +464,10 @@ turn_on() {
   local mode=${1:-on}
   control_lock
   exclude_activation
+  if [[ -f $hold ]]; then
+    [[ $mode != resume ]] || return 0
+    fail 'operator hold is set; release it from the local console'
+  fi
   if [[ $mode == resume && (! -f $store || -e $activation_inhibit) ]]; then return 0; fi
   open_state
   if [[ $mode == resume && ! -f $state/on ]]; then return 0; fi
@@ -486,6 +491,8 @@ turn_on() {
 
 burst_status() {
   local status=off active=0 slot
+  local held=no
+  [[ ! -f $hold ]] || held=yes
   if mountpoint --quiet "$state"; then
     if [[ -f $state/on ]]; then status=on; fi
   elif [[ -f $store ]]; then
@@ -496,20 +503,23 @@ burst_status() {
       active=$((active + 1))
     fi
   done
-  printf 'WSL burst %s: %d active slots\n' "$status" "$active"
+  printf 'WSL burst %s: %d active slots; operator hold=%s\n' "$status" "$active" "$held"
 }
 
 verify_toggle_authorization() {
   local username got helper command denial
   local -a verbs=(on off status)
   local -a helpers=("$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS")
-  local -a forbidden=(verify resume run-slot clean-slot check-disk verification-status storage-status)
-  for username in "$WSL_CI_OPERATOR" "$prefix"; do
+  local -a forbidden=(verify resume run-slot clean-slot check-disk verification-status storage-status release)
+  for username in "$WSL_CI_OPERATOR" "$WSL_CI_REMOTE_OPERATOR" "$prefix"; do
     for command in "${forbidden[@]}"; do
       got=0
       runuser -u "$username" -- "$WSL_CI_CLI" "$command" >/dev/null 2>&1 || got=$?
       ((got == 64)) || fail "$username reached privileged ci-burst verb $command"
     done
+    got=0
+    runuser -u "$username" -- "$WSL_CI_CLI" off --hold >/dev/null 2>&1 || got=$?
+    ((got == 64)) || fail "$username reached the privileged operator hold"
     for command in "${verbs[@]}"; do
       got=0
       runuser -u "$username" -- "$WSL_CI_CLI" "$command" unexpected >/dev/null 2>&1 || got=$?
@@ -544,6 +554,10 @@ turn_off() {
   local slot id status entry workers active suite unit
   local -a registration
   control_lock
+  if [[ ${1:-} == --hold ]]; then
+    touch "$hold"
+    printf '%s\n' 'Operator hold set; automatic starts are disabled.'
+  fi
   if [[ ! -f $store ]]; then
     rm -f -- "$activation_inhibit"
     printf 'WSL burst off: no store or runners\n'
@@ -814,7 +828,21 @@ verify_slot() {
 
 case ${1:-} in
   on) turn_on ;;
-  off) turn_off ;;
+  off)
+    if [[ $# == 2 && $2 == --hold && -t 0 ]]; then
+      turn_off --hold
+    elif [[ $# == 1 ]]; then
+      turn_off
+    else
+      fail 'use sudo ci-burst off --hold from the local console'
+    fi
+    ;;
+  release)
+    [[ $# == 1 && -t 0 ]] || fail 'use sudo ci-burst release from the local console'
+    control_lock
+    rm -f -- "$hold"
+    printf '%s\n' 'Operator hold released; automatic starts are allowed.'
+    ;;
   status) burst_status ;;
   resume)
     # Called by a Windows logon task without an interactive WSL terminal.
@@ -838,5 +866,5 @@ case ${1:-} in
   check-disk) guard_disk ;;
   run-slot) run_slot "$2" ;;
   clean-slot) clean_slot "$2" ;;
-  *) fail 'usage: ci-burst on | off | status | verify name=address:port ... | verification-status | storage-status' ;;
+  *) fail 'usage: ci-burst on | off [--hold] | release | status | verify name=address:port ... | verification-status | storage-status' ;;
 esac

@@ -297,6 +297,16 @@ pkgs.testers.runNixOSTest {
         # `atyrode apply` activates through switch-to-configuration, which
         # NixOS tests leave out by default.
         system.switch.enable = true;
+        # TEST-ONLY: like start_attestation, the post-apply unit sees the
+        # fake WSL release only inside its own mount namespace.
+        systemd.services."myparcelle-ci-wsl-attest-auto".serviceConfig.ExecStart = lib.mkForce (
+          "${pkgs.util-linux}/bin/unshare -m --propagation unchanged ${pkgs.runtimeShell} -c "
+          + lib.escapeShellArg (
+            "${pkgs.util-linux}/bin/mount --make-rprivate /proc && "
+            + "${pkgs.util-linux}/bin/mount --bind /run/wsl-rehearsal-osrelease /proc/sys/kernel/osrelease && "
+            + "exec /run/current-system/sw/bin/ci-burst attest-auto"
+          )
+        );
         environment.systemPackages = [
           guestTools
           pkgs.curl

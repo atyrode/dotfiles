@@ -133,7 +133,11 @@ repository targets, and provides official versioned release archives. The
 [Lix installer](https://git.lix.systems/lix-project/lix-installer) and the
 [Determinate installer](https://github.com/DeterminateSystems/nix-installer)
 were rejected because each changes the Nix implementation or its defaults,
-which is outside bootstrap hardening.
+which is outside bootstrap hardening. Determinate Nix in particular needs
+`nix.enable = false` in nix-darwin, which would move the reviewed Nix settings
+(`modules/darwin/default.nix`, asserted by the system-boundary check) out of
+nix-darwin's declaration. The self-healing repairs below therefore stay with
+bootstrap; ADR 0008 records the same decision.
 
 Bootstrap never removes a system-wide Nix install and never deletes a store,
 because that could destroy state it cannot reconstruct. To uninstall a

@@ -1172,9 +1172,8 @@ report_managed_failure() {
 }
 
 # A managed step's output is evidence, and its stdio is also a conversation:
-# activation asks for sudo, for the vault password, and whether to provision
-# each surface it found unconfigured. Capturing the stream costs every one of
-# those, because a pipe is not a terminal and the CLI gates its prompts on
+# activation asks for sudo and whether to provision each surface it found
+# unconfigured. Capturing the stream costs both, because a pipe is not a terminal and the CLI gates its prompts on
 # having one. So capture only when there is no terminal to lose - which is
 # exactly when there is nobody to ask. On a terminal the operator is the
 # transcript, and the run log records where the output went instead of a copy

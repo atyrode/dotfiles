@@ -103,7 +103,7 @@ inside a block on the default engine before leaving it unset.
 
    Publish the Clan-encrypted result through the usual review path, not the token. The private proxy will not serve the placeholder self-signed certificate. ACME renewals neither expose port 80 nor restart the Tern daemon. If a resolver filters private addresses in public DNS, add an exception for **this name** on the resolver you control or return that same A record in private DNS. Do not disable DNS-rebinding protection globally.
 
-2. **Server.** Install the licensed Linux `tern` **0.9.38** from Stencil in the primary user's normal installer location (`~/.local/bin/tern`) if not already present. The system service checks the approved digest before publishing an executable into `/var/lib/tern-workspace-bin`; neither the executable nor Tern account state is redistributed in Git or Nix. An absent or different build fails closed. Review `atyrode apply dev-01 --preview-json` and apply the published revision through the normal [session-preserving activation](atyrode.md#the-mutation-boundary). Do not override a blocked disruption. The workspace's WireGuard and Mac peer keys are already enrolled through Clan, separate from fleet administration.
+2. **Server.** Install the licensed Linux `tern` **0.9.40** from Stencil in the primary user's normal installer location (`~/.local/bin/tern`) if not already present. The system service checks the approved digest before publishing an executable into `/var/lib/tern-workspace-bin`; neither the executable nor Tern account state is redistributed in Git or Nix. An absent or different build fails closed. Review `atyrode apply dev-01 --preview-json` and apply the published revision through the normal [session-preserving activation](atyrode.md#the-mutation-boundary). Do not override a blocked disruption. The workspace's WireGuard and Mac peer keys are already enrolled through Clan, separate from fleet administration.
 
    On a version change, the installer verifies the staged executable before atomically replacing the old one. A missing or mismatched source leaves the existing file in place and fails the install. Publishing the file does not restart live workspace processes or change the build they are running.
 
@@ -160,7 +160,7 @@ Native access on Android is optional and separate from both WireGuard and browse
 
 Revoke Android native access with `peers.android.nativePublicKey = null`; revoke everything by also nulling its `publicKey`.
 
-**Not yet verified on real Android:** a direct attach from the Android app to the `dev-01` workspace has not been exercised on hardware. Treat the first-window pane showing the browser's **same running pane**, with input visible from both clients, as the acceptance test; it is pending, not yet passed.
+Android native acceptance is recorded as verified: a direct attach from the Android app to the `dev-01` workspace showed the browser's **same running pane**, with input visible from both clients.
 
 ## Verify and operate
 
@@ -221,12 +221,6 @@ systemctl is-active --quiet wsl-tern-native.service &&
 ```
 
 Share only the fingerprint; never read out or copy `host_key`. Verify once with `systemctl is-active wireguard-fleet wsl-tern-daemon wsl-tern-native`.
-
-**Deployment and Manifold.** The Tern endpoint is not an SSH login or deploy
-target. [Converge WSL from a local terminal](day-to-day.md#converging-a-machine).
-Review `atyrode apply wsl --preview-json` first; old Manifold sessions are not
-migrated into Tern. Save or exit any sessions that the activation would retire.
-Do not override a blocked preview.
 
 ## Mac host picker (Windows to Mac)
 

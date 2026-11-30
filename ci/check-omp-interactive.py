@@ -90,7 +90,7 @@ def exercise(executable, args, name):
             process = None
             try:
                 process = subprocess.Popen(
-                    [executable, *[str(cwd) if arg == "{cwd}" else arg for arg in args]],
+                    [executable, *args],
                     cwd=cwd, env=environment, stdin=slave, stdout=slave, stderr=slave,
                     start_new_session=True,
                     preexec_fn=lambda: fcntl.ioctl(slave, termios.TIOCSCTTY, 0),
@@ -144,7 +144,8 @@ def main():
     parser.add_argument("--raw", required=True)
     parser.add_argument("--configured", required=True, type=Path)
     options = parser.parse_args()
-    exercise(options.raw, ["--cwd", "{cwd}"], "raw explicit cwd")
+    exercise(options.raw, [], "raw bare startup")
+    exercise(options.raw, ["--no-session"], "raw ephemeral startup")
     configured_omp = str(options.configured / "bin" / "omp")
     exercise(configured_omp, [], "plain bare startup")
     exercise(configured_omp, ["--no-session"], "plain ephemeral startup")

@@ -257,9 +257,9 @@ it earned that role, because it reimplemented in a second language the
 presentation the Bash engine already had to offer scripts. Its one surviving
 piece is `pkgs/atyrode-preview`, the parser behind `atyrode apply
 --preview-json`. The front door is the CLI itself: the bootstrap shell shrinks
-to the smallest thing that can install Nix (the Determinate installer, which
-owns `plan`, receipt, `repair` and `uninstall`), clone, register the machine's
-age key, and hand over to `atyrode`. The three missing mechanics — a plan that
+to the smallest thing that can install Nix (the upstream installer, see
+[Nix installer decision](../bootstrap.md#nix-installer-decision)), clone,
+register the machine's age key, and hand over to `atyrode`. The three missing mechanics — a plan that
 is an object with a receipt, questions batched up front, an end-of-run recap —
 land in the Bash engine as `--json` contracts. The engine is not rewritten; it
 shrinks. `narrate.sh` stays as the voice of what remains and receives no
@@ -269,7 +269,11 @@ further investment.
 
 Success is measured in lines removed. Expected deletions once the substrate
 exists: `vault.sh`; the provisioning ceremonies that only fetched values;
-`install.sh`'s nine detect/repair pairs (the Determinate installer owns them);
+`install.sh`'s detect/repair pairs, which stay: there are six, and they
+repair state the upstream installer and nix-darwin leave behind, so no
+installer choice removes them (*amended 2026-11-30*: the Determinate installer
+was not adopted, because it installs its own Nix distribution and would take
+Nix management away from nix-darwin's declared settings);
 `infra.sh`; the fleet half of the separate server repository (its server,
 disko recipe and clan declaration come here; its RAM installer seeds the
 client template); every clone on a machine that is a window rather than a

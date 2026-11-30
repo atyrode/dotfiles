@@ -388,6 +388,11 @@ doctor_git() {
     gh_hosts_readable=true
     grep -Eq '^[[:space:]]*oauth_token[[:space:]]*:' "$gh_hosts_file" && gh_plaintext=true
   fi
+  local gh_mode="" gh_private=false
+  if [[ "$gh_hosts_present" == true ]]; then
+    gh_mode="$(stat -c '%a' -- "$gh_hosts_file" 2>/dev/null || true)"
+    [[ "$gh_mode" =~ ^[0-7]*[0-7]00$ ]] && gh_private=true
+  fi
   [[ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}${GH_ENTERPRISE_TOKEN:-}${GITHUB_ENTERPRISE_TOKEN:-}" ]] ||
     env_token=true
 
@@ -422,17 +427,20 @@ doctor_git() {
       environmentToken:$environmentToken,accountCount:$accountCount,
       keyringAccountCount:$keyringAccountCount,environmentAccountCount:$environmentAccountCount,
       plaintextSourceCount:$plaintextSourceCount,unknownSourceCount:$unknownSourceCount}')"
-  if [[ "$gh_plaintext" == true || "$plaintext_source_count" -gt 0 ]] && [[ "$(uname -s)" != Darwin ]]; then
+  if [[ "$gh_plaintext" == true || "$plaintext_source_count" -gt 0 ]] &&
+    [[ "$(uname -s)" != Darwin && "$gh_private" == true ]]; then
     # Accepted limitation (docs/secrets.md#git-identity): a headless host has no
     # keyring, and one there would be unlocked for this same user anyway.
     status=warning
     code=gh-plaintext-token-accepted
-    summary="GitHub CLI token is stored in $gh_hosts_file (mode 600, readable by any process of this user); headless Linux has no keyring"
+    summary="GitHub CLI token is stored in $gh_hosts_file (mode $gh_mode, readable by any process of this user); headless Linux has no keyring"
     remediation="keep the token narrowly scoped and expiring; replace it with a fresh one on expiry or suspected exposure"
   elif [[ "$gh_plaintext" == true || "$plaintext_source_count" -gt 0 ]]; then
     status=failed
     code=gh-plaintext-token
     summary="GitHub CLI authentication is stored in a plaintext configuration file"
+    [[ "$(uname -s)" == Darwin || "$gh_private" == true ]] ||
+      summary="$summary $gh_hosts_file whose mode ${gh_mode:-unknown} is not owner-only"
     remediation="log out, repair a platform keyring, log in again, and verify gh reports tokenSource=keyring"
   elif [[ "$gh_hosts_present" == true && "$gh_hosts_readable" == false ]]; then
     status=failed

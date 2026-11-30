@@ -77,9 +77,9 @@ let
       step "other-cask zen@twilight"
       grep -qx 'upgrade --cask --greedy zen@twilight' "$work/log"
       step "other-cask zen@twilight-extra"
-      ! grep -q '^upgrade' "$work/log"
+      if grep -q '^upgrade' "$work/log"; then return 1; fi
       step ""
-      ! grep -q '^upgrade' "$work/log"
+      if grep -q '^upgrade' "$work/log"; then return 1; fi
     }
   '';
 in

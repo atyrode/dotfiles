@@ -488,7 +488,7 @@ apply_config() {
       planned+=("Record $host as the activated host.")
       planned+=("Apply the declared OMP and Tern settings.")
       [[ "$activation" != nixos-wsl ]] ||
-        planned+=("Reconcile native Windows packages, then the reserved Tern tunnel.")
+        planned+=("Reconcile native Windows packages, osquery and the reserved Tern tunnel.")
       planned+=("Converge the account login shell.")
       planned+=("Arm the hourly archive timer.")
       planned+=("Review the provisioning surfaces this machine declares.")
@@ -812,7 +812,7 @@ apply_config() {
   fi
   if [[ "$activation" == nixos-wsl ]]; then
     local windows_result windows_status=0
-    step_begin 'Reconcile native Windows packages, then the reserved Tern tunnel'
+    step_begin 'Reconcile native Windows packages, osquery and the reserved Tern tunnel'
     step_why 'native Windows state is not covered by a Nix generation or rollback'
     windows_result="$("$windows_cli" windows apply "$host" --json --expect "$windows_settings_expected")" || windows_status=$?
     if ! jq -e '.tunnel | type == "object"' <<<"$windows_result" >/dev/null 2>&1; then
@@ -827,11 +827,7 @@ apply_config() {
       step_fail 'the non-transactional Windows phase did not complete'
       die "$EX_SOFTWARE" "NixOS activation succeeded, but the non-transactional Windows phase failed; rerun 'atyrode windows apply'"
     elif [[ "$windows_status" != 0 ]]; then
-      if jq -e '.tunnel.status == "inspect"' <<<"$windows_result" >/dev/null; then
-        step_fail 'native packages converged and the tunnel was not checked, but Tern settings did not'
-      else
-        step_fail 'native packages and tunnel converged, but Tern settings did not'
-      fi
+      step_fail 'native reconciliation finished, but Tern settings did not'
       apply_status="$EX_SOFTWARE"
     else
       jq -e '.enrollmentPending' <<<"$windows_result" >/dev/null && tern_enrollment_pending=1
@@ -839,6 +835,8 @@ apply_config() {
       # so this is a skip like any other and the apply stays complete.
       if jq -e '.tunnel.status == "inspect"' <<<"$windows_result" >/dev/null; then
         step_skip "$(windows_tunnel_skip_note)"
+      elif jq -e '.osquery.status == "inspect" or .osquery.status == "missing-secret"' <<<"$windows_result" >/dev/null; then
+        step_skip 'native osquery was not verified; see the Windows plan above'
       else
         step_ok
       fi

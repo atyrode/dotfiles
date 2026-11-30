@@ -248,12 +248,12 @@ into the request's `Authorization: Bearer` header, never onto the command line.
 Rotation is a new token in Cloudflare followed by
 `clan vars generate --regenerate` of the var and an apply.
 
-`ci-01` is deliberately outside the fleet-wide generators above (no shared
-secret, no Git identity, no overlay key; `checks/default.nix` asserts its
-declared set). `ci-01` and the optional WSL burst pool each have a **separate**
-`myparcelle-ci-github-token`: a fine-grained GitHub token with access only to
-`tyrode-dev/myParcelle` and repository Administration: write, used to mint
-single-use runner registrations. It is prompted per machine and placed
+Except for its scoped osquery enrollment secret, `ci-01` is deliberately
+outside the fleet-wide generators above: no operator shared secrets, Git
+identity, or overlay key. `ci-01` and the optional WSL burst pool each have
+a **separate** `myparcelle-ci-github-token`: a fine-grained GitHub token with
+access only to `tyrode-dev/myParcelle` and repository Administration: write,
+used to mint single-use runner registrations. It is prompted per machine and placed
 root-only at activation. Generate or rotate just this var with
 `clan vars generate <host> --generator myparcelle-ci-github-token` (add
 `--regenerate` for rotation), publish the encrypted output, then apply.
@@ -262,6 +262,69 @@ The [private Tern workspace](tern-workspace.md#first-provision) has separate
 per-machine WireGuard keys and a dev-01-only DNS-01 credential. Windows and
 iOS generate their own private keys; only their public peers enter the fleet
 inventory. The Tern browser token is application state, not a Clan secret.
+
+## osquery enrollment
+
+`fleet-osquery/enroll-secret` is a shared random enrollment credential, not
+an API token. On a registered operator device, after the declaration is
+available in a checkout, generate it for all four recipients and publish the
+encrypted Clan output before activation:
+
+```sh
+clan vars generate dev-01 ci-01 wsl macbook --generator fleet-osquery
+```
+
+On Linux operator devices, wrap the command with
+`nix shell nixpkgs#age-plugin-se -c`, as for the other Clan writes.
+sops-nix places the credential at `/run/secrets/vars/fleet-osquery/enroll-secret`,
+owned by root with mode `0600`; the osquery flagfile contains only that path.
+The Fleet administrator installs the same value on the server. Never place
+it in a command argument or store-backed configuration.
+
+### Windows: place the credential once
+
+Use an **elevated, 64-bit Windows PowerShell** (`powershell.exe`) on the PC.
+Paste the same 64 hex characters into the masked prompt via an authorized
+secret-handling channel. Do not put them in command history, an environment
+variable, or the flagfile. This first-time procedure refuses to touch an
+existing directory; inspect its ownership and permissions if it already
+exists.
+
+```powershell
+$dir = Join-Path $env:ProgramFiles 'Atyrode Fleet'
+if (Test-Path -LiteralPath $dir) { throw 'Inspect the existing enrollment directory first' }
+$secret = Read-Host 'Fleet enrollment secret' -AsSecureString
+try {
+    if ($secret.Length -ne 64) { throw 'Expected the 64-character enrollment secret' }
+    $dirAcl = [System.Security.AccessControl.DirectorySecurity]::new()
+    $dirAcl.SetSecurityDescriptorSddlForm('O:BAD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)')
+    [void][IO.Directory]::CreateDirectory($dir, $dirAcl)
+    $fileAcl = [System.Security.AccessControl.FileSecurity]::new()
+    $fileAcl.SetSecurityDescriptorSddlForm('O:BAD:P(A;;FA;;;BA)(A;;FA;;;SY)')
+    $file = [IO.FileStream]::new(
+        (Join-Path $dir 'osquery-enroll-secret'), [IO.FileMode]::CreateNew,
+        [System.Security.AccessControl.FileSystemRights]::Write,
+        [IO.FileShare]::None, 4096, [IO.FileOptions]::None, $fileAcl)
+    try {
+        $encoding = [Text.UTF8Encoding]::new($false)
+        $bytes = $encoding.GetBytes([Net.NetworkCredential]::new('', $secret).Password)
+        try { $file.Write($bytes, 0, $bytes.Length) }
+        finally { [Array]::Clear($bytes, 0, $bytes.Length) }
+    } finally {
+        $file.Dispose()
+    }
+} finally {
+    $secret.Dispose()
+}
+```
+
+Only SYSTEM and Administrators can access the directory and file. Start
+`wsl -d atyrode-nixos` from the same elevated terminal and run
+`atyrode windows plan wsl` followed by `atyrode windows apply wsl`.
+The native phase manages `%ProgramFiles%\osquery\osquery.flags` and applies
+changes through the `osqueryd` service; it never writes the enrollment
+credential. A missing credential is reported without preventing unrelated
+WSL provisioning.
 
 ## Git identity
 

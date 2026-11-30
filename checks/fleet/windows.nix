@@ -9,6 +9,7 @@ let
   inherit (nixosConfig) config;
   markerFile = pkgs.writeText "wsl-host.json" config.environment.etc."atyrode/wsl-host.json".text;
   packageFile = pkgs.writeText "atyrode-windows-packages.json" (builtins.toJSON windowsPackages);
+  windowsHelpers = pkgs.callPackage ../../pkgs/atyrode/windows { };
   overlay = import ../../fleet/wsl-tern-host.nix;
   devPrefix = lib.removeSuffix "\n" (
     builtins.readFile ../../vars/per-machine/dev-01/wireguard-network-fleet/prefix/value
@@ -82,6 +83,7 @@ pkgs.runCommand "check-windows-control-plane"
   {
     nativeBuildInputs = [
       pkgs.jq
+      pkgs.mono
       pkgs.powershell
     ];
   }
@@ -97,7 +99,7 @@ pkgs.runCommand "check-windows-control-plane"
 
     jq -e '
       .schemaVersion == 2
-      and (.packages | length) == 3
+      and (.packages | length) == 4
       and ([.packages[] | select(
         .id == "Zen-Team.Zen-Browser.Twilight"
         and .source == "winget"
@@ -119,7 +121,15 @@ pkgs.runCommand "check-windows-control-plane"
         and .installVersion == null
         and .conflicts == []
       )] | length == 1)
+      and any(.packages[];
+        .id == "osquery.osquery" and .source == "winget"
+        and .installVersion == null and .conflicts == [])
     ' ${packageFile} >/dev/null
+
+    # The production helper's flagfile rendering and service ownership checks
+    # are portable; Windows ACL and SCM behavior still needs native acceptance.
+    mcs -sdk:4.8 -langversion:5 -out:windows-osquery-fixture.exe ${./windows-osquery.cs}
+    mono windows-osquery-fixture.exe ${windowsHelpers}/bin/osquery-fleet.exe "$TMPDIR/osquery.flags"
 
     export BOOTSTRAP_PATH=${../../get.ps1}
     export WSL_STATE="$TMPDIR/wsl-state"

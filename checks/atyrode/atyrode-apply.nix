@@ -1037,6 +1037,76 @@ pkgs.runCommand "check-atyrode-apply"
     grep -qF 'BROKER-TOKEN-TEST' "$TMPDIR/broker-placed.json" && false
     rm "$HOME/.omp/auth-broker.token"
 
+    (
+      export _ATYRODE_TEST_IDENTITY_ROOT="$TMPDIR/osquery"
+      export ATYRODE_SYSTEMCTL="$TMPDIR/bin/osquery-systemctl"
+      export ATYRODE_LAUNCHCTL="$TMPDIR/bin/osquery-launchctl"
+      export osquery_state=running
+      cat > "$ATYRODE_SYSTEMCTL" <<'EOF'
+    #!${pkgs.runtimeShell}
+    [[ "$*" == 'show --property=LoadState,ActiveState -- osqueryd.service' ]] || exit 64
+    : > "$TMPDIR/osquery-probed"
+    case "$osquery_state" in
+      running) printf 'LoadState=loaded\nActiveState=active\n' ;;
+      inactive) printf 'LoadState=loaded\nActiveState=inactive\n' ;;
+      missing) printf 'LoadState=not-found\nActiveState=inactive\n' ;;
+      denied) printf 'Failed to connect to bus: Permission denied\n' >&2; exit 1 ;;
+    esac
+    EOF
+      cat > "$ATYRODE_LAUNCHCTL" <<'EOF'
+    #!${pkgs.runtimeShell}
+    [[ "$*" == 'print system/org.nixos.osqueryd' ]] || exit 64
+    : > "$TMPDIR/osquery-probed"
+    case "$osquery_state" in
+      running) printf 'system/org.nixos.osqueryd = {\n\tstate = running\n}\n' ;;
+      inactive) printf 'system/org.nixos.osqueryd = {\n\tstate = not running\n}\n' ;;
+      missing) printf 'Could not find service "org.nixos.osqueryd" in domain for system\n' >&2; exit 113 ;;
+      denied) printf 'Permission denied\n' >&2; exit 1 ;;
+    esac
+    EOF
+      chmod +x "$ATYRODE_SYSTEMCTL" "$ATYRODE_LAUNCHCTL"
+      osquery_probe() { # host status daemon secret
+        ATYRODE_HOST="$1" atyrode doctor provisioning --json \
+          > "$TMPDIR/osquery.json" 2> "$TMPDIR/osquery.err"
+        jq -e --arg status "$2" --arg daemon "$3" --arg secret "$4" '
+          .pending == ([.surfaces[] | select(.status == "incomplete")] | length)
+          and any(.surfaces[]; .id == "fleet-osquery" and .status == $status
+            and (.daemon // "") == $daemon and (.enrollmentSecret // "") == $secret
+            and .command == "" and .declinable == false)
+        ' "$TMPDIR/osquery.json" >/dev/null ||
+          { echo "Fleet osquery on $1 did not match $2/$3/$4" >&2; exit 1; }
+        if grep -qF FIXTURE_ONLY_OSQUERY_SECRET "$TMPDIR/osquery.json" "$TMPDIR/osquery.err"; then
+          echo 'Fleet osquery diagnostic exposed secret contents' >&2
+          exit 1
+        fi
+      }
+      osquery_probe development-x86_64-linux not-applicable "" ""
+      test ! -e "$TMPDIR/osquery-probed"
+
+      secret_dir="$_ATYRODE_TEST_IDENTITY_ROOT/run/secrets/vars/fleet-osquery"
+      mkdir -p "$secret_dir"
+      osquery_probe dev-01 degraded running missing
+      # Placement may link into a generation. Metadata is observable even
+      # when this account is unable to read the target file.
+      secret_target="$_ATYRODE_TEST_IDENTITY_ROOT/root-only"
+      printf 'FIXTURE_ONLY_OSQUERY_SECRET\n' > "$secret_target"
+      chmod 000 "$secret_target"
+      ln -s "$secret_target" "$secret_dir/enroll-secret"
+      for osquery_host in dev-01 ci-01 wsl macbook; do
+        osquery_probe "$osquery_host" ok running present
+      done
+      chmod 000 "$secret_dir"
+      osquery_probe dev-01 degraded running permission-unknown
+      chmod 700 "$secret_dir"
+      for osquery_host in wsl macbook; do
+        osquery_state=inactive osquery_probe "$osquery_host" degraded not-active present
+        osquery_state=missing osquery_probe "$osquery_host" degraded missing present
+        osquery_state=denied osquery_probe "$osquery_host" degraded unknown present
+      done
+      osquery_state=inactive ATYRODE_HOST=macbook atyrode doctor provisioning |
+        grep -F 'fleet-osquery: degraded — system/org.nixos.osqueryd is not active; Fleet enrollment secret at /run/secrets/vars/fleet-osquery/enroll-secret: present' >/dev/null
+    )
+
     # The Git identity is a clan var: on a portable profile it is not
     # applicable, and apply neither offers nor asks anything about it.
     atyrode apply --repo "$HOME/nix-dotfiles" >/dev/null 2>"$TMPDIR/git-identity-quiet.err" ||
@@ -1403,6 +1473,7 @@ pkgs.runCommand "check-atyrode-apply"
           Zen-Team.Zen-Browser) [[ -f "$WINGET_STATE/stable" ]] && exit 0 || exit 20 ;;
           DEVCOM.JetBrainsMonoNerdFont) [[ -f "$WINGET_STATE/jetbrains-nerd-font" ]] && exit 0 || exit 20 ;;
           WireGuard.WireGuard) [[ -f "$WINGET_STATE/wireguard" ]] && exit 0 || exit 20 ;;
+          osquery.osquery) [[ "''${OSQUERY_FRESH:-0}" != 1 || -f "$WINGET_STATE/osquery" ]] && exit 0 || exit 20 ;;
           *) exit 64 ;;
         esac
         ;;
@@ -1416,6 +1487,9 @@ pkgs.runCommand "check-atyrode-apply"
             ;;
           *'--id WireGuard.WireGuard --exact --source winget'*)
             touch "$WINGET_STATE/wireguard"
+            ;;
+          *'--id osquery.osquery --exact --source winget'*)
+            touch "$WINGET_STATE/osquery"
             ;;
           *) exit 64 ;;
         esac
@@ -1436,8 +1510,28 @@ pkgs.runCommand "check-atyrode-apply"
     cat > "$TMPDIR/tunnel-fixture" <<'EOF'
     #!${pkgs.runtimeShell}
     set -eu
-    [[ $# == 2 && "$1" == /nix/store/*/libexec/atyrode/windows/tern-tunnel.exe ]]
+    [[ $# == 2 ]]
     [[ "$2" == Plan || "$2" == Apply ]]
+    if [[ "$1" == /nix/store/*/libexec/atyrode/windows/osquery-fleet.exe ]]; then
+      status="''${OSQUERY_STATUS:-configured}"
+      if [[ "''${OSQUERY_FRESH:-0}" == 1 && "$status" == configured ]]; then
+        if [[ ! -f "$WINGET_STATE/osquery" ]]; then
+          status=missing
+        elif [[ ! -f "$WINGET_STATE/osquery-configured" ]]; then
+          status=change
+        fi
+      fi
+      if [[ "$2" == Apply ]]; then
+        [[ "$status" == change ]]
+        printf 'Apply\n' >> "$TMPDIR/osquery.log"
+        touch "$WINGET_STATE/osquery-configured"
+        status=configured
+      fi
+      jq -nc --arg status "$status" '{status:$status,detail:$status}'
+      if [[ "$status" == permission ]]; then exit 1; fi
+      exit 0
+    fi
+    [[ "$1" == /nix/store/*/libexec/atyrode/windows/tern-tunnel.exe ]]
     expectedKey='${builtins.toJSON ternWorkspace.peers.windows.publicKey}'
     if [[ "$1" == '${mismatchedWslLauncher}/libexec/atyrode/windows/tern-tunnel.exe' ]]; then
       expectedKey='${builtins.toJSON mismatchedWindowsKey}'
@@ -1531,7 +1625,7 @@ pkgs.runCommand "check-atyrode-apply"
       and .canApply
       and (.converged | not)
       and .changes == 3
-      and (.packages | length) == 3
+      and (.packages | length) == 4
       and ([.packages[] | select(
         .id == "Zen-Team.Zen-Browser.Twilight"
         and .installVersion == "1.26t"
@@ -1551,6 +1645,8 @@ pkgs.runCommand "check-atyrode-apply"
         and (.installed | not)
         and .detectedConflicts == []
       )] | length == 1)
+      and any(.packages[]; .id == "osquery.osquery" and .status == "installed")
+      and .osquery.status == "configured"
       and (.transactional | not)
       and (.nativeConverged | not)
       and (.enrollmentPending | not)
@@ -1953,6 +2049,35 @@ pkgs.runCommand "check-atyrode-apply"
     test "$protected_apply_status" = 70
     jq -e '.tunnel.status == "inspect" and (.nativeConverged | not) and (.enrollmentPending | not)' \
       <<<"$protected_apply" >/dev/null
+
+    # An absent secret or native admin token does not block unrelated apply,
+    # but neither authorizes installing or reconciling the native osquery agent.
+    for deferred in missing-secret inspect; do
+      report="$(OSQUERY_FRESH=1 OSQUERY_STATUS="$deferred" atyrode windows apply wsl --json)"
+      jq -e --arg status "$deferred" '
+        .nativeConverged and .canApply and (.converged | not) and .osquery.status == $status
+        and any(.packages[]; .id == "osquery.osquery" and .status == "deferred" and (.installed | not))
+      ' <<<"$report" >/dev/null
+      test ! -e "$WINGET_STATE/osquery"
+      test ! -e "$TMPDIR/osquery.log"
+    done
+    OSQUERY_FRESH=1 OSQUERY_STATUS=missing-secret atyrode windows plan wsl | grep -F 'osquery: missing-secret'
+    osquery_status=0
+    report="$(OSQUERY_FRESH=1 OSQUERY_STATUS=permission atyrode windows apply wsl --json)" || osquery_status=$?
+    test "$osquery_status" = 69
+    jq -e '(.ready | not) and (.canApply | not) and .osquery.status == "permission"' <<<"$report" >/dev/null
+    test ! -e "$WINGET_STATE/osquery"
+    test ! -e "$TMPDIR/osquery.log"
+
+    report="$(OSQUERY_FRESH=1 atyrode windows plan wsl --json)"
+    jq -e '.canApply and .changes == 1 and .osquery.status == "missing"' <<<"$report" >/dev/null
+    for pass in first repeat; do
+      report="$(OSQUERY_FRESH=1 atyrode windows apply wsl --json)"
+      jq -e '.nativeConverged and .changes == 0 and .osquery.status == "configured"' <<<"$report" >/dev/null
+      test "$(wc -l < "$TMPDIR/osquery.log")" -eq 1
+    done
+    grep -F 'install --id osquery.osquery --exact --source winget' "$WINGET_LOG"
+    rm "$WINGET_STATE/osquery" "$WINGET_STATE/osquery-configured" "$TMPDIR/osquery.log"
 
     # A retained profile without its client cannot authorize guest activation
     # when the elevated plan can see it. Elevated standalone repair may install

@@ -8,6 +8,7 @@
   "font-sf-mono"
   "font-sf-pro"
   "godot"
+  "osquery"
   "parsec"
   "plugdata"
   "signal"

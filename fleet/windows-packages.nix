@@ -26,5 +26,13 @@
       versionPolicy = "installed; WireGuard owns normal updates";
       mutableStateOwner = "Windows keeps the private key; atyrode manages only the dedicated Tern tunnel";
     }
+    {
+      id = "osquery.osquery";
+      name = "osquery";
+      source = "winget";
+      conflicts = [ ];
+      versionPolicy = "installed; WinGet owns normal updates";
+      mutableStateOwner = "osquery owns its database and logs; atyrode owns the Fleet flagfile";
+    }
   ];
 }

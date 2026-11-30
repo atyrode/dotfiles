@@ -176,10 +176,11 @@ wait and retry.
 nothing but myParcelle's CI. It listens on SSH alone (no Caddy, no web ports;
 `modules/nixos/public-web-edge.nix` and the edge modules are `dev-01`'s) and
 carries `base`, `security` and `containers`. Because it runs pull-request code
-behind a privileged Docker-in-Docker engine, it holds only its machine key and
-the runner registration token: none of the operator's shared secrets (agent
-broker token, session archive, custody keys), no Git identity, and no place on
-the fleet overlay; it is reached at its public name over SSH.
+behind a privileged Docker-in-Docker engine, it holds only its machine key,
+runner registration token and the shared osquery enrollment credential.
+It holds none of the operator's shared secrets (agent broker token, session
+archive, custody keys), no Git identity, and no place on the fleet overlay;
+it is reached at its public name over SSH.
 [`modules/nixos/myparcelle-ci-ci-01.nix`](../modules/nixos/myparcelle-ci-ci-01.nix)
 declares four identically sized ephemeral runners under a local
 `myparcelle-ci` account with a rootless Docker engine. Slots 1–4 all carry
@@ -269,7 +270,43 @@ The guest has no general SSH login or remote deployment target. Its sole SSH
 key reaches only [the CI toggle](system-boundary.md#windows-and-nixos-wsl).
 See [local convergence](day-to-day.md#converging-a-machine).
 
-### WSL CI: apply and attest
+## Endpoint inventory
+
+Stock `osqueryd` runs as a systemd service on `dev-01`, `ci-01`, and `wsl`,
+as `org.nixos.osqueryd` under launchd on `macbook`, and as the `osqueryd`
+LocalSystem service installed by WinGet on native Windows. The Mac's Homebrew
+cask provides `/opt/osquery/lib/osquery.app/Contents/MacOS/osqueryd` and an
+example launch plist. Do not run `osqueryctl start` or load that plist. Grant
+the `osquery.app` bundle Full Disk Access in System Settings only if a required
+inventory table cannot see macOS-protected data without it.
+
+The agents use TLS for Fleet enrollment, configuration, logging, and live
+queries. Each daemon keeps its own identifier in its database so Windows
+and WSL register separately. No Orbit/fleetd, agent auto-updates, extensions,
+carving (including the SQL function), Fleet scripts, MDM, software deployment,
+or usage analytics are used. The disabled tables include HTTP clients, file
+carving and YARA, cloud metadata and active Wi-Fi scans, arbitrary file metadata
+and hashes, plist and Augeas parsers, and process environments. This limits the
+query surface; inventory and query results can still contain sensitive host data.
+
+`atyrode doctor provisioning` reports the daemon and runtime secret on the
+Unix hosts. `atyrode windows plan` reports the native service and Windows
+secret prerequisite separately. Neither proves that Fleet accepted enrollment.
+Use a least-privilege account with the live-query permission when running
+reports. On `dev-01`, set `FLEET_URL` to the HTTPS URL whose hostname is
+declared in [`fleet/osquery.nix`](../fleet/osquery.nix), then run:
+
+```sh
+fleetctl config set --address "$FLEET_URL"
+fleetctl login
+fleetctl get hosts
+fleetctl report --hosts dev-01 --exit --timeout 60s --query 'SELECT version, platform FROM os_version'
+```
+
+Enrollment is separate from operator API credentials; see
+[osquery enrollment](secrets.md#osquery-enrollment).
+
+## WSL CI: apply and attest
 
 To update and attest the WSL CI pool, first drain it if it is on. Run these
 commands in the managed WSL console:

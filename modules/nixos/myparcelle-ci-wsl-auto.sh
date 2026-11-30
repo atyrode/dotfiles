@@ -33,6 +33,7 @@ record_result() {
   printf '%s\n' "$1" >"$next"
   mv -fT -- "$next" "$auto_result"
   sync "$store_dir"
+  write_notice "$1"
   printf '%s\n' "$1"
 }
 

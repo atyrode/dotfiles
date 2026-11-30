@@ -27,7 +27,7 @@ image_archive() { printf '%s/%s\n' "$images_root" "${1#sha256:}"; }
 # Tests replace these three seams; everything else runs unchanged.
 fetch_guard() {
   systemctl start "$prefix-egress.service"
-  nft list limit inet myparcelle_ci_wsl bandwidth >/dev/null ||
+  nft list limit inet myparcelle_ci_wsl bandwidth_down >/dev/null ||
     fail 'the WSL CI bandwidth guard is not installed; refusing to fetch'
 }
 fetch_share() {
@@ -314,27 +314,42 @@ verify_core_suppression() {
 }
 
 # --- Three-slot attestation -----------------------------------------------
+# Two phases. Phase 1 prepares every unproven slot at once: a fresh engine,
+# both archives loaded, the nested engine, the verifier container and its
+# resource checks. Nothing in it sends a canary packet, so concurrent slots
+# cannot confuse one another's verdicts. Phase 2 probes the slots one after
+# another (canary traffic, crash suppression, clean restart): the slots share
+# the engine UID and the NAT source address, so a canary hit is attributed to
+# a slot only because exactly one slot probes at a time. A failure in phase 1
+# is attributed by the failing job itself (its own process, its own output).
+#
 # The EXIT trap reads only these globals. Bash discards function locals
 # before an errexit-triggered EXIT trap runs, so never reference a local.
 attest_slot=
 attest_slot_reported=no
 attest_passed=
+attest_inflight=
 
 attest_slot_failed() {
-  local status=$?
+  local status=$? slot first cleaned=
   trap - EXIT
   set +e
-  if [[ -n $attest_slot ]]; then
-    [[ $attest_slot_reported == yes ]] || slot_report "$attest_slot" >&2
-    if stop_engine "$attest_slot" && (verify_slot_clean "$attest_slot"); then
-      rm -f -- "$state/attest-owned-$attest_slot"
-      sync "$state"
-      printf 'HOST: failed attestation slot %s was cleaned up\n' "$attest_slot" >&2
-    else
-      printf 'HOST: slot %s still requires cleanup; its ownership marker was retained for the next attestation\n' "$attest_slot" >&2
-    fi
+  first=${attest_slot:-${attest_inflight%% *}}
+  if [[ -n $first ]]; then
+    [[ $attest_slot_reported == yes ]] || slot_report "$first" >&2
+    for slot in $first $attest_inflight; do
+      case " $cleaned " in *" $slot "*) continue ;; esac
+      if stop_engine "$slot" && (verify_slot_clean "$slot"); then
+        rm -f -- "$state/attest-owned-$slot"
+        sync "$state"
+        printf 'HOST: failed attestation slot %s was cleaned up\n' "$slot" >&2
+      else
+        printf 'HOST: slot %s still requires cleanup; its ownership marker was retained for the next attestation\n' "$slot" >&2
+      fi
+      cleaned+=" $slot"
+    done
     printf 'FAIL: slot %s did not pass (exit %d); already proven and kept for resume: %s\n' \
-      "$attest_slot" "$status" "${attest_passed:-none}" >&2
+      "$first" "$status" "${attest_passed:-none}" >&2
   fi
   ((status != 0)) || status=1
   exit "$status"
@@ -374,48 +389,23 @@ record_slot_pass() {
   sync "$state"
 }
 
-# Usage: attest_slots BINDING COUNT CANARY... (stats and reachable are set
-# by the caller). Proves each slot not already proven under BINDING.
-attest_slots() {
-  local binding=$1 count=$2 slot done_slots started
-  local -a passed
-  shift 2
-  done_slots=" $(resume_slots "$binding") "
-  read -ra passed <<<"$done_slots"
-  attest_passed=${passed[*]}
-  trap 'exit 143' TERM
-  trap 'exit 130' INT
-  trap attest_slot_failed EXIT
-  for ((slot = 1; slot <= count; slot++)); do
-    if [[ $done_slots == *" $slot "* ]]; then
-      printf 'RESUME: slot %d already passed under this policy, boot, hold, canary set and images; not repeated\n' "$slot"
-      continue
-    fi
-    # Stop before a slot that could outlive the probe timeout or the
-    # Windows listeners; proven slots are kept for the re-run.
-    if ((SECONDS + WSL_CI_ATTEST_SLOT_SECONDS > WSL_CI_ATTEST_HOST_SECONDS + 3 * WSL_CI_ATTEST_SLOT_SECONDS)); then
-      fail "attestation budget exhausted before slot $slot (${SECONDS}s used); run the same command again to resume"
-    fi
-    attest_slot=$slot
-    attest_slot_reported=no
-    started=$SECONDS
-    touch "$state/attest-owned-$slot"
-    sync "$state"
-    verify_slot "$slot" "$@"
-    verify_slot_clean "$slot"
-    rm -f -- "$state/attest-owned-$slot"
-    sync "$state"
-    record_slot_pass "$slot"
-    attest_passed=${attest_passed:+$attest_passed }$slot
-    attest_slot=
-    printf 'TIME: slot %d took %ds (budget %ds)\n' "$slot" "$((SECONDS - started))" "$WSL_CI_ATTEST_SLOT_SECONDS"
+# Lines that name their slot stay as they are (the log's phase parser reads
+# them); anything else a concurrent job prints is tagged with its slot.
+tag_slot_output() {
+  local slot=$1 line
+  while IFS= read -r line; do
+    case $line in
+      PHASE:* | PASS:* | FAIL:* | HOST:* | DIAG* | TIME:*) printf '%s\n' "$line" ;;
+      *) printf 'slot %s: %s\n' "$slot" "$line" ;;
+    esac
   done
-  trap - EXIT INT TERM
 }
 
-verify_slot() {
-  local slot=$1 image outer_layers nested_layers config_layers leftovers
-  shift
+# Phase 1 of one slot. Runs in its own process; hands the image IDs the
+# engines assigned to phase 2 through a file in the control filesystem.
+prepare_slot() {
+  local slot=$1 image outer_layers nested_layers config_layers
+  rm -f -- "$state/attest-prep-$slot"
   printf 'PHASE: slot %d start fresh engine and load pinned images from the verified archive\n' "$slot"
   start_engine "$slot" images
   start_dind "$slot"
@@ -435,11 +425,19 @@ verify_slot() {
   [[ $nested_layers == "$image" ]] || fail 'expected exactly one seeded DinD image'
   printf 'PASS: slot %d seeded verified image into empty DinD\n' "$slot"
   verify_worker_resources "$slot"
-  if [[ $(container_process "$slot" verifier sleep) != present ]]; then
-    slot_report "$slot" >&2 || :
-    attest_slot_reported=yes
+  [[ $(container_process "$slot" verifier sleep) == present ]] ||
     fail 'cannot find the verifier process in its real host cgroup'
-  fi
+  printf '%s %s\n' "$runner_id" "$image" >"$state/attest-prep-$slot.next"
+  mv -T -- "$state/attest-prep-$slot.next" "$state/attest-prep-$slot"
+}
+
+# Phase 2 of one slot: the canary probes and the teardown checks.
+probe_slot() {
+  local slot=$1 runner_id image leftovers
+  shift
+  [[ -s $state/attest-prep-$slot ]] || fail "slot $slot was not prepared"
+  read -r runner_id image <"$state/attest-prep-$slot"
+  rm -f -- "$state/attest-prep-$slot"
   printf 'PHASE: slot %d runner checkout and isolation\n' "$slot"
   slot_docker "$slot" exec -i verifier /bin/bash -s -- --checkout <"$probe"
   slot_docker "$slot" exec -i verifier /bin/bash -s -- "$@" <"$probe"
@@ -467,4 +465,89 @@ verify_slot() {
   stop_engine "$slot"
   ! mountpoint --quiet "/var/lib/$prefix-engine-$slot" || fail 'restarted worker slice remained mounted'
   printf 'PASS: slot %d fresh restart has no prior worker data\n' "$slot"
+}
+
+# Usage: prepare_slots SLOT... Runs phase 1 for every slot at once and
+# returns when all are ready. The first failure stops the others and is
+# attributed to the slot whose process failed (attest_slot).
+prepare_slots() {
+  local slot pid status=0 finished
+  local -A slot_of=()
+  local -a running=() remaining=()
+  for slot; do
+    (
+      set -o pipefail
+      prepare_slot "$slot" 2>&1 | tag_slot_output "$slot"
+    ) &
+    slot_of[$!]=$slot
+    running+=("$!")
+  done
+  while ((${#running[@]} > 0)); do
+    finished=
+    wait -n -p finished "${running[@]}" || status=$?
+    if ((status != 0)); then
+      attest_slot=${slot_of[$finished]}
+      for pid in "${running[@]}"; do
+        [[ $pid == "$finished" ]] || kill "$pid" 2>/dev/null || :
+      done
+      wait || :
+      exit "$status"
+    fi
+    remaining=()
+    for pid in "${running[@]}"; do
+      [[ $pid == "$finished" ]] || remaining+=("$pid")
+    done
+    running=("${remaining[@]}")
+  done
+}
+
+# Usage: attest_slots BINDING COUNT CANARY... (stats and reachable are set
+# by the caller). Proves each slot not already proven under BINDING.
+attest_slots() {
+  local binding=$1 count=$2 slot done_slots started
+  local -a passed pending=()
+  shift 2
+  done_slots=" $(resume_slots "$binding") "
+  read -ra passed <<<"$done_slots"
+  attest_passed=${passed[*]}
+  trap 'exit 143' TERM
+  trap 'exit 130' INT
+  trap attest_slot_failed EXIT
+  for ((slot = 1; slot <= count; slot++)); do
+    if [[ $done_slots == *" $slot "* ]]; then
+      printf 'RESUME: slot %d already passed under this policy, boot, hold, canary set and images; not repeated\n' "$slot"
+    else
+      pending+=("$slot")
+    fi
+  done
+  if ((${#pending[@]} > 0)); then
+    # Stop before slots that could outlive the probe timeout or the Windows
+    # listeners; proven slots are kept for the re-run.
+    if ((SECONDS + WSL_CI_ATTEST_SLOT_SECONDS > WSL_CI_ATTEST_HOST_SECONDS + 3 * WSL_CI_ATTEST_SLOT_SECONDS)); then
+      fail "attestation budget exhausted before slot ${pending[0]} (${SECONDS}s used); run the same command again to resume"
+    fi
+    attest_inflight=${pending[*]}
+    for slot in "${pending[@]}"; do touch "$state/attest-owned-$slot"; done
+    sync "$state"
+    started=$SECONDS
+    printf 'PHASE: prepare slots %s at once (engine, images, nested engine; no canary traffic)\n' "${pending[*]}"
+    prepare_slots "${pending[@]}"
+    printf 'TIME: %d slots prepared in %ds (budget %ds)\n' "${#pending[@]}" "$((SECONDS - started))" "$WSL_CI_ATTEST_SLOT_SECONDS"
+    for slot in "${pending[@]}"; do
+      attest_slot=$slot
+      attest_slot_reported=no
+      started=$SECONDS
+      probe_slot "$slot" "$@"
+      verify_slot_clean "$slot"
+      rm -f -- "$state/attest-owned-$slot"
+      sync "$state"
+      record_slot_pass "$slot"
+      attest_passed=${attest_passed:+$attest_passed }$slot
+      attest_inflight=${attest_inflight#"$slot"}
+      attest_inflight=${attest_inflight# }
+      attest_slot=
+      printf 'TIME: slot %d probed in %ds\n' "$slot" "$((SECONDS - started))"
+    done
+  fi
+  trap - EXIT INT TERM
 }

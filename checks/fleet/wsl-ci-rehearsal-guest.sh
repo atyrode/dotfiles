@@ -82,13 +82,15 @@ case ${1:-} in
     done
     ;;
   slot-engine)
-    # slot-engine start|stop: slot 1's real rootless engine (its network
+    # slot-engine start|stop N: slot N's real rootless engine (its network
     # helper runs as the engine UID, like every CI job's), with the pinned
     # runner image loaded from the archive.
-    engine=myparcelle-ci-wsl-engine@1.service
-    host=unix:///run/myparcelle-ci-wsl-engine-1/docker.sock
+    slot=${3:?}
+    [[ $slot =~ ^[1-3]$ ]]
+    engine=myparcelle-ci-wsl-engine@$slot.service
+    host=unix:///run/myparcelle-ci-wsl-engine-$slot/docker.sock
     if [[ ${2:?} == stop ]]; then
-      systemctl stop "$engine" myparcelle-ci-wsl-slice@1.service
+      systemctl stop "$engine" "myparcelle-ci-wsl-slice@$slot.service"
       exit 0
     fi
     systemctl start "$engine"
@@ -98,18 +100,32 @@ case ${1:-} in
     done
     pin=${runner_image#*@}
     python3 "$images_py" stream "$store_dir/images/${pin#sha256:}" "$pin" | docker --host "$host" load --quiet >/dev/null
+    # The job network, as the attestation's own containers use it.
+    docker --host "$host" network create --ipv6=false work >/dev/null
     ;;
   slot-run)
-    # slot-run COMMAND: run COMMAND with sh in that image and engine.
-    host=unix:///run/myparcelle-ci-wsl-engine-1/docker.sock
-    images=$(docker --host "$host" image ls -q --no-trunc)
+    # slot-run N COMMAND: run COMMAND with sh in that engine's runner image,
+    # on the job network. Every failure says what failed.
+    slot=${2:?}
+    [[ $slot =~ ^[1-3]$ ]]
+    host=unix:///run/myparcelle-ci-wsl-engine-$slot/docker.sock
+    if ! images=$(docker --host "$host" image ls -q --no-trunc 2>&1); then
+      echo "slot-run: cannot list images of slot $slot: $images" >&2
+      journalctl -u "myparcelle-ci-wsl-engine@$slot.service" --no-pager -n 20 >&2 || :
+      exit 1
+    fi
     image=${images%%$'\n'*}
     if [[ -z $image ]]; then
-      echo 'slot-run: the slot engine holds no image' >&2
+      echo "slot-run: the slot $slot engine holds no image" >&2
       docker --host "$host" image ls -a >&2
       exit 1
     fi
-    docker --host "$host" run --rm --pull never --entrypoint sh "$image" -c "${2:?}"
+    status=0
+    docker --host "$host" run --rm --pull never --network work --entrypoint sh "$image" -c "${3:?}" || status=$?
+    if ((status != 0)); then
+      echo "slot-run: the command exited $status in slot $slot" >&2
+      exit "$status"
+    fi
     ;;
   dummy-slots)
     # dummy-slots on|off: while on, an enabled pool's slot units only sleep,
@@ -124,7 +140,7 @@ case ${1:-} in
     systemctl daemon-reload
     ;;
   *)
-    echo 'usage: wsl-ci-rehearsal release-slot N | block-443 SECONDS UID... | unblock-443 | block-443-between LOG START END TIMEOUT UID... | slot-engine start|stop | slot-run COMMAND | dummy-slots on|off' >&2
+    echo 'usage: wsl-ci-rehearsal release-slot N | block-443 SECONDS UID... | unblock-443 | block-443-between LOG START END TIMEOUT UID... | slot-engine start|stop N | slot-run N COMMAND | dummy-slots on|off' >&2
     exit 64
     ;;
 esac

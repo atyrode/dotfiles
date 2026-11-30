@@ -46,6 +46,8 @@ source "$WSL_CI_SLOT_REPORT"
 source "$WSL_CI_COUNTS"
 # shellcheck source=modules/nixos/myparcelle-ci-wsl-slots.sh
 source "$WSL_CI_SLOTS"
+# shellcheck source=modules/nixos/myparcelle-ci-wsl-report.sh
+source "$WSL_CI_REPORT"
 # shellcheck source=modules/nixos/myparcelle-ci-wsl-auto.sh
 source "$WSL_CI_AUTO"
 if [[ ${1:-} != status ]]; then
@@ -76,7 +78,7 @@ verify_fingerprint() {
   [[ $(</proc/sys/kernel/core_pattern) == "$core_pattern" ]] || return 1
   {
     printf '%s\n' "$runner_image" "$dind_image" "$(uname -r)"
-    sha256sum "$0" "$probe" "$WSL_CI_COUNTS" "$WSL_CI_PROCESSES" "$WSL_CI_SLOTS" "$WSL_CI_AUTO" "$WSL_CI_IMAGES" \
+    sha256sum "$0" "$probe" "$WSL_CI_COUNTS" "$WSL_CI_PROCESSES" "$WSL_CI_SLOTS" "$WSL_CI_AUTO" "$WSL_CI_REPORT" "$WSL_CI_IMAGES" \
       "$WSL_CI_SKOPEO_POLICY" "$WSL_CI_ATTEST" "$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS" \
       /etc/polkit-1/rules.d/10-nixos.rules \
       /run/current-system/sw/share/polkit-1/actions/org.atyrode.ci-burst.policy || return 1
@@ -556,7 +558,7 @@ verify_toggle_authorization() {
   local username got helper command denial
   local -a verbs=(on off status)
   local -a helpers=("$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS")
-  local -a forbidden=(attest attest-auto attest-reserve attest-images attest-probe attest-finish verify resume run-slot clean-slot check-disk verification-status storage-status release)
+  local -a forbidden=(attest attest-auto attest-failed traffic-sample attest-reserve attest-images attest-probe attest-finish verify resume run-slot clean-slot check-disk verification-status storage-status release)
   for username in "$WSL_CI_OPERATOR" "$WSL_CI_REMOTE_OPERATOR" "$prefix" "$WSL_CI_FETCH_USER"; do
     for command in "${forbidden[@]}"; do
       got=0
@@ -836,10 +838,26 @@ case ${1:-} in
     printf '%s\n' 'Operator hold released; automatic starts are allowed.'
     ;;
   status)
-    burst_status
-    # The attestation result goes to stderr: machine readers of status (the
-    # dev-01 controller) parse its single stdout line.
-    attest_result >&2
+    # Machine readers of status (the dev-01 controller) parse the single
+    # stdout line; the attestation result and the plain-words report go to
+    # stderr, for the operator.
+    line=$(burst_status)
+    printf '%s\n' "$line"
+    result=$(attest_result)
+    [[ -z $result ]] || printf '%s\n' "$result" >&2
+    plain_report "$line" "$result"
+    ;;
+  traffic-sample)
+    [[ $# == 1 ]] || fail 'traffic-sample takes no arguments'
+    traffic_sample
+    ;;
+  attest-failed)
+    # Called by a failed `sudo ci-burst attest` on the console: record why,
+    # so that status and the next terminal say so.
+    [[ $# == 3 ]] || fail 'run sudo ci-burst attest'
+    attest_caller || fail 'run sudo ci-burst attest'
+    install -d -m 0700 "$store_dir"
+    record_result "attest: FAIL at $(utc_now): $2 (exit $3) (local console)" >/dev/null
     ;;
   resume)
     # Called by a Windows logon task without an interactive WSL terminal.

@@ -358,6 +358,7 @@ pkgs.testers.runNixOSTest {
   testScript =
     { nodes, ... }:
     ''
+      import json
       import os
       import re
       import shlex
@@ -372,7 +373,8 @@ pkgs.testers.runNixOSTest {
       FETCH_UID = ${toString fetchUid}
       # services.myparcelle-ci-wsl.bandwidthMbit, in bytes per second.
       CAP = ${toString nodes.wsl.services.myparcelle-ci-wsl.bandwidthMbit} * 125000
-      SCENARIOS = os.environ.get("REHEARSAL_SCENARIOS", "cold,warm,fetch-retry,slot2-fault,auto,bandwidth,no-interop").split(",")
+      UP_CAP = ${toString nodes.wsl.services.myparcelle-ci-wsl.uploadMbit} * 125000
+      SCENARIOS = os.environ.get("REHEARSAL_SCENARIOS", "cold,warm,fetch-retry,slot2-fault,auto,autofail,bandwidth,no-interop").split(",")
       # Beyond this a run is reported by its per-phase timings, not awaited.
       RUN_TIMEOUT = int(os.environ.get("REHEARSAL_RUN_TIMEOUT", str(3 * 3600)))
       OK = "OK: three WSL slots attested; burst remains OFF."
@@ -382,6 +384,7 @@ pkgs.testers.runNixOSTest {
       # ci-burst's awk stamp, then an optional stamp of the product's own.
       STAMP = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) (?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ )?(.*)$")
 
+      observed = {}
       host: dict[str, int] = {"disk": 0, "available_min": 2**62, "qemu_rss": 0}
       results = {}
 
@@ -549,9 +552,15 @@ pkgs.testers.runNixOSTest {
 
           def finished():
               line = result_line()
+              if line.startswith("attest: RUNNING") and "while-running" not in seen:
+                  # What the operator sees while the unit works, hold taken.
+                  out, err = status_lines("alex")
+                  if "operator hold=yes" in out:
+                      seen["while-running"] = (out, err)
               return line if line != before and not line.startswith("attest: RUNNING") else None
 
           line, log = follow(name, log_path, finished)
+          observed[name] = seen
           wall = time.monotonic() - started
           print_timings(log)
           print(f"{name}: {line}; wall {wall / 60:.1f} min")
@@ -647,6 +656,8 @@ pkgs.testers.runNixOSTest {
           wsl.fail(f"test -e {REQUEST}")
           out, err = status_lines("alex")
           assert out == OFF and err.startswith("attest: PASS at "), (out, err)
+          assert "Pool: OFF: no job runs on this PC." in err and "Last attestation: PASSED " in err, err
+          assert "Traffic today" in err and "Ceilings: " in err, err
           # The pool is on (with slots that never contact GitHub) when an
           # applied change invalidates the receipt; one more IPv4 rule that
           # applies to the engine UID stands in for that change.
@@ -660,6 +671,9 @@ pkgs.testers.runNixOSTest {
           assert "Operator hold released; automatic starts are allowed." in log
           out, err = status_lines("alex")
           assert out == ON3 and "; pool restored on (3 slots)" in err, (out, err)
+          assert "Pool: ON: 3 of 3 slots running jobs for GitHub." in err, err
+          running = observed["auto-drain"].get("while-running")
+          assert running and "an attestation is running now" in running[1], running
           wsl.succeed("ci-burst verification-status >&2")
           # An apply that changes nothing re-runs nothing.
           auto("auto-unchanged", apply_wsl, r"attest: PASS at \S+ for /nix/store/\S+; receipt unchanged, nothing to re-run")
@@ -668,13 +682,50 @@ pkgs.testers.runNixOSTest {
           assert status_lines()[0] == OFF
 
 
+      def scenario_autofail():
+          # The failure path of an unattended apply, with the pool on: it
+          # drains, holds, fails inside slot 1 (the engine UID cannot reach
+          # github.com), and stays off and held with a message where the
+          # operator will look: `ci-burst status` and the next terminal.
+          if wsl.execute("ci-burst verification-status >/dev/null 2>&1")[0] != 0:
+              attest("autofail-first")
+          wsl.succeed("wsl-ci-rehearsal dummy-slots on")
+          wsl.succeed("ci-burst on >&2")
+          assert status_lines()[0] == ON3
+          wsl.succeed("ip -4 rule add priority 31001 fwmark 0x2b lookup main")
+          block_443(0, uids=(ENGINE_UID,))
+          line, log = auto("auto-fail", apply_wsl, r"attest: FAIL at \S+: .*; log: \S+")
+          assert "HOST: draining before attestation: WSL burst on: 3 active slots" in log
+          assert "DIAG slot 1" in log and "HOST: failed attestation slot 1 was cleaned up" in log
+          out, err = status_lines("alex")
+          assert out == "WSL burst off: 0 active slots; operator hold=yes; configured slots=0", out
+          assert err.splitlines()[0] == line, err
+          assert "Pool: OFF and HELD: no job runs on this PC." in err and "the last attestation FAILED" in err, err
+          wsl.fail("systemctl is-active --quiet myparcelle-ci-wsl-slot@1.service")
+          # No way back on until an attestation passes, for alex or anyone.
+          wsl.fail("runuser -u alex -- env -u SHELL ci-burst on")
+          # Where he will see it: the next terminal he opens.
+          shown = wsl.succeed("runuser -l alex -c 'bash -ic true' 2>&1")
+          print(f"NEXT TERMINAL SHOWS:\n{shown}")
+          assert "the attestation after your last apply FAILED" in shown and "OFF and HELD" in shown
+          # Fix the cause; the console attestation clears the hold the unit left.
+          unblock_443()
+          attest("autofail-recover")
+          wsl.fail("test -e /var/lib/myparcelle-ci-wsl.notice")
+          out, err = status_lines("alex")
+          assert out == OFF and "PASSED" in err, (out, err)
+          wsl.succeed("wsl-ci-rehearsal dummy-slots off")
+          wsl.succeed("ip -4 rule del priority 31001 fwmark 0x2b lookup main")
+
+
       def scenario_no_interop():
           # No Windows session: the unit fails closed and keeps the request.
           wsl.succeed("touch /run/wsl-rehearsal-no-interop")
           auto("no-interop", apply_wsl, re.escape(WAITING))
           wsl.succeed(f"test -s {REQUEST}")
           out, err = status_lines("alex")
-          assert out == OFF and err == WAITING, (out, err)
+          assert out == OFF and err.splitlines()[0] == WAITING, (out, err)
+          assert "waiting for a Windows session" in wsl.succeed("cat /var/lib/myparcelle-ci-wsl.notice")
           # The next Windows logon runs the At-log-on task, as root without a
           # terminal: wsl.exe -d atyrode-nixos -u root --exec ci-burst resume.
           wsl.succeed("rm /run/wsl-rehearsal-no-interop")
@@ -698,23 +749,52 @@ pkgs.testers.runNixOSTest {
           down, up, seconds = output.split()[-3:]
           return (float(down) + float(up)) / float(seconds), float(down) + float(up)
 
-      def slot_run(command):
-          """Run COMMAND in slot 1's engine; show its output and errors either way."""
-          status, output = wsl.execute(f"wsl-ci-rehearsal slot-run {shlex.quote(command)} 2>&1")
-          print(f"slot-run (exit {status}): {output.strip()}")
-          assert status == 0, "slot-run failed"
+      def slot_run(slot, command):
+          """Run COMMAND in slot SLOT's engine; show its output and errors either way."""
+          status, output = wsl.execute(f"wsl-ci-rehearsal slot-run {slot} {shlex.quote(command)} 2>&1")
+          print(f"slot-run {slot} (exit {status}): {output.strip()}")
+          assert status == 0, f"slot-run {slot} failed"
           return output
 
+      def pool_counters():
+          """The host guard's byte counters: arrived and dropped, each way."""
+          listing = json.loads(wsl.succeed("nft -j list counters table inet myparcelle_ci_wsl"))
+          return {
+              item["counter"]["name"]: item["counter"]["bytes"]
+              for item in listing["nftables"]
+              if "counter" in item and item["counter"]["name"].startswith("pool_")
+          }
 
+      def concurrent(jobs):
+          """Run shell JOBS (name -> command line) at once on the guest; return
+          (wall seconds, counter deltas, name -> output) with exit codes checked."""
+          script = "".join(
+              f"( {command} >/tmp/bw.{name} 2>&1; echo $? >/tmp/bw.{name}.status ) & "
+              for name, command in jobs.items()
+          )
+          before = pool_counters()
+          started = time.monotonic()
+          wsl.succeed(f"rm -f /tmp/bw.*; {script} wait")
+          wall = time.monotonic() - started
+          after = pool_counters()
+          outputs = {}
+          for name in jobs:
+              status = wsl.succeed(f"cat /tmp/bw.{name}.status").strip()
+              outputs[name] = wsl.succeed(f"cat /tmp/bw.{name}")
+              print(f"BANDWIDTH job {name}: exit {status}: {outputs[name].strip()[-300:]}")
+              assert status == "0", f"bandwidth job {name} failed"
+          return wall, {k: after[k] - before[k] for k in after}, outputs
 
       def scenario_bandwidth():
           if not any("FETCHED: " in r.get("log", "") for r in results.values()):
               attest("bandwidth-cold")
           limit = CAP * 1.1
+          up_limit = UP_CAP * 1.1
+          mbit = lambda value: f"{value * 8 / 1e6:.1f} Mbit/s"
           # Without the guard (root is not limited) the line is much faster,
           # so a rate at the cap below is the guard's doing.
           baseline, _ = rate(wsl.succeed(f"{CURL} {DOWN}"))
-          print(f"BANDWIDTH: root (unlimited) {baseline * 8 / 1e6:.0f} Mbit/s; cap {CAP * 8 / 1e6:.0f} Mbit/s")
+          print(f"BANDWIDTH: root (unlimited) {mbit(baseline)}; download ceiling {mbit(CAP)}, upload ceiling {mbit(UP_CAP)}")
           assert baseline > 2 * CAP, "the rehearsal network is too slow to show the cap"
           # The one-time image fetch, from its own FETCH/FETCHED lines.
           for r in results.values():
@@ -726,34 +806,56 @@ pkgs.testers.runNixOSTest {
                   begun = min(s for s, l in rows[:i] if l.startswith(f"FETCH: {match.group(1)}@"))
                   size = int(wsl.succeed(f"du -sb {STORE}/images/{match.group(2)} | cut -f1"))
                   fetched = size / max(stamp - begun, 1)
-                  print(f"BANDWIDTH: skopeo fetch {match.group(1)}: {size / 1e6:.0f} MB at {fetched * 8 / 1e6:.1f} Mbit/s")
+                  print(f"BANDWIDTH: skopeo fetch {match.group(1)}: {size / 1e6:.0f} MB at {mbit(fetched)}")
                   assert size < 20e6 or fetched <= limit, "the image fetch exceeded the bandwidth cap"
-          fetch, _ = rate(wsl.succeed(f"setpriv --reuid={FETCH_UID} --regid={FETCH_UID} --clear-groups {CURL} {DOWN}"))
-          print(f"BANDWIDTH: fetch UID download {fetch * 8 / 1e6:.1f} Mbit/s")
-          assert fetch <= limit, "the fetch UID exceeded the bandwidth cap"
-          wsl.succeed("wsl-ci-rehearsal slot-engine start")
-          slot, _ = rate(slot_run(f"{CURL} {DOWN}"))
-          print(f"BANDWIDTH: slot download {slot * 8 / 1e6:.1f} Mbit/s")
-          assert slot <= limit, "a slot exceeded the bandwidth cap"
-          upload = f"head -c 50000000 /dev/zero | {CURL} --data-binary @- {UP}"
-          slot_up, _ = rate(slot_run(upload))
-          print(f"BANDWIDTH: slot upload {slot_up * 8 / 1e6:.1f} Mbit/s")
-          assert slot_up <= limit, "a slot upload exceeded the bandwidth cap"
-          # All at once, both directions: one shared budget.
-          both = f"{CURL} {DOWN} & {upload} & wait"
-          together = wsl.succeed(
-              "start=$(date +%s.%N); "
-              f"wsl-ci-rehearsal slot-run {shlex.quote(both)} >/tmp/bw.slot & "
-              f"setpriv --reuid={FETCH_UID} --regid={FETCH_UID} --clear-groups {CURL} {DOWN} >/tmp/bw.fetch & "
-              "wait; end=$(date +%s.%N); cat /tmp/bw.slot /tmp/bw.fetch; echo $start $end"
-          ).split("\n")
-          start, end = map(float, together[-1].split())
-          total = sum(rate(line)[1] for line in together[:-1] if line.strip())
-          combined = total / (end - start)
-          print(f"BANDWIDTH: slot down+up and fetch together {total / 1e6:.0f} MB at {combined * 8 / 1e6:.1f} Mbit/s")
-          assert total >= 150e6 and combined <= limit, "slots and the fetch together exceeded the bandwidth cap"
-          wsl.succeed("wsl-ci-rehearsal slot-engine stop")
-          wsl.succeed("wsl-ci-rehearsal release-slot 1")
+          # Three real slot engines, as three busy slots would run.
+          wsl.succeed("for n in 1 2 3; do wsl-ci-rehearsal slot-engine start $n >/tmp/bw.engine.$n 2>&1 & done; wait")
+          upload = "head -c 20000000 /dev/zero | " + f"{CURL} --data-binary @- {UP}"
+          fetch_down = f"setpriv --reuid={FETCH_UID} --regid={FETCH_UID} --clear-groups {CURL} {DOWN}"
+          # 1. Three slots downloading at once: one shared ceiling.
+          wall, delta, out = concurrent({
+              f"down{n}": f"wsl-ci-rehearsal slot-run {n} {shlex.quote(CURL + ' ' + DOWN)}" for n in (1, 2, 3)
+          })
+          got = sum(rate(o)[1] for o in out.values())
+          print(
+              f"BANDWIDTH: three slots downloading: {got / 1e6:.0f} MB in {wall:.0f} s = {mbit(got / wall)} delivered; "
+              f"{mbit(delta['pool_down'] / wall)} arrived at the PC, {mbit(delta['pool_down_dropped'] / wall)} of it dropped by the ceiling"
+          )
+          assert got / wall <= limit, "three slots together exceeded the download ceiling"
+          assert got >= 100e6, "three slots did not download enough to show the ceiling"
+          # 2. Three slots uploading at once.
+          wall, delta, out = concurrent({
+              f"up{n}": f"wsl-ci-rehearsal slot-run {n} {shlex.quote(upload)}" for n in (1, 2, 3)
+          })
+          sent = sum(float(o.split()[-2]) for o in out.values())
+          print(
+              f"BANDWIDTH: three slots uploading: {sent / 1e6:.0f} MB in {wall:.0f} s = {mbit(sent / wall)} delivered; "
+              f"{mbit(delta['pool_up'] / wall)} left the PC, {mbit(delta['pool_up_dropped'] / wall)} of it dropped by the ceiling"
+          )
+          assert sent / wall <= up_limit, "three slots together exceeded the upload ceiling"
+          assert sent >= 50e6, "three slots did not upload enough to show the ceiling"
+          # 3. Everything at once: three slots down and up, plus the fetch UID.
+          jobs = {f"mixed{n}": f"wsl-ci-rehearsal slot-run {n} {shlex.quote(CURL + ' ' + DOWN + ' & ' + upload + ' & wait')}" for n in (1, 2, 3)}
+          jobs["fetch"] = fetch_down
+          wall, delta, out = concurrent(jobs)
+          down_total = sum(float(line.split()[-3]) for o in out.values() for line in o.splitlines() if re.fullmatch(r"\d+ \d+ [\d.]+", line.strip()))
+          up_total = sum(float(line.split()[-2]) for o in out.values() for line in o.splitlines() if re.fullmatch(r"\d+ \d+ [\d.]+", line.strip()))
+          print(
+              f"BANDWIDTH: everything at once: down {mbit(down_total / wall)}, up {mbit(up_total / wall)} delivered "
+              f"in {wall:.0f} s; arrived {mbit(delta['pool_down'] / wall)}, sent {mbit(delta['pool_up'] / wall)}"
+          )
+          assert down_total / wall <= limit and up_total / wall <= up_limit, "slots and the fetch together exceeded a ceiling"
+          assert down_total + up_total >= 150e6, "too little traffic to show the ceilings"
+          for n in (1, 2, 3):
+              wsl.succeed(f"wsl-ci-rehearsal slot-engine stop {n}")
+              wsl.succeed(f"wsl-ci-rehearsal release-slot {n}")
+          # The day's traffic is banked and reported in plain words.
+          wsl.succeed("ci-burst traffic-sample")
+          out, err = status_lines("alex")
+          print(err)
+          today = wsl.succeed(f"cat {STORE}/traffic/$(date +%F)").split()
+          assert int(today[0]) >= down_total and int(today[2]) >= up_total, f"the ledger lost traffic: {today}"
+          assert "Traffic today" in err and "Ceilings: ${toString nodes.wsl.services.myparcelle-ci-wsl.bandwidthMbit} Mbit/s down, ${toString nodes.wsl.services.myparcelle-ci-wsl.uploadMbit} Mbit/s up" in err
 
 
       scenarios = {
@@ -763,6 +865,7 @@ pkgs.testers.runNixOSTest {
           "fetch-retry": scenario_fetch_retry,
           "slot2-fault": scenario_slot2_fault,
           "auto": scenario_auto,
+          "autofail": scenario_autofail,
           "bandwidth": scenario_bandwidth,
           "no-interop": scenario_no_interop,
       }

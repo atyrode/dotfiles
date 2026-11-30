@@ -10,23 +10,37 @@ set -euo pipefail
 tool=$1
 shift
 dir=$FAKE_STATE
+# Slots are prepared concurrently: number the steps under a lock.
+exec 8>"$dir/count.lock"
+flock 8
 count=$(($(cat "$dir/count" 2>/dev/null || echo 0) + 1))
 printf '%s\n' "$count" >"$dir/count"
 printf '%s %s %s\n' "$count" "$tool" "$*" >>"$dir/calls"
+exec 8>&-
 if [[ -n ${FAKE_STOP_FAILS:-} && $tool == systemctl && $1 == stop && -e $dir/failed ]]; then exit 1; fi
-if [[ $count == "${FAKE_FAIL_AT:-}" ]]; then
+# Concurrent slots make step numbers ambiguous across them: a test can also
+# fail the first call that matches a pattern (a slot's own engine socket).
+if [[ $count == "${FAKE_FAIL_AT:-}" || (-n ${FAKE_FAIL_MATCH:-} && ! -e $dir/failed && "$tool $*" =~ $FAKE_FAIL_MATCH) ]]; then
   : >"$dir/failed"
   printf 'fake %s: injected failure at step %s\n' "$tool" "$count" >&2
   exit 1
 fi
 
-loaded() { cat "$dir/$1.loaded" 2>/dev/null || echo 0; }
+# Engine state is per slot: concurrently prepared slots must not share it.
+slot=0
+if [[ $tool == docker && $1 == --host ]]; then
+  slot=${2#*engine-}
+  slot=${slot%%/*}
+elif [[ $tool == systemctl && $* =~ -engine@([0-9]+)\. ]]; then
+  slot=${BASH_REMATCH[1]}
+fi
+loaded() { cat "$dir/$slot.$1.loaded" 2>/dev/null || echo 0; }
 
 case $tool in
   inject) exit 0 ;;
   mountpoint) exit 1 ;;
   systemctl)
-    if [[ $1 == start && $2 == *-engine@* ]]; then rm -f "$dir/outer.loaded" "$dir/nested.loaded"; fi
+    if [[ $1 == start && $2 == *-engine@* ]]; then rm -f "$dir/$slot.outer.loaded" "$dir/$slot.nested.loaded"; fi
     if [[ $1 == show ]]; then
       if [[ $* == *ActiveState* ]]; then echo inactive; else echo; fi
     fi
@@ -55,7 +69,7 @@ case "$1 ${2:-}" in
     ;;
   'load '*)
     cat >/dev/null
-    echo $(($(loaded "$scope") + 1)) >"$dir/$scope.loaded"
+    echo $(($(loaded "$scope") + 1)) >"$dir/$slot.$scope.loaded"
     ;;
   'image inspect')
     target=${*: -1}

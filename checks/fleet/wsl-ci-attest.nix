@@ -11,6 +11,7 @@ let
   autoService = wslConfig.systemd.services."myparcelle-ci-wsl-attest-auto";
   autoPath = wslConfig.systemd.paths."myparcelle-ci-wsl-attest-auto";
   capBytes = wslConfig.services.myparcelle-ci-wsl.bandwidthMbit * 125000;
+  upBytes = wslConfig.services.myparcelle-ci-wsl.uploadMbit * 125000;
 in
 pkgs.runCommand "check-wsl-ci-attest"
   {
@@ -130,12 +131,18 @@ pkgs.runCommand "check-wsl-ci-attest"
         ${../../modules/nixos/myparcelle-ci-wsl-slot-report.sh} ${../../modules/nixos/myparcelle-ci-wsl-hold.sh} \
         ${../../modules/nixos/myparcelle-ci-wsl-images.py} ${./wsl-ci-fake-docker.sh}
     )
+    # The plain-words status report and the daily traffic ledger.
+    (
+      PATH=/nonexistent
+      eval "$runtime_path"
+      bash ${./wsl-ci-report-test.sh} ${../../modules/nixos/myparcelle-ci-wsl-report.sh}
+    )
     # The post-apply attestation's outcomes, hold handling and result line.
     (
       PATH=/nonexistent
       eval "$runtime_path"
       bash ${./wsl-ci-auto-test.sh} ${../../modules/nixos/myparcelle-ci-wsl-auto.sh} \
-        ${../../modules/nixos/myparcelle-ci-wsl-hold.sh}
+        ${../../modules/nixos/myparcelle-ci-wsl-hold.sh} ${../../modules/nixos/myparcelle-ci-wsl-report.sh}
     )
     # Only activation of a switch (an apply) requests it: never boot
     # activation (no NIXOS_ACTION), a dry activation or a boot entry.
@@ -158,14 +165,16 @@ pkgs.runCommand "check-wsl-ci-attest"
     test ${autoPath.pathConfig.PathChanged} = /var/lib/myparcelle-ci-wsl/attest-request
     test ${autoPath.pathConfig.Unit} = myparcelle-ci-wsl-attest-auto.service
     echo 'PASS: only an applied switch requests the post-apply attestation; its unit never blocks the switch'
-    # One shared limit for both directions of the engine UID and the fetch UID.
+    # One shared download ceiling and one shared upload ceiling for the engine
+    # UID (every slot) and the fetch UID, each counted before and after.
     rules=$(grep -o '/nix/store/[a-z0-9]*-myparcelle-ci-wsl-egress.nft' ${wslConfig.systemd.services.myparcelle-ci-wsl-egress.serviceConfig.ExecStart})
-    grep -Fx 'add limit inet myparcelle_ci_wsl bandwidth { rate over ${toString capBytes} bytes/second burst ${toString (capBytes / 4)} bytes }' "$rules"
+    grep -Fx 'add limit inet myparcelle_ci_wsl bandwidth_down { rate over ${toString capBytes} bytes/second burst ${toString (capBytes / 4)} bytes }' "$rules"
+    grep -Fx 'add limit inet myparcelle_ci_wsl bandwidth_up { rate over ${toString upBytes} bytes/second burst ${toString (upBytes / 4)} bytes }' "$rules"
     grep -Fx 'add rule inet myparcelle_ci_wsl output meta skuid { 941, 942 } ct mark set ct mark or 0x00100000' "$rules"
-    grep -Fx 'add rule inet myparcelle_ci_wsl output ct mark and 0x00100000 == 0x00100000 limit name "bandwidth" drop' "$rules"
-    grep -Fx 'add rule inet myparcelle_ci_wsl input ct mark and 0x00100000 == 0x00100000 limit name "bandwidth" drop' "$rules"
+    grep -Fx 'add rule inet myparcelle_ci_wsl output ct mark and 0x00100000 == 0x00100000 counter name pool_up limit name "bandwidth_up" counter name pool_up_dropped drop' "$rules"
+    grep -Fx 'add rule inet myparcelle_ci_wsl input ct mark and 0x00100000 == 0x00100000 counter name pool_down limit name "bandwidth_down" counter name pool_down_dropped drop' "$rules"
     grep -Fx 'export WSL_CI_FETCH_UID=942' "$cli"
-    echo 'PASS: one ${toString wslConfig.services.myparcelle-ci-wsl.bandwidthMbit} Mbit/s budget covers both directions of every slot and the fetch'
+    echo 'PASS: one ${toString wslConfig.services.myparcelle-ci-wsl.bandwidthMbit} Mbit/s download and one ${toString wslConfig.services.myparcelle-ci-wsl.uploadMbit} Mbit/s upload ceiling cover every slot and the fetch'
     # A CI slot never fetches, and its unit does not restart when the archive
     # is unusable (exit 78): only attestation fills or replaces the archive.
     test ${

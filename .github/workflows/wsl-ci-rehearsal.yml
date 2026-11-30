@@ -41,10 +41,13 @@ jobs:
         # state (attested, then `ci-burst off --hold`).
         # fetch-retry: a stalled registry during the one-time fetch.
         # slot2-fault: a failure inside slot 2 (DIAG, cleanup), then resume.
-        # auto,bandwidth: the post-apply unit (pool off, then on: drain,
-        # attest, restore; then an unchanged apply), then the bandwidth cap.
+        # auto,autofail: the post-apply unit (pool off, then on: drain, attest,
+        # restore; an unchanged apply), then its failure path (pool stays
+        # off and held, with the message).
+        # bandwidth: three slots downloading and uploading at once, with the
+        # image fetch, against the pool's two ceilings.
         # no-interop: no Windows session (WAITING), then the logon retry.
-        scenarios: ['cold,warm,held', fetch-retry, slot2-fault, 'auto,bandwidth', no-interop]
+        scenarios: ['cold,warm,held', fetch-retry, slot2-fault, 'auto,autofail', bandwidth, no-interop]
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

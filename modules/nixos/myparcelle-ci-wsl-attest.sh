@@ -27,6 +27,11 @@ cleanup() {
   fi
   if ((status != 0)); then
     printf '\nFAIL: WSL CI attestation: %s (exit %d); do not enable burst.\n' "$phase" "$status" >&2
+    # A console run records its failure for `ci-burst status` and the next
+    # terminal; the post-apply unit records its own result.
+    if [[ $auto == no && -n ${burst:-} ]]; then
+      "$burst" attest-failed "$phase" "$status" >/dev/null 2>&1 || :
+    fi
   fi
 }
 trap cleanup EXIT

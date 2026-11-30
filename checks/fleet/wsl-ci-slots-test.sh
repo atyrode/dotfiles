@@ -122,6 +122,16 @@ rm -f "$state/attest-progress"
 status=$(run 0 clean 3)
 [[ $status == 0 && $(grep -c '^PASS: slot [123] fresh restart has no prior worker data$' "$root/out") == 3 ]] ||
   die 'clean three-slot run'
+# Phase 1 runs all three slots at once, and no slot probes before every
+# slot is prepared: the canary traffic of one slot is never concurrent with
+# another's, so a hit stays attributable.
+grep -q '^TIME: 3 slots prepared in ' "$root/out" || die 'slots were not prepared together'
+awk '
+  / systemctl start wsltest-engine@[123]\.service/ { if (!($4 in started)) { started[$4] = 1; starts++ } }
+  /--checkout/ && !probed { probed = 1; if (starts != 3) bad = 1 }
+  END { exit bad || !probed }
+' "$root/fake/calls" || die 'a slot probed before all three were prepared'
+echo 'PASS: three slots are prepared at once and probed one after another'
 rm -f "$state/attest-progress"
 status=$(run 0 clean 1)
 [[ $status == 0 ]] || die 'clean one-slot run'
@@ -180,13 +190,25 @@ status=$(run 3 stopfail 1 FAKE_STOP_FAILS=1)
 rm -f "$state/attest-owned-1"
 echo 'PASS: an unstoppable slot reports retained cleanup and keeps its marker for the next preflight'
 
+# A failure while three slots prepare at once is attributed to the slot whose
+# own process failed; every prepared slot is cleaned up and none is recorded.
+rm -f "$state/attest-progress" "$state"/attest-owned-*
+status=$(run 0 prep-fail 3 FAKE_FAIL_MATCH='engine-2/docker.sock network create')
+{ [[ $status != 0 ]] && grep -q '^FAIL: slot 2 did not pass (exit [0-9]*); already proven and kept for resume: none$' "$root/out" &&
+  grep -q '^DIAG slot 2:' "$root/out" && ! grep -q '^DIAG slot [13]:' "$root/out" &&
+  [[ $(grep -c '^HOST: failed attestation slot [123] was cleaned up$' "$root/out") == 3 ]] &&
+  [[ -z $(find "$state" -name 'attest-owned-*' -print -quit) ]] &&
+  [[ $(grep -n -E '^(DIAG slot 2:|HOST: failed attestation slot 2 was cleaned up|FAIL: slot 2 did not pass)' "$root/out" |
+    awk -F: '{ print substr($2, 1, 4) }' | tr '\n' ' ') == 'DIAG HOST FAIL ' ]]; } || die 'concurrent preparation failure not attributed'
+echo 'PASS: a failure while slots prepare at once names its own slot and cleans up every prepared slot'
+
 # Resume: fail in slot 2, then re-run under the same binding.
 rm -f "$state/attest-progress"
 status=$(run 0 clean-count 3)
 [[ $status == 0 ]] || die 'clean count run'
-# An errexit three frames deep: `network create` in start_dind, slot 2.
-at=$(awk '$4 == "wsltest-engine@2.service" {seen = 1} seen && $2 == "docker" && /network create/ {print $1; exit}' "$root/fake/calls")
-[[ $at =~ ^[0-9]+$ ]] || die 'no slot 2 network creation'
+# A failure in slot 2's probe phase: slot 1 was proven before it.
+at=$(awk '/engine-2\/docker.sock exec -i verifier .*--checkout/ {print $1; exit}' "$root/fake/calls")
+[[ $at =~ ^[0-9]+$ ]] || die 'no slot 2 runner checkout'
 at=$((at - 1))
 rm -f "$state/attest-progress"
 status=$(run "$((at + 1))" resume 3)

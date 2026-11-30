@@ -3,9 +3,9 @@
 # through each of its outcomes with the real hold library and a fake
 # controller: the attestation, drain and restore are stubs that record what
 # they saw. Checks the result line, the request, the hold and the pool.
-# Usage: wsl-ci-auto-test.sh AUTO_LIB HOLD_LIB
+# Usage: wsl-ci-auto-test.sh AUTO_LIB HOLD_LIB REPORT_LIB
 set -euo pipefail
-auto_lib=$1 hold_lib=$2
+auto_lib=$1 hold_lib=$2 report_lib=$3
 root=$(mktemp -d)
 trap 'rm -rf -- "$root"' EXIT
 
@@ -30,7 +30,7 @@ run() {
   : >"$root/lease"
   printf '%s\n' "$requested" >"$root/store/attest-request"
   # shellcheck disable=SC2016 # The child shell expands its own script.
-  env "$@" ROOT="$root" AUTO_LIB="$auto_lib" HOLD_LIB="$hold_lib" bash -euo pipefail -c '
+  env "$@" ROOT="$root" AUTO_LIB="$auto_lib" HOLD_LIB="$hold_lib" REPORT_LIB="$report_lib" bash -euo pipefail -c '
     prefix=myparcelle-ci-wsl
     store_dir=$ROOT/store
     state=$store_dir/control
@@ -39,6 +39,7 @@ run() {
     activation_lease=$ROOT/lease
     calls=$ROOT/calls
     source "$HOLD_LIB"
+    source "$REPORT_LIB"
     source "$AUTO_LIB"
     fail() { printf "ci-burst: %s\n" "$*" >&2; exit 1; }
     sleep() { :; }
@@ -98,6 +99,7 @@ EOF
 result() { cat "$root/store/attest-result"; }
 called() { grep -q -- "$1" "$root/calls" 2>/dev/null; }
 held() { [[ -s $root/store/operator-hold ]]; }
+notice() { cat "$root/store.notice" 2>/dev/null; }
 request() { [[ -s $root/store/attest-request ]]; }
 generation=/nix/store/aaaa-nixos-system-wsl-new
 stamp='[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z'
@@ -110,6 +112,7 @@ echo 'PASS: attest-auto refuses to run outside its own unit invocation'
 status=$(run waiting FAKE_INTEROP=no)
 { [[ $status == 0 && $(result) == 'attest: WAITING: no Windows session/WSL interop; will retry at next Windows logon' ]] &&
   ! called attest && ! called turn_off && request && ! held; } || die 'no interop'
+[[ $(notice) == *'waiting for a Windows session'* && $(stat -c %a "$root/store.notice") == 644 ]] || die 'no notice while waiting'
 echo 'PASS: without Windows interop it fails closed with WAITING, changes nothing and keeps the request'
 
 status=$(run current FAKE_RECEIPT=current)
@@ -120,6 +123,7 @@ echo 'PASS: an apply that leaves the receipt valid re-runs nothing'
 status=$(run off-pass)
 { [[ $status == 0 ]] && result | grep -Eqx "attest: PASS at $stamp for $generation; pool off, as before" &&
   called 'attest --auto hold=absent' && ! called turn_ && ! held && ! request; } || die 'pass with the pool off'
+[[ ! -e $root/store.notice ]] || die 'notice kept after a pass'
 echo 'PASS: pool off, no hold: attests, keeps the pool off and leaves no hold'
 
 status=$(run on-pass FAKE_POOL=on)
@@ -144,6 +148,8 @@ log=$(result | awk -F '; log: ' 'NF == 2 { print $2 }')
 { [[ $status == 0 ]] &&
   result | grep -Eqx "attest: FAIL at $stamp: installed three-slot attestation \(exit 1\): ci-burst: slot 2 is not clean; log: .*/attest-logs/[0-9TZ]+\.log" &&
   [[ -f $log && $(tail -n 1 "$log") == "$(result)" ]] && ! called turn_on && held && ! request; } || die 'failure'
+[[ $(notice) == *'attestation after your last apply FAILED'* && $(notice) == *'slot 2 is not clean'* &&
+$(notice) == *'sudo ci-burst attest --release-hold'* ]] || die 'no failure notice'
 echo 'PASS: a failure leaves the pool off and held, keeps the receipt log and ends it with the result line'
 
 # A request for another generation (an apply superseded by a rollback) is

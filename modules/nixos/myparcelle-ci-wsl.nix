@@ -83,6 +83,7 @@ let
   fetchUid = 942;
   fetchRoot = "/var/lib/${prefix}-fetch";
   bandwidthBytes = config.services.myparcelle-ci-wsl.bandwidthMbit * 125000;
+  uploadBytes = config.services.myparcelle-ci-wsl.uploadMbit * 125000;
   # Conntrack mark bit of every connection opened by a slot or the fetch.
   ciMark = "0x00100000";
 
@@ -109,13 +110,21 @@ let
     add rule inet myparcelle_ci_wsl deny meta nfproto ipv4 meta l4proto { tcp, udp } update @denied4 { ip daddr . meta l4proto . th dport counter }
     add rule inet myparcelle_ci_wsl deny meta nfproto ipv6 meta l4proto { tcp, udp } update @denied6 { ip6 daddr . meta l4proto . th dport counter }
     add rule inet myparcelle_ci_wsl deny drop
-    # One token bucket shared by both directions of every slot (rootless
-    # Docker's network helper runs as the engine UID) and the image fetch:
-    # together they never exceed bandwidthMbit on the operator's line.
-    add limit inet myparcelle_ci_wsl bandwidth { rate over ${toString bandwidthBytes} bytes/second burst ${toString (bandwidthBytes / 4)} bytes }
+    # The pool's two ceilings, each one token bucket shared by every slot
+    # (rootless Docker's network helper runs as the engine UID) and the image
+    # fetch: downloads (packets arriving for a marked connection) are held to
+    # bandwidthMbit, uploads (artifacts, logs, cache saves) to uploadMbit.
+    # The counters see every marked packet on arrival and every packet the
+    # ceiling dropped; `ci-burst status` reports them as the day's traffic.
+    add limit inet myparcelle_ci_wsl bandwidth_down { rate over ${toString bandwidthBytes} bytes/second burst ${toString (bandwidthBytes / 4)} bytes }
+    add limit inet myparcelle_ci_wsl bandwidth_up { rate over ${toString uploadBytes} bytes/second burst ${toString (uploadBytes / 4)} bytes }
+    add counter inet myparcelle_ci_wsl pool_down
+    add counter inet myparcelle_ci_wsl pool_down_dropped
+    add counter inet myparcelle_ci_wsl pool_up
+    add counter inet myparcelle_ci_wsl pool_up_dropped
     add rule inet myparcelle_ci_wsl output meta skuid { ${toString uid}, ${toString fetchUid} } ct mark set ct mark or ${ciMark}
-    add rule inet myparcelle_ci_wsl output ct mark and ${ciMark} == ${ciMark} limit name "bandwidth" drop
-    add rule inet myparcelle_ci_wsl input ct mark and ${ciMark} == ${ciMark} limit name "bandwidth" drop
+    add rule inet myparcelle_ci_wsl output ct mark and ${ciMark} == ${ciMark} counter name pool_up limit name "bandwidth_up" counter name pool_up_dropped drop
+    add rule inet myparcelle_ci_wsl input ct mark and ${ciMark} == ${ciMark} counter name pool_down limit name "bandwidth_down" counter name pool_down_dropped drop
     add rule inet myparcelle_ci_wsl output meta skuid ${toString uid} meta nfproto ipv6 goto deny
     add rule inet myparcelle_ci_wsl output meta skuid ${toString uid} ip daddr { ${
       lib.concatStringsSep ", " (
@@ -409,6 +418,9 @@ let
       export WSL_CI_COUNTS=${./myparcelle-ci-wsl-counts.sh}
       export WSL_CI_SLOTS=${./myparcelle-ci-wsl-slots.sh}
       export WSL_CI_AUTO=${./myparcelle-ci-wsl-auto.sh}
+      export WSL_CI_REPORT=${./myparcelle-ci-wsl-report.sh}
+      export WSL_CI_DOWN_MBIT=${toString config.services.myparcelle-ci-wsl.bandwidthMbit}
+      export WSL_CI_UP_MBIT=${toString config.services.myparcelle-ci-wsl.uploadMbit}
       export WSL_CI_IMAGES=${./myparcelle-ci-wsl-images.py}
       export WSL_CI_SKOPEO_POLICY=${skopeoPolicy}
       export WSL_CI_FETCH_UID=${toString fetchUid}
@@ -457,9 +469,19 @@ in
           type = lib.types.ints.between 1 10000;
           default = 40;
           description = ''
-            Total rate, in Mbit/s, of all WSL CI traffic: both directions of
-            every slot together with the one-time image fetch. Excess is
+            Download ceiling, in Mbit/s, of the whole pool: everything the
+            three slots receive (their jobs' own pulls, package installs and
+            checkouts) together with the one-time image fetch. Excess is
             dropped in the guest, so TCP senders slow down to this rate.
+          '';
+        };
+        uploadMbit = lib.mkOption {
+          type = lib.types.ints.between 1 10000;
+          default = 10;
+          description = ''
+            Upload ceiling, in Mbit/s, of the whole pool: artifacts, logs and
+            cache saves of all slots together. A job sends about 20 MB at
+            most (the largest artifact and cache seen are 23 MB and 20 MB).
           '';
         };
         # Production values; only the offline VM rehearsal lowers them so
@@ -648,8 +670,18 @@ in
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
+        # The table, and with it the traffic counters, is replaced whole:
+        # bank what they counted first.
+        ExecStartPre = "-${lib.getExe manager} traffic-sample";
         ExecStart = lib.getExe egress;
         ExecReload = lib.getExe egress;
+      };
+    };
+    "${prefix}-traffic" = {
+      description = "Bank the WSL CI pool's traffic counters in the daily ledger";
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${lib.getExe manager} traffic-sample";
       };
     };
     # Host mounts must be made before the private engine mount namespace
@@ -782,6 +814,21 @@ in
         )
         ;;
     esac
+  '';
+  systemd.timers."${prefix}-traffic" = {
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnBootSec = "2min";
+      OnUnitActiveSec = "5min";
+    };
+  };
+  # A failed or stuck post-apply attestation is shown in the next terminal.
+  environment.interactiveShellInit = lib.mkAfter ''
+    if [ -r /var/lib/${prefix}.notice ]; then
+      printf '\n' >&2
+      cat /var/lib/${prefix}.notice >&2
+      printf '\n' >&2
+    fi
   '';
   systemd.timers."${prefix}-space-guard" = {
     wantedBy = [ "timers.target" ];

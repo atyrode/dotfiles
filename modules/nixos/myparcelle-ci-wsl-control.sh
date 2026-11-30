@@ -211,7 +211,7 @@ wait_runner() {
 run_slot() {
   local slot=$1 count body response encoded id name verified_slots
   check_slot "$slot"
-  [[ -f $state/on && ! -f $hold ]] || return 0
+  [[ -f $state/on && ! -f $state/draining && ! -f $hold ]] || return 0
   [[ -f $activation_inhibit ]] || fail 'WSL apply interlock is not active'
   count=$(pool_slots) || fail 'missing configured slot count'
   ((slot <= count)) || fail 'slot is not part of this burst'
@@ -224,7 +224,7 @@ run_slot() {
   start_engine "$slot"
   start_dind "$slot"
   slot_lock
-  [[ -f $state/on && ! -f $hold ]] || return 0
+  [[ -f $state/on && ! -f $state/draining && ! -f $hold ]] || return 0
   count=$(pool_slots) || fail 'missing configured slot count'
   ((slot <= count)) || fail 'slot is not part of this burst'
   check_disk_reserve "$count"
@@ -342,15 +342,17 @@ check_disk_reserve() {
 
 guard_disk() {
   mountpoint --quiet "$state" || return 0
-  if [[ ! -f $state/on ]]; then
-    if [[ -f $activation_inhibit ]]; then
-      printf '%s\n' 'ci-burst: completing an interrupted drain' >&2
-      turn_off
-    fi
+  if [[ -f $state/draining || (-f $activation_inhibit && ! -f $state/on) ]]; then
+    printf '%s\n' 'ci-burst: completing an interrupted drain' >&2
+    turn_off
     return
   fi
+  [[ -f $state/on ]] || return 0
+  # A saved toggle without the volatile interlock may be resumed by the
+  # Windows logon task. A hold or persisted drain always overrides it.
+  [[ -f $hold || -f $activation_inhibit ]] || return 0
   local count
-  if [[ ! -f $hold && -f $activation_inhibit ]] && count=$(pool_slots) &&
+  if [[ ! -f $hold ]] && count=$(pool_slots) &&
     windows_capacity_ok "$((reserve_kib + count * slot_kib))" windows_disk; then return 0; fi
   printf '%s\n' 'ci-burst: operator hold or Windows disk/network guard requires drain' >&2
   turn_off
@@ -481,10 +483,11 @@ turn_on() {
   fi
   if [[ $mode == resume && (! -f $store || -e $activation_inhibit) ]]; then return 0; fi
   open_state
-  if [[ $mode == resume && ! -f $state/on ]]; then return 0; fi
-  if [[ $mode == on && -f $activation_inhibit && ! -f $state/on ]]; then
-    fail 'an interrupted drain still holds the apply interlock; finish it with ci-burst off'
+  if [[ -f $state/draining || (-f $activation_inhibit && ! -f $state/on) ]]; then
+    [[ $mode != resume ]] || return 0
+    fail 'an interrupted drain is pending; finish it with ci-burst off'
   fi
+  if [[ $mode == resume && ! -f $state/on ]]; then return 0; fi
   check_host
   if [[ -f $state/on && $mode == on ]]; then
     fail 'already enabled; run ci-burst off before changing the slot count'
@@ -511,11 +514,11 @@ burst_status() {
   local status=off active=0 configured=0 slot held=no
   [[ ! -f $hold ]] || held=yes
   if mountpoint --quiet "$state"; then
-    if [[ -f $state/on ]]; then
+    if [[ -f $state/draining || (-f $activation_inhibit && ! -f $state/on) ]]; then
+      status=draining
+    elif [[ -f $state/on ]]; then
       configured=$(pool_slots) || fail 'invalid saved slot count'
       status=on
-    elif [[ -f $activation_inhibit ]]; then
-      status=draining
     fi
   elif [[ -f $store ]]; then
     status='stopped (saved toggle not mounted)'
@@ -583,6 +586,8 @@ turn_off() {
   fi
   open_state
   slot_lock
+  touch "$state/draining"
+  sync "$state"
   rm -f "$state/on"
   for ((slot = 1; slot <= max_slots; slot++)); do
     [[ -e $state/registration-$slot ]] || continue
@@ -626,6 +631,8 @@ turn_off() {
     forget "$slot"
     slot_unlock
   done
+  rm -f -- "$state/draining"
+  sync "$state"
   rm -f -- "$activation_inhibit"
   printf 'WSL burst off: no listening runners\n'
 }
@@ -852,6 +859,7 @@ case ${1:-} in
       # toggle. No worker may start its listener after this marker is set.
       slot_lock
       touch "$hold"
+      sync "$store_dir"
       slot_unlock
       printf '%s\n' 'Operator hold set; automatic starts are disabled.'
       turn_off wait
@@ -865,6 +873,7 @@ case ${1:-} in
     [[ $# == 1 && -t 0 ]] || fail 'use sudo ci-burst release from the local console'
     control_lock
     rm -f -- "$hold"
+    sync "$store_dir"
     printf '%s\n' 'Operator hold released; automatic starts are allowed.'
     ;;
   status) burst_status ;;

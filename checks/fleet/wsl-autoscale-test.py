@@ -106,14 +106,19 @@ class AutoscalerTest(unittest.TestCase):
         jobs = {"total_count": 3, "jobs": [
             {"status": "queued", "labels": ["self-hosted", "ci-01-host"]},
             {"status": "queued", "labels": ["self-hosted", "ci-shared", "ci-01-host"]},
-            {"status": "in_progress", "labels": ["self-hosted", "linux", "x64", "ci-shared"]},
+            {"status": "in_progress", "labels": ["self-hosted", "linux", "x64", "ci-shared"],
+             "runner_group_id": 0, "runner_group_name": ""},
         ]}
         self.assertFalse(has_queued_job(jobs))
         jobs["jobs"][-1].update(status="queued", runner_group_id=2)
         self.assertFalse(has_queued_job(jobs))
-        jobs["jobs"][-1].pop("runner_group_id")
+        jobs["jobs"][-1]["runner_group_id"] = 0
         jobs["jobs"][-1]["status"] = "queued"
         self.assertTrue(has_queued_job(jobs))
+        jobs["jobs"][-1]["runner_group_id"] = None
+        with self.assertRaises(ValueError):
+            has_queued_job(jobs)
+        jobs["jobs"][-1]["runner_group_id"] = 1
         with self.assertRaises(ValueError):
             has_queued_job({**jobs, "total_count": 4})
         jobs["jobs"][0]["labels"] = None

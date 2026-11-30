@@ -159,11 +159,15 @@ def has_queued_job(document):
             continue
         if not isinstance(job["labels"], list) or not all(isinstance(label, str) for label in job["labels"]):
             raise ValueError("invalid queued job labels")
-        group = job.get("runner_group_id")
-        if group is not None and (type(group) is not int or group < 0):
-            raise ValueError("invalid queued job runner group")
         labels = set(job["labels"])
-        eligible |= group in (None, 0, 1) and "ci-shared" in labels and labels <= SHARED_LABELS
+        if "ci-shared" not in labels or not labels <= SHARED_LABELS:
+            continue
+        group, group_name = job["runner_group_id"], job["runner_group_name"]
+        if type(group) is not int or group < 0 or not isinstance(group_name, str):
+            raise ValueError("invalid queued job runner group")
+        # Queued, group-free jobs in the checked-in shared workflow have
+        # not been assigned a runner yet: GitHub reports 0 and an empty name.
+        eligible |= group == 1 or (group == 0 and group_name == "")
     return eligible
 
 
@@ -221,16 +225,17 @@ def main():
         idle = idle and active == configured
         queued = False
         catalog = workflow_catalog(Path.home() / "myParcelle")
-        if saturated and match[1] == "off" and active == 0 and not held:
-            candidates = eligible_runs(api("runs?status=queued&per_page=100"), catalog)
-            if not candidates:
-                candidates = eligible_runs(api("runs?status=in_progress&per_page=100"), catalog)
+        if saturated and match[1] == "off" and active == 0 and not held and previous.get("pressure", 0) >= 2:
+            candidates = sorted(set(
+                eligible_runs(api("runs?status=queued&per_page=100"), catalog)
+                + eligible_runs(api("runs?status=in_progress&per_page=100"), catalog)
+            ))
             if candidates:
                 sampled = next((run for run in candidates if run > sampled), candidates[0])
                 queued = has_queued_job(api(f"runs/{sampled}/jobs?filter=latest&per_page=100"))
         now = time.monotonic()
         state, action = decide(previous, now, pool_on=pool_on, held=held,
-                               slots=active, saturated=saturated, queued=queued, idle=idle)
+                               slots=active, saturated=saturated and match[1] == "off", queued=queued, idle=idle)
         idle_for = 0 if state["idle_since"] is None else int(now - state["idle_since"])
         print(f"{status}; saturated={saturated}; sampled-run={sampled or '-'}; queued-shared={queued}; "
               f"pressure-samples={state['pressure']}; idle-seconds={idle_for}; decision={action or 'wait'}", flush=True)
@@ -239,6 +244,9 @@ def main():
             # cooldown before issuing it so an ambiguous result cannot flap.
             previous = {**state, "last_flip": now, "sampled_run": sampled}
             save(path, boot, previous)
+            if not (path.parent / "armed").is_file():
+                print("decision=status-only (disarmed before toggle)", flush=True)
+                return 0
             print(ssh(action, deadline=900), flush=True)
             state = decide(previous, time.monotonic(), observed=False)[0]
         save(path, boot, {**state, "sampled_run": sampled})

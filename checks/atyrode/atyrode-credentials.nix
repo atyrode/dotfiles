@@ -363,15 +363,44 @@ pkgs.runCommand "check-atyrode-credentials"
     github.com:
         oauth_token: fixture-token-must-not-appear
     EOF
+      chmod 0600 "$GH_CONFIG_DIR/hosts.yml"
       set +e
       doctor_git --json > "$TMPDIR/git-doctor-gh-plaintext.json"
       git_doctor_status="$?"
       set -e
-      test "$git_doctor_status" = 69
-      jq -e '
-        (.checks[] | select(.id == "gh-auth-storage") | .status) == "failed"
-        and (.checks[] | select(.id == "gh-auth-storage") | .actual.plaintextTokenFile)
-      ' "$TMPDIR/git-doctor-gh-plaintext.json" >/dev/null
+      if [ "$(uname -s)" = Darwin ]; then
+        # A keyring exists here, so a plaintext token is a real failure.
+        test "$git_doctor_status" = 69
+        jq -e '
+          (.checks[] | select(.id == "gh-auth-storage") | .status) == "failed"
+          and (.checks[] | select(.id == "gh-auth-storage") | .code) == "gh-plaintext-token"
+          and (.checks[] | select(.id == "gh-auth-storage") | .actual.plaintextTokenFile)
+        ' "$TMPDIR/git-doctor-gh-plaintext.json" >/dev/null
+      else
+        # Headless Linux has no keyring: the plaintext file is an accepted
+        # limitation, reported as a warning that names the file and the remedy.
+        test "$git_doctor_status" = 0
+        jq -e --arg file "$GH_CONFIG_DIR/hosts.yml" '
+          .ok
+          and (.checks[] | select(.id == "gh-auth-storage") | .status) == "warning"
+          and (.checks[] | select(.id == "gh-auth-storage") | .code) == "gh-plaintext-token-accepted"
+          and (.checks[] | select(.id == "gh-auth-storage") | .actual.plaintextTokenFile)
+          and (.checks[] | select(.id == "gh-auth-storage") | .summary | contains($file) and contains("mode 600"))
+          and (.checks[] | select(.id == "gh-auth-storage") | .remediation | contains("narrowly scoped and expiring"))
+        ' "$TMPDIR/git-doctor-gh-plaintext.json" >/dev/null
+        # A file other users can read is not the accepted limitation.
+        chmod 0644 "$GH_CONFIG_DIR/hosts.yml"
+        set +e
+        doctor_git --json > "$TMPDIR/git-doctor-gh-badmode.json"
+        git_doctor_status="$?"
+        set -e
+        test "$git_doctor_status" = 69
+        jq -e '
+          (.checks[] | select(.id == "gh-auth-storage") | .status) == "failed"
+          and (.checks[] | select(.id == "gh-auth-storage") | .summary | contains("mode 644"))
+        ' "$TMPDIR/git-doctor-gh-badmode.json" >/dev/null
+        grep -qF fixture-token-must-not-appear "$TMPDIR/git-doctor-gh-badmode.json" && false
+      fi
       grep -qF fixture-token-must-not-appear "$TMPDIR/git-doctor-gh-plaintext.json" && false
       rm "$GH_CONFIG_DIR/hosts.yml"
 

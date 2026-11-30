@@ -108,7 +108,8 @@ in
 
       # Keep gh's Git helper declarative so `gh auth setup-git` never needs to
       # rewrite the managed Git config. doctor git audits gh's token store
-      # separately and rejects the plaintext hosts.yml fallback.
+      # separately: it rejects the plaintext hosts.yml fallback on macOS and
+      # accepts it as a warning on headless Linux, which has no keyring.
       gitCredentialHelper.enable = true;
     };
 

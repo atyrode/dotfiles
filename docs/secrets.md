@@ -320,6 +320,24 @@ Registration is still the operator's forge operation, for example
 `gh ssh-key add PUBLIC_KEY_FILE --type authentication`; an apply cannot fix
 an external registration, and this diagnostic never changes one.
 
+What lives where, per platform:
+
+| Material | Fleet Linux (headless) | macOS |
+| --- | --- | --- |
+| Authentication key | `/run/secrets/vars/git-identity/auth-key`, mode 0600 | placed by apply from the same `git-identity` var |
+| Signing key | `/run/secrets/vars/git-identity/signing-key`, mode 0600 | placed by apply from the same `git-identity` var |
+| `gh` token | `~/.config/gh/hosts.yml`, mode 600, written by `gh auth login` | the login keychain, written by `gh auth login` |
+
+The `gh` token is tool-owned login state, never a Clan secret, and it is not
+copied between machines. On headless Linux there is no keyring, so `gh` falls
+back to the plaintext `hosts.yml`. This is an accepted limitation: a keyring on
+a headless host is unlocked for the same user anyway, so it would add no
+separation from other processes of that user. `atyrode doctor git` therefore
+reports `gh-auth-storage` as a `warning` (`gh-plaintext-token-accepted`) there,
+naming the file and its exposure; the remedy is a narrowly scoped, expiring
+token. On macOS a keyring exists, so a plaintext token remains a failure
+(`gh-plaintext-token`).
+
 `doctor provisioning` carries the `git-identity` surface: `not-applicable` on
 a portable profile, `degraded` with the generation the machine is owed (`clan
 vars generate <host>` on an operator device, then `atyrode apply`) while the

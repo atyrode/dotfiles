@@ -20,9 +20,14 @@ PLUGIN = "omp-quota"
 
 def windows_folder():
     # Read the interactive Windows user's APPDATA, not WSL's environment.
+    executable = shutil.which("cmd.exe")
+    if executable is None:
+        raise FileNotFoundError("cmd.exe was not found on PATH")
+    cmd = Path(executable).absolute()
+    # A WSL guest directory becomes a UNC path, which cmd.exe cannot use.
     output = subprocess.check_output(
-        ["cmd.exe", "/d", "/u", "/c", "set APPDATA"],
-        stdin=subprocess.DEVNULL, timeout=5,
+        [str(cmd), "/d", "/u", "/c", "set APPDATA"],
+        cwd=cmd.parent, stdin=subprocess.DEVNULL, timeout=5,
     ).decode("utf-16-le")
     value = next((line.partition("=")[2] for line in output.splitlines()
                   if line.partition("=")[0].upper() == "APPDATA"), "")

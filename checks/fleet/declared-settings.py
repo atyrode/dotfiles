@@ -129,6 +129,28 @@ def apply_tool(root):
     assert live.read_text() == before.replace("\nlocal:", "\n  disabledAgents: []\nlocal:")
 
 
+def windows_appdata(root):
+    system32 = root / "windows mounts/d/Windows/System32"
+    system32.mkdir(parents=True)
+    cmd = system32 / "cmd.exe"
+    cmd.write_text(f"#!{sys.executable}\n" + r'''import os, sys
+assert os.path.samefile(os.getcwd(), os.path.dirname(sys.argv[0]))
+assert sys.argv[1:] == ["/d", "/u", "/c", "set APPDATA"]
+sys.stdout.buffer.write("APPDATA=D:\\Users\\Fixture\\AppData\\Roaming\r\n".encode("utf-16-le"))
+''')
+    cmd.chmod(0o755)
+    appdata = root / "windows mounts/d/Users/Fixture/AppData/Roaming"
+    appdata.mkdir(parents=True)
+    converter = system32 / "wslpath"
+    converter.write_text(f"#!{sys.executable}\n" + r'''import os, sys
+assert sys.argv[1:] == ["-u", "D:\\Users\\Fixture\\AppData\\Roaming"]
+print(os.environ["FIXTURE_APPDATA"])
+''')
+    converter.chmod(0o755)
+    with patch.dict(os.environ, PATH=str(system32), FIXTURE_APPDATA=str(appdata)):
+        assert tern.windows_folder() == appdata
+
+
 def plugin_publication(root):
     profile = root / "tern-profile"
     plugins = profile / "plugins"
@@ -195,6 +217,47 @@ def terminal(argv, reply):
         if slave is not None:
             os.close(slave)
         os.close(master)
+
+
+def settings_list_rendering():
+    retained = [{"match": f"keep {i}"} for i in range(14)]
+    removed = [{"match": f"old {i}"} for i in (0, 3, 1, 6, 2, 5, 4)]
+    added = [{"match": f"new {i}"} for i in (5, 3, 6, 0, 4, 1, 2)]
+
+    def change(key, live, declared):
+        return {"source": "omp", "key": key, "live": json.dumps(live), "declared": json.dumps(declared)}
+
+    changes = [
+        change("bash.patterns", retained[:8] + removed + retained[8:], added + retained),
+        change("order", [3, 2, 1], [1, 2, 3]),
+        change("duplicates", [[1], [1]], [[1]]),
+        change("tools.approvalMode", "live", "declared"),
+        change("to-list", None, [1]),
+        change("from-list", [1], None),
+        change("object", {"list": [1]}, {"list": [2]}),
+    ]
+    argv = (
+        "bash", "-c",
+        'source "$1"; source "$2"; settings_confirm "$3"',
+        "fixture", apply_lib.with_name("narrate.sh"), apply_lib, json.dumps(changes),
+    )
+    expected = [
+        "  [omp] bash.patterns: 7 of 21 entries removed; 7 added",
+        *(f"      - {json.dumps(item, separators=(',', ':'))}" for item in removed),
+        *(f"      + {json.dumps(item, separators=(',', ':'))}" for item in added),
+        "  [omp] order: entries reordered",
+        "  [omp] duplicates: 1 of 2 entries removed; 0 added",
+        "      - [1]",
+        '  [omp] tools.approvalMode: "live" -> "declared"',
+        "  [omp] to-list: null -> [1]",
+        "  [omp] from-list: [1] -> null",
+        '  [omp] object: {"list": [1]} -> {"list": [2]}',
+    ]
+    interactive_output = terminal(argv, b"\n")
+    assert interactive_output.splitlines()[:len(expected)] == expected, interactive_output
+    unattended = command(*argv)
+    assert_success(unattended)
+    assert unattended.stderr.splitlines() == ["Applying declared settings (no terminal):", *expected]
 
 
 def combined_confirmation(root):
@@ -266,5 +329,7 @@ fi'''
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     apply_tool(root)
+    windows_appdata(root)
     plugin_publication(root)
     combined_confirmation(root)
+    settings_list_rendering()

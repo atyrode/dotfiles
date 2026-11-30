@@ -70,8 +70,30 @@ settings_append_changes() { # plan source
 }
 
 settings_print_changes() {
-  jq -r '.[] | "  \(if .source then "[\(.source)] " else "" end)\(.key): \(.live // "(absent)") -> \(.declared)"' \
-    <<<"$1" >&2
+  jq -r '
+    def array_value: try fromjson catch null | if type == "array" then . else null end;
+    # Cancel one occurrence at a time so duplicates and source order survive.
+    def list_diff($live; $declared):
+      reduce $live[] as $entry ({removed: [], added: $declared};
+        .added as $added
+        | (first(range(0; $added | length) | select($added[.] == $entry)) // null) as $i
+        | if $i == null then .removed += [$entry] else del(.added[$i]) end);
+    .[] | "  \(if .source then "[\(.source)] " else "" end)\(.key): " as $label
+    | (.live | array_value) as $live | (.declared | array_value) as $declared
+    | if $live == null or $declared == null then
+        "\($label)\(.live // "(absent)") -> \(.declared)"
+      else
+        list_diff($live; $declared)
+        | if (.removed | length) == 0 and (.added | length) == 0 then
+            if $live == $declared then "\($label)entries changed (no visible difference)"
+            else "\($label)entries reordered" end
+          else
+            "\($label)\(.removed | length) of \($live | length) entries removed; \(.added | length) added",
+            (.removed[] | "      - \(tojson)"),
+            (.added[] | "      + \(tojson)")
+          end
+      end
+  ' <<<"$1" >&2
 }
 
 settings_dialog() {
@@ -601,13 +623,19 @@ apply_config() {
     local readiness_field=canApply
     [[ "$dry" == 0 ]] || readiness_field=ready
     if ! jq -e --arg field "$readiness_field" '.[$field] == true' <<<"$windows_preflight" >/dev/null; then
+      local step_reason='native Windows readiness was not established'
+      local refusal='candidate Windows preflight refused; nothing was activated'
+      if jq -e '.ready and .tunnel.status == "inspect"' <<<"$windows_preflight" >/dev/null; then
+        step_reason='Windows Terminal is not elevated. Open Windows Terminal as Administrator, run `wsl -d atyrode-nixos`, then run `atyrode apply wsl` again.'
+        refusal="candidate Windows preflight refused; nothing was activated. $step_reason"
+      fi
       if [[ "$preview_json" == 1 ]]; then
         jq -c '. + {windowsTransactional:false}' <<<"$output"
       else
         [[ "$json" == 0 ]] || printf '%s\n' "$output"
-        step_fail 'native Windows readiness was not established'
+        step_fail "$step_reason"
       fi
-      die "$EX_UNAVAILABLE" "candidate Windows preflight refused; nothing was activated"
+      die "$EX_UNAVAILABLE" "$refusal"
     fi
     if [[ "$preview_json" == 0 ]]; then
       step_ok

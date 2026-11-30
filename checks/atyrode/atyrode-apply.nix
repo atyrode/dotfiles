@@ -1603,7 +1603,8 @@ pkgs.runCommand "check-atyrode-apply"
     jq -e '.windowsPlan.ready and (.windowsPlan.canApply | not)
       and .windowsPlan.tunnel.status == "inspect"' <<<"$fresh_apply_plan" >/dev/null
     set +e
-    inspect_only="$(TUNNEL_NOT_ELEVATED=1 atyrode apply wsl --candidate ${wslCandidate} --json)"
+    inspect_only="$(TUNNEL_NOT_ELEVATED=1 atyrode apply wsl --candidate ${wslCandidate} --json \
+      2>"$TMPDIR/wsl-inspect.err")"
     inspect_only_status="$?"
     inspect_windows="$(TUNNEL_NOT_ELEVATED=1 atyrode windows apply wsl --json)"
     inspect_windows_status="$?"
@@ -1615,6 +1616,10 @@ pkgs.runCommand "check-atyrode-apply"
     wrong_host_status="$?"
     set -e
     test "$inspect_only_status" = 69
+    elevated_retry='Windows Terminal is not elevated. Open Windows Terminal as Administrator, run `wsl -d atyrode-nixos`, then run `atyrode apply wsl` again.'
+    grep -F "failed $elevated_retry" "$TMPDIR/wsl-inspect.err" >/dev/null
+    grep -Fx "atyrode: candidate Windows preflight refused; nothing was activated. $elevated_retry" \
+      "$TMPDIR/wsl-inspect.err" >/dev/null
     test "$inspect_windows_status" = 69
     test "$no_candidate_cli_status" = 69
     test ! -s "$TMPDIR/wsl-no-candidate-cli.out"
@@ -2100,8 +2105,17 @@ pkgs.runCommand "check-atyrode-apply"
     atyrode windows apply wsl --json \
       > "$TMPDIR/windows-blocked.out" 2> "$TMPDIR/windows-blocked.err"
     windows_blocked_status="$?"
+    TUNNEL_NOT_ELEVATED=1 atyrode apply wsl --candidate ${wslCandidate} --json \
+      >"$TMPDIR/wsl-conflict-inspect.out" 2>"$TMPDIR/wsl-conflict-inspect.err"
+    conflict_inspect_status="$?"
     set -e
     test "$windows_blocked_status" = 69
+    test "$conflict_inspect_status" = 69
+    jq -e '.windowsPlan.tunnel.status == "inspect" and (.windowsPlan.ready | not)' \
+      "$TMPDIR/wsl-conflict-inspect.out" >/dev/null
+    grep -F 'failed native Windows readiness was not established' "$TMPDIR/wsl-conflict-inspect.err" >/dev/null
+    grep -Fx 'atyrode: candidate Windows preflight refused; nothing was activated' \
+      "$TMPDIR/wsl-conflict-inspect.err" >/dev/null
     grep -qF 'install --id' "$WINGET_LOG" && false
     test ! -e "$WINGET_STATE/twilight"
     test ! -e "$WINGET_STATE/wireguard"

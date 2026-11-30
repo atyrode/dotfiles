@@ -95,9 +95,11 @@ reconciles the [`atyrode-tern` WireGuard tunnel](tern-workspace.md#first-provisi
 and reconciles declared native Tern settings and the pinned plugin entry.
 The tunnel step distinguishes a working local tunnel from a public key not yet
 enrolled on the server. A settings error does not stop package or tunnel work.
-For setup and updates, open Windows Terminal as Administrator,
-enter the managed WSL distro, and run `atyrode apply wsl`; WSL `sudo` does not
-elevate the Windows token. If only the native phase failed after the switch,
+For setup and updates, open Windows Terminal as Administrator, run
+`wsl -d atyrode-nixos`, then run `atyrode apply wsl`. WSL `sudo` does not
+elevate the Windows token. A preflight refused solely for lack of elevation
+prints these steps.
+If only the native phase failed after the switch,
 `atyrode windows apply` retries it without switching WSL again.
 If a retained Tern profile reports `client-missing`, run `atyrode windows apply`
 from that elevated session before retrying the guest switch. It reinstalls
@@ -202,11 +204,12 @@ activation do not write these settings. `--dry-run` and `--preview-json`
 show the changes without writing; `atyrode windows plan` previews the same
 changes for native Tern as part of the Windows plan.
 
-Each changed key shows its live and declared values, including missing keys;
-the Tern plugin entry is one row. On a terminal, apply asks once before
-writing these changes: press Enter or `y` to accept, or `n` to leave them
-alone. Skipping is not an error and creates no saved exception: the changes
-will appear on the next apply. Without a terminal, apply writes the declared
+Each changed key shows its live and declared values, including missing keys,
+except that arrays on both sides show only removed and added entries or
+report a reorder. The Tern plugin entry is one row. On a terminal, apply
+asks once before writing these changes: press Enter or `y` to accept, or `n`
+to leave them alone. Skipping is not an error and creates no saved exception:
+the changes will appear on the next apply. Without a terminal, apply writes the declared
 values and lists what it overwrote. Malformed or read-only settings fail the
 settings step without replacing the file.
 

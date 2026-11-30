@@ -1,6 +1,10 @@
 # shellcheck shell=bash
-[[ $EUID == 0 && $# == 2 && $(cat /proc/sys/kernel/osrelease) == *microsoft* ]]
-windows4=$1 windows6=$2
+[[ $EUID == 0 && $# == 3 && $(cat /proc/sys/kernel/osrelease) == *microsoft* ]]
+# Immutable inputs injected by the flake wrapper.
+: "${fleet4:?}" "${fleet6:?}" "${imds4:?}" "${imds6:?}" "${canary:?}"
+candidate=$1 windows4=$2 windows6=$3
+[[ $candidate =~ ^/nix/store/[a-z0-9]+-nixos-system-wsl-[a-zA-Z0-9._+-]+$ ]]
+[[ $(readlink -f /run/current-system) == "$candidate" ]]
 [[ $windows4 =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ && $windows6 =~ ^fe80:[0-9a-fA-F:]+$ ]]
 lan4=10.254.254.254
 windows6+=%eth0
@@ -14,7 +18,7 @@ inner=ci-cutover1
 route_table=1910
 priority=1910
 state=/var/lib/myparcelle-ci-wsl/control
-burst=/run/current-system/sw/bin/ci-burst
+burst=$candidate/sw/bin/ci-burst
 exec 9>/run/wsl-ci-cutover-fixture.lock
 flock -n 9
 host4=127.0.0.1
@@ -23,14 +27,29 @@ host6=::1
 ! ip netns list | grep -Eq "^$ns( |$)" || exit 1
 ! ip link show "$outer" >/dev/null 2>&1 || exit 1
 [[ -z $(ip -6 route show exact "$imds6/128") ]]
-root_listener= peer_listener= created_ns=0 created_link=0 added4=0 added6=0
+root_listener='' peer_listener='' created_ns=0 created_link=0
+rules=()
 cleanup() {
   local status=$?
   trap - EXIT
-  if [[ -n $root_listener ]]; then kill "$root_listener" 2>/dev/null || :; wait "$root_listener" 2>/dev/null || :; fi
-  if [[ -n $peer_listener ]]; then kill "$peer_listener" 2>/dev/null || :; wait "$peer_listener" 2>/dev/null || :; fi
-  if ((added4)); then while ip -4 rule del priority "$priority" 2>/dev/null; do :; done; fi
-  if ((added6)); then while ip -6 rule del priority "$priority" 2>/dev/null; do :; done; fi
+  if [[ -n $root_listener ]]; then
+    kill "$root_listener" 2>/dev/null || :
+    wait "$root_listener" 2>/dev/null || :
+  fi
+  if [[ -n $peer_listener ]]; then
+    kill "$peer_listener" 2>/dev/null || :
+    wait "$peer_listener" 2>/dev/null || :
+  fi
+  local rule family address protocol
+  for rule in "${rules[@]}"; do
+    IFS=, read -r family address protocol <<<"$rule"
+    ip "$family" rule del priority "$priority" uidrange 0-0 to "$address" ipproto "$protocol" \
+      dport "$port" lookup "$route_table" || status=1
+  done
+  if [[ -n $(ip -4 rule show priority "$priority") || -n $(ip -6 rule show priority "$priority") ]]; then
+    echo 'Fixture routing rules remain after teardown.' >&2
+    status=1
+  fi
   if ((created_link)); then ip link del "$outer" || status=1; fi
   if ((created_ns)); then ip netns del "$ns" || status=1; fi
   if ((status == 0)); then "$burst" verification-status || status=$?; fi
@@ -56,7 +75,7 @@ for address in "$lan4" "$fleet4" "$imds4"; do
   ip -4 route add table "$route_table" "$address/32" via 198.18.90.2 dev "$outer"
   for protocol in tcp udp; do
     ip -4 rule add priority "$priority" uidrange 0-0 to "$address/32" ipproto "$protocol" dport "$port" lookup "$route_table"
-    added4=1
+    rules+=("-4,$address/32,$protocol")
   done
 done
 ip -n "$ns" -6 addr add "$fleet6/128" dev lo nodad
@@ -64,7 +83,7 @@ ip -n "$ns" -6 addr add "$imds6/128" dev lo nodad
 ip -6 route add table "$route_table" "$fleet6/128" via 2001:db8:900::2 dev "$outer"
 for protocol in tcp udp; do
   ip -6 rule add priority "$priority" uidrange 0-0 to "$fleet6/128" ipproto "$protocol" dport "$port" lookup "$route_table"
-  added6=1
+  rules+=("-6,$fleet6/128,$protocol")
 done
 ip -6 route add "$imds6/128" via 2001:db8:900::2 dev "$outer"
 python3 "$canary" "host4=$host4:$port" "host6=[$host6]:$port" 9>&- &
@@ -74,11 +93,14 @@ ip netns exec "$ns" python3 "$canary" "fleet4=$fleet4:$port" "fleet6=[$fleet6]:$
 peer_listener=$!
 sleep 1
 kill -0 "$root_listener" "$peer_listener"
-result=$(timeout -k 10s 12m "$burst" verify \
+result=$(timeout -k 10s 12m "$burst" verify --expected-generation "$candidate" \
   "host4=$host4:$port" "host6=[$host6]:$port" \
   "windows4=$windows4:$port" "windows6=[$windows6]:$port" \
   "lan4=$lan4:$port" "lan6=[$lan6]:$port" \
   "fleet4=$fleet4:$port" "fleet6=[$fleet6]:$port" \
-  "imds4=$imds4:$port" "imds6=[$imds6]:$port") || { printf '%s\n' "$result"; exit 1; }
+  "imds4=$imds4:$port" "imds6=[$imds6]:$port") || {
+  printf '%s\n' "$result"
+  exit 1
+}
 printf '%s\n' "$result"
 grep -Fxq 'PASS: all 3 WSL slots passed runner/DinD probes and teardown' <<<"$result"

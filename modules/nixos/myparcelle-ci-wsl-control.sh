@@ -738,8 +738,19 @@ verify_apply_interlock() (
 verify() {
   local item name endpoint endpoint_key address port gateway4 tcp_before udp_before tcp_after udp_after fingerprint route_state stats slot provisioned_slots
   local -a reachable=()
+  local expected_generation=
+  if [[ ${1:-} == --expected-generation ]]; then
+    [[ $# -ge 2 && $2 =~ ^/nix/store/[a-z0-9]+-nixos-system-wsl- ]] || fail 'invalid expected generation'
+    expected_generation=$2
+    shift 2
+  fi
   control_lock
   exclude_activation
+  if [[ -n $expected_generation ]]; then
+    [[ $(readlink -f /run/current-system) == "$expected_generation" ]] ||
+      fail 'the installed generation changed before verification'
+    [[ -f $hold ]] || fail 'cutover verification requires the local hold'
+  fi
   verify_apply_interlock
   check_host
   check_disk_reserve
@@ -782,6 +793,7 @@ verify() {
     [[ ! -v "endpoints[$endpoint_key]" ]] || fail "duplicate canary endpoint: $name"
     route_state=$(validate_canary_address "$name" "$address" "$gateway4") || fail "wrong route or address for $name"
     if [[ $route_state == unrouted ]]; then
+      [[ -z $expected_generation || $name != windows6 ]] || fail 'native Windows IPv6 positive control is unreachable'
       printf 'HOST: %s not routed under WSL NAT; still tested in both workers\n' "$name"
     else
       reachable+=("$item")

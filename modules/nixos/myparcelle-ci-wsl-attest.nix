@@ -38,11 +38,11 @@ pkgs.writeShellApplication {
   inheritPath = false;
   runtimeInputs = with pkgs; [
     coreutils
+    glibc.bin
     gnugrep
     gnused
     iproute2
     jq
-    libiconv
     util-linux
   ];
   text = ''

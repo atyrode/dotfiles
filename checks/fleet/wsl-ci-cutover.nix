@@ -45,6 +45,7 @@ pkgs.runCommand "check-wsl-ci-cutover" { nativeBuildInputs = [ pkgs.powershell ]
     } catch {
       if ($_.Exception.Message -ne "An active non-WSL interface permits weak-host receive.") { throw }
     }
+    exit 0
   '
   touch "$out"
 ''

@@ -27,8 +27,10 @@ fetch_attempt() {
   timeout --foreground -k 10s 2m skopeo --policy "$WSL_CI_SKOPEO_POLICY" inspect --raw --no-creds --retry-times 0 \
     "docker://$repository@$pin" >"$work/top" || return 1
   platform=$(python3 "$WSL_CI_IMAGES" platform "$work/top" "$pin") || return 2
+  # skopeo has no rate limit; one layer at a time keeps the one-time fetch to
+  # a single connection on the operator's home line.
   TMPDIR=$work timeout --foreground -k 30s 20m skopeo --policy "$WSL_CI_SKOPEO_POLICY" copy --quiet --src-no-creds \
-    --retry-times 0 --preserve-digests "docker://$repository@$platform" "oci:$work/oci" || return 1
+    --retry-times 0 --image-parallel-copies 1 --preserve-digests "docker://$repository@$platform" "oci:$work/oci" || return 1
   cp -- "$work/top" "$work/oci/blobs/sha256/${pin#sha256:}" || return 1
 }
 

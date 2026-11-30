@@ -369,6 +369,15 @@ re-proves every slot. A failure that repeats with the same `FAIL` is not
 transient: report the receipt instead of retrying.
 Attestation refuses to stop resources it does not own.
 
+**Rehearsal.** The `WSL CI rehearsal` workflow runs this attestation on the
+real module in two KVM guests on a GitHub-hosted runner, with real Docker,
+the fetched-once archive and synthetic canaries: two clean runs, a stalled
+registry during the fetch, and a failure inside slot 2 followed by a resume.
+It runs on changes to the WSL CI module and on manual dispatch, outside
+`ci-gate`. It cannot cover VSOCK and Windows interop, the real Windows
+listeners and firewall, WSL NAT and the Hyper-V switch, the native disk
+probe, or the WSL kernel.
+
 The full Home Manager, nix-darwin, NixOS-WSL, and Windows ownership model is
 documented in [Home Manager and system boundary](system-boundary.md).
 

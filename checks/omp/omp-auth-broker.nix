@@ -22,7 +22,7 @@ let
     assert lib.assertMsg (
       !(
         (fixtures.evalAgentTools pkgs { authBroker = { }; }).systemd.user.services
-        ? atyrode-omp-auth-brokers
+          ? atyrode-omp-auth-brokers
       )
     ) "a home with authBroker.role = null must define no broker service";
     # The unit and the launchd agent gate on the placed token, so a broker host

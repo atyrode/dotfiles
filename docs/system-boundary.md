@@ -173,8 +173,9 @@ for LAN/overlay/metadata controls; it opens no listener on the physical LAN.
 Only its final `OK` line confirms all three slots were attested and burst
 remained off. Never arm the dev-01 controller on a partial result.
 On a retry, append `-- --release-cutover-hold` only if the existing hold was
-left by the failed cutover, not set by the operator for another reason. The
-app releases it only after successful attestation and cleanup. Without the
+left by the failed cutover. The flag authorizes release of **any** hold present
+at the start; it cannot identify who set it. The app releases it only after
+successful attestation and cleanup, and only if it is unchanged. Without the
 flag, a pre-existing hold remains in place.
 
 The dev-01 `myparcelle-wsl-autoscale.timer` checks about every two minutes.

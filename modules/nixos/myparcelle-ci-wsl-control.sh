@@ -113,6 +113,14 @@ request() {
       -H 'Content-Type: application/json' -X "$verb" "$repository$path" "$@"
 }
 
+hold_id() {
+  if [[ -e $hold ]]; then
+    stat -c '%d:%i:%y:%z' -- "$hold"
+  else
+    printf '%s\n' absent
+  fi
+}
+
 # Commands which mutate GitHub runner registrations are serialized with off.
 # File descriptors holding the locks are closed before the untrusted job runs.
 slot_lock() {
@@ -877,6 +885,15 @@ case ${1:-} in
       slot_unlock
       printf '%s\n' 'Operator hold set; automatic starts are disabled.'
       turn_off wait
+    elif [[ $# == 3 && $2 == --hold-for-cutover && -t 0 ]]; then
+      # Do not retouch an existing hold. A manual --hold refreshes its
+      # identity so the final conditional release cannot undo it.
+      slot_lock
+      [[ $(hold_id) == "$3" ]] || fail 'operator hold changed during cutover preflight; preserving current state'
+      if [[ $3 == absent ]]; then touch "$hold"; sync "$store_dir"; fi
+      hold_id
+      slot_unlock
+      turn_off wait >&2
     elif [[ $# == 1 ]]; then
       turn_off
     else
@@ -884,8 +901,17 @@ case ${1:-} in
     fi
     ;;
   release)
-    [[ $# == 1 && -t 0 ]] || fail 'use sudo ci-burst release from the local console'
+    [[ -t 0 && ( $# == 1 || ( $# == 3 && $2 == --if-hold-unchanged ) ) ]] ||
+      fail 'use sudo ci-burst release from the local console'
     control_lock
+    slot_lock
+    if [[ $# == 3 ]]; then
+      current_hold=$(hold_id)
+      if [[ $current_hold == absent || $current_hold != "$3" ]]; then
+        printf '%s\n' 'Operator hold changed during cutover; leaving it as is.'
+        exit 0
+      fi
+    fi
     rm -f -- "$hold"
     sync "$store_dir"
     printf '%s\n' 'Operator hold released; automatic starts are allowed.'

@@ -1,5 +1,15 @@
 # shellcheck shell=bash
-[[ $EUID == 0 && $# == 3 && $(cat /proc/sys/kernel/osrelease) == *microsoft* ]]
+[[ $EUID == 0 && $(cat /proc/sys/kernel/osrelease) == *microsoft* ]]
+if [[ $# == 1 && $1 == --hold-id ]]; then
+  hold=/var/lib/myparcelle-ci-wsl/operator-hold
+  if [[ -e $hold ]]; then
+    stat -c '%d:%i:%y:%z' -- "$hold"
+  else
+    printf '%s\n' absent
+  fi
+  exit
+fi
+[[ $# == 3 ]]
 # Immutable inputs injected by the flake wrapper.
 : "${fleet4:?}" "${fleet6:?}" "${imds4:?}" "${imds6:?}" "${canary:?}" "${lan4:?}" "${outer4:?}" "${inner4:?}"
 candidate=$1 windows4=$2 windows6=$3

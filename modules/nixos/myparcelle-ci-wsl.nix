@@ -308,6 +308,7 @@ let
   manager = pkgs.writeShellApplication {
     name = "ci-burst";
     runtimeInputs = with pkgs; [
+      bash
       coreutils
       curl
       docker

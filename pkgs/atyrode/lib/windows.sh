@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 #
-# Native Windows package and reserved Tern tunnel reconciliation from NixOS-WSL.
+# Native Windows package, osquery and reserved Tern reconciliation from NixOS-WSL.
 #
 # Sourced by bin/atyrode; every @substitution@ lives in that entry point.
 
@@ -47,31 +47,42 @@ windows_tunnel_unknown() {
   jq -nc --arg detail "$1" '{status:"unknown",publicKey:null,enrolled:false,detail:$detail}'
 }
 
-windows_tunnel() { # Plan|Apply
-  local mode="$1" output status=0
-  if [[ "$test_hooks" == 1 && -n "${ATYRODE_TERN_TUNNEL:-}" ]]; then
-    [[ "$mode" != Apply ]] || show_command "$windows_tunnel_exe" "$mode"
-    output="$("$ATYRODE_TERN_TUNNEL" "$windows_tunnel_exe" "$mode" </dev/null)" || status=$?
-  else
-    if [[ ! -x "$windows_tunnel_exe" ]]; then
-      windows_tunnel_unknown 'this atyrode package has no executable native Tern tunnel helper'
-      return
-    fi
-    local binfmt=/proc/sys/fs/binfmt_misc interpreter
-    # NixOS registers its /run/binfmt/WSLInterop symlink; WSL itself may
-    # register /init directly. Compare the interpreter, not its spelling.
-    interpreter="$(awk '$1 == "interpreter" { print $2 }' "$binfmt/WSLInterop" 2>/dev/null)" || interpreter=
-    if ! grep -qx enabled "$binfmt/status" 2>/dev/null ||
-      ! grep -qx enabled "$binfmt/WSLInterop" 2>/dev/null ||
-      [[ ! "$interpreter" -ef /init ]]; then
-      windows_tunnel_unknown 'WSLInterop binfmt is not enabled with /init; repair WSL interop before retrying'
-      return
-    fi
-    # WSLInterop launches the immutable PE in place; Windows still controls
-    # execution and elevation. Only the fixed operation crosses on argv.
-    [[ "$mode" != Apply ]] || show_command "$windows_tunnel_exe" "$mode"
-    output="$("$windows_tunnel_exe" "$mode" </dev/null)" || status=$?
+windows_native_available() { # helper description
+  [[ "$test_hooks" != 1 || -z "${ATYRODE_TERN_TUNNEL:-}" ]] || return 0
+  if [[ ! -x "$1" ]]; then
+    printf 'this atyrode package has no executable native %s helper' "$2"
+    return 1
   fi
+  local binfmt=/proc/sys/fs/binfmt_misc interpreter
+  # NixOS registers its /run/binfmt/WSLInterop symlink; WSL itself may
+  # register /init directly. Compare the interpreter, not its spelling.
+  interpreter="$(awk '$1 == "interpreter" { print $2 }' "$binfmt/WSLInterop" 2>/dev/null)" || interpreter=
+  if ! grep -qx enabled "$binfmt/status" 2>/dev/null ||
+    ! grep -qx enabled "$binfmt/WSLInterop" 2>/dev/null ||
+    [[ ! "$interpreter" -ef /init ]]; then
+    printf '%s' 'WSLInterop binfmt is not enabled with /init; repair WSL interop before retrying'
+    return 1
+  fi
+}
+
+windows_native_exec() { # helper Plan|Apply
+  # WSLInterop launches the immutable PE in place; Windows still controls
+  # execution and elevation. Only the fixed operation crosses on argv.
+  [[ "$2" != Apply ]] || show_command "$@"
+  if [[ "$test_hooks" == 1 && -n "${ATYRODE_TERN_TUNNEL:-}" ]]; then
+    "$ATYRODE_TERN_TUNNEL" "$@" </dev/null
+  else
+    "$@" </dev/null
+  fi
+}
+
+windows_tunnel() { # Plan|Apply
+  local mode="$1" output status=0 detail
+  if ! detail="$(windows_native_available "$windows_tunnel_exe" 'Tern tunnel')"; then
+    windows_tunnel_unknown "$detail"
+    return
+  fi
+  output="$(windows_native_exec "$windows_tunnel_exe" "$mode")" || status=$?
   jq -cse --arg mode "$mode" --argjson exitCode "$status" \
     --slurpfile manifest "${windows_tunnel_exe%.exe}.json" '
     if length == 1 then .[0] else empty end
@@ -90,6 +101,25 @@ windows_tunnel() { # Plan|Apply
       else . end
   ' <<<"$output" 2>/dev/null ||
     windows_tunnel_unknown "native Tern tunnel $mode returned no valid public status (exit $status); check WSL interop and Windows App Control"
+}
+
+windows_osquery() { # Plan|Apply
+  local mode="$1" output status=0 detail
+  if detail="$(windows_native_available "$windows_osquery_exe" osquery)"; then
+    output="$(windows_native_exec "$windows_osquery_exe" "$mode")" || status=$?
+    if jq -cse --arg mode "$mode" --argjson exitCode "$status" '
+      select(length == 1) | .[0]
+      | select(type == "object" and keys == ["detail","status"])
+      | select(.detail | type == "string" and length > 0)
+      | select(if $exitCode != 0 then .status == "blocked" or .status == "permission"
+        elif $mode == "Apply" then .status == "configured" or .status == "inspect" or .status == "missing-secret"
+        else .status as $status | ["missing","change","configured","inspect","missing-secret"] | index($status) != null end)
+    ' <<<"$output" 2>/dev/null; then
+      return
+    fi
+    detail="native osquery $mode returned no valid public status (exit $status); check WSL interop and Windows App Control"
+  fi
+  jq -nc --arg detail "$detail" '{status:"unknown",detail:$detail}'
 }
 
 windows_tern_settings() { # plan|apply [expected fingerprint]
@@ -117,11 +147,9 @@ windows_tern_settings() { # plan|apply [expected fingerprint]
   jq -nc --arg mode "$mode" '{status:"unknown",mode:$mode,detail:"could not read or apply the interactive Windows user profile; check WSL interop and Tern settings.json"}'
 }
 
-# A terminal without the Windows administrator token cannot read or change the
-# protected tunnel or its profile; the rest of the native phase does not need
-# it. That unchecked tunnel stays "inspect" so it is never mistaken for a
-# verified one. Without the declared WireGuard client the retained identity
-# cannot be vetted before packages change, so only an elevated run may proceed.
+# An unelevated Apply must not try protected tunnel operations. Without the
+# declared client, a retained tunnel identity cannot be checked before native
+# packages change, so only an elevated run may proceed.
 windows_tunnel_skip_note() {
   printf '%s' 'Windows tunnel not checked: this terminal is not elevated. To verify or change the tunnel, open Windows Terminal as Administrator, run `wsl -d atyrode-nixos`, then `atyrode apply wsl`.'
 }
@@ -130,19 +158,26 @@ windows_unelevated_refusal() {
   printf '%s' 'this terminal is not elevated and the WireGuard client is not installed. Open Windows Terminal as Administrator, run `wsl -d atyrode-nixos`, then run `atyrode apply wsl` again.'
 }
 
-windows_with_native() { # plan tunnel settings [tunnel skipped: true|false]
-  jq -c --argjson tunnel "$2" --argjson settings "$3" --argjson skipped "${4:-false}" '
-    .tunnel = $tunnel | .settings = $settings
-    | .ready = (all(.packages[]; .status != "blocked") and ($tunnel.status != "blocked" and $tunnel.status != "unknown"))
+windows_with_native() { # plan tunnel settings osquery [tunnel skipped] [applying]
+  jq -c --argjson tunnel "$2" --argjson settings "$3" --argjson osquery "$4" \
+    --argjson tunnelSkipped "${5:-false}" --argjson applying "${6:-false}" '
+    ($osquery.status == "inspect" or $osquery.status == "missing-secret") as $osquerySkipped
+    | .tunnel = $tunnel | .settings = $settings | .osquery = $osquery
+    | .packages |= map(if .id == "osquery.osquery" and .status == "missing" and $osquerySkipped
+      then .status = "deferred" else . end)
+    | .changes = ([.packages[] | select(.status != "installed" and .status != "deferred")] | length)
+    | .ready = (all(.packages[]; .status != "blocked") and ($tunnel.status != "blocked" and $tunnel.status != "unknown")
+      and (["blocked","permission","unknown"] | index($osquery.status) == null))
     | .canApply = (.ready and ((["missing","change","configured"] | index($tunnel.status) != null)
       or ($tunnel.status == "inspect" and any(.packages[]; .id == "WireGuard.WireGuard" and .status == "installed"))))
-    | .nativeConverged = (all(.packages[]; .status == "installed")
-      and ($tunnel.status == "configured" or ($skipped and $tunnel.status == "inspect")))
+    | .nativeConverged = (all(.packages[]; .status == "installed" or .status == "deferred")
+      and ($tunnel.status == "configured" or ($tunnelSkipped and $tunnel.status == "inspect"))
+      and ($osquery.status == "configured" or ($applying and $osquerySkipped)))
     | .settingsConverged = ($settings.status == "readable"
       and ($settings.mode == "apply" or ($settings.changes | length == 0)))
     | .enrollmentPending = ($tunnel.publicKey != null and
         ($tunnel.status == "configured" or $tunnel.status == "change") and ($tunnel.enrolled | not))
-    | .converged = (.nativeConverged and $tunnel.enrolled and .settingsConverged)
+    | .converged = (.nativeConverged and $tunnel.enrolled and .settingsConverged and $osquery.status == "configured")
   ' <<<"$1"
 }
 
@@ -169,7 +204,7 @@ windows_plan() {
 windows_inventory_plan() { # host, after caller identity check
   windows_check_guest "$1"
   local host="$1" winget winget_version package id name installed status remediation
-  local rows='[]' conflicts conflict_id packages tunnel settings
+  local rows='[]' conflicts conflict_id packages tunnel settings osquery
   windows_environment
   jq -e '
     .schemaVersion == 2
@@ -211,13 +246,23 @@ windows_inventory_plan() { # host, after caller identity check
   packages="$(jq -nc --arg host "$host" --arg backend "$winget" --arg wingetVersion "$winget_version" --argjson packages "$rows" '{
     schemaVersion: 2, command: "windows plan", host: $host, backend: $backend,
     wingetVersion: $wingetVersion,
-    changes: [$packages[] | select(.status != "installed")] | length, packages: $packages,
+    packages: $packages,
     transactional: false,
-    mutationBoundary: "Native Windows packages, tunnel and Tern settings are outside Nix generations and rollback"
+    mutationBoundary: "Native Windows packages, osquery, tunnel and Tern settings are outside Nix generations and rollback"
   }')"
   tunnel="$(windows_tunnel Plan)"
   settings="$(windows_tern_settings plan)"
-  windows_with_native "$packages" "$tunnel" "$settings"
+  osquery="$(windows_osquery Plan)"
+  # Do not install over an unrecognized service or silently leave a broken
+  # registration in place simply because WinGet reports the package present.
+  osquery="$(jq -c --argjson packages "$rows" '
+    (any($packages[]; .id == "osquery.osquery" and .installed)) as $installed
+    | if (.status == "missing" and $installed) or
+      ((.status == "configured" or .status == "change") and ($installed | not))
+      then {status:"blocked",detail:"WinGet and the native osquery service disagree; repair the stock MSI installation before applying."}
+      else . end
+  ' <<<"$osquery")"
+  windows_with_native "$packages" "$tunnel" "$settings" "$osquery"
 }
 
 windows_render_plan() {
@@ -226,6 +271,7 @@ windows_render_plan() {
     (.packages[] | "  \(.status): \(.name) [\(.id)]"
       + (if (.detectedConflicts | length) > 0 then "\n    conflicts: \(.detectedConflicts | join(", "))\n    remediation: \(.remediation)" else "" end)),
     "  Tern tunnel: \(.tunnel.status) — \(.tunnel.detail)",
+    (if .osquery != null then "  osquery: \(.osquery.status) — \(.osquery.detail)" else empty end),
     (if .settings == null then empty
      elif .settings.status == "unknown" then "  Tern settings: unknown — \(.settings.detail)"
      else .settings | (if .mode == "apply" then "applied" else "pending" end) as $action
@@ -283,7 +329,7 @@ windows_install_package() { # winget package
 }
 
 windows_reconcile() {
-  local action="$1" host="$2" json="$3" plan winget package tunnel settings final repair_package tunnel_skipped=false
+  local action="$1" host="$2" json="$3" plan winget package tunnel settings osquery final repair_package tunnel_skipped=false
   # Omission leaves review to this command. An explicit empty fingerprint
   # means the caller declined or had no readable settings to review.
   local expected="${4:-}" changes
@@ -337,11 +383,8 @@ windows_reconcile() {
       return "$EX_UNAVAILABLE"
     fi
   fi
-  # Only the tunnel needs the administrator token, and "inspect" in the
-  # latest Plan means this terminal lacks it: report the tunnel as not
-  # checked rather than asking the helper for protected state or a change.
-  # Any other status keeps Apply's own proof, since "inspect" from Apply
-  # after a readable Plan still never proves convergence.
+  # Report the unchecked tunnel without requesting protected operations. If
+  # Apply itself loses access after a readable Plan, it failed to converge.
   if jq -e '.tunnel.status == "inspect"' <<<"$plan" >/dev/null; then
     tunnel="$(jq -c '.tunnel' <<<"$plan")"
     tunnel_skipped=true
@@ -349,8 +392,15 @@ windows_reconcile() {
     tunnel="$(windows_tunnel Apply)"
   fi
   settings="$(jq -c '.settings' <<<"$plan")"
+  osquery="$(jq -c '.osquery' <<<"$plan")"
   # Always finish package and tunnel reconciliation before touching settings.
   if [[ "$tunnel_skipped" == true ]] || jq -e '.status == "configured"' <<<"$tunnel" >/dev/null; then
+    if jq -e '.status == "change"' <<<"$osquery" >/dev/null; then
+      osquery="$(windows_osquery Apply)"
+      if jq -e '.status == "inspect" or .status == "missing-secret"' <<<"$osquery" >/dev/null; then
+        osquery="$(jq -c '.status = "blocked"' <<<"$osquery")"
+      fi
+    fi
     if [[ $# == 3 ]] && jq -e '.status == "readable"' <<<"$settings" >/dev/null; then
       changes="$(jq -c '.changes' <<<"$settings")"
       if settings_confirm "$changes"; then
@@ -361,7 +411,7 @@ windows_reconcile() {
       settings="$(windows_tern_settings apply "$expected")"
     fi
   fi
-  final="$(windows_with_native "$plan" "$tunnel" "$settings" "$tunnel_skipped")"
+  final="$(windows_with_native "$plan" "$tunnel" "$settings" "$osquery" "$tunnel_skipped" true)"
   windows_emit "$final" "$json"
   [[ "$tunnel_skipped" != true || "$json" == 1 ]] || printf 'atyrode: %s\n' "$(windows_tunnel_skip_note)" >&2
   jq -e '.ready' <<<"$final" >/dev/null || return "$EX_UNAVAILABLE"

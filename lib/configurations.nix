@@ -32,20 +32,18 @@ let
     ;
 
   darwinModule = ../modules/darwin;
-  clanMachineModules = [
+  fleetMachineModules = [
     ../modules/shared/clan-machine.nix
+    ../modules/shared/fleet-osquery.nix
+  ];
+  # ci-01 runs pull-request code and does not carry the operator's Git keys,
+  # agent broker or archive credentials. It is not on the fleet overlay.
+  operatorMachineModules = [
     ../modules/shared/git-identity.nix
     ../modules/shared/babel-custody.nix
     ../modules/shared/omp-session-archive.nix
     ../modules/shared/omp-auth-broker.nix
   ];
-
-  # ci-01 runs pull-request code behind a privileged Docker-in-Docker engine,
-  # so it holds only what it needs: its machine key (clan-machine.nix) and the
-  # runner registration token. It carries none of the operator's shared
-  # secrets (agent broker token, session archive, custody keys), no Git
-  # identity, and no place on the fleet overlay.
-  ciMachineModules = [ ../modules/shared/clan-machine.nix ];
 
   # Home Manager inside a NixOS machine of this fleet: the package overlay
   # reads this flake's own registry, so no machine restates it.
@@ -161,7 +159,8 @@ let
           package: builtins.elem (lib.getName package) allowedUnfreePackages;
       }
     ]
-    ++ clanMachineModules
+    ++ fleetMachineModules
+    ++ operatorMachineModules
     ++ lib.optional (name == "macbook") ../modules/darwin/tern-workspace.nix;
   };
 
@@ -177,7 +176,8 @@ let
       dotfilesHomeNixosModule
       ../modules/nixos/wsl.nix
     ]
-    ++ clanMachineModules;
+    ++ fleetMachineModules
+    ++ operatorMachineModules;
   };
 
   # A NixOS machine of this fleet owns its whole substrate: disko partitions
@@ -218,6 +218,7 @@ let
         ../modules/nixos/parxel-dev.nix
         # Tern's SSH installer replaces its generic Linux binary on each retry.
         { programs.nix-ld.enable = true; }
+        ({ pkgs, ... }: { environment.systemPackages = [ pkgs.fleetctl ]; })
         ../modules/nixos/tern-workspace-runtime.nix
         ../modules/nixos/tern-workspace-network.nix
         ../modules/nixos/mac-tern-fleet.nix
@@ -229,7 +230,8 @@ let
       ++ lib.optionals (name == "ci-01") [
         ../modules/nixos/myparcelle-ci-ci-01.nix
       ]
-      ++ (if name == "ci-01" then ciMachineModules else clanMachineModules);
+      ++ fleetMachineModules
+      ++ lib.optionals (name != "ci-01") operatorMachineModules;
     };
 
   # Every registered host is a clan machine, one class each; the Darwin

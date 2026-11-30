@@ -85,10 +85,9 @@ let
   windowsPackageInventory = builtins.toFile "atyrode-windows-packages.json" (
     builtins.toJSON windowsPackages
   );
-  # The fleet's Windows phase is only available from its x86_64 WSL guest.
-  # Keep the native helper in that platform's CLI package for conformance too.
-  buildsTernTunnel = stdenvNoCC.hostPlatform.system == "x86_64-linux";
-  ternTunnel = callPackage ./windows { };
+  # The fleet's Windows phase is available from its x86_64 WSL guest.
+  buildsWindowsHelpers = stdenvNoCC.hostPlatform.system == "x86_64-linux";
+  windowsHelpers = callPackage ./windows { };
   ternSettings = callPackage ../../modules/home/tern/package.nix { platform = "windows"; };
   ternTunnelManifest = builtins.toFile "atyrode-tern-tunnel.json" (
     builtins.toJSON {
@@ -265,12 +264,17 @@ stdenvNoCC.mkDerivation {
   inputsSrc = ./inputs;
   wslPathSrc = ./wsl-path;
   nativeBuildInputs = [ makeWrapper ];
-  stripExclude = lib.optional buildsTernTunnel "tern-tunnel.exe";
+  stripExclude = lib.optionals buildsWindowsHelpers [
+    "tern-tunnel.exe"
+    "osquery-fleet.exe"
+  ];
 
   dontUnpack = true;
   installPhase = ''
-    ${lib.optionalString buildsTernTunnel ''
-      install -D -m0555 '${ternTunnel}/bin/tern-tunnel.exe' "$out/libexec/atyrode/windows/tern-tunnel.exe"
+    ${lib.optionalString buildsWindowsHelpers ''
+      for helper in tern-tunnel osquery-fleet; do
+        install -D -m0555 "${windowsHelpers}/bin/$helper.exe" "$out/libexec/atyrode/windows/$helper.exe"
+      done
     ''}
     install -D -m755 "$src" "$out/bin/atyrode"
     install -d -m755 "$out/libexec/atyrode/lib"
@@ -290,7 +294,7 @@ stdenvNoCC.mkDerivation {
     install -D -m755 "$wslPathSrc" "$out/libexec/atyrode-wsl-path"
     substituteInPlace "$out/libexec/atyrode-wsl-path" \
       --replace-fail '@python3@' '${python3.interpreter}'
-    ${lib.optionalString (buildsTernTunnel || enableTestHooks) ''
+    ${lib.optionalString (buildsWindowsHelpers || enableTestHooks) ''
       install -D -m0444 '${ternTunnelManifest}' "$out/libexec/atyrode/windows/tern-tunnel.json"
     ''}
     substituteInPlace "$out/bin/atyrode" \
@@ -316,9 +320,10 @@ stdenvNoCC.mkDerivation {
       --replace-fail '@test_hooks@' '${if enableTestHooks then "1" else "0"}' \
       --replace-fail '@tools@' '${tools}' \
       --replace-fail '@windows_packages@' '${windowsPackageInventory}' \
+      --replace-fail '@windows_osquery_exe@' "$out/libexec/atyrode/windows/osquery-fleet.exe" \
       --replace-fail '@windows_tern_settings_exe@' '${
         lib.optionalString (
-          buildsTernTunnel || enableTestHooks
+          buildsWindowsHelpers || enableTestHooks
         ) "${ternSettings}/libexec/atyrode/tern-settings-windows"
       }' \
       --replace-fail '@windows_tunnel_exe@' "$out/libexec/atyrode/windows/tern-tunnel.exe"

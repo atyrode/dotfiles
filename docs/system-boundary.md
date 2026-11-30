@@ -68,12 +68,14 @@ incomplete result after those steps. The activation marker at
 `/etc/atyrode/wsl-host.json` identifies the managed guest, not the state of
 post-switch reconciliation.
 
-Only the reserved tunnel needs the Windows administrator token. A routine
-`atyrode apply wsl` from a non-elevated terminal switches the guest and
+The reserved tunnel and native osquery need the Windows administrator token.
+A routine `atyrode apply wsl` from a non-elevated terminal switches the guest and
 reconciles packages and declared settings when the WireGuard client is already
-installed, then reports the tunnel as not checked; without the client it
-refuses before the guest switches. First provisioning, and any run that must
-verify or change the tunnel or its profile, needs an Administrator terminal.
+installed, then reports the protected tunnel and osquery as not checked.
+Without the WireGuard client it refuses before the guest switches. Use an
+Administrator terminal to verify or reconcile either protected service,
+and [place the osquery credential](secrets.md#windows-place-the-credential-once)
+before first enrollment.
 
 The guest switch and native reconciliation are separate. Nix generations can
 roll back the WSL guest; they cannot roll back Windows state. A failed Windows
@@ -92,9 +94,9 @@ No session's `WSL_INTEROP` socket is cached or substituted; an unset variable
 can use WSL's distro interop server. Failure to discover or execute Windows
 commands is diagnosed separately from a genuinely missing WinGet alias.
 
-Apart from the dedicated tunnel and curated Tern defaults and plugin,
-Windows application accounts, profiles, update services, caches, and other
-mutable state remain application-owned.
+Apart from the dedicated tunnel, curated Tern defaults and plugin, and the
+osquery flagfile, Windows application accounts, profiles, update services,
+caches, and other mutable state remain application-owned.
 In particular, Zen's Mozilla account,
 sync tokens, cookies, sessions, and browser profile never enter the Nix store
 or repository; Mozilla sign-in remains an interactive step on each device.

@@ -1353,11 +1353,136 @@ probe_local_qwen() {
   fi
 }
 
+# These local observations are not apply's provisioning work: activation owns
+# the service and secret placement; a stopped daemon or an unprivileged probe
+# must not turn that activation into an outstanding ceremony.
+osquery_daemon_state() { # activation
+  local manager output status=0 state
+  case "$1" in
+    nixos | nixos-wsl)
+      if manager="$(optional_host_command ATYRODE_SYSTEMCTL systemctl)"; then
+        output="$(LC_ALL=C "$manager" show --property=LoadState,ActiveState -- osqueryd.service 2>/dev/null)" || status=$?
+        if grep -qx 'LoadState=not-found' <<<"$output"; then
+          printf 'missing\n'
+          return
+        fi
+        if [[ "$status" == 0 ]]; then
+          state="$(sed -n 's/^ActiveState=//p' <<<"$output")"
+          case "$state" in
+            active)
+              printf 'running\n'
+              return
+              ;;
+            inactive | failed | activating | deactivating | maintenance)
+              printf 'not-active\n'
+              return
+              ;;
+          esac
+        fi
+      fi
+      ;;
+    nix-darwin)
+      if manager="$(optional_host_command ATYRODE_LAUNCHCTL /bin/launchctl)"; then
+        if output="$(LC_ALL=C "$manager" print system/org.nixos.osqueryd 2>&1)"; then
+          state="$(awk '/^[[:space:]]+state = / { sub(/^[[:space:]]+state = /, ""); print; exit }' <<<"$output")"
+          case "$state" in
+            running)
+              printf 'running\n'
+              return
+              ;;
+            ?*)
+              printf 'not-active\n'
+              return
+              ;;
+          esac
+        elif [[ "$output" == *'Could not find service "org.nixos.osqueryd"'* ]]; then
+          printf 'missing\n'
+          return
+        fi
+      fi
+      ;;
+  esac
+  printf 'unknown\n'
+}
+
+osquery_enrollment_secret_state() { # path
+  local info
+  # GNU stat is in the CLI closure on both platforms. Follow the activation
+  # symlinks and inspect metadata only, with no sudo and no secret file open.
+  if info="$(LC_ALL=C stat -L -c '%F' -- "$1" 2>&1)"; then
+    case "$info" in
+      'regular file' | 'regular empty file') printf 'present\n' ;;
+      *) printf 'not-a-file\n' ;;
+    esac
+  else
+    case "$info" in
+      *': No such file or directory') printf 'missing\n' ;;
+      *': Permission denied' | *': Operation not permitted') printf 'permission-unknown\n' ;;
+      *) printf 'unknown\n' ;;
+    esac
+  fi
+}
+
+doctor_osquery_surface() {
+  local data activation unit secret_path daemon="" secret="" status code summary detail remediation=""
+  data="$(host_json "$(resolve_host)")"
+  activation="$(jq -r '.activation' <<<"$data")"
+  if [[ "$(jq -r '.identityMode // "fixed"' <<<"$data")" == runtime ]]; then
+    status=not-applicable code=portable-profile
+    summary="portable profiles are not enrolled in Fleet"
+  elif [[ "$activation" != nixos && "$activation" != nixos-wsl && "$activation" != nix-darwin ]]; then
+    status=not-applicable code=unsupported-target
+    summary="this target has no managed UNIX osquery service"
+  else
+    unit=osqueryd.service
+    [[ "$activation" != nix-darwin ]] || unit=system/org.nixos.osqueryd
+    secret_path=/run/secrets/vars/fleet-osquery/enroll-secret
+    daemon="$(osquery_daemon_state "$activation")"
+    secret="$(osquery_enrollment_secret_state "$(machine_key_system_root)$secret_path")"
+    case "$daemon" in
+      running) summary="$unit is running" ;;
+      not-active) summary="$unit is not active" ;;
+      missing) summary="$unit is missing (not active)" ;;
+      unknown) summary="$unit state is unknown (service manager inspection unavailable)" ;;
+    esac
+    case "$secret" in
+      present) detail="present" ;;
+      missing) detail="missing" ;;
+      not-a-file) detail="not a regular file" ;;
+      permission-unknown) detail="unknown (permission denied)" ;;
+      unknown) detail="unknown (metadata inspection unavailable)" ;;
+    esac
+    summary+="; Fleet enrollment secret at $secret_path: $detail"
+    if [[ "$daemon" == running && "$secret" == present ]]; then
+      status=ok code=""
+    else
+      status=degraded code=local-health-degraded
+      case "$secret" in
+        missing | not-a-file) remediation="atyrode apply places the encrypted fleet-osquery var; if it stays missing, check it with clan vars check <host>" ;;
+        permission-unknown) remediation="inspect $secret_path with sudo; it must be a root-only regular file" ;;
+        *)
+          if [[ "$activation" == nix-darwin ]]; then
+            remediation="sudo launchctl print system/org.nixos.osqueryd, then apply again"
+          else
+            remediation="journalctl -u osqueryd.service, then atyrode apply"
+          fi
+          ;;
+      esac
+    fi
+  fi
+  jq -nc --arg status "$status" --arg code "$code" --arg summary "$summary" \
+    --arg daemon "$daemon" --arg secret "$secret" --arg remediation "$remediation" \
+    '{id:"fleet-osquery",label:"Fleet osquery",command:"",implies:"",declinable:false,
+      status:$status,code:(if $code == "" then null else $code end),summary:$summary,remediation:(if $remediation == "" then null else $remediation end),
+      daemon:(if $daemon == "" then null else $daemon end),
+      enrollmentSecret:(if $secret == "" then null else $secret end)}'
+}
+
 # Never fails: an unconfigured optional surface is a to-do, not a fault, and a
 # diagnostic that exits non-zero for one would make "this machine is fine"
 # unsayable on any machine that declined something.
 doctor_provisioning() {
-  local json=0 result
+  local json=0 result osquery
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -1369,10 +1494,12 @@ doctor_provisioning() {
     esac
   done
   collect_provisioning_checks
+  osquery="$(doctor_osquery_surface)"
   result="$(jq -nc --argjson surfaces "$provisioning_checks" \
+    --argjson osquery "$osquery" \
     '{schemaVersion:1,command:"doctor provisioning",
       pending:([$surfaces[]|select(.status=="incomplete")]|length),
-      surfaces:$surfaces,mutationBoundary:"read-only probes"}')"
+      surfaces:($surfaces + [$osquery]),mutationBoundary:"read-only probes"}')"
   if [[ "$json" == 1 ]]; then
     printf '%s\n' "$result"
   else

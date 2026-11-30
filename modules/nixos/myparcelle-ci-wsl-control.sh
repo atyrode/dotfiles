@@ -58,7 +58,7 @@ verify_fingerprint() {
   [[ $(</proc/sys/kernel/core_pattern) == "$core_pattern" ]] || return 1
   {
     printf '%s\n' "$runner_image" "$dind_image" "$(uname -r)"
-    sha256sum "$0" "$probe" "$WSL_CI_ATTEST" "$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS" \
+    sha256sum "$0" "$probe" "$WSL_CI_PROCESSES" "$WSL_CI_ATTEST" "$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS" \
       /etc/polkit-1/rules.d/10-nixos.rules \
       /run/current-system/sw/share/polkit-1/actions/org.atyrode.ci-burst.policy || return 1
     for ((slot = 1; slot <= max_slots; slot++)); do
@@ -266,11 +266,18 @@ find_registration() {
 }
 
 wait_runner() {
-  local slot=$1
+  local slot=$1 mode=${2:-slot} engine
   # A CLI transport failure does not prove the container stopped. Leave the
   # engine running and retry locally rather than interrupting a live job.
   until slot_docker "$slot" wait runner; do
-    systemctl is-active --quiet "$(engine_unit "$slot")" || return 0
+    engine=$(systemctl show -p ActiveState --value "$(engine_unit "$slot")") || engine=unknown
+    case "$engine" in
+      inactive) return 0 ;;
+      active) ;;
+      *)
+        if [[ $mode == drain ]]; then fail "cannot confirm slot $slot engine status; retry off"; fi
+        ;;
+    esac
     sleep 5
   done
 }
@@ -643,7 +650,7 @@ verify_toggle_authorization() {
 }
 
 turn_off() {
-  local slot id status entry active suite unit
+  local slot id status entry active suite unit engine
   local -a registration
   control_lock "${1:-}"
   exclude_activation
@@ -672,15 +679,17 @@ turn_off() {
     unit=$(slot_unit "$slot")
     slot_lock
     # A stale registration with no running engine needs only API cleanup.
-    if ! systemctl is-active --quiet "$(engine_unit "$slot")"; then
+    engine=$(systemctl show -p ActiveState --value "$(engine_unit "$slot")") ||
+      fail "cannot read slot $slot engine status; retry off"
+    if [[ $engine == inactive ]]; then
       forget "$slot"
-    elif [[ -e $state/registration-$slot ]]; then
+    elif [[ $engine == active && -e $state/registration-$slot ]]; then
       mapfile -t registration <"$state/registration-$slot"
       entry=$(find_registration "${registration[0]}")
       suite=$(jq -er 'if . == "absent" or .busy == false then "idle" elif .busy == true then "busy" else error("runner busy state unknown") end' <<<"$entry")
       if [[ $suite == busy ]]; then
         slot_unlock
-        wait_runner "$slot"
+        wait_runner "$slot" drain
         slot_lock
       else
         active=$(container_process "$slot" runner Runner.Worker) ||
@@ -688,7 +697,7 @@ turn_off() {
         case "$active" in
           present)
             slot_unlock
-            wait_runner "$slot"
+            wait_runner "$slot" drain
             slot_lock
             ;;
           absent | stopped) ;;
@@ -697,6 +706,8 @@ turn_off() {
       fi
       # GitHub's busy bit and local process start are not atomic. A
       # just-acquired job can fail in this narrow transition window.
+    else
+      fail "slot $slot engine or registration state is unexpected ($engine); retry off"
     fi
     slot_unlock
     systemctl stop "$unit"

@@ -44,7 +44,7 @@ pkgs.runCommand "check-wsl-ci-attest" { nativeBuildInputs = [ pkgs.powershell ];
   (
     PATH=/nonexistent
     eval "$runtime_path"
-    for tool in awk bash blockdev cat curl cut date dd df docker env find findmnt flock grep install ip journalctl jq losetup mktemp mountpoint mv nft nproc python3 readlink rm runuser sha256sum sleep sort stat sync systemctl tail timeout touch tr uname; do
+    for tool in awk bash blockdev cat curl cut date dd df docker env find findmnt flock grep head install ip journalctl jq losetup mktemp mountpoint mv nft nproc python3 readlink rm runuser sha256sum sleep sort stat sync systemctl tail timeout touch tr uname; do
       command -v "$tool" >/dev/null || { echo "ci-burst runtime PATH lacks $tool" >&2; exit 1; }
     done
     endpoint=host4=127.0.0.1:45938
@@ -57,6 +57,7 @@ pkgs.runCommand "check-wsl-ci-attest" { nativeBuildInputs = [ pkgs.powershell ];
       sleep 0.05
     done
     bash ${probe} --positive "$endpoint"
+    python3 ${./wsl-ci-processes-test.py} ${../../modules/nixos/myparcelle-ci-wsl-processes.py}
 
     # A manual off --hold calls this same marker writer under the admission
     # lock. No sleep: two assertions on an already-held pool must differ.

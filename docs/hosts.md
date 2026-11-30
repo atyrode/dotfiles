@@ -283,6 +283,9 @@ created by this run, use `sudo ci-burst attest --release-hold` for step two.
 The command cannot tell who originally set a hold; one set or reasserted
 during the run is never cleared. Wait for the final `OK` and confirm
 `operator hold=no` before enabling automatic starts.
+If a slot check fails, keep the `DIAG slot` block with the final `FAIL`.
+Attestation cleans up resources it owns and refuses to stop unexpected
+resources. A failed run does not arm the pool.
 
 The full Home Manager, nix-darwin, NixOS-WSL, and Windows ownership model is
 documented in [Home Manager and system boundary](system-boundary.md).

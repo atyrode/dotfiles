@@ -58,6 +58,7 @@ pkgs.runCommand "check-wsl-ci-attest" { nativeBuildInputs = [ pkgs.powershell ];
     done
     bash ${probe} --positive "$endpoint"
     python3 ${./wsl-ci-processes-test.py} ${../../modules/nixos/myparcelle-ci-wsl-processes.py}
+    python3 ${./wsl-ci-canary-stats-test.py} ${../../modules/nixos/myparcelle-ci-wsl-counts.sh} ${canary}
 
     # A manual off --hold calls this same marker writer under the admission
     # lock. No sleep: two assertions on an already-held pool must differ.
@@ -76,15 +77,20 @@ pkgs.runCommand "check-wsl-ci-attest" { nativeBuildInputs = [ pkgs.powershell ];
     echo 'PASS: reasserting an existing operator hold invalidates the prior release identity'
   )
 
-  PRIVATE_FIXTURE=${privateFixture} NATIVE_SCRIPT=${../../modules/nixos/myparcelle-ci-wsl-attest-native.ps1} pwsh -NoProfile -NonInteractive -Command '
+  fixture_budget=$(awk '$1 == "timeout" && $2 == "-k" && $5 == "\"$burst\"" && $6 == "attest-probe" { print $4 }' ${../../modules/nixos/myparcelle-ci-wsl-attest-fixture.sh})
+  test "''${fixture_budget%m}" -gt 0
+  LAST_SLOT_SECONDS=$((''${fixture_budget%m} * 60 + 45)) \
+    LIFETIME_TEST=${./wsl-ci-canary-lifetime.cs} PRIVATE_FIXTURE=${privateFixture} \
+    NATIVE_SCRIPT=${../../modules/nixos/myparcelle-ci-wsl-attest-native.ps1} pwsh -NoProfile -NonInteractive -Command '
     $ErrorActionPreference = "Stop"
     $tokens = $null; $errors = $null
     $ast = [System.Management.Automation.Language.Parser]::ParseFile($env:NATIVE_SCRIPT, [ref]$tokens, [ref]$errors)
     if ($errors) { $errors | Out-String | Write-Error }
     $source = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $n.StringConstantType -eq "SingleQuotedHereString" }, $true)
     if (!$source) { throw "native canary class missing" }
-    Add-Type -TypeDefinition $source.Value
-    [WslCiCanary].FullName
+    Add-Type -TypeDefinition ($source.Value + "`n" + [IO.File]::ReadAllText($env:LIFETIME_TEST))
+    [WslCiCanaryLifetimeTest]::Run("$PWD/native-stop", [int]$env:LAST_SLOT_SECONDS)
+    Write-Output "PASS: both native listeners survive the full verifier budget without a counter read"
 
     $stopEncoded = "Y2ktY2FudXRvdmVyLXN0b3A="
     $gateway = $env:PRIVATE_FIXTURE; $source4 = $env:PRIVATE_FIXTURE; $source6 = "fe80::2"

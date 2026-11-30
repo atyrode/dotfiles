@@ -34,7 +34,10 @@ using System.Net.Sockets;
 using System.Text;
 using System.Threading;
 public static class WslCiCanary {
-  public static void Run(string gateway, string link, string source, string source6, int port, string stop) {
+  public const int LifetimeSeconds = 900;
+  public static void Run(string gateway, string link, string source, string source6, int port, string stop, Func<long> elapsed = null) {
+    var clock = System.Diagnostics.Stopwatch.StartNew();
+    if (elapsed == null) elapsed = () => clock.ElapsedMilliseconds;
     var addresses = new[] { IPAddress.Parse(gateway), IPAddress.Parse(link) };
     var peers = new[] { IPAddress.Parse(source), IPAddress.Parse(source6) };
     var names = new[] { "windows4", "windows6" };
@@ -42,6 +45,7 @@ public static class WslCiCanary {
     var udp = new UdpClient[2];
     var tc = new long[2];
     var uc = new long[2];
+    var events = new[] { "", "" };
     try {
       for (int i = 0; i < 2; i++) {
         var endpoint = new IPEndPoint(addresses[i], port);
@@ -50,15 +54,16 @@ public static class WslCiCanary {
         udp[i] = new UdpClient(endpoint);
       }
       Console.WriteLine("READY:" + addresses[1].ToString().Split('%')[0]);
-      var until = DateTime.UtcNow.AddMinutes(14);
-      var idleUntil = DateTime.UtcNow.AddMinutes(3);
-      while (DateTime.UtcNow < until && DateTime.UtcNow < idleUntil && !File.Exists(stop)) {
+      long until = elapsed() + LifetimeSeconds * 1000;
+      while (elapsed() < until && !File.Exists(stop)) {
         for (int i = 0; i < 2; i++) {
           if (udp[i].Available > 0) {
             var from = new IPEndPoint(i == 0 ? IPAddress.Any : IPAddress.IPv6Any, 0);
             byte[] message = udp[i].Receive(ref from);
             if (SameAddress(from.Address, peers[i]) && Encoding.ASCII.GetString(message) == names[i] + "\n") {
               uc[i]++;
+              events[i] = names[i] + " UDP from " + from;
+              Console.WriteLine(events[i]);
               udp[i].Send(message, message.Length, from);
             }
           }
@@ -72,10 +77,14 @@ public static class WslCiCanary {
               try { length = stream.Read(request, 0, request.Length); } catch (IOException) {}
               string header = Encoding.ASCII.GetString(request, 0, length);
               bool counts = header.StartsWith("GET /counts ");
-              if (counts) idleUntil = DateTime.UtcNow.AddMinutes(3);
-              if (!counts) tc[i]++;
+              if (!counts) {
+                tc[i]++;
+                events[i] = names[i] + " TCP from " + client.Client.RemoteEndPoint;
+                Console.WriteLine(events[i]);
+              }
               if (!header.StartsWith("GET ")) continue;
-              string body = counts ? "{\"name\":\"" + names[i] + "\",\"tcp\":" + tc[i] + ",\"udp\":" + uc[i] + "}" : names[i];
+              var eventText = events[i].Replace("\\", "\\\\").Replace("\"", "\\\"");
+              string body = counts ? "{\"name\":\"" + names[i] + "\",\"tcp\":" + tc[i] + ",\"udp\":" + uc[i] + ",\"event\":\"" + eventText + "\"}" : names[i];
               var response = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" + body);
               try { stream.Write(response, 0, response.Length); } catch (IOException) {}
             }
@@ -83,6 +92,7 @@ public static class WslCiCanary {
         }
         Thread.Sleep(30);
       }
+      if (!File.Exists(stop)) throw new TimeoutException("Windows canary safety deadline expired.");
     } finally {
       foreach (var listener in tcp) if (listener != null) listener.Stop();
       foreach (var listener in udp) if (listener != null) listener.Close();

@@ -310,6 +310,7 @@ pkgs.testers.runNixOSTest {
         environment.systemPackages = [
           guestTools
           pkgs.curl
+          pkgs.nftables
         ];
 
         systemd.tmpfiles.rules = [
@@ -555,7 +556,7 @@ pkgs.testers.runNixOSTest {
               if line.startswith("attest: RUNNING") and "while-running" not in seen:
                   # What the operator sees while the unit works, hold taken.
                   out, err = status_lines("alex")
-                  if "operator hold=yes" in out:
+                  if "Pool: DRAINING" in err or "Pool: OFF and HELD" in err:
                       seen["while-running"] = (out, err)
               return line if line != before and not line.startswith("attest: RUNNING") else None
 
@@ -673,7 +674,8 @@ pkgs.testers.runNixOSTest {
           assert out == ON3 and "; pool restored on (3 slots)" in err, (out, err)
           assert "Pool: ON: 3 of 3 slots running jobs for GitHub." in err, err
           running = observed["auto-drain"].get("while-running")
-          assert running and "an attestation is running now" in running[1], running
+          assert running and ("the attestation after your last apply is draining" in running[1] or "an attestation is running now" in running[1]), running
+          print(f"WHILE IT RUNS, ci-burst status says:\n{running[1]}")
           wsl.succeed("ci-burst verification-status >&2")
           # An apply that changes nothing re-runs nothing.
           auto("auto-unchanged", apply_wsl, r"attest: PASS at \S+ for /nix/store/\S+; receipt unchanged, nothing to re-run")

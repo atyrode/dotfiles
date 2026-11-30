@@ -206,12 +206,11 @@ echo 'PASS: a failure while slots prepare at once names its own slot and cleans 
 rm -f "$state/attest-progress"
 status=$(run 0 clean-count 3)
 [[ $status == 0 ]] || die 'clean count run'
-# A failure in slot 2's probe phase: slot 1 was proven before it.
-at=$(awk '/engine-2\/docker.sock exec -i verifier .*--checkout/ {print $1; exit}' "$root/fake/calls")
-[[ $at =~ ^[0-9]+$ ]] || die 'no slot 2 runner checkout'
-at=$((at - 1))
+# A failure in slot 2's probe phase: slot 1 was proven before it. (Slots
+# prepare concurrently, so a step number would not name the same call twice.)
+slot2_probe='engine-2/docker.sock exec -i verifier /bin/bash -s -- --checkout'
 rm -f "$state/attest-progress"
-status=$(run "$((at + 1))" resume 3)
+status=$(run 0 resume 3 FAKE_FAIL_MATCH="$slot2_probe")
 { [[ $status != 0 ]] && grep -q '^FAIL: slot 2 did not pass (exit [0-9]*); already proven and kept for resume: 1$' "$root/out"; } ||
   die 'slot 2 failure did not keep slot 1'
 status=$(run 0 resume 3)
@@ -222,13 +221,11 @@ status=$(run 0 resume 3)
 echo 'PASS: a re-run under the same binding proves only the unproven slots'
 
 # Any binding change, or an expired record, starts over.
-rm -f "$state/attest-progress"
-status=$(run "$((at + 1))" resume 3)
 status=$(run 0 changed 3)
 { [[ $status == 0 ]] && ! grep -q '^RESUME:' "$root/out" && [[ $(grep -c '^PASS: slot [123] fresh restart' "$root/out") == 3 ]]; } ||
   die 'changed binding resumed'
 rm -f "$state/attest-progress"
-status=$(run "$((at + 1))" aged 3)
+status=$(run 0 aged 3 FAKE_FAIL_MATCH="$slot2_probe")
 read -r saved _ <"$state/attest-progress"
 printf '%s %s\n' "$saved" "$(($(date +%s) - 6 * 3600))" >"$root/head"
 tail -n +2 "$state/attest-progress" >>"$root/head"

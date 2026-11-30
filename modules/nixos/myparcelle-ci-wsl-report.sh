@@ -113,7 +113,10 @@ plain_report() {
       ;;
     draining)
       headline='DRAINING: finishing the jobs that are running, then switching off'
-      why='someone ran ci-burst off, or an apply is under way'
+      case $result in
+        'attest: RUNNING'*) why='the attestation after your last apply is draining the pool first; it attests and switches the pool back on by itself if it passes' ;;
+        *) why='someone ran ci-burst off, or an apply is under way' ;;
+      esac
       ;;
     off)
       if [[ $held == yes ]]; then

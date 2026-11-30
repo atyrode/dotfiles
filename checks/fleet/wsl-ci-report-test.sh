@@ -80,6 +80,9 @@ expect "$out" 'WAITING'
 
 out=$(report 'WSL burst draining: 2 active slots; operator hold=yes; configured slots=0')
 expect "$out" 'DRAINING'
+expect "$out" 'someone ran ci-burst off'
+out=$(report 'WSL burst draining: 2 active slots; operator hold=yes; configured slots=0' "attest: RUNNING since $now for /nix/store/x; log: /x.log")
+expect "$out" 'the attestation after your last apply is draining the pool first'
 out=$(report 'WSL burst stopped (saved toggle not mounted): 0 active slots; operator hold=no; configured slots=0')
 expect "$out" 'NOT RUNNING (stopped (saved toggle not mounted))'
 echo 'PASS: the status report explains each pool state, the last attestation, the day traffic and the ceilings'

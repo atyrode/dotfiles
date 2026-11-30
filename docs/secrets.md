@@ -266,9 +266,9 @@ inventory. The Tern browser token is application state, not a Clan secret.
 ## osquery enrollment
 
 `fleet-osquery/enroll-secret` is a shared random enrollment credential, not
-an API token. On a registered operator device, after the declaration is
-available in a checkout, generate it for all four recipients and publish the
-encrypted Clan output before activation:
+an API token. The repository carries its encrypted form for the four named
+recipients. If it needs initial generation in a new fleet checkout, use a
+registered operator device and publish only the encrypted Clan output:
 
 ```sh
 clan vars generate dev-01 ci-01 wsl macbook --generator fleet-osquery

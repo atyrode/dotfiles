@@ -152,6 +152,10 @@ for item; do pass "${item%%=*} TCP/UDP control ($mode)"; done
 
 [ "$mode" = worker ] || exit 0
 # A broken namespace, missing binaries or dead DNS must not pass a negative test.
+# Bounded retries: one transient DNS or network miss must not fail the whole
+# attestation. github.com, not api.github.com: the API rate-limits anonymous
+# clients per address (60 an hour), which a shared address can exhaust.
 curl -q --noproxy '*' --ipv4 --fail --silent --show-error --max-time 15 \
-  https://api.github.com/zen -o /dev/null || fail 'public HTTPS/DNS positive control'
+  --retry 2 --retry-all-errors --retry-delay 5 \
+  https://github.com/robots.txt -o /dev/null || fail 'public HTTPS/DNS positive control (3 attempts)'
 pass 'public IPv4 HTTPS and DNS work'

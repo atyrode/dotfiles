@@ -21,6 +21,11 @@ def listen(arguments):
                 listener = socket.socket(family, transport)
                 if family == socket.AF_INET6:
                     listener.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                if transport == socket.SOCK_STREAM:
+                    # The previous run's probe connections linger in TIME_WAIT
+                    # for a minute; without this an attestation re-run within
+                    # that minute cannot bind. It never shares a live listener.
+                    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 listener.bind((str(address), int(port)))
                 if transport == socket.SOCK_STREAM:
                     listener.listen(8)

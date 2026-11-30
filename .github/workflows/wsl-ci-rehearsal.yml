@@ -32,17 +32,19 @@ jobs:
   rehearsal:
     name: rehearsal ${{ matrix.scenarios }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
-        # cold then warm: two green runs, the second from the fetched archive.
+        # cold, warm, held: three green runs on one VM, the second and third
+        # from the fetched archive, the third from the operator's own starting
+        # state (attested, then `ci-burst off --hold`).
         # fetch-retry: a stalled registry during the one-time fetch.
         # slot2-fault: a failure inside slot 2 (DIAG, cleanup), then resume.
         # auto,bandwidth: the post-apply unit (pool off, then on: drain,
         # attest, restore; then an unchanged apply), then the bandwidth cap.
         # no-interop: no Windows session (WAITING), then the logon retry.
-        scenarios: ['cold,warm', fetch-retry, slot2-fault, 'auto,bandwidth', no-interop]
+        scenarios: ['cold,warm,held', fetch-retry, slot2-fault, 'auto,bandwidth', no-interop]
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

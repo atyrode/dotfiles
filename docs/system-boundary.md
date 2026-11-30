@@ -337,6 +337,20 @@ running machines. `atyrode doctor system` reports that drift without changing
 the daemon configuration or trust policy.
 
 
+### x86_64-linux outputs from the Mac
+
+Outputs for `x86_64-linux` that the official cache does not provide are built
+by CI on x86 runners; for the infrastructure repository's RAM installer image
+and its VM test, that repository's own CI does it. The Mac declares no Linux
+builder on purpose, and a Mac build of such an output fails closed with no
+builder for `x86_64-linux`.
+
+The alternatives were rejected: a `dev-01` remote builder needs a
+root-readable builder key on the Mac, and `dev-01` has no `/dev/kvm`, so VM
+tests would be emulated; the nix-darwin `linux-builder` is aarch64-native and
+would emulate x86; building on the target does not cover outputs that are not
+a host's own closure.
+
 On macOS, nix-darwin owns the immutable list of Homebrew taps and casks.
 Activation runs Homebrew Bundle with forced cleanup and zap: undeclared taps,
 formulae, and casks are uninstalled and their support files purged, so

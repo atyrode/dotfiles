@@ -5,7 +5,7 @@ let
 in
 mkScenario "terminal" ''
   # Capturing a managed step costs the conversation it was holding: the CLI
-  # gates sudo, the vault, and every provisioning offer on stdin and stdout
+  # gates sudo and every provisioning offer on stdin and stdout
   # both being a terminal. Where one is present bootstrap must hand the step
   # its own stdio and write no transcript.
   new_fixture managed-step-streams-on-a-terminal

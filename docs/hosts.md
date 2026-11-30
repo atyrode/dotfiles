@@ -262,6 +262,26 @@ Windows packages and state retain their separate WinGet/application boundary.
 The guest has no general SSH login or remote deployment target. Its sole SSH
 key reaches only [the CI toggle](system-boundary.md#windows-and-nixos-wsl).
 See [local convergence](day-to-day.md#converging-a-machine).
+
+To update and attest the WSL CI pool, first drain it if it is on. Run these
+commands in the managed WSL console:
+
+```sh
+atyrode apply wsl
+sudo ci-burst attest
+```
+
+Attestation needs Linux `sudo`, not a separate Windows Administrator
+elevation. It uses the current Windows session's WSL interop; inability to
+start or inspect the native canaries fails the check. Apply has its own
+[Windows elevation rules](system-boundary.md#windows-and-nixos-wsl).
+Attestation leaves burst off and the operator hold in place. Only if you
+authorize clearing **any unchanged hold present at the start**, or the hold
+created by this run, use `sudo ci-burst attest --release-hold` for step two.
+The command cannot tell who originally set a hold; one set or reasserted
+during the run is never cleared. Wait for the final `OK` and confirm
+`operator hold=no` before enabling automatic starts.
+
 The full Home Manager, nix-darwin, NixOS-WSL, and Windows ownership model is
 documented in [Home Manager and system boundary](system-boundary.md).
 

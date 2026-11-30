@@ -156,27 +156,16 @@ ssh -F /dev/null -6 -T -i ~/.ssh/atyrode-wsl-ci-toggle -o IdentitiesOnly=yes \
 
 Replace `status` with exactly `on` or `off` when authorized. There is no shell,
 PTY, forwarding, or remote attestation verb. The command and any refusal are
-logged under `ci-burst-remote` in the WSL journal. After a change invalidates
-attestation, the operator runs `sudo ci-burst verify name=address:port ...`
-locally with controlled TCP/UDP canaries for `host`, `windows`, `lan`, `fleet`,
-and `imds` in both address families; IPv6 addresses are bracketed. Expect
-`PASS: all 3 WSL slots passed runner/DinD probes and teardown` for the full
-pool. Then `on` reports `WSL burst on: 3 slots` if all resources still fit;
-`off` returns after drain and reports `WSL burst off: no listening runners`.
-
-For the combined apply and attestation, the operator runs
-`nix run github:atyrode/dotfiles/<reviewed-merge-sha>#wsl-ci-cutover` in the
-managed distro from an elevated Windows Terminal. The app only applies its
-own exact revision after a safe native-applicable preview. It binds native
-canaries only on the WSL virtual switch and uses a disposable guest namespace
-for LAN/overlay/metadata controls; it opens no listener on the physical LAN.
-Only its final `OK` line confirms all three slots were attested and burst
-remained off. Never arm the dev-01 controller on a partial result.
-On a retry, append `-- --release-cutover-hold` only if the existing hold was
-left by the failed cutover. The flag authorizes release of **any** hold present
-at the start; it cannot identify who set it. The app releases it only after
-successful attestation and cleanup, and only if it is unchanged. Without the
-flag, a pre-existing hold remains in place.
+logged under `ci-burst-remote` in the WSL journal. Follow the local
+[apply and attestation procedure](hosts.md) after a verifier-policy change.
+Attestation binds native TCP/UDP canaries only on the WSL virtual switch
+and uses a disposable guest namespace for LAN/overlay/metadata controls; it
+opens no listener on the physical LAN. It checks all three runner/DinD slots
+and publishes the new receipt only after both fixtures are cleaned up.
+Only the final `OK` confirms the attestation passed and burst remained off.
+Never arm the dev-01 controller on a partial result. After a successful
+attestation and hold release, `on` reports `WSL burst on: 3 slots` if
+resources still fit; `off` returns after drain.
 
 The dev-01 `myparcelle-wsl-autoscale.timer` checks about every two minutes.
 After three consecutive observations of all four dedicated shared runners

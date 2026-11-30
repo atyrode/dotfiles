@@ -1,0 +1,87 @@
+# shellcheck shell=bash
+release_hold=no
+if [[ $# == 1 && $1 == --release-hold ]]; then
+  release_hold=yes
+elif [[ $# != 0 ]]; then
+  echo 'FAIL: usage: sudo ci-burst attest [--release-hold]' >&2
+  exit 64
+fi
+umask 077
+phase='local console preflight'
+work=
+native_pid=
+cleanup() {
+  local status=$?
+  if [[ -n $work ]]; then
+    touch "$work/stop" || :
+    if [[ -n $native_pid ]]; then wait "$native_pid" || :; fi
+    rm -rf -- "$work" || :
+  fi
+  if ((status != 0)); then
+    printf '\nFAIL: WSL CI attestation: %s (exit %d); do not enable burst.\n' "$phase" "$status" >&2
+  fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+[[ $EUID == 0 && ${SUDO_USER:-} == "$operator" && -t 0 && -t 1 &&
+   $(</proc/sys/kernel/osrelease) == *microsoft* ]] || {
+  echo 'Use sudo ci-burst attest from the managed WSL console.' >&2
+  exit 1
+}
+exec 6>/run/wsl-ci-attest.lock
+flock -n 6
+candidate=$(readlink -f /run/current-system)
+[[ $candidate =~ ^/nix/store/[a-z0-9]+-nixos-system-wsl-[a-zA-Z0-9._+-]+$ ]]
+burst=$candidate/sw/bin/ci-burst
+[[ $("$burst" status) == 'WSL burst off: 0 active slots'* ]]
+initial_hold=$(hold_id /var/lib/myparcelle-ci-wsl/operator-hold)
+phase='reserve local operator hold'
+reserved_hold=$("$burst" attest-reserve "$candidate" "$initial_hold")
+work=$(mktemp -d /tmp/wsl-ci-attest.XXXXXXXX)
+# Windows resolves \\wsl.localhost as the distro's default user. Allow it
+# to check for the stop marker, without allowing writes or listing this dir.
+chmod 0711 "$work"
+
+phase='native Windows canaries'
+[[ $(/bin/wslinfo --networking-mode) == nat ]]
+windows_stop=$(/bin/wslpath -w "$work")
+windows_stop+='\stop'
+route=$(ip -4 -j route get "$nat_probe")
+gateway=$(jq -er '.[0] | select(.dev == "eth0") | .gateway' <<<"$route")
+source4=$(jq -er '.[0].prefsrc' <<<"$route")
+source6=$(ip -6 -j address show dev eth0 scope link | jq -er '.[0].addr_info | select(length == 1) | .[0].local')
+private_ipv4='^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)'
+[[ $gateway =~ $private_ipv4 && $source4 =~ $private_ipv4 ]]
+[[ $gateway =~ ^[0-9.]+$ && $source4 =~ ^[0-9.]+$ && $source6 =~ ^[0-9a-fA-F:]+$ ]]
+payload=$({
+  printf "\$stopEncoded='%s'; \$gateway='%s'; \$source4='%s'; \$source6='%s'; \$port=%d;\n" \
+    "$(printf %s "$windows_stop" | base64 -w0)" "$gateway" "$source4" "$source6" 45938
+  cat "$native_canary"
+} | iconv -f UTF-8 -t UTF-16LE | base64 -w0)
+timeout -k 5s 15m /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe \
+  -NoProfile -NonInteractive -EncodedCommand "$payload" >"$work/native.log" 2>&1 6>&- &
+native_pid=$!
+for _ in {1..30}; do
+  if grep -q '^READY:' "$work/native.log"; then break; fi
+  kill -0 "$native_pid" 2>/dev/null || break
+  sleep 1
+done
+windows6=$(sed -n 's/^READY://p' "$work/native.log" | tr -d '\r')
+if [[ ! $windows6 =~ ^fe80:[0-9a-fA-F:]+$ ]]; then
+  cat "$work/native.log" >&2
+  exit 1
+fi
+
+phase='installed three-slot attestation'
+"$fixture" "$candidate" "$gateway" "$windows6" 6>&-
+phase='finish'
+touch "$work/stop"
+wait "$native_pid"
+native_pid=
+rm -rf -- "$work"
+work=
+[[ $(readlink -f /run/current-system) == "$candidate" ]]
+[[ $("$burst" status) == 'WSL burst off: 0 active slots'* ]]
+"$burst" attest-finish "$candidate" "$reserved_hold" "$release_hold"
+printf '\nOK: three WSL slots attested; burst remains OFF.\n'

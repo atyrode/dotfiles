@@ -56,7 +56,7 @@ verify_fingerprint() {
   [[ $(</proc/sys/kernel/core_pattern) == "$core_pattern" ]] || return 1
   {
     printf '%s\n' "$runner_image" "$dind_image" "$(uname -r)"
-    sha256sum "$0" "$probe" "$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS" \
+    sha256sum "$0" "$probe" "$WSL_CI_ATTEST" "$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS" \
       /etc/polkit-1/rules.d/10-nixos.rules \
       /run/current-system/sw/share/polkit-1/actions/org.atyrode.ci-burst.policy || return 1
     for ((slot = 1; slot <= max_slots; slot++)); do
@@ -537,7 +537,7 @@ verify_toggle_authorization() {
   local username got helper command denial
   local -a verbs=(on off status)
   local -a helpers=("$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS")
-  local -a forbidden=(verify resume run-slot clean-slot check-disk verification-status storage-status release)
+  local -a forbidden=(attest attest-reserve attest-probe attest-finish verify resume run-slot clean-slot check-disk verification-status storage-status release)
   for username in "$WSL_CI_OPERATOR" "$WSL_CI_REMOTE_OPERATOR" "$prefix"; do
     for command in "${forbidden[@]}"; do
       got=0
@@ -738,21 +738,13 @@ verify_apply_interlock() (
 )
 
 verify() {
-  local item name endpoint endpoint_key address port gateway4 tcp_before udp_before tcp_after udp_after fingerprint route_state stats slot provisioned_slots
+  local expected_generation=$1 item name endpoint endpoint_key address port gateway4 tcp_before udp_before tcp_after udp_after fingerprint route_state stats slot provisioned_slots
+  shift
   local -a reachable=()
-  local expected_generation=
-  if [[ ${1:-} == --expected-generation ]]; then
-    [[ $# -ge 2 && $2 =~ ^/nix/store/[a-z0-9]+-nixos-system-wsl- ]] || fail 'invalid expected generation'
-    expected_generation=$2
-    shift 2
-  fi
   control_lock
   exclude_activation
-  if [[ -n $expected_generation ]]; then
-    [[ $(readlink -f /run/current-system) == "$expected_generation" ]] ||
-      fail 'the installed generation changed before verification'
-    [[ -f $hold ]] || fail 'cutover verification requires the local hold'
-  fi
+  [[ $(readlink -f /run/current-system) == "$expected_generation" && -f $hold ]] ||
+    fail 'generation changed or operator hold disappeared before verification'
   verify_apply_interlock
   check_host
   check_disk_reserve
@@ -765,7 +757,8 @@ verify() {
   if [[ -f $store ]]; then
     open_state
     [[ ! -f $state/on ]] || fail 'turn burst off before running the tokenless verifier'
-    rm -f "$state/verified"
+    [[ ! -e $state/verified && ! -e $state/verified.pending ]] ||
+      fail 'attestation did not invalidate the previous receipt'
   fi
   for ((slot = 1; slot <= max_slots; slot++)); do
     ! systemctl is-active --quiet "$(slot_unit "$slot")" "$(engine_unit "$slot")" "$(slice_unit "$slot")" ||
@@ -795,7 +788,7 @@ verify() {
     [[ ! -v "endpoints[$endpoint_key]" ]] || fail "duplicate canary endpoint: $name"
     route_state=$(validate_canary_address "$name" "$address" "$gateway4") || fail "wrong route or address for $name"
     if [[ $route_state == unrouted ]]; then
-      [[ -z $expected_generation || $name != windows6 ]] || fail 'native Windows IPv6 positive control is unreachable'
+      [[ $name != windows6 ]] || fail 'native Windows IPv6 positive control is unreachable'
       printf 'HOST: %s not routed under WSL NAT; still tested in both workers\n' "$name"
     else
       reachable+=("$item")
@@ -831,7 +824,7 @@ verify() {
   done
   trap - EXIT
   [[ $(verify_fingerprint) == "$fingerprint" ]] || fail 'host or worker policy changed during verification'
-  printf '%s %s\n' "$fingerprint" "$provisioned_slots" >"$state/verified"
+  printf '%s %s\n' "$fingerprint" "$provisioned_slots" >"$state/verified.pending"
   sync "$state"
   printf 'PASS: all %d WSL slots passed runner/DinD probes and teardown\n' "$provisioned_slots"
 }
@@ -879,18 +872,6 @@ case ${1:-} in
       slot_unlock
       printf '%s\n' 'Operator hold set; automatic starts are disabled.'
       turn_off wait
-    elif [[ $# == 3 && $2 == --hold-for-cutover && -t 0 ]]; then
-      # Do not retouch an existing hold. A manual --hold refreshes its
-      # identity so the final conditional release cannot undo it.
-      slot_lock
-      [[ $(hold_id "$hold") == "$3" ]] || fail 'operator hold changed during cutover preflight; preserving current state'
-      if [[ $3 == absent ]]; then
-        replace_hold "$hold"
-        sync "$store_dir"
-      fi
-      hold_id "$hold"
-      slot_unlock
-      turn_off wait >&2
     elif [[ $# == 1 ]]; then
       turn_off
     else
@@ -898,17 +879,9 @@ case ${1:-} in
     fi
     ;;
   release)
-    [[ -t 0 && ($# == 1 || ($# == 3 && $2 == --if-hold-unchanged)) ]] ||
-      fail 'use sudo ci-burst release from the local console'
+    [[ $# == 1 && -t 0 ]] || fail 'use sudo ci-burst release from the local console'
     control_lock
     slot_lock
-    if [[ $# == 3 ]]; then
-      current_hold=$(hold_id "$hold")
-      if [[ $current_hold == absent || $current_hold != "$3" ]]; then
-        printf '%s\n' 'Operator hold changed during cutover; leaving it as is.'
-        exit 0
-      fi
-    fi
     rm -f -- "$hold"
     sync "$store_dir"
     printf '%s\n' 'Operator hold released; automatic starts are allowed.'
@@ -921,9 +894,54 @@ case ${1:-} in
     control_unlock
     exec sleep infinity
     ;;
-  verify)
+  attest-reserve)
+    [[ $# == 3 && -t 0 ]] || fail 'run sudo ci-burst attest'
+    control_lock
+    exclude_activation
+    [[ $(readlink -f /run/current-system) == "$2" &&
+       $(burst_status) == 'WSL burst off: 0 active slots'* ]] ||
+      fail 'generation changed or burst is not off'
+    slot_lock
+    [[ $(hold_id "$hold") == "$3" ]] || fail 'operator hold changed before attestation; preserving it'
+    if [[ $3 == absent ]]; then
+      replace_hold "$hold"
+      sync "$store_dir"
+    fi
+    if [[ -f $store ]]; then
+      open_state
+      rm -f -- "$state/verified" "$state/verified.pending"
+      sync "$state"
+    fi
+    hold_id "$hold"
+    ;;
+  attest-probe)
+    [[ $# == 12 && -t 0 ]] || fail 'run sudo ci-burst attest'
     shift
     verify "$@"
+    ;;
+  attest-finish)
+    [[ $# == 4 && -t 0 && $4 == @(yes|no) ]] || fail 'run sudo ci-burst attest'
+    control_lock
+    exclude_activation
+    slot_lock
+    [[ $(readlink -f /run/current-system) == "$2" &&
+       $(burst_status) == 'WSL burst off: 0 active slots'* ]] ||
+      fail 'generation changed or burst is not off'
+    open_state
+    read -r saved slots <"$state/verified.pending"
+    [[ $slots == 3 && $(verify_fingerprint) == "$saved" ]] ||
+      fail 'three-slot attestation receipt does not match the installed host policy'
+    check_host
+    check_disk_reserve 3
+    mv -T -- "$state/verified.pending" "$state/verified"
+    sync "$state"
+    if [[ $4 == yes && $(hold_id "$hold") == "$3" ]]; then
+      rm -f -- "$hold"
+      sync "$store_dir"
+      printf '%s\n' 'Operator hold released; automatic starts are allowed.'
+    elif [[ -f $hold ]]; then
+      printf '%s\n' 'Operator hold retained; automatic starts are disabled.'
+    fi
     ;;
   storage-status) storage_status ;;
   verification-status)
@@ -936,5 +954,5 @@ case ${1:-} in
   check-disk) guard_disk ;;
   run-slot) run_slot "$2" ;;
   clean-slot) clean_slot "$2" ;;
-  *) fail 'usage: ci-burst on | off [--hold] | release | status | verify name=address:port ... | verification-status | storage-status' ;;
+  *) fail 'usage: ci-burst on | off [--hold] | release | status | attest [--release-hold] | verification-status | storage-status' ;;
 esac

@@ -1,6 +1,6 @@
 {
   pkgs,
-  revision,
+  operator,
 }:
 let
   inherit (pkgs) lib;
@@ -10,7 +10,7 @@ let
   ciAddress = import ../../fleet/machines/ci-01/address.nix;
   wslAddress = import ../../fleet/machines/wsl/address.nix;
   fixture = pkgs.writeShellApplication {
-    name = "wsl-ci-cutover-fixture";
+    name = "wsl-ci-attest-fixture";
     inheritPath = false;
     runtimeInputs = with pkgs; [
       coreutils
@@ -28,15 +28,14 @@ let
       outer4=${lib.escapeShellArg wslAddress.cutoverFixture.outer4}
       inner4=${lib.escapeShellArg wslAddress.cutoverFixture.inner4}
       imds6=fd00:ec2::254
-      canary=${../../modules/nixos/myparcelle-ci-wsl-canary.py}
-      # shellcheck source=/dev/null
-      source ${../../modules/nixos/myparcelle-ci-wsl-hold.sh}
-      ${builtins.readFile ./wsl-ci-cutover-fixture.sh}
+      canary=${./myparcelle-ci-wsl-canary.py}
+      ${builtins.readFile ./myparcelle-ci-wsl-attest-fixture.sh}
     '';
   };
 in
 pkgs.writeShellApplication {
-  name = "wsl-ci-cutover";
+  name = "wsl-ci-attest";
+  inheritPath = false;
   runtimeInputs = with pkgs; [
     coreutils
     gnugrep
@@ -44,13 +43,15 @@ pkgs.writeShellApplication {
     iproute2
     jq
     libiconv
+    util-linux
   ];
   text = ''
-    revision=${lib.escapeShellArg revision}
-    atyrode=${lib.getExe pkgs.atyrode}
-    native_canary=${./wsl-ci-cutover-native.ps1}
+    operator=${lib.escapeShellArg operator}
+    # shellcheck source=/dev/null
+    source ${./myparcelle-ci-wsl-hold.sh}
+    native_canary=${./myparcelle-ci-wsl-attest-native.ps1}
     fixture=${lib.getExe fixture}
     nat_probe=${lib.escapeShellArg (builtins.head wslAddress.publicResolvers)}
-    ${builtins.readFile ./wsl-ci-cutover.sh}
+    ${builtins.readFile ./myparcelle-ci-wsl-attest.sh}
   '';
 }

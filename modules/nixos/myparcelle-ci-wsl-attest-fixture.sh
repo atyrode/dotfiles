@@ -1,11 +1,6 @@
 # shellcheck shell=bash
-[[ $EUID == 0 && $(cat /proc/sys/kernel/osrelease) == *microsoft* ]]
-if [[ $# == 1 && $1 == --hold-id ]]; then
-  hold_id /var/lib/myparcelle-ci-wsl/operator-hold
-  exit
-fi
-[[ $# == 3 ]]
-# Immutable inputs injected by the flake wrapper.
+[[ $EUID == 0 && $# == 3 && $(cat /proc/sys/kernel/osrelease) == *microsoft* ]]
+# Immutable inputs injected by the NixOS wrapper.
 : "${fleet4:?}" "${fleet6:?}" "${imds4:?}" "${imds6:?}" "${canary:?}" "${lan4:?}" "${outer4:?}" "${inner4:?}"
 candidate=$1 windows4=$2 windows6=$3
 [[ $candidate =~ ^/nix/store/[a-z0-9]+-nixos-system-wsl-[a-zA-Z0-9._+-]+$ ]]
@@ -21,9 +16,8 @@ outer=ci-cutover0
 inner=ci-cutover1
 route_table=1910
 priority=1910
-state=/var/lib/myparcelle-ci-wsl/control
 burst=$candidate/sw/bin/ci-burst
-exec 9>/run/wsl-ci-cutover-fixture.lock
+exec 9>/run/wsl-ci-attest-fixture.lock
 flock -n 9
 host4=127.0.0.1
 host6=::1
@@ -56,8 +50,6 @@ cleanup() {
   fi
   if ((created_link)); then ip link del "$outer" || status=1; fi
   if ((created_ns)); then ip netns del "$ns" || status=1; fi
-  if ((status == 0)); then "$burst" verification-status || status=$?; fi
-  if ((status != 0)); then rm -f -- "$state/verified"; fi
   exit "$status"
 }
 trap cleanup EXIT
@@ -97,7 +89,7 @@ ip netns exec "$ns" python3 "$canary" "fleet4=$fleet4:$port" "fleet6=[$fleet6]:$
 peer_listener=$!
 sleep 1
 kill -0 "$root_listener" "$peer_listener"
-result=$(timeout -k 10s 12m "$burst" verify --expected-generation "$candidate" \
+result=$(timeout -k 10s 12m "$burst" attest-probe "$candidate" \
   "host4=$host4:$port" "host6=[$host6]:$port" \
   "windows4=$windows4:$port" "windows6=[$windows6]:$port" \
   "lan4=$lan4:$port" "lan6=[$lan6]:$port" \

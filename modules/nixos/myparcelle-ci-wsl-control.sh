@@ -899,7 +899,7 @@ case ${1:-} in
     control_lock
     exclude_activation
     [[ $(readlink -f /run/current-system) == "$2" &&
-       $(burst_status) == 'WSL burst off: 0 active slots'* ]] ||
+    $(burst_status) == 'WSL burst off: 0 active slots'* ]] ||
       fail 'generation changed or burst is not off'
     slot_lock
     [[ $(hold_id "$hold") == "$3" ]] || fail 'operator hold changed before attestation; preserving it'
@@ -925,7 +925,7 @@ case ${1:-} in
     exclude_activation
     slot_lock
     [[ $(readlink -f /run/current-system) == "$2" &&
-       $(burst_status) == 'WSL burst off: 0 active slots'* ]] ||
+    $(burst_status) == 'WSL burst off: 0 active slots'* ]] ||
       fail 'generation changed or burst is not off'
     open_state
     read -r saved slots <"$state/verified.pending"

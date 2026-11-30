@@ -157,7 +157,7 @@ ssh -F /dev/null -6 -T -i ~/.ssh/atyrode-wsl-ci-toggle -o IdentitiesOnly=yes \
 Replace `status` with exactly `on` or `off` when authorized. There is no shell,
 PTY, forwarding, or remote attestation verb. The command and any refusal are
 logged under `ci-burst-remote` in the WSL journal. Follow the local
-[apply and attestation procedure](hosts.md) after a verifier-policy change.
+[apply and attestation procedure](hosts.md#wsl-ci-apply-and-attest) after a verifier-policy change.
 Attestation binds native TCP/UDP canaries only on the WSL virtual switch
 and uses a disposable guest namespace for LAN/overlay/metadata controls; it
 opens no listener on the physical LAN. It checks all three runner/DinD slots

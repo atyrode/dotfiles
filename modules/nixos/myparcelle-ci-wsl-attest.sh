@@ -6,6 +6,8 @@ elif [[ $# != 0 ]]; then
   echo 'FAIL: usage: sudo ci-burst attest [--release-hold]' >&2
   exit 64
 fi
+# Assigned in the immutable NixOS wrapper.
+: "${operator:?}" "${fixture:?}" "${native_canary:?}" "${nat_probe:?}"
 umask 077
 phase='local console preflight'
 work=
@@ -25,7 +27,7 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 [[ $EUID == 0 && ${SUDO_USER:-} == "$operator" && -t 0 && -t 1 &&
-   $(</proc/sys/kernel/osrelease) == *microsoft* ]] || {
+  $(</proc/sys/kernel/osrelease) == *microsoft* ]] || {
   echo 'Use sudo ci-burst attest from the managed WSL console.' >&2
   exit 1
 }

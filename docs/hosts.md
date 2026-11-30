@@ -263,6 +263,8 @@ The guest has no general SSH login or remote deployment target. Its sole SSH
 key reaches only [the CI toggle](system-boundary.md#windows-and-nixos-wsl).
 See [local convergence](day-to-day.md#converging-a-machine).
 
+### WSL CI: apply and attest
+
 To update and attest the WSL CI pool, first drain it if it is on. Run these
 commands in the managed WSL console:
 

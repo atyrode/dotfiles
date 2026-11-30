@@ -29,6 +29,8 @@ let
       inner4=${lib.escapeShellArg wslAddress.cutoverFixture.inner4}
       imds6=fd00:ec2::254
       canary=${../../modules/nixos/myparcelle-ci-wsl-canary.py}
+      # shellcheck source=/dev/null
+      source ${../../modules/nixos/myparcelle-ci-wsl-hold.sh}
       ${builtins.readFile ./wsl-ci-cutover-fixture.sh}
     '';
   };

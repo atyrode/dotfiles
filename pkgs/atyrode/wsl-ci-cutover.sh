@@ -1,8 +1,11 @@
 # shellcheck shell=bash
-[[ $# == 0 ]] || {
-  echo 'FAIL: wsl-ci-cutover takes no arguments.' >&2
+release_cutover_hold=no
+if [[ $# == 1 && $1 == --release-cutover-hold ]]; then
+  release_cutover_hold=yes
+elif [[ $# != 0 ]]; then
+  echo 'FAIL: usage: wsl-ci-cutover [--release-cutover-hold]' >&2
   exit 64
-}
+fi
 phase='local console preflight'
 work=
 native_pid=
@@ -27,7 +30,13 @@ trap 'exit 143' TERM
   exit 1
 }
 [[ ${WSL_DISTRO_NAME:-} == atyrode-nixos && $(id -un) == alex && -t 0 && -t 1 ]]
-[[ $(/run/current-system/sw/bin/ci-burst status) == 'WSL burst off: 0 active slots'* ]]
+initial_status=$(/run/current-system/sw/bin/ci-burst status)
+[[ $initial_status == 'WSL burst off: 0 active slots'* ]]
+initial_hold=$(/run/wrappers/bin/sudo -- "$fixture" --hold-id)
+if [[ $release_cutover_hold == yes && $initial_hold == absent ]]; then
+  echo 'The explicit hold-release option requires an existing hold.' >&2
+  exit 1
+fi
 work=$(mktemp -d)
 phase='preview'
 "$atyrode" apply wsl --ref "$revision" --preview-json >"$work/preview.json"
@@ -44,9 +53,7 @@ candidate=$(jq -er '.generations.new | select(test("^/nix/store/[a-z0-9]+-nixos-
 [[ $(readlink -f /run/current-system) == "$candidate" ]]
 [[ $(/run/current-system/sw/bin/ci-burst status) == 'WSL burst off: 0 active slots'* ]]
 phase='reserve local operator hold'
-keep_hold=no
-if [[ $(/run/current-system/sw/bin/ci-burst status) == *'operator hold=yes;'* ]]; then keep_hold=yes; fi
-/run/wrappers/bin/sudo -- /run/current-system/sw/bin/ci-burst off --hold
+reserved_hold=$(/run/wrappers/bin/sudo -- "$candidate/sw/bin/ci-burst" off --hold-for-cutover "$initial_hold")
 
 phase='native Windows canaries'
 [[ $(/bin/wslinfo --networking-mode) == nat ]]
@@ -88,7 +95,7 @@ wait "$native_pid"
 native_pid=
 [[ $(readlink -f /run/current-system) == "$candidate" ]]
 [[ $(/run/current-system/sw/bin/ci-burst status) == 'WSL burst off: 0 active slots'* ]]
-if [[ $keep_hold == no ]]; then
-  /run/wrappers/bin/sudo -- "$candidate/sw/bin/ci-burst" release
+if [[ $initial_hold == absent || $release_cutover_hold == yes ]]; then
+  /run/wrappers/bin/sudo -- "$candidate/sw/bin/ci-burst" release --if-hold-unchanged "$reserved_hold"
 fi
 printf '\nOK: exact revision applied; three slots attested; WSL burst remains OFF.\n'

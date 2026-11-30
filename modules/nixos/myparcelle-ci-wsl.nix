@@ -308,6 +308,7 @@ let
   manager = pkgs.writeShellApplication {
     name = "ci-burst";
     runtimeInputs = with pkgs; [
+      bash
       coreutils
       curl
       docker
@@ -346,6 +347,7 @@ let
       export WSL_CI_MEMORY_MAX_GIB=${toString memoryMaxGiB}
       export WSL_CI_MEMORY_RESERVE_GIB=${toString memoryReserveGiB}
       export WSL_CI_PREVIOUS_DISK_GIB=${toString previousSlotDiskGiB}
+      export WSL_CI_HOLD_LIB=${./myparcelle-ci-wsl-hold.sh}
       exec ${lib.getExe pkgs.bash} -e -u -o pipefail ${./myparcelle-ci-wsl-control.sh} \
         ${prefix} ${toString maxSlots} ${toString slotDiskGiB} \
         ${

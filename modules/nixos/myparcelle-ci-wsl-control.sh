@@ -37,6 +37,8 @@ fail() {
 }
 ((EUID == 0)) || fail 'run with sudo'
 umask 077
+# shellcheck source=modules/nixos/myparcelle-ci-wsl-hold.sh
+source "$WSL_CI_HOLD_LIB"
 if [[ ${1:-} != status ]]; then
   install -d -m 0700 "$runtime" "$store_dir" "$runtime/docker-client"
 fi
@@ -872,11 +874,23 @@ case ${1:-} in
       # Publish under the admission lock, before waiting for any in-flight
       # toggle. No worker may start its listener after this marker is set.
       slot_lock
-      touch "$hold"
+      replace_hold "$hold"
       sync "$store_dir"
       slot_unlock
       printf '%s\n' 'Operator hold set; automatic starts are disabled.'
       turn_off wait
+    elif [[ $# == 3 && $2 == --hold-for-cutover && -t 0 ]]; then
+      # Do not retouch an existing hold. A manual --hold refreshes its
+      # identity so the final conditional release cannot undo it.
+      slot_lock
+      [[ $(hold_id "$hold") == "$3" ]] || fail 'operator hold changed during cutover preflight; preserving current state'
+      if [[ $3 == absent ]]; then
+        replace_hold "$hold"
+        sync "$store_dir"
+      fi
+      hold_id "$hold"
+      slot_unlock
+      turn_off wait >&2
     elif [[ $# == 1 ]]; then
       turn_off
     else
@@ -884,8 +898,17 @@ case ${1:-} in
     fi
     ;;
   release)
-    [[ $# == 1 && -t 0 ]] || fail 'use sudo ci-burst release from the local console'
+    [[ -t 0 && ($# == 1 || ($# == 3 && $2 == --if-hold-unchanged)) ]] ||
+      fail 'use sudo ci-burst release from the local console'
     control_lock
+    slot_lock
+    if [[ $# == 3 ]]; then
+      current_hold=$(hold_id "$hold")
+      if [[ $current_hold == absent || $current_hold != "$3" ]]; then
+        printf '%s\n' 'Operator hold changed during cutover; leaving it as is.'
+        exit 0
+      fi
+    fi
     rm -f -- "$hold"
     sync "$store_dir"
     printf '%s\n' 'Operator hold released; automatic starts are allowed.'

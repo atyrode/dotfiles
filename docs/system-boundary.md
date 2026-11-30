@@ -143,6 +143,9 @@ a Task Scheduler
 **At log on** task owned by the Windows user who owns `atyrode-nixos`, with
 program `wsl.exe` and arguments
 `-d atyrode-nixos -u root --exec /run/current-system/sw/bin/ci-burst resume`.
+If a post-apply attestation is waiting for a Windows session, that task
+starts it instead, and the attestation restores the pool itself. The task
+keeps the distribution running for the whole Windows session.
 
 Agents may operate the already-attested pool from `dev-01` as `alex`. The
 private key exists only there, owned by `alex` at mode `0600` in the private
@@ -191,6 +194,9 @@ terminal. This drains the pool and persists the hold across reboots. Run
 `sudo ci-burst release` locally when the PC may take work again; release does
 not start jobs. `ci-burst status` includes the operator hold on the same
 line. The dev-01 key cannot set or release it, and `on` refuses while held.
+An apply that changes the attested policy releases an unchanged hold once its
+[automatic attestation](hosts.md#wsl-ci-apply-and-attest) passes, so do not
+apply while you still want the pool held.
 
 ## Installed is not operational
 

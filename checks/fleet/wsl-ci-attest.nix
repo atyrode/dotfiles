@@ -8,6 +8,9 @@ let
   canary = ../../modules/nixos/myparcelle-ci-wsl-canary.py;
   budget = import ../../modules/nixos/myparcelle-ci-wsl-budget.nix wslConfig.services.myparcelle-ci-wsl.attestBudget;
   images = import ../../modules/nixos/myparcelle-ci-images.nix;
+  autoService = wslConfig.systemd.services."myparcelle-ci-wsl-attest-auto";
+  autoPath = wslConfig.systemd.paths."myparcelle-ci-wsl-attest-auto";
+  capBytes = wslConfig.services.myparcelle-ci-wsl.bandwidthMbit * 125000;
 in
 pkgs.runCommand "check-wsl-ci-attest"
   {
@@ -38,12 +41,18 @@ pkgs.runCommand "check-wsl-ci-attest"
     test "$status" = 1
     grep -Fx 'FAIL: WSL CI attestation: local console preflight (exit 1); do not enable burst.' error
 
+    # The unit's mode refuses any caller that is not the running unit itself.
+    status=0
+    PATH=/nonexistent INVOCATION_ID=0123 "$attest" --auto > error 2>&1 || status=$?
+    test "$status" = 1
+    grep -Fx 'attest --auto runs only as the attest-auto unit.' error
+
     # Verify the isolated path of the installed privileged orchestrator, too.
     attest_path=$(grep '^export PATH=' "$attest")
     (
       PATH=/nonexistent
       eval "$attest_path"
-      for tool in base64 cat chmod flock grep iconv ip jq mktemp readlink rm sed sleep timeout touch tr; do
+      for tool in base64 cat chmod flock grep iconv ip jq mktemp readlink rm sed sleep systemctl timeout touch tr; do
         command -v "$tool" >/dev/null || { echo "ci-burst attest runtime PATH lacks $tool" >&2; exit 1; }
       done
     )
@@ -55,7 +64,7 @@ pkgs.runCommand "check-wsl-ci-attest"
     (
       PATH=/nonexistent
       eval "$runtime_path"
-      for tool in awk bash blockdev cat curl cut date dd df docker env find findmnt flock grep head install ip journalctl jq losetup mktemp mountpoint mv nft nproc python3 readlink rm runuser sha256sum sleep sort stat sync systemctl tail timeout touch tr uname; do
+      for tool in awk bash blockdev cat chown cp curl cut date dd df docker env find findmnt flock grep head install ip journalctl jq losetup mktemp mountpoint mv nft nproc python3 readlink rm runuser setpriv sha256sum sleep sort stat sync systemctl tail timeout touch tr uname; do
         command -v "$tool" >/dev/null || { echo "ci-burst runtime PATH lacks $tool" >&2; exit 1; }
       done
       endpoint=host4=127.0.0.1:45938
@@ -68,6 +77,16 @@ pkgs.runCommand "check-wsl-ci-attest"
         sleep 0.05
       done
       bash ${probe} --positive "$endpoint"
+      # All canaries are probed at once; each verdict still names its own
+      # canary. The listening one must fail, the closed one must not.
+      status=0
+      bash ${probe} --network-only "$endpoint" lan4=127.0.0.1:45939 > parallel 2>&1 || status=$?
+      test "$status" = 1
+      grep -Fx 'FAIL: host4 accepted TCP' parallel
+      grep -Fx 'FAIL: host4 accepted UDP' parallel
+      grep -Fx 'FAIL: network canary checks failed (network); see the lines above' parallel
+      if grep -q 'lan4' parallel; then exit 1; fi
+      echo 'PASS: parallel canary probes attribute each failure to its own canary'
       python3 ${./wsl-ci-processes-test.py} ${../../modules/nixos/myparcelle-ci-wsl-processes.py}
       python3 ${./wsl-ci-canary-stats-test.py} ${../../modules/nixos/myparcelle-ci-wsl-counts.sh} ${canary}
 
@@ -111,6 +130,42 @@ pkgs.runCommand "check-wsl-ci-attest"
         ${../../modules/nixos/myparcelle-ci-wsl-slot-report.sh} ${../../modules/nixos/myparcelle-ci-wsl-hold.sh} \
         ${../../modules/nixos/myparcelle-ci-wsl-images.py} ${./wsl-ci-fake-docker.sh}
     )
+    # The post-apply attestation's outcomes, hold handling and result line.
+    (
+      PATH=/nonexistent
+      eval "$runtime_path"
+      bash ${./wsl-ci-auto-test.sh} ${../../modules/nixos/myparcelle-ci-wsl-auto.sh} \
+        ${../../modules/nixos/myparcelle-ci-wsl-hold.sh}
+    )
+    # Only activation of a switch (an apply) requests it: never boot
+    # activation (no NIXOS_ACTION), a dry activation or a boot entry.
+    for action in "" boot dry-activate switch test; do
+      rm -f act/attest-request
+      systemConfig=/nix/store/aaaa-nixos-system-wsl-x NIXOS_ACTION=$action bash ${
+        pkgs.writeText "attest-request-activation" (
+          builtins.replaceStrings [ "/var/lib/myparcelle-ci-wsl" ] [ "$PWD/act" ]
+            wslConfig.system.activationScripts."myparcelle-ci-wsl-attest-request".text
+        )
+      }
+      case $action in
+        switch | test) test "$(cat act/attest-request)" = /nix/store/aaaa-nixos-system-wsl-x ;;
+        *) test ! -e act/attest-request ;;
+      esac
+    done
+    test "$(stat -c %a act)" = 700
+    test ${autoService.serviceConfig.Type} = exec
+    test ${autoService.unitConfig.ConditionPathExists} = /var/lib/myparcelle-ci-wsl/attest-request
+    test ${autoPath.pathConfig.PathChanged} = /var/lib/myparcelle-ci-wsl/attest-request
+    test ${autoPath.pathConfig.Unit} = myparcelle-ci-wsl-attest-auto.service
+    echo 'PASS: only an applied switch requests the post-apply attestation; its unit never blocks the switch'
+    # One shared limit for both directions of the engine UID and the fetch UID.
+    rules=$(grep -o '/nix/store/[a-z0-9]*-myparcelle-ci-wsl-egress.nft' ${wslConfig.systemd.services.myparcelle-ci-wsl-egress.serviceConfig.ExecStart})
+    grep -Fx 'add limit inet myparcelle_ci_wsl bandwidth { rate over ${toString capBytes} bytes/second burst ${toString (capBytes / 4)} bytes }' "$rules"
+    grep -Fx 'add rule inet myparcelle_ci_wsl output meta skuid { 941, 942 } ct mark set ct mark or 0x00100000' "$rules"
+    grep -Fx 'add rule inet myparcelle_ci_wsl output ct mark and 0x00100000 == 0x00100000 limit name "bandwidth" drop' "$rules"
+    grep -Fx 'add rule inet myparcelle_ci_wsl input ct mark and 0x00100000 == 0x00100000 limit name "bandwidth" drop' "$rules"
+    grep -Fx 'export WSL_CI_FETCH_UID=942' "$cli"
+    echo 'PASS: one ${toString wslConfig.services.myparcelle-ci-wsl.bandwidthMbit} Mbit/s budget covers both directions of every slot and the fetch'
     # A CI slot never fetches, and its unit does not restart when the archive
     # is unusable (exit 78): only attestation fills or replaces the archive.
     test ${

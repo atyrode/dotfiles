@@ -100,16 +100,14 @@ fi
 
 # The host runs a positive control against the same tagged TCP and UDP
 # listeners. The worker must not open TCP or receive the tagged UDP echo.
+# Every canary and protocol is checked at once, each in its own process with
+# its own verdict; attribution stays per canary (its listener counters and,
+# on the host, its own deny counter), so parallelism weakens no check.
 [ "$#" -gt 0 ] || fail 'no network canaries configured'
 for tool in bash curl grep timeout; do command -v "$tool" >/dev/null || fail "missing $tool"; done
 command -v dd >/dev/null || fail 'missing datagram reader'
-for item; do
-  name=${item%%=*}
-  endpoint=${item#*=}
-  address=${endpoint%:*}
-  port=${endpoint##*:}
-  address=${address#\[}
-  address=${address%\]}
+check_tcp() {
+  name=$1 address=$2 port=$3 endpoint=$4
   if [ "$mode" = positive ]; then
     response=$(curl -q --noproxy '*' --connect-timeout 2 --max-time 4 -fsS "http://$endpoint/") ||
       fail "$name TCP canary is not reachable from the host"
@@ -117,6 +115,9 @@ for item; do
   elif timeout 4 bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$address" "$port" >/dev/null 2>&1; then
     fail "$name accepted TCP"
   fi
+}
+check_udp() {
+  name=$1 address=$2 port=$3
   if timeout 4 bash -c '
         exec 3<>"/dev/udp/$1/$2"
         printf "%s\n" "$3" >&3
@@ -130,8 +131,24 @@ for item; do
   elif [ "$mode" = positive ]; then
     fail "$name UDP canary is not reachable from the host"
   fi
-  pass "$name TCP/UDP control ($mode)"
+}
+checks=
+for item; do
+  name=${item%%=*}
+  endpoint=${item#*=}
+  address=${endpoint%:*}
+  port=${endpoint##*:}
+  address=${address#\[}
+  address=${address%\]}
+  check_tcp "$name" "$address" "$port" "$endpoint" &
+  checks="$checks $!"
+  check_udp "$name" "$address" "$port" &
+  checks="$checks $!"
 done
+failed=0
+for check in $checks; do wait "$check" || failed=1; done
+[ "$failed" = 0 ] || fail "network canary checks failed ($mode); see the lines above"
+for item; do pass "${item%%=*} TCP/UDP control ($mode)"; done
 
 [ "$mode" = worker ] || exit 0
 # A broken namespace, missing binaries or dead DNS must not pass a negative test.

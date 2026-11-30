@@ -1,8 +1,9 @@
 # shellcheck shell=bash
-# TEST-ONLY helpers inside the WSL CI rehearsal VM: host-disk relief and
-# registry/network fault injection. Never installed on a real machine.
+# TEST-ONLY helpers inside the WSL CI rehearsal VM: host-disk relief,
+# registry/network fault injection, slots that never contact GitHub, and a
+# shell in a real slot engine. Never installed on a real machine.
 # Assigned by the Nix wrapper.
-: "${store_dir:?}" "${slot_bytes:?}" "${control_bytes:?}"
+: "${store_dir:?}" "${slot_bytes:?}" "${control_bytes:?}" "${images_py:?}" "${runner_image:?}"
 image=$store_dir/jobs.img
 fault_table=wsl_rehearsal_fault
 
@@ -80,8 +81,45 @@ case ${1:-} in
       sleep 2
     done
     ;;
+  slot-engine)
+    # slot-engine start|stop: slot 1's real rootless engine (its network
+    # helper runs as the engine UID, like every CI job's), with the pinned
+    # runner image loaded from the archive.
+    engine=myparcelle-ci-wsl-engine@1.service
+    host=unix:///run/myparcelle-ci-wsl-engine-1/docker.sock
+    if [[ ${2:?} == stop ]]; then
+      systemctl stop "$engine" myparcelle-ci-wsl-slice@1.service
+      exit 0
+    fi
+    systemctl start "$engine"
+    for _ in {1..60}; do
+      if docker --host "$host" info >/dev/null 2>&1; then break; fi
+      sleep 1
+    done
+    pin=${runner_image#*@}
+    python3 "$images_py" stream "$store_dir/images/${pin#sha256:}" "$pin" | docker --host "$host" load --quiet >/dev/null
+    ;;
+  slot-run)
+    # slot-run COMMAND: run COMMAND with sh in that image and engine.
+    host=unix:///run/myparcelle-ci-wsl-engine-1/docker.sock
+    image=$(docker --host "$host" image ls -q --no-trunc | head -n 1)
+    [[ -n $image ]]
+    docker --host "$host" run --rm --pull never --entrypoint sh "$image" -c "${2:?}"
+    ;;
+  dummy-slots)
+    # dummy-slots on|off: while on, an enabled pool's slot units only sleep,
+    # so ci-burst on/off and the pool restore never contact GitHub.
+    dropin=/run/systemd/system/myparcelle-ci-wsl-slot@.service.d
+    if [[ ${2:?} == on ]]; then
+      mkdir -p "$dropin"
+      printf '[Service]\nExecStart=\nExecStart=%s infinity\n' "$(command -v sleep)" >"$dropin/rehearsal.conf"
+    else
+      rm -rf -- "$dropin"
+    fi
+    systemctl daemon-reload
+    ;;
   *)
-    echo 'usage: wsl-ci-rehearsal release-slot N | block-443 SECONDS UID... | unblock-443 | block-443-between LOG START END TIMEOUT UID...' >&2
+    echo 'usage: wsl-ci-rehearsal release-slot N | block-443 SECONDS UID... | unblock-443 | block-443-between LOG START END TIMEOUT UID... | slot-engine start|stop | slot-run COMMAND | dummy-slots on|off' >&2
     exit 64
     ;;
 esac

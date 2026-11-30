@@ -282,6 +282,12 @@ echo 'PASS: a slot that could outlive the budget is not started'
   printf '#!%s\n' "$(command -v bash)"
   cat <<'EOF'
 set -eu
+# The real seam runs skopeo as the fetch UID with HOME and TMPDIR in its
+# own fetch directory; never as the caller.
+[[ ${FAKE_AS_FETCHER:-} == 1 && $HOME == "$TMPDIR" && $HOME == "$WSL_CI_FETCH_ROOT"/.fetch.* ]] || {
+  echo 'skopeo ran outside the fetch identity' >&2
+  exit 1
+}
 n=$(($(cat "$FAKE_STATE/skopeo" 2>/dev/null || echo 0) + 1))
 echo "$n" >"$FAKE_STATE/skopeo"
 if ((n <= ${FAKE_SKOPEO_FAILS:-0})); then
@@ -314,10 +320,19 @@ images() {
   mkdir -p "$root/fake"
   # shellcheck disable=SC2016 # The child shell expands its own script.
   env "$@" FAKE_STATE="$root/fake" FAKE_ARCHIVE="$root/archive" PATH="$root/bin:$PATH" SLOTS_LIB="$slots_lib" \
-    bash -euo pipefail -c "$(declare -p prefix store_dir state images_root runner_image dind_image)"'
+    WSL_CI_FETCH_ROOT="$root/fetch" bash -euo pipefail -c "$(declare -p prefix store_dir state images_root runner_image dind_image)"'
       source "$SLOTS_LIB"
       fail() { printf "ci-burst: %s\n" "$*" >&2; exit 1; }
       sleep() { printf "slept %s\n" "$1" >&2; }
+      # Root-only seams: the bandwidth guard, and the fetch UID and its
+      # directory. The VM rehearsal exercises the real ones.
+      fetch_guard() { : >"$FAKE_STATE/guard"; }
+      fetch_share() { mktemp -d "$WSL_CI_FETCH_ROOT/.fetch.XXXXXX"; }
+      as_fetcher() {
+        local home=$1
+        shift
+        FAKE_AS_FETCHER=1 HOME=$home TMPDIR=$home "$@"
+      }
       ensure_images '"$mode" >"$root/out" 2>&1 || status=$?
   printf '%s\n' "$status"
 }
@@ -327,10 +342,12 @@ fetch() {
   rm -rf "${images_root:?}"/*
   images fetch "$@"
 }
+mkdir -p "$root/fetch"
 status=$(fetch FAKE_SKOPEO_FAILS=2)
 { [[ $status == 0 ]] && [[ $(grep -cE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z RETRY: fetch attempt [12] failed' "$root/out") == 2 ]] &&
   grep -q '^slept 10$' "$root/out" && grep -q '^slept 30$' "$root/out" &&
-  [[ $(grep -c ' FETCHED: ' "$root/out") == 2 ]] &&
+  [[ $(grep -c ' FETCHED: ' "$root/out") == 2 ]] && [[ -e $root/fake/guard ]] &&
+  [[ -z $(find "$root/fetch" -mindepth 1 -print -quit) ]] &&
   [[ -z $(find "$images_root" -mindepth 2 -perm /0222 -print -quit) ]]; } || die 'fetch retry'
 status=$(fetch FAKE_SKOPEO_FAILS=9)
 { [[ $status != 0 ]] && grep -q 'could not fetch .* after 4 attempts' "$root/out" &&

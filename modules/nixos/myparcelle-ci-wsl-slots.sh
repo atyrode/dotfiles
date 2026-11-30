@@ -21,44 +21,74 @@ stamp() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >&2; }
 
 image_archive() { printf '%s/%s\n' "$images_root" "${1#sha256:}"; }
 
+# The fetch never runs as root: skopeo runs as the dedicated fetch UID, whose
+# connections the host bandwidth guard limits, in a directory that UID owns.
+# Root copies the result into its own archive and only then verifies it.
+# Tests replace these three seams; everything else runs unchanged.
+fetch_guard() {
+  systemctl start "$prefix-egress.service"
+  nft list limit inet myparcelle_ci_wsl bandwidth >/dev/null ||
+    fail 'the WSL CI bandwidth guard is not installed; refusing to fetch'
+}
+fetch_share() {
+  local share
+  share=$(mktemp -d "$WSL_CI_FETCH_ROOT/.fetch.XXXXXX")
+  chown "$WSL_CI_FETCH_UID:$WSL_CI_FETCH_UID" "$share"
+  printf '%s\n' "$share"
+}
+as_fetcher() {
+  local home=$1
+  shift
+  setpriv --reuid="$WSL_CI_FETCH_UID" --regid="$WSL_CI_FETCH_UID" --clear-groups --no-new-privs \
+    --inh-caps=-all -- env HOME="$home" TMPDIR="$home" "$@"
+}
+
 # Exit 1: transient (retry); exit 2: the registry served the wrong bytes.
 fetch_attempt() {
-  local repository=$1 pin=$2 work=$3 platform
-  timeout --foreground -k 10s 2m skopeo --policy "$WSL_CI_SKOPEO_POLICY" inspect --raw --no-creds --retry-times 0 \
-    "docker://$repository@$pin" >"$work/top" || return 1
+  local repository=$1 pin=$2 work=$3 share=$4 platform
+  # Root opens the output in its own directory; skopeo only writes to it.
+  as_fetcher "$share" timeout --foreground -k 10s 2m skopeo --policy "$WSL_CI_SKOPEO_POLICY" inspect --raw --no-creds \
+    --retry-times 0 "docker://$repository@$pin" >"$work/top" || return 1
   platform=$(python3 "$WSL_CI_IMAGES" platform "$work/top" "$pin") || return 2
-  # skopeo has no rate limit; one layer at a time keeps the one-time fetch to
-  # a single connection on the operator's home line.
-  TMPDIR=$work timeout --foreground -k 30s 20m skopeo --policy "$WSL_CI_SKOPEO_POLICY" copy --quiet --src-no-creds \
-    --retry-times 0 --image-parallel-copies 1 --preserve-digests "docker://$repository@$platform" "oci:$work/oci" || return 1
-  cp -- "$work/top" "$work/oci/blobs/sha256/${pin#sha256:}" || return 1
+  # One layer at a time keeps the one-time fetch to a single connection;
+  # the host bandwidth guard bounds its rate.
+  as_fetcher "$share" timeout --foreground -k 30s 20m skopeo --policy "$WSL_CI_SKOPEO_POLICY" copy --quiet --src-no-creds \
+    --retry-times 0 --image-parallel-copies 1 --preserve-digests "docker://$repository@$platform" "oci:$share/oci" || return 1
 }
 
 fetch_image() {
-  local reference=$1 repository pin work attempt status=0
+  local reference=$1 repository pin work share attempt status=0
   local -a delays=(10 30 60)
   read -r repository pin <<<"$(python3 "$WSL_CI_IMAGES" reference "$reference")"
   [[ -n $pin ]] || fail "invalid pinned image reference: $reference"
+  fetch_guard
   work=$(mktemp -d "$images_root/.fetch.XXXXXX")
+  share=$(fetch_share)
   for attempt in 1 2 3 4; do
     stamp "FETCH: $repository@$pin attempt $attempt/4"
-    if fetch_attempt "$repository" "$pin" "$work"; then
+    if fetch_attempt "$repository" "$pin" "$work" "$share"; then
       status=0
       break
     else
       status=$?
     fi
     if ((status == 2)); then
-      rm -rf -- "$work"
+      rm -rf -- "$work" "$share"
       fail "registry content for $reference does not match its pinned digest"
     fi
     if ((attempt == 4)); then
-      rm -rf -- "$work"
+      rm -rf -- "$work" "$share"
       fail "could not fetch $reference after 4 attempts"
     fi
     stamp "RETRY: fetch attempt $attempt failed (exit $status); next in ${delays[attempt - 1]}s"
     sleep "${delays[attempt - 1]}"
   done
+  # New root-owned inodes in a root-only directory: nothing the fetch UID
+  # still holds open can change what is verified below. Symlinks are copied
+  # as symlinks, which the verifier rejects.
+  cp -R -- "$share/oci" "$work/oci"
+  rm -rf -- "$share"
+  cp -- "$work/top" "$work/oci/blobs/sha256/${pin#sha256:}"
   python3 "$WSL_CI_IMAGES" verify "$work/oci" "$pin" >/dev/null || {
     rm -rf -- "$work"
     fail "fetched $reference does not verify against its pinned digest"
@@ -90,6 +120,11 @@ ensure_images() {
     name=${entry##*/}
     [[ $keep == *" $name "* ]] || rm -rf -- "$entry"
   done
+  if [[ $mode == fetch ]]; then
+    for entry in "$WSL_CI_FETCH_ROOT"/.fetch.*; do
+      [[ ! -e $entry ]] || rm -rf -- "$entry"
+    done
+  fi
   for entry in "$runner_image" "$dind_image"; do
     archive=$(image_archive "${entry#*@}")
     identity=

@@ -77,20 +77,45 @@ let
   memoryHighGiB = config.services.myparcelle-ci-wsl.memoryGiB.high;
   memoryMaxGiB = config.services.myparcelle-ci-wsl.memoryGiB.max;
   memoryReserveGiB = config.services.myparcelle-ci-wsl.memoryGiB.reserve;
+  # The one-time image fetch runs as this UID, never as root, so that the
+  # bandwidth guard can tell its sockets from the rest of the guest's.
+  fetchUser = "${prefix}-fetch";
+  fetchUid = 942;
+  fetchRoot = "/var/lib/${prefix}-fetch";
+  bandwidthBytes = config.services.myparcelle-ci-wsl.bandwidthMbit * 125000;
+  # Conntrack mark bit of every connection opened by a slot or the fetch.
+  ciMark = "0x00100000";
 
   # This is an independent nft table, not a change to WSL's iptables firewall.
   # Cover even IPv4-mapped connections at the packet layer and reject all IPv6.
   # Only the NAT uplink is eligible, not the overlay or another host interface.
+  # The table is replaced whole, so a changed limit or set takes effect.
   rules = pkgs.writeText "myparcelle-ci-wsl-egress.nft" ''
     add table inet myparcelle_ci_wsl
-    flush table inet myparcelle_ci_wsl
+    delete table inet myparcelle_ci_wsl
+    add table inet myparcelle_ci_wsl
     add chain inet myparcelle_ci_wsl output { type filter hook output priority filter; policy accept; }
+    add chain inet myparcelle_ci_wsl input { type filter hook input priority filter; policy accept; }
     add counter inet myparcelle_ci_wsl deny_tcp
     add counter inet myparcelle_ci_wsl deny_udp
+    # Per destination deny counters, so that the verifier can attribute each
+    # denial to its canary while probing all of them at once. Diagnostic
+    # only: a full set skips the update and the next rule still drops.
+    add set inet myparcelle_ci_wsl denied4 { type ipv4_addr . inet_proto . inet_service; flags dynamic,timeout; timeout 1h; size 4096; }
+    add set inet myparcelle_ci_wsl denied6 { type ipv6_addr . inet_proto . inet_service; flags dynamic,timeout; timeout 1h; size 4096; }
     add chain inet myparcelle_ci_wsl deny
     add rule inet myparcelle_ci_wsl deny meta l4proto tcp counter name deny_tcp
     add rule inet myparcelle_ci_wsl deny meta l4proto udp counter name deny_udp
+    add rule inet myparcelle_ci_wsl deny meta nfproto ipv4 meta l4proto { tcp, udp } update @denied4 { ip daddr . meta l4proto . th dport counter }
+    add rule inet myparcelle_ci_wsl deny meta nfproto ipv6 meta l4proto { tcp, udp } update @denied6 { ip6 daddr . meta l4proto . th dport counter }
     add rule inet myparcelle_ci_wsl deny drop
+    # One token bucket shared by both directions of every slot (rootless
+    # Docker's network helper runs as the engine UID) and the image fetch:
+    # together they never exceed bandwidthMbit on the operator's line.
+    add limit inet myparcelle_ci_wsl bandwidth { rate over ${toString bandwidthBytes} bytes/second burst ${toString (bandwidthBytes / 4)} bytes }
+    add rule inet myparcelle_ci_wsl output meta skuid { ${toString uid}, ${toString fetchUid} } ct mark set ct mark or ${ciMark}
+    add rule inet myparcelle_ci_wsl output ct mark and ${ciMark} == ${ciMark} limit name "bandwidth" drop
+    add rule inet myparcelle_ci_wsl input ct mark and ${ciMark} == ${ciMark} limit name "bandwidth" drop
     add rule inet myparcelle_ci_wsl output meta skuid ${toString uid} meta nfproto ipv6 goto deny
     add rule inet myparcelle_ci_wsl output meta skuid ${toString uid} ip daddr { ${
       lib.concatStringsSep ", " (
@@ -306,7 +331,16 @@ let
     </policyconfig>
   '';
   budget = import ./myparcelle-ci-wsl-budget.nix config.services.myparcelle-ci-wsl.attestBudget;
-  attest = import ./myparcelle-ci-wsl-attest.nix { inherit pkgs operator budget; };
+  autoUnit = "${prefix}-attest-auto.service";
+  attestRequest = "/var/lib/${prefix}/attest-request";
+  attest = import ./myparcelle-ci-wsl-attest.nix {
+    inherit
+      pkgs
+      operator
+      autoUnit
+      budget
+      ;
+  };
   # Pinned references are verified by digest; signatures are not used.
   skopeoPolicy = pkgs.writeText "myparcelle-ci-wsl-skopeo-policy.json" (
     builtins.toJSON {
@@ -374,8 +408,12 @@ let
       export WSL_CI_SLOT_REPORT=${./myparcelle-ci-wsl-slot-report.sh}
       export WSL_CI_COUNTS=${./myparcelle-ci-wsl-counts.sh}
       export WSL_CI_SLOTS=${./myparcelle-ci-wsl-slots.sh}
+      export WSL_CI_AUTO=${./myparcelle-ci-wsl-auto.sh}
       export WSL_CI_IMAGES=${./myparcelle-ci-wsl-images.py}
       export WSL_CI_SKOPEO_POLICY=${skopeoPolicy}
+      export WSL_CI_FETCH_UID=${toString fetchUid}
+      export WSL_CI_FETCH_USER=${fetchUser}
+      export WSL_CI_FETCH_ROOT=${fetchRoot}
       export WSL_CI_ATTEST_HOST_SECONDS=${toString budget.hostSeconds}
       export WSL_CI_ATTEST_SLOT_SECONDS=${toString budget.slotSeconds}
       export WSL_CI_ATTEST_PROBE_SECONDS=${toString budget.probeSeconds}
@@ -414,6 +452,15 @@ in
           type = lib.types.ints.between 1 3;
           default = 3;
           description = "Maximum concurrent WSL CI jobs, additionally limited by measured CPU, RAM and disk.";
+        };
+        bandwidthMbit = lib.mkOption {
+          type = lib.types.ints.between 1 10000;
+          default = 40;
+          description = ''
+            Total rate, in Mbit/s, of all WSL CI traffic: both directions of
+            every slot together with the one-time image fetch. Excess is
+            dropped in the guest, so TCP senders slow down to this rate.
+          '';
         };
         # Production values; only the offline VM rehearsal lowers them so
         # that three slots fit a small VM. Each one is part of the attestation.
@@ -491,6 +538,12 @@ in
       }
     ];
   };
+  users.groups.${fetchUser}.gid = fetchUid;
+  users.users.${fetchUser} = {
+    uid = fetchUid;
+    group = fetchUser;
+    isSystemUser = true;
+  };
   users.groups.${remoteOperator} = { };
   users.users.${remoteOperator} = {
     isSystemUser = true;
@@ -565,6 +618,7 @@ in
     "d /run/${prefix} 0700 root root -"
     "d /var/lib/${prefix} 0700 root root -"
     "f /run/atyrode-wsl-ci-activation.lock 0644 root root -"
+    "d ${fetchRoot} 0700 ${fetchUser} ${fetchUser} -"
   ];
   systemd.services = {
     "${prefix}-store" = {
@@ -693,7 +747,42 @@ in
       restartIfChanged = false;
       stopIfChanged = false;
     };
+    # Post-apply attestation. Only activation of a switch writes its
+    # root-only request (below); it waits for the apply to finish, then
+    # attests if the installed receipt no longer matches. Type=exec: the
+    # switch that starts it never waits for the attestation itself.
+    "${prefix}-attest-auto" = {
+      description = "Attest WSL CI isolation after an apply changed its policy";
+      wantedBy = [ "multi-user.target" ];
+      unitConfig.ConditionPathExists = attestRequest;
+      serviceConfig = {
+        Type = "exec";
+        ExecStart = "${lib.getExe manager} attest-auto";
+      };
+    };
   };
+  systemd.paths."${prefix}-attest-auto" = {
+    wantedBy = [ "multi-user.target" ];
+    pathConfig = {
+      PathChanged = attestRequest;
+      Unit = autoUnit;
+    };
+  };
+  # Applying a reviewed, merged revision on the local console is the
+  # operator's authorisation to run the attestation (docs/hosts.md). Boot
+  # activation (no NIXOS_ACTION) and dry activation never request one.
+  system.activationScripts."${prefix}-attest-request".text = ''
+    case "''${NIXOS_ACTION:-}" in
+      switch | test)
+        (
+          umask 077
+          install -d -m 0700 /var/lib/${prefix}
+          printf '%s\n' "$systemConfig" >${attestRequest}.next
+          mv -f ${attestRequest}.next ${attestRequest}
+        )
+        ;;
+    esac
+  '';
   systemd.timers."${prefix}-space-guard" = {
     wantedBy = [ "timers.target" ];
     timerConfig = {

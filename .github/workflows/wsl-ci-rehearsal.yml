@@ -1,14 +1,15 @@
 name: WSL CI rehearsal
 
-# Runs `sudo ci-burst attest --release-hold` on the real
+# Runs `sudo ci-burst attest --release-hold`, the post-apply attest-auto
+# unit and the bandwidth guard on the real
 # modules/nixos/myparcelle-ci-wsl.nix in two KVM guests (see
 # checks/fleet/wsl-ci-rehearsal.nix). It needs ghcr.io, docker.io and
 # github.com, so it runs the built driver outside the Nix sandbox and is not
-# part of the required ci-gate. Each scenario is a fresh pair of VMs.
+# part of the required ci-gate. Each scenario is a fresh pair of VMs. Pull
+# requests against any base run it, so a stacked change is rehearsed too.
 on:
   workflow_dispatch:
   pull_request:
-    branches: [main]
     paths:
       - .github/workflows/wsl-ci-rehearsal.yml
       - checks/fleet/wsl-ci-rehearsal*
@@ -38,7 +39,10 @@ jobs:
         # cold then warm: two green runs, the second from the fetched archive.
         # fetch-retry: a stalled registry during the one-time fetch.
         # slot2-fault: a failure inside slot 2 (DIAG, cleanup), then resume.
-        scenarios: ['cold,warm', fetch-retry, slot2-fault]
+        # auto,bandwidth: the post-apply unit (pool off, then on: drain,
+        # attest, restore; then an unchanged apply), then the bandwidth cap.
+        # no-interop: no Windows session (WAITING), then the logon retry.
+        scenarios: ['cold,warm', fetch-retry, slot2-fault, 'auto,bandwidth', no-interop]
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

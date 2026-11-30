@@ -25,7 +25,7 @@ namespace Atyrode.Windows
 
     internal static class TernTunnel
     {
-        private const string AdminInspection = "Apply needs administrator access to inspect protected Windows state; convergence is not verified.";
+        private const string AdminInspection = "This terminal is not elevated, so the protected tunnel was not inspected; apply skips it and convergence is not verified.";
         private const string AdminApply = "Windows administrator access is required to verify or change the protected Tern tunnel. Open Windows Terminal as administrator, run wsl -d atyrode-nixos, then run atyrode windows apply.";
         private const string InstallWireGuard = "Install the native Windows WireGuard client before applying the Tern tunnel.";
         private const string MissingIdentity = "The reserved Tern profile is missing but an identity is already expected. Restore the original profile; it will not be replaced.";

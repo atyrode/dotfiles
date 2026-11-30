@@ -623,22 +623,22 @@ apply_config() {
     local readiness_field=canApply
     [[ "$dry" == 0 ]] || readiness_field=ready
     if ! jq -e --arg field "$readiness_field" '.[$field] == true' <<<"$windows_preflight" >/dev/null; then
-      local step_reason='native Windows readiness was not established'
-      local refusal='candidate Windows preflight refused; nothing was activated'
-      if jq -e '.ready and .tunnel.status == "inspect"' <<<"$windows_preflight" >/dev/null; then
-        step_reason='Windows Terminal is not elevated. Open Windows Terminal as Administrator, run `wsl -d atyrode-nixos`, then run `atyrode apply wsl` again.'
-        refusal="candidate Windows preflight refused; nothing was activated. $step_reason"
-      fi
       if [[ "$preview_json" == 1 ]]; then
         jq -c '. + {windowsTransactional:false}' <<<"$output"
       else
         [[ "$json" == 0 ]] || printf '%s\n' "$output"
-        step_fail "$step_reason"
+        step_fail 'native Windows readiness was not established'
       fi
-      die "$EX_UNAVAILABLE" "$refusal"
+      die "$EX_UNAVAILABLE" "candidate Windows preflight refused; nothing was activated"
     fi
     if [[ "$preview_json" == 0 ]]; then
-      step_ok
+      # A terminal without the Windows administrator token still applies:
+      # only the protected tunnel is unchecked, and the native phase says so.
+      if jq -e '.tunnel.status == "inspect"' <<<"$windows_preflight" >/dev/null; then
+        step_ok 'tunnel not checked: this terminal is not elevated'
+      else
+        step_ok
+      fi
     fi
   fi
 
@@ -823,7 +823,13 @@ apply_config() {
       apply_status="$EX_SOFTWARE"
     else
       jq -e '.enrollmentPending' <<<"$windows_result" >/dev/null && tern_enrollment_pending=1
-      step_ok
+      # Unchecked, not unverified-and-refused: nothing declared was refused,
+      # so this is a skip like any other and the apply stays complete.
+      if jq -e '.tunnel.status == "inspect"' <<<"$windows_result" >/dev/null; then
+        step_skip "$(windows_tunnel_skip_note)"
+      else
+        step_ok
+      fi
     fi
   fi
   # Declared state first, decisions second. Convergence is not a question:

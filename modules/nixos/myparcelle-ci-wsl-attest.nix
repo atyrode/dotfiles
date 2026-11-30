@@ -1,6 +1,7 @@
 {
   pkgs,
   operator,
+  budget,
 }:
 let
   inherit (pkgs) lib;
@@ -21,6 +22,7 @@ let
       util-linux
     ];
     text = ''
+      probe_seconds=${toString budget.probeSeconds}
       fleet4=${lib.escapeShellArg ciAddress.ipv4}
       fleet6=${lib.escapeShellArg "${controllerPrefix}:0:ffff:0:2"}
       imds4=${lib.escapeShellArg wslAddress.metadataIPv4}
@@ -50,6 +52,8 @@ pkgs.writeShellApplication {
     # shellcheck source=/dev/null
     source ${./myparcelle-ci-wsl-hold.sh}
     native_canary=${./myparcelle-ci-wsl-attest-native.ps1}
+    listener_seconds=${toString budget.listenerSeconds}
+    native_kill_seconds=${toString budget.nativeKillSeconds}
     fixture=${lib.getExe fixture}
     nat_probe=${lib.escapeShellArg (builtins.head wslAddress.publicResolvers)}
     ${builtins.readFile ./myparcelle-ci-wsl-attest.sh}

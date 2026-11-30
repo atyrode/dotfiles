@@ -1,5 +1,5 @@
 public static class WslCiCanaryLifetimeTest {
-  public static void Run(string stop, int lastSlotSeconds) {
+  public static void Run(string stop, int lastSlotSeconds, int lifetimeSeconds) {
     var reservation = new TcpListener(IPAddress.Loopback, 0);
     reservation.Start();
     int port = ((IPEndPoint)reservation.LocalEndpoint).Port;
@@ -7,7 +7,7 @@ public static class WslCiCanaryLifetimeTest {
     long now = 0;
     var ready = new ManualResetEventSlim();
     var task = System.Threading.Tasks.Task.Run(() => WslCiCanary.Run(
-      "127.0.0.1", "::1", "127.0.0.1", "::1", port, stop, () => {
+      "127.0.0.1", "::1", "127.0.0.1", "::1", port, stop, lifetimeSeconds, () => {
         long elapsed = Interlocked.Read(ref now);
         ready.Set();
         return elapsed;

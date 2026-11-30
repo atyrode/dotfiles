@@ -305,6 +305,7 @@ let
       '') toggleOperations}
     </policyconfig>
   '';
+  attest = import ./myparcelle-ci-wsl-attest.nix { inherit pkgs operator; };
   manager = pkgs.writeShellApplication {
     name = "ci-burst";
     runtimeInputs = with pkgs; [
@@ -339,6 +340,11 @@ let
         fi
         echo 'ci-burst: unprivileged usage: ci-burst on | off | status' >&2
         exit 64
+      fi
+      export WSL_CI_ATTEST=${lib.getExe attest}
+      if [[ ''${1:-} == attest ]]; then
+        shift
+        exec "$WSL_CI_ATTEST" "$@"
       fi
       export WSL_CI_NAT_PROBE=${lib.escapeShellArg natProbe}
       export WSL_CI_METADATA_IPV4=${lib.escapeShellArg address.metadataIPv4}

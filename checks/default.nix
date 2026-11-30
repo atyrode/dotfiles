@@ -380,7 +380,7 @@ let
           python3 ${./fleet/wsl-autoscale-test.py} ${../modules/nixos/myparcelle-ci-wsl-autoscale.py}
           touch "$out"
         '';
-    wsl-ci-cutover = import ./fleet/wsl-ci-cutover.nix {
+    wsl-ci-attest = import ./fleet/wsl-ci-attest.nix {
       inherit pkgs;
       wslConfig = canonicalNixosConfigs.wsl.config;
     };

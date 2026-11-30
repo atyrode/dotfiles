@@ -1,9 +1,5 @@
 { pkgs, wslConfig }:
 let
-  app = import ../../pkgs/atyrode/wsl-ci-cutover.nix {
-    inherit pkgs;
-    revision = "0123456789abcdef0123456789abcdef01234567";
-  };
   privateFixture = (import ../../fleet/machines/wsl/address.nix).cutoverFixture.lan4;
   manager = pkgs.lib.findFirst (
     p: pkgs.lib.getName p == "ci-burst"
@@ -11,16 +7,35 @@ let
   probe = ../../modules/nixos/myparcelle-ci-wsl-probe.sh;
   canary = ../../modules/nixos/myparcelle-ci-wsl-canary.py;
 in
-pkgs.runCommand "check-wsl-ci-cutover" { nativeBuildInputs = [ pkgs.powershell ]; } ''
+pkgs.runCommand "check-wsl-ci-attest" { nativeBuildInputs = [ pkgs.powershell ]; } ''
+  # Use the actual dispatcher and the immutable helper it execs after sudo.
+  cli=${pkgs.lib.getExe manager}
+  attest=$(awk -F= '$1 == "export WSL_CI_ATTEST" { print $2 }' "$cli")
+  test -x "$attest"
   status=0
-  PATH=/nonexistent ${pkgs.lib.getExe app} unexpected > error 2>&1 || status=$?
+  PATH=/nonexistent "$cli" attest --release-hold > error 2>&1 || status=$?
   test "$status" = 64
-  grep -Fx 'FAIL: usage: wsl-ci-cutover [--release-cutover-hold]' error
+  grep -Fx 'ci-burst: unprivileged usage: ci-burst on | off | status' error
 
   status=0
-  PATH=/nonexistent ${pkgs.lib.getExe app} --release-cutover-hold > error 2>&1 || status=$?
+  PATH=/nonexistent "$attest" unexpected > error 2>&1 || status=$?
+  test "$status" = 64
+  grep -Fx 'FAIL: usage: sudo ci-burst attest [--release-hold]' error
+
+  status=0
+  PATH=/nonexistent "$attest" --release-hold > error 2>&1 || status=$?
   test "$status" = 1
-  grep -F 'FAIL: WSL CI local console preflight' error
+  grep -Fx 'FAIL: WSL CI attestation: local console preflight (exit 1); do not enable burst.' error
+
+  # Verify the isolated path of the installed privileged orchestrator, too.
+  attest_path=$(grep '^export PATH=' "$attest")
+  (
+    PATH=/nonexistent
+    eval "$attest_path"
+    for tool in base64 cat chmod flock grep iconv ip jq mktemp readlink rm sed sleep timeout touch tr; do
+      command -v "$tool" >/dev/null || { echo "ci-burst attest runtime PATH lacks $tool" >&2; exit 1; }
+    done
+  )
 
   # Load the actual packaged manager's PATH declaration, without a login
   # profile or any Nix builder tools. Exercise the same host probe that
@@ -60,7 +75,7 @@ pkgs.runCommand "check-wsl-ci-cutover" { nativeBuildInputs = [ pkgs.powershell ]
     echo 'PASS: reasserting an existing operator hold invalidates the prior release identity'
   )
 
-  PRIVATE_FIXTURE=${privateFixture} NATIVE_SCRIPT=${../../pkgs/atyrode/wsl-ci-cutover-native.ps1} pwsh -NoProfile -NonInteractive -Command '
+  PRIVATE_FIXTURE=${privateFixture} NATIVE_SCRIPT=${../../modules/nixos/myparcelle-ci-wsl-attest-native.ps1} pwsh -NoProfile -NonInteractive -Command '
     $ErrorActionPreference = "Stop"
     $tokens = $null; $errors = $null
     $ast = [System.Management.Automation.Language.Parser]::ParseFile($env:NATIVE_SCRIPT, [ref]$tokens, [ref]$errors)

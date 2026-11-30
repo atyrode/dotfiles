@@ -35,8 +35,6 @@ permissions:
 jobs:
   rehearsal:
     name: rehearsal ${{ matrix.scenarios }}
-    # The schedule runs only the byte budget.
-    if: github.event_name != 'schedule' || matrix.scenarios == 'jobs'
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     strategy:
@@ -49,7 +47,8 @@ jobs:
         # slot2-fault: a failure inside slot 2 (DIAG, cleanup), then resume.
         # jobs: what a job downloads in a real slot without and with the warm
         # set, counted on the NAT gateway, against a byte budget.
-        scenarios: ['cold,warm,held', fetch-retry, slot2-fault, jobs]
+        # The schedule runs only the byte budget.
+        scenarios: ${{ fromJSON(github.event_name == 'schedule' && '["jobs"]' || '["cold,warm,held","fetch-retry","slot2-fault","jobs"]') }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

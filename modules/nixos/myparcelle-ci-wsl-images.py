@@ -67,6 +67,22 @@ def split_reference(reference):
     return name, pinned
 
 
+def tagged_name(reference):
+    """Return `repository:tag` of a digest-pinned reference that also names a tag.
+
+    This is the name the pinned image carries in a slot's engine, so that a
+    job asking for `postgres:17-alpine` finds it there.
+    """
+    repository, _ = split_reference(reference)
+    last = reference.partition("@")[0].rsplit("/", 1)[-1]
+    if ":" not in last:
+        raise Invalid("image reference names no tag")
+    tag = last.rsplit(":", 1)[1]
+    if not re.match(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$", tag):
+        raise Invalid(f"unexpected tag: {tag}")
+    return f"{repository}:{tag}"
+
+
 def blob_path(root, value):
     return os.path.join(root, "blobs", "sha256", digest(value)[7:])
 
@@ -279,8 +295,10 @@ def main(argv):
             print(image["manifest"], image["config"], json.dumps(image["diff_ids"], separators=(",", ":")))
         elif command == ["stream"] and len(argv) == 4:
             stream(argv[2], argv[3], sys.stdout.buffer)
+        elif command == ["tag"] and len(argv) == 3:
+            print(tagged_name(argv[2]))
         else:
-            print("usage: images.py reference REF | platform FILE DIGEST | verify DIR DIGEST | stream DIR DIGEST", file=sys.stderr)
+            print("usage: images.py reference REF | tag REF | platform FILE DIGEST | verify DIR DIGEST | stream DIR DIGEST", file=sys.stderr)
             return 64
     except (Invalid, OSError, ValueError, KeyError, TypeError) as error:
         print(f"image archive: {error}", file=sys.stderr)

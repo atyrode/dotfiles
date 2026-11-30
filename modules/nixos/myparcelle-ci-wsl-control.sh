@@ -23,6 +23,7 @@ store=$store_dir/jobs.img
 state=$store_dir/control
 hold=$store_dir/operator-hold
 images_root=$store_dir/images
+warm_root=$store_dir/warm
 activation_lease=/run/atyrode-wsl-ci-activation.lock
 activation_inhibit=/run/atyrode-wsl-ci-enabled
 control_kib=$((64 * 1024))
@@ -206,10 +207,13 @@ run_slot() {
   slot_lock
   forget "$slot"
   slot_unlock
-  # A CI slot never fetches: only attestation fills the image archive.
+  # A CI slot never fetches: only attestation fills the image archive, and
+  # `ci-burst warm` the warm set. The slot loads whatever warm entries verify.
   ensure_images offline
+  ensure_warm offline || :
   start_engine "$slot" images
   start_dind "$slot"
+  warm_load "$slot"
   slot_lock
   [[ -f $state/on && ! -f $state/draining && ! -f $hold ]] || return 0
   count=$(pool_slots) || fail 'missing configured slot count'
@@ -228,11 +232,7 @@ run_slot() {
   record_registration "$slot" "$name" "$id"
   encoded=$(jq -er '.encoded_jit_config | strings | select(test("^[A-Za-z0-9+/=]+$"))' <<<"$response")
   [[ ! -f $hold ]] || return 0
-  ACTIONS_RUNNER_INPUT_JITCONFIG=$encoded slot_docker "$slot" run --detach --name runner --network container:dind --user 0 \
-    --env GATE_CORES=3 --env ACTIONS_RUNNER_INPUT_JITCONFIG \
-    --env DOCKER_HOST=unix:///var/run/engine/docker.sock \
-    --volume socket:/var/run/engine --volume work:/home/runner/_work \
-    --entrypoint /usr/local/bin/myparcelle-ci-entry --pull never "$runner_id" job
+  ACTIONS_RUNNER_INPUT_JITCONFIG=$encoded start_runner "$slot" /usr/local/bin/myparcelle-ci-entry job
   slot_unlock
   # Runner output and its diagnostic files stay inside the fixed job store.
   wait_runner "$slot"
@@ -853,6 +853,12 @@ case ${1:-} in
     ;;
   check-disk) guard_disk ;;
   run-slot) run_slot "$2" ;;
+  warm)
+    # Fetch what the warm set lacks, once, from the host (never from a slot).
+    [[ $# == 1 ]] || fail 'usage: ci-burst warm'
+    ensure_warm fetch
+    printf '%s\n' 'PASS: the warm set is present and verified'
+    ;;
   clean-slot) clean_slot "$2" ;;
   *) fail 'usage: ci-burst on | off [--hold] | release | status | attest [--release-hold] | verification-status | storage-status' ;;
 esac

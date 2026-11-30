@@ -8,6 +8,13 @@ let
   canary = ../../modules/nixos/myparcelle-ci-wsl-canary.py;
   budget = import ../../modules/nixos/myparcelle-ci-wsl-budget.nix wslConfig.services.myparcelle-ci-wsl.attestBudget;
   images = import ../../modules/nixos/myparcelle-ci-images.nix;
+  pinned = [
+    images.runnerImage
+    images.dindImage
+  ]
+  ++ images.serviceImages
+  ++ pkgs.lib.optional (images.warmImage != null) images.warmImage;
+  repositories = pkgs.lib.unique (map (images.repositoryOf pkgs.lib) pinned);
 in
 pkgs.runCommand "check-wsl-ci-attest"
   {
@@ -15,6 +22,7 @@ pkgs.runCommand "check-wsl-ci-attest"
       pkgs.powershell
       pkgs.jq
       pkgs.python3
+      pkgs.bun
       pkgs.util-linux
     ];
   }
@@ -112,27 +120,45 @@ pkgs.runCommand "check-wsl-ci-attest"
         ${../../modules/nixos/myparcelle-ci-wsl-images.py} ${./wsl-ci-fake-docker.sh}
     )
     # A CI slot never fetches, and its unit does not restart when the archive
-    # is unusable (exit 78): only attestation fills or replaces the archive.
+    # is unusable (exit 78): only attestation fills or replaces the archive,
+    # and only `ci-burst warm` the warm set.
     test ${
       wslConfig.systemd.services."myparcelle-ci-wsl-slot@".serviceConfig.RestartPreventExitStatus
     } = 78
-    awk '/^run_slot\(\) \{/ { inside = 1 } inside && /ensure_images/ { print } inside && /^}/ { exit }' \
+    awk '/^run_slot\(\) \{/ { inside = 1 } inside && /ensure_(images|warm)/ { print } inside && /^}/ { exit }' \
       ${../../modules/nixos/myparcelle-ci-wsl-control.sh} > run-slot-images
     grep -Fx '  ensure_images offline' run-slot-images
-    test "$(wc -l < run-slot-images)" = 1
+    grep -Fx '  ensure_warm offline || :' run-slot-images
+    test "$(wc -l < run-slot-images)" = 2
+    grep -Fx '    ensure_warm fetch' ${../../modules/nixos/myparcelle-ci-wsl-control.sh}
+    test "$(grep -c 'ensure_warm fetch' ${../../modules/nixos/myparcelle-ci-wsl-control.sh})" = 1
     echo 'PASS: a CI slot loads images offline only and does not restart on an unusable archive'
-    # The skopeo policy admits exactly the repositories of the pinned images.
+    # The warm set: loading, refusal of a tampered archive, the fetch. On the
+    # installed manager's PATH only.
+    (
+      PATH=/nonexistent
+      eval "$runtime_path"
+      bash ${./wsl-ci-warm-test.sh} ${../../modules/nixos/myparcelle-ci-wsl-slots.sh} \
+        ${../../modules/nixos/myparcelle-ci-wsl-images.py} ${./wsl-ci-warm-fake-docker.py}
+    )
+    # What Bun verifies and what it trusts, with the real binary.
+    HOME=$TMPDIR python3 ${./wsl-ci-bun-integrity-test.py} ${pkgs.lib.getExe pkgs.bun}
+    # The warm unit exists, restarts with its pins, and the manager exports them.
+    for image in ${pkgs.lib.escapeShellArgs images.serviceImages}; do
+      grep -Fq "$image" "$cli"
+      python3 ${../../modules/nixos/myparcelle-ci-wsl-images.py} tag "$image" >/dev/null
+    done
+    test ${
+      wslConfig.systemd.services."myparcelle-ci-wsl-warm".serviceConfig.Type
+    } = oneshot
+    # The skopeo policy admits exactly the repositories of the pinned images,
+    # as the verifier normalizes them.
     policy=$(awk -F= '$1 == "export WSL_CI_SKOPEO_POLICY" { print $2 }' "$cli")
-    for image in ${
-      pkgs.lib.escapeShellArgs [
-        images.runnerImage
-        images.dindImage
-      ]
-    }; do
+    for image in ${pkgs.lib.escapeShellArgs pinned}; do
       repository=$(python3 ${../../modules/nixos/myparcelle-ci-wsl-images.py} reference "$image" | cut -d ' ' -f 1)
       grep -Fq "\"$repository\"" "$policy"
     done
-    test "$(grep -o '"insecureAcceptAnything"' "$policy" | wc -l)" = 2
+    test "$(grep -o '"insecureAcceptAnything"' "$policy" | wc -l)" = ${toString (builtins.length repositories)}
 
     LAST_SLOT_SECONDS=$((${toString budget.probeSeconds} + 45)) LIFETIME_SECONDS=${toString budget.listenerSeconds} \
       LIFETIME_TEST=${./wsl-ci-canary-lifetime.cs} PRIVATE_FIXTURE=${privateFixture} \

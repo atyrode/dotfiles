@@ -13,8 +13,8 @@
     if [[ -v DRY_RUN ]]; then
       export AGENT_TOOLS_DRY_RUN=1
     fi
-    if ! ${lib.getExe pkgs.codex-seed} apply; then
-      echo "warning: codex config seeding failed; inspect with atyrode-codex-seed status" >&2
+    if ! ${pkgs.codex-seed}/libexec/atyrode/codex-seed apply; then
+      echo "warning: codex config seeding failed; its one-time marker lives under ~/.local/state/atyrode/codex-seed" >&2
     fi
   '';
 }

@@ -57,18 +57,6 @@ let
     lib.composeManyExtensions [
       (final: previous: {
         atyrode-preview = final.callPackage ../pkgs/atyrode-preview { };
-        # Pin the official uncompressed manifest without changing the
-        # nixpkgs installer, platform fixups or self-update policy.
-        claude-code = previous.claude-code.override {
-          manifest = {
-            version = "2.1.332";
-            platforms = {
-              darwin-arm64.checksum = "5b8214f8f082f3187420b27b4063b9b4f4d9412cd66ea436d6d1966ad582700f";
-              linux-arm64.checksum = "50c305fcb8912851ce774429131d94ed6f84edbe3d8d0ed7a59dade5d893acc0";
-              linux-x64.checksum = "a2df1f41bb00250992926420d0063f89b127cb81abdd284dbefb80c50ff1d026";
-            };
-          };
-        };
         # Repository-owned on every platform: upstream releases outpace
         # nixpkgs, which also cannot build codex on aarch64-darwin.
         codex = final.callPackage ../pkgs/codex { };
@@ -80,7 +68,18 @@ let
         # The fleet CLI, from the same clan-core revision that builds the
         # machines, so `clan secrets` and `clan vars` on the operator's
         # machine speak the layout the machines evaluate.
-        clan-cli = clan-core.packages.${final.stdenv.hostPlatform.system}.clan-cli;
+        # clan-core 26.05 predates two nixpkgs changes: it pins Nix 2.31,
+        # which nixpkgs has removed, and it hands makeWrapper `--unset VAR`
+        # as one word, which the Python wrapper hook no longer splits.
+        clan-cli =
+          (clan-core.packages.${final.stdenv.hostPlatform.system}.clan-cli.override {
+            nix = final.nixVersions.nix_2_34;
+          }).overridePythonAttrs
+            (old: {
+              makeWrapperArgs = lib.concatMap (
+                arg: if lib.hasPrefix "--unset " arg then lib.splitString " " arg else [ arg ]
+              ) old.makeWrapperArgs;
+            });
         atyrode = final.callPackage ../pkgs/atyrode {
           capabilities = capabilitySummary;
           inherit homebrewCasks revision;

@@ -354,6 +354,8 @@ let
       export WSL_CI_MEMORY_RESERVE_GIB=${toString memoryReserveGiB}
       export WSL_CI_PREVIOUS_DISK_GIB=${toString previousSlotDiskGiB}
       export WSL_CI_HOLD_LIB=${./myparcelle-ci-wsl-hold.sh}
+      export WSL_CI_PROCESSES=${./myparcelle-ci-wsl-processes.py}
+      export WSL_CI_SLOT_REPORT=${./myparcelle-ci-wsl-slot-report.sh}
       exec ${lib.getExe pkgs.bash} -e -u -o pipefail ${./myparcelle-ci-wsl-control.sh} \
         ${prefix} ${toString maxSlots} ${toString slotDiskGiB} \
         ${

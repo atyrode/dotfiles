@@ -39,6 +39,8 @@ fail() {
 umask 077
 # shellcheck source=modules/nixos/myparcelle-ci-wsl-hold.sh
 source "$WSL_CI_HOLD_LIB"
+# shellcheck source=modules/nixos/myparcelle-ci-wsl-slot-report.sh
+source "$WSL_CI_SLOT_REPORT"
 if [[ ${1:-} != status ]]; then
   install -d -m 0700 "$runtime" "$store_dir" "$runtime/docker-client"
 fi
@@ -56,7 +58,7 @@ verify_fingerprint() {
   [[ $(</proc/sys/kernel/core_pattern) == "$core_pattern" ]] || return 1
   {
     printf '%s\n' "$runner_image" "$dind_image" "$(uname -r)"
-    sha256sum "$0" "$probe" "$WSL_CI_ATTEST" "$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS" \
+    sha256sum "$0" "$probe" "$WSL_CI_PROCESSES" "$WSL_CI_ATTEST" "$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS" \
       /etc/polkit-1/rules.d/10-nixos.rules \
       /run/current-system/sw/share/polkit-1/actions/org.atyrode.ci-burst.policy || return 1
     for ((slot = 1; slot <= max_slots; slot++)); do
@@ -103,6 +105,69 @@ slot_docker() {
   local slot=$1
   shift
   docker --host "unix:///run/$prefix-engine-$slot/docker.sock" "$@"
+}
+
+container_process() {
+  local slot=$1 container=$2 name=$3 before after running pid engine result
+  before=$(slot_docker "$slot" inspect --format '{{.State.Running}} {{.State.Pid}} {{.Id}}' "$container") || return 1
+  read -r running pid _ <<<"$before"
+  if [[ $running == false && $pid == 0 ]]; then
+    printf '%s\n' stopped
+    return
+  fi
+  [[ $running == true && $pid =~ ^[1-9][0-9]*$ ]] || return 1
+  engine=$(systemctl show -p ControlGroup --value "$(engine_unit "$slot")") || return 1
+  result=$(python3 "$WSL_CI_PROCESSES" "$pid" "$engine" "$name") || return 1
+  after=$(slot_docker "$slot" inspect --format '{{.State.Running}} {{.State.Pid}} {{.Id}}' "$container") || return 1
+  [[ $before == "$after" ]] || return 1
+  printf '%s\n' "$result"
+}
+
+verify_slot_clean() {
+  local slot=$1 residue
+  if slot_residue "$slot"; then
+    slot_report "$slot" >&2
+    fail "slot $slot is not clean"
+  else
+    residue=$?
+    ((residue == 1)) || fail "cannot establish that slot $slot is clean"
+  fi
+}
+
+attest_preflight() {
+  local slot residue marker
+  for ((slot = 1; slot <= max_slots; slot++)); do
+    marker=$state/attest-owned-$slot
+    [[ ! -e $state/registration-$slot ]] || fail "slot $slot still has a runner registration; drain before attesting"
+    if slot_residue "$slot"; then
+      slot_report "$slot" >&2
+      [[ -f $marker && $(systemctl show -p ActiveState --value "$(slot_unit "$slot")") == inactive ]] ||
+        fail "unexpected slot $slot resources; refusing to stop a slot not owned by attestation"
+      printf 'HOST: cleaning interrupted attestation resources in slot %d\n' "$slot" >&2
+      stop_engine "$slot"
+      verify_slot_clean "$slot"
+    else
+      residue=$?
+      ((residue == 1)) || fail "cannot inspect slot $slot residue"
+    fi
+    rm -f -- "$marker"
+  done
+  printf '%s\n' 'PASS: no leftover slot units, cgroups, mounts or Docker sockets' >&2
+}
+
+verify_slot_failed() {
+  local status=$? slot=$1
+  trap - EXIT
+  if [[ $slot_reported == no ]]; then slot_report "$slot" >&2 || :; fi
+  if stop_engine "$slot"; then
+    if (verify_slot_clean "$slot"); then
+      rm -f -- "$state/attest-owned-$slot" || :
+      printf 'HOST: failed attestation slot %d was cleaned up\n' "$slot" >&2
+    fi
+  else
+    printf 'HOST: slot %d still requires cleanup; its ownership marker was retained\n' "$slot" >&2
+  fi
+  exit "$status"
 }
 
 request() {
@@ -201,11 +266,18 @@ find_registration() {
 }
 
 wait_runner() {
-  local slot=$1
+  local slot=$1 mode=${2:-slot} engine
   # A CLI transport failure does not prove the container stopped. Leave the
   # engine running and retry locally rather than interrupting a live job.
   until slot_docker "$slot" wait runner; do
-    systemctl is-active --quiet "$(engine_unit "$slot")" || return 0
+    engine=$(systemctl show -p ActiveState --value "$(engine_unit "$slot")") || engine=unknown
+    case "$engine" in
+      inactive) return 0 ;;
+      active) ;;
+      *)
+        if [[ $mode == drain ]]; then fail "cannot confirm slot $slot engine status; retry off"; fi
+        ;;
+    esac
     sleep 5
   done
 }
@@ -578,7 +650,7 @@ verify_toggle_authorization() {
 }
 
 turn_off() {
-  local slot id status entry workers active suite unit
+  local slot id status entry active suite unit engine
   local -a registration
   control_lock "${1:-}"
   exclude_activation
@@ -607,27 +679,35 @@ turn_off() {
     unit=$(slot_unit "$slot")
     slot_lock
     # A stale registration with no running engine needs only API cleanup.
-    if ! systemctl is-active --quiet "$(engine_unit "$slot")"; then
+    engine=$(systemctl show -p ActiveState --value "$(engine_unit "$slot")") ||
+      fail "cannot read slot $slot engine status; retry off"
+    if [[ $engine == inactive ]]; then
       forget "$slot"
-    elif [[ -e $state/registration-$slot ]]; then
+    elif [[ $engine == active && -e $state/registration-$slot ]]; then
       mapfile -t registration <"$state/registration-$slot"
       entry=$(find_registration "${registration[0]}")
       suite=$(jq -er 'if . == "absent" or .busy == false then "idle" elif .busy == true then "busy" else error("runner busy state unknown") end' <<<"$entry")
-      active=$(slot_docker "$slot" inspect --format '{{.State.Running}}' runner) ||
-        fail "cannot determine slot $slot runner state; retry off"
-      # Docker's top parser also requires the PID column, even when only
-      # process names are relevant to the drain decision.
-      if [[ $active == true ]]; then
-        workers=$(slot_docker "$slot" top runner -eo pid,comm | awk 'NR > 1 {print $2}') ||
-          fail "cannot inspect slot $slot; retry off"
-        if [[ $suite == busy ]] || grep -Fxq Runner.Worker <<<"$workers"; then
-          slot_unlock
-          wait_runner "$slot"
-          slot_lock
-        fi
-        # GitHub's busy bit and local process start are not atomic. A
-        # just-acquired job can fail in this narrow transition window.
+      if [[ $suite == busy ]]; then
+        slot_unlock
+        wait_runner "$slot" drain
+        slot_lock
+      else
+        active=$(container_process "$slot" runner Runner.Worker) ||
+          fail "cannot inspect slot $slot worker cgroup; retry off"
+        case "$active" in
+          present)
+            slot_unlock
+            wait_runner "$slot" drain
+            slot_lock
+            ;;
+          absent | stopped) ;;
+          *) fail "invalid slot $slot process observation; retry off" ;;
+        esac
       fi
+      # GitHub's busy bit and local process start are not atomic. A
+      # just-acquired job can fail in this narrow transition window.
+    else
+      fail "slot $slot engine or registration state is unexpected ($engine); retry off"
     fi
     slot_unlock
     systemctl stop "$unit"
@@ -739,6 +819,7 @@ verify_apply_interlock() (
 
 verify() {
   local expected_generation=$1 item name endpoint endpoint_key address port gateway4 tcp_before udp_before tcp_after udp_after fingerprint route_state stats slot provisioned_slots
+  local slot_reported=no
   shift
   local -a reachable=()
   control_lock
@@ -818,9 +899,14 @@ verify() {
   [[ $(canary_stats "${reachable[@]}") == "$stats" ]] || fail 'CI-UID network probes reached a listener'
   prepare_store
   verify_toggle_authorization
-  trap 'stop_engine "$slot"' EXIT
+  trap 'verify_slot_failed "$slot"' EXIT
   for ((slot = 1; slot <= provisioned_slots; slot++)); do
+    touch "$state/attest-owned-$slot"
+    sync "$state"
     verify_slot "$slot" "$@"
+    verify_slot_clean "$slot"
+    rm -f -- "$state/attest-owned-$slot"
+    sync "$state"
   done
   trap - EXIT
   [[ $(verify_fingerprint) == "$fingerprint" ]] || fail 'host or worker policy changed during verification'
@@ -834,12 +920,16 @@ verify_slot() {
   shift
   start_engine "$slot"
   start_dind "$slot"
-  slot_docker "$slot" run --detach --rm --name verifier --network container:dind --user 1001:1001 \
+  # Preserve Docker State for diagnostics if init unexpectedly exits.
+  slot_docker "$slot" run --detach --name verifier --network container:dind --user 1001:1001 \
     --volume socket:/var/run/engine --volume work:/home/runner/_work \
     --entrypoint sleep "$runner_image" infinity
   verify_worker_resources "$slot"
-  slot_docker "$slot" top verifier -eo pid,comm | awk '$2 == "sleep" { found = 1 } END { exit !found }' ||
-    fail 'Docker cannot inspect the process table used for draining'
+  if [[ $(container_process "$slot" verifier sleep) != present ]]; then
+    slot_report "$slot" >&2 || :
+    slot_reported=yes
+    fail 'cannot find the verifier process in its real host cgroup'
+  fi
   slot_docker "$slot" exec -i verifier /bin/bash -s -- --checkout <"$probe"
   slot_docker "$slot" exec -i verifier /bin/bash -s -- "$@" <"$probe"
   [[ $(canary_stats "${reachable[@]}") == "$stats" ]] || fail 'runner probes reached a listener'
@@ -912,6 +1002,7 @@ case ${1:-} in
       rm -f -- "$state/verified" "$state/verified.pending"
       sync "$state"
     fi
+    attest_preflight
     hold_id "$hold"
     ;;
   attest-probe)

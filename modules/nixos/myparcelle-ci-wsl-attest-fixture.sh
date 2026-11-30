@@ -89,14 +89,9 @@ ip netns exec "$ns" python3 "$canary" "fleet4=$fleet4:$port" "fleet6=[$fleet6]:$
 peer_listener=$!
 sleep 1
 kill -0 "$root_listener" "$peer_listener"
-result=$(timeout -k 10s 12m "$burst" attest-probe "$candidate" \
+timeout -k 10s 12m "$burst" attest-probe "$candidate" \
   "host4=$host4:$port" "host6=[$host6]:$port" \
   "windows4=$windows4:$port" "windows6=[$windows6]:$port" \
   "lan4=$lan4:$port" "lan6=[$lan6]:$port" \
   "fleet4=$fleet4:$port" "fleet6=[$fleet6]:$port" \
-  "imds4=$imds4:$port" "imds6=[$imds6]:$port") || {
-  printf '%s\n' "$result"
-  exit 1
-}
-printf '%s\n' "$result"
-grep -Fxq 'PASS: all 3 WSL slots passed runner/DinD probes and teardown' <<<"$result"
+  "imds4=$imds4:$port" "imds6=[$imds6]:$port"

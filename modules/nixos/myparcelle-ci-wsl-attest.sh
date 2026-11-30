@@ -26,6 +26,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+exec 2>&1
 [[ $EUID == 0 && ${SUDO_USER:-} == "$operator" && -t 0 && -t 1 &&
   $(</proc/sys/kernel/osrelease) == *microsoft* ]] || {
   echo 'Use sudo ci-burst attest from the managed WSL console.' >&2

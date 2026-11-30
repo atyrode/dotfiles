@@ -122,24 +122,21 @@ the Tern workspace host with session names and client device labels, and only
 the two units this repository singles out (`sshd`, protected, and
 `tern-workspace-daemon`, the session owner), as a signed snapshot to the
 admin's fleet page. Other machine and service facts come from the fleet's
-inventory. It is in **rehearsal**: the snapshot is built, validated and signed
-with a throwaway key, nothing is sent, and `fleet-status-rehearsal-result`
-prints the verdict of the latest run. The reporter adds units, a timer and a
-tmpfiles rule and restarts nothing that exists. Before normal sending:
+inventory. It signs with the key at `/var/lib/fleet-status/signing-key`
+(`dev-01-1` in the admin's `FLEET_INGEST_PUBLIC_KEYS` and
+`FLEET_INGEST_SESSION_NAME_KEYS`, the website's `admin/RUNBOOK.md`, step 10).
+The reporter adds units, a timer and a tmpfiles rule and restarts nothing that
+exists. A missing key is logged as `stage=sign reason=key-missing`, a refused
+post as `stage=send reason=rejected` (`journalctl -u fleet-status-send`).
 
-1. Create the signing key, root-only, outside the store and this repository
-   (`openssl` is not on the machine's PATH; `set -C` refuses to replace a key
-   that exists; the directory is declared `0700 root`):
-   `openssl=$(nix build --no-link --print-out-paths nixpkgs#openssl.bin)/bin/openssl`, then
-   `sudo sh -c "umask 077 && set -C && $openssl genpkey -algorithm ed25519 > /var/lib/fleet-status/signing-key"`.
-2. Read its public half: `sudo "$openssl" pkey -in /var/lib/fleet-status/signing-key -pubout -outform DER | tail -c 32 | base64`.
-3. Register `dev-01-1:dev-01:1:<public half>` in the admin's
-   `FLEET_INGEST_PUBLIC_KEYS` and `dev-01-1` in
-   `FLEET_INGEST_SESSION_NAME_KEYS` (the website's `admin/RUNBOOK.md`,
-   step 10); without the latter every snapshot carrying names is refused.
-4. Remove `rehearsal = true` from the module and apply.
-
-A rebuilt machine has no key: create and register a new one.
+A rebuilt machine has no key: create one, root-only, outside the store and
+this repository (`openssl` is not on the machine's PATH; `set -C` refuses to
+replace a key that exists):
+`openssl=$(nix build --no-link --print-out-paths nixpkgs#openssl.bin)/bin/openssl`, then
+`sudo sh -c "umask 077 && set -C && $openssl genpkey -algorithm ed25519 > /var/lib/fleet-status/signing-key"`;
+register its public half
+(`sudo "$openssl" pkey -in /var/lib/fleet-status/signing-key -pubout -outform DER | tail -c 32 | base64`)
+under a new key id.
 
 The parcel development edge serves `myparcelle.tyrode.dev` from port 4173
 and `auth.myparcelle.tyrode.dev` from port 8082. Caddy owns TLS; the

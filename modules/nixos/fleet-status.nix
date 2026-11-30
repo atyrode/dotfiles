@@ -5,13 +5,8 @@
 # own daemon unit, the tunnels and their peers from the files and Clan vars
 # that configure them, the units from the modules that declare them.
 #
-# Rehearsal: the same units collect, assemble, validate and sign with a
-# throwaway key, the sender has no network, and nothing is sent;
-# `fleet-status-rehearsal-result` prints the verdict. Normal sending is the
-# one change that removes `rehearsal`, once the signing key exists at
-# `signingKeyFile` and its public half is registered with the admin (see
-# docs/hosts.md). The endpoint, key id and key path are set already so that
-# rehearsal runs with the masks normal sending will have.
+# It signs with the key at `signingKeyFile`, made on this machine and
+# registered with the admin (see docs/hosts.md), and posts every 60 seconds.
 {
   config,
   hostId,
@@ -60,7 +55,6 @@ in
 {
   services.fleet-status = {
     enable = true;
-    rehearsal = true;
 
     endpoint = "https://admin.tyrode.dev/api/fleet-status/ingest";
     host = hostId;

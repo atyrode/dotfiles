@@ -1,8 +1,7 @@
-# The fleet reporter runs on dev-01 only, in rehearsal, with values read from
+# The fleet reporter runs on dev-01 only, sending, with values read from
 # this repository: the tunnels it reports are the ones dev-01 configures, the
 # Tern workspace host is the account and binary of the real daemon, and every
-# reported unit exists. Turning rehearsal off is one option and still
-# satisfies the reporter's own assertions.
+# reported unit exists. The reporter's own assertions hold.
 {
   lib,
   pkgs,
@@ -20,29 +19,34 @@ let
   # evaluate when their assertion holds.
   failing = c: map (a: a.message) (builtins.filter (a: !a.assertion) c.assertions);
 
-  sending =
-    (dev.extendModules { modules = [ { services.fleet-status.rehearsal = lib.mkForce false; } ]; })
-    .config;
-
   others = lib.filterAttrs (name: _: name != "dev-01") nixosConfigs;
   reporterOff = c: !((c.services or { }) ? fleet-status) || !c.services.fleet-status.enable;
 
   host = cfg.ternHosts.workspace;
   units = map (lib.removeSuffix ".service") cfg.systemUnits;
 in
-assert lib.assertMsg (cfg.enable && cfg.rehearsal) "dev-01 runs the fleet reporter in rehearsal";
+assert lib.assertMsg (
+  cfg.enable
+  && !cfg.rehearsal
+  &&
+    config.systemd.services.fleet-status-send.serviceConfig.LoadCredential
+    == "signing-key:${cfg.signingKeyFile}"
+  && !(config.systemd.services ? fleet-status-leak-check)
+) "dev-01 runs the fleet reporter and sends, signing with its own key";
 assert lib.assertMsg (
   failing config == [ ]
 ) "fleet-status assertions fail on dev-01: ${toString (failing config)}";
-assert lib.assertMsg (
-  failing sending == [ ]
-) "fleet-status assertions fail with rehearsal off: ${toString (failing sending)}";
 assert lib.assertMsg (lib.all (c: reporterOff c.config) (
   builtins.attrValues others
 )) "only dev-01 runs the fleet reporter";
-assert lib.assertMsg (
-  cfg.host == "dev-01" && cfg.endpoint == "https://admin.tyrode.dev/api/fleet-status/ingest"
-) "dev-01 reports as itself to the admin's ingest route";
+assert lib.assertMsg
+  (
+    cfg.host == "dev-01"
+    && cfg.keyId == "dev-01-1"
+    && cfg.endpoint == "https://admin.tyrode.dev/api/fleet-status/ingest"
+    && cfg.sessionNames == "names"
+  )
+  "dev-01 reports as itself, with the registered key id and session names, to the admin's ingest route";
 assert lib.assertMsg (
   lib.sort builtins.lessThan (builtins.attrNames cfg.peerTable.wireguard)
   == lib.sort builtins.lessThan [
@@ -63,13 +67,17 @@ assert lib.assertMsg (
   && !(lib.hasPrefix "/home/" host.binary)
   && !host.readsHome
 ) "the Tern collector runs as the workspace daemon's account, with its binary and socket";
-assert lib.assertMsg (lib.all (
-  unit: config.systemd.services ? ${unit}
-) units) "every reported unit is declared on dev-01: ${toString units}";
 assert lib.assertMsg (
-  builtins.elem "d /var/lib/fleet-status 0700 root root -" config.systemd.tmpfiles.rules
-  && builtins.dirOf cfg.signingKeyFile == "/var/lib/fleet-status"
-) "the signing key's directory is declared root-only";
+  units == [
+    "sshd"
+    "tern-workspace-daemon"
+  ]
+  && lib.all (unit: config.systemd.services ? ${unit}) units
+) "dev-01 reports only its protected SSH and the session owner: ${toString units}";
+assert lib.assertMsg (
+  cfg.signingKeyFile == "/var/lib/fleet-status/signing-key"
+  && builtins.elem "d /var/lib/fleet-status 0700 root root -" config.systemd.tmpfiles.rules
+) "the signing key is the one made on dev-01, in its root-only directory";
 pkgs.runCommand "check-fleet-status" { } ''
   touch "$out"
 ''

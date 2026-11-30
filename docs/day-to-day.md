@@ -30,8 +30,10 @@ atyrode fleet plan dev-01 --repo ~/nix-dotfiles     # vars, reachability, evalua
 atyrode fleet apply dev-01 --repo ~/nix-dotfiles    # build here, activate there, verify
 ```
 
-`fleet apply` builds the closure on the machine running the command, copies
-it to the target, has the target read it against its own running generation,
+`fleet apply` builds the closure on the machine running the command (the
+target's own platform only: see
+[x86_64-linux outputs from the Mac](system-boundary.md#x86_64-linux-outputs-from-the-mac)),
+copies it to the target, has the target read it against its own running generation,
 and activates through the target's own `atyrode apply --candidate`, so the
 target needs no toolchain and no checkout. Where it is reached is the
 machine's own `clan.core.networking.targetHost`: a deployment cannot be aimed

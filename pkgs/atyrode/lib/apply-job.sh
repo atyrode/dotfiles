@@ -246,7 +246,7 @@ run_apply_job_worker() {
   if [[ "$apply_job_live" == true ]]; then
     # The operator's terminal is this job's stdio, so the activation writes to
     # it directly: nh renders as it works and anything the activation asks for
-    # (sudo, the vault, the provisioning offers below) reaches the human who
+    # (sudo, the provisioning offers below) reaches the human who
     # started it. Capturing to the log instead is what made those prompts
     # unreachable, so the log carries an account of where the output went
     # rather than a copy of it.

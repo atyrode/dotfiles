@@ -33,9 +33,8 @@ file, token or daemon is changed.
 the native Windows profile when applying WSL. Home Manager activation alone
 does not write these files. Preview with `atyrode apply --dry-run` or
 `atyrode apply --preview-json`, or `atyrode windows plan` for the native phase
-alone. Use `atyrode-tern-settings plan` and `atyrode-tern-settings apply` to
-invoke the low-level helper directly on macOS or Linux. If the local settings
-file is malformed or read-only, the settings step fails and leaves it intact.
+alone. If the local settings file is malformed or read-only, the settings step
+fails and leaves it intact.
 Fix the JSON or restore writability, then rerun apply. On Windows, declining
 the settings changes or encountering a settings error does not stop package
 or tunnel reconciliation; a settings error still fails the Windows phase.

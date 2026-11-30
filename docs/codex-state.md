@@ -18,10 +18,13 @@ Decision record: [ADR-0006](adr/0006-managed-layering-over-profiles.md).
 
 ## The seed
 
-`atyrode-codex-seed apply` (run automatically by Home Manager on activation, and
-invokable by hand) performs the one-time install described above; it records a
-marker under `$XDG_STATE_HOME/atyrode/codex-seed/` so it never runs twice.
-`atyrode-codex-seed status [--json]` reports whether the seed has been applied.
+The seed helper (`libexec/atyrode/codex-seed` in the Home Manager profile) runs
+automatically from Home Manager activation, including the one `atyrode apply`
+triggers; it is not an operator command. It prints its own lines during
+activation (installed defaults, any backup path, the marker path) and records a
+one-time marker, `seeded`, under `$XDG_STATE_HOME/atyrode/codex-seed/` (default
+`~/.local/state/atyrode/codex-seed/`) so it never runs twice. The marker's
+presence is the seeded state; `atyrode doctor` does not report it separately.
 A dry run (`AGENT_TOOLS_DRY_RUN=1`) writes nothing.
 
 To re-apply the repository defaults after they change, remove the marker

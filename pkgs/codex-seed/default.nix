@@ -10,7 +10,7 @@ let
   script = builtins.readFile ./codex-seed.sh;
 in
 (writeShellApplication {
-  name = "atyrode-codex-seed";
+  name = "codex-seed";
   runtimeInputs = [
     coreutils
     flock
@@ -26,10 +26,10 @@ in
   meta = {
     description = "One-time seed of curated Codex defaults into ~/.codex/config.toml";
     license = lib.licenses.mit;
-    mainProgram = "atyrode-codex-seed";
   };
 }).overrideAttrs
   (previous: {
+    destination = "/libexec/atyrode/codex-seed";
     passthru = (previous.passthru or { }) // {
       inherit seedConfig;
     };

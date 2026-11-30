@@ -2,11 +2,10 @@
 
 let
   python = python3.withPackages (ps: [ ps.ruamel-yaml ]);
-  name = "atyrode-omp-settings";
+  name = "omp-settings";
 in
-writeShellApplication {
+(writeShellApplication {
   inherit name;
-  meta.mainProgram = name;
   text = ''
     # Select the normal OMP profile, not a scoped caller's PI_CODING_AGENT_DIR.
     target="$HOME/.omp/agent/config.yml"
@@ -17,4 +16,5 @@ writeShellApplication {
     exec ${python}/bin/python3 ${../apply-settings/apply_settings.py} \
       --target "$target" --settings ${./config/plain-seed.yml} "$@"
   '';
-}
+}).overrideAttrs
+  { destination = "/libexec/atyrode/${name}"; }

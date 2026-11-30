@@ -55,7 +55,7 @@ let
     nixDaemon = "${nix}/bin/nix-daemon";
     activation = "${home.activationPackage}/activate";
     activationPackage = toString home.activationPackage;
-    ompSettings = "${home.config.home.path}/bin/atyrode-omp-settings";
+    ompSettings = "${home.config.home.path}/libexec/atyrode/omp-settings";
     sessionVariables = "${home.config.home.sessionVariablesPackage}/etc/profile.d/hm-session-vars.sh";
   };
   session = writeShellScriptBin "development-session" (

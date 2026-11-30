@@ -57,6 +57,9 @@ let
   };
 in
 {
+  # Embedded Home Manager packages pass through the system's profile filter.
+  environment.pathsToLink = [ "/libexec/atyrode" ];
+
   assertions = [
     (agrees "omp-session-archive" "repository-password")
     (agrees "omp-session-archive" "restic.env")
@@ -97,13 +100,13 @@ in
       let
         envFile = "${config.xdg.configHome}/omp-session-archive/restic.env";
 
-        push = import ./omp-session-archive-push.nix { inherit lib pkgs machine; };
+        push = import ./archive-push.nix { inherit lib pkgs machine; };
       in
       {
         xdg.configFile."omp-session-archive/restic.env".source =
           config.lib.file.mkOutOfStoreSymlink resticEnv;
 
-        # The wrapper by name so an operator can run one archive by hand.
+        # The active profile is how `atyrode archive push` finds this script.
         home.packages = [ push ];
 
         # No Install on the service: a first archive can move multiple GB, and
@@ -116,7 +119,7 @@ in
           };
           Service = {
             Type = "oneshot";
-            ExecStart = "${push}/bin/omp-session-archive-push";
+            ExecStart = "${push}/libexec/atyrode/archive-push";
           };
         };
 
@@ -145,7 +148,7 @@ in
         launchd.agents.omp-session-archive = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
           enable = true;
           config = {
-            ProgramArguments = [ "${push}/bin/omp-session-archive-push" ];
+            ProgramArguments = [ "${push}/libexec/atyrode/archive-push" ];
             StartInterval = 3600;
             RunAtLoad = true;
             ProcessType = "Background";

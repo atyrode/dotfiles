@@ -263,7 +263,7 @@ host Nix store or Docker socket as part of the default environment.
 
 Every start runs Home Manager activation, including its generation management,
 managed-file conflict checks, Codex seeding, migrations and context rendering.
-After Home Manager succeeds, the image runs `atyrode-omp-settings apply`
+After Home Manager succeeds, the image reconciles declared OMP settings
 noninteractively before launching the supplied command. Automatic speech-model
 downloads, Ollama, resource-guard and ssh-agent services are disabled; no
 systemd manager or model supervisor is started.
@@ -473,9 +473,9 @@ The declaration also enables the Git guard to protect uncommitted work in
 shared main checkouts and automatic recall relevance filtering to keep
 unrelated memories out of the session.
 
-Use `atyrode-omp-settings plan` for a read-only comparison and
-`atyrode-omp-settings apply` to reconcile directly. For confirmation and
-preview as part of a generation switch, see [After activation](atyrode.md#after-activation).
+Use `atyrode apply --dry-run` to compare the declared settings to the live
+values without writing them, and `atyrode apply` to reconcile them. See
+[After activation](atyrode.md#after-activation) for the confirmation step.
 
 Existing `task.agentModelOverrides` and custom role rows remain operator-owned.
 Reconciliation sets declared shared-role values and `defaultThinkingLevel`
@@ -521,8 +521,9 @@ placed mode-600 environment file at `~/.config/omp-session-archive/restic.env`;
 the file names the repository, the repository password file and the object-store
 credential, and no credential is ever an argument.
 
-An `omp-session-archive` systemd user timer (launchd agent on macOS) runs the
-`omp-session-archive-push` wrapper hourly. It archives, when they exist,
+An `omp-session-archive` systemd user timer (launchd agent on macOS) pushes
+the archive hourly. Run `atyrode archive push` for one foreground push.
+Both archive, when they exist,
 `~/.omp/agent/sessions`, `~/.omp/agent/blobs`, `~/.claude/projects`,
 `~/.codex/sessions` and Codex's `history.jsonl` and `session_index.jsonl`,
 tagged `omp-sessions`, skipping cache directories; auth files and databases
@@ -535,14 +536,13 @@ hand. To see why a timer is not armed, `systemctl --user status
 omp-session-archive.timer` reports it inactive and names the unmet condition,
 and `journalctl --user -u omp-session-archive.timer` keeps the same line.
 
-macOS has no equivalent condition, so there the wrapper's own check is the whole
-gate. With no `restic.env` the wrapper prints one line and exits 0 -- which is
-also what a hand-run `omp-session-archive-push` does on any unconfigured machine
--- so an unconfigured machine is a no-op rather than a failing unit; when the
-machine is configured and the push fails, a missing restic repository included,
-it exits nonzero and the failure stays visible. After a successful push the
-wrapper stamps `~/.local/state/omp-session-archive/last-success` with one
-ISO-8601 UTC line, and `atyrode apply` reads that stamp to warn when the archive
+macOS has no equivalent condition, so the push itself checks for `restic.env`.
+Without that file, `atyrode archive push` prints a note and exits 0, just like
+the scheduled push. When the machine is configured, a failed push returns
+restic's nonzero exit status (including if the repository does not exist).
+After a successful push, the archive records one ISO-8601 UTC line in
+`~/.local/state/omp-session-archive/last-success`. `atyrode apply` reads that
+stamp to warn when the archive
 is unconfigured, has never succeeded here, or has not succeeded within 48 hours.
 
 To inspect the archive, source the environment file and use restic directly:

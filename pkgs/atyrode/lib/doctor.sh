@@ -1238,7 +1238,7 @@ probe_declared_inputs() {
 # placed are still usable. Check the archive's inputs before trusting it.
 probe_omp_session_archive() {
   local host data env_file password_file stamp_file last="" last_epoch now
-  local push_hint="systemctl --user start omp-session-archive.service (or run omp-session-archive-push)"
+  local push_hint="atyrode archive push"
   local stale_hint="journalctl --user -u omp-session-archive.service"
 
   host="$(resolve_host)"
@@ -1270,7 +1270,6 @@ probe_omp_session_archive() {
     return 0
   fi
   if [[ "$(jq -r '.platform' <<<"$data")" == darwin ]]; then
-    push_hint="omp-session-archive-push"
     stale_hint="$push_hint"
   fi
   [[ ! -f "$stamp_file" ]] || read -r last <"$stamp_file" || true

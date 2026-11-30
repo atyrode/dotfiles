@@ -7,13 +7,13 @@
 pkgs.runCommand "check-codex-seed"
   {
     nativeBuildInputs = [
-      pkgs.codex-seed
       pkgs.gnugrep
       pkgs.coreutils
     ];
   }
   ''
     set -euo pipefail
+    seed_tool=${pkgs.codex-seed}/libexec/atyrode/codex-seed
     fail() {
       echo "FAIL: $1" >&2
       exit 1
@@ -32,14 +32,14 @@ pkgs.runCommand "check-codex-seed"
     # Scenario: dry run on a pristine machine writes nothing at all.
     export HOME="$TMPDIR/pristine"
     mkdir -p "$HOME"
-    AGENT_TOOLS_DRY_RUN=1 atyrode-codex-seed apply >"$TMPDIR/dry.log" 2>&1
+    AGENT_TOOLS_DRY_RUN=1 "$seed_tool" apply >"$TMPDIR/dry.log" 2>&1
     [ ! -e "$HOME/.codex" ] || fail "dry run created ~/.codex"
     [ ! -e "$HOME/.local/state/atyrode/codex-seed" ] || fail "dry run created state"
 
     # Scenario: first boot with no config.toml — install the seed, mode 600.
     export HOME="$TMPDIR/firstboot"
     mkdir -p "$HOME"
-    atyrode-codex-seed apply >"$TMPDIR/first.log" 2>&1
+    "$seed_tool" apply >"$TMPDIR/first.log" 2>&1
     config="$HOME/.codex/config.toml"
     [ -f "$config" ] || fail "first boot did not create config.toml"
     [ "$(stat -c '%a' "$config")" = "600" ] || fail "config mode is not 600"
@@ -47,7 +47,7 @@ pkgs.runCommand "check-codex-seed"
     [ -e "$HOME/.local/state/atyrode/codex-seed/seeded" ] || fail "marker not set"
 
     # status --json reports the seeded state.
-    atyrode-codex-seed status --json >"$TMPDIR/status.json" 2>&1
+    "$seed_tool" status --json >"$TMPDIR/status.json" 2>&1
     grep -q '"seeded":true' "$TMPDIR/status.json" || fail "status did not report seeded"
 
     # A pre-existing config.toml with machine-local [projects] trust is backed
@@ -61,7 +61,7 @@ pkgs.runCommand "check-codex-seed"
     [projects."/home/alex/secret"]
     trust_level = "trusted"
     TOML
-    atyrode-codex-seed apply >"$TMPDIR/existing.log" 2>&1
+    "$seed_tool" apply >"$TMPDIR/existing.log" 2>&1
     grep -q 'model = "gpt-5.5"' "$config" || fail "existing config was not reseeded"
     ! grep -q 'operator-custom' "$config" || fail "pre-existing config was not replaced"
     backup="$(ls "$HOME/.codex/"config.toml.pre-seed.* 2>/dev/null | head -1 || true)"
@@ -71,7 +71,7 @@ pkgs.runCommand "check-codex-seed"
     # Scenario: idempotent — a second apply is a no-op even after a local edit,
     # because the seed is one-time (the file is now the user's).
     echo 'model = "user-choice"' >"$config"
-    atyrode-codex-seed apply >"$TMPDIR/idem.log" 2>&1
+    "$seed_tool" apply >"$TMPDIR/idem.log" 2>&1
     [ -e "$HOME/.local/state/atyrode/codex-seed/seeded" ] || fail "re-run dropped the marker"
     grep -q 'model = "user-choice"' "$config" || fail "idempotent re-run clobbered a local edit"
 

@@ -19,6 +19,12 @@
 # service and the acknowledgement no longer applies. There is no flag that
 # says "yes to whatever this turns out to be".
 
+current_system_link() {
+  local link=/run/current-system
+  [[ "$test_hooks" != 1 || -z "${_ATYRODE_TEST_CURRENT_SYSTEM:-}" ]] || link="$_ATYRODE_TEST_CURRENT_SYSTEM"
+  printf '%s\n' "$link"
+}
+
 # Where the generation this machine runs lives, per activation owner. The
 # system owners publish /run/current-system; standalone Home Manager compares
 # against the gcroot its own activation reads. A first activation has nothing
@@ -34,8 +40,8 @@ current_generation() { # activation user
   gcroot="$(home_manager_gcroot "$2")"
   case "$1" in
     nixos | nixos-wsl | nix-darwin)
-      local link=/run/current-system
-      [[ "$test_hooks" != 1 || -z "${_ATYRODE_TEST_CURRENT_SYSTEM:-}" ]] || link="$_ATYRODE_TEST_CURRENT_SYSTEM"
+      local link
+      link="$(current_system_link)"
       if [[ -e "$link" ]]; then
         readlink -f "$link"
         return 0

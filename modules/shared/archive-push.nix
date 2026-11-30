@@ -18,8 +18,8 @@
 # never created here, and never pruned. restic's exit status is the
 # script's: a failed or incomplete snapshot is loud and records no
 # success stamp, which `atyrode doctor` reads for freshness.
-pkgs.writeShellApplication {
-  name = "omp-session-archive-push";
+(pkgs.writeShellApplication {
+  name = "archive-push";
   runtimeInputs = [
     pkgs.restic
     pkgs.coreutils
@@ -29,7 +29,7 @@ pkgs.writeShellApplication {
     state_dir="''${XDG_STATE_HOME:-$HOME/.local/state}/omp-session-archive"
 
     if [[ ! -f "$env_file" ]]; then
-      echo "omp-session-archive-push: not configured; run 'atyrode apply' to set this machine up" >&2
+      echo "Session archive: not configured; run 'atyrode apply' to set this machine up" >&2
       exit 0
     fi
 
@@ -52,7 +52,7 @@ pkgs.writeShellApplication {
     done
 
     if (( ''${#roots[@]} == 0 )); then
-      echo "omp-session-archive-push: no session history on this host; nothing to archive" >&2
+      echo "Session archive: no session history on this host; nothing to archive" >&2
       exit 0
     fi
 
@@ -65,4 +65,5 @@ pkgs.writeShellApplication {
     mv -f "$stamp_tmp" "$state_dir/last-success"
   '';
   meta.description = "Hourly restic archive push of this machine's agent session history";
-}
+}).overrideAttrs
+  { destination = "/libexec/atyrode/archive-push"; }

@@ -72,4 +72,5 @@ jobs:
           TMPDIR: /mnt/rehearsal
         run: |
           test -w /dev/kvm
+          mkdir -p /mnt/rehearsal/out
           /mnt/rehearsal/driver/bin/nixos-test-driver --output_directory /mnt/rehearsal/out

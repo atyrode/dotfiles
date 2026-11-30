@@ -55,7 +55,7 @@ let
       );
     in
     lib.composeManyExtensions [
-      (final: previous: {
+      (final: _previous: {
         atyrode-preview = final.callPackage ../pkgs/atyrode-preview { };
         # Repository-owned on every platform: upstream releases outpace
         # nixpkgs, which also cannot build codex on aarch64-darwin.

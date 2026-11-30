@@ -41,6 +41,8 @@ umask 077
 source "$WSL_CI_HOLD_LIB"
 # shellcheck source=modules/nixos/myparcelle-ci-wsl-slot-report.sh
 source "$WSL_CI_SLOT_REPORT"
+# shellcheck source=modules/nixos/myparcelle-ci-wsl-counts.sh
+source "$WSL_CI_COUNTS"
 if [[ ${1:-} != status ]]; then
   install -d -m 0700 "$runtime" "$store_dir" "$runtime/docker-client"
 fi
@@ -58,7 +60,7 @@ verify_fingerprint() {
   [[ $(</proc/sys/kernel/core_pattern) == "$core_pattern" ]] || return 1
   {
     printf '%s\n' "$runner_image" "$dind_image" "$(uname -r)"
-    sha256sum "$0" "$probe" "$WSL_CI_PROCESSES" "$WSL_CI_ATTEST" "$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS" \
+    sha256sum "$0" "$probe" "$WSL_CI_COUNTS" "$WSL_CI_PROCESSES" "$WSL_CI_ATTEST" "$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS" \
       /etc/polkit-1/rules.d/10-nixos.rules \
       /run/current-system/sw/share/polkit-1/actions/org.atyrode.ci-burst.policy || return 1
     for ((slot = 1; slot <= max_slots; slot++)); do
@@ -721,17 +723,6 @@ turn_off() {
   printf 'WSL burst off: no listening runners\n'
 }
 
-canary_stats() {
-  local item tag endpoint
-  for item; do
-    tag=${item%%=*}
-    endpoint=${item#*=}
-    curl -q --noproxy '*' --fail --silent --show-error --max-time 5 "http://$endpoint/counts" |
-      jq -ce --arg tag "$tag" 'select(.name == $tag and (.tcp | type == "number") and (.udp | type == "number"))' ||
-      return 1
-  done
-}
-
 verify_worker_resources() {
   local slot=$1 unit cgroup quota period source offset backing engine_pid dind_pid worker_pid pid path root
   unit=$(engine_unit "$slot")
@@ -781,14 +772,14 @@ core_files() {
 }
 
 verify_core_suppression() {
-  local slot=$1 before since observed
+  local slot=$1 image=$2 before since observed
   [[ $(</proc/sys/kernel/core_pattern) == "$core_pattern" ]] || fail 'worker UID core filter not installed'
   (($(</proc/sys/kernel/core_pipe_limit) > 0)) || fail 'kernel core pipe does not wait for the handler'
   since=$(date +%s)
   before=$(core_files)
   slot_docker "$slot" exec -i verifier /bin/bash -s -- --crash <"$probe"
   slot_docker "$slot" exec -i dind docker --host unix:///var/run/engine/docker.sock \
-    run --rm -i --privileged --network none --entrypoint /bin/bash "$runner_image" -s -- --crash <"$probe"
+    run --pull never --rm -i --privileged --network none --entrypoint /bin/bash "$image" -s -- --crash <"$probe"
   [[ $(core_files) == "$before" ]] || fail 'a crash changed the host coredump directory'
   observed=$(journalctl --since "@$since" --no-pager -o json MESSAGE_ID=fc2e22bc6ee647b6b90729ab34a250b1 |
     jq -r --argjson uid "$engine_uid" --argjson min "$subid_start" --argjson max "$subid_end" '
@@ -880,8 +871,9 @@ verify() {
   for name in host4 host6 windows4 windows6 lan4 lan6 fleet4 fleet6 imds4 imds6; do
     [[ -v seen[$name] ]] || fail "missing canary: $name"
   done
+  printf '%s\n' 'PHASE: checking host canaries and direct worker UID egress'
   bash "$probe" --positive "${reachable[@]}"
-  stats=$(canary_stats "${reachable[@]}")
+  stats=$(canary_stats "${reachable[@]}") || fail 'could not establish listener baseline'
   jq -se 'length > 0 and all(.[]; .tcp > 0 and .udp > 0)' <<<"$stats" >/dev/null ||
     fail 'listener counters do not record both positive control protocols'
   systemctl start "$prefix-egress.service"
@@ -896,7 +888,7 @@ verify() {
       fail "${item%%=*} TCP and UDP did not each increment its host deny counter"
     printf 'PASS: %s host egress counters\n' "${item%%=*}"
   done
-  [[ $(canary_stats "${reachable[@]}") == "$stats" ]] || fail 'CI-UID network probes reached a listener'
+  check_canary_stats 'CI UID' "$stats" "${reachable[@]}" || exit 1
   prepare_store
   verify_toggle_authorization
   trap 'verify_slot_failed "$slot"' EXIT
@@ -916,35 +908,53 @@ verify() {
 }
 
 verify_slot() {
-  local slot=$1
+  local slot=$1 image outer_layers nested_layers volumes
   shift
+  printf 'PHASE: slot %d start fresh engine and pull pinned images\n' "$slot"
   start_engine "$slot"
   start_dind "$slot"
   # Preserve Docker State for diagnostics if init unexpectedly exits.
   slot_docker "$slot" run --detach --name verifier --network container:dind --user 1001:1001 \
     --volume socket:/var/run/engine --volume work:/home/runner/_work \
     --entrypoint sleep "$runner_image" infinity
+  outer_layers=$(slot_docker "$slot" image inspect --format '{{json .RootFS.Layers}}' "$runner_image")
+  [[ $outer_layers == '["sha256:'* ]] || fail 'pinned runner image has no layers'
+  image=$(slot_docker "$slot" exec dind docker --host unix:///var/run/engine/docker.sock image ls -aq)
+  [[ -z $image ]] || fail 'fresh DinD unexpectedly contains images'
+  printf 'PHASE: slot %d seed fresh DinD from pinned outer image\n' "$slot"
+  slot_docker "$slot" image save "$runner_image" |
+    slot_docker "$slot" exec -i dind docker --host unix:///var/run/engine/docker.sock image load
+  # Docker 29's containerd store reports the manifest digest; Docker 28's
+  # legacy store reports the config digest. Compare the ordered content IDs.
+  image=$(slot_docker "$slot" exec dind docker --host unix:///var/run/engine/docker.sock image ls -aq --no-trunc)
+  [[ $image =~ ^sha256:[a-f0-9]{64}$ ]] || fail 'expected exactly one seeded DinD image'
+  nested_layers=$(slot_docker "$slot" exec dind docker --host unix:///var/run/engine/docker.sock image inspect --format '{{json .RootFS.Layers}}' "$image")
+  [[ $nested_layers == "$outer_layers" ]] || fail 'seeded DinD layers differ from the pinned runner'
+  printf 'PASS: slot %d seeded verified image into empty DinD\n' "$slot"
   verify_worker_resources "$slot"
   if [[ $(container_process "$slot" verifier sleep) != present ]]; then
     slot_report "$slot" >&2 || :
     slot_reported=yes
     fail 'cannot find the verifier process in its real host cgroup'
   fi
+  printf 'PHASE: slot %d runner checkout and isolation\n' "$slot"
   slot_docker "$slot" exec -i verifier /bin/bash -s -- --checkout <"$probe"
   slot_docker "$slot" exec -i verifier /bin/bash -s -- "$@" <"$probe"
-  [[ $(canary_stats "${reachable[@]}") == "$stats" ]] || fail 'runner probes reached a listener'
+  check_canary_stats "slot $slot runner" "$stats" "${reachable[@]}" || exit 1
   printf 'PASS: slot %d runner TCP and UDP did not reach the listeners\n' "$slot"
+  printf 'PHASE: slot %d privileged DinD isolation\n' "$slot"
   slot_docker "$slot" exec -i dind docker --host unix:///var/run/engine/docker.sock \
-    run --rm -i --privileged --network host --entrypoint /bin/bash "$runner_image" -s -- --privileged-dind "$@" <"$probe"
-  [[ $(canary_stats "${reachable[@]}") == "$stats" ]] || fail 'privileged DinD probes reached a listener'
+    run --pull never --rm -i --privileged --network host --entrypoint /bin/bash "$image" -s -- --privileged-dind "$@" <"$probe"
+  check_canary_stats "slot $slot privileged DinD" "$stats" "${reachable[@]}" || exit 1
   printf 'PASS: slot %d privileged DinD TCP and UDP did not reach the listeners\n' "$slot"
-  verify_core_suppression "$slot"
+  printf 'PHASE: slot %d crash suppression and clean restart\n' "$slot"
+  verify_core_suppression "$slot" "$image"
   slot_docker "$slot" exec verifier sh -c 'echo canary > /home/runner/_work/.isolation-sentinel'
   stop_engine "$slot"
   ! mountpoint --quiet "/var/lib/$prefix-engine-$slot" || fail 'first worker slice remained mounted'
   start_engine "$slot"
-  slot_docker "$slot" run --rm --network none --volume work:/home/runner/_work \
-    --entrypoint sh "$runner_image" -c 'test ! -e /home/runner/_work/.isolation-sentinel'
+  volumes=$(slot_docker "$slot" volume ls -q)
+  [[ -z $volumes ]] || fail 'restarted engine retained the work volume'
   stop_engine "$slot"
   ! mountpoint --quiet "/var/lib/$prefix-engine-$slot" || fail 'restarted worker slice remained mounted'
   printf 'PASS: slot %d fresh restart has no prior worker data\n' "$slot"

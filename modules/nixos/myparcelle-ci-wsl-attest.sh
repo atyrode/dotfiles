@@ -27,7 +27,7 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 exec 2>&1
-[[ $EUID == 0 && ${SUDO_USER:-} == "$operator" && -t 0 && -t 1 &&
+[[ $EUID == 0 && ${SUDO_USER:-} == "$operator" && -t 0 &&
   $(</proc/sys/kernel/osrelease) == *microsoft* ]] || {
   echo 'Use sudo ci-burst attest from the managed WSL console.' >&2
   exit 1
@@ -41,6 +41,7 @@ burst=$candidate/sw/bin/ci-burst
 initial_hold=$(hold_id /var/lib/myparcelle-ci-wsl/operator-hold)
 phase='reserve local operator hold'
 reserved_hold=$("$burst" attest-reserve "$candidate" "$initial_hold")
+printf '%s\n' 'PHASE: starting scoped Windows canaries'
 work=$(mktemp -d /tmp/wsl-ci-attest.XXXXXXXX)
 # Windows resolves \\wsl.localhost as the distro's default user. Allow it
 # to check for the stop marker, without allowing writes or listing this dir.
@@ -71,6 +72,7 @@ for _ in {1..30}; do
   sleep 1
 done
 windows6=$(sed -n 's/^READY://p' "$work/native.log" | tr -d '\r')
+printf '%s\n' 'PHASE: Windows listener startup completed'
 if [[ ! $windows6 =~ ^fe80:[0-9a-fA-F:]+$ ]]; then
   cat "$work/native.log" >&2
   exit 1

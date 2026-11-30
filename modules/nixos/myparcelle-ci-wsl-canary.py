@@ -15,7 +15,7 @@ def listen(arguments):
             name, endpoint = argument.split("=", 1)
             address, port = endpoint.rsplit(":", 1)
             address = ipaddress.ip_address(address.strip("[]"))
-            counts[name] = {"tcp": 0, "udp": 0}
+            counts[name] = {"tcp": 0, "udp": 0, "event": ""}
             family = socket.AF_INET if address.version == 4 else socket.AF_INET6
             for transport in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
                 listener = socket.socket(family, transport)
@@ -34,9 +34,11 @@ def listen(arguments):
                     request, peer = listener.recvfrom(64)
                     if request == name.encode("ascii") + b"\n":
                         counts[name]["udp"] += 1
+                        counts[name]["event"] = f"{name} UDP from {peer[0]}:{peer[1]}"
+                        print(counts[name]["event"], flush=True)
                         listener.sendto(request, peer)
                 else:
-                    peer, _ = listener.accept()
+                    peer, source = listener.accept()
                     with peer:
                         peer.settimeout(1)
                         try:
@@ -46,6 +48,8 @@ def listen(arguments):
                         status_query = request.startswith(b"GET /counts ")
                         if not status_query:
                             counts[name]["tcp"] += 1
+                            counts[name]["event"] = f"{name} TCP from {source[0]}:{source[1]}"
+                            print(counts[name]["event"], flush=True)
                         if request.startswith(b"GET "):
                             body = (
                                 json.dumps({"name": name, **counts[name]}).encode("ascii")

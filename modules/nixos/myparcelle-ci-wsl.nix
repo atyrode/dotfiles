@@ -344,7 +344,9 @@ let
       export WSL_CI_ATTEST=${lib.getExe attest}
       if [[ ''${1:-} == attest ]]; then
         shift
-        exec "$WSL_CI_ATTEST" "$@"
+        [[ -t 1 ]] || { echo 'FAIL: use the managed WSL console'; exit 1; }
+        "$WSL_CI_ATTEST" "$@" 2>&1 | TZ=UTC awk '{ print strftime("%Y-%m-%dT%H:%M:%SZ"), $0; fflush() }'
+        exit
       fi
       export WSL_CI_NAT_PROBE=${lib.escapeShellArg natProbe}
       export WSL_CI_METADATA_IPV4=${lib.escapeShellArg address.metadataIPv4}
@@ -356,6 +358,7 @@ let
       export WSL_CI_HOLD_LIB=${./myparcelle-ci-wsl-hold.sh}
       export WSL_CI_PROCESSES=${./myparcelle-ci-wsl-processes.py}
       export WSL_CI_SLOT_REPORT=${./myparcelle-ci-wsl-slot-report.sh}
+      export WSL_CI_COUNTS=${./myparcelle-ci-wsl-counts.sh}
       exec ${lib.getExe pkgs.bash} -e -u -o pipefail ${./myparcelle-ci-wsl-control.sh} \
         ${prefix} ${toString maxSlots} ${toString slotDiskGiB} \
         ${

@@ -273,6 +273,13 @@ atyrode apply wsl
 sudo ci-burst attest
 ```
 
+Attest on first enrolment and whenever `ci-burst` says the isolation receipt
+is missing or stale. An ordinary `atyrode apply wsl` does not itself require a
+new attestation. Changes to the runner or DinD image, the verifier, the
+sandbox or resource limits, the host kernel, or the worker's network policy
+or routes can invalidate the receipt. A pass authorizes up to three isolated
+slots under that policy; it does not start any jobs.
+
 Attestation needs Linux `sudo`, not a separate Windows Administrator
 elevation. It uses the current Windows session's WSL interop; inability to
 start or inspect the native canaries fails the check. Apply has its own
@@ -283,7 +290,8 @@ created by this run, use `sudo ci-burst attest --release-hold` for step two.
 The command cannot tell who originally set a hold; one set or reasserted
 during the run is never cleared. Wait for the final `OK` and confirm
 `operator hold=no` before enabling automatic starts.
-If a slot check fails, keep the `DIAG slot` block with the final `FAIL`.
+On failure, keep the timestamped receipt, including any canary endpoint or
+`DIAG slot` block and the final `FAIL`.
 Attestation cleans up resources it owns and refuses to stop unexpected
 resources. A failed run does not arm the pool.
 

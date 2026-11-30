@@ -68,12 +68,14 @@ incomplete result after those steps. The activation marker at
 `/etc/atyrode/wsl-host.json` identifies the managed guest, not the state of
 post-switch reconciliation.
 
-Only the reserved tunnel needs the Windows administrator token. A routine
-`atyrode apply wsl` from a non-elevated terminal switches the guest and
+The reserved tunnel and native osquery need the Windows administrator token.
+A routine `atyrode apply wsl` from a non-elevated terminal switches the guest and
 reconciles packages and declared settings when the WireGuard client is already
-installed, then reports the tunnel as not checked; without the client it
-refuses before the guest switches. First provisioning, and any run that must
-verify or change the tunnel or its profile, needs an Administrator terminal.
+installed, then reports the protected tunnel and osquery as not checked.
+Without the WireGuard client it refuses before the guest switches. Use an
+Administrator terminal to verify or reconcile either protected service,
+and [place the osquery credential](secrets.md#windows-place-the-credential-once)
+before first enrollment.
 
 The guest switch and native reconciliation are separate. Nix generations can
 roll back the WSL guest; they cannot roll back Windows state. A failed Windows
@@ -92,9 +94,9 @@ No session's `WSL_INTEROP` socket is cached or substituted; an unset variable
 can use WSL's distro interop server. Failure to discover or execute Windows
 commands is diagnosed separately from a genuinely missing WinGet alias.
 
-Apart from the dedicated tunnel and curated Tern defaults and plugin,
-Windows application accounts, profiles, update services, caches, and other
-mutable state remain application-owned.
+Apart from the dedicated tunnel, curated Tern defaults and plugin, and the
+osquery flagfile, Windows application accounts, profiles, update services,
+caches, and other mutable state remain application-owned.
 In particular, Zen's Mozilla account,
 sync tokens, cookies, sessions, and browser profile never enter the Nix store
 or repository; Mozilla sign-in remains an interactive step on each device.
@@ -336,6 +338,20 @@ system owner reconciles them; changing repository policy does not rewrite
 running machines. `atyrode doctor system` reports that drift without changing
 the daemon configuration or trust policy.
 
+
+### x86_64-linux outputs from the Mac
+
+Outputs for `x86_64-linux` that the official cache does not provide are built
+by CI on x86 runners; for the infrastructure repository's RAM installer image
+and its VM test, that repository's own CI does it. The Mac declares no Linux
+builder on purpose, and a Mac build of such an output fails closed with no
+builder for `x86_64-linux`.
+
+The alternatives were rejected: a `dev-01` remote builder needs a
+root-readable builder key on the Mac, and `dev-01` has no `/dev/kvm`, so VM
+tests would be emulated; the nix-darwin `linux-builder` is aarch64-native and
+would emulate x86; building on the target does not cover outputs that are not
+a host's own closure.
 
 On macOS, nix-darwin owns the immutable list of Homebrew taps and casks.
 Activation runs Homebrew Bundle with forced cleanup and zap: undeclared taps,

@@ -305,7 +305,8 @@ let
       '') toggleOperations}
     </policyconfig>
   '';
-  attest = import ./myparcelle-ci-wsl-attest.nix { inherit pkgs operator; };
+  budget = import ./myparcelle-ci-wsl-budget.nix;
+  attest = import ./myparcelle-ci-wsl-attest.nix { inherit pkgs operator budget; };
   manager = pkgs.writeShellApplication {
     name = "ci-burst";
     runtimeInputs = with pkgs; [
@@ -359,6 +360,10 @@ let
       export WSL_CI_PROCESSES=${./myparcelle-ci-wsl-processes.py}
       export WSL_CI_SLOT_REPORT=${./myparcelle-ci-wsl-slot-report.sh}
       export WSL_CI_COUNTS=${./myparcelle-ci-wsl-counts.sh}
+      export WSL_CI_ATTEST_HOST_SECONDS=${toString budget.hostSeconds}
+      export WSL_CI_ATTEST_SLOT_SECONDS=${toString budget.slotSeconds}
+      export WSL_CI_ATTEST_PROBE_SECONDS=${toString budget.probeSeconds}
+      export WSL_CI_ATTEST_LISTENER_SECONDS=${toString budget.listenerSeconds}
       exec ${lib.getExe pkgs.bash} -e -u -o pipefail ${./myparcelle-ci-wsl-control.sh} \
         ${prefix} ${toString maxSlots} ${toString slotDiskGiB} \
         ${

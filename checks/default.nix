@@ -162,13 +162,11 @@ let
   # Every clan machine decrypts with the key `atyrode apply` places
   # (pkgs/atyrode/lib/apply.sh names the same path), every value is encrypted
   # to the admins group, and the declared generators are exactly the fleet's:
-  # a new one is a reviewed change, not a side effect. The fleet-wide six
-  # are on every machine -- every one a member of the `fleet` WireGuard
-  # overlay, whose service mints a key pair and an address allocation per
-  # machine; dev-01 alone holds the private Tern workspace DNS credential and
-  # ci-01 alone the token that mints its runners.
+  # a new one is a reviewed change, not a side effect. ci-01 holds only its
+  # runner registration token and the shared osquery enrollment secret.
   fleetGenerators = [
     "babel-custody"
+    "fleet-osquery"
     "git-identity"
     "omp-auth-broker"
     "omp-session-archive"
@@ -178,8 +176,11 @@ let
   expectedGenerators =
     name:
     if name == "ci-01" then
-      # Holds nothing shared, no Git identity and no overlay key.
-      [ "myparcelle-ci-github-token" ]
+      # Holds only osquery enrollment and CI credentials, no Git or overlay keys.
+      [
+        "fleet-osquery"
+        "myparcelle-ci-github-token"
+      ]
     else
       lib.sort builtins.lessThan (
         fleetGenerators
@@ -350,6 +351,13 @@ let
       homeConfigs = systemHomeConfigs;
       darwinConfigs = systemDarwinConfigs;
       nixosConfigs = systemNixosConfigs;
+    };
+  }
+  // lib.optionalAttrs (systemNixosConfigs != { } || systemDarwinConfigs != { }) {
+    fleet-osquery = import ./fleet/osquery.nix {
+      inherit lib pkgs;
+      nixosConfigs = systemNixosConfigs;
+      darwinConfigs = systemDarwinConfigs;
     };
   }
   // lib.optionalAttrs (system == "x86_64-linux") {

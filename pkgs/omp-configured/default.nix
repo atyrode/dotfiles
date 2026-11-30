@@ -109,13 +109,6 @@ let
         fi
       fi
 
-      # Upstream's late startup listener can miss the prepaint event. An explicit
-      # cwd avoids that race until the upstream startup fix is released.
-      if [[ -t 0 && -t 1 ]] &&
-        { (( ''${#args[@]} == 0 )) || { (( ''${#args[@]} == 1 )) && [[ "''${args[0]}" == --no-session ]]; }; }; then
-        args=( --cwd "$PWD" "''${args[@]}" )
-      fi
-
       exec ${lib.getExe omp} "''${args[@]}"
     '';
   };

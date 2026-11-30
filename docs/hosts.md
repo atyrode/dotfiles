@@ -176,10 +176,11 @@ wait and retry.
 nothing but myParcelle's CI. It listens on SSH alone (no Caddy, no web ports;
 `modules/nixos/public-web-edge.nix` and the edge modules are `dev-01`'s) and
 carries `base`, `security` and `containers`. Because it runs pull-request code
-behind a privileged Docker-in-Docker engine, it holds only its machine key and
-the runner registration token: none of the operator's shared secrets (agent
-broker token, session archive, custody keys), no Git identity, and no place on
-the fleet overlay; it is reached at its public name over SSH.
+behind a privileged Docker-in-Docker engine, it holds only its machine key,
+runner registration token and the shared osquery enrollment credential.
+It holds none of the operator's shared secrets (agent broker token, session
+archive, custody keys), no Git identity, and no place on the fleet overlay;
+it is reached at its public name over SSH.
 [`modules/nixos/myparcelle-ci-ci-01.nix`](../modules/nixos/myparcelle-ci-ci-01.nix)
 declares four identically sized ephemeral runners under a local
 `myparcelle-ci` account with a rootless Docker engine. Slots 1–4 all carry
@@ -188,6 +189,12 @@ first available matching slot. Each slot has a 2.5 GiB engine and no CPU
 pinning (cgroup weights share the account's 11-core quota); each
 runner uses the shared CPU budget. All ci-01 slots also carry `ci-01-host`
 so jobs with write credentials stay on the dedicated CI host.
+Slots 1 and 2 also carry `ci-compare`, requested only by myParcelle's advisory visual compare, so at most two compares run
+at once while those slots still take every other job. Their units set `restartIfChanged = false`: `atyrode apply ci-01`
+updates the unit files without restarting a running job, and each slot mints the new labels at its next one-job restart;
+verify with the runner list of `tyrode-dev/myParcelle` (both slots list `ci-compare` after their next job). An idle slot
+keeps its old registration until it takes a job; to force it, restart one slot at a time in a quiet or drained window, after
+confirming it is online and idle with no eligible work queued, and verify its fresh runner lists the label before the other.
 Each runner gets `GATE_CORES=3` so four concurrent jobs size their workers for the
 12 vCPUs together, not 12 each. Runner containers have no memory limit of their own
 (the application under test reads its cgroup limit and refuses heavy work near it);
@@ -263,7 +270,53 @@ The guest has no general SSH login or remote deployment target. Its sole SSH
 key reaches only [the CI toggle](system-boundary.md#windows-and-nixos-wsl).
 See [local convergence](day-to-day.md#converging-a-machine).
 
-### WSL CI: apply and attest
+## Endpoint inventory
+
+Stock `osqueryd` runs as a systemd service on `dev-01`, `ci-01`, and `wsl`,
+as `org.nixos.osqueryd` under launchd on `macbook`, and as the `osqueryd`
+LocalSystem service installed by WinGet on native Windows. The Mac's Homebrew
+cask provides `/opt/osquery/lib/osquery.app/Contents/MacOS/osqueryd` and an
+example launch plist. Do not run `osqueryctl start` or load that plist. Grant
+the `osquery.app` bundle Full Disk Access in System Settings only if a required
+inventory table cannot see macOS-protected data without it.
+
+The agents use TLS for Fleet enrollment, configuration, logging, and live
+queries. Each daemon identifies itself by its hardware UUID, which survives
+database resets and in-place rebuilds; WSL2 has no usable one and stores a
+random identifier, so it does not collide with the Windows host. No
+Orbit/fleetd, agent auto-updates, extensions, carving (including the SQL
+function), Fleet scripts, MDM, software deployment, or usage analytics are
+used. The disabled tables include HTTP clients, file carving and YARA, cloud
+metadata and active Wi-Fi scans, file hashing, plist and Augeas parsers, and
+process environments. The `file` table stays enabled because Fleet's software
+inventory depends on it; it returns path metadata, never file contents. This
+limits the query surface; inventory and query results can still contain
+sensitive host data.
+
+The NixOS module's `osqueryi` on PATH uses the Fleet flagfile and tries to
+enroll, so it is not for ad-hoc local queries. For those, run the plain shell
+from the package: `nix shell nixpkgs#osquery -c osqueryi --disable_database`
+on Linux, or `/opt/osquery/lib/osquery.app/Contents/MacOS/osqueryd -S` on the
+Mac. Fleet-wide questions go through `fleetctl` on `dev-01`.
+
+`atyrode doctor provisioning` reports the daemon and runtime secret on the
+Unix hosts. `atyrode windows plan` reports the native service and Windows
+secret prerequisite separately. Neither proves that Fleet accepted enrollment.
+Use a least-privilege account with the live-query permission when running
+reports. On `dev-01`, set `FLEET_URL` to the HTTPS URL whose hostname is
+declared in [`fleet/osquery.nix`](../fleet/osquery.nix), then run:
+
+```sh
+fleetctl config set --address "$FLEET_URL"
+fleetctl login
+fleetctl get hosts
+fleetctl report --hosts dev-01 --exit --timeout 60s --query 'SELECT version, platform FROM os_version'
+```
+
+Enrollment is separate from operator API credentials; see
+[osquery enrollment](secrets.md#osquery-enrollment).
+
+## WSL CI: apply and attest
 
 To update and attest the WSL CI pool, first drain it if it is on. Run these
 commands in the managed WSL console:

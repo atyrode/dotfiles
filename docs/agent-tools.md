@@ -310,9 +310,7 @@ it injects no extension, defaults, or policy overlay. It blocks `omp update`
 so it cannot shadow the Nix-pinned binary. For a UUID or UUID prefix passed to
 `--resume` or `--restore`, it searches the default and named-profile session
 roots and selects a uniquely matching named profile. Explicit state or profile
-selection wins, and ambiguous matches require `--profile`. In a terminal,
-bare `omp` and `omp --no-session` supply the current directory to avoid an
-upstream startup race.
+selection wins, and ambiguous matches require `--profile`.
 
 `nix build --no-link .#checks.x86_64-linux.omp-wrapper` checks the plain
 wrapper's argument handling and session lookup without provider credentials.
@@ -321,7 +319,7 @@ dependencies, real RPC/ACP startup, and native project and skill discovery.
 
 `nix build --no-link .#checks.x86_64-linux.omp-interactive` covers the actual
 terminal composer: paste a PNG and observe an image attachment through raw OMP
-with explicit cwd and plain bare/no-session launches. It uses disposable homes
+and the wrapper, each with bare and `--no-session` launches. It uses disposable homes
 with `startup.setupWizard: false`; otherwise first-run onboarding intercepts
 input before the composer is available. This checks attachment handling, not
 model image understanding, and does not activate a machine.

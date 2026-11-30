@@ -157,19 +157,45 @@ attest_preflight() {
   printf '%s\n' 'PASS: no leftover slot units, cgroups, mounts or Docker sockets' >&2
 }
 
+# The EXIT trap reads only these globals. Bash discards function locals
+# before an errexit-triggered EXIT trap runs; never reference a local there.
+attest_slot=
+attest_slot_reported=no
+
 verify_slot_failed() {
-  local status=$? slot=$1
+  local status=$? slot=$attest_slot
   trap - EXIT
-  if [[ $slot_reported == no ]]; then slot_report "$slot" >&2 || :; fi
-  if stop_engine "$slot"; then
-    if (verify_slot_clean "$slot"); then
-      rm -f -- "$state/attest-owned-$slot" || :
-      printf 'HOST: failed attestation slot %d was cleaned up\n' "$slot" >&2
-    fi
+  [[ -n $slot ]] || exit "$status"
+  if [[ $attest_slot_reported == no ]]; then slot_report "$slot" >&2 || :; fi
+  if stop_engine "$slot" && (verify_slot_clean "$slot"); then
+    rm -f -- "$state/attest-owned-$slot" || :
+    printf 'HOST: failed attestation slot %d was cleaned up\n' "$slot" >&2
   else
     printf 'HOST: slot %d still requires cleanup; its ownership marker was retained\n' "$slot" >&2
   fi
+  printf 'FAIL: slot %d did not pass (exit %d)\n' "$slot" "$status" >&2
   exit "$status"
+}
+
+# Usage: attest_slots COUNT CANARY...; stats and reachable come from verify.
+attest_slots() {
+  local count=$1 slot
+  shift
+  trap 'exit 143' TERM
+  trap 'exit 130' INT
+  trap verify_slot_failed EXIT
+  for ((slot = 1; slot <= count; slot++)); do
+    attest_slot=$slot
+    attest_slot_reported=no
+    touch "$state/attest-owned-$slot"
+    sync "$state"
+    verify_slot "$slot" "$@"
+    verify_slot_clean "$slot"
+    rm -f -- "$state/attest-owned-$slot"
+    sync "$state"
+    attest_slot=
+  done
+  trap - EXIT INT TERM
 }
 
 request() {
@@ -205,6 +231,23 @@ control_unlock() {
   exec 9>&-
 }
 
+# Registry pulls are retried with backoff; a digest mismatch never is.
+pull_image() {
+  local slot=$1 image=$2 attempt output
+  local -a delays=(10 30 60)
+  for attempt in 1 2 3 4; do
+    printf '%s PULL: %s attempt %d/4\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$image" "$attempt" >&2
+    if output=$(timeout -k 10s 15m docker --host "unix:///run/$prefix-engine-$slot/docker.sock" pull --quiet "$image" 2>&1); then
+      return 0
+    fi
+    printf '%s\n' "$output" >&2
+    if [[ $output =~ [Dd]igest.*(mismatch|does\ not\ match) ]]; then fail "registry content for $image does not match its pinned digest"; fi
+    ((attempt < 4)) || fail "could not pull $image after 4 attempts"
+    printf '%s RETRY: pull attempt %d failed; next in %ds\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$attempt" "${delays[attempt - 1]}" >&2
+    sleep "${delays[attempt - 1]}"
+  done
+}
+
 start_engine() {
   local slot=$1
   systemctl start "$(engine_unit "$slot")"
@@ -213,8 +256,8 @@ start_engine() {
       jq -e 'index("name=rootless") != null' >/dev/null; then
       # Mutually authenticate the local rootless engine via the worker UID
       # filesystem boundary and use only pinned, public images.
-      slot_docker "$slot" pull --quiet "$runner_image"
-      slot_docker "$slot" pull --quiet "$dind_image"
+      pull_image "$slot" "$runner_image"
+      pull_image "$slot" "$dind_image"
       return
     fi
     sleep 1
@@ -810,10 +853,13 @@ verify_apply_interlock() (
 
 verify() {
   local expected_generation=$1 item name endpoint endpoint_key address port gateway4 tcp_before udp_before tcp_after udp_after fingerprint route_state stats slot provisioned_slots
-  local slot_reported=no
   shift
   local -a reachable=()
   control_lock
+  printf 'BUDGET: host checks <= %ss, each slot <= %ss, all three <= %ss; probe timeout %ss; Windows listener lifetime %ss\n' \
+    "$WSL_CI_ATTEST_HOST_SECONDS" "$WSL_CI_ATTEST_SLOT_SECONDS" \
+    "$((WSL_CI_ATTEST_HOST_SECONDS + 3 * WSL_CI_ATTEST_SLOT_SECONDS))" \
+    "$WSL_CI_ATTEST_PROBE_SECONDS" "$WSL_CI_ATTEST_LISTENER_SECONDS"
   exclude_activation
   [[ $(readlink -f /run/current-system) == "$expected_generation" && -f $hold ]] ||
     fail 'generation changed or operator hold disappeared before verification'
@@ -836,7 +882,6 @@ verify() {
     ! systemctl is-active --quiet "$(slot_unit "$slot")" "$(engine_unit "$slot")" "$(slice_unit "$slot")" ||
       fail "slot $slot has not drained"
   done
-  slot=1
   local -A seen=() endpoints=()
   gateway4=$(ip -j -4 route get "$WSL_CI_NAT_PROBE" | jq -er '.[0].gateway')
   for item; do
@@ -891,16 +936,7 @@ verify() {
   check_canary_stats 'CI UID' "$stats" "${reachable[@]}" || exit 1
   prepare_store
   verify_toggle_authorization
-  trap 'verify_slot_failed "$slot"' EXIT
-  for ((slot = 1; slot <= provisioned_slots; slot++)); do
-    touch "$state/attest-owned-$slot"
-    sync "$state"
-    verify_slot "$slot" "$@"
-    verify_slot_clean "$slot"
-    rm -f -- "$state/attest-owned-$slot"
-    sync "$state"
-  done
-  trap - EXIT
+  attest_slots "$provisioned_slots" "$@"
   [[ $(verify_fingerprint) == "$fingerprint" ]] || fail 'host or worker policy changed during verification'
   printf '%s %s\n' "$fingerprint" "$provisioned_slots" >"$state/verified.pending"
   sync "$state"
@@ -934,7 +970,7 @@ verify_slot() {
   verify_worker_resources "$slot"
   if [[ $(container_process "$slot" verifier sleep) != present ]]; then
     slot_report "$slot" >&2 || :
-    slot_reported=yes
+    attest_slot_reported=yes
     fail 'cannot find the verifier process in its real host cgroup'
   fi
   printf 'PHASE: slot %d runner checkout and isolation\n' "$slot"

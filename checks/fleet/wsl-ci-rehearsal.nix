@@ -313,20 +313,19 @@ pkgs.testers.runNixOSTest {
           "d ${logDir} 0700 root root -"
         ];
 
-        # attest.sh and its fixture require a WSL kernel release string.
+        # attest.sh and its fixture require a WSL kernel release string. It is
+        # bound over /proc only inside the attestation's own mount namespace
+        # (start_attestation): any mount over the host /proc makes the kernel
+        # refuse a fresh procfs in the rootless engines' user namespaces.
         systemd.services.wsl-rehearsal-osrelease = {
           wantedBy = [ "multi-user.target" ];
-          path = [
-            pkgs.coreutils
-            pkgs.util-linux
-          ];
+          path = [ pkgs.coreutils ];
           serviceConfig = {
             Type = "oneshot";
             RemainAfterExit = true;
           };
           script = ''
             printf '%s-microsoft-standard-WSL2-rehearsal\n' "$(uname -r)" >/run/wsl-rehearsal-osrelease
-            mount --bind /run/wsl-rehearsal-osrelease /proc/sys/kernel/osrelease
           '';
         };
         # The fleet6 canary must route over the WireGuard overlay link.
@@ -423,9 +422,17 @@ pkgs.testers.runNixOSTest {
           log = f"{LOG_DIR}/{name}.log"
           wsl.succeed(f"rm -f {log} {log}.status")
           inner = "script -qec 'sudo ci-burst attest --release-hold' /dev/null"
+          # Only this namespace sees the WSL release string; /proc is made
+          # private first so the bind never propagates to the host, while
+          # every other mount stays shared with it.
+          scoped = (
+              "mount --make-rprivate /proc && "
+              "mount --bind /run/wsl-rehearsal-osrelease /proc/sys/kernel/osrelease && "
+              f"exec runuser -l alex -c {shlex.quote(inner)}"
+          )
           outer = (
               "PATH=/run/wrappers/bin:/run/current-system/sw/bin; "
-              f"runuser -l alex -c {shlex.quote(inner)} >{log} 2>&1; echo $? >{log}.status"
+              f"unshare -m --propagation unchanged sh -c {shlex.quote(scoped)} >{log} 2>&1; echo $? >{log}.status"
           )
           wsl.succeed(f"systemd-run --quiet --collect --unit=wsl-rehearsal-{name} sh -c {shlex.quote(outer)}")
           return log
@@ -732,7 +739,10 @@ pkgs.testers.runNixOSTest {
       start_all()
       win.wait_for_unit("wsl-rehearsal-windows-canary.service")
       wsl.wait_for_unit("multi-user.target")
-      wsl.succeed("grep -q microsoft /proc/sys/kernel/osrelease")
+      wsl.wait_for_unit("wsl-rehearsal-osrelease.service")
+      wsl.succeed("grep -q microsoft /run/wsl-rehearsal-osrelease")
+      # The host /proc carries no file overmount (the engines must mount procfs).
+      wsl.fail("findmnt -rn -o TARGET | grep -qx /proc/sys/kernel/osrelease")
       wsl.succeed("ip -4 route get ${builtins.head wslAddress.publicResolvers} | grep -q ' dev eth0 '")
       wsl.wait_until_succeeds("curl -sS --max-time 20 -o /dev/null https://ghcr.io/v2/ -w '%{http_code}' | grep -qx 401", timeout=600)
       wsl.wait_until_succeeds("curl -fsS --max-time 5 http://${nodes.win.networking.primaryIPAddress}:${toString port}/counts", timeout=300)

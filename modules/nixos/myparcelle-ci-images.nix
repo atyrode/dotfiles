@@ -7,7 +7,7 @@
   # fresh job engine would otherwise pull for every job. Each reference is
   # `repository:tag@digest`; the tag is the name a job asks for, the digest (of
   # the multi-platform index) is what the host fetches and verifies. A job that
-  # asks for another tag simply downloads it. Refresh: `ci/warm-pins.sh`.
+  # asks for another tag simply downloads it. Refresh: `ci/update-pins.sh warm`.
   serviceImages = [
     # scripts/ci/postgres.ts (typecheck, previous-release continuity).
     "docker.io/library/postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73"
@@ -31,7 +31,9 @@
       name = builtins.head (lib.splitString "@" reference);
       parts = lib.splitString "/" name;
       last = lib.last parts;
-      untagged = lib.concatStringsSep "/" (lib.init parts ++ [ (builtins.head (lib.splitString ":" last)) ]);
+      untagged = lib.concatStringsSep "/" (
+        lib.init parts ++ [ (builtins.head (lib.splitString ":" last)) ]
+      );
       withLibrary = if lib.hasInfix "/" untagged then untagged else "library/${untagged}";
       first = builtins.head (lib.splitString "/" withLibrary);
     in

@@ -7,21 +7,26 @@ name: WSL CI rehearsal
 # part of the required ci-gate. Each scenario is a fresh pair of VMs.
 on:
   workflow_dispatch:
+  # Weekly: a pinned service image whose tag moved upstream makes a warm job
+  # download it again; the `jobs` scenario's byte budget turns that into a red
+  # run (and GitHub's own failure mail), the cue to refresh the pins.
+  schedule:
+    - cron: '23 5 * * 1'
+  # Any base: a change stacked on another pull request is rehearsed too.
   pull_request:
-    branches: [main]
     paths:
       - .github/workflows/wsl-ci-rehearsal.yml
-      - checks/fleet/wsl-ci-rehearsal*
+      - checks/fleet/wsl-ci-*
       - modules/nixos/myparcelle-ci-wsl*
-      - checks/fleet/wsl-ci-attest.nix
+      - modules/nixos/myparcelle-ci-images.nix
       - fleet/machines/wsl/**
   push:
     branches: [main]
     paths:
       - .github/workflows/wsl-ci-rehearsal.yml
-      - checks/fleet/wsl-ci-rehearsal*
+      - checks/fleet/wsl-ci-*
       - modules/nixos/myparcelle-ci-wsl*
-      - checks/fleet/wsl-ci-attest.nix
+      - modules/nixos/myparcelle-ci-images.nix
       - fleet/machines/wsl/**
 
 permissions:
@@ -30,6 +35,8 @@ permissions:
 jobs:
   rehearsal:
     name: rehearsal ${{ matrix.scenarios }}
+    # The schedule runs only the byte budget.
+    if: github.event_name != 'schedule' || matrix.scenarios == 'jobs'
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     strategy:
@@ -40,7 +47,9 @@ jobs:
         # state (attested, then `ci-burst off --hold`).
         # fetch-retry: a stalled registry during the one-time fetch.
         # slot2-fault: a failure inside slot 2 (DIAG, cleanup), then resume.
-        scenarios: ['cold,warm,held', fetch-retry, slot2-fault]
+        # jobs: what a job downloads in a real slot without and with the warm
+        # set, counted on the NAT gateway, against a byte budget.
+        scenarios: ['cold,warm,held', fetch-retry, slot2-fault, jobs]
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

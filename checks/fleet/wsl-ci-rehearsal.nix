@@ -91,6 +91,13 @@ let
     [[ $# == 2 && $1 == -w ]] || exit 64
     printf '%s\n' "$2"
   '';
+  images = import ../../modules/nixos/myparcelle-ci-images.nix;
+  # A warm job may download at most this much (the wire bytes received from
+  # remote hosts): the actions it uses, the lockfile delta the Bun cache does
+  # not hold, a few manifests. Without the warm set the same job downloads
+  # several hundred megabytes. The checkout of a private repository is not
+  # emulated: it is the one download that remains, measured on its own.
+  warmJobBudgetBytes = 25 * 1000 * 1000;
 in
 pkgs.testers.runNixOSTest {
   name = "wsl-ci-rehearsal";
@@ -105,6 +112,11 @@ pkgs.testers.runNixOSTest {
       {
         virtualisation.vlans = [ 1 ];
         virtualisation.memorySize = 384;
+        environment.systemPackages = [
+          pkgs.tcpdump
+          pkgs.python3
+        ];
+        environment.etc."wsl-ci-wire-bytes.py".source = ./wsl-ci-wire-bytes.py;
         networking.interfaces.eth0.useDHCP = true;
         networking.interfaces.eth1.ipv6.addresses = [
           {
@@ -167,16 +179,39 @@ pkgs.testers.runNixOSTest {
         guestTools = pkgs.writeShellApplication {
           name = "wsl-ci-rehearsal";
           runtimeInputs = with pkgs; [
+            bun
             coreutils
+            curl
+            docker
+            e2fsprogs
+            findutils
+            gawk
             gnugrep
+            gnused
+            iproute2
+            jq
             nftables
+            python3
+            skopeo
             systemd
+            unzip
             util-linux
           ];
           text = ''
             store_dir=${storeDir}
             slot_bytes=${toString slotBytes}
             control_bytes=${toString controlBytes}
+            images_py=${../../modules/nixos/myparcelle-ci-wsl-images.py}
+            slots_lib=${../../modules/nixos/myparcelle-ci-wsl-slots.sh}
+            runner_image=${images.runnerImage}
+            dind_image=${images.dindImage}
+            service_images=${lib.escapeShellArg (lib.concatStringsSep "\n" images.serviceImages)}
+            fixture_dir=${./wsl-ci-job-fixture}
+            steps_file=${./wsl-ci-job-steps.sh}
+            make_image=${./wsl-ci-make-warm-image.py}
+            bun_zip_sha256=bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c
+            log_dir=${logDir}
+            ${builtins.readFile ./wsl-ci-rehearsal-jobs.sh}
             ${builtins.readFile ./wsl-ci-rehearsal-guest.sh}
           '';
         };
@@ -291,6 +326,9 @@ pkgs.testers.runNixOSTest {
           guestTools
           pkgs.curl
         ];
+        # The warm unit starts on boot in production; the rehearsal runs it
+        # (through `ci-burst warm`) where a scenario needs it.
+        systemd.services.myparcelle-ci-wsl-warm.wantedBy = lib.mkForce [ ];
 
         systemd.tmpfiles.rules = [
           "d /run/secrets/vars/myparcelle-ci-github-token 0700 root root -"
@@ -342,6 +380,7 @@ pkgs.testers.runNixOSTest {
       import re
       import shlex
       import subprocess
+      import json
       import time
 
       LOG_DIR = "${logDir}"
@@ -552,6 +591,49 @@ pkgs.testers.runNixOSTest {
           _, log = attest("slot2-resume")
           assert "RESUME: slot 1 already passed" in log, "slot2-resume: slot 1 was repeated"
 
+      WARM_JOB_BUDGET = ${toString warmJobBudgetBytes}
+
+
+      def capture(name, action):
+          """Run ACTION() while `win`, the NAT gateway, records the uplink; return its wire-byte table."""
+          win.succeed(f"rm -f /tmp/cap-{name}.pcap; systemd-run --quiet --unit=cap-{name} tcpdump -i eth1 -n -s 600 -w /tmp/cap-{name}.pcap")
+          time.sleep(2)
+          try:
+              action()
+          finally:
+              time.sleep(3)
+              win.succeed(f"systemctl stop cap-{name}")
+          print(win.succeed(f"python3 /etc/wsl-ci-wire-bytes.py /tmp/cap-{name}.pcap --json /tmp/cap-{name}.json"))
+          return json.loads(win.succeed(f"cat /tmp/cap-{name}.json"))
+
+
+      def scenario_jobs():
+          # A job's downloads in a real slot, without and with the warm set,
+          # counted on the gateway; then the next slot, which must hold nothing
+          # the previous job wrote. Fails when a warm job exceeds its budget.
+          print(wsl.succeed("wsl-ci-rehearsal prepare 2>&1", timeout=3600))
+          tables = {}
+          for phase in ("before", "after"):
+              tables[phase] = capture(phase, lambda phase=phase: print(wsl.succeed(f"wsl-ci-rehearsal job {phase} 2>&1", timeout=3600)))
+          print(wsl.succeed("wsl-ci-rehearsal job clean 2>&1", timeout=3600))
+          before, after = tables["before"]["total_received"], tables["after"]["total_received"]
+          print(f"DOWNLOAD without the warm set: {before:,} bytes; with it: {after:,} bytes (budget {WARM_JOB_BUDGET:,})")
+          labels = sorted(set(tables["before"]["classes"]) | set(tables["after"]["classes"]))
+          print(f"{'DESTINATION':<22}{'WITHOUT':>16}{'WITH':>16}")
+          for label in labels:
+              row = [tables[p]["classes"].get(label, {"received": 0})["received"] for p in ("before", "after")]
+              print(f"{label:<22}{row[0]:>16,}{row[1]:>16,}")
+          results["jobs"] = {"status": 0, "wall": 0, "before": before, "after": after}
+          assert before > 150_000_000, f"the instrument saw only {before:,} bytes without the warm set"
+          assert after <= WARM_JOB_BUDGET, (
+              f"a warm job downloaded {after:,} bytes, more than its budget of {WARM_JOB_BUDGET:,}: "
+              + ", ".join(f"{n} {v['received']:,}" for n, v in sorted(tables["after"]["names"].items(), key=lambda i: -i[1]["received"])[:6])
+          )
+          log_before = wsl.succeed(f"cat {LOG_DIR}/job-before.log")
+          log_after = wsl.succeed(f"cat {LOG_DIR}/job-after.log")
+          assert "Downloading a new version of Bun" in log_before, "the job without the warm set did not download Bun"
+          assert "Using existing Bun installation" in log_after, "the warm job did not find the Bun it was given"
+
 
       scenarios = {
           "cold": scenario_cold,
@@ -559,6 +641,7 @@ pkgs.testers.runNixOSTest {
           "held": scenario_held,
           "fetch-retry": scenario_fetch_retry,
           "slot2-fault": scenario_slot2_fault,
+          "jobs": scenario_jobs,
       }
 
       start_all()

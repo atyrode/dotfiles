@@ -80,8 +80,15 @@ case ${1:-} in
       sleep 2
     done
     ;;
+  prepare) prepare ;;
+  job)
+    # job before|after|clean: a slot's job downloads, without and with the
+    # warm set, then the next slot's cleanliness (see wsl-ci-rehearsal-jobs.sh).
+    [[ ${2:-} =~ ^(before|after|clean)$ ]]
+    job "$2"
+    ;;
   *)
-    echo 'usage: wsl-ci-rehearsal release-slot N | block-443 SECONDS UID... | unblock-443 | block-443-between LOG START END TIMEOUT UID...' >&2
+    echo 'usage: wsl-ci-rehearsal release-slot N | block-443 SECONDS UID... | unblock-443 | block-443-between LOG START END TIMEOUT UID... | prepare | job before|after|clean' >&2
     exit 64
     ;;
 esac

@@ -355,6 +355,49 @@ is missing or no longer verifies, a CI slot stops without restarting and
 attestation replaces the archive (`HOST: removed the archive ...`). A new
 pin is fetched once and the old archive pruned.
 
+**Warm set.** What a fresh job engine would otherwise download for every
+job (measured: PostgreSQL, the mail catcher and the BuildKit builder come to
+about 250 MB through `mirror.gcr.io`, Bun 53 MB, the packages of
+`bun install` about 200 MB for the real lockfile, per job) is kept on the host
+the same way, and put into each slot before its runner starts:
+
+- `serviceImages` in `modules/nixos/myparcelle-ci-images.nix`: pinned
+  `repository:tag@digest`, fetched into `/var/lib/myparcelle-ci-wsl/warm` by
+  `ci-burst warm` (the `myparcelle-ci-wsl-warm` unit runs it on boot and
+  again whenever a pin changes, so an apply fetches a new pin once, without an
+  attestation), loaded into the slot's DinD and tagged `postgres:17-alpine`
+  and so on, so the job's own `docker pull` finds the same image ID and
+  transfers only a manifest;
+- `warmImage`, the image myParcelle publishes from main (the Bun cache of its
+  lockfile and the Bun of `.bun-version`): its cache lands in the job's work
+  volume (`BUN_INSTALL_CACHE_DIR`), its Bun in the runner's home where
+  setup-bun looks for an existing installation. `null` until published.
+
+Nothing is trusted by position: each archive is re-hashed against its Nix pin
+before every use, a job writes only to its own copy, and the next slot starts
+from the verified archive again. A slot never fetches. If a warm entry is
+missing or does not verify, the slot **starts without it** and the job
+downloads what is missing under the same egress policy (`WARM: no verified
+archive for ...` in the slot's journal): an optimisation must not stop the
+merge queue, and a mismatch is refused, never loaded. A file that changes
+while it streams fails the slot. Bun does not re-check its extracted cache
+against the lockfile (`checks/fleet/wsl-ci-bun-integrity-test.py` pins that
+with the real binary, and that a poisoned *download* is refused), so the pinned
+digest is the cache's only voucher.
+
+Pins stay current by themselves for the service images (`ci/update-pins.sh
+warm`, run by the six-hourly `update-pins` workflow: it re-reads each tag's
+digest and opens the usual auto-merging pull request); `warmImage` is bumped
+by hand from `bun deploy/ci-runner-image/warm.ts digest` in a myParcelle
+checkout, and a job on an older pin only downloads the difference (about 15 MB
+after two weeks of lockfile changes, about 75 MB after a month, measured). A
+project change to another tag (`postgres:18-alpine`) is a download per job
+until the tag is added to `serviceImages`. The `jobs` scenario of the
+rehearsal (`checks/fleet/wsl-ci-rehearsal.nix`, weekly and on every change)
+fails when a warm job downloads more than 25 MB on the NAT gateway's wire,
+which also turns a drifted pin into a red run; the same job without the warm
+set downloads several hundred MB.
+
 **On failure**, keep the timestamped receipt, including any `DIAG slot`
 block, the `HOST:` cleanup line and the final `FAIL`. A failed run does not
 arm the pool, keeps the operator hold, and cleans up the slot it owned. The

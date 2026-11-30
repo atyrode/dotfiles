@@ -319,19 +319,16 @@ let
       default = [ { type = "reject"; } ];
       # The repositories of every pinned image, as normalized by
       # myparcelle-ci-wsl-images.py reference (a check compares them).
-      transports.docker =
-        lib.genAttrs
-          (lib.unique (
-            map (images.repositoryOf lib) (
-              [
-                runnerImage
-                dindImage
-              ]
-              ++ serviceImages
-              ++ lib.optional (warmImage != null) warmImage
-            )
-          ))
-          (_: [ { type = "insecureAcceptAnything"; } ]);
+      transports.docker = lib.genAttrs (lib.unique (
+        map (images.repositoryOf lib) (
+          [
+            runnerImage
+            dindImage
+          ]
+          ++ serviceImages
+          ++ lib.optional (warmImage != null) warmImage
+        )
+      )) (_: [ { type = "insecureAcceptAnything"; } ]);
     }
   );
   manager = pkgs.writeShellApplication {
@@ -605,7 +602,9 @@ in
       description = "Fetch the verified warm set of fresh WSL CI engines";
       wantedBy = [ "multi-user.target" ];
       after = [ "network.target" ];
-      restartTriggers = [ (pkgs.writeText "${prefix}-warm-pins" (builtins.toJSON { inherit serviceImages warmImage; })) ];
+      restartTriggers = [
+        (pkgs.writeText "${prefix}-warm-pins" (builtins.toJSON { inherit serviceImages warmImage; }))
+      ];
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;

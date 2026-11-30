@@ -148,9 +148,7 @@ pkgs.runCommand "check-wsl-ci-attest"
       grep -Fq "$image" "$cli"
       python3 ${../../modules/nixos/myparcelle-ci-wsl-images.py} tag "$image" >/dev/null
     done
-    test ${
-      wslConfig.systemd.services."myparcelle-ci-wsl-warm".serviceConfig.Type
-    } = oneshot
+    test ${wslConfig.systemd.services."myparcelle-ci-wsl-warm".serviceConfig.Type} = oneshot
     # The skopeo policy admits exactly the repositories of the pinned images,
     # as the verifier normalizes them.
     policy=$(awk -F= '$1 == "export WSL_CI_SKOPEO_POLICY" { print $2 }' "$cli")

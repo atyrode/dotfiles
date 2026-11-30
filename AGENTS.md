@@ -165,6 +165,13 @@ not an assumption that a harness loads nested guidance lazily.
 - **Instruction or agent-tool changes:** read [Agent tools](docs/agent-tools.md)
   for personal versus repository policy, render/enrollment, template and loader
   ownership. Never hand-edit generated context or the shared block.
+- **Command surface:** operator-facing actions are subcommands of `atyrode`,
+  and a new action extends it rather than adding a program, so there is one
+  discoverable command. Repository-authored helpers are never linked into a PATH
+  `bin`: they live under `libexec/atyrode/`, resolved from the inspected or
+  active closure or referenced by store path from units, so they cannot be run
+  out of context. The CI programs in `modules/nixos/myparcelle-ci-wsl.nix` and
+  `modules/nixos/myparcelle-preview.nix` are existing debt, not precedent.
 - **File placement:** tool modules and deployed files stay together under
   `modules/home/<tool>/`; packages and their configuration ceremony under
   `pkgs/`. Register checks in [`checks/default.nix`](checks/default.nix).

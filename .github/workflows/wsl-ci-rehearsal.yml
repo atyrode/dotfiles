@@ -74,7 +74,10 @@ jobs:
           REHEARSAL_SCENARIOS: ${{ matrix.scenarios }}
           REHEARSAL_RUN_TIMEOUT: '3600'
           TMPDIR: /mnt/rehearsal
+          # The driver keeps VM state (the 72 GB sparse store disk included)
+          # under XDG_RUNTIME_DIR when set; the runner's is a small tmpfs.
+          XDG_RUNTIME_DIR: /mnt/rehearsal/run
         run: |
           test -w /dev/kvm
-          mkdir -p /mnt/rehearsal/out
+          mkdir -p -m 0700 /mnt/rehearsal/out /mnt/rehearsal/run
           /mnt/rehearsal/driver/bin/nixos-test-driver --output_directory /mnt/rehearsal/out

@@ -32,6 +32,11 @@
 #              1 GiB, no engine, for the tiny jobs that would otherwise queue
 #              behind four heavy ones. It has no `ci-01` label, so no gate or
 #              heavy route reaches it.
+#   compare    slots 1 and 2 also carry `ci-compare`. The advisory visual compare
+#              of myParcelle requests it (repository variable CI_RUNS_ON_COMPARE,
+#              set by `bun run ci:compare-route -- on` once both slots list the
+#              label), so at most two compares run at once while every slot
+#              still takes every other job: capped by placement, nothing idles.
 #   image      the public image myParcelle publishes, pinned by digest like
 #              every other input of this repository (Chromium, Firefox and
 #              WebKit included). To follow a new image, bump `runnerImage` from
@@ -94,6 +99,12 @@ let
     "ci-shared"
     "ci-01-host"
   ];
+  # Slots that also take the advisory compare (see the header).
+  compareSlots = [
+    1
+    2
+  ];
+  slotLabels = slot: labels ++ lib.optional (builtins.elem slot compareSlots) "ci-compare";
   # Memory limit of every slot's engine, and the core budget each job sizes
   # its parallelism to (4 slots x 3 = the 12 vCPUs).
   engineMemory = "2560m";
@@ -484,6 +495,12 @@ in
             "nftables.service"
           ];
           wantedBy = [ "multi-user.target" ];
+          # The compare slots' unit text changes with their label list. A switch would restart a changed unit and kill the
+          # job it is running, so those two units are left running: systemd reloads their definition and each slot mints
+          # its new labels at its next one-job restart (ephemeral: one job, de-register, restart). Cost, for later changes to
+          # these two units: a change to them takes effect when the running job ends, not at once. A change that must apply
+          # immediately (a limit, a security fix) needs `systemctl restart myparcelle-ci-runner-{1,2}` after draining.
+          restartIfChanged = !(builtins.elem slot compareSlots);
           # An unverified teardown leaves the durable lease in place. The
           # operator checks job state before releasing the slot again.
           unitConfig.ConditionPathExists = "!/var/lib/myparcelle-ci-slot-${toString slot}/lease";
@@ -499,7 +516,7 @@ in
               "${asCI} ${lib.getExe prepare} ${slotNetwork slot}"
               "${lib.getExe reserveSlot} ${toString slot}"
               "${lib.getExe mintRunner} ${toString slot} ${
-                lib.escapeShellArg (builtins.toJSON (if slot == lightSlot then lightLabels else labels))
+                lib.escapeShellArg (builtins.toJSON (if slot == lightSlot then lightLabels else slotLabels slot))
               }"
             ];
             ExecStart =

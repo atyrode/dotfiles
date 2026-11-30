@@ -24,10 +24,10 @@ image_archive() { printf '%s/%s\n' "$images_root" "${1#sha256:}"; }
 # Exit 1: transient (retry); exit 2: the registry served the wrong bytes.
 fetch_attempt() {
   local repository=$1 pin=$2 work=$3 platform
-  timeout -k 10s 2m skopeo --policy "$WSL_CI_SKOPEO_POLICY" inspect --raw --no-creds --retry-times 0 \
+  timeout --foreground -k 10s 2m skopeo --policy "$WSL_CI_SKOPEO_POLICY" inspect --raw --no-creds --retry-times 0 \
     "docker://$repository@$pin" >"$work/top" || return 1
   platform=$(python3 "$WSL_CI_IMAGES" platform "$work/top" "$pin") || return 2
-  TMPDIR=$work timeout -k 30s 20m skopeo --policy "$WSL_CI_SKOPEO_POLICY" copy --quiet --src-no-creds \
+  TMPDIR=$work timeout --foreground -k 30s 20m skopeo --policy "$WSL_CI_SKOPEO_POLICY" copy --quiet --src-no-creds \
     --retry-times 0 --preserve-digests "docker://$repository@$platform" "oci:$work/oci" || return 1
   cp -- "$work/top" "$work/oci/blobs/sha256/${pin#sha256:}" || return 1
 }
@@ -329,6 +329,11 @@ attest_slots() {
     if [[ $done_slots == *" $slot "* ]]; then
       printf 'RESUME: slot %d already passed under this policy, boot, hold, canary set and images; not repeated\n' "$slot"
       continue
+    fi
+    # Stop before a slot that could outlive the probe timeout or the
+    # Windows listeners; proven slots are kept for the re-run.
+    if ((SECONDS + WSL_CI_ATTEST_SLOT_SECONDS > WSL_CI_ATTEST_HOST_SECONDS + 3 * WSL_CI_ATTEST_SLOT_SECONDS)); then
+      fail "attestation budget exhausted before slot $slot (${SECONDS}s used); run the same command again to resume"
     fi
     attest_slot=$slot
     attest_slot_reported=no

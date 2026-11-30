@@ -66,7 +66,7 @@ engine_uid=941 subid_start=265536 subid_end=331071 core_pattern=none
 control_kib=65536 slot_kib=16777216 gib_kib=1048576
 runner_image=ghcr.io/test/runner@$runner_pin
 dind_image=docker:28-dind@$dind_pin
-export WSL_CI_IMAGES=$images_py WSL_CI_ATTEST_SLOT_SECONDS=420 WSL_CI_SKOPEO_POLICY=/dev/null
+export WSL_CI_IMAGES=$images_py WSL_CI_ATTEST_HOST_SECONDS=240 WSL_CI_ATTEST_SLOT_SECONDS=420 WSL_CI_SKOPEO_POLICY=/dev/null
 mkdir -p "$state" "$images_root"
 : >"$probe"
 for pin in "$runner_pin" "$dind_pin"; do cp -r "$root/archive" "$images_root/${pin#sha256:}"; done
@@ -236,3 +236,10 @@ if python3 "$images_py" verify "$images_root/${runner_pin#sha256:}" "${dind_mani
 if python3 "$images_py" verify "$images_root/${runner_pin#sha256:}" "sha256:../../etc" 2>/dev/null; then die 'path name accepted'; fi
 python3 "$images_py" verify "$images_root/${runner_pin#sha256:}" "$runner_pin" >/dev/null
 echo 'PASS: the archive verifier rejects modified blobs, symlinks and non-digest names'
+
+# The run stops before a slot that would exceed the orchestrator budget.
+rm -f "$state/attest-progress"
+status=$(run 0 budget 3 WSL_CI_ATTEST_HOST_SECONDS=-3 WSL_CI_ATTEST_SLOT_SECONDS=1)
+{ [[ $status != 0 ]] && grep -q '^ci-burst: attestation budget exhausted before slot 1 ' "$root/out" &&
+  ! grep -q '^DIAG' "$root/out"; } || die 'budget not enforced'
+echo 'PASS: a slot that could outlive the budget is not started'

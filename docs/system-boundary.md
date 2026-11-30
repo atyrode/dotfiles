@@ -73,9 +73,9 @@ A routine `atyrode apply wsl` from a non-elevated terminal switches the guest an
 reconciles packages and declared settings when the WireGuard client is already
 installed, then reports the protected tunnel and osquery as not checked.
 Without the WireGuard client it refuses before the guest switches. Use an
-Administrator terminal to verify or reconcile either protected service,
-and [place the osquery credential](secrets.md#windows-place-the-credential-once)
-before first enrollment.
+Administrator terminal to verify or reconcile either protected service; the
+elevated phase also [installs the osquery credential](secrets.md#windows-automatic-placement)
+from the guest.
 
 The guest switch and native reconciliation are separate. Nix generations can
 roll back the WSL guest; they cannot roll back Windows state. A failed Windows

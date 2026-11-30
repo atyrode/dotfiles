@@ -1507,6 +1507,8 @@ pkgs.runCommand "check-atyrode-apply"
     export TUNNEL_LOG="$TMPDIR/tunnel.log"
     export TUNNEL_STATE="$TMPDIR/tunnel-installed"
     export TUNNEL_PUBLIC_KEY='${enrolledWindowsKey}'
+    export _ATYRODE_TEST_OSQUERY_SECRET="$TMPDIR/guest-osquery-secret"
+    printf 'FIXTURE_ONLY_OSQUERY_SECRET_ONE\n' > "$_ATYRODE_TEST_OSQUERY_SECRET"
     cat > "$TMPDIR/tunnel-fixture" <<'EOF'
     #!${pkgs.runtimeShell}
     set -eu
@@ -1514,16 +1516,21 @@ pkgs.runCommand "check-atyrode-apply"
     [[ "$2" == Plan || "$2" == Apply ]]
     if [[ "$1" == /nix/store/*/libexec/atyrode/windows/osquery-fleet.exe ]]; then
       status="''${OSQUERY_STATUS:-configured}"
+      # The helper receives the guest secret over stdin, and only there.
+      secret="$(cat)"
+      if [[ -z "$secret" && "$status" == configured ]]; then status=missing-secret; fi
       if [[ "''${OSQUERY_FRESH:-0}" == 1 && "$status" == configured ]]; then
         if [[ ! -f "$WINGET_STATE/osquery" ]]; then
           status=missing
-        elif [[ ! -f "$WINGET_STATE/osquery-configured" ]]; then
+        elif [[ ! -f "$WINGET_STATE/osquery-configured" ||
+          "$(cat "$WINGET_STATE/osquery-secret" 2>/dev/null)" != "$secret" ]]; then
           status=change
         fi
       fi
       if [[ "$2" == Apply ]]; then
         [[ "$status" == change ]]
         printf 'Apply\n' >> "$TMPDIR/osquery.log"
+        printf '%s\n' "$secret" > "$WINGET_STATE/osquery-secret"
         touch "$WINGET_STATE/osquery-configured"
         status=configured
       fi
@@ -2077,7 +2084,25 @@ pkgs.runCommand "check-atyrode-apply"
       test "$(wc -l < "$TMPDIR/osquery.log")" -eq 1
     done
     grep -F 'install --id osquery.osquery --exact --source winget' "$WINGET_LOG"
-    rm "$WINGET_STATE/osquery" "$WINGET_STATE/osquery-configured" "$TMPDIR/osquery.log"
+    # An unchanged guest secret restarts nothing; a rotated one is placed once.
+    report="$(OSQUERY_FRESH=1 atyrode windows plan wsl --json)"
+    jq -e '.osquery.status == "configured"' <<<"$report" >/dev/null
+    printf 'FIXTURE_ONLY_OSQUERY_SECRET_TWO\n' > "$_ATYRODE_TEST_OSQUERY_SECRET"
+    report="$(OSQUERY_FRESH=1 atyrode windows plan wsl --json)"
+    jq -e '.osquery.status == "change"' <<<"$report" >/dev/null
+    report="$(OSQUERY_FRESH=1 atyrode windows apply wsl --json)"
+    jq -e '.nativeConverged and .osquery.status == "configured"' <<<"$report" >/dev/null
+    test "$(wc -l < "$TMPDIR/osquery.log")" -eq 2
+    grep -qx FIXTURE_ONLY_OSQUERY_SECRET_TWO "$WINGET_STATE/osquery-secret"
+    # A guest without the placed secret reports it and changes nothing.
+    rm "$_ATYRODE_TEST_OSQUERY_SECRET"
+    report="$(OSQUERY_FRESH=1 atyrode windows apply wsl --json)"
+    jq -e '.nativeConverged and .osquery.status == "missing-secret"' <<<"$report" >/dev/null
+    test "$(wc -l < "$TMPDIR/osquery.log")" -eq 2
+    # The secret never appears in logs or reports.
+    ! grep -rq FIXTURE_ONLY_OSQUERY_SECRET "$TMPDIR/osquery.log" "$WINGET_LOG" "$TUNNEL_LOG"
+    printf 'FIXTURE_ONLY_OSQUERY_SECRET_ONE\n' > "$_ATYRODE_TEST_OSQUERY_SECRET"
+    rm "$WINGET_STATE/osquery" "$WINGET_STATE/osquery-configured" "$WINGET_STATE/osquery-secret" "$TMPDIR/osquery.log"
 
     # A retained profile without its client cannot authorize guest activation
     # when the elevated plan can see it. Elevated standalone repair may install

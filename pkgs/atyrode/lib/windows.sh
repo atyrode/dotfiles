@@ -103,10 +103,33 @@ windows_tunnel() { # Plan|Apply
     windows_tunnel_unknown "native Tern tunnel $mode returned no valid public status (exit $status); check WSL interop and Windows App Control"
 }
 
+# The placed guest secret reaches the native helper over stdin only: never argv,
+# environment, a file or output. A missing or unreadable secret yields empty
+# input, which the helper reports as missing-secret.
+windows_guest_secret() {
+  local path=/run/secrets/vars/fleet-osquery/enroll-secret
+  if [[ "$test_hooks" == 1 && -n "${_ATYRODE_TEST_OSQUERY_SECRET:-}" ]]; then
+    cat -- "$_ATYRODE_TEST_OSQUERY_SECRET" 2>/dev/null || true
+  elif [[ "$(id -u)" -eq 0 ]]; then
+    cat -- "$path" 2>/dev/null || true
+  else
+    sudo -n cat -- "$path" 2>/dev/null || true
+  fi
+}
+
+windows_native_exec_stdin() { # helper Plan|Apply, with the secret on stdin
+  [[ "$2" != Apply ]] || show_command "$@"
+  if [[ "$test_hooks" == 1 && -n "${ATYRODE_TERN_TUNNEL:-}" ]]; then
+    "$ATYRODE_TERN_TUNNEL" "$@"
+  else
+    "$@"
+  fi
+}
+
 windows_osquery() { # Plan|Apply
   local mode="$1" output status=0 detail
   if detail="$(windows_native_available "$windows_osquery_exe" osquery)"; then
-    output="$(windows_native_exec "$windows_osquery_exe" "$mode")" || status=$?
+    output="$(windows_guest_secret | windows_native_exec_stdin "$windows_osquery_exe" "$mode")" || status=$?
     if jq -cse --arg mode "$mode" --argjson exitCode "$status" '
       select(length == 1) | .[0]
       | select(type == "object" and keys == ["detail","status"])

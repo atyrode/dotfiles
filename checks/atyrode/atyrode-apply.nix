@@ -1593,18 +1593,25 @@ pkgs.runCommand "check-atyrode-apply"
     test ! -e "$TUNNEL_STATE"
     grep -q '^Apply ' "$TUNNEL_LOG" && false
 
-    # Fresh Windows state is readable without elevation. Only the tunnel is
-    # unchecked there, so the plan stays applicable and says so. Mutating
-    # runs of this case follow once the machine key scenarios are set up.
+    # Fresh Windows state is readable without elevation, but without the
+    # WireGuard client the retained profile cannot be vetted, so nothing may
+    # change: neither a guest switch nor a package install.
     : > "$TUNNEL_LOG"
     rm -f "$TMPDIR/nh-activations"
+    unelevated_refusal='this terminal is not elevated and the WireGuard client is not installed. Open Windows Terminal as Administrator, run `wsl -d atyrode-nixos`, then run `atyrode apply wsl` again.'
     fresh_inspect="$(TUNNEL_NOT_ELEVATED=1 atyrode windows plan wsl --json)"
-    jq -e '.ready and .canApply and (.nativeConverged | not) and (.converged | not)
+    jq -e '.ready and (.canApply | not) and (.nativeConverged | not) and (.converged | not)
       and .tunnel.status == "inspect"' <<<"$fresh_inspect" >/dev/null
     fresh_apply_plan="$(TUNNEL_NOT_ELEVATED=1 atyrode apply wsl --repo "$HOME/nix-dotfiles" --plan --json)"
-    jq -e '.windowsPlan.ready and .windowsPlan.canApply
+    jq -e '.windowsPlan.ready and (.windowsPlan.canApply | not)
       and .windowsPlan.tunnel.status == "inspect"' <<<"$fresh_apply_plan" >/dev/null
     set +e
+    inspect_only="$(TUNNEL_NOT_ELEVATED=1 atyrode apply wsl --candidate ${wslCandidate} --json \
+      2>"$TMPDIR/wsl-inspect.err")"
+    inspect_only_status="$?"
+    inspect_windows="$(TUNNEL_NOT_ELEVATED=1 atyrode windows apply wsl --json \
+      2>"$TMPDIR/windows-inspect.err")"
+    inspect_windows_status="$?"
     atyrode apply wsl --candidate ${unknownCandidate} --json > "$TMPDIR/wsl-no-candidate-cli.out" \
       2> "$TMPDIR/wsl-no-candidate-cli.err"
     no_candidate_cli_status="$?"
@@ -1612,12 +1619,22 @@ pkgs.runCommand "check-atyrode-apply"
       > "$TMPDIR/windows-wrong-host.out" 2> "$TMPDIR/windows-wrong-host.err"
     wrong_host_status="$?"
     set -e
+    test "$inspect_only_status" = 69
+    grep -F "failed $unelevated_refusal" "$TMPDIR/wsl-inspect.err" >/dev/null
+    grep -Fx "atyrode: candidate Windows preflight refused; nothing was activated: $unelevated_refusal" \
+      "$TMPDIR/wsl-inspect.err" >/dev/null
+    test "$inspect_windows_status" = 69
+    grep -Fx "atyrode: $unelevated_refusal" "$TMPDIR/windows-inspect.err" >/dev/null
     test "$no_candidate_cli_status" = 69
     test ! -s "$TMPDIR/wsl-no-candidate-cli.out"
     grep -qF 'has no atyrode executable to preflight native Windows' "$TMPDIR/wsl-no-candidate-cli.err"
     test "$wrong_host_status" = 65
     test ! -s "$TMPDIR/windows-wrong-host.out"
     grep -qF 'host identity does not match' "$TMPDIR/windows-wrong-host.err"
+    jq -e '.source == "closure" and .windowsPlan.tunnel.status == "inspect"
+      and (.windowsPlan.canApply | not) and (has("windowsResult") | not)' <<<"$inspect_only" >/dev/null
+    jq -e '.tunnel.status == "inspect" and (.canApply | not)' <<<"$inspect_windows" >/dev/null
+    grep -Fx "Plan ${targetAtyrode}/libexec/atyrode/windows/tern-tunnel.exe" "$TUNNEL_LOG" >/dev/null
     grep -q '^Apply ' "$TUNNEL_LOG" && false
     test ! -e "$TMPDIR/nh-args"
     test ! -e "$TMPDIR/nh-activations"
@@ -1949,14 +1966,27 @@ pkgs.runCommand "check-atyrode-apply"
     test "$managed_repair_status" = 69
     jq -e '.windowsPlan.ready and (.windowsPlan.canApply | not)
       and .windowsPlan.tunnel.status == "client-missing"' <<<"$managed_repair" >/dev/null
-    # Without elevation the retained profile is unreadable, so the native
-    # phase installs the declared packages but never touches the tunnel.
-    nonelevated_repair="$(TUNNEL_NOT_ELEVATED=1 atyrode windows apply wsl --json 2>"$TMPDIR/nonelevated-repair.err")"
-    jq -e '.ready and .canApply and .nativeConverged and (.converged | not)
-      and .tunnel.status == "inspect" and (.enrollmentPending | not)' <<<"$nonelevated_repair" >/dev/null
+    # Without elevation the retained profile is unreadable, and the missing
+    # client cannot be reinstalled ahead of vetting it: refuse, install nothing.
+    set +e
+    TUNNEL_NOT_ELEVATED=1 atyrode windows apply wsl --json >/dev/null 2>"$TMPDIR/nonelevated-repair.err"
+    nonelevated_repair_status="$?"
+    set -e
+    test "$nonelevated_repair_status" = 69
+    grep -Fx "atyrode: $unelevated_refusal" "$TMPDIR/nonelevated-repair.err" >/dev/null
+    grep -q '^install ' "$WINGET_LOG" && false
     grep -q '^Apply ' "$TUNNEL_LOG" && false
-    grep -Fx -- 'install --id WireGuard.WireGuard --exact --source winget --accept-package-agreements --accept-source-agreements --disable-interactivity' \
-      "$WINGET_LOG" >/dev/null
+    test ! -e "$WINGET_STATE/wireguard"
+    # With the client installed, the declared packages reconcile but the
+    # tunnel is only reported as not checked.
+    touch "$WINGET_STATE/wireguard"
+    nonelevated_apply="$(TUNNEL_NOT_ELEVATED=1 atyrode windows apply wsl --json)"
+    jq -e '.ready and .canApply and .nativeConverged and (.converged | not)
+      and .tunnel.status == "inspect" and (.enrollmentPending | not)' <<<"$nonelevated_apply" >/dev/null
+    grep -q '^Apply ' "$TUNNEL_LOG" && false
+    grep -qF 'install --id Zen-Team.Zen-Browser.Twilight' "$WINGET_LOG"
+    grep -qF 'install --id WireGuard.WireGuard' "$WINGET_LOG" && false
+    rm -f "$WINGET_STATE/twilight"
     TUNNEL_NOT_ELEVATED=1 atyrode windows apply wsl 2>"$TMPDIR/nonelevated-repair-human.err" >/dev/null
     grep -F 'atyrode: Windows tunnel not checked: this terminal is not elevated. To verify or change the tunnel, open Windows Terminal as Administrator, run `wsl -d atyrode-nixos`, then `atyrode apply wsl`.' \
       "$TMPDIR/nonelevated-repair-human.err" >/dev/null

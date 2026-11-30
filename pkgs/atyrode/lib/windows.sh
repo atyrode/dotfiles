@@ -118,17 +118,24 @@ windows_tern_settings() { # plan|apply [expected fingerprint]
 }
 
 # A terminal without the Windows administrator token cannot read or change the
-# protected tunnel; nothing else in the native phase needs it. The skipped
-# tunnel stays "inspect" so it is never mistaken for a verified one.
+# protected tunnel or its profile; the rest of the native phase does not need
+# it. That unchecked tunnel stays "inspect" so it is never mistaken for a
+# verified one. Without the declared WireGuard client the retained identity
+# cannot be vetted before packages change, so only an elevated run may proceed.
 windows_tunnel_skip_note() {
   printf '%s' 'Windows tunnel not checked: this terminal is not elevated. To verify or change the tunnel, open Windows Terminal as Administrator, run `wsl -d atyrode-nixos`, then `atyrode apply wsl`.'
+}
+
+windows_unelevated_refusal() {
+  printf '%s' 'this terminal is not elevated and the WireGuard client is not installed. Open Windows Terminal as Administrator, run `wsl -d atyrode-nixos`, then run `atyrode apply wsl` again.'
 }
 
 windows_with_native() { # plan tunnel settings [tunnel skipped: true|false]
   jq -c --argjson tunnel "$2" --argjson settings "$3" --argjson skipped "${4:-false}" '
     .tunnel = $tunnel | .settings = $settings
     | .ready = (all(.packages[]; .status != "blocked") and ($tunnel.status != "blocked" and $tunnel.status != "unknown"))
-    | .canApply = (.ready and ($tunnel.status as $status | ["missing","change","configured","inspect"] | index($status) != null))
+    | .canApply = (.ready and ((["missing","change","configured"] | index($tunnel.status) != null)
+      or ($tunnel.status == "inspect" and any(.packages[]; .id == "WireGuard.WireGuard" and .status == "installed"))))
     | .nativeConverged = (all(.packages[]; .status == "installed")
       and ($tunnel.status == "configured" or ($skipped and $tunnel.status == "inspect")))
     | .settingsConverged = ($settings.status == "readable"
@@ -311,6 +318,10 @@ windows_reconcile() {
     fi
   fi
   if ! jq -e '.canApply' <<<"$plan" >/dev/null; then
+    # Without elevation the retained profile is unread; with no WireGuard
+    # client the identity cannot be vetted before packages change.
+    ! jq -e '.ready and .tunnel.status == "inspect"' <<<"$plan" >/dev/null ||
+      printf 'atyrode: %s\n' "$(windows_unelevated_refusal)" >&2
     windows_emit "$plan" "$json"
     return "$EX_UNAVAILABLE"
   fi

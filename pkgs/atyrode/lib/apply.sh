@@ -623,13 +623,21 @@ apply_config() {
     local readiness_field=canApply
     [[ "$dry" == 0 ]] || readiness_field=ready
     if ! jq -e --arg field "$readiness_field" '.[$field] == true' <<<"$windows_preflight" >/dev/null; then
+      local step_reason='native Windows readiness was not established'
+      local refusal='candidate Windows preflight refused; nothing was activated'
+      # Refused solely because a non-elevated terminal cannot vet the tunnel
+      # profile before the missing WireGuard client would be installed.
+      if jq -e '.ready and .tunnel.status == "inspect"' <<<"$windows_preflight" >/dev/null; then
+        step_reason="$(windows_unelevated_refusal)"
+        refusal="candidate Windows preflight refused; nothing was activated: $step_reason"
+      fi
       if [[ "$preview_json" == 1 ]]; then
         jq -c '. + {windowsTransactional:false}' <<<"$output"
       else
         [[ "$json" == 0 ]] || printf '%s\n' "$output"
-        step_fail 'native Windows readiness was not established'
+        step_fail "$step_reason"
       fi
-      die "$EX_UNAVAILABLE" "candidate Windows preflight refused; nothing was activated"
+      die "$EX_UNAVAILABLE" "$refusal"
     fi
     if [[ "$preview_json" == 0 ]]; then
       # A terminal without the Windows administrator token still applies:
@@ -819,7 +827,11 @@ apply_config() {
       step_fail 'the non-transactional Windows phase did not complete'
       die "$EX_SOFTWARE" "NixOS activation succeeded, but the non-transactional Windows phase failed; rerun 'atyrode windows apply'"
     elif [[ "$windows_status" != 0 ]]; then
-      step_fail 'native packages and tunnel converged, but Tern settings did not'
+      if jq -e '.tunnel.status == "inspect"' <<<"$windows_result" >/dev/null; then
+        step_fail 'native packages converged and the tunnel was not checked, but Tern settings did not'
+      else
+        step_fail 'native packages and tunnel converged, but Tern settings did not'
+      fi
       apply_status="$EX_SOFTWARE"
     else
       jq -e '.enrollmentPending' <<<"$windows_result" >/dev/null && tern_enrollment_pending=1

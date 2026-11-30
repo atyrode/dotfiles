@@ -84,13 +84,16 @@ optional surface is not a failure.
 
 On `wsl`, the selected closure's CLI checks WinGet package conflicts and the
 reserved native tunnel before the guest switches. A plan that cannot verify
-protected Windows state because of a package conflict, an unreadable status, a
-foreign or corrupt tunnel profile or a missing identity blocks apply.
-Without elevation the tunnel reads `inspect`: that alone does not block apply,
-and the plan's `canApply` stays true while `tunnel.status` still tells a tunnel
-that was not checked from a verified one. `atyrode windows plan` still reports
-what it can read; its JSON `canApply` field distinguishes a readable plan from
-readiness to apply.
+protected Windows state because of a package conflict or an unreadable status
+blocks apply. A foreign or corrupt tunnel profile and a missing identity are
+detected, and block, only from an Administrator terminal: a non-elevated plan
+reads `inspect` and does not check them. A non-elevated apply therefore
+proceeds only when the declared WireGuard client is already installed (the
+plan's `canApply` is then true while `tunnel.status` still tells a tunnel that
+was not checked from a verified one); without the client it refuses before the
+guest switches and says to retry from an Administrator terminal.
+`atyrode windows plan` still reports what it can read; its JSON `canApply`
+field distinguishes a readable plan from readiness to apply.
 `atyrode apply --plan` does not build the candidate, so unless a built closure
 is supplied with `--candidate`, it shows the invoking CLI's Windows plan.
 
@@ -99,15 +102,15 @@ reconciles the [`atyrode-tern` WireGuard tunnel](tern-workspace.md#first-provisi
 and reconciles declared native Tern settings and the pinned plugin entry.
 The tunnel step distinguishes a working local tunnel from a public key not yet
 enrolled on the server. A settings error does not stop package or tunnel work.
-Only the tunnel needs a Windows administrator token. A non-elevated apply
-passes the preflight with a note, switches the guest, reconciles packages and
-declared settings, and reports the tunnel step as skipped with the way to
-verify or change it: open Windows Terminal as Administrator, run
-`wsl -d atyrode-nixos`, then `atyrode apply wsl`. That is a complete apply, not
-an error, since nothing declared was refused; it never attempts a tunnel read
-or change that needs elevation. First provisioning and any run that must
-verify or change the tunnel need the Administrator terminal. WSL `sudo` does
-not elevate the Windows token.
+Only the tunnel needs a Windows administrator token. A non-elevated apply with
+the WireGuard client installed passes the preflight with a note, switches the
+guest, reconciles packages and declared settings, and reports the tunnel step
+as skipped with the way to verify or change it: open Windows Terminal as
+Administrator, run `wsl -d atyrode-nixos`, then `atyrode apply wsl`. That is a
+complete apply, not an error, since nothing declared was refused; it never
+attempts a tunnel read or change that needs elevation. First provisioning and
+any run that must verify or change the tunnel need the Administrator terminal.
+WSL `sudo` does not elevate the Windows token.
 If only the native phase failed after the switch,
 `atyrode windows apply` retries it without switching WSL again.
 If a retained Tern profile reports `client-missing`, run `atyrode windows apply`

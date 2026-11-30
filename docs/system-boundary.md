@@ -70,9 +70,10 @@ post-switch reconciliation.
 
 Only the reserved tunnel needs the Windows administrator token. A routine
 `atyrode apply wsl` from a non-elevated terminal switches the guest and
-reconciles packages and declared settings, then reports the tunnel as not
-checked; first provisioning, and any run that must verify or change the
-tunnel, needs an Administrator terminal.
+reconciles packages and declared settings when the WireGuard client is already
+installed, then reports the tunnel as not checked; without the client it
+refuses before the guest switches. First provisioning, and any run that must
+verify or change the tunnel or its profile, needs an Administrator terminal.
 
 The guest switch and native reconciliation are separate. Nix generations can
 roll back the WSL guest; they cannot roll back Windows state. A failed Windows

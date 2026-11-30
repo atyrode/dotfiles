@@ -18,7 +18,7 @@ Decision record: [ADR-0006](adr/0006-managed-layering-over-profiles.md).
 
 ## The seed
 
-The seed helper (`libexec/atyrode/codex-seed` in the Home Manager profile) runs
+The seed helper (`libexec/atyrode/codex-seed`, which is not in the Home Manager profile; activation calls it by store path) runs
 automatically from Home Manager activation, including the one `atyrode apply`
 triggers; it is not an operator command. It prints its own lines during
 activation (installed defaults, any backup path, the marker path) and records a

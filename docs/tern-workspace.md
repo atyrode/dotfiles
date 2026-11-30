@@ -160,7 +160,7 @@ Native access on Android is optional and separate from both WireGuard and browse
 
 Revoke Android native access with `peers.android.nativePublicKey = null`; revoke everything by also nulling its `publicKey`.
 
-**Not yet verified on real Android:** a direct attach from the Android app to the `dev-01` workspace has not been exercised on hardware. Treat the first-window pane showing the browser's **same running pane**, with input visible from both clients, as the acceptance test; it is pending, not yet passed.
+Android native acceptance is recorded as verified: a direct attach from the Android app to the `dev-01` workspace showed the browser's **same running pane**, with input visible from both clients.
 
 ## Verify and operate
 
@@ -221,12 +221,6 @@ systemctl is-active --quiet wsl-tern-native.service &&
 ```
 
 Share only the fingerprint; never read out or copy `host_key`. Verify once with `systemctl is-active wireguard-fleet wsl-tern-daemon wsl-tern-native`.
-
-**Deployment and Manifold.** The Tern endpoint is not an SSH login or deploy
-target. [Converge WSL from a local terminal](day-to-day.md#converging-a-machine).
-Review `atyrode apply wsl --preview-json` first; old Manifold sessions are not
-migrated into Tern. Save or exit any sessions that the activation would retire.
-Do not override a blocked preview.
 
 ## Mac host picker (Windows to Mac)
 

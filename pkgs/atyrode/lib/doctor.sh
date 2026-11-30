@@ -422,7 +422,14 @@ doctor_git() {
       environmentToken:$environmentToken,accountCount:$accountCount,
       keyringAccountCount:$keyringAccountCount,environmentAccountCount:$environmentAccountCount,
       plaintextSourceCount:$plaintextSourceCount,unknownSourceCount:$unknownSourceCount}')"
-  if [[ "$gh_plaintext" == true || "$plaintext_source_count" -gt 0 ]]; then
+  if [[ "$gh_plaintext" == true || "$plaintext_source_count" -gt 0 ]] && [[ "$(uname -s)" != Darwin ]]; then
+    # Accepted limitation (docs/secrets.md#git-identity): a headless host has no
+    # keyring, and one there would be unlocked for this same user anyway.
+    status=warning
+    code=gh-plaintext-token-accepted
+    summary="GitHub CLI token is stored in $gh_hosts_file (mode 600, readable by any process of this user); headless Linux has no keyring"
+    remediation="keep the token narrowly scoped and expiring; replace it with a fresh one on expiry or suspected exposure"
+  elif [[ "$gh_plaintext" == true || "$plaintext_source_count" -gt 0 ]]; then
     status=failed
     code=gh-plaintext-token
     summary="GitHub CLI authentication is stored in a plaintext configuration file"

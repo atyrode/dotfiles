@@ -118,12 +118,15 @@ in
 
     # Keep the rapidly moving Twilight channel aligned with the immutable cask
     # tap without broadening activation into upgrades of every declared app.
-    twilight_outdated="$(
+    # List every outdated cask and match the name ourselves: with a named
+    # argument Homebrew exits nonzero precisely when that cask is outdated,
+    # which would abort this `set -e` script instead of upgrading it.
+    outdated_casks="$(
       /usr/bin/sudo --user="$shell_user" --set-home /usr/bin/env \
         HOMEBREW_NO_AUTO_UPDATE=1 \
-        "$homebrew_prefix/bin/brew" outdated --cask --greedy --quiet zen@twilight
+        "$homebrew_prefix/bin/brew" outdated --cask --greedy --quiet
     )"
-    if [ -n "$twilight_outdated" ]; then
+    if printf '%s\n' "$outdated_casks" | /usr/bin/grep -Fxq zen@twilight; then
       echo "atyrode: upgrading Zen Twilight from the pinned Homebrew cask" >&2
       /usr/bin/sudo --user="$shell_user" --set-home /usr/bin/env \
         HOMEBREW_NO_AUTO_UPDATE=1 \

@@ -135,7 +135,7 @@ let
     && !(lib.hasInfix "manaflow-ai/cmux" homebrewActivation)
     && lib.hasInfix "/usr/bin/dscl" postActivation
     && lib.hasInfix "/run/current-system/sw/bin/zsh" postActivation
-    && lib.hasInfix "brew\" outdated --cask --greedy --quiet zen@twilight" postActivation
+    && lib.hasInfix "brew\" outdated --cask --greedy --quiet\n" postActivation
     && lib.hasInfix "brew\" upgrade --cask --greedy zen@twilight" postActivation
     && lib.hasInfix "refusing to create" postActivation;
 in

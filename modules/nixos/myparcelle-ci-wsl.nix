@@ -683,6 +683,9 @@ in
         ExecStopPost = "${lib.getExe manager} clean-slot %i";
         Restart = "on-failure";
         RestartSec = "15s";
+        # myparcelle-ci-wsl-slots.sh: the image archive is missing or fails
+        # verification. Stay stopped until the next attestation; never loop.
+        RestartPreventExitStatus = "78";
         TimeoutStopSec = "90s";
       };
       startLimitIntervalSec = 0;

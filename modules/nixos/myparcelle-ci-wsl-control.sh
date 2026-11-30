@@ -206,7 +206,8 @@ run_slot() {
   slot_lock
   forget "$slot"
   slot_unlock
-  ensure_images fetch
+  # A CI slot never fetches: only attestation fills the image archive.
+  ensure_images offline
   start_engine "$slot" images
   start_dind "$slot"
   slot_lock

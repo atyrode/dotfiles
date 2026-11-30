@@ -102,10 +102,25 @@ pkgs.runCommand "check-wsl-ci-attest"
     grep -Fx 'export WSL_CI_ATTEST_PROBE_SECONDS=${toString budget.probeSeconds}' "$cli"
     echo 'PASS: orchestrator budget ${toString budget.orchestratorSeconds}s < probe ${toString budget.probeSeconds}s < listeners ${toString budget.listenerSeconds}s < kill ${toString budget.nativeKillSeconds}s'
 
-    # Every orchestrator failure branch, resumption and archive tampering.
-    bash ${./wsl-ci-slots-test.sh} ${../../modules/nixos/myparcelle-ci-wsl-slots.sh} \
-      ${../../modules/nixos/myparcelle-ci-wsl-slot-report.sh} ${../../modules/nixos/myparcelle-ci-wsl-hold.sh} \
-      ${../../modules/nixos/myparcelle-ci-wsl-images.py} ${./wsl-ci-fake-docker.sh}
+    # Every orchestrator failure branch, resumption and archive tampering, on
+    # the installed manager's PATH only, so a missing runtime tool fails here.
+    (
+      PATH=/nonexistent
+      eval "$runtime_path"
+      bash ${./wsl-ci-slots-test.sh} ${../../modules/nixos/myparcelle-ci-wsl-slots.sh} \
+        ${../../modules/nixos/myparcelle-ci-wsl-slot-report.sh} ${../../modules/nixos/myparcelle-ci-wsl-hold.sh} \
+        ${../../modules/nixos/myparcelle-ci-wsl-images.py} ${./wsl-ci-fake-docker.sh}
+    )
+    # A CI slot never fetches, and its unit does not restart when the archive
+    # is unusable (exit 78): only attestation fills or replaces the archive.
+    test ${
+      wslConfig.systemd.services."myparcelle-ci-wsl-slot@".serviceConfig.RestartPreventExitStatus
+    } = 78
+    awk '/^run_slot\(\) \{/ { inside = 1 } inside && /ensure_images/ { print } inside && /^}/ { exit }' \
+      ${../../modules/nixos/myparcelle-ci-wsl-control.sh} > run-slot-images
+    grep -Fx '  ensure_images offline' run-slot-images
+    test "$(wc -l < run-slot-images)" = 1
+    echo 'PASS: a CI slot loads images offline only and does not restart on an unusable archive'
     # The skopeo policy admits exactly the repositories of the pinned images.
     policy=$(awk -F= '$1 == "export WSL_CI_SKOPEO_POLICY" { print $2 }' "$cli")
     for image in ${

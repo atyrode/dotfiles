@@ -173,6 +173,9 @@ class HashingReader(io.RawIOBase):
     def __init__(self, path, expected, size):
         super().__init__()
         self.stream = open_blob(path, MAX_LAYER)
+        if os.fstat(self.stream.fileno()).st_size != size:
+            self.stream.close()
+            raise Invalid(f"{expected}: changed during transfer")
         self.state = hashlib.sha256()
         self.expected = expected
         self.remaining = size
@@ -181,12 +184,18 @@ class HashingReader(io.RawIOBase):
         return True
 
     def readinto(self, buffer):
-        count = self.stream.readinto(buffer)
-        self.state.update(memoryview(buffer)[:count])
+        # Never read past the descriptor's size: a blob that grew after
+        # verify() cannot add bytes to the stream or skip the final check.
+        if self.remaining == 0:
+            return 0
+        view = memoryview(buffer)[: min(len(buffer), self.remaining)]
+        count = self.stream.readinto(view)
+        if not count:
+            raise Invalid(f"{self.expected}: changed during transfer")
+        self.state.update(view[:count])
         self.remaining -= count
-        if count == 0 or self.remaining == 0:
-            if self.remaining != 0 or "sha256:" + self.state.hexdigest() != self.expected:
-                raise Invalid(f"{self.expected}: changed during transfer")
+        if self.remaining == 0 and "sha256:" + self.state.hexdigest() != self.expected:
+            raise Invalid(f"{self.expected}: changed during transfer")
         return count
 
     def close(self):

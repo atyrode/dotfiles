@@ -9,7 +9,7 @@
 set -euo pipefail
 slots_lib=$1 hold_lib=$3 images_py=$4 fake=$5
 root=$(mktemp -d)
-trap 'rm -rf -- "$root"' EXIT
+trap 'chmod -R u+w -- "$root"; rm -rf -- "$root"' EXIT
 mkdir -p "$root/bin" "$root/archive"
 for tool in docker systemctl mountpoint; do
   printf '#!%s\nexec %s %s %s "$@"\n' "$(command -v bash)" "$(command -v bash)" "$fake" "$tool" >"$root/bin/$tool"
@@ -143,14 +143,14 @@ for ((at = 1; at <= steps; at++)); do
     continue
   fi
   failed=$((failed + 1))
-  slot=$(sed -n 's/^FAIL: slot \([123]\) did not pass.*/\1/p' "$root/out")
+  slot=$(awk '/^FAIL: slot [123] did not pass/ { print $3 }' "$root/out")
   [[ $slot =~ ^[123]$ ]] || {
     cat "$root/out"
     echo "step $at: no FAIL line" >&2
     exit 1
   }
   order=$(grep -n -E "^(DIAG slot $slot:|HOST: failed attestation slot $slot was cleaned up|FAIL: slot $slot did not pass)" "$root/out" |
-    sed -E 's/^[0-9]+:(DIAG|HOST|FAIL).*/\1/' | tr '\n' ' ')
+    awk -F: '{ print substr($2, 1, 4) }' | tr '\n' ' ')
   [[ $order == 'DIAG HOST FAIL ' ]] || {
     cat "$root/out"
     echo "step $at: expected DIAG, cleanup, FAIL in order; got: $order" >&2
@@ -236,6 +236,38 @@ if python3 "$images_py" verify "$images_root/${runner_pin#sha256:}" "${dind_mani
 if python3 "$images_py" verify "$images_root/${runner_pin#sha256:}" "sha256:../../etc" 2>/dev/null; then die 'path name accepted'; fi
 python3 "$images_py" verify "$images_root/${runner_pin#sha256:}" "$runner_pin" >/dev/null
 echo 'PASS: the archive verifier rejects modified blobs, symlinks and non-digest names'
+# A blob that grows or shrinks after verification never streams extra or
+# unchecked bytes: the size is checked at open and reads stop at it.
+python3 - "$images_py" "$archive/blobs/sha256/${layer%% *}" "sha256:${layer%% *}" <<'EOF' || die 'grown blob streamed'
+import importlib.util, io, os, sys
+spec = importlib.util.spec_from_file_location("images", sys.argv[1])
+images = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(images)
+path, value = sys.argv[2:4]
+original = open(path, "rb").read()
+size = len(original)
+def drain(reader):
+    with io.BufferedReader(reader, 7) as stream:
+        return stream.read()
+reader = images.HashingReader(path, value, size)
+open(path, "ab").write(b"appended after open")
+assert drain(reader) == original
+try:
+    images.HashingReader(path, value, size)
+    sys.exit("grown blob opened")
+except images.Invalid:
+    pass
+open(path, "wb").write(original)
+reader = images.HashingReader(path, value, size)
+os.truncate(path, size - 1)
+try:
+    drain(reader)
+    sys.exit("truncated blob streamed")
+except images.Invalid:
+    pass
+open(path, "wb").write(original)
+EOF
+echo 'PASS: a blob that changes size after verification is refused or read only up to its pinned size'
 
 # The run stops before a slot that would exceed the orchestrator budget.
 rm -f "$state/attest-progress"
@@ -273,11 +305,12 @@ fi
 EOF
 } >"$root/bin/skopeo"
 chmod +x "$root/bin/skopeo"
-fetch() {
-  # Usage: fetch [env...]; prints the status; output in $root/out.
-  local status=0
-  chmod -R u+w "$images_root"
-  rm -rf "${images_root:?}"/* "$root/fake"
+images() {
+  # Usage: images fetch|offline [env...]; runs ensure_images on the current
+  # archive; prints the status; output in $root/out, registry calls counted.
+  local mode=$1 status=0
+  shift
+  rm -rf "$root/fake"
   mkdir -p "$root/fake"
   # shellcheck disable=SC2016 # The child shell expands its own script.
   env "$@" FAKE_STATE="$root/fake" FAKE_ARCHIVE="$root/archive" PATH="$root/bin:$PATH" SLOTS_LIB="$slots_lib" \
@@ -285,8 +318,14 @@ fetch() {
       source "$SLOTS_LIB"
       fail() { printf "ci-burst: %s\n" "$*" >&2; exit 1; }
       sleep() { printf "slept %s\n" "$1" >&2; }
-      ensure_images fetch' >"$root/out" 2>&1 || status=$?
+      ensure_images '"$mode" >"$root/out" 2>&1 || status=$?
   printf '%s\n' "$status"
+}
+fetch() {
+  # Usage: fetch [env...]; starts from an empty archive.
+  chmod -R u+w "$images_root"
+  rm -rf "${images_root:?}"/*
+  images fetch "$@"
 }
 status=$(fetch FAKE_SKOPEO_FAILS=2)
 { [[ $status == 0 ]] && [[ $(grep -cE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z RETRY: fetch attempt [12] failed' "$root/out") == 2 ]] &&
@@ -300,3 +339,26 @@ status=$(fetch FAKE_SKOPEO_WRONG=1)
 { [[ $status != 0 ]] && grep -q 'does not match its pinned digest' "$root/out" && ! grep -q 'RETRY' "$root/out"; } ||
   die 'wrong registry bytes were retried'
 echo 'PASS: fetches retry with timestamps and backoff, give up after four attempts, and never retry wrong bytes'
+
+# A CI slot never contacts a registry: a missing or failing archive stops it
+# with the status its unit does not restart on. Attestation repairs it.
+status=$(fetch)
+[[ $status == 0 ]] || die 'fetch into an empty archive'
+status=$(images offline)
+{ [[ $status == 0 && ! -e $root/fake/skopeo ]]; } || die 'offline load of a present archive'
+chmod -R u+w "$images_root"
+rm -rf "${images_root:?}/${dind_pin#sha256:}"
+status=$(images offline)
+{ [[ $status == 78 && ! -e $root/fake/skopeo ]] &&
+  grep -q '^ci-burst: image archive for docker:28-dind@.* is missing or does not verify; run sudo ci-burst attest again$' "$root/out"; } ||
+  die 'slot fetched or did not stop on a missing archive'
+status=$(images fetch)
+{ [[ $status == 0 ]] && [[ $(grep -c ' FETCHED: ' "$root/out") == 1 ]]; } || die 'attestation did not fetch the missing archive'
+chmod -R u+w "$images_root"
+printf 'x' >>"$images_root/${runner_pin#sha256:}/blobs/sha256/${runner_manifest#sha256:}"
+status=$(images offline)
+{ [[ $status == 78 && ! -e $root/fake/skopeo ]]; } || die 'slot used or fetched over a corrupted archive'
+status=$(images fetch)
+{ [[ $status == 0 ]] && grep -q ' HOST: removed the archive for ghcr.io/test/runner@.*: it no longer verifies' "$root/out" &&
+  [[ $(grep -c ' FETCHED: ' "$root/out") == 1 ]]; } || die 'attestation did not replace a corrupted archive'
+echo 'PASS: a slot never fetches; a missing or corrupted archive stops it without restart, and attestation replaces it'

@@ -344,12 +344,16 @@ The command cannot tell who originally set a hold; one set or reasserted
 during the run is never cleared. Wait for the final `OK` and confirm
 `operator hold=no` before enabling automatic starts.
 
-**Images.** Each pinned runner and DinD image is fetched once per machine,
-by digest, into a root-only archive (`/var/lib/myparcelle-ci-wsl/images`).
-The fetch is retried up to four times with timestamped `FETCH`/`RETRY` lines.
-Every slot start (attestation and every CI job) loads that archive into
-the slot's fresh engine after re-hashing it against the pin; no slot pulls
-from a registry. A new pin fetches once and prunes the old archive.
+**Images.** Only attestation fetches: each pinned runner and DinD image is
+fetched once per machine, by digest, one layer at a time, into a root-only
+archive (`/var/lib/myparcelle-ci-wsl/images`), with up to four attempts and
+timestamped `FETCH`/`RETRY` lines. Every slot start (attestation and every
+CI job) loads that archive into the slot's fresh engine after re-hashing it
+against the pin; no slot contacts a registry for these images. If the archive
+is missing or no longer verifies, a CI slot stops without restarting and
+`journalctl -u 'myparcelle-ci-wsl-slot@*'` says to attest again; the next
+attestation replaces the archive (`HOST: removed the archive ...`). A new
+pin is fetched once and the old archive pruned.
 
 **On failure**, keep the timestamped receipt, including any `DIAG slot`
 block, the `HOST:` cleanup line and the final `FAIL`. A failed run does not

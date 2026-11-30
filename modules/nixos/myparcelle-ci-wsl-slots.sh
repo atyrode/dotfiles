@@ -71,10 +71,16 @@ fetch_image() {
   stamp "FETCHED: $repository@$pin into the root-only image archive"
 }
 
+# A slot that cannot use the archive exits with this status; the slot unit
+# does not restart on it (RestartPreventExitStatus), so it cannot loop.
+images_unusable_status=78
+
 # Usage: ensure_images fetch|offline. Sets runner_image_identity and
 # dind_image_identity to "manifest config diff_ids" of the verified archives.
+# Only attestation fetches: it replaces a missing or failing archive. A CI
+# slot (offline) never contacts a registry and stops instead.
 ensure_images() {
-  local mode=$1 lock entry name keep
+  local mode=$1 lock entry name keep archive identity
   install -d -m 0700 "$images_root"
   exec {lock}>"$images_root/.lock"
   flock "$lock"
@@ -85,12 +91,24 @@ ensure_images() {
     [[ $keep == *" $name "* ]] || rm -rf -- "$entry"
   done
   for entry in "$runner_image" "$dind_image"; do
-    [[ ! -d $(image_archive "${entry#*@}") ]] || continue
-    [[ $mode == fetch ]] || fail "image archive for $entry is missing; run sudo ci-burst attest again"
-    fetch_image "$entry"
+    archive=$(image_archive "${entry#*@}")
+    identity=
+    [[ ! -d $archive ]] || identity=$(python3 "$WSL_CI_IMAGES" verify "$archive" "${entry#*@}") || identity=
+    if [[ -z $identity ]]; then
+      if [[ $mode != fetch ]]; then
+        printf 'ci-burst: image archive for %s is missing or does not verify; run sudo ci-burst attest again\n' "$entry" >&2
+        exit "$images_unusable_status"
+      fi
+      if [[ -e $archive ]]; then
+        rm -rf -- "$archive"
+        stamp "HOST: removed the archive for $entry: it no longer verifies; fetching it again"
+      fi
+      fetch_image "$entry"
+      identity=$(python3 "$WSL_CI_IMAGES" verify "$archive" "${entry#*@}") ||
+        fail "fetched archive for $entry does not verify"
+    fi
+    if [[ $entry == "$runner_image" ]]; then runner_image_identity=$identity; else dind_image_identity=$identity; fi
   done
-  runner_image_identity=$(python3 "$WSL_CI_IMAGES" verify "$(image_archive "${runner_image#*@}")" "${runner_image#*@}")
-  dind_image_identity=$(python3 "$WSL_CI_IMAGES" verify "$(image_archive "${dind_image#*@}")" "${dind_image#*@}")
   flock -u "$lock"
   exec {lock}>&-
 }
@@ -322,9 +340,11 @@ record_slot_pass() {
 # by the caller). Proves each slot not already proven under BINDING.
 attest_slots() {
   local binding=$1 count=$2 slot done_slots started
+  local -a passed
   shift 2
   done_slots=" $(resume_slots "$binding") "
-  attest_passed=$(tr -s ' ' <<<"$done_slots" | sed 's/^ //; s/ $//')
+  read -ra passed <<<"$done_slots"
+  attest_passed=${passed[*]}
   trap 'exit 143' TERM
   trap 'exit 130' INT
   trap attest_slot_failed EXIT

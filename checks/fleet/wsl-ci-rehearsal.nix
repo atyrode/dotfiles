@@ -686,6 +686,14 @@ pkgs.testers.runNixOSTest {
           down, up, seconds = output.split()[-3:]
           return (float(down) + float(up)) / float(seconds), float(down) + float(up)
 
+      def slot_run(command):
+          """Run COMMAND in slot 1's engine; show its output and errors either way."""
+          status, output = wsl.execute(f"wsl-ci-rehearsal slot-run {shlex.quote(command)} 2>&1")
+          print(f"slot-run (exit {status}): {output.strip()}")
+          assert status == 0, "slot-run failed"
+          return output
+
+
 
       def scenario_bandwidth():
           if not any("FETCHED: " in r.get("log", "") for r in results.values()):
@@ -712,11 +720,11 @@ pkgs.testers.runNixOSTest {
           print(f"BANDWIDTH: fetch UID download {fetch * 8 / 1e6:.1f} Mbit/s")
           assert fetch <= limit, "the fetch UID exceeded the bandwidth cap"
           wsl.succeed("wsl-ci-rehearsal slot-engine start")
-          slot, _ = rate(wsl.succeed(f"wsl-ci-rehearsal slot-run {shlex.quote(CURL + ' ' + DOWN)}"))
+          slot, _ = rate(slot_run(f"{CURL} {DOWN}"))
           print(f"BANDWIDTH: slot download {slot * 8 / 1e6:.1f} Mbit/s")
           assert slot <= limit, "a slot exceeded the bandwidth cap"
           upload = f"head -c 50000000 /dev/zero | {CURL} --data-binary @- {UP}"
-          slot_up, _ = rate(wsl.succeed(f"wsl-ci-rehearsal slot-run {shlex.quote(upload)}"))
+          slot_up, _ = rate(slot_run(upload))
           print(f"BANDWIDTH: slot upload {slot_up * 8 / 1e6:.1f} Mbit/s")
           assert slot_up <= limit, "a slot upload exceeded the bandwidth cap"
           # All at once, both directions: one shared budget.

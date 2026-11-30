@@ -102,8 +102,13 @@ case ${1:-} in
   slot-run)
     # slot-run COMMAND: run COMMAND with sh in that image and engine.
     host=unix:///run/myparcelle-ci-wsl-engine-1/docker.sock
-    image=$(docker --host "$host" image ls -q --no-trunc | head -n 1)
-    [[ -n $image ]]
+    images=$(docker --host "$host" image ls -q --no-trunc)
+    image=${images%%$'\n'*}
+    if [[ -z $image ]]; then
+      echo 'slot-run: the slot engine holds no image' >&2
+      docker --host "$host" image ls -a >&2
+      exit 1
+    fi
     docker --host "$host" run --rm --pull never --entrypoint sh "$image" -c "${2:?}"
     ;;
   dummy-slots)

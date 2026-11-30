@@ -610,7 +610,7 @@ pkgs.testers.runNixOSTest {
           wsl.succeed("wsl-ci-rehearsal dummy-slots on")
           wsl.succeed("ci-burst on >&2")
           assert status_lines()[0] == ON3
-          wsl.succeed("ip -4 rule add priority 31000 from 192.0.2.1 lookup main")
+          wsl.succeed("ip -4 rule add priority 31000 fwmark 0x2a lookup main")
           wsl.fail("ci-burst verification-status")
           _, log = auto("auto-drain", apply_wsl, r"attest: PASS at \S+ for /nix/store/\S+; pool restored on \(3 slots\)")
           assert "HOST: draining before attestation: WSL burst on: 3 active slots" in log

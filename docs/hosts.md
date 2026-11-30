@@ -115,6 +115,32 @@ The `wsl` guest runs its own, separate Tern host (`wsl-tern-daemon` and
 for the Mac only; it needs the operator's own Linux Tern 0.9.30 in WSL. See
 [its operating contract](tern-workspace.md#wsl-host-picker).
 
+`dev-01` runs the [fleet reporter](https://github.com/tyrode-dev/fleet-reporter)
+([`modules/nixos/fleet-status.nix`](../modules/nixos/fleet-status.nix)): every
+60 seconds it reports the `fleet` and `wg-tern` tunnels and their named peers,
+the Tern workspace host with session names and client device labels, and only
+the two units this repository singles out (`sshd`, protected, and
+`tern-workspace-daemon`, the session owner), as a signed snapshot to the
+admin's fleet page. Other machine and service facts come from the fleet's
+inventory. It is in **rehearsal**: the snapshot is built, validated and signed
+with a throwaway key, nothing is sent, and `fleet-status-rehearsal-result`
+prints the verdict of the latest run. The reporter adds units, a timer and a
+tmpfiles rule and restarts nothing that exists. Before normal sending:
+
+1. Create the signing key, root-only, outside the store and this repository
+   (`openssl` is not on the machine's PATH; `set -C` refuses to replace a key
+   that exists; the directory is declared `0700 root`):
+   `openssl=$(nix build --no-link --print-out-paths nixpkgs#openssl.bin)/bin/openssl`, then
+   `sudo sh -c "umask 077 && set -C && $openssl genpkey -algorithm ed25519 > /var/lib/fleet-status/signing-key"`.
+2. Read its public half: `sudo "$openssl" pkey -in /var/lib/fleet-status/signing-key -pubout -outform DER | tail -c 32 | base64`.
+3. Register `dev-01-1:dev-01:1:<public half>` in the admin's
+   `FLEET_INGEST_PUBLIC_KEYS` and `dev-01-1` in
+   `FLEET_INGEST_SESSION_NAME_KEYS` (the website's `admin/RUNBOOK.md`,
+   step 10); without the latter every snapshot carrying names is refused.
+4. Remove `rehearsal = true` from the module and apply.
+
+A rebuilt machine has no key: create and register a new one.
+
 The parcel development edge serves `myparcelle.tyrode.dev` from port 4173
 and `auth.myparcelle.tyrode.dev` from port 8082. Caddy owns TLS; the
 application checkout owns the development runtime and identity database.

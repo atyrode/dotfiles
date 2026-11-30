@@ -399,6 +399,10 @@ let
     mac-tern-fleet = import ./fleet/mac-tern-fleet.nix {
       inherit pkgs;
     };
+    fleet-status = import ./fleet/fleet-status.nix {
+      inherit lib pkgs;
+      nixosConfigs = canonicalNixosConfigs;
+    };
     # Two unrelated reasons land checks on this one leg.
     #
     # Platform-independent lints: their output is a pure function of the

@@ -135,6 +135,27 @@
         "type": "github"
       }
     },
+    "fleet-reporter": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796050647,
+        "narHash": "sha256-3p7N4IoEPjVL5Lv9BxXSblaDdblEqcedQbfbrk5khpU=",
+        "owner": "tyrode-dev",
+        "repo": "fleet-reporter",
+        "rev": "8210fa26ef5baa40f95362b2f47f05e8c5015b41",
+        "type": "github"
+      },
+      "original": {
+        "owner": "tyrode-dev",
+        "repo": "fleet-reporter",
+        "rev": "8210fa26ef5baa40f95362b2f47f05e8c5015b41",
+        "type": "github"
+      }
+    },
     "home-manager": {
       "inputs": {
         "nixpkgs": [
@@ -314,6 +335,7 @@
       "inputs": {
         "clan-core": "clan-core",
         "disko": "disko",
+        "fleet-reporter": "fleet-reporter",
         "home-manager": "home-manager",
         "homebrew-cask": "homebrew-cask",
         "homebrew-core": "homebrew-core",

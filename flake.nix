@@ -48,6 +48,14 @@
     treefmt-nix.url = "github:numtide/treefmt-nix";
     treefmt-nix.inputs.nixpkgs.follows = "nixpkgs";
 
+    # The fleet reporter's NixOS module, enabled on dev-01 only
+    # (modules/nixos/fleet-status.nix). Pinned to the head of
+    # tyrode-dev/fleet-reporter#5 (rehearsal mode) until it merges; the pin
+    # then moves to that merge commit. The module builds with the consuming
+    # system's packages, so its own nixpkgs follows ours.
+    fleet-reporter.url = "github:tyrode-dev/fleet-reporter/8210fa26ef5baa40f95362b2f47f05e8c5015b41";
+    fleet-reporter.inputs.nixpkgs.follows = "nixpkgs";
+
     homebrew-core = {
       url = "github:homebrew/homebrew-core";
       flake = false;
@@ -65,6 +73,7 @@
       nixpkgs,
       clan-core,
       disko,
+      fleet-reporter,
       home-manager,
       nix-homebrew,
       nixos-wsl,
@@ -101,6 +110,7 @@
           lib
           clan-core
           disko
+          fleet-reporter
           home-manager
           nix-homebrew
           nixos-facter-modules

@@ -4,6 +4,7 @@ let
     inherit pkgs;
     revision = "0123456789abcdef0123456789abcdef01234567";
   };
+  privateFixture = (import ../../fleet/machines/wsl/address.nix).cutoverFixture.lan4;
 in
 pkgs.runCommand "check-wsl-ci-cutover" { nativeBuildInputs = [ pkgs.powershell ]; } ''
   status=0
@@ -16,7 +17,7 @@ pkgs.runCommand "check-wsl-ci-cutover" { nativeBuildInputs = [ pkgs.powershell ]
   test "$status" = 1
   grep -F 'FAIL: WSL CI local console preflight' error
 
-  NATIVE_SCRIPT=${../../pkgs/atyrode/wsl-ci-cutover-native.ps1} pwsh -NoProfile -NonInteractive -Command '
+  PRIVATE_FIXTURE=${privateFixture} NATIVE_SCRIPT=${../../pkgs/atyrode/wsl-ci-cutover-native.ps1} pwsh -NoProfile -NonInteractive -Command '
     $ErrorActionPreference = "Stop"
     $tokens = $null; $errors = $null
     $ast = [System.Management.Automation.Language.Parser]::ParseFile($env:NATIVE_SCRIPT, [ref]$tokens, [ref]$errors)
@@ -27,7 +28,7 @@ pkgs.runCommand "check-wsl-ci-cutover" { nativeBuildInputs = [ pkgs.powershell ]
     [WslCiCanary].FullName
 
     $stopEncoded = "Y2ktY2FudXRvdmVyLXN0b3A="
-    $gateway = "172.30.32.1"; $source4 = "172.30.32.2"; $source6 = "fe80::2"
+    $gateway = $env:PRIVATE_FIXTURE; $source4 = $env:PRIVATE_FIXTURE; $source6 = "fe80::2"
     function Get-NetIPAddress { [pscustomobject]@{ InterfaceAlias = "vEthernet (WSL fake)"; InterfaceIndex = 47 } }
     try {
       . $env:NATIVE_SCRIPT

@@ -1,12 +1,11 @@
 # shellcheck shell=bash
 [[ $EUID == 0 && $# == 3 && $(cat /proc/sys/kernel/osrelease) == *microsoft* ]]
 # Immutable inputs injected by the flake wrapper.
-: "${fleet4:?}" "${fleet6:?}" "${imds4:?}" "${imds6:?}" "${canary:?}"
+: "${fleet4:?}" "${fleet6:?}" "${imds4:?}" "${imds6:?}" "${canary:?}" "${lan4:?}" "${outer4:?}" "${inner4:?}"
 candidate=$1 windows4=$2 windows6=$3
 [[ $candidate =~ ^/nix/store/[a-z0-9]+-nixos-system-wsl-[a-zA-Z0-9._+-]+$ ]]
 [[ $(readlink -f /run/current-system) == "$candidate" ]]
 [[ $windows4 =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ && $windows6 =~ ^fe80:[0-9a-fA-F:]+$ ]]
-lan4=10.254.254.254
 windows6+=%eth0
 # NAT does not route a native ULA; the verifier still attempts it in both
 # workers. Reachable IPv6 denial is proved separately by host and fleet.
@@ -63,16 +62,16 @@ ip netns add "$ns"
 created_ns=1
 ip link add "$outer" type veth peer name "$inner" netns "$ns"
 created_link=1
-ip addr add 198.18.90.1/30 dev "$outer"
+ip addr add "$outer4/30" dev "$outer"
 ip -6 addr add 2001:db8:900::1/126 dev "$outer" nodad
 ip link set "$outer" up
 ip -n "$ns" link set lo up
-ip -n "$ns" addr add 198.18.90.2/30 dev "$inner"
+ip -n "$ns" addr add "$inner4/30" dev "$inner"
 ip -n "$ns" -6 addr add 2001:db8:900::2/126 dev "$inner" nodad
 ip -n "$ns" link set "$inner" up
 for address in "$lan4" "$fleet4" "$imds4"; do
   ip -n "$ns" addr add "$address/32" dev lo
-  ip -4 route add table "$route_table" "$address/32" via 198.18.90.2 dev "$outer"
+  ip -4 route add table "$route_table" "$address/32" via "$inner4" dev "$outer"
   for protocol in tcp udp; do
     ip -4 rule add priority "$priority" uidrange 0-0 to "$address/32" ipproto "$protocol" dport "$port" lookup "$route_table"
     rules+=("-4,$address/32,$protocol")

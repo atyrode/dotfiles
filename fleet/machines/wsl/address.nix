@@ -6,6 +6,12 @@
     "8.8.8.8"
   ];
   metadataIPv4 = "169.254.169.254";
+  # Synthetic cutover endpoints, never addresses of the host or its LAN.
+  cutoverFixture = {
+    lan4 = "10.254.254.254";
+    outer4 = "198.18.90.1";
+    inner4 = "198.18.90.2";
+  };
   blockedAdditionalIPv4 = [
     "0.0.0.0/8"
     "127.0.0.0/8"

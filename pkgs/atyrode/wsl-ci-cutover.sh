@@ -20,7 +20,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-: "${revision?}" "${atyrode:?}" "${native_canary:?}" "${fixture:?}"
+: "${revision?}" "${atyrode:?}" "${native_canary:?}" "${fixture:?}" "${nat_probe:?}"
 
 [[ $revision =~ ^[0-9a-f]{40}$ ]] || {
   echo 'Run this app from a pinned, clean dotfiles revision.' >&2
@@ -52,8 +52,9 @@ phase='native Windows canaries'
 [[ $(/bin/wslinfo --networking-mode) == nat ]]
 windows_stop=$(/bin/wslpath -w "$work")
 windows_stop+='\stop'
-gateway=$(ip -4 -j route get 1.1.1.1 | jq -er '.[0] | select(.dev == "eth0") | .gateway')
-source4=$(ip -4 -j route get 1.1.1.1 | jq -er '.[0].prefsrc')
+route=$(ip -4 -j route get "$nat_probe")
+gateway=$(jq -er '.[0] | select(.dev == "eth0") | .gateway' <<<"$route")
+source4=$(jq -er '.[0].prefsrc' <<<"$route")
 source6=$(ip -6 -j address show dev eth0 scope link | jq -er '.[0].addr_info | select(length == 1) | .[0].local')
 private_ipv4='^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)'
 [[ $gateway =~ $private_ipv4 && $source4 =~ $private_ipv4 ]]

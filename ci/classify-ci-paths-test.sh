@@ -48,3 +48,57 @@ if [ "$partial_output" != $'code=true\ndarwin=true' ]; then
   printf 'unterminated input must fail safe; got:\n%s\n' "$partial_output" >&2
   exit 1
 fi
+
+assert_scenarios() {
+  local expected actual
+  expected="$1"
+  shift
+  actual="$(printf '%s\0' "$@" | bash "$classifier" --wsl-rehearsal)"
+  if [ "$actual" != "scenarios=$expected" ]; then
+    printf 'scenario mismatch for: %s\nexpected: %s\nactual: %s\n' "$*" "$expected" "$actual" >&2
+    return 1
+  fi
+}
+
+all='["cold,warm,held","fetch-retry","slot2-fault","auto,autofail","bandwidth","no-interop"]'
+isolation='["cold,warm,held","slot2-fault","auto,autofail"]'
+assert_scenarios "$all" modules/nixos/myparcelle-ci-wsl.nix
+assert_scenarios "$all" modules/nixos/myparcelle-ci-wsl-control.sh
+assert_scenarios "$all" modules/nixos/myparcelle-ci-wsl-unmapped-new-file
+assert_scenarios "$all" fleet/machines/wsl/address.nix
+assert_scenarios "$all" .github/workflows/wsl-ci-rehearsal.yml
+assert_scenarios "$all" checks/fleet/wsl-ci-rehearsal.nix
+assert_scenarios "$all" ci/classify-ci-paths.sh
+for input in fleet/machines/ci-01/address.nix fleet/machines/dev-01/address.nix fleet/machines/dev-01/tern-network.json \
+  fleet/tern-workspace.nix fleet/wsl-tern-host.nix modules/nixos/myparcelle-ci-images.nix \
+  vars/per-machine/dev-01/wireguard-network-fleet/prefix/value \
+  vars/per-machine/macbook/tern-workspace-wireguard/publickey/value; do
+  assert_scenarios "$all" "$input"
+  assert_scenarios "$all" "$input" modules/nixos/myparcelle-ci-wsl-report.sh
+done
+assert_scenarios "$all" modules/nixos/myparcelle-ci-wsl-probe.sh modules/nixos/myparcelle-ci-wsl.nix
+assert_scenarios "$all" modules/nixos/myparcelle-ci-wsl-probe.sh modules/nixos/myparcelle-ci-wsl-unmapped-new-file
+assert_scenarios "$isolation" modules/nixos/myparcelle-ci-wsl-attest.sh
+assert_scenarios "$isolation" modules/nixos/myparcelle-ci-wsl-probe.sh modules/nixos/myparcelle-ci-wsl-canary.py
+assert_scenarios "$isolation" modules/nixos/myparcelle-ci-wsl-hold.sh docs/hosts.md
+assert_scenarios '["cold,warm,held","fetch-retry","slot2-fault","auto,autofail"]' modules/nixos/myparcelle-ci-wsl-slots.sh
+assert_scenarios '["cold,warm,held","fetch-retry","bandwidth"]' modules/nixos/myparcelle-ci-wsl-images.py
+assert_scenarios '["cold,warm,held","slot2-fault","auto,autofail","no-interop"]' modules/nixos/myparcelle-ci-wsl-auto.sh
+assert_scenarios '["auto,autofail","bandwidth","no-interop"]' modules/nixos/myparcelle-ci-wsl-report.sh
+assert_scenarios '["cold,warm,held","fetch-retry","slot2-fault","auto,autofail","bandwidth","no-interop"]' \
+  modules/nixos/myparcelle-ci-wsl-slots.sh modules/nixos/myparcelle-ci-wsl-report.sh
+assert_scenarios "$all" vars/per-machine/ci-01/wireguard-network-fleet/prefix/secret
+assert_scenarios "$isolation" pkgs/atyrode/lib/apply.sh
+assert_scenarios "$isolation" flake.lock
+assert_scenarios "$isolation" flake.lock pkgs/atyrode/lib/apply.sh docs/hosts.md
+assert_scenarios "$all" flake.lock modules/nixos/myparcelle-ci-wsl.nix
+assert_scenarios '[]' modules/nixos/myparcelle-ci-wsl-autoscale.py docs/hosts.md
+assert_scenarios '[]' checks/fleet/wsl-ci-slots-test.sh
+assert_scenarios "$all" modules/nixos/myparcelle-ci-wsl-autoscale.py modules/nixos/myparcelle-ci-wsl-control.sh
+
+all_empty="$(printf '' | bash "$classifier" --wsl-rehearsal)"
+partial_wsl="$(printf 'modules/nixos/myparcelle-ci-wsl-auto.sh' | bash "$classifier" --wsl-rehearsal)"
+if [ "$all_empty" != "scenarios=$all" ] || [ "$partial_wsl" != "scenarios=$all" ]; then
+  printf 'empty or unterminated WSL input must run every scenario; got:\n%s\n%s\n' "$all_empty" "$partial_wsl" >&2
+  exit 1
+fi

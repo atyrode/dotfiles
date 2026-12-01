@@ -1608,9 +1608,11 @@ doctor_nixpkgs_surface() {
          status:"ok",code:null,summary:$summary,remediation:null}
     | if .running == null then
         if $portable then .status = "not-applicable" | .code = "portable-profile"
-        else .status = "degraded" | .code = "running-input-unknown" end
+        else .status = "degraded" | .code = "running-input-unknown"
+          | .remediation = "run atyrode apply to place the generation record, then rerun atyrode doctor" end
       elif .main == null then
         .status = "degraded" | .code = "main-input-unknown"
+        | .remediation = "check GitHub is reachable, then rerun; or compare the two flake.lock files before treating a change as small (docs/hosts.md#upgrade-first)"
       elif .ageGapDays > .warningThresholdDays then
         .status = "degraded" | .code = "behind"
         | .summary += " (more than \(.warningThresholdDays) days behind main)"

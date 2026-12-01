@@ -2410,6 +2410,13 @@ pkgs.runCommand "check-atyrode-apply"
                  end)
         ' >/dev/null
       done
+      # Main's lock unreachable: unknown, never current.
+      rm -f "$TMPDIR/main-lock-response"
+      atyrode doctor provisioning --json | jq -e '
+        .surfaces[] | select(.id == "nixpkgs-drift")
+        | .ageGapDays == null and .main == null and .status == "degraded"
+          and .code == "main-input-unknown" and (.remediation | length > 0)
+      ' >/dev/null
     )
     rm -f "$receipt" "$TMPDIR/bin/changelog-fetch" "$TMPDIR/changelog-check-runs" "$TMPDIR/changelog-fetch-args"
     unset ATYRODE_FETCH

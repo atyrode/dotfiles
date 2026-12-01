@@ -558,8 +558,7 @@ burst_status() {
       active=$((active + 1))
     fi
   done
-  printf 'WSL burst %s: %d active slots; operator hold=%s; configured slots=%d; warm set: %s\n' "$status" "$active" "$held" "$configured" \
-    "$(cat "$warm_root/.status" 2>/dev/null || echo 'not fetched')"
+  printf 'WSL burst %s: %d active slots; operator hold=%s; configured slots=%d\n' "$status" "$active" "$held" "$configured"
 }
 
 verify_toggle_authorization() {
@@ -859,6 +858,11 @@ case ${1:-} in
     result=$(attest_result)
     [[ -z $result ]] || printf '%s\n' "$result" >&2
     plain_report "$line" "$result"
+    # The warm set (stderr, like the report): shown when a fetch left an entry
+    # missing, so the owner sees it before jobs pay for it.
+    if [[ -f $warm_root/.status ]] && grep -q '^INCOMPLETE' "$warm_root/.status"; then
+      printf 'Warm set: %s (jobs download what is missing; run: sudo ci-burst warm)\n' "$(<"$warm_root/.status")" >&2
+    fi
     ;;
   traffic-sample)
     [[ $# == 1 ]] || fail 'traffic-sample takes no arguments'

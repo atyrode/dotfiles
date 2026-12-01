@@ -17,6 +17,13 @@ job_environment() {
   export WSL_CI_IMAGES=$images_py
   WSL_CI_SKOPEO_POLICY=$(grep -o '^export WSL_CI_SKOPEO_POLICY=.*' "$(readlink -f "$(command -v ci-burst)")" | cut -d = -f 2)
   export WSL_CI_SKOPEO_POLICY
+  # The fetch seam #952 added: the same values the installed ci-burst exports.
+  local cli
+  cli=$(readlink -f "$(command -v ci-burst)")
+  WSL_CI_FETCH_UID=$(grep -o '^export WSL_CI_FETCH_UID=.*' "$cli" | cut -d = -f 2)
+  WSL_CI_FETCH_USER=$(grep -o '^export WSL_CI_FETCH_USER=.*' "$cli" | cut -d = -f 2)
+  WSL_CI_FETCH_ROOT=$(grep -o '^export WSL_CI_FETCH_ROOT=.*' "$cli" | cut -d = -f 2)
+  export WSL_CI_FETCH_UID WSL_CI_FETCH_USER WSL_CI_FETCH_ROOT
   export WSL_CI_SERVICE_IMAGES=$service_images
   WSL_CI_WARM_IMAGE=$(cat "$warm_pin_file" 2>/dev/null || :)
   export WSL_CI_WARM_IMAGE

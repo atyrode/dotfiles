@@ -563,9 +563,12 @@ the same way, and put into each slot before its runner starts:
   the retry after a failed fetch) runs `ci-burst warm --auto`, which does
   nothing while the operator hold is set or the pool is off and checks the
   Windows disk reserve first; `sudo ci-burst warm` fetches regardless.
-  `ci-burst status` ends with `warm set: ok 4/4 at ...`, `INCOMPLETE n/m ...,
-  jobs download: ...` or `not fetched`. It shares #952's bandwidth ceiling by
-  using the same fetch function, loaded into the slot's DinD and tagged `postgres:17-alpine`
+  When a fetch leaves an entry missing, `ci-burst status` adds a line to
+  stderr, `Warm set: INCOMPLETE n/m at ..., jobs download: ...` (the single
+  stdout line machine readers parse is unchanged; `<warm dir>/.status` holds the
+  last result). The fetch is #952's own: the fetch UID, its share and the
+  bandwidth guard (`fetch_guard` refuses to fetch without it),
+ loaded into the slot's DinD and tagged `postgres:17-alpine`
   and so on, so the job's own `docker pull` finds the same image ID and
   transfers only a manifest;
 - `warmImage`, the image myParcelle publishes from main (the Bun cache of its

@@ -1436,7 +1436,9 @@ doctor_osquery_surface() {
   else
     unit=osqueryd.service
     [[ "$activation" != nix-darwin ]] || unit=system/org.nixos.osqueryd
+    # ci-01 enrolls with its own credential, not the one the other machines share.
     secret_path=/run/secrets/vars/fleet-osquery/enroll-secret
+    [[ "$(resolve_host)" != ci-01 ]] || secret_path=/run/secrets/vars/fleet-osquery-ci-01/enroll-secret
     daemon="$(osquery_daemon_state "$activation")"
     secret="$(osquery_enrollment_secret_state "$(machine_key_system_root)$secret_path")"
     case "$daemon" in
@@ -1458,7 +1460,7 @@ doctor_osquery_surface() {
     else
       status=degraded code=local-health-degraded
       case "$secret" in
-        missing | not-a-file) remediation="atyrode apply places the encrypted fleet-osquery var; if it stays missing, check it with clan vars check <host>" ;;
+        missing | not-a-file) remediation="atyrode apply places the encrypted $(basename "$(dirname "$secret_path")") var; if it stays missing, check it with clan vars check <host>" ;;
         permission-unknown) remediation="inspect $secret_path with sudo; it must be a root-only regular file" ;;
         *)
           if [[ "$activation" == nix-darwin ]]; then

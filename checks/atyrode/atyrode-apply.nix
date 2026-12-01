@@ -1100,9 +1100,16 @@ pkgs.runCommand "check-atyrode-apply"
       printf 'FIXTURE_ONLY_OSQUERY_SECRET\n' > "$secret_target"
       chmod 000 "$secret_target"
       ln -s "$secret_target" "$secret_dir/enroll-secret"
-      for osquery_host in dev-01 ci-01 wsl macbook; do
+      for osquery_host in dev-01 wsl macbook; do
         osquery_probe "$osquery_host" ok running present
       done
+      # ci-01 enrolls with its own credential: the shared path does not satisfy
+      # it, its own path does.
+      osquery_probe ci-01 degraded running missing
+      ci_secret_dir="$_ATYRODE_TEST_IDENTITY_ROOT/run/secrets/vars/fleet-osquery-ci-01"
+      mkdir -p "$ci_secret_dir"
+      ln -s "$secret_target" "$ci_secret_dir/enroll-secret"
+      osquery_probe ci-01 ok running present
       chmod 000 "$secret_dir"
       osquery_probe dev-01 degraded running permission-unknown
       chmod 700 "$secret_dir"

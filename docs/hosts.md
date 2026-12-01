@@ -204,7 +204,8 @@ nothing but myParcelle's CI. It listens on SSH alone (no Caddy, no web ports;
 `modules/nixos/public-web-edge.nix` and the edge modules are `dev-01`'s) and
 carries `base`, `security` and `containers`. Because it runs pull-request code
 behind a privileged Docker-in-Docker engine, it holds only its machine key,
-runner registration token and the shared osquery enrollment credential.
+runner registration token and its own osquery enrollment credential
+(`fleet-osquery-ci-01`, not the one the other machines share).
 It holds none of the operator's shared secrets (agent broker token, session
 archive, custody keys), no Git identity, and no place on the fleet overlay;
 it is reached at its public name over SSH.
@@ -376,8 +377,10 @@ random identifier, so it does not collide with the Windows host. No
 Orbit/fleetd, agent auto-updates, extensions, carving (including the SQL
 function), Fleet scripts, MDM, software deployment, or usage analytics are
 used. The disabled tables include HTTP clients, file carving and YARA, cloud
-metadata and active Wi-Fi scans, file hashing, plist and Augeas parsers, and
-process environments. The `file` table stays enabled because Fleet's software
+metadata and active Wi-Fi scans, file hashing, plist and Augeas parsers,
+Docker containers, their environments (which carry CI secrets) and processes
+(command lines), process environments, shell history, PowerShell script events
+and the Windows event log (script and command content). The `file` table stays enabled because Fleet's software
 inventory depends on it; it returns path metadata, never file contents. This
 limits the query surface; inventory and query results can still contain
 sensitive host data.

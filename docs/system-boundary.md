@@ -77,6 +77,10 @@ Administrator terminal to verify or reconcile either protected service; the
 elevated phase also [installs the osquery credential](secrets.md#windows-automatic-placement)
 from the guest.
 
+The same elevated phase also places the attestation's
+[firewall rule](#the-attestations-windows-firewall-rule); unelevated, it is
+reported as not checked.
+
 The guest switch and native reconciliation are separate. Nix generations can
 roll back the WSL guest; they cannot roll back Windows state. A failed Windows
 phase therefore reports the exact
@@ -161,7 +165,11 @@ ssh -F /dev/null -6 -T -i ~/.ssh/atyrode-wsl-ci-toggle -o IdentitiesOnly=yes \
 
 Replace `status` with exactly `on` or `off` when authorized. There is no shell,
 PTY, forwarding, or remote attestation verb. The command and any refusal are
-logged under `ci-burst-remote` in the WSL journal. Follow the local
+logged under `ci-burst-remote` in the WSL journal. The toggle's sshd session opens no logind session (`pam_systemd` is off for
+`sshd`, which admits only this account), so a request answers without waiting
+for a user manager, and its login shell is `dash`, which reads no system shell init
+(that init calls Windows interop and can block); `checks.<system>.wsl-ci-toggle-ssh` runs the real endpoint
+in a VM and requires an answer within 15 s. Follow the local
 [apply and attestation procedure](hosts.md#wsl-ci-apply-and-attest) after a verifier-policy change.
 Attestation binds native TCP/UDP canaries only on the WSL virtual switch
 and uses a disposable guest namespace for LAN/overlay/metadata controls; it
@@ -171,6 +179,52 @@ Only the final `OK` confirms the attestation passed and burst remained off.
 Never arm the dev-01 controller on a partial result. After a successful
 attestation and hold release, `on` reports `WSL burst on: 3 slots` if
 resources still fit; `off` returns after drain.
+
+#### The attestation's Windows firewall rule
+
+The native canary is a positive control: the guest must reach the TCP and UDP
+listeners that `powershell.exe` hosts on the WSL switch, or attestation fails
+(`windows4` and `windows6` in `myparcelle-ci-wsl-control.sh`, which also
+requires both protocols' listener counters to move). Windows Defender Firewall
+blocks an application with no matching rule and asks the user once; accepting
+leaves an app-wide inbound Allow rule for `powershell.exe`, and cancelling
+leaves a Block rule that would fail every later attestation. A non-elevated
+process cannot add a rule, so the elevated Windows phase of `atyrode apply wsl`
+(the same phase and interop path that places the osquery credential) reconciles
+two rules, one per protocol, named `Atyrode WSL CI attestation canary (TCP)`
+and `(UDP)`, group `atyrode`:
+
+- inbound Allow for `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`
+  only, local port `45938` only (`attestationPort` in
+  [`fleet/machines/wsl/address.nix`](../fleet/machines/wsl/address.nix));
+- remote address `LocalSubnet`, a keyword Windows re-evaluates, so the rule
+  needs no change when the NAT subnet changes; every profile, edge traversal
+  blocked. There is no interface filter: the firewall stores one by adapter
+  identity, which WSL recreates at each Windows boot, so the rule is stable
+  across reboots by construction.
+
+The same elevated apply removes the inbound rules named
+`Windows PowerShell 5.1` whose program is that `powershell.exe` (the Allow and the
+Block the Windows prompt creates) and no other rule. An unelevated apply or plan only
+reports them. If the guest cannot reach the canary, the verifier says to run an
+elevated `atyrode apply wsl`.
+
+The rule is not what keeps the LAN out. The canary binds only the WSL gateway
+and the vEthernet link-local address
+(`myparcelle-ci-wsl-attest-native.ps1`, the `IPEndPoint` of each
+`TcpListener` and `UdpClient`) and aborts when any active non-WSL interface has
+weak-host receive enabled (the `$weakReceive` check), so nothing listens on a LAN
+address and a LAN host cannot reach the gateway address.
+
+Residual risk: any other PowerShell process on the PC that listens on port
+`45938` on all addresses would be reachable from the local subnets (the LAN) while
+the rule exists, never from beyond them. Job slots are blocked from the WSL side
+by the guest's destination deny. Fleet's inbound scripting-host policy needs an
+exception for exactly these two rules.
+
+If the Windows Firewall prompt ever appears for PowerShell, choose **Cancel**,
+not **Allow access**, then run an elevated `atyrode apply wsl`: it removes the
+rules the prompt created and restores the managed ones.
 
 The dev-01 `myparcelle-wsl-autoscale.timer` checks about every two minutes.
 After three consecutive observations of all four dedicated shared runners

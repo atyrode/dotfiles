@@ -250,17 +250,26 @@ Apply reconciles [declared plain-OMP settings](agent-tools.md#declared-plain-omp
 and [Tern settings and the pinned quota plugin](tern-workspace.md#shared-desktop-settings-and-quota-widget)
 using the selected closure after activation. Bare rebuilds and Home Manager
 activation do not write these settings. `--dry-run` and `--preview-json`
-show the changes without writing; `atyrode windows plan` previews the same
-changes for native Tern as part of the Windows plan.
+show the changes without writing, regardless of `--settings`;
+`atyrode windows plan` previews the same changes for native Tern.
 
 Each changed key shows its live and declared values, including missing keys,
 except that arrays on both sides show only removed and added entries or
 report a reorder. The Tern plugin entry is one row. On a terminal, apply
 asks once before writing these changes: press Enter or `y` to accept, or `n`
 to leave them alone. Skipping is not an error and creates no saved exception:
-the changes will appear on the next apply. Without a terminal, apply writes the declared
-values and lists what it overwrote. Malformed or read-only settings fail the
-settings step without replacing the file.
+the changes will appear on the next apply. Without a terminal, apply writes
+the declared values and lists what it overwrote.
+
+- `--settings declared` writes the declared values without asking, even at a
+  terminal.
+- `--settings keep` leaves live settings in place, lists each difference,
+  and continues with the remaining steps. It also keeps native Tern settings
+  on WSL; it does not skip other native Windows work.
+
+If `--preview-json` shows non-empty `settingsChanges` unrelated to the work,
+use `--settings keep` and report those differences to the operator. Malformed
+or read-only settings fail the settings step without replacing the file.
 
 The obsolete `$XDG_STATE_HOME/atyrode/omp-plain-seed` and
 `$XDG_STATE_HOME/atyrode/tern-seed` directories (default state root:
@@ -379,7 +388,13 @@ embedded personal policy first, then live host/platform/capabilities, fleet
 roster, authenticated CLI accounts and login commands, readable clan-var names
 and paths. `context [show] --json` retains the public inventory fields, including
 `schemaVersion`, `command`, `generatedAt`, `revision`, `target`, `host`, `fleet`,
-`authentication`, `secrets`, `cloneRoot` and `dotfilesCheckout`.
+`authentication`, `secrets`, `cloneRoot`, `dotfilesCheckout` and `nixpkgsDrift`.
+The drift entry compares the running generation's nixpkgs lock (via
+`/etc/atyrode/declared-inputs.json`) with the public lock on `main` (a read
+bounded to 20 seconds). The input revisions and UTC dates are independent of
+the invoking CLI revision. A positive `ageGapDays` means the host is behind;
+missing inputs and unavailable comparisons are `null`. The doctor's matching
+`nixpkgs-drift` warning points to the [upgrade-first rule](hosts.md#upgrade-first).
 Neither form prints secret values or writes the startup file. Authentication
 checks may contact providers: GitHub status is bounded to 10 seconds, and Clever
 status/profile to at most two calls of 15 seconds each. This is diagnostic

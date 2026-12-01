@@ -89,7 +89,8 @@ def blob_path(root, value):
 
 def open_blob(path, limit):
     """Open a regular file without following a symlink, within a size cap."""
-    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    # Open without waiting for a writer if the path names a FIFO.
+    descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
     info = os.fstat(descriptor)
     if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
         os.close(descriptor)

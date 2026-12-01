@@ -106,11 +106,18 @@ fi
 [ "$#" -gt 0 ] || fail 'no network canaries configured'
 for tool in bash curl grep timeout; do command -v "$tool" >/dev/null || fail "missing $tool"; done
 command -v dd >/dev/null || fail 'missing datagram reader'
+# Only the native Windows canaries sit behind a Windows firewall rule that the
+# elevated Windows phase of `atyrode apply wsl` places.
+blocked_hint() {
+  case $1 in
+    windows*) printf '; if Windows Defender Firewall blocks it, run an elevated atyrode apply wsl' ;;
+  esac
+}
 check_tcp() {
   name=$1 address=$2 port=$3 endpoint=$4
   if [ "$mode" = positive ]; then
     response=$(curl -q --noproxy '*' --connect-timeout 2 --max-time 4 -fsS "http://$endpoint/") ||
-      fail "$name TCP canary is not reachable from the host"
+      fail "$name TCP canary is not reachable from the host$(blocked_hint "$name")"
     [ "$response" = "$name" ] || fail "$name TCP canary returned the wrong tag"
   elif timeout 4 bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$address" "$port" >/dev/null 2>&1; then
     fail "$name accepted TCP"
@@ -129,7 +136,7 @@ check_udp() {
     ' _ "$address" "$port" "$name" >/dev/null 2>&1; then
     [ "$mode" = positive ] || fail "$name accepted UDP"
   elif [ "$mode" = positive ]; then
-    fail "$name UDP canary is not reachable from the host"
+    fail "$name UDP canary is not reachable from the host$(blocked_hint "$name")"
   fi
 }
 checks=

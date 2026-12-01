@@ -105,11 +105,23 @@ settings_dialog() {
   return 1
 }
 
-settings_confirm() { # change array
+settings_confirm() { # change array [declared|keep]
   if [[ "$1" == '[]' ]]; then
     printf 'Declared settings are in place.\n' >&2
     return 0
   fi
+  case "${2:-}" in
+    keep)
+      printf 'Live settings kept; differences left in place:\n' >&2
+      settings_print_changes "$1"
+      return 1
+      ;;
+    declared)
+      printf 'Applying declared settings:\n' >&2
+      settings_print_changes "$1"
+      return 0
+      ;;
+  esac
   if ! interactive; then
     printf 'Applying declared settings (no terminal):\n' >&2
     settings_print_changes "$1"
@@ -166,7 +178,7 @@ settings_bootstrap() {
 
 apply_config() {
   local requested="" repo="" ref="" git_auth_mode="${ATYRODE_GIT_AUTH_MODE:-}" plan=0 dry=0 json=0 preview_json=0 restart=0
-  local expected_disruption="" acknowledge_ssh_removal="" candidate_path=""
+  local expected_disruption="" acknowledge_ssh_removal="" candidate_path="" settings_mode=""
   local -a scopes=()
   # Activation can succeed while a state apply owns is left unconverged. That
   # is not a clean apply, so it is carried to the exit code rather than being
@@ -216,6 +228,13 @@ apply_config() {
       --restart-shell)
         restart=1
         shift
+        ;;
+      --settings)
+        case "${2:-}" in
+          declared | keep) settings_mode="$2" ;;
+          *) die "$EX_USAGE" "--settings requires declared or keep" ;;
+        esac
+        shift 2
         ;;
       --expected-disruption)
         [[ $# -ge 2 ]] || die "$EX_USAGE" "--expected-disruption requires the fingerprint of a previewed disruption report"
@@ -497,7 +516,7 @@ apply_config() {
       planned+=("Record $host as the activated host.")
       planned+=("Apply the declared OMP and Tern settings.")
       [[ "$activation" != nixos-wsl ]] ||
-        planned+=("Reconcile native Windows packages, osquery and the reserved Tern tunnel.")
+        planned+=("Reconcile native Windows packages, osquery, firewall rules and the reserved Tern tunnel.")
       planned+=("Converge the account login shell.")
       planned+=("Arm the hourly archive timer.")
       planned+=("Review the provisioning surfaces this machine declares.")
@@ -807,7 +826,7 @@ apply_config() {
   local settings_declined=0
   if [[ "${#settings_programs[@]}" != 0 || "$native_settings" != null ]]; then
     if [[ "$settings_changes" != '[]' || "$settings_failed" == 0 ]]; then
-      if settings_confirm "$settings_changes"; then
+      if settings_confirm "$settings_changes" "$settings_mode"; then
         settings_apply
         windows_settings_expected="$(jq -r 'select((.changes // []) | length > 0) | .fingerprint' <<<"$native_settings")"
       else
@@ -819,7 +838,11 @@ apply_config() {
     step_fail 'one or more settings files could not be reconciled; see the warning above'
     apply_status="$EX_UNAVAILABLE"
   elif [[ "$settings_declined" == 1 ]]; then
-    step_skip 'settings changes declined'
+    if [[ "$settings_mode" == keep ]]; then
+      step_ok 'live settings kept'
+    else
+      step_skip 'settings changes declined'
+    fi
   elif [[ "${#settings_programs[@]}" == 0 && "$native_settings" == null ]]; then
     step_skip 'no settings commands in the selected closure'
   else
@@ -827,7 +850,7 @@ apply_config() {
   fi
   if [[ "$activation" == nixos-wsl ]]; then
     local windows_result windows_status=0
-    step_begin 'Reconcile native Windows packages, osquery and the reserved Tern tunnel'
+    step_begin 'Reconcile native Windows packages, osquery, firewall rules and the reserved Tern tunnel'
     step_why 'native Windows state is not covered by a Nix generation or rollback'
     windows_result="$("$windows_cli" windows apply "$host" --json --expect "$windows_settings_expected")" || windows_status=$?
     if ! jq -e '.tunnel | type == "object"' <<<"$windows_result" >/dev/null 2>&1; then
@@ -852,6 +875,8 @@ apply_config() {
         step_skip "$(windows_tunnel_skip_note)"
       elif jq -e '.osquery.status == "inspect" or .osquery.status == "missing-secret"' <<<"$windows_result" >/dev/null; then
         step_skip 'native osquery was not verified; see the Windows plan above'
+      elif jq -e '.firewall.status == "inspect"' <<<"$windows_result" >/dev/null; then
+        step_skip 'the attestation firewall rules were not verified; see the Windows plan above'
       else
         step_ok
       fi

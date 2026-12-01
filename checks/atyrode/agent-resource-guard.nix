@@ -106,10 +106,6 @@ pkgs.runCommand "check-agent-resource-guard" { } ''
   test ${if linuxEarlyoomService.Service ? OOMScoreAdjust then "1" else "0"} = 0
   test ${lib.escapeShellArg (lib.concatStringsSep " " linuxEarlyoomService.Install.WantedBy)} = 'default.target'
 
-  # dev-01 is where the guard fires on swap that does not exist (#955): it
-  # runs the guard above, with a zram device of 25% of RAM and the
-  # four swap-on-zram sysctl values. zram-generator (what zramSwap enables)
-  # supplies the setup unit and the config that makes the device at activation.
   # One host-wide guard on dev-01: the standard NixOS system service (it
   # signals any owner's process, so nixbld builders and CI containers are
   # reachable), with the user-level one off there and unchanged elsewhere. No
@@ -123,7 +119,7 @@ pkgs.runCommand "check-agent-resource-guard" { } ''
   test ${
     if lib.any (name: nixosConfigs.${name}.config.services.earlyoom.enable) otherHosts then "1" else "0"
   } = 0
-  grep -Fq earlyoom ${../../fleet/service-protection.json} && false
+  if grep -Fq earlyoom ${../../fleet/service-protection.json}; then exit 1; fi
   devArgs=${devArgs}
   grep -Fq -- '-m15' "$devArgs"
   grep -Fq -- '-s20' "$devArgs"
@@ -132,7 +128,7 @@ pkgs.runCommand "check-agent-resource-guard" { } ''
   grep -Fq -- '--ignore-root-user' "$devArgs"
   # Under --sort-by-rss --avoid is only a 3 GiB size bias, which protects
   # nothing against a 9 GiB harness: state owners must be --ignore.
-  grep -Fq -- '--avoid' "$devArgs" && false
+  if grep -Fq -- '--avoid' "$devArgs"; then exit 1; fi
   sysIgnore=$(sed -n "s/.*--ignore '\([^']*\)'.*/\1/p" "$devArgs")
   sysPrefer=$(sed -n "s/.*--prefer '\([^']*\)'.*/\1/p" "$devArgs")
   test -n "$sysIgnore"
@@ -143,38 +139,17 @@ pkgs.runCommand "check-agent-resource-guard" { } ''
   done
   # Session anchors and the machine services a root guard could now reach.
   for protected in omp sshd sshd-session systemd systemd-journal systemd-logind dbus-daemon dbus-broker \
-    zsh tmux 'tmux: server' tern dockerd containerd containerd-shim rootlesskit slirp4netns caddy; do
+    zsh tmux 'tmux: server' tern dockerd containerd containerd-shim rootlesskit slirp4netns caddy nsncd; do
     grep -Eq -- "$sysIgnore" <<<"$protected"
-    grep -Eq -- "$sysPrefer" <<<"$protected" && false
+    if grep -Eq -- "$sysPrefer" <<<"$protected"; then exit 1; fi
   done
   # Whole-name anchoring: the daemon is not the client, and a similarly named
   # worker is not a harness.
-  grep -Eq -- "$sysPrefer" <<<"nix-daemon" && false
-  grep -Eq -- "$sysIgnore" <<<"node" && false
+  if grep -Eq -- "$sysPrefer" <<<"nix-daemon"; then exit 1; fi
+  if grep -Eq -- "$sysIgnore" <<<"node"; then exit 1; fi
 
-  # dev-01 is where the guard fires on swap that does not exist (#955): it
-  # runs the guard above, with a zram device of 25% of RAM and the
-  # four swap-on-zram sysctl values. zram-generator (what zramSwap enables)
-  # supplies the setup unit and the config that makes the device at activation.
-  # One host-wide guard on dev-01: the standard NixOS system service (it
-  # signals any owner's process, so nixbld builders and CI containers are
-  # reachable), with the user-level one off there and unchanged elsewhere. No
-  # notifications or hook, and not a protected service for the disruption
-  # preview: stopping the user unit and starting this one is a plain unit change.
-  test ${if devConfig.services.earlyoom.enable then "1" else "0"} = 1
-  test ${if devConfig.services.earlyoom.enableNotifications then "1" else "0"} = 0
-  test ${if devConfig.services.earlyoom.killHook == null then "1" else "0"} = 1
-  test ${if userGuardOn "dev-01" then "1" else "0"} = 0
-  test ${if userGuardOn "wsl" then "1" else "0"} = 1
-  test ${
-    if lib.any (name: nixosConfigs.${name}.config.services.earlyoom.enable) otherHosts then "1" else "0"
-  } = 0
-  grep -Fq earlyoom ${../../fleet/service-protection.json} && false
-  devArgs=${devArgs}
-  grep -Fq -- '-m15' "$devArgs"
-  grep -Fq -- '-s20' "$devArgs"
-  grep -Fq -- '--sort-by-rss' "$devArgs"
-  grep -Fq -- '--avoid' "$devArgs" && false
+  # zram-generator supplies the setup unit and config that create dev-01's
+  # swap device at activation.
   test ${lib.escapeShellArg (builtins.toJSON zramFields)} = '{"algorithm":"zstd","enable":true,"memoryPercent":25,"priority":5}'
   test ${lib.escapeShellArg (builtins.toJSON (lib.getAttrs (lib.attrNames expectedSysctl) devSysctl))} = ${lib.escapeShellArg (builtins.toJSON expectedSysctl)}
   test ${lib.escapeShellArg (builtins.toJSON devConfig.services.zram-generator.settings)} = '{"zram0":{"compression-algorithm":"zstd","swap-priority":5,"zram-size":"25 / 100 * ram"}}'

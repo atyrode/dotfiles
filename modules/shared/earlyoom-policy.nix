@@ -50,10 +50,11 @@
 #
 # Policy. An `omp` session holds conversation state and in-flight edits that
 # nothing can reconstruct, and the terminal and machine infrastructure around
-# it anchors even more of it: tmux, sshd, shells, systemd and its helpers, the
+# it anchors even more of it: tmux, sshd, zsh, systemd and its helpers, the
 # D-Bus daemons, the container engines (`dockerd`, `containerd`, `rootlesskit`,
 # `slirp4netns`: the repo's own service protection already treats both docker
-# units as protected) and the web edge (`caddy`) are ignored. `tern` is the
+# units as protected), the web edge (`caddy`) and the name service cache
+# (`nsncd`, which runs as `nscd`, not root) are ignored. `tern` is the
 # daemon every `omp` session's shell hangs off, the role tmux plays elsewhere:
 # stopping it disconnects them all. `sshd-session` is the per-login SSH process
 # of current OpenSSH. The harness's helper processes whose comm differs
@@ -78,7 +79,7 @@
 # (they start at oom_score_adj 200, daemon-launched builders at 0), which keeps
 # that from happening. A host where that matters moves to the system guard.
 let
-  systemIgnore = "^(sshd|sshd-session|systemd.*|dbus.*|zsh|tmux.*|omp|tern|dockerd|containerd.*|rootlesskit|slirp4netns|caddy)$";
+  systemIgnore = "^(sshd|sshd-session|systemd.*|dbus.*|zsh|tmux.*|omp|tern|dockerd|containerd.*|rootlesskit|slirp4netns|caddy|nsncd)$";
   systemPrefer = "^(bun|node|chrome|chromium|MainThread|nix|qemu-system-.*)$";
 in
 {

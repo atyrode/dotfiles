@@ -133,8 +133,8 @@ let
     add rule inet myparcelle_ci_wsl output ct mark and ${ciMark} == ${ciMark} counter name pool_up
     add rule inet myparcelle_ci_wsl input ct mark and ${ciMark} == ${ciMark} limit name "bandwidth_down" counter name pool_down_dropped drop
     add rule inet myparcelle_ci_wsl input ct mark and ${ciMark} == ${ciMark} counter name pool_down
-    add rule inet myparcelle_ci_wsl output meta skuid ${toString uid} meta nfproto ipv6 goto deny
-    add rule inet myparcelle_ci_wsl output meta skuid ${toString uid} ip daddr { ${
+    add rule inet myparcelle_ci_wsl output meta skuid { ${toString uid}, ${toString fetchUid} } meta nfproto ipv6 goto deny
+    add rule inet myparcelle_ci_wsl output meta skuid { ${toString uid}, ${toString fetchUid} } ip daddr { ${
       lib.concatStringsSep ", " (
         blockedJobIPv4
         ++ [
@@ -437,6 +437,7 @@ let
       export WSL_CI_DOWN_MBIT=${toString config.services.myparcelle-ci-wsl.bandwidthMbit}
       export WSL_CI_UP_MBIT=${toString config.services.myparcelle-ci-wsl.uploadMbit}
       export WSL_CI_IMAGES=${./myparcelle-ci-wsl-images.py}
+      export WSL_CI_FETCH_RESOLV_CONF=${engineRoot}/etc/resolv.conf
       export WSL_CI_SKOPEO_POLICY=${skopeoPolicy}
       export WSL_CI_SERVICE_IMAGES=${lib.escapeShellArg (lib.concatStringsSep "\n" serviceImages)}
       export WSL_CI_WARM_IMAGE=${lib.escapeShellArg (if warmImage == null then "" else warmImage)}
@@ -587,7 +588,10 @@ in
   users.users.${remoteOperator} = {
     isSystemUser = true;
     group = remoteOperator;
-    shell = pkgs.bash;
+    # sshd runs the forced command as `$SHELL -c`. Bash would read the system
+    # shell init (NixOS' /etc/bashrc), which calls Windows interop and can block
+    # the request; dash reads no rc file for `-c`.
+    shell = pkgs.dash;
     openssh.authorizedKeys.keys = [
       ''restrict,from="${controllerAddress}/128",command="${remoteCommand}" ${remotePublicKey}''
     ];
@@ -616,6 +620,13 @@ in
       ForceCommand = remoteCommand;
     };
   };
+  # The toggle runs one forced command with no TTY: it needs no logind session.
+  # With pam_systemd, every request first waits for logind to start the
+  # non-lingering toggle account's user manager (user@UID.service), which the
+  # command never uses; the answer arrives only after the client gives up.
+  # sshd admits only the toggle account (AllowUsers), so no other login loses
+  # a session.
+  security.pam.services.sshd.startSession = lib.mkForce false;
   # WSL disables the standard firewall and udev-backed device units. Bind
   # sshd to the WireGuard service and a standalone ingress rule instead.
   systemd.services.sshd = {

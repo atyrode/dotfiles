@@ -802,6 +802,21 @@ verify() {
   ((tcp_after - tcp_before >= ${#reachable[@]} && udp_after - udp_before >= ${#reachable[@]})) ||
     fail 'the host deny chain counted fewer TCP and UDP denials than canaries'
   check_canary_stats 'CI UID' "$stats" "${reachable[@]}" || exit 1
+  # The unprivileged image-fetch UID gets the same destination denies.
+  nft flush set inet myparcelle_ci_wsl denied4
+  nft flush set inet myparcelle_ci_wsl denied6
+  read -r tcp_before udp_before < <(deny_packets)
+  runuser -u "$WSL_CI_FETCH_USER" -- bash "$probe" --network-only "${reachable[@]}"
+  read -r tcp_after udp_after < <(deny_packets)
+  for item in "${reachable[@]}"; do
+    read -r tcp_denied udp_denied < <(target_denials "$item") || fail "cannot read the deny counters of ${item%%=*}"
+    ((tcp_denied > 0 && udp_denied > 0)) ||
+      fail "${item%%=*} TCP and UDP from the fetch UID did not each increment its host deny counter"
+    printf 'PASS: %s fetch UID host egress counters (TCP %d, UDP %d denied)\n' "${item%%=*}" "$tcp_denied" "$udp_denied"
+  done
+  ((tcp_after - tcp_before >= ${#reachable[@]} && udp_after - udp_before >= ${#reachable[@]})) ||
+    fail 'the host deny chain counted fewer TCP and UDP denials from the fetch UID than canaries'
+  check_canary_stats 'fetch UID' "$stats" "${reachable[@]}" || exit 1
   prepare_store
   verify_toggle_authorization
   printf 'TIME: host checks took %ds (budget %ds)\n' "$((SECONDS - started))" "$WSL_CI_ATTEST_HOST_SECONDS"

@@ -55,6 +55,18 @@ let
   ownerNew = serviceGeneration "owner-new" "docker" "/nix/store/fixture-docker-1.0/bin/dockerd --new";
   scopedOld = serviceGeneration "scoped-old" "caddy" "/nix/store/fixture-caddy-1.0/bin/caddy --old";
   scopedNew = serviceGeneration "scoped-new" "caddy" "/nix/store/fixture-caddy-1.0/bin/caddy --new";
+  olderFlake = pkgs.writeTextDir "flake.lock" (
+    builtins.toJSON {
+      root = "root";
+      nodes = {
+        root.inputs.nixpkgs = "nixpkgs";
+        nixpkgs.locked = {
+          rev = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+          lastModified = 1704067200;
+        };
+      };
+    }
+  );
   unknownCandidate = pkgs.runCommand "fixture-unknown-generation" { } ''mkdir "$out"'';
   # Another refusal alongside the protected restart: an unreadable owner claim.
   ownerUnknownNew = pkgs.runCommand "owner-unknown-new-home-manager-generation" { } ''
@@ -291,6 +303,10 @@ pkgs.runCommand "check-atyrode-apply"
     atyrode capabilities list --json | jq -e 'all(.[]; .active | not)' >/dev/null
     mv "$TMPDIR/host.json" "$XDG_CONFIG_HOME/atyrode/host.json"
     atyrode doctor host --json | jq -e '.ok and .registered.id == "development-x86_64-linux"' >/dev/null
+    # Findings exit 69 with a complete report; the combined one reads `tools`,
+    # a top-level array, beside the object families.
+    combined="$(atyrode doctor --json)" || [[ "$?" == 69 ]]
+    jq -e '(.ok | type == "boolean") and (.tools | type == "array") and (.host != null)' <<<"$combined" >/dev/null
     tools="$(atyrode doctor tools --json || true)"
     jq -e '
       any(.[]; .name == "OMP"
@@ -1267,7 +1283,7 @@ pkgs.runCommand "check-atyrode-apply"
     grep -F -- '--dry' "$TMPDIR/nh-args" >/dev/null
     test "$(cat "$XDG_STATE_HOME/atyrode/dotfiles-config")" = sentinel
 
-    preview="$(atyrode apply --repo "$HOME/nix-dotfiles" --preview-json 2>"$TMPDIR/preview.err")"
+    preview="$(atyrode apply --repo "$HOME/nix-dotfiles" --preview-json --settings keep 2>"$TMPDIR/preview.err")"
     jq -e '
       .schemaVersion == 1
       and .host == "development-x86_64-linux"
@@ -1285,6 +1301,14 @@ pkgs.runCommand "check-atyrode-apply"
     ' <<< "$preview" >/dev/null
     test "$(cat "$XDG_STATE_HOME/atyrode/dotfiles-config")" = sentinel
     grep -qE '^\$ env LC_ALL=C.UTF-8 .*nh home switch .* --dry$' "$TMPDIR/preview.err"
+
+    for settings_arg in "" invalid; do
+      settings_status=0
+      atyrode apply --settings ''${settings_arg:+"$settings_arg"} >"$TMPDIR/settings-usage.out" 2>"$TMPDIR/settings-usage.err" ||
+        settings_status=$?
+      test "$settings_status" = 64
+      grep -Fx 'atyrode: --settings requires declared or keep' "$TMPDIR/settings-usage.err"
+    done
 
     # Package-version output cannot authorize a service restart. These real
     # command-boundary cases inspect different immutable generation trees.
@@ -1897,6 +1921,16 @@ pkgs.runCommand "check-atyrode-apply"
       if [[ "$status" == permission ]]; then exit 1; fi
       exit 0
     fi
+    if [[ "$1" == /nix/store/*/libexec/atyrode/windows/wsl-ci-firewall.ps1 ]]; then
+      status="''${FIREWALL_STATUS:-configured}"
+      if [[ "$2" == Apply ]]; then
+        [[ "$status" == change ]]
+        printf 'Apply\n' >> "$TMPDIR/firewall.log"
+        status=configured
+      fi
+      jq -nc --arg status "$status" '{status:$status,detail:$status}'
+      exit 0
+    fi
     [[ "$1" == /nix/store/*/libexec/atyrode/windows/tern-tunnel.exe ]]
     expectedKey='${builtins.toJSON ternWorkspace.peers.windows.publicKey}'
     if [[ "$1" == '${mismatchedWslLauncher}/libexec/atyrode/windows/tern-tunnel.exe' ]]; then
@@ -2203,7 +2237,7 @@ pkgs.runCommand "check-atyrode-apply"
 
     # Both human-readable paths pass an intact settings report to the renderer.
     rm -f "$TMPDIR/native-tern-settings" "$TMPDIR/nh-activations"
-    atyrode apply wsl --repo "$HOME/nix-dotfiles" --dry-run \
+    atyrode apply wsl --repo "$HOME/nix-dotfiles" --dry-run --settings declared \
       >"$TMPDIR/wsl-dry-human.out" 2>"$TMPDIR/wsl-dry-human.err"
     grep -qF 'Tern settings: 1 pending' "$TMPDIR/wsl-dry-human.out"
     grep -qF '[Windows Tern] theme: (absent) -> "Dark"' "$TMPDIR/wsl-dry-human.err"
@@ -2313,6 +2347,8 @@ pkgs.runCommand "check-atyrode-apply"
         printf '%s\n' '{"status":"ahead","ahead_by":2,"commits":[{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","commit":{"message":"feat(atyrode): the shell reads main\n\nbody"}},{"sha":"feedfacefeedfacefeedfacefeedfacefeedface","commit":{"message":"fix: retain preview ingress"}}]}' ;;
       *'/commits/feedfacefeedfacefeedfacefeedfacefeedface/check-runs')
         cat "$TMPDIR/changelog-check-runs" ;;
+      *'/contents/flake.lock?ref=main')
+        cat "$TMPDIR/main-lock-response" ;;
       *) exit 22 ;;
     esac
     EOF
@@ -2373,8 +2409,40 @@ pkgs.runCommand "check-atyrode-apply"
     grep -qF 'development build' "$TMPDIR/changelog-dev.err"
     test ! -e "$TMPDIR/nh-activations"
     test ! -e "$TMPDIR/nh-args"
+
+    # The upgrade-first advisory starts after 30 UTC calendar days, not at 30.
+    (
+      export ATYRODE_HOST=dev-01
+      export _ATYRODE_TEST_IDENTITY_ROOT="$TMPDIR/drift-root"
+      mkdir -p "$_ATYRODE_TEST_IDENTITY_ROOT/etc/atyrode"
+      jq -nc --arg flake ${olderFlake} '{$flake}' \
+        > "$_ATYRODE_TEST_IDENTITY_ROOT/etc/atyrode/declared-inputs.json"
+      for gap in 30 31; do
+        jq -c --argjson gap "$gap" '
+          .nodes.nixpkgs.locked |= (.rev = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            | .lastModified += ($gap * 86400))
+          | {content:(tojson | @base64 | [scan(".{1,60}")] | join("\n"))}
+        ' ${olderFlake}/flake.lock > "$TMPDIR/main-lock-response"
+        atyrode doctor provisioning --json | jq -e --argjson gap "$gap" '
+          .surfaces[] | select(.id == "nixpkgs-drift")
+          | .ageGapDays == $gap and .warningThresholdDays == 30
+            and (if $gap == 30 then .status == "ok" and .code == null
+                 else .status == "degraded" and .code == "behind"
+                   and (.remediation | contains("upgrade separately"))
+                 end)
+        ' >/dev/null
+      done
+      # Main's lock unreachable: unknown, never current.
+      rm -f "$TMPDIR/main-lock-response"
+      atyrode doctor provisioning --json | jq -e '
+        .surfaces[] | select(.id == "nixpkgs-drift")
+        | .ageGapDays == null and .main == null and .status == "degraded"
+          and .code == "main-input-unknown" and (.remediation | length > 0)
+      ' >/dev/null
+    )
     rm -f "$receipt" "$TMPDIR/bin/changelog-fetch" "$TMPDIR/changelog-check-runs" "$TMPDIR/changelog-fetch-args"
     unset ATYRODE_FETCH
+    rm -f "$TMPDIR/main-lock-response"
     # After the switch, the review names the host apply switched. The id
     # recorded under ~/.config is a Home Manager file that NixOS relinks from
     # a unit the activation only restarts; a stale one (here: the name the
@@ -2434,6 +2502,21 @@ pkgs.runCommand "check-atyrode-apply"
     jq -e '(.ready | not) and (.canApply | not) and .osquery.status == "permission"' <<<"$report" >/dev/null
     test ! -e "$WINGET_STATE/osquery"
     test ! -e "$TMPDIR/osquery.log"
+
+    # The attestation's firewall rules are placed once by an elevated apply, an
+    # unelevated terminal only reports them, and a refused change fails it.
+    FIREWALL_STATUS=change atyrode windows plan wsl | grep -F 'attestation firewall rules: change'
+    test ! -e "$TMPDIR/firewall.log"
+    report="$(FIREWALL_STATUS=change atyrode windows apply wsl --json)"
+    jq -e '.nativeConverged and .firewall.status == "configured"' <<<"$report" >/dev/null
+    test "$(wc -l < "$TMPDIR/firewall.log")" -eq 1
+    report="$(FIREWALL_STATUS=inspect atyrode windows apply wsl --json)"
+    jq -e '.nativeConverged and (.converged | not) and .firewall.status == "inspect"' <<<"$report" >/dev/null
+    firewall_status=0
+    report="$(FIREWALL_STATUS=blocked atyrode windows apply wsl --json)" || firewall_status=$?
+    test "$firewall_status" = 70
+    jq -e '(.nativeConverged | not) and .firewall.status == "blocked"' <<<"$report" >/dev/null
+    test "$(wc -l < "$TMPDIR/firewall.log")" -eq 1
 
     report="$(OSQUERY_FRESH=1 atyrode windows plan wsl --json)"
     jq -e '.canApply and .changes == 1 and .osquery.status == "missing"' <<<"$report" >/dev/null
@@ -2723,6 +2806,7 @@ pkgs.runCommand "check-atyrode-apply"
       atyrode windows apply wsl --json > "$TMPDIR/windows-recovered-path.out"
     jq -e '.nativeConverged and .settings.status == "readable" and .settings.mode == "apply"' \
       "$TMPDIR/windows-recovered-path.out" >/dev/null
+    rm -f "$TMPDIR/native-tern-settings"
     : > "$TMPDIR/sudo-bin/sudo.log"
     : > "$WINGET_LOG"
     : > "$TUNNEL_LOG"
@@ -2734,7 +2818,7 @@ pkgs.runCommand "check-atyrode-apply"
       _ATYRODE_TEST_SYSTEMD_AVAILABLE=1 \
       ATYRODE_SYSTEMD_RUN="$TMPDIR/bin/fake-systemd-run" \
       ATYRODE_SYSTEMCTL="$TMPDIR/bin/fake-systemctl" \
-      atyrode apply --repo "$HOME/nix-dotfiles" --json \
+      atyrode apply --repo "$HOME/nix-dotfiles" --json --settings keep \
       > "$TMPDIR/wsl-path.out" 2> "$TMPDIR/wsl-path.err"
     wsl_path_status="$?"
     set -e
@@ -2746,7 +2830,19 @@ pkgs.runCommand "check-atyrode-apply"
     grep -q '^Apply ' "$TUNNEL_LOG"
     jq -se 'length == 1 and .[0].windowsResult.nativeConverged and .[0].windowsResult.enrollmentPending' \
       "$TMPDIR/wsl-path.out" >/dev/null
-    atyrode apply-status --json | jq -e '.result.activationCompleted and .report.windowsResult.enrollmentPending' >/dev/null
+    atyrode apply-status --json | jq -e '
+      .result.activationCompleted and .result.exitCode == 0
+      and .report.windowsResult.enrollmentPending
+      and .report.windowsResult.settings.mode == "plan"
+      and (.report.windowsResult.settingsConverged | not)
+      and (.output | contains("[Windows Tern] theme: (absent) -> \"Dark\""))
+      and (.output | contains("ok live settings kept"))
+      and (.output | contains("Converge the account login shell"))
+      and (.output | contains("Arm the hourly archive timer"))
+      and (.output | contains("Review the provisioning surfaces"))
+      and (.output | contains("Render this machine"))
+    ' >/dev/null
+    test ! -e "$TMPDIR/native-tern-settings"
     # The supervised job worker has no terminal and reads the guest secret
     # through passwordless sudo -n; the helper received it (configured, not
     # missing-secret) and nothing leaked into the job's output.

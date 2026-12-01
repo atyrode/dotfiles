@@ -31,6 +31,30 @@ Capabilities are declarative Home Manager modules, not imperative `nix
 profile` state. Home Manager generations remain activation history and rollback
 points; OMP profiles and Codex's `~/.codex` remain harness-specific mutable-state boundaries.
 
+## Upgrade first
+
+Before a targeted change, check the target host with `atyrode context show`
+or `atyrode doctor provisioning`. The nixpkgs gap is the difference between
+the UTC dates of the running generation's input and the input pinned on
+`main`, not the time since activation. Doctor warns when the running input is
+more than 30 days behind. A month leaves room to schedule routine updates
+without silently combining months of package and service changes with a fix.
+If the gap is unknown, check again with GitHub reachable or inspect the two
+locks before treating the transition as small.
+
+On a host that far behind, preview the nixpkgs upgrade as its own change.
+Use a reviewed revision on `main` that contains the upgrade but not the
+targeted change: `atyrode apply HOST --ref REV --preview-json` on the target.
+Review the package and service changes, schedule a maintenance window, and
+pause any workloads that the preview says need to stop. After the upgrade,
+verify the affected services and preview the targeted change separately.
+All hosts still use the same lock; do not pin nixpkgs per host to bypass this
+review.
+
+Run the diagnostic on each managed host. `atyrode fleet` plans or deploys a
+named target; it does not collect fleet inventory. The signed fleet reporter
+runs on dev-01 only and does not report other hosts' active locks.
+
 ## Current capabilities
 
 - `base`: shell, Git/GitHub, search, direnv/nix-direnv, mise, on-demand lookup,
@@ -218,11 +242,12 @@ pinning (cgroup weights share the account's 11-core quota); each
 runner uses the shared CPU budget. All ci-01 slots also carry `ci-01-host`
 so jobs with write credentials stay on the dedicated CI host.
 Slots 1 and 2 also carry `ci-compare`, requested only by myParcelle's advisory visual compare, so at most two compares run
-at once while those slots still take every other job. Their units set `restartIfChanged = false`: `atyrode apply ci-01`
-updates the unit files without restarting a running job, and each slot mints the new labels at its next one-job restart;
-verify with the runner list of `tyrode-dev/myParcelle` (both slots list `ci-compare` after their next job). An idle slot
-keeps its old registration until it takes a job; to force it, restart one slot at a time in a quiet or drained window, after
-confirming it is online and idle with no eligible work queued, and verify its fresh runner lists the label before the other.
+at once while those slots still take every other job. Every slot's unit sets `restartIfChanged = false`: `atyrode apply ci-01`
+updates the unit files without restarting a running job, and each slot mints its new labels, runner image and limits at its
+next one-job restart; verify with the runner list of `tyrode-dev/myParcelle` (for a label change, both slots list `ci-compare`
+after their next job). An idle slot keeps its old registration until it takes a job; to force it, restart one slot at a time
+in a quiet or drained window, after confirming it is online and idle with no eligible work queued, and verify its fresh
+runner shows the change before the next.
 Each runner gets `GATE_CORES=3` so four concurrent jobs size their workers for the
 12 vCPUs together, not 12 each. Runner containers have no memory limit of their own
 (the application under test reads its cgroup limit and refuses heavy work near it);
@@ -279,9 +304,11 @@ containers; uid-0 processes are skipped with `--ignore-root-user`; no
 notifications). It acts only while available memory is under 15% **and** swap
 is more than 80% used, and then stops the largest recreatable worker (`node`,
 `bun`, `chromium`, the `nix` client, QEMU guests), whoever owns it. Never
-chosen: `omp`, `tern`, `tmux`, `sshd`, `sshd-session`, shells, systemd and its
+chosen: `omp`, `tern`, `tmux`, `sshd`, `sshd-session`, `zsh`, systemd and its
 helpers, the D-Bus daemons, the container engines (`dockerd`, `containerd`,
-`rootlesskit`, `slirp4netns`) and `caddy`. The policy and its reasoning are in
+`rootlesskit`, `slirp4netns`), `caddy` and `nsncd`. The `bash` shells used by
+Tern workspaces are eligible, but their small resident size makes them
+unlikely victims under `--sort-by-rss`. See
 [`modules/shared/earlyoom-policy.nix`](../modules/shared/earlyoom-policy.nix).
 On a host without swap the second condition is always true and the guard ends
 work on every transient dip, which is why dev-01 has swap.
@@ -425,8 +452,12 @@ and `atyrode apply wsl` refuses while the pool is on, which is why the line
 holds the pool before applying. The apply's one question ("Apply these
 declared settings?") is skipped (`</dev/null`); those settings are offered
 again at the next ordinary apply. From a normal, non-Administrator terminal
-Windows does not ask to elevate; the tunnel and osquery are reported as "not
-checked". A pool that was already off and unheld needs only
+Windows does not ask to elevate; the tunnel, osquery and the attestation's
+[firewall rule](system-boundary.md#the-attestations-windows-firewall-rule) are
+reported as "not checked". The attestation needs that rule: until an
+Administrator terminal has applied once, a Windows Firewall prompt may appear
+(choose **Cancel**) and the attestation reports the canary as unreachable. A
+pool that was already off and unheld needs only
 `atyrode apply wsl --ref <merged commit SHA>`: the unit takes its own hold.
 
 **Authorization.** Applying a reviewed, merged revision on the local console
@@ -527,7 +558,10 @@ is missing or no longer verifies, a CI slot stops without restarting and
 attestation replaces the archive (`HOST: removed the archive ...`). A new
 pin is fetched once and the old archive pruned. The fetch runs as its own
 unprivileged UID (`myparcelle-ci-wsl-fetch`), never as root; root copies the
-result into the archive and only then verifies it.
+result into the archive and only then verifies it. The fetch has the slots' destination
+denies (LAN, fleet, metadata) and resolves through the slots' public resolvers,
+so a network that blocks public DNS breaks the fetch, as it already breaks the
+slots.
 
 **Bandwidth.** Two ceilings cover everything the pool sends or receives, per
 direction and for all slots together: `services.myparcelle-ci-wsl.bandwidthMbit`
@@ -656,8 +690,21 @@ stays off and held, `ci-burst status` and the next terminal say so, the pool
 cannot be switched on, and a console attestation recovers); no Windows interop
 (`WAITING`, then the logon retry passes); and the bandwidth ceilings measured
 from three real slot engines downloading and uploading at once, with the
-image fetch. It runs on pull requests touching the WSL CI module, whatever
-their base, and on manual dispatch, outside `ci-gate`. It cannot cover VSOCK,
+image fetch. A pull request touching the WSL CI files, whatever its base,
+runs only the scenario groups those files exercise, as mapped in
+[`ci/classify-ci-paths.sh`](../ci/classify-ci-paths.sh) (`--wsl-rehearsal`); any
+path without a mapping, and every other input the module reads (the machine
+addresses behind the egress deny rules, the image pins, the Tern overlay and the
+fleet prefix), runs every group, and a change to the attestation,
+probes, canaries, slot lifecycle, hold or nft rules always runs the isolation
+scenarios (`cold,warm,held`, `slot2-fault`, `auto,autofail`), as does a
+`flake.lock` change (the weekly lock-update pull request gets every
+scenario by dispatch, since its bot push does not trigger `pull_request`), since a nixpkgs bump changes the kernel, nftables and
+docker that isolation relies on, and a change to `pkgs/atyrode/lib/apply.sh`,
+whose refusal messages the attestation's apply interlock depends on. A newer push
+cancels the pull request's running rehearsal. The full matrix runs after merge
+on `main`, nightly, and on manual dispatch (which can also pick one group),
+outside `ci-gate`. It cannot cover VSOCK,
 real Windows interop from a root unit under a locked or absent Windows
 session, the real Windows listeners and firewall, WSL NAT and the Hyper-V
 switch, the native disk probe, the operator's line, or the WSL kernel (in

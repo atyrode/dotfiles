@@ -41,8 +41,15 @@ fetch_share() {
 as_fetcher() {
   local home=$1
   shift
-  setpriv --reuid="$WSL_CI_FETCH_UID" --regid="$WSL_CI_FETCH_UID" --clear-groups --no-new-privs \
-    --inh-caps=-all -- env HOME="$home" TMPDIR="$home" "$@"
+  # WSL's generated resolver can be at a private address. Give only the fetch
+  # the same public resolvers as the slots, without changing guest DNS or
+  # routing around the destination filter.
+  # shellcheck disable=SC2016 # The child shell expands its own script.
+  unshare --mount --propagation private -- bash -ec '
+    mount --bind "$WSL_CI_FETCH_RESOLV_CONF" /etc/resolv.conf
+    exec setpriv --reuid="$WSL_CI_FETCH_UID" --regid="$WSL_CI_FETCH_UID" --clear-groups --no-new-privs \
+      --inh-caps=-all -- env HOME="$1" TMPDIR="$1" GODEBUG=netdns=go "${@:2}"
+  ' bash "$home" "$@"
 }
 
 # Exit 1: transient (retry); exit 2: the registry served the wrong bytes.

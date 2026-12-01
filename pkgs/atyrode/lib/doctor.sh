@@ -523,7 +523,9 @@ doctor_tools() {
   if [[ "$json" == 1 ]]; then
     printf '%s\n' "$rows"
   else jq -r '.[] | "\(.name): \(.status) [\(.capability)]\(if .path == "" then "" else " (\(.path))" end)"' <<<"$rows"; fi
-  jq -e 'all(.[]; (.expected | not) or .status == "ok")' <<<"$rows" >/dev/null
+  # Findings are exit 69 like every other family, so the combined report keeps
+  # the complete output instead of treating a missing tool as a crash.
+  jq -e 'all(.[]; (.expected | not) or .status == "ok")' <<<"$rows" >/dev/null || return "$EX_UNAVAILABLE"
 }
 
 system_checks='[]'
@@ -1704,7 +1706,8 @@ doctor_all() {
       --argjson tools "$(doctor_family_json doctor_tools --json)" \
       --argjson provisioning "$(doctor_family_json doctor_provisioning --json)" \
       '{schemaVersion:1,command:"doctor",
-        ok:([$host,$system,$git,$tools]|all(. != null and (.ok != false))),
+        ok:(([$host,$system,$git]|all(. != null and (.ok != false)))
+          and ($tools != null and ($tools|all(.[]; (.expected|not) or .status == "ok")))),
         host:$host,system:$system,git:$git,tools:$tools,
         provisioning:$provisioning}'
     return

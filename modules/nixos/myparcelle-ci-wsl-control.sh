@@ -934,6 +934,13 @@ case ${1:-} in
     [[ $# == 1 ]] || fail 'run sudo ci-burst attest'
     attest_caller || fail 'run sudo ci-burst attest'
     ensure_images fetch
+    if [[ -n ${WSL_CI_AUTH_REPOSITORY:-} ]]; then
+      if [[ -s ${WSL_CI_REGISTRY_TOKEN_FILE:-} ]]; then
+        printf 'NOTE: a read-only registry credential is installed for the private warm image %s; ci-burst warm uses it (its value is never printed)\n' "$WSL_CI_AUTH_REPOSITORY"
+      else
+        printf 'NOTE: no registry credential is installed for the private warm image %s; sudo ci-burst warm will refuse until one is (docs/hosts.md, Warm set credential)\n' "$WSL_CI_AUTH_REPOSITORY"
+      fi
+    fi
     printf 'PASS: pinned images present in the root-only archive and verified against their digests\n'
     ;;
   attest-probe)

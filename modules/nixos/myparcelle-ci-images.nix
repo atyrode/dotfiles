@@ -19,8 +19,10 @@
 
   # The image myParcelle publishes from main with the Bun package cache of its
   # lockfile and the Bun binary of .bun-version (deploy/ci-runner-image/warm);
-  # null until the first one is published and pinned here.
-  warmImage = null;
+  # The package is PRIVATE: the host pulls it with a read-only registry
+  # credential (docs/hosts.md § Warm set credential). myParcelle main run
+  # 46636960470 (tag src-a018a2a726b765e5); the digest is the one that run's push step printed.
+  warmImage = "ghcr.io/tyrode-dev/myparcelle-ci-warm@sha256:794a8596b9b925c40b116dc5c8d5bcc7d462c290806c2d776906fcfa4062845c";
 
   # The repository of a pinned reference as myparcelle-ci-wsl-images.py
   # `reference` normalizes it: no tag, no digest, `library/` and `docker.io/`

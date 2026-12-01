@@ -52,34 +52,80 @@ as_fetcher() {
   ' bash "$home" "$@"
 }
 
-# Exit 1: transient (retry); exit 2: the registry served the wrong bytes.
+# The private warm image needs a read-only registry credential. It is the root-only
+# Clan var myparcelle-ci-ghcr-read; root turns it into a containers auth file in
+# the fetch share (0600, the fetch UID's own directory, removed with the share
+# after the fetch). The token is never an argument, an environment value or output.
+credential_help='create a classic GitHub token with ONLY read:packages (it must be able to read ghcr.io/tyrode-dev/myparcelle-ci-warm), then on the operator device run: clan vars generate wsl --generator myparcelle-ci-ghcr-read --regenerate, publish the encrypted var, apply, and run: sudo ci-burst warm (docs/hosts.md, Warm set credential)'
+
+fetch_credentials() {
+  local share=$1 registry=${2%%/*} file=$1/auth.json
+  if [[ -z ${WSL_CI_REGISTRY_TOKEN_FILE:-} || ! -s $WSL_CI_REGISTRY_TOKEN_FILE ]]; then
+    printf 'ci-burst: the private warm image needs a read-only registry credential and none is installed: %s\n' "$credential_help" >&2
+    return 1
+  fi
+  python3 "$WSL_CI_IMAGES" authfile "$registry" "$WSL_CI_REGISTRY_TOKEN_FILE" "$file" ||
+    {
+      printf 'ci-burst: the installed registry credential is not usable: %s\n' "$credential_help" >&2
+      return 1
+    }
+  [[ -z ${WSL_CI_FETCH_UID:-} ]] || chown "$WSL_CI_FETCH_UID:$WSL_CI_FETCH_UID" "$file"
+  stamp "WARM: using the read-only registry credential for ${2} (its value is never printed or passed as an argument)"
+  printf '%s\n' "$file"
+}
+
+# Exit 1: transient (retry); exit 2: the registry served the wrong bytes;
+# exit 3: the registry refused the credential (or wants one).
 fetch_attempt() {
-  local repository=$1 pin=$2 work=$3 share=$4 platform
+  local repository=$1 pin=$2 work=$3 share=$4 authfile=${5:-} platform
+  local -a inspect_auth=(--no-creds) copy_auth=(--src-no-creds)
+  if [[ -n $authfile ]]; then
+    inspect_auth=(--authfile "$authfile")
+    copy_auth=(--src-authfile "$authfile")
+  fi
   # Root opens the output in its own directory; skopeo only writes to it.
-  as_fetcher "$share" timeout --foreground -k 10s 2m skopeo --policy "$WSL_CI_SKOPEO_POLICY" inspect --raw --no-creds \
-    --retry-times 0 "docker://$repository@$pin" >"$work/top" || return 1
+  as_fetcher "$share" timeout --foreground -k 10s 2m skopeo --policy "$WSL_CI_SKOPEO_POLICY" inspect --raw "${inspect_auth[@]}" \
+    --retry-times 0 "docker://$repository@$pin" >"$work/top" 2>"$work/err" || {
+    grep -qiE 'unauthorized|denied|invalid status code 40[13]|authentication required' "$work/err" && return 3
+    return 1
+  }
   platform=$(python3 "$WSL_CI_IMAGES" platform "$work/top" "$pin") || return 2
   # One layer at a time keeps the one-time fetch to a single connection;
   # the host bandwidth guard bounds its rate.
-  as_fetcher "$share" timeout --foreground -k 30s 20m skopeo --policy "$WSL_CI_SKOPEO_POLICY" copy --quiet --src-no-creds \
-    --retry-times 0 --image-parallel-copies 1 --preserve-digests "docker://$repository@$platform" "oci:$share/oci" || return 1
+  as_fetcher "$share" timeout --foreground -k 30s 20m skopeo --policy "$WSL_CI_SKOPEO_POLICY" copy --quiet "${copy_auth[@]}" \
+    --retry-times 0 --image-parallel-copies 1 --preserve-digests "docker://$repository@$platform" "oci:$share/oci" 2>"$work/err" || {
+    grep -qiE 'unauthorized|denied|invalid status code 40[13]|authentication required' "$work/err" && return 3
+    return 1
+  }
 }
 
 fetch_image() {
-  local reference=$1 repository pin work share attempt status=0
+  local reference=$1 repository pin work share attempt status=0 authfile=
   local -a delays=(10 30 60)
   read -r repository pin <<<"$(python3 "$WSL_CI_IMAGES" reference "$reference")"
   [[ -n $pin ]] || fail "invalid pinned image reference: $reference"
   fetch_guard
   work=$(mktemp -d "${archive_root:-$images_root}/.fetch.XXXXXX")
+  # A fetch that was killed leaves its share, and with it an auth file: remove any before making a new one.
+  [[ -z ${WSL_CI_FETCH_ROOT:-} ]] || rm -rf -- "$WSL_CI_FETCH_ROOT"/.fetch.*
   share=$(fetch_share)
+  if [[ -n ${WSL_CI_AUTH_REPOSITORY:-} && $repository == "$WSL_CI_AUTH_REPOSITORY" ]]; then
+    authfile=$(fetch_credentials "$share" "$repository") || {
+      rm -rf -- "$work" "$share"
+      exit 1
+    }
+  fi
   for attempt in 1 2 3 4; do
     stamp "FETCH: $repository@$pin attempt $attempt/4"
-    if fetch_attempt "$repository" "$pin" "$work" "$share"; then
+    if fetch_attempt "$repository" "$pin" "$work" "$share" "$authfile"; then
       status=0
       break
     else
       status=$?
+    fi
+    if ((status == 3)); then
+      rm -rf -- "$work" "$share"
+      fail "the registry refused the read-only credential for $repository: $credential_help"
     fi
     if ((status == 2)); then
       rm -rf -- "$work" "$share"

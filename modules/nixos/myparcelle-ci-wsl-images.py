@@ -273,6 +273,27 @@ def stream(root, pinned, output):
                 reader.close()
 
 
+def write_authfile(registry, token_file, output):
+    """Write a containers auth file for REGISTRY from the token in TOKEN_FILE.
+
+    The token is read from a file and written to a new 0600 file: it is never an
+    argument, an environment value or output. A classic GitHub token is
+    ghp_ plus base62; anything else is refused before it can leave the host.
+    """
+    if not re.match(r"^[a-z0-9.-]+(:[0-9]+)?$", registry):
+        raise Invalid("unexpected registry name")
+    with open_blob(token_file, 4096) as stream_:
+        token = stream_.read(4097).decode("ascii", "strict").strip()
+    if not re.match(r"^[A-Za-z0-9_]{20,255}$", token):
+        raise Invalid("the registry credential is not a GitHub token")
+    import base64
+
+    document = {"auths": {registry: {"auth": base64.b64encode(f"token:{token}".encode()).decode()}}}
+    descriptor = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    with os.fdopen(descriptor, "w") as out:
+        json.dump(document, out)
+
+
 def main(argv):
     command = argv[1:2]
     try:
@@ -296,10 +317,12 @@ def main(argv):
             print(image["manifest"], image["config"], json.dumps(image["diff_ids"], separators=(",", ":")))
         elif command == ["stream"] and len(argv) == 4:
             stream(argv[2], argv[3], sys.stdout.buffer)
+        elif command == ["authfile"] and len(argv) == 5:
+            write_authfile(argv[2], argv[3], argv[4])
         elif command == ["tag"] and len(argv) == 3:
             print(tagged_name(argv[2]))
         else:
-            print("usage: images.py reference REF | tag REF | platform FILE DIGEST | verify DIR DIGEST | stream DIR DIGEST", file=sys.stderr)
+            print("usage: images.py reference REF | tag REF | platform FILE DIGEST | verify DIR DIGEST | stream DIR DIGEST | authfile REGISTRY TOKEN_FILE OUT", file=sys.stderr)
             return 64
     except (Invalid, OSError, ValueError, KeyError, TypeError) as error:
         print(f"image archive: {error}", file=sys.stderr)

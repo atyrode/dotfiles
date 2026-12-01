@@ -62,6 +62,9 @@ let
     '';
   };
   tokenFile = "/run/secrets/vars/myparcelle-ci-github-token/token";
+  # Read-only credential for the private warm image: a classic GitHub token with
+  # only read:packages, placed root-only like the minting token above.
+  registryTokenFile = config.clan.core.vars.generators.myparcelle-ci-ghcr-read.files.token.path;
   reported = config.clan.core.vars.generators.myparcelle-ci-github-token.files.token.path;
   images = import ./myparcelle-ci-images.nix;
   inherit (images)
@@ -441,6 +444,10 @@ let
       export WSL_CI_SKOPEO_POLICY=${skopeoPolicy}
       export WSL_CI_SERVICE_IMAGES=${lib.escapeShellArg (lib.concatStringsSep "\n" serviceImages)}
       export WSL_CI_WARM_IMAGE=${lib.escapeShellArg (if warmImage == null then "" else warmImage)}
+      export WSL_CI_REGISTRY_TOKEN_FILE=${lib.escapeShellArg registryTokenFile}
+      export WSL_CI_AUTH_REPOSITORY=${
+        lib.escapeShellArg (if warmImage == null then "" else images.repositoryOf lib warmImage)
+      }
       export WSL_CI_FETCH_UID=${toString fetchUid}
       export WSL_CI_FETCH_USER=${fetchUser}
       export WSL_CI_FETCH_ROOT=${fetchRoot}
@@ -554,6 +561,24 @@ in
     script = ''
       token=$(tr -d '\n' <"$prompts/token")
       [[ "$token" =~ ^[A-Za-z0-9_]{20,}$ ]] || { echo 'Invalid GitHub token' >&2; exit 1; }
+      printf '%s\n' "$token" >"$out/token"
+    '';
+  };
+
+  clan.core.vars.generators.myparcelle-ci-ghcr-read = {
+    prompts.token = {
+      description = "Classic GitHub token with ONLY read:packages, to pull the private ghcr.io/tyrode-dev/myparcelle-ci-warm image";
+      type = "hidden";
+    };
+    files.token = {
+      secret = true;
+      owner = "root";
+      group = "root";
+      mode = "0400";
+    };
+    script = ''
+      token=$(tr -d '\n' <"$prompts/token")
+      [[ "$token" =~ ^[A-Za-z0-9_]{20,255}$ ]] || { echo 'Invalid GitHub token' >&2; exit 1; }
       printf '%s\n' "$token" >"$out/token"
     '';
   };

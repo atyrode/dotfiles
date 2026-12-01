@@ -38,6 +38,7 @@ pkgs.runCommand "check-wsl-ci-attest"
       pkgs.jq
       pkgs.python3
       pkgs.bun
+      pkgs.curl
       pkgs.util-linux
     ];
   }
@@ -226,6 +227,11 @@ pkgs.runCommand "check-wsl-ci-attest"
       bash ${./wsl-ci-warm-test.sh} ${../../modules/nixos/myparcelle-ci-wsl-slots.sh} \
         ${../../modules/nixos/myparcelle-ci-wsl-images.py} ${./wsl-ci-warm-fake-docker.py}
     )
+    # The authenticated pull of the private warm image, against a real
+    # authenticated registry on loopback with the real skopeo.
+    bash ${./wsl-ci-auth-test.sh} ${../../modules/nixos/myparcelle-ci-wsl-slots.sh} \
+      ${../../modules/nixos/myparcelle-ci-wsl-images.py} ${pkgs.lib.getExe pkgs.distribution} \
+      ${pkgs.apacheHttpd}/bin/htpasswd ${pkgs.lib.getExe pkgs.skopeo}
     # What Bun verifies and what it trusts, with the real binary.
     HOME=$TMPDIR python3 ${./wsl-ci-bun-integrity-test.py} ${pkgs.lib.getExe pkgs.bun}
     # The warm unit exists, restarts with its pins, and the manager exports them.

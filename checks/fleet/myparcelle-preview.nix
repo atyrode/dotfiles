@@ -206,6 +206,23 @@ pkgs.testers.runNixOSTest {
     machine.fail(f"su - receiver -c 'sudo -n {wrapper} retire stage ${instance}'")
     machine.succeed(f"test -f /home/receiver/host-control; umount {stage}/nested; rmdir {stage}/nested {stage}")
     machine.succeed(f"test ! -e {ingress}")
+    # A candidate that exits non-zero leaves a "failed" unit: retire must clear
+    # exactly that unit and the stage, while invalid names stay refused.
+    failed = "2-fedcba9876543210fedcba9876543210"
+    failed_stage = f"/var/lib/myparcelle-preview/{failed}"
+    failed_unit = f"myparcelle-preview-build@{failed}.service"
+    machine.succeed(f"su - receiver -c 'sudo -n {wrapper} prepare stage {failed}'")
+    machine.succeed(f"printf '%s\\n' 'exit 1' | su - receiver -c 'umask 027; cat > {failed_stage}/control/launcher.sh'")
+    machine.succeed(f"su - receiver -c 'sudo -n {wrapper} start build {failed}'")
+    machine.wait_until_succeeds(f"test \"$(systemctl show -p ActiveState --value {failed_unit})\" = failed", timeout=60)
+    for invalid in ("../invalid", "2-FEDCBA9876543210FEDCBA9876543210", "2-fedcba9876543210fedcba987654321", "02-fedcba9876543210fedcba9876543210"):
+        machine.fail(f"su - receiver -c 'sudo -n {wrapper} retire stage {invalid}'")
+    machine.succeed(f"test -d {failed_stage}; systemctl is-failed {failed_unit}")
+    machine.succeed(f"su - receiver -c 'sudo -n {wrapper} retire stage {failed}'")
+    machine.succeed(f"test ! -e {failed_stage}")
+    machine.fail(f"systemctl is-failed {failed_unit}")
+    machine.succeed(f"test \"$(systemctl show -p ActiveState --value {failed_unit})\" = inactive")
+    machine.succeed(f"su - receiver -c 'sudo -n {wrapper} retire stage {failed}'")
     machine.succeed("systemctl stop myparcelle-preview-fence.service; test $(sysctl -n net.ipv4.ip_forward) = 0; test ! -e /run/netns/myparcelle-preview")
     machine.fail("ip link show dev mpreview-host")
     machine.fail("nft list table ip myparcelle_preview")

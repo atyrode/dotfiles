@@ -143,8 +143,12 @@ slice, and a per-generation Unix ingress relay (`systemd-socket-proxyd`).
 The receiver can start or stop only the fixed units through
 `myparcelle-preview-unit`; candidate services run under disposable UIDs.
 Its `retire stage INSTANCE` operation removes only that generation, after
-all four units are inactive and the stage has no host mounts. Start and stop
-through the wrapper; do not change generation mounts during retirement.
+all four units are inactive and the stage has no host mounts. A unit left
+`failed` by a candidate that exited non-zero counts as stopped: retirement runs
+`systemctl reset-failed` for exactly that validated unit, then re-checks that it
+is inactive; active, activating or deactivating units still refuse. Candidate
+stdio stays `/dev/null`, so the journal never carries candidate-written text.
+Start and stop through the wrapper; do not change generation mounts during retirement.
 One root-managed IPv4 network namespace serves all preview generations. Its
 veth and nftables rules deny unsolicited IP ingress and local/private egress;
 the only local exception is TCP port 443 on the public edge for OIDC. No

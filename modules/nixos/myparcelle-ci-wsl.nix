@@ -602,6 +602,13 @@ in
       ForceCommand = remoteCommand;
     };
   };
+  # The toggle runs one forced command with no TTY: it needs no logind session.
+  # With pam_systemd, every request first waits for logind to start the
+  # non-lingering toggle account's user manager (user@UID.service), which the
+  # command never uses; the answer arrives only after the client gives up.
+  # sshd admits only the toggle account (AllowUsers), so no other login loses
+  # a session.
+  security.pam.services.sshd.startSession = lib.mkForce false;
   # WSL disables the standard firewall and udev-backed device units. Bind
   # sshd to the WireGuard service and a standalone ingress rule instead.
   systemd.services.sshd = {

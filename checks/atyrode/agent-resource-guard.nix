@@ -23,7 +23,10 @@ let
   devSysctl = sysctlOf "dev-01";
   devConfig = nixosConfigs.dev-01.config;
   devHome = lib.head (lib.attrValues devConfig.home-manager.users);
-  devGuard = devHome.systemd.user.services.atyrode-earlyoom.Service.ExecStart;
+  # Presence only: the unit's ExecStart is an x86_64-linux store path, which
+  # an aarch64-linux evaluation of this check must not need to build. The flags
+  # are asserted above on the fixture that shares the same contract code.
+  devRunsGuard = devHome.systemd.user.services ? atyrode-earlyoom;
   zramFields = {
     inherit (devZram) enable;
     inherit (devZram) algorithm;
@@ -102,11 +105,10 @@ pkgs.runCommand "check-agent-resource-guard" { } ''
   test ${lib.escapeShellArg (lib.concatStringsSep " " linuxEarlyoomService.Install.WantedBy)} = 'default.target'
 
   # dev-01 is where the guard fires on swap that does not exist (#955): it
-  # evaluates to the same command line, a zram device of 25% of RAM and the
+  # runs the guard above, with a zram device of 25% of RAM and the
   # four swap-on-zram sysctl values. zram-generator (what zramSwap enables)
   # supplies the setup unit and the config that makes the device at activation.
-  grep -Fq -- '--sort-by-rss' ${lib.escapeShellArg devGuard}
-  grep -Fq -- '--ignore' ${lib.escapeShellArg devGuard}
+  test ${if devRunsGuard then "1" else "0"} = 1
   test ${lib.escapeShellArg (builtins.toJSON zramFields)} = '{"algorithm":"zstd","enable":true,"memoryPercent":25,"priority":5}'
   test ${lib.escapeShellArg (builtins.toJSON (lib.getAttrs (lib.attrNames expectedSysctl) devSysctl))} = ${lib.escapeShellArg (builtins.toJSON expectedSysctl)}
   test ${lib.escapeShellArg (builtins.toJSON devConfig.services.zram-generator.settings)} = '{"zram0":{"compression-algorithm":"zstd","swap-priority":5,"zram-size":"25 / 100 * ram"}}'

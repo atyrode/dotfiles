@@ -94,7 +94,7 @@ apply_job_worker=0
 usage() {
   cat <<'EOF'
 Usage:
-  atyrode apply [HOST] [--ref REF | --repo PATH | --candidate STOREPATH] [--git-auth-mode ssh|https-gh] [--plan|--dry-run|--preview-json] [--json] [--restart-shell] [--expected-disruption FINGERPRINT | --acknowledge-ssh-removal FINGERPRINT] [--scope SCOPE:SERVICE]...
+  atyrode apply [HOST] [--ref REF | --repo PATH | --candidate STOREPATH] [--git-auth-mode ssh|https-gh] [--settings declared|keep] [--plan|--dry-run|--preview-json] [--json] [--restart-shell] [--expected-disruption FINGERPRINT | --acknowledge-ssh-removal FINGERPRINT] [--scope SCOPE:SERVICE]...
   atyrode changelog [--json] [--record]
   atyrode apply-status [JOB] [--json] [--cancel]
   atyrode archive push
@@ -135,7 +135,7 @@ then prints preflight metadata without invoking nh; --dry-run invokes the normal
 nh switch backend with --dry; --preview-json runs that dry backend and emits its
 normalized package/action preview as JSON.
 --dry-run and --preview-json also show the declared OMP and Tern settings
-changes without writing them.
+changes without writing them, regardless of --settings.
 changelog reads what main has that this machine does not: the commits between
 the revision this CLI was built from and the head of main, and whether CI has
 passed that head. An hourly timer runs it with --record, and every new shell
@@ -179,7 +179,12 @@ atyrode apply-status JOB --cancel; cancellation does not roll back activation.
 After activation, apply shows differences in declared OMP and Tern settings
 and the pinned Tern plugin from the selected closure. On a terminal it asks
 once before writing them (Enter or y to accept, n to leave them unchanged).
-Without a terminal, apply writes declared values and lists what it overwrote.
+Without a terminal, apply overwrites differing live OMP and Tern settings
+with declared values and lists what changed; --settings declared does this
+without asking even on a terminal, and --settings keep leaves all settings
+unchanged and lists the differences. If --preview-json shows non-empty
+settingsChanges unrelated to your work, pass --settings keep and report the
+differences to the operator.
 On a terminal apply offers to run the provisioning command for each surface
 it finds unconfigured instead of only naming it.
 fleet deploys a machine of this clan that the operator is not sitting at:

@@ -201,18 +201,19 @@ def terminal(argv, reply):
                     if not part:
                         break
                     output += part
-                    if not answered and b"Apply these declared settings?" in output:
+                    if reply is not None and not answered and b"Apply these declared settings?" in output:
                         os.write(master, reply)
                         answered = True
                 assert child.poll() is not None or child.wait(timeout=1) == 0
                 assert child.returncode == 0, output.decode()
                 log.seek(0)
-                assert b"Apply these declared settings?" not in log.read()
+                errors = log.read()
+                assert b"Apply these declared settings?" not in errors
             finally:
                 if child.poll() is None:
                     child.kill()
-            assert answered and output.count(b"Apply these declared settings?") == 1, output.decode()
-            return output.decode()
+            assert output.count(b"Apply these declared settings?") == (reply is not None), output.decode()
+            return (output + errors).decode()
     finally:
         if slave is not None:
             os.close(slave)
@@ -283,7 +284,7 @@ settings_plan {shlex.quote(str(candidate))} fixture
 if [[ "$1" == preview ]]; then
   settings_preview '{{}}'
 else
-  if [[ "$settings_changes" != '[]' || "$settings_failed" == 0 ]] && settings_confirm "$settings_changes"; then
+  if [[ "$settings_changes" != '[]' || "$settings_failed" == 0 ]] && settings_confirm "$settings_changes" "${{2:-}}"; then
     settings_apply
   fi
   printf 'follow-up continued\\n'
@@ -302,12 +303,27 @@ fi'''
     assert (snapshot(omp), snapshot(config)) == before
     assert json.loads(assert_success(command(*invocation, "preview"))) == preview
 
+    kept = command(*invocation, "apply", "keep")
+    assert "follow-up continued" in assert_success(kept)
+    assert "differences left in place" in kept.stderr
+    assert 'tools.approvalMode: "fixture" -> ' in kept.stderr
+    assert 'theme: "fixture" -> ' in kept.stderr and "omp-quota plugin" in kept.stderr
+    assert "Apply these declared settings?" not in kept.stderr
+    assert (snapshot(omp), snapshot(config)) == before
+
     accepted = terminal((*invocation, "apply"), b"\n")
     assert "follow-up continued" in accepted
     assert "in place" in command(*invocation, "apply").stderr
     assert json.loads(config.read_text())["local"] == "keep"
     assert YAML(typ="safe").load(omp.read_text())["tools"]["local"] == "keep"
     assert (config.parent / "plugins/omp-quota.path").is_file()
+    declared = omp.read_text(), config.read_text()
+    omp.write_text("tools:\n  approvalMode: fixture\n  local: keep\n")
+    config.write_text('{"theme":"fixture","local":"keep"}')
+    forced = terminal((*invocation, "apply", "declared"), None)
+    assert "follow-up continued" in forced and "Applying declared settings:" in forced
+    assert 'tools.approvalMode: "fixture" -> ' in forced and 'theme: "fixture" -> ' in forced
+    assert (omp.read_text(), config.read_text()) == declared
 
     omp.write_text("{broken")
     config.write_text('{"theme":"fixture","local":"keep"}')

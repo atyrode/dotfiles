@@ -471,9 +471,10 @@ The declaration also enables the Git guard to protect uncommitted work in
 shared main checkouts and automatic recall relevance filtering to keep
 unrelated memories out of the session.
 
-Use `atyrode apply --dry-run` to compare the declared settings to the live
-values without writing them, and `atyrode apply` to reconcile them. See
-[After activation](atyrode.md#after-activation) for the confirmation step.
+Use `atyrode apply --dry-run` to compare declared settings with live values
+without writing. An unattended apply overwrites differences by default; pass
+`--settings keep` to leave them in place and list them. See
+[After activation](atyrode.md#after-activation) for both explicit settings modes.
 
 Existing `task.agentModelOverrides` and custom role rows remain operator-owned.
 Reconciliation sets declared shared-role values and `defaultThinkingLevel`

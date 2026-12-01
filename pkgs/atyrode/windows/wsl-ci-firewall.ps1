@@ -69,7 +69,7 @@ try {
             Write-Result 'inspect' 'Open Windows Terminal as Administrator and rerun atyrode apply wsl to place the attestation firewall rules.'
             return
         }
-        # With nothing piped the cmdlet has no parameter set to bind.
+        # Never call it with an empty pipe: it binds its default GetAll set and removes EVERY rule in the store.
         if ($state.Prompt.Count -gt 0) { $state.Prompt | Remove-NetFirewallRule }
         foreach ($rule in $state.Missing) {
             if (@(Get-NetFirewallRule -Name $rule.Name -ErrorAction SilentlyContinue).Count -gt 0) { Remove-NetFirewallRule -Name $rule.Name }

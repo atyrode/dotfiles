@@ -26,6 +26,6 @@
   # and Fleet's software inventory queries depend on it. Command history,
   # script content, event logs and container environments (which carry CI
   # secrets) stay off too, with process_envs.
-  "--disable_tables=augeas,azure_instance_metadata,carves,curl,curl_certificate,device_file,device_hash,docker_container_envs,docker_container_processes,ec2_instance_metadata,ec2_instance_tags,file_events,hash,plist,powershell_events,process_envs,prometheus_metrics,shell_history,wifi_scan,windows_eventlog,yara,yara_events,yara_file,ycloud_instance_metadata"
+  "--disable_tables=augeas,azure_instance_metadata,carves,curl,curl_certificate,device_file,device_hash,docker_container_envs,docker_container_processes,docker_containers,ec2_instance_metadata,ec2_instance_tags,file_events,hash,plist,powershell_events,process_envs,prometheus_metrics,shell_history,wifi_scan,windows_eventlog,yara,yara_events,yara_file,ycloud_instance_metadata"
 ]
 ++ (if certsPath == null then [ ] else [ "--tls_server_certs=${certsPath}" ])

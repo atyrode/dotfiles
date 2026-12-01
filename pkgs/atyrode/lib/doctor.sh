@@ -1460,7 +1460,7 @@ doctor_osquery_surface() {
     else
       status=degraded code=local-health-degraded
       case "$secret" in
-        missing | not-a-file) remediation="atyrode apply places the encrypted fleet-osquery var; if it stays missing, check it with clan vars check <host>" ;;
+        missing | not-a-file) remediation="atyrode apply places the encrypted $(basename "$(dirname "$secret_path")") var; if it stays missing, check it with clan vars check <host>" ;;
         permission-unknown) remediation="inspect $secret_path with sudo; it must be a root-only regular file" ;;
         *)
           if [[ "$activation" == nix-darwin ]]; then

@@ -316,8 +316,8 @@ Orbit/fleetd, agent auto-updates, extensions, carving (including the SQL
 function), Fleet scripts, MDM, software deployment, or usage analytics are
 used. The disabled tables include HTTP clients, file carving and YARA, cloud
 metadata and active Wi-Fi scans, file hashing, plist and Augeas parsers,
-process and Docker container environments (which carry CI secrets), Docker
-container processes (command lines), shell history, PowerShell script events
+Docker containers, their environments (which carry CI secrets) and processes
+(command lines), process environments, shell history, PowerShell script events
 and the Windows event log (script and command content). The `file` table stays enabled because Fleet's software
 inventory depends on it; it returns path metadata, never file contents. This
 limits the query surface; inventory and query results can still contain

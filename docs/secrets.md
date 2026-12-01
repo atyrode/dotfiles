@@ -278,8 +278,10 @@ Two generators, both random enrollment credentials rather than API tokens:
   declares the shared generator everywhere except `ci-01`;
   `checks/fleet/osquery.nix` asserts each machine declares exactly one.
 
-If either needs initial generation in a new fleet checkout, use a registered
-operator device and publish only the encrypted Clan output:
+If either is absent in a new fleet checkout, generate it on a registered
+operator device and publish only the encrypted Clan output. These commands
+create a missing value and leave an existing one unchanged (rotation needs
+`--regenerate`, below):
 
 ```sh
 clan vars generate dev-01 wsl macbook --generator fleet-osquery
@@ -302,9 +304,10 @@ secrets, then regenerate it with
 publish, apply `ci-01`, and register the new value in Fleet. Hosts enrolled
 with it keep their node keys until removed in Fleet.
 
-Before this split `ci-01` was a recipient of the shared secret, so its former
-ciphertext was readable by that machine's key; it was never enrolled. Rotating
-the shared secret (next paragraphs) is the precautionary way to close that.
+Before this split `ci-01` was a recipient of the shared secret, so that
+machine's key could read the earlier shared value; it was never enrolled. The
+shared value was therefore rotated when `ci-01` was removed from its audience,
+and the earlier value must not be registered in Fleet.
 
 ### Windows: automatic placement
 
@@ -329,12 +332,14 @@ A non-elevated run defers the osquery step. A guest without a readable placed
 secret reports `missing-secret`; run `atyrode apply wsl` first, without
 preventing unrelated WSL provisioning.
 
-To rotate without a gap, in this order: add the new enrollment secret to the
-Fleet server (it accepts several), regenerate the shared var with `clan vars
-generate dev-01 wsl macbook --generator fleet-osquery --regenerate`,
-publish it, apply every recipient (`dev-01`, `macbook`, and `wsl` from
-an Administrator terminal so Windows receives it), then remove the old secret
-from the Fleet server.
+To rotate or introduce credentials without a gap, in this order: add the new
+values to the Fleet server (it accepts several; for the split, the new shared
+value and the `ci-01` value), regenerate with
+`clan vars generate dev-01 wsl macbook --generator fleet-osquery --regenerate`
+(and `ci-01` with `--generator fleet-osquery-ci-01 --regenerate`), publish,
+apply every recipient (`dev-01`, `macbook`, and `wsl` from an Administrator
+terminal so Windows receives its file), then remove the old shared value from
+the Fleet server.
 
 A WinGet upgrade of osquery replaces the installer-owned
 `%ProgramFiles%\osquery\osquery.flags` with the stock file, so the PC stops

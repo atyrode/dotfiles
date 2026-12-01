@@ -35,6 +35,7 @@ let
     "device_hash"
     "docker_container_envs"
     "docker_container_processes"
+    "docker_containers"
     "ec2_instance_metadata"
     "ec2_instance_tags"
     "file_events"

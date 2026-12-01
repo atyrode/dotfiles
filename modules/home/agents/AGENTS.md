@@ -108,6 +108,10 @@ does not cover production, other fleet machines, secret generation or
 migration, or any disruption that is not `safe`: each of those still needs its
 own permission.
 
+Without a terminal, apply overwrites differing live OMP and Tern settings by
+default; if `--preview-json` shows non-empty `settingsChanges` unrelated to the
+work, pass `--settings keep` and report those differences to the operator.
+
 ## Credentials and tool state
 
 Leave tool-owned configuration, authentication, sessions and caches with their

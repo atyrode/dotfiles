@@ -250,17 +250,26 @@ Apply reconciles [declared plain-OMP settings](agent-tools.md#declared-plain-omp
 and [Tern settings and the pinned quota plugin](tern-workspace.md#shared-desktop-settings-and-quota-widget)
 using the selected closure after activation. Bare rebuilds and Home Manager
 activation do not write these settings. `--dry-run` and `--preview-json`
-show the changes without writing; `atyrode windows plan` previews the same
-changes for native Tern as part of the Windows plan.
+show the changes without writing, regardless of `--settings`;
+`atyrode windows plan` previews the same changes for native Tern.
 
 Each changed key shows its live and declared values, including missing keys,
 except that arrays on both sides show only removed and added entries or
 report a reorder. The Tern plugin entry is one row. On a terminal, apply
 asks once before writing these changes: press Enter or `y` to accept, or `n`
 to leave them alone. Skipping is not an error and creates no saved exception:
-the changes will appear on the next apply. Without a terminal, apply writes the declared
-values and lists what it overwrote. Malformed or read-only settings fail the
-settings step without replacing the file.
+the changes will appear on the next apply. Without a terminal, apply writes
+the declared values and lists what it overwrote.
+
+- `--settings declared` writes the declared values without asking, even at a
+  terminal.
+- `--settings keep` leaves live settings in place, lists each difference,
+  and continues with the remaining steps. It also keeps native Tern settings
+  on WSL; it does not skip other native Windows work.
+
+If `--preview-json` shows non-empty `settingsChanges` unrelated to the work,
+use `--settings keep` and report those differences to the operator. Malformed
+or read-only settings fail the settings step without replacing the file.
 
 The obsolete `$XDG_STATE_HOME/atyrode/omp-plain-seed` and
 `$XDG_STATE_HOME/atyrode/tern-seed` directories (default state root:

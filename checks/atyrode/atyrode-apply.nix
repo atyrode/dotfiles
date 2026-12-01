@@ -1267,7 +1267,7 @@ pkgs.runCommand "check-atyrode-apply"
     grep -F -- '--dry' "$TMPDIR/nh-args" >/dev/null
     test "$(cat "$XDG_STATE_HOME/atyrode/dotfiles-config")" = sentinel
 
-    preview="$(atyrode apply --repo "$HOME/nix-dotfiles" --preview-json 2>"$TMPDIR/preview.err")"
+    preview="$(atyrode apply --repo "$HOME/nix-dotfiles" --preview-json --settings keep 2>"$TMPDIR/preview.err")"
     jq -e '
       .schemaVersion == 1
       and .host == "development-x86_64-linux"
@@ -1285,6 +1285,14 @@ pkgs.runCommand "check-atyrode-apply"
     ' <<< "$preview" >/dev/null
     test "$(cat "$XDG_STATE_HOME/atyrode/dotfiles-config")" = sentinel
     grep -qE '^\$ env LC_ALL=C.UTF-8 .*nh home switch .* --dry$' "$TMPDIR/preview.err"
+
+    for settings_arg in "" invalid; do
+      settings_status=0
+      atyrode apply --settings ''${settings_arg:+"$settings_arg"} >"$TMPDIR/settings-usage.out" 2>"$TMPDIR/settings-usage.err" ||
+        settings_status=$?
+      test "$settings_status" = 64
+      grep -Fx 'atyrode: --settings requires declared or keep' "$TMPDIR/settings-usage.err"
+    done
 
     # Package-version output cannot authorize a service restart. These real
     # command-boundary cases inspect different immutable generation trees.
@@ -2203,7 +2211,7 @@ pkgs.runCommand "check-atyrode-apply"
 
     # Both human-readable paths pass an intact settings report to the renderer.
     rm -f "$TMPDIR/native-tern-settings" "$TMPDIR/nh-activations"
-    atyrode apply wsl --repo "$HOME/nix-dotfiles" --dry-run \
+    atyrode apply wsl --repo "$HOME/nix-dotfiles" --dry-run --settings declared \
       >"$TMPDIR/wsl-dry-human.out" 2>"$TMPDIR/wsl-dry-human.err"
     grep -qF 'Tern settings: 1 pending' "$TMPDIR/wsl-dry-human.out"
     grep -qF '[Windows Tern] theme: (absent) -> "Dark"' "$TMPDIR/wsl-dry-human.err"
@@ -2723,6 +2731,7 @@ pkgs.runCommand "check-atyrode-apply"
       atyrode windows apply wsl --json > "$TMPDIR/windows-recovered-path.out"
     jq -e '.nativeConverged and .settings.status == "readable" and .settings.mode == "apply"' \
       "$TMPDIR/windows-recovered-path.out" >/dev/null
+    rm -f "$TMPDIR/native-tern-settings"
     : > "$TMPDIR/sudo-bin/sudo.log"
     : > "$WINGET_LOG"
     : > "$TUNNEL_LOG"
@@ -2734,7 +2743,7 @@ pkgs.runCommand "check-atyrode-apply"
       _ATYRODE_TEST_SYSTEMD_AVAILABLE=1 \
       ATYRODE_SYSTEMD_RUN="$TMPDIR/bin/fake-systemd-run" \
       ATYRODE_SYSTEMCTL="$TMPDIR/bin/fake-systemctl" \
-      atyrode apply --repo "$HOME/nix-dotfiles" --json \
+      atyrode apply --repo "$HOME/nix-dotfiles" --json --settings keep \
       > "$TMPDIR/wsl-path.out" 2> "$TMPDIR/wsl-path.err"
     wsl_path_status="$?"
     set -e
@@ -2746,7 +2755,19 @@ pkgs.runCommand "check-atyrode-apply"
     grep -q '^Apply ' "$TUNNEL_LOG"
     jq -se 'length == 1 and .[0].windowsResult.nativeConverged and .[0].windowsResult.enrollmentPending' \
       "$TMPDIR/wsl-path.out" >/dev/null
-    atyrode apply-status --json | jq -e '.result.activationCompleted and .report.windowsResult.enrollmentPending' >/dev/null
+    atyrode apply-status --json | jq -e '
+      .result.activationCompleted and .result.exitCode == 0
+      and .report.windowsResult.enrollmentPending
+      and .report.windowsResult.settings.mode == "plan"
+      and (.report.windowsResult.settingsConverged | not)
+      and (.output | contains("[Windows Tern] theme: (absent) -> \"Dark\""))
+      and (.output | contains("ok live settings kept"))
+      and (.output | contains("Converge the account login shell"))
+      and (.output | contains("Arm the hourly archive timer"))
+      and (.output | contains("Review the provisioning surfaces"))
+      and (.output | contains("Render this machine"))
+    ' >/dev/null
+    test ! -e "$TMPDIR/native-tern-settings"
     # The supervised job worker has no terminal and reads the guest secret
     # through passwordless sudo -n; the helper received it (configured, not
     # missing-secret) and nothing leaked into the job's output.

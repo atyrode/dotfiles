@@ -770,13 +770,17 @@ pkgs.testers.runNixOSTest {
       def concurrent(jobs):
           """Run shell JOBS (name -> command line) at once on the guest; return
           (wall seconds, counter deltas, name -> output) with exit codes checked."""
-          script = "".join(
-              f"( {command} >/tmp/bw.{name} 2>&1; echo $? >/tmp/bw.{name}.status ) & "
-              for name, command in jobs.items()
-          )
+          lines = ["#!/bin/sh", "cd /tmp"]
+          for name, command in jobs.items():
+              lines.append(f"( {command} >/tmp/bw.{name} 2>&1; echo $? >/tmp/bw.{name}.status ) &")
+          lines.append("wait")
+          # A script file, not an inline `&`: the driver's shell does not wait
+          # for background jobs started on its own command line.
+          wsl.succeed("rm -f /tmp/bw.*")
+          wsl.succeed("cat >/tmp/bw-run.sh <<'WSL_CI_EOF'\n" + "\n".join(lines) + "\nWSL_CI_EOF")
           before = pool_counters()
           started = time.monotonic()
-          wsl.succeed(f"rm -f /tmp/bw.*; {script} wait")
+          wsl.succeed("sh /tmp/bw-run.sh")
           wall = time.monotonic() - started
           after = pool_counters()
           outputs = {}

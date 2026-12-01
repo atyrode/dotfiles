@@ -40,7 +40,7 @@ make_warm_image() {
   chown -R "nobody:$group" "$tmp/proj"
   runuser -u nobody -- env -i PATH="$PATH" HOME="$tmp/home" BUN_INSTALL_CACHE_DIR="$tmp/cache" NO_COLOR=1 \
     bun install --cwd "$tmp/proj" --frozen-lockfile --ignore-scripts --no-progress
-  curl -fsSL --retry 3 -o "$tmp/bun.zip" https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-x64.zip
+  curl -fsSL --retry 8 --retry-delay 5 --retry-all-errors -o "$tmp/bun.zip" https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-x64.zip
   printf '%s  %s\n' "$bun_zip_sha256" "$tmp/bun.zip" | sha256sum -c -
   unzip -j -o -q "$tmp/bun.zip" bun-linux-x64/bun -d "$tmp"
   install -d -m 0700 "$warm_root"

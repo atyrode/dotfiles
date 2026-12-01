@@ -14,7 +14,7 @@ set -euo pipefail
 export HOME=/home/runner USER=runner
 cd /home/runner/_work
 stage() { printf 'STAGE %s %s\n' "$1" "$(date +%s)"; }
-fetch() { curl -fsSL --retry 3 -o /dev/null "$1"; }
+fetch() { curl -fsSL --retry 8 --retry-delay 5 --retry-all-errors -o /dev/null "$1"; }
 
 stage actions
 for action in actions/checkout/v5 actions/cache/v5 actions/upload-artifact/v4 actions/download-artifact/v4; do
@@ -23,7 +23,7 @@ done
 
 stage setup-bun
 mkdir -p /tmp/setup-bun
-curl -fsSL --retry 3 https://codeload.github.com/oven-sh/setup-bun/tar.gz/refs/tags/v2 | tar xz -C /tmp/setup-bun --strip-components=1
+curl -fsSL --retry 8 --retry-delay 5 --retry-all-errors https://codeload.github.com/oven-sh/setup-bun/tar.gz/refs/tags/v2 | tar xz -C /tmp/setup-bun --strip-components=1
 mkdir -p "$PROJECT"
 printf '1.4.4\n' >"$PROJECT/.bun-version"
 : >/tmp/gh-path

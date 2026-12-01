@@ -626,7 +626,9 @@ from three real slot engines downloading and uploading at once, with the
 image fetch. A pull request touching the WSL CI files, whatever its base,
 runs only the scenario groups those files exercise, as mapped in
 [`ci/classify-ci-paths.sh`](../ci/classify-ci-paths.sh) (`--wsl-rehearsal`); any
-path without a mapping runs every group, and a change to the attestation,
+path without a mapping, and every other input the module reads (the machine
+addresses behind the egress deny rules, the image pins, the Tern overlay and the
+fleet prefix), runs every group, and a change to the attestation,
 probes, canaries, slot lifecycle, hold or nft rules always runs the isolation
 scenarios (`cold,warm,held`, `slot2-fault`, `auto,autofail`). A newer push
 cancels the pull request's running rehearsal. The full matrix runs after merge

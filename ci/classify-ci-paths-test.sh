@@ -69,6 +69,13 @@ assert_scenarios "$all" fleet/machines/wsl/address.nix
 assert_scenarios "$all" .github/workflows/wsl-ci-rehearsal.yml
 assert_scenarios "$all" checks/fleet/wsl-ci-rehearsal.nix
 assert_scenarios "$all" ci/classify-ci-paths.sh
+for input in fleet/machines/ci-01/address.nix fleet/machines/dev-01/address.nix fleet/machines/dev-01/tern-network.json \
+  fleet/tern-workspace.nix fleet/wsl-tern-host.nix modules/nixos/myparcelle-ci-images.nix \
+  vars/per-machine/dev-01/wireguard-network-fleet/prefix/value \
+  vars/per-machine/macbook/tern-workspace-wireguard/publickey/value; do
+  assert_scenarios "$all" "$input"
+  assert_scenarios "$all" "$input" modules/nixos/myparcelle-ci-wsl-report.sh
+done
 assert_scenarios "$all" modules/nixos/myparcelle-ci-wsl-probe.sh modules/nixos/myparcelle-ci-wsl.nix
 assert_scenarios "$all" modules/nixos/myparcelle-ci-wsl-probe.sh modules/nixos/myparcelle-ci-wsl-unmapped-new-file
 assert_scenarios "$isolation" modules/nixos/myparcelle-ci-wsl-attest.sh
@@ -76,7 +83,7 @@ assert_scenarios "$isolation" modules/nixos/myparcelle-ci-wsl-probe.sh modules/n
 assert_scenarios "$isolation" modules/nixos/myparcelle-ci-wsl-hold.sh docs/hosts.md
 assert_scenarios '["cold,warm,held","fetch-retry","slot2-fault","auto,autofail"]' modules/nixos/myparcelle-ci-wsl-slots.sh
 assert_scenarios '["cold,warm,held","fetch-retry","bandwidth"]' modules/nixos/myparcelle-ci-wsl-images.py
-assert_scenarios '["auto,autofail","no-interop"]' modules/nixos/myparcelle-ci-wsl-auto.sh
+assert_scenarios '["cold,warm,held","slot2-fault","auto,autofail","no-interop"]' modules/nixos/myparcelle-ci-wsl-auto.sh
 assert_scenarios '["auto,autofail","bandwidth","no-interop"]' modules/nixos/myparcelle-ci-wsl-report.sh
 assert_scenarios '["cold,warm,held","fetch-retry","slot2-fault","auto,autofail","bandwidth","no-interop"]' \
   modules/nixos/myparcelle-ci-wsl-slots.sh modules/nixos/myparcelle-ci-wsl-report.sh

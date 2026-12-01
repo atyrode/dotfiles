@@ -49,7 +49,8 @@ if [ "${1:-}" = --wsl-rehearsal ]; then
         cold=true fetch=true bandwidth=true
         ;;
       modules/nixos/myparcelle-ci-wsl-auto.sh)
-        auto=true nointerop=true
+        isolation
+        nointerop=true
         ;;
       modules/nixos/myparcelle-ci-wsl-report.sh)
         auto=true nointerop=true bandwidth=true
@@ -60,10 +61,18 @@ if [ "${1:-}" = --wsl-rehearsal ]; then
         ;;
       # The rest of the WSL CI surface (the module with its nft rules and
       # units, the ci-burst entry point, the rehearsal itself, this
-      # classifier, the machine addresses) and any file that has no mapping
+      # classifier) and every other input the module and rehearsal read (the
+      # machine addresses that build the egress deny set, the runner image
+      # pins, the Tern overlay and its keys, the fleet prefix), and any file
+      # that has no mapping
       # above fail safe to every scenario.
       .github/workflows/wsl-ci-rehearsal.yml | ci/classify-ci-paths.sh | checks/fleet/wsl-ci-rehearsal* | \
-        checks/fleet/wsl-ci-attest.nix | fleet/machines/wsl/* | modules/nixos/myparcelle-ci-wsl*)
+        checks/fleet/wsl-ci-attest.nix | fleet/machines/wsl/* | modules/nixos/myparcelle-ci-wsl* | \
+        fleet/machines/ci-01/address.nix | fleet/machines/dev-01/address.nix | \
+        fleet/machines/dev-01/tern-network.json | fleet/tern-workspace.nix | fleet/wsl-tern-host.nix | \
+        modules/nixos/myparcelle-ci-images.nix | \
+        vars/per-machine/dev-01/wireguard-network-fleet/prefix/value | \
+        vars/per-machine/*/tern-workspace-wireguard/publickey/value)
         every=true
         ;;
       # Outside the WSL CI surface (including the unit-test scripts under

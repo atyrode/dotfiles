@@ -1,3 +1,5 @@
+name: WSL CI rehearsal
+
 # Runs `sudo ci-burst attest --release-hold`, the post-apply attest-auto
 # unit and the bandwidth guard on the real
 # modules/nixos/myparcelle-ci-wsl.nix in two KVM guests (see
@@ -37,6 +39,14 @@ on:
       - modules/nixos/myparcelle-ci-wsl*
       - checks/fleet/wsl-ci-attest.nix
       - fleet/machines/wsl/**
+      - fleet/machines/ci-01/address.nix
+      - fleet/machines/dev-01/address.nix
+      - fleet/machines/dev-01/tern-network.json
+      - fleet/tern-workspace.nix
+      - fleet/wsl-tern-host.nix
+      - modules/nixos/myparcelle-ci-images.nix
+      - vars/per-machine/dev-01/wireguard-network-fleet/prefix/value
+      - vars/per-machine/*/tern-workspace-wireguard/publickey/value
   push:
     branches: [main]
     paths:
@@ -46,6 +56,14 @@ on:
       - modules/nixos/myparcelle-ci-wsl*
       - checks/fleet/wsl-ci-attest.nix
       - fleet/machines/wsl/**
+      - fleet/machines/ci-01/address.nix
+      - fleet/machines/dev-01/address.nix
+      - fleet/machines/dev-01/tern-network.json
+      - fleet/tern-workspace.nix
+      - fleet/wsl-tern-host.nix
+      - modules/nixos/myparcelle-ci-images.nix
+      - vars/per-machine/dev-01/wireguard-network-fleet/prefix/value
+      - vars/per-machine/*/tern-workspace-wireguard/publickey/value
 
 permissions:
   contents: read

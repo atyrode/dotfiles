@@ -1921,6 +1921,16 @@ pkgs.runCommand "check-atyrode-apply"
       if [[ "$status" == permission ]]; then exit 1; fi
       exit 0
     fi
+    if [[ "$1" == /nix/store/*/libexec/atyrode/windows/wsl-ci-firewall.ps1 ]]; then
+      status="''${FIREWALL_STATUS:-configured}"
+      if [[ "$2" == Apply ]]; then
+        [[ "$status" == change ]]
+        printf 'Apply\n' >> "$TMPDIR/firewall.log"
+        status=configured
+      fi
+      jq -nc --arg status "$status" '{status:$status,detail:$status}'
+      exit 0
+    fi
     [[ "$1" == /nix/store/*/libexec/atyrode/windows/tern-tunnel.exe ]]
     expectedKey='${builtins.toJSON ternWorkspace.peers.windows.publicKey}'
     if [[ "$1" == '${mismatchedWslLauncher}/libexec/atyrode/windows/tern-tunnel.exe' ]]; then
@@ -2492,6 +2502,21 @@ pkgs.runCommand "check-atyrode-apply"
     jq -e '(.ready | not) and (.canApply | not) and .osquery.status == "permission"' <<<"$report" >/dev/null
     test ! -e "$WINGET_STATE/osquery"
     test ! -e "$TMPDIR/osquery.log"
+
+    # The attestation's firewall rules are placed once by an elevated apply, an
+    # unelevated terminal only reports them, and a refused change fails it.
+    FIREWALL_STATUS=change atyrode windows plan wsl | grep -F 'attestation firewall rules: change'
+    test ! -e "$TMPDIR/firewall.log"
+    report="$(FIREWALL_STATUS=change atyrode windows apply wsl --json)"
+    jq -e '.nativeConverged and .firewall.status == "configured"' <<<"$report" >/dev/null
+    test "$(wc -l < "$TMPDIR/firewall.log")" -eq 1
+    report="$(FIREWALL_STATUS=inspect atyrode windows apply wsl --json)"
+    jq -e '.nativeConverged and (.converged | not) and .firewall.status == "inspect"' <<<"$report" >/dev/null
+    firewall_status=0
+    report="$(FIREWALL_STATUS=blocked atyrode windows apply wsl --json)" || firewall_status=$?
+    test "$firewall_status" = 70
+    jq -e '(.nativeConverged | not) and .firewall.status == "blocked"' <<<"$report" >/dev/null
+    test "$(wc -l < "$TMPDIR/firewall.log")" -eq 1
 
     report="$(OSQUERY_FRESH=1 atyrode windows plan wsl --json)"
     jq -e '.canApply and .changes == 1 and .osquery.status == "missing"' <<<"$report" >/dev/null

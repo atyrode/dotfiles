@@ -6,6 +6,9 @@
     "8.8.8.8"
   ];
   metadataIPv4 = "169.254.169.254";
+  # The fixed port of the attestation's native canary. The elevated Windows
+  # phase opens exactly this port to powershell.exe on the WSL switch.
+  attestationPort = 45938;
   # Synthetic cutover endpoints, never addresses of the host or its LAN.
   cutoverFixture = {
     lan4 = "10.254.254.254";

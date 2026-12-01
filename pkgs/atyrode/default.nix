@@ -22,6 +22,7 @@
   gitAllowedSigners ? ../../modules/home/git/allowed-signers,
   gawk,
   gitMinimal,
+  glibc,
   gnugrep,
   homebrewCasks,
   hostname,
@@ -297,6 +298,7 @@ stdenvNoCC.mkDerivation {
     ${lib.optionalString (buildsWindowsHelpers || enableTestHooks) ''
       install -D -m0444 '${ternTunnelManifest}' "$out/libexec/atyrode/windows/tern-tunnel.json"
     ''}
+    install -D -m0444 ${./windows/wsl-ci-firewall.ps1} "$out/libexec/atyrode/windows/wsl-ci-firewall.ps1"
     substituteInPlace "$out/bin/atyrode" \
       --replace-fail '@agents_policy@' '${agentsPolicy}' \
       --replace-fail '@atyrode_preview_parser@' '${lib.getExe atyrode-preview}' \
@@ -326,6 +328,8 @@ stdenvNoCC.mkDerivation {
           buildsWindowsHelpers || enableTestHooks
         ) "${ternSettings}/libexec/atyrode/tern-settings-windows"
       }' \
+      --replace-fail '@windows_canary_port@' '${toString (import ../../fleet/machines/wsl/address.nix).attestationPort}' \
+      --replace-fail '@windows_firewall_script@' "$out/libexec/atyrode/windows/wsl-ci-firewall.ps1" \
       --replace-fail '@windows_tunnel_exe@' "$out/libexec/atyrode/windows/tern-tunnel.exe"
     wrapProgram "$out/bin/atyrode" \
       --prefix PATH : ${
@@ -349,6 +353,8 @@ stdenvNoCC.mkDerivation {
           # the plugin's Linux closure is a Swift runtime no Linux host needs
           # (modules/home/profiles/security.nix says why).
           ++ lib.optional stdenvNoCC.hostPlatform.isDarwin age-plugin-se
+          # The Windows phase encodes its PowerShell script for WSL interop.
+          ++ lib.optional stdenvNoCC.hostPlatform.isLinux glibc.bin
         )
       }
   '';

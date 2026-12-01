@@ -452,8 +452,12 @@ and `atyrode apply wsl` refuses while the pool is on, which is why the line
 holds the pool before applying. The apply's one question ("Apply these
 declared settings?") is skipped (`</dev/null`); those settings are offered
 again at the next ordinary apply. From a normal, non-Administrator terminal
-Windows does not ask to elevate; the tunnel and osquery are reported as "not
-checked". A pool that was already off and unheld needs only
+Windows does not ask to elevate; the tunnel, osquery and the attestation's
+[firewall rule](system-boundary.md#the-attestations-windows-firewall-rule) are
+reported as "not checked". The attestation needs that rule: until an
+Administrator terminal has applied once, a Windows Firewall prompt may appear
+(choose **Cancel**) and the attestation reports the canary as unreachable. A
+pool that was already off and unheld needs only
 `atyrode apply wsl --ref <merged commit SHA>`: the unit takes its own hold.
 
 **Authorization.** Applying a reviewed, merged revision on the local console

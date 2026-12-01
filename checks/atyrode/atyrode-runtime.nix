@@ -137,7 +137,7 @@ pkgs.runCommand "check-atyrode-runtime"
       and .homeDirectory == $home
       and .gitAuthMode == "https-gh"
     ' "$TMPDIR/runtime-adapter/identity.json" >/dev/null
-    adapter_eval="$(${pkgs.nix}/bin/nix --extra-experimental-features nix-command eval --impure --json --expr "
+    adapter_eval="$(${pkgs.nix}/bin/nix --extra-experimental-features nix-command --store dummy:// eval --impure --json --expr "
       let
         flake = import $TMPDIR/runtime-adapter/flake.nix;
         evaluated = flake.outputs {

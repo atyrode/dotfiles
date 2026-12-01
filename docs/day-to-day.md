@@ -163,6 +163,22 @@ atyrode clean --yes      # collect what nothing points at
 atyrode rollback         # the previous generation, activated
 ```
 
+Nothing collects on its own; the machine tells you when it is worth doing. Once
+a day a per-machine timer records how much of `/nix/store` a clean would
+reclaim (unreferenced build and `nix-shell` outputs mostly pile up, not old
+generations) and how full its disk is. Every new interactive shell then prints
+one muted line when that is 50 GB or more, or the disk is over 85% full:
+
+```text
+atyrode: ~120 GB reclaimable in /nix/store (disk 91% full) -- review: atyrode clean --dry-run; take: atyrode clean
+```
+
+The line reads that record only, so it costs the prompt nothing, and it is
+silent while both numbers are low. `atyrode clean --dry-run` shows the plan and
+`atyrode clean` takes it; the look itself never deletes anything. NixOS
+machines also hard-link identical store files as they are written
+(`auto-optimise-store`), which keeps the store smaller between cleans.
+
 Rollback is why flipping something off is cheap: the old generation is still
 there until it is collected, so a change that turns out wrong is one command
 away from undone.

@@ -281,50 +281,35 @@ owned by root with mode `0600`; the osquery flagfile contains only that path.
 The Fleet administrator installs the same value on the server. Never place
 it in a command argument or store-backed configuration.
 
-### Windows: place the credential once
+### Windows: automatic placement
 
-Use an **elevated, 64-bit Windows PowerShell** (`powershell.exe`) on the PC.
-Paste the same 64 hex characters into the masked prompt via an authorized
-secret-handling channel. Do not put them in command history, an environment
-variable, or the flagfile. This first-time procedure refuses to touch an
-existing directory; inspect its ownership and permissions if it already
-exists.
+Windows has no sops-nix, so the elevated native phase installs the credential
+from the WSL guest, which is a recipient of the same shared var. When
+`atyrode windows apply wsl` (or the native phase of `atyrode apply wsl`) runs
+from an Administrator terminal, the guest reads its placed
+`/run/secrets/vars/fleet-osquery/enroll-secret` with `sudo -n` (the guest's
+wheel group has passwordless sudo, which `checks/fleet/osquery.nix` asserts, so
+the supervised apply job and a direct run both work) and pipes it over standard
+input to the native helper. It never appears in arguments, environment, logs,
+or output. The helper accepts only exactly 64 hexadecimal characters with an
+optional trailing newline. It creates
+`%ProgramFiles%\Atyrode Fleet\osquery-enroll-secret` with access for
+Administrators and SYSTEM only, replaces its content when it differs
+(compared inside the helper), and restarts `osqueryd` only when the secret or
+the flagfile changed. The only temporary file is written inside that protected
+directory and then renamed into place; leftovers from an interrupted run are
+removed on the next one.
 
-```powershell
-$dir = Join-Path $env:ProgramFiles 'Atyrode Fleet'
-if (Test-Path -LiteralPath $dir) { throw 'Inspect the existing enrollment directory first' }
-$secret = Read-Host 'Fleet enrollment secret' -AsSecureString
-try {
-    if ($secret.Length -ne 64) { throw 'Expected the 64-character enrollment secret' }
-    $dirAcl = [System.Security.AccessControl.DirectorySecurity]::new()
-    $dirAcl.SetSecurityDescriptorSddlForm('O:BAD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)')
-    [void][IO.Directory]::CreateDirectory($dir, $dirAcl)
-    $fileAcl = [System.Security.AccessControl.FileSecurity]::new()
-    $fileAcl.SetSecurityDescriptorSddlForm('O:BAD:P(A;;FA;;;BA)(A;;FA;;;SY)')
-    $file = [IO.FileStream]::new(
-        (Join-Path $dir 'osquery-enroll-secret'), [IO.FileMode]::CreateNew,
-        [System.Security.AccessControl.FileSystemRights]::Write,
-        [IO.FileShare]::None, 4096, [IO.FileOptions]::None, $fileAcl)
-    try {
-        $encoding = [Text.UTF8Encoding]::new($false)
-        $bytes = $encoding.GetBytes([Net.NetworkCredential]::new('', $secret).Password)
-        try { $file.Write($bytes, 0, $bytes.Length) }
-        finally { [Array]::Clear($bytes, 0, $bytes.Length) }
-    } finally {
-        $file.Dispose()
-    }
-} finally {
-    $secret.Dispose()
-}
-```
+A non-elevated run defers the osquery step. A guest without a readable placed
+secret reports `missing-secret`; run `atyrode apply wsl` first, without
+preventing unrelated WSL provisioning.
 
-Only SYSTEM and Administrators can access the directory and file. Start
-`wsl -d atyrode-nixos` from the same elevated terminal and run
-`atyrode windows plan wsl` followed by `atyrode windows apply wsl`.
-The native phase manages `%ProgramFiles%\osquery\osquery.flags` and applies
-changes through the `osqueryd` service; it never writes the enrollment
-credential. A missing credential is reported without preventing unrelated
-WSL provisioning.
+To rotate without a gap, in this order: add the new enrollment secret to the
+Fleet server (it accepts several), regenerate the shared var with `clan vars
+generate dev-01 ci-01 wsl macbook --generator fleet-osquery --regenerate`,
+publish it, apply every recipient (`dev-01`, `ci-01`, `macbook`, and `wsl` from
+an Administrator terminal so Windows receives it), then remove the old secret
+from the Fleet server.
 
 A WinGet upgrade of osquery replaces the installer-owned
 `%ProgramFiles%\osquery\osquery.flags` with the stock file, so the PC stops

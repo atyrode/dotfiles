@@ -72,10 +72,64 @@ in
     };
   };
 
+  # The unreferenced store, measured once a day as the user: dead paths are
+  # described from the store database, which needs no root, and the result is a
+  # receipt the shell reads. Idle priority because the walk is long on a store
+  # with tens of thousands of dead paths. It records; only `atyrode clean`
+  # collects.
+  systemd.user.services.atyrode-store-check =
+    lib.mkIf (fleetMember && pkgs.stdenv.hostPlatform.isLinux)
+      {
+        Unit.Description = "Record how much of /nix/store a clean would reclaim (atyrode __store-check --record)";
+        Service = {
+          Type = "oneshot";
+          ExecStart = "${atyrode} __store-check --record";
+          Nice = 19;
+          IOSchedulingClass = "idle";
+          CPUSchedulingPolicy = "idle";
+        };
+      };
+
+  systemd.user.timers.atyrode-store-check =
+    lib.mkIf (fleetMember && pkgs.stdenv.hostPlatform.isLinux)
+      {
+        Unit.Description = "Daily look at how much of /nix/store is unreferenced";
+        Timer = {
+          OnCalendar = "daily";
+          RandomizedDelaySec = "2h";
+          Persistent = true;
+        };
+        Install.WantedBy = [ "timers.target" ];
+      };
+
+  launchd.agents.atyrode-store-check = lib.mkIf (fleetMember && pkgs.stdenv.hostPlatform.isDarwin) {
+    enable = true;
+    config = {
+      ProgramArguments = [
+        atyrode
+        "__store-check"
+        "--record"
+      ];
+      StartInterval = 86400;
+      ProcessType = "Background";
+      LowPriorityIO = true;
+      Nice = 19;
+      EnvironmentVariables.PATH = lib.concatStringsSep ":" [
+        "/etc/profiles/per-user/${config.home.username}/bin"
+        "/run/current-system/sw/bin"
+        "/nix/var/nix/profiles/default/bin"
+        "/usr/bin"
+        "/bin"
+      ];
+    };
+  };
+
   # One muted line, read from the record alone -- a prompt never waits on the
   # network -- in every interactive shell on a terminal while an update is
   # waiting. Every shell, deliberately: a shell an agent opened and closed must
-  # not be the one that dismissed it. Silent once the machine runs main.
+  # not be the one that dismissed it. Silent once the machine runs main. The same
+  # hook adds a line, from its own record, once the store holds much that a
+  # clean would reclaim or its disk is nearly full.
   programs.zsh.initContent = lib.mkIf fleetMember (
     lib.mkAfter ''
       if [[ -o interactive && -t 1 ]]; then

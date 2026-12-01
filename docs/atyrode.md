@@ -71,6 +71,43 @@ refusal, it has an `.disruption.sshRemovalFingerprint`. Run
 exact value instead of `--expected-disruption`. Scoped applies, an unrelated
 refusal, unknown impact, or a changed generation cannot be acknowledged this way.
 
+#### Maintenance prompts at a terminal
+
+When a person is at the terminal (a live apply job with a terminal on stdin),
+apply offers the maintenance a refusal would otherwise leave to them. Each
+prompt defaults to no. Unattended runs, `--json`, `--preview-json`, `--plan`,
+`--dry-run`, `--expected-disruption` and `--scope` never prompt: they refuse as
+before, and a refusal ends with the exact commands to run.
+
+- **Protected services.** When the report is blocked only because protected
+  units would be stopped, restarted or reloaded (nothing unknown, no scope
+  violation, no SSH removal, no unit that cannot be stopped without cutting
+  the operator off, such as `sshd`), apply lists each unit with one sentence
+  on why it is protected and what stopping it interrupts. The sentence is the
+  `impact` of its entry in `fleet/service-protection.json`; a unit that only
+  declares `X-Atyrode-SessionOwner=true` gets the policy's `sessionOwnerImpact`.
+  `Stop them now so the update can restart them? [y/N]` stops exactly those
+  units (system units through sudo, with the `.socket` that activates them;
+  user units with `systemctl --user`), previews again and requires `safe`, then
+  activates against that report's fingerprint. Afterwards each stopped unit the
+  new generation wants and that is not running is started again, and apply
+  reports what was stopped and started. If anything fails after the stop (the
+  new preview is not safe, activation fails, Ctrl-C or SIGTERM), the exit path
+  starts the stopped units again and says which were started and which could
+  not be, with the command for the latter.
+- **SSH access removal.** The removal reasons are shown and
+  `Remove this SSH access? [y/N]` proceeds exactly as
+  `--acknowledge-ssh-removal` with the report's own fingerprint. The flag
+  remains for non-interactive use.
+- **Reboot.** On NixOS, when `/run/current-system/kernel` differs from
+  `/run/booted-system/kernel` after activation, apply ends with a line saying a
+  reboot is needed to run the new kernel and, at a terminal, asks
+  `Reboot now? [y/N]`. It never reboots unattended. A WSL guest runs the
+  Windows kernel, so it is not checked.
+
+A running WSL CI burst is not offered a drain: apply refuses as before and the
+message says to run `ci-burst off` and apply again.
+
 Context rendering re-enters the inspected candidate's CLI, never an unrelated
 global profile. These checks prevent accidental disruption through supported
 tools, not raw commands run outside them by an unrestricted account.
@@ -273,6 +310,17 @@ CLI is not, on every shell until the machine runs `main`; `doctor
 provisioning` reports the same drift under `convergence`. The hourly timer and
 the shell hook are declared in
 [`modules/home/atyrode`](../modules/home/atyrode/default.nix).
+
+### What a clean would reclaim
+
+Cleanup stays an explicit command. A daily user timer measures the
+unreferenced part of `/nix/store` (no root needed; it can take a minute on a
+store with tens of thousands of dead paths) and the fullness of the disk
+holding it, and records both in `~/.local/state/atyrode/store.json`. A failed
+look leaves the previous record in place. Every new interactive shell prints
+one muted line from that record when at least 50 GB would be reclaimed or the
+disk is over 85% full, naming `atyrode clean --dry-run` to review and
+`atyrode clean` to take it. Nothing is collected until an operator runs clean.
 
 ## Deploying another machine
 

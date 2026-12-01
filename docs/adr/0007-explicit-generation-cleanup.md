@@ -36,6 +36,9 @@ The verbs and their flags are `atyrode --help`; the rollback story is in
   set; a test enforces this so the safety net cannot regress.
 - Activation never surprises the operator by reclaiming disk; disk pressure is
   surfaced by diagnostics, not resolved by silent deletion.
+- A daily look may record how much a clean would reclaim and a shell may say so
+  once it is worth a decision; the notice never collects, so cleanup stays an
+  explicit command.
 - `atyrode clean` is `nh clean` for the profiles this machine's activation
   owns, with the retention window as arguments: nh removes the generations and
   the GC roots that pinned them and collects the store, and nh's own plan and

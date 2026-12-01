@@ -56,6 +56,13 @@ let
   scopedOld = serviceGeneration "scoped-old" "caddy" "/nix/store/fixture-caddy-1.0/bin/caddy --old";
   scopedNew = serviceGeneration "scoped-new" "caddy" "/nix/store/fixture-caddy-1.0/bin/caddy --new";
   unknownCandidate = pkgs.runCommand "fixture-unknown-generation" { } ''mkdir "$out"'';
+  # Another refusal alongside the protected restart: an unreadable owner claim.
+  ownerUnknownNew = pkgs.runCommand "owner-unknown-new-home-manager-generation" { } ''
+    cp -r ${ownerNew} "$out"
+    chmod -R u+w "$out"
+    printf '[Unit]\nX-Atyrode-SessionOwner=maybe\n[Service]\nExecStart=/nix/store/fixture-x/bin/x\n' \
+      > "$out/home-files/.config/systemd/user/unreadable.service"
+  '';
   contextCandidate = pkgs.runCommand "context-candidate-home-manager-generation" { } ''
     mkdir -p "$out/home-files/.config/systemd/user"
     ln -s ${targetAtyrode} "$out/home-path"
@@ -100,6 +107,7 @@ pkgs.runCommand "check-atyrode-apply"
     ${fixtures.identity}
     ${pkgs.python3.interpreter} ${./declared-inputs.py} ${../../pkgs/atyrode/inputs}
     ${pkgs.python3.interpreter} ${./apply-jobs.py} ${../../pkgs/atyrode/lib} ${pkgs.runtimeShell}
+    ${pkgs.python3.interpreter} ${./apply-maintenance.py} ${../../pkgs/atyrode/lib} ${pkgs.runtimeShell}
     ${pkgs.python3.interpreter} ${./wsl-path.py} ${../../pkgs/atyrode/wsl-path}
 
     # Assertions here are bare `test` and `grep`, so without this a failure
@@ -1247,6 +1255,226 @@ pkgs.runCommand "check-atyrode-apply"
       ln -s "$ATYRODE_TEST_CURRENT" "$XDG_STATE_HOME/home-manager/gcroots/current-home"
     )
 
+    # An operator at the terminal is offered the maintenance a refusal would
+    # leave to them. The same blocked report that refuses an unattended run
+    # (docker restart under a protected owner) is drained, activated and
+    # restored here, each answer typed on a real pseudo-terminal.
+    cat > "$TMPDIR/pty-run.py" <<'PY'
+    import os
+    import select
+    import signal
+    import subprocess
+    import sys
+    import time
+
+    answers, transcript, command = sys.argv[1], sys.argv[2], sys.argv[4:]
+    terminal, slave = os.openpty()
+    # The first answers are the ones the case is about; any later prompt
+    # (optional provisioning offers) is declined rather than left to hang.
+    os.write(terminal, (answers.replace(",", "\n") + "\n" + "n\n" * 12).encode())
+    process = subprocess.Popen(command, stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+    os.close(slave)
+    captured = b""
+    deadline = time.monotonic() + 240
+    while True:
+        ready = select.select([terminal], [], [], 0.1)[0]
+        if ready:
+            try:
+                chunk = os.read(terminal, 65536)
+            except OSError:
+                chunk = b""
+            captured += chunk
+            # End of terminal output: every holder of the slave has exited.
+            if not chunk:
+                process.wait()
+                break
+        if process.poll() is not None and not ready:
+            break
+        if time.monotonic() > deadline:
+            os.killpg(process.pid, signal.SIGKILL)
+            captured += b"\npty-run: timed out\n"
+            process.wait()
+            break
+    with open(transcript, "wb") as handle:
+        handle.write(captured.replace(b"\r", b""))
+    sys.exit(process.returncode)
+    PY
+    cat > "$TMPDIR/bin/maint-systemctl" <<'EOF'
+    #!${pkgs.runtimeShell}
+    scope=system
+    clean=()
+    for argument in "$@"; do
+      if [[ "$argument" == --user ]]; then scope=user; else clean+=("$argument"); fi
+    done
+    verb="''${clean[0]:-}"
+    units=()
+    for argument in "''${clean[@]:1}"; do
+      [[ "$argument" == -* ]] || units+=("$argument")
+    done
+    state="$TMPDIR/maint"
+    case "$verb" in
+      show-environment) exit 64 ;;
+      show)
+        case "$*" in
+          *LoadState,ActiveState*)
+            if [[ -e "$state/docker.service" ]]; then
+              printf 'LoadState=loaded\nActiveState=active\n'
+            else
+              printf 'LoadState=loaded\nActiveState=inactive\n'
+            fi
+            ;;
+          *TriggeredBy*) printf 'docker.socket\n' ;;
+        esac
+        ;;
+      stop)
+        printf '%s stop %s\n' "$scope" "''${units[*]}" >> "$state/log"
+        for unit in "''${units[@]}"; do rm -f "$state/$unit"; done
+        ;;
+      start)
+        printf '%s start %s\n' "$scope" "''${units[*]}" >> "$state/log"
+        [[ "''${MAINT_START_FAIL:-0}" != 1 ]] || exit 1
+        for unit in "''${units[@]}"; do : > "$state/$unit"; done
+        ;;
+      is-active)
+        if [[ -e "$state/''${units[-1]}" ]]; then
+          printf 'active\n'
+        else
+          printf 'inactive\n'
+          exit 3
+        fi
+        ;;
+      is-enabled) printf 'enabled\n' ;;
+      *) exit 64 ;;
+    esac
+    EOF
+    chmod +x "$TMPDIR/bin/maint-systemctl"
+    maint_reset() {
+      rm -rf "$TMPDIR/maint" "$TMPDIR/nh-activations"
+      mkdir -p "$TMPDIR/maint"
+      : > "$TMPDIR/maint/docker.service"
+      : > "$TMPDIR/maint/docker.socket"
+      : > "$TMPDIR/maint/log"
+      sentinel_before="$(cat "$XDG_STATE_HOME/atyrode/dotfiles-config")"
+    }
+    # Negative assertions that fail the check: a bare `! grep` or the first
+    # half of `test && test` is exempt from errexit.
+    refute_grep() { # text file
+      if grep -qF -- "$1" "$2"; then
+        echo "unexpected '$1' in $2" >&2
+        exit 1
+      fi
+    }
+    assert_absent() { # path
+      if [[ -e "$1" ]]; then
+        echo "unexpected $1" >&2
+        exit 1
+      fi
+    }
+    (
+      export ATYRODE_SYSTEMCTL="$TMPDIR/bin/maint-systemctl"
+      export _ATYRODE_TEST_SYSTEMD_AVAILABLE=0
+      # Transcripts are matched as text; colour escapes would split a prompt.
+      export NO_COLOR=1
+      export ATYRODE_TEST_CANDIDATE=${ownerNew}
+      ln -sfn ${ownerOld} "$XDG_STATE_HOME/home-manager/gcroots/current-home"
+      apply_argv=(atyrode apply --repo "$HOME/nix-dotfiles")
+      pty=(${pkgs.python3.interpreter} "$TMPDIR/pty-run.py")
+
+      # Yes: stopped (socket with its service), re-previewed safe, activated,
+      # started again, and the operator is told what happened.
+      maint_reset
+      "''${pty[@]}" y "$TMPDIR/maint-yes.out" -- "''${apply_argv[@]}"
+      grep -F 'user:docker.service -- it runs the development hub' "$TMPDIR/maint-yes.out"
+      test "$(grep -cF 'Stop them now so the update can restart them? [y/N]' "$TMPDIR/maint-yes.out")" = 1
+      test "$(cat "$TMPDIR/maint/log")" = "$(printf '%s\n' 'user stop docker.socket docker.service' 'user start docker.socket docker.service')"
+      test -s "$TMPDIR/nh-activations"
+      grep -F 'started again: user:docker.service' "$TMPDIR/maint-yes.out"
+      test -e "$TMPDIR/maint/docker.service"
+      echo '--- sample: Docker drain, answered yes ---'
+      grep -E 'protected|Stop them|stopped for this update|started again|\$ ' "$TMPDIR/maint-yes.out" | sed 's/^/    /'
+
+      # No: refused as before, nothing stopped, and the commands to run.
+      maint_reset
+      set +e
+      "''${pty[@]}" n "$TMPDIR/maint-no.out" -- "''${apply_argv[@]}"
+      status="$?"
+      set -e
+      test "$status" = 69
+      test "$(cat "$TMPDIR/maint/log")" = ""
+      test ! -e "$TMPDIR/nh-activations"
+      grep -F 'systemctl --user stop docker.socket docker.service' "$TMPDIR/maint-no.out"
+      grep -F 'activation refused: it would disrupt a protected service' "$TMPDIR/maint-no.out"
+
+      # Unattended: the same refusal, no prompt, nothing stopped; hints only.
+      maint_reset
+      set +e
+      "''${apply_argv[@]}" </dev/null >"$TMPDIR/maint-unattended.out" 2>&1
+      status="$?"
+      set -e
+      test "$status" = 69
+      test "$(cat "$TMPDIR/maint/log")" = ""
+      test ! -e "$TMPDIR/nh-activations"
+      refute_grep 'Stop them now' "$TMPDIR/maint-unattended.out"
+      grep -F 'systemctl --user stop docker.socket docker.service' "$TMPDIR/maint-unattended.out"
+
+      # Bound to a fingerprint or a scope, the run is automation: no offer and
+      # nothing stopped, whatever the terminal holds.
+      maint_reset
+      set +e
+      "''${pty[@]}" y "$TMPDIR/maint-bound.out" -- "''${apply_argv[@]}" --expected-disruption "$(printf '%064d' 0)"
+      status="$?"
+      set -e
+      test "$status" = 69
+      refute_grep 'Stop them now' "$TMPDIR/maint-bound.out"
+      test "$(cat "$TMPDIR/maint/log")" = ""
+      assert_absent "$TMPDIR/nh-activations"
+      maint_reset
+      set +e
+      "''${pty[@]}" y "$TMPDIR/maint-scoped.out" -- "''${apply_argv[@]}" --scope user:docker.service
+      status="$?"
+      set -e
+      test "$status" = 69
+      refute_grep 'Stop them now' "$TMPDIR/maint-scoped.out"
+      test "$(cat "$TMPDIR/maint/log")" = ""
+      assert_absent "$TMPDIR/nh-activations"
+
+      # Activation fails after the stop: the units are started again before exit.
+      maint_reset
+      set +e
+      ATYRODE_NH_FAIL_SWITCH=1 "''${pty[@]}" y "$TMPDIR/maint-fail.out" -- "''${apply_argv[@]}"
+      status="$?"
+      set -e
+      test "$status" != 0
+      test "$(cat "$TMPDIR/maint/log")" = "$(printf '%s\n' 'user stop docker.socket docker.service' 'user start docker.socket docker.service')"
+      grep -F 'started again: user:docker.service' "$TMPDIR/maint-fail.out"
+      test -e "$TMPDIR/maint/docker.service"
+      test "$(cat "$XDG_STATE_HOME/atyrode/dotfiles-config")" = "$sentinel_before"
+
+      # ...and one that cannot be started again says so, with the command.
+      maint_reset
+      set +e
+      MAINT_START_FAIL=1 ATYRODE_NH_FAIL_SWITCH=1 "''${pty[@]}" y "$TMPDIR/maint-startfail.out" -- "''${apply_argv[@]}"
+      set -e
+      grep -F 'could not be started:' "$TMPDIR/maint-startfail.out"
+      grep -F 'user:docker.service' "$TMPDIR/maint-startfail.out"
+      grep -F 'start it with: systemctl --user start docker.service' "$TMPDIR/maint-startfail.out"
+
+      # A blocked report with another refusal never offers the drain.
+      export ATYRODE_TEST_CANDIDATE=${ownerUnknownNew}
+      maint_reset
+      set +e
+      "''${pty[@]}" y "$TMPDIR/maint-extra.out" -- "''${apply_argv[@]}"
+      status="$?"
+      set -e
+      test "$status" = 69
+      refute_grep 'Stop them now' "$TMPDIR/maint-extra.out"
+      test "$(cat "$TMPDIR/maint/log")" = ""
+      assert_absent "$TMPDIR/nh-activations"
+      export ATYRODE_TEST_CANDIDATE=${ownerNew}
+    )
+    ln -sfn "$ATYRODE_TEST_CURRENT" "$XDG_STATE_HOME/home-manager/gcroots/current-home"
+    rm -rf "$TMPDIR/maint" "$TMPDIR/nh-activations"
+
     # The target revision must govern the whole apply, including host
     # resolution and post-switch diagnostics, even when the launcher is old.
     cat > "$TMPDIR/bin/handoff-nix" <<'EOF'
@@ -1507,6 +1735,32 @@ pkgs.runCommand "check-atyrode-apply"
     export TUNNEL_LOG="$TMPDIR/tunnel.log"
     export TUNNEL_STATE="$TMPDIR/tunnel-installed"
     export TUNNEL_PUBLIC_KEY='${enrolledWindowsKey}'
+    export _ATYRODE_TEST_OSQUERY_SECRET="$TMPDIR/guest-osquery-secret"
+    printf 'FIXTURE_ONLY_OSQUERY_SECRET_ONE\n' > "$_ATYRODE_TEST_OSQUERY_SECRET"
+    # The guest has passwordless sudo but no terminal. A shim records every
+    # non-interactive (-n) call, never the secret itself, and hands any other
+    # caller to the next sudo on PATH, the stand-in the machine-key steps use.
+    mkdir -p "$TMPDIR/sudo-bin"
+    cat > "$TMPDIR/sudo-bin/sudo" <<'EOF'
+    #!${pkgs.runtimeShell}
+    here="$(dirname "$0")"
+    if [[ "$1" == -n ]]; then
+      shift
+      printf 'sudo -n %s\n' "$*" >> "$here/sudo.log"
+      exec "$@"
+    fi
+    # Drop every copy of this directory so the delegate can never be this shim.
+    rest=""
+    IFS=: read -ra directories <<<"$PATH"
+    for directory in "''${directories[@]}"; do
+      [[ "$directory" == "$here" ]] || rest="''${rest:+$rest:}$directory"
+    done
+    PATH="$rest" exec sudo "$@"
+    EOF
+    chmod +x "$TMPDIR/sudo-bin/sudo"
+    : > "$TMPDIR/sudo-bin/sudo.log"
+    fixture_path_before_sudo="$PATH"
+    export PATH="$TMPDIR/sudo-bin:$PATH"
     cat > "$TMPDIR/tunnel-fixture" <<'EOF'
     #!${pkgs.runtimeShell}
     set -eu
@@ -1514,16 +1768,21 @@ pkgs.runCommand "check-atyrode-apply"
     [[ "$2" == Plan || "$2" == Apply ]]
     if [[ "$1" == /nix/store/*/libexec/atyrode/windows/osquery-fleet.exe ]]; then
       status="''${OSQUERY_STATUS:-configured}"
+      # The helper receives the guest secret over stdin, and only there.
+      secret="$(cat)"
+      if [[ -z "$secret" && "$status" == configured ]]; then status=missing-secret; fi
       if [[ "''${OSQUERY_FRESH:-0}" == 1 && "$status" == configured ]]; then
         if [[ ! -f "$WINGET_STATE/osquery" ]]; then
           status=missing
-        elif [[ ! -f "$WINGET_STATE/osquery-configured" ]]; then
+        elif [[ ! -f "$WINGET_STATE/osquery-configured" ||
+          "$(cat "$WINGET_STATE/osquery-secret" 2>/dev/null)" != "$secret" ]]; then
           status=change
         fi
       fi
       if [[ "$2" == Apply ]]; then
         [[ "$status" == change ]]
         printf 'Apply\n' >> "$TMPDIR/osquery.log"
+        printf '%s\n' "$secret" > "$WINGET_STATE/osquery-secret"
         touch "$WINGET_STATE/osquery-configured"
         status=configured
       fi
@@ -2077,7 +2336,27 @@ pkgs.runCommand "check-atyrode-apply"
       test "$(wc -l < "$TMPDIR/osquery.log")" -eq 1
     done
     grep -F 'install --id osquery.osquery --exact --source winget' "$WINGET_LOG"
-    rm "$WINGET_STATE/osquery" "$WINGET_STATE/osquery-configured" "$TMPDIR/osquery.log"
+    # An unchanged guest secret restarts nothing; a rotated one is placed once.
+    report="$(OSQUERY_FRESH=1 atyrode windows plan wsl --json)"
+    jq -e '.osquery.status == "configured"' <<<"$report" >/dev/null
+    printf 'FIXTURE_ONLY_OSQUERY_SECRET_TWO\n' > "$_ATYRODE_TEST_OSQUERY_SECRET"
+    report="$(OSQUERY_FRESH=1 atyrode windows plan wsl --json)"
+    jq -e '.osquery.status == "change"' <<<"$report" >/dev/null
+    report="$(OSQUERY_FRESH=1 atyrode windows apply wsl --json 2> "$TMPDIR/rotation.err")"
+    jq -e '.nativeConverged and .osquery.status == "configured"' <<<"$report" >/dev/null
+    test "$(wc -l < "$TMPDIR/osquery.log")" -eq 2
+    grep -qx FIXTURE_ONLY_OSQUERY_SECRET_TWO "$WINGET_STATE/osquery-secret"
+    # A guest without the placed secret reports it and changes nothing.
+    rm "$_ATYRODE_TEST_OSQUERY_SECRET"
+    report="$(OSQUERY_FRESH=1 atyrode windows apply wsl --json)"
+    jq -e '.nativeConverged and .osquery.status == "missing-secret"' <<<"$report" >/dev/null
+    test "$(wc -l < "$TMPDIR/osquery.log")" -eq 2
+    # The secret never appears in logs, reports or stderr.
+    grep -rqF FIXTURE_ONLY_OSQUERY_SECRET "$TMPDIR/osquery.log" "$WINGET_LOG" "$TUNNEL_LOG" && false
+    grep -qF FIXTURE_ONLY_OSQUERY_SECRET <<<"$report" && false
+    grep -qF FIXTURE_ONLY_OSQUERY_SECRET "$TMPDIR/rotation.err" && false
+    printf 'FIXTURE_ONLY_OSQUERY_SECRET_ONE\n' > "$_ATYRODE_TEST_OSQUERY_SECRET"
+    rm "$WINGET_STATE/osquery" "$WINGET_STATE/osquery-configured" "$WINGET_STATE/osquery-secret" "$TMPDIR/osquery.log"
 
     # A retained profile without its client cannot authorize guest activation
     # when the elevated plan can see it. Elevated standalone repair may install
@@ -2337,6 +2616,7 @@ pkgs.runCommand "check-atyrode-apply"
       atyrode windows apply wsl --json > "$TMPDIR/windows-recovered-path.out"
     jq -e '.nativeConverged and .settings.status == "readable" and .settings.mode == "apply"' \
       "$TMPDIR/windows-recovered-path.out" >/dev/null
+    : > "$TMPDIR/sudo-bin/sudo.log"
     : > "$WINGET_LOG"
     : > "$TUNNEL_LOG"
     set +e
@@ -2360,6 +2640,12 @@ pkgs.runCommand "check-atyrode-apply"
     jq -se 'length == 1 and .[0].windowsResult.nativeConverged and .[0].windowsResult.enrollmentPending' \
       "$TMPDIR/wsl-path.out" >/dev/null
     atyrode apply-status --json | jq -e '.result.activationCompleted and .report.windowsResult.enrollmentPending' >/dev/null
+    # The supervised job worker has no terminal and reads the guest secret
+    # through passwordless sudo -n; the helper received it (configured, not
+    # missing-secret) and nothing leaked into the job's output.
+    grep -q '^sudo -n cat -- ' "$TMPDIR/sudo-bin/sudo.log"
+    jq -se '.[0].windowsResult.osquery.status == "configured"' "$TMPDIR/wsl-path.out" >/dev/null
+    grep -rqF FIXTURE_ONLY_OSQUERY_SECRET "$TMPDIR/wsl-path.out" "$TMPDIR/wsl-path.err" "$XDG_STATE_HOME/atyrode/apply-jobs" && false
 
     # Without elevation the apply still switches the guest and reconciles the
     # packages, and the unchecked tunnel is a skipped step, not a failure. The
@@ -2412,7 +2698,8 @@ pkgs.runCommand "check-atyrode-apply"
     grep -qF '(exit 45)' "$TMPDIR/windows-query-error.err"
     grep -qF 'install --id' "$WINGET_LOG" && false
 
-    unset ATYRODE_WINGET ATYRODE_TERN_TUNNEL ATYRODE_TERN_SETTINGS WINGET_LOG WINGET_STATE TUNNEL_LOG TUNNEL_STATE TUNNEL_PUBLIC_KEY _ATYRODE_TEST_WSL
+    export PATH="$fixture_path_before_sudo"
+    unset fixture_path_before_sudo ATYRODE_WINGET ATYRODE_TERN_TUNNEL ATYRODE_TERN_SETTINGS WINGET_LOG WINGET_STATE TUNNEL_LOG TUNNEL_STATE TUNNEL_PUBLIC_KEY _ATYRODE_TEST_WSL
     export ATYRODE_TEST_CANDIDATE="$before_wsl_candidate"
     export _ATYRODE_TEST_HOSTNAME=fixture-linux
     printf '%s\n' development-x86_64-linux > "$XDG_STATE_HOME/atyrode/dotfiles-config"

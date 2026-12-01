@@ -77,7 +77,7 @@ jobs:
       - name: Rehearse
         env:
           REHEARSAL_SCENARIOS: ${{ matrix.scenarios }}
-          REHEARSAL_RUN_TIMEOUT: '3600'
+          REHEARSAL_RUN_TIMEOUT: '9000'
           TMPDIR: /mnt/rehearsal
           # The driver keeps VM state (the 72 GB sparse store disk included)
           # under XDG_RUNTIME_DIR when set; the runner's is a small tmpfs.

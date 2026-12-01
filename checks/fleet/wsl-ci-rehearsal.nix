@@ -390,6 +390,30 @@ pkgs.testers.runNixOSTest {
       results = {}
 
 
+      disk_last = {}
+
+
+      def sample_disk(name):
+          """One line: guest disk throughput since the last sample, I/O pressure and load."""
+          text = wsl.succeed("cat /proc/diskstats; echo ---; cat /proc/pressure/io /proc/loadavg 2>/dev/null")
+          stats, _, rest = text.partition("---")
+          read = write = 0
+          for line in stats.splitlines():
+              f = line.split()
+              if len(f) > 9 and re.fullmatch(r"vd[a-z]|loop\d+", f[2]):
+                  read += int(f[5])
+                  write += int(f[9])
+          now = time.monotonic()
+          last = disk_last.get(name)
+          disk_last[name] = (now, read, write)
+          if last:
+              span = max(now - last[0], 1)
+              print(
+                  f"DISK [{name}]: read {(read - last[1]) * 512 / 1e6 / span:.0f} MB/s, write {(write - last[2]) * 512 / 1e6 / span:.0f} MB/s; "
+                  + " | ".join(l.strip() for l in rest.strip().splitlines()[:3])
+              )
+
+
       def sample_host():
           state = str(wsl.state_dir.parent)
           out = subprocess.run(["du", "-sB1", state], capture_output=True, text=True).stdout.split()
@@ -478,6 +502,7 @@ pkgs.testers.runNixOSTest {
           deadline = time.monotonic() + timeout
           while True:
               sample_host()
+              sample_disk(name)
               # Clean page cache only; with free page reporting the host gets it back.
               wsl.succeed("sync; echo 1 > /proc/sys/vm/drop_caches")
               # Finished first: a run that ends between the reads keeps its tail.

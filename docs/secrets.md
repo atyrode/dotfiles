@@ -278,10 +278,12 @@ Two generators, both random enrollment credentials rather than API tokens:
   declares the shared generator everywhere except `ci-01`;
   `checks/fleet/osquery.nix` asserts each machine declares exactly one.
 
-If either is absent in a new fleet checkout, generate it on a registered
-operator device and publish only the encrypted Clan output. These commands
-create a missing value and leave an existing one unchanged (rotation needs
-`--regenerate`, below):
+If one is absent in a new fleet checkout, confirm that with
+`clan vars check <host>` first, then run only the command for the missing var on
+a registered operator device and publish only the encrypted Clan output. In the
+pinned Clan, naming a generator with `--generator` runs it even without
+`--regenerate`, so never name a generator whose value already exists unless you
+mean to rotate it:
 
 ```sh
 clan vars generate dev-01 wsl macbook --generator fleet-osquery
@@ -332,14 +334,15 @@ A non-elevated run defers the osquery step. A guest without a readable placed
 secret reports `missing-secret`; run `atyrode apply wsl` first, without
 preventing unrelated WSL provisioning.
 
-To rotate or introduce credentials without a gap, in this order: add the new
-values to the Fleet server (it accepts several; for the split, the new shared
-value and the `ci-01` value), regenerate with
-`clan vars generate dev-01 wsl macbook --generator fleet-osquery --regenerate`
-(and `ci-01` with `--generator fleet-osquery-ci-01 --regenerate`), publish,
-apply every recipient (`dev-01`, `macbook`, and `wsl` from an Administrator
-terminal so Windows receives its file), then remove the old shared value from
-the Fleet server.
+To rotate or introduce credentials without a gap, in this order: generate
+once (`clan vars generate dev-01 wsl macbook --generator fleet-osquery
+--regenerate`, and `clan vars generate ci-01 --generator fleet-osquery-ci-01
+--regenerate` for `ci-01`; skip a var that is already newly generated and
+published), publish, register the new values in the Fleet server (it accepts
+several), apply every recipient (`ci-01`, `dev-01`, `macbook`, and `wsl` from an
+Administrator terminal so Windows receives its file), then retire the old shared
+value from the Fleet server. Never regenerate after registering: the registered
+value would no longer match what the machines receive.
 
 A WinGet upgrade of osquery replaces the installer-owned
 `%ProgramFiles%\osquery\osquery.flags` with the stock file, so the PC stops

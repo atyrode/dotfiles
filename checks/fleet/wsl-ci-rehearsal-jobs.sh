@@ -97,7 +97,7 @@ exec setpriv --reuid=1001 --regid=1001 --init-groups env HOME=/home/runner USER=
 # shellcheck disable=SC2154 # runner_id is set by start_engine.
 cache_hash() {
   slot_docker "$slot" run --rm --pull never --user 0 --volume work:/home/runner/_work --entrypoint bash "$runner_id" \
-    -c 'cd /home/runner/_work/.bun-install-cache && find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum'
+    -c 'cd /home/runner/_work/.bun-install-cache && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum'
 }
 
 # The same hash, of /cache in the warm image's archive on the host (the pristine bytes), and the genuine react file.
@@ -106,12 +106,12 @@ warm_image_tree() {
   tmp=$(mktemp -d)
   layer=$(jq -r '.layers[0].digest' "$warm_root/$hex/blobs/sha256/$hex")
   tar -xzf "$warm_root/$hex/blobs/sha256/${layer#sha256:}" -C "$tmp" cache
-  (cd "$tmp/cache" && find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum)
+  (cd "$tmp/cache" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum)
   (cd "$tmp/cache" && sha256sum react@*@@@1/index.js | cut -d ' ' -f 1) >"$log_dir/genuine-react.sha"
   rm -rf "$tmp"
 }
 
-host_tree() { (cd "$warm_root" && find . -type f ! -name .lock ! -name .status -print0 | sort -z | xargs -0 sha256sum | sha256sum); }
+host_tree() { (cd "$warm_root" && find . -type f ! -name .lock ! -name .status -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum); }
 
 # The next slot, started fresh with the warm set: nothing a job could write.
 # shellcheck disable=SC2154 # runner_id is set by start_engine.
@@ -124,7 +124,10 @@ clean_check() {
   pristine=$(warm_image_tree)
   copy=$(cache_hash)
   printf 'CLEAN: warm image /cache tree %s\nCLEAN: next slot cache tree   %s\n' "$pristine" "$copy"
-  [[ -n $pristine && $copy == "$pristine" ]] || fail "the next job's cache differs from the warm image's /cache"
+  [[ -n $pristine && $copy == "$pristine" ]] || {
+    printf 'CLEAN: first lines of the slot tree: %s\n' "$(slot_docker "$slot" run --rm --pull never --user 0 --volume work:/home/runner/_work --entrypoint bash "$runner_id" -c 'cd /home/runner/_work/.bun-install-cache && find . -type f | LC_ALL=C sort | head -n 3; find . -type f | wc -l')"
+    fail "the next job's cache differs from the warm image's /cache"
+  }
   # ... a frozen install from it installs the genuine bytes ...
   genuine=$(cat "$log_dir/genuine-react.sha")
   start_runner "$slot" /bin/bash -c "set -euo pipefail

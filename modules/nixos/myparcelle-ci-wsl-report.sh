@@ -98,7 +98,7 @@ write_notice() {
 # Plain-words report, on stderr after the machine-readable first line.
 # Arguments: the burst_status line, the attest result line (may be empty).
 plain_report() {
-  local line=$1 result=$2 mode active held configured headline why last when stamp age
+  local line=$1 result=$2 mode active held configured headline why last stamp age
   local -a today
   if [[ $line =~ ^WSL\ burst\ (.*):\ ([0-9]+)\ active\ slots\;\ operator\ hold=(yes|no)\;\ configured\ slots=([0-9]+)$ ]]; then
     mode=${BASH_REMATCH[1]} active=${BASH_REMATCH[2]} held=${BASH_REMATCH[3]} configured=${BASH_REMATCH[4]}

@@ -41,6 +41,8 @@ echo 'PASS: the ledger adds what the counters gained and survives their restart'
 
 report() {
   # Usage: report BURST_STATUS_LINE [ATTEST_RESULT_LINE]; the report on stderr.
+  # Only stderr is the report: stdout is discarded on purpose.
+  # shellcheck disable=SC2069
   PATH="$root/bin:$PATH" WSL_CI_DOWN_MBIT=40 WSL_CI_UP_MBIT=10 bash -euo pipefail -c \
     'store_dir=$1; source "$2"; plain_report "$3" "$4"' _ "$root/store" "$report_lib" "$1" "${2:-}" 2>&1 >/dev/null
 }

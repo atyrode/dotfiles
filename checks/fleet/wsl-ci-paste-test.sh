@@ -19,6 +19,7 @@ line=$(grep -m1 "^bash -c 'ka=" "$docs") || {
 line=${line//<merged commit SHA>/abc123}
 line=${line//\/run\/current-system/$root/current}
 for tool in sudo ci-burst atyrode sleep; do
+  # shellcheck disable=SC2016 # The stub's own shell expands $ROOT and "$@".
   printf '#!%s\nprintf "%%s\\n" "%s $*" >>"$ROOT/calls"\nexec %s "$ROOT/stub-%s" "$@"\n' "$(command -v bash)" "$tool" "$(command -v bash)" "$tool" >"$root/bin/$tool"
   chmod +x "$root/bin/$tool"
 done

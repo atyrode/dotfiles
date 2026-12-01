@@ -84,5 +84,6 @@ jobs:
           XDG_RUNTIME_DIR: /mnt/rehearsal/run
         run: |
           test -w /dev/kvm
-          mkdir -p -m 0700 /mnt/rehearsal/out /mnt/rehearsal/run
+          mkdir -p /mnt/rehearsal/out /mnt/rehearsal/run
+          chmod 0700 /mnt/rehearsal/out /mnt/rehearsal/run
           /mnt/rehearsal/driver/bin/nixos-test-driver --output_directory /mnt/rehearsal/out

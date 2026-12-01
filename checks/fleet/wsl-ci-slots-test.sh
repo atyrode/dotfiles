@@ -122,6 +122,16 @@ rm -f "$state/attest-progress"
 status=$(run 0 clean 3)
 [[ $status == 0 && $(grep -c '^PASS: slot [123] fresh restart has no prior worker data$' "$root/out") == 3 ]] ||
   die 'clean three-slot run'
+# Phase 1 runs all three slots at once, and no slot probes before every
+# slot is prepared: the canary traffic of one slot is never concurrent with
+# another's, so a hit stays attributable.
+grep -q '^TIME: 3 slots prepared in ' "$root/out" || die 'slots were not prepared together'
+awk '
+  / systemctl start wsltest-engine@[123]\.service/ { if (!($4 in started)) { started[$4] = 1; starts++ } }
+  /--checkout/ && !probed { probed = 1; if (starts != 3) bad = 1 }
+  END { exit bad || !probed }
+' "$root/fake/calls" || die 'a slot probed before all three were prepared'
+echo 'PASS: three slots are prepared at once and probed one after another'
 rm -f "$state/attest-progress"
 status=$(run 0 clean 1)
 [[ $status == 0 ]] || die 'clean one-slot run'
@@ -180,16 +190,27 @@ status=$(run 3 stopfail 1 FAKE_STOP_FAILS=1)
 rm -f "$state/attest-owned-1"
 echo 'PASS: an unstoppable slot reports retained cleanup and keeps its marker for the next preflight'
 
+# A failure while three slots prepare at once is attributed to the slot whose
+# own process failed; every prepared slot is cleaned up and none is recorded.
+rm -f "$state/attest-progress" "$state"/attest-owned-*
+status=$(run 0 prep-fail 3 FAKE_FAIL_MATCH='engine-2/docker.sock network create')
+{ [[ $status != 0 ]] && grep -q '^FAIL: slot 2 did not pass (exit [0-9]*); already proven and kept for resume: none$' "$root/out" &&
+  grep -q '^DIAG slot 2:' "$root/out" && ! grep -q '^DIAG slot [13]:' "$root/out" &&
+  [[ $(grep -c '^HOST: failed attestation slot [123] was cleaned up$' "$root/out") == 3 ]] &&
+  [[ -z $(find "$state" -name 'attest-owned-*' -print -quit) ]] &&
+  [[ $(grep -n -E '^(DIAG slot 2:|HOST: failed attestation slot 2 was cleaned up|FAIL: slot 2 did not pass)' "$root/out" |
+    awk -F: '{ print substr($2, 1, 4) }' | tr '\n' ' ') == 'DIAG HOST FAIL ' ]]; } || die 'concurrent preparation failure not attributed'
+echo 'PASS: a failure while slots prepare at once names its own slot and cleans up every prepared slot'
+
 # Resume: fail in slot 2, then re-run under the same binding.
 rm -f "$state/attest-progress"
 status=$(run 0 clean-count 3)
 [[ $status == 0 ]] || die 'clean count run'
-# An errexit three frames deep: `network create` in start_dind, slot 2.
-at=$(awk '$4 == "wsltest-engine@2.service" {seen = 1} seen && $2 == "docker" && /network create/ {print $1; exit}' "$root/fake/calls")
-[[ $at =~ ^[0-9]+$ ]] || die 'no slot 2 network creation'
-at=$((at - 1))
+# A failure in slot 2's probe phase: slot 1 was proven before it. (Slots
+# prepare concurrently, so a step number would not name the same call twice.)
+slot2_probe='engine-2/docker.sock exec -i verifier /bin/bash -s -- --checkout'
 rm -f "$state/attest-progress"
-status=$(run "$((at + 1))" resume 3)
+status=$(run 0 resume 3 FAKE_FAIL_MATCH="$slot2_probe")
 { [[ $status != 0 ]] && grep -q '^FAIL: slot 2 did not pass (exit [0-9]*); already proven and kept for resume: 1$' "$root/out"; } ||
   die 'slot 2 failure did not keep slot 1'
 status=$(run 0 resume 3)
@@ -200,13 +221,11 @@ status=$(run 0 resume 3)
 echo 'PASS: a re-run under the same binding proves only the unproven slots'
 
 # Any binding change, or an expired record, starts over.
-rm -f "$state/attest-progress"
-status=$(run "$((at + 1))" resume 3)
 status=$(run 0 changed 3)
 { [[ $status == 0 ]] && ! grep -q '^RESUME:' "$root/out" && [[ $(grep -c '^PASS: slot [123] fresh restart' "$root/out") == 3 ]]; } ||
   die 'changed binding resumed'
 rm -f "$state/attest-progress"
-status=$(run "$((at + 1))" aged 3)
+status=$(run 0 aged 3 FAKE_FAIL_MATCH="$slot2_probe")
 read -r saved _ <"$state/attest-progress"
 printf '%s %s\n' "$saved" "$(($(date +%s) - 6 * 3600))" >"$root/head"
 tail -n +2 "$state/attest-progress" >>"$root/head"
@@ -282,6 +301,12 @@ echo 'PASS: a slot that could outlive the budget is not started'
   printf '#!%s\n' "$(command -v bash)"
   cat <<'EOF'
 set -eu
+# The real seam runs skopeo as the fetch UID with HOME and TMPDIR in its
+# own fetch directory; never as the caller.
+[[ ${FAKE_AS_FETCHER:-} == 1 && $HOME == "$TMPDIR" && $HOME == "$WSL_CI_FETCH_ROOT"/.fetch.* ]] || {
+  echo 'skopeo ran outside the fetch identity' >&2
+  exit 1
+}
 n=$(($(cat "$FAKE_STATE/skopeo" 2>/dev/null || echo 0) + 1))
 echo "$n" >"$FAKE_STATE/skopeo"
 if ((n <= ${FAKE_SKOPEO_FAILS:-0})); then
@@ -314,10 +339,19 @@ images() {
   mkdir -p "$root/fake"
   # shellcheck disable=SC2016 # The child shell expands its own script.
   env "$@" FAKE_STATE="$root/fake" FAKE_ARCHIVE="$root/archive" PATH="$root/bin:$PATH" SLOTS_LIB="$slots_lib" \
-    bash -euo pipefail -c "$(declare -p prefix store_dir state images_root runner_image dind_image)"'
+    WSL_CI_FETCH_ROOT="$root/fetch" bash -euo pipefail -c "$(declare -p prefix store_dir state images_root runner_image dind_image)"'
       source "$SLOTS_LIB"
       fail() { printf "ci-burst: %s\n" "$*" >&2; exit 1; }
       sleep() { printf "slept %s\n" "$1" >&2; }
+      # Root-only seams: the bandwidth guard, and the fetch UID and its
+      # directory. The VM rehearsal exercises the real ones.
+      fetch_guard() { : >"$FAKE_STATE/guard"; }
+      fetch_share() { mktemp -d "$WSL_CI_FETCH_ROOT/.fetch.XXXXXX"; }
+      as_fetcher() {
+        local home=$1
+        shift
+        FAKE_AS_FETCHER=1 HOME=$home TMPDIR=$home "$@"
+      }
       ensure_images '"$mode" >"$root/out" 2>&1 || status=$?
   printf '%s\n' "$status"
 }
@@ -327,10 +361,12 @@ fetch() {
   rm -rf "${images_root:?}"/*
   images fetch "$@"
 }
+mkdir -p "$root/fetch"
 status=$(fetch FAKE_SKOPEO_FAILS=2)
 { [[ $status == 0 ]] && [[ $(grep -cE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z RETRY: fetch attempt [12] failed' "$root/out") == 2 ]] &&
   grep -q '^slept 10$' "$root/out" && grep -q '^slept 30$' "$root/out" &&
-  [[ $(grep -c ' FETCHED: ' "$root/out") == 2 ]] &&
+  [[ $(grep -c ' FETCHED: ' "$root/out") == 2 ]] && [[ -e $root/fake/guard ]] &&
+  [[ -z $(find "$root/fetch" -mindepth 1 -print -quit) ]] &&
   [[ -z $(find "$images_root" -mindepth 2 -perm /0222 -print -quit) ]]; } || die 'fetch retry'
 status=$(fetch FAKE_SKOPEO_FAILS=9)
 { [[ $status != 0 ]] && grep -q 'could not fetch .* after 4 attempts' "$root/out" &&

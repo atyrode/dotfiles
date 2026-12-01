@@ -49,10 +49,20 @@ let
       # The candidate cannot access the root-only lock or ask PID 1 to start units.
       exec 9>/run/myparcelle-preview-control/lock
       flock 9
+      # Only ever called with units built from the validated $3 above.
+      unitctl() { ${pkgs.coreutils}/bin/env -i ${pkgs.systemd}/bin/systemctl --system --no-ask-password "$@"; }
       if [[ $1 == retire && $2 == stage ]]; then
         for unit in "myparcelle-preview@$3.socket" "myparcelle-preview-build@$3.service" \
                     "myparcelle-preview-runtime@$3.service" "myparcelle-preview-proxy@$3.service"; do
-          state=$(${pkgs.coreutils}/bin/env -i ${pkgs.systemd}/bin/systemctl --system --no-ask-password show --property=ActiveState --value "$unit")
+          state=$(unitctl show --property=ActiveState --value "$unit")
+          # A candidate that exited non-zero (or hit RuntimeMaxSec) leaves its
+          # unit "failed": it is stopped, but systemd keeps it until reset.
+          # Clear exactly this validated, fully-qualified unit; any other
+          # non-inactive state (active, activating, deactivating) still refuses.
+          if [[ $state == failed ]]; then
+            unitctl reset-failed -- "$unit"
+            state=$(unitctl show --property=ActiveState --value "$unit")
+          fi
           [[ $state == inactive ]] || { printf 'preview unit is not inactive: %s\n' "$unit" >&2; exit 1; }
         done
         stage="${root}/$3"
@@ -181,6 +191,10 @@ let
       SupplementaryGroups = [ group ];
       UMask = "0007";
       WorkingDirectory = "/work/src";
+      # Output stays null on purpose (#914): candidate stdio is the only channel
+      # it could write host-side log lines, forged "trusted" text or harvested
+      # secrets into the journal, and an unbounded writer could flood it. Failure
+      # reasons come from a narrow validated file the receiver reads, not a log.
       StandardInput = "null";
       StandardOutput = "null";
       StandardError = "null";

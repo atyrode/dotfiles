@@ -1,13 +1,19 @@
 # shellcheck shell=bash
+# `--auto` is the post-apply attestation run by the attest-auto unit; it
+# releases holds exactly as --release-hold does.
 release_hold=no
+auto=no
 if [[ $# == 1 && $1 == --release-hold ]]; then
   release_hold=yes
+elif [[ $# == 1 && $1 == --auto ]]; then
+  release_hold=yes
+  auto=yes
 elif [[ $# != 0 ]]; then
   echo 'FAIL: usage: sudo ci-burst attest [--release-hold]' >&2
   exit 64
 fi
 # Assigned in the immutable NixOS wrapper.
-: "${operator:?}" "${fixture:?}" "${native_canary:?}" "${nat_probe:?}" "${listener_seconds:?}" "${native_kill_seconds:?}"
+: "${operator:?}" "${auto_unit:?}" "${fixture:?}" "${native_canary:?}" "${nat_probe:?}" "${listener_seconds:?}" "${native_kill_seconds:?}"
 umask 077
 phase='local console preflight'
 work=
@@ -21,23 +27,38 @@ cleanup() {
   fi
   if ((status != 0)); then
     printf '\nFAIL: WSL CI attestation: %s (exit %d); do not enable burst.\n' "$phase" "$status" >&2
+    # A console run records its failure for `ci-burst status` and the next
+    # terminal; the post-apply unit records its own result.
+    if [[ $auto == no && -n ${burst:-} ]]; then
+      "$burst" attest-failed "$phase" "$status" >/dev/null 2>&1 || :
+    fi
   fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 exec 2>&1
-[[ $EUID == 0 && ${SUDO_USER:-} == "$operator" && -t 0 &&
-  $(</proc/sys/kernel/osrelease) == *microsoft* ]] || {
-  echo 'Use sudo ci-burst attest from the managed WSL console.' >&2
-  exit 1
-}
+if [[ $auto == yes ]]; then
+  # Only the unit's own processes carry its current invocation ID.
+  [[ $EUID == 0 && -n ${INVOCATION_ID:-} &&
+    $(systemctl show -p InvocationID --value "$auto_unit") == "$INVOCATION_ID" &&
+    $(</proc/sys/kernel/osrelease) == *microsoft* ]] || {
+    echo 'attest --auto runs only as the attest-auto unit.' >&2
+    exit 1
+  }
+else
+  [[ $EUID == 0 && ${SUDO_USER:-} == "$operator" && -t 0 &&
+    $(</proc/sys/kernel/osrelease) == *microsoft* ]] || {
+    echo 'Use sudo ci-burst attest from the managed WSL console.' >&2
+    exit 1
+  }
+fi
 exec 6>/run/wsl-ci-attest.lock
 flock -n 6
 candidate=$(readlink -f /run/current-system)
 [[ $candidate =~ ^/nix/store/[a-z0-9]+-nixos-system-wsl-[a-zA-Z0-9._+-]+$ ]]
 burst=$candidate/sw/bin/ci-burst
-[[ $("$burst" status) == 'WSL burst off: 0 active slots'* ]]
+[[ $("$burst" status 2>/dev/null) == 'WSL burst off: 0 active slots'* ]]
 initial_hold=$(hold_id /var/lib/myparcelle-ci-wsl/operator-hold)
 phase='reserve local operator hold'
 reserved_hold=$("$burst" attest-reserve "$candidate" "$initial_hold")
@@ -91,6 +112,6 @@ native_pid=
 rm -rf -- "$work"
 work=
 [[ $(readlink -f /run/current-system) == "$candidate" ]]
-[[ $("$burst" status) == 'WSL burst off: 0 active slots'* ]]
+[[ $("$burst" status 2>/dev/null) == 'WSL burst off: 0 active slots'* ]]
 "$burst" attest-finish "$candidate" "$reserved_hold" "$release_hold"
 printf '\nOK: three WSL slots attested; burst remains OFF.\n'

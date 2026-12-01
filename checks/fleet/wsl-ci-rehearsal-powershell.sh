@@ -6,6 +6,12 @@
 # link-local address and lives until attest.sh touches its stop marker.
 # Assigned by the Nix wrapper.
 : "${available_bytes:?}" "${vhdx_bytes:?}" "${on_link:?}" "${windows6:?}"
+# No Windows session: what WSL's /init prints when it cannot reach an
+# interop server, for every Windows executable.
+if [[ -e /run/wsl-rehearsal-no-interop ]]; then
+  echo '<3>WSL (1 - ) ERROR: UtilAcceptVsock:271: accept4 failed 110' >&2
+  exit 1
+fi
 mode='' payload=''
 while (($#)); do
   case $1 in

@@ -117,6 +117,16 @@ harness() {
   }
   # shellcheck disable=SC2329 # Called by the sourced library.
   sleep() { :; }
+  # The fetch's seams (bandwidth guard, fetch UID): the real ones need systemd, nft and a user.
+  # shellcheck disable=SC2329 # Called by the sourced library.
+  fetch_guard() { :; }
+  # shellcheck disable=SC2329 # Called by the sourced library.
+  fetch_share() { mktemp -d "$root/share.XXXXXX"; }
+  # shellcheck disable=SC2329 # Called by the sourced library.
+  as_fetcher() {
+    shift
+    "$@"
+  }
   runner_id=sha256:runner
   "$@"
 }

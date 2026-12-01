@@ -5,6 +5,7 @@
   lib,
   clan-core,
   disko,
+  fleet-reporter,
   home-manager,
   nix-homebrew,
   nixos-facter-modules,
@@ -225,7 +226,10 @@ let
         ../modules/nixos/myparcelle-ci-runners.nix
         ../modules/nixos/dev-cpu-shares.nix
         ../modules/nixos/resource-shares.nix
+        ../modules/nixos/dev-memory.nix
         ../modules/nixos/dev-host-services.nix
+        fleet-reporter.nixosModules.default
+        ../modules/nixos/fleet-status.nix
       ]
       ++ lib.optionals (name == "ci-01") [
         ../modules/nixos/myparcelle-ci-ci-01.nix

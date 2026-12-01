@@ -23,44 +23,74 @@ stamp() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >&2; }
 # directory (set archive_root before calling): same format, same checks.
 image_archive() { printf '%s/%s\n' "${archive_root:-$images_root}" "${1#sha256:}"; }
 
+# The fetch never runs as root: skopeo runs as the dedicated fetch UID, whose
+# connections the host bandwidth guard limits, in a directory that UID owns.
+# Root copies the result into its own archive and only then verifies it.
+# Tests replace these three seams; everything else runs unchanged.
+fetch_guard() {
+  systemctl start "$prefix-egress.service"
+  nft list limit inet myparcelle_ci_wsl bandwidth_down >/dev/null ||
+    fail 'the WSL CI bandwidth guard is not installed; refusing to fetch'
+}
+fetch_share() {
+  local share
+  share=$(mktemp -d "$WSL_CI_FETCH_ROOT/.fetch.XXXXXX")
+  chown "$WSL_CI_FETCH_UID:$WSL_CI_FETCH_UID" "$share"
+  printf '%s\n' "$share"
+}
+as_fetcher() {
+  local home=$1
+  shift
+  setpriv --reuid="$WSL_CI_FETCH_UID" --regid="$WSL_CI_FETCH_UID" --clear-groups --no-new-privs \
+    --inh-caps=-all -- env HOME="$home" TMPDIR="$home" "$@"
+}
+
 # Exit 1: transient (retry); exit 2: the registry served the wrong bytes.
 fetch_attempt() {
-  local repository=$1 pin=$2 work=$3 platform
-  timeout --foreground -k 10s 2m skopeo --policy "$WSL_CI_SKOPEO_POLICY" inspect --raw --no-creds --retry-times 0 \
-    "docker://$repository@$pin" >"$work/top" || return 1
+  local repository=$1 pin=$2 work=$3 share=$4 platform
+  # Root opens the output in its own directory; skopeo only writes to it.
+  as_fetcher "$share" timeout --foreground -k 10s 2m skopeo --policy "$WSL_CI_SKOPEO_POLICY" inspect --raw --no-creds \
+    --retry-times 0 "docker://$repository@$pin" >"$work/top" || return 1
   platform=$(python3 "$WSL_CI_IMAGES" platform "$work/top" "$pin") || return 2
-  # skopeo has no rate limit; one layer at a time keeps the one-time fetch to
-  # a single connection on the operator's home line.
-  TMPDIR=$work timeout --foreground -k 30s 20m skopeo --policy "$WSL_CI_SKOPEO_POLICY" copy --quiet --src-no-creds \
-    --retry-times 0 --image-parallel-copies 1 --preserve-digests "docker://$repository@$platform" "oci:$work/oci" || return 1
-  cp -- "$work/top" "$work/oci/blobs/sha256/${pin#sha256:}" || return 1
+  # One layer at a time keeps the one-time fetch to a single connection;
+  # the host bandwidth guard bounds its rate.
+  as_fetcher "$share" timeout --foreground -k 30s 20m skopeo --policy "$WSL_CI_SKOPEO_POLICY" copy --quiet --src-no-creds \
+    --retry-times 0 --image-parallel-copies 1 --preserve-digests "docker://$repository@$platform" "oci:$share/oci" || return 1
 }
 
 fetch_image() {
-  local reference=$1 repository pin work attempt status=0
+  local reference=$1 repository pin work share attempt status=0
   local -a delays=(10 30 60)
   read -r repository pin <<<"$(python3 "$WSL_CI_IMAGES" reference "$reference")"
   [[ -n $pin ]] || fail "invalid pinned image reference: $reference"
+  fetch_guard
   work=$(mktemp -d "${archive_root:-$images_root}/.fetch.XXXXXX")
+  share=$(fetch_share)
   for attempt in 1 2 3 4; do
     stamp "FETCH: $repository@$pin attempt $attempt/4"
-    if fetch_attempt "$repository" "$pin" "$work"; then
+    if fetch_attempt "$repository" "$pin" "$work" "$share"; then
       status=0
       break
     else
       status=$?
     fi
     if ((status == 2)); then
-      rm -rf -- "$work"
+      rm -rf -- "$work" "$share"
       fail "registry content for $reference does not match its pinned digest"
     fi
     if ((attempt == 4)); then
-      rm -rf -- "$work"
+      rm -rf -- "$work" "$share"
       fail "could not fetch $reference after 4 attempts"
     fi
     stamp "RETRY: fetch attempt $attempt failed (exit $status); next in ${delays[attempt - 1]}s"
     sleep "${delays[attempt - 1]}"
   done
+  # New root-owned inodes in a root-only directory: nothing the fetch UID
+  # still holds open can change what is verified below. Symlinks are copied
+  # as symlinks, which the verifier rejects.
+  cp -R -- "$share/oci" "$work/oci"
+  rm -rf -- "$share"
+  cp -- "$work/top" "$work/oci/blobs/sha256/${pin#sha256:}"
   python3 "$WSL_CI_IMAGES" verify "$work/oci" "$pin" >/dev/null || {
     rm -rf -- "$work"
     fail "fetched $reference does not verify against its pinned digest"
@@ -93,6 +123,11 @@ ensure_images() {
     name=${entry##*/}
     [[ $keep == *" $name "* ]] || rm -rf -- "$entry"
   done
+  if [[ $mode == fetch ]]; then
+    for entry in "$WSL_CI_FETCH_ROOT"/.fetch.*; do
+      [[ ! -e $entry ]] || rm -rf -- "$entry"
+    done
+  fi
   for entry in "$runner_image" "$dind_image"; do
     archive=$(image_archive "${entry#*@}")
     identity=
@@ -419,27 +454,42 @@ verify_core_suppression() {
 }
 
 # --- Three-slot attestation -----------------------------------------------
+# Two phases. Phase 1 prepares every unproven slot at once: a fresh engine,
+# both archives loaded, the nested engine, the verifier container and its
+# resource checks. Nothing in it sends a canary packet, so concurrent slots
+# cannot confuse one another's verdicts. Phase 2 probes the slots one after
+# another (canary traffic, crash suppression, clean restart): the slots share
+# the engine UID and the NAT source address, so a canary hit is attributed to
+# a slot only because exactly one slot probes at a time. A failure in phase 1
+# is attributed by the failing job itself (its own process, its own output).
+#
 # The EXIT trap reads only these globals. Bash discards function locals
 # before an errexit-triggered EXIT trap runs, so never reference a local.
 attest_slot=
 attest_slot_reported=no
 attest_passed=
+attest_inflight=
 
 attest_slot_failed() {
-  local status=$?
+  local status=$? slot first cleaned=
   trap - EXIT
   set +e
-  if [[ -n $attest_slot ]]; then
-    [[ $attest_slot_reported == yes ]] || slot_report "$attest_slot" >&2
-    if stop_engine "$attest_slot" && (verify_slot_clean "$attest_slot"); then
-      rm -f -- "$state/attest-owned-$attest_slot"
-      sync "$state"
-      printf 'HOST: failed attestation slot %s was cleaned up\n' "$attest_slot" >&2
-    else
-      printf 'HOST: slot %s still requires cleanup; its ownership marker was retained for the next attestation\n' "$attest_slot" >&2
-    fi
+  first=${attest_slot:-${attest_inflight%% *}}
+  if [[ -n $first ]]; then
+    [[ $attest_slot_reported == yes ]] || slot_report "$first" >&2
+    for slot in $first $attest_inflight; do
+      case " $cleaned " in *" $slot "*) continue ;; esac
+      if stop_engine "$slot" && (verify_slot_clean "$slot"); then
+        rm -f -- "$state/attest-owned-$slot"
+        sync "$state"
+        printf 'HOST: failed attestation slot %s was cleaned up\n' "$slot" >&2
+      else
+        printf 'HOST: slot %s still requires cleanup; its ownership marker was retained for the next attestation\n' "$slot" >&2
+      fi
+      cleaned+=" $slot"
+    done
     printf 'FAIL: slot %s did not pass (exit %d); already proven and kept for resume: %s\n' \
-      "$attest_slot" "$status" "${attest_passed:-none}" >&2
+      "$first" "$status" "${attest_passed:-none}" >&2
   fi
   ((status != 0)) || status=1
   exit "$status"
@@ -479,48 +529,23 @@ record_slot_pass() {
   sync "$state"
 }
 
-# Usage: attest_slots BINDING COUNT CANARY... (stats and reachable are set
-# by the caller). Proves each slot not already proven under BINDING.
-attest_slots() {
-  local binding=$1 count=$2 slot done_slots started
-  local -a passed
-  shift 2
-  done_slots=" $(resume_slots "$binding") "
-  read -ra passed <<<"$done_slots"
-  attest_passed=${passed[*]}
-  trap 'exit 143' TERM
-  trap 'exit 130' INT
-  trap attest_slot_failed EXIT
-  for ((slot = 1; slot <= count; slot++)); do
-    if [[ $done_slots == *" $slot "* ]]; then
-      printf 'RESUME: slot %d already passed under this policy, boot, hold, canary set and images; not repeated\n' "$slot"
-      continue
-    fi
-    # Stop before a slot that could outlive the probe timeout or the
-    # Windows listeners; proven slots are kept for the re-run.
-    if ((SECONDS + WSL_CI_ATTEST_SLOT_SECONDS > WSL_CI_ATTEST_HOST_SECONDS + 3 * WSL_CI_ATTEST_SLOT_SECONDS)); then
-      fail "attestation budget exhausted before slot $slot (${SECONDS}s used); run the same command again to resume"
-    fi
-    attest_slot=$slot
-    attest_slot_reported=no
-    started=$SECONDS
-    touch "$state/attest-owned-$slot"
-    sync "$state"
-    verify_slot "$slot" "$@"
-    verify_slot_clean "$slot"
-    rm -f -- "$state/attest-owned-$slot"
-    sync "$state"
-    record_slot_pass "$slot"
-    attest_passed=${attest_passed:+$attest_passed }$slot
-    attest_slot=
-    printf 'TIME: slot %d took %ds (budget %ds)\n' "$slot" "$((SECONDS - started))" "$WSL_CI_ATTEST_SLOT_SECONDS"
+# Lines that name their slot stay as they are (the log's phase parser reads
+# them); anything else a concurrent job prints is tagged with its slot.
+tag_slot_output() {
+  local slot=$1 line
+  while IFS= read -r line; do
+    case $line in
+      PHASE:* | PASS:* | FAIL:* | HOST:* | DIAG* | TIME:*) printf '%s\n' "$line" ;;
+      *) printf 'slot %s: %s\n' "$slot" "$line" ;;
+    esac
   done
-  trap - EXIT INT TERM
 }
 
-verify_slot() {
-  local slot=$1 image outer_layers nested_layers config_layers leftovers
-  shift
+# Phase 1 of one slot. Runs in its own process; hands the image IDs the
+# engines assigned to phase 2 through a file in the control filesystem.
+prepare_slot() {
+  local slot=$1 image outer_layers nested_layers config_layers
+  rm -f -- "$state/attest-prep-$slot"
   printf 'PHASE: slot %d start fresh engine and load pinned images from the verified archive\n' "$slot"
   start_engine "$slot" images
   start_dind "$slot"
@@ -540,11 +565,19 @@ verify_slot() {
   [[ $nested_layers == "$image" ]] || fail 'expected exactly one seeded DinD image'
   printf 'PASS: slot %d seeded verified image into empty DinD\n' "$slot"
   verify_worker_resources "$slot"
-  if [[ $(container_process "$slot" verifier sleep) != present ]]; then
-    slot_report "$slot" >&2 || :
-    attest_slot_reported=yes
+  [[ $(container_process "$slot" verifier sleep) == present ]] ||
     fail 'cannot find the verifier process in its real host cgroup'
-  fi
+  printf '%s %s\n' "$runner_id" "$image" >"$state/attest-prep-$slot.next"
+  mv -T -- "$state/attest-prep-$slot.next" "$state/attest-prep-$slot"
+}
+
+# Phase 2 of one slot: the canary probes and the teardown checks.
+probe_slot() {
+  local slot=$1 runner_id image leftovers
+  shift
+  [[ -s $state/attest-prep-$slot ]] || fail "slot $slot was not prepared"
+  read -r runner_id image <"$state/attest-prep-$slot"
+  rm -f -- "$state/attest-prep-$slot"
   printf 'PHASE: slot %d runner checkout and isolation\n' "$slot"
   slot_docker "$slot" exec -i verifier /bin/bash -s -- --checkout <"$probe"
   slot_docker "$slot" exec -i verifier /bin/bash -s -- "$@" <"$probe"
@@ -572,4 +605,89 @@ verify_slot() {
   stop_engine "$slot"
   ! mountpoint --quiet "/var/lib/$prefix-engine-$slot" || fail 'restarted worker slice remained mounted'
   printf 'PASS: slot %d fresh restart has no prior worker data\n' "$slot"
+}
+
+# Usage: prepare_slots SLOT... Runs phase 1 for every slot at once and
+# returns when all are ready. The first failure stops the others and is
+# attributed to the slot whose process failed (attest_slot).
+prepare_slots() {
+  local slot pid status=0 finished
+  local -A slot_of=()
+  local -a running=() remaining=()
+  for slot; do
+    (
+      set -o pipefail
+      prepare_slot "$slot" 2>&1 | tag_slot_output "$slot"
+    ) &
+    slot_of[$!]=$slot
+    running+=("$!")
+  done
+  while ((${#running[@]} > 0)); do
+    finished=
+    wait -n -p finished "${running[@]}" || status=$?
+    if ((status != 0)); then
+      attest_slot=${slot_of[$finished]}
+      for pid in "${running[@]}"; do
+        [[ $pid == "$finished" ]] || kill "$pid" 2>/dev/null || :
+      done
+      wait || :
+      exit "$status"
+    fi
+    remaining=()
+    for pid in "${running[@]}"; do
+      [[ $pid == "$finished" ]] || remaining+=("$pid")
+    done
+    running=("${remaining[@]}")
+  done
+}
+
+# Usage: attest_slots BINDING COUNT CANARY... (stats and reachable are set
+# by the caller). Proves each slot not already proven under BINDING.
+attest_slots() {
+  local binding=$1 count=$2 slot done_slots started
+  local -a passed pending=()
+  shift 2
+  done_slots=" $(resume_slots "$binding") "
+  read -ra passed <<<"$done_slots"
+  attest_passed=${passed[*]}
+  trap 'exit 143' TERM
+  trap 'exit 130' INT
+  trap attest_slot_failed EXIT
+  for ((slot = 1; slot <= count; slot++)); do
+    if [[ $done_slots == *" $slot "* ]]; then
+      printf 'RESUME: slot %d already passed under this policy, boot, hold, canary set and images; not repeated\n' "$slot"
+    else
+      pending+=("$slot")
+    fi
+  done
+  if ((${#pending[@]} > 0)); then
+    # Stop before slots that could outlive the probe timeout or the Windows
+    # listeners; proven slots are kept for the re-run.
+    if ((SECONDS + WSL_CI_ATTEST_SLOT_SECONDS > WSL_CI_ATTEST_HOST_SECONDS + 3 * WSL_CI_ATTEST_SLOT_SECONDS)); then
+      fail "attestation budget exhausted before slot ${pending[0]} (${SECONDS}s used); run the same command again to resume"
+    fi
+    attest_inflight=${pending[*]}
+    for slot in "${pending[@]}"; do touch "$state/attest-owned-$slot"; done
+    sync "$state"
+    started=$SECONDS
+    printf 'PHASE: prepare slots %s at once (engine, images, nested engine; no canary traffic)\n' "${pending[*]}"
+    prepare_slots "${pending[@]}"
+    printf 'TIME: %d slots prepared in %ds (budget %ds)\n' "${#pending[@]}" "$((SECONDS - started))" "$WSL_CI_ATTEST_SLOT_SECONDS"
+    for slot in "${pending[@]}"; do
+      attest_slot=$slot
+      attest_slot_reported=no
+      started=$SECONDS
+      probe_slot "$slot" "$@"
+      verify_slot_clean "$slot"
+      rm -f -- "$state/attest-owned-$slot"
+      sync "$state"
+      record_slot_pass "$slot"
+      attest_passed=${attest_passed:+$attest_passed }$slot
+      attest_inflight=${attest_inflight#"$slot"}
+      attest_inflight=${attest_inflight# }
+      attest_slot=
+      printf 'TIME: slot %d probed in %ds\n' "$slot" "$((SECONDS - started))"
+    done
+  fi
+  trap - EXIT INT TERM
 }

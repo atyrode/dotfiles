@@ -1,10 +1,12 @@
 name: WSL CI rehearsal
 
-# Runs `sudo ci-burst attest --release-hold` on the real
+# Runs `sudo ci-burst attest --release-hold`, the post-apply attest-auto
+# unit and the bandwidth guard on the real
 # modules/nixos/myparcelle-ci-wsl.nix in two KVM guests (see
 # checks/fleet/wsl-ci-rehearsal.nix). It needs ghcr.io, docker.io and
 # github.com, so it runs the built driver outside the Nix sandbox and is not
-# part of the required ci-gate. Each scenario is a fresh pair of VMs.
+# part of the required ci-gate. Each scenario is a fresh pair of VMs. Pull
+# requests against any base run it, so a stacked change is rehearsed too.
 on:
   workflow_dispatch:
   # Weekly: a pinned service image whose tag moved upstream makes a warm job
@@ -45,10 +47,15 @@ jobs:
         # state (attested, then `ci-burst off --hold`).
         # fetch-retry: a stalled registry during the one-time fetch.
         # slot2-fault: a failure inside slot 2 (DIAG, cleanup), then resume.
+        # auto,autofail: the post-apply unit (pool off, then on: drain, attest,
+        # restore; an unchanged apply), then its failure path (pool stays
+        # off and held, with the message).
+        # bandwidth: three slots downloading and uploading at once, with the
+        # image fetch, against the pool's two ceilings.
+        # no-interop: no Windows session (WAITING), then the logon retry.
+        scenarios: ['cold,warm,held', fetch-retry, slot2-fault, 'auto,autofail', bandwidth, no-interop, jobs]
         # jobs: what a job downloads in a real slot without and with the warm
         # set, counted on the NAT gateway, against a byte budget.
-        # The schedule runs only the byte budget.
-        scenarios: ${{ fromJSON(github.event_name == 'schedule' && '["jobs"]' || '["cold,warm,held","fetch-retry","slot2-fault","jobs"]') }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -78,13 +85,13 @@ jobs:
       - name: Rehearse
         env:
           REHEARSAL_SCENARIOS: ${{ matrix.scenarios }}
-          REHEARSAL_RUN_TIMEOUT: '3600'
+          REHEARSAL_RUN_TIMEOUT: '9000'
           TMPDIR: /mnt/rehearsal
-          # The driver keeps VM disks under $XDG_RUNTIME_DIR, a small tmpfs on
-          # the runner; the sparse 72 GiB job store must live on /mnt.
+          # The driver keeps VM state (the 72 GB sparse store disk included)
+          # under XDG_RUNTIME_DIR when set; the runner's is a small tmpfs.
           XDG_RUNTIME_DIR: /mnt/rehearsal/run
         run: |
           test -w /dev/kvm
           mkdir -p /mnt/rehearsal/out /mnt/rehearsal/run
-          chmod 0700 /mnt/rehearsal/run
+          chmod 0700 /mnt/rehearsal/out /mnt/rehearsal/run
           /mnt/rehearsal/driver/bin/nixos-test-driver --output_directory /mnt/rehearsal/out

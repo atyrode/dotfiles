@@ -1,6 +1,7 @@
 {
   pkgs,
   operator,
+  autoUnit,
   budget,
 }:
 let
@@ -45,10 +46,12 @@ pkgs.writeShellApplication {
     gnused
     iproute2
     jq
+    systemd
     util-linux
   ];
   text = ''
     operator=${lib.escapeShellArg operator}
+    auto_unit=${lib.escapeShellArg autoUnit}
     # shellcheck source=/dev/null
     source ${./myparcelle-ci-wsl-hold.sh}
     native_canary=${./myparcelle-ci-wsl-attest-native.ps1}

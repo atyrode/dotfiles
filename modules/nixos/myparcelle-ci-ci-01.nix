@@ -495,12 +495,12 @@ in
             "nftables.service"
           ];
           wantedBy = [ "multi-user.target" ];
-          # The compare slots' unit text changes with their label list. A switch would restart a changed unit and kill the
-          # job it is running, so those two units are left running: systemd reloads their definition and each slot mints
-          # its new labels at its next one-job restart (ephemeral: one job, de-register, restart). Cost, for later changes to
-          # these two units: a change to them takes effect when the running job ends, not at once. A change that must apply
-          # immediately (a limit, a security fix) needs `systemctl restart myparcelle-ci-runner-{1,2}` after draining.
-          restartIfChanged = !(builtins.elem slot compareSlots);
+          # No slot restarts on a switch. A restart would kill the job the unit is running, and every slot is ephemeral:
+          # systemd reloads the changed definition, and each slot mints its new labels, image and limits at its next
+          # one-job restart (one job, de-register, restart). Cost: a change reaches a slot when its running job ends, and an
+          # idle slot keeps its old registration until it takes a job. A change that must apply at once (a limit, a
+          # security fix) needs `systemctl restart myparcelle-ci-runner-<n>` on a drained slot, one at a time.
+          restartIfChanged = false;
           # An unverified teardown leaves the durable lease in place. The
           # operator checks job state before releasing the slot again.
           unitConfig.ConditionPathExists = "!/var/lib/myparcelle-ci-slot-${toString slot}/lease";

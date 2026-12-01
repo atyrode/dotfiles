@@ -642,6 +642,40 @@ fails when a warm job downloads more than 25 MB on the NAT gateway's wire,
 which also turns a drifted pin into a red run; the same job without the warm
 set downloads several hundred MB.
 
+**Warm set credential (the warm image is private).** The host pulls
+`ghcr.io/tyrode-dev/myparcelle-ci-warm` with a read-only registry credential
+that only root can read. GitHub's container registry accepts a **classic**
+personal access token, not a fine-grained one (fine-grained tokens do not cover
+container packages); create it with **only the `read:packages` scope**, from an
+account that can read that package (and authorise it for the organisation's SSO
+if the organisation enforces it). It cannot push, read code or touch settings.
+Steps, once:
+
+1. On GitHub: Settings, Developer settings, Personal access tokens, Tokens
+   (classic), Generate new token; name it `wsl-ci-warm-read`; tick only
+   `read:packages`; copy the `ghp_...` value (it is shown once).
+2. On an operator device, in a checkout of this repository, run
+   `clan vars generate wsl --generator myparcelle-ci-ghcr-read`. Paste the
+   token at the hidden prompt (not into a chat or a file); the var is
+   age-encrypted to the `wsl` machine and the admins and committed like the
+   minting token (`docs/secrets.md`). Commit and push it, then apply on the PC.
+3. Check: `sudo ci-burst warm` prints `WARM: using the read-only registry
+   credential for ghcr.io/tyrode-dev/myparcelle-ci-warm (its value is never
+   printed or passed as an argument)` and `PASS: the warm set is present and
+   verified`; `ci-burst status` shows no `Warm set: INCOMPLETE` line.
+
+Rotate (before the token's expiry, or if it may have leaked): create a new
+token, run the same `clan vars generate ... --regenerate`, publish, apply, run
+`sudo ci-burst warm`, then delete the old token on GitHub. Without a credential,
+or when the registry refuses it, the fetch fails closed: one message says to
+create a classic token with only `read:packages`, nothing is archived, jobs
+download what is missing, and the attestation notes that no credential is
+installed. The token is never in the Nix store, a log, an argument or the
+attestation output: root turns it into a 0600 auth file inside the fetch
+share, skopeo reads that file, and the share is removed after the fetch.
+`checks/fleet/wsl-ci-auth-test.sh` proves this against a real authenticated
+registry.
+
 **On failure**, keep the timestamped receipt, including any `DIAG slot`
 block, the `HOST:` cleanup line and the final `FAIL`. A failed run does not
 arm the pool, keeps the operator hold, and cleans up the slot it owned. The

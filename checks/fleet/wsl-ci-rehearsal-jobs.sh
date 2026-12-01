@@ -168,8 +168,20 @@ prepare() {
   "$storage" prepare 1
   systemctl start myparcelle-ci-wsl-store.service
   ensure_images fetch
-  # The product's own command, as the warm unit runs it.
-  ci-burst warm
+  # The product's own command, as the warm unit runs it. The pinned warm image
+  # is private and the VM holds no credential: that entry must fail closed with
+  # the plain message (the auth path itself is tested against a real
+  # authenticated registry), while the service images are fetched. The harness
+  # image below replaces the private one for the measurement.
+  local out status=0
+  out=$(ci-burst warm 2>&1) || status=$?
+  printf '%s\n' "$out"
+  if ((status == 0)) || ! grep -q 'none is installed' <<<"$out"; then
+    fail 'ci-burst warm without a registry credential did not fail closed with its message'
+  fi
+  if grep -q 'FETCHED: .*myparcelle-ci-warm' <<<"$out"; then
+    fail 'the private warm image was fetched without a credential'
+  fi
   make_warm_image
   job_environment
   host_tree >"$log_dir/host-tree.sha"

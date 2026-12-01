@@ -45,6 +45,12 @@ if [ "${1:-}" = --wsl-rehearsal ]; then
         isolation
         fetch=true
         ;;
+      # verify_apply_interlock depends on apply.sh's refusal messages; a
+      # nixpkgs bump changes the kernel, nftables and docker that isolation
+      # relies on, so neither waits for the nightly run.
+      pkgs/atyrode/lib/apply.sh | flake.lock)
+        isolation
+        ;;
       modules/nixos/myparcelle-ci-wsl-images.py)
         cold=true fetch=true bandwidth=true
         ;;
@@ -72,7 +78,8 @@ if [ "${1:-}" = --wsl-rehearsal ]; then
         fleet/machines/dev-01/tern-network.json | fleet/tern-workspace.nix | fleet/wsl-tern-host.nix | \
         modules/nixos/myparcelle-ci-images.nix | \
         vars/per-machine/dev-01/wireguard-network-fleet/prefix/value | \
-        vars/per-machine/*/tern-workspace-wireguard/publickey/value)
+        vars/per-machine/*/tern-workspace-wireguard/publickey/value | \
+        vars/per-machine/*/wireguard-network-fleet/*)
         every=true
         ;;
       # Outside the WSL CI surface (including the unit-test scripts under

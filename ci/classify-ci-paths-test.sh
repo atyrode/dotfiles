@@ -87,6 +87,11 @@ assert_scenarios '["cold,warm,held","slot2-fault","auto,autofail","no-interop"]'
 assert_scenarios '["auto,autofail","bandwidth","no-interop"]' modules/nixos/myparcelle-ci-wsl-report.sh
 assert_scenarios '["cold,warm,held","fetch-retry","slot2-fault","auto,autofail","bandwidth","no-interop"]' \
   modules/nixos/myparcelle-ci-wsl-slots.sh modules/nixos/myparcelle-ci-wsl-report.sh
+assert_scenarios "$all" vars/per-machine/ci-01/wireguard-network-fleet/prefix/secret
+assert_scenarios "$isolation" pkgs/atyrode/lib/apply.sh
+assert_scenarios "$isolation" flake.lock
+assert_scenarios "$isolation" flake.lock pkgs/atyrode/lib/apply.sh docs/hosts.md
+assert_scenarios "$all" flake.lock modules/nixos/myparcelle-ci-wsl.nix
 assert_scenarios '[]' modules/nixos/myparcelle-ci-wsl-autoscale.py docs/hosts.md
 assert_scenarios '[]' checks/fleet/wsl-ci-slots-test.sh
 assert_scenarios "$all" modules/nixos/myparcelle-ci-wsl-autoscale.py modules/nixos/myparcelle-ci-wsl-control.sh

@@ -47,6 +47,9 @@ on:
       - modules/nixos/myparcelle-ci-images.nix
       - vars/per-machine/dev-01/wireguard-network-fleet/prefix/value
       - vars/per-machine/*/tern-workspace-wireguard/publickey/value
+      - vars/per-machine/*/wireguard-network-fleet/**
+      - pkgs/atyrode/lib/apply.sh
+      - flake.lock
   push:
     branches: [main]
     paths:
@@ -64,6 +67,9 @@ on:
       - modules/nixos/myparcelle-ci-images.nix
       - vars/per-machine/dev-01/wireguard-network-fleet/prefix/value
       - vars/per-machine/*/tern-workspace-wireguard/publickey/value
+      - vars/per-machine/*/wireguard-network-fleet/**
+      - pkgs/atyrode/lib/apply.sh
+      - flake.lock
 
 permissions:
   contents: read

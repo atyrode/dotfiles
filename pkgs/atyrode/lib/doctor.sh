@@ -1598,11 +1598,32 @@ doctor_memory_guard_surface() {
       swapKiB:(if $swap == "" then null else ($swap | split(" ") | {total: (.[0] | tonumber), free: (.[1] | tonumber)}) end)}'
 }
 
+doctor_nixpkgs_surface() {
+  local drift summary portable
+  drift="$(nixpkgs_drift_document)"
+  summary="$(nixpkgs_drift_summary "$drift")"
+  portable="$(host_json "$(resolve_host)" | jq -c '(.identityMode // "fixed") == "runtime"')"
+  jq -c --arg summary "$summary" --argjson portable "$portable" '
+    . + {id:"nixpkgs-drift",label:"Nixpkgs drift",command:"",implies:"",declinable:false,
+         status:"ok",code:null,summary:$summary,remediation:null}
+    | if .running == null then
+        if $portable then .status = "not-applicable" | .code = "portable-profile"
+        else .status = "degraded" | .code = "running-input-unknown" end
+      elif .main == null then
+        .status = "degraded" | .code = "main-input-unknown"
+      elif .ageGapDays > .warningThresholdDays then
+        .status = "degraded" | .code = "behind"
+        | .summary += " (more than \(.warningThresholdDays) days behind main)"
+        | .remediation = "preview and schedule the nixpkgs upgrade separately before targeted changes; see docs/hosts.md#upgrade-first"
+      else . end
+  ' <<<"$drift"
+}
+
 # Never fails: an unconfigured optional surface is a to-do, not a fault, and a
 # diagnostic that exits non-zero for one would make "this machine is fine"
 # unsayable on any machine that declined something.
 doctor_provisioning() {
-  local json=0 result osquery memory_guard
+  local json=0 result osquery memory_guard nixpkgs
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -1616,11 +1637,13 @@ doctor_provisioning() {
   collect_provisioning_checks
   osquery="$(doctor_osquery_surface)"
   memory_guard="$(doctor_memory_guard_surface)"
+  nixpkgs="$(doctor_nixpkgs_surface)"
   result="$(jq -nc --argjson surfaces "$provisioning_checks" \
     --argjson osquery "$osquery" --argjson memory_guard "$memory_guard" \
+    --argjson nixpkgs "$nixpkgs" \
     '{schemaVersion:1,command:"doctor provisioning",
       pending:([$surfaces[]|select(.status=="incomplete")]|length),
-      surfaces:($surfaces + [$osquery, $memory_guard]),mutationBoundary:"read-only probes"}')"
+      surfaces:($surfaces + [$osquery, $memory_guard, $nixpkgs]),mutationBoundary:"read-only probes"}')"
   if [[ "$json" == 1 ]]; then
     printf '%s\n' "$result"
   else

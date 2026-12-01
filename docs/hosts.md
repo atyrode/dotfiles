@@ -31,6 +31,30 @@ Capabilities are declarative Home Manager modules, not imperative `nix
 profile` state. Home Manager generations remain activation history and rollback
 points; OMP profiles and Codex's `~/.codex` remain harness-specific mutable-state boundaries.
 
+## Upgrade first
+
+Before a targeted change, check the target host with `atyrode context show`
+or `atyrode doctor provisioning`. The nixpkgs gap is the difference between
+the UTC dates of the running generation's input and the input pinned on
+`main`, not the time since activation. Doctor warns when the running input is
+more than 30 days behind. A month leaves room to schedule routine updates
+without silently combining months of package and service changes with a fix.
+If the gap is unknown, check again with GitHub reachable or inspect the two
+locks before treating the transition as small.
+
+On a host that far behind, preview the nixpkgs upgrade as its own change.
+Use a reviewed revision on `main` that contains the upgrade but not the
+targeted change: `atyrode apply HOST --ref REV --preview-json` on the target.
+Review the package and service changes, schedule a maintenance window, and
+pause any workloads that the preview says need to stop. After the upgrade,
+verify the affected services and preview the targeted change separately.
+All hosts still use the same lock; do not pin nixpkgs per host to bypass this
+review.
+
+Run the diagnostic on each managed host. `atyrode fleet` plans or deploys a
+named target; it does not collect fleet inventory. The signed fleet reporter
+runs on dev-01 only and does not report other hosts' active locks.
+
 ## Current capabilities
 
 - `base`: shell, Git/GitHub, search, direnv/nix-direnv, mise, on-demand lookup,

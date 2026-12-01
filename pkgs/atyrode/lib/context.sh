@@ -98,8 +98,9 @@ context_machine_json() {
     --argjson gh "$(context_gh_json)" \
     --argjson clever "$(context_clever_json)" \
     --argjson secrets "$(context_secrets_json)" \
+    --argjson nixpkgsDrift "$(nixpkgs_drift_document)" \
     '{schemaVersion:1,command:"context",generatedAt:$generatedAt,revision:$revision,target:$target,
-      host:$host,fleet:$fleet,
+      host:$host,fleet:$fleet,nixpkgsDrift:$nixpkgsDrift,
       authentication:{gh:$gh,clever:$clever},
       secrets:{readable:$secrets},
       cloneRoot:null,
@@ -109,7 +110,7 @@ context_machine_json() {
 # Human-readable diagnostics retain the policy-first show contract, but are
 # never persisted into the startup instruction file.
 context_render_section() { # machine-json
-  jq -r '
+  jq -r --arg nixpkgs "$(nixpkgs_drift_summary "$(jq -c '.nixpkgsDrift' <<<"$1")")" '
     def auth(name; entry; noun):
       if entry.authenticated then
         "- `\(name)`: authenticated" + (if entry.account then " as `\(entry.account)`" else "" end)
@@ -125,6 +126,7 @@ context_render_section() { # machine-json
     "- Host: `\(.host.id)` -- \(.host.description)",
     "- Platform: \(.host.platform) (\(.host.system)); activated by \(.host.activation)",
     "- Capabilities: \(.host.capabilities | join(", "))",
+    "- Nixpkgs: \($nixpkgs)",
     "",
     "### The fleet",
     "",

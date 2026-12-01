@@ -33,6 +33,47 @@ changelog_api() { # path
     "https://api.github.com/repos/${flake_ref#github:}/$1" 2>/dev/null
 }
 
+# A month allows routine update scheduling, without silently bundling a
+# quarter's worth of nixpkgs changes with a targeted fix.
+readonly nixpkgs_drift_threshold=30
+
+nixpkgs_lock_input() { # flake.lock on stdin
+  jq -ce '
+    .nodes[.nodes[.root].inputs.nixpkgs].locked
+    | select((.rev | type == "string" and test("^[0-9a-f]{40}$"))
+        and (.lastModified | type == "number" and . > 0))
+    | {revision:.rev, date:(.lastModified | strftime("%Y-%m-%d")),
+       day:(.lastModified / 86400 | floor)}
+  '
+}
+
+# Read the system generation, not the invoking CLI, a booted kernel or a
+# working tree. The Clan manifest already retains that generation's flake.
+nixpkgs_drift_document() {
+  local source running=null main=null manifest
+  manifest="$(machine_key_system_root)/etc/atyrode/declared-inputs.json"
+  if source="$(jq -er '.flake | strings | select(startswith("/nix/store/"))' "$manifest" 2>/dev/null)" &&
+    running="$(nixpkgs_lock_input 2>/dev/null <"$source/flake.lock")"; then
+    main="$(changelog_api 'contents/flake.lock?ref=main' |
+      jq -cer '.content | @base64d | fromjson' 2>/dev/null |
+      nixpkgs_lock_input 2>/dev/null)" || main=null
+  else
+    running=null
+  fi
+  jq -nc --argjson running "$running" --argjson main "$main" \
+    --argjson threshold "$nixpkgs_drift_threshold" '
+      {running:($running | del(.day)), main:($main | del(.day)),
+       ageGapDays:(if $main and $running then $main.day - $running.day else null end),
+       warningThresholdDays:$threshold}'
+}
+
+nixpkgs_drift_summary() { # drift JSON
+  jq -r '
+    def input: if . then "\(.revision[:12]) (\(.date))" else "unknown" end;
+    "running \(.running | input); main \(.main | input); age gap: \(if .ageGapDays == null then "unknown" else "\(.ageGapDays) days" end)"
+  ' <<<"$1"
+}
+
 # The commits main has that this machine does not, oldest first, as data. The
 # compare endpoint also says when the running revision is no longer an
 # ancestor of main -- a rewritten history -- which is worth a word to the

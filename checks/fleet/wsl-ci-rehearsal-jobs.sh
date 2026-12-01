@@ -64,6 +64,7 @@ job() {
   start_engine "$slot" images
   start_dind "$slot"
   [[ $phase == before ]] || warm_load "$slot"
+  [[ $phase == before ]] || cache_hash >"$log_dir/cache-$phase.sha"
   stamp "JOB-PHASE: $phase engine ready"
   if [[ $phase == clean ]]; then
     clean_check
@@ -88,11 +89,17 @@ exec setpriv --reuid=1001 --regid=1001 --init-groups env HOME=/home/runner USER=
     # What a hostile job would leave: a file in the cache, an image in its
     # engine. Neither may be there for the next job.
     slot_docker "$slot" run --rm --pull never --user 0 --volume work:/home/runner/_work --entrypoint bash "$runner_id" \
-      -c 'echo poison >/home/runner/_work/.bun-install-cache/POISON-MARKER'
+      -c 'find /home/runner/_work/.bun-install-cache -type f -exec sh -c "echo poisoned >> \"\$0\"" {} \; ; echo poison >/home/runner/_work/.bun-install-cache/POISON-MARKER'
     slot_docker "$slot" exec dind docker --host unix:///var/run/engine/docker.sock tag postgres:17-alpine poisoned/image:latest
   fi
   stop_engine "$slot"
   ! mountpoint --quiet "/var/lib/$prefix-engine-$slot" || fail 'the slice stayed mounted'
+}
+
+# One hash of every byte of the slot's private cache copy.
+cache_hash() {
+  slot_docker "$slot" run --rm --pull never --user 0 --volume work:/home/runner/_work --entrypoint bash "$runner_id" \
+    -c 'cd /home/runner/_work/.bun-install-cache && find . -type f ! -name POISON-MARKER -print0 | sort -z | xargs -0 sha256sum | sha256sum'
 }
 
 # The next slot, started fresh with the warm set: nothing a job could write.
@@ -104,6 +111,9 @@ clean_check() {
   [[ $marker == *'No such file'* ]] || fail "the previous job's file reached the next job: $marker"
   present=$(slot_docker "$slot" exec dind docker --host unix:///var/run/engine/docker.sock image ls --format '{{.Repository}}:{{.Tag}}' | sort | tr '\n' ' ')
   [[ $present != *poisoned* ]] || fail "the previous job's image reached the next job: $present"
+  # The job rewrote EVERY file of its cache copy; the next job's copy is byte-identical to the first job's.
+  [[ $(cache_hash) == "$(cat "$log_dir/cache-after.sha")" ]] ||
+    fail "the next job's cache differs from the pinned one"
   printf 'CLEAN: nothing the previous job wrote is in this slot (images: %s)\n' "$present"
   # The host's archives are what the pins say.
   local entry hex

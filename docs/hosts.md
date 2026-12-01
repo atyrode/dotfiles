@@ -383,7 +383,14 @@ merge queue, and a mismatch is refused, never loaded. A file that changes
 while it streams fails the slot. Bun does not re-check its extracted cache
 against the lockfile (`checks/fleet/wsl-ci-bun-integrity-test.py` pins that
 with the real binary, and that a poisoned *download* is refused), so the pinned
-digest is the cache's only voucher.
+digest is the cache's only voucher. **Integrity at use is not verified by Bun.**
+What replaces it: the warm image is consumed by its pinned digest only (re-hashed
+on the host before every copy; a different digest is never copied), and each
+job gets a private *copy* (tar-extracted into its own work volume, never a bind
+mount of the host archive), so nothing a job writes reaches the host archive
+or another job. The rehearsal's `jobs` scenario proves it: the `after` job
+rewrites every file of its cache and the next slot's cache hashes byte-identical
+to the pristine one, with every host archive still verifying.
 
 Pins stay current by themselves for the service images (`ci/update-pins.sh
 warm`, run by the six-hourly `update-pins` workflow: it re-reads each tag's

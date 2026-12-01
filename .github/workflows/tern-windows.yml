@@ -6,6 +6,7 @@ on:
     paths:
       - .github/workflows/tern-windows.yml
       - checks/fleet/tern-windows.ps1
+      - checks/fleet/wsl-ci-firewall-windows.ps1
       - checks/fleet/tern-settings-windows.py
       - fleet/machines/dev-01/tern-network.json
       - fleet/tern-workspace.nix
@@ -17,11 +18,13 @@ on:
       - pkgs/atyrode/windows/TernPlatform.cs
       - pkgs/atyrode/windows/TernProfileStore.cs
       - pkgs/atyrode/windows/TernTunnel.cs
+      - pkgs/atyrode/windows/wsl-ci-firewall.ps1
   push:
     branches: [main]
     paths:
       - .github/workflows/tern-windows.yml
       - checks/fleet/tern-windows.ps1
+      - checks/fleet/wsl-ci-firewall-windows.ps1
       - checks/fleet/tern-settings-windows.py
       - fleet/machines/dev-01/tern-network.json
       - fleet/tern-workspace.nix
@@ -33,6 +36,7 @@ on:
       - pkgs/atyrode/windows/TernPlatform.cs
       - pkgs/atyrode/windows/TernProfileStore.cs
       - pkgs/atyrode/windows/TernTunnel.cs
+      - pkgs/atyrode/windows/wsl-ci-firewall.ps1
 
 permissions:
   contents: read
@@ -105,3 +109,18 @@ jobs:
           TERN_TUNNEL_ARTIFACT_SHA256: ${{ needs.build.outputs.sha256 }}
         shell: powershell
         run: ./checks/fleet/tern-windows.ps1
+
+  wsl-ci-firewall:
+    name: wsl-ci-firewall-native
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The runner is elevated; the real NetSecurity cmdlets enforce their own
+      # parameter sets, which a mock cannot.
+      - name: Reconcile the WSL CI attestation firewall rules
+        shell: powershell
+        run: ./checks/fleet/wsl-ci-firewall-windows.ps1

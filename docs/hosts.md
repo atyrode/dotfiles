@@ -623,8 +623,15 @@ stays off and held, `ci-burst status` and the next terminal say so, the pool
 cannot be switched on, and a console attestation recovers); no Windows interop
 (`WAITING`, then the logon retry passes); and the bandwidth ceilings measured
 from three real slot engines downloading and uploading at once, with the
-image fetch. It runs on pull requests touching the WSL CI module, whatever
-their base, and on manual dispatch, outside `ci-gate`. It cannot cover VSOCK,
+image fetch. A pull request touching the WSL CI files, whatever its base,
+runs only the scenario groups those files exercise, as mapped in
+[`ci/classify-ci-paths.sh`](../ci/classify-ci-paths.sh) (`--wsl-rehearsal`); any
+path without a mapping runs every group, and a change to the attestation,
+probes, canaries, slot lifecycle, hold or nft rules always runs the isolation
+scenarios (`cold,warm,held`, `slot2-fault`, `auto,autofail`). A newer push
+cancels the pull request's running rehearsal. The full matrix runs after merge
+on `main`, nightly, and on manual dispatch (which can also pick one group),
+outside `ci-gate`. It cannot cover VSOCK,
 real Windows interop from a root unit under a locked or absent Windows
 session, the real Windows listeners and firewall, WSL NAT and the Hyper-V
 switch, the native disk probe, the operator's line, or the WSL kernel (in

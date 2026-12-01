@@ -1,5 +1,3 @@
-name: WSL CI rehearsal
-
 # Runs `sudo ci-burst attest --release-hold`, the post-apply attest-auto
 # unit and the bandwidth guard on the real
 # modules/nixos/myparcelle-ci-wsl.nix in two KVM guests (see
@@ -7,11 +5,34 @@ name: WSL CI rehearsal
 # github.com, so it runs the built driver outside the Nix sandbox and is not
 # part of the required ci-gate. Each scenario is a fresh pair of VMs. Pull
 # requests against any base run it, so a stacked change is rehearsed too.
+#
+# A pull request runs only the scenario groups its changed files exercise
+# (ci/classify-ci-paths.sh --wsl-rehearsal owns the mapping; a path it does
+# not map runs every group, and isolation-relevant files always run the
+# isolation scenarios). A newer push to the pull request cancels its running
+# rehearsal. Pushes to main, the nightly schedule and manual dispatch run every
+# group, and runs on main are never cancelled.
 on:
   workflow_dispatch:
+    inputs:
+      scenarios:
+        description: Scenario group to run on the selected ref
+        type: choice
+        default: all
+        options:
+          - all
+          - cold,warm,held
+          - fetch-retry
+          - slot2-fault
+          - auto,autofail
+          - bandwidth
+          - no-interop
+  schedule:
+    - cron: '17 3 * * *'
   pull_request:
     paths:
       - .github/workflows/wsl-ci-rehearsal.yml
+      - ci/classify-ci-paths.sh
       - checks/fleet/wsl-ci-rehearsal*
       - modules/nixos/myparcelle-ci-wsl*
       - checks/fleet/wsl-ci-attest.nix
@@ -20,6 +41,7 @@ on:
     branches: [main]
     paths:
       - .github/workflows/wsl-ci-rehearsal.yml
+      - ci/classify-ci-paths.sh
       - checks/fleet/wsl-ci-rehearsal*
       - modules/nixos/myparcelle-ci-wsl*
       - checks/fleet/wsl-ci-attest.nix
@@ -28,14 +50,61 @@ on:
 permissions:
   contents: read
 
+# One group per pull request, cancelled by its next push. Every other event
+# gets its own group: a push to main must never cancel or replace another run.
+concurrency:
+  group: wsl-ci-rehearsal-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      scenarios: ${{ steps.plan.outputs.scenarios }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Select scenarios
+        id: plan
+        shell: bash
+        env:
+          REQUESTED: ${{ inputs.scenarios }}
+        run: |
+          # An empty listing selects every group, the classifier's fail-safe;
+          # pushes, the schedule and `all` use it.
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$REQUESTED" != all ]; then
+            out="scenarios=$(jq -cn --arg group "$REQUESTED" '[$group]')"
+          elif [ "$GITHUB_EVENT_NAME" = pull_request ] \
+            && parents="$(git rev-list --parents -n 1 HEAD)" \
+            && read -r revision base pr_head extra <<< "$parents" \
+            && [ "$revision" = "$GITHUB_SHA" ] \
+            && [ -n "$base" ] && [ -n "$pr_head" ] && [ -z "$extra" ] \
+            && git cat-file -e "$pr_head^{commit}" \
+            && out="$(git diff --name-only --no-renames -z "$base" "$revision" -- \
+              | ./ci/classify-ci-paths.sh --wsl-rehearsal)"; then
+            :
+          else
+            out="$(printf '' | ./ci/classify-ci-paths.sh --wsl-rehearsal)"
+          fi
+          printf '%s\n' "$out" >> "$GITHUB_OUTPUT"
+          echo "$out"
+
   rehearsal:
     name: rehearsal ${{ matrix.scenarios }}
+    needs: plan
+    if: needs.plan.outputs.scenarios != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
+        # The groups, from ci/classify-ci-paths.sh --wsl-rehearsal.
         # cold, warm, held: three green runs on one VM, the second and third
         # from the fetched archive, the third from the operator's own starting
         # state (attested, then `ci-burst off --hold`).
@@ -47,7 +116,7 @@ jobs:
         # bandwidth: three slots downloading and uploading at once, with the
         # image fetch, against the pool's two ceilings.
         # no-interop: no Windows session (WAITING), then the logon retry.
-        scenarios: ['cold,warm,held', fetch-retry, slot2-fault, 'auto,autofail', bandwidth, no-interop]
+        scenarios: ${{ fromJSON(needs.plan.outputs.scenarios) }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

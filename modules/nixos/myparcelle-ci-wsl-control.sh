@@ -67,7 +67,7 @@ egress_policy() {
   nft -j -s -nn list table inet myparcelle_ci_wsl | jq -cS '
     .nftables |= map(select(has("metainfo") | not)
       | if has("counter") then del(.counter.packets, .counter.bytes)
-        elif has("set") and (.set.name == "denied4" or .set.name == "denied6") then del(.set.elem)
+        elif has("set") and (.set.name == "denied4" or .set.name == "denied6") then del(.set.elem, .set.count)
         else . end)
     | walk(if type == "object" then del(.handle) else . end)'
 }

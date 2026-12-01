@@ -55,16 +55,18 @@ let
   ownerNew = serviceGeneration "owner-new" "docker" "/nix/store/fixture-docker-1.0/bin/dockerd --new";
   scopedOld = serviceGeneration "scoped-old" "caddy" "/nix/store/fixture-caddy-1.0/bin/caddy --old";
   scopedNew = serviceGeneration "scoped-new" "caddy" "/nix/store/fixture-caddy-1.0/bin/caddy --new";
-  olderFlake = pkgs.writeTextDir "flake.lock" (builtins.toJSON {
-    root = "root";
-    nodes = {
-      root.inputs.nixpkgs = "nixpkgs";
-      nixpkgs.locked = {
-        rev = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-        lastModified = 1704067200;
+  olderFlake = pkgs.writeTextDir "flake.lock" (
+    builtins.toJSON {
+      root = "root";
+      nodes = {
+        root.inputs.nixpkgs = "nixpkgs";
+        nixpkgs.locked = {
+          rev = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+          lastModified = 1704067200;
+        };
       };
-    };
-  });
+    }
+  );
   unknownCandidate = pkgs.runCommand "fixture-unknown-generation" { } ''mkdir "$out"'';
   # Another refusal alongside the protected restart: an unreadable owner claim.
   ownerUnknownNew = pkgs.runCommand "owner-unknown-new-home-manager-generation" { } ''

@@ -744,6 +744,40 @@ pkgs.testers.runNixOSTest {
           assert out == OFF and "PASSED" in err, (out, err)
           wsl.succeed("wsl-ci-rehearsal dummy-slots off")
           wsl.succeed("ip -4 rule del priority 31001 fwmark 0x2b lookup main")
+          scenario_stop()
+
+
+      def scenario_stop():
+          # Stopping is local and immediate: with the pool on, a registration
+          # left over, and EVERY packet leaving the uplink dropped (the saturated
+          # line of 1 Dec), `ci-burst off --hold` stops all slots and engines
+          # first, says so, and finishes within a bounded time; the registration
+          # call that cannot succeed is best-effort and never fails the stop.
+          wsl.succeed("wsl-ci-rehearsal dummy-slots on")
+          wsl.succeed("ci-burst on >&2")
+          assert status_lines()[0] == ON3
+          wsl.succeed("wsl-ci-rehearsal plant-registration 1")
+          wsl.succeed("wsl-ci-rehearsal blackhole on")
+          started = time.monotonic()
+          status, out = wsl.execute("runuser -l alex -c \"script -qec 'sudo ci-burst off --hold' /dev/null\" 2>&1")
+          took = time.monotonic() - started
+          wsl.succeed("wsl-ci-rehearsal blackhole off")
+          print(f"OFF --HOLD UNDER A BLACKHOLED NETWORK ({took:.0f}s, exit {status}):\n{out}")
+          assert status == 0, f"off --hold failed under a blackholed network (exit {status})"
+          assert took < 60, f"off --hold took {took:.0f}s"
+          assert "Operator hold set" in out and "Slots stopped." in out, out
+          assert "curl: (" not in out, out
+          assert out.index("Slots stopped.") < out.index("WSL burst off: no listening runners"), out
+          assert "registration not removed" in out, "the planted registration was not attempted best-effort"
+          for slot in (1, 2, 3):
+              wsl.fail(f"systemctl is-active --quiet myparcelle-ci-wsl-slot@{slot}.service")
+              wsl.fail(f"systemctl is-active --quiet myparcelle-ci-wsl-engine@{slot}.service")
+          out, _ = status_lines()
+          assert out == "WSL burst off: 0 active slots; operator hold=yes; configured slots=0", out
+          # Back to the starting state for what follows.
+          wsl.succeed("rm -f /var/lib/myparcelle-ci-wsl/control/registration-1")
+          wsl.succeed("runuser -l alex -c \"script -qec 'sudo ci-burst release' /dev/null\"")
+          wsl.succeed("wsl-ci-rehearsal dummy-slots off")
 
 
       def scenario_no_interop():

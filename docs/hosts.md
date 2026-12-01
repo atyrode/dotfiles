@@ -447,8 +447,14 @@ nothing has to stay open:
 bash -c 'ka=; fail(){ [ -z "$ka" ] || kill "$ka" 2>/dev/null; echo; echo "WSL CI: STOPPED at $1. $2"; exit 1; }; sudo -v || fail "sudo" "Nothing was changed."; (while sleep 50; do sudo -n -v || exit; done) & ka=$!; sudo ci-burst off --hold || fail "ci-burst off --hold" "Nothing was applied."; before=$(readlink -f /run/current-system); atyrode apply wsl --ref <merged commit SHA> </dev/null; s=$?; [ "$(readlink -f /run/current-system)" != "$before" ] || fail "atyrode apply (exit $s)" "Nothing was activated and the pool is held OFF. Fix it and paste again, or lift the hold: sudo ci-burst release"; kill "$ka"; echo; echo "WSL CI: APPLIED (apply exit $s). The attestation now runs by itself, with no password and nothing to watch: ci-burst status says how it is going, and a failure is shown in your next terminal."'
 ```
 
-`ci-burst off --hold` waits for running jobs to finish first (it is the drain)
-and `atyrode apply wsl` refuses while the pool is on, which is why the line
+`ci-burst off` and `ci-burst off --hold` STOP FIRST: they stop every slot, engine and
+slice at once, locally, with no network call (running jobs are abandoned and
+fail on GitHub's side), print `Slots stopped.`, and only then try, best-effort
+and bounded to 5 seconds a call, to remove the runners' registrations; a line
+so saturated that GitHub cannot be reached makes that last step print `runner
+registration not removed` and leaves the stop in place (the next off or start
+retries it). The `scenario_stop` rehearsal drops every packet leaving the
+uplink and proves it. `atyrode apply wsl` refuses while the pool is on, which is why the line
 holds the pool before applying. The apply's one question ("Apply these
 declared settings?") is skipped (`</dev/null`); those settings are offered
 again at the next ordinary apply. From a normal, non-Administrator terminal
@@ -563,10 +569,15 @@ denies (LAN, fleet, metadata) and resolves through the slots' public resolvers,
 so a network that blocks public DNS breaks the fetch, as it already breaks the
 slots.
 
+**Slots.** `services.myparcelle-ci-wsl.maxSlots` (default 3, 1 to 3) is the one
+setting for the number of concurrent jobs; lowering it also lowers the
+attested capacity, so apply and attest again. The ceilings below are shared by
+the slots, while a cold download multiplies with their number.
+
 **Bandwidth.** Two ceilings cover everything the pool sends or receives, per
 direction and for all slots together: `services.myparcelle-ci-wsl.bandwidthMbit`
-(download, default 40) and `services.myparcelle-ci-wsl.uploadMbit` (upload,
-default 10). "Everything" is the one-time image fetch and every job of every
+(download, default 15) and `services.myparcelle-ci-wsl.uploadMbit` (upload,
+default 3; the owner's line was unusable at 40 down and 10 up). "Everything" is the one-time image fetch and every job of every
 slot: its own pulls, package installs, checkouts, artifacts, logs and cache
 saves. The guest's nft table marks every connection of the engine UID
 (rootless Docker's network helper, so all three slots) and of the fetch UID;
@@ -577,8 +588,8 @@ many connections they open. Downloads are policed where they arrive, so a
 short burst can exceed the ceiling on the line before the sender backs off;
 the table counts both what arrived and what it dropped (`ci-burst status`
 reports the day's totals). The largest artifact and cache seen in a month of
-the repository's runs are 23 MB and 20 MB, so 10 Mbit/s sends a job's upload
-in well under a minute. Both ceilings are part of the attested policy:
+the repository's runs are 23 MB and 20 MB, so 3 Mbit/s sends a job's upload
+in under a minute. Both ceilings are part of the attested policy:
 changing either invalidates the receipt, which the next apply re-attests. A
 first fetch of new images is slower for them.
 

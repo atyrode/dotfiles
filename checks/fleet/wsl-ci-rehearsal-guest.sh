@@ -131,6 +131,25 @@ case ${1:-} in
       exit "$status"
     fi
     ;;
+  blackhole)
+    # blackhole on|off: every packet leaving the uplink is dropped (a line so
+    # saturated that no call completes), while loopback and the console work.
+    if [[ ${2:?} == on ]]; then
+      nft add table inet wsl_rehearsal_blackhole
+      nft flush table inet wsl_rehearsal_blackhole
+      nft 'add chain inet wsl_rehearsal_blackhole output { type filter hook output priority filter - 20; policy accept; }'
+      nft add rule inet wsl_rehearsal_blackhole output oifname '"eth0"' counter drop
+    else
+      nft delete table inet wsl_rehearsal_blackhole 2>/dev/null || :
+    fi
+    ;;
+  plant-registration)
+    # plant-registration N: a leftover runner registration of slot N, which
+    # only a call to GitHub could remove.
+    slot=${2:?}
+    [[ $slot =~ ^[1-3]$ ]]
+    printf 'wsl-merge-%s-00000000-0000-0000-0000-000000000001\n12345\n' "$slot" >"/var/lib/myparcelle-ci-wsl/control/registration-$slot"
+    ;;
   dummy-slots)
     # dummy-slots on|off: while on, an enabled pool's slot units only sleep,
     # so ci-burst on/off and the pool restore never contact GitHub.
@@ -144,7 +163,7 @@ case ${1:-} in
     systemctl daemon-reload
     ;;
   *)
-    echo 'usage: wsl-ci-rehearsal release-slot N | block-443 SECONDS UID... | unblock-443 | block-443-between LOG START END TIMEOUT UID... | slot-engine start|stop N | slot-run N COMMAND | dummy-slots on|off' >&2
+    echo 'usage: wsl-ci-rehearsal release-slot N | block-443 SECONDS UID... | unblock-443 | block-443-between LOG START END TIMEOUT UID... | slot-engine start|stop N | slot-run N COMMAND | blackhole on|off | plant-registration N | dummy-slots on|off' >&2
     exit 64
     ;;
 esac

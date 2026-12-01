@@ -151,7 +151,7 @@ request() {
   shift 2
   [[ -s $token_file ]] || fail 'place the separate per-repository minting token first'
   printf 'Authorization: Bearer %s\n' "$(<"$token_file")" |
-    curl -q --noproxy '*' --silent --show-error --max-time 30 -H @- \
+    curl -q --noproxy '*' --silent --show-error --connect-timeout 5 --max-time "${request_max_time:-30}" -H @- \
       -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' \
       -H 'Content-Type: application/json' -X "$verb" "$repository$path" "$@"
 }
@@ -290,10 +290,17 @@ forget() {
 clean_slot() {
   local slot=$1
   check_slot "$slot"
+  # Local first: the engine (and so every connection of the job) stops before
+  # anything is asked of the network.
   stop_engine "$slot"
   mountpoint --quiet "$state" || return 0
+  # While the pool is being turned off, deregistration belongs to `ci-burst
+  # off`, which does it afterwards and best-effort; a stuck line must never
+  # hold up (or fail) a stop.
+  [[ ! -f $state/draining ]] || return 0
   slot_lock
-  forget "$slot"
+  request_max_time=5
+  forget "$slot" || printf 'HOST: slot %s registration not removed (the next start retries)\n' "$slot" >&2
 }
 
 check_host() {
@@ -620,8 +627,7 @@ verify_toggle_authorization() {
 }
 
 turn_off() {
-  local slot id status entry active suite unit engine
-  local -a registration
+  local slot
   control_lock "${1:-}"
   exclude_activation
   if [[ ! -f $store ]]; then
@@ -635,54 +641,29 @@ turn_off() {
   touch "$activation_inhibit"
   sync "$state"
   rm -f "$state/on"
-  for ((slot = 1; slot <= max_slots; slot++)); do
-    [[ -e $state/registration-$slot ]] || continue
-    mapfile -t registration <"$state/registration-$slot"
-    entry=$(find_registration "${registration[0]}")
-    if [[ $entry == '"absent"' ]]; then continue; fi
-    id=$(jq -er '.id | select(type == "number" and . > 0 and floor == .)' <<<"$entry")
-    status=$(request PUT "/$id/labels" --data '{"labels":["wsl-ci-draining"]}' -o /dev/null -w '%{http_code}')
-    [[ $status == 200 || $status == 404 ]] || fail "cannot drain registration $id (HTTP $status); retry off"
-  done
   slot_unlock
+  # Stop first, locally and at once: no network call stands between the owner
+  # and silence. A job in flight is abandoned (GitHub fails it); that is the
+  # price of an immediate stop on a saturated line.
+  printf '%s\n' 'Stopping the slots now (local; running jobs are abandoned)...'
+  local -a units=()
   for ((slot = 1; slot <= max_slots; slot++)); do
-    unit=$(slot_unit "$slot")
+    units+=("$(slot_unit "$slot")" "$(engine_unit "$slot")" "$(slice_unit "$slot")")
+  done
+  systemctl stop "${units[@]}" || fail 'could not stop the slot units; retry off'
+  for ((slot = 1; slot <= max_slots; slot++)); do
+    [[ $(systemctl show -p ActiveState --value "$(engine_unit "$slot")") == inactive ]] ||
+      fail "slot $slot engine is still running; retry off"
+  done
+  printf '%s\n' 'Slots stopped.'
+  # Only now, best-effort and bounded: runner registrations. A failure here
+  # leaves the stop in place; the registration is retried by the next off or start.
+  request_max_time=5
+  for ((slot = 1; slot <= max_slots; slot++)); do
     slot_lock
-    # A stale registration with no running engine needs only API cleanup.
-    engine=$(systemctl show -p ActiveState --value "$(engine_unit "$slot")") ||
-      fail "cannot read slot $slot engine status; retry off"
-    if [[ $engine == inactive ]]; then
-      forget "$slot"
-    elif [[ $engine == active && -e $state/registration-$slot ]]; then
-      mapfile -t registration <"$state/registration-$slot"
-      entry=$(find_registration "${registration[0]}")
-      suite=$(jq -er 'if . == "absent" or .busy == false then "idle" elif .busy == true then "busy" else error("runner busy state unknown") end' <<<"$entry")
-      if [[ $suite == busy ]]; then
-        slot_unlock
-        wait_runner "$slot" drain
-        slot_lock
-      else
-        active=$(container_process "$slot" runner Runner.Worker) ||
-          fail "cannot inspect slot $slot worker cgroup; retry off"
-        case "$active" in
-          present)
-            slot_unlock
-            wait_runner "$slot" drain
-            slot_lock
-            ;;
-          absent | stopped) ;;
-          *) fail "invalid slot $slot process observation; retry off" ;;
-        esac
-      fi
-      # GitHub's busy bit and local process start are not atomic. A
-      # just-acquired job can fail in this narrow transition window.
-    else
-      fail "slot $slot engine or registration state is unexpected ($engine); retry off"
+    if ! (forget "$slot") 2>/dev/null; then
+      printf 'HOST: slot %s runner registration not removed (no network?); the next off or start retries\n' "$slot" >&2
     fi
-    slot_unlock
-    systemctl stop "$unit"
-    slot_lock
-    forget "$slot"
     slot_unlock
   done
   rm -f -- "$state/draining"

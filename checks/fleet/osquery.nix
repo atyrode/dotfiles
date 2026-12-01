@@ -5,7 +5,10 @@
   darwinConfigs,
 }:
 let
-  secretPath = "/run/secrets/vars/fleet-osquery/enroll-secret";
+  # ci-01 runs pull-request code and enrolls with its own credential; every
+  # other machine shares one.
+  generatorFor = name: if name == "ci-01" then "fleet-osquery-ci-01" else "fleet-osquery";
+  secretPathFor = name: "/run/secrets/vars/${generatorFor name}/enroll-secret";
   requiredFlags = {
     config_plugin = "tls";
     config_tls_endpoint = "/api/v1/osquery/config";
@@ -16,7 +19,6 @@ let
     distributed_plugin = "tls";
     distributed_tls_read_endpoint = "/api/v1/osquery/distributed/read";
     distributed_tls_write_endpoint = "/api/v1/osquery/distributed/write";
-    enroll_secret_path = secretPath;
     enroll_tls_endpoint = "/api/v1/osquery/enroll";
     host_identifier = "uuid";
     disable_carver = "true";
@@ -31,14 +33,19 @@ let
     "curl_certificate"
     "device_file"
     "device_hash"
+    "docker_container_envs"
+    "docker_container_processes"
     "ec2_instance_metadata"
     "ec2_instance_tags"
     "file_events"
     "hash"
     "plist"
+    "powershell_events"
     "process_envs"
     "prometheus_metrics"
+    "shell_history"
     "wifi_scan"
+    "windows_eventlog"
     "yara"
     "yara_events"
     "yara_file"
@@ -47,17 +54,25 @@ let
   checkSecret =
     name: machine:
     let
-      generator = machine.config.clan.core.vars.generators.fleet-osquery;
+      inherit (machine.config.clan.core.vars) generators;
+      generator = generators.${generatorFor name};
       secret = generator.files.enroll-secret;
+      secretPath = secretPathFor name;
+      # Clan derives a shared generator's audience from the machines that
+      # declare it: ci-01 must not declare the shared one, nor others its own.
+      declared = lib.attrNames (lib.filterAttrs (n: _: lib.hasPrefix "fleet-osquery" n) generators);
     in
-    lib.assertMsg (
-      generator.share
-      && secret.deploy
-      && secret.secret
-      && secret.owner == "root"
-      && secret.mode == "0600"
-      && (secret.path == "/no-such-path" || secret.path == secretPath)
-    ) "${name}: osquery must use a deployed, shared, root-only runtime secret";
+    lib.assertMsg
+      (
+        declared == [ (generatorFor name) ]
+        && generator.share == (name != "ci-01")
+        && secret.deploy
+        && secret.secret
+        && secret.owner == "root"
+        && secret.mode == "0600"
+        && (secret.path == "/no-such-path" || secret.path == secretPath)
+      )
+      "${name}: osquery must use exactly its own deployed, root-only runtime secret (shared except on ci-01)";
   checkNixos =
     name: machine:
     let
@@ -68,6 +83,7 @@ let
     && lib.assertMsg (
       osquery.enable
       && lib.all (flag: flags.${flag} == requiredFlags.${flag}) (lib.attrNames requiredFlags)
+      && flags.enroll_secret_path == secretPathFor name
       && lib.hasSuffix ".cleverapps.io" flags.tls_hostname
       && lib.hasSuffix "/etc/ssl/certs/ca-bundle.crt" flags.tls_server_certs
       && !(flags ? enroll_secret_env)
@@ -103,6 +119,7 @@ pkgs.runCommand "check-fleet-osquery" { } (
         grep -Fx -- ${lib.escapeShellArg "--${flag}=${value}"} "$flagfile"
       '') requiredFlags
     )}
+    grep -Fx -- '--enroll_secret_path=${secretPathFor "macbook"}' "$flagfile"
     grep -Ex -- '--tls_hostname=[a-z0-9-]+\.cleverapps\.io' "$flagfile"
     grep -Ex -- '--tls_server_certs=/nix/store/.+/etc/ssl/certs/ca-bundle\.crt' "$flagfile"
     test "$(grep -c '^--enroll_secret_' "$flagfile")" = 1

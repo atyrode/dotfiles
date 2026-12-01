@@ -163,7 +163,7 @@ let
   # (pkgs/atyrode/lib/apply.sh names the same path), every value is encrypted
   # to the admins group, and the declared generators are exactly the fleet's:
   # a new one is a reviewed change, not a side effect. ci-01 holds only its
-  # runner registration token and the shared osquery enrollment secret.
+  # runner registration token and its own osquery enrollment secret.
   fleetGenerators = [
     "babel-custody"
     "fleet-osquery"
@@ -178,7 +178,7 @@ let
     if name == "ci-01" then
       # Holds only osquery enrollment and CI credentials, no Git or overlay keys.
       [
-        "fleet-osquery"
+        "fleet-osquery-ci-01"
         "myparcelle-ci-github-token"
       ]
     else

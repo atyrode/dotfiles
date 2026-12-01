@@ -302,6 +302,10 @@ let
       inherit pkgs;
       atyrode = systemDoctorAtyrode;
     };
+    atyrode-store-notice = import ./atyrode/atyrode-store-notice.nix {
+      inherit pkgs;
+      atyrode = systemDoctorAtyrode;
+    };
     atyrode-runtime = import ./atyrode/atyrode-runtime.nix {
       inherit pkgs;
       atyrode = systemDoctorAtyrode;

@@ -683,6 +683,7 @@ pkgs.testers.runNixOSTest {
           out, err = status_lines("alex")
           assert out == OFF and err.startswith("attest: PASS at "), (out, err)
           assert "Pool: OFF: no job runs on this PC." in err and "Last attestation: PASSED " in err, err
+          print(f"STATUS UNDER LOAD (after the three scenarios):\n{err}")
           assert "Traffic today" in err and "Ceilings: " in err, err
           # The pool is on (with slots that never contact GitHub) when an
           # applied change invalidates the receipt; one more IPv4 rule that
@@ -850,8 +851,9 @@ pkgs.testers.runNixOSTest {
           got = sum(rate(o)[1] for o in out.values())
           print(
               f"BANDWIDTH: three slots downloading: {got / 1e6:.0f} MB in {wall:.0f} s = {mbit(got / wall)} delivered; "
-              f"{mbit(delta['pool_down'] / wall)} arrived at the PC, {mbit(delta['pool_down_dropped'] / wall)} of it dropped by the ceiling"
+              f"{mbit(delta['pool_down'] / wall)} delivered, counted after the ceiling, {mbit(delta['pool_down_dropped'] / wall)} of it dropped by the ceiling"
           )
+          assert delta["pool_down"] / wall <= limit * 1.1, f"the status counter reports {mbit(delta['pool_down'] / wall)} against a {mbit(CAP)} ceiling"
           assert got / wall <= limit, "three slots together exceeded the download ceiling"
           assert got >= 100e6, "three slots did not download enough to show the ceiling"
           # 2. Three slots uploading at once.
@@ -861,8 +863,9 @@ pkgs.testers.runNixOSTest {
           sent = sum(float(o.split()[-2]) for o in out.values())
           print(
               f"BANDWIDTH: three slots uploading: {sent / 1e6:.0f} MB in {wall:.0f} s = {mbit(sent / wall)} delivered; "
-              f"{mbit(delta['pool_up'] / wall)} left the PC, {mbit(delta['pool_up_dropped'] / wall)} of it dropped by the ceiling"
+              f"{mbit(delta['pool_up'] / wall)} delivered, counted after the ceiling, {mbit(delta['pool_up_dropped'] / wall)} of it dropped by the ceiling"
           )
+          assert delta["pool_up"] / wall <= up_limit * 1.1, f"the status counter reports {mbit(delta['pool_up'] / wall)} against a {mbit(UP_CAP)} ceiling"
           assert sent / wall <= up_limit, "three slots together exceeded the upload ceiling"
           assert sent >= 50e6, "three slots did not upload enough to show the ceiling"
           # 3. Everything at once: three slots down and up, plus the fetch UID.
@@ -873,8 +876,9 @@ pkgs.testers.runNixOSTest {
           up_total = sum(float(line.split()[-2]) for o in out.values() for line in o.splitlines() if re.fullmatch(r"\d+ \d+ [\d.]+", line.strip()))
           print(
               f"BANDWIDTH: everything at once: down {mbit(down_total / wall)}, up {mbit(up_total / wall)} delivered "
-              f"in {wall:.0f} s; arrived {mbit(delta['pool_down'] / wall)}, sent {mbit(delta['pool_up'] / wall)}"
+              f"in {wall:.0f} s; counted down {mbit(delta['pool_down'] / wall)}, up {mbit(delta['pool_up'] / wall)}"
           )
+          assert delta["pool_down"] / wall <= limit * 1.1 and delta["pool_up"] / wall <= up_limit * 1.1, "the guard's own counters exceed a ceiling"
           assert down_total / wall <= limit and up_total / wall <= up_limit, "slots and the fetch together exceeded a ceiling"
           assert down_total + up_total >= 150e6, "too little traffic to show the ceilings"
           for n in (1, 2, 3):
@@ -886,6 +890,7 @@ pkgs.testers.runNixOSTest {
           print(err)
           today = wsl.succeed(f"cat {STORE}/traffic/$(date +%F)").split()
           assert int(today[0]) >= down_total and int(today[2]) >= up_total, f"the ledger lost traffic: {today}"
+          print(f"STATUS UNDER LOAD (after the three scenarios):\n{err}")
           assert "Traffic today" in err and "Ceilings: ${toString nodes.wsl.services.myparcelle-ci-wsl.bandwidthMbit} Mbit/s down, ${toString nodes.wsl.services.myparcelle-ci-wsl.uploadMbit} Mbit/s up" in err
 
 

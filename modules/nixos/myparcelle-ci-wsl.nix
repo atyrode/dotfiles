@@ -114,8 +114,8 @@ let
     # (rootless Docker's network helper runs as the engine UID) and the image
     # fetch: downloads (packets arriving for a marked connection) are held to
     # bandwidthMbit, uploads (artifacts, logs, cache saves) to uploadMbit.
-    # The counters see every marked packet on arrival and every packet the
-    # ceiling dropped; `ci-burst status` reports them as the day's traffic.
+    # pool_up and pool_down count what the ceiling let through (what really
+    # crossed the line); pool_*_dropped what it dropped instead; `ci-burst status` reports them as the day's traffic.
     add limit inet myparcelle_ci_wsl bandwidth_down { rate over ${toString bandwidthBytes} bytes/second burst ${toString (bandwidthBytes / 4)} bytes }
     add limit inet myparcelle_ci_wsl bandwidth_up { rate over ${toString uploadBytes} bytes/second burst ${toString (uploadBytes / 4)} bytes }
     add counter inet myparcelle_ci_wsl pool_down
@@ -123,8 +123,10 @@ let
     add counter inet myparcelle_ci_wsl pool_up
     add counter inet myparcelle_ci_wsl pool_up_dropped
     add rule inet myparcelle_ci_wsl output meta skuid { ${toString uid}, ${toString fetchUid} } ct mark set ct mark or ${ciMark}
-    add rule inet myparcelle_ci_wsl output ct mark and ${ciMark} == ${ciMark} counter name pool_up limit name "bandwidth_up" counter name pool_up_dropped drop
-    add rule inet myparcelle_ci_wsl input ct mark and ${ciMark} == ${ciMark} counter name pool_down limit name "bandwidth_down" counter name pool_down_dropped drop
+    add rule inet myparcelle_ci_wsl output ct mark and ${ciMark} == ${ciMark} limit name "bandwidth_up" counter name pool_up_dropped drop
+    add rule inet myparcelle_ci_wsl output ct mark and ${ciMark} == ${ciMark} counter name pool_up
+    add rule inet myparcelle_ci_wsl input ct mark and ${ciMark} == ${ciMark} limit name "bandwidth_down" counter name pool_down_dropped drop
+    add rule inet myparcelle_ci_wsl input ct mark and ${ciMark} == ${ciMark} counter name pool_down
     add rule inet myparcelle_ci_wsl output meta skuid ${toString uid} meta nfproto ipv6 goto deny
     add rule inet myparcelle_ci_wsl output meta skuid ${toString uid} ip daddr { ${
       lib.concatStringsSep ", " (

@@ -58,7 +58,7 @@ out=$(report 'WSL burst on: 3 active slots; operator hold=no; configured slots=3
 expect "$out" 'Pool: ON: 3 of 3 slots running jobs for GitHub.'
 expect "$out" 'Last attestation: PASSED 3 h'
 expect "$out" 'Traffic today'
-expect "$out" '3 kB downloaded, 600 B uploaded'
+expect "$out" '3 kB downloaded, 600 B uploaded (delivered, after the ceilings'
 expect "$out" 'Ceilings: 40 Mbit/s down, 10 Mbit/s up'
 
 out=$(report 'WSL burst off: 0 active slots; operator hold=yes; configured slots=0' "attest: FAIL at $now: slot 1 failed; log: /x.log")

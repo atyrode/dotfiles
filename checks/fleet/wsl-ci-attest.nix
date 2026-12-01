@@ -173,8 +173,13 @@ pkgs.runCommand "check-wsl-ci-attest"
     grep -Fx 'add limit inet myparcelle_ci_wsl bandwidth_down { rate over ${toString capBytes} bytes/second burst ${toString (capBytes / 4)} bytes }' "$rules"
     grep -Fx 'add limit inet myparcelle_ci_wsl bandwidth_up { rate over ${toString upBytes} bytes/second burst ${toString (upBytes / 4)} bytes }' "$rules"
     grep -Fx 'add rule inet myparcelle_ci_wsl output meta skuid { 941, 942 } ct mark set ct mark or 0x00100000' "$rules"
-    grep -Fx 'add rule inet myparcelle_ci_wsl output ct mark and 0x00100000 == 0x00100000 counter name pool_up limit name "bandwidth_up" counter name pool_up_dropped drop' "$rules"
-    grep -Fx 'add rule inet myparcelle_ci_wsl input ct mark and 0x00100000 == 0x00100000 counter name pool_down limit name "bandwidth_down" counter name pool_down_dropped drop' "$rules"
+    grep -Fx 'add rule inet myparcelle_ci_wsl output ct mark and 0x00100000 == 0x00100000 limit name "bandwidth_up" counter name pool_up_dropped drop' "$rules"
+    grep -Fx 'add rule inet myparcelle_ci_wsl output ct mark and 0x00100000 == 0x00100000 counter name pool_up' "$rules"
+    grep -Fx 'add rule inet myparcelle_ci_wsl input ct mark and 0x00100000 == 0x00100000 limit name "bandwidth_down" counter name pool_down_dropped drop' "$rules"
+    grep -Fx 'add rule inet myparcelle_ci_wsl input ct mark and 0x00100000 == 0x00100000 counter name pool_down' "$rules"
+    # The delivered counter comes after the dropping rule, so it never counts a dropped packet.
+    test "$(grep -n 'limit name "bandwidth_up" counter name pool_up_dropped drop' "$rules" | cut -d: -f1)" -lt "$(grep -n 'counter name pool_up$' "$rules" | cut -d: -f1)"
+    test "$(grep -n 'limit name "bandwidth_down" counter name pool_down_dropped drop' "$rules" | cut -d: -f1)" -lt "$(grep -n 'counter name pool_down$' "$rules" | cut -d: -f1)"
     grep -Fx 'export WSL_CI_FETCH_UID=942' "$cli"
     echo 'PASS: one ${toString wslConfig.services.myparcelle-ci-wsl.bandwidthMbit} Mbit/s download and one ${toString wslConfig.services.myparcelle-ci-wsl.uploadMbit} Mbit/s upload ceiling cover every slot and the fetch'
     # A CI slot never fetches, and its unit does not restart when the archive

@@ -11,8 +11,8 @@ traffic_dir=$store_dir/traffic
 notice_file=$store_dir.notice
 traffic_table=myparcelle_ci_wsl
 
-# Bytes the host guard counted, "down down_dropped up up_dropped": every
-# packet of a slot or fetch connection, before and after the ceiling.
+# Bytes the host guard counted, "down down_dropped up up_dropped": what the
+# ceilings let through (really delivered) and what they dropped instead.
 traffic_counters() {
   nft -j list counters table inet "$traffic_table" 2>/dev/null | jq -r '
     [.nftables[] | select(has("counter")) | .counter | {(.name): .bytes}] | add // {}
@@ -150,7 +150,7 @@ plain_report() {
   fi
   traffic_sample 2>/dev/null || :
   if [[ -s $traffic_dir/$(date +%F) ]]; then read -ra today <"$traffic_dir/$(date +%F)"; else today=(0 0 0 0); fi
-  printf 'Traffic today (%s): %s downloaded, %s uploaded (counted on arrival at this PC; %s and %s of it the ceiling dropped).\n' \
+  printf 'Traffic today (%s): %s downloaded, %s uploaded (delivered, after the ceilings; they also held back %s of downloads and %s of uploads).\n' \
     "$(date +%F)" "$(human_bytes "${today[0]}")" "$(human_bytes "${today[2]}")" \
     "$(human_bytes "${today[1]}")" "$(human_bytes "${today[3]}")" >&2
   printf 'Ceilings: %s Mbit/s down, %s Mbit/s up, shared by all slots and the image fetch together.\n' \

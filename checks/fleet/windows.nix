@@ -131,6 +131,20 @@ pkgs.runCommand "check-windows-control-plane"
     mcs -sdk:4.8 -langversion:5 -out:windows-osquery-fixture.exe ${./windows-osquery.cs}
     mono windows-osquery-fixture.exe ${windowsHelpers}/bin/osquery-fleet.exe "$TMPDIR/osquery.flags"
 
+    # The elevated phase's firewall script: pure ASCII (it is re-encoded as
+    # UTF-16 on one command line, which Windows caps at 32767 characters),
+    # reconciled against an in-memory store of the cmdlets it uses.
+    if LC_ALL=C grep -qP '[^\x00-\x7F]' ${../../pkgs/atyrode/windows/wsl-ci-firewall.ps1}; then exit 1; fi
+    test "$(( $(wc -c < ${../../pkgs/atyrode/windows/wsl-ci-firewall.ps1}) * 8 / 3 + 200 ))" -lt 30000
+    FIREWALL_SCRIPT=${../../pkgs/atyrode/windows/wsl-ci-firewall.ps1} \
+      pwsh -NoLogo -NoProfile -NonInteractive -File ${./windows-firewall-test.ps1}
+    # The rule opens exactly the port the attestation's canary uses; the
+    # orchestrator and its fixture still carry it as a literal.
+    grep -F '"$source6" ${toString (import ../../fleet/machines/wsl/address.nix).attestationPort} "$listener_seconds"' \
+      ${../../modules/nixos/myparcelle-ci-wsl-attest.sh}
+    grep -Fx 'port=${toString (import ../../fleet/machines/wsl/address.nix).attestationPort}' \
+      ${../../modules/nixos/myparcelle-ci-wsl-attest-fixture.sh}
+
     export BOOTSTRAP_PATH=${../../get.ps1}
     export WSL_STATE="$TMPDIR/wsl-state"
     export WSL_STUB_LOG="$TMPDIR/wsl.log"

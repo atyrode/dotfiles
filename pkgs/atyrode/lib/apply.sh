@@ -516,7 +516,7 @@ apply_config() {
       planned+=("Record $host as the activated host.")
       planned+=("Apply the declared OMP and Tern settings.")
       [[ "$activation" != nixos-wsl ]] ||
-        planned+=("Reconcile native Windows packages, osquery and the reserved Tern tunnel.")
+        planned+=("Reconcile native Windows packages, osquery, firewall rules and the reserved Tern tunnel.")
       planned+=("Converge the account login shell.")
       planned+=("Arm the hourly archive timer.")
       planned+=("Review the provisioning surfaces this machine declares.")
@@ -850,7 +850,7 @@ apply_config() {
   fi
   if [[ "$activation" == nixos-wsl ]]; then
     local windows_result windows_status=0
-    step_begin 'Reconcile native Windows packages, osquery and the reserved Tern tunnel'
+    step_begin 'Reconcile native Windows packages, osquery, firewall rules and the reserved Tern tunnel'
     step_why 'native Windows state is not covered by a Nix generation or rollback'
     windows_result="$("$windows_cli" windows apply "$host" --json --expect "$windows_settings_expected")" || windows_status=$?
     if ! jq -e '.tunnel | type == "object"' <<<"$windows_result" >/dev/null 2>&1; then
@@ -875,6 +875,8 @@ apply_config() {
         step_skip "$(windows_tunnel_skip_note)"
       elif jq -e '.osquery.status == "inspect" or .osquery.status == "missing-secret"' <<<"$windows_result" >/dev/null; then
         step_skip 'native osquery was not verified; see the Windows plan above'
+      elif jq -e '.firewall.status == "inspect"' <<<"$windows_result" >/dev/null; then
+        step_skip 'the attestation firewall rules were not verified; see the Windows plan above'
       else
         step_ok
       fi

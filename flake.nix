@@ -191,6 +191,12 @@
         }
       );
 
+      # Needs the internet, so it is not a check: build `.#wsl-ci-rehearsal.driver`
+      # and run result/bin/nixos-test-driver outside the sandbox.
+      legacyPackages.x86_64-linux.wsl-ci-rehearsal = import ./checks/fleet/wsl-ci-rehearsal.nix {
+        pkgs = repositoryPkgsFor "x86_64-linux";
+      };
+
       checks = forAllSystems (
         system:
         import ./checks {

@@ -6,13 +6,15 @@ let
   ) (throw "ci-burst is missing from the WSL system packages") wslConfig.environment.systemPackages;
   probe = ../../modules/nixos/myparcelle-ci-wsl-probe.sh;
   canary = ../../modules/nixos/myparcelle-ci-wsl-canary.py;
-  budget = import ../../modules/nixos/myparcelle-ci-wsl-budget.nix;
+  budget = import ../../modules/nixos/myparcelle-ci-wsl-budget.nix wslConfig.services.myparcelle-ci-wsl.attestBudget;
+  images = import ../../modules/nixos/myparcelle-ci-images.nix;
 in
 pkgs.runCommand "check-wsl-ci-attest"
   {
     nativeBuildInputs = [
-      pkgs.jq
       pkgs.powershell
+      pkgs.jq
+      pkgs.python3
       pkgs.util-linux
     ];
   }
@@ -92,7 +94,7 @@ pkgs.runCommand "check-wsl-ci-attest"
     test ${toString budget.probeSeconds} -lt ${toString budget.listenerSeconds}
     test ${toString budget.listenerSeconds} -lt ${toString budget.nativeKillSeconds}
     # The installed scripts carry exactly these values.
-    fixture=$(sed -n 's/^fixture=//p' "$attest")
+    fixture=$(sed -n "s/^fixture=//p" "$attest")
     grep -Fx 'probe_seconds=${toString budget.probeSeconds}' "$fixture"
     grep -F 'timeout -k 10s "''${probe_seconds}s" "$burst" attest-probe' "$fixture"
     grep -Fx 'listener_seconds=${toString budget.listenerSeconds}' "$attest"
@@ -100,10 +102,37 @@ pkgs.runCommand "check-wsl-ci-attest"
     grep -Fx 'export WSL_CI_ATTEST_PROBE_SECONDS=${toString budget.probeSeconds}' "$cli"
     echo 'PASS: orchestrator budget ${toString budget.orchestratorSeconds}s < probe ${toString budget.probeSeconds}s < listeners ${toString budget.listenerSeconds}s < kill ${toString budget.nativeKillSeconds}s'
 
-    # Every failure branch of the installed slot orchestrator, and pull retries.
-    control=$(sed -n 's/^exec .* -o pipefail \(\/nix\/store\/[^ ]*-myparcelle-ci-wsl-control.sh\) .*/\1/p' "$cli")
-    test -f "$control"
-    bash ${./wsl-ci-failure-path-test.sh} "$control" ${../../modules/nixos/myparcelle-ci-wsl-hold.sh} ${./wsl-ci-fake-docker.sh}
+    # Every orchestrator failure branch, resumption and archive tampering, on
+    # the installed manager's PATH only, so a missing runtime tool fails here.
+    (
+      PATH=/nonexistent
+      eval "$runtime_path"
+      bash ${./wsl-ci-slots-test.sh} ${../../modules/nixos/myparcelle-ci-wsl-slots.sh} \
+        ${../../modules/nixos/myparcelle-ci-wsl-slot-report.sh} ${../../modules/nixos/myparcelle-ci-wsl-hold.sh} \
+        ${../../modules/nixos/myparcelle-ci-wsl-images.py} ${./wsl-ci-fake-docker.sh}
+    )
+    # A CI slot never fetches, and its unit does not restart when the archive
+    # is unusable (exit 78): only attestation fills or replaces the archive.
+    test ${
+      wslConfig.systemd.services."myparcelle-ci-wsl-slot@".serviceConfig.RestartPreventExitStatus
+    } = 78
+    awk '/^run_slot\(\) \{/ { inside = 1 } inside && /ensure_images/ { print } inside && /^}/ { exit }' \
+      ${../../modules/nixos/myparcelle-ci-wsl-control.sh} > run-slot-images
+    grep -Fx '  ensure_images offline' run-slot-images
+    test "$(wc -l < run-slot-images)" = 1
+    echo 'PASS: a CI slot loads images offline only and does not restart on an unusable archive'
+    # The skopeo policy admits exactly the repositories of the pinned images.
+    policy=$(awk -F= '$1 == "export WSL_CI_SKOPEO_POLICY" { print $2 }' "$cli")
+    for image in ${
+      pkgs.lib.escapeShellArgs [
+        images.runnerImage
+        images.dindImage
+      ]
+    }; do
+      repository=$(python3 ${../../modules/nixos/myparcelle-ci-wsl-images.py} reference "$image" | cut -d ' ' -f 1)
+      grep -Fq "\"$repository\"" "$policy"
+    done
+    test "$(grep -o '"insecureAcceptAnything"' "$policy" | wc -l)" = 2
 
     LAST_SLOT_SECONDS=$((${toString budget.probeSeconds} + 45)) LIFETIME_SECONDS=${toString budget.listenerSeconds} \
       LIFETIME_TEST=${./wsl-ci-canary-lifetime.cs} PRIVATE_FIXTURE=${privateFixture} \

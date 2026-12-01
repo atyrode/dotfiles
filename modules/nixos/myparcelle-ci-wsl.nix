@@ -74,9 +74,9 @@ let
   # Base plus 1.5x the job writes exceeds the old filesystem's usable bytes.
   slotDiskGiB = 16;
   previousSlotDiskGiB = 13;
-  memoryHighGiB = 8;
-  memoryMaxGiB = 10;
-  memoryReserveGiB = 5;
+  memoryHighGiB = config.services.myparcelle-ci-wsl.memoryGiB.high;
+  memoryMaxGiB = config.services.myparcelle-ci-wsl.memoryGiB.max;
+  memoryReserveGiB = config.services.myparcelle-ci-wsl.memoryGiB.reserve;
 
   # This is an independent nft table, not a change to WSL's iptables firewall.
   # Cover even IPv4-mapped connections at the packet layer and reject all IPv6.
@@ -305,8 +305,20 @@ let
       '') toggleOperations}
     </policyconfig>
   '';
-  budget = import ./myparcelle-ci-wsl-budget.nix;
+  budget = import ./myparcelle-ci-wsl-budget.nix config.services.myparcelle-ci-wsl.attestBudget;
   attest = import ./myparcelle-ci-wsl-attest.nix { inherit pkgs operator budget; };
+  # Pinned references are verified by digest; signatures are not used.
+  skopeoPolicy = pkgs.writeText "myparcelle-ci-wsl-skopeo-policy.json" (
+    builtins.toJSON {
+      default = [ { type = "reject"; } ];
+      # The repositories of runnerImage and dindImage, as normalized by
+      # myparcelle-ci-wsl-images.py reference.
+      transports.docker = lib.genAttrs [
+        "ghcr.io/tyrode-dev/myparcelle-ci-runner"
+        "docker.io/library/docker"
+      ] (_: [ { type = "insecureAcceptAnything"; } ]);
+    }
+  );
   manager = pkgs.writeShellApplication {
     name = "ci-burst";
     runtimeInputs = with pkgs; [
@@ -321,6 +333,7 @@ let
       jq
       nftables
       python3
+      skopeo
       systemd
       util-linux
     ];
@@ -360,6 +373,9 @@ let
       export WSL_CI_PROCESSES=${./myparcelle-ci-wsl-processes.py}
       export WSL_CI_SLOT_REPORT=${./myparcelle-ci-wsl-slot-report.sh}
       export WSL_CI_COUNTS=${./myparcelle-ci-wsl-counts.sh}
+      export WSL_CI_SLOTS=${./myparcelle-ci-wsl-slots.sh}
+      export WSL_CI_IMAGES=${./myparcelle-ci-wsl-images.py}
+      export WSL_CI_SKOPEO_POLICY=${skopeoPolicy}
       export WSL_CI_ATTEST_HOST_SECONDS=${toString budget.hostSeconds}
       export WSL_CI_ATTEST_SLOT_SECONDS=${toString budget.slotSeconds}
       export WSL_CI_ATTEST_PROBE_SECONDS=${toString budget.probeSeconds}
@@ -393,10 +409,39 @@ in
 {
   imports = [
     {
-      options.services.myparcelle-ci-wsl.maxSlots = lib.mkOption {
-        type = lib.types.ints.between 1 3;
-        default = 3;
-        description = "Maximum concurrent WSL CI jobs, additionally limited by measured CPU, RAM and disk.";
+      options.services.myparcelle-ci-wsl = {
+        maxSlots = lib.mkOption {
+          type = lib.types.ints.between 1 3;
+          default = 3;
+          description = "Maximum concurrent WSL CI jobs, additionally limited by measured CPU, RAM and disk.";
+        };
+        # Production values; only the offline VM rehearsal lowers them so
+        # that three slots fit a small VM. Each one is part of the attestation.
+        # Deadlines of `sudo ci-burst attest`; see myparcelle-ci-wsl-budget.nix.
+        attestBudget = {
+          hostSeconds = lib.mkOption {
+            type = lib.types.ints.positive;
+            default = 240;
+          };
+          slotSeconds = lib.mkOption {
+            type = lib.types.ints.positive;
+            default = 420;
+          };
+        };
+        memoryGiB = {
+          high = lib.mkOption {
+            type = lib.types.ints.positive;
+            default = 8;
+          };
+          max = lib.mkOption {
+            type = lib.types.ints.positive;
+            default = 10;
+          };
+          reserve = lib.mkOption {
+            type = lib.types.ints.unsigned;
+            default = 5;
+          };
+        };
       };
     }
   ];
@@ -638,6 +683,9 @@ in
         ExecStopPost = "${lib.getExe manager} clean-slot %i";
         Restart = "on-failure";
         RestartSec = "15s";
+        # myparcelle-ci-wsl-slots.sh: the image archive is missing or fails
+        # verification. Stay stopped until the next attestation; never loop.
+        RestartPreventExitStatus = "78";
         TimeoutStopSec = "90s";
       };
       startLimitIntervalSec = 0;

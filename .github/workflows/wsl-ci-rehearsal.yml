@@ -1,0 +1,82 @@
+name: WSL CI rehearsal
+
+# Runs `sudo ci-burst attest --release-hold` on the real
+# modules/nixos/myparcelle-ci-wsl.nix in two KVM guests (see
+# checks/fleet/wsl-ci-rehearsal.nix). It needs ghcr.io, docker.io and
+# github.com, so it runs the built driver outside the Nix sandbox and is not
+# part of the required ci-gate. Each scenario is a fresh pair of VMs.
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/wsl-ci-rehearsal.yml
+      - checks/fleet/wsl-ci-rehearsal*
+      - modules/nixos/myparcelle-ci-wsl*
+      - checks/fleet/wsl-ci-attest.nix
+      - fleet/machines/wsl/**
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/wsl-ci-rehearsal.yml
+      - checks/fleet/wsl-ci-rehearsal*
+      - modules/nixos/myparcelle-ci-wsl*
+      - checks/fleet/wsl-ci-attest.nix
+      - fleet/machines/wsl/**
+
+permissions:
+  contents: read
+
+jobs:
+  rehearsal:
+    name: rehearsal ${{ matrix.scenarios }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        # cold, warm, held: three green runs on one VM, the second and third
+        # from the fetched archive, the third from the operator's own starting
+        # state (attested, then `ci-burst off --hold`).
+        # fetch-retry: a stalled registry during the one-time fetch.
+        # slot2-fault: a failure inside slot 2 (DIAG, cleanup), then resume.
+        scenarios: ['cold,warm,held', fetch-retry, slot2-fault]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The VMs' sparse disks peak near 20 GB; the guest images come from Nix.
+      - name: Free disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo mkdir -p /mnt/rehearsal
+          sudo chown "$USER" /mnt/rehearsal
+          df -h / /mnt
+          nproc
+          free -g
+
+      - name: Install Nix
+        uses: nixbuild/nix-quick-install-action@e0ea8f6061c766e5c1d927cea8be769a1c5108a9 # v36
+        with:
+          github_access_token: ''
+          enable_kvm: 'true'
+          nix_conf: substituters = https://cache.nixos.org
+
+      - name: Build the rehearsal driver
+        run: nix build .#wsl-ci-rehearsal.driver --print-build-logs --out-link /mnt/rehearsal/driver
+
+      - name: Rehearse
+        env:
+          REHEARSAL_SCENARIOS: ${{ matrix.scenarios }}
+          REHEARSAL_RUN_TIMEOUT: '3600'
+          TMPDIR: /mnt/rehearsal
+          # The driver keeps VM disks under $XDG_RUNTIME_DIR, a small tmpfs on
+          # the runner; the sparse 72 GiB job store must live on /mnt.
+          XDG_RUNTIME_DIR: /mnt/rehearsal/run
+        run: |
+          test -w /dev/kvm
+          mkdir -p /mnt/rehearsal/out /mnt/rehearsal/run
+          chmod 0700 /mnt/rehearsal/run
+          /mnt/rehearsal/driver/bin/nixos-test-driver --output_directory /mnt/rehearsal/out

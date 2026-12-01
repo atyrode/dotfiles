@@ -41,6 +41,10 @@ burst=$candidate/sw/bin/ci-burst
 initial_hold=$(hold_id /var/lib/myparcelle-ci-wsl/operator-hold)
 phase='reserve local operator hold'
 reserved_hold=$("$burst" attest-reserve "$candidate" "$initial_hold")
+# Fetch before any listener starts, so a slow registry never eats into the
+# Windows canaries' lifetime. Cached by digest: usually no network at all.
+phase='fetch pinned images into the root-only archive'
+"$burst" attest-images
 printf '%s\n' 'PHASE: starting scoped Windows canaries'
 work=$(mktemp -d /tmp/wsl-ci-attest.XXXXXXXX)
 # Windows resolves \\wsl.localhost as the distro's default user. Allow it

@@ -1,13 +1,12 @@
-# One source for every `sudo ci-burst attest` deadline, from the receipt of
-# 30 Nov 2026: host checks took 81 s; a slot took 294 s, including two pulls
-# of the pinned images (78 s and 94 s). The slot budget adds one full retry
-# cycle to each of those two pull phases: 10 + 30 + 60 s of backoff and a
-# repeated pull of up to 94 s, i.e. 294 + 2 * 194 = 682 s, rounded up.
-# checks/fleet/wsl-ci-attest.nix asserts the strict ordering
-# orchestrator < probe timeout < listener lifetime < native kill timeout.
+# One source for every attestation deadline. The receipt of 30 Nov 2026
+# measured 81 s of host checks and 294 s per slot when each slot still pulled
+# its images twice; the budgets keep about 1.4x headroom over those figures
+# (loading from the local archive is shorter). Strict ordering is checked by
+# checks/fleet/wsl-ci-attest.nix: orchestrator < probe timeout < listener
+# lifetime < native kill timeout.
+{ hostSeconds, slotSeconds }:
 rec {
-  hostSeconds = 240;
-  slotSeconds = 720;
+  inherit hostSeconds slotSeconds;
   orchestratorSeconds = hostSeconds + 3 * slotSeconds;
   probeSeconds = orchestratorSeconds + 300;
   listenerSeconds = probeSeconds + 300;

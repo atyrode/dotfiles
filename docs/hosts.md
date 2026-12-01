@@ -279,9 +279,11 @@ containers; uid-0 processes are skipped with `--ignore-root-user`; no
 notifications). It acts only while available memory is under 15% **and** swap
 is more than 80% used, and then stops the largest recreatable worker (`node`,
 `bun`, `chromium`, the `nix` client, QEMU guests), whoever owns it. Never
-chosen: `omp`, `tern`, `tmux`, `sshd`, `sshd-session`, shells, systemd and its
+chosen: `omp`, `tern`, `tmux`, `sshd`, `sshd-session`, `zsh`, systemd and its
 helpers, the D-Bus daemons, the container engines (`dockerd`, `containerd`,
-`rootlesskit`, `slirp4netns`) and `caddy`. The policy and its reasoning are in
+`rootlesskit`, `slirp4netns`), `caddy` and `nsncd`. The `bash` shells used by
+Tern workspaces are eligible, but their small resident size makes them
+unlikely victims under `--sort-by-rss`. See
 [`modules/shared/earlyoom-policy.nix`](../modules/shared/earlyoom-policy.nix).
 On a host without swap the second condition is always true and the guard ends
 work on every transient dip, which is why dev-01 has swap.

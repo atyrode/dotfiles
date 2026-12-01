@@ -43,7 +43,8 @@ function Test-Managed($rule, $declared) {
 }
 # Exactly what the prompt creates: its name, this program, inbound.
 function Get-PromptRules {
-    foreach ($rule in @(Get-NetFirewallRule -DisplayName $promptName -Direction Inbound -ErrorAction SilentlyContinue)) {
+    # -DisplayName and -Direction are different parameter sets: filter after.
+    foreach ($rule in @(Get-NetFirewallRule -DisplayName $promptName -ErrorAction SilentlyContinue | Where-Object { "$($_.Direction)" -eq 'Inbound' })) {
         $app = Get-NetFirewallApplicationFilter -AssociatedNetFirewallRule $rule
         if ([Environment]::ExpandEnvironmentVariables("$($app.Program)") -ieq $program) { $rule }
     }
@@ -68,7 +69,8 @@ try {
             Write-Result 'inspect' 'Open Windows Terminal as Administrator and rerun atyrode apply wsl to place the attestation firewall rules.'
             return
         }
-        @($state.Prompt) | Remove-NetFirewallRule
+        # Never call it with an empty pipe: it binds its default GetAll set and removes EVERY rule in the store.
+        if ($state.Prompt.Count -gt 0) { $state.Prompt | Remove-NetFirewallRule }
         foreach ($rule in $state.Missing) {
             if (@(Get-NetFirewallRule -Name $rule.Name -ErrorAction SilentlyContinue).Count -gt 0) { Remove-NetFirewallRule -Name $rule.Name }
             New-NetFirewallRule -Name $rule.Name -DisplayName $rule.DisplayName -Group $group -Direction Inbound -Action Allow -Enabled True `

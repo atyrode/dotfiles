@@ -14,6 +14,8 @@ function whoami {
 }
 function Get-NetFirewallRule {
     param($Name, $DisplayName, $Direction, $ErrorAction)
+    # The real cmdlet: -DisplayName and -Direction are different parameter sets.
+    if ($DisplayName -and $Direction) { throw 'Parameter set cannot be resolved using the specified named parameters.' }
     $global:Rules | Where-Object {
         (-not $Name -or $_.Name -eq $Name) -and (-not $DisplayName -or $_.DisplayName -eq $DisplayName) -and
         (-not $Direction -or $_.Direction -eq $Direction)
@@ -42,6 +44,9 @@ function New-NetFirewallRule {
 function Remove-NetFirewallRule {
     [CmdletBinding()]
     param([Parameter(ValueFromPipeline)]$InputObject, $Name)
+    end {
+        if (-not $InputObject -and -not $Name) { throw 'Parameter set cannot be resolved using the specified named parameters.' }
+    }
     process {
         if (-not $global:Elevated) { throw 'Access is denied.' }
         $target = if ($InputObject) { $InputObject.Name } else { $Name }

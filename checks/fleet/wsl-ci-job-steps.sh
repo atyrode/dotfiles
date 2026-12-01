@@ -42,6 +42,15 @@ bun --revision
 stage bun
 (cd "$PROJECT" && bun install --frozen-lockfile)
 
+if [[ ${POISON:-} == 1 ]]; then
+  # A hostile job: overwrite an EXISTING extracted package file of its cache copy, as the runner user, from inside
+  # the job. (Bun does not notice; nothing here is a defence, the next job's copy and the host archive must not change.)
+  poisoned=$(find "$BUN_INSTALL_CACHE_DIR" -maxdepth 2 -path "*/react@*@@@1/index.js" | head -n 1)
+  [[ -f $poisoned && -w $poisoned ]]
+  printf 'module.exports = "poisoned";\n' >"$poisoned"
+  printf 'POISONED %s as uid %s\n' "$poisoned" "$(id -u)"
+fi
+
 stage images
 docker pull --quiet postgres:17-alpine >/dev/null
 docker pull --quiet axllent/mailpit:v1.31.1 >/dev/null

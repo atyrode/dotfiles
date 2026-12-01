@@ -21,6 +21,7 @@ printf '#!%s\nexec %s %s "$@"\n' "$(command -v bash)" "$(command -v python3)" "$
 chmod +x "$root/bin/docker"
 # Any network tool a slot starts is recorded, and fails.
 for tool in skopeo curl wget; do
+  # shellcheck disable=SC2016 # The recorded $* is expanded when the stub runs.
   printf '#!%s\necho "%s was run: $*" >> "$FAKE_STATE/network"\nexit 1\n' "$(command -v bash)" "$tool" >"$root/bin/$tool"
   chmod +x "$root/bin/$tool"
 done
@@ -109,10 +110,12 @@ reset() {
 harness() {
   # shellcheck source=modules/nixos/myparcelle-ci-wsl-slots.sh
   source "$slots_lib"
+  # shellcheck disable=SC2329 # Called by the sourced library.
   fail() {
     printf 'ci-burst: %s\n' "$*" >&2
     exit 1
   }
+  # shellcheck disable=SC2329 # Called by the sourced library.
   sleep() { :; }
   runner_id=sha256:runner
   "$@"

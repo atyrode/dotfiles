@@ -595,20 +595,19 @@ in
       };
     };
     # Fetches the warm set (service images and the project's warm image) into
-    # the root-only archive, once per pin. No slot and no job starts it: it
-    # restarts when a pin changes (an apply), so a new pin is fetched without
-    # an attestation. Failure leaves jobs to download what is missing.
+    # the root-only archive, once per pin, only while the pool is on and not
+    # held (`ci-burst warm --auto` skips otherwise); the owner's `sudo ci-burst
+    # warm` fetches regardless. A timer retries a failed fetch every hour
+    # (four attempts each), and `ci-burst status` shows the result. No slot and
+    # no job starts it. Failure leaves jobs to download what is missing.
     "${prefix}-warm" = {
       description = "Fetch the verified warm set of fresh WSL CI engines";
-      wantedBy = [ "multi-user.target" ];
-      after = [ "network.target" ];
       restartTriggers = [
         (pkgs.writeText "${prefix}-warm-pins" (builtins.toJSON { inherit serviceImages warmImage; }))
       ];
       serviceConfig = {
         Type = "oneshot";
-        RemainAfterExit = true;
-        ExecStart = "${lib.getExe manager} warm";
+        ExecStart = "${lib.getExe manager} warm --auto";
         TimeoutStartSec = "1h";
         Nice = 15;
       };
@@ -725,6 +724,13 @@ in
       # Do not implicitly stop an active job on a routine generation switch.
       restartIfChanged = false;
       stopIfChanged = false;
+    };
+  };
+  systemd.timers."${prefix}-warm" = {
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnBootSec = "3min";
+      OnUnitInactiveSec = "1h";
     };
   };
   systemd.timers."${prefix}-space-guard" = {

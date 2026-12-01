@@ -515,14 +515,15 @@ burst_status() {
       active=$((active + 1))
     fi
   done
-  printf 'WSL burst %s: %d active slots; operator hold=%s; configured slots=%d\n' "$status" "$active" "$held" "$configured"
+  printf 'WSL burst %s: %d active slots; operator hold=%s; configured slots=%d; warm set: %s\n' "$status" "$active" "$held" "$configured" \
+    "$(cat "$warm_root/.status" 2>/dev/null || echo 'not fetched')"
 }
 
 verify_toggle_authorization() {
   local username got helper command denial
   local -a verbs=(on off status)
   local -a helpers=("$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS")
-  local -a forbidden=(attest attest-reserve attest-images attest-probe attest-finish verify resume run-slot clean-slot check-disk verification-status storage-status release)
+  local -a forbidden=(attest attest-reserve attest-images attest-probe attest-finish verify resume run-slot clean-slot check-disk verification-status storage-status release warm)
   for username in "$WSL_CI_OPERATOR" "$WSL_CI_REMOTE_OPERATOR" "$prefix"; do
     for command in "${forbidden[@]}"; do
       got=0
@@ -854,8 +855,22 @@ case ${1:-} in
   check-disk) guard_disk ;;
   run-slot) run_slot "$2" ;;
   warm)
-    # Fetch what the warm set lacks, once, from the host (never from a slot).
-    [[ $# == 1 ]] || fail 'usage: ci-burst warm'
+    # Fetch what the warm set lacks, from the host (never from a slot).
+    # `--auto` (the timer) never downloads while the operator hold is set or the
+    # pool is off; the owner running `sudo ci-burst warm` decides for himself.
+    # The fetch is skopeo with one connection (and #952's ceiling when present).
+    [[ $# == 1 || ($# == 2 && $2 == --auto) ]] || fail 'usage: ci-burst warm [--auto]'
+    if [[ ${2:-} == --auto ]]; then
+      if [[ -f $hold ]]; then
+        printf '%s\n' 'WARM: skipped, the operator hold is set'
+        exit 0
+      fi
+      if ! mountpoint --quiet "$state" || [[ ! -f $state/on ]]; then
+        printf '%s\n' 'WARM: skipped, the pool is off'
+        exit 0
+      fi
+    fi
+    check_disk_reserve 1
     ensure_warm fetch
     printf '%s\n' 'PASS: the warm set is present and verified'
     ;;

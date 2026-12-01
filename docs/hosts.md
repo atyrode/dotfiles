@@ -357,15 +357,22 @@ pin is fetched once and the old archive pruned.
 
 **Warm set.** What a fresh job engine would otherwise download for every
 job (measured: PostgreSQL, the mail catcher and the BuildKit builder come to
-about 250 MB through `mirror.gcr.io`, Bun 53 MB, the packages of
+about 250 MB per job through `mirror.gcr.io`, Bun 53 MB, the packages of
 `bun install` about 200 MB for the real lockfile, per job) is kept on the host
 the same way, and put into each slot before its runner starts:
 
 - `serviceImages` in `modules/nixos/myparcelle-ci-images.nix`: pinned
   `repository:tag@digest`, fetched into `/var/lib/myparcelle-ci-wsl/warm` by
-  `ci-burst warm` (the `myparcelle-ci-wsl-warm` unit runs it on boot and
-  again whenever a pin changes, so an apply fetches a new pin once, without an
-  attestation), loaded into the slot's DinD and tagged `postgres:17-alpine`
+  `ci-burst warm`. The host's fetch (skopeo, one connection) goes to
+  `docker.io` directly (`registry-1.docker.io`, `auth.docker.io` and its CDN),
+  not through `mirror.gcr.io`, which only serves the jobs' own pulls. A timer
+  (`myparcelle-ci-wsl-warm`, 3 minutes after boot, then hourly, which is also
+  the retry after a failed fetch) runs `ci-burst warm --auto`, which does
+  nothing while the operator hold is set or the pool is off and checks the
+  Windows disk reserve first; `sudo ci-burst warm` fetches regardless.
+  `ci-burst status` ends with `warm set: ok 4/4 at ...`, `INCOMPLETE n/m ...,
+  jobs download: ...` or `not fetched`. It shares #952's bandwidth ceiling by
+  using the same fetch function, loaded into the slot's DinD and tagged `postgres:17-alpine`
   and so on, so the job's own `docker pull` finds the same image ID and
   transfers only a manifest;
 - `warmImage`, the image myParcelle publishes from main (the Bun cache of its

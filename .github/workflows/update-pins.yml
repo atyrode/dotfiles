@@ -66,14 +66,14 @@ jobs:
           # launcher grammar). Force-pushing a fresh commit on every refresh
           # erased them, so keep an open PR's head while its pinned files
           # already match this refresh, and only check and land it below.
-          mapfile -t pinned < <(git diff --name-only -- pkgs modules/nixos/myparcelle-ci-images.nix)
+          mapfile -t pinned < <(git diff --name-only -- pkgs)
           if [ "$(gh pr view "$branch" --json state --jq .state 2>/dev/null)" = OPEN ] &&
             git fetch --quiet --depth=1 origin "$branch" &&
             git diff --quiet FETCH_HEAD -- "${pinned[@]}"; then
             head_sha="$(git rev-parse FETCH_HEAD)"
           else
             git checkout -B "$branch"
-            git add pkgs modules/nixos/myparcelle-ci-images.nix
+            git add pkgs
             git commit -m "chore(pins): refresh repository-owned binaries" -m "$SUMMARY"
             git push -f origin "$branch"
             # An existing open PR for the branch makes `gh pr create` fail on

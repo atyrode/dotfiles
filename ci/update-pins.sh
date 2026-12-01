@@ -130,6 +130,9 @@ refresh_warm() {
   done
 }
 
-if wants warm; then
+# Never part of the default (auto-merging) refresh: a digest pin protects from a
+# registry changing after the pin, not from a publisher compromised at bump
+# time, so a bump is a pull request a person reads.
+if [[ ${#targets[@]} -gt 0 ]] && wants warm; then
   refresh_warm
 fi

@@ -64,7 +64,6 @@ job() {
   start_engine "$slot" images
   start_dind "$slot"
   [[ $phase == before ]] || warm_load "$slot"
-  [[ $phase == before ]] || cache_hash >"$log_dir/cache-$phase.sha"
   stamp "JOB-PHASE: $phase engine ready"
   if [[ $phase == clean ]]; then
     clean_check
@@ -78,7 +77,7 @@ install -d -o 1001 -g 1001 /home/runner/_work/proj
 printf %s '$(base64 -w0 "$fixture_dir/job/package.json")' | base64 -d >/home/runner/_work/proj/package.json
 printf %s '$(base64 -w0 "$fixture_dir/job/bun.lock")' | base64 -d >/home/runner/_work/proj/bun.lock
 chown -R 1001:1001 /home/runner/_work/proj
-exec setpriv --reuid=1001 --regid=1001 --init-groups env HOME=/home/runner USER=runner PROJECT=/home/runner/_work/proj bash /tmp/steps.sh"
+exec setpriv --reuid=1001 --regid=1001 --init-groups env HOME=/home/runner USER=runner PROJECT=/home/runner/_work/proj POISON=$([[ $phase == after ]] && echo 1 || echo 0) bash /tmp/steps.sh"
   start_runner "$slot" /bin/bash -c "$body"
   code=$(slot_docker "$slot" wait runner)
   slot_docker "$slot" logs runner >"$log" 2>&1 || :
@@ -86,36 +85,62 @@ exec setpriv --reuid=1001 --regid=1001 --init-groups env HOME=/home/runner USER=
   stamp "JOB-PHASE: $phase job exited $code"
   [[ $code == 0 ]] || fail "the $phase job failed (exit $code)"
   if [[ $phase == after ]]; then
-    # What a hostile job would leave: a file in the cache, an image in its
-    # engine. Neither may be there for the next job.
-    slot_docker "$slot" run --rm --pull never --user 0 --volume work:/home/runner/_work --entrypoint bash "$runner_id" \
-      -c 'find /home/runner/_work/.bun-install-cache -type f -exec sh -c "echo poisoned >> \"\$0\"" {} \; ; echo poison >/home/runner/_work/.bun-install-cache/POISON-MARKER'
+    grep -E '^POISONED .*react@.*/index.js as uid 1001$' "$log" || fail 'the job did not overwrite an existing cache file as the runner user'
+    # A hostile job's image in its engine must not reach the next job either.
     slot_docker "$slot" exec dind docker --host unix:///var/run/engine/docker.sock tag postgres:17-alpine poisoned/image:latest
   fi
   stop_engine "$slot"
   ! mountpoint --quiet "/var/lib/$prefix-engine-$slot" || fail 'the slice stayed mounted'
 }
 
-# One hash of every byte of the slot's private cache copy.
+# One hash of every file of the slot's private cache copy.
+# shellcheck disable=SC2154 # runner_id is set by start_engine.
 cache_hash() {
   slot_docker "$slot" run --rm --pull never --user 0 --volume work:/home/runner/_work --entrypoint bash "$runner_id" \
-    -c 'cd /home/runner/_work/.bun-install-cache && find . -type f ! -name POISON-MARKER -print0 | sort -z | xargs -0 sha256sum | sha256sum'
+    -c 'cd /home/runner/_work/.bun-install-cache && find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum'
 }
+
+# The same hash, of /cache in the warm image's archive on the host (the pristine bytes), and the genuine react file.
+warm_image_tree() {
+  local hex=${WSL_CI_WARM_IMAGE##*@sha256:} tmp layer
+  tmp=$(mktemp -d)
+  layer=$(jq -r '.layers[0].digest' "$warm_root/$hex/blobs/sha256/$hex")
+  tar -xzf "$warm_root/$hex/blobs/sha256/${layer#sha256:}" -C "$tmp" cache
+  (cd "$tmp/cache" && find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum)
+  (cd "$tmp/cache" && sha256sum react@*@@@1/index.js | cut -d ' ' -f 1) >"$log_dir/genuine-react.sha"
+  rm -rf "$tmp"
+}
+
+host_tree() { (cd "$warm_root" && find . -type f ! -name .lock ! -name .status -print0 | sort -z | xargs -0 sha256sum | sha256sum); }
 
 # The next slot, started fresh with the warm set: nothing a job could write.
 # shellcheck disable=SC2154 # runner_id is set by start_engine.
 clean_check() {
-  local present marker
-  marker=$(slot_docker "$slot" run --rm --pull never --user 0 --volume work:/home/runner/_work --entrypoint bash "$runner_id" \
-    -c 'ls /home/runner/_work/.bun-install-cache/POISON-MARKER 2>&1 || true')
-  [[ $marker == *'No such file'* ]] || fail "the previous job's file reached the next job: $marker"
+  local present pristine copy genuine installed
   present=$(slot_docker "$slot" exec dind docker --host unix:///var/run/engine/docker.sock image ls --format '{{.Repository}}:{{.Tag}}' | sort | tr '\n' ' ')
   [[ $present != *poisoned* ]] || fail "the previous job's image reached the next job: $present"
-  # The job rewrote EVERY file of its cache copy; the next job's copy is byte-identical to the first job's.
-  [[ $(cache_hash) == "$(cat "$log_dir/cache-after.sha")" ]] ||
-    fail "the next job's cache differs from the pinned one"
+  # The job overwrote an existing file of ITS cache copy as the runner user.
+  # This slot's copy equals the warm image's /cache byte for byte ...
+  pristine=$(warm_image_tree)
+  copy=$(cache_hash)
+  printf 'CLEAN: warm image /cache tree %s\nCLEAN: next slot cache tree   %s\n' "$pristine" "$copy"
+  [[ -n $pristine && $copy == "$pristine" ]] || fail "the next job's cache differs from the warm image's /cache"
+  # ... a frozen install from it installs the genuine bytes ...
+  genuine=$(cat "$log_dir/genuine-react.sha")
+  start_runner "$slot" /bin/bash -c "set -euo pipefail
+install -d -o 1001 -g 1001 /home/runner/_work/proj
+printf %s '$(base64 -w0 "$fixture_dir/job/package.json")' | base64 -d >/home/runner/_work/proj/package.json
+printf %s '$(base64 -w0 "$fixture_dir/job/bun.lock")' | base64 -d >/home/runner/_work/proj/bun.lock
+chown -R 1001:1001 /home/runner/_work/proj
+exec setpriv --reuid=1001 --regid=1001 --init-groups env HOME=/home/runner PATH=/home/runner/.bun/bin:\$PATH bash -c 'cd /home/runner/_work/proj && bun install --frozen-lockfile --ignore-scripts >/dev/null && sha256sum node_modules/react/index.js | cut -d\" \" -f1'"
+  slot_docker "$slot" wait runner >/dev/null
+  installed=$(slot_docker "$slot" logs runner 2>&1 | tail -n 1)
+  printf 'CLEAN: genuine react/index.js %s\nCLEAN: installed              %s\n' "$genuine" "$installed"
+  [[ -n $genuine && $installed == "$genuine" ]] || fail 'a frozen install from the next slot installed other bytes than the warm image holds'
   printf 'CLEAN: nothing the previous job wrote is in this slot (images: %s)\n' "$present"
-  # The host's archives are what the pins say.
+  # ... and the host archive is byte for byte what it was before any job ran.
+  [[ $(host_tree) == "$(cat "$log_dir/host-tree.sha")" ]] || fail 'the host warm archive changed'
+  printf 'CLEAN: the host warm archive tree is unchanged (%s)\n' "$(host_tree)"
   local entry hex
   local -a entries
   read -ra entries <<<"${WSL_CI_SERVICE_IMAGES//$'\n'/ } $WSL_CI_WARM_IMAGE"
@@ -136,5 +161,7 @@ prepare() {
   # The product's own command, as the warm unit runs it.
   ci-burst warm
   make_warm_image
+  job_environment
+  host_tree >"$log_dir/host-tree.sha"
   du -sh "$images_root" "$warm_root" || :
 }

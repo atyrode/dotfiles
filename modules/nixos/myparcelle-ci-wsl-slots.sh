@@ -218,7 +218,7 @@ warm_bun_cache=no
 # lock; a slot (offline) never does and skips what is missing. Returns 1 when
 # a pinned image is unavailable.
 ensure_warm() {
-  local mode=$1 lock entry name keep identity archive status=0
+  local mode=$1 lock entry name keep identity archive status=0 missing=
   local archive_root=$warm_root
   warm_identity=()
   mapfile -t warm_pins < <(printf '%s\n%s\n' "${WSL_CI_SERVICE_IMAGES:-}" "${WSL_CI_WARM_IMAGE:-}" | grep . || :)
@@ -259,10 +259,17 @@ ensure_warm() {
       warm_identity[$entry]=$identity
     else
       stamp "WARM: no verified archive for $entry; a job will download it"
+      missing+=" ${entry%%@*}"
       status=1
     fi
   done
   if [[ $mode == fetch ]]; then
+    # What `ci-burst status` shows: the owner sees a failed fetch before jobs pay for it.
+    if ((status == 0)); then
+      printf 'ok %d/%d at %s\n' "${#warm_identity[@]}" "${#warm_pins[@]}" "$(date -u +%Y-%m-%dT%H:%MZ)" >"$warm_root/.status"
+    else
+      printf 'INCOMPLETE %d/%d at %s, jobs download:%s\n' "${#warm_identity[@]}" "${#warm_pins[@]}" "$(date -u +%Y-%m-%dT%H:%MZ)" "$missing" >"$warm_root/.status"
+    fi
     flock -u "$lock"
     exec {lock}>&-
   fi
@@ -280,6 +287,7 @@ warm_load() {
       id=$(load_image "${entry#*@}" "${warm_identity[$entry]}" slot_docker "$slot")
       slot_docker "$slot" create --name warm --pull never "$id" /warm >/dev/null ||
         fail "could not create the warm container in slot $slot"
+      # shellcheck disable=SC2016 # The script is bash -c's, expanded in the container.
       slot_docker "$slot" cp warm:/cache/. - |
         slot_docker "$slot" run --rm -i --pull never --user 0 --volume work:/home/runner/_work --entrypoint bash "$runner_id" \
           -c 'set -e; d=/home/runner/_work/.bun-install-cache; mkdir -p "$d"; chown 1001:1001 "$d"; tar -x -C "$d"' ||

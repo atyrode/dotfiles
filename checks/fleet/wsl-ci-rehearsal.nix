@@ -326,9 +326,9 @@ pkgs.testers.runNixOSTest {
           guestTools
           pkgs.curl
         ];
-        # The warm unit starts on boot in production; the rehearsal runs it
+        # A timer starts the warm unit in production; the rehearsal runs it
         # (through `ci-burst warm`) where a scenario needs it.
-        systemd.services.myparcelle-ci-wsl-warm.wantedBy = lib.mkForce [ ];
+        systemd.timers.myparcelle-ci-wsl-warm.wantedBy = lib.mkForce [ ];
 
         systemd.tmpfiles.rules = [
           "d /run/secrets/vars/myparcelle-ci-github-token 0700 root root -"

@@ -82,7 +82,7 @@ pkgs.testers.runNixOSTest {
 
     def toggle(verb):
         return client.execute(
-            "timeout ${toString seconds} ssh -T -i /root/id -o IdentitiesOnly=yes -o BatchMode=yes "
+            "timeout ${toString seconds} ssh -F /dev/null -T -i /root/id -o IdentitiesOnly=yes -o BatchMode=yes "
             "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "
             f"-o ServerAliveInterval=60 wsl-ci-toggle@wsl {verb} 2>&1"
         )

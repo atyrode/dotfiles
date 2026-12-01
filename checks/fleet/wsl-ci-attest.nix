@@ -5,7 +5,12 @@ let
   ciAddress = import ../../fleet/machines/ci-01/address.nix;
   devAddress = import ../../fleet/machines/dev-01/address.nix;
   deniedIPv4 = pkgs.lib.concatStringsSep ", " (
-    ciAddress.blockedJobIPv4 ++ [ ciAddress.ipv4 devAddress.ipv4 ] ++ wslAddress.blockedAdditionalIPv4
+    ciAddress.blockedJobIPv4
+    ++ [
+      ciAddress.ipv4
+      devAddress.ipv4
+    ]
+    ++ wslAddress.blockedAdditionalIPv4
   );
   manager = pkgs.lib.findFirst (
     p: pkgs.lib.getName p == "ci-burst"

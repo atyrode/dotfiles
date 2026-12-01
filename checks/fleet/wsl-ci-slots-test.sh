@@ -256,7 +256,7 @@ rm "$archive/blobs/sha256/${dind_manifest#sha256:}"
 mkfifo "$archive/blobs/sha256/${dind_manifest#sha256:}"
 status=0
 timeout 5s python3 "$images_py" verify "$archive" "$dind_manifest" >"$root/out" 2>&1 || status=$?
-[[ $status == 1 ]] && grep -Fq 'not a regular blob' "$root/out" || die 'FIFO was not rejected promptly'
+if [[ $status != 1 ]] || ! grep -Fq 'not a regular blob' "$root/out"; then die 'FIFO was not rejected promptly'; fi
 rm "$archive/blobs/sha256/${dind_manifest#sha256:}"
 if python3 "$images_py" verify "$images_root/${runner_pin#sha256:}" "sha256:../../etc" 2>/dev/null; then die 'path name accepted'; fi
 python3 "$images_py" verify "$images_root/${runner_pin#sha256:}" "$runner_pin" >/dev/null

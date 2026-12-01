@@ -71,6 +71,9 @@ in
   networking.hostName = host.hostname;
 
   nix.settings = {
+    # Hard-link identical files at write time; the store otherwise keeps every
+    # copy of what packages share.
+    auto-optimise-store = true;
     experimental-features = [
       "nix-command"
       "flakes"

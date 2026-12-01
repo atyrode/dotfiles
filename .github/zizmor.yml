@@ -1,0 +1,6 @@
+rules:
+  # actionlint does not yet parse GitHub's `uses: $/...` self-repository
+  # syntax, and the workspace-relative form is what the repository gate
+  # lints against. Drop this once actionlint accepts `$/`.
+  self-repository:
+    disable: true

@@ -92,6 +92,10 @@ in
       printf 'REMOVED\n[R-] delta 5.0, -7.00 MiB\n\n'
       printf 'PATHS: 7529 -> 7536 (+5054, -5047)\nSIZE: 1.50 GiB -> 1.49 GiB\nDIFF: -5.59 MiB\033[?25h\n'
     fi
+    # Fails only the activation of an exact store path: the build succeeded.
+    if [[ "''${ATYRODE_NH_FAIL_SWITCH:-0}" == 1 && "''${2:-}" == switch && "''${3:-}" == /nix/store/* ]]; then
+      exit 1
+    fi
     [[ "''${ATYRODE_NH_FAIL:-0}" != 1 ]]
     EOF
     chmod +x "$TMPDIR/bin/git" "$TMPDIR/bin/nh"

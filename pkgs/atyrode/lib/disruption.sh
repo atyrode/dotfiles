@@ -219,8 +219,8 @@ disruption_render() { # report
 # `expected` tightens: an acknowledgement for a different report is a stale
 # one, and a stale acknowledgement is worse than none because it says the
 # operator looked at something other than what is about to happen.
-disruption_enforce() { # report expected candidate [acknowledged SSH removal]
-  local report="$1" expected="$2" candidate="$3" ssh_ack="${4:-}" status fingerprint ssh_removal
+disruption_enforce() { # report expected candidate [acknowledged SSH removal] [protected hint] [ssh hint]
+  local report="$1" expected="$2" candidate="$3" ssh_ack="${4:-}" protected_hint="${5:-}" ssh_hint="${6:-}" status fingerprint ssh_removal
   status="$(jq -r '.status' <<<"$report")"
   fingerprint="$(jq -r '.fingerprint' <<<"$report")"
   if [[ -n "$ssh_ack" ]]; then
@@ -236,9 +236,9 @@ disruption_enforce() { # report expected candidate [acknowledged SSH removal]
     safe) ;;
     blocked)
       if jq -e 'has("sshRemovalFingerprint")' <<<"$report" >/dev/null; then
-        die "$EX_UNAVAILABLE" "activation refused: this removes declared SSH access; if intentional, preview exactly this transition and use --acknowledge-ssh-removal with its sshRemovalFingerprint at the local console"
+        die "$EX_UNAVAILABLE" "activation refused: this removes declared SSH access; if intentional, preview exactly this transition and use --acknowledge-ssh-removal with its sshRemovalFingerprint at the local console$ssh_hint"
       fi
-      die "$EX_UNAVAILABLE" "activation refused: it would disrupt a protected service (see the report above); the inspected closure is $candidate and switching it is a deliberate operator maintenance -- drain its sessions first -- not an unattended apply"
+      die "$EX_UNAVAILABLE" "activation refused: it would disrupt a protected service (see the report above); the inspected closure is $candidate and switching it is a deliberate operator maintenance -- drain its sessions first -- not an unattended apply$protected_hint"
       ;;
     *)
       die "$EX_UNAVAILABLE" "activation refused: the service impact of $candidate could not be established (see the report above); an unknown impact cannot be shown safe, so make the generation readable or fix what the report names, then preview again"

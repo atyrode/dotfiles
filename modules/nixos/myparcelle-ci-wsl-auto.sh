@@ -12,9 +12,8 @@ auto_result=$store_dir/attest-result
 auto_logs=$store_dir/attest-logs
 auto_waiting='attest: WAITING: no Windows session/WSL interop; will retry at next Windows logon'
 
-# True only inside the running attest-auto unit and the processes it starts:
-# systemd gives every activation a fresh invocation ID, which only root and
-# the unit itself can see in the environment.
+# Match the activation ID systemd passes to the unit and its descendants.
+# The ID is public via systemctl; the controller already requires root.
 from_auto_unit() {
   local id
   [[ -n ${INVOCATION_ID:-} ]] || return 1

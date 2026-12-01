@@ -252,9 +252,15 @@ done
 ln -sf /etc/passwd "$root/link"
 cp -a "$root/link" "$images_root/${runner_pin#sha256:}/blobs/sha256/${dind_manifest#sha256:}"
 if python3 "$images_py" verify "$images_root/${runner_pin#sha256:}" "${dind_manifest}" 2>/dev/null; then die 'symlinked blob accepted'; fi
+rm "$archive/blobs/sha256/${dind_manifest#sha256:}"
+mkfifo "$archive/blobs/sha256/${dind_manifest#sha256:}"
+status=0
+timeout 5s python3 "$images_py" verify "$archive" "$dind_manifest" >"$root/out" 2>&1 || status=$?
+if [[ $status != 1 ]] || ! grep -Fq 'not a regular blob' "$root/out"; then die 'FIFO was not rejected promptly'; fi
+rm "$archive/blobs/sha256/${dind_manifest#sha256:}"
 if python3 "$images_py" verify "$images_root/${runner_pin#sha256:}" "sha256:../../etc" 2>/dev/null; then die 'path name accepted'; fi
 python3 "$images_py" verify "$images_root/${runner_pin#sha256:}" "$runner_pin" >/dev/null
-echo 'PASS: the archive verifier rejects modified blobs, symlinks and non-digest names'
+echo 'PASS: the archive verifier rejects modified blobs, symlinks, FIFOs and non-digest names'
 # A blob that grows or shrinks after verification never streams extra or
 # unchecked bytes: the size is checked at open and reads stop at it.
 python3 - "$images_py" "$archive/blobs/sha256/${layer%% *}" "sha256:${layer%% *}" <<'EOF' || die 'grown blob streamed'

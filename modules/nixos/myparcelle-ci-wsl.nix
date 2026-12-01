@@ -127,8 +127,8 @@ let
     add rule inet myparcelle_ci_wsl output ct mark and ${ciMark} == ${ciMark} counter name pool_up
     add rule inet myparcelle_ci_wsl input ct mark and ${ciMark} == ${ciMark} limit name "bandwidth_down" counter name pool_down_dropped drop
     add rule inet myparcelle_ci_wsl input ct mark and ${ciMark} == ${ciMark} counter name pool_down
-    add rule inet myparcelle_ci_wsl output meta skuid ${toString uid} meta nfproto ipv6 goto deny
-    add rule inet myparcelle_ci_wsl output meta skuid ${toString uid} ip daddr { ${
+    add rule inet myparcelle_ci_wsl output meta skuid { ${toString uid}, ${toString fetchUid} } meta nfproto ipv6 goto deny
+    add rule inet myparcelle_ci_wsl output meta skuid { ${toString uid}, ${toString fetchUid} } ip daddr { ${
       lib.concatStringsSep ", " (
         blockedJobIPv4
         ++ [
@@ -425,6 +425,7 @@ let
       export WSL_CI_DOWN_MBIT=${toString config.services.myparcelle-ci-wsl.bandwidthMbit}
       export WSL_CI_UP_MBIT=${toString config.services.myparcelle-ci-wsl.uploadMbit}
       export WSL_CI_IMAGES=${./myparcelle-ci-wsl-images.py}
+      export WSL_CI_FETCH_RESOLV_CONF=${engineRoot}/etc/resolv.conf
       export WSL_CI_SKOPEO_POLICY=${skopeoPolicy}
       export WSL_CI_FETCH_UID=${toString fetchUid}
       export WSL_CI_FETCH_USER=${fetchUser}

@@ -303,6 +303,10 @@ pkgs.runCommand "check-atyrode-apply"
     atyrode capabilities list --json | jq -e 'all(.[]; .active | not)' >/dev/null
     mv "$TMPDIR/host.json" "$XDG_CONFIG_HOME/atyrode/host.json"
     atyrode doctor host --json | jq -e '.ok and .registered.id == "development-x86_64-linux"' >/dev/null
+    # Findings exit 69 with a complete report; the combined one reads `tools`,
+    # a top-level array, beside the object families.
+    combined="$(atyrode doctor --json)" || [[ "$?" == 69 ]]
+    jq -e '(.ok | type == "boolean") and (.tools | type == "array") and (.host != null)' <<<"$combined" >/dev/null
     tools="$(atyrode doctor tools --json || true)"
     jq -e '
       any(.[]; .name == "OMP"

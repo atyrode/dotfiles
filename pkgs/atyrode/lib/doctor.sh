@@ -1704,7 +1704,8 @@ doctor_all() {
       --argjson tools "$(doctor_family_json doctor_tools --json)" \
       --argjson provisioning "$(doctor_family_json doctor_provisioning --json)" \
       '{schemaVersion:1,command:"doctor",
-        ok:([$host,$system,$git,$tools]|all(. != null and (.ok != false))),
+        ok:(([$host,$system,$git]|all(. != null and (.ok != false)))
+          and ($tools != null and ($tools|all(.[]; (.expected|not) or .status == "ok")))),
         host:$host,system:$system,git:$git,tools:$tools,
         provisioning:$provisioning}'
     return

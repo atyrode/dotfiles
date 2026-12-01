@@ -631,7 +631,8 @@ addresses behind the egress deny rules, the image pins, the Tern overlay and the
 fleet prefix), runs every group, and a change to the attestation,
 probes, canaries, slot lifecycle, hold or nft rules always runs the isolation
 scenarios (`cold,warm,held`, `slot2-fault`, `auto,autofail`), as does a
-`flake.lock` change, since a nixpkgs bump changes the kernel, nftables and
+`flake.lock` change (the weekly lock-update pull request gets every
+scenario by dispatch, since its bot push does not trigger `pull_request`), since a nixpkgs bump changes the kernel, nftables and
 docker that isolation relies on, and a change to `pkgs/atyrode/lib/apply.sh`,
 whose refusal messages the attestation's apply interlock depends on. A newer push
 cancels the pull request's running rehearsal. The full matrix runs after merge

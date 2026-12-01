@@ -167,7 +167,8 @@ Replace `status` with exactly `on` or `off` when authorized. There is no shell,
 PTY, forwarding, or remote attestation verb. The command and any refusal are
 logged under `ci-burst-remote` in the WSL journal. The toggle's sshd session opens no logind session (`pam_systemd` is off for
 `sshd`, which admits only this account), so a request answers without waiting
-for a user manager; `checks.<system>.wsl-ci-toggle-ssh` runs the real endpoint
+for a user manager, and its login shell is `dash`, which reads no system shell init
+(that init calls Windows interop and can block); `checks.<system>.wsl-ci-toggle-ssh` runs the real endpoint
 in a VM and requires an answer within 15 s. Follow the local
 [apply and attestation procedure](hosts.md#wsl-ci-apply-and-attest) after a verifier-policy change.
 Attestation binds native TCP/UDP canaries only on the WSL virtual switch

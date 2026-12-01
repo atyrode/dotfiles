@@ -63,6 +63,9 @@ pkgs.testers.runNixOSTest {
         enablePkexecWrapper = true;
         inherit (wslConfig.security.polkit) extraConfig;
       };
+      # The guest's system shell init can block (it calls Windows interop); a
+      # shell that read it would hold every toggle request.
+      environment.extraInit = "sleep 120";
       environment.systemPackages = [
         remoteToggle
         ciBurst
@@ -94,6 +97,7 @@ pkgs.testers.runNixOSTest {
     # account. The 15 s bound alone could pass on a fast host.
     wsl.fail("grep -q pam_systemd /etc/pam.d/sshd")
     assert "wsl-ci-toggle" not in wsl.succeed("loginctl list-sessions --no-legend"), "toggle got a logind session"
+    assert wsl.succeed("getent passwd wsl-ci-toggle").strip().endswith("/bin/dash")
     assert "request: status" in wsl.succeed("journalctl -b --no-pager -t ci-burst-remote")
 
     # Still a forced command: anything else is refused, with no shell.

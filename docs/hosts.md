@@ -567,8 +567,8 @@ the same way, and put into each slot before its runner starts:
   stderr, `Warm set: INCOMPLETE n/m at ..., jobs download: ...` (the single
   stdout line machine readers parse is unchanged; `<warm dir>/.status` holds the
   last result). The fetch is #952's own: the fetch UID, its share and the
-  bandwidth guard (`fetch_guard` refuses to fetch without it),
- loaded into the slot's DinD and tagged `postgres:17-alpine`
+  bandwidth guard (`fetch_guard` refuses to fetch without it). Each image is
+  loaded into the slot's DinD and tagged `postgres:17-alpine`
   and so on, so the job's own `docker pull` finds the same image ID and
   transfers only a manifest;
 - `warmImage`, the image myParcelle publishes from main (the Bun cache of its

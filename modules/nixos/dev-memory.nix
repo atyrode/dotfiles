@@ -63,7 +63,7 @@ in
   };
 
   # One host-wide guard, as a root-less system service (the standard NixOS
-  # module: DynamicUser with only CAP_KILL, which signals any process whatever
+  # module: DynamicUser holding CAP_KILL and CAP_IPC_LOCK, which signals any process whatever
   # its owner). The per-user guard could stop only alex's processes and looped
   # on refused kills of build users and CI containers (11,415 in six days), so
   # it is off here; wsl and portable profiles keep it. Floors, victim selection
@@ -75,7 +75,7 @@ in
     freeMemThreshold = policy.memoryPercent;
     freeSwapThreshold = policy.swapPercent;
     reportInterval = 0;
-    extraArgs = policy.args;
+    extraArgs = policy.system.args;
   };
   home-manager.users.${host.username}.atyrode.agentTools.resourceGuard.earlyoom.enable = false;
 }

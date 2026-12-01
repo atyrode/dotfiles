@@ -1142,6 +1142,7 @@ pkgs.runCommand "check-atyrode-apply"
     fi
     case "$guard_journal" in
       denied) printf 'No journal files were opened due to insufficient permissions.\n'; exit 0 ;;
+      hint) printf 'Hint: You are currently not seeing messages from other users and the system.\n      Users in groups adm, systemd-journal can see all messages.\n-- No entries --\n'; exit 0 ;;
       failed) printf 'Failed to open journal\n' >&2; exit 1 ;;
     esac
     # Refused kills log "sending" too but never "exited after": attempts, not stops.
@@ -1204,6 +1205,9 @@ pkgs.runCommand "check-atyrode-apply"
         and (.remediation | startswith("journalctl -u earlyoom.service;"))' "$TMPDIR/guard.json" >/dev/null
       rm "$XDG_CONFIG_HOME/systemd/user/atyrode-earlyoom.service"
       guard_system=loaded guard_stops=2 guard_refused=7 guard_probe ok "" 2 '7 kill attempts failed'
+      # Outside the groups that may read the system journal, journalctl prints
+      # a hint instead of the permission notice: still unreadable, never zero.
+      guard_system=loaded guard_journal=hint guard_probe degraded journal-unavailable null 'system journal unreadable'
       guard_system=not-found guard_probe not-applicable guard-not-installed null 'runs no agent resource guard'
       : > "$XDG_CONFIG_HOME/systemd/user/atyrode-earlyoom.service"
       # The text report carries the same verdict.

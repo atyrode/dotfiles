@@ -245,23 +245,33 @@ reboot; changing the size or algorithm later does. `zramctl` shows the real
 compression ratio.
 
 dev-01 runs one host-wide guard: the standard NixOS `services.earlyoom`
-system service (a dynamic user holding only `CAP_KILL`, so it can stop any
-owner's process, including `nixbld` builders and CI containers; no
+system service (a dynamic user holding `CAP_KILL` and `CAP_IPC_LOCK`, so it can
+stop any non-root owner's process, including `nixbld` builders and CI
+containers; uid-0 processes are skipped with `--ignore-root-user`; no
 notifications). It acts only while available memory is under 15% **and** swap
 is more than 80% used, and then stops the largest recreatable worker (`node`,
-`bun`, `chromium`, the `nix` client, QEMU guests), whoever owns it. `omp`,
-`tern`, `tmux`, `sshd`, `sshd-session`, shells and systemd are never chosen. The
-policy and its reasoning are in
+`bun`, `chromium`, the `nix` client, QEMU guests), whoever owns it. Never
+chosen: `omp`, `tern`, `tmux`, `sshd`, `sshd-session`, shells, systemd and its
+helpers, the D-Bus daemons, the container engines (`dockerd`, `containerd`,
+`rootlesskit`, `slirp4netns`) and `caddy`. The policy and its reasoning are in
 [`modules/shared/earlyoom-policy.nix`](../modules/shared/earlyoom-policy.nix).
 On a host without swap the second condition is always true and the guard ends
-work on every transient dip, which is why dev-01 has swap. wsl and portable
-profiles keep the per-user `atyrode-earlyoom` service of the OMP contract, which
-can only stop its own user's processes and is unchanged; dev-01 turns that one
-off so there is a single guard. Not covered by either: the kernel's own OOM
-killer ranks the harness first (largest `oom_score`), and no conventional
-unprivileged mechanism lowers it (only root can lower `oom_score_adj`; the
-Tern workspace daemon is a session-owning protected unit, so changing it is a
-protected-unit change in the disruption preview).
+work on every transient dip, which is why dev-01 has swap.
+
+wsl and portable profiles keep the per-user `atyrode-earlyoom` service of the
+OMP contract with exactly its arguments from before this change
+(score-based selection with `--avoid`, no size ordering): unprivileged, it can
+only stop its own user's processes, and size ordering would rank other users'
+larger processes first and be refused. dev-01 turns that service off so there is
+a single guard. Whether wsl, which also runs build users and CI containers,
+needs the system service is open until its refused-kill count is read from
+`atyrode doctor provisioning` there.
+
+Not covered by either guard: the kernel's own OOM killer, which acts only when an
+allocation fails, ranks the harness first (largest `oom_score`), and no
+conventional unprivileged mechanism lowers it (only root can lower
+`oom_score_adj`; the Tern workspace daemon is a session-owning protected unit,
+so changing it is a protected-unit change in the disruption preview).
 
 **`error: interrupted by the user` from `nix build`, a browser that closed, or
 a type-check or test run that vanished usually means the guard stopped it, not

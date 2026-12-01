@@ -1529,15 +1529,18 @@ memory_guard_stops() { # scope; prints "<stops> <failed kills>" for the last 24 
   output="$(LC_ALL=C "$journalctl" "${selector[@]}" \
     --since '24 hours ago' -o cat --no-pager 2>&1)" || return 1
   # An unreadable journal still exits 0 with a notice and no entries; zero
-  # would then be a false "ok".
+  # would then be a false "ok". A user outside the groups that may read the
+  # system journal still opens their own journal file, so journalctl prints a
+  # different hint ("You are currently not seeing messages from ...") instead.
   [[ "$output" != *'No journal files were opened'* ]] || return 1
+  [[ "$output" != *'You are currently not seeing messages'* ]] || return 1
   printf '%s %s\n' \
     "$(grep -Ec '^process [0-9]+ exited after ' <<<"$output" || true)" \
     "$(grep -Ec '^kill failed: ' <<<"$output" || true)"
 }
 
 doctor_memory_guard_surface() {
-  local scope unit_name stops="" failed="" counts="" swap="" swap_total swap_free swap_text status code summary remediation=""
+  local scope unit_name journal_kind stops="" failed="" counts="" swap="" swap_total swap_free swap_text status code summary remediation=""
 
   scope="$(memory_guard_scope)"
   if [[ -z "$scope" ]]; then
@@ -1545,7 +1548,11 @@ doctor_memory_guard_surface() {
     summary="this machine runs no agent resource guard (earlyoom.service or atyrode-earlyoom user service)"
   else
     unit_name="journalctl -u earlyoom.service"
-    [[ "$scope" != user ]] || unit_name="journalctl --user -u atyrode-earlyoom.service"
+    journal_kind=system
+    if [[ "$scope" == user ]]; then
+      unit_name="journalctl --user -u atyrode-earlyoom.service"
+      journal_kind=user
+    fi
     if counts="$(memory_guard_stops "$scope")"; then
       read -r stops failed <<<"$counts"
     fi
@@ -1563,7 +1570,7 @@ doctor_memory_guard_surface() {
     fi
     if [[ -z "$stops" ]]; then
       status=degraded code=journal-unavailable
-      summary="the guard's stops in the last 24 hours could not be counted (user journal unreadable); $swap_text"
+      summary="the guard's stops in the last 24 hours could not be counted ($journal_kind journal unreadable); $swap_text"
       remediation="$unit_name --since '24 hours ago'"
     elif ((stops > memory_guard_stop_threshold)); then
       status=degraded code=guard-stopping-work

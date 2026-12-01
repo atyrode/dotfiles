@@ -49,24 +49,27 @@ let
   );
 
   # Per-user pressure guard, for hosts without a host-wide one (wsl, portable
-  # profiles). Policy (floors, victim selection, what is ignored and preferred)
-  # lives in modules/shared/earlyoom-policy.nix, with its reasoning.
+  # profiles). Floors and the reasoning for both guards are in
+  # modules/shared/earlyoom-policy.nix. This guard's arguments are what they
+  # were before #955 (score-based selection, --avoid): unprivileged, it cannot
+  # stop other users' processes, so size-ordered selection would only rank
+  # them first and be refused.
   #
-  # Scope. Runs unprivileged, so it can only stop this user's processes. earlyoom
-  # chooses among every process on the host regardless of owner (`--ignore-root-
-  # user` skips only uid 0); when the largest candidate belongs to someone else,
-  # the kill is refused ("kill failed: Operation not permitted") and earlyoom
-  # retries the same process a second later, freeing nothing (#955: 11,415
-  # refused attempts in six days on dev-01). That is why dev-01 runs the
-  # host-wide system service instead (modules/nixos/dev-memory.nix) and turns
-  # this one off. Deliberately no Nice=/OOMScoreAdjust= on the unit: they need
+  # Scope. Runs unprivileged, so it can only stop this user's processes, yet
+  # earlyoom chooses among every process on the host regardless of owner; when
+  # the top candidate belongs to someone else, the kill is refused ("kill
+  # failed: Operation not permitted") and earlyoom retries the same process a
+  # second later, freeing nothing (#955: 11,415 refused attempts in six days on
+  # dev-01). That is why dev-01 runs the host-wide system service instead
+  # (modules/nixos/dev-memory.nix) and turns this one off. Deliberately no Nice=/OOMScoreAdjust= on the unit: they need
   # privileges a user service does not have and would make it fail to start.
   earlyoomSupervisor = pkgs.writeShellScript "atyrode-earlyoom" ''
     exec ${pkgs.earlyoom}/bin/earlyoom \
       -m ${toString rgcfg.earlyoom.memoryPercent} \
       -s ${toString rgcfg.earlyoom.swapPercent} \
       -r 0 \
-      ${lib.escapeShellArgs earlyoomPolicy.args}
+      --avoid '${earlyoomPolicy.user.avoid}' \
+      --prefer '${earlyoomPolicy.user.prefer}'
   '';
 in
 {

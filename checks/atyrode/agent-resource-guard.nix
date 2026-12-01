@@ -70,38 +70,38 @@ pkgs.runCommand "check-agent-resource-guard" { } ''
   grep -Fq -- '-m 15' "$guard"
   grep -Fq -- '-s 20' "$guard"
   grep -Fq -- '--prefer' "$guard"
-  grep -Fq -- '--ignore' "$guard"
-  # Victim = largest process, not highest oom_score: a raised oom_score_adj on
-  # a tiny process (a `sleep` in a retry loop) used to absorb every stop.
-  grep -Fq -- '--sort-by-rss' "$guard"
-  # Under --sort-by-rss earlyoom turns --avoid into a 3 GiB size bias, which
-  # protects nothing against a 9 GiB harness. State owners must be --ignore.
-  grep -Fq -- '--avoid' "$guard" && false
+  grep -Fq -- '--avoid' "$guard"
+
+  # The per-user guard (wsl, portable profiles) behaves exactly as it did before
+  # #955: score-based selection with --avoid, no --sort-by-rss, no --ignore, no
+  # qemu in --prefer. Unprivileged, it cannot stop other users' processes, and
+  # size-ordered selection would rank those first, be refused, and retry the
+  # same one every second. The rendered argument list is pinned to what main had.
+  grep -Fq -- '--sort-by-rss' "$guard" && false
+  grep -Fq -- '--ignore' "$guard" && false
+  grep -Fq -- 'qemu' "$guard" && false
+  userArgs=$(sed -n '/^exec /,$p' "$guard" | tr -d '\\\n' | sed 's|^exec [^ ]*earlyoom ||; s/  */ /g; s/^ //; s/ $//')
+  test "$userArgs" = "-m 15 -s 20 -r 0 --avoid '^(sshd|systemd|dbus-daemon|zsh|tmux.*|omp)\$' --prefer '^(bun|node|chrome|chromium|MainThread)\$'"
 
   # Victim policy is the point of the flags, so evaluate the patterns against
   # real process names rather than grepping their source: the patterns are
   # anchored (^...$) to the whole name, so a substring such as `chrome` does
-  # not cover Chromium's `chromium` processes. An `omp` session
-  # and the tmux server it lives in own state that cannot be reconstructed -
-  # panes, worktrees, conversation history - so both belong on the avoid side
-  # and must never drift back into --prefer. What a session spawns is the
+  # not cover Chromium's `chromium` processes. An `omp` session and the tmux
+  # server it lives in own state that cannot be reconstructed - panes,
+  # worktrees, conversation history - so both belong on the avoid side and
+  # must never drift back into --prefer. What a session spawns is the
   # unbounded, individually recreatable half and stays preferred.
   preferPattern=$(sed -n "s/.*--prefer '\([^']*\)'.*/\1/p" "$guard")
-  ignorePattern=$(sed -n "s/.*--ignore '\([^']*\)'.*/\1/p" "$guard")
+  avoidPattern=$(sed -n "s/.*--avoid '\([^']*\)'.*/\1/p" "$guard")
   test -n "$preferPattern"
-  test -n "$ignorePattern"
-  # earlyoom matches the kernel comm, truncated to 15 characters.
-  for expendable in bun node chrome chromium MainThread nix qemu-system-x86 qemu-system-aarch64; do
+  test -n "$avoidPattern"
+  for expendable in bun node chrome chromium MainThread; do
     grep -Eq -- "$preferPattern" <<<"$expendable"
   done
-  for protected in omp sshd sshd-session systemd dbus-daemon zsh tmux 'tmux: server' tern; do
-    grep -Eq -- "$ignorePattern" <<<"$protected"
+  for protected in omp 'tmux: server'; do
+    grep -Eq -- "$avoidPattern" <<<"$protected"
     grep -Eq -- "$preferPattern" <<<"$protected" && false
   done
-  # Whole-name anchoring: the daemon is not the client, and a similarly named
-  # worker is not a harness.
-  grep -Eq -- "$preferPattern" <<<"nix-daemon" && false
-  grep -Eq -- "$ignorePattern" <<<"node" && false
   test ${if linuxEarlyoomService.Service ? Nice then "1" else "0"} = 0
   test ${if linuxEarlyoomService.Service ? OOMScoreAdjust then "1" else "0"} = 0
   test ${lib.escapeShellArg (lib.concatStringsSep " " linuxEarlyoomService.Install.WantedBy)} = 'default.target'
@@ -128,10 +128,53 @@ pkgs.runCommand "check-agent-resource-guard" { } ''
   grep -Fq -- '-m15' "$devArgs"
   grep -Fq -- '-s20' "$devArgs"
   grep -Fq -- '--sort-by-rss' "$devArgs"
+  # uid-0 daemons (nix-daemon, journald, osqueryd) are never candidates.
+  grep -Fq -- '--ignore-root-user' "$devArgs"
+  # Under --sort-by-rss --avoid is only a 3 GiB size bias, which protects
+  # nothing against a 9 GiB harness: state owners must be --ignore.
   grep -Fq -- '--avoid' "$devArgs" && false
-  # The same shared policy as the user-level guard, patterns included.
-  grep -Fq -- "--ignore '$ignorePattern'" "$devArgs"
-  grep -Fq -- "--prefer '$preferPattern'" "$devArgs"
+  sysIgnore=$(sed -n "s/.*--ignore '\([^']*\)'.*/\1/p" "$devArgs")
+  sysPrefer=$(sed -n "s/.*--prefer '\([^']*\)'.*/\1/p" "$devArgs")
+  test -n "$sysIgnore"
+  test -n "$sysPrefer"
+  # earlyoom matches the kernel comm, truncated to 15 characters.
+  for expendable in bun node chrome chromium MainThread nix qemu-system-x86 qemu-system-aarch64; do
+    grep -Eq -- "$sysPrefer" <<<"$expendable"
+  done
+  # Session anchors and the machine services a root guard could now reach.
+  for protected in omp sshd sshd-session systemd systemd-journal systemd-logind dbus-daemon dbus-broker \
+    zsh tmux 'tmux: server' tern dockerd containerd containerd-shim rootlesskit slirp4netns caddy; do
+    grep -Eq -- "$sysIgnore" <<<"$protected"
+    grep -Eq -- "$sysPrefer" <<<"$protected" && false
+  done
+  # Whole-name anchoring: the daemon is not the client, and a similarly named
+  # worker is not a harness.
+  grep -Eq -- "$sysPrefer" <<<"nix-daemon" && false
+  grep -Eq -- "$sysIgnore" <<<"node" && false
+
+  # dev-01 is where the guard fires on swap that does not exist (#955): it
+  # runs the guard above, with a zram device of 25% of RAM and the
+  # four swap-on-zram sysctl values. zram-generator (what zramSwap enables)
+  # supplies the setup unit and the config that makes the device at activation.
+  # One host-wide guard on dev-01: the standard NixOS system service (it
+  # signals any owner's process, so nixbld builders and CI containers are
+  # reachable), with the user-level one off there and unchanged elsewhere. No
+  # notifications or hook, and not a protected service for the disruption
+  # preview: stopping the user unit and starting this one is a plain unit change.
+  test ${if devConfig.services.earlyoom.enable then "1" else "0"} = 1
+  test ${if devConfig.services.earlyoom.enableNotifications then "1" else "0"} = 0
+  test ${if devConfig.services.earlyoom.killHook == null then "1" else "0"} = 1
+  test ${if userGuardOn "dev-01" then "1" else "0"} = 0
+  test ${if userGuardOn "wsl" then "1" else "0"} = 1
+  test ${
+    if lib.any (name: nixosConfigs.${name}.config.services.earlyoom.enable) otherHosts then "1" else "0"
+  } = 0
+  grep -Fq earlyoom ${../../fleet/service-protection.json} && false
+  devArgs=${devArgs}
+  grep -Fq -- '-m15' "$devArgs"
+  grep -Fq -- '-s20' "$devArgs"
+  grep -Fq -- '--sort-by-rss' "$devArgs"
+  grep -Fq -- '--avoid' "$devArgs" && false
   test ${lib.escapeShellArg (builtins.toJSON zramFields)} = '{"algorithm":"zstd","enable":true,"memoryPercent":25,"priority":5}'
   test ${lib.escapeShellArg (builtins.toJSON (lib.getAttrs (lib.attrNames expectedSysctl) devSysctl))} = ${lib.escapeShellArg (builtins.toJSON expectedSysctl)}
   test ${lib.escapeShellArg (builtins.toJSON devConfig.services.zram-generator.settings)} = '{"zram0":{"compression-algorithm":"zstd","swap-priority":5,"zram-size":"25 / 100 * ram"}}'

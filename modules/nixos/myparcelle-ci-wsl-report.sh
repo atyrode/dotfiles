@@ -1,0 +1,158 @@
+# shellcheck shell=bash
+# What `ci-burst status` tells the operator in plain words, the pool's daily
+# traffic ledger and the notice a new terminal shows. Sourced only by the root
+# controller (and its offline test).
+# shellcheck disable=SC2154 # Globals are assigned by the controller.
+
+traffic_dir=$store_dir/traffic
+# World-readable (the store directory is not): the interactive shell prints
+# it in the next terminal the operator opens. Holds one or two plain lines
+# and no secret; the log it names stays root-only.
+notice_file=$store_dir.notice
+traffic_table=myparcelle_ci_wsl
+
+# Bytes the host guard counted, "down down_dropped up up_dropped": what the
+# ceilings let through (really delivered) and what they dropped instead.
+traffic_counters() {
+  nft -j list counters table inet "$traffic_table" 2>/dev/null | jq -r '
+    [.nftables[] | select(has("counter")) | .counter | {(.name): .bytes}] | add // {}
+    | [.pool_down // 0, .pool_down_dropped // 0, .pool_up // 0, .pool_up_dropped // 0] | map(tostring) | join(" ")'
+}
+
+# Adds what the counters gained since the last sample to today's ledger. The
+# nft counters restart from zero whenever the table is replaced (an apply, a
+# boot), so a lower reading is a new baseline, not negative traffic.
+traffic_sample() {
+  local lock current last day file i
+  local -a now before total
+  install -d -m 0700 "$traffic_dir"
+  exec {lock}>"$traffic_dir/.lock"
+  flock "$lock"
+  current=$(traffic_counters) || current=
+  [[ -n $current ]] || return 0
+  read -ra now <<<"$current"
+  last="0 0 0 0"
+  [[ ! -s $traffic_dir/last ]] || last=$(<"$traffic_dir/last")
+  read -ra before <<<"$last"
+  day=$(date +%F)
+  file=$traffic_dir/$day
+  total=(0 0 0 0)
+  [[ ! -s $file ]] || read -ra total <"$file"
+  for i in 0 1 2 3; do
+    if ((now[i] >= before[i])); then total[i]=$((total[i] + now[i] - before[i])); else total[i]=$((total[i] + now[i])); fi
+  done
+  printf '%s\n' "${total[*]}" >"$file.next"
+  mv -f -- "$file.next" "$file"
+  printf '%s\n' "$current" >"$traffic_dir/last.next"
+  mv -f -- "$traffic_dir/last.next" "$traffic_dir/last"
+  # Keep five weeks.
+  find "$traffic_dir" -maxdepth 1 -name '20??-??-??' -mtime +35 -delete
+  flock -u "$lock"
+  exec {lock}>&-
+}
+
+human_bytes() {
+  awk -v b="$1" 'BEGIN {
+    if (b >= 1e9) printf "%.2f GB", b / 1e9
+    else if (b >= 1e6) printf "%.1f MB", b / 1e6
+    else if (b >= 1e3) printf "%.0f kB", b / 1e3
+    else printf "%d B", b
+  }'
+}
+
+human_age() {
+  local s=$1
+  if ((s < 90)); then
+    printf '%d s' "$s"
+  elif ((s < 5400)); then
+    printf '%d min' "$(((s + 30) / 60))"
+  elif ((s < 172800)); then
+    printf '%d h %d min' "$((s / 3600))" "$((s % 3600 / 60))"
+  else printf '%d days' "$((s / 86400))"; fi
+}
+
+# The notice for the next terminal: a failed or stuck post-apply attestation.
+# Anything else removes it.
+write_notice() {
+  local line=$1 next
+  case $line in
+    'attest: FAIL at '* | 'attest: WAITING'*)
+      next=$(mktemp "$notice_file.XXXXXX")
+      chmod 0644 "$next"
+      {
+        if [[ $line == 'attest: FAIL at '* ]]; then
+          printf 'WSL CI: the attestation after your last apply FAILED. The pool is OFF and HELD; no job runs on this PC.\n'
+          printf '  %s\n' "${line#attest: }"
+          printf '  Run: ci-burst status      After fixing it: sudo ci-burst attest --release-hold\n'
+        else
+          printf 'WSL CI: waiting for a Windows session to attest the last apply; the pool stays off until it passes.\n'
+          printf '  It retries by itself at your next Windows sign-in. Run: ci-burst status\n'
+        fi
+      } >"$next"
+      mv -f -- "$next" "$notice_file"
+      ;;
+    *) rm -f -- "$notice_file" ;;
+  esac
+}
+
+# Plain-words report, on stderr after the machine-readable first line.
+# Arguments: the burst_status line, the attest result line (may be empty).
+plain_report() {
+  local line=$1 result=$2 mode active held configured headline why last stamp age
+  local -a today
+  if [[ $line =~ ^WSL\ burst\ (.*):\ ([0-9]+)\ active\ slots\;\ operator\ hold=(yes|no)\;\ configured\ slots=([0-9]+)$ ]]; then
+    mode=${BASH_REMATCH[1]} active=${BASH_REMATCH[2]} held=${BASH_REMATCH[3]} configured=${BASH_REMATCH[4]}
+  else
+    mode=unknown active=0 held=no configured=0
+  fi
+  case $mode in
+    on)
+      headline="ON: $active of $configured slots running jobs for GitHub"
+      why='it was switched on and nothing holds it'
+      [[ $held == no ]] || why='an operator hold is set, so no new job starts; running ones finish'
+      ;;
+    draining)
+      headline='DRAINING: finishing the jobs that are running, then switching off'
+      case $result in
+        'attest: RUNNING'*) why='the attestation after your last apply is draining the pool first; it attests and switches the pool back on by itself if it passes' ;;
+        *) why='someone ran ci-burst off, or an apply is under way' ;;
+      esac
+      ;;
+    off)
+      if [[ $held == yes ]]; then
+        headline='OFF and HELD: no job runs on this PC'
+        case $result in
+          'attest: RUNNING'*) why='an attestation is running now; it releases its hold by itself if it passes' ;;
+          'attest: FAIL'*) why='the last attestation FAILED; the pool stays off until one passes (sudo ci-burst attest --release-hold)' ;;
+          'attest: WAITING'*) why='the attestation is waiting for a Windows session; it retries at the next Windows sign-in' ;;
+          *) why='an operator hold is set (ci-burst off --hold); sudo ci-burst release lifts it' ;;
+        esac
+      else
+        headline='OFF: no job runs on this PC'
+        why='nothing holds it; the controller or ci-burst on switches it on once the isolation attestation is current'
+      fi
+      ;;
+    *)
+      headline="NOT RUNNING ($mode)"
+      why='the job store is not mounted; ci-burst on prepares it'
+      ;;
+  esac
+  printf 'Pool: %s.\n  Why: %s.\n' "$headline" "$why" >&2
+  if [[ $result =~ ^attest:\ (PASS|FAIL)\ at\ ([0-9T:Z-]+) ]]; then
+    last=${BASH_REMATCH[1]} stamp=${BASH_REMATCH[2]}
+    age=$(($(date +%s) - $(date -u -d "${stamp/T/ }" +%s 2>/dev/null || echo 0)))
+    [[ $last == PASS ]] && last=PASSED || last=FAILED
+    printf 'Last attestation: %s %s ago (%s).\n' "$last" "$(human_age "$age")" "${result#attest: }" >&2
+  elif [[ -n $result ]]; then
+    printf 'Last attestation: %s.\n' "${result#attest: }" >&2
+  else
+    printf 'Last attestation: none recorded since the last apply.\n' >&2
+  fi
+  traffic_sample 2>/dev/null || :
+  if [[ -s $traffic_dir/$(date +%F) ]]; then read -ra today <"$traffic_dir/$(date +%F)"; else today=(0 0 0 0); fi
+  printf 'Traffic today (%s): %s downloaded, %s uploaded (delivered, after the ceilings; they also held back %s of downloads and %s of uploads).\n' \
+    "$(date +%F)" "$(human_bytes "${today[0]}")" "$(human_bytes "${today[2]}")" \
+    "$(human_bytes "${today[1]}")" "$(human_bytes "${today[3]}")" >&2
+  printf 'Ceilings: %s Mbit/s down, %s Mbit/s up, shared by all slots and the image fetch together.\n' \
+    "$WSL_CI_DOWN_MBIT" "$WSL_CI_UP_MBIT" >&2
+}

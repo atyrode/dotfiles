@@ -46,6 +46,10 @@ source "$WSL_CI_SLOT_REPORT"
 source "$WSL_CI_COUNTS"
 # shellcheck source=modules/nixos/myparcelle-ci-wsl-slots.sh
 source "$WSL_CI_SLOTS"
+# shellcheck source=modules/nixos/myparcelle-ci-wsl-report.sh
+source "$WSL_CI_REPORT"
+# shellcheck source=modules/nixos/myparcelle-ci-wsl-auto.sh
+source "$WSL_CI_AUTO"
 if [[ ${1:-} != status ]]; then
   install -d -m 0700 "$runtime" "$store_dir" "$runtime/docker-client"
 fi
@@ -57,14 +61,26 @@ open_state() {
   mountpoint --quiet "$state" || fail 'fixed-size control filesystem is not mounted'
 }
 
-verify_fingerprint() {
+# The policy table without what traffic changes: the dynamic per-destination
+# deny sets' elements, counter values and kernel handles.
+egress_policy() {
+  nft -j -s -nn list table inet myparcelle_ci_wsl | jq -cS '
+    .nftables |= map(select(has("metainfo") | not)
+      | if has("counter") then del(.counter.packets, .counter.bytes)
+        elif has("set") and (.set.name == "denied4" or .set.name == "denied6") then del(.set.elem, .set.count)
+        else . end)
+    | walk(if type == "object" then del(.handle) else . end)'
+}
+
+# Everything the attestation binds to, one item per line, before hashing.
+fingerprint_input() {
   local slot rules
-  rules=$(nft -s -nn list table inet myparcelle_ci_wsl) || return 1
+  rules=$(egress_policy) || return 1
   [[ $(</proc/sys/kernel/core_pattern) == "$core_pattern" ]] || return 1
   {
     printf '%s\n' "$runner_image" "$dind_image" "$(uname -r)"
-    sha256sum "$0" "$probe" "$WSL_CI_COUNTS" "$WSL_CI_PROCESSES" "$WSL_CI_SLOTS" "$WSL_CI_IMAGES" "$WSL_CI_SKOPEO_POLICY" \
-      "$WSL_CI_ATTEST" "$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS" \
+    sha256sum "$0" "$probe" "$WSL_CI_COUNTS" "$WSL_CI_PROCESSES" "$WSL_CI_SLOTS" "$WSL_CI_AUTO" "$WSL_CI_REPORT" "$WSL_CI_IMAGES" \
+      "$WSL_CI_SKOPEO_POLICY" "$WSL_CI_ATTEST" "$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS" \
       /etc/polkit-1/rules.d/10-nixos.rules \
       /run/current-system/sw/share/polkit-1/actions/org.atyrode.ci-burst.policy || return 1
     for ((slot = 1; slot <= max_slots; slot++)); do
@@ -84,7 +100,13 @@ verify_fingerprint() {
     # IPv6 is dropped unconditionally at the host nft hook, independently
     # of its routing table. Temporary IPv6 canaries must not stale a pass.
     /bin/wslinfo --networking-mode || return 1
-  } | sha256sum | cut -d ' ' -f 1
+  }
+}
+
+verify_fingerprint() {
+  local input
+  input=$(fingerprint_input) || return 1
+  printf '%s\n' "$input" | sha256sum | cut -d ' ' -f 1
 }
 
 check_verification() {
@@ -452,6 +474,27 @@ deny_packets() {
         '
 }
 
+# Prints the TCP and UDP packets the deny chain dropped towards one canary,
+# from the per-destination deny sets (address, protocol and port).
+target_denials() {
+  local item=$1 name endpoint address port
+  name=${item%%=*}
+  endpoint=${item#*=}
+  port=${endpoint##*:}
+  address=${endpoint%:*}
+  address=${address#\[}
+  address=${address%\]}
+  address=$(python3 "$canary" --check-ip "${address%\%eth0}" "${name: -1}") || return 1
+  {
+    nft -j -nn list set inet myparcelle_ci_wsl denied4
+    nft -j -nn list set inet myparcelle_ci_wsl denied6
+  } | jq -ers --arg address "$address" --argjson port "$port" '
+        [.[].nftables[].set? // empty | .elem[]? | .elem? | objects
+          | select(.val.concat[0] == $address and .val.concat[2] == $port)] as $hits
+        | [6, 17] | map(. as $protocol | [$hits[] | select(.val.concat[1] == $protocol) | .counter.packets] | add // 0)
+        | @tsv'
+}
+
 # An apply holds a shared lease from preflight to completion. No startup or
 # proof may overlap it; once jobs can start the marker survives until drain.
 exclude_activation() {
@@ -522,8 +565,8 @@ verify_toggle_authorization() {
   local username got helper command denial
   local -a verbs=(on off status)
   local -a helpers=("$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS")
-  local -a forbidden=(attest attest-reserve attest-images attest-probe attest-finish verify resume run-slot clean-slot check-disk verification-status storage-status release)
-  for username in "$WSL_CI_OPERATOR" "$WSL_CI_REMOTE_OPERATOR" "$prefix"; do
+  local -a forbidden=(attest attest-auto attest-failed traffic-sample attest-reserve attest-images attest-probe attest-finish verify resume run-slot clean-slot check-disk verification-status storage-status release)
+  for username in "$WSL_CI_OPERATOR" "$WSL_CI_REMOTE_OPERATOR" "$prefix" "$WSL_CI_FETCH_USER"; do
     for command in "${forbidden[@]}"; do
       got=0
       runuser -u "$username" -- "$WSL_CI_CLI" "$command" >/dev/null 2>&1 || got=$?
@@ -540,6 +583,19 @@ verify_toggle_authorization() {
   done
   runuser -u "$WSL_CI_OPERATOR" -- env -u SHELL "$WSL_CI_CLI" status ||
     fail 'unprivileged operator status failed'
+  # Neither the CI, fetch nor remote identity can start the post-apply
+  # attestation or write its root-only request.
+  for username in "$WSL_CI_REMOTE_OPERATOR" "$prefix" "$WSL_CI_FETCH_USER"; do
+    got=0
+    denial=$(runuser -u "$username" -- env -u SHELL LC_ALL=C \
+      systemctl start --no-block --no-ask-password "$auto_unit" 2>&1) || got=$?
+    if ((got == 0)) || ! grep -Eq 'Access denied|authentication required' <<<"$denial"; then
+      fail "$username was not denied starting $auto_unit"
+    fi
+    if runuser -u "$username" -- touch "$auto_request" 2>/dev/null; then
+      fail "$username could write the attestation request"
+    fi
+  done
   for helper in "${helpers[@]}"; do
     # runuser supplies the account's shell, which may not be in /etc/shells.
     # Let pkexec reach polkit rather than mistaking that precheck for a denial.
@@ -560,6 +616,7 @@ verify_toggle_authorization() {
     "$WSL_CI_CLI" status >/dev/null 2>&1 || got=$?
   ((got == 127)) || fail 'the generic dispatcher was available through pkexec'
   printf '%s\n' 'PASS: polkit grants alex only fixed on/off/status operations and denies the CI UID'
+  printf '%s\n' 'PASS: no CI, fetch or remote identity can start the post-apply attestation or write its request'
 }
 
 turn_off() {
@@ -654,7 +711,7 @@ verify_apply_interlock() (
 )
 
 verify() {
-  local expected_generation=$1 item name endpoint endpoint_key address port gateway4 tcp_before udp_before tcp_after udp_after fingerprint route_state stats slot provisioned_slots binding started=$SECONDS
+  local expected_generation=$1 item name endpoint endpoint_key address port gateway4 tcp_before udp_before tcp_after udp_after tcp_denied udp_denied fingerprint route_state stats slot provisioned_slots binding started=$SECONDS
   shift
   local -a reachable=()
   control_lock
@@ -725,17 +782,25 @@ verify() {
   jq -se 'length > 0 and all(.[]; .tcp > 0 and .udp > 0)' <<<"$stats" >/dev/null ||
     fail 'listener counters do not record both positive control protocols'
   systemctl start "$prefix-egress.service"
+  fingerprint_input >"$runtime/fingerprint-before" || fail 'cannot read the host policy'
   fingerprint=$(verify_fingerprint)
   # Direct UID sockets have the host routes, including IPv6, so a worker
   # with no route cannot accidentally stand in for a working host filter.
+  # All canaries are probed at once; each must have its own TCP and UDP
+  # packets in the deny chain's per-destination counters.
+  nft flush set inet myparcelle_ci_wsl denied4
+  nft flush set inet myparcelle_ci_wsl denied6
+  read -r tcp_before udp_before < <(deny_packets)
+  runuser -u "$prefix" -- bash "$probe" --network-only "${reachable[@]}"
+  read -r tcp_after udp_after < <(deny_packets)
   for item in "${reachable[@]}"; do
-    read -r tcp_before udp_before < <(deny_packets)
-    runuser -u "$prefix" -- bash "$probe" --network-only "$item"
-    read -r tcp_after udp_after < <(deny_packets)
-    ((tcp_after > tcp_before && udp_after > udp_before)) ||
+    read -r tcp_denied udp_denied < <(target_denials "$item") || fail "cannot read the deny counters of ${item%%=*}"
+    ((tcp_denied > 0 && udp_denied > 0)) ||
       fail "${item%%=*} TCP and UDP did not each increment its host deny counter"
-    printf 'PASS: %s host egress counters\n' "${item%%=*}"
+    printf 'PASS: %s host egress counters (TCP %d, UDP %d denied)\n' "${item%%=*}" "$tcp_denied" "$udp_denied"
   done
+  ((tcp_after - tcp_before >= ${#reachable[@]} && udp_after - udp_before >= ${#reachable[@]})) ||
+    fail 'the host deny chain counted fewer TCP and UDP denials than canaries'
   check_canary_stats 'CI UID' "$stats" "${reachable[@]}" || exit 1
   prepare_store
   verify_toggle_authorization
@@ -746,7 +811,11 @@ verify() {
       "$runner_image_identity" "$dind_image_identity" "$@" | sha256sum | cut -d ' ' -f 1
   )
   attest_slots "$binding" "$provisioned_slots" "$@"
-  [[ $(verify_fingerprint) == "$fingerprint" ]] || fail 'host or worker policy changed during verification'
+  if [[ $(verify_fingerprint) != "$fingerprint" ]]; then
+    printf 'HOST: the policy inputs that changed during verification:\n' >&2
+    fingerprint_input | diff "$runtime/fingerprint-before" - >&2 || :
+    fail 'host or worker policy changed during verification'
+  fi
   printf '%s %s\n' "$fingerprint" "$provisioned_slots" >"$state/verified.pending"
   sync "$state"
   rm -f -- "$(progress_file)"
@@ -780,16 +849,48 @@ case ${1:-} in
     sync "$store_dir"
     printf '%s\n' 'Operator hold released; automatic starts are allowed.'
     ;;
-  status) burst_status ;;
+  status)
+    # Machine readers of status (the dev-01 controller) parse the single
+    # stdout line; the attestation result and the plain-words report go to
+    # stderr, for the operator.
+    line=$(burst_status)
+    printf '%s\n' "$line"
+    result=$(attest_result)
+    [[ -z $result ]] || printf '%s\n' "$result" >&2
+    plain_report "$line" "$result"
+    ;;
+  traffic-sample)
+    [[ $# == 1 ]] || fail 'traffic-sample takes no arguments'
+    traffic_sample
+    ;;
+  attest-failed)
+    # Called by a failed `sudo ci-burst attest` on the console: record why,
+    # so that status and the next terminal say so.
+    [[ $# == 3 ]] || fail 'run sudo ci-burst attest'
+    attest_caller || fail 'run sudo ci-burst attest'
+    install -d -m 0700 "$store_dir"
+    record_result "attest: FAIL at $(utc_now): $2 (exit $3) (local console)" >/dev/null
+    ;;
   resume)
     # Called by a Windows logon task without an interactive WSL terminal.
-    turn_on resume
-    exec 7<&-
-    control_unlock
+    if [[ -s $auto_request ]]; then
+      # A post-apply attestation is pending (it found no Windows session);
+      # retry it now. It restores the pool itself.
+      systemctl start --no-block "$auto_unit"
+    else
+      turn_on resume
+      exec 7<&-
+      control_unlock
+    fi
     exec sleep infinity
     ;;
+  attest-auto)
+    [[ $# == 1 ]] || fail 'attest-auto takes no arguments'
+    attest_auto
+    ;;
   attest-reserve)
-    [[ $# == 3 && -t 0 ]] || fail 'run sudo ci-burst attest'
+    [[ $# == 3 ]] || fail 'run sudo ci-burst attest'
+    attest_caller || fail 'run sudo ci-burst attest'
     control_lock
     exclude_activation
     [[ $(readlink -f /run/current-system) == "$2" &&
@@ -810,17 +911,20 @@ case ${1:-} in
     hold_id "$hold"
     ;;
   attest-images)
-    [[ $# == 1 && -t 0 ]] || fail 'run sudo ci-burst attest'
+    [[ $# == 1 ]] || fail 'run sudo ci-burst attest'
+    attest_caller || fail 'run sudo ci-burst attest'
     ensure_images fetch
     printf 'PASS: pinned images present in the root-only archive and verified against their digests\n'
     ;;
   attest-probe)
-    [[ $# == 12 && -t 0 ]] || fail 'run sudo ci-burst attest'
+    [[ $# == 12 ]] || fail 'run sudo ci-burst attest'
+    attest_caller || fail 'run sudo ci-burst attest'
     shift
     verify "$@"
     ;;
   attest-finish)
-    [[ $# == 4 && -t 0 && $4 == @(yes|no) ]] || fail 'run sudo ci-burst attest'
+    [[ $# == 4 && $4 == @(yes|no) ]] || fail 'run sudo ci-burst attest'
+    attest_caller || fail 'run sudo ci-burst attest'
     control_lock
     exclude_activation
     slot_lock
@@ -835,6 +939,10 @@ case ${1:-} in
     check_disk_reserve 3
     mv -T -- "$state/verified.pending" "$state/verified"
     sync "$state"
+    if ! from_auto_unit; then
+      record_result "attest: PASS at $(utc_now) for $2 (local console)" >/dev/null
+      clear_request "$2"
+    fi
     if [[ $4 == yes && $(hold_id "$hold") == "$3" ]]; then
       rm -f -- "$hold"
       sync "$store_dir"

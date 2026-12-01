@@ -1,5 +1,6 @@
-# Operator-free rehearsal of `sudo ci-burst attest --release-hold` on the
-# REAL modules/nixos/myparcelle-ci-wsl.nix, in two VMs:
+# Operator-free rehearsal of `sudo ci-burst attest --release-hold`, of the
+# post-apply attest-auto unit and of the bandwidth guard, on the REAL
+# modules/nixos/myparcelle-ci-wsl.nix, in two VMs:
 #
 # - `win` plays the Windows host: the NAT gateway of the WSL uplink, routing
 #   and masquerading out of its own qemu user NIC, and serving the windows4
@@ -10,8 +11,9 @@
 # It needs the internet, so it is NOT a flake check: build the driver and run
 # it outside the sandbox (see `legacyPackages.<system>.wsl-ci-rehearsal` in
 # flake.nix). The shims below are test-only and never reach a real machine.
-# Not covered: VSOCK/interop, real Windows listeners and firewall, the WSL
-# NAT/Hyper-V switch, the native disk probe, and the real WSL kernel.
+# Not covered: VSOCK/interop (a root unit reaching a real, locked or absent
+# Windows session), real Windows listeners and firewall, the WSL NAT/Hyper-V
+# switch, the native disk probe, the operator's real line, and the WSL kernel.
 { pkgs }:
 let
   inherit (pkgs) lib;
@@ -46,6 +48,7 @@ let
   slotBytes = 16 * gib;
   controlBytes = 64 * 1024 * 1024;
   engineUid = 941;
+  fetchUid = 942;
   logDir = "/var/log/wsl-ci-rehearsal";
 
   # Mirrors the clan option surface the module reads and writes.
@@ -168,8 +171,10 @@ pkgs.testers.runNixOSTest {
           name = "wsl-ci-rehearsal";
           runtimeInputs = with pkgs; [
             coreutils
+            docker
             gnugrep
             nftables
+            python3
             systemd
             util-linux
           ];
@@ -177,6 +182,8 @@ pkgs.testers.runNixOSTest {
             store_dir=${storeDir}
             slot_bytes=${toString slotBytes}
             control_bytes=${toString controlBytes}
+            images_py=${../../modules/nixos/myparcelle-ci-wsl-images.py}
+            runner_image=${lib.escapeShellArg (import ../../modules/nixos/myparcelle-ci-images.nix).runnerImage}
             ${builtins.readFile ./wsl-ci-rehearsal-guest.sh}
           '';
         };
@@ -287,9 +294,23 @@ pkgs.testers.runNixOSTest {
           packages = [ pkgs.atyrode ];
         };
         security.sudo.wheelNeedsPassword = false;
+        # `atyrode apply` activates through switch-to-configuration, which
+        # NixOS tests leave out by default.
+        system.switch.enable = true;
+        # TEST-ONLY: like start_attestation, the post-apply unit sees the
+        # fake WSL release only inside its own mount namespace.
+        systemd.services."myparcelle-ci-wsl-attest-auto".serviceConfig.ExecStart = lib.mkForce (
+          "${pkgs.util-linux}/bin/unshare -m --propagation unchanged ${pkgs.runtimeShell} -c "
+          + lib.escapeShellArg (
+            "${pkgs.util-linux}/bin/mount --make-rprivate /proc && "
+            + "${pkgs.util-linux}/bin/mount --bind /run/wsl-rehearsal-osrelease /proc/sys/kernel/osrelease && "
+            + "exec /run/current-system/sw/bin/ci-burst attest-auto"
+          )
+        );
         environment.systemPackages = [
           guestTools
           pkgs.curl
+          pkgs.nftables
         ];
 
         systemd.tmpfiles.rules = [
@@ -338,6 +359,7 @@ pkgs.testers.runNixOSTest {
   testScript =
     { nodes, ... }:
     ''
+      import json
       import os
       import re
       import shlex
@@ -345,16 +367,51 @@ pkgs.testers.runNixOSTest {
       import time
 
       LOG_DIR = "${logDir}"
+      STORE = "${storeDir}"
+      RESULT = f"{STORE}/attest-result"
+      REQUEST = f"{STORE}/attest-request"
       ENGINE_UID = ${toString engineUid}
-      SCENARIOS = os.environ.get("REHEARSAL_SCENARIOS", "cold,warm,fetch-retry,slot2-fault").split(",")
+      FETCH_UID = ${toString fetchUid}
+      # services.myparcelle-ci-wsl.bandwidthMbit, in bytes per second.
+      CAP = ${toString nodes.wsl.services.myparcelle-ci-wsl.bandwidthMbit} * 125000
+      UP_CAP = ${toString nodes.wsl.services.myparcelle-ci-wsl.uploadMbit} * 125000
+      SCENARIOS = os.environ.get("REHEARSAL_SCENARIOS", "cold,warm,fetch-retry,slot2-fault,auto,autofail,bandwidth,no-interop").split(",")
       # Beyond this a run is reported by its per-phase timings, not awaited.
       RUN_TIMEOUT = int(os.environ.get("REHEARSAL_RUN_TIMEOUT", str(3 * 3600)))
       OK = "OK: three WSL slots attested; burst remains OFF."
+      WAITING = "attest: WAITING: no Windows session/WSL interop; will retry at next Windows logon"
+      OFF = "WSL burst off: 0 active slots; operator hold=no; configured slots=0"
+      ON3 = "WSL burst on: 3 active slots; operator hold=no; configured slots=3"
       # ci-burst's awk stamp, then an optional stamp of the product's own.
       STAMP = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) (?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ )?(.*)$")
 
+      observed = {}
       host: dict[str, int] = {"disk": 0, "available_min": 2**62, "qemu_rss": 0}
       results = {}
+
+
+      disk_last = {}
+
+
+      def sample_disk(name):
+          """One line: guest disk throughput since the last sample, I/O pressure and load."""
+          text = wsl.succeed("cat /proc/diskstats; echo ---; cat /proc/pressure/io /proc/loadavg 2>/dev/null")
+          stats, _, rest = text.partition("---")
+          read = write = 0
+          for line in stats.splitlines():
+              f = line.split()
+              if len(f) > 9 and re.fullmatch(r"vd[a-z]|loop\d+", f[2]):
+                  read += int(f[5])
+                  write += int(f[9])
+          now = time.monotonic()
+          last = disk_last.get(name)
+          disk_last[name] = (now, read, write)
+          if last:
+              span = max(now - last[0], 1)
+              print(
+                  f"DISK [{name}]: read {(read - last[1]) * 512 / 1e6 / span:.0f} MB/s, write {(write - last[2]) * 512 / 1e6 / span:.0f} MB/s; "
+                  + " | ".join(l.strip() for l in rest.strip().splitlines()[:3])
+              )
 
 
       def sample_host():
@@ -432,38 +489,54 @@ pkgs.testers.runNixOSTest {
               print(wsl.execute(f"timeout 60 sh -c {shlex.quote(command)} 2>&1")[1])
 
 
-      def wait_attestation(name, timeout=RUN_TIMEOUT, release_slots=True):
-          """Follow the log, release each finished slot's host blocks, return (status, log)."""
-          log = f"{LOG_DIR}/{name}.log"
+      def print_timings(log):
+          for seconds, line in phase_timings(log)[0]:
+              print(f"TIMING {seconds:7.0f}s  {line}")
+
+
+      def follow(name, log_path, finished, timeout=RUN_TIMEOUT, release_slots=True):
+          """Print the log as it grows and release each finished slot's host
+          blocks until finished() returns a value; return (value, log)."""
           released = set()
           shown = 0
           deadline = time.monotonic() + timeout
           while True:
               sample_host()
+              sample_disk(name)
               # Clean page cache only; with free page reporting the host gets it back.
               wsl.succeed("sync; echo 1 > /proc/sys/vm/drop_caches")
-              # Status first: a run that ends between the reads keeps its tail.
-              status = wsl.succeed(f"cat {log}.status 2>/dev/null || true").strip()
-              text = wsl.succeed(f"cat {log} 2>/dev/null || true")
+              # Finished first: a run that ends between the reads keeps its tail.
+              done = finished()
+              path = log_path()
+              text = wsl.succeed(f"cat {path} 2>/dev/null || true") if path else ""
               lines = text.splitlines()
               for line in lines[shown:]:
                   print(f"[{name}] {line}")
               shown = len(lines)
               if release_slots:
-                  finished = r"PASS: slot (\d) fresh restart|HOST: failed attestation slot (\d) was cleaned up"
-                  for slot in {int(a or b) for a, b in re.findall(finished, text)}:
+                  done_slot = r"PASS: slot (\d) fresh restart|HOST: failed attestation slot (\d) was cleaned up"
+                  for slot in {int(a or b) for a, b in re.findall(done_slot, text)}:
                       if slot not in released:
                           print(wsl.succeed(f"wsl-ci-rehearsal release-slot {slot}").strip())
                           released.add(slot)
-              if status:
-                  return int(status), text
+              if done is not None:
+                  return done, text
               if time.monotonic() > deadline:
-                  timings, _ = phase_timings(text)
-                  for seconds, line in timings:
-                      print(f"TIMING {seconds:7.0f}s  {line}")
+                  print_timings(text)
                   diagnose()
                   raise Exception(f"{name}: attestation still running after {timeout}s")
               time.sleep(20)
+
+
+      def wait_attestation(name, timeout=RUN_TIMEOUT, release_slots=True):
+          """Follow a console attestation; return (status, log)."""
+          log = f"{LOG_DIR}/{name}.log"
+
+          def finished():
+              status = wsl.succeed(f"cat {log}.status 2>/dev/null || true").strip()
+              return int(status) if status else None
+
+          return follow(name, lambda: log, finished, timeout, release_slots)
 
 
       def attest(name, expect_ok=True):
@@ -471,15 +544,65 @@ pkgs.testers.runNixOSTest {
           start_attestation(name)
           status, log = wait_attestation(name)
           wall = time.monotonic() - started
-          timings, _ = phase_timings(log)
-          for seconds, line in timings:
-              print(f"TIMING {seconds:7.0f}s  {line}")
+          print_timings(log)
           print(f"{name}: exit {status}, wall {wall / 60:.1f} min")
           report_host()
-          results[name] = {"status": status, "wall": wall}
+          results[name] = {"status": status, "wall": wall, "log": log}
           if expect_ok:
               assert status == 0 and OK in log, f"{name}: attestation did not pass (exit {status})"
           return status, log
+
+
+      def result_line():
+          return wsl.succeed(f"cat {RESULT} 2>/dev/null || true").strip()
+
+
+      def apply_wsl():
+          """What `atyrode apply wsl` does to this machine: activate a generation
+          with switch-to-configuration (here the running one, as `test`)."""
+          wsl.succeed("/run/current-system/bin/switch-to-configuration test >&2")
+
+
+      def auto(name, trigger, expect):
+          """Trigger the attest-auto unit, follow its log to the final result line."""
+          started = time.monotonic()
+          before = result_line()
+          trigger()
+          seen = {}
+
+          def log_path():
+              match = re.search(r"; log: (\S+)$", result_line())
+              if match:
+                  seen["log"] = match.group(1)
+              return seen.get("log")
+
+          def finished():
+              line = result_line()
+              if line.startswith("attest: RUNNING") and "while-running" not in seen:
+                  # What the operator sees while the unit works, hold taken.
+                  out, err = status_lines("alex")
+                  if "Pool: DRAINING" in err or "Pool: OFF and HELD" in err:
+                      seen["while-running"] = (out, err)
+              return line if line != before and not line.startswith("attest: RUNNING") else None
+
+          line, log = follow(name, log_path, finished)
+          observed[name] = seen
+          wall = time.monotonic() - started
+          print_timings(log)
+          print(f"{name}: {line}; wall {wall / 60:.1f} min")
+          report_host()
+          results[name] = {"status": line.split(":")[1].split()[0], "wall": wall, "log": log}
+          assert re.fullmatch(expect, line), f"{name}: unexpected result line {line!r}"
+          if log:
+              assert log.rstrip().splitlines()[-1] == line, f"{name}: the log does not end with the result line"
+          return line, log
+
+
+      def status_lines(user="root"):
+          """ci-burst status: (stdout, stderr); as alex it goes through pkexec."""
+          run = "" if user == "root" else f"runuser -u {user} -- env -u SHELL "
+          out = wsl.succeed(f"{run}ci-burst status 2>/tmp/status.err").strip()
+          return out, wsl.succeed("cat /tmp/status.err").strip()
 
 
       def block_443(seconds, uids=(0,)):
@@ -519,9 +642,9 @@ pkgs.testers.runNixOSTest {
 
 
       def scenario_fetch_retry():
-          # No archive and a stalled registry for root: FETCH, RETRY, then success.
+          # No archive and a stalled registry for the fetch UID: FETCH, RETRY, then success.
           wsl.succeed("rm -rf ${storeDir}/images")
-          block_443(45)
+          block_443(45, uids=(FETCH_UID,))
           _, log = attest("fetch-retry")
           for marker in ("FETCH: ", "RETRY: fetch attempt 1 failed", "FETCHED: "):
               assert marker in log, f"fetch-retry: no {marker!r} line"
@@ -536,8 +659,7 @@ pkgs.testers.runNixOSTest {
           block_443_between(name, "PASS: slot 1 fresh restart", "FAIL: slot 2|PASS: slot 2 runner", 3600)
           status, log = wait_attestation(name)
           results[name] = {"status": status, "wall": time.monotonic() - started}
-          for seconds, line in phase_timings(log)[0]:
-              print(f"TIMING {seconds:7.0f}s  {line}")
+          print_timings(log)
           print(f"{name}: exit {status}")
           assert status != 0, "a blocked slot 2 checkout must fail the attestation"
           for marker in (
@@ -553,12 +675,235 @@ pkgs.testers.runNixOSTest {
           assert "RESUME: slot 1 already passed" in log, "slot2-resume: slot 1 was repeated"
 
 
+      def scenario_auto():
+          # A first apply: no receipt yet, pool off, no hold. One activation,
+          # nothing else: the unit attests by itself and leaves the pool off.
+          auto("auto-first", apply_wsl, r"attest: PASS at \S+ for /nix/store/\S+; pool off, as before")
+          wsl.fail(f"test -e {REQUEST}")
+          out, err = status_lines("alex")
+          assert out == OFF and err.startswith("attest: PASS at "), (out, err)
+          assert "Pool: OFF: no job runs on this PC." in err and "Last attestation: PASSED " in err, err
+          print(f"STATUS UNDER LOAD (after the three scenarios):\n{err}")
+          assert "Traffic today" in err and "Ceilings: " in err, err
+          # The pool is on (with slots that never contact GitHub) when an
+          # applied change invalidates the receipt; one more IPv4 rule that
+          # applies to the engine UID stands in for that change.
+          wsl.succeed("wsl-ci-rehearsal dummy-slots on")
+          wsl.succeed("ci-burst on >&2")
+          assert status_lines()[0] == ON3
+          wsl.succeed("ip -4 rule add priority 31000 fwmark 0x2a lookup main")
+          wsl.fail("ci-burst verification-status")
+          _, log = auto("auto-drain", apply_wsl, r"attest: PASS at \S+ for /nix/store/\S+; pool restored on \(3 slots\)")
+          assert "HOST: draining before attestation: WSL burst on: 3 active slots" in log
+          assert "Operator hold released; automatic starts are allowed." in log
+          out, err = status_lines("alex")
+          assert out == ON3 and "; pool restored on (3 slots)" in err, (out, err)
+          assert "Pool: ON: 3 of 3 slots running jobs for GitHub." in err, err
+          running = observed["auto-drain"].get("while-running")
+          assert running and ("the attestation after your last apply is draining" in running[1] or "an attestation is running now" in running[1]), running
+          print(f"WHILE IT RUNS, ci-burst status says:\n{running[1]}")
+          wsl.succeed("ci-burst verification-status >&2")
+          # An apply that changes nothing re-runs nothing.
+          auto("auto-unchanged", apply_wsl, r"attest: PASS at \S+ for /nix/store/\S+; receipt unchanged, nothing to re-run")
+          wsl.succeed("ci-burst off >&2")
+          wsl.succeed("wsl-ci-rehearsal dummy-slots off")
+          assert status_lines()[0] == OFF
+
+
+      def scenario_autofail():
+          # The failure path of an unattended apply, with the pool on: it
+          # drains, holds, fails inside slot 1 (the engine UID cannot reach
+          # github.com), and stays off and held with a message where the
+          # operator will look: `ci-burst status` and the next terminal.
+          if wsl.execute("ci-burst verification-status >/dev/null 2>&1")[0] != 0:
+              attest("autofail-first")
+          wsl.succeed("wsl-ci-rehearsal dummy-slots on")
+          wsl.succeed("ci-burst on >&2")
+          assert status_lines()[0] == ON3
+          wsl.succeed("ip -4 rule add priority 31001 fwmark 0x2b lookup main")
+          block_443(0, uids=(ENGINE_UID,))
+          line, log = auto("auto-fail", apply_wsl, r"attest: FAIL at \S+: .*; log: \S+")
+          assert "HOST: draining before attestation: WSL burst on: 3 active slots" in log
+          assert "DIAG slot 1" in log and "HOST: failed attestation slot 1 was cleaned up" in log
+          out, err = status_lines("alex")
+          assert out == "WSL burst off: 0 active slots; operator hold=yes; configured slots=0", out
+          assert err.splitlines()[0] == line, err
+          assert "Pool: OFF and HELD: no job runs on this PC." in err and "the last attestation FAILED" in err, err
+          wsl.fail("systemctl is-active --quiet myparcelle-ci-wsl-slot@1.service")
+          # No way back on until an attestation passes, for alex or anyone.
+          wsl.fail("runuser -u alex -- env -u SHELL ci-burst on")
+          # Where he will see it: the next terminal he opens.
+          shown = wsl.succeed("runuser -l alex -c 'bash -ic true' 2>&1")
+          print(f"NEXT TERMINAL SHOWS:\n{shown}")
+          assert "the attestation after your last apply FAILED" in shown and "OFF and HELD" in shown
+          # Fix the cause; the console attestation clears the hold the unit left.
+          unblock_443()
+          attest("autofail-recover")
+          wsl.fail("test -e /var/lib/myparcelle-ci-wsl.notice")
+          out, err = status_lines("alex")
+          assert out == OFF and "PASSED" in err, (out, err)
+          wsl.succeed("wsl-ci-rehearsal dummy-slots off")
+          wsl.succeed("ip -4 rule del priority 31001 fwmark 0x2b lookup main")
+
+
+      def scenario_no_interop():
+          # No Windows session: the unit fails closed and keeps the request.
+          wsl.succeed("touch /run/wsl-rehearsal-no-interop")
+          auto("no-interop", apply_wsl, re.escape(WAITING))
+          wsl.succeed(f"test -s {REQUEST}")
+          out, err = status_lines("alex")
+          assert out == OFF and err.splitlines()[0] == WAITING, (out, err)
+          assert "waiting for a Windows session" in wsl.succeed("cat /var/lib/myparcelle-ci-wsl.notice")
+          # The next Windows logon runs the At-log-on task, as root without a
+          # terminal: wsl.exe -d atyrode-nixos -u root --exec ci-burst resume.
+          wsl.succeed("rm /run/wsl-rehearsal-no-interop")
+
+          def logon():
+              wsl.succeed("systemd-run --quiet --collect --unit=wsl-rehearsal-logon /run/current-system/sw/bin/ci-burst resume")
+
+          auto("logon-retry", logon, r"attest: PASS at \S+ for /nix/store/\S+; pool off, as before")
+          wsl.fail(f"test -e {REQUEST}")
+          wsl.succeed("systemctl is-active wsl-rehearsal-logon.service")
+          wsl.succeed("systemctl stop wsl-rehearsal-logon.service")
+          assert status_lines("alex")[0] == OFF
+
+
+      CURL = "curl -q --noproxy '*' -sS -o /dev/null --max-time 300 -w '%{size_download} %{size_upload} %{time_total}\\n'"
+      DOWN = "https://speed.cloudflare.com/__down?bytes=50000000"
+      UP = "https://speed.cloudflare.com/__up"
+
+
+      def rate(output):
+          down, up, seconds = output.split()[-3:]
+          return (float(down) + float(up)) / float(seconds), float(down) + float(up)
+
+      def slot_run(slot, command):
+          """Run COMMAND in slot SLOT's engine; show its output and errors either way."""
+          status, output = wsl.execute(f"wsl-ci-rehearsal slot-run {slot} {shlex.quote(command)} 2>&1")
+          print(f"slot-run {slot} (exit {status}): {output.strip()}")
+          assert status == 0, f"slot-run {slot} failed"
+          return output
+
+      def pool_counters():
+          """The host guard's byte counters: arrived and dropped, each way."""
+          listing = json.loads(wsl.succeed("nft -j list counters table inet myparcelle_ci_wsl"))
+          return {
+              item["counter"]["name"]: item["counter"]["bytes"]
+              for item in listing["nftables"]
+              if "counter" in item and item["counter"]["name"].startswith("pool_")
+          }
+
+      def concurrent(jobs):
+          """Run shell JOBS (name -> command line) at once on the guest; return
+          (wall seconds, counter deltas, name -> output) with exit codes checked."""
+          lines = ["#!/bin/sh", "cd /tmp"]
+          for name, command in jobs.items():
+              lines.append(f"( {command} >/tmp/bw.{name} 2>&1; echo $? >/tmp/bw.{name}.status ) &")
+          lines.append("wait")
+          # A script file, not an inline `&`: the driver's shell does not wait
+          # for background jobs started on its own command line.
+          wsl.succeed("rm -f /tmp/bw.*")
+          wsl.succeed("cat >/tmp/bw-run.sh <<'WSL_CI_EOF'\n" + "\n".join(lines) + "\nWSL_CI_EOF")
+          before = pool_counters()
+          started = time.monotonic()
+          wsl.succeed("sh /tmp/bw-run.sh")
+          wall = time.monotonic() - started
+          after = pool_counters()
+          outputs = {}
+          for name in jobs:
+              status = wsl.succeed(f"cat /tmp/bw.{name}.status").strip()
+              outputs[name] = wsl.succeed(f"cat /tmp/bw.{name}")
+              print(f"BANDWIDTH job {name}: exit {status}: {outputs[name].strip()[-300:]}")
+              assert status == "0", f"bandwidth job {name} failed"
+          return wall, {k: after[k] - before[k] for k in after}, outputs
+
+      def scenario_bandwidth():
+          if not any("FETCHED: " in r.get("log", "") for r in results.values()):
+              attest("bandwidth-cold")
+          limit = CAP * 1.1
+          up_limit = UP_CAP * 1.1
+          mbit = lambda value: f"{value * 8 / 1e6:.1f} Mbit/s"
+          # Without the guard (root is not limited) the line is much faster,
+          # so a rate at the cap below is the guard's doing.
+          baseline, _ = rate(wsl.succeed(f"{CURL} {DOWN}"))
+          print(f"BANDWIDTH: root (unlimited) {mbit(baseline)}; download ceiling {mbit(CAP)}, upload ceiling {mbit(UP_CAP)}")
+          assert baseline > 2 * CAP, "the rehearsal network is too slow to show the cap"
+          # The one-time image fetch, from its own FETCH/FETCHED lines.
+          for r in results.values():
+              rows = phase_timings(r.get("log", ""))[1]
+              for i, (stamp, line) in enumerate(rows):
+                  match = re.match(r"FETCHED: (\S+)@sha256:([0-9a-f]+) ", line)
+                  if not match:
+                      continue
+                  begun = min(s for s, l in rows[:i] if l.startswith(f"FETCH: {match.group(1)}@"))
+                  size = int(wsl.succeed(f"du -sb {STORE}/images/{match.group(2)} | cut -f1"))
+                  fetched = size / max(stamp - begun, 1)
+                  print(f"BANDWIDTH: skopeo fetch {match.group(1)}: {size / 1e6:.0f} MB at {mbit(fetched)}")
+                  assert size < 20e6 or fetched <= limit, "the image fetch exceeded the bandwidth cap"
+          # Three real slot engines, as three busy slots would run.
+          wsl.succeed("for n in 1 2 3; do wsl-ci-rehearsal slot-engine start $n >/tmp/bw.engine.$n 2>&1 & done; wait")
+          upload = "head -c 20000000 /dev/zero | " + f"{CURL} --data-binary @- {UP}"
+          fetch_down = f"setpriv --reuid={FETCH_UID} --regid={FETCH_UID} --clear-groups {CURL} {DOWN}"
+          # 1. Three slots downloading at once: one shared ceiling.
+          wall, delta, out = concurrent({
+              f"down{n}": f"wsl-ci-rehearsal slot-run {n} {shlex.quote(CURL + ' ' + DOWN)}" for n in (1, 2, 3)
+          })
+          got = sum(rate(o)[1] for o in out.values())
+          print(
+              f"BANDWIDTH: three slots downloading: {got / 1e6:.0f} MB in {wall:.0f} s = {mbit(got / wall)} delivered; "
+              f"{mbit(delta['pool_down'] / wall)} delivered, counted after the ceiling, {mbit(delta['pool_down_dropped'] / wall)} of it dropped by the ceiling"
+          )
+          assert delta["pool_down"] / wall <= limit * 1.1, f"the status counter reports {mbit(delta['pool_down'] / wall)} against a {mbit(CAP)} ceiling"
+          assert got / wall <= limit, "three slots together exceeded the download ceiling"
+          assert got >= 100e6, "three slots did not download enough to show the ceiling"
+          # 2. Three slots uploading at once.
+          wall, delta, out = concurrent({
+              f"up{n}": f"wsl-ci-rehearsal slot-run {n} {shlex.quote(upload)}" for n in (1, 2, 3)
+          })
+          sent = sum(float(o.split()[-2]) for o in out.values())
+          print(
+              f"BANDWIDTH: three slots uploading: {sent / 1e6:.0f} MB in {wall:.0f} s = {mbit(sent / wall)} delivered; "
+              f"{mbit(delta['pool_up'] / wall)} delivered, counted after the ceiling, {mbit(delta['pool_up_dropped'] / wall)} of it dropped by the ceiling"
+          )
+          assert delta["pool_up"] / wall <= up_limit * 1.1, f"the status counter reports {mbit(delta['pool_up'] / wall)} against a {mbit(UP_CAP)} ceiling"
+          assert sent / wall <= up_limit, "three slots together exceeded the upload ceiling"
+          assert sent >= 50e6, "three slots did not upload enough to show the ceiling"
+          # 3. Everything at once: three slots down and up, plus the fetch UID.
+          jobs = {f"mixed{n}": f"wsl-ci-rehearsal slot-run {n} {shlex.quote(CURL + ' ' + DOWN + ' & ' + upload + ' & wait')}" for n in (1, 2, 3)}
+          jobs["fetch"] = fetch_down
+          wall, delta, out = concurrent(jobs)
+          down_total = sum(float(line.split()[-3]) for o in out.values() for line in o.splitlines() if re.fullmatch(r"\d+ \d+ [\d.]+", line.strip()))
+          up_total = sum(float(line.split()[-2]) for o in out.values() for line in o.splitlines() if re.fullmatch(r"\d+ \d+ [\d.]+", line.strip()))
+          print(
+              f"BANDWIDTH: everything at once: down {mbit(down_total / wall)}, up {mbit(up_total / wall)} delivered "
+              f"in {wall:.0f} s; counted down {mbit(delta['pool_down'] / wall)}, up {mbit(delta['pool_up'] / wall)}"
+          )
+          assert delta["pool_down"] / wall <= limit * 1.1 and delta["pool_up"] / wall <= up_limit * 1.1, "the guard's own counters exceed a ceiling"
+          assert down_total / wall <= limit and up_total / wall <= up_limit, "slots and the fetch together exceeded a ceiling"
+          assert down_total + up_total >= 150e6, "too little traffic to show the ceilings"
+          for n in (1, 2, 3):
+              wsl.succeed(f"wsl-ci-rehearsal slot-engine stop {n}")
+              wsl.succeed(f"wsl-ci-rehearsal release-slot {n}")
+          # The day's traffic is banked and reported in plain words.
+          wsl.succeed("ci-burst traffic-sample")
+          out, err = status_lines("alex")
+          print(err)
+          today = wsl.succeed(f"cat {STORE}/traffic/$(date +%F)").split()
+          assert int(today[0]) >= down_total and int(today[2]) >= up_total, f"the ledger lost traffic: {today}"
+          print(f"STATUS UNDER LOAD (after the three scenarios):\n{err}")
+          assert "Traffic today" in err and "Ceilings: ${toString nodes.wsl.services.myparcelle-ci-wsl.bandwidthMbit} Mbit/s down, ${toString nodes.wsl.services.myparcelle-ci-wsl.uploadMbit} Mbit/s up" in err
+
+
       scenarios = {
           "cold": scenario_cold,
           "warm": scenario_warm,
           "held": scenario_held,
           "fetch-retry": scenario_fetch_retry,
           "slot2-fault": scenario_slot2_fault,
+          "auto": scenario_auto,
+          "autofail": scenario_autofail,
+          "bandwidth": scenario_bandwidth,
+          "no-interop": scenario_no_interop,
       }
 
       start_all()
@@ -573,13 +918,16 @@ pkgs.testers.runNixOSTest {
       wsl.wait_until_succeeds("curl -fsS --max-time 5 http://${nodes.win.networking.primaryIPAddress}:${toString port}/counts", timeout=300)
       wsl.succeed("curl -fsS --max-time 5 -g 'http://[${windows6}%eth0]:${toString port}/counts'")
       wsl.succeed("ci-burst status | grep -F 'WSL burst off: 0 active slots'")
+      # Boot activation is not an apply: no request, nothing attested.
+      wsl.fail(f"test -e {REQUEST}")
+      assert result_line() == ""
       # The uplink facts attest.sh derives its native canary inputs from.
       print(wsl.succeed("ip -4 -j route get ${builtins.head wslAddress.publicResolvers}; ip -6 -j address show dev eth0 scope link; ip -br addr"))
       sample_host()
       for scenario in SCENARIOS:
           scenarios[scenario]()
       for name, result in results.items():
-          print(f"RESULT {name}: exit {result['status']} in {result['wall'] / 60:.1f} min")
+          print(f"RESULT {name}: {result['status']} in {result['wall'] / 60:.1f} min")
       report_host()
     '';
 }

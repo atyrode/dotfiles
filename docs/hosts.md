@@ -410,31 +410,111 @@ Enrollment is separate from operator API credentials; see
 
 ## WSL CI: apply and attest
 
-To update and attest the WSL CI pool, first drain it if it is on. Run these
-commands in the managed WSL console:
+To update the WSL CI pool, apply a reviewed, merged revision in the managed
+WSL console. Paste this once, with the merge commit in place of
+`<merged commit SHA>`; it asks for the sudo password once, at the start, holds
+the pool, applies the revision and returns. Nothing else is needed, and
+nothing has to stay open:
 
 ```sh
-atyrode apply wsl
-sudo ci-burst attest
+bash -c 'ka=; fail(){ [ -z "$ka" ] || kill "$ka" 2>/dev/null; echo; echo "WSL CI: STOPPED at $1. $2"; exit 1; }; sudo -v || fail "sudo" "Nothing was changed."; (while sleep 50; do sudo -n -v || exit; done) & ka=$!; sudo ci-burst off --hold || fail "ci-burst off --hold" "Nothing was applied."; before=$(readlink -f /run/current-system); atyrode apply wsl --ref <merged commit SHA> </dev/null; s=$?; [ "$(readlink -f /run/current-system)" != "$before" ] || fail "atyrode apply (exit $s)" "Nothing was activated and the pool is held OFF. Fix it and paste again, or lift the hold: sudo ci-burst release"; kill "$ka"; echo; echo "WSL CI: APPLIED (apply exit $s). The attestation now runs by itself, with no password and nothing to watch: ci-burst status says how it is going, and a failure is shown in your next terminal."'
 ```
 
-Attest on first enrolment and whenever `ci-burst` says the isolation receipt
-is missing or stale. An ordinary `atyrode apply wsl` does not itself require a
-new attestation. Changes to the runner or DinD image, the verifier, the
-sandbox or resource limits, the host kernel, or the worker's network policy
-or routes can invalidate the receipt. A pass authorizes up to three isolated
-slots under that policy; it does not start any jobs.
+`ci-burst off --hold` waits for running jobs to finish first (it is the drain)
+and `atyrode apply wsl` refuses while the pool is on, which is why the line
+holds the pool before applying. The apply's one question ("Apply these
+declared settings?") is skipped (`</dev/null`); those settings are offered
+again at the next ordinary apply. From a normal, non-Administrator terminal
+Windows does not ask to elevate; the tunnel and osquery are reported as "not
+checked". A pool that was already off and unheld needs only
+`atyrode apply wsl --ref <merged commit SHA>`: the unit takes its own hold.
 
-Attestation needs Linux `sudo`, not a separate Windows Administrator
-elevation. It uses the current Windows session's WSL interop; inability to
-start or inspect the native canaries fails the check. Apply has its own
+**Authorization.** Applying a reviewed, merged revision on the local console
+is the operator's authorisation to run the attestation and to clear only an
+unchanged hold present at start. Nothing else can start it: only NixOS
+activation of a switch (`NIXOS_ACTION=switch` or `test`, which `atyrode
+apply` runs) writes the root-only request
+`/var/lib/myparcelle-ci-wsl/attest-request`, naming the generation it
+activated. Boot activation, `--dry-run` and `--plan` never do. The CI, fetch
+and remote-toggle identities can neither start the
+`myparcelle-ci-wsl-attest-auto` unit (no polkit grant) nor write the request;
+each attestation re-checks both.
+
+**What runs by itself.** After the apply has finished (the unit waits for its
+activation lease), the `myparcelle-ci-wsl-attest-auto` unit compares the
+installed isolation receipt with the new policy. If it still matches, nothing
+is re-run. Otherwise, with no terminal and no sudo prompt, it:
+
+1. drains the pool if it is on, as `ci-burst off --hold` does, remembering
+   that it was on (an operator hold already in place is kept as it is);
+2. runs the three-slot attestation, logging to
+   `/var/lib/myparcelle-ci-wsl/attest-logs/<UTC time>.log` (the last ten
+   are kept);
+3. on a pass, releases only the hold it took itself or an unchanged hold
+   present when it started (a hold set or reasserted during the run is never
+   cleared), then turns the pool back on if it was on;
+4. on a failure, leaves the pool off and held and keeps the log.
+
+The outcome is the last line of the log and the second line of
+`ci-burst status` (on stderr; the dev-01 controller reads only the first):
+
+| Line | Meaning |
+| --- | --- |
+| `attest: RUNNING since <time> for <generation>; log: <path>` | in progress |
+| `attest: PASS at <time> for <generation>; pool off, as before` | attested; the pool was off and stays off; automatic starts are allowed |
+| `attest: PASS at <time> for <generation>; pool restored on (3 slots)` | attested and the pool is back on |
+| `attest: PASS at <time> for <generation>; operator hold set or changed during the run is kept; pool stays off` | attested; release the hold yourself when you want |
+| `attest: PASS at <time> for <generation>; receipt unchanged, nothing to re-run` | the apply did not touch the attested policy |
+| `attest: FAIL at <time>: <phase>: <reason>; log: <path>` | pool off and held; see below |
+| `attest: WAITING: no Windows session/WSL interop; will retry at next Windows logon` | no attestation ran and nothing changed |
+| `attest: PASS at <time> for <generation> (local console)` | a manual `sudo ci-burst attest` passed |
+
+**Seeing how it is going.** One command, no sudo:
+
+```sh
+ci-burst status
+```
+
+prints, after its machine-readable first line, the pool as plain words:
+on, off, held or draining, and why; the last attestation (passed or failed,
+how long ago, for which revision); the day's download and upload; and the
+two ceilings. A failed (or waiting) post-apply attestation is also shown at
+the top of the next terminal opened in the managed WSL distribution, from
+`/var/lib/myparcelle-ci-wsl.notice` (world-readable, two plain lines, no
+secret; it disappears when an attestation passes). The pool is then off and
+held until `sudo ci-burst attest --release-hold` passes. Nothing is sent to
+Windows or to GitHub: if the PC is on and nobody opens a terminal, the pool
+simply stays off, which is also what the controller sees.
+
+The native canaries need the Windows session through WSL interop. The unit
+has no `WSL_INTEROP`, so `/init` uses the distribution's own interop server,
+as the disk guard's unit does. If no Windows executable can run (no Windows
+session, or a lost interop channel), the unit fails closed with `WAITING` and
+keeps the request. The [At-log-on task](system-boundary.md#windows-and-nixos-wsl)
+(`ci-burst resume`) starts it again at the next Windows sign-in, as does the
+next boot of the distribution. That task also keeps the distribution running
+while the attestation takes its few minutes; closing the last WSL terminal
+without it can stop the run, which then fails and leaves the pool held.
+
+**Doing it by hand.** `sudo ci-burst attest` still works in the managed
+console and leaves burst off and the hold in place. Only if you authorize
+clearing **any unchanged hold present at the start**, or the hold created by
+this run, use `sudo ci-burst attest --release-hold`. The command cannot tell
+who originally set a hold; one set or reasserted during the run is never
+cleared. Wait for the final `OK` and confirm `operator hold=no` before
+enabling automatic starts. A manual pass also satisfies a pending post-apply
+request.
+
+Attest on first enrolment and whenever `ci-burst` says the isolation receipt
+is missing or stale. Changes to the runner or DinD image, the verifier, the
+sandbox or resource limits, the bandwidth guard, the host kernel, or the
+worker's network policy or routes invalidate the receipt. A pass authorizes up
+to three isolated slots under that policy; it does not start any jobs. A
+change that does not reach WSL through an apply (a new WSL kernel from
+Windows Update, a different WSL NAT subnet) also stales the receipt, but
+requests nothing: attest by hand, or apply. Attestation needs Linux root, not
+a separate Windows Administrator elevation; apply has its own
 [Windows elevation rules](system-boundary.md#windows-and-nixos-wsl).
-Attestation leaves burst off and the operator hold in place. Only if you
-authorize clearing **any unchanged hold present at the start**, or the hold
-created by this run, use `sudo ci-burst attest --release-hold` for step two.
-The command cannot tell who originally set a hold; one set or reasserted
-during the run is never cleared. Wait for the final `OK` and confirm
-`operator hold=no` before enabling automatic starts.
 
 **Images.** Only attestation fetches: each pinned runner and DinD image is
 fetched once per machine, by digest, one layer at a time, into a root-only
@@ -445,14 +525,36 @@ against the pin; no slot contacts a registry for these images. If the archive
 is missing or no longer verifies, a CI slot stops without restarting and
 `journalctl -u 'myparcelle-ci-wsl-slot@*'` says to attest again; the next
 attestation replaces the archive (`HOST: removed the archive ...`). A new
-pin is fetched once and the old archive pruned.
+pin is fetched once and the old archive pruned. The fetch runs as its own
+unprivileged UID (`myparcelle-ci-wsl-fetch`), never as root; root copies the
+result into the archive and only then verifies it.
+
+**Bandwidth.** Two ceilings cover everything the pool sends or receives, per
+direction and for all slots together: `services.myparcelle-ci-wsl.bandwidthMbit`
+(download, default 40) and `services.myparcelle-ci-wsl.uploadMbit` (upload,
+default 10). "Everything" is the one-time image fetch and every job of every
+slot: its own pulls, package installs, checkouts, artifacts, logs and cache
+saves. The guest's nft table marks every connection of the engine UID
+(rootless Docker's network helper, so all three slots) and of the fetch UID;
+one token bucket per direction drops traffic above its ceiling, so TCP
+senders slow down to it. The ceilings are enforced by the host, not by the
+jobs: a job cannot change them, and three busy slots share one bucket however
+many connections they open. Downloads are policed where they arrive, so a
+short burst can exceed the ceiling on the line before the sender backs off;
+the table counts both what arrived and what it dropped (`ci-burst status`
+reports the day's totals). The largest artifact and cache seen in a month of
+the repository's runs are 23 MB and 20 MB, so 10 Mbit/s sends a job's upload
+in well under a minute. Both ceilings are part of the attested policy:
+changing either invalidates the receipt, which the next apply re-attests. A
+first fetch of new images is slower for them.
 
 **On failure**, keep the timestamped receipt, including any `DIAG slot`
 block, the `HOST:` cleanup line and the final `FAIL`. A failed run does not
 arm the pool, keeps the operator hold, and cleans up the slot it owned. The
 next run removes anything it could not clean. For a transient failure
 (registry or network timeout), simply run the same command again; no apply
-is needed:
+is needed. After a failed post-apply run this releases the hold it left once
+it passes:
 
 ```sh
 sudo ci-burst attest --release-hold
@@ -465,14 +567,41 @@ re-proves every slot. A failure that repeats with the same `FAIL` is not
 transient: report the receipt instead of retrying.
 Attestation refuses to stop resources it does not own.
 
+**Speed.** The verifier probes every canary and protocol at once, in the
+host checks and in each slot's runner and privileged DinD. Each canary keeps
+its own verdict: the listeners count per canary, and on the host the deny
+chain counts every denied packet per destination address, protocol and port
+(`denied4`/`denied6` sets, diagnostic only), so a host denial is still
+attributed to its canary. The slots are attested in two phases. Phase 1
+prepares all three at once: a fresh engine, both archives loaded, the nested
+engine seeded, the verifier started, the resource checks; it sends no canary
+packet, and a failure in it is attributed by the failing slot's own process
+and output (every other line is tagged `slot N:`; the slot's engine, cleanup
+and `DIAG` are its own). Phase 2 probes the slots one after another (canary
+traffic, crash suppression, clean restart): the slots share the engine UID
+and the NAT source address, so a canary hit is attributed to a slot only
+because exactly one slot sends canary traffic at a time. Phase 2 never
+starts before every slot is prepared, and each proven slot is recorded for
+resumption as before. Each phase is timed in the log (`TIME:` lines).
+
 **Rehearsal.** The `WSL CI rehearsal` workflow runs this attestation on the
 real module in two KVM guests on a GitHub-hosted runner, with real Docker,
-the fetched-once archive and synthetic canaries: two clean runs, a stalled
-registry during the fetch, and a failure inside slot 2 followed by a resume.
-It runs on changes to the WSL CI module and on manual dispatch, outside
-`ci-gate`. It cannot cover VSOCK and Windows interop, the real Windows
-listeners and firewall, WSL NAT and the Hyper-V switch, the native disk
-probe, or the WSL kernel.
+the fetched-once archive and synthetic canaries: clean runs (cold, warm, and
+from the operator's own held starting state), a stalled registry during the
+fetch, a failure inside slot 2 followed by a resume; the post-apply unit
+triggered by `switch-to-configuration` (pool off; pool on with a stale
+receipt: drain, attest, hold released, pool restored; an unchanged apply); its
+failure path (the pool on, a slot that cannot reach github.com: the pool
+stays off and held, `ci-burst status` and the next terminal say so, the pool
+cannot be switched on, and a console attestation recovers); no Windows interop
+(`WAITING`, then the logon retry passes); and the bandwidth ceilings measured
+from three real slot engines downloading and uploading at once, with the
+image fetch. It runs on pull requests touching the WSL CI module, whatever
+their base, and on manual dispatch, outside `ci-gate`. It cannot cover VSOCK,
+real Windows interop from a root unit under a locked or absent Windows
+session, the real Windows listeners and firewall, WSL NAT and the Hyper-V
+switch, the native disk probe, the operator's line, or the WSL kernel (in
+particular whether its nft supports the shared limits and counters).
 
 The full Home Manager, nix-darwin, NixOS-WSL, and Windows ownership model is
 documented in [Home Manager and system boundary](system-boundary.md).

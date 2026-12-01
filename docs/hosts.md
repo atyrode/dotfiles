@@ -528,7 +528,10 @@ is missing or no longer verifies, a CI slot stops without restarting and
 attestation replaces the archive (`HOST: removed the archive ...`). A new
 pin is fetched once and the old archive pruned. The fetch runs as its own
 unprivileged UID (`myparcelle-ci-wsl-fetch`), never as root; root copies the
-result into the archive and only then verifies it.
+result into the archive and only then verifies it. The fetch has the slots' destination
+denies (LAN, fleet, metadata) and resolves through the slots' public resolvers,
+so a network that blocks public DNS breaks the fetch, as it already breaks the
+slots.
 
 **Bandwidth.** Two ceilings cover everything the pool sends or receives, per
 direction and for all slots together: `services.myparcelle-ci-wsl.bandwidthMbit`

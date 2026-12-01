@@ -1115,6 +1115,67 @@ pkgs.runCommand "check-atyrode-apply"
         grep -F 'fleet-osquery: degraded — system/org.nixos.osqueryd is not active; Fleet enrollment secret at /run/secrets/vars/fleet-osquery/enroll-secret: present' >/dev/null
     )
 
+    # The agent resource guard's visibility surface (#955): read-only, from the
+    # user journal and /proc/meminfo. Stops over a fixed threshold are degraded,
+    # the swap state is always reported, and an unreadable journal is never
+    # mistaken for zero stops.
+    (
+      export XDG_CONFIG_HOME="$TMPDIR/guard-config"
+      export ATYRODE_JOURNALCTL="$TMPDIR/bin/guard-journalctl"
+      export _ATYRODE_TEST_MEMINFO="$TMPDIR/guard-meminfo"
+      export ATYRODE_HOST=fixture-nixos guard_journal=stops guard_stops=0
+      cat > "$ATYRODE_JOURNALCTL" <<'EOF'
+    #!${pkgs.runtimeShell}
+    [[ "$*" == "--user -u atyrode-earlyoom.service --since 24 hours ago -o cat --no-pager" ]] || exit 64
+    case "$guard_journal" in
+      denied) printf 'No journal files were opened due to insufficient permissions.\n'; exit 0 ;;
+      failed) printf 'Failed to open journal\n' >&2; exit 1 ;;
+    esac
+    i=0
+    while [[ "$i" -lt "$guard_stops" ]]; do
+      printf 'low memory! at or below SIGTERM limits: mem 15.00%%, swap 20.00%%\n'
+      printf 'sending SIGTERM to process %s uid 1000 "node": oom_score 1158, oom_score_adj 200, VmRSS 2796 MiB, cmdline "node x"\n' "$i"
+      printf 'kill_release: pid=%s: process_mrelease pidfd=4 success\n' "$i"
+      i=$((i + 1))
+    done
+    EOF
+      chmod +x "$ATYRODE_JOURNALCTL"
+      printf 'SwapTotal:             0 kB\nSwapFree:              0 kB\n' > "$_ATYRODE_TEST_MEMINFO"
+      guard_probe() { # status code stops-or-null summary-fragment
+        atyrode doctor provisioning --json > "$TMPDIR/guard.json" 2> "$TMPDIR/guard.err" ||
+          { echo "memory-guard: doctor failed" >&2; cat "$TMPDIR/guard.err" >&2; exit 1; }
+        jq -e --arg status "$1" --arg code "$2" --arg stops "$3" --arg fragment "$4" '
+          any(.surfaces[]; .id == "memory-guard" and .status == $status
+            and (.code // "") == $code and .declinable == false and .command == ""
+            and (if $stops == "null" then .stopsLast24Hours == null
+                 else .stopsLast24Hours == ($stops | tonumber) end)
+            and .stopThreshold == 10 and (.summary | contains($fragment)))
+        ' "$TMPDIR/guard.json" >/dev/null ||
+          { echo "memory-guard did not match $1/$2/$3/$4" >&2; cat "$TMPDIR/guard.json" >&2; exit 1; }
+      }
+      # No guard unit: nothing to report, and the journal is never consulted.
+      guard_probe not-applicable guard-not-installed null 'runs no agent resource guard'
+      mkdir -p "$XDG_CONFIG_HOME/systemd/user"
+      : > "$XDG_CONFIG_HOME/systemd/user/atyrode-earlyoom.service"
+      guard_probe ok "" 0 'ended 0 processes in the last 24 hours (threshold 10); no swap'
+      guard_stops=10 guard_probe ok "" 10 'ended 10 processes'
+      guard_stops=11 guard_probe degraded guard-stopping-work 11 'ended 11 processes in the last 24 hours (more than 10); no swap'
+      jq -e '.surfaces[] | select(.id == "memory-guard")
+        | .remediation | contains("journalctl --user -u atyrode-earlyoom.service")
+          and contains("no swap, so the guard acts on the memory floor alone")' "$TMPDIR/guard.json" >/dev/null
+      printf 'SwapTotal:       8388608 kB\nSwapFree:        6291456 kB\n' > "$_ATYRODE_TEST_MEMINFO"
+      guard_stops=11 guard_probe degraded guard-stopping-work 11 'swap 8.0 GiB, 25% used'
+      jq -e '.surfaces[] | select(.id == "memory-guard")
+        | .swapKiB == {total: 8388608, free: 6291456}
+          and (.remediation | contains("no swap") | not)' "$TMPDIR/guard.json" >/dev/null
+      guard_stops=3 guard_probe ok "" 3 'swap 8.0 GiB, 25% used'
+      guard_journal=denied guard_probe degraded journal-unavailable null 'could not be counted'
+      guard_journal=failed guard_probe degraded journal-unavailable null 'could not be counted'
+      # The text report carries the same verdict.
+      guard_stops=11 atyrode doctor provisioning |
+        grep -F 'memory-guard: degraded — the guard ended 11 processes in the last 24 hours (more than 10); swap 8.0 GiB, 25% used' >/dev/null
+    )
+
     # The Git identity is a clan var: on a portable profile it is not
     # applicable, and apply neither offers nor asks anything about it.
     atyrode apply --repo "$HOME/nix-dotfiles" >/dev/null 2>"$TMPDIR/git-identity-quiet.err" ||

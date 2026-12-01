@@ -435,7 +435,10 @@ let
   // lib.optionalAttrs isLinux {
     # The resource guard evaluates the Linux module branch (earlyoom is a
     # Linux-only package), so it exists on Linux systems only.
-    resource-guard = import ./atyrode/agent-resource-guard.nix { inherit lib pkgs; };
+    resource-guard = import ./atyrode/agent-resource-guard.nix {
+      inherit lib pkgs;
+      nixosConfigs = canonicalNixosConfigs;
+    };
     portable-profile-contract = import ./fleet/portable-profile-contract.nix {
       inherit
         lib

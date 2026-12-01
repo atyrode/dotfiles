@@ -1478,11 +1478,89 @@ doctor_osquery_surface() {
       enrollmentSecret:(if $secret == "" then null else $secret end)}'
 }
 
+# The agent resource guard (user-level earlyoom, #955) ends a process each
+# time it acts, and every stop is a type-check, build or test someone must
+# notice and rerun; tools report it misleadingly (`nix build` prints "error:
+# interrupted by the user"). A guard that acts is a symptom of memory pressure,
+# so the count over the last day is the observable. The threshold sits above
+# an isolated incident (a burst of retries after one heavy step is a handful of
+# stops) and far below what the unguarded condition produced (480 and 1,877 a
+# day measured on dev-01), so a healthy machine reports ok and a recurring one
+# does not. Read-only: the user journal and /proc/meminfo, nothing else.
+memory_guard_stop_threshold=10
+
+memory_guard_swap() { # prints "<SwapTotal kiB> <SwapFree kiB>"
+  local meminfo=/proc/meminfo
+  if [[ "$test_hooks" == 1 && -n "${_ATYRODE_TEST_MEMINFO:-}" ]]; then
+    meminfo="$_ATYRODE_TEST_MEMINFO"
+  fi
+  awk '/^SwapTotal:/ { total = $2 } /^SwapFree:/ { free = $2 }
+    END { if (total == "" || free == "") exit 1; print total, free }' "$meminfo" 2>/dev/null
+}
+
+memory_guard_stops() { # prints the number of stops in the last 24 hours
+  local journalctl output
+  journalctl="$(optional_host_command ATYRODE_JOURNALCTL journalctl)" || return 1
+  output="$(LC_ALL=C "$journalctl" --user -u atyrode-earlyoom.service \
+    --since '24 hours ago' -o cat --no-pager 2>&1)" || return 1
+  # An unreadable journal still exits 0 with a notice and no entries; zero
+  # would then be a false "ok".
+  [[ "$output" != *'No journal files were opened'* ]] || return 1
+  grep -Ec '^sending SIG(TERM|KILL) to process ' <<<"$output" || true
+}
+
+doctor_memory_guard_surface() {
+  local unit_file stops="" swap="" swap_total swap_free swap_text status code summary remediation=""
+
+  unit_file="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/atyrode-earlyoom.service"
+  if [[ ! -e "$unit_file" ]]; then
+    status=not-applicable code=guard-not-installed
+    summary="this machine runs no agent resource guard (atyrode-earlyoom user service)"
+  else
+    stops="$(memory_guard_stops)" || stops=""
+    swap="$(memory_guard_swap)" || swap=""
+    if [[ -z "$swap" ]]; then
+      swap_text="swap unknown"
+    else
+      read -r swap_total swap_free <<<"$swap"
+      if ((swap_total == 0)); then
+        swap_text="no swap"
+      else
+        swap_text="$(awk -v t="$swap_total" -v f="$swap_free" \
+          'BEGIN { printf "swap %.1f GiB, %d%% used", t / 1048576, (t - f) * 100 / t }')"
+      fi
+    fi
+    if [[ -z "$stops" ]]; then
+      status=degraded code=journal-unavailable
+      summary="the guard's stops in the last 24 hours could not be counted (user journal unreadable); $swap_text"
+      remediation="journalctl --user -u atyrode-earlyoom.service --since '24 hours ago'"
+    elif ((stops > memory_guard_stop_threshold)); then
+      status=degraded code=guard-stopping-work
+      summary="the guard ended $stops processes in the last 24 hours (more than $memory_guard_stop_threshold); $swap_text"
+      remediation="journalctl --user -u atyrode-earlyoom.service; free -m; cat /proc/pressure/memory; see docs/hosts.md#memory-pressure-on-dev-01"
+      [[ "$swap_text" != 'no swap' ]] ||
+        remediation+="; this host has no swap, so the guard acts on the memory floor alone"
+    else
+      status=ok code=""
+      summary="the guard ended $stops processes in the last 24 hours (threshold $memory_guard_stop_threshold); $swap_text"
+    fi
+  fi
+  jq -nc --arg status "$status" --arg code "$code" --arg summary "$summary" \
+    --arg stops "$stops" --arg swap "$swap" --arg remediation "$remediation" \
+    --argjson threshold "$memory_guard_stop_threshold" \
+    '{id:"memory-guard",label:"Agent resource guard",command:"",implies:"",declinable:false,
+      status:$status,code:(if $code == "" then null else $code end),summary:$summary,
+      remediation:(if $remediation == "" then null else $remediation end),
+      stopsLast24Hours:(if $stops == "" then null else ($stops | tonumber) end),
+      stopThreshold:$threshold,
+      swapKiB:(if $swap == "" then null else ($swap | split(" ") | {total: (.[0] | tonumber), free: (.[1] | tonumber)}) end)}'
+}
+
 # Never fails: an unconfigured optional surface is a to-do, not a fault, and a
 # diagnostic that exits non-zero for one would make "this machine is fine"
 # unsayable on any machine that declined something.
 doctor_provisioning() {
-  local json=0 result osquery
+  local json=0 result osquery memory_guard
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -1495,11 +1573,12 @@ doctor_provisioning() {
   done
   collect_provisioning_checks
   osquery="$(doctor_osquery_surface)"
+  memory_guard="$(doctor_memory_guard_surface)"
   result="$(jq -nc --argjson surfaces "$provisioning_checks" \
-    --argjson osquery "$osquery" \
+    --argjson osquery "$osquery" --argjson memory_guard "$memory_guard" \
     '{schemaVersion:1,command:"doctor provisioning",
       pending:([$surfaces[]|select(.status=="incomplete")]|length),
-      surfaces:($surfaces + [$osquery]),mutationBoundary:"read-only probes"}')"
+      surfaces:($surfaces + [$osquery, $memory_guard]),mutationBoundary:"read-only probes"}')"
   if [[ "$json" == 1 ]]; then
     printf '%s\n' "$result"
   else

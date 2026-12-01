@@ -225,6 +225,7 @@ let
         ../modules/nixos/myparcelle-ci-runners.nix
         ../modules/nixos/dev-cpu-shares.nix
         ../modules/nixos/resource-shares.nix
+        ../modules/nixos/dev-memory.nix
         ../modules/nixos/dev-host-services.nix
       ]
       ++ lib.optionals (name == "ci-01") [

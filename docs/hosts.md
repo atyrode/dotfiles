@@ -234,6 +234,36 @@ LLMNR and mDNS responders (their sockets listen on every address even with the
 per-link switches off) and systemd-oomd, because user-level earlyoom is the
 host memory guard.
 
+### Memory pressure on dev-01
+
+[`modules/nixos/dev-memory.nix`](../modules/nixos/dev-memory.nix) gives dev-01
+compressed swap in RAM (zram, zstd, 8 GiB uncompressed, which is 25% of its
+RAM) plus the four `vm.*` values commonly used with it; each carries its reason
+in the module. Idle harness heaps compress instead of pinning RAM, so a burst is
+absorbed as slower work rather than a stopped process. Activation needs no
+reboot; changing the size or algorithm later does. `zramctl` shows the real
+compression ratio.
+
+The user-level guard (`atyrode-earlyoom`) acts only while available memory is
+under 15% **and** swap is more than 80% used, and then ends the largest
+recreatable worker (`node`, `bun`, `chromium`, the `nix` client, QEMU guests);
+`omp`, `tmux`, `sshd`, shells and systemd are never chosen. The reasoning is in
+the contract's comments. On a host without swap the second condition is always
+true and the guard ends work on every transient dip, which is why dev-01 has
+swap.
+
+**`error: interrupted by the user` from `nix build`, a browser that closed, or
+a type-check or test run that vanished usually means the guard stopped it, not
+that the code or the tool failed.** Confirm with
+`journalctl --user -u atyrode-earlyoom.service --since '1 hour ago'`; the
+`sending SIGTERM to process` lines name the victim and its size.
+`atyrode doctor provisioning` counts those stops over the last 24 hours and
+reports `memory-guard: degraded` above 10, together with the swap size and use.
+
+Rollback is one change: `zramSwap.enable = false` in `dev-memory.nix`. The
+sysctl values revert on apply; the device itself stays until the next reboot or
+`systemctl stop systemd-zram-setup@zram0`.
+
 The games edge sends `games.tyrode.dev` to `127.0.0.1:8093`. The
 [game checkout](https://github.com/atyrode/scrabble/tree/dev) owns its path
 routing and Docker Compose runtime, including hot reload during development.

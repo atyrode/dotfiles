@@ -231,8 +231,8 @@ under memory pressure.
 turns off what dev-01 has no use for: the Home Manager Ollama service (a
 default of the agent-tools contract on other hosts), systemd-resolved's global
 LLMNR and mDNS responders (their sockets listen on every address even with the
-per-link switches off) and systemd-oomd, because user-level earlyoom is the
-host memory guard.
+per-link switches off) and systemd-oomd, because earlyoom (the host-wide
+system service in `dev-memory.nix`) is the host memory guard.
 
 ### Memory pressure on dev-01
 
@@ -244,25 +244,47 @@ absorbed as slower work rather than a stopped process. Activation needs no
 reboot; changing the size or algorithm later does. `zramctl` shows the real
 compression ratio.
 
-The user-level guard (`atyrode-earlyoom`) acts only while available memory is
-under 15% **and** swap is more than 80% used, and then ends the largest
-recreatable worker (`node`, `bun`, `chromium`, the `nix` client, QEMU guests);
-`omp`, `tmux`, `sshd`, shells and systemd are never chosen. The reasoning is in
-the contract's comments. On a host without swap the second condition is always
-true and the guard ends work on every transient dip, which is why dev-01 has
-swap.
+dev-01 runs one host-wide guard: the standard NixOS `services.earlyoom`
+system service (a dynamic user holding only `CAP_KILL`, so it can stop any
+owner's process, including `nixbld` builders and CI containers; no
+notifications). It acts only while available memory is under 15% **and** swap
+is more than 80% used, and then stops the largest recreatable worker (`node`,
+`bun`, `chromium`, the `nix` client, QEMU guests), whoever owns it. `omp`,
+`tern`, `tmux`, `sshd`, `sshd-session`, shells and systemd are never chosen. The
+policy and its reasoning are in
+[`modules/shared/earlyoom-policy.nix`](../modules/shared/earlyoom-policy.nix).
+On a host without swap the second condition is always true and the guard ends
+work on every transient dip, which is why dev-01 has swap. wsl and portable
+profiles keep the per-user `atyrode-earlyoom` service of the OMP contract, which
+can only stop its own user's processes and is unchanged; dev-01 turns that one
+off so there is a single guard. Not covered by either: the kernel's own OOM
+killer ranks the harness first (largest `oom_score`), and no conventional
+unprivileged mechanism lowers it (only root can lower `oom_score_adj`; the
+Tern workspace daemon is a session-owning protected unit, so changing it is a
+protected-unit change in the disruption preview).
 
 **`error: interrupted by the user` from `nix build`, a browser that closed, or
 a type-check or test run that vanished usually means the guard stopped it, not
 that the code or the tool failed.** Confirm with
-`journalctl --user -u atyrode-earlyoom.service --since '1 hour ago'`; the
-`sending SIGTERM to process` lines name the victim and its size.
-`atyrode doctor provisioning` counts those stops over the last 24 hours and
-reports `memory-guard: degraded` above 10, together with the swap size and use.
+`journalctl -u earlyoom.service --since '1 hour ago'` (`--user -u
+atyrode-earlyoom.service` on wsl); the
+`sending SIGTERM to process` lines name the victim; the logged `VmRSS` of a
+preferred worker includes the 3 GiB preference bias (a 1 GiB `node` logs as 4 GiB).
+`atyrode doctor provisioning` counts the stops that succeeded over the last
+24 hours (`process N exited after` lines; the `sending SIGTERM` line is only an
+attempt, and kills the kernel refuses for other users' processes are counted
+apart as failed attempts), reports `memory-guard: degraded` above 10 stops, and
+shows the swap size and use.
 
-Rollback is one change: `zramSwap.enable = false` in `dev-memory.nix`. The
-sysctl values revert on apply; the device itself stays until the next reboot or
-`systemctl stop systemd-zram-setup@zram0`.
+Rollback is one change: `zramSwap.enable = false` in `dev-memory.nix`, which
+also drops the sysctl values from the configuration. Neither takes effect live:
+the device stays until the next reboot or
+`systemctl stop systemd-zram-setup@zram0`, and the kernel keeps its values until
+reboot or `sysctl -w vm.swappiness=60 vm.page-cluster=3
+vm.watermark_boost_factor=15000 vm.watermark_scale_factor=10`. Disabling zram
+alone also returns the guard to acting on the memory floor alone; set
+`services.earlyoom.enable = false` (and the per-user guard's `earlyoom.enable`
+back to its default) to return to the previous arrangement.
 
 The games edge sends `games.tyrode.dev` to `127.0.0.1:8093`. The
 [game checkout](https://github.com/atyrode/scrabble/tree/dev) owns its path

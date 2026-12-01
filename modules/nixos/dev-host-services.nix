@@ -8,8 +8,8 @@
 # :5353 udp) regardless of the per-link LLMNR=false / MulticastDNS=false in
 # fleet/machines/dev-01/network.nix; the global switches remove the sockets.
 #
-# systemd-oomd is off because the host memory guard is the user-level earlyoom
-# in modules/home/agent-tools/contract.nix, which prefers expendable agent
+# systemd-oomd is off because the host memory guard is the system earlyoom
+# service in modules/nixos/dev-memory.nix, which prefers expendable agent
 # workers; a second, cgroup-wide killer would overlap it unpredictably.
 {
   host,

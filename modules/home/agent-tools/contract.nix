@@ -9,6 +9,7 @@ let
   cfg = config.atyrode.agentTools;
   rgcfg = cfg.resourceGuard;
   managedSkills = ../agents/skills;
+  earlyoomPolicy = import ../../shared/earlyoom-policy.nix;
 
   # Trusted sessions share one credential pool in OMP's default profile.
   #
@@ -47,68 +48,25 @@ let
       ''
   );
 
-  # Host-wide pressure guard: when the machine is out of both memory and swap,
-  # earlyoom ends the largest expendable agent worker before the kernel
-  # chooses a state-owning process. Runs unprivileged, which suffices because
-  # the whole agent stack belongs to this user. Deliberately no
-  # Nice=/OOMScoreAdjust= on the unit: upstream recommends both, but they need
+  # Per-user pressure guard, for hosts without a host-wide one (wsl, portable
+  # profiles). Policy (floors, victim selection, what is ignored and preferred)
+  # lives in modules/shared/earlyoom-policy.nix, with its reasoning.
+  #
+  # Scope. Runs unprivileged, so it can only stop this user's processes. earlyoom
+  # chooses among every process on the host regardless of owner (`--ignore-root-
+  # user` skips only uid 0); when the largest candidate belongs to someone else,
+  # the kill is refused ("kill failed: Operation not permitted") and earlyoom
+  # retries the same process a second later, freeing nothing (#955: 11,415
+  # refused attempts in six days on dev-01). That is why dev-01 runs the
+  # host-wide system service instead (modules/nixos/dev-memory.nix) and turns
+  # this one off. Deliberately no Nice=/OOMScoreAdjust= on the unit: they need
   # privileges a user service does not have and would make it fail to start.
-  #
-  # When it acts. earlyoom acts only while available memory AND free swap are
-  # both under their floors (`earlyoom -h`: "both memory and swap must be below
-  # minimum"). Without any swap device the swap test is vacuously true, so the
-  # guard degenerates to the memory floor alone and ends work on every
-  # transient dip; a host without swap should therefore not run this guard
-  # with these floors (#955: dev-01 had no swap and took 2,357 stops in two
-  # days). With swap present -m 15 -s 20 means: under 15% of RAM available
-  # and more than 80% of swap in use. That fits swap on zram, where "swap
-  # nearly full" also means "RAM nearly full of compressed pages": while the
-  # device has room the kernel can still reclaim, so a burst makes the machine
-  # slower (visible as memory pressure stall) instead of costing a job; the
-  # guard is the backstop for when reclaim has run out. Each floor also has a
-  # SIGKILL level at half its value (7.5% / 10%) that earlyoom adds itself.
-  #
-  # Victim selection. `--sort-by-rss` picks the largest process, which is what
-  # "fattest expendable worker" means; the default picks the highest kernel
-  # oom_score, which a small process with a raised oom_score_adj wins (#955:
-  # 184 stops of `sleep`, freeing nothing, 99 in one minute). Under
-  # --sort-by-rss, earlyoom adds 3 GiB to the size of a --prefer match and
-  # subtracts 3 GiB for --avoid: that is a bias, and against a 9 GiB harness a
-  # bias of 3 GiB protects nothing. So state owners are listed under
-  # --ignore, which removes them from the candidates altogether; if only they
-  # are left, the guard finds no victim and the kernel's own OOM killer
-  # decides, exactly as on a host without the guard.
-  #
-  # Workloads cannot volunteer through oom_score_adj any more: with
-  # --sort-by-rss it neither selects nor excludes (only -1000 is skipped).
-  # The supported way to be a first victim is to run as a process whose name
-  # is in the --prefer list below, and a new kind of recreatable worker is
-  # added to that list here; there is deliberately no per-workload escape.
-  #
-  # Policy. An `omp` session holds conversation state and in-flight edits that
-  # nothing can reconstruct, and the terminal and machine infrastructure
-  # around it (tmux, sshd, systemd, zsh) anchors even more of it: those are
-  # ignored. What a session *spawns* is the opposite: language servers,
-  # watchers, bundlers, headless Chrome, `nix` clients and QEMU guests are the
-  # unbounded half, they are what actually grows, and each is recreated on
-  # demand: those are preferred, largest first. Anything else (a database, a
-  # container engine) is neutral: chosen only when no preferred process is
-  # larger than it is by more than 3 GiB.
-  # `MainThread` is in the preferred list because Node renames the main thread
-  # of the TypeScript servers, which are routinely the single largest
-  # processes here. Patterns are anchored to the whole process name (the
-  # kernel's 15-character comm), so Chromium's `chromium` processes need their
-  # own entry (`chrome` alone never matches) and QEMU's `qemu-system-x86_64`
-  # arrives truncated, hence `qemu-system-.*`. `nix` is the client only; the
-  # daemon (`nix-daemon`) is not matched and is root's anyway.
   earlyoomSupervisor = pkgs.writeShellScript "atyrode-earlyoom" ''
     exec ${pkgs.earlyoom}/bin/earlyoom \
       -m ${toString rgcfg.earlyoom.memoryPercent} \
       -s ${toString rgcfg.earlyoom.swapPercent} \
       -r 0 \
-      --sort-by-rss \
-      --ignore '^(sshd|systemd|dbus-daemon|zsh|tmux.*|omp)$' \
-      --prefer '^(bun|node|chrome|chromium|MainThread|nix|qemu-system-.*)$'
+      ${lib.escapeShellArgs earlyoomPolicy.args}
   '';
 in
 {
@@ -216,14 +174,18 @@ in
           type = lib.types.bool;
           default = true;
           description = ''
-            Run earlyoom as a user service. It can only kill this user's
-            processes, which covers the entire agent stack.
+            Run earlyoom as a user service. It can only stop this user's
+            processes: a host whose largest candidates belong to other users
+            (build users, CI containers) runs the host-wide system service
+            instead (as dev-01 does, see modules/nixos/dev-memory.nix) and
+            turns this off, because a refused kill is retried on the same
+            process and frees nothing.
           '';
         };
 
         memoryPercent = lib.mkOption {
           type = lib.types.ints.between 1 100;
-          default = 15;
+          default = earlyoomPolicy.memoryPercent;
           description = ''
             Available-memory floor, in percent. earlyoom acts only while this
             and the swap floor are breached together. With a swap device that
@@ -239,7 +201,7 @@ in
 
         swapPercent = lib.mkOption {
           type = lib.types.ints.between 1 100;
-          default = 20;
+          default = earlyoomPolicy.swapPercent;
           description = ''
             Free-swap floor, in percent: the guard acts only while less than
             this share of the swap device is free (20 means more than 80%

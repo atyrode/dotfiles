@@ -1479,14 +1479,19 @@ doctor_osquery_surface() {
 }
 
 # The agent resource guard (user-level earlyoom, #955) ends a process each
-# time it acts, and every stop is a type-check, build or test someone must
+# time it succeeds, and every stop is a type-check, build or test someone must
 # notice and rerun; tools report it misleadingly (`nix build` prints "error:
 # interrupted by the user"). A guard that acts is a symptom of memory pressure,
 # so the count over the last day is the observable. The threshold sits above
 # an isolated incident (a burst of retries after one heavy step is a handful of
-# stops) and far below what the unguarded condition produced (480 and 1,877 a
-# day measured on dev-01), so a healthy machine reports ok and a recurring one
-# does not. Read-only: the user journal and /proc/meminfo, nothing else.
+# stops) and far below the attempts the unguarded condition produced (480 and
+# 1,877 a day on dev-01), so a healthy machine reports ok and a recurring one
+# does not. The guard is a host-wide system service on dev-01 and a
+# per-user service elsewhere; each logs to its own journal. earlyoom logs "sending SIG..." before it calls kill(), so that line
+# counts attempts, including kills the kernel refused (another user's process,
+# "kill failed: Operation not permitted") that freed nothing. A stop is the
+# "process N exited after" line, written only once the victim is gone; failed
+# kills are counted apart. Read-only: the user journal and /proc/meminfo.
 memory_guard_stop_threshold=10
 
 memory_guard_swap() { # prints "<SwapTotal kiB> <SwapFree kiB>"
@@ -1498,26 +1503,52 @@ memory_guard_swap() { # prints "<SwapTotal kiB> <SwapFree kiB>"
     END { if (total == "" || free == "") exit 1; print total, free }' "$meminfo" 2>/dev/null
 }
 
-memory_guard_stops() { # prints the number of stops in the last 24 hours
-  local journalctl output
+# Which guard this machine runs: the host-wide system service (earlyoom.service,
+# dev-01) or the per-user one (atyrode-earlyoom.service). The system service
+# wins when both exist; neither is reported as absent.
+memory_guard_scope() { # prints system, user or nothing
+  local manager state unit_file
+  if manager="$(optional_host_command ATYRODE_SYSTEMCTL systemctl)"; then
+    state="$(LC_ALL=C "$manager" show --property=LoadState -- earlyoom.service 2>/dev/null || true)"
+    if grep -qx 'LoadState=loaded' <<<"$state"; then
+      printf 'system\n'
+      return
+    fi
+  fi
+  unit_file="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/atyrode-earlyoom.service"
+  if [[ -e "$unit_file" ]]; then
+    printf 'user\n'
+  fi
+}
+
+memory_guard_stops() { # scope; prints "<stops> <failed kills>" for the last 24 hours
+  local scope="$1" journalctl output
+  local -a selector=(-u earlyoom.service)
+  [[ "$scope" != user ]] || selector=(--user -u atyrode-earlyoom.service)
   journalctl="$(optional_host_command ATYRODE_JOURNALCTL journalctl)" || return 1
-  output="$(LC_ALL=C "$journalctl" --user -u atyrode-earlyoom.service \
+  output="$(LC_ALL=C "$journalctl" "${selector[@]}" \
     --since '24 hours ago' -o cat --no-pager 2>&1)" || return 1
   # An unreadable journal still exits 0 with a notice and no entries; zero
   # would then be a false "ok".
   [[ "$output" != *'No journal files were opened'* ]] || return 1
-  grep -Ec '^sending SIG(TERM|KILL) to process ' <<<"$output" || true
+  printf '%s %s\n' \
+    "$(grep -Ec '^process [0-9]+ exited after ' <<<"$output" || true)" \
+    "$(grep -Ec '^kill failed: ' <<<"$output" || true)"
 }
 
 doctor_memory_guard_surface() {
-  local unit_file stops="" swap="" swap_total swap_free swap_text status code summary remediation=""
+  local scope unit_name stops="" failed="" counts="" swap="" swap_total swap_free swap_text status code summary remediation=""
 
-  unit_file="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/atyrode-earlyoom.service"
-  if [[ ! -e "$unit_file" ]]; then
+  scope="$(memory_guard_scope)"
+  if [[ -z "$scope" ]]; then
     status=not-applicable code=guard-not-installed
-    summary="this machine runs no agent resource guard (atyrode-earlyoom user service)"
+    summary="this machine runs no agent resource guard (earlyoom.service or atyrode-earlyoom user service)"
   else
-    stops="$(memory_guard_stops)" || stops=""
+    unit_name="journalctl -u earlyoom.service"
+    [[ "$scope" != user ]] || unit_name="journalctl --user -u atyrode-earlyoom.service"
+    if counts="$(memory_guard_stops "$scope")"; then
+      read -r stops failed <<<"$counts"
+    fi
     swap="$(memory_guard_swap)" || swap=""
     if [[ -z "$swap" ]]; then
       swap_text="swap unknown"
@@ -1533,25 +1564,27 @@ doctor_memory_guard_surface() {
     if [[ -z "$stops" ]]; then
       status=degraded code=journal-unavailable
       summary="the guard's stops in the last 24 hours could not be counted (user journal unreadable); $swap_text"
-      remediation="journalctl --user -u atyrode-earlyoom.service --since '24 hours ago'"
+      remediation="$unit_name --since '24 hours ago'"
     elif ((stops > memory_guard_stop_threshold)); then
       status=degraded code=guard-stopping-work
-      summary="the guard ended $stops processes in the last 24 hours (more than $memory_guard_stop_threshold); $swap_text"
-      remediation="journalctl --user -u atyrode-earlyoom.service; free -m; cat /proc/pressure/memory; see docs/hosts.md#memory-pressure-on-dev-01"
+      summary="the guard ended $stops processes in the last 24 hours (more than $memory_guard_stop_threshold); $failed kill attempts failed; $swap_text"
+      remediation="$unit_name; free -m; cat /proc/pressure/memory; see docs/hosts.md#memory-pressure-on-dev-01"
       [[ "$swap_text" != 'no swap' ]] ||
         remediation+="; this host has no swap, so the guard acts on the memory floor alone"
     else
       status=ok code=""
-      summary="the guard ended $stops processes in the last 24 hours (threshold $memory_guard_stop_threshold); $swap_text"
+      summary="the guard ended $stops processes in the last 24 hours (threshold $memory_guard_stop_threshold); $failed kill attempts failed; $swap_text"
     fi
   fi
   jq -nc --arg status "$status" --arg code "$code" --arg summary "$summary" \
-    --arg stops "$stops" --arg swap "$swap" --arg remediation "$remediation" \
+    --arg scope "$scope" --arg stops "$stops" --arg failed "$failed" --arg swap "$swap" --arg remediation "$remediation" \
     --argjson threshold "$memory_guard_stop_threshold" \
     '{id:"memory-guard",label:"Agent resource guard",command:"",implies:"",declinable:false,
       status:$status,code:(if $code == "" then null else $code end),summary:$summary,
       remediation:(if $remediation == "" then null else $remediation end),
       stopsLast24Hours:(if $stops == "" then null else ($stops | tonumber) end),
+      failedKillsLast24Hours:(if $failed == "" then null else ($failed | tonumber) end),
+      scope:(if $scope == "" then null else $scope end),
       stopThreshold:$threshold,
       swapKiB:(if $swap == "" then null else ($swap | split(" ") | {total: (.[0] | tonumber), free: (.[1] | tonumber)}) end)}'
 }

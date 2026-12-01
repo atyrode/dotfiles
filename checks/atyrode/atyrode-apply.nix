@@ -1123,19 +1123,40 @@ pkgs.runCommand "check-atyrode-apply"
       export XDG_CONFIG_HOME="$TMPDIR/guard-config"
       export ATYRODE_JOURNALCTL="$TMPDIR/bin/guard-journalctl"
       export _ATYRODE_TEST_MEMINFO="$TMPDIR/guard-meminfo"
-      export ATYRODE_HOST=fixture-nixos guard_journal=stops guard_stops=0
+      export ATYRODE_SYSTEMCTL="$TMPDIR/bin/guard-systemctl"
+      export ATYRODE_HOST=fixture-nixos guard_journal=stops guard_stops=0 guard_refused=0 guard_system=not-found
+      cat > "$ATYRODE_SYSTEMCTL" <<'EOF'
+    #!${pkgs.runtimeShell}
+    [[ "$*" == 'show --property=LoadState -- earlyoom.service' ]] || exit 64
+    printf 'LoadState=%s\n' "$guard_system"
+    EOF
+      chmod +x "$ATYRODE_SYSTEMCTL"
       cat > "$ATYRODE_JOURNALCTL" <<'EOF'
     #!${pkgs.runtimeShell}
-    [[ "$*" == "--user -u atyrode-earlyoom.service --since 24 hours ago -o cat --no-pager" ]] || exit 64
+    # The system service is read from the system journal, the per-user one from
+    # the user journal; asking the wrong one is a failure of the probe.
+    if [[ "$guard_system" == loaded ]]; then
+      [[ "$*" == "-u earlyoom.service --since 24 hours ago -o cat --no-pager" ]] || exit 64
+    else
+      [[ "$*" == "--user -u atyrode-earlyoom.service --since 24 hours ago -o cat --no-pager" ]] || exit 64
+    fi
     case "$guard_journal" in
       denied) printf 'No journal files were opened due to insufficient permissions.\n'; exit 0 ;;
       failed) printf 'Failed to open journal\n' >&2; exit 1 ;;
     esac
+    # Refused kills log "sending" too but never "exited after": attempts, not stops.
+    i=0
+    while [[ "$i" -lt "$guard_refused" ]]; do
+      printf 'sending SIGTERM to process 900%s uid 995 "bun": oom_score 900, VmRSS 3000 MiB, cmdline "bun"\n' "$i"
+      printf 'kill failed: Operation not permitted\n'
+      i=$((i + 1))
+    done
     i=0
     while [[ "$i" -lt "$guard_stops" ]]; do
       printf 'low memory! at or below SIGTERM limits: mem 15.00%%, swap 20.00%%\n'
       printf 'sending SIGTERM to process %s uid 1000 "node": oom_score 1158, oom_score_adj 200, VmRSS 2796 MiB, cmdline "node x"\n' "$i"
       printf 'kill_release: pid=%s: process_mrelease pidfd=4 success\n' "$i"
+      printf 'process %s exited after 0.100 seconds\n' "$i"
       i=$((i + 1))
     done
     EOF
@@ -1157,9 +1178,9 @@ pkgs.runCommand "check-atyrode-apply"
       guard_probe not-applicable guard-not-installed null 'runs no agent resource guard'
       mkdir -p "$XDG_CONFIG_HOME/systemd/user"
       : > "$XDG_CONFIG_HOME/systemd/user/atyrode-earlyoom.service"
-      guard_probe ok "" 0 'ended 0 processes in the last 24 hours (threshold 10); no swap'
+      guard_probe ok "" 0 'ended 0 processes in the last 24 hours (threshold 10); 0 kill attempts failed; no swap'
       guard_stops=10 guard_probe ok "" 10 'ended 10 processes'
-      guard_stops=11 guard_probe degraded guard-stopping-work 11 'ended 11 processes in the last 24 hours (more than 10); no swap'
+      guard_stops=11 guard_probe degraded guard-stopping-work 11 'ended 11 processes in the last 24 hours (more than 10); 0 kill attempts failed; no swap'
       jq -e '.surfaces[] | select(.id == "memory-guard")
         | .remediation | contains("journalctl --user -u atyrode-earlyoom.service")
           and contains("no swap, so the guard acts on the memory floor alone")' "$TMPDIR/guard.json" >/dev/null
@@ -1169,11 +1190,25 @@ pkgs.runCommand "check-atyrode-apply"
         | .swapKiB == {total: 8388608, free: 6291456}
           and (.remediation | contains("no swap") | not)' "$TMPDIR/guard.json" >/dev/null
       guard_stops=3 guard_probe ok "" 3 'swap 8.0 GiB, 25% used'
+      # Refused kills are attempts that freed nothing: reported apart, never
+      # counted as stops (50 refused attempts and 2 stops is an ok machine).
+      guard_stops=2 guard_refused=50 guard_probe ok "" 2 'ended 2 processes in the last 24 hours (threshold 10); 50 kill attempts failed'
+      jq -e '.surfaces[] | select(.id == "memory-guard") | .failedKillsLast24Hours == 50' "$TMPDIR/guard.json" >/dev/null
+      guard_stops=0 guard_refused=50 guard_probe ok "" 0 '50 kill attempts failed'
       guard_journal=denied guard_probe degraded journal-unavailable null 'could not be counted'
       guard_journal=failed guard_probe degraded journal-unavailable null 'could not be counted'
+      # dev-01's host-wide guard: earlyoom.service is loaded, the system journal
+      # is read, and it wins even when a stale user unit is still linked.
+      guard_system=loaded guard_stops=11 guard_probe degraded guard-stopping-work 11 'ended 11 processes'
+      jq -e '.surfaces[] | select(.id == "memory-guard") | .scope == "system"
+        and (.remediation | startswith("journalctl -u earlyoom.service;"))' "$TMPDIR/guard.json" >/dev/null
+      rm "$XDG_CONFIG_HOME/systemd/user/atyrode-earlyoom.service"
+      guard_system=loaded guard_stops=2 guard_refused=7 guard_probe ok "" 2 '7 kill attempts failed'
+      guard_system=not-found guard_probe not-applicable guard-not-installed null 'runs no agent resource guard'
+      : > "$XDG_CONFIG_HOME/systemd/user/atyrode-earlyoom.service"
       # The text report carries the same verdict.
       guard_stops=11 atyrode doctor provisioning |
-        grep -F 'memory-guard: degraded — the guard ended 11 processes in the last 24 hours (more than 10); swap 8.0 GiB, 25% used' >/dev/null
+        grep -F 'memory-guard: degraded — the guard ended 11 processes in the last 24 hours (more than 10); 0 kill attempts failed; swap 8.0 GiB, 25% used' >/dev/null
     )
 
     # The Git identity is a clan var: on a portable profile it is not

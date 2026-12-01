@@ -22,11 +22,13 @@ let
   devZram = zramOf "dev-01";
   devSysctl = sysctlOf "dev-01";
   devConfig = nixosConfigs.dev-01.config;
-  devHome = lib.head (lib.attrValues devConfig.home-manager.users);
-  # Presence only: the unit's ExecStart is an x86_64-linux store path, which
-  # an aarch64-linux evaluation of this check must not need to build. The flags
-  # are asserted above on the fixture that shares the same contract code.
-  devRunsGuard = devHome.systemd.user.services ? atyrode-earlyoom;
+  userGuardOn =
+    name:
+    (lib.head (lib.attrValues nixosConfigs.${name}.config.home-manager.users)).systemd.user.services
+      ? atyrode-earlyoom;
+  # The host-wide guard's argv, rendered by the standard NixOS module; a pure
+  # string, so an aarch64-linux evaluation never builds dev-01's x86_64 closure.
+  devArgs = pkgs.writeText "dev-01-earlyoom-args" devConfig.systemd.services.earlyoom.environment.EARLYOOM_ARGS;
   zramFields = {
     inherit (devZram) enable;
     inherit (devZram) algorithm;
@@ -92,7 +94,7 @@ pkgs.runCommand "check-agent-resource-guard" { } ''
   for expendable in bun node chrome chromium MainThread nix qemu-system-x86 qemu-system-aarch64; do
     grep -Eq -- "$preferPattern" <<<"$expendable"
   done
-  for protected in omp sshd systemd dbus-daemon zsh tmux 'tmux: server'; do
+  for protected in omp sshd sshd-session systemd dbus-daemon zsh tmux 'tmux: server' tern; do
     grep -Eq -- "$ignorePattern" <<<"$protected"
     grep -Eq -- "$preferPattern" <<<"$protected" && false
   done
@@ -108,7 +110,28 @@ pkgs.runCommand "check-agent-resource-guard" { } ''
   # runs the guard above, with a zram device of 25% of RAM and the
   # four swap-on-zram sysctl values. zram-generator (what zramSwap enables)
   # supplies the setup unit and the config that makes the device at activation.
-  test ${if devRunsGuard then "1" else "0"} = 1
+  # One host-wide guard on dev-01: the standard NixOS system service (it
+  # signals any owner's process, so nixbld builders and CI containers are
+  # reachable), with the user-level one off there and unchanged elsewhere. No
+  # notifications or hook, and not a protected service for the disruption
+  # preview: stopping the user unit and starting this one is a plain unit change.
+  test ${if devConfig.services.earlyoom.enable then "1" else "0"} = 1
+  test ${if devConfig.services.earlyoom.enableNotifications then "1" else "0"} = 0
+  test ${if devConfig.services.earlyoom.killHook == null then "1" else "0"} = 1
+  test ${if userGuardOn "dev-01" then "1" else "0"} = 0
+  test ${if userGuardOn "wsl" then "1" else "0"} = 1
+  test ${
+    if lib.any (name: nixosConfigs.${name}.config.services.earlyoom.enable) otherHosts then "1" else "0"
+  } = 0
+  grep -Fq earlyoom ${../../fleet/service-protection.json} && false
+  devArgs=${devArgs}
+  grep -Fq -- '-m15' "$devArgs"
+  grep -Fq -- '-s20' "$devArgs"
+  grep -Fq -- '--sort-by-rss' "$devArgs"
+  grep -Fq -- '--avoid' "$devArgs" && false
+  # The same shared policy as the user-level guard, patterns included.
+  grep -Fq -- "--ignore '$ignorePattern'" "$devArgs"
+  grep -Fq -- "--prefer '$preferPattern'" "$devArgs"
   test ${lib.escapeShellArg (builtins.toJSON zramFields)} = '{"algorithm":"zstd","enable":true,"memoryPercent":25,"priority":5}'
   test ${lib.escapeShellArg (builtins.toJSON (lib.getAttrs (lib.attrNames expectedSysctl) devSysctl))} = ${lib.escapeShellArg (builtins.toJSON expectedSysctl)}
   test ${lib.escapeShellArg (builtins.toJSON devConfig.services.zram-generator.settings)} = '{"zram0":{"compression-algorithm":"zstd","swap-priority":5,"zram-size":"25 / 100 * ram"}}'

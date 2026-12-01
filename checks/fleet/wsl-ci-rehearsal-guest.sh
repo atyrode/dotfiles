@@ -99,7 +99,8 @@ case ${1:-} in
       sleep 1
     done
     pin=${runner_image#*@}
-    python3 "$images_py" stream "$store_dir/images/${pin#sha256:}" "$pin" | docker --host "$host" load --quiet >/dev/null
+    python3 "$images_py" stream "$store_dir/images/${pin#sha256:}" "$pin" | docker --host "$host" load --quiet >/dev/null ||
+      { echo "slot-engine: loading the runner image into slot $slot failed" >&2; exit 1; }
     # The job network, as the attestation's own containers use it.
     docker --host "$host" network create --ipv6=false work >/dev/null
     ;;
@@ -109,7 +110,7 @@ case ${1:-} in
     slot=${2:?}
     [[ $slot =~ ^[1-3]$ ]]
     host=unix:///run/myparcelle-ci-wsl-engine-$slot/docker.sock
-    if ! images=$(docker --host "$host" image ls -q --no-trunc 2>&1); then
+    if ! images=$(docker --host "$host" image ls -aq --no-trunc 2>&1); then
       echo "slot-run: cannot list images of slot $slot: $images" >&2
       journalctl -u "myparcelle-ci-wsl-engine@$slot.service" --no-pager -n 20 >&2 || :
       exit 1

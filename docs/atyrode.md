@@ -388,7 +388,13 @@ embedded personal policy first, then live host/platform/capabilities, fleet
 roster, authenticated CLI accounts and login commands, readable clan-var names
 and paths. `context [show] --json` retains the public inventory fields, including
 `schemaVersion`, `command`, `generatedAt`, `revision`, `target`, `host`, `fleet`,
-`authentication`, `secrets`, `cloneRoot` and `dotfilesCheckout`.
+`authentication`, `secrets`, `cloneRoot`, `dotfilesCheckout` and `nixpkgsDrift`.
+The drift entry compares the running generation's nixpkgs lock (via
+`/etc/atyrode/declared-inputs.json`) with the public lock on `main` (a read
+bounded to 20 seconds). The input revisions and UTC dates are independent of
+the invoking CLI revision. A positive `ageGapDays` means the host is behind;
+missing inputs and unavailable comparisons are `null`. The doctor's matching
+`nixpkgs-drift` warning points to the [upgrade-first rule](hosts.md#upgrade-first).
 Neither form prints secret values or writes the startup file. Authentication
 checks may contact providers: GitHub status is bounded to 10 seconds, and Clever
 status/profile to at most two calls of 15 seconds each. This is diagnostic

@@ -55,6 +55,18 @@ let
   ownerNew = serviceGeneration "owner-new" "docker" "/nix/store/fixture-docker-1.0/bin/dockerd --new";
   scopedOld = serviceGeneration "scoped-old" "caddy" "/nix/store/fixture-caddy-1.0/bin/caddy --old";
   scopedNew = serviceGeneration "scoped-new" "caddy" "/nix/store/fixture-caddy-1.0/bin/caddy --new";
+  olderFlake = pkgs.writeTextDir "flake.lock" (
+    builtins.toJSON {
+      root = "root";
+      nodes = {
+        root.inputs.nixpkgs = "nixpkgs";
+        nixpkgs.locked = {
+          rev = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+          lastModified = 1704067200;
+        };
+      };
+    }
+  );
   unknownCandidate = pkgs.runCommand "fixture-unknown-generation" { } ''mkdir "$out"'';
   # Another refusal alongside the protected restart: an unreadable owner claim.
   ownerUnknownNew = pkgs.runCommand "owner-unknown-new-home-manager-generation" { } ''
@@ -2321,6 +2333,8 @@ pkgs.runCommand "check-atyrode-apply"
         printf '%s\n' '{"status":"ahead","ahead_by":2,"commits":[{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","commit":{"message":"feat(atyrode): the shell reads main\n\nbody"}},{"sha":"feedfacefeedfacefeedfacefeedfacefeedface","commit":{"message":"fix: retain preview ingress"}}]}' ;;
       *'/commits/feedfacefeedfacefeedfacefeedfacefeedface/check-runs')
         cat "$TMPDIR/changelog-check-runs" ;;
+      *'/contents/flake.lock?ref=main')
+        cat "$TMPDIR/main-lock-response" ;;
       *) exit 22 ;;
     esac
     EOF
@@ -2381,8 +2395,40 @@ pkgs.runCommand "check-atyrode-apply"
     grep -qF 'development build' "$TMPDIR/changelog-dev.err"
     test ! -e "$TMPDIR/nh-activations"
     test ! -e "$TMPDIR/nh-args"
+
+    # The upgrade-first advisory starts after 30 UTC calendar days, not at 30.
+    (
+      export ATYRODE_HOST=dev-01
+      export _ATYRODE_TEST_IDENTITY_ROOT="$TMPDIR/drift-root"
+      mkdir -p "$_ATYRODE_TEST_IDENTITY_ROOT/etc/atyrode"
+      jq -nc --arg flake ${olderFlake} '{$flake}' \
+        > "$_ATYRODE_TEST_IDENTITY_ROOT/etc/atyrode/declared-inputs.json"
+      for gap in 30 31; do
+        jq -c --argjson gap "$gap" '
+          .nodes.nixpkgs.locked |= (.rev = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            | .lastModified += ($gap * 86400))
+          | {content:(tojson | @base64 | [scan(".{1,60}")] | join("\n"))}
+        ' ${olderFlake}/flake.lock > "$TMPDIR/main-lock-response"
+        atyrode doctor provisioning --json | jq -e --argjson gap "$gap" '
+          .surfaces[] | select(.id == "nixpkgs-drift")
+          | .ageGapDays == $gap and .warningThresholdDays == 30
+            and (if $gap == 30 then .status == "ok" and .code == null
+                 else .status == "degraded" and .code == "behind"
+                   and (.remediation | contains("upgrade separately"))
+                 end)
+        ' >/dev/null
+      done
+      # Main's lock unreachable: unknown, never current.
+      rm -f "$TMPDIR/main-lock-response"
+      atyrode doctor provisioning --json | jq -e '
+        .surfaces[] | select(.id == "nixpkgs-drift")
+        | .ageGapDays == null and .main == null and .status == "degraded"
+          and .code == "main-input-unknown" and (.remediation | length > 0)
+      ' >/dev/null
+    )
     rm -f "$receipt" "$TMPDIR/bin/changelog-fetch" "$TMPDIR/changelog-check-runs" "$TMPDIR/changelog-fetch-args"
     unset ATYRODE_FETCH
+    rm -f "$TMPDIR/main-lock-response"
     # After the switch, the review names the host apply switched. The id
     # recorded under ~/.config is a Home Manager file that NixOS relinks from
     # a unit the activation only restarts; a stale one (here: the name the

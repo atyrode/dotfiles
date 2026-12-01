@@ -1,0 +1,103 @@
+# Runs the real WSL toggle endpoint (the sshd settings, the toggle account and
+# the `ci-burst-remote` forced command from modules/nixos/myparcelle-ci-wsl.nix)
+# on a VM and proves that a dev-01-style client gets an answer promptly.
+# Only the listen address, the client key and the `ci-burst` verb itself are
+# fixtures; the account is never linger-enabled, like on the guest.
+{ pkgs, wslConfig }:
+let
+  inherit (pkgs) lib;
+  toggle = wslConfig.users.users.wsl-ci-toggle;
+  remoteToggle =
+    lib.findFirst (p: (p.name or "") == "ci-burst-remote")
+      (throw "ci-burst-remote is missing from the WSL system packages")
+      wslConfig.environment.systemPackages;
+  # The module pins the dev-01 key and source address; the test swaps in its own
+  # key and keeps `restrict` and the command (the `from=` list is checked by the
+  # windows check).
+  restrictions = ''restrict,command="${wslConfig.services.openssh.settings.ForceCommand}"'';
+  fixtureKey =
+    pkgs.runCommand "wsl-ci-toggle-fixture-key" { nativeBuildInputs = [ pkgs.openssh ]; }
+      ''
+        mkdir "$out"
+        ssh-keygen -q -t ed25519 -N "" -C fixture -f "$out/id"
+      '';
+  # The real unprivileged `ci-burst` hands its verb to pkexec, under the real
+  # polkit rule and action policy. Only the privileged half is a fixture.
+  policy =
+    lib.findFirst (p: (p.name or "") == "org.atyrode.ci-burst.policy")
+      (throw "the ci-burst polkit policy is missing from the WSL system packages")
+      wslConfig.environment.systemPackages;
+  ciBurst = pkgs.writeShellScriptBin "ci-burst" ''
+    if (( EUID != 0 )); then
+      program=$(${pkgs.gnused}/bin/sed -n 's|.*exec.path">\(/nix/store/[^<]*/ci-burst-'"$1"'\)<.*|\1|p' ${policy}/share/polkit-1/actions/org.atyrode.ci-burst.policy)
+      exec /run/wrappers/bin/pkexec --disable-internal-agent "$program"
+    fi
+    echo 'WSL burst off: 0 active slots; operator hold=no; configured slots=3'
+  '';
+  seconds = 15;
+in
+pkgs.testers.runNixOSTest {
+  name = "wsl-ci-toggle-ssh";
+  requiredFeatures.kvm = false;
+  nodes = {
+    wsl = _: {
+      services.openssh = {
+        enable = true;
+        authorizedKeysFiles = lib.mkForce [ "/etc/ssh/authorized_keys.d/%u" ];
+        settings = wslConfig.services.openssh.settings // {
+          AllowUsers = [ "wsl-ci-toggle" ];
+        };
+      };
+      users.groups.wsl-ci-toggle = { };
+      users.users.wsl-ci-toggle = {
+        inherit (toggle) isSystemUser shell;
+        group = "wsl-ci-toggle";
+        openssh.authorizedKeys.keys = [
+          "${restrictions} ${builtins.readFile "${fixtureKey}/id.pub"}"
+        ];
+      };
+      security.pam.services.sshd.startSession =
+        lib.mkForce wslConfig.security.pam.services.sshd.startSession;
+      security.polkit = {
+        enable = true;
+        enablePkexecWrapper = true;
+        inherit (wslConfig.security.polkit) extraConfig;
+      };
+      environment.systemPackages = [
+        remoteToggle
+        ciBurst
+        policy
+      ];
+    };
+    client = _: {
+      environment.systemPackages = [ pkgs.openssh ];
+    };
+  };
+  testScript = ''
+    start_all()
+    wsl.wait_for_unit("sshd.service")
+    # polkitd is bus-activated; start it so the bound below measures the toggle path.
+    wsl.succeed("systemctl start polkit.service")
+    client.succeed("install -m 600 ${fixtureKey}/id /root/id")
+
+    def toggle(verb):
+        return client.execute(
+            "timeout ${toString seconds} ssh -F /dev/null -T -i /root/id -o IdentitiesOnly=yes -o BatchMode=yes "
+            "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "
+            f"-o ServerAliveInterval=60 wsl-ci-toggle@wsl {verb} 2>&1"
+        )
+
+    status, out = toggle("status")
+    print(wsl.execute("journalctl -b --no-pager -u sshd -t ci-burst-remote -t systemd-logind")[1])
+    assert status == 0 and "WSL burst off" in out, (status, out)
+    # The cause: a logind session (and with it the user manager) for the
+    # account. The 15 s bound alone could pass on a fast host.
+    wsl.fail("grep -q pam_systemd /etc/pam.d/sshd")
+    assert "wsl-ci-toggle" not in wsl.succeed("loginctl list-sessions --no-legend"), "toggle got a logind session"
+    assert "request: status" in wsl.succeed("journalctl -b --no-pager -t ci-burst-remote")
+
+    # Still a forced command: anything else is refused, with no shell.
+    status, out = toggle("id")
+    assert status == 64 and "Only on, off, and status" in out, (status, out)
+  '';
+}

@@ -392,6 +392,10 @@ let
           python3 ${./fleet/wsl-autoscale-test.py} ${../modules/nixos/myparcelle-ci-wsl-autoscale.py}
           touch "$out"
         '';
+    wsl-ci-toggle-ssh = import ./fleet/wsl-ci-toggle-ssh.nix {
+      inherit pkgs;
+      wslConfig = canonicalNixosConfigs.wsl.config;
+    };
     wsl-ci-attest = import ./fleet/wsl-ci-attest.nix {
       inherit pkgs;
       wslConfig = canonicalNixosConfigs.wsl.config;

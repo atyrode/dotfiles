@@ -1,6 +1,12 @@
 { pkgs, wslConfig }:
 let
-  privateFixture = (import ../../fleet/machines/wsl/address.nix).cutoverFixture.lan4;
+  privateFixture = wslAddress.cutoverFixture.lan4;
+  wslAddress = import ../../fleet/machines/wsl/address.nix;
+  ciAddress = import ../../fleet/machines/ci-01/address.nix;
+  devAddress = import ../../fleet/machines/dev-01/address.nix;
+  deniedIPv4 = pkgs.lib.concatStringsSep ", " (
+    ciAddress.blockedJobIPv4 ++ [ ciAddress.ipv4 devAddress.ipv4 ] ++ wslAddress.blockedAdditionalIPv4
+  );
   manager = pkgs.lib.findFirst (
     p: pkgs.lib.getName p == "ci-burst"
   ) (throw "ci-burst is missing from the WSL system packages") wslConfig.environment.systemPackages;
@@ -65,7 +71,7 @@ pkgs.runCommand "check-wsl-ci-attest"
     (
       PATH=/nonexistent
       eval "$runtime_path"
-      for tool in awk bash blockdev cat chown cp curl cut date dd df docker env find findmnt flock grep head install ip journalctl jq losetup mktemp mountpoint mv nft nproc python3 readlink rm runuser setpriv sha256sum sleep sort stat sync systemctl tail timeout touch tr uname; do
+      for tool in awk bash blockdev cat chown cp curl cut date dd df docker env find findmnt flock grep head install ip journalctl jq losetup mkfifo mktemp mount mountpoint mv nft nproc python3 readlink rm runuser setpriv sha256sum sleep sort stat sync systemctl tail timeout touch tr uname unshare; do
         command -v "$tool" >/dev/null || { echo "ci-burst runtime PATH lacks $tool" >&2; exit 1; }
       done
       endpoint=host4=127.0.0.1:45938
@@ -182,6 +188,9 @@ pkgs.runCommand "check-wsl-ci-attest"
     test "$(grep -n 'limit name "bandwidth_down" counter name pool_down_dropped drop' "$rules" | cut -d: -f1)" -lt "$(grep -n 'counter name pool_down$' "$rules" | cut -d: -f1)"
     grep -Fx 'export WSL_CI_FETCH_UID=942' "$cli"
     echo 'PASS: one ${toString wslConfig.services.myparcelle-ci-wsl.bandwidthMbit} Mbit/s download and one ${toString wslConfig.services.myparcelle-ci-wsl.uploadMbit} Mbit/s upload ceiling cover every slot and the fetch'
+    # The unprivileged fetch gets the same destination denies as a slot.
+    grep -Fx 'add rule inet myparcelle_ci_wsl output meta skuid { 941, 942 } meta nfproto ipv6 goto deny' "$rules"
+    grep -Fx 'add rule inet myparcelle_ci_wsl output meta skuid { 941, 942 } ip daddr { ${deniedIPv4} } goto deny' "$rules"
     # A CI slot never fetches, and its unit does not restart when the archive
     # is unusable (exit 78): only attestation fills or replaces the archive.
     test ${

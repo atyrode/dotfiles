@@ -114,7 +114,8 @@ fi
 refresh_warm() {
   local file="$repo_root/modules/nixos/myparcelle-ci-images.nix" reference name current latest
   local -a references
-  mapfile -t references < <(grep -oE '"docker\.io/[^"@]+@sha256:[0-9a-f]{64}"' "$file" | tr -d '"')
+  references=()
+  while IFS= read -r reference; do references+=("$reference"); done < <(grep -oE '"docker\.io/[^"@]+@sha256:[0-9a-f]{64}"' "$file" | tr -d '"')
   for reference in "${references[@]}"; do
     name="${reference%@*}"
     current="${reference#*@}"

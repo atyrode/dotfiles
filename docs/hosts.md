@@ -357,8 +357,10 @@ Attest on first enrolment and whenever `ci-burst` says the isolation receipt
 is missing or stale. An ordinary `atyrode apply wsl` does not itself require a
 new attestation. Changes to the runner or DinD image, the verifier, the
 sandbox or resource limits, the host kernel, or the worker's network policy
-or routes can invalidate the receipt. A pass authorizes up to three isolated
-slots under that policy; it does not start any jobs.
+or routes can invalidate the receipt. A pass authorizes exactly the
+configured number of isolated slots (`services.myparcelle-ci-wsl.maxSlots`;
+the `wsl` host sets one) under that policy; it does not start any jobs.
+Changing that number changes the policy and needs a new attestation.
 
 Attestation needs Linux `sudo`, not a separate Windows Administrator
 elevation. It uses the current Windows session's WSL interop; inability to

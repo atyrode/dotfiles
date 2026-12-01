@@ -829,10 +829,11 @@ case ${1:-} in
       fail 'generation changed or burst is not off'
     open_state
     read -r saved slots <"$state/verified.pending"
-    [[ $slots == 3 && $(verify_fingerprint) == "$saved" ]] ||
-      fail 'three-slot attestation receipt does not match the installed host policy'
+    # The receipt must cover every slot the installed policy can run.
+    [[ $slots == "$max_slots" && $(verify_fingerprint) == "$saved" ]] ||
+      fail "$max_slots-slot attestation receipt does not match the installed host policy"
     check_host
-    check_disk_reserve 3
+    check_disk_reserve "$max_slots"
     mv -T -- "$state/verified.pending" "$state/verified"
     sync "$state"
     if [[ $4 == yes && $(hold_id "$hold") == "$3" ]]; then

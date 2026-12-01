@@ -204,6 +204,8 @@
       # and run result/bin/nixos-test-driver outside the sandbox.
       legacyPackages.x86_64-linux.wsl-ci-rehearsal = import ./checks/fleet/wsl-ci-rehearsal.nix {
         pkgs = repositoryPkgsFor "x86_64-linux";
+        # Rehearse the slot count the real wsl host installs.
+        inherit (canonicalNixosConfigs.wsl.config.services.myparcelle-ci-wsl) maxSlots;
       };
 
       checks = forAllSystems (

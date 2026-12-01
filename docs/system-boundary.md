@@ -124,7 +124,8 @@ on WSL or ci-01. Jobs with protected credentials and old workflow reruns
 remain on dedicated hosts. Fork PRs are disabled; a same-repo PR can
 change its workflow and request a write-scoped job token. Labels are
 placement, not an access-control gate.
-The configurable pool defaults to at most three slots. Each reserves
+The configurable pool allows at most three slots; the `wsl` host sets one
+(`services.myparcelle-ci-wsl.maxSlots`). Each reserves
 three logical CPUs, 10 GiB RAM without swap, and a fixed 16 GiB disk slice.
 Admission reserves two logical CPUs, 5 GiB guest RAM, and 15 GiB native disk
 in addition to the job slices (63 GiB free for three workers). The offline
@@ -162,7 +163,7 @@ logged under `ci-burst-remote` in the WSL journal. Follow the local
 [apply and attestation procedure](hosts.md#wsl-ci-apply-and-attest) after a verifier-policy change.
 Attestation binds native TCP/UDP canaries only on the WSL virtual switch
 and uses a disposable guest namespace for LAN/overlay/metadata controls; it
-opens no listener on the physical LAN. It checks all three runner/DinD slots
+opens no listener on the physical LAN. It checks every configured runner/DinD slot
 and publishes the new receipt only after both fixtures are cleaned up.
 Only the final `OK` confirms the attestation passed and burst remained off.
 Never arm the dev-01 controller on a partial result. After a successful

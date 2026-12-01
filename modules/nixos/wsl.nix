@@ -32,6 +32,10 @@ in
     ./myparcelle-ci-wsl.nix
   ];
 
+  # The operator's choice: one CI job at a time on the PC. Part of the
+  # attestation fingerprint; raising it needs a new `sudo ci-burst attest`.
+  services.myparcelle-ci-wsl.maxSlots = 1;
+
   assertions = [
     {
       assertion = host.activation == "nixos-wsl";

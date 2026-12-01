@@ -12,7 +12,7 @@
 # flake.nix). The shims below are test-only and never reach a real machine.
 # Not covered: VSOCK/interop, real Windows listeners and firewall, the WSL
 # NAT/Hyper-V switch, the native disk probe, and the real WSL kernel.
-{ pkgs }:
+{ pkgs, maxSlots }:
 let
   inherit (pkgs) lib;
   wslAddress = import ../../fleet/machines/wsl/address.nix;
@@ -186,9 +186,10 @@ pkgs.testers.runNixOSTest {
           ../../modules/nixos/myparcelle-ci-wsl.nix
           clanVarsStub
         ];
-        # Three slots must fit a 3.5 GiB VM: (MemTotal - reserve) / max >= 3.
+        # The wsl host's slot count; up to three must fit a 3.5 GiB VM:
+        # (MemTotal - reserve) / max >= 3.
         services.myparcelle-ci-wsl = {
-          maxSlots = 3;
+          inherit maxSlots;
           # TCG emulation: every derived attestation deadline must fit hours.
           attestBudget = {
             hostSeconds = 1800;
@@ -349,7 +350,8 @@ pkgs.testers.runNixOSTest {
       SCENARIOS = os.environ.get("REHEARSAL_SCENARIOS", "cold,warm,fetch-retry,slot2-fault").split(",")
       # Beyond this a run is reported by its per-phase timings, not awaited.
       RUN_TIMEOUT = int(os.environ.get("REHEARSAL_RUN_TIMEOUT", str(3 * 3600)))
-      OK = "OK: three WSL slots attested; burst remains OFF."
+      OK = "OK: all WSL slots attested; burst remains OFF."
+      MAX_SLOTS = ${toString maxSlots}
       # ci-burst's awk stamp, then an optional stamp of the product's own.
       STAMP = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) (?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ )?(.*)$")
 
@@ -528,29 +530,33 @@ pkgs.testers.runNixOSTest {
 
 
       def scenario_slot2_fault():
-          # Slot 1 passes; 443 of root and the engine UID is dropped until slot
-          # 2 fails (its runner checkout cannot reach github.com).
+          # The last slot fails deep in its run: 443 of root and the engine UID
+          # is dropped until its runner checkout fails. With several slots the
+          # earlier ones pass first and the re-run resumes after them.
           name = "slot2-fault"
+          last = MAX_SLOTS
           started = time.monotonic()
           start_attestation(name)
-          block_443_between(name, "PASS: slot 1 fresh restart", "FAIL: slot 2|PASS: slot 2 runner", 3600)
+          start = f"PASS: slot {last - 1} fresh restart" if last > 1 else "PHASE: slot 1 runner checkout"
+          block_443_between(name, start, f"FAIL: slot {last}|PASS: slot {last} runner", 3600)
           status, log = wait_attestation(name)
           results[name] = {"status": status, "wall": time.monotonic() - started}
           for seconds, line in phase_timings(log)[0]:
               print(f"TIMING {seconds:7.0f}s  {line}")
           print(f"{name}: exit {status}")
-          assert status != 0, "a blocked slot 2 checkout must fail the attestation"
-          for marker in (
-              "PASS: slot 1 fresh restart",
-              "DIAG slot 2",
-              "HOST: failed attestation slot 2 was cleaned up",
-              "FAIL: slot 2 did not pass",
-          ):
+          assert status != 0, f"a blocked slot {last} checkout must fail the attestation"
+          markers = [f"PASS: slot {n} fresh restart" for n in range(1, last)] + [
+              f"DIAG slot {last}",
+              f"HOST: failed attestation slot {last} was cleaned up",
+              f"FAIL: slot {last} did not pass",
+          ]
+          for marker in markers:
               assert marker in log, f"{name}: no {marker!r} line"
-          assert "PASS: slot 2 fresh restart" not in log
+          assert f"PASS: slot {last} fresh restart" not in log
           wsl.succeed("ci-burst status | grep -F 'WSL burst off: 0 active slots'")
           _, log = attest("slot2-resume")
-          assert "RESUME: slot 1 already passed" in log, "slot2-resume: slot 1 was repeated"
+          for n in range(1, last):
+              assert f"RESUME: slot {n} already passed" in log, f"slot2-resume: slot {n} was repeated"
 
 
       scenarios = {

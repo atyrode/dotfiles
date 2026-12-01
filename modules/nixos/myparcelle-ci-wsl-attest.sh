@@ -82,7 +82,7 @@ if [[ ! $windows6 =~ ^fe80:[0-9a-fA-F:]+$ ]]; then
   exit 1
 fi
 
-phase='installed three-slot attestation'
+phase='installed slot attestation'
 "$fixture" "$candidate" "$gateway" "$windows6" 6>&-
 phase='finish'
 touch "$work/stop"
@@ -93,4 +93,4 @@ work=
 [[ $(readlink -f /run/current-system) == "$candidate" ]]
 [[ $("$burst" status) == 'WSL burst off: 0 active slots'* ]]
 "$burst" attest-finish "$candidate" "$reserved_hold" "$release_hold"
-printf '\nOK: three WSL slots attested; burst remains OFF.\n'
+printf '\nOK: all WSL slots attested; burst remains OFF.\n'

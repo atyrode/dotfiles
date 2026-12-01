@@ -2397,7 +2397,7 @@ pkgs.runCommand "check-atyrode-apply"
         jq -c --argjson gap "$gap" '
           .nodes.nixpkgs.locked |= (.rev = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
             | .lastModified += ($gap * 86400))
-          | {content:(tojson | @base64)}
+          | {content:(tojson | @base64 | [scan(".{1,60}")] | join("\n"))}
         ' ${olderFlake}/flake.lock > "$TMPDIR/main-lock-response"
         atyrode doctor provisioning --json | jq -e --argjson gap "$gap" '
           .surfaces[] | select(.id == "nixpkgs-drift")

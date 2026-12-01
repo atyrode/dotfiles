@@ -55,7 +55,7 @@ nixpkgs_drift_document() {
   if source="$(jq -er '.flake | strings | select(startswith("/nix/store/"))' "$manifest" 2>/dev/null)" &&
     running="$(nixpkgs_lock_input 2>/dev/null <"$source/flake.lock")"; then
     main="$(changelog_api 'contents/flake.lock?ref=main' |
-      jq -cer '.content | @base64d | fromjson' 2>/dev/null |
+      jq -cer '.content | gsub("\n"; "") | @base64d | fromjson' 2>/dev/null |
       nixpkgs_lock_input 2>/dev/null)" || main=null
   else
     running=null

@@ -574,7 +574,10 @@ in
   users.users.${remoteOperator} = {
     isSystemUser = true;
     group = remoteOperator;
-    shell = pkgs.bash;
+    # sshd runs the forced command as `$SHELL -c`. Bash would read the system
+    # shell init (NixOS' /etc/bashrc), which calls Windows interop and can block
+    # the request; dash reads no rc file for `-c`.
+    shell = pkgs.dash;
     openssh.authorizedKeys.keys = [
       ''restrict,from="${controllerAddress}/128",command="${remoteCommand}" ${remotePublicKey}''
     ];

@@ -142,17 +142,17 @@
         ]
       },
       "locked": {
-        "lastModified": 1796050647,
-        "narHash": "sha256-3p7N4IoEPjVL5Lv9BxXSblaDdblEqcedQbfbrk5khpU=",
+        "lastModified": 1796086287,
+        "narHash": "sha256-sxYhJYmy8SUikMT0WPHteJBRuveHp3YI1NmXjH2xbAg=",
         "owner": "tyrode-dev",
         "repo": "fleet-reporter",
-        "rev": "8210fa26ef5baa40f95362b2f47f05e8c5015b41",
+        "rev": "f56d6a0d53777c7a0e3633fc191acbea3dbb7a1c",
         "type": "github"
       },
       "original": {
         "owner": "tyrode-dev",
         "repo": "fleet-reporter",
-        "rev": "8210fa26ef5baa40f95362b2f47f05e8c5015b41",
+        "rev": "f56d6a0d53777c7a0e3633fc191acbea3dbb7a1c",
         "type": "github"
       }
     },

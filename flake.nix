@@ -49,11 +49,10 @@
     treefmt-nix.inputs.nixpkgs.follows = "nixpkgs";
 
     # The fleet reporter's NixOS module, enabled on dev-01 only
-    # (modules/nixos/fleet-status.nix). Pinned to the head of
-    # tyrode-dev/fleet-reporter#5 (rehearsal mode) until it merges; the pin
-    # then moves to that merge commit. The module builds with the consuming
-    # system's packages, so its own nixpkgs follows ours.
-    fleet-reporter.url = "github:tyrode-dev/fleet-reporter/8210fa26ef5baa40f95362b2f47f05e8c5015b41";
+    # (modules/nixos/fleet-status.nix), pinned to a commit on its `main`. The
+    # module builds with the consuming system's packages, so its own nixpkgs
+    # follows ours.
+    fleet-reporter.url = "github:tyrode-dev/fleet-reporter/f56d6a0d53777c7a0e3633fc191acbea3dbb7a1c";
     fleet-reporter.inputs.nixpkgs.follows = "nixpkgs";
 
     homebrew-core = {

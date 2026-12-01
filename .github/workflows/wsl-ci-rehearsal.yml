@@ -29,6 +29,7 @@ on:
           - auto,autofail
           - bandwidth
           - no-interop
+          - jobs
   schedule:
     - cron: '17 3 * * *'
   pull_request:
@@ -139,6 +140,8 @@ jobs:
         # off and held, with the message).
         # bandwidth: three slots downloading and uploading at once, with the
         # image fetch, against the pool's two ceilings.
+        # jobs: what a job downloads in a real slot without and with the warm
+        # set, counted on the NAT gateway, against a byte budget.
         # no-interop: no Windows session (WAITING), then the logon retry.
         scenarios: ${{ fromJSON(needs.plan.outputs.scenarios) }}
     steps:

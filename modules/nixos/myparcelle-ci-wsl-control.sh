@@ -72,7 +72,8 @@ egress_policy() {
     | walk(if type == "object" then del(.handle) else . end)'
 }
 
-verify_fingerprint() {
+# Everything the attestation binds to, one item per line, before hashing.
+fingerprint_input() {
   local slot rules
   rules=$(egress_policy) || return 1
   [[ $(</proc/sys/kernel/core_pattern) == "$core_pattern" ]] || return 1
@@ -99,7 +100,13 @@ verify_fingerprint() {
     # IPv6 is dropped unconditionally at the host nft hook, independently
     # of its routing table. Temporary IPv6 canaries must not stale a pass.
     /bin/wslinfo --networking-mode || return 1
-  } | sha256sum | cut -d ' ' -f 1
+  }
+}
+
+verify_fingerprint() {
+  local input
+  input=$(fingerprint_input) || return 1
+  printf '%s\n' "$input" | sha256sum | cut -d ' ' -f 1
 }
 
 check_verification() {
@@ -775,6 +782,7 @@ verify() {
   jq -se 'length > 0 and all(.[]; .tcp > 0 and .udp > 0)' <<<"$stats" >/dev/null ||
     fail 'listener counters do not record both positive control protocols'
   systemctl start "$prefix-egress.service"
+  fingerprint_input >"$runtime/fingerprint-before" || fail 'cannot read the host policy'
   fingerprint=$(verify_fingerprint)
   # Direct UID sockets have the host routes, including IPv6, so a worker
   # with no route cannot accidentally stand in for a working host filter.
@@ -803,7 +811,11 @@ verify() {
       "$runner_image_identity" "$dind_image_identity" "$@" | sha256sum | cut -d ' ' -f 1
   )
   attest_slots "$binding" "$provisioned_slots" "$@"
-  [[ $(verify_fingerprint) == "$fingerprint" ]] || fail 'host or worker policy changed during verification'
+  if [[ $(verify_fingerprint) != "$fingerprint" ]]; then
+    printf 'HOST: the policy inputs that changed during verification:\n' >&2
+    fingerprint_input | diff "$runtime/fingerprint-before" - >&2 || :
+    fail 'host or worker policy changed during verification'
+  fi
   printf '%s %s\n' "$fingerprint" "$provisioned_slots" >"$state/verified.pending"
   sync "$state"
   rm -f -- "$(progress_file)"

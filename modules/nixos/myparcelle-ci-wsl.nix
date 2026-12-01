@@ -368,6 +368,7 @@ let
       bash
       coreutils
       curl
+      diffutils
       docker
       findutils
       gawk

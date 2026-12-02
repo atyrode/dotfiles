@@ -212,7 +212,7 @@ One-time operator setup, in this order, before the change is merged:
 
 Operating it: `systemctl list-timers restic-backups-dev-01-state` and
 `journalctl -u restic-backups-dev-01-state` show the hourly run, and the
-operator-alerts scan (PR #995) reports a failed backup or check unit. A
+[operator-alerts](#operator-alerts) scan reports a failed backup or check unit. A
 weekly `restic-check-dev-01-state` runs `restic check` over a tenth of the pack
 data. The repository is never pruned: the set is about 330 MB today, mostly the
 sealed dumps, and a new dump adds about its own size because encrypted data does
@@ -507,6 +507,47 @@ fleetctl report --hosts dev-01 --exit --timeout 60s --query 'SELECT version, pla
 
 Enrollment is separate from operator API credentials; see
 [osquery enrollment](secrets.md#osquery-enrollment).
+
+## Operator alerts
+
+`dev-01` and `ci-01` each run `operator-alerts.timer` (3 minutes after boot,
+then 5 minutes after each run). There is no daemon: the oneshot
+`operator-alerts.service`
+([`modules/nixos/operator-alerts.nix`](../modules/nixos/operator-alerts.nix),
+logic in [`operator-alerts.py`](../modules/nixos/operator-alerts.py)) scans
+the machine and sends the operator one Discord direct message from the
+operator's own bot when something changed. A check alerts after **two
+consecutive failures** (about ten minutes), is repeated once a day while it
+stays failed, and sends `recovered` when it passes. One scan sends one message,
+at most six messages per rolling hour; a change that could not be delivered
+(Discord down, rate limit) stays pending and goes out on a later run.
+
+It checks:
+
+- failed units of the system manager and of every running user manager
+  (`systemctl --failed`, including backup units), except `operator-alerts`
+  itself and the parked WSL CI autoscaler's user unit;
+- on `dev-01` only, so an outage is one message: Fleet's `/healthz` (host read
+  from [`fleet/osquery.nix`](../fleet/osquery.nix)) and `https://admin.tyrode.dev/`,
+  each healthy on a 2xx or 3xx answer;
+- the other machine: `dev-01` and `ci-01` connect to each other's sshd on
+  `<host>.<domain>:22` and expect the `SSH-` greeting. No login, no credential
+  and no new listener. A machine that is down is reported by the survivor, and
+  while `dev-01` is down nobody probes the public endpoints.
+
+State is `/var/lib/operator-alerts/state.json` (root, mode 0700): per check a
+failure count, whether an alert is open and when it was last sent. Read it with
+`sudo cat`, and the last run with `journalctl -u operator-alerts`. A send that
+fails leaves the unit failed for that run and logs only the error class and
+HTTP status, never the token or the message body.
+
+The bot token and the operator's Discord user ID are one prompted, shared clan
+var, `operator-alerts/discord.json`, placed root-only (mode 0400) on those two
+machines and handed to the unit as a systemd credential. `ci-01` runs
+pull-request code and is otherwise secret-poor; this token is a deliberate
+exception, and it can only send direct messages to the operator. Revoke it by
+resetting the token in the Discord Developer Portal. One-time operator steps
+and rotation are in [secrets](secrets.md#operator-alerts).
 
 ## WSL CI: apply and attest
 

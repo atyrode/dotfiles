@@ -163,7 +163,8 @@ let
   # (pkgs/atyrode/lib/apply.sh names the same path), every value is encrypted
   # to the admins group, and the declared generators are exactly the fleet's:
   # a new one is a reviewed change, not a side effect. ci-01 holds only its
-  # runner registration token and its own osquery enrollment secret.
+  # runner registration token, its own osquery enrollment secret and the
+  # operator-alerts bot credential it shares with dev-01.
   fleetGenerators = [
     "babel-custody"
     "fleet-osquery"
@@ -180,6 +181,7 @@ let
       [
         "fleet-osquery-ci-01"
         "myparcelle-ci-github-token"
+        "operator-alerts"
       ]
     else
       lib.sort builtins.lessThan (
@@ -194,6 +196,7 @@ let
           "cloudflare-dns"
           "dev-01-state-backup"
           "dev-01-state-backup-password"
+          "operator-alerts"
           "tern-workspace-dns"
         ]
         ++ lib.optional (builtins.elem name [
@@ -413,6 +416,10 @@ let
     };
     mac-tern-fleet = import ./fleet/mac-tern-fleet.nix {
       inherit pkgs;
+    };
+    operator-alerts = import ./fleet/operator-alerts.nix {
+      inherit lib pkgs;
+      nixosConfigs = canonicalNixosConfigs;
     };
     fleet-status = import ./fleet/fleet-status.nix {
       inherit lib pkgs;

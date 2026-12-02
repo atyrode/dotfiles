@@ -271,6 +271,45 @@ per-machine WireGuard keys and a dev-01-only DNS-01 credential. Windows and
 iOS generate their own private keys; only their public peers enter the fleet
 inventory. The Tern browser token is application state, not a Clan secret.
 
+## Operator alerts
+
+[`operator-alerts`](../modules/nixos/operator-alerts.nix) is shared by `dev-01`
+and `ci-01` alone (clan derives the audience from the machines that declare it)
+and prompted: the Discord bot token and the operator's Discord user ID, both at
+a hidden prompt, checked by shape without being echoed and stored as one JSON
+file, `/run/secrets/vars/operator-alerts/discord.json`, root-only. What the
+alerts check is in [hosts](hosts.md#operator-alerts).
+
+One-time setup, in order:
+
+1. [Discord Developer Portal](https://discord.com/developers/applications) >
+   New Application (any name). Under **Bot**, **Reset Token** and keep the page
+   open. No privileged intents are needed.
+2. Make the bot able to message you: it may open a DM only with a user it
+   shares a server with (or one who installed it). Create a Discord server
+   containing only you, then under **Installation** (Install Link: Discord
+   Provided Link, scope `bot`, no permissions) open the link and add the bot
+   to that server.
+3. In Discord, **Settings > Advanced > Developer Mode** on, then right-click
+   your own name > **Copy User ID**. In **Privacy & Safety**, allow direct
+   messages from server members for that server.
+4. In your own terminal, in a checkout, on an operator device (wrap with
+   `nix shell nixpkgs#age-plugin-se -c` on Linux, as for other clan writes):
+
+   ```sh
+   clan vars generate dev-01 ci-01 --generator operator-alerts
+   ```
+
+   Paste the token and then the user ID at the hidden prompts. Publish the
+   encrypted output, merge, then `atyrode apply dev-01` and
+   `atyrode fleet apply ci-01`. To see a first DM, run
+   `sudo systemd-run --unit=alert-probe /bin/false` on `dev-01`: two scans
+   later the failed unit is reported, then `sudo systemctl reset-failed
+   alert-probe` sends the recovery.
+
+Rotate by resetting the token in the portal and running the same command with
+`--regenerate`, then apply both machines.
+
 ## osquery enrollment
 
 Two generators, both random enrollment credentials rather than API tokens:

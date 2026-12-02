@@ -250,15 +250,23 @@ with tempfile.TemporaryDirectory(prefix="disruption-contract-") as directory:
     for system, executable in ((old_system, "old"), (new_system, "new")):
         put(system, owner_path, unit(f"/nix/store/{executable}-owner/bin/owner", owner=True))
     assert report(old_system, new_system, "nixos")["status"] == "blocked"
-    for system, executable in ((old_system, "old"), (new_system, "new")):
-        put(system, owner_path, unit(f"/nix/store/{executable}-owner/bin/owner", owner=True).replace(
-            "[Service]", "[Service]\nX-RestartIfChanged=false\nX-StopIfChanged=false"))
+    flags = "[Service]\nX-RestartIfChanged=false\nX-StopIfChanged=false"
+
+    def owner_effect(report_):
+        return [e["action"] for e in report_["effects"] if e["service"] == "session-owner.service"]
+
+    # The new unit's flags decide: the first switch that adds them keeps the owner.
+    put(new_system, owner_path, unit("/nix/store/new-owner/bin/owner", owner=True).replace("[Service]", flags))
+    adopted = report(old_system, new_system, "nixos")
+    assert adopted["status"] == "safe" and owner_effect(adopted) == ["keep"], adopted
+    # Once both generations carry them, a changed owner is kept too.
+    put(old_system, owner_path, unit("/nix/store/old-owner/bin/owner", owner=True).replace("[Service]", flags))
     kept_owner = report(old_system, new_system, "nixos")
-    assert kept_owner["status"] == "safe", kept_owner
-    assert not any(
-        effect["service"] == "session-owner.service" and effect["action"] in ("stop", "restart")
-        for effect in kept_owner["effects"]
-    ), kept_owner
+    assert kept_owner["status"] == "safe" and owner_effect(kept_owner) == ["keep"], kept_owner
+    # Rolling back to a generation without them restarts the owner.
+    put(new_system, owner_path, unit("/nix/store/new-owner/bin/owner", owner=True))
+    rollback = report(old_system, new_system, "nixos")
+    assert rollback["status"] == "blocked" and owner_effect(rollback) == ["restart"], rollback
     (old_system / owner_path).unlink()
     (new_system / owner_path).unlink()
 

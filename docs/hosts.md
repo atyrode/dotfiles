@@ -194,25 +194,31 @@ stays denied. The jobs never run `forget`, `prune`, `unlock` or `init`.
 One-time operator setup, in this order, before the change is merged:
 
 1. Create two Cellar add-ons, the owner and the writer, and note the writer's
-   `Real ID` (`clever addon list --format json`, `realId`).
+   `Real ID` (`clever addon list --format json`, `realId`). It already begins
+   with `cellar_`; the policy principal is `arn:aws:iam:::user/<realId>`
+   ([Clever's grant-access guide](https://www.clever.cloud/developers/doc/deploy/storage/cellar/#grant-access-to-another-add-on)).
 2. With the owner's credentials, create the bucket `tyrode-dev-01-state` with
    versioning (`aws s3api create-bucket`, then `put-bucket-versioning
    --versioning-configuration Status=Enabled`) and apply this policy
-   (`put-bucket-policy`), with the writer's ID:
-   `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam:::user/cellar_<ID>"},"Action":["s3:ListBucket","s3:GetBucketLocation"],"Resource":"arn:aws:s3:::tyrode-dev-01-state"},{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam:::user/cellar_<ID>"},"Action":["s3:GetObject","s3:PutObject"],"Resource":"arn:aws:s3:::tyrode-dev-01-state/*"},{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam:::user/cellar_<ID>"},"Action":"s3:DeleteObject","Resource":"arn:aws:s3:::tyrode-dev-01-state/v1/locks/*"}]}`
+   (`put-bucket-policy`), with the writer's `realId`:
+   `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam:::user/<realId>"},"Action":["s3:ListBucket","s3:GetBucketLocation"],"Resource":"arn:aws:s3:::tyrode-dev-01-state"},{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam:::user/<realId>"},"Action":["s3:GetObject","s3:PutObject"],"Resource":"arn:aws:s3:::tyrode-dev-01-state/*"},{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam:::user/<realId>"},"Action":"s3:DeleteObject","Resource":"arn:aws:s3:::tyrode-dev-01-state/v1/locks/*"}]}`
 3. `clan vars generate dev-01`: paste the writer's `clever addon env <writer>
    --format json` when prompted (the password is minted by its own generator,
-   so renewing the writer's secret and regenerating never changes it). Commit
+   so renewing the writer's secret and running `clan vars generate dev-01
+   --generator dev-01-state-backup --regenerate` never changes it; a bare
+   `--regenerate` would also mint a new password and orphan the repository). Commit
    the encrypted vars on the change's branch; applying dev-01 needs them.
 4. After the apply, once on dev-01: `sudo restic-dev-01-state init`.
 
 Operating it: `systemctl list-timers restic-backups-dev-01-state` and
 `journalctl -u restic-backups-dev-01-state` show the hourly run, and the
-operator alerts' failed-unit scan reports a failed backup or check unit. A
+operator-alerts scan (PR #995) reports a failed backup or check unit. A
 weekly `restic-check-dev-01-state` runs `restic check` over a tenth of the pack
 data. The repository is never pruned: the set is about 330 MB today, mostly the
 sealed dumps, and a new dump adds about its own size because encrypted data does
-not deduplicate; databases add about 13 MB a day, so roughly 5 GB a year.
+not deduplicate; databases add about 13 MB a day, so roughly 5 GB a year. If listing `v1/locks/` ever slows, the owner can add a
+lifecycle rule there (`NoncurrentVersionExpiration` and
+`ExpiredObjectDeleteMarker`) to drop the old lock versions and markers.
 Restore drill, quarterly and after any change here, one file into a scratch
 directory:
 

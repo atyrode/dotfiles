@@ -17,13 +17,6 @@ while IFS= read -r -d '' path; do
     README.md | docs/*)
       ;;
 
-    # This module contributes configuration only when pkgs.stdenv.hostPlatform.isLinux.
-    # The Linux CI legs still evaluate it; native Darwin has no affected
-    # configuration to verify.
-    modules/home/desktop/linux.nix)
-      code=true
-      ;;
-
     # Imported only by the ci-01 NixOS constructor in lib/configurations.nix.
     # Other NixOS files, including the constructor, are not allowlisted here.
     modules/nixos/myparcelle-ci-ci-01.nix)

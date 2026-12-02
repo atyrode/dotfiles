@@ -7,11 +7,7 @@ with one `omp` executable and its generated Zsh completion.
 
 `omp` runs upstream OMP against its own writable configuration, without
 injecting extensions or configuration overlays. The wrapper blocks `omp update`
-because Nix owns the binary. For `--resume` or `--restore` with a session UUID
-or prefix, it selects a unique named profile when no state root is explicit;
-ambiguous matches require `--profile`. Bare interactive launches (including
-`omp --no-session`) supply the current directory to avoid an upstream startup
-race.
+because Nix owns the binary and otherwise forwards its arguments unchanged.
 
 Agent prompts and routing come from the pinned OMP bundle: task uses `task`,
 scout/sonic use `smol`, reviewer uses `slow`, and security-reviewer retains native

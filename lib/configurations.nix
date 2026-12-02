@@ -211,10 +211,6 @@ let
         ../modules/nixos/caddy-on-demand-ask.nix
         ../modules/nixos/myparcelle-dev.nix
         ../modules/nixos/myparcelle-preview.nix
-        ../modules/nixos/games.nix
-        ../modules/nixos/kroissant-dev.nix
-        ../modules/nixos/house-studio-dev.nix
-        ../modules/nixos/parxel-dev.nix
         # Tern's SSH installer replaces its generic Linux binary on each retry.
         { programs.nix-ld.enable = true; }
         ({ pkgs, ... }: { environment.systemPackages = [ pkgs.fleetctl ]; })

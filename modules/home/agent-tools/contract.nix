@@ -77,7 +77,6 @@ in
     enable = lib.mkEnableOption "the declarative OMP stack";
 
     ompPackage = lib.mkPackageOption pkgs "omp-configured" { };
-    ompAgentsPackage = lib.mkPackageOption pkgs "omp-agents" { };
 
     authBroker = {
       # Set by modules/shared/omp-auth-broker.nix on every clan machine. A

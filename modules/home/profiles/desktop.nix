@@ -4,7 +4,6 @@ let
 in
 {
   imports = [
-    ../desktop/linux.nix
     ../desktop/fonts.nix
   ];
 

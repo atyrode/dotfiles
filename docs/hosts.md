@@ -111,11 +111,7 @@ stays out of every file; `checks/lints/production-facts.nix` enforces both
 halves of that rule. `dev-01`, the persistent development VPS, is the
 first machine of this shape: `modules/nixos/vps.nix` is its policy — SSH plus
 the web ports of exactly the vhosts
-`modules/nixos/myparcelle-dev.nix`, `modules/nixos/games.nix`,
-`modules/nixos/kroissant-dev.nix`, `modules/nixos/house-studio-dev.nix`, and
-`modules/nixos/parxel-dev.nix` name (parcel fronts,
-games, the kroissant site's development stack, the house studio, and the
-parxel design preview), with upstreams bound to loopback,
+`modules/nixos/myparcelle-dev.nix` names (the parcel fronts), with upstreams bound to loopback,
 declarative root-owned SSH keys drawn from the reviewed fleet key registry,
 passwordless sudo for the operator's account alone, and rootless Docker — and
 clan refuses to deploy it unless the operator names it.
@@ -423,35 +419,6 @@ vm.watermark_boost_factor=15000 vm.watermark_scale_factor=10`. Disabling zram
 alone also returns the guard to acting on the memory floor alone; set
 `services.earlyoom.enable = false` (and the per-user guard's `earlyoom.enable`
 back to its default) to return to the previous arrangement.
-
-The games edge sends `games.tyrode.dev` to `127.0.0.1:8093`. The
-[game checkout](https://github.com/atyrode/scrabble/tree/dev) owns its path
-routing and Docker Compose runtime, including hot reload during development.
-Ordinary application edits do not require host configuration changes or
-activation. Caddy owns HTTPS and certificates; stopping the game leaves an
-unavailable upstream rather than serving another application.
-
-The kroissant edge sends `kroissant.tyrode.dev` to `127.0.0.1:8094`. The
-site's checkout owns its Docker Compose development stack (`local/`, with live
-reload) and publishes it on that loopback port; production is hosted
-elsewhere and never behind this edge. Ordinary site edits do not require host
-configuration changes or activation; stopping the stack leaves an unavailable
-upstream.
-
-The house-studio edge sends `studio.tyrode.dev` to `127.0.0.1:8095`. The
-studio's checkout owns its Docker Compose runtime and keeps its data (projects,
-owner key, agent keys) in a directory outside the checkout; the studio
-authenticates its own users and agents, so the edge adds only TLS. Ordinary
-studio edits do not require host configuration changes or activation; stopping
-the stack leaves an unavailable upstream.
-
-The parxel edge sends `parxel.tyrode.dev` to `127.0.0.1:4175`, where the
-parxel design-preview checkout publishes its Vite development server; hot
-reload's WebSocket upgrade passes through the same vhost. The preview is
-static and holds no data, so the edge adds only TLS and compression, and it is
-independent of the parcel edge above. Ordinary preview edits do not require
-host configuration changes or activation; stopping the server leaves an
-unavailable upstream.
 
 `wsl` is a deliberate local-workstation exception: this flake exports its
 complete `nixosConfigurations` entry and owns that WSL guest, while native

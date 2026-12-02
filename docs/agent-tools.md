@@ -312,13 +312,11 @@ may describe behavior newer than the repository pin.
 
 The launcher executes upstream OMP with the operator's writable configuration;
 it injects no extension, defaults, or policy overlay. It blocks `omp update`
-so it cannot shadow the Nix-pinned binary. For a UUID or UUID prefix passed to
-`--resume` or `--restore`, it searches the default and named-profile session
-roots and selects a uniquely matching named profile. Explicit state or profile
-selection wins, and ambiguous matches require `--profile`.
+so it cannot shadow the Nix-pinned binary and forwards every other argument
+unchanged.
 
 `nix build --no-link .#checks.x86_64-linux.omp-wrapper` checks the plain
-wrapper's argument handling and session lookup without provider credentials.
+wrapper's argument forwarding without provider credentials.
 `omp-stack` checks the packaged version, completion and language-server
 dependencies, real RPC/ACP startup, and native project and skill discovery.
 
@@ -669,9 +667,7 @@ The personal policy runs it at most once per session. When nothing is
 available it says nothing; otherwise it asks the operator before anything is
 bumped.
 
-`omp-agents` exposes the pinned binary's bundle for inspection and checks,
-without fixing its size. Plain `omp` uses the built-in agents directly, without
-extension copies that would shadow native identity.
-`omp-agent-references` rejects source per-agent overrides and non-native shared
-role rows, validates disabled-agent references against that bundle, and checks
-that role-keyed fallback chains have declared shared selectors.
+Plain `omp` uses the built-in agents directly, without extension copies that
+would shadow native identity. `omp-agent-references` rejects source per-agent
+overrides and non-native shared role rows, and checks that role-keyed fallback
+chains have declared shared selectors.

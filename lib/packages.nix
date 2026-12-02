@@ -23,21 +23,14 @@ let
   # Each name corresponds to a reviewed package in a selected capability.
   # Homebrew casks are governed independently by the nix-darwin module.
   allowedUnfreePackages = [
-    "arduino-ide"
     "chatgpt"
     "claude-code"
     "obsidian"
     "nvidia-x11"
     "orbstack"
-    "parsec-bin"
     "postman"
     "reaper"
     "spotify"
-    "steam"
-    "steam-original"
-    "steam-unwrapped"
-    "steamcmd"
-    "vital"
   ];
   homebrewCasks = import ../modules/darwin/casks.nix;
   windowsPackageInventory = import ../fleet/windows-packages.nix;
@@ -62,7 +55,6 @@ let
         codex = final.callPackage ../pkgs/codex { };
         codex-seed = final.callPackage ../pkgs/codex-seed { };
         omp = final.callPackage ../pkgs/omp { };
-        omp-agents = final.callPackage ../pkgs/omp-agents { };
         omp-configured = final.callPackage ../pkgs/omp-configured { };
         omp-settings = final.callPackage ../pkgs/omp-configured/settings.nix { };
         # The fleet CLI, from the same clan-core revision that builds the
@@ -119,38 +111,6 @@ let
           # the app bundle and creates a wrapper outside it (#89).
           vlc-bin = previous.vlc-bin.overrideAttrs (_: {
             dontFixup = true;
-          });
-        }
-      )
-      (
-        final: previous:
-        let
-          sources = {
-            "aarch64-darwin" = final.fetchurl {
-              url = "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-darwin-aarch64.zip";
-              hash = "sha256-tda8LhPK8U5XyJZh6J79Bz/xYWW0G/5DiCYWQQYJzRA=";
-            };
-            "aarch64-linux" = final.fetchurl {
-              url = "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-aarch64.zip";
-              hash = "sha256-GGVqO/DqVkH1eWrkITt1JVV5pwoP3tLzN5M3hVaM34Q=";
-            };
-            "x86_64-linux" = final.fetchurl {
-              url = "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-x64-baseline.zip";
-              hash = "sha256-3LI6GKHC//EtV7zvaW27tC62f94p9DgW7LWVRZokxGM=";
-            };
-          };
-        in
-        {
-          # Nixpkgs currently ships Bun 1.3.13, whose numeric extended-stdio
-          # cleanup closes descriptors borrowed from the caller. Keep the
-          # nixpkgs derivation's patchelf, Darwin ICU signing, and completions,
-          # replacing only its official release source set.
-          bun = previous.bun.overrideAttrs (old: {
-            version = "1.4.5";
-            src = sources.${previous.stdenv.hostPlatform.system};
-            passthru = old.passthru // {
-              inherit sources;
-            };
           });
         }
       )

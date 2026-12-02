@@ -14,6 +14,10 @@ job_environment() {
   store_dir=/var/lib/$prefix
   runtime=/run/$prefix
   storage=$(systemctl show -p ExecStart --value "$prefix-store.service" | grep -o 'path=[^ ;]*' | head -n 1 | cut -d = -f 2)
+  if [[ ! -x $storage ]]; then
+    echo 'rehearsal: cannot locate the installed slice storage helper' >&2
+    exit 1
+  fi
   : "${slot_bytes:?}"
   slot_kib=$((slot_bytes / 1024))
   reserve_kib=$((15 * 1024 * 1024))

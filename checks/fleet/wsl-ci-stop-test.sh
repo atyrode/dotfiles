@@ -15,6 +15,7 @@ control=$1 hold_lib=$2
 root=$(mktemp -d)
 trap 'rm -rf -- "$root"' EXIT
 mkdir -p "$root/bin" "$root/runtime" "$root/state" "$root/store"
+bash_bin=$(type -P bash)
 export PATH=$root/bin:$PATH
 
 fail() {
@@ -32,8 +33,8 @@ source "$hold_lib"
 sync() { :; }
 # The functions under test, taken from the controller itself.
 # shellcheck disable=SC1090
-source <(sed -n '/^request() {/,/^}/p;/^find_registration() {/,/^}/p;/^forget() {/,/^}/p;/^hold_lock() {/,/^}/p;/^hold_unlock() {/,/^}/p;/^publish_hold() {/,/^}/p;/^release_hold_if_unchanged() {/,/^}/p' "$control")
-declare -F request find_registration forget hold_lock hold_unlock publish_hold release_hold_if_unchanged >/dev/null ||
+source <(sed -n '/^request() {/,/^}/p;/^find_registration() {/,/^}/p;/^forget() {/,/^}/p;/^hold_lock() {/,/^}/p;/^hold_unlock() {/,/^}/p;/^publish_hold() {/,/^}/p;/^release_hold_if_unchanged() {/,/^}/p;/^egress_policy() {/,/^}/p' "$control")
+declare -F egress_policy request find_registration forget hold_lock hold_unlock publish_hold release_hold_if_unchanged >/dev/null ||
   die 'a function under test was not found in the controller'
 
 # shellcheck disable=SC2034 # Read by the controller functions sourced above.
@@ -54,7 +55,7 @@ export FAKE_NAME=$name
 
 # A fake curl: the verb and FAKE_MODE choose what GitHub "answers".
 {
-  printf '#!%s\n' "$BASH"
+  printf '#!%s\n' "$bash_bin"
   cat <<'EOF'
 cat >/dev/null
 verb=GET
@@ -153,3 +154,37 @@ replace_hold "$hold"
 ! release_hold_if_unchanged "$old" || die 'a stale hold id removed a different hold'
 [[ -e $hold ]] || die 'a stale compare erased the hold'
 printf '%s\n' 'PASS: a stale hold id never removes a newer hold'
+
+# 3. The apply lease (fd 7) survives every hold operation.
+lease=$root/lease
+: >"$lease"
+exec 7<"$lease"
+flock -x -n 7 || die 'cannot take the test lease'
+replace_hold "$hold"
+publish_hold
+release_hold_if_unchanged "$(hold_id "$hold")" || die 'release failed'
+# Another descriptor must not be able to take the lease while this one holds it.
+if (
+  exec 6<"$lease"
+  flock -x -n 6
+); then die 'a hold operation closed the apply lease (fd 7)'; fi
+exec 7<&-
+printf '%s\n' 'PASS: the apply lease is still held after publishing and releasing the hold'
+
+# 4. The cutoff rules are runtime state: the attested policy is the same with and without them.
+cat >"$root/bin/nft" <<EOF
+#!$bash_bin
+cat "\$ROOT_NFT"
+EOF
+chmod +x "$root/bin/nft"
+base='{"nftables":[{"metainfo":{"version":"1"}},{"chain":{"name":"cut_out","handle":1}},{"rule":{"chain":"output","handle":3,"expr":[{"accept":null}]}}]}'
+cut='{"nftables":[{"metainfo":{"version":"1"}},{"chain":{"name":"cut_out","handle":1}},{"rule":{"chain":"cut_out","handle":9,"expr":[{"drop":null}]}},{"rule":{"chain":"cut_in","handle":10,"expr":[{"drop":null}]}},{"rule":{"chain":"output","handle":3,"expr":[{"accept":null}]}}]}'
+printf '%s\n' "$base" >"$root/nft-base"
+printf '%s\n' "$cut" >"$root/nft-cut"
+ROOT_NFT=$root/nft-base
+export ROOT_NFT
+without=$(egress_policy)
+ROOT_NFT=$root/nft-cut
+with_cut=$(egress_policy)
+[[ $without == "$with_cut" ]] || die 'the attested policy changes when the cutoff rules are in force'
+printf '%s\n' 'PASS: the attested policy fingerprint ignores the cutoff rules'

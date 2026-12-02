@@ -66,6 +66,7 @@ open_state() {
 egress_policy() {
   nft -j -s -nn list table inet myparcelle_ci_wsl | jq -cS '
     .nftables |= map(select(has("metainfo") | not)
+      | select((has("rule") and (.rule.chain == "cut_out" or .rule.chain == "cut_in")) | not)
       | if has("counter") then del(.counter.packets, .counter.bytes)
         elif has("set") and (.set.name == "denied4" or .set.name == "denied6") then del(.set.elem, .set.count)
         else . end)
@@ -169,12 +170,22 @@ slot_unlock() {
 # The operator hold is published and compared-and-removed under one SHORT lock
 # that is never held across network I/O (the registration lock can be).
 hold_lock() {
-  exec 7>"$runtime/hold"
-  flock 7
+  exec 5>"$runtime/hold"
+  flock 5
 }
 hold_unlock() {
-  flock -u 7
-  exec 7>&-
+  flock -u 5
+  exec 5>&-
+}
+# The pool's packet cutoff: one atomic nft transaction, no lock, no network.
+# The marker lets the egress service restore it if it replaces the table.
+cut_pool() {
+  : >"$runtime/cutoff"
+  nft -f "$WSL_CI_CUT_RULES"
+}
+lift_cut() {
+  rm -f -- "$runtime/cutoff"
+  nft -f "$WSL_CI_LIFT_RULES"
 }
 publish_hold() {
   hold_lock
@@ -327,15 +338,9 @@ forget() {
 clean_slot() {
   local slot=$1
   check_slot "$slot"
-  # Local only: the engine (and so every connection of the job) stops before
-  # anything else. This runs as the slot unit's ExecStopPost, so it must never
-  # wait for the network or for the registration lock.
+  # Local only, and nothing else: no network and no lock in a unit's ExecStopPost.
+  # A runner registration still on record is removed by the next start of the slot.
   stop_engine "$slot"
-  mountpoint --quiet "$state" || return 0
-  [[ ! -f $state/draining ]] || return 0
-  # Deregistration is a detached, best-effort unit (`ci-burst off` stops it first).
-  systemd-run --quiet --collect --no-block --unit="$prefix-deregister-$slot" \
-    "$WSL_CI_CLI" deregister-slot "$slot" 2>/dev/null || :
 }
 
 check_host() {
@@ -577,6 +582,7 @@ turn_on() {
   systemctl start "$prefix-space-guard.timer"
   printf '%s\n' "$count" >"$state/on"
   slot_unlock
+  lift_cut
   for ((slot = 1; slot <= count; slot++)); do systemctl start "$(slot_unit "$slot")"; done
   [[ ! -f $hold ]] || fail 'operator hold was set during startup; pool is draining'
   printf 'WSL burst on: %d slots\n' "$count"
@@ -607,7 +613,7 @@ verify_toggle_authorization() {
   local username got helper command denial
   local -a verbs=(on off status)
   local -a helpers=("$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS")
-  local -a forbidden=(attest attest-auto attest-failed traffic-sample attest-reserve attest-images attest-probe attest-finish verify resume run-slot clean-slot check-disk verification-status storage-status release deregister-slot)
+  local -a forbidden=(attest attest-auto attest-failed traffic-sample attest-reserve attest-images attest-probe attest-finish verify resume run-slot clean-slot check-disk verification-status storage-status release)
   for username in "$WSL_CI_OPERATOR" "$WSL_CI_REMOTE_OPERATOR" "$prefix" "$WSL_CI_FETCH_USER"; do
     for command in "${forbidden[@]}"; do
       got=0
@@ -671,10 +677,9 @@ turn_off() {
     return 0
   fi
   open_state
-  # No registration lock here: run_slot holds it across GitHub's registration
-  # request, and a stop must not wait for the network. The markers are single
-  # atomic file operations; run_slot re-checks the hold after its request, and
-  # stopping the units below ends any slot mid-request.
+  # The packet cutoff is already in force (the dispatcher's first act). No
+  # registration lock here: run_slot holds it across GitHub's request, and a stop
+  # must not wait for the network. The markers are single atomic file operations.
   touch "$state/draining"
   touch "$activation_inhibit"
   sync "$state"
@@ -687,33 +692,14 @@ turn_off() {
   for ((slot = 1; slot <= max_slots; slot++)); do
     units+=("$(slot_unit "$slot")" "$(engine_unit "$slot")" "$(slice_unit "$slot")")
   done
-  # A detached deregistration may be stuck on the network or the registration
-  # lock: it is stopped first, and nothing here waits for it.
-  for ((slot = 1; slot <= max_slots; slot++)); do
-    systemctl stop --no-block "$prefix-deregister-$slot.service" 2>/dev/null || :
-  done
   systemctl stop "${units[@]}" || fail 'could not stop the slot units; retry off'
   for ((slot = 1; slot <= max_slots; slot++)); do
     [[ $(systemctl show -p ActiveState --value "$(engine_unit "$slot")") == inactive ]] ||
       fail "slot $slot engine is still running; retry off"
   done
   printf '%s\n' 'Slots stopped.'
-  # Only now, best-effort and bounded: runner registrations. A failure here
-  # leaves the stop in place; the registration is retried by the next off or start.
-  request_max_time=5
-  for ((slot = 1; slot <= max_slots; slot++)); do
-    [[ -e $state/registration-$slot ]] || continue
-    # The lock is only waited for briefly: its holder (a slot mid-request) was
-    # just stopped, and a stuck holder must not block the stop either.
-    exec 8>"$runtime/registrations"
-    if flock -w 5 8 && (forget "$slot") 2>/dev/null; then
-      :
-    else
-      printf 'HOST: slot %s runner registration not removed (no network?); the record is kept and the next off or start retries\n' "$slot" >&2
-    fi
-    flock -u 8 2>/dev/null || :
-    exec 8>&-
-  done
+  # No network afterwards either: a runner registration still on record is
+  # removed by the next start (run_slot retries it under its own bounds).
   rm -f -- "$state/draining"
   sync "$state"
   rm -f -- "$activation_inhibit"
@@ -874,9 +860,12 @@ case ${1:-} in
       # No registration lock (run_slot holds it across GitHub's request): the
       # marker is one atomic rename, and run_slot re-checks it after its request.
       publish_hold
+      # The first act after the hold: cut every packet of the pool, locally.
+      cut_pool
       printf '%s\n' 'Operator hold set; automatic starts are disabled.'
       turn_off wait
     elif [[ $# == 1 ]]; then
+      cut_pool
       turn_off
     else
       fail 'use sudo ci-burst off --hold from the local console'
@@ -954,6 +943,10 @@ case ${1:-} in
       rm -f -- "$state/verified" "$state/verified.pending"
       sync "$state"
     fi
+    # The probes need the network: the cutoff is lifted for the attestation
+    # (the pool is off, so only the verifier's own probes flow) and restored
+    # by attest-finish.
+    lift_cut
     attest_preflight
     hold_id "$hold"
     ;;
@@ -978,6 +971,7 @@ case ${1:-} in
     [[ $(readlink -f /run/current-system) == "$2" &&
     $(burst_status) == 'WSL burst off: 0 active slots'* ]] ||
       fail 'generation changed or burst is not off'
+    cut_pool
     open_state
     read -r saved slots <"$state/verified.pending"
     [[ $slots == 3 && $(verify_fingerprint) == "$saved" ]] ||
@@ -1007,15 +1001,5 @@ case ${1:-} in
   check-disk) guard_disk ;;
   run-slot) run_slot "$2" ;;
   clean-slot) clean_slot "$2" ;;
-  deregister-slot)
-    # Detached best-effort deregistration of a finished slot's runner (started by clean_slot).
-    check_slot "$2"
-    mountpoint --quiet "$state" || exit 0
-    [[ ! -f $state/draining ]] || exit 0
-    [[ -e $state/registration-$2 ]] || exit 0
-    slot_lock
-    request_max_time=5
-    forget "$2" || printf 'HOST: slot %s registration not removed (the next start retries)\n' "$2" >&2
-    ;;
   *) fail 'usage: ci-burst on | off [--hold] | release | status | attest [--release-hold] | verification-status | storage-status' ;;
 esac

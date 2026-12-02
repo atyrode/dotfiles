@@ -447,16 +447,16 @@ nothing has to stay open:
 bash -c 'ka=; fail(){ [ -z "$ka" ] || kill "$ka" 2>/dev/null; echo; echo "WSL CI: STOPPED at $1. $2"; exit 1; }; sudo -v || fail "sudo" "Nothing was changed."; (while sleep 50; do sudo -n -v || exit; done) & ka=$!; sudo ci-burst off --hold || fail "ci-burst off --hold" "Nothing was applied."; before=$(readlink -f /run/current-system); atyrode apply wsl --ref <merged commit SHA> </dev/null; s=$?; [ "$(readlink -f /run/current-system)" != "$before" ] || fail "atyrode apply (exit $s)" "Nothing was activated and the pool is held OFF. Fix it and paste again, or lift the hold: sudo ci-burst release"; kill "$ka"; echo; echo "WSL CI: APPLIED (apply exit $s). The attestation now runs by itself, with no password and nothing to watch: ci-burst status says how it is going, and a failure is shown in your next terminal."'
 ```
 
-`ci-burst off` and `ci-burst off --hold` STOP FIRST: they stop every slot, engine and
-slice at once, locally, with no network call (running jobs are abandoned and
-fail on GitHub's side), print `Slots stopped.`, and only then try, best-effort
-and bounded to 5 seconds a call, to remove the runners' registrations; a line
-so saturated that GitHub cannot be reached makes that last step print `runner
-registration not removed` and leaves the stop in place (the next off or start
-retries it). Neither the hold nor the stop takes the registration lock a slot holds across
-GitHub's request, and a registration whose lookup failed keeps its record. The
-`scenario_stop` rehearsal drops every packet leaving the uplink, holds that lock
-for 90 seconds and proves the stop finishes far sooner. `atyrode apply wsl` refuses while the pool is on, which is why the line
+`ci-burst off` and `ci-burst off --hold` CUT FIRST: after publishing the hold, their first act is one
+local nft transaction (no lock, no network call) that drops every packet of the pool in both directions, at
+the first hook of the attested table: the engine and fetch UIDs and every connection either opened. Only then
+are the slots, engines and slices stopped (running jobs are abandoned and fail on GitHub's side). The cutoff
+stays in force until `ci-burst on` (or an attestation, whose probes need the line, and which restores it when
+it finishes); the cutoff rules are runtime state, not policy: the attested fingerprint ignores them. Nothing
+in `off` or in a slot's stop touches the network or waits for the registration lock: a runner registration
+still on record is removed by the next start of that slot. The `bandwidth` rehearsal runs three slots at the
+ceiling, a slot stuck in its stop and the registration lock held for 90 seconds, and asserts from the packet
+counters that the last pool packet leaves within 2 seconds of `off --hold` and none flows afterwards. `atyrode apply wsl` refuses while the pool is on, which is why the line
 holds the pool before applying. The apply's one question ("Apply these
 declared settings?") is skipped (`</dev/null`); those settings are offered
 again at the next ordinary apply. From a normal, non-Administrator terminal

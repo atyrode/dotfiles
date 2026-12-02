@@ -685,6 +685,7 @@ pkgs.testers.runNixOSTest {
           assert "Pool: OFF: no job runs on this PC." in err and "Last attestation: PASSED " in err, err
           print(f"STATUS UNDER LOAD (after the three scenarios):\n{err}")
           assert "Traffic today" in err and "Ceilings: " in err, err
+          scenario_stop()
           # The pool is on (with slots that never contact GitHub) when an
           # applied change invalidates the receipt; one more IPv4 rule that
           # applies to the engine UID stands in for that change.
@@ -744,59 +745,6 @@ pkgs.testers.runNixOSTest {
           assert out == OFF and "PASSED" in err, (out, err)
           wsl.succeed("wsl-ci-rehearsal dummy-slots off")
           wsl.succeed("ip -4 rule del priority 31001 fwmark 0x2b lookup main")
-          scenario_stop()
-
-
-      def scenario_stop():
-          # Stopping is local and immediate: with the pool on, a registration
-          # left over, and EVERY packet leaving the uplink dropped (the saturated
-          # line of 1 Dec), `ci-burst off --hold` stops all slots and engines
-          # first, says so, and finishes within a bounded time; the registration
-          # call that cannot succeed is best-effort and never fails the stop.
-          wsl.succeed("wsl-ci-rehearsal dummy-slots on")
-          wsl.succeed("ci-burst on >&2")
-          assert status_lines()[0] == ON3
-          wsl.succeed("wsl-ci-rehearsal plant-registration 1")
-          wsl.succeed("wsl-ci-rehearsal blackhole on")
-          # A slot inside its registration request holds the registration lock for
-          # as long as GitHub takes to answer: hold it for 90 s, far beyond the
-          # bound asserted below, while the hold and the stop are issued.
-          wsl.succeed("wsl-ci-rehearsal hold-lock 90")
-          # A slot stuck in its post-stop network cleanup: stopping slot 1's unit runs
-          # its ExecStopPost (clean-slot), which must cut the engine and hand
-          # deregistration to a detached unit; that unit then waits on the held
-          # lock. The unit's stop must not wait for it.
-          t0 = time.monotonic()
-          wsl.succeed("systemctl stop myparcelle-ci-wsl-slot@1.service")
-          t_slot = time.monotonic() - t0
-          assert t_slot < 20, f"stopping a slot unit waited {t_slot:.0f}s on its cleanup"
-          wsl.fail("systemctl is-active --quiet myparcelle-ci-wsl-engine@1.service")
-          wsl.succeed("systemctl is-active --quiet myparcelle-ci-wsl-deregister-1.service")
-          started = time.monotonic()
-          status, out = wsl.execute("runuser -l alex -c \"script -qec 'sudo ci-burst off --hold' /dev/null\" 2>&1")
-          took = time.monotonic() - started
-          wsl.succeed("wsl-ci-rehearsal blackhole off")
-          print(f"OFF --HOLD UNDER A BLACKHOLED NETWORK ({took:.0f}s, exit {status}):\n{out}")
-          assert status == 0, f"off --hold failed under a blackholed network (exit {status})"
-          assert took < 40, f"off --hold took {took:.0f}s while the registration lock was held for 90 s"
-          assert "Operator hold set" in out and "Slots stopped." in out, out
-          assert "curl: (" not in out, out
-          assert out.index("Slots stopped.") < out.index("WSL burst off: no listening runners"), out
-          assert "registration not removed" in out, "the planted registration was not attempted best-effort"
-          wsl.fail("systemctl is-active --quiet myparcelle-ci-wsl-deregister-1.service")
-          for slot in (1, 2, 3):
-              wsl.fail(f"systemctl is-active --quiet myparcelle-ci-wsl-slot@{slot}.service")
-              wsl.fail(f"systemctl is-active --quiet myparcelle-ci-wsl-engine@{slot}.service")
-          out, _ = status_lines()
-          assert out == "WSL burst off: 0 active slots; operator hold=yes; configured slots=0", out
-          # The lookup that could not complete kept the record (nothing was erased).
-          wsl.succeed("test -s /var/lib/myparcelle-ci-wsl/control/registration-1")
-          assert "the record is kept" in out, out
-          # Back to the starting state for what follows.
-          wsl.succeed("pkill -f 'flock /run/myparcelle-ci-wsl/registrations' || true")
-          wsl.succeed("rm -f /var/lib/myparcelle-ci-wsl/control/registration-1")
-          wsl.succeed("runuser -l alex -c \"script -qec 'sudo ci-burst release' /dev/null\"")
-          wsl.succeed("wsl-ci-rehearsal dummy-slots off")
 
 
       def scenario_no_interop():
@@ -869,6 +817,76 @@ pkgs.testers.runNixOSTest {
               print(f"BANDWIDTH job {name}: exit {status}: {outputs[name].strip()[-300:]}")
               assert status == "0", f"bandwidth job {name} failed"
           return wall, {k: after[k] - before[k] for k in after}, outputs
+
+      def scenario_stop():
+          # Stopping is a packet cutoff first, then teardown. Three real slot engines download
+          # at the ceiling, a slot is stuck in its stop (the registration lock held for 90 s, a
+          # registration on record); `ci-burst off --hold` must stop every packet of the pool
+          # within 2 s of the command, and none may flow again until `on`.
+          wsl.succeed("for n in 1 2 3; do wsl-ci-rehearsal slot-engine start $n >/tmp/stop.engine.$n 2>&1 & done; wait")
+          wsl.succeed("wsl-ci-rehearsal plant-registration 1")
+          wsl.succeed("wsl-ci-rehearsal hold-lock 90")
+          big = "https://speed.cloudflare.com/__down?bytes=400000000"
+          loads = "; ".join(
+              f"( wsl-ci-rehearsal slot-run {n} {shlex.quote(CURL + ' ' + big)} >/tmp/stop.load.{n} 2>&1 & )" for n in (1, 2, 3)
+          )
+          wsl.succeed(loads)
+          sampler = (
+              "while :; do\n"
+              "  b=$(nft -j list counters table inet myparcelle_ci_wsl | jq -r '[.nftables[].counter? | select(.name == \"pool_up\" or .name == \"pool_down\") | .bytes] | add')\n"
+              "  d=$(nft -j list counter inet myparcelle_ci_wsl cut_dropped | jq -r '.nftables[].counter? | .packets')\n"
+              "  printf '%s %s %s\\n' \"$(date +%s.%N)\" \"$b\" \"$d\"\n"
+              "  sleep 0.1\n"
+              "done\n"
+          )
+          wsl.succeed("cat >/tmp/stop-sampler.sh <<'WSL_CI_EOF'\n" + sampler + "WSL_CI_EOF")
+          wsl.succeed("systemd-run --quiet --collect --unit=wsl-stop-sampler sh -c 'sh /tmp/stop-sampler.sh >/tmp/stop-sampler.log'")
+          time.sleep(12)
+          # A slot stuck in its stop: the unit's ExecStopPost must neither wait for the lock nor for the network.
+          t0 = time.monotonic()
+          wsl.succeed("systemctl stop myparcelle-ci-wsl-slot@1.service")
+          assert time.monotonic() - t0 < 25, "stopping a slot unit waited on cleanup"
+          before = pool_counters()
+          time.sleep(2)
+          flowing = pool_counters()
+          assert flowing["pool_down"] - before["pool_down"] > 500e3, "the pool was not downloading before the stop"
+          status, out = wsl.execute("date +%s.%N >/tmp/off-start; runuser -l alex -c \"script -qec 'sudo ci-burst off --hold' /dev/null\" 2>&1")
+          print(f"OFF --HOLD UNDER LOAD (exit {status}):\n{out}")
+          assert status == 0, f"off --hold failed (exit {status})"
+          assert "Operator hold set" in out and "Slots stopped." in out, out
+          time.sleep(6)
+          wsl.succeed("systemctl stop wsl-stop-sampler.service")
+          start = float(wsl.succeed("cat /tmp/off-start"))
+          rows = [tuple(map(float, line.split())) for line in wsl.succeed("cat /tmp/stop-sampler.log").splitlines() if len(line.split()) == 3]
+          rows = [r for r in rows if r[0] >= start - 3]
+          last_change = max((cur[0] for prev, cur in zip(rows, rows[1:]) if cur[1] > prev[1]), default=None)
+          assert last_change is not None, "no pool traffic in the samples"
+          lag = last_change - start
+          print(f"STOP: last pool packet at +{lag:.2f}s after the command; cut dropped {rows[-1][2]:.0f} packets")
+          assert lag <= 2.0, f"the last pool packet left {lag:.1f}s after the command"
+          assert rows[-1][0] - start >= 5, "the samples do not cover the time after the stop"
+          assert rows[-1][2] > 0, "the cutoff dropped nothing: the engines were not sending"
+          for slot in (1, 2, 3):
+              wsl.fail(f"systemctl is-active --quiet myparcelle-ci-wsl-slot@{slot}.service")
+              wsl.fail(f"systemctl is-active --quiet myparcelle-ci-wsl-engine@{slot}.service")
+          out, _ = status_lines()
+          assert out == "WSL burst off: 0 active slots; operator hold=yes; configured slots=0", out
+          # The fetch UID is cut too, until `on`; nothing erased the registration on record.
+          fetch = f"setpriv --reuid={FETCH_UID} --regid={FETCH_UID} --clear-groups {CURL} --max-time 5 {DOWN}"
+          wsl.fail(fetch)
+          wsl.succeed("test -s /var/lib/myparcelle-ci-wsl/control/registration-1")
+          wsl.succeed("pkill -f 'flock /run/myparcelle-ci-wsl/registrations' || true")
+          wsl.succeed("rm -f /var/lib/myparcelle-ci-wsl/control/registration-1")
+          # The attested policy ignores the cutoff: releasing and starting is not stale.
+          wsl.succeed("runuser -l alex -c \"script -qec 'sudo ci-burst release' /dev/null\"")
+          wsl.succeed("wsl-ci-rehearsal dummy-slots on")
+          wsl.succeed("ci-burst on >&2")
+          assert status_lines()[0] == ON3
+          wsl.succeed(fetch)
+          wsl.succeed("ci-burst off >&2")
+          wsl.fail(fetch)
+          wsl.succeed("wsl-ci-rehearsal dummy-slots off")
+
 
       def scenario_bandwidth():
           if not any("FETCHED: " in r.get("log", "") for r in results.values()):

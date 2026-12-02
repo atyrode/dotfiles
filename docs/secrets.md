@@ -318,9 +318,9 @@ scan, and the token is never handled (the unit reads its own credential):
 ```sh
 sudo systemd-run --unit=alert-probe /bin/sh -c 'exit 1'  # a failed system unit
 sudo systemctl start operator-alerts.service       # scan 1: counted, silent
-sudo systemctl start operator-alerts.service       # scan 2: DM "FAILING: unit:system:alert-probe.service"
+sudo systemctl start operator-alerts.service       # scan 2: DM "🔴 dev-01 · alert-probe.service failed"
 sudo systemctl reset-failed alert-probe.service
-sudo systemctl start operator-alerts.service       # DM "recovered: unit:system:alert-probe.service"
+sudo systemctl start operator-alerts.service       # DM "🟢 dev-01 · alert-probe.service recovered"
 journalctl -u operator-alerts -n 20 --no-pager     # on failure only "send failed: <class> <status>"
 ```
 

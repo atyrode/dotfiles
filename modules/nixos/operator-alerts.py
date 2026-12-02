@@ -34,12 +34,12 @@ MESSAGE_LIMIT = 1900  # Discord refuses content over 2000 characters.
 
 
 def parse_failed(output, ignore):
-    """{unit: detail} from `systemctl list-units --failed --plain --no-legend`."""
+    """{unit: active state} from `systemctl list-units --failed --plain --no-legend`."""
     units = {}
     for line in output.splitlines():
         fields = line.split(None, 4)
         if fields and fields[0] not in ignore:
-            units[fields[0]] = " ".join(fields[1:4])
+            units[fields[0]] = fields[2] if len(fields) > 2 else "failed"
     return units
 
 
@@ -71,7 +71,7 @@ def check_system_units(cfg):
     except (OSError, subprocess.SubprocessError) as error:
         return {key: f"cannot list failed system units ({type(error).__name__})"}, []
     results = {key: None}
-    results.update({f"unit:system:{unit}": f"failed ({detail})" for unit, detail in failed.items()})
+    results.update({f"unit:system:{unit}": state for unit, state in failed.items()})
     return results, ["unit:system:"]
 
 
@@ -103,7 +103,7 @@ def check_user_units(cfg):
             continue
         results[probe] = None
         for unit, detail in failed.items():
-            results[f"unit:user:{name}:{unit}"] = f"failed ({detail})"
+            results[f"unit:user:{name}:{unit}"] = detail
         owned.append(f"unit:user:{name}:")
     return results, owned
 
@@ -153,15 +153,78 @@ def collect(cfg):
 # ---- debounce ---------------------------------------------------------------
 
 
+def duration(seconds):
+    minutes = int(seconds // 60)
+    if minutes < 1:
+        return "under a minute"
+    if minutes < 60:
+        return f"{minutes} min"
+    hours, rest = divmod(minutes, 60)
+    if hours < 48:
+        return f"{hours} h {rest} min" if rest else f"{hours} h"
+    return f"{hours // 24} days"
+
+
+def inner(detail):
+    """The parenthesised class of 'unreachable (TimeoutError)', else the text."""
+    if detail.endswith(")") and "(" in detail:
+        return detail[detail.rindex("(") + 1 : -1]
+    return detail
+
+
+def describe(key, detail):
+    """(subject, failing title, state line, journalctl line) of one check.
+
+    The subject names the check in a recovery; the state line and the
+    journalctl hint exist for units only.
+    """
+    kind, _, rest = key.partition(":")
+    if key.startswith("unit:system:"):
+        unit = key[len("unit:system:") :]
+        return (f"`{unit}`", f"`{unit}` failed", f"System unit, state: {detail}", f"journalctl -u {unit} -n 50")
+    if key.startswith("unit:user:"):
+        name, _, unit = key[len("unit:user:") :].partition(":")
+        return (
+            f"`{unit}`",
+            f"`{unit}` failed",
+            f"User unit ({name}), state: {detail}",
+            f"journalctl --user -u {unit} -n 50",
+        )
+    if key.startswith("units:"):
+        scope = rest.replace(":", " ")
+        return (f"Failed-unit listing ({scope})", f"Cannot list failed units ({inner(detail)})", None, None)
+    if kind == "http":
+        name = rest[:1].upper() + rest[1:]
+        return (name, f"{name} unreachable ({inner(detail)})", None, None)
+    if kind == "peer":
+        return (rest, f"{rest} unreachable ({inner(detail)})", None, None)
+    return (key, f"{key}: {detail}", None, None)
+
+
+def block(host, key, detail, seconds, recovered=False, reminder=False):
+    subject, title, state, hint = describe(key, detail)
+    if recovered:
+        return f"\U0001f7e2 **{host}** \u00b7 {subject} recovered\nWas failing for {duration(seconds)}"
+    lines = [f"\U0001f534 **{host}** \u00b7 {title}"]
+    if state:
+        lines.append(state)
+    if reminder or state is None:
+        lines.append(f"Failing for {duration(seconds)}")
+    if hint:
+        lines.append(f"Check: `{hint}`")
+    return "\n".join(lines)
+
+
 def advance(state, results, owned, now, cfg):
-    """Update counters in place; return (messages, commit) for the DM.
+    """Update counters in place; return [(block, entry, alerting)] for the DM.
 
     A recorded key under an `owned` prefix that the run no longer reports has
     passed. Any other recorded key the run did not report (its probe could not
-    run) is left as it was.
+    run) is left as it was. `since` is the first failure of the current run of
+    failures; entries from before it was kept fall back to when they alerted.
     """
     checks = state.setdefault("checks", {})
-    messages, commits = [], []
+    changes = []
     for key in sorted(set(checks) | set(results)):
         if key in results:
             detail = results[key]
@@ -170,21 +233,24 @@ def advance(state, results, owned, now, cfg):
         else:
             continue
         entry = checks.setdefault(key, {"fails": 0, "alerting": False, "notified": 0})
+        if "since" not in entry:
+            entry["since"] = entry["notified"] if entry["alerting"] else now
         if detail is None:
-            entry["fails"] = 0
             if entry["alerting"]:
-                messages.append(f"recovered: {key}")
-                commits.append((entry, False))
+                shown = entry.get("detail", "")
+                changes.append((block(cfg["host"], key, shown, now - entry["since"], recovered=True), entry, False))
+            entry["fails"] = 0
             continue
+        if entry["fails"] == 0:
+            entry["since"] = now
         entry["fails"] += 1
         entry["detail"] = detail
+        elapsed = now - entry["since"]
         if entry["fails"] >= cfg["failuresBeforeAlert"] and not entry["alerting"]:
-            messages.append(f"FAILING: {key}: {detail}")
-            commits.append((entry, True))
+            changes.append((block(cfg["host"], key, detail, elapsed), entry, True))
         elif entry["alerting"] and now - entry["notified"] >= cfg["reminderSeconds"]:
-            messages.append(f"still failing: {key}: {detail}")
-            commits.append((entry, True))
-    return messages, commits
+            changes.append((block(cfg["host"], key, detail, elapsed, reminder=True), entry, True))
+    return changes
 
 
 # ---- delivery ---------------------------------------------------------------
@@ -215,9 +281,24 @@ class Discord:
         self.call(f"/channels/{channel}/messages", {"content": text})
 
 
-def compose(host, messages):
-    text = f"[{host}]\n" + "\n".join(messages)
-    return text if len(text) <= MESSAGE_LIMIT else text[:MESSAGE_LIMIT] + "\n[truncated]"
+def fit(changes):
+    """The leading changes whose blocks fit one message, and its text.
+
+    Those left out stay pending for a later scan; the message says how many.
+    """
+    taken, text = [], ""
+    for index, (body, entry, alerting) in enumerate(changes):
+        left = len(changes) - index - 1
+        candidate = body if not text else text + "\n\n" + body
+        reserve = len(f"\n\n\u2026and {left} more") if left else 0
+        if len(candidate) + reserve > MESSAGE_LIMIT and taken:
+            break
+        text = candidate
+        taken.append((body, entry, alerting))
+    if len(text) > MESSAGE_LIMIT:
+        text = text[: MESSAGE_LIMIT - 1] + "\u2026"
+    more = len(changes) - len(taken)
+    return taken, text + (f"\n\n\u2026and {more} more" if more else "")
 
 
 # ---- one run ----------------------------------------------------------------
@@ -227,16 +308,17 @@ def run(cfg, state, sender, collector=collect, now=None):
     """Advance `state` by one scan. `sender(text)` raises when undelivered."""
     now = time.time() if now is None else now
     results, owned = collector(cfg)
-    messages, commits = advance(state, results, owned, now, cfg)
+    changes = advance(state, results, owned, now, cfg)
     status = 0
-    if messages:
+    if changes:
         sent = [t for t in state.get("sent", []) if now - t < 3600]
         state["sent"] = sent
         if len(sent) >= cfg["maxMessagesPerHour"]:
-            print(f"rate limit: {len(messages)} change(s) deferred", file=sys.stderr)
+            print(f"rate limit: {len(changes)} change(s) deferred", file=sys.stderr)
         else:
+            taken, text = fit(changes)
             try:
-                sender(compose(cfg["host"], messages))
+                sender(text)
             except (OSError, ValueError, KeyError, http.client.HTTPException) as error:
                 # HTTPError is an OSError; the body can echo request data, so
                 # only the class and status are logged.
@@ -251,11 +333,12 @@ def run(cfg, state, sender, collector=collect, now=None):
                 status = 1
             else:
                 sent.append(now)
-                for entry, alerting in commits:
+                for _, entry, alerting in taken:
                     entry["alerting"] = alerting
                     entry["notified"] = now
                     if not alerting:
                         entry.pop("detail", None)
+                        entry.pop("since", None)
     for key in [k for k, e in state.get("checks", {}).items() if not e["alerting"] and e["fails"] == 0]:
         del state["checks"][key]
     return status

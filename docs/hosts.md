@@ -658,7 +658,7 @@ checkout, and a job on an older pin only downloads the difference (about 15 MB
 after two weeks of lockfile changes, about 75 MB after a month, measured). A
 project change to another tag (`postgres:18-alpine`) is a download per job
 until the tag is added to `serviceImages`. The `jobs` scenario of the
-rehearsal (`checks/fleet/wsl-ci-rehearsal.nix`, weekly and on every change)
+rehearsal (`checks/fleet/wsl-ci-rehearsal.nix`, run by manual dispatch)
 fails when a warm job downloads more than 25 MB on the NAT gateway's wire,
 which also turns a drifted pin into a red run; the same job without the warm
 set downloads several hundred MB.
@@ -757,21 +757,8 @@ ceilings. This counts retransmissions, not gateway-local canaries, link-layer
 overhead or traffic on the operator's physical line. The fixture replaces
 GitHub registration, not the packet policy. During a loaded `off --hold`, the
 guest samples delivered bytes, cutoff drops and uplink transmissions across the
-stop. A pull request touching the WSL CI files, whatever its base, runs only the
-scenario groups those files exercise, as mapped in
-[`ci/classify-ci-paths.sh`](../ci/classify-ci-paths.sh) (`--wsl-rehearsal`); any
-path without a mapping, and every other input the module reads (the machine
-addresses behind the egress deny rules, the image pins, the Tern overlay and the
-fleet prefix), runs every group, and a change to the attestation,
-probes, canaries, slot lifecycle, hold or nft rules always runs the isolation
-scenarios (`cold,warm,held`, `slot2-fault`, `auto,autofail`), as does a
-`flake.lock` change (the weekly lock-update pull request gets every
-scenario by dispatch, since its bot push does not trigger `pull_request`), since a nixpkgs bump changes the kernel, nftables and
-docker that isolation relies on, and a change to `pkgs/atyrode/lib/apply.sh`,
-whose refusal messages the attestation's apply interlock depends on. A newer push
-cancels the pull request's running rehearsal. The full matrix runs after merge
-on `main`, nightly, and on manual dispatch (which can also pick one group),
-outside `ci-gate`. It cannot cover VSOCK,
+stop. The workflow runs only by manual dispatch (the WSL CI pool is parked), every
+group or one picked group, outside `ci-gate`. It cannot cover VSOCK,
 real Windows interop from a root unit under a locked or absent Windows
 session, the real Windows listeners and firewall, WSL NAT and the Hyper-V
 switch, the native disk probe, the operator's line, or the WSL kernel (in

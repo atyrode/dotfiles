@@ -42,6 +42,7 @@
 }:
 let
   inherit (host) homeDirectory username;
+  devHome = "/home/myparcelle-dev";
 
   generator = "dev-01-state-backup";
   passwordGenerator = "${generator}-password";
@@ -76,9 +77,15 @@ let
     "/var/lib/myparcelle-ci-runners/github-token"
     "${homeDirectory}/.ssh"
     "${homeDirectory}/.config/cloudflare"
-    "${homeDirectory}/.config/atyrode/myparcelle-dev.env"
-    "${homeDirectory}/.config/atyrode/myparcelle-dev-cellar.env"
-    "${homeDirectory}/.config/atyrode/myparcelle-google.env"
+    # myParcelle's unattended services run as their own account
+    # (modules/nixos/myparcelle-dev-account.nix); the files below are its.
+    "${devHome}/.ssh/github-deploy"
+    "${devHome}/.config/atyrode/myparcelle-dev.env"
+    "${devHome}/.config/atyrode/myparcelle-dev-cellar.env"
+    "${devHome}/.config/atyrode/myparcelle-google.env"
+    "${devHome}/.config/myparcelle"
+    "${devHome}/.config/systemd/user"
+    # The operator's own agent installations and units.
     "${homeDirectory}/.config/myparcelle"
     "${homeDirectory}/.config/systemd/user"
     "${homeDirectory}/.posthog/credentials.json"

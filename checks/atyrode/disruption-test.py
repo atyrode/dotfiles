@@ -244,6 +244,24 @@ with tempfile.TemporaryDirectory(prefix="disruption-contract-") as directory:
         for effect in caddy["effects"]
     ), caddy
 
+    # NixOS renders restartIfChanged = false as Service.X-RestartIfChanged=false:
+    # a changed session owner is kept running, not restarted.
+    owner_path = "etc/systemd/system/session-owner.service"
+    for system, executable in ((old_system, "old"), (new_system, "new")):
+        put(system, owner_path, unit(f"/nix/store/{executable}-owner/bin/owner", owner=True))
+    assert report(old_system, new_system, "nixos")["status"] == "blocked"
+    for system, executable in ((old_system, "old"), (new_system, "new")):
+        put(system, owner_path, unit(f"/nix/store/{executable}-owner/bin/owner", owner=True).replace(
+            "[Service]", "[Service]\nX-RestartIfChanged=false\nX-StopIfChanged=false"))
+    kept_owner = report(old_system, new_system, "nixos")
+    assert kept_owner["status"] == "safe", kept_owner
+    assert not any(
+        effect["service"] == "session-owner.service" and effect["action"] in ("stop", "restart")
+        for effect in kept_owner["effects"]
+    ), kept_owner
+    (old_system / owner_path).unlink()
+    (new_system / owner_path).unlink()
+
     # sshd's listener restart can preserve sessions, but removal still closes access.
     ssh = "etc/systemd/system/sshd.service"
     for system, executable in ((old_system, "old"), (new_system, "new")):

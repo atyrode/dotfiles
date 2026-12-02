@@ -195,8 +195,11 @@ update can restart it, and starts it again afterwards. Verify the daemon and
 frontends are active and reconnect. Unattended applies still refuse; do not
 bypass a blocked activation preview.
 
-Future changes to the daemon's own service definition still require this
-maintenance. Staging a new approved Tern executable does not restart the
+The daemon unit sets `restartIfChanged = false` and `stopIfChanged = false`, so
+a later switch never restarts it and apply no longer lists it as disrupted; a
+changed definition takes effect at the next deliberate restart or boot. The
+first apply that introduces this setting still restarts the daemon once (the
+running generation lacks it), so run it when sessions can be resumed. Staging a new approved Tern executable does not restart the
 daemon; run a separate maintenance window to start using the new build.
 
 ## WSL host picker

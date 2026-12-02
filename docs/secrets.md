@@ -247,6 +247,15 @@ into the request's `Authorization: Bearer` header, never onto the command line.
 Rotation is a new token in Cloudflare followed by
 `clan vars generate --regenerate` of the var and an apply.
 
+The VPS also carries [`dev-01-state-backup`](../modules/nixos/dev-01-state-backup.nix)
+and `dev-01-state-backup-password`, the credential and repository password of
+the [state backup](hosts.md#state-backup-on-dev-01). Both are per machine,
+because the backed-up set holds that host's keys. The credential is prompted
+for one value, the JSON of the dedicated writer Cellar add-on (never the owner
+add-on, whose key stays offline with the operator); the password is minted by
+its own generator so a credential rotation never replaces it. Both are
+placed for root only.
+
 Except for its own osquery enrollment secret, `ci-01` is deliberately
 outside the fleet-wide generators above: no operator shared secrets, Git
 identity, or overlay key. `ci-01` and the optional WSL burst pool each have

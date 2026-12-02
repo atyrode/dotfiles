@@ -1,0 +1,220 @@
+# Hourly restic backup of what a rebuild of dev-01 cannot recreate, to a
+# dedicated Cellar bucket whose credential cannot delete anything (nixpkgs'
+# `services.restic.backups`; ADR 0008's Data row). The session archive
+# (modules/shared/omp-session-archive.nix) is a separate, user-level job and
+# stays so: it carries no host keys.
+#
+# What is in, and why a rebuild would not bring it back:
+#   - the SSH host key (every client pins its fingerprint), the Tern
+#     workspace's state and native host key (every enrolled client re-pairs
+#     without it), ACME and Caddy state, the fleet-status signing key
+#     (registered with the admin by hand);
+#   - systemd's credential.secret and the sealed production dumps it opens: the
+#     dumps are undecryptable on a rebuilt host;
+#   - snapshots of the OMP and Mnemopi SQLite databases, taken with
+#     `sqlite3 .backup` as the owning user, because a copy of a live WAL
+#     database is not a consistent database;
+#   - hand-placed credentials a login or a clan var cannot reissue: ~/.ssh
+#     (the deploy keys), the Cloudflare Access token, the myParcelle env files
+#     and the CI runner's tokens.
+# Tool logins (gh, clever, codex, claude), caches and sessions are out: a login
+# flow reissues the former and the session archive already holds the latter.
+#
+# The credential cannot delete data, by construction on the bucket and by habit
+# in the job: the bucket is owned by an add-on whose key no fleet machine holds,
+# its policy (docs/hosts.md) lets this credential list, read and write, plus
+# delete under `locks/` only (restic's backup takes a lock and must release
+# it; with versioning that leaves a delete marker and destroys nothing), and
+# nothing here runs `forget`, `prune` or `unlock`. The repository is created
+# once by the operator (`restic-dev-01-state init`), so a mistyped locator
+# never becomes a second, empty repository.
+#
+# The sealed production dumps and the hosted-dev Keycloak database are not
+# alike: the dumps are in, the database is out, because its realm is
+# provisioned from the myParcelle repository (`hosted-dev-identity.mjs`) and
+# holds no state that script does not recreate.
+{
+  config,
+  host,
+  lib,
+  pkgs,
+  ...
+}:
+let
+  inherit (host) homeDirectory username;
+
+  generator = "dev-01-state-backup";
+  passwordGenerator = "${generator}-password";
+  bucket = "tyrode-dev-01-state";
+  stage = "/var/lib/dev-01-state-backup";
+
+  # Stated from sops-nix's fixed layout and asserted against clan's answer once
+  # there is one, for the reason modules/shared/omp-session-archive.nix gives.
+  placed = generator': name: "/run/secrets/vars/${generator'}/${name}";
+  agrees =
+    generator': name:
+    let
+      reported = config.clan.core.vars.generators.${generator'}.files.${name}.path;
+    in
+    {
+      assertion = reported == "/no-such-path" || reported == placed generator' name;
+      message = "${generator'} expects ${placed generator' name}, but sops-nix places it at ${reported}";
+    };
+
+  # Only what exists is named: restic refuses a backup with a missing source.
+  fixedPaths = [
+    "/etc/ssh/ssh_host_ed25519_key"
+    "/etc/ssh/ssh_host_ed25519_key.pub"
+    "/var/lib/systemd/credential.secret"
+    "/var/lib/fleet-status/signing-key"
+    "/var/lib/tern-workspace"
+    "/var/lib/tern-workspace-native"
+    "/var/lib/private/tern-workspace-caddy"
+    "/var/lib/acme"
+    "/var/lib/caddy"
+    "/var/lib/myparcelle-ci-runners/clever-oauth.json"
+    "/var/lib/myparcelle-ci-runners/github-token"
+    "${homeDirectory}/.ssh"
+    "${homeDirectory}/.config/cloudflare"
+    "${homeDirectory}/.config/atyrode/myparcelle-dev.env"
+    "${homeDirectory}/.config/atyrode/myparcelle-dev-cellar.env"
+    "${homeDirectory}/.config/atyrode/myparcelle-google.env"
+    "${homeDirectory}/.config/myparcelle"
+    "${homeDirectory}/.config/systemd/user"
+    "${homeDirectory}/.posthog/credentials.json"
+    "${homeDirectory}/.local/share/myparcelle-backup-keys"
+    "${homeDirectory}/.local/state/myparcelle-production-backups"
+    stage
+  ];
+
+  databases = {
+    "agent.db" = "${homeDirectory}/.omp/agent/agent.db";
+    "history.db" = "${homeDirectory}/.omp/agent/history.db";
+    "mnemopi.db" = "${homeDirectory}/.omp/agent/memories/mnemopi/mnemopi.db";
+  };
+
+  # `.backup` is run by the database's owner: a root connection to a WAL
+  # database that nothing has open would create root-owned -wal/-shm files
+  # beside it. A snapshot is retaken once a day: the staging file is left alone
+  # in between, so the hourly runs deduplicate it to nothing and the repository,
+  # which is never pruned, grows by one set of databases a day, not one an hour.
+  # A failure leaves the previous snapshot.
+  snapshotDatabases = ''
+    #!${pkgs.runtimeShell}
+    set -eu
+    install -d -m 0700 -o ${username} ${stage}/sqlite
+    ${lib.concatStrings (
+      lib.mapAttrsToList (name: path: ''
+        if [ -f ${lib.escapeShellArg path} ] &&
+          [ -z "$(${pkgs.findutils}/bin/find ${stage}/sqlite/${name} -mmin -1440 2>/dev/null)" ]; then
+          ${pkgs.util-linux}/bin/runuser -u ${username} -- ${pkgs.sqlite}/bin/sqlite3 \
+            ${lib.escapeShellArg path} ".timeout 30000" ".backup '${stage}/sqlite/${name}'"
+        fi
+      '') databases
+    )}
+  '';
+
+  listPaths = ''
+    #!${pkgs.runtimeShell}
+    for path in ${lib.escapeShellArgs fixedPaths}; do
+      if [ -e "$path" ]; then
+        printf '%s\n' "$path"
+      fi
+    done
+  '';
+
+  runtime = {
+    RESTIC_REPOSITORY_FILE = placed generator "repository";
+    RESTIC_PASSWORD_FILE = placed passwordGenerator "password";
+    RESTIC_CACHE_DIR = "/var/cache/restic-checks-dev-01-state";
+  };
+in
+{
+  assertions = [
+    (agrees generator "repository")
+    (agrees generator "environment")
+    (agrees passwordGenerator "password")
+  ];
+
+  # Per machine, not shared: the set holds this host's keys, so the repository
+  # has its own password and its own credential, the scoped key of the writer
+  # add-on that the bucket policy names (never an owner key, which no fleet
+  # machine holds). The password is a generator of its own, so renewing the
+  # Cellar secret and regenerating the credential never mints a new password
+  # for a repository that already exists. The add-on environment is typed once
+  # at `clan vars generate` and travels only through clan's $prompts file.
+  clan.core.vars.generators.${passwordGenerator} = {
+    files."password".secret = true;
+    script = ''
+      od -An -v -tx1 -N32 /dev/urandom | tr -d ' \n' >"$out/password"
+      printf '\n' >>"$out/password"
+    '';
+  };
+
+  clan.core.vars.generators.${generator} = {
+    prompts."cellar-env" = {
+      description = "the JSON of `clever addon env <backup cellar add-on> --format json`: the add-on the bucket policy grants, not the one that owns the bucket";
+      type = "multiline-hidden";
+    };
+
+    files."repository".secret = true;
+    files."environment".secret = true;
+
+    runtimeInputs = [ pkgs.jq ];
+
+    script = ''
+      for key in CELLAR_ADDON_HOST CELLAR_ADDON_KEY_ID CELLAR_ADDON_KEY_SECRET; do
+        jq -e --arg key "$key" '.[$key] | strings | length > 0' "$prompts/cellar-env" >/dev/null 2>&1 ||
+          { echo "${generator}: cellar-env lacks $key" >&2; exit 1; }
+      done
+      jq -r '"s3:https://\(.CELLAR_ADDON_HOST)/${bucket}/v1"' "$prompts/cellar-env" >"$out/repository"
+      jq -r '
+        "AWS_ACCESS_KEY_ID=" + (.CELLAR_ADDON_KEY_ID | @sh),
+        "AWS_SECRET_ACCESS_KEY=" + (.CELLAR_ADDON_KEY_SECRET | @sh)
+      ' "$prompts/cellar-env" >"$out/environment"
+    '';
+  };
+
+  services.restic.backups.dev-01-state = {
+    repositoryFile = placed generator "repository";
+    passwordFile = placed passwordGenerator "password";
+    environmentFile = placed generator "environment";
+    initialize = false;
+    backupPrepareCommand = snapshotDatabases;
+    dynamicFilesFrom = listPaths;
+    exclude = [ "*.sock" ];
+    extraBackupArgs = [
+      "--exclude-caches"
+      "--tag dev-01-state"
+    ];
+    timerConfig = {
+      OnCalendar = "hourly";
+      RandomizedDelaySec = "10m";
+      Persistent = true;
+    };
+  };
+
+  # Weekly integrity check, reading a tenth of the pack data. Unlocked: a read
+  # needs no lock, and `--no-lock` is honoured here.
+  systemd.services.restic-check-dev-01-state = {
+    description = "Verify the dev-01 state backup repository";
+    wants = [ "network-online.target" ];
+    after = [ "network-online.target" ];
+    environment = runtime;
+    serviceConfig = {
+      Type = "oneshot";
+      EnvironmentFile = placed generator "environment";
+      CacheDirectory = "restic-checks-dev-01-state";
+      CacheDirectoryMode = "0700";
+      ExecStart = "${lib.getExe pkgs.restic} check --no-lock --read-data-subset=10%";
+    };
+  };
+  systemd.timers.restic-check-dev-01-state = {
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnCalendar = "weekly";
+      RandomizedDelaySec = "6h";
+      Persistent = true;
+    };
+  };
+}

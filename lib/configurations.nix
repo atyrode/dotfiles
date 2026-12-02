@@ -226,6 +226,7 @@ let
         ../modules/nixos/resource-shares.nix
         ../modules/nixos/dev-memory.nix
         ../modules/nixos/dev-host-services.nix
+        ../modules/nixos/dev-01-state-backup.nix
         fleet-reporter.nixosModules.default
         ../modules/nixos/fleet-status.nix
       ]

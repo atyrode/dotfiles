@@ -192,6 +192,8 @@ let
         ]
         ++ lib.optionals (name == "dev-01") [
           "cloudflare-dns"
+          "dev-01-state-backup"
+          "dev-01-state-backup-password"
           "tern-workspace-dns"
         ]
         ++ lib.optional (builtins.elem name [
@@ -288,6 +290,10 @@ let
       atyrode = systemDoctorAtyrode;
       clanMachine = canonicalNixosConfigs.dev-01.config;
       darwinMachine = canonicalDarwinConfigs.macbook.config;
+    };
+    dev-01-state-backup = import ./atyrode/dev-01-state-backup.nix {
+      inherit lib pkgs;
+      clanMachine = canonicalNixosConfigs.dev-01.config;
     };
   }
   // {

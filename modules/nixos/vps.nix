@@ -97,7 +97,6 @@ in
   ];
 
   nixpkgs.hostPlatform = host.system;
-  system.autoUpgrade.enable = false;
 
   hardware.facter.reportPath = machineDirectory + "/facter.json";
 
@@ -195,6 +194,21 @@ in
     };
   };
 
+  # Nobody logs into these machines to run `atyrode clean`, so the store and the
+  # boot menu are bounded here instead (ADR 0007, server amendment): nh's own
+  # clean, weekly, always keeping the newest ten generations and anything from
+  # the last two weeks, so a rollback window survives.
+  programs.nh.clean = {
+    enable = true;
+    dates = "weekly";
+    extraArgs = "--keep 10 --keep-since 14d";
+  };
+  boot.loader.grub.configurationLimit = 10;
+
+  # A crashing browser or test runner otherwise fills the disk with core files
+  # (4 GB in ten days); keep the most recent ones within a fixed budget.
+  systemd.coredump.settings.Coredump.MaxUse = "1G";
+
   nix.settings = {
     # Hard-link identical files at write time; the store otherwise keeps every
     # copy of what packages share.
@@ -210,7 +224,6 @@ in
     # that set plus whatever a module default contributed.
     trusted-users = lib.mkForce host.nixTrustedUsers;
   };
-  boot.zfs.forceImportRoot = false;
   system.stateVersion = "26.05";
 
   # A machine on a public uplink is never updated by a command that happened

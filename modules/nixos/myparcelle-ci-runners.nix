@@ -26,7 +26,8 @@
 #              PR checks and merge-queue jobs go to ci-01 instead.
 #
 # Docker Hub limits anonymous pulls per address, and every job's engine starts
-# empty, so a pull-through mirror of Docker Hub serves the jobs' images.
+# empty, so each engine pulls Docker Hub images through mirror.gcr.io, as on
+# ci-01. There is no mirror service on this host.
 {
   config,
   lib,
@@ -64,12 +65,10 @@ let
   tokenFile = "${tokenDirectory}/github-token";
 
   network = "myparcelle-ci";
-  mirrorName = "myparcelle-ci-mirror";
 
   runnerBase = "ghcr.io/actions/actions-runner:2.338.2@sha256:6d0b2d80d80f143f77dcb676e50920100bbb547e39e883454d57f45ab8c31300";
   composeBin = "docker/compose-bin:v2.40.3@sha256:e39da8206cc48c6e2c99ce371935eef9d7eff7db600a993fd357de8b75621edf";
   dindImage = "docker:28.5.2-dind@sha256:2a232a42256f70d78e3cc5d2b5d6b3276710a0de0596c145f627ecfae90282ac";
-  mirrorImage = "registry:3.0.0@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e";
 
   # The upstream runner image plus what GitHub's hosted Ubuntu image gives the
   # workflows and the runner image lacks: Compose, gh, Node on PATH, and
@@ -209,7 +208,7 @@ let
         --env DOCKER_TLS_CERTDIR= \
         --volume "$name-socket:/var/run/engine" --volume "$name-work:/home/runner/_work" \
         --entrypoint sh ${dindImage} -c \
-        'chown 1001:1001 /home/runner/_work && exec dockerd-entrypoint.sh dockerd --host unix:///var/run/engine/docker.sock --group 123 --registry-mirror http://${mirrorName}:5000' \
+        'chown 1001:1001 /home/runner/_work && exec dockerd-entrypoint.sh dockerd --host unix:///var/run/engine/docker.sock --group 123 --registry-mirror https://mirror.gcr.io' \
         >/dev/null
 
       docker run --rm --name "$name" --network "container:$name-engine" \
@@ -292,27 +291,6 @@ in
           TimeoutStartSec = "20min";
         };
       };
-
-      myparcelle-ci-mirror = {
-        description = "Docker Hub pull-through mirror for myParcelle CI jobs";
-        after = [ "myparcelle-ci-prepare.service" ];
-        requires = [ "myparcelle-ci-prepare.service" ];
-        wantedBy = [ "multi-user.target" ];
-        serviceConfig = {
-          User = user;
-          Group = user;
-          Environment = dockerEnvironment;
-          ExecStartPre = "-${lib.getExe docker} rm --force ${mirrorName}";
-          ExecStart = lib.concatStringsSep " " [
-            "${lib.getExe docker} run --rm --name ${mirrorName} --network ${network}"
-            "--memory=256m --env REGISTRY_PROXY_REMOTEURL=https://registry-1.docker.io"
-            "--volume ${mirrorName}:/var/lib/registry ${mirrorImage}"
-          ];
-          ExecStop = "${lib.getExe docker} stop ${mirrorName}";
-          Restart = "always";
-          RestartSec = 10;
-        };
-      };
     }
     // lib.listToAttrs (
       map (
@@ -322,12 +300,8 @@ in
           after = [
             "network-online.target"
             "myparcelle-ci-prepare.service"
-            "myparcelle-ci-mirror.service"
           ];
-          wants = [
-            "network-online.target"
-            "myparcelle-ci-mirror.service"
-          ];
+          wants = [ "network-online.target" ];
           requires = [ "myparcelle-ci-prepare.service" ];
           wantedBy = [ "multi-user.target" ];
           # Waiting for the token file, or for GitHub, retries forever.

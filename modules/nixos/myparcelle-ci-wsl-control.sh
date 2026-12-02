@@ -226,7 +226,7 @@ run_slot() {
   check_verification
   ((count <= verified_slots)) || fail 'burst exceeds verified slot capacity'
   slot_lock
-  forget "$slot"
+  forget "$slot" || fail "could not remove the previous runner registration of slot $slot; the record is kept"
   slot_unlock
   # A CI slot never fetches: only attestation fills the image archive.
   ensure_images offline
@@ -269,21 +269,24 @@ forget() {
   mapfile -t registration <"$state/registration-$slot"
   name=${registration[0]}
   id=${registration[1]:-}
+  # Every lookup failure (a timed-out GET, an unreadable reply) returns with the
+  # record kept: only a confirmed removal or a confirmed absence erases it. This
+  # does not rely on errexit, which a negated or `||` call site disables.
   if [[ -z $id ]]; then
-    entry=$(find_registration "$name")
-    if [[ $entry != '"absent"' ]]; then id=$(jq -er '.id' <<<"$entry"); fi
+    entry=$(find_registration "$name") || return 1
+    if [[ $entry != '"absent"' ]]; then id=$(jq -er '.id' <<<"$entry") || return 1; fi
   fi
   if [[ -n $id ]]; then
-    [[ $id =~ ^[1-9][0-9]*$ ]] || fail 'invalid stored registration ID'
-    status=$(request DELETE "/$id" -o /dev/null -w '%{http_code}')
+    [[ $id =~ ^[1-9][0-9]*$ ]] || return 1
+    status=$(request DELETE "/$id" -o /dev/null -w '%{http_code}') || return 1
     if [[ $status == 404 ]]; then
-      entry=$(find_registration "$name")
-      [[ $entry == '"absent"' ]] || fail "registration $id still exists"
+      entry=$(find_registration "$name") || return 1
+      [[ $entry == '"absent"' ]] || return 1
     else
-      [[ $status == 204 ]] || fail "could not remove registration $id (HTTP $status)"
+      [[ $status == 204 ]] || return 1
     fi
   fi
-  rm "$state/registration-$slot"
+  rm "$state/registration-$slot" || return 1
   sync "$state"
 }
 
@@ -636,12 +639,14 @@ turn_off() {
     return 0
   fi
   open_state
-  slot_lock
+  # No registration lock here: run_slot holds it across GitHub's registration
+  # request, and a stop must not wait for the network. The markers are single
+  # atomic file operations; run_slot re-checks the hold after its request, and
+  # stopping the units below ends any slot mid-request.
   touch "$state/draining"
   touch "$activation_inhibit"
   sync "$state"
   rm -f "$state/on"
-  slot_unlock
   # Stop first, locally and at once: no network call stands between the owner
   # and silence. A job in flight is abandoned (GitHub fails it); that is the
   # price of an immediate stop on a saturated line.
@@ -660,11 +665,17 @@ turn_off() {
   # leaves the stop in place; the registration is retried by the next off or start.
   request_max_time=5
   for ((slot = 1; slot <= max_slots; slot++)); do
-    slot_lock
-    if ! (forget "$slot") 2>/dev/null; then
-      printf 'HOST: slot %s runner registration not removed (no network?); the next off or start retries\n' "$slot" >&2
+    [[ -e $state/registration-$slot ]] || continue
+    # The lock is only waited for briefly: its holder (a slot mid-request) was
+    # just stopped, and a stuck holder must not block the stop either.
+    exec 8>"$runtime/registrations"
+    if flock -w 5 8 && (forget "$slot") 2>/dev/null; then
+      :
+    else
+      printf 'HOST: slot %s runner registration not removed (no network?); the record is kept and the next off or start retries\n' "$slot" >&2
     fi
-    slot_unlock
+    flock -u 8 2>/dev/null || :
+    exec 8>&-
   done
   rm -f -- "$state/draining"
   sync "$state"
@@ -823,12 +834,10 @@ case ${1:-} in
   on) turn_on ;;
   off)
     if [[ $# == 2 && $2 == --hold && -t 0 ]]; then
-      # Publish under the admission lock, before waiting for any in-flight
-      # toggle. No worker may start its listener after this marker is set.
-      slot_lock
+      # No registration lock (run_slot holds it across GitHub's request): the
+      # marker is one atomic rename, and run_slot re-checks it after its request.
       replace_hold "$hold"
       sync "$store_dir"
-      slot_unlock
       printf '%s\n' 'Operator hold set; automatic starts are disabled.'
       turn_off wait
     elif [[ $# == 1 ]]; then

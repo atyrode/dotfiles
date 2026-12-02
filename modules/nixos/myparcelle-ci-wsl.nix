@@ -471,7 +471,7 @@ in
         };
         bandwidthMbit = lib.mkOption {
           type = lib.types.ints.between 1 10000;
-          default = 15;
+          default = 40;
           description = ''
             Download ceiling, in Mbit/s, of the whole pool: everything the
             three slots receive (their jobs' own pulls, package installs and
@@ -481,7 +481,7 @@ in
         };
         uploadMbit = lib.mkOption {
           type = lib.types.ints.between 1 10000;
-          default = 3;
+          default = 10;
           description = ''
             Upload ceiling, in Mbit/s, of the whole pool: artifacts, logs and
             cache saves of all slots together. A job sends about 20 MB at

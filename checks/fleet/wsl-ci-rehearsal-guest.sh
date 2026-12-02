@@ -143,6 +143,12 @@ case ${1:-} in
       nft delete table inet wsl_rehearsal_blackhole 2>/dev/null || :
     fi
     ;;
+  hold-lock)
+    # hold-lock SECONDS: hold the registration lock (what run_slot holds across
+    # GitHub's registration request) in the background for that long.
+    systemd-run --quiet --collect --unit="wsl-rehearsal-lock-$(date +%s%N)" \
+      flock /run/myparcelle-ci-wsl/registrations sleep "${2:?}"
+    ;;
   plant-registration)
     # plant-registration N: a leftover runner registration of slot N, which
     # only a call to GitHub could remove.
@@ -163,7 +169,7 @@ case ${1:-} in
     systemctl daemon-reload
     ;;
   *)
-    echo 'usage: wsl-ci-rehearsal release-slot N | block-443 SECONDS UID... | unblock-443 | block-443-between LOG START END TIMEOUT UID... | slot-engine start|stop N | slot-run N COMMAND | blackhole on|off | plant-registration N | dummy-slots on|off' >&2
+    echo 'usage: wsl-ci-rehearsal release-slot N | block-443 SECONDS UID... | unblock-443 | block-443-between LOG START END TIMEOUT UID... | slot-engine start|stop N | slot-run N COMMAND | blackhole on|off | hold-lock SECONDS | plant-registration N | dummy-slots on|off' >&2
     exit 64
     ;;
 esac

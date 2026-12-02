@@ -453,8 +453,10 @@ fail on GitHub's side), print `Slots stopped.`, and only then try, best-effort
 and bounded to 5 seconds a call, to remove the runners' registrations; a line
 so saturated that GitHub cannot be reached makes that last step print `runner
 registration not removed` and leaves the stop in place (the next off or start
-retries it). The `scenario_stop` rehearsal drops every packet leaving the
-uplink and proves it. `atyrode apply wsl` refuses while the pool is on, which is why the line
+retries it). Neither the hold nor the stop takes the registration lock a slot holds across
+GitHub's request, and a registration whose lookup failed keeps its record. The
+`scenario_stop` rehearsal drops every packet leaving the uplink, holds that lock
+for 90 seconds and proves the stop finishes far sooner. `atyrode apply wsl` refuses while the pool is on, which is why the line
 holds the pool before applying. The apply's one question ("Apply these
 declared settings?") is skipped (`</dev/null`); those settings are offered
 again at the next ordinary apply. From a normal, non-Administrator terminal
@@ -576,8 +578,8 @@ the slots, while a cold download multiplies with their number.
 
 **Bandwidth.** Two ceilings cover everything the pool sends or receives, per
 direction and for all slots together: `services.myparcelle-ci-wsl.bandwidthMbit`
-(download, default 15) and `services.myparcelle-ci-wsl.uploadMbit` (upload,
-default 3; the owner's line was unusable at 40 down and 10 up). "Everything" is the one-time image fetch and every job of every
+(download, default 40) and `services.myparcelle-ci-wsl.uploadMbit` (upload,
+default 10). "Everything" is the one-time image fetch and every job of every
 slot: its own pulls, package installs, checkouts, artifacts, logs and cache
 saves. The guest's nft table marks every connection of the engine UID
 (rootless Docker's network helper, so all three slots) and of the fetch UID;
@@ -588,8 +590,8 @@ many connections they open. Downloads are policed where they arrive, so a
 short burst can exceed the ceiling on the line before the sender backs off;
 the table counts both what arrived and what it dropped (`ci-burst status`
 reports the day's totals). The largest artifact and cache seen in a month of
-the repository's runs are 23 MB and 20 MB, so 3 Mbit/s sends a job's upload
-in under a minute. Both ceilings are part of the attested policy:
+the repository's runs are 23 MB and 20 MB, so 10 Mbit/s sends a job's upload
+in well under a minute. Both ceilings are part of the attested policy:
 changing either invalidates the receipt, which the next apply re-attests. A
 first fetch of new images is slower for them.
 

@@ -758,13 +758,17 @@ pkgs.testers.runNixOSTest {
           assert status_lines()[0] == ON3
           wsl.succeed("wsl-ci-rehearsal plant-registration 1")
           wsl.succeed("wsl-ci-rehearsal blackhole on")
+          # A slot inside its registration request holds the registration lock for
+          # as long as GitHub takes to answer: hold it for 90 s, far beyond the
+          # bound asserted below, while the hold and the stop are issued.
+          wsl.succeed("wsl-ci-rehearsal hold-lock 90")
           started = time.monotonic()
           status, out = wsl.execute("runuser -l alex -c \"script -qec 'sudo ci-burst off --hold' /dev/null\" 2>&1")
           took = time.monotonic() - started
           wsl.succeed("wsl-ci-rehearsal blackhole off")
           print(f"OFF --HOLD UNDER A BLACKHOLED NETWORK ({took:.0f}s, exit {status}):\n{out}")
           assert status == 0, f"off --hold failed under a blackholed network (exit {status})"
-          assert took < 60, f"off --hold took {took:.0f}s"
+          assert took < 40, f"off --hold took {took:.0f}s while the registration lock was held for 90 s"
           assert "Operator hold set" in out and "Slots stopped." in out, out
           assert "curl: (" not in out, out
           assert out.index("Slots stopped.") < out.index("WSL burst off: no listening runners"), out
@@ -774,7 +778,11 @@ pkgs.testers.runNixOSTest {
               wsl.fail(f"systemctl is-active --quiet myparcelle-ci-wsl-engine@{slot}.service")
           out, _ = status_lines()
           assert out == "WSL burst off: 0 active slots; operator hold=yes; configured slots=0", out
+          # The lookup that could not complete kept the record (nothing was erased).
+          wsl.succeed("test -s /var/lib/myparcelle-ci-wsl/control/registration-1")
+          assert "the record is kept" in out, out
           # Back to the starting state for what follows.
+          wsl.succeed("pkill -f 'flock /run/myparcelle-ci-wsl/registrations' || true")
           wsl.succeed("rm -f /var/lib/myparcelle-ci-wsl/control/registration-1")
           wsl.succeed("runuser -l alex -c \"script -qec 'sudo ci-burst release' /dev/null\"")
           wsl.succeed("wsl-ci-rehearsal dummy-slots off")

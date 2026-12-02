@@ -139,15 +139,34 @@ pkgs.runCommand "check-atyrode-generations"
       || { echo "doctor --json must exit with the verdict (exit $doctor_mismatch_json_status)" >&2; exit 1; }
     jq -e '.ok == false' "$TMPDIR/doctor.json" >/dev/null
 
+    # A family that cannot report makes --json exit 70, as text mode does.
+    set +e
+    _ATYRODE_TEST_SYSTEM_FIXTURE="$TMPDIR/no-such-fixture" atyrode doctor --json >"$TMPDIR/doctor-null.json" 2>/dev/null
+    doctor_null_status="$?"
+    set -e
+    test "$doctor_null_status" = 70 \
+      || { echo "doctor --json with an unreportable family must exit 70 (exit $doctor_null_status)" >&2; exit 1; }
+    jq -e '.system == null and .ok == false' "$TMPDIR/doctor-null.json" >/dev/null
+
+    # --help is for known verbs only, and never swallows an option's value.
+    set +e
+    atyrode doctr --help >/dev/null 2>&1
+    unknown_help_status="$?"
+    atyrode rollback --to -h >/dev/null 2>&1
+    option_value_status="$?"
+    set -e
+    test "$unknown_help_status" = 64 \
+      || { echo "an unknown verb must still exit 64 with --help (exit $unknown_help_status)" >&2; exit 1; }
+    test "$option_value_status" = 64 \
+      || { echo "rollback --to -h must refuse -h as a generation, not print help (exit $option_value_status)" >&2; exit 1; }
+
     # A real rollback re-runs activation, which is the same class of change
     # apply makes -- and apply shows its argv. The dry run above deliberately
     # activates nothing, so it can prove the refusal but never this.
     #
-    # Linux only, because the generation profile a rollback activates is chosen
-    # from the real `uname`: this fixture pins the profile path but not the
-    # platform, and on Darwin the same command correctly resolves to
-    # darwin-rebuild and refuses without one. The branch it does exercise is
-    # the one standalone Linux actually rolls back through.
+    # Linux only, because the fixture host's registry activation is standalone
+    # Home Manager, whose activate script is the branch this exercises; on
+    # Darwin the same command would need darwin-rebuild.
     ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
       rollback_real="$(atyrode rollback --to 2 --yes 2>&1 >/dev/null)"
       grep -qF "$ATYRODE_TEST_CANDIDATE/activate" <<<"$rollback_real" \

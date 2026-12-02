@@ -196,7 +196,7 @@ cmd_rollback() {
     run_visible darwin-rebuild --switch-generation "$target" || die "$EX_SOFTWARE" "rollback failed"
   elif [[ "$activation" == nixos || "$activation" == nixos-wsl ]]; then
     [[ "$(effective_uid)" == 0 ]] ||
-      die "$EX_UNAVAILABLE" "NixOS rollback requires root; rerun this exact command with sudo"
+      die "$EX_UNAVAILABLE" "NixOS rollback requires root; rerun as: sudo atyrode rollback $host (with the same options)"
     [[ -x "$genpath/bin/switch-to-configuration" ]] ||
       die "$EX_DATAERR" "generation $target has no NixOS switch-to-configuration program"
     # Resolved rather than run through core's nix_env wrapper: an announced

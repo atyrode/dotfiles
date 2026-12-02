@@ -273,18 +273,29 @@ main() {
   SOPS_AGE_KEY_FILE="$(operator_key_file)"
   local subcommand="${1:-help}"
   shift || true
-  # Every verb answers --help, in the position a verb or its action takes one
-  # (`doctor --help`, `doctor git --help`, `fleet apply --help`); runtime has
-  # its own help.
-  if [[ "$subcommand" != runtime ]]; then
-    local help_arg
-    for help_arg in "${@:1:2}"; do
-      [[ "$help_arg" != -h && "$help_arg" != --help ]] || {
-        usage
-        return 0
-      }
-    done
-  fi
+  # Known verbs answer --help in the verb position or right after an action
+  # word (`doctor --help`, `doctor git --help`, `fleet apply --help`). A flag's
+  # value is never help (`rollback --to -h`), an unknown verb still fails, and
+  # runtime has its own help.
+  case "$subcommand" in
+    apply | settings-bootstrap | changelog | apply-status | archive | clean | rollback | fleet | auth | provision | context | operator | capabilities | doctor | host | windows)
+      case "${1:-}" in
+        -h | --help)
+          usage
+          return 0
+          ;;
+        -*) ;;
+        *)
+          case "${2:-}" in
+            -h | --help)
+              usage
+              return 0
+              ;;
+          esac
+          ;;
+      esac
+      ;;
+  esac
   # A production binary must never mutate the store while a caller believes its
   # tool overrides are in effect (they are not) — refuse before dispatching.
   case "$subcommand" in

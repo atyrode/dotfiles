@@ -1726,9 +1726,11 @@ doctor_all() {
         provisioning:$provisioning}')"
     printf '%s\n' "$combined"
     # The report is the same document either way; the exit status carries the
-    # verdict: an identity mismatch is 65, any other incompleteness 69.
+    # verdict, ranked as in text mode: identity mismatch 65, a family that could
+    # not report 70, any other incompleteness 69.
     jq -e '.ok' <<<"$combined" >/dev/null && return 0
     jq -e '.host != null and .host.ok' <<<"$combined" >/dev/null || return "$EX_DATAERR"
+    jq -e '[.system,.git,.tools,.provisioning]|all(. != null)' <<<"$combined" >/dev/null || return "$EX_SOFTWARE"
     return "$EX_UNAVAILABLE"
   fi
 

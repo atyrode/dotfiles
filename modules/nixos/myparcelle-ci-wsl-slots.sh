@@ -130,17 +130,18 @@ fetch_attempt() {
   }
 }
 
-# Every exit path of a fetch removes its credential directory.
+# Every exit path of a fetch removes its credential directory and what it was
+# downloading (a stop or a signal ends it mid-transfer).
 fetch_image() (
-  local auth_dir=
-  trap '[[ -z $auth_dir ]] || rm -rf -- "$auth_dir"' EXIT
+  local auth_dir='' work='' share=''
+  trap '[[ -z $auth_dir ]] || rm -rf -- "$auth_dir"; [[ -z $work ]] || rm -rf -- "$work"; [[ -z $share ]] || rm -rf -- "$share"' EXIT
   trap 'exit 143' TERM
   trap 'exit 130' INT
   fetch_image_body "$@"
 )
 
 fetch_image_body() {
-  local reference=$1 repository pin work share attempt status=0 authfile=
+  local reference=$1 repository pin attempt status=0 authfile=
   local -a delays=(10 30 60)
   read -r repository pin <<<"$(python3 "$WSL_CI_IMAGES" reference "$reference")"
   [[ -n $pin ]] || fail "invalid pinned image reference: $reference"
@@ -344,7 +345,8 @@ warm_bun_cache=no
 # config diff_ids") for every pinned warm image whose archive verifies. Only
 # `fetch` (the ci-burst warm unit) contacts a registry, once, serialized by a
 # lock; a slot (offline) never does and skips what is missing. Returns 1 when
-# a pinned image is unavailable.
+# a pinned image is unavailable, and 75 without verifying anything when another
+# fetch holds the lock.
 ensure_warm() {
   local mode=$1 lock entry name keep identity archive status=0 missing=
   local archive_root=$warm_root
@@ -354,8 +356,10 @@ ensure_warm() {
     install -d -m 0700 "$warm_root"
     exec {lock}>"$warm_root/.lock"
     if ! flock -n "$lock"; then
-      stamp 'WARM: another fetch is running; nothing to do'
-      return 0
+      # Nothing was verified, so this is not a result: never a success.
+      stamp 'WARM: another preparation holds the warm lock; nothing was verified'
+      exec {lock}>&-
+      return 75
     fi
     keep=" "
     for entry in "${warm_pins[@]}"; do keep+="${entry#*@sha256:} "; done

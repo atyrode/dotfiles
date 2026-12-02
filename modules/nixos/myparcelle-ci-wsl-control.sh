@@ -1018,6 +1018,119 @@ verify() {
   printf 'PASS: all %d WSL slots passed runner/DinD probes and teardown\n' "$provisioned_slots"
 }
 
+# The warm set is fetched by the fetch UID, which the pool's packet cutoff drops. With
+# the pool off, `ci-burst warm` therefore takes the attestation's own admission, once an
+# isolation receipt for this host policy exists, and gives it back afterwards:
+#   - the pool is off with no slot, and the activation, control and attestation locks
+#     are held, so nothing starts, applies or attests meanwhile;
+#   - the operator hold is kept; one taken for the duration is released only if unchanged;
+#   - the cutoff is lifted under an owner token and restored on every exit path, the
+#     warm result printed only after that (cut_pool_if_owned never cuts a later start);
+#   - nothing is enabled or registered, and the isolation receipt and result are untouched:
+#     the warm result is its own line and `.status`, never an attestation PASS.
+# An explicit stop (`off`, `off --hold`) cuts the pool first; warm_run sees the cut counter
+# move and ends the fetch within a second.
+warm_contended=no
+warm_owner=
+warm_took_hold=no
+warm_reserved=
+warm_pid=
+# End a fetch still running (the preparation itself was interrupted), then give back what it took.
+warm_stop_fetch() {
+  [[ -n $warm_pid ]] || return 0
+  kill -TERM -- "-$warm_pid" 2>/dev/null || :
+  for _ in {1..20}; do
+    kill -0 "$warm_pid" 2>/dev/null || break
+    sleep 0.25
+  done
+  kill -KILL -- "-$warm_pid" 2>/dev/null || :
+  warm_pid=
+}
+warm_restore() {
+  local status=0
+  warm_stop_fetch
+  if [[ -n $warm_owner ]]; then
+    cut_pool_if_owned "$warm_owner" || status=1
+    warm_owner=
+  fi
+  if [[ $warm_took_hold == yes ]]; then
+    release_hold_if_unchanged "$warm_reserved" || :
+    warm_took_hold=no
+  fi
+  return "$status"
+}
+
+# Usage: warm_run CUT_SEQ. Runs the one fetch in its own process group and ends it when
+# the cut counter is no longer CUT_SEQ (a stop was requested). Returns when every
+# current pin verified, or with warm_contended=yes when the warm lock is held elsewhere
+# (nothing verified); any other outcome exits. Its children never hold the control locks.
+warm_run() {
+  local seq=$1 pid status=0 stopped=no
+  install -d -m 0700 "$warm_root"
+  set -m
+  (ensure_warm fetch) 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- </dev/null &
+  pid=$!
+  warm_pid=$pid
+  set +m
+  while kill -0 "$pid" 2>/dev/null; do
+    if [[ $(cut_seq) != "$seq" ]]; then
+      stopped=yes
+      warm_stop_fetch
+      break
+    fi
+    sleep 0.5
+  done
+  wait "$pid" || status=$?
+  warm_pid=
+  if [[ $stopped == yes ]] && ((status != 0)); then
+    printf 'INCOMPLETE interrupted at %s, jobs download what is missing\n' "$(date -u +%Y-%m-%dT%H:%MZ)" >"$warm_root/.status"
+    fail 'a stop was requested while the warm set was being prepared; it was interrupted and there is no warm result'
+  fi
+  if ((status == 75)); then
+    warm_contended=yes
+    return 0
+  fi
+  ((status == 0)) || fail 'the warm set is incomplete: jobs download what is missing (see the lines above; nothing is claimed)'
+}
+
+warm_admitted() {
+  local seq initial cut=0
+  exec 6>>"${WSL_CI_ATTEST_LOCK:-/run/wsl-ci-attest.lock}"
+  flock -n 6 || fail 'an attestation is running; wait for it to end'
+  control_lock
+  exclude_activation
+  seq=$(cut_seq)
+  [[ $(burst_status) == 'WSL burst off: 0 active slots'* ]] ||
+    fail 'the pool is draining or has slots; finish it with ci-burst off before preparing the warm set'
+  open_state
+  # Isolation must have passed for this host policy first: only then may the fetch UID reach the network.
+  check_verification
+  check_disk_reserve 1
+  slot_lock
+  hold_lock
+  initial=$(hold_id "$hold")
+  if [[ $initial == absent ]]; then
+    replace_hold "$hold"
+    sync "$store_dir"
+    warm_took_hold=yes
+  fi
+  warm_reserved=$(hold_id "$hold")
+  hold_unlock
+  slot_unlock
+  # Every exit path restores the cutoff (only while this preparation still owns the lift).
+  trap 'warm_restore || :' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  systemctl start "$prefix-egress.service"
+  warm_owner=warm:$warm_reserved
+  lift_cut "$seq" "$warm_reserved" "$warm_owner" || fail 'a stop was requested since the warm preparation began; it was not started'
+  warm_run "$seq"
+  warm_restore || fail 'cannot restore the packet cutoff; run ci-burst off'
+  cut_in_force || cut=$?
+  ((cut == 0)) || fail 'cannot confirm the packet cutoff is back in force; run ci-burst off'
+  trap - EXIT
+}
+
 # Leftovers of a SIGKILLed fetch (never a live one's): at every control start.
 [[ ${1:-} == status ]] || remove_dead_auth_dirs
 
@@ -1167,21 +1280,37 @@ case ${1:-} in
   warm)
     # Fetch what the warm set lacks, from the host (never from a slot).
     # `--auto` (the timer) never downloads while the operator hold is set or the
-    # pool is off; the owner running `sudo ci-burst warm` decides for himself.
-    # The fetch is skopeo with one connection (and #952's ceiling when present).
+    # pool is off. With the pool on, the cutoff is already lifted by its start.
+    # With the pool off, `sudo ci-burst warm` takes the attestation's admission
+    # (warm_admitted) and restores the cutoff afterwards. The fetch is skopeo
+    # with one connection (and #952's ceiling when present).
     [[ $# == 1 || ($# == 2 && $2 == --auto) ]] || fail 'usage: ci-burst warm [--auto]'
+    pool_on=no
+    if mountpoint --quiet "$state" && [[ -f $state/on ]]; then pool_on=yes; fi
     if [[ ${2:-} == --auto ]]; then
       if [[ -f $hold ]]; then
         printf '%s\n' 'WARM: skipped, the operator hold is set'
         exit 0
       fi
-      if ! mountpoint --quiet "$state" || [[ ! -f $state/on ]]; then
+      if [[ $pool_on == no ]]; then
         printf '%s\n' 'WARM: skipped, the pool is off'
         exit 0
       fi
     fi
-    check_disk_reserve 1
-    ensure_warm fetch
+    # Called plainly: errexit stays in force inside them.
+    if [[ $pool_on == yes ]]; then
+      check_disk_reserve 1
+      warm_run "$(cut_seq)"
+    else
+      warm_admitted
+    fi
+    if [[ $warm_contended == yes ]]; then
+      if [[ ${2:-} == --auto ]]; then
+        printf '%s\n' 'WARM: skipped, another preparation holds the warm lock'
+        exit 0
+      fi
+      fail 'another warm preparation holds the warm lock, so nothing was verified and there is no warm result; run it again when it ends'
+    fi
     printf '%s\n' 'PASS: the warm set is present and verified'
     ;;
   clean-slot) clean_slot "$2" ;;

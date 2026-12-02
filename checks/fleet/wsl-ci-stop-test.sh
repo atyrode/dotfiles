@@ -179,6 +179,7 @@ cat >"$root/bin/nft" <<EOF
 if [[ \$1 == -f ]]; then
   printf '%s\\n' "\$2" >>"$root/nft-log"
   [[ -z \${NFT_FAIL:-} ]] || exit 1
+  [[ \$2 != cut.nft || -z \${NFT_SLOW:-} ]] || command sleep "\$NFT_SLOW"
   case \$2 in cut.nft) echo cut >"$root/nft-state" ;; lift.nft) echo lift >"$root/nft-state" ;; esac
   exit 0
 fi
@@ -300,3 +301,33 @@ mismatch=$(cut_mismatch_report 'WSL burst off: 0 active slots; operator hold=yes
 [[ $mismatch == *'OFF but its packet cutoff is lifted'* ]] || die "status did not flag an OFF pool that is lifted: $mismatch"
 [[ -z $(cut_mismatch_report 'WSL burst on: 3 active slots; operator hold=no; configured slots=3') ]] || die 'status flagged an ON pool that is lifted'
 printf '%s\n' 'PASS: status says so in plain words when the reported pool state and the firewall disagree'
+
+# 8. The idle recut keeps the attestation lock through its decision AND the cut.
+rm -f "$state/on" "$hold" "$runtime/lifted"
+echo lift >"$root/nft-state"
+: >"$runtime/lifted"
+# An attestation running (holding its lock): no recut.
+(
+  flock 3
+  command sleep 2
+) 3>>"$WSL_CI_ATTEST_LOCK" &
+holder=$!
+command sleep 0.3
+recut_if_idle
+[[ $(cat "$root/nft-state") == lift && -e $runtime/lifted ]] || die 'a running attestation was recut'
+wait "$holder"
+# Idle: the recut cuts, and an attestation cannot take its lock while the cut is being applied.
+(
+  command sleep 0.4
+  if flock -n 3; then echo got >"$root/probe"; else echo refused >"$root/probe"; fi
+) 3>>"$WSL_CI_ATTEST_LOCK" &
+probe=$!
+NFT_SLOW=1 recut_if_idle
+wait "$probe"
+[[ $(cat "$root/probe") == refused ]] || die 'an attestation could start while the recut was being applied'
+[[ $(cat "$root/nft-state") == cut ]] || die 'an idle lifted pool was not recut'
+# attest-reserve answers with the hold it reserved, never a re-read of the file.
+reserve=$(sed -n '/^  attest-reserve)/,/^    ;;/p' "$control")
+[[ $reserve == *'printf '"'"'%s\n'"'"' "$reserved"'* ]] || die 'attest-reserve does not return its reserved hold id'
+[[ $(sed -n '/attest_preflight$/,$p' <<<"$reserve") != *'hold_id "$hold"'* ]] || die 'attest-reserve re-reads the hold after its preflight'
+printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; a running attestation is never recut; attest-reserve returns its captured hold'

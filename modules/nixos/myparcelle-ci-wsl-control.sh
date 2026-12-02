@@ -249,11 +249,21 @@ attest_idle() {
 }
 recut_if_idle() {
   [[ -e $runtime/lifted && ! -f $state/on ]] || return 0
-  attest_idle || return 0
-  hold_lock || return 0
-  # Re-checked under the lock: a start that began meanwhile has written its mark.
-  if [[ -e $runtime/lifted && ! -f $state/on ]]; then cut_locked || :; fi
-  hold_unlock
+  # Lock order: the attestation lock, then the hold lock (the attestation itself
+  # holds the former for its whole run). The attestation lock stays held through
+  # the decision and the cut, so no attestation can begin in between.
+  exec 4>>"${WSL_CI_ATTEST_LOCK:-/run/wsl-ci-attest.lock}"
+  if ! flock -n 4; then
+    exec 4>&-
+    return 0
+  fi
+  if hold_lock; then
+    # Re-checked under both locks: a start that began meanwhile has written its mark.
+    if [[ -e $runtime/lifted && ! -f $state/on ]]; then cut_locked || :; fi
+    hold_unlock
+  fi
+  flock -u 4
+  exec 4>&-
   return 0
 }
 # The firewall's actual state: 0 = the cutoff is in force, 1 = lifted, 2 = unreadable.
@@ -1073,7 +1083,8 @@ case ${1:-} in
     reconcile_registrations
     attest_preflight
     trap - EXIT
-    hold_id "$hold"
+    # The hold this attestation reserved and lifted under, not a re-read of a replaceable file.
+    printf '%s\n' "$reserved"
     ;;
   attest-images)
     [[ $# == 1 ]] || fail 'run sudo ci-burst attest'

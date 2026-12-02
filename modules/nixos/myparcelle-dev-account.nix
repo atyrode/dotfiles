@@ -151,19 +151,23 @@ in
       };
     };
 
-    # The account fetches the private repository with a read-only deploy key
-    # the operator registers on GitHub and the account generates for itself
-    # (docs/hosts.md); this names where that key lives and pins GitHub's host
-    # key, so a unit, the receiver and an interactive `sudo -iu` all use it and
-    # nothing else.
-    programs.ssh = {
-      knownHosts."github.com".publicKey =
-        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
-      extraConfig = ''
-        Match host github.com localuser ${account}
-          IdentityFile ${home}/.ssh/github-deploy
-          IdentitiesOnly yes
-      '';
+    # The account reads the private repository over HTTPS with one fine-grained
+    # token (tyrode-dev/myParcelle only; Contents, Actions and Metadata: Read),
+    # which the operator stores with `gh auth login --with-token` as the account
+    # (~/.config/gh/hosts.yml). A deploy key is not an option: the GitHub
+    # enterprise policy for tyrode-dev disables them. Git asks `gh` for it, for
+    # repositories under the account's home only, so no other user's git (and no
+    # other path) ever sends it. Checkouts use
+    # https://github.com/tyrode-dev/myParcelle.git; the very first clone, which
+    # has no repository yet, passes the helper with `git -c`.
+    programs.git = {
+      enable = true;
+      config.includeIf."gitdir:${home}/".path = toString (
+        pkgs.writeText "myparcelle-dev-git-credentials" ''
+          [credential "https://github.com"]
+          	helper = !${lib.getExe pkgs.gh} auth git-credential
+        ''
+      );
     };
 
     # The machine-wide build lock (myParcelle deploy/dev-surface.md § Agents'

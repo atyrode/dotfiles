@@ -79,7 +79,8 @@ let
     "${homeDirectory}/.config/cloudflare"
     # myParcelle's unattended services run as their own account
     # (modules/nixos/myparcelle-dev-account.nix); the files below are its.
-    "${devHome}/.ssh/github-deploy"
+    "${devHome}/.config/gh/hosts.yml"
+    "${devHome}/.gitconfig"
     "${devHome}/.config/atyrode/myparcelle-dev.env"
     "${devHome}/.config/atyrode/myparcelle-dev-cellar.env"
     "${devHome}/.config/atyrode/myparcelle-google.env"

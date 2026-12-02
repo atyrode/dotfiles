@@ -309,12 +309,24 @@ tooling checks against its own uid, so root-owned copies would be refused):
 `dev-browser/`; `~/.config/myparcelle/discord-bot.env` and
 `posthog-application-reader.env`; the drop-ins `openai-key.conf`,
 `production-snapshot.conf`, `analytics-reader.conf` and `agent-alex.conf` in
-`~/.config/systemd/user/myparcelle-dev.service.d/`; `~/.ssh/github-deploy`, a
-read-only GitHub deploy key on `tyrode-dev/myParcelle` that the account
-generates and the operator registers (this module only names it for `github.com`
-in `ssh_config`). The CI-status relay stays with the operator's account (its unit
+`~/.config/systemd/user/myparcelle-dev.service.d/`; and its GitHub credential,
+`~/.config/gh/hosts.yml` (below). The CI-status relay stays with the operator's account (its unit
 is declared here too, for the operator only): its state directory is shared with
 every agent's `gh` guard and it polls under the operator's `gh` login.
+The GitHub credential is one fine-grained token limited to
+`tyrode-dev/myParcelle` (Contents, Actions and Metadata: Read), stored by the
+operator with `gh auth login --with-token` as the account; the module makes git
+ask `gh` for it (an `includeIf` on repositories under the account's home), and
+both checkouts use `https://github.com/tyrode-dev/myParcelle.git`. It is not a
+deploy key because the GitHub enterprise policy for `tyrode-dev` disables them.
+It expires: renew it before then with a disposable script the operator runs in
+their own terminal (hidden prompt, value never in argv, a file or the
+transcript; check the token by HTTP status alone, e.g. a read of the repository
+returning 200, never by printing it), then `gh auth login --with-token` as the
+account. An expired token stops follow, the receiver and the watcher's daily
+Clever-login check at once. To mask a service together with its timer
+(`systemctl --user mask --now`), mask the timer first, or `reset-failed` it
+afterwards: stopping the service under a live timer leaves the timer `failed`.
 Drive the surface as the account, never by running scripts from its checkout as
 the operator: `sudo systemctl --user -M myparcelle-dev@ status myparcelle-dev`,
 `sudo journalctl _UID=$(id -u myparcelle-dev) _SYSTEMD_USER_UNIT=myparcelle-dev-follow.service`, or myParcelle's

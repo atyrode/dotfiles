@@ -295,9 +295,10 @@ One-time setup, in order:
       My Apps**. A private app can still be installed by its owner.
 
    If the test DM below returns 403 (error 50007), the user install did not
-   suffice: open the same URL with `integration_type=0&scope=bot` to add the
-   bot (no permissions) to a server you are already in, and allow direct
-   messages from that server's members (the server's **Privacy Settings**).
+   suffice: enable **Guild Install** under Installation Contexts, open the same
+   URL with `integration_type=0&scope=bot` and add the bot (no permissions) to
+   a server where you have Manage Server, then allow direct messages from that
+   server's members (the server's **Privacy Settings**).
 3. In Discord, **Settings > Advanced > Developer Mode** on, then right-click
    your own name > **Copy User ID**.
 4. In your own terminal, in a checkout, on an operator device (wrap with
@@ -315,7 +316,7 @@ Verify after apply, on `dev-01` and then on `ci-01`. Each manual start is one
 scan, and the token is never handled (the unit reads its own credential):
 
 ```sh
-sudo systemd-run --unit=alert-probe /bin/false     # a failed system unit
+sudo systemd-run --unit=alert-probe /bin/sh -c 'exit 1'  # a failed system unit
 sudo systemctl start operator-alerts.service       # scan 1: counted, silent
 sudo systemctl start operator-alerts.service       # scan 2: DM "FAILING: unit:system:alert-probe.service"
 sudo systemctl reset-failed alert-probe.service

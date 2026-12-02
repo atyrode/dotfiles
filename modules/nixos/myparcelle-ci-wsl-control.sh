@@ -67,6 +67,7 @@ open_state() {
 egress_policy() {
   nft -j -s -nn list table inet myparcelle_ci_wsl | jq -cS '
     .nftables |= map(select(has("metainfo") | not)
+      | select((has("rule") and (.rule.chain == "cut_out" or .rule.chain == "cut_in")) | not)
       | if has("counter") then del(.counter.packets, .counter.bytes)
         elif has("set") and (.set.name == "denied4" or .set.name == "denied6") then del(.set.elem, .set.count)
         else . end)
@@ -151,8 +152,10 @@ request() {
   local verb=$1 path=$2
   shift 2
   [[ -s $token_file ]] || fail 'place the separate per-repository minting token first'
+  local -a as_registrar=()
+  [[ -z ${WSL_CI_REG_UID:-} ]] || as_registrar=(setpriv --reuid="$WSL_CI_REG_UID" --regid="$WSL_CI_REG_UID" --clear-groups --)
   printf 'Authorization: Bearer %s\n' "$(<"$token_file")" |
-    curl -q --noproxy '*' --silent --show-error --max-time 30 -H @- \
+    "${as_registrar[@]}" curl -q --noproxy '*' --silent --show-error --connect-timeout 5 --max-time "${request_max_time:-30}" -H @- \
       -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' \
       -H 'Content-Type: application/json' -X "$verb" "$repository$path" "$@"
 }
@@ -167,6 +170,150 @@ slot_unlock() {
   flock -u 8
   exec 8>&-
 }
+# The operator hold is published and compared-and-removed under one SHORT lock
+# that is never held across network I/O (the registration lock can be).
+hold_lock() {
+  exec 5>"$runtime/hold"
+  flock 5
+}
+hold_unlock() {
+  flock -u 5
+  exec 5>&-
+}
+# The pool's packet cutoff: one atomic nft transaction, no network. EVERY cut
+# transition runs under the hold lock, and the egress service takes the same lock
+# to replace the table with the cut state inside its own transaction, so no
+# transition can be undone by another. "lifted" exists only while lifted; the
+# pool is cut by default (boot, a replaced table). cut-seq counts cuts: a start
+# lifts only if no stop was requested since it began.
+cut_seq() {
+  local seq=0
+  [[ ! -s $runtime/cut-seq ]] || seq=$(<"$runtime/cut-seq")
+  printf '%s\n' "$seq"
+}
+# With the hold lock held: cut, count it.
+cut_locked() {
+  local seq status=0
+  rm -f -- "$runtime/lifted"
+  seq=$(cut_seq)
+  printf '%s\n' "$((seq + 1))" >"$runtime/cut-seq" || status=1
+  # The cut file creates the table and chains if they are absent: a stop never
+  # depends on the egress unit having run.
+  nft -f "$WSL_CI_CUT_RULES" || status=1
+  return "$status"
+}
+cut_pool() {
+  local status=0
+  hold_lock || return 1
+  cut_locked || status=1
+  hold_unlock
+  return "$status"
+}
+# Cut only while OWNER still owns the lift (the lifted mark carries its token):
+# a start that lifted since is never cut by an exit trap of the attestation.
+cut_pool_if_owned() {
+  local status=0
+  hold_lock || return 1
+  if [[ -e $runtime/lifted && $(<"$runtime/lifted") == "$1" ]]; then cut_locked || status=1; fi
+  hold_unlock
+  return "$status"
+}
+# Usage: lift_cut SEQ HOLD_ID [OWNER]: lifts only if no cut happened since SEQ was
+# read (at admission) and the hold still is HOLD_ID ("absent" for a start), both
+# checked under the same lock as the lift.
+lift_cut() {
+  hold_lock || return 1
+  if [[ $(cut_seq) != "$1" || $(hold_id "$hold") != "$2" ]]; then
+    hold_unlock
+    return 1
+  fi
+  printf '%s\n' "${3:-on}" >"$runtime/lifted"
+  nft -f "$WSL_CI_LIFT_RULES" || {
+    rm -f -- "$runtime/lifted"
+    hold_unlock
+    return 1
+  }
+  hold_unlock
+}
+# A killed attestation can leave the cut lifted with the pool off: the next
+# control command that finds it idle restores it.
+# An attestation holds its lock for its whole run.
+attest_idle() {
+  local idle=1
+  exec 4>>"${WSL_CI_ATTEST_LOCK:-/run/wsl-ci-attest.lock}"
+  if flock -n 4; then
+    idle=0
+    flock -u 4
+  fi
+  exec 4>&-
+  return "$idle"
+}
+recut_if_idle() {
+  [[ -e $runtime/lifted && ! -f $state/on ]] || return 0
+  # Lock order: the attestation lock, then the hold lock (the attestation itself
+  # holds the former for its whole run). The attestation lock stays held through
+  # the decision and the cut, so no attestation can begin in between.
+  exec 4>>"${WSL_CI_ATTEST_LOCK:-/run/wsl-ci-attest.lock}"
+  if ! flock -n 4; then
+    exec 4>&-
+    return 0
+  fi
+  if hold_lock; then
+    # Re-checked under both locks: a start that began meanwhile has written its mark.
+    if [[ -e $runtime/lifted && ! -f $state/on ]]; then cut_locked || :; fi
+    hold_unlock
+  fi
+  flock -u 4
+  exec 4>&-
+  return 0
+}
+# The firewall's actual state: 0 = the cutoff is in force, 1 = lifted, 2 = unreadable.
+cut_in_force() {
+  local out
+  out=$(nft -j list chain inet myparcelle_ci_wsl cut_out 2>/dev/null) || return 2
+  jq -e '[.nftables[].rule? | select(. != null)] | length > 0' <<<"$out" >/dev/null
+}
+# Status invariant: what the pool is reported as and what the firewall does must agree.
+cut_mismatch_report() {
+  local rc=0
+  cut_in_force || rc=$?
+  ((rc != 2)) || return 0
+  if [[ $1 == 'WSL burst on:'* && $rc == 0 ]]; then
+    printf '%s\n' 'WARNING: the pool is reported ON but its packet cutoff is in force, so its slots cannot reach the network. Run: sudo ci-burst off, then sudo ci-burst on.'
+  elif [[ $1 == 'WSL burst off'* && $rc == 1 ]] && attest_idle; then
+    printf '%s\n' 'WARNING: the pool is OFF but its packet cutoff is lifted (an attestation was interrupted). Run sudo ci-burst off to restore it.'
+  fi
+}
+# Registrations still on record are removed under the ceilings (the registrar
+# UID), bounded, before an attestation inspects them.
+reconcile_registrations() {
+  # Runs with the registration lock already held by the caller (attest-reserve).
+  local slot
+  request_max_time=10
+  for ((slot = 1; slot <= max_slots; slot++)); do
+    [[ -e $state/registration-$slot ]] || continue
+    forget "$slot" || fail "slot $slot still has a runner registration that could not be removed (is the line up?); retry the attestation"
+  done
+}
+publish_hold() {
+  hold_lock
+  replace_hold "$hold"
+  sync "$store_dir"
+  hold_unlock
+}
+# Usage: release_hold_if_unchanged ID: remove the hold only if it still is ID.
+release_hold_if_unchanged() {
+  local removed=no
+  hold_lock
+  if [[ $(hold_id "$hold") == "$1" ]]; then
+    rm -f -- "$hold"
+    removed=yes
+  fi
+  sync "$store_dir"
+  hold_unlock
+  [[ $removed == yes ]]
+}
+
 control_lock() {
   exec 9>"$runtime/control"
   if [[ ${1:-} == wait ]]; then
@@ -192,7 +339,12 @@ record_registration() {
 find_registration() {
   local name=$1 reply
   [[ $name =~ ^wsl-merge-[1-4]-[a-f0-9-]{36}$ ]] || fail 'invalid stored registration name'
-  reply=$(request GET "?name=$name" --fail)
+  # A lookup that did not complete (a timeout, even one after valid JSON began
+  # to arrive, an HTTP error, a body that is not the complete reply) is a
+  # FAILURE, never "absent": the caller keeps its record. The status is checked
+  # here, because a call site under `||` or `!` turns errexit off.
+  reply=$(request GET "?name=$name" --fail) || return 1
+  jq -e '.runners | type == "array"' <<<"$reply" >/dev/null 2>&1 || return 1
   jq -ce --arg name "$name" '
       [.runners[] | select(.name == $name)]
       | if length == 0 then "absent" elif length == 1 then .[0] else error("duplicate runner name") end
@@ -227,7 +379,7 @@ run_slot() {
   check_verification
   ((count <= verified_slots)) || fail 'burst exceeds verified slot capacity'
   slot_lock
-  forget "$slot"
+  forget "$slot" || fail "could not remove the previous runner registration of slot $slot; the record is kept"
   slot_unlock
   # A CI slot never fetches: only attestation fills the image archive, and
   # `ci-burst warm` the warm set. The slot loads whatever warm entries verify.
@@ -269,31 +421,33 @@ forget() {
   mapfile -t registration <"$state/registration-$slot"
   name=${registration[0]}
   id=${registration[1]:-}
+  # Every lookup failure (a timed-out GET, an unreadable reply) returns with the
+  # record kept: only a confirmed removal or a confirmed absence erases it. This
+  # does not rely on errexit, which a negated or `||` call site disables.
   if [[ -z $id ]]; then
-    entry=$(find_registration "$name")
-    if [[ $entry != '"absent"' ]]; then id=$(jq -er '.id' <<<"$entry"); fi
+    entry=$(find_registration "$name") || return 1
+    if [[ $entry != '"absent"' ]]; then id=$(jq -er '.id' <<<"$entry") || return 1; fi
   fi
   if [[ -n $id ]]; then
-    [[ $id =~ ^[1-9][0-9]*$ ]] || fail 'invalid stored registration ID'
-    status=$(request DELETE "/$id" -o /dev/null -w '%{http_code}')
+    [[ $id =~ ^[1-9][0-9]*$ ]] || return 1
+    status=$(request DELETE "/$id" -o /dev/null -w '%{http_code}') || return 1
     if [[ $status == 404 ]]; then
-      entry=$(find_registration "$name")
-      [[ $entry == '"absent"' ]] || fail "registration $id still exists"
+      entry=$(find_registration "$name") || return 1
+      [[ $entry == '"absent"' ]] || return 1
     else
-      [[ $status == 204 ]] || fail "could not remove registration $id (HTTP $status)"
+      [[ $status == 204 ]] || return 1
     fi
   fi
-  rm "$state/registration-$slot"
+  rm "$state/registration-$slot" || return 1
   sync "$state"
 }
 
 clean_slot() {
   local slot=$1
   check_slot "$slot"
+  # Local only, and nothing else: no network and no lock in a unit's ExecStopPost.
+  # A runner registration still on record is removed by the next start of the slot.
   stop_engine "$slot"
-  mountpoint --quiet "$state" || return 0
-  slot_lock
-  forget "$slot"
 }
 
 check_host() {
@@ -504,9 +658,10 @@ exclude_activation() {
 
 turn_on() {
   local count store_slots available slot verified_slots
-  local mode=${1:-on}
+  local mode=${1:-on} seq
   control_lock
   exclude_activation
+  seq=$(cut_seq)
   if [[ -f $hold ]]; then
     [[ $mode != resume ]] || return 0
     fail 'operator hold is set; release it from the local console'
@@ -535,9 +690,57 @@ turn_on() {
   systemctl start "$prefix-space-guard.timer"
   printf '%s\n' "$count" >"$state/on"
   slot_unlock
+  # A stop requested since this start began (it cut the pool) wins.
+  lift_cut "$seq" absent || {
+    rm -f -- "$state/on"
+    fail 'a stop was requested during startup; nothing was started'
+  }
   for ((slot = 1; slot <= count; slot++)); do systemctl start "$(slot_unit "$slot")"; done
   [[ ! -f $hold ]] || fail 'operator hold was set during startup; pool is draining'
   printf 'WSL burst on: %d slots\n' "$count"
+}
+
+attest_reserve() {
+  local seq reserved
+  [[ $# == 3 ]] || fail 'run sudo ci-burst attest'
+  attest_caller || fail 'run sudo ci-burst attest'
+  control_lock
+  exclude_activation
+  seq=$(cut_seq)
+  [[ $(readlink -f /run/current-system) == "$2" &&
+  $(burst_status) == 'WSL burst off: 0 active slots'* ]] ||
+    fail 'generation changed or burst is not off'
+  slot_lock
+  hold_lock
+  if [[ $(hold_id "$hold") != "$3" ]]; then
+    hold_unlock
+    fail 'operator hold changed before attestation; preserving it'
+  fi
+  if [[ $3 == absent ]]; then
+    replace_hold "$hold"
+    sync "$store_dir"
+  fi
+  reserved=$(hold_id "$hold")
+  hold_unlock
+  if [[ -f $store ]]; then
+    open_state
+    rm -f -- "$state/verified" "$state/verified.pending"
+    sync "$state"
+  fi
+  # The probes need the network: the cutoff is lifted for the attestation
+  # (the pool is off, so only the verifier's own probes flow) and restored on
+  # every exit path (attest-cut, from the attestation's exit trap, and
+  # attest-finish). The egress unit creates the cutoff chains first.
+  systemctl start "$prefix-egress.service"
+  lift_cut "$seq" "$reserved" "attest:$reserved" || fail 'a stop was requested since the attestation began; it was not started'
+  # Any failure from here on restores the cut (only while this attestation still owns the lift).
+  # shellcheck disable=SC2064
+  trap "cut_pool_if_owned 'attest:$reserved' || :" EXIT
+  reconcile_registrations
+  attest_preflight
+  trap - EXIT
+  # The hold this attestation reserved and lifted under, not a re-read of a replaceable file.
+  printf '%s\n' "$reserved"
 }
 
 burst_status() {
@@ -565,7 +768,7 @@ verify_toggle_authorization() {
   local username got helper command denial
   local -a verbs=(on off status)
   local -a helpers=("$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS")
-  local -a forbidden=(attest attest-auto attest-failed traffic-sample attest-reserve attest-images attest-probe attest-finish verify resume run-slot clean-slot check-disk verification-status storage-status warm release)
+  local -a forbidden=(attest attest-auto attest-failed traffic-sample attest-reserve attest-cut attest-images attest-probe attest-finish verify resume run-slot clean-slot check-disk verification-status storage-status warm release)
   for username in "$WSL_CI_OPERATOR" "$WSL_CI_REMOTE_OPERATOR" "$prefix" "$WSL_CI_FETCH_USER"; do
     for command in "${forbidden[@]}"; do
       got=0
@@ -620,8 +823,7 @@ verify_toggle_authorization() {
 }
 
 turn_off() {
-  local slot id status entry active suite unit engine
-  local -a registration
+  local slot
   control_lock "${1:-}"
   exclude_activation
   if [[ ! -f $store ]]; then
@@ -630,61 +832,39 @@ turn_off() {
     return 0
   fi
   open_state
-  slot_lock
+  # The packet cutoff is already in force (the dispatcher's first act). No
+  # registration lock here: run_slot holds it across GitHub's request, and a stop
+  # must not wait for the network. The markers are single atomic file operations.
   touch "$state/draining"
   touch "$activation_inhibit"
   sync "$state"
   rm -f "$state/on"
+  # Stop first, locally and at once: no network call stands between the owner
+  # and silence. A job in flight is abandoned (GitHub fails it); that is the
+  # price of an immediate stop on a saturated line.
+  printf '%s\n' 'Stopping the slots now (local; running jobs are abandoned)...'
+  local -a units=()
   for ((slot = 1; slot <= max_slots; slot++)); do
-    [[ -e $state/registration-$slot ]] || continue
-    mapfile -t registration <"$state/registration-$slot"
-    entry=$(find_registration "${registration[0]}")
-    if [[ $entry == '"absent"' ]]; then continue; fi
-    id=$(jq -er '.id | select(type == "number" and . > 0 and floor == .)' <<<"$entry")
-    status=$(request PUT "/$id/labels" --data '{"labels":["wsl-ci-draining"]}' -o /dev/null -w '%{http_code}')
-    [[ $status == 200 || $status == 404 ]] || fail "cannot drain registration $id (HTTP $status); retry off"
+    units+=("$(slot_unit "$slot")" "$(engine_unit "$slot")" "$(slice_unit "$slot")")
   done
-  slot_unlock
+  systemctl stop "${units[@]}" || fail 'could not stop the slot units; retry off'
   for ((slot = 1; slot <= max_slots; slot++)); do
-    unit=$(slot_unit "$slot")
-    slot_lock
-    # A stale registration with no running engine needs only API cleanup.
-    engine=$(systemctl show -p ActiveState --value "$(engine_unit "$slot")") ||
-      fail "cannot read slot $slot engine status; retry off"
-    if [[ $engine == inactive ]]; then
-      forget "$slot"
-    elif [[ $engine == active && -e $state/registration-$slot ]]; then
-      mapfile -t registration <"$state/registration-$slot"
-      entry=$(find_registration "${registration[0]}")
-      suite=$(jq -er 'if . == "absent" or .busy == false then "idle" elif .busy == true then "busy" else error("runner busy state unknown") end' <<<"$entry")
-      if [[ $suite == busy ]]; then
-        slot_unlock
-        wait_runner "$slot" drain
-        slot_lock
-      else
-        active=$(container_process "$slot" runner Runner.Worker) ||
-          fail "cannot inspect slot $slot worker cgroup; retry off"
-        case "$active" in
-          present)
-            slot_unlock
-            wait_runner "$slot" drain
-            slot_lock
-            ;;
-          absent | stopped) ;;
-          *) fail "invalid slot $slot process observation; retry off" ;;
-        esac
-      fi
-      # GitHub's busy bit and local process start are not atomic. A
-      # just-acquired job can fail in this narrow transition window.
-    else
-      fail "slot $slot engine or registration state is unexpected ($engine); retry off"
-    fi
-    slot_unlock
-    systemctl stop "$unit"
-    slot_lock
-    forget "$slot"
-    slot_unlock
+    local rc=0
+    python3 "$WSL_CI_ENGINE_STOP" "$(engine_unit "$slot")" || rc=$?
+    case $rc in
+      0) ;;
+      1) fail "slot $slot engine still has live resources; retry off" ;;
+      *) fail "cannot verify teardown of slot $slot engine; retry off" ;;
+    esac
+    [[ ! -S /run/$prefix-engine-$slot/docker.sock ]] || fail "slot $slot Docker socket remains; retry off"
+    rc=0
+    mountpoint -q "/var/lib/$prefix-engine-$slot" || rc=$?
+    # mountpoint exits 32 for a non-mountpoint, 1 for an inspection error.
+    if [[ -d /var/lib/$prefix-engine-$slot && $rc != 32 ]]; then fail "slot $slot slice teardown unconfirmed; retry off"; fi
   done
+  printf '%s\n' 'Slots stopped.'
+  # No network afterwards either: a runner registration still on record is
+  # removed by the next start (run_slot retries it under its own bounds).
   rm -f -- "$state/draining"
   sync "$state"
   rm -f -- "$activation_inhibit"
@@ -842,29 +1022,37 @@ verify() {
 [[ ${1:-} == status ]] || remove_dead_auth_dirs
 
 case ${1:-} in
+  status | resume | release | traffic-sample) recut_if_idle ;;
+esac
+
+case ${1:-} in
   on) turn_on ;;
   off)
     if [[ $# == 2 && $2 == --hold && -t 0 ]]; then
-      # Publish under the admission lock, before waiting for any in-flight
-      # toggle. No worker may start its listener after this marker is set.
-      slot_lock
-      replace_hold "$hold"
-      sync "$store_dir"
-      slot_unlock
+      # No registration lock (run_slot holds it across GitHub's request): the
+      # marker is one atomic rename, and run_slot re-checks it after its request.
+      publish_hold
+      # The first act after the hold: cut every packet of the pool, locally.
+      cut_pool || cut_failed=1
       printf '%s\n' 'Operator hold set; automatic starts are disabled.'
       turn_off wait
     elif [[ $# == 1 ]]; then
+      cut_pool || cut_failed=1
       turn_off
     else
       fail 'use sudo ci-burst off --hold from the local console'
     fi
+    # The stop above ran regardless; a cutoff that could not be applied is reported, loudly.
+    [[ -z ${cut_failed:-} ]] ||
+      fail 'the pool was stopped locally, but its packet cutoff could not be applied; check the nft table and run ci-burst off again'
     ;;
   release)
     [[ $# == 1 && -t 0 ]] || fail 'use sudo ci-burst release from the local console'
     control_lock
-    slot_lock
+    hold_lock
     rm -f -- "$hold"
     sync "$store_dir"
+    hold_unlock
     printf '%s\n' 'Operator hold released; automatic starts are allowed.'
     ;;
   status)
@@ -876,6 +1064,7 @@ case ${1:-} in
     result=$(attest_result)
     [[ -z $result ]] || printf '%s\n' "$result" >&2
     plain_report "$line" "$result"
+    cut_mismatch_report "$line" >&2
     # The warm set (stderr, like the report): shown when a fetch left an entry
     # missing, so the owner sees it before jobs pay for it.
     if [[ -f $warm_root/.status ]] && grep -q '^INCOMPLETE' "$warm_root/.status"; then
@@ -885,6 +1074,12 @@ case ${1:-} in
   traffic-sample)
     [[ $# == 1 ]] || fail 'traffic-sample takes no arguments'
     traffic_sample
+    ;;
+  attest-cut)
+    # attest-cut HOLD_ID: the attestation's exit trap; cuts only while it still owns the lift.
+    [[ $# == 2 ]] || fail 'run sudo ci-burst attest'
+    attest_caller || fail 'run sudo ci-burst attest'
+    cut_pool_if_owned "attest:$2" || fail 'cannot cut the pool'
     ;;
   attest-failed)
     # Called by a failed `sudo ci-burst attest` on the console: record why,
@@ -911,28 +1106,7 @@ case ${1:-} in
     [[ $# == 1 ]] || fail 'attest-auto takes no arguments'
     attest_auto
     ;;
-  attest-reserve)
-    [[ $# == 3 ]] || fail 'run sudo ci-burst attest'
-    attest_caller || fail 'run sudo ci-burst attest'
-    control_lock
-    exclude_activation
-    [[ $(readlink -f /run/current-system) == "$2" &&
-    $(burst_status) == 'WSL burst off: 0 active slots'* ]] ||
-      fail 'generation changed or burst is not off'
-    slot_lock
-    [[ $(hold_id "$hold") == "$3" ]] || fail 'operator hold changed before attestation; preserving it'
-    if [[ $3 == absent ]]; then
-      replace_hold "$hold"
-      sync "$store_dir"
-    fi
-    if [[ -f $store ]]; then
-      open_state
-      rm -f -- "$state/verified" "$state/verified.pending"
-      sync "$state"
-    fi
-    attest_preflight
-    hold_id "$hold"
-    ;;
+  attest-reserve) attest_reserve "$@" ;;
   attest-images)
     [[ $# == 1 ]] || fail 'run sudo ci-burst attest'
     attest_caller || fail 'run sudo ci-burst attest'
@@ -961,6 +1135,7 @@ case ${1:-} in
     [[ $(readlink -f /run/current-system) == "$2" &&
     $(burst_status) == 'WSL burst off: 0 active slots'* ]] ||
       fail 'generation changed or burst is not off'
+    cut_pool || fail 'cannot cut the pool'
     open_state
     read -r saved slots <"$state/verified.pending"
     [[ $slots == 3 && $(verify_fingerprint) == "$saved" ]] ||
@@ -973,9 +1148,7 @@ case ${1:-} in
       record_result "attest: PASS at $(utc_now) for $2 (local console)" >/dev/null
       clear_request "$2"
     fi
-    if [[ $4 == yes && $(hold_id "$hold") == "$3" ]]; then
-      rm -f -- "$hold"
-      sync "$store_dir"
+    if [[ $4 == yes ]] && release_hold_if_unchanged "$3"; then
       printf '%s\n' 'Operator hold released; automatic starts are allowed.'
     elif [[ -f $hold ]]; then
       printf '%s\n' 'Operator hold retained; automatic starts are disabled.'

@@ -49,6 +49,7 @@ let
   controlBytes = 64 * 1024 * 1024;
   engineUid = 941;
   fetchUid = 942;
+  registrarUid = 943;
   logDir = "/var/log/wsl-ci-rehearsal";
 
   # Mirrors the clan option surface the module reads and writes.
@@ -206,6 +207,7 @@ pkgs.testers.runNixOSTest {
             slot_bytes=${toString slotBytes}
             control_bytes=${toString controlBytes}
             images_py=${../../modules/nixos/myparcelle-ci-wsl-images.py}
+            engine_stop_py=${../../modules/nixos/myparcelle-ci-wsl-engine-stop.py}
             slots_lib=${../../modules/nixos/myparcelle-ci-wsl-slots.sh}
             runner_image=${images.runnerImage}
             dind_image=${images.dindImage}
@@ -412,6 +414,7 @@ pkgs.testers.runNixOSTest {
       REQUEST = f"{STORE}/attest-request"
       ENGINE_UID = ${toString engineUid}
       FETCH_UID = ${toString fetchUid}
+      REG_UID = ${toString registrarUid}
       # services.myparcelle-ci-wsl.bandwidthMbit, in bytes per second.
       CAP = ${toString nodes.wsl.services.myparcelle-ci-wsl.bandwidthMbit} * 125000
       UP_CAP = ${toString nodes.wsl.services.myparcelle-ci-wsl.uploadMbit} * 125000
@@ -734,11 +737,20 @@ pkgs.testers.runNixOSTest {
           # A job's downloads in a real slot, without and with the warm set,
           # counted on the gateway; then the next slot, which must hold nothing
           # the previous job wrote. Fails when a warm job exceeds its budget.
+          # Provision and admit through production control, outside the capture.
+          # No actual GitHub listener or registration is needed for fixture jobs.
+          if wsl.execute("ci-burst verification-status >/dev/null 2>&1")[0] != 0:
+              attest("jobs-admission")
+          admit_fixture_pool()
           print(wsl.succeed("wsl-ci-rehearsal prepare 2>&1", timeout=3600))
+          assert status_lines()[0] == ON3, "the credential cleanup did not restore the admitted fixture pool"
           tables = {}
           for phase in ("before", "after"):
               tables[phase] = capture(phase, lambda phase=phase: print(wsl.succeed(f"wsl-ci-rehearsal job {phase} 2>&1", timeout=3600)))
           print(wsl.succeed("wsl-ci-rehearsal job clean 2>&1", timeout=3600))
+          wsl.succeed("ci-burst off >&2")
+          wsl.succeed("wsl-ci-rehearsal dummy-slots off")
+          assert status_lines()[0] == OFF
           before, after = tables["before"]["total_received"], tables["after"]["total_received"]
           print(f"DOWNLOAD without the warm set: {before:,} bytes; with it: {after:,} bytes (budget {WARM_JOB_BUDGET:,})")
           labels = sorted(set(tables["before"]["classes"]) | set(tables["after"]["classes"]))
@@ -758,6 +770,92 @@ pkgs.testers.runNixOSTest {
           assert "Using existing Bun installation" in log_after, "the warm job did not find the Bun it was given"
 
 
+      def engine_receipt(n, expected):
+          rc, evidence = wsl.execute(f"wsl-ci-rehearsal engine-receipt {n} 2>&1")
+          print(f"ENGINE RECEIPT (exit {rc}): {evidence.strip()}")
+          assert rc == expected, evidence
+          return evidence
+
+      def stop_tools_preflight():
+          # Use the driver's real root shell and alex's login/PTTY before the
+          # long attestation. Helpers own their private dependencies (Python,
+          # Docker, jq); none needs to be added to the guest's global PATH.
+          print(wsl.succeed("""set -e
+              for tool in wsl-ci-rehearsal ci-burst systemctl systemd-run mkdir rmdir rm cat sleep kill sh mount unshare runuser awk date flock xargs nft setpriv ss grep curl; do
+                  command -v "$tool"
+              done
+              runuser -l alex -c "script -qec 'sudo -n ci-burst status' /dev/null"
+          """))
+          assert "MainPID=0 ControlPID=0" in engine_receipt(1, 0)
+          rc, text = wsl.execute("""unshare -m --propagation private sh -ec 'mount -t tmpfs none /sys/fs/cgroup; wsl-ci-rehearsal engine-receipt 1' 2>&1""")
+          print(f"ENGINE RECEIPT (hidden hierarchy, exit {rc}): {text.strip()}")
+          assert rc == 2 and "teardown observation unavailable" in text and "cgroup.controllers" in text
+          rc, text = wsl.execute("wsl-ci-rehearsal stop-observe 1")
+          assert rc == 1 and text.strip() == "container ID unavailable", (rc, text)
+          unit = "myparcelle-ci-wsl-engine@3.service"
+          group = wsl.succeed(f"systemctl show -p ControlGroup --value {unit}").strip()
+          assert not group or group.endswith("/" + unit), group
+          wsl.fail(f"systemctl is-active --quiet {unit}")
+          wsl.fail("test -s /var/lib/myparcelle-ci-wsl/control/registration-1")
+          wsl.succeed("ss -Hnte state established >/dev/null")
+          assert status_lines()[0] == OFF
+
+      def stop_classification():
+          # Public off, in one isolated guest: slot 1 already stopped, 2 a real
+          # idle daemon, 3 a service that deliberately consumes its stop timeout.
+          admit_fixture_pool()
+          assert "pool_down" in pool_counters()
+          engine_receipt(1, 0)
+          unit = "myparcelle-ci-wsl-engine@3.service"
+          dropin = f"/run/systemd/system/{unit}.d/stop-test.conf"
+          wsl.succeed(f"mkdir -p {shlex.quote(os.path.dirname(dropin))}")
+          wsl.succeed(f"""cat > {dropin} <<'UNIT'
+      [Service]
+      ExecStart=
+      ExecStart=${pkgs.runtimeShell} -c 'trap "" TERM; exec ${pkgs.coreutils}/bin/sleep infinity'
+      TimeoutStopSec=1s
+      UNIT""")
+          wsl.succeed(f"systemctl daemon-reload && systemctl start myparcelle-ci-wsl-engine@2.service {unit}")
+          engine_receipt(2, 1)
+          engine_receipt(3, 1)
+          group = wsl.succeed(f"systemctl show -p ControlGroup --value {unit}").strip()
+          assert group.startswith("/system.slice/") and group.endswith("/" + unit), group
+          held_off = """runuser -l alex -c "script -qec 'sudo ci-burst off --hold' /dev/null" """
+          reply = wsl.succeed(held_off)
+          print(f"OFF (already stopped, idle, forced timeout): {reply}")
+          assert "Slots stopped." in reply
+          engine_receipt(1, 0)
+          engine_receipt(2, 0)
+          assert "failed/failed result=timeout MainPID=0 ControlPID=0" in engine_receipt(3, 0)
+
+          # The same failed unit and zero manager PIDs, but now a real orphan
+          # in its delegated subtree. Only the cgroup census distinguishes it.
+          nested = shlex.quote("/sys/fs/cgroup" + group + "/stop-survivor")
+          wsl.succeed(f"mkdir -p {nested}")
+          pid = wsl.succeed("(sleep 120 </dev/null >/dev/null 2>&1 & echo $!)").strip()
+          assert pid.isdecimal(), pid
+          try:
+              wsl.succeed(f"echo {pid} > {nested}/cgroup.procs")
+              assert f'"stop-survivor":{pid}' in engine_receipt(3, 1)
+              rc, reply = wsl.execute("ci-burst off 2>&1")
+              print(f"OFF (live descendant, exit {rc}): {reply}")
+              assert rc != 0 and "live resources" in reply and f'"stop-survivor":{pid}' in reply
+              assert "operator hold=yes" in status_lines()[0]
+          finally:
+              wsl.succeed(f"kill {pid}")
+              wsl.wait_until_succeeds(f"rmdir {nested}", timeout=timedelta(seconds=5))
+
+          # Hide cgroupfs only from this off caller, never from systemd. The
+          # unit is dead but its population cannot be established: stay held.
+          rc, reply = wsl.execute("""unshare -m --propagation private sh -ec 'mount -t tmpfs none /sys/fs/cgroup; ci-burst off' 2>&1""")
+          print(f"OFF (unobservable hierarchy, exit {rc}): {reply}")
+          assert rc != 0 and "teardown observation unavailable" in reply and "cannot verify teardown" in reply
+          assert "operator hold=yes" in status_lines()[0]
+          wsl.succeed(f"rm {dropin}; systemctl daemon-reload; ci-burst off")
+          wsl.succeed("""runuser -l alex -c "script -qec 'sudo ci-burst release' /dev/null" """)
+          wsl.succeed("wsl-ci-rehearsal dummy-slots off")
+          assert status_lines()[0] == OFF
+
       def scenario_auto():
           # A first apply: no receipt yet, pool off, no hold. One activation,
           # nothing else: the unit attests by itself and leaves the pool off.
@@ -766,8 +864,10 @@ pkgs.testers.runNixOSTest {
           out, err = status_lines("alex")
           assert out == OFF and err.startswith("attest: PASS at "), (out, err)
           assert "Pool: OFF: no job runs on this PC." in err and "Last attestation: PASSED " in err, err
-          print(f"STATUS UNDER LOAD (after the three scenarios):\n{err}")
+          print(f"STATUS AFTER FIRST APPLY:\n{err}")
           assert "Traffic today" in err and "Ceilings: " in err, err
+          stop_classification()
+          scenario_stop()
           # The pool is on (with slots that never contact GitHub) when an
           # applied change invalidates the receipt; one more IPv4 rule that
           # applies to the engine UID stands in for that change.
@@ -963,6 +1063,189 @@ pkgs.testers.runNixOSTest {
               assert status == "0", f"bandwidth job {name} failed"
           return wire, {k: after[k] - before[k] for k in after}, outputs
 
+      def admit_fixture_pool():
+          # Replace only the GitHub listener; the public on command must admit
+          # the pool, lift its cut, and start the three real slot units.
+          wsl.succeed("wsl-ci-rehearsal dummy-slots on")
+          wsl.succeed("ci-burst on >&2")
+          assert status_lines()[0] == ON3
+
+      def start_traffic_pool():
+          admit_fixture_pool()
+          wsl.succeed("printf '%s\\n' 1 2 3 | xargs -P 3 -n 1 wsl-ci-rehearsal slot-engine")
+          # This banks traffic and re-cuts an idle pool. An admitted job must
+          # still resolve a public name and receive bytes inside its own engine.
+          wsl.succeed("ci-burst traffic-sample")
+          for n in (1, 2, 3):
+              probe = "curl -q --noproxy '*' -fsS --max-time 20 -o /dev/null -w '%{remote_ip} %{size_download}' https://speed.cloudflare.com/__down?bytes=65536"
+              peer, received = slot_run(n, probe).split()
+              assert peer and int(received) == 65536, (n, peer, received)
+
+      def scenario_stop():
+          # Stopping is a packet cutoff first, then teardown. Three real slot engines download
+          # at the ceiling, a slot is stuck in its stop (the registration lock held for 90 s, a
+          # registration on record); `ci-burst off --hold` must stop every packet of the pool
+          # within 2 s of the command, and none may flow again until `on`.
+          start_traffic_pool()
+          wsl.succeed("wsl-ci-rehearsal plant-registration 1")
+          wsl.succeed("wsl-ci-rehearsal hold-lock 90")
+          wsl.wait_until_succeeds("! flock -n /run/myparcelle-ci-wsl/registrations true", timeout=10)
+          # Keep each upstream transfer in the size range exercised by the
+          # bandwidth scenario. A short HTTP error body is not download load.
+          download = f"curl -q --noproxy '*' -fsS --max-time 300 -o /dev/null -w 'HTTP %{{http_code}}: %{{size_download}} bytes\\n' {DOWN}"
+          stream = f"for part in 1 2 3 4 5 6 7 8; do {download} || exit $?; done"
+          loads = "; ".join(
+              f"( ( rc=0; wsl-ci-rehearsal stop-load {n} {shlex.quote(stream)} || rc=$?; echo exit=$rc ) >/tmp/stop.load.{n} 2>&1 & echo $! >/tmp/stop.load.{n}.pid )" for n in (1, 2, 3)
+          )
+          wsl.succeed(loads)
+
+          def observe(n):
+              code, sample = wsl.execute(f"wsl-ci-rehearsal stop-observe {n}")
+              print(f"STOP: slot {n} observation (exit {code}): {sample.strip()}")
+              match = re.fullmatch(r"([0-9a-f]{64}) (\d+) (\d+)", sample.strip())
+              return (match[1], int(match[2]), int(match[3])) if code == 0 and match else None
+
+          def report_senders():
+              for n in (1, 2, 3):
+                  path = f"/tmp/stop.load.{n}"
+                  running = wsl.execute(f"kill -0 $(cat {path}.pid) 2>/dev/null")[0] == 0
+                  log = wsl.succeed(f"cat {path}")
+                  exit_code = re.search(r"^exit=(\d+)$", log, re.M)
+                  state = f"exited {exit_code[1]}" if exit_code else "still running" if running else "exited without a status"
+                  # Only numeric outcomes go in the receipt; no headers, body or unfiltered stderr.
+                  responses = re.findall(r"^HTTP (\d{3}): (\d+) bytes$", log, re.M)
+                  errors = re.findall(r"^curl: \((\d+)\)", log, re.M)
+                  # Exit 125 is the Docker client/daemon, not curl. Emit only
+                  # a bounded diagnostic class, never the command, env or raw stderr.
+                  docker_error = next((label for phrase, label in (
+                      ("connection refused", "connection refused"),
+                      ("cannot connect", "daemon unreachable"),
+                      ("no such file or directory", "file or socket missing"),
+                      ("no such container", "container missing"),
+                      ("failed to create task", "task creation failed"),
+                      ("permission denied", "permission denied"),
+                      ("context canceled", "operation canceled"),
+                      ("connection reset", "connection reset"),
+                      ("eof", "end of stream"),
+                  ) if phrase in log.lower()), "unclassified") if exit_code and exit_code[1] == "125" else "none"
+                  print(f"STOP: slot {n}: {state}; HTTP (status, payload bytes)={responses}; curl errors={errors}; Docker startup={docker_error}")
+                  observe(n)
+
+          wsl.succeed("systemd-run --quiet --collect --unit=wsl-stop-sampler /run/current-system/sw/bin/wsl-ci-rehearsal stop-sampler")
+          wsl.wait_until_succeeds("test -s /tmp/stop-sampler.log", timeout=10)
+          # Slot 1 is deliberately torn down. First prove it actually started,
+          # with all three networks live, not merely three background shell PIDs.
+          try:
+              wsl.wait_until_succeeds("""set -o pipefail; for n in 1 2 3; do
+                  wsl-ci-rehearsal stop-observe "$n" | awk 'NF == 3 && $3 ~ /^[1-9][0-9]*$/ {ok=1} END {exit !ok}' || exit 1
+              done""", timeout=timedelta(seconds=30))
+          except Exception:
+              report_senders()
+              raise
+          original = {n: observe(n) for n in (1, 2, 3)}
+          for n in (1, 2, 3):
+              engine_receipt(n, 1)
+          # A slot stuck in its stop: the unit's ExecStopPost must neither wait for the lock nor for the network.
+          t0 = time.monotonic()
+          wsl.succeed("systemctl stop myparcelle-ci-wsl-slot@1.service")
+          assert time.monotonic() - t0 < 25, "stopping a slot unit waited on cleanup"
+          engine_receipt(1, 0)
+          first = {n: observe(n) for n in (2, 3)}
+          before = pool_counters()
+          started = time.monotonic()
+          time.sleep(2)
+          flowing = pool_counters()
+          elapsed = time.monotonic() - started
+          delta = flowing["pool_down"] - before["pool_down"]
+          print(f"STOP: pre-stop pool_down {before['pool_down']} -> {flowing['pool_down']} bytes (+{delta} over {elapsed:.3f}s)")
+          last = {n: observe(n) for n in (2, 3)}
+          for n in (2, 3):
+              launch, a, b = original[n], first[n], last[n]
+              if launch is None or a is None or b is None or not (launch[0] == a[0] == b[0] and b[1] > a[1]):
+                  report_senders()
+                  raise AssertionError(f"slot {n}: missing same-container receive progress")
+          if delta <= 500e3:
+              report_senders()
+              raise AssertionError("insufficient slot load before stop")
+          # Only now add a registrar transfer: its bytes cannot satisfy the slot precondition.
+          wsl.succeed(f"( setpriv --reuid={REG_UID} --regid={REG_UID} --clear-groups {download} >/tmp/stop.load.reg 2>&1 & echo $! >/tmp/stop.reg.pid )")
+          wsl.wait_until_succeeds(f"ss -Hnte state established | grep -qw uid:{REG_UID}", timeout=10)
+          wsl.fail("flock -n /run/myparcelle-ci-wsl/registrations true")
+          # Shared counters cannot distinguish slots from the registrar. Confirm
+          # an established HTTPS socket inside each remaining transfer container
+          # in the same guest command that timestamps and requests the cutoff.
+          request = """
+              set -o pipefail
+              for n in 2 3; do
+                  if ! wsl-ci-rehearsal stop-observe "$n" | awk 'NF == 3 && $3 ~ /^[1-9][0-9]*$/ {print; live=1} END {exit !live}'; then
+                      echo "STOP: slot $n was not transferring at cutoff"; exit 1
+                  fi
+              done
+              date +%s.%N >/tmp/off-start
+              runuser -l alex -c "script -qec 'sudo ci-burst off --hold' /dev/null" 2>&1
+          """
+          reply: list[tuple[int, str]] = []
+          gateway_window("off-under-load", lambda: reply.append(wsl.execute(request, timeout=timedelta(seconds=90))))
+          status, out = reply[0]
+          print(f"OFF --HOLD UNDER LOAD (exit {status}):\n{out}")
+          if status != 0:
+              report_senders()
+          time.sleep(6)
+          wsl.succeed("systemctl stop wsl-stop-sampler.service")
+          start = float(wsl.succeed("cat /tmp/off-start"))
+          rows = [tuple(map(float, line.split())) for line in wsl.succeed("cat /tmp/stop-sampler.log").splitlines()]
+          rows = [r for r in rows if r[0] >= start - 3]
+          last_change = max((cur[0] for prev, cur in zip(rows, rows[1:]) if cur[1] > prev[1]), default=None)
+          assert last_change is not None, "no pool traffic in the samples"
+          lag = last_change - start
+          dropped = rows[-1][2] - rows[0][2]
+          print(f"STOP: last pool packet at {lag:+.2f}s after the command; cut dropped {dropped:.0f} new packets")
+          assert lag <= 2.0, f"the last pool packet left {lag:.1f}s after the command"
+          assert rows[-1][0] - start >= 5, "the samples do not cover the time after the stop"
+          assert dropped > 0, "the cutoff dropped nothing: the engines were not sending"
+          # Silence on the INTERFACE, not on the pool's own counters: everything the guest transmits
+          # (the harness allows nothing else) in the window starting 2 s after the command.
+          quiet = [r for r in rows if r[0] >= start + 2.0]
+          sent = quiet[-1][3] - quiet[0][3]
+          print(f"STOP: eth0 transmitted {sent / 1e3:.1f} kB in the {quiet[-1][0] - quiet[0][0]:.1f} s from +2 s (the loads sent {(quiet[0][3] - rows[0][3]) / 1e6:.1f} MB before)")
+          assert quiet[-1][0] - quiet[0][0] >= 3, "too few samples after the stop"
+          assert sent < 30e3, f"eth0 still transmitted {sent / 1e3:.0f} kB after the cutoff"
+          assert status == 0, f"off --hold failed (exit {status})"
+          assert "Operator hold set" in out and "Slots stopped." in out, out
+          for slot in (1, 2, 3):
+              wsl.fail(f"systemctl is-active --quiet myparcelle-ci-wsl-slot@{slot}.service")
+              wsl.fail(f"systemctl is-active --quiet myparcelle-ci-wsl-engine@{slot}.service")
+              code, sample = wsl.execute(f"wsl-ci-rehearsal stop-observe {slot}")
+              launch = original[slot]
+              print(f"STOP: slot {slot} after teardown (exit {code}): {sample.strip()}")
+              assert launch and code != 0 and sample.strip() == f"{launch[0]} engine socket unavailable", (slot, sample)
+          out, _ = status_lines()
+          assert out == "WSL burst off: 0 active slots; operator hold=yes; configured slots=0", out
+          # End the fixture's blocked registrar curl before any later on transition.
+          wsl.succeed(f"setpriv --reuid={REG_UID} --regid={REG_UID} --clear-groups sh -c 'kill \"$1\" 2>/dev/null || ! kill -0 \"$1\" 2>/dev/null' sh $(cat /tmp/stop.reg.pid)")
+          # The fetch UID is cut too, until `on`; nothing erased the registration on record.
+          fetch = f"setpriv --reuid={FETCH_UID} --regid={FETCH_UID} --clear-groups {CURL} --fail --max-time 10 https://speed.cloudflare.com/__down?bytes=65536"
+          wsl.fail(fetch)
+          wsl.succeed("test -s /var/lib/myparcelle-ci-wsl/control/registration-1")
+          wsl.succeed("systemctl stop wsl-rehearsal-lock.service")
+          wsl.succeed("rm -f /var/lib/myparcelle-ci-wsl/control/registration-1")
+          # The attested policy ignores the cutoff: releasing and starting is not stale.
+          wsl.succeed("runuser -l alex -c \"script -qec 'sudo ci-burst release' /dev/null\"")
+          wsl.succeed("ci-burst on >&2")
+          assert status_lines()[0] == ON3
+          wsl.succeed(fetch)
+          wsl.succeed("ci-burst off >&2")
+          wsl.fail(fetch)
+          # The table missing altogether (the egress unit never ran, or was stopped): `off` still
+          # stops everything and creates the cutoff itself.
+          wsl.succeed("ci-burst on >&2")
+          wsl.succeed("nft delete table inet myparcelle_ci_wsl")
+          wsl.succeed("ci-burst off >&2")
+          assert "drop" in wsl.succeed("nft list chain inet myparcelle_ci_wsl cut_out")
+          wsl.succeed("wsl-ci-rehearsal dummy-slots off")
+          wsl.succeed("systemctl restart myparcelle-ci-wsl-egress.service")
+
+
       def scenario_bandwidth():
           if not any("FETCHED: " in r.get("log", "") for r in results.values()):
               attest("bandwidth-cold")
@@ -986,8 +1269,7 @@ pkgs.testers.runNixOSTest {
                   fetched = size / max(stamp - begun, 1)
                   print(f"BANDWIDTH: skopeo fetch {match.group(1)}: {size / 1e6:.0f} MB at {mbit(fetched)}")
                   assert size < 20e6 or fetched <= limit, "the image fetch exceeded the bandwidth cap"
-          # Three real slot engines, as three busy slots would run.
-          wsl.succeed("for n in 1 2 3; do wsl-ci-rehearsal slot-engine start $n >/tmp/bw.engine.$n 2>&1 & done; wait")
+          start_traffic_pool()
           upload = "head -c 20000000 /dev/zero | " + f"{CURL} --data-binary @- {UP}"
           fetch_down = f"setpriv --reuid={FETCH_UID} --regid={FETCH_UID} --clear-groups {CURL} {DOWN}"
           # 1. Three slots downloading at once: one shared ceiling.
@@ -1044,8 +1326,9 @@ pkgs.testers.runNixOSTest {
           print(f"GATEWAY mixed acceptance (110% of configured ceilings): down {mbit(limit)}, up {mbit(up_limit)}")
           assert max(wire.down / wall, wire.peak_down) <= limit, "forwarded downloads exceeded the gateway allowance"
           assert max(wire.up / wall, wire.peak_up) <= up_limit, "forwarded uploads exceeded the gateway allowance"
+          wsl.succeed("ci-burst off >&2")
+          wsl.succeed("wsl-ci-rehearsal dummy-slots off")
           for n in (1, 2, 3):
-              wsl.succeed(f"wsl-ci-rehearsal slot-engine stop {n}")
               wsl.succeed(f"wsl-ci-rehearsal release-slot {n}")
           # The day's traffic is banked and reported in plain words.
           wsl.succeed("ci-burst traffic-sample")
@@ -1074,6 +1357,8 @@ pkgs.testers.runNixOSTest {
       win.wait_for_unit("wsl-rehearsal-windows-canary.service")
       wsl.wait_for_unit("multi-user.target")
       wsl.wait_for_unit("wsl-rehearsal-osrelease.service")
+      if "auto" in SCENARIOS:
+          stop_tools_preflight()
       wsl.succeed("grep -q microsoft /run/wsl-rehearsal-osrelease")
       # The host /proc carries no file overmount (the engines must mount procfs).
       wsl.fail("findmnt -rn -o TARGET | grep -qx /proc/sys/kernel/osrelease")

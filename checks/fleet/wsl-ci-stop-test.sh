@@ -1,0 +1,359 @@
+# shellcheck shell=bash
+# Two properties of the local stop that need no VM, run against the REAL functions of
+# the controller (extracted from its script):
+#  1. A registration lookup that did not complete is a failure, never "absent":
+#     `forget` keeps its record on a GET that times out after valid JSON, an HTTP
+#     error, a malformed reply and a DELETE that times out, and erases it only on a
+#     confirmed removal or a confirmed absence.
+#  2. The operator hold is published and compare-and-removed under one short lock:
+#     a hold published while another command is between its compare and its rm is
+#     never erased (and the same sequence without the lock does erase it, so the
+#     test can fail).
+# Usage: wsl-ci-stop-test.sh CONTROL_SH HOLD_LIB
+set -euo pipefail
+control=$1 hold_lib=$2
+root=$(mktemp -d)
+trap 'rm -rf -- "$root"' EXIT
+mkdir -p "$root/bin" "$root/runtime" "$root/state" "$root/store"
+bash_bin=$(type -P bash)
+export WSL_CI_ATTEST_LOCK=$root/attest.lock
+export PATH=$root/bin:$PATH
+
+fail() {
+  printf 'ci-burst: %s\n' "$*" >&2
+  exit 1
+}
+die() {
+  printf 'FAILED: %s\n' "$*" >&2
+  exit 1
+}
+
+# shellcheck disable=SC1090
+source "$hold_lib"
+# The sandbox has no real storage to flush.
+sync() { :; }
+# The functions under test, taken from the controller itself.
+# shellcheck disable=SC1090
+source <(sed -n '/^request() {/,/^}/p;/^find_registration() {/,/^}/p;/^forget() {/,/^}/p;/^hold_lock() {/,/^}/p;/^hold_unlock() {/,/^}/p;/^publish_hold() {/,/^}/p;/^release_hold_if_unchanged() {/,/^}/p;/^egress_policy() {/,/^}/p;/^cut_seq() {/,/^}/p;/^cut_pool() {/,/^}/p;/^lift_cut() {/,/^}/p;/^cut_locked() {/,/^}/p;/^cut_pool_if_owned() {/,/^}/p;/^attest_idle() {/,/^}/p;/^recut_if_idle() {/,/^}/p;/^cut_in_force() {/,/^}/p;/^cut_mismatch_report() {/,/^}/p;/^slot_lock() {/,/^}/p;/^reconcile_registrations() {/,/^}/p' "$control")
+declare -F cut_locked cut_pool_if_owned cut_in_force cut_mismatch_report cut_seq cut_pool lift_cut reconcile_registrations egress_policy request find_registration forget hold_lock hold_unlock publish_hold release_hold_if_unchanged >/dev/null ||
+  die 'a function under test was not found in the controller'
+
+# shellcheck disable=SC2034 # Read by the controller functions sourced above.
+token_file=$root/token
+printf 'ghp_testtesttesttesttesttesttesttesttest\n' >"$token_file"
+# shellcheck disable=SC2034 # Read by the sourced controller functions.
+repository=https://example.invalid/runners
+# shellcheck disable=SC2034 # Read by the sourced controller functions.
+runtime=$root/runtime
+state=$root/state
+# shellcheck disable=SC2034 # Read by the sourced controller functions.
+store_dir=$root/store
+hold=$root/store/operator-hold
+# shellcheck disable=SC2034 # Read by the sourced controller functions.
+request_max_time=5
+name=wsl-merge-1-00000000-0000-0000-0000-000000000001
+export FAKE_NAME=$name
+
+# A fake curl: the verb and FAKE_MODE choose what GitHub "answers".
+{
+  printf '#!%s\n' "$bash_bin"
+  cat <<'EOF'
+cat >/dev/null
+verb=GET
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do [[ ${args[i]} == -X ]] && verb=${args[i + 1]}; done
+case "$verb:$FAKE_MODE" in
+  GET:timeout_after_json) echo '{"total_count":0,"runners":[]}'; exit 28 ;;
+  GET:http500) exit 22 ;;
+  GET:malformed) echo '{"message":"Not Found"}'; exit 0 ;;
+  GET:absent) echo '{"total_count":0,"runners":[]}'; exit 0 ;;
+  GET:found) printf '{"total_count":1,"runners":[{"id":7,"name":"%s"}]}\n' "$FAKE_NAME"; exit 0 ;;
+  DELETE:ok) printf 204; exit 0 ;;
+  DELETE:dt) exit 28 ;;
+  *) echo "unexpected $verb:$FAKE_MODE" >&2; exit 99 ;;
+esac
+EOF
+} >"$root/bin/curl"
+chmod +x "$root/bin/curl"
+
+record() {
+  printf '%s\n' "$name" >"$state/registration-1"
+  [[ ${1:-} == id ]] && printf '7\n' >>"$state/registration-1" || :
+}
+kept() { [[ -s $state/registration-1 ]]; }
+
+try() { # try MODE [id]: run forget with the fake GitHub; sets $result to its exit status
+  record "${2:-}"
+  result=0
+  FAKE_MODE=$1 forget 1 >"$root/last" 2>&1 || result=$?
+}
+for mode in timeout_after_json http500 malformed; do
+  try "$mode"
+  [[ $result != 0 ]] || die "forget succeeded on a $mode lookup"
+  kept || die "forget erased the record on a $mode lookup"
+done
+# The same lookups at the call site that disables errexit (`||`, `!`), as a real caller has.
+set -e
+record
+if ! FAKE_MODE=timeout_after_json forget 1 >/dev/null 2>&1; then :; fi
+kept || die 'forget erased the record under a negated call site'
+record
+FAKE_MODE=timeout_after_json forget 1 >/dev/null 2>&1 || :
+kept || die 'forget erased the record under a || call site'
+# A removal that could not be confirmed keeps the record too.
+record id
+result=0
+FAKE_MODE=dt forget 1 >/dev/null 2>&1 || result=$?
+[[ $result != 0 ]] || die 'a DELETE that timed out reported success'
+kept || die 'a DELETE that timed out erased the record'
+# Confirmed absence and confirmed removal erase it.
+try absent
+[[ $result == 0 ]] || die "a confirmed absence failed: $(cat "$root/last")"
+! kept || die 'a confirmed absence did not remove the record'
+record id
+FAKE_MODE=ok forget 1 >/dev/null 2>&1 || die 'a confirmed removal failed'
+! kept || die 'a confirmed removal did not remove the record'
+printf '%s\n' 'PASS: a registration lookup or removal that did not complete keeps its record (timeout after valid JSON, HTTP error, malformed reply, DELETE timeout, under || and !)'
+
+# 2. The hold race.
+slow_rm() {
+  command sleep 0.4
+  command rm "$@"
+}
+replace_hold "$hold"
+old=$(hold_id "$hold")
+release_unlocked() { # the same compare-and-remove WITHOUT the lock, for the negative control
+  if [[ $(hold_id "$hold") == "$1" ]]; then
+    slow_rm -f -- "$hold"
+  fi
+}
+(
+  command sleep 0.15
+  replace_hold "$hold"
+) &
+release_unlocked "$old"
+wait
+[[ ! -e $hold ]] || die 'the negative control did not reproduce the race (the test cannot fail)'
+printf '%s\n' 'CONTROL: without the lock, a hold published between compare and rm is erased'
+
+replace_hold "$hold"
+old=$(hold_id "$hold")
+# shellcheck disable=SC2329 # Shadows rm inside the sourced release function.
+rm() { slow_rm "$@"; }
+(
+  command sleep 0.15
+  publish_hold
+) &
+release_hold_if_unchanged "$old" || die 'the release of an unchanged hold failed'
+wait
+unset -f rm
+[[ -e $hold ]] || die 'a hold published during a compare-and-remove was erased'
+[[ $(hold_id "$hold") != "$old" ]] || die 'the published hold is not the new one'
+printf '%s\n' 'PASS: a hold published during a compare-and-remove survives (one short lock)'
+# A stale compare keeps a changed hold.
+replace_hold "$hold"
+! release_hold_if_unchanged "$old" || die 'a stale hold id removed a different hold'
+[[ -e $hold ]] || die 'a stale compare erased the hold'
+printf '%s\n' 'PASS: a stale hold id never removes a newer hold'
+
+# 3. The apply lease (fd 7) survives every hold operation.
+lease=$root/lease
+: >"$lease"
+exec 7<"$lease"
+flock -x -n 7 || die 'cannot take the test lease'
+replace_hold "$hold"
+publish_hold
+release_hold_if_unchanged "$(hold_id "$hold")" || die 'release failed'
+# Another descriptor must not be able to take the lease while this one holds it.
+if (
+  exec 6<"$lease"
+  flock -x -n 6
+); then die 'a hold operation closed the apply lease (fd 7)'; fi
+exec 7<&-
+printf '%s\n' 'PASS: the apply lease is still held after publishing and releasing the hold'
+
+# 4. The cutoff rules are runtime state: the attested policy is the same with and without them.
+cat >"$root/bin/nft" <<EOF
+#!$bash_bin
+# A stateful stand-in: the last transaction decides what the cutoff chain lists.
+if [[ \$1 == -f ]]; then
+  printf '%s\\n' "\$2" >>"$root/nft-log"
+  [[ -z \${NFT_FAIL:-} ]] || exit 1
+  [[ \$2 != cut.nft || -z \${NFT_SLOW:-} ]] || command sleep "\$NFT_SLOW"
+  case \$2 in cut.nft) echo cut >"$root/nft-state" ;; lift.nft) echo lift >"$root/nft-state" ;; esac
+  exit 0
+fi
+if [[ \$* == *'list chain'* ]]; then
+  if [[ \$(cat "$root/nft-state" 2>/dev/null) == cut ]]; then
+    echo '{"nftables":[{"chain":{"name":"cut_out"}},{"rule":{"chain":"cut_out","expr":[{"drop":null}]}}]}'
+  else
+    echo '{"nftables":[{"chain":{"name":"cut_out"}}]}'
+  fi
+  exit 0
+fi
+cat "\$ROOT_NFT"
+EOF
+chmod +x "$root/bin/nft"
+base='{"nftables":[{"metainfo":{"version":"1"}},{"chain":{"name":"cut_out","handle":1}},{"rule":{"chain":"output","handle":3,"expr":[{"accept":null}]}}]}'
+cut='{"nftables":[{"metainfo":{"version":"1"}},{"chain":{"name":"cut_out","handle":1}},{"rule":{"chain":"cut_out","handle":9,"expr":[{"drop":null}]}},{"rule":{"chain":"cut_in","handle":10,"expr":[{"drop":null}]}},{"rule":{"chain":"output","handle":3,"expr":[{"accept":null}]}}]}'
+printf '%s\n' "$base" >"$root/nft-base"
+printf '%s\n' "$cut" >"$root/nft-cut"
+ROOT_NFT=$root/nft-base
+export ROOT_NFT
+without=$(egress_policy)
+ROOT_NFT=$root/nft-cut
+with_cut=$(egress_policy)
+[[ $without == "$with_cut" ]] || die 'the attested policy changes when the cutoff rules are in force'
+printf '%s\n' 'PASS: the attested policy fingerprint ignores the cutoff rules'
+
+# 5. Cut transitions. A start lifts only if no cut happened since it was admitted AND the hold is
+# the one it expects, both checked under the lock of the lift.
+# shellcheck disable=SC2034 # Read by the sourced controller functions.
+WSL_CI_CUT_RULES=cut.nft
+# shellcheck disable=SC2034 # Read by the sourced controller functions.
+WSL_CI_LIFT_RULES=lift.nft
+: >"$root/nft-log"
+rm -f "$hold" "$runtime/lifted" "$runtime/cut-seq"
+seen=$(cut_seq)
+cut_pool # a stop requested while a start was under way
+lift_cut "$seen" absent && die 'a lift went through although a stop was requested since admission'
+[[ ! -e $runtime/lifted ]] || die 'a refused lift left the pool lifted'
+seen=$(cut_seq)
+lift_cut "$seen" absent || die 'a current lift was refused'
+[[ -e $runtime/lifted ]] || die 'a lift did not mark the pool lifted'
+cut_pool
+[[ ! -e $runtime/lifted ]] || die 'a cut left the lifted mark'
+# An attestation: it reserves a hold at admission and lifts only for exactly that hold.
+seen=$(cut_seq)
+replace_hold "$hold"
+reserved=$(hold_id "$hold")
+lift_cut "$seen" absent && die 'a start lifted the cut although the operator hold is set'
+# The interleaving: `off --hold` publishes a different hold and cuts between admission and the lift.
+publish_hold
+[[ $(hold_id "$hold") != "$reserved" ]] || replace_hold "$hold"
+cut_pool
+lift_cut "$seen" "$reserved" && die 'an attestation lifted a cut that a concurrent off --hold had requested'
+# Same sequence, hold replaced without a cut: still refused.
+seen=$(cut_seq)
+reserved=$(hold_id "$hold")
+replace_hold "$hold"
+lift_cut "$seen" "$reserved" && die 'an attestation lifted although its reserved hold was replaced'
+reserved=$(hold_id "$hold")
+lift_cut "$seen" "$reserved" || die 'an attestation could not lift under the hold it reserved'
+printf '%s\n' 'PASS: a stop or a changed hold since admission wins over a start or an attestation; each transition is one nft transaction under the lock'
+
+# A cut that cannot be applied reports failure, releases its lock and the caller goes on stopping.
+cut_status=0
+NFT_FAIL=1 cut_pool 2>/dev/null || cut_status=$?
+[[ $cut_status != 0 ]] || die 'a failed nft transaction was reported as a cut'
+hold_lock
+hold_unlock
+printf '%s\n' 'PASS: a cut that cannot be applied fails without keeping the lock (off goes on stopping the units)'
+
+# 6. Stale registrations are cleared before an attestation looks at them, with the registration
+# lock ALREADY HELD by the caller (attest-reserve): no self-block.
+# shellcheck disable=SC2034 # Read by the sourced controller functions.
+max_slots=3
+record id
+slot_lock
+started=$SECONDS
+FAKE_MODE=ok reconcile_registrations || die 'reconcile failed on a removable registration'
+((SECONDS - started < 5)) || die 'reconcile waited on a lock its caller already holds'
+[[ ! -s $state/registration-1 ]] || die 'reconcile left a removable registration'
+record id
+(FAKE_MODE=dt reconcile_registrations) >/dev/null 2>&1 && die 'reconcile succeeded although the removal timed out'
+kept || die 'reconcile erased a record it could not remove'
+printf '%s\n' 'PASS: the attestation clears stale registrations under its own lock, or refuses with the record kept'
+
+# 7. attest-finish -> on -> the attestation's exit trap: the trap must not cut a pool that was started
+# meanwhile. Effective firewall state AND what status says are both checked.
+rm -f "$hold" "$runtime/lifted" "$runtime/cut-seq" "$root/nft-state" "$state/on"
+seen=$(cut_seq)
+replace_hold "$hold"
+reserved=$(hold_id "$hold")
+lift_cut "$seen" "$reserved" "attest:$reserved" || die 'the attestation could not lift'
+cut_pool # attest-finish: cuts, then releases its hold
+release_hold_if_unchanged "$reserved" || die 'the hold was not released'
+seen=$(cut_seq)
+lift_cut "$seen" absent || die 'on could not lift after attest-finish' # a concurrent `on`
+: >"$state/on"
+cut_pool_if_owned "attest:$reserved" # the attestation's exit trap fires late
+[[ $(cat "$root/nft-state") == lift ]] || die 'the exit trap cut a pool that on had started'
+cut_in_force && die 'the firewall still cuts a started pool'
+[[ -e $runtime/lifted ]] || die 'the exit trap removed the lifted mark of a started pool'
+[[ -z $(cut_mismatch_report 'WSL burst on: 3 active slots; operator hold=no; configured slots=3') ]] || die 'status reports a mismatch for a healthy started pool'
+printf '%s\n' 'PASS: a start after attest-finish is not cut by the late exit trap (firewall lifted, status healthy)'
+# While the attestation still owns the lift, the trap does cut.
+rm -f "$state/on"
+cut_pool
+seen=$(cut_seq)
+replace_hold "$hold"
+reserved=$(hold_id "$hold")
+lift_cut "$seen" "$reserved" "attest:$reserved"
+cut_pool_if_owned "attest:$reserved"
+cut_in_force || die 'the exit trap did not cut a lift its attestation still owns'
+# The status invariant, with the mismatch forced both ways.
+mismatch=$(cut_mismatch_report 'WSL burst on: 3 active slots; operator hold=no; configured slots=3')
+[[ $mismatch == *'reported ON but its packet cutoff is in force'* ]] || die "status did not flag an ON pool that is cut: $mismatch"
+[[ -z $(cut_mismatch_report 'WSL burst off: 0 active slots; operator hold=no; configured slots=0') ]] || die 'status flagged an OFF pool that is cut'
+echo lift >"$root/nft-state"
+mismatch=$(cut_mismatch_report 'WSL burst off: 0 active slots; operator hold=yes; configured slots=0')
+[[ $mismatch == *'OFF but its packet cutoff is lifted'* ]] || die "status did not flag an OFF pool that is lifted: $mismatch"
+[[ -z $(cut_mismatch_report 'WSL burst on: 3 active slots; operator hold=no; configured slots=3') ]] || die 'status flagged an ON pool that is lifted'
+printf '%s\n' 'PASS: status says so in plain words when the reported pool state and the firewall disagree'
+
+# 8. The idle recut keeps the attestation lock through its decision AND the cut.
+rm -f "$state/on" "$hold" "$runtime/lifted"
+echo lift >"$root/nft-state"
+: >"$runtime/lifted"
+# An attestation running (holding its lock): no recut.
+(
+  flock 3
+  command sleep 2
+) 3>>"$WSL_CI_ATTEST_LOCK" &
+holder=$!
+command sleep 0.3
+recut_if_idle
+[[ $(cat "$root/nft-state") == lift && -e $runtime/lifted ]] || die 'a running attestation was recut'
+wait "$holder"
+# Idle: the recut cuts, and an attestation cannot take its lock while the cut is being applied.
+(
+  command sleep 0.4
+  if flock -n 3; then echo got >"$root/probe"; else echo refused >"$root/probe"; fi
+) 3>>"$WSL_CI_ATTEST_LOCK" &
+probe=$!
+NFT_SLOW=1 recut_if_idle
+wait "$probe"
+[[ $(cat "$root/probe") == refused ]] || die 'an attestation could start while the recut was being applied'
+[[ $(cat "$root/nft-state") == cut ]] || die 'an idle lifted pool was not recut'
+# attest-reserve answers with the hold it reserved, even if the hold file is replaced late (during
+# its preflight): the real function, with its collaborators stubbed.
+exec 8>&- # section 6 left the registration lock open; attest_reserve takes it itself
+# shellcheck disable=SC1090
+source <(sed -n '/^attest_reserve() {/,/^}/p' "$control")
+# shellcheck disable=SC2329 # Called by attest_reserve.
+attest_caller() { :; }
+# shellcheck disable=SC2329
+control_lock() { :; }
+# shellcheck disable=SC2329
+exclude_activation() { :; }
+# shellcheck disable=SC2329
+burst_status() { echo 'WSL burst off: 0 active slots; operator hold=no; configured slots=0'; }
+# shellcheck disable=SC2329
+attest_preflight() {
+  hold_id "$hold" >"$root/reserved-at-preflight"
+  replace_hold "$hold" # a late replacement of the hold file
+}
+# shellcheck disable=SC2034 # Read by the sourced controller functions.
+prefix='test'
+# shellcheck disable=SC2034
+store=$root/no-store
+printf '#!%s\nexit 0\n' "$bash_bin" >"$root/bin/systemctl"
+chmod +x "$root/bin/systemctl"
+rm -f "$hold" "$runtime/lifted" "$state/on" "$state/registration-"*
+echo cut >"$root/nft-state"
+answer=$(attest_reserve attest-reserve "$(readlink -f /run/current-system)" absent)
+[[ -n $answer && $answer == "$(cat "$root/reserved-at-preflight")" ]] || die "attest-reserve answered $answer, not the hold it reserved ($(cat "$root/reserved-at-preflight"))"
+[[ $(hold_id "$hold") != "$answer" ]] || die 'the test did not replace the hold late'
+[[ $(cat "$root/nft-state") == lift ]] || die 'the attestation did not lift the cutoff'
+printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; a running attestation is never recut; attest-reserve returns its captured hold'

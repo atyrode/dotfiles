@@ -267,8 +267,11 @@ credential_checks() {
   # Leftover directories of dead owners are removed at every control start, `ci-burst off` included.
   install -d -m 0700 "$parent/a.999999.dead"
   printf 'x\n' >"$parent/a.999999.dead/auth.json"
-  ci-burst off >/dev/null 2>&1 || :
+  ci-burst off
   [[ ! -e $parent/a.999999.dead ]] || fail 'a dead fetch directory survived ci-burst off'
+  # off reinstalled the real packet cut. The test listener remains offline;
+  # admit the pool again before the next credential check or measured job.
+  ci-burst on
   out=$(ci-burst warm 2>&1) || :
   [[ -z $(find "$parent" -mindepth 1 -print -quit 2>/dev/null) ]] || fail 'something survived the next fetch'
   check_credential_locations "$tokenfile"
@@ -277,12 +280,9 @@ credential_checks() {
 }
 
 prepare() {
-  local storage
   job_environment
-  storage=$(systemctl show -p ExecStart --value myparcelle-ci-wsl-store.service | grep -o 'path=[^ ;]*' | head -n 1 | cut -d = -f 2)
-  "$storage" prepare 1
-  systemctl start myparcelle-ci-wsl-store.service
-  ensure_images fetch
+  # The public attestation provisioned and fetched these before admission.
+  ensure_images offline
   # The product's own command, as the warm unit runs it. The pinned warm image
   # is private and the VM holds no credential: that entry must fail closed with
   # the plain message (the auth path itself is tested against a real

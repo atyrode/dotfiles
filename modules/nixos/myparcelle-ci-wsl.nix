@@ -90,6 +90,10 @@ let
   # bandwidth guard can tell its sockets from the rest of the guest's.
   fetchUser = "${prefix}-fetch";
   fetchUid = 942;
+  # The GitHub registration/JIT helper (every runner API call) runs as this UID,
+  # inside the same marks, ceilings, blocklists and cutoff as the slots.
+  registrarUser = "${prefix}-registrar";
+  registrarUid = 943;
   fetchRoot = "/var/lib/${prefix}-fetch";
   bandwidthBytes = config.services.myparcelle-ci-wsl.bandwidthMbit * 125000;
   uploadBytes = config.services.myparcelle-ci-wsl.uploadMbit * 125000;
@@ -106,6 +110,13 @@ let
     add table inet myparcelle_ci_wsl
     add chain inet myparcelle_ci_wsl output { type filter hook output priority filter; policy accept; }
     add chain inet myparcelle_ci_wsl input { type filter hook input priority filter; policy accept; }
+    # The cutoff chains run before everything else and are empty while the pool
+    # is on; `ci-burst off` fills them (cutRules) with one atomic nft
+    # transaction (no lock, no network) and `on` / attestation empty them. Their
+    # rules are runtime state: the attested policy fingerprint ignores them.
+    add chain inet myparcelle_ci_wsl cut_out { type filter hook output priority filter - 10; policy accept; }
+    add chain inet myparcelle_ci_wsl cut_in { type filter hook input priority filter - 10; policy accept; }
+    add counter inet myparcelle_ci_wsl cut_dropped
     add counter inet myparcelle_ci_wsl deny_tcp
     add counter inet myparcelle_ci_wsl deny_udp
     # Per destination deny counters, so that the verifier can attribute each
@@ -131,13 +142,13 @@ let
     add counter inet myparcelle_ci_wsl pool_down_dropped
     add counter inet myparcelle_ci_wsl pool_up
     add counter inet myparcelle_ci_wsl pool_up_dropped
-    add rule inet myparcelle_ci_wsl output meta skuid { ${toString uid}, ${toString fetchUid} } ct mark set ct mark or ${ciMark}
+    add rule inet myparcelle_ci_wsl output meta skuid { ${toString uid}, ${toString fetchUid}, ${toString registrarUid} } ct mark set ct mark or ${ciMark}
     add rule inet myparcelle_ci_wsl output ct mark and ${ciMark} == ${ciMark} limit name "bandwidth_up" counter name pool_up_dropped drop
     add rule inet myparcelle_ci_wsl output ct mark and ${ciMark} == ${ciMark} counter name pool_up
     add rule inet myparcelle_ci_wsl input ct mark and ${ciMark} == ${ciMark} limit name "bandwidth_down" counter name pool_down_dropped drop
     add rule inet myparcelle_ci_wsl input ct mark and ${ciMark} == ${ciMark} counter name pool_down
-    add rule inet myparcelle_ci_wsl output meta skuid { ${toString uid}, ${toString fetchUid} } meta nfproto ipv6 goto deny
-    add rule inet myparcelle_ci_wsl output meta skuid { ${toString uid}, ${toString fetchUid} } ip daddr { ${
+    add rule inet myparcelle_ci_wsl output meta skuid { ${toString uid}, ${toString fetchUid}, ${toString registrarUid} } meta nfproto ipv6 goto deny
+    add rule inet myparcelle_ci_wsl output meta skuid { ${toString uid}, ${toString fetchUid}, ${toString registrarUid} } ip daddr { ${
       lib.concatStringsSep ", " (
         blockedJobIPv4
         ++ [
@@ -150,17 +161,56 @@ let
     add rule inet myparcelle_ci_wsl output meta skuid ${toString uid} oifname != "eth0" goto deny
   '';
 
+  # Cut: every packet of the pool (engine, fetch and registrar UIDs, and any
+  # connection one of them opened) is dropped in both directions at the first
+  # hook. Every connection of the pool carries the mark from its first packet
+  # (set at the output hook, kept by conntrack), so its inbound packets are
+  # marked too; nothing else of the guest is touched.
+  cutBodyText = ''
+    add rule inet myparcelle_ci_wsl cut_out meta skuid { ${toString uid}, ${toString fetchUid}, ${toString registrarUid} } counter name cut_dropped drop
+    add rule inet myparcelle_ci_wsl cut_out ct mark and ${ciMark} == ${ciMark} counter name cut_dropped drop
+    add rule inet myparcelle_ci_wsl cut_in ct mark and ${ciMark} == ${ciMark} counter name cut_dropped drop
+  '';
+  cutBody = pkgs.writeText "myparcelle-ci-wsl-cutoff-body.nft" cutBodyText;
+  # It creates the table, chains and counter if absent (identical declarations
+  # are accepted when present), so a stop never depends on the egress unit.
+  cutRules = pkgs.writeText "myparcelle-ci-wsl-cutoff.nft" ''
+    add table inet myparcelle_ci_wsl
+    add chain inet myparcelle_ci_wsl cut_out { type filter hook output priority filter - 10; policy accept; }
+    add chain inet myparcelle_ci_wsl cut_in { type filter hook input priority filter - 10; policy accept; }
+    add counter inet myparcelle_ci_wsl cut_dropped
+    flush chain inet myparcelle_ci_wsl cut_out
+    flush chain inet myparcelle_ci_wsl cut_in
+    ${cutBodyText}
+  '';
+  # The table's replacement carries its cut state in the same transaction.
+  rulesCut = pkgs.concatText "myparcelle-ci-wsl-egress-cut.nft" [
+    rules
+    cutBody
+  ];
+  liftRules = pkgs.writeText "myparcelle-ci-wsl-lift.nft" ''
+    flush chain inet myparcelle_ci_wsl cut_out
+    flush chain inet myparcelle_ci_wsl cut_in
+  '';
+
   egress = pkgs.writeShellApplication {
     name = "myparcelle-ci-wsl-egress";
     runtimeInputs = [
       pkgs.iproute2
+      pkgs.util-linux
       pkgs.jq
       pkgs.nftables
     ];
     text = ''
       gateway=$(ip -j -4 route get ${natProbe} | jq -er '.[0] | select(.dev == "eth0") | .gateway')
       [[ $gateway =~ ^(10|172\.(1[6-9]|2[0-9]|3[01])|192\.168)\.[0-9.]+$ ]]
-      nft -f ${rules}
+      # The table is replaced whole, and the pool is CUT unless something lifted
+      # the cut (on, an attestation): the replacement carries that state in the
+      # SAME nft transaction, serialised with every cut transition by the hold lock.
+      exec 5>/run/${prefix}/hold
+      flock 5
+      if [[ -e /run/${prefix}/lifted ]]; then nft -f ${rules}; else nft -f ${rulesCut}; fi
+      exec 5>&-
       # Use one pinned next hop for this UID. A new connected route in the
       # guest's main routing table never becomes a path for a live worker.
       # If the pinned route disappears, fall through to unreachable, not main.
@@ -433,11 +483,14 @@ let
       export WSL_CI_PREVIOUS_DISK_GIB=${toString previousSlotDiskGiB}
       export WSL_CI_HOLD_LIB=${./myparcelle-ci-wsl-hold.sh}
       export WSL_CI_PROCESSES=${./myparcelle-ci-wsl-processes.py}
+      export WSL_CI_ENGINE_STOP=${./myparcelle-ci-wsl-engine-stop.py}
       export WSL_CI_SLOT_REPORT=${./myparcelle-ci-wsl-slot-report.sh}
       export WSL_CI_COUNTS=${./myparcelle-ci-wsl-counts.sh}
       export WSL_CI_SLOTS=${./myparcelle-ci-wsl-slots.sh}
       export WSL_CI_AUTO=${./myparcelle-ci-wsl-auto.sh}
       export WSL_CI_REPORT=${./myparcelle-ci-wsl-report.sh}
+      export WSL_CI_CUT_RULES=${cutRules}
+      export WSL_CI_LIFT_RULES=${liftRules}
       export WSL_CI_DOWN_MBIT=${toString config.services.myparcelle-ci-wsl.bandwidthMbit}
       export WSL_CI_UP_MBIT=${toString config.services.myparcelle-ci-wsl.uploadMbit}
       export WSL_CI_IMAGES=${./myparcelle-ci-wsl-images.py}
@@ -450,6 +503,7 @@ let
         lib.escapeShellArg (if warmImage == null then "" else images.repositoryOf lib warmImage)
       }
       export WSL_CI_FETCH_UID=${toString fetchUid}
+      export WSL_CI_REG_UID=${toString registrarUid}
       export WSL_CI_FETCH_USER=${fetchUser}
       export WSL_CI_FETCH_ROOT=${fetchRoot}
       export WSL_CI_ATTEST_HOST_SECONDS=${toString budget.hostSeconds}
@@ -603,6 +657,12 @@ in
         count = subIdCount;
       }
     ];
+  };
+  users.groups.${registrarUser}.gid = registrarUid;
+  users.users.${registrarUser} = {
+    uid = registrarUid;
+    group = registrarUser;
+    isSystemUser = true;
   };
   users.groups.${fetchUser}.gid = fetchUid;
   users.users.${fetchUser} = {

@@ -447,8 +447,24 @@ nothing has to stay open:
 bash -c 'ka=; fail(){ [ -z "$ka" ] || kill "$ka" 2>/dev/null; echo; echo "WSL CI: STOPPED at $1. $2"; exit 1; }; sudo -v || fail "sudo" "Nothing was changed."; (while sleep 50; do sudo -n -v || exit; done) & ka=$!; sudo ci-burst off --hold || fail "ci-burst off --hold" "Nothing was applied."; before=$(readlink -f /run/current-system); atyrode apply wsl --ref <merged commit SHA> </dev/null; s=$?; [ "$(readlink -f /run/current-system)" != "$before" ] || fail "atyrode apply (exit $s)" "Nothing was activated and the pool is held OFF. Fix it and paste again, or lift the hold: sudo ci-burst release"; kill "$ka"; echo; echo "WSL CI: APPLIED (apply exit $s). The attestation now runs by itself, with no password and nothing to watch: ci-burst status says how it is going, and a failure is shown in your next terminal."'
 ```
 
-`ci-burst off --hold` waits for running jobs to finish first (it is the drain)
-and `atyrode apply wsl` refuses while the pool is on, which is why the line
+`ci-burst off` and `ci-burst off --hold` CUT FIRST: after publishing the hold, their first act is one
+local nft transaction (no network call) that drops every packet of the pool in both directions at the first
+hook of the attested table: the engine, fetch and registrar UIDs (the registrar runs every GitHub runner API
+call, inside the same marks, ceilings and blocklists) and every connection any of them opened. Only then are
+the slots, engines and slices stopped (running jobs are abandoned and fail on GitHub's side). The pool is cut
+by default (boot, a replaced table) and while off; `ci-burst on` and an attestation lift the cut (an attestation
+restores it on every exit path, and the next control command restores it after a killed one). Every cut
+transition runs under one short lock, a start lifts only if no stop was requested since it began, and the egress
+service replaces its table with the cut state in the same transaction. The cutoff rules are runtime state: the
+attested fingerprint ignores them. Nothing in `off` or in a slot's stop touches the network or waits for the
+registration lock; a runner registration still on record is removed (under the ceilings, bounded) by the next
+attestation or start. An engine that needed systemd's timed SIGKILL keeps its `failed/timeout` result.
+`off` reports a completed teardown only with zero main/control PIDs, no live processes anywhere in its
+owned cgroup, and no remaining Docker socket or job mount. A surviving worker or unreadable census keeps
+the drain pending. The `auto,autofail` rehearsal runs three slots at the ceiling, a registrar request in
+flight, a slot stuck in its stop and the registration lock held for 90 seconds, and asserts that the last pool packet
+leaves within 2 seconds of `off --hold` and that the guest's interface transmits nothing afterwards (the guest
+cannot stop the remote end's retransmissions; it drops them on arrival). `atyrode apply wsl` refuses while the pool is on, which is why the line
 holds the pool before applying. The apply's one question ("Apply these
 declared settings?") is skipped (`</dev/null`); those settings are offered
 again at the next ordinary apply. From a normal, non-Administrator terminal
@@ -562,6 +578,11 @@ result into the archive and only then verifies it. The fetch has the slots' dest
 denies (LAN, fleet, metadata) and resolves through the slots' public resolvers,
 so a network that blocks public DNS breaks the fetch, as it already breaks the
 slots.
+
+**Slots.** `services.myparcelle-ci-wsl.maxSlots` (default 3, 1 to 3) is the one
+setting for the number of concurrent jobs; lowering it also lowers the
+attested capacity, so apply and attest again. The ceilings below are shared by
+the slots, while a cold download multiplies with their number.
 
 **Bandwidth.** Two ceilings cover everything the pool sends or receives, per
 direction and for all slots together: `services.myparcelle-ci-wsl.bandwidthMbit`
@@ -726,16 +747,18 @@ failure path (the pool on, a slot that cannot reach github.com: the pool
 stays off and held, `ci-burst status` and the next terminal say so, the pool
 cannot be switched on, and a console attestation recovers); no Windows interop
 (`WAITING`, then the logon retry passes); and the bandwidth ceilings measured
-from three real slot engines downloading and uploading at once, with a curl
+after `ci-burst on`, with three real slot engines transferring data and a curl
 download as the fetch UID (not a private image pull). The `bandwidth` log
 compares delivered payload and guest guard counters with forwarded IPv4 bytes
 at the simulated gateway. Its direction controls are the download-only and
 upload-only runs. The mixed run checks both the whole transfer window and the
 highest complete ten-second sample per direction against 110% of the configured
 ceilings. This counts retransmissions, not gateway-local canaries, link-layer
-overhead or traffic on the operator's physical line. A pull request touching
-the WSL CI files, whatever its base, runs only the scenario groups those files
-exercise, as mapped in
+overhead or traffic on the operator's physical line. The fixture replaces
+GitHub registration, not the packet policy. During a loaded `off --hold`, the
+guest samples delivered bytes, cutoff drops and uplink transmissions across the
+stop. A pull request touching the WSL CI files, whatever its base, runs only the
+scenario groups those files exercise, as mapped in
 [`ci/classify-ci-paths.sh`](../ci/classify-ci-paths.sh) (`--wsl-rehearsal`); any
 path without a mapping, and every other input the module reads (the machine
 addresses behind the egress deny rules, the image pins, the Tern overlay and the

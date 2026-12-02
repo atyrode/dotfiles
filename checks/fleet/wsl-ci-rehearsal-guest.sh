@@ -3,7 +3,7 @@
 # registry/network fault injection, slots that never contact GitHub, and a
 # shell in a real slot engine. Never installed on a real machine.
 # Assigned by the Nix wrapper.
-: "${store_dir:?}" "${slot_bytes:?}" "${control_bytes:?}" "${images_py:?}" "${runner_image:?}"
+: "${store_dir:?}" "${slot_bytes:?}" "${control_bytes:?}" "${images_py:?}" "${engine_stop_py:?}" "${runner_image:?}"
 image=$store_dir/jobs.img
 fault_table=wsl_rehearsal_fault
 
@@ -89,17 +89,11 @@ case ${1:-} in
     job "$2"
     ;;
   slot-engine)
-    # slot-engine start|stop N: slot N's real rootless engine (its network
-    # helper runs as the engine UID, like every CI job's), with the pinned
-    # runner image loaded from the archive.
-    slot=${3:?}
+    # Load the pinned runner into the admitted slot's real rootless engine.
+    slot=${2:?}
     [[ $slot =~ ^[1-3]$ ]]
     engine=myparcelle-ci-wsl-engine@$slot.service
     host=unix:///run/myparcelle-ci-wsl-engine-$slot/docker.sock
-    if [[ ${2:?} == stop ]]; then
-      systemctl stop "$engine" "myparcelle-ci-wsl-slice@$slot.service"
-      exit 0
-    fi
     systemctl start "$engine"
     for _ in {1..60}; do
       if docker --host "$host" info >/dev/null 2>&1; then break; fi
@@ -114,7 +108,61 @@ case ${1:-} in
     # The job network, as the attestation's own containers use it.
     docker --host "$host" network create --ipv6=false work >/dev/null
     ;;
-  slot-run)
+  engine-receipt)
+    slot=${2:?}
+    [[ $slot =~ ^[1-3]$ ]]
+    exec python3 "$engine_stop_py" "myparcelle-ci-wsl-engine@$slot.service"
+    ;;
+  stop-observe)
+    # Identity belongs to the exact docker run, not to whichever container ps lists.
+    slot=${2:?}
+    [[ $slot =~ ^[1-3]$ ]]
+    cidfile=/tmp/stop.load.$slot.cid
+    [[ -s $cidfile ]] || {
+      echo 'container ID unavailable'
+      exit 1
+    }
+    job=$(<"$cidfile")
+    [[ $job =~ ^[0-9a-f]{64}$ ]] || {
+      echo 'invalid container ID'
+      exit 1
+    }
+    host=unix:///run/myparcelle-ci-wsl-engine-$slot/docker.sock
+    if ! command -v docker >/dev/null; then
+      echo "$job docker client unavailable"
+      exit 1
+    fi
+    [[ -S ${host#unix://} ]] || {
+      echo "$job engine socket unavailable"
+      exit 1
+    }
+    # eth0 and the sockets belong to this container. Read both in one exec;
+    # if it has stopped, never turn an unreadable namespace into a zero.
+    rc=0
+    raw=$(docker --host "$host" exec "$job" sh -ec '
+      cat /sys/class/net/eth0/statistics/rx_bytes || exit 71
+      cat /proc/net/tcp || exit 72
+      if test -r /proc/net/tcp6; then cat /proc/net/tcp6 || exit 72; fi' 2>/dev/null) || rc=$?
+    case $rc in
+      0) ;;
+      71)
+        echo "$job rx_bytes unavailable"
+        exit 1
+        ;;
+      72)
+        echo "$job TCP table unavailable"
+        exit 1
+        ;;
+      *)
+        echo "$job namespace exec unavailable (exit $rc)"
+        exit 1
+        ;;
+    esac
+    awk -v id="$job" 'NR == 1 {if ($0 !~ /^[0-9]+$/) exit 1; rx=$0}
+      $3 ~ /:01BB$/ && $4 == "01" {https++}
+      END {if (rx == "") {print id, "invalid interface counter"; exit 1}; print id, rx, https+0}' <<<"$raw"
+    ;;
+  slot-run | stop-load)
     # slot-run N COMMAND: run COMMAND with sh in that engine's runner image,
     # on the job network. Every failure says what failed.
     slot=${2:?}
@@ -132,11 +180,50 @@ case ${1:-} in
       exit 1
     fi
     status=0
-    docker --host "$host" run --rm --pull never --network work --entrypoint sh "$image" -c "${3:?}" || status=$?
+    args=()
+    if [[ $1 == stop-load ]]; then args=(--cidfile "/tmp/stop.load.$slot.cid"); fi
+    docker --host "$host" run --rm "${args[@]}" --pull never --network work --entrypoint sh "$image" -c "${3:?}" || status=$?
     if ((status != 0)); then
       echo "slot-run: the command exited $status in slot $slot" >&2
       exit "$status"
     fi
+    ;;
+  blackhole)
+    # blackhole on|off: every packet leaving the uplink is dropped (a line so
+    # saturated that no call completes), while loopback and the console work.
+    if [[ ${2:?} == on ]]; then
+      nft add table inet wsl_rehearsal_blackhole
+      nft flush table inet wsl_rehearsal_blackhole
+      nft 'add chain inet wsl_rehearsal_blackhole output { type filter hook output priority filter - 20; policy accept; }'
+      nft add rule inet wsl_rehearsal_blackhole output oifname '"eth0"' counter drop
+    else
+      nft delete table inet wsl_rehearsal_blackhole 2>/dev/null || :
+    fi
+    ;;
+  stop-sampler)
+    # Run as a transient unit with this package's PATH, not the driver's shell.
+    exec >/tmp/stop-sampler.log
+    while :; do
+      counters=$(nft -j list counters table inet myparcelle_ci_wsl | jq -er '
+        [.nftables[].counter? | select(. != null) | {key: .name, value: .}] | from_entries
+        | [.pool_up.bytes, .pool_down.bytes, .cut_dropped.packets]
+        | select(all(.[]; type == "number")) | [.[0] + .[1], .[2]] | @tsv')
+      printf '%s\t%s\t%s\n' "$(date +%s.%N)" "$counters" "$(</sys/class/net/eth0/statistics/tx_bytes)"
+      sleep 0.1
+    done
+    ;;
+  hold-lock)
+    # hold-lock SECONDS: hold the registration lock (what run_slot holds across
+    # GitHub's registration request) in the background for that long.
+    systemd-run --quiet --collect --unit=wsl-rehearsal-lock \
+      "$(command -v flock)" /run/myparcelle-ci-wsl/registrations "$(command -v sleep)" "${2:?}"
+    ;;
+  plant-registration)
+    # plant-registration N: a leftover runner registration of slot N, which
+    # only a call to GitHub could remove.
+    slot=${2:?}
+    [[ $slot =~ ^[1-3]$ ]]
+    printf 'wsl-merge-%s-00000000-0000-0000-0000-000000000001\n12345\n' "$slot" >"/var/lib/myparcelle-ci-wsl/control/registration-$slot"
     ;;
   dummy-slots)
     # dummy-slots on|off: while on, an enabled pool's slot units only sleep,
@@ -151,7 +238,7 @@ case ${1:-} in
     systemctl daemon-reload
     ;;
   *)
-    echo 'usage: wsl-ci-rehearsal release-slot N | block-443 SECONDS UID... | unblock-443 | block-443-between LOG START END TIMEOUT UID... | slot-engine start|stop N | slot-run N COMMAND | dummy-slots on|off | prepare | job before|after|clean' >&2
+    echo 'usage: wsl-ci-rehearsal release-slot N | block-443 SECONDS UID... | unblock-443 | block-443-between LOG START END TIMEOUT UID... | slot-engine N | engine-receipt N | slot-run N COMMAND | stop-load N COMMAND | stop-observe N | blackhole on|off | stop-sampler | hold-lock SECONDS | plant-registration N | dummy-slots on|off | prepare | job before|after|clean' >&2
     exit 64
     ;;
 esac

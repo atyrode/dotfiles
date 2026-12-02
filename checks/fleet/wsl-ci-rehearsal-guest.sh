@@ -3,7 +3,7 @@
 # registry/network fault injection, slots that never contact GitHub, and a
 # shell in a real slot engine. Never installed on a real machine.
 # Assigned by the Nix wrapper.
-: "${store_dir:?}" "${slot_bytes:?}" "${control_bytes:?}" "${images_py:?}" "${runner_image:?}"
+: "${store_dir:?}" "${slot_bytes:?}" "${control_bytes:?}" "${images_py:?}" "${engine_stop_py:?}" "${runner_image:?}"
 image=$store_dir/jobs.img
 fault_table=wsl_rehearsal_fault
 

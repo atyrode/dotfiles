@@ -151,8 +151,10 @@ request() {
   local verb=$1 path=$2
   shift 2
   [[ -s $token_file ]] || fail 'place the separate per-repository minting token first'
+  local -a as_registrar=()
+  [[ -z ${WSL_CI_REG_UID:-} ]] || as_registrar=(setpriv --reuid="$WSL_CI_REG_UID" --regid="$WSL_CI_REG_UID" --clear-groups --)
   printf 'Authorization: Bearer %s\n' "$(<"$token_file")" |
-    curl -q --noproxy '*' --silent --show-error --connect-timeout 5 --max-time "${request_max_time:-30}" -H @- \
+    "${as_registrar[@]}" curl -q --noproxy '*' --silent --show-error --connect-timeout 5 --max-time "${request_max_time:-30}" -H @- \
       -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' \
       -H 'Content-Type: application/json' -X "$verb" "$repository$path" "$@"
 }
@@ -177,15 +179,72 @@ hold_unlock() {
   flock -u 5
   exec 5>&-
 }
-# The pool's packet cutoff: one atomic nft transaction, no lock, no network.
-# The marker lets the egress service restore it if it replaces the table.
-cut_pool() {
-  : >"$runtime/cutoff"
-  nft -f "$WSL_CI_CUT_RULES"
+# The pool's packet cutoff: one atomic nft transaction, no network. EVERY cut
+# transition runs under the hold lock, and the egress service takes the same lock
+# to replace the table with the cut state inside its own transaction, so no
+# transition can be undone by another. "lifted" exists only while lifted; the
+# pool is cut by default (boot, a replaced table). cut-seq counts cuts: a start
+# lifts only if no stop was requested since it began.
+cut_seq() {
+  local seq=0
+  [[ ! -s $runtime/cut-seq ]] || seq=$(<"$runtime/cut-seq")
+  printf '%s\n' "$seq"
 }
+cut_pool() {
+  local seq
+  hold_lock
+  rm -f -- "$runtime/lifted"
+  seq=$(cut_seq)
+  printf '%s\n' "$((seq + 1))" >"$runtime/cut-seq"
+  nft -f "$WSL_CI_CUT_RULES" || {
+    hold_unlock
+    fail 'cannot cut the pool'
+  }
+  hold_unlock
+}
+# Usage: lift_cut SEQ [ignore-hold]
 lift_cut() {
-  rm -f -- "$runtime/cutoff"
-  nft -f "$WSL_CI_LIFT_RULES"
+  hold_lock
+  if [[ $(cut_seq) != "$1" || (${2:-} != ignore-hold && -f $hold) ]]; then
+    hold_unlock
+    return 1
+  fi
+  : >"$runtime/lifted"
+  nft -f "$WSL_CI_LIFT_RULES" || {
+    rm -f -- "$runtime/lifted"
+    hold_unlock
+    fail 'cannot lift the cutoff'
+  }
+  hold_unlock
+}
+# A killed attestation can leave the cut lifted with the pool off: the next
+# control command that finds it idle restores it.
+recut_if_idle() {
+  [[ -e $runtime/lifted && ! -f $state/on ]] || return 0
+  # An attestation holds its lock for its whole run; only an idle one may be recut.
+  exec 4>>/run/wsl-ci-attest.lock
+  if flock -n 4; then
+    flock -u 4
+    exec 4>&-
+    [[ -e $runtime/lifted && ! -f $state/on ]] && cut_pool
+  else
+    exec 4>&-
+  fi
+  return 0
+}
+# Registrations still on record are removed under the ceilings (the registrar
+# UID), bounded, before an attestation inspects them.
+reconcile_registrations() {
+  local slot
+  request_max_time=10
+  for ((slot = 1; slot <= max_slots; slot++)); do
+    [[ -e $state/registration-$slot ]] || continue
+    exec 8>"$runtime/registrations"
+    flock -w 10 8 || fail 'the registration lock is busy; retry the attestation'
+    forget "$slot" || fail "slot $slot still has a runner registration that could not be removed (is the line up?); retry the attestation"
+    flock -u 8
+    exec 8>&-
+  done
 }
 publish_hold() {
   hold_lock
@@ -551,9 +610,10 @@ exclude_activation() {
 
 turn_on() {
   local count store_slots available slot verified_slots
-  local mode=${1:-on}
+  local mode=${1:-on} seq
   control_lock
   exclude_activation
+  seq=$(cut_seq)
   if [[ -f $hold ]]; then
     [[ $mode != resume ]] || return 0
     fail 'operator hold is set; release it from the local console'
@@ -582,7 +642,11 @@ turn_on() {
   systemctl start "$prefix-space-guard.timer"
   printf '%s\n' "$count" >"$state/on"
   slot_unlock
-  lift_cut
+  # A stop requested since this start began (it cut the pool) wins.
+  lift_cut "$seq" || {
+    rm -f -- "$state/on"
+    fail 'a stop was requested during startup; nothing was started'
+  }
   for ((slot = 1; slot <= count; slot++)); do systemctl start "$(slot_unit "$slot")"; done
   [[ ! -f $hold ]] || fail 'operator hold was set during startup; pool is draining'
   printf 'WSL burst on: %d slots\n' "$count"
@@ -613,7 +677,7 @@ verify_toggle_authorization() {
   local username got helper command denial
   local -a verbs=(on off status)
   local -a helpers=("$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS")
-  local -a forbidden=(attest attest-auto attest-failed traffic-sample attest-reserve attest-images attest-probe attest-finish verify resume run-slot clean-slot check-disk verification-status storage-status release)
+  local -a forbidden=(attest attest-auto attest-failed traffic-sample attest-reserve attest-cut attest-images attest-probe attest-finish verify resume run-slot clean-slot check-disk verification-status storage-status release)
   for username in "$WSL_CI_OPERATOR" "$WSL_CI_REMOTE_OPERATOR" "$prefix" "$WSL_CI_FETCH_USER"; do
     for command in "${forbidden[@]}"; do
       got=0
@@ -854,6 +918,10 @@ verify() {
 }
 
 case ${1:-} in
+  status | resume | release | traffic-sample) recut_if_idle ;;
+esac
+
+case ${1:-} in
   on) turn_on ;;
   off)
     if [[ $# == 2 && $2 == --hold && -t 0 ]]; then
@@ -893,6 +961,11 @@ case ${1:-} in
   traffic-sample)
     [[ $# == 1 ]] || fail 'traffic-sample takes no arguments'
     traffic_sample
+    ;;
+  attest-cut)
+    [[ $# == 1 ]] || fail 'run sudo ci-burst attest'
+    attest_caller || fail 'run sudo ci-burst attest'
+    cut_pool
     ;;
   attest-failed)
     # Called by a failed `sudo ci-burst attest` on the console: record why,
@@ -944,9 +1017,12 @@ case ${1:-} in
       sync "$state"
     fi
     # The probes need the network: the cutoff is lifted for the attestation
-    # (the pool is off, so only the verifier's own probes flow) and restored
-    # by attest-finish.
-    lift_cut
+    # (the pool is off, so only the verifier's own probes flow) and restored on
+    # every exit path (attest-cut, from the attestation's exit trap, and
+    # attest-finish). The egress unit creates the cutoff chains first.
+    systemctl start "$prefix-egress.service"
+    lift_cut "$(cut_seq)" ignore-hold || fail 'a stop was requested; the attestation was not started'
+    reconcile_registrations
     attest_preflight
     hold_id "$hold"
     ;;

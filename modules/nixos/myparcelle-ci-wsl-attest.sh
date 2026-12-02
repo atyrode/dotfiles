@@ -25,6 +25,8 @@ cleanup() {
     if [[ -n $native_pid ]]; then wait "$native_pid" || :; fi
     rm -rf -- "$work" || :
   fi
+  # Every exit path: the pool is off, so its packet cutoff is restored.
+  if [[ -n ${burst:-} ]]; then "$burst" attest-cut >/dev/null 2>&1 || :; fi
   if ((status != 0)); then
     printf '\nFAIL: WSL CI attestation: %s (exit %d); do not enable burst.\n' "$phase" "$status" >&2
     # A console run records its failure for `ci-burst status` and the next

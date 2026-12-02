@@ -143,6 +143,13 @@ case ${1:-} in
       nft delete table inet wsl_rehearsal_blackhole 2>/dev/null || :
     fi
     ;;
+  lift-cut)
+    # lift-cut: what `ci-burst on` does to the packet cutoff, for scenarios that drive the slots directly.
+    cli=$(readlink -f "$(command -v ci-burst)")
+    rules=$(grep -o '^export WSL_CI_LIFT_RULES=.*' "$cli" | cut -d = -f 2 | tr -d "'")
+    : >/run/myparcelle-ci-wsl/lifted
+    nft -f "$rules"
+    ;;
   hold-lock)
     # hold-lock SECONDS: hold the registration lock (what run_slot holds across
     # GitHub's registration request) in the background for that long.
@@ -169,7 +176,7 @@ case ${1:-} in
     systemctl daemon-reload
     ;;
   *)
-    echo 'usage: wsl-ci-rehearsal release-slot N | block-443 SECONDS UID... | unblock-443 | block-443-between LOG START END TIMEOUT UID... | slot-engine start|stop N | slot-run N COMMAND | blackhole on|off | hold-lock SECONDS | plant-registration N | dummy-slots on|off' >&2
+    echo 'usage: wsl-ci-rehearsal release-slot N | block-443 SECONDS UID... | unblock-443 | block-443-between LOG START END TIMEOUT UID... | slot-engine start|stop N | slot-run N COMMAND | blackhole on|off | lift-cut | hold-lock SECONDS | plant-registration N | dummy-slots on|off' >&2
     exit 64
     ;;
 esac

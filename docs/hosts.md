@@ -448,15 +448,20 @@ bash -c 'ka=; fail(){ [ -z "$ka" ] || kill "$ka" 2>/dev/null; echo; echo "WSL CI
 ```
 
 `ci-burst off` and `ci-burst off --hold` CUT FIRST: after publishing the hold, their first act is one
-local nft transaction (no lock, no network call) that drops every packet of the pool in both directions, at
-the first hook of the attested table: the engine and fetch UIDs and every connection either opened. Only then
-are the slots, engines and slices stopped (running jobs are abandoned and fail on GitHub's side). The cutoff
-stays in force until `ci-burst on` (or an attestation, whose probes need the line, and which restores it when
-it finishes); the cutoff rules are runtime state, not policy: the attested fingerprint ignores them. Nothing
-in `off` or in a slot's stop touches the network or waits for the registration lock: a runner registration
-still on record is removed by the next start of that slot. The `bandwidth` rehearsal runs three slots at the
-ceiling, a slot stuck in its stop and the registration lock held for 90 seconds, and asserts from the packet
-counters that the last pool packet leaves within 2 seconds of `off --hold` and none flows afterwards. `atyrode apply wsl` refuses while the pool is on, which is why the line
+local nft transaction (no network call) that drops every packet of the pool in both directions at the first
+hook of the attested table: the engine, fetch and registrar UIDs (the registrar runs every GitHub runner API
+call, inside the same marks, ceilings and blocklists) and every connection any of them opened. Only then are
+the slots, engines and slices stopped (running jobs are abandoned and fail on GitHub's side). The pool is cut
+by default (boot, a replaced table) and while off; `ci-burst on` and an attestation lift the cut (an attestation
+restores it on every exit path, and the next control command restores it after a killed one). Every cut
+transition runs under one short lock, a start lifts only if no stop was requested since it began, and the egress
+service replaces its table with the cut state in the same transaction. The cutoff rules are runtime state: the
+attested fingerprint ignores them. Nothing in `off` or in a slot's stop touches the network or waits for the
+registration lock; a runner registration still on record is removed (under the ceilings, bounded) by the next
+attestation or start. The `bandwidth` rehearsal runs three slots at the ceiling, a registrar request in flight, a
+slot stuck in its stop and the registration lock held for 90 seconds, and asserts that the last pool packet
+leaves within 2 seconds of `off --hold` and that the guest's interface transmits nothing afterwards (the guest
+cannot stop the remote end's retransmissions; it drops them on arrival). `atyrode apply wsl` refuses while the pool is on, which is why the line
 holds the pool before applying. The apply's one question ("Apply these
 declared settings?") is skipped (`</dev/null`); those settings are offered
 again at the next ordinary apply. From a normal, non-Administrator terminal

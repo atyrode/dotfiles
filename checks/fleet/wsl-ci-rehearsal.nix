@@ -49,6 +49,7 @@ let
   controlBytes = 64 * 1024 * 1024;
   engineUid = 941;
   fetchUid = 942;
+  registrarUid = 943;
   logDir = "/var/log/wsl-ci-rehearsal";
 
   # Mirrors the clan option surface the module reads and writes.
@@ -372,6 +373,7 @@ pkgs.testers.runNixOSTest {
       REQUEST = f"{STORE}/attest-request"
       ENGINE_UID = ${toString engineUid}
       FETCH_UID = ${toString fetchUid}
+      REG_UID = ${toString registrarUid}
       # services.myparcelle-ci-wsl.bandwidthMbit, in bytes per second.
       CAP = ${toString nodes.wsl.services.myparcelle-ci-wsl.bandwidthMbit} * 125000
       UP_CAP = ${toString nodes.wsl.services.myparcelle-ci-wsl.uploadMbit} * 125000
@@ -831,11 +833,14 @@ pkgs.testers.runNixOSTest {
               f"( wsl-ci-rehearsal slot-run {n} {shlex.quote(CURL + ' ' + big)} >/tmp/stop.load.{n} 2>&1 & )" for n in (1, 2, 3)
           )
           wsl.succeed(loads)
+          # An in-flight request of the registration helper (its own UID) is cut as well.
+          wsl.succeed(f"( setpriv --reuid={REG_UID} --regid={REG_UID} --clear-groups {CURL} {big} >/tmp/stop.load.reg 2>&1 & )")
           sampler = (
               "while :; do\n"
               "  b=$(nft -j list counters table inet myparcelle_ci_wsl | jq -r '[.nftables[].counter? | select(.name == \"pool_up\" or .name == \"pool_down\") | .bytes] | add')\n"
               "  d=$(nft -j list counter inet myparcelle_ci_wsl cut_dropped | jq -r '.nftables[].counter? | .packets')\n"
-              "  printf '%s %s %s\\n' \"$(date +%s.%N)\" \"$b\" \"$d\"\n"
+              "  t=$(cat /sys/class/net/eth0/statistics/tx_bytes)\n"
+              "  printf '%s %s %s %s\\n' \"$(date +%s.%N)\" \"$b\" \"$d\" \"$t\"\n"
               "  sleep 0.1\n"
               "done\n"
           )
@@ -857,7 +862,7 @@ pkgs.testers.runNixOSTest {
           time.sleep(6)
           wsl.succeed("systemctl stop wsl-stop-sampler.service")
           start = float(wsl.succeed("cat /tmp/off-start"))
-          rows = [tuple(map(float, line.split())) for line in wsl.succeed("cat /tmp/stop-sampler.log").splitlines() if len(line.split()) == 3]
+          rows = [tuple(map(float, line.split())) for line in wsl.succeed("cat /tmp/stop-sampler.log").splitlines() if len(line.split()) == 4]
           rows = [r for r in rows if r[0] >= start - 3]
           last_change = max((cur[0] for prev, cur in zip(rows, rows[1:]) if cur[1] > prev[1]), default=None)
           assert last_change is not None, "no pool traffic in the samples"
@@ -866,6 +871,13 @@ pkgs.testers.runNixOSTest {
           assert lag <= 2.0, f"the last pool packet left {lag:.1f}s after the command"
           assert rows[-1][0] - start >= 5, "the samples do not cover the time after the stop"
           assert rows[-1][2] > 0, "the cutoff dropped nothing: the engines were not sending"
+          # Silence on the INTERFACE, not on the pool's own counters: everything the guest transmits
+          # (the harness allows nothing else) in the window starting 2 s after the command.
+          quiet = [r for r in rows if r[0] >= start + 2.0]
+          sent = quiet[-1][3] - quiet[0][3]
+          print(f"STOP: eth0 transmitted {sent / 1e3:.1f} kB in the {quiet[-1][0] - quiet[0][0]:.1f} s from +2 s (the loads sent {(quiet[0][3] - rows[0][3]) / 1e6:.1f} MB before)")
+          assert quiet[-1][0] - quiet[0][0] >= 3, "too few samples after the stop"
+          assert sent < 30e3, f"eth0 still transmitted {sent / 1e3:.0f} kB after the cutoff"
           for slot in (1, 2, 3):
               wsl.fail(f"systemctl is-active --quiet myparcelle-ci-wsl-slot@{slot}.service")
               wsl.fail(f"systemctl is-active --quiet myparcelle-ci-wsl-engine@{slot}.service")
@@ -911,6 +923,8 @@ pkgs.testers.runNixOSTest {
                   fetched = size / max(stamp - begun, 1)
                   print(f"BANDWIDTH: skopeo fetch {match.group(1)}: {size / 1e6:.0f} MB at {mbit(fetched)}")
                   assert size < 20e6 or fetched <= limit, "the image fetch exceeded the bandwidth cap"
+          # The pool is cut unless started or attesting: this scenario drives the slots directly.
+          wsl.succeed("wsl-ci-rehearsal lift-cut")
           # Three real slot engines, as three busy slots would run.
           wsl.succeed("for n in 1 2 3; do wsl-ci-rehearsal slot-engine start $n >/tmp/bw.engine.$n 2>&1 & done; wait")
           upload = "head -c 20000000 /dev/zero | " + f"{CURL} --data-binary @- {UP}"

@@ -33,8 +33,8 @@ source "$hold_lib"
 sync() { :; }
 # The functions under test, taken from the controller itself.
 # shellcheck disable=SC1090
-source <(sed -n '/^request() {/,/^}/p;/^find_registration() {/,/^}/p;/^forget() {/,/^}/p;/^hold_lock() {/,/^}/p;/^hold_unlock() {/,/^}/p;/^publish_hold() {/,/^}/p;/^release_hold_if_unchanged() {/,/^}/p;/^egress_policy() {/,/^}/p' "$control")
-declare -F egress_policy request find_registration forget hold_lock hold_unlock publish_hold release_hold_if_unchanged >/dev/null ||
+source <(sed -n '/^request() {/,/^}/p;/^find_registration() {/,/^}/p;/^forget() {/,/^}/p;/^hold_lock() {/,/^}/p;/^hold_unlock() {/,/^}/p;/^publish_hold() {/,/^}/p;/^release_hold_if_unchanged() {/,/^}/p;/^egress_policy() {/,/^}/p;/^cut_seq() {/,/^}/p;/^cut_pool() {/,/^}/p;/^lift_cut() {/,/^}/p;/^reconcile_registrations() {/,/^}/p' "$control")
+declare -F cut_seq cut_pool lift_cut reconcile_registrations egress_policy request find_registration forget hold_lock hold_unlock publish_hold release_hold_if_unchanged >/dev/null ||
   die 'a function under test was not found in the controller'
 
 # shellcheck disable=SC2034 # Read by the controller functions sourced above.
@@ -174,6 +174,7 @@ printf '%s\n' 'PASS: the apply lease is still held after publishing and releasin
 # 4. The cutoff rules are runtime state: the attested policy is the same with and without them.
 cat >"$root/bin/nft" <<EOF
 #!$bash_bin
+if [[ \$1 == -f ]]; then printf '%s\\n' "\$2" >>"$root/nft-log"; exit 0; fi
 cat "\$ROOT_NFT"
 EOF
 chmod +x "$root/bin/nft"
@@ -188,3 +189,38 @@ ROOT_NFT=$root/nft-cut
 with_cut=$(egress_policy)
 [[ $without == "$with_cut" ]] || die 'the attested policy changes when the cutoff rules are in force'
 printf '%s\n' 'PASS: the attested policy fingerprint ignores the cutoff rules'
+
+# 5. Cut transitions: a start lifts only if no stop was requested since it began, and a hold
+# blocks a start's lift (an attestation, which owns the hold, may lift regardless).
+# shellcheck disable=SC2034 # Read by the sourced controller functions.
+WSL_CI_CUT_RULES=cut.nft
+# shellcheck disable=SC2034 # Read by the sourced controller functions.
+WSL_CI_LIFT_RULES=lift.nft
+: >"$root/nft-log"
+rm -f "$hold" "$runtime/lifted" "$runtime/cut-seq"
+seen=$(cut_seq)
+cut_pool # a stop requested while a start was under way
+lift_cut "$seen" && die 'a lift went through although a stop was requested since the start began'
+[[ ! -e $runtime/lifted ]] || die 'a refused lift left the pool lifted'
+seen=$(cut_seq)
+lift_cut "$seen" || die 'a current lift was refused'
+[[ -e $runtime/lifted ]] || die 'a lift did not mark the pool lifted'
+cut_pool
+[[ ! -e $runtime/lifted ]] || die 'a cut left the lifted mark'
+seen=$(cut_seq)
+replace_hold "$hold"
+lift_cut "$seen" && die 'a start lifted the cut although the operator hold is set'
+lift_cut "$seen" ignore-hold || die 'an attestation could not lift under the hold it owns'
+[[ $(tr '\n' ' ' <"$root/nft-log") == 'cut.nft lift.nft cut.nft lift.nft ' ]] || die "unexpected nft transactions: $(cat "$root/nft-log")"
+printf '%s\n' 'PASS: a stop requested during a start wins; a hold blocks the start'"'"'s lift; every transition is one nft transaction'
+
+# 6. Stale registrations are cleared before an attestation looks at them (under the registrar UID's ceilings).
+# shellcheck disable=SC2034 # Read by the sourced controller functions.
+max_slots=3
+record id
+FAKE_MODE=ok reconcile_registrations || die 'reconcile failed on a removable registration'
+[[ ! -s $state/registration-1 ]] || die 'reconcile left a removable registration'
+record id
+(FAKE_MODE=dt reconcile_registrations) >/dev/null 2>&1 && die 'reconcile succeeded although the removal timed out'
+kept || die 'reconcile erased a record it could not remove'
+printf '%s\n' 'PASS: the attestation clears stale registrations, or refuses with the record kept'

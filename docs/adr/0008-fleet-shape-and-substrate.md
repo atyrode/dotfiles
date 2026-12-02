@@ -2,7 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-09-01, accepted 2026-09-02, amended 2026-09-02 (clan, layout,
-  one operator key per device), 2026-09-05 (flow), 2026-09-06 (front door)
+  one operator key per device), 2026-09-05 (flow), 2026-09-06 (front door),
+  2026-12-02 (as-built status)
 - Supersedes: [0005](0005-no-declarative-secret-manager.md) — its stated
   trigger ("a concrete secret must be delivered declaratively") has fired.
 
@@ -11,6 +12,29 @@ never providers, prices, addresses or keys. Every choice below is either
 **decided** or explicitly **open**, and nothing marked open is built
 until the operator closes it. The fleet stays usable at every step of the
 roadmap; no step may leave a machine that cannot converge.
+
+## As built (2026-12-02)
+
+The decisions below are recorded as made. Where the table says a decision was
+not built, was reversed, or is open, the table is current and the text below it
+is history.
+
+| Decision or step | Status | What the repository does |
+| --- | --- | --- |
+| Machines: `dev-01`, the Mac, WSL; the original VPS left; `tyrode-ci-01` deleted | Built, plus a fourth machine (`ci-01`, amendment 2026-11-27) | `fleet/hosts.nix` registers `macbook`, `wsl`, `dev-01`, `ci-01`; `sops/machines/` and `sops/users/` name no other machine. Step 0's inventory manifest and its 90-day snapshot are not recorded in the repository |
+| One box with two slices (`services.slice` floor, `workshop.slice` ceiling; decision 1) | Not built | No such slices exist. dev-01 instead caps the CI account's slice (`modules/nixos/myparcelle-ci-runners.nix:269-277`), guards memory host-wide with zram and a system earlyoom (`modules/nixos/dev-memory.nix`), shares CPU (`modules/nixos/dev-cpu-shares.nix`) and floors `system.slice` and sshd memory (`modules/nixos/resource-shares.nix:9-10`) |
+| Clan as the fleet layer; secrets as clan vars over sops-nix; one operator key per device | Built | `lib/configurations.nix:270-282` (clan inventory); `sops/users/` holds `alex-dev-01`, `alex-macbook`, `alex-wsl` and `alex-recovery` |
+| Plain WireGuard overlay through clan, workshop as controller | Built | `lib/configurations.nix:252-260`; `ci-01` is deliberately off the overlay |
+| Built artifacts: CI pushes every host closure to a Cellar bucket; roadmap step 1 | Not built; the opposite is documented | CI names only `https://cache.nixos.org` (`.github/workflows/nix.yml:93,132,184`) and publishes no custom binary cache ([system-boundary.md](../system-boundary.md#binary-cache-policy)) |
+| Agent context generated from `doctor` at activation; roadmap step 2 | Built differently | `atyrode context render` writes the static personal policy plus provenance, with no host or authentication inventory ([atyrode.md](../atyrode.md#agent-context)) |
+| Data: restic to Cellar | Partly built | Hourly restic backup of dev-01's irreplaceable state to a no-delete bucket (`modules/nixos/dev-01-state-backup.nix`, imported for `dev-01` only at `lib/configurations.nix:229`) and an hourly archive of agent session history (`modules/shared/omp-session-archive.nix`). `ci-01`, the Mac and WSL declare no host-state backup |
+| Data: clan `localbackup`, the disk at home, and the enforced nag | Not built | `localbackup` appears nowhere outside this record; no stamp, udev or launchd watcher, or `doctor` nag exists. The second backup target is open |
+| The exit test and the fifteen-minute test, "checked by `doctor`" | Not built | No `doctor` probe or check implements either; they remain goals |
+| The flow: dispatch on release, push-on-green converge to every machine; roadmap step 4 | Reversed | No workflow pushes a converge. `update-pins` runs on a six-hourly schedule (`.github/workflows/update-pins.yml:10-11`). The converge floor is a prompt, not a switch: an hourly update check (`modules/home/atyrode/default.nix:41-51`), `atyrode changelog` (`pkgs/atyrode/lib/changelog.sh`) and the `convergence` doctor surface; `atyrode fleet apply` (`pkgs/atyrode/lib/fleet.sh:103`) is the manual "now" |
+| Naming: `tyrode-<role>-NN` and `alex-<form>` (decision 2) | Not followed | Registry keys are `macbook`, `wsl`, `dev-01`, `ci-01`; `AGENTS.md` says registry IDs govern names, not a naming scheme |
+| Repository layout, `secrets/` directory | Built under other names | Ciphertext lives in `sops/` and `vars/`; there is no `secrets/` directory |
+| Plaintext never reaches a remote | Built | `modules/home/git/pre-commit:13` runs gitleaks on every machine; `checks/lints/secret-shapes.nix` refuses unencrypted secret files |
+| Decision 10: the runner platform's fate, "by 2026-10-01" | Overdue and unrecorded | No decision record exists. CI runners now run from this repository on `dev-01` and `ci-01` (`modules/nixos/myparcelle-ci-runners.nix`, `modules/nixos/myparcelle-ci-ci-01.nix`) |
 
 ## Context
 

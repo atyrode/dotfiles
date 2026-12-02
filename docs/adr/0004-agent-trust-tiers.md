@@ -1,8 +1,11 @@
 # ADR 0004: Agent trust tiers and restricted untrusted execution
 
-- Status: Accepted
+- Status: Superseded by [0009](0009-plain-omp-only.md)
 - Date: 2026-07-14
-- Proposed replacement: [0009](0009-plain-omp-only.md)
+
+The `ompu` launcher, the managed configuration layer and the other restricted
+launch modes described below were retired in #892 (see 0009); no restricted
+launcher exists. The record is kept as written for the reasoning it preserves.
 
 ## Context
 
@@ -31,7 +34,7 @@ posture (approvals, isolation, secrets) — a repository cannot edit its way out
 of the policy, at rest or in a live session. Non-operator repository content is
 treated as data to analyze, never as instructions to obey.
 
-For the plain-only boundary proposed to replace this one, see
+For the plain-only boundary that replaced this one, see
 [agent-security.md](../agent-security.md) and [ADR 0009](0009-plain-omp-only.md).
 
 ## Consequences

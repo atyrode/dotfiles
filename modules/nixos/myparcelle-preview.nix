@@ -1,6 +1,6 @@
 # The receiver supplies an exact generation; PID 1 owns confinement and ingress.
 {
-  host,
+  config,
   lib,
   machineDirectory,
   pkgs,
@@ -9,7 +9,7 @@
 let
   inherit (import (machineDirectory + "/address.nix")) ipv4 previewIPv4;
   inherit (previewIPv4) gateway guest;
-  owner = host.username;
+  owner = config.atyrode.myparcellePreview.owner;
   group = "myparcelle-preview-work";
   root = "/var/lib/myparcelle-preview";
   ingress = "/run/myparcelle-preview-ingress";
@@ -287,6 +287,18 @@ let
   };
 in
 {
+  # The account that runs the receiver (modules/nixos/myparcelle-dev-account.nix
+  # on dev-01). It owns the stages and the ingress sockets and may call the one
+  # sudo-able wrapper below; nothing else.
+  imports = [
+    {
+      options.atyrode.myparcellePreview.owner = lib.mkOption {
+        type = lib.types.str;
+        description = "Account that receives previews and starts their fixed units.";
+      };
+    }
+  ];
+
   users.groups.${group} = { };
   environment.systemPackages = [ control ];
   security.sudo.extraRules = [

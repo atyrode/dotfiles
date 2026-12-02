@@ -137,9 +137,9 @@ pkgs.testers.runNixOSTest {
   nodes.machine = { ... }: {
     imports = [ ../../modules/nixos/myparcelle-preview.nix ];
     _module.args = {
-      host.username = "receiver";
       machineDirectory = ./myparcelle-preview-address;
     };
+    atyrode.myparcellePreview.owner = "receiver";
     users.users.receiver = {
       isNormalUser = true;
       uid = 1000;

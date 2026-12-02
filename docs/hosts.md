@@ -113,7 +113,8 @@ first machine of this shape: `modules/nixos/vps.nix` is its policy — SSH plus
 the web ports of exactly the vhosts
 `modules/nixos/myparcelle-dev.nix` names (the parcel fronts), with upstreams bound to loopback,
 declarative root-owned SSH keys drawn from the reviewed fleet key registry,
-passwordless sudo for the operator's account alone, and rootless Docker — and
+passwordless sudo for the operator's account alone (plus the one scoped preview
+wrapper for the account below), and rootless Docker — and
 clan refuses to deploy it unless the operator names it.
 
 `dev-01` keeps the static `00-uplink` separate from the Clan fleet WireGuard
@@ -256,7 +257,8 @@ wildcard site would suppress.
 
 PID 1 owns the development preview build/runtime templates, the isolated
 slice, and a per-generation Unix ingress relay (`systemd-socket-proxyd`).
-The receiver can start or stop only the fixed units through
+The receiver (the `myparcelle-dev` account below, through the preview deploy key's
+forced command) can start or stop only the fixed units through
 `myparcelle-preview-unit`; candidate services run under disposable UIDs.
 Its `retire stage INSTANCE` operation removes only that generation, after
 all four units are inactive and the stage has no host mounts. A unit left
@@ -278,6 +280,45 @@ normal previews.
 
 Source delivery does not authorize activation: any future activation needs
 an independently reviewed service-disruption plan.
+
+[`modules/nixos/myparcelle-dev-account.nix`](../modules/nixos/myparcelle-dev-account.nix)
+runs everything of myParcelle's that executes `main` without a human as the
+`myparcelle-dev` system account, not as the operator: the follow-main timer
+(every minute; a clean `main` is fast-forwarded and the surface rebuilt, capped
+at two cores and weight 20 so the surface keeps its share of the twelve), the
+development surface itself, the watcher (every five minutes), the preview router
+on loopback 4300 and the preview receiver. The account has no sudo apart from
+`myparcelle-preview-unit`, is not a Nix trusted user, holds no operator login
+(`gh`, `clever`) and cannot read the operator's home or the fleet age key; it
+lingers, with its own rootless Docker engine (the development Keycloak and its
+database) and its own checkouts `~/myParcelle-preview` and
+`~/myparcelle-previews/tooling`. A bad merge or a stolen deploy key reaches this
+account's data, never root. Caddy, ports and the vhosts are unchanged (loopback).
+The units are declared in the module with store paths from this repository, so a
+rebuilt host has them (`ConditionUser` keeps every other user manager from
+running them, and a unit of the same name in a user's `~/.config/systemd/user`
+still wins until it is removed). Each is skipped, not failed, until what it
+needs exists: the checkout, the identity file, the watcher's bot credential, the
+router's Caddyfile.
+
+The account's secrets and state are not declared: they stay in its home at the
+paths myParcelle validates (owner-only files and 0700 directories, which its
+tooling checks against its own uid, so root-owned copies would be refused):
+`~/.config/atyrode/myparcelle-dev.env`, `myparcelle-google.env`,
+`myparcelle-dev-cellar.env`, `myparcelle-dev.mode`, `myparcelle-dev-vite/` and
+`dev-browser/`; `~/.config/myparcelle/discord-bot.env` and
+`posthog-application-reader.env`; the drop-ins `openai-key.conf`,
+`production-snapshot.conf`, `analytics-reader.conf` and `agent-alex.conf` in
+`~/.config/systemd/user/myparcelle-dev.service.d/`; `~/.ssh/github-deploy`, a
+read-only GitHub deploy key on `tyrode-dev/myParcelle` that the account
+generates and the operator registers (this module only names it for `github.com`
+in `ssh_config`). The CI-status relay stays with the operator's account (its unit
+is declared here too, for the operator only): its state directory is shared with
+every agent's `gh` guard and it polls under the operator's `gh` login.
+Drive the surface as the account, never by running scripts from its checkout as
+the operator: `sudo systemctl --user -M myparcelle-dev@ status myparcelle-dev`,
+`journalctl --user -M myparcelle-dev@ -u myparcelle-dev-follow`, or myParcelle's
+`bun run dev:hosted:as -- <command>`.
 
 myParcelle's deployment and preview jobs run here:
 [`modules/nixos/myparcelle-ci-runners.nix`](../modules/nixos/myparcelle-ci-runners.nix)
@@ -340,11 +381,11 @@ entry. An administrator verifies cleanup, clears
 myParcelle's workflow labels route CI jobs here. To follow a new runner image,
 bump its digest in the module.
 
-Within the operator's own account,
-[`modules/nixos/dev-cpu-shares.nix`](../modules/nixos/dev-cpu-shares.nix)
-caps myParcelle's follow-main rebuilds (`myparcelle-dev-follow`: two cores,
-weight 20) as a drop-in, so the development surface keeps
-its share of the twelve cores when CI and rebuilds run at once.
+The follow-main rebuilds (`myparcelle-dev-follow`: two cores, weight 20) are
+capped in their unit
+([`modules/nixos/myparcelle-dev-account.nix`](../modules/nixos/myparcelle-dev-account.nix)),
+so the development surface keeps its share of the twelve cores when CI and
+rebuilds run at once.
 
 [`modules/nixos/resource-shares.nix`](../modules/nixos/resource-shares.nix)
 guarantees sshd 1 GiB of memory (`MemoryMin` on the service and on `system.slice`), so the host stays reachable

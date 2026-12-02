@@ -174,6 +174,7 @@ pkgs.testers.runNixOSTest {
             coreutils
             docker
             gnugrep
+            jq
             nftables
             python3
             systemd
@@ -685,7 +686,7 @@ pkgs.testers.runNixOSTest {
           out, err = status_lines("alex")
           assert out == OFF and err.startswith("attest: PASS at "), (out, err)
           assert "Pool: OFF: no job runs on this PC." in err and "Last attestation: PASSED " in err, err
-          print(f"STATUS UNDER LOAD (after the three scenarios):\n{err}")
+          print(f"STATUS AFTER FIRST APPLY:\n{err}")
           assert "Traffic today" in err and "Ceilings: " in err, err
           scenario_stop()
           # The pool is on (with slots that never contact GitHub) when an
@@ -820,14 +821,30 @@ pkgs.testers.runNixOSTest {
               assert status == "0", f"bandwidth job {name} failed"
           return wall, {k: after[k] - before[k] for k in after}, outputs
 
+      def start_traffic_pool():
+          # Replace only the GitHub listener; the public on command must admit
+          # the pool, lift its cut, and start the three real slot units.
+          wsl.succeed("wsl-ci-rehearsal dummy-slots on")
+          wsl.succeed("ci-burst on >&2")
+          assert status_lines()[0] == ON3
+          wsl.succeed("printf '%s\\n' 1 2 3 | xargs -P 3 -n 1 wsl-ci-rehearsal slot-engine")
+          # This banks traffic and re-cuts an idle pool. An admitted job must
+          # still resolve a public name and receive bytes inside its own engine.
+          wsl.succeed("ci-burst traffic-sample")
+          for n in (1, 2, 3):
+              probe = "curl -q --noproxy '*' -fsS --max-time 20 -o /dev/null -w '%{remote_ip} %{size_download}' https://speed.cloudflare.com/__down?bytes=65536"
+              peer, received = slot_run(n, probe).split()
+              assert peer and int(received) == 65536, (n, peer, received)
+
       def scenario_stop():
           # Stopping is a packet cutoff first, then teardown. Three real slot engines download
           # at the ceiling, a slot is stuck in its stop (the registration lock held for 90 s, a
           # registration on record); `ci-burst off --hold` must stop every packet of the pool
           # within 2 s of the command, and none may flow again until `on`.
-          wsl.succeed("for n in 1 2 3; do wsl-ci-rehearsal slot-engine start $n >/tmp/stop.engine.$n 2>&1 & done; wait")
+          start_traffic_pool()
           wsl.succeed("wsl-ci-rehearsal plant-registration 1")
           wsl.succeed("wsl-ci-rehearsal hold-lock 90")
+          wsl.wait_until_succeeds("! flock -n /run/myparcelle-ci-wsl/registrations true", timeout=10)
           big = "https://speed.cloudflare.com/__down?bytes=400000000"
           loads = "; ".join(
               f"( wsl-ci-rehearsal slot-run {n} {shlex.quote(CURL + ' ' + big)} >/tmp/stop.load.{n} 2>&1 & )" for n in (1, 2, 3)
@@ -835,18 +852,8 @@ pkgs.testers.runNixOSTest {
           wsl.succeed(loads)
           # An in-flight request of the registration helper (its own UID) is cut as well.
           wsl.succeed(f"( setpriv --reuid={REG_UID} --regid={REG_UID} --clear-groups {CURL} {big} >/tmp/stop.load.reg 2>&1 & )")
-          sampler = (
-              "while :; do\n"
-              "  b=$(nft -j list counters table inet myparcelle_ci_wsl | jq -r '[.nftables[].counter? | select(.name == \"pool_up\" or .name == \"pool_down\") | .bytes] | add')\n"
-              "  d=$(nft -j list counter inet myparcelle_ci_wsl cut_dropped | jq -r '.nftables[].counter? | .packets')\n"
-              "  t=$(cat /sys/class/net/eth0/statistics/tx_bytes)\n"
-              "  printf '%s %s %s %s\\n' \"$(date +%s.%N)\" \"$b\" \"$d\" \"$t\"\n"
-              "  sleep 0.1\n"
-              "done\n"
-          )
-          wsl.succeed("cat >/tmp/stop-sampler.sh <<'WSL_CI_EOF'\n" + sampler + "WSL_CI_EOF")
-          wsl.succeed("systemd-run --quiet --collect --unit=wsl-stop-sampler sh -c 'sh /tmp/stop-sampler.sh >/tmp/stop-sampler.log'")
-          time.sleep(12)
+          wsl.succeed("systemd-run --quiet --collect --unit=wsl-stop-sampler /run/current-system/sw/bin/wsl-ci-rehearsal stop-sampler")
+          wsl.wait_until_succeeds("test -s /tmp/stop-sampler.log", timeout=10)
           # A slot stuck in its stop: the unit's ExecStopPost must neither wait for the lock nor for the network.
           t0 = time.monotonic()
           wsl.succeed("systemctl stop myparcelle-ci-wsl-slot@1.service")
@@ -855,6 +862,8 @@ pkgs.testers.runNixOSTest {
           time.sleep(2)
           flowing = pool_counters()
           assert flowing["pool_down"] - before["pool_down"] > 500e3, "the pool was not downloading before the stop"
+          print(f"STOP: pool delivered {flowing['pool_down'] - before['pool_down']} bytes in 2 s before off --hold")
+          wsl.fail("flock -n /run/myparcelle-ci-wsl/registrations true")
           status, out = wsl.execute("date +%s.%N >/tmp/off-start; runuser -l alex -c \"script -qec 'sudo ci-burst off --hold' /dev/null\" 2>&1")
           print(f"OFF --HOLD UNDER LOAD (exit {status}):\n{out}")
           assert status == 0, f"off --hold failed (exit {status})"
@@ -862,15 +871,16 @@ pkgs.testers.runNixOSTest {
           time.sleep(6)
           wsl.succeed("systemctl stop wsl-stop-sampler.service")
           start = float(wsl.succeed("cat /tmp/off-start"))
-          rows = [tuple(map(float, line.split())) for line in wsl.succeed("cat /tmp/stop-sampler.log").splitlines() if len(line.split()) == 4]
+          rows = [tuple(map(float, line.split())) for line in wsl.succeed("cat /tmp/stop-sampler.log").splitlines()]
           rows = [r for r in rows if r[0] >= start - 3]
           last_change = max((cur[0] for prev, cur in zip(rows, rows[1:]) if cur[1] > prev[1]), default=None)
           assert last_change is not None, "no pool traffic in the samples"
           lag = last_change - start
-          print(f"STOP: last pool packet at +{lag:.2f}s after the command; cut dropped {rows[-1][2]:.0f} packets")
+          dropped = rows[-1][2] - rows[0][2]
+          print(f"STOP: last pool packet at {lag:+.2f}s after the command; cut dropped {dropped:.0f} new packets")
           assert lag <= 2.0, f"the last pool packet left {lag:.1f}s after the command"
           assert rows[-1][0] - start >= 5, "the samples do not cover the time after the stop"
-          assert rows[-1][2] > 0, "the cutoff dropped nothing: the engines were not sending"
+          assert dropped > 0, "the cutoff dropped nothing: the engines were not sending"
           # Silence on the INTERFACE, not on the pool's own counters: everything the guest transmits
           # (the harness allows nothing else) in the window starting 2 s after the command.
           quiet = [r for r in rows if r[0] >= start + 2.0]
@@ -884,23 +894,20 @@ pkgs.testers.runNixOSTest {
           out, _ = status_lines()
           assert out == "WSL burst off: 0 active slots; operator hold=yes; configured slots=0", out
           # The fetch UID is cut too, until `on`; nothing erased the registration on record.
-          fetch = f"setpriv --reuid={FETCH_UID} --regid={FETCH_UID} --clear-groups {CURL} --max-time 5 {DOWN}"
+          fetch = f"setpriv --reuid={FETCH_UID} --regid={FETCH_UID} --clear-groups {CURL} --fail --max-time 10 https://speed.cloudflare.com/__down?bytes=65536"
           wsl.fail(fetch)
           wsl.succeed("test -s /var/lib/myparcelle-ci-wsl/control/registration-1")
-          wsl.succeed("pkill -f 'flock /run/myparcelle-ci-wsl/registrations' || true")
+          wsl.succeed("systemctl stop wsl-rehearsal-lock.service")
           wsl.succeed("rm -f /var/lib/myparcelle-ci-wsl/control/registration-1")
           # The attested policy ignores the cutoff: releasing and starting is not stale.
           wsl.succeed("runuser -l alex -c \"script -qec 'sudo ci-burst release' /dev/null\"")
-          wsl.succeed("wsl-ci-rehearsal dummy-slots on")
           wsl.succeed("ci-burst on >&2")
           assert status_lines()[0] == ON3
           wsl.succeed(fetch)
           wsl.succeed("ci-burst off >&2")
           wsl.fail(fetch)
-          wsl.succeed("wsl-ci-rehearsal dummy-slots off")
           # The table missing altogether (the egress unit never ran, or was stopped): `off` still
           # stops everything and creates the cutoff itself.
-          wsl.succeed("wsl-ci-rehearsal dummy-slots on")
           wsl.succeed("ci-burst on >&2")
           wsl.succeed("nft delete table inet myparcelle_ci_wsl")
           wsl.succeed("ci-burst off >&2")
@@ -932,10 +939,7 @@ pkgs.testers.runNixOSTest {
                   fetched = size / max(stamp - begun, 1)
                   print(f"BANDWIDTH: skopeo fetch {match.group(1)}: {size / 1e6:.0f} MB at {mbit(fetched)}")
                   assert size < 20e6 or fetched <= limit, "the image fetch exceeded the bandwidth cap"
-          # The pool is cut unless started or attesting: this scenario drives the slots directly.
-          wsl.succeed("wsl-ci-rehearsal lift-cut")
-          # Three real slot engines, as three busy slots would run.
-          wsl.succeed("for n in 1 2 3; do wsl-ci-rehearsal slot-engine start $n >/tmp/bw.engine.$n 2>&1 & done; wait")
+          start_traffic_pool()
           upload = "head -c 20000000 /dev/zero | " + f"{CURL} --data-binary @- {UP}"
           fetch_down = f"setpriv --reuid={FETCH_UID} --regid={FETCH_UID} --clear-groups {CURL} {DOWN}"
           # 1. Three slots downloading at once: one shared ceiling.
@@ -975,8 +979,9 @@ pkgs.testers.runNixOSTest {
           assert delta["pool_down"] / wall <= limit * 1.1 and delta["pool_up"] / wall <= up_limit * 1.1, "the guard's own counters exceed a ceiling"
           assert down_total / wall <= limit and up_total / wall <= up_limit, "slots and the fetch together exceeded a ceiling"
           assert down_total + up_total >= 150e6, "too little traffic to show the ceilings"
+          wsl.succeed("ci-burst off >&2")
+          wsl.succeed("wsl-ci-rehearsal dummy-slots off")
           for n in (1, 2, 3):
-              wsl.succeed(f"wsl-ci-rehearsal slot-engine stop {n}")
               wsl.succeed(f"wsl-ci-rehearsal release-slot {n}")
           # The day's traffic is banked and reported in plain words.
           wsl.succeed("ci-burst traffic-sample")

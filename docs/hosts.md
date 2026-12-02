@@ -647,8 +647,11 @@ failure path (the pool on, a slot that cannot reach github.com: the pool
 stays off and held, `ci-burst status` and the next terminal say so, the pool
 cannot be switched on, and a console attestation recovers); no Windows interop
 (`WAITING`, then the logon retry passes); and the bandwidth ceilings measured
-from three real slot engines downloading and uploading at once, with the
-image fetch. A pull request touching the WSL CI files, whatever its base,
+after `ci-burst on`, with three real slot engines downloading and uploading
+alongside the image fetch. The GitHub registration listener is replaced in the
+traffic tests, not the packet policy. During a loaded `off --hold`, the guest
+samples delivered bytes, cutoff drops and uplink transmissions across the stop.
+A pull request touching the WSL CI files, whatever its base,
 runs only the scenario groups those files exercise, as mapped in
 [`ci/classify-ci-paths.sh`](../ci/classify-ci-paths.sh) (`--wsl-rehearsal`); any
 path without a mapping, and every other input the module reads (the machine

@@ -82,17 +82,11 @@ case ${1:-} in
     done
     ;;
   slot-engine)
-    # slot-engine start|stop N: slot N's real rootless engine (its network
-    # helper runs as the engine UID, like every CI job's), with the pinned
-    # runner image loaded from the archive.
-    slot=${3:?}
+    # Load the pinned runner into the admitted slot's real rootless engine.
+    slot=${2:?}
     [[ $slot =~ ^[1-3]$ ]]
     engine=myparcelle-ci-wsl-engine@$slot.service
     host=unix:///run/myparcelle-ci-wsl-engine-$slot/docker.sock
-    if [[ ${2:?} == stop ]]; then
-      systemctl stop "$engine" "myparcelle-ci-wsl-slice@$slot.service"
-      exit 0
-    fi
     systemctl start "$engine"
     for _ in {1..60}; do
       if docker --host "$host" info >/dev/null 2>&1; then break; fi
@@ -143,18 +137,23 @@ case ${1:-} in
       nft delete table inet wsl_rehearsal_blackhole 2>/dev/null || :
     fi
     ;;
-  lift-cut)
-    # lift-cut: what `ci-burst on` does to the packet cutoff, for scenarios that drive the slots directly.
-    cli=$(readlink -f "$(command -v ci-burst)")
-    rules=$(grep -o '^export WSL_CI_LIFT_RULES=.*' "$cli" | cut -d = -f 2 | tr -d "'")
-    : >/run/myparcelle-ci-wsl/lifted
-    nft -f "$rules"
+  stop-sampler)
+    # Run as a transient unit with this package's PATH, not the driver's shell.
+    exec >/tmp/stop-sampler.log
+    while :; do
+      counters=$(nft -j list counters table inet myparcelle_ci_wsl | jq -er '
+        [.nftables[].counter? | select(. != null) | {key: .name, value: .}] | from_entries
+        | [.pool_up.bytes, .pool_down.bytes, .cut_dropped.packets]
+        | select(all(.[]; type == "number")) | [.[0] + .[1], .[2]] | @tsv')
+      printf '%s\t%s\t%s\n' "$(date +%s.%N)" "$counters" "$(< /sys/class/net/eth0/statistics/tx_bytes)"
+      sleep 0.1
+    done
     ;;
   hold-lock)
     # hold-lock SECONDS: hold the registration lock (what run_slot holds across
     # GitHub's registration request) in the background for that long.
-    systemd-run --quiet --collect --unit="wsl-rehearsal-lock-$(date +%s%N)" \
-      flock /run/myparcelle-ci-wsl/registrations sleep "${2:?}"
+    systemd-run --quiet --collect --unit=wsl-rehearsal-lock \
+      "$(command -v flock)" /run/myparcelle-ci-wsl/registrations "$(command -v sleep)" "${2:?}"
     ;;
   plant-registration)
     # plant-registration N: a leftover runner registration of slot N, which
@@ -176,7 +175,7 @@ case ${1:-} in
     systemctl daemon-reload
     ;;
   *)
-    echo 'usage: wsl-ci-rehearsal release-slot N | block-443 SECONDS UID... | unblock-443 | block-443-between LOG START END TIMEOUT UID... | slot-engine start|stop N | slot-run N COMMAND | blackhole on|off | lift-cut | hold-lock SECONDS | plant-registration N | dummy-slots on|off' >&2
+    echo 'usage: wsl-ci-rehearsal release-slot N | block-443 SECONDS UID... | unblock-443 | block-443-between LOG START END TIMEOUT UID... | slot-engine N | slot-run N COMMAND | blackhole on|off | stop-sampler | hold-lock SECONDS | plant-registration N | dummy-slots on|off' >&2
     exit 64
     ;;
 esac

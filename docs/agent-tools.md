@@ -553,7 +553,7 @@ To inspect the archive, source the environment file and use restic directly:
 `restic snapshots --tag omp-sessions`, `restic check` for integrity, and
 `restic restore` for recovery. The previous Babel-written archive remains in its
 own repository path in the same bucket; reading it needs the restic password and
-payload key ring still held in the `babel-custody` var.
+payload key ring still held, encrypted and never deployed, in the `babel-custody` var.
 
 These commands have different effects: listing/status inspect state, integrity
 verification accesses the configured repository, and push writes the live

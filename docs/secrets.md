@@ -285,13 +285,19 @@ One-time setup, in order:
 1. [Discord Developer Portal](https://discord.com/developers/applications) >
    New Application (any name). Under **Bot**, **Reset Token** and keep the page
    open. No privileged intents are needed.
-2. Make the bot able to message you by installing it to your account. Under
-   **Installation**, enable the **User Install** context (scope
-   `applications.commands`), open the Discord-provided install link and choose
-   **Add to My Apps**. Then open the app's profile in Discord and send it one
-   message: a user who messages the bot first can always be answered. If the
-   test DM below returns 403 (error 50007), add the bot (no permissions) to
-   any server you are already in.
+2. Install the bot to your own account only:
+   1. **Bot** > Public Bot **off**.
+   2. **Installation** > Installation Contexts: **User Install** only; Install
+      Link: **None**.
+   3. Open
+      `https://discord.com/oauth2/authorize?client_id=<Application ID>&integration_type=1&scope=applications.commands`
+      (the Application ID is on **General Information**) and choose **Add to
+      My Apps**. A private app can still be installed by its owner.
+
+   If the test DM below returns 403 (error 50007), the user install did not
+   suffice: open the same URL with `integration_type=0&scope=bot` to add the
+   bot (no permissions) to a server you are already in, and allow direct
+   messages from that server's members (the server's **Privacy Settings**).
 3. In Discord, **Settings > Advanced > Developer Mode** on, then right-click
    your own name > **Copy User ID**.
 4. In your own terminal, in a checkout, on an operator device (wrap with
@@ -303,10 +309,23 @@ One-time setup, in order:
 
    Paste the token and then the user ID at the hidden prompts. Publish the
    encrypted output, merge, then `atyrode apply dev-01` and
-   `atyrode fleet apply ci-01`. To see a first DM, run
-   `sudo systemd-run --unit=alert-probe /bin/false` on `dev-01`: two scans
-   later the failed unit is reported, then `sudo systemctl reset-failed
-   alert-probe` sends the recovery.
+   `atyrode fleet apply ci-01`.
+
+Verify after apply, on `dev-01` and then on `ci-01`. Each manual start is one
+scan, and the token is never handled (the unit reads its own credential):
+
+```sh
+sudo systemd-run --unit=alert-probe /bin/false     # a failed system unit
+sudo systemctl start operator-alerts.service       # scan 1: counted, silent
+sudo systemctl start operator-alerts.service       # scan 2: DM "FAILING: unit:system:alert-probe.service"
+sudo systemctl reset-failed alert-probe.service
+sudo systemctl start operator-alerts.service       # DM "recovered: unit:system:alert-probe.service"
+journalctl -u operator-alerts -n 20 --no-pager     # on failure only "send failed: <class> <status>"
+```
+
+Other units that are already failing appear in the same DM. A 403 logs "Discord
+refused the DM (50007)"; the change stays pending and goes out on a later scan
+once the install is fixed.
 
 Rotate by resetting the token in the portal and running the same command with
 `--regenerate`, then apply both machines.

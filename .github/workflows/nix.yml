@@ -12,7 +12,7 @@ permissions:
 
 concurrency:
   group: nix-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # Documentation paths are guarded before the full matrix is skipped. For
@@ -81,12 +81,19 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Allow unprivileged user namespaces for the Nix sandbox
+        if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
       - name: Install Nix
         uses: nixbuild/nix-quick-install-action@e0ea8f6061c766e5c1d927cea8be769a1c5108a9 # v36
         with:
           nix_conf: |
             access-tokens = github.com=${{ secrets.GITHUB_TOKEN }}
             substituters = https://cache.nixos.org
+            max-jobs = auto
+            cores = 0
+            sandbox = ${{ runner.os == 'Linux' && 'true' || 'false' }}
 
       # --print-build-logs: without it a failing check prints "run nix log" for
       # a store path on a runner that no longer exists, so the one job that can
@@ -113,12 +120,19 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Allow unprivileged user namespaces for the Nix sandbox
+        if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
       - name: Install Nix
         uses: nixbuild/nix-quick-install-action@e0ea8f6061c766e5c1d927cea8be769a1c5108a9 # v36
         with:
           nix_conf: |
             access-tokens = github.com=${{ secrets.GITHUB_TOKEN }}
             substituters = https://cache.nixos.org
+            max-jobs = auto
+            cores = 0
+            sandbox = ${{ runner.os == 'Linux' && 'true' || 'false' }}
 
       # No dry run in front of the build: the build prints the same list of
       # derivations it will compile before it starts them, and a dry run is a
@@ -158,12 +172,19 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Allow unprivileged user namespaces for the Nix sandbox
+        if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
       - name: Install Nix
         uses: nixbuild/nix-quick-install-action@e0ea8f6061c766e5c1d927cea8be769a1c5108a9 # v36
         with:
           nix_conf: |
             access-tokens = github.com=${{ secrets.GITHUB_TOKEN }}
             substituters = https://cache.nixos.org
+            max-jobs = auto
+            cores = 0
+            sandbox = ${{ runner.os == 'Linux' && 'true' || 'false' }}
 
       - name: Build standalone development environment
         run: nix build .#development-image --print-build-logs
@@ -219,11 +240,18 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Allow unprivileged user namespaces for the Nix sandbox
+        if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
       - name: Install Nix
         uses: nixbuild/nix-quick-install-action@e0ea8f6061c766e5c1d927cea8be769a1c5108a9 # v36
         with:
           nix_conf: |
             access-tokens = github.com=${{ secrets.GITHUB_TOKEN }}
+            max-jobs = auto
+            cores = 0
+            sandbox = ${{ runner.os == 'Linux' && 'true' || 'false' }}
 
       - name: Check documentation links and production facts
         run: nix build .#checks.x86_64-linux.docs-links .#checks.x86_64-linux.production-facts .#checks.x86_64-linux.secret-shapes --show-trace

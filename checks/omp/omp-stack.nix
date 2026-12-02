@@ -19,6 +19,35 @@ pkgs.runCommand "check-omp-stack"
     export HOME="$TMPDIR/home"
     mkdir -p "$HOME"
 
+    # Real omp processes use $HOME under the build directory. A worker that
+    # outlives its parent keeps writing while Nix deletes the directory
+    # ("Directory not empty"), so reap every other process in the builder's
+    # session before exiting, on success and failure alike.
+    reap_session() {
+      local sid sig st f pid rest live
+      read -r -a st < /proc/self/stat
+      sid="''${st[5]}"
+      for sig in TERM KILL; do
+        for _ in 1 2 3 4 5 6 7 8 9 10; do
+          live=
+          for f in /proc/[0-9]*/stat; do
+            pid="''${f#/proc/}"; pid="''${pid%/stat}"
+            [ "$pid" = "$$" ] && continue
+            read -r rest < "$f" 2>/dev/null || continue
+            rest="''${rest##*) }"
+            set -- $rest
+            # $1 state, $2 ppid, $3 pgrp, $4 session
+            [ "$4" = "$sid" ] && [ "$1" != Z ] && [ "$pid" != "$BASHPID" ] || continue
+            live=1
+            kill -"$sig" "$pid" 2>/dev/null || true
+          done
+          [ -n "$live" ] || return 0
+          sleep 0.2
+        done
+      done
+    }
+    trap reap_session EXIT
+
     raw_omp=${lib.escapeShellArg (lib.getExe pkgs.omp)}
     raw_version="$("$raw_omp" --version)"
     test "''${raw_version##*/}" = "${ompRuntimeVersion}"

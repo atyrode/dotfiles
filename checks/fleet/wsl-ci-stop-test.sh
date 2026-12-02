@@ -328,6 +328,8 @@ wait "$probe"
 [[ $(cat "$root/nft-state") == cut ]] || die 'an idle lifted pool was not recut'
 # attest-reserve answers with the hold it reserved, never a re-read of the file.
 reserve=$(sed -n '/^  attest-reserve)/,/^    ;;/p' "$control")
+# shellcheck disable=SC2016 # Literal source text, not an expansion.
 [[ $reserve == *'printf '"'"'%s\n'"'"' "$reserved"'* ]] || die 'attest-reserve does not return its reserved hold id'
+# shellcheck disable=SC2016 # Literal source text, not an expansion.
 [[ $(sed -n '/attest_preflight$/,$p' <<<"$reserve") != *'hold_id "$hold"'* ]] || die 'attest-reserve re-reads the hold after its preflight'
 printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; a running attestation is never recut; attest-reserve returns its captured hold'

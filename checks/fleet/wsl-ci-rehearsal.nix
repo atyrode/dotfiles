@@ -918,9 +918,25 @@ pkgs.testers.runNixOSTest {
           download = f"curl -q --noproxy '*' -fsS --max-time 300 -o /dev/null -w 'HTTP %{{http_code}}: %{{size_download}} bytes\\n' {DOWN}"
           stream = f"for part in 1 2 3 4 5 6 7 8; do {download} || exit $?; done"
           loads = "; ".join(
-              f"( ( rc=0; wsl-ci-rehearsal slot-run {n} {shlex.quote(stream)} || rc=$?; echo exit=$rc ) >/tmp/stop.load.{n} 2>&1 & )" for n in (1, 2, 3)
+              f"( ( rc=0; wsl-ci-rehearsal slot-run {n} {shlex.quote(stream)} || rc=$?; echo exit=$rc ) >/tmp/stop.load.{n} 2>&1 & echo $! >/tmp/stop.load.{n}.pid )" for n in (1, 2, 3)
           )
           wsl.succeed(loads)
+
+          def report_senders():
+              for n in (1, 2, 3):
+                  path = f"/tmp/stop.load.{n}"
+                  running = wsl.execute(f"kill -0 $(cat {path}.pid) 2>/dev/null")[0] == 0
+                  log = wsl.succeed(f"cat {path}")
+                  exit_code = re.search(r"^exit=(\d+)$", log, re.M)
+                  state = f"exited {exit_code[1]}" if exit_code else "still running" if running else "exited without a status"
+                  # Only numeric outcomes go in the receipt; no headers, body or unfiltered stderr.
+                  responses = re.findall(r"^HTTP (\d{3}): (\d+) bytes$", log, re.M)
+                  errors = re.findall(r"^curl: \((\d+)\)", log, re.M)
+                  host = f"unix:///run/myparcelle-ci-wsl-engine-{n}/docker.sock"
+                  rx_status, rx = wsl.execute(f'job=$(docker --host {host} ps -q 2>/dev/null) && docker --host {host} exec "$job" cat /sys/class/net/eth0/statistics/rx_bytes 2>/dev/null')
+                  received = rx.strip() if rx_status == 0 and rx.strip().isdigit() else "unavailable"
+                  print(f"STOP: slot {n}: {state}; HTTP (status, payload bytes)={responses}; curl errors={errors}; live interface rx_bytes={received}")
+
           wsl.succeed("systemd-run --quiet --collect --unit=wsl-stop-sampler /run/current-system/sw/bin/wsl-ci-rehearsal stop-sampler")
           wsl.wait_until_succeeds("test -s /tmp/stop-sampler.log", timeout=10)
           # A slot stuck in its stop: the unit's ExecStopPost must neither wait for the lock nor for the network.
@@ -928,14 +944,20 @@ pkgs.testers.runNixOSTest {
           wsl.succeed("systemctl stop myparcelle-ci-wsl-slot@1.service")
           assert time.monotonic() - t0 < 25, "stopping a slot unit waited on cleanup"
           before = pool_counters()
+          started = time.monotonic()
           time.sleep(2)
           flowing = pool_counters()
-          live_slots = [n for n in (2, 3) if wsl.succeed(f"docker --host unix:///run/myparcelle-ci-wsl-engine-{n}/docker.sock ps -q").strip()]
-          if flowing["pool_down"] - before["pool_down"] <= 500e3 or live_slots != [2, 3]:
-              for n in (1, 2, 3):
-                  print(f"STOP: slot {n} transfer: {wsl.succeed(f'cat /tmp/stop.load.{n}').strip()}")
-              raise AssertionError(f"insufficient slot load before stop: live slots {live_slots}, {flowing['pool_down'] - before['pool_down']} bytes in 2 s")
-          print(f"STOP: slots {live_slots} live; delivered {flowing['pool_down'] - before['pool_down']} bytes in 2 s before off --hold")
+          elapsed = time.monotonic() - started
+          delta = flowing["pool_down"] - before["pool_down"]
+          print(f"STOP: pre-stop pool_down {before['pool_down']} -> {flowing['pool_down']} bytes (+{delta} over {elapsed:.3f}s)")
+          live_slots = []
+          for n in (2, 3):
+              code, ids = wsl.execute(f"docker --host unix:///run/myparcelle-ci-wsl-engine-{n}/docker.sock ps -q")
+              if code == 0 and ids.strip():
+                  live_slots.append(n)
+          if delta <= 500e3 or live_slots != [2, 3]:
+              report_senders()
+              raise AssertionError(f"insufficient slot load before stop: live slots {live_slots}")
           # Only now add a registrar transfer: its bytes cannot satisfy the slot precondition.
           wsl.succeed(f"( setpriv --reuid={REG_UID} --regid={REG_UID} --clear-groups {download} >/tmp/stop.load.reg 2>&1 & echo $! >/tmp/stop.reg.pid )")
           wsl.wait_until_succeeds(f"ss -Hnte state established | grep -qw uid:{REG_UID}", timeout=10)
@@ -949,13 +971,15 @@ pkgs.testers.runNixOSTest {
                   job=$(docker --host "$host" ps -q)
                   if ! (set -o pipefail; docker --host "$host" exec "$job" cat /proc/net/tcp /proc/net/tcp6 |
                       awk '$3 ~ /:01BB$/ && $4 == "01" {live=1} END {exit !live}'); then
-                      echo "STOP: slot $n was not transferring at cutoff"; cat /tmp/stop.load.$n; exit 1
+                      echo "STOP: slot $n was not transferring at cutoff"; exit 1
                   fi
               done
               date +%s.%N >/tmp/off-start
               runuser -l alex -c "script -qec 'sudo ci-burst off --hold' /dev/null" 2>&1
           """)
           print(f"OFF --HOLD UNDER LOAD (exit {status}):\n{out}")
+          if status != 0:
+              report_senders()
           assert status == 0, f"off --hold failed (exit {status})"
           assert "Operator hold set" in out and "Slots stopped." in out, out
           time.sleep(6)

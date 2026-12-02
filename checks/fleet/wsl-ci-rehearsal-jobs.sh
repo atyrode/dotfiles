@@ -5,7 +5,7 @@
 # registration, so the harness can count what crosses the uplink with and
 # without the warm set. Assigned by the Nix wrapper:
 : "${images_py:?}" "${slots_lib:?}" "${runner_image:?}" "${dind_image:?}" "${service_images:?}" "${fixture_dir:?}"
-: "${steps_file:?}" "${make_image:?}" "${leak_probe:?}" "${bun_zip_sha256:?}" "${log_dir:?}"
+: "${steps_file:?}" "${make_image:?}" "${leak_probe:?}" "${leak_scan:?}" "${bun_zip_sha256:?}" "${log_dir:?}"
 slot=1
 warm_pin_file=/run/wsl-rehearsal-warm-pin
 
@@ -181,29 +181,6 @@ store_upperdir() {
   printf '%s\n' "$upper"
 }
 
-# Return 0 for a match, 1 for a clean scan, 2 for an incomplete scan.
-# Read the pattern from its file; neither process arguments nor output name the token.
-credential_found() {
-  local pattern=$1 hits
-  shift
-  hits=$(find "$@" -type f ! -path "$pattern" -exec bash -c '
-    pattern=$1; shift
-    for path do
-      # /run contains transient journal stream records. Scan an open file,
-      # not a stale name; ignore only a vanished entry in a searchable parent.
-      if ! { exec {fd}<"$path"; } 2>/dev/null; then
-        [[ ! -e $path && ! -L $path && -x ${path%/*} ]] || exit 2
-        continue
-      fi
-      status=0
-      grep -qFf "$pattern" <&"$fd" || status=$?
-      exec {fd}<&-
-      case $status in 0) echo found ;; 1) ;; *) exit 2 ;; esac
-    done
-  ' bash "$pattern" {} +) || return 2
-  [[ -n $hits ]]
-}
-
 check_credential_locations() {
   local tokenfile=$1 upper control status
   local -a pipe_status
@@ -214,21 +191,18 @@ check_credential_locations() {
   printf 'guest copy-up control %s\n' "$RANDOM$RANDOM" >"$control"
   # Like the Nix daemon, write through the overlay only in a private mount
   # namespace; never change the guest's normal read-only store view.
-  (
-    export -f credential_found
-    unshare --mount --propagation private -- bash -es -- "$control" "$leak_probe" "$upper" <<'PROBE'
+  unshare --mount --propagation private -- bash -es -- "$control" "$leak_probe" "$upper" "$leak_scan" <<'PROBE' || fail 'the writable store scan missed its copy-up control or did not finish'
 mount --bind /nix/store /nix/store
 mount -o remount,bind,rw /nix/store
 cat "$1" >"$2"
-status=0; credential_found "$1" "$3" || status=$?
+status=0; python3 "$4" "$1" "$3" || status=$?
 cat "/nix/.ro-store/${2#/nix/store/}" >"$2"
 exit "$status"
 PROBE
-  ) || fail 'the writable store scan missed its copy-up control or did not finish'
   rm -f -- "$control"
 
   status=0
-  credential_found "$tokenfile" "$upper" /var/lib /run /etc /root /home /tmp /var/tmp || status=$?
+  python3 "$leak_scan" "$tokenfile" "$upper" /var/lib /run /etc /root /home /tmp /var/tmp || status=$?
   case $status in
     0) fail 'the registry token was found outside its secret file' ;;
     1) ;;

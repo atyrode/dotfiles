@@ -285,8 +285,9 @@ declares one ephemeral self-hosted GitHub Actions runner after CI moved to
 `ci-01` (labels `self-hosted`, `linux`, `x64`, `dev-01`, `dev-01-ops`; named
 `dev-01-ops-1-…`) under the `myparcelle-ci` system
 account and its own rootless Docker engine. Each job runs in a fresh
-Docker-in-Docker engine and runner container pair, capped per job and as a
-whole slice, and deleted when the job ends; each start mints a single-use
+Docker-in-Docker engine (pulling Docker Hub images through `mirror.gcr.io`, as on
+`ci-01`; there is no mirror service here) and runner container pair, capped per
+job and as a whole slice, and deleted when the job ends; each start mints a single-use
 runner configuration from a root-only token the operator places at
 `/var/lib/myparcelle-ci-runners/github-token` (a fine-grained token on that
 one repository, Administration: write). Until the file exists the runners

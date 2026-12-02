@@ -165,7 +165,11 @@ atyrode clean --yes      # collect what nothing points at
 atyrode rollback         # the previous generation, activated
 ```
 
-Nothing collects on its own; the machine tells you when it is worth doing. Once
+Nothing collects on its own on a workstation; the machine tells you when it is
+worth doing. The headless NixOS servers are the exception: a weekly `nh clean`
+keeps their newest ten generations and anything newer than two weeks, since
+nobody is logged in to run it
+([ADR 0007](adr/0007-explicit-generation-cleanup.md)). Once
 a day a per-machine timer records how much of `/nix/store` a clean would
 reclaim (unreferenced build and `nix-shell` outputs mostly pile up, not old
 generations) and how full its disk is. Every new interactive shell then prints

@@ -44,3 +44,16 @@ The verbs and their flags are `atyrode --help`; the rollback story is in
   the GC roots that pinned them and collects the store, and nh's own plan and
   confirmation are the preview. The cleanup nh cannot know about — stale macOS
   app aliases a dropped package leaves behind — is the only work atyrode adds.
+
+## Amendment: unattended servers (2026-12-02)
+
+The decision above stays in force for machines an operator uses: the Mac, the
+WSL guest and any other workstation. It does not suit headless NixOS servers
+(`dev-01`, `ci-01`), where nobody runs `atyrode clean` and the store and boot
+menu otherwise grow without bound.
+
+`modules/nixos/vps.nix` therefore enables upstream `programs.nh.clean` on those
+servers: a weekly `nh clean all --keep 10 --keep-since 14d`, which is the same
+backend and the same retention flags `atyrode clean` uses, so the rollback
+window is still never emptied. `boot.loader.grub.configurationLimit` is 20.
+Collection still never happens as a side effect of `atyrode apply`.

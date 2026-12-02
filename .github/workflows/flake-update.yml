@@ -24,10 +24,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Allow unprivileged user namespaces for the Nix sandbox
-        if: runner.os == 'Linux'
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-
       - name: Install Nix
         uses: nixbuild/nix-quick-install-action@e0ea8f6061c766e5c1d927cea8be769a1c5108a9 # v36
         with:
@@ -35,7 +31,6 @@ jobs:
             access-tokens = github.com=${{ secrets.GITHUB_TOKEN }}
             max-jobs = auto
             cores = 0
-            sandbox = ${{ runner.os == 'Linux' && 'true' || 'false' }}
 
       - name: Update flake inputs
         id: update

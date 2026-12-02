@@ -181,8 +181,8 @@ let
   };
 
   # A NixOS machine of this fleet owns its whole substrate: disko partitions
-  # the disk the machine declares, nixos-facter supplies the hardware facts
-  # its report captured, and the machine's own directory under `fleet/` is
+  # the disk the machine declares, nixpkgs' hardware.facter supplies the
+  # hardware facts its committed report captured, and the machine's own directory under `fleet/` is
   # imported in full so a half-ported machine fails evaluation instead of
   # silently booting without storage, network, or boot authority.
   nixosMachineModule =

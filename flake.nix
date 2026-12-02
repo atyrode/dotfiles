@@ -179,7 +179,6 @@
             codex
             codex-seed
             omp
-            omp-agents
             omp-configured
             omp-settings
             ;

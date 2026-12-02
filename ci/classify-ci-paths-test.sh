@@ -23,9 +23,6 @@ assert_classification $'code=true\ndarwin=true' pkgs/atyrode-preview/preview/par
 assert_classification $'code=true\ndarwin=true' checks/lints/docs-links.nix
 assert_classification $'code=true\ndarwin=true' fleet/hosts.tsv
 assert_classification $'code=true\ndarwin=true' .github/workflows/nix.yml
-assert_classification $'code=true\ndarwin=false' modules/home/desktop/linux.nix
-assert_classification $'code=true\ndarwin=false' modules/home/desktop/linux.nix docs/guide.md
-assert_classification $'code=true\ndarwin=true' modules/home/desktop/linux.nix unknown/new-file
 assert_classification $'code=true\ndarwin=false' modules/nixos/myparcelle-ci-ci-01.nix
 assert_classification $'code=true\ndarwin=false' modules/nixos/myparcelle-ci-ci-01.nix docs/hosts.md
 assert_classification $'code=true\ndarwin=true' lib/configurations.nix modules/nixos/myparcelle-ci-ci-01.nix

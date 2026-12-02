@@ -17,10 +17,6 @@ let
       asset = "omp-linux-arm64";
       hash = "sha256-a+36JYYVbnr96liFyZS09G6bYDacsETGfXvcqONq8yA=";
     };
-    "x86_64-darwin" = {
-      asset = "omp-darwin-x64";
-      hash = "sha256-tlxoOmRgiLNpeQX9ZevAF1tOxmK241uIUYpFv+IXfpI=";
-    };
     "aarch64-darwin" = {
       asset = "omp-darwin-arm64";
       hash = "sha256-yFOZeNPn2CiJJSsXDxYFsq0QAzFWkKjDVo0TN5WKFBM=";

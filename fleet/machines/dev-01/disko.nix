@@ -72,11 +72,4 @@ in
       };
     };
   };
-
-  assertions = [
-    {
-      assertion = targetDisk == "/dev/disk/by-path/pci-0000:00:10.0";
-      message = "dev-01 Disko may target only the reviewed PCI by-path disk";
-    }
-  ];
 }

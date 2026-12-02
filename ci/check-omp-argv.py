@@ -11,7 +11,6 @@ def run(binary, *args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--omp", required=True)
-    parser.add_argument("--session-id", required=True)
     args = parser.parse_args()
     cases = (
         ("--system-prompt", "models"),
@@ -29,7 +28,7 @@ def main():
         ("zsh", "-c", "printf shell-command"),
         ("launch", "--system-prompt", "models"),
         ("--", "--no-extensions", "--config", "literal"),
-        ("--", "--resume", args.session_id),
+        ("--", "--resume", "019f6386-bbf6-7000-8e5c-8d88e87e3907"),
         ("--", "update"),
     )
     for expected in cases:

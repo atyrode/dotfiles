@@ -3,19 +3,14 @@
 let
   plainSettings = ../../pkgs/omp-configured/config/plain-seed.yml;
 in
-# Native routing must remain shared-role-only; disabled agent references must
-# still exist in the pinned bundle.
+# Native routing must remain shared-role-only.
 pkgs.runCommand "check-omp-agent-references"
   {
     nativeBuildInputs = [
-      pkgs.findutils
       pkgs.yq-go
     ];
   }
   ''
-    find ${pkgs.omp-agents}/share/omp/agents -maxdepth 1 -name '*.md' -printf '%f\n' \
-      | sed 's/\.md$//' > "$TMPDIR/agents"
-
     status=0
     config=${plainSettings}
     yq eval '.modelRoles // {} | keys | .[]' "$config" > "$TMPDIR/roles"
@@ -32,15 +27,6 @@ pkgs.runCommand "check-omp-agent-references"
           ;;
       esac
     done < "$TMPDIR/roles"
-    while IFS= read -r name; do
-      [ -n "$name" ] || continue
-      if ! grep -qxF "$name" "$TMPDIR/agents"; then
-        printf 'unknown agent %s referenced by %s\n' "$name" "$config" >&2
-        status=1
-      fi
-    done < <(
-      yq eval '.task.disabledAgents // [] | .[]' "$config"
-    )
     while IFS= read -r name; do
       [ -n "$name" ] || continue
       # Concrete provider/model fallback keys are also supported upstream.

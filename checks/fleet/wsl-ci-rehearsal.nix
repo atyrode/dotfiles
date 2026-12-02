@@ -913,13 +913,14 @@ pkgs.testers.runNixOSTest {
           wsl.succeed("wsl-ci-rehearsal plant-registration 1")
           wsl.succeed("wsl-ci-rehearsal hold-lock 90")
           wsl.wait_until_succeeds("! flock -n /run/myparcelle-ci-wsl/registrations true", timeout=10)
-          big = "https://speed.cloudflare.com/__down?bytes=400000000"
+          # Keep each upstream transfer in the size range exercised by the
+          # bandwidth scenario. A short HTTP error body is not download load.
+          download = f"curl -q --noproxy '*' -fsS --max-time 300 -o /dev/null -w 'HTTP %{{http_code}}: %{{size_download}} bytes\\n' {DOWN}"
+          stream = f"for part in 1 2 3 4 5 6 7 8; do {download} || exit $?; done"
           loads = "; ".join(
-              f"( wsl-ci-rehearsal slot-run {n} {shlex.quote(CURL + ' ' + big)} >/tmp/stop.load.{n} 2>&1 & )" for n in (1, 2, 3)
+              f"( ( rc=0; wsl-ci-rehearsal slot-run {n} {shlex.quote(stream)} || rc=$?; echo exit=$rc ) >/tmp/stop.load.{n} 2>&1 & )" for n in (1, 2, 3)
           )
           wsl.succeed(loads)
-          # An in-flight request of the registration helper (its own UID) is cut as well.
-          wsl.succeed(f"( setpriv --reuid={REG_UID} --regid={REG_UID} --clear-groups {CURL} {big} >/tmp/stop.load.reg 2>&1 & )")
           wsl.succeed("systemd-run --quiet --collect --unit=wsl-stop-sampler /run/current-system/sw/bin/wsl-ci-rehearsal stop-sampler")
           wsl.wait_until_succeeds("test -s /tmp/stop-sampler.log", timeout=10)
           # A slot stuck in its stop: the unit's ExecStopPost must neither wait for the lock nor for the network.
@@ -929,8 +930,15 @@ pkgs.testers.runNixOSTest {
           before = pool_counters()
           time.sleep(2)
           flowing = pool_counters()
-          assert flowing["pool_down"] - before["pool_down"] > 500e3, "the pool was not downloading before the stop"
-          print(f"STOP: pool delivered {flowing['pool_down'] - before['pool_down']} bytes in 2 s before off --hold")
+          live_slots = [n for n in (2, 3) if wsl.succeed(f"docker --host unix:///run/myparcelle-ci-wsl-engine-{n}/docker.sock ps -q").strip()]
+          if flowing["pool_down"] - before["pool_down"] <= 500e3 or live_slots != [2, 3]:
+              for n in (1, 2, 3):
+                  print(f"STOP: slot {n} transfer: {wsl.succeed(f'cat /tmp/stop.load.{n}').strip()}")
+              raise AssertionError(f"insufficient slot load before stop: live slots {live_slots}, {flowing['pool_down'] - before['pool_down']} bytes in 2 s")
+          print(f"STOP: slots {live_slots} live; delivered {flowing['pool_down'] - before['pool_down']} bytes in 2 s before off --hold")
+          # Only now add a registrar transfer: its bytes cannot satisfy the slot precondition.
+          wsl.succeed(f"( setpriv --reuid={REG_UID} --regid={REG_UID} --clear-groups {download} >/tmp/stop.load.reg 2>&1 & echo $! >/tmp/stop.reg.pid )")
+          wsl.wait_until_succeeds(f"ss -Hnte state established | grep -qw uid:{REG_UID}", timeout=10)
           wsl.fail("flock -n /run/myparcelle-ci-wsl/registrations true")
           status, out = wsl.execute("date +%s.%N >/tmp/off-start; runuser -l alex -c \"script -qec 'sudo ci-burst off --hold' /dev/null\" 2>&1")
           print(f"OFF --HOLD UNDER LOAD (exit {status}):\n{out}")
@@ -961,6 +969,8 @@ pkgs.testers.runNixOSTest {
               wsl.fail(f"systemctl is-active --quiet myparcelle-ci-wsl-engine@{slot}.service")
           out, _ = status_lines()
           assert out == "WSL burst off: 0 active slots; operator hold=yes; configured slots=0", out
+          # End the fixture's blocked registrar curl before any later on transition.
+          wsl.succeed(f"setpriv --reuid={REG_UID} --regid={REG_UID} --clear-groups sh -c 'kill \"$1\" 2>/dev/null || ! kill -0 \"$1\" 2>/dev/null' sh $(cat /tmp/stop.reg.pid)")
           # The fetch UID is cut too, until `on`; nothing erased the registration on record.
           fetch = f"setpriv --reuid={FETCH_UID} --regid={FETCH_UID} --clear-groups {CURL} --fail --max-time 10 https://speed.cloudflare.com/__down?bytes=65536"
           wsl.fail(fetch)

@@ -12,6 +12,7 @@ if [ "${1:-}" = --wsl-rehearsal ]; then
   # the files its scenarios exercise:
   #   cold,warm,held  clean attestation: host and slot canaries, nft rules,
   #                   slot lifecycle, hold release, the one-time image fetch
+  #   held-cold       strict warm preparation under an unchanged operator hold
   #   fetch-retry     image fetch (stalled registry) and its retry
   #   slot2-fault     a failed slot is cleaned up; the attestation resumes
   #   auto,autofail   the post-apply unit; fail closed (pool off and held)
@@ -23,7 +24,7 @@ if [ "${1:-}" = --wsl-rehearsal ]; then
   # in each slot), slot2-fault and auto,autofail (a failing slot leaves the
   # pool off and held). Anything that can change isolation, egress, the nft
   # rules or the slot lifecycle sets all three.
-  cold=false fetch=false slot2=false auto=false bandwidth=false nointerop=false jobs=false
+  cold=false held_cold=false fetch=false slot2=false auto=false bandwidth=false nointerop=false jobs=false
   saw_path=false
   every=false
 
@@ -33,19 +34,26 @@ if [ "${1:-}" = --wsl-rehearsal ]; then
     [ -n "$path" ] || continue
     saw_path=true
     case "$path" in
-      # Attestation, probes, canaries, slot lifecycle and hold.
-      modules/nixos/myparcelle-ci-wsl-attest.sh | modules/nixos/myparcelle-ci-wsl-attest.nix | \
-        modules/nixos/myparcelle-ci-wsl-attest-fixture.sh | modules/nixos/myparcelle-ci-wsl-attest-native.ps1 | \
+      checks/fleet/wsl-ci-rehearsal-held*)
+        held_cold=true
+        ;;
+      # Strict preparation's console entry, wrapper and hold identity.
+      modules/nixos/myparcelle-ci-wsl-attest.sh | modules/nixos/myparcelle-ci-wsl-attest.nix | modules/nixos/myparcelle-ci-wsl-hold.sh)
+        isolation
+        held_cold=true
+        ;;
+      # Attestation, probes, canaries and slot lifecycle.
+      modules/nixos/myparcelle-ci-wsl-attest-fixture.sh | modules/nixos/myparcelle-ci-wsl-attest-native.ps1 | \
         modules/nixos/myparcelle-ci-wsl-probe.sh | modules/nixos/myparcelle-ci-wsl-canary.py | \
         modules/nixos/myparcelle-ci-wsl-counts.sh | modules/nixos/myparcelle-ci-wsl-budget.nix | \
-        modules/nixos/myparcelle-ci-wsl-slot-report.sh | modules/nixos/myparcelle-ci-wsl-hold.sh | \
+        modules/nixos/myparcelle-ci-wsl-slot-report.sh | \
         modules/nixos/myparcelle-ci-wsl-processes.py)
         isolation
         ;;
       # Slot lifecycle; it also loads the fetched archives.
       modules/nixos/myparcelle-ci-wsl-slots.sh)
         isolation
-        fetch=true jobs=true
+        held_cold=true fetch=true jobs=true
         ;;
       # verify_apply_interlock depends on apply.sh's refusal messages; a
       # nixpkgs bump changes the kernel, nftables and docker that isolation
@@ -54,7 +62,7 @@ if [ "${1:-}" = --wsl-rehearsal ]; then
         isolation
         ;;
       modules/nixos/myparcelle-ci-wsl-images.py)
-        cold=true fetch=true bandwidth=true jobs=true
+        cold=true held_cold=true fetch=true bandwidth=true jobs=true
         ;;
       modules/nixos/myparcelle-ci-wsl-auto.sh)
         isolation
@@ -95,11 +103,12 @@ if [ "${1:-}" = --wsl-rehearsal ]; then
     every=true
   fi
   if "$every"; then
-    cold=true fetch=true slot2=true auto=true bandwidth=true nointerop=true jobs=true
+    cold=true held_cold=true fetch=true slot2=true auto=true bandwidth=true nointerop=true jobs=true
   fi
 
   groups=()
   "$cold" && groups+=('"cold,warm,held"')
+  "$held_cold" && groups+=('"held-cold"')
   "$fetch" && groups+=('"fetch-retry"')
   "$slot2" && groups+=('"slot2-fault"')
   "$auto" && groups+=('"auto,autofail"')

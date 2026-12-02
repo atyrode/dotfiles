@@ -76,12 +76,10 @@ let
   registryTokenFile = config.clan.core.vars.generators.myparcelle-ci-ghcr-read.files.token.path;
   reported = config.clan.core.vars.generators.myparcelle-ci-github-token.files.token.path;
   images = import ./myparcelle-ci-images.nix;
-  inherit (images)
-    runnerImage
-    dindImage
-    serviceImages
-    warmImage
-    ;
+  inherit (images) runnerImage dindImage;
+  # The disposable rehearsal specialises only the warm pins. The policy,
+  # fetch identity, credential handling and digest checks stay identical.
+  inherit (config._module.args.wslCiWarmPins or images) serviceImages warmImage;
   ciAddress = import ../../fleet/machines/ci-01/address.nix;
   devAddress = import ../../fleet/machines/dev-01/address.nix;
   inherit (ciAddress) blockedJobIPv4;

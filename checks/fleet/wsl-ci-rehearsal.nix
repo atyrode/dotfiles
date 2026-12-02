@@ -96,6 +96,9 @@ let
     printf '%s\n' "$2"
   '';
   images = import ../../modules/nixos/myparcelle-ci-images.nix;
+  heldFixture = import ./wsl-ci-rehearsal-held-fixture.nix {
+    inherit pkgs storeDir logDir fetchUid;
+  };
   # A warm job may download at most this much (the wire bytes received from
   # remote hosts): the actions it uses, the lockfile delta the Bun cache does
   # not hold, a few manifests. Without the warm set the same job downloads
@@ -114,6 +117,7 @@ pkgs.testers.runNixOSTest {
         gateway = config.networking.primaryIPAddress;
       in
       {
+        imports = [ heldFixture.winModule ];
         virtualisation.vlans = [ 1 ];
         virtualisation.memorySize = 384;
         environment.systemPackages = [
@@ -228,6 +232,7 @@ pkgs.testers.runNixOSTest {
         imports = [
           ../../modules/nixos/myparcelle-ci-wsl.nix
           clanVarsStub
+          heldFixture.wslModule
         ];
         # Three slots must fit a 3.5 GiB VM: (MemTotal - reserve) / max >= 3.
         services.myparcelle-ci-wsl = {
@@ -422,6 +427,7 @@ pkgs.testers.runNixOSTest {
       # Beyond this a run is reported by its per-phase timings, not awaited.
       RUN_TIMEOUT = int(os.environ.get("REHEARSAL_RUN_TIMEOUT", str(3 * 3600)))
       OK = "OK: three WSL slots attested; burst remains OFF."
+      WARM_PASS = "PASS: the warm set is present and verified"
       WAITING = "attest: WAITING: no Windows session/WSL interop; will retry at next Windows logon"
       OFF = "WSL burst off: 0 active slots; operator hold=no; configured slots=0"
       ON3 = "WSL burst on: 3 active slots; operator hold=no; configured slots=3"
@@ -498,11 +504,11 @@ pkgs.testers.runNixOSTest {
           return [(rows[i + 1][0] - rows[i][0], rows[i + 1][1]) for i in range(len(rows) - 1)], rows
 
 
-      def start_attestation(name):
+      def start_attestation(name, command="sudo ci-burst attest --release-hold"):
           """Launch the installed attestation as alex, on a pty, logging to LOG_DIR/<name>.log."""
           log = f"{LOG_DIR}/{name}.log"
           wsl.succeed(f"rm -f {log} {log}.status")
-          inner = "script -qec 'sudo ci-burst attest --release-hold' /dev/null"
+          inner = f"script -qec {shlex.quote(command)} /dev/null"
           # Only this namespace sees the WSL release string; /proc is made
           # private first so the bind never propagates to the host, while
           # every other mount stays shared with it.
@@ -537,7 +543,7 @@ pkgs.testers.runNixOSTest {
               print(f"TIMING {seconds:7.0f}s  {line}")
 
 
-      def follow(name, log_path, finished, timeout=RUN_TIMEOUT, release_slots=True):
+      def follow(name, log_path, finished, timeout=RUN_TIMEOUT, release_slots=True, private_log=False):
           """Print the log as it grows and release each finished slot's host
           blocks until finished() returns a value; return (value, log)."""
           released = set()
@@ -551,7 +557,12 @@ pkgs.testers.runNixOSTest {
               # Finished first: a run that ends between the reads keeps its tail.
               done = finished()
               path = log_path()
-              text = wsl.succeed(f"cat {path} 2>/dev/null || true") if path else ""
+              if private_log and path:
+                  # Until the leak check passes, only these fixed slot receipts
+                  # may leave the guest. They still drive sparse-disk relief.
+                  text = wsl.succeed(f"grep -Eo 'PASS: slot [1-3] fresh restart|HOST: failed attestation slot [1-3] was cleaned up' {path} 2>/dev/null || true")
+              else:
+                  text = wsl.succeed(f"cat {path} 2>/dev/null || true") if path else ""
               lines = text.splitlines()
               for line in lines[shown:]:
                   print(f"[{name}] {line}")
@@ -566,7 +577,8 @@ pkgs.testers.runNixOSTest {
                   return done, text
               if time.monotonic() > deadline:
                   print_timings(text)
-                  diagnose()
+                  if not private_log:
+                      diagnose()
                   raise Exception(f"{name}: attestation still running after {timeout}s")
               time.sleep(20)
 
@@ -689,6 +701,148 @@ pkgs.testers.runNixOSTest {
           _, log = attest("held")
           assert "Operator hold released" in log, "held: the operator's hold was not released"
           wsl.succeed("ci-burst status | grep -F 'operator hold=no'")
+
+
+      def scenario_held_cold():
+          hold_file = f"{STORE}/operator-hold"
+          isolation = "PASS: all 3 WSL slots passed runner/DinD probes and teardown"
+
+          def count(kind="count"):
+              return int(win.succeed(f"held-registry {kind}"))
+
+          def assert_held():
+              assert wsl.succeed(f"cat {hold_file}") == original_hold, "operator hold was replaced"
+              held_status = shlex.quote(OFF.replace("hold=no", "hold=yes"))
+              wsl.succeed(f"set -o pipefail; ci-burst status 2>>{LOG_DIR}/held-status.log | grep -Fxq -- {held_status}")
+              wsl.succeed(f"test ! -e {STORE}/control/on")
+              for n in (1, 2, 3):
+                  wsl.succeed(f"test ! -e {STORE}/control/registration-{n}")
+
+          def assert_cut():
+              # Inspect before `status`: an idle status call can repair a cut
+              # forgotten by an interrupted verifier and mask that regression.
+              wsl.succeed("test ! -e /run/myparcelle-ci-wsl/lifted")
+              for chain in ("cut_in", "cut_out"):
+                  assert "drop" in wsl.succeed(f"nft list chain inet myparcelle_ci_wsl {chain}")
+              assert_held()
+
+          def log_has(path, marker, present=True):
+              check = wsl.succeed if present else wsl.fail
+              check(f"grep -Fq -- {shlex.quote(marker)} {path}")
+
+          def run_held(name, at_fetch=None):
+              started = time.monotonic()
+              path = start_attestation(name, "sudo ci-burst attest --prepare-warm")
+              observed_fetch = False
+
+              def finished():
+                  nonlocal observed_fetch
+                  if at_fetch and not observed_fetch and win.execute("held-registry waiting")[0] == 0:
+                      # An authenticated private manifest request is held open
+                      # at the registry, not inferred from a timer or CLI log.
+                      log_has(path, isolation)
+                      wsl.succeed(f"pgrep -u {FETCH_UID} -x skopeo >/dev/null")
+                      assert_held()
+                      at_fetch()
+                      observed_fetch = True
+                      win.succeed("held-registry resume")
+                  status = wsl.succeed(f"cat {path}.status 2>/dev/null || true").strip()
+                  return int(status) if status else None
+
+              try:
+                  status, _ = follow(name, lambda: path, finished, private_log=True)
+              except Exception:
+                  # Do not revert fixture pins or remove its auth while a
+                  # failed observation has left the console process running.
+                  wsl.execute("ci-burst off >/dev/null 2>&1")
+                  wsl.execute(f"systemctl stop wsl-rehearsal-{name}.service")
+                  raise
+              results[name] = {"status": status, "wall": time.monotonic() - started}
+              assert not at_fetch or observed_fetch, f"{name}: no authenticated in-flight fetch observed"
+              assert_cut()
+              log_has(path, isolation)
+              log_has(path, "Operator hold released", False)
+              return status, path
+
+          def manual_warm(name, expect_ok):
+              path = f"{LOG_DIR}/held-{name}.log"
+              before = count()
+              rc, _ = wsl.execute(f"ci-burst warm >{path} 2>&1")
+              assert (rc == 0) == expect_ok, f"manual warm {name}: exit {rc}"
+              log_has(path, WARM_PASS, expect_ok)
+              assert count() == before, f"manual warm {name} contacted the registry"
+              return path
+
+          win.succeed("held-registry start")
+          try:
+              wsl.succeed("held-warm-fixture setup")
+              wsl.succeed("""runuser -l alex -c "script -qec 'sudo ci-burst off --hold' /dev/null" """)
+              original_hold = wsl.succeed(f"cat {hold_file}")
+              assert original_hold.strip()
+              assert_cut()
+
+              # Fail the private pin, not isolation. Preserve the current
+              # generation's isolation receipt, but never claim a warm PASS.
+              win.succeed("held-registry reject")
+              denied = count("denied")
+              rc, path = run_held("held-refused")
+              assert rc != 0 and count("denied") > denied
+              log_has(path, "FAIL: warm preparation incomplete")
+              log_has(path, WARM_PASS, False)
+              wsl.succeed("ci-burst verification-status")
+              wsl.fail("held-warm-fixture verify")
+              manual_warm("incomplete", False)
+              assert_cut()
+
+              # Repeat from a completely empty warm archive, not from the
+              # public fixture pins successfully fetched in the refused run.
+              wsl.succeed("held-warm-fixture cold")
+              wsl.succeed(f"test -z \"$(find {STORE}/warm -mindepth 1 -maxdepth 1 -type d -print -quit)\"")
+              win.succeed("held-registry pause")
+
+              def contend():
+                  log_has(manual_warm("contended", False), "warm lock")
+
+              rc, path = run_held("held-cold", contend)
+              assert rc == 0, f"held-cold: exit {rc}"
+              log_has(path, WARM_PASS)
+              wsl.succeed("ci-burst verification-status")
+              wsl.succeed("held-warm-fixture verify")
+              manual_warm("cached", True)
+              assert_cut()
+
+              # A plain off must preempt even a paused authenticated fetch,
+              # without replacing the hold, readmitting traffic or claiming PASS.
+              wsl.succeed("held-warm-fixture cold")
+              win.succeed("held-registry pause")
+              stopped_at = None
+
+              def stop():
+                  nonlocal stopped_at
+                  wsl.succeed("ci-burst off", timeout=timedelta(seconds=30))
+                  assert_cut()
+                  stopped_at = count()
+
+              rc, path = run_held("held-stop", stop)
+              assert rc != 0 and count() == stopped_at, "fetch survived the explicit stop"
+              # Prove the cut still blocks this fetch identity on the wire;
+              # a dead client alone would also leave the request count flat.
+              def cut_packets():
+                  table = json.loads(wsl.succeed("nft -j list counter inet myparcelle_ci_wsl cut_dropped"))
+                  return next(row["counter"]["packets"] for row in table["nftables"] if "counter" in row)
+
+              packets = cut_packets()
+              wsl.fail(f"setpriv --reuid={FETCH_UID} --regid={FETCH_UID} --clear-groups "
+                       "curl -qksS -4 --noproxy '*' --max-time 3 -o /dev/null https://${heldFixture.registry}/v2/")
+              assert cut_packets() > packets and count() == stopped_at, "fetch UID was not cut at the guest firewall"
+              log_has(path, WARM_PASS, False)
+              wsl.fail("held-warm-fixture verify")
+              wsl.succeed("held-warm-fixture leaks")
+          finally:
+              try:
+                  wsl.succeed("held-warm-fixture cleanup")
+              finally:
+                  win.succeed("held-registry stop")
 
 
       def scenario_fetch_retry():
@@ -1458,6 +1612,7 @@ pkgs.testers.runNixOSTest {
           "cold": scenario_cold,
           "warm": scenario_warm,
           "held": scenario_held,
+          "held-cold": scenario_held_cold,
           "fetch-retry": scenario_fetch_retry,
           "slot2-fault": scenario_slot2_fault,
           "jobs": scenario_jobs,

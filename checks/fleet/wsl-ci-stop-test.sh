@@ -16,6 +16,7 @@ root=$(mktemp -d)
 trap 'rm -rf -- "$root"' EXIT
 mkdir -p "$root/bin" "$root/runtime" "$root/state" "$root/store"
 bash_bin=$(type -P bash)
+export WSL_CI_ATTEST_LOCK=$root/attest.lock
 export PATH=$root/bin:$PATH
 
 fail() {
@@ -33,8 +34,8 @@ source "$hold_lib"
 sync() { :; }
 # The functions under test, taken from the controller itself.
 # shellcheck disable=SC1090
-source <(sed -n '/^request() {/,/^}/p;/^find_registration() {/,/^}/p;/^forget() {/,/^}/p;/^hold_lock() {/,/^}/p;/^hold_unlock() {/,/^}/p;/^publish_hold() {/,/^}/p;/^release_hold_if_unchanged() {/,/^}/p;/^egress_policy() {/,/^}/p;/^cut_seq() {/,/^}/p;/^cut_pool() {/,/^}/p;/^lift_cut() {/,/^}/p;/^slot_lock() {/,/^}/p;/^reconcile_registrations() {/,/^}/p' "$control")
-declare -F cut_seq cut_pool lift_cut reconcile_registrations egress_policy request find_registration forget hold_lock hold_unlock publish_hold release_hold_if_unchanged >/dev/null ||
+source <(sed -n '/^request() {/,/^}/p;/^find_registration() {/,/^}/p;/^forget() {/,/^}/p;/^hold_lock() {/,/^}/p;/^hold_unlock() {/,/^}/p;/^publish_hold() {/,/^}/p;/^release_hold_if_unchanged() {/,/^}/p;/^egress_policy() {/,/^}/p;/^cut_seq() {/,/^}/p;/^cut_pool() {/,/^}/p;/^lift_cut() {/,/^}/p;/^cut_locked() {/,/^}/p;/^cut_pool_if_owned() {/,/^}/p;/^attest_idle() {/,/^}/p;/^recut_if_idle() {/,/^}/p;/^cut_in_force() {/,/^}/p;/^cut_mismatch_report() {/,/^}/p;/^slot_lock() {/,/^}/p;/^reconcile_registrations() {/,/^}/p' "$control")
+declare -F cut_locked cut_pool_if_owned cut_in_force cut_mismatch_report cut_seq cut_pool lift_cut reconcile_registrations egress_policy request find_registration forget hold_lock hold_unlock publish_hold release_hold_if_unchanged >/dev/null ||
   die 'a function under test was not found in the controller'
 
 # shellcheck disable=SC2034 # Read by the controller functions sourced above.
@@ -174,7 +175,21 @@ printf '%s\n' 'PASS: the apply lease is still held after publishing and releasin
 # 4. The cutoff rules are runtime state: the attested policy is the same with and without them.
 cat >"$root/bin/nft" <<EOF
 #!$bash_bin
-if [[ \$1 == -f ]]; then printf '%s\\n' "\$2" >>"$root/nft-log"; exit 0; fi
+# A stateful stand-in: the last transaction decides what the cutoff chain lists.
+if [[ \$1 == -f ]]; then
+  printf '%s\\n' "\$2" >>"$root/nft-log"
+  [[ -z \${NFT_FAIL:-} ]] || exit 1
+  case \$2 in cut.nft) echo cut >"$root/nft-state" ;; lift.nft) echo lift >"$root/nft-state" ;; esac
+  exit 0
+fi
+if [[ \$* == *'list chain'* ]]; then
+  if [[ \$(cat "$root/nft-state" 2>/dev/null) == cut ]]; then
+    echo '{"nftables":[{"chain":{"name":"cut_out"}},{"rule":{"chain":"cut_out","expr":[{"drop":null}]}}]}'
+  else
+    echo '{"nftables":[{"chain":{"name":"cut_out"}}]}'
+  fi
+  exit 0
+fi
 cat "\$ROOT_NFT"
 EOF
 chmod +x "$root/bin/nft"
@@ -227,12 +242,8 @@ lift_cut "$seen" "$reserved" || die 'an attestation could not lift under the hol
 printf '%s\n' 'PASS: a stop or a changed hold since admission wins over a start or an attestation; each transition is one nft transaction under the lock'
 
 # A cut that cannot be applied reports failure, releases its lock and the caller goes on stopping.
-cat >"$root/bin/nft" <<EOF
-#!$bash_bin
-exit 1
-EOF
 cut_status=0
-cut_pool 2>/dev/null || cut_status=$?
+NFT_FAIL=1 cut_pool 2>/dev/null || cut_status=$?
 [[ $cut_status != 0 ]] || die 'a failed nft transaction was reported as a cut'
 hold_lock
 hold_unlock
@@ -252,3 +263,40 @@ record id
 (FAKE_MODE=dt reconcile_registrations) >/dev/null 2>&1 && die 'reconcile succeeded although the removal timed out'
 kept || die 'reconcile erased a record it could not remove'
 printf '%s\n' 'PASS: the attestation clears stale registrations under its own lock, or refuses with the record kept'
+
+# 7. attest-finish -> on -> the attestation's exit trap: the trap must not cut a pool that was started
+# meanwhile. Effective firewall state AND what status says are both checked.
+rm -f "$hold" "$runtime/lifted" "$runtime/cut-seq" "$root/nft-state" "$state/on"
+seen=$(cut_seq)
+replace_hold "$hold"
+reserved=$(hold_id "$hold")
+lift_cut "$seen" "$reserved" "attest:$reserved" || die 'the attestation could not lift'
+cut_pool # attest-finish: cuts, then releases its hold
+release_hold_if_unchanged "$reserved" || die 'the hold was not released'
+seen=$(cut_seq)
+lift_cut "$seen" absent || die 'on could not lift after attest-finish' # a concurrent `on`
+: >"$state/on"
+cut_pool_if_owned "attest:$reserved" # the attestation's exit trap fires late
+[[ $(cat "$root/nft-state") == lift ]] || die 'the exit trap cut a pool that on had started'
+cut_in_force && die 'the firewall still cuts a started pool'
+[[ -e $runtime/lifted ]] || die 'the exit trap removed the lifted mark of a started pool'
+[[ -z $(cut_mismatch_report 'WSL burst on: 3 active slots; operator hold=no; configured slots=3') ]] || die 'status reports a mismatch for a healthy started pool'
+printf '%s\n' 'PASS: a start after attest-finish is not cut by the late exit trap (firewall lifted, status healthy)'
+# While the attestation still owns the lift, the trap does cut.
+rm -f "$state/on"
+cut_pool
+seen=$(cut_seq)
+replace_hold "$hold"
+reserved=$(hold_id "$hold")
+lift_cut "$seen" "$reserved" "attest:$reserved"
+cut_pool_if_owned "attest:$reserved"
+cut_in_force || die 'the exit trap did not cut a lift its attestation still owns'
+# The status invariant, with the mismatch forced both ways.
+mismatch=$(cut_mismatch_report 'WSL burst on: 3 active slots; operator hold=no; configured slots=3')
+[[ $mismatch == *'reported ON but its packet cutoff is in force'* ]] || die "status did not flag an ON pool that is cut: $mismatch"
+[[ -z $(cut_mismatch_report 'WSL burst off: 0 active slots; operator hold=no; configured slots=0') ]] || die 'status flagged an OFF pool that is cut'
+echo lift >"$root/nft-state"
+mismatch=$(cut_mismatch_report 'WSL burst off: 0 active slots; operator hold=yes; configured slots=0')
+[[ $mismatch == *'OFF but its packet cutoff is lifted'* ]] || die "status did not flag an OFF pool that is lifted: $mismatch"
+[[ -z $(cut_mismatch_report 'WSL burst on: 3 active slots; operator hold=no; configured slots=3') ]] || die 'status flagged an ON pool that is lifted'
+printf '%s\n' 'PASS: status says so in plain words when the reported pool state and the firewall disagree'

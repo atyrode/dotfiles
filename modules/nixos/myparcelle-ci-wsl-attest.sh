@@ -26,7 +26,8 @@ cleanup() {
     rm -rf -- "$work" || :
   fi
   # Every exit path: the pool is off, so its packet cutoff is restored.
-  if [[ -n ${burst:-} ]]; then "$burst" attest-cut >/dev/null 2>&1 || :; fi
+  # Only while this attestation still owns the lift: a start since (`on`) is not cut.
+  if [[ -n ${burst:-} && -n ${reserved_hold:-} ]]; then "$burst" attest-cut "$reserved_hold" >/dev/null 2>&1 || :; fi
   if ((status != 0)); then
     printf '\nFAIL: WSL CI attestation: %s (exit %d); do not enable burst.\n' "$phase" "$status" >&2
     # A console run records its failure for `ci-burst status` and the next

@@ -190,19 +190,34 @@ cut_seq() {
   [[ ! -s $runtime/cut-seq ]] || seq=$(<"$runtime/cut-seq")
   printf '%s\n' "$seq"
 }
-cut_pool() {
+# With the hold lock held: cut, count it.
+cut_locked() {
   local seq status=0
-  hold_lock || return 1
   rm -f -- "$runtime/lifted"
   seq=$(cut_seq)
   printf '%s\n' "$((seq + 1))" >"$runtime/cut-seq" || status=1
   # The cut file creates the table and chains if they are absent: a stop never
   # depends on the egress unit having run.
   nft -f "$WSL_CI_CUT_RULES" || status=1
+  return "$status"
+}
+cut_pool() {
+  local status=0
+  hold_lock || return 1
+  cut_locked || status=1
   hold_unlock
   return "$status"
 }
-# Usage: lift_cut SEQ HOLD_ID: lifts only if no cut happened since SEQ was
+# Cut only while OWNER still owns the lift (the lifted mark carries its token):
+# a start that lifted since is never cut by an exit trap of the attestation.
+cut_pool_if_owned() {
+  local status=0
+  hold_lock || return 1
+  if [[ -e $runtime/lifted && $(<"$runtime/lifted") == "$1" ]]; then cut_locked || status=1; fi
+  hold_unlock
+  return "$status"
+}
+# Usage: lift_cut SEQ HOLD_ID [OWNER]: lifts only if no cut happened since SEQ was
 # read (at admission) and the hold still is HOLD_ID ("absent" for a start), both
 # checked under the same lock as the lift.
 lift_cut() {
@@ -211,7 +226,7 @@ lift_cut() {
     hold_unlock
     return 1
   fi
-  : >"$runtime/lifted"
+  printf '%s\n' "${3:-on}" >"$runtime/lifted"
   nft -f "$WSL_CI_LIFT_RULES" || {
     rm -f -- "$runtime/lifted"
     hold_unlock
@@ -221,18 +236,42 @@ lift_cut() {
 }
 # A killed attestation can leave the cut lifted with the pool off: the next
 # control command that finds it idle restores it.
+# An attestation holds its lock for its whole run.
+attest_idle() {
+  local idle=1
+  exec 4>>"${WSL_CI_ATTEST_LOCK:-/run/wsl-ci-attest.lock}"
+  if flock -n 4; then
+    idle=0
+    flock -u 4
+  fi
+  exec 4>&-
+  return "$idle"
+}
 recut_if_idle() {
   [[ -e $runtime/lifted && ! -f $state/on ]] || return 0
-  # An attestation holds its lock for its whole run; only an idle one may be recut.
-  exec 4>>/run/wsl-ci-attest.lock
-  if flock -n 4; then
-    flock -u 4
-    exec 4>&-
-    [[ -e $runtime/lifted && ! -f $state/on ]] && { cut_pool || :; }
-  else
-    exec 4>&-
-  fi
+  attest_idle || return 0
+  hold_lock || return 0
+  # Re-checked under the lock: a start that began meanwhile has written its mark.
+  if [[ -e $runtime/lifted && ! -f $state/on ]]; then cut_locked || :; fi
+  hold_unlock
   return 0
+}
+# The firewall's actual state: 0 = the cutoff is in force, 1 = lifted, 2 = unreadable.
+cut_in_force() {
+  local out
+  out=$(nft -j list chain inet myparcelle_ci_wsl cut_out 2>/dev/null) || return 2
+  jq -e '[.nftables[].rule? | select(. != null)] | length > 0' <<<"$out" >/dev/null
+}
+# Status invariant: what the pool is reported as and what the firewall does must agree.
+cut_mismatch_report() {
+  local rc=0
+  cut_in_force || rc=$?
+  ((rc != 2)) || return 0
+  if [[ $1 == 'WSL burst on:'* && $rc == 0 ]]; then
+    printf '%s\n' 'WARNING: the pool is reported ON but its packet cutoff is in force, so its slots cannot reach the network. Run: sudo ci-burst off, then sudo ci-burst on.'
+  elif [[ $1 == 'WSL burst off'* && $rc == 1 ]] && attest_idle; then
+    printf '%s\n' 'WARNING: the pool is OFF but its packet cutoff is lifted (an attestation was interrupted). Run sudo ci-burst off to restore it.'
+  fi
 }
 # Registrations still on record are removed under the ceilings (the registrar
 # UID), bounded, before an attestation inspects them.
@@ -959,15 +998,17 @@ case ${1:-} in
     result=$(attest_result)
     [[ -z $result ]] || printf '%s\n' "$result" >&2
     plain_report "$line" "$result"
+    cut_mismatch_report "$line" >&2
     ;;
   traffic-sample)
     [[ $# == 1 ]] || fail 'traffic-sample takes no arguments'
     traffic_sample
     ;;
   attest-cut)
-    [[ $# == 1 ]] || fail 'run sudo ci-burst attest'
+    # attest-cut HOLD_ID: the attestation's exit trap; cuts only while it still owns the lift.
+    [[ $# == 2 ]] || fail 'run sudo ci-burst attest'
     attest_caller || fail 'run sudo ci-burst attest'
-    cut_pool || fail 'cannot cut the pool'
+    cut_pool_if_owned "attest:$2" || fail 'cannot cut the pool'
     ;;
   attest-failed)
     # Called by a failed `sudo ci-burst attest` on the console: record why,
@@ -1025,9 +1066,13 @@ case ${1:-} in
     # every exit path (attest-cut, from the attestation's exit trap, and
     # attest-finish). The egress unit creates the cutoff chains first.
     systemctl start "$prefix-egress.service"
-    lift_cut "$seq" "$reserved" || fail 'a stop was requested since the attestation began; it was not started'
+    lift_cut "$seq" "$reserved" "attest:$reserved" || fail 'a stop was requested since the attestation began; it was not started'
+    # Any failure from here on restores the cut (only while this attestation still owns the lift).
+    # shellcheck disable=SC2064
+    trap "cut_pool_if_owned 'attest:$reserved' || :" EXIT
     reconcile_registrations
     attest_preflight
+    trap - EXIT
     hold_id "$hold"
     ;;
   attest-images)

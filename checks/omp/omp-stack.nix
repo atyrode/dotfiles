@@ -12,12 +12,35 @@ pkgs.runCommand "check-omp-stack"
   {
     nativeBuildInputs = [
       pkgs.findutils
+      pkgs.ps
       pkgs.jq
     ];
   }
   ''
     export HOME="$TMPDIR/home"
     mkdir -p "$HOME"
+
+    # Real omp processes use $HOME under the build directory. A worker that
+    # outlives its parent keeps writing while Nix deletes the directory
+    # ("Directory not empty"), so reap every other process in the builder's
+    # process group before exiting, on success and failure alike.
+    reap_group() {
+      local sig pgid pid grp cmd live
+      read -r pgid < <(ps -o pgid= -p "$$")
+      for sig in TERM KILL; do
+        for _ in 1 2 3 4 5 6 7 8 9 10; do
+          live=
+          while read -r pid grp cmd; do
+            [ "$grp" = "$pgid" ] && [ "$pid" != "$$" ] && [ "$cmd" != ps ] || continue
+            live=1
+            kill -"$sig" "$pid" 2>/dev/null || true
+          done < <(exec ps -A -o pid=,pgid=,comm=)
+          [ -n "$live" ] || return 0
+          sleep 0.2
+        done
+      done
+    }
+    trap reap_group EXIT
 
     raw_omp=${lib.escapeShellArg (lib.getExe pkgs.omp)}
     raw_version="$("$raw_omp" --version)"
@@ -61,7 +84,7 @@ pkgs.runCommand "check-omp-stack"
     printf '%s\n' \
       '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}' \
       | env HOME="$acp_home" PI_CODING_AGENT_DIR="$acp_home/agent" \
-        timeout 20 ${pkgs.omp-configured}/bin/omp acp > "$TMPDIR/acp-init.jsonl"
+        timeout --foreground 20 ${pkgs.omp-configured}/bin/omp acp > "$TMPDIR/acp-init.jsonl"
     jq -e \
       '.id == 1 and .result.protocolVersion == 1 and .result.agentInfo.version == $version' \
       --arg version "${ompRuntimeVersion}" \
@@ -104,7 +127,7 @@ pkgs.runCommand "check-omp-stack"
       | env \
         HOME="$rpc_home" \
         OPENAI_API_KEY=fixture-placeholder \
-        timeout 20 ${pkgs.omp-configured}/bin/omp \
+        timeout --foreground 20 ${pkgs.omp-configured}/bin/omp \
           --profile work \
           --cwd "$rpc_project" \
           --mode rpc \
@@ -131,7 +154,7 @@ pkgs.runCommand "check-omp-stack"
       | env \
         HOME="$rpc_home" \
         OPENAI_API_KEY=fixture-placeholder \
-        timeout 20 ${pkgs.omp-configured}/bin/omp \
+        timeout --foreground 20 ${pkgs.omp-configured}/bin/omp \
           --profile work \
           --cwd "$rpc_home/outside" \
           --mode rpc \

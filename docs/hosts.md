@@ -629,9 +629,16 @@ failure path (the pool on, a slot that cannot reach github.com: the pool
 stays off and held, `ci-burst status` and the next terminal say so, the pool
 cannot be switched on, and a console attestation recovers); no Windows interop
 (`WAITING`, then the logon retry passes); and the bandwidth ceilings measured
-from three real slot engines downloading and uploading at once, with the
-image fetch. A pull request touching the WSL CI files, whatever its base,
-runs only the scenario groups those files exercise, as mapped in
+from three real slot engines downloading and uploading at once, with a curl
+download as the fetch UID (not a private image pull). The `bandwidth` log
+compares delivered payload and guest guard counters with forwarded IPv4 bytes
+at the simulated gateway. Its direction controls are the download-only and
+upload-only runs. The mixed run checks both the whole transfer window and the
+highest complete ten-second sample per direction against 110% of the configured
+ceilings. This counts retransmissions, not gateway-local canaries, link-layer
+overhead or traffic on the operator's physical line. A pull request touching
+the WSL CI files, whatever its base, runs only the scenario groups those files
+exercise, as mapped in
 [`ci/classify-ci-paths.sh`](../ci/classify-ci-paths.sh) (`--wsl-rehearsal`); any
 path without a mapping, and every other input the module reads (the machine
 addresses behind the egress deny rules, the image pins, the Tern overlay and the

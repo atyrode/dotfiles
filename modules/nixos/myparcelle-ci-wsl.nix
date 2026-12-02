@@ -62,8 +62,17 @@ let
     '';
   };
   tokenFile = "/run/secrets/vars/myparcelle-ci-github-token/token";
+  # Read-only credential for the private warm image: a classic GitHub token with
+  # only read:packages, placed root-only like the minting token above.
+  registryTokenFile = config.clan.core.vars.generators.myparcelle-ci-ghcr-read.files.token.path;
   reported = config.clan.core.vars.generators.myparcelle-ci-github-token.files.token.path;
-  inherit (import ./myparcelle-ci-images.nix) runnerImage dindImage;
+  images = import ./myparcelle-ci-images.nix;
+  inherit (images)
+    runnerImage
+    dindImage
+    serviceImages
+    warmImage
+    ;
   ciAddress = import ../../fleet/machines/ci-01/address.nix;
   devAddress = import ../../fleet/machines/dev-01/address.nix;
   inherit (ciAddress) blockedJobIPv4;
@@ -225,13 +234,14 @@ let
   };
 
   # Linux ignores RLIMIT_CORE=0 when core_pattern pipes to a userspace
-  # handler. Reject the WSL CI host IDs before invoking systemd-coredump.
+  # handler. Reject the WSL CI host IDs, the image fetch UID included (it holds
+  # a registry credential in memory), before invoking systemd-coredump.
   coreFilter = pkgs.writeShellApplication {
     name = "wsl-ci-core";
     text = ''
       crashing_uid=''${2:-}
       if [[ $crashing_uid =~ ^[0-9]+$ ]] &&
-         (( crashing_uid == ${toString uid} ||
+         (( crashing_uid == ${toString uid} || crashing_uid == ${toString fetchUid} ||
             (crashing_uid >= ${toString subIdStart} && crashing_uid <= ${toString subIdEnd}) )); then
         exit 0
       fi
@@ -406,12 +416,18 @@ let
   skopeoPolicy = pkgs.writeText "myparcelle-ci-wsl-skopeo-policy.json" (
     builtins.toJSON {
       default = [ { type = "reject"; } ];
-      # The repositories of runnerImage and dindImage, as normalized by
-      # myparcelle-ci-wsl-images.py reference.
-      transports.docker = lib.genAttrs [
-        "ghcr.io/tyrode-dev/myparcelle-ci-runner"
-        "docker.io/library/docker"
-      ] (_: [ { type = "insecureAcceptAnything"; } ]);
+      # The repositories of every pinned image, as normalized by
+      # myparcelle-ci-wsl-images.py reference (a check compares them).
+      transports.docker = lib.genAttrs (lib.unique (
+        map (images.repositoryOf lib) (
+          [
+            runnerImage
+            dindImage
+          ]
+          ++ serviceImages
+          ++ lib.optional (warmImage != null) warmImage
+        )
+      )) (_: [ { type = "insecureAcceptAnything"; } ]);
     }
   );
   manager = pkgs.writeShellApplication {
@@ -479,6 +495,12 @@ let
       export WSL_CI_IMAGES=${./myparcelle-ci-wsl-images.py}
       export WSL_CI_FETCH_RESOLV_CONF=${engineRoot}/etc/resolv.conf
       export WSL_CI_SKOPEO_POLICY=${skopeoPolicy}
+      export WSL_CI_SERVICE_IMAGES=${lib.escapeShellArg (lib.concatStringsSep "\n" serviceImages)}
+      export WSL_CI_WARM_IMAGE=${lib.escapeShellArg (if warmImage == null then "" else warmImage)}
+      export WSL_CI_REGISTRY_TOKEN_FILE=${lib.escapeShellArg registryTokenFile}
+      export WSL_CI_AUTH_REPOSITORY=${
+        lib.escapeShellArg (if warmImage == null then "" else images.repositoryOf lib warmImage)
+      }
       export WSL_CI_FETCH_UID=${toString fetchUid}
       export WSL_CI_REG_UID=${toString registrarUid}
       export WSL_CI_FETCH_USER=${fetchUser}
@@ -593,6 +615,24 @@ in
     script = ''
       token=$(tr -d '\n' <"$prompts/token")
       [[ "$token" =~ ^[A-Za-z0-9_]{20,}$ ]] || { echo 'Invalid GitHub token' >&2; exit 1; }
+      printf '%s\n' "$token" >"$out/token"
+    '';
+  };
+
+  clan.core.vars.generators.myparcelle-ci-ghcr-read = {
+    prompts.token = {
+      description = "Classic GitHub token with ONLY read:packages, to pull the private ghcr.io/tyrode-dev/myparcelle-ci-warm image";
+      type = "hidden";
+    };
+    files.token = {
+      secret = true;
+      owner = "root";
+      group = "root";
+      mode = "0400";
+    };
+    script = ''
+      token=$(tr -d '\n' <"$prompts/token")
+      [[ "$token" =~ ^[A-Za-z0-9_]{20,255}$ ]] || { echo 'Invalid GitHub token' >&2; exit 1; }
       printf '%s\n' "$token" >"$out/token"
     '';
   };
@@ -727,6 +767,24 @@ in
         StateDirectoryMode = "0700";
         ExecStart = "${lib.getExe storage} start 0";
         ExecStopPost = "${lib.getExe storage} stop 0";
+      };
+    };
+    # Fetches the warm set (service images and the project's warm image) into
+    # the root-only archive, once per pin, only while the pool is on and not
+    # held (`ci-burst warm --auto` skips otherwise); the owner's `sudo ci-burst
+    # warm` fetches regardless. A timer retries a failed fetch every hour
+    # (four attempts each), and `ci-burst status` shows the result. No slot and
+    # no job starts it. Failure leaves jobs to download what is missing.
+    "${prefix}-warm" = {
+      description = "Fetch the verified warm set of fresh WSL CI engines";
+      restartTriggers = [
+        (pkgs.writeText "${prefix}-warm-pins" (builtins.toJSON { inherit serviceImages warmImage; }))
+      ];
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${lib.getExe manager} warm --auto";
+        TimeoutStartSec = "1h";
+        Nice = 15;
       };
     };
     "${prefix}-space-guard" = {
@@ -864,6 +922,13 @@ in
         Type = "exec";
         ExecStart = "${lib.getExe manager} attest-auto";
       };
+    };
+  };
+  systemd.timers."${prefix}-warm" = {
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnBootSec = "3min";
+      OnUnitInactiveSec = "1h";
     };
   };
   systemd.paths."${prefix}-attest-auto" = {

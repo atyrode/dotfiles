@@ -23,6 +23,7 @@ store=$store_dir/jobs.img
 state=$store_dir/control
 hold=$store_dir/operator-hold
 images_root=$store_dir/images
+warm_root=$store_dir/warm
 activation_lease=/run/atyrode-wsl-ci-activation.lock
 activation_inhibit=/run/atyrode-wsl-ci-enabled
 control_kib=$((64 * 1024))
@@ -380,10 +381,13 @@ run_slot() {
   slot_lock
   forget "$slot" || fail "could not remove the previous runner registration of slot $slot; the record is kept"
   slot_unlock
-  # A CI slot never fetches: only attestation fills the image archive.
+  # A CI slot never fetches: only attestation fills the image archive, and
+  # `ci-burst warm` the warm set. The slot loads whatever warm entries verify.
   ensure_images offline
+  ensure_warm offline || :
   start_engine "$slot" images
   start_dind "$slot"
+  warm_load "$slot"
   slot_lock
   [[ -f $state/on && ! -f $state/draining && ! -f $hold ]] || return 0
   count=$(pool_slots) || fail 'missing configured slot count'
@@ -402,11 +406,7 @@ run_slot() {
   record_registration "$slot" "$name" "$id"
   encoded=$(jq -er '.encoded_jit_config | strings | select(test("^[A-Za-z0-9+/=]+$"))' <<<"$response")
   [[ ! -f $hold ]] || return 0
-  ACTIONS_RUNNER_INPUT_JITCONFIG=$encoded slot_docker "$slot" run --detach --name runner --network container:dind --user 0 \
-    --env GATE_CORES=3 --env ACTIONS_RUNNER_INPUT_JITCONFIG \
-    --env DOCKER_HOST=unix:///var/run/engine/docker.sock \
-    --volume socket:/var/run/engine --volume work:/home/runner/_work \
-    --entrypoint /usr/local/bin/myparcelle-ci-entry --pull never "$runner_id" job
+  ACTIONS_RUNNER_INPUT_JITCONFIG=$encoded start_runner "$slot" /usr/local/bin/myparcelle-ci-entry job
   slot_unlock
   # Runner output and its diagnostic files stay inside the fixed job store.
   wait_runner "$slot"
@@ -768,7 +768,7 @@ verify_toggle_authorization() {
   local username got helper command denial
   local -a verbs=(on off status)
   local -a helpers=("$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS")
-  local -a forbidden=(attest attest-auto attest-failed traffic-sample attest-reserve attest-cut attest-images attest-probe attest-finish verify resume run-slot clean-slot check-disk verification-status storage-status release)
+  local -a forbidden=(attest attest-auto attest-failed traffic-sample attest-reserve attest-cut attest-images attest-probe attest-finish verify resume run-slot clean-slot check-disk verification-status storage-status warm release)
   for username in "$WSL_CI_OPERATOR" "$WSL_CI_REMOTE_OPERATOR" "$prefix" "$WSL_CI_FETCH_USER"; do
     for command in "${forbidden[@]}"; do
       got=0
@@ -1008,6 +1008,9 @@ verify() {
   printf 'PASS: all %d WSL slots passed runner/DinD probes and teardown\n' "$provisioned_slots"
 }
 
+# Leftovers of a SIGKILLed fetch (never a live one's): at every control start.
+[[ ${1:-} == status ]] || remove_dead_auth_dirs
+
 case ${1:-} in
   status | resume | release | traffic-sample) recut_if_idle ;;
 esac
@@ -1052,6 +1055,11 @@ case ${1:-} in
     [[ -z $result ]] || printf '%s\n' "$result" >&2
     plain_report "$line" "$result"
     cut_mismatch_report "$line" >&2
+    # The warm set (stderr, like the report): shown when a fetch left an entry
+    # missing, so the owner sees it before jobs pay for it.
+    if [[ -f $warm_root/.status ]] && grep -q '^INCOMPLETE' "$warm_root/.status"; then
+      printf 'Warm set: %s (jobs download what is missing; run: sudo ci-burst warm)\n' "$(<"$warm_root/.status")" >&2
+    fi
     ;;
   traffic-sample)
     [[ $# == 1 ]] || fail 'traffic-sample takes no arguments'
@@ -1093,6 +1101,13 @@ case ${1:-} in
     [[ $# == 1 ]] || fail 'run sudo ci-burst attest'
     attest_caller || fail 'run sudo ci-burst attest'
     ensure_images fetch
+    if [[ -n ${WSL_CI_AUTH_REPOSITORY:-} ]]; then
+      if [[ -s ${WSL_CI_REGISTRY_TOKEN_FILE:-} ]]; then
+        printf 'NOTE: a read-only registry credential is installed for the private warm image %s; ci-burst warm uses it (its value is never printed)\n' "$WSL_CI_AUTH_REPOSITORY"
+      else
+        printf 'NOTE: no registry credential is installed for the private warm image %s; sudo ci-burst warm will refuse until one is (docs/hosts.md, Warm set credential)\n' "$WSL_CI_AUTH_REPOSITORY"
+      fi
+    fi
     printf 'PASS: pinned images present in the root-only archive and verified against their digests\n'
     ;;
   attest-probe)
@@ -1139,6 +1154,26 @@ case ${1:-} in
     ;;
   check-disk) guard_disk ;;
   run-slot) run_slot "$2" ;;
+  warm)
+    # Fetch what the warm set lacks, from the host (never from a slot).
+    # `--auto` (the timer) never downloads while the operator hold is set or the
+    # pool is off; the owner running `sudo ci-burst warm` decides for himself.
+    # The fetch is skopeo with one connection (and #952's ceiling when present).
+    [[ $# == 1 || ($# == 2 && $2 == --auto) ]] || fail 'usage: ci-burst warm [--auto]'
+    if [[ ${2:-} == --auto ]]; then
+      if [[ -f $hold ]]; then
+        printf '%s\n' 'WARM: skipped, the operator hold is set'
+        exit 0
+      fi
+      if ! mountpoint --quiet "$state" || [[ ! -f $state/on ]]; then
+        printf '%s\n' 'WARM: skipped, the pool is off'
+        exit 0
+      fi
+    fi
+    check_disk_reserve 1
+    ensure_warm fetch
+    printf '%s\n' 'PASS: the warm set is present and verified'
+    ;;
   clean-slot) clean_slot "$2" ;;
   *) fail 'usage: ci-burst on | off [--hold] | release | status | attest [--release-hold] | verification-status | storage-status' ;;
 esac

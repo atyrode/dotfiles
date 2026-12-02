@@ -17,11 +17,13 @@ if [ "${1:-}" = --wsl-rehearsal ]; then
   #   auto,autofail   the post-apply unit; fail closed (pool off and held)
   #   bandwidth       the pool's two ceilings, the traffic ledger, the fetch
   #   no-interop      no Windows session (WAITING), then the logon retry
+  #   jobs            what a job downloads in a real slot, with and without the
+  #                   warm set, against a byte budget; the next job's cleanliness
   # The isolation proof is cold,warm,held (every canary denied on the host and
   # in each slot), slot2-fault and auto,autofail (a failing slot leaves the
   # pool off and held). Anything that can change isolation, egress, the nft
   # rules or the slot lifecycle sets all three.
-  cold=false fetch=false slot2=false auto=false bandwidth=false nointerop=false
+  cold=false fetch=false slot2=false auto=false bandwidth=false nointerop=false jobs=false
   saw_path=false
   every=false
 
@@ -43,7 +45,7 @@ if [ "${1:-}" = --wsl-rehearsal ]; then
       # Slot lifecycle; it also loads the fetched archives.
       modules/nixos/myparcelle-ci-wsl-slots.sh)
         isolation
-        fetch=true
+        fetch=true jobs=true
         ;;
       # verify_apply_interlock depends on apply.sh's refusal messages; a
       # nixpkgs bump changes the kernel, nftables and docker that isolation
@@ -52,7 +54,7 @@ if [ "${1:-}" = --wsl-rehearsal ]; then
         isolation
         ;;
       modules/nixos/myparcelle-ci-wsl-images.py)
-        cold=true fetch=true bandwidth=true
+        cold=true fetch=true bandwidth=true jobs=true
         ;;
       modules/nixos/myparcelle-ci-wsl-auto.sh)
         isolation
@@ -93,7 +95,7 @@ if [ "${1:-}" = --wsl-rehearsal ]; then
     every=true
   fi
   if "$every"; then
-    cold=true fetch=true slot2=true auto=true bandwidth=true nointerop=true
+    cold=true fetch=true slot2=true auto=true bandwidth=true nointerop=true jobs=true
   fi
 
   groups=()
@@ -103,6 +105,7 @@ if [ "${1:-}" = --wsl-rehearsal ]; then
   "$auto" && groups+=('"auto,autofail"')
   "$bandwidth" && groups+=('"bandwidth"')
   "$nointerop" && groups+=('"no-interop"')
+  "$jobs" && groups+=('"jobs"')
   list=$(
     IFS=,
     printf '%s' "${groups[*]:-}"

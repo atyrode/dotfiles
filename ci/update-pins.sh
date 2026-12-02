@@ -22,10 +22,10 @@ NARRATE_NAME=update-pins
 targets=("$@")
 for target in "${targets[@]}"; do
   case "$target" in
-    omp | codex) ;;
+    omp | codex | warm) ;;
     *)
       refuse "$NARRATE_NAME" "$target is not a pin this repository owns"
-      say "usage: ${0##*/} [omp|codex]..."
+      say "usage: ${0##*/} [omp|codex|warm]..."
       exit 2
       ;;
   esac
@@ -105,4 +105,35 @@ if wants codex; then
   bump codex "$repo_root/pkgs/codex/default.nix" openai/codex rust-v \
     'https://github.com/openai/codex/releases/download/@tag@/@asset@.tar.gz' \
     codex-aarch64-apple-darwin codex-x86_64-unknown-linux-musl codex-aarch64-unknown-linux-musl
+fi
+
+# The WSL CI warm set's service images (modules/nixos/myparcelle-ci-images.nix):
+# each docker.io reference keeps its tag and takes the digest the tag has now,
+# so the job's own `docker pull` keeps finding the image the host loaded. The
+# runner, DinD and warm images are pinned by hand, never here.
+refresh_warm() {
+  local file="$repo_root/modules/nixos/myparcelle-ci-images.nix" reference name current latest
+  local -a references
+  references=()
+  while IFS= read -r reference; do references+=("$reference"); done < <(grep -oE '"docker\.io/[^"@]+@sha256:[0-9a-f]{64}"' "$file" | tr -d '"')
+  for reference in "${references[@]}"; do
+    name="${reference%@*}"
+    current="${reference#*@}"
+    show_command skopeo inspect --raw --no-creds "docker://$name"
+    latest="sha256:$(nix shell nixpkgs#skopeo --command skopeo inspect --raw --no-creds "docker://$name" | sha256sum | cut -d ' ' -f 1)"
+    if [[ "$latest" == "$current" ]]; then
+      say "$name is current"
+      continue
+    fi
+    say "pinning $name to $latest"
+    sed -i "s|$current|$latest|" "$file"
+    printf 'warm %s %s -> %s\n' "$name" "${current:0:19}" "${latest:0:19}"
+  done
+}
+
+# Never part of the default (auto-merging) refresh: a digest pin protects from a
+# registry changing after the pin, not from a publisher compromised at bump
+# time, so a bump is a pull request a person reads.
+if [[ ${#targets[@]} -gt 0 ]] && wants warm; then
+  refresh_warm
 fi

@@ -600,6 +600,103 @@ in under a minute. Both ceilings are part of the attested policy:
 changing either invalidates the receipt, which the next apply re-attests. A
 first fetch of new images is slower for them.
 
+**Warm set.** What a fresh job engine would otherwise download for every
+job (measured: PostgreSQL, the mail catcher and the BuildKit builder come to
+about 250 MB per job through `mirror.gcr.io`, Bun 53 MB, the packages of
+`bun install` about 200 MB for the real lockfile, per job) is kept on the host
+the same way, and put into each slot before its runner starts:
+
+- `serviceImages` in `modules/nixos/myparcelle-ci-images.nix`: pinned
+  `repository:tag@digest`, fetched into `/var/lib/myparcelle-ci-wsl/warm` by
+  `ci-burst warm`. The host's fetch (skopeo, one connection) goes to
+  `docker.io` directly (`registry-1.docker.io`, `auth.docker.io` and its CDN),
+  not through `mirror.gcr.io`, which only serves the jobs' own pulls. A timer
+  (`myparcelle-ci-wsl-warm`, 3 minutes after boot, then hourly, which is also
+  the retry after a failed fetch) runs `ci-burst warm --auto`, which does
+  nothing while the operator hold is set or the pool is off and checks the
+  Windows disk reserve first; `sudo ci-burst warm` fetches regardless.
+  When a fetch leaves an entry missing, `ci-burst status` adds a line to
+  stderr, `Warm set: INCOMPLETE n/m at ..., jobs download: ...` (the single
+  stdout line machine readers parse is unchanged; `<warm dir>/.status` holds the
+  last result). The fetch is #952's own: the fetch UID, its share and the
+  bandwidth guard (`fetch_guard` refuses to fetch without it). Each image is
+  loaded into the slot's DinD and tagged `postgres:17-alpine`
+  and so on, so the job's own `docker pull` finds the same image ID and
+  transfers only a manifest;
+- `warmImage`, the image myParcelle publishes from main (the Bun cache of its
+  lockfile and the Bun of `.bun-version`): its cache lands in the job's work
+  volume (`BUN_INSTALL_CACHE_DIR`), its Bun in the runner's home where
+  setup-bun looks for an existing installation. `null` until published.
+
+Nothing is trusted by position: each archive is re-hashed against its Nix pin
+before every use, a job writes only to its own copy, and the next slot starts
+from the verified archive again. A slot never fetches. If a warm entry is
+missing or does not verify, the slot **starts without it** and the job
+downloads what is missing under the same egress policy (`WARM: no verified
+archive for ...` in the slot's journal): an optimisation must not stop the
+merge queue, and a mismatch is refused, never loaded. A file that changes
+while it streams fails the slot. Bun does not re-check its extracted cache
+against the lockfile (`checks/fleet/wsl-ci-bun-integrity-test.py` pins that
+with the real binary, and that a poisoned *download* is refused), so the pinned
+digest is the cache's only voucher. **Integrity at use is not verified by Bun.**
+What replaces it: the warm image is consumed by its pinned digest only (re-hashed
+on the host before every copy; a different digest is never copied), and each
+job gets a private *copy* (tar-extracted into its own work volume, never a bind
+mount of the host archive), so nothing a job writes reaches the host archive
+or another job. The rehearsal's `jobs` scenario proves it: the `after` job
+rewrites every file of its cache and the next slot's cache hashes byte-identical
+to the pristine one, with every host archive still verifying.
+
+Pins stay current by themselves for the service images (`ci/update-pins.sh
+warm`, run by the six-hourly `update-pins` workflow: it re-reads each tag's
+digest and opens the usual auto-merging pull request); `warmImage` is bumped
+by hand from `bun deploy/ci-runner-image/warm.ts digest` in a myParcelle
+checkout, and a job on an older pin only downloads the difference (about 15 MB
+after two weeks of lockfile changes, about 75 MB after a month, measured). A
+project change to another tag (`postgres:18-alpine`) is a download per job
+until the tag is added to `serviceImages`. The `jobs` scenario of the
+rehearsal (`checks/fleet/wsl-ci-rehearsal.nix`, weekly and on every change)
+fails when a warm job downloads more than 25 MB on the NAT gateway's wire,
+which also turns a drifted pin into a red run; the same job without the warm
+set downloads several hundred MB.
+
+**Warm set credential (the warm image is private).** The host pulls
+`ghcr.io/tyrode-dev/myparcelle-ci-warm` with a read-only registry credential
+that only root can read. GitHub's container registry accepts a **classic**
+personal access token, not a fine-grained one (fine-grained tokens do not cover
+container packages); create it with **only the `read:packages` scope**, from an
+account that can read that package (and authorise it for the organisation's SSO
+if the organisation enforces it). It cannot push, read code or touch settings.
+Steps, once:
+
+1. On GitHub: Settings, Developer settings, Personal access tokens, Tokens
+   (classic), Generate new token; name it `wsl-ci-warm-read`; tick only
+   `read:packages`; copy the `ghp_...` value (it is shown once).
+2. On an operator device, in a checkout of this repository, run
+   `clan vars generate wsl --generator myparcelle-ci-ghcr-read`. Paste the
+   token at the hidden prompt (not into a chat or a file); the var is
+   age-encrypted to the `wsl` machine and the admins and committed like the
+   minting token (`docs/secrets.md`). Commit and push it, then apply on the PC.
+3. Check: `sudo ci-burst warm` prints `WARM: using the read-only registry
+   credential for ghcr.io/tyrode-dev/myparcelle-ci-warm (its value is never
+   printed or passed as an argument)` and `PASS: the warm set is present and
+   verified`; `ci-burst status` shows no `Warm set: INCOMPLETE` line.
+
+Rotate (before the token's expiry, or if it may have leaked): create a new
+token, run the same `clan vars generate ... --regenerate`, publish, apply, run
+`sudo ci-burst warm`, then delete the old token on GitHub. Without a credential,
+or when the registry refuses it, the fetch fails closed without retrying: one
+message says to create a classic token with only `read:packages`, nothing is archived, jobs
+download what is missing, and the attestation notes that no credential is
+installed. The token is never in the Nix store, a log, an argument or the
+attestation output: root writes it to a root-only directory on tmpfs, opens it on a
+file descriptor, hands the inode to the fetch UID and unlinks it at once;
+skopeo reads it as `/dev/fd/3`, so nothing on disk names the credential while
+it runs and a killed fetch leaves nothing to read (the leftover directory of a
+SIGKILLed fetch is removed at the next fetch, control start or `ci-burst off`).
+`checks/fleet/wsl-ci-auth-test.sh` proves this against a real authenticated
+registry.
+
 **On failure**, keep the timestamped receipt, including any `DIAG slot`
 block, the `HOST:` cleanup line and the final `FAIL`. A failed run does not
 arm the pool, keeps the operator hold, and cleans up the slot it owned. The

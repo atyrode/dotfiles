@@ -81,6 +81,13 @@ case ${1:-} in
       sleep 2
     done
     ;;
+  prepare) prepare ;;
+  job)
+    # job before|after|clean: a slot's job downloads, without and with the
+    # warm set, then the next slot's cleanliness (see wsl-ci-rehearsal-jobs.sh).
+    [[ ${2:-} =~ ^(before|after|clean)$ ]]
+    job "$2"
+    ;;
   slot-engine)
     # Load the pinned runner into the admitted slot's real rootless engine.
     slot=${2:?}
@@ -175,7 +182,7 @@ case ${1:-} in
     systemctl daemon-reload
     ;;
   *)
-    echo 'usage: wsl-ci-rehearsal release-slot N | block-443 SECONDS UID... | unblock-443 | block-443-between LOG START END TIMEOUT UID... | slot-engine N | slot-run N COMMAND | blackhole on|off | stop-sampler | hold-lock SECONDS | plant-registration N | dummy-slots on|off' >&2
+    echo 'usage: wsl-ci-rehearsal release-slot N | block-443 SECONDS UID... | unblock-443 | block-443-between LOG START END TIMEOUT UID... | slot-engine N | slot-run N COMMAND | blackhole on|off | stop-sampler | hold-lock SECONDS | plant-registration N | dummy-slots on|off | prepare | job before|after|clean' >&2
     exit 64
     ;;
 esac

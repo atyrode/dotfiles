@@ -19,7 +19,9 @@ stamp() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >&2; }
 # slot and engine chroot. It is fetched once per machine and re-verified
 # against the Nix pin before and after every load; a slot never pulls.
 
-image_archive() { printf '%s/%s\n' "$images_root" "${1#sha256:}"; }
+# The archive directory. The warm set keeps its service images in its own
+# directory (set archive_root before calling): same format, same checks.
+image_archive() { printf '%s/%s\n' "${archive_root:-$images_root}" "${1#sha256:}"; }
 
 # The fetch never runs as root: skopeo runs as the dedicated fetch UID, whose
 # connections the host bandwidth guard limits, in a directory that UID owns.
@@ -46,38 +48,124 @@ as_fetcher() {
   unshare --mount --propagation private -- bash -ec '
     mount --bind "$WSL_CI_FETCH_RESOLV_CONF" /etc/resolv.conf
     exec setpriv --reuid="$WSL_CI_FETCH_UID" --regid="$WSL_CI_FETCH_UID" --clear-groups --no-new-privs \
-      --inh-caps=-all -- env HOME="$1" TMPDIR="$1" GODEBUG=netdns=go "${@:2}"
+      --inh-caps=-all -- prlimit --core=0 -- env HOME="$1" TMPDIR="$1" GODEBUG=netdns=go "${@:2}"
   ' bash "$home" "$@"
 }
 
-# Exit 1: transient (retry); exit 2: the registry served the wrong bytes.
+# The private warm image needs a read-only registry credential. It is the root-only
+# Clan var myparcelle-ci-ghcr-read; root turns it into a containers auth file in
+# the fetch share (0600, the fetch UID's own directory, removed with the share
+# after the fetch). The token is never an argument, an environment value or output.
+credential_help='create a classic GitHub token with ONLY read:packages (it must be able to read ghcr.io/tyrode-dev/myparcelle-ci-warm), then on the operator device run: clan vars generate wsl --generator myparcelle-ci-ghcr-read --regenerate, publish the encrypted var, apply, and run: sudo ci-burst warm (docs/hosts.md, Warm set credential)'
+
+# The credential is never addressable by path while skopeo runs. Root writes the
+# auth file into a root-only (0700) directory of this fetch (a.<pid>.<random>, on
+# tmpfs under /run, never /var/lib), opens it on file descriptor 3, hands the
+# inode to the fetch UID and UNLINKS it at once; skopeo reads it as /dev/fd/3.
+# After that nothing on disk names it, so a killed fetch leaves no credential
+# for anyone to read by path: the inode dies with its last descriptor. The
+# directory is removed by the fetch's EXIT/TERM/INT traps (set before the
+# directory exists) and, for a SIGKILL, by remove_dead_auth_dirs, which runs at
+# every fetch, every control start and every `ci-burst off` and removes only
+# directories whose owning pid ($BASHPID of the fetch) is gone.
+auth_parent=${WSL_CI_FETCH_AUTH_DIR:-/run/${prefix}-fetch-auth}
+
+remove_dead_auth_dirs() {
+  local dir pid
+  [[ -d $auth_parent ]] || return 0
+  for dir in "$auth_parent"/a.*; do
+    [[ -d $dir ]] || continue
+    pid=${dir##*/a.}
+    pid=${pid%%.*}
+    if [[ ! $pid =~ ^[0-9]+$ ]] || ! kill -0 "$pid" 2>/dev/null; then rm -rf -- "$dir"; fi
+  done
+}
+
+# Opens the credential on fd 3 (for the rest of this shell); sets auth_dir (the
+# caller's dynamic variable) BEFORE the directory exists, so its traps cover it.
+open_credential() {
+  local registry=${1%%/*} file
+  if [[ -z ${WSL_CI_REGISTRY_TOKEN_FILE:-} || ! -s $WSL_CI_REGISTRY_TOKEN_FILE ]]; then
+    printf 'ci-burst: the private warm image needs a read-only registry credential and none is installed: %s\n' "$credential_help" >&2
+    return 1
+  fi
+  install -d -m 0700 "$auth_parent"
+  auth_dir=$auth_parent/a.$BASHPID.$RANDOM$RANDOM
+  mkdir -m 0700 -- "$auth_dir" || return 1
+  file=$auth_dir/auth.json
+  python3 "$WSL_CI_IMAGES" authfile "$registry" "$WSL_CI_REGISTRY_TOKEN_FILE" "$file" || {
+    printf 'ci-burst: the installed registry credential is not usable: %s\n' "$credential_help" >&2
+    return 1
+  }
+  exec 3<"$file" || return 1
+  if [[ -n ${WSL_CI_FETCH_UID:-} ]]; then chown "$WSL_CI_FETCH_UID:$WSL_CI_FETCH_UID" "$file" || return 1; fi
+  rm -f -- "$file"
+  rmdir -- "$auth_dir" && auth_dir=
+  stamp "WARM: using the read-only registry credential for $1 (its value is never printed or passed as an argument)"
+}
+
+# Exit 1: transient (retry); exit 2: the registry served the wrong bytes;
+# exit 3: the registry refused the credential (or wants one).
 fetch_attempt() {
-  local repository=$1 pin=$2 work=$3 share=$4 platform
+  local repository=$1 pin=$2 work=$3 share=$4 authfile=${5:-} platform
+  local refused='unauthorized|denied|invalid status code 40[13]|authentication required|requesting bearer token: received unexpected HTTP status: 40[13] '
+  local -a inspect_auth=(--no-creds) copy_auth=(--src-no-creds)
+  if [[ -n $authfile ]]; then
+    inspect_auth=(--authfile "$authfile")
+    copy_auth=(--src-authfile "$authfile")
+  fi
   # Root opens the output in its own directory; skopeo only writes to it.
-  as_fetcher "$share" timeout --foreground -k 10s 2m skopeo --policy "$WSL_CI_SKOPEO_POLICY" inspect --raw --no-creds \
-    --retry-times 0 "docker://$repository@$pin" >"$work/top" || return 1
+  as_fetcher "$share" timeout --foreground -k 10s 2m skopeo --policy "$WSL_CI_SKOPEO_POLICY" inspect --raw "${inspect_auth[@]}" \
+    --retry-times 0 "docker://$repository@$pin" >"$work/top" 2>"$work/err" || {
+    grep -qiE "$refused" "$work/err" && return 3
+    return 1
+  }
   platform=$(python3 "$WSL_CI_IMAGES" platform "$work/top" "$pin") || return 2
   # One layer at a time keeps the one-time fetch to a single connection;
   # the host bandwidth guard bounds its rate.
-  as_fetcher "$share" timeout --foreground -k 30s 20m skopeo --policy "$WSL_CI_SKOPEO_POLICY" copy --quiet --src-no-creds \
-    --retry-times 0 --image-parallel-copies 1 --preserve-digests "docker://$repository@$platform" "oci:$share/oci" || return 1
+  as_fetcher "$share" timeout --foreground -k 30s 20m skopeo --policy "$WSL_CI_SKOPEO_POLICY" copy --quiet "${copy_auth[@]}" \
+    --retry-times 0 --image-parallel-copies 1 --preserve-digests "docker://$repository@$platform" "oci:$share/oci" 2>"$work/err" || {
+    grep -qiE "$refused" "$work/err" && return 3
+    return 1
+  }
 }
 
-fetch_image() {
-  local reference=$1 repository pin work share attempt status=0
+# Every exit path of a fetch removes its credential directory.
+fetch_image() (
+  local auth_dir=
+  trap '[[ -z $auth_dir ]] || rm -rf -- "$auth_dir"' EXIT
+  trap 'exit 143' TERM
+  trap 'exit 130' INT
+  fetch_image_body "$@"
+)
+
+fetch_image_body() {
+  local reference=$1 repository pin work share attempt status=0 authfile=
   local -a delays=(10 30 60)
   read -r repository pin <<<"$(python3 "$WSL_CI_IMAGES" reference "$reference")"
   [[ -n $pin ]] || fail "invalid pinned image reference: $reference"
   fetch_guard
-  work=$(mktemp -d "$images_root/.fetch.XXXXXX")
+  remove_dead_auth_dirs
+  work=$(mktemp -d "${archive_root:-$images_root}/.fetch.XXXXXX")
   share=$(fetch_share)
+  if [[ -n ${WSL_CI_AUTH_REPOSITORY:-} && $repository == "$WSL_CI_AUTH_REPOSITORY" ]]; then
+    open_credential "$repository" || {
+      rm -rf -- "$work" "$share"
+      exit 1
+    }
+    authfile=/dev/fd/3
+  fi
   for attempt in 1 2 3 4; do
     stamp "FETCH: $repository@$pin attempt $attempt/4"
-    if fetch_attempt "$repository" "$pin" "$work" "$share"; then
+    if fetch_attempt "$repository" "$pin" "$work" "$share" "$authfile"; then
       status=0
       break
     else
       status=$?
+    fi
+    if ((status == 3)); then
+      rm -rf -- "$work" "$share"
+      fail "the registry refused the read-only credential for $repository: $credential_help"
     fi
     if ((status == 2)); then
       rm -rf -- "$work" "$share"
@@ -100,11 +188,12 @@ fetch_image() {
     rm -rf -- "$work"
     fail "fetched $reference does not verify against its pinned digest"
   }
-  find "$work/oci" -mindepth 1 \( -type f -exec chmod 0444 {} + \) -o \( -type d -exec chmod 0555 {} + \)
-  mv -T -- "$work/oci" "$(image_archive "$pin")"
-  chmod 0555 "$(image_archive "$pin")"
+  find "$work/oci" -mindepth 1 \( -type f -exec chmod 0444 {} + \) -o \( -type d -exec chmod 0555 {} + \) ||
+    fail "could not seal the archive for $reference"
+  mv -T -- "$work/oci" "$(image_archive "$pin")" || fail "could not place the archive for $reference"
+  chmod 0555 "$(image_archive "$pin")" || fail "could not seal the archive for $reference"
   rm -rf -- "$work"
-  sync "$images_root"
+  sync "${archive_root:-$images_root}"
   stamp "FETCHED: $repository@$pin into the root-only image archive"
 }
 
@@ -227,6 +316,143 @@ start_dind() {
   fail 'nested Docker did not become ready'
 }
 
+# --- Warm set -------------------------------------------------------------
+# What a fresh slot would otherwise download for every job. All of it is
+# pinned images, so it rides the same verified archive as the runner image:
+# fetched once by the host with skopeo, root-only, re-verified against its
+# Nix-pinned digest before every use, never touched by a job, and put into the
+# slot's own engine before the job's runner exists:
+#   - service images (PostgreSQL, the mail catcher, BuildKit): loaded into the
+#     slot's DinD and tagged with the name a job asks for, so the job's own
+#     `docker pull` finds the same image ID and transfers only manifests;
+#   - the warm image the project publishes from main (WSL_CI_WARM_IMAGE): the
+#     Bun package cache of its lockfile and the Bun binary its .bun-version
+#     names. The cache lands in the job's own work volume, the binary in the
+#     runner's home where setup-bun looks for an existing installation.
+# Bun does not re-check its extracted cache against the lockfile (a poisoned
+# entry is used as is), so the integrity of the cache is the pinned digest of
+# the image that carries it; a poisoned DOWNLOAD is refused by Bun itself.
+# A warm failure never stops a slot: the job downloads what is missing, under
+# the same egress policy. A file that fails while streaming (it changed after
+# its check) does fail the slot.
+
+declare -gA warm_identity=()
+warm_pins=()
+warm_bun_cache=no
+
+# Usage: ensure_warm fetch|offline. Sets warm_identity (reference -> "manifest
+# config diff_ids") for every pinned warm image whose archive verifies. Only
+# `fetch` (the ci-burst warm unit) contacts a registry, once, serialized by a
+# lock; a slot (offline) never does and skips what is missing. Returns 1 when
+# a pinned image is unavailable.
+ensure_warm() {
+  local mode=$1 lock entry name keep identity archive status=0 missing=
+  local archive_root=$warm_root
+  warm_identity=()
+  mapfile -t warm_pins < <(printf '%s\n%s\n' "${WSL_CI_SERVICE_IMAGES:-}" "${WSL_CI_WARM_IMAGE:-}" | grep . || :)
+  if [[ $mode == fetch ]]; then
+    install -d -m 0700 "$warm_root"
+    exec {lock}>"$warm_root/.lock"
+    if ! flock -n "$lock"; then
+      stamp 'WARM: another fetch is running; nothing to do'
+      return 0
+    fi
+    keep=" "
+    for entry in "${warm_pins[@]}"; do keep+="${entry#*@sha256:} "; done
+    for entry in "$warm_root"/* "$warm_root"/.fetch.*; do
+      [[ -e $entry ]] || continue
+      name=${entry##*/}
+      if [[ $keep != *" $name "* ]]; then
+        chmod -R u+w -- "$entry" 2>/dev/null || :
+        rm -rf -- "$entry"
+      fi
+    done
+  fi
+  for entry in "${warm_pins[@]}"; do
+    archive=$(image_archive "${entry#*@}")
+    identity=
+    [[ ! -d $archive ]] || identity=$(python3 "$WSL_CI_IMAGES" verify "$archive" "${entry#*@}" 2>/dev/null) || identity=
+    if [[ -z $identity && $mode == fetch ]]; then
+      if [[ -e $archive ]]; then
+        chmod -R u+w -- "$archive" 2>/dev/null || :
+        rm -rf -- "$archive"
+        stamp "WARM: removed the archive for $entry: it no longer verifies; fetching it again"
+      fi
+      # A subshell: fetch_image reports with `fail`, which exits.
+      if (fetch_image "$entry"); then
+        identity=$(python3 "$WSL_CI_IMAGES" verify "$archive" "${entry#*@}" 2>/dev/null) || identity=
+      fi
+    fi
+    if [[ -n $identity ]]; then
+      warm_identity[$entry]=$identity
+    else
+      stamp "WARM: no verified archive for $entry; a job will download it"
+      missing+=" ${entry%%@*}"
+      status=1
+    fi
+  done
+  if [[ $mode == fetch ]]; then
+    # What `ci-burst status` shows: the owner sees a failed fetch before jobs pay for it.
+    if ((status == 0)); then
+      printf 'ok %d/%d at %s\n' "${#warm_identity[@]}" "${#warm_pins[@]}" "$(date -u +%Y-%m-%dT%H:%MZ)" >"$warm_root/.status"
+    else
+      printf 'INCOMPLETE %d/%d at %s, jobs download:%s\n' "${#warm_identity[@]}" "${#warm_pins[@]}" "$(date -u +%Y-%m-%dT%H:%MZ)" "$missing" >"$warm_root/.status"
+    fi
+    flock -u "$lock"
+    exec {lock}>&-
+  fi
+  return "$status"
+}
+
+# Usage: warm_load SLOT: after start_dind, with runner_id set.
+warm_load() {
+  local slot=$1 archive_root=$warm_root entry name id
+  warm_bun_cache=no
+  for entry in "${!warm_identity[@]}"; do
+    if [[ $entry == "${WSL_CI_WARM_IMAGE:-}" ]]; then
+      # Into the slot's outer engine, as the runner image was; its cache
+      # becomes the work volume's, and its container waits for start_runner.
+      id=$(load_image "${entry#*@}" "${warm_identity[$entry]}" slot_docker "$slot")
+      slot_docker "$slot" create --name warm --pull never "$id" /warm >/dev/null ||
+        fail "could not create the warm container in slot $slot"
+      # shellcheck disable=SC2016 # The script is bash -c's, expanded in the container.
+      slot_docker "$slot" cp warm:/cache/. - |
+        slot_docker "$slot" run --rm -i --pull never --user 0 --volume work:/home/runner/_work --entrypoint bash "$runner_id" \
+          -c 'set -e; d=/home/runner/_work/.bun-install-cache; mkdir -p "$d"; chown 1001:1001 "$d"; tar -x -C "$d"' ||
+        fail "could not load the verified Bun package cache into slot $slot"
+      warm_bun_cache=yes
+      stamp "WARM: slot $slot has the Bun package cache"
+    else
+      name=$(python3 "$WSL_CI_IMAGES" tag "$entry") || fail "invalid warm image reference: $entry"
+      id=$(load_image "${entry#*@}" "${warm_identity[$entry]}" \
+        slot_docker "$slot" exec -i dind docker --host unix:///var/run/engine/docker.sock)
+      slot_docker "$slot" exec dind docker --host unix:///var/run/engine/docker.sock tag "$id" "$name" ||
+        fail "could not name the verified image $id $name"
+      stamp "WARM: slot $slot has $name"
+    fi
+  done
+}
+
+# Usage: start_runner SLOT ENTRYPOINT [ARG...]: create the runner container,
+# put the warm image's Bun where setup-bun looks, and start it.
+# ACTIONS_RUNNER_INPUT_JITCONFIG, when set, is passed through by name.
+start_runner() {
+  local slot=$1 entrypoint=$2
+  shift 2
+  local -a environment=(--env GATE_CORES=3 --env DOCKER_HOST=unix:///var/run/engine/docker.sock)
+  [[ -z ${ACTIONS_RUNNER_INPUT_JITCONFIG:-} ]] || environment+=(--env ACTIONS_RUNNER_INPUT_JITCONFIG)
+  [[ $warm_bun_cache != yes ]] || environment+=(--env BUN_INSTALL_CACHE_DIR=/home/runner/_work/.bun-install-cache)
+  slot_docker "$slot" create --name runner --network container:dind --user 0 "${environment[@]}" \
+    --volume socket:/var/run/engine --volume work:/home/runner/_work \
+    --entrypoint "$entrypoint" --pull never "$runner_id" "$@" >/dev/null
+  if [[ $warm_bun_cache == yes ]]; then
+    slot_docker "$slot" cp warm:/home/runner/.bun - | slot_docker "$slot" cp - runner:/home/runner/ ||
+      stamp "WARM: could not place Bun in slot $slot; setup-bun downloads it"
+    slot_docker "$slot" rm warm >/dev/null || stamp "WARM: could not remove the warm container in slot $slot"
+  fi
+  slot_docker "$slot" start runner >/dev/null
+}
+
 container_process() {
   local slot=$1 container=$2 name=$3 before after running pid engine result
   before=$(slot_docker "$slot" inspect --format '{{.State.Running}} {{.State.Pid}} {{.Id}}' "$container") || return 1
@@ -280,7 +506,7 @@ verify_worker_resources() {
     [[ $path == "$cgroup" || $path == "$cgroup/"* ]] || fail 'worker escaped the capped engine cgroup'
     root=/proc/$pid/root
     for path in /mnt/c /mnt/d /usr/lib/wsl/drivers /run/WSL /run/systemd/journal/socket /run/dbus/system_bus_socket \
-      /run/wrappers/bin/pkexec /home/alex "$token_file" "$images_root"; do
+      /run/wrappers/bin/pkexec /home/alex "$token_file" "$images_root" "${warm_root:-/var/lib/$prefix/warm}"; do
       [[ ! -e $root$path && ! -L $root$path ]] || fail "host path visible from PID $pid: $path"
     done
     if grep -Eq ' - (9p|drvfs|virtiofs) ' "/proc/$pid/mountinfo"; then

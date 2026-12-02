@@ -9,7 +9,7 @@ template establishes neither synchronization nor permission to act on live syste
 
 <!-- prettier-ignore-start -->
 <!-- Source: https://github.com/atyrode/dotfiles/blob/main/modules/home/agents/engineering.md -->
-<!-- SHA256: 0bda8f004686347f7077d2f3aa18db009338bae4c72f4653c8fa5a6bbd60b6e6 -->
+<!-- SHA256: 7ae59db23271e568806d81f60aba94a453e1025b4a16ce4bfd5855587bdbc149 -->
 
 ## Common engineering contract
 
@@ -21,8 +21,10 @@ template establishes neither synchronization nor permission to act on live syste
   does not establish abandonment.
 - Surface worthwhile out-of-scope discoveries instead of ignoring them: explain
   their relevance, tradeoffs and your recommendation, then ask whether to expand
-  scope using the available question tool or a direct question. A finding is not
-  authorization to act on it; continue independent authorized work meanwhile.
+  scope through the harness's question tool. If the harness has no question
+  tool, end the reply with the question alone on a clearly marked last line.
+  A finding is not authorization to act on it; continue independent authorized
+  work meanwhile.
 - Where issues or PRs are used, reuse existing work and follow local requirements.
   For concurrent work, isolate branches/worktrees and coordinate overlapping
   ownership. Delegate substantial disjoint work when useful and available, with

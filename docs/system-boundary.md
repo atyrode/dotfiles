@@ -226,8 +226,8 @@ If the Windows Firewall prompt ever appears for PowerShell, choose **Cancel**,
 not **Allow access**, then run an elevated `atyrode apply wsl`: it removes the
 rules the prompt created and restores the managed ones.
 
-The dev-01 `myparcelle-wsl-autoscale.service` is not scheduled while the WSL
-pool is parked (its timer is not installed); with the timer, it checks about
+The dev-01 `myparcelle-wsl-autoscale.service` has no timer while the WSL pool
+is parked, so nothing runs it; with a timer defined again, it checks about
 every two minutes.
 After three consecutive observations of all four dedicated shared runners
 busy, a fresh eligible queued job can start the attested PC pool. Eligible workflow

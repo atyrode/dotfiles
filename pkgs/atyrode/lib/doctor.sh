@@ -1656,16 +1656,29 @@ doctor_provisioning() {
   fi
 }
 
-# One family's JSON for the aggregate. Findings are exit 69 with complete
-# output and are kept; only a family that could not report at all becomes
+# One family's JSON for the aggregate. Findings are exit 69, and a host identity
+# mismatch exit 65, each with complete output, and are kept; only a family that could not report at all becomes
 # null, so the aggregate stays valid JSON and `ok` still reads false.
 doctor_family_json() { # function argv...
   local out status=0
   out="$("$@")" || status=$?
-  if [[ -n "$out" && ("$status" == 0 || "$status" == "$EX_UNAVAILABLE") ]]; then
+  if [[ -n "$out" && ("$status" == 0 || "$status" == "$EX_UNAVAILABLE" || "$status" == "$EX_DATAERR") ]]; then
     printf '%s' "$out"
   else
     printf 'null'
+  fi
+}
+
+# The most severe of two exit statuses. 69 means findings with complete output;
+# any other failure (an identity mismatch, an unusable family) outranks it, so a
+# wrong-identity machine is never reported as merely incomplete.
+doctor_worse_status() { # current new
+  if (($2 == 0)); then
+    printf '%s' "$1"
+  elif (($1 == 0 || $1 == EX_UNAVAILABLE)); then
+    printf '%s' "$2"
+  else
+    printf '%s' "$1"
   fi
 }
 
@@ -1699,7 +1712,8 @@ doctor_all() {
     # output that was already printed produced `{...}null`, which is what made
     # `doctor --json` -- and everything that reads it -- fail on every host
     # with a single finding while passing on the pristine fixtures.
-    jq -nc \
+    local combined
+    combined="$(jq -nc \
       --argjson host "$(doctor_family_json doctor_host "$requested" 1)" \
       --argjson system "$(doctor_family_json doctor_system "$requested" --json)" \
       --argjson git "$(doctor_family_json doctor_git --json)" \
@@ -1709,19 +1723,29 @@ doctor_all() {
         ok:(([$host,$system,$git]|all(. != null and (.ok != false)))
           and ($tools != null and ($tools|all(.[]; (.expected|not) or .status == "ok")))),
         host:$host,system:$system,git:$git,tools:$tools,
-        provisioning:$provisioning}'
-    return
+        provisioning:$provisioning}')"
+    printf '%s\n' "$combined"
+    # The report is the same document either way; the exit status carries the
+    # verdict, ranked as in text mode: identity mismatch 65, a family that could
+    # not report 70, any other incompleteness 69.
+    jq -e '.ok' <<<"$combined" >/dev/null && return 0
+    jq -e '.host != null and .host.ok' <<<"$combined" >/dev/null || return "$EX_DATAERR"
+    jq -e '[.system,.git,.tools,.provisioning]|all(. != null)' <<<"$combined" >/dev/null || return "$EX_SOFTWARE"
+    return "$EX_UNAVAILABLE"
   fi
 
+  local rc
   for section in host system git tools provisioning; do
     printf '\n%s\n' "$section"
+    rc=0
     case "$section" in
-      host) doctor_host "$requested" 0 || status=$? ;;
-      system) doctor_system "$requested" || status=$? ;;
-      git) doctor_git || status=$? ;;
-      tools) doctor_tools || status=$? ;;
+      host) doctor_host "$requested" 0 || rc=$? ;;
+      system) doctor_system "$requested" || rc=$? ;;
+      git) doctor_git || rc=$? ;;
+      tools) doctor_tools || rc=$? ;;
       provisioning) doctor_provisioning ;;
     esac
+    status="$(doctor_worse_status "$status" "$rc")"
   done
   return "$status"
 }

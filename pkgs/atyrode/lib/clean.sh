@@ -81,26 +81,18 @@ cmd_clean() {
   [[ "$(uname -s)" != Darwin ]] || clean_macos_residue "$dry" "$assume_yes"
 }
 
-# The activation profile whose generations `apply` switches. NixOS-WSL and
-# nix-darwin own system profiles; standalone Linux owns Home Manager's profile.
-gen_platform() {
-  if [[ "$(uname -s)" == Darwin ]]; then
-    printf 'nix-darwin'
-  elif is_wsl; then
-    printf 'nixos'
-  else
-    printf 'home-manager'
-  fi
-}
-
-gen_profile() {
+# The profile whose generations `apply` switches for a registry activation:
+# the system profile for NixOS (WSL or not) and nix-darwin, Home Manager's own
+# profile for standalone Linux.
+gen_profile() { # activation
   if [[ "$test_hooks" == 1 && -n "${ATYRODE_GEN_PROFILE:-}" ]]; then
     printf '%s' "$ATYRODE_GEN_PROFILE" # pin the profile path in tests (platform-agnostic)
     return
   fi
-  case "$(gen_platform)" in
-    nix-darwin | nixos) printf '/nix/var/nix/profiles/system' ;;
+  case "$1" in
+    nix-darwin | nixos | nixos-wsl) printf '/nix/var/nix/profiles/system' ;;
     home-manager) printf '%s/nix/profiles/home-manager' "${XDG_STATE_HOME:-$HOME/.local/state}" ;;
+    *) die "$EX_SOFTWARE" "no generations profile for activation: $1" ;;
   esac
 }
 
@@ -143,21 +135,21 @@ cmd_rollback() {
     shift || true
   done
   command -v nix-env >/dev/null || die "$EX_UNAVAILABLE" "nix-env is unavailable"
-  local profile platform activation
-  profile="$(gen_profile)"
-  platform="$(gen_platform)"
-  [[ -e "$profile" ]] || die "$EX_NOINPUT" "no $platform generations profile at $profile"
-  case "$platform" in
-    nix-darwin) activation=nix-darwin ;;
-    nixos) activation=nixos ;;
-    *) activation=home-manager ;;
-  esac
+  # The registry names the activation, as `clean` reads it: the machine's
+  # kind is declared, not guessed from the kernel. A NixOS rollback runs under
+  # sudo, which drops the receipt and the environment the host is resolved
+  # from, so the host may be named on the command line.
+  local host activation profile
+  host="$(resolve_host "$requested")"
+  activation="$(jq -r '.activation' <<<"$(host_json "$host")")"
+  profile="$(gen_profile "$activation")"
+  [[ -e "$profile" ]] || die "$EX_NOINPUT" "no $activation generations profile at $profile"
 
   local listing current target
   # A failed read must not exit 1 with no diagnostic under `set -e`; the
   # refusals below are the useful output, so surface an unreadable profile.
   listing="$(nix_env -p "$profile" --list-generations 2>/dev/null)" ||
-    die "$EX_UNAVAILABLE" "cannot read the $platform generations profile at $profile"
+    die "$EX_UNAVAILABLE" "cannot read the $activation generations profile at $profile"
   current="$(awk '/\(current\)/{print $1}' <<<"$listing")"
   [[ -n "$current" ]] || die "$EX_SOFTWARE" "cannot determine the current generation"
   if [[ -n "$to" ]]; then
@@ -173,17 +165,14 @@ cmd_rollback() {
   local genpath
   genpath="$(readlink -f "$profile-$target-link" 2>/dev/null)" ||
     die "$EX_DATAERR" "cannot resolve generation $target"
-  printf 'atyrode: roll %s back from generation %s to %s\n' "$platform" "$current" "$target" >&2
+  printf 'atyrode: roll %s back from generation %s to %s\n' "$activation" "$current" "$target" >&2
 
   # The lock is held from here through the activation, so the generation the
   # report describes is the one still running when the switch begins; a dry
-  # run holds nothing, since it changes nothing. A NixOS rollback runs under
-  # sudo, which drops the receipt and the environment apply resolves the host
-  # from, so the host may be named on the command line; the operator whose
-  # Home Manager units the report labels is the account that invoked sudo.
+  # run holds nothing, since it changes nothing. The operator whose Home
+  # Manager units the report labels is the account that invoked sudo.
   [[ "$dry" == 1 ]] || activation_lock
-  local running report host operator
-  host="$(resolve_host "$requested")"
+  local running report operator
   operator="${SUDO_USER:-$(actual_user)}"
   running="$(current_generation "$activation" "$operator")" ||
     die "$EX_UNAVAILABLE" "the generation running now cannot be named, so generation $target cannot be shown safe against it"
@@ -200,14 +189,14 @@ cmd_rollback() {
   # Activating a generation is the same class of change `apply` makes, and apply
   # shows its argv: the confirm above answered "may I", the commands below answer
   # "with what".
-  if [[ "$platform" == nix-darwin ]]; then
+  if [[ "$activation" == nix-darwin ]]; then
     command -v darwin-rebuild >/dev/null || die "$EX_UNAVAILABLE" "darwin-rebuild is unavailable"
     # darwin-rebuild owns its own privilege elevation (as nh does for apply);
     # atyrode never self-elevates. Run `sudo atyrode rollback` if a setup needs it.
     run_visible darwin-rebuild --switch-generation "$target" || die "$EX_SOFTWARE" "rollback failed"
-  elif [[ "$platform" == nixos ]]; then
+  elif [[ "$activation" == nixos || "$activation" == nixos-wsl ]]; then
     [[ "$(effective_uid)" == 0 ]] ||
-      die "$EX_UNAVAILABLE" "NixOS rollback requires root; rerun this exact command with sudo"
+      die "$EX_UNAVAILABLE" "NixOS rollback requires root; rerun as: sudo atyrode rollback $host (with the same options)"
     [[ -x "$genpath/bin/switch-to-configuration" ]] ||
       die "$EX_DATAERR" "generation $target has no NixOS switch-to-configuration program"
     # Resolved rather than run through core's nix_env wrapper: an announced

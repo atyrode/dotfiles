@@ -198,7 +198,7 @@ anything. apply builds the closure here, copies it there, has the machine read
 it against its own running generation and show the disruption report, places
 the machine's secrets through clan, and only then activates -- through the
 machine's own `atyrode apply --candidate`, bound to the fingerprint just shown
--- and verifies the machine reports itself converged afterwards. Where it is
+-- and verifies afterwards that the machine still reports the host's registered identity. Where it is
 reached is the machine's own clan.core.networking.targetHost, so a deployment
 cannot be aimed somewhere the reviewed configuration does not name. What is
 deployed is the checkout named by --repo, always explicit: fleet, provision
@@ -241,8 +241,7 @@ nix-darwin, the user's on standalone Home Manager): it drops the generations the
 config no longer references, always keeping the current one and a rollback
 window (--keep / --keep-since), and collects the store. nh shows its plan and
 asks first (--yes skips the prompt, --dry-run only previews); on macOS clean
-also sweeps stale Home Manager Apps aliases. Commands reserved for later issues:
-workspace and agent.
+also sweeps stale Home Manager Apps aliases.
 windows plan reads WinGet packages, native osquery and its enrollment
 prerequisite, the reserved Tern tunnel, and pending Tern settings.
 windows apply installs exact package IDs before reconciling that tunnel through
@@ -274,6 +273,29 @@ main() {
   SOPS_AGE_KEY_FILE="$(operator_key_file)"
   local subcommand="${1:-help}"
   shift || true
+  # Known verbs answer --help in the verb position or right after an action
+  # word (`doctor --help`, `doctor git --help`, `fleet apply --help`). A flag's
+  # value is never help (`rollback --to -h`), an unknown verb still fails, and
+  # runtime has its own help.
+  case "$subcommand" in
+    apply | settings-bootstrap | changelog | apply-status | archive | clean | rollback | fleet | auth | provision | context | operator | capabilities | doctor | host | windows)
+      case "${1:-}" in
+        -h | --help)
+          usage
+          return 0
+          ;;
+        -*) ;;
+        *)
+          case "${2:-}" in
+            -h | --help)
+              usage
+              return 0
+              ;;
+          esac
+          ;;
+      esac
+      ;;
+  esac
   # A production binary must never mutate the store while a caller believes its
   # tool overrides are in effect (they are not) — refuse before dispatching.
   case "$subcommand" in
@@ -299,7 +321,6 @@ main() {
     apply-status) cmd_apply_status "$@" ;;
     archive) cmd_archive "$@" ;;
     __apply-job) run_apply_job_worker "$@" ;;
-    __converge-notice) converge_shell_notice ;;
     clean) cmd_clean "$@" ;;
     rollback) cmd_rollback "$@" ;;
     runtime) exec "$atyrode_runtime" "$@" ;;
@@ -325,7 +346,6 @@ main() {
       ;;
     host) local requested="" json=0; if [[ $# -gt 0 && "$1" != --json ]]; then requested="$1"; shift; fi; [[ "${1:-}" != --json ]] || json=1; doctor_host "$requested" "$json" ;;
     windows) [[ "${1:-}" != apply ]] || guard_production_mutation "windows apply"; cmd_windows "$@" ;;
-    workspace|agent) die "$EX_UNAVAILABLE" "$subcommand is reserved for a follow-up issue" ;;
     help|-h|--help) usage ;;
     *) die "$EX_USAGE" "unknown command: $subcommand" ;;
   esac

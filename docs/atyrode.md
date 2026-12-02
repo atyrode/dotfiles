@@ -53,8 +53,9 @@ are protected, and an owner can additionally declare
 effects, and changes outside an explicitly requested `--scope` refuse. A
 retained owner (`keep`) stays running with its update pending.
 `--expected-disruption` binds automation to a particular safe preview; it
-cannot authorize a blocked report, and `--yes` is not a bypass. Apply,
-rollback and clean hold the same activation lock.
+cannot authorize a blocked report, and `--yes` is not a bypass. Apply
+and rollback hold the same activation lock; `clean` does not, because the
+activation candidate is garbage-collector rooted.
 A NixOS-global user unit is inactive only if every
 live user manager proves it; an inaccessible manager is unknown, not evidence
 of absence. Owner-to-transport role changes refuse while the old owner remains
@@ -336,9 +337,9 @@ disk is over 85% full, naming `atyrode clean --dry-run` to review and
 `apply` converges the machine it runs on; `fleet apply` transfers an exact
 built closure and asks the target's CLI to preview its local transition. Only
 a safe report permits vars upload and fingerprint-pinned activation of that
-same candidate, and after activation the machine is asked who it is, so a
-deployment that activated the wrong closure fails there rather than exiting
-zero. The target needs no checkout. Both verbs refuse targets that must
+same candidate, and after activation the machine is asked who it is, and the run fails unless
+it reports the registered host. That check is an identity check: it does not
+compare the running generation with the deployed closure. The target needs no checkout. Both verbs refuse targets that must
 converge locally, including WSL, and name the local apply command. For a
 deployable host, the run stops before touching the machine when its vars are
 not generated (the remedy names `clan vars generate <host>`) or when it does

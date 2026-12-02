@@ -102,15 +102,71 @@ pkgs.runCommand "check-atyrode-generations"
     ! grep -qF "$ATYRODE_TEST_CANDIDATE/activate" <<<"$rollback_previous" \
       || { echo "rollback --dry-run must not activate anything: $rollback_previous" >&2; exit 1; }
 
+    # The platform comes from the host registry, not the kernel: a NixOS host
+    # that is not WSL rolls back through the system profile and refuses a
+    # non-root caller, rather than looking for a Home Manager profile that
+    # machine never had.
+    set +e
+    nixos_rollback="$(ATYRODE_HOST=dev-01 _ATYRODE_TEST_WSL=0 _ATYRODE_TEST_EUID=1000 atyrode rollback --to 2 --yes 2>&1 >/dev/null)"
+    nixos_rollback_status="$?"
+    set -e
+    grep -qF 'roll nixos back from generation 3 to 2' <<<"$nixos_rollback" \
+      || { echo "a non-WSL NixOS host must roll back as nixos: $nixos_rollback" >&2; exit 1; }
+    grep -qF 'NixOS rollback requires root' <<<"$nixos_rollback" \
+      || { echo "a non-WSL NixOS host must take the NixOS rollback path: $nixos_rollback" >&2; exit 1; }
+    test "$nixos_rollback_status" = 69 \
+      || { echo "non-root NixOS rollback must be unavailable (exit $nixos_rollback_status)" >&2; exit 1; }
+
+    # Every verb answers --help, including doctor and its families.
+    for help_verb in apply clean rollback doctor "doctor host" "doctor system" "doctor git" "doctor tools" "doctor provisioning" fleet provision windows context changelog; do
+      # shellcheck disable=SC2086
+      atyrode $help_verb --help >/dev/null 2>&1 \
+        || { echo "atyrode $help_verb --help must exit 0" >&2; exit 1; }
+    done
+
+    # doctor keeps the most severe status across families: a host mismatch (65)
+    # is not overwritten by later findings (69), and --json carries the verdict
+    # in its exit status as well as in the document.
+    set +e
+    atyrode doctor dev-01 >/dev/null 2>&1
+    doctor_mismatch_status="$?"
+    atyrode doctor dev-01 --json >"$TMPDIR/doctor.json" 2>/dev/null
+    doctor_mismatch_json_status="$?"
+    set -e
+    test "$doctor_mismatch_status" = 65 \
+      || { echo "doctor must keep the host mismatch status (exit $doctor_mismatch_status)" >&2; exit 1; }
+    test "$doctor_mismatch_json_status" = 65 \
+      || { echo "doctor --json must exit with the verdict (exit $doctor_mismatch_json_status)" >&2; exit 1; }
+    jq -e '.ok == false' "$TMPDIR/doctor.json" >/dev/null
+
+    # A family that cannot report makes --json exit 70, as text mode does.
+    set +e
+    _ATYRODE_TEST_SYSTEM_FIXTURE="$TMPDIR/no-such-fixture" atyrode doctor --json >"$TMPDIR/doctor-null.json" 2>/dev/null
+    doctor_null_status="$?"
+    set -e
+    test "$doctor_null_status" = 70 \
+      || { echo "doctor --json with an unreportable family must exit 70 (exit $doctor_null_status)" >&2; exit 1; }
+    jq -e '.system == null and .ok == false' "$TMPDIR/doctor-null.json" >/dev/null
+
+    # --help is for known verbs only, and never swallows an option's value.
+    set +e
+    atyrode doctr --help >/dev/null 2>&1
+    unknown_help_status="$?"
+    atyrode rollback --to -h >/dev/null 2>&1
+    option_value_status="$?"
+    set -e
+    test "$unknown_help_status" = 64 \
+      || { echo "an unknown verb must still exit 64 with --help (exit $unknown_help_status)" >&2; exit 1; }
+    test "$option_value_status" = 64 \
+      || { echo "rollback --to -h must refuse -h as a generation, not print help (exit $option_value_status)" >&2; exit 1; }
+
     # A real rollback re-runs activation, which is the same class of change
     # apply makes -- and apply shows its argv. The dry run above deliberately
     # activates nothing, so it can prove the refusal but never this.
     #
-    # Linux only, because the generation profile a rollback activates is chosen
-    # from the real `uname`: this fixture pins the profile path but not the
-    # platform, and on Darwin the same command correctly resolves to
-    # darwin-rebuild and refuses without one. The branch it does exercise is
-    # the one standalone Linux actually rolls back through.
+    # Linux only, because the fixture host's registry activation is standalone
+    # Home Manager, whose activate script is the branch this exercises; on
+    # Darwin the same command would need darwin-rebuild.
     ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
       rollback_real="$(atyrode rollback --to 2 --yes 2>&1 >/dev/null)"
       grep -qF "$ATYRODE_TEST_CANDIDATE/activate" <<<"$rollback_real" \

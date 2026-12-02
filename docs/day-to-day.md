@@ -79,7 +79,10 @@ boundary (login shell, Nix policy, container engine, and on macOS the residue
 of an interrupted Nix installation), Git authentication and signing, the tools
 a capability promises, the provisioning surfaces this machine declares, and
 the generated agent context. Exit 69 means a family is incomplete, and every
-incomplete row carries the command that clears it.
+incomplete row carries the command that clears it. A more severe status wins
+over 69: 65 when the machine is not the registered host, 70 when a family could
+not report at all. `doctor --json` prints the same document and exits with the
+same status (0 when ok), so a script can rely on the exit code alone.
 
 `atyrode apply` runs the provisioning review as its last step, so a surface
 that is not configured is offered rather than merely reported.

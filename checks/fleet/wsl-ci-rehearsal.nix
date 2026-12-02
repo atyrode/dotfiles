@@ -212,6 +212,7 @@ pkgs.testers.runNixOSTest {
             fixture_dir=${./wsl-ci-job-fixture}
             steps_file=${./wsl-ci-job-steps.sh}
             make_image=${./wsl-ci-make-warm-image.py}
+            leak_probe=${pkgs.writeText "wsl-ci-rehearsal-copy-up-probe" "clean\n"}
             bun_zip_sha256=bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c
             log_dir=${logDir}
             ${builtins.readFile ./wsl-ci-rehearsal-jobs.sh}

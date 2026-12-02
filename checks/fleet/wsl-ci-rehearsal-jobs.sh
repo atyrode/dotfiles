@@ -162,6 +162,86 @@ exec setpriv --reuid=1001 --regid=1001 --init-groups env HOME=/home/runner PATH=
   printf 'CLEAN: every archive on the host still verifies against its pin\n'
 }
 
+# The test guest overlays a pre-boot read-only store with its writable tmpfs.
+# Only the upper layer can acquire a secret created by this running guest.
+store_upperdir() {
+  local options lower upper
+  # Stage 2 can bind the same overlay read-only over itself. The kernel
+  # reports its layers by their original names in the initrd's /sysroot.
+  [[ $(findmnt -rnR -M /nix/store -o TARGET | sort -u) == /nix/store ]] || return 1
+  options=$(findmnt -rn -M /nix/store -o FSTYPE,FS-OPTIONS | sort -u) || return 1
+  [[ $options == 'overlay '* && $options != *$'\n'* ]] || return 1
+  lower=$(tr ',' '\n' <<<"${options#overlay }" | sed -n 's/^lowerdir=//p')
+  upper=$(tr ',' '\n' <<<"${options#overlay }" | sed -n 's/^upperdir=//p')
+  lower=${lower#/sysroot}
+  upper=${upper#/sysroot}
+  [[ $lower == /nix/.ro-store && $upper == /nix/.rw-store/* && $(realpath -e -- "$upper") == "$upper" ]] || return 1
+  findmnt -rn -M "$lower" -t virtiofs -O ro >/dev/null || return 1
+  [[ $(findmnt -rn -T "$upper" -t tmpfs -O rw -o TARGET) == /nix/.rw-store ]] || return 1
+  printf '%s\n' "$upper"
+}
+
+# Return 0 for a match, 1 for a clean scan, 2 for an incomplete scan.
+# Read the pattern from its file; neither process arguments nor output name the token.
+credential_found() {
+  local pattern=$1 hits
+  shift
+  hits=$(find "$@" -type f ! -path "$pattern" -exec bash -c '
+    pattern=$1; shift
+    for path do
+      # /run contains transient journal stream records. Scan an open file,
+      # not a stale name; ignore only a vanished entry in a searchable parent.
+      if ! { exec {fd}<"$path"; } 2>/dev/null; then
+        [[ ! -e $path && ! -L $path && -x ${path%/*} ]] || exit 2
+        continue
+      fi
+      status=0
+      grep -qFf "$pattern" <&"$fd" || status=$?
+      exec {fd}<&-
+      case $status in 0) echo found ;; 1) ;; *) exit 2 ;; esac
+    done
+  ' bash "$pattern" {} +) || return 2
+  [[ -n $hits ]]
+}
+
+check_credential_locations() {
+  local tokenfile=$1 upper control status
+  local -a pipe_status
+  upper=$(store_upperdir) || fail 'cannot establish the writable and immutable layers of the guest Nix store'
+  # A harmless write to a dedicated store fixture must be found in the upper
+  # layer; restore the pre-boot bytes before checking for the bogus credential.
+  control=$(mktemp)
+  printf 'guest copy-up control %s\n' "$RANDOM$RANDOM" >"$control"
+  # Like the Nix daemon, write through the overlay only in a private mount
+  # namespace; never change the guest's normal read-only store view.
+  (
+    export -f credential_found
+    unshare --mount --propagation private -- bash -es -- "$control" "$leak_probe" "$upper" <<'PROBE'
+mount --bind /nix/store /nix/store
+mount -o remount,bind,rw /nix/store
+cat "$1" >"$2"
+status=0; credential_found "$1" "$3" || status=$?
+cat "/nix/.ro-store/${2#/nix/store/}" >"$2"
+exit "$status"
+PROBE
+  ) || fail 'the writable store scan missed its copy-up control or did not finish'
+  rm -f -- "$control"
+
+  status=0
+  credential_found "$tokenfile" "$upper" /var/lib /run /etc /root /home /tmp /var/tmp || status=$?
+  case $status in
+    0) fail 'the registry token was found outside its secret file' ;;
+    1) ;;
+    *) fail 'could not complete the writable-file credential scan' ;;
+  esac
+  if journalctl -b --no-pager | grep -Ff "$tokenfile" >/dev/null; then
+    fail 'the registry token is in the journal'
+  else
+    pipe_status=("${PIPESTATUS[@]}")
+    [[ ${pipe_status[0]} == 0 && ${pipe_status[1]} == 1 ]] || fail 'could not complete the journal credential scan'
+  fi
+}
+
 # The credential path on the real pin and the real registry: a bogus token is
 # refused by ghcr.io (fail closed, plain message); a fetch killed while it holds
 # its auth file leaves it only until the next fetch; and the token is nowhere
@@ -212,12 +292,7 @@ credential_checks() {
   [[ ! -e $parent/a.999999.dead ]] || fail 'a dead fetch directory survived ci-burst off'
   out=$(ci-burst warm 2>&1) || :
   [[ -z $(find "$parent" -mindepth 1 -print -quit 2>/dev/null) ]] || fail 'something survived the next fetch'
-  # The token is nowhere except its secret file.
-  if grep -rlF --exclude-dir=secrets -- "$token" /var/lib /run /etc /root /home /tmp /var/tmp 2>/dev/null | grep .; then
-    fail 'the registry token was found outside its secret file'
-  fi
-  if journalctl -b --no-pager 2>/dev/null | grep -qF -- "$token"; then fail 'the registry token is in the journal'; fi
-  if timeout 600 grep -rlF -- "$token" /nix/store 2>/dev/null | grep .; then fail 'the registry token is in the Nix store'; fi
+  check_credential_locations "$tokenfile"
   printf '%s\n' 'CREDENTIAL: refused by the registry with its message; a killed fetch leaves no credential file (it is only a deleted descriptor); the token is only in its secret file'
   rm -f "$tokenfile"
 }

@@ -207,6 +207,7 @@ pkgs.testers.runNixOSTest {
             slot_bytes=${toString slotBytes}
             control_bytes=${toString controlBytes}
             images_py=${../../modules/nixos/myparcelle-ci-wsl-images.py}
+            engine_stop_py=${../../modules/nixos/myparcelle-ci-wsl-engine-stop.py}
             slots_lib=${../../modules/nixos/myparcelle-ci-wsl-slots.sh}
             runner_image=${images.runnerImage}
             dind_image=${images.dindImage}
@@ -770,11 +771,35 @@ pkgs.testers.runNixOSTest {
 
 
       def engine_receipt(n, expected):
-          unit = f"myparcelle-ci-wsl-engine@{n}.service"
-          rc, evidence = wsl.execute(f"python3 ${../../modules/nixos/myparcelle-ci-wsl-engine-stop.py} {unit} 2>&1")
+          rc, evidence = wsl.execute(f"wsl-ci-rehearsal engine-receipt {n} 2>&1")
           print(f"ENGINE RECEIPT (exit {rc}): {evidence.strip()}")
           assert rc == expected, evidence
           return evidence
+
+      def stop_tools_preflight():
+          # Use the driver's real root shell and alex's login/PTTY before the
+          # long attestation. Helpers own their private dependencies (Python,
+          # Docker, jq); none needs to be added to the guest's global PATH.
+          print(wsl.succeed("""set -e
+              for tool in wsl-ci-rehearsal ci-burst systemctl systemd-run mkdir rmdir rm cat sleep kill sh mount unshare runuser awk date flock xargs nft setpriv ss grep curl; do
+                  command -v "$tool"
+              done
+              runuser -l alex -c "script -qec 'sudo -n ci-burst status' /dev/null"
+          """))
+          assert "MainPID=0 ControlPID=0" in engine_receipt(1, 0)
+          rc, text = wsl.execute("""unshare -m --propagation private sh -ec 'mount -t tmpfs none /sys/fs/cgroup; wsl-ci-rehearsal engine-receipt 1' 2>&1""")
+          print(f"ENGINE RECEIPT (hidden hierarchy, exit {rc}): {text.strip()}")
+          assert rc == 2 and "teardown observation unavailable" in text and "cgroup.controllers" in text
+          rc, text = wsl.execute("wsl-ci-rehearsal stop-observe 1")
+          assert rc == 1 and text.strip() == "container ID unavailable", (rc, text)
+          unit = "myparcelle-ci-wsl-engine@3.service"
+          group = wsl.succeed(f"systemctl show -p ControlGroup --value {unit}").strip()
+          assert not group or group.endswith("/" + unit), group
+          wsl.fail(f"systemctl is-active --quiet {unit}")
+          wsl.fail("test -s /var/lib/myparcelle-ci-wsl/control/registration-1")
+          wsl.succeed("ss -Hnte state established >/dev/null")
+          assert "pool_down" in pool_counters()
+          assert status_lines()[0] == OFF
 
       def stop_classification():
           # Public off, in one isolated guest: slot 1 already stopped, 2 a real
@@ -1332,6 +1357,8 @@ pkgs.testers.runNixOSTest {
       win.wait_for_unit("wsl-rehearsal-windows-canary.service")
       wsl.wait_for_unit("multi-user.target")
       wsl.wait_for_unit("wsl-rehearsal-osrelease.service")
+      if "auto" in SCENARIOS:
+          stop_tools_preflight()
       wsl.succeed("grep -q microsoft /run/wsl-rehearsal-osrelease")
       # The host /proc carries no file overmount (the engines must mount procfs).
       wsl.fail("findmnt -rn -o TARGET | grep -qx /proc/sys/kernel/osrelease")

@@ -108,6 +108,11 @@ case ${1:-} in
     # The job network, as the attestation's own containers use it.
     docker --host "$host" network create --ipv6=false work >/dev/null
     ;;
+  engine-receipt)
+    slot=${2:?}
+    [[ $slot =~ ^[1-3]$ ]]
+    exec python3 "$engine_stop_py" "myparcelle-ci-wsl-engine@$slot.service"
+    ;;
   stop-observe)
     # Identity belongs to the exact docker run, not to whichever container ps lists.
     slot=${2:?}
@@ -233,7 +238,7 @@ case ${1:-} in
     systemctl daemon-reload
     ;;
   *)
-    echo 'usage: wsl-ci-rehearsal release-slot N | block-443 SECONDS UID... | unblock-443 | block-443-between LOG START END TIMEOUT UID... | slot-engine N | slot-run N COMMAND | stop-load N COMMAND | stop-observe N | blackhole on|off | stop-sampler | hold-lock SECONDS | plant-registration N | dummy-slots on|off | prepare | job before|after|clean' >&2
+    echo 'usage: wsl-ci-rehearsal release-slot N | block-443 SECONDS UID... | unblock-443 | block-443-between LOG START END TIMEOUT UID... | slot-engine N | engine-receipt N | slot-run N COMMAND | stop-load N COMMAND | stop-observe N | blackhole on|off | stop-sampler | hold-lock SECONDS | plant-registration N | dummy-slots on|off | prepare | job before|after|clean' >&2
     exit 64
     ;;
 esac

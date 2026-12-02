@@ -162,6 +162,56 @@ register its public half
 (`sudo "$openssl" pkey -in /var/lib/fleet-status/signing-key -pubout -outform DER | tail -c 32 | base64`)
 under a new key id.
 
+### State backup on dev-01
+
+[`modules/nixos/dev-01-state-backup.nix`](../modules/nixos/dev-01-state-backup.nix)
+backs up, hourly, what a rebuild cannot recreate to a dedicated bucket through
+nixpkgs' `services.restic.backups.dev-01-state`: the SSH host key, the Tern
+workspace state and native host key, ACME and Caddy state, the fleet-status
+signing key, systemd's `credential.secret` with the sealed production dumps it
+opens, `sqlite3 .backup` snapshots of the OMP and Mnemopi databases (never the
+live files), and the hand-placed credentials (`~/.ssh`, the Cloudflare Access
+token, the myParcelle env files, the CI runner tokens). Tool logins, caches
+and sessions are out; the [session archive](agent-tools.md) covers sessions.
+`ci-01` has no state worth a backup: its host key is minted again at
+install, as for any rebuilt machine.
+
+The backup credential cannot delete. Cellar has no per-key scopes, but it
+enforces S3 bucket policies naming a second add-on, so the bucket is owned by
+the existing add-on and written by a second, dedicated one. The jobs never run
+`forget`, `prune`, `unlock` or `init`, and use `--no-lock`, so nothing they do
+needs delete. One-time operator setup, with the owning add-on's credentials:
+
+1. Create the add-on that will write the backup, and note its `Real ID`
+   (`clever addon list --format json`, `realId`).
+2. Create the bucket `tyrode-dev-01-state` with versioning, so an overwritten
+   object keeps its earlier version: `aws s3api create-bucket`, then
+   `put-bucket-versioning --versioning-configuration Status=Enabled`.
+3. Apply this policy, with that ID:
+   `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam:::user/cellar_<ID>"},"Action":["s3:ListBucket","s3:GetBucketLocation"],"Resource":"arn:aws:s3:::tyrode-dev-01-state"},{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam:::user/cellar_<ID>"},"Action":["s3:GetObject","s3:PutObject"],"Resource":"arn:aws:s3:::tyrode-dev-01-state/*"}]}`
+4. `clan vars generate dev-01` and paste that add-on's
+   `clever addon env <add-on> --format json`, apply, then once on dev-01:
+   `sudo restic-dev-01-state init`.
+
+Operating it: `systemctl list-timers restic-backups-dev-01-state` and
+`journalctl -u restic-backups-dev-01-state` show the hourly run; a weekly
+`restic-check-dev-01-state` runs `restic check` over a tenth of the pack data.
+The repository is never pruned: it is a few hundred megabytes plus small
+deltas. Restore drill, quarterly and after any change here, one file into a
+scratch directory:
+
+```sh
+sudo restic-dev-01-state restore latest --target /tmp/restore \
+  --include /var/lib/fleet-status/signing-key
+sudo cmp /tmp/restore/var/lib/fleet-status/signing-key /var/lib/fleet-status/signing-key
+sudo rm -rf /tmp/restore
+```
+
+On a rebuilt machine, restore the host key, `credential.secret`, the workspace
+directories and the signing key the same way (`--target /`) before the first
+apply, with the password from `clan vars get dev-01 dev-01-state-backup/password`.
+A restored database snapshot is `/var/lib/dev-01-state-backup/sqlite/<name>.db`.
+
 The parcel development edge serves `myparcelle.tyrode.dev` from port 4173
 and `auth.myparcelle.tyrode.dev` from port 8082. Caddy owns TLS; the
 application checkout owns the development runtime and identity database.

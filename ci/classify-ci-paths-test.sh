@@ -60,7 +60,7 @@ assert_scenarios() {
   fi
 }
 
-all='["cold,warm,held","fetch-retry","slot2-fault","auto,autofail","bandwidth","no-interop"]'
+all='["cold,warm,held","fetch-retry","slot2-fault","auto,autofail","bandwidth","no-interop","jobs"]'
 isolation='["cold,warm,held","slot2-fault","auto,autofail"]'
 assert_scenarios "$all" modules/nixos/myparcelle-ci-wsl.nix
 assert_scenarios "$all" modules/nixos/myparcelle-ci-wsl-control.sh
@@ -81,11 +81,11 @@ assert_scenarios "$all" modules/nixos/myparcelle-ci-wsl-probe.sh modules/nixos/m
 assert_scenarios "$isolation" modules/nixos/myparcelle-ci-wsl-attest.sh
 assert_scenarios "$isolation" modules/nixos/myparcelle-ci-wsl-probe.sh modules/nixos/myparcelle-ci-wsl-canary.py
 assert_scenarios "$isolation" modules/nixos/myparcelle-ci-wsl-hold.sh docs/hosts.md
-assert_scenarios '["cold,warm,held","fetch-retry","slot2-fault","auto,autofail"]' modules/nixos/myparcelle-ci-wsl-slots.sh
-assert_scenarios '["cold,warm,held","fetch-retry","bandwidth"]' modules/nixos/myparcelle-ci-wsl-images.py
+assert_scenarios '["cold,warm,held","fetch-retry","slot2-fault","auto,autofail","jobs"]' modules/nixos/myparcelle-ci-wsl-slots.sh
+assert_scenarios '["cold,warm,held","fetch-retry","bandwidth","jobs"]' modules/nixos/myparcelle-ci-wsl-images.py
 assert_scenarios '["cold,warm,held","slot2-fault","auto,autofail","no-interop"]' modules/nixos/myparcelle-ci-wsl-auto.sh
 assert_scenarios '["auto,autofail","bandwidth","no-interop"]' modules/nixos/myparcelle-ci-wsl-report.sh
-assert_scenarios '["cold,warm,held","fetch-retry","slot2-fault","auto,autofail","bandwidth","no-interop"]' \
+assert_scenarios '["cold,warm,held","fetch-retry","slot2-fault","auto,autofail","bandwidth","no-interop","jobs"]' \
   modules/nixos/myparcelle-ci-wsl-slots.sh modules/nixos/myparcelle-ci-wsl-report.sh
 assert_scenarios "$all" vars/per-machine/ci-01/wireguard-network-fleet/prefix/secret
 assert_scenarios "$isolation" pkgs/atyrode/lib/apply.sh

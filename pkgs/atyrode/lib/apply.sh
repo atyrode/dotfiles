@@ -771,7 +771,7 @@ apply_config() {
   # inferred from an exit code that cannot tell a refused sudo from a failed
   # activation script.
   local profile_link profile_before profile_after
-  profile_link="$(gen_profile)"
+  profile_link="$(gen_profile "$activation")"
   profile_before="$(readlink "$profile_link" 2>/dev/null || true)"
   activate_closure "$activation" "$candidate" "$nh_locale" "$nh_command" >&"$activation_output" || {
     profile_after="$(readlink "$profile_link" 2>/dev/null || true)"

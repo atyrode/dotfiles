@@ -58,7 +58,7 @@ current_generation() { # activation user
         readlink -f "$gcroot"
         return 0
       fi
-      profile="$(gen_profile)"
+      profile="$(gen_profile "$1")"
       [[ ! -e "$profile" ]] || {
         printf 'atyrode: %s exists but %s does not, so the generation Home Manager would switch from cannot be named\n' \
           "$profile" "$gcroot" >&2
@@ -126,7 +126,7 @@ activation_lock() {
     exec {activation_lock_fd}<"$activation_lock_file" ||
       die "$EX_UNAVAILABLE" "cannot open the activation lock $activation_lock_file"
     "$atyrode_disruption" --hold-lock-fd "$activation_lock_fd" --lock-file "$activation_lock_file" ||
-      die "$EX_UNAVAILABLE" "another activation holds $activation_lock_file (an apply, rollback or clean is in progress); let it finish, or inspect it with: atyrode apply-status"
+      die "$EX_UNAVAILABLE" "another activation holds $activation_lock_file (an apply or rollback is in progress); let it finish, or inspect it with: atyrode apply-status"
   fi
   export ATYRODE_ACTIVATION_LOCK_FD="$activation_lock_fd"
 }

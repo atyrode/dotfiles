@@ -170,7 +170,7 @@ cmd_fleet() {
       "Preview what activating it does to $host's services" \
       "Place $host's secrets through clan" \
       "Activate the inspected closure on $host" \
-      "Verify $host reports itself converged"
+      "Verify $host reports its registered identity"
   fi
 
   step_begin "Check $host's vars are generated and readable"
@@ -291,8 +291,8 @@ cmd_fleet() {
   fi
   step_ok
 
-  step_begin "Verify $host reports itself converged"
-  step_why "a deployment that activated the wrong generation still exits zero"
+  step_begin "Verify $host reports its registered identity"
+  step_why "the machine is asked who it is; this does not compare the running generation with the closure"
   if ! fleet_ssh_visible -o BatchMode=yes -o StrictHostKeyChecking=yes "$target" \
     atyrode doctor host --json |
     jq -e --arg host "$host" '.ok == true and .host == $host' >/dev/null; then

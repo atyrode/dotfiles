@@ -6,7 +6,7 @@ planned generation into the JSON document `atyrode apply --preview-json` emits:
 supplies with `--host`, `--system`, and `--revision`, a duration-free `status`,
 package changes grouped as `added`, `updated`, and `removed` (each with its
 granular `changeKind`, versions, and size delta), the store-path, closure-size,
-and generation facts nh reports, the `disruption` block, and a `technical`
+and generation facts nh reports, and a `technical`
 report stripped of spinner frames and terminal controls. `nh` does not expose
 this report as JSON, which is the only reason this package exists; unknown
 package status lines fail closed rather than dropping a change.

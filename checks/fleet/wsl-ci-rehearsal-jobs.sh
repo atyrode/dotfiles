@@ -181,8 +181,19 @@ store_upperdir() {
   printf '%s\n' "$upper"
 }
 
+# Only the scanner's dedicated completion status can attest a clean scan.
+require_clean_credential_files() {
+  local status=0
+  python3 "$leak_scan" "$@" || status=$?
+  case $status in
+    0) fail 'the registry token was found outside its secret file' ;;
+    3) ;;
+    *) fail 'could not complete the writable-file credential scan' ;;
+  esac
+}
+
 check_credential_locations() {
-  local tokenfile=$1 upper control status
+  local tokenfile=$1 upper control
   local -a pipe_status
   upper=$(store_upperdir) || fail 'cannot establish the writable and immutable layers of the guest Nix store'
   # A harmless write to a dedicated store fixture must be found in the upper
@@ -201,13 +212,7 @@ exit "$status"
 PROBE
   rm -f -- "$control"
 
-  status=0
-  python3 "$leak_scan" "$tokenfile" "$upper" /var/lib /run /etc /root /home /tmp /var/tmp || status=$?
-  case $status in
-    0) fail 'the registry token was found outside its secret file' ;;
-    1) ;;
-    *) fail 'could not complete the writable-file credential scan' ;;
-  esac
+  require_clean_credential_files "$tokenfile" "$upper" /var/lib /run /etc /root /home /tmp /var/tmp
   if journalctl -b --no-pager | grep -Ff "$tokenfile" >/dev/null; then
     fail 'the registry token is in the journal'
   else

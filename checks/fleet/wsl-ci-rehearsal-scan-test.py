@@ -4,6 +4,7 @@ import errno
 import io
 import os
 import runpy
+import subprocess
 import sys
 import tempfile
 from contextlib import redirect_stderr
@@ -44,7 +45,7 @@ with tempfile.TemporaryDirectory() as temp:
         assert result(tree) == (0, ""), "parent vanished; scan missed a later sibling's cross-chunk match"
     assert not vanishing.exists()
     sibling.write_bytes(b"clean")
-    assert result(tree) == (1, "")
+    assert result(tree) == (3, "")
 
     def deny_open(name, *args, **kwargs):
         if name == "sibling":
@@ -56,6 +57,38 @@ with tempfile.TemporaryDirectory() as temp:
     with patch.object(os, "read", side_effect=OSError(errno.EIO, "private detail")):
         assert result(tree) == (2, f"Credential scan incomplete: root 1, read, errno {errno.EIO}\n")
     assert result(tree, root / "missing") == (2, f"Credential scan incomplete: root 2, open root, errno {errno.ENOENT}\n")
+    # Exercise the actual shell caller and a fresh interpreter, not just
+    # scan(). A traversal failure before a later leaking root must not pass.
+    environment = os.environ.copy()
+    for key in ("images_py", "slots_lib", "runner_image", "dind_image", "service_images", "fixture_dir",
+                "steps_file", "make_image", "leak_probe", "bun_zip_sha256", "log_dir"):
+        environment[key] = "test"
+    environment["leak_scan"] = os.path.abspath(sys.argv[1])
+    command = ["bash", "-ec", 'source "$1"; shift; fail() { echo "$*" >&2; exit 1; }; require_clean_credential_files "$@"',
+               "bash", os.path.abspath(sys.argv[2]), str(pattern), str(tree)]
+    assert subprocess.run(command, env=environment, capture_output=True).returncode == 0
+    later = root / "later"
+    later.mkdir()
+    (later / "private-name").write_bytes(marker)
+    command.append(str(later))
+    match = subprocess.run(command, env=environment, capture_output=True)
+    assert match.returncode != 0 and b"was found outside" in match.stderr
+    hook = root / "hook"
+    hook.mkdir()
+    (hook / "sitecustomize.py").write_text(
+        "import os, sys\n"
+        "def interrupt(event, args):\n"
+        "    if event == 'os.scandir':\n"
+        "        if os.environ.get('ABRUPT_EXIT'): os._exit(1)\n"
+        "        raise RuntimeError('private-error-detail')\n"
+        "sys.addaudithook(interrupt)\n"
+    )
+    interrupted = subprocess.run(command, env={**environment, "PYTHONPATH": str(hook)}, capture_output=True)
+    assert interrupted.returncode != 0 and b"could not complete" in interrupted.stderr
+    assert b"private-error-detail" not in interrupted.stderr and b"Traceback" not in interrupted.stderr
+    assert b"found outside" not in interrupted.stderr and marker not in interrupted.stderr
+    abrupt = subprocess.run(command, env={**environment, "PYTHONPATH": str(hook), "ABRUPT_EXIT": "1"}, capture_output=True)
+    assert abrupt.returncode != 0 and b"could not complete" in abrupt.stderr
     pattern.write_bytes(b"\n")
     assert result(tree) == (2, f"Credential scan incomplete: pattern, invalid pattern, errno {errno.EINVAL}\n")
 

@@ -1,6 +1,6 @@
 """Look for a runtime credential in regular files of the rehearsal guest.
 
-Exit 0 for a match, 1 for a clean, complete scan, 2 for an incomplete scan.
+Exit 0 for a match, 3 for a clean, complete scan; all other statuses are fatal.
 Never print file contents, the pattern, or a descendant's name.
 """
 
@@ -84,7 +84,7 @@ def scan(pattern_path, roots):
                 inputs.append((label, root, fd))
             for label, root, fd in inputs:
                 found |= walk(fd, root, pattern_path, pattern)
-        return 0 if found else 1
+        return 0 if found else 3
     except ScanError as exc:
         phase, code = exc.args
         print(f"Credential scan incomplete: {label}, {phase}, errno {code}", file=sys.stderr)
@@ -92,4 +92,11 @@ def scan(pattern_path, roots):
 
 
 if __name__ == "__main__":
-    sys.exit(scan(sys.argv[1], sys.argv[2:]))
+    try:
+        status = scan(sys.argv[1], sys.argv[2:])
+    except Exception:
+        # An interpreter/descriptor cleanup failure is not a clean verdict.
+        # Exception messages and tracebacks may contain sensitive filenames.
+        print("Credential scan incomplete: unexpected scanner failure", file=sys.stderr)
+        status = 2
+    sys.exit(status)

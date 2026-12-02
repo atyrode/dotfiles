@@ -232,7 +232,7 @@ pkgs.runCommand "check-wsl-ci-attest"
     bash ${./wsl-ci-auth-test.sh} ${../../modules/nixos/myparcelle-ci-wsl-slots.sh} \
       ${../../modules/nixos/myparcelle-ci-wsl-images.py} ${pkgs.lib.getExe pkgs.distribution} \
       ${pkgs.apacheHttpd}/bin/htpasswd ${pkgs.lib.getExe pkgs.skopeo}
-    python3 ${./wsl-ci-rehearsal-scan-test.py} ${./wsl-ci-rehearsal-scan.py}
+    python3 ${./wsl-ci-rehearsal-scan-test.py} ${./wsl-ci-rehearsal-scan.py} ${./wsl-ci-rehearsal-jobs.sh}
     # What Bun verifies and what it trusts, with the real binary.
     HOME=$TMPDIR python3 ${./wsl-ci-bun-integrity-test.py} ${pkgs.lib.getExe pkgs.bun}
     # The warm unit exists, restarts with its pins, and the manager exports them.

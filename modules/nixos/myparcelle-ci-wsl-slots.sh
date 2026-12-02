@@ -139,15 +139,15 @@ fetch_attempt() {
 # Keep the three owned paths in the scope of the EXIT trap, not in the body
 # that returns to it. Never sweep the shared download root on cancellation.
 fetch_image() (
-  local auth_dir= work= share=
-  trap 'trap "" TERM INT; rm -rf -- ${share:+"$share"} ${work:+"$work"} ${auth_dir:+"$auth_dir"}' EXIT
+  local auth_dir='' work='' share=''
+  trap 'trap "" TERM INT; if [[ -d $work ]]; then find "$work" -type d -exec chmod u+w {} +; fi; rm -rf -- ${share:+"$share"} ${work:+"$work"} ${auth_dir:+"$auth_dir"}' EXIT
   trap 'exit 143' TERM
   trap 'exit 130' INT
   fetch_image_body "$@"
 )
 
 fetch_image_body() {
-  local reference=$1 repository pin attempt status=0 authfile= interrupted=
+  local reference=$1 repository pin attempt status=0 authfile='' interrupted=''
   local -a delays=(10 30 60)
   read -r repository pin <<<"$(python3 "$WSL_CI_IMAGES" reference "$reference")"
   [[ -n $pin ]] || fail "invalid pinned image reference: $reference"
@@ -209,8 +209,13 @@ fetch_image_body() {
   }
   find "$work/oci" -mindepth 1 \( -type f -exec chmod 0444 {} + \) -o \( -type d -exec chmod 0555 {} + \) ||
     fail "could not seal the archive for $reference"
-  chmod 0555 "$work/oci" || fail "could not seal the archive for $reference"
-  mv -T -- "$work/oci" "$(image_archive "$pin")" || fail "could not place the archive for $reference"
+  # A cross-directory rename needs write permission on the moved directory
+  # (its ".." changes). Finish the rename and final seal together on TERM.
+  (
+    trap '' TERM INT
+    archive=$(image_archive "$pin")
+    mv -T -- "$work/oci" "$archive" && chmod 0555 "$archive"
+  ) || fail "could not place and seal the archive for $reference"
   rm -rf -- "$work" || return $?
   work=
   sync "${archive_root:-$images_root}"

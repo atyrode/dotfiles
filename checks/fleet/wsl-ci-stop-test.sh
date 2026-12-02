@@ -330,7 +330,9 @@ wait "$probe"
 # its preflight): the real function, with its collaborators stubbed.
 exec 8>&- # section 6 left the registration lock open; attest_reserve takes it itself
 # shellcheck disable=SC1090
-source <(sed -n '/^attest_reserve() {/,/^}/p' "$control")
+source <(sed -n '/^attest_reserve() {/,/^}/p;/^fence_warm_fetch() {/,/^}/p' "$control")
+# shellcheck disable=SC2034 # Read by the sourced warm fence.
+warm_root=$store_dir/warm
 # shellcheck disable=SC2329 # Called by attest_reserve.
 attest_caller() { :; }
 # shellcheck disable=SC2329

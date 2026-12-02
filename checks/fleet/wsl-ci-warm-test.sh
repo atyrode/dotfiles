@@ -349,6 +349,7 @@ warm_race() {
       # Off runs after the first real attempt failed, while the fetch still
       # holds its lock. Neither a proof nor a new start may repurpose that UID.
       sleep() {
+        # shellcheck disable=SC2154 # cut_for_stop sets the handoff mode.
         (cut_for_stop plain && turn_off "$stop_lock_mode") || fail 'stop failed during ordinary warm'
         (attest_reserve attest-reserve fixture-generation absent) >"$root/fake/attest" 2>&1 || :
         (turn_on) >"$root/fake/on" 2>&1 || :

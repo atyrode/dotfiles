@@ -8,7 +8,6 @@
   fleet-reporter,
   home-manager,
   nix-homebrew,
-  nixos-facter-modules,
   nixos-wsl,
   sops-nix,
   homebrew-core,
@@ -199,7 +198,6 @@ let
       };
       imports = [
         disko.nixosModules.disko
-        nixos-facter-modules.nixosModules.facter
         sops-nix.nixosModules.sops
         dotfilesHomeNixosModule
         (machineDirectory + "/disko.nix")

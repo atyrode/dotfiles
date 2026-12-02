@@ -99,7 +99,7 @@ in
   nixpkgs.hostPlatform = host.system;
   system.autoUpgrade.enable = false;
 
-  facter.reportPath = machineDirectory + "/facter.json";
+  hardware.facter.reportPath = machineDirectory + "/facter.json";
 
   # How clan reaches the machine: its name, never its address. An address is
   # a fact that changes when the machine is rehosted, and clan's own default

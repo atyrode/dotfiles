@@ -33,15 +33,12 @@ let
     storage: { filesystem: { rootdirectory: ${state}/distribution } }
     http: { addr: "127.0.0.1:${toString backendPort}" }
   '';
-  seedPolicy = pkgs.writeText "held-warm-oci-seed-policy.json" (
-    builtins.toJSON {
-      default = [ { type = "reject"; } ];
-      transports.oci = lib.genAttrs [
-        "${layouts}/private"
-        "${layouts}/public"
-      ] (_: [ { type = "insecureAcceptAnything"; } ]);
-    }
-  );
+  seedPolicy = pkgs.writeText "held-warm-oci-seed-policy.json" ''
+    {"default":[{"type":"reject"}],"transports":{"oci":{
+      "${layouts}/private":[{"type":"insecureAcceptAnything"}],
+      "${layouts}/public":[{"type":"insecureAcceptAnything"}]
+    }}}
+  '';
   winTool = pkgs.writeShellApplication {
     name = "held-registry";
     runtimeInputs = with pkgs; [

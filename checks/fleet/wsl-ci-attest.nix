@@ -52,10 +52,12 @@ pkgs.runCommand "check-wsl-ci-attest"
     test "$status" = 64
     grep -Fx 'ci-burst: unprivileged usage: ci-burst on | off | status' error
 
-    status=0
-    PATH=/nonexistent "$attest" unexpected > error 2>&1 || status=$?
-    test "$status" = 64
-    grep -Fx 'FAIL: usage: sudo ci-burst attest [--release-hold]' error
+    for args in unexpected '--prepare-warm --release-hold' '--auto --prepare-warm'; do
+      status=0
+      PATH=/nonexistent "$attest" $args > error 2>&1 || status=$?
+      test "$status" = 64
+      grep -Fx 'FAIL: usage: sudo ci-burst attest [--release-hold | --prepare-warm]' error
+    done
 
     status=0
     PATH=/nonexistent "$attest" --release-hold > error 2>&1 || status=$?

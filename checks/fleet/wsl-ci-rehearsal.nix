@@ -97,7 +97,12 @@ let
   '';
   images = import ../../modules/nixos/myparcelle-ci-images.nix;
   heldFixture = import ./wsl-ci-rehearsal-held-fixture.nix {
-    inherit pkgs storeDir logDir fetchUid;
+    inherit
+      pkgs
+      storeDir
+      logDir
+      fetchUid
+      ;
   };
   # A warm job may download at most this much (the wire bytes received from
   # remote hosts): the actions it uses, the lockfile delta the Bun cache does

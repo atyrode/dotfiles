@@ -807,8 +807,8 @@ attest_reserve() {
 # slot can start, and off need not wait for a registry or for the control lock.
 warm_admission_current() {
   [[ -f $runtime/lifted && $(<"$runtime/lifted") == "attest:$1" &&
-    $(cut_seq) == "$2" && $(hold_id "$hold") == "$1" &&
-    $(readlink -f /run/current-system) == "$3" ]]
+  $(cut_seq) == "$2" && $(hold_id "$hold") == "$1" &&
+  $(readlink -f /run/current-system) == "$3" ]]
 }
 
 # Keep the fetch and all its descendants in one process group. A stop cuts
@@ -817,7 +817,10 @@ prepare_held_warm() (
   local reserved=$1 seq=$2 candidate=$3 pid
   warm_admission_current "$reserved" "$seq" "$candidate" || return 1
   set -m
-  (set +m; ensure_warm fetch) </dev/null &
+  (
+    set +m
+    ensure_warm fetch
+  ) </dev/null &
   pid=$!
   set +m
   trap 'kill -TERM -- "-$pid" 2>/dev/null || :; wait "$pid" 2>/dev/null || :' EXIT
@@ -833,7 +836,7 @@ prepare_held_warm() (
 
 check_attest_finish() {
   [[ $(readlink -f /run/current-system) == "$1" &&
-    $(burst_status) == 'WSL burst off: 0 active slots'* ]] ||
+  $(burst_status) == 'WSL burst off: 0 active slots'* ]] ||
     fail 'generation changed or burst is not off'
   if [[ ${2:-} == cut ]]; then cut_pool || fail 'cannot cut the pool'; fi
   open_state

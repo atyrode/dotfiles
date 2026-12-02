@@ -85,6 +85,7 @@ fingerprint_input() {
       "$WSL_CI_SKOPEO_POLICY" "$WSL_CI_ATTEST" "$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS" \
       /etc/polkit-1/rules.d/10-nixos.rules \
       /run/current-system/sw/share/polkit-1/actions/org.atyrode.ci-burst.policy || return 1
+    systemctl cat "$(engine_unit template)" || return 1
     for ((slot = 1; slot <= max_slots; slot++)); do
       systemctl cat "$(engine_unit "$slot")" "$(slice_unit "$slot")" || return 1
     done
@@ -145,6 +146,7 @@ attest_preflight() {
     fi
     rm -f -- "$marker"
   done
+  if [[ -e $store_dir/template.next ]]; then discard_staging; fi
   printf '%s\n' 'PASS: no leftover slot units, cgroups, mounts or Docker sockets' >&2
 }
 
@@ -378,13 +380,10 @@ run_slot() {
   slot_lock
   forget "$slot" || fail "could not remove the previous runner registration of slot $slot; the record is kept"
   slot_unlock
-  # A CI slot never fetches: only attestation fills the image archive, and
-  # `ci-burst warm` the warm set. The slot loads whatever warm entries verify.
-  ensure_images offline
-  ensure_warm offline || :
-  start_engine "$slot" images
+  open_template "$count"
+  start_engine "$slot"
+  close_template
   start_dind "$slot"
-  warm_load "$slot"
   slot_lock
   [[ -f $state/on && ! -f $state/draining && ! -f $hold ]] || return 0
   count=$(pool_slots) || fail 'missing configured slot count'
@@ -552,11 +551,11 @@ cpu_memory_slots() {
 }
 
 capacity_slots() {
-  local available=$1 native count disk_slots
+  local available=$1 extra=${2:-0} native count disk_slots
   count=$(cpu_memory_slots)
   native=$(windows_disk) || fail 'Windows disk or network headroom is unverified'
   ((available <= native)) || available=$native
-  disk_slots=$(((available - reserve_kib) / slot_kib))
+  disk_slots=$(((available - reserve_kib - extra) / slot_kib))
   ((count <= disk_slots)) || count=$disk_slots
   ((count > 0)) || fail 'not enough CPU, RAM or disk for one WSL CI slot with headroom'
   printf '%s\n' "$count"
@@ -573,7 +572,7 @@ store_capacity() {
 }
 
 prepare_store() {
-  local available size=0 blocks old_bytes existing=0 count
+  local available size=0 blocks old_bytes existing=0 count staging_kib=0
   if [[ -e $store ]]; then
     read -r size blocks < <(stat -c '%s %b' -- "$store")
     old_bytes=$(((control_kib + WSL_CI_PREVIOUS_DISK_GIB * gib_kib) * 1024))
@@ -584,9 +583,10 @@ prepare_store() {
     fi
   fi
   available=$(df --output=avail "$store_dir" | tail -n 1)
-  # Existing guest blocks count toward provisioning. The native-side check
-  # still budgets the entire possible guest-to-VHD expansion.
-  count=$(capacity_slots "$((available + size / 1024 - control_kib))")
+  # Budget staging space only when building. An existing origin's blocks
+  # are already charged to both filesystems; reusing it costs no new extent.
+  template_is_current || staging_kib=$slot_kib
+  count=$(capacity_slots "$((available + size / 1024 - control_kib))" "$staging_kib")
   if ((count > existing)); then
     if [[ -e $store ]]; then
       "$storage" expand "$count"
@@ -826,10 +826,13 @@ burst_status() {
 }
 
 verify_toggle_authorization() {
-  local username got helper command denial
+  local username got helper command denial dir
   local -a verbs=(on off status apply-drain apply-abort)
   local -a helpers=("$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS" "$WSL_CI_TOGGLE_APPLY_DRAIN" "$WSL_CI_TOGGLE_APPLY_ABORT")
   local -a forbidden=(attest attest-auto attest-failed traffic-sample attest-reserve attest-cut attest-images attest-probe attest-finish verify resume run-slot clean-slot check-disk verification-status storage-status warm release)
+  for dir in "$runtime" "$store_dir"; do
+    if runuser -u "$prefix" -- test -x "$dir"; then fail "CI UID can traverse template parent $dir"; fi
+  done
   for username in "$WSL_CI_OPERATOR" "$WSL_CI_REMOTE_OPERATOR" "$prefix" "$WSL_CI_FETCH_USER"; do
     for command in "${forbidden[@]}"; do
       got=0
@@ -940,6 +943,7 @@ stop_slots_locally() {
     # mountpoint exits 32 for a non-mountpoint, 1 for an inspection error.
     if [[ -d /var/lib/$prefix-engine-$slot && $rc != 32 ]]; then fail "slot $slot slice teardown unconfirmed; retry off"; fi
   done
+  if [[ -e $store_dir/template.next ]]; then discard_staging; fi
   printf '%s\n' 'Slots stopped.'
   rm -f -- "$state/draining" "$runtime/apply-drain"
   sync "$state"
@@ -1128,7 +1132,6 @@ verify() {
     ! systemctl is-active --quiet "$(slot_unit "$slot")" "$(engine_unit "$slot")" "$(slice_unit "$slot")" ||
       fail "slot $slot has not drained"
   done
-  ensure_images offline
   local -A seen=() endpoints=()
   gateway4=$(ip -j -4 route get "$WSL_CI_NAT_PROBE" | jq -er '.[0].gateway')
   for item; do
@@ -1205,14 +1208,19 @@ verify() {
     fail 'the host deny chain counted fewer TCP and UDP denials from the fetch UID than canaries'
   check_canary_stats 'fetch UID' "$stats" "${reachable[@]}" || exit 1
   prepare_store
+  open_template "$provisioned_slots"
   verify_toggle_authorization
   printf 'TIME: host checks took %ds (budget %ds)\n' "$((SECONDS - started))" "$WSL_CI_ATTEST_HOST_SECONDS"
   # Any change to what the slots were proven against discards earlier passes.
   binding=$(
-    printf '%s\n' "$fingerprint" "$(</proc/sys/kernel/random/boot_id)" "$(hold_id "$hold")" "$provisioned_slots" \
-      "$runner_image_identity" "$dind_image_identity" "$@" | sha256sum | cut -d ' ' -f 1
+    {
+      printf '%s\n' "$fingerprint" "$(</proc/sys/kernel/random/boot_id)" "$(hold_id "$hold")" "$provisioned_slots" "$template_key" "$@"
+      # A replaced origin with the same pins is still a new filesystem.
+      TZ=UTC stat -c '%d:%i:%z' -- "$store_dir/template.img"
+    } | sha256sum | cut -d ' ' -f 1
   )
   attest_slots "$binding" "$provisioned_slots" "$@"
+  close_template
   if [[ $(verify_fingerprint) != "$fingerprint" ]]; then
     printf 'HOST: the policy inputs that changed during verification:\n' >&2
     fingerprint_input | diff "$runtime/fingerprint-before" - >&2 || :

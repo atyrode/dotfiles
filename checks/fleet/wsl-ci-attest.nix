@@ -85,7 +85,7 @@ pkgs.runCommand "check-wsl-ci-attest"
     (
       PATH=/nonexistent
       eval "$runtime_path"
-      for tool in awk bash blockdev cat chown cp curl cut date dd df docker env find findmnt flock grep head install ip journalctl jq losetup mkfifo mktemp mount mountpoint mv nft nproc python3 readlink rm runuser setpriv sha256sum sleep sort stat sync systemctl tail timeout touch tr uname unshare; do
+      for tool in awk bash blockdev cat chown cp curl cut date dd df dmsetup docker env find findmnt flock grep head install ip journalctl jq losetup mkfifo mktemp mount mountpoint mv nft nproc python3 readlink rm runuser setpriv sha256sum sleep sort stat sync systemctl tail timeout touch tr uname unshare; do
         command -v "$tool" >/dev/null || { echo "ci-burst runtime PATH lacks $tool" >&2; exit 1; }
       done
       endpoint=host4=127.0.0.1:45938
@@ -211,20 +211,13 @@ pkgs.runCommand "check-wsl-ci-attest"
     # The unprivileged fetch gets the same destination denies as a slot.
     grep -Fx 'add rule inet myparcelle_ci_wsl output meta skuid { 941, 942, 943 } meta nfproto ipv6 goto deny' "$rules"
     grep -Fx 'add rule inet myparcelle_ci_wsl output meta skuid { 941, 942, 943 } ip daddr { ${deniedIPv4} } goto deny' "$rules"
-    # A CI slot never fetches, and its unit does not restart when the archive
-    # is unusable (exit 78): only attestation fills or replaces the archive,
-    # and only `ci-burst warm` the warm set.
+    # A missing archive at template preparation is not a transient job error.
     test ${
       wslConfig.systemd.services."myparcelle-ci-wsl-slot@".serviceConfig.RestartPreventExitStatus
     } = 78
-    awk '/^run_slot\(\) \{/ { inside = 1 } inside && /ensure_(images|warm)/ { print } inside && /^}/ { exit }' \
-      ${../../modules/nixos/myparcelle-ci-wsl-control.sh} > run-slot-images
-    grep -Fx '  ensure_images offline' run-slot-images
-    grep -Fx '  ensure_warm offline || :' run-slot-images
-    test "$(wc -l < run-slot-images)" = 2
     grep -Fx '  (ensure_warm fetch) 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- </dev/null &' ${../../modules/nixos/myparcelle-ci-wsl-control.sh}
     test "$(grep -c 'ensure_warm fetch' ${../../modules/nixos/myparcelle-ci-wsl-control.sh})" = 1
-    echo 'PASS: a CI slot loads images offline only and does not restart on an unusable archive'
+    echo 'PASS: only the warm command fetches warm images; an unusable required archive stops the slot without retry'
     # The warm set: loading, refusal of a tampered archive, the fetch. On the
     # installed manager's PATH only.
     (

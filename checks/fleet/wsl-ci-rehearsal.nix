@@ -258,11 +258,11 @@ pkgs.testers.runNixOSTest {
           # dev-01's earlyoom kills the largest process; hand freed guest
           # pages back so qemu's RSS tracks the guest's real use.
           qemu.options = [ "-device virtio-balloon-pci,free-page-reporting=on" ];
-          # The fixed store needs 15 GiB native reserve plus three 16 GiB
-          # slices free. Sparse qcow2; discard returns released slots.
+          # Three 16 GiB COW extents, a sealed origin and its replacement
+          # must fit above the disk reserve. Only written qcow2 blocks cost host space.
           emptyDiskImages = [
             {
-              size = 72 * 1024;
+              size = 100 * 1024;
               driveConfig.driveExtraOpts = {
                 discard = "unmap";
                 detect-zeroes = "unmap";
@@ -293,6 +293,7 @@ pkgs.testers.runNixOSTest {
         boot.kernelModules = [
           "tun"
           "loop"
+          "dm_snapshot"
           "overlay"
           "veth"
           "bridge"
@@ -524,7 +525,7 @@ pkgs.testers.runNixOSTest {
           for command in (
               "systemctl list-units 'myparcelle-ci-wsl*' --all --no-pager",
               "ps -eo pid,ppid,stat,etime,wchan:32,args --forest | grep -v ' \\[' | tail -n 120",
-              "losetup -l; findmnt -R /var/lib/myparcelle-ci-wsl; df -h",
+              "losetup -l; ${pkgs.lvm2}/bin/dmsetup status; findmnt -R /var/lib/myparcelle-ci-wsl; df -h",
               "journalctl -b --no-pager -n 400 -u 'myparcelle-ci-wsl*'",
               "dmesg | grep -v drop_caches | tail -n 60",
           ):
@@ -593,6 +594,16 @@ pkgs.testers.runNixOSTest {
           results[name] = {"status": status, "wall": wall, "log": log}
           if expect_ok:
               assert status == 0 and OK in log, f"{name}: attestation did not pass (exit {status})"
+              # Each unproven slot must time the real stop -> new engine and
+              # DinD-ready path, then pass the work-volume sentinel check.
+              resumed = {int(n) for n in re.findall(r"RESUME: slot (\d+) already passed", log)}
+              slots = sorted({1, 2, 3} - resumed)
+              samples = re.findall(r"METRIC: slot (\d+) recycle_seconds=(\d+)\s*$", log, re.MULTILINE)
+              passes = re.findall(r"PASS: slot (\d+) fresh restart has no prior worker data\s*$", log, re.MULTILINE)
+              assert [int(n) for n, _ in samples] == slots == list(map(int, passes)), (name, slots, samples, passes)
+              direct = re.findall(r"HOST: slot (\d+) loop direct I/O origin=1 cow=1", log)
+              assert sorted(map(int, direct)) == slots, f"{name}: expected direct I/O for both loops in {slots}"
+              print(f"RECYCLE [{name}] stop to DinD ready (seconds): {dict(samples)}")
           return status, log
 
 
@@ -672,11 +683,16 @@ pkgs.testers.runNixOSTest {
 
 
       def scenario_cold():
-          attest("cold")
+          _, log = attest("cold")
+          assert log.count("TEMPLATE: sealed verified images") == 1, "cold: expected one sealed origin for three slots"
+          observed["origin"] = wsl.succeed(f"stat -c '%d:%i' {STORE}/template.img").strip()
 
 
       def scenario_warm():
-          attest("warm")
+          _, log = attest("warm")
+          if "origin" in observed:
+              assert "TEMPLATE: sealed verified images" not in log
+              assert wsl.succeed(f"stat -c '%d:%i' {STORE}/template.img").strip() == observed["origin"]
 
       def scenario_held():
           # The operator's starting state: attested before, then
@@ -688,6 +704,9 @@ pkgs.testers.runNixOSTest {
           wsl.succeed("ci-burst status | grep -F 'operator hold=yes'")
           _, log = attest("held")
           assert "Operator hold released" in log, "held: the operator's hold was not released"
+          if "origin" in observed:
+              assert "TEMPLATE: sealed verified images" not in log
+              assert wsl.succeed(f"stat -c '%d:%i' {STORE}/template.img").strip() == observed["origin"]
           wsl.succeed("ci-burst status | grep -F 'operator hold=no'")
 
 
@@ -706,7 +725,7 @@ pkgs.testers.runNixOSTest {
           name = "slot2-fault"
           started = time.monotonic()
           start_attestation(name)
-          block_443_between(name, "PASS: slot 1 fresh restart", "FAIL: slot 2|PASS: slot 2 runner", 3600)
+          block_443_between(name, "PHASE: slot 1 crash suppression", "FAIL: slot 2|PASS: slot 2 runner", 3600)
           status, log = wait_attestation(name)
           results[name] = {"status": status, "wall": time.monotonic() - started}
           print_timings(log)

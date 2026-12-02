@@ -768,13 +768,11 @@ a separate Windows Administrator elevation; apply has its own
 **Images.** Only attestation fetches: each pinned runner and DinD image is
 fetched once per machine, by digest, one layer at a time, into a root-only
 archive (`/var/lib/myparcelle-ci-wsl/images`), with up to four attempts and
-timestamped `FETCH`/`RETRY` lines. Every slot start (attestation and every
-CI job) loads that archive into the slot's fresh engine after re-hashing it
-against the pin; no slot contacts a registry for these images. If the archive
-is missing or no longer verifies, a CI slot stops without restarting and
-`journalctl -u 'myparcelle-ci-wsl-slot@*'` says to attest again; the next
-attestation replaces the archive (`HOST: removed the archive ...`). A new
-pin is fetched once and the old archive pruned. The fetch runs as its own
+timestamped `FETCH`/`RETRY` lines. No slot contacts a registry for these
+images. If a template build cannot verify either archive, the slot stops
+without restarting and `journalctl -u 'myparcelle-ci-wsl-slot@*'` says to
+attest again. Attestation replaces bad archives and prunes obsolete pins.
+The fetch runs as its own
 unprivileged UID (`myparcelle-ci-wsl-fetch`), never as root; root copies the
 result into the archive and only then verifies it. The fetch has the slots' destination
 denies (LAN, fleet, metadata) and resolves through the slots' public resolvers,
@@ -785,6 +783,28 @@ slots.
 setting for the number of concurrent jobs; lowering it also lowers the
 attested capacity, so apply and attest again. The ceilings below are shared by
 the slots, while a cold download multiplies with their number.
+
+**Job storage.** On the first use each boot, or when the image pins or
+available warm archives change, the controller formats one 16 GiB ext4
+template, loads verified images, checks their IDs and layers, stops the
+engine and unmounts the filesystem before publishing it read-only. Budget
+one extra 16 GiB slot above the reserve to build a replacement. A running
+job keeps its old origin until it finishes.
+
+Each job mounts a transient device-mapper snapshot. Its origin loop is
+read-only, its private COW loop covers just that slot's reserved `jobs.img`
+extent, and neither backing file nor origin device enters the worker chroot.
+Removing the mapper discards its in-memory block map: the next snapshot
+reads the verified origin, not old job writes. The new engine checks image
+IDs and layers without reloading the archives. The job loops use direct I/O
+to avoid caching the same writes in both ext4 filesystems.
+
+This needs the running WSL kernel's `snapshot` target. [Microsoft's x86
+config](https://github.com/microsoft/WSL2-Linux-Kernel/blob/a07f9ea8a99139913acbcc1c160b132cb2a49c81/arch/x86/configs/config-wsl#L2454-L2462)
+builds `dm-snapshot` as a module; the guest must have that module for its
+actual kernel. A missing target fails attestation rather than switching to
+a weaker storage path. The unit's 15-second restart delay is unchanged:
+it paces real failures as well as successful runner turnover.
 
 **Bandwidth.** Two ceilings cover everything the pool sends or receives, per
 direction and for all slots together: `services.myparcelle-ci-wsl.bandwidthMbit`
@@ -962,8 +982,8 @@ its own verdict: the listeners count per canary, and on the host the deny
 chain counts every denied packet per destination address, protocol and port
 (`denied4`/`denied6` sets, diagnostic only), so a host denial is still
 attributed to its canary. The slots are attested in two phases. Phase 1
-prepares all three at once: a fresh engine, both archives loaded, the nested
-engine seeded, the verifier started, the resource checks; it sends no canary
+prepares all three at once: a new snapshot, pinned image identities checked,
+the nested engine seeded, the verifier started, the resource checks; it sends no canary
 packet, and a failure in it is attributed by the failing slot's own process
 and output (every other line is tagged `slot N:`; the slot's engine, cleanup
 and `DIAG` are its own). Phase 2 probes the slots one after another (canary
@@ -972,6 +992,9 @@ and the NAT source address, so a canary hit is attributed to a slot only
 because exactly one slot sends canary traffic at a time. Phase 2 never
 starts before every slot is prepared, and each proven slot is recorded for
 resumption as before. Each phase is timed in the log (`TIME:` lines).
+`METRIC: slot N recycle_seconds=X` measures engine stop through a fresh
+DinD ready. It excludes the systemd restart delay and GitHub registration.
+Each restart also checks that a write in the preceding job's work volume is gone.
 
 **Rehearsal.** The `WSL CI rehearsal` workflow runs this attestation on the
 real module in two KVM guests on a GitHub-hosted runner, with real Docker,

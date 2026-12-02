@@ -271,6 +271,66 @@ per-machine WireGuard keys and a dev-01-only DNS-01 credential. Windows and
 iOS generate their own private keys; only their public peers enter the fleet
 inventory. The Tern browser token is application state, not a Clan secret.
 
+## Operator alerts
+
+[`operator-alerts`](../modules/nixos/operator-alerts.nix) is shared by `dev-01`
+and `ci-01` alone (clan derives the audience from the machines that declare it)
+and prompted: the Discord bot token and the operator's Discord user ID, both at
+a hidden prompt, checked by shape without being echoed and stored as one JSON
+file, `/run/secrets/vars/operator-alerts/discord.json`, root-only. What the
+alerts check is in [hosts](hosts.md#operator-alerts).
+
+One-time setup, in order:
+
+1. [Discord Developer Portal](https://discord.com/developers/applications) >
+   New Application (any name). Under **Bot**, **Reset Token** and keep the page
+   open. No privileged intents are needed.
+2. Install the bot to your own account only:
+   1. **Bot** > Public Bot **off**.
+   2. **Installation** > Installation Contexts: **User Install** only; Install
+      Link: **None**.
+   3. Open
+      `https://discord.com/oauth2/authorize?client_id=<Application ID>&integration_type=1&scope=applications.commands`
+      (the Application ID is on **General Information**) and choose **Add to
+      My Apps**. A private app can still be installed by its owner.
+
+   If the test DM below returns 403 (error 50007), the user install did not
+   suffice: enable **Guild Install** under Installation Contexts, open the same
+   URL with `integration_type=0&scope=bot` and add the bot (no permissions) to
+   a server where you have Manage Server, then allow direct messages from that
+   server's members (the server's **Privacy Settings**).
+3. In Discord, **Settings > Advanced > Developer Mode** on, then right-click
+   your own name > **Copy User ID**.
+4. In your own terminal, in a checkout, on an operator device (wrap with
+   `nix shell nixpkgs#age-plugin-se -c` on Linux, as for other clan writes):
+
+   ```sh
+   clan vars generate dev-01 ci-01 --generator operator-alerts
+   ```
+
+   Paste the token and then the user ID at the hidden prompts. Publish the
+   encrypted output, merge, then `atyrode apply dev-01` and
+   `atyrode fleet apply ci-01`.
+
+Verify after apply, on `dev-01` and then on `ci-01`. Each manual start is one
+scan, and the token is never handled (the unit reads its own credential):
+
+```sh
+sudo systemd-run --unit=alert-probe /bin/sh -c 'exit 1'  # a failed system unit
+sudo systemctl start operator-alerts.service       # scan 1: counted, silent
+sudo systemctl start operator-alerts.service       # scan 2: DM "FAILING: unit:system:alert-probe.service"
+sudo systemctl reset-failed alert-probe.service
+sudo systemctl start operator-alerts.service       # DM "recovered: unit:system:alert-probe.service"
+journalctl -u operator-alerts -n 20 --no-pager     # on failure only "send failed: <class> <status>"
+```
+
+Other units that are already failing appear in the same DM. A 403 logs "Discord
+refused the DM (50007)"; the change stays pending and goes out on a later scan
+once the install is fixed.
+
+Rotate by resetting the token in the portal and running the same command with
+`--regenerate`, then apply both machines.
+
 ## osquery enrollment
 
 Two generators, both random enrollment credentials rather than API tokens:

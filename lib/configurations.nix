@@ -229,9 +229,11 @@ let
         ../modules/nixos/dev-01-state-backup.nix
         fleet-reporter.nixosModules.default
         ../modules/nixos/fleet-status.nix
+        ../modules/nixos/operator-alerts.nix
       ]
       ++ lib.optionals (name == "ci-01") [
         ../modules/nixos/myparcelle-ci-ci-01.nix
+        ../modules/nixos/operator-alerts.nix
       ]
       ++ fleetMachineModules
       ++ lib.optionals (name != "ci-01") operatorMachineModules;

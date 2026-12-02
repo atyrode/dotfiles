@@ -490,6 +490,26 @@ stays failed, and sends `recovered` when it passes. One scan sends one message,
 at most six messages per rolling hour; a change that could not be delivered
 (Discord down, rate limit) stays pending and goes out on a later run.
 
+Each change is one Discord block, separated by a blank line when several land
+in one message:
+
+```text
+🔴 **dev-01** · `alert-probe.service` failed
+System unit
+Check: `journalctl -u 'alert-probe.service' -n 50`
+
+🔴 **dev-01** · Fleet unreachable (HTTP 502)
+Failing for 12 min
+
+🟢 **dev-01** · `alert-probe.service` recovered
+Was failing for 3 min
+```
+
+User units say `User unit (<name>)` and read that user's journal with `journalctl _UID=$(id -u <name>) _SYSTEMD_USER_UNIT='<unit>'`; the other
+checks have no journal line. Reminders add how long it has been failing. A
+message is cut at 1900 characters with "…and N more"; the changes left out stay
+pending and go out on a later scan (the next one unless the hourly cap is reached).
+
 It checks:
 
 - failed units of the system manager and of every running user manager

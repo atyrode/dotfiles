@@ -55,11 +55,11 @@ h.tick({"http:a": None})
 h.tick({"http:a": "HTTP 503"})
 expect(h.sent == [], "a pass resets the count")
 h.tick({"http:a": "HTTP 503"})
-expect(len(h.sent) == 1 and "FAILING: http:a: HTTP 503" in h.sent[0] and h.sent[0].startswith("[t-01]"), "alert on 2nd consecutive")
+expect(h.sent == ["\U0001f534 **t-01** \u00b7 A unreachable (HTTP 503)\nFailing for 5 min"], f"alert on 2nd consecutive: {h.sent}")
 h.tick({"http:a": "HTTP 503"})
 expect(len(h.sent) == 1, "an open alert is not repeated before the reminder")
 h.tick({"http:a": None})
-expect(len(h.sent) == 2 and "recovered: http:a" in h.sent[1], "recovery message")
+expect(h.sent[1:] == ["\U0001f7e2 **t-01** \u00b7 A recovered\nWas failing for 15 min"], f"recovery message: {h.sent}")
 h.tick({"http:a": None})
 expect(len(h.sent) == 2 and h.state["checks"] == {}, "recovered state is dropped, silent after")
 
@@ -68,7 +68,7 @@ h = Harness()
 for _ in range(2):
     h.tick({"x": "down"})
 h.tick({"x": "down"}, minutes=24 * 60)
-expect(len(h.sent) == 2 and "still failing: x" in h.sent[1], "reminder after a day")
+expect(len(h.sent) == 2 and "Failing for 24 h 5 min" in h.sent[1], "reminder after a day")
 
 # A vanished unit under an owned prefix recovers; an unreported key from a failed probe does not.
 h = Harness()
@@ -76,7 +76,7 @@ for _ in range(2):
     h.tick({"unit:system:a.service": "failed", "units:system": None}, ["unit:system:"])
 expect(len(h.sent) == 1, "unit alert")
 h.tick({"units:system": None}, ["unit:system:"])
-expect(len(h.sent) == 2 and "recovered: unit:system:a.service" in h.sent[1], "vanished unit recovers")
+expect(len(h.sent) == 2 and "`a.service` recovered" in h.sent[1], "vanished unit recovers")
 h = Harness()
 for _ in range(2):
     h.tick({"unit:system:a.service": "failed"}, ["unit:system:"])
@@ -103,7 +103,7 @@ h.tick({"a": None})
 expect(h.state["checks"]["a"]["alerting"], "recovery not committed without delivery")
 h.fail_send = None
 h.tick({"a": None})
-expect(len(h.sent) == 2 and "recovered: a" in h.sent[1], "deferred recovery goes out later")
+expect(len(h.sent) == 2 and "a recovered" in h.sent[1], "deferred recovery goes out later")
 
 # Flapping cannot flood: at most maxMessagesPerHour per rolling hour, the rest deferred.
 h = Harness()
@@ -113,6 +113,68 @@ with contextlib.redirect_stderr(io.StringIO()):
         h.tick({"a": "x"}, minutes=1)
         h.tick({"a": None}, minutes=1)
 expect(len(h.sent) <= 3 * 2 + 3 and len(h.sent) >= 3, f"rate limit holds ({len(h.sent)} sent in 2 h)")
+
+# Message format: one readable block per change.
+h = Harness()
+probe = {"unit:system:alert-probe.service": "failed"}
+h.tick(probe, ["unit:system:"])
+h.tick(probe, ["unit:system:"])
+expect(
+    h.sent == ["\U0001f534 **t-01** \u00b7 `alert-probe.service` failed\nSystem unit\nCheck: `journalctl -u 'alert-probe.service' -n 50`"],
+    f"system unit alert: {h.sent}",
+)
+h.tick({}, ["unit:system:"], minutes=3)
+expect(h.sent[1] == "\U0001f7e2 **t-01** \u00b7 `alert-probe.service` recovered\nWas failing for 8 min", f"unit recovery: {h.sent[1]}")
+
+h = Harness()
+user = {"unit:user:alex:wsl.service": "failed"}
+h.tick(user, ["unit:user:alex:"])
+h.tick(user, ["unit:user:alex:"])
+expect(
+    h.sent == ["\U0001f534 **t-01** \u00b7 `wsl.service` failed\nUser unit (alex)\nCheck: `journalctl _UID=$(id -u alex) _SYSTEMD_USER_UNIT='wsl.service' -n 50`"],
+    f"user unit alert: {h.sent}",
+)
+
+h = Harness()
+for _ in range(2):
+    h.tick({"http:fleet": "HTTP 502", "peer:ci-01": "port open, no SSH banner", "units:system": "cannot list failed system units (OSError)"})
+expect(
+    h.sent == ["\n\n".join([
+        "\U0001f534 **t-01** \u00b7 Fleet unreachable (HTTP 502)\nFailing for 5 min",
+        "\U0001f534 **t-01** \u00b7 ci-01: port open, no SSH banner\nFailing for 5 min",
+        "\U0001f534 **t-01** \u00b7 Cannot list failed units (system): OSError\nFailing for 5 min",
+    ])],
+    f"non-unit alerts, one block each: {h.sent}",
+)
+expect(all("journalctl" not in m for m in h.sent), "no journalctl hint for probes")
+
+# State written before `since` existed: an open alert keeps its duration from when it alerted.
+h = Harness()
+h.state = {"checks": {"http:fleet": {"fails": 9, "alerting": True, "notified": h.now - 1800, "detail": "HTTP 503"}}}
+h.tick({"http:fleet": None}, minutes=0)
+expect(h.sent == ["\U0001f7e2 **t-01** \u00b7 Fleet recovered\nWas failing for 30 min"], f"legacy state: {h.sent}")
+h = Harness()
+h.state = {"checks": {"http:fleet": {"fails": 1, "alerting": False, "notified": 0, "detail": "HTTP 503"}}}
+h.tick({"http:fleet": "HTTP 503"})
+expect(len(h.sent) == 1, "legacy counting entry without since does not crash and alerts")
+
+# A user-manager listing failure names its scope; an unreachable peer keeps the wrapper.
+h = Harness()
+for _ in range(2):
+    h.tick({"units:user:myparcelle-ci": "cannot list failed user units of myparcelle-ci (CalledProcessError)", "peer:dev-01": "unreachable (TimeoutError)"})
+expect("Cannot list failed units (user myparcelle-ci): CalledProcessError" in h.sent[0] and "dev-01 unreachable (TimeoutError)" in h.sent[0], f"scope/peer titles: {h.sent}")
+
+# Too many changes for one message: the rest stay pending and the message says so.
+h = Harness()
+many = {f"unit:system:{'x' * 120}{i}.service": "failed" for i in range(40)}
+for _ in range(2):
+    h.tick(many, ["unit:system:"])
+expect(len(h.sent) == 1 and len(h.sent[0]) <= 2000 and "\u2026and " in h.sent[0], f"truncated: {len(h.sent[0])}")
+open_alerts = sum(e["alerting"] for e in h.state["checks"].values())
+expect(0 < open_alerts < 40, f"only the listed ones are marked alerting ({open_alerts})")
+h.tick(many, ["unit:system:"])
+expect(len(h.sent) == 2, "the pending rest goes out on the next scan")
+expect(sum(e["alerting"] for e in h.state["checks"].values()) > open_alerts, "pending alerts commit later")
 
 # Discord client: create (or fetch) the DM channel, then post to it.
 calls = []
@@ -125,7 +187,7 @@ class Fake(oa.Discord):
 
 
 Fake({"bot_token": "t", "user_id": "42"}).send("m")
-expect(calls == [("/users/@me/channels", {"recipient_id": "42"}), ("/channels/dm/messages", {"content": "m"})], "DM created then posted")
+expect(calls == [("/users/@me/channels", {"recipient_id": "42"}), ("/channels/dm/messages", {"content": "m", "allowed_mentions": {"parse": []}})], "DM created then posted, mentions off")
 
 # A refused DM is logged clearly, not retried, and stays pending.
 h = Harness()
@@ -198,11 +260,11 @@ canned = (
     "b.mount   loaded failed failed Mount B\n"
 )
 expect(
-    oa.parse_failed(canned, ["gone.service"]) == {"a.service": "loaded failed failed", "b.mount": "loaded failed failed"},
+    oa.parse_failed(canned, ["gone.service"]) == {"a.service": "failed", "b.mount": "failed"},
     "parse_failed ignores listed units",
 )
 expect(oa.parse_failed("", []) == {}, "no failed units")
 oa.systemctl_failed = lambda ignore, user=None: oa.parse_failed(canned, ignore)
 got, owned = oa.check_system_units({"ignoreUnits": ["gone.service"]})
-expect(got == {"units:system": None, "unit:system:a.service": "failed (loaded failed failed)", "unit:system:b.mount": "failed (loaded failed failed)"} and owned == ["unit:system:"], f"units {got}")
+expect(got == {"units:system": None, "unit:system:a.service": "failed", "unit:system:b.mount": "failed"} and owned == ["unit:system:"], f"units {got}")
 print("operator-alerts: ok")

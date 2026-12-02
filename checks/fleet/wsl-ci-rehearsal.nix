@@ -940,7 +940,21 @@ pkgs.testers.runNixOSTest {
           wsl.succeed(f"( setpriv --reuid={REG_UID} --regid={REG_UID} --clear-groups {download} >/tmp/stop.load.reg 2>&1 & echo $! >/tmp/stop.reg.pid )")
           wsl.wait_until_succeeds(f"ss -Hnte state established | grep -qw uid:{REG_UID}", timeout=10)
           wsl.fail("flock -n /run/myparcelle-ci-wsl/registrations true")
-          status, out = wsl.execute("date +%s.%N >/tmp/off-start; runuser -l alex -c \"script -qec 'sudo ci-burst off --hold' /dev/null\" 2>&1")
+          # Shared counters cannot distinguish slots from the registrar. Confirm
+          # an established HTTPS socket inside each remaining transfer container
+          # in the same guest command that timestamps and requests the cutoff.
+          status, out = wsl.execute("""
+              for n in 2 3; do
+                  host=unix:///run/myparcelle-ci-wsl-engine-$n/docker.sock
+                  job=$(docker --host "$host" ps -q)
+                  if ! (set -o pipefail; docker --host "$host" exec "$job" cat /proc/net/tcp /proc/net/tcp6 |
+                      awk '$3 ~ /:01BB$/ && $4 == "01" {live=1} END {exit !live}'); then
+                      echo "STOP: slot $n was not transferring at cutoff"; cat /tmp/stop.load.$n; exit 1
+                  fi
+              done
+              date +%s.%N >/tmp/off-start
+              runuser -l alex -c "script -qec 'sudo ci-burst off --hold' /dev/null" 2>&1
+          """)
           print(f"OFF --HOLD UNDER LOAD (exit {status}):\n{out}")
           assert status == 0, f"off --hold failed (exit {status})"
           assert "Operator hold set" in out and "Slots stopped." in out, out

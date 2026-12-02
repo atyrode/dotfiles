@@ -203,7 +203,7 @@ in
     dates = "weekly";
     extraArgs = "--keep 10 --keep-since 14d";
   };
-  boot.loader.grub.configurationLimit = 20;
+  boot.loader.grub.configurationLimit = 10;
 
   # A crashing browser or test runner otherwise fills the disk with core files
   # (4 GB in ten days); keep the most recent ones within a fixed budget.

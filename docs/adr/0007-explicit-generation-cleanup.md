@@ -54,6 +54,8 @@ menu otherwise grow without bound.
 
 `modules/nixos/vps.nix` therefore enables upstream `programs.nh.clean` on those
 servers: a weekly `nh clean all --keep 10 --keep-since 14d`, which is the same
-backend and the same retention flags `atyrode clean` uses, so the rollback
-window is still never emptied. `boot.loader.grub.configurationLimit` is 20.
+backend and the same flags `atyrode clean` uses, with server values
+(`atyrode clean` defaults to 5 and 30 days), so the rollback window is still
+never emptied. `boot.loader.grub.configurationLimit` is 10, no more than
+`--keep`, so the boot menu never lists a collected generation.
 Collection still never happens as a side effect of `atyrode apply`.

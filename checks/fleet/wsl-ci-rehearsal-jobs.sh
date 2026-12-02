@@ -12,6 +12,12 @@ warm_pin_file=/run/wsl-rehearsal-warm-pin
 job_environment() {
   prefix=myparcelle-ci-wsl
   store_dir=/var/lib/$prefix
+  runtime=/run/$prefix
+  storage=$(systemctl show -p ExecStart --value "$prefix-store.service" | grep -o 'path=[^ ;]*' | head -n 1 | cut -d = -f 2)
+  : "${slot_bytes:?}"
+  slot_kib=$((slot_bytes / 1024))
+  reserve_kib=$((15 * 1024 * 1024))
+  export WSL_CI_SLOTS=$slots_lib
   images_root=$store_dir/images
   warm_root=$store_dir/warm
   export WSL_CI_IMAGES=$images_py
@@ -31,6 +37,14 @@ job_environment() {
   fail() {
     printf 'FAIL: %s\n' "$*" >&2
     exit 1
+  }
+  # shellcheck disable=SC2329 # The product's open_template calls this guard.
+  check_disk_reserve() {
+    local free
+    free=$(ci-burst storage-status | sed -n 's/^windows_free_kib=\([0-9]\+\) .*/\1/p')
+    if [[ ! $free =~ ^[0-9]+$ ]] || ((free < reserve_kib + $1 * slot_kib)); then
+      fail 'Windows reserve cannot cover the rehearsal template and slot'
+    fi
   }
   # shellcheck disable=SC1090
   source "$slots_lib"
@@ -63,15 +77,27 @@ make_warm_image() {
 # what a hostile job would leave behind, to be searched for by `clean`.
 # shellcheck disable=SC2154 # runner_id is set by start_engine.
 job() {
-  local phase=$1 body steps code log
+  local phase=$1 body steps code log origin
   log=$log_dir/job-$phase.log
   job_environment
-  ensure_images offline
-  [[ $phase == before ]] || ensure_warm offline || :
+  if [[ $phase == before ]]; then
+    WSL_CI_WARM_IMAGE=
+    WSL_CI_SERVICE_IMAGES=
+  fi
   stamp "JOB-PHASE: $phase start"
-  start_engine "$slot" images
+  open_template 1
+  origin=$(stat -c '%d:%i' "$store_dir/template.img")
+  case "$phase" in
+    before) printf '%s\n' "$origin" >"$runtime/rehearsal-cold-origin" ;;
+    after)
+      [[ $origin != "$(<"$runtime/rehearsal-cold-origin")" ]] || fail 'the changed warm set did not rebuild the template'
+      printf '%s\n' "$origin" >"$runtime/rehearsal-warm-origin"
+      ;;
+    clean) [[ $origin == "$(<"$runtime/rehearsal-warm-origin")" ]] || fail 'the clean job did not reuse the warm template' ;;
+  esac
+  start_engine "$slot"
+  close_template
   start_dind "$slot"
-  [[ $phase == before ]] || warm_load "$slot"
   stamp "JOB-PHASE: $phase engine ready"
   if [[ $phase == clean ]]; then
     clean_check

@@ -848,7 +848,7 @@ the same way, and put into each slot before its runner starts:
   stdout line machine readers parse is unchanged; `<warm dir>/.status` holds the
   last result). The fetch is #952's own: the fetch UID, its share and the
   bandwidth guard (`fetch_guard` refuses to fetch without it). Each image is
-  loaded into the slot's DinD and tagged `postgres:17-alpine`
+  loaded into the template's DinD and tagged `postgres:17-alpine`
   and so on, so the job's own `docker pull` finds the same image ID and
   transfers only a manifest;
 - `warmImage`, the image myParcelle publishes from main (the Bun cache of its
@@ -856,22 +856,20 @@ the same way, and put into each slot before its runner starts:
   volume (`BUN_INSTALL_CACHE_DIR`), its Bun in the runner's home where
   setup-bun looks for an existing installation. `null` until published.
 
-Nothing is trusted by position: each archive is re-hashed against its Nix pin
-before every use, a job writes only to its own copy, and the next slot starts
-from the verified archive again. A slot never fetches. If a warm entry is
-missing or does not verify, the slot **starts without it** and the job
+The builder hashes each available archive against its Nix pin before sealing
+the template. Each new job starts from those same bytes in a private snapshot;
+its engines check the image IDs and layers again, without fetching or loading
+the archives. If a warm entry is missing or does not verify, the job
 downloads what is missing under the same egress policy (`WARM: no verified
-archive for ...` in the slot's journal): an optimisation must not stop the
-merge queue, and a mismatch is refused, never loaded. A file that changes
-while it streams fails the slot. Bun does not re-check its extracted cache
+archive for ...` during template preparation): a mismatch is never loaded.
+A file that changes while streaming fails template preparation. Bun does not re-check its extracted cache
 against the lockfile (`checks/fleet/wsl-ci-bun-integrity-test.py` pins that
 with the real binary, and that a poisoned *download* is refused), so the pinned
 digest is the cache's only voucher. **Integrity at use is not verified by Bun.**
-What replaces it: the warm image is consumed by its pinned digest only (re-hashed
-on the host before every copy; a different digest is never copied), and each
-job gets a private *copy* (tar-extracted into its own work volume, never a bind
-mount of the host archive), so nothing a job writes reaches the host archive
-or another job. The rehearsal's `jobs` scenario proves it: the `after` job
+The builder extracts only the digest-verified warm image's cache into the
+template's work volume. Each job gets a private copy-on-write view, never
+a bind mount of the host archive, so nothing a job writes reaches the
+template, the host archive or another job. The rehearsal's `jobs` scenario proves it: the `after` job
 rewrites every file of its cache and the next slot's cache hashes byte-identical
 to the pristine one, with every host archive still verifying.
 

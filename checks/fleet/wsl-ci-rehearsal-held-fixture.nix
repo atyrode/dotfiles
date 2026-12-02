@@ -59,6 +59,7 @@ let
       seed_policy=${seedPolicy}
       state=${state}
       shared=${shared}
+      ${builtins.readFile ./wsl-ci-rehearsal-held-journal.sh}
       ${builtins.readFile ./wsl-ci-rehearsal-held-win.sh}
     '';
   };
@@ -87,12 +88,13 @@ let
       digests=(${digests.public} ${digests.private})
       verifier=${../../modules/nixos/myparcelle-ci-wsl-images.py}
       scanner=${./wsl-ci-rehearsal-scan.py}
+      ${builtins.readFile ./wsl-ci-rehearsal-held-journal.sh}
       ${builtins.readFile ./wsl-ci-rehearsal-held-wsl.sh}
     '';
   };
 in
 {
-  inherit registry;
+  inherit address privatePort registry;
   winModule = {
     environment.systemPackages = [ winTool ];
     networking.firewall.interfaces.eth1.allowedTCPPorts = [

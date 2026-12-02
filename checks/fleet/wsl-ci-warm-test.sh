@@ -11,9 +11,9 @@
 #     by digest before a byte reaches an engine;
 #   - the fetch (ci-burst warm) leaves no partial archive, reports every entry
 #     it could not get, keeps the rest, and prunes archives no pin names.
-# Usage: wsl-ci-warm-test.sh SLOTS_LIB IMAGES_PY FAKE_DOCKER_PY
+# Usage: wsl-ci-warm-test.sh SLOTS_LIB IMAGES_PY FAKE_DOCKER_PY CONTROL_SH
 set -euo pipefail
-slots_lib=$1 images_py=$2 fake=$3
+slots_lib=$1 images_py=$2 fake=$3 control=$4
 root=$(mktemp -d)
 trap 'chmod -R u+w -- "$root"; rm -rf -- "$root"' EXIT
 mkdir -p "$root/bin"
@@ -135,13 +135,15 @@ harness() {
 # the fake engine's record to $root/fake. The test's own functions are
 # declared into the child shell.
 run() {
+  local -a bound=()
+  if [[ $1 == warm_race* ]]; then bound=(timeout 20s); fi
   rm -rf "$root/fake"
   mkdir -p "$root/fake"
   cp "$root/layers" "$root/fake/layers"
   status=0
   WSL_CI_SERVICE_IMAGES=$service_ref WSL_CI_WARM_IMAGE=$warm_ref FAKE_STATE=$root/fake PATH=$root/bin:$PATH \
-    bash -euo pipefail -c "$(declare -f harness slot_warm grow_after_check fetch_failing prune); \
-      $(declare -p prefix store_dir images_root warm_root slots_lib images_py junk service_pin warm_pin); harness $1" \
+    "${bound[@]}" bash -euo pipefail -c "$(declare -f harness slot_warm grow_after_check fetch_failing prune warm_race); \
+      $(declare -p root prefix store_dir images_root warm_root slots_lib images_py junk service_pin warm_pin control); harness $1" \
     >"$root/out" 2>&1 || status=$?
 }
 calls() { cat "$root/fake/calls" 2>/dev/null || :; }
@@ -271,12 +273,15 @@ run prune
 [[ $status == 0 ]] || die 'the fetch kept an archive no pin names'
 printf '%s\n' 'PASS: the fetch prunes archives no pin names'
 
-# The operator check verifies a complete set without fetching, and a busy
-# lock never verifies a set (even one that passed a moment ago).
+# A cache check can share the pre-lift fence, but not a fetch's exclusive lock.
 run 'ensure_warm verify'
 [[ $status == 0 ]] || die 'complete cached set failed verification'
 no_network
 exec {lock}>"$warm_root/.lock"
+flock -s "$lock"
+run 'ensure_warm verify'
+[[ $status == 0 ]] || die 'the pre-lift fence blocked offline cache verification'
+no_network
 flock "$lock"
 for mode in verify fetch; do
   run "ensure_warm $mode"
@@ -290,3 +295,104 @@ run 'ensure_warm verify'
 [[ $status != 0 ]] || die 'an incomplete cached set passed verification'
 no_network
 printf '%s\n' 'PASS: cached verification is offline; contention and missing pins never pass'
+
+# Exercise the deployed dispatch, cut and lift paths. Hardware/console checks
+# use local seams; real files and flocks order each interleaving deterministically.
+# shellcheck disable=SC2329,SC2034 # These functions and globals are used by sourced controller code.
+warm_race() {
+  local race=$1
+  shift
+  # shellcheck disable=SC1090
+  source <(awk '
+    /^(control_lock|exclude_activation|cut_seq|cut_locked|cut_for_stop|hold_lock|hold_unlock|slot_lock|lift_cut|fence_warm_fetch|turn_off|turn_off_locked|stop_slots_locally|attest_reserve|turn_on)\(\) [({]$/ { fn=1 }
+    fn { print; if (/^[})]$/) fn=0 }
+    /^  warm\)$/ { print "ordinary_warm() {\ncase $1 in"; warm=1 }
+    warm { print; if (/^    ;;$/) { print "esac\n}"; warm=0 } }
+  ' "$control")
+  local state=$root/fake/state runtime=$root/fake/runtime store=$root/fake/jobs.img hold=$root/fake/hold
+  local activation_lease=$runtime/lease activation_inhibit=$runtime/inhibit apply_marker=$runtime/marker
+  local max_slots=0 WSL_CI_CUT_RULES=cut WSL_CI_LIFT_RULES=lift
+  mkdir -p "$state" "$runtime"
+  touch "$store" "$activation_lease" "$activation_inhibit" "$state/verified"
+  printf '1\n' >"$state/on"
+  printf 'on\n' >"$runtime/lifted"
+  nft() { printf '%s\n' "$2" >>"$root/fake/nft"; }
+  mountpoint() { return 0; }
+  open_state() { :; }
+  check_host() { :; }
+  check_disk_reserve() { :; }
+  readlink() { printf 'fixture-generation\n'; }
+  attest_caller() { :; }
+  burst_status() { [[ ! -f $state/on ]] && printf 'WSL burst off: 0 active slots\n'; }
+  hold_id() { if [[ -f $1 ]]; then cat "$1"; else echo absent; fi; }
+  replace_hold() { echo fixture-hold >"$1"; }
+  systemctl() { :; }
+  sync() { :; }
+  reconcile_registrations() { :; }
+  attest_preflight() { :; }
+
+  case $race in
+    before-lock)
+      # The dispatcher chose fetch while ON. A cut and a later normal lift
+      # happen before it actually obtains the archive. ON looks identical.
+      flock() {
+        if [[ $1 == -x && $2 == -n && $3 != 7 ]]; then
+          cut_for_stop plain
+          lift_cut "$(cut_seq)" absent
+        fi
+        command flock "$@"
+      }
+      mkdir -p "$junk"
+      ordinary_warm warm "$@"
+      ;;
+    during-fetch)
+      # Off runs after the first real attempt failed, while the fetch still
+      # holds its lock. Neither a proof nor a new start may repurpose that UID.
+      sleep() {
+        (cut_for_stop plain && turn_off "$stop_lock_mode") || fail 'stop failed during ordinary warm'
+        (attest_reserve attest-reserve fixture-generation absent) >"$root/fake/attest" 2>&1 || :
+        (turn_on) >"$root/fake/on" 2>&1 || :
+        printf 'restore-ticket\n' >"$apply_marker"
+        (turn_on restore restore-ticket) >"$root/fake/restore" 2>&1 || :
+        # A boot resume reads a persisted count but has no live interlock.
+        printf '2\n' >"$state/on"
+        (turn_on resume) >"$root/fake/resume" 2>&1 || :
+        [[ $(<"$state/on") == 2 ]] || fail 'resume changed the persisted count while fenced'
+        rm -- "$state/on"
+      }
+      set +e
+      (
+        set -e
+        ordinary_warm warm "$@"
+      )
+      local fetch_status=$?
+      set -e
+      [[ $fetch_status == 1 ]]
+      [[ ! -e $runtime/lifted && ! -e $activation_inhibit && ! -e $state/on && ! -e $hold && -f $state/verified ]]
+      [[ $(<"$apply_marker") == restore-ticket ]]
+      [[ $(cat "$root/fake/nft") == cut ]]
+      # The failed ordinary fetch has now relinquished the lock. A shared
+      # cache reader is not a network client and must not obstruct the proof.
+      exec {reader}>"$warm_root/.lock"
+      flock -s "$reader"
+      (attest_reserve attest-reserve fixture-generation absent)
+      [[ $(<"$runtime/lifted") == attest:fixture-hold ]]
+      ;;
+  esac
+}
+
+for caller in '' --auto; do
+  run "warm_race before-lock $caller"
+  [[ $status == 1 && -d $junk ]] || die 'warm accepted a different ON epoch or pruned without admission'
+  [[ $(cat "$root/fake/nft") == $'cut\nlift' ]] || die 'the lock admission race did not run'
+  no_network
+  rm -rf "$junk"
+  run "warm_race during-fetch $caller"
+  [[ $status == 0 ]] || die 'stop or fresh attestation failed around an ordinary fetch'
+  for admission in on restore resume attest; do
+    grep -Fq 'a warm fetch is still active; retry after it exits' "$root/fake/$admission" ||
+      die "$admission did not refuse the active fetch before admission"
+  done
+  [[ $(wc -l <"$root/fake/network") == 1 ]] || die 'ordinary warm retried across the cut'
+done
+printf '%s\n' 'PASS: manual and timer warm cannot borrow a later ON epoch or a verifier lift; off never waits on the fetch'

@@ -38,8 +38,11 @@ fetch_guard() {
 }
 fetch_share() {
   local share
-  share=$(mktemp -d "$WSL_CI_FETCH_ROOT/.fetch.XXXXXX")
-  chown "$WSL_CI_FETCH_UID:$WSL_CI_FETCH_UID" "$share"
+  share=$(mktemp -d "$WSL_CI_FETCH_ROOT/.fetch.XXXXXX") || return 1
+  chown "$WSL_CI_FETCH_UID:$WSL_CI_FETCH_UID" "$share" || {
+    rm -rf -- "$share"
+    return 1
+  }
   printf '%s\n' "$share"
 }
 as_fetcher() {
@@ -133,32 +136,48 @@ fetch_attempt() {
   }
 }
 
-# Every exit path of a fetch removes its credential directory.
+# Keep the three owned paths in the scope of the EXIT trap, not in the body
+# that returns to it. Never sweep the shared download root on cancellation.
 fetch_image() (
-  local auth_dir=
-  trap '[[ -z $auth_dir ]] || rm -rf -- "$auth_dir"' EXIT
+  local auth_dir= work= share=
+  trap 'trap "" TERM INT; rm -rf -- ${share:+"$share"} ${work:+"$work"} ${auth_dir:+"$auth_dir"}' EXIT
   trap 'exit 143' TERM
   trap 'exit 130' INT
   fetch_image_body "$@"
 )
 
 fetch_image_body() {
-  local reference=$1 repository pin work share attempt status=0 authfile=
+  local reference=$1 repository pin attempt status=0 authfile= interrupted=
   local -a delays=(10 30 60)
   read -r repository pin <<<"$(python3 "$WSL_CI_IMAGES" reference "$reference")"
   [[ -n $pin ]] || fail "invalid pinned image reference: $reference"
   fetch_guard
   remove_dead_auth_dirs
-  work=$(mktemp -d "${archive_root:-$images_root}/.fetch.XXXXXX")
-  share=$(fetch_share)
+  # mktemp can create a directory before its name reaches this shell. Defer
+  # cancellation across that handoff and let the allocating children finish
+  # even on a process-group signal. Restore immediate cancellation *before*
+  # checking the pending signal so there is no unchecked interval.
+  trap 'interrupted=143' TERM
+  trap 'interrupted=130' INT
+  work=$(
+    trap '' TERM INT
+    mktemp -d "${archive_root:-$images_root}/.fetch.XXXXXX"
+  ) &&
+    share=$(
+      trap '' TERM INT
+      fetch_share
+    ) || return "${interrupted:-1}"
+  trap 'exit 143' TERM
+  trap 'exit 130' INT
+  [[ -z $interrupted ]] || return "$interrupted"
   if [[ -n ${WSL_CI_AUTH_REPOSITORY:-} && $repository == "$WSL_CI_AUTH_REPOSITORY" ]]; then
-    open_credential "$repository" || {
-      rm -rf -- "$work" "$share"
-      exit 1
-    }
+    open_credential "$repository" || exit 1
     authfile=/dev/fd/3
   fi
   for attempt in 1 2 3 4; do
+    if [[ -n ${2:-} ]] && ! warm_on_current "$2"; then
+      fail "the pool's ON admission changed; cancelling the fetch for $reference"
+    fi
     stamp "FETCH: $repository@$pin attempt $attempt/4"
     if fetch_attempt "$repository" "$pin" "$work" "$share" "$authfile"; then
       status=0
@@ -167,15 +186,12 @@ fetch_image_body() {
       status=$?
     fi
     if ((status == 3)); then
-      rm -rf -- "$work" "$share"
       fail "the registry refused the read-only credential for $repository: $credential_help"
     fi
     if ((status == 2)); then
-      rm -rf -- "$work" "$share"
       fail "registry content for $reference does not match its pinned digest"
     fi
     if ((attempt == 4)); then
-      rm -rf -- "$work" "$share"
       fail "could not fetch $reference after 4 attempts"
     fi
     stamp "RETRY: fetch attempt $attempt failed (exit $status); next in ${delays[attempt - 1]}s"
@@ -185,17 +201,18 @@ fetch_image_body() {
   # still holds open can change what is verified below. Symlinks are copied
   # as symlinks, which the verifier rejects.
   cp -R -- "$share/oci" "$work/oci"
-  rm -rf -- "$share"
+  rm -rf -- "$share" || return $?
+  share=
   cp -- "$work/top" "$work/oci/blobs/sha256/${pin#sha256:}"
   python3 "$WSL_CI_IMAGES" verify "$work/oci" "$pin" >/dev/null || {
-    rm -rf -- "$work"
     fail "fetched $reference does not verify against its pinned digest"
   }
   find "$work/oci" -mindepth 1 \( -type f -exec chmod 0444 {} + \) -o \( -type d -exec chmod 0555 {} + \) ||
     fail "could not seal the archive for $reference"
+  chmod 0555 "$work/oci" || fail "could not seal the archive for $reference"
   mv -T -- "$work/oci" "$(image_archive "$pin")" || fail "could not place the archive for $reference"
-  chmod 0555 "$(image_archive "$pin")" || fail "could not seal the archive for $reference"
-  rm -rf -- "$work"
+  rm -rf -- "$work" || return $?
+  work=
   sync "${archive_root:-$images_root}"
   stamp "FETCHED: $repository@$pin into the root-only image archive"
 }
@@ -343,21 +360,30 @@ declare -gA warm_identity=()
 warm_pins=()
 warm_bun_cache=no
 
-# Usage: ensure_warm fetch|verify|offline. Only fetch may repair an archive.
-# Both operator modes take the warm lock; a slot (offline) skips missing pins.
+# An ordinary fetch is bound to the ON epoch sampled by its caller. The warm
+# lock fences every later lift, so a cut after this check can only deny traffic.
+warm_on_current() {
+  [[ -f $state/on && ! -f $hold && -f $runtime/lifted &&
+    $(<"$runtime/lifted") == on && $(cut_seq) == "$1" ]]
+}
+
+# Usage: ensure_warm fetch [ON_EPOCH] | verify | offline. Only fetch repairs
+# an archive; the attestation supplies its own admission instead of ON_EPOCH.
 ensure_warm() {
-  local mode=$1 lock entry name keep identity archive status=0 missing=
+  local mode=$1 on_epoch=${2:-} lock lock_mode=-x entry name keep identity archive status=0 missing=
   local archive_root=$warm_root
   warm_identity=()
   mapfile -t warm_pins < <(printf '%s\n%s\n' "${WSL_CI_SERVICE_IMAGES:-}" "${WSL_CI_WARM_IMAGE:-}" | grep . || :)
   if [[ $mode != offline ]]; then
     install -d -m 0700 "$warm_root"
     exec {lock}>"$warm_root/.lock"
-    if ! flock -n "$lock"; then
+    if [[ $mode == verify ]]; then lock_mode=-s; fi
+    if ! flock "$lock_mode" -n "$lock"; then
       exec {lock}>&-
       stamp 'WARM: another verification or fetch holds the warm lock; no set was verified'
       return 1
     fi
+    if [[ -n $on_epoch ]] && ! warm_on_current "$on_epoch"; then mode=verify; fi
   fi
   if [[ $mode == fetch ]]; then
     keep=" "
@@ -375,14 +401,14 @@ ensure_warm() {
     archive=$(image_archive "${entry#*@}")
     identity=
     [[ ! -d $archive ]] || identity=$(python3 "$WSL_CI_IMAGES" verify "$archive" "${entry#*@}" 2>/dev/null) || identity=
+    if [[ $mode == fetch && -n $on_epoch ]] && ! warm_on_current "$on_epoch"; then mode=verify; fi
     if [[ -z $identity && $mode == fetch ]]; then
       if [[ -e $archive ]]; then
         chmod -R u+w -- "$archive" 2>/dev/null || :
         rm -rf -- "$archive"
         stamp "WARM: removed the archive for $entry: it no longer verifies; fetching it again"
       fi
-      # A subshell: fetch_image reports with `fail`, which exits.
-      if (fetch_image "$entry"); then
+      if fetch_image "$entry" "$on_epoch"; then
         identity=$(python3 "$WSL_CI_IMAGES" verify "$archive" "${entry#*@}" 2>/dev/null) || identity=
       fi
     fi

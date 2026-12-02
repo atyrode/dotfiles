@@ -678,9 +678,18 @@ exclude_activation() {
   flock -x -n 7 || fail 'atyrode apply is in progress; wait before changing or verifying WSL CI'
 }
 
+# Keep the previous epoch's registry clients behind the cut. Fetch holds the
+# warm archive exclusively through its last child; cache verification is shared.
+# The caller closes warm_fence just after lifting. A stop never takes this lock.
+fence_warm_fetch() {
+  install -d -m 0700 "$warm_root"
+  exec {warm_fence}>"$warm_root/.lock"
+  flock -sn "$warm_fence" || fail 'a warm fetch is still active; retry after it exits'
+}
+
 turn_on() (
   local count store_slots available slot verified_slots
-  local mode=${1:-on} seq
+  local mode=${1:-on} seq warm_fence
   control_lock
   exclude_activation
   seq=$(cut_seq)
@@ -699,6 +708,7 @@ turn_on() (
   if [[ -f $state/on && $mode == on ]]; then
     fail 'already enabled; run ci-burst off before changing the slot count'
   fi
+  fence_warm_fetch
   [[ -s $token_file ]] || fail 'place the separate per-repository minting token first'
   check_verification
   store_slots=$(store_capacity)
@@ -724,6 +734,7 @@ turn_on() (
     rm -f -- "$state/on"
     fail 'the pool cutoff could not be lifted; no slots were started'
   fi
+  exec {warm_fence}>&-
   for ((slot = 1; slot <= count; slot++)); do
     start_cancelled "$seq" && return 3
     if ! systemctl start "$(slot_unit "$slot")"; then
@@ -763,7 +774,7 @@ start_cancelled() {
 }
 
 attest_reserve() {
-  local seq reserved
+  local seq reserved warm_fence
   [[ $# == 3 ]] || fail 'run sudo ci-burst attest'
   attest_caller || fail 'run sudo ci-burst attest'
   control_lock
@@ -772,6 +783,7 @@ attest_reserve() {
   [[ $(readlink -f /run/current-system) == "$2" &&
   $(burst_status) == 'WSL burst off: 0 active slots'* ]] ||
     fail 'generation changed or burst is not off'
+  fence_warm_fetch
   slot_lock
   hold_lock
   if [[ $(hold_id "$hold") != "$3" ]]; then
@@ -798,6 +810,7 @@ attest_reserve() {
   # Any failure from here on restores the cut (only while this attestation still owns the lift).
   # shellcheck disable=SC2064
   trap "cut_pool_if_owned 'attest:$reserved' || :" EXIT
+  exec {warm_fence}>&-
   reconcile_registrations
   attest_preflight
   trap - EXIT
@@ -821,6 +834,10 @@ prepare_held_warm() (
   set -m
   (
     set +m
+    # Bash delays this trap until its foreground fetch has run its cleanup.
+    # Waiting for the group leader then covers the private staging files too.
+    trap 'exit 143' TERM
+    trap 'exit 130' INT
     ensure_warm fetch
   ) </dev/null 6>&- 7>&- 8>&- 9>&- &
   pid=$!
@@ -1460,6 +1477,9 @@ case ${1:-} in
     # Generic warm never borrows a verifier's network admission. When OFF
     # or held it can re-hash a complete local set, but cannot fetch.
     [[ $# == 1 || ($# == 2 && $2 == --auto) ]] || fail 'usage: ci-burst warm [--auto]'
+    seq=$(cut_seq)
+    warm_args=(verify)
+    if warm_on_current "$seq"; then warm_args=(fetch "$seq"); fi
     if [[ ${2:-} == --auto ]]; then
       if [[ -f $hold ]]; then
         printf '%s\n' 'WARM: skipped, the operator hold is set'
@@ -1471,11 +1491,7 @@ case ${1:-} in
       fi
     fi
     check_disk_reserve 1
-    if [[ -f $hold || ! -f $state/on ]]; then
-      ensure_warm verify
-    else
-      ensure_warm fetch
-    fi
+    ensure_warm "${warm_args[@]}"
     printf '%s\n' 'PASS: the warm set is present and verified'
     ;;
   clean-slot) clean_slot "$2" ;;

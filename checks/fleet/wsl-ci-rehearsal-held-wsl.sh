@@ -7,6 +7,7 @@ warm=$store/warm
 isolated=$store/.held-fixture-warm
 certs=/etc/containers/certs.d
 token=$state/token
+parked_token=$state/token.withheld
 
 # Activate the VM's real generation as at boot, not as an operator apply:
 # a switch/test would enqueue the independent post-apply attestation. Only
@@ -17,7 +18,12 @@ boot_config() {
   [[ $(readlink -f /run/current-system) == "$(readlink -f "$1")" ]]
 }
 require_fixture() {
-  [[ -f $state/base && -f $token ]]
+  [[ -f $state/base ]]
+  if [[ -f $token ]]; then
+    [[ ! -e $parked_token ]]
+  else
+    [[ -f $parked_token ]]
+  fi
   [[ $(readlink -f /run/current-system) == "$(readlink -f "$(<"$state/base")/specialisation/held-warm")" ]]
   mountpoint -q "$warm"
   [[ $(stat -c '%d:%i' "$warm") == "$(stat -c '%d:%i' "$isolated")" ]]
@@ -68,6 +74,7 @@ case $1 in
     if nft list table inet held_warm_wire >/dev/null 2>&1; then exit 1; fi
     mkdir -m 0700 "$state"
     readlink -f /run/current-system >"$state/base"
+    protect_journal
     mkdir -m 0700 "$isolated"
     if [[ ! -d $warm ]]; then
       mkdir -m 0700 "$warm"
@@ -88,6 +95,16 @@ case $1 in
     require_fixture
     [[ -z $(find "$warm" -mindepth 1 -print -quit) ]]
     observe_wire
+    ;;
+  remove-token)
+    require_fixture
+    [[ -f $token && ! -e $parked_token ]]
+    mv -T -- "$token" "$parked_token"
+    ;;
+  restore-token)
+    require_fixture
+    [[ -f $parked_token && ! -e $token ]]
+    mv -T -- "$parked_token" "$token"
     ;;
   cold)
     require_fixture
@@ -115,13 +132,15 @@ case $1 in
       [[ -z $(find "$auth" -type f -print -quit) ]]
       roots+=("$auth")
     fi
+    source_token=$token
+    if [[ ! -f $source_token ]]; then source_token=$parked_token; fi
     pattern=$(mktemp "$state/encoded.XXXXXX")
     trap 'rm -f -- "$pattern"' EXIT
     {
       printf token:
-      cat "$token"
+      cat "$source_token"
     } | base64 -w0 >"$pattern"
-    require_clean "$token" "${roots[@]}"
+    require_clean "$source_token" "${roots[@]}"
     require_clean "$pattern" "${roots[@]}"
     ;;
   cleanup)
@@ -131,7 +150,7 @@ case $1 in
     base=$(<"$state/base")
     current=$(readlink -f /run/current-system)
     [[ $current == "$base" || $current == "$(readlink -f "$base/specialisation/held-warm")" ]]
-    rm -f -- "$shared/verifier" "$shared/verifier.next" "$token"
+    rm -f -- "$shared/verifier" "$shared/verifier.next" "$token" "$parked_token"
     if nft list table inet held_warm_wire >/dev/null 2>&1; then nft delete table inet held_warm_wire; fi
     for host in "${registries[@]}"; do
       [[ -d $certs/$host ]] || continue
@@ -145,6 +164,7 @@ case $1 in
     rm -rf -- "$isolated"
     if [[ -e $state/new-warm ]]; then rmdir "$warm"; fi
     if [[ $current != "$base" ]]; then boot_config "$base"; fi
+    restore_journal
     rm -rf -- "$state"
     ;;
   *) exit 64 ;;

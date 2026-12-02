@@ -230,7 +230,8 @@ pkgs.runCommand "check-wsl-ci-attest"
       PATH=/nonexistent
       eval "$runtime_path"
       bash ${./wsl-ci-warm-test.sh} ${../../modules/nixos/myparcelle-ci-wsl-slots.sh} \
-        ${../../modules/nixos/myparcelle-ci-wsl-images.py} ${./wsl-ci-warm-fake-docker.py}
+        ${../../modules/nixos/myparcelle-ci-wsl-images.py} ${./wsl-ci-warm-fake-docker.py} \
+        ${../../modules/nixos/myparcelle-ci-wsl-control.sh}
     )
     # The authenticated pull of the private warm image, against a real
     # authenticated registry on loopback with the real skopeo.

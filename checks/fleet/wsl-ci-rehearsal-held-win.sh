@@ -5,6 +5,8 @@ umask 077
 stop_registry() {
   systemctl stop held-warm-registry.service held-warm-backend.service
   if [[ -e $state/owns-address ]]; then ip addr del "$address/32" dev lo; fi
+  rm -f -- "$state/key.pem"
+  restore_journal
   rm -rf -- "$state" "$shared"
 }
 case $1 in
@@ -12,8 +14,9 @@ case $1 in
     [[ ! -e $state && ! -e $shared ]]
     trap stop_registry EXIT
     mkdir -m 0700 "$state" "$shared"
+    protect_journal
     mkdir "$state/waiting"
-    touch "$state/count" "$state/authenticated" "$state/denied"
+    touch "$state/count" "$state/private" "$state/authenticated" "$state/denied"
     echo resume >"$state/mode"
     ip addr add "$address/32" dev lo
     touch "$state/owns-address"
@@ -43,7 +46,7 @@ case $1 in
     mv -T "$state/mode.next" "$state/mode"
     ;;
   waiting) [[ -n $(find "$state/waiting" -type f -print -quit) ]] ;;
-  count | authenticated | denied) wc -c <"$state/$1" ;;
+  count | private | authenticated | denied) wc -c <"$state/$1" ;;
   stop) stop_registry ;;
   *) exit 64 ;;
 esac

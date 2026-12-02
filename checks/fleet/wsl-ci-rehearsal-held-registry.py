@@ -58,6 +58,8 @@ class Handler(BaseHTTPRequestHandler):
     def serve(self):
         count("count")
         repository = self.server.repository
+        if repository == "private":
+            count("private")  # Includes the unauthenticated /v2/ challenge.
         prefix = f"/v2/fixture/{repository}/"
         if self.path != "/v2/" and not self.path.startswith((prefix + "blobs/", prefix + "manifests/")):
             self.send_error(404)

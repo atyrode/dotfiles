@@ -121,7 +121,16 @@ harness() {
   # shellcheck disable=SC2329 # Called by the sourced library.
   fetch_guard() { :; }
   # shellcheck disable=SC2329 # Called by the sourced library.
-  fetch_share() { mktemp -d "$ROOT/share-root/.fetch.XXXXXX"; }
+  fetch_share() {
+    local dir
+    dir=$(mktemp -d "$ROOT/share-root/.fetch.XXXXXX")
+    if [[ ${KILL_MODE:-} == group-share ]]; then
+      # Stop after creation but before the directory's name is returned.
+      : >"$ROOT/group-share"
+      kill -TERM 0
+    fi
+    printf '%s\n' "$dir"
+  }
   # Records, while the fetch runs, what the auth file looks like and every argument skopeo gets.
   # shellcheck disable=SC2329 # Called by the sourced library.
   as_fetcher() {
@@ -139,17 +148,39 @@ harness() {
       [[ -n $(find "$WSL_CI_FETCH_AUTH_DIR" -type f -print -quit 2>/dev/null) ]] && echo 'a credential file is addressable by path' >"$ROOT/seen"
       : >>"$ROOT/seen"
       [[ -z ${HOLD:-} ]] || command sleep "$HOLD"
+      if [[ ${PAUSE_FETCH:-} && ! -e $ROOT/paused-share ]]; then
+        printf '%s\n' "$share" >"$ROOT/paused-share"
+        read -r -t 30 _ <>"$ROOT/resume" || exit 1
+      fi
       # Still readable after the barrier: no other fetch removed it.
       grep -q '"auths"' "$file" || echo 'the credential vanished during the fetch' >"$ROOT/seen"
     fi
     case ${KILL_MODE:-} in
       term) kill -TERM "$BASHPID" ;;
+      group-pull)
+        : >"$ROOT/group-pull"
+        kill -TERM 0
+        ;;
       kill) kill -KILL "$BASHPID" ;;
     esac
     printf '%s\n' "$*" >>"$ROOT/args"
     "$@"
   }
-  fetch_image "$reference"
+  if [[ ${KILL_MODE:-} == group-* ]]; then
+    # As in held preparation, only the fetch tree is in the signalled group.
+    # Keep its leader waiting for the real fetch's traps before checking disk.
+    set -m
+    (
+      set +m
+      trap 'exit 143' TERM
+      fetch_image "$reference"
+    ) </dev/null &
+    local leader=$!
+    set +m
+    wait "$leader"
+  else
+    fetch_image "$reference"
+  fi
 }
 
 rm -f "$root/args"
@@ -165,6 +196,42 @@ attempt "$root/token"
 python3 "$images_py" verify "$root/images/${pin#sha256:}" "$pin" >/dev/null || die 'the fetched image does not verify'
 grep -q 'using the read-only registry credential' "$root/out" || die 'the fetch did not say a credential is used'
 printf '%s\n' 'PASS: the right credential fetches the private image through /dev/fd/3; no file names it while skopeo runs'
+
+# Stop one process group while another authenticated fetch owns its staging
+# and download directories. Neither a published archive nor the live fetch
+# may be touched, even when TERM arrives in the share's ownership handoff.
+mkdir "$root/live-images"
+mkfifo "$root/resume"
+exec {resume}<>"$root/resume"
+PAUSE_FETCH=1 run_fetch "$root/token" "$root/live-images" "$root/live-out" &
+live_fetch=$!
+for _ in {1..100}; do
+  [[ ! -s $root/paused-share ]] || break
+  sleep 0.1
+done
+[[ -s $root/paused-share ]] || die 'the concurrent fetch did not reach skopeo'
+live_share=$(<"$root/paused-share")
+live_stage=("$root/live-images"/.fetch.*)
+[[ ${#live_stage[@]} == 1 && -d ${live_stage[0]} && -d $live_share ]] || die 'the concurrent fetch did not own both directories'
+for mode in group-share group-pull; do
+  # Exercise the root holding the published archive, then the live staging root.
+  dir=$root/images
+  [[ $mode == group-share ]] || dir=$root/live-images
+  status=0
+  KILL_MODE=$mode run_fetch "$root/token" "$dir" "$root/out" || status=$?
+  [[ $status == 143 && -e $root/$mode ]] || die "$mode: the group did not stop at the interruption point"
+  [[ -d $live_share && -d ${live_stage[0]} ]] || die "$mode: the interrupted fetch removed another fetch's directory"
+  [[ -z $(find "$root/share-root" -maxdepth 1 -name '.fetch.*' ! -path "$live_share" -print -quit) &&
+  -z $(find "$dir" -maxdepth 1 -name '.fetch.*' ! -path "${live_stage[0]}" -print -quit) ]] ||
+    die "$mode: the stopped group left its download share or root staging directory"
+done
+[[ $(stat -c %a "$root/images/${pin#sha256:}") == 555 ]] || die 'the published archive was unsealed'
+python3 "$images_py" verify "$root/images/${pin#sha256:}" "$pin" >/dev/null || die 'the published archive changed'
+printf '\n' >&"$resume"
+exec {resume}>&-
+wait "$live_fetch" || die 'the other fetch did not complete after cancellation'
+python3 "$images_py" verify "$root/live-images/${pin#sha256:}" "$pin" >/dev/null || die 'the other fetch failed to publish'
+printf '%s\n' 'PASS: group cancellation reclaims only its two fetch directories and preserves sealed archives'
 
 # 1b. A killed fetch leaves nothing addressable, at once, whatever the signal.
 no_credential_files() { [[ -z $(find "$root/auth" -type f -print -quit 2>/dev/null) ]]; }

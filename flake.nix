@@ -39,7 +39,8 @@
     # What a NixOS machine of this fleet is installed and identified by: disko
     # partitions its disk from the machine's own declaration and nixpkgs'
     # hardware.facter supplies the hardware facts the machine's committed
-    # nixos-facter report captured, so a destroyed machine is rebuilt from this repository rather than from a remembered install.
+    # nixos-facter report captured, so a destroyed machine is rebuilt from this
+    # repository rather than from a remembered install.
     disko.url = "github:nix-community/disko";
     disko.inputs.nixpkgs.follows = "nixpkgs";
 

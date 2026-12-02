@@ -849,8 +849,18 @@ turn_off() {
   done
   systemctl stop "${units[@]}" || fail 'could not stop the slot units; retry off'
   for ((slot = 1; slot <= max_slots; slot++)); do
-    [[ $(systemctl show -p ActiveState --value "$(engine_unit "$slot")") == inactive ]] ||
-      fail "slot $slot engine is still running; retry off"
+    local rc=0
+    python3 "$WSL_CI_ENGINE_STOP" "$(engine_unit "$slot")" || rc=$?
+    case $rc in
+      0) ;;
+      1) fail "slot $slot engine still has live resources; retry off" ;;
+      *) fail "cannot verify teardown of slot $slot engine; retry off" ;;
+    esac
+    [[ ! -S /run/$prefix-engine-$slot/docker.sock ]] || fail "slot $slot Docker socket remains; retry off"
+    rc=0
+    mountpoint -q "/var/lib/$prefix-engine-$slot" || rc=$?
+    # mountpoint exits 32 for a non-mountpoint, 1 for an inspection error.
+    if [[ -d /var/lib/$prefix-engine-$slot && $rc != 32 ]]; then fail "slot $slot slice teardown unconfirmed; retry off"; fi
   done
   printf '%s\n' 'Slots stopped.'
   # No network afterwards either: a runner registration still on record is

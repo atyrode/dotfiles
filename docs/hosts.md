@@ -458,8 +458,11 @@ transition runs under one short lock, a start lifts only if no stop was requeste
 service replaces its table with the cut state in the same transaction. The cutoff rules are runtime state: the
 attested fingerprint ignores them. Nothing in `off` or in a slot's stop touches the network or waits for the
 registration lock; a runner registration still on record is removed (under the ceilings, bounded) by the next
-attestation or start. The `bandwidth` rehearsal runs three slots at the ceiling, a registrar request in flight, a
-slot stuck in its stop and the registration lock held for 90 seconds, and asserts that the last pool packet
+attestation or start. An engine that needed systemd's timed SIGKILL keeps its `failed/timeout` result.
+`off` reports a completed teardown only with zero main/control PIDs, no live processes anywhere in its
+owned cgroup, and no remaining Docker socket or job mount. A surviving worker or unreadable census keeps
+the drain pending. The `auto,autofail` rehearsal runs three slots at the ceiling, a registrar request in
+flight, a slot stuck in its stop and the registration lock held for 90 seconds, and asserts that the last pool packet
 leaves within 2 seconds of `off --hold` and that the guest's interface transmits nothing afterwards (the guest
 cannot stop the remote end's retransmissions; it drops them on arrival). `atyrode apply wsl` refuses while the pool is on, which is why the line
 holds the pool before applying. The apply's one question ("Apply these

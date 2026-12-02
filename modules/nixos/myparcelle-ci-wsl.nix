@@ -483,6 +483,7 @@ let
       export WSL_CI_PREVIOUS_DISK_GIB=${toString previousSlotDiskGiB}
       export WSL_CI_HOLD_LIB=${./myparcelle-ci-wsl-hold.sh}
       export WSL_CI_PROCESSES=${./myparcelle-ci-wsl-processes.py}
+      export WSL_CI_ENGINE_STOP=${./myparcelle-ci-wsl-engine-stop.py}
       export WSL_CI_SLOT_REPORT=${./myparcelle-ci-wsl-slot-report.sh}
       export WSL_CI_COUNTS=${./myparcelle-ci-wsl-counts.sh}
       export WSL_CI_SLOTS=${./myparcelle-ci-wsl-slots.sh}

@@ -769,6 +769,68 @@ pkgs.testers.runNixOSTest {
           assert "Using existing Bun installation" in log_after, "the warm job did not find the Bun it was given"
 
 
+      def engine_receipt(n, expected):
+          unit = f"myparcelle-ci-wsl-engine@{n}.service"
+          rc, evidence = wsl.execute(f"python3 ${../../modules/nixos/myparcelle-ci-wsl-engine-stop.py} {unit} 2>&1")
+          print(f"ENGINE RECEIPT (exit {rc}): {evidence.strip()}")
+          assert rc == expected, evidence
+          return evidence
+
+      def stop_classification():
+          # Public off, in one isolated guest: slot 1 already stopped, 2 a real
+          # idle daemon, 3 a service that deliberately consumes its stop timeout.
+          admit_fixture_pool()
+          engine_receipt(1, 0)
+          unit = "myparcelle-ci-wsl-engine@3.service"
+          dropin = f"/run/systemd/system/{unit}.d/stop-test.conf"
+          wsl.succeed(f"mkdir -p {shlex.quote(os.path.dirname(dropin))}")
+          wsl.succeed(f"""cat > {dropin} <<'UNIT'
+      [Service]
+      ExecStart=
+      ExecStart=${pkgs.runtimeShell} -c 'trap "" TERM; exec ${pkgs.coreutils}/bin/sleep infinity'
+      TimeoutStopSec=1s
+      UNIT""")
+          wsl.succeed(f"systemctl daemon-reload && systemctl start myparcelle-ci-wsl-engine@2.service {unit}")
+          engine_receipt(2, 1)
+          engine_receipt(3, 1)
+          group = wsl.succeed(f"systemctl show -p ControlGroup --value {unit}").strip()
+          assert group.startswith("/system.slice/") and group.endswith("/" + unit), group
+          held_off = """runuser -l alex -c "script -qec 'sudo ci-burst off --hold' /dev/null" """
+          reply = wsl.succeed(held_off)
+          print(f"OFF (already stopped, idle, forced timeout): {reply}")
+          assert "Slots stopped." in reply
+          engine_receipt(1, 0)
+          engine_receipt(2, 0)
+          assert "failed/failed result=timeout MainPID=0 ControlPID=0" in engine_receipt(3, 0)
+
+          # The same failed unit and zero manager PIDs, but now a real orphan
+          # in its delegated subtree. Only the cgroup census distinguishes it.
+          nested = shlex.quote("/sys/fs/cgroup" + group + "/stop-survivor")
+          wsl.succeed(f"mkdir -p {nested}")
+          pid = wsl.succeed("(sleep 120 </dev/null >/dev/null 2>&1 & echo $!)").strip()
+          assert pid.isdecimal(), pid
+          try:
+              wsl.succeed(f"echo {pid} > {nested}/cgroup.procs")
+              assert f"stop-survivor:{pid}" in engine_receipt(3, 1)
+              rc, reply = wsl.execute("ci-burst off 2>&1")
+              print(f"OFF (live descendant, exit {rc}): {reply}")
+              assert rc != 0 and "live resources" in reply and f"stop-survivor:{pid}" in reply
+              assert "operator hold=yes" in status_lines()[0]
+          finally:
+              wsl.succeed(f"kill {pid}")
+              wsl.wait_until_succeeds(f"rmdir {nested}", timeout=timedelta(seconds=5))
+
+          # Hide cgroupfs only from this off caller, never from systemd. The
+          # unit is dead but its population cannot be established: stay held.
+          rc, reply = wsl.execute("""unshare -m --propagation private sh -ec 'mount -t tmpfs none /sys/fs/cgroup; ci-burst off' 2>&1""")
+          print(f"OFF (unobservable hierarchy, exit {rc}): {reply}")
+          assert rc != 0 and "teardown observation unavailable" in reply and "cannot verify teardown" in reply
+          assert "operator hold=yes" in status_lines()[0]
+          wsl.succeed(f"rm {dropin}; systemctl daemon-reload; ci-burst off")
+          wsl.succeed("""runuser -l alex -c "script -qec 'sudo ci-burst release' /dev/null" """)
+          wsl.succeed("wsl-ci-rehearsal dummy-slots off")
+          assert status_lines()[0] == OFF
+
       def scenario_auto():
           # A first apply: no receipt yet, pool off, no hold. One activation,
           # nothing else: the unit attests by itself and leaves the pool off.
@@ -779,6 +841,7 @@ pkgs.testers.runNixOSTest {
           assert "Pool: OFF: no job runs on this PC." in err and "Last attestation: PASSED " in err, err
           print(f"STATUS AFTER FIRST APPLY:\n{err}")
           assert "Traffic today" in err and "Ceilings: " in err, err
+          stop_classification()
           scenario_stop()
           # The pool is on (with slots that never contact GitHub) when an
           # applied change invalidates the receipt; one more IPv4 rule that
@@ -1055,10 +1118,13 @@ pkgs.testers.runNixOSTest {
               report_senders()
               raise
           original = {n: observe(n) for n in (1, 2, 3)}
+          for n in (1, 2, 3):
+              engine_receipt(n, 1)
           # A slot stuck in its stop: the unit's ExecStopPost must neither wait for the lock nor for the network.
           t0 = time.monotonic()
           wsl.succeed("systemctl stop myparcelle-ci-wsl-slot@1.service")
           assert time.monotonic() - t0 < 25, "stopping a slot unit waited on cleanup"
+          engine_receipt(1, 0)
           first = {n: observe(n) for n in (2, 3)}
           before = pool_counters()
           started = time.monotonic()
@@ -1083,7 +1149,7 @@ pkgs.testers.runNixOSTest {
           # Shared counters cannot distinguish slots from the registrar. Confirm
           # an established HTTPS socket inside each remaining transfer container
           # in the same guest command that timestamps and requests the cutoff.
-          status, out = wsl.execute("""
+          request = """
               set -o pipefail
               for n in 2 3; do
                   if ! wsl-ci-rehearsal stop-observe "$n" | awk 'NF == 3 && $3 ~ /^[1-9][0-9]*$/ {print; live=1} END {exit !live}'; then
@@ -1092,12 +1158,13 @@ pkgs.testers.runNixOSTest {
               done
               date +%s.%N >/tmp/off-start
               runuser -l alex -c "script -qec 'sudo ci-burst off --hold' /dev/null" 2>&1
-          """)
+          """
+          reply: list[tuple[int, str]] = []
+          gateway_window("off-under-load", lambda: reply.append(wsl.execute(request, timeout=timedelta(seconds=90))))
+          status, out = reply[0]
           print(f"OFF --HOLD UNDER LOAD (exit {status}):\n{out}")
           if status != 0:
               report_senders()
-          assert status == 0, f"off --hold failed (exit {status})"
-          assert "Operator hold set" in out and "Slots stopped." in out, out
           time.sleep(6)
           wsl.succeed("systemctl stop wsl-stop-sampler.service")
           start = float(wsl.succeed("cat /tmp/off-start"))
@@ -1118,6 +1185,8 @@ pkgs.testers.runNixOSTest {
           print(f"STOP: eth0 transmitted {sent / 1e3:.1f} kB in the {quiet[-1][0] - quiet[0][0]:.1f} s from +2 s (the loads sent {(quiet[0][3] - rows[0][3]) / 1e6:.1f} MB before)")
           assert quiet[-1][0] - quiet[0][0] >= 3, "too few samples after the stop"
           assert sent < 30e3, f"eth0 still transmitted {sent / 1e3:.0f} kB after the cutoff"
+          assert status == 0, f"off --hold failed (exit {status})"
+          assert "Operator hold set" in out and "Slots stopped." in out, out
           for slot in (1, 2, 3):
               wsl.fail(f"systemctl is-active --quiet myparcelle-ci-wsl-slot@{slot}.service")
               wsl.fail(f"systemctl is-active --quiet myparcelle-ci-wsl-engine@{slot}.service")

@@ -244,8 +244,8 @@ def run(cfg, state, sender, collector=collect, now=None):
                 print(f"send failed: {type(error).__name__} {code}", file=sys.stderr)
                 if code == 403:
                     print(
-                        "Discord refused the DM: the bot shares no server with the user, "
-                        "or the user blocks DMs from that server",
+                        "Discord refused the DM (50007): the user has not installed the app or "
+                        "messaged it, shares no server with it, or blocks its DMs",
                         file=sys.stderr,
                     )
                 status = 1

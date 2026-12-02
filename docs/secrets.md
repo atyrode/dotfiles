@@ -285,14 +285,15 @@ One-time setup, in order:
 1. [Discord Developer Portal](https://discord.com/developers/applications) >
    New Application (any name). Under **Bot**, **Reset Token** and keep the page
    open. No privileged intents are needed.
-2. Make the bot able to message you: it may open a DM only with a user it
-   shares a server with (or one who installed it). Create a Discord server
-   containing only you, then under **Installation** (Install Link: Discord
-   Provided Link, scope `bot`, no permissions) open the link and add the bot
-   to that server.
+2. Make the bot able to message you by installing it to your account. Under
+   **Installation**, enable the **User Install** context (scope
+   `applications.commands`), open the Discord-provided install link and choose
+   **Add to My Apps**. Then open the app's profile in Discord and send it one
+   message: a user who messages the bot first can always be answered. If the
+   test DM below returns 403 (error 50007), add the bot (no permissions) to
+   any server you are already in.
 3. In Discord, **Settings > Advanced > Developer Mode** on, then right-click
-   your own name > **Copy User ID**. In **Privacy & Safety**, allow direct
-   messages from server members for that server.
+   your own name > **Copy User ID**.
 4. In your own terminal, in a checkout, on an operator device (wrap with
    `nix shell nixpkgs#age-plugin-se -c` on Linux, as for other clan writes):
 

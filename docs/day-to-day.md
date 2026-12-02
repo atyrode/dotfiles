@@ -133,7 +133,6 @@ holds a session open. The details, including what may read what, are in
 ## Losing a device
 
 ```sh
-clan secrets groups remove-user admins alex-<device>
 clan secrets users remove alex-<device>
 ```
 

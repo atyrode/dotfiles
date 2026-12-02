@@ -667,8 +667,8 @@ Steps, once:
 Rotate (before the token's expiry, or if it may have leaked): create a new
 token, run the same `clan vars generate ... --regenerate`, publish, apply, run
 `sudo ci-burst warm`, then delete the old token on GitHub. Without a credential,
-or when the registry refuses it, the fetch fails closed: one message says to
-create a classic token with only `read:packages`, nothing is archived, jobs
+or when the registry refuses it, the fetch fails closed without retrying: one
+message says to create a classic token with only `read:packages`, nothing is archived, jobs
 download what is missing, and the attestation notes that no credential is
 installed. The token is never in the Nix store, a log, an argument or the
 attestation output: root writes it to a root-only directory on tmpfs, opens it on a

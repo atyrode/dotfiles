@@ -108,6 +108,7 @@ open_credential() {
 # exit 3: the registry refused the credential (or wants one).
 fetch_attempt() {
   local repository=$1 pin=$2 work=$3 share=$4 authfile=${5:-} platform
+  local refused='unauthorized|denied|invalid status code 40[13]|authentication required|requesting bearer token: received unexpected HTTP status: 40[13] '
   local -a inspect_auth=(--no-creds) copy_auth=(--src-no-creds)
   if [[ -n $authfile ]]; then
     inspect_auth=(--authfile "$authfile")
@@ -116,7 +117,7 @@ fetch_attempt() {
   # Root opens the output in its own directory; skopeo only writes to it.
   as_fetcher "$share" timeout --foreground -k 10s 2m skopeo --policy "$WSL_CI_SKOPEO_POLICY" inspect --raw "${inspect_auth[@]}" \
     --retry-times 0 "docker://$repository@$pin" >"$work/top" 2>"$work/err" || {
-    grep -qiE 'unauthorized|denied|invalid status code 40[13]|authentication required' "$work/err" && return 3
+    grep -qiE "$refused" "$work/err" && return 3
     return 1
   }
   platform=$(python3 "$WSL_CI_IMAGES" platform "$work/top" "$pin") || return 2
@@ -124,7 +125,7 @@ fetch_attempt() {
   # the host bandwidth guard bounds its rate.
   as_fetcher "$share" timeout --foreground -k 30s 20m skopeo --policy "$WSL_CI_SKOPEO_POLICY" copy --quiet "${copy_auth[@]}" \
     --retry-times 0 --image-parallel-copies 1 --preserve-digests "docker://$repository@$platform" "oci:$share/oci" 2>"$work/err" || {
-    grep -qiE 'unauthorized|denied|invalid status code 40[13]|authentication required' "$work/err" && return 3
+    grep -qiE "$refused" "$work/err" && return 3
     return 1
   }
 }

@@ -181,6 +181,7 @@ credential_checks() {
     fail 'a bogus registry credential was not refused with its message'
   fi
   grep -q 'using the read-only registry credential' <<<"$out" || fail 'the fetch did not say a credential is used'
+  [[ $(grep -c 'FETCH: .*myparcelle-ci-warm@' <<<"$out") == 1 ]] || fail 'a refused private pull must stop after its first attempt'
   # Kill the fetch while skopeo (the fetch UID) holds the credential: block the fetch UID's
   # TLS so it waits, start, wait for skopeo, check that NO file names the credential and
   # that it is open only as a deleted descriptor, then SIGKILL.

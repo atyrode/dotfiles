@@ -80,7 +80,11 @@ write_notice() {
       next=$(mktemp "$notice_file.XXXXXX")
       chmod 0644 "$next"
       {
-        if [[ $line == 'attest: FAIL at '* ]]; then
+        if [[ $line == 'attest: FAIL at '*': drain before attestation; jobs may still be running;'* ]]; then
+          printf 'WSL CI: the apply drain failed; jobs may still be running.\n'
+          printf '  %s\n' "${line#attest: }"
+          printf '  Run: ci-burst status. Retry apply to drain, or use ci-burst off to stop immediately and abandon any remaining jobs.\n'
+        elif [[ $line == 'attest: FAIL at '* ]]; then
           printf 'WSL CI: the attestation after your last apply FAILED. The pool is OFF and HELD; no job runs on this PC.\n'
           printf '  %s\n' "${line#attest: }"
           printf '  Run: ci-burst status      After fixing it: sudo ci-burst attest --release-hold\n'
@@ -115,6 +119,10 @@ plain_report() {
       headline='DRAINING: finishing the jobs that are running, then switching off'
       case $result in
         'attest: RUNNING'*) why='the attestation after your last apply is draining the pool first; it attests and switches the pool back on by itself if it passes' ;;
+        'attest: FAIL at '*': drain before attestation; jobs may still be running;'*)
+          headline='DRAINING: jobs may still be running'
+          why='the apply drain failed; retry apply or run ci-burst off to stop immediately'
+          ;;
         *) why='someone ran ci-burst off, or an apply is under way' ;;
       esac
       ;;
@@ -123,6 +131,9 @@ plain_report() {
         headline='OFF and HELD: no job runs on this PC'
         case $result in
           'attest: RUNNING'*) why='an attestation is running now; it releases its hold by itself if it passes' ;;
+          'attest: FAIL at '*': drain before attestation; jobs may still be running;'*)
+            why='the last apply drain failed; retry apply to finish the update'
+            ;;
           'attest: FAIL'*) why='the last attestation FAILED; the pool stays off until one passes (sudo ci-burst attest --release-hold)' ;;
           'attest: WAITING'*) why='the attestation is waiting for a Windows session; it retries at the next Windows sign-in' ;;
           *) why='an operator hold is set (ci-burst off --hold); sudo ci-burst release lifts it' ;;

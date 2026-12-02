@@ -41,7 +41,16 @@ let
     "on"
     "off"
     "status"
+    # The console half of `atyrode apply` (hosts.md, "WSL CI: apply"): only
+    # the operator, never the remote toggle identity.
+    "apply-drain"
+    "apply-abort"
   ];
+  consoleOperations = [
+    "apply-drain"
+    "apply-abort"
+  ];
+  toggleEnv = verb: lib.toUpper (lib.replaceStrings [ "-" ] [ "_" ] verb);
   toggleAction = verb: "org.atyrode.ci-burst.${verb}";
   remoteToggle = pkgs.writeShellApplication {
     name = "ci-burst-remote";
@@ -454,13 +463,13 @@ let
       export WSL_CI_REMOTE_OPERATOR=${lib.escapeShellArg remoteOperator}
       export WSL_CI_CLI=${lib.escapeShellArg "/run/current-system/sw/bin/ci-burst"}
       ${lib.concatMapStringsSep "\n" (
-        verb: "export WSL_CI_TOGGLE_${lib.toUpper verb}=${lib.getExe toggles.${verb}}"
+        verb: "export WSL_CI_TOGGLE_${toggleEnv verb}=${lib.getExe toggles.${verb}}"
       ) toggleOperations}
       if (( EUID != 0 )); then
         if [[ $# == 1 ]]; then
           case "$1" in
             ${lib.concatMapStringsSep "\n" (verb: ''
-              ${verb}) exec /run/wrappers/bin/pkexec --disable-internal-agent "$WSL_CI_TOGGLE_${lib.toUpper verb}" ;;
+              ${verb}) exec /run/wrappers/bin/pkexec --disable-internal-agent "$WSL_CI_TOGGLE_${toggleEnv verb}" ;;
             '') toggleOperations}
           esac
         fi
@@ -737,7 +746,11 @@ in
       polkit.addRule(function(action, subject) {
         ${lib.concatMapStringsSep "\n" (verb: ''
           if (action.id === "${toggleAction verb}") {
-            return (subject.user === "${operator}" || subject.user === "${remoteOperator}") && action.lookup("program") === "${lib.getExe toggles.${verb}}"
+            return (subject.user === "${operator}"${
+              lib.optionalString (
+                !(builtins.elem verb consoleOperations)
+              ) " || subject.user === \"${remoteOperator}\""
+            }) && action.lookup("program") === "${lib.getExe toggles.${verb}}"
               ? polkit.Result.YES : polkit.Result.NO;
           }
         '') toggleOperations}
@@ -750,10 +763,13 @@ in
     remoteToggle
     togglePolicy
   ];
+  # The target CLI may run before this controller has been activated.
+  environment.etc."atyrode/wsl-ci-apply-drain-v1".text = "1\n";
   systemd.tmpfiles.rules = [
     "d /run/${prefix} 0700 root root -"
     "d /var/lib/${prefix} 0700 root root -"
     "f /run/atyrode-wsl-ci-activation.lock 0644 root root -"
+    "f /run/atyrode-wsl-ci-console-apply.lock 0644 root root -"
     "d ${fetchRoot} 0700 ${fetchUser} ${fetchUser} -"
   ];
   systemd.services = {

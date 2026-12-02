@@ -249,7 +249,7 @@ attest_idle() {
   return "$idle"
 }
 recut_if_idle() {
-  [[ -e $runtime/lifted && ! -f $state/on ]] || return 0
+  [[ -e $runtime/lifted && ! -f $state/on && ! -e $runtime/apply-drain ]] || return 0
   # Lock order: the attestation lock, then the hold lock (the attestation itself
   # holds the former for its whole run). The attestation lock stays held through
   # the decision and the cut, so no attestation can begin in between.
@@ -260,7 +260,7 @@ recut_if_idle() {
   fi
   if hold_lock; then
     # Re-checked under both locks: a start that began meanwhile has written its mark.
-    if [[ -e $runtime/lifted && ! -f $state/on ]]; then cut_locked || :; fi
+    if [[ -e $runtime/lifted && ! -f $state/on && ! -e $runtime/apply-drain ]]; then cut_locked || :; fi
     hold_unlock
   fi
   flock -u 4
@@ -352,7 +352,7 @@ find_registration() {
 }
 
 wait_runner() {
-  local slot=$1 mode=${2:-slot} engine
+  local slot=$1 engine
   # A CLI transport failure does not prove the container stopped. Leave the
   # engine running and retry locally rather than interrupting a live job.
   until slot_docker "$slot" wait runner; do
@@ -360,9 +360,6 @@ wait_runner() {
     case "$engine" in
       inactive) return 0 ;;
       active) ;;
-      *)
-        if [[ $mode == drain ]]; then fail "cannot confirm slot $slot engine status; retry off"; fi
-        ;;
     esac
     sleep 5
   done
@@ -503,23 +500,47 @@ check_disk_reserve() {
     fail "Windows VHD drive cannot cover $count full job slices above its native reserve"
 }
 
-guard_disk() {
+guard_disk() (
+  local count seq free reason='' cut_status=0
   mountpoint --quiet "$state" || return 0
-  if [[ -f $state/draining || (-f $activation_inhibit && ! -f $state/on) ]]; then
-    printf '%s\n' 'ci-burst: completing an interrupted drain' >&2
-    turn_off
-    return
+  [[ -f $activation_inhibit || -f $state/draining ]] || return 0
+  seq=$(cut_seq)
+  # WSL interop can take seconds. Never hold control or hold admission while
+  # measuring. Compare the raw free space with the *current* slot count.
+  free=$(windows_disk) || free=''
+
+  control_lock
+  hold_lock
+  if [[ -e $runtime/apply-drain ]]; then
+    read -r _ count <"$runtime/apply-drain"
+    [[ $count =~ ^[1-4]$ ]] || count=$max_slots
+    if [[ $(cut_seq) == "$seq" ]] && ! { [[ $free =~ ^[0-9]+$ ]] && ((free >= reserve_kib + count * slot_kib)); }; then
+      reason='Windows disk/network guard requires immediate stop during graceful drain'
+    fi
+  elif [[ -f $state/draining || (-f $activation_inhibit && ! -f $state/on) ]]; then
+    reason='completing an interrupted drain'
+  elif [[ -f $state/on && -f $activation_inhibit ]]; then
+    # A hold alone is not a stop: apply may be preparing to wait for jobs.
+    # If off already cut but lost control admission, finish that stop here.
+    if [[ ! -e $runtime/lifted ]] ||
+      { [[ $(cut_seq) == "$seq" ]] &&
+        ! { count=$(pool_slots) && [[ $free =~ ^[0-9]+$ ]] && ((free >= reserve_kib + count * slot_kib)); }; }; then
+      reason='packet cutoff or Windows disk/network guard requires immediate stop'
+    fi
   fi
-  [[ -f $state/on ]] || return 0
-  # A saved toggle without the volatile interlock may be resumed by the
-  # Windows logon task. A hold or persisted drain always overrides it.
-  [[ -f $hold || -f $activation_inhibit ]] || return 0
-  local count
-  if [[ ! -f $hold ]] && count=$(pool_slots) &&
-    windows_capacity_ok "$((reserve_kib + count * slot_kib))" windows_disk; then return 0; fi
-  printf '%s\n' 'ci-burst: operator hold or Windows disk/network guard requires drain' >&2
-  turn_off
-}
+  if [[ -z $reason ]]; then
+    # A subsequent off can cut and get control, rather than fall between a
+    # healthy decision and release of the control lock.
+    control_unlock
+    hold_unlock
+    return 0
+  fi
+  hold_unlock
+  printf 'ci-burst: %s\n' "$reason" >&2
+  cut_for_stop plain || cut_status=$?
+  turn_off_locked
+  [[ $cut_status == 0 ]] || fail 'the pool stopped but its packet cutoff could not be applied'
+)
 
 cpu_memory_slots() {
   local count mem_slots
@@ -656,7 +677,7 @@ exclude_activation() {
   flock -x -n 7 || fail 'atyrode apply is in progress; wait before changing or verifying WSL CI'
 }
 
-turn_on() {
+turn_on() (
   local count store_slots available slot verified_slots
   local mode=${1:-on} seq
   control_lock
@@ -684,20 +705,60 @@ turn_on() {
   available=$((reserve_kib + store_slots * slot_kib))
   count=$(capacity_slots "$available")
   check_disk_reserve "$count"
+  systemctl start "$prefix-space-guard.timer" || fail 'could not start the WSL CI space guard'
   slot_lock
+  hold_lock
+  if [[ $mode == restore ]]; then
+    [[ -n $2 && $(marker_field holdid) == "$2" ]] || return 3
+  fi
   [[ ! -f $hold ]] || fail 'operator hold was set during startup'
-  touch "$activation_inhibit"
-  systemctl start "$prefix-space-guard.timer"
-  printf '%s\n' "$count" >"$state/on"
+  touch "$activation_inhibit" || fail 'cannot set the WSL apply interlock'
+  printf '%s\n' "$count" >"$state/on" || fail 'could not save the slot count'
+  if [[ $mode != resume ]]; then rm -f -- "$apply_marker"; fi
+  hold_unlock
   slot_unlock
-  # A stop requested since this start began (it cut the pool) wins.
-  lift_cut "$seq" absent || {
+  # A stop requested since this start began wins, even after admission.
+  if ! lift_cut "$seq" absent; then
+    start_cancelled "$seq" && return 3
     rm -f -- "$state/on"
-    fail 'a stop was requested during startup; nothing was started'
-  }
-  for ((slot = 1; slot <= count; slot++)); do systemctl start "$(slot_unit "$slot")"; done
-  [[ ! -f $hold ]] || fail 'operator hold was set during startup; pool is draining'
+    fail 'the pool cutoff could not be lifted; no slots were started'
+  fi
+  for ((slot = 1; slot <= count; slot++)); do
+    start_cancelled "$seq" && return 3
+    if ! systemctl start "$(slot_unit "$slot")"; then
+      start_cancelled "$seq" && return 3
+      fail "could not start slot $slot; run ci-burst off before retrying"
+    fi
+  done
+  # Hand control back while stop admission is still excluded. A later off
+  # always gets its own chance at teardown rather than losing to this start.
+  hold_lock
+  if [[ $(cut_seq) != "$seq" || -f $hold ]]; then
+    hold_unlock
+    start_cancelled "$seq" && return 3
+    fail 'startup cancellation changed unexpectedly; run ci-burst off'
+  fi
+  exec 7<&-
+  control_unlock
   printf 'WSL burst on: %d slots\n' "$count"
+  hold_unlock
+)
+
+# A stop cuts before it tries the control lock. If startup owns the lock,
+# startup must do the local teardown itself rather than leave a cut ON pool.
+start_cancelled() {
+  local cancelled=no
+  hold_lock
+  if [[ $(cut_seq) != "$1" || -f $hold ]]; then
+    touch "$state/draining" || fail 'could not mark the cancelled startup'
+    rm -f -- "$state/on" || fail 'could not clear the cancelled startup'
+    cut_locked || printf '%s\n' 'ci-burst: could not cut the cancelled startup; stopping its slots locally' >&2
+    cancelled=yes
+  fi
+  hold_unlock
+  [[ $cancelled == yes ]] || return 1
+  stop_slots_locally
+  printf '%s\n' 'ci-burst: a stop superseded startup; the pool stays off' >&2
 }
 
 attest_reserve() {
@@ -766,8 +827,8 @@ burst_status() {
 
 verify_toggle_authorization() {
   local username got helper command denial
-  local -a verbs=(on off status)
-  local -a helpers=("$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS")
+  local -a verbs=(on off status apply-drain apply-abort)
+  local -a helpers=("$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS" "$WSL_CI_TOGGLE_APPLY_DRAIN" "$WSL_CI_TOGGLE_APPLY_ABORT")
   local -a forbidden=(attest attest-auto attest-failed traffic-sample attest-reserve attest-cut attest-images attest-probe attest-finish verify resume run-slot clean-slot check-disk verification-status storage-status warm release)
   for username in "$WSL_CI_OPERATOR" "$WSL_CI_REMOTE_OPERATOR" "$prefix" "$WSL_CI_FETCH_USER"; do
     for command in "${forbidden[@]}"; do
@@ -799,6 +860,18 @@ verify_toggle_authorization() {
       fail "$username could write the attestation request"
     fi
   done
+  # The drain and its undo belong to the operator at the console, not to the
+  # remote toggle identity, which may only switch the pool.
+  for helper in "$WSL_CI_TOGGLE_APPLY_DRAIN" "$WSL_CI_TOGGLE_APPLY_ABORT"; do
+    for username in "$WSL_CI_REMOTE_OPERATOR" "$WSL_CI_FETCH_USER"; do
+      got=0
+      denial=$(runuser -u "$username" -- env -u SHELL LC_ALL=C \
+        /run/wrappers/bin/pkexec --disable-internal-agent "$helper" 2>&1) || got=$?
+      if ((got != 127)) || ! grep -Fq 'Not authorized' <<<"$denial"; then
+        fail "$username was not denied ${helper##*/}"
+      fi
+    done
+  done
   for helper in "${helpers[@]}"; do
     # runuser supplies the account's shell, which may not be in /etc/shells.
     # Let pkexec reach polkit rather than mistaking that precheck for a denial.
@@ -823,26 +896,31 @@ verify_toggle_authorization() {
 }
 
 turn_off() {
-  local slot
   control_lock "${1:-}"
+  turn_off_locked
+}
+
+turn_off_locked() {
   exclude_activation
+  # Explicit stop has already cut traffic. No registration lock or GitHub
+  # call is needed, including when a graceful drain is blocked on either.
   if [[ ! -f $store ]]; then
     rm -f -- "$activation_inhibit"
     printf 'WSL burst off: no store or runners\n'
     return 0
   fi
   open_state
-  # The packet cutoff is already in force (the dispatcher's first act). No
-  # registration lock here: run_slot holds it across GitHub's request, and a stop
-  # must not wait for the network. The markers are single atomic file operations.
-  touch "$state/draining"
-  touch "$activation_inhibit"
+  touch "$state/draining" "$activation_inhibit"
+  rm -f -- "$state/on"
   sync "$state"
-  rm -f "$state/on"
-  # Stop first, locally and at once: no network call stands between the owner
-  # and silence. A job in flight is abandoned (GitHub fails it); that is the
-  # price of an immediate stop on a saturated line.
   printf '%s\n' 'Stopping the slots now (local; running jobs are abandoned)...'
+  stop_slots_locally
+}
+
+# Called with the control lock and exclusive activation lease. Registrations
+# on disk are intentionally retained for the next start or attestation.
+stop_slots_locally() {
+  local slot
   local -a units=()
   for ((slot = 1; slot <= max_slots; slot++)); do
     units+=("$(slot_unit "$slot")" "$(engine_unit "$slot")" "$(slice_unit "$slot")")
@@ -863,31 +941,154 @@ turn_off() {
     if [[ -d /var/lib/$prefix-engine-$slot && $rc != 32 ]]; then fail "slot $slot slice teardown unconfirmed; retry off"; fi
   done
   printf '%s\n' 'Slots stopped.'
-  # No network afterwards either: a runner registration still on record is
-  # removed by the next start (run_slot retries it under its own bounds).
-  rm -f -- "$state/draining"
+  rm -f -- "$state/draining" "$runtime/apply-drain"
   sync "$state"
   rm -f -- "$activation_inhibit"
   printf 'WSL burst off: no listening runners\n'
 }
 
+cut_for_stop() {
+  local status=0
+  if [[ $1 == hold ]]; then publish_hold; fi
+  hold_lock
+  rm -f -- "$apply_marker" "$runtime/apply-drain"
+  cut_locked || status=1
+  sync "$store_dir"
+  hold_unlock
+  return "$status"
+}
+
+# Graceful maintenance does not cut traffic or stop slots until every job
+# has finished. The activation marker remains set while locks are released
+# for observation, allowing the explicit local stop to preempt the drain.
+drain_for_apply() {
+  local seq=$1 slot entry id status engine active busy_jobs=0 settle remaining count
+  local deadline=$((SECONDS + 1800)) slot_docker_timeout=5s request_max_time=10
+  local -a registration
+  exclude_activation
+  open_state
+  hold_lock
+  [[ $(cut_seq) == "$seq" ]] || fail 'a stop superseded the apply drain'
+  count=$(pool_slots) || count=$(marker_field prior)
+  printf '%s %s\n' "$seq" "$count" >"$runtime/apply-drain"
+  touch "$state/draining" "$activation_inhibit"
+  rm -f -- "$state/on"
+  sync "$state"
+  hold_unlock
+  exec 7<&-
+  control_unlock
+
+  exec 8>"$runtime/registrations"
+  flock -w 15 8 || fail 'runner registration did not settle; no jobs were stopped; run apply again'
+  for ((slot = 1; slot <= max_slots; slot++)); do
+    [[ $(cut_seq) == "$seq" ]] || fail 'a stop superseded the apply drain'
+    [[ -e $state/registration-$slot ]] || continue
+    mapfile -t registration <"$state/registration-$slot"
+    entry=$(find_registration "${registration[0]}") || fail "cannot read registration for slot $slot; run apply again"
+    [[ $entry != '"absent"' ]] || continue
+    id=$(jq -er '.id | select(type == "number" and . > 0 and floor == .)' <<<"$entry")
+    status=$(request PUT "/$id/labels" --data '{"labels":["wsl-ci-draining"]}' -o /dev/null -w '%{http_code}')
+    [[ $status == 200 || $status == 404 ]] || fail "cannot drain registration $id (HTTP $status); run apply again"
+    if [[ $(jq -r '.busy' <<<"$entry") == true ]]; then busy_jobs=$((busy_jobs + 1)); fi
+  done
+  slot_unlock
+  printf 'WSL CI: waiting for %d running job(s) to finish; the pool is draining.\n' "$busy_jobs"
+
+  for ((slot = 1; slot <= max_slots; slot++)); do
+    settle=$((SECONDS + 120))
+    while :; do
+      [[ $(cut_seq) == "$seq" ]] || fail 'a stop superseded the apply drain'
+      remaining=$((deadline - SECONDS))
+      ((remaining > 0)) || fail 'apply drain timed out; no jobs were stopped; run apply again'
+      engine=$(timeout 5s systemctl show -p ActiveState --value "$(engine_unit "$slot")") ||
+        fail "cannot read slot $slot engine status; run apply again"
+      [[ $engine != inactive ]] || break
+      if [[ $engine == active && -e $state/registration-$slot ]]; then
+        mapfile -t registration <"$state/registration-$slot"
+        entry=$(find_registration "${registration[0]}") || fail "cannot read registration for slot $slot; run apply again"
+        active=$(container_process "$slot" runner Runner.Worker) || active=unknown
+        case "$active" in
+          stopped) break ;;
+          absent)
+            if [[ $(jq -r 'if . == "absent" then false else .busy end' <<<"$entry") == false ]]; then break; fi
+            ;;
+          present)
+            # Bound the CLI wait itself; an error is not proof of completion.
+            if slot_docker_timeout="${remaining}s" slot_docker "$slot" wait runner; then break; fi
+            [[ $(cut_seq) == "$seq" ]] || fail 'a stop superseded the apply drain'
+            [[ $(timeout 5s systemctl show -p ActiveState --value "$(engine_unit "$slot")") == inactive ]] && break
+            fail "slot $slot did not finish before the drain deadline; no jobs were stopped; run apply again"
+            ;;
+        esac
+      fi
+      ((SECONDS < settle)) || fail "slot $slot did not settle; no jobs were stopped; run apply again"
+      sleep 3
+    done
+  done
+
+  # A local control decision may be in flight as the last worker exits.
+  # Bound the wait and recheck the epoch before committing the drain.
+  exec 9>"$runtime/control"
+  flock -w 5 9 || fail 'could not finalize the drain while another pool operation was active; run apply again'
+  exclude_activation
+  hold_lock
+  [[ $(cut_seq) == "$seq" ]] || fail 'a stop superseded the apply drain'
+  cut_locked || fail 'cannot cut the drained pool; run apply again'
+  hold_unlock
+  stop_slots_locally
+  [[ $(cut_seq) == "$((seq + 1))" ]] || fail 'a stop superseded the apply drain'
+}
+
 verify_apply_interlock() (
-  local result cli=/etc/profiles/per-user/$WSL_CI_OPERATOR/bin/atyrode
+  local result record before_hold status cli=/etc/profiles/per-user/$WSL_CI_OPERATOR/bin/atyrode
   local invalid_candidate=/run/atyrode-wsl-ci-no-such-candidate
   [[ ! -e $activation_inhibit && ! -e $invalid_candidate ]] ||
     fail 'expected an off pool and absent candidate for apply checks'
   # The candidate cannot activate even if the preflight wrongly permits it.
-  if result=$(runuser -u "$WSL_CI_OPERATOR" -- "$cli" apply wsl --candidate "$invalid_candidate" 2>&1) ||
+  if result=$(runuser -u "$WSL_CI_OPERATOR" -- "$cli" apply wsl --candidate "$invalid_candidate" 2>&1 </dev/null) ||
     [[ $result != *'WSL CI verification or switch-on is in progress'* ]]; then
     fail 'atyrode apply did not refuse while the verifier held its lease'
   fi
+  record=$(cat -- "$apply_marker" 2>/dev/null || echo absent)
+  before_hold=$(hold_id "$hold")
+  status=0
+  result=$(timeout 15s runuser -u "$WSL_CI_OPERATOR" -- script -qec \
+    "$cli apply wsl --candidate $invalid_candidate" /dev/null 2>&1 </dev/null) || status=$?
+  [[ $status == 69 ]] || fail 'terminal atyrode apply did not promptly refuse during verification'
+  case "$result" in
+    *'another WSL CI apply is active; nothing was applied'*)
+      printf '%s\n' 'PASS: terminal apply was refused by the active console apply lock'
+      ;;
+    *'ci-burst: another toggle/verification is running'*) ;;
+    *) fail 'terminal atyrode apply did not report either expected interlock refusal' ;;
+  esac
+  # With a console apply already waiting, the CLI never reaches the drain.
+  # Prove independently that verification also excludes a terminal drain.
+  status=0
+  result=$(timeout 15s runuser -u "$WSL_CI_OPERATOR" -- env -u SHELL script -qec \
+    "$WSL_CI_CLI apply-drain" /dev/null 2>&1 </dev/null) || status=$?
+  [[ $status == 1 && $result == *'ci-burst: another toggle/verification is running'* ]] ||
+    fail 'terminal drain did not promptly refuse while verification owned the control lock'
+  [[ ! -e $activation_inhibit && $(readlink -f /run/current-system) == "$1" &&
+  $(hold_id "$hold") == "$before_hold" && $(cat -- "$apply_marker" 2>/dev/null || echo absent) == "$record" ]] ||
+    fail 'a refused terminal apply or drain changed the generation, interlock or hold'
   trap 'rm -f -- "$activation_inhibit"' EXIT
   touch "$activation_inhibit"
-  if result=$(runuser -u "$WSL_CI_OPERATOR" -- "$cli" apply wsl --candidate "$invalid_candidate" 2>&1) ||
+  if result=$(runuser -u "$WSL_CI_OPERATOR" -- "$cli" apply wsl --candidate "$invalid_candidate" 2>&1 </dev/null) ||
     [[ $result != *'WSL CI burst is on; run ci-burst off first'* ]]; then
     fail 'atyrode apply did not require drain before activation'
   fi
-  printf '%s\n' 'PASS: atyrode apply refuses during verification and until an enabled pool is drained'
+  # Without a terminal apply never drains: only the operator at the console
+  # may, and a drain leaves its hold and record.
+  # The record of an apply that drained before this run may legitimately exist.
+  record=$(cat -- "$store_dir/apply-restore" 2>/dev/null || echo absent)
+  if result=$(runuser -u "$WSL_CI_OPERATOR" -- "$WSL_CI_CLI" apply-drain 2>&1 </dev/null) ||
+    [[ $result != *'local console'* ]]; then
+    fail 'ci-burst apply-drain ran without a terminal'
+  fi
+  [[ $(cat -- "$store_dir/apply-restore" 2>/dev/null || echo absent) == "$record" ]] ||
+    fail 'apply-drain changed the apply record without a terminal'
+  printf '%s\n' 'PASS: atyrode apply refuses during verification and until an enabled pool is drained; only the console drains'
 )
 
 verify() {
@@ -902,7 +1103,7 @@ verify() {
   exclude_activation
   [[ $(readlink -f /run/current-system) == "$expected_generation" && -f $hold ]] ||
     fail 'generation changed or operator hold disappeared before verification'
-  verify_apply_interlock
+  verify_apply_interlock "$expected_generation"
   check_host
   check_disk_reserve
   if windows_capacity_ok 1152921504606846976 windows_disk; then fail 'forced low-space guard did not close'; fi
@@ -1195,15 +1396,11 @@ case ${1:-} in
   on) turn_on ;;
   off)
     if [[ $# == 2 && $2 == --hold && -t 0 ]]; then
-      # No registration lock (run_slot holds it across GitHub's request): the
-      # marker is one atomic rename, and run_slot re-checks it after its request.
-      publish_hold
-      # The first act after the hold: cut every packet of the pool, locally.
-      cut_pool || cut_failed=1
+      cut_for_stop hold || cut_failed=1
       printf '%s\n' 'Operator hold set; automatic starts are disabled.'
       turn_off wait
     elif [[ $# == 1 ]]; then
-      cut_pool || cut_failed=1
+      cut_for_stop plain || cut_failed=1
       turn_off
     else
       fail 'use sudo ci-burst off --hold from the local console'
@@ -1216,7 +1413,7 @@ case ${1:-} in
     [[ $# == 1 && -t 0 ]] || fail 'use sudo ci-burst release from the local console'
     control_lock
     hold_lock
-    rm -f -- "$hold"
+    rm -f -- "$hold" "$apply_marker"
     sync "$store_dir"
     hold_unlock
     printf '%s\n' 'Operator hold released; automatic starts are allowed.'
@@ -1255,6 +1452,14 @@ case ${1:-} in
     install -d -m 0700 "$store_dir"
     record_result "attest: FAIL at $(utc_now): $2 (exit $3) (local console)" >/dev/null
     ;;
+  apply-drain)
+    [[ $# == 1 && -t 0 ]] || fail 'apply-drain takes no arguments and runs only from the local console'
+    apply_drain
+    ;;
+  apply-abort)
+    [[ $# == 1 && -t 0 ]] || fail 'apply-abort takes no arguments and runs only from the local console'
+    apply_abort
+    ;;
   resume)
     # Called by a Windows logon task without an interactive WSL terminal.
     if [[ -s $auto_request ]]; then
@@ -1263,8 +1468,6 @@ case ${1:-} in
       systemctl start --no-block "$auto_unit"
     else
       turn_on resume
-      exec 7<&-
-      control_unlock
     fi
     exec sleep infinity
     ;;
@@ -1332,5 +1535,5 @@ case ${1:-} in
   run-slot) run_slot "$2" ;;
   warm) warm_command "$@" ;;
   clean-slot) clean_slot "$2" ;;
-  *) fail 'usage: ci-burst on | off [--hold] | release | status | attest [--release-hold] | verification-status | storage-status' ;;
+  *) fail 'usage: ci-burst on | off [--hold] | release | status | attest [--release-hold] | verification-status | storage-status; sudo-free from the operator console: apply-drain | apply-abort (run by atyrode apply)' ;;
 esac

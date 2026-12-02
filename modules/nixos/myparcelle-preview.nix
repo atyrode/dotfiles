@@ -205,6 +205,9 @@ let
       }";
       RootDirectory = emptyRoot;
       MountAPIVFS = true;
+      # systemd 262 binds the host journal sockets into /run/systemd of
+      # this root, a world-writable log channel (#914) the canary refuses.
+      BindLogSockets = false;
       ProtectSystem = "strict";
       ProtectHome = true;
       NetworkNamespacePath = "/run/netns/${namespace}";

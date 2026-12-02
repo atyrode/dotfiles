@@ -4,7 +4,7 @@ let
   address = import ./myparcelle-preview-address/address.nix;
   python = "${pkgs.python3}/bin/python3";
   hidden = builtins.toJSON [
-    "/run/user/1000/preview-owner-canary.sock"
+    "/run/user/1001/preview-owner-canary.sock"
     "/run/docker.sock"
     "/run/systemd/preview-owner-canary.sock"
     "/tmp/.X11-unix/preview-owner-canary.sock"
@@ -66,8 +66,10 @@ let
     import stat
     import sys
 
-    assert os.getuid() != 0 and os.getuid() != 1000
+    assert os.getuid() != 0 and os.getuid() != 1001
     assert not os.path.exists("/home/receiver/host-control")
+    # systemd 262 binds the journal sockets under /run/systemd unless told not to.
+    assert not any(os.path.exists(path) for path in ("/run/systemd", "/run/user", "/run/docker.sock", "/tmp/.X11-unix"))
     assert all(stat.S_ISCHR(os.fstat(fd).st_mode) for fd in (0, 1, 2))
     assert not any(os.path.exists(f"/proc/self/fd/{fd}") for fd in range(3, 16))
     for host in ("127.0.0.1", "::1", "${address.ipv4}"):
@@ -140,9 +142,11 @@ pkgs.testers.runNixOSTest {
       machineDirectory = ./myparcelle-preview-address;
     };
     atyrode.myparcellePreview.owner = "receiver";
+    # Not uid 1000: the real owner is an unprivileged account that is not the
+    # operator, so nothing may assume the first normal user.
     users.users.receiver = {
       isNormalUser = true;
-      uid = 1000;
+      uid = 1001;
     };
     networking.firewall.allowedTCPPorts = [ 443 ];
     services.resolved.enable = true;

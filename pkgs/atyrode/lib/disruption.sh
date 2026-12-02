@@ -113,7 +113,13 @@ candidate_link_path() { # host
 # parent's open file description reacquires and any other descriptor either
 # takes for real or is refused on. A number that proves nothing is ignored
 # and the lock is opened afresh.
-readonly activation_lock_file=/tmp/atyrode-activation.lock
+# A test-hooks build takes it from the build's own TMPDIR instead, so checks
+# running at once on a host without a sandbox (Darwin) never share one lock.
+if [[ "$test_hooks" == 1 ]]; then
+  readonly activation_lock_file="${TMPDIR:-/tmp}/atyrode-activation.lock"
+else
+  readonly activation_lock_file=/tmp/atyrode-activation.lock
+fi
 activation_lock_fd=""
 activation_lock() {
   [[ -z "$activation_lock_fd" ]] || return 0

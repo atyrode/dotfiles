@@ -565,8 +565,8 @@ slots.
 
 **Bandwidth.** Two ceilings cover everything the pool sends or receives, per
 direction and for all slots together: `services.myparcelle-ci-wsl.bandwidthMbit`
-(download, default 40) and `services.myparcelle-ci-wsl.uploadMbit` (upload,
-default 10). "Everything" is the one-time image fetch and every job of every
+(download, default 15) and `services.myparcelle-ci-wsl.uploadMbit` (upload,
+default 3; the owner's line was unusable at 40 down and 10 up). "Everything" is the one-time image fetch and every job of every
 slot: its own pulls, package installs, checkouts, artifacts, logs and cache
 saves. The guest's nft table marks every connection of the engine UID
 (rootless Docker's network helper, so all three slots) and of the fetch UID;
@@ -577,8 +577,8 @@ many connections they open. Downloads are policed where they arrive, so a
 short burst can exceed the ceiling on the line before the sender backs off;
 the table counts both what arrived and what it dropped (`ci-burst status`
 reports the day's totals). The largest artifact and cache seen in a month of
-the repository's runs are 23 MB and 20 MB, so 10 Mbit/s sends a job's upload
-in well under a minute. Both ceilings are part of the attested policy:
+the repository's runs are 23 MB and 20 MB, so 3 Mbit/s sends a job's upload
+in under a minute. Both ceilings are part of the attested policy:
 changing either invalidates the receipt, which the next apply re-attests. A
 first fetch of new images is slower for them.
 
@@ -726,9 +726,16 @@ failure path (the pool on, a slot that cannot reach github.com: the pool
 stays off and held, `ci-burst status` and the next terminal say so, the pool
 cannot be switched on, and a console attestation recovers); no Windows interop
 (`WAITING`, then the logon retry passes); and the bandwidth ceilings measured
-from three real slot engines downloading and uploading at once, with the
-image fetch. A pull request touching the WSL CI files, whatever its base,
-runs only the scenario groups those files exercise, as mapped in
+from three real slot engines downloading and uploading at once, with a curl
+download as the fetch UID (not a private image pull). The `bandwidth` log
+compares delivered payload and guest guard counters with forwarded IPv4 bytes
+at the simulated gateway. Its direction controls are the download-only and
+upload-only runs. The mixed run checks both the whole transfer window and the
+highest complete ten-second sample per direction against 110% of the configured
+ceilings. This counts retransmissions, not gateway-local canaries, link-layer
+overhead or traffic on the operator's physical line. A pull request touching
+the WSL CI files, whatever its base, runs only the scenario groups those files
+exercise, as mapped in
 [`ci/classify-ci-paths.sh`](../ci/classify-ci-paths.sh) (`--wsl-rehearsal`); any
 path without a mapping, and every other input the module reads (the machine
 addresses behind the egress deny rules, the image pins, the Tern overlay and the

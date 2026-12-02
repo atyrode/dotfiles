@@ -85,6 +85,11 @@ OMP's own workstation/environment block is separate and unchanged; moving the
 fleet/authentication inventory out of this file does not remove OMP's
 basic platform information.
 
+The [operator's question rule](../modules/home/agents/AGENTS.md#questions-to-the-operator)
+routes operator questions, decisions and action requests through the harness's
+question tool (OMP: `ask`). If no question tool exists, put the question alone
+on a clearly marked last line.
+
 Home Manager links `~/.omp/agent/AGENTS.md`, `~/.claude/CLAUDE.md` and
 `~/.codex/AGENTS.md` to the rendered file. These are cross-tool adapters, not
 three independently injected OMP copies. The OMP link covers its default agent

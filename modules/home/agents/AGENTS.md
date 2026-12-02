@@ -51,8 +51,17 @@ rule with the operator instead of publishing it.
 If an instruction appears to cause friction with the operator's expressed intent,
 identify the rule and its source, explain the practical effect, and propose a
 specific revision. The operator may not remember or intend that constraint.
-Ask whether to revisit it using the available question tool or a direct question;
-do not silently ignore, weaken or rewrite the rule.
+Use the harness's question tool to ask whether to revisit it; do not silently
+ignore, weaken or rewrite the rule.
+
+## Questions to the operator
+
+Use the harness's question tool (OMP: `ask`) for every question, decision to
+ratify or action to request from the operator. Never leave it only in chat
+prose: a question there is easy to miss and can stall work silently.
+Keep the prompt short, include the context needed to answer, and put any
+commands to run in copyable code blocks. If the harness has no question tool,
+end the reply with the question alone on a clearly marked last line.
 
 ## Direction and pushback
 

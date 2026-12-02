@@ -136,6 +136,8 @@ pkgs.testers.runNixOSTest {
           externalInterface = "eth0";
           internalInterfaces = [ "eth1" ];
         };
+        # Count-only forwarding meter used by the bandwidth scenario.
+        environment.systemPackages = [ pkgs.nftables ];
         networking.firewall.interfaces.eth1 = {
           allowedTCPPorts = [ port ];
           allowedUDPPorts = [ port ];
@@ -401,6 +403,9 @@ pkgs.testers.runNixOSTest {
       import shlex
       import subprocess
       import time
+      from concurrent.futures import ThreadPoolExecutor, wait
+      from datetime import timedelta
+      from typing import NamedTuple
 
       LOG_DIR = "${logDir}"
       STORE = "${storeDir}"
@@ -847,7 +852,7 @@ pkgs.testers.runNixOSTest {
           assert status_lines("alex")[0] == OFF
 
 
-      CURL = "curl -q --noproxy '*' -sS -o /dev/null --max-time 300 -w '%{size_download} %{size_upload} %{time_total}\\n'"
+      CURL = "curl -q -4 --fail --noproxy '*' -sS -o /dev/null --max-time 300 -w '%{size_download} %{size_upload} %{time_total}\\n'"
       DOWN = "https://speed.cloudflare.com/__down?bytes=50000000"
       UP = "https://speed.cloudflare.com/__up"
 
@@ -872,9 +877,74 @@ pkgs.testers.runNixOSTest {
               if "counter" in item and item["counter"]["name"].startswith("pool_")
           }
 
+      class GatewayWindow(NamedTuple):
+          seconds: float
+          down: int
+          up: int
+          peak_down: float  # bytes/s over a complete sampling interval
+          peak_up: float
+
+      def gateway_window(label, transfer):
+          """Meter one blocking guest transfer on the simulated upstream gateway."""
+          table = "ip wsl_rehearsal_meter"
+          guest = "${nodes.wsl.networking.primaryIPAddress}"
+          # The forward hook sees the guest address after DNAT / before SNAT.
+          # Local Windows canaries use input/output, never this chain. These
+          # rules count all forwarded IPv4 bytes (including retries), no verdict.
+          rules = [
+              f"add table {table}",
+              f"add counter {table} guest_down",
+              f"add counter {table} guest_up",
+              f"add chain {table} guest_forward {{ type filter hook forward priority -1; }}",
+              f'add rule {table} guest_forward iifname "eth0" oifname "eth1" ip daddr {guest} counter name guest_down',
+              f'add rule {table} guest_forward iifname "eth1" oifname "eth0" ip saddr {guest} counter name guest_up',
+          ]
+
+          def snapshot():
+              start = time.monotonic()
+              listing = win.succeed(f"nft -j list counters table {table}", timeout=timedelta(seconds=5))
+              end = time.monotonic()
+              assert end - start < 1, "gateway snapshot too slow for a ten-second sample"
+              counts = {c["name"]: c["bytes"] for row in json.loads(listing)["nftables"] if (c := row.get("counter"))}
+              return (start + end) / 2, counts["guest_down"], counts["guest_up"]
+
+          win.succeed("nft -f - <<'METER'\n" + "\n".join(rules) + "\nMETER")
+          try:
+              # Only the worker touches wsl during the transfer; the driver
+              # samples win over its control channel, not the metered network.
+              with ThreadPoolExecutor(max_workers=1) as worker:
+                  samples = [snapshot()]
+                  work = worker.submit(transfer)
+                  while True:
+                      done, _ = wait([work], timeout=10)
+                      samples.append(snapshot())
+                      if done:
+                          break
+                  work.result()
+          finally:
+              win.succeed(f"nft delete table {table}")
+
+          start, first_down, first_up = samples[0]
+          peak_down = peak_up = 0.0
+          for (previous, d0, u0), (stamp, d1, u1) in zip(samples, samples[1:]):
+              duration = stamp - previous
+              assert 0 < duration <= 12, f"invalid gateway sample duration: {duration}s"
+              down, up = d1 - d0, u1 - u0
+              assert min(down, up) >= 0, "gateway counter went backwards"
+              print(f"GATEWAY {label} +{previous-start:.2f}..{stamp-start:.2f}s: forwarded IPv4 "
+                    f"down {down} B ({down / duration / 125000:.2f} Mbit/s), up {up} B ({up / duration / 125000:.2f} Mbit/s)")
+              if duration >= 10:
+                  peak_down = max(peak_down, down / duration)
+                  peak_up = max(peak_up, up / duration)
+          end, last_down, last_up = samples[-1]
+          seconds, down, up = end - start, last_down - first_down, last_up - first_up
+          print(f"GATEWAY {label} total {seconds:.2f}s: forwarded IPv4 down {down} B ({down / seconds / 125000:.2f} Mbit/s), "
+                f"up {up} B ({up / seconds / 125000:.2f} Mbit/s); peak full interval down {peak_down / 125000:.2f}, up {peak_up / 125000:.2f} Mbit/s")
+          return GatewayWindow(seconds, down, up, peak_down, peak_up)
+
       def concurrent(jobs):
           """Run shell JOBS (name -> command line) at once on the guest; return
-          (wall seconds, counter deltas, name -> output) with exit codes checked."""
+          (gateway window, guest counter deltas, name -> output) with exit codes checked."""
           lines = ["#!/bin/sh", "cd /tmp"]
           for name, command in jobs.items():
               lines.append(f"( {command} >/tmp/bw.{name} 2>&1; echo $? >/tmp/bw.{name}.status ) &")
@@ -884,9 +954,7 @@ pkgs.testers.runNixOSTest {
           wsl.succeed("rm -f /tmp/bw.*")
           wsl.succeed("cat >/tmp/bw-run.sh <<'WSL_CI_EOF'\n" + "\n".join(lines) + "\nWSL_CI_EOF")
           before = pool_counters()
-          started = time.monotonic()
-          wsl.succeed("sh /tmp/bw-run.sh")
-          wall = time.monotonic() - started
+          wire = gateway_window(",".join(jobs), lambda: wsl.succeed("sh /tmp/bw-run.sh", timeout=timedelta(minutes=6)))
           after = pool_counters()
           outputs = {}
           for name in jobs:
@@ -894,7 +962,7 @@ pkgs.testers.runNixOSTest {
               outputs[name] = wsl.succeed(f"cat /tmp/bw.{name}")
               print(f"BANDWIDTH job {name}: exit {status}: {outputs[name].strip()[-300:]}")
               assert status == "0", f"bandwidth job {name} failed"
-          return wall, {k: after[k] - before[k] for k in after}, outputs
+          return wire, {k: after[k] - before[k] for k in after}, outputs
 
       def scenario_bandwidth():
           if not any("FETCHED: " in r.get("log", "") for r in results.values()):
@@ -924,42 +992,59 @@ pkgs.testers.runNixOSTest {
           upload = "head -c 20000000 /dev/zero | " + f"{CURL} --data-binary @- {UP}"
           fetch_down = f"setpriv --reuid={FETCH_UID} --regid={FETCH_UID} --clear-groups {CURL} {DOWN}"
           # 1. Three slots downloading at once: one shared ceiling.
-          wall, delta, out = concurrent({
+          wire, delta, out = concurrent({
               f"down{n}": f"wsl-ci-rehearsal slot-run {n} {shlex.quote(CURL + ' ' + DOWN)}" for n in (1, 2, 3)
           })
+          wall = wire.seconds
           got = sum(rate(o)[1] for o in out.values())
+          assert wire.down >= got and wire.down > wire.up, "gateway download direction or guest address is wrong"
           print(
               f"BANDWIDTH: three slots downloading: {got / 1e6:.0f} MB in {wall:.0f} s = {mbit(got / wall)} delivered; "
-              f"{mbit(delta['pool_down'] / wall)} delivered, counted after the ceiling, {mbit(delta['pool_down_dropped'] / wall)} of it dropped by the ceiling"
+              f"{mbit(delta['pool_down'] / wall)} accepted by the guest ceiling, plus {mbit(delta['pool_down_dropped'] / wall)} dropped"
           )
           assert delta["pool_down"] / wall <= limit * 1.1, f"the status counter reports {mbit(delta['pool_down'] / wall)} against a {mbit(CAP)} ceiling"
           assert got / wall <= limit, "three slots together exceeded the download ceiling"
           assert got >= 100e6, "three slots did not download enough to show the ceiling"
           # 2. Three slots uploading at once.
-          wall, delta, out = concurrent({
+          wire, delta, out = concurrent({
               f"up{n}": f"wsl-ci-rehearsal slot-run {n} {shlex.quote(upload)}" for n in (1, 2, 3)
           })
+          wall = wire.seconds
           sent = sum(float(o.split()[-2]) for o in out.values())
+          assert wire.up >= sent and wire.up > wire.down, "gateway upload direction or guest address is wrong"
           print(
               f"BANDWIDTH: three slots uploading: {sent / 1e6:.0f} MB in {wall:.0f} s = {mbit(sent / wall)} delivered; "
-              f"{mbit(delta['pool_up'] / wall)} delivered, counted after the ceiling, {mbit(delta['pool_up_dropped'] / wall)} of it dropped by the ceiling"
+              f"{mbit(delta['pool_up'] / wall)} accepted by the guest ceiling, plus {mbit(delta['pool_up_dropped'] / wall)} dropped"
           )
           assert delta["pool_up"] / wall <= up_limit * 1.1, f"the status counter reports {mbit(delta['pool_up'] / wall)} against a {mbit(UP_CAP)} ceiling"
           assert sent / wall <= up_limit, "three slots together exceeded the upload ceiling"
           assert sent >= 50e6, "three slots did not upload enough to show the ceiling"
           # 3. Everything at once: three slots down and up, plus the fetch UID.
-          jobs = {f"mixed{n}": f"wsl-ci-rehearsal slot-run {n} {shlex.quote(CURL + ' ' + DOWN + ' & ' + upload + ' & wait')}" for n in (1, 2, 3)}
+          mixed = f"{CURL} {DOWN} & download=$!; {upload} & uploading=$!; rc=0; wait $download || rc=$?; wait $uploading || rc=$?; exit $rc"
+          jobs = {f"mixed{n}": f"wsl-ci-rehearsal slot-run {n} {shlex.quote(mixed)}" for n in (1, 2, 3)}
           jobs["fetch"] = fetch_down
-          wall, delta, out = concurrent(jobs)
-          down_total = sum(float(line.split()[-3]) for o in out.values() for line in o.splitlines() if re.fullmatch(r"\d+ \d+ [\d.]+", line.strip()))
-          up_total = sum(float(line.split()[-2]) for o in out.values() for line in o.splitlines() if re.fullmatch(r"\d+ \d+ [\d.]+", line.strip()))
+          wire, delta, out = concurrent(jobs)
+          wall = wire.seconds
+          down_total = up_total = 0
+          for name, output in out.items():
+              transfers = [tuple(map(int, line.split()[:2])) for line in output.splitlines() if re.fullmatch(r"\d+ \d+ [\d.]+", line.strip())]
+              assert any(d == 50_000_000 and u == 0 for d, u in transfers), f"{name}: missing complete download"
+              if name != "fetch":
+                  assert any(u == 20_000_000 for _, u in transfers), f"{name}: missing complete upload"
+              down_total += sum(d for d, _ in transfers)
+              up_total += sum(u for _, u in transfers)
           print(
               f"BANDWIDTH: everything at once: down {mbit(down_total / wall)}, up {mbit(up_total / wall)} delivered "
-              f"in {wall:.0f} s; counted down {mbit(delta['pool_down'] / wall)}, up {mbit(delta['pool_up'] / wall)}"
+              f"in {wall:.0f} s; guest accepted down {mbit(delta['pool_down'] / wall)}, up {mbit(delta['pool_up'] / wall)}; "
+              f"guest dropped down {mbit(delta['pool_down_dropped'] / wall)}, up {mbit(delta['pool_up_dropped'] / wall)}"
           )
           assert delta["pool_down"] / wall <= limit * 1.1 and delta["pool_up"] / wall <= up_limit * 1.1, "the guard's own counters exceed a ceiling"
           assert down_total / wall <= limit and up_total / wall <= up_limit, "slots and the fetch together exceeded a ceiling"
-          assert down_total + up_total >= 150e6, "too little traffic to show the ceilings"
+          assert wire.down >= down_total and wire.up >= up_total, "gateway meter missed transferred payload"
+          assert wire.peak_down > 0 and wire.peak_up > 0, "missing sustained gateway samples"
+          print(f"GATEWAY mixed acceptance (110% of configured ceilings): down {mbit(limit)}, up {mbit(up_limit)}")
+          assert max(wire.down / wall, wire.peak_down) <= limit, "forwarded downloads exceeded the gateway allowance"
+          assert max(wire.up / wall, wire.peak_up) <= up_limit, "forwarded uploads exceeded the gateway allowance"
           for n in (1, 2, 3):
               wsl.succeed(f"wsl-ci-rehearsal slot-engine stop {n}")
               wsl.succeed(f"wsl-ci-rehearsal release-slot {n}")

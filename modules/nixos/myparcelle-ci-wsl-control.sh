@@ -700,6 +700,49 @@ turn_on() {
   printf 'WSL burst on: %d slots\n' "$count"
 }
 
+attest_reserve() {
+  local seq reserved
+  [[ $# == 3 ]] || fail 'run sudo ci-burst attest'
+  attest_caller || fail 'run sudo ci-burst attest'
+  control_lock
+  exclude_activation
+  seq=$(cut_seq)
+  [[ $(readlink -f /run/current-system) == "$2" &&
+  $(burst_status) == 'WSL burst off: 0 active slots'* ]] ||
+    fail 'generation changed or burst is not off'
+  slot_lock
+  hold_lock
+  if [[ $(hold_id "$hold") != "$3" ]]; then
+    hold_unlock
+    fail 'operator hold changed before attestation; preserving it'
+  fi
+  if [[ $3 == absent ]]; then
+    replace_hold "$hold"
+    sync "$store_dir"
+  fi
+  reserved=$(hold_id "$hold")
+  hold_unlock
+  if [[ -f $store ]]; then
+    open_state
+    rm -f -- "$state/verified" "$state/verified.pending"
+    sync "$state"
+  fi
+  # The probes need the network: the cutoff is lifted for the attestation
+  # (the pool is off, so only the verifier's own probes flow) and restored on
+  # every exit path (attest-cut, from the attestation's exit trap, and
+  # attest-finish). The egress unit creates the cutoff chains first.
+  systemctl start "$prefix-egress.service"
+  lift_cut "$seq" "$reserved" "attest:$reserved" || fail 'a stop was requested since the attestation began; it was not started'
+  # Any failure from here on restores the cut (only while this attestation still owns the lift).
+  # shellcheck disable=SC2064
+  trap "cut_pool_if_owned 'attest:$reserved' || :" EXIT
+  reconcile_registrations
+  attest_preflight
+  trap - EXIT
+  # The hold this attestation reserved and lifted under, not a re-read of a replaceable file.
+  printf '%s\n' "$reserved"
+}
+
 burst_status() {
   local status=off active=0 configured=0 slot held=no
   [[ ! -f $hold ]] || held=yes
@@ -1045,47 +1088,7 @@ case ${1:-} in
     [[ $# == 1 ]] || fail 'attest-auto takes no arguments'
     attest_auto
     ;;
-  attest-reserve)
-    [[ $# == 3 ]] || fail 'run sudo ci-burst attest'
-    attest_caller || fail 'run sudo ci-burst attest'
-    control_lock
-    exclude_activation
-    seq=$(cut_seq)
-    [[ $(readlink -f /run/current-system) == "$2" &&
-    $(burst_status) == 'WSL burst off: 0 active slots'* ]] ||
-      fail 'generation changed or burst is not off'
-    slot_lock
-    hold_lock
-    if [[ $(hold_id "$hold") != "$3" ]]; then
-      hold_unlock
-      fail 'operator hold changed before attestation; preserving it'
-    fi
-    if [[ $3 == absent ]]; then
-      replace_hold "$hold"
-      sync "$store_dir"
-    fi
-    reserved=$(hold_id "$hold")
-    hold_unlock
-    if [[ -f $store ]]; then
-      open_state
-      rm -f -- "$state/verified" "$state/verified.pending"
-      sync "$state"
-    fi
-    # The probes need the network: the cutoff is lifted for the attestation
-    # (the pool is off, so only the verifier's own probes flow) and restored on
-    # every exit path (attest-cut, from the attestation's exit trap, and
-    # attest-finish). The egress unit creates the cutoff chains first.
-    systemctl start "$prefix-egress.service"
-    lift_cut "$seq" "$reserved" "attest:$reserved" || fail 'a stop was requested since the attestation began; it was not started'
-    # Any failure from here on restores the cut (only while this attestation still owns the lift).
-    # shellcheck disable=SC2064
-    trap "cut_pool_if_owned 'attest:$reserved' || :" EXIT
-    reconcile_registrations
-    attest_preflight
-    trap - EXIT
-    # The hold this attestation reserved and lifted under, not a re-read of a replaceable file.
-    printf '%s\n' "$reserved"
-    ;;
+  attest-reserve) attest_reserve "$@" ;;
   attest-images)
     [[ $# == 1 ]] || fail 'run sudo ci-burst attest'
     attest_caller || fail 'run sudo ci-burst attest'

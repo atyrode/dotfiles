@@ -183,6 +183,9 @@ pkgs.runCommand "check-wsl-ci-attest"
     echo 'PASS: only an applied switch requests the post-apply attestation; its unit never blocks the switch'
     # One shared download ceiling and one shared upload ceiling for the engine
     # UID (every slot) and the fetch UID, each counted before and after.
+    # The egress script calls flock (the cut state's lock): its PATH must carry it.
+    egress=${wslConfig.systemd.services.myparcelle-ci-wsl-egress.serviceConfig.ExecStart}
+    grep -E '^export PATH=.*util-linux' "$egress"
     rules=$(grep -o '/nix/store/[a-z0-9]*-myparcelle-ci-wsl-egress.nft' ${wslConfig.systemd.services.myparcelle-ci-wsl-egress.serviceConfig.ExecStart})
     grep -Fx 'add limit inet myparcelle_ci_wsl bandwidth_down { rate over ${toString capBytes} bytes/second burst ${toString (capBytes / 4)} bytes }' "$rules"
     grep -Fx 'add limit inet myparcelle_ci_wsl bandwidth_up { rate over ${toString upBytes} bytes/second burst ${toString (upBytes / 4)} bytes }' "$rules"

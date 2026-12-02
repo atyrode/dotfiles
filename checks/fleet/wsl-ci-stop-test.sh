@@ -326,10 +326,34 @@ NFT_SLOW=1 recut_if_idle
 wait "$probe"
 [[ $(cat "$root/probe") == refused ]] || die 'an attestation could start while the recut was being applied'
 [[ $(cat "$root/nft-state") == cut ]] || die 'an idle lifted pool was not recut'
-# attest-reserve answers with the hold it reserved, never a re-read of the file.
-reserve=$(sed -n '/^  attest-reserve)/,/^    ;;/p' "$control")
-# shellcheck disable=SC2016 # Literal source text, not an expansion.
-[[ $reserve == *'printf '"'"'%s\n'"'"' "$reserved"'* ]] || die 'attest-reserve does not return its reserved hold id'
-# shellcheck disable=SC2016 # Literal source text, not an expansion.
-[[ $(sed -n '/attest_preflight$/,$p' <<<"$reserve") != *'hold_id "$hold"'* ]] || die 'attest-reserve re-reads the hold after its preflight'
+# attest-reserve answers with the hold it reserved, even if the hold file is replaced late (during
+# its preflight): the real function, with its collaborators stubbed.
+exec 8>&- # section 6 left the registration lock open; attest_reserve takes it itself
+# shellcheck disable=SC1090
+source <(sed -n '/^attest_reserve() {/,/^}/p' "$control")
+# shellcheck disable=SC2329 # Called by attest_reserve.
+attest_caller() { :; }
+# shellcheck disable=SC2329
+control_lock() { :; }
+# shellcheck disable=SC2329
+exclude_activation() { :; }
+# shellcheck disable=SC2329
+burst_status() { echo 'WSL burst off: 0 active slots; operator hold=no; configured slots=0'; }
+# shellcheck disable=SC2329
+attest_preflight() {
+  hold_id "$hold" >"$root/reserved-at-preflight"
+  replace_hold "$hold" # a late replacement of the hold file
+}
+# shellcheck disable=SC2034 # Read by the sourced controller functions.
+prefix='test'
+# shellcheck disable=SC2034
+store=$root/no-store
+printf '#!%s\nexit 0\n' "$bash_bin" >"$root/bin/systemctl"
+chmod +x "$root/bin/systemctl"
+rm -f "$hold" "$runtime/lifted" "$state/on" "$state/registration-"*
+echo cut >"$root/nft-state"
+answer=$(attest_reserve attest-reserve "$(readlink -f /run/current-system)" absent)
+[[ -n $answer && $answer == "$(cat "$root/reserved-at-preflight")" ]] || die "attest-reserve answered $answer, not the hold it reserved ($(cat "$root/reserved-at-preflight"))"
+[[ $(hold_id "$hold") != "$answer" ]] || die 'the test did not replace the hold late'
+[[ $(cat "$root/nft-state") == lift ]] || die 'the attestation did not lift the cutoff'
 printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; a running attestation is never recut; attest-reserve returns its captured hold'

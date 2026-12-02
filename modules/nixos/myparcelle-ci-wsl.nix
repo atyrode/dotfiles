@@ -188,6 +188,7 @@ let
     name = "myparcelle-ci-wsl-egress";
     runtimeInputs = [
       pkgs.iproute2
+      pkgs.util-linux
       pkgs.jq
       pkgs.nftables
     ];

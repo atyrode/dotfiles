@@ -181,14 +181,14 @@ def describe(key, detail):
     kind, _, rest = key.partition(":")
     if key.startswith("unit:system:"):
         unit = key[len("unit:system:") :]
-        return (f"`{unit}`", f"`{unit}` failed", "System unit", f"journalctl -u {unit} -n 50")
+        return (f"`{unit}`", f"`{unit}` failed", "System unit", f"journalctl -u '{unit}' -n 50")
     if key.startswith("unit:user:"):
         name, _, unit = key[len("unit:user:") :].partition(":")
         return (
             f"`{unit}`",
             f"`{unit}` failed",
             f"User unit ({name})",
-            f"journalctl _UID=$(id -u {name}) _SYSTEMD_USER_UNIT={unit} -n 50",
+            f"journalctl _UID=$(id -u {name}) _SYSTEMD_USER_UNIT='{unit}' -n 50",
         )
     if key.startswith("units:"):
         scope = rest.replace(":", " ")

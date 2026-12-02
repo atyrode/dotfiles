@@ -120,7 +120,7 @@ probe = {"unit:system:alert-probe.service": "failed"}
 h.tick(probe, ["unit:system:"])
 h.tick(probe, ["unit:system:"])
 expect(
-    h.sent == ["\U0001f534 **t-01** \u00b7 `alert-probe.service` failed\nSystem unit\nCheck: `journalctl -u alert-probe.service -n 50`"],
+    h.sent == ["\U0001f534 **t-01** \u00b7 `alert-probe.service` failed\nSystem unit\nCheck: `journalctl -u 'alert-probe.service' -n 50`"],
     f"system unit alert: {h.sent}",
 )
 h.tick({}, ["unit:system:"], minutes=3)
@@ -131,7 +131,7 @@ user = {"unit:user:alex:wsl.service": "failed"}
 h.tick(user, ["unit:user:alex:"])
 h.tick(user, ["unit:user:alex:"])
 expect(
-    h.sent == ["\U0001f534 **t-01** \u00b7 `wsl.service` failed\nUser unit (alex)\nCheck: `journalctl _UID=$(id -u alex) _SYSTEMD_USER_UNIT=wsl.service -n 50`"],
+    h.sent == ["\U0001f534 **t-01** \u00b7 `wsl.service` failed\nUser unit (alex)\nCheck: `journalctl _UID=$(id -u alex) _SYSTEMD_USER_UNIT='wsl.service' -n 50`"],
     f"user unit alert: {h.sent}",
 )
 

@@ -528,7 +528,7 @@ in one message:
 ```text
 🔴 **dev-01** · `alert-probe.service` failed
 System unit
-Check: `journalctl -u alert-probe.service -n 50`
+Check: `journalctl -u 'alert-probe.service' -n 50`
 
 🔴 **dev-01** · Fleet unreachable (HTTP 502)
 Failing for 12 min
@@ -537,7 +537,7 @@ Failing for 12 min
 Was failing for 3 min
 ```
 
-User units say `User unit (<name>)` and read that user's journal with `journalctl _UID=$(id -u <name>) _SYSTEMD_USER_UNIT=<unit>`; the other
+User units say `User unit (<name>)` and read that user's journal with `journalctl _UID=$(id -u <name>) _SYSTEMD_USER_UNIT='<unit>'`; the other
 checks have no journal line. Reminders add how long it has been failing. A
 message is cut at 1900 characters with "…and N more"; the changes left out stay
 pending and go out on a later scan (the next one unless the hourly cap is reached).

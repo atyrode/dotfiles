@@ -23,7 +23,8 @@ job_environment() {
   WSL_CI_FETCH_UID=$(grep -o '^export WSL_CI_FETCH_UID=.*' "$cli" | cut -d = -f 2)
   WSL_CI_FETCH_USER=$(grep -o '^export WSL_CI_FETCH_USER=.*' "$cli" | cut -d = -f 2)
   WSL_CI_FETCH_ROOT=$(grep -o '^export WSL_CI_FETCH_ROOT=.*' "$cli" | cut -d = -f 2)
-  export WSL_CI_FETCH_UID WSL_CI_FETCH_USER WSL_CI_FETCH_ROOT
+  WSL_CI_FETCH_RESOLV_CONF=$(grep -o '^export WSL_CI_FETCH_RESOLV_CONF=.*' "$cli" | cut -d = -f 2)
+  export WSL_CI_FETCH_UID WSL_CI_FETCH_USER WSL_CI_FETCH_ROOT WSL_CI_FETCH_RESOLV_CONF
   export WSL_CI_SERVICE_IMAGES=$service_images
   WSL_CI_WARM_IMAGE=$(cat "$warm_pin_file" 2>/dev/null || :)
   export WSL_CI_WARM_IMAGE

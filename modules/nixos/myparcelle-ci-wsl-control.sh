@@ -166,6 +166,35 @@ slot_unlock() {
   flock -u 8
   exec 8>&-
 }
+# The operator hold is published and compared-and-removed under one SHORT lock
+# that is never held across network I/O (the registration lock can be).
+hold_lock() {
+  exec 7>"$runtime/hold"
+  flock 7
+}
+hold_unlock() {
+  flock -u 7
+  exec 7>&-
+}
+publish_hold() {
+  hold_lock
+  replace_hold "$hold"
+  sync "$store_dir"
+  hold_unlock
+}
+# Usage: release_hold_if_unchanged ID: remove the hold only if it still is ID.
+release_hold_if_unchanged() {
+  local removed=no
+  hold_lock
+  if [[ $(hold_id "$hold") == "$1" ]]; then
+    rm -f -- "$hold"
+    removed=yes
+  fi
+  sync "$store_dir"
+  hold_unlock
+  [[ $removed == yes ]]
+}
+
 control_lock() {
   exec 9>"$runtime/control"
   if [[ ${1:-} == wait ]]; then
@@ -191,7 +220,12 @@ record_registration() {
 find_registration() {
   local name=$1 reply
   [[ $name =~ ^wsl-merge-[1-4]-[a-f0-9-]{36}$ ]] || fail 'invalid stored registration name'
-  reply=$(request GET "?name=$name" --fail)
+  # A lookup that did not complete (a timeout, even one after valid JSON began
+  # to arrive, an HTTP error, a body that is not the complete reply) is a
+  # FAILURE, never "absent": the caller keeps its record. The status is checked
+  # here, because a call site under `||` or `!` turns errexit off.
+  reply=$(request GET "?name=$name" --fail) || return 1
+  jq -e '.runners | type == "array"' <<<"$reply" >/dev/null 2>&1 || return 1
   jq -ce --arg name "$name" '
       [.runners[] | select(.name == $name)]
       | if length == 0 then "absent" elif length == 1 then .[0] else error("duplicate runner name") end
@@ -293,17 +327,15 @@ forget() {
 clean_slot() {
   local slot=$1
   check_slot "$slot"
-  # Local first: the engine (and so every connection of the job) stops before
-  # anything is asked of the network.
+  # Local only: the engine (and so every connection of the job) stops before
+  # anything else. This runs as the slot unit's ExecStopPost, so it must never
+  # wait for the network or for the registration lock.
   stop_engine "$slot"
   mountpoint --quiet "$state" || return 0
-  # While the pool is being turned off, deregistration belongs to `ci-burst
-  # off`, which does it afterwards and best-effort; a stuck line must never
-  # hold up (or fail) a stop.
   [[ ! -f $state/draining ]] || return 0
-  slot_lock
-  request_max_time=5
-  forget "$slot" || printf 'HOST: slot %s registration not removed (the next start retries)\n' "$slot" >&2
+  # Deregistration is a detached, best-effort unit (`ci-burst off` stops it first).
+  systemd-run --quiet --collect --no-block --unit="$prefix-deregister-$slot" \
+    "$WSL_CI_CLI" deregister-slot "$slot" 2>/dev/null || :
 }
 
 check_host() {
@@ -575,7 +607,7 @@ verify_toggle_authorization() {
   local username got helper command denial
   local -a verbs=(on off status)
   local -a helpers=("$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS")
-  local -a forbidden=(attest attest-auto attest-failed traffic-sample attest-reserve attest-images attest-probe attest-finish verify resume run-slot clean-slot check-disk verification-status storage-status release)
+  local -a forbidden=(attest attest-auto attest-failed traffic-sample attest-reserve attest-images attest-probe attest-finish verify resume run-slot clean-slot check-disk verification-status storage-status release deregister-slot)
   for username in "$WSL_CI_OPERATOR" "$WSL_CI_REMOTE_OPERATOR" "$prefix" "$WSL_CI_FETCH_USER"; do
     for command in "${forbidden[@]}"; do
       got=0
@@ -654,6 +686,11 @@ turn_off() {
   local -a units=()
   for ((slot = 1; slot <= max_slots; slot++)); do
     units+=("$(slot_unit "$slot")" "$(engine_unit "$slot")" "$(slice_unit "$slot")")
+  done
+  # A detached deregistration may be stuck on the network or the registration
+  # lock: it is stopped first, and nothing here waits for it.
+  for ((slot = 1; slot <= max_slots; slot++)); do
+    systemctl stop --no-block "$prefix-deregister-$slot.service" 2>/dev/null || :
   done
   systemctl stop "${units[@]}" || fail 'could not stop the slot units; retry off'
   for ((slot = 1; slot <= max_slots; slot++)); do
@@ -836,8 +873,7 @@ case ${1:-} in
     if [[ $# == 2 && $2 == --hold && -t 0 ]]; then
       # No registration lock (run_slot holds it across GitHub's request): the
       # marker is one atomic rename, and run_slot re-checks it after its request.
-      replace_hold "$hold"
-      sync "$store_dir"
+      publish_hold
       printf '%s\n' 'Operator hold set; automatic starts are disabled.'
       turn_off wait
     elif [[ $# == 1 ]]; then
@@ -849,9 +885,10 @@ case ${1:-} in
   release)
     [[ $# == 1 && -t 0 ]] || fail 'use sudo ci-burst release from the local console'
     control_lock
-    slot_lock
+    hold_lock
     rm -f -- "$hold"
     sync "$store_dir"
+    hold_unlock
     printf '%s\n' 'Operator hold released; automatic starts are allowed.'
     ;;
   status)
@@ -902,11 +939,16 @@ case ${1:-} in
     $(burst_status) == 'WSL burst off: 0 active slots'* ]] ||
       fail 'generation changed or burst is not off'
     slot_lock
-    [[ $(hold_id "$hold") == "$3" ]] || fail 'operator hold changed before attestation; preserving it'
+    hold_lock
+    if [[ $(hold_id "$hold") != "$3" ]]; then
+      hold_unlock
+      fail 'operator hold changed before attestation; preserving it'
+    fi
     if [[ $3 == absent ]]; then
       replace_hold "$hold"
       sync "$store_dir"
     fi
+    hold_unlock
     if [[ -f $store ]]; then
       open_state
       rm -f -- "$state/verified" "$state/verified.pending"
@@ -948,9 +990,7 @@ case ${1:-} in
       record_result "attest: PASS at $(utc_now) for $2 (local console)" >/dev/null
       clear_request "$2"
     fi
-    if [[ $4 == yes && $(hold_id "$hold") == "$3" ]]; then
-      rm -f -- "$hold"
-      sync "$store_dir"
+    if [[ $4 == yes ]] && release_hold_if_unchanged "$3"; then
       printf '%s\n' 'Operator hold released; automatic starts are allowed.'
     elif [[ -f $hold ]]; then
       printf '%s\n' 'Operator hold retained; automatic starts are disabled.'
@@ -967,5 +1007,15 @@ case ${1:-} in
   check-disk) guard_disk ;;
   run-slot) run_slot "$2" ;;
   clean-slot) clean_slot "$2" ;;
+  deregister-slot)
+    # Detached best-effort deregistration of a finished slot's runner (started by clean_slot).
+    check_slot "$2"
+    mountpoint --quiet "$state" || exit 0
+    [[ ! -f $state/draining ]] || exit 0
+    [[ -e $state/registration-$2 ]] || exit 0
+    slot_lock
+    request_max_time=5
+    forget "$2" || printf 'HOST: slot %s registration not removed (the next start retries)\n' "$2" >&2
+    ;;
   *) fail 'usage: ci-burst on | off [--hold] | release | status | attest [--release-hold] | verification-status | storage-status' ;;
 esac

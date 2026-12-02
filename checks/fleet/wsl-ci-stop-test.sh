@@ -1,0 +1,155 @@
+# shellcheck shell=bash
+# Two properties of the local stop that need no VM, run against the REAL functions of
+# the controller (extracted from its script):
+#  1. A registration lookup that did not complete is a failure, never "absent":
+#     `forget` keeps its record on a GET that times out after valid JSON, an HTTP
+#     error, a malformed reply and a DELETE that times out, and erases it only on a
+#     confirmed removal or a confirmed absence.
+#  2. The operator hold is published and compare-and-removed under one short lock:
+#     a hold published while another command is between its compare and its rm is
+#     never erased (and the same sequence without the lock does erase it, so the
+#     test can fail).
+# Usage: wsl-ci-stop-test.sh CONTROL_SH HOLD_LIB
+set -euo pipefail
+control=$1 hold_lib=$2
+root=$(mktemp -d)
+trap 'rm -rf -- "$root"' EXIT
+mkdir -p "$root/bin" "$root/runtime" "$root/state" "$root/store"
+export PATH=$root/bin:$PATH
+
+fail() {
+  printf 'ci-burst: %s\n' "$*" >&2
+  exit 1
+}
+die() {
+  printf 'FAILED: %s\n' "$*" >&2
+  exit 1
+}
+
+# shellcheck disable=SC1090
+source "$hold_lib"
+# The sandbox has no real storage to flush.
+sync() { :; }
+# The functions under test, taken from the controller itself.
+# shellcheck disable=SC1090
+source <(sed -n '/^request() {/,/^}/p;/^find_registration() {/,/^}/p;/^forget() {/,/^}/p;/^hold_lock() {/,/^}/p;/^hold_unlock() {/,/^}/p;/^publish_hold() {/,/^}/p;/^release_hold_if_unchanged() {/,/^}/p' "$control")
+declare -F request find_registration forget hold_lock hold_unlock publish_hold release_hold_if_unchanged >/dev/null ||
+  die 'a function under test was not found in the controller'
+
+# shellcheck disable=SC2034 # Read by the controller functions sourced above.
+token_file=$root/token
+printf 'ghp_testtesttesttesttesttesttesttesttest\n' >"$token_file"
+# shellcheck disable=SC2034 # Read by the sourced controller functions.
+repository=https://example.invalid/runners
+# shellcheck disable=SC2034 # Read by the sourced controller functions.
+runtime=$root/runtime
+state=$root/state
+# shellcheck disable=SC2034 # Read by the sourced controller functions.
+store_dir=$root/store
+hold=$root/store/operator-hold
+# shellcheck disable=SC2034 # Read by the sourced controller functions.
+request_max_time=5
+name=wsl-merge-1-00000000-0000-0000-0000-000000000001
+export FAKE_NAME=$name
+
+# A fake curl: the verb and FAKE_MODE choose what GitHub "answers".
+{
+  printf '#!%s\n' "$BASH"
+  cat <<'EOF'
+cat >/dev/null
+verb=GET
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do [[ ${args[i]} == -X ]] && verb=${args[i + 1]}; done
+case "$verb:$FAKE_MODE" in
+  GET:timeout_after_json) echo '{"total_count":0,"runners":[]}'; exit 28 ;;
+  GET:http500) exit 22 ;;
+  GET:malformed) echo '{"message":"Not Found"}'; exit 0 ;;
+  GET:absent) echo '{"total_count":0,"runners":[]}'; exit 0 ;;
+  GET:found) printf '{"total_count":1,"runners":[{"id":7,"name":"%s"}]}\n' "$FAKE_NAME"; exit 0 ;;
+  DELETE:ok) printf 204; exit 0 ;;
+  DELETE:dt) exit 28 ;;
+  *) echo "unexpected $verb:$FAKE_MODE" >&2; exit 99 ;;
+esac
+EOF
+} >"$root/bin/curl"
+chmod +x "$root/bin/curl"
+
+record() {
+  printf '%s\n' "$name" >"$state/registration-1"
+  [[ ${1:-} == id ]] && printf '7\n' >>"$state/registration-1" || :
+}
+kept() { [[ -s $state/registration-1 ]]; }
+
+try() { # try MODE [id]: run forget with the fake GitHub; sets $result to its exit status
+  record "${2:-}"
+  result=0
+  FAKE_MODE=$1 forget 1 >"$root/last" 2>&1 || result=$?
+}
+for mode in timeout_after_json http500 malformed; do
+  try "$mode"
+  [[ $result != 0 ]] || die "forget succeeded on a $mode lookup"
+  kept || die "forget erased the record on a $mode lookup"
+done
+# The same lookups at the call site that disables errexit (`||`, `!`), as a real caller has.
+set -e
+record
+if ! FAKE_MODE=timeout_after_json forget 1 >/dev/null 2>&1; then :; fi
+kept || die 'forget erased the record under a negated call site'
+record
+FAKE_MODE=timeout_after_json forget 1 >/dev/null 2>&1 || :
+kept || die 'forget erased the record under a || call site'
+# A removal that could not be confirmed keeps the record too.
+record id
+result=0
+FAKE_MODE=dt forget 1 >/dev/null 2>&1 || result=$?
+[[ $result != 0 ]] || die 'a DELETE that timed out reported success'
+kept || die 'a DELETE that timed out erased the record'
+# Confirmed absence and confirmed removal erase it.
+try absent
+[[ $result == 0 ]] || die "a confirmed absence failed: $(cat "$root/last")"
+! kept || die 'a confirmed absence did not remove the record'
+record id
+FAKE_MODE=ok forget 1 >/dev/null 2>&1 || die 'a confirmed removal failed'
+! kept || die 'a confirmed removal did not remove the record'
+printf '%s\n' 'PASS: a registration lookup or removal that did not complete keeps its record (timeout after valid JSON, HTTP error, malformed reply, DELETE timeout, under || and !)'
+
+# 2. The hold race.
+slow_rm() {
+  command sleep 0.4
+  command rm "$@"
+}
+replace_hold "$hold"
+old=$(hold_id "$hold")
+release_unlocked() { # the same compare-and-remove WITHOUT the lock, for the negative control
+  if [[ $(hold_id "$hold") == "$1" ]]; then
+    slow_rm -f -- "$hold"
+  fi
+}
+(
+  command sleep 0.15
+  replace_hold "$hold"
+) &
+release_unlocked "$old"
+wait
+[[ ! -e $hold ]] || die 'the negative control did not reproduce the race (the test cannot fail)'
+printf '%s\n' 'CONTROL: without the lock, a hold published between compare and rm is erased'
+
+replace_hold "$hold"
+old=$(hold_id "$hold")
+# shellcheck disable=SC2329 # Shadows rm inside the sourced release function.
+rm() { slow_rm "$@"; }
+(
+  command sleep 0.15
+  publish_hold
+) &
+release_hold_if_unchanged "$old" || die 'the release of an unchanged hold failed'
+wait
+unset -f rm
+[[ -e $hold ]] || die 'a hold published during a compare-and-remove was erased'
+[[ $(hold_id "$hold") != "$old" ]] || die 'the published hold is not the new one'
+printf '%s\n' 'PASS: a hold published during a compare-and-remove survives (one short lock)'
+# A stale compare keeps a changed hold.
+replace_hold "$hold"
+! release_hold_if_unchanged "$old" || die 'a stale hold id removed a different hold'
+[[ -e $hold ]] || die 'a stale compare erased the hold'
+printf '%s\n' 'PASS: a stale hold id never removes a newer hold'

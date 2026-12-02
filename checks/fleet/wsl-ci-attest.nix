@@ -142,6 +142,9 @@ pkgs.runCommand "check-wsl-ci-attest"
         ${../../modules/nixos/myparcelle-ci-wsl-slot-report.sh} ${../../modules/nixos/myparcelle-ci-wsl-hold.sh} \
         ${../../modules/nixos/myparcelle-ci-wsl-images.py} ${./wsl-ci-fake-docker.sh}
     )
+    # The local stop's two lock-free properties, against the controller's own functions.
+    bash ${./wsl-ci-stop-test.sh} ${../../modules/nixos/myparcelle-ci-wsl-control.sh} \
+      ${../../modules/nixos/myparcelle-ci-wsl-hold.sh}
     # The operator's one-line install, with its steps stubbed.
     bash ${./wsl-ci-paste-test.sh} ${../../docs/hosts.md}
     # The plain-words status report and the daily traffic ledger.

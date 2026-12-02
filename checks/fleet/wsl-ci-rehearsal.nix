@@ -762,6 +762,16 @@ pkgs.testers.runNixOSTest {
           # as long as GitHub takes to answer: hold it for 90 s, far beyond the
           # bound asserted below, while the hold and the stop are issued.
           wsl.succeed("wsl-ci-rehearsal hold-lock 90")
+          # A slot stuck in its post-stop network cleanup: stopping slot 1's unit runs
+          # its ExecStopPost (clean-slot), which must cut the engine and hand
+          # deregistration to a detached unit; that unit then waits on the held
+          # lock. The unit's stop must not wait for it.
+          t0 = time.monotonic()
+          wsl.succeed("systemctl stop myparcelle-ci-wsl-slot@1.service")
+          t_slot = time.monotonic() - t0
+          assert t_slot < 20, f"stopping a slot unit waited {t_slot:.0f}s on its cleanup"
+          wsl.fail("systemctl is-active --quiet myparcelle-ci-wsl-engine@1.service")
+          wsl.succeed("systemctl is-active --quiet myparcelle-ci-wsl-deregister-1.service")
           started = time.monotonic()
           status, out = wsl.execute("runuser -l alex -c \"script -qec 'sudo ci-burst off --hold' /dev/null\" 2>&1")
           took = time.monotonic() - started
@@ -773,6 +783,7 @@ pkgs.testers.runNixOSTest {
           assert "curl: (" not in out, out
           assert out.index("Slots stopped.") < out.index("WSL burst off: no listening runners"), out
           assert "registration not removed" in out, "the planted registration was not attempted best-effort"
+          wsl.fail("systemctl is-active --quiet myparcelle-ci-wsl-deregister-1.service")
           for slot in (1, 2, 3):
               wsl.fail(f"systemctl is-active --quiet myparcelle-ci-wsl-slot@{slot}.service")
               wsl.fail(f"systemctl is-active --quiet myparcelle-ci-wsl-engine@{slot}.service")

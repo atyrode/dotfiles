@@ -187,17 +187,24 @@ shell panes start in a fresh login environment, and the
 also runs through a login shell. This change does not add tools to either shell's
 `PATH`.
 
-The first activation of the stable tool path changes the protected daemon unit
-itself. Schedule a maintenance window, drain the workspace sessions (finish
-or save running work), then run `atyrode apply dev-01` from a terminal on
-`dev-01`. Apply lists the daemon as protected, asks whether to stop it so the
-update can restart it, and starts it again afterwards. Verify the daemon and
-frontends are active and reconnect. Unattended applies still refuse; do not
-bypass a blocked activation preview.
+The daemon unit sets `restartIfChanged = false` and `stopIfChanged = false`
+(and treats exit status 143 from SIGTERM as success). A switch, including the
+first one that introduces these settings, never restarts or stops it, and
+`atyrode apply` reports it as kept rather than disrupted. A changed daemon
+definition, or a newly staged approved Tern executable, takes effect only at the
+next restart of the daemon.
 
-Future changes to the daemon's own service definition still require this
-maintenance. Staging a new approved Tern executable does not restart the
-daemon; run a separate maintenance window to start using the new build.
+Rolling back to a generation whose daemon unit lacks these settings restarts the
+daemon, which ends running panes. The preview blocks that rollback; drain the
+workspace sessions first.
+
+To adopt a changed definition or a new executable, schedule a maintenance
+window, drain the workspace sessions (finish or save running work), then run
+`sudo systemctl restart tern-workspace-daemon.service` on `dev-01`. Its
+`Requires=` re-runs the installer and the frontends follow the daemon. Verify
+the daemon and frontends are active with the `systemctl is-active` line above
+and reconnect. The `Restart=always` restart after Tern exits on an idle empty
+workspace also starts the new definition.
 
 ## WSL host picker
 

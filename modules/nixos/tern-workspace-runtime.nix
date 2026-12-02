@@ -162,6 +162,10 @@ in
     requires = [ installUnit ];
     after = [ installUnit ];
     unitConfig."X-Atyrode-SessionOwner" = true;
+    # A switch never restarts or stops the daemon: that would end every pane.
+    # Changes to the unit take effect at the next deliberate restart or boot.
+    restartIfChanged = false;
+    stopIfChanged = false;
     serviceConfig = common.serviceConfig // {
       RuntimeDirectory = user;
       RuntimeDirectoryMode = "0700";
@@ -170,6 +174,8 @@ in
       # The last client can leave an empty owner to exit cleanly. Restart it
       # without connecting at startup, which would arm that idle timeout again.
       Restart = "always";
+      # SIGTERM from a deliberate stop ends Tern with 143.
+      SuccessExitStatus = 143;
       ExecStartPost = "/etc/${workspaceEtc}/wait-for-daemon";
       TimeoutStartSec = "15s";
     };

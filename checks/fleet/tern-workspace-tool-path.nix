@@ -50,6 +50,9 @@ assert lib.all (
 ) services;
 assert lib.assertMsg (lib.hasInfix ":/etc/static/tern-workspace/tools/bin:" daemon.environment.PATH)
   "The daemon must launch tools through the activation-managed profile";
+assert lib.assertMsg (
+  !daemon.restartIfChanged && !daemon.stopIfChanged && daemon.serviceConfig.SuccessExitStatus == 143
+) "A switch must not restart or stop the daemon that owns the panes";
 pkgs.runCommand "check-tern-workspace-tool-path" { } ''
   test -x ${tools}/bin/omp
   test -x ${tools}/bin/git

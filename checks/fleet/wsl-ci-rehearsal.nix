@@ -898,6 +898,15 @@ pkgs.testers.runNixOSTest {
           wsl.succeed("ci-burst off >&2")
           wsl.fail(fetch)
           wsl.succeed("wsl-ci-rehearsal dummy-slots off")
+          # The table missing altogether (the egress unit never ran, or was stopped): `off` still
+          # stops everything and creates the cutoff itself.
+          wsl.succeed("wsl-ci-rehearsal dummy-slots on")
+          wsl.succeed("ci-burst on >&2")
+          wsl.succeed("nft delete table inet myparcelle_ci_wsl")
+          wsl.succeed("ci-burst off >&2")
+          assert "drop" in wsl.succeed("nft list chain inet myparcelle_ci_wsl cut_out")
+          wsl.succeed("wsl-ci-rehearsal dummy-slots off")
+          wsl.succeed("systemctl restart myparcelle-ci-wsl-egress.service")
 
 
       def scenario_bandwidth():

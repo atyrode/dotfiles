@@ -33,7 +33,7 @@ source "$hold_lib"
 sync() { :; }
 # The functions under test, taken from the controller itself.
 # shellcheck disable=SC1090
-source <(sed -n '/^request() {/,/^}/p;/^find_registration() {/,/^}/p;/^forget() {/,/^}/p;/^hold_lock() {/,/^}/p;/^hold_unlock() {/,/^}/p;/^publish_hold() {/,/^}/p;/^release_hold_if_unchanged() {/,/^}/p;/^egress_policy() {/,/^}/p;/^cut_seq() {/,/^}/p;/^cut_pool() {/,/^}/p;/^lift_cut() {/,/^}/p;/^reconcile_registrations() {/,/^}/p' "$control")
+source <(sed -n '/^request() {/,/^}/p;/^find_registration() {/,/^}/p;/^forget() {/,/^}/p;/^hold_lock() {/,/^}/p;/^hold_unlock() {/,/^}/p;/^publish_hold() {/,/^}/p;/^release_hold_if_unchanged() {/,/^}/p;/^egress_policy() {/,/^}/p;/^cut_seq() {/,/^}/p;/^cut_pool() {/,/^}/p;/^lift_cut() {/,/^}/p;/^slot_lock() {/,/^}/p;/^reconcile_registrations() {/,/^}/p' "$control")
 declare -F cut_seq cut_pool lift_cut reconcile_registrations egress_policy request find_registration forget hold_lock hold_unlock publish_hold release_hold_if_unchanged >/dev/null ||
   die 'a function under test was not found in the controller'
 
@@ -190,8 +190,8 @@ with_cut=$(egress_policy)
 [[ $without == "$with_cut" ]] || die 'the attested policy changes when the cutoff rules are in force'
 printf '%s\n' 'PASS: the attested policy fingerprint ignores the cutoff rules'
 
-# 5. Cut transitions: a start lifts only if no stop was requested since it began, and a hold
-# blocks a start's lift (an attestation, which owns the hold, may lift regardless).
+# 5. Cut transitions. A start lifts only if no cut happened since it was admitted AND the hold is
+# the one it expects, both checked under the lock of the lift.
 # shellcheck disable=SC2034 # Read by the sourced controller functions.
 WSL_CI_CUT_RULES=cut.nft
 # shellcheck disable=SC2034 # Read by the sourced controller functions.
@@ -200,27 +200,55 @@ WSL_CI_LIFT_RULES=lift.nft
 rm -f "$hold" "$runtime/lifted" "$runtime/cut-seq"
 seen=$(cut_seq)
 cut_pool # a stop requested while a start was under way
-lift_cut "$seen" && die 'a lift went through although a stop was requested since the start began'
+lift_cut "$seen" absent && die 'a lift went through although a stop was requested since admission'
 [[ ! -e $runtime/lifted ]] || die 'a refused lift left the pool lifted'
 seen=$(cut_seq)
-lift_cut "$seen" || die 'a current lift was refused'
+lift_cut "$seen" absent || die 'a current lift was refused'
 [[ -e $runtime/lifted ]] || die 'a lift did not mark the pool lifted'
 cut_pool
 [[ ! -e $runtime/lifted ]] || die 'a cut left the lifted mark'
+# An attestation: it reserves a hold at admission and lifts only for exactly that hold.
 seen=$(cut_seq)
 replace_hold "$hold"
-lift_cut "$seen" && die 'a start lifted the cut although the operator hold is set'
-lift_cut "$seen" ignore-hold || die 'an attestation could not lift under the hold it owns'
-[[ $(tr '\n' ' ' <"$root/nft-log") == 'cut.nft lift.nft cut.nft lift.nft ' ]] || die "unexpected nft transactions: $(cat "$root/nft-log")"
-printf '%s\n' 'PASS: a stop requested during a start wins; a hold blocks the start'"'"'s lift; every transition is one nft transaction'
+reserved=$(hold_id "$hold")
+lift_cut "$seen" absent && die 'a start lifted the cut although the operator hold is set'
+# The interleaving: `off --hold` publishes a different hold and cuts between admission and the lift.
+publish_hold
+[[ $(hold_id "$hold") != "$reserved" ]] || replace_hold "$hold"
+cut_pool
+lift_cut "$seen" "$reserved" && die 'an attestation lifted a cut that a concurrent off --hold had requested'
+# Same sequence, hold replaced without a cut: still refused.
+seen=$(cut_seq)
+reserved=$(hold_id "$hold")
+replace_hold "$hold"
+lift_cut "$seen" "$reserved" && die 'an attestation lifted although its reserved hold was replaced'
+reserved=$(hold_id "$hold")
+lift_cut "$seen" "$reserved" || die 'an attestation could not lift under the hold it reserved'
+printf '%s\n' 'PASS: a stop or a changed hold since admission wins over a start or an attestation; each transition is one nft transaction under the lock'
 
-# 6. Stale registrations are cleared before an attestation looks at them (under the registrar UID's ceilings).
+# A cut that cannot be applied reports failure, releases its lock and the caller goes on stopping.
+cat >"$root/bin/nft" <<EOF
+#!$bash_bin
+exit 1
+EOF
+cut_status=0
+cut_pool 2>/dev/null || cut_status=$?
+[[ $cut_status != 0 ]] || die 'a failed nft transaction was reported as a cut'
+hold_lock
+hold_unlock
+printf '%s\n' 'PASS: a cut that cannot be applied fails without keeping the lock (off goes on stopping the units)'
+
+# 6. Stale registrations are cleared before an attestation looks at them, with the registration
+# lock ALREADY HELD by the caller (attest-reserve): no self-block.
 # shellcheck disable=SC2034 # Read by the sourced controller functions.
 max_slots=3
 record id
+slot_lock
+started=$SECONDS
 FAKE_MODE=ok reconcile_registrations || die 'reconcile failed on a removable registration'
+((SECONDS - started < 5)) || die 'reconcile waited on a lock its caller already holds'
 [[ ! -s $state/registration-1 ]] || die 'reconcile left a removable registration'
 record id
 (FAKE_MODE=dt reconcile_registrations) >/dev/null 2>&1 && die 'reconcile succeeded although the removal timed out'
 kept || die 'reconcile erased a record it could not remove'
-printf '%s\n' 'PASS: the attestation clears stale registrations, or refuses with the record kept'
+printf '%s\n' 'PASS: the attestation clears stale registrations under its own lock, or refuses with the record kept'

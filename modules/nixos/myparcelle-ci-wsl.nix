@@ -163,7 +163,13 @@ let
     add rule inet myparcelle_ci_wsl cut_in ct mark and ${ciMark} == ${ciMark} counter name cut_dropped drop
   '';
   cutBody = pkgs.writeText "myparcelle-ci-wsl-cutoff-body.nft" cutBodyText;
+  # It creates the table, chains and counter if absent (identical declarations
+  # are accepted when present), so a stop never depends on the egress unit.
   cutRules = pkgs.writeText "myparcelle-ci-wsl-cutoff.nft" ''
+    add table inet myparcelle_ci_wsl
+    add chain inet myparcelle_ci_wsl cut_out { type filter hook output priority filter - 10; policy accept; }
+    add chain inet myparcelle_ci_wsl cut_in { type filter hook input priority filter - 10; policy accept; }
+    add counter inet myparcelle_ci_wsl cut_dropped
     flush chain inet myparcelle_ci_wsl cut_out
     flush chain inet myparcelle_ci_wsl cut_in
     ${cutBodyText}

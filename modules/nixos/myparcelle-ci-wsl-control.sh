@@ -191,21 +191,23 @@ cut_seq() {
   printf '%s\n' "$seq"
 }
 cut_pool() {
-  local seq
-  hold_lock
+  local seq status=0
+  hold_lock || return 1
   rm -f -- "$runtime/lifted"
   seq=$(cut_seq)
-  printf '%s\n' "$((seq + 1))" >"$runtime/cut-seq"
-  nft -f "$WSL_CI_CUT_RULES" || {
-    hold_unlock
-    fail 'cannot cut the pool'
-  }
+  printf '%s\n' "$((seq + 1))" >"$runtime/cut-seq" || status=1
+  # The cut file creates the table and chains if they are absent: a stop never
+  # depends on the egress unit having run.
+  nft -f "$WSL_CI_CUT_RULES" || status=1
   hold_unlock
+  return "$status"
 }
-# Usage: lift_cut SEQ [ignore-hold]
+# Usage: lift_cut SEQ HOLD_ID: lifts only if no cut happened since SEQ was
+# read (at admission) and the hold still is HOLD_ID ("absent" for a start), both
+# checked under the same lock as the lift.
 lift_cut() {
-  hold_lock
-  if [[ $(cut_seq) != "$1" || (${2:-} != ignore-hold && -f $hold) ]]; then
+  hold_lock || return 1
+  if [[ $(cut_seq) != "$1" || $(hold_id "$hold") != "$2" ]]; then
     hold_unlock
     return 1
   fi
@@ -213,7 +215,7 @@ lift_cut() {
   nft -f "$WSL_CI_LIFT_RULES" || {
     rm -f -- "$runtime/lifted"
     hold_unlock
-    fail 'cannot lift the cutoff'
+    return 1
   }
   hold_unlock
 }
@@ -226,7 +228,7 @@ recut_if_idle() {
   if flock -n 4; then
     flock -u 4
     exec 4>&-
-    [[ -e $runtime/lifted && ! -f $state/on ]] && cut_pool
+    [[ -e $runtime/lifted && ! -f $state/on ]] && { cut_pool || :; }
   else
     exec 4>&-
   fi
@@ -235,15 +237,12 @@ recut_if_idle() {
 # Registrations still on record are removed under the ceilings (the registrar
 # UID), bounded, before an attestation inspects them.
 reconcile_registrations() {
+  # Runs with the registration lock already held by the caller (attest-reserve).
   local slot
   request_max_time=10
   for ((slot = 1; slot <= max_slots; slot++)); do
     [[ -e $state/registration-$slot ]] || continue
-    exec 8>"$runtime/registrations"
-    flock -w 10 8 || fail 'the registration lock is busy; retry the attestation'
     forget "$slot" || fail "slot $slot still has a runner registration that could not be removed (is the line up?); retry the attestation"
-    flock -u 8
-    exec 8>&-
   done
 }
 publish_hold() {
@@ -643,7 +642,7 @@ turn_on() {
   printf '%s\n' "$count" >"$state/on"
   slot_unlock
   # A stop requested since this start began (it cut the pool) wins.
-  lift_cut "$seq" || {
+  lift_cut "$seq" absent || {
     rm -f -- "$state/on"
     fail 'a stop was requested during startup; nothing was started'
   }
@@ -929,15 +928,18 @@ case ${1:-} in
       # marker is one atomic rename, and run_slot re-checks it after its request.
       publish_hold
       # The first act after the hold: cut every packet of the pool, locally.
-      cut_pool
+      cut_pool || cut_failed=1
       printf '%s\n' 'Operator hold set; automatic starts are disabled.'
       turn_off wait
     elif [[ $# == 1 ]]; then
-      cut_pool
+      cut_pool || cut_failed=1
       turn_off
     else
       fail 'use sudo ci-burst off --hold from the local console'
     fi
+    # The stop above ran regardless; a cutoff that could not be applied is reported, loudly.
+    [[ -z ${cut_failed:-} ]] ||
+      fail 'the pool was stopped locally, but its packet cutoff could not be applied; check the nft table and run ci-burst off again'
     ;;
   release)
     [[ $# == 1 && -t 0 ]] || fail 'use sudo ci-burst release from the local console'
@@ -965,7 +967,7 @@ case ${1:-} in
   attest-cut)
     [[ $# == 1 ]] || fail 'run sudo ci-burst attest'
     attest_caller || fail 'run sudo ci-burst attest'
-    cut_pool
+    cut_pool || fail 'cannot cut the pool'
     ;;
   attest-failed)
     # Called by a failed `sudo ci-burst attest` on the console: record why,
@@ -997,6 +999,7 @@ case ${1:-} in
     attest_caller || fail 'run sudo ci-burst attest'
     control_lock
     exclude_activation
+    seq=$(cut_seq)
     [[ $(readlink -f /run/current-system) == "$2" &&
     $(burst_status) == 'WSL burst off: 0 active slots'* ]] ||
       fail 'generation changed or burst is not off'
@@ -1010,6 +1013,7 @@ case ${1:-} in
       replace_hold "$hold"
       sync "$store_dir"
     fi
+    reserved=$(hold_id "$hold")
     hold_unlock
     if [[ -f $store ]]; then
       open_state
@@ -1021,7 +1025,7 @@ case ${1:-} in
     # every exit path (attest-cut, from the attestation's exit trap, and
     # attest-finish). The egress unit creates the cutoff chains first.
     systemctl start "$prefix-egress.service"
-    lift_cut "$(cut_seq)" ignore-hold || fail 'a stop was requested; the attestation was not started'
+    lift_cut "$seq" "$reserved" || fail 'a stop was requested since the attestation began; it was not started'
     reconcile_registrations
     attest_preflight
     hold_id "$hold"
@@ -1047,7 +1051,7 @@ case ${1:-} in
     [[ $(readlink -f /run/current-system) == "$2" &&
     $(burst_status) == 'WSL burst off: 0 active slots'* ]] ||
       fail 'generation changed or burst is not off'
-    cut_pool
+    cut_pool || fail 'cannot cut the pool'
     open_state
     read -r saved slots <"$state/verified.pending"
     [[ $slots == 3 && $(verify_fingerprint) == "$saved" ]] ||

@@ -61,9 +61,9 @@ Apply verifies a pinned NixOS-WSL image, checks native Windows readiness before 
   stable public installer or package source.
 
 ### Native Windows Apps
-- **WinGet packages** - Zen Browser Twilight and the JetBrainsMono Nerd Font
-  are declared in `fleet/windows-packages.nix` and reconciled from the managed
-  NixOS-WSL host.
+- **WinGet packages** - Zen Browser Twilight, the JetBrainsMono Nerd Font,
+  WireGuard (for the dedicated Tern tunnel) and osquery are declared in
+  `fleet/windows-packages.nix` and reconciled from the managed NixOS-WSL host.
 - **Application state** - Mozilla sign-in, Zen profiles, cookies, sessions,
   updates, and caches remain owned by Zen/Windows rather than Nix.
 

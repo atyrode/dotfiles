@@ -1,10 +1,11 @@
 # ADR 0009: Ship only the plain OMP launcher
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-11-29
 - Issue: [#889](https://github.com/atyrode/dotfiles/issues/889)
-- On adoption, supersedes [0004](0004-agent-trust-tiers.md) and the OMP
-  launch-layer decision in [0006](0006-managed-layering-over-profiles.md).
+- Implemented in [#892](https://github.com/atyrode/dotfiles/pull/892).
+- Supersedes [0004](0004-agent-trust-tiers.md) and the OMP launch-layer
+  decision in [0006](0006-managed-layering-over-profiles.md).
   The Codex seed and the choice not to curate profile matrices still stand.
 - The OMP settings-seed policy below is superseded by [0010](0010-reconcile-settings-at-apply.md).
 

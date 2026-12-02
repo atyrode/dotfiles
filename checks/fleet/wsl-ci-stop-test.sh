@@ -436,7 +436,9 @@ printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; 
   systemctl() {
     case "$1" in
       show)
-        if [[ -e $root/settle ]]; then
+        if [[ ${failed_peer:-0} == 1 && ${*: -1} == engine@2.service ]]; then
+          echo failed
+        elif [[ -e $root/settle ]]; then
           rm "$root/settle"
           echo activating
         else
@@ -480,7 +482,12 @@ printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; 
   slot_docker() {
     [[ $2 == wait && $(cat "$root/nft-state") == lift && ! -s $root/stops ]] ||
       die 'graceful drain cut or stopped before its worker finished'
-    if [[ ${worker_result:-ok} != ok ]]; then return 124; fi
+    if [[ ${worker_result:-ok} == failed-empty ]]; then
+      echo failed >"$root/engine-state"
+      return 125
+    elif [[ ${worker_result:-ok} != ok ]]; then
+      return 124
+    fi
     echo inactive >"$root/engine-state"
   }
   prepare_job() {
@@ -529,7 +536,9 @@ if census == 'descendant':
     events.write_text('populated 1\n')
 elif census == 'unavailable':
     events.unlink()
-properties = f'Id={unit}\nLoadState=loaded\nActiveState=failed\nSubState=failed\nResult=timeout\nMainPID=0\nControlPID=0\nControlGroup=\nSlice=system.slice\n'
+active = 'failed' if unit == 'engine@2.service' else (Path(root) / 'engine-state').read_text().strip()
+substate, result, pid = {'failed': ('failed', 'timeout', 0), 'inactive': ('dead', 'success', 0), 'active': ('running', 'success', 123)}[active]
+properties = f'Id={unit}\nLoadState=loaded\nActiveState={active}\nSubState={substate}\nResult={result}\nMainPID={pid}\nControlPID=0\nControlGroup=\nSlice=system.slice\n'
 probe.subprocess.run = lambda *args, **kwargs: SimpleNamespace(stdout=properties)
 try:
     sys.exit(0 if probe.snapshot(unit) else 1)
@@ -572,6 +581,34 @@ PY
   [[ $(cat "$root/nft-state") == cut && -s $root/stops && ! -e $activation_inhibit ]] || die 'completed job did not allow local teardown'
   [[ -f $state/registration-1 ]] || die 'the drain erased a registration without reconciliation'
   printf '%s\n' 'PASS: graceful maintenance retries a settling slot and cuts only after its worker exits'
+
+  prepare_job
+  # Slot 1 is busy; slot 2 was already failed/timeout before apply.
+  max_slots=2 failed_peer=1 grace >"$root/failed-peer.log" 2>&1
+  [[ -s $root/stops && ! -e $activation_inhibit && $(cat "$root/nft-state") == cut ]] ||
+    die 'already-failed but empty peer prevented graceful teardown'
+  grep -q '^engine@2.service: failed/failed result=timeout .* populated=0' "$root/failed-peer.log" ||
+    die 'already-failed peer was not certified by the production census'
+  printf '%s\n' 'PASS: graceful maintenance accepts an already-failed empty peer while another slot drains'
+
+  prepare_job
+  worker_result=failed-empty grace >"$root/failed-wait.log" 2>&1
+  grep -q '^engine@1.service: failed/failed result=timeout .* populated=0' "$root/failed-wait.log" ||
+    die 'Docker wait error did not require a successful census'
+  [[ -s $root/stops && ! -e $activation_inhibit ]] || die 'a certified empty engine after Docker wait error prevented teardown'
+  printf '%s\n' 'PASS: Docker wait errors only settle a slot after the production census verifies it empty'
+
+  for mode in descendant unavailable; do
+    prepare_job
+    if failed_peer=1 max_slots=2 census=$mode grace >"$root/unsafe-peer.log" 2>&1; then
+      die "graceful observation accepted an already-failed peer with a $mode census"
+    fi
+    grep -q 'cannot confirm failed slot 2 is empty' "$root/unsafe-peer.log" ||
+      die 'graceful observation did not diagnose the uncertified failed peer'
+    [[ ! -e $root/stops && -e $activation_inhibit && $(cat "$root/nft-state") == lift ]] ||
+      die 'uncertified failed peer caused premature teardown or activation'
+  done
+  printf '%s\n' 'PASS: an already-failed peer with live descendants or an unreadable census blocks graceful teardown'
 
   prepare_job
   status=0

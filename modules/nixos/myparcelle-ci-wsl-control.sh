@@ -1003,6 +1003,12 @@ drain_for_apply() {
       engine=$(timeout 5s systemctl show -p ActiveState --value "$(engine_unit "$slot")") ||
         fail "cannot read slot $slot engine status; run apply again"
       [[ $engine != inactive ]] || break
+      if [[ $engine == failed ]]; then
+        # A previous timed-out stop may leave an empty failed unit. The
+        # same census as final teardown must prove no descendants remain.
+        python3 "$WSL_CI_ENGINE_STOP" "$(engine_unit "$slot")" && break
+        fail "cannot confirm failed slot $slot is empty; no jobs were stopped; run apply again"
+      fi
       if [[ $engine == active && -e $state/registration-$slot ]]; then
         mapfile -t registration <"$state/registration-$slot"
         entry=$(find_registration "${registration[0]}") || fail "cannot read registration for slot $slot; run apply again"
@@ -1016,7 +1022,7 @@ drain_for_apply() {
             # Bound the CLI wait itself; an error is not proof of completion.
             if slot_docker_timeout="${remaining}s" slot_docker "$slot" wait runner; then break; fi
             [[ $(cut_seq) == "$seq" ]] || fail 'a stop superseded the apply drain'
-            [[ $(timeout 5s systemctl show -p ActiveState --value "$(engine_unit "$slot")") == inactive ]] && break
+            python3 "$WSL_CI_ENGINE_STOP" "$(engine_unit "$slot")" && break
             fail "slot $slot did not finish before the drain deadline; no jobs were stopped; run apply again"
             ;;
         esac

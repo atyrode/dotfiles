@@ -1,5 +1,6 @@
 """Verify WSL slot-engine teardown, including processes in delegated child cgroups."""
 
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -19,6 +20,37 @@ def expected_group(unit, slice_name):
     parts = slice_name.removesuffix('.slice').split('-')
     parents = [] if slice_name == '-.slice' else ['-'.join(parts[:n]) + '.slice' for n in range(1, len(parts) + 1)]
     return CGROUP.joinpath(*parents, unit)
+
+
+def member_sample(group):
+    # Diagnostic only. The recursive kernel population flag has already ruled
+    # out a successful stop. Limit work even for a wide, mostly empty subtree.
+    pending = [group]
+    samples = []
+    entries_left = 512
+    try:
+        for _ in range(16):
+            if not pending:
+                break
+            directory = pending.pop()
+            name = json.dumps(str(directory.relative_to(group))[:128], ensure_ascii=True)
+            with (directory / 'cgroup.procs').open() as pids:
+                for pid in pids:
+                    samples.append(f'{name}:{int(pid)}')
+                    if len(samples) == 16:
+                        return ','.join(samples + ['truncated'])
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    if not entries_left:
+                        return ','.join(samples + ['truncated'])
+                    entries_left -= 1
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append(Path(entry.path))
+    except (OSError, ValueError):
+        samples.append('sample unavailable')
+    if pending:
+        samples.append('truncated')
+    return ','.join(samples) or 'none observed'
 
 
 def snapshot(unit):
@@ -42,20 +74,10 @@ def snapshot(unit):
         populated = events['populated']  # Recursive on cgroup v2; 0 includes every descendant.
         if populated not in ('0', '1'):
             raise ValueError('invalid cgroup population')
-    members = []
-    if populated == '1':
-        def unreadable(error):
-            raise error
-        for directory, _, _ in os.walk(group, onerror=unreadable):
-            for pid in (Path(directory) / 'cgroup.procs').read_text().split():
-                members.append(f'{Path(directory).relative_to(group)}:{int(pid)}')
-                if len(members) == 16:
-                    break
-            if len(members) == 16:
-                break
+    members = member_sample(group) if populated == '1' else 'none'
     main, control = int(p['MainPID']), int(p['ControlPID'])
     print(f'{unit}: {p["ActiveState"]}/{p["SubState"]} result={p["Result"]} MainPID={main} ControlPID={control} '
-          f'cgroup={path} populated={populated} members={",".join(members) or "none observed"}', file=sys.stderr)
+          f'cgroup={path} populated={populated} members={members}', file=sys.stderr)
     return ((p['ActiveState'], p['SubState']) in (('inactive', 'dead'), ('failed', 'failed'))
             and main == control == 0 and populated in ('absent', '0'))
 

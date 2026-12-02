@@ -811,10 +811,10 @@ pkgs.testers.runNixOSTest {
           assert pid.isdecimal(), pid
           try:
               wsl.succeed(f"echo {pid} > {nested}/cgroup.procs")
-              assert f"stop-survivor:{pid}" in engine_receipt(3, 1)
+              assert f'"stop-survivor":{pid}' in engine_receipt(3, 1)
               rc, reply = wsl.execute("ci-burst off 2>&1")
               print(f"OFF (live descendant, exit {rc}): {reply}")
-              assert rc != 0 and "live resources" in reply and f"stop-survivor:{pid}" in reply
+              assert rc != 0 and "live resources" in reply and f'"stop-survivor":{pid}' in reply
               assert "operator hold=yes" in status_lines()[0]
           finally:
               wsl.succeed(f"kill {pid}")

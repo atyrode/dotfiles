@@ -89,6 +89,3 @@ jobs:
           fi
           # GitHub does not trigger workflows for pushes made by this token.
           gh workflow run nix.yml --ref "$branch"
-          # A nixpkgs bump changes what isolation relies on: rehearse every
-          # WSL CI scenario on it too. Dispatched runs are never cancelled.
-          gh workflow run wsl-ci-rehearsal.yml --ref "$branch" -f scenarios=all

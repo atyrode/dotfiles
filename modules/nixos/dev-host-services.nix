@@ -55,7 +55,8 @@ in
         OnUnitInactiveSec = "2min";
         AccuracySec = "1s";
       };
-      Install.WantedBy = [ "timers.target" ];
+      # Parked: not installed. Re-enable by restoring
+      # `Install.WantedBy = [ "timers.target" ];`.
     };
   };
 

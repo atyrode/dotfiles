@@ -11,7 +11,9 @@
 # deploy key therefore reaches this account's data and nothing else.
 #
 # The units are declared here, with store paths from this repository's
-# nixpkgs, instead of being rendered once by myParcelle's
+# nixpkgs (Bun is nixpkgs' 1.4.x, inside myParcelle's `engines.bun` range; the
+# version guard only warns on a differing patch, and the preview path runs the
+# repository's own pinned Bun from `nix develop`), instead of being rendered once by myParcelle's
 # `bun run dev:hosted:setup` with the store paths of whatever shell ran it: a
 # rebuilt host has them, and a store collection cannot leave them dangling.
 # They are global user units fenced by `ConditionUser`, so only the account's
@@ -34,7 +36,10 @@
 let
   cfg = config.atyrode.myparcelleDev;
   inherit (cfg) account;
-  uid = 941;
+  # A normal-range uid: a system uid (< 1000) makes systemd-journald write the
+  # account's user-unit logs to the system journal, where its own
+  # `journalctl --user` (and myParcelle's hot-reload check) sees nothing.
+  uid = 1001;
   home = "/home/${account}";
   checkout = "${home}/myParcelle-preview";
   previews = "${home}/myparcelle-previews";
@@ -53,6 +58,8 @@ let
     bun
     nodejs
     git
+    gh
+    procps
     openssh
     curl
     openssl
@@ -115,7 +122,7 @@ in
       users.${account} = {
         inherit uid home;
         group = account;
-        isSystemUser = true;
+        isNormalUser = true;
         createHome = true;
         homeMode = "700";
         hashedPassword = "!";
@@ -126,8 +133,9 @@ in
         # A user manager for the units below and the account's own rootless
         # Docker engine (virtualisation.docker.rootless, vps.nix), no login.
         linger = true;
-        # A system account has no automatic sub-id range; rootless Docker
-        # needs one. Disjoint from alex (100000) and myparcelle-ci (200000).
+        # Rootless Docker needs a sub-id range; declared, not allocated, so it
+        # cannot overlap alex (100000) or myparcelle-ci (200000).
+        autoSubUidGidRange = false;
         subUidRanges = [
           {
             startUid = 300000;
@@ -301,7 +309,12 @@ in
           ConditionPathExists = "${relayCheckout}/scripts/ci/status-relay.ts";
         };
         path = tools;
-        environment.LD_LIBRARY_PATH = libraryPath;
+        environment = {
+          LD_LIBRARY_PATH = libraryPath;
+          # The checkout's `gh` quota guard first, as in the dev shell: the
+          # relay's requests are accounted in the shared ledger.
+          PATH = lib.mkForce "${relayCheckout}/scripts/ci/bin:${lib.makeBinPath tools}";
+        };
         serviceConfig = {
           Type = "simple";
           WorkingDirectory = relayCheckout;

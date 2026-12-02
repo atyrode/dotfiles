@@ -313,8 +313,13 @@ in
     }
   ];
   systemd.tmpfiles.rules = [
-    "d ${root} 2700 ${owner} ${group} -"
-    "d ${ingress} 0700 ${owner} root -"
+    # Root-owned parents: the receiver's account must not be able to swap a
+    # stage or socket path for a symlink between root's mkdir and its
+    # install/chown (prepare), or before systemd chowns the ingress socket to
+    # SocketUser. Both stay traversable so the account reaches its own stage and
+    # socket (the receiver globs them); neither can be created in or renamed in by it.
+    "d ${root} 0755 root root -"
+    "d ${ingress} 0755 root root -"
     "d /run/myparcelle-preview-control 0700 root root -"
   ];
   systemd.slices.myparcellepreview.description = "Isolated myParcelle pull-request previews";

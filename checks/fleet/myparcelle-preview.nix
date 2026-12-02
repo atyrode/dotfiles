@@ -174,6 +174,13 @@ pkgs.testers.runNixOSTest {
     machine.fail(f"su - receiver -c 'sudo -n {wrapper} retire stage ../invalid'")
     machine.succeed(f"su - receiver -c 'sudo -n {wrapper} prepare stage ${instance}'")
     machine.fail(f"su - receiver -c 'sudo -n {wrapper} prepare stage ${instance}'")
+    # The receiver's account cannot plant a symlink where root will mkdir/chown
+    # a stage or where systemd will chown an ingress socket.
+    planted = "2-0123456789abcdef0123456789abcdef"
+    machine.fail(f"su - receiver -c 'ln -s /home/receiver/host-control /var/lib/myparcelle-preview/{planted}'")
+    machine.fail(f"su - receiver -c 'mv {stage} /var/lib/myparcelle-preview/{planted}'")
+    machine.fail(f"su - receiver -c 'ln -s /home/receiver/host-control /run/myparcelle-preview-ingress/{planted}.sock'")
+    machine.succeed("test $(stat -c %u /var/lib/myparcelle-preview /run/myparcelle-preview-ingress | sort -u) = 0")
     machine.succeed("touch /home/receiver/host-control")
     machine.succeed(f"printf '%s\\n' 'exec ${python} ${probe} \"$@\"' | su - receiver -c 'umask 027; cat > {stage}/control/launcher.sh'")
     machine.succeed(f"su - receiver -c 'sudo -n {wrapper} start build ${instance}'")
@@ -197,6 +204,7 @@ pkgs.testers.runNixOSTest {
     machine.succeed(f"su - receiver -c 'sudo -n {wrapper} retire stage ${instance}'")
     machine.succeed(f"test ! -e {stage}; test -f /home/receiver/host-control")
     machine.succeed(f"ln -s /home/receiver/host-control {stage}")
+    machine.fail(f"su - receiver -c 'sudo -n {wrapper} prepare stage ${instance}'")
     machine.fail(f"su - receiver -c 'sudo -n {wrapper} retire stage ${instance}'")
     machine.succeed(f"test -L {stage}; test -f /home/receiver/host-control; unlink {stage}")
     machine.succeed(f"mkdir {stage}; mount --bind /home/receiver {stage}")

@@ -283,7 +283,7 @@ an independently reviewed service-disruption plan.
 
 [`modules/nixos/myparcelle-dev-account.nix`](../modules/nixos/myparcelle-dev-account.nix)
 runs everything of myParcelle's that executes `main` without a human as the
-`myparcelle-dev` system account, not as the operator: the follow-main timer
+dedicated `myparcelle-dev` account, not as the operator: the follow-main timer
 (every minute; a clean `main` is fast-forwarded and the surface rebuilt, capped
 at two cores and weight 20 so the surface keeps its share of the twelve), the
 development surface itself, the watcher (every five minutes), the preview router
@@ -317,7 +317,7 @@ is declared here too, for the operator only): its state directory is shared with
 every agent's `gh` guard and it polls under the operator's `gh` login.
 Drive the surface as the account, never by running scripts from its checkout as
 the operator: `sudo systemctl --user -M myparcelle-dev@ status myparcelle-dev`,
-`journalctl --user -M myparcelle-dev@ -u myparcelle-dev-follow`, or myParcelle's
+`sudo journalctl _UID=$(id -u myparcelle-dev) _SYSTEMD_USER_UNIT=myparcelle-dev-follow.service`, or myParcelle's
 `bun run dev:hosted:as -- <command>`.
 
 myParcelle's deployment and preview jobs run here:

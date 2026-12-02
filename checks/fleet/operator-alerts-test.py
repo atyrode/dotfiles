@@ -135,7 +135,7 @@ with contextlib.redirect_stderr(err):
     h.tick({"a": "x"})
     h.tick({"a": "x"})
 expect("send failed: HTTPError 403" in err.getvalue() and "refused the DM" in err.getvalue(), "403 is visible")
-h.fail_send = http.client.RemoteDisconnected("closed")
+h.fail_send = http.client.IncompleteRead(b"")
 with contextlib.redirect_stderr(io.StringIO()):
     expect(h.tick({"a": "x"}) == 1, "HTTPException counts as a send failure")
 

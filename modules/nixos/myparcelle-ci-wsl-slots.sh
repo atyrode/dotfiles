@@ -11,10 +11,9 @@ stop_engine() { systemctl stop "$(engine_unit "$1")" "$(slice_unit "$1")"; }
 # systemctl stop can succeed even when a unit's stop command failed.
 # Verify the recursive engine cgroup before touching its storage.
 engine_teardown() {
-  local slot=$1 socket=/run/$prefix-engine-$1/docker.sock dir=/var/lib/$prefix-engine-$1 rc=0
+  local slot=$1 socket=/run/$prefix-engine-$1/docker.sock rc=0
   if [[ $slot == template ]]; then
     socket=$runtime/engine-template/docker.sock
-    dir=$store_dir/engine-template
   fi
   python3 "$WSL_CI_ENGINE_STOP" "$(engine_unit "$slot")" || rc=$?
   case $rc in
@@ -31,14 +30,6 @@ engine_teardown() {
   if [[ -S $socket ]]; then
     printf 'slot %s Docker socket remains; retry off\n' "$slot" >&2
     return 1
-  fi
-  if [[ -d $dir ]]; then
-    rc=0
-    mountpoint -q "$dir" || rc=$?
-    if ((rc != 32)); then
-      printf 'slot %s slice teardown unconfirmed; retry off\n' "$slot" >&2
-      if ((rc == 0)); then return 1; else return 2; fi
-    fi
   fi
 }
 

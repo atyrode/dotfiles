@@ -754,10 +754,19 @@ device_fixture() {
   case "$1" in
     inspect)
       [[ ${fault:-} != "inspect-$2" ]] || return 1
+      if [[ $2 == template && ${mount_rc:-32} != 32 ]]; then
+        [[ $mount_rc == 0 ]] || return 1
+        echo residue
+        return
+      fi
       if [[ -f $device ]]; then echo residue; else echo clean; fi
       ;;
     stop)
       [[ ${fault:-} != "stop-$2" ]] || return 1
+      if [[ $2 == template && ${mount_rc:-32} == 0 ]]; then
+        [[ ${fixture_holder:-gone} == gone ]] || return 1
+        mount_rc=32
+      fi
       if [[ ${fault:-} != "pinned-$2" ]]; then rm -f -- "$device"; fi
       ;;
     *) return 2 ;;
@@ -794,13 +803,13 @@ python3 -c 'import os, socket, sys; os.chdir(sys.argv[1]); socket.socket(socket.
 if (turn_off) >"$root/last" 2>&1; then die 'off ignored the surviving builder socket'; fi
 [[ -f $store_dir/template.next && -f $state/draining && -f $activation_inhibit ]] || die 'builder socket did not preserve staging and drain'
 rm -f -- "$runtime/engine-template/docker.sock"
-# shellcheck disable=SC2329
-mountpoint() { return "$mount_rc"; }
+fixture_holder=busy
 for mount_rc in 0 1; do
   if (turn_off) >"$root/last" 2>&1; then die "off accepted builder mount result $mount_rc"; fi
   [[ -f $store_dir/template.next && -f $activation_inhibit ]] || die 'builder mount observation did not preserve staging and drain'
 done
-mount_rc=32
+mount_rc=0
+fixture_holder=gone
 for receipt in 1 2; do
   if (
     export RECEIPT_template=$receipt

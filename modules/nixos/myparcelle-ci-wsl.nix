@@ -444,14 +444,58 @@ let
       if [[ $number == 0 ]]; then
         dir=/var/lib/${prefix}/control
         offset=0
+        extent=$control_bytes
       elif [[ $number != template ]]; then
         offset=$((control_bytes + (number - 1) * slot_bytes))
+        extent=$slot_bytes
       fi
+
+      # Default losetup references on the pre-snapshot backend are the
+      # canonical backing path. A separately tagged loop on the same bytes
+      # is not ours, even if its offset and length happen to match.
+      legacy_loops() {
+        if [[ $number == template || ! -f $image ]]; then return 0; fi
+        losetup --list --raw --noheadings --output NAME,MAJ:MIN,OFFSET,SIZELIMIT,REF --associated "$image" |
+          while read -r loop dev off limit label; do
+            if [[ $off == "$offset" && $limit == "$extent" && $label == "$image" ]]; then printf '%s %s\n' "$loop" "$dev"; fi
+          done
+      }
+
+      # An inactive slice may still be mounted after a busy umount. Never
+      # unmount a foreign filesystem that appeared at the same pathname.
+      mounted_source() {
+        mounted=no
+        [[ -d $dir ]] || return 0
+        local rc=0 source dev fs root loops candidate tag
+        mountpoint -q "$dir" || rc=$?
+        if ((rc == 32)); then return 0; fi
+        ((rc == 0)) || return "$rc"
+        source=$(findmnt -rn -M "$dir" -o MAJ:MIN,FSTYPE,FSROOT)
+        [[ $source != *$'\n'* ]] || return 1
+        read -r dev fs root <<<"$source"
+        [[ $dev =~ ^[0-9]+:[0-9]+$ && $fs == ext4 && $root == / ]] || return 1
+        mounted=yes
+        if [[ $number != template && $number != 0 && -f /sys/dev/block/$dev/dm/name &&
+              $(<"/sys/dev/block/$dev/dm/name") == "$mapper" ]]; then return 0; fi
+        if [[ $number == template ]]; then
+          loops=$(losetup --list --raw --noheadings --output MAJ:MIN,REF)
+          while read -r candidate tag; do
+            if [[ $candidate == "$dev" && $tag == "$ref-stage" ]]; then return 0; fi
+          done <<<"$loops"
+        else
+          loops=$(legacy_loops)
+          while read -r _ candidate; do
+            if [[ $candidate == "$dev" ]]; then return 0; fi
+          done <<<"$loops"
+        fi
+        echo "Unrecognized mount source $dev for $dir; leaving it mounted" >&2
+        return 1
+      }
 
       # Use the same ownership census for teardown and its independent receipt.
       # A successful detach ioctl may only mark a busy loop for autoclear.
       devices() {
-        local mode=$1 mappings name attached loop label loop_offset
+        local mode=$1 mappings name attached loop label
         resources=clean
         if [[ $number != 0 && $number != template ]]; then
           mappings=$(dmsetup info --columns --noheadings -o name)
@@ -464,13 +508,12 @@ let
         fi
         # Also recognize loops created by the previous direct-ext4 backend
         # and the untagged control loop. Never detach another slot's extent.
-        if [[ $number != template && -f $image ]]; then
-          attached=$(losetup --list --noheadings --output NAME,OFFSET,REF --associated "$image")
-          while read -r loop loop_offset label; do
-            if [[ $loop_offset == "$offset" && $label != "$ref-cow" ]]; then
-              resources=residue
-              if [[ $mode == stop ]]; then losetup --detach "$loop"; fi
-            fi
+        if [[ $number != template ]]; then
+          attached=$(legacy_loops)
+          while read -r loop _; do
+            [[ -n $loop ]] || continue
+            resources=residue
+            if [[ $mode == stop ]]; then losetup --detach "$loop"; fi
           done <<<"$attached"
         fi
         if [[ $number == 0 ]]; then return; fi
@@ -489,21 +532,16 @@ let
       }
 
       if [[ $action == inspect ]]; then
+        mounted_source
         devices inspect
+        if [[ $mounted == yes ]]; then resources=residue; fi
         printf '%s\n' "$resources"
         exit 0
       fi
 
       cleanup() {
-        local rc
-        if [[ -d $dir ]]; then
-          if mountpoint --quiet "$dir"; then
-            umount -- "$dir"
-          else
-            rc=$?
-            ((rc == 32)) || return "$rc"
-          fi
-        fi
+        mounted_source
+        if [[ $mounted == yes ]]; then umount -- "$dir"; fi
         devices stop
         if [[ $resources == residue ]]; then
           for _ in {1..20}; do

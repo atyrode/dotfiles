@@ -347,7 +347,6 @@ pkgs.testers.runNixOSTest {
         environment.systemPackages = [
           guestTools
           pkgs.curl
-          pkgs.lvm2
           pkgs.nftables
         ];
         # A timer starts the warm unit in production; the rehearsal runs it
@@ -526,7 +525,7 @@ pkgs.testers.runNixOSTest {
           for command in (
               "systemctl list-units 'myparcelle-ci-wsl*' --all --no-pager",
               "ps -eo pid,ppid,stat,etime,wchan:32,args --forest | grep -v ' \\[' | tail -n 120",
-              "losetup -l; ${pkgs.lvm2}/bin/dmsetup status; findmnt -R /var/lib/myparcelle-ci-wsl; df -h",
+              "losetup -l; ${pkgs.lvm2.bin}/bin/dmsetup status; findmnt -R /var/lib/myparcelle-ci-wsl; df -h",
               "journalctl -b --no-pager -n 400 -u 'myparcelle-ci-wsl*'",
               "dmesg | grep -v drop_caches | tail -n 60",
           ):
@@ -698,31 +697,37 @@ pkgs.testers.runNixOSTest {
       def scenario_held():
           # The operator's starting state: attested before, then
           # `ci-burst off --hold` on the console, then attest --release-hold.
-          # An inactive slice unit will not run ExecStopPost again. Leave
-          # its unmounted mapper and both loops, and an orphaned builder
-          # loop with no template.next pathname for off to find.
+          # An inactive slice unit will not run ExecStopPost again. Keep
+          # both its mount and the builder mount busy until each off retry.
           prefix = "myparcelle-ci-wsl"
           wsl.succeed(f"""set -eu
               storage=$(systemctl show -p ExecStart --value {prefix}-store.service | grep -o 'path=[^ ;]*' | head -n 1 | cut -d = -f 2)
               "$storage" start 1
-              umount /var/lib/{prefix}-engine-1
               test "$(systemctl show -p ActiveState --value {prefix}-slice@1.service)" = inactive
-              ${pkgs.lvm2}/bin/dmsetup info {prefix}-snapshot-1
-              truncate -s 1M {STORE}/rehearsal-stage
-              losetup --find --show --loop-ref {prefix}-template-stage {STORE}/rehearsal-stage
-              rm {STORE}/rehearsal-stage
+              ${pkgs.lvm2.bin}/bin/dmsetup info {prefix}-snapshot-1
+              "$storage" start template
+              systemd-run --collect --unit=wsl-rehearsal-hold-slot --service-type=exec -p WorkingDirectory=/var/lib/{prefix}-engine-1 ${pkgs.coreutils}/bin/sleep infinity
+              systemd-run --collect --unit=wsl-rehearsal-hold-stage --service-type=exec -p WorkingDirectory={STORE}/engine-template ${pkgs.coreutils}/bin/sleep infinity
+              losetup --find --show --read-only --loop-ref rehearsal-diagnostic --offset ${toString controlBytes} --sizelimit ${toString slotBytes} {STORE}/jobs.img >/run/rehearsal-diagnostic-loop
+              rm {STORE}/template.next
               test ! -e {STORE}/template.next
               for tag in {prefix}-1-origin {prefix}-1-cow {prefix}-template-stage; do
                   losetup --list --raw --noheadings --output REF | grep -Fx "$tag"
               done""")
+          for holder, mount in (("slot", f"/var/lib/{prefix}-engine-1"), ("stage", f"{STORE}/engine-template")):
+              wsl.fail("ci-burst off")
+              wsl.succeed(f"test -e {STORE}/control/draining && test -e /run/atyrode-wsl-ci-enabled && mountpoint -q {mount}")
+              wsl.succeed(f"systemctl stop wsl-rehearsal-hold-{holder}")
           wsl.succeed(
               "runuser -l alex -c \"script -qec 'sudo ci-burst off --hold' /dev/null\" | tee /dev/stderr"
               " | grep -F 'Operator hold set'"
           )
-          wsl.fail(f"${pkgs.lvm2}/bin/dmsetup info {prefix}-snapshot-1")
+          wsl.fail(f"${pkgs.lvm2.bin}/bin/dmsetup info {prefix}-snapshot-1")
           refs = wsl.succeed("losetup --list --raw --noheadings --output REF").splitlines()
           assert not {f"{prefix}-1-origin", f"{prefix}-1-cow", f"{prefix}-template-stage"}.intersection(refs), refs
-          print("PASS: off recovered the inactive slot's mapper and loops and the unlinked builder loop")
+          assert "rehearsal-diagnostic" in refs, "off detached a separately tagged read-only diagnostic loop"
+          wsl.succeed("losetup --detach \"$(cat /run/rehearsal-diagnostic-loop)\"")
+          print("PASS: retries recovered both busy mounts after their holders exited; an unrelated loop on the job extent was untouched")
           wsl.succeed("ci-burst status | grep -F 'operator hold=yes'")
           _, log = attest("held")
           assert "Operator hold released" in log, "held: the operator's hold was not released"

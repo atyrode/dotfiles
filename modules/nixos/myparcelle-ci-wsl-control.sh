@@ -138,7 +138,8 @@ attest_preflight() {
       [[ -f $marker && $(systemctl show -p ActiveState --value "$(slot_unit "$slot")") == inactive ]] ||
         fail "unexpected slot $slot resources; refusing to stop a slot not owned by attestation"
       printf 'HOST: cleaning interrupted attestation resources in slot %d\n' "$slot" >&2
-      stop_engine "$slot"
+      stop_engine "$slot" || fail "could not stop interrupted slot $slot"
+      finish_engine_stop "$slot"
       verify_slot_clean "$slot"
     else
       residue=$?
@@ -146,8 +147,8 @@ attest_preflight() {
     fi
     rm -f -- "$marker"
   done
-  if [[ -e $store_dir/template.next ]]; then discard_staging; fi
-  printf '%s\n' 'PASS: no leftover slot units, cgroups, mounts or Docker sockets' >&2
+  discard_staging
+  printf '%s\n' 'PASS: no leftover slot or builder units, cgroups, mounts, Docker sockets or snapshot devices' >&2
 }
 
 request() {
@@ -551,11 +552,19 @@ cpu_memory_slots() {
 }
 
 capacity_slots() {
-  local available=$1 extra=${2:-0} native count disk_slots
-  count=$(cpu_memory_slots)
+  local job_credit_kib=$1 available native count disk_slots staging_kib=0
+  template_is_current || staging_kib=$slot_kib
+  available=$(df -k --output=avail "$store_dir" | awk 'NR == 2 {print $1}') || fail 'cannot measure guest disk headroom'
+  [[ $available =~ ^[0-9]+$ ]] || fail 'cannot measure guest disk headroom'
+  ((available >= reserve_kib + staging_kib)) ||
+    fail "guest disk has $available KiB free; need $reserve_kib KiB reserve plus $staging_kib KiB for template staging"
+  # Already allocated jobs.img blocks cover job writes, never template staging.
+  # Windows gets no credit: those guest blocks may not yet be backed in its VHD.
+  available=$((available + job_credit_kib))
+  count=$(cpu_memory_slots) || return 1
   native=$(windows_disk) || fail 'Windows disk or network headroom is unverified'
   ((available <= native)) || available=$native
-  disk_slots=$(((available - reserve_kib - extra) / slot_kib))
+  disk_slots=$(((available - reserve_kib - staging_kib) / slot_kib))
   ((count <= disk_slots)) || count=$disk_slots
   ((count > 0)) || fail 'not enough CPU, RAM or disk for one WSL CI slot with headroom'
   printf '%s\n' "$count"
@@ -572,7 +581,7 @@ store_capacity() {
 }
 
 prepare_store() {
-  local available size=0 blocks old_bytes existing=0 count staging_kib=0
+  local size=0 blocks old_bytes existing=0 count
   if [[ -e $store ]]; then
     read -r size blocks < <(stat -c '%s %b' -- "$store")
     old_bytes=$(((control_kib + WSL_CI_PREVIOUS_DISK_GIB * gib_kib) * 1024))
@@ -582,11 +591,8 @@ prepare_store() {
       ((blocks * 512 >= size)) || fail 'legacy fixed store is not fully allocated'
     fi
   fi
-  available=$(df --output=avail "$store_dir" | tail -n 1)
-  # Budget staging space only when building. An existing origin's blocks
-  # are already charged to both filesystems; reusing it costs no new extent.
-  template_is_current || staging_kib=$slot_kib
-  count=$(capacity_slots "$((available + size / 1024 - control_kib))" "$staging_kib")
+  # With no jobs.img, the control filesystem must also fit in free space.
+  count=$(capacity_slots "$((size / 1024 - control_kib))") || return 1
   if ((count > existing)); then
     if [[ -e $store ]]; then
       "$storage" expand "$count"
@@ -678,7 +684,7 @@ exclude_activation() {
 }
 
 turn_on() (
-  local count store_slots available slot verified_slots
+  local count store_slots slot verified_slots
   local mode=${1:-on} seq
   control_lock
   exclude_activation
@@ -700,11 +706,10 @@ turn_on() (
   fi
   [[ -s $token_file ]] || fail 'place the separate per-repository minting token first'
   check_verification
-  store_slots=$(store_capacity)
-  ((store_slots <= verified_slots)) || store_slots=$verified_slots
-  available=$((reserve_kib + store_slots * slot_kib))
-  count=$(capacity_slots "$available")
-  check_disk_reserve "$count"
+  store_slots=$(store_capacity) || return 1
+  count=$(capacity_slots "$((store_slots * slot_kib))") || return 1
+  ((count <= store_slots)) || count=$store_slots
+  ((count <= verified_slots)) || count=$verified_slots
   systemctl start "$prefix-space-guard.timer" || fail 'could not start the WSL CI space guard'
   slot_lock
   hold_lock
@@ -905,17 +910,21 @@ turn_off() {
 
 turn_off_locked() {
   exclude_activation
-  # Explicit stop has already cut traffic. No registration lock or GitHub
-  # call is needed, including when a graceful drain is blocked on either.
-  if [[ ! -f $store ]]; then
-    rm -f -- "$activation_inhibit"
-    printf 'WSL burst off: no store or runners\n'
-    return 0
+  # The packet cutoff is already in force (the dispatcher's first act). No
+  # registration lock or GitHub call here, including when a graceful drain is
+  # blocked on either: run_slot holds the lock across GitHub's request, and a
+  # stop must not wait for the network. The markers are single atomic file
+  # operations.
+  touch "$activation_inhibit"
+  if [[ -f $store ]]; then
+    open_state
+    touch "$state/draining"
+    rm -f -- "$state/on"
+    sync "$state"
   fi
-  open_state
-  touch "$state/draining" "$activation_inhibit"
-  rm -f -- "$state/on"
-  sync "$state"
+  # Stop first, locally and at once: no network call stands between the owner
+  # and silence. A job in flight is abandoned (GitHub fails it); that is the
+  # price of an immediate stop on a saturated line.
   printf '%s\n' 'Stopping the slots now (local; running jobs are abandoned)...'
   stop_slots_locally
 }
@@ -930,25 +939,23 @@ stop_slots_locally() {
   done
   systemctl stop "${units[@]}" || fail 'could not stop the slot units; retry off'
   for ((slot = 1; slot <= max_slots; slot++)); do
-    local rc=0
-    python3 "$WSL_CI_ENGINE_STOP" "$(engine_unit "$slot")" || rc=$?
-    case $rc in
-      0) ;;
-      1) fail "slot $slot engine still has live resources; retry off" ;;
-      *) fail "cannot verify teardown of slot $slot engine; retry off" ;;
-    esac
-    [[ ! -S /run/$prefix-engine-$slot/docker.sock ]] || fail "slot $slot Docker socket remains; retry off"
-    rc=0
-    mountpoint -q "/var/lib/$prefix-engine-$slot" || rc=$?
-    # mountpoint exits 32 for a non-mountpoint, 1 for an inspection error.
-    if [[ -d /var/lib/$prefix-engine-$slot && $rc != 32 ]]; then fail "slot $slot slice teardown unconfirmed; retry off"; fi
+    finish_engine_stop "$slot"
   done
-  if [[ -e $store_dir/template.next ]]; then discard_staging; fi
+  discard_staging
   printf '%s\n' 'Slots stopped.'
-  rm -f -- "$state/draining" "$runtime/apply-drain"
-  sync "$state"
+  # No network afterwards either: a runner registration still on record is
+  # removed by the next start (run_slot retries it under its own bounds).
+  rm -f -- "$runtime/apply-drain"
+  if [[ -f $store ]]; then
+    rm -f -- "$state/draining"
+    sync "$state"
+  fi
   rm -f -- "$activation_inhibit"
-  printf 'WSL burst off: no listening runners\n'
+  if [[ -f $store ]]; then
+    printf 'WSL burst off: no listening runners\n'
+  else
+    printf 'WSL burst off: no store or runners\n'
+  fi
 }
 
 cut_for_stop() {

@@ -5,9 +5,9 @@
 # numbered external step is made to fail once; a failing run must print the
 # DIAG block, then its cleanup line, then the FAIL line, in that order, and
 # never an unbound variable. Also checks resumption and its invalidation.
-# Usage: wsl-ci-slots-test.sh SLOTS_LIB SLOT_REPORT_LIB HOLD_LIB IMAGES_PY FAKE_SH
+# Usage: wsl-ci-slots-test.sh SLOTS_LIB SLOT_REPORT_LIB HOLD_LIB IMAGES_PY FAKE_SH CONTROL_SH
 set -euo pipefail
-slots_lib=$1 hold_lib=$3 images_py=$4 fake=$5
+slots_lib=$1 hold_lib=$3 images_py=$4 fake=$5 control=$6
 root=$(mktemp -d)
 trap 'chmod -R u+w -- "$root"; rm -rf -- "$root"' EXIT
 mkdir -p "$root/bin" "$root/archive"
@@ -71,6 +71,17 @@ runner_image=ghcr.io/test/runner@$runner_pin
 dind_image=docker:28-dind@$dind_pin
 export WSL_CI_IMAGES=$images_py WSL_CI_ATTEST_HOST_SECONDS=240 WSL_CI_ATTEST_SLOT_SECONDS=420 WSL_CI_SKOPEO_POLICY=/dev/null
 export WSL_CI_SLOTS=$slots_lib FAKE_ORIGIN=$store_dir/template.img
+export WSL_CI_ENGINE_STOP=$root/engine-stop.py
+cat >"$WSL_CI_ENGINE_STOP" <<'PY'
+import os, sys
+from pathlib import Path
+slot = sys.argv[1].split("@")[1].removesuffix(".service")
+state = Path(os.environ["FAKE_STATE"])
+if (state / f"{slot}.active").exists():
+    sys.exit(1)
+if slot == "template" and (state / "template.outer.loaded").exists():
+    sys.exit(int(os.environ.get("FAKE_BUILDER_RECEIPT", "0")))
+PY
 mkdir -p "$state" "$runtime" "$images_root"
 : >"$probe"
 for pin in "$runner_pin" "$dind_pin"; do cp -r "$root/archive" "$images_root/${pin#sha256:}"; done
@@ -148,6 +159,64 @@ awk '
 ' "$root/fake/calls" || die 'a slot probed before all three were prepared'
 echo 'PASS: three slots are prepared at once and probed one after another'
 
+# Exercise admission with the builder's actual receipt and three allocated COW
+# extents. Only host measurements, verification and service starts are faked.
+# shellcheck disable=SC2329 # The sourced controller invokes these test seams.
+check_admission() {
+  local PATH=$PATH store_dir runtime state store hold
+  local activation_inhibit activation_lease token_file guest_free native_free provisioned_slots
+  export PATH="$root/bin:$PATH"
+  # shellcheck source=modules/nixos/myparcelle-ci-wsl-slots.sh
+  source "$slots_lib"
+  # shellcheck disable=SC1090
+  source <(awk '/^(fail|turn_on|prepare_store|store_capacity|capacity_slots|check_disk_reserve|windows_capacity_ok|control_lock|exclude_activation|cut_seq|slot_lock|slot_unlock)\(\) \{/,/^}/' "$control")
+  store_dir=$root/admission/store runtime=$root/admission/run
+  state=$store_dir/control store=$store_dir/jobs.img hold=$store_dir/operator-hold
+  activation_inhibit=$runtime/inhibit activation_lease=$runtime/lease token_file=$runtime/token
+  mkdir -p "$state" "$runtime"
+  cp "$root/run/template" "$runtime/"
+  cp "$FAKE_ORIGIN" "$store_dir/template.img"
+  fallocate -l "$(((control_kib + 3 * slot_kib) * 1024))" "$store"
+  : >"$activation_lease"
+  echo fixture >"$token_file"
+  # shellcheck disable=SC2034 # Read by the sourced controller.
+  WSL_CI_PREVIOUS_DISK_GIB=13
+  df() {
+    [[ ${!#} == "$store_dir" ]] || return 1
+    printf 'Avail\n%8d\n' "$guest_free"
+  }
+  windows_disk() { echo "$native_free"; }
+  cpu_memory_slots() { echo 3; }
+  open_state() { :; }
+  check_host() { :; }
+  # shellcheck disable=SC2034 # Sets turn_on's dynamic variable.
+  check_verification() { verified_slots=3; }
+  lift_cut() { :; }
+  systemctl() { printf '%s\n' "$*" >>"$runtime/starts"; }
+
+  guest_free=$reserve_kib
+  native_free=$((reserve_kib + 3 * slot_kib))
+  (turn_on)
+  [[ $(<"$state/on") == 3 ]] || die 'current template double-charged staging or allocated job extents'
+
+  rm -- "$activation_inhibit" "$runtime/template"
+  guest_free=$((reserve_kib + slot_kib))
+  (turn_on resume)
+  [[ $(<"$state/on") == 2 ]] || die 'resume did not reserve one native staging extent'
+  provisioned_slots=0
+  prepare_store
+  [[ $provisioned_slots == 2 ]] || die 'attestation disagrees with stale-template admission'
+
+  rm -- "$state/on" "$activation_inhibit" "$runtime/starts"
+  guest_free=$((reserve_kib + slot_kib - 1))
+  native_free=$((reserve_kib + 4 * slot_kib))
+  if (turn_on) || (prepare_store); then die 'allocated job extents hid a guest staging shortage'; fi
+  [[ ! -e $state/on && ! -e $activation_inhibit && ! -e $runtime/starts ]] ||
+    die 'insufficient guest staging space partially enabled the pool'
+}
+(check_admission)
+echo 'PASS: start, resume and provisioning budget staging only for a stale template without charging guest job blocks twice'
+
 # A snapshot missing a required image fails in-place, even though its
 # archive is present: the job cannot silently repair or bypass the origin.
 cp "$FAKE_ORIGIN" "$root/good-origin"
@@ -165,6 +234,14 @@ status=$(run 0 reboot 1 FAKE_FAIL_MATCH='storage publish template')
 { [[ $status != 0 && ! -e $runtime/template && ! -e $store_dir/template.next ]] &&
   grep -q ' storage publish template$' "$root/fake/calls" && ! grep -Eq 'systemctl start wsltest-engine@[123]' "$root/fake/calls"; } ||
   die 'failed builder admitted a slot after the boot receipt was lost'
+for fault in FAKE_STUCK_STAGE=1 FAKE_BUILDER_RECEIPT=1 FAKE_BUILDER_RECEIPT=2; do
+  status=$(run 0 reboot 1 "$fault")
+  { [[ $status != 0 && ! -e $runtime/template && -f $store_dir/template.next ]] &&
+    cmp -s "$root/good-origin" "$FAKE_ORIGIN" &&
+    ! grep -Eq ' storage publish template$|systemctl start wsltest-engine@[123]' "$root/fake/calls"; } ||
+    die "$fault allowed unlink, publication or worker admission before builder teardown"
+done
+echo 'PASS: a pinned staging loop or unconfirmed builder cgroup preserves staging and the sealed generation'
 status=$(run 0 reboot 1)
 [[ $status == 0 && $(grep -c ' storage publish template$' "$root/fake/calls") == 1 ]] || die 'boot did not rebuild the template'
 status=$(run 0 leaked 1 FAKE_LEAK_WORK=1)

@@ -39,7 +39,7 @@ slot_report() {
 }
 
 slot_residue() {
-  local slot=$1 unit status group name
+  local slot=$1 unit status group rc=0
   for unit in "$(slot_unit "$slot")" "$(engine_unit "$slot")" "$(slice_unit "$slot")"; do
     status=$(systemctl show -p ActiveState --value "$unit") || return 2
     case "$status" in
@@ -50,9 +50,10 @@ slot_residue() {
     group=$(systemctl show -p ControlGroup --value "$unit") || return 2
     if [[ $group == /* && $group != / && -d /sys/fs/cgroup$group ]]; then return 0; fi
   done
-  if [[ -S /run/$prefix-engine-$slot/docker.sock ]] || mountpoint -q "/var/lib/$prefix-engine-$slot"; then return 0; fi
-  for name in /sys/block/dm-*/dm/name; do
-    if [[ -f $name && $(<"$name") == "$prefix-snapshot-$slot" ]]; then return 0; fi
-  done
-  return 1
+  if engine_teardown "$slot"; then storage_clean "$slot" || rc=$?; else rc=$?; fi
+  case $rc in
+    0) return 1 ;;
+    1) return 0 ;;
+    *) return 2 ;;
+  esac
 }

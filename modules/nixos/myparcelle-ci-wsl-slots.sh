@@ -7,6 +7,65 @@ slot_unit() { printf '%s-slot@%s.service' "$prefix" "$1"; }
 engine_unit() { printf '%s-engine@%s.service' "$prefix" "$1"; }
 slice_unit() { printf '%s-slice@%s.service' "$prefix" "$1"; }
 stop_engine() { systemctl stop "$(engine_unit "$1")" "$(slice_unit "$1")"; }
+
+# systemctl stop can succeed even when a unit's stop command failed.
+# Verify the recursive engine cgroup before touching its storage.
+engine_teardown() {
+  local slot=$1 socket=/run/$prefix-engine-$1/docker.sock dir=/var/lib/$prefix-engine-$1 rc=0
+  if [[ $slot == template ]]; then
+    socket=$runtime/engine-template/docker.sock
+    dir=$store_dir/engine-template
+  fi
+  python3 "$WSL_CI_ENGINE_STOP" "$(engine_unit "$slot")" || rc=$?
+  case $rc in
+    0) ;;
+    1)
+      printf 'slot %s engine still has live resources; retry off\n' "$slot" >&2
+      return 1
+      ;;
+    *)
+      printf 'cannot verify teardown of slot %s engine; retry off\n' "$slot" >&2
+      return 2
+      ;;
+  esac
+  if [[ -S $socket ]]; then
+    printf 'slot %s Docker socket remains; retry off\n' "$slot" >&2
+    return 1
+  fi
+  if [[ -d $dir ]]; then
+    rc=0
+    mountpoint -q "$dir" || rc=$?
+    if ((rc != 32)); then
+      printf 'slot %s slice teardown unconfirmed; retry off\n' "$slot" >&2
+      if ((rc == 0)); then return 1; else return 2; fi
+    fi
+  fi
+}
+
+storage_clean() {
+  local observed
+  observed=$("$storage" inspect "$1") || return 2
+  case "$observed" in
+    clean) return 0 ;;
+    residue) return 1 ;;
+    *) return 2 ;;
+  esac
+}
+
+# An already inactive slice has no ExecStopPost to run. The same storage
+# helper can reclaim just its devices and waits for lazy detach under lock.
+finish_engine_stop() {
+  local slot=$1 rc=0
+  engine_teardown "$slot" || fail "slot $slot teardown unconfirmed; retry off"
+  storage_clean "$slot" || rc=$?
+  case $rc in
+    0) return 0 ;;
+    1) "$storage" stop "$slot" || fail "could not clear slot $slot storage; retry off" ;;
+    *) fail "cannot inspect slot $slot storage; retry off" ;;
+  esac
+  storage_clean "$slot" || fail "slot $slot storage teardown unconfirmed; retry off"
+}
+
 slot_docker() {
   local socket=/run/$prefix-engine-$1/docker.sock
   if [[ $1 == template ]]; then socket=$runtime/engine-template/docker.sock; fi
@@ -366,15 +425,21 @@ close_template() {
 
 # An interrupted builder owns only this staging instance, never a job or
 # the published inode. Free its blocks before checking room to retry.
+stop_staging() {
+  stop_engine template || fail 'could not stop template builder'
+  finish_engine_stop template
+}
+
 discard_staging() {
-  stop_engine template && rm -f -- "$store_dir/template.next"
+  stop_staging
+  rm -f -- "$store_dir/template.next"
 }
 
 build_template() (
   local entry
   discard_staging
   check_disk_reserve "$(($1 + 1))"
-  (($(df --output=avail "$store_dir" | tail -n 1) >= reserve_kib + slot_kib)) ||
+  (($(df -k --output=avail "$store_dir" | tail -n 1) >= reserve_kib + slot_kib)) ||
     fail 'insufficient guest disk for a new template above the reserve'
   ensure_images offline
   trap discard_staging EXIT
@@ -392,7 +457,7 @@ build_template() (
       slot_docker template network rm work >/dev/null
     fi
   fi
-  stop_engine template
+  stop_staging
   rm -f -- "$runtime/template"
   "$storage" publish template
   trap - EXIT

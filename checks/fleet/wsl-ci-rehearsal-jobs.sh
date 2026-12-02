@@ -22,6 +22,7 @@ job_environment() {
   slot_kib=$((slot_bytes / 1024))
   reserve_kib=$((15 * 1024 * 1024))
   export WSL_CI_SLOTS=$slots_lib
+  export WSL_CI_ENGINE_STOP=${engine_stop_py:?}
   images_root=$store_dir/images
   warm_root=$store_dir/warm
   export WSL_CI_IMAGES=$images_py

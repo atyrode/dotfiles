@@ -374,7 +374,7 @@ let
       action=$1
       number=$2
       case "$action:$number" in
-        start:template|stop:template|publish:template|start:[0-${toString maxSlots}]|stop:[0-${toString maxSlots}]) ;;
+        start:template|stop:template|inspect:template|publish:template|start:[0-${toString maxSlots}]|stop:[0-${toString maxSlots}]|inspect:[1-${toString maxSlots}]) ;;
         prepare:[1-${toString maxSlots}]|expand:[1-${toString maxSlots}]) ;;
         *) exit 64 ;;
       esac
@@ -448,13 +448,18 @@ let
         offset=$((control_bytes + (number - 1) * slot_bytes))
       fi
 
-      cleanup() {
-        local mappings name attached loop label loop_offset
-        if mountpoint --quiet "$dir"; then umount -- "$dir"; fi
+      # Use the same ownership census for teardown and its independent receipt.
+      # A successful detach ioctl may only mark a busy loop for autoclear.
+      devices() {
+        local mode=$1 mappings name attached loop label loop_offset
+        resources=clean
         if [[ $number != 0 && $number != template ]]; then
           mappings=$(dmsetup info --columns --noheadings -o name)
           while read -r name; do
-            if [[ $name == "$mapper" ]]; then dmsetup remove --noudevsync --noudevrules "$mapper"; fi
+            if [[ $name == "$mapper" ]]; then
+              resources=residue
+              if [[ $mode == stop ]]; then dmsetup remove --noudevsync --noudevrules "$mapper"; fi
+            fi
           done <<<"$mappings"
         fi
         # Also recognize loops created by the previous direct-ext4 backend
@@ -462,7 +467,10 @@ let
         if [[ $number != template && -f $image ]]; then
           attached=$(losetup --list --noheadings --output NAME,OFFSET,REF --associated "$image")
           while read -r loop loop_offset label; do
-            if [[ $loop_offset == "$offset" && $label != "$ref-cow" ]]; then losetup --detach "$loop"; fi
+            if [[ $loop_offset == "$offset" && $label != "$ref-cow" ]]; then
+              resources=residue
+              if [[ $mode == stop ]]; then losetup --detach "$loop"; fi
+            fi
           done <<<"$attached"
         fi
         if [[ $number == 0 ]]; then return; fi
@@ -472,9 +480,40 @@ let
         attached=$(losetup --list --raw --noheadings --output NAME,REF)
         while read -r loop label; do
           case "$label" in
-            "$ref-origin"|"$ref-cow"|"$ref-stage") losetup --detach "$loop" ;;
+            "$ref-origin"|"$ref-cow"|"$ref-stage")
+              resources=residue
+              if [[ $mode == stop ]]; then losetup --detach "$loop"; fi
+              ;;
           esac
         done <<<"$attached"
+      }
+
+      if [[ $action == inspect ]]; then
+        devices inspect
+        printf '%s\n' "$resources"
+        exit 0
+      fi
+
+      cleanup() {
+        local rc
+        if [[ -d $dir ]]; then
+          if mountpoint --quiet "$dir"; then
+            umount -- "$dir"
+          else
+            rc=$?
+            ((rc == 32)) || return "$rc"
+          fi
+        fi
+        devices stop
+        if [[ $resources == residue ]]; then
+          for _ in {1..20}; do
+            devices inspect
+            if [[ $resources == clean ]]; then return 0; fi
+            sleep 0.1
+          done
+          echo "Storage devices still attached to $number after stop" >&2
+          return 1
+        fi
       }
 
       # Use 4 KiB logical sectors so direct I/O works on 4Kn backing devices.
@@ -492,7 +531,7 @@ let
         template)
           # Never re-open a sealed generation for writing. Allocate only the
           # blocks populated by formatting and loading the bounded staging FS.
-          rm -f -- "$staging"
+          [[ ! -e $staging && ! -L $staging ]]
           truncate --size "$slot_bytes" -- "$staging"
           device=$(attach --loop-ref "$ref-stage" "$staging")
           mkfs.ext4 -E nodiscard,lazy_itable_init=0,lazy_journal_init=0 -q -F "$device"

@@ -347,6 +347,7 @@ pkgs.testers.runNixOSTest {
         environment.systemPackages = [
           guestTools
           pkgs.curl
+          pkgs.lvm2
           pkgs.nftables
         ];
         # A timer starts the warm unit in production; the rehearsal runs it
@@ -697,10 +698,31 @@ pkgs.testers.runNixOSTest {
       def scenario_held():
           # The operator's starting state: attested before, then
           # `ci-burst off --hold` on the console, then attest --release-hold.
+          # An inactive slice unit will not run ExecStopPost again. Leave
+          # its unmounted mapper and both loops, and an orphaned builder
+          # loop with no template.next pathname for off to find.
+          prefix = "myparcelle-ci-wsl"
+          wsl.succeed(f"""set -eu
+              storage=$(systemctl show -p ExecStart --value {prefix}-store.service | grep -o 'path=[^ ;]*' | head -n 1 | cut -d = -f 2)
+              "$storage" start 1
+              umount /var/lib/{prefix}-engine-1
+              test "$(systemctl show -p ActiveState --value {prefix}-slice@1.service)" = inactive
+              ${pkgs.lvm2}/bin/dmsetup info {prefix}-snapshot-1
+              truncate -s 1M {STORE}/rehearsal-stage
+              losetup --find --show --loop-ref {prefix}-template-stage {STORE}/rehearsal-stage
+              rm {STORE}/rehearsal-stage
+              test ! -e {STORE}/template.next
+              for tag in {prefix}-1-origin {prefix}-1-cow {prefix}-template-stage; do
+                  losetup --list --raw --noheadings --output REF | grep -Fx "$tag"
+              done""")
           wsl.succeed(
               "runuser -l alex -c \"script -qec 'sudo ci-burst off --hold' /dev/null\" | tee /dev/stderr"
               " | grep -F 'Operator hold set'"
           )
+          wsl.fail(f"${pkgs.lvm2}/bin/dmsetup info {prefix}-snapshot-1")
+          refs = wsl.succeed("losetup --list --raw --noheadings --output REF").splitlines()
+          assert not {f"{prefix}-1-origin", f"{prefix}-1-cow", f"{prefix}-template-stage"}.intersection(refs), refs
+          print("PASS: off recovered the inactive slot's mapper and loops and the unlinked builder loop")
           wsl.succeed("ci-burst status | grep -F 'operator hold=yes'")
           _, log = attest("held")
           assert "Operator hold released" in log, "held: the operator's hold was not released"

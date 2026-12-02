@@ -9,7 +9,7 @@
 #     a hold published while another command is between its compare and its rm is
 #     never erased (and the same sequence without the lock does erase it, so the
 #     test can fail).
-# Usage: wsl-ci-stop-test.sh CONTROL_SH HOLD_LIB ENGINE_STOP_PY
+# Usage: wsl-ci-stop-test.sh CONTROL_SH HOLD_LIB ENGINE_STOP_PY SLOTS_LIB SLOT_REPORT_LIB
 set -euo pipefail
 control=$1 hold_lib=$2 engine_stop=$3
 root=$(mktemp -d)
@@ -365,6 +365,15 @@ printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; 
   source <(sed -n '/^control_lock() {/,/^}/p;/^control_unlock() {/,/^}/p;/^exclude_activation() {/,/^}/p;/^slot_unlock() {/,/^}/p;/^turn_off() {/,/^}/p;/^turn_off_locked() {/,/^}/p;/^stop_slots_locally() {/,/^}/p;/^cut_for_stop() {/,/^}/p;/^drain_for_apply() {/,/^}/p' "$control")
   # shellcheck disable=SC1090
   source <(sed -n '/^turn_on() (/,/^)/p;/^start_cancelled() {/,/^}/p;/^guard_disk() (/,/^)/p' "$control")
+  # The stop's teardown is the production census and storage receipt; only
+  # the storage helper itself (no devices in the sandbox) is a stub.
+  # shellcheck disable=SC1090
+  source <(sed -n '/^engine_teardown() {/,/^}/p;/^storage_clean() {/,/^}/p;/^finish_engine_stop() {/,/^}/p' "$4")
+  storage=$root/bin/storage
+  printf '#!%s\n[ "$1" = inspect ] && echo clean\n' "$bash_bin" >"$storage"
+  chmod +x "$storage"
+  # shellcheck disable=SC2329
+  discard_staging() { :; }
   # shellcheck disable=SC2034 # Read by the sourced controller functions.
   activation_lease=$root/activation-lease activation_inhibit=$root/activation-inhibit
   # shellcheck disable=SC2034
@@ -706,3 +715,112 @@ PY
   if grep -q 'WSL burst on:' "$root/restore.log"; then die 'cancelled restore reported success'; fi
   printf '%s\n' 'PASS: plain off after lift and during first slot startup prevents the next slot and leaves the pool off'
 )
+
+# 9. Stop-command success is not a storage or cgroup receipt. Units in this
+# fixture always report inactive; resource evidence survives independently.
+# shellcheck source=modules/nixos/myparcelle-ci-wsl-slots.sh
+source "$4"
+# shellcheck source=modules/nixos/myparcelle-ci-wsl-slot-report.sh
+source "$5"
+# shellcheck disable=SC1090
+source <(sed -n '/^control_lock() {/,/^}/p;/^exclude_activation() {/,/^}/p;/^turn_off() {/,/^}/p;/^turn_off_locked() {/,/^}/p;/^stop_slots_locally() {/,/^}/p;/^attest_preflight() {/,/^}/p' "$control")
+store=$store_dir/jobs.img
+activation_lease=$root/activation-lease
+touch "$store" "$activation_lease"
+# shellcheck disable=SC2034 # Read by the sourced controller.
+activation_inhibit=$runtime/inhibit
+# shellcheck disable=SC2329
+open_state() { :; }
+# shellcheck disable=SC2329
+slot_report() { printf 'DIAG slot %s\n' "$1" >&2; }
+# shellcheck disable=SC2329
+systemctl() {
+  case "$1:$2" in
+    stop:*) return 0 ;;
+    show:-p)
+      case "$3" in
+        ActiveState) echo inactive ;;
+        ControlGroup) echo ;;
+        *) return 2 ;;
+      esac
+      ;;
+    *) return 2 ;;
+  esac
+}
+storage=device_fixture
+# shellcheck disable=SC2329 # Invoked via "$storage".
+device_fixture() {
+  local device=$root/device-$2
+  case "$1" in
+    inspect)
+      [[ ${fault:-} != "inspect-$2" ]] || return 1
+      if [[ -f $device ]]; then echo residue; else echo clean; fi
+      ;;
+    stop)
+      [[ ${fault:-} != "stop-$2" ]] || return 1
+      if [[ ${fault:-} != "pinned-$2" ]]; then rm -f -- "$device"; fi
+      ;;
+    *) return 2 ;;
+  esac
+}
+# The receipt's exit codes distinguish live descendants from unknown state.
+# shellcheck disable=SC2034 # Read by engine_teardown.
+WSL_CI_ENGINE_STOP=$root/receipt.py
+cat >"$WSL_CI_ENGINE_STOP" <<'PY'
+import os, sys
+slot = sys.argv[1].split("@")[1].removesuffix(".service")
+sys.exit(int(os.environ.get("RECEIPT_" + slot, "0")))
+PY
+# shellcheck disable=SC2034 # Read by the sourced turn_off and attest_preflight.
+max_slots=1
+for fault in inspect-1 stop-1 pinned-1 inspect-template stop-template pinned-template; do
+  touch "$root/device-1" "$root/device-template" "$store_dir/template.next"
+  if (turn_off) >"$root/last" 2>&1; then die "$fault allowed off"; fi
+  [[ -f $state/draining && -f $activation_inhibit && -f $store_dir/template.next ]] ||
+    die "$fault cleared a drain interlock or unlinked staging"
+  ! grep -Fxq 'Slots stopped.' "$root/last" || die "$fault reported successful teardown"
+done
+unset fault
+rm "$store_dir/template.next" # orphaned loop still pins an unlinked inode
+touch "$root/device-1" "$root/device-template"
+(turn_off) >"$root/last" 2>&1 || die 'off could not reclaim devices of inactive units'
+[[ ! -e $root/device-1 && ! -e $root/device-template && ! -e $activation_inhibit && ! -e $state/draining ]] ||
+  die 'off ignored orphaned devices or kept a proven drain interlocked'
+echo 'PASS: off reclaims devices of inactive units, including a builder without a staging pathname; failed observation or cleanup keeps the drain interlocked'
+
+touch "$store_dir/template.next"
+mkdir -p "$runtime/engine-template" "$store_dir/engine-template"
+python3 -c 'import os, socket, sys; os.chdir(sys.argv[1]); socket.socket(socket.AF_UNIX).bind("docker.sock")' "$runtime/engine-template"
+if (turn_off) >"$root/last" 2>&1; then die 'off ignored the surviving builder socket'; fi
+[[ -f $store_dir/template.next && -f $state/draining && -f $activation_inhibit ]] || die 'builder socket did not preserve staging and drain'
+rm -f -- "$runtime/engine-template/docker.sock"
+# shellcheck disable=SC2329
+mountpoint() { return "$mount_rc"; }
+for mount_rc in 0 1; do
+  if (turn_off) >"$root/last" 2>&1; then die "off accepted builder mount result $mount_rc"; fi
+  [[ -f $store_dir/template.next && -f $activation_inhibit ]] || die 'builder mount observation did not preserve staging and drain'
+done
+mount_rc=32
+for receipt in 1 2; do
+  if (
+    export RECEIPT_template=$receipt
+    turn_off
+  ) >"$root/last" 2>&1; then die "off accepted builder cgroup result $receipt"; fi
+  [[ -f $store_dir/template.next && -f $activation_inhibit ]] || die 'builder cgroup observation did not preserve staging and drain'
+done
+(turn_off) >"$root/last" 2>&1 || die 'clean builder not discarded'
+[[ ! -e $store_dir/template.next && ! -e $activation_inhibit ]] || die 'proven builder kept staging or drain'
+echo 'PASS: only a confirmed builder cgroup, socket, mount and storage teardown permits unlink and drain release'
+
+touch "$root/device-1"
+if (attest_preflight) >"$root/last" 2>&1; then die 'preflight accepted an unowned slot device'; fi
+[[ -e $root/device-1 ]] || die 'preflight touched an unowned slot device'
+touch "$state/attest-owned-1" "$root/device-template"
+fault=pinned-1
+if (attest_preflight) >"$root/last" 2>&1; then die 'preflight accepted a surviving owned slot device'; fi
+[[ -e $state/attest-owned-1 ]] || die 'preflight dropped the pinned slot ownership marker'
+unset fault
+attest_preflight >"$root/last" 2>&1 || die 'preflight could not clean interrupted attestation'
+[[ ! -e $root/device-1 && ! -e $root/device-template && ! -e $state/attest-owned-1 ]] ||
+  die 'preflight left an owned slot or unlinked builder device'
+echo 'PASS: attestation refuses unowned slot devices, retains unproven ownership and recovers owned and orphaned builder devices'

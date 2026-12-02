@@ -42,6 +42,19 @@ case $tool in
     exit 0
     ;;
   storage)
+    if [[ $1 == inspect ]]; then
+      if [[ -e $dir/$2.active || ($2 == template && -n ${FAKE_STUCK_STAGE:-} && -e $dir/template.outer.loaded) ]]; then
+        echo residue
+      else
+        echo clean
+      fi
+      exit 0
+    fi
+    if [[ $1 == stop ]]; then
+      # Model a successful detach ioctl with an outstanding kernel reference.
+      [[ $2 == template && -n ${FAKE_STUCK_STAGE:-} ]]
+      exit 0
+    fi
     [[ $* == 'publish template' && ! -e $dir/template.active ]]
     cp -- "$dir/template.outer.loaded" "${FAKE_ORIGIN%.img}.next"
     mv -T -- "${FAKE_ORIGIN%.img}.next" "$FAKE_ORIGIN"

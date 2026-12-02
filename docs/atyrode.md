@@ -105,8 +105,12 @@ before, and a refusal ends with the exact commands to run.
   `Reboot now? [y/N]`. It never reboots unattended. A WSL guest runs the
   Windows kernel, so it is not checked.
 
-A running WSL CI burst is not offered a drain: apply refuses as before and the
-message says to run `ci-burst off` and apply again.
+On the WSL CI host, an apply from a terminal drains a running pool itself
+(waiting for running jobs), applies, waits for the post-apply attestation and
+restores the pool; see [WSL CI: apply and
+attest](hosts.md#wsl-ci-apply-and-attest). Without a terminal it never drains:
+apply refuses while the burst is on and the message says to run `ci-burst off`
+and apply again.
 
 Context rendering re-enters the inspected candidate's CLI, never an unrelated
 global profile. These checks prevent accidental disruption through supported

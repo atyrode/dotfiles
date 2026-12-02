@@ -437,48 +437,81 @@ Enrollment is separate from operator API credentials; see
 
 ## WSL CI: apply and attest
 
-To update the WSL CI pool, apply a reviewed, merged revision in the managed
-WSL console. Paste this once, with the merge commit in place of
-`<merged commit SHA>`; it asks for the sudo password once, at the start, holds
-the pool, applies the revision and returns. Nothing else is needed, and
-nothing has to stay open:
+To update the WSL CI pool, open an **Administrator** terminal in the managed
+WSL distribution and run:
 
 ```sh
-bash -c 'ka=; fail(){ [ -z "$ka" ] || kill "$ka" 2>/dev/null; echo; echo "WSL CI: STOPPED at $1. $2"; exit 1; }; sudo -v || fail "sudo" "Nothing was changed."; (while sleep 50; do sudo -n -v || exit; done) & ka=$!; sudo ci-burst off --hold || fail "ci-burst off --hold" "Nothing was applied."; before=$(readlink -f /run/current-system); atyrode apply wsl --ref <merged commit SHA> </dev/null; s=$?; [ "$(readlink -f /run/current-system)" != "$before" ] || fail "atyrode apply (exit $s)" "Nothing was activated and the pool is held OFF. Fix it and paste again, or lift the hold: sudo ci-burst release"; kill "$ka"; echo; echo "WSL CI: APPLIED (apply exit $s). The attestation now runs by itself, with no password and nothing to watch: ci-burst status says how it is going, and a failure is shown in your next terminal."'
+atyrode apply wsl
 ```
 
-`ci-burst off` and `ci-burst off --hold` CUT FIRST: after publishing the hold, their first act is one
-local nft transaction (no network call) that drops every packet of the pool in both directions at the first
-hook of the attested table: the engine, fetch and registrar UIDs (the registrar runs every GitHub runner API
-call, inside the same marks, ceilings and blocklists) and every connection any of them opened. Only then are
-the slots, engines and slices stopped (running jobs are abandoned and fail on GitHub's side). The pool is cut
-by default (boot, a replaced table) and while off; `ci-burst on` and an attestation lift the cut (an attestation
-restores it on every exit path, and the next control command restores it after a killed one). Every cut
-transition runs under one short lock, a start lifts only if no stop was requested since it began, and the egress
-service replaces its table with the cut state in the same transaction. The cutoff rules are runtime state: the
-attested fingerprint ignores them. Nothing in `off` or in a slot's stop touches the network or waits for the
-registration lock; a runner registration still on record is removed (under the ceilings, bounded) by the next
-attestation or start. An engine that needed systemd's timed SIGKILL keeps its `failed/timeout` result.
-`off` reports a completed teardown only with zero main/control PIDs, no live processes anywhere in its
-owned cgroup, and no remaining Docker socket or job mount. A surviving worker or unreadable census keeps
-the drain pending. The `auto,autofail` rehearsal runs three slots at the ceiling, a registrar request in
-flight, a slot stuck in its stop and the registration lock held for 90 seconds, and asserts that the last pool packet
-leaves within 2 seconds of `off --hold` and that the guest's interface transmits nothing afterwards (the guest
-cannot stop the remote end's retransmissions; it drops them on arrival). `atyrode apply wsl` refuses while the pool is on, which is why the line
-holds the pool before applying. The apply's one question ("Apply these
-declared settings?") is skipped (`</dev/null`); those settings are offered
-again at the next ordinary apply. From a normal, non-Administrator terminal
-Windows does not ask to elevate; the tunnel, osquery and the attestation's
+(`--ref <merged commit SHA>` selects a reviewed, merged revision.) Then read
+the last line. The drain and attestation wait ask for no password; activation
+asks for sudo as usual.
+
+1. **Drains.** Apply closes runner admission and waits for running jobs,
+   printing `waiting for N running job(s) to finish`. Transient slot states
+   get up to two minutes to settle; jobs get up to 30 minutes to finish. A
+   timeout or Ctrl-C leaves the pool draining and held without activating
+   anything or cutting off its jobs. Run apply again to continue.
+2. **Applies.** Activation includes the Windows phase and only starts once
+   the pool is off, under the activation interlock.
+3. **Attests.** Apply waits up to 45 minutes for the post-apply attestation
+   (10 without a terminal) and reports PASS, FAIL with a log path, WAITING,
+   or that the receipt is unchanged. If it is still running after the limit,
+   check `ci-burst status` later.
+4. **Restores.** After a pass, the unit restores a pool that apply drained
+   from on. A pool that was off stays off. A hold you set stays in place; only
+   the apply's own hold is released on a pass. A failure leaves the pool
+   off and held.
+
+For an **immediate stop**, use `ci-burst off` (or `sudo ci-burst off --hold`
+to keep it held). This is not a graceful drain: it cancels any pending
+restore, cuts the pool's traffic in one local nft transaction, then stops the
+slots, engines and slices. In-flight jobs are abandoned. There is no network
+call or registration-lock wait on this path. The engine, fetch and registrar
+UIDs and their existing connections are cut in both directions. The next
+attestation or start reconciles any remaining GitHub registrations under the
+bandwidth ceilings. The cutoff is the default while off; a start only lifts
+it if no stop intervened, and an attestation always restores it. Both stop
+and apply require local teardown to confirm zero main/control PIDs, no live
+processes in the engine's delegated cgroup, and no remaining Docker socket or
+job mount. A surviving process or unreadable census keeps activation blocked.
+An engine killed by systemd's stop timeout retains its `failed/timeout`
+result even when teardown is confirmed. The `auto,autofail` rehearsal
+measures packet cutoff with a registration lock and API request in flight.
+
+The apply's settings question is unchanged (`--settings keep` declines it).
+From a normal, non-Administrator terminal Windows does not ask to elevate;
+the tunnel, osquery and the attestation's
 [firewall rule](system-boundary.md#the-attestations-windows-firewall-rule) are
 reported as "not checked". The attestation needs that rule: until an
 Administrator terminal has applied once, a Windows Firewall prompt may appear
-(choose **Cancel**) and the attestation reports the canary as unreachable. A
-pool that was already off and unheld needs only
-`atyrode apply wsl --ref <merged commit SHA>`: the unit takes its own hold.
+(choose **Cancel**) and the attestation reports the canary as unreachable.
+
+Without a terminal (an agent, a pipe, a supervised job with no operator) the
+apply never drains: it refuses while the pool is on
+(`WSL CI burst is on; run ci-burst off first`), and otherwise applies and
+reports the attestation outcome within the shorter limit. It never waits
+without a bound. `--json`, `--plan`, `--dry-run` and `--preview-json` never
+drain, wait or print the lines above: stdout stays the plain apply's.
+Automatic attestation preserves an existing operator hold even when no
+terminal is attached.
+
+For the first upgrade from the older controller, open the Administrator WSL
+console. If the pool is on, run `sudo ci-burst off --hold` once; if it is
+already held off, leave the hold in place. Run `atyrode apply wsl` (or
+`atyrode apply wsl --ref <merged commit SHA>`). The old launcher must release
+its lease before attestation can run, so apply returns **attestation pending**.
+Check `ci-burst status` for a new `attest: PASS` naming the activated
+generation and `operator hold=yes` on the pool line. A PASS does not release
+that hold.
 
 **Authorization.** Applying a reviewed, merged revision on the local console
-is the operator's authorisation to run the attestation and to clear only an
-unchanged hold present at start. Nothing else can start it: only NixOS
+is the operator's authorisation to run the attestation and to clear only a
+hold the apply or its attestation took itself. The drain and its undo
+(`ci-burst apply-drain`, `ci-burst apply-abort`) are polkit-granted to the
+operator only, refuse without a terminal, and are not available to the remote
+toggle identity. Nothing else can start it: only NixOS
 activation of a switch (`NIXOS_ACTION=switch` or `test`, which `atyrode
 apply` runs) writes the root-only request
 `/var/lib/myparcelle-ci-wsl/attest-request`, naming the generation it
@@ -492,15 +525,17 @@ activation lease), the `myparcelle-ci-wsl-attest-auto` unit compares the
 installed isolation receipt with the new policy. If it still matches, nothing
 is re-run. Otherwise, with no terminal and no sudo prompt, it:
 
-1. drains the pool if it is on, as `ci-burst off --hold` does, remembering
-   that it was on (an operator hold already in place is kept as it is);
+1. gracefully drains the pool if it is still on, remembering that it was
+   on. After a console apply, the pool is already drained and the unit uses
+   the record of its previous state;
 2. runs the three-slot attestation, logging to
    `/var/lib/myparcelle-ci-wsl/attest-logs/<UTC time>.log` (the last ten
    are kept);
-3. on a pass, releases only the hold it took itself or an unchanged hold
-   present when it started (a hold set or reasserted during the run is never
-   cleared), then turns the pool back on if it was on;
-4. on a failure, leaves the pool off and held and keeps the log.
+3. on a pass, releases only the hold it took itself (or the apply's), never
+   an operator hold from before the apply, and never one set or reasserted
+   during the run, then turns the pool back on if it was on;
+4. on a failure, keeps the hold and log. If the graceful drain failed, it
+   has not stopped the jobs still running; otherwise the pool stays off.
 
 The outcome is the last line of the log and the second line of
 `ci-burst status` (on stderr; the dev-01 controller reads only the first):
@@ -510,6 +545,7 @@ The outcome is the last line of the log and the second line of
 | `attest: RUNNING since <time> for <generation>; log: <path>` | in progress |
 | `attest: PASS at <time> for <generation>; pool off, as before` | attested; the pool was off and stays off; automatic starts are allowed |
 | `attest: PASS at <time> for <generation>; pool restored on (3 slots)` | attested and the pool is back on |
+| `attest: PASS at <time> for <generation>; operator hold from before the apply is kept; pool stays off` | attested; the hold you had set before the apply stays; release it yourself when you want |
 | `attest: PASS at <time> for <generation>; operator hold set or changed during the run is kept; pool stays off` | attested; release the hold yourself when you want |
 | `attest: PASS at <time> for <generation>; receipt unchanged, nothing to re-run` | the apply did not touch the attested policy |
 | `attest: FAIL at <time>: <phase>: <reason>; log: <path>` | pool off and held; see below |

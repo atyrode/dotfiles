@@ -122,7 +122,7 @@ user session. Recovery is `wsl --shutdown` followed by starting
 launchers so the managed guest boots alone.
 
 Optional myParcelle CI capacity: as `alex`, run `ci-burst on`,
-`ci-burst status`, or `ci-burst off` (best-effort drain) without sudo.
+`ci-burst status`, or `ci-burst off` (immediate stop) without sudo.
 Checked-in read-only PR, merge-group, and scheduled jobs use `ci-shared`
 on WSL or ci-01. Jobs with protected credentials and old workflow reruns
 remain on dedicated hosts. Fork PRs are disabled; a same-repo PR can
@@ -136,12 +136,14 @@ verifier can expand the original store without moving its control filesystem.
 If rolling back to an older generation that cannot use it, leave burst off.
 The root-only verifier must first pass isolation checks and clone a public
 repository with the bundled JavaScript action runtime. ci-01 serves the queue
-with WSL off. Off stops new registrations and waits for busy jobs, but a job
-acquired just as the idle check runs can fail. Shutting down the PC also
-fails its in-flight jobs. Re-arm an affected pull request in the merge queue.
+with WSL off. `ci-burst off` cuts the pool's traffic without waiting for
+GitHub and stops the slots, abandoning in-flight jobs. Shutting down the
+PC also fails its in-flight jobs. Re-arm an affected pull request in the merge queue.
 While the pool is enabled or draining, `atyrode apply` on WSL refuses to
-switch generations. Wait for `ci-burst off` to finish before applying;
-non-mutating previews still work.
+switch generations. From a terminal it drains the pool first and restores it
+after the attestation ([procedure](hosts.md#wsl-ci-apply-and-attest)); without
+a terminal, run `ci-burst off` and wait for it to finish before applying.
+Non-mutating previews still work.
 To resume an enabled toggle at Windows sign-in without a terminal, configure
 a Task Scheduler
 **At log on** task owned by the Windows user who owns `atyrode-nixos`, with
@@ -244,13 +246,15 @@ in `~/.local/state/myparcelle-wsl-autoscale/`. Removing it disarms the
 controller without changing the PC pool.
 
 Before gaming, run `sudo ci-burst off --hold` in the local `atyrode-nixos`
-terminal. This drains the pool and persists the hold across reboots. Run
+terminal. This stops the pool immediately and persists the hold across reboots. Run
 `sudo ci-burst release` locally when the PC may take work again; release does
 not start jobs. `ci-burst status` includes the operator hold on the same
 line. The dev-01 key cannot set or release it, and `on` refuses while held.
-An apply that changes the attested policy releases an unchanged hold once its
-[automatic attestation](hosts.md#wsl-ci-apply-and-attest) passes, so do not
-apply while you still want the pool held.
+A hold you set before `atyrode apply` stays set through the apply and its
+[automatic attestation](hosts.md#wsl-ci-apply-and-attest), even without a
+terminal. Automatic attestation only releases a hold it or the apply took.
+A drain record is honoured only while the hold it names is unchanged;
+`ci-burst on`, `off` and `release` discard it.
 
 ## Installed is not operational
 

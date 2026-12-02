@@ -47,9 +47,6 @@ let
     # non-zero for; alerting on it would queue a message it cannot deliver.
     ignoreUnits = [
       "operator-alerts.service"
-      # Parked WSL CI autoscaler (user unit on dev-01): its host is off by
-      # decision, so its failure is expected and must not page.
-      "myparcelle-wsl-autoscale.service"
     ];
     # The endpoints are probed from dev-01 only: one message per outage, and
     # ci-01 keeps to its own units and to dev-01.

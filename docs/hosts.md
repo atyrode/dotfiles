@@ -526,7 +526,7 @@ It checks:
 
 - failed units of the system manager and of every running user manager
   (`systemctl --failed`, including backup units), except `operator-alerts`
-  itself and the parked WSL CI autoscaler's user unit;
+  itself;
 - on `dev-01` only, so an outage is one message: Fleet's `/healthz` (host read
   from [`fleet/osquery.nix`](../fleet/osquery.nix)) and `https://admin.tyrode.dev/`,
   each healthy on a 2xx or 3xx answer;
@@ -545,7 +545,10 @@ The bot token and the operator's Discord user ID are one prompted, shared clan
 var, `operator-alerts/discord.json`, placed root-only (mode 0400) on those two
 machines and handed to the unit as a systemd credential. `ci-01` runs
 pull-request code and is otherwise secret-poor; this token is a deliberate
-exception, and it can only send direct messages to the operator. Revoke it by
+exception. The token lets its holder act as the bot: read the bot's DM
+history with the operator, send the operator fake alerts, edit the bot's profile
+and see the servers and channels it is in. It grants nothing on the operator's
+own account or the fleet. Revoke it by
 resetting the token in the Discord Developer Portal. One-time operator steps
 and rotation are in [secrets](secrets.md#operator-alerts).
 

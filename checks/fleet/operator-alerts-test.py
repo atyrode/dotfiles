@@ -1,6 +1,7 @@
 """Debounce, recovery, deferral and the real network collectors of operator-alerts."""
 
 import contextlib
+import http.client
 import http.server
 import io
 import importlib.util
@@ -30,11 +31,10 @@ class Harness:
         self.fail_send = None
         self.now = 1_000_000.0
 
-    def sender(self, channel, text):
+    def sender(self, text):
         if self.fail_send:
             raise self.fail_send
         self.sent.append(text)
-        return channel or "dm-1"
 
     def tick(self, results, owned=(), minutes=5):
         self.now += minutes * 60
@@ -62,7 +62,6 @@ h.tick({"http:a": None})
 expect(len(h.sent) == 2 and "recovered: http:a" in h.sent[1], "recovery message")
 h.tick({"http:a": None})
 expect(len(h.sent) == 2 and h.state["checks"] == {}, "recovered state is dropped, silent after")
-expect(h.state["channel"] == "dm-1", "DM channel cached")
 
 # Daily reminder while still failing.
 h = Harness()
@@ -115,28 +114,30 @@ with contextlib.redirect_stderr(io.StringIO()):
         h.tick({"a": None}, minutes=1)
 expect(len(h.sent) <= 3 * 2 + 3 and len(h.sent) >= 3, f"rate limit holds ({len(h.sent)} sent in 2 h)")
 
-# Discord client: DM channel is created once, recreated when the cached one is refused.
+# Discord client: create (or fetch) the DM channel, then post to it.
 calls = []
 
 
 class Fake(oa.Discord):
-    def __init__(self):
-        super().__init__({"bot_token": "t", "user_id": "42"})
-        self.dead = {"old"}
-
     def call(self, path, body):
-        calls.append(path)
-        if path == "/users/@me/channels":
-            assert body == {"recipient_id": "42"}
-            return {"id": "new"}
-        if path.split("/")[2] in self.dead:
-            raise urllib.error.HTTPError("u", 404, "gone", {}, None)
-        return {}
+        calls.append((path, body))
+        return {"id": "dm"} if path == "/users/@me/channels" else {}
 
 
-expect(Fake().send(None, "m") == "new" and calls == ["/users/@me/channels", "/channels/new/messages"], "channel created")
-calls.clear()
-expect(Fake().send("old", "m") == "new" and calls == ["/channels/old/messages", "/users/@me/channels", "/channels/new/messages"], "stale channel recreated")
+Fake({"bot_token": "t", "user_id": "42"}).send("m")
+expect(calls == [("/users/@me/channels", {"recipient_id": "42"}), ("/channels/dm/messages", {"content": "m"})], "DM created then posted")
+
+# A refused DM is logged clearly, not retried, and stays pending.
+h = Harness()
+h.fail_send = urllib.error.HTTPError("u", 403, "forbidden", {}, None)
+err = io.StringIO()
+with contextlib.redirect_stderr(err):
+    h.tick({"a": "x"})
+    h.tick({"a": "x"})
+expect("send failed: HTTPError 403" in err.getvalue() and "refused the DM" in err.getvalue(), "403 is visible")
+h.fail_send = http.client.RemoteDisconnected("closed")
+with contextlib.redirect_stderr(io.StringIO()):
+    expect(h.tick({"a": "x"}) == 1, "HTTPException counts as a send failure")
 
 # Real collectors against loopback services.
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -190,8 +191,18 @@ peers = [
 got, _ = oa.check_peers({"peers": peers})
 expect(got["peer:up"] is None and "no SSH banner" in got["peer:mute"] and "unreachable" in got["peer:down"], f"peer collector {got}")
 
-# Ignored units never reach the results.
-oa.systemctl_failed = lambda extra, ignore: {u: "d" for u in ["a.service", "myparcelle-wsl-autoscale.service"] if u not in ignore}
-got, owned = oa.check_system_units({"ignoreUnits": ["myparcelle-wsl-autoscale.service"]})
-expect(got == {"units:system": None, "unit:system:a.service": "failed (d)"} and owned == ["unit:system:"], f"units {got}")
+# The real parser over canned `systemctl --failed --plain` output honours the ignore list.
+canned = (
+    "a.service loaded failed failed Thing A\n"
+    "gone.service loaded failed failed Parked unit\n"
+    "b.mount   loaded failed failed Mount B\n"
+)
+expect(
+    oa.parse_failed(canned, ["gone.service"]) == {"a.service": "loaded failed failed", "b.mount": "loaded failed failed"},
+    "parse_failed ignores listed units",
+)
+expect(oa.parse_failed("", []) == {}, "no failed units")
+oa.systemctl_failed = lambda ignore, user=None: oa.parse_failed(canned, ignore)
+got, owned = oa.check_system_units({"ignoreUnits": ["gone.service"]})
+expect(got == {"units:system": None, "unit:system:a.service": "failed (loaded failed failed)", "unit:system:b.mount": "failed (loaded failed failed)"} and owned == ["unit:system:"], f"units {got}")
 print("operator-alerts: ok")

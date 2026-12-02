@@ -3,7 +3,7 @@
 Run by a systemd timer (modules/nixos/operator-alerts.nix); there is no
 daemon. Each run collects check results, advances the debounce state kept in
 the state directory, and sends the changes to the operator as a single direct
-message from the operator's own bot: create the DM channel, post the message.
+message from the operator's own bot: create the DM channel (Discord returns the existing one), post the message.
 
 A check alerts after two consecutive failures and sends one "recovered" when
 it passes again. An alert that stays open is repeated daily. The credential is
@@ -14,6 +14,7 @@ Discord outage or the rate limit defers a message instead of losing it.
 Usage: operator-alerts CONFIG.json
 """
 
+import http.client
 import json
 import os
 import pwd
@@ -32,27 +33,41 @@ MESSAGE_LIMIT = 1900  # Discord refuses content over 2000 characters.
 # ---- collectors: each returns {key: failure detail or None for a pass} -----
 
 
-def systemctl_failed(extra, ignore):
-    """Failed units of one manager, as {unit: detail}."""
-    out = subprocess.run(
-        ["systemctl", *extra, "list-units", "--failed", "--plain", "--no-legend", "--no-pager", "--full"],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=True,
-    ).stdout
+def parse_failed(output, ignore):
+    """{unit: detail} from `systemctl list-units --failed --plain --no-legend`."""
     units = {}
-    for line in out.splitlines():
+    for line in output.splitlines():
         fields = line.split(None, 4)
         if fields and fields[0] not in ignore:
             units[fields[0]] = " ".join(fields[1:4])
     return units
 
 
+def systemctl_failed(ignore, user=None):
+    """Failed units of the system manager, or of `user`'s (a pwd entry).
+
+    The user manager is asked as that user over its runtime directory, which
+    opens no login session (a `--machine=user@.host` query would, and rewrite
+    lastlog every scan).
+    """
+    kwargs = {}
+    command = ["systemctl", "list-units", "--failed", "--plain", "--no-legend", "--no-pager", "--full"]
+    if user is not None:
+        command.insert(1, "--user")
+        kwargs = {
+            "user": user.pw_uid,
+            "group": user.pw_gid,
+            "extra_groups": [],
+            "env": {"XDG_RUNTIME_DIR": f"/run/user/{user.pw_uid}", "PATH": os.environ.get("PATH", "")},
+        }
+    out = subprocess.run(command, capture_output=True, text=True, timeout=30, check=True, **kwargs).stdout
+    return parse_failed(out, ignore)
+
+
 def check_system_units(cfg):
     key = "units:system"
     try:
-        failed = systemctl_failed([], cfg["ignoreUnits"])
+        failed = systemctl_failed(cfg["ignoreUnits"])
     except (OSError, subprocess.SubprocessError) as error:
         return {key: f"cannot list failed system units ({type(error).__name__})"}, []
     results = {key: None}
@@ -61,7 +76,7 @@ def check_system_units(cfg):
 
 
 def user_managers():
-    """(name, uid) of every user with a running systemd user manager."""
+    """pwd entries of every user with a running systemd user manager."""
     managers = []
     try:
         entries = sorted(os.listdir("/run/user"))
@@ -70,7 +85,7 @@ def user_managers():
     for entry in entries:
         if entry.isdigit() and os.path.exists(f"/run/user/{entry}/systemd/private"):
             try:
-                managers.append(pwd.getpwuid(int(entry)).pw_name)
+                managers.append(pwd.getpwuid(int(entry)))
             except KeyError:
                 pass
     return managers
@@ -78,10 +93,11 @@ def user_managers():
 
 def check_user_units(cfg):
     results, owned = {}, []
-    for name in user_managers():
+    for user in user_managers():
+        name = user.pw_name
         probe = f"units:user:{name}"
         try:
-            failed = systemctl_failed(["--user", f"--machine={name}@.host"], cfg["ignoreUnits"])
+            failed = systemctl_failed(cfg["ignoreUnits"], user)
         except (OSError, subprocess.SubprocessError) as error:
             results[probe] = f"cannot list failed user units of {name} ({type(error).__name__})"
             continue
@@ -102,7 +118,7 @@ def check_http(cfg):
                 results[key] = None if 200 <= response.status < 400 else f"HTTP {response.status}"
         except urllib.error.HTTPError as error:
             results[key] = f"HTTP {error.code}"
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, http.client.HTTPException) as error:
             results[key] = f"unreachable ({type(error).__name__})"
     return results, []
 
@@ -193,23 +209,10 @@ class Discord:
         with urllib.request.urlopen(request, timeout=20) as response:
             return json.load(response)
 
-    def send(self, channel, text):
-        """Post `text`; `channel` is the cached DM channel id or None.
-
-        Returns the channel id. The DM channel is created on first use and
-        recreated when Discord no longer accepts the cached one.
-        """
-        for attempt in (0, 1):
-            if channel is None:
-                channel = self.call("/users/@me/channels", {"recipient_id": self.user})["id"]
-            try:
-                self.call(f"/channels/{channel}/messages", {"content": text})
-                return channel
-            except urllib.error.HTTPError as error:
-                if error.code not in (403, 404) or attempt:
-                    raise
-                channel = None
-        raise AssertionError("unreachable")
+    def send(self, text):
+        """Open the DM channel (Discord returns the existing one) and post."""
+        channel = self.call("/users/@me/channels", {"recipient_id": self.user})["id"]
+        self.call(f"/channels/{channel}/messages", {"content": text})
 
 
 def compose(host, messages):
@@ -221,7 +224,7 @@ def compose(host, messages):
 
 
 def run(cfg, state, sender, collector=collect, now=None):
-    """Advance `state` by one scan. `sender(channel, text) -> channel` or raises."""
+    """Advance `state` by one scan. `sender(text)` raises when undelivered."""
     now = time.time() if now is None else now
     results, owned = collector(cfg)
     messages, commits = advance(state, results, owned, now, cfg)
@@ -233,11 +236,18 @@ def run(cfg, state, sender, collector=collect, now=None):
             print(f"rate limit: {len(messages)} change(s) deferred", file=sys.stderr)
         else:
             try:
-                state["channel"] = sender(state.get("channel"), compose(cfg["host"], messages))
-            except (OSError, ValueError, KeyError) as error:
+                sender(compose(cfg["host"], messages))
+            except (OSError, ValueError, KeyError, http.client.HTTPException) as error:
                 # HTTPError is an OSError; the body can echo request data, so
                 # only the class and status are logged.
-                print(f"send failed: {type(error).__name__} {getattr(error, 'code', '')}", file=sys.stderr)
+                code = getattr(error, "code", "")
+                print(f"send failed: {type(error).__name__} {code}", file=sys.stderr)
+                if code == 403:
+                    print(
+                        "Discord refused the DM: the bot shares no server with the user, "
+                        "or the user blocks DMs from that server",
+                        file=sys.stderr,
+                    )
                 status = 1
             else:
                 sent.append(now)

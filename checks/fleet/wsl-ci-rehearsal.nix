@@ -116,6 +116,7 @@ pkgs.testers.runNixOSTest {
         virtualisation.vlans = [ 1 ];
         virtualisation.memorySize = 384;
         environment.systemPackages = [
+          pkgs.nftables
           pkgs.tcpdump
           pkgs.python3
         ];
@@ -136,8 +137,6 @@ pkgs.testers.runNixOSTest {
           externalInterface = "eth0";
           internalInterfaces = [ "eth1" ];
         };
-        # Count-only forwarding meter used by the bandwidth scenario.
-        environment.systemPackages = [ pkgs.nftables ];
         networking.firewall.interfaces.eth1 = {
           allowedTCPPorts = [ port ];
           allowedUDPPorts = [ port ];

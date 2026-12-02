@@ -1,6 +1,6 @@
 # The receiver supplies an exact generation; PID 1 owns confinement and ingress.
 {
-  host,
+  config,
   lib,
   machineDirectory,
   pkgs,
@@ -9,7 +9,7 @@
 let
   inherit (import (machineDirectory + "/address.nix")) ipv4 previewIPv4;
   inherit (previewIPv4) gateway guest;
-  owner = host.username;
+  owner = config.atyrode.myparcellePreview.owner;
   group = "myparcelle-preview-work";
   root = "/var/lib/myparcelle-preview";
   ingress = "/run/myparcelle-preview-ingress";
@@ -287,6 +287,18 @@ let
   };
 in
 {
+  # The account that runs the receiver (modules/nixos/myparcelle-dev-account.nix
+  # on dev-01). It owns the stages and the ingress sockets and may call the one
+  # sudo-able wrapper below; nothing else.
+  imports = [
+    {
+      options.atyrode.myparcellePreview.owner = lib.mkOption {
+        type = lib.types.str;
+        description = "Account that receives previews and starts their fixed units.";
+      };
+    }
+  ];
+
   users.groups.${group} = { };
   environment.systemPackages = [ control ];
   security.sudo.extraRules = [
@@ -301,8 +313,13 @@ in
     }
   ];
   systemd.tmpfiles.rules = [
-    "d ${root} 2700 ${owner} ${group} -"
-    "d ${ingress} 0700 ${owner} root -"
+    # Root-owned parents: the receiver's account must not be able to swap a
+    # stage or socket path for a symlink between root's mkdir and its
+    # install/chown (prepare), or before systemd chowns the ingress socket to
+    # SocketUser. Both stay traversable so the account reaches its own stage and
+    # socket (the receiver globs them); neither can be created in or renamed in by it.
+    "d ${root} 0755 root root -"
+    "d ${ingress} 0755 root root -"
     "d /run/myparcelle-preview-control 0700 root root -"
   ];
   systemd.slices.myparcellepreview.description = "Isolated myParcelle pull-request previews";

@@ -41,20 +41,27 @@ let
   # Which public keys may run ONE command on this machine and nothing else
   # (`modules/home/ssh/deploy-keys`): rendered with a forced command and every
   # forwarding refused, so the automation holding the private half -- a GitHub
-  # workflow -- can trigger that script and cannot open a shell. Rows naming
-  # another host are not rendered here.
+  # workflow -- can trigger that script and cannot open a shell. Each row names
+  # the account whose authorized-keys file holds it, so a deploy key opens the
+  # least-privileged account that can run its command and never the operator's.
+  # Rows naming another host are not rendered here.
   deployKeys = map (fields: {
     inherit fields;
     name = builtins.elemAt fields 0;
     hostId = builtins.elemAt fields 1;
-    keytype = builtins.elemAt fields 2;
-    key = builtins.elemAt fields 3;
-    command = builtins.elemAt fields 4;
+    user = builtins.elemAt fields 2;
+    keytype = builtins.elemAt fields 3;
+    key = builtins.elemAt fields 4;
+    command = builtins.elemAt fields 5;
   }) (map registryFields (registryLines ../home/ssh/deploy-keys));
-  deployPublicKeys = map (
-    entry:
-    ''command="${entry.command}",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty ${entry.keytype} ${entry.key} ${entry.name}''
-  ) (lib.filter (entry: entry.hostId == hostId) deployKeys);
+  hostDeployKeys = lib.filter (entry: entry.hostId == hostId) deployKeys;
+  deployUsers = lib.unique (map (entry: entry.user) hostDeployKeys);
+  deployPublicKeys =
+    user:
+    map (
+      entry:
+      ''command="${entry.command}",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty ${entry.keytype} ${entry.key} ${entry.name}''
+    ) (lib.filter (entry: entry.user == user) hostDeployKeys);
 in
 {
   assertions = [
@@ -81,11 +88,19 @@ in
     {
       assertion = lib.all (
         entry:
-        builtins.length entry.fields == 5
+        builtins.length entry.fields == 6
         && lib.hasPrefix "ssh-ed25519" entry.keytype
         && lib.hasPrefix "/" entry.command
       ) deployKeys;
-      message = "${hostId} requires modules/home/ssh/deploy-keys rows in the NAME HOST KEYTYPE KEY COMMAND shape, with an absolute command";
+      message = "${hostId} requires modules/home/ssh/deploy-keys rows in the NAME HOST USER KEYTYPE KEY COMMAND shape, with an absolute command";
+    }
+    {
+      # Never the operator's account: the point of the forced command is that
+      # its holder reaches less than a session of the account that owns the
+      # machine. The account itself is declared by the module that needs it
+      # (NixOS refuses a user that is neither normal nor a system user).
+      assertion = lib.all (user: user != username) deployUsers;
+      message = "${hostId} deploy keys must name an account other than ${username}";
     }
     {
       assertion =
@@ -143,7 +158,8 @@ in
       }
     ];
     settings = {
-      AllowUsers = [ username ];
+      # The deploy-key accounts take only their forced command (no session key).
+      AllowUsers = [ username ] ++ deployUsers;
       AuthenticationMethods = "publickey";
       HostbasedAuthentication = false;
       KbdInteractiveAuthentication = false;
@@ -157,18 +173,23 @@ in
 
   users = {
     mutableUsers = false;
-    users = {
-      root.hashedPassword = "!";
-      ${username} = {
-        extraGroups = [ "wheel" ];
-        hashedPassword = "!";
-        home = homeDirectory;
-        isNormalUser = true;
-        openssh.authorizedKeys.keys = reviewedPublicKeys ++ deployPublicKeys;
-        shell = pkgs.zsh;
-        linger = true;
-      };
-    };
+    users = lib.mkMerge [
+      {
+        root.hashedPassword = "!";
+        ${username} = {
+          extraGroups = [ "wheel" ];
+          hashedPassword = "!";
+          home = homeDirectory;
+          isNormalUser = true;
+          openssh.authorizedKeys.keys = reviewedPublicKeys;
+          shell = pkgs.zsh;
+          linger = true;
+        };
+      }
+      (lib.genAttrs deployUsers (user: {
+        openssh.authorizedKeys.keys = deployPublicKeys user;
+      }))
+    ];
   };
   security.sudo.wheelNeedsPassword = false;
   programs.zsh.enable = true;

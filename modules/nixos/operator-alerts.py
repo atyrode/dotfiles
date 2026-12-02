@@ -175,29 +175,30 @@ def inner(detail):
 def describe(key, detail):
     """(subject, failing title, state line, journalctl line) of one check.
 
-    The subject names the check in a recovery; the state line and the
+    The subject names the check in a recovery; the unit line and the
     journalctl hint exist for units only.
     """
     kind, _, rest = key.partition(":")
     if key.startswith("unit:system:"):
         unit = key[len("unit:system:") :]
-        return (f"`{unit}`", f"`{unit}` failed", f"System unit, state: {detail}", f"journalctl -u {unit} -n 50")
+        return (f"`{unit}`", f"`{unit}` failed", "System unit", f"journalctl -u {unit} -n 50")
     if key.startswith("unit:user:"):
         name, _, unit = key[len("unit:user:") :].partition(":")
         return (
             f"`{unit}`",
             f"`{unit}` failed",
-            f"User unit ({name}), state: {detail}",
-            f"journalctl --user -u {unit} -n 50",
+            f"User unit ({name})",
+            f"journalctl _UID=$(id -u {name}) _SYSTEMD_USER_UNIT={unit} -n 50",
         )
     if key.startswith("units:"):
         scope = rest.replace(":", " ")
-        return (f"Failed-unit listing ({scope})", f"Cannot list failed units ({inner(detail)})", None, None)
+        return (f"Failed-unit listing ({scope})", f"Cannot list failed units ({scope}): {inner(detail)}", None, None)
     if kind == "http":
         name = rest[:1].upper() + rest[1:]
         return (name, f"{name} unreachable ({inner(detail)})", None, None)
     if kind == "peer":
-        return (rest, f"{rest} unreachable ({inner(detail)})", None, None)
+        title = f"{rest} unreachable ({inner(detail)})" if detail.startswith("unreachable") else f"{rest}: {detail}"
+        return (rest, title, None, None)
     return (key, f"{key}: {detail}", None, None)
 
 
@@ -278,7 +279,7 @@ class Discord:
     def send(self, text):
         """Open the DM channel (Discord returns the existing one) and post."""
         channel = self.call("/users/@me/channels", {"recipient_id": self.user})["id"]
-        self.call(f"/channels/{channel}/messages", {"content": text})
+        self.call(f"/channels/{channel}/messages", {"content": text, "allowed_mentions": {"parse": []}})
 
 
 def fit(changes):

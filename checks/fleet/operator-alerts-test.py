@@ -120,7 +120,7 @@ probe = {"unit:system:alert-probe.service": "failed"}
 h.tick(probe, ["unit:system:"])
 h.tick(probe, ["unit:system:"])
 expect(
-    h.sent == ["\U0001f534 **t-01** \u00b7 `alert-probe.service` failed\nSystem unit, state: failed\nCheck: `journalctl -u alert-probe.service -n 50`"],
+    h.sent == ["\U0001f534 **t-01** \u00b7 `alert-probe.service` failed\nSystem unit\nCheck: `journalctl -u alert-probe.service -n 50`"],
     f"system unit alert: {h.sent}",
 )
 h.tick({}, ["unit:system:"], minutes=3)
@@ -131,18 +131,18 @@ user = {"unit:user:alex:wsl.service": "failed"}
 h.tick(user, ["unit:user:alex:"])
 h.tick(user, ["unit:user:alex:"])
 expect(
-    h.sent == ["\U0001f534 **t-01** \u00b7 `wsl.service` failed\nUser unit (alex), state: failed\nCheck: `journalctl --user -u wsl.service -n 50`"],
+    h.sent == ["\U0001f534 **t-01** \u00b7 `wsl.service` failed\nUser unit (alex)\nCheck: `journalctl _UID=$(id -u alex) _SYSTEMD_USER_UNIT=wsl.service -n 50`"],
     f"user unit alert: {h.sent}",
 )
 
 h = Harness()
 for _ in range(2):
-    h.tick({"http:fleet": "HTTP 502", "peer:ci-01": "unreachable (TimeoutError)", "units:system": "cannot list failed system units (OSError)"})
+    h.tick({"http:fleet": "HTTP 502", "peer:ci-01": "port open, no SSH banner", "units:system": "cannot list failed system units (OSError)"})
 expect(
     h.sent == ["\n\n".join([
         "\U0001f534 **t-01** \u00b7 Fleet unreachable (HTTP 502)\nFailing for 5 min",
-        "\U0001f534 **t-01** \u00b7 ci-01 unreachable (TimeoutError)\nFailing for 5 min",
-        "\U0001f534 **t-01** \u00b7 Cannot list failed units (OSError)\nFailing for 5 min",
+        "\U0001f534 **t-01** \u00b7 ci-01: port open, no SSH banner\nFailing for 5 min",
+        "\U0001f534 **t-01** \u00b7 Cannot list failed units (system): OSError\nFailing for 5 min",
     ])],
     f"non-unit alerts, one block each: {h.sent}",
 )
@@ -157,6 +157,12 @@ h = Harness()
 h.state = {"checks": {"http:fleet": {"fails": 1, "alerting": False, "notified": 0, "detail": "HTTP 503"}}}
 h.tick({"http:fleet": "HTTP 503"})
 expect(len(h.sent) == 1, "legacy counting entry without since does not crash and alerts")
+
+# A user-manager listing failure names its scope; an unreachable peer keeps the wrapper.
+h = Harness()
+for _ in range(2):
+    h.tick({"units:user:myparcelle-ci": "cannot list failed user units of myparcelle-ci (CalledProcessError)", "peer:dev-01": "unreachable (TimeoutError)"})
+expect("Cannot list failed units (user myparcelle-ci): CalledProcessError" in h.sent[0] and "dev-01 unreachable (TimeoutError)" in h.sent[0], f"scope/peer titles: {h.sent}")
 
 # Too many changes for one message: the rest stay pending and the message says so.
 h = Harness()
@@ -181,7 +187,7 @@ class Fake(oa.Discord):
 
 
 Fake({"bot_token": "t", "user_id": "42"}).send("m")
-expect(calls == [("/users/@me/channels", {"recipient_id": "42"}), ("/channels/dm/messages", {"content": "m"})], "DM created then posted")
+expect(calls == [("/users/@me/channels", {"recipient_id": "42"}), ("/channels/dm/messages", {"content": "m", "allowed_mentions": {"parse": []}})], "DM created then posted, mentions off")
 
 # A refused DM is logged clearly, not retried, and stays pending.
 h = Harness()

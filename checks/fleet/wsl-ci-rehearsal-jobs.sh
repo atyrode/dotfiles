@@ -5,7 +5,7 @@
 # registration, so the harness can count what crosses the uplink with and
 # without the warm set. Assigned by the Nix wrapper:
 : "${images_py:?}" "${slots_lib:?}" "${runner_image:?}" "${dind_image:?}" "${service_images:?}" "${fixture_dir:?}"
-: "${steps_file:?}" "${make_image:?}" "${bun_zip_sha256:?}" "${log_dir:?}"
+: "${steps_file:?}" "${make_image:?}" "${leak_probe:?}" "${bun_zip_sha256:?}" "${log_dir:?}"
 slot=1
 warm_pin_file=/run/wsl-rehearsal-warm-pin
 

@@ -736,11 +736,20 @@ pkgs.testers.runNixOSTest {
           # A job's downloads in a real slot, without and with the warm set,
           # counted on the gateway; then the next slot, which must hold nothing
           # the previous job wrote. Fails when a warm job exceeds its budget.
+          # Provision and admit through production control, outside the capture.
+          # No actual GitHub listener or registration is needed for fixture jobs.
+          if wsl.execute("ci-burst verification-status >/dev/null 2>&1")[0] != 0:
+              attest("jobs-admission")
+          admit_fixture_pool()
           print(wsl.succeed("wsl-ci-rehearsal prepare 2>&1", timeout=3600))
+          assert status_lines()[0] == ON3, "the credential cleanup did not restore the admitted fixture pool"
           tables = {}
           for phase in ("before", "after"):
               tables[phase] = capture(phase, lambda phase=phase: print(wsl.succeed(f"wsl-ci-rehearsal job {phase} 2>&1", timeout=3600)))
           print(wsl.succeed("wsl-ci-rehearsal job clean 2>&1", timeout=3600))
+          wsl.succeed("ci-burst off >&2")
+          wsl.succeed("wsl-ci-rehearsal dummy-slots off")
+          assert status_lines()[0] == OFF
           before, after = tables["before"]["total_received"], tables["after"]["total_received"]
           print(f"DOWNLOAD without the warm set: {before:,} bytes; with it: {after:,} bytes (budget {WARM_JOB_BUDGET:,})")
           labels = sorted(set(tables["before"]["classes"]) | set(tables["after"]["classes"]))
@@ -966,12 +975,15 @@ pkgs.testers.runNixOSTest {
               assert status == "0", f"bandwidth job {name} failed"
           return wire, {k: after[k] - before[k] for k in after}, outputs
 
-      def start_traffic_pool():
+      def admit_fixture_pool():
           # Replace only the GitHub listener; the public on command must admit
           # the pool, lift its cut, and start the three real slot units.
           wsl.succeed("wsl-ci-rehearsal dummy-slots on")
           wsl.succeed("ci-burst on >&2")
           assert status_lines()[0] == ON3
+
+      def start_traffic_pool():
+          admit_fixture_pool()
           wsl.succeed("printf '%s\\n' 1 2 3 | xargs -P 3 -n 1 wsl-ci-rehearsal slot-engine")
           # This banks traffic and re-cuts an idle pool. An admitted job must
           # still resolve a public name and receive bytes inside its own engine.

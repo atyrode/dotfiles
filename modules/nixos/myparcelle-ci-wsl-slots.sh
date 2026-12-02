@@ -58,12 +58,16 @@ as_fetcher() {
 # after the fetch). The token is never an argument, an environment value or output.
 credential_help='create a classic GitHub token with ONLY read:packages (it must be able to read ghcr.io/tyrode-dev/myparcelle-ci-warm), then on the operator device run: clan vars generate wsl --generator myparcelle-ci-ghcr-read --regenerate, publish the encrypted var, apply, and run: sudo ci-burst warm (docs/hosts.md, Warm set credential)'
 
-# The auth file lives only in this invocation's own directory on tmpfs (/run), never
-# under /var/lib: <parent>/a.<pid>.<random>, owned by the fetch UID (0700), the
-# parent 0711 so the fetch UID can reach but not list it. fetch_image removes it
-# on every exit path (EXIT, TERM and INT traps); a SIGKILLed fetch leaves it
-# until the next fetch removes the directories whose owner pid is gone. Nothing
-# here deletes another running invocation's directory.
+# The credential is never addressable by path while skopeo runs. Root writes the
+# auth file into a root-only (0700) directory of this fetch (a.<pid>.<random>, on
+# tmpfs under /run, never /var/lib), opens it on file descriptor 3, hands the
+# inode to the fetch UID and UNLINKS it at once; skopeo reads it as /dev/fd/3.
+# After that nothing on disk names it, so a killed fetch leaves no credential
+# for anyone to read by path: the inode dies with its last descriptor. The
+# directory is removed by the fetch's EXIT/TERM/INT traps (set before the
+# directory exists) and, for a SIGKILL, by remove_dead_auth_dirs, which runs at
+# every fetch, every control start and every `ci-burst off` and removes only
+# directories whose owning pid ($BASHPID of the fetch) is gone.
 auth_parent=${WSL_CI_FETCH_AUTH_DIR:-/run/${prefix}-fetch-auth}
 
 remove_dead_auth_dirs() {
@@ -77,27 +81,27 @@ remove_dead_auth_dirs() {
   done
 }
 
-# Prints the path of the auth file; sets auth_dir for the caller's cleanup.
-fetch_credentials() {
+# Opens the credential on fd 3 (for the rest of this shell); sets auth_dir (the
+# caller's dynamic variable) BEFORE the directory exists, so its traps cover it.
+open_credential() {
   local registry=${1%%/*} file
   if [[ -z ${WSL_CI_REGISTRY_TOKEN_FILE:-} || ! -s $WSL_CI_REGISTRY_TOKEN_FILE ]]; then
     printf 'ci-burst: the private warm image needs a read-only registry credential and none is installed: %s\n' "$credential_help" >&2
     return 1
   fi
-  install -d -m 0711 "$auth_parent"
-  remove_dead_auth_dirs
-  auth_dir=$(mktemp -d "$auth_parent/a.$$.XXXXXX") || return 1
-  chmod 0700 "$auth_dir"
+  install -d -m 0700 "$auth_parent"
+  auth_dir=$auth_parent/a.$BASHPID.$RANDOM$RANDOM
+  mkdir -m 0700 -- "$auth_dir" || return 1
   file=$auth_dir/auth.json
-  python3 "$WSL_CI_IMAGES" authfile "$registry" "$WSL_CI_REGISTRY_TOKEN_FILE" "$file" ||
-    {
-      rm -rf -- "$auth_dir"
-      printf 'ci-burst: the installed registry credential is not usable: %s\n' "$credential_help" >&2
-      return 1
-    }
-  if [[ -n ${WSL_CI_FETCH_UID:-} ]]; then chown "$WSL_CI_FETCH_UID:$WSL_CI_FETCH_UID" "$auth_dir" "$file"; fi
+  python3 "$WSL_CI_IMAGES" authfile "$registry" "$WSL_CI_REGISTRY_TOKEN_FILE" "$file" || {
+    printf 'ci-burst: the installed registry credential is not usable: %s\n' "$credential_help" >&2
+    return 1
+  }
+  exec 3<"$file" || return 1
+  if [[ -n ${WSL_CI_FETCH_UID:-} ]]; then chown "$WSL_CI_FETCH_UID:$WSL_CI_FETCH_UID" "$file" || return 1; fi
+  rm -f -- "$file"
+  rmdir -- "$auth_dir" && auth_dir=
   stamp "WARM: using the read-only registry credential for $1 (its value is never printed or passed as an argument)"
-  printf '%s\n' "$file"
 }
 
 # Exit 1: transient (retry); exit 2: the registry served the wrong bytes;
@@ -140,14 +144,15 @@ fetch_image_body() {
   read -r repository pin <<<"$(python3 "$WSL_CI_IMAGES" reference "$reference")"
   [[ -n $pin ]] || fail "invalid pinned image reference: $reference"
   fetch_guard
+  remove_dead_auth_dirs
   work=$(mktemp -d "${archive_root:-$images_root}/.fetch.XXXXXX")
   share=$(fetch_share)
   if [[ -n ${WSL_CI_AUTH_REPOSITORY:-} && $repository == "$WSL_CI_AUTH_REPOSITORY" ]]; then
-    authfile=$(fetch_credentials "$repository") || {
+    open_credential "$repository" || {
       rm -rf -- "$work" "$share"
       exit 1
     }
-    auth_dir=${authfile%/auth.json}
+    authfile=/dev/fd/3
   fi
   for attempt in 1 2 3 4; do
     stamp "FETCH: $repository@$pin attempt $attempt/4"

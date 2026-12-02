@@ -102,9 +102,13 @@ attempt() {
   rm -rf "$root/images"/* "$root/images"/.fetch.* "$root/share-root"/* "$root/share-root"/.fetch.* "$root/seen" "$root/authdir"
   : >"$root/out"
   status=0
-  WSL_CI_REGISTRY_TOKEN_FILE=$token_file ROOT=$root PATH=$root/bin:$PATH \
-    bash -euo pipefail -c "$(declare -f harness); $(declare -p prefix store_dir images_root warm_root slots_lib reference); harness" \
-    >"$root/out" 2>&1 || status=$?
+  run_fetch "$token_file" "$root/images" "$root/out" || status=$?
+}
+# Usage: run_fetch TOKEN_FILE IMAGES_DIR OUT_FILE (also run twice at once by the concurrency case).
+run_fetch() {
+  WSL_CI_REGISTRY_TOKEN_FILE=$1 ROOT=$root PATH=$root/bin:$PATH \
+    bash -euo pipefail -c "$(declare -f harness); $(declare -p prefix store_dir slots_lib reference); images_root=$2 warm_root=$2; harness" \
+    >"$3" 2>&1
 }
 harness() {
   # shellcheck source=modules/nixos/myparcelle-ci-wsl-slots.sh
@@ -129,8 +133,14 @@ harness() {
       previous=$arg
     done
     if [[ -n $file ]]; then
-      stat -c '%a' "$file" >"$ROOT/seen"
-      printf '%s\n' "${file%/*}" >"$ROOT/authdir"
+      # The credential is readable as /dev/fd/3 only: no file on disk names it.
+      [[ $file == /dev/fd/3 ]] || echo "the authfile is $file, not /dev/fd/3" >"$ROOT/seen"
+      grep -q '"auths"' "$file" || echo 'the descriptor does not hold the auth file' >"$ROOT/seen"
+      [[ -n $(find "$WSL_CI_FETCH_AUTH_DIR" -type f -print -quit 2>/dev/null) ]] && echo 'a credential file is addressable by path' >"$ROOT/seen"
+      : >>"$ROOT/seen"
+      [[ -z ${HOLD:-} ]] || command sleep "$HOLD"
+      # Still readable after the barrier: no other fetch removed it.
+      grep -q '"auths"' "$file" || echo 'the credential vanished during the fetch' >"$ROOT/seen"
     fi
     case ${KILL_MODE:-} in
       term) kill -TERM "$BASHPID" ;;
@@ -148,33 +158,52 @@ rm -f "$root/args"
 printf '%s\n' "$token" >"$root/token"
 attempt "$root/token"
 [[ $status == 0 ]] || die 'the right credential did not fetch the image'
-[[ $(cat "$root/seen") == 600 ]] || die "the auth file was not 0600: $(cat "$root/seen")"
+[[ ! -s $root/seen ]] || die "the credential was addressable or unreadable: $(cat "$root/seen")"
 [[ -z $(find "$root/share-root" -mindepth 1 -print -quit) ]] || die 'the fetch share was left behind'
 [[ -z $(find "$root/auth" -mindepth 1 -print -quit) ]] || die 'an auth directory was left behind after a successful fetch'
 [[ -d $root/images/${pin#sha256:} ]] || die 'the image is not in the archive'
 python3 "$images_py" verify "$root/images/${pin#sha256:}" "$pin" >/dev/null || die 'the fetched image does not verify'
 grep -q 'using the read-only registry credential' "$root/out" || die 'the fetch did not say a credential is used'
-printf '%s\n' 'PASS: the right credential fetches the private image; its auth file is 0600 and removed'
+printf '%s\n' 'PASS: the right credential fetches the private image through /dev/fd/3; no file names it while skopeo runs'
 
-# 1b. A fetch killed mid-way leaves no auth file: TERM and INT run the cleanup
-# trap; a SIGKILL leaves the directory until the next fetch removes the directories of dead owners.
+# 1b. A killed fetch leaves nothing addressable, at once, whatever the signal.
+no_credential_files() { [[ -z $(find "$root/auth" -type f -print -quit 2>/dev/null) ]]; }
 KILL_MODE="term" attempt "$root/token"
 [[ $status != 0 ]] || die 'a TERMinated fetch reported success'
-[[ -s $root/authdir ]] || die 'the killed fetch never created its auth file (the test proves nothing)'
-[[ -z $(find "$root/auth" -mindepth 1 -print -quit) ]] || die 'a TERMinated fetch left its auth file behind'
+[[ -e $root/seen ]] || die 'the killed fetch never reached skopeo (the test proves nothing)'
+no_credential_files || die 'a TERMinated fetch left a credential file'
 KILL_MODE="kill" attempt "$root/token"
-[[ -d $(cat "$root/authdir") ]] || die 'a SIGKILLed fetch is expected to leave its directory until the next fetch'
+[[ $status != 0 ]] || die 'a SIGKILLed fetch reported success'
+[[ -e $root/seen ]] || die 'the SIGKILLed fetch never reached skopeo (the test proves nothing)'
+no_credential_files || die 'a SIGKILLed fetch left a credential file'
+printf '%s\n' 'PASS: a TERMinated or SIGKILLed fetch leaves no credential file'
+# Leftover directories of dead owners go at the next fetch, authenticated or not.
+mkdir -p "$root/auth/a.999999.dead"
+printf 'x\n' >"$root/auth/a.999999.dead/auth.json"
+WSL_CI_AUTH_REPOSITORY=$host/other/repo attempt ""
+[[ ! -e $root/auth/a.999999.dead ]] || die 'the directory of a dead fetch survived an unauthenticated fetch'
+printf '%s\n' 'PASS: an unauthenticated fetch removes the leftovers of a dead one'
+# The directory of a live invocation is never another fetch to delete.
+command sleep 30 &
+live=$!
+mkdir -p "$root/auth/a.$live.live"
 attempt "$root/token"
-[[ $status == 0 ]] || die 'the fetch after a killed one failed'
-[[ -z $(find "$root/auth" -mindepth 1 -print -quit) ]] || die 'an auth directory of a dead fetch survived the next fetch'
-printf '%s\n' 'PASS: a killed fetch leaves no auth file (TERM at once, SIGKILL removed by the next fetch)'
-# A running fetch's directory is not another invocation's to delete.
-mkdir -p "$root/auth/a.$$.live"
-printf 'keep\n' >"$root/auth/a.$$.live/auth.json"
-attempt "$root/token"
-[[ -f $root/auth/a.$$.live/auth.json ]] || die 'a fetch deleted the auth directory of a live invocation'
+[[ $status == 0 && -d $root/auth/a.$live.live ]] || die 'a fetch deleted the directory of a live invocation'
+# Two fetches at once, each holding its credential past a barrier: both succeed.
+mkdir -p "$root/imgA" "$root/imgB"
+(HOLD=2 run_fetch "$root/token" "$root/imgA" "$root/out1" && echo 0 >"$root/st1" || echo 1 >"$root/st1") &
+p1=$!
+(HOLD=2 run_fetch "$root/token" "$root/imgB" "$root/out2" && echo 0 >"$root/st2" || echo 1 >"$root/st2") &
+p2=$!
+wait "$p1" "$p2"
+[[ $(cat "$root/st1") == 0 && $(cat "$root/st2") == 0 ]] || {
+  cat "$root/out1" "$root/out2" >&2
+  die 'two concurrent fetches did not both succeed'
+}
+[[ -d $root/auth/a.$live.live ]] || die 'a concurrent fetch removed the directory of a live invocation'
+kill "$live" 2>/dev/null || :
 rm -rf "$root/auth"
-printf '%s\n' 'PASS: cleanup never deletes the auth directory of a live invocation'
+printf '%s\n' 'PASS: two concurrent fetches both keep their credential; neither removes a live one'
 
 # 2. The token is nowhere: output, arguments.
 if grep -qF "$token" "$root/out" "$root/args"; then die 'the token appears in an output or an argument'; fi

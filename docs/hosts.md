@@ -671,8 +671,11 @@ or when the registry refuses it, the fetch fails closed: one message says to
 create a classic token with only `read:packages`, nothing is archived, jobs
 download what is missing, and the attestation notes that no credential is
 installed. The token is never in the Nix store, a log, an argument or the
-attestation output: root turns it into a 0600 auth file inside the fetch
-share, skopeo reads that file, and the share is removed after the fetch.
+attestation output: root writes it to a root-only directory on tmpfs, opens it on a
+file descriptor, hands the inode to the fetch UID and unlinks it at once;
+skopeo reads it as `/dev/fd/3`, so nothing on disk names the credential while
+it runs and a killed fetch leaves nothing to read (the leftover directory of a
+SIGKILLed fetch is removed at the next fetch, control start or `ci-burst off`).
 `checks/fleet/wsl-ci-auth-test.sh` proves this against a real authenticated
 registry.
 

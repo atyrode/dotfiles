@@ -838,6 +838,9 @@ verify() {
   printf 'PASS: all %d WSL slots passed runner/DinD probes and teardown\n' "$provisioned_slots"
 }
 
+# Leftovers of a SIGKILLed fetch (never a live one's): at every control start.
+[[ ${1:-} == status ]] || remove_dead_auth_dirs
+
 case ${1:-} in
   on) turn_on ;;
   off)

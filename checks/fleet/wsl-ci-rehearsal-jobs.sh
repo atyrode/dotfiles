@@ -181,32 +181,43 @@ credential_checks() {
     fail 'a bogus registry credential was not refused with its message'
   fi
   grep -q 'using the read-only registry credential' <<<"$out" || fail 'the fetch did not say a credential is used'
-  # Kill the fetch while it holds the auth file: block the fetch UID's TLS, start, wait for the file, SIGKILL.
+  # Kill the fetch while skopeo (the fetch UID) holds the credential: block the fetch UID's
+  # TLS so it waits, start, wait for skopeo, check that NO file names the credential and
+  # that it is open only as a deleted descriptor, then SIGKILL.
   wsl-ci-rehearsal block-443 0 942
   ci-burst warm >/dev/null 2>&1 &
   pid=$!
   for _ in {1..300}; do
-    [[ -n $(find "$parent" -name auth.json -print -quit 2>/dev/null) ]] && break
+    [[ -n $(pgrep -u 942 skopeo | head -n 1) ]] && break
     sleep 0.1
   done
-  [[ -n $(find "$parent" -name auth.json -print -quit 2>/dev/null) ]] || fail 'the fetch never created its auth file'
+  [[ -n $(pgrep -u 942 skopeo | head -n 1) ]] || fail 'the fetch never started skopeo'
+  [[ -z $(find "$parent" -type f -print -quit 2>/dev/null) ]] || fail 'a credential file is addressable by path while skopeo runs'
+  # The inode, if any, is reachable only as an open descriptor of a deleted file.
+  local fd target
+  for fd in /proc/"$(pgrep -u 942 skopeo | head -n 1)"/fd/*; do
+    target=$(readlink "$fd" 2>/dev/null || :)
+    [[ $target == *auth.json* && $target != *'(deleted)' ]] && fail "a live path names the credential: $target"
+  done
   kill -9 "$pid"
   pkill -9 -u 942 || :
   wait "$pid" 2>/dev/null || :
   wsl-ci-rehearsal unblock-443
-  # A SIGKILLed fetch leaves its file on tmpfs only until the next fetch...
-  [[ -n $(find "$parent" -name auth.json -print -quit) ]] || fail 'expected the SIGKILLed fetch to leave its directory for the next fetch to remove'
-  printf 'LEFTOVER after SIGKILL (tmpfs only): %s\n' "$(find "$parent" -name auth.json | head -n 1)"
-  # ... which removes it. A TERMinated fetch removes its own at once.
+  [[ -z $(find "$parent" -type f -print -quit 2>/dev/null) ]] || fail 'a SIGKILLed fetch left a credential file'
+  # Leftover directories of dead owners are removed at every control start, `ci-burst off` included.
+  install -d -m 0700 "$parent/a.999999.dead"
+  printf 'x\n' >"$parent/a.999999.dead/auth.json"
+  ci-burst off >/dev/null 2>&1 || :
+  [[ ! -e $parent/a.999999.dead ]] || fail 'a dead fetch directory survived ci-burst off'
   out=$(ci-burst warm 2>&1) || :
-  [[ -z $(find "$parent" -name auth.json -print -quit) ]] || fail 'an auth file survived the next fetch'
+  [[ -z $(find "$parent" -mindepth 1 -print -quit 2>/dev/null) ]] || fail 'something survived the next fetch'
   # The token is nowhere except its secret file.
   if grep -rlF --exclude-dir=secrets -- "$token" /var/lib /run /etc /root /home /tmp /var/tmp 2>/dev/null | grep .; then
     fail 'the registry token was found outside its secret file'
   fi
   if journalctl -b --no-pager 2>/dev/null | grep -qF -- "$token"; then fail 'the registry token is in the journal'; fi
   if timeout 600 grep -rlF -- "$token" /nix/store 2>/dev/null | grep .; then fail 'the registry token is in the Nix store'; fi
-  printf '%s\n' 'CREDENTIAL: refused by the registry with its message; a killed fetch leaves no auth file after the next fetch; the token is only in its secret file'
+  printf '%s\n' 'CREDENTIAL: refused by the registry with its message; a killed fetch leaves no credential file (it is only a deleted descriptor); the token is only in its secret file'
   rm -f "$tokenfile"
 }
 

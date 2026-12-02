@@ -184,7 +184,12 @@ let
     else
       lib.sort builtins.lessThan (
         fleetGenerators
-        ++ lib.optional (name == "wsl") "myparcelle-ci-github-token"
+        ++ lib.optionals (name == "wsl") [
+          "myparcelle-ci-github-token"
+          # Operator-supplied (a prompt, never generated): the read-only registry
+          # credential for the private warm image; only the wsl machine reads it.
+          "myparcelle-ci-ghcr-read"
+        ]
         ++ lib.optionals (name == "dev-01") [
           "cloudflare-dns"
           "tern-workspace-dns"

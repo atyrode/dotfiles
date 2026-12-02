@@ -17,6 +17,7 @@ slots_lib=$1 images_py=$2 registry=$3 htpasswd=$4 skopeo=$5
 root=$(mktemp -d)
 trap 'kill -9 "${registry_pid:-0}" 2>/dev/null || true; chmod -R u+w -- "$root"; rm -rf -- "$root"' EXIT
 mkdir -p "$root/bin" "$root/store" "$root/share-root" "$root/images"
+export WSL_CI_FETCH_AUTH_DIR=$root/auth
 ln -s "$skopeo" "$root/bin/skopeo"
 port=$((20000 + RANDOM % 20000))
 host=127.0.0.1:$port
@@ -98,7 +99,7 @@ export WSL_CI_IMAGES=$images_py WSL_CI_SKOPEO_POLICY=$root/policy.json WSL_CI_AU
 attempt() {
   local token_file=$1
   chmod -R u+w "$root/images" 2>/dev/null || :
-  rm -rf "$root/images"/* "$root/share-root"/* "$root/seen"
+  rm -rf "$root/images"/* "$root/images"/.fetch.* "$root/share-root"/* "$root/share-root"/.fetch.* "$root/seen" "$root/authdir"
   : >"$root/out"
   status=0
   WSL_CI_REGISTRY_TOKEN_FILE=$token_file ROOT=$root PATH=$root/bin:$PATH \
@@ -122,7 +123,19 @@ harness() {
   as_fetcher() {
     local share=$1
     shift
-    if [[ -f $share/auth.json ]]; then stat -c '%a' "$share/auth.json" >"$ROOT/seen"; fi
+    local arg previous='' file=''
+    for arg in "$@"; do
+      if [[ $previous == --authfile || $previous == --src-authfile ]]; then file=$arg; fi
+      previous=$arg
+    done
+    if [[ -n $file ]]; then
+      stat -c '%a' "$file" >"$ROOT/seen"
+      printf '%s\n' "${file%/*}" >"$ROOT/authdir"
+    fi
+    case ${KILL_MODE:-} in
+      term) kill -TERM "$BASHPID" ;;
+      kill) kill -KILL "$BASHPID" ;;
+    esac
     printf '%s\n' "$*" >>"$ROOT/args"
     "$@"
   }
@@ -136,11 +149,32 @@ printf '%s\n' "$token" >"$root/token"
 attempt "$root/token"
 [[ $status == 0 ]] || die 'the right credential did not fetch the image'
 [[ $(cat "$root/seen") == 600 ]] || die "the auth file was not 0600: $(cat "$root/seen")"
-[[ -z $(find "$root/share-root" -mindepth 1 -print -quit) ]] || die 'the fetch share (with its auth file) was left behind'
+[[ -z $(find "$root/share-root" -mindepth 1 -print -quit) ]] || die 'the fetch share was left behind'
+[[ -z $(find "$root/auth" -mindepth 1 -print -quit) ]] || die 'an auth directory was left behind after a successful fetch'
 [[ -d $root/images/${pin#sha256:} ]] || die 'the image is not in the archive'
 python3 "$images_py" verify "$root/images/${pin#sha256:}" "$pin" >/dev/null || die 'the fetched image does not verify'
 grep -q 'using the read-only registry credential' "$root/out" || die 'the fetch did not say a credential is used'
 printf '%s\n' 'PASS: the right credential fetches the private image; its auth file is 0600 and removed'
+
+# 1b. A fetch killed mid-way leaves no auth file: TERM and INT run the cleanup
+# trap; a SIGKILL leaves the directory until the next fetch removes the directories of dead owners.
+KILL_MODE="term" attempt "$root/token"
+[[ $status != 0 ]] || die 'a TERMinated fetch reported success'
+[[ -s $root/authdir ]] || die 'the killed fetch never created its auth file (the test proves nothing)'
+[[ -z $(find "$root/auth" -mindepth 1 -print -quit) ]] || die 'a TERMinated fetch left its auth file behind'
+KILL_MODE="kill" attempt "$root/token"
+[[ -d $(cat "$root/authdir") ]] || die 'a SIGKILLed fetch is expected to leave its directory until the next fetch'
+attempt "$root/token"
+[[ $status == 0 ]] || die 'the fetch after a killed one failed'
+[[ -z $(find "$root/auth" -mindepth 1 -print -quit) ]] || die 'an auth directory of a dead fetch survived the next fetch'
+printf '%s\n' 'PASS: a killed fetch leaves no auth file (TERM at once, SIGKILL removed by the next fetch)'
+# A running fetch's directory is not another invocation's to delete.
+mkdir -p "$root/auth/a.$$.live"
+printf 'keep\n' >"$root/auth/a.$$.live/auth.json"
+attempt "$root/token"
+[[ -f $root/auth/a.$$.live/auth.json ]] || die 'a fetch deleted the auth directory of a live invocation'
+rm -rf "$root/auth"
+printf '%s\n' 'PASS: cleanup never deletes the auth directory of a live invocation'
 
 # 2. The token is nowhere: output, arguments.
 if grep -qF "$token" "$root/out" "$root/args"; then die 'the token appears in an output or an argument'; fi

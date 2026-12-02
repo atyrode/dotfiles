@@ -162,6 +162,54 @@ exec setpriv --reuid=1001 --regid=1001 --init-groups env HOME=/home/runner PATH=
   printf 'CLEAN: every archive on the host still verifies against its pin\n'
 }
 
+# The credential path on the real pin and the real registry: a bogus token is
+# refused by ghcr.io (fail closed, plain message); a fetch killed while it holds
+# its auth file leaves it only until the next fetch; and the token is nowhere
+# but its root-only secret file (not /var/lib, /run, the journal, the store).
+credential_checks() {
+  local cli tokenfile token parent out status=0 pid
+  cli=$(readlink -f "$(command -v ci-burst)")
+  tokenfile=$(grep -o '^export WSL_CI_REGISTRY_TOKEN_FILE=.*' "$cli" | cut -d = -f 2 | tr -d "'")
+  parent=/run/myparcelle-ci-wsl-fetch-auth
+  token=ghp_$(head -c 400 /dev/urandom | tr -dc 'A-Za-z0-9' | head -c 36)
+  install -d -m 0700 "$(dirname "$tokenfile")"
+  printf '%s\n' "$token" >"$tokenfile"
+  chmod 0400 "$tokenfile"
+  out=$(ci-burst warm 2>&1) || status=$?
+  printf '%s\n' "$out"
+  if ((status == 0)) || ! grep -q 'refused the read-only credential' <<<"$out"; then
+    fail 'a bogus registry credential was not refused with its message'
+  fi
+  grep -q 'using the read-only registry credential' <<<"$out" || fail 'the fetch did not say a credential is used'
+  # Kill the fetch while it holds the auth file: block the fetch UID's TLS, start, wait for the file, SIGKILL.
+  wsl-ci-rehearsal block-443 0 942
+  ci-burst warm >/dev/null 2>&1 &
+  pid=$!
+  for _ in {1..300}; do
+    [[ -n $(find "$parent" -name auth.json -print -quit 2>/dev/null) ]] && break
+    sleep 0.1
+  done
+  [[ -n $(find "$parent" -name auth.json -print -quit 2>/dev/null) ]] || fail 'the fetch never created its auth file'
+  kill -9 "$pid"
+  pkill -9 -u 942 || :
+  wait "$pid" 2>/dev/null || :
+  wsl-ci-rehearsal unblock-443
+  # A SIGKILLed fetch leaves its file on tmpfs only until the next fetch...
+  [[ -n $(find "$parent" -name auth.json -print -quit) ]] || fail 'expected the SIGKILLed fetch to leave its directory for the next fetch to remove'
+  printf 'LEFTOVER after SIGKILL (tmpfs only): %s\n' "$(find "$parent" -name auth.json | head -n 1)"
+  # ... which removes it. A TERMinated fetch removes its own at once.
+  out=$(ci-burst warm 2>&1) || :
+  [[ -z $(find "$parent" -name auth.json -print -quit) ]] || fail 'an auth file survived the next fetch'
+  # The token is nowhere except its secret file.
+  if grep -rlF --exclude-dir=secrets -- "$token" /var/lib /run /etc /root /home /tmp /var/tmp 2>/dev/null | grep .; then
+    fail 'the registry token was found outside its secret file'
+  fi
+  if journalctl -b --no-pager 2>/dev/null | grep -qF -- "$token"; then fail 'the registry token is in the journal'; fi
+  if timeout 600 grep -rlF -- "$token" /nix/store 2>/dev/null | grep .; then fail 'the registry token is in the Nix store'; fi
+  printf '%s\n' 'CREDENTIAL: refused by the registry with its message; a killed fetch leaves no auth file after the next fetch; the token is only in its secret file'
+  rm -f "$tokenfile"
+}
+
 prepare() {
   local storage
   job_environment
@@ -183,6 +231,7 @@ prepare() {
   if grep -q 'FETCHED: .*myparcelle-ci-warm' <<<"$out"; then
     fail 'the private warm image was fetched without a credential'
   fi
+  credential_checks
   make_warm_image
   job_environment
   host_tree >"$log_dir/host-tree.sha"

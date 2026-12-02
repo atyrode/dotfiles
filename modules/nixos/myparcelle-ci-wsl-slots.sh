@@ -48,7 +48,7 @@ as_fetcher() {
   unshare --mount --propagation private -- bash -ec '
     mount --bind "$WSL_CI_FETCH_RESOLV_CONF" /etc/resolv.conf
     exec setpriv --reuid="$WSL_CI_FETCH_UID" --regid="$WSL_CI_FETCH_UID" --clear-groups --no-new-privs \
-      --inh-caps=-all -- env HOME="$1" TMPDIR="$1" GODEBUG=netdns=go "${@:2}"
+      --inh-caps=-all -- prlimit --core=0 -- env HOME="$1" TMPDIR="$1" GODEBUG=netdns=go "${@:2}"
   ' bash "$home" "$@"
 }
 
@@ -58,19 +58,45 @@ as_fetcher() {
 # after the fetch). The token is never an argument, an environment value or output.
 credential_help='create a classic GitHub token with ONLY read:packages (it must be able to read ghcr.io/tyrode-dev/myparcelle-ci-warm), then on the operator device run: clan vars generate wsl --generator myparcelle-ci-ghcr-read --regenerate, publish the encrypted var, apply, and run: sudo ci-burst warm (docs/hosts.md, Warm set credential)'
 
+# The auth file lives only in this invocation's own directory on tmpfs (/run), never
+# under /var/lib: <parent>/a.<pid>.<random>, owned by the fetch UID (0700), the
+# parent 0711 so the fetch UID can reach but not list it. fetch_image removes it
+# on every exit path (EXIT, TERM and INT traps); a SIGKILLed fetch leaves it
+# until the next fetch removes the directories whose owner pid is gone. Nothing
+# here deletes another running invocation's directory.
+auth_parent=${WSL_CI_FETCH_AUTH_DIR:-/run/${prefix}-fetch-auth}
+
+remove_dead_auth_dirs() {
+  local dir pid
+  [[ -d $auth_parent ]] || return 0
+  for dir in "$auth_parent"/a.*; do
+    [[ -d $dir ]] || continue
+    pid=${dir##*/a.}
+    pid=${pid%%.*}
+    if [[ ! $pid =~ ^[0-9]+$ ]] || ! kill -0 "$pid" 2>/dev/null; then rm -rf -- "$dir"; fi
+  done
+}
+
+# Prints the path of the auth file; sets auth_dir for the caller's cleanup.
 fetch_credentials() {
-  local share=$1 registry=${2%%/*} file=$1/auth.json
+  local registry=${1%%/*} file
   if [[ -z ${WSL_CI_REGISTRY_TOKEN_FILE:-} || ! -s $WSL_CI_REGISTRY_TOKEN_FILE ]]; then
     printf 'ci-burst: the private warm image needs a read-only registry credential and none is installed: %s\n' "$credential_help" >&2
     return 1
   fi
+  install -d -m 0711 "$auth_parent"
+  remove_dead_auth_dirs
+  auth_dir=$(mktemp -d "$auth_parent/a.$$.XXXXXX") || return 1
+  chmod 0700 "$auth_dir"
+  file=$auth_dir/auth.json
   python3 "$WSL_CI_IMAGES" authfile "$registry" "$WSL_CI_REGISTRY_TOKEN_FILE" "$file" ||
     {
+      rm -rf -- "$auth_dir"
       printf 'ci-burst: the installed registry credential is not usable: %s\n' "$credential_help" >&2
       return 1
     }
-  [[ -z ${WSL_CI_FETCH_UID:-} ]] || chown "$WSL_CI_FETCH_UID:$WSL_CI_FETCH_UID" "$file"
-  stamp "WARM: using the read-only registry credential for ${2} (its value is never printed or passed as an argument)"
+  if [[ -n ${WSL_CI_FETCH_UID:-} ]]; then chown "$WSL_CI_FETCH_UID:$WSL_CI_FETCH_UID" "$auth_dir" "$file"; fi
+  stamp "WARM: using the read-only registry credential for $1 (its value is never printed or passed as an argument)"
   printf '%s\n' "$file"
 }
 
@@ -99,21 +125,29 @@ fetch_attempt() {
   }
 }
 
-fetch_image() {
+# Every exit path of a fetch removes its credential directory.
+fetch_image() (
+  local auth_dir=
+  trap '[[ -z $auth_dir ]] || rm -rf -- "$auth_dir"' EXIT
+  trap 'exit 143' TERM
+  trap 'exit 130' INT
+  fetch_image_body "$@"
+)
+
+fetch_image_body() {
   local reference=$1 repository pin work share attempt status=0 authfile=
   local -a delays=(10 30 60)
   read -r repository pin <<<"$(python3 "$WSL_CI_IMAGES" reference "$reference")"
   [[ -n $pin ]] || fail "invalid pinned image reference: $reference"
   fetch_guard
   work=$(mktemp -d "${archive_root:-$images_root}/.fetch.XXXXXX")
-  # A fetch that was killed leaves its share, and with it an auth file: remove any before making a new one.
-  [[ -z ${WSL_CI_FETCH_ROOT:-} ]] || rm -rf -- "$WSL_CI_FETCH_ROOT"/.fetch.*
   share=$(fetch_share)
   if [[ -n ${WSL_CI_AUTH_REPOSITORY:-} && $repository == "$WSL_CI_AUTH_REPOSITORY" ]]; then
-    authfile=$(fetch_credentials "$share" "$repository") || {
+    authfile=$(fetch_credentials "$repository") || {
       rm -rf -- "$work" "$share"
       exit 1
     }
+    auth_dir=${authfile%/auth.json}
   fi
   for attempt in 1 2 3 4; do
     stamp "FETCH: $repository@$pin attempt $attempt/4"

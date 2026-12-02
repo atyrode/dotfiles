@@ -124,8 +124,8 @@ encrypted to, plus `alex-recovery`, the software key whose only copy is the
 Bitwarden note. The Mac's key is Secure Enclave-backed (`age-plugin-se`,
 Touch ID on every edit) because that hardware exists there, and it grants
 nothing the others lack; a Linux device's key is a plain age file. Nothing
-about the fleet depends on any one device: losing one costs removing that
-user from the group, and clan re-encrypts every value without it.
+about the fleet depends on any one device: losing one costs `clan secrets users remove`, which drops the user and
+re-encrypts every value without it.
 
 **Publishing ciphertext is decided.** `secrets/*.yaml` is age-encrypted to
 named recipients; a reader of the public repository learns the *names* of

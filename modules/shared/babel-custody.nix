@@ -1,37 +1,18 @@
 # The custody of the retired Babel archive, kept because it is the only way to
 # read what that archive holds. babel-custody is shared and prompted: the restic
-# repository password, the two Clever Cloud add-on environments, and the
+# repository password, the Cellar add-on environment, and the retired
 # deployment's payload key ring, typed once at `clan vars generate` and reused
-# by every machine. The first three are never deployed: they are inputs. The
-# live session archive (modules/shared/omp-session-archive.nix) derives its own
+# by every machine. None of them is deployed: they are inputs and an offline
+# copy of the key ring. The live session archive (modules/shared/omp-session-archive.nix) derives its own
 # repository coordinates from the password and the Cellar environment here.
 #
 # The repository password is the one value no provider can reissue: it is
 # prompted for, never minted. The payload key ring is prompted for the same
 # reason -- every object ever sealed under a key needs that key -- and minted
-# only when the prompt is left empty. Rotation is an edit of the var, not a
-# regeneration: `clan vars get`, append a key and name it active, `clan vars
-# set`. No provider hostname, credential, or key ever appears here: each
+# only when the prompt is left empty. No provider hostname, credential, or key ever appears here: each
 # arrives through a prompt and travels only through clan's $prompts and $in
 # files, which is why the generator script never echoes them.
-{
-  config,
-  lib,
-  pkgs,
-  _class,
-  ...
-}:
-let
-  user = lib.head (lib.attrNames config.home-manager.users);
-  group = if _class == "darwin" then "staff" else "users";
-
-  secret = {
-    secret = true;
-    owner = user;
-    inherit group;
-    mode = "0600";
-  };
-in
+{ pkgs, ... }:
 {
   clan.core.vars.generators.babel-custody = {
     share = true;
@@ -42,10 +23,6 @@ in
     };
     prompts."cellar-env" = {
       description = "the JSON of `clever addon env <cellar add-on> --format json`, pasted whole";
-      type = "multiline-hidden";
-    };
-    prompts."catalog-env" = {
-      description = "the JSON of `clever addon env <catalog add-on> --format json`, pasted whole";
       type = "multiline-hidden";
     };
     prompts."payload-keys" = {
@@ -61,13 +38,13 @@ in
       secret = true;
       deploy = false;
     };
-    files."catalog-env.json" = {
+    # Nothing reads the ring since Babel was removed; it stays encrypted in
+    # the repository, never placed on a machine, because it is the only way
+    # to open what the retired archive holds.
+    files."payload-keys.json" = {
       secret = true;
       deploy = false;
     };
-    # The one custody file every machine holds: babel opens every record with
-    # the ring, so the ring is the document, not an input to one.
-    files."payload-keys.json" = secret;
 
     runtimeInputs = [ pkgs.jq ];
 
@@ -104,11 +81,8 @@ in
       jq -R -s -e 'test("\\S")' "$prompts/repository-password" >/dev/null 2>&1 ||
         { echo "babel-custody: repository-password is empty" >&2; exit 1; }
       require cellar-env CELLAR_ADDON_HOST CELLAR_ADDON_KEY_ID CELLAR_ADDON_KEY_SECRET
-      require catalog-env POSTGRESQL_ADDON_HOST POSTGRESQL_ADDON_PORT POSTGRESQL_ADDON_DB \
-        POSTGRESQL_ADDON_USER POSTGRESQL_ADDON_PASSWORD
       cp "$prompts/repository-password" "$out/repository-password"
       cp "$prompts/cellar-env" "$out/cellar-env.json"
-      cp "$prompts/catalog-env" "$out/catalog-env.json"
 
       if jq -R -s -e 'test("\\S")' "$prompts/payload-keys" >/dev/null 2>&1; then
         ring_holds 'is not valid JSON' '.'

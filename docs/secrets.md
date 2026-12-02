@@ -64,7 +64,7 @@ none of them.
 from -- `alex-<host>`, the registry id -- plus one recovery user, all members
 of the `admins` group. No device is special: a key is minted where it is used
 and never copied, and every member holds exactly the same authority, so the
-only thing losing a device costs is removing one user from the group.
+only thing losing a device costs is removing that user with `clan secrets users remove`.
 
 - On a Mac the key is minted by
   [`age-plugin-se`](https://github.com/remko/age-plugin-se) inside the Secure
@@ -196,18 +196,17 @@ below.
 The second is the pair that provisions the session archive.
 [`babel-custody`](../modules/shared/babel-custody.nix) is shared and prompted
 and holds what only the operator can supply: the restic repository password --
-existing, never minted, the one value no provider can reissue -- the two Clever
-Cloud add-on environments pasted whole as `clever addon env <add-on> --format
-json` prints them, and the payload key ring of the retired Babel archive. It
-is kept because it is the only way to read that archive. The first three files
-are secrets that are never deployed (`deploy = false`): they exist only as
-inputs, so no machine holds the raw add-on environments, and a paste that is
-not JSON or lacks a key fails at the operator's terminal rather than at an
-activation. The ring is deployed unchanged; rotating it is an edit of the var,
-never a regeneration -- the ring is append-only, because an object sealed under
-a retired key still needs it: `clan vars get <host>
+existing, never minted, the one value no provider can reissue -- the Cellar
+add-on environment pasted whole as `clever addon env <add-on> --format json`
+prints it, and the payload key ring of the retired Babel archive. It is kept
+because it is the only way to read that archive. All of it is secret and none
+of it is deployed (`deploy = false`): the files exist only as inputs and an
+encrypted copy, so no machine holds the raw add-on environment or the ring, and
+a paste that is not JSON or lacks a key fails at the operator's terminal rather
+than at an activation. The ring is append-only, because an object sealed under
+a retired key still needs it; to rotate it, read it with `clan vars get <host>
 babel-custody/payload-keys.json`, add the new key and name it `active_key_id`,
-`clan vars set <host> babel-custody/payload-keys.json` over stdin (`set`
+and `clan vars set <host> babel-custody/payload-keys.json` over stdin (`set`
 re-encrypts to the same audience and commits).
 
 [`omp-session-archive`](../modules/shared/omp-session-archive.nix) is shared
@@ -451,9 +450,9 @@ or invalidated source; misplaced files or ownership are repaired by activation.
 Three different things happen when a key is gone.
 
 **A device is lost** (stolen, wiped, replaced):
-`clan secrets groups remove-user admins alex-<host>` then
-`clan secrets users remove alex-<host>`. Clan re-encrypts every value the
-group could read without it and commits, so from that revision on the device
+`clan secrets users remove alex-<host>`. It drops the group membership and the
+key and re-encrypts every secret and var the key could read, including those
+clan linked to the key directly when it wrote them, and commits, so from that revision on the device
 can decrypt nothing new. Enrol the replacement as above. A Mac's enclave key
 had no exportable form, so nothing leaked with it; a plain key on any other
 device did, and everything it could read is rotated as below.

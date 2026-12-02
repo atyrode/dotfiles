@@ -53,7 +53,7 @@ atyrode apply                                    # on the machine; places the ke
 Retire a device, a machine, or a leaked key:
 
 ```sh
-clan secrets groups remove-user admins alex-<host> && clan secrets users remove alex-<host>
+clan secrets users remove alex-<host>
 clan secrets machines remove <host>              # then delete secrets/<host>-age.key and clan vars fix
 ```
 

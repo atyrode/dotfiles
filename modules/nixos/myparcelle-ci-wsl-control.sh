@@ -378,8 +378,7 @@ run_slot() {
   slot_lock
   forget "$slot" || fail "could not remove the previous runner registration of slot $slot; the record is kept"
   slot_unlock
-  # A CI slot never fetches: only attestation fills the image archive, and
-  # `ci-burst warm` the warm set. The slot loads whatever warm entries verify.
+  # A CI slot never fetches. It loads only verified entries from the host.
   ensure_images offline
   ensure_warm offline || :
   start_engine "$slot" images
@@ -802,6 +801,48 @@ attest_reserve() {
   trap - EXIT
   # The hold this attestation reserved and lifted under, not a re-read of a replaceable file.
   printf '%s\n' "$reserved"
+}
+
+# During the optional cold fetch the isolation receipt is still pending. No
+# slot can start, and off need not wait for a registry or for the control lock.
+warm_admission_current() {
+  [[ -f $runtime/lifted && $(<"$runtime/lifted") == "attest:$1" &&
+    $(cut_seq) == "$2" && $(hold_id "$hold") == "$1" &&
+    $(readlink -f /run/current-system) == "$3" ]]
+}
+
+# Keep the fetch and all its descendants in one process group. A stop cuts
+# their packets immediately; cancel their retries too, including a stalled copy.
+prepare_held_warm() (
+  local reserved=$1 seq=$2 candidate=$3 pid
+  warm_admission_current "$reserved" "$seq" "$candidate" || return 1
+  set -m
+  (set +m; ensure_warm fetch) </dev/null &
+  pid=$!
+  set +m
+  trap 'kill -TERM -- "-$pid" 2>/dev/null || :; wait "$pid" 2>/dev/null || :' EXIT
+  trap 'exit 143' TERM
+  trap 'exit 130' INT
+  while kill -0 "$pid" 2>/dev/null; do
+    warm_admission_current "$reserved" "$seq" "$candidate" || return 1
+    sleep 1
+  done
+  trap - EXIT
+  wait "$pid"
+)
+
+check_attest_finish() {
+  [[ $(readlink -f /run/current-system) == "$1" &&
+    $(burst_status) == 'WSL burst off: 0 active slots'* ]] ||
+    fail 'generation changed or burst is not off'
+  if [[ ${2:-} == cut ]]; then cut_pool || fail 'cannot cut the pool'; fi
+  open_state
+  local saved slots
+  read -r saved slots <"$state/verified.pending"
+  [[ $slots == 3 && $(verify_fingerprint) == "$saved" ]] ||
+    fail 'three-slot attestation receipt does not match the installed host policy'
+  check_host
+  check_disk_reserve 3
 }
 
 burst_status() {
@@ -1271,7 +1312,7 @@ case ${1:-} in
     # The warm set (stderr, like the report): shown when a fetch left an entry
     # missing, so the owner sees it before jobs pay for it.
     if [[ -f $warm_root/.status ]] && grep -q '^INCOMPLETE' "$warm_root/.status"; then
-      printf 'Warm set: %s (jobs download what is missing; run: sudo ci-burst warm)\n' "$(<"$warm_root/.status")" >&2
+      printf 'Warm set: %s (to prepare while OFF and held: sudo ci-burst attest --prepare-warm)\n' "$(<"$warm_root/.status")" >&2
     fi
     ;;
   traffic-sample)
@@ -1324,7 +1365,7 @@ case ${1:-} in
       if [[ -s ${WSL_CI_REGISTRY_TOKEN_FILE:-} ]]; then
         printf 'NOTE: a read-only registry credential is installed for the private warm image %s; ci-burst warm uses it (its value is never printed)\n' "$WSL_CI_AUTH_REPOSITORY"
       else
-        printf 'NOTE: no registry credential is installed for the private warm image %s; sudo ci-burst warm will refuse until one is (docs/hosts.md, Warm set credential)\n' "$WSL_CI_AUTH_REPOSITORY"
+        printf 'NOTE: no registry credential is installed for %s; a missing private archive cannot be fetched (docs/hosts.md, Warm set credential)\n' "$WSL_CI_AUTH_REPOSITORY"
       fi
     fi
     printf 'PASS: pinned images present in the root-only archive and verified against their digests\n'
@@ -1336,31 +1377,59 @@ case ${1:-} in
     verify "$@"
     ;;
   attest-finish)
-    [[ $# == 4 && $4 == @(yes|no) ]] || fail 'run sudo ci-burst attest'
+    [[ $# == 4 && $4 == @(yes|no|prepare-warm) ]] || fail 'run sudo ci-burst attest'
     attest_caller || fail 'run sudo ci-burst attest'
     control_lock
     exclude_activation
     slot_lock
-    [[ $(readlink -f /run/current-system) == "$2" &&
-    $(burst_status) == 'WSL burst off: 0 active slots'* ]] ||
-      fail 'generation changed or burst is not off'
-    cut_pool || fail 'cannot cut the pool'
-    open_state
-    read -r saved slots <"$state/verified.pending"
-    [[ $slots == 3 && $(verify_fingerprint) == "$saved" ]] ||
-      fail 'three-slot attestation receipt does not match the installed host policy'
-    check_host
-    check_disk_reserve 3
+    warm_status=0
+    if [[ $4 == prepare-warm ]]; then
+      [[ -t 0 && $3 != absent ]] || fail 'warm preparation requires a held local console attestation'
+      check_attest_finish "$2"
+      seq=$(cut_seq)
+      warm_admission_current "$3" "$seq" "$2" || fail 'warm preparation lost its attestation admission'
+      slot_unlock
+      exec 7<&-
+      control_unlock
+      printf '%s\n' 'PHASE: isolation probes passed; preparing the pinned warm set while OFF and held'
+      # Preserve errexit in the fetch; an incomplete set is not an isolation failure.
+      set +e
+      (
+        set -e
+        prepare_held_warm "$3" "$seq" "$2"
+      )
+      warm_status=$?
+      set -e
+      control_lock
+      exclude_activation
+      slot_lock
+      check_attest_finish "$2"
+      hold_lock
+      warm_admission_current "$3" "$seq" "$2" || fail 'a stop or host change superseded warm preparation'
+      cut_locked || fail 'cannot cut the pool'
+      # Finish publication before yielding to a concurrent stop. No network
+      # operation runs under the hold lock.
+    else
+      check_attest_finish "$2" cut
+    fi
     mv -T -- "$state/verified.pending" "$state/verified"
     sync "$state"
     if ! from_auto_unit; then
-      record_result "attest: PASS at $(utc_now) for $2 (local console)" >/dev/null
+      result="attest: PASS at $(utc_now) for $2 (local console)"
+      if ((warm_status != 0)); then result+='; warm set not verified; keep pool OFF and held'; fi
+      record_result "$result" >/dev/null
       clear_request "$2"
     fi
     if [[ $4 == yes ]] && release_hold_if_unchanged "$3"; then
       printf '%s\n' 'Operator hold released; automatic starts are allowed.'
     elif [[ -f $hold ]]; then
       printf '%s\n' 'Operator hold retained; automatic starts are disabled.'
+    fi
+    if [[ $4 == prepare-warm ]]; then
+      printf '%s\n' 'PASS: installed three-slot isolation verified; pool remains OFF'
+      ((warm_status == 0)) || exit 78
+      printf '%s\n' 'PASS: the warm set is present and verified'
+      hold_unlock
     fi
     ;;
   storage-status) storage_status ;;
@@ -1374,10 +1443,8 @@ case ${1:-} in
   check-disk) guard_disk ;;
   run-slot) run_slot "$2" ;;
   warm)
-    # Fetch what the warm set lacks, from the host (never from a slot).
-    # `--auto` (the timer) never downloads while the operator hold is set or the
-    # pool is off; the owner running `sudo ci-burst warm` decides for himself.
-    # The fetch is skopeo with one connection (and #952's ceiling when present).
+    # Generic warm never borrows a verifier's network admission. When OFF
+    # or held it can re-hash a complete local set, but cannot fetch.
     [[ $# == 1 || ($# == 2 && $2 == --auto) ]] || fail 'usage: ci-burst warm [--auto]'
     if [[ ${2:-} == --auto ]]; then
       if [[ -f $hold ]]; then
@@ -1390,9 +1457,13 @@ case ${1:-} in
       fi
     fi
     check_disk_reserve 1
-    ensure_warm fetch
+    if [[ -f $hold || ! -f $state/on ]]; then
+      ensure_warm verify
+    else
+      ensure_warm fetch
+    fi
     printf '%s\n' 'PASS: the warm set is present and verified'
     ;;
   clean-slot) clean_slot "$2" ;;
-  *) fail 'usage: ci-burst on | off [--hold] | release | status | attest [--release-hold] | verification-status | storage-status; sudo-free from the operator console: apply-drain | apply-abort (run by atyrode apply)' ;;
+  *) fail 'usage: ci-burst on | off [--hold] | release | status | attest [--release-hold | --prepare-warm] | verification-status | storage-status; sudo-free from the operator console: apply-drain | apply-abort (run by atyrode apply)' ;;
 esac

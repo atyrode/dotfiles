@@ -57,10 +57,9 @@ as_fetcher() {
 }
 
 # The private warm image needs a read-only registry credential. It is the root-only
-# Clan var myparcelle-ci-ghcr-read; root turns it into a containers auth file in
-# the fetch share (0600, the fetch UID's own directory, removed with the share
-# after the fetch). The token is never an argument, an environment value or output.
-credential_help='create a classic GitHub token with ONLY read:packages (it must be able to read ghcr.io/tyrode-dev/myparcelle-ci-warm), then on the operator device run: clan vars generate wsl --generator myparcelle-ci-ghcr-read --regenerate, publish the encrypted var, apply, and run: sudo ci-burst warm (docs/hosts.md, Warm set credential)'
+# Clan var myparcelle-ci-ghcr-read; only the fetch receives the auth file on
+# its open descriptor. The token is never an argument, environment value or output.
+credential_help='create a classic GitHub token with ONLY read:packages (it must be able to read ghcr.io/tyrode-dev/myparcelle-ci-warm), deploy myparcelle-ci-ghcr-read with Clan, then while OFF and held run: sudo ci-burst attest --prepare-warm (docs/hosts.md, Warm set credential)'
 
 # The credential is never addressable by path while skopeo runs. Root writes the
 # auth file into a root-only (0700) directory of this fetch (a.<pid>.<random>, on
@@ -344,23 +343,23 @@ declare -gA warm_identity=()
 warm_pins=()
 warm_bun_cache=no
 
-# Usage: ensure_warm fetch|offline. Sets warm_identity (reference -> "manifest
-# config diff_ids") for every pinned warm image whose archive verifies. Only
-# `fetch` (the ci-burst warm unit) contacts a registry, once, serialized by a
-# lock; a slot (offline) never does and skips what is missing. Returns 1 when
-# a pinned image is unavailable.
+# Usage: ensure_warm fetch|verify|offline. Only fetch may repair an archive.
+# Both operator modes take the warm lock; a slot (offline) skips missing pins.
 ensure_warm() {
   local mode=$1 lock entry name keep identity archive status=0 missing=
   local archive_root=$warm_root
   warm_identity=()
   mapfile -t warm_pins < <(printf '%s\n%s\n' "${WSL_CI_SERVICE_IMAGES:-}" "${WSL_CI_WARM_IMAGE:-}" | grep . || :)
-  if [[ $mode == fetch ]]; then
+  if [[ $mode != offline ]]; then
     install -d -m 0700 "$warm_root"
     exec {lock}>"$warm_root/.lock"
     if ! flock -n "$lock"; then
-      stamp 'WARM: another fetch is running; nothing to do'
-      return 0
+      exec {lock}>&-
+      stamp 'WARM: another verification or fetch holds the warm lock; no set was verified'
+      return 1
     fi
+  fi
+  if [[ $mode == fetch ]]; then
     keep=" "
     for entry in "${warm_pins[@]}"; do keep+="${entry#*@sha256:} "; done
     for entry in "$warm_root"/* "$warm_root"/.fetch.*; do
@@ -395,12 +394,13 @@ ensure_warm() {
       status=1
     fi
   done
-  if [[ $mode == fetch ]]; then
+  if [[ $mode != offline ]]; then
     # What `ci-burst status` shows: the owner sees a failed fetch before jobs pay for it.
     if ((status == 0)); then
       printf 'ok %d/%d at %s\n' "${#warm_identity[@]}" "${#warm_pins[@]}" "$(date -u +%Y-%m-%dT%H:%MZ)" >"$warm_root/.status"
     else
       printf 'INCOMPLETE %d/%d at %s, jobs download:%s\n' "${#warm_identity[@]}" "${#warm_pins[@]}" "$(date -u +%Y-%m-%dT%H:%MZ)" "$missing" >"$warm_root/.status"
+      if [[ $mode == verify ]]; then stamp 'WARM: while OFF and held run sudo ci-burst attest --prepare-warm'; fi
     fi
     flock -u "$lock"
     exec {lock}>&-

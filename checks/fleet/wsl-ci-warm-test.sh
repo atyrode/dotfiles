@@ -270,3 +270,23 @@ prune() {
 run prune
 [[ $status == 0 ]] || die 'the fetch kept an archive no pin names'
 printf '%s\n' 'PASS: the fetch prunes archives no pin names'
+
+# The operator check verifies a complete set without fetching, and a busy
+# lock never verifies a set (even one that passed a moment ago).
+run 'ensure_warm verify'
+[[ $status == 0 ]] || die 'complete cached set failed verification'
+no_network
+exec {lock}>"$warm_root/.lock"
+flock "$lock"
+for mode in verify fetch; do
+  run "ensure_warm $mode"
+  [[ $status != 0 ]] || die "$mode returned success without acquiring the warm lock"
+  no_network
+done
+exec {lock}>&-
+chmod -R u+w "$warm_root/${warm_pin#sha256:}"
+rm -rf "${warm_root:?}/${warm_pin#sha256:}"
+run 'ensure_warm verify'
+[[ $status != 0 ]] || die 'an incomplete cached set passed verification'
+no_network
+printf '%s\n' 'PASS: cached verification is offline; contention and missing pins never pass'

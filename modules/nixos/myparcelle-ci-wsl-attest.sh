@@ -1,13 +1,15 @@
 # shellcheck shell=bash
 # The unit can release only a hold whose identity it recorded as its own.
-release_hold=no
+finish_mode=no
 auto=no
 if [[ $# == 1 && $1 == --release-hold ]]; then
-  release_hold=yes
+  finish_mode=yes
+elif [[ $# == 1 && $1 == --prepare-warm ]]; then
+  finish_mode=prepare-warm
 elif [[ $# == 1 && $1 == --auto ]]; then
   auto=yes
 elif [[ $# != 0 ]]; then
-  echo 'FAIL: usage: sudo ci-burst attest [--release-hold]' >&2
+  echo 'FAIL: usage: sudo ci-burst attest [--release-hold | --prepare-warm]' >&2
   exit 64
 fi
 # Assigned in the immutable NixOS wrapper.
@@ -26,11 +28,13 @@ cleanup() {
   # Every exit path: the pool is off, so its packet cutoff is restored.
   # Only while this attestation still owns the lift: a start since (`on`) is not cut.
   if [[ -n ${burst:-} && -n ${reserved_hold:-} ]]; then "$burst" attest-cut "$reserved_hold" >/dev/null 2>&1 || :; fi
-  if ((status != 0)); then
+  if ((status == 78)) && [[ $phase == finish && $finish_mode == prepare-warm ]]; then
+    printf '\nFAIL: warm preparation incomplete; isolation passed, pool remains OFF and held. Do not release it for jobs.\n' >&2
+  elif ((status != 0)); then
     printf '\nFAIL: WSL CI attestation: %s (exit %d); do not enable burst.\n' "$phase" "$status" >&2
     # A console run records its failure for `ci-burst status` and the next
     # terminal; the post-apply unit records its own result.
-    if [[ $auto == no && -n ${burst:-} ]]; then
+    if [[ $auto == no && -n ${burst:-} && ($finish_mode != prepare-warm || -n ${reserved_hold:-}) ]]; then
       "$burst" attest-failed "$phase" "$status" >/dev/null 2>&1 || :
     fi
   fi
@@ -62,7 +66,11 @@ burst=$candidate/sw/bin/ci-burst
 [[ $("$burst" status 2>/dev/null) == 'WSL burst off: 0 active slots'* ]]
 initial_hold=$(hold_id /var/lib/myparcelle-ci-wsl/operator-hold)
 if [[ $auto == yes && $initial_hold != absent && $initial_hold == "${WSL_CI_ATTEST_OWNED_HOLD:-}" ]]; then
-  release_hold=yes
+  finish_mode=yes
+fi
+if [[ $finish_mode == prepare-warm && $initial_hold == absent ]]; then
+  echo 'Warm preparation requires an existing operator hold: run sudo ci-burst off --hold first.' >&2
+  exit 1
 fi
 phase='reserve local operator hold'
 reserved_hold=$("$burst" attest-reserve "$candidate" "$initial_hold")
@@ -117,5 +125,5 @@ rm -rf -- "$work"
 work=
 [[ $(readlink -f /run/current-system) == "$candidate" ]]
 [[ $("$burst" status 2>/dev/null) == 'WSL burst off: 0 active slots'* ]]
-"$burst" attest-finish "$candidate" "$reserved_hold" "$release_hold"
+"$burst" attest-finish "$candidate" "$reserved_hold" "$finish_mode"
 printf '\nOK: three WSL slots attested; burst remains OFF.\n'

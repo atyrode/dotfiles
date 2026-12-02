@@ -498,13 +498,27 @@ Automatic attestation preserves an existing operator hold even when no
 terminal is attached.
 
 For the first upgrade from the older controller, open the Administrator WSL
-console. If the pool is on, run `sudo ci-burst off --hold` once; if it is
-already held off, leave the hold in place. Run `atyrode apply wsl` (or
+console. Unless the pool is already OFF and held, run `sudo ci-burst off --hold`;
+otherwise leave the existing hold in place. Run `atyrode apply wsl` (or
 `atyrode apply wsl --ref <merged commit SHA>`). The old launcher must release
 its lease before attestation can run, so apply returns **attestation pending**.
 Check `ci-burst status` for a new `attest: PASS` naming the activated
-generation and `operator hold=yes` on the pool line. A PASS does not release
-that hold.
+generation, zero active slots and `operator hold=yes`. This proves isolation,
+not the warm set. From that console:
+
+1. Run `sudo ci-burst warm`. While OFF and held this re-hashes the current
+   pins without contacting a registry. If another verifier has the lock,
+   wait for it to finish and retry; contention is not a pass.
+2. If a pin is missing or corrupt, deploy the warm set credential (below)
+   if the private image needs fetching. Run `sudo ci-burst attest --prepare-warm`.
+   This explicitly re-runs isolation verification, even with an unchanged
+   receipt. Only after the probes pass does the capped fetch UID repair the
+   set. No job slots are admitted; the command never releases the hold.
+3. Require `PASS: the warm set is present and verified` and a successful exit.
+   On failure or interruption keep the pool held; isolation PASS alone is not
+   readiness. Fix the reported cause and retry the held command. Confirm OFF,
+   zero active slots and `operator hold=yes` with `ci-burst status`. Releasing
+   the hold to permit jobs is a separate operator decision.
 
 **Authorization.** Applying a reviewed, merged revision on the local console
 is the operator's authorisation to run the attestation and to clear only a
@@ -647,13 +661,14 @@ the same way, and put into each slot before its runner starts:
 
 - `serviceImages` in `modules/nixos/myparcelle-ci-images.nix`: pinned
   `repository:tag@digest`, fetched into `/var/lib/myparcelle-ci-wsl/warm` by
-  `ci-burst warm`. The host's fetch (skopeo, one connection) goes to
+  the host fetcher. Its fetch (skopeo, one connection) goes to
   `docker.io` directly (`registry-1.docker.io`, `auth.docker.io` and its CDN),
   not through `mirror.gcr.io`, which only serves the jobs' own pulls. A timer
   (`myparcelle-ci-wsl-warm`, 3 minutes after boot, then hourly, which is also
   the retry after a failed fetch) runs `ci-burst warm --auto`, which does
   nothing while the operator hold is set or the pool is off and checks the
-  Windows disk reserve first; `sudo ci-burst warm` fetches regardless.
+  Windows disk reserve first. `sudo ci-burst warm` can fetch only while the
+  pool is ON and unheld; it never opens the OFF cutoff.
   When a fetch leaves an entry missing, `ci-burst status` adds a line to
   stderr, `Warm set: INCOMPLETE n/m at ..., jobs download: ...` (the single
   stdout line machine readers parse is unchanged; `<warm dir>/.status` holds the
@@ -716,18 +731,18 @@ Steps, once:
    token at the hidden prompt (not into a chat or a file); the var is
    age-encrypted to the `wsl` machine and the admins and committed like the
    minting token (`docs/secrets.md`). Commit and push it, then apply on the PC.
-3. Check: `sudo ci-burst warm` prints `WARM: using the read-only registry
-   credential for ghcr.io/tyrode-dev/myparcelle-ci-warm (its value is never
-   printed or passed as an argument)` and `PASS: the warm set is present and
-   verified`; `ci-burst status` shows no `Warm set: INCOMPLETE` line.
+3. For a cold held pool, run `sudo ci-burst attest --prepare-warm`. A private
+   fetch prints `WARM: using the read-only registry credential` without its
+   value. The separate `PASS: the warm set is present and verified` covers
+   every current pin. An already complete set needs no credential to verify.
 
 Rotate (before the token's expiry, or if it may have leaked): create a new
-token, run the same `clan vars generate ... --regenerate`, publish, apply, run
-`sudo ci-burst warm`, then delete the old token on GitHub. Without a credential,
-or when the registry refuses it, the fetch fails closed without retrying: one
-message says to create a classic token with only `read:packages`, nothing is archived, jobs
-download what is missing, and the attestation notes that no credential is
-installed. The token is never in the Nix store, a log, an argument or the
+token, run the same `clan vars generate ... --regenerate`, publish and apply.
+Verification of cached bytes does **not** test the new token. Without a usable
+credential a missing private archive fails closed without retrying: one
+message says to create a classic token with only `read:packages`. No private
+image is archived and the preparation does not report warm PASS. The token is
+never in the Nix store, a log, an argument or the
 attestation output: root writes it to a root-only directory on tmpfs, opens it on a
 file descriptor, hands the inode to the fetch UID and unlinks it at once;
 skopeo reads it as `/dev/fd/3`, so nothing on disk names the credential while

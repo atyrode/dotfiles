@@ -212,8 +212,7 @@ pkgs.runCommand "check-wsl-ci-attest"
     grep -Fx 'add rule inet myparcelle_ci_wsl output meta skuid { 941, 942, 943 } meta nfproto ipv6 goto deny' "$rules"
     grep -Fx 'add rule inet myparcelle_ci_wsl output meta skuid { 941, 942, 943 } ip daddr { ${deniedIPv4} } goto deny' "$rules"
     # A CI slot never fetches, and its unit does not restart when the archive
-    # is unusable (exit 78): only attestation fills or replaces the archive,
-    # and only `ci-burst warm` the warm set.
+    # is unusable (exit 78): only the host fills or replaces archives.
     test ${
       wslConfig.systemd.services."myparcelle-ci-wsl-slot@".serviceConfig.RestartPreventExitStatus
     } = 78
@@ -222,8 +221,6 @@ pkgs.runCommand "check-wsl-ci-attest"
     grep -Fx '  ensure_images offline' run-slot-images
     grep -Fx '  ensure_warm offline || :' run-slot-images
     test "$(wc -l < run-slot-images)" = 2
-    grep -Fx '    ensure_warm fetch' ${../../modules/nixos/myparcelle-ci-wsl-control.sh}
-    test "$(grep -c 'ensure_warm fetch' ${../../modules/nixos/myparcelle-ci-wsl-control.sh})" = 1
     echo 'PASS: a CI slot loads images offline only and does not restart on an unusable archive'
     # The warm set: loading, refusal of a tampered archive, the fetch. On the
     # installed manager's PATH only.

@@ -37,13 +37,12 @@
     sops-nix.inputs.nixpkgs.follows = "nixpkgs";
 
     # What a NixOS machine of this fleet is installed and identified by: disko
-    # partitions its disk from the machine's own declaration and nixos-facter
-    # supplies the hardware facts its report captured, so a destroyed machine
-    # is rebuilt from this repository rather than from a remembered install.
+    # partitions its disk from the machine's own declaration and nixpkgs'
+    # hardware.facter supplies the hardware facts the machine's committed
+    # nixos-facter report captured, so a destroyed machine is rebuilt from this
+    # repository rather than from a remembered install.
     disko.url = "github:nix-community/disko";
     disko.inputs.nixpkgs.follows = "nixpkgs";
-
-    nixos-facter-modules.url = "github:numtide/nixos-facter-modules";
 
     treefmt-nix.url = "github:numtide/treefmt-nix";
     treefmt-nix.inputs.nixpkgs.follows = "nixpkgs";
@@ -76,7 +75,6 @@
       home-manager,
       nix-homebrew,
       nixos-wsl,
-      nixos-facter-modules,
       nix-index-database,
       sops-nix,
       treefmt-nix,
@@ -112,7 +110,6 @@
           fleet-reporter
           home-manager
           nix-homebrew
-          nixos-facter-modules
           nixos-wsl
           sops-nix
           homebrew-core

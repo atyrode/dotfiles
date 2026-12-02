@@ -8,7 +8,6 @@
   fleet-reporter,
   home-manager,
   nix-homebrew,
-  nixos-facter-modules,
   nixos-wsl,
   sops-nix,
   homebrew-core,
@@ -182,10 +181,10 @@ let
   };
 
   # A NixOS machine of this fleet owns its whole substrate: disko partitions
-  # the disk the machine declares, nixos-facter supplies the hardware facts
-  # its report captured, and the machine's own directory under `fleet/` is
-  # imported in full so a half-ported machine fails evaluation instead of
-  # silently booting without storage, network, or boot authority.
+  # the disk the machine declares, nixpkgs' hardware.facter supplies the
+  # hardware facts its committed report captured, and the machine's own
+  # directory under `fleet/` is imported in full so a half-ported machine fails
+  # evaluation instead of silently booting without storage, network, or boot authority.
   nixosMachineModule =
     name: host:
     let
@@ -199,7 +198,6 @@ let
       };
       imports = [
         disko.nixosModules.disko
-        nixos-facter-modules.nixosModules.facter
         sops-nix.nixosModules.sops
         dotfilesHomeNixosModule
         (machineDirectory + "/disko.nix")

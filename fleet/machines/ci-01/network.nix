@@ -17,7 +17,7 @@ in
   # nixos-facter would otherwise add a DHCP-by-default networking.interfaces
   # entry (a second 40-ens3.network) for the detected NIC; the uplink below
   # is the only plan for it.
-  facter.detected.dhcp.enable = false;
+  hardware.facter.detected.dhcp.enable = false;
 
   # clan-core's clanCore/networking.nix deliberately disables
   # systemd-networkd wait-online for managed machines; the static plan

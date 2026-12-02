@@ -34,7 +34,7 @@ cleanup() {
     printf '\nFAIL: WSL CI attestation: %s (exit %d); do not enable burst.\n' "$phase" "$status" >&2
     # A console run records its failure for `ci-burst status` and the next
     # terminal; the post-apply unit records its own result.
-    if [[ $auto == no && -n ${burst:-} && ($finish_mode != prepare-warm || -n ${reserved_hold:-}) ]]; then
+    if [[ $auto == no && -n ${burst:-} && ($finish_mode != prepare-warm || $phase != 'local console preflight') ]]; then
       "$burst" attest-failed "$phase" "$status" >/dev/null 2>&1 || :
     fi
   fi

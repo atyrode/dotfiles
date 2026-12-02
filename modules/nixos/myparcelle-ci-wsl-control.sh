@@ -194,7 +194,7 @@ cut_seq() {
 # With the hold lock held: cut, count it.
 cut_locked() {
   local seq status=0
-  rm -f -- "$runtime/lifted"
+  rm -f -- "$runtime/lifted" "$runtime/held-warm"
   seq=$(cut_seq)
   printf '%s\n' "$((seq + 1))" >"$runtime/cut-seq" || status=1
   # The cut file creates the table and chains if they are absent: a stop never
@@ -318,6 +318,8 @@ control_lock() {
   exec 9>"$runtime/control"
   if [[ ${1:-} == wait ]]; then
     flock 9
+  elif [[ ${1:-} == cancel-warm ]]; then
+    flock -w 10 9 || fail 'interrupted warm preparation did not relinquish control; packets remain cut; retry off'
   else
     flock -n 9 || fail 'another toggle/verification is running'
   fi
@@ -804,7 +806,7 @@ attest_reserve() {
 }
 
 # During the optional cold fetch the isolation receipt is still pending. No
-# slot can start, and off need not wait for a registry or for the control lock.
+# slot can start. Keep apply excluded until the cutoff and local cleanup finish.
 warm_admission_current() {
   [[ -f $runtime/lifted && $(<"$runtime/lifted") == "attest:$1" &&
   $(cut_seq) == "$2" && $(hold_id "$hold") == "$1" &&
@@ -820,7 +822,7 @@ prepare_held_warm() (
   (
     set +m
     ensure_warm fetch
-  ) </dev/null &
+  ) </dev/null 6>&- 7>&- 8>&- 9>&- &
   pid=$!
   set +m
   trap 'kill -TERM -- "-$pid" 2>/dev/null || :; wait "$pid" 2>/dev/null || :' EXIT
@@ -995,6 +997,10 @@ cut_for_stop() {
   local status=0
   if [[ $1 == hold ]]; then publish_hold; fi
   hold_lock
+  # A held download checks its admission every second. Cut first, then
+  # allow just that cancelled phase a bounded handoff for local teardown.
+  stop_lock_mode=
+  if [[ -f $runtime/held-warm && $(<"$runtime/held-warm") == "$(cut_seq)" ]]; then stop_lock_mode=cancel-warm; fi
   rm -f -- "$apply_marker" "$runtime/apply-drain"
   cut_locked || status=1
   sync "$store_dir"
@@ -1285,7 +1291,7 @@ case ${1:-} in
       turn_off wait
     elif [[ $# == 1 ]]; then
       cut_for_stop plain || cut_failed=1
-      turn_off
+      turn_off "$stop_lock_mode"
     else
       fail 'use sudo ci-burst off --hold from the local console'
     fi
@@ -1388,12 +1394,16 @@ case ${1:-} in
     warm_status=0
     if [[ $4 == prepare-warm ]]; then
       [[ -t 0 && $3 != absent ]] || fail 'warm preparation requires a held local console attestation'
+      # On any error, close the admission before relinquishing the apply lease.
+      # fd 5 may already hold the short lock when this trap runs.
+      trap 'exec 5>&-; cut_pool_if_owned "attest:$3" || fail "cannot restore the held preparation cutoff; run sudo ci-burst off"' EXIT
       check_attest_finish "$2"
+      hold_lock
       seq=$(cut_seq)
       warm_admission_current "$3" "$seq" "$2" || fail 'warm preparation lost its attestation admission'
+      printf '%s\n' "$seq" >"$runtime/held-warm"
+      hold_unlock
       slot_unlock
-      exec 7<&-
-      control_unlock
       printf '%s\n' 'PHASE: isolation probes passed; preparing the pinned warm set while OFF and held'
       # Preserve errexit in the fetch; an incomplete set is not an isolation failure.
       set +e
@@ -1403,13 +1413,12 @@ case ${1:-} in
       )
       warm_status=$?
       set -e
-      control_lock
-      exclude_activation
-      slot_lock
+      warm_admission_current "$3" "$seq" "$2" || fail 'a stop or host change superseded warm preparation'
       check_attest_finish "$2"
       hold_lock
       warm_admission_current "$3" "$seq" "$2" || fail 'a stop or host change superseded warm preparation'
       cut_locked || fail 'cannot cut the pool'
+      trap - EXIT
       # Finish publication before yielding to a concurrent stop. No network
       # operation runs under the hold lock.
     else
@@ -1430,9 +1439,11 @@ case ${1:-} in
     fi
     if [[ $4 == prepare-warm ]]; then
       printf '%s\n' 'PASS: installed three-slot isolation verified; pool remains OFF'
-      ((warm_status == 0)) || exit 78
-      printf '%s\n' 'PASS: the warm set is present and verified'
+      exec 7<&-
+      control_unlock
+      if ((warm_status == 0)); then printf '%s\n' 'PASS: the warm set is present and verified'; fi
       hold_unlock
+      ((warm_status == 0)) || exit 78
     fi
     ;;
   storage-status) storage_status ;;

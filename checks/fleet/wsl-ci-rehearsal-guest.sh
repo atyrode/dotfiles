@@ -145,7 +145,7 @@ case ${1:-} in
         [.nftables[].counter? | select(. != null) | {key: .name, value: .}] | from_entries
         | [.pool_up.bytes, .pool_down.bytes, .cut_dropped.packets]
         | select(all(.[]; type == "number")) | [.[0] + .[1], .[2]] | @tsv')
-      printf '%s\t%s\t%s\n' "$(date +%s.%N)" "$counters" "$(< /sys/class/net/eth0/statistics/tx_bytes)"
+      printf '%s\t%s\t%s\n' "$(date +%s.%N)" "$counters" "$(</sys/class/net/eth0/statistics/tx_bytes)"
       sleep 0.1
     done
     ;;

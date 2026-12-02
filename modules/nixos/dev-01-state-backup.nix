@@ -19,6 +19,8 @@
 #     and the CI runner's tokens.
 # Tool logins (gh, clever, codex, claude), caches and sessions are out: a login
 # flow reissues the former and the session archive already holds the latter.
+# One deliberate exception: the myparcelle-dev account's gh login
+# (~/.config/gh/hosts.yml), a fine-grained token no login flow can reissue.
 #
 # The credential cannot delete data, by construction on the bucket and by habit
 # in the job: the bucket is owned by an add-on whose key no fleet machine holds,
@@ -80,7 +82,6 @@ let
     # myParcelle's unattended services run as their own account
     # (modules/nixos/myparcelle-dev-account.nix); the files below are its.
     "${devHome}/.config/gh/hosts.yml"
-    "${devHome}/.gitconfig"
     "${devHome}/.config/atyrode/myparcelle-dev.env"
     "${devHome}/.config/atyrode/myparcelle-dev-cellar.env"
     "${devHome}/.config/atyrode/myparcelle-google.env"

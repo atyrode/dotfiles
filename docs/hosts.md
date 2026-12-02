@@ -319,14 +319,22 @@ operator with `gh auth login --with-token` as the account; the module makes git
 ask `gh` for it (an `includeIf` on repositories under the account's home), and
 both checkouts use `https://github.com/tyrode-dev/myParcelle.git`. It is not a
 deploy key because the GitHub enterprise policy for `tyrode-dev` disables them.
-It expires: renew it before then with a disposable script the operator runs in
-their own terminal (hidden prompt, value never in argv, a file or the
-transcript; check the token by HTTP status alone, e.g. a read of the repository
-returning 200, never by printing it), then `gh auth login --with-token` as the
-account. An expired token stops follow, the receiver and the watcher's daily
-Clever-login check at once. To mask a service together with its timer
-(`systemctl --user mask --now`), mask the timer first, or `reset-failed` it
-afterwards: stopping the service under a live timer leaves the timer `failed`.
+The first clone has no repository yet, so it passes the helper itself:
+`git -c credential.https://github.com.helper='!gh auth git-credential' clone …`.
+That hand-placed helper line may remain in the account's `~/.gitconfig` from
+before the module declared it; after applying, remove it and check with
+`sudo -iu myparcelle-dev git -C ~/myParcelle-preview config --show-origin --get-all credential.https://github.com.helper`,
+which must show only the store include. The backup holds the account's
+`~/.config/gh/hosts.yml`, not its `.gitconfig`.
+The token expires: renew it before then with one disposable script the operator
+runs in their own terminal, which reads the new token at a hidden prompt and
+pipes it on stdin into `gh auth login --with-token` run as the account (no
+argv, file or second handover), and checks it by HTTP status alone (a read of
+the repository returning 200), never by printing it. An expired token stops
+follow, the receiver and the watcher's daily Clever-login check at once. To
+mask a service together with its timer (`systemctl --user mask --now`), mask
+the timer first, or `reset-failed` it afterwards: a live timer that fires at a
+masked service fails, leaving the timer `failed`.
 Drive the surface as the account, never by running scripts from its checkout as
 the operator: `sudo systemctl --user -M myparcelle-dev@ status myparcelle-dev`,
 `sudo journalctl _UID=$(id -u myparcelle-dev) _SYSTEMD_USER_UNIT=myparcelle-dev-follow.service`, or myParcelle's

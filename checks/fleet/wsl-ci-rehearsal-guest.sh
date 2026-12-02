@@ -108,7 +108,56 @@ case ${1:-} in
     # The job network, as the attestation's own containers use it.
     docker --host "$host" network create --ipv6=false work >/dev/null
     ;;
-  slot-run)
+  stop-observe)
+    # Identity belongs to the exact docker run, not to whichever container ps lists.
+    slot=${2:?}
+    [[ $slot =~ ^[1-3]$ ]]
+    cidfile=/tmp/stop.load.$slot.cid
+    [[ -s $cidfile ]] || {
+      echo 'container ID unavailable'
+      exit 1
+    }
+    job=$(<"$cidfile")
+    [[ $job =~ ^[0-9a-f]{64}$ ]] || {
+      echo 'invalid container ID'
+      exit 1
+    }
+    host=unix:///run/myparcelle-ci-wsl-engine-$slot/docker.sock
+    if ! command -v docker >/dev/null; then
+      echo "$job docker client unavailable"
+      exit 1
+    fi
+    [[ -S ${host#unix://} ]] || {
+      echo "$job engine socket unavailable"
+      exit 1
+    }
+    # eth0 and the sockets belong to this container. Read both in one exec;
+    # if it has stopped, never turn an unreadable namespace into a zero.
+    rc=0
+    raw=$(docker --host "$host" exec "$job" sh -ec '
+      cat /sys/class/net/eth0/statistics/rx_bytes || exit 71
+      cat /proc/net/tcp || exit 72
+      if test -r /proc/net/tcp6; then cat /proc/net/tcp6 || exit 72; fi' 2>/dev/null) || rc=$?
+    case $rc in
+      0) ;;
+      71)
+        echo "$job rx_bytes unavailable"
+        exit 1
+        ;;
+      72)
+        echo "$job TCP table unavailable"
+        exit 1
+        ;;
+      *)
+        echo "$job namespace exec unavailable (exit $rc)"
+        exit 1
+        ;;
+    esac
+    awk -v id="$job" 'NR == 1 {if ($0 !~ /^[0-9]+$/) exit 1; rx=$0}
+      $3 ~ /:01BB$/ && $4 == "01" {https++}
+      END {if (rx == "") {print id, "invalid interface counter"; exit 1}; print id, rx, https+0}' <<<"$raw"
+    ;;
+  slot-run | stop-load)
     # slot-run N COMMAND: run COMMAND with sh in that engine's runner image,
     # on the job network. Every failure says what failed.
     slot=${2:?}
@@ -126,7 +175,9 @@ case ${1:-} in
       exit 1
     fi
     status=0
-    docker --host "$host" run --rm --pull never --network work --entrypoint sh "$image" -c "${3:?}" || status=$?
+    args=()
+    if [[ $1 == stop-load ]]; then args=(--cidfile "/tmp/stop.load.$slot.cid"); fi
+    docker --host "$host" run --rm "${args[@]}" --pull never --network work --entrypoint sh "$image" -c "${3:?}" || status=$?
     if ((status != 0)); then
       echo "slot-run: the command exited $status in slot $slot" >&2
       exit "$status"
@@ -182,7 +233,7 @@ case ${1:-} in
     systemctl daemon-reload
     ;;
   *)
-    echo 'usage: wsl-ci-rehearsal release-slot N | block-443 SECONDS UID... | unblock-443 | block-443-between LOG START END TIMEOUT UID... | slot-engine N | slot-run N COMMAND | blackhole on|off | stop-sampler | hold-lock SECONDS | plant-registration N | dummy-slots on|off | prepare | job before|after|clean' >&2
+    echo 'usage: wsl-ci-rehearsal release-slot N | block-443 SECONDS UID... | unblock-443 | block-443-between LOG START END TIMEOUT UID... | slot-engine N | slot-run N COMMAND | stop-load N COMMAND | stop-observe N | blackhole on|off | stop-sampler | hold-lock SECONDS | plant-registration N | dummy-slots on|off | prepare | job before|after|clean' >&2
     exit 64
     ;;
 esac

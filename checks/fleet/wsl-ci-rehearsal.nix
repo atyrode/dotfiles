@@ -798,13 +798,13 @@ pkgs.testers.runNixOSTest {
           wsl.fail(f"systemctl is-active --quiet {unit}")
           wsl.fail("test -s /var/lib/myparcelle-ci-wsl/control/registration-1")
           wsl.succeed("ss -Hnte state established >/dev/null")
-          assert "pool_down" in pool_counters()
           assert status_lines()[0] == OFF
 
       def stop_classification():
           # Public off, in one isolated guest: slot 1 already stopped, 2 a real
           # idle daemon, 3 a service that deliberately consumes its stop timeout.
           admit_fixture_pool()
+          assert "pool_down" in pool_counters()
           engine_receipt(1, 0)
           unit = "myparcelle-ci-wsl-engine@3.service"
           dropin = f"/run/systemd/system/{unit}.d/stop-test.conf"

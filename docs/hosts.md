@@ -170,46 +170,63 @@ nixpkgs' `services.restic.backups.dev-01-state`: the SSH host key, the Tern
 workspace state and native host key, ACME and Caddy state, the fleet-status
 signing key, systemd's `credential.secret` with the sealed production dumps it
 opens, `sqlite3 .backup` snapshots of the OMP and Mnemopi databases (never the
-live files), and the hand-placed credentials (`~/.ssh`, the Cloudflare Access
-token, the myParcelle env files, the CI runner tokens). Tool logins, caches
-and sessions are out; the [session archive](agent-tools.md) covers sessions.
-`ci-01` has no state worth a backup: its host key is minted again at
-install, as for any rebuilt machine.
+live files, retaken daily), and the hand-placed credentials: `~/.ssh`, the
+Cloudflare Access token, `~/.config/myparcelle`, the myParcelle env files in
+`~/.config/atyrode`, the unmanaged user units and their secret drop-ins in
+`~/.config/systemd/user`, `~/.posthog/credentials.json` and the CI runner
+tokens. Out: tool logins, caches and sessions (the [session
+archive](agent-tools.md) covers sessions), and the hosted-dev Keycloak
+database, whose realm `hosted-dev-identity.mjs` provisions from the myParcelle
+repository. `ci-01` has no state worth a backup: its host key is minted again
+at install, as for any rebuilt machine.
 
-The backup credential cannot delete. Cellar has no per-key scopes, but it
-enforces S3 bucket policies naming a second add-on, so the bucket is owned by
-the existing add-on and written by a second, dedicated one. The jobs never run
-`forget`, `prune`, `unlock` or `init`, and use `--no-lock`, so nothing they do
-needs delete. One-time operator setup, with the owning add-on's credentials:
+The backup credential cannot delete data, and no key on a fleet machine can
+delete the backup. Cellar has no per-key scopes, but it enforces S3 bucket
+policies that name another add-on, and an add-on's own key opens every bucket
+it owns. So three add-ons are involved: the existing one that holds the session
+archive is not touched; a new **owner** add-on owns the bucket, and its key
+stays with the operator, offline (a password manager), and never enters clan or
+any machine; a new **writer** add-on is the one dev-01 holds. restic's backup
+takes and releases a lock, so the writer may delete only under `locks/`; the
+bucket is versioned, so that leaves a delete marker, and `DeleteObjectVersion`
+stays denied. The jobs never run `forget`, `prune`, `unlock` or `init`.
 
-1. Create the add-on that will write the backup, and note its `Real ID`
-   (`clever addon list --format json`, `realId`).
-2. Create the bucket `tyrode-dev-01-state` with versioning, so an overwritten
-   object keeps its earlier version: `aws s3api create-bucket`, then
-   `put-bucket-versioning --versioning-configuration Status=Enabled`.
-3. Apply this policy, with that ID:
-   `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam:::user/cellar_<ID>"},"Action":["s3:ListBucket","s3:GetBucketLocation"],"Resource":"arn:aws:s3:::tyrode-dev-01-state"},{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam:::user/cellar_<ID>"},"Action":["s3:GetObject","s3:PutObject"],"Resource":"arn:aws:s3:::tyrode-dev-01-state/*"}]}`
-4. `clan vars generate dev-01` and paste that add-on's
-   `clever addon env <add-on> --format json`, apply, then once on dev-01:
-   `sudo restic-dev-01-state init`.
+One-time operator setup, in this order, before the change is merged:
+
+1. Create two Cellar add-ons, the owner and the writer, and note the writer's
+   `Real ID` (`clever addon list --format json`, `realId`).
+2. With the owner's credentials, create the bucket `tyrode-dev-01-state` with
+   versioning (`aws s3api create-bucket`, then `put-bucket-versioning
+   --versioning-configuration Status=Enabled`) and apply this policy
+   (`put-bucket-policy`), with the writer's ID:
+   `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam:::user/cellar_<ID>"},"Action":["s3:ListBucket","s3:GetBucketLocation"],"Resource":"arn:aws:s3:::tyrode-dev-01-state"},{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam:::user/cellar_<ID>"},"Action":["s3:GetObject","s3:PutObject"],"Resource":"arn:aws:s3:::tyrode-dev-01-state/*"},{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam:::user/cellar_<ID>"},"Action":"s3:DeleteObject","Resource":"arn:aws:s3:::tyrode-dev-01-state/v1/locks/*"}]}`
+3. `clan vars generate dev-01`: paste the writer's `clever addon env <writer>
+   --format json` when prompted (the password is minted by its own generator,
+   so renewing the writer's secret and regenerating never changes it). Commit
+   the encrypted vars on the change's branch; applying dev-01 needs them.
+4. After the apply, once on dev-01: `sudo restic-dev-01-state init`.
 
 Operating it: `systemctl list-timers restic-backups-dev-01-state` and
-`journalctl -u restic-backups-dev-01-state` show the hourly run; a weekly
-`restic-check-dev-01-state` runs `restic check` over a tenth of the pack data.
-The repository is never pruned: it is a few hundred megabytes plus small
-deltas. Restore drill, quarterly and after any change here, one file into a
-scratch directory:
+`journalctl -u restic-backups-dev-01-state` show the hourly run, and the
+operator alerts' failed-unit scan reports a failed backup or check unit. A
+weekly `restic-check-dev-01-state` runs `restic check` over a tenth of the pack
+data. The repository is never pruned: the set is about 330 MB today, mostly the
+sealed dumps, and a new dump adds about its own size because encrypted data does
+not deduplicate; databases add about 13 MB a day, so roughly 5 GB a year.
+Restore drill, quarterly and after any change here, one file into a scratch
+directory:
 
 ```sh
-sudo restic-dev-01-state restore latest --target /tmp/restore \
+sudo restic-dev-01-state restore latest --no-lock --target /tmp/restore \
   --include /var/lib/fleet-status/signing-key
 sudo cmp /tmp/restore/var/lib/fleet-status/signing-key /var/lib/fleet-status/signing-key
 sudo rm -rf /tmp/restore
 ```
 
 On a rebuilt machine, restore the host key, `credential.secret`, the workspace
-directories and the signing key the same way (`--target /`) before the first
-apply, with the password from `clan vars get dev-01 dev-01-state-backup/password`.
+directories and the signing key the same way with `--target / --ownership-by-name`
+(the workspace and ACME accounts' numeric IDs are not fixed) before the first
+apply, with the password from `clan vars get dev-01 dev-01-state-backup-password/password`.
 A restored database snapshot is `/var/lib/dev-01-state-backup/sqlite/<name>.db`.
 
 The parcel development edge serves `myparcelle.tyrode.dev` from port 4173

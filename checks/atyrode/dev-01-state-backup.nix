@@ -12,6 +12,7 @@ let
   checkService = clanMachine.systemd.services.restic-check-dev-01-state;
   checkTimer = clanMachine.systemd.timers.restic-check-dev-01-state;
   generator = clanMachine.clan.core.vars.generators.dev-01-state-backup;
+  passwordGenerator = clanMachine.clan.core.vars.generators.dev-01-state-backup-password;
   commands = lib.concatStringsSep "\n" (
     lib.toList service.serviceConfig.ExecStart ++ lib.toList checkService.serviceConfig.ExecStart
   );
@@ -24,17 +25,17 @@ pkgs.runCommand "check-dev-01-state-backup"
     ];
   }
   ''
-    # The credential cannot delete, so nothing the jobs run may need to: no
-    # forget, prune, unlock or init, and no lock to release.
+    # No job issues a repository-changing command: no forget, prune, unlock,
+    # init or rewrite, so the credential's only delete is restic's own lock.
     commands=${lib.escapeShellArg (inspect commands)}
     case "$commands" in
       *" forget "*|*" prune "*|*" unlock"*|*" init"*|*" rewrite "*)
         echo 'a state-backup job issues a repository-changing command' >&2; exit 1 ;;
     esac
-    for job in backup check; do
-      printf '%s\n' "$commands" | grep -F " $job " | grep -Fq -e '--no-lock' ||
-        { echo "restic $job takes a lock, which releasing needs delete for" >&2; exit 1; }
-    done
+    # restic honours --no-lock on check, not on backup; the check must not lock.
+    printf '%s\n' "$commands" | grep -F ' check ' | grep -Fq -e '--no-lock'
+    printf '%s\n' "$commands" | grep -F ' backup ' | grep -Fq -e '--no-lock' && {
+      echo 'backup is given --no-lock, which restic ignores outside --dry-run' >&2; exit 1; }
     test ${lib.escapeShellArg (toString (backup.pruneOpts == [ ]))} = 1
     test ${lib.escapeShellArg (toString backup.initialize)} = ""
 
@@ -49,7 +50,12 @@ pkgs.runCommand "check-dev-01-state-backup"
     # The generator is per machine (the set holds this host's keys, so the
     # password is not the fleet's) and renders three files from one prompt.
     test ${lib.escapeShellArg (toString (generator.share or false))} = ""
-    test ${lib.escapeShellArg (toString (lib.attrNames generator.files))} = 'environment password repository'
+    test ${lib.escapeShellArg (toString (lib.attrNames generator.files))} = 'environment repository'
+    # The password has a generator of its own, so renewing the Cellar secret
+    # never mints a new one for an existing repository.
+    test ${lib.escapeShellArg (toString (lib.attrNames passwordGenerator.files))} = password
+    test ${lib.escapeShellArg (toString (passwordGenerator.prompts == { }))} = 1
+    test ${lib.escapeShellArg (toString (generator.dependencies == [ ]))} = 1
 
     # Run the generator on a fixture add-on environment: the locator names the
     # bucket, the credential is never an argument, and a paste lacking a key
@@ -62,6 +68,8 @@ pkgs.runCommand "check-dev-01-state-backup"
     test "$(cat "$gen/repository")" = 's3:https://cellar.example/tyrode-dev-01-state/v1'
     grep -Fx "AWS_ACCESS_KEY_ID='id1'" "$gen/environment"
     grep -Fx "AWS_SECRET_ACCESS_KEY='s3cr3t'" "$gen/environment"
+    test ! -e "$gen/password"
+    out="$gen" ${pkgs.bash}/bin/bash -eu ${pkgs.writeText "dev-01-state-backup-password" passwordGenerator.script}
     test "$(wc -c <"$gen/password")" = 65
     printf '%s' '{"CELLAR_ADDON_HOST":"cellar.example"}' >"$prompts/cellar-env"
     if out="$gen" ${pkgs.bash}/bin/bash -eu ${pkgs.writeText "dev-01-state-backup-generator-2" generator.script} 2>"$TMPDIR/refusal"; then

@@ -20,13 +20,19 @@
 # Tool logins (gh, clever, codex, claude), caches and sessions are out: a login
 # flow reissues the former and the session archive already holds the latter.
 #
-# The credential cannot delete, by construction on the bucket and by habit in
-# the job: the bucket policy (docs/secrets.md) grants list, read and write only,
-# and nothing here runs `forget`, `prune` or `unlock`; `--no-lock` keeps
-# backup from needing the one delete restic would otherwise issue to release
-# its lock. restic is told only the repository; it is created once by the
-# operator (`restic-dev-01-state init`), so a mistyped locator never becomes a
-# second, empty repository.
+# The credential cannot delete data, by construction on the bucket and by habit
+# in the job: the bucket is owned by an add-on whose key no fleet machine holds,
+# its policy (docs/hosts.md) lets this credential list, read and write, plus
+# delete under `locks/` only (restic's backup takes a lock and must release
+# it; with versioning that leaves a delete marker and destroys nothing), and
+# nothing here runs `forget`, `prune` or `unlock`. The repository is created
+# once by the operator (`restic-dev-01-state init`), so a mistyped locator
+# never becomes a second, empty repository.
+#
+# The sealed production dumps and the hosted-dev Keycloak database are not
+# alike: the dumps are in, the database is out, because its realm is
+# provisioned from the myParcelle repository (`hosted-dev-identity.mjs`) and
+# holds no state that script does not recreate.
 {
   config,
   host,
@@ -38,20 +44,21 @@ let
   inherit (host) homeDirectory username;
 
   generator = "dev-01-state-backup";
+  passwordGenerator = "${generator}-password";
   bucket = "tyrode-dev-01-state";
   stage = "/var/lib/dev-01-state-backup";
 
   # Stated from sops-nix's fixed layout and asserted against clan's answer once
   # there is one, for the reason modules/shared/omp-session-archive.nix gives.
-  placed = name: "/run/secrets/vars/${generator}/${name}";
+  placed = generator': name: "/run/secrets/vars/${generator'}/${name}";
   agrees =
-    name:
+    generator': name:
     let
-      reported = config.clan.core.vars.generators.${generator}.files.${name}.path;
+      reported = config.clan.core.vars.generators.${generator'}.files.${name}.path;
     in
     {
-      assertion = reported == "/no-such-path" || reported == placed name;
-      message = "${generator} expects ${placed name}, but sops-nix places it at ${reported}";
+      assertion = reported == "/no-such-path" || reported == placed generator' name;
+      message = "${generator'} expects ${placed generator' name}, but sops-nix places it at ${reported}";
     };
 
   # Only what exists is named: restic refuses a backup with a missing source.
@@ -72,6 +79,9 @@ let
     "${homeDirectory}/.config/atyrode/myparcelle-dev.env"
     "${homeDirectory}/.config/atyrode/myparcelle-dev-cellar.env"
     "${homeDirectory}/.config/atyrode/myparcelle-google.env"
+    "${homeDirectory}/.config/myparcelle"
+    "${homeDirectory}/.config/systemd/user"
+    "${homeDirectory}/.posthog/credentials.json"
     "${homeDirectory}/.local/share/myparcelle-backup-keys"
     "${homeDirectory}/.local/state/myparcelle-production-backups"
     stage
@@ -85,15 +95,18 @@ let
 
   # `.backup` is run by the database's owner: a root connection to a WAL
   # database that nothing has open would create root-owned -wal/-shm files
-  # beside it. The staging directory is overwritten in place each run, so the
-  # repository deduplicates it and a failure leaves the previous snapshot.
+  # beside it. A snapshot is retaken once a day: the staging file is left alone
+  # in between, so the hourly runs deduplicate it to nothing and the repository,
+  # which is never pruned, grows by one set of databases a day, not one an hour.
+  # A failure leaves the previous snapshot.
   snapshotDatabases = ''
     #!${pkgs.runtimeShell}
     set -eu
     install -d -m 0700 -o ${username} ${stage}/sqlite
     ${lib.concatStrings (
       lib.mapAttrsToList (name: path: ''
-        if [ -f ${lib.escapeShellArg path} ]; then
+        if [ -f ${lib.escapeShellArg path} ] &&
+          [ -z "$(${pkgs.findutils}/bin/find ${stage}/sqlite/${name} -mmin -1440 2>/dev/null)" ]; then
           ${pkgs.util-linux}/bin/runuser -u ${username} -- ${pkgs.sqlite}/bin/sqlite3 \
             ${lib.escapeShellArg path} ".timeout 30000" ".backup '${stage}/sqlite/${name}'"
         fi
@@ -111,23 +124,33 @@ let
   '';
 
   runtime = {
-    RESTIC_REPOSITORY_FILE = placed "repository";
-    RESTIC_PASSWORD_FILE = placed "password";
+    RESTIC_REPOSITORY_FILE = placed generator "repository";
+    RESTIC_PASSWORD_FILE = placed passwordGenerator "password";
     RESTIC_CACHE_DIR = "/var/cache/restic-checks-dev-01-state";
   };
 in
 {
-  assertions = map agrees [
-    "repository"
-    "password"
-    "environment"
+  assertions = [
+    (agrees generator "repository")
+    (agrees generator "environment")
+    (agrees passwordGenerator "password")
   ];
 
   # Per machine, not shared: the set holds this host's keys, so the repository
-  # has its own password, minted here, and its own credential, the scoped key
-  # of the second Cellar add-on that the bucket policy names (never the
-  # add-on key that owns the bucket). The add-on environment is typed once at
-  # `clan vars generate` and travels only through clan's $prompts file.
+  # has its own password and its own credential, the scoped key of the writer
+  # add-on that the bucket policy names (never an owner key, which no fleet
+  # machine holds). The password is a generator of its own, so renewing the
+  # Cellar secret and regenerating the credential never mints a new password
+  # for a repository that already exists. The add-on environment is typed once
+  # at `clan vars generate` and travels only through clan's $prompts file.
+  clan.core.vars.generators.${passwordGenerator} = {
+    files."password".secret = true;
+    script = ''
+      od -An -v -tx1 -N32 /dev/urandom | tr -d ' \n' >"$out/password"
+      printf '\n' >>"$out/password"
+    '';
+  };
+
   clan.core.vars.generators.${generator} = {
     prompts."cellar-env" = {
       description = "the JSON of `clever addon env <backup cellar add-on> --format json`: the add-on the bucket policy grants, not the one that owns the bucket";
@@ -135,7 +158,6 @@ in
     };
 
     files."repository".secret = true;
-    files."password".secret = true;
     files."environment".secret = true;
 
     runtimeInputs = [ pkgs.jq ];
@@ -150,21 +172,18 @@ in
         "AWS_ACCESS_KEY_ID=" + (.CELLAR_ADDON_KEY_ID | @sh),
         "AWS_SECRET_ACCESS_KEY=" + (.CELLAR_ADDON_KEY_SECRET | @sh)
       ' "$prompts/cellar-env" >"$out/environment"
-      od -An -v -tx1 -N32 /dev/urandom | tr -d ' \n' >"$out/password"
-      printf '\n' >>"$out/password"
     '';
   };
 
   services.restic.backups.dev-01-state = {
-    repositoryFile = placed "repository";
-    passwordFile = placed "password";
-    environmentFile = placed "environment";
+    repositoryFile = placed generator "repository";
+    passwordFile = placed passwordGenerator "password";
+    environmentFile = placed generator "environment";
     initialize = false;
     backupPrepareCommand = snapshotDatabases;
     dynamicFilesFrom = listPaths;
     exclude = [ "*.sock" ];
     extraBackupArgs = [
-      "--no-lock"
       "--exclude-caches"
       "--tag dev-01-state"
     ];
@@ -175,8 +194,8 @@ in
     };
   };
 
-  # Weekly integrity check, reading a tenth of the pack data. Unlocked, like the
-  # backup, so the credential never needs delete.
+  # Weekly integrity check, reading a tenth of the pack data. Unlocked: a read
+  # needs no lock, and `--no-lock` is honoured here.
   systemd.services.restic-check-dev-01-state = {
     description = "Verify the dev-01 state backup repository";
     wants = [ "network-online.target" ];
@@ -184,7 +203,7 @@ in
     environment = runtime;
     serviceConfig = {
       Type = "oneshot";
-      EnvironmentFile = placed "environment";
+      EnvironmentFile = placed generator "environment";
       CacheDirectory = "restic-checks-dev-01-state";
       CacheDirectoryMode = "0700";
       ExecStart = "${lib.getExe pkgs.restic} check --no-lock --read-data-subset=10%";

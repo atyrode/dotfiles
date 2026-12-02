@@ -193,6 +193,7 @@ let
         ++ lib.optionals (name == "dev-01") [
           "cloudflare-dns"
           "dev-01-state-backup"
+          "dev-01-state-backup-password"
           "tern-workspace-dns"
         ]
         ++ lib.optional (builtins.elem name [

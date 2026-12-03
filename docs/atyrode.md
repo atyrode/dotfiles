@@ -120,8 +120,9 @@ tools, not raw commands run outside them by an unrestricted account.
 Activation success and apply completion are distinct. A failed settings step
 or provisioning ceremony, login-shell convergence, timer start, or context
 render produces a nonzero exit and an incomplete apply verdict, including
-in the supervised job result. So does `atyrode apply wsl` when the post-apply
-WSL CI attestation it waited for reports FAIL (exit 69). Optional surfaces left unconfigured are listed as
+in the supervised job result. `atyrode apply wsl` also exits 69 when the
+post-apply WSL CI attestation it waited for reports FAIL; the activation
+verdict and supervised job result above it are unchanged. Optional surfaces left unconfigured are listed as
 outstanding rather than labelled a complete apply; explicitly declining an
 optional surface is not a failure.
 

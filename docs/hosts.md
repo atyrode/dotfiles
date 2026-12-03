@@ -783,7 +783,10 @@ the same way, and put into each slot before its runner starts:
   (`myparcelle-ci-wsl-warm`, 3 minutes after boot, then hourly, which is also
   the retry after a failed fetch) runs `ci-burst warm --auto`, which does
   nothing while the operator hold is set or the pool is off and checks the
-  Windows disk reserve first; `sudo ci-burst warm` fetches regardless.
+  Windows disk reserve first. `sudo ci-burst warm` fetches regardless: with the
+  pool on, as it stands; with the pool **off** (a fresh machine after its
+  attestation, with or without the operator hold), see *Preparing a cold warm
+  set* below.
   When a fetch leaves an entry missing, `ci-burst status` adds a line to
   stderr, `Warm set: INCOMPLETE n/m at ..., jobs download: ...` (the single
   stdout line machine readers parse is unchanged; `<warm dir>/.status` holds the
@@ -828,6 +831,38 @@ rehearsal (`checks/fleet/wsl-ci-rehearsal.nix`, run by manual dispatch)
 fails when a warm job downloads more than 25 MB on the NAT gateway's wire,
 which also turns a drifted pin into a red run; the same job without the warm
 set downloads several hundred MB.
+
+**Preparing a cold warm set (pool off).** The pool's packet cutoff drops the
+fetch UID, so a cold set cannot be fetched after the attestation has restored
+it. With the pool off, `sudo ci-burst warm` takes the attestation's own
+admission instead, and only once the isolation receipt for the installed host
+policy exists (`sudo ci-burst attest` first; otherwise it refuses and the
+network stays cut). Under it:
+
+- the pool must be off with no slot; the activation, control and attestation
+  locks are held, so nothing starts, applies or attests meanwhile. Nothing is
+  enabled, registered or started, and the isolation receipt is not touched;
+- the operator hold stays as it is. A hold that was not set is taken for the
+  run and released at its end, only if unchanged;
+- the cutoff is lifted for the fetch and restored on every exit path, before
+  the result is printed; a start after it is never cut by it;
+- an explicit stop (`sudo ci-burst off`, `off --hold`) cuts the pool first, and
+  the fetch ends within a second or two; the interrupted run records
+  `INCOMPLETE interrupted` and claims nothing. A signal to the command does the
+  same. A second preparation, or the timer, holding the warm lock makes it
+  refuse (`nothing was verified`), never succeed;
+- there is no new remote authority: the fetch is the same restricted UID under
+  the same bandwidth ceiling and destination denies, with the pinned digests
+  and (for the private image) the read-only credential.
+
+Its result is `PASS: the warm set is present and verified` only when every
+current pin verified. It is the warm set's own line (and `<warm dir>/.status`),
+never an attestation result: `ci-burst status` still reports the attestation as
+it was. `checks/fleet/wsl-ci-warm-admission-test.sh` proves a cold fetch from an
+authenticated registry under the hold, an already-present set verified without
+a fetch, and refusals for an unattested host, a running pool, a refused
+credential, a held warm lock, a stop and a signal, each with the cutoff
+restored.
 
 **Warm set credential (the warm image is private).** The host pulls
 `ghcr.io/tyrode-dev/myparcelle-ci-warm` with a read-only registry credential

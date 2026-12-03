@@ -9,6 +9,7 @@
 #     is gone is never loaded (the slot continues without it), a file that
 #     changes after its check fails the slot, and a poisoned cache is refused
 #     by digest before a byte reaches an engine;
+#   - a fetch that finds the warm lock held verifies nothing and is not a success;
 #   - the fetch (ci-burst warm) leaves no partial archive, reports every entry
 #     it could not get, keeps the rest, and prunes archives no pin names.
 # Usage: wsl-ci-warm-test.sh SLOTS_LIB IMAGES_PY FAKE_DOCKER_PY
@@ -140,7 +141,7 @@ run() {
   cp "$root/layers" "$root/fake/layers"
   status=0
   WSL_CI_SERVICE_IMAGES=$service_ref WSL_CI_WARM_IMAGE=$warm_ref FAKE_STATE=$root/fake PATH=$root/bin:$PATH \
-    bash -euo pipefail -c "$(declare -f harness slot_warm grow_after_check fetch_failing prune); \
+    bash -euo pipefail -c "$(declare -f harness slot_warm grow_after_check fetch_failing prune contended); \
       $(declare -p prefix store_dir images_root warm_root slots_lib images_py junk service_pin warm_pin); harness $1" \
     >"$root/out" 2>&1 || status=$?
 }
@@ -270,3 +271,25 @@ prune() {
 run prune
 [[ $status == 0 ]] || die 'the fetch kept an archive no pin names'
 printf '%s\n' 'PASS: the fetch prunes archives no pin names'
+
+# 7. Another fetch holds the lock: nothing is verified, so there is no result. Not a
+# success, no status written, nothing fetched, nothing pruned, even though every archive
+# is intact (a success here would publish a warm PASS nobody verified).
+reset
+printf 'ok 2/2 at stale\n' >"$warm_root/.status"
+mkdir -p "$junk/blobs"
+contended() {
+  local result=0
+  ensure_warm fetch || result=$?
+  [[ $result == 75 ]]
+  [[ -e $junk ]]
+}
+exec 7>"$warm_root/.lock"
+flock -n 7 || die 'the test could not take the warm lock'
+run contended
+exec 7>&-
+[[ $status == 0 ]] || die 'a fetch under a held warm lock reported success or did something'
+grep -q 'nothing was verified' "$root/out" || die 'the held lock was not reported'
+no_network
+[[ $(<"$warm_root/.status") == 'ok 2/2 at stale' ]] || die 'a contended fetch rewrote the warm status'
+printf '%s\n' 'PASS: a fetch under a held warm lock verifies nothing and is never a success'

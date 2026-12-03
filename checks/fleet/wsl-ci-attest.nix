@@ -223,7 +223,7 @@ pkgs.runCommand "check-wsl-ci-attest"
     grep -Fx '  ensure_images offline' run-slot-images
     grep -Fx '  ensure_warm offline || :' run-slot-images
     test "$(wc -l < run-slot-images)" = 2
-    grep -Fx '    ensure_warm fetch' ${../../modules/nixos/myparcelle-ci-wsl-control.sh}
+    grep -Fx '  (ensure_warm fetch) 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- </dev/null &' ${../../modules/nixos/myparcelle-ci-wsl-control.sh}
     test "$(grep -c 'ensure_warm fetch' ${../../modules/nixos/myparcelle-ci-wsl-control.sh})" = 1
     echo 'PASS: a CI slot loads images offline only and does not restart on an unusable archive'
     # The warm set: loading, refusal of a tampered archive, the fetch. On the
@@ -237,6 +237,12 @@ pkgs.runCommand "check-wsl-ci-attest"
     # The authenticated pull of the private warm image, against a real
     # authenticated registry on loopback with the real skopeo.
     bash ${./wsl-ci-auth-test.sh} ${../../modules/nixos/myparcelle-ci-wsl-slots.sh} \
+      ${../../modules/nixos/myparcelle-ci-wsl-images.py} ${pkgs.lib.getExe pkgs.distribution} \
+      ${pkgs.apacheHttpd}/bin/htpasswd ${pkgs.lib.getExe pkgs.skopeo}
+    # Preparing a cold warm set with the pool off: the controller's own admission
+    # functions against the same authenticated registry and the real skopeo.
+    bash ${./wsl-ci-warm-admission-test.sh} ${../../modules/nixos/myparcelle-ci-wsl-control.sh} \
+      ${../../modules/nixos/myparcelle-ci-wsl-hold.sh} ${../../modules/nixos/myparcelle-ci-wsl-slots.sh} \
       ${../../modules/nixos/myparcelle-ci-wsl-images.py} ${pkgs.lib.getExe pkgs.distribution} \
       ${pkgs.apacheHttpd}/bin/htpasswd ${pkgs.lib.getExe pkgs.skopeo}
     python3 ${./wsl-ci-rehearsal-scan-test.py} ${./wsl-ci-rehearsal-scan.py} ${./wsl-ci-rehearsal-jobs.sh}

@@ -30,8 +30,9 @@ if [[ ${1:-} == auth || -z $root || ! -x $guard || ! -x @bunbin@/bun ]]; then
   exec "$real" "$@"
 fi
 
-# Which repository the call is about: -R/--repo (last one wins), else GH_REPO,
-# else the repository of an API path, else the working directory's origin.
+# Which repository the call is about: -R/--repo (last one wins), else the
+# repository of an API path, else GH_REPO, else one named among the leading
+# words, else the working directory's origin.
 target=tyrode-dev/myparcelle
 normal() {
   local value=${1,,}
@@ -58,8 +59,18 @@ if [[ ${args[0]:-} == api || ${args[1]:-} == api ]]; then
   done
 fi
 repo=${named:-}
-[[ -z $repo && -n ${GH_REPO:-} ]] && repo=$(normal "$GH_REPO")
 [[ -z $repo ]] && repo=$api
+[[ -z $repo && -n ${GH_REPO:-} ]] && repo=$(normal "$GH_REPO")
+if [[ -z $repo ]]; then
+  # A repository or URL given as one of the leading words (`gh repo view o/r`, `gh pr view <url>`).
+  for ((i = 0; i < ${#args[@]} && i < 4; i++)); do
+    [[ ${args[i]} == -* ]] && break
+    lower=${args[i],,}
+    if [[ $lower == "$target" || $lower == https://github.com/$target || $lower == https://github.com/$target/* || $lower == https://api.github.com/repos/$target || $lower == https://api.github.com/repos/$target/* ]]; then
+      repo=$target
+    fi
+  done
+fi
 if [[ -z $repo ]]; then
   # No repository named: gh uses the working directory's.
   remote=$(@git@ remote get-url origin 2>/dev/null) || remote=

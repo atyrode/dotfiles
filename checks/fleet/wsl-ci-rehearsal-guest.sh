@@ -3,7 +3,7 @@
 # registry/network fault injection, slots that never contact GitHub, and a
 # shell in a real slot engine. Never installed on a real machine.
 # Assigned by the Nix wrapper.
-: "${store_dir:?}" "${slot_bytes:?}" "${control_bytes:?}" "${images_py:?}" "${engine_stop_py:?}" "${runner_image:?}"
+: "${store_dir:?}" "${slot_bytes:?}" "${control_bytes:?}" "${slots_lib:?}" "${engine_stop_py:?}"
 image=$store_dir/jobs.img
 fault_table=wsl_rehearsal_fault
 
@@ -44,7 +44,8 @@ case ${1:-} in
     offset=$((control_bytes + (slot - 1) * slot_bytes))
     exec 9>/run/myparcelle-ci-wsl/storage-lock
     flock 9
-    if losetup --list --noheadings --output OFFSET --associated "$image" | grep -qx " *$offset"; then
+    offsets=$(losetup --list --noheadings --output OFFSET --associated "$image")
+    if grep -qx " *$offset" <<<"$offsets"; then
       echo "slot $slot slice is still attached; not releasing" >&2
       exit 1
     fi
@@ -89,22 +90,33 @@ case ${1:-} in
     job "$2"
     ;;
   slot-engine)
-    # Load the pinned runner into the admitted slot's real rootless engine.
+    # Use the admitted slot's sealed template; bandwidth and stop-load both
+    # exercise its real engine without reloading the runner archive.
     slot=${2:?}
     [[ $slot =~ ^[1-3]$ ]]
-    engine=myparcelle-ci-wsl-engine@$slot.service
-    host=unix:///run/myparcelle-ci-wsl-engine-$slot/docker.sock
+    prefix=myparcelle-ci-wsl
+    runtime=/run/$prefix
+    engine=$prefix-engine@$slot.service
+    host=unix:///run/$prefix-engine-$slot/docker.sock
+    # Pin the receipt to this engine before another builder can publish.
+    exec 9>"$runtime/template.lock"
+    flock -s 9
+    {
+      read -r _
+      read -r runner_image_identity
+    } <"$runtime/template"
+    # shellcheck disable=SC1090 # The Nix wrapper supplies the installed slot library.
+    source "$slots_lib"
+    fail() {
+      echo "slot-engine: $*" >&2
+      exit 1
+    }
     systemctl start "$engine"
     for _ in {1..60}; do
       if docker --host "$host" info >/dev/null 2>&1; then break; fi
       sleep 1
     done
-    pin=${runner_image#*@}
-    python3 "$images_py" stream "$store_dir/images/${pin#sha256:}" "$pin" | docker --host "$host" load --quiet >/dev/null ||
-      {
-        echo "slot-engine: loading the runner image into slot $slot failed" >&2
-        exit 1
-      }
+    inspect_image "$runner_image_identity" slot_docker "$slot" >"$runtime/bandwidth-runner-$slot"
     # The job network, as the attestation's own containers use it.
     docker --host "$host" network create --ipv6=false work >/dev/null
     ;;
@@ -168,17 +180,7 @@ case ${1:-} in
     slot=${2:?}
     [[ $slot =~ ^[1-3]$ ]]
     host=unix:///run/myparcelle-ci-wsl-engine-$slot/docker.sock
-    if ! images=$(docker --host "$host" image ls -aq --no-trunc 2>&1); then
-      echo "slot-run: cannot list images of slot $slot: $images" >&2
-      journalctl -u "myparcelle-ci-wsl-engine@$slot.service" --no-pager -n 20 >&2 || :
-      exit 1
-    fi
-    image=${images%%$'\n'*}
-    if [[ -z $image ]]; then
-      echo "slot-run: the slot $slot engine holds no image" >&2
-      docker --host "$host" image ls -a >&2
-      exit 1
-    fi
+    image=$(<"/run/myparcelle-ci-wsl/bandwidth-runner-$slot")
     status=0
     args=()
     if [[ $1 == stop-load ]]; then args=(--cidfile "/tmp/stop.load.$slot.cid"); fi

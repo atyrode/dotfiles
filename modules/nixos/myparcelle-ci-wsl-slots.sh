@@ -7,13 +7,64 @@ slot_unit() { printf '%s-slot@%s.service' "$prefix" "$1"; }
 engine_unit() { printf '%s-engine@%s.service' "$prefix" "$1"; }
 slice_unit() { printf '%s-slice@%s.service' "$prefix" "$1"; }
 stop_engine() { systemctl stop "$(engine_unit "$1")" "$(slice_unit "$1")"; }
+
+# systemctl stop can succeed even when a unit's stop command failed.
+# Verify the recursive engine cgroup before touching its storage.
+engine_teardown() {
+  local slot=$1 socket=/run/$prefix-engine-$1/docker.sock rc=0
+  if [[ $slot == template ]]; then
+    socket=$runtime/engine-template/docker.sock
+  fi
+  python3 "$WSL_CI_ENGINE_STOP" "$(engine_unit "$slot")" || rc=$?
+  case $rc in
+    0) ;;
+    1)
+      printf 'slot %s engine still has live resources; retry off\n' "$slot" >&2
+      return 1
+      ;;
+    *)
+      printf 'cannot verify teardown of slot %s engine; retry off\n' "$slot" >&2
+      return 2
+      ;;
+  esac
+  if [[ -S $socket ]]; then
+    printf 'slot %s Docker socket remains; retry off\n' "$slot" >&2
+    return 1
+  fi
+}
+
+storage_clean() {
+  local observed
+  observed=$("$storage" inspect "$1") || return 2
+  case "$observed" in
+    clean) return 0 ;;
+    residue) return 1 ;;
+    *) return 2 ;;
+  esac
+}
+
+# An already inactive slice has no ExecStopPost to run. The same storage
+# helper can reclaim just its devices and waits for lazy detach under lock.
+finish_engine_stop() {
+  local slot=$1 rc=0
+  engine_teardown "$slot" || fail "slot $slot teardown unconfirmed; retry off"
+  storage_clean "$slot" || rc=$?
+  case $rc in
+    0) return 0 ;;
+    1) "$storage" stop "$slot" || fail "could not clear slot $slot storage; retry off" ;;
+    *) fail "cannot inspect slot $slot storage; retry off" ;;
+  esac
+  storage_clean "$slot" || fail "slot $slot storage teardown unconfirmed; retry off"
+}
+
 slot_docker() {
-  local slot=$1
+  local socket=/run/$prefix-engine-$1/docker.sock
+  if [[ $1 == template ]]; then socket=$runtime/engine-template/docker.sock; fi
   shift
   if [[ -n ${slot_docker_timeout:-} ]]; then
-    timeout "$slot_docker_timeout" docker --host "unix:///run/$prefix-engine-$slot/docker.sock" "$@"
+    timeout "$slot_docker_timeout" docker --host "unix://$socket" "$@"
   else
-    docker --host "unix:///run/$prefix-engine-$slot/docker.sock" "$@"
+    docker --host "unix://$socket" "$@"
   fi
 }
 stamp() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >&2; }
@@ -253,11 +304,17 @@ ensure_images() {
 # that engine assigned. A containerd store names the manifest, a legacy store
 # the config; both must carry exactly the pinned config's layers.
 load_image() {
-  local pin=$1 identity=$2 manifest config diff_ids id state layers
+  local pin=$1 identity=$2
   shift 2
-  read -r manifest config diff_ids <<<"$identity"
   python3 "$WSL_CI_IMAGES" stream "$(image_archive "$pin")" "$pin" | "$@" load --quiet >/dev/null ||
-    fail "could not load the verified archive for $manifest"
+    fail "could not load the verified archive for $pin"
+  inspect_image "$identity" "$@"
+}
+
+inspect_image() {
+  local identity=$1 manifest config diff_ids id state layers
+  shift
+  read -r manifest config diff_ids <<<"$identity"
   # stdin from /dev/null: "$@" may be `docker exec -i`, which would otherwise
   # read the operator's terminal from the probe's background process group
   # (under `timeout`) and be stopped by SIGTTIN.
@@ -274,25 +331,149 @@ load_image() {
 
 # --- Engines --------------------------------------------------------------
 
-# Usage: start_engine SLOT [images|bare]. "images" loads both pinned images
-# from the archive (ensure_images must have run) and sets runner_id/dind_id.
+# Only the template builder imports images. A job checks the immutable IDs
+# and layers in its fresh snapshot against the builder's root-only receipt.
 start_engine() {
-  local slot=$1 mode=${2:-images} present
+  local slot=$1 present warm_id
+  local -a outer_ids
   systemctl start "$(engine_unit "$slot")"
   for _ in {1..60}; do
     if slot_docker "$slot" info --format '{{json .SecurityOptions}}' 2>/dev/null |
       jq -e 'index("name=rootless") != null' >/dev/null; then
-      [[ $mode == images ]] || return 0
-      runner_id=$(load_image "${runner_image#*@}" "$runner_image_identity" slot_docker "$slot")
-      dind_id=$(load_image "${dind_image#*@}" "$dind_image_identity" slot_docker "$slot")
-      present=$(slot_docker "$slot" image ls -aq --no-trunc | sort -u | tr '\n' ' ')
-      [[ $present == "$(printf '%s\n' "$runner_id" "$dind_id" | sort -u | tr '\n' ' ')" ]] ||
-        fail "slot $slot engine holds images other than the two pinned ones"
+      if [[ $slot == template ]]; then
+        runner_id=$(load_image "${runner_image#*@}" "$runner_image_identity" slot_docker "$slot")
+        dind_id=$(load_image "${dind_image#*@}" "$dind_image_identity" slot_docker "$slot")
+      else
+        runner_id=$(inspect_image "$runner_image_identity" slot_docker "$slot")
+        dind_id=$(inspect_image "$dind_image_identity" slot_docker "$slot")
+      fi
+      outer_ids=("$runner_id" "$dind_id")
+      warm_bun_cache=no
+      if [[ $slot != template && -n ${WSL_CI_WARM_IMAGE:-} && -n ${warm_identity[$WSL_CI_WARM_IMAGE]:-} ]]; then
+        warm_id=$(inspect_image "${warm_identity[$WSL_CI_WARM_IMAGE]}" slot_docker "$slot")
+        [[ $(slot_docker "$slot" inspect --format '{{.Image}}' warm) == "$warm_id" ]] ||
+          fail 'warm container does not use the verified image'
+        outer_ids+=("$warm_id")
+        warm_bun_cache=yes
+      fi
+      present=$(slot_docker "$slot" image ls -aq --no-trunc | sort -u)
+      [[ $present == "$(printf '%s\n' "${outer_ids[@]}" | sort -u)" ]] ||
+        fail "slot $slot engine holds unexpected images"
       return 0
     fi
     sleep 1
   done
   fail 'rootless Docker did not become ready'
+}
+
+template_inputs() {
+  local entry dir
+  printf '%s\n' "$runner_image" "$dind_image" "$storage" "$WSL_CI_SLOTS" "$WSL_CI_IMAGES" "$(command -v docker)" \
+    "${WSL_CI_SERVICE_IMAGES:-}" "${WSL_CI_WARM_IMAGE:-}"
+  # A fetch installs (or repairs) an archive with rename. Check only its
+  # directory identity; hashing gigabytes belongs to the build, not a job.
+  while IFS= read -r entry; do
+    [[ -n $entry ]] || continue
+    dir=$warm_root/${entry#*@sha256:}
+    if [[ -d $dir ]]; then TZ=UTC stat -c '%n %i %z' -- "$dir"; fi
+  done <<<"${WSL_CI_SERVICE_IMAGES:-}"$'\n'"${WSL_CI_WARM_IMAGE:-}"
+}
+
+# The receipt lives in /run so a new boot always builds a new filesystem.
+# Hold the lock through opening the snapshot; after that its origin loop
+# pins the inode, including while a later template replaces the pathname.
+template_is_current() {
+  local saved
+  template_key=$(template_inputs | sha256sum | cut -d ' ' -f 1) || fail 'cannot identify the configured template inputs'
+  [[ -f $store_dir/template.img && -f $runtime/template ]] &&
+    read -r saved <"$runtime/template" && [[ $saved == "$template_key" ]]
+}
+
+open_template() {
+  local entry row
+  local -a receipt=()
+  exec {template_lock}>"$runtime/template.lock"
+  flock -s "$template_lock"
+  if ! template_is_current; then
+    flock -x "$template_lock"
+    # Another slot may have published while the shared lock was upgraded.
+    if ! template_is_current; then build_template "$1"; fi
+  fi
+  mapfile -t receipt <"$runtime/template"
+  runner_image_identity=${receipt[1]}
+  dind_image_identity=${receipt[2]}
+  declare -gA warm_identity=()
+  for row in "${receipt[@]:3}"; do
+    entry=${row%% *}
+    warm_identity[$entry]=${row#* }
+  done
+}
+
+close_template() {
+  flock -u "$template_lock"
+  exec {template_lock}>&-
+}
+
+# An interrupted builder owns only this staging instance, never a job or
+# the published inode. Free its blocks before checking room to retry.
+stop_staging() {
+  stop_engine template || fail 'could not stop template builder'
+  finish_engine_stop template
+}
+
+discard_staging() {
+  stop_staging
+  rm -f -- "$store_dir/template.next"
+}
+
+build_template() (
+  local entry
+  discard_staging
+  check_disk_reserve "$(($1 + 1))"
+  (($(df -k --output=avail "$store_dir" | tail -n 1) >= reserve_kib + slot_kib)) ||
+    fail 'insufficient guest disk for a new template above the reserve'
+  ensure_images offline
+  trap discard_staging EXIT
+  start_engine template
+  if [[ -n ${WSL_CI_SERVICE_IMAGES:-}${WSL_CI_WARM_IMAGE:-} ]]; then
+    ensure_warm offline || :
+    if ((${#warm_identity[@]})); then
+      start_dind template
+      warm_load template
+      # Seal only the verified images/cache and their data volumes. A job
+      # creates its own DinD process, socket and network in the snapshot.
+      slot_docker template stop dind >/dev/null
+      slot_docker template rm -v dind >/dev/null
+      slot_docker template volume rm socket >/dev/null
+      slot_docker template network rm work >/dev/null
+    fi
+  fi
+  stop_staging
+  rm -f -- "$runtime/template"
+  "$storage" publish template
+  trap - EXIT
+  printf '%s\n' "$template_key" "$runner_image_identity" "$dind_image_identity" >"$runtime/template.next"
+  for entry in "${!warm_identity[@]}"; do
+    printf '%s %s\n' "$entry" "${warm_identity[$entry]}" >>"$runtime/template.next"
+  done
+  mv -T -- "$runtime/template.next" "$runtime/template"
+  stamp 'TEMPLATE: sealed verified images'
+)
+
+# A freshly started DinD must contain exactly the service images seeded
+# into its template. Verify their IDs, layers and job-facing tag aliases.
+check_nested_images() {
+  local slot=$1 entry name id present
+  local -a docker=(slot_docker "$slot" exec dind docker --host unix:///var/run/engine/docker.sock) ids=()
+  for entry in "${!warm_identity[@]}"; do
+    [[ $entry != "${WSL_CI_WARM_IMAGE:-}" ]] || continue
+    id=$(inspect_image "${warm_identity[$entry]}" "${docker[@]}")
+    name=$(python3 "$WSL_CI_IMAGES" tag "$entry")
+    [[ $("${docker[@]}" image inspect --format '{{.Id}}' "$name") == "$id" ]] || fail "wrong DinD image for $name"
+    ids+=("$id")
+  done
+  present=$("${docker[@]}" image ls -aq --no-trunc | sort -u)
+  [[ $present == "$(printf '%s\n' "${ids[@]}" | sort -u)" ]] || fail 'fresh DinD holds unexpected images'
 }
 
 start_dind() {
@@ -312,6 +493,7 @@ start_dind() {
   # entire budget. Wait for the nested socket before registering anything.
   for _ in {1..30}; do
     if slot_docker "$slot" exec dind docker --host unix:///var/run/engine/docker.sock info >/dev/null 2>&1; then
+      if [[ $slot != template ]]; then check_nested_images "$slot"; fi
       return
     fi
     [[ $(slot_docker "$slot" inspect --format '{{.State.Running}}' dind) == true ]] || break
@@ -324,11 +506,10 @@ start_dind() {
 # --- Warm set -------------------------------------------------------------
 # What a fresh slot would otherwise download for every job. All of it is
 # pinned images, so it rides the same verified archive as the runner image:
-# fetched once by the host with skopeo, root-only, re-verified against its
-# Nix-pinned digest before every use, never touched by a job, and put into the
-# slot's own engine before the job's runner exists:
+# fetched by the host with skopeo, root-only, verified against its Nix pin
+# when the template is prepared, and seen by jobs only through a snapshot:
 #   - service images (PostgreSQL, the mail catcher, BuildKit): loaded into the
-#     slot's DinD and tagged with the name a job asks for, so the job's own
+#     template's DinD and tagged with the name a job asks for, so the job's own
 #     `docker pull` finds the same image ID and transfers only manifests;
 #   - the warm image the project publishes from main (WSL_CI_WARM_IMAGE): the
 #     Bun package cache of its lockfile and the Bun binary its .bun-version
@@ -348,7 +529,7 @@ warm_bun_cache=no
 # Usage: ensure_warm fetch|offline. Sets warm_identity (reference -> "manifest
 # config diff_ids") for every pinned warm image whose archive verifies. Only
 # `fetch` (the ci-burst warm unit) contacts a registry, once, serialized by a
-# lock; a slot (offline) never does and skips what is missing. Returns 1 when
+# lock; the offline template builder skips what is missing. Returns 1 when
 # a pinned image is unavailable, and 75 without verifying anything when another
 # fetch holds the lock.
 ensure_warm() {
@@ -489,7 +670,7 @@ verify_slot_clean() {
 }
 
 verify_worker_resources() {
-  local slot=$1 unit cgroup quota period source offset backing engine_pid dind_pid worker_pid pid path root
+  local slot=$1 unit cgroup quota period source origin cow start size target mode rest engine_pid dind_pid worker_pid pid path root
   unit=$(engine_unit "$slot")
   cgroup=$(systemctl show -p ControlGroup --value "$unit")
   [[ -n $cgroup && -d /sys/fs/cgroup$cgroup ]] || fail 'engine cgroup missing'
@@ -506,6 +687,18 @@ verify_worker_resources() {
   [[ $engine_pid =~ ^[1-9][0-9]*$ ]] || fail 'engine PID is missing'
   [[ $(awk '$1 == "Max" && $2 == "core" && $3 == "file" && $4 == "size" {print $5, $6}' "/proc/$engine_pid/limits") == '0 0' ]] ||
     fail 'engine effective core limits mismatch'
+  source=$(findmnt --mountpoint "/var/lib/$prefix-engine-$slot" --raw --noheadings --output MAJ:MIN)
+  [[ $(<"/sys/dev/block/$source/dm/name") == "$prefix-snapshot-$slot" ]] || fail 'wrong snapshot mounted'
+  read -r start size target origin cow mode rest < <(dmsetup table "$prefix-snapshot-$slot")
+  [[ $start == 0 && $size == "$((slot_kib * 2))" && $target == snapshot && $mode == N && -n $rest ]] ||
+    fail 'expected a transient snapshot covering the whole slot'
+  [[ $(<"/sys/dev/block/$origin/ro") == 1 && $(<"/sys/dev/block/$origin/loop/backing_file") == "$store_dir/template.img" &&
+  $(<"/sys/dev/block/$origin/loop/offset") == 0 && $(<"/sys/dev/block/$cow/loop/backing_file") == "$store" &&
+  $(<"/sys/dev/block/$cow/loop/offset") == "$(((control_kib + (slot - 1) * slot_kib) * 1024))" &&
+  $(<"/sys/dev/block/$cow/size") == "$size" ]] || fail "slot $slot has the wrong origin or copy-on-write extent"
+  printf 'HOST: slot %d loop direct I/O origin=%s cow=%s\n' "$slot" \
+    "$(<"/sys/dev/block/$origin/loop/dio")" "$(<"/sys/dev/block/$cow/loop/dio")"
+  origin=$(readlink -f "/sys/dev/block/$origin")
   dind_pid=$(slot_docker "$slot" inspect --format '{{.State.Pid}}' dind)
   worker_pid=$(slot_docker "$slot" inspect --format '{{.State.Pid}}' verifier)
   for pid in "$engine_pid" "$dind_pid" "$worker_pid"; do
@@ -514,19 +707,15 @@ verify_worker_resources() {
     [[ $path == "$cgroup" || $path == "$cgroup/"* ]] || fail 'worker escaped the capped engine cgroup'
     root=/proc/$pid/root
     for path in /mnt/c /mnt/d /usr/lib/wsl/drivers /run/WSL /run/systemd/journal/socket /run/dbus/system_bus_socket \
-      /run/wrappers/bin/pkexec /home/alex "$token_file" "$images_root" "${warm_root:-/var/lib/$prefix/warm}"; do
+      /dev/mapper/control "/dev/${origin##*/}" /run/wrappers/bin/pkexec \
+      /home/alex "$token_file" "$images_root" "$warm_root" "$store" "$store_dir/template.img" \
+      "$store_dir/engine-template" "$runtime/engine-template/docker.sock"; do
       [[ ! -e $root$path && ! -L $root$path ]] || fail "host path visible from PID $pid: $path"
     done
     if grep -Eq ' - (9p|drvfs|virtiofs) ' "/proc/$pid/mountinfo"; then
       fail "Windows mount visible from PID $pid"
     fi
   done
-  source=$(findmnt --mountpoint "/var/lib/$prefix-engine-$slot" --noheadings --output SOURCE)
-  [[ $source =~ ^/dev/loop[0-9]+$ && $(blockdev --getsize64 "$source") == "$((slot_kib * 1024))" ]] ||
-    fail 'worker storage is not a fixed-size loop slice'
-  read -r offset backing < <(losetup --list --noheadings --output OFFSET,BACK-FILE "$source")
-  [[ $offset == "$(((control_kib + (slot - 1) * slot_kib) * 1024))" && $backing == "$store" ]] ||
-    fail "slot $slot is mounted at the wrong backing file or offset"
   printf '%s\n' 'PASS: effective CPU, task, memory and no-swap limits, mount boundary and fixed slice'
 }
 
@@ -556,7 +745,7 @@ verify_core_suppression() {
 
 # --- Three-slot attestation -----------------------------------------------
 # Two phases. Phase 1 prepares every unproven slot at once: a fresh engine,
-# both archives loaded, the nested engine, the verifier container and its
+# both image identities checked, the nested engine, the verifier container and its
 # resource checks. Nothing in it sends a canary packet, so concurrent slots
 # cannot confuse one another's verdicts. Phase 2 probes the slots one after
 # another (canary traffic, crash suppression, clean restart): the slots share
@@ -645,26 +834,19 @@ tag_slot_output() {
 # Phase 1 of one slot. Runs in its own process; hands the image IDs the
 # engines assigned to phase 2 through a file in the control filesystem.
 prepare_slot() {
-  local slot=$1 image outer_layers nested_layers config_layers
+  local slot=$1 image
   rm -f -- "$state/attest-prep-$slot"
-  printf 'PHASE: slot %d start fresh engine and load pinned images from the verified archive\n' "$slot"
-  start_engine "$slot" images
+  printf 'PHASE: slot %d start fresh snapshot and check pinned images\n' "$slot"
+  start_engine "$slot"
   start_dind "$slot"
   # Preserve Docker State for diagnostics if init unexpectedly exits.
   slot_docker "$slot" run --pull never --detach --name verifier --network container:dind --user 1001:1001 \
     --volume socket:/var/run/engine --volume work:/home/runner/_work \
     --entrypoint sleep "$runner_id" infinity
-  outer_layers=$(slot_docker "$slot" image inspect --format '{{json .RootFS.Layers}}' "$runner_id")
-  read -r _ _ config_layers <<<"$runner_image_identity"
-  [[ $outer_layers == "$config_layers" ]] || fail 'runner layers differ from the pinned config'
-  image=$(slot_docker "$slot" exec dind docker --host unix:///var/run/engine/docker.sock image ls -aq)
-  [[ -z $image ]] || fail 'fresh DinD unexpectedly contains images'
   printf 'PHASE: slot %d seed fresh DinD from the verified archive\n' "$slot"
   image=$(load_image "${runner_image#*@}" "$runner_image_identity" \
     slot_docker "$slot" exec -i dind docker --host unix:///var/run/engine/docker.sock)
-  nested_layers=$(slot_docker "$slot" exec dind docker --host unix:///var/run/engine/docker.sock image ls -aq --no-trunc)
-  [[ $nested_layers == "$image" ]] || fail 'expected exactly one seeded DinD image'
-  printf 'PASS: slot %d seeded verified image into empty DinD\n' "$slot"
+  printf 'PASS: slot %d seeded verified image into fresh DinD\n' "$slot"
   verify_worker_resources "$slot"
   [[ $(container_process "$slot" verifier sleep) == present ]] ||
     fail 'cannot find the verifier process in its real host cgroup'
@@ -674,7 +856,7 @@ prepare_slot() {
 
 # Phase 2 of one slot: the canary probes and the teardown checks.
 probe_slot() {
-  local slot=$1 runner_id image leftovers
+  local slot=$1 runner_id image leftovers recycle
   shift
   [[ -s $state/attest-prep-$slot ]] || fail "slot $slot was not prepared"
   read -r runner_id image <"$state/attest-prep-$slot"
@@ -691,18 +873,29 @@ probe_slot() {
   printf 'PASS: slot %d privileged DinD TCP and UDP did not reach the listeners\n' "$slot"
   printf 'PHASE: slot %d crash suppression and clean restart\n' "$slot"
   verify_core_suppression "$slot" "$image"
-  slot_docker "$slot" exec verifier sh -c 'echo canary > /home/runner/_work/.isolation-sentinel'
+  slot_docker "$slot" exec verifier sh -ec \
+    'echo canary > /home/runner/_work/.isolation-sentinel; test -s /home/runner/_work/.isolation-sentinel'
+  recycle=$SECONDS
   stop_engine "$slot"
   ! mountpoint --quiet "/var/lib/$prefix-engine-$slot" || fail 'first worker slice remained mounted'
-  # The restart loads nothing: an engine on a reformatted slice must hold no
-  # volume, container or image at all, including the two just loaded.
-  start_engine "$slot" bare
-  leftovers=$(
-    slot_docker "$slot" volume ls -q
-    slot_docker "$slot" ps -aq
-    slot_docker "$slot" image ls -aq
-  )
-  [[ -z $leftovers ]] || fail 'restarted engine retained volumes, containers or images'
+  start_engine "$slot"
+  leftovers=$(slot_docker "$slot" volume ls -q | sort)
+  if [[ -n ${!warm_identity[*]} ]]; then
+    [[ $leftovers == $'data\nwork' ]] || fail 'restarted engine retained unexpected volumes'
+  else
+    [[ -z $leftovers ]] || fail 'restarted engine retained volumes'
+  fi
+  leftovers=$(slot_docker "$slot" ps -a --format '{{.Names}}')
+  if [[ $warm_bun_cache == yes ]]; then
+    [[ $leftovers == warm ]] || fail 'restarted engine retained unexpected containers'
+  else
+    [[ -z $leftovers ]] || fail 'restarted engine retained containers'
+  fi
+  start_dind "$slot"
+  printf 'METRIC: slot %d recycle_seconds=%d\n' "$slot" "$((SECONDS - recycle))"
+  slot_docker "$slot" run --rm --pull never --network none --user 1001:1001 \
+    --volume work:/home/runner/_work --entrypoint sh "$runner_id" \
+    -ec 'test ! -e /home/runner/_work/.isolation-sentinel' || fail 'prior job write survived into a fresh snapshot'
   stop_engine "$slot"
   ! mountpoint --quiet "/var/lib/$prefix-engine-$slot" || fail 'restarted worker slice remained mounted'
   printf 'PASS: slot %d fresh restart has no prior worker data\n' "$slot"

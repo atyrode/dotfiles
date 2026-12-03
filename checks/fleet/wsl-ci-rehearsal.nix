@@ -258,11 +258,11 @@ pkgs.testers.runNixOSTest {
           # dev-01's earlyoom kills the largest process; hand freed guest
           # pages back so qemu's RSS tracks the guest's real use.
           qemu.options = [ "-device virtio-balloon-pci,free-page-reporting=on" ];
-          # The fixed store needs 15 GiB native reserve plus three 16 GiB
-          # slices free. Sparse qcow2; discard returns released slots.
+          # Three 16 GiB COW extents, a sealed origin and its replacement
+          # must fit above the disk reserve. Only written qcow2 blocks cost host space.
           emptyDiskImages = [
             {
-              size = 72 * 1024;
+              size = 100 * 1024;
               driveConfig.driveExtraOpts = {
                 discard = "unmap";
                 detect-zeroes = "unmap";
@@ -293,6 +293,7 @@ pkgs.testers.runNixOSTest {
         boot.kernelModules = [
           "tun"
           "loop"
+          "dm_snapshot"
           "overlay"
           "veth"
           "bridge"
@@ -524,7 +525,7 @@ pkgs.testers.runNixOSTest {
           for command in (
               "systemctl list-units 'myparcelle-ci-wsl*' --all --no-pager",
               "ps -eo pid,ppid,stat,etime,wchan:32,args --forest | grep -v ' \\[' | tail -n 120",
-              "losetup -l; findmnt -R /var/lib/myparcelle-ci-wsl; df -h",
+              "losetup -l; ${pkgs.lvm2.bin}/bin/dmsetup status; findmnt -R /var/lib/myparcelle-ci-wsl; df -h",
               "journalctl -b --no-pager -n 400 -u 'myparcelle-ci-wsl*'",
               "dmesg | grep -v drop_caches | tail -n 60",
           ):
@@ -593,6 +594,16 @@ pkgs.testers.runNixOSTest {
           results[name] = {"status": status, "wall": wall, "log": log}
           if expect_ok:
               assert status == 0 and OK in log, f"{name}: attestation did not pass (exit {status})"
+              # Each unproven slot must time the real stop -> new engine and
+              # DinD-ready path, then pass the work-volume sentinel check.
+              resumed = {int(n) for n in re.findall(r"RESUME: slot (\d+) already passed", log)}
+              slots = sorted({1, 2, 3} - resumed)
+              samples = re.findall(r"METRIC: slot (\d+) recycle_seconds=(\d+)\s*$", log, re.MULTILINE)
+              passes = re.findall(r"PASS: slot (\d+) fresh restart has no prior worker data\s*$", log, re.MULTILINE)
+              assert [int(n) for n, _ in samples] == slots == list(map(int, passes)), (name, slots, samples, passes)
+              direct = re.findall(r"HOST: slot (\d+) loop direct I/O origin=1 cow=1", log)
+              assert sorted(map(int, direct)) == slots, f"{name}: expected direct I/O for both loops in {slots}"
+              print(f"RECYCLE [{name}] stop to DinD ready (seconds): {dict(samples)}")
           return status, log
 
 
@@ -672,22 +683,57 @@ pkgs.testers.runNixOSTest {
 
 
       def scenario_cold():
-          attest("cold")
+          _, log = attest("cold")
+          assert log.count("TEMPLATE: sealed verified images") == 1, "cold: expected one sealed origin for three slots"
+          observed["origin"] = wsl.succeed(f"stat -c '%d:%i' {STORE}/template.img").strip()
 
 
       def scenario_warm():
-          attest("warm")
+          _, log = attest("warm")
+          if "origin" in observed:
+              assert "TEMPLATE: sealed verified images" not in log
+              assert wsl.succeed(f"stat -c '%d:%i' {STORE}/template.img").strip() == observed["origin"]
 
       def scenario_held():
           # The operator's starting state: attested before, then
           # `ci-burst off --hold` on the console, then attest --release-hold.
+          # An inactive slice unit will not run ExecStopPost again. Keep
+          # both its mount and the builder mount busy until each off retry.
+          prefix = "myparcelle-ci-wsl"
+          wsl.succeed(f"""set -eu
+              storage=$(systemctl show -p ExecStart --value {prefix}-store.service | grep -o 'path=[^ ;]*' | head -n 1 | cut -d = -f 2)
+              "$storage" start 1
+              test "$(systemctl show -p ActiveState --value {prefix}-slice@1.service)" = inactive
+              ${pkgs.lvm2.bin}/bin/dmsetup info {prefix}-snapshot-1
+              "$storage" start template
+              systemd-run --collect --unit=wsl-rehearsal-hold-slot --service-type=exec -p WorkingDirectory=/var/lib/{prefix}-engine-1 ${pkgs.coreutils}/bin/sleep infinity
+              systemd-run --collect --unit=wsl-rehearsal-hold-stage --service-type=exec -p WorkingDirectory={STORE}/engine-template ${pkgs.coreutils}/bin/sleep infinity
+              losetup --find --show --read-only --loop-ref rehearsal-diagnostic --offset ${toString controlBytes} --sizelimit ${toString slotBytes} {STORE}/jobs.img >/run/rehearsal-diagnostic-loop
+              rm {STORE}/template.next
+              test ! -e {STORE}/template.next
+              for tag in {prefix}-1-origin {prefix}-1-cow {prefix}-template-stage; do
+                  losetup --list --raw --noheadings --output REF | grep -Fx "$tag"
+              done""")
+          for holder, mount in (("slot", f"/var/lib/{prefix}-engine-1"), ("stage", f"{STORE}/engine-template")):
+              wsl.fail("ci-burst off")
+              wsl.succeed(f"test -e {STORE}/control/draining && test -e /run/atyrode-wsl-ci-enabled && mountpoint -q {mount}")
+              wsl.succeed(f"systemctl stop wsl-rehearsal-hold-{holder}")
           wsl.succeed(
               "runuser -l alex -c \"script -qec 'sudo ci-burst off --hold' /dev/null\" | tee /dev/stderr"
               " | grep -F 'Operator hold set'"
           )
+          wsl.fail(f"${pkgs.lvm2.bin}/bin/dmsetup info {prefix}-snapshot-1")
+          refs = wsl.succeed("losetup --list --raw --noheadings --output REF").splitlines()
+          assert not {f"{prefix}-1-origin", f"{prefix}-1-cow", f"{prefix}-template-stage"}.intersection(refs), refs
+          assert "rehearsal-diagnostic" in refs, "off detached a separately tagged read-only diagnostic loop"
+          wsl.succeed("losetup --detach \"$(cat /run/rehearsal-diagnostic-loop)\"")
+          print("PASS: retries recovered both busy mounts after their holders exited; an unrelated loop on the job extent was untouched")
           wsl.succeed("ci-burst status | grep -F 'operator hold=yes'")
           _, log = attest("held")
           assert "Operator hold released" in log, "held: the operator's hold was not released"
+          if "origin" in observed:
+              assert "TEMPLATE: sealed verified images" not in log
+              assert wsl.succeed(f"stat -c '%d:%i' {STORE}/template.img").strip() == observed["origin"]
           wsl.succeed("ci-burst status | grep -F 'operator hold=no'")
 
 
@@ -706,7 +752,7 @@ pkgs.testers.runNixOSTest {
           name = "slot2-fault"
           started = time.monotonic()
           start_attestation(name)
-          block_443_between(name, "PASS: slot 1 fresh restart", "FAIL: slot 2|PASS: slot 2 runner", 3600)
+          block_443_between(name, "PHASE: slot 1 crash suppression", "FAIL: slot 2|PASS: slot 2 runner", 3600)
           status, log = wait_attestation(name)
           results[name] = {"status": status, "wall": time.monotonic() - started}
           print_timings(log)

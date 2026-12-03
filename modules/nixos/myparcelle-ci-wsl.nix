@@ -262,15 +262,16 @@ let
   # Only these files are visible to the outer rootless engine. In particular
   # there is no root mount, /run/WSL socket, or directory containing drvfs.
   engineRoot = pkgs.runCommand "myparcelle-ci-wsl-engine-root" { } ''
-    mkdir -p "$out"/{bin,dev/net,etc,nix/store,proc,run/{host,wrappers/bin},sys,tmp,var/lib}
+    mkdir -p "$out"/{bin,dev/net,etc,nix/store,proc,run/{host,wrappers/bin,${prefix}-engine},sys,tmp,var/lib/${prefix}-engine}
     touch "$out"/run/wrappers/bin/{newuidmap,newgidmap}
+    mkdir -p "$out/run/${prefix}/engine-template"
     for slot in ${lib.concatStringsSep " " (map toString (lib.range 1 maxSlots))}; do
-      mkdir -p "$out/run/${prefix}-engine-$slot" "$out/var/lib/${prefix}-engine-$slot"
+      mkdir -p "$out/run/${prefix}-engine-$slot"
     done
     ln -s ${pkgs.runtimeShell} "$out/bin/sh"
     ln -s /run "$out/var/run"
     printf '127.0.0.1 localhost\n::1 localhost\n' > "$out/etc/hosts"
-    printf 'root:x:0:0:root:/root:/bin/sh\n${user}:x:${toString uid}:${toString uid}::/var/lib/%s:/bin/sh\n' ${prefix} > "$out/etc/passwd"
+    printf 'root:x:0:0:root:/root:/bin/sh\n${user}:x:${toString uid}:${toString uid}::/var/lib/${prefix}-engine:/bin/sh\n' > "$out/etc/passwd"
     printf 'root:x:0:\n${user}:x:${toString uid}:\n' > "$out/etc/group"
     printf 'hosts: files dns\npasswd: files\ngroup: files\n' > "$out/etc/nsswitch.conf"
     printf '${user}:${toString subIdStart}:${toString subIdCount}\n' > "$out/etc/subuid"
@@ -286,39 +287,109 @@ let
     text = ''
       export HOME="$STATE_DIRECTORY"
       export TMPDIR="$STATE_DIRECTORY/tmp"
-      export XDG_RUNTIME_DIR="$RUNTIME_DIRECTORY"
+      export XDG_RUNTIME_DIR=/run/${prefix}-engine
       export DOCKERD_ROOTLESS_ROOTLESSKIT_NET=slirp4netns
-      export DOCKERD_ROOTLESS_ROOTLESSKIT_STATE_DIR="$STATE_DIRECTORY/rootlesskit"
       export SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
       export PATH=/run/wrappers/bin:$PATH
       mkdir -p "$TMPDIR"
-      exec dockerd-rootless --host "unix://$RUNTIME_DIRECTORY/docker.sock" \
-        --data-root "$STATE_DIRECTORY/docker" --exec-root "$STATE_DIRECTORY/exec" \
-        --pidfile "$STATE_DIRECTORY/docker.pid" --ipv6=false --ip6tables=false --live-restore=false \
+      exec dockerd-rootless --host "unix://$XDG_RUNTIME_DIR/docker.sock" \
+        --data-root "$STATE_DIRECTORY/docker" --exec-root "$XDG_RUNTIME_DIR/exec" \
+        --pidfile "$XDG_RUNTIME_DIR/docker.pid" --ipv6=false --ip6tables=false --live-restore=false \
         >>"$STATE_DIRECTORY/daemon.log" 2>&1
     '';
+  };
+  engineService = directory: {
+    description = "Fresh chrooted rootless Docker engine for WSL CI slot %i";
+    bindsTo = [
+      "${prefix}-egress.service"
+      "${prefix}-slice@%i.service"
+    ];
+    after = [
+      "${prefix}-egress.service"
+      "${prefix}-slice@%i.service"
+    ];
+    serviceConfig = {
+      User = user;
+      Group = user;
+      RootDirectory = engineRoot;
+      BindReadOnlyPaths = [
+        "/nix/store:/nix/store:norbind"
+        "/run/wrappers/bin/newuidmap"
+        "/run/wrappers/bin/newgidmap"
+      ];
+      MountAPIVFS = true;
+      BindLogSockets = false;
+      ProtectProc = "invisible";
+      MountFlags = "private";
+      PrivateDevices = true;
+      DeviceAllow = [ "/dev/net/tun rw" ];
+      TemporaryFileSystem = [ "/tmp:mode=1777" ];
+      # NixOS supplies capability-bearing newuidmap/newgidmap. Do not let the
+      # address-family restriction implicitly set NoNewPrivileges: install
+      # the filter as root with the system unit, before dropping identity.
+      RestrictAddressFamilies = [
+        "AF_UNIX"
+        "AF_INET"
+        "AF_INET6"
+        "AF_NETLINK"
+        "AF_PACKET"
+      ];
+      SystemCallArchitectures = "native";
+      # Node 24 probes io_uring_setup before JavaScript runs. Report the
+      # API unavailable rather than killing the process; still deny all
+      # three syscalls, including to nested privileged containers.
+      SystemCallFilter = [ "~io_uring_setup:ENOSYS io_uring_enter:ENOSYS io_uring_register:ENOSYS" ];
+      BindPaths = [
+        # Docker persists absolute paths (notably local volume mounts).
+        # Every engine sees the same paths, backed by only its instance.
+        "/var/lib/${directory}:/var/lib/${prefix}-engine"
+        "/run/${directory}:/run/${prefix}-engine"
+        "/dev/net/tun"
+      ];
+      Environment = [ "STATE_DIRECTORY=/var/lib/${prefix}-engine" ];
+      RuntimeDirectory = directory;
+      RuntimeDirectoryMode = "0700";
+      ExecStart = lib.getExe daemon;
+      TimeoutStopSec = "20s";
+      Delegate = true;
+      MemoryHigh = "${toString memoryHighGiB}G";
+      MemoryMax = "${toString memoryMaxGiB}G";
+      MemorySwapMax = 0;
+      LimitCORE = 0;
+      CPUQuota = "300%";
+      CPUWeight = 25;
+      IOWeight = 25;
+      TasksMax = 4096;
+    };
   };
   storage = pkgs.writeShellApplication {
     name = "myparcelle-ci-wsl-storage";
     runtimeInputs = [
       pkgs.coreutils
       pkgs.e2fsprogs
+      pkgs.lvm2
       pkgs.util-linux
     ];
     text = ''
       action=$1
       number=$2
-      [[ "$number" =~ ^[0-${toString maxSlots}]$ ]]
+      case "$action:$number" in
+        start:template|stop:template|inspect:template|publish:template|start:[0-${toString maxSlots}]|stop:[0-${toString maxSlots}]|inspect:[1-${toString maxSlots}]) ;;
+        prepare:[1-${toString maxSlots}]|expand:[1-${toString maxSlots}]) ;;
+        *) exit 64 ;;
+      esac
       umask 077
       install -d -m 0700 /run/${prefix} /var/lib/${prefix}
       exec 9>/run/${prefix}/storage-lock
       flock 9
       image=/var/lib/${prefix}/jobs.img
+      staging=/var/lib/${prefix}/template.next
+      sealed=/var/lib/${prefix}/template.img
       control_bytes=$((64 * 1024 * 1024))
       slot_bytes=$((${toString slotDiskGiB} * 1024 * 1024 * 1024))
 
       if [[ $action == prepare ]]; then
-        [[ $number -gt 0 && ! -e $image && ! -L $image ]]
+        [[ ! -e $image && ! -L $image ]]
         next=$(mktemp /var/lib/${prefix}/.store.XXXXXX)
         loop=
         trap 'if [[ -n $loop ]]; then losetup --detach "$loop"; fi; rm -f -- "$next"' EXIT
@@ -334,7 +405,7 @@ let
       fi
 
       if [[ $action == expand ]]; then
-        [[ $number -gt 0 && -f $image && ! -L $image ]]
+        [[ -f $image && ! -L $image ]]
         old_size=$(stat -c %s "$image")
         new_size=$((control_bytes + number * slot_bytes))
         [[ $old_size -ge $control_bytes && $old_size -lt $new_size ]]
@@ -343,7 +414,7 @@ let
           [[ -z $offset || $offset == 0 ]]
         done <<<"$offsets"
         # Preserve the control filesystem. Reserve the tail before committing
-        # the new logical size; disposable worker slices are reformatted.
+        # the new logical size; worker extents hold only disposable COW data.
         fallocate --keep-size --offset "$old_size" --length "$((new_size - old_size))" -- "$image"
         sync "$image"
         truncate --size "$new_size" -- "$image"
@@ -351,34 +422,181 @@ let
         exit 0
       fi
 
+      dir="/var/lib/${prefix}-engine-$number"
+      if [[ $number == template ]]; then dir=/var/lib/${prefix}/engine-template; fi
+      if [[ $action == publish ]]; then
+        [[ -f $staging && ! -L $staging && $(stat -c %s "$staging") == "$slot_bytes" ]]
+        if mountpoint --quiet "$dir"; then
+          echo 'Refusing to publish a mounted template' >&2
+          exit 1
+        fi
+        attached=$(losetup --list --noheadings --output NAME --associated "$staging")
+        [[ -z $attached ]]
+        chmod 0400 "$staging"
+        sync "$staging"
+        mv -T -- "$staging" "$sealed"
+        sync /var/lib/${prefix}
+        exit 0
+      fi
+
+      mapper="${prefix}-snapshot-$number"
+      ref="${prefix}-$number"
       if [[ $number == 0 ]]; then
         dir=/var/lib/${prefix}/control
         offset=0
-        size=$control_bytes
-      else
-        dir="/var/lib/${prefix}-engine-$number"
+        extent=$control_bytes
+      elif [[ $number != template ]]; then
         offset=$((control_bytes + (number - 1) * slot_bytes))
-        size=$slot_bytes
+        extent=$slot_bytes
       fi
-      if mountpoint --quiet "$dir"; then umount -- "$dir"; fi
-      if [[ -f $image ]]; then
-        attached=$(losetup --list --noheadings --output NAME,OFFSET --associated "$image")
-        while read -r loop loop_offset; do
-          if [[ $loop_offset == "$offset" ]]; then losetup --detach "$loop"; fi
+
+      # Default losetup references on the pre-snapshot backend are the
+      # canonical backing path. A separately tagged loop on the same bytes
+      # is not ours, even if its offset and length happen to match.
+      legacy_loops() {
+        if [[ $number == template || ! -f $image ]]; then return 0; fi
+        losetup --list --raw --noheadings --output NAME,MAJ:MIN,OFFSET,SIZELIMIT,REF --associated "$image" |
+          while read -r loop dev off limit label; do
+            if [[ $off == "$offset" && $limit == "$extent" && $label == "$image" ]]; then printf '%s %s\n' "$loop" "$dev"; fi
+          done
+      }
+
+      # An inactive slice may still be mounted after a busy umount. Never
+      # unmount a foreign filesystem that appeared at the same pathname.
+      mounted_source() {
+        mounted=no
+        [[ -d $dir ]] || return 0
+        local rc=0 source dev fs root loops candidate tag
+        mountpoint -q "$dir" || rc=$?
+        if ((rc == 32)); then return 0; fi
+        ((rc == 0)) || return "$rc"
+        source=$(findmnt -rn -M "$dir" -o MAJ:MIN,FSTYPE,FSROOT)
+        [[ $source != *$'\n'* ]] || return 1
+        read -r dev fs root <<<"$source"
+        [[ $dev =~ ^[0-9]+:[0-9]+$ && $fs == ext4 && $root == / ]] || return 1
+        mounted=yes
+        if [[ $number != template && $number != 0 && -f /sys/dev/block/$dev/dm/name &&
+              $(<"/sys/dev/block/$dev/dm/name") == "$mapper" ]]; then return 0; fi
+        if [[ $number == template ]]; then
+          loops=$(losetup --list --raw --noheadings --output MAJ:MIN,REF)
+          while read -r candidate tag; do
+            if [[ $candidate == "$dev" && $tag == "$ref-stage" ]]; then return 0; fi
+          done <<<"$loops"
+        else
+          loops=$(legacy_loops)
+          while read -r _ candidate; do
+            if [[ $candidate == "$dev" ]]; then return 0; fi
+          done <<<"$loops"
+        fi
+        echo "Unrecognized mount source $dev for $dir; leaving it mounted" >&2
+        return 1
+      }
+
+      # Use the same ownership census for teardown and its independent receipt.
+      # A successful detach ioctl may only mark a busy loop for autoclear.
+      devices() {
+        local mode=$1 mappings name attached loop label
+        resources=clean
+        if [[ $number != 0 && $number != template ]]; then
+          mappings=$(dmsetup info --columns --noheadings -o name)
+          while read -r name; do
+            if [[ $name == "$mapper" ]]; then
+              resources=residue
+              if [[ $mode == stop ]]; then dmsetup remove --noudevsync --noudevrules "$mapper"; fi
+            fi
+          done <<<"$mappings"
+        fi
+        # Also recognize loops created by the previous direct-ext4 backend
+        # and the untagged control loop. Never detach another slot's extent.
+        if [[ $number != template ]]; then
+          attached=$(legacy_loops)
+          while read -r loop _; do
+            [[ -n $loop ]] || continue
+            resources=residue
+            if [[ $mode == stop ]]; then losetup --detach "$loop"; fi
+          done <<<"$attached"
+        fi
+        if [[ $number == 0 ]]; then return; fi
+        # Tags are assigned by the loop setup ioctl itself. Recover even if
+        # setup was killed before recording a device number, or publication
+        # unlinked this slot's origin. Never detach another generation's loop.
+        attached=$(losetup --list --raw --noheadings --output NAME,REF)
+        while read -r loop label; do
+          case "$label" in
+            "$ref-origin"|"$ref-cow"|"$ref-stage")
+              resources=residue
+              if [[ $mode == stop ]]; then losetup --detach "$loop"; fi
+              ;;
+          esac
         done <<<"$attached"
+      }
+
+      if [[ $action == inspect ]]; then
+        mounted_source
+        devices inspect
+        if [[ $mounted == yes ]]; then resources=residue; fi
+        printf '%s\n' "$resources"
+        exit 0
       fi
+
+      cleanup() {
+        mounted_source
+        if [[ $mounted == yes ]]; then umount -- "$dir"; fi
+        devices stop
+        if [[ $resources == residue ]]; then
+          for _ in {1..20}; do
+            devices inspect
+            if [[ $resources == clean ]]; then return 0; fi
+            sleep 0.1
+          done
+          echo "Storage devices still attached to $number after stop" >&2
+          return 1
+        fi
+      }
+
+      # Use 4 KiB logical sectors so direct I/O works on 4Kn backing devices.
+      attach() { losetup --find --show --sector-size 4096 --direct-io=on "$@"; }
+
+      cleanup
       [[ $action == start ]] || exit 0
-      [[ -f $image && ! -L $image && $(stat -c %s "$image") -ge $((offset + size)) ]]
-      loop=$(losetup --find --show --offset "$offset" --sizelimit "$size" "$image")
-      if [[ $number != 0 ]]; then
-        # Discard would punch holes in the fixed backing file and let the
-        # VHD allocate new extents on subsequent jobs. Never discard here.
-        mkfs.ext4 -E nodiscard,lazy_itable_init=0,lazy_journal_init=0 -q -F "$loop"
-      fi
-      mount -o nodev,nosuid,noatime -- "$loop" "$dir"
+      trap cleanup EXIT
+      install -d -m 0700 "$dir"
+      case "$number" in
+        0)
+          [[ -f $image && ! -L $image && $(stat -c %s "$image") -ge $control_bytes ]]
+          device=$(losetup --find --show --sizelimit "$control_bytes" "$image")
+          ;;
+        template)
+          # Never re-open a sealed generation for writing. Allocate only the
+          # blocks populated by formatting and loading the bounded staging FS.
+          [[ ! -e $staging && ! -L $staging ]]
+          truncate --size "$slot_bytes" -- "$staging"
+          device=$(attach --loop-ref "$ref-stage" "$staging")
+          mkfs.ext4 -E nodiscard,lazy_itable_init=0,lazy_journal_init=0 -q -F "$device"
+          ;;
+        *)
+          [[ -f $image && ! -L $image && $(stat -c %s "$image") -ge $((offset + slot_bytes)) ]]
+          [[ -f $sealed && ! -L $sealed && $(stat -c '%a:%s' "$sealed") == "400:$slot_bytes" ]]
+          origin=$(attach --loop-ref "$ref-origin" --read-only "$sealed")
+          [[ $(blockdev --getro "$origin") == 1 ]]
+          cow=$(attach --loop-ref "$ref-cow" --offset "$offset" --sizelimit "$slot_bytes" "$image")
+          # No snapshot-origin target: the origin itself cannot change. N
+          # keeps exceptions in memory; stale bytes from old jobs are never
+          # read as metadata. Do not pass discards through to the fixed store.
+          dmsetup create "$mapper" --noudevsync --noudevrules \
+            --table "0 $((slot_bytes / 512)) snapshot $origin $cow N 128"
+          # /dev/mapper aliases are udev policy. devtmpfs supplies the
+          # kernel block node as soon as the mapping is active, also on WSL.
+          read -r minor < <(dmsetup info --columns --noheadings -o minor "$mapper")
+          [[ $minor =~ ^[0-9]+$ ]]
+          device="/dev/dm-$minor"
+          ;;
+      esac
+      mount -o nodev,nosuid,noatime -- "$device" "$dir"
       mount --make-private "$dir"
       if [[ $number != 0 ]]; then chown ${toString uid}:${toString uid} "$dir"; fi
       chmod 0700 "$dir"
+      trap - EXIT
     '';
   };
   # Authorize three fixed, zero-argument executables, not a privileged
@@ -452,6 +670,7 @@ let
       gnugrep
       iproute2
       jq
+      lvm2
       nftables
       python3
       skopeo
@@ -835,80 +1054,21 @@ in
     # Host mounts must be made before the private engine mount namespace
     # exists, and torn down only once its processes have exited.
     "${prefix}-slice@" = {
-      description = "Mount bounded WSL CI backing slice %i";
+      description = "Mount bounded WSL CI template or snapshot %i";
       bindsTo = [ "${prefix}-store.service" ];
       after = [ "${prefix}-store.service" ];
       unitConfig.StopWhenUnneeded = true;
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
-        StateDirectory = "${prefix}-engine-%i";
-        StateDirectoryMode = "0700";
         ExecStart = "${lib.getExe storage} start %i";
         ExecStopPost = "${lib.getExe storage} stop %i";
       };
     };
-    "${prefix}-engine@" = {
-      description = "Fresh chrooted rootless Docker engine for WSL CI slot %i";
-      bindsTo = [
-        "${prefix}-egress.service"
-        "${prefix}-slice@%i.service"
-      ];
-      after = [
-        "${prefix}-egress.service"
-        "${prefix}-slice@%i.service"
-      ];
-      serviceConfig = {
-        User = user;
-        Group = user;
-        RootDirectory = engineRoot;
-        BindReadOnlyPaths = [
-          "/nix/store:/nix/store:norbind"
-          "/run/wrappers/bin/newuidmap"
-          "/run/wrappers/bin/newgidmap"
-        ];
-        MountAPIVFS = true;
-        BindLogSockets = false;
-        ProtectProc = "invisible";
-        MountFlags = "private";
-        PrivateDevices = true;
-        DeviceAllow = [ "/dev/net/tun rw" ];
-        TemporaryFileSystem = [ "/tmp:mode=1777" ];
-        # NixOS supplies capability-bearing newuidmap/newgidmap. Do not let the
-        # address-family restriction implicitly set NoNewPrivileges: install
-        # the filter as root with the system unit, before dropping identity.
-        RestrictAddressFamilies = [
-          "AF_UNIX"
-          "AF_INET"
-          "AF_INET6"
-          "AF_NETLINK"
-          "AF_PACKET"
-        ];
-        SystemCallArchitectures = "native";
-        # Node 24 probes io_uring_setup before JavaScript runs. Report the
-        # API unavailable rather than killing the process; still deny all
-        # three syscalls, including to nested privileged containers.
-        SystemCallFilter = [ "~io_uring_setup:ENOSYS io_uring_enter:ENOSYS io_uring_register:ENOSYS" ];
-        BindPaths = [
-          "/var/lib/${prefix}-engine-%i"
-          "/dev/net/tun"
-        ];
-        Environment = [ "STATE_DIRECTORY=/var/lib/${prefix}-engine-%i" ];
-        RuntimeDirectory = "${prefix}-engine-%i";
-        RuntimeDirectoryMode = "0700";
-        ExecStart = lib.getExe daemon;
-        TimeoutStopSec = "20s";
-        Delegate = true;
-        MemoryHigh = "${toString memoryHighGiB}G";
-        MemoryMax = "${toString memoryMaxGiB}G";
-        MemorySwapMax = 0;
-        LimitCORE = 0;
-        CPUQuota = "300%";
-        CPUWeight = 25;
-        IOWeight = 25;
-        TasksMax = 4096;
-      };
-    };
+    "${prefix}-engine@" = engineService "${prefix}-engine-%i";
+    # Only the builder can enter its staging directory and reach its socket.
+    # Bind them into the same chroot paths, from root-only host parents.
+    "${prefix}-engine@template" = engineService "${prefix}/engine-template";
     "${prefix}-slot@" = {
       description = "Disposable myParcelle merge-queue runner (WSL slot %i)";
       serviceConfig = {

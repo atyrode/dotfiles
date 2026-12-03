@@ -110,7 +110,7 @@ source "$hold_lib"
 # shellcheck disable=SC1090
 source "$slots_lib"
 # shellcheck disable=SC1090
-source <(sed -n '/^hold_lock() {/,/^}/p;/^hold_unlock() {/,/^}/p;/^release_hold_if_unchanged() {/,/^}/p;/^slot_lock() {/,/^}/p;/^slot_unlock() {/,/^}/p;/^control_lock() {/,/^}/p;/^cut_seq() {/,/^}/p;/^cut_locked() {/,/^}/p;/^cut_pool() {/,/^}/p;/^cut_pool_if_owned() {/,/^}/p;/^lift_cut() {/,/^}/p;/^cut_in_force() {/,/^}/p;/^warm_stop_fetch() {/,/^}/p;/^warm_restore() {/,/^}/p;/^warm_run() {/,/^}/p;/^warm_admitted() {/,/^}/p;/^warm_contended=/p;/^warm_owner=/p;/^warm_took_hold=/p;/^warm_reserved=/p;/^warm_pid=/p' "$control")
+source <(sed -n '/^hold_lock() {/,/^}/p;/^hold_unlock() {/,/^}/p;/^release_hold_if_unchanged() {/,/^}/p;/^slot_lock() {/,/^}/p;/^slot_unlock() {/,/^}/p;/^control_lock() {/,/^}/p;/^cut_seq() {/,/^}/p;/^cut_locked() {/,/^}/p;/^cut_pool() {/,/^}/p;/^cut_pool_if_owned() {/,/^}/p;/^lift_cut() {/,/^}/p;/^cut_in_force() {/,/^}/p;/^warm_stop_fetch() {/,/^}/p;/^warm_restore() {/,/^}/p;/^warm_run() {/,/^}/p;/^warm_admitted() {/,/^}/p;/^warm_command() {/,/^}/p;/^warm_mark_interrupted() {/,/^}/p;/^warm_contended=/p;/^warm_owner=/p;/^warm_took_hold=/p;/^warm_reserved=/p;/^warm_pid=/p' "$control")
 declare -F warm_run warm_admitted warm_restore warm_stop_fetch lift_cut cut_in_force >/dev/null || die 'a function under test was not found in the controller'
 
 fail() {
@@ -151,7 +151,8 @@ if [[ \$* == *'list chain'* ]]; then
   fi
 fi
 EOF
-chmod +x "$root/bin/systemctl" "$root/bin/nft"
+printf '#!%s\nexit 0\n' "$bash_bin" >"$root/bin/mountpoint"
+chmod +x "$root/bin/systemctl" "$root/bin/nft" "$root/bin/mountpoint"
 
 printf 'fingerprint 3\n' >"$state/verified"
 verified_before=$(sha256sum "$state/verified")
@@ -165,13 +166,10 @@ reset() {
   unset STALL
   export WSL_CI_REGISTRY_TOKEN_FILE=$root/token
 }
-# Usage: prepare: the controller's `ci-burst warm` for a pool that is off, as the dispatcher runs it.
+# The controller's own `warm` command branch (the pool is off unless
+# $state/on exists).
 prepare() {
-  (
-    warm_admitted
-    [[ $warm_contended == no ]] || exit 75
-    echo 'PASS: the warm set is present and verified'
-  ) >"$root/out" 2>&1
+  (warm_command warm) >"$root/out" 2>&1
 }
 # In the background, so errexit stays in force inside it, as in the dispatcher.
 attempt() {
@@ -275,11 +273,20 @@ exec 7>"$warm_root/.lock"
 flock -n 7
 attempt
 exec 7>&-
-[[ $status == 75 ]] || die "a held warm lock gave status $status, not a refusal"
+[[ $status != 0 ]] || die 'a held warm lock was not a refusal'
 grep -q 'nothing was verified' "$root/out" || die 'contention was not reported'
 no_warm_pass
 cut_back || die 'contention: the cutoff was not restored'
 [[ $(hold_id "$hold") == "$held" ]] || die 'contention: the hold changed'
+# A second preparation (it holds the attestation lock) is refused with the same words, and does not disturb it.
+exec 7>>"$WSL_CI_ATTEST_LOCK"
+flock -n 7
+attempt
+exec 7>&-
+[[ $status != 0 ]] || die 'a second preparation succeeded'
+grep -q 'nothing was verified' "$root/out" || die 'a second preparation was not refused with the contention message'
+no_warm_pass
+[[ ! -e $runtime/lifted && $(<"$root/nft-state") == cut ]] || die 'a refused second preparation lifted the cutoff'
 printf '%s\n' 'PASS: an unattested host, a running pool, a refused credential and a held warm lock each leave no warm result and the cutoff restored'
 
 # 5. An explicit stop during the fetch preempts it.
@@ -319,10 +326,9 @@ replace_hold "$hold"
 held=$(hold_id "$hold")
 STALL=$leftover_marker
 export STALL
-(
-  warm_admitted
-  echo 'PASS: the warm set is present and verified'
-) >"$root/out" 2>&1 &
+install -d "$warm_root"
+printf 'ok 1/1 at stale\n' >"$warm_root/.status"
+(warm_command warm) >"$root/out" 2>&1 &
 preparation=$!
 for _ in {1..100}; do
   [[ $(<"$root/nft-state") == lift ]] && break
@@ -339,4 +345,58 @@ cut_back || die 'a terminated preparation left the cutoff lifted'
 [[ $(hold_id "$hold") == "$held" ]] || die 'a terminated preparation changed the hold'
 ! fetch_running || die 'a fetch outlived its terminated preparation'
 ! archived || die 'a terminated preparation archived something'
-printf '%s\n' 'PASS: a signalled preparation restores the cutoff and leaves no fetch running'
+status_is 'INCOMPLETE interrupted' || die "a signal left a stale warm status: $(cat "$warm_root/.status")"
+no_leftovers
+printf '%s\n' 'PASS: a signalled preparation restores the cutoff, records it incomplete and leaves no fetch running'
+
+# 7. The pool on: `warm` runs the same fetch without any admission; the cutoff is the pool's.
+: >"$state/on"
+echo lift >"$root/nft-state"
+printf 'on\n' >"$runtime/lifted"
+rm -f "$hold"
+reset_pool_on() {
+  reset
+  echo lift >"$root/nft-state"
+  printf 'on\n' >"$runtime/lifted"
+}
+reset_pool_on
+attempt
+[[ $status == 0 ]] || die 'a cold warm set was not prepared with the pool on'
+archived || die 'pool on: the archive is not present and verified'
+grep -q '^PASS: the warm set is present and verified$' "$root/out" || die 'pool on: no warm result'
+[[ $(<"$root/nft-state") == lift && -e $runtime/lifted && ! -e $hold ]] || die 'pool on: the preparation changed the pool'
+no_leftovers
+# Ctrl-C/TERM ends the fetch, records the interruption.
+reset_pool_on
+install -d "$warm_root"
+printf 'ok 1/1 at stale\n' >"$warm_root/.status"
+STALL=$leftover_marker
+export STALL
+(warm_command warm) >"$root/out" 2>&1 &
+preparation=$!
+command sleep 1.5
+kill -TERM "$preparation"
+status=0
+wait "$preparation" || status=$?
+[[ $status != 0 ]] || die 'a terminated pool-on warm succeeded'
+! fetch_running || die 'a pool-on fetch outlived its terminated command'
+status_is 'INCOMPLETE interrupted' || die 'a pool-on signal left a stale warm status'
+! archived || die 'a terminated pool-on warm archived something'
+no_leftovers
+[[ $(<"$root/nft-state") == lift ]] || die 'the pool-on warm changed the pool cutoff'
+# An explicit stop ends it too.
+reset_pool_on
+STALL=$leftover_marker
+export STALL
+(
+  command sleep 1.5
+  cut_pool
+) &
+stopper=$!
+attempt
+wait "$stopper"
+[[ $status != 0 ]] || die 'a pool-on warm survived a stop'
+! fetch_running || die 'a pool-on fetch outlived the stop'
+status_is 'INCOMPLETE interrupted' || die 'a pool-on stop left a stale warm status'
+rm -f "$state/on"
+printf '%s\n' 'PASS: with the pool on, warm fetches as before and ends on Ctrl-C/TERM or a stop, recording it'

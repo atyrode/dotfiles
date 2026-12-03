@@ -1039,16 +1039,27 @@ warm_pid=
 warm_stop_fetch() {
   [[ -n $warm_pid ]] || return 0
   kill -TERM -- "-$warm_pid" 2>/dev/null || :
+  # Reap the leader (it dies at once), then give the whole group, whose members run
+  # their cleanup traps, time to end before the KILL.
+  wait "$warm_pid" 2>/dev/null || :
   for _ in {1..20}; do
-    kill -0 "$warm_pid" 2>/dev/null || break
+    kill -0 -- "-$warm_pid" 2>/dev/null || break
     sleep 0.25
   done
   kill -KILL -- "-$warm_pid" 2>/dev/null || :
   warm_pid=
 }
+warm_mark_interrupted() {
+  install -d -m 0700 "$warm_root"
+  printf 'INCOMPLETE interrupted at %s, jobs download what is missing\n' "$(date -u +%Y-%m-%dT%H:%MZ)" >"$warm_root/.status"
+}
 warm_restore() {
   local status=0
-  warm_stop_fetch
+  # A fetch still running here means the preparation itself was interrupted.
+  if [[ -n $warm_pid ]]; then
+    warm_stop_fetch
+    warm_mark_interrupted
+  fi
   if [[ -n $warm_owner ]]; then
     cut_pool_if_owned "$warm_owner" || status=1
     warm_owner=
@@ -1083,7 +1094,7 @@ warm_run() {
   wait "$pid" || status=$?
   warm_pid=
   if [[ $stopped == yes ]] && ((status != 0)); then
-    printf 'INCOMPLETE interrupted at %s, jobs download what is missing\n' "$(date -u +%Y-%m-%dT%H:%MZ)" >"$warm_root/.status"
+    warm_mark_interrupted
     fail 'a stop was requested while the warm set was being prepared; it was interrupted and there is no warm result'
   fi
   if ((status == 75)); then
@@ -1096,7 +1107,7 @@ warm_run() {
 warm_admitted() {
   local seq initial cut=0
   exec 6>>"${WSL_CI_ATTEST_LOCK:-/run/wsl-ci-attest.lock}"
-  flock -n 6 || fail 'an attestation is running; wait for it to end'
+  flock -n 6 || fail 'an attestation or another warm preparation is running, so nothing was verified and there is no warm result; run it again when it ends'
   control_lock
   exclude_activation
   seq=$(cut_seq)
@@ -1129,6 +1140,48 @@ warm_admitted() {
   cut_in_force || cut=$?
   ((cut == 0)) || fail 'cannot confirm the packet cutoff is back in force; run ci-burst off'
   trap - EXIT
+}
+
+warm_command() {
+  local pool_on=no
+  # Fetch what the warm set lacks, from the host (never from a slot).
+  # `--auto` (the timer) never downloads while the operator hold is set or the
+  # pool is off. With the pool on, the cutoff is already lifted by its start.
+  # With the pool off, `sudo ci-burst warm` takes the attestation's admission
+  # (warm_admitted) and restores the cutoff afterwards. The fetch is skopeo
+  # with one connection (and #952's ceiling when present).
+  [[ $# == 1 || ($# == 2 && $2 == --auto) ]] || fail 'usage: ci-burst warm [--auto]'
+  if mountpoint --quiet "$state" && [[ -f $state/on ]]; then pool_on=yes; fi
+  if [[ ${2:-} == --auto ]]; then
+    if [[ -f $hold ]]; then
+      printf '%s\n' 'WARM: skipped, the operator hold is set'
+      exit 0
+    fi
+    if [[ $pool_on == no ]]; then
+      printf '%s\n' 'WARM: skipped, the pool is off'
+      exit 0
+    fi
+  fi
+  # Called plainly: errexit stays in force inside them.
+  if [[ $pool_on == yes ]]; then
+    check_disk_reserve 1
+    # Ctrl-C, TERM and exit end the fetch, which is in its own process group.
+    trap 'warm_restore || :' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    warm_run "$(cut_seq)"
+    trap - EXIT INT TERM
+  else
+    warm_admitted
+  fi
+  if [[ $warm_contended == yes ]]; then
+    if [[ ${2:-} == --auto ]]; then
+      printf '%s\n' 'WARM: skipped, another preparation holds the warm lock'
+      exit 0
+    fi
+    fail 'another warm preparation holds the warm lock, so nothing was verified and there is no warm result; run it again when it ends'
+  fi
+  printf '%s\n' 'PASS: the warm set is present and verified'
 }
 
 # Leftovers of a SIGKILLed fetch (never a live one's): at every control start.
@@ -1277,42 +1330,7 @@ case ${1:-} in
     ;;
   check-disk) guard_disk ;;
   run-slot) run_slot "$2" ;;
-  warm)
-    # Fetch what the warm set lacks, from the host (never from a slot).
-    # `--auto` (the timer) never downloads while the operator hold is set or the
-    # pool is off. With the pool on, the cutoff is already lifted by its start.
-    # With the pool off, `sudo ci-burst warm` takes the attestation's admission
-    # (warm_admitted) and restores the cutoff afterwards. The fetch is skopeo
-    # with one connection (and #952's ceiling when present).
-    [[ $# == 1 || ($# == 2 && $2 == --auto) ]] || fail 'usage: ci-burst warm [--auto]'
-    pool_on=no
-    if mountpoint --quiet "$state" && [[ -f $state/on ]]; then pool_on=yes; fi
-    if [[ ${2:-} == --auto ]]; then
-      if [[ -f $hold ]]; then
-        printf '%s\n' 'WARM: skipped, the operator hold is set'
-        exit 0
-      fi
-      if [[ $pool_on == no ]]; then
-        printf '%s\n' 'WARM: skipped, the pool is off'
-        exit 0
-      fi
-    fi
-    # Called plainly: errexit stays in force inside them.
-    if [[ $pool_on == yes ]]; then
-      check_disk_reserve 1
-      warm_run "$(cut_seq)"
-    else
-      warm_admitted
-    fi
-    if [[ $warm_contended == yes ]]; then
-      if [[ ${2:-} == --auto ]]; then
-        printf '%s\n' 'WARM: skipped, another preparation holds the warm lock'
-        exit 0
-      fi
-      fail 'another warm preparation holds the warm lock, so nothing was verified and there is no warm result; run it again when it ends'
-    fi
-    printf '%s\n' 'PASS: the warm set is present and verified'
-    ;;
+  warm) warm_command "$@" ;;
   clean-slot) clean_slot "$2" ;;
   *) fail 'usage: ci-burst on | off [--hold] | release | status | attest [--release-hold] | verification-status | storage-status' ;;
 esac

@@ -369,17 +369,19 @@ printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; 
   # the storage helper itself (no devices in the sandbox) is a stub.
   # shellcheck disable=SC1090
   source <(sed -n '/^engine_teardown() {/,/^}/p;/^storage_clean() {/,/^}/p;/^finish_engine_stop() {/,/^}/p' "$4")
+  # shellcheck disable=SC2030 # Fixture scope: only this subshell's stop path reads it.
   storage=$root/bin/storage
+  # shellcheck disable=SC2016 # The generated helper's $1 must stay literal.
   printf '#!%s\n[ "$1" = inspect ] && echo clean\n' "$bash_bin" >"$storage"
   chmod +x "$storage"
   # shellcheck disable=SC2329
   discard_staging() { :; }
   # shellcheck disable=SC2034 # Read by the sourced controller functions.
   activation_lease=$root/activation-lease activation_inhibit=$root/activation-inhibit
-  # shellcheck disable=SC2034
+  # shellcheck disable=SC2030,SC2034 # Fixture scope of this subshell.
   store=$root/pool-store apply_marker=$store_dir/apply-restore max_slots=1
   touch "$activation_lease" "$store"
-  # shellcheck disable=SC2034 # Read by the sourced controller.
+  # shellcheck disable=SC2030,SC2034 # Fixture scope; read by the sourced controller.
   reserve_kib=100 slot_kib=20 token_file=$root/token
   # shellcheck disable=SC2329
   flock() {
@@ -515,7 +517,7 @@ printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; 
   # Run the production census against fixture systemd properties and a
   # cgroup tree. Both dispatch paths must keep activation inhibited if the
   # actual verifier cannot certify that teardown is complete.
-  # shellcheck disable=SC2034 # Read by the sourced controller.
+  # shellcheck disable=SC2030,SC2034 # Fixture scope; read by the sourced controller.
   WSL_CI_ENGINE_STOP=$engine_stop
   # shellcheck disable=SC2329
   python3() {
@@ -724,6 +726,7 @@ source "$4"
 source "$5"
 # shellcheck disable=SC1090
 source <(sed -n '/^control_lock() {/,/^}/p;/^exclude_activation() {/,/^}/p;/^turn_off() {/,/^}/p;/^turn_off_locked() {/,/^}/p;/^stop_slots_locally() {/,/^}/p;/^attest_preflight() {/,/^}/p' "$control")
+rm -f -- "$state"/registration-*
 store=$store_dir/jobs.img
 activation_lease=$root/activation-lease
 touch "$store" "$activation_lease"
@@ -829,7 +832,7 @@ fault=pinned-1
 if (attest_preflight) >"$root/last" 2>&1; then die 'preflight accepted a surviving owned slot device'; fi
 [[ -e $state/attest-owned-1 ]] || die 'preflight dropped the pinned slot ownership marker'
 unset fault
-attest_preflight >"$root/last" 2>&1 || die 'preflight could not clean interrupted attestation'
+(attest_preflight) >"$root/last" 2>&1 || die 'preflight could not clean interrupted attestation'
 [[ ! -e $root/device-1 && ! -e $root/device-template && ! -e $state/attest-owned-1 ]] ||
   die 'preflight left an owned slot or unlinked builder device'
 echo 'PASS: attestation refuses unowned slot devices, retains unproven ownership and recovers owned and orphaned builder devices'

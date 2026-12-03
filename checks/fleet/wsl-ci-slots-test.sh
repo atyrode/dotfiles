@@ -164,15 +164,17 @@ echo 'PASS: three slots are prepared at once and probed one after another'
 # shellcheck disable=SC2329 # The sourced controller invokes these test seams.
 check_admission() {
   local PATH=$PATH store_dir runtime state store hold
-  local activation_inhibit activation_lease token_file guest_free native_free provisioned_slots
+  local activation_inhibit activation_lease apply_marker token_file guest_free native_free provisioned_slots
   export PATH="$root/bin:$PATH"
   # shellcheck source=modules/nixos/myparcelle-ci-wsl-slots.sh
   source "$slots_lib"
   # shellcheck disable=SC1090
-  source <(awk '/^(fail|turn_on|prepare_store|store_capacity|capacity_slots|check_disk_reserve|windows_capacity_ok|control_lock|exclude_activation|cut_seq|slot_lock|slot_unlock)\(\) \{/,/^}/' "$control")
+  source <(awk '/^(fail|prepare_store|store_capacity|capacity_slots|check_disk_reserve|windows_capacity_ok|control_lock|exclude_activation|cut_seq|slot_lock|slot_unlock|control_unlock|hold_lock|hold_unlock|start_cancelled)\(\) \{/,/^}/;/^turn_on\(\) \(/,/^\)/' "$control")
   store_dir=$root/admission/store runtime=$root/admission/run
   state=$store_dir/control store=$store_dir/jobs.img hold=$store_dir/operator-hold
   activation_inhibit=$runtime/inhibit activation_lease=$runtime/lease token_file=$runtime/token
+  # shellcheck disable=SC2034 # Read by the dynamically sourced turn_on.
+  apply_marker=$runtime/apply-restore
   mkdir -p "$state" "$runtime"
   cp "$root/run/template" "$runtime/"
   cp "$FAKE_ORIGIN" "$store_dir/template.img"

@@ -284,6 +284,7 @@ let
     };
     omp-wrapper = import ./omp/omp-wrapper.nix { inherit lib pkgs; };
     omp-agent-gh = import ./omp/omp-agent-gh.nix { inherit lib pkgs; };
+    omp-agent-git = import ./omp/omp-agent-git.nix { inherit lib pkgs; };
     omp-interactive = import ./omp/omp-interactive.nix { inherit lib pkgs; };
     omp-agent-references = import ./omp/omp-agent-references.nix { inherit pkgs; };
     omp-native-routing = import ./omp/omp-native-routing.nix { inherit pkgs; };

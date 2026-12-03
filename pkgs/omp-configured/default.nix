@@ -29,6 +29,10 @@ let
       --subst-var-by readlink ${coreutils}/bin/readlink \
       --subst-var-by bash ${runtimeShell}
     chmod +x "$out/libexec/omp-configured/agent-path/gh"
+    substitute ${./agent-git.bash} "$out/libexec/omp-configured/agent-path/git" \
+      --subst-var-by readlink ${coreutils}/bin/readlink \
+      --subst-var-by bash ${runtimeShell}
+    chmod +x "$out/libexec/omp-configured/agent-path/git"
   '';
 
   # gopls shells out to the Go command while loading a workspace. Keep that

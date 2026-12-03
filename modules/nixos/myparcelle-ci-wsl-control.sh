@@ -1093,8 +1093,10 @@ verify_apply_interlock() (
   status=0
   result=$(timeout 15s runuser -u "$WSL_CI_OPERATOR" -- env -u SHELL \
     "$WSL_CI_CLI" apply-drain 2>&1 </dev/null) || status=$?
-  [[ $status == 1 && $result == 'ci-burst: apply-drain takes no arguments and runs only from the local console' ]] ||
+  if ((status != 1)) ||
+    ! grep -Fxq 'ci-burst: apply-drain takes no arguments and runs only from the local console' <<<"$result"; then
     fail "headless apply-drain probe expected the local console refusal (exit 1), got exit $status: $result"
+  fi
   [[ $(cat -- "$store_dir/apply-restore" 2>/dev/null || echo absent) == "$record" ]] ||
     fail 'apply-drain changed the apply record without a terminal'
   printf '%s\n' 'PASS: atyrode apply refuses during verification and until an enabled pool is drained; only the console drains'

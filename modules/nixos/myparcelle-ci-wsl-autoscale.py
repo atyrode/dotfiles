@@ -180,13 +180,34 @@ def ssh(verb, *, deadline=25):
     if verb not in {"on", "off", "status"}:
         raise ValueError("unexpected WSL toggle verb")
     identity = Path.home() / ".ssh/atyrode-wsl-ci-toggle"
+    options = ("-v",) if verb == "status" else ()
     return capture(
-        "ssh", "-F", "/dev/null", "-6", "-T", "-i", str(identity),
+        "ssh", *options, "-F", "/dev/null", "-6", "-T", "-i", str(identity),
         "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
         "-o", "GlobalKnownHostsFile=/dev/null", "-o", f"UserKnownHostsFile={identity}.known_hosts",
         "-o", "KexAlgorithms=curve25519-sha256", "-o", "ConnectTimeout=8",
         "wsl-ci-toggle@wsl.fleet", verb, deadline=deadline, env={**os.environ, "LC_ALL": "C"},
     )
+
+
+def _status_unreachable(error):
+    timed_out = isinstance(error, subprocess.TimeoutExpired)
+    # TimeoutExpired carries bytes even with subprocess text mode.
+    trace = (error.stderr or b"").decode("ascii", errors="replace") if timed_out else (error.stderr or "")
+    # Inspect this same attempt: a separate probe can succeed while SSH hangs
+    # in the handshake or session. Without phase evidence, fail the tick.
+    if re.search(r"(?m)^debug1: Connection established\.\r?$", trace):
+        return False
+    if timed_out:
+        return re.search(r"(?m)^debug1: Connecting to wsl\.fleet \[[^\]\r\n]+\] port 22\.\r?$", trace) is not None
+    # OpenSSH uses 255 for authentication and host-key errors too. Match
+    # only a final TCP connect diagnostic in the forced C locale.
+    return error.returncode == 255 and re.search(
+        r"(?m)^ssh: connect to host wsl\.fleet port 22: "
+        r"(?:Connection timed out|Connection refused|No route to host|Network is unreachable"
+        r"|Host is down|Network is down)\Z",
+        trace.rstrip(),
+    ) is not None
 
 
 def save(path, boot, state):
@@ -214,16 +235,7 @@ def main():
         try:
             status = ssh("status")
         except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
-            # OpenSSH uses 255 for authentication and host-key errors too.
-            # Accept only known TCP connect diagnostics in the C locale.
-            if isinstance(error, subprocess.CalledProcessError) and (
-                error.returncode != 255 or not re.fullmatch(
-                    r"ssh: connect to host wsl\.fleet port 22: "
-                    r"(?:Connection timed out|Connection refused|No route to host|Network is unreachable"
-                    r"|Host is down|Network is down)",
-                    (error.stderr or "").strip(),
-                )
-            ):
+            if not _status_unreachable(error):
                 raise
             reset, _ = decide(previous, time.monotonic(), observed=False)
             save(path, boot, {**reset, "sampled_run": sampled})

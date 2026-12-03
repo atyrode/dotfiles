@@ -175,13 +175,34 @@ class AutoscalerMainTest(unittest.TestCase):
             **original, "last": 1200, "pressure": 0, "idle_since": None,
         })
 
-    def test_status_timeout_waits_and_resets_observations(self):
-        self.assert_status_waits(subprocess.TimeoutExpired("ssh", 25))
+    def test_status_tcp_connect_timeout_waits_and_resets_observations(self):
+        self.assert_status_waits(subprocess.TimeoutExpired(
+            "ssh", 25, stderr=b"debug1: Connecting to wsl.fleet [fd00::1] port 22.\r\n",
+        ))
 
     def test_status_connect_error_waits_and_resets_observations(self):
         self.assert_status_waits(subprocess.CalledProcessError(
-            255, "ssh", stderr="ssh: connect to host wsl.fleet port 22: No route to host\n",
+            255, "ssh", stderr=(
+                "debug1: Connecting to wsl.fleet [fd00::1] port 22.\n"
+                "ssh: connect to host wsl.fleet port 22: No route to host\n"
+            ),
         ))
+
+    def test_status_timeout_after_tcp_connect_fails(self):
+        self.run.side_effect = subprocess.TimeoutExpired(
+            "ssh", 25, stderr=(
+                b"debug1: Connecting to wsl.fleet [fd00::1] port 22.\r\n"
+                b"debug1: Connection established.\r\n"
+                b"debug1: Entering interactive session.\r\n"
+            ),
+        )
+        self.assertEqual(self.main(), 1)
+        self.assertNotIn("wsl unreachable", self.stdout.getvalue())
+
+    def test_status_timeout_without_connect_evidence_fails(self):
+        self.run.side_effect = subprocess.TimeoutExpired("ssh", 25)
+        self.assertEqual(self.main(), 1)
+        self.assertNotIn("wsl unreachable", self.stdout.getvalue())
 
     def test_other_status_errors_are_failures(self):
         for error in (

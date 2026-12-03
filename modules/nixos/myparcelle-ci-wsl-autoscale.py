@@ -77,8 +77,8 @@ def occupancy(document, slots):
     )
 
 
-def capture(*args, deadline=25):
-    result = subprocess.run(args, check=True, capture_output=True, text=True, timeout=deadline)
+def capture(*args, deadline=25, env=None):
+    result = subprocess.run(args, check=True, capture_output=True, text=True, timeout=deadline, env=env)
     return result.stdout.strip()
 
 
@@ -185,7 +185,7 @@ def ssh(verb, *, deadline=25):
         "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
         "-o", "GlobalKnownHostsFile=/dev/null", "-o", f"UserKnownHostsFile={identity}.known_hosts",
         "-o", "KexAlgorithms=curve25519-sha256", "-o", "ConnectTimeout=8",
-        "wsl-ci-toggle@wsl.fleet", verb, deadline=deadline,
+        "wsl-ci-toggle@wsl.fleet", verb, deadline=deadline, env={**os.environ, "LC_ALL": "C"},
     )
 
 
@@ -211,7 +211,24 @@ def main():
         return 1
     sampled = previous.get("sampled_run", 0)
     try:
-        status = ssh("status")
+        try:
+            status = ssh("status")
+        except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
+            # OpenSSH uses 255 for authentication and host-key errors too.
+            # Accept only known TCP connect diagnostics in the C locale.
+            if isinstance(error, subprocess.CalledProcessError) and (
+                error.returncode != 255 or not re.fullmatch(
+                    r"ssh: connect to host wsl\.fleet port 22: "
+                    r"(?:Connection timed out|Connection refused|No route to host|Network is unreachable"
+                    r"|Host is down|Network is down)",
+                    (error.stderr or "").strip(),
+                )
+            ):
+                raise
+            reset, _ = decide(previous, time.monotonic(), observed=False)
+            save(path, boot, {**reset, "sampled_run": sampled})
+            print("wsl unreachable; decision=wait")
+            return 0
         match = STATUS.fullmatch(status)
         if not match:
             raise ValueError(f"WSL status is unavailable: {status!r}")

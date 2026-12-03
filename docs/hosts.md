@@ -994,8 +994,8 @@ ceilings. This counts retransmissions, not gateway-local canaries, link-layer
 overhead or traffic on the operator's physical line. The fixture replaces
 GitHub registration, not the packet policy. During a loaded `off --hold`, the
 guest samples delivered bytes, cutoff drops and uplink transmissions across the
-stop. The workflow runs only by manual dispatch (the WSL CI pool is parked), every
-group or one picked group, outside `ci-gate`. It cannot cover VSOCK,
+stop. The workflow runs only by manual dispatch, for all groups or one selected
+group, outside `ci-gate`. It cannot cover VSOCK,
 real Windows interop from a root unit under a locked or absent Windows
 session, the real Windows listeners and firewall, WSL NAT and the Hyper-V
 switch, the native disk probe, the operator's line, or the WSL kernel (in

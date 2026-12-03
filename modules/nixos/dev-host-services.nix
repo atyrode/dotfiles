@@ -48,9 +48,15 @@ in
         TimeoutStartSec = "17min";
       };
     };
-    # Parked: the timer is removed so apply stops it. Re-enable by restoring
-    # systemd.user.timers.myparcelle-wsl-autoscale (OnStartupSec = "2min";
-    # OnUnitInactiveSec = "2min"; AccuracySec = "1s"; WantedBy timers.target).
+    systemd.user.timers.myparcelle-wsl-autoscale = {
+      Unit.Description = "Observe workload before changing myParcelle WSL CI capacity";
+      Timer = {
+        OnStartupSec = "2min";
+        OnUnitInactiveSec = "2min";
+        AccuracySec = "1s";
+      };
+      Install.WantedBy = [ "timers.target" ];
+    };
   };
 
   services.resolved.settings.Resolve = {

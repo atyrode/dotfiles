@@ -37,6 +37,10 @@ pkgs.runCommand "check-omp-agent-git"
       # shellcheck disable=SC2086
       refused $command
     done
+    refused bisect start HEAD HEAD
+    refused sparse-checkout set docs
+    refused submodule update
+    refused branch -m renamed
     # From a subdirectory, through -C, and with other global options in front.
     mkdir -p sub
     cd sub
@@ -75,7 +79,7 @@ pkgs.runCommand "check-omp-agent-git"
     cd "$TMPDIR/other"
     allowed commit --allow-empty -m "-n"
     allowed commit --allow-empty -mn
-    allowed commit --allow-empty -m "text" -- 
+    allowed commit --allow-empty -m "text" --
     cd "$TMPDIR/other"
     git init -q --bare "$TMPDIR/remote.git"
     git remote add origin "$TMPDIR/remote.git"

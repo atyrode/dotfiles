@@ -58,7 +58,7 @@ done
 # Inspect ordinary Git aliases too (the fleet installs `ci = commit`). Run the original
 # invocation after inspection so Git still owns option parsing and alias execution.
 case $sub in
-  commit|reset|checkout|switch|stash|add|rm|mv|restore|clean|rebase|merge|pull|push|apply|cherry-pick|revert|am|worktree|status|log|diff|show|rev-parse) ;;
+  commit|reset|checkout|switch|stash|add|rm|mv|restore|clean|rebase|merge|pull|push|apply|cherry-pick|revert|am|worktree|status|log|diff|show|rev-parse|branch|bisect|sparse-checkout|submodule) ;;
   *)
     alias_text=$("$real" "${prefix[@]}" config --get "alias.$sub" 2>/dev/null) || alias_text=
     if [[ -n $alias_text && $alias_text != '!'* ]]; then
@@ -90,7 +90,7 @@ if [[ $sub == commit || $sub == push ]]; then
       for ((j = 0; j < ${#letters}; j++)); do
         letter=${letters:j:1}
         # A letter that takes a value ends the bundle: what follows is the value, not more flags.
-        [[ $letter == [mFCctu] ]] && break
+        [[ $letter == [mFCctuS] ]] && break
         [[ $letter == n ]] && skips=true
       done
     fi
@@ -105,6 +105,17 @@ mutating=false
 case $sub in
   commit | reset | checkout | switch | add | rm | mv | restore | clean | rebase | merge | pull | push | apply | cherry-pick | revert | am) mutating=true ;;
   stash) [[ ${rest[0]:-} != list && ${rest[0]:-} != show ]] && mutating=true ;;
+  bisect) [[ ${rest[0]:-} != log && ${rest[0]:-} != visualize && ${rest[0]:-} != view ]] && mutating=true ;;
+  sparse-checkout) [[ ${rest[0]:-} != list ]] && mutating=true ;;
+  submodule) [[ -n ${rest[0]:-} && ${rest[0]} != status && ${rest[0]} != summary ]] && mutating=true ;;
+  branch)
+    for arg in "${rest[@]}"; do
+      case "$arg" in
+        --) break ;;
+        -m|-M|--move|--force-move) mutating=true; break ;;
+      esac
+    done
+    ;;
   worktree) [[ ${rest[0]:-} == remove || ${rest[0]:-} == prune || ${rest[0]:-} == move ]] && mutating=true ;;
 esac
 if [[ $mutating == true ]]; then

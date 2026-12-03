@@ -30,6 +30,14 @@ variables, edit the installed hook to get past it, or route the command
 through another tool. If the hook itself is wrong, explain the failure and
 ask the operator before changing it.
 
+myParcelle's reviewed preview tooling (`scripts/preview/receiver.sh` and
+`scripts/preview/preview.sh`) may run as designed: it sets
+`core.hooksPath=/dev/null` when fetching and checking out pull-request objects
+so the preview host never runs hooks from untrusted pull-request code. Any
+other tool needs separate operator approval. This exception never allows
+getting past a hook that refuses an action or adding hook overrides to your own
+commands.
+
 ## Private conversations and public output
 
 Treat private conversations and personal context as private, including goals,

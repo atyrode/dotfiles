@@ -1069,7 +1069,7 @@ verify_apply_interlock() (
   record=$(cat -- "$apply_marker" 2>/dev/null || echo absent)
   before_hold=$(hold_id "$hold")
   status=0
-  result=$(timeout 15s runuser -u "$WSL_CI_OPERATOR" -- script -qec \
+  result=$(timeout 15s runuser -u "$WSL_CI_OPERATOR" -- env -u SHELL script -qec \
     "$cli apply wsl --candidate $invalid_candidate" /dev/null 2>&1 </dev/null) || status=$?
   [[ $status == 69 ]] || fail 'terminal atyrode apply did not promptly refuse during verification'
   case "$result" in
@@ -1099,9 +1099,14 @@ verify_apply_interlock() (
   # may, and a drain leaves its hold and record.
   # The record of an apply that drained before this run may legitimately exist.
   record=$(cat -- "$store_dir/apply-restore" 2>/dev/null || echo absent)
-  if result=$(runuser -u "$WSL_CI_OPERATOR" -- "$WSL_CI_CLI" apply-drain 2>&1 </dev/null) ||
-    [[ $result != *'local console'* ]]; then
-    fail 'ci-burst apply-drain ran without a terminal'
+  # runuser -u preserves the caller's SHELL. As for the terminal probe,
+  # remove it so pkexec reaches the helper even if it is not in /etc/shells.
+  status=0
+  result=$(timeout 15s runuser -u "$WSL_CI_OPERATOR" -- env -u SHELL \
+    "$WSL_CI_CLI" apply-drain 2>&1 </dev/null) || status=$?
+  if ((status != 1)) ||
+    ! grep -Fxq 'ci-burst: apply-drain takes no arguments and runs only from the local console' <<<"$result"; then
+    fail "headless apply-drain probe expected the local console refusal (exit 1), got exit $status: $result"
   fi
   [[ $(cat -- "$store_dir/apply-restore" 2>/dev/null || echo absent) == "$record" ]] ||
     fail 'apply-drain changed the apply record without a terminal'

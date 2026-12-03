@@ -498,11 +498,15 @@ pkgs.testers.runNixOSTest {
           return [(rows[i + 1][0] - rows[i][0], rows[i + 1][1]) for i in range(len(rows) - 1)], rows
 
 
-      def start_attestation(name):
+      def start_attestation(name, shell=None):
           """Launch the installed attestation as alex, on a pty, logging to LOG_DIR/<name>.log."""
           log = f"{LOG_DIR}/{name}.log"
           wsl.succeed(f"rm -f {log} {log}.status")
-          inner = "script -qec 'sudo ci-burst attest --release-hold' /dev/null"
+          command = ["sudo"]
+          if shell is not None:
+              command.append(f"SHELL={shell}")
+          command.extend(["ci-burst", "attest", "--release-hold"])
+          inner = f"script -qec {shlex.quote(shlex.join(command))} /dev/null"
           # Only this namespace sees the WSL release string; /proc is made
           # private first so the bind never propagates to the host, while
           # every other mount stays shared with it.
@@ -582,9 +586,9 @@ pkgs.testers.runNixOSTest {
           return follow(name, lambda: log, finished, timeout, release_slots)
 
 
-      def attest(name, expect_ok=True):
+      def attest(name, expect_ok=True, *, shell=None):
           started = time.monotonic()
-          start_attestation(name)
+          start_attestation(name, shell=shell)
           status, log = wait_attestation(name)
           wall = time.monotonic() - started
           print_timings(log)
@@ -686,7 +690,9 @@ pkgs.testers.runNixOSTest {
               " | grep -F 'Operator hold set'"
           )
           wsl.succeed("ci-burst status | grep -F 'operator hold=yes'")
-          _, log = attest("held")
+          # A console sudo can leave a SHELL that pkexec rejects before the
+          # headless drain probe reaches the control script.
+          _, log = attest("held", shell="/wsl-ci-rehearsal/not-a-login-shell")
           assert "Operator hold released" in log, "held: the operator's hold was not released"
           wsl.succeed("ci-burst status | grep -F 'operator hold=no'")
 

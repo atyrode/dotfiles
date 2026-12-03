@@ -29,8 +29,8 @@ refuse() {
   exit 1
 }
 
-# The subcommand and the directories the call is about, past git's global options.
-dirs=()
+# Preserve global options in the repository probe so Git resolves exactly the checkout named by the command.
+prefix=()
 sub=
 rest=()
 args=("$@")
@@ -41,17 +41,35 @@ for ((i = 0; i < ${#args[@]}; i++)); do
     continue
   fi
   case $arg in
-    -C)
-      dirs+=("${args[i + 1]:-.}")
-      ((i++))
+    -C | -c | --namespace | --super-prefix | --config-env | --git-dir | --work-tree)
+      prefix+=("$arg")
+      if ((i + 1 < ${#args[@]})); then
+        prefix+=("${args[i + 1]}")
+        ((i++))
+      fi
       ;;
-    -C?*) dirs+=("${arg#-C}") ;;
-    -c | --exec-path | --namespace | --super-prefix | --config-env | --git-dir | --work-tree) ((i++)) ;;
+    --bare | --git-dir=* | --work-tree=* | --namespace=* | --config-env=* | -C?* | -c?*) prefix+=("$arg") ;;
     -*) ;;
     *) sub=$arg ;;
   esac
 done
 [[ -z $sub ]] && exec "$real" "$@"
+
+# Inspect ordinary Git aliases too (the fleet installs `ci = commit`). Run the original
+# invocation after inspection so Git still owns option parsing and alias execution.
+case $sub in
+  commit|reset|checkout|switch|stash|add|rm|mv|restore|clean|rebase|merge|pull|push|apply|cherry-pick|revert|am|worktree|status|log|diff|show|rev-parse) ;;
+  *)
+    alias_text=$("$real" "${prefix[@]}" config --get "alias.$sub" 2>/dev/null) || alias_text=
+    if [[ -n $alias_text && $alias_text != '!'* ]]; then
+      read -r -a expanded <<< "$alias_text"
+      if [[ -n ${expanded[0]:-} && ${expanded[0]} != -* ]]; then
+        sub=${expanded[0]}
+        rest=("${expanded[@]:1}" "${rest[@]}")
+      fi
+    fi
+    ;;
+esac
 
 # Skipping the hooks: the long flag on commit and push, and on commit its short form too
 # (bundled as in -an or -nm; `push -n` is a dry run and stays allowed).
@@ -90,11 +108,11 @@ case $sub in
   worktree) [[ ${rest[0]:-} == remove || ${rest[0]:-} == prune || ${rest[0]:-} == move ]] && mutating=true ;;
 esac
 if [[ $mutating == true ]]; then
-  chain=()
-  for dir in "${dirs[@]}"; do chain+=(-C "$dir"); done
-  top=$("$real" "${chain[@]}" rev-parse --show-toplevel 2>/dev/null) || top=
+  mapfile -t roots < <("$real" "${prefix[@]}" rev-parse --absolute-git-dir --show-toplevel 2>/dev/null)
+  gitdir=${roots[0]:-}
+  top=${roots[1]:-}
   protected=$(@readlink@ -f "$HOME/myParcelle" 2>/dev/null) || protected=
-  if [[ -n $top && -n $protected && $(@readlink@ -f "$top") == "$protected" ]]; then
+  if [[ -n $protected ]] && { [[ -n $top && $(@readlink@ -f "$top") == "$protected" ]] || [[ -n $gitdir && $(@readlink@ -f "$gitdir") == "$protected/.git" ]]; }; then
     refuse "git $sub is not allowed in $protected, the operator's checkout. Work in a worktree: git worktree add ~/myParcelle-wt/<name> -b <branch> origin/main"
   fi
 fi

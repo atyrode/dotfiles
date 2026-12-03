@@ -44,6 +44,10 @@ pkgs.runCommand "check-omp-agent-git"
     cd "$TMPDIR"
     refused -C "$HOME/myParcelle" commit --allow-empty -m x
     refused -c user.name=x -C "$HOME/myParcelle/sub" -c core.pager=cat reset --hard
+    refused --git-dir "$HOME/myParcelle/.git" --work-tree "$HOME/myParcelle" commit --allow-empty -m x
+    refused --git-dir="$HOME/myParcelle/.git" --work-tree="$HOME/myParcelle" reset --hard
+    refused -C "$HOME/myParcelle" -c alias.ci=commit ci --allow-empty -m x
+    allowed -C "$HOME/myParcelle" -c alias.st=status st
     cd "$HOME/myParcelle"
     # Reads, worktree list/add, stash list and fetch-free commands stay allowed there.
     for command in "status" "log -1" "diff" "show HEAD" "worktree list" "stash list" "branch --list" "rev-parse HEAD"; do
@@ -65,6 +69,7 @@ pkgs.runCommand "check-omp-agent-git"
       refused commit --allow-empty -nm x
       refused commit --allow-empty -anm x
       refused push ${skipFlag} origin main
+      refused -c alias.ci=commit ci --allow-empty -m x ${skipFlag}
     done
     # A message that merely looks like a flag is a message; push -n is a dry run.
     cd "$TMPDIR/other"

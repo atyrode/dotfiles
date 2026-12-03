@@ -53,6 +53,7 @@ let
   # is kept at origin/main as immutable per-revision trees behind a `current`
   # symlink, so a call that starts while main moves reads one whole revision.
   ghGuardRoot = "${config.xdg.dataHome}/atyrode/gh-guard";
+  ghGuardEnabled = pkgs.stdenv.hostPlatform.isLinux && (config.home.sessionVariables.ATYRODE_HOST or null) == "dev-01";
   ghGuardSync = cfg.ompPackage.ghGuardSync or pkgs.omp-configured.ghGuardSync;
 
   # Per-user pressure guard, for hosts without a host-wide one (wsl, portable
@@ -229,7 +230,7 @@ in
           pkgs.omp-settings
         ];
 
-        systemd.user.services.atyrode-gh-guard-sync = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
+        systemd.user.services.atyrode-gh-guard-sync = lib.mkIf ghGuardEnabled {
           Unit.Description = "Keep the myParcelle gh quota guard at origin/main";
           Service = {
             Type = "oneshot";
@@ -237,7 +238,7 @@ in
             Nice = 10;
           };
         };
-        systemd.user.timers.atyrode-gh-guard-sync = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
+        systemd.user.timers.atyrode-gh-guard-sync = lib.mkIf ghGuardEnabled {
           Unit.Description = "Quarter-hourly refresh of the myParcelle gh quota guard";
           Timer = {
             OnStartupSec = "1m";

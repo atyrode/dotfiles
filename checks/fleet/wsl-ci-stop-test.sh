@@ -9,9 +9,9 @@
 #     a hold published while another command is between its compare and its rm is
 #     never erased (and the same sequence without the lock does erase it, so the
 #     test can fail).
-# Usage: wsl-ci-stop-test.sh CONTROL_SH HOLD_LIB
+# Usage: wsl-ci-stop-test.sh CONTROL_SH HOLD_LIB ENGINE_STOP_PY
 set -euo pipefail
-control=$1 hold_lib=$2
+control=$1 hold_lib=$2 engine_stop=$3
 root=$(mktemp -d)
 trap 'rm -rf -- "$root"' EXIT
 mkdir -p "$root/bin" "$root/runtime" "$root/state" "$root/store"
@@ -357,3 +357,352 @@ answer=$(attest_reserve attest-reserve "$(readlink -f /run/current-system)" abse
 [[ $(hold_id "$hold") != "$answer" ]] || die 'the test did not replace the hold late'
 [[ $(cat "$root/nft-state") == lift ]] || die 'the attestation did not lift the cutoff'
 printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; a running attestation is never recut; attest-reserve returns its captured hold'
+
+# Exercise both actual paths against a fake running slot. The immediate
+# stop must remain viable even while the graceful path waits on GitHub's lock.
+(
+  # shellcheck disable=SC1090
+  source <(sed -n '/^control_lock() {/,/^}/p;/^control_unlock() {/,/^}/p;/^exclude_activation() {/,/^}/p;/^slot_unlock() {/,/^}/p;/^turn_off() {/,/^}/p;/^turn_off_locked() {/,/^}/p;/^stop_slots_locally() {/,/^}/p;/^cut_for_stop() {/,/^}/p;/^drain_for_apply() {/,/^}/p' "$control")
+  # shellcheck disable=SC1090
+  source <(sed -n '/^turn_on() (/,/^)/p;/^start_cancelled() {/,/^}/p;/^guard_disk() (/,/^)/p' "$control")
+  # shellcheck disable=SC2034 # Read by the sourced controller functions.
+  activation_lease=$root/activation-lease activation_inhibit=$root/activation-inhibit
+  # shellcheck disable=SC2034
+  store=$root/pool-store apply_marker=$store_dir/apply-restore max_slots=1
+  touch "$activation_lease" "$store"
+  # shellcheck disable=SC2034 # Read by the sourced controller.
+  reserve_kib=100 slot_kib=20 token_file=$root/token
+  # shellcheck disable=SC2329
+  flock() {
+    if [[ ${publish_grace_on_lock:-0} == 1 && $* == '-n 9' ]]; then
+      # The other controller published ownership just before guard admission.
+      printf '%s %s\n' "$(cut_seq)" 1 >"$runtime/apply-drain"
+      rm -f "$state/on"
+      publish_grace_on_lock=0
+    fi
+    command flock "$@"
+  }
+  # shellcheck disable=SC2329
+  mountpoint() { :; }
+  # shellcheck disable=SC2329
+  windows_disk() {
+    printf '%s\n' measured >>"$root/native-capacity"
+    case ${during_probe:-} in
+      stop)
+        (
+          cut_for_stop plain
+          turn_off
+        ) >"$root/stop-in-probe.log" 2>&1 ||
+          die 'explicit off could not complete during the probe'
+        ;;
+      finish)
+        grace >"$root/drain-in-probe.log" 2>&1 ||
+          die 'last-worker completion could not finalize during the probe'
+        ;;
+    esac
+    printf '%s\n' "${native_free:-120}"
+  }
+  # shellcheck disable=SC2329
+  pool_slots() { cat "$state/on"; }
+  # shellcheck disable=SC2329
+  marker_field() { echo restore-nonce; }
+  # shellcheck disable=SC2329
+  check_host() { :; }
+  # shellcheck disable=SC2329
+  # shellcheck disable=SC2034 # Read by the sourced startup function.
+  check_verification() { verified_slots=2; }
+  # shellcheck disable=SC2329
+  store_capacity() { echo 2; }
+  # shellcheck disable=SC2329
+  capacity_slots() { echo 2; }
+  # shellcheck disable=SC2329
+  check_disk_reserve() { :; }
+  # shellcheck disable=SC2329 # Sourced controller calls these functions.
+  open_state() { :; }
+  # shellcheck disable=SC2329
+  slot_unit() { echo "slot@$1"; }
+  # shellcheck disable=SC2329
+  engine_unit() { echo "engine@$1.service"; }
+  # shellcheck disable=SC2329
+  slice_unit() { echo "slice@$1"; }
+  # shellcheck disable=SC2329
+  timeout() {
+    shift
+    "$@"
+  }
+  # shellcheck disable=SC2329
+  sleep() { :; }
+  # shellcheck disable=SC2329
+  systemctl() {
+    case "$1" in
+      show)
+        if [[ ${failed_peer:-0} == 1 && ${*: -1} == engine@2.service ]]; then
+          echo failed
+        elif [[ -e $root/settle ]]; then
+          rm "$root/settle"
+          echo activating
+        else
+          cat "$root/engine-state"
+        fi
+        ;;
+      stop)
+        printf '%s\n' "$*" >>"$root/stops"
+        echo inactive >"$root/engine-state"
+        ;;
+      start)
+        if [[ $2 == slot@* ]]; then
+          printf '%s\n' "$2" >>"$root/starts"
+          echo active >"$root/engine-state"
+          if [[ $2 == slot@1 ]]; then
+            # Plain off admits its cut but finds this start owns control.
+            if (
+              cut_for_stop plain
+              turn_off
+            ) 7<&- 9>&- >"$root/raced-stop.log" 2>&1; then
+              die 'the racing stop unexpectedly acquired the startup lock'
+            fi
+            grep -q 'another toggle/verification is running' "$root/raced-stop.log" ||
+              die 'the racing stop did not encounter the startup lock'
+          fi
+        fi
+        ;;
+      *) return 1 ;;
+    esac
+  }
+  # shellcheck disable=SC2329
+  find_registration() {
+    echo called >>"$root/requests"
+    echo '{"id":7,"busy":true}'
+  }
+  # shellcheck disable=SC2329
+  request() { echo 200; }
+  # shellcheck disable=SC2329
+  container_process() { echo present; }
+  # shellcheck disable=SC2329
+  slot_docker() {
+    [[ $2 == wait && $(cat "$root/nft-state") == lift && ! -s $root/stops ]] ||
+      die 'graceful drain cut or stopped before its worker finished'
+    if [[ ${worker_result:-ok} == failed-empty ]]; then
+      echo failed >"$root/engine-state"
+      return 125
+    elif [[ ${worker_result:-ok} != ok ]]; then
+      return 124
+    fi
+    echo inactive >"$root/engine-state"
+  }
+  prepare_job() {
+    rm -f "$root/stops" "$root/requests" "$state/draining" "$runtime/apply-drain"
+    touch "$activation_inhibit" "$apply_marker" "$runtime/lifted"
+    printf '%s\n' 1 >"$state/on"
+    printf '%s\n' "$name" 7 >"$state/registration-1"
+    echo active >"$root/engine-state"
+    echo lift >"$root/nft-state"
+  }
+  grace() (
+    control_lock
+    drain_for_apply "$(cut_seq)"
+  )
+
+  # Run the production census against fixture systemd properties and a
+  # cgroup tree. Both dispatch paths must keep activation inhibited if the
+  # actual verifier cannot certify that teardown is complete.
+  # shellcheck disable=SC2034 # Read by the sourced controller.
+  WSL_CI_ENGINE_STOP=$engine_stop
+  # shellcheck disable=SC2329
+  python3() {
+    command python3 -B - "$1" "$2" "$root" "${census:-empty}" <<'PY'
+import importlib.util
+from pathlib import Path
+import subprocess
+import sys
+from types import SimpleNamespace
+
+file, unit, root, census = sys.argv[1:]
+spec = importlib.util.spec_from_file_location('engine_stop', file)
+probe = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(probe)
+probe.CGROUP = Path(root) / 'cgroup'
+probe.CGROUP.mkdir(exist_ok=True)
+group = probe.CGROUP / 'system.slice' / unit
+group.mkdir(parents=True, exist_ok=True)
+(probe.CGROUP / 'cgroup.controllers').touch()
+events = group / 'cgroup.events'
+events.write_text('populated 0\n')
+if census == 'descendant':
+    child = group / 'child'
+    child.mkdir(exist_ok=True)
+    (group / 'cgroup.procs').write_text('')
+    (child / 'cgroup.procs').write_text('123\n')
+    events.write_text('populated 1\n')
+elif census == 'unavailable':
+    events.unlink()
+active = 'failed' if unit == 'engine@2.service' else (Path(root) / 'engine-state').read_text().strip()
+substate, result, pid = {'failed': ('failed', 'timeout', 0), 'inactive': ('dead', 'success', 0), 'active': ('running', 'success', 123)}[active]
+properties = f'Id={unit}\nLoadState=loaded\nActiveState={active}\nSubState={substate}\nResult={result}\nMainPID={pid}\nControlPID=0\nControlGroup=\nSlice=system.slice\n'
+probe.subprocess.run = lambda *args, **kwargs: SimpleNamespace(stdout=properties)
+try:
+    sys.exit(0 if probe.snapshot(unit) else 1)
+except (OSError, KeyError, ValueError, subprocess.SubprocessError) as error:
+    print(f'{unit}: teardown observation unavailable: {error}', file=sys.stderr)
+    sys.exit(2)
+PY
+  }
+
+  for path in graceful explicit; do
+    for mode in descendant unavailable; do
+      prepare_job
+      if (
+        census=$mode
+        if [[ $path == graceful ]]; then
+          grace
+        else
+          cut_for_stop plain
+          turn_off
+        fi
+      ) >"$root/unsafe-teardown.log" 2>&1; then
+        die "$path teardown accepted a $mode census"
+      fi
+      [[ -e $activation_inhibit && -e $state/draining && ! -e $state/on &&
+        $(cat "$root/nft-state") == cut ]] || die "$path teardown cleared the interlock after $mode census"
+      if [[ $mode == descendant ]]; then
+        grep -q '"child":123' "$root/unsafe-teardown.log" || die 'missing descendant evidence'
+      else
+        grep -q 'cannot verify teardown' "$root/unsafe-teardown.log" || die 'missing unavailable-census diagnosis'
+      fi
+      if grep -q '^Slots stopped\.' "$root/unsafe-teardown.log"; then die 'unconfirmed teardown claimed success'; fi
+    done
+  done
+  printf '%s\n' 'PASS: graceful apply and explicit off both retain the interlock for a nested worker or unreadable census'
+
+  prepare_job
+  touch "$root/settle"
+  grace >"$root/grace.log"
+  grep -q 'waiting for 1 running job' "$root/grace.log" || die 'job wait was not announced'
+  [[ $(cat "$root/nft-state") == cut && -s $root/stops && ! -e $activation_inhibit ]] || die 'completed job did not allow local teardown'
+  [[ -f $state/registration-1 ]] || die 'the drain erased a registration without reconciliation'
+  printf '%s\n' 'PASS: graceful maintenance retries a settling slot and cuts only after its worker exits'
+
+  prepare_job
+  # Slot 1 is busy; slot 2 was already failed/timeout before apply.
+  max_slots=2 failed_peer=1 grace >"$root/failed-peer.log" 2>&1
+  [[ -s $root/stops && ! -e $activation_inhibit && $(cat "$root/nft-state") == cut ]] ||
+    die 'already-failed but empty peer prevented graceful teardown'
+  grep -q '^engine@2.service: failed/failed result=timeout .* populated=0' "$root/failed-peer.log" ||
+    die 'already-failed peer was not certified by the production census'
+  printf '%s\n' 'PASS: graceful maintenance accepts an already-failed empty peer while another slot drains'
+
+  prepare_job
+  worker_result=failed-empty grace >"$root/failed-wait.log" 2>&1
+  grep -q '^engine@1.service: failed/failed result=timeout .* populated=0' "$root/failed-wait.log" ||
+    die 'Docker wait error did not require a successful census'
+  [[ -s $root/stops && ! -e $activation_inhibit ]] || die 'a certified empty engine after Docker wait error prevented teardown'
+  printf '%s\n' 'PASS: Docker wait errors only settle a slot after the production census verifies it empty'
+
+  for mode in descendant unavailable; do
+    prepare_job
+    if failed_peer=1 max_slots=2 census=$mode grace >"$root/unsafe-peer.log" 2>&1; then
+      die "graceful observation accepted an already-failed peer with a $mode census"
+    fi
+    grep -q 'cannot confirm failed slot 2 is empty' "$root/unsafe-peer.log" ||
+      die 'graceful observation did not diagnose the uncertified failed peer'
+    [[ ! -e $root/stops && -e $activation_inhibit && $(cat "$root/nft-state") == lift ]] ||
+      die 'uncertified failed peer caused premature teardown or activation'
+  done
+  printf '%s\n' 'PASS: an already-failed peer with live descendants or an unreadable census blocks graceful teardown'
+
+  prepare_job
+  status=0
+  set +e
+  (
+    set -e
+    worker_result=timeout grace
+  ) >"$root/grace.log" 2>&1
+  status=$?
+  set -e
+  [[ $status != 0 && $(cat "$root/nft-state") == lift && ! -e $root/stops &&
+  -e $state/draining && -e $activation_inhibit ]] || die 'timed-out graceful drain cut, stopped, or permitted activation'
+  recut_if_idle
+  [[ $(cat "$root/nft-state") == lift ]] || die 'status recut a timed-out graceful drain with a live worker'
+  printf '%s\n' 'PASS: timeout leaves the worker running, traffic lifted, and activation blocked'
+
+  prepare_job
+  exec 6>"$runtime/registrations"
+  flock 6
+  grace >"$root/grace.log" 2>&1 6>&- &
+  drain_pid=$!
+  for ((attempt = 0; attempt < 100; attempt++)); do
+    if [[ -e $runtime/apply-drain ]] && flock -n "$runtime/control" true; then break; fi
+    command sleep 0.02
+  done
+  [[ -e $runtime/apply-drain && $attempt -lt 100 ]] || die 'drain never entered the blocked registration wait'
+  (
+    cut_for_stop plain
+    turn_off
+  ) >"$root/stop.log"
+  [[ $(cat "$root/nft-state") == cut && -s $root/stops && ! -e $apply_marker &&
+  ! -e $activation_inhibit && ! -e $root/requests ]] || die 'explicit stop waited on GitHub or did not cancel restore'
+  flock -u 6
+  exec 6>&-
+  if wait "$drain_pid"; then die 'the preempted graceful drain returned success'; fi
+  if ! grep -q 'a stop superseded the apply drain' "$root/grace.log"; then
+    cat "$root/grace.log" >&2
+    die 'graceful drain did not recognize the stop'
+  fi
+  printf '%s\n' 'PASS: explicit stop preempts a blocked graceful drain without a registration call and cancels restore'
+
+  prepare_job
+  touch "$state/draining"
+  publish_grace_on_lock=1 guard_disk
+  [[ $(cat "$root/native-capacity") == measured && ! -e $root/stops &&
+  $(cat "$root/nft-state") == lift ]] || die 'healthy graceful drain skipped disk check or stopped a worker'
+  native_free=119 guard_disk
+  [[ -s $root/stops && $(cat "$root/nft-state") == cut && ! -e $activation_inhibit &&
+  ! -e $apply_marker && ! -e $runtime/apply-drain && ! -e $root/requests ]] ||
+    die 'native reserve stop left a draining worker or pending restore'
+  printf '%s\n' 'PASS: healthy drains keep jobs running; low native disk reserve still cuts and stops locally'
+
+  prepare_job
+  rm "$state/on"
+  touch "$state/draining"
+  printf '%s %s\n' "$(cut_seq)" 1 >"$runtime/apply-drain"
+  replace_hold "$hold"
+  before_hold=$(hold_id "$hold")
+  during_probe=stop guard_disk
+  [[ $(cat "$root/engine-state") == inactive && -s $root/stops &&
+  $(cat "$root/nft-state") == cut && ! -e $state/on && ! -e $state/draining &&
+  ! -e $activation_inhibit && ! -e $apply_marker && ! -e $runtime/apply-drain &&
+  $(hold_id "$hold") == "$before_hold" ]] || die 'explicit off during a healthy probe did not fully stop the held pool'
+  printf '%s\n' 'PASS: explicit off during the native probe completes teardown and preserves the operator hold'
+
+  prepare_job
+  rm "$state/on"
+  touch "$state/draining"
+  printf '%s %s\n' "$(cut_seq)" 1 >"$runtime/apply-drain"
+  during_probe=finish guard_disk
+  [[ $(cat "$root/engine-state") == inactive && -s $root/stops &&
+  $(cat "$root/nft-state") == cut && ! -e $state/on && ! -e $state/draining &&
+  ! -e $activation_inhibit && -e $apply_marker && ! -e $runtime/apply-drain &&
+  $(hold_id "$hold") == "$before_hold" ]] || die 'graceful drain during the probe did not complete with its restore intent'
+  printf '%s\n' 'PASS: the last worker can finish and finalize the drain during the native probe without losing the hold or restore record'
+
+  rm -f "$root/stops" "$hold"
+  touch "$apply_marker"
+  # shellcheck disable=SC2034 # Read by the sourced teardown function.
+  max_slots=2
+  status=0
+  set +e
+  (
+    set -e
+    turn_on restore restore-nonce
+  ) >"$root/restore.log" 2>&1
+  status=$?
+  set -e
+  [[ $status == 3 && $(cat "$root/starts") == slot@1 && -s $root/stops &&
+  $(cat "$root/nft-state") == cut && ! -e $state/on && ! -e $activation_inhibit ]] ||
+    {
+      cat "$root/restore.log" >&2
+      die 'a stop during restore startup did not tear down the pool'
+    }
+  if grep -q 'WSL burst on:' "$root/restore.log"; then die 'cancelled restore reported success'; fi
+  printf '%s\n' 'PASS: plain off after lift and during first slot startup prevents the next slot and leaves the pool off'
+)

@@ -10,7 +10,11 @@ stop_engine() { systemctl stop "$(engine_unit "$1")" "$(slice_unit "$1")"; }
 slot_docker() {
   local slot=$1
   shift
-  docker --host "unix:///run/$prefix-engine-$slot/docker.sock" "$@"
+  if [[ -n ${slot_docker_timeout:-} ]]; then
+    timeout "$slot_docker_timeout" docker --host "unix:///run/$prefix-engine-$slot/docker.sock" "$@"
+  else
+    docker --host "unix:///run/$prefix-engine-$slot/docker.sock" "$@"
+  fi
 }
 stamp() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >&2; }
 

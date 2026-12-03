@@ -1,15 +1,20 @@
 # shellcheck shell=bash
 # Attestation after an apply, run by the root attest-auto unit. Sourced only
 # by the root controller. Applying a reviewed, merged revision on the local
-# console authorizes this run and the release of only an unchanged operator
-# hold present at its start (or the hold it takes itself); the trigger is a
-# root-only request file written by NixOS activation of a switch.
+# console authorizes this run and only the release of a hold it owns.
+# The trigger is a root-only request file written by NixOS activation.
 # shellcheck disable=SC2154 # Globals are assigned by the controller.
 
 auto_unit=$prefix-attest-auto.service
 auto_request=$store_dir/attest-request
 auto_result=$store_dir/attest-result
 auto_logs=$store_dir/attest-logs
+# What `atyrode apply` on the console recorded before draining the pool: whether
+# the pool was on (`prior`: its slot count, or off) and whose operator hold is in
+# place (`hold`: kept = the operator's own, taken = set by that apply, whose
+# nonce is `holdid`). The unit consumes it, so the pool and hold are restored
+# as they were without a second mechanism.
+apply_marker=$store_dir/apply-restore
 auto_waiting='attest: WAITING: no Windows session/WSL interop; will retry at next Windows logon'
 
 # Match the activation ID systemd passes to the unit and its descendants.
@@ -23,6 +28,164 @@ from_auto_unit() {
 
 # The attestation's sub-verbs run from the local console or from that unit.
 attest_caller() { [[ -t 0 ]] || from_auto_unit; }
+
+marker_field() {
+  [[ -f $apply_marker ]] || return 0
+  awk -F= -v key="$1" '$1 == key { print substr($0, length(key) + 2); exit }' "$apply_marker"
+}
+
+write_marker() { # prior hold holdid
+  local next
+  next=$(mktemp "$apply_marker.XXXXXX")
+  printf 'prior=%s\nhold=%s\nholdid=%s\nrecordid=%s\n' "$1" "$2" "$3" "$(</proc/sys/kernel/random/uuid)" >"$next"
+  mv -fT -- "$next" "$apply_marker"
+  sync "$store_dir"
+}
+
+# A record counts only while the hold it names is still in place, unchanged: a
+# released, reasserted or replaced hold (or `ci-burst on`/`off`/`release`)
+# means someone else decided the pool's state since, so it is dropped.
+marker_valid() {
+  [[ -f $apply_marker && -f $hold && $(hold_id "$hold") == "$(marker_field holdid)" ]]
+}
+
+drop_stale_marker() {
+  if [[ -f $apply_marker ]] && ! marker_valid; then
+    rm -f -- "$apply_marker"
+    sync "$store_dir"
+  fi
+}
+
+# The console half of `atyrode apply` on this host: hold the pool (keeping an
+# operator hold already in place), remember what it was, and wait for jobs.
+# Explicit off is intentionally a separate immediate stop. Local console only.
+apply_drain() {
+  local prior=off kind=taken id=absent pool_off=no seq
+  seq=$(cut_seq)
+  control_lock
+  if [[ ! -f $store ]]; then
+    printf 'WSL CI: no pool store; nothing to drain\n'
+    return 0
+  fi
+  if (open_state) && [[ -f $state/on ]]; then prior=$(pool_slots) || prior=off; fi
+  if [[ $(burst_status) == 'WSL burst off: 0 active slots'* ]]; then pool_off=yes; fi
+  # Even an off pool may already belong to a detached apply. Refuse before
+  # adopting its hold or record; legacy launchers do not invoke this verb.
+  exec 7<"$activation_lease" || fail 'WSL apply interlock is missing'
+  flock -x -n 7 ||
+    fail 'WSL CI verification or another apply is in progress; nothing was drained'
+  exec 7<&-
+  hold_lock
+  [[ $(cut_seq) == "$seq" ]] || fail 'a stop superseded the apply drain'
+  if [[ $prior != off && ! -e $runtime/lifted ]]; then
+    fail 'the active pool is already cut; finish ci-burst off before applying'
+  fi
+  drop_stale_marker
+  if [[ -f $hold ]]; then
+    kind=kept
+    id=$(hold_id "$hold")
+  fi
+  # An earlier run of this apply that drained and then stopped keeps its
+  # record while its hold stands: the pool it recorded is still the truth.
+  if [[ $prior == off && -f $apply_marker ]] && marker_valid; then
+    printf 'WSL CI: continuing an earlier drain (pool was %s)\n' "$(marker_field prior)"
+    kind=$(marker_field hold)
+    if [[ $kind == taken ]]; then
+      # The previous attestation must not release this apply's hold.
+      replace_hold "$hold"
+      id=$(hold_id "$hold")
+    fi
+    write_marker "$(marker_field prior)" "$kind" "$id"
+  else
+    if [[ $kind == taken ]]; then
+      replace_hold "$hold"
+      sync "$store_dir"
+      id=$(hold_id "$hold")
+      printf '%s\n' 'Operator hold set for the apply; automatic starts are disabled.'
+    else
+      printf '%s\n' 'Operator hold already set; it stays as it is.'
+    fi
+    write_marker "$prior" "$kind" "$id"
+  fi
+  hold_unlock
+  if [[ $pool_off == yes ]]; then
+    printf 'WSL CI: the pool is off; nothing to drain\n'
+  else
+    drain_for_apply "$seq"
+  fi
+}
+
+# Put the pool and hold back as apply-drain found them. Sets restore_note.
+restore_note=
+restore_pool() {
+  local prior kind id
+  restore_note=
+  hold_lock
+  drop_stale_marker
+  if [[ ! -f $apply_marker ]]; then
+    hold_unlock
+    return 0
+  fi
+  prior=$(marker_field prior)
+  kind=$(marker_field hold)
+  id=$(marker_field holdid)
+  if [[ $kind == taken && -f $hold && $(hold_id "$hold") == "$id" ]]; then
+    rm -f -- "$hold"
+    sync "$store_dir"
+  fi
+  if [[ $kind == kept || $prior == off ]]; then
+    rm -f -- "$apply_marker"
+    sync "$store_dir"
+  fi
+  hold_unlock
+  if [[ $kind == kept ]]; then
+    restore_note='; operator hold from before the apply is kept; pool stays off'
+  elif [[ -f $hold ]]; then
+    restore_note='; operator hold set or changed meanwhile is kept; pool stays off'
+  elif [[ $prior == off ]]; then
+    restore_note='; pool off, as before'
+  else
+    restore_on "$id"
+  fi
+}
+
+# Keep the nonce in the record until turn_on admits the restore. A plain off
+# invalidates it even when the verifier still holds the control lock.
+restore_on() {
+  local id=$1 status
+  set +e
+  restore_note=$(
+    set -e
+    turn_on restore "$id" 2>&1
+  )
+  status=$?
+  set -e
+  if [[ $status == 0 ]]; then
+    restore_note="; pool restored on ($(pool_slots) slots)"
+  else
+    if [[ $status == 3 ]]; then
+      restore_note='; pool stays off (restore cancelled)'
+    else
+      restore_note="; restoring the pool failed: $restore_note"
+    fi
+  fi
+}
+
+# The apply stopped before activating anything: undo only what it changed.
+apply_abort() {
+  control_lock wait
+  hold_lock
+  drop_stale_marker
+  hold_unlock
+  if [[ ! -f $apply_marker ]]; then
+    printf 'WSL CI: nothing to restore\n'
+    return 0
+  fi
+  # turn_on takes this lock itself, from a subshell that would inherit ours.
+  control_unlock
+  restore_pool
+  printf 'WSL CI: apply did not activate; restored%s\n' "$restore_note"
+}
 
 utc_now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
@@ -92,50 +255,89 @@ failure_reason() {
 }
 
 auto_attest() {
-  local generation=$1 log prior=off status=0 line old
+  local generation=$1 log prior=off status=0 line old owned_hold='' operator_hold=''
+  local record_id seq drain_failed=0
   local -a logs
   install -d -m 0700 "$auto_logs"
   mapfile -t logs < <(find "$auto_logs" -maxdepth 1 -name '*.log' -printf '%f\n' | sort -r)
   for old in "${logs[@]:9}"; do rm -f -- "$auto_logs/$old"; done
   log=$auto_logs/$(date -u +%Y%m%dT%H%M%SZ).log
-  record_result "attest: RUNNING since $(utc_now) for $generation; log: $log"
-  if [[ -f $store ]] && (open_state) && [[ -f $state/on ]]; then
+  if [[ -f $store ]]; then (open_state); fi
+  hold_lock
+  seq=$(cut_seq)
+  drop_stale_marker
+  if [[ -f $apply_marker ]]; then
+    # The apply drained the pool before activating; its record is the truth.
+    prior=$(marker_field prior)
+    if [[ $(marker_field hold) == taken ]]; then owned_hold=$(marker_field holdid); fi
+  elif [[ -f $state/on && -e $runtime/lifted ]]; then
+    # Explicit off removes the lift under this lock before local teardown
+    # clears the persisted toggle. That stale toggle cannot authorize restore.
     prior=$(pool_slots) || prior=off
   fi
-  # Same as ci-burst off --hold, except that an operator hold already in
-  # place is kept as it is rather than replaced.
-  if [[ $(burst_status) != 'WSL burst off: 0 active slots'* ]] && ! (
-    printf 'HOST: draining before attestation: %s\n' "$(burst_status)"
-    slot_lock
-    if [[ ! -f $hold ]]; then replace_hold "$hold"; fi
+  # Never authorize automatic release of a hold we cannot prove is ours.
+  if [[ ! -f $hold ]]; then
+    replace_hold "$hold"
     sync "$store_dir"
-    slot_unlock
-    turn_off wait
-  ) >>"$log" 2>&1; then
-    status=1
-    printf '%s\n' 'FAIL: WSL CI attestation: drain before attestation (exit 1); do not enable burst.' >>"$log"
+    owned_hold=$(hold_id "$hold")
+    if [[ $prior != off ]]; then write_marker "$prior" taken "$owned_hold"; fi
+  elif [[ -z $owned_hold ]]; then
+    operator_hold=$(hold_id "$hold")
+  fi
+  # A newer apply may adopt the same hold, but gets its own restore record.
+  record_id=$(marker_field recordid)
+  hold_unlock
+  record_result "attest: RUNNING since $(utc_now) for $generation; log: $log"
+  if [[ $(burst_status) != 'WSL burst off: 0 active slots'* ]]; then
+    set +e
+    (
+      set -e
+      printf 'HOST: draining before attestation: %s\n' "$(burst_status)"
+      control_lock
+      drain_for_apply "$seq"
+    ) >>"$log" 2>&1
+    status=$?
+    set -e
+    if ((status != 0)); then
+      drain_failed=1
+      printf '%s\n' 'FAIL: WSL CI attestation: drain before attestation; do not enable burst.' >>"$log"
+    fi
   fi
   if ((status == 0)); then
-    "$WSL_CI_ATTEST" --auto 2>&1 | TZ=UTC awk '{ print strftime("%Y-%m-%dT%H:%M:%SZ"), $0; fflush() }' >>"$log" || status=$?
+    WSL_CI_ATTEST_OWNED_HOLD=$owned_hold "$WSL_CI_ATTEST" --auto 2>&1 | TZ=UTC awk '{ print strftime("%Y-%m-%dT%H:%M:%SZ"), $0; fflush() }' >>"$log" || status=$?
   fi
   if ((status == 0)) && grep -q ' OK: three WSL slots attested' "$log"; then
     line="attest: PASS at $(utc_now) for $generation"
-    if [[ -f $hold ]]; then
+    if [[ -f $hold && -n $operator_hold && $(hold_id "$hold") == "$operator_hold" ]]; then
+      line+='; operator hold from before the apply is kept; pool stays off'
+    elif [[ -f $hold ]]; then
       line+='; operator hold set or changed during the run is kept; pool stays off'
     elif [[ $prior == off ]]; then
       line+='; pool off, as before'
-    elif (turn_on) >>"$log" 2>&1; then
-      line+="; pool restored on ($(pool_slots) slots)"
     else
-      line+="; restoring the pool failed: $(failure_reason "$log"); log: $log"
+      restore_on "$owned_hold"
+      line+=$restore_note
     fi
   else
-    # Leave the pool off and held, whatever the failure.
-    slot_lock
+    # A drain failure leaves active jobs untouched; an attestation failure
+    # after a successful drain leaves the pool off. Both retain their hold.
+    hold_lock
     if [[ ! -f $hold ]]; then replace_hold "$hold"; fi
     sync "$store_dir"
-    slot_unlock
-    line="attest: FAIL at $(utc_now): $(failure_reason "$log"); log: $log"
+    hold_unlock
+    if ((drain_failed)); then
+      line="attest: FAIL at $(utc_now): drain before attestation; jobs may still be running; $(failure_reason "$log"); log: $log"
+    else
+      line="attest: FAIL at $(utc_now): $(failure_reason "$log"); log: $log"
+    fi
+  fi
+  if [[ -n $record_id && $drain_failed == 0 ]]; then
+    hold_lock
+    if [[ $(marker_field recordid) == "$record_id" ]]; then
+      rm -f -- "$apply_marker"
+      sync "$store_dir"
+    fi
+    hold_unlock
   fi
   printf '%s\n' "$line" >>"$log"
   record_result "$line"
@@ -159,7 +361,8 @@ attest_auto() {
     fi
     if receipt_current; then
       clear_request "$generation"
-      record_result "attest: PASS at $(utc_now) for $generation; receipt unchanged, nothing to re-run"
+      restore_pool
+      record_result "attest: PASS at $(utc_now) for $generation; receipt unchanged, nothing to re-run$restore_note"
       continue
     fi
     if ! windows_interop; then

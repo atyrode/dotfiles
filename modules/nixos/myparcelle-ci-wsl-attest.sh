@@ -1,12 +1,10 @@
 # shellcheck shell=bash
-# `--auto` is the post-apply attestation run by the attest-auto unit; it
-# releases holds exactly as --release-hold does.
+# The unit can release only a hold whose identity it recorded as its own.
 release_hold=no
 auto=no
 if [[ $# == 1 && $1 == --release-hold ]]; then
   release_hold=yes
 elif [[ $# == 1 && $1 == --auto ]]; then
-  release_hold=yes
   auto=yes
 elif [[ $# != 0 ]]; then
   echo 'FAIL: usage: sudo ci-burst attest [--release-hold]' >&2
@@ -63,6 +61,9 @@ candidate=$(readlink -f /run/current-system)
 burst=$candidate/sw/bin/ci-burst
 [[ $("$burst" status 2>/dev/null) == 'WSL burst off: 0 active slots'* ]]
 initial_hold=$(hold_id /var/lib/myparcelle-ci-wsl/operator-hold)
+if [[ $auto == yes && $initial_hold != absent && $initial_hold == "${WSL_CI_ATTEST_OWNED_HOLD:-}" ]]; then
+  release_hold=yes
+fi
 phase='reserve local operator hold'
 reserved_hold=$("$burst" attest-reserve "$candidate" "$initial_hold")
 # Fetch before any listener starts, so a slow registry never eats into the

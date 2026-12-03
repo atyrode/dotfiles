@@ -641,6 +641,13 @@ pkgs.testers.runNixOSTest {
           return line, log
 
 
+      def console_drain():
+          """What `atyrode apply` runs first on the operator's terminal."""
+          out = wsl.succeed("set -o pipefail; runuser -l alex -c \"script -qec 'ci-burst apply-drain' /dev/null\" 2>&1 | tee /dev/stderr")
+          assert "WSL burst off: no listening runners" in out or "the pool is off; nothing to drain" in out or "no pool store" in out, out
+          return out
+
+
       def status_lines(user="root"):
           """ci-burst status: (stdout, stderr); as alex it goes through pkexec."""
           run = "" if user == "root" else f"runuser -u {user} -- env -u SHELL "
@@ -857,13 +864,25 @@ pkgs.testers.runNixOSTest {
           assert status_lines()[0] == OFF
 
       def scenario_auto():
-          # A first apply: no receipt yet, pool off, no hold. One activation,
-          # nothing else: the unit attests by itself and leaves the pool off.
-          auto("auto-first", apply_wsl, r"attest: PASS at \S+ for /nix/store/\S+; pool off, as before")
+          # First upgrade: an older launcher cannot leave a drain record.
+          # Keep the exact console hold while the new generation attests.
+          hold = f"{STORE}/operator-hold"
+          wsl.succeed("script -qec 'ci-burst off --hold' /dev/null")
+          before = wsl.succeed(f"cat {hold}").strip()
+          wsl.fail(f"test -e {STORE}/apply-restore")
+          line, log = auto("auto-first-held", apply_wsl, r"attest: PASS at \S+ for /nix/store/\S+; operator hold from before the apply is kept; pool stays off")
+          assert "Operator hold released" not in log
           wsl.fail(f"test -e {REQUEST}")
           out, err = status_lines("alex")
-          assert out == OFF and err.startswith("attest: PASS at "), (out, err)
-          assert "Pool: OFF: no job runs on this PC." in err and "Last attestation: PASSED " in err, err
+          assert out == OFF.replace("hold=no", "hold=yes") and err.splitlines()[0] == line, (out, err)
+          assert "Pool: OFF and HELD: no job runs on this PC." in err and "Last attestation: PASSED " in err, err
+          assert wsl.succeed(f"cat {hold}").strip() == before
+          wsl.fail("runuser -u alex -- env -u SHELL ci-burst on")
+          auto("auto-first-warm", apply_wsl, r"attest: PASS at \S+ for /nix/store/\S+; receipt unchanged, nothing to re-run")
+          assert status_lines()[0] == OFF.replace("hold=no", "hold=yes")
+          assert wsl.succeed(f"cat {hold}").strip() == before
+          wsl.fail("runuser -u alex -- env -u SHELL ci-burst on")
+          wsl.succeed("script -qec 'ci-burst release' /dev/null")
           print(f"STATUS AFTER FIRST APPLY:\n{err}")
           assert "Traffic today" in err and "Ceilings: " in err, err
           stop_classification()
@@ -888,7 +907,102 @@ pkgs.testers.runNixOSTest {
           wsl.succeed("ci-burst verification-status >&2")
           # An apply that changes nothing re-runs nothing.
           auto("auto-unchanged", apply_wsl, r"attest: PASS at \S+ for /nix/store/\S+; receipt unchanged, nothing to re-run")
+          # The one-step apply: the console half (`ci-burst apply-drain`, run by
+          # `atyrode apply` on the operator's terminal) drains the pool under its
+          # own hold and records what it was; the unit then restores it.
+          # (a) the pool on, the receipt unchanged.
+          drained = console_drain()
+          assert "Operator hold set for the apply" in drained, drained
+          out, err = status_lines("alex")
+          assert out == "WSL burst off: 0 active slots; operator hold=yes; configured slots=0", out
+          wsl.fail("runuser -u alex -- env -u SHELL ci-burst on")
+          auto("apply-unchanged", apply_wsl, r"attest: PASS at \S+ for /nix/store/\S+; receipt unchanged, nothing to re-run; pool restored on \(3 slots\)")
+          out, err = status_lines("alex")
+          assert out == ON3, (out, err)
+          # (b) the pool on, a changed receipt: drain, attest, hold released, pool restored.
+          wsl.succeed("ip -4 rule add priority 31002 fwmark 0x2c lookup main")
+          # Model the terminal wrapper's actual lock lifetime: take its
+          # installed lock before draining, and hold it through the unit PASS.
+          console_lock = "/run/atyrode-wsl-ci-console-apply.lock"
+          lock_unit = "wsl-rehearsal-console-apply.service"
+          flock = "${pkgs.util-linux}/bin/flock"
+          systemctl = "${pkgs.systemd}/bin/systemctl"
+          wsl.succeed(
+              f"${pkgs.systemd}/bin/systemd-run --quiet --collect --unit={lock_unit} "
+              f"{flock} {console_lock} ${pkgs.coreutils}/bin/sleep infinity"
+          )
+          try:
+              # Only the conflict exit status counts; a missing lock file
+              # or executable is not evidence that the unit acquired it.
+              wsl.wait_until_succeeds(
+                  f"if {flock} -n -E 73 {console_lock} ${pkgs.coreutils}/bin/true; then exit 1; "
+                  f'else test "$?" -eq 73 && {systemctl} is-active --quiet {lock_unit}; fi',
+                  timeout=15,
+              )
+              console_drain()
+              _, log = auto("apply-changed", apply_wsl, r"attest: PASS at \S+ for /nix/store/\S+; pool restored on \(3 slots\)")
+              assert "PASS: terminal apply was refused by the active console apply lock" in log
+              wsl.succeed(f"{systemctl} is-active --quiet {lock_unit}")
+          finally:
+              wsl.succeed(f"{systemctl} stop {lock_unit}")
+          assert "Operator hold released; automatic starts are allowed." in log
+          out, err = status_lines("alex")
+          assert out == ON3, (out, err)
+          wsl.succeed("ci-burst verification-status >&2")
           wsl.succeed("ci-burst off >&2")
+          wsl.succeed("wsl-ci-rehearsal dummy-slots off")
+          assert status_lines()[0] == OFF
+          # (c) a hold the operator set stays: the pool is off and held before
+          # the apply, and after a passing attestation.
+          wsl.succeed("ip -4 rule add priority 31003 fwmark 0x2d lookup main")
+          wsl.succeed(
+              "runuser -l alex -c \"script -qec 'sudo ci-burst off --hold' /dev/null\" | tee /dev/stderr"
+              " | grep -F 'Operator hold set'"
+          )
+          drained = console_drain()
+          assert "Operator hold already set; it stays as it is." in drained, drained
+          auto("apply-held", apply_wsl, r"attest: PASS at \S+ for /nix/store/\S+; operator hold from before the apply is kept; pool stays off")
+          out, err = status_lines("alex")
+          assert out == "WSL burst off: 0 active slots; operator hold=yes; configured slots=0", out
+          wsl.succeed(
+              "runuser -l alex -c \"script -qec 'sudo ci-burst release' /dev/null\" | tee /dev/stderr"
+              " | grep -F 'Operator hold released'"
+          )
+          assert status_lines()[0] == OFF
+          # (d) an apply that activated nothing puts the pool back.
+          wsl.succeed("wsl-ci-rehearsal dummy-slots on")
+          wsl.succeed("ci-burst on >&2")
+          assert status_lines()[0] == ON3
+          console_drain()
+          aborted = wsl.succeed("set -o pipefail; runuser -l alex -c \"script -qec 'ci-burst apply-abort' /dev/null\" 2>&1 | tee /dev/stderr")
+          assert "apply did not activate; restored; pool restored on (3 slots)" in aborted, aborted
+          assert status_lines()[0] == ON3
+          # (e) the operator releases the apply's hold, or switches the pool,
+          # instead of finishing the apply: the record dies with it and can
+          # never turn the pool on later.
+          console_drain()
+          wsl.succeed("test -e /var/lib/myparcelle-ci-wsl/apply-restore")
+          wsl.succeed(
+              "runuser -l alex -c \"script -qec 'sudo ci-burst release' /dev/null\" | tee /dev/stderr"
+              " | grep -F 'Operator hold released'"
+          )
+          wsl.fail("test -e /var/lib/myparcelle-ci-wsl/apply-restore")
+          # Plain off must cancel restoration even if verification owns the
+          # controller lock and off cannot complete the rest of the toggle.
+          console_drain()
+          wsl.succeed(f"test -e {STORE}/apply-restore")
+          wsl.fail("flock /run/myparcelle-ci-wsl/control ci-burst off")
+          wsl.fail(f"test -e {STORE}/apply-restore")
+          wsl.succeed("script -qec 'ci-burst release' /dev/null")
+          assert status_lines()[0] == OFF
+          wsl.succeed("ci-burst on >&2")
+          assert status_lines()[0] == ON3
+          wsl.succeed("ci-burst off >&2")
+          dropin = "/run/systemd/system/myparcelle-ci-wsl-slot@1.service.d"
+          wsl.succeed(f"mkdir -p {dropin}; printf '[Service]\\nExecStartPre=/run/current-system/sw/bin/false\\n' > {dropin}/rehearsal-start-fault.conf; systemctl daemon-reload")
+          code, output = wsl.execute("ci-burst on 2>&1")
+          assert code != 0 and "could not start slot 1" in output and "WSL burst on:" not in output, output
+          wsl.succeed(f"rm {dropin}/rehearsal-start-fault.conf; systemctl daemon-reload; ci-burst off")
           wsl.succeed("wsl-ci-rehearsal dummy-slots off")
           assert status_lines()[0] == OFF
 
@@ -1146,9 +1260,13 @@ pkgs.testers.runNixOSTest {
           for n in (1, 2, 3):
               engine_receipt(n, 1)
           # A slot stuck in its stop: the unit's ExecStopPost must neither wait for the lock nor for the network.
+          # Its local work is not instant: a loaded rootless dockerd regularly
+          # uses the engine's whole 20 s TimeoutStopSec (21-22 s on an idle host,
+          # 32 s on a busy one), then the backing slice unmounts. A wait on the
+          # lock or the network instead runs to the slot's own 90 s stop timeout.
           t0 = time.monotonic()
           wsl.succeed("systemctl stop myparcelle-ci-wsl-slot@1.service")
-          assert time.monotonic() - t0 < 25, "stopping a slot unit waited on cleanup"
+          assert time.monotonic() - t0 < 60, "stopping a slot unit waited on cleanup"
           engine_receipt(1, 0)
           first = {n: observe(n) for n in (2, 3)}
           before = pool_counters()

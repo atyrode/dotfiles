@@ -37,6 +37,10 @@ run() {
     store=$store_dir/jobs.img
     hold=$store_dir/operator-hold
     activation_lease=$ROOT/lease
+    runtime=$ROOT/runtime
+    mkdir -p "$runtime"
+    rm -f "$runtime/cut-seq"
+    touch "$runtime/lifted"
     calls=$ROOT/calls
     source "$HOLD_LIB"
     source "$REPORT_LIB"
@@ -54,34 +58,73 @@ run() {
     windows_interop() { [[ ${FAKE_INTEROP:-yes} == yes ]]; }
     open_state() { :; }
     verify_fingerprint() { echo fingerprint; }
-    pool_slots() { echo 3; }
-    slot_lock() { :; }
-    slot_unlock() { :; }
+    pool_slots() {
+      if [[ ${FAKE_STOP_ON_READ:-0} == 1 ]]; then echo 1 >"$runtime/cut-seq"; fi
+      echo 3
+    }
+    control_lock() { :; }
+    control_unlock() { :; }
+    hold_lock() {
+      if [[ ${FAKE_REASSERT:-0} == 1 ]]; then
+        printf "reasserted\n" >"$hold"
+        FAKE_REASSERT=0
+      fi
+    }
+    hold_unlock() {
+      if [[ ${FAKE_CUT_BEFORE_ATTEST:-0} == 1 ]]; then
+        # Stop had already cut traffic before auto read the old toggle;
+        # its local teardown finishes as auto releases admission.
+        rm -f "$ROOT/pool-on" "$state/on"
+        FAKE_CUT_BEFORE_ATTEST=0
+      fi
+    }
+    cut_seq() { cat "$runtime/cut-seq" 2>/dev/null || echo 0; }
     burst_status() {
       if [[ -f $ROOT/pool-on ]]; then echo "WSL burst on: 3 active slots; operator hold=no; configured slots=3"
       else echo "WSL burst off: 0 active slots; operator hold=no; configured slots=0"; fi
     }
-    turn_off() {
-      echo "turn_off $1 hold=$(hold_id "$hold")" >>"$calls"
+    drain_for_apply() {
+      echo "drain_for_apply $1 hold=$(hold_id "$hold")" >>"$calls"
+      if [[ ${FAKE_DRAIN_FAIL:-0} == 1 ]]; then fail "slot still running"; fi
       rm -f "$ROOT/pool-on" "$state/on"
     }
     turn_on() {
+      if [[ ${1:-} == restore && $(marker_field holdid) != "$2" ]]; then return 3; fi
       echo "turn_on hold=$(hold_id "$hold")" >>"$calls"
       [[ ! -f $hold ]]
+      rm -f "$apply_marker"
       touch "$ROOT/pool-on" "$state/on"
       echo "WSL burst on: 3 slots"
     }
     rm -f "$ROOT/pool-on"
     if [[ ${FAKE_POOL:-off} == on ]]; then touch "$ROOT/pool-on" "$state/on" "$store"; fi
+    if [[ ${FAKE_CUT_BEFORE_ATTEST:-0} == 1 ]]; then
+      rm -f "$runtime/lifted"
+      echo 1 >"$runtime/cut-seq"
+    fi
     if [[ ${FAKE_RECEIPT:-stale} == current ]]; then touch "$store"; echo "fingerprint 3" >"$state/verified"; fi
     if [[ ${FAKE_HOLD:-no} == yes ]]; then printf "operator\n" >"$hold"; fi
+    if [[ -n ${FAKE_MARKER:-} ]]; then tr , "\n" <<<"$FAKE_MARKER,recordid=old" >"$apply_marker"; fi
+    if [[ -n ${FAKE_CALL:-} ]]; then touch "$store"; fi
+    if [[ ${FAKE_LEASE_HELD:-} == 1 ]]; then exec 5<"$activation_lease"; flock -s 5; fi
     WSL_CI_ATTEST=$ROOT/attest
     cat >"$WSL_CI_ATTEST" <<EOF
 #!$(command -v bash)
-echo "attest \$* hold=\$(cat "$hold" 2>/dev/null || echo absent)" >>"$calls"
+nonce=\$(cat "$hold" 2>/dev/null || echo absent)
+echo "attest \$* owned=\${WSL_CI_ATTEST_OWNED_HOLD:-} hold=\$nonce" >>"$calls"
 case \${FAKE_ATTEST:-pass} in
-  pass) rm -f "$hold"; echo "Operator hold released; automatic starts are allowed."; printf "\nOK: three WSL slots attested; burst remains OFF.\n" ;;
-  keep-hold) printf "\nOK: three WSL slots attested; burst remains OFF.\n" ;;
+  stop) rm -f "$apply_marker" ;;
+  keep-hold) echo replacement >"$hold"; nonce=replacement ;;
+esac
+case \${FAKE_ATTEST:-pass} in
+  pass | stop | keep-hold | next-apply)
+    if [[ "\${WSL_CI_ATTEST_OWNED_HOLD:-}" == "\$nonce" ]]; then rm -f "$hold"; fi
+    if [[ \${FAKE_ATTEST:-} == next-apply ]]; then
+      echo next-apply >"$hold"
+      printf "prior=3\nhold=taken\nholdid=next-apply\nrecordid=new\n" >"$apply_marker.next"
+      mv -fT "$apply_marker.next" "$apply_marker"
+    fi
+    printf "\nOK: three WSL slots attested; burst remains OFF.\n" ;;
   fail)
     rm -f "$hold"
     echo "ci-burst: slot 2 is not clean"
@@ -90,7 +133,12 @@ case \${FAKE_ATTEST:-pass} in
 esac
 EOF
     chmod +x "$WSL_CI_ATTEST"
-    INVOCATION_ID=0123456789abcdef attest_auto
+    if [[ -n ${FAKE_CALL:-} ]]; then $FAKE_CALL; else INVOCATION_ID=0123456789abcdef attest_auto; fi
+    if [[ ${FAKE_ATTEST:-} == next-apply ]]; then
+      [[ $(hold_id "$hold") == next-apply && $(marker_field holdid) == next-apply ]]
+      printf "%s\n" /nix/store/aaaa-nixos-system-wsl-new >"$auto_request"
+      FAKE_ATTEST=pass INVOCATION_ID=0123456789abcdef attest_auto
+    fi
   ' >"$root/out" 2>&1 || status=$?
   cp "$root/out" "$root/$name.out"
   printf '%s\n' "$status"
@@ -111,7 +159,7 @@ echo 'PASS: attest-auto refuses to run outside its own unit invocation'
 
 status=$(run waiting FAKE_INTEROP=no)
 { [[ $status == 0 && $(result) == 'attest: WAITING: no Windows session/WSL interop; will retry at next Windows logon' ]] &&
-  ! called attest && ! called turn_off && request && ! held; } || die 'no interop'
+  ! called attest && ! called drain_for_apply && request && ! held; } || die 'no interop'
 [[ $(notice) == *'waiting for a Windows session'* && $(stat -c %a "$root/store.notice") == 644 ]] || die 'no notice while waiting'
 echo 'PASS: without Windows interop it fails closed with WAITING, changes nothing and keeps the request'
 
@@ -122,20 +170,21 @@ echo 'PASS: an apply that leaves the receipt valid re-runs nothing'
 
 status=$(run off-pass)
 { [[ $status == 0 ]] && result | grep -Eqx "attest: PASS at $stamp for $generation; pool off, as before" &&
-  called 'attest --auto hold=absent' && ! called turn_ && ! held && ! request; } || die 'pass with the pool off'
+  grep -Eq '^attest --auto owned=[0-9a-f-]{36} hold=[0-9a-f-]{36}$' "$root/calls" && ! called turn_ && ! held && ! request; } || die 'pass with the pool off'
 [[ ! -e $root/store.notice ]] || die 'notice kept after a pass'
 echo 'PASS: pool off, no hold: attests, keeps the pool off and leaves no hold'
 
 status=$(run on-pass FAKE_POOL=on)
 { [[ $status == 0 ]] && result | grep -Eqx "attest: PASS at $stamp for $generation; pool restored on \(3 slots\)" &&
-  grep -Eq '^turn_off wait hold=[0-9a-f-]{36}$' "$root/calls" && grep -Eq '^attest --auto hold=[0-9a-f-]{36}$' "$root/calls" &&
+  grep -Eq '^drain_for_apply 0 hold=[0-9a-f-]{36}$' "$root/calls" && grep -Eq '^attest --auto owned=[0-9a-f-]{36} hold=[0-9a-f-]{36}$' "$root/calls" &&
   called 'turn_on hold=absent' && ! held && ! request; } || die 'pass with the pool on'
 echo 'PASS: pool on: drains under its own hold, attests, and restores the pool on'
 
 status=$(run on-held-pass FAKE_POOL=on FAKE_HOLD=yes)
-{ [[ $status == 0 ]] && called 'turn_off wait hold=operator' && called 'attest --auto hold=operator' &&
-  result | grep -q 'pool restored on'; } || die 'existing hold replaced'
-echo 'PASS: an operator hold present at the start is kept as it is while draining (attestation decides its release)'
+{ [[ $status == 0 ]] && called 'drain_for_apply 0 hold=operator' && called 'attest --auto owned= hold=operator' &&
+  result | grep -q 'operator hold from before the apply is kept' && ! called turn_on &&
+  [[ $(cat "$root/store/operator-hold") == operator ]]; } || die 'existing hold replaced'
+echo 'PASS: without a drain record automatic attestation keeps the existing operator hold'
 
 status=$(run kept-hold FAKE_POOL=on FAKE_ATTEST=keep-hold)
 { [[ $status == 0 ]] &&
@@ -158,3 +207,120 @@ status=$(run stale-request FAKE_REQUEST=/nix/store/bbbb-nixos-system-wsl-old)
 { [[ $status == 0 ]] && grep -q '^attest: request for /nix/store/bbbb-nixos-system-wsl-old dropped' "$root/out" &&
   ! called attest && ! request && [[ ! -e $root/store/attest-result ]]; } || die 'stale request'
 echo 'PASS: a request for a generation that is no longer running is dropped without attesting'
+
+marker() { awk '!/^recordid=/' "$root/store/apply-restore" 2>/dev/null | tr '\n' ','; }
+
+# The console half of an apply: what it records, holds and drains.
+status=$(run drain-on FAKE_POOL=on FAKE_CALL=apply_drain)
+{ [[ $status == 0 ]] && grep -Eq '^drain_for_apply 0 hold=[0-9a-f-]{36}$' "$root/calls" && held &&
+  [[ $(marker) == "prior=3,hold=taken,holdid=$(cat "$root/store/operator-hold")," ]]; } || die 'drain of a running pool'
+echo 'PASS: apply-drain on a running pool records "was on", takes its own hold and drains with waiting'
+
+status=$(run drain-off FAKE_CALL=apply_drain)
+{ [[ $status == 0 ]] && [[ $(marker) == "prior=off,hold=taken,holdid=$(cat "$root/store/operator-hold")," ]]; } || die 'drain of an off pool'
+echo 'PASS: apply-drain on an off pool records "was off" and holds it'
+
+status=$(run drain-operator-hold FAKE_POOL=on FAKE_HOLD=yes FAKE_CALL=apply_drain)
+{ [[ $status == 0 && $(marker) == 'prior=3,hold=kept,holdid=operator,' && $(cat "$root/store/operator-hold") == operator ]]; } ||
+  die 'drain over an operator hold'
+echo 'PASS: apply-drain keeps an operator hold as it is and records that it is theirs'
+
+status=$(run drain-again FAKE_HOLD=yes FAKE_MARKER=prior=3,hold=taken,holdid=operator FAKE_CALL=apply_drain)
+{ [[ $status == 0 && $(marker) == "prior=3,hold=taken,holdid=$(cat "$root/store/operator-hold")," &&
+$(cat "$root/store/operator-hold") != operator ]] && grep -q 'continuing an earlier drain' "$root/out"; } ||
+  die 'repeated drain'
+echo 'PASS: a repeated apply keeps the record of what the pool originally was'
+
+# The unit's side: the apply already drained the pool, so the record decides.
+status=$(run marker-on FAKE_HOLD=yes FAKE_MARKER=prior=3,hold=taken,holdid=operator)
+{ [[ $status == 0 ]] && result | grep -Eqx "attest: PASS at $stamp for $generation; pool restored on \(3 slots\)" &&
+  called 'attest --auto owned=operator' && called 'turn_on hold=absent' && ! held && [[ -z $(marker) ]]; } || die 'restore from the record'
+echo 'PASS: a pool the apply drained is restored on after a passing attestation, and the apply hold is released'
+
+status=$(run marker-kept FAKE_HOLD=yes FAKE_MARKER=prior=3,hold=kept,holdid=operator)
+{ [[ $status == 0 ]] && result | grep -Eqx "attest: PASS at $stamp for $generation; operator hold from before the apply is kept; pool stays off" &&
+  called 'attest --auto owned= hold=operator' && ! called turn_on && held && [[ -z $(marker) ]]; } || die 'operator hold cleared'
+echo 'PASS: an operator hold present before the apply survives a passing attestation, with the pool off'
+
+status=$(run marker-off FAKE_HOLD=yes FAKE_MARKER=prior=off,hold=taken,holdid=operator)
+{ [[ $status == 0 ]] && result | grep -Eqx "attest: PASS at $stamp for $generation; pool off, as before" && ! called turn_on && ! held; } ||
+  die 'off pool turned on'
+echo 'PASS: a pool that was off before the apply stays off and unheld'
+
+status=$(run marker-current FAKE_RECEIPT=current FAKE_HOLD=yes FAKE_MARKER=prior=3,hold=taken,holdid=operator)
+{ [[ $status == 0 ]] && result | grep -Eqx "attest: PASS at $stamp for $generation; receipt unchanged, nothing to re-run; pool restored on \(3 slots\)" &&
+  ! called attest && ! held && [[ -z $(marker) ]]; } || die 'unchanged receipt did not restore'
+echo 'PASS: an unchanged receipt still restores the pool the apply drained'
+
+status=$(run marker-fail FAKE_ATTEST=fail FAKE_HOLD=yes FAKE_MARKER=prior=3,hold=taken,holdid=operator)
+{ [[ $status == 0 ]] && result | grep -q "^attest: FAIL" && ! called turn_on && held && [[ -z $(marker) ]]; } || die 'failure restored the pool'
+echo 'PASS: a failed attestation leaves the pool off and held'
+
+status=$(run abort FAKE_HOLD=yes FAKE_MARKER=prior=3,hold=taken,holdid=operator FAKE_CALL=apply_abort)
+{ [[ $status == 0 ]] && called 'turn_on hold=absent' && ! held && [[ -z $(marker) ]] &&
+  grep -q 'apply did not activate; restored; pool restored on (3 slots)' "$root/out"; } || die 'abort'
+echo 'PASS: an apply that activated nothing puts the pool and hold back as they were'
+
+# A detached apply may still own the activation lease. A new invocation
+# cannot adopt its drain even if the pool is already off.
+status=$(run drain-lease FAKE_POOL=on FAKE_LEASE_HELD=1 FAKE_CALL=apply_drain)
+{ [[ $status != 0 ]] && grep -q 'another apply is in progress' "$root/out" && ! held && [[ -z $(marker) ]] &&
+  ! called drain_for_apply; } || die 'drain under a held lease'
+echo 'PASS: a running pool is not drained under a held lease, and no hold or record is left behind'
+status=$(run drain-lease-off FAKE_LEASE_HELD=1 FAKE_HOLD=yes FAKE_MARKER=prior=3,hold=taken,holdid=operator FAKE_CALL=apply_drain)
+{ [[ $status != 0 && $(marker) == 'prior=3,hold=taken,holdid=operator,' ]] &&
+  [[ $(cat "$root/store/operator-hold") == operator ]] && ! called drain_for_apply; } || die 'detached apply lost its drain'
+echo 'PASS: an off pool under a pending apply retains its exact hold and restore record'
+
+# A record whose hold is gone or changed is stale: nobody may turn the pool on
+# from it.
+status=$(run stale-released FAKE_MARKER=prior=3,hold=taken,holdid=operator)
+{ [[ $status == 0 ]] && result | grep -Eqx "attest: PASS at $stamp for $generation; pool off, as before" && ! called turn_on && [[ -z $(marker) ]]; } ||
+  die 'stale record, hold released'
+status=$(run stale-current FAKE_RECEIPT=current FAKE_MARKER=prior=3,hold=taken,holdid=operator)
+{ [[ $status == 0 ]] && result | grep -Eqx "attest: PASS at $stamp for $generation; receipt unchanged, nothing to re-run" && ! called turn_on && [[ -z $(marker) ]]; } ||
+  die 'stale record, unchanged receipt'
+status=$(run stale-replaced FAKE_HOLD=yes FAKE_MARKER=prior=3,hold=taken,holdid=somebody-else)
+{ [[ $status == 0 ]] && ! called turn_on && called 'attest --auto owned= hold=operator' && held && [[ -z $(marker) ]]; } || die 'stale record, replaced hold'
+status=$(run stale-abort FAKE_MARKER=prior=3,hold=taken,holdid=operator FAKE_CALL=apply_abort)
+{ [[ $status == 0 ]] && ! called turn_on && grep -q 'nothing to restore' "$root/out"; } || die 'stale record, abort'
+echo 'PASS: a record whose hold was released, replaced or lifted never turns on a pool'
+
+status=$(run late-stop FAKE_ATTEST=stop FAKE_HOLD=yes FAKE_MARKER=prior=3,hold=taken,holdid=operator)
+{ [[ $status == 0 ]] && result | grep -q 'pool stays off (restore cancelled)' && ! called turn_on; } ||
+  die 'a stop requested during the attestation was lost'
+echo 'PASS: removing the restore record during attestation prevents startup after PASS'
+
+status=$(run reassert-on-drain FAKE_REASSERT=1 FAKE_CALL=apply_drain)
+[[ $status == 0 && $(cat "$root/store/operator-hold") == reasserted && $(marker) == prior=off,hold=kept,* ]] ||
+  die 'apply drain overwrote a newly asserted hold'
+status=$(run reassert-on-restore FAKE_REASSERT=1 FAKE_HOLD=yes FAKE_MARKER=prior=3,hold=taken,holdid=operator FAKE_CALL=restore_pool)
+{ [[ $status == 0 && $(cat "$root/store/operator-hold") == reasserted ]] && ! called turn_on; } ||
+  die 'apply restore deleted a newly asserted hold'
+echo 'PASS: asserting a new hold upon admission blocks both replacement and release'
+
+for vars in unrecorded recorded; do
+  args=(FAKE_ATTEST=next-apply)
+  if [[ $vars == recorded ]]; then args+=(FAKE_HOLD=yes 'FAKE_MARKER=prior=off,hold=taken,holdid=operator'); fi
+  status=$(run "new-record-$vars" "${args[@]}")
+  { [[ $status == 0 ]] && called 'attest --auto owned=next-apply' && called 'turn_on hold=absent' &&
+    result | grep -q 'pool restored on (3 slots)' && ! held; } || die 'the outgoing unit deleted a newer apply record'
+done
+echo 'PASS: a newer apply retains its hold and restores its pool after the prior unit finishes'
+
+status=$(run stop-on-prior-read FAKE_STOP_ON_READ=1 FAKE_POOL=on FAKE_CALL=apply_drain)
+{ [[ $status != 0 && -z $(marker) ]] && ! held && ! called drain_for_apply &&
+  grep -q 'a stop superseded the apply drain' "$root/out"; } || die 'apply adopted a stop epoch that changed while reading prior state'
+echo 'PASS: a stop during the prior-state observation cannot publish a restore intent'
+
+status=$(run drain-failure FAKE_POOL=on FAKE_DRAIN_FAIL=1)
+{ [[ $status == 0 && -e $root/pool-on ]] && ! called attest && held &&
+  [[ $(result) == 'attest: FAIL at '*': drain before attestation; jobs may still be running;'* &&
+  $(notice) == *'jobs may still be running'* && $(notice) == *'Retry apply'* && $(notice) == *'ci-burst off'* &&
+  $(notice) != *'OFF and HELD'* && $(notice) != *'ci-burst attest'* ]]; } || die 'drain failure notice claims the pool is off'
+echo 'PASS: a failed drain leaves jobs alone and the notice explains retry versus immediate stop'
+
+status=$(run cut-before-attest FAKE_POOL=on FAKE_CUT_BEFORE_ATTEST=1)
+{ [[ $status == 0 && ! -e $root/pool-on && -z $(marker) ]] && ! called turn_on && ! called drain_for_apply &&
+  result | grep -q 'pool off, as before'; } || die 'automatic attestation restored a cut pool from a stale on-toggle'
+echo 'PASS: auto sees the cutoff before stop teardown and cannot recreate restore intent'

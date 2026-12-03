@@ -1,7 +1,10 @@
 {
   bun,
   coreutils,
+  findutils,
   git,
+  gnugrep,
+  gnutar,
   go,
   gopls,
   lib,
@@ -38,6 +41,45 @@ let
       exec ${lib.getExe gopls} "$@"
     '';
   };
+  # Keeps `<root>/current` at the tip of <remote>'s main: immutable per-revision trees (git archive, so no .git and no
+  # history) behind a symlink swapped atomically, so a call that starts while main moves reads one whole revision.
+  # Run by the atyrode-gh-guard-sync user timer (modules/home/agent-tools/contract.nix) as `gh-guard-sync <root> <remote>`.
+  ghGuardSync = writeShellApplication {
+    name = "gh-guard-sync";
+    runtimeInputs = [
+      coreutils
+      findutils
+      git
+      gnugrep
+      gnutar
+    ];
+    text = ''
+      root=$1
+      remote=$2
+      mkdir -p "$root"
+      cd "$root"
+      git init --bare --quiet objects.git
+      # A real ref, so the objects stay in the store and an unchanged main costs no download.
+      git --git-dir=objects.git fetch --quiet --depth 1 "$remote" +refs/heads/main:refs/heads/main
+      revision="$(git --git-dir=objects.git rev-parse refs/heads/main)"
+      if [[ -d "rev-$revision" ]]; then
+        touch "rev-$revision"
+      else
+        scratch="$(mktemp -d "$root/.new.XXXXXX")"
+        trap 'rm -rf "$scratch"' EXIT
+        git --git-dir=objects.git archive refs/heads/main | tar -x -C "$scratch"
+        mv "$scratch" "rev-$revision"
+        trap - EXIT
+      fi
+      ln -sfn "rev-$revision" .current.new
+      mv -T .current.new current
+      # Keep the newest few, and never the one `current` names: a long call may still be reading the one before.
+      # shellcheck disable=SC2012 # the names are rev-<hex>
+      ls -dt rev-* | { grep -vxF "$(readlink current)" || true; } | tail -n +3 | xargs -r rm -rf
+      git --git-dir=objects.git gc --auto --quiet
+    '';
+  };
+
   ompDefault = writeShellApplication {
     name = "omp";
     runtimeInputs = [
@@ -65,7 +107,7 @@ runCommand "omp-configured-${lib.getVersion omp}"
 
     passthru = {
       rawOmp = omp;
-      inherit goplsCommand agentPath;
+      inherit goplsCommand agentPath ghGuardSync;
     };
 
     meta = omp.meta // {

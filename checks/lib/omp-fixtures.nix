@@ -76,10 +76,6 @@ let
                 type = lib.types.attrsOf lib.types.anything;
                 default = { };
               };
-              atyrode.gitAuthMode = lib.mkOption {
-                type = lib.types.str;
-                default = "ssh";
-              };
               xdg.dataHome = lib.mkOption { type = lib.types.str; };
               xdg.stateHome = lib.mkOption { type = lib.types.str; };
               xdg.configHome = lib.mkOption { type = lib.types.str; };

@@ -8,6 +8,10 @@ let
   fixtures = import ../lib/omp-fixtures.nix { inherit lib pkgs; };
   inherit (fixtures) configuredStub;
   agentGh = "${configuredStub.agentPath}/libexec/omp-configured/agent-path/gh";
+  # The same package with a bun that is not there.
+  noBunGh = "${
+    (configuredStub.override { bun = pkgs.emptyDirectory; }).agentPath
+  }/libexec/omp-configured/agent-path/gh";
 in
 pkgs.runCommand "check-omp-agent-gh"
   {
@@ -28,12 +32,15 @@ pkgs.runCommand "check-omp-agent-gh"
     EOF
     cat > "$XDG_DATA_HOME/atyrode/gh-guard/rev-a/scripts/ci/bin/gh" <<'EOF'
     #!${pkgs.runtimeShell}
-    echo "guard real=$MYPARCELLE_REAL_GH bun=$(command -v bun) $*"
+    # The sync lands a new revision while this call runs: the call stays on the revision it started on.
+    mkdir -p "$XDG_DATA_HOME/atyrode/gh-guard/rev-b/scripts/ci/bin"
+    ln -sfn rev-b "$XDG_DATA_HOME/atyrode/gh-guard/current"
+    echo "guard from=$(basename "$(dirname "$(dirname "$(dirname "$(dirname "$0")")")")") real=$MYPARCELLE_REAL_GH bun=$(command -v bun) $*"
     EOF
     chmod +x "$TMPDIR/real/gh" "$XDG_DATA_HOME/atyrode/gh-guard/rev-a/scripts/ci/bin/gh"
 
     shimdir="$(dirname ${agentGh})"
-    agent() { PATH="$shimdir:$TMPDIR/real:${pkgs.coreutils}/bin" ${agentGh} "$@"; }
+    agent() { ln -sfn rev-a "$XDG_DATA_HOME/atyrode/gh-guard/current"; PATH="$shimdir:$TMPDIR/real:${pkgs.coreutils}/bin" ${agentGh} "$@"; }
     expect() { [[ "$1" == "$2" ]] || { printf 'expected: %s\n     got: %s\n' "$2" "$1" >&2; exit 1; }; }
     mkdir -p "$TMPDIR/elsewhere" "$TMPDIR/parcel" "$TMPDIR/other" "$TMPDIR/lookalike"
     git -C "$TMPDIR/parcel" init -q
@@ -42,7 +49,7 @@ pkgs.runCommand "check-omp-agent-gh"
     git -C "$TMPDIR/other" remote add origin https://github.com/atyrode/dotfiles.git
     git -C "$TMPDIR/lookalike" init -q
     git -C "$TMPDIR/lookalike" remote add origin https://github.com/tyrode-dev/myParcelle-foo.git
-    guarded="guard real=$TMPDIR/real/gh bun=${pkgs.bun}/bin/bun"
+    guarded="guard from=rev-a real=$TMPDIR/real/gh bun=${pkgs.bun}/bin/bun"
 
     cd "$TMPDIR/parcel"
     expect "$(agent run list)" "$guarded run list"
@@ -66,15 +73,43 @@ pkgs.runCommand "check-omp-agent-gh"
 
     # A guard copy that is not there never costs a call, and neither does a missing bun.
     cd "$TMPDIR/parcel"
-    expect "$(XDG_DATA_HOME="$TMPDIR/missing" agent run list)" "real run list"
+    expect "$(XDG_DATA_HOME="$TMPDIR/missing" PATH="$shimdir:$TMPDIR/real:${pkgs.coreutils}/bin" ${agentGh} run list)" "real run list"
 
     # A shim from another omp build in front of this one is no gh to hand over to.
     mkdir -p "$TMPDIR/other-generation/libexec/omp-configured/agent-path"
     cp ${agentGh} "$TMPDIR/other-generation/libexec/omp-configured/agent-path/gh"
     expect "$(PATH="$TMPDIR/other-generation/libexec/omp-configured/agent-path:$shimdir:$TMPDIR/real:${pkgs.coreutils}/bin" ${agentGh} run list)" "$guarded run list"
 
-    # The sync swapping `current` during a call cannot mix revisions: the shim resolves it once.
-    expect "$(readlink -f "$guard")" "$XDG_DATA_HOME/atyrode/gh-guard/rev-a/scripts/ci/bin/gh"
+    # No bun: the real gh.
+    expect "$(ln -sfn rev-a "$XDG_DATA_HOME/atyrode/gh-guard/current"; PATH="$(dirname ${noBunGh}):$TMPDIR/real:${pkgs.coreutils}/bin" ${noBunGh} run list)" "real run list"
+
+    # The sync: one revision behind a symlink, an unchanged main is a no-op, a few revisions are kept and the current one never goes.
+    export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
+    git init -q --bare -b main "$TMPDIR/remote.git"
+    git init -q -b main "$TMPDIR/work"
+    commit() { echo "$1" > "$TMPDIR/work/marker"; git -C "$TMPDIR/work" add marker; git -C "$TMPDIR/work" commit -q -m "$1"; git -C "$TMPDIR/work" push -q -f "$TMPDIR/remote.git" main; }
+    sync() { ${configuredStub.ghGuardSync}/bin/gh-guard-sync "$TMPDIR/sync" "file://$TMPDIR/remote.git"; }
+    current() { cat "$TMPDIR/sync/current/marker"; }
+    revs() { ls -d "$TMPDIR"/sync/rev-* | wc -l; }
+    commit one; sync
+    expect "$(current)" one
+    sync
+    expect "$(revs)" 1
+    commit two; sync
+    expect "$(current)" two
+    commit three; sync; commit four; sync
+    expect "$(current)" four
+    # Three kept: the current one and two before it.
+    expect "$(revs)" 3
+    grep -q one "$TMPDIR"/sync/rev-*/marker && { echo "oldest revision kept" >&2; exit 1; }
+    # Main moved back to a revision still on disk: it becomes current again and is not the one pruned next.
+    git -C "$TMPDIR/work" reset -q --hard HEAD~1
+    git -C "$TMPDIR/work" push -q -f "$TMPDIR/remote.git" main
+    sync
+    expect "$(current)" three
+    commit five; sync
+    expect "$(current)" five
+    test -d "$TMPDIR"/sync/current/
 
     # Only omp's own process tree gets the launcher.
     GH_STUB_LOG="$TMPDIR/gh.path" PATH="$TMPDIR/real:${pkgs.coreutils}/bin" ${configuredStub}/bin/omp --version >/dev/null

@@ -54,7 +54,7 @@ done
 if [[ ${args[0]:-} == api || ${args[1]:-} == api ]]; then
   for arg in "${args[@]}"; do
     lower=${arg,,}
-    [[ $lower == repos/$target || $lower == repos/$target/* || $lower == /repos/$target/* ]] && api=$target
+    [[ $lower == repos/$target || $lower == repos/$target/* || $lower == /repos/$target || $lower == /repos/$target/* ]] && api=$target
   done
 fi
 repo=${named:-}

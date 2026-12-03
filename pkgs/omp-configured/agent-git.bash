@@ -105,15 +105,31 @@ mutating=false
 case $sub in
   commit | reset | checkout | switch | add | rm | mv | restore | clean | rebase | merge | pull | push | apply | cherry-pick | revert | am) mutating=true ;;
   stash) [[ ${rest[0]:-} != list && ${rest[0]:-} != show ]] && mutating=true ;;
-  bisect) [[ ${rest[0]:-} != log && ${rest[0]:-} != visualize && ${rest[0]:-} != view ]] && mutating=true ;;
-  sparse-checkout) [[ ${rest[0]:-} != list ]] && mutating=true ;;
-  submodule) [[ -n ${rest[0]:-} && ${rest[0]} != status && ${rest[0]} != summary ]] && mutating=true ;;
-  branch)
+  bisect) case ${rest[0]:-} in log|visualize|view|terms|-h|--help) ;; *) mutating=true ;; esac ;;
+  sparse-checkout) case ${rest[0]:-} in list|check-rules|-h|--help) ;; *) mutating=true ;; esac ;;
+  submodule)
     for arg in "${rest[@]}"; do
       case "$arg" in
-        --) break ;;
-        -m|-M|--move|--force-move) mutating=true; break ;;
+        -q|--quiet) continue ;;
+        status|summary|-h|--help) break ;;
+        *) mutating=true; break ;;
       esac
+    done
+    ;;
+  branch)
+    for arg in "${rest[@]}"; do
+      [[ $arg == -- ]] && break
+      if [[ $arg == --mo* && --move == "$arg"* ]]; then
+        mutating=true
+      elif [[ $arg =~ ^-[a-zA-Z] ]]; then
+        letters=${arg#-}
+        for ((j = 0; j < ${#letters}; j++)); do
+          letter=${letters:j:1}
+          [[ $letter == [ut] ]] && break
+          if [[ $letter == [mM] ]]; then mutating=true; break; fi
+        done
+      fi
+      [[ $mutating == true ]] && break
     done
     ;;
   worktree) [[ ${rest[0]:-} == remove || ${rest[0]:-} == prune || ${rest[0]:-} == move ]] && mutating=true ;;

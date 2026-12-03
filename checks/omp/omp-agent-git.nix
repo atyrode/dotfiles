@@ -41,6 +41,9 @@ pkgs.runCommand "check-omp-agent-git"
     refused sparse-checkout set docs
     refused submodule update
     refused branch -m renamed
+    refused branch -fm renamed
+    refused branch --mov renamed
+    allowed submodule --quiet status
     # From a subdirectory, through -C, and with other global options in front.
     mkdir -p sub
     cd sub

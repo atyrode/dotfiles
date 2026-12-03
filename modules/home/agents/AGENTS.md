@@ -30,10 +30,11 @@ variables, edit the installed hook to get past it, or route the command
 through another tool. If the hook itself is wrong, explain the failure and
 ask the operator before changing it.
 
-Repository-reviewed tooling may set `core.hooksPath=/dev/null` as a security
-boundary so a clone handling untrusted pull-request objects does not run hooks
-from that code. Run such tooling as designed (for example, myParcelle's
-`scripts/preview/receiver.sh` and `preview.sh`). This exception never allows
+myParcelle's reviewed preview tooling (`scripts/preview/receiver.sh` and
+`scripts/preview/preview.sh`) may run as designed: it sets
+`core.hooksPath=/dev/null` when fetching and checking out pull-request objects
+so the preview host never runs hooks from untrusted pull-request code. Any
+other tool needs separate operator approval. This exception never allows
 getting past a hook that refuses an action or adding hook overrides to your own
 commands.
 

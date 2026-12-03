@@ -48,6 +48,41 @@ let
       ''
   );
 
+  # The myParcelle quota guard that omp's agent shells put in front of `gh`
+  # (pkgs/omp-configured/agent-gh.bash) is that repository's own launcher. It
+  # is kept at origin/main as immutable per-revision trees behind a `current`
+  # symlink, so a call that starts while main moves reads one whole revision.
+  ghGuardRoot = "${config.xdg.dataHome}/atyrode/gh-guard";
+  ghGuardSync = pkgs.writeShellScript "atyrode-gh-guard-sync" ''
+    set -euo pipefail
+    export PATH=${
+      lib.makeBinPath [
+        pkgs.coreutils
+        pkgs.git
+        pkgs.gnutar
+        pkgs.openssh
+      ]
+    }
+    root=${lib.escapeShellArg ghGuardRoot}
+    mkdir -p "$root"
+    cd "$root"
+    git init --bare --quiet objects.git
+    git --git-dir=objects.git fetch --quiet --depth 1 \
+      git@github.com:tyrode-dev/myParcelle.git main
+    revision="$(git --git-dir=objects.git rev-parse FETCH_HEAD)"
+    if [[ ! -d "rev-$revision" ]]; then
+      scratch="$(mktemp -d "$root/.new.XXXXXX")"
+      trap 'rm -rf "$scratch"' EXIT
+      git --git-dir=objects.git archive FETCH_HEAD | tar -x -C "$scratch"
+      mv "$scratch" "rev-$revision"
+      trap - EXIT
+    fi
+    ln -sfn "rev-$revision" .current.new
+    mv -T .current.new current
+    # Keep the newest few: a long call may still be reading the one before.
+    ls -dt rev-* | tail -n +4 | xargs -r rm -rf
+  '';
+
   # Per-user pressure guard, for hosts without a host-wide one (wsl, portable
   # profiles). Floors and the reasoning for both guards are in
   # modules/shared/earlyoom-policy.nix. This guard's arguments are what they
@@ -221,6 +256,27 @@ in
           cfg.ompPackage
           pkgs.omp-settings
         ];
+
+        systemd.user.services.atyrode-gh-guard-sync = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
+          Unit = {
+            Description = "Keep the myParcelle gh quota guard at origin/main";
+            After = [ "network-online.target" ];
+            Wants = [ "network-online.target" ];
+          };
+          Service = {
+            Type = "oneshot";
+            ExecStart = "${ghGuardSync}";
+            Nice = 10;
+          };
+        };
+        systemd.user.timers.atyrode-gh-guard-sync = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
+          Unit.Description = "Quarter-hourly refresh of the myParcelle gh quota guard";
+          Timer = {
+            OnStartupSec = "1m";
+            OnUnitActiveSec = "15m";
+          };
+          Install.WantedBy = [ "timers.target" ];
+        };
 
         home.file.".agents/skills" = {
           source = managedSkills;

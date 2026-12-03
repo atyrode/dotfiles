@@ -1058,7 +1058,7 @@ verify_apply_interlock() (
   record=$(cat -- "$apply_marker" 2>/dev/null || echo absent)
   before_hold=$(hold_id "$hold")
   status=0
-  result=$(timeout 15s runuser -u "$WSL_CI_OPERATOR" -- script -qec \
+  result=$(timeout 15s runuser -u "$WSL_CI_OPERATOR" -- env -u SHELL script -qec \
     "$cli apply wsl --candidate $invalid_candidate" /dev/null 2>&1 </dev/null) || status=$?
   [[ $status == 69 ]] || fail 'terminal atyrode apply did not promptly refuse during verification'
   case "$result" in

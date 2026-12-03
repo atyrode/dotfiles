@@ -1260,9 +1260,13 @@ pkgs.testers.runNixOSTest {
           for n in (1, 2, 3):
               engine_receipt(n, 1)
           # A slot stuck in its stop: the unit's ExecStopPost must neither wait for the lock nor for the network.
+          # Its local work is not instant: a loaded rootless dockerd regularly
+          # uses the engine's whole 20 s TimeoutStopSec (21-22 s on an idle host,
+          # 32 s on a busy one), then the backing slice unmounts. A wait on the
+          # lock or the network instead runs to the slot's own 90 s stop timeout.
           t0 = time.monotonic()
           wsl.succeed("systemctl stop myparcelle-ci-wsl-slot@1.service")
-          assert time.monotonic() - t0 < 25, "stopping a slot unit waited on cleanup"
+          assert time.monotonic() - t0 < 60, "stopping a slot unit waited on cleanup"
           engine_receipt(1, 0)
           first = {n: observe(n) for n in (2, 3)}
           before = pool_counters()

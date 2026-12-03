@@ -220,6 +220,14 @@ status=$(run drain-off FAKE_CALL=apply_drain)
 { [[ $status == 0 ]] && [[ $(marker) == "prior=off,hold=taken,holdid=$(cat "$root/store/operator-hold")," ]]; } || die 'drain of an off pool'
 echo 'PASS: apply-drain on an off pool records "was off" and holds it'
 
+# The first drain stopped after writing its record but before the pool went
+# off: the hold in place is the apply's own, and the pool is still on.
+status=$(run drain-interrupted FAKE_POOL=on FAKE_HOLD=yes FAKE_MARKER=prior=2,hold=taken,holdid=operator FAKE_CALL=apply_drain)
+{ [[ $status == 0 && $(marker) == "prior=3,hold=taken,holdid=$(cat "$root/store/operator-hold")," &&
+$(cat "$root/store/operator-hold") != operator ]] && grep -q 'continuing an earlier drain (pool was 3)' "$root/out"; } ||
+  die 'interrupted drain adopted the apply hold as the operator'"'"'s'
+echo 'PASS: a retried drain does not mistake the apply'"'"'s own hold for the operator'"'"'s'
+
 status=$(run drain-operator-hold FAKE_POOL=on FAKE_HOLD=yes FAKE_CALL=apply_drain)
 { [[ $status == 0 && $(marker) == 'prior=3,hold=kept,holdid=operator,' && $(cat "$root/store/operator-hold") == operator ]]; } ||
   die 'drain over an operator hold'

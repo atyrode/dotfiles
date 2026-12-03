@@ -86,16 +86,20 @@ apply_drain() {
     id=$(hold_id "$hold")
   fi
   # An earlier run of this apply that drained and then stopped keeps its
-  # record while its hold stands: the pool it recorded is still the truth.
-  if [[ $prior == off && -f $apply_marker ]] && marker_valid; then
-    printf 'WSL CI: continuing an earlier drain (pool was %s)\n' "$(marker_field prior)"
+  # record while its hold stands. It may have stopped after writing the record
+  # but before the pool went off: the hold in place is then the apply's own,
+  # whatever the pool is now. The recorded pool stands unless the pool is
+  # still on, in which case what is running now is the truth.
+  if [[ -f $apply_marker ]] && marker_valid; then
+    [[ $prior != off ]] || prior=$(marker_field prior)
+    printf 'WSL CI: continuing an earlier drain (pool was %s)\n' "$prior"
     kind=$(marker_field hold)
     if [[ $kind == taken ]]; then
       # The previous attestation must not release this apply's hold.
       replace_hold "$hold"
       id=$(hold_id "$hold")
     fi
-    write_marker "$(marker_field prior)" "$kind" "$id"
+    write_marker "$prior" "$kind" "$id"
   else
     if [[ $kind == taken ]]; then
       replace_hold "$hold"

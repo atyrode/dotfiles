@@ -220,7 +220,8 @@ wsl_ci_attest_active() {
 }
 
 # Wait, bounded, for the attestation the activation requested, then end on its
-# outcome line. Returns 1 when no attestation ran for this apply.
+# outcome line. Returns 1 when no attestation ran for this apply, 2 when the
+# attestation it waited for reports FAIL.
 wsl_ci_attest_wait() { # previous outcome line
   local baseline="$1" limit=2700 line started="$SECONDS" announced=0
   interactive || limit=600
@@ -246,10 +247,11 @@ wsl_ci_attest_wait() { # previous outcome line
     return 1
   fi
   printf '%s\n' "$line" >&2
+  [[ "$line" != 'attest: FAIL'* ]] || return 2
 }
 
 wsl_ci_apply() { # apply arguments
-  local before after status drained=0 baseline legacy=0 pool
+  local before after status drained=0 baseline legacy=0 pool attest
   local console_lease
   before="$(readlink -f "$wsl_ci_system")"
   if [[ ! -f "$before/etc/atyrode/wsl-ci-apply-drain-v1" ]]; then
@@ -278,7 +280,7 @@ wsl_ci_apply() { # apply arguments
       fi
       printf 'WSL CI: draining the pool before applying (a pool that is off stays off)\n' >&2
       "$wsl_ci_burst" apply-drain >&2 ||
-        die "$EX_UNAVAILABLE" 'the WSL CI pool could not be drained; nothing was applied'$'\n''if it is held and draining, run apply again to continue, or lift it with: sudo ci-burst release'
+        die "$EX_UNAVAILABLE" 'the WSL CI pool could not be drained; nothing was applied'$'\n''if it is held and draining, run apply again to continue, or stop it now with: ci-burst off'
       drained=1
     fi
   fi
@@ -303,9 +305,13 @@ wsl_ci_apply() { # apply arguments
     printf 'WSL CI: attestation pending; run ci-burst status and check for PASS for %s (or FAIL/WAITING).\n' "$after" >&2
     return "$status"
   fi
-  if ! wsl_ci_attest_wait "$baseline" && [[ "$drained" == 1 ]]; then
+  attest=0
+  wsl_ci_attest_wait "$baseline" || attest=$?
+  if [[ "$attest" == 1 && "$drained" == 1 ]]; then
     "$wsl_ci_burst" apply-abort || printf 'WSL CI: the pool was not restored; run: sudo ci-burst release, then ci-burst on\n' >&2
   fi
+  # A failed attestation is a failed apply, whatever the activation said.
+  if [[ "$attest" == 2 && "$status" == 0 ]]; then status="$EX_UNAVAILABLE"; fi
   return "$status"
 }
 

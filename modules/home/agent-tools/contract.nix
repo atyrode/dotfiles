@@ -53,6 +53,12 @@ let
   # is kept at origin/main as immutable per-revision trees behind a `current`
   # symlink, so a call that starts while main moves reads one whole revision.
   ghGuardRoot = "${config.xdg.dataHome}/atyrode/gh-guard";
+  # The machine's own git transport: an SSH key where the profile has one, the gh credential helper where it does not.
+  ghGuardRemote =
+    if config.atyrode.gitAuthMode == "ssh" then
+      "git@github.com:tyrode-dev/myParcelle.git"
+    else
+      "https://github.com/tyrode-dev/myParcelle.git";
   ghGuardSync = pkgs.writeShellScript "atyrode-gh-guard-sync" ''
     set -euo pipefail
     export PATH=${
@@ -67,10 +73,11 @@ let
     mkdir -p "$root"
     cd "$root"
     git init --bare --quiet objects.git
-    git --git-dir=objects.git fetch --quiet --depth 1 \
-      git@github.com:tyrode-dev/myParcelle.git main
+    git --git-dir=objects.git fetch --quiet --depth 1 ${ghGuardRemote} main
     revision="$(git --git-dir=objects.git rev-parse FETCH_HEAD)"
-    if [[ ! -d "rev-$revision" ]]; then
+    if [[ -d "rev-$revision" ]]; then
+      touch "rev-$revision"
+    else
       scratch="$(mktemp -d "$root/.new.XXXXXX")"
       trap 'rm -rf "$scratch"' EXIT
       git --git-dir=objects.git archive FETCH_HEAD | tar -x -C "$scratch"
@@ -79,8 +86,9 @@ let
     fi
     ln -sfn "rev-$revision" .current.new
     mv -T .current.new current
-    # Keep the newest few: a long call may still be reading the one before.
-    ls -dt rev-* | tail -n +4 | xargs -r rm -rf
+    # Keep the newest few, and never the one `current` names: a long call may still be reading the one before.
+    ls -dt rev-* | { grep -vxF "$(readlink current)" || true; } | tail -n +3 | xargs -r rm -rf
+    git --git-dir=objects.git gc --quiet --prune=now
   '';
 
   # Per-user pressure guard, for hosts without a host-wide one (wsl, portable
@@ -258,11 +266,7 @@ in
         ];
 
         systemd.user.services.atyrode-gh-guard-sync = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
-          Unit = {
-            Description = "Keep the myParcelle gh quota guard at origin/main";
-            After = [ "network-online.target" ];
-            Wants = [ "network-online.target" ];
-          };
+          Unit.Description = "Keep the myParcelle gh quota guard at origin/main";
           Service = {
             Type = "oneshot";
             ExecStart = "${ghGuardSync}";

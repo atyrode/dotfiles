@@ -1,5 +1,6 @@
 {
   bun,
+  coreutils,
   git,
   go,
   gopls,
@@ -22,6 +23,7 @@ let
     substitute ${./agent-gh.bash} "$out/libexec/omp-configured/agent-path/gh" \
       --subst-var-by bunbin ${bun}/bin \
       --subst-var-by git ${lib.getExe git} \
+      --subst-var-by readlink ${coreutils}/bin/readlink \
       --subst-var-by bash ${runtimeShell}
     chmod +x "$out/libexec/omp-configured/agent-path/gh"
   '';

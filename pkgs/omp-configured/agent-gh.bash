@@ -4,13 +4,16 @@
 # that repository's quota-guarded launcher (scripts/ci/bin/gh, kept at main by
 # the atyrode-gh-guard-sync timer) so the whole fleet shares one hourly budget
 # on the one GitHub token; any other repository, and any call the guard cannot
-# serve, runs the real gh unchanged. Nothing here ever fails a call the real gh
-# could have served.
+# serve (no guard copy, no bun), runs the real gh unchanged. The launcher's own
+# guard falls back to the real gh when it breaks before it has sent anything.
 set -u
 
+# The real gh: the first one on PATH that is neither this shim nor another
+# generation of it (an omp started from another build puts its own shim in
+# front of this one, and two shims would otherwise pick each other forever).
 real=
 while IFS= read -r candidate; do
-  if [[ -x $candidate && ! $candidate -ef $0 && $candidate != */scripts/ci/bin/gh ]]; then
+  if [[ -x $candidate && ! $candidate -ef $0 && $candidate != */libexec/omp-configured/agent-path/gh && $candidate != */scripts/ci/bin/gh ]]; then
     real=$candidate
     break
   fi
@@ -20,40 +23,55 @@ if [[ -z $real ]]; then
   exit 127
 fi
 
-guard=${OMP_GH_GUARD_ROOT:-${XDG_DATA_HOME:-$HOME/.local/share}/atyrode/gh-guard/current}/scripts/ci/bin/gh
-if [[ ${1:-} == auth || ! -x $guard || ! -x @bunbin@/bun ]]; then
+# One revision for the whole call: resolve the symlink the sync swaps once.
+root=$(@readlink@ -f "${XDG_DATA_HOME:-$HOME/.local/share}/atyrode/gh-guard/current" 2>/dev/null) || root=
+guard=$root/scripts/ci/bin/gh
+if [[ ${1:-} == auth || -z $root || ! -x $guard || ! -x @bunbin@/bun ]]; then
   exec "$real" "$@"
 fi
 
-target=tyrode-dev/myParcelle
-guarded=false
-explicit=false
+# Which repository the call is about: -R/--repo (last one wins), else GH_REPO,
+# else the repository of an API path, else the working directory's origin.
+target=tyrode-dev/myparcelle
+normal() {
+  local value=${1,,}
+  value=${value#https://}
+  value=${value#http://}
+  value=${value#github.com/}
+  value=${value%.git}
+  printf '%s' "${value%/}"
+}
+named=
+api=
 args=("$@")
 for ((i = 0; i < ${#args[@]}; i++)); do
   case ${args[i]} in
-    -R | --repo)
-      explicit=true
-      [[ ${args[i + 1]:-} == "$target" ]] && guarded=true
-      ;;
-    -R"$target" | --repo="$target") explicit=true guarded=true ;;
-    -R* | --repo=*) explicit=true ;;
-    *"$target"*) [[ $explicit == false ]] && guarded=true ;;
+    -R | --repo) named=$(normal "${args[i + 1]:-}") ;;
+    --repo=*) named=$(normal "${args[i]#--repo=}") ;;
+    -R?*) named=$(normal "${args[i]#-R}") ;;
   esac
 done
-if [[ $explicit == false && -n ${GH_REPO:-} ]]; then
-  explicit=true
-  [[ $GH_REPO == "$target" ]] && guarded=true
+if [[ ${args[0]:-} == api || ${args[1]:-} == api ]]; then
+  for arg in "${args[@]}"; do
+    lower=${arg,,}
+    [[ $lower == repos/$target || $lower == repos/$target/* || $lower == /repos/$target/* ]] && api=$target
+  done
 fi
-if [[ $explicit == false && $guarded == false ]]; then
+repo=${named:-}
+[[ -z $repo && -n ${GH_REPO:-} ]] && repo=$(normal "$GH_REPO")
+[[ -z $repo ]] && repo=$api
+if [[ -z $repo ]]; then
   # No repository named: gh uses the working directory's.
   remote=$(@git@ remote get-url origin 2>/dev/null) || remote=
-  [[ ${remote,,} == *"${target,,}"* ]] && guarded=true
+  remote=${remote,,}
+  [[ $remote =~ [:/]tyrode-dev/myparcelle(\.git)?/?$ ]] && repo=$target
 fi
-if [[ $guarded == false ]]; then
+if [[ $repo != "$target" ]]; then
   exec "$real" "$@"
 fi
 
-# Outside `nix develop` bun is not on PATH: the launcher gets the pinned one.
+# Outside `nix develop` bun is not on PATH: the launcher gets the pinned one
+# (the real gh inherits that PATH and MYPARCELLE_REAL_GH, as under nix develop).
 export MYPARCELLE_REAL_GH=$real
 export PATH=@bunbin@:$PATH
 exec "$guard" "$@"

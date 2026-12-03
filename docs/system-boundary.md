@@ -124,7 +124,9 @@ launchers so the managed guest boots alone.
 Optional myParcelle CI capacity: as `alex`, run `ci-burst on`,
 `ci-burst status`, or `ci-burst off` (immediate stop) without sudo.
 Checked-in read-only PR, merge-group, and scheduled jobs use `ci-shared`
-on WSL or ci-01. Jobs with protected credentials and old workflow reruns
+on WSL or ci-01. WSL runners also carry `ci-compare`, which only ci-01-1 and -2 share: the consumer's
+on-request, full-run and Docker jobs ask it, so they can overflow onto WSL without taking ci-01-3 and -4,
+which stay for merge groups. Jobs with protected credentials and old workflow reruns
 remain on dedicated hosts. Fork PRs are disabled; a same-repo PR can
 change its workflow and request a write-scoped job token. Labels are
 placement, not an access-control gate.

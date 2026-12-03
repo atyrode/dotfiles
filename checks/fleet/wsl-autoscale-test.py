@@ -110,6 +110,10 @@ class AutoscalerTest(unittest.TestCase):
              "runner_group_id": 0, "runner_group_name": ""},
         ]}
         self.assertFalse(has_queued_job(jobs))
+        # A job that also asks ci-compare (the consumer's on-request and full-run work) is demand for the pool like any shared job.
+        compare = {"total_count": 1, "jobs": [{"status": "queued", "labels": ["self-hosted", "linux", "x64", "ci-shared", "ci-compare"],
+                                               "runner_group_id": 0, "runner_group_name": ""}]}
+        self.assertTrue(has_queued_job(compare))
         jobs["jobs"][-1].update(status="queued", runner_group_id=2)
         self.assertFalse(has_queued_job(jobs))
         jobs["jobs"][-1]["runner_group_id"] = 0

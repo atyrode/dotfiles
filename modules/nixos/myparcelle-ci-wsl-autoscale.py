@@ -18,7 +18,8 @@ STATUS = re.compile(r"WSL burst (on|off|draining): (\d+) active slots; operator 
 WORKFLOW_EVENTS = {"pull_request", "merge_group"}
 ACTIVE_RUNS = {"queued", "in_progress"}
 MAX_SLOTS = 3
-SHARED_LABELS = {"self-hosted", "linux", "x64", "ci-shared"}
+# `ci-compare`: on-request, full-run and Docker jobs of the consumer ask it so that they cannot take ci-01-3 and -4, which stay for merge groups.
+SHARED_LABELS = {"self-hosted", "linux", "x64", "ci-shared", "ci-compare"}
 ORIGINS = {
     "git@github.com:tyrode-dev/myParcelle.git",
     "https://github.com/tyrode-dev/myParcelle.git",

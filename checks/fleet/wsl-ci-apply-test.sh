@@ -139,8 +139,8 @@ echo 'PASS: a drain that fails stops before anything is applied'
 
 fail='attest: FAIL at 2026-01-01T00:00:00Z: native Windows canaries; log: /var/lib/myparcelle-ci-wsl/attest-logs/x.log'
 status=$(run FAKE_RESULT="$fail" -- wsl)
-{ [[ $status == 0 && $(last) == "$fail" ]] && ! grep -q 'apply-abort' "$root/calls"; } || die 'a failed attestation'
-echo 'PASS: a failed attestation ends on its FAIL line with the log path'
+{ [[ $status == 69 && $(last) == "$fail" ]] && ! grep -q 'apply-abort' "$root/calls"; } || die 'a failed attestation'
+echo 'PASS: a failed attestation ends on its FAIL line with the log path and a non-zero exit'
 
 waiting='attest: WAITING: no Windows session/WSL interop; will retry at next Windows logon'
 status=$(run BASELINE="$waiting" FAKE_RESULT="$waiting" -- wsl)

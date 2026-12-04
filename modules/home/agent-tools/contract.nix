@@ -56,6 +56,17 @@ let
   ghGuardEnabled =
     pkgs.stdenv.hostPlatform.isLinux && (config.home.sessionVariables.ATYRODE_HOST or null) == "dev-01";
   ghGuardSync = cfg.ompPackage.ghGuardSync or pkgs.omp-configured.ghGuardSync;
+  myParcelleSyncInterval = "15m";
+  myParcelleFollowState = "${config.xdg.stateHome}/atyrode/myparcelle-follow.json";
+  myParcelleFollow = pkgs.writeShellApplication {
+    name = "myparcelle-follow";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.git
+      pkgs.jq
+    ];
+    text = builtins.readFile ./myparcelle-follow.sh;
+  };
 
   # Per-user pressure guard, for hosts without a host-wide one (wsl, portable
   # profiles). Floors and the reasoning for both guards are in
@@ -243,9 +254,32 @@ in
           Unit.Description = "Quarter-hourly refresh of the myParcelle gh quota guard";
           Timer = {
             OnStartupSec = "1m";
-            OnUnitActiveSec = "15m";
+            OnUnitActiveSec = myParcelleSyncInterval;
           };
           Install.WantedBy = [ "timers.target" ];
+        };
+
+        # This is the operator's checkout, not the served or quota-guard copy.
+        systemd.user.services.atyrode-myparcelle-follow = lib.mkIf ghGuardEnabled {
+          Unit.Description = "Fast-forward the operator's myParcelle main";
+          Service = {
+            Type = "oneshot";
+            ExecStart = "${lib.getExe myParcelleFollow} ${lib.escapeShellArg "${config.home.homeDirectory}/myParcelle"} ${lib.escapeShellArg myParcelleFollowState}";
+            TimeoutStartSec = "2m";
+            Nice = 10;
+          };
+        };
+        systemd.user.timers.atyrode-myparcelle-follow = lib.mkIf ghGuardEnabled {
+          Unit.Description = "Follow myParcelle main for new agent sessions";
+          Timer = {
+            OnStartupSec = "1m";
+            OnUnitActiveSec = myParcelleSyncInterval;
+          };
+          Install.WantedBy = [ "timers.target" ];
+        };
+
+        home.file.".omp/agent/extensions/myparcelle-rules.js" = lib.mkIf ghGuardEnabled {
+          source = ./myparcelle-rules.js;
         };
 
         home.file.".agents/skills" = {

@@ -107,7 +107,7 @@ def clean_environment(home, config_home=None):
 
 class Rpc:
     def __init__(self, executable, home, cwd, *, profile=None, agent_dir=None,
-                 legacy_user_adapters=False, config_home=None):
+                 legacy_user_adapters=False, config_home=None, extensions=False):
         self.executable = executable
         self.home = Path(home)
         self.cwd = Path(cwd)
@@ -115,6 +115,7 @@ class Rpc:
         self.agent_dir = agent_dir
         self.legacy_user_adapters = legacy_user_adapters
         self.config_home = config_home
+        self.extensions = extensions
         self.process = None
         self.selector = selectors.DefaultSelector()
         self.buffer = bytearray()
@@ -144,9 +145,10 @@ class Rpc:
                 "mcp": {"enabled": False},
                 **({"enabledProviders": ["claude", "codex"]} if self.legacy_user_adapters else {}),
             }))
-            args = [str(self.executable), "--mode", "rpc", "--no-session", "--no-tools",
-                    "--no-lsp", "--no-title", "--no-skills", "--no-rules", "--no-extensions",
+            args = [str(self.executable), "--mode", "rpc", "--no-session",
+                    "--no-lsp", "--no-title", "--no-skills", "--no-rules",
                     "--model", "openai/gpt-4.1", "--config", str(config), "--cwd", str(self.cwd)]
+            args.extend(["--tools", "read"] if self.extensions else ["--no-tools", "--no-extensions"])
             if self.profile:
                 args.extend(["--profile", self.profile])
             self.process = subprocess.Popen(args, cwd=self.cwd, env=environment,

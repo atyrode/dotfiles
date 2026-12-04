@@ -175,6 +175,19 @@ class AutoscalerMainTest(unittest.TestCase):
             **original, "last": 1200, "pressure": 0, "idle_since": None,
         })
 
+    def test_receipt_reader_shares_identity_without_verbose_diagnostics(self):
+        command = module["ssh_command"]
+        status = command("status")
+        observed = command("status", diagnostics=True)
+        self.assertEqual(observed, (status[0], "-v", *status[1:]))
+        self.assertEqual(status[-1], "status")
+        self.assertIn("StrictHostKeyChecking=yes", status)
+        self.assertIn("IdentitiesOnly=yes", status)
+        self.run.return_value = subprocess.CompletedProcess("ssh", 0, stdout="ok")
+        self.assertEqual(module["ssh"]("status"), "ok")
+        self.assertEqual(self.run.call_args.args[0], observed)
+        self.assertEqual(self.run.call_args.kwargs["env"]["LC_ALL"], "C")
+
     def test_status_tcp_connect_timeout_waits_and_resets_observations(self):
         self.assert_status_waits(subprocess.TimeoutExpired(
             "ssh", 25, stderr=b"debug1: Connecting to wsl.fleet [fd00::1] port 22.\r\n",

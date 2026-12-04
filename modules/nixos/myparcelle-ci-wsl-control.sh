@@ -132,9 +132,15 @@ fingerprint_hash() {
 # Diagnostic only: a legacy receipt has no named baseline. Bind the baseline
 # to the saved hash before using it, and emit only names from the live schema.
 fingerprint_changes() {
-  local baseline=$1 actual=$2
-  awk 'NR == FNR { saved[$1] = $2; next } saved[$1] != $2 { print $1 }' \
-    <(printf '%s\n' "$baseline") <(printf '%s\n' "$actual")
+  local baseline=$1 actual=$2 name hash before
+  # Never persist arbitrary fingerprint input, even if a future component
+  # accidentally emits additional fields.
+  while IFS=' ' read -r name hash; do
+    [[ $name =~ ^(images|kernel|tools|authorization|units|egress|worker-routes|policy-routing|core-pattern|nat-routes|networking-mode)$ &&
+      $hash =~ ^[0-9a-f]{64}$ ]] || continue
+    before=$(awk -v component="$name" '$1 == component { print $2; exit }' <<<"$baseline")
+    [[ $before == "$hash" ]] || printf '%s\n' "$name"
+  done <<<"$actual"
 }
 
 verify_fingerprint() {

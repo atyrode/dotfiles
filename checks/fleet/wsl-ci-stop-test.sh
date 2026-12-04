@@ -428,8 +428,8 @@ printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; 
     if [[ ${stop_during_fingerprint:-0} == 1 ]]; then cut_for_stop plain; fi
     cat "$root/live-policy"
   }
-  fixture_policy=$'kernel test-kernel\nnat-routes old-test-network'
-  changed_policy=$'kernel test-kernel\nnat-routes new-test-network'
+  fixture_policy=$(printf 'kernel %064d\nnat-routes %064d' 1 2)
+  changed_policy=$(printf 'kernel %064d\nnat-routes %064d' 1 3)
   printf '%s\n' "$fixture_policy" >"$root/live-policy"
   printf '%s 2\n%s\n' "$(verify_fingerprint)" "$fixture_policy" >"$state/verified"
   # shellcheck disable=SC2329
@@ -776,7 +776,7 @@ PY
   report=$(start_report "$off")
   [[ $report == 'Receipt admission: stale'*'even if the last attestation passed'* ]] ||
     die 'status did not separate the receipt block from the historical PASS'
-  [[ $(<"$store_dir/start-blocked") == $'stale\nnat-routes' && $report != *'new-test-network'* ]] ||
+  [[ $(<"$store_dir/start-blocked") == $'stale\nnat-routes' && $report != *'0000000000000003'* ]] ||
     die 'the local diagnostic did not name just the changed component'
   status=0
   turn_on >"$root/stale.log" 2>&1 || status=$?
@@ -831,6 +831,15 @@ PY
   slot_attempt 2
   [[ $(<"$root/runners") == $'1\n2' && $(start_report "$on") == 'Receipt admission: clear' ]] ||
     die 'both slots registered against the matching receipt, but the block is still open'
+  # A slot's stale check that overlaps an explicit stop must not recreate
+  # the incident, even if a stale on-toggle remains during teardown.
+  printf '%s\n' "$changed_policy" >"$root/live-policy"
+  rm -f "$state"/registration-*
+  stop_during_fingerprint=1
+  slot_attempt 1
+  unset stop_during_fingerprint
+  [[ $(start_report "$off") == 'Receipt admission: clear' && ! -e $store_dir/start-blocked-1 ]] ||
+    die 'a slot refusal recreated an incident after the stop'
   printf '%s\n' 'PASS: stale restore and both slot admissions fail closed; stop wins; only actual slot recovery clears a block'
 )
 

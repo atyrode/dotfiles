@@ -173,24 +173,47 @@ pkgs.runCommand "check-wsl-ci-attest"
     )
     # Only activation of a switch (an apply) requests it: never boot
     # activation (no NIXOS_ACTION), a dry activation or a boot entry.
+    mkdir -m 0700 act
+    printf 'legacy-request\n' > act/attest-request
+    printf 'recordid=restore-a\n' > act/apply-restore
+    previous_request=
     for action in "" boot dry-activate switch test; do
-      rm -f act/attest-request
+      rm -f act/attest-pending act-run/attest-wake
       systemConfig=/nix/store/aaaa-nixos-system-wsl-x NIXOS_ACTION=$action bash ${
         pkgs.writeText "attest-request-activation" (
-          builtins.replaceStrings [ "/var/lib/myparcelle-ci-wsl" ] [ "$PWD/act" ]
+          builtins.replaceStrings
+            [ "/var/lib/myparcelle-ci-wsl" "/run/myparcelle-ci-wsl" ]
+            [ "$PWD/act" "$PWD/act-run" ]
             wslConfig.system.activationScripts."myparcelle-ci-wsl-attest-request".text
         )
       }
       case $action in
-        switch | test) test "$(cat act/attest-request)" = /nix/store/aaaa-nixos-system-wsl-x ;;
-        *) test ! -e act/attest-request ;;
+        switch | test)
+          mapfile -t request < act/attest-pending
+          test "''${#request[@]}" = 3
+          test "''${request[0]}" = /nix/store/aaaa-nixos-system-wsl-x
+          [[ ''${request[1]} =~ ^[0-9a-f-]{36}$ && ''${request[1]} != "$previous_request" ]]
+          test "''${request[2]}" = restore-a
+          previous_request=''${request[1]}
+          test -f act-run/attest-wake
+          ;;
+        *) test ! -e act/attest-pending && test ! -e act-run/attest-wake ;;
       esac
     done
+    test "$(cat act/attest-request)" = legacy-request # Do not wake the old watcher or adopt old work.
     test "$(stat -c %a act)" = 700
     test ${autoService.serviceConfig.Type} = exec
-    test ${autoService.unitConfig.ConditionPathExists} = /var/lib/myparcelle-ci-wsl/attest-request
-    test ${autoPath.pathConfig.PathChanged} = /var/lib/myparcelle-ci-wsl/attest-request
+    test '${pkgs.lib.concatStringsSep " " autoService.unitConfig.ConditionPathExists}' = '|/var/lib/myparcelle-ci-wsl/attest-pending |/run/myparcelle-ci-wsl/attest-wake'
+    test ${autoPath.pathConfig.PathExists} = /run/myparcelle-ci-wsl/attest-wake
     test ${autoPath.pathConfig.Unit} = myparcelle-ci-wsl-attest-auto.service
+    bash ${
+      pkgs.writeText "attest-wake-claim" (
+        builtins.replaceStrings [ "/run/myparcelle-ci-wsl" ] [ "$PWD/act-run" ]
+          autoService.serviceConfig.ExecStartPre
+      )
+    }
+    test ! -e act-run/attest-wake
+    test -s act/attest-pending
     echo 'PASS: only an applied switch requests the post-apply attestation; its unit never blocks the switch'
     # One shared download ceiling and one shared upload ceiling for the engine
     # UID (every slot) and the fetch UID, each counted before and after.

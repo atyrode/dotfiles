@@ -20,17 +20,17 @@ die() {
 # FAKE_INTEROP=yes|no, FAKE_RECEIPT=current|stale, FAKE_UNIT=yes|no, and
 # FAKE_REQUEST=GENERATION (default: the running one).
 run() {
-  local name=$1 status=0 setting requested=/nix/store/aaaa-nixos-system-wsl-new
+  local name=$1 status=0 setting fixture requested=/nix/store/aaaa-nixos-system-wsl-new
   shift
   for setting; do
     if [[ $setting == FAKE_REQUEST=* ]]; then requested=${setting#*=}; fi
   done
-  rm -rf "$root/store" "$root/calls"
+  rm -rf "$root/store" "$root/runtime" "$root/calls" "$root/current-manager" "$root/installed"
   mkdir -p "$root/store/control"
   : >"$root/lease"
-  printf '%s\n' "$requested" >"$root/store/attest-request"
+  printf '%s\n' "$requested" >"$root/store/attest-pending"
   # shellcheck disable=SC2016 # The child shell expands its own script.
-  env "$@" ROOT="$root" AUTO_LIB="$auto_lib" HOLD_LIB="$hold_lib" REPORT_LIB="$report_lib" bash -euo pipefail -c '
+  fixture='
     prefix=myparcelle-ci-wsl
     store_dir=$ROOT/store
     state=$store_dir/control
@@ -38,16 +38,29 @@ run() {
     hold=$store_dir/operator-hold
     activation_lease=$ROOT/lease
     runtime=$ROOT/runtime
+    if [[ ${FAKE_MANAGER:-current} == handoff ]]; then
+      [[ $1 == attest-auto && $INVOCATION_ID == 0123456789abcdef &&
+        -s $store_dir/attest-pending && ! -e $runtime/attest-wake ]] || exit 99
+      printf "handoff\n" >>"$ROOT/calls"
+    fi
     mkdir -p "$runtime"
+    if [[ ${FAKE_MANAGER:-current} != handoff ]]; then : >"$runtime/attest-wake"; fi
     rm -f "$runtime/cut-seq"
     touch "$runtime/lifted"
     calls=$ROOT/calls
+    WSL_CI_CLI=$ROOT/current-manager
+    WSL_CI_AUTO_MANAGER=$ROOT/current-manager
     source "$HOLD_LIB"
     source "$REPORT_LIB"
     source "$AUTO_LIB"
+    if [[ ${FAKE_EMPTY_WAKE:-no} == yes ]]; then rm "$auto_request"; fi
     fail() { printf "ci-burst: %s\n" "$*" >&2; exit 1; }
     sleep() { :; }
-    readlink() { printf "%s\n" /nix/store/aaaa-nixos-system-wsl-new; }
+    readlink() {
+      if [[ $1 == -e ]]; then printf "%s\n" "$2"
+      elif [[ -s $ROOT/installed ]]; then cat "$ROOT/installed"
+      else printf "%s\n" /nix/store/aaaa-nixos-system-wsl-new; fi
+    }
     systemctl() {
       case "$*" in
         "show -p InvocationID --value myparcelle-ci-wsl-attest-auto.service")
@@ -57,7 +70,30 @@ run() {
     }
     windows_interop() { [[ ${FAKE_INTEROP:-yes} == yes ]]; }
     open_state() { :; }
-    verify_fingerprint() { echo fingerprint; }
+    verify_fingerprint() {
+      local change=${FAKE_REPLACE_DURING_CHECK:-} active
+      if [[ -n $change ]]; then
+        if grep -Fxq fixture-request "$auto_request"; then
+          # Publish after the first snapshot but before restore/acknowledgement.
+          active=$(readlink -f /run/current-system)
+          case $change in
+            record)
+              printf "successor\n" >"$hold"
+              printf "prior=3\nhold=taken\nholdid=successor\nrecordid=new\n" >"$apply_marker" ;;
+            generation)
+              active=/nix/store/bbbb-nixos-system-wsl-new
+              printf "%s\n" "$active" >"$ROOT/installed" ;;
+          esac
+          if [[ $change != record ]]; then
+            printf "%s\nsuccessor-request\n%s\n" "$active" "$(auto_record_id)" >"$auto_request"
+            : >"$auto_wake"
+          fi
+        else
+          printf "successor admission hold=%s\n" "$(hold_id "$hold")" >>"$calls"
+        fi
+      fi
+      echo fingerprint
+    }
     pool_slots() {
       if [[ ${FAKE_STOP_ON_READ:-0} == 1 ]]; then echo 1 >"$runtime/cut-seq"; fi
       echo 3
@@ -87,15 +123,30 @@ run() {
       echo "drain_for_apply $1 hold=$(hold_id "$hold")" >>"$calls"
       if [[ ${FAKE_DRAIN_FAIL:-0} == 1 ]]; then fail "slot still running"; fi
       rm -f "$ROOT/pool-on" "$state/on"
+      if [[ ${FAKE_INTERRUPT_AFTER_DRAIN:-no} == yes ]]; then kill -KILL "$auto_pid"; fi
     }
-    turn_on() {
-      if [[ ${1:-} == restore && $(marker_field holdid) != "$2" ]]; then return 3; fi
+    turn_on() (
+      exec 9>"$runtime/control"
+      flock -n 9 || fail "another toggle/verification is running"
+      if [[ ${1:-} == restore ]]; then
+        if [[ ${FAKE_TAKEOVER:-no} == yes ]]; then
+          # A new console drain runs after PASS, before admission.
+          touch "$store"
+          apply_drain
+          printf "takeover prior=%s\n" "$(marker_field prior)" >>"$calls"
+        fi
+        restore_authorized "$2" "${3:-}" "${4:-}" "${5:-}" || return 3
+        if [[ -f $hold ]]; then
+          [[ $(marker_field hold) == taken && $(hold_id "$hold") == "$2" ]] || return 3
+          rm -f "$hold"
+        fi
+      fi
       echo "turn_on hold=$(hold_id "$hold")" >>"$calls"
       [[ ! -f $hold ]]
       rm -f "$apply_marker"
       touch "$ROOT/pool-on" "$state/on"
       echo "WSL burst on: 3 slots"
-    }
+    )
     rm -f "$ROOT/pool-on"
     if [[ ${FAKE_POOL:-off} == on ]]; then touch "$ROOT/pool-on" "$state/on" "$store"; fi
     if [[ ${FAKE_CUT_BEFORE_ATTEST:-0} == 1 ]]; then
@@ -105,6 +156,10 @@ run() {
     if [[ ${FAKE_RECEIPT:-stale} == current ]]; then touch "$store"; echo "fingerprint 3" >"$state/verified"; fi
     if [[ ${FAKE_HOLD:-no} == yes ]]; then printf "operator\n" >"$hold"; fi
     if [[ -n ${FAKE_MARKER:-} ]]; then tr , "\n" <<<"$FAKE_MARKER,recordid=old" >"$apply_marker"; fi
+    if [[ ${FAKE_MANAGER:-current} != handoff && -s $auto_request ]]; then
+      requested=$(<"$auto_request")
+      printf "%s\nfixture-request\n%s\n" "$requested" "$(auto_record_id)" >"$auto_request"
+    fi
     if [[ -n ${FAKE_CALL:-} ]]; then touch "$store"; fi
     if [[ ${FAKE_LEASE_HELD:-} == 1 ]]; then exec 5<"$activation_lease"; flock -s 5; fi
     WSL_CI_ATTEST=$ROOT/attest
@@ -118,11 +173,13 @@ case \${FAKE_ATTEST:-pass} in
 esac
 case \${FAKE_ATTEST:-pass} in
   pass | stop | keep-hold | next-apply)
-    if [[ "\${WSL_CI_ATTEST_OWNED_HOLD:-}" == "\$nonce" ]]; then rm -f "$hold"; fi
-    if [[ \${FAKE_ATTEST:-} == next-apply ]]; then
+    if [[ \${WSL_CI_ATTEST_RESTORE:-off} == off && "\${WSL_CI_ATTEST_OWNED_HOLD:-}" == "\$nonce" ]]; then rm -f "$hold"; fi
+    if [[ \${FAKE_ATTEST:-} == next-apply && "\$nonce" != next-apply ]]; then
       echo next-apply >"$hold"
       printf "prior=3\nhold=taken\nholdid=next-apply\nrecordid=new\n" >"$apply_marker.next"
       mv -fT "$apply_marker.next" "$apply_marker"
+      printf "/nix/store/aaaa-nixos-system-wsl-new\nsuccessor-request\nnew\n" >"$auto_request"
+      touch "$auto_wake"
     fi
     printf "\nOK: three WSL slots attested; burst remains OFF.\n" ;;
   fail)
@@ -133,13 +190,77 @@ case \${FAKE_ATTEST:-pass} in
 esac
 EOF
     chmod +x "$WSL_CI_ATTEST"
-    if [[ -n ${FAKE_CALL:-} ]]; then $FAKE_CALL; else INVOCATION_ID=0123456789abcdef attest_auto; fi
-    if [[ ${FAKE_ATTEST:-} == next-apply ]]; then
-      [[ $(hold_id "$hold") == next-apply && $(marker_field holdid) == next-apply ]]
-      printf "%s\n" /nix/store/aaaa-nixos-system-wsl-new >"$auto_request"
-      FAKE_ATTEST=pass INVOCATION_ID=0123456789abcdef attest_auto
+    if [[ -z ${FAKE_CALL:-} && ${FAKE_MANAGER:-current} != handoff ]]; then
+      # Actual ExecStartPre uses rm before invoking the manager or the lease.
+      rm -f -- "$auto_wake"
+      if [[ ${FAKE_LEASE_MISSING:-no} == yes ]]; then rm "$activation_lease"; fi
     fi
-  ' >"$root/out" 2>&1 || status=$?
+    if [[ ${FAKE_LEASE_FAILURE:-no} == successor ]]; then
+      flock() {
+        [[ $1 == -x ]] || { command flock "$@"; return; }
+        # A successor queues work after the service has claimed its wake,
+        # while its worker fails before it can take the apply lease.
+        printf "/nix/store/aaaa-nixos-system-wsl-new\nsuccessor-request\n-\n" >"$auto_request"
+        : >"$auto_wake"
+        return 1
+      }
+    fi
+    if [[ ${FAKE_MANAGER:-current} == outgoing ]]; then
+      WSL_CI_AUTO_MANAGER=$ROOT/outgoing-manager
+      cat >"$WSL_CI_CLI" <<EOF
+#!$(command -v bash)
+exec bash -euo pipefail -c "\$FIXTURE_CONTROLLER" manager "\$@"
+EOF
+      if [[ ${FAKE_DISPATCH_FAIL:-no} != yes ]]; then chmod +x "$WSL_CI_CLI"; fi
+      export FAKE_MANAGER=handoff INVOCATION_ID=0123456789abcdef
+      flock() {
+        command flock "$@"
+        if [[ $1 == -x ]]; then printf "lease-ready\n" >>"$calls"; fi
+      }
+      attest_auto
+      fail "the outgoing controller handled the new request"
+    elif [[ -n ${FAKE_CALL:-} ]]; then
+      $FAKE_CALL
+    elif [[ ${FAKE_INTERRUPT_AFTER_DRAIN:-no} == yes ]]; then
+      (
+        auto_pid=$BASHPID
+        INVOCATION_ID=0123456789abcdef attest_auto
+      ) && fail "auto worker was not interrupted"
+      [[ ! -e $state/on && -s $hold && -s $apply_marker && ! -e $auto_wake ]]
+      [[ $(tail -n1 "$auto_request") == "$(marker_field recordid)" ]]
+      FAKE_INTERRUPT_AFTER_DRAIN=no INVOCATION_ID=0123456789abcdef attest_auto
+    elif [[ -n ${FAKE_CONTROL_CONTENTION:-} ]]; then
+      exec 9>"$runtime/control"
+      flock -n 9
+      INVOCATION_ID=0123456789abcdef attest_auto
+      [[ -s $auto_request && ! -e $auto_wake && ! -e $state/on ]]
+      [[ $(hold_id "$hold") == operator && $(marker_field prior) == 3 && $(marker_field recordid) == old ]]
+      printf "deferred: %s\n" "$(attest_result)" >>"$calls"
+      if [[ $FAKE_CONTROL_CONTENTION == successor ]]; then
+        # A successor acquired control before the restore attempt, but only
+        # observes the pool and adopts the record after auto has finished.
+        touch "$store"
+        apply_drain
+        printf "takeover prior=%s\n" "$(marker_field prior)" >>"$calls"
+        exec 9>&-
+      else
+        exec 9>&-
+        touch "$store"
+        echo "fingerprint 3" >"$state/verified"
+        INVOCATION_ID=0123456789abcdef attest_auto
+      fi
+    else
+      INVOCATION_ID=0123456789abcdef attest_auto
+    fi
+    if [[ ${FAKE_BOOT_RETRY:-no} == yes ]]; then
+      [[ $(attest_result) == "$auto_waiting" && -s $auto_request && ! -e $auto_wake ]]
+      # On boot, there is no /run wake. The service is pulled in by its
+      # boot target and consumes the durable request directly.
+      FAKE_INTEROP=yes INVOCATION_ID=0123456789abcdef attest_auto
+    fi
+  '
+  env "$@" ROOT="$root" AUTO_LIB="$auto_lib" HOLD_LIB="$hold_lib" REPORT_LIB="$report_lib" \
+    FIXTURE_CONTROLLER="$fixture" bash -euo pipefail -c "$fixture" >"$root/out" 2>&1 || status=$?
   cp "$root/out" "$root/$name.out"
   printf '%s\n' "$status"
 }
@@ -148,25 +269,67 @@ result() { cat "$root/store/attest-result"; }
 called() { grep -q -- "$1" "$root/calls" 2>/dev/null; }
 held() { [[ -s $root/store/operator-hold ]]; }
 notice() { cat "$root/store.notice" 2>/dev/null; }
-request() { [[ -s $root/store/attest-request ]]; }
+request() { [[ -s $root/store/attest-pending ]]; }
 generation=/nix/store/aaaa-nixos-system-wsl-new
 stamp='[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z'
 
 status=$(run outside FAKE_UNIT=no)
 { [[ $status != 0 ]] && grep -q 'attest-auto runs only as the attest-auto systemd unit' "$root/out" &&
-  ! called attest && request; } || die 'ran outside its unit'
+  ! called attest && request && [[ ! -e $root/runtime/attest-wake ]]; } || die 'ran outside its unit or rearmed its wake'
 echo 'PASS: attest-auto refuses to run outside its own unit invocation'
 
 status=$(run waiting FAKE_INTEROP=no)
 { [[ $status == 0 && $(result) == 'attest: WAITING: no Windows session/WSL interop; will retry at next Windows logon' ]] &&
-  ! called attest && ! called drain_for_apply && request && ! held; } || die 'no interop'
+  ! called attest && ! called drain_for_apply && request && ! held && [[ ! -e $root/runtime/attest-wake ]]; } || die 'no interop'
 [[ $(notice) == *'waiting for a Windows session'* && $(stat -c %a "$root/store.notice") == 644 ]] || die 'no notice while waiting'
 echo 'PASS: without Windows interop it fails closed with WAITING, changes nothing and keeps the request'
+
+status=$(run handoff FAKE_MANAGER=outgoing FAKE_HOLD=yes FAKE_MARKER=prior=3,hold=taken,holdid=operator)
+{ [[ $status == 0 ]] && result | grep -Eqx "attest: PASS at $stamp for $generation; pool restored on \(3 slots\)" &&
+  [[ $(head -n 2 "$root/calls") == $'lease-ready\nhandoff' && ! -e $root/runtime/attest-wake ]] &&
+  called 'turn_on hold=absent' && ! request && ! held; } || die 'outgoing unit did not hand off before touching the request'
+echo 'PASS: the queued worker waits for the lease, hands off to the installed manager, and restores once'
+
+status=$(run no-lease FAKE_LEASE_MISSING=yes)
+{ [[ $status != 0 && ! -e $root/runtime/attest-wake ]] && request && ! called attest; } ||
+  die 'early lease failure did not leave the durable request without a wake'
+status=$(run lock-failed FAKE_LEASE_FAILURE=successor)
+{ [[ $status != 0 && -f $root/runtime/attest-wake ]] &&
+  grep -Fxq successor-request "$root/store/attest-pending" && ! called attest; } ||
+  die 'early lease failure consumed a successor request or wake'
+
+status=$(run dispatch-failed FAKE_MANAGER=outgoing FAKE_DISPATCH_FAIL=yes)
+{ [[ $status != 0 && ! -e $root/runtime/attest-wake ]] && request && ! called attest && ! held; } ||
+  die 'failed dispatch did not leave the work pending without rearming its wake'
+status=$(run empty-wake FAKE_EMPTY_WAKE=yes)
+{ [[ $status == 0 && ! -e $root/runtime/attest-wake ]] && ! request && ! called attest && ! held; } ||
+  die 'a wake left by a request already consumed did not exit quietly'
+echo 'PASS: failed and empty dispatches consume the wake without retrying'
+
+status=$(run boot-retry FAKE_INTEROP=no FAKE_BOOT_RETRY=yes)
+{ [[ $status == 0 ]] && result | grep -Eqx "attest: PASS at $stamp for $generation; pool off, as before" &&
+  called attest && ! request && ! held && [[ ! -e $root/runtime/attest-wake ]]; } ||
+  die 'boot without a wake did not retry the pending request'
+echo 'PASS: boot retries a durable WAITING request even without a runtime wake'
 
 status=$(run current FAKE_RECEIPT=current)
 { [[ $status == 0 ]] && result | grep -Eqx "attest: PASS at $stamp for $generation; receipt unchanged, nothing to re-run" &&
   ! called attest && ! request; } || die 'unchanged receipt'
 echo 'PASS: an apply that leaves the receipt valid re-runs nothing'
+
+for change in request generation; do
+  status=$(run "successor-$change" FAKE_RECEIPT=current FAKE_HOLD=yes FAKE_MARKER=prior=3,hold=taken,holdid=operator \
+    "FAKE_REPLACE_DURING_CHECK=$change")
+  { [[ $status == 0 ]] && called 'successor admission hold=operator' && called 'turn_on hold=absent' &&
+    [[ ! -e $root/runtime/attest-wake ]] && ! request && ! held; } ||
+    die 'the outgoing worker changed the hold or acknowledged the successor activation'
+done
+status=$(run successor-record FAKE_RECEIPT=current FAKE_HOLD=yes FAKE_MARKER=prior=3,hold=taken,holdid=operator \
+  FAKE_REPLACE_DURING_CHECK=record)
+{ [[ $status == 0 && $(<"$root/store/operator-hold") == successor ]] &&
+  grep -Fxq 'recordid=new' "$root/store/apply-restore" && ! called turn_on; } ||
+  die 'the outgoing worker released an apply hold installed before its new request'
+echo 'PASS: superseded work leaves a newer request, generation and restore record to their owner'
 
 status=$(run off-pass)
 { [[ $status == 0 ]] && result | grep -Eqx "attest: PASS at $stamp for $generation; pool off, as before" &&
@@ -192,6 +355,35 @@ status=$(run kept-hold FAKE_POOL=on FAKE_ATTEST=keep-hold)
   ! called turn_on && held; } || die 'restored over a kept hold'
 echo 'PASS: a hold the attestation kept (set or changed during the run) keeps the pool off'
 
+status=$(run interrupted-drain FAKE_POOL=on FAKE_INTERRUPT_AFTER_DRAIN=yes)
+{ [[ $status == 0 ]] && called 'turn_on hold=absent' && ! held && ! request &&
+  result | grep -Eq 'PASS.*pool restored on'; } || die 'boot lost the restore record created before the interrupted drain'
+echo 'PASS: interrupted worker resumes an auto-created restore record on boot'
+
+for receipt in stale current; do
+  status=$(run "takeover-$receipt" FAKE_RECEIPT="$receipt" FAKE_TAKEOVER=yes FAKE_HOLD=yes FAKE_MARKER=prior=3,hold=taken,holdid=operator)
+  if ! { [[ $status == 0 ]] && called 'takeover prior=3' && held && ! called turn_on &&
+    result | grep -Eq 'PASS.*restore cancelled' && grep -Fxq 'prior=3' "$root/store/apply-restore"; }; then
+    die "$receipt receipt lost the prior slot count at takeover"
+  fi
+done
+echo 'PASS: a new console apply can adopt the prior slot count before either PASS path admits restore'
+
+for receipt in stale current; do
+  for resume in successor boot; do
+    status=$(run "contended-$receipt-$resume" FAKE_RECEIPT="$receipt" FAKE_CONTROL_CONTENTION="$resume" \
+      FAKE_HOLD=yes FAKE_MARKER=prior=3,hold=taken,holdid=operator)
+    { [[ $status == 0 ]] && called 'deferred: attest: PASS.*restoring the pool failed: ci-burst: another toggle/verification is running'; } ||
+      die "$receipt receipt discarded work before the successor acquired restore intent"
+    if [[ $resume == successor ]]; then
+      { called 'takeover prior=3' && held && ! called turn_on; } || die 'successor did not adopt contended restore'
+    else
+      { called 'turn_on hold=absent' && ! held && ! request; } || die 'boot did not complete the pending restore'
+    fi
+  done
+done
+echo 'PASS: control contention retains restore intent for successor adoption or boot retry, for both PASS paths'
+
 status=$(run fail FAKE_POOL=on FAKE_ATTEST=fail)
 log=$(result | awk -F '; log: ' 'NF == 2 { print $2 }')
 { [[ $status == 0 ]] &&
@@ -205,7 +397,7 @@ echo 'PASS: a failure leaves the pool off and held, keeps the receipt log and en
 # dropped without attesting.
 status=$(run stale-request FAKE_REQUEST=/nix/store/bbbb-nixos-system-wsl-old)
 { [[ $status == 0 ]] && grep -q '^attest: request for /nix/store/bbbb-nixos-system-wsl-old dropped' "$root/out" &&
-  ! called attest && ! request && [[ ! -e $root/store/attest-result ]]; } || die 'stale request'
+  ! called attest && ! request && [[ ! -e $root/store/attest-result && ! -e $root/runtime/attest-wake ]]; } || die 'stale request'
 echo 'PASS: a request for a generation that is no longer running is dropped without attesting'
 
 marker() { awk '!/^recordid=/' "$root/store/apply-restore" 2>/dev/null | tr '\n' ','; }

@@ -167,7 +167,7 @@ verification_refused() {
   if [[ -n $mode ]]; then
     hold_lock
     if [[ $(cut_seq) != "$seq" || -f $hold ]] ||
-      [[ $mode == restore && (-z $nonce || $(marker_field holdid) != "$nonce") ]] ||
+      { [[ $mode == restore ]] && ! restore_authorized "$nonce" "${restore_generation:-}" "${restore_request:-}" "${restore_record:-}"; } ||
       [[ $mode == slot && (! -f $state/on || -f $state/draining || ! -f $runtime/lifted) ]]; then
       hold_unlock
       if [[ $mode == restore ]]; then exit 3; fi
@@ -788,14 +788,25 @@ exclude_activation() {
 turn_on() (
   local count store_slots slot verified_slots
   local mode=${1:-on} seq
+  local restore_generation=${3:-} restore_request=${4:-} restore_record=${5:-}
   control_lock
   exclude_activation
   seq=$(cut_seq)
   if [[ $mode == restore ]]; then
     hold_lock
-    if [[ -f $hold || -z ${2:-} || $(marker_field holdid) != "$2" ]]; then
+    if ! restore_authorized "${2:-}" "$restore_generation" "$restore_request" "$restore_record"; then
       hold_unlock
       return 3
+    fi
+    # Keep the intent adoptable until we hold control and the activation
+    # lease. A successor drain can otherwise see an off pool and no hold.
+    if [[ -f $hold ]]; then
+      if [[ $(marker_field hold) != taken || $(hold_id "$hold") != "$2" ]]; then
+        hold_unlock
+        return 3
+      fi
+      rm -f -- "$hold"
+      sync "$store_dir"
     fi
     hold_unlock
   fi
@@ -825,7 +836,7 @@ turn_on() (
   slot_lock
   hold_lock
   if [[ $mode == restore ]]; then
-    [[ -n $2 && $(marker_field holdid) == "$2" ]] || return 3
+    restore_authorized "$2" "$restore_generation" "$restore_request" "$restore_record" || return 3
   fi
   if [[ -f $hold ]]; then
     [[ $mode != restore ]] || return 3
@@ -892,6 +903,7 @@ attest_reserve() {
     fail 'generation changed or burst is not off'
   slot_lock
   hold_lock
+  check_auto_attestation_scope
   if [[ $(hold_id "$hold") != "$3" ]]; then
     hold_unlock
     fail 'operator hold changed before attestation; preserving it'
@@ -1089,11 +1101,14 @@ cut_for_stop() {
 # for observation, allowing the explicit local stop to preempt the drain.
 drain_for_apply() {
   local seq=$1 slot entry id status engine active busy_jobs=0 settle remaining count
+  local generation=${2:-} request=${3:-} record=${4:-}
   local deadline=$((SECONDS + 1800)) slot_docker_timeout=5s request_max_time=10
   local -a registration
   exclude_activation
   open_state
   hold_lock
+  [[ -z $generation ]] || auto_work_matches "$generation" "$request" "$record" ||
+    fail 'an apply superseded the attestation drain'
   [[ $(cut_seq) == "$seq" ]] || fail 'a stop superseded the apply drain'
   count=$(pool_slots) || count=$(marker_field prior)
   printf '%s %s\n' "$seq" "$count" >"$runtime/apply-drain"
@@ -1165,6 +1180,8 @@ drain_for_apply() {
   exclude_activation
   hold_lock
   [[ $(cut_seq) == "$seq" ]] || fail 'a stop superseded the apply drain'
+  [[ -z $generation ]] || auto_work_matches "$generation" "$request" "$record" ||
+    fail 'an apply superseded the attestation drain'
   cut_locked || fail 'cannot cut the drained pool; run apply again'
   hold_unlock
   stop_slots_locally
@@ -1645,6 +1662,9 @@ case ${1:-} in
     control_lock
     exclude_activation
     slot_lock
+    hold_lock
+    check_auto_attestation_scope
+    hold_unlock
     [[ $(readlink -f /run/current-system) == "$2" &&
     $(burst_status) == 'WSL burst off: 0 active slots'* ]] ||
       fail 'generation changed or burst is not off'
@@ -1659,7 +1679,10 @@ case ${1:-} in
     sync "$state"
     if ! from_auto_unit; then
       record_result "attest: PASS at $(utc_now) for $2 (local console)" >/dev/null
-      clear_request "$2"
+      if [[ -f $auto_request ]]; then
+        request=$(<"$auto_request")
+        if [[ ${request%%$'\n'*} == "$2" ]]; then clear_request "$request"; fi
+      fi
     fi
     if [[ $4 == yes ]] && release_hold_if_unchanged "$3"; then
       printf '%s\n' 'Operator hold released; automatic starts are allowed.'

@@ -686,16 +686,25 @@ operator only, refuse without a terminal, and are not available to the remote
 toggle identity. Nothing else can start it: only NixOS
 activation of a switch (`NIXOS_ACTION=switch` or `test`, which `atyrode
 apply` runs) writes the root-only request
-`/var/lib/myparcelle-ci-wsl/attest-request`, naming the generation it
+`/var/lib/myparcelle-ci-wsl/attest-pending`, naming the generation it
 activated. Boot activation, `--dry-run` and `--plan` never do. The CI, fetch
 and remote-toggle identities can neither start the
 `myparcelle-ci-wsl-attest-auto` unit (no polkit grant) nor write the request;
 each attestation re-checks both.
 
 **What runs by itself.** After the apply has finished (the unit waits for its
-activation lease), the `myparcelle-ci-wsl-attest-auto` unit compares the
-installed isolation receipt with the new policy. If it still matches, nothing
-is re-run. Otherwise, with no terminal and no sudo prompt, it:
+activation lease), `myparcelle-ci-wsl-attest-auto` uses the active
+generation's controller, even if systemd queued the unit before it loaded the
+new configuration. A separate one-shot wake requests the service. A failed
+start or unavailable Windows interop leaves the work pending for boot or
+Windows sign-in without repeatedly waking the unit. An apply that selects
+the same generation still owns a separate request: an earlier worker cannot
+acknowledge it or release its hold. On rollback each controller reads only
+its own request file and rejects requests for a different generation.
+
+The controller compares the installed isolation receipt with the new policy.
+If it still matches, nothing is re-run. Otherwise, with no terminal and no sudo
+prompt, it:
 
 1. gracefully drains the pool if it is still on, remembering that it was
    on. After a console apply, the pool is already drained and the unit uses

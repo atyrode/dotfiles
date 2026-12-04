@@ -52,41 +52,6 @@ let
   registrarUid = 943;
   logDir = "/var/log/wsl-ci-rehearsal";
 
-  # Mirrors the clan option surface the module reads and writes.
-  clanVarsStub =
-    { lib, ... }:
-    {
-      options.clan.core.vars.generators = lib.mkOption {
-        default = { };
-        type = lib.types.attrsOf (
-          lib.types.submodule (
-            { name, ... }:
-            let
-              generator = name;
-            in
-            {
-              freeformType = lib.types.attrsOf lib.types.anything;
-              options.files = lib.mkOption {
-                default = { };
-                type = lib.types.attrsOf (
-                  lib.types.submodule (
-                    { name, ... }:
-                    {
-                      freeformType = lib.types.attrsOf lib.types.anything;
-                      options.path = lib.mkOption {
-                        type = lib.types.str;
-                        default = "/run/secrets/vars/${generator}/${name}";
-                      };
-                    }
-                  )
-                );
-              };
-            }
-          )
-        );
-      };
-    };
-
   wslinfo = pkgs.writeShellScript "wslinfo-rehearsal" ''
     [[ $# == 1 && $1 == --networking-mode ]] || exit 64
     echo nat
@@ -227,7 +192,7 @@ pkgs.testers.runNixOSTest {
       {
         imports = [
           ../../modules/nixos/myparcelle-ci-wsl.nix
-          clanVarsStub
+          ./wsl-ci-clan-stub.nix
         ];
         # Three slots must fit a 3.5 GiB VM: (MemTotal - reserve) / max >= 3.
         services.myparcelle-ci-wsl = {
@@ -412,7 +377,7 @@ pkgs.testers.runNixOSTest {
       LOG_DIR = "${logDir}"
       STORE = "${storeDir}"
       RESULT = f"{STORE}/attest-result"
-      REQUEST = f"{STORE}/attest-request"
+      REQUEST = f"{STORE}/attest-pending"
       ENGINE_UID = ${toString engineUid}
       FETCH_UID = ${toString fetchUid}
       REG_UID = ${toString registrarUid}
@@ -949,7 +914,6 @@ pkgs.testers.runNixOSTest {
           wsl.fail("ci-burst verification-status")
           _, log = auto("auto-drain", apply_wsl, r"attest: PASS at \S+ for /nix/store/\S+; pool restored on \(3 slots\)")
           assert "HOST: draining before attestation: WSL burst on: 3 active slots" in log
-          assert "Operator hold released; automatic starts are allowed." in log
           out, err = status_lines("alex")
           assert out == ON3 and "; pool restored on (3 slots)" in err, (out, err)
           assert "Pool: ON: 3 of 3 slots running jobs for GitHub." in err, err
@@ -997,7 +961,6 @@ pkgs.testers.runNixOSTest {
               wsl.succeed(f"{systemctl} is-active --quiet {lock_unit}")
           finally:
               wsl.succeed(f"{systemctl} stop {lock_unit}")
-          assert "Operator hold released; automatic starts are allowed." in log
           out, err = status_lines("alex")
           assert out == ON3, (out, err)
           wsl.succeed("ci-burst verification-status >&2")

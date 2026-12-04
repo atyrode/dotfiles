@@ -221,7 +221,8 @@ attest_preflight() {
   local slot residue marker
   for ((slot = 1; slot <= max_slots; slot++)); do
     marker=$state/attest-owned-$slot
-    [[ ! -e $state/registration-$slot ]] || fail "slot $slot still has a runner registration; drain before attesting"
+    [[ ! -e $state/registration-$slot && ! -e $state/registration-$slot-deferred ]] ||
+      fail "slot $slot still has a runner registration; drain before attesting"
     if slot_residue "$slot"; then
       slot_report "$slot" >&2
       [[ -f $marker && $(systemctl show -p ActiveState --value "$(slot_unit "$slot")") == inactive ]] ||
@@ -383,8 +384,9 @@ reconcile_registrations() {
   local slot
   request_max_time=10
   for ((slot = 1; slot <= max_slots; slot++)); do
-    [[ -e $state/registration-$slot ]] || continue
-    forget "$slot" || fail "slot $slot still has a runner registration that could not be removed (is the line up?); retry the attestation"
+    if ! forget "$slot" deferred || ! forget "$slot"; then
+      fail "slot $slot still has a runner registration that could not be removed; retry the attestation"
+    fi
   done
 }
 publish_hold() {
@@ -436,11 +438,13 @@ find_registration() {
   # FAILURE, never "absent": the caller keeps its record. The status is checked
   # here, because a call site under `||` or `!` turns errexit off.
   reply=$(request GET "?name=$name" --fail) || return 1
-  jq -e '.runners | type == "array"' <<<"$reply" >/dev/null 2>&1 || return 1
-  jq -ce --arg name "$name" '
-      [.runners[] | select(.name == $name)]
-      | if length == 0 then "absent" elif length == 1 then .[0] else error("duplicate runner name") end
-    ' <<<"$reply"
+  jq -cse --arg name "$name" '
+      select(length == 1) | .[0]
+      | select((.runners | type == "array") and .total_count == (.runners | length)
+          and all(.runners[]; (.name | type == "string" and length > 0)))
+      | [.runners[] | select(.name == $name)]
+      | if length == 0 then "absent" elif length == 1 then .[0] else empty end
+    ' <<<"$reply" 2>/dev/null
 }
 
 wait_runner() {
@@ -458,7 +462,7 @@ wait_runner() {
 }
 
 run_slot() {
-  local slot=$1 count body response encoded id name verified_slots seq retired
+  local slot=$1 count body response encoded id name verified_slots seq retired request_max_time=10
   check_slot "$slot"
   seq=$(cut_seq)
   [[ -f $state/on && ! -f $state/draining && ! -f $hold ]] || return 0
@@ -469,7 +473,14 @@ run_slot() {
   check_verification slot "$seq" "$slot"
   ((count <= verified_slots)) || fail 'burst exceeds verified slot capacity'
   slot_lock
-  forget "$slot" || fail "could not remove the previous runner registration of slot $slot; the record is kept"
+  if ! prepare_registration "$slot" "$seq"; then
+    slot_unlock
+    # Back off without the registration lock or an engine. The next systemd
+    # start rechecks the hold, disk, receipt and cutoff before doing any work.
+    printf 'ci-burst: slot %s: registration cleanup is blocked; retrying with backoff\n' "$slot" >&2
+    sleep 60
+    return 1
+  fi
   slot_unlock
   open_template "$count"
   start_engine "$slot"
@@ -488,7 +499,12 @@ run_slot() {
     '{name:$name,runner_group_id:1,labels:["self-hosted","linux","x64","ci-shared","ci-compare"],work_folder:"_work"}')
   [[ $(cut_seq) == "$seq" && ! -f $hold ]] || return 0
   record_registration "$slot" "$name"
-  response=$(request POST /generate-jitconfig --fail --data "$body")
+  if ! response=$(request POST /generate-jitconfig --fail --data "$body"); then
+    slot_unlock
+    printf 'ci-burst: slot %s: JIT registration failed; retrying with backoff\n' "$slot" >&2
+    sleep 60
+    return 1
+  fi
   id=$(jq -er '.runner.id | select(type == "number" and . > 0 and floor == .)' <<<"$response")
   record_registration "$slot" "$name" "$id"
   encoded=$(jq -er '.encoded_jit_config | strings | select(test("^[A-Za-z0-9+/=]+$"))' <<<"$response")
@@ -513,31 +529,67 @@ run_slot() {
   [[ ! -f $state/on || -f $hold ]]
 }
 
+# Runs before opening a fresh engine, with the registration lock held.
+# ExecStopPost requests teardown; verify it actually finished before
+# retaining an offline, still-assigned predecessor.
+prepare_registration() {
+  local slot=$1 seq=$2 rc=0
+  [[ $(cut_seq) == "$seq" && -f $state/on && ! -f $state/draining && ! -f $hold ]] || return 1
+  forget "$slot" deferred || rc=$?
+  ((rc == 0 || rc == 2)) || return 1
+  [[ $(cut_seq) == "$seq" && -f $state/on && ! -f $state/draining && ! -f $hold ]] || return 1
+  rc=0
+  forget "$slot" || rc=$?
+  if ((rc == 2)) && [[ ! -e $state/registration-$slot-deferred ]]; then
+    engine_teardown "$slot" || return 1
+    mv -T -- "$state/registration-$slot" "$state/registration-$slot-deferred" || return 1
+    sync "$state" || return 1
+    printf 'ci-burst: slot %s: predecessor is offline but still assigned; retained for cleanup on the next recycle or attestation\n' "$slot" >&2
+  else
+    return "$rc"
+  fi
+}
+
+# 2 means a positively identified offline, assigned runner, not an API failure.
 forget() {
-  local slot=$1 id status entry name
+  local slot=$1 path=$state/registration-$1 status entry name id
   local -a registration
-  [[ -e $state/registration-$slot ]] || return 0
-  mapfile -t registration <"$state/registration-$slot"
+  [[ ${2:-} != deferred ]] || path+=-deferred
+  [[ -e $path ]] || return 0
+  mapfile -t registration <"$path" || return 1
   name=${registration[0]}
-  id=${registration[1]:-}
-  # Every lookup failure (a timed-out GET, an unreadable reply) returns with the
-  # record kept: only a confirmed removal or a confirmed absence erases it. This
-  # does not rely on errexit, which a negated or `||` call site disables.
-  if [[ -z $id ]]; then
-    entry=$(find_registration "$name") || return 1
-    if [[ $entry != '"absent"' ]]; then id=$(jq -er '.id' <<<"$entry") || return 1; fi
+  if ! entry=$(find_registration "$name"); then
+    printf 'ci-burst: slot %s: could not read previous GitHub registration; record retained\n' "$slot" >&2
+    return 1
   fi
-  if [[ -n $id ]]; then
-    [[ $id =~ ^[1-9][0-9]*$ ]] || return 1
-    status=$(request DELETE "/$id" -o /dev/null -w '%{http_code}') || return 1
-    if [[ $status == 404 ]]; then
-      entry=$(find_registration "$name") || return 1
-      [[ $entry == '"absent"' ]] || return 1
-    else
-      [[ $status == 204 ]] || return 1
+  if [[ $entry != '"absent"' ]]; then
+    id=$(jq -er '.id | select(type == "number" and . > 0 and floor == .)' <<<"$entry") || return 1
+    [[ -z ${registration[1]:-} || ${registration[1]} == "$id" ]] || return 1
+    case $(jq -r 'select((.busy | type) == "boolean") | [.status,.busy] | join(":")' <<<"$entry") in
+      offline:true)
+        [[ ${registration[1]:-} == "$id" ]] && return 2
+        return 1
+        ;;
+      offline:false) ;;
+      *)
+        printf 'ci-burst: slot %s: previous GitHub registration is not confirmed offline and idle; record retained\n' "$slot" >&2
+        return 1
+        ;;
+    esac
+    if ! status=$(request DELETE "/$id" -o /dev/null -w '%{http_code}'); then
+      printf 'ci-burst: slot %s: GitHub DELETE transport failure; record retained\n' "$slot" >&2
+      return 1
     fi
+    case $status in
+      204) ;;
+      404) [[ $(find_registration "$name") == '"absent"' ]] || return 1 ;;
+      *)
+        printf 'ci-burst: slot %s: GitHub DELETE returned HTTP %s; record retained\n' "$slot" "$status" >&2
+        return 1
+        ;;
+    esac
   fi
-  rm "$state/registration-$slot" || return 1
+  rm -- "$path" || return 1
   sync "$state"
 }
 
@@ -954,6 +1006,63 @@ burst_status() {
     fi
   done
   printf 'WSL burst %s: %d active slots; operator hold=%s; configured slots=%d\n' "$status" "$active" "$held" "$configured"
+}
+
+# A single bounded inventory request, only when there are registrations to
+# check. IDs from retired UUIDs never count toward current physical capacity.
+github_capacity() {
+  local configured=$1 request_max_time=5 slot record id name reply rows has_record=no
+  local -a records=()
+  for ((slot = 1; slot <= configured; slot++)); do
+    if [[ -f $state/registration-$slot ]] && record=$(<"$state/registration-$slot"); then
+      records+=("$record")
+      has_record=yes
+    else
+      records+=("")
+    fi
+  done
+  if [[ $has_record == no ]]; then
+    printf 'GitHub capacity: not measured (no current registrations on record).\n'
+    return 0
+  fi
+  if [[ -s $token_file ]] &&
+    reply=$(request GET '?per_page=100' --fail 2>/dev/null) &&
+    rows=$(jq -ce '
+      select((.total_count | type == "number") and (.runners | type == "array"))
+      | {complete: (.total_count == (.runners | length)), runners}
+    ' <<<"$reply" 2>/dev/null); then
+    local idle=0 busy=0 detail label
+    for ((slot = 1; slot <= configured; slot++)); do
+      record=${records[slot - 1]}
+      name=${record%%$'\n'*}
+      id=${record#*$'\n'}
+      if [[ ! -e $state/registration-$slot && -z $record ]]; then
+        label='no current registration'
+      elif [[ ! -f $state/registration-$slot || $(<"$state/registration-$slot") != "$record" || ! $id =~ ^[1-9][0-9]*$ ]]; then
+        label='starting or recycling (not confirmed)'
+      else
+        label=$(jq -er --arg name "$name" --arg id "$id" '
+          [.runners[] | select(.name == $name and (.id | tostring) == $id)] as $found
+          | if ($found | length) == 0 then
+              if .complete then "absent from GitHub" else "unknown (inventory truncated)" end
+            elif ($found | length) != 1 then "unknown"
+            else $found[0] | select((.busy | type) == "boolean") | [.status, .busy] | join(":")
+              | {"online:false":"online / idle","online:true":"online / busy",
+                 "offline:false":"offline / idle","offline:true":"offline / assigned"}[.] // "unknown"
+            end
+        ' <<<"$rows" 2>/dev/null) || label=unknown
+      fi
+      case "$label" in
+        'online / idle') idle=$((idle + 1)) ;;
+        'online / busy') busy=$((busy + 1)) ;;
+      esac
+      printf -v detail '%s  Slot %d: %s.\n' "${detail:-}" "$slot" "$label"
+    done
+    printf 'GitHub capacity (%s): %d of %d confirmed online (%d idle, %d busy).\n%s' \
+      "$(date -u +%FT%TZ)" "$((idle + busy))" "$configured" "$idle" "$busy" "$detail"
+  else
+    printf 'GitHub capacity: unknown (runner inventory unavailable).\n'
+  fi
 }
 
 verify_toggle_authorization() {
@@ -1588,6 +1697,9 @@ case ${1:-} in
     [[ -z $result ]] || printf '%s\n' "$result" >&2
     start_report "$line" >&2
     plain_report "$line" "$result"
+    if [[ $line =~ ^WSL\ burst\ on:.*configured\ slots=([1-4])$ ]]; then
+      github_capacity "${BASH_REMATCH[1]}" >&2
+    fi
     cut_mismatch_report "$line" >&2
     # The warm set (stderr, like the report): shown when a fetch left an entry
     # missing, so the owner sees it before jobs pay for it.

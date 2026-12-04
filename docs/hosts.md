@@ -740,11 +740,22 @@ The outcome is the last line of the log and the second line of
 ci-burst status
 ```
 
-prints, after its unchanged machine-readable stdout line, the pool as plain
-words: on, off, held or draining; the last attestation; any receipt block on
-the last start or restore; and the day's traffic and ceilings. Historical
-attestation and current admission are separate: `attest: PASS` does not mean
-the receipt still matches. A failed (or waiting) post-apply attestation is
+prints, after its unchanged machine-readable stdout line, the pool mode and
+local slot services, separate from a bounded GitHub inventory check of the
+current registrations while ON. Online slots are split into idle and busy;
+an offline, assigned runner is not available capacity. Failed inventory
+checks report unknown. A predecessor that is offline but still assigned
+does not block a replacement once the previous local engine is confirmed
+stopped: its registration is kept until a later recycle or attestation
+can safely remove it. Only one such predecessor is retained per slot; if
+the next one is also still assigned, the slot waits and retries.
+
+Status also shows the last attestation, any receipt block on the last start
+or restore, and the day's traffic and ceilings. Historical attestation and
+current admission are separate: `attest: PASS` does not mean the receipt
+still matches. Restore checks the live policy again and can refuse even
+after a PASS (for example if the WSL NAT route changed in between). A failed
+(or waiting) post-apply attestation is
 also shown at the top of the next terminal opened in the managed WSL
 distribution, from `/var/lib/myparcelle-ci-wsl.notice`.
 

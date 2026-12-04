@@ -48,6 +48,8 @@ sync() { :; }
 # The functions under test, taken from the controller itself.
 # shellcheck disable=SC1090
 source <(sed -n '/^request() {/,/^}/p;/^find_registration() {/,/^}/p;/^forget() {/,/^}/p;/^hold_lock() {/,/^}/p;/^hold_unlock() {/,/^}/p;/^publish_hold() {/,/^}/p;/^release_hold_if_unchanged() {/,/^}/p;/^egress_policy() {/,/^}/p;/^cut_seq() {/,/^}/p;/^cut_pool() {/,/^}/p;/^lift_cut() {/,/^}/p;/^cut_locked() {/,/^}/p;/^cut_pool_if_owned() {/,/^}/p;/^attest_idle() {/,/^}/p;/^recut_if_idle() {/,/^}/p;/^cut_in_force() {/,/^}/p;/^cut_mismatch_report() {/,/^}/p;/^slot_lock() {/,/^}/p;/^reconcile_registrations() {/,/^}/p' "$control")
+# shellcheck disable=SC1090
+source <(sed -n '/^prepare_registration() {/,/^}/p;/^github_capacity() {/,/^}/p' "$control")
 declare -F cut_locked cut_pool_if_owned cut_in_force cut_mismatch_report cut_seq cut_pool lift_cut reconcile_registrations egress_policy request find_registration forget hold_lock hold_unlock publish_hold release_hold_if_unchanged >/dev/null ||
   die 'a function under test was not found in the controller'
 
@@ -73,15 +75,37 @@ export FAKE_NAME=$name
   cat <<'EOF'
 cat >/dev/null
 verb=GET
+path=
 args=("$@")
-for ((i = 0; i < ${#args[@]}; i++)); do [[ ${args[i]} == -X ]] && verb=${args[i + 1]}; done
+for ((i = 0; i < ${#args[@]}; i++)); do
+  [[ ${args[i]} != -X ]] || { verb=${args[i + 1]}; path=${args[i + 2]}; }
+done
 case "$verb:$FAKE_MODE" in
   GET:timeout_after_json) echo '{"total_count":0,"runners":[]}'; exit 28 ;;
   GET:http500) exit 22 ;;
   GET:malformed) echo '{"message":"Not Found"}'; exit 0 ;;
+  GET:truncated) echo '{"total_count":1,"runners":[]}'; exit 0 ;;
+  GET:nameless) echo '{"total_count":1,"runners":[{"id":7,"status":"offline","busy":true}]}'; exit 0 ;;
   GET:absent) echo '{"total_count":0,"runners":[]}'; exit 0 ;;
-  GET:found) printf '{"total_count":1,"runners":[{"id":7,"name":"%s"}]}\n' "$FAKE_NAME"; exit 0 ;;
-  DELETE:ok) printf 204; exit 0 ;;
+  GET:inventory)
+    printf '{"total_count":3,"runners":[{"id":7,"name":"%s","status":"offline","busy":true},{"id":9,"name":"%s","status":"online","busy":false},{"id":10,"name":"%s","status":"online","busy":true}]}\n' "$FAKE_NAME" "$FAKE_SECOND" "$FAKE_THIRD"
+    ;;
+  GET:ambiguous_inventory)
+    printf '{"total_count":1,"runners":[{"id":9,"name":"%s","status":"online","busy":"false"}]}\n' "$FAKE_SECOND"
+    ;;
+  GET:busy|GET:ambiguous_busy|GET:online|GET:ok|GET:dt|GET:denied|GET:settled)
+    status=offline busy=false id=7
+    [[ $path != *"${FAKE_NEXT:-invalid}" ]] || id=8
+    case $FAKE_MODE in
+      busy) busy=true ;;
+      ambiguous_busy) busy='"true"' ;;
+      online) status=online busy=true ;;
+      settled) [[ $id == 7 ]] || busy=true ;;
+    esac
+    printf '{"total_count":1,"runners":[{"id":%s,"name":"%s","status":"%s","busy":%s}]}\n' "$id" "${path##*name=}" "$status" "$busy"
+    ;;
+  DELETE:ok|DELETE:settled) printf 204; exit 0 ;;
+  DELETE:denied) printf 403; exit 0 ;;
   DELETE:dt) exit 28 ;;
   *) echo "unexpected $verb:$FAKE_MODE" >&2; exit 99 ;;
 esac
@@ -100,8 +124,8 @@ try() { # try MODE [id]: run forget with the fake GitHub; sets $result to its ex
   result=0
   FAKE_MODE=$1 forget 1 >"$root/last" 2>&1 || result=$?
 }
-for mode in timeout_after_json http500 malformed; do
-  try "$mode"
+for mode in timeout_after_json http500 malformed truncated nameless; do
+  try "$mode" id
   [[ $result != 0 ]] || die "forget succeeded on a $mode lookup"
   kept || die "forget erased the record on a $mode lookup"
 done
@@ -127,6 +151,55 @@ record id
 FAKE_MODE=ok forget 1 >/dev/null 2>&1 || die 'a confirmed removal failed'
 ! kept || die 'a confirmed removal did not remove the record'
 printf '%s\n' 'PASS: a registration lookup or removal that did not complete keeps its record (timeout after valid JSON, HTTP error, malformed reply, DELETE timeout, under || and !)'
+
+(
+  # Live (1) or unobservable (2) engine resources must prevent retirement.
+  # shellcheck disable=SC2329 # Invoked by the sourced prepare_registration.
+  engine_teardown() { return "${engine_receipt:-0}"; }
+  export FAKE_NEXT=wsl-merge-1-00000000-0000-0000-0000-000000000002
+  export FAKE_SECOND=wsl-merge-2-00000000-0000-0000-0000-000000000001
+  export FAKE_THIRD=wsl-merge-3-00000000-0000-0000-0000-000000000001
+  record id
+  printf '%s\n' 3 >"$state/on"
+  seq=$(cut_seq)
+  for mode in online denied timeout_after_json ambiguous_busy; do
+    FAKE_MODE=$mode prepare_registration 1 "$seq" >"$root/last" 2>&1 && die "cleanup treated $mode as safe to replace"
+    kept && [[ ! -e $state/registration-1-deferred ]] || die "$mode changed ownership"
+    if [[ $mode == denied ]]; then grep -Fq 'HTTP 403' "$root/last" || die 'DELETE denial was not diagnosed'; fi
+  done
+  for engine_receipt in 1 2; do
+    FAKE_MODE=busy prepare_registration 1 "$seq" >"$root/last" 2>&1 &&
+      die "replacement accepted an unconfirmed local teardown ($engine_receipt)"
+    [[ $(<"$state/registration-1") == "$name"$'\n7' && ! -e $state/registration-1-deferred ]] ||
+      die 'unconfirmed local teardown changed registration ownership'
+  done
+  unset engine_receipt
+  FAKE_MODE=busy prepare_registration 1 "$seq" || die 'an offline assigned predecessor blocked a fresh start'
+  [[ ! -e $state/registration-1 && $(<"$state/registration-1-deferred") == "$name"$'\n7' ]] ||
+    die 'replacement lost the previous registration identity'
+  printf '%s\n' "$FAKE_NEXT" 8 >"$state/registration-1"
+  FAKE_MODE=busy prepare_registration 1 "$seq" && die 'cleanup allowed two deferred predecessors'
+  [[ $(<"$state/registration-1-deferred") == "$name"$'\n7' && $(<"$state/registration-1") == "$FAKE_NEXT"$'\n8' ]] ||
+    die 'repeated disconnect lost a registration'
+  FAKE_MODE=settled prepare_registration 1 "$seq" || die 'slot failed to recover after the first assignment cleared'
+  [[ ! -e $state/registration-1 && $(<"$state/registration-1-deferred") == "$FAKE_NEXT"$'\n8' ]] ||
+    die 'cleanup did not replace the first deferred record after confirming the DELETE'
+
+  record id
+  printf '%s\n' "$FAKE_SECOND" 9 >"$state/registration-2"
+  printf '%s\n' "$FAKE_NEXT" 8 >"$state/registration-3"
+  capacity=$(FAKE_MODE=inventory github_capacity 3)
+  [[ $capacity == *'1 of 3 confirmed online (1 idle, 0 busy)'*'Slot 1: offline / assigned.'*'Slot 3: absent from GitHub.'* ]] ||
+    die "status counted an unrelated or offline registration: $capacity"
+  capacity=$(FAKE_MODE=timeout_after_json github_capacity 3)
+  [[ $capacity == 'GitHub capacity: unknown (runner inventory unavailable).' ]] ||
+    die 'timed-out inventory reported a known capacity'
+  capacity=$(FAKE_MODE=ambiguous_inventory github_capacity 3)
+  [[ $capacity == *'0 of 3 confirmed online (0 idle, 0 busy)'*'Slot 2: unknown.'* ]] ||
+    die 'non-boolean runner assignment reported a confirmed capacity'
+  rm -f -- "$state"/registration-* "$state/on"
+)
+printf '%s\n' 'PASS: offline assigned runners defer at most one predecessor and never count as online; ambiguous cleanup retains ownership'
 
 # 2. The hold race.
 slow_rm() {

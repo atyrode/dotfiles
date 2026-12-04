@@ -155,7 +155,7 @@ write_notice() {
 # Plain-words report, on stderr after the machine-readable first line.
 # Arguments: the burst_status line, the attest result line (may be empty).
 plain_report() {
-  local line=$1 result=$2 mode active held configured headline why last stamp age
+  local line=$1 result=$2 mode active held configured headline why last stamp age restore_failure
   local -a today
   if [[ $line =~ ^WSL\ burst\ (.*):\ ([0-9]+)\ active\ slots\;\ operator\ hold=(yes|no)\;\ configured\ slots=([0-9]+)$ ]]; then
     mode=${BASH_REMATCH[1]} active=${BASH_REMATCH[2]} held=${BASH_REMATCH[3]} configured=${BASH_REMATCH[4]}
@@ -164,7 +164,7 @@ plain_report() {
   fi
   case $mode in
     on)
-      headline="ON: $active of $configured slots running jobs for GitHub"
+      headline="ON: $active of $configured slot services active locally"
       why='it was switched on and nothing holds it'
       [[ $held == no ]] || why='an operator hold is set, so no new job starts; running ones finish'
       ;;
@@ -202,6 +202,10 @@ plain_report() {
       ;;
   esac
   printf 'Pool: %s.\n  Why: %s.\n' "$headline" "$why" >&2
+  if [[ $result == *'; restoring the pool failed: '* ]]; then
+    restore_failure=${result#*; restoring the pool failed: }
+    result=${result%%; restoring the pool failed: *}
+  fi
   if [[ $result =~ ^attest:\ (PASS|FAIL)\ at\ ([0-9T:Z-]+) ]]; then
     last=${BASH_REMATCH[1]} stamp=${BASH_REMATCH[2]}
     age=$(($(date +%s) - $(date -u -d "${stamp/T/ }" +%s 2>/dev/null || echo 0)))
@@ -211,6 +215,10 @@ plain_report() {
     printf 'Last attestation: %s.\n' "${result#attest: }" >&2
   else
     printf 'Last attestation: none recorded since the last apply.\n' >&2
+  fi
+  if [[ -n ${restore_failure:-} ]]; then
+    printf 'Last automatic restore: failed (%s). A past PASS does not guarantee that the receipt still matched at restore time.\n' \
+      "$restore_failure" >&2
   fi
   traffic_sample 2>/dev/null || :
   if [[ -s $traffic_dir/$(date +%F) ]]; then read -ra today <"$traffic_dir/$(date +%F)"; else today=(0 0 0 0); fi

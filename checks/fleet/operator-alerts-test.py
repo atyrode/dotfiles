@@ -9,6 +9,8 @@ import socket
 import sys
 import threading
 import urllib.error
+from types import SimpleNamespace
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("operator_alerts", sys.argv[1])
 oa = importlib.util.module_from_spec(spec)
@@ -104,6 +106,48 @@ expect(h.state["checks"]["a"]["alerting"], "recovery not committed without deliv
 h.fail_send = None
 h.tick({"a": None})
 expect(len(h.sent) == 2 and "a recovered" in h.sent[1], "deferred recovery goes out later")
+
+# Exercise the receipt observation and message lifecycle, not the live SSH or
+# Discord endpoints. A healthy held/off pool is quiet; a lost connection or
+# old WSL controller does not close an incident on the dev-01 side.
+wsl_cfg = {**CFG, "wslReceipt": {"user": "fixture", "command": ["fixture-status", "--status"]}}
+h = Harness(wsl_cfg)
+off = "WSL burst off: 0 active slots; operator hold=no; configured slots=0\n"
+held = off.replace("hold=no", "hold=yes")
+on = "WSL burst on: 3 active slots; operator hold=no; configured slots=3\n"
+
+
+def receipt_scan(stdout, stderr, *, error=None, minutes=5):
+    with (
+        patch.object(oa.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=1000, pw_gid=1000, pw_dir="/fixture")),
+        patch.object(oa.subprocess, "run", return_value=SimpleNamespace(stdout=stdout, stderr=stderr), side_effect=error),
+    ):
+        results, owned = oa.check_wsl_receipt(wsl_cfg)
+    return h.tick(results, owned, minutes=minutes)
+
+
+for output in (off, held):
+    receipt_scan(output, "Receipt admission: clear\n")
+    receipt_scan(output, "Receipt admission: clear\n")
+expect(h.sent == [], "an intentional off or hold is not a failure")
+details = "attest: PASS at fixture; private fixture log\nReceipt admission: stale\n"
+receipt_scan(off, details)
+receipt_scan(off, details)
+expect(
+    len(h.sent) == 1 and "saved isolation receipt no longer matches" in h.sent[0]
+    and "ci-burst status" in h.sent[0] and "sudo ci-burst attest" in h.sent[0]
+    and "private fixture log" not in h.sent[0],
+    f"actionable and sanitized receipt alert: {h.sent}",
+)
+receipt_scan(off, details, minutes=25 * 60)
+receipt_scan(held, "Receipt admission: deferred\n")
+receipt_scan("", "", error=oa.subprocess.TimeoutExpired("fixture-status", 25))
+receipt_scan(off, "attest: PASS at fixture; no new status marker\n")
+expect(len(h.sent) == 1, "identical failures, holds, and unknown observations do not send duplicates or false recovery")
+receipt_scan(on, "Receipt admission: clear\n")
+expect(len(h.sent) == 2 and "no longer reports a receipt-blocked start or restore" in h.sent[1], "recovery announced")
+receipt_scan(on, "Receipt admission: clear\n")
+expect(len(h.sent) == 2, "recovery is not repeated")
 
 # Flapping cannot flood: at most maxMessagesPerHour per rolling hour, the rest deferred.
 h = Harness()

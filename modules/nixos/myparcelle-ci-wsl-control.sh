@@ -112,16 +112,33 @@ verify_fingerprint() {
   printf '%s\n' "$input" | sha256sum | cut -d ' ' -f 1
 }
 
+verification_refused() {
+  local reason=$1 message=$2 mode=${3:-} seq=${4:-} nonce=${5:-}
+  # Only an attempted pool start, not a warm or verification-status probe,
+  # opens an incident. A concurrent stop/hold wins over a late failure.
+  if [[ -n $mode ]]; then
+    hold_lock
+    if [[ $(cut_seq) == "$seq" && ! -f $hold ]] &&
+      [[ $mode != restore || (-n $nonce && $(marker_field holdid) == "$nonce") ]]; then
+      record_start_block "$reason" || printf 'ci-burst: could not record the receipt block\n' >&2
+    fi
+    hold_unlock
+  fi
+  fail "$message"
+}
+
 check_verification() {
   local actual saved
-  [[ -s $state/verified ]] || fail 'run the local isolation verifier first'
-  read -r saved verified_slots <"$state/verified"
-  if [[ ! $verified_slots =~ ^[1-4]$ ]] || ((verified_slots > max_slots)); then
-    fail 'verified slot count missing; run the local isolation verifier first'
+  [[ -s $state/verified ]] ||
+    verification_refused missing 'run the local isolation verifier first' "$@"
+  if ! read -r saved verified_slots <"$state/verified" ||
+    [[ ! $saved =~ ^[0-9a-f]{64}$ || ! $verified_slots =~ ^[1-4]$ ]] || ((verified_slots > max_slots)); then
+    verification_refused invalid 'invalid isolation verification receipt; run the local isolation verifier first' "$@"
   fi
-  systemctl start "$prefix-egress.service"
-  actual=$(verify_fingerprint)
-  [[ $actual == "$saved" ]] || fail 'isolation verification is stale'
+  if ! systemctl start "$prefix-egress.service" || ! actual=$(verify_fingerprint); then
+    verification_refused unreadable 'could not read live isolation policy' "$@"
+  fi
+  [[ $actual == "$saved" ]] || verification_refused stale 'isolation verification is stale' "$@"
 }
 
 check_slot() {
@@ -705,7 +722,7 @@ turn_on() (
     fail 'already enabled; run ci-burst off before changing the slot count'
   fi
   [[ -s $token_file ]] || fail 'place the separate per-repository minting token first'
-  check_verification
+  check_verification "$mode" "$seq" "${2:-}"
   store_slots=$(store_capacity) || return 1
   count=$(capacity_slots "$((store_slots * slot_kib))") || return 1
   ((count <= store_slots)) || count=$store_slots
@@ -743,6 +760,7 @@ turn_on() (
     start_cancelled "$seq" && return 3
     fail 'startup cancellation changed unexpectedly; run ci-burst off'
   fi
+  rm -f -- "$store_dir/start-blocked" || :
   exec 7<&-
   control_unlock
   printf 'WSL burst on: %d slots\n' "$count"
@@ -964,6 +982,7 @@ cut_for_stop() {
   hold_lock
   rm -f -- "$apply_marker" "$runtime/apply-drain"
   cut_locked || status=1
+  rm -f -- "$store_dir/start-blocked" || :
   sync "$store_dir"
   hold_unlock
   return "$status"
@@ -1452,6 +1471,7 @@ case ${1:-} in
     printf '%s\n' "$line"
     result=$(attest_result)
     [[ -z $result ]] || printf '%s\n' "$result" >&2
+    start_report "$line" >&2
     plain_report "$line" "$result"
     cut_mismatch_report "$line" >&2
     # The warm set (stderr, like the report): shown when a fetch left an entry

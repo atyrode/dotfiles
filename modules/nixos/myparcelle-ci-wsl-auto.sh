@@ -112,6 +112,9 @@ apply_drain() {
     write_marker "$prior" "$kind" "$id"
   fi
   hold_unlock
+  if [[ $prior != off && $kind == taken ]]; then
+    printf '%s\n' 'WSL CI: changes to isolation policy invalidate the receipt. The pool can return only if the active policy has a matching receipt.'
+  fi
   if [[ $pool_off == yes ]]; then
     printf 'WSL CI: the pool is off; nothing to drain\n'
   else

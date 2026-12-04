@@ -9,7 +9,7 @@
 #     a hold published while another command is between its compare and its rm is
 #     never erased (and the same sequence without the lock does erase it, so the
 #     test can fail).
-# Usage: wsl-ci-stop-test.sh CONTROL_SH HOLD_LIB ENGINE_STOP_PY SLOTS_LIB SLOT_REPORT_LIB
+# Usage: wsl-ci-stop-test.sh CONTROL_SH HOLD_LIB ENGINE_STOP_PY SLOTS_LIB SLOT_REPORT_LIB REPORT_LIB AUTO_LIB
 set -euo pipefail
 control=$1 hold_lib=$2 engine_stop=$3
 root=$(mktemp -d)
@@ -365,6 +365,12 @@ printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; 
   source <(sed -n '/^control_lock() {/,/^}/p;/^control_unlock() {/,/^}/p;/^exclude_activation() {/,/^}/p;/^slot_unlock() {/,/^}/p;/^turn_off() {/,/^}/p;/^turn_off_locked() {/,/^}/p;/^stop_slots_locally() {/,/^}/p;/^cut_for_stop() {/,/^}/p;/^drain_for_apply() {/,/^}/p' "$control")
   # shellcheck disable=SC1090
   source <(sed -n '/^turn_on() (/,/^)/p;/^start_cancelled() {/,/^}/p;/^guard_disk() (/,/^)/p' "$control")
+  # shellcheck disable=SC1090
+  source <(sed -n '/^verify_fingerprint() {/,/^}/p;/^verification_refused() {/,/^}/p;/^check_verification() {/,/^}/p' "$control")
+  # shellcheck source=modules/nixos/myparcelle-ci-wsl-report.sh
+  source "$6"
+  # shellcheck source=modules/nixos/myparcelle-ci-wsl-auto.sh
+  source "$7"
   # The stop's teardown is the production census and storage receipt; only
   # the storage helper itself (no devices in the sandbox) is a stub.
   # shellcheck disable=SC1090
@@ -379,7 +385,7 @@ printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; 
   # shellcheck disable=SC2034 # Read by the sourced controller functions.
   activation_lease=$root/activation-lease activation_inhibit=$root/activation-inhibit
   # shellcheck disable=SC2030,SC2034 # Fixture scope of this subshell.
-  store=$root/pool-store apply_marker=$store_dir/apply-restore max_slots=1
+  store=$root/pool-store max_slots=1
   touch "$activation_lease" "$store"
   # shellcheck disable=SC2030,SC2034 # Fixture scope; read by the sourced controller.
   reserve_kib=100 slot_kib=20 token_file=$root/token
@@ -416,12 +422,14 @@ printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; 
   # shellcheck disable=SC2329
   pool_slots() { cat "$state/on"; }
   # shellcheck disable=SC2329
-  marker_field() { echo restore-nonce; }
-  # shellcheck disable=SC2329
   check_host() { :; }
-  # shellcheck disable=SC2329
-  # shellcheck disable=SC2034 # Read by the sourced startup function.
-  check_verification() { verified_slots=2; }
+  # shellcheck disable=SC2329 # Invoked by the sourced verify_fingerprint.
+  fingerprint_input() {
+    if [[ ${stop_during_fingerprint:-0} == 1 ]]; then cut_for_stop plain; fi
+    cat "$root/live-policy"
+  }
+  printf '%s\n' 'policy at the time of the pass' >"$root/live-policy"
+  printf '%s 2\n' "$(verify_fingerprint)" >"$state/verified"
   # shellcheck disable=SC2329
   store_capacity() { echo 2; }
   # shellcheck disable=SC2329
@@ -464,7 +472,7 @@ printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; 
         if [[ $2 == slot@* ]]; then
           printf '%s\n' "$2" >>"$root/starts"
           echo active >"$root/engine-state"
-          if [[ $2 == slot@1 ]]; then
+          if [[ $2 == slot@1 && ${start_race:-1} == 1 ]]; then
             # Plain off admits its cut but finds this start owns control.
             if (
               cut_for_stop plain
@@ -697,7 +705,7 @@ PY
   printf '%s\n' 'PASS: the last worker can finish and finalize the drain during the native probe without losing the hold or restore record'
 
   rm -f "$root/stops" "$hold"
-  touch "$apply_marker"
+  printf 'holdid=restore-nonce\n' >"$apply_marker"
   # shellcheck disable=SC2034 # Read by the sourced teardown function.
   max_slots=2
   status=0
@@ -716,6 +724,61 @@ PY
     }
   if grep -q 'WSL burst on:' "$root/restore.log"; then die 'cancelled restore reported success'; fi
   printf '%s\n' 'PASS: plain off after lift and during first slot startup prevents the next slot and leaves the pool off'
+
+  # A verified fingerprint can stop matching after PASS. Restore and a
+  # subsequent normal start both refuse it without lifting the cutoff.
+  rm -f "$root/starts"
+  printf 'holdid=restore-nonce\n' >"$apply_marker"
+  printf '%s\n' 'policy at the time of the restore' >"$root/live-policy"
+  receipt=$(<"$state/verified")
+  restore_on restore-nonce
+  [[ $restore_note == *'restoring the pool failed: ci-burst: isolation verification is stale' &&
+    $(<"$state/verified") == "$receipt" && ! -e $root/starts && ! -e $state/on &&
+    $(<"$root/nft-state") == cut && ! -e $hold ]] || die 'stale restore changed admission'
+  off='WSL burst off: 0 active slots; operator hold=no; configured slots=0'
+  held='WSL burst off: 0 active slots; operator hold=yes; configured slots=0'
+  report=$(start_report "$off")
+  [[ $report == 'Receipt admission: stale'*'even if the last attestation passed'* ]] ||
+    die 'status did not separate the receipt block from the historical PASS'
+  status=0
+  turn_on >"$root/stale.log" 2>&1 || status=$?
+  [[ $status == 1 && $(start_report "$off") == "$report" && ! -e $root/starts ]] ||
+    die 'ordinary start did not refuse the same stale receipt'
+
+  # A stop requested while the fingerprint is being read cancels the
+  # incident as well as preventing any late (failed) restore.
+  stop_during_fingerprint=1
+  restore_on restore-nonce
+  unset stop_during_fingerprint
+  [[ $(start_report "$off") == 'Receipt admission: clear' &&
+  ! -e $apply_marker && ! -e $root/starts ]] || die 'late receipt refusal resurrected a stopped restore'
+
+  # A deliberate held stop supersedes a failure. A held retry does not
+  # claim receipt failure or start slots.
+  status=0
+  turn_on >"$root/stale.log" 2>&1 || status=$?
+  [[ $status == 1 && $(start_report "$off") == "$report" ]] || die 'start did not report receipt block'
+  cut_for_stop hold
+  status=0
+  turn_on >"$root/held.log" 2>&1 || status=$?
+  [[ $status == 1 && -s $hold && ! -e $root/starts && $(start_report "$held") == 'Receipt admission: clear' ]] ||
+    die 'held stop was confused with receipt failure'
+  rm "$hold"
+
+  # Unavailable evidence is not a mismatch. A matching live fingerprint
+  # after that clears the incident only when startup succeeds.
+  rm "$root/live-policy"
+  status=0
+  turn_on >"$root/unreadable.log" 2>&1 || status=$?
+  [[ $status == 1 && $(start_report "$off") == 'Receipt admission: unreadable'* && ! -e $root/starts ]] ||
+    die 'unreadable policy was confused with a stale receipt'
+  printf '%s\n' 'policy at the time of the pass' >"$root/live-policy"
+  start_race=0 turn_on >"$root/recovered.log"
+  [[ $(<"$state/verified") == "$receipt" && $(<"$state/on") == 2 &&
+  $(<"$root/starts") == $'slot@1\nslot@2' && $(<"$root/nft-state") == lift &&
+  $(start_report 'WSL burst on: 2 active slots; operator hold=no; configured slots=2') == 'Receipt admission: clear' ]] ||
+    die 'recovery did not admit the unchanged receipt against the matching live inputs'
+  printf '%s\n' 'PASS: stale restore and start stay cut; off and hold win; matching input recovers without rewriting the receipt'
 )
 
 # 9. Stop-command success is not a storage or cgroup receipt. Units in this

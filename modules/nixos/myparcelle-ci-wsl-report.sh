@@ -11,6 +11,41 @@ traffic_dir=$store_dir/traffic
 notice_file=$store_dir.notice
 traffic_table=myparcelle_ci_wsl
 
+# Receipt admission is separate from historical attestation output. Only
+# fixed codes cross the existing status channel; do not send fingerprints,
+# command output or logs. Writers and clears share the hold lock.
+record_start_block() {
+  local reason=$1 file=$store_dir/start-blocked next
+  if [[ -f $file && $(<"$file") == "$reason" ]]; then return 0; fi
+  next=$(mktemp "$file.XXXXXX") || return 1
+  if ! printf '%s\n' "$reason" >"$next" || ! mv -fT -- "$next" "$file"; then
+    rm -f -- "$next"
+    return 1
+  fi
+}
+
+start_report() {
+  local reason=clear detail
+  if ! reason=$(cat -- "$store_dir/start-blocked" 2>/dev/null); then
+    reason=clear
+    [[ ! -e $store_dir/start-blocked ]] || reason=deferred
+  fi
+  if [[ $1 == *'; operator hold=yes;'* && $reason != clear ]]; then reason=deferred; fi
+  case $reason in
+    clear | deferred) ;;
+    stale) detail='the saved isolation receipt does not match the live policy (even if the last attestation passed)' ;;
+    missing) detail='the isolation receipt is missing' ;;
+    invalid) detail='the isolation receipt is invalid' ;;
+    unreadable) detail='the live isolation policy could not be read' ;;
+    *) reason=deferred ;;
+  esac
+  printf 'Receipt admission: %s\n' "$reason"
+  if [[ -n ${detail:-} ]]; then
+    printf 'Start or restore blocked: %s.\n' "$detail"
+    printf 'Check the active isolation policy at the local WSL console. If the receipt is missing, invalid, or no longer matches, run sudo ci-burst attest. Preserve any intentional hold.\n'
+  fi
+}
+
 # Bytes the host guard counted, "down down_dropped up up_dropped": what the
 # ceilings let through (really delivered) and what they dropped instead.
 traffic_counters() {

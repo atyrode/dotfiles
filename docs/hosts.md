@@ -583,6 +583,12 @@ It checks:
   `<host>.<domain>:22` and expect the `SSH-` greeting. No login, no credential
   and no new listener. A machine that is down is reported by the survivor, and
   while `dev-01` is down nobody probes the public endpoints.
+- on `dev-01` only, an isolation receipt that blocked a WSL CI pool start
+  or restore. The scan makes the existing pinned SSH `status` call as the
+  owner of the existing toggle key; it does not request `on`, `off` or
+  attestation and is independent of the autoscaler timer. This alert sends
+  once per open incident, without the daily reminder. See
+  [WSL CI apply and attestation](#wsl-ci-apply-and-attest).
 
 State is `/var/lib/operator-alerts/state.json` (root, mode 0700): per check a
 failure count, whether an alert is open and when it was last sent. Read it with
@@ -714,6 +720,7 @@ The outcome is the last line of the log and the second line of
 | `attest: PASS at <time> for <generation>; operator hold from before the apply is kept; pool stays off` | attested; the hold you had set before the apply stays; release it yourself when you want |
 | `attest: PASS at <time> for <generation>; operator hold set or changed during the run is kept; pool stays off` | attested; release the hold yourself when you want |
 | `attest: PASS at <time> for <generation>; receipt unchanged, nothing to re-run` | the apply did not touch the attested policy |
+| `attest: PASS at <time> for <generation>; restoring the pool failed: ...` | attested earlier, but the separate restore attempt failed; check the current status reason |
 | `attest: FAIL at <time>: <phase>: <reason>; log: <path>` | pool off and held; see below |
 | `attest: WAITING: no Windows session/WSL interop; will retry at next Windows logon` | no attestation ran and nothing changed |
 | `attest: PASS at <time> for <generation> (local console)` | a manual `sudo ci-burst attest` passed |
@@ -724,16 +731,24 @@ The outcome is the last line of the log and the second line of
 ci-burst status
 ```
 
-prints, after its machine-readable first line, the pool as plain words:
-on, off, held or draining, and why; the last attestation (passed or failed,
-how long ago, for which revision); the day's download and upload; and the
-two ceilings. A failed (or waiting) post-apply attestation is also shown at
-the top of the next terminal opened in the managed WSL distribution, from
-`/var/lib/myparcelle-ci-wsl.notice` (world-readable, two plain lines, no
-secret; it disappears when an attestation passes). The pool is then off and
-held until `sudo ci-burst attest --release-hold` passes. Nothing is sent to
-Windows or to GitHub: if the PC is on and nobody opens a terminal, the pool
-simply stays off, which is also what the controller sees.
+prints, after its unchanged machine-readable stdout line, the pool as plain
+words: on, off, held or draining; the last attestation; any receipt block on
+the last start or restore; and the day's traffic and ceilings. Historical
+attestation and current admission are separate: `attest: PASS` does not mean
+the receipt still matches. A failed (or waiting) post-apply attestation is
+also shown at the top of the next terminal opened in the managed WSL
+distribution, from `/var/lib/myparcelle-ci-wsl.notice`.
+
+When a start or restore is refused because the receipt is stale, missing,
+invalid, or the live isolation policy cannot be read, `ci-burst status` shows
+the reason on stderr. No WSL terminal needs to be open for `dev-01` to send
+the [operator alert](#operator-alerts) to Discord after two scans see the
+block. An accepted start or explicit stop clears it. An intentional off or
+hold alone is not an incident, and a hold during recovery does not falsely
+report a fix. If WSL is not running, the SSH path is unavailable, or WSL has
+not yet been upgraded to report this status, the scan cannot observe a
+failure or recovery; the local status is the source of truth. No new
+credentials are needed.
 
 The native canaries need the Windows session through WSL interop. The unit
 has no `WSL_INTEROP`, so `/init` uses the distribution's own interop server,
@@ -754,16 +769,31 @@ cleared. Wait for the final `OK` and confirm `operator hold=no` before
 enabling automatic starts. A manual pass also satisfies a pending post-apply
 request.
 
-Attest on first enrolment and whenever `ci-burst` says the isolation receipt
-is missing or stale. Changes to the runner or DinD image, the verifier, the
-sandbox or resource limits, the bandwidth guard, the host kernel, or the
-worker's network policy or routes invalidate the receipt. A pass authorizes up
-to three isolated slots under that policy; it does not start any jobs. A
-change that does not reach WSL through an apply (a new WSL kernel from
-Windows Update, a different WSL NAT subnet) also stales the receipt, but
-requests nothing: attest by hand, or apply. Attestation needs Linux root, not
-a separate Windows Administrator elevation; apply has its own
-[Windows elevation rules](system-boundary.md#windows-and-nixos-wsl).
+**Receipt validity.** The installed receipt has no fixed expiry. It records
+the tested slot capacity and a fingerprint that must exactly match the
+current inputs at admission. Starting a new attestation removes the old
+receipt; ordinary traffic, per-destination deny counters, and elapsed time
+do not invalidate it. Changes to the image pins, controller or verifier,
+slot units and resource limits, kernel, egress rules (including the bandwidth
+guard), policy routing, WSL NAT routes/addresses or networking mode, crash
+policy or polkit policy can invalidate it. The six-hour limit below applies
+only to reusing individual slot results in an interrupted attestation, not
+to the installed receipt.
+
+On a planned change to these inputs, expect to need a fresh attestation
+before the pool returns. A console apply warns about this before switching
+and rechecks the receipt after activation. Changes outside apply, such as a
+Windows WSL kernel update or a new NAT subnet, do not request an attestation.
+If start or restore is blocked, inspect `ci-burst status` from the managed
+WSL console. If the policy cannot be read, resolve that problem first. If
+the current policy is the intended one but the receipt is missing, invalid or
+stale, run `sudo ci-burst attest` to verify it. Use `--release-hold` only if
+you intend to clear the existing hold; otherwise leave a deliberate hold in
+place. Run `ci-burst on` only if you intend to run jobs, the hold has been
+intentionally cleared, and the receipt now passes. Never edit the receipt or
+assume a historical PASS overrides the next admission check. Attestation
+needs Linux root, not a separate Windows Administrator elevation; apply has
+its own [Windows elevation rules](system-boundary.md#windows-and-nixos-wsl).
 
 **Images.** Only attestation fetches: each pinned runner and DinD image is
 fetched once per machine, by digest, one layer at a time, into a root-only

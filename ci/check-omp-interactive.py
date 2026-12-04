@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import pty
+import re
 import selectors
 import signal
 import socket
@@ -102,9 +103,10 @@ def exercise(executable, args, name):
                 with selectors.DefaultSelector() as selector:
                     selector.register(master, selectors.EVENT_READ)
 
-                    def expect(needle):
+                    def expect(needle, *, regex=False):
+                        matches = re.compile(needle).search if regex else lambda data: needle in data
                         deadline = time.monotonic() + TIMEOUT
-                        while needle not in output:
+                        while not matches(output):
                             if time.monotonic() >= deadline or process.poll() is not None:
                                 raise AssertionError(
                                     f"{name}: missing {needle!r}; exit={process.poll()}; "
@@ -130,7 +132,8 @@ def exercise(executable, args, name):
                              packet(b"status=DONE"))
                     # The numbered loading chip can render before the PNG arrives,
                     # and the terminal need not repaint its number once it lands.
-                    expect(b"1x1")
+                    # Require the end of the caption too, even on a partial PTY read.
+                    expect(rb"(?<![0-9])1x1[^0-9]", regex=True)
                 print(f"PASS {name}: paste opt-in, PNG request and composer attachment")
             finally:
                 # Release the terminal before waiting: no reader remains to drain

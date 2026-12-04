@@ -836,7 +836,7 @@ PY
   printf '%s\n' "$changed_policy" >"$root/live-policy"
   rm -f "$state"/registration-*
   stop_during_fingerprint=1
-  slot_attempt 1
+  if slot_attempt 1; then die 'a cancelled slot refusal returned an error'; fi
   unset stop_during_fingerprint
   [[ $(start_report "$off") == 'Receipt admission: clear' && ! -e $store_dir/start-blocked-1 ]] ||
     die 'a slot refusal recreated an incident after the stop'

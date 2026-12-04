@@ -10,6 +10,8 @@ let
   lease = "/run/atyrode-wsl-ci-activation.lock";
   legacyDropins = "/run/systemd/system";
   workerPid = "/run/wsl-generation-worker-pid";
+  wslAddress = import ../../fleet/machines/wsl/address.nix;
+  natProbe = lib.head wslAddress.publicResolvers;
   wslinfo = pkgs.writeShellScript "wslinfo-generation-fixture" ''
     [[ $# == 1 && $1 == --networking-mode ]] || exit 64
     echo nat
@@ -60,7 +62,7 @@ in
 pkgs.testers.runNixOSTest {
   name = "wsl-ci-generation-rehearsal";
   globalTimeout = 300;
-  nodes.wsl = {
+  nodes.wsl = { config, ... }: {
     imports = [
       ../../modules/nixos/myparcelle-ci-wsl.nix
       ./wsl-ci-clan-stub.nix
@@ -69,14 +71,28 @@ pkgs.testers.runNixOSTest {
     services.openssh.enable = lib.mkForce false;
     systemd.services.sshd.enable = false;
     services.myparcelle-ci-wsl.maxSlots = 3;
-    # QEMU supplies the lease locally even with forwarding disabled. The
-    # receipt fingerprints eth0 routes, so keep its DHCP setup unchanged.
+    # See the same RFC1918 next-hop shape as WSL without any NAT backend.
+    # The test harness assigns eth0 a private /24 on a VDE-only VLAN. Reserve
+    # its last usable host as a next hop; no peer or forwarding is needed.
     networking.useDHCP = false;
-    networking.interfaces.eth0.useDHCP = true;
+    networking.defaultGateway = {
+      interface = "eth0";
+      address =
+        let
+          uplink = lib.head config.networking.interfaces.eth0.ipv4.addresses;
+          network = lib.take 3 (lib.splitString "." uplink.address);
+        in
+        assert uplink.prefixLength == 24;
+        lib.concatStringsSep "." (network ++ [ "254" ]);
+    };
     virtualisation = {
       memorySize = 1024;
       vlans = [ ];
-      restrictNetwork = true;
+      interfaces.eth0 = {
+        vlan = 1;
+        assignIP = true;
+      };
+      qemu.networkingOptions = lib.mkForce [ ];
     };
     systemd.timers."${prefix}-warm".wantedBy = lib.mkForce [ ];
     environment.systemPackages = [ receiptFixture ];
@@ -136,9 +152,11 @@ pkgs.testers.runNixOSTest {
         "${lib.getExe pkgs.jq} -cen"
         ' --argjson addresses "$(ip -j -4 address show dev eth0 scope global)"'
         ' --argjson routes "$(ip -j -4 route show default)"'
+        ' --argjson probe "$(ip -j -4 route get ${natProbe})"'
         """ '[$addresses[].addr_info[] | {local, prefixlen}] as $ips
              | [$routes[] | select(.dev == "eth0") | .gateway // empty] as $gateways
-             | select(($ips | length) == 1 and ($gateways | length) == 1)
+             | select(($ips | length) == 1 and ($gateways | length) == 1
+                 and $probe[0].dev == "eth0" and $probe[0].gateway == $gateways[0])
              | {address: $ips[0], gateway: $gateways[0]}'"""
     )
     initial_network = wsl.wait_until_succeeds(network_snapshot, timeout=timedelta(seconds=30)).strip()

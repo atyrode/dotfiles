@@ -58,11 +58,11 @@ done
 # Inspect ordinary Git aliases too (the fleet installs `ci = commit`). Run the original
 # invocation after inspection so Git still owns option parsing and alias execution.
 case $sub in
-  commit|reset|checkout|switch|stash|add|rm|mv|restore|clean|rebase|merge|pull|push|apply|cherry-pick|revert|am|worktree|status|log|diff|show|rev-parse|branch|bisect|sparse-checkout|submodule) ;;
+  commit | reset | checkout | switch | stash | add | rm | mv | restore | clean | rebase | merge | pull | push | apply | cherry-pick | revert | am | worktree | status | log | diff | show | rev-parse | branch | bisect | sparse-checkout | submodule) ;;
   *)
     alias_text=$("$real" "${prefix[@]}" config --get "alias.$sub" 2>/dev/null) || alias_text=
     if [[ -n $alias_text && $alias_text != '!'* ]]; then
-      read -r -a expanded <<< "$alias_text"
+      read -r -a expanded <<<"$alias_text"
       if [[ -n ${expanded[0]:-} && ${expanded[0]} != -* ]]; then
         sub=${expanded[0]}
         rest=("${expanded[@]:1}" "${rest[@]}")
@@ -105,14 +105,17 @@ mutating=false
 case $sub in
   commit | reset | checkout | switch | add | rm | mv | restore | clean | rebase | merge | pull | push | apply | cherry-pick | revert | am) mutating=true ;;
   stash) [[ ${rest[0]:-} != list && ${rest[0]:-} != show ]] && mutating=true ;;
-  bisect) case ${rest[0]:-} in log|visualize|view|terms|-h|--help) ;; *) mutating=true ;; esac ;;
-  sparse-checkout) case ${rest[0]:-} in list|check-rules|-h|--help) ;; *) mutating=true ;; esac ;;
+  bisect) case ${rest[0]:-} in log | visualize | view | terms | -h | --help) ;; *) mutating=true ;; esac ;;
+  sparse-checkout) case ${rest[0]:-} in list | check-rules | -h | --help) ;; *) mutating=true ;; esac ;;
   submodule)
     for arg in "${rest[@]}"; do
       case "$arg" in
-        -q|--quiet) continue ;;
-        status|summary|-h|--help) break ;;
-        *) mutating=true; break ;;
+        -q | --quiet) continue ;;
+        status | summary | -h | --help) break ;;
+        *)
+          mutating=true
+          break
+          ;;
       esac
     done
     ;;
@@ -126,7 +129,10 @@ case $sub in
         for ((j = 0; j < ${#letters}; j++)); do
           letter=${letters:j:1}
           [[ $letter == [ut] ]] && break
-          if [[ $letter == [mM] ]]; then mutating=true; break; fi
+          if [[ $letter == [mM] ]]; then
+            mutating=true
+            break
+          fi
         done
       fi
       [[ $mutating == true ]] && break

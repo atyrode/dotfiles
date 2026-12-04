@@ -53,7 +53,8 @@ let
   # is kept at origin/main as immutable per-revision trees behind a `current`
   # symlink, so a call that starts while main moves reads one whole revision.
   ghGuardRoot = "${config.xdg.dataHome}/atyrode/gh-guard";
-  ghGuardEnabled = pkgs.stdenv.hostPlatform.isLinux && (config.home.sessionVariables.ATYRODE_HOST or null) == "dev-01";
+  ghGuardEnabled =
+    pkgs.stdenv.hostPlatform.isLinux && (config.home.sessionVariables.ATYRODE_HOST or null) == "dev-01";
   ghGuardSync = cfg.ompPackage.ghGuardSync or pkgs.omp-configured.ghGuardSync;
 
   # Per-user pressure guard, for hosts without a host-wide one (wsl, portable

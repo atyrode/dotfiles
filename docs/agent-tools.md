@@ -198,16 +198,18 @@ The operator's user timer `atyrode-myparcelle-fetch.timer` uses the same
 15-minute interval as the quota-guard sync. It checks the configured origin
 and fetches canonical main into its own bare repository at
 `${XDG_STATE_HOME:-$HOME/.local/state}/atyrode/myparcelle-freshness.git`.
-It does not write objects, refs, the index or files in `~/myParcelle` or any
-linked worktree. The observer directory is private service state, not a
-boundary against another process deliberately modifying it as the same user.
+The observer refuses storage inside a worktree or Git directory, including
+through a symlink. It does not write objects, refs, the index or files in
+`~/myParcelle` or any linked worktree. Its private directory is not a boundary
+against another process deliberately modifying it as the same user.
 
 `systemctl --user status atyrode-myparcelle-fetch.service` shows the behind
 count and whether committed `AGENTS.md` differs, or why the check was unable
 to run. The current-boot receipt at
 `$XDG_RUNTIME_DIR/atyrode-myparcelle/freshness.json` is invalidated as each
 check begins. An interrupted or still-running check cannot leave the previous
-result authoritative.
+result authoritative. A readable receipt in an unwritable directory is also
+not accepted.
 OMP checks the loaded prompt before the first model request of each run,
 including on typed or bare continuation of a saved session. A mismatch tells
 the agent to verify and follow upstream, report it in its first reply and use

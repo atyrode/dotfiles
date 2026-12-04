@@ -1,6 +1,7 @@
 import { getAgentDir, prompt } from "@oh-my-pi/pi-utils";
 import { createHash } from "node:crypto";
-import { readFile, realpath, stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { access, readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -145,6 +146,11 @@ export default function myParcelleRules(pi) {
 
     const observation = observe(state);
     if (observation.problem) return unknown(observation.problem);
+    // A readable receipt can survive a failed rotation on a read-only
+    // runtime directory. It cannot certify the latest observation there.
+    const writable = await access(dirname(statePath), constants.W_OK | constants.X_OK)
+      .then(() => true, () => false);
+    if (!writable) return unknown("the timer receipt directory is not writable");
     if (id !== observation.repository) return unknown("the recorded result belongs to another clone");
 
     const cache = `--git-dir=${observerGit}`;

@@ -6,6 +6,37 @@ checkout=$1
 state=$2
 cache=$3
 canonical_url=$4
+
+# Inspect physical ancestors, including Git directories not attached to
+# a working tree. A missing leaf must not hide a repository farther up.
+outside_git() {
+  local path=${1:-/}
+  while :; do
+    [[ ! -e "$path/.git" && ! -L "$path/.git" ]] || return 1
+    if [[ -e "$path/HEAD" || -L "$path/HEAD" ]]; then
+      [[ ! -d "$path/objects" && ! -e "$path/commondir" ]] || return 1
+    fi
+    if [[ -d "$path" ]]; then [[ -r "$path" && -x "$path" ]] || return 1; fi
+    [[ "$path" != / ]] || break
+    path=${path%/*}
+    path=${path:-/}
+  done
+}
+
+reject_receipt() {
+  printf 'myParcelle start folder freshness is unknown: unsafe receipt location\n' >&2
+  exit 1
+}
+
+# Validate the receipt directory before renaming or creating files there.
+launch_path=$(realpath -m -- "$checkout") || reject_receipt
+receipt_dir=$(realpath -e -- "${state%/*}") || reject_receipt
+state="$receipt_dir/${state##*/}"
+if [[ "$receipt_dir/" == "$launch_path/"* || -L "$state" || -L "${state}.previous" ]] ||
+  ! outside_git "$receipt_dir"; then
+  reject_receipt
+fi
+
 # Move previous state out of the authority path before probing anything.
 # Its repository identity can still scope an unknown diagnostic.
 if [[ -f "$state" ]]; then mv -fT -- "$state" "${state}.previous"; fi
@@ -70,12 +101,27 @@ local_rules=$(git_here ls-tree --format='%(objectmode) %(objecttype) %(objectnam
 
 # The only destination is the observer-owned bare repository. Do not fetch
 # against the launch repo, even if its tracking refs or fetch refspecs look safe.
-if [[ -L "$cache" ]] || ! mkdir -p -- "$cache" || ! cd -P -- "$cache"; then
+[[ ! -L "$cache" ]] || publish fetch-failed 'observer repository is a symlink'
+cache=$(realpath -m -- "$cache") ||
+  publish fetch-failed 'could not resolve observer storage'
+if [[ "$cache/" == "$launch_path/"* || "$launch_path/" == "$cache/"* ]] ||
+  ! outside_git "${cache%/*}" || [[ -e "$cache/.git" || -L "$cache/.git" ]]; then
+  publish fetch-failed 'observer storage overlaps a Git checkout or directory'
+fi
+if ! mkdir -p -- "$cache" || ! cd -P -- "$cache"; then
   publish fetch-failed 'could not open a separate observer repository'
 fi
 [[ ! . -ef "$common" && ! ./objects -ef "$objects" &&
   ! -e commondir && ! -e objects/info/alternates ]] ||
   publish fetch-failed 'observer repository shares Git storage'
+# Do not adopt some other bare Git directory at the exact cache path.
+# An interrupted first initialization can leave an empty directory.
+if [[ ! -f .atyrode-observer ]]; then
+  entries=$(find . -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null) ||
+    publish fetch-failed 'could not inspect observer storage'
+  [[ -z "$entries" ]] || publish fetch-failed 'observer directory is not owned by this service'
+  : >.atyrode-observer
+fi
 links=$(find . -type l -print -quit 2>/dev/null) ||
   publish fetch-failed 'could not inspect observer storage'
 [[ -z "$links" ]] || publish fetch-failed 'observer repository contains linked storage'

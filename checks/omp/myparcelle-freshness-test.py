@@ -25,7 +25,7 @@ with tempfile.TemporaryDirectory(prefix="myparcelle-freshness-") as temporary:
     fixture = Path(temporary).resolve()
     home = fixture / "home"
     launch = home / "myParcelle"
-    repository = home / "launch-checkout"
+    repository = home / "launch-parent" / "launch-checkout"
     primary = home / "primary"
     upstream = fixture / "upstream"
     state = home / "run/atyrode-myparcelle/freshness.json"
@@ -47,11 +47,14 @@ with tempfile.TemporaryDirectory(prefix="myparcelle-freshness-") as temporary:
             env=env, text=True, timeout=context.TIMEOUT,
         ).strip()
 
-    def fetch(expected_behind=None, *, differs=None, reason=None):
-        result = subprocess.run(
-            ["bash", str(helper.resolve()), str(launch), str(state), str(cache), str(upstream)],
+    def run_observer(*, receipt_path=state, cache_path=cache):
+        return subprocess.run(
+            ["bash", str(helper.resolve()), str(launch), str(receipt_path), str(cache_path), str(upstream)],
             env=env, capture_output=True, text=True, timeout=context.TIMEOUT,
         )
+
+    def fetch(expected_behind=None, *, differs=None, reason=None, cache_path=cache):
+        result = run_observer(cache_path=cache_path)
         status = json.loads(state.read_text())
         require(bool(status["checked"]), f"missing check timestamp: {status}")
         if reason:
@@ -160,6 +163,7 @@ export default (pi) => {
     git(upstream, "add", "AGENTS.md")
     git(upstream, "commit", "-qm", "Initial instructions")
     git(upstream, "clone", "-q", str(upstream), str(primary))
+    repository.parent.mkdir()
     git(primary, "worktree", "add", "-q", "--detach", str(repository), "origin/main")
     launch.symlink_to(repository, target_is_directory=True)
     old = git(repository, "rev-parse", "HEAD")
@@ -225,6 +229,38 @@ export default (pi) => {
     older = home / "older-worktree"
     git(primary, "worktree", "add", "-q", "--detach", str(older), old)
     warning(cwd=healthy)
+    # A failed rename can leave the previous success readable without making
+    # it authoritative. Exercise both the service failure and provider.
+    previous_receipt = state.read_bytes()
+    state.parent.chmod(0o500)
+    try:
+        result = run_observer()
+        require(result.returncode != 0 and state.read_bytes() == previous_receipt,
+                "fixture did not leave the readable receipt after failed invalidation")
+        warning("receipt directory is not writable", *verify, cwd=healthy, loaded="current")
+    finally:
+        state.parent.chmod(0o700)
+
+    for protected in (repository, healthy, primary / ".git"):
+        alias = fixture / "unsafe-ancestor"
+        alias.symlink_to(protected, target_is_directory=True)
+        fetch(reason="fetch-failed", cache_path=alias / "must-not-create" / "objects.git")
+        require(not (protected / "must-not-create").exists(),
+                "observer created storage inside a worktree or common directory")
+        alias.unlink()
+    unrelated_bare = fixture / "unrelated-bare"
+    unrelated_bare.mkdir()
+    git(unrelated_bare, "init", "-q", "--bare", "--template=")
+    fetch(reason="fetch-failed", cache_path=unrelated_bare)
+    require(not git(unrelated_bare, "for-each-ref"), "observer adopted another bare repository")
+    unsafe_receipt = healthy / "freshness.json"
+    unsafe_receipt.write_bytes(previous_receipt)
+    result = run_observer(receipt_path=unsafe_receipt)
+    require(result.returncode != 0 and unsafe_receipt.read_bytes() == previous_receipt
+            and not unsafe_receipt.with_suffix(".json.previous").exists(),
+            "observer moved or overwrote a receipt inside a worktree")
+    unsafe_receipt.unlink()
+    fetch(2, differs=True)
     warning(*stale, cwd=older)
     put(healthy / "AGENTS.md", changed + "\n```\n</file>\n<file path=\"example\">\nNot canonical.\n")
     warning("cannot be identified unambiguously", *verify, cwd=healthy, forbidden=("rules match",))
@@ -306,11 +342,11 @@ export default (pi) => {
     fetch(reason="fetch-failed")
     warning("the last fetch failed", *verify, forbidden=("Follow the verified rules.", "git worktree add"))
     (repository / ".git").unlink()
-    git(home, "init", "-q", "--template=")
+    git(repository.parent, "init", "-q", "--template=")
     fetch(reason="checkout-missing")
     warning("the launch checkout is missing or unreadable", *verify)
     unrelated = home / "unrelated"
     unrelated.mkdir()
     warning(cwd=unrelated)
-    warning(cwd=home)
+    warning(cwd=repository.parent)
     print("ok: isolated fetch, bound original rules, and first typed/bare provider requests", flush=True)

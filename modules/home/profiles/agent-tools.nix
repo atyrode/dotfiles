@@ -7,6 +7,7 @@
   imports = [
     ../agent-tools/contract.nix
     ../agents
+    ../agy
     ../claude
     ../codex
   ];
@@ -23,6 +24,7 @@
 
   home.packages =
     (with pkgs; [
+      agy
       # Bun runs agent-generated local review proxies without falling back to
       # an unpinned, network-fetched runtime through `npx -y bun`.
       bun

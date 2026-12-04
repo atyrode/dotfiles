@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Refresh selected repository-owned binary pins to their latest releases.
-# With no package names, refresh OMP and Codex. Prints one line per
+# With no package names, refresh OMP, Codex, and Antigravity CLI. Prints one line per
 # bump on stdout -- the manifest the workflow reads -- and narrates what it
 # fetched and rewrote on stderr. Requires curl, jq, awk, and nix.
 set -euo pipefail
@@ -22,10 +22,10 @@ NARRATE_NAME=update-pins
 targets=("$@")
 for target in "${targets[@]}"; do
   case "$target" in
-    omp | codex | warm) ;;
+    omp | codex | agy | warm) ;;
     *)
       refuse "$NARRATE_NAME" "$target is not a pin this repository owns"
-      say "usage: ${0##*/} [omp|codex|warm]..."
+      say "usage: ${0##*/} [omp|codex|agy|warm]..."
       exit 2
       ;;
   esac
@@ -105,6 +105,51 @@ if wants codex; then
   bump codex "$repo_root/pkgs/codex/default.nix" openai/codex rust-v \
     'https://github.com/openai/codex/releases/download/@tag@/@asset@.tar.gz' \
     codex-aarch64-apple-darwin codex-x86_64-unknown-linux-musl codex-aarch64-unknown-linux-musl
+fi
+
+bump_agy() {
+  local file="$repo_root/pkgs/agy/default.nix"
+  local base_url="https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests"
+  local current_ver current_build probe_json version build tmp pair manifest_platform asset manifest_json url hash
+  current_ver="$(current_version "$file")"
+  current_build="$(sed -nE 's/^[[:space:]]*build = "([^"]+)";$/\1/p' "$file" | head -n 1)"
+  show_command curl -fsSL "$base_url/linux_amd64.json"
+  probe_json="$(curl -fsSL "$base_url/linux_amd64.json")"
+  version="$(jq -er '.version' <<<"$probe_json")"
+  url="$(jq -er '.url' <<<"$probe_json")"
+  build="$(printf '%s\n' "$url" | sed -nE 's#.*/antigravity-cli/[^/-]+-([0-9]+)/.*#\1#p')"
+  if [[ -z "$build" ]]; then
+    refuse "$NARRATE_NAME" "could not parse Antigravity CLI build ID from $url"
+    exit 1
+  fi
+  if [[ "$version" == "$current_ver" && "$build" == "$current_build" ]]; then
+    say "agy is current at $current_ver ($current_build)"
+    return 0
+  fi
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' RETURN
+  say "rewriting ${file#"$repo_root"/} from $current_ver ($current_build) to $version ($build)"
+  run_visible sed -i "s/version = \"$current_ver\"/version = \"$version\"/" "$file"
+  run_visible sed -i "s/build = \"$current_build\"/build = \"$build\"/" "$file"
+  for pair in \
+    "linux_amd64:linux-x64/cli_linux_x64" \
+    "linux_arm64:linux-arm/cli_linux_arm64" \
+    "darwin_amd64:darwin-x64/cli_mac_x64" \
+    "darwin_arm64:darwin-arm/cli_mac_arm64"; do
+    manifest_platform="${pair%%:*}"
+    asset="${pair#*:}"
+    show_command curl -fsSL "$base_url/$manifest_platform.json"
+    manifest_json="$(curl -fsSL "$base_url/$manifest_platform.json")"
+    url="$(jq -er '.url' <<<"$manifest_json")"
+    run_visible curl -fsSL "$url" -o "$tmp/${asset//\//-}.tar.gz"
+    hash="$(nix hash file --sri "$tmp/${asset//\//-}.tar.gz")"
+    replace_hash "$file" "$asset" "$hash"
+  done
+  printf 'agy %s -> %s\n' "$current_ver" "$version"
+}
+
+if wants agy; then
+  bump_agy
 fi
 
 # The WSL CI warm set's service images (modules/nixos/myparcelle-ci-images.nix):

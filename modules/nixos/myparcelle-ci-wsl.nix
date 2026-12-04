@@ -775,7 +775,7 @@ in
         };
         bandwidthMbit = lib.mkOption {
           type = lib.types.ints.between 1 10000;
-          default = 15;
+          default = 30;
           description = ''
             Download ceiling, in Mbit/s, of the whole pool: everything the
             three slots receive (their jobs' own pulls, package installs and

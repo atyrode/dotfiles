@@ -6,7 +6,9 @@ import http.server
 import io
 import importlib.util
 import socket
+import subprocess
 import sys
+import tempfile
 import threading
 import urllib.error
 from types import SimpleNamespace
@@ -126,28 +128,65 @@ def receipt_scan(stdout, stderr, *, error=None, minutes=5):
     return h.tick(results, owned, minutes=minutes)
 
 
+def produce_receipt_status(stdout, stage):
+    with tempfile.TemporaryDirectory() as state:
+        result = subprocess.run(
+            ["bash", "-eu", "-c", """
+                store_dir=$1
+                source "$2"
+                if [[ $4 != idle ]]; then
+                  record_start_block stale 2 nat-routes
+                fi
+                case $4 in
+                  cancelled) cancel_start_blocks ;;
+                  recovered) rm "$store_dir/start-blocked-2" ;;
+                esac
+                printf '%s\\n' "$3"
+                printf '%s\\n' 'attest: PASS at fixture; private fixture log' >&2
+                start_report "$3" >&2
+            """, "fixture", state, sys.argv[2], stdout.rstrip("\n"), stage],
+            capture_output=True, check=True, text=True,
+        )
+    return result.stdout, result.stderr
+
+
 for output in (off, held):
-    receipt_scan(output, "Receipt admission: clear\n")
-    receipt_scan(output, "Receipt admission: clear\n")
+    idle = produce_receipt_status(output, "idle")
+    receipt_scan(*idle)
+    receipt_scan(*idle)
 expect(h.sent == [], "an intentional off or hold is not a failure")
-details = "attest: PASS at fixture; private fixture log\nReceipt admission: stale\n"
-receipt_scan(off, details)
-receipt_scan(off, details)
+details = produce_receipt_status(off, "stale")
+receipt_scan(*details)
+receipt_scan(*details)
 expect(
     len(h.sent) == 1 and "saved isolation receipt no longer matches" in h.sent[0]
     and "ci-burst status" in h.sent[0] and "sudo ci-burst attest" in h.sent[0]
-    and "private fixture log" not in h.sent[0],
+    and "private fixture log" not in h.sent[0] and "nat-routes" not in h.sent[0],
     f"actionable and sanitized receipt alert: {h.sent}",
 )
-receipt_scan(off, details, minutes=25 * 60)
-receipt_scan(held, "Receipt admission: deferred\n")
+receipt_scan(*details, minutes=25 * 60)
+receipt_scan(*produce_receipt_status(held, "stale"))
+receipt_scan(held, "Receipt admission: clear\n")  # Transitional controller
+receipt_scan("WSL burst ", "Receipt admission: clear\n")
+receipt_scan(on + "\n", "Receipt admission: clear\n")
 receipt_scan("", "", error=oa.subprocess.TimeoutExpired("fixture-status", 25))
 receipt_scan(off, "attest: PASS at fixture; no new status marker\n")
 expect(len(h.sent) == 1, "identical failures, holds, and unknown observations do not send duplicates or false recovery")
-receipt_scan(on, "Receipt admission: clear\n")
+recovered = produce_receipt_status(on, "recovered")
+receipt_scan(*recovered)
 expect(len(h.sent) == 2 and "no longer reports a receipt-blocked start or restore" in h.sent[1], "recovery announced")
-receipt_scan(on, "Receipt admission: clear\n")
+receipt_scan(*recovered)
 expect(len(h.sent) == 2, "recovery is not repeated")
+h = Harness(wsl_cfg)
+receipt_scan(*details)
+receipt_scan(*details)
+cancelled = produce_receipt_status(held, "cancelled")
+receipt_scan(*cancelled)
+receipt_scan(*cancelled)
+expect(
+    len(h.sent) == 2 and "cancelled, not verified" in h.sent[1] and "\U0001f7e2" not in h.sent[1],
+    "held stop closes an alerted incident without claiming verification",
+)
 
 # Flapping cannot flood: at most maxMessagesPerHour per rolling hour, the rest deferred.
 h = Harness()

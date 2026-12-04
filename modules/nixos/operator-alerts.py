@@ -18,6 +18,7 @@ import http.client
 import json
 import os
 import pwd
+import re
 import socket
 import subprocess
 import sys
@@ -139,6 +140,11 @@ def check_peers(cfg):
 
 
 WSL_RECEIPT_KEY = "wsl-receipt"
+WSL_RECEIPT_CANCELLED = object()
+WSL_STATUS = re.compile(
+    r"WSL burst (on|off|draining|stopped \(saved toggle not mounted\)): ([0-4]) active slots; "
+    r"operator hold=(yes|no); configured slots=([0-4])\n"
+)
 WSL_RECEIPT_DETAILS = {
     "stale": "saved isolation receipt no longer matches the live policy",
     "missing": "isolation receipt is missing",
@@ -162,14 +168,19 @@ def check_wsl_receipt(cfg):
         return {}, []  # Unreachable is not a recovery. No SSH or remote log goes to Discord.
     prefix = "Receipt admission: "
     codes = [line.removeprefix(prefix) for line in result.stderr.splitlines() if line.startswith(prefix)]
-    if not result.stdout.startswith("WSL burst ") or len(codes) != 1:
+    status = WSL_STATUS.fullmatch(result.stdout)
+    if not status or len(codes) != 1:
         return {}, []  # Older controller or incomplete status, not proof of recovery.
     code = codes[0]
+    if code == "cancelled":
+        return {WSL_RECEIPT_KEY: WSL_RECEIPT_CANCELLED}, []
+    if status[3] == "yes":
+        return {}, []  # A hold does not verify the receipt.
     if code == "clear":
         return {WSL_RECEIPT_KEY: None}, []
     if code in WSL_RECEIPT_DETAILS:
         return {WSL_RECEIPT_KEY: WSL_RECEIPT_DETAILS[code]}, []
-    return {}, []  # Deferred under a hold or an unknown code.
+    return {}, []
 
 
 COLLECTORS = (check_system_units, check_user_units, check_http, check_peers, check_wsl_receipt)
@@ -281,6 +292,15 @@ def advance(state, results, owned, now, cfg):
         entry = checks.setdefault(key, {"fails": 0, "alerting": False, "notified": 0})
         if "since" not in entry:
             entry["since"] = entry["notified"] if entry["alerting"] else now
+        if detail is WSL_RECEIPT_CANCELLED:
+            if entry["alerting"]:
+                message = (
+                    f"**{cfg['host']}** · WSL CI stopped; the receipt-blocked start or restore "
+                    "was cancelled, not verified."
+                )
+                changes.append((message, entry, False))
+            entry["fails"] = 0
+            continue
         if detail is None:
             if entry["alerting"]:
                 shown = entry.get("detail", "")

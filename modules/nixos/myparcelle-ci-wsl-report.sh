@@ -15,24 +15,39 @@ traffic_table=myparcelle_ci_wsl
 # fixed codes cross the existing status channel; do not send fingerprints,
 # command output or logs. Writers and clears share the hold lock.
 record_start_block() {
-  local reason=$1 file=$store_dir/start-blocked next
-  if [[ -f $file && $(<"$file") == "$reason" ]]; then return 0; fi
+  local reason=$1 slot=$2 differences=$3 file=$store_dir/start-blocked next
+  [[ -z $slot ]] || file+=-$slot
+  local body=$reason
+  [[ -z $differences ]] || body+=$'\n'"$differences"
+  if [[ -f $file && $(<"$file") == "$body" ]]; then return 0; fi
   next=$(mktemp "$file.XXXXXX") || return 1
-  if ! printf '%s\n' "$reason" >"$next" || ! mv -fT -- "$next" "$file"; then
+  if ! printf '%s\n' "$body" >"$next" || ! mv -fT -- "$next" "$file"; then
     rm -f -- "$next"
     return 1
   fi
 }
 
-start_report() {
-  local reason=clear detail
-  if ! reason=$(cat -- "$store_dir/start-blocked" 2>/dev/null); then
-    reason=clear
-    [[ ! -e $store_dir/start-blocked ]] || reason=deferred
+# A stop retires a receipt-blocked start, but is not proof of repair.
+cancel_start_blocks() {
+  local file=$store_dir/start-blocked
+  local -a slots=("$file"-[1-4])
+  if [[ -f $file || -f ${slots[0]} ]]; then
+    record_start_block cancelled '' '' || return 1
+    rm -f -- "${slots[@]}"
   fi
-  if [[ $1 == *'; operator hold=yes;'* && $reason != clear ]]; then reason=deferred; fi
+}
+
+start_report() {
+  local reason=clear detail file
+  # Prioritize actual slot refusals over the older pool-level attempt.
+  for file in "$store_dir"/start-blocked-[1-4] "$store_dir/start-blocked"; do
+    [[ -f $file ]] || continue
+    if ! { IFS= read -r reason <"$file"; } 2>/dev/null; then reason=deferred; fi
+    break
+  done
+  if [[ $1 == *'; operator hold=yes;'* && $reason != cancelled ]]; then reason=deferred; fi
   case $reason in
-    clear | deferred) ;;
+    clear | deferred | cancelled) ;;
     stale) detail='the saved isolation receipt does not match the live policy (even if the last attestation passed)' ;;
     missing) detail='the isolation receipt is missing' ;;
     invalid) detail='the isolation receipt is invalid' ;;
@@ -40,6 +55,9 @@ start_report() {
     *) reason=deferred ;;
   esac
   printf 'Receipt admission: %s\n' "$reason"
+  if [[ $reason == cancelled ]]; then
+    printf 'A stop cancelled the receipt-blocked start or restore; this does not verify the receipt.\n'
+  fi
   if [[ -n ${detail:-} ]]; then
     printf 'Start or restore blocked: %s.\n' "$detail"
     printf 'Check the active isolation policy at the local WSL console. If the receipt is missing, invalid, or no longer matches, run sudo ci-burst attest. Preserve any intentional hold.\n'

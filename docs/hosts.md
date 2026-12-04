@@ -743,12 +743,13 @@ When a start or restore is refused because the receipt is stale, missing,
 invalid, or the live isolation policy cannot be read, `ci-burst status` shows
 the reason on stderr. No WSL terminal needs to be open for `dev-01` to send
 the [operator alert](#operator-alerts) to Discord after two scans see the
-block. An accepted start or explicit stop clears it. An intentional off or
-hold alone is not an incident, and a hold during recovery does not falsely
-report a fix. If WSL is not running, the SSH path is unavailable, or WSL has
-not yet been upgraded to report this status, the scan cannot observe a
-failure or recovery; the local status is the source of truth. No new
-credentials are needed.
+block. Registration and runner startup clear that slot's block, not just
+systemd acknowledging that it launched the slot service. An explicit stop
+cancels the incident without claiming the receipt was repaired. An
+intentional off or hold alone is not an incident. If WSL is not running, the
+SSH path is unavailable, or WSL has not yet been upgraded to report this
+status, the scan cannot observe a failure or recovery. The local status is
+the source of truth. No new credentials are needed.
 
 The native canaries need the Windows session through WSL interop. The unit
 has no `WSL_INTEROP`, so `/init` uses the distribution's own interop server,
@@ -794,6 +795,12 @@ intentionally cleared, and the receipt now passes. Never edit the receipt or
 assume a historical PASS overrides the next admission check. Attestation
 needs Linux root, not a separate Windows Administrator elevation; apply has
 its own [Windows elevation rules](system-boundary.md#windows-and-nixos-wsl).
+
+For a stale receipt with a saved component baseline, the controller records
+the names of changed components, not their values, in the root-only
+`/var/lib/myparcelle-ci-wsl/start-blocked` or `start-blocked-N` for a slot.
+Older receipts do not provide that diagnosis; no diagnostic is needed to
+enforce the fingerprint check. Component names are not sent to Discord.
 
 **Images.** Only attestation fetches: each pinned runner and DinD image is
 fetched once per machine, by digest, one layer at a time, into a root-only

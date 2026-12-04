@@ -74,71 +74,119 @@ egress_policy() {
     | walk(if type == "object" then del(.handle) else . end)'
 }
 
-# Everything the attestation binds to, one item per line, before hashing.
+# Hash the full output of each named component, including interior and
+# trailing newlines, so a failed read cannot produce a partial receipt.
+fingerprint_part() {
+  local name=$1 hash
+  shift
+  hash=$("$@" | sha256sum) || return 1
+  printf '%s %s\n' "$name" "${hash%% *}"
+}
+
+fingerprint_tools() {
+  sha256sum "$0" "$probe" "$WSL_CI_COUNTS" "$WSL_CI_PROCESSES" "$WSL_CI_SLOTS" "$WSL_CI_AUTO" "$WSL_CI_REPORT" "$WSL_CI_IMAGES" \
+    "$WSL_CI_SKOPEO_POLICY" "$WSL_CI_ATTEST" "$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS"
+}
+
+fingerprint_units() {
+  local slot
+  systemctl cat "$(engine_unit template)" || return 1
+  for ((slot = 1; slot <= max_slots; slot++)); do
+    systemctl cat "$(engine_unit "$slot")" "$(slice_unit "$slot")" || return 1
+  done
+}
+
+fingerprint_rules() {
+  # Ignore only UID ranges which cannot match the worker.
+  ip -j -4 rule show | jq -c --argjson uid "$engine_uid" '
+    [.[] | select(has("not") or .uid_start == null or .uid_end == null or (.uid_start <= $uid and $uid <= .uid_end))]
+  '
+}
+
+fingerprint_nat() {
+  ip -j -4 route show table all dev eth0 | jq -c '[.[] | {dst, gateway, prefsrc}] | sort_by(.dst, .gateway, .prefsrc)'
+}
+
 fingerprint_input() {
-  local slot rules
-  rules=$(egress_policy) || return 1
   [[ $(</proc/sys/kernel/core_pattern) == "$core_pattern" ]] || return 1
-  {
-    printf '%s\n' "$runner_image" "$dind_image" "$(uname -r)"
-    sha256sum "$0" "$probe" "$WSL_CI_COUNTS" "$WSL_CI_PROCESSES" "$WSL_CI_SLOTS" "$WSL_CI_AUTO" "$WSL_CI_REPORT" "$WSL_CI_IMAGES" \
-      "$WSL_CI_SKOPEO_POLICY" "$WSL_CI_ATTEST" "$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS" \
-      /etc/polkit-1/rules.d/10-nixos.rules \
-      /run/current-system/sw/share/polkit-1/actions/org.atyrode.ci-burst.policy || return 1
-    systemctl cat "$(engine_unit template)" || return 1
-    for ((slot = 1; slot <= max_slots; slot++)); do
-      systemctl cat "$(engine_unit "$slot")" "$(slice_unit "$slot")" || return 1
-    done
-    printf '%s\n' "$rules"
-    ip -j -4 route show table "$engine_uid" || return 1
-    # Root-only fixture routes cannot affect the slirp socket owner's IPv4
-    # policy. Still bind approval to every rule that can match that UID.
-    ip -j -4 rule show |
-      jq -c --argjson uid "$engine_uid" '
-              [.[] | select(has("not") or .uid_start == null or .uid_end == null or (.uid_start <= $uid and $uid <= .uid_end))]
-            ' ||
-      return 1
-    printf '%s\n' "$core_pattern"
-    ip -j -4 route show table all dev eth0 | jq -c '[.[] | {dst, gateway, prefsrc}] | sort_by(.dst, .gateway, .prefsrc)' || return 1
-    # IPv6 is dropped unconditionally at the host nft hook, independently
-    # of its routing table. Temporary IPv6 canaries must not stale a pass.
-    /bin/wslinfo --networking-mode || return 1
-  }
+  fingerprint_part images printf '%s\n' "$runner_image" "$dind_image" &&
+    fingerprint_part kernel uname -r &&
+    fingerprint_part tools fingerprint_tools &&
+    fingerprint_part authorization sha256sum /etc/polkit-1/rules.d/10-nixos.rules \
+      /run/current-system/sw/share/polkit-1/actions/org.atyrode.ci-burst.policy &&
+    fingerprint_part units fingerprint_units &&
+    fingerprint_part egress egress_policy &&
+    fingerprint_part worker-routes ip -j -4 route show table "$engine_uid" &&
+    fingerprint_part policy-routing fingerprint_rules &&
+    fingerprint_part core-pattern printf '%s\n' "$core_pattern" &&
+    fingerprint_part nat-routes fingerprint_nat &&
+    # IPv6 is dropped independently of its routing table; the temporary
+    # IPv6 canary routes must not invalidate a pass.
+    fingerprint_part networking-mode /bin/wslinfo --networking-mode
+}
+
+fingerprint_hash() {
+  printf '%s\n' "$1" | sha256sum | cut -d ' ' -f 1
+}
+
+# Diagnostic only: a legacy receipt has no named baseline. Bind the baseline
+# to the saved hash before using it, and emit only names from the live schema.
+fingerprint_changes() {
+  local baseline=$1 actual=$2
+  awk 'NR == FNR { saved[$1] = $2; next } saved[$1] != $2 { print $1 }' \
+    <(printf '%s\n' "$baseline") <(printf '%s\n' "$actual")
 }
 
 verify_fingerprint() {
   local input
   input=$(fingerprint_input) || return 1
-  printf '%s\n' "$input" | sha256sum | cut -d ' ' -f 1
+  fingerprint_hash "$input"
 }
 
 verification_refused() {
-  local reason=$1 message=$2 mode=${3:-} seq=${4:-} nonce=${5:-}
-  # Only an attempted pool start, not a warm or verification-status probe,
-  # opens an incident. A concurrent stop/hold wins over a late failure.
+  local reason=$1 message=$2 mode=${3:-} seq=${4:-} nonce=${5:-} differences=${6:-}
+  # Only an attempted start opens an incident. A racing stop or hold
+  # retires the attempt; a slot must also still belong to the live pool.
   if [[ -n $mode ]]; then
     hold_lock
-    if [[ $(cut_seq) == "$seq" && ! -f $hold ]] &&
-      [[ $mode != restore || (-n $nonce && $(marker_field holdid) == "$nonce") ]]; then
-      record_start_block "$reason" || printf 'ci-burst: could not record the receipt block\n' >&2
+    if [[ $(cut_seq) != "$seq" || -f $hold ]] ||
+      [[ $mode == restore && (-z $nonce || $(marker_field holdid) != "$nonce") ]] ||
+      [[ $mode == slot && (! -f $state/on || -f $state/draining || ! -f $runtime/lifted) ]]; then
+      hold_unlock
+      if [[ $mode == restore ]]; then exit 3; fi
+      if [[ $mode == slot ]]; then exit 0; fi
+    else
+      local slot=
+      [[ $mode != slot ]] || slot=$nonce
+      record_start_block "$reason" "$slot" "$differences" ||
+        printf 'ci-burst: could not record the receipt block\n' >&2
+      hold_unlock
     fi
-    hold_unlock
   fi
   fail "$message"
 }
 
 check_verification() {
-  local actual saved
+  local live actual saved baseline differences=
+  local mode=${1:-} seq=${2:-} owner=${3:-}
   [[ -s $state/verified ]] ||
-    verification_refused missing 'run the local isolation verifier first' "$@"
+    verification_refused missing 'run the local isolation verifier first' "$mode" "$seq" "$owner"
   if ! read -r saved verified_slots <"$state/verified" ||
     [[ ! $saved =~ ^[0-9a-f]{64}$ || ! $verified_slots =~ ^[1-4]$ ]] || ((verified_slots > max_slots)); then
-    verification_refused invalid 'invalid isolation verification receipt; run the local isolation verifier first' "$@"
+    verification_refused invalid 'invalid isolation verification receipt; run the local isolation verifier first' "$mode" "$seq" "$owner"
   fi
-  if ! systemctl start "$prefix-egress.service" || ! actual=$(verify_fingerprint); then
-    verification_refused unreadable 'could not read live isolation policy' "$@"
+  if ! systemctl start "$prefix-egress.service" || ! live=$(fingerprint_input) || ! actual=$(fingerprint_hash "$live"); then
+    verification_refused unreadable 'could not read live isolation policy' "$mode" "$seq" "$owner"
   fi
-  [[ $actual == "$saved" ]] || verification_refused stale 'isolation verification is stale' "$@"
+  if [[ $actual != "$saved" ]]; then
+    if [[ -n $mode ]]; then
+      baseline=$(tail -n +2 "$state/verified") || baseline=
+      if [[ -n $baseline && $(fingerprint_hash "$baseline") == "$saved" ]]; then
+        differences=$(fingerprint_changes "$baseline" "$live") || differences=
+      fi
+    fi
+    verification_refused stale 'isolation verification is stale' "$mode" "$seq" "$owner" "$differences"
+  fi
 }
 
 check_slot() {
@@ -386,14 +434,15 @@ wait_runner() {
 }
 
 run_slot() {
-  local slot=$1 count body response encoded id name verified_slots
+  local slot=$1 count body response encoded id name verified_slots seq
   check_slot "$slot"
+  seq=$(cut_seq)
   [[ -f $state/on && ! -f $state/draining && ! -f $hold ]] || return 0
   [[ -f $activation_inhibit ]] || fail 'WSL apply interlock is not active'
   count=$(pool_slots) || fail 'missing configured slot count'
   ((slot <= count)) || fail 'slot is not part of this burst'
   check_disk_reserve "$count"
-  check_verification
+  check_verification slot "$seq" "$slot"
   ((count <= verified_slots)) || fail 'burst exceeds verified slot capacity'
   slot_lock
   forget "$slot" || fail "could not remove the previous runner registration of slot $slot; the record is kept"
@@ -407,20 +456,27 @@ run_slot() {
   count=$(pool_slots) || fail 'missing configured slot count'
   ((slot <= count)) || fail 'slot is not part of this burst'
   check_disk_reserve "$count"
-  check_verification
+  check_verification slot "$seq" "$slot"
   ((count <= verified_slots)) || fail 'burst exceeds verified slot capacity'
   [[ ! -e $state/registration-$slot ]] || fail "slot $slot still owns a runner registration"
   name="wsl-merge-$slot-$(</proc/sys/kernel/random/uuid)"
   body=$(jq -cn --arg name "$name" \
     '{name:$name,runner_group_id:1,labels:["self-hosted","linux","x64","ci-shared","ci-compare"],work_folder:"_work"}')
-  [[ ! -f $hold ]] || return 0
+  [[ $(cut_seq) == "$seq" && ! -f $hold ]] || return 0
   record_registration "$slot" "$name"
   response=$(request POST /generate-jitconfig --fail --data "$body")
   id=$(jq -er '.runner.id | select(type == "number" and . > 0 and floor == .)' <<<"$response")
   record_registration "$slot" "$name" "$id"
   encoded=$(jq -er '.encoded_jit_config | strings | select(test("^[A-Za-z0-9+/=]+$"))' <<<"$response")
-  [[ ! -f $hold ]] || return 0
+  [[ $(cut_seq) == "$seq" && ! -f $hold ]] || return 0
   ACTIONS_RUNNER_INPUT_JITCONFIG=$encoded start_runner "$slot" /usr/local/bin/myparcelle-ci-entry job
+  hold_lock
+  if [[ $(cut_seq) == "$seq" && -f $state/on && ! -f $state/draining && ! -f $hold ]]; then
+    # Type=exec only acknowledges execution. Registration and actual runner
+    # startup clear this slot's block, never another slot's newer refusal.
+    rm -f -- "$store_dir/start-blocked" "$store_dir/start-blocked-$slot" || :
+  fi
+  hold_unlock
   slot_unlock
   # Runner output and its diagnostic files stay inside the fixed job store.
   wait_runner "$slot"
@@ -760,7 +816,6 @@ turn_on() (
     start_cancelled "$seq" && return 3
     fail 'startup cancellation changed unexpectedly; run ci-burst off'
   fi
-  rm -f -- "$store_dir/start-blocked" || :
   exec 7<&-
   control_unlock
   printf 'WSL burst on: %d slots\n' "$count"
@@ -982,7 +1037,7 @@ cut_for_stop() {
   hold_lock
   rm -f -- "$apply_marker" "$runtime/apply-drain"
   cut_locked || status=1
-  rm -f -- "$store_dir/start-blocked" || :
+  cancel_start_blocks || :
   sync "$store_dir"
   hold_unlock
   return "$status"
@@ -1134,6 +1189,7 @@ verify_apply_interlock() (
 
 verify() {
   local expected_generation=$1 item name endpoint endpoint_key address port gateway4 tcp_before udp_before tcp_after udp_after tcp_denied udp_denied fingerprint route_state stats slot provisioned_slots binding started=$SECONDS
+  local baseline live changed
   shift
   local -a reachable=()
   control_lock
@@ -1203,8 +1259,8 @@ verify() {
   jq -se 'length > 0 and all(.[]; .tcp > 0 and .udp > 0)' <<<"$stats" >/dev/null ||
     fail 'listener counters do not record both positive control protocols'
   systemctl start "$prefix-egress.service"
-  fingerprint_input >"$runtime/fingerprint-before" || fail 'cannot read the host policy'
-  fingerprint=$(verify_fingerprint)
+  baseline=$(fingerprint_input) || fail 'cannot read the host policy'
+  fingerprint=$(fingerprint_hash "$baseline")
   # Direct UID sockets have the host routes, including IPv6, so a worker
   # with no route cannot accidentally stand in for a working host filter.
   # All canaries are probed at once; each must have its own TCP and UDP
@@ -1252,12 +1308,13 @@ verify() {
   )
   attest_slots "$binding" "$provisioned_slots" "$@"
   close_template
-  if [[ $(verify_fingerprint) != "$fingerprint" ]]; then
-    printf 'HOST: the policy inputs that changed during verification:\n' >&2
-    fingerprint_input | diff "$runtime/fingerprint-before" - >&2 || :
+  live=$(fingerprint_input) || fail 'cannot reread the host policy after verification'
+  if [[ $(fingerprint_hash "$live") != "$fingerprint" ]]; then
+    changed=$(fingerprint_changes "$baseline" "$live")
+    printf 'HOST: isolation policy components changed during verification:\n%s\n' "$changed" >&2
     fail 'host or worker policy changed during verification'
   fi
-  printf '%s %s\n' "$fingerprint" "$provisioned_slots" >"$state/verified.pending"
+  printf '%s %s\n%s\n' "$fingerprint" "$provisioned_slots" "$baseline" >"$state/verified.pending"
   sync "$state"
   rm -f -- "$(progress_file)"
   sync "$state"

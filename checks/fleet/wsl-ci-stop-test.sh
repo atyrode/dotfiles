@@ -366,7 +366,7 @@ printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; 
   # shellcheck disable=SC1090
   source <(sed -n '/^turn_on() (/,/^)/p;/^start_cancelled() {/,/^}/p;/^guard_disk() (/,/^)/p' "$control")
   # shellcheck disable=SC1090
-  source <(sed -n '/^verify_fingerprint() {/,/^}/p;/^verification_refused() {/,/^}/p;/^check_verification() {/,/^}/p' "$control")
+  source <(sed -n '/^fingerprint_hash() {/,/^}/p;/^fingerprint_changes() {/,/^}/p;/^verify_fingerprint() {/,/^}/p;/^verification_refused() {/,/^}/p;/^check_verification() {/,/^}/p;/^check_slot() {/,/^}/p;/^run_slot() {/,/^}/p;/^record_registration() {/,/^}/p' "$control")
   # shellcheck source=modules/nixos/myparcelle-ci-wsl-report.sh
   source "$6"
   # shellcheck source=modules/nixos/myparcelle-ci-wsl-auto.sh
@@ -428,8 +428,10 @@ printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; 
     if [[ ${stop_during_fingerprint:-0} == 1 ]]; then cut_for_stop plain; fi
     cat "$root/live-policy"
   }
-  printf '%s\n' 'policy at the time of the pass' >"$root/live-policy"
-  printf '%s 2\n' "$(verify_fingerprint)" >"$state/verified"
+  fixture_policy=$'kernel test-kernel\nnat-routes old-test-network'
+  changed_policy=$'kernel test-kernel\nnat-routes new-test-network'
+  printf '%s\n' "$fixture_policy" >"$root/live-policy"
+  printf '%s 2\n%s\n' "$(verify_fingerprint)" "$fixture_policy" >"$state/verified"
   # shellcheck disable=SC2329
   store_capacity() { echo 2; }
   # shellcheck disable=SC2329
@@ -483,6 +485,11 @@ printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; 
             grep -q 'another toggle/verification is running' "$root/raced-stop.log" ||
               die 'the racing stop did not encounter the startup lock'
           fi
+          if [[ $2 == slot@1 && ${type_exec_race:-0} == 1 ]]; then
+            # Type=exec succeeds even though this attempt refuses before POST.
+            slot_attempt 1 7<&- 9>&- || die "$(cat "$root/slot.log")"
+            grep -q 'ci-burst: isolation verification is stale' "$root/slot.log" || die "$(cat "$root/slot.log")"
+          fi
         fi
         ;;
       *) return 1 ;;
@@ -494,7 +501,36 @@ printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; 
     echo '{"id":7,"busy":true}'
   }
   # shellcheck disable=SC2329
-  request() { echo 200; }
+  request() {
+    if [[ $1 == POST ]]; then
+      printf 'POST\n' >>"$root/posted"
+      printf '%s\n' '{"runner":{"id":7},"encoded_jit_config":"abcd"}'
+    else
+      echo 200
+    fi
+  }
+  # shellcheck disable=SC2329 # Invoked by the sourced run_slot.
+  open_template() { :; }
+  # shellcheck disable=SC2329
+  start_engine() { :; }
+  # shellcheck disable=SC2329
+  close_template() { :; }
+  # shellcheck disable=SC2329
+  start_dind() {
+    if [[ ${type_exec_race:-0} == 1 ]]; then printf '%s\n' "$changed_policy" >"$root/live-policy"; fi
+  }
+  # shellcheck disable=SC2329
+  start_runner() { printf '%s\n' "$1" >>"$root/runners"; }
+  # shellcheck disable=SC2329
+  wait_runner() { :; }
+  slot_attempt() (
+    set +e
+    (
+      set -e
+      run_slot "$1"
+    ) >"$root/slot.log" 2>&1
+    [[ $? == 1 ]]
+  )
   # shellcheck disable=SC2329
   container_process() { echo present; }
   # shellcheck disable=SC2329
@@ -729,7 +765,7 @@ PY
   # subsequent normal start both refuse it without lifting the cutoff.
   rm -f "$root/starts"
   printf 'holdid=restore-nonce\n' >"$apply_marker"
-  printf '%s\n' 'policy at the time of the restore' >"$root/live-policy"
+  printf '%s\n' "$changed_policy" >"$root/live-policy"
   receipt=$(<"$state/verified")
   restore_on restore-nonce
   [[ $restore_note == *'restoring the pool failed: ci-burst: isolation verification is stale' &&
@@ -740,6 +776,8 @@ PY
   report=$(start_report "$off")
   [[ $report == 'Receipt admission: stale'*'even if the last attestation passed'* ]] ||
     die 'status did not separate the receipt block from the historical PASS'
+  [[ $(<"$store_dir/start-blocked") == $'stale\nnat-routes' && $report != *'new-test-network'* ]] ||
+    die 'the local diagnostic did not name just the changed component'
   status=0
   turn_on >"$root/stale.log" 2>&1 || status=$?
   [[ $status == 1 && $(start_report "$off") == "$report" && ! -e $root/starts ]] ||
@@ -750,8 +788,9 @@ PY
   stop_during_fingerprint=1
   restore_on restore-nonce
   unset stop_during_fingerprint
-  [[ $(start_report "$off") == 'Receipt admission: clear' &&
-  ! -e $apply_marker && ! -e $root/starts ]] || die 'late receipt refusal resurrected a stopped restore'
+  [[ $restore_note == '; pool stays off (restore cancelled)' &&
+    $(start_report "$off") == 'Receipt admission: cancelled'* &&
+    ! -e $apply_marker && ! -e $root/starts ]] || die 'late receipt refusal resurrected a stopped restore'
 
   # A deliberate held stop supersedes a failure. A held retry does not
   # claim receipt failure or start slots.
@@ -761,24 +800,38 @@ PY
   cut_for_stop hold
   status=0
   turn_on >"$root/held.log" 2>&1 || status=$?
-  [[ $status == 1 && -s $hold && ! -e $root/starts && $(start_report "$held") == 'Receipt admission: clear' ]] ||
+  [[ $status == 1 && -s $hold && ! -e $root/starts && $(start_report "$held") == 'Receipt admission: cancelled'* ]] ||
     die 'held stop was confused with receipt failure'
   rm "$hold"
 
   # Unavailable evidence is not a mismatch. A matching live fingerprint
-  # after that clears the incident only when startup succeeds.
+  # after that does not clear the incident at Type=exec acknowledgement.
   rm "$root/live-policy"
   status=0
   turn_on >"$root/unreadable.log" 2>&1 || status=$?
   [[ $status == 1 && $(start_report "$off") == 'Receipt admission: unreadable'* && ! -e $root/starts ]] ||
     die 'unreadable policy was confused with a stale receipt'
-  printf '%s\n' 'policy at the time of the pass' >"$root/live-policy"
-  start_race=0 turn_on >"$root/recovered.log"
+  printf '%s\n' "$fixture_policy" >"$root/live-policy"
+  rm -f "$state"/registration-*
+  type_exec_race=1 start_race=0 turn_on >"$root/recovered.log" ||
+    die "$(cat "$root/recovered.log" "$root/slot.log")"
+  on='WSL burst on: 2 active slots; operator hold=no; configured slots=2'
   [[ $(<"$state/verified") == "$receipt" && $(<"$state/on") == 2 &&
   $(<"$root/starts") == $'slot@1\nslot@2' && $(<"$root/nft-state") == lift &&
-  $(start_report 'WSL burst on: 2 active slots; operator hold=no; configured slots=2') == 'Receipt admission: clear' ]] ||
-    die 'recovery did not admit the unchanged receipt against the matching live inputs'
-  printf '%s\n' 'PASS: stale restore and start stay cut; off and hold win; matching input recovers without rewriting the receipt'
+  $(start_report "$on") == 'Receipt admission: stale'* && ! -e $root/posted ]] ||
+    die 'Type=exec acknowledgement hid the pre-registration refusal or minted a runner'
+
+  slot_attempt 2
+  [[ $(<"$store_dir/start-blocked-2") == $'stale\nnat-routes' && ! -e $root/posted ]] ||
+    die 'the first slot admission did not record the refusal before minting'
+  printf '%s\n' "$fixture_policy" >"$root/live-policy"
+  slot_attempt 1
+  [[ $(<"$root/runners") == 1 && $(start_report "$on") == 'Receipt admission: stale'* ]] ||
+    die 'one slot registration erased another slot refusal'
+  slot_attempt 2
+  [[ $(<"$root/runners") == $'1\n2' && $(start_report "$on") == 'Receipt admission: clear' ]] ||
+    die 'both slots registered against the matching receipt, but the block is still open'
+  printf '%s\n' 'PASS: stale restore and both slot admissions fail closed; stop wins; only actual slot recovery clears a block'
 )
 
 # 9. Stop-command success is not a storage or cgroup receipt. Units in this

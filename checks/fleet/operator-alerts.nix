@@ -56,6 +56,7 @@ assert lib.assertMsg (
   && !(config "ci-01" ? wslReceipt)
 ) "WSL receipt observations run only as the key owner on dev-01 and request only status";
 pkgs.runCommand "check-operator-alerts" { nativeBuildInputs = [ pkgs.python3 ]; } ''
-  python3 ${./operator-alerts-test.py} ${../../modules/nixos/operator-alerts.py}
+  python3 ${./operator-alerts-test.py} ${../../modules/nixos/operator-alerts.py} \
+    ${../../modules/nixos/myparcelle-ci-wsl-report.sh}
   mkdir "$out"
 ''

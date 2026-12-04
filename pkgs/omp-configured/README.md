@@ -17,6 +17,29 @@ review and remove those separately before expecting native routing.
 
 Use `omp --help` and `omp <command> --help` for the pinned upstream command surface.
 
+## `gh` for agents
+
+`omp` puts a `gh` first on the `PATH` of the processes it starts, so agent
+shells (never the operator's login shell) reach myParcelle through that
+repository's quota-guarded launcher, `scripts/ci/bin/gh`, while every other
+repository runs the real `gh` unchanged. The launcher comes from
+`~/.local/share/atyrode/gh-guard/current`, an immutable copy of `origin/main`
+that the `atyrode-gh-guard-sync` user timer refreshes every 15 minutes (Home
+Manager, `agentTools`). Without that copy, without the pinned `bun`, or for
+`gh auth`, the real `gh` runs: the guard never costs a call it could not serve.
+The shim lives under `libexec/` and is not linked into any profile `bin`.
+
+## `git` for agents
+
+The same agent-only PATH directory carries a `git` (`agent-git.bash`) that, in a shell omp's bash tool started
+(`OMP_BASH_SESSION`/`OMPCODE` set), refuses with one line any mutating command (`commit`, `reset`, `checkout`, `switch`,
+`stash`, `add`, `rm`, `mv`, `restore`, `clean`, `rebase`, `merge`, `pull`, `push`, `apply`, `cherry-pick`, `revert`, `am`,
+`worktree remove|prune|move`, branch renames, and mutating bisect, sparse-checkout and submodule operations) when Git
+resolves the target as `$HOME/myParcelle`, the operator's checkout; worktrees elsewhere
+(`~/myParcelle-wt/*`) are ordinary repositories. Everywhere it refuses a commit or push that skips the hooks (the long flag, any
+unambiguous abbreviation, and `commit -n`, bundled or not; `push -n` is a dry run and stays allowed). Everything else runs the
+real `git`. It is a guard against accidents on the agent's PATH, not a sandbox.
+
 ## Install it standalone (Nix)
 
 This package is a **flake output**, so it does **not** require the rest of these dotfiles. On

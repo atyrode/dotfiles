@@ -32,13 +32,13 @@ let
     "git commit --allow-empty -m inspect && head -n 1 tracked && find . -name tracked"
     "set -e\ngit commit --allow-empty -m multiline\ntail -n 1 tracked"
   ];
-  # A short hook-skip flag after intervening arguments is deliberately not
-  # matched: a wildcard there would also span unrelated shell commands.
-  allowedByTradeoff = [
+  # A shell glob for a late short flag would also span unrelated commands.
+  # The agent Git shim sees the actual arguments and must refuse it instead.
+  deniedByShim = [
     "git commit -am fix -n"
   ];
   commands = pkgs.writeText "omp-git-hook-commands.json" (
-    builtins.toJSON (denied ++ allowed ++ allowedByTradeoff)
+    builtins.toJSON (denied ++ allowed ++ deniedByShim)
   );
 in
 pkgs.runCommand "check-omp-git-hooks"
@@ -85,9 +85,10 @@ pkgs.runCommand "check-omp-git-hooks"
       exit 1
     fi
 
-    # Inference is scripted; the real OMP configuration controls whether the native
-    # bash tool runs. Reject unrelated tool errors as proof of a denial.
+    # Inference is scripted; run both guard layers through the real OMP shell
+    # and require the expected diagnostic instead of accepting any tool error.
     if ! jq -e --argjson denied ${toString (builtins.length denied)} \
+      --argjson shimStart ${toString (builtins.length denied + builtins.length allowed)} \
       --slurpfile commands ${commands} '
         def outcome: [.content[] | select(.type == "text") | .text] | join("\n");
         length == ($commands[0] | length) and
@@ -95,8 +96,12 @@ pkgs.runCommand "check-omp-git-hooks"
           .value.toolCallId == ("git-hooks-" + (.key | tostring)) and
           if .key < $denied then
             (.value | .isError and (outcome | contains("Blocked by bash pattern")))
-          else
+          elif .key < $shimStart then
             (.value | .isError == false)
+          else
+            (.value | .isError and
+              (outcome | split("\n")[0] ==
+                "git guard: git commit without its hooks is not allowed; fix what the hook refuses."))
           end
         ))
       ' "$TMPDIR/results.json" >/dev/null; then

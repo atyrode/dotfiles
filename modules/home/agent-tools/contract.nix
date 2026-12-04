@@ -48,6 +48,15 @@ let
       ''
   );
 
+  # The myParcelle quota guard that omp's agent shells put in front of `gh`
+  # (pkgs/omp-configured/agent-gh.bash) is that repository's own launcher. It
+  # is kept at origin/main as immutable per-revision trees behind a `current`
+  # symlink, so a call that starts while main moves reads one whole revision.
+  ghGuardRoot = "${config.xdg.dataHome}/atyrode/gh-guard";
+  ghGuardEnabled =
+    pkgs.stdenv.hostPlatform.isLinux && (config.home.sessionVariables.ATYRODE_HOST or null) == "dev-01";
+  ghGuardSync = cfg.ompPackage.ghGuardSync or pkgs.omp-configured.ghGuardSync;
+
   # Per-user pressure guard, for hosts without a host-wide one (wsl, portable
   # profiles). Floors and the reasoning for both guards are in
   # modules/shared/earlyoom-policy.nix. This guard's arguments are what they
@@ -221,6 +230,23 @@ in
           cfg.ompPackage
           pkgs.omp-settings
         ];
+
+        systemd.user.services.atyrode-gh-guard-sync = lib.mkIf ghGuardEnabled {
+          Unit.Description = "Keep the myParcelle gh quota guard at origin/main";
+          Service = {
+            Type = "oneshot";
+            ExecStart = "${lib.getExe ghGuardSync} ${lib.escapeShellArg ghGuardRoot} https://github.com/tyrode-dev/myParcelle.git";
+            Nice = 10;
+          };
+        };
+        systemd.user.timers.atyrode-gh-guard-sync = lib.mkIf ghGuardEnabled {
+          Unit.Description = "Quarter-hourly refresh of the myParcelle gh quota guard";
+          Timer = {
+            OnStartupSec = "1m";
+            OnUnitActiveSec = "15m";
+          };
+          Install.WantedBy = [ "timers.target" ];
+        };
 
         home.file.".agents/skills" = {
           source = managedSkills;

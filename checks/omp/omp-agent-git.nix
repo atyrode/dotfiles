@@ -1,0 +1,97 @@
+{ lib, pkgs }:
+
+# The `git` that omp puts first on its agents' PATH: the operator's checkout
+# ($HOME/myParcelle) cannot be changed from an agent shell, a commit or push
+# cannot skip its hooks, and everything else (reads, worktrees, other repositories,
+# the operator's own shell) is plain git.
+let
+  fixtures = import ../lib/omp-fixtures.nix { inherit lib pkgs; };
+  inherit (fixtures) configuredStub;
+  agentGit = "${configuredStub.agentPath}/libexec/omp-configured/agent-path/git";
+  skipFlag = "--no-" + "verify";
+in
+pkgs.runCommand "check-omp-agent-git"
+  {
+    nativeBuildInputs = [
+      pkgs.git
+      pkgs.coreutils
+    ];
+  }
+  ''
+    export HOME="$TMPDIR/home"
+    mkdir -p "$HOME/myParcelle" "$HOME/myParcelle-wt" "$TMPDIR/other"
+    export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
+    export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+    git -C "$HOME/myParcelle" init -q -b main
+    git -C "$HOME/myParcelle" commit -q --allow-empty -m base
+    git -C "$TMPDIR/other" init -q -b main
+
+    shimdir="$(dirname ${agentGit})"
+    # An agent shell: omp's bash tool sets OMP_BASH_SESSION.
+    agent() { OMP_BASH_SESSION=1 PATH="$shimdir:${pkgs.git}/bin:${pkgs.coreutils}/bin" ${agentGit} "$@"; }
+    refused() { if said="$(agent "$@" 2>&1)"; then echo "allowed: git $*" >&2; exit 1; fi; [[ "$said" == "git guard: "* && "$(printf '%s\n' "$said" | wc -l)" == 1 ]] || { echo "not one clear line: $said" >&2; exit 1; }; }
+    allowed() { agent "$@" >/dev/null 2>&1 || { echo "refused: git $*" >&2; exit 1; }; }
+
+    cd "$HOME/myParcelle"
+    for command in "commit --allow-empty -m x" "reset --hard" "checkout -b x" "switch -c x" "stash" "add ." "rm -r ." "mv a b" "restore ." "clean -fd" "rebase main" "merge main" "pull" "push origin main" "apply x.patch" "cherry-pick HEAD" "worktree remove x"; do
+      # shellcheck disable=SC2086
+      refused $command
+    done
+    refused bisect start HEAD HEAD
+    refused sparse-checkout set docs
+    refused submodule update
+    refused branch -m renamed
+    refused branch -fm renamed
+    refused branch --mov renamed
+    allowed submodule --quiet status
+    # From a subdirectory, through -C, and with other global options in front.
+    mkdir -p sub
+    cd sub
+    refused add .
+    cd "$TMPDIR"
+    refused -C "$HOME/myParcelle" commit --allow-empty -m x
+    refused -c user.name=x -C "$HOME/myParcelle/sub" -c core.pager=cat reset --hard
+    refused --git-dir "$HOME/myParcelle/.git" --work-tree "$HOME/myParcelle" commit --allow-empty -m x
+    refused --git-dir="$HOME/myParcelle/.git" --work-tree="$HOME/myParcelle" reset --hard
+    refused -C "$HOME/myParcelle" -c alias.ci=commit ci --allow-empty -m x
+    allowed -C "$HOME/myParcelle" -c alias.st=status st
+    cd "$HOME/myParcelle"
+    # Reads, worktree list/add, stash list and fetch-free commands stay allowed there.
+    for command in "status" "log -1" "diff" "show HEAD" "worktree list" "stash list" "branch --list" "rev-parse HEAD"; do
+      # shellcheck disable=SC2086
+      allowed $command
+    done
+    allowed worktree add "$HOME/myParcelle-wt/one" -b one
+    # The worktree is not the operator's checkout: agents may change it, but still not skip hooks.
+    cd "$HOME/myParcelle-wt/one"
+    allowed commit --allow-empty -m "from a worktree"
+    allowed add -A
+    allowed -C "$TMPDIR/other" commit --allow-empty -m other
+    # Skipping hooks is refused everywhere: the long flag on commit and push (also abbreviated), the short one on commit (bundled too).
+    for repo in "$HOME/myParcelle-wt/one" "$TMPDIR/other"; do
+      cd "$repo"
+      refused commit --allow-empty -m x ${skipFlag}
+      refused commit --allow-empty -m x --no-verif
+      refused commit --allow-empty -m x -n
+      refused commit --allow-empty -nm x
+      refused commit --allow-empty -anm x
+      refused push ${skipFlag} origin main
+      refused -c alias.ci=commit ci --allow-empty -m x ${skipFlag}
+    done
+    # A message that merely looks like a flag is a message; push -n is a dry run.
+    cd "$TMPDIR/other"
+    allowed commit --allow-empty -m "-n"
+    allowed commit --allow-empty -mn
+    allowed commit --allow-empty -m "text" --
+    cd "$TMPDIR/other"
+    git init -q --bare "$TMPDIR/remote.git"
+    git remote add origin "$TMPDIR/remote.git"
+    allowed push -n origin main
+
+    # Outside an agent shell (no OMP_BASH_SESSION or OMPCODE) it is plain git, even in the operator's checkout.
+    cd "$HOME/myParcelle"
+    env -u OMP_BASH_SESSION -u OMPCODE PATH="$shimdir:${pkgs.git}/bin:${pkgs.coreutils}/bin" ${agentGit} commit -q --allow-empty -m "operator"
+    [[ "$(git log -1 --format=%s)" == operator ]]
+
+    mkdir "$out"
+  ''

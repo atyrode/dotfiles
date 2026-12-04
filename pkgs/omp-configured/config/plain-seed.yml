@@ -182,6 +182,7 @@ mnemopi:
 providers:
   anthropic:
     serverSideFallback: false
+    cacheKeepalive: true
 
 # Never spend scarce reset credits without the operator.
 codexResets:
@@ -201,9 +202,13 @@ features:
   unexpectedStopDetection: smart
 
 defaultThinkingLevel: medium
+thinkingProgressUpdates: true
 personality: pragmatic
 
 # Interaction posture.
+input:
+  confirmInterrupt: true
+  confirmClear: confirm
 steeringMode: one-at-a-time
 doubleEscapeAction: tree
 treeFilterMode: default

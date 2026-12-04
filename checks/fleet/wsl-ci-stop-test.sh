@@ -29,6 +29,18 @@ die() {
   exit 1
 }
 
+# A Nix build sandbox has no host /run. Resolve the generation through a
+# fixture symlink, including all of the controller's reads of that path.
+mkdir -p "$root/run" "$root/generation"
+ln -s "$root/generation" "$root/run/current-system"
+readlink() {
+  if [[ $# == 2 && $1 == -f && $2 == /run/current-system ]]; then
+    command readlink -f "$root/run/current-system"
+  else
+    command readlink "$@"
+  fi
+}
+
 # shellcheck disable=SC1090
 source "$hold_lib"
 # The sandbox has no real storage to flush.

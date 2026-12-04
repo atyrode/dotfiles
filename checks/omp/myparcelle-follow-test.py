@@ -19,7 +19,7 @@ require = context.require
 put = context.put
 
 with tempfile.TemporaryDirectory(prefix="myparcelle-follow-") as temporary:
-    fixture = Path(temporary)
+    fixture = Path(temporary).resolve()
     home = fixture / "home"
     repository = home / "myParcelle"
     upstream = fixture / "upstream"

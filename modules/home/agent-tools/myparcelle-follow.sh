@@ -49,7 +49,8 @@ GIT_TERMINAL_PROMPT=0 timeout 60s git -C "$checkout" fetch --quiet --no-tags \
   --no-recurse-submodules --no-write-fetch-head origin \
   '+refs/heads/main:refs/remotes/origin/main' 2>/dev/null || publish 'fetch of origin/main failed'
 revision=$(git_here rev-parse --verify 'refs/remotes/origin/main^{commit}') || publish 'origin/main is not a commit'
-behind=$(git_here rev-list --count "HEAD..$revision" 2>/dev/null) || {
+head=$(git_here rev-parse --verify HEAD 2>/dev/null) || publish 'cannot read HEAD'
+behind=$(git_here rev-list --count "$head..$revision" 2>/dev/null) || {
   behind=null
   publish 'cannot count commits from HEAD'
 }
@@ -58,11 +59,15 @@ branch=$(git_here symbolic-ref --quiet HEAD) || publish 'HEAD is detached'
 changes=$(GIT_OPTIONAL_LOCKS=0 git_here status --porcelain=v1 --untracked-files=no --ignore-submodules=none) ||
   publish 'cannot read tracked-file status'
 [[ -z "$changes" ]] || publish 'tracked files have local changes'
-if ! git_here merge-base --is-ancestor HEAD "$revision"; then
+if ! git_here merge-base --is-ancestor "$head" "$revision"; then
   if [[ "$behind" == 0 ]]; then publish 'local main is ahead of origin/main'; fi
   publish 'local main and origin/main have diverged'
 fi
 if [[ "$behind" != 0 ]]; then
+  # The operator may have switched branches or advanced main during the checks.
+  # Confirm the branch and commit together just before handing off to Git.
+  [[ $(git_here for-each-ref --format='%(HEAD) %(objectname)' refs/heads/main) == "* $head" ]] ||
+    publish 'HEAD changed while checking the checkout'
   git_here merge --quiet --ff-only --no-autostash --no-overwrite-ignore "$revision" 2>/dev/null ||
     publish 'Git refused the fast-forward (local changes or a file in the way)'
   behind=0

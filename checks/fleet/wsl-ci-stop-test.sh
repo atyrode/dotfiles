@@ -88,11 +88,15 @@ case "$verb:$FAKE_MODE" in
   GET:inventory)
     printf '{"total_count":3,"runners":[{"id":7,"name":"%s","status":"offline","busy":true},{"id":9,"name":"%s","status":"online","busy":false},{"id":10,"name":"%s","status":"online","busy":true}]}\n' "$FAKE_NAME" "$FAKE_SECOND" "$FAKE_THIRD"
     ;;
-  GET:busy|GET:online|GET:ok|GET:dt|GET:denied|GET:settled)
+  GET:ambiguous_inventory)
+    printf '{"total_count":1,"runners":[{"id":9,"name":"%s","status":"online","busy":"false"}]}\n' "$FAKE_SECOND"
+    ;;
+  GET:busy|GET:ambiguous_busy|GET:online|GET:ok|GET:dt|GET:denied|GET:settled)
     status=offline busy=false id=7
     [[ $path != *"${FAKE_NEXT:-invalid}" ]] || id=8
     case $FAKE_MODE in
       busy) busy=true ;;
+      ambiguous_busy) busy='"true"' ;;
       online) status=online busy=true ;;
       settled) [[ $id == 7 ]] || busy=true ;;
     esac
@@ -153,7 +157,7 @@ printf '%s\n' 'PASS: a registration lookup or removal that did not complete keep
   record id
   printf '%s\n' 3 >"$state/on"
   seq=$(cut_seq)
-  for mode in online denied timeout_after_json; do
+  for mode in online denied timeout_after_json ambiguous_busy; do
     FAKE_MODE=$mode prepare_registration 1 "$seq" >"$root/last" 2>&1 && die "cleanup treated $mode as safe to replace"
     kept && [[ ! -e $state/registration-1-deferred ]] || die "$mode changed ownership"
     if [[ $mode == denied ]]; then grep -Fq 'HTTP 403' "$root/last" || die 'DELETE denial was not diagnosed'; fi
@@ -178,6 +182,9 @@ printf '%s\n' 'PASS: a registration lookup or removal that did not complete keep
   capacity=$(FAKE_MODE=timeout_after_json github_capacity 3)
   [[ $capacity == 'GitHub capacity: unknown (runner inventory unavailable).' ]] ||
     die 'timed-out inventory reported a known capacity'
+  capacity=$(FAKE_MODE=ambiguous_inventory github_capacity 3)
+  [[ $capacity == *'0 of 3 confirmed online (0 idle, 0 busy)'*'Slot 2: unknown.'* ]] ||
+    die 'non-boolean runner assignment reported a confirmed capacity'
   rm -f -- "$state"/registration-* "$state/on"
 )
 printf '%s\n' 'PASS: offline assigned runners defer at most one predecessor and never count as online; ambiguous cleanup retains ownership'

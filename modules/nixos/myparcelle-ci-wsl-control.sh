@@ -384,8 +384,9 @@ reconcile_registrations() {
   local slot
   request_max_time=10
   for ((slot = 1; slot <= max_slots; slot++)); do
-    forget "$slot" deferred && forget "$slot" ||
+    if ! forget "$slot" deferred || ! forget "$slot"; then
       fail "slot $slot still has a runner registration that could not be removed; retry the attestation"
+    fi
   done
 }
 publish_hold() {
@@ -561,7 +562,7 @@ forget() {
   if [[ $entry != '"absent"' ]]; then
     id=$(jq -er '.id | select(type == "number" and . > 0 and floor == .)' <<<"$entry") || return 1
     [[ -z ${registration[1]:-} || ${registration[1]} == "$id" ]] || return 1
-    case $(jq -r '[.status,.busy] | join(":")' <<<"$entry") in
+    case $(jq -r 'select((.busy | type) == "boolean") | [.status,.busy] | join(":")' <<<"$entry") in
       offline:true)
         [[ ${registration[1]:-} == "$id" ]] && return 2
         return 1
@@ -1029,7 +1030,7 @@ github_capacity() {
     ' <<<"$reply" 2>/dev/null); then
     local idle=0 busy=0 detail label
     for ((slot = 1; slot <= configured; slot++)); do
-      record=${records[slot-1]}
+      record=${records[slot - 1]}
       name=${record%%$'\n'*}
       id=${record#*$'\n'}
       if [[ ! -e $state/registration-$slot && -z $record ]]; then
@@ -1037,12 +1038,12 @@ github_capacity() {
       elif [[ ! -f $state/registration-$slot || $(<"$state/registration-$slot") != "$record" || ! $id =~ ^[1-9][0-9]*$ ]]; then
         label='starting or recycling (not confirmed)'
       else
-        label=$(jq -r --arg name "$name" --arg id "$id" '
+        label=$(jq -er --arg name "$name" --arg id "$id" '
           [.runners[] | select(.name == $name and (.id | tostring) == $id)] as $found
           | if ($found | length) == 0 then
               if .complete then "absent from GitHub" else "unknown (inventory truncated)" end
             elif ($found | length) != 1 then "unknown"
-            else $found[0] | [.status, .busy] | join(":")
+            else $found[0] | select((.busy | type) == "boolean") | [.status, .busy] | join(":")
               | {"online:false":"online / idle","online:true":"online / busy",
                  "offline:false":"offline / idle","offline:true":"offline / assigned"}[.] // "unknown"
             end

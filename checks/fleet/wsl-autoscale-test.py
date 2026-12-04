@@ -1,9 +1,13 @@
-import runpy
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+import json
 import os
 from pathlib import Path
+import runpy
+import subprocess
 import sys
-import unittest
 import tempfile
+import unittest
 from unittest.mock import patch
 
 module = runpy.run_path(sys.argv.pop())
@@ -143,6 +147,106 @@ class AutoscalerTest(unittest.TestCase):
             self.assertEqual(main(), 0)
             self.assertFalse(Path(directory, "armed").exists())
 
+
+class AutoscalerMainTest(unittest.TestCase):
+    def setUp(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"STATE_DIRECTORY": directory}))
+        self.stdout = self.enterContext(redirect_stdout(StringIO()))
+        self.stderr = self.enterContext(redirect_stderr(StringIO()))
+        self.main = module["main"]
+        self.state = Path(directory, "decision.json")
+        self.state.write_text(json.dumps({
+            "boot": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+            "last": 1080, "last_flip": 120, "pressure": 2, "idle_since": 900, "sampled_run": 7,
+        }))
+        self.state.with_name("armed").touch()
+        self.enterContext(patch.object(module["time"], "monotonic", return_value=1200))
+        self.run = self.enterContext(patch.object(subprocess, "run"))
+
+    def assert_status_waits(self, error):
+        original = json.loads(self.state.read_text())
+        self.run.side_effect = error
+        self.assertEqual(self.main(), 0)
+        self.assertEqual(self.stdout.getvalue(), "wsl unreachable; decision=wait\n")
+        self.assertEqual(self.stderr.getvalue(), "")
+        self.assertEqual([call.args[0][-1] for call in self.run.call_args_list], ["status"])
+        self.assertEqual(json.loads(self.state.read_text()), {
+            **original, "last": 1200, "pressure": 0, "idle_since": None,
+        })
+
+    def test_status_tcp_connect_timeout_waits_and_resets_observations(self):
+        self.assert_status_waits(subprocess.TimeoutExpired(
+            "ssh", 25, stderr=b"debug1: Connecting to wsl.fleet [fd00::1] port 22.\r\n",
+        ))
+
+    def test_status_connect_error_waits_and_resets_observations(self):
+        self.assert_status_waits(subprocess.CalledProcessError(
+            255, "ssh", stderr=(
+                "debug1: Connecting to wsl.fleet [fd00::1] port 22.\n"
+                "ssh: connect to host wsl.fleet port 22: No route to host\n"
+            ),
+        ))
+
+    def test_status_timeout_after_tcp_connect_fails(self):
+        self.run.side_effect = subprocess.TimeoutExpired(
+            "ssh", 25, stderr=(
+                b"debug1: Connecting to wsl.fleet [fd00::1] port 22.\r\n"
+                b"debug1: Connection established.\r\n"
+                b"debug1: Entering interactive session.\r\n"
+            ),
+        )
+        self.assertEqual(self.main(), 1)
+        self.assertNotIn("wsl unreachable", self.stdout.getvalue())
+
+    def test_status_timeout_without_connect_evidence_fails(self):
+        self.run.side_effect = subprocess.TimeoutExpired("ssh", 25)
+        self.assertEqual(self.main(), 1)
+        self.assertNotIn("wsl unreachable", self.stdout.getvalue())
+
+    def test_other_status_errors_are_failures(self):
+        for error in (
+            subprocess.CalledProcessError(255, "ssh", stderr="Host key verification failed.\n"),
+            subprocess.CalledProcessError(255, "ssh", stderr="wsl-ci-toggle@wsl.fleet: Permission denied (publickey).\n"),
+        ):
+            with self.subTest(error=error.stderr):
+                self.run.side_effect = error
+                self.assertEqual(self.main(), 1)
+                self.assertNotIn("wsl unreachable", self.stdout.getvalue())
+
+    def test_malformed_status_is_a_failure(self):
+        self.run.return_value = subprocess.CompletedProcess("ssh", 0, stdout="unexpected status")
+        self.assertEqual(self.main(), 1)
+        self.assertIn("WSL status is unavailable", self.stderr.getvalue())
+
+    def test_failed_on_toggle_is_a_failure_and_starts_cooldown(self):
+        self.run.side_effect = (
+            subprocess.CompletedProcess(
+                "ssh", 0, stdout="WSL burst off: 0 active slots; operator hold=no; configured slots=1",
+            ),
+            subprocess.TimeoutExpired("ssh", 900),
+        )
+        workflow = ".github/workflows/shared.yml"
+        responses = {
+            "runners?per_page=100": {"total_count": 4, "runners": [
+                {"name": f"ci-01-{i}-1", "status": "online", "labels": [{"name": "ci-shared"}], "busy": True}
+                for i in range(1, 5)
+            ]},
+            "runs?status=queued&per_page=100": {"total_count": 1, "workflow_runs": [
+                {"id": 8, "status": "queued", "event": "pull_request", "path": workflow},
+            ]},
+            "runs?status=in_progress&per_page=100": {"total_count": 0, "workflow_runs": []},
+            "runs/8/jobs?filter=latest&per_page=100": {"total_count": 1, "jobs": [
+                {"status": "queued", "labels": ["ci-shared"], "runner_group_id": 0, "runner_group_name": ""},
+            ]},
+        }
+        with patch.dict(self.main.__globals__, {
+            "api": responses.__getitem__, "workflow_catalog": lambda _checkout: {workflow: {"pull_request"}},
+        }):
+            self.assertEqual(self.main(), 1)
+        self.assertEqual([call.args[0][-1] for call in self.run.call_args_list], ["status", "on"])
+        self.assertNotIn("wsl unreachable", self.stdout.getvalue())
+        self.assertEqual(json.loads(self.state.read_text())["last_flip"], 1200)
 
 
 if __name__ == "__main__":

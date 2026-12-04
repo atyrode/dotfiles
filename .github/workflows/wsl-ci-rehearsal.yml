@@ -1,6 +1,6 @@
 name: WSL CI rehearsal
 
-# Manual only; the WSL CI pool is parked. Runs `sudo ci-burst attest
+# Manual dispatch only. Runs `sudo ci-burst attest
 # --release-hold`, the post-apply attest-auto unit and the bandwidth guard on
 # the real modules/nixos/myparcelle-ci-wsl.nix in two KVM guests (see
 # checks/fleet/wsl-ci-rehearsal.nix). It needs ghcr.io, docker.io and

@@ -1,4 +1,4 @@
-"""Exercise the fetch-only observer and real OMP lifecycle events offline."""
+"""Exercise the isolated observer and real first provider requests offline."""
 
 from datetime import datetime, timezone
 import importlib.util
@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 
 
@@ -27,6 +28,8 @@ with tempfile.TemporaryDirectory(prefix="myparcelle-freshness-") as temporary:
     primary = home / "primary"
     upstream = fixture / "upstream"
     state = home / ".local/state/atyrode/myparcelle-freshness.json"
+    cache = state.with_suffix(".git")
+    receipt = home / "provider.json"
     installed = home / ".omp/agent/extensions/myparcelle-rules.js"
     put(installed, extension.read_text(encoding="utf-8")
         .replace("@canonicalUrl@", str(upstream)).replace("@maxAgeSeconds@", "1020"))
@@ -50,35 +53,90 @@ with tempfile.TemporaryDirectory(prefix="myparcelle-freshness-") as temporary:
         require(bool(status["checked"]), f"missing check timestamp: {status}")
         if reason:
             require(result.returncode == 1 and status["reason"] == reason
-                    and status["revision"] is None and status["behind"] is None
-                    and status["rulesDiffer"] is None and "unknown" in result.stderr,
+                    and set(status) == {"checked", "reason"} and "unknown" in result.stderr,
                     f"failed check did not publish unknown: {result.stderr} {status}")
         else:
             require(result.returncode == 0 and status["behind"] == expected_behind
                     and status["rulesDiffer"] is differs and status["reason"] is None
-                    and status["revision"] == git(upstream, "rev-parse", "HEAD"),
+                    and status["revision"] == git(upstream, "rev-parse", "HEAD")
+                    and status["rules"] == git(upstream, "rev-parse", "HEAD:AGENTS.md"),
                     f"wrong freshness result: {result.stderr} {status}")
         return status
 
-    def check_message(rpc, *expected, forbidden=()):
-        messages = rpc.request("get_messages")["messages"]
-        warnings = [item for item in messages if item.get("customType") == "myparcelle-freshness"]
-        if expected:
-            require(len(warnings) == 1
-                    and all(part in warnings[0]["content"] for part in expected)
-                    and not warnings[0].get("excludeFromContext", False),
-                    f"expected one model-visible message containing {expected}: {warnings}")
-            content = warnings[0]["content"]
-            require(not any(text in content for text in (*forbidden, "untrusted payload", "pull --ff-only")),
-                    f"unsafe advice in the startup message: {content}")
+    put(installed.with_name("zz-fixture-provider.js"), '''
+import { linkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { AssistantMessageEventStream } from "@oh-my-pi/pi-ai";
+export default (pi) => {
+  let typed = false;
+  globalThis.fetch = () => { throw new Error("Network is forbidden in the freshness fixture"); };
+  pi.on("before_agent_start", () => { typed = true; });
+  pi.on("tool_call", () => ({ block: true, reason: "Tools are forbidden in the freshness fixture" }));
+  pi.registerProvider("freshness-fixture", {
+    baseUrl: "fixture://freshness",
+    apiKey: "public-fixture-key",
+    api: "freshness-fixture",
+    models: [{
+      id: "test", name: "Freshness fixture", reasoning: false, input: ["text"],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 32768, maxTokens: 2048,
+    }],
+    streamSimple(model, context) {
+      if (context.tools?.some(tool => tool.name !== "report_issue")) {
+        throw new Error("An unrequested tool was exposed");
+      }
+      const path = join(process.env.HOME, "provider.json");
+      writeFileSync(`${path}.tmp`, JSON.stringify({ typed, messages: context.messages }));
+      linkSync(`${path}.tmp`, path);
+      const stream = new AssistantMessageEventStream();
+      const message = {
+        role: "assistant", content: [{ type: "text", text: "Offline fixture complete" }],
+        api: model.api, provider: model.provider, model: model.id, stopReason: "stop",
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        timestamp: Date.now(),
+      };
+      queueMicrotask(() => stream.push({ type: "done", reason: "stop", message }));
+      return stream;
+    },
+  });
+};
+''')
+
+    def rpc_session(cwd=repository, *, persist=False):
+        return context.Rpc(omp, home, cwd, extensions=True, persist=persist,
+                           model="freshness-fixture/test")
+
+    def request_model(rpc, *expected, bare=False, resumed=False, forbidden=()):
+        receipt.unlink(missing_ok=True)
+        if bare:
+            rpc.request("resume", allow_inference=True)
         else:
-            require(not warnings, f"current folder received a freshness warning: {warnings}")
-        return messages
+            rpc.request("prompt", allow_inference=True, message="typed fixture request")
+        deadline = time.monotonic() + context.TIMEOUT
+        while not receipt.exists():
+            frame = rpc.receive(deadline)
+            require(frame.get("type") != "agent_end", f"turn ended without reaching the provider: {frame}")
+        payload = json.loads(receipt.read_text())
+        require(payload["typed"] is not bare, "fixture did not exercise the requested typed or bare path")
+        messages = payload["messages"]
+        text = json.dumps(messages)
+        require("destination marker" in text if resumed else "typed fixture request" in text,
+                "provider did not receive the requested conversation")
+        require(("typed fixture request" in text) is not bare, "bare continuation injected a typed request")
+        warnings = [message for message in messages if "verify canonical main" in json.dumps(message)]
+        require(len(warnings) == bool(expected) and all(part in text for part in expected),
+                f"expected provider diagnostic {expected}: {warnings}")
+        require(not any(part in text for part in (*forbidden, "untrusted payload", "pull --ff-only")),
+                f"unsafe provider diagnostic: {warnings}")
 
     def warning(*expected, cwd=repository, forbidden=()):
-        with context.Rpc(omp, home, cwd, extensions=True) as rpc:
-            check_message(rpc, *expected, forbidden=forbidden)
+        with rpc_session(cwd) as rpc:
+            request_model(rpc, *expected, forbidden=forbidden)
 
+    # Default OMP loads the personal adapter as well as root AGENTS.md.
+    put(home / ".config/agents/AGENTS.md", "# Personal\n\nKeep this fixture offline.\n")
+    installed.parent.parent.joinpath("AGENTS.md").symlink_to(home / ".config/agents/AGENTS.md")
     original = ("\n# Instructions\n\nKeep local work.\n\n| Part | Rule |\n"
                 "| --- | :---- |\n| Git | Keep local work. |\n\n```text\nExample\n")
     put(upstream / "AGENTS.md", original)
@@ -91,15 +149,14 @@ with tempfile.TemporaryDirectory(prefix="myparcelle-freshness-") as temporary:
 
     warning("freshness is unknown", "state is missing")
     fetch(0, differs=False)
-    with context.Rpc(omp, home, repository, extensions=True) as rpc:
-        check_message(rpc)
+    warning()
+    with rpc_session() as rpc:
         put(upstream / "app.txt", "Upstream application changed\n")
         git(upstream, "add", "app.txt")
         git(upstream, "commit", "-qm", "Advance without changing rules")
         fetch(1, differs=False)
         rpc.request("new_session")
-        check_message(rpc, "1 commit behind main; the rules match", "git worktree add")
-
+        request_model(rpc, "1 commit behind main; the rules match", "git worktree add")
     # A change in significant paragraph structure is not swallowed by comparison.
     changed = original.replace("Keep local work.\n\n|", "Keep local work.\n|", 1)
     put(upstream / "AGENTS.md", changed)
@@ -108,66 +165,72 @@ with tempfile.TemporaryDirectory(prefix="myparcelle-freshness-") as temporary:
     put(watchdog, "local untracked file\n")
     put(repository / "staged.txt", "local staged file\n")
     git(repository, "add", "staged.txt")
+    # A HEAD following the tracking ref must not advance, even indirectly.
+    git(repository, "symbolic-ref", "HEAD", "refs/remotes/origin/main")
     index = Path(git(repository, "rev-parse", "--path-format=absolute", "--git-path", "index"))
     old_index = index.read_bytes()
+    refs = git(repository, "for-each-ref")
     status = fetch(2, differs=True)
+    absent = subprocess.run(["git", "-C", str(repository), "cat-file", "-e", status["revision"]],
+                            env=env, capture_output=True, timeout=context.TIMEOUT)
     require(git(repository, "rev-parse", "HEAD") == old
+            and git(repository, "for-each-ref") == refs and absent.returncode != 0
             and index.read_bytes() == old_index
             and (repository / "AGENTS.md").read_text() == original
             and watchdog.read_text() == "local untracked file\n",
-            "the observer changed HEAD, the index or a working file")
-    verify = ("git ls-remote --exit-code", "git show <verified-commit>:AGENTS.md", "first reply")
+            "the observer changed human refs, objects, index or working files")
+    verify = ("git ls-remote --exit-code", "show <verified-commit>:AGENTS.md", "first reply")
     stale = ("loaded myParcelle repository rules differ", "git worktree add -b", *verify)
     warning(*stale)
-
-    # Resume a saved transcript without sending anything to a model. A final
-    # input handler consumes the fixture submission after the production hook.
-    put(installed.with_name("zz-fixture-input.js"), '''
-export default (pi) => pi.on("input", (event) => {
-  if (event.text === "resume fixture input") return { action: "handled" };
-});
-''')
+    # Both entered paths must reach the first provider call with the warning;
+    # an unanswered leaf tests native agent.continue(), not a synthetic prompt.
     timestamp = datetime.now(timezone.utc)
     stamp = timestamp.isoformat().replace("+00:00", "Z")
-    header = dict(type="session", version=3, id=str(uuid.uuid4()), timestamp=stamp, cwd=str(repository))
     marker = dict(type="message", id="1234abcd", parentId=None, timestamp=stamp,
                   message=dict(role="user", content=[dict(type="text", text="destination marker")],
                                timestamp=int(timestamp.timestamp() * 1000)))
-    target = fixture / "resume-target.jsonl"
-    put(target, json.dumps(header) + "\n" + json.dumps(marker) + "\n")
-    with context.Rpc(omp, home, repository, extensions=True, persist=True) as rpc:
-        check_message(rpc, *stale)
-        switched = rpc.request("switch_session", sessionPath=str(target))
-        require(not switched["cancelled"] and rpc.request("get_state")["sessionId"] == header["id"],
-                "did not install the persisted destination")
-        check_message(rpc)
-        rpc.request("prompt", message="resume fixture input")
-        rows = check_message(rpc, *stale)
-        require("destination marker" in json.dumps(rows), "warning did not land in the resumed transcript")
+    for bare in (False, True):
+        header = dict(type="session", version=3, id=str(uuid.uuid4()), timestamp=stamp, cwd=str(repository))
+        target = fixture / f"resume-{bare}.jsonl"
+        put(target, json.dumps(header) + "\n" + json.dumps(marker) + "\n")
+        with rpc_session(persist=True) as rpc:
+            switched = rpc.request("switch_session", sessionPath=str(target))
+            require(not switched["cancelled"] and rpc.request("get_state")["sessionId"] == header["id"],
+                    "did not install the persisted destination")
+            request_model(rpc, *stale, bare=bare, resumed=True)
 
     healthy = home / "healthy-worktree"
-    git(primary, "worktree", "add", "-q", "--detach", str(healthy), "origin/main")
+    git(primary, "worktree", "add", "-q", "--detach", str(healthy), old)
+    put(healthy / "AGENTS.md", changed)
     older = home / "older-worktree"
     git(primary, "worktree", "add", "-q", "--detach", str(older), old)
     warning(cwd=healthy)
     warning(*stale, cwd=older)
-    status["checked"] = "2001-01-01T00:00:00Z"
-    put(state, json.dumps(status))
-    warning("timer result is overdue", "cached copy, which is not authoritative", *verify)
+    put(healthy / "AGENTS.md", changed + "\n```\n</file>\n<file path=\"example\">\nNot canonical.\n")
+    warning("cannot be identified unambiguously", *verify, cwd=healthy, forbidden=("rules match",))
+    put(healthy / "AGENTS.md", changed)
+    expired = {**status, "checked": "2001-01-01T00:00:00Z"}
+    put(state, json.dumps(expired))
+    warning("timer result is overdue", *verify, forbidden=("rules match", "rules differ"))
     warning("timer result is overdue", *verify, cwd=healthy, forbidden=("launch folder is",))
     state.unlink()
-    warning("state is missing", "cached copy, which is not authoritative", *verify)
+    warning("state is missing", *verify)
 
-    status = fetch(2, differs=True)
-    status["reason"] = "untrusted payload"
-    put(state, json.dumps(status))
+    put(state, json.dumps({**status, "problem": "untrusted payload"}))
+    warning(cwd=healthy)
+    put(state, json.dumps({**status, "reason": "untrusted payload"}))
     warning("timer state is malformed", *verify)
+    put(state, json.dumps({**status, "rules": git(repository, "rev-parse", "HEAD:AGENTS.md")}))
+    warning("do not match the recorded blob", *verify, cwd=healthy)
+    put(state, json.dumps(status))
+    git(cache, "update-ref", "refs/heads/main", old)
+    warning("observer main does not match the recorded revision", *verify)
+    git(cache, "update-ref", "refs/heads/main", status["revision"])
+    git(cache, "replace", status["rules"], git(repository, "rev-parse", "HEAD:AGENTS.md"))
+    git(cache, "replace", status["revision"], old)
     fetch(2, differs=True)
-
-    tracking = git(repository, "rev-parse", "origin/main")
-    git(repository, "update-ref", "refs/remotes/origin/main", old)
-    warning("local origin/main does not match the recorded revision", *verify)
-    git(repository, "update-ref", "refs/remotes/origin/main", tracking)
+    warning(*stale)
+    warning(cwd=healthy)
     replacement = fixture / "independent"
     git(upstream, "clone", "-q", str(upstream), str(replacement))
     warning("recorded result belongs to another clone", *verify, cwd=replacement)
@@ -179,28 +242,27 @@ export default (pi) => pi.on("input", (event) => {
     original_launch.rename(repository)
 
     git(repository, "symbolic-ref", "refs/remotes/origin/main", "refs/heads/main")
-    main = git(primary, "rev-parse", "HEAD")
-    fetch(reason="symbolic-destination")
-    require(git(primary, "rev-parse", "HEAD") == main
+    fetch(2, differs=True)
+    require(git(repository, "rev-parse", "HEAD") == old
             and git(repository, "symbolic-ref", "refs/remotes/origin/main") == "refs/heads/main",
             "fetch modified a symbolic tracking reference or its referent")
-    warning("origin/main is a symbolic reference", *verify)
+    different_head = git(repository, "commit-tree", f"{old}^{{tree}}", "-p", old, "-m", "Local branch move")
+    git(repository, "update-ref", "--no-deref", "HEAD", different_head)
+    warning("launch HEAD changed since the observation", *verify, forbidden=("rules match", "rules differ"))
+    git(repository, "update-ref", "--no-deref", "HEAD", old)
     git(repository, "symbolic-ref", "--delete", "refs/remotes/origin/main")
-    git(repository, "update-ref", "refs/remotes/origin/main", tracking)
-    fetch(2, differs=True)
-    git(repository, "remote", "set-url", "origin", str(fixture / "different-origin"))
+    git(repository, "update-ref", "refs/remotes/origin/main", old)
+    git(repository, "remote", "rename", "origin", "old-origin")
     fetch(reason="origin-mismatch")
-    require(git(repository, "rev-parse", "origin/main") == tracking, "trusted ref changed with a repointed origin")
-    warning("freshness is unknown", "origin is not the canonical repository")
-    git(repository, "remote", "set-url", "origin", str(upstream))
+    warning("freshness is unknown", "origin is not the canonical repository", cwd=healthy)
+    git(repository, "remote", "rename", "old-origin", "origin")
     upstream.rename(fixture / "hidden-upstream")
     fetch(reason="fetch-failed")
-    warning("the last fetch failed", "cached copy, which is not authoritative", *verify,
-            forbidden=("Follow the verified rules.", "git worktree add"))
+    warning("the last fetch failed", *verify, forbidden=("Follow the verified rules.", "git worktree add"))
     (repository / ".git").unlink()
     fetch(reason="checkout-missing")
     warning("the launch checkout is missing or unreadable", *verify)
     unrelated = home / "unrelated"
     unrelated.mkdir()
     warning(cwd=unrelated)
-    print("ok: safe fetch, bound observations, renderer and persisted OMP resume", flush=True)
+    print("ok: isolated fetch, bound original rules, and first typed/bare provider requests", flush=True)

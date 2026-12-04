@@ -107,7 +107,8 @@ def clean_environment(home, config_home=None):
 
 class Rpc:
     def __init__(self, executable, home, cwd, *, profile=None, agent_dir=None,
-                 legacy_user_adapters=False, config_home=None, extensions=False, persist=False):
+                 legacy_user_adapters=False, config_home=None, extensions=False, persist=False,
+                 model="openai/gpt-4.1"):
         self.executable = executable
         self.home = Path(home)
         self.cwd = Path(cwd)
@@ -117,6 +118,7 @@ class Rpc:
         self.config_home = config_home
         self.extensions = extensions
         self.persist = persist
+        self.model = model
         self.process = None
         self.selector = selectors.DefaultSelector()
         self.buffer = bytearray()
@@ -148,10 +150,12 @@ class Rpc:
             }))
             args = [str(self.executable), "--mode", "rpc",
                     "--no-lsp", "--no-title", "--no-skills", "--no-rules",
-                    "--model", "openai/gpt-4.1", "--config", str(config), "--cwd", str(self.cwd)]
+                    "--model", self.model, "--config", str(config), "--cwd", str(self.cwd)]
             if not self.persist:
                 args.append("--no-session")
-            args.extend(["--tools", "read"] if self.extensions else ["--no-tools", "--no-extensions"])
+            # --no-tools also disables extensions. Request no optional tools
+            # while retaining native extension discovery.
+            args.extend(["--tools=,"] if self.extensions else ["--no-tools", "--no-extensions"])
             if self.profile:
                 args.extend(["--profile", self.profile])
             self.process = subprocess.Popen(args, cwd=self.cwd, env=environment,
@@ -214,7 +218,7 @@ class Rpc:
         require(isinstance(result, dict), "invalid reassembled RPC frame")
         return result
 
-    def request(self, command, **fields):
+    def request(self, command, *, allow_inference=False, **fields):
         self.counter += 1
         request_id = f"context-{self.counter}"
         self.process.stdin.write((json.dumps({"id": request_id, "type": command, **fields}) + "\n").encode())
@@ -224,8 +228,8 @@ class Rpc:
             frame = self.receive(deadline)
             kind = frame.get("type")
             custom_start = self.extensions and frame.get("message", {}).get("role") == "custom"
-            require(kind not in ("agent_start", "rpc_frame_error")
-                    and (kind != "message_start" or custom_start),
+            require(kind != "rpc_frame_error" and (allow_inference or
+                    (kind != "agent_start" and (kind != "message_start" or custom_start))),
                     f"unexpected inference or RPC transport error: {kind}")
             if frame.get("id") != request_id:
                 continue

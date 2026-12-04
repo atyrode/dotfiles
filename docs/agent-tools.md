@@ -195,24 +195,25 @@ stale or corrupt startup files without changing them.
 ### myParcelle startup freshness on dev-01
 
 The operator's user timer `atyrode-myparcelle-fetch.timer` uses the same
-15-minute interval as the quota-guard sync. It verifies the configured origin
-against the canonical URL, fetches its objects, and publishes only a direct
-`origin/main` ref. A symbolic tracking ref is refused. It never updates the
-working tree, index or HEAD of `~/myParcelle`.
-The shallow quota-guard cache does not provide the history for this check.
+15-minute interval as the quota-guard sync. It checks the configured origin
+and fetches canonical main into its own bare repository beside the state file.
+It never fetches objects into, or writes refs, the index or files in,
+`~/myParcelle` or any linked worktree.
 
 `systemctl --user status atyrode-myparcelle-fetch.service` shows the behind
-count and whether `AGENTS.md` differs, or why the check was unable to run.
-The last result, including the timestamp and fetched revision, is in
-`${XDG_STATE_HOME:-$HOME/.local/state}/atyrode/myparcelle-freshness.json`.
-OMP compares its loaded rules with the observed revision on startup, in-app
-new sessions and the first input after a resume. A mismatch tells the agent
-to verify upstream, use its rules and advise the operator to start in a fresh
-worktree without changing the launch folder. A missing, invalid, overdue or
-unmatched observation is unknown, not permission to use cached rules.
-Linked worktrees share the observation, not the launch folder's behind
-notice. Independent clones must verify upstream themselves. The personal
-policy still verifies upstream even if an OMP path does not run the extension.
+count and whether committed `AGENTS.md` differs, or why the check was unable
+to run. The timestamped record, including the observed commit and rules blob,
+is in `${XDG_STATE_HOME:-$HOME/.local/state}/atyrode/myparcelle-freshness.json`.
+OMP checks the loaded prompt before the first model request of each run,
+including on typed or bare continuation of a saved session. A mismatch tells
+the agent to verify and follow upstream, report it in its first reply and use
+a fresh worktree. Missing, invalid, overdue or unmatched observations, and
+prompt layouts whose document boundaries cannot be verified, give an unknown
+verdict instead. No diagnostic is added to a healthy request.
+
+Linked worktrees share the observation, not the launch folder’s behind notice.
+Independent clones must verify upstream themselves. Personal policy still
+applies when OMP does not load the extension.
 
 ## Instruction authoring and distribution
 

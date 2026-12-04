@@ -383,14 +383,16 @@ Each runner gets `GATE_CORES=3` so four concurrent jobs size their workers for t
 12 vCPUs together, not 12 each. Runner containers have no memory limit of their own
 (the application under test reads its cgroup limit and refuses heavy work near it);
 the account's 29 GiB slice bounds them together (four browser jobs are about 23 GiB).
-A fifth runner (slot 5) carries only `ci-01-light`: no engine, 0.5 CPU, 1 GiB, taking
-only the tiny jobs a workflow routes to it, so they do not queue behind heavy ones.
-The labels distinguish capacity, not privilege. The count and budget are a
-starting point to tune. Each slot runs one job in a fresh runner and
-Docker-in-Docker engine, on its own network, with no writable state that
-another job can mount. Jobs use GitHub's ref-scoped cache, not a persistent
-browser-build directory on the host. Fresh engines pull through the public
-registry mirror, not one shared on this host.
+Light slots 5 and 6 carry `ci-01-light` and `ci-01-host`, not `ci-01`.
+Each takes only jobs routed to those labels, with no inner engine or Docker
+socket, and is capped at 0.5 CPU and 1 GiB. Both share the same 11-core,
+29 GiB account limit with slots 1–4; the caps do not reserve CPU or memory
+for either light slot. The labels distinguish capacity, not privilege.
+Each slot runs one job in a fresh container on its own bridge, with no
+workspace another job can mount. Engine-backed slots also start a fresh
+Docker-in-Docker engine, which pulls through the public registry mirror.
+Jobs use GitHub's ref-scoped cache, not a persistent browser-build directory
+on the host.
 Jobs reach the public internet only: private ranges, link-local and the host's
 own addresses are refused for the CI account. The registration token is the
 root-only Clan var `myparcelle-ci-github-token`. A slot persists a lease

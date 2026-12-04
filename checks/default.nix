@@ -388,6 +388,10 @@ let
         zones = canonicalNixosConfigs.dev-01.config.atyrode.caddy.onDemandAsk;
       };
     };
+    ci-01-light-runners = import ./fleet/ci-01-light-runners.nix {
+      inherit lib pkgs;
+      inherit (canonicalNixosConfigs.ci-01) config;
+    };
     myparcelle-preview = import ./fleet/myparcelle-preview.nix {
       inherit pkgs;
     };

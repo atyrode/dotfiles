@@ -7,7 +7,7 @@
 #   user       `myparcelle-ci`, a system account with its own home under
 #              /var/lib and its own rootless Docker engine; no wheel, no
 #              docker group, no SSH login, no access to /home.
-#   isolation  every job runs in a fresh pair of containers in that engine: a
+#   isolation  engine-backed jobs each run in a fresh pair of containers:
 #              privileged `docker:dind` sibling (the job's own engine, for
 #              `services:`, buildx and compose, with its own /var/lib/docker
 #              volume) and the myParcelle runner image sharing its network
@@ -27,11 +27,10 @@
 #              `self-hosted linux x64 ci-01 ci-01-heavy ci-01-small ci-shared ci-01-host`.
 #              PR and merge-group jobs can use any available slot. Labels
 #              select capacity, never privilege. Names are `ci-01-<slot>-<epoch>`.
-#              A fifth runner (slot 5) carries
-#              `self-hosted linux x64 ci-01-light ci-01-host`: capped at 0.5 CPU and
-#              1 GiB, no engine, for the tiny jobs that would otherwise queue
-#              behind four heavy ones. It has no `ci-01` label, so no gate or
-#              heavy route reaches it.
+#              Slots 5–6 carry `self-hosted linux x64 ci-01-light ci-01-host`.
+#              Each runs a single container capped at 0.5 CPU and 1 GiB,
+#              with no inner engine or socket. They have no `ci-01` label,
+#              so no gate or heavy route reaches them.
 #   compare    slots 1 and 2 also carry `ci-compare`. The advisory visual compare
 #              of myParcelle requests it (repository variable CI_RUNS_ON_COMPARE,
 #              set by `bun run ci:compare-route -- on` once both slots list the
@@ -109,14 +108,13 @@ let
   # its parallelism to (4 slots x 3 = the 12 vCPUs).
   engineMemory = "2560m";
   gateCores = 3;
-  slotNumbers = lib.range 1 lightSlot;
+  slotNumbers = lib.range 1 4 ++ lightSlots;
 
-  # The fifth runner takes only the tiny jobs (typecheck aggregates, report
-  # jobs, push-scope, queue hygiene) so they never queue behind four heavy
-  # ones. Its labels exclude `ci-01`, so no gate or heavy route can reach it;
-  # a workflow opts in with `ci-01-light`. No engine: those jobs run no
-  # containers.
-  lightSlot = 5;
+  # Tiny jobs opt in with `ci-01-light` and run no containers of their own.
+  lightSlots = [
+    5
+    6
+  ];
   lightLabels = [
     "self-hosted"
     "linux"
@@ -271,10 +269,11 @@ let
     runtimeInputs = [ docker ];
     text = ''
       slot=$1
+      network=$2
       name=myparcelle-ci-runner-$slot
       IFS= read -r ACTIONS_RUNNER_INPUT_JITCONFIG
       export ACTIONS_RUNNER_INPUT_JITCONFIG
-      docker run --rm --name "$name" --user 1001:1001 \
+      docker run --rm --name "$name" --network "$network" --user 1001:1001 \
         --memory=${lightMemory} --memory-swap=${lightMemory} --cpus=${lightCpus} \
         --env HOME=/home/runner --env ACTIONS_RUNNER_INPUT_JITCONFIG \
         --volume "$name-work:/home/runner/_work" \
@@ -482,6 +481,9 @@ in
     // lib.listToAttrs (
       map (
         slot:
+        let
+          isLight = builtins.elem slot lightSlots;
+        in
         lib.nameValuePair "myparcelle-ci-runner-${toString slot}" {
           description = "myParcelle CI runner ci-01-${toString slot} (one job, then re-registers)";
           after = [
@@ -516,12 +518,12 @@ in
               "${asCI} ${lib.getExe prepare} ${slotNetwork slot}"
               "${lib.getExe reserveSlot} ${toString slot}"
               "${lib.getExe mintRunner} ${toString slot} ${
-                lib.escapeShellArg (builtins.toJSON (if slot == lightSlot then lightLabels else slotLabels slot))
+                lib.escapeShellArg (builtins.toJSON (if isLight then lightLabels else slotLabels slot))
               }"
             ];
             ExecStart =
-              if slot == lightSlot then
-                "${lib.getExe startLightJob} ${toString slot}"
+              if isLight then
+                "${lib.getExe startLightJob} ${toString slot} ${slotNetwork slot}"
               else
                 "${lib.getExe startJob} ${toString slot} ${engineMemory} ${slotNetwork slot}";
             ExecStopPost = "${lib.getExe stopJob} ${toString slot}";

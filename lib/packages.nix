@@ -23,6 +23,7 @@ let
   # Each name corresponds to a reviewed package in a selected capability.
   # Homebrew casks are governed independently by the nix-darwin module.
   allowedUnfreePackages = [
+    "agy"
     "chatgpt"
     "claude-code"
     "obsidian"
@@ -49,6 +50,7 @@ let
     in
     lib.composeManyExtensions [
       (final: _previous: {
+        agy = final.callPackage ../pkgs/agy { };
         atyrode-preview = final.callPackage ../pkgs/atyrode-preview { };
         # Repository-owned on every platform: upstream releases outpace
         # nixpkgs, which also cannot build codex on aarch64-darwin.

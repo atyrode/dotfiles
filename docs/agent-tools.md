@@ -15,7 +15,11 @@ Dotfiles owns deployment and the operator's authored configuration:
   `~/.config/agents/AGENTS.md`) with minimal generation provenance, not a
   machine inventory; Home Manager links the default OMP user path and optional
   Claude/Codex adapters to it (see [Instruction architecture](#instruction-architecture));
-- Claude Code's user-scope `~/.claude/settings.json` permission rules; and
+- Claude Code's user-scope `~/.claude/settings.json` permission rules;
+- the pinned Antigravity CLI (`agy`) package and its declared baseline in
+  `~/.gemini/antigravity-cli/settings.json` (merged by key during activation,
+  preserving CLI-owned keys such as `trustedWorkspaces`, `model`, and `gcp`);
+  and
 - mise itself, with no globally declared mise tools.
 
 OMP owns execution: role resolution, retries, live credential selection,
@@ -644,7 +648,8 @@ pins; a newer upstream release replaces the branch with a fresh bump.
 A manual OMP bump is `ci/update-pins.sh omp`, or the same file edited by hand
 to a specific release: the four asset hashes and the version are the whole
 pin. Bumps consume upstream `can1357/oh-my-pi` releases directly; there is no
-fork.
+fork. `ci/update-pins.sh agy` refreshes `pkgs/agy/default.nix` from the
+official Antigravity CLI release manifests.
 
 Claude Code uses the locked nixpkgs installer and wrapper with a
 [repository-owned release manifest](../lib/packages.nix). For a targeted bump,

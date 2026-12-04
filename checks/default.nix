@@ -265,6 +265,20 @@ let
   # .github/workflows/nix.yml) so a drifting ci/ci.json fails
   # evaluation instead of silently desynchronizing.
   checksForSystem = {
+    agy = import ./omp/agy.nix {
+      inherit lib pkgs;
+      homeConfigs =
+        lib.filterAttrs (
+          name: _config: builtins.elem "agent-tools" hosts.${name}.capabilities
+        ) systemHomeConfigs
+        // lib.optionalAttrs isLinux {
+          portable = mkPortableHomeConfiguration {
+            profileName = "development-${system}";
+            username = "agy-check";
+            homeDirectory = "/home/agy-check";
+          };
+        };
+    };
     bun-fd-ownership = import ./atyrode/bun.nix { inherit pkgs; };
     omp-auth-broker = import ./omp/omp-auth-broker.nix { inherit lib pkgs; };
     omp-stack = import ./omp/omp-stack.nix { inherit lib pkgs; };

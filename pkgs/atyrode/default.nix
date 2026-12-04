@@ -1,6 +1,7 @@
 {
   age,
   age-plugin-se,
+  agy,
   atyrode-preview,
   bubblewrap,
   callPackage,
@@ -161,6 +162,19 @@ let
           "home"
           "darwin"
           "os"
+        ];
+      }
+      {
+        name = "Antigravity CLI";
+        command = "agy";
+        capability = "agent-tools";
+        version = lib.getVersion agy;
+        versionOwner = "repository package derivation";
+        mutableState = "~/.gemini/antigravity-cli";
+        launchModes = [
+          "interactive"
+          "print"
+          "acp"
         ];
       }
       {

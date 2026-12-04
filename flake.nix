@@ -174,6 +174,7 @@
         in
         {
           inherit (pkgs)
+            agy
             atyrode
             atyrode-preview
             codex

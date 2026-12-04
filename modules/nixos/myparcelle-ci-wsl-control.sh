@@ -768,6 +768,14 @@ turn_on() (
   control_lock
   exclude_activation
   seq=$(cut_seq)
+  if [[ $mode == restore ]]; then
+    hold_lock
+    if [[ -f $hold || -z ${2:-} || $(marker_field holdid) != "$2" ]]; then
+      hold_unlock
+      return 3
+    fi
+    hold_unlock
+  fi
   if [[ -f $hold ]]; then
     [[ $mode != resume ]] || return 0
     fail 'operator hold is set; release it from the local console'
@@ -795,7 +803,10 @@ turn_on() (
   if [[ $mode == restore ]]; then
     [[ -n $2 && $(marker_field holdid) == "$2" ]] || return 3
   fi
-  [[ ! -f $hold ]] || fail 'operator hold was set during startup'
+  if [[ -f $hold ]]; then
+    [[ $mode != restore ]] || return 3
+    fail 'operator hold was set during startup'
+  fi
   touch "$activation_inhibit" || fail 'cannot set the WSL apply interlock'
   printf '%s\n' "$count" >"$state/on" || fail 'could not save the slot count'
   if [[ $mode != resume ]]; then rm -f -- "$apply_marker"; fi

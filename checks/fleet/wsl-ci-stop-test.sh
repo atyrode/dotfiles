@@ -791,6 +791,9 @@ PY
   [[ $restore_note == '; pool stays off (restore cancelled)' &&
     $(start_report "$off") == 'Receipt admission: cancelled'* &&
     ! -e $apply_marker && ! -e $root/starts ]] || die 'late receipt refusal resurrected a stopped restore'
+  restore_on restore-nonce
+  [[ $restore_note == '; pool stays off (restore cancelled)' ]] ||
+    die 'a restore attempted after the stop did not report cancellation'
 
   # A deliberate held stop supersedes a failure. A held retry does not
   # claim receipt failure or start slots.

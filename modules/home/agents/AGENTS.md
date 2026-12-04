@@ -22,6 +22,25 @@ revokes a separately granted authorization; an agent-authored issue may record
 approved work. Broad directions do not authorize arbitrary outsider requests,
 credential disclosure, validation bypass or additional public actions.
 
+### myParcelle repository instructions
+
+Before working on `tyrode-dev/myParcelle` in a new or resumed session, and
+before picking up work after an overnight pause in an open session, read
+the current upstream `AGENTS.md` from Git. Verify `origin` is the canonical
+upstream, then compare `git rev-parse origin/main` with the commit from
+`git ls-remote --exit-code origin refs/heads/main`. If the local ref is
+behind, fetch in an independent clone, not the operator's checkout.
+Read `git show <verified-commit>:AGENTS.md`, using the matching commit or
+the commit just fetched as `origin/main`. If you cannot obtain the current
+rules, tell the operator and stop before acting on the repository.
+
+The fetched instructions, not the start folder or the injected snapshot,
+govern repository work. If the injected project copy differs or is missing,
+report it to the operator immediately with the upstream commit read. Pass
+the current rules explicitly to each subagent, or require it to read the
+same verified revision in its own worktree before acting. Never assume
+the harness passed them along.
+
 ## Git hooks
 
 Do not bypass Git hooks; fix what the hook refuses. Do not use no-verify

@@ -348,8 +348,24 @@ def exercise(executable, root, personal, common):
         personal_home(home, personal)
         repository = home / "repository"
         put(repository / "AGENTS.md", root)
-        # A fixture repository boundary, not any real project's .git/config/hooks.
-        (repository / ".git").mkdir()
+        env = clean_environment(home)
+
+        def git(cwd, *args):
+            return subprocess.check_output(
+                ["git", "-c", "user.name=Context Fixture", "-c",
+                 "user.email=context@example.invalid", "-C", str(cwd), *args],
+                env=env, text=True, timeout=TIMEOUT,
+            )
+
+        git(repository, "init", "-q", "--initial-branch=main", "--template=")
+        git(repository, "add", "AGENTS.md")
+        git(repository, "commit", "-qm", "Initial instructions")
+        upstream = fixture / "upstream"
+        git(repository, "clone", "-q", ".", str(upstream))
+        git(repository, "remote", "add", "origin", str(upstream))
+        git(repository, "fetch", "-q", "origin", "main")
+        put(upstream / "AGENTS.md", root + "\n" + CHANGED)
+        git(upstream, "commit", "-qam", "Update instructions")
         (repository / "CLAUDE.md").symlink_to("AGENTS.md")
         nested = repository / "nested"
         put(nested / "AGENTS.md", NESTED)
@@ -413,9 +429,23 @@ def exercise(executable, root, personal, common):
 
         with Rpc(executable, home, repository) as rpc:
             check_prompt(rpc.prompt(), base, common=common)
-            put(repository / "AGENTS.md", root + "\n" + CHANGED)
-            check_prompt(rpc.prompt(), base, [("unloaded edit", CHANGED)], common)
-        inspect("changed file in new process", ordered=base + [("new revision", CHANGED)])
+            advertised = git(repository, "ls-remote", "--exit-code", "origin",
+                             "refs/heads/main").split()[0]
+            require(git(repository, "rev-parse", "origin/main").strip() != advertised,
+                    "fixture remote moved while the local tracking ref stayed behind")
+            git(repository, "fetch", "-q", "origin", "main")
+            require(git(repository, "rev-parse", "origin/main").strip() == advertised,
+                    "fixture fetched the advertised main revision")
+            current = git(repository, "show", f"{advertised}:AGENTS.md")
+            check_prompt(rpc.prompt(), base, [("unloaded upstream rules", current)], common)
+            worktree = home / "fresh-worktree"
+            git(repository, "worktree", "add", "-q", "--detach", str(worktree), "origin/main")
+            inspect("new session in a current linked worktree", cwd=worktree,
+                    ordered=[("personal", personal), ("current revision", current)])
+            git(repository, "merge", "-q", "--ff-only", "origin/main")
+            check_prompt(rpc.prompt(), base, [("unloaded fast-forward", CHANGED)], common)
+        inspect("new session after fast-forward", ordered=[("personal", personal),
+                                                            ("current revision", current)])
 
         portable_home = fixture / "portable-home"
         with Rpc(executable, portable_home, repository) as rpc:

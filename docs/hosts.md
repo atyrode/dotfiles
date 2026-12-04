@@ -388,9 +388,9 @@ Each takes only jobs routed to those labels, with no inner engine or Docker
 socket, and is capped at 0.5 CPU and 1 GiB. Both share the same 11-core,
 29 GiB account limit with slots 1–4; the caps do not reserve CPU or memory
 for either light slot. The labels distinguish capacity, not privilege.
-Each slot runs one job in a fresh container with no workspace another job
-can mount. Engine-backed slots also start a fresh Docker-in-Docker engine
-on their own network; those engines pull through the public registry mirror.
+Each slot runs one job in a fresh container on its own bridge, with no
+workspace another job can mount. Engine-backed slots also start a fresh
+Docker-in-Docker engine, which pulls through the public registry mirror.
 Jobs use GitHub's ref-scoped cache, not a persistent browser-build directory
 on the host.
 Jobs reach the public internet only: private ranges, link-local and the host's

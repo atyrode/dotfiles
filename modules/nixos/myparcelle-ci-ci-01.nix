@@ -269,10 +269,11 @@ let
     runtimeInputs = [ docker ];
     text = ''
       slot=$1
+      network=$2
       name=myparcelle-ci-runner-$slot
       IFS= read -r ACTIONS_RUNNER_INPUT_JITCONFIG
       export ACTIONS_RUNNER_INPUT_JITCONFIG
-      docker run --rm --name "$name" --user 1001:1001 \
+      docker run --rm --name "$name" --network "$network" --user 1001:1001 \
         --memory=${lightMemory} --memory-swap=${lightMemory} --cpus=${lightCpus} \
         --env HOME=/home/runner --env ACTIONS_RUNNER_INPUT_JITCONFIG \
         --volume "$name-work:/home/runner/_work" \
@@ -522,7 +523,7 @@ in
             ];
             ExecStart =
               if isLight then
-                "${lib.getExe startLightJob} ${toString slot}"
+                "${lib.getExe startLightJob} ${toString slot} ${slotNetwork slot}"
               else
                 "${lib.getExe startJob} ${toString slot} ${engineMemory} ${slotNetwork slot}";
             ExecStopPost = "${lib.getExe stopJob} ${toString slot}";

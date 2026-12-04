@@ -32,10 +32,29 @@ with tempfile.TemporaryDirectory(prefix="myparcelle-freshness-") as temporary:
     state.parent.mkdir(parents=True, mode=0o700)
     cache = home / ".local/state/atyrode/myparcelle-freshness.git"
     receipt = home / "provider.json"
+    service_receipt = home / "service-result"
     installed = home / ".omp/agent/extensions/myparcelle-rules.js"
-    put(installed, extension.read_text(encoding="utf-8")
+    put(installed.parent.parent / "myparcelle-rule-module.js", extension.read_text(encoding="utf-8")
         .replace("@canonicalUrl@", str(upstream)).replace("@maxAgeSeconds@", "1020")
         .replace("@observerGit@", str(cache)).replace("@observationDir@", "atyrode-myparcelle"))
+    # Supply the isolated manager's service result at the existing extension
+    # exec boundary. Git probes, OMP lifecycle and provider are still real.
+    put(installed, '''
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import guard from "../myparcelle-rule-module.js";
+export default (pi) => guard({
+  on: pi.on.bind(pi),
+  async exec(command, args, options) {
+    if (command !== "systemctl") return pi.exec(command, args, options);
+    if (!args.includes("--user") || !args.includes("show") || !args.includes("atyrode-myparcelle-fetch.service")) {
+      throw new Error("Not the read-only user service status probe");
+    }
+    return readFile(join(process.env.HOME, "service-result"), "utf8")
+      .then(stdout => ({ code: 0, stdout }), () => ({ code: 1, stdout: "" }));
+  },
+});
+''')
     env = context.clean_environment(home)
     for program in ("jq", "timeout", "find"):
         env["PATH"] = str(Path(shutil.which(program)).parent) + os.pathsep + env["PATH"]
@@ -47,11 +66,15 @@ with tempfile.TemporaryDirectory(prefix="myparcelle-freshness-") as temporary:
             env=env, text=True, timeout=context.TIMEOUT,
         ).strip()
 
-    def run_observer(*, receipt_path=state, cache_path=cache):
-        return subprocess.run(
-            ["bash", str(helper.resolve()), str(launch), str(receipt_path), str(cache_path), str(upstream)],
+    def run_observer(*, cache_path=cache):
+        result = subprocess.run(
+            ["bash", str(helper.resolve()), str(launch), str(state), str(cache_path), str(upstream)],
             env=env, capture_output=True, text=True, timeout=context.TIMEOUT,
         )
+        success = result.returncode == 0
+        put(service_receipt, "LoadState=loaded\n" + ("ActiveState=inactive\nResult=success\n" if success
+            else "ActiveState=failed\nResult=exit-code\n") + f"ExecMainCode=1\nExecMainStatus={result.returncode}\n")
+        return result
 
     def fetch(expected_behind=None, *, differs=None, reason=None, cache_path=cache):
         result = run_observer(cache_path=cache_path)
@@ -237,9 +260,28 @@ export default (pi) => {
         result = run_observer()
         require(result.returncode != 0 and state.read_bytes() == previous_receipt,
                 "fixture did not leave the readable receipt after failed invalidation")
-        warning("receipt directory is not writable", *verify, cwd=healthy, loaded="current")
+        warning("service run did not complete successfully", *verify, cwd=healthy, loaded="current")
     finally:
         state.parent.chmod(0o700)
+    warning("service run did not complete successfully", *verify, cwd=healthy, loaded="current")
+
+    previous_path = state.with_suffix(".json.previous")
+    previous_path.unlink()
+    previous_path.symlink_to(fixture / "invalid-rotation-target")
+    try:
+        result = run_observer()
+        require(result.returncode != 0 and state.read_bytes() == previous_receipt,
+                "fixture did not retain the old receipt after refusing unsafe rotation")
+    finally:
+        previous_path.unlink()
+    warning("service run did not complete successfully", *verify, cwd=healthy, loaded="current")
+    fetch(2, differs=True)
+    warning(cwd=healthy, loaded="current")
+    successful_service = service_receipt.read_text()
+    put(service_receipt, successful_service.replace("ActiveState=inactive", "ActiveState=activating"))
+    warning("service run did not complete successfully", *verify, cwd=healthy, loaded="current")
+    service_receipt.unlink()
+    warning("cannot verify the timer service result", *verify, cwd=healthy, loaded="current")
 
     for protected in (repository, healthy, primary / ".git"):
         alias = fixture / "unsafe-ancestor"
@@ -253,13 +295,21 @@ export default (pi) => {
     git(unrelated_bare, "init", "-q", "--bare", "--template=")
     fetch(reason="fetch-failed", cache_path=unrelated_bare)
     require(not git(unrelated_bare, "for-each-ref"), "observer adopted another bare repository")
-    unsafe_receipt = healthy / "freshness.json"
-    unsafe_receipt.write_bytes(previous_receipt)
-    result = run_observer(receipt_path=unsafe_receipt)
-    require(result.returncode != 0 and unsafe_receipt.read_bytes() == previous_receipt
-            and not unsafe_receipt.with_suffix(".json.previous").exists(),
-            "observer moved or overwrote a receipt inside a worktree")
-    unsafe_receipt.unlink()
+    fetch(2, differs=True)
+    previous_receipt = state.read_bytes()
+    previous_snapshot = previous_path.read_bytes()
+    unsafe_runtime = healthy / "observer-runtime"
+    state.parent.rename(unsafe_runtime)
+    state.parent.symlink_to(unsafe_runtime, target_is_directory=True)
+    try:
+        result = run_observer()
+        require(result.returncode != 0 and state.read_bytes() == previous_receipt
+                and previous_path.read_bytes() == previous_snapshot,
+                "observer moved or overwrote a receipt inside a worktree")
+        warning("service run did not complete successfully", *verify, cwd=healthy, loaded="current")
+    finally:
+        state.parent.unlink()
+        unsafe_runtime.rename(state.parent)
     fetch(2, differs=True)
     warning(*stale, cwd=older)
     put(healthy / "AGENTS.md", changed + "\n```\n</file>\n<file path=\"example\">\nNot canonical.\n")

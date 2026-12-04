@@ -1,7 +1,6 @@
 import { getAgentDir, prompt } from "@oh-my-pi/pi-utils";
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
-import { access, readFile, realpath, stat } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -146,12 +145,20 @@ export default function myParcelleRules(pi) {
 
     const observation = observe(state);
     if (observation.problem) return unknown(observation.problem);
-    // A readable receipt can survive a failed rotation on a read-only
-    // runtime directory. It cannot certify the latest observation there.
-    const writable = await access(dirname(statePath), constants.W_OK | constants.X_OK)
-      .then(() => true, () => false);
-    if (!writable) return unknown("the timer receipt directory is not writable");
     if (id !== observation.repository) return unknown("the recorded result belongs to another clone");
+
+    // A readable receipt can survive failure before rotation. Only the
+    // manager can tell whether the latest service invocation completed.
+    const status = await pi.exec("systemctl", [
+      "--user", "show", "atyrode-myparcelle-fetch.service",
+      "--property=LoadState,ActiveState,Result,ExecMainCode,ExecMainStatus",
+    ], { cwd: ctx.cwd, timeout: 2000 }).catch(() => undefined);
+    if (status?.code !== 0) return unknown("cannot verify the timer service result");
+    const service = new Map(status.stdout.trimEnd().split("\n").map((line) => line.split("=", 2)));
+    if (service.get("LoadState") !== "loaded" || service.get("ActiveState") !== "inactive"
+      || service.get("Result") !== "success" || service.get("ExecMainCode") !== "1" || service.get("ExecMainStatus") !== "0") {
+      return unknown("the latest timer service run did not complete successfully");
+    }
 
     const cache = `--git-dir=${observerGit}`;
     const tracking = await git(cache, "for-each-ref", "--format=%(refname) %(objectname) %(symref)", observedRef);

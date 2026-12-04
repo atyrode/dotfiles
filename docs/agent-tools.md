@@ -207,9 +207,9 @@ against another process deliberately modifying it as the same user.
 count and whether committed `AGENTS.md` differs, or why the check was unable
 to run. The current-boot receipt at
 `$XDG_RUNTIME_DIR/atyrode-myparcelle/freshness.json` is invalidated as each
-check begins. An interrupted or still-running check cannot leave the previous
-result authoritative. A readable receipt in an unwritable directory is also
-not accepted.
+check begins. OMP also requires a completed, successful run from the user
+service manager. A previous receipt is not authoritative if a failed or
+interrupted check left it readable.
 OMP checks the loaded prompt before the first model request of each run,
 including on typed or bare continuation of a saved session. A mismatch tells
 the agent to verify and follow upstream, report it in its first reply and use

@@ -179,9 +179,9 @@ pkgs.runCommand "check-omp-context"
   }
   ''
     python3 ${deploymentCheck}
-    python3 ${./myparcelle-follow-test.py} \
+    python3 ${./myparcelle-freshness-test.py} \
       ${../../ci/check-agent-context.py} ${lib.getExe pkgs.omp} \
-      ${../../modules/home/agent-tools/myparcelle-follow.sh} \
+      ${../../modules/home/agent-tools/myparcelle-fetch.sh} \
       ${../../modules/home/agent-tools/myparcelle-rules.js}
     mkdir "$out"
   ''

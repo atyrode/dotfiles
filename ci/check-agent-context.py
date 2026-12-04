@@ -219,8 +219,11 @@ class Rpc:
         deadline = time.monotonic() + TIMEOUT
         while True:
             frame = self.receive(deadline)
-            require(frame.get("type") not in ("agent_start", "message_start", "rpc_frame_error"),
-                    "unexpected inference or RPC transport error")
+            kind = frame.get("type")
+            custom_start = self.extensions and frame.get("message", {}).get("role") == "custom"
+            require(kind not in ("agent_start", "rpc_frame_error")
+                    and (kind != "message_start" or custom_start),
+                    f"unexpected inference or RPC transport error: {kind}")
             if frame.get("id") != request_id:
                 continue
             require(frame.get("type") == "response" and frame.get("command") == command

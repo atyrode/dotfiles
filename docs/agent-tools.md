@@ -194,22 +194,23 @@ stale or corrupt startup files without changing them.
 
 ### myParcelle startup freshness on dev-01
 
-The operator's user timer `atyrode-myparcelle-follow.timer` uses the same
-15-minute interval as the quota-guard sync. It fetches `origin/main` for
-`~/myParcelle` and only fast-forwards a clean `main`. It does not stash, switch
-branches, rewrite local commits or overwrite untracked files. The quota
-guard's shallow cache does not contain the history needed for this decision;
-the served checkout and CI status relay are unrelated.
+The operator's user timer `atyrode-myparcelle-fetch.timer` uses the same
+15-minute interval as the quota-guard sync. It verifies the configured origin
+against the canonical URL, fetches into `origin/main`, and measures the launch
+checkout at `~/myParcelle`. It never updates the working tree, index or HEAD.
+The shallow quota-guard cache does not provide the history for this check.
 
-On refusal, `systemctl --user status atyrode-myparcelle-follow.service`
-shows the reason. The last result, including the behind count and when a
-blockage was first detected, is in
-`${XDG_STATE_HOME:-$HOME/.local/state}/atyrode/myparcelle-follow.json`.
-An OMP startup extension reads this result and warns in the model's
-conversation if the checkout is blocked or the loaded repository rules
-do not match the fetched rules. It does not fetch again, reload the prompt,
-or gate all ways of resuming. The personal policy independently verifies
-upstream when beginning or resuming myParcelle work.
+`systemctl --user status atyrode-myparcelle-fetch.service` shows the behind
+count and whether `AGENTS.md` differs, or why the check was unable to run.
+The last result, including the timestamp and fetched revision, is in
+`${XDG_STATE_HOME:-$HOME/.local/state}/atyrode/myparcelle-freshness.json`.
+OMP compares its loaded rules with the local `origin/main` on startup and
+in-app new or resumed conversations. A mismatch tells the agent to read the
+upstream rules and tell the operator how to update the checkout. The launch
+checkout also warns if the timer result is missing, invalid or overdue, or
+if it is behind with unchanged rules. Other worktrees compare their rules
+without inheriting the launch checkout's health notice. The personal policy
+still verifies upstream even if an OMP path does not run the extension.
 
 ## Instruction authoring and distribution
 

@@ -1,65 +1,102 @@
+import { prompt } from "@oh-my-pi/pi-utils";
 import { readFile, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-// OMP trims trailing spaces, condenses blank lines and compacts Markdown
-// tables on injection. Keep directive text and code indentation significant.
-function comparable(body) {
-  let fenced = false;
-  return body.split("\n").flatMap((raw) => {
-    const line = raw.trimEnd();
-    const content = line.trimStart();
-    if (/^(?:```|~~~)/.test(content)) {
-      fenced = !fenced;
-    } else if (!fenced) {
-      if (!content) return [];
-      if (content.startsWith("|") && content.endsWith("|")) {
-        const separator = /^[\s|:-]+$/.test(content);
-        const table = content.split("|").map((cell) => cell.trim());
-        return [line.slice(0, line.length - content.length) + table
-          .map((cell) => separator ? cell.replace(/-+/g, "---") : cell).join("|")];
-      }
-    }
-    return [line];
-  }).join("\n");
+const canonicalUrl = "@canonicalUrl@";
+const maxAgeMs = Number("@maxAgeSeconds@") * 1000;
+const updateCommand = 'git -C "$HOME/myParcelle" pull --ff-only origin main';
+const stateReasons = {
+  "checkout-missing": "the launch checkout is missing or unreadable",
+  "origin-mismatch": "origin is not the canonical repository",
+  "fetch-failed": "the last fetch failed",
+  "rules-unreadable": "the last run could not read HEAD and upstream rules",
+};
+
+async function stateProblem(path) {
+  let state;
+  try {
+    state = JSON.parse(await readFile(path, "utf8"));
+  } catch {
+    return "timer state is missing, unreadable or malformed";
+  }
+  const parsed = typeof state?.checked === "string" ? Date.parse(state.checked) : NaN;
+  const age = Date.now() - parsed;
+  if (!Number.isFinite(age) || age < 0 || new Date(parsed).toISOString().replace(".000Z", "Z") !== state.checked) {
+    return "the timer timestamp is invalid";
+  }
+  if (age > maxAgeMs) return "the timer result is overdue";
+  if (typeof state.reason === "string" && Object.hasOwn(stateReasons, state.reason)) {
+    return stateReasons[state.reason];
+  }
+  if (state.reason !== null || typeof state.revision !== "string"
+    || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(state.revision)
+    || !Number.isSafeInteger(state.behind) || state.behind < 0 || typeof state.rulesDiffer !== "boolean") {
+    return "timer state is malformed";
+  }
+}
+
+function loadedDocument(ctx, opener) {
+  const footer = ctx.getSystemPrompt().find((block) => block.includes("<repo-rules>"));
+  const rules = footer?.split("<repo-rules>")[1]?.split("</repo-rules>")[0] ?? "";
+  const start = rules.indexOf(`${opener}\n`);
+  const closer = "\n</file>";
+  const end = start < 0 ? -1 : rules.indexOf(closer, start + opener.length);
+  return end < 0 ? undefined : rules.slice(start, end + closer.length);
 }
 
 export default function myParcelleRules(pi) {
-  pi.on("session_start", async (_event, ctx) => {
-    // OMP intentionally drops AGENTS.md in task subagents. The parent policy
-    // supplies those rules; do not generate a missing-file alarm in every child.
+  async function check(_event, ctx) {
+    // OMP drops AGENTS.md from task subagents; the parent hands off their rules.
     if (ctx.agent.kind !== "main") return;
-    const home = homedir();
-    const statePath = join(process.env.XDG_STATE_HOME || join(home, ".local/state"), "atyrode/myparcelle-follow.json");
-    const stateText = await readFile(statePath, "utf8").catch(() => undefined);
-    if (!stateText) return;
-    const location = await pi.exec("git", ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"], {
-      cwd: ctx.cwd, timeout: 2000,
-    });
+    const git = (...args) => pi.exec("git", args, { cwd: ctx.cwd, timeout: 2000 });
+    const location = await git("rev-parse", "--show-toplevel");
     if (location.code !== 0) return;
-    const [root, common] = location.stdout.trimEnd().split("\n");
-    const operatorGit = await realpath(join(home, "myParcelle/.git")).catch(() => undefined);
-    if (!operatorGit || await realpath(common).catch(() => undefined) !== operatorGit) return;
+    const root = location.stdout.trimEnd();
+    const home = homedir();
+    const launchRoot = await realpath(join(home, "myParcelle")).catch(() => undefined);
+    const isLaunch = root === launchRoot;
+    const remote = await git("remote", "get-url", "--all", "origin");
+    const trusted = remote.code === 0 && remote.stdout.replace(/\n$/, "") === canonicalUrl;
+    if (!isLaunch && !trusted) return;
 
-    const state = JSON.parse(stateText);
-    let reason = state.message;
-    if (!reason) {
-      const upstream = await pi.exec("git", ["show", "refs/remotes/origin/main:AGENTS.md"], { cwd: root, timeout: 2000 });
-      const opener = `<file path="${join(root, "AGENTS.md")}">\n`;
-      const footer = ctx.getSystemPrompt().find((block) => block.includes("<repo-rules>"));
-      const prompt = footer?.split("<repo-rules>")[1]?.split("</repo-rules>")[0] ?? "";
-      const start = prompt.indexOf(opener);
-      const end = start < 0 ? -1 : prompt.indexOf("\n</file>", start + opener.length);
-      if (upstream.code !== 0 || end < 0 || comparable(prompt.slice(start + opener.length, end)) !== comparable(upstream.stdout)) {
-        reason = "the loaded repository rules are missing, different from fetched main, or could not be verified";
+    let problem, behind, outdated = false;
+    if (isLaunch) {
+      const statePath = join(process.env.XDG_STATE_HOME || join(home, ".local/state"), "atyrode/myparcelle-freshness.json");
+      problem = await stateProblem(statePath);
+    }
+    if (trusted) {
+      const upstream = await git("show", "refs/remotes/origin/main:AGENTS.md");
+      if (upstream.code === 0) {
+        const opener = `<file path="${join(root, "AGENTS.md")}">`;
+        outdated = loadedDocument(ctx, opener) !== prompt.format(`${opener}\n${upstream.stdout}\n</file>`);
+        if (isLaunch && !problem && !outdated) {
+          const count = await git("rev-list", "--count", "HEAD..refs/remotes/origin/main");
+          if (count.code === 0 && /^\d+$/.test(count.stdout.trim())) behind = Number(count.stdout.trim());
+          else problem = "cannot count how far the current checkout is behind";
+        }
+      } else {
+        problem ??= "cannot read rules from the local origin/main ref";
       }
+    } else {
+      problem = stateReasons["origin-mismatch"];
     }
-    if (reason) {
-      pi.sendMessage({
-        customType: "myparcelle-stale-rules",
-        content: `myParcelle freshness warning: ${reason}. Stop and report this to the operator before any repository work.`,
-        display: true,
-      });
+
+    const unknown = problem ? `myParcelle freshness is unknown: ${problem}.` : "";
+    let message;
+    if (outdated) {
+      message = `The loaded myParcelle repository rules are outdated or missing. Read \`git show origin/main:AGENTS.md\` now and follow it. Tell the operator in your first reply; once the launch checkout is on clean main, the operator can update it with \`${updateCommand}\`.`;
+      if (unknown) message += ` ${unknown}`;
+    } else if (unknown) {
+      message = `${unknown} Verify the upstream rules before working and report this to the operator.`;
+    } else if (behind > 0) {
+      message = `myParcelle launch folder is ${behind} ${behind === 1 ? "commit" : "commits"} behind main; the rules match. Do not read or run files from this folder as current; work in a fresh worktree from origin/main.`;
     }
+    if (message) pi.sendMessage({ customType: "myparcelle-freshness", content: message, display: true });
+  }
+
+  pi.on("session_start", check);
+  pi.on("session_switch", (event, ctx) => {
+    if (event.reason === "new" || event.reason === "resume") return check(event, ctx);
   });
 }

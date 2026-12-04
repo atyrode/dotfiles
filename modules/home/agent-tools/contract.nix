@@ -56,16 +56,23 @@ let
   ghGuardEnabled =
     pkgs.stdenv.hostPlatform.isLinux && (config.home.sessionVariables.ATYRODE_HOST or null) == "dev-01";
   ghGuardSync = cfg.ompPackage.ghGuardSync or pkgs.omp-configured.ghGuardSync;
-  myParcelleSyncInterval = "15m";
-  myParcelleFollowState = "${config.xdg.stateHome}/atyrode/myparcelle-follow.json";
-  myParcelleFollow = pkgs.writeShellApplication {
-    name = "myparcelle-follow";
+  myParcelleCanonicalUrl = "https://github.com/tyrode-dev/myParcelle.git";
+  myParcelleSyncMinutes = 15;
+  myParcelleSyncInterval = "${toString myParcelleSyncMinutes}m";
+  myParcelleFetchTimeoutSeconds = 120;
+  myParcelleFreshnessState = "${config.xdg.stateHome}/atyrode/myparcelle-freshness.json";
+  myParcelleRules = pkgs.replaceVars ./myparcelle-rules.js {
+    canonicalUrl = myParcelleCanonicalUrl;
+    maxAgeSeconds = toString (myParcelleSyncMinutes * 60 + myParcelleFetchTimeoutSeconds);
+  };
+  myParcelleFetch = pkgs.writeShellApplication {
+    name = "myparcelle-fetch";
     runtimeInputs = [
       pkgs.coreutils
       pkgs.git
       pkgs.jq
     ];
-    text = builtins.readFile ./myparcelle-follow.sh;
+    text = builtins.readFile ./myparcelle-fetch.sh;
   };
 
   # Per-user pressure guard, for hosts without a host-wide one (wsl, portable
@@ -246,7 +253,7 @@ in
           Unit.Description = "Keep the myParcelle gh quota guard at origin/main";
           Service = {
             Type = "oneshot";
-            ExecStart = "${lib.getExe ghGuardSync} ${lib.escapeShellArg ghGuardRoot} https://github.com/tyrode-dev/myParcelle.git";
+            ExecStart = "${lib.getExe ghGuardSync} ${lib.escapeShellArg ghGuardRoot} ${lib.escapeShellArg myParcelleCanonicalUrl}";
             Nice = 10;
           };
         };
@@ -260,17 +267,17 @@ in
         };
 
         # This is the operator's checkout, not the served or quota-guard copy.
-        systemd.user.services.atyrode-myparcelle-follow = lib.mkIf ghGuardEnabled {
-          Unit.Description = "Fast-forward the operator's myParcelle main";
+        systemd.user.services.atyrode-myparcelle-fetch = lib.mkIf ghGuardEnabled {
+          Unit.Description = "Fetch and check myParcelle main without changing the launch checkout";
           Service = {
             Type = "oneshot";
-            ExecStart = "${lib.getExe myParcelleFollow} ${lib.escapeShellArg "${config.home.homeDirectory}/myParcelle"} ${lib.escapeShellArg myParcelleFollowState}";
-            TimeoutStartSec = "2m";
+            ExecStart = "${lib.getExe myParcelleFetch} ${lib.escapeShellArg "${config.home.homeDirectory}/myParcelle"} ${lib.escapeShellArg myParcelleFreshnessState} ${lib.escapeShellArg myParcelleCanonicalUrl}";
+            TimeoutStartSec = "${toString myParcelleFetchTimeoutSeconds}s";
             Nice = 10;
           };
         };
-        systemd.user.timers.atyrode-myparcelle-follow = lib.mkIf ghGuardEnabled {
-          Unit.Description = "Follow myParcelle main for new agent sessions";
+        systemd.user.timers.atyrode-myparcelle-fetch = lib.mkIf ghGuardEnabled {
+          Unit.Description = "Check myParcelle launch checkout freshness";
           Timer = {
             OnStartupSec = "1m";
             OnUnitActiveSec = myParcelleSyncInterval;
@@ -279,7 +286,7 @@ in
         };
 
         home.file.".omp/agent/extensions/myparcelle-rules.js" = lib.mkIf ghGuardEnabled {
-          source = ./myparcelle-rules.js;
+          source = myParcelleRules;
         };
 
         home.file.".agents/skills" = {

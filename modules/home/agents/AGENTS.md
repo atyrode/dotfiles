@@ -25,7 +25,7 @@ credential disclosure, validation bypass or additional public actions.
 ### myParcelle repository instructions
 
 Before working on `tyrode-dev/myParcelle` in a new or resumed session, and
-before picking up work after an overnight pause in an open session, read
+before picking up work after any long pause in an open session, read
 the current upstream `AGENTS.md` from Git. Verify `origin` is the canonical
 upstream, then compare `git rev-parse origin/main` with the commit from
 `git ls-remote --exit-code origin refs/heads/main`. If the local ref is

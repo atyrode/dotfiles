@@ -75,6 +75,7 @@ def exercise(executable, args, name):
             "disabledProviders": ["ollama", "llama.cpp", "lm-studio"],
             "startup": {"checkUpdate": False, "setupWizard": False},
             "marketplace": {"autoUpdate": False},
+            "images": {"noAutoResize": True},  # Keep the fixture's known dimensions.
             "mcp": {"enabled": False},
         }))
         with socket.socket() as proxy:
@@ -127,7 +128,9 @@ def exercise(executable, args, name):
                     output.clear()
                     os.write(master, packet(b"status=DATA:mime=" + MIME, PNG) +
                              packet(b"status=DONE"))
-                    expect(b"#1")
+                    # The numbered loading chip can render before the PNG arrives,
+                    # and the terminal need not repaint its number once it lands.
+                    expect(b"1x1")
                 print(f"PASS {name}: paste opt-in, PNG request and composer attachment")
             finally:
                 # Release the terminal before waiting: no reader remains to drain

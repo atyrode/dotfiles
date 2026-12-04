@@ -20,7 +20,7 @@ let
   );
   controllerAddress = "${controllerPrefix}::1";
   remotePublicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM9Pytwz9LinW9BH+T78GUFuQh+Ztx1mSOCu8aI3qvLj dev-01-wsl-ci-toggle";
-  remoteCommand = "/run/current-system/sw/bin/ci-burst-remote";
+  remoteCommand = lib.getExe remoteToggle;
   remoteIngress = "wsl-ci-toggle-ingress";
   remoteRequires = [
     "wireguard-${overlay.interface}.service"
@@ -979,7 +979,6 @@ in
 
   environment.systemPackages = [
     manager
-    remoteToggle
     togglePolicy
   ];
   # The target CLI may run before this controller has been activated.

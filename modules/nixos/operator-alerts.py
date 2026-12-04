@@ -295,8 +295,8 @@ def advance(state, results, owned, now, cfg):
         if detail is WSL_RECEIPT_CANCELLED:
             if entry["alerting"]:
                 message = (
-                    f"**{cfg['host']}** · WSL CI stopped; the receipt-blocked start or restore "
-                    "was cancelled, not verified."
+                    f"**{cfg['host']}** · The WSL CI receipt-blocked start or restore "
+                    "was cancelled, not verified; a stop may still be in progress."
                 )
                 changes.append((message, entry, False))
             entry["fails"] = 0

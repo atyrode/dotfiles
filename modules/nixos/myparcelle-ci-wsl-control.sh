@@ -107,8 +107,12 @@ fingerprint_nat() {
   ip -j -4 route show table all dev eth0 | jq -c '[.[] | {dst, gateway, prefsrc}] | sort_by(.dst, .gateway, .prefsrc)'
 }
 
+read_core_pattern() {
+  cat /proc/sys/kernel/core_pattern
+}
+
 fingerprint_input() {
-  [[ $(</proc/sys/kernel/core_pattern) == "$core_pattern" ]] || return 1
+  [[ $(read_core_pattern) == "$core_pattern" ]] || return 1
   fingerprint_part images printf '%s\n' "$runner_image" "$dind_image" &&
     fingerprint_part kernel uname -r &&
     fingerprint_part tools fingerprint_tools &&
@@ -173,13 +177,19 @@ verification_refused() {
 }
 
 check_verification() {
-  local live actual saved baseline differences=
+  local live actual saved baseline differences='' actual_core
   local mode=${1:-} seq=${2:-} owner=${3:-}
   [[ -s $state/verified ]] ||
     verification_refused missing 'run the local isolation verifier first' "$mode" "$seq" "$owner"
   if ! read -r saved verified_slots <"$state/verified" ||
     [[ ! $saved =~ ^[0-9a-f]{64}$ || ! $verified_slots =~ ^[1-4]$ ]] || ((verified_slots > max_slots)); then
     verification_refused invalid 'invalid isolation verification receipt; run the local isolation verifier first' "$mode" "$seq" "$owner"
+  fi
+  if ! actual_core=$(read_core_pattern); then
+    verification_refused unreadable 'could not read live isolation policy' "$mode" "$seq" "$owner"
+  fi
+  if [[ $actual_core != "$core_pattern" ]]; then
+    verification_refused stale 'isolation verification is stale (crash policy changed)' "$mode" "$seq" "$owner" core-pattern
   fi
   if ! systemctl start "$prefix-egress.service" || ! live=$(fingerprint_input) || ! actual=$(fingerprint_hash "$live"); then
     verification_refused unreadable 'could not read live isolation policy' "$mode" "$seq" "$owner"
@@ -440,7 +450,7 @@ wait_runner() {
 }
 
 run_slot() {
-  local slot=$1 count body response encoded id name verified_slots seq
+  local slot=$1 count body response encoded id name verified_slots seq retired
   check_slot "$slot"
   seq=$(cut_seq)
   [[ -f $state/on && ! -f $state/draining && ! -f $hold ]] || return 0
@@ -481,6 +491,11 @@ run_slot() {
     # Type=exec only acknowledges execution. Registration and actual runner
     # startup clear this slot's block, never another slot's newer refusal.
     rm -f -- "$store_dir/start-blocked" "$store_dir/start-blocked-$slot" || :
+    # A previous larger pool can leave failures for slots no longer
+    # configured. Only an actually started runner retires those incidents.
+    for ((retired = count + 1; retired <= max_slots; retired++)); do
+      rm -f -- "$store_dir/start-blocked-$retired" || :
+    done
   fi
   hold_unlock
   slot_unlock
@@ -777,6 +792,7 @@ turn_on() (
     hold_unlock
   fi
   if [[ -f $hold ]]; then
+    [[ $mode != restore ]] || return 3
     [[ $mode != resume ]] || return 0
     fail 'operator hold is set; release it from the local console'
   fi

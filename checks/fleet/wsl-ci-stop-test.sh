@@ -397,6 +397,12 @@ printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; 
       rm -f "$state/on"
       publish_grace_on_lock=0
     fi
+    if [[ ${hold_after_unlock:-0} == 1 && $* == '-u 5' ]]; then
+      command flock "$@"
+      printf 'operator\n' >"$hold"
+      hold_after_unlock=0
+      return
+    fi
     command flock "$@"
   }
   # shellcheck disable=SC2329
@@ -423,6 +429,13 @@ printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; 
   pool_slots() { cat "$state/on"; }
   # shellcheck disable=SC2329
   check_host() { :; }
+  # shellcheck disable=SC2030,SC2034 # Read by sourced admission code.
+  core_pattern=expected
+  # shellcheck disable=SC2329 # Invoked by the sourced check_verification.
+  read_core_pattern() {
+    if [[ ${core_unreadable:-0} == 1 ]]; then return 1; fi
+    printf '%s\n' "${fixture_core:-expected}"
+  }
   # shellcheck disable=SC2329 # Invoked by the sourced verify_fingerprint.
   fingerprint_input() {
     if [[ ${stop_during_fingerprint:-0} == 1 ]]; then cut_for_stop plain; fi
@@ -794,6 +807,11 @@ PY
   restore_on restore-nonce
   [[ $restore_note == '; pool stays off (restore cancelled)' ]] ||
     die 'a restore attempted after the stop did not report cancellation'
+  printf 'holdid=restore-nonce\n' >"$apply_marker"
+  hold_after_unlock=1 restore_on restore-nonce
+  [[ $restore_note == '; pool stays off (restore cancelled)' && -s $hold ]] ||
+    die 'a hold published immediately after restore admission was not cancellation'
+  rm -f "$hold" "$apply_marker"
 
   # A deliberate held stop supersedes a failure. A held retry does not
   # claim receipt failure or start slots.
@@ -806,6 +824,18 @@ PY
   [[ $status == 1 && -s $hold && ! -e $root/starts && $(start_report "$held") == 'Receipt admission: cancelled'* ]] ||
     die 'held stop was confused with receipt failure'
   rm "$hold"
+  fixture_core=changed
+  status=0
+  turn_on >"$root/core-stale.log" 2>&1 || status=$?
+  [[ $status == 1 && $(<"$store_dir/start-blocked") == $'stale\ncore-pattern' ]] ||
+    die 'readable crash policy drift was not diagnosed as stale'
+  unset fixture_core
+  core_unreadable=1
+  status=0
+  turn_on >"$root/core-unreadable.log" 2>&1 || status=$?
+  [[ $status == 1 && $(start_report "$off") == 'Receipt admission: unreadable'* ]] ||
+    die 'unreadable crash policy was not reported as unreadable'
+  unset core_unreadable
 
   # Unavailable evidence is not a mismatch. A matching live fingerprint
   # after that does not clear the incident at Type=exec acknowledgement.
@@ -815,13 +845,17 @@ PY
   [[ $status == 1 && $(start_report "$off") == 'Receipt admission: unreadable'* && ! -e $root/starts ]] ||
     die 'unreadable policy was confused with a stale receipt'
   printf '%s\n' "$fixture_policy" >"$root/live-policy"
+  # A previous three-slot epoch was drained and a new two-slot start is
+  # admitted. Its removed slot remains an incident until a runner registers.
+  max_slots=3
+  record_start_block stale 3 nat-routes
   rm -f "$state"/registration-*
   type_exec_race=1 start_race=0 turn_on >"$root/recovered.log" ||
     die "$(cat "$root/recovered.log" "$root/slot.log")"
   on='WSL burst on: 2 active slots; operator hold=no; configured slots=2'
   [[ $(<"$state/verified") == "$receipt" && $(<"$state/on") == 2 &&
   $(<"$root/starts") == $'slot@1\nslot@2' && $(<"$root/nft-state") == lift &&
-  $(start_report "$on") == 'Receipt admission: stale'* && ! -e $root/posted ]] ||
+  $(start_report "$on") == 'Receipt admission: stale'* && -e $store_dir/start-blocked-3 && ! -e $root/posted ]] ||
     die 'Type=exec acknowledgement hid the pre-registration refusal or minted a runner'
 
   slot_attempt 2
@@ -831,6 +865,8 @@ PY
   slot_attempt 1
   [[ $(<"$root/runners") == 1 && $(start_report "$on") == 'Receipt admission: stale'* ]] ||
     die 'one slot registration erased another slot refusal'
+  [[ ! -e $store_dir/start-blocked-3 && -e $store_dir/start-blocked-2 ]] ||
+    die 'a registered runner did not retire only the out-of-range slot incident'
   slot_attempt 2
   [[ $(<"$root/runners") == $'1\n2' && $(start_report "$on") == 'Receipt admission: clear' ]] ||
     die 'both slots registered against the matching receipt, but the block is still open'

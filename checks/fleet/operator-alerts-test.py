@@ -180,11 +180,11 @@ expect(len(h.sent) == 2, "recovery is not repeated")
 h = Harness(wsl_cfg)
 receipt_scan(*details)
 receipt_scan(*details)
-cancelled = produce_receipt_status(held, "cancelled")
+cancelled = produce_receipt_status(on, "cancelled")
 receipt_scan(*cancelled)
 receipt_scan(*cancelled)
 expect(
-    len(h.sent) == 2 and "cancelled, not verified" in h.sent[1] and "\U0001f7e2" not in h.sent[1],
+    len(h.sent) == 2 and "cancelled, not verified" in h.sent[1] and "CI stopped" not in h.sent[1] and "\U0001f7e2" not in h.sent[1],
     "held stop closes an alerted incident without claiming verification",
 )
 

@@ -845,7 +845,7 @@ it paces real failures as well as successful runner turnover.
 
 **Bandwidth.** Two ceilings cover everything the pool sends or receives, per
 direction and for all slots together: `services.myparcelle-ci-wsl.bandwidthMbit`
-(download, default 15) and `services.myparcelle-ci-wsl.uploadMbit` (upload,
+(download, default 30) and `services.myparcelle-ci-wsl.uploadMbit` (upload,
 default 3; the owner's line was unusable at 40 down and 10 up). "Everything" is the one-time image fetch and every job of every
 slot: its own pulls, package installs, checkouts, artifacts, logs and cache
 saves. The guest's nft table marks every connection of the engine UID

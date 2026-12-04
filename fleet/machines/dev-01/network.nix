@@ -5,6 +5,7 @@ let
   # stated once, in `address.nix`, and both the uplink below and the name the
   # fleet reaches it by are derived from that file.
   machine = import ./address.nix;
+  wslOverlay = import ../../wsl-tern-host.nix;
 in
 {
   networking = {
@@ -61,6 +62,16 @@ in
           }
         ];
       };
+
+      # On this path the largest IPv6 packet that reaches wsl.fleet is 1360
+      # bytes, below the fleet link's 1420. The host route limits outgoing
+      # packets and TCP's advertised MSS without changing other fleet peers.
+      "40-${wslOverlay.interface}".routes = [
+        {
+          Destination = "${wslOverlay.address}/128";
+          MTUBytes = 1360;
+        }
+      ];
     };
   };
 

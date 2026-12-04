@@ -7,10 +7,6 @@
 let
   inherit (pkgs) lib;
   toggle = wslConfig.users.users.wsl-ci-toggle;
-  remoteToggle =
-    lib.findFirst (p: (p.name or "") == "ci-burst-remote")
-      (throw "ci-burst-remote is missing from the WSL system packages")
-      wslConfig.environment.systemPackages;
   # The module pins the dev-01 key and source address; the test swaps in its own
   # key and keeps `restrict` and the command (the `from=` list is checked by the
   # windows check).
@@ -32,7 +28,11 @@ let
       program=$(${pkgs.gnused}/bin/sed -n 's|.*exec.path">\(/nix/store/[^<]*/ci-burst-'"$1"'\)<.*|\1|p' ${policy}/share/polkit-1/actions/org.atyrode.ci-burst.policy)
       exec /run/wrappers/bin/pkexec --disable-internal-agent "$program"
     fi
-    echo 'WSL burst off: 0 active slots; operator hold=no; configured slots=3'
+    case "$1" in
+      on|off) printf 'fixture ran %s as root\n' "$1" ;;
+      status) echo 'WSL burst off: 0 active slots; operator hold=no; configured slots=3' ;;
+      *) exit 64 ;;
+    esac
   '';
   seconds = 15;
 in
@@ -67,7 +67,6 @@ pkgs.testers.runNixOSTest {
       # shell that read it would hold every toggle request.
       environment.extraInit = "sleep 120";
       environment.systemPackages = [
-        remoteToggle
         ciBurst
         policy
       ];
@@ -82,6 +81,8 @@ pkgs.testers.runNixOSTest {
     # polkitd is bus-activated; start it so the bound below measures the toggle path.
     wsl.succeed("systemctl start polkit.service")
     client.succeed("install -m 600 ${fixtureKey}/id /root/id")
+    wsl.succeed("test -x ${wslConfig.services.openssh.settings.ForceCommand}")
+    wsl.fail("test -L /run/current-system/sw/bin/ci-burst-remote")
 
     def toggle(verb):
         return client.execute(
@@ -93,6 +94,9 @@ pkgs.testers.runNixOSTest {
     status, out = toggle("status")
     print(wsl.execute("journalctl -b --no-pager -u sshd -t ci-burst-remote -t systemd-logind")[1])
     assert status == 0 and "WSL burst off" in out, (status, out)
+    for verb in ("on", "off"):
+        status, out = toggle(verb)
+        assert status == 0 and f"fixture ran {verb} as root" in out, (status, out)
     # The cause: a logind session (and with it the user manager) for the
     # account. The 15 s bound alone could pass on a fast host.
     wsl.fail("grep -q pam_systemd /etc/pam.d/sshd")
@@ -101,7 +105,8 @@ pkgs.testers.runNixOSTest {
     assert "request: status" in wsl.succeed("journalctl -b --no-pager -t ci-burst-remote")
 
     # Still a forced command: anything else is refused, with no shell.
-    status, out = toggle("id")
-    assert status == 64 and "Only on, off, and status" in out, (status, out)
+    for verb in ("", "id", "status extra", "apply-drain"):
+        status, out = toggle(verb)
+        assert status == 64 and "Only on, off, and status" in out, (status, out)
   '';
 }

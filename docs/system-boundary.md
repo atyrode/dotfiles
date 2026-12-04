@@ -169,7 +169,9 @@ ssh -F /dev/null -6 -T -i ~/.ssh/atyrode-wsl-ci-toggle -o IdentitiesOnly=yes \
 
 Replace `status` with exactly `on` or `off` when authorized. There is no shell,
 PTY, forwarding, or remote attestation verb. The command and any refusal are
-logged under `ci-burst-remote` in the WSL journal. The toggle's sshd session opens no logind session (`pam_systemd` is off for
+logged under `ci-burst-remote` in the WSL journal. SSH runs that helper directly
+from the system closure; it is not installed on the operator's PATH.
+The toggle's sshd session opens no logind session (`pam_systemd` is off for
 `sshd`, which admits only this account), so a request answers without waiting
 for a user manager, and its login shell is `dash`, which reads no system shell init
 (that init calls Windows interop and can block); `checks.<system>.wsl-ci-toggle-ssh` runs the real endpoint

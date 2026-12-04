@@ -196,21 +196,23 @@ stale or corrupt startup files without changing them.
 
 The operator's user timer `atyrode-myparcelle-fetch.timer` uses the same
 15-minute interval as the quota-guard sync. It verifies the configured origin
-against the canonical URL, fetches into `origin/main`, and measures the launch
-checkout at `~/myParcelle`. It never updates the working tree, index or HEAD.
+against the canonical URL, fetches its objects, and publishes only a direct
+`origin/main` ref. A symbolic tracking ref is refused. It never updates the
+working tree, index or HEAD of `~/myParcelle`.
 The shallow quota-guard cache does not provide the history for this check.
 
 `systemctl --user status atyrode-myparcelle-fetch.service` shows the behind
 count and whether `AGENTS.md` differs, or why the check was unable to run.
 The last result, including the timestamp and fetched revision, is in
 `${XDG_STATE_HOME:-$HOME/.local/state}/atyrode/myparcelle-freshness.json`.
-OMP compares its loaded rules with the local `origin/main` on startup and
-in-app new or resumed conversations. A mismatch tells the agent to read the
-upstream rules and tell the operator how to update the checkout. The launch
-checkout also warns if the timer result is missing, invalid or overdue, or
-if it is behind with unchanged rules. Other worktrees compare their rules
-without inheriting the launch checkout's health notice. The personal policy
-still verifies upstream even if an OMP path does not run the extension.
+OMP compares its loaded rules with the observed revision on startup, in-app
+new sessions and the first input after a resume. A mismatch tells the agent
+to verify upstream, use its rules and advise the operator to start in a fresh
+worktree without changing the launch folder. A missing, invalid, overdue or
+unmatched observation is unknown, not permission to use cached rules.
+Linked worktrees share the observation, not the launch folder's behind
+notice. Independent clones must verify upstream themselves. The personal
+policy still verifies upstream even if an OMP path does not run the extension.
 
 ## Instruction authoring and distribution
 

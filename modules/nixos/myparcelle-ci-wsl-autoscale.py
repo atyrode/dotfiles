@@ -176,17 +176,17 @@ def api(path):
     return json.loads(capture("gh", "api", f"{REPO}/{path}"))
 
 
-def ssh(verb, *, deadline=25):
+def ssh_command(verb, *, diagnostics=False):
     if verb not in {"on", "off", "status"}:
         raise ValueError("unexpected WSL toggle verb")
     identity = Path.home() / ".ssh/atyrode-wsl-ci-toggle"
-    options = ("-v",) if verb == "status" else ()
-    return capture(
+    options = ("-v",) if diagnostics and verb == "status" else ()
+    return (
         "ssh", *options, "-F", "/dev/null", "-6", "-T", "-i", str(identity),
         "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
         "-o", "GlobalKnownHostsFile=/dev/null", "-o", f"UserKnownHostsFile={identity}.known_hosts",
         "-o", "KexAlgorithms=curve25519-sha256", "-o", "ConnectTimeout=8",
-        "wsl-ci-toggle@wsl.fleet", verb, deadline=deadline, env={**os.environ, "LC_ALL": "C"},
+        "wsl-ci-toggle@wsl.fleet", verb,
     )
 
 
@@ -208,6 +208,10 @@ def _status_unreachable(error):
         r"|Host is down|Network is down)\Z",
         trace.rstrip(),
     ) is not None
+
+
+def ssh(verb, *, deadline=25):
+    return capture(*ssh_command(verb, diagnostics=True), deadline=deadline, env={**os.environ, "LC_ALL": "C"})
 
 
 def save(path, boot, state):
@@ -289,4 +293,7 @@ def main():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--status"]:
+        # Operator alerts consume both streams, with their own timeout.
+        os.execvp("ssh", ssh_command("status"))
     sys.exit(main())

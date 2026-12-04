@@ -6,9 +6,13 @@ import http.server
 import io
 import importlib.util
 import socket
+import subprocess
 import sys
+import tempfile
 import threading
 import urllib.error
+from types import SimpleNamespace
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("operator_alerts", sys.argv[1])
 oa = importlib.util.module_from_spec(spec)
@@ -104,6 +108,85 @@ expect(h.state["checks"]["a"]["alerting"], "recovery not committed without deliv
 h.fail_send = None
 h.tick({"a": None})
 expect(len(h.sent) == 2 and "a recovered" in h.sent[1], "deferred recovery goes out later")
+
+# Exercise the receipt observation and message lifecycle, not the live SSH or
+# Discord endpoints. A healthy held/off pool is quiet; a lost connection or
+# old WSL controller does not close an incident on the dev-01 side.
+wsl_cfg = {**CFG, "wslReceipt": {"user": "fixture", "command": ["fixture-status", "--status"]}}
+h = Harness(wsl_cfg)
+off = "WSL burst off: 0 active slots; operator hold=no; configured slots=0\n"
+held = off.replace("hold=no", "hold=yes")
+on = "WSL burst on: 3 active slots; operator hold=no; configured slots=3\n"
+
+
+def receipt_scan(stdout, stderr, *, error=None, minutes=5):
+    with (
+        patch.object(oa.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=1000, pw_gid=1000, pw_dir="/fixture")),
+        patch.object(oa.subprocess, "run", return_value=SimpleNamespace(stdout=stdout, stderr=stderr), side_effect=error),
+    ):
+        results, owned = oa.check_wsl_receipt(wsl_cfg)
+    return h.tick(results, owned, minutes=minutes)
+
+
+def produce_receipt_status(stdout, stage):
+    with tempfile.TemporaryDirectory() as state:
+        result = subprocess.run(
+            ["bash", "-eu", "-c", """
+                store_dir=$1
+                source "$2"
+                if [[ $4 != idle ]]; then
+                  record_start_block stale 2 nat-routes
+                fi
+                case $4 in
+                  cancelled) cancel_start_blocks ;;
+                  recovered) rm "$store_dir/start-blocked-2" ;;
+                esac
+                printf '%s\\n' "$3"
+                printf '%s\\n' 'attest: PASS at fixture; private fixture log' >&2
+                start_report "$3" >&2
+            """, "fixture", state, sys.argv[2], stdout.rstrip("\n"), stage],
+            capture_output=True, check=True, text=True,
+        )
+    return result.stdout, result.stderr
+
+
+for output in (off, held):
+    idle = produce_receipt_status(output, "idle")
+    receipt_scan(*idle)
+    receipt_scan(*idle)
+expect(h.sent == [], "an intentional off or hold is not a failure")
+details = produce_receipt_status(off, "stale")
+receipt_scan(*details)
+receipt_scan(*details)
+expect(
+    len(h.sent) == 1 and "saved isolation receipt no longer matches" in h.sent[0]
+    and "ci-burst status" in h.sent[0] and "sudo ci-burst attest" in h.sent[0]
+    and "private fixture log" not in h.sent[0] and "nat-routes" not in h.sent[0],
+    f"actionable and sanitized receipt alert: {h.sent}",
+)
+receipt_scan(*details, minutes=25 * 60)
+receipt_scan(*produce_receipt_status(held, "stale"))
+receipt_scan(held, "Receipt admission: clear\n")  # Transitional controller
+receipt_scan("WSL burst ", "Receipt admission: clear\n")
+receipt_scan(on + "\n", "Receipt admission: clear\n")
+receipt_scan("", "", error=oa.subprocess.TimeoutExpired("fixture-status", 25))
+receipt_scan(off, "attest: PASS at fixture; no new status marker\n")
+expect(len(h.sent) == 1, "identical failures, holds, and unknown observations do not send duplicates or false recovery")
+recovered = produce_receipt_status(on, "recovered")
+receipt_scan(*recovered)
+expect(len(h.sent) == 2 and "no longer reports a receipt-blocked start or restore" in h.sent[1], "recovery announced")
+receipt_scan(*recovered)
+expect(len(h.sent) == 2, "recovery is not repeated")
+h = Harness(wsl_cfg)
+receipt_scan(*details)
+receipt_scan(*details)
+cancelled = produce_receipt_status(on, "cancelled")
+receipt_scan(*cancelled)
+receipt_scan(*cancelled)
+expect(
+    len(h.sent) == 2 and "cancelled, not verified" in h.sent[1] and "CI stopped" not in h.sent[1] and "\U0001f7e2" not in h.sent[1],
+    "held stop closes an alerted incident without claiming verification",
+)
 
 # Flapping cannot flood: at most maxMessagesPerHour per rolling hour, the rest deferred.
 h = Harness()

@@ -67,6 +67,18 @@ let
         port = 22;
       }
     ];
+  }
+  // lib.optionalAttrs (hostId == "dev-01") {
+    wslReceipt = {
+      user = hosts.${hostId}.username;
+      # Use the same pinned SSH client and key owner as the autoscaler, but
+      # this invocation is status-only and independent of autoscaler state.
+      command = [
+        "${pkgs.python3.withPackages (p: [ p.pyyaml ])}/bin/python3"
+        "${./myparcelle-ci-wsl-autoscale.py}"
+        "--status"
+      ];
+    };
   };
 
   script = pkgs.writeTextFile {
@@ -132,7 +144,7 @@ in
     description = "Scan this machine's health and DM the operator on change";
     # A change here must not run a scan in the middle of an activation.
     restartIfChanged = false;
-    path = [ config.systemd.package ];
+    path = [ config.systemd.package ] ++ lib.optional (hostId == "dev-01") pkgs.openssh;
     serviceConfig = {
       Type = "oneshot";
       ExecStart = "${script}/libexec/atyrode/operator-alerts ${configFile}";

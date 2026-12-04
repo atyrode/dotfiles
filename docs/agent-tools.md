@@ -192,6 +192,35 @@ layout or model's compliance with the instructions. The command regressions in
 `atyrode-apply` separately prove that text/JSON diagnostics work with absent,
 stale or corrupt startup files without changing them.
 
+### myParcelle startup freshness on dev-01
+
+The operator's user timer `atyrode-myparcelle-fetch.timer` uses the same
+15-minute interval as the quota-guard sync. It checks the configured origin
+and fetches canonical main into its own bare repository at
+`${XDG_STATE_HOME:-$HOME/.local/state}/atyrode/myparcelle-freshness.git`.
+The observer refuses storage inside a worktree or Git directory, including
+through a symlink. It does not write objects, refs, the index or files in
+`~/myParcelle` or any linked worktree. Its private directory is not a boundary
+against another process deliberately modifying it as the same user.
+
+`systemctl --user status atyrode-myparcelle-fetch.service` shows the behind
+count and whether committed `AGENTS.md` differs, or why the check was unable
+to run. The current-boot receipt at
+`$XDG_RUNTIME_DIR/atyrode-myparcelle/freshness.json` is invalidated as each
+check begins. OMP also requires a completed, successful run from the user
+service manager. A previous receipt is not authoritative if a failed or
+interrupted check left it readable.
+OMP checks the loaded prompt before the first model request of each run,
+including on typed or bare continuation of a saved session. A mismatch tells
+the agent to verify and follow upstream, report it in its first reply and use
+a fresh worktree. Missing, invalid, overdue or unmatched observations, and
+prompt layouts whose document boundaries cannot be verified, give an unknown
+verdict instead. No diagnostic is added to a healthy request.
+
+Linked worktrees share the observation, not the launch folder’s behind notice.
+Independent clones must verify upstream themselves. Personal policy still
+applies when OMP does not load the extension.
+
 ## Instruction authoring and distribution
 
 Edit local repository guidance outside the marked common envelope. For a shared

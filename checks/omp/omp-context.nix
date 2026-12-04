@@ -170,6 +170,9 @@ in
 pkgs.runCommand "check-omp-context"
   {
     nativeBuildInputs = [
+      pkgs.coreutils
+      pkgs.findutils
+      pkgs.jq
       pkgs.python3
       pkgs.gitMinimal
       pkgs.bash
@@ -177,5 +180,9 @@ pkgs.runCommand "check-omp-context"
   }
   ''
     python3 ${deploymentCheck}
+    python3 ${./myparcelle-freshness-test.py} \
+      ${../../ci/check-agent-context.py} ${lib.getExe pkgs.omp} \
+      ${../../modules/home/agent-tools/myparcelle-fetch.sh} \
+      ${../../modules/home/agent-tools/myparcelle-rules.js}
     mkdir "$out"
   ''

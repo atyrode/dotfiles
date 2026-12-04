@@ -69,21 +69,10 @@ pkgs.testers.runNixOSTest {
     services.openssh.enable = lib.mkForce false;
     systemd.services.sshd.enable = false;
     services.myparcelle-ci-wsl.maxSlots = 3;
-    # The receipt fingerprints eth0 routes. Keep a static route to QEMU's
-    # user-network gateway across switches, with QEMU forwarding disabled.
-    networking = {
-      useDHCP = false;
-      interfaces.eth0.ipv4.addresses = [
-        {
-          address = "10.0.2.15";
-          prefixLength = 24;
-        }
-      ];
-      defaultGateway = {
-        address = "10.0.2.2";
-        interface = "eth0";
-      };
-    };
+    # QEMU supplies the lease locally even with forwarding disabled. The
+    # receipt fingerprints eth0 routes, so keep its DHCP setup unchanged.
+    networking.useDHCP = false;
+    networking.interfaces.eth0.useDHCP = true;
     virtualisation = {
       memorySize = 1024;
       vlans = [ ];
@@ -143,11 +132,16 @@ pkgs.testers.runNixOSTest {
 
     wsl.start()
     wsl.wait_for_unit("multi-user.target")
-    network_ready = (
-        "ip -4 -o addr show dev eth0 | grep -Fq ' 10.0.2.15/24 ' && "
-        "ip -4 route show default | grep -Fq 'default via 10.0.2.2 dev eth0'"
+    network_snapshot = (
+        "${lib.getExe pkgs.jq} -cen"
+        ' --argjson addresses "$(ip -j -4 address show dev eth0 scope global)"'
+        ' --argjson routes "$(ip -j -4 route show default)"'
+        """ '[$addresses[].addr_info[] | {local, prefixlen}] as $ips
+             | [$routes[] | select(.dev == "eth0") | .gateway // empty] as $gateways
+             | select(($ips | length) == 1 and ($gateways | length) == 1)
+             | {address: $ips[0], gateway: $gateways[0]}'"""
     )
-    wsl.wait_until_succeeds(network_ready, timeout=timedelta(seconds=15))
+    initial_network = wsl.wait_until_succeeds(network_snapshot, timeout=timedelta(seconds=30)).strip()
     wsl.succeed(f"install -m 0600 /dev/null {store}/jobs.img && (umask 077; cat /proc/sys/kernel/random/uuid > {hold})")
     hold_id = wsl.succeed(f"cat {hold}").strip()
     base = wsl.succeed("readlink -e /run/current-system").strip()
@@ -163,7 +157,7 @@ pkgs.testers.runNixOSTest {
         body = f"""
             {target}/bin/switch-to-configuration test >&2
             test "$(readlink -e /run/current-system)" = {target}
-            {network_ready}
+            test "$({network_snapshot})" = {shlex.quote(initial_network)}
             test "$(head -n1 {pending})" = {target}
             seeded=$(wsl-generation-fingerprint {target}/sw/bin/ci-burst seed)
             {after}

@@ -916,7 +916,8 @@ pkgs.testers.runNixOSTest {
           assert "HOST: draining before attestation: WSL burst on: 3 active slots" in log
           out, err = status_lines("alex")
           assert out == ON3 and "; pool restored on (3 slots)" in err, (out, err)
-          assert "Pool: ON: 3 of 3 slots running jobs for GitHub." in err, err
+          assert "Pool: ON: 3 of 3 slot services active locally." in err, err
+          assert "GitHub capacity: not measured (no current registrations on record)." in err, err
           running = observed["auto-drain"].get("while-running")
           assert running and ("the attestation after your last apply is draining" in running[1] or "an attestation is running now" in running[1]), running
           print(f"WHILE IT RUNS, ci-burst status says:\n{running[1]}")

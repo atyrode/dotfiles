@@ -98,7 +98,7 @@ def clean_environment(home, config_home=None):
     for key in ("XDG_RUNTIME_DIR", "TMPDIR"):
         Path(result[key]).mkdir(mode=0o700, parents=True, exist_ok=True)
     # Nix-native binaries need these tools, but no arbitrary caller PATH entries.
-    for name in ("git", "bash"):
+    for name in ("git", "bash", "env"):
         executable = shutil.which(name)
         if executable:
             result["PATH"] = str(Path(executable).parent) + os.pathsep + result["PATH"]

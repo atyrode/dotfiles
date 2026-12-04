@@ -2,17 +2,20 @@ import { getAgentDir, prompt } from "@oh-my-pi/pi-utils";
 import { createHash } from "node:crypto";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 const canonicalUrl = "@canonicalUrl@";
+const observerGit = "@observerGit@";
+const observationDir = "@observationDir@";
 const maxAgeMs = Number("@maxAgeSeconds@") * 1000;
 const observedRef = "refs/heads/main";
 const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
-const verifyUpstream = `Before working, verify canonical main with \`git ls-remote --exit-code ${canonicalUrl} refs/heads/main\`, then read \`git --no-replace-objects show <verified-commit>:AGENTS.md\`. If the commit is missing, fetch in an independent clone. Stop if you cannot verify the rules.`;
+const verifyUpstream = `Before working, verify canonical main with \`git ls-remote --exit-code ${canonicalUrl} refs/heads/main\`, then read \`GIT_NO_LAZY_FETCH=1 git --no-replace-objects show <verified-commit>:AGENTS.md\`. If objects are missing, fetch and read in an independent clone. Stop if you cannot verify the rules.`;
 const freshWorktree = "From a repository with the verified commit, use `git worktree add -b <branch> <new-path> <verified-commit>`; leave the launch checkout alone.";
 const customType = "myparcelle-freshness";
 const stateReasons = {
   "checkout-missing": "the launch checkout is missing or unreadable",
+  "checkout-changed": "the launch checkout changed during the observation",
   "origin-mismatch": "origin is not the canonical repository",
   "fetch-failed": "the last fetch failed",
   "rules-unreadable": "the last run could not read HEAD and upstream rules",
@@ -22,13 +25,17 @@ const gitEnvironment = [
   "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_NAMESPACE",
 ].flatMap((key) => ["-u", key]);
 
-async function observe(path) {
-  let state;
-  try {
-    state = JSON.parse(await readFile(path, "utf8"));
-  } catch {
-    return { problem: "timer state is missing, unreadable or malformed" };
-  }
+async function readState(path) {
+  if (!path) return null;
+  return readFile(path, "utf8").then(JSON.parse).catch(() => null);
+}
+
+function repositoryId(state) {
+  return typeof state?.repository === "string" && /^\d+:\d+$/.test(state.repository) ? state.repository : undefined;
+}
+
+function observe(state) {
+  if (!state) return { problem: "timer state is missing, unreadable or malformed" };
   const parsed = typeof state?.checked === "string" ? Date.parse(state.checked) : NaN;
   const age = Date.now() - parsed;
   if (!Number.isFinite(age) || age < 0 || new Date(parsed).toISOString().replace(".000Z", "Z") !== state.checked) {
@@ -41,8 +48,8 @@ async function observe(path) {
   const { reason, revision, rules, repository, head, behind, rulesDiffer } = state;
   if (reason !== null || ![revision, rules, head].every((id) => typeof id === "string" && oid.test(id))
     || revision.length !== rules.length || revision.length !== head.length
-    || typeof repository !== "string" || !/^\d+:\d+$/.test(repository)
-    || !Number.isSafeInteger(behind) || behind < 0 || typeof rulesDiffer !== "boolean") {
+    || !repositoryId(state) || !Number.isSafeInteger(behind) || behind < 0 || typeof rulesDiffer !== "boolean"
+    || (head === revision && (behind !== 0 || rulesDiffer))) {
     return { problem: "timer state is malformed" };
   }
   return { revision, rules, repository, head, behind };
@@ -51,7 +58,7 @@ async function observe(path) {
 const render = (text) => prompt.format(prompt.closeCodeFence(text));
 const boundary = /^\s*<\/?(?:repo-rules|file)\b/m;
 
-async function loadedDocument(systemPrompt, path) {
+async function loadedDocument(systemPrompt, root) {
   const blocks = systemPrompt.filter((block) => /^\s*<\/?repo-rules\b/m.test(block));
   if (blocks.length !== 1) return;
   const sections = [...blocks[0].matchAll(/^[ \t]*<\/?repo-rules\b[^\n]*/gm)];
@@ -74,10 +81,14 @@ async function loadedDocument(systemPrompt, path) {
     if (boundary.test(body) || !contents.startsWith(userBlock)) return;
     contents = contents.slice(userBlock.length);
   }
-  const opener = `<file path="${path}">\n`;
+  const opener = /^<file path="(\/[^"\n]*\/AGENTS\.md)">\n/.exec(contents);
   const closer = "\n</file>\n";
-  if (!contents.startsWith(opener) || !contents.endsWith(closer)) return;
-  const body = contents.slice(opener.length, -closer.length);
+  if (!opener || !contents.endsWith(closer)) return;
+  const parent = dirname(opener[1]);
+  // OMP can preserve a symlink spelling in the envelope; Git reports the
+  // physical root. Resolve the parent only, never read the live rules body.
+  if (parent !== root && await realpath(parent).catch(() => undefined) !== root) return;
+  const body = contents.slice(opener[0].length, -closer.length);
   if (!body || boundary.test(body)) return;
   return body;
 }
@@ -96,38 +107,47 @@ export default function myParcelleRules(pi) {
     const launchRoot = await realpath(join(home, "myParcelle")).catch(() => undefined);
     const git = (...args) => pi.exec("env", [...gitEnvironment, "GIT_NO_LAZY_FETCH=1", "GIT_OPTIONAL_LOCKS=0",
       "git", "--no-replace-objects", ...args], { cwd: ctx.cwd, timeout: 2000 });
-    const location = await git("rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir");
-    if (location.code !== 0) {
+    const locate = async (...prefix) => {
+      const location = await git(...prefix, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir");
+      if (location.code !== 0) return;
+      const parts = location.stdout.slice(0, -1).split("\n");
+      if (parts.length === 2) return parts;
+    };
+    const [root, common] = await locate() ?? [];
+    if (!root || (launchRoot && launchRoot.startsWith(`${root}/`))) {
       const cwd = await realpath(ctx.cwd).catch(() => undefined);
       if (launchRoot && (cwd === launchRoot || cwd?.startsWith(`${launchRoot}/`))) {
         return unknown(stateReasons["checkout-missing"]);
       }
-      return;
+      if (!root) return;
     }
-    const [root, common] = location.stdout.trimEnd().split("\n");
+
+    const identity = await stat(common, { bigint: true }).catch(() => undefined);
+    const id = identity && `${identity.dev}:${identity.ino}`;
+    const runtime = process.env.XDG_RUNTIME_DIR;
+    const statePath = runtime && join(runtime, observationDir, "freshness.json");
+    const state = await readState(statePath);
     const isLaunch = root === launchRoot;
     const remote = await git("remote", "get-url", "--all", "origin");
-    const trusted = remote.code === 0 && remote.stdout.replace(/\n$/, "") === canonicalUrl;
-    if (!trusted) {
-      // An origin rename affects every linked worktree. Determine association
-      // independently of the remote name before ignoring an unrelated repo.
-      if (!isLaunch && !launchRoot) return;
-      if (!isLaunch) {
-        const launch = await git("-C", launchRoot, "rev-parse", "--path-format=absolute", "--git-common-dir");
-        if (launch.code !== 0 || launch.stdout !== `${common}\n`) return;
+    if (remote.code !== 0 || remote.stdout !== `${canonicalUrl}\n`) {
+      // An origin rename affects every linked worktree. Only an exact launch
+      // top-level or a previously observed common directory establishes scope.
+      if (isLaunch || (id && (id === repositoryId(state)
+        || (statePath && id === repositoryId(await readState(`${statePath}.previous`)))))) {
+        return unknown(stateReasons["origin-mismatch"]);
       }
-      return unknown(stateReasons["origin-mismatch"]);
+      const launch = launchRoot && await locate("-C", launchRoot);
+      if (launch?.[0] === launchRoot && launch?.[1] === common) {
+        return unknown(stateReasons["origin-mismatch"]);
+      }
+      return;
     }
 
-    const statePath = join(process.env.XDG_STATE_HOME || join(home, ".local/state"), "atyrode/myparcelle-freshness.json");
-    const observation = await observe(statePath);
+    const observation = observe(state);
     if (observation.problem) return unknown(observation.problem);
-    const identity = await stat(common, { bigint: true }).catch(() => undefined);
-    if (!identity || `${identity.dev}:${identity.ino}` !== observation.repository) {
-      return unknown("the recorded result belongs to another clone");
-    }
+    if (id !== observation.repository) return unknown("the recorded result belongs to another clone");
 
-    const cache = `--git-dir=${statePath.replace(/\.json$/, ".git")}`;
+    const cache = `--git-dir=${observerGit}`;
     const tracking = await git(cache, "for-each-ref", "--format=%(refname) %(objectname) %(symref)", observedRef);
     if (tracking.code !== 0 || tracking.stdout !== `${observedRef} ${observation.revision} \n`) {
       return unknown("observer main does not match the recorded revision");
@@ -140,7 +160,7 @@ export default function myParcelleRules(pi) {
     if (hash !== observation.rules) return unknown("the observed rules do not match the recorded blob");
 
     const expected = render(upstream.stdout);
-    const loaded = await loadedDocument(ctx.getSystemPrompt(), join(root, "AGENTS.md"));
+    const loaded = await loadedDocument(ctx.getSystemPrompt(), root);
     if (loaded === undefined || !expected || boundary.test(expected)) {
       return unknown("the loaded repository rules cannot be identified unambiguously");
     }

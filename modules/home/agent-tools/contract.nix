@@ -60,15 +60,19 @@ let
   myParcelleSyncMinutes = 15;
   myParcelleSyncInterval = "${toString myParcelleSyncMinutes}m";
   myParcelleFetchTimeoutSeconds = 120;
-  myParcelleFreshnessState = "${config.xdg.stateHome}/atyrode/myparcelle-freshness.json";
+  myParcelleObservationDir = "atyrode-myparcelle";
+  myParcelleObserverGit = "${config.xdg.stateHome}/atyrode/myparcelle-freshness.git";
   myParcelleRules = pkgs.replaceVars ./myparcelle-rules.js {
     canonicalUrl = myParcelleCanonicalUrl;
+    observerGit = myParcelleObserverGit;
+    observationDir = myParcelleObservationDir;
     maxAgeSeconds = toString (myParcelleSyncMinutes * 60 + myParcelleFetchTimeoutSeconds);
   };
   myParcelleFetch = pkgs.writeShellApplication {
     name = "myparcelle-fetch";
     runtimeInputs = [
       pkgs.coreutils
+      pkgs.findutils
       pkgs.git
       pkgs.jq
     ];
@@ -271,7 +275,10 @@ in
           Unit.Description = "Fetch and check myParcelle main without changing the launch checkout";
           Service = {
             Type = "oneshot";
-            ExecStart = "${lib.getExe myParcelleFetch} ${lib.escapeShellArg "${config.home.homeDirectory}/myParcelle"} ${lib.escapeShellArg myParcelleFreshnessState} ${lib.escapeShellArg myParcelleCanonicalUrl}";
+            RuntimeDirectory = myParcelleObservationDir;
+            RuntimeDirectoryMode = "0700";
+            RuntimeDirectoryPreserve = "yes";
+            ExecStart = "${lib.getExe myParcelleFetch} ${lib.escapeShellArg "${config.home.homeDirectory}/myParcelle"} %t/${myParcelleObservationDir}/freshness.json ${lib.escapeShellArg myParcelleObserverGit} ${lib.escapeShellArg myParcelleCanonicalUrl}";
             TimeoutStartSec = "${toString myParcelleFetchTimeoutSeconds}s";
             Nice = 10;
           };

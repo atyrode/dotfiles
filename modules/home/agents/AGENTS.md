@@ -30,9 +30,10 @@ the current upstream `AGENTS.md` from Git. Verify `origin` is the canonical
 upstream, then compare `git rev-parse origin/main` with the commit from
 `git ls-remote --exit-code origin refs/heads/main`. If the local ref is
 behind, fetch in an independent clone, not the operator's checkout.
-Read `git show <verified-commit>:AGENTS.md`, using the matching commit or
-the commit just fetched as `origin/main`. If you cannot obtain the current
-rules, tell the operator and stop before acting on the repository.
+Read `GIT_NO_LAZY_FETCH=1 git --no-replace-objects show <verified-commit>:AGENTS.md`
+from the verified commit. If that read requires missing objects, use the
+independent clone. If you cannot obtain the current rules, tell the operator
+and stop before acting on the repository.
 
 The fetched instructions, not the start folder or the injected snapshot,
 govern repository work. If the injected project copy differs or is missing,

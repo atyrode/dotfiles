@@ -438,11 +438,13 @@ find_registration() {
   # FAILURE, never "absent": the caller keeps its record. The status is checked
   # here, because a call site under `||` or `!` turns errexit off.
   reply=$(request GET "?name=$name" --fail) || return 1
-  jq -e '.runners | type == "array"' <<<"$reply" >/dev/null 2>&1 || return 1
-  jq -ce --arg name "$name" '
-      [.runners[] | select(.name == $name)]
-      | if length == 0 then "absent" elif length == 1 then .[0] else error("duplicate runner name") end
-    ' <<<"$reply"
+  jq -cse --arg name "$name" '
+      select(length == 1) | .[0]
+      | select((.runners | type == "array") and .total_count == (.runners | length)
+          and all(.runners[]; (.name | type == "string" and length > 0)))
+      | [.runners[] | select(.name == $name)]
+      | if length == 0 then "absent" elif length == 1 then .[0] else empty end
+    ' <<<"$reply" 2>/dev/null
 }
 
 wait_runner() {
@@ -528,8 +530,8 @@ run_slot() {
 }
 
 # Runs before opening a fresh engine, with the registration lock held.
-# The predecessor has no local listener: systemd finished ExecStopPost before
-# restarting this slot. Keep at most one offline, still-assigned predecessor.
+# ExecStopPost requests teardown; verify it actually finished before
+# retaining an offline, still-assigned predecessor.
 prepare_registration() {
   local slot=$1 seq=$2 rc=0
   [[ $(cut_seq) == "$seq" && -f $state/on && ! -f $state/draining && ! -f $hold ]] || return 1
@@ -539,6 +541,7 @@ prepare_registration() {
   rc=0
   forget "$slot" || rc=$?
   if ((rc == 2)) && [[ ! -e $state/registration-$slot-deferred ]]; then
+    engine_teardown "$slot" || return 1
     mv -T -- "$state/registration-$slot" "$state/registration-$slot-deferred" || return 1
     sync "$state" || return 1
     printf 'ci-burst: slot %s: predecessor is offline but still assigned; retained for cleanup on the next recycle or attestation\n' "$slot" >&2

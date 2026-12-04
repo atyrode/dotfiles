@@ -84,6 +84,8 @@ case "$verb:$FAKE_MODE" in
   GET:timeout_after_json) echo '{"total_count":0,"runners":[]}'; exit 28 ;;
   GET:http500) exit 22 ;;
   GET:malformed) echo '{"message":"Not Found"}'; exit 0 ;;
+  GET:truncated) echo '{"total_count":1,"runners":[]}'; exit 0 ;;
+  GET:nameless) echo '{"total_count":1,"runners":[{"id":7,"status":"offline","busy":true}]}'; exit 0 ;;
   GET:absent) echo '{"total_count":0,"runners":[]}'; exit 0 ;;
   GET:inventory)
     printf '{"total_count":3,"runners":[{"id":7,"name":"%s","status":"offline","busy":true},{"id":9,"name":"%s","status":"online","busy":false},{"id":10,"name":"%s","status":"online","busy":true}]}\n' "$FAKE_NAME" "$FAKE_SECOND" "$FAKE_THIRD"
@@ -122,8 +124,8 @@ try() { # try MODE [id]: run forget with the fake GitHub; sets $result to its ex
   result=0
   FAKE_MODE=$1 forget 1 >"$root/last" 2>&1 || result=$?
 }
-for mode in timeout_after_json http500 malformed; do
-  try "$mode"
+for mode in timeout_after_json http500 malformed truncated nameless; do
+  try "$mode" id
   [[ $result != 0 ]] || die "forget succeeded on a $mode lookup"
   kept || die "forget erased the record on a $mode lookup"
 done
@@ -151,6 +153,9 @@ FAKE_MODE=ok forget 1 >/dev/null 2>&1 || die 'a confirmed removal failed'
 printf '%s\n' 'PASS: a registration lookup or removal that did not complete keeps its record (timeout after valid JSON, HTTP error, malformed reply, DELETE timeout, under || and !)'
 
 (
+  # Live (1) or unobservable (2) engine resources must prevent retirement.
+  # shellcheck disable=SC2329 # Invoked by the sourced prepare_registration.
+  engine_teardown() { return "${engine_receipt:-0}"; }
   export FAKE_NEXT=wsl-merge-1-00000000-0000-0000-0000-000000000002
   export FAKE_SECOND=wsl-merge-2-00000000-0000-0000-0000-000000000001
   export FAKE_THIRD=wsl-merge-3-00000000-0000-0000-0000-000000000001
@@ -162,6 +167,13 @@ printf '%s\n' 'PASS: a registration lookup or removal that did not complete keep
     kept && [[ ! -e $state/registration-1-deferred ]] || die "$mode changed ownership"
     if [[ $mode == denied ]]; then grep -Fq 'HTTP 403' "$root/last" || die 'DELETE denial was not diagnosed'; fi
   done
+  for engine_receipt in 1 2; do
+    FAKE_MODE=busy prepare_registration 1 "$seq" >"$root/last" 2>&1 &&
+      die "replacement accepted an unconfirmed local teardown ($engine_receipt)"
+    [[ $(<"$state/registration-1") == "$name"$'\n7' && ! -e $state/registration-1-deferred ]] ||
+      die 'unconfirmed local teardown changed registration ownership'
+  done
+  unset engine_receipt
   FAKE_MODE=busy prepare_registration 1 "$seq" || die 'an offline assigned predecessor blocked a fresh start'
   [[ ! -e $state/registration-1 && $(<"$state/registration-1-deferred") == "$name"$'\n7' ]] ||
     die 'replacement lost the previous registration identity'

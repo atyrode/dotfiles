@@ -745,10 +745,10 @@ local slot services, separate from a bounded GitHub inventory check of the
 current registrations while ON. Online slots are split into idle and busy;
 an offline, assigned runner is not available capacity. Failed inventory
 checks report unknown. A predecessor that is offline but still assigned
-does not block a replacement after local teardown: its registration is
-kept until a later recycle or attestation can safely remove it. Only one
-such predecessor is retained per slot; if the next one is also still
-assigned, the slot waits and retries.
+does not block a replacement once the previous local engine is confirmed
+stopped: its registration is kept until a later recycle or attestation
+can safely remove it. Only one such predecessor is retained per slot; if
+the next one is also still assigned, the slot waits and retries.
 
 Status also shows the last attestation, any receipt block on the last start
 or restore, and the day's traffic and ceilings. Historical attestation and

@@ -1,4 +1,5 @@
 # shellcheck shell=bash
+# shellcheck disable=SC2030,SC2031 # Fixture subshells intentionally isolate bindings.
 # Two properties of the local stop that need no VM, run against the REAL functions of
 # the controller (extracted from its script):
 #  1. A registration lookup that did not complete is a failure, never "absent":
@@ -824,18 +825,59 @@ PY
   [[ $status == 1 && -s $hold && ! -e $root/starts && $(start_report "$held") == 'Receipt admission: cancelled'* ]] ||
     die 'held stop was confused with receipt failure'
   rm "$hold"
-  fixture_core=changed
-  status=0
-  turn_on >"$root/core-stale.log" 2>&1 || status=$?
-  [[ $status == 1 && $(<"$store_dir/start-blocked") == $'stale\ncore-pattern' ]] ||
-    die 'readable crash policy drift was not diagnosed as stale'
-  unset fixture_core
-  core_unreadable=1
-  status=0
-  turn_on >"$root/core-unreadable.log" 2>&1 || status=$?
-  [[ $status == 1 && $(start_report "$off") == 'Receipt admission: unreadable'* ]] ||
-    die 'unreadable crash policy was not reported as unreadable'
-  unset core_unreadable
+  # Exercise the production enforcing fingerprint, not the policy stub used
+  # by the transition scenarios above. Only host I/O is substituted.
+  core_fixture() {
+    local state=$root/core-state store_dir=$root/core-store
+    local baseline status fixture_core core_unreadable part_failure
+    mkdir -p "$state" "$store_dir"
+    # shellcheck disable=SC1090
+    source <(sed -n '/^fingerprint_input() {/,/^}/p' "$control")
+    local runner_image=runner dind_image=dind engine_uid=42
+    # shellcheck disable=SC2329 # Invoked by the production fingerprint.
+    fingerprint_part() {
+      [[ ${part_failure:-0} != 1 ]] || return 2
+      printf '%s %064d\n' "$1" 1
+    }
+    # shellcheck disable=SC2329 # Invoked by the production fingerprint.
+    read_core_pattern() {
+      printf 'read\n' >>"$root/core-reads"
+      [[ ${core_unreadable:-0} != 1 ]] || return 1
+      printf '%s\n' "${fixture_core:-expected}"
+    }
+    baseline=$(fingerprint_input)
+    printf '%s 2\n%s\n' "$(fingerprint_hash "$baseline")" "$baseline" >"$state/verified"
+    : >"$root/core-reads"
+    check_verification on "$(cut_seq)"
+    [[ $(wc -l <"$root/core-reads") == 1 ]] || die 'matching admission read crash policy more than once'
+
+    : >"$root/core-reads"
+    fixture_core=changed
+    status=0
+    (check_verification on "$(cut_seq)") >"$root/core-stale.log" 2>&1 || status=$?
+    [[ $status == 1 && $(<"$store_dir/start-blocked") == $'stale\ncore-pattern' &&
+    $(wc -l <"$root/core-reads") == 1 ]] || die 'readable crash drift was not diagnosed from the enforcing read'
+    status=0
+    verify_fingerprint >/dev/null || status=$?
+    [[ $status == 2 ]] || die 'the fingerprint wrapper lost the crash mismatch status'
+
+    unset fixture_core
+    core_unreadable=1
+    : >"$root/core-reads"
+    status=0
+    (check_verification on "$(cut_seq)") >"$root/core-unreadable.log" 2>&1 || status=$?
+    [[ $status == 1 && $(start_report "$off") == 'Receipt admission: unreadable'* &&
+    $(wc -l <"$root/core-reads") == 1 ]] || die 'unreadable crash policy was not reported as unreadable'
+    unset core_unreadable
+    part_failure=1
+    status=0
+    (check_verification on "$(cut_seq)") >"$root/core-part-fail.log" 2>&1 || status=$?
+    [[ $status == 1 && $(start_report "$off") == 'Receipt admission: unreadable'* ]] ||
+      die 'another component exit 2 was mistaken for crash policy drift'
+  }
+  old_fingerprint=$(declare -f fingerprint_input)
+  core_fixture
+  eval "$old_fingerprint"
 
   # Unavailable evidence is not a mismatch. A matching live fingerprint
   # after that does not clear the incident at Type=exec acknowledgement.

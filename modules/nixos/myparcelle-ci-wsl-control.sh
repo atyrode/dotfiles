@@ -112,8 +112,12 @@ read_core_pattern() {
 }
 
 fingerprint_input() {
-  [[ $(read_core_pattern) == "$core_pattern" ]] || return 1
-  fingerprint_part images printf '%s\n' "$runner_image" "$dind_image" &&
+  local actual_core
+  actual_core=$(read_core_pattern) || return 1
+  [[ $actual_core == "$core_pattern" ]] || return 2
+  # Reserve status 2 for the successful read above: commands below may
+  # themselves exit 2, but any such failure means unreadable evidence.
+  if fingerprint_part images printf '%s\n' "$runner_image" "$dind_image" &&
     fingerprint_part kernel uname -r &&
     fingerprint_part tools fingerprint_tools &&
     fingerprint_part authorization sha256sum /etc/polkit-1/rules.d/10-nixos.rules \
@@ -126,7 +130,10 @@ fingerprint_input() {
     fingerprint_part nat-routes fingerprint_nat &&
     # IPv6 is dropped independently of its routing table; the temporary
     # IPv6 canary routes must not invalidate a pass.
-    fingerprint_part networking-mode /bin/wslinfo --networking-mode
+    fingerprint_part networking-mode /bin/wslinfo --networking-mode; then
+    return 0
+  fi
+  return 1
 }
 
 fingerprint_hash() {
@@ -149,7 +156,7 @@ fingerprint_changes() {
 
 verify_fingerprint() {
   local input
-  input=$(fingerprint_input) || return 1
+  input=$(fingerprint_input) || return "$?"
   fingerprint_hash "$input"
 }
 
@@ -177,7 +184,7 @@ verification_refused() {
 }
 
 check_verification() {
-  local live actual saved baseline differences='' actual_core
+  local live actual saved baseline differences='' fingerprint_status=0
   local mode=${1:-} seq=${2:-} owner=${3:-}
   [[ -s $state/verified ]] ||
     verification_refused missing 'run the local isolation verifier first' "$mode" "$seq" "$owner"
@@ -185,15 +192,16 @@ check_verification() {
     [[ ! $saved =~ ^[0-9a-f]{64}$ || ! $verified_slots =~ ^[1-4]$ ]] || ((verified_slots > max_slots)); then
     verification_refused invalid 'invalid isolation verification receipt; run the local isolation verifier first' "$mode" "$seq" "$owner"
   fi
-  if ! actual_core=$(read_core_pattern); then
+  systemctl start "$prefix-egress.service" ||
     verification_refused unreadable 'could not read live isolation policy' "$mode" "$seq" "$owner"
-  fi
-  if [[ $actual_core != "$core_pattern" ]]; then
-    verification_refused stale 'isolation verification is stale (crash policy changed)' "$mode" "$seq" "$owner" core-pattern
-  fi
-  if ! systemctl start "$prefix-egress.service" || ! live=$(fingerprint_input) || ! actual=$(fingerprint_hash "$live"); then
+  live=$(fingerprint_input) || fingerprint_status=$?
+  case $fingerprint_status in
+    0) ;;
+    2) verification_refused stale 'isolation verification is stale (crash policy changed)' "$mode" "$seq" "$owner" core-pattern ;;
+    *) verification_refused unreadable 'could not read live isolation policy' "$mode" "$seq" "$owner" ;;
+  esac
+  actual=$(fingerprint_hash "$live") ||
     verification_refused unreadable 'could not read live isolation policy' "$mode" "$seq" "$owner"
-  fi
   if [[ $actual != "$saved" ]]; then
     if [[ -n $mode ]]; then
       baseline=$(tail -n +2 "$state/verified") || baseline=

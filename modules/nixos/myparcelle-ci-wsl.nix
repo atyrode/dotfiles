@@ -1107,6 +1107,9 @@ in
       ];
       serviceConfig = {
         Type = "exec";
+        # Claim the path event before the manager can fail its unit or lease
+        # checks. Failure leaves the durable request for boot/logon.
+        ExecStartPre = "${lib.getExe' pkgs.coreutils "rm"} -f -- ${attestWake}";
         ExecStart = "${lib.getExe manager} attest-auto";
       };
     };
@@ -1124,6 +1127,9 @@ in
       # Start even when activation created the wake before daemon-reload.
       # The service consumes it; a WAITING request alone must not spin.
       PathExists = attestWake;
+      # Bound retries even if systemd cannot execute the claim helper.
+      TriggerLimitIntervalSec = "1s";
+      TriggerLimitBurst = 3;
       Unit = autoUnit;
     };
   };
@@ -1134,11 +1140,19 @@ in
     case "''${NIXOS_ACTION:-}" in
       switch | test)
         (
+          set -e
           umask 077
           install -d -m 0700 /var/lib/${prefix}
           install -d -m 0700 /run/${prefix}
-          printf '%s\n' "$systemConfig" >${attestRequest}.next
-          mv -f ${attestRequest}.next ${attestRequest}
+          exec 5>/run/${prefix}/hold
+          ${lib.getExe' pkgs.util-linux "flock"} 5
+          record=
+          if [[ -f /var/lib/${prefix}/apply-restore ]]; then
+            record=$(${lib.getExe pkgs.gawk} -F= '$1 == "recordid" { print $2; exit }' /var/lib/${prefix}/apply-restore)
+          fi
+          printf '%s\n%s\n%s\n' "$systemConfig" "$(< /proc/sys/kernel/random/uuid)" "''${record:--}" >${attestRequest}.next
+          mv -fT ${attestRequest}.next ${attestRequest}
+          sync /var/lib/${prefix}
           touch ${attestWake}
         )
         ;;

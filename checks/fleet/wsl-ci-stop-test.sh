@@ -331,7 +331,7 @@ wait "$probe"
 # its preflight): the real function, with its collaborators stubbed.
 exec 8>&- # section 6 left the registration lock open; attest_reserve takes it itself
 # shellcheck disable=SC1090
-source <(sed -n '/^attest_reserve() {/,/^}/p' "$control")
+source <(sed -n '/^attest_reserve() {/,/^}/p;/^check_auto_attestation_scope() {/,/^}/p' "$control" "$7")
 # shellcheck disable=SC2329 # Called by attest_reserve.
 attest_caller() { :; }
 # shellcheck disable=SC2329
@@ -816,9 +816,10 @@ PY
 
   # A newer switch can take the lease between the auto worker's initial
   # handoff and restore. Its earlier controller must not report stale.
-  printf 'holdid=restore-nonce\n' >"$apply_marker"
-  touch "$root/current-manager"
-  WSL_CI_AUTO_MANAGER=$root/outgoing-manager WSL_CI_CLI=$root/current-manager restore_on restore-nonce
+  printf 'holdid=restore-nonce\nrecordid=old\n' >"$apply_marker"
+  request=$'/nix/store/fixture-old\nold-request\nold'
+  printf '%s\n' "$request" >"$auto_request"
+  restore_on restore-nonce /nix/store/fixture-old "$request" old
   [[ $restore_note == '; pool stays off (restore cancelled)' &&
     $(start_report "$off") == 'Receipt admission: cancelled'* && ! -e $root/starts ]] ||
     die 'a superseded auto manager tried to restore under the new generation'

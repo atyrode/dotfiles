@@ -123,15 +123,68 @@ apply_drain() {
   fi
 }
 
+# The apply and the auto worker share these two fences. Do not select or
+# release a hold from a successor's restore record. An absent record is '-';
+# an empty expected record means the caller only owns the request/result.
+auto_work_matches() {
+  local generation=$1 request=$2 record=${3:-} installed
+  installed=$(readlink -f /run/current-system) || return 1
+  [[ $installed == "$generation" && -f $auto_request && $(<"$auto_request") == "$request" ]] || return 1
+  [[ -z $record || $record == "$(auto_record_id)" ]]
+}
+
+auto_record_id() {
+  local record
+  record=$(marker_field recordid)
+  printf '%s\n' "${record:--}"
+}
+
+auto_scope_lock() {
+  exec {auto_scope_fd}<"$activation_lease" || fail 'the WSL apply lease is unavailable'
+  flock -x "$auto_scope_fd" || fail 'could not lock the WSL apply lease'
+  hold_lock || fail 'could not lock WSL CI hold state'
+}
+
+auto_scope_unlock() {
+  hold_unlock
+  exec {auto_scope_fd}<&-
+}
+
+# Called with the hold lock and the activation lease already held.
+restore_authorized() {
+  local nonce=$1 generation=${2:-} request=${3:-} record=${4:-}
+  [[ -n $nonce && $(marker_field holdid) == "$nonce" ]] || return 1
+  [[ -z $generation ]] || auto_work_matches "$generation" "$request" "$record"
+}
+
+# The attestation subprocess uses the same generation/request/record as
+# its unit. Console attestation is checked by its existing console guards.
+check_auto_attestation_scope() {
+  if [[ -n ${WSL_CI_ATTEST_GENERATION:-} ]] &&
+    ! auto_work_matches "$WSL_CI_ATTEST_GENERATION" "$WSL_CI_ATTEST_REQUEST" "$WSL_CI_ATTEST_RECORD"; then
+    fail 'an apply superseded this attestation'
+  fi
+}
+
 # Put the pool and hold back as apply-drain found them. Sets restore_note.
 restore_note=
 restore_pool() {
-  local prior kind id
+  local prior kind id auto_scope_fd
+  local generation=${1:-} request=${2:-} record=${3:-}
   restore_note=
-  hold_lock
+  if [[ -n $generation ]]; then
+    auto_scope_lock
+    if ! auto_work_matches "$generation" "$request" "$record"; then
+      auto_scope_unlock
+      restore_note='; pool stays off (restore cancelled)'
+      return 0
+    fi
+  else
+    hold_lock
+  fi
   drop_stale_marker
   if [[ ! -f $apply_marker ]]; then
-    hold_unlock
+    if [[ -n $generation ]]; then auto_scope_unlock; else hold_unlock; fi
     return 0
   fi
   prior=$(marker_field prior)
@@ -145,7 +198,7 @@ restore_pool() {
     rm -f -- "$apply_marker"
     sync "$store_dir"
   fi
-  hold_unlock
+  if [[ -n $generation ]]; then auto_scope_unlock; else hold_unlock; fi
   if [[ $kind == kept ]]; then
     restore_note='; operator hold from before the apply is kept; pool stays off'
   elif [[ -f $hold ]]; then
@@ -153,18 +206,18 @@ restore_pool() {
   elif [[ $prior == off ]]; then
     restore_note='; pool off, as before'
   else
-    restore_on "$id"
+    restore_on "$id" "$generation" "$request" "$record"
   fi
 }
 
 # Keep the nonce in the record until turn_on admits the restore. A plain off
 # invalidates it even when the verifier still holds the control lock.
 restore_on() {
-  local id=$1 status
+  local status
   set +e
   restore_note=$(
     set -e
-    turn_on restore "$id" 2>&1
+    turn_on restore "$@" 2>&1
   )
   status=$?
   set -e
@@ -211,12 +264,15 @@ attest_result() {
   if [[ -s $auto_result ]]; then cat -- "$auto_result"; fi
 }
 
-# Consume the request only while it still names this generation.
+# Acknowledge only the exact activation, including when a second apply
+# selects the same generation. The producer uses the very same hold lock.
 clear_request() {
+  hold_lock
   if [[ -f $auto_request && $(<"$auto_request") == "$1" ]]; then
-    rm -f -- "$auto_request"
+    rm -f -- "$auto_request" "$auto_wake"
     sync "$store_dir"
   fi
+  hold_unlock
 }
 
 # The native canaries need the Windows user's session through WSL interop.
@@ -263,15 +319,19 @@ failure_reason() {
 }
 
 auto_attest() {
-  local generation=$1 log prior=off status=0 line old owned_hold='' operator_hold=''
-  local record_id seq drain_failed=0
+  local generation=$1 request=$2 record_id=$3 log prior=off status=0 line old owned_hold='' operator_hold=''
+  local seq drain_failed=0 auto_scope_fd
   local -a logs
   install -d -m 0700 "$auto_logs"
   mapfile -t logs < <(find "$auto_logs" -maxdepth 1 -name '*.log' -printf '%f\n' | sort -r)
   for old in "${logs[@]:9}"; do rm -f -- "$auto_logs/$old"; done
   log=$auto_logs/$(date -u +%Y%m%dT%H%M%SZ).log
   if [[ -f $store ]]; then (open_state); fi
-  hold_lock
+  auto_scope_lock
+  if ! auto_work_matches "$generation" "$request" "$record_id"; then
+    auto_scope_unlock
+    return 0
+  fi
   seq=$(cut_seq)
   drop_stale_marker
   if [[ -f $apply_marker ]]; then
@@ -293,16 +353,16 @@ auto_attest() {
     operator_hold=$(hold_id "$hold")
   fi
   # A newer apply may adopt the same hold, but gets its own restore record.
-  record_id=$(marker_field recordid)
-  hold_unlock
+  record_id=$(auto_record_id)
   record_result "attest: RUNNING since $(utc_now) for $generation; log: $log"
+  auto_scope_unlock
   if [[ $(burst_status) != 'WSL burst off: 0 active slots'* ]]; then
     set +e
     (
       set -e
       printf 'HOST: draining before attestation: %s\n' "$(burst_status)"
       control_lock
-      drain_for_apply "$seq"
+      drain_for_apply "$seq" "$generation" "$request" "$record_id"
     ) >>"$log" 2>&1
     status=$?
     set -e
@@ -312,7 +372,9 @@ auto_attest() {
     fi
   fi
   if ((status == 0)); then
-    WSL_CI_ATTEST_OWNED_HOLD=$owned_hold "$WSL_CI_ATTEST" --auto 2>&1 | TZ=UTC awk '{ print strftime("%Y-%m-%dT%H:%M:%SZ"), $0; fflush() }' >>"$log" || status=$?
+    WSL_CI_ATTEST_OWNED_HOLD=$owned_hold WSL_CI_ATTEST_GENERATION=$generation \
+      WSL_CI_ATTEST_REQUEST=$request WSL_CI_ATTEST_RECORD=$record_id \
+      "$WSL_CI_ATTEST" --auto 2>&1 | TZ=UTC awk '{ print strftime("%Y-%m-%dT%H:%M:%SZ"), $0; fflush() }' >>"$log" || status=$?
   fi
   if ((status == 0)) && grep -q ' OK: three WSL slots attested' "$log"; then
     line="attest: PASS at $(utc_now) for $generation"
@@ -323,76 +385,86 @@ auto_attest() {
     elif [[ $prior == off ]]; then
       line+='; pool off, as before'
     else
-      restore_on "$owned_hold"
+      restore_on "$owned_hold" "$generation" "$request" "$record_id"
       line+=$restore_note
     fi
   else
     # A drain failure leaves active jobs untouched; an attestation failure
     # after a successful drain leaves the pool off. Both retain their hold.
-    hold_lock
-    if [[ ! -f $hold ]]; then replace_hold "$hold"; fi
-    sync "$store_dir"
-    hold_unlock
     if ((drain_failed)); then
       line="attest: FAIL at $(utc_now): drain before attestation; jobs may still be running; $(failure_reason "$log"); log: $log"
     else
       line="attest: FAIL at $(utc_now): $(failure_reason "$log"); log: $log"
     fi
   fi
-  if [[ -n $record_id && $drain_failed == 0 ]]; then
-    hold_lock
-    if [[ $(marker_field recordid) == "$record_id" ]]; then
-      rm -f -- "$apply_marker"
-      sync "$store_dir"
-    fi
-    hold_unlock
-  fi
   printf '%s\n' "$line" >>"$log"
-  record_result "$line"
+  auto_scope_lock
+  if auto_work_matches "$generation" "$request"; then
+    if [[ $(auto_record_id) == "$record_id" ]]; then
+      if [[ $status != 0 && ! -f $hold ]]; then replace_hold "$hold"; fi
+      if [[ $record_id != - && $drain_failed == 0 ]]; then rm -f -- "$apply_marker"; fi
+    fi
+    record_result "$line"
+  fi
+  auto_scope_unlock
 }
 
 attest_auto() {
-  local requested generation lease manager
+  local requested generation request record_id auto_scope_fd manager
   from_auto_unit || fail 'attest-auto runs only as the attest-auto systemd unit'
   while :; do
     # An apply holds the activation lease, shared, until it has completed.
-    exec {lease}<"$activation_lease"
-    flock -x "$lease"
-    # Consume this activation's wake even when dispatch fails. The durable
-    # request remains available to the next boot or Windows sign-in.
-    rm -f -- "$auto_wake"
+    auto_scope_lock
     if [[ ! -s $auto_request ]]; then
-      exec {lease}<&-
+      auto_scope_unlock
       break
     fi
+    request=$(<"$auto_request")
+    {
+      read -r requested
+      read -r _
+      read -r record_id
+    } <<<"$request"
+    # A successor may have published a wake after ExecStartPre. Claim it
+    # only together with the durable work we are selecting under this lock.
+    rm -f -- "$auto_wake"
     # A path event can start the unit before a switch reloads systemd. The
     # lease excludes that switch here; select its manager, not the old
     # immutable ExecStart that received the event. Keep the pending request
     # across the handoff so the installed manager can read it.
     manager=$(readlink -e "$WSL_CI_CLI") || fail 'cannot resolve the installed CI manager'
     if [[ $manager != "$WSL_CI_AUTO_MANAGER" ]]; then
-      exec {lease}<&-
+      auto_scope_unlock
       exec "$manager" attest-auto
     fi
     generation=$(readlink -f /run/current-system)
-    requested=$(<"$auto_request")
-    exec {lease}<&-
+    auto_scope_unlock
     if [[ $requested != "$generation" ]]; then
       printf 'attest: request for %s dropped; %s is running\n' "$requested" "$generation"
-      clear_request "$requested"
+      clear_request "$request"
       continue
     fi
     if receipt_current; then
-      clear_request "$generation"
-      restore_pool
-      record_result "attest: PASS at $(utc_now) for $generation; receipt unchanged, nothing to re-run$restore_note"
+      restore_pool "$generation" "$request" "$record_id"
+      auto_scope_lock
+      if auto_work_matches "$generation" "$request"; then
+        record_result "attest: PASS at $(utc_now) for $generation; receipt unchanged, nothing to re-run$restore_note"
+      fi
+      auto_scope_unlock
+      clear_request "$request"
       continue
     fi
     if ! windows_interop; then
-      record_result "$auto_waiting"
-      return 0
+      auto_scope_lock
+      if auto_work_matches "$generation" "$request"; then
+        record_result "$auto_waiting"
+        auto_scope_unlock
+        return 0
+      fi
+      auto_scope_unlock
+      continue
     fi
-    auto_attest "$generation"
-    clear_request "$generation"
+    auto_attest "$generation" "$request" "$record_id"
+    clear_request "$request"
   done
 }

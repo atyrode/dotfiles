@@ -52,41 +52,6 @@ let
   registrarUid = 943;
   logDir = "/var/log/wsl-ci-rehearsal";
 
-  # Mirrors the clan option surface the module reads and writes.
-  clanVarsStub =
-    { lib, ... }:
-    {
-      options.clan.core.vars.generators = lib.mkOption {
-        default = { };
-        type = lib.types.attrsOf (
-          lib.types.submodule (
-            { name, ... }:
-            let
-              generator = name;
-            in
-            {
-              freeformType = lib.types.attrsOf lib.types.anything;
-              options.files = lib.mkOption {
-                default = { };
-                type = lib.types.attrsOf (
-                  lib.types.submodule (
-                    { name, ... }:
-                    {
-                      freeformType = lib.types.attrsOf lib.types.anything;
-                      options.path = lib.mkOption {
-                        type = lib.types.str;
-                        default = "/run/secrets/vars/${generator}/${name}";
-                      };
-                    }
-                  )
-                );
-              };
-            }
-          )
-        );
-      };
-    };
-
   wslinfo = pkgs.writeShellScript "wslinfo-rehearsal" ''
     [[ $# == 1 && $1 == --networking-mode ]] || exit 64
     echo nat
@@ -227,7 +192,7 @@ pkgs.testers.runNixOSTest {
       {
         imports = [
           ../../modules/nixos/myparcelle-ci-wsl.nix
-          clanVarsStub
+          ./wsl-ci-clan-stub.nix
         ];
         # Three slots must fit a 3.5 GiB VM: (MemTotal - reserve) / max >= 3.
         services.myparcelle-ci-wsl = {

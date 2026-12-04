@@ -167,7 +167,7 @@ verification_refused() {
   if [[ -n $mode ]]; then
     hold_lock
     if [[ $(cut_seq) != "$seq" || -f $hold ]] ||
-      [[ $mode == restore && (-z $nonce || $(marker_field holdid) != "$nonce") ]] ||
+      { [[ $mode == restore ]] && ! restore_authorized "$nonce" "${restore_generation:-}" "${restore_request:-}" "${restore_record:-}"; } ||
       [[ $mode == slot && (! -f $state/on || -f $state/draining || ! -f $runtime/lifted) ]]; then
       hold_unlock
       if [[ $mode == restore ]]; then exit 3; fi
@@ -788,17 +788,13 @@ exclude_activation() {
 turn_on() (
   local count store_slots slot verified_slots
   local mode=${1:-on} seq
+  local restore_generation=${3:-} restore_request=${4:-} restore_record=${5:-}
   control_lock
   exclude_activation
   seq=$(cut_seq)
   if [[ $mode == restore ]]; then
-    # A second switch may have won the lease after attest-auto selected
-    # its manager. Never restore using that now superseded controller.
-    if [[ -n ${WSL_CI_AUTO_MANAGER:-} && $(readlink -e "$WSL_CI_CLI") != "$WSL_CI_AUTO_MANAGER" ]]; then
-      return 3
-    fi
     hold_lock
-    if [[ -f $hold || -z ${2:-} || $(marker_field holdid) != "$2" ]]; then
+    if [[ -f $hold ]] || ! restore_authorized "${2:-}" "$restore_generation" "$restore_request" "$restore_record"; then
       hold_unlock
       return 3
     fi
@@ -830,7 +826,7 @@ turn_on() (
   slot_lock
   hold_lock
   if [[ $mode == restore ]]; then
-    [[ -n $2 && $(marker_field holdid) == "$2" ]] || return 3
+    restore_authorized "$2" "$restore_generation" "$restore_request" "$restore_record" || return 3
   fi
   if [[ -f $hold ]]; then
     [[ $mode != restore ]] || return 3
@@ -897,6 +893,7 @@ attest_reserve() {
     fail 'generation changed or burst is not off'
   slot_lock
   hold_lock
+  check_auto_attestation_scope
   if [[ $(hold_id "$hold") != "$3" ]]; then
     hold_unlock
     fail 'operator hold changed before attestation; preserving it'
@@ -1099,6 +1096,9 @@ drain_for_apply() {
   exclude_activation
   open_state
   hold_lock
+  if [[ -n ${2:-} ]] && ! auto_work_matches "$2" "$3" "$4"; then
+    fail 'an apply superseded the attestation drain'
+  fi
   [[ $(cut_seq) == "$seq" ]] || fail 'a stop superseded the apply drain'
   count=$(pool_slots) || count=$(marker_field prior)
   printf '%s %s\n' "$seq" "$count" >"$runtime/apply-drain"
@@ -1650,6 +1650,9 @@ case ${1:-} in
     control_lock
     exclude_activation
     slot_lock
+    hold_lock
+    check_auto_attestation_scope
+    hold_unlock
     [[ $(readlink -f /run/current-system) == "$2" &&
     $(burst_status) == 'WSL burst off: 0 active slots'* ]] ||
       fail 'generation changed or burst is not off'
@@ -1664,7 +1667,10 @@ case ${1:-} in
     sync "$state"
     if ! from_auto_unit; then
       record_result "attest: PASS at $(utc_now) for $2 (local console)" >/dev/null
-      clear_request "$2"
+      if [[ -f $auto_request ]]; then
+        request=$(<"$auto_request")
+        if [[ ${request%%$'\n'*} == "$2" ]]; then clear_request "$request"; fi
+      fi
     fi
     if [[ $4 == yes ]] && release_hold_if_unchanged "$3"; then
       printf '%s\n' 'Operator hold released; automatic starts are allowed.'

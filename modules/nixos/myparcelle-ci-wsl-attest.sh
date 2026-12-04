@@ -57,6 +57,12 @@ fi
 exec 6>/run/wsl-ci-attest.lock
 flock -n 6
 candidate=$(readlink -f /run/current-system)
+if [[ $auto == yes && -n ${WSL_CI_ATTEST_GENERATION:-} ]]; then
+  [[ $candidate == "$WSL_CI_ATTEST_GENERATION" ]] || {
+    echo 'an apply superseded this attestation'
+    exit 1
+  }
+fi
 [[ $candidate =~ ^/nix/store/[a-z0-9]+-nixos-system-wsl-[a-zA-Z0-9._+-]+$ ]]
 burst=$candidate/sw/bin/ci-burst
 [[ $("$burst" status 2>/dev/null) == 'WSL burst off: 0 active slots'* ]]

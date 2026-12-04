@@ -330,6 +330,26 @@ failure_reason() {
   ' "$1"
 }
 
+# A matching, still-held restore record has not reached admission. Leave it
+# adoptable by a console apply that already holds control, or retry on boot/
+# logon if no successor arrives. Do not retry the same wake in this worker.
+finish_auto_pass() {
+  local generation=$1 request=$2 record=$3 line=$4 auto_scope_fd
+  auto_scope_lock
+  if auto_work_matches "$generation" "$request"; then
+    if [[ $record != - && $(auto_record_id) == "$record" ]]; then
+      if [[ $(marker_field hold) == taken && $(marker_field prior) != off ]] && marker_valid; then
+        auto_deferred=yes
+      else
+        rm -f -- "$apply_marker"
+      fi
+    fi
+    record_result "$line"
+  fi
+  auto_scope_unlock
+  if [[ $auto_deferred == no ]]; then clear_request "$request"; fi
+}
+
 auto_attest() {
   local generation=$1 request=$2 record_id=$3 request_id=$4 log prior=off status=0 line old owned_hold='' operator_hold=''
   local seq drain_failed=0 auto_scope_fd
@@ -405,8 +425,10 @@ auto_attest() {
     else
       line+='; pool off, as before'
     fi
+    printf '%s\n' "$line" >>"$log"
+    finish_auto_pass "$generation" "$request" "$record_id" "$line"
+    return 0
   else
-    if ((status == 0)); then status=1; fi
     # A drain failure leaves active jobs untouched; an attestation failure
     # after a successful drain leaves the pool off. Both retain their hold.
     if ((drain_failed)); then
@@ -419,7 +441,7 @@ auto_attest() {
   auto_scope_lock
   if auto_work_matches "$generation" "$request"; then
     if [[ $(auto_record_id) == "$record_id" ]]; then
-      if [[ $status != 0 && ! -f $hold ]]; then replace_hold "$hold"; fi
+      if [[ ! -f $hold ]]; then replace_hold "$hold"; fi
       if [[ $record_id != - && $drain_failed == 0 ]]; then rm -f -- "$apply_marker"; fi
     fi
     record_result "$line"
@@ -429,7 +451,7 @@ auto_attest() {
 }
 
 attest_auto() {
-  local requested generation request request_id record_id auto_scope_fd manager
+  local requested generation request request_id record_id auto_scope_fd manager auto_deferred=no
   from_auto_unit || fail 'attest-auto runs only as the attest-auto systemd unit'
   while :; do
     # An apply holds the activation lease, shared, until it has completed.
@@ -470,12 +492,9 @@ attest_auto() {
     fi
     if receipt_current; then
       restore_pool "$generation" "$request" "$record_id"
-      auto_scope_lock
-      if auto_work_matches "$generation" "$request"; then
-        record_result "attest: PASS at $(utc_now) for $generation; receipt unchanged, nothing to re-run$restore_note"
-      fi
-      auto_scope_unlock
-      clear_request "$request"
+      finish_auto_pass "$generation" "$request" "$record_id" \
+        "attest: PASS at $(utc_now) for $generation; receipt unchanged, nothing to re-run$restore_note"
+      if [[ $auto_deferred == yes ]]; then return 0; fi
       continue
     fi
     if ! windows_interop; then
@@ -489,5 +508,6 @@ attest_auto() {
       continue
     fi
     auto_attest "$generation" "$request" "$record_id" "$request_id"
+    if [[ $auto_deferred == yes ]]; then return 0; fi
   done
 }

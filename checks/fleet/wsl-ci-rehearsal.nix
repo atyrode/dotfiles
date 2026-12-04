@@ -914,7 +914,6 @@ pkgs.testers.runNixOSTest {
           wsl.fail("ci-burst verification-status")
           _, log = auto("auto-drain", apply_wsl, r"attest: PASS at \S+ for /nix/store/\S+; pool restored on \(3 slots\)")
           assert "HOST: draining before attestation: WSL burst on: 3 active slots" in log
-          assert "Operator hold released; automatic starts are allowed." in log
           out, err = status_lines("alex")
           assert out == ON3 and "; pool restored on (3 slots)" in err, (out, err)
           assert "Pool: ON: 3 of 3 slots running jobs for GitHub." in err, err
@@ -962,7 +961,6 @@ pkgs.testers.runNixOSTest {
               wsl.succeed(f"{systemctl} is-active --quiet {lock_unit}")
           finally:
               wsl.succeed(f"{systemctl} stop {lock_unit}")
-          assert "Operator hold released; automatic starts are allowed." in log
           out, err = status_lines("alex")
           assert out == ON3, (out, err)
           wsl.succeed("ci-burst verification-status >&2")

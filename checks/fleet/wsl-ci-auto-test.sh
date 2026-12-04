@@ -125,7 +125,9 @@ run() {
       rm -f "$ROOT/pool-on" "$state/on"
       if [[ ${FAKE_INTERRUPT_AFTER_DRAIN:-no} == yes ]]; then kill -KILL "$auto_pid"; fi
     }
-    turn_on() {
+    turn_on() (
+      exec 9>"$runtime/control"
+      flock -n 9 || fail "another toggle/verification is running"
       if [[ ${1:-} == restore ]]; then
         if [[ ${FAKE_TAKEOVER:-no} == yes ]]; then
           # A new console drain runs after PASS, before admission.
@@ -144,7 +146,7 @@ run() {
       rm -f "$apply_marker"
       touch "$ROOT/pool-on" "$state/on"
       echo "WSL burst on: 3 slots"
-    }
+    )
     rm -f "$ROOT/pool-on"
     if [[ ${FAKE_POOL:-off} == on ]]; then touch "$ROOT/pool-on" "$state/on" "$store"; fi
     if [[ ${FAKE_CUT_BEFORE_ATTEST:-0} == 1 ]]; then
@@ -227,6 +229,26 @@ EOF
       [[ ! -e $state/on && -s $hold && -s $apply_marker && ! -e $auto_wake ]]
       [[ $(tail -n1 "$auto_request") == "$(marker_field recordid)" ]]
       FAKE_INTERRUPT_AFTER_DRAIN=no INVOCATION_ID=0123456789abcdef attest_auto
+    elif [[ -n ${FAKE_CONTROL_CONTENTION:-} ]]; then
+      exec 9>"$runtime/control"
+      flock -n 9
+      INVOCATION_ID=0123456789abcdef attest_auto
+      [[ -s $auto_request && ! -e $auto_wake && ! -e $state/on ]]
+      [[ $(hold_id "$hold") == operator && $(marker_field prior) == 3 && $(marker_field recordid) == old ]]
+      printf "deferred: %s\n" "$(attest_result)" >>"$calls"
+      if [[ $FAKE_CONTROL_CONTENTION == successor ]]; then
+        # A successor acquired control before the restore attempt, but only
+        # observes the pool and adopts the record after auto has finished.
+        touch "$store"
+        apply_drain
+        printf "takeover prior=%s\n" "$(marker_field prior)" >>"$calls"
+        exec 9>&-
+      else
+        exec 9>&-
+        touch "$store"
+        echo "fingerprint 3" >"$state/verified"
+        INVOCATION_ID=0123456789abcdef attest_auto
+      fi
     else
       INVOCATION_ID=0123456789abcdef attest_auto
     fi
@@ -346,6 +368,21 @@ for receipt in stale current; do
   fi
 done
 echo 'PASS: a new console apply can adopt the prior slot count before either PASS path admits restore'
+
+for receipt in stale current; do
+  for resume in successor boot; do
+    status=$(run "contended-$receipt-$resume" FAKE_RECEIPT="$receipt" FAKE_CONTROL_CONTENTION="$resume" \
+      FAKE_HOLD=yes FAKE_MARKER=prior=3,hold=taken,holdid=operator)
+    { [[ $status == 0 ]] && called 'deferred: attest: PASS.*restoring the pool failed: ci-burst: another toggle/verification is running'; } ||
+      die "$receipt receipt discarded work before the successor acquired restore intent"
+    if [[ $resume == successor ]]; then
+      { called 'takeover prior=3' && held && ! called turn_on; } || die 'successor did not adopt contended restore'
+    else
+      { called 'turn_on hold=absent' && ! held && ! request; } || die 'boot did not complete the pending restore'
+    fi
+  done
+done
+echo 'PASS: control contention retains restore intent for successor adoption or boot retry, for both PASS paths'
 
 status=$(run fail FAKE_POOL=on FAKE_ATTEST=fail)
 log=$(result | awk -F '; log: ' 'NF == 2 { print $2 }')

@@ -35,11 +35,23 @@ marker_field() {
   awk -F= -v key="$1" '$1 == key { print substr($0, length(key) + 2); exit }' "$apply_marker"
 }
 
-write_marker() { # prior hold holdid
-  local next
+write_marker() { # prior hold holdid [recordid]
+  local next record=${4:-}
+  [[ -n $record ]] || record=$(</proc/sys/kernel/random/uuid)
   next=$(mktemp "$apply_marker.XXXXXX")
-  printf 'prior=%s\nhold=%s\nholdid=%s\nrecordid=%s\n' "$1" "$2" "$3" "$(</proc/sys/kernel/random/uuid)" >"$next"
+  printf 'prior=%s\nhold=%s\nholdid=%s\nrecordid=%s\n' "$1" "$2" "$3" "$record" >"$next"
   mv -fT -- "$next" "$apply_marker"
+  sync "$store_dir"
+}
+
+# Commit the record association before draining. An auto-created record uses
+# this request's ID, so a restart between the two atomic renames can recognize
+# it without adopting anybody else's record.
+bind_auto_record() {
+  local next
+  next=$(mktemp "$auto_request.XXXXXX")
+  printf '%s\n' "$1" >"$next"
+  mv -fT -- "$next" "$auto_request"
   sync "$store_dir"
 }
 
@@ -190,7 +202,7 @@ restore_pool() {
   prior=$(marker_field prior)
   kind=$(marker_field hold)
   id=$(marker_field holdid)
-  if [[ $kind == taken && -f $hold && $(hold_id "$hold") == "$id" ]]; then
+  if [[ $prior == off && $kind == taken && -f $hold && $(hold_id "$hold") == "$id" ]]; then
     rm -f -- "$hold"
     sync "$store_dir"
   fi
@@ -201,12 +213,12 @@ restore_pool() {
   if [[ -n $generation ]]; then auto_scope_unlock; else hold_unlock; fi
   if [[ $kind == kept ]]; then
     restore_note='; operator hold from before the apply is kept; pool stays off'
+  elif [[ $prior != off ]]; then
+    restore_on "$id" "$generation" "$request" "$record"
   elif [[ -f $hold ]]; then
     restore_note='; operator hold set or changed meanwhile is kept; pool stays off'
-  elif [[ $prior == off ]]; then
-    restore_note='; pool off, as before'
   else
-    restore_on "$id" "$generation" "$request" "$record"
+    restore_note='; pool off, as before'
   fi
 }
 
@@ -319,7 +331,7 @@ failure_reason() {
 }
 
 auto_attest() {
-  local generation=$1 request=$2 record_id=$3 log prior=off status=0 line old owned_hold='' operator_hold=''
+  local generation=$1 request=$2 record_id=$3 request_id=$4 log prior=off status=0 line old owned_hold='' operator_hold=''
   local seq drain_failed=0 auto_scope_fd
   local -a logs
   install -d -m 0700 "$auto_logs"
@@ -330,6 +342,7 @@ auto_attest() {
   auto_scope_lock
   if ! auto_work_matches "$generation" "$request" "$record_id"; then
     auto_scope_unlock
+    clear_request "$request"
     return 0
   fi
   seq=$(cut_seq)
@@ -348,7 +361,11 @@ auto_attest() {
     replace_hold "$hold"
     sync "$store_dir"
     owned_hold=$(hold_id "$hold")
-    if [[ $prior != off ]]; then write_marker "$prior" taken "$owned_hold"; fi
+    if [[ $prior != off ]]; then
+      write_marker "$prior" taken "$owned_hold" "$request_id"
+      request=$generation$'\n'$request_id$'\n'$request_id
+      bind_auto_record "$request"
+    fi
   elif [[ -z $owned_hold ]]; then
     operator_hold=$(hold_id "$hold")
   fi
@@ -373,22 +390,23 @@ auto_attest() {
   fi
   if ((status == 0)); then
     WSL_CI_ATTEST_OWNED_HOLD=$owned_hold WSL_CI_ATTEST_GENERATION=$generation \
-      WSL_CI_ATTEST_REQUEST=$request WSL_CI_ATTEST_RECORD=$record_id \
+      WSL_CI_ATTEST_REQUEST=$request WSL_CI_ATTEST_RECORD=$record_id WSL_CI_ATTEST_RESTORE=$prior \
       "$WSL_CI_ATTEST" --auto 2>&1 | TZ=UTC awk '{ print strftime("%Y-%m-%dT%H:%M:%SZ"), $0; fflush() }' >>"$log" || status=$?
   fi
   if ((status == 0)) && grep -q ' OK: three WSL slots attested' "$log"; then
     line="attest: PASS at $(utc_now) for $generation"
     if [[ -f $hold && -n $operator_hold && $(hold_id "$hold") == "$operator_hold" ]]; then
       line+='; operator hold from before the apply is kept; pool stays off'
-    elif [[ -f $hold ]]; then
-      line+='; operator hold set or changed during the run is kept; pool stays off'
-    elif [[ $prior == off ]]; then
-      line+='; pool off, as before'
-    else
+    elif [[ $prior != off ]] && { [[ ! -f $hold ]] || [[ -n $owned_hold && $(hold_id "$hold") == "$owned_hold" ]]; }; then
       restore_on "$owned_hold" "$generation" "$request" "$record_id"
       line+=$restore_note
+    elif [[ -f $hold ]]; then
+      line+='; operator hold set or changed during the run is kept; pool stays off'
+    else
+      line+='; pool off, as before'
     fi
   else
+    if ((status == 0)); then status=1; fi
     # A drain failure leaves active jobs untouched; an attestation failure
     # after a successful drain leaves the pool off. Both retain their hold.
     if ((drain_failed)); then
@@ -407,10 +425,11 @@ auto_attest() {
     record_result "$line"
   fi
   auto_scope_unlock
+  clear_request "$request"
 }
 
 attest_auto() {
-  local requested generation request record_id auto_scope_fd manager
+  local requested generation request request_id record_id auto_scope_fd manager
   from_auto_unit || fail 'attest-auto runs only as the attest-auto systemd unit'
   while :; do
     # An apply holds the activation lease, shared, until it has completed.
@@ -420,14 +439,14 @@ attest_auto() {
       break
     fi
     request=$(<"$auto_request")
-    {
-      read -r requested
-      read -r _
-      read -r record_id
-    } <<<"$request"
-    # A successor may have published a wake after ExecStartPre. Claim it
-    # only together with the durable work we are selecting under this lock.
+    # Claim a later wake only while selecting its pending work under lock.
     rm -f -- "$auto_wake"
+    if ! {
+      read -r requested && read -r request_id && read -r record_id
+    } <<<"$request" || [[ -z $requested || -z $request_id || -z $record_id ]]; then
+      auto_scope_unlock
+      fail 'invalid automatic attestation request'
+    fi
     # A path event can start the unit before a switch reloads systemd. The
     # lease excludes that switch here; select its manager, not the old
     # immutable ExecStart that received the event. Keep the pending request
@@ -438,6 +457,11 @@ attest_auto() {
       exec "$manager" attest-auto
     fi
     generation=$(readlink -f /run/current-system)
+    if [[ $requested == "$generation" && $record_id == - && $(auto_record_id) == "$request_id" ]]; then
+      record_id=$request_id
+      request=$generation$'\n'$request_id$'\n'$record_id
+      bind_auto_record "$request"
+    fi
     auto_scope_unlock
     if [[ $requested != "$generation" ]]; then
       printf 'attest: request for %s dropped; %s is running\n' "$requested" "$generation"
@@ -464,7 +488,6 @@ attest_auto() {
       auto_scope_unlock
       continue
     fi
-    auto_attest "$generation" "$request" "$record_id"
-    clear_request "$request"
+    auto_attest "$generation" "$request" "$record_id" "$request_id"
   done
 }

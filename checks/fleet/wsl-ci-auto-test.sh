@@ -123,9 +123,22 @@ run() {
       echo "drain_for_apply $1 hold=$(hold_id "$hold")" >>"$calls"
       if [[ ${FAKE_DRAIN_FAIL:-0} == 1 ]]; then fail "slot still running"; fi
       rm -f "$ROOT/pool-on" "$state/on"
+      if [[ ${FAKE_INTERRUPT_AFTER_DRAIN:-no} == yes ]]; then kill -KILL "$auto_pid"; fi
     }
     turn_on() {
-      if [[ ${1:-} == restore && $(marker_field holdid) != "$2" ]]; then return 3; fi
+      if [[ ${1:-} == restore ]]; then
+        if [[ ${FAKE_TAKEOVER:-no} == yes ]]; then
+          # A new console drain runs after PASS, before admission.
+          touch "$store"
+          apply_drain
+          printf "takeover prior=%s\n" "$(marker_field prior)" >>"$calls"
+        fi
+        restore_authorized "$2" "${3:-}" "${4:-}" "${5:-}" || return 3
+        if [[ -f $hold ]]; then
+          [[ $(marker_field hold) == taken && $(hold_id "$hold") == "$2" ]] || return 3
+          rm -f "$hold"
+        fi
+      fi
       echo "turn_on hold=$(hold_id "$hold")" >>"$calls"
       [[ ! -f $hold ]]
       rm -f "$apply_marker"
@@ -158,7 +171,7 @@ case \${FAKE_ATTEST:-pass} in
 esac
 case \${FAKE_ATTEST:-pass} in
   pass | stop | keep-hold | next-apply)
-    if [[ "\${WSL_CI_ATTEST_OWNED_HOLD:-}" == "\$nonce" ]]; then rm -f "$hold"; fi
+    if [[ \${WSL_CI_ATTEST_RESTORE:-off} == off && "\${WSL_CI_ATTEST_OWNED_HOLD:-}" == "\$nonce" ]]; then rm -f "$hold"; fi
     if [[ \${FAKE_ATTEST:-} == next-apply && "\$nonce" != next-apply ]]; then
       echo next-apply >"$hold"
       printf "prior=3\nhold=taken\nholdid=next-apply\nrecordid=new\n" >"$apply_marker.next"
@@ -206,6 +219,14 @@ EOF
       fail "the outgoing controller handled the new request"
     elif [[ -n ${FAKE_CALL:-} ]]; then
       $FAKE_CALL
+    elif [[ ${FAKE_INTERRUPT_AFTER_DRAIN:-no} == yes ]]; then
+      (
+        auto_pid=$BASHPID
+        INVOCATION_ID=0123456789abcdef attest_auto
+      ) && fail "auto worker was not interrupted"
+      [[ ! -e $state/on && -s $hold && -s $apply_marker && ! -e $auto_wake ]]
+      [[ $(tail -n1 "$auto_request") == "$(marker_field recordid)" ]]
+      FAKE_INTERRUPT_AFTER_DRAIN=no INVOCATION_ID=0123456789abcdef attest_auto
     else
       INVOCATION_ID=0123456789abcdef attest_auto
     fi
@@ -311,6 +332,20 @@ status=$(run kept-hold FAKE_POOL=on FAKE_ATTEST=keep-hold)
   result | grep -Eqx "attest: PASS at $stamp for $generation; operator hold set or changed during the run is kept; pool stays off" &&
   ! called turn_on && held; } || die 'restored over a kept hold'
 echo 'PASS: a hold the attestation kept (set or changed during the run) keeps the pool off'
+
+status=$(run interrupted-drain FAKE_POOL=on FAKE_INTERRUPT_AFTER_DRAIN=yes)
+{ [[ $status == 0 ]] && called 'turn_on hold=absent' && ! held && ! request &&
+  result | grep -Eq 'PASS.*pool restored on'; } || die 'boot lost the restore record created before the interrupted drain'
+echo 'PASS: interrupted worker resumes an auto-created restore record on boot'
+
+for receipt in stale current; do
+  status=$(run "takeover-$receipt" FAKE_RECEIPT="$receipt" FAKE_TAKEOVER=yes FAKE_HOLD=yes FAKE_MARKER=prior=3,hold=taken,holdid=operator)
+  if ! { [[ $status == 0 ]] && called 'takeover prior=3' && held && ! called turn_on &&
+    result | grep -Eq 'PASS.*restore cancelled' && grep -Fxq 'prior=3' "$root/store/apply-restore"; }; then
+    die "$receipt receipt lost the prior slot count at takeover"
+  fi
+done
+echo 'PASS: a new console apply can adopt the prior slot count before either PASS path admits restore'
 
 status=$(run fail FAKE_POOL=on FAKE_ATTEST=fail)
 log=$(result | awk -F '; log: ' 'NF == 2 { print $2 }')

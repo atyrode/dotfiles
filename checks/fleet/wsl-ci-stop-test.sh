@@ -554,8 +554,16 @@ printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; 
     if [[ ${worker_result:-ok} == failed-empty ]]; then
       echo failed >"$root/engine-state"
       return 125
-    elif [[ ${worker_result:-ok} != ok ]]; then
+    elif [[ ${worker_result:-ok} != ok && ${worker_result:-ok} != takeover ]]; then
       return 124
+    fi
+    if [[ ${worker_result:-ok} == takeover ]]; then
+      (
+        hold_lock
+        replace_hold "$hold"
+        write_marker 1 taken "$(hold_id "$hold")"
+        hold_unlock
+      )
     fi
     echo inactive >"$root/engine-state"
   }
@@ -571,6 +579,30 @@ printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; 
     control_lock
     drain_for_apply "$(cut_seq)"
   )
+
+  prepare_job
+  seq=$(cut_seq)
+  generation=$(readlink -f /run/current-system)
+  replace_hold "$hold"
+  write_marker 1 taken "$(hold_id "$hold")"
+  record=$(auto_record_id)
+  request=$generation$'\n'fixture-request$'\n'$record
+  printf '%s\n' "$request" >"$auto_request"
+  if (
+    set -e
+    worker_result=takeover
+    control_lock
+    drain_for_apply "$seq" "$generation" "$request" "$record"
+  ) >"$root/takeover.log" 2>&1; then
+    die 'superseded automatic drain cut the pool'
+  fi
+  grep -Fq 'an apply superseded the attestation drain' "$root/takeover.log"
+  if ! { [[ $(cut_seq) == "$seq" && $(<"$root/nft-state") == lift && ! -s $root/stops &&
+  $(auto_record_id) != "$record" ]] && marker_valid; }; then
+    die 'outgoing worker modified the successor drain'
+  fi
+  rm -f "$hold" "$apply_marker" "$auto_request"
+  echo 'PASS: long automatic drain rechecks record ownership before cutting, even at the same stop epoch'
 
   # Run the production census against fixture systemd properties and a
   # cgroup tree. Both dispatch paths must keep activation inhibited if the
@@ -778,7 +810,8 @@ PY
   # A verified fingerprint can stop matching after PASS. Restore and a
   # subsequent normal start both refuse it without lifting the cutoff.
   rm -f "$root/starts"
-  printf 'holdid=restore-nonce\n' >"$apply_marker"
+  printf 'prior=2\nhold=taken\nholdid=restore-nonce\n' >"$apply_marker"
+  printf 'restore-nonce\n' >"$hold"
   printf '%s\n' "$changed_policy" >"$root/live-policy"
   receipt=$(<"$state/verified")
   restore_on restore-nonce

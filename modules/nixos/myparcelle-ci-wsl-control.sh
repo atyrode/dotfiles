@@ -794,9 +794,19 @@ turn_on() (
   seq=$(cut_seq)
   if [[ $mode == restore ]]; then
     hold_lock
-    if [[ -f $hold ]] || ! restore_authorized "${2:-}" "$restore_generation" "$restore_request" "$restore_record"; then
+    if ! restore_authorized "${2:-}" "$restore_generation" "$restore_request" "$restore_record"; then
       hold_unlock
       return 3
+    fi
+    # Keep the intent adoptable until we hold control and the activation
+    # lease. A successor drain can otherwise see an off pool and no hold.
+    if [[ -f $hold ]]; then
+      if [[ $(marker_field hold) != taken || $(hold_id "$hold") != "$2" ]]; then
+        hold_unlock
+        return 3
+      fi
+      rm -f -- "$hold"
+      sync "$store_dir"
     fi
     hold_unlock
   fi
@@ -1091,14 +1101,14 @@ cut_for_stop() {
 # for observation, allowing the explicit local stop to preempt the drain.
 drain_for_apply() {
   local seq=$1 slot entry id status engine active busy_jobs=0 settle remaining count
+  local generation=${2:-} request=${3:-} record=${4:-}
   local deadline=$((SECONDS + 1800)) slot_docker_timeout=5s request_max_time=10
   local -a registration
   exclude_activation
   open_state
   hold_lock
-  if [[ -n ${2:-} ]] && ! auto_work_matches "$2" "$3" "$4"; then
+  [[ -z $generation ]] || auto_work_matches "$generation" "$request" "$record" ||
     fail 'an apply superseded the attestation drain'
-  fi
   [[ $(cut_seq) == "$seq" ]] || fail 'a stop superseded the apply drain'
   count=$(pool_slots) || count=$(marker_field prior)
   printf '%s %s\n' "$seq" "$count" >"$runtime/apply-drain"
@@ -1170,6 +1180,8 @@ drain_for_apply() {
   exclude_activation
   hold_lock
   [[ $(cut_seq) == "$seq" ]] || fail 'a stop superseded the apply drain'
+  [[ -z $generation ]] || auto_work_matches "$generation" "$request" "$record" ||
+    fail 'an apply superseded the attestation drain'
   cut_locked || fail 'cannot cut the drained pool; run apply again'
   hold_unlock
   stop_slots_locally

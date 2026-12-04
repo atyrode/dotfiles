@@ -69,13 +69,26 @@ pkgs.testers.runNixOSTest {
     services.openssh.enable = lib.mkForce false;
     systemd.services.sshd.enable = false;
     services.myparcelle-ci-wsl.maxSlots = 3;
-    networking.useDHCP = false;
+    # The receipt fingerprints eth0 routes. Keep a static route to QEMU's
+    # user-network gateway across switches, with QEMU forwarding disabled.
+    networking = {
+      useDHCP = false;
+      interfaces.eth0.ipv4.addresses = [
+        {
+          address = "10.0.2.15";
+          prefixLength = 24;
+        }
+      ];
+      defaultGateway = {
+        address = "10.0.2.2";
+        interface = "eth0";
+      };
+    };
     virtualisation = {
       memorySize = 1024;
       vlans = [ ];
-      qemu.networkingOptions = lib.mkForce [ ];
+      restrictNetwork = true;
     };
-    boot.kernelModules = [ "dummy" ];
     systemd.timers."${prefix}-warm".wantedBy = lib.mkForce [ ];
     environment.systemPackages = [ receiptFixture ];
     systemd.tmpfiles.rules = [ "L+ /bin/wslinfo - - - - ${wslinfo}" ];
@@ -130,10 +143,11 @@ pkgs.testers.runNixOSTest {
 
     wsl.start()
     wsl.wait_for_unit("multi-user.target")
-    wsl.succeed(
-        "set -e; ip link add eth0 type dummy; ip link set eth0 up; "
-        "ip address add 10.77.0.2/24 dev eth0; ip route add default via 10.77.0.1 dev eth0"
+    network_ready = (
+        "ip -4 -o addr show dev eth0 | grep -Fq ' 10.0.2.15/24 ' && "
+        "ip -4 route show default | grep -Fq 'default via 10.0.2.2 dev eth0'"
     )
+    wsl.wait_until_succeeds(network_ready, timeout=timedelta(seconds=15))
     wsl.succeed(f"install -m 0600 /dev/null {store}/jobs.img && (umask 077; cat /proc/sys/kernel/random/uuid > {hold})")
     hold_id = wsl.succeed(f"cat {hold}").strip()
     base = wsl.succeed("readlink -e /run/current-system").strip()
@@ -149,6 +163,7 @@ pkgs.testers.runNixOSTest {
         body = f"""
             {target}/bin/switch-to-configuration test >&2
             test "$(readlink -e /run/current-system)" = {target}
+            {network_ready}
             test "$(head -n1 {pending})" = {target}
             seeded=$(wsl-generation-fingerprint {target}/sw/bin/ci-burst seed)
             {after}

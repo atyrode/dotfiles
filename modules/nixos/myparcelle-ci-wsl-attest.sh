@@ -67,7 +67,8 @@ fi
 burst=$candidate/sw/bin/ci-burst
 [[ $("$burst" status 2>/dev/null) == 'WSL burst off: 0 active slots'* ]]
 initial_hold=$(hold_id /var/lib/myparcelle-ci-wsl/operator-hold)
-if [[ $auto == yes && $initial_hold != absent && $initial_hold == "${WSL_CI_ATTEST_OWNED_HOLD:-}" ]]; then
+if [[ $auto == yes && ${WSL_CI_ATTEST_RESTORE:-off} == off && $initial_hold != absent &&
+  $initial_hold == "${WSL_CI_ATTEST_OWNED_HOLD:-}" ]]; then
   release_hold=yes
 fi
 phase='reserve local operator hold'

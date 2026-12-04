@@ -6,7 +6,8 @@
 # shellcheck disable=SC2154 # Globals are assigned by the controller.
 
 auto_unit=$prefix-attest-auto.service
-auto_request=$store_dir/attest-request
+auto_request=$store_dir/attest-pending
+auto_wake=$runtime/attest-wake
 auto_result=$store_dir/attest-result
 auto_logs=$store_dir/attest-logs
 # What `atyrode apply` on the console recorded before draining the pool: whether
@@ -351,16 +352,31 @@ auto_attest() {
 }
 
 attest_auto() {
-  local requested generation lease
+  local requested generation lease manager
   from_auto_unit || fail 'attest-auto runs only as the attest-auto systemd unit'
-  while [[ -s $auto_request ]]; do
+  while :; do
     # An apply holds the activation lease, shared, until it has completed.
     exec {lease}<"$activation_lease"
     flock -x "$lease"
-    exec {lease}<&-
-    [[ -s $auto_request ]] || break
-    requested=$(<"$auto_request")
+    # Consume this activation's wake even when dispatch fails. The durable
+    # request remains available to the next boot or Windows sign-in.
+    rm -f -- "$auto_wake"
+    if [[ ! -s $auto_request ]]; then
+      exec {lease}<&-
+      break
+    fi
+    # A path event can start the unit before a switch reloads systemd. The
+    # lease excludes that switch here; select its manager, not the old
+    # immutable ExecStart that received the event. Keep the pending request
+    # across the handoff so the installed manager can read it.
+    manager=$(readlink -e "$WSL_CI_CLI") || fail 'cannot resolve the installed CI manager'
+    if [[ $manager != "$WSL_CI_AUTO_MANAGER" ]]; then
+      exec {lease}<&-
+      exec "$manager" attest-auto
+    fi
     generation=$(readlink -f /run/current-system)
+    requested=$(<"$auto_request")
+    exec {lease}<&-
     if [[ $requested != "$generation" ]]; then
       printf 'attest: request for %s dropped; %s is running\n' "$requested" "$generation"
       clear_request "$requested"

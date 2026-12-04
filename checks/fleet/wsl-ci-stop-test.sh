@@ -814,6 +814,16 @@ PY
     die 'a hold published immediately after restore admission was not cancellation'
   rm -f "$hold" "$apply_marker"
 
+  # A newer switch can take the lease between the auto worker's initial
+  # handoff and restore. Its earlier controller must not report stale.
+  printf 'holdid=restore-nonce\n' >"$apply_marker"
+  touch "$root/current-manager"
+  WSL_CI_AUTO_MANAGER=$root/outgoing-manager WSL_CI_CLI=$root/current-manager restore_on restore-nonce
+  [[ $restore_note == '; pool stays off (restore cancelled)' &&
+    $(start_report "$off") == 'Receipt admission: cancelled'* && ! -e $root/starts ]] ||
+    die 'a superseded auto manager tried to restore under the new generation'
+  rm -f "$apply_marker"
+
   # A deliberate held stop supersedes a failure. A held retry does not
   # claim receipt failure or start slots.
   status=0

@@ -20,17 +20,17 @@ die() {
 # FAKE_INTEROP=yes|no, FAKE_RECEIPT=current|stale, FAKE_UNIT=yes|no, and
 # FAKE_REQUEST=GENERATION (default: the running one).
 run() {
-  local name=$1 status=0 setting requested=/nix/store/aaaa-nixos-system-wsl-new
+  local name=$1 status=0 setting fixture requested=/nix/store/aaaa-nixos-system-wsl-new
   shift
   for setting; do
     if [[ $setting == FAKE_REQUEST=* ]]; then requested=${setting#*=}; fi
   done
-  rm -rf "$root/store" "$root/calls"
+  rm -rf "$root/store" "$root/runtime" "$root/calls" "$root/current-manager"
   mkdir -p "$root/store/control"
   : >"$root/lease"
-  printf '%s\n' "$requested" >"$root/store/attest-request"
+  printf '%s\n' "$requested" >"$root/store/attest-pending"
   # shellcheck disable=SC2016 # The child shell expands its own script.
-  env "$@" ROOT="$root" AUTO_LIB="$auto_lib" HOLD_LIB="$hold_lib" REPORT_LIB="$report_lib" bash -euo pipefail -c '
+  fixture='
     prefix=myparcelle-ci-wsl
     store_dir=$ROOT/store
     state=$store_dir/control
@@ -38,16 +38,28 @@ run() {
     hold=$store_dir/operator-hold
     activation_lease=$ROOT/lease
     runtime=$ROOT/runtime
+    if [[ ${FAKE_MANAGER:-current} == handoff ]]; then
+      [[ $1 == attest-auto && $INVOCATION_ID == 0123456789abcdef &&
+        -s $store_dir/attest-pending && ! -e $runtime/attest-wake ]] || exit 99
+      printf "handoff\n" >>"$ROOT/calls"
+    fi
     mkdir -p "$runtime"
+    if [[ ${FAKE_MANAGER:-current} != handoff ]]; then : >"$runtime/attest-wake"; fi
     rm -f "$runtime/cut-seq"
     touch "$runtime/lifted"
     calls=$ROOT/calls
+    WSL_CI_CLI=$ROOT/current-manager
+    WSL_CI_AUTO_MANAGER=$ROOT/current-manager
     source "$HOLD_LIB"
     source "$REPORT_LIB"
     source "$AUTO_LIB"
+    if [[ ${FAKE_EMPTY_WAKE:-no} == yes ]]; then rm "$auto_request"; fi
     fail() { printf "ci-burst: %s\n" "$*" >&2; exit 1; }
     sleep() { :; }
-    readlink() { printf "%s\n" /nix/store/aaaa-nixos-system-wsl-new; }
+    readlink() {
+      if [[ $1 == -e ]]; then printf "%s\n" "$2"
+      else printf "%s\n" /nix/store/aaaa-nixos-system-wsl-new; fi
+    }
     systemctl() {
       case "$*" in
         "show -p InvocationID --value myparcelle-ci-wsl-attest-auto.service")
@@ -133,13 +145,39 @@ case \${FAKE_ATTEST:-pass} in
 esac
 EOF
     chmod +x "$WSL_CI_ATTEST"
-    if [[ -n ${FAKE_CALL:-} ]]; then $FAKE_CALL; else INVOCATION_ID=0123456789abcdef attest_auto; fi
+    if [[ ${FAKE_MANAGER:-current} == outgoing ]]; then
+      WSL_CI_AUTO_MANAGER=$ROOT/outgoing-manager
+      cat >"$WSL_CI_CLI" <<EOF
+#!$(command -v bash)
+exec bash -euo pipefail -c "\$FIXTURE_CONTROLLER" manager "\$@"
+EOF
+      if [[ ${FAKE_DISPATCH_FAIL:-no} != yes ]]; then chmod +x "$WSL_CI_CLI"; fi
+      export FAKE_MANAGER=handoff INVOCATION_ID=0123456789abcdef
+      flock() {
+        command flock "$@"
+        if [[ $1 == -x ]]; then printf "lease-ready\n" >>"$calls"; fi
+      }
+      attest_auto
+      fail "the outgoing controller handled the new request"
+    elif [[ -n ${FAKE_CALL:-} ]]; then
+      $FAKE_CALL
+    else
+      INVOCATION_ID=0123456789abcdef attest_auto
+    fi
+    if [[ ${FAKE_BOOT_RETRY:-no} == yes ]]; then
+      [[ $(attest_result) == "$auto_waiting" && -s $auto_request && ! -e $auto_wake ]]
+      # On boot, there is no /run wake. The service is pulled in by its
+      # boot target and consumes the durable request directly.
+      FAKE_INTEROP=yes INVOCATION_ID=0123456789abcdef attest_auto
+    fi
     if [[ ${FAKE_ATTEST:-} == next-apply ]]; then
       [[ $(hold_id "$hold") == next-apply && $(marker_field holdid) == next-apply ]]
       printf "%s\n" /nix/store/aaaa-nixos-system-wsl-new >"$auto_request"
       FAKE_ATTEST=pass INVOCATION_ID=0123456789abcdef attest_auto
     fi
-  ' >"$root/out" 2>&1 || status=$?
+  '
+  env "$@" ROOT="$root" AUTO_LIB="$auto_lib" HOLD_LIB="$hold_lib" REPORT_LIB="$report_lib" \
+    FIXTURE_CONTROLLER="$fixture" bash -euo pipefail -c "$fixture" >"$root/out" 2>&1 || status=$?
   cp "$root/out" "$root/$name.out"
   printf '%s\n' "$status"
 }
@@ -148,7 +186,7 @@ result() { cat "$root/store/attest-result"; }
 called() { grep -q -- "$1" "$root/calls" 2>/dev/null; }
 held() { [[ -s $root/store/operator-hold ]]; }
 notice() { cat "$root/store.notice" 2>/dev/null; }
-request() { [[ -s $root/store/attest-request ]]; }
+request() { [[ -s $root/store/attest-pending ]]; }
 generation=/nix/store/aaaa-nixos-system-wsl-new
 stamp='[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z'
 
@@ -159,9 +197,29 @@ echo 'PASS: attest-auto refuses to run outside its own unit invocation'
 
 status=$(run waiting FAKE_INTEROP=no)
 { [[ $status == 0 && $(result) == 'attest: WAITING: no Windows session/WSL interop; will retry at next Windows logon' ]] &&
-  ! called attest && ! called drain_for_apply && request && ! held; } || die 'no interop'
+  ! called attest && ! called drain_for_apply && request && ! held && [[ ! -e $root/runtime/attest-wake ]]; } || die 'no interop'
 [[ $(notice) == *'waiting for a Windows session'* && $(stat -c %a "$root/store.notice") == 644 ]] || die 'no notice while waiting'
 echo 'PASS: without Windows interop it fails closed with WAITING, changes nothing and keeps the request'
+
+status=$(run handoff FAKE_MANAGER=outgoing FAKE_HOLD=yes FAKE_MARKER=prior=3,hold=taken,holdid=operator)
+{ [[ $status == 0 ]] && result | grep -Eqx "attest: PASS at $stamp for $generation; pool restored on \(3 slots\)" &&
+  [[ $(head -n 2 "$root/calls") == $'lease-ready\nhandoff' && ! -e $root/runtime/attest-wake ]] &&
+  called 'turn_on hold=absent' && ! request && ! held; } || die 'outgoing unit did not hand off before touching the request'
+echo 'PASS: the queued worker waits for the lease, hands off to the installed manager, and restores once'
+
+status=$(run dispatch-failed FAKE_MANAGER=outgoing FAKE_DISPATCH_FAIL=yes)
+{ [[ $status != 0 && ! -e $root/runtime/attest-wake ]] && request && ! called attest && ! held; } ||
+  die 'failed dispatch did not leave the work pending without rearming its wake'
+status=$(run empty-wake FAKE_EMPTY_WAKE=yes)
+{ [[ $status == 0 && ! -e $root/runtime/attest-wake ]] && ! request && ! called attest && ! held; } ||
+  die 'a wake left by a request already consumed did not exit quietly'
+echo 'PASS: failed and empty dispatches consume the wake without retrying'
+
+status=$(run boot-retry FAKE_INTEROP=no FAKE_BOOT_RETRY=yes)
+{ [[ $status == 0 ]] && result | grep -Eqx "attest: PASS at $stamp for $generation; pool off, as before" &&
+  called attest && ! request && ! held && [[ ! -e $root/runtime/attest-wake ]]; } ||
+  die 'boot without a wake did not retry the pending request'
+echo 'PASS: boot retries a durable WAITING request even without a runtime wake'
 
 status=$(run current FAKE_RECEIPT=current)
 { [[ $status == 0 ]] && result | grep -Eqx "attest: PASS at $stamp for $generation; receipt unchanged, nothing to re-run" &&
@@ -205,7 +263,7 @@ echo 'PASS: a failure leaves the pool off and held, keeps the receipt log and en
 # dropped without attesting.
 status=$(run stale-request FAKE_REQUEST=/nix/store/bbbb-nixos-system-wsl-old)
 { [[ $status == 0 ]] && grep -q '^attest: request for /nix/store/bbbb-nixos-system-wsl-old dropped' "$root/out" &&
-  ! called attest && ! request && [[ ! -e $root/store/attest-result ]]; } || die 'stale request'
+  ! called attest && ! request && [[ ! -e $root/store/attest-result && ! -e $root/runtime/attest-wake ]]; } || die 'stale request'
 echo 'PASS: a request for a generation that is no longer running is dropped without attesting'
 
 marker() { awk '!/^recordid=/' "$root/store/apply-restore" 2>/dev/null | tr '\n' ','; }

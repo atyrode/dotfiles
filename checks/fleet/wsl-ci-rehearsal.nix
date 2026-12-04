@@ -412,7 +412,7 @@ pkgs.testers.runNixOSTest {
       LOG_DIR = "${logDir}"
       STORE = "${storeDir}"
       RESULT = f"{STORE}/attest-result"
-      REQUEST = f"{STORE}/attest-request"
+      REQUEST = f"{STORE}/attest-pending"
       ENGINE_UID = ${toString engineUid}
       FETCH_UID = ${toString fetchUid}
       REG_UID = ${toString registrarUid}

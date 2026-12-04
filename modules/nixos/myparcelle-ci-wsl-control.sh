@@ -792,6 +792,11 @@ turn_on() (
   exclude_activation
   seq=$(cut_seq)
   if [[ $mode == restore ]]; then
+    # A second switch may have won the lease after attest-auto selected
+    # its manager. Never restore using that now superseded controller.
+    if [[ -n ${WSL_CI_AUTO_MANAGER:-} && $(readlink -e "$WSL_CI_CLI") != "$WSL_CI_AUTO_MANAGER" ]]; then
+      return 3
+    fi
     hold_lock
     if [[ -f $hold || -z ${2:-} || $(marker_field holdid) != "$2" ]]; then
       hold_unlock

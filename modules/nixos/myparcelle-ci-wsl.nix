@@ -630,7 +630,11 @@ let
   '';
   budget = import ./myparcelle-ci-wsl-budget.nix config.services.myparcelle-ci-wsl.attestBudget;
   autoUnit = "${prefix}-attest-auto.service";
-  attestRequest = "/var/lib/${prefix}/attest-request";
+  # The legacy persistent request was itself the PathChanged trigger. An
+  # already loaded old .path could launch the previous manager while the
+  # switch still held the lease. Do not write to that trigger on upgrade.
+  attestRequest = "/var/lib/${prefix}/attest-pending";
+  attestWake = "/run/${prefix}/attest-wake";
   attest = import ./myparcelle-ci-wsl-attest.nix {
     inherit
       pkgs
@@ -681,6 +685,10 @@ let
       export WSL_CI_OPERATOR=${lib.escapeShellArg operator}
       export WSL_CI_REMOTE_OPERATOR=${lib.escapeShellArg remoteOperator}
       export WSL_CI_CLI=${lib.escapeShellArg "/run/current-system/sw/bin/ci-burst"}
+      if [[ ''${1:-} == attest-auto ]]; then
+        export WSL_CI_AUTO_MANAGER
+        WSL_CI_AUTO_MANAGER=$(readlink -f "$0")
+      fi
       ${lib.concatMapStringsSep "\n" (
         verb: "export WSL_CI_TOGGLE_${toggleEnv verb}=${lib.getExe toggles.${verb}}"
       ) toggleOperations}
@@ -1093,7 +1101,10 @@ in
     "${prefix}-attest-auto" = {
       description = "Attest WSL CI isolation after an apply changed its policy";
       wantedBy = [ "multi-user.target" ];
-      unitConfig.ConditionPathExists = attestRequest;
+      unitConfig.ConditionPathExists = [
+        "|${attestRequest}"
+        "|${attestWake}"
+      ];
       serviceConfig = {
         Type = "exec";
         ExecStart = "${lib.getExe manager} attest-auto";
@@ -1110,7 +1121,9 @@ in
   systemd.paths."${prefix}-attest-auto" = {
     wantedBy = [ "multi-user.target" ];
     pathConfig = {
-      PathChanged = attestRequest;
+      # Start even when activation created the wake before daemon-reload.
+      # The service consumes it; a WAITING request alone must not spin.
+      PathExists = attestWake;
       Unit = autoUnit;
     };
   };
@@ -1123,8 +1136,10 @@ in
         (
           umask 077
           install -d -m 0700 /var/lib/${prefix}
+          install -d -m 0700 /run/${prefix}
           printf '%s\n' "$systemConfig" >${attestRequest}.next
           mv -f ${attestRequest}.next ${attestRequest}
+          touch ${attestWake}
         )
         ;;
     esac

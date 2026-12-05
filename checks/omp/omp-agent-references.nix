@@ -2,6 +2,7 @@
 
 let
   plainSettings = ../../pkgs/omp-configured/config/plain-seed.yml;
+  modelsSeed = ../../pkgs/omp-configured/config/models-seed.yml;
 in
 # Keep native model routing and per-call selections consistent.
 pkgs.runCommand "check-omp-agent-references"
@@ -18,14 +19,18 @@ pkgs.runCommand "check-omp-agent-references"
       printf 'per-agent model routing emitted by %s\n' "$config" >&2
       status=1
     fi
-    expected=$(yq eval '
+    # Built-in Claude and Codex selectors, plus every custom provider the
+    # models seed declares (Fable on API credits), as routing names them.
+    custom=$(yq eval '.providers | keys | map(sub("\.", "\\.")) | join("|")' ${modelsSeed})
+    expected=$(PATTERN="^(anthropic/claude-|openai-codex/''${custom:+|(''${custom})/})" yq eval '
       [.modelRoles[], (.retry.fallbackChains | keys | .[]), .retry.fallbackChains[][]]
-      | map(select(test("^(anthropic/claude-|openai-codex/)")) | split(":")[0])
+      | map(select(test(strenv(PATTERN))) | split(":")[0])
       | unique | sort | .[]
     ' "$config")
     allowed=$(yq eval '.task.perCallModelAllow | sort | .[]' "$config")
     if [ "$allowed" != "$expected" ]; then
-      printf 'per-call model allowlist in %s must match Claude and Codex routing selectors without effort suffixes\n' "$config" >&2
+      printf 'per-call model allowlist in %s must match Claude, Codex and models-seed routing selectors without effort suffixes\n' "$config" >&2
+      printf 'expected:\n%s\n' "$expected" >&2
       status=1
     fi
     while IFS= read -r role; do

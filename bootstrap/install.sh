@@ -199,10 +199,8 @@ start_run_log() {
   log_event "bootstrap $COMMAND for $FLAKE_CONFIG on $SYSTEM at $DOTFILES_DIR"
 }
 
-# Repairs mutate a machine bootstrap did not create, so each records how to
-# put back exactly what it changed. Reversibility is the constraint that
-# decides repair design: nothing here may destroy state it cannot
-# reconstruct, which is why the volume repair renames instead of deleting.
+# The repair journal records undo commands where available. It also records
+# irreversible actions such as deleting a volume that could not be mounted.
 repair_state_dir() {
   printf '%s\n' "$(bootstrap_state_root)/repairs"
 }
@@ -247,10 +245,14 @@ Inside a standard Coder workspace, a no-command invocation selects this
 repository's architecture-specific portable profile. Elsewhere, run `plan`,
 inspect it, then run `apply`.
 
-`recover` is the exit when a state has no repair: on macOS it resets this
-machine's Nix installation - daemon, /etc/nix, and the store volume, each
-archived or renamed rather than deleted - then installs Nix fresh and
-activates normally.
+On macOS, `recover` resets and reinstalls Nix, then activates normally. It
+archives the LaunchDaemon file and /etc/nix directory when it removes them.
+
+Recovery renames the Nix Store volume if it is mounted or can be mounted.
+If mounting fails, including any attempted unlock, recovery may delete the
+volume and all its contents permanently. `apply` can also delete a volume
+it detects as orphaned under the same mount failure condition. A renamed
+volume retains its contents; a deleted volume has no undo.
 EOF
 }
 
@@ -604,9 +606,8 @@ etc_root() {
   fi
 }
 
-# A populated store database is the difference between a volume that is
-# orphaned and one that is carrying a live install. Redirected under test so
-# both answers can be staged.
+# The automatic orphan check skips repair if the store database exists at
+# /nix. Its absence does not prove a volume has no data. Redirected for tests.
 nix_store_db() {
   if [[ "$BOOTSTRAP_TEST_HOOKS" == 1 && -n "${BOOTSTRAP_PROFILE_TARGET_ROOT:-}" ]]; then
     printf '%s\n' "$BOOTSTRAP_PROFILE_TARGET_ROOT/nix/var/nix/db/db.sqlite"
@@ -939,8 +940,8 @@ detect_orphaned_nix_volume() {
   ORPHANED_NIX_VOLUME=""
   ORPHANED_NIX_VOLUME_UUID=""
   [[ "$SYSTEM" == *-darwin ]] || return 0
-  # Only reachable when Nix is absent. A populated store database means
-  # something real is mounted, so the volume is in use, not orphaned.
+  # Only called when the Nix command is absent; skip if the store database
+  # is still visible at /nix.
   [[ ! -e "$(nix_store_db)" ]] || return 0
   nix_volume_present "$NIX_VOLUME_LABEL" || return 0
   ORPHANED_NIX_VOLUME="$(diskutil_field "$NIX_VOLUME_LABEL" 'Device Identifier')"
@@ -985,14 +986,10 @@ mount_nix_volume() {
   return 1
 }
 
-# Renaming is the reversible way to stop the installer finding a volume by
-# label, and diskutil renames through the mounted filesystem - so an unmounted
-# volume must be mounted first, and recovery unmounts to free /nix, which
-# guarantees the next run meets one. An encrypted volume whose key is gone
-# cannot be mounted and therefore cannot be renamed; leaving it labelled
-# "Nix Store" routes the installer onto the path that crashes. That volume is
-# deleted instead: the store-database check proved it carries no live install,
-# and every path in a Nix store is re-fetchable from the binary cache.
+# Renaming keeps the installer from finding the volume by label, but diskutil
+# renames through the mounted filesystem. If an unmounted volume cannot be
+# mounted, including after any unlock attempt, deletion is the fallback.
+# Explicit recovery calls this directly, without the automatic orphan check.
 retire_nix_volume() {
   local volume="$1" renamed="$2" remount=0
 
@@ -1002,23 +999,23 @@ retire_nix_volume() {
     else
       run_privileged "$(diskutil_command)" apfs deleteVolume "$volume" ||
         fail BOOT-E215 "$volume could not be mounted to rename it, and could not be deleted either" \
-          "delete it by hand: sudo diskutil apfs deleteVolume $volume"
+          "only if you accept permanent loss of its contents, delete it by hand: sudo diskutil apfs deleteVolume $volume"
       journal_repair \
-        "deleted the locked $NIX_VOLUME_LABEL volume $volume; its store is re-fetchable" \
-        "none: a locked volume cannot be renamed, and a Nix store re-fetches from the cache"
-      printf 'Deleted %s: it could not be mounted, and a volume that cannot be\n' "$volume"
-      printf '  mounted cannot be renamed. Reason: %s\n' "${MOUNT_FAILURE:-unknown}"
-      printf '  Nothing else was on it. A Nix store is a cache; every path re-downloads.\n'
+        "deleted the $NIX_VOLUME_LABEL volume $volume after mounting failed" \
+        "none: volume deletion permanently erases its contents"
+      printf 'Deleted %s because it could not be mounted for renaming. Reason: %s\n' \
+        "$volume" "${MOUNT_FAILURE:-unknown}"
+      printf '  Its contents were permanently erased. There is no undo.\n'
       return 0
     fi
   fi
   run_privileged "$(diskutil_command)" rename "$volume" "$renamed" ||
-    fail BOOT-E213 "could not rename the orphaned volume $volume" \
+    fail BOOT-E213 "could not rename the $NIX_VOLUME_LABEL volume $volume" \
       "run: sudo diskutil rename $volume '$renamed'"
-  journal_repair "renamed orphaned volume $volume to '$renamed'" \
+  journal_repair "renamed the $NIX_VOLUME_LABEL volume $volume to '$renamed'" \
     "diskutil rename '$volume' '$NIX_VOLUME_LABEL'"
-  printf '%s the orphaned volume %s to "%s"\n' "$(paint 32 'Renamed')" "$volume" "$renamed"
-  printf '  Nothing on it was deleted. Reclaim the space once the install works:\n'
+  printf '%s the volume %s to "%s"\n' "$(paint 32 'Renamed')" "$volume" "$renamed"
+  printf '  The rename preserved its contents. To permanently delete it once you no longer need its data:\n'
   printf '    sudo diskutil apfs deleteVolume %s\n' "$volume"
   # Leave it as it was found: a volume that was not mounted must not end up
   # occupying /nix, which is the mount point the installer needs.
@@ -1052,7 +1049,7 @@ report_installer_failure() {
   elif grep -q 'Bus error' "$log" 2>/dev/null; then
     fail BOOT-E203 \
       "the upstream installer crashed encrypting a pre-existing Nix volume in place" \
-      "re-run bootstrap: it renames an orphaned volume so a fresh one is created"
+      "review the bootstrap plan before re-running: it can rename an orphaned volume or permanently delete it if it cannot be mounted"
   elif grep -q 'failed to mount' "$log" 2>/dev/null; then
     fail BOOT-E204 \
       "the upstream installer created the Nix volume but could not mount it" \
@@ -1146,7 +1143,7 @@ report_managed_failure() {
     fi
     fail BOOT-E399 \
       "$step failed in a way bootstrap does not recognise yet" \
-      "send the log below so this state can get its own code and repair, or reset this machine's Nix installation with: ./bootstrap/install.sh recover --config $FLAKE_CONFIG"
+      "send the log below so this state can get its own code and repair. On macOS, review the recovery plan before confirming (an unmountable Nix Store volume may be permanently deleted): ./bootstrap/install.sh recover --config $FLAKE_CONFIG"
     return 1
   fi
   line="${BROKEN_TRUST_ANCHORS[0]}"
@@ -1307,9 +1304,9 @@ print_plan() {
   if [[ -n "$ORPHANED_NIX_VOLUME" ]]; then
     printf '  %s. Retire the orphaned %s volume %s so a fresh one can be created.\n' \
       "$(paint 1 "$step")" "$NIX_VOLUME_LABEL" "$ORPHANED_NIX_VOLUME"
-    printf '       It is renamed and nothing on it is deleted. If it is encrypted and\n'
-    printf '       cannot be unlocked, it cannot be renamed, and it is deleted instead:\n'
-    printf '       it carries no live store and every Nix path re-downloads.\n'
+    printf '       Renaming preserves its contents. If mounting fails, including any\n'
+    printf '       attempted unlock, bootstrap may permanently delete the volume and\n'
+    printf '       all its contents. There is no undo for deletion.\n'
     step=$((step + 1))
   fi
   if [[ "${#UNRECOGNISED_ETC_PROFILES[@]}" -gt 0 ]]; then
@@ -1671,12 +1668,9 @@ run_privileged() {
   fi
 }
 
-# Bootstrap repairs the states it can name. Recovery is the exit for the ones
-# it cannot: reset this machine's Nix installation the way the manual documents
-# an uninstall, then install it fresh and continue normally. Nothing here is a
-# one-way door - the store volume is renamed rather than deleted, and every
-# file removed is archived first - because a store is a re-fetchable cache
-# while an operator's data is not.
+# Recovery resets the macOS Nix installation before a fresh install. It
+# archives the daemon plist and /etc/nix directory it removes. An unmountable
+# Nix Store volume may be deleted rather than renamed.
 reset_nix_installation() {
   local plist archive nixconf volume
 
@@ -1727,26 +1721,26 @@ print_recovery_plan() {
   local step=1
 
   printf '\n%s\n' "$(paint 1 'Recovery plan')"
-  printf '  %s. Stop the nix-daemon and remove its LaunchDaemon, archiving it first.\n' "$(paint 1 "$step")"
+  printf '  %s. If present, stop the nix-daemon and remove its LaunchDaemon file after archiving it.\n' "$(paint 1 "$step")"
   step=$((step + 1))
-  printf '  %s. Remove %s, archiving it first.\n' "$(paint 1 "$step")" "$(etc_root)/nix"
+  printf '  %s. Archive and remove %s if it is a directory, not a symlink.\n' "$(paint 1 "$step")" "$(etc_root)/nix"
   step=$((step + 1))
-  printf '  %s. Retire the %s volume so a fresh one is created, and unmount it.\n' \
+  printf '  %s. If present, retire the %s volume to free /nix for a fresh one.\n' \
     "$(paint 1 "$step")" "$NIX_VOLUME_LABEL"
-  printf '       It is renamed and nothing on it is deleted. If it is encrypted and\n'
-  printf '       cannot be unlocked, it cannot be renamed, and it is deleted instead:\n'
-  printf '       it carries no live store and every Nix path re-downloads.\n'
+  printf '       Renaming preserves its contents. If mounting fails, including any\n'
+  printf '       attempted unlock, bootstrap may permanently delete the volume and\n'
+  printf '       all its contents. There is no undo for deletion.\n'
   step=$((step + 1))
-  printf '  %s. Put back every /etc file a previous generation left broken.\n' "$(paint 1 "$step")"
+  printf '  %s. Run the applicable shell profile, stale link, trust anchor, and fstab repairs.\n' "$(paint 1 "$step")"
   step=$((step + 1))
   printf '  %s. Install upstream Nix %s for %s and require SHA-256 %s.\n' \
     "$(paint 1 "$step")" "$NIX_VERSION" "$SYSTEM" "$NIX_SHA256"
   step=$((step + 1))
   printf '  %s. Evaluate, activate, and verify %s as a normal run.\n' "$(paint 1 "$step")" "$FLAKE_CONFIG"
-  printf '\nEvery removal is archived under %s and undone by %s/undo.log.\n' \
-    "$(repair_state_dir)" "$(repair_state_dir)"
-  printf 'The old store volume keeps its data until you reclaim the space.\n'
-  printf '\nNo changes were made. recover will not proceed without confirmation.\n'
+  printf '\nArchives are kept under %s. See undo.log there for recorded undo commands,\n' \
+    "$(repair_state_dir)"
+  printf 'including how to rename the old volume back if it was renamed, not deleted.\n'
+  printf '\nNo changes were made. recover will not proceed without confirmation or --yes.\n'
 }
 
 begin_mutations() {

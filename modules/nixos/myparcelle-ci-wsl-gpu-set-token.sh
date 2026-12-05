@@ -111,10 +111,18 @@ gh api "$org/$group_id/repositories?per_page=100" | jq -e '
   fail 'The render runner group is not restricted to myParcelle.'
 printf 'Verified GitHub runner group %s: tyrode-dev/myParcelle, protected main render workflow only.\n' "$group_id"
 
+require_token_tmpfs() {
+  if [[ $(findmnt -n -o FSTYPE --target /dev/shm) != tmpfs || ! -d /dev/shm || ! -w /dev/shm || ! -x /dev/shm ]]; then
+    printf '%s\n' 'A writable /dev/shm tmpfs is required for Clan encryption; refusing to write the token.' >&2
+    return 1
+  fi
+}
+
 prompt_and_encrypt() {
   set +ax
   # Start Clan in the ready Nix shell before asking for the credential.
   clan vars set --help >/dev/null
+  require_token_tmpfs
   local token
   printf '%s\n' 'Create the 30-day token with organization Self-hosted runners: write only:' \
     'https://github.com/settings/personal-access-tokens/new?name=WSL+render+runner&target_name=tyrode-dev&expires_in=30&organization_self_hosted_runners=write'
@@ -124,14 +132,18 @@ prompt_and_encrypt() {
     printf '%s\n' 'Not a fine-grained GitHub token.' >&2
     return 1
   fi
+  require_token_tmpfs
+  # Clan keeps the plaintext only in tmpfs for the duration of encryption.
+  # It tries /dev/shm first; keep its Python temp fallback there too.
+  export TMPDIR=/dev/shm TEMP=/dev/shm TMP=/dev/shm
   printf '%s\n' "Encrypting with Clan. This can take a few minutes; don't interrupt."
   printf '%s' "$token" | clan vars set wsl myparcelle-ci-wsl-gpu/token
 }
 
 if [[ ! -s $secret_dir/secret ]]; then
   printf '%s\n' "Preparing Clan and its encryption plugin before the token prompt. This can take a few minutes; don't interrupt."
-  nix shell --inputs-from . nixpkgs#age-plugin-se \
-    -c bash -euo pipefail -c "$(declare -f prompt_and_encrypt); prompt_and_encrypt"
+  nix shell --inputs-from . nixpkgs#age-plugin-se nixpkgs#util-linux \
+    -c bash -euo pipefail -c "$(declare -f require_token_tmpfs prompt_and_encrypt); prompt_and_encrypt"
   if [[ -n $(git status --porcelain) ]] || ! credential_commit_valid "$upstream" "$(git rev-parse HEAD)"; then
     fail 'Clan did not commit only the encrypted variable; nothing has been pushed.'
   fi

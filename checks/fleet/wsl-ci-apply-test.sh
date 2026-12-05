@@ -304,3 +304,24 @@ for sitting in set-token apply; do
   done
 done
 echo 'PASS: sitting 1 accepts a normal managed WSL terminal; sitting 2 still requires elevation'
+
+# Run the actual token prompt function under a PTY like the prepared Nix
+# shell, without a remote, a credential, or a dependence on the host mount.
+{
+  printf '%s\n' 'set -euo pipefail' 'clan() { [[ $* == "vars set --help" ]]; }'
+  sed -n '/^require_token_tmpfs() {/,/^}/p; /^prompt_and_encrypt() {/,/^}/p' "$gpu_set_token"
+  printf '%s\n' 'prompt_and_encrypt'
+} >"$root/gpu-console/token-tmpfs.sh"
+{
+  printf '#!%s\n' "$(command -v bash)"
+  cat <<'EOF'
+[[ $* == '-n -o FSTYPE --target /dev/shm' ]] || exit 44
+printf '%s\n' "$fixture_fstype"
+EOF
+} >"$root/gpu-console/bin/findmnt"
+chmod +x "$root/gpu-console/bin/findmnt"
+expect_console 1 'A writable /dev/shm tmpfs is required' token-tmpfs no fixture_fstype=ext4 TMPDIR="$root"
+if grep -Fq 'Paste the fine-grained token:' "$root/out"; then
+  die 'sitting 1 prompted for the token without tmpfs'
+fi
+echo 'PASS: sitting 1 refuses to prompt for the token on disk-backed /dev/shm'

@@ -239,19 +239,37 @@ def arguments(parser):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--target", type=Path, required=True)
-    parser.add_argument("--settings", type=Path, required=True)
+    # Repeatable in pairs: one helper reconciles every file a tool reads its
+    # declarations from under one plan, fingerprint and confirmation.
+    parser.add_argument("--target", type=Path, action="append", required=True)
+    parser.add_argument("--settings", type=Path, action="append", required=True)
     args = arguments(parser)
+    if len(args.target) != len(args.settings):
+        parser.error("--target and --settings must be given in pairs")
+    current = args.target[0]
     try:
-        settings = Settings(args.target, args.settings)
-        token = settings.fingerprint()
+        targets = []
+        for current, declared in zip(args.target, args.settings):
+            targets.append(Settings(current, declared))
+        current = args.target[0]
+        tokens = [settings.fingerprint() for settings in targets]
+        token = tokens[0] if len(tokens) == 1 else hashlib.sha256("\n".join(tokens).encode()).hexdigest()
+        # Later files' keys are named by file so one report stays unambiguous.
+        changes = targets[0].changes + [
+            {**change, "key": f"{settings.path.name}:{change['key']}"}
+            for settings in targets[1:]
+            for change in settings.changes
+        ]
         apply = args.command == "apply"
         if apply:
-            require_expected(args.target, token, args.expect)
-            settings.apply()
-        report(args.target, settings.changes, token, apply, args.json)
+            require_expected(current, token, args.expect)
+            for settings in targets:
+                current = settings.path
+                settings.apply()
+            current = args.target[0]
+        report(current, changes, token, apply, args.json)
     except (OSError, ValueError) as error:
-        parser.exit(1, f"warning: {args.target}: {error}\n")
+        parser.exit(1, f"warning: {current}: {error}\n")
 
 
 if __name__ == "__main__":

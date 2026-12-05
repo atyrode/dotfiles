@@ -490,11 +490,15 @@ an independent agent-tool ceremony.
 ## Declared plain-OMP settings
 
 [`plain-seed.yml`](../pkgs/omp-configured/config/plain-seed.yml) declares
-trusted-machine guardrails, shared-role routing and interface preferences. It
-is not a managed launch layer. After the switch, `atyrode apply` reconciles
-the declared keys in `~/.omp/agent/config.yml`, or `config.yaml` if that file
-exists and `config.yml` does not. It uses settings from the selected closure.
-Home Manager does not write them, and named OMP profiles are outside this operation.
+trusted-machine guardrails, shared-role routing and interface preferences, and
+[`models-seed.yml`](../pkgs/omp-configured/config/models-seed.yml) declares
+the custom providers that routing names. Neither is a managed launch layer.
+After the switch, `atyrode apply` reconciles the declared keys in
+`~/.omp/agent/config.yml` and `~/.omp/agent/models.yml` (or the `.yaml`
+spelling when only that file exists) under one plan and confirmation; changes
+to `models.yml` are listed with a `models.yml:` prefix. It uses settings from
+the selected closure. Home Manager does not write them, and named OMP profiles
+are outside this operation.
 
 Declared keys are set to the repository values, whether missing or locally
 changed. Mappings are overlaid by key; lists are replaced as a whole.
@@ -540,6 +544,28 @@ native-routing cutover clears only the retired override record with
 `omp config reset task.agentModelOverrides`. Review custom definitions under
 `~/.omp/agent/agents/` (or the corresponding profile root) and migrate their
 callers before retiring them; do not publish a private file inventory.
+
+### Fable on API credits
+
+When the Anthropic subscription cannot serve Fable, its chain first tries the
+same model billed to an Anthropic API key: `anthropic-api`, then
+`anthropic-api-2` for a second account's key. They are separate provider ids
+because OMP never uses an API key stored under `anthropic` while subscription
+logins exist, and does not rotate between API keys of one provider when one
+runs out of credit. Each key lives in the shared broker under its provider id;
+no file holds it. Store each key once, before or after the apply:
+
+```sh
+atyrode auth broker add-api-key anthropic-api    # prompts, input hidden
+atyrode auth broker add-api-key anthropic-api-2  # the second account, when available
+```
+
+An entry whose key is missing, rejected or out of credit fails without a
+retry and the chain moves to its next entry. The switch reverts to the subscription
+when its usage window resets (`fallbackRevertPolicy: cooldown-expiry`). Spend
+is bounded by the key's own Console limits, not by OMP: the chain is taken on
+usage limits, on the usage-aware reserve, and on other errors that exhaust
+the subscription model's retries (`retry.fallbackOn` is `any`).
 
 ## Session archive
 

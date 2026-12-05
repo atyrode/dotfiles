@@ -129,6 +129,33 @@ def apply_tool(root):
     assert live.read_text() == before.replace("\nlocal:", "\n  disabledAgents: []\nlocal:")
 
 
+def apply_paired(root):
+    live, models = root / "paired.yml", root / "paired-models.yml"
+    declared, declared_models = root / "paired-declared.yml", root / "paired-models-declared.yml"
+    live.write_text("local: keep\n")
+    declared.write_text("flag: true\n")
+    declared_models.write_text("providers:\n  fixture:\n    auth: none\n")
+    run = (sys.executable, bundle / "apply_settings.py", "--target", live, "--settings", declared,
+           "--target", models, "--settings", declared_models)
+    preview = json.loads(assert_success(command(*run, "plan", "--json")))
+    assert [change["key"] for change in preview["changes"]] == ["flag", "paired-models.yml:providers.fixture.auth"]
+    assert not models.exists()
+    # The plan covers every target: a later file changing alone still refuses it.
+    models.write_text("providers:\n  local:\n    auth: none\n")
+    before = snapshot(live), snapshot(models)
+    stale = command(*run, "apply", "--expect", preview["fingerprint"])
+    assert stale.returncode == 1 and "changed since inspection" in stale.stderr
+    assert (snapshot(live), snapshot(models)) == before
+    assert_success(command(*run, "apply"))
+    assert YAML(typ="safe").load(live.read_text()) == {"local": "keep", "flag": True}
+    assert YAML(typ="safe").load(models.read_text()) == {
+        "providers": {"local": {"auth": "none"}, "fixture": {"auth": "none"}},
+    }
+    assert "in place" in assert_success(command(*run, "apply"))
+    unpaired = command(*run[:-2], "plan")
+    assert unpaired.returncode == 2 and "pairs" in unpaired.stderr
+
+
 def windows_appdata(root):
     system32 = root / "windows mounts/d/Windows/System32"
     system32.mkdir(parents=True)
@@ -268,6 +295,8 @@ def combined_confirmation(root):
     omp = Path.home() / ".omp/agent/config.yml"
     omp.parent.mkdir(parents=True)
     omp.write_text("tools:\n  approvalMode: fixture\n  local: keep\n")
+    models = omp.with_name("models.yml")
+    models.write_text("providers:\n  local-fixture:\n    auth: none\n")
     config = tern.profile("darwin" if sys.platform == "darwin" else "linux") / "settings.json"
     config.parent.mkdir(parents=True)
     config.write_text('{"theme":"fixture","local":"keep"}')
@@ -291,16 +320,17 @@ else
   exit "$settings_failed"
 fi'''
     invocation = ("bash", "-c", shell, "fixture")
-    before = snapshot(omp), snapshot(config)
+    before = snapshot(omp), snapshot(models), snapshot(config)
     preview = json.loads(assert_success(command(*invocation, "preview")))
     keys = {change["key"] for change in preview["settingsChanges"]}
     assert preview["settingsReadable"] and {"tools.approvalMode", "theme", "omp-quota plugin"} <= keys
-    assert (snapshot(omp), snapshot(config)) == before
+    assert any(key.startswith("models.yml:providers.") for key in keys)
+    assert (snapshot(omp), snapshot(models), snapshot(config)) == before
 
     declined = terminal((*invocation, "apply"), b"n\n")
     assert "next apply will offer the changes again" in declined
     assert "tools.approvalMode" in declined and "omp-quota plugin" in declined
-    assert (snapshot(omp), snapshot(config)) == before
+    assert (snapshot(omp), snapshot(models), snapshot(config)) == before
     assert json.loads(assert_success(command(*invocation, "preview"))) == preview
 
     kept = command(*invocation, "apply", "keep")
@@ -309,13 +339,14 @@ fi'''
     assert 'tools.approvalMode: "fixture" -> ' in kept.stderr
     assert 'theme: "fixture" -> ' in kept.stderr and "omp-quota plugin" in kept.stderr
     assert "Apply these declared settings?" not in kept.stderr
-    assert (snapshot(omp), snapshot(config)) == before
+    assert (snapshot(omp), snapshot(models), snapshot(config)) == before
 
     accepted = terminal((*invocation, "apply"), b"\n")
     assert "follow-up continued" in accepted
     assert "in place" in command(*invocation, "apply").stderr
     assert json.loads(config.read_text())["local"] == "keep"
     assert YAML(typ="safe").load(omp.read_text())["tools"]["local"] == "keep"
+    assert "local-fixture" in YAML(typ="safe").load(models.read_text())["providers"]
     assert (config.parent / "plugins/omp-quota.path").is_file()
     declared = omp.read_text(), config.read_text()
     omp.write_text("tools:\n  approvalMode: fixture\n  local: keep\n")
@@ -345,6 +376,7 @@ fi'''
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     apply_tool(root)
+    apply_paired(root)
     windows_appdata(root)
     plugin_publication(root)
     combined_confirmation(root)

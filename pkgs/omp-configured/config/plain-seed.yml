@@ -131,8 +131,13 @@ retry:
       - openai-codex/gpt-6.2-sol:low
     # Model-selector key: applies wherever this model is active (plan mode or a
     # session switched to it by hand) and wins over the role chain. Bare entries
-    # inherit the failing model's thinking level.
+    # inherit the failing model's thinking level. The same model on API-key
+    # billing (models-seed.yml) comes first, one entry per account; an entry
+    # whose key is out of credit, or not yet stored, fails at once and the
+    # chain moves on.
     anthropic/claude-fable-5-2:
+      - anthropic-api/claude-fable-5-2
+      - anthropic-api-2/claude-fable-5-2
       - openai-codex/gpt-6.2-astra
       - anthropic/claude-opus-5-5
       - openai-codex/gpt-6.2-sol

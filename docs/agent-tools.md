@@ -29,11 +29,11 @@ defaults and personal instructions, not a replacement runtime. Secrets never
 belong in this repository or the Nix store.
 
 
-Activation does not rewrite or back up pre-existing mutable paths before Home
-Manager links managed configuration and skills. If
-`checkLinkTargets` reports a collision, inspect the exact path named by Home
-Manager, preserve wanted content outside the managed namespace, move or remove
-the collision, and rerun `atyrode apply`.
+Home Manager does not rewrite or back up an existing unmanaged file that
+collides with a managed link. If `checkLinkTargets` names a collision, preserve
+wanted content outside the managed namespace, move or remove the collision,
+and rerun `atyrode apply`. The [one-time Codex config seed](codex-state.md#the-seed)
+is separate from link installation.
 
 Agents remain built into OMP, preserving their native source identity and
 inheritance. Plain `omp` loads extensions and configuration through native OMP
@@ -78,8 +78,8 @@ authentication or network inventory probes. When machine facts matter, an agent
 can run `atyrode context show` or `atyrode context show --json` directly, without
 asking the operator to fetch them. Neither command needs a previous render or
 reads an inventory from the generated file: each gathers current diagnostics,
-including bounded GitHub authentication status (10 seconds) and Clever status
-probing (15 seconds).
+including bounded GitHub authentication status (10 seconds) and up to two
+Clever status probes (15 seconds each).
 They can contact services and expose account/secret-path metadata, never secret
 values; do not copy their output wholesale into public artifacts or instructions.
 An undeclared checkout remains unknown/null rather than inferred from a
@@ -301,10 +301,12 @@ host Nix store or Docker socket as part of the default environment.
 
 Every start runs Home Manager activation, including its generation management,
 managed-file conflict checks, Codex seeding, migrations and context rendering.
-After Home Manager succeeds, the image reconciles declared OMP settings
-noninteractively before launching the supplied command. Automatic speech-model
-downloads, Ollama, resource-guard and ssh-agent services are disabled; no
-systemd manager or model supervisor is started.
+After Home Manager succeeds, the image attempts to reconcile declared OMP
+settings noninteractively before launching the supplied command. A settings
+error is reported but does not prevent launching that command. Activation
+does not prefetch [speech models](#speech-models). Ollama, resource-guard and
+ssh-agent services are disabled; no systemd manager or model supervisor is
+started.
 Provider authentication is not bundled. Native tools remain
 responsible for their sign-in flow and current model availability.
 
@@ -344,9 +346,11 @@ for the pinned upstream command surface.
 may describe behavior newer than the repository pin.
 
 The launcher executes upstream OMP with the operator's writable configuration;
-it injects no extension, defaults, or policy overlay. It blocks `omp update`
-so it cannot shadow the Nix-pinned binary and forwards every other argument
-unchanged.
+it injects no extension, defaults, or policy overlay. It supplies language
+servers and puts the [`gh` and `git` shims](../pkgs/omp-configured/README.md#gh-for-agents)
+on the PATH for OMP and its children, not the login shell. It blocks
+`omp update` so it cannot shadow the Nix-pinned binary and forwards every other
+argument unchanged.
 
 `nix build --no-link .#checks.x86_64-linux.omp-wrapper` checks the plain
 wrapper's argument forwarding without provider credentials.
@@ -381,7 +385,7 @@ Dotfiles configures only OMP's shared roles. The declarations for their
 models, effort and fallback chains are in
 [`plain-seed.yml`](../pkgs/omp-configured/config/plain-seed.yml).
 
-The bundled OMP 18.22.2 agents retain their upstream prompts, tools and routing:
+The bundled agents retain their upstream prompts, tools and routing:
 
 | Bundled agent | Native model declaration | Native effort declaration |
 | --- | --- | --- |
@@ -478,7 +482,7 @@ an independent agent-tool ceremony.
 
 | State | Owner |
 | --- | --- |
-| `~/.omp/agent/` and named profile roots | OMP/operator mutable configuration, authentication, sessions, and UI state; the one exception is `~/.omp/agent/AGENTS.md`, a Home Manager symlink to the generated agent context |
+| `~/.omp/agent/` and named profile roots | OMP/operator mutable configuration, authentication, sessions, and UI state. Home Manager supplies the default profile's `AGENTS.md` link and, on dev-01, the [myParcelle freshness extension](#myparcelle-startup-freshness-on-dev-01). |
 | `~/.omp/auth-broker.token` | Home Manager link to the `omp-auth-broker` clan var sops-nix places; the shared bearer token the broker checks and every client sends, mode `0600` |
 | `$XDG_CACHE_HOME/atyrode/omp-auth-broker/` | Broker client snapshot cache |
 | `~/.omp/agent/managed-skills` | OMP; project-specific auto-learned mutable skills |
@@ -488,9 +492,9 @@ an independent agent-tool ceremony.
 [`plain-seed.yml`](../pkgs/omp-configured/config/plain-seed.yml) declares
 trusted-machine guardrails, shared-role routing and interface preferences. It
 is not a managed launch layer. After the switch, `atyrode apply` reconciles
-the declared keys in the writable machine configuration (`~/.omp/agent/config.yml`),
-using settings from the selected closure. Home Manager does not write them,
-and named OMP profiles are outside this operation.
+the declared keys in `~/.omp/agent/config.yml`, or `config.yaml` if that file
+exists and `config.yml` does not. It uses settings from the selected closure.
+Home Manager does not write them, and named OMP profiles are outside this operation.
 
 Declared keys are set to the repository values, whether missing or locally
 changed. Mappings are overlaid by key; lists are replaced as a whole.
@@ -593,15 +597,15 @@ writes, destructive recovery, key rotation or activation.
 
 ## Skills
 
-Generic cross-project skills belong in `modules/home/agents/skills/`; Home Manager
-joins them with immutable package-owned skills and links the shared tree to
-`~/.agents/skills`. OMP and Codex discover that user root natively. Claude Code
-uses `~/.claude/skills`, so Home Manager exposes the same store tree there through
-recursive symlinks, not another authored copy. Unrelated local skills remain
-tool-owned; colliding managed paths stop activation rather than being overwritten.
+Generic cross-project skills belong in `modules/home/agents/skills/`. Home
+Manager links this tree recursively under `~/.agents/skills`, which OMP and
+Codex discover natively. Claude Code uses `~/.claude/skills`, so Home Manager
+links the same tree there, not another authored copy. Unrelated local skills
+remain tool-owned; colliding managed paths stop activation rather than being
+overwritten.
 Custom harness configuration roots and disabled discovery need separate review.
 
-Discovery sources for the packaged versions:
+Historical discovery references (the [maintained OMP check](#omp-commands) uses the current pin):
 [OMP 18.2.3 Agent Dirs](https://github.com/can1357/oh-my-pi/blob/v18.2.3/packages/coding-agent/src/discovery/agents.ts)
 scans `.agent/skills` and `.agents/skills` at home and along project ancestors;
 [Codex 0.153.4 host roots](https://github.com/openai/codex/blob/rust-v0.153.4/codex-rs/ext/skills/src/host_roots.rs)
@@ -667,9 +671,10 @@ The `update-pins` workflow refreshes repository-owned binary pins every six
 hours. `ci/update-pins.sh` updates versions and hashes, the workflow approves
 the bot pull request's parked `ci-gate` and `agent-policy` runs, and a green
 pair merges itself. Pass package names to narrow a manual refresh; for
-example, `ci/update-pins.sh omp` changes only OMP. `warm` re-reads the digests of
-the WSL CI service images in `modules/nixos/myparcelle-ci-images.nix` (their tags
-stay; see docs/hosts.md § Warm set).
+example, `ci/update-pins.sh omp` changes only OMP. The scheduled job does not
+refresh WSL CI service-image digests. The explicit `ci/update-pins.sh warm`
+target refreshes the Docker Hub digests in `modules/nixos/myparcelle-ci-images.nix`
+without changing their tags (see docs/hosts.md § Warm set).
 A red run remains open for curation when upstream bundled content changes.
 Commits pushed onto that open PR survive later refreshes that compute the same
 pins; a newer upstream release replaces the branch with a fresh bump.

@@ -1,9 +1,11 @@
 # Codex configuration and the defaults seed
 
-Codex is optional and, when used, runs vanilla against `~/.codex`. The
-repository contributes a **one-time config seed** and a **shared personal-policy
-adapter**; everything else in `~/.codex` is Codex-owned mutable state the
-dotfiles never touch. The adapter does not require Codex installation or use.
+Codex is optional. The repository contributes a **one-time config seed** and a
+**shared personal-policy adapter**. The seed targets the default `~/.codex`
+unless activation has `CODEX_HOME` set; the adapter always lives at
+`~/.codex/AGENTS.md` and does not require Codex installation or use.
+Other state remains Codex-owned. The [session archive](agent-tools.md#session-archive)
+can read selected history and sessions for backup without moving or rewriting them.
 
 Decision record: [ADR-0006](adr/0006-managed-layering-over-profiles.md).
 
@@ -11,7 +13,7 @@ Decision record: [ADR-0006](adr/0006-managed-layering-over-profiles.md).
 
 | Path | Owner | Behavior |
 |---|---|---|
-| `~/.codex/config.toml` | seeded once, then user | On first activation the curated defaults (`modules/home/codex/config.toml`) are installed. Any pre-existing file is timestamp-backed-up to `config.toml.pre-seed.<ts>` first (never merged). After that the file is yours — repository changes do not re-apply and your edits, including Codex's machine-local `[projects]` trust, are never touched again. |
+| `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`) | seeded once, then user | Before installing the curated defaults (`modules/home/codex/config.toml`), the first successful seed saves any pre-existing file as `config.toml.pre-seed.<ts>` (never merged). Subsequent activations skip the seed, leaving edits such as machine-local `[projects]` trust alone. |
 | `~/.codex/AGENTS.md` | agents module, CLI-rendered | Home Manager out-of-store symlink to `$XDG_CONFIG_HOME/agents/AGENTS.md` (default `~/.config/agents/AGENTS.md`). `atyrode context render` writes static personal policy from `modules/home/agents/AGENTS.md` plus minimal generation provenance, not machine/auth inventory (see [Agent context](atyrode.md#agent-context)). |
 | `auth.json` and provider credentials | secret, Codex-owned | Never read, copied into derivations, or moved. Log in with `codex login`. |
 | history, sessions, rollouts, plugins, caches, logs, and `config.toml` after the seed | mutable, Codex-owned | Never entered into the Nix store or rewritten by the dotfiles. |
@@ -27,8 +29,8 @@ one-time marker, `seeded`, under `$XDG_STATE_HOME/atyrode/codex-seed/` (default
 presence is the seeded state; `atyrode doctor` does not report it separately.
 A dry run (`AGENT_TOOLS_DRY_RUN=1`) writes nothing.
 
-To re-apply the repository defaults after they change, remove the marker
-(`rm ~/.local/state/atyrode/codex-seed/seeded`) and re-activate; your current
-`config.toml` is backed up before the fresh install.
+To re-apply the repository defaults after they change, remove the marker at
+`${XDG_STATE_HOME:-$HOME/.local/state}/atyrode/codex-seed/seeded` and
+re-activate; your current `config.toml` is backed up before the fresh install.
 
 See the [official configuration basics](https://learn.chatgpt.com/docs/config-file/config-basic#codex-configuration-file).

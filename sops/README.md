@@ -27,8 +27,8 @@ encrypted to `admins`, and records the public half under `machines/<host>`.
 Both machine classes hold the private key at `/var/lib/sops-nix/key.txt`,
 root-owned, mode 0600 under a mode-0700 directory; sops-nix is pointed at it
 by [`modules/shared/clan-machine.nix`](../modules/shared/clan-machine.nix),
-`atyrode apply` places it there on the machine the operator sits on, and
-`clan machines update` places it over SSH.
+`atyrode apply` places it there on the local machine. For a remote-deployable
+machine, `atyrode fleet apply <host> --repo PATH` uses Clan's vars upload.
 
 ## Ceremonies
 

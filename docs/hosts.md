@@ -357,23 +357,21 @@ wait and retry.
 `ci-01` is the dedicated CI host: a NixOS machine like `dev-01` that serves
 nothing but myParcelle's CI. It listens on SSH alone (no Caddy, no web ports;
 `modules/nixos/public-web-edge.nix` and the edge modules are `dev-01`'s) and
-carries `base`, `security` and `containers`. Because it runs pull-request code
-behind a privileged Docker-in-Docker engine, it holds only its machine key,
-runner registration token and its own osquery enrollment credential
-(`fleet-osquery-ci-01`, not the one the other machines share).
-It holds none of the operator's shared secrets (agent broker token, session
-archive, custody keys), no Git identity, and no place on the fleet overlay;
-it is reached at its public name over SSH.
+carries `base`, `security` and `containers`. It has its machine key, runner
+registration token, and a separate osquery enrollment credential. It also
+shares the [operator alerts](#operator-alerts) credential with `dev-01`.
+It does not receive the operator's agent broker, archive, custody, Git
+identity or fleet overlay secrets. It is reached at its public name over SSH.
 [`modules/nixos/myparcelle-ci-ci-01.nix`](../modules/nixos/myparcelle-ci-ci-01.nix)
 declares four identically sized ephemeral runners under a local
 `myparcelle-ci` account with a rootless Docker engine. Slots 1–4 all carry
-`ci-01`, `ci-01-heavy` and `ci-01-small`; PR and merge-group jobs can use the
-first available matching slot. Each slot has a 2.5 GiB engine and no CPU
-pinning (cgroup weights share the account's 11-core quota); each
-runner uses the shared CPU budget. All ci-01 slots also carry `ci-01-host`
-so jobs with write credentials stay on the dedicated CI host.
-Slots 1 and 2 also carry `ci-compare`, requested only by myParcelle's advisory visual compare, so at most two compares run
-at once while those slots still take every other job. Every slot's unit sets `restartIfChanged = false`: `atyrode apply ci-01`
+`ci-01`, `ci-01-heavy`, `ci-01-small`, `ci-shared`, and `ci-01-host`.
+Slots 1 and 2 also carry `ci-compare`, as does WSL; eligibility depends on
+the labels the application workflow requests. These are declarations, not
+evidence of online capacity or the application's merge policy.
+Each of the four engines is capped at 2.5 GiB. CPU is shared by cgroup
+weight under the account's 11-core quota, not pinned per slot.
+Every slot's unit sets `restartIfChanged = false`: `atyrode apply ci-01`
 updates the unit files without restarting a running job, and each slot mints its new labels, runner image and limits at its
 next one-job restart; verify with the runner list of `tyrode-dev/myParcelle` (for a label change, both slots list `ci-compare`
 after their next job). An idle slot keeps its old registration until it takes a job; to force it, restart one slot at a time
@@ -383,8 +381,9 @@ Each runner gets `GATE_CORES=3` so four concurrent jobs size their workers for t
 12 vCPUs together, not 12 each. Runner containers have no memory limit of their own
 (the application under test reads its cgroup limit and refuses heavy work near it);
 the account's 29 GiB slice bounds them together (four browser jobs are about 23 GiB).
-A fifth runner (slot 5) carries only `ci-01-light`: no engine, 0.5 CPU, 1 GiB, taking
-only the tiny jobs a workflow routes to it, so they do not queue behind heavy ones.
+The fifth runner (slot 5) registers with `ci-01-light` and `ci-01-host`.
+It has no engine and is capped at 0.5 CPU and 1 GiB. Workflows select it
+with `ci-01-light` so small jobs need not wait for the other slots.
 The labels distinguish capacity, not privilege. The count and budget are a
 starting point to tune. Each slot runs one job in a fresh runner and
 Docker-in-Docker engine, on its own network, with no writable state that
@@ -836,10 +835,11 @@ denies (LAN, fleet, metadata) and resolves through the slots' public resolvers,
 so a network that blocks public DNS breaks the fetch, as it already breaks the
 slots.
 
-**Slots.** `services.myparcelle-ci-wsl.maxSlots` (default 3, 1 to 3) is the one
-setting for the number of concurrent jobs; lowering it also lowers the
-attested capacity, so apply and attest again. The ceilings below are shared by
-the slots, while a cold download multiplies with their number.
+**Slots.** `services.myparcelle-ci-wsl.maxSlots` defaults to three. Though
+the option accepts smaller values, the current verifier publishes a
+three-slot receipt and admission rejects a receipt larger than `maxSlots`.
+A smaller setting is not a supported way to attest and run fewer slots.
+The ceilings below are shared; a cold download multiplies with slot count.
 
 **Job storage.** On the first use each boot, or when the image pins or
 available warm archives change, the controller formats one 16 GiB ext4
@@ -911,7 +911,8 @@ the same way, and put into each slot before its runner starts:
 - `warmImage`, the image myParcelle publishes from main (the Bun cache of its
   lockfile and the Bun of `.bun-version`): its cache lands in the job's work
   volume (`BUN_INSTALL_CACHE_DIR`), its Bun in the runner's home where
-  setup-bun looks for an existing installation. `null` until published.
+  setup-bun looks for an existing installation. The declaration now has a
+  digest pin; a pin is not evidence that the local warm archive verified.
 
 The builder hashes each available archive against its Nix pin before sealing
 the template. Each new job starts from those same bytes in a private snapshot;
@@ -930,13 +931,15 @@ template, the host archive or another job. The rehearsal's `jobs` scenario prove
 rewrites every file of its cache and the next slot's cache hashes byte-identical
 to the pristine one, with every host archive still verifying.
 
-Pins stay current by themselves for the service images (`ci/update-pins.sh
-warm`, run by the six-hourly `update-pins` workflow: it re-reads each tag's
-digest and opens the usual auto-merging pull request); `warmImage` is bumped
-by hand from `bun deploy/ci-runner-image/warm.ts digest` in a myParcelle
-checkout, and a job on an older pin only downloads the difference (about 15 MB
-after two weeks of lockfile changes, about 75 MB after a month, measured). A
-project change to another tag (`postgres:18-alpine`) is a download per job
+The scheduled `update-pins` workflow does not refresh these image pins.
+`ci/update-pins.sh warm` explicitly refreshes the pinned service-image
+digests for a reviewed pull request. `warmImage` is bumped separately using
+`bun deploy/ci-runner-image/warm.ts digest` in a myParcelle checkout. A job
+with an older cache pin downloads the missing packages. In earlier
+measurements, two weeks of lockfile changes added about 15 MB, and a month
+added about 75 MB.
+
+A project change to another tag (`postgres:18-alpine`) is a download per job
 until the tag is added to `serviceImages`. The `jobs` scenario of the
 rehearsal (`checks/fleet/wsl-ci-rehearsal.nix`, run by manual dispatch)
 fails when a warm job downloads more than 25 MB on the NAT gateway's wire,

@@ -110,8 +110,8 @@ device runs first, keeps the private half in the repository under
 `sops/secrets/<host>-age.key` encrypted to the group, and records the public
 half under `sops/machines/<host>/key.json`. On the machine it lives at
 `/var/lib/sops-nix/key.txt`, root's, mode 0600 under a mode-0700 directory:
-`atyrode apply` places it there on the machine the operator sits on, and
-`clan machines update` places it on a machine reached over SSH.
+`atyrode apply` places it on the local machine. For a remote-deployable
+machine, `atyrode fleet apply <host> --repo PATH` uses Clan's vars upload.
 [`modules/shared/clan-machine.nix`](../modules/shared/clan-machine.nix)
 states that path to sops-nix so the three agree. SSH host keys are not used:
 an explicit key is simpler to name, to reason about, and to revoke.
@@ -166,13 +166,12 @@ decrypt it; the actual decryption must succeed before activation begins.
    `/var/lib/sops-nix/key.txt` -- decrypted into a mode-600 file in a
    mode-700 scratch directory, installed from there as root, both commands
    announced and neither carrying the key in argv -- and the activation that
-   follows decrypts the machine's vars. A machine reached over SSH gets the
-   same from `clan machines update <host>`.
-   If the local operator identity cannot decrypt that key, apply stops before
-   activation. `atyrode operator show` diagnoses local registration. Remote
-   deployment is an alternative only for a host with a reviewed SSH target;
-   `macbook` currently has no such target, so `fleet apply macbook` is not a
-   recovery command. Its registered local identity must perform placement.
+   follows decrypts the machine's vars. If the local operator identity cannot
+   decrypt that key, apply stops before activation. `atyrode operator show`
+   diagnoses local registration. For a remote-deployable NixOS host, use
+   `atyrode fleet apply <host> --repo PATH` from an operator device instead.
+   The Mac and WSL converge locally; `fleet apply` is not a recovery command
+   for either.
 
 ## Declaring a secret
 
@@ -184,14 +183,13 @@ path under `/run/secrets` at activation and never in the Nix store. The
 `host-registry` check asserts that the declared set is exactly the fleet's, so
 a new generator is a reviewed change rather than a side effect.
 
-The fleet declares these on every clan machine. The first, [`git-identity`](../modules/shared/git-identity.nix),
-is on every clan machine: an authentication key and a signing key, ed25519, minted
-per machine and never shared, so retiring a machine deletes one registration
-instead of rotating a key the whole fleet uses. The private halves are secrets
-placed by sops-nix and owned by the account that uses them; the public halves
-are ordinary values in `vars/`, which is what keeps the signer set reviewable.
-How Git and `ssh` consume them is its own section, [Git identity](#git-identity),
-below.
+All clan machines except the dedicated CI host declare
+[`git-identity`](../modules/shared/git-identity.nix): an authentication key
+and a signing key, ed25519, minted per machine and never shared. The private
+halves are secrets placed by sops-nix and owned by the account that uses
+them; the public halves are ordinary values in `vars/`, which keeps the
+signer set reviewable. See [Git identity](#git-identity) for how Git and
+`ssh` consume them.
 
 The second is the pair that provisions the session archive.
 [`babel-custody`](../modules/shared/babel-custody.nix) is shared and prompted
@@ -256,10 +254,11 @@ add-on, whose key stays offline with the operator); the password is minted by
 its own generator so a credential rotation never replaces it. Both are
 placed for root only.
 
-Except for its own osquery enrollment secret, `ci-01` is deliberately
-outside the fleet-wide generators above: no operator shared secrets, Git
-identity, or overlay key. `ci-01` and the optional WSL burst pool each have
-a **separate** `myparcelle-ci-github-token`: a fine-grained GitHub token with
+`ci-01` does not receive the operator's Git identity, archive or broker
+secrets, or an overlay key. It has its own osquery enrollment secret and
+shares the [operator alerts](#operator-alerts) credential with `dev-01`.
+`ci-01` and the optional WSL burst pool each have a separate
+`myparcelle-ci-github-token`: a fine-grained GitHub token with
 access only to `tyrode-dev/myParcelle` and repository Administration: write,
 used to mint single-use runner registrations. It is prompted per machine and placed
 root-only at activation. Generate or rotate just this var with
@@ -310,7 +309,7 @@ One-time setup, in order:
 
    Paste the token and then the user ID at the hidden prompts. Publish the
    encrypted output, merge, then `atyrode apply dev-01` and
-   `atyrode fleet apply ci-01`.
+   `atyrode fleet apply ci-01 --repo PATH` from the reviewed checkout.
 
 Verify after apply, on `dev-01` and then on `ci-01`. Each manual start is one
 scan, and the token is never handled (the unit reads its own credential):
@@ -339,9 +338,9 @@ Two generators, both random enrollment credentials rather than API tokens:
   (and the native Windows daemon through `wsl`). The repository carries its
   encrypted form for those three recipients.
 - `fleet-osquery-ci-01/enroll-secret` is `ci-01`'s own, a per-machine var.
-  `ci-01` runs pull-request code, so it holds no credential another machine
-  uses and Fleet can revoke it alone. Clan derives a shared var's readers from
-  the machines that declare its generator, and
+  No other machine uses this enrollment secret, so Fleet can revoke it
+  separately. Clan derives a shared var's readers from the machines that
+  declare its generator, and
   [`modules/shared/fleet-osquery.nix`](../modules/shared/fleet-osquery.nix)
   declares the shared generator everywhere except `ci-01`;
   `checks/fleet/osquery.nix` asserts each machine declares exactly one.

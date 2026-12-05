@@ -6,11 +6,13 @@ set -euo pipefail
 source "$(dirname -- "$0")/myparcelle-ci-wsl-gpu-console.sh"
 require_elevated_gpu_console
 
+printf '%s\n' 'Looking up the reviewed fleet generation.'
 ref=$(gh pr view 1043 --repo atyrode/dotfiles --json state,mergeCommit --jq 'select(.state == "MERGED") | .mergeCommit.oid')
 [[ $ref =~ ^[a-f0-9]{40}$ ]] || {
   printf '%s\n' 'Fleet PR #1043 has not merged; nothing was applied.' >&2
   exit 1
 }
+printf '%s\n' "Preparing the disruption preview. Nix may take a few minutes; don't interrupt."
 preview=$(atyrode apply wsl --ref "$ref" --preview-json --settings keep)
 if ! jq -er '
   .disruption as $d |
@@ -41,8 +43,10 @@ case $consent in
     ;;
 esac
 if ! jq -e '.disruption.currentGeneration == .disruption.candidateGeneration' <<<"$preview" >/dev/null; then
+  printf '%s\n' "Applying the reviewed generation and waiting for WSL CI attestation. This can take several minutes; don't interrupt."
   atyrode apply wsl --ref "$ref" --expected-disruption "$fingerprint" --settings keep
 fi
 # The controller checks again under the same lease that excludes apply,
 # including when the preview said the candidate was already active.
+printf '%s\n' 'Waiting up to three minutes for the live GPU proof.'
 /run/current-system/sw/bin/ci-burst gpu-proof "$generation"

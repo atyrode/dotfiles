@@ -62,6 +62,7 @@ if [[ $before != "$upstream" ]]; then
   credential_commit_valid "$upstream" "$before" ||
     fail "Update to $branch or retain only the pending Clan credential commit."
 fi
+printf '%s\n' 'Checking the reviewed render image pin with Nix. This may take a moment.'
 image=$(nix eval --raw .#nixosConfigurations.wsl.config.services.myparcelle-ci-wsl.gpuRunnerImage) ||
   fail 'The reviewed render image digest is not pinned in this generation.'
 [[ $image =~ ^ghcr\.io/tyrode-dev/myparcelle-ci-render@sha256:[a-f0-9]{64}$ ]] || fail 'The private render image is not pinned.'
@@ -73,17 +74,20 @@ name=myparcelle-pc-gpu
 scope=0
 cleanup() {
   local status=$?
-  unset token
   trap - EXIT
-  if ((scope)) && ! gh auth refresh --hostname github.com --remove-scopes admin:org; then
-    printf '%s\n' 'Could not remove admin:org. Run gh auth refresh --hostname github.com --remove-scopes admin:org from this same login.' >&2
-    exit 1
+  if ((scope)); then
+    printf '%s\n' 'Removing the temporary GitHub organization scope.' >&2
+    if ! gh auth refresh --hostname github.com --remove-scopes admin:org; then
+      printf '%s\n' 'Could not remove admin:org. Run gh auth refresh --hostname github.com --remove-scopes admin:org from this same login.' >&2
+      exit 1
+    fi
   fi
   exit "$status"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+printf '%s\n' 'Requesting temporary GitHub access to verify the restricted runner group.'
 scope=1
 gh auth refresh --hostname github.com --scopes admin:org
 repo_id=$(gh api repos/tyrode-dev/myParcelle --jq .id)
@@ -107,19 +111,33 @@ gh api "$org/$group_id/repositories?per_page=100" | jq -e '
   fail 'The render runner group is not restricted to myParcelle.'
 printf 'Verified GitHub runner group %s: tyrode-dev/myParcelle, protected main render workflow only.\n' "$group_id"
 
-if [[ ! -s $secret_dir/secret ]]; then
+prompt_and_encrypt() {
+  set +ax
+  # Start Clan in the ready Nix shell before asking for the credential.
+  clan vars set --help >/dev/null
+  local token
   printf '%s\n' 'Create the 30-day token with organization Self-hosted runners: write only:' \
     'https://github.com/settings/personal-access-tokens/new?name=WSL+render+runner&target_name=tyrode-dev&expires_in=30&organization_self_hosted_runners=write'
   IFS= read -r -s -p 'Paste the fine-grained token: ' token
   printf '\n' >&2
-  [[ $token =~ ^github_pat_[[:alnum:]_]{30,}$ ]] || fail 'Not a fine-grained GitHub token.'
-  printf '%s' "$token" | nix shell --inputs-from . nixpkgs#age-plugin-se -c clan vars set wsl myparcelle-ci-wsl-gpu/token
-  unset token
+  if [[ ! $token =~ ^github_pat_[[:alnum:]_]{30,}$ ]]; then
+    printf '%s\n' 'Not a fine-grained GitHub token.' >&2
+    return 1
+  fi
+  printf '%s\n' "Encrypting with Clan. This can take a few minutes; don't interrupt."
+  printf '%s' "$token" | clan vars set wsl myparcelle-ci-wsl-gpu/token
+}
+
+if [[ ! -s $secret_dir/secret ]]; then
+  printf '%s\n' "Preparing Clan and its encryption plugin before the token prompt. This can take a few minutes; don't interrupt."
+  nix shell --inputs-from . nixpkgs#age-plugin-se \
+    -c bash -euo pipefail -c "$(declare -f prompt_and_encrypt); prompt_and_encrypt"
   if [[ -n $(git status --porcelain) ]] || ! credential_commit_valid "$upstream" "$(git rev-parse HEAD)"; then
     fail 'Clan did not commit only the encrypted variable; nothing has been pushed.'
   fi
 fi
 if [[ $(git rev-parse HEAD) != "$upstream" ]]; then
+  printf '%s\n' 'Publishing the validated encrypted credential commit to the draft PR.'
   git push origin "HEAD:refs/heads/$branch"
 else
   printf '%s\n' 'The encrypted JIT variable is already published; no credential change.'

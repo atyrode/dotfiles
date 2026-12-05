@@ -2,8 +2,9 @@
 
 let
   plainSettings = ../../pkgs/omp-configured/config/plain-seed.yml;
+  modelsSeed = ../../pkgs/omp-configured/config/models-seed.yml;
 in
-# Native routing must remain shared-role-only.
+# Keep native model routing and per-call selections consistent.
 pkgs.runCommand "check-omp-agent-references"
   {
     nativeBuildInputs = [
@@ -16,6 +17,20 @@ pkgs.runCommand "check-omp-agent-references"
     yq eval '.modelRoles // {} | keys | .[]' "$config" > "$TMPDIR/roles"
     if [ "$(yq eval '.task // {} | has("agentModelOverrides")' "$config")" != false ]; then
       printf 'per-agent model routing emitted by %s\n' "$config" >&2
+      status=1
+    fi
+    # Built-in Claude and Codex selectors, plus every custom provider the
+    # models seed declares (Fable on API credits), as routing names them.
+    custom=$(yq eval '.providers | keys | map(sub("\.", "\\.")) | join("|")' ${modelsSeed})
+    expected=$(PATTERN="^(anthropic/claude-|openai-codex/''${custom:+|(''${custom})/})" yq eval '
+      [.modelRoles[], (.retry.fallbackChains | keys | .[]), .retry.fallbackChains[][]]
+      | map(select(test(strenv(PATTERN))) | split(":")[0])
+      | unique | sort | .[]
+    ' "$config")
+    allowed=$(yq eval '.task.perCallModelAllow | sort | .[]' "$config")
+    if [ "$allowed" != "$expected" ]; then
+      printf 'per-call model allowlist in %s must match Claude, Codex and models-seed routing selectors without effort suffixes\n' "$config" >&2
+      printf 'expected:\n%s\n' "$expected" >&2
       status=1
     fi
     while IFS= read -r role; do

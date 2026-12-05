@@ -11,9 +11,10 @@
 #   - the token is in no output, no log and no process argument, and the fetch
 #     never contacts the registry when the credential is missing;
 #   - an unauthenticated image (the public ones) still fetches without one.
-# Usage: wsl-ci-auth-test.sh SLOTS_LIB IMAGES_PY REGISTRY_BIN HTPASSWD_BIN SKOPEO_BIN
+# Usage: wsl-ci-auth-test.sh SLOTS_LIB IMAGES_PY REGISTRY_BIN HTPASSWD_BIN SKOPEO_BIN GPU_POLICY GPU_PIN
 set -euo pipefail
 slots_lib=$1 images_py=$2 registry=$3 htpasswd=$4 skopeo=$5
+gpu_policy=$6 gpu_pin=$7
 root=$(mktemp -d)
 trap 'kill -9 "${registry_pid:-0}" 2>/dev/null || true; chmod -R u+w -- "$root"; rm -rf -- "$root"' EXIT
 mkdir -p "$root/bin" "$root/store" "$root/share-root" "$root/images"
@@ -248,4 +249,39 @@ rm -f "$root/args"
 WSL_CI_AUTH_REPOSITORY=$host/other/warm WSL_CI_GPU_IMAGE="${reference%:*}:$(printf '%064d' 0)" attempt "$root/token"
 [[ $status != 0 ]] || die 'a different pin on the render repository received a credential'
 if grep -qF '/dev/fd/3' "$root/args"; then die 'the registry credential was forwarded for a different render digest'; fi
+
+# The allowed reference is an index, so authorization must follow the pin
+# through platform selection rather than authorizing the bare repository.
+index_pin=$(
+  python3 - "$root/src" <<'PY'
+import hashlib, json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+layout = root / "index.json"
+index = json.loads(layout.read_text())
+index["mediaType"] = "application/vnd.oci.image.index.v1+json"
+index["manifests"][0]["platform"] = {"os": "linux", "architecture": "amd64"}
+content = json.dumps(index).encode()
+digest = hashlib.sha256(content).hexdigest()
+(root / "blobs" / "sha256" / digest).write_bytes(content)
+layout.write_text(json.dumps({"schemaVersion": 2, "manifests": [
+    {"mediaType": index["mediaType"], "digest": "sha256:" + digest, "size": len(content)},
+]}))
+print("sha256:" + digest)
+PY
+)
+"$skopeo" --policy "$root/policy.json" copy --all --quiet --preserve-digests \
+  --dest-creds "token:$token" "oci:$root/src" "docker://$host/test/warm:index"
+reference=$host/test/warm@$index_pin
+# Relocate just the enabled config's scope to the local fixture. Leave its
+# default rejection and requirement intact.
+jq --arg original "$gpu_pin" --arg fixture "$reference" \
+  '{default,transports:{docker:{($fixture): .transports.docker[$original]}}}' "$gpu_policy" >"$root/render-policy.json"
+WSL_CI_SKOPEO_POLICY=$root/render-policy.json WSL_CI_AUTH_REPOSITORY=$host/other/warm WSL_CI_GPU_IMAGE=$reference attempt "$root/token"
+[[ $status == 0 ]] || die 'the exact render index did not pass policy and archive verification'
+if "$skopeo" --policy "$root/render-policy.json" copy --quiet --src-creds "token:$token" \
+  "docker://$host/test/warm@$pin" "oci:$root/forbidden" >"$root/out" 2>&1; then
+  die 'skopeo accepted a different existing digest in the render repository'
+fi
+grep -q 'Source image rejected' "$root/out" || die 'the alternate digest did not reach policy rejection'
+printf '%s\n' 'PASS: the enabled skopeo policy admits the render index, not another digest at the same registry'
 printf '%s\n' 'PASS: only the exact pinned render reference can reuse the warm image credential'

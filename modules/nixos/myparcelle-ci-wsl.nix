@@ -285,8 +285,22 @@ let
   gpuEngineRoot = pkgs.runCommand "myparcelle-ci-wsl-gpu-engine-root" { } ''
     mkdir -p "$out"
     cp -R --no-preserve=mode ${engineRoot}/. "$out"
-    mkdir -p "$out/usr/lib/wsl/"{lib,drivers}
+    mkdir -p "$out/usr/lib/wsl"
   '';
+  # Moby's default sandbox, with just the namespace operations Chromium uses
+  # for its unprivileged user/PID/network sandbox on this x86_64 host.
+  gpuSeccompBase = pkgs.fetchurl {
+    url = "https://raw.githubusercontent.com/moby/profiles/a0fa70805f742f7da15b367770d802ea2a86c68b/seccomp/default.json";
+    hash = "sha256-MyBSfUVoJlrJegd2CbG/1M/Q14nuuSObfglLFSZnVAY=";
+  };
+  gpuSeccomp =
+    pkgs.runCommand "myparcelle-ci-wsl-chromium-seccomp.json" { nativeBuildInputs = [ pkgs.jq ]; }
+      ''
+        jq '.syscalls += [
+          {names:["clone"], action:"SCMP_ACT_ALLOW", args:[{index:0, value:235012096, valueTwo:0, op:"SCMP_CMP_MASKED_EQ"}]},
+          {names:["unshare"], action:"SCMP_ACT_ALLOW", args:[{index:0, value:268435456, op:"SCMP_CMP_EQ"}]}
+        ]' ${gpuSeccompBase} > "$out"
+      '';
   daemon = pkgs.writeShellApplication {
     name = "myparcelle-ci-wsl-engine";
     runtimeInputs = [
@@ -327,10 +341,7 @@ let
         "/run/wrappers/bin/newuidmap"
         "/run/wrappers/bin/newgidmap"
       ]
-      ++ lib.optionals gpu [
-        "/usr/lib/wsl/lib"
-        "/usr/lib/wsl/drivers"
-      ];
+      ++ lib.optional gpu "/run/${prefix}/gpu-libs:/usr/lib/wsl:rbind";
       MountAPIVFS = true;
       BindLogSockets = false;
       ProtectProc = "invisible";
@@ -614,15 +625,26 @@ let
       trap - EXIT
     '';
   };
-  # Authorize fixed, zero-argument executables, not a privileged
-  # dispatcher or systemd's general manage-units API.
+  # Authorize fixed executables, not a privileged dispatcher or systemd's
+  # general manage-units API. GPU proof accepts only the reviewed store path.
+  gpuGenerationPattern = "^/nix/store/[a-z0-9]{32}-nixos-system-wsl-[A-Za-z0-9.+_-]+$";
   toggles = lib.genAttrs toggleOperations (
     verb:
     pkgs.writeShellApplication {
       name = "ci-burst-${verb}";
       text = ''
-        [[ $# == 0 ]] || exit 64
-        exec /run/current-system/sw/bin/ci-burst ${verb}
+        ${
+          if verb == "gpu-proof" then
+            ''
+              [[ $# == 1 && $1 =~ ${gpuGenerationPattern} ]] || exit 64
+              exec /run/current-system/sw/bin/ci-burst ${verb} "$1"
+            ''
+          else
+            ''
+              [[ $# == 0 ]] || exit 64
+              exec /run/current-system/sw/bin/ci-burst ${verb}
+            ''
+        }
       '';
     }
   );
@@ -662,19 +684,21 @@ let
   skopeoPolicy = pkgs.writeText "myparcelle-ci-wsl-skopeo-policy.json" (
     builtins.toJSON {
       default = [ { type = "reject"; } ];
-      # The repositories of every pinned image, as normalized by
-      # myparcelle-ci-wsl-images.py reference (a check compares them).
-      transports.docker = lib.genAttrs (lib.unique (
-        map (images.repositoryOf lib) (
-          [
-            runnerImage
-            dindImage
-          ]
-          ++ serviceImages
-          ++ lib.optional (warmImage != null) warmImage
-          ++ lib.optional (gpuImage != null) gpuImage
+      # Keep the existing CPU/warm repository scopes. The separate render
+      # package is authorized by its canonical digest reference only.
+      transports.docker = lib.genAttrs (
+        lib.unique (
+          map (images.repositoryOf lib) (
+            [
+              runnerImage
+              dindImage
+            ]
+            ++ serviceImages
+            ++ lib.optional (warmImage != null) warmImage
+          )
         )
-      )) (_: [ { type = "insecureAcceptAnything"; } ]);
+        ++ lib.optional (gpuImage != null) gpuImage
+      ) (_: [ { type = "insecureAcceptAnything"; } ]);
     }
   );
   manager = pkgs.writeShellApplication {
@@ -713,8 +737,11 @@ let
           case "$1" in
             ${lib.concatMapStringsSep "\n" (verb: ''
               ${verb}) exec /run/wrappers/bin/pkexec --disable-internal-agent "$WSL_CI_TOGGLE_${toggleEnv verb}" ;;
-            '') toggleOperations}
+            '') (lib.remove "gpu-proof" toggleOperations)}
           esac
+        fi
+        if [[ $# == 2 && $1 == gpu-proof && $2 =~ ${gpuGenerationPattern} ]]; then
+          exec /run/wrappers/bin/pkexec --disable-internal-agent "$WSL_CI_TOGGLE_GPU_PROOF" "$2"
         fi
         echo 'ci-burst: unprivileged usage: ci-burst on | off | status' >&2
         exit 64
@@ -742,6 +769,7 @@ let
       export WSL_CI_GPU_IMAGE=${lib.escapeShellArg (if gpuImage == null then "" else gpuImage)}
       export WSL_CI_GPU_TOKEN_FILE=${lib.escapeShellArg (if gpuImage == null then "" else gpuTokenFile)}
       export WSL_CI_GPU_PROBE=${./myparcelle-ci-wsl-gpu-probe.sh}
+      export WSL_CI_GPU_SECCOMP=${if gpuImage == null then "''" else gpuSeccomp}
       export WSL_CI_AUTO=${./myparcelle-ci-wsl-auto.sh}
       export WSL_CI_REPORT=${./myparcelle-ci-wsl-report.sh}
       export WSL_CI_CUT_RULES=${cutRules}

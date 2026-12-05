@@ -49,7 +49,7 @@ sync() { :; }
 # shellcheck disable=SC1090
 source <(sed -n '/^request() {/,/^}/p;/^find_registration() {/,/^}/p;/^forget() {/,/^}/p;/^hold_lock() {/,/^}/p;/^hold_unlock() {/,/^}/p;/^publish_hold() {/,/^}/p;/^release_hold_if_unchanged() {/,/^}/p;/^egress_policy() {/,/^}/p;/^cut_seq() {/,/^}/p;/^cut_pool() {/,/^}/p;/^lift_cut() {/,/^}/p;/^cut_locked() {/,/^}/p;/^cut_pool_if_owned() {/,/^}/p;/^attest_idle() {/,/^}/p;/^recut_if_idle() {/,/^}/p;/^cut_in_force() {/,/^}/p;/^cut_mismatch_report() {/,/^}/p;/^slot_lock() {/,/^}/p;/^reconcile_registrations() {/,/^}/p' "$control")
 # shellcheck disable=SC1090
-source <(sed -n '/^prepare_registration() {/,/^}/p;/^github_capacity() {/,/^}/p' "$control")
+source <(sed -n '/^prepare_registration() {/,/^}/p;/^github_capacity() {/,/^}/p;/^runner_request() {/,/^}/p' "$control")
 declare -F cut_locked cut_pool_if_owned cut_in_force cut_mismatch_report cut_seq cut_pool lift_cut reconcile_registrations egress_policy request find_registration forget hold_lock hold_unlock publish_hold release_hold_if_unchanged >/dev/null ||
   die 'a function under test was not found in the controller'
 
@@ -604,6 +604,15 @@ printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; 
     if [[ $1 == POST ]]; then
       printf 'POST\n' >>"$root/posted"
       printf '%s\n' '{"runner":{"id":7},"encoded_jit_config":"abcd"}'
+    elif [[ ${gpu_drain:-no} == yes ]]; then
+      [[ $repository == "$org_actions/runners" && $token_file == "$WSL_CI_GPU_TOKEN_FILE" ]] ||
+        die 'drain used the wrong registration owner'
+      printf '%s\n' "$1 $2" >>"$root/requests"
+      case "$1 $2" in
+        "GET ?name=$name") jq -cn --arg name "$name" '{total_count:1,runners:[{id:7,name:$name,busy:true}]}' ;;
+        'PUT /7/labels') echo "${label_status:-200}" ;;
+        *) die 'unexpected GPU drain request' ;;
+      esac
     else
       echo 200
     fi
@@ -767,6 +776,40 @@ PY
   [[ $(cat "$root/nft-state") == cut && -s $root/stops && ! -e $activation_inhibit ]] || die 'completed job did not allow local teardown'
   [[ -f $state/registration-1 ]] || die 'the drain erased a registration without reconciliation'
   printf '%s\n' 'PASS: graceful maintenance retries a settling slot and cuts only after its worker exits'
+
+  (
+    # Use the actual lookup for the organization case as well as the
+    # actual relabel and the in-flight observation.
+    # shellcheck disable=SC1090
+    source <(sed -n '/^find_registration() {/,/^}/p' "$control")
+    gpu_drain=yes
+    org_actions=https://example.invalid/org/actions
+    WSL_CI_GPU_TOKEN_FILE=$root/org-token
+    name=wsl-render-1-00000000-0000-0000-0000-000000000001
+    prepare_job
+    label_status=404
+    if grace >"$root/gpu-drain.log" 2>&1; then die 'a 404 drained a still-present GPU registration'; fi
+    [[ $(cat "$root/nft-state") == lift && ! -s $root/stops ]] ||
+      die 'the GPU worker was stopped after a failed label change'
+    grep -Fq 'ci-burst: cannot drain registration 7 (HTTP 404)' "$root/gpu-drain.log" ||
+      die "$(cat "$root/gpu-drain.log")"
+    prepare_job
+    label_status=200
+    grace >"$root/gpu-drain.log"
+    [[ $(<"$root/requests") == "GET ?name=$name"$'\nPUT /7/labels\n'"GET ?name=$name" ]] ||
+      die 'the GPU runner admission and assignment were not drained through its organization'
+    [[ -s $root/stops && ! -e $activation_inhibit ]] || die 'the GPU worker did not drain'
+  )
+  printf '%s\n' 'PASS: drain uses the GPU organization and rejects a 404 for a still-present registration'
+
+  prepare_job
+  rm -f "$state/on"
+  if (turn_on gpu-proof "$root/stale-generation") >"$root/gpu-generation.log" 2>&1; then
+    die 'GPU proof enabled the pool against a stale reviewed generation'
+  fi
+  if [[ -e $state/on ]] || ! grep -Fq 'the active generation changed since the preview' "$root/gpu-generation.log"; then
+    die 'the stale-generation check did not refuse before enablement'
+  fi
 
   prepare_job
   # Slot 1 is busy; slot 2 was already failed/timeout before apply.

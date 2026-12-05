@@ -88,7 +88,7 @@ fingerprint_tools() {
   sha256sum "$0" "$probe" "$WSL_CI_COUNTS" "$WSL_CI_PROCESSES" "$WSL_CI_SLOTS" "$WSL_CI_AUTO" "$WSL_CI_REPORT" "$WSL_CI_IMAGES" \
     "$WSL_CI_SKOPEO_POLICY" "$WSL_CI_ATTEST" "$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS" || return 1
   # A separate GPU check complements, never substitutes for, the CPU slot probes.
-  if [[ -n ${WSL_CI_GPU_IMAGE:-} ]]; then sha256sum "$WSL_CI_GPU_PROBE"; fi
+  if [[ -n ${WSL_CI_GPU_IMAGE:-} ]]; then sha256sum "$WSL_CI_GPU_PROBE" "$WSL_CI_GPU_SECCOMP"; fi
 }
 
 fingerprint_units() {
@@ -227,6 +227,7 @@ attest_preflight() {
     marker=$state/attest-owned-$slot
     [[ ! -e $state/registration-$slot && ! -e $state/registration-$slot-deferred ]] ||
       fail "slot $slot still has a runner registration; drain before attesting"
+    [[ ! -e $runtime/gpu-engine-$slot ]] || fail "GPU slot $slot teardown is unconfirmed; retry off"
     if slot_residue "$slot"; then
       slot_report "$slot" >&2
       [[ -f $marker && $(systemctl show -p ActiveState --value "$(slot_unit "$slot")") == inactive ]] ||
@@ -456,6 +457,17 @@ record_registration() {
   sync "$state"
 }
 
+# The registration name, not the current image option, identifies its owner.
+runner_request() {
+  local name=$1 repository=$repository token_file=$token_file
+  shift
+  if [[ $name == wsl-render-* ]]; then
+    repository=$org_actions/runners
+    token_file=$WSL_CI_GPU_TOKEN_FILE
+  fi
+  request "$@"
+}
+
 find_registration() {
   local name=$1 reply
   [[ $name =~ ^wsl-(merge|render)-[1-4]-[a-f0-9-]{36}$ ]] || fail 'invalid stored registration name'
@@ -463,7 +475,7 @@ find_registration() {
   # to arrive, an HTTP error, a body that is not the complete reply) is a
   # FAILURE, never "absent": the caller keeps its record. The status is checked
   # here, because a call site under `||` or `!` turns errexit off.
-  reply=$(request GET "?name=$name" --fail) || return 1
+  reply=$(runner_request "$name" GET "?name=$name" --fail) || return 1
   jq -cse --arg name "$name" '
       select(length == 1) | .[0]
       | select((.runners | type == "array") and .total_count == (.runners | length)
@@ -490,7 +502,7 @@ wait_runner() {
 run_slot() {
   local slot=$1 count body response encoded id name verified_slots seq retired request_max_time=10
   local repository=$repository token_file=$token_file group=1 kind=merge
-  local labels='["self-hosted","linux","x64","ci-shared","ci-compare"]' gpu_result
+  local labels='["self-hosted","linux","x64","ci-shared","ci-compare"]' container renderer generation
   check_slot "$slot"
   seq=$(cut_seq)
   [[ -f $state/on && ! -f $state/draining && ! -f $hold ]] || return 0
@@ -515,20 +527,35 @@ run_slot() {
       stamp 'GPU attestation: device or organization JIT credential absent; GPU slot left offline'
       return "$images_unusable_status"
     }
-    group=$(gpu_group) || {
-      stamp 'GPU attestation: restricted organization runner group did not match; GPU slot left offline'
-      return "$images_unusable_status"
-    }
     kind=render
     labels='["self-hosted","linux","x64","pc-gpu"]'
     repository=$org_actions/runners
     token_file=$WSL_CI_GPU_TOKEN_FILE
     touch "$runtime/gpu-engine-$slot"
+    if ! prepare_gpu_libraries; then
+      stamp 'GPU attestation: required WSL driver files could not be isolated; GPU slot left offline'
+      return "$images_unusable_status"
+    fi
   fi
   open_template "$count"
   start_engine "$slot"
   close_template
-  if [[ $kind == merge ]]; then start_dind "$slot"; fi
+  if [[ $kind == merge ]]; then
+    start_dind "$slot"
+  else
+    # No JIT exists yet. The receipt is about this exact container, not
+    # code or browser output from a runner that has already accepted jobs.
+    generation=$(readlink -f /run/current-system)
+    if ! container=$(slot_docker_timeout=25s start_gpu_runner "$slot" 2>/dev/null) ||
+      ! renderer=$(slot_docker_timeout=25s probe_gpu_runner "$slot" "$container"); then
+      stamp 'GPU attestation: sandboxed Chromium did not prove RTX 3090 / D3D12 in the fresh container; GPU slot left offline'
+      return "$images_unusable_status"
+    fi
+    group=$(gpu_group) || {
+      stamp 'GPU attestation: restricted organization runner group did not match; GPU slot left offline'
+      return "$images_unusable_status"
+    }
+  fi
   slot_lock
   [[ -f $state/on && ! -f $state/draining && ! -f $hold ]] || return 0
   count=$(pool_slots) || fail 'missing configured slot count'
@@ -553,7 +580,9 @@ run_slot() {
   encoded=$(jq -er '.encoded_jit_config | strings | select(test("^[A-Za-z0-9+/=]+$"))' <<<"$response")
   [[ $(cut_seq) == "$seq" && ! -f $hold ]] || return 0
   if [[ $kind == render ]]; then
-    ACTIONS_RUNNER_INPUT_JITCONFIG=$encoded start_gpu_runner "$slot"
+    printf '%s\n' "$encoded" | slot_docker_timeout=10s admit_gpu_runner "$slot" "$container"
+    record_gpu_proof "$slot" "$container" "$generation" "$renderer"
+    stamp "PASS: WebGL2 renderer: $renderer"
   else
     ACTIONS_RUNNER_INPUT_JITCONFIG=$encoded start_runner "$slot" /usr/local/bin/myparcelle-ci-entry job
   fi
@@ -571,13 +600,7 @@ run_slot() {
   hold_unlock
   slot_unlock
   # Runner output and its diagnostic files stay inside the fixed job store.
-  if [[ $kind == render ]]; then
-    gpu_result=$(wait_runner "$slot")
-    slot_docker "$slot" logs runner 2>&1 | grep -E '^(PASS: WebGL2 renderer:|GPU attestation:)' >&2 || :
-    if [[ $gpu_result == "$images_unusable_status" ]]; then return "$images_unusable_status"; fi
-  else
-    wait_runner "$slot"
-  fi
+  wait_runner "$slot" >/dev/null
   # Re-register only if the toggle remains on; cleanup runs before restart.
   [[ ! -f $state/on || -f $hold ]]
 }
@@ -606,16 +629,11 @@ prepare_registration() {
 # 2 means a positively identified offline, assigned runner, not an API failure.
 forget() {
   local slot=$1 path=$state/registration-$1 status entry name id
-  local repository=$repository token_file=$token_file
   local -a registration
   [[ ${2:-} != deferred ]] || path+=-deferred
   [[ -e $path ]] || return 0
   mapfile -t registration <"$path" || return 1
   name=${registration[0]}
-  if [[ $name == wsl-render-* ]]; then
-    repository=$org_actions/runners
-    token_file=$WSL_CI_GPU_TOKEN_FILE
-  fi
   if ! entry=$(find_registration "$name"); then
     printf 'ci-burst: slot %s: could not read previous GitHub registration; record retained\n' "$slot" >&2
     return 1
@@ -634,7 +652,7 @@ forget() {
         return 1
         ;;
     esac
-    if ! status=$(request DELETE "/$id" -o /dev/null -w '%{http_code}'); then
+    if ! status=$(runner_request "$name" DELETE "/$id" -o /dev/null -w '%{http_code}'); then
       printf 'ci-burst: slot %s: GitHub DELETE transport failure; record retained\n' "$slot" >&2
       return 1
     fi
@@ -654,12 +672,13 @@ forget() {
 clean_slot() {
   local slot=$1
   check_slot "$slot"
+  rm -f -- "$runtime/gpu-proof-$slot"
   # Local only, and nothing else: no network and no lock in a unit's ExecStopPost.
   # A runner registration still on record is removed by the next start of the slot.
   stop_engine "$slot" || return
   if [[ -f $runtime/gpu-engine-$slot ]]; then
-    engine_teardown "$slot"
-    rm -f -- "$runtime/gpu-engine-$slot"
+    engine_teardown "$slot" || return
+    clear_gpu_slot "$slot"
   fi
 }
 
@@ -905,6 +924,13 @@ turn_on() (
   local restore_generation=${3:-} restore_request=${4:-} restore_record=${5:-}
   control_lock
   exclude_activation
+  if [[ $mode == gpu-proof ]]; then
+    [[ $(readlink -f /run/current-system) == "$2" ]] || fail 'the active generation changed since the preview; nothing was enabled'
+    [[ ! -f $hold ]] || fail 'operator hold is set; release it from the local console'
+    [[ ! -f $state/on ]] || return 0
+    mode=on
+    set -- on
+  fi
   seq=$(cut_seq)
   if [[ $mode == restore ]]; then
     hold_lock
@@ -1068,6 +1094,16 @@ burst_status() {
     fi
   done
   printf 'WSL burst %s: %d active slots; operator hold=%s; configured slots=%d\n' "$status" "$active" "$held" "$configured"
+}
+
+# A missing inventory row is not evidence that the GPU has no job. A
+# terminal pre-admission failure with no current or deferred registration is.
+gpu_stopped_unassigned() {
+  local slot=$max_slots
+  [[ -n ${WSL_CI_GPU_IMAGE:-} && $1 == "$slot" ]] || return 1
+  [[ $(systemctl show -p ActiveState -p ExecMainStatus "$(slot_unit "$slot")" | sort) == $'ActiveState=failed\nExecMainStatus=78' ]] ||
+    return 1
+  [[ ! -e $runtime/gpu-engine-$slot && ! -e $state/registration-$slot && ! -e $state/registration-$slot-deferred ]]
 }
 
 # A single bounded inventory request, only when there are registrations to
@@ -1299,8 +1335,10 @@ drain_for_apply() {
     entry=$(find_registration "${registration[0]}") || fail "cannot read registration for slot $slot; run apply again"
     [[ $entry != '"absent"' ]] || continue
     id=$(jq -er '.id | select(type == "number" and . > 0 and floor == .)' <<<"$entry")
-    status=$(request PUT "/$id/labels" --data '{"labels":["wsl-ci-draining"]}' -o /dev/null -w '%{http_code}')
-    [[ $status == 200 || $status == 404 ]] || fail "cannot drain registration $id (HTTP $status); run apply again"
+    [[ -z ${registration[1]:-} || ${registration[1]} == "$id" ]] || fail "registration ID changed for slot $slot"
+    status=$(runner_request "${registration[0]}" PUT "/$id/labels" --data '{"labels":["wsl-ci-draining"]}' -o /dev/null -w '%{http_code}')
+    if [[ $status == 404 && $(find_registration "${registration[0]}") == '"absent"' ]]; then continue; fi
+    [[ $status == 200 ]] || fail "cannot drain registration $id (HTTP $status); run apply again"
     if [[ $(jq -r '.busy' <<<"$entry") == true ]]; then busy_jobs=$((busy_jobs + 1)); fi
   done
   slot_unlock
@@ -1716,17 +1754,30 @@ warm_command() {
   printf '%s\n' 'PASS: the warm set is present and verified'
 }
 
+record_gpu_proof() {
+  local slot=$1 container=$2 generation=$3 renderer=$4 next
+  next=$(mktemp "$runtime/.gpu-proof.XXXXXX")
+  printf '%s\n%s\n%s\n' "$container" "$generation" "$renderer" >"$next"
+  mv -T -- "$next" "$runtime/gpu-proof-$slot"
+}
+
 gpu_proof() {
   [[ -t 0 ]] || fail 'use ci-burst gpu-proof from the managed WSL console'
   [[ -n ${WSL_CI_GPU_IMAGE:-} ]] || fail 'this generation does not pin the GPU image'
-  local slot=$max_slots count renderer slot_docker_timeout=25
+  local generation=$1 slot=$max_slots count current slot_docker_timeout=5s
+  local -a proof
+  turn_on gpu-proof "$generation"
+  exclude_activation
+  [[ $(readlink -f /run/current-system) == "$generation" ]] || fail 'the active generation changed since the preview'
   local deadline=$((SECONDS + 180))
   count=$(pool_slots) || fail 'the WSL CI burst is not running'
   ((count == slot)) || fail 'the current burst has no capacity for the dedicated GPU slot'
   while ((SECONDS < deadline)); do
-    if [[ -f $runtime/gpu-engine-$slot ]] && renderer=$(slot_docker "$slot" exec runner bash /run/pc-gpu-attest); then
-      [[ $renderer == 'PASS: WebGL2 renderer: '* ]] || fail 'the running container returned no renderer proof'
-      printf '%s\n' "$renderer"
+    if [[ -f $runtime/gpu-proof-$slot ]] && mapfile -t proof <"$runtime/gpu-proof-$slot" &&
+      [[ ${proof[1]:-} == "$generation" ]] &&
+      current=$(slot_docker "$slot" inspect --format '{{.Id}} {{.State.Running}}' runner 2>/dev/null) &&
+      [[ $current == "${proof[0]} true" ]]; then
+      printf 'PASS: WebGL2 renderer: %s\n' "${proof[2]}"
       return
     elif [[ $(systemctl show -p ActiveState --value "$(slot_unit "$slot")") == failed ]]; then
       fail "the dedicated GPU slot failed before it could report a renderer; inspect $(slot_unit "$slot")"
@@ -1749,8 +1800,9 @@ esac
 case ${1:-} in
   on) turn_on ;;
   gpu-proof)
-    [[ $# == 1 ]] || fail 'gpu-proof takes no arguments'
-    gpu_proof
+    [[ $# == 2 && $2 =~ ^/nix/store/[a-z0-9]{32}-nixos-system-wsl-[A-Za-z0-9.+_-]+$ ]] ||
+      fail 'use the reviewed GPU apply command from the managed WSL console'
+    gpu_proof "$2"
     ;;
   off)
     if [[ $# == 2 && $2 == --hold && -t 0 ]]; then
@@ -1781,7 +1833,11 @@ case ${1:-} in
     # stdout line; the attestation result and the plain-words report go to
     # stderr, for the operator.
     line=$(burst_status)
-    printf '%s\n' "$line"
+    if [[ $line =~ ^WSL\ burst\ on:.*configured\ slots=([1-4])$ ]] && gpu_stopped_unassigned "${BASH_REMATCH[1]}"; then
+      printf '%s; GPU stopped and unassigned\n' "$line"
+    else
+      printf '%s\n' "$line"
+    fi
     result=$(attest_result)
     [[ -z $result ]] || printf '%s\n' "$result" >&2
     start_report "$line" >&2

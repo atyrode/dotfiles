@@ -1,4 +1,8 @@
-{ pkgs, wslConfig }:
+{
+  pkgs,
+  wslConfig,
+  wslGpuConfig,
+}:
 let
   privateFixture = wslAddress.cutoverFixture.lan4;
   wslAddress = import ../../fleet/machines/wsl/address.nix;
@@ -12,9 +16,15 @@ let
     ]
     ++ wslAddress.blockedAdditionalIPv4
   );
-  manager = pkgs.lib.findFirst (
-    p: pkgs.lib.getName p == "ci-burst"
-  ) (throw "ci-burst is missing from the WSL system packages") wslConfig.environment.systemPackages;
+  managerFor =
+    config:
+    pkgs.lib.findFirst (
+      p: pkgs.lib.getName p == "ci-burst"
+    ) (throw "ci-burst is missing from the WSL system packages") config.environment.systemPackages;
+  manager = managerFor wslConfig;
+  gpuManager = managerFor wslGpuConfig;
+  renderPin = wslConfig.services.myparcelle-ci-wsl.gpuRunnerImage;
+  gpuFixturePin = wslGpuConfig.services.myparcelle-ci-wsl.gpuRunnerImage;
   probe = ../../modules/nixos/myparcelle-ci-wsl-probe.sh;
   canary = ../../modules/nixos/myparcelle-ci-wsl-canary.py;
   budget = import ../../modules/nixos/myparcelle-ci-wsl-budget.nix wslConfig.services.myparcelle-ci-wsl.attestBudget;
@@ -26,6 +36,11 @@ let
   ++ images.serviceImages
   ++ pkgs.lib.optional (images.warmImage != null) images.warmImage;
   repositories = pkgs.lib.unique (map (images.repositoryOf pkgs.lib) pinned);
+  scopes =
+    pin:
+    builtins.toJSON (
+      builtins.sort builtins.lessThan (repositories ++ pkgs.lib.optional (pin != null) pin)
+    );
   autoService = wslConfig.systemd.services."myparcelle-ci-wsl-attest-auto";
   autoPath = wslConfig.systemd.paths."myparcelle-ci-wsl-attest-auto";
   capBytes = wslConfig.services.myparcelle-ci-wsl.bandwidthMbit * 125000;
@@ -254,9 +269,10 @@ pkgs.runCommand "check-wsl-ci-attest"
     )
     # The authenticated pull of the private warm image, against a real
     # authenticated registry on loopback with the real skopeo.
+    gpu_policy=$(awk -F= '$1 == "export WSL_CI_SKOPEO_POLICY" { print $2 }' ${pkgs.lib.getExe gpuManager})
     bash ${./wsl-ci-auth-test.sh} ${../../modules/nixos/myparcelle-ci-wsl-slots.sh} \
       ${../../modules/nixos/myparcelle-ci-wsl-images.py} ${pkgs.lib.getExe pkgs.distribution} \
-      ${pkgs.apacheHttpd}/bin/htpasswd ${pkgs.lib.getExe pkgs.skopeo}
+      ${pkgs.apacheHttpd}/bin/htpasswd ${pkgs.lib.getExe pkgs.skopeo} "$gpu_policy" ${gpuFixturePin}
     # Preparing a cold warm set with the pool off: the controller's own admission
     # functions against the same authenticated registry and the real skopeo.
     bash ${./wsl-ci-warm-admission-test.sh} ${../../modules/nixos/myparcelle-ci-wsl-control.sh} \
@@ -272,14 +288,22 @@ pkgs.runCommand "check-wsl-ci-attest"
       python3 ${../../modules/nixos/myparcelle-ci-wsl-images.py} tag "$image" >/dev/null
     done
     test ${wslConfig.systemd.services."myparcelle-ci-wsl-warm".serviceConfig.Type} = oneshot
-    # The skopeo policy admits exactly the repositories of the pinned images,
-    # as the verifier normalizes them.
+    # Check every scope, including the absence of a render repository-wide
+    # rule when a digest is pinned. The pull test exercises the real policy.
     policy=$(awk -F= '$1 == "export WSL_CI_SKOPEO_POLICY" { print $2 }' "$cli")
-    for image in ${pkgs.lib.escapeShellArgs pinned}; do
-      repository=$(python3 ${../../modules/nixos/myparcelle-ci-wsl-images.py} reference "$image" | cut -d ' ' -f 1)
-      grep -Fq "\"$repository\"" "$policy"
+    for pair in canonical enabled; do
+      if [[ $pair == canonical ]]; then
+        path=$policy
+        expected=${pkgs.lib.escapeShellArg (scopes renderPin)}
+      else
+        path=$gpu_policy
+        expected=${pkgs.lib.escapeShellArg (scopes gpuFixturePin)}
+      fi
+      jq -e --argjson expected "$expected" '
+        .default == [{type:"reject"}] and (.transports.docker | keys == $expected and
+          all(.[]; . == [{type:"insecureAcceptAnything"}]))
+      ' "$path" >/dev/null
     done
-    test "$(grep -o '"insecureAcceptAnything"' "$policy" | wc -l)" = ${toString (builtins.length repositories)}
 
     LAST_SLOT_SECONDS=$((${toString budget.probeSeconds} + 45)) LIFETIME_SECONDS=${toString budget.listenerSeconds} \
       LIFETIME_TEST=${./wsl-ci-canary-lifetime.cs} PRIVATE_FIXTURE=${privateFixture} \

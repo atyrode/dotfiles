@@ -174,8 +174,19 @@ let
     "wireguard-keys-fleet"
     "wireguard-network-fleet"
   ];
+  wslGpuConfig =
+    (canonicalNixosConfigs.wsl.extendModules {
+      modules = [
+        {
+          services.myparcelle-ci-wsl.gpuRunnerImage = lib.mkForce (
+            "ghcr.io/tyrode-dev/myparcelle-ci-render@sha256:" + lib.concatStrings (lib.replicate 64 "a")
+          );
+        }
+      ];
+    }).config;
+  hasGpu = name: config: name == "wsl" && config.services.myparcelle-ci-wsl.gpuRunnerImage != null;
   expectedGenerators =
-    name:
+    name: gpuEnabled:
     if name == "ci-01" then
       # Holds only osquery enrollment and CI credentials, no Git or overlay keys.
       [
@@ -192,6 +203,7 @@ let
           # credential for the private warm image; only the wsl machine reads it.
           "myparcelle-ci-ghcr-read"
         ]
+        ++ lib.optional gpuEnabled "myparcelle-ci-wsl-gpu"
         ++ lib.optionals (name == "dev-01") [
           "cloudflare-dns"
           "dev-01-state-backup"
@@ -211,7 +223,7 @@ let
     in
     config.sops.age.keyFile == "/var/lib/sops-nix/key.txt"
     && config.clan.core.sops.defaultGroups == [ "admins" ]
-    && lib.attrNames config.clan.core.vars.generators == expectedGenerators name
+    && lib.attrNames config.clan.core.vars.generators == expectedGenerators name (hasGpu name config)
   ) (lib.attrNames clanMachineConfigs);
   registryCheck =
     assert lib.assertMsg (
@@ -219,6 +231,12 @@ let
     ) "clan's inventory must name exactly the nix-darwin and NixOS hosts of fleet/hosts.nix, by class";
     assert lib.assertMsg clanMachineSecretsAgree
       "clan machine identities, secret audiences and generator names must agree with the reviewed host registry";
+    assert lib.assertMsg (
+      lib.attrNames wslGpuConfig.clan.core.vars.generators == expectedGenerators "wsl" true
+      && wslGpuConfig.clan.core.vars.generators.myparcelle-ci-wsl-gpu.files.token.secret
+      && wslGpuConfig.clan.core.vars.generators.myparcelle-ci-wsl-gpu.files.token.owner == "root"
+      && wslGpuConfig.clan.core.vars.generators.myparcelle-ci-wsl-gpu.files.token.mode == "0400"
+    ) "the enabled WSL GPU variant must use a separate root-only Clan secret";
     pkgs.runCommand "check-host-registry-${system}"
       {
         nativeBuildInputs = [ pkgs.jq ];
@@ -427,7 +445,7 @@ let
       wslConfig = canonicalNixosConfigs.wsl.config;
     };
     wsl-ci-attest = import ./fleet/wsl-ci-attest.nix {
-      inherit pkgs;
+      inherit pkgs wslGpuConfig;
       wslConfig = canonicalNixosConfigs.wsl.config;
     };
     mac-tern-fleet = import ./fleet/mac-tern-fleet.nix {

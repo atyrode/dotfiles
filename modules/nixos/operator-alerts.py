@@ -143,7 +143,7 @@ WSL_RECEIPT_KEY = "wsl-receipt"
 WSL_RECEIPT_CANCELLED = object()
 WSL_STATUS = re.compile(
     r"WSL burst (on|off|draining|stopped \(saved toggle not mounted\)): ([0-4]) active slots; "
-    r"operator hold=(yes|no); configured slots=([0-4])\n"
+    r"operator hold=(yes|no); configured slots=([0-4])(?:; GPU stopped and unassigned)?\n"
 )
 WSL_RECEIPT_DETAILS = {
     "stale": "saved isolation receipt no longer matches the live policy",

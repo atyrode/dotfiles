@@ -88,6 +88,19 @@ class AutoscalerTest(unittest.TestCase):
         gpu["busy"] = True
         self.assertEqual(occupancy(snapshot, 2), (False, False))
 
+    def test_failed_gpu_requires_positive_stop_and_no_assignment(self):
+        cpu = {"name": "wsl-merge-1-ab12", "busy": False, "labels": [{"name": "ci-shared"}], "status": "online"}
+        gpu = {"name": "wsl-render-2-ab12", "busy": False, "labels": [], "status": "offline"}
+        cpu_only = {"total_count": 1, "runners": [cpu]}
+        self.assertEqual(occupancy(cpu_only, 2), (False, False))
+        self.assertEqual(occupancy(cpu_only, 2, gpu_stopped=True), (False, True))
+        snapshot = {"total_count": 2, "runners": [cpu, gpu]}
+        self.assertEqual(occupancy(snapshot, 2, gpu_stopped=True), (False, True))
+        gpu["busy"] = True
+        self.assertEqual(occupancy(snapshot, 2, gpu_stopped=True), (False, False))
+        gpu.update(busy=False, status="online")
+        self.assertEqual(occupancy(snapshot, 2, gpu_stopped=True), (False, False))
+
     def test_trusted_route_and_event_filter(self):
         shared = {"runs-on": ["self-hosted", "ci-shared"], "permissions": {"contents": "read"}}
         host = {"runs-on": ["self-hosted", "ci-01-host"], "permissions": {"issues": "write"}}

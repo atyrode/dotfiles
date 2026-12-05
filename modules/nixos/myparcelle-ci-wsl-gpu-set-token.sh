@@ -15,12 +15,42 @@ cd -- "$(git -C "$(dirname -- "$0")" rev-parse --show-toplevel)"
 branch=ci/wsl-render-gpu
 secret_dir=vars/per-machine/wsl/myparcelle-ci-wsl-gpu/token
 credential_commit_valid() {
-  local base=$1 head=$2 path
-  [[ $(git rev-parse "$head^") == "$base" && -s $secret_dir/secret ]] || return 1
-  sops filestatus "$secret_dir/secret" | jq -e '.encrypted == true' >/dev/null || return 1
-  while IFS= read -r path; do
-    [[ $path == "$secret_dir/"* ]] || return 1
-  done < <(git diff --name-only "$base" "$head")
+  local base=$1 head=$2 changed tree mode type object path target have_secret=no have_group=no have_machine=no
+  [[ $(git rev-list --parents -n 1 "$head") == "$head $base" ]] || return 1
+  # Inspect Git objects, not a working tree that could differ from the
+  # commit (for example via a cached stat or assume-unchanged entry).
+  changed=$(git diff --name-only --no-renames "$base" "$head") || return 1
+  tree=$(git ls-tree -r --name-only "$head" -- "$secret_dir") || return 1
+  [[ -n $tree && $changed == "$tree" ]] || return 1
+  tree=$(git ls-tree -r "$head" -- "$secret_dir") || return 1
+  while read -r mode type object path; do
+    [[ $type == blob ]] || return 1
+    case $path in
+      "$secret_dir/secret")
+        [[ $mode == 100644 ]] || return 1
+        have_secret=yes
+        continue
+        ;;
+      "$secret_dir/groups/admins")
+        target=groups/admins
+        have_group=yes
+        ;;
+      "$secret_dir/machines/wsl")
+        target=machines/wsl
+        have_machine=yes
+        ;;
+      "$secret_dir/users/alex-wsl") target=users/alex-wsl ;;
+      *) return 1 ;;
+    esac
+    [[ $mode == 120000 && $object == "$(printf '../../../../../../sops/%s' "$target" | git hash-object --stdin)" ]] || return 1
+  done <<<"$tree"
+  [[ $have_secret == yes && $have_group == yes && $have_machine == yes ]] || return 1
+  git cat-file blob "$head:$secret_dir/secret" | sops filestatus --input-type binary /dev/stdin 2>/dev/null |
+    jq -e '.encrypted == true' >/dev/null || return 1
+  git cat-file blob "$head:$secret_dir/secret" | jq -e '
+    keys == ["data", "sops"] and
+    (.data | test("^ENC\\[AES256_GCM,data:[A-Za-z0-9+/=]+,iv:[A-Za-z0-9+/=]+,tag:[A-Za-z0-9+/=]+,type:str\\]$"))
+  ' >/dev/null 2>&1
 }
 before=$(git rev-parse HEAD)
 [[ $(git branch --show-current) == "$branch" && -z $(git status --porcelain) ]] ||

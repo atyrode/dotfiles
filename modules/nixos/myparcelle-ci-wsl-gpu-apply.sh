@@ -29,7 +29,8 @@ fingerprint=$(jq -er 'select(.disruption.status == "safe" and .windowsPlan.canAp
   printf '%s\n' 'The preview did not authorize this switch; nothing was applied.' >&2
   exit 1
 }
-[[ $fingerprint =~ ^[a-f0-9]{64}$ ]] || exit 1
+generation=$(jq -er '.disruption.candidateGeneration' <<<"$preview")
+[[ $fingerprint =~ ^[a-f0-9]{64}$ && $generation =~ ^/nix/store/[a-z0-9]{32}-nixos-system-wsl-[A-Za-z0-9.+_-]+$ ]] || exit 1
 printf '%s\n' 'This also enables the attested WSL CI burst so the live GPU slot can be checked. Any existing operator hold is preserved.'
 IFS= read -r -p 'Apply this reviewed generation and prove the GPU? [y/N] ' consent
 case $consent in
@@ -42,7 +43,6 @@ esac
 if ! jq -e '.disruption.currentGeneration == .disruption.candidateGeneration' <<<"$preview" >/dev/null; then
   atyrode apply wsl --ref "$ref" --expected-disruption "$fingerprint" --settings keep
 fi
-ci=(/run/current-system/sw/bin/ci-burst)
-state=$("${ci[@]}" status)
-if [[ $state != 'WSL burst on:'* ]]; then "${ci[@]}" on; fi
-"${ci[@]}" gpu-proof
+# The controller checks again under the same lease that excludes apply,
+# including when the preview said the candidate was already active.
+/run/current-system/sw/bin/ci-burst gpu-proof "$generation"

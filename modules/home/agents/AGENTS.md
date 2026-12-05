@@ -154,17 +154,20 @@ work, pass `--settings keep` and report those differences to the operator.
 Leave tool-owned configuration, authentication, sessions and caches with their
 owning tool. When authentication is authorized, use its supported flow; never
 borrow, copy between machines, export or disclose credentials or session material.
-Keep secret values out of commands, logs, shell history and persistent temporary
-files. A reference to a secret may identify its name and authorized location,
-never its value.
+Keep secret values out of commands, logs, shell history and temporary files that
+are persistent or disk-backed. A reference to a secret may identify its name
+and authorized location, never its value.
 
 When an authorized secret must be set and a tool can set it, write a small,
 disposable script instead of sending the operator to a web console. Tell the
 operator exactly what to paste and where to obtain it. The script must read
 with echo disabled, validate the value's expected shape without displaying it,
 and send it through standard input or directly in an API request, never as a
-command argument or through a file. Print only the names of the secrets or
-settings being set, never their values, and delete the script after use.
+command argument or through a file on disk. The owning secret tool may create
+and remove a RAM-only (tmpfs) file during encryption, as Clan does in `/dev/shm`.
+To keep plaintext off disk, the script must refuse to run unless that staging
+location is RAM-backed. Print only the names of the secrets or settings being
+set, never their values, and delete the script after use.
 
 The operator runs the script in their own terminal on the destination machine.
 The script must refuse to start if standard input is not a terminal or if
@@ -173,7 +176,7 @@ tool terminal: it can echo and record what is typed even when the program
 disables echo. Manually entering the value in a console is error-prone and
 leaves the operator doing work the script can do safely; a prompt in the
 operator's own terminal keeps the value out of command lines, shell history,
-files, logs and the agent's transcript.
+disk-backed files, logs and the agent's transcript.
 
 ## Optional command discovery
 

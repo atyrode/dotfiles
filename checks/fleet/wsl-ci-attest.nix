@@ -157,6 +157,23 @@ pkgs.runCommand "check-wsl-ci-attest"
     grep -Fx 'export WSL_CI_ATTEST_PROBE_SECONDS=${toString budget.probeSeconds}' "$cli"
     echo 'PASS: orchestrator budget ${toString budget.orchestratorSeconds}s < probe ${toString budget.probeSeconds}s < listeners ${toString budget.listenerSeconds}s < kill ${toString budget.nativeKillSeconds}s'
 
+    # DriverStore is 9p even after binding one approved file. No other
+    # 9p mount, or writable bind of the approved file, is permitted.
+    (
+      source <(sed -n '/^check_gpu_mounts() {/,/^}/p' ${../../modules/nixos/myparcelle-ci-wsl-gpu-probe.sh})
+      driver=/usr/lib/wsl/drivers/nv_disp.inf_amd64_a/libnvwgf2umx.so
+      cat > mountinfo <<EOF
+    21 20 0:9 /dxg /dev/dxg ro,nosuid - devtmpfs udev rw
+    22 20 0:10 /nv_disp.inf_amd64_a/libnvwgf2umx.so $driver ro,relatime - 9p drivers rw,aname=drvfs
+    EOF
+      check_gpu_mounts "$driver" < mountinfo
+      if { cat mountinfo; echo '23 20 0:10 / /mnt/c ro,relatime - 9p C: rw,aname=drvfs'; } |
+        check_gpu_mounts "$driver"; then exit 1; fi
+      if sed 's/ro,relatime/rw,relatime/' mountinfo | check_gpu_mounts "$driver"; then exit 1; fi
+      if check_gpu_mounts < mountinfo; then exit 1; fi
+      echo 'PASS: only the exact approved read-only DriverStore bind may use 9p'
+    )
+
     # Every orchestrator failure branch, resumption and archive tampering, on
     # the installed manager's PATH only, so a missing runtime tool fails here.
     (

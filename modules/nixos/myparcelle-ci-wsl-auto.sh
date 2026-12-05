@@ -133,6 +133,11 @@ apply_drain() {
   else
     drain_for_apply "$seq"
   fi
+  if [[ -n ${WSL_CI_GPU_IMAGE:-} ]]; then
+    if [[ $pool_off == yes ]]; then exclude_activation; fi
+    reconcile_gpu_before_apply
+    exec 7<&-
+  fi
 }
 
 # The apply and the auto worker share these two fences. Do not select or

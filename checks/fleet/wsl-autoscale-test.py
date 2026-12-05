@@ -80,26 +80,19 @@ class AutoscalerTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             occupancy({**snapshot, "total_count": len(runners)}, 1)
 
-    def test_isolated_render_slot_counts_for_drain_only(self):
+    def test_isolated_render_occupancy_comes_from_wsl(self):
         cpu = {"name": "wsl-merge-1-ab12", "busy": False, "labels": [{"name": "ci-shared"}], "status": "online"}
-        gpu = {"name": "wsl-render-2-ab12", "busy": False, "labels": [{"name": "pc-gpu"}], "status": "online"}
-        snapshot = {"total_count": 2, "runners": [cpu, gpu]}
-        self.assertEqual(occupancy(snapshot, 2), (False, True))
-        gpu["busy"] = True
-        self.assertEqual(occupancy(snapshot, 2), (False, False))
-
-    def test_failed_gpu_requires_positive_stop_and_no_assignment(self):
-        cpu = {"name": "wsl-merge-1-ab12", "busy": False, "labels": [{"name": "ci-shared"}], "status": "online"}
-        gpu = {"name": "wsl-render-2-ab12", "busy": False, "labels": [], "status": "offline"}
+        render = {"name": "wsl-render-2-ab12", "busy": False, "labels": [{"name": "pc-gpu"}], "status": "online"}
         cpu_only = {"total_count": 1, "runners": [cpu]}
         self.assertEqual(occupancy(cpu_only, 2), (False, False))
-        self.assertEqual(occupancy(cpu_only, 2, gpu_stopped=True), (False, True))
-        snapshot = {"total_count": 2, "runners": [cpu, gpu]}
-        self.assertEqual(occupancy(snapshot, 2, gpu_stopped=True), (False, True))
-        gpu["busy"] = True
-        self.assertEqual(occupancy(snapshot, 2, gpu_stopped=True), (False, False))
-        gpu.update(busy=False, status="online")
-        self.assertEqual(occupancy(snapshot, 2, gpu_stopped=True), (False, False))
+        self.assertEqual(occupancy(cpu_only, 2, gpu="online idle"), (False, True))
+        self.assertEqual(occupancy(cpu_only, 2, gpu="stopped and unassigned"), (False, True))
+        snapshot = {"total_count": 2, "runners": [cpu, render]}
+        for observation in ("online busy", "offline assigned", "offline idle", "not confirmed"):
+            with self.subTest(observation=observation):
+                self.assertEqual(occupancy(snapshot, 2, gpu=observation), (False, False))
+        cpu["busy"] = True
+        self.assertEqual(occupancy(cpu_only, 2, gpu="online idle"), (False, False))
 
     def test_trusted_route_and_event_filter(self):
         shared = {"runs-on": ["self-hosted", "ci-shared"], "permissions": {"contents": "read"}}

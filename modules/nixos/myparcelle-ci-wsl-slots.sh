@@ -688,16 +688,20 @@ clear_gpu_slot() {
   rm -f -- "$runtime/gpu-engine-$slot" "$runtime/gpu-proof-$slot"
 }
 
+gpu_driver_files() {
+  local file root=$runtime/gpu-libs
+  for file in "$root"/{lib/*,drivers/*/*}; do
+    [[ ! -f $file ]] || printf '/usr/lib/wsl/%s\n' "${file#"$root"/}"
+  done
+}
+
 # PID 1 starts as the job UID and waits without credentials. Only the host
 # can supply JIT, over stdin, after the probe in this same container passes.
 start_gpu_runner() {
-  local slot=$1 container file root=$runtime/gpu-libs
+  local slot=$1 container file
+  shift
   local -a mounts=()
-  for file in "$root"/{lib/*,drivers/*/*}; do
-    [[ -f $file ]] || continue
-    file=/usr/lib/wsl/${file#"$root"/}
-    mounts+=(--mount "type=bind,src=$file,dst=$file,readonly")
-  done
+  for file; do mounts+=(--mount "type=bind,src=$file,dst=$file,readonly"); done
   # shellcheck disable=SC2016 # Expanded inside the runner container.
   container=$(slot_docker "$slot" create --name runner --user 1001:1001 \
     --cap-drop ALL --security-opt no-new-privileges --security-opt "seccomp=$WSL_CI_GPU_SECCOMP" \
@@ -719,8 +723,9 @@ start_gpu_runner() {
 
 probe_gpu_runner() {
   local slot=$1 container=$2 renderer
+  shift 2
   # Do not collect diagnostics or unbounded output from the browser.
-  renderer=$(slot_docker "$slot" exec "$container" /bin/bash /run/pc-gpu-attest 2>/dev/null | LC_ALL=C head -c 513) ||
+  renderer=$(slot_docker "$slot" exec "$container" /bin/bash /run/pc-gpu-attest "$@" 2>/dev/null | LC_ALL=C head -c 513) ||
     return 1
   [[ ${#renderer} -le 512 && $renderer =~ ^[[:print:]]+$ ]] || return 1
   printf '%s\n' "$renderer"

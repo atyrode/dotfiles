@@ -199,6 +199,12 @@ cmd_rollback() {
       die "$EX_UNAVAILABLE" "NixOS rollback requires root; rerun as: sudo atyrode rollback $host (with the same options)"
     [[ -x "$genpath/bin/switch-to-configuration" ]] ||
       die "$EX_DATAERR" "generation $target has no NixOS switch-to-configuration program"
+    # The outgoing GPU controller owns the organization token; the target
+    # CPU-only generation may not be able to reconcile its registrations.
+    if [[ -f "$running/etc/atyrode/wsl-ci-render-v1" && ! -f "$genpath/etc/atyrode/wsl-ci-render-v1" ]]; then
+      run_visible "$running/sw/bin/ci-burst" apply-drain ||
+        die "$EX_UNAVAILABLE" "GPU registrations must be retired from the managed WSL console; nothing was switched"
+    fi
     # Resolved rather than run through core's nix_env wrapper: an announced
     # command has to be one an operator can paste back, and a shell function name
     # is not a program.

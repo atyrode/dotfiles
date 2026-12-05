@@ -604,12 +604,23 @@ printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; 
     if [[ $1 == POST ]]; then
       printf 'POST\n' >>"$root/posted"
       printf '%s\n' '{"runner":{"id":7},"encoded_jit_config":"abcd"}'
+    elif [[ ${gpu_drain:-no} == yes && $2 == '?per_page=100' ]]; then
+      [[ $repository != "$org_actions/runners" ]] || die 'CPU capacity used the organization endpoint'
+      printf '%s\n' '{"total_count":0,"runners":[]}'
     elif [[ ${gpu_drain:-no} == yes ]]; then
       [[ $repository == "$org_actions/runners" && $token_file == "$WSL_CI_GPU_TOKEN_FILE" ]] ||
         die 'drain used the wrong registration owner'
       printf '%s\n' "$1 $2" >>"$root/requests"
       case "$1 $2" in
-        "GET ?name=$name") jq -cn --arg name "$name" '{total_count:1,runners:[{id:7,name:$name,busy:true}]}' ;;
+        "GET ?name=$gpu_current")
+          jq -cn --arg name "$gpu_current" --arg status "${gpu_state:-online}" --argjson busy "${gpu_busy:-true}" \
+            '{total_count:1,runners:[{id:7,name:$name,status:$status,busy:$busy}]}'
+          ;;
+        "GET ?name=${gpu_old:-unused}")
+          jq -cn --arg name "$gpu_old" --argjson busy "${gpu_old_busy:-true}" \
+            '{total_count:1,runners:[{id:8,name:$name,status:"offline",busy:$busy}]}'
+          ;;
+        'DELETE /7' | 'DELETE /8') echo 204 ;;
         'PUT /7/labels') echo "${label_status:-200}" ;;
         *) die 'unexpected GPU drain request' ;;
       esac
@@ -781,11 +792,13 @@ PY
     # Use the actual lookup for the organization case as well as the
     # actual relabel and the in-flight observation.
     # shellcheck disable=SC1090
-    source <(sed -n '/^find_registration() {/,/^}/p' "$control")
+    source <(sed -n '/^find_registration() {/,/^}/p;/^gpu_stopped_unassigned() {/,/^}/p;/^gpu_registration_state() {/,/^}/p;/^gpu_observation() {/,/^}/p;/^reconcile_gpu_before_apply() {/,/^}/p;/^burst_status() {/,/^}/p' "$control")
     gpu_drain=yes
     org_actions=https://example.invalid/org/actions
     WSL_CI_GPU_TOKEN_FILE=$root/org-token
+    WSL_CI_GPU_IMAGE=render
     name=wsl-render-1-00000000-0000-0000-0000-000000000001
+    gpu_current=$name
     prepare_job
     label_status=404
     if grace >"$root/gpu-drain.log" 2>&1; then die 'a 404 drained a still-present GPU registration'; fi
@@ -799,6 +812,22 @@ PY
     [[ $(<"$root/requests") == "GET ?name=$name"$'\nPUT /7/labels\n'"GET ?name=$name" ]] ||
       die 'the GPU runner admission and assignment were not drained through its organization'
     [[ -s $root/stops && ! -e $activation_inhibit ]] || die 'the GPU worker did not drain'
+    gpu_busy=false
+    observed=$(gpu_observation 1)
+    [[ $observed == 'online idle' && $(github_capacity 1 "$observed") == *'1 of 1 confirmed online (1 idle, 0 busy)'* ]] ||
+      die 'the live organization runner was missing from capacity'
+    gpu_old=wsl-render-1-00000000-0000-0000-0000-000000000002
+    printf '%s\n' "$gpu_old" 8 >"$state/registration-1-deferred"
+    if gpu_observation 1; then die 'an offline assigned predecessor counted as idle'; fi
+    gpu_state=offline
+    if (apply_drain) >"$root/gpu-retire.log" 2>&1; then die 'apply could switch while a GPU assignment remained'; fi
+    [[ -e $state/registration-1-deferred ]] || die 'pending organization registration was lost'
+    gpu_old_busy=false
+    printf '%s\n' wsl-merge-2-00000000-0000-0000-0000-000000000003 9 >"$state/registration-2"
+    max_slots=2 apply_drain >"$root/gpu-retire.log"
+    [[ ! -e $state/registration-1 && ! -e $state/registration-1-deferred && -e $state/registration-2 ]] ||
+      die 'off-pool apply did not retire only its organization registrations'
+    rm -f -- "$state/registration-2" "$hold" "$apply_marker"
   )
   printf '%s\n' 'PASS: drain uses the GPU organization and rejects a 404 for a still-present registration'
 
@@ -810,6 +839,29 @@ PY
   if [[ -e $state/on ]] || ! grep -Fq 'the active generation changed since the preview' "$root/gpu-generation.log"; then
     die 'the stale-generation check did not refuse before enablement'
   fi
+
+  (
+    # shellcheck disable=SC1090
+    source <(sed -n '/^await_gpu_proof() {/,/^}/p;/^check_gpu_proof_scope() {/,/^}/p' "$control")
+    prepare_job
+    printf '%s\n' fixture-id "$(readlink -f /run/current-system)" fixture-renderer >"$runtime/gpu-proof-1"
+    # shellcheck disable=SC2329 # Stop concurrently with the live inspection.
+    slot_docker() {
+      (
+        cut_for_stop plain
+        turn_off
+      ) >"$root/stop-during-proof.log" 2>&1 ||
+        die 'proof held the activation lease during inspection'
+      printf '%s\n' 'fixture-id true'
+    }
+    if (await_gpu_proof "$(readlink -f /run/current-system)" "$(cut_seq)") >"$root/stop-proof.log" 2>&1; then
+      die 'proof succeeded after stop'
+    fi
+    if [[ ! -s $root/stops || -e $state/on ]] || ! grep -q 'GPU proof cancelled' "$root/stop-proof.log"; then
+      die "$(cat "$root/stop-proof.log" "$root/stop-during-proof.log")"
+    fi
+    rm -f -- "$runtime/gpu-proof-1"
+  )
 
   prepare_job
   # Slot 1 is busy; slot 2 was already failed/timeout before apply.

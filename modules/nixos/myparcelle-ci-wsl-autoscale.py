@@ -16,7 +16,7 @@ IDLE_SECONDS = 20 * 60
 COOLDOWN_SECONDS = 15 * 60
 STATUS = re.compile(
     r"WSL burst (on|off|draining): (\d+) active slots; operator hold=(yes|no); configured slots=(\d+)"
-    r"(; GPU stopped and unassigned)?"
+    r"(?:; GPU (online idle|online busy|offline idle|offline assigned|stopped and unassigned|not confirmed))?"
 )
 WORKFLOW_EVENTS = {"pull_request", "merge_group"}
 ACTIVE_RUNS = {"queued", "in_progress"}
@@ -52,21 +52,16 @@ def decide(previous, now, *, pool_on=False, held=False, slots=0, saturated=False
     return state, None
 
 
-def occupancy(document, slots, *, gpu_stopped=False):
+def occupancy(document, slots, *, gpu=None):
     runners = document["runners"]
     if document["total_count"] != len(runners):
         raise ValueError("runner inventory exceeds one page")
     dedicated = {}
     pc = {}
-    stopped_slot = slots if gpu_stopped else 0
     for runner in runners:
-        name = runner["name"]
-        if stopped_slot and re.fullmatch(rf"wsl-render-{stopped_slot}-[\da-f-]+", name):
-            # Never override a live or still-assigned GitHub observation.
-            if runner["status"] != "offline" or runner["busy"] is not False:
-                return False, False
         if runner["status"] != "online":
             continue
+        name = runner["name"]
         labels = {label["name"] for label in runner["labels"]}
         if "ci-shared" in labels:
             match = re.fullmatch(r"ci-01-([1-4])-\d+", name)
@@ -74,9 +69,6 @@ def occupancy(document, slots, *, gpu_stopped=False):
             if not match:
                 match = re.fullmatch(r"wsl-merge-([1-4])-[\da-f-]+", name)
                 group = pc
-        elif "pc-gpu" in labels:
-            match = re.fullmatch(r"wsl-render-([1-3])-[\da-f-]+", name)
-            group = pc
         else:
             continue
         if match:
@@ -85,8 +77,10 @@ def occupancy(document, slots, *, gpu_stopped=False):
             if number in group or type(busy) is not bool:
                 raise ValueError("ambiguous runner occupancy")
             group[number] = busy
+    cpu_slots = slots - (gpu is not None)
     return len(dedicated) == 4 and all(dedicated.values()), (
-        slots > 0 and pc.keys() == set(range(1, slots + 1)) - {stopped_slot} and not any(pc.values())
+        slots > 0 and gpu in (None, "online idle", "stopped and unassigned")
+        and pc.keys() == set(range(1, cpu_slots + 1)) and not any(pc.values())
     )
 
 
@@ -268,9 +262,9 @@ def main():
             print(f"{status}; decision=status-only (waiting for operator attestation)", flush=True)
             save(path, boot, decide(previous, now, observed=False)[0])
             return 0
-        gpu_stopped = pool_on and configured > 0 and match[5] is not None
-        saturated, idle = occupancy(api("runners?per_page=100"), configured, gpu_stopped=gpu_stopped)
-        idle = idle and active == configured - int(gpu_stopped)
+        gpu = match[5]
+        saturated, idle = occupancy(api("runners?per_page=100"), configured, gpu=gpu)
+        idle = idle and active == configured - (gpu == "stopped and unassigned")
         queued = False
         catalog = workflow_catalog(Path.home() / "myParcelle")
         if saturated and match[1] == "off" and active == 0 and not held and previous.get("pressure", 0) >= 2:

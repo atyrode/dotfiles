@@ -115,6 +115,16 @@ status=$(run FAKE_TTY=no FAKE_RESULT="$pass" -- wsl --ref abc123)
 { [[ $status == 0 && $(calls) == 'inner apply wsl --ref abc123 env=1|' && $(last) == "$pass" ]]; } || die 'no terminal'
 echo 'PASS: without a terminal it never drains, and still reports the attestation'
 
+touch "$root/modern/etc/atyrode/wsl-ci-render-v1"
+status=$(run FAKE_TTY=no -- wsl --ref abc123)
+if [[ $status != 69 || -n $(calls) ]] || ! grep -q 'retire its GPU registrations' "$root/out"; then
+  die 'a headless apply could strand organization registrations'
+fi
+status=$(run FAKE_RESULT="$pass" -- wsl --ref abc123)
+[[ $status == 0 && $(calls) == 'ci-burst apply-drain|inner apply wsl --ref abc123 env=1|' ]] ||
+  die 'the console cannot drain the active GPU generation before switching'
+rm -f -- "$root/modern/etc/atyrode/wsl-ci-render-v1"
+
 for argument in --dry-run --plan --preview-json --json --help; do
   status=$(run -- wsl "$argument")
   { [[ $status == 0 && $(calls) == "inner apply wsl $argument env=unset|" ]] && ! grep -q 'WSL CI' "$root/out"; } ||

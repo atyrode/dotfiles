@@ -5,6 +5,29 @@ fail() {
   printf 'GPU attestation: %s\n' "$*" >&2
   exit 78
 }
+check_gpu_mounts() {
+  awk '
+    BEGIN {
+      expected["/dev/dxg"] = 1
+      for (i = 1; i < ARGC; i++) {
+        expected[ARGV[i]] = 1
+        delete ARGV[i]
+      }
+    }
+    $5 in expected {
+      if ($6 !~ /^ro(,|$)/ || seen[$5]++) { invalid = 1; exit }
+      # A bind of an approved DriverStore file still reports 9p.
+      next
+    }
+    $5 ~ /^\/usr\/lib\/wsl(\/|$)/ ||
+      / - (9p|drvfs|virtiofs) |(^|[ ,])aname=drvfs/ { invalid = 1; exit }
+    END {
+      for (path in expected) if (!(path in seen)) invalid = 1
+      exit invalid ? 1 : 0
+    }
+  ' "$@"
+}
+
 [[ $(id -u) == 1001 && $(id -g) == 1001 && -c /dev/dxg && -r /dev/dxg && -w /dev/dxg ]] ||
   fail 'the job user cannot access /dev/dxg'
 [[ -r /usr/lib/wsl/lib/libd3d12.so && -r /usr/lib/wsl/lib/libdxcore.so ]] ||
@@ -14,18 +37,7 @@ for path in /mnt/c /mnt/d /mnt/wsl /mnt/wslg /run/WSL /init /dev/vsock /var/run/
 done
 [[ ! -v WSL_INTEROP && ! -v GITHUB_TOKEN && ! -v GH_TOKEN && ! -v ACTIONS_RUNNER_INPUT_JITCONFIG ]] ||
   fail 'unexpected credentials or Windows interop'
-if ! awk '
-  $5 == "/dev/dxg" || $5 ~ /^\/usr\/lib\/wsl(\/|$)/ {
-    if ($6 !~ /^ro(,|$)/ || $5 !~ /^(\/dev\/dxg|\/usr\/lib\/wsl\/(lib\/|drivers\/[^/]+\/)[^/]+\.so(\.[^/]+)?)$/) {
-      invalid = 1
-      exit
-    }
-    seen[$5] = 1
-  }
-  / - (9p|drvfs|virtiofs) |(^|[ ,])aname=drvfs/ { invalid = 1; exit }
-  END { if (invalid || !seen["/dev/dxg"] || !seen["/usr/lib/wsl/lib/libd3d12.so"] ||
-    !seen["/usr/lib/wsl/lib/libd3d12core.so"] || !seen["/usr/lib/wsl/lib/libdxcore.so"]) exit 1 }
-' /proc/self/mountinfo; then
+if ! check_gpu_mounts "$@" </proc/self/mountinfo; then
   fail 'unexpected Windows/shared filesystem mount'
 fi
 # Chromium's headless shell can fall back to SwiftShader even with Vulkan

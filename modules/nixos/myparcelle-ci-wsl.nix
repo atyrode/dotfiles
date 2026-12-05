@@ -1063,6 +1063,7 @@ in
   ];
   # The target CLI may run before this controller has been activated.
   environment.etc."atyrode/wsl-ci-apply-drain-v1".text = "1\n";
+  environment.etc."atyrode/wsl-ci-render-v1" = lib.mkIf (gpuImage != null) { text = "1\n"; };
   systemd.tmpfiles.rules = [
     "d /run/${prefix} 0700 root root -"
     "d /var/lib/${prefix} 0700 root root -"

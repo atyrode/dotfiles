@@ -282,6 +282,8 @@ wsl_ci_apply() { # apply arguments
       "$wsl_ci_burst" apply-drain >&2 ||
         die "$EX_UNAVAILABLE" 'the WSL CI pool could not be drained; nothing was applied'$'\n''if it is held and draining, run apply again to continue, or stop it now with: ci-burst off'
       drained=1
+    elif [[ -f "$before/etc/atyrode/wsl-ci-render-v1" ]]; then
+      die "$EX_UNAVAILABLE" 'apply from the managed WSL console so the active generation can retire its GPU registrations; nothing was applied'
     fi
   fi
   set +e
@@ -436,6 +438,11 @@ apply_config_run() {
   fi
   local wsl_ci_lease
   if [[ "$dry" == 0 && "$plan" == 0 ]]; then
+    # A machine-readable apply bypasses the console wrapper, so it cannot
+    # retire organization registrations before replacing the enabled closure.
+    if [[ "$json" == 1 && -f /run/current-system/etc/atyrode/wsl-ci-render-v1 ]]; then
+      die "$EX_UNAVAILABLE" 'apply from the managed WSL console so the active generation can retire its GPU registrations; nothing was applied'
+    fi
     local wsl_ci_lock=/run/atyrode-wsl-ci-activation.lock
     local wsl_ci_enabled=/run/atyrode-wsl-ci-enabled
     if [[ -e "$wsl_ci_enabled" ]]; then

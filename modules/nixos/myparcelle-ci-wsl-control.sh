@@ -503,6 +503,7 @@ run_slot() {
   local slot=$1 count body response encoded id name verified_slots seq retired request_max_time=10
   local repository=$repository token_file=$token_file group=1 kind=merge
   local labels='["self-hosted","linux","x64","ci-shared","ci-compare"]' container renderer generation
+  local -a gpu_files
   check_slot "$slot"
   seq=$(cut_seq)
   [[ -f $state/on && ! -f $state/draining && ! -f $hold ]] || return 0
@@ -546,8 +547,9 @@ run_slot() {
     # No JIT exists yet. The receipt is about this exact container, not
     # code or browser output from a runner that has already accepted jobs.
     generation=$(readlink -f /run/current-system)
-    if ! container=$(slot_docker_timeout=25s start_gpu_runner "$slot" 2>/dev/null) ||
-      ! renderer=$(slot_docker_timeout=25s probe_gpu_runner "$slot" "$container"); then
+    mapfile -t gpu_files < <(gpu_driver_files)
+    if ! container=$(slot_docker_timeout=25s start_gpu_runner "$slot" "${gpu_files[@]}" 2>/dev/null) ||
+      ! renderer=$(slot_docker_timeout=25s probe_gpu_runner "$slot" "$container" "${gpu_files[@]}"); then
       stamp 'GPU attestation: sandboxed Chromium did not prove RTX 3090 / D3D12 in the fresh container; GPU slot left offline'
       return "$images_unusable_status"
     fi
@@ -1106,10 +1108,51 @@ gpu_stopped_unassigned() {
   [[ ! -e $runtime/gpu-engine-$slot && ! -e $state/registration-$slot && ! -e $state/registration-$slot-deferred ]]
 }
 
+gpu_registration_state() {
+  local record=$1 name id entry request_max_time=5
+  [[ -n $record ]] || {
+    printf '%s\n' absent
+    return
+  }
+  name=${record%%$'\n'*}
+  id=${record#*$'\n'}
+  [[ $name == wsl-render-* && $id =~ ^[1-9][0-9]*$ ]] || return 1
+  entry=$(find_registration "$name" 2>/dev/null) || return 1
+  jq -er --argjson id "$id" '
+    if . == "absent" then "absent"
+    elif .id == $id and (.busy | type) == "boolean" then
+      ([.status,.busy] | join(":"))
+      | {"online:false":"online idle","online:true":"online busy",
+         "offline:false":"offline idle","offline:true":"offline assigned"}[.] // empty
+    else empty end
+  ' <<<"$entry" 2>/dev/null
+}
+
+# Read only the current physical GPU slot and its at-most-one deferred
+# registration. Repo visibility is never used as evidence for either.
+gpu_observation() {
+  local slot=$1 path=$state/registration-$1 record='' deferred='' observed previous
+  if gpu_stopped_unassigned "$slot"; then
+    printf '%s\n' 'stopped and unassigned'
+    return
+  fi
+  if [[ -f $path ]]; then record=$(<"$path") || return 1; fi
+  if [[ -f $path-deferred ]]; then deferred=$(<"$path-deferred") || return 1; fi
+  observed=$(gpu_registration_state "$record") || return 1
+  [[ $observed != absent ]] || return 1
+  if [[ $observed == 'online idle' ]]; then
+    previous=$(gpu_registration_state "$deferred") || return 1
+    [[ $previous == absent || $previous == 'offline idle' ]] || return 1
+  fi
+  [[ -f $path && $(<"$path") == "$record" ]] || return 1
+  if [[ -f $path-deferred ]]; then [[ $(<"$path-deferred") == "$deferred" ]] || return 1; fi
+  printf '%s\n' "$observed"
+}
+
 # A single bounded inventory request, only when there are registrations to
 # check. IDs from retired UUIDs never count toward current physical capacity.
 github_capacity() {
-  local configured=$1 request_max_time=5 slot record id name reply rows has_record=no
+  local configured=$1 gpu=${2:-} request_max_time=5 slot record id name reply rows has_record=no
   local -a records=()
   for ((slot = 1; slot <= configured; slot++)); do
     if [[ -f $state/registration-$slot ]] && record=$(<"$state/registration-$slot"); then
@@ -1119,7 +1162,7 @@ github_capacity() {
       records+=("")
     fi
   done
-  if [[ $has_record == no ]]; then
+  if [[ $has_record == no && -z $gpu ]]; then
     printf 'GitHub capacity: not measured (no current registrations on record).\n'
     return 0
   fi
@@ -1134,7 +1177,15 @@ github_capacity() {
       record=${records[slot - 1]}
       name=${record%%$'\n'*}
       id=${record#*$'\n'}
-      if [[ ! -e $state/registration-$slot && -z $record ]]; then
+      if [[ -n $gpu && $slot == "$max_slots" ]]; then
+        case "$gpu" in
+          'online idle') label='online / idle' ;;
+          'online busy') label='online / busy' ;;
+          'offline idle') label='offline / idle' ;;
+          'offline assigned') label='offline / assigned' ;;
+          *) label=$gpu ;;
+        esac
+      elif [[ ! -e $state/registration-$slot && -z $record ]]; then
         label='no current registration'
       elif [[ ! -f $state/registration-$slot || $(<"$state/registration-$slot") != "$record" || ! $id =~ ^[1-9][0-9]*$ ]]; then
         label='starting or recycling (not confirmed)'
@@ -1260,6 +1311,25 @@ turn_off_locked() {
   # price of an immediate stop on a saturated line.
   printf '%s\n' 'Stopping the slots now (local; running jobs are abandoned)...'
   stop_slots_locally
+}
+
+# The old generation still owns the organization credential. Retire only
+# those records before the console apply can switch to a CPU-only closure.
+reconcile_gpu_before_apply() {
+  [[ -n ${WSL_CI_GPU_IMAGE:-} ]] || return 0
+  local slot suffix path name request_max_time=5
+  slot_lock
+  for ((slot = 1; slot <= max_slots; slot++)); do
+    for suffix in deferred current; do
+      path=$state/registration-$slot
+      if [[ $suffix == deferred ]]; then path+=-deferred; fi
+      [[ -e $path ]] || continue
+      IFS= read -r name <"$path" || fail "cannot read registration in slot $slot"
+      [[ $name == wsl-render-* ]] || continue
+      forget "$slot" "$suffix" || fail "GPU registration in slot $slot has not cleared; no generation was switched, retry apply"
+    done
+  done
+  slot_unlock
 }
 
 # Called with the control lock and exclusive activation lease. Registrations
@@ -1761,23 +1831,32 @@ record_gpu_proof() {
   mv -T -- "$next" "$runtime/gpu-proof-$slot"
 }
 
-gpu_proof() {
-  [[ -t 0 ]] || fail 'use ci-burst gpu-proof from the managed WSL console'
-  [[ -n ${WSL_CI_GPU_IMAGE:-} ]] || fail 'this generation does not pin the GPU image'
-  local generation=$1 slot=$max_slots count current slot_docker_timeout=5s
+check_gpu_proof_scope() {
+  [[ $(readlink -f /run/current-system) == "$1" ]] || fail 'the active generation changed since the preview'
+  [[ $(cut_seq) == "$2" && -f $runtime/lifted && -f $state/on && ! -f $state/draining && ! -f $hold ]] ||
+    fail 'GPU proof cancelled because the WSL CI burst stopped or is draining'
+}
+
+await_gpu_proof() {
+  local generation=$1 seq=$2 slot=$max_slots count current slot_docker_timeout=5s deadline=$((SECONDS + 180))
   local -a proof
-  turn_on gpu-proof "$generation"
-  exclude_activation
-  [[ $(readlink -f /run/current-system) == "$generation" ]] || fail 'the active generation changed since the preview'
-  local deadline=$((SECONDS + 180))
+  check_gpu_proof_scope "$generation" "$seq"
   count=$(pool_slots) || fail 'the WSL CI burst is not running'
   ((count == slot)) || fail 'the current burst has no capacity for the dedicated GPU slot'
   while ((SECONDS < deadline)); do
+    check_gpu_proof_scope "$generation" "$seq"
     if [[ -f $runtime/gpu-proof-$slot ]] && mapfile -t proof <"$runtime/gpu-proof-$slot" &&
       [[ ${proof[1]:-} == "$generation" ]] &&
       current=$(slot_docker "$slot" inspect --format '{{.Id}} {{.State.Running}}' runner 2>/dev/null) &&
       [[ $current == "${proof[0]} true" ]]; then
+      # Only serialize the final verdict, not the wait. A stop cuts first
+      # under the hold lock, so it wins if it arrived before this verdict.
+      hold_lock
+      exclude_activation
+      check_gpu_proof_scope "$generation" "$seq"
       printf 'PASS: WebGL2 renderer: %s\n' "${proof[2]}"
+      exec 7<&-
+      hold_unlock
       return
     elif [[ $(systemctl show -p ActiveState --value "$(slot_unit "$slot")") == failed ]]; then
       fail "the dedicated GPU slot failed before it could report a renderer; inspect $(slot_unit "$slot")"
@@ -1785,6 +1864,15 @@ gpu_proof() {
     sleep 2
   done
   fail 'no live renderer proof from the GPU runner within three minutes; existing CPU routing is unchanged'
+}
+
+gpu_proof() {
+  [[ -t 0 ]] || fail 'use ci-burst gpu-proof from the managed WSL console'
+  [[ -n ${WSL_CI_GPU_IMAGE:-} ]] || fail 'this generation does not pin the GPU image'
+  local generation=$1 seq
+  seq=$(cut_seq)
+  turn_on gpu-proof "$generation"
+  await_gpu_proof "$generation" "$seq"
 }
 
 # Leftovers of a SIGKILLed fetch (never a live one's): at every control start.
@@ -1833,8 +1921,10 @@ case ${1:-} in
     # stdout line; the attestation result and the plain-words report go to
     # stderr, for the operator.
     line=$(burst_status)
-    if [[ $line =~ ^WSL\ burst\ on:.*configured\ slots=([1-4])$ ]] && gpu_stopped_unassigned "${BASH_REMATCH[1]}"; then
-      printf '%s; GPU stopped and unassigned\n' "$line"
+    gpu=
+    if [[ -n ${WSL_CI_GPU_IMAGE:-} && $line == 'WSL burst on:'* && $line == *"configured slots=$max_slots" ]]; then
+      gpu=$(gpu_observation "$max_slots") || gpu='not confirmed'
+      printf '%s; GPU %s\n' "$line" "$gpu"
     else
       printf '%s\n' "$line"
     fi
@@ -1843,7 +1933,7 @@ case ${1:-} in
     start_report "$line" >&2
     plain_report "$line" "$result"
     if [[ $line =~ ^WSL\ burst\ on:.*configured\ slots=([1-4])$ ]]; then
-      github_capacity "${BASH_REMATCH[1]}" >&2
+      github_capacity "${BASH_REMATCH[1]}" "$gpu" >&2
     fi
     cut_mismatch_report "$line" >&2
     # The warm set (stderr, like the report): shown when a fetch left an entry

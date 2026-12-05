@@ -2,9 +2,10 @@
 # Drives the one-step WSL CI apply (wsl_ci_apply in pkgs/atyrode/lib/apply.sh)
 # with a fake ci-burst, systemctl and inner apply: the order of its steps, and
 # what it prints and does when the apply or the attestation does not go well.
-# Usage: wsl-ci-apply-test.sh APPLY_SH
+# Usage: wsl-ci-apply-test.sh APPLY_SH CLEAN_SH
 set -euo pipefail
 apply_lib=$1
+clean_lib=$2
 root=$(mktemp -d)
 trap 'rm -rf -- "$root"' EXIT
 
@@ -71,6 +72,7 @@ run() {
   env "${settings[@]}" ROOT="$root" APPLY_LIB="$apply_lib" ATYRODE_WSL_CI_LOCK="$root/lock" \
     ATYRODE_WSL_CI_CONSOLE_LOCK="$root/console-lock" \
     ATYRODE_WSL_CI_BURST="$root/ci-burst" ATYRODE_WSL_CI_SYSTEM="$root/current" \
+    ATYRODE_WSL_CI_ENABLED="$root/enabled" \
     ATYRODE_SYSTEMCTL="$root/systemctl" ATYRODE_WSL_CI_ATTEST_SETTLE=0 \
     bash -euo pipefail -c '
       test_hooks=1 apply_job_worker=0 EX_UNAVAILABLE=69
@@ -80,6 +82,11 @@ run() {
       sleep() { :; }
       source "$APPLY_LIB"
       apply_config_run() {
+        if [[ -f "$ATYRODE_WSL_CI_SYSTEM/etc/atyrode/wsl-ci-render-v1" ]]; then
+          wsl_ci_endpoints
+          wsl_ci_apply_interlock
+          if ! interactive; then wsl_ci_require_console; fi
+        fi
         echo "inner apply $* env=${ATYRODE_WSL_CI_APPLY:-unset}" >>"$ROOT/calls"
         if [[ ${FAKE_LEGACY:-0} == 1 ]]; then
           # The old launcher remains alive with its shared lease while the
@@ -96,6 +103,10 @@ run() {
       if [[ ${FAKE_CONCURRENT:-0} == 1 ]]; then
         exec 6<"$ATYRODE_WSL_CI_CONSOLE_LOCK"
         flock -xn 6
+      fi
+      if [[ ${FAKE_VERIFY:-0} == 1 ]]; then
+        exec 7<"$ROOT/lock"
+        flock -xn 7
       fi
       apply_config "$@"
     ' wsl-apply "$@" >"$root/out" 2>&1 </dev/null || status=$?
@@ -120,6 +131,16 @@ status=$(run FAKE_TTY=no -- wsl --ref abc123)
 if [[ $status != 69 || -n $(calls) ]] || ! grep -q 'retire its GPU registrations' "$root/out"; then
   die 'a headless apply could strand organization registrations'
 fi
+status=$(run FAKE_TTY=no FAKE_VERIFY=1 -- wsl --ref abc123)
+if [[ $status != 69 ]] || ! grep -q 'WSL CI verification or switch-on is in progress' "$root/out"; then
+  die 'enabled GPU generation masked the verification lease'
+fi
+touch "$root/enabled"
+status=$(run FAKE_TTY=no -- wsl --ref abc123)
+if [[ $status != 69 ]] || ! grep -q 'WSL CI burst is on; run ci-burst off first' "$root/out"; then
+  die 'enabled GPU generation masked the pool-on interlock'
+fi
+rm -f -- "$root/enabled"
 status=$(run FAKE_RESULT="$pass" -- wsl --ref abc123)
 [[ $status == 0 && $(calls) == 'ci-burst apply-drain|inner apply wsl --ref abc123 env=1|' ]] ||
   die 'the console cannot drain the active GPU generation before switching'
@@ -187,3 +208,49 @@ status=$(run FAKE_CONCURRENT=1 -- wsl)
 { [[ $status == 69 && -z $(calls) ]] && grep -q 'another WSL CI apply is active' "$root/out"; } ||
   die 'competing apply reached the drain or abort'
 echo 'PASS: a competing terminal apply is refused before it touches the winning apply drain'
+
+# A failed profile switch does not activate anything. The outgoing
+# controller must get its abort before the CLI reports the failure.
+# shellcheck disable=SC2034,SC2329 # The sourced rollback reads these fixtures.
+(
+  mkdir -p "$root/gpu/etc/atyrode" "$root/gpu/sw/bin" "$root/cpu/bin"
+  touch "$root/gpu/etc/atyrode/wsl-ci-render-v1"
+  cp "$root/ci-burst" "$root/gpu/sw/bin/ci-burst"
+  printf '#!%s\nexit 1\n' "$(command -v bash)" >"$root/cpu/bin/switch-to-configuration"
+  chmod +x "$root/cpu/bin/switch-to-configuration"
+  ln -sfn "$root/gpu" "$root/current"
+  ln -sfn "$root/gpu" "$root/profile"
+  ln -sfn "$root/cpu" "$root/profile-1-link"
+  : >"$root/calls"
+  export ROOT=$root
+  # shellcheck disable=SC1090
+  source "$apply_lib"
+  # shellcheck disable=SC1090
+  source "$clean_lib"
+  test_hooks=1 EX_SOFTWARE=70
+  resolve_host() { echo wsl; }
+  host_json() { echo '{"activation":"nixos-wsl"}'; }
+  gen_profile() { printf '%s\n' "$root/profile"; }
+  nix_env() { printf '1\n2 (current)\n'; }
+  activation_lock() { :; }
+  actual_user() { echo fixture; }
+  effective_uid() { echo 0; }
+  current_system_link() { printf '%s\n' "$root/current"; }
+  current_generation() { readlink -f "$(current_system_link)"; }
+  disruption_analyze() { echo '{}'; }
+  disruption_render() { :; }
+  disruption_enforce() { :; }
+  nix-env() { return 1; }
+  run_visible() { "$@"; }
+  die() {
+    printf '%s\n' "$2" >&2
+    exit "$1"
+  }
+  status=0
+  (cmd_rollback wsl --to 1 --yes) >"$root/rollback.out" 2>&1 || status=$?
+  if [[ $status != 70 || $(calls) != 'ci-burst apply-drain|ci-burst apply-abort|' ]]; then
+    cat "$root/rollback.out" >&2
+    exit 1
+  fi
+)
+echo 'PASS: rollback aborts a drain if selecting the target generation fails'

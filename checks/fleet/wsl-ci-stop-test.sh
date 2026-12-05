@@ -797,6 +797,8 @@ PY
     org_actions=https://example.invalid/org/actions
     WSL_CI_GPU_TOKEN_FILE=$root/org-token
     WSL_CI_GPU_IMAGE=render
+    # shellcheck disable=SC2329 # The scoped controller resolves only the API host.
+    getent() { printf '%s\n' '198.51.100.10 STREAM api.github.com'; }
     name=wsl-render-1-00000000-0000-0000-0000-000000000001
     gpu_current=$name
     prepare_job

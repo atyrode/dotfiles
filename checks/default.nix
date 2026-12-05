@@ -441,7 +441,7 @@ let
           touch "$out"
         '';
     wsl-ci-toggle-ssh = import ./fleet/wsl-ci-toggle-ssh.nix {
-      inherit pkgs;
+      inherit pkgs wslGpuConfig;
       wslConfig = canonicalNixosConfigs.wsl.config;
     };
     wsl-ci-attest = import ./fleet/wsl-ci-attest.nix {

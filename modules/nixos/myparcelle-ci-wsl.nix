@@ -107,11 +107,16 @@ let
   # inside the same marks, ceilings, blocklists and cutoff as the slots.
   registrarUser = "${prefix}-registrar";
   registrarUid = 943;
+  # Only the outgoing controller's GPU registration cleanup uses this UID.
+  retireUser = "${prefix}-retire";
+  retireUid = 944;
+  retireMark = "0x00200000";
   fetchRoot = "/var/lib/${prefix}-fetch";
   bandwidthBytes = config.services.myparcelle-ci-wsl.bandwidthMbit * 125000;
   uploadBytes = config.services.myparcelle-ci-wsl.uploadMbit * 125000;
   # Conntrack mark bit of every connection opened by a slot or the fetch.
   ciMark = "0x00100000";
+  bandwidthMatch = if gpuImage == null then "and ${ciMark} == ${ciMark}" else "and 0x00300000 != 0";
 
   # This is an independent nft table, not a change to WSL's iptables firewall.
   # Cover even IPv4-mapped connections at the packet layer and reject all IPv6.
@@ -130,6 +135,10 @@ let
     add chain inet myparcelle_ci_wsl cut_out { type filter hook output priority filter - 10; policy accept; }
     add chain inet myparcelle_ci_wsl cut_in { type filter hook input priority filter - 10; policy accept; }
     add counter inet myparcelle_ci_wsl cut_dropped
+    ${lib.optionalString (gpuImage != null) ''
+      add set inet myparcelle_ci_wsl retire_ipv4 { type ipv4_addr; flags timeout; timeout 10s; size 1; }
+      add rule inet myparcelle_ci_wsl output meta skuid ${toString retireUid} ct mark set ct mark or ${retireMark}
+    ''}
     add counter inet myparcelle_ci_wsl deny_tcp
     add counter inet myparcelle_ci_wsl deny_udp
     # Per destination deny counters, so that the verifier can attribute each
@@ -156,12 +165,14 @@ let
     add counter inet myparcelle_ci_wsl pool_up
     add counter inet myparcelle_ci_wsl pool_up_dropped
     add rule inet myparcelle_ci_wsl output meta skuid { ${toString uid}, ${toString fetchUid}, ${toString registrarUid} } ct mark set ct mark or ${ciMark}
-    add rule inet myparcelle_ci_wsl output ct mark and ${ciMark} == ${ciMark} limit name "bandwidth_up" counter name pool_up_dropped drop
-    add rule inet myparcelle_ci_wsl output ct mark and ${ciMark} == ${ciMark} counter name pool_up
-    add rule inet myparcelle_ci_wsl input ct mark and ${ciMark} == ${ciMark} limit name "bandwidth_down" counter name pool_down_dropped drop
-    add rule inet myparcelle_ci_wsl input ct mark and ${ciMark} == ${ciMark} counter name pool_down
+    add rule inet myparcelle_ci_wsl output ct mark ${bandwidthMatch} limit name "bandwidth_up" counter name pool_up_dropped drop
+    add rule inet myparcelle_ci_wsl output ct mark ${bandwidthMatch} counter name pool_up
+    add rule inet myparcelle_ci_wsl input ct mark ${bandwidthMatch} limit name "bandwidth_down" counter name pool_down_dropped drop
+    add rule inet myparcelle_ci_wsl input ct mark ${bandwidthMatch} counter name pool_down
     add rule inet myparcelle_ci_wsl output meta skuid { ${toString uid}, ${toString fetchUid}, ${toString registrarUid} } meta nfproto ipv6 goto deny
-    add rule inet myparcelle_ci_wsl output meta skuid { ${toString uid}, ${toString fetchUid}, ${toString registrarUid} } ip daddr { ${
+    add rule inet myparcelle_ci_wsl output meta skuid { ${toString uid}, ${toString fetchUid}, ${toString registrarUid}${
+      lib.optionalString (gpuImage != null) ", ${toString retireUid}"
+    } } ip daddr { ${
       lib.concatStringsSep ", " (
         blockedJobIPv4
         ++ [
@@ -172,6 +183,10 @@ let
       )
     } } goto deny
     add rule inet myparcelle_ci_wsl output meta skuid ${toString uid} oifname != "eth0" goto deny
+    ${lib.optionalString (gpuImage != null) ''
+      add rule inet myparcelle_ci_wsl output meta skuid ${toString retireUid} oifname "eth0" ip daddr @retire_ipv4 tcp dport 443 accept
+      add rule inet myparcelle_ci_wsl output meta skuid ${toString retireUid} goto deny
+    ''}
   '';
 
   # Cut: every packet of the pool (engine, fetch and registrar UIDs, and any
@@ -255,6 +270,7 @@ let
       crashing_uid=''${2:-}
       if [[ $crashing_uid =~ ^[0-9]+$ ]] &&
          (( crashing_uid == ${toString uid} || crashing_uid == ${toString fetchUid} ||
+            crashing_uid == ${toString registrarUid} || crashing_uid == ${toString retireUid} ||
             (crashing_uid >= ${toString subIdStart} && crashing_uid <= ${toString subIdEnd}) )); then
         exit 0
       fi
@@ -703,6 +719,7 @@ let
   );
   manager = pkgs.writeShellApplication {
     name = "ci-burst";
+    passthru = { inherit rulesCut; };
     runtimeInputs = with pkgs; [
       bash
       coreutils
@@ -711,6 +728,7 @@ let
       docker
       findutils
       gawk
+      glibc.bin
       gnugrep
       iproute2
       jq
@@ -787,6 +805,7 @@ let
       }
       export WSL_CI_FETCH_UID=${toString fetchUid}
       export WSL_CI_REG_UID=${toString registrarUid}
+      export WSL_CI_RETIRE_UID=${if gpuImage == null then "''" else toString retireUid}
       export WSL_CI_FETCH_USER=${fetchUser}
       export WSL_CI_FETCH_ROOT=${fetchRoot}
       export WSL_CI_ATTEST_HOST_SECONDS=${toString budget.hostSeconds}
@@ -970,6 +989,12 @@ in
   users.users.${registrarUser} = {
     uid = registrarUid;
     group = registrarUser;
+    isSystemUser = true;
+  };
+  users.groups.${retireUser} = lib.mkIf (gpuImage != null) { gid = retireUid; };
+  users.users.${retireUser} = lib.mkIf (gpuImage != null) {
+    uid = retireUid;
+    group = retireUser;
     isSystemUser = true;
   };
   users.groups.${fetchUser}.gid = fetchUid;

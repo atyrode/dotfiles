@@ -16,8 +16,8 @@ IDLE_SECONDS = 20 * 60
 COOLDOWN_SECONDS = 15 * 60
 STATUS = re.compile(
     r"WSL burst (on|off|draining): (\d+) active slots; operator hold=(yes|no); configured slots=(\d+)"
-    r"(?:; GPU (online idle|online busy|offline idle|offline assigned|stopped and unassigned|not confirmed))?"
 )
+GPU_CAPACITY = re.compile(r"online idle|online busy|offline idle|offline assigned|stopped and unassigned|not confirmed")
 WORKFLOW_EVENTS = {"pull_request", "merge_group"}
 ACTIVE_RUNS = {"queued", "in_progress"}
 MAX_SLOTS = 3
@@ -221,6 +221,19 @@ def ssh(verb, *, deadline=25):
     return capture(*ssh_command(verb, diagnostics=True), deadline=deadline, env={**os.environ, "LC_ALL": "C"})
 
 
+def ssh_status():
+    result = subprocess.run(
+        ssh_command("status", diagnostics=True), check=True, capture_output=True, text=True,
+        timeout=25, env={**os.environ, "LC_ALL": "C"},
+    )
+    prefix = "GPU capacity: "
+    observations = [line.removeprefix(prefix) for line in (result.stderr or "").splitlines() if line.startswith(prefix)]
+    gpu = None
+    if observations:
+        gpu = observations[0] if len(observations) == 1 and GPU_CAPACITY.fullmatch(observations[0]) else "not confirmed"
+    return result.stdout.strip(), gpu
+
+
 def save(path, boot, state):
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps({**state, "boot": boot}))
@@ -244,7 +257,7 @@ def main():
     sampled = previous.get("sampled_run", 0)
     try:
         try:
-            status = ssh("status")
+            status, gpu = ssh_status()
         except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
             if not _status_unreachable(error):
                 raise
@@ -262,7 +275,6 @@ def main():
             print(f"{status}; decision=status-only (waiting for operator attestation)", flush=True)
             save(path, boot, decide(previous, now, observed=False)[0])
             return 0
-        gpu = match[5]
         saturated, idle = occupancy(api("runners?per_page=100"), configured, gpu=gpu)
         idle = idle and active == configured - (gpu == "stopped and unassigned")
         queued = False

@@ -70,7 +70,8 @@ egress_policy() {
     .nftables |= map(select(has("metainfo") | not)
       | select((has("rule") and (.rule.chain == "cut_out" or .rule.chain == "cut_in")) | not)
       | if has("counter") then del(.counter.packets, .counter.bytes)
-        elif has("set") and (.set.name == "denied4" or .set.name == "denied6") then del(.set.elem, .set.count)
+        elif has("set") and (.set.name == "denied4" or .set.name == "denied6" or .set.name == "retire_ipv4")
+          then del(.set.elem, .set.count)
         else . end)
     | walk(if type == "object" then del(.handle) else . end)'
 }
@@ -250,10 +251,19 @@ request() {
   local verb=$1 path=$2
   shift 2
   [[ -s $token_file ]] || fail 'place the separate per-repository minting token first'
-  local -a as_registrar=()
-  [[ -z ${WSL_CI_REG_UID:-} ]] || as_registrar=(setpriv --reuid="$WSL_CI_REG_UID" --regid="$WSL_CI_REG_UID" --clear-groups --)
+  local uid=${WSL_CI_REG_UID:-}
+  local -a as_registrar=() network=()
+  if [[ -n ${retire_api_ipv4:-} ]]; then
+    [[ $repository == "$org_actions/runners" ]] &&
+      [[ ($verb == GET && $path == '?name=wsl-render-'*) || ($verb == DELETE && $path =~ ^/[1-9][0-9]*$) ]] || return 1
+    uid=${WSL_CI_RETIRE_UID:?GPU retirement UID is missing}
+    printf 'flush set inet myparcelle_ci_wsl retire_ipv4\nadd element inet myparcelle_ci_wsl retire_ipv4 { %s }\n' "$retire_api_ipv4" |
+      nft -f - || return 1
+    network=(--ipv4 --resolve "api.github.com:443:$retire_api_ipv4")
+  fi
+  [[ -z $uid ]] || as_registrar=(setpriv --reuid="$uid" --regid="$uid" --clear-groups --)
   printf 'Authorization: Bearer %s\n' "$(<"$token_file")" |
-    "${as_registrar[@]}" curl -q --noproxy '*' --silent --show-error --connect-timeout 5 --max-time "${request_max_time:-30}" -H @- \
+    "${as_registrar[@]}" curl -q --noproxy '*' "${network[@]}" --silent --show-error --connect-timeout 5 --max-time "${request_max_time:-30}" -H @- \
       -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' \
       -H 'Content-Type: application/json' -X "$verb" "$repository$path" "$@"
 }
@@ -1317,7 +1327,7 @@ turn_off_locked() {
 # those records before the console apply can switch to a CPU-only closure.
 reconcile_gpu_before_apply() {
   [[ -n ${WSL_CI_GPU_IMAGE:-} ]] || return 0
-  local slot suffix path name request_max_time=5
+  local slot suffix path name request_max_time=5 retire_api_ipv4=''
   slot_lock
   for ((slot = 1; slot <= max_slots; slot++)); do
     for suffix in deferred current; do
@@ -1326,6 +1336,12 @@ reconcile_gpu_before_apply() {
       [[ -e $path ]] || continue
       IFS= read -r name <"$path" || fail "cannot read registration in slot $slot"
       [[ $name == wsl-render-* ]] || continue
+      if [[ -z $retire_api_ipv4 ]]; then
+        systemctl start "$prefix-egress.service" || fail 'cannot start the WSL CI egress guard'
+        retire_api_ipv4=$(timeout 5s getent ahostsv4 api.github.com |
+          awk '$2 == "STREAM" && !seen++ { print $1 }') || fail 'cannot resolve GitHub for GPU registration retirement'
+        [[ $retire_api_ipv4 =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || fail 'no IPv4 address for GPU registration retirement'
+      fi
       forget "$slot" "$suffix" || fail "GPU registration in slot $slot has not cleared; no generation was switched, retry apply"
     done
   done
@@ -1852,6 +1868,7 @@ await_gpu_proof() {
       # Only serialize the final verdict, not the wait. A stop cuts first
       # under the hold lock, so it wins if it arrived before this verdict.
       hold_lock
+      check_gpu_proof_scope "$generation" "$seq"
       exclude_activation
       check_gpu_proof_scope "$generation" "$seq"
       printf 'PASS: WebGL2 renderer: %s\n' "${proof[2]}"
@@ -1921,12 +1938,11 @@ case ${1:-} in
     # stdout line; the attestation result and the plain-words report go to
     # stderr, for the operator.
     line=$(burst_status)
+    printf '%s\n' "$line"
     gpu=
     if [[ -n ${WSL_CI_GPU_IMAGE:-} && $line == 'WSL burst on:'* && $line == *"configured slots=$max_slots" ]]; then
       gpu=$(gpu_observation "$max_slots") || gpu='not confirmed'
-      printf '%s; GPU %s\n' "$line" "$gpu"
-    else
-      printf '%s\n' "$line"
+      printf 'GPU capacity: %s\n' "$gpu" >&2
     fi
     result=$(attest_result)
     [[ -z $result ]] || printf '%s\n' "$result" >&2

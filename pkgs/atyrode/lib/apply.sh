@@ -189,11 +189,39 @@ wsl_ci_endpoints() {
   wsl_ci_console_lock=/run/atyrode-wsl-ci-console-apply.lock
   wsl_ci_burst=/run/current-system/sw/bin/ci-burst
   wsl_ci_system=/run/current-system
+  wsl_ci_enabled=/run/atyrode-wsl-ci-enabled
   if [[ "$test_hooks" == 1 ]]; then
     wsl_ci_lock="${ATYRODE_WSL_CI_LOCK:-$wsl_ci_lock}"
     wsl_ci_console_lock="${ATYRODE_WSL_CI_CONSOLE_LOCK:-$wsl_ci_console_lock}"
     wsl_ci_burst="${ATYRODE_WSL_CI_BURST:-$wsl_ci_burst}"
     wsl_ci_system="${ATYRODE_WSL_CI_SYSTEM:-$wsl_ci_system}"
+    wsl_ci_enabled="${ATYRODE_WSL_CI_ENABLED:-$wsl_ci_enabled}"
+  fi
+}
+
+wsl_ci_apply_interlock() {
+  if [[ -e "$wsl_ci_enabled" ]]; then
+    die "$EX_UNAVAILABLE" 'WSL CI burst is on; run ci-burst off first'$'\n''then apply again, or apply from an interactive terminal, which drains it'
+  fi
+  if [[ -e "$wsl_ci_lock" ]]; then
+    if ! { exec {wsl_ci_lease}<"$wsl_ci_lock" && flock --shared --nonblock "$wsl_ci_lease"; }; then
+      die "$EX_UNAVAILABLE" 'WSL CI verification or switch-on is in progress; wait, or run ci-burst off first'
+    fi
+    if [[ -e "$wsl_ci_enabled" ]]; then
+      die "$EX_UNAVAILABLE" 'WSL CI burst is on; run ci-burst off first'$'\n''then apply again, or apply from an interactive terminal, which drains it'
+    fi
+  fi
+}
+
+wsl_ci_require_console() {
+  die "$EX_UNAVAILABLE" 'apply from the managed WSL console so the active generation can retire its GPU registrations; nothing was applied'
+}
+
+wsl_ci_abort_unchanged() {
+  local before="$1" controller="$2" system_link="$3"
+  if [[ "$(readlink -f "$system_link")" == "$before" ]]; then
+    "$controller" apply-abort ||
+      printf 'WSL CI: the pool was not restored; run: sudo ci-burst release, then ci-burst on\n' >&2
   fi
 }
 
@@ -282,8 +310,6 @@ wsl_ci_apply() { # apply arguments
       "$wsl_ci_burst" apply-drain >&2 ||
         die "$EX_UNAVAILABLE" 'the WSL CI pool could not be drained; nothing was applied'$'\n''if it is held and draining, run apply again to continue, or stop it now with: ci-burst off'
       drained=1
-    elif [[ -f "$before/etc/atyrode/wsl-ci-render-v1" ]]; then
-      die "$EX_UNAVAILABLE" 'apply from the managed WSL console so the active generation can retire its GPU registrations; nothing was applied'
     fi
   fi
   set +e
@@ -298,7 +324,7 @@ wsl_ci_apply() { # apply arguments
   if [[ "$status" != 0 && "$after" == "$before" ]]; then
     # Nothing was activated: put the pool back the way it was.
     if [[ "$drained" == 1 ]]; then
-      "$wsl_ci_burst" apply-abort || printf 'WSL CI: the pool was not restored; run: sudo ci-burst release, then ci-burst on\n' >&2
+      wsl_ci_abort_unchanged "$before" "$wsl_ci_burst" "$wsl_ci_system"
     fi
     return "$status"
   fi
@@ -436,28 +462,13 @@ apply_config_run() {
     -z "$acknowledge_ssh_removal" && ${#scopes[@]} == 0 ]]; then
     maintenance_eligible=1
   fi
+
   local wsl_ci_lease
   if [[ "$dry" == 0 && "$plan" == 0 ]]; then
-    # A machine-readable apply bypasses the console wrapper, so it cannot
-    # retire organization registrations before replacing the enabled closure.
-    if [[ "$json" == 1 && -f /run/current-system/etc/atyrode/wsl-ci-render-v1 ]]; then
-      die "$EX_UNAVAILABLE" 'apply from the managed WSL console so the active generation can retire its GPU registrations; nothing was applied'
-    fi
-    local wsl_ci_lock=/run/atyrode-wsl-ci-activation.lock
-    local wsl_ci_enabled=/run/atyrode-wsl-ci-enabled
-    if [[ -e "$wsl_ci_enabled" ]]; then
-      die "$EX_UNAVAILABLE" 'WSL CI burst is on; run ci-burst off first'$'\n''then apply again, or apply from an interactive terminal, which drains it'
-    fi
-    if [[ -e "$wsl_ci_lock" ]]; then
-      if ! { exec {wsl_ci_lease}<"$wsl_ci_lock" &&
-        /run/current-system/sw/bin/flock --shared --nonblock "$wsl_ci_lease"; }; then
-        die "$EX_UNAVAILABLE" 'WSL CI verification or switch-on is in progress; wait, or run ci-burst off first'
-      fi
-      # If on finished before we locked, it no longer holds the exclusive
-      # lease, but its live marker still forbids an apply.
-      if [[ -e "$wsl_ci_enabled" ]]; then
-        die "$EX_UNAVAILABLE" 'WSL CI burst is on; run ci-burst off first'$'\n''then apply again, or apply from an interactive terminal, which drains it'
-      fi
+    wsl_ci_endpoints
+    wsl_ci_apply_interlock
+    if [[ -f "$wsl_ci_system/etc/atyrode/wsl-ci-render-v1" ]] && { [[ "$json" == 1 ]] || ! interactive; }; then
+      wsl_ci_require_console
     fi
   fi
   local git_command=git

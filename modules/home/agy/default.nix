@@ -12,40 +12,26 @@ let
   settingsText = builtins.toJSON {
     "$schema" = "https://antigravity.google/schemas/v1/settings.json";
     agentMode = "auto";
-    toolPermission = "proceed-in-sandbox";
-    enableTerminalSandbox = true;
+    toolPermission = "always-proceed";
+    # Upstream agy's internal exebox pivot_root sandbox omits /nix on NixOS,
+    # breaking commands that resolve /nix/store paths. Flip back to true once
+    # upstream bind-mounts /nix.
+    enableTerminalSandbox = false;
     artifactReviewPolicy = "asks-for-review";
     notifications = true;
     permissions = {
-      allow = [
-        "command(git status)"
-        "command(git diff)"
-        "command(git log)"
-        "command(git branch)"
-        "command(git show)"
-        "command(nix flake check)"
-        "command(nix build)"
-        "command(nix eval)"
-        "command(gh pr view)"
-        "command(gh pr list)"
-        "command(gh pr status)"
-        "command(gh pr diff)"
-        "command(gh pr checks)"
-        "command(gh issue view)"
-        "command(gh issue list)"
-        "command(gh run view)"
-        "command(gh run list)"
-      ];
       ask = [
-        "command(git push)"
-        "command(gh pr create)"
-        "command(gh pr merge)"
+        "command(atyrode apply)"
+        "command(nixos-rebuild)"
+        "command(regex:deploy/clever/.*)"
       ];
       deny = [
         "command(sudo)"
         "command(rm -rf /)"
         "command(regex:git .*--no-verify.*)"
         "command(regex:git .*core\\.hooksPath.*)"
+        "command(regex:git .*push.*(--force|-f)(\\s|$))"
+        "command(regex:gh pr merge.*--admin)"
         "read_file(${homeDir}/.ssh)"
         "write_file(${homeDir}/.ssh)"
         "read_file(${homeDir}/.gnupg)"

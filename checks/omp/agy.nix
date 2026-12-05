@@ -49,17 +49,25 @@ pkgs.runCommand "check-agy"
         exit 1
       }
 
-      jq -e '
+      jq -e --arg home "$old_home" '
         .agentMode == "auto"
-        and .toolPermission == "proceed-in-sandbox"
-        and .enableTerminalSandbox == true
+        and .toolPermission == "always-proceed"
+        and .enableTerminalSandbox == false
         and .artifactReviewPolicy == "asks-for-review"
         and .notifications == true
-        and (.permissions.allow | type == "array" and length > 0)
+        and ((.permissions | has("allow")) | not)
         and (.permissions.ask | type == "array" and length > 0)
         and (.permissions.deny | type == "array" and length > 0)
-        and ((.permissions.allow | index("command(*)")) == null)
-        and ((.permissions.allow | index("write_file(*)")) == null)
+        and (.permissions.ask | index("command(atyrode apply)") != null)
+        and (.permissions.ask | index("command(nixos-rebuild)") != null)
+        and (.permissions.ask | index("command(regex:deploy/clever/.*)") != null)
+        and (.permissions.deny | index("command(sudo)") != null)
+        and (.permissions.deny | index("command(rm -rf /)") != null)
+        and (.permissions.deny | index("command(regex:git .*--no-verify.*)") != null)
+        and (.permissions.deny | index("command(regex:git .*core\\.hooksPath.*)") != null)
+        and (.permissions.deny | index("command(regex:git .*push.*(--force|-f)(\\s|$))") != null)
+        and (.permissions.deny | index("command(regex:gh pr merge.*--admin)") != null)
+        and (.permissions.deny | index("write_file(" + $home + "/.gemini/antigravity-cli/settings.json)") != null)
       ' <(jq -r '.settingsText' <<<"$item") >/dev/null
 
       home="$TMPDIR/home-$name"
@@ -76,7 +84,7 @@ pkgs.runCommand "check-agy"
       settings="$home/.gemini/antigravity-cli/settings.json"
       test -f "$settings"
       test "$(stat -c '%a' "$settings")" = "600"
-      jq -e '.agentMode == "auto" and .toolPermission == "proceed-in-sandbox"' "$settings" >/dev/null
+      jq -e '.agentMode == "auto" and .toolPermission == "always-proceed" and .enableTerminalSandbox == false' "$settings" >/dev/null
 
       # Existing CLI-owned state survives reconciliation while drifted declared keys reset.
       jq '. + {agentMode: "", model: "custom-model", trustedWorkspaces: ["/tmp/repo"]}' "$settings" > "$settings.edit"

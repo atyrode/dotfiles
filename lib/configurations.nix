@@ -220,10 +220,16 @@ let
         ../modules/nixos/myparcelle-ci-runners.nix
         ../modules/nixos/myparcelle-dev-account.nix
         ../modules/nixos/resource-shares.nix
-        # Keep local Nix builds from contending with interactive sessions.
+        # Builds yield to interactive work but always progress: `idle` could
+        # starve the builds `atyrode apply` runs while holding its lock.
         {
-          nix.daemonCPUSchedPolicy = "idle";
-          nix.daemonIOSchedClass = "idle";
+          nix.daemonCPUSchedPolicy = "batch";
+          nix.daemonIOSchedClass = "best-effort";
+          nix.daemonIOSchedPriority = 7;
+          systemd.services.nix-daemon.serviceConfig = {
+            CPUWeight = 20;
+            IOWeight = 20;
+          };
         }
         ../modules/nixos/dev-memory.nix
         ../modules/nixos/dev-host-services.nix

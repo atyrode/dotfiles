@@ -684,6 +684,11 @@ drain, wait or print the lines above: stdout stays the plain apply's.
 Automatic attestation preserves an existing operator hold even when no
 terminal is attached.
 
+When the PC GPU render slot is enabled, apply requires the managed WSL console
+even with the pool off. The outgoing generation retires its organization
+runner registrations before switching. A rollback to a CPU-only generation
+does the same.
+
 For the first upgrade from the older controller, open the Administrator WSL
 console. If the pool is on, run `sudo ci-burst off --hold` once; if it is
 already held off, leave the hold in place. Run `atyrode apply wsl` (or

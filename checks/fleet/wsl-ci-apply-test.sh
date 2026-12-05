@@ -2,9 +2,11 @@
 # Drives the one-step WSL CI apply (wsl_ci_apply in pkgs/atyrode/lib/apply.sh)
 # with a fake ci-burst, systemctl and inner apply: the order of its steps, and
 # what it prints and does when the apply or the attestation does not go well.
-# Usage: wsl-ci-apply-test.sh APPLY_SH
+# Usage: wsl-ci-apply-test.sh APPLY_SH CLEAN_SH GPU_CONSOLE_SH GPU_SET_TOKEN_SH GPU_APPLY_SH
 set -euo pipefail
 apply_lib=$1
+clean_lib=$2
+gpu_console=$3 gpu_set_token=$4 gpu_apply=$5
 root=$(mktemp -d)
 trap 'rm -rf -- "$root"' EXIT
 
@@ -71,6 +73,7 @@ run() {
   env "${settings[@]}" ROOT="$root" APPLY_LIB="$apply_lib" ATYRODE_WSL_CI_LOCK="$root/lock" \
     ATYRODE_WSL_CI_CONSOLE_LOCK="$root/console-lock" \
     ATYRODE_WSL_CI_BURST="$root/ci-burst" ATYRODE_WSL_CI_SYSTEM="$root/current" \
+    ATYRODE_WSL_CI_ENABLED="$root/enabled" \
     ATYRODE_SYSTEMCTL="$root/systemctl" ATYRODE_WSL_CI_ATTEST_SETTLE=0 \
     bash -euo pipefail -c '
       test_hooks=1 apply_job_worker=0 EX_UNAVAILABLE=69
@@ -80,6 +83,11 @@ run() {
       sleep() { :; }
       source "$APPLY_LIB"
       apply_config_run() {
+        if [[ -f "$ATYRODE_WSL_CI_SYSTEM/etc/atyrode/wsl-ci-render-v1" ]]; then
+          wsl_ci_endpoints
+          wsl_ci_apply_interlock
+          if ! interactive; then wsl_ci_require_console; fi
+        fi
         echo "inner apply $* env=${ATYRODE_WSL_CI_APPLY:-unset}" >>"$ROOT/calls"
         if [[ ${FAKE_LEGACY:-0} == 1 ]]; then
           # The old launcher remains alive with its shared lease while the
@@ -96,6 +104,10 @@ run() {
       if [[ ${FAKE_CONCURRENT:-0} == 1 ]]; then
         exec 6<"$ATYRODE_WSL_CI_CONSOLE_LOCK"
         flock -xn 6
+      fi
+      if [[ ${FAKE_VERIFY:-0} == 1 ]]; then
+        exec 7<"$ROOT/lock"
+        flock -xn 7
       fi
       apply_config "$@"
     ' wsl-apply "$@" >"$root/out" 2>&1 </dev/null || status=$?
@@ -114,6 +126,26 @@ echo 'PASS: on a terminal it drains, applies, waits for the attestation and ends
 status=$(run FAKE_TTY=no FAKE_RESULT="$pass" -- wsl --ref abc123)
 { [[ $status == 0 && $(calls) == 'inner apply wsl --ref abc123 env=1|' && $(last) == "$pass" ]]; } || die 'no terminal'
 echo 'PASS: without a terminal it never drains, and still reports the attestation'
+
+touch "$root/modern/etc/atyrode/wsl-ci-render-v1"
+status=$(run FAKE_TTY=no -- wsl --ref abc123)
+if [[ $status != 69 || -n $(calls) ]] || ! grep -q 'retire its GPU registrations' "$root/out"; then
+  die 'a headless apply could strand organization registrations'
+fi
+status=$(run FAKE_TTY=no FAKE_VERIFY=1 -- wsl --ref abc123)
+if [[ $status != 69 ]] || ! grep -q 'WSL CI verification or switch-on is in progress' "$root/out"; then
+  die 'enabled GPU generation masked the verification lease'
+fi
+touch "$root/enabled"
+status=$(run FAKE_TTY=no -- wsl --ref abc123)
+if [[ $status != 69 ]] || ! grep -q 'WSL CI burst is on; run ci-burst off first' "$root/out"; then
+  die 'enabled GPU generation masked the pool-on interlock'
+fi
+rm -f -- "$root/enabled"
+status=$(run FAKE_RESULT="$pass" -- wsl --ref abc123)
+[[ $status == 0 && $(calls) == 'ci-burst apply-drain|inner apply wsl --ref abc123 env=1|' ]] ||
+  die 'the console cannot drain the active GPU generation before switching'
+rm -f -- "$root/modern/etc/atyrode/wsl-ci-render-v1"
 
 for argument in --dry-run --plan --preview-json --json --help; do
   status=$(run -- wsl "$argument")
@@ -177,3 +209,119 @@ status=$(run FAKE_CONCURRENT=1 -- wsl)
 { [[ $status == 69 && -z $(calls) ]] && grep -q 'another WSL CI apply is active' "$root/out"; } ||
   die 'competing apply reached the drain or abort'
 echo 'PASS: a competing terminal apply is refused before it touches the winning apply drain'
+
+# A failed profile switch does not activate anything. The outgoing
+# controller must get its abort before the CLI reports the failure.
+# shellcheck disable=SC2034,SC2329 # The sourced rollback reads these fixtures.
+(
+  mkdir -p "$root/gpu/etc/atyrode" "$root/gpu/sw/bin" "$root/cpu/bin"
+  touch "$root/gpu/etc/atyrode/wsl-ci-render-v1"
+  cp "$root/ci-burst" "$root/gpu/sw/bin/ci-burst"
+  printf '#!%s\nexit 1\n' "$(command -v bash)" >"$root/cpu/bin/switch-to-configuration"
+  chmod +x "$root/cpu/bin/switch-to-configuration"
+  ln -sfn "$root/gpu" "$root/current"
+  ln -sfn "$root/gpu" "$root/profile"
+  ln -sfn "$root/cpu" "$root/profile-1-link"
+  : >"$root/calls"
+  export ROOT=$root
+  # shellcheck disable=SC1090
+  source "$apply_lib"
+  # shellcheck disable=SC1090
+  source "$clean_lib"
+  test_hooks=1 EX_SOFTWARE=70
+  resolve_host() { echo wsl; }
+  host_json() { echo '{"activation":"nixos-wsl"}'; }
+  gen_profile() { printf '%s\n' "$root/profile"; }
+  nix_env() { printf '1\n2 (current)\n'; }
+  activation_lock() { :; }
+  actual_user() { echo fixture; }
+  effective_uid() { echo 0; }
+  current_system_link() { printf '%s\n' "$root/current"; }
+  current_generation() { readlink -f "$(current_system_link)"; }
+  disruption_analyze() { echo '{}'; }
+  disruption_render() { :; }
+  disruption_enforce() { :; }
+  nix-env() { return 1; }
+  run_visible() { "$@"; }
+  die() {
+    printf '%s\n' "$2" >&2
+    exit "$1"
+  }
+  status=0
+  (cmd_rollback wsl --to 1 --yes) >"$root/rollback.out" 2>&1 || status=$?
+  if [[ $status != 70 || $(calls) != 'ci-burst apply-drain|ci-burst apply-abort|' ]]; then
+    cat "$root/rollback.out" >&2
+    exit 1
+  fi
+)
+echo 'PASS: rollback aborts a drain if selecting the target generation fails'
+
+# Exercise both actual entry points under a PTY. Stop at checkout
+# inspection (sitting 1) or PR lookup (sitting 2); never use GitHub or Clan.
+mkdir -p "$root/gpu-console/bin"
+cp "$gpu_console" "$root/gpu-console/myparcelle-ci-wsl-gpu-console.sh"
+cp "$gpu_set_token" "$root/gpu-console/set-token.sh"
+cp "$gpu_apply" "$root/gpu-console/apply.sh"
+{
+  printf '#!%s\n' "$(command -v bash)"
+  cat <<'EOF'
+case ${0##*/} in
+  powershell.exe)
+    if [[ $fixture_elevated == yes ]]; then exit 0; else exit 1; fi
+    ;;
+  git)
+    if [[ ${*: -1} == --show-toplevel ]]; then
+      printf '%s\n' "$fixture_console"
+    else
+      printf '%s\n' 'reached checkout inspection' >&2
+      exit 42
+    fi
+    ;;
+  gh) printf '%s\n' 'reached PR lookup' >&2; exit 43 ;;
+esac
+EOF
+} >"$root/gpu-console/bin/powershell.exe"
+chmod +x "$root/gpu-console/bin/powershell.exe"
+ln -s powershell.exe "$root/gpu-console/bin/git"
+ln -s powershell.exe "$root/gpu-console/bin/gh"
+expect_console() {
+  local expected=$1 message=$2 sitting=$3 elevation=$4 status=0
+  shift 4
+  env -i PATH="$root/gpu-console/bin:$PATH" SHELL="$(command -v bash)" \
+    WSL_DISTRO_NAME=atyrode-nixos WSL_INTEROP=fixture fixture_console="$root/gpu-console" \
+    fixture_elevated="$elevation" "$@" \
+    script -qec "bash '$root/gpu-console/$sitting.sh'" /dev/null >"$root/out" 2>&1 </dev/null || status=$?
+  if [[ $status != "$expected" ]] || ! grep -Fq "$message" "$root/out"; then
+    die "$sitting ($elevation, $*): expected exit $expected and $message, got $status"
+  fi
+}
+expect_console 42 'reached checkout inspection' set-token no
+expect_console 1 'Windows Terminal as Administrator' apply no
+expect_console 43 'reached PR lookup' apply yes
+for sitting in set-token apply; do
+  for outside in WSL_DISTRO_NAME=Ubuntu SSH_CONNECTION=fixture CI=true ATYRODE_AGENT_SESSION=fixture OMP_SESSION_ID=fixture; do
+    expect_console 1 'not SSH, CI or an agent' "$sitting" yes "$outside"
+  done
+done
+echo 'PASS: sitting 1 accepts a normal managed WSL terminal; sitting 2 still requires elevation'
+
+# Run the actual token prompt function under a PTY like the prepared Nix
+# shell, without a remote, a credential, or a dependence on the host mount.
+{
+  printf '%s\n' 'set -euo pipefail' 'clan() { [[ $* == "vars set --help" ]]; }'
+  sed -n '/^require_token_tmpfs() {/,/^}/p; /^prompt_and_encrypt() {/,/^}/p' "$gpu_set_token"
+  printf '%s\n' 'prompt_and_encrypt'
+} >"$root/gpu-console/token-tmpfs.sh"
+{
+  printf '#!%s\n' "$(command -v bash)"
+  cat <<'EOF'
+[[ $* == '-n -o FSTYPE --target /dev/shm' ]] || exit 44
+printf '%s\n' "$fixture_fstype"
+EOF
+} >"$root/gpu-console/bin/findmnt"
+chmod +x "$root/gpu-console/bin/findmnt"
+expect_console 1 'A writable /dev/shm tmpfs is required' token-tmpfs no fixture_fstype=ext4 TMPDIR="$root"
+if grep -Fq 'Paste the fine-grained token:' "$root/out"; then
+  die 'sitting 1 prompted for the token without tmpfs'
+fi
+echo 'PASS: sitting 1 refuses to prompt for the token on disk-backed /dev/shm'

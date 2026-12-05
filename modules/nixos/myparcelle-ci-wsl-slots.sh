@@ -4,7 +4,13 @@
 # shellcheck disable=SC2154 # Globals are assigned by the controller.
 
 slot_unit() { printf '%s-slot@%s.service' "$prefix" "$1"; }
-engine_unit() { printf '%s-engine@%s.service' "$prefix" "$1"; }
+engine_unit() {
+  if [[ -f $runtime/gpu-engine-$1 ]]; then
+    printf '%s-engine-gpu@%s.service' "$prefix" "$1"
+  else
+    printf '%s-engine@%s.service' "$prefix" "$1"
+  fi
+}
 slice_unit() { printf '%s-slice@%s.service' "$prefix" "$1"; }
 stop_engine() { systemctl stop "$(engine_unit "$1")" "$(slice_unit "$1")"; }
 
@@ -48,6 +54,7 @@ storage_clean() {
 finish_engine_stop() {
   local slot=$1 rc=0
   engine_teardown "$slot" || fail "slot $slot teardown unconfirmed; retry off"
+  if [[ -f $runtime/gpu-engine-$slot ]]; then clear_gpu_slot "$slot" || fail "could not clear GPU slot $slot; retry off"; fi
   storage_clean "$slot" || rc=$?
   case $rc in
     0) return 0 ;;
@@ -111,7 +118,7 @@ as_fetcher() {
 # Clan var myparcelle-ci-ghcr-read; root turns it into a containers auth file in
 # the fetch share (0600, the fetch UID's own directory, removed with the share
 # after the fetch). The token is never an argument, an environment value or output.
-credential_help='create a classic GitHub token with ONLY read:packages (it must be able to read ghcr.io/tyrode-dev/myparcelle-ci-warm), then on the operator device run: clan vars generate wsl --generator myparcelle-ci-ghcr-read --regenerate, publish the encrypted var, apply, and run: sudo ci-burst warm (docs/hosts.md, Warm set credential)'
+credential_help='provide the existing WSL classic GitHub token with ONLY read:packages for the pinned private warm and render images (see docs/hosts.md, Warm set credential)'
 
 # The credential is never addressable by path while skopeo runs. Root writes the
 # auth file into a root-only (0700) directory of this fetch (a.<pid>.<random>, on
@@ -141,7 +148,7 @@ remove_dead_auth_dirs() {
 open_credential() {
   local registry=${1%%/*} file
   if [[ -z ${WSL_CI_REGISTRY_TOKEN_FILE:-} || ! -s $WSL_CI_REGISTRY_TOKEN_FILE ]]; then
-    printf 'ci-burst: the private warm image needs a read-only registry credential and none is installed: %s\n' "$credential_help" >&2
+    printf 'ci-burst: this pinned image needs a read-only registry credential and none is installed: %s\n' "$credential_help" >&2
     return 1
   fi
   install -d -m 0700 "$auth_parent"
@@ -176,6 +183,9 @@ fetch_attempt() {
     return 1
   }
   platform=$(python3 "$WSL_CI_IMAGES" platform "$work/top" "$pin") || return 2
+  # Preserve the pin as the policy identity when a render index selects its
+  # amd64 instance. The archive verifier still checks that instance's digest.
+  if [[ $repository@$pin == "${WSL_CI_GPU_IMAGE:-}" ]]; then platform=$pin; fi
   # One layer at a time keeps the one-time fetch to a single connection;
   # the host bandwidth guard bounds its rate.
   as_fetcher "$share" timeout --foreground -k 30s 20m skopeo --policy "$WSL_CI_SKOPEO_POLICY" copy --quiet "${copy_auth[@]}" \
@@ -204,7 +214,8 @@ fetch_image_body() {
   remove_dead_auth_dirs
   work=$(mktemp -d "${archive_root:-$images_root}/.fetch.XXXXXX")
   share=$(fetch_share)
-  if [[ -n ${WSL_CI_AUTH_REPOSITORY:-} && $repository == "$WSL_CI_AUTH_REPOSITORY" ]]; then
+  if [[ (-n ${WSL_CI_AUTH_REPOSITORY:-} && $repository == "$WSL_CI_AUTH_REPOSITORY") ||
+    (-n ${WSL_CI_GPU_IMAGE:-} && $reference == "$WSL_CI_GPU_IMAGE") ]]; then
     open_credential "$repository" || {
       rm -rf -- "$work" "$share"
       exit 1
@@ -267,6 +278,7 @@ ensure_images() {
   exec {lock}>"$images_root/.lock"
   flock "$lock"
   keep=" ${runner_image#*@sha256:} ${dind_image#*@sha256:} "
+  if [[ -n ${WSL_CI_GPU_IMAGE:-} ]]; then keep+="${WSL_CI_GPU_IMAGE#*@sha256:} "; fi
   for entry in "$images_root"/* "$images_root"/.fetch.*; do
     [[ -e $entry ]] || continue
     name=${entry##*/}
@@ -296,6 +308,15 @@ ensure_images() {
     fi
     if [[ $entry == "$runner_image" ]]; then runner_image_identity=$identity; else dind_image_identity=$identity; fi
   done
+  # A broken optional image must not invalidate the CPU pool's attestation.
+  if [[ $mode == fetch && -n ${WSL_CI_GPU_IMAGE:-} ]]; then
+    entry=$WSL_CI_GPU_IMAGE
+    archive=$(image_archive "${entry#*@}")
+    if ! python3 "$WSL_CI_IMAGES" verify "$archive" "${entry#*@}" >/dev/null 2>&1; then
+      rm -rf -- "$archive"
+      (fetch_image "$entry") || stamp "GPU attestation: image fetch failed; GPU slot will not register"
+    fi
+  fi
   flock -u "$lock"
   exec {lock}>&-
 }
@@ -348,6 +369,13 @@ start_engine() {
         dind_id=$(inspect_image "$dind_image_identity" slot_docker "$slot")
       fi
       outer_ids=("$runner_id" "$dind_id")
+      if [[ -f $runtime/gpu-engine-$slot ]]; then
+        local pin=${WSL_CI_GPU_IMAGE#*@} identity
+        identity=$(python3 "$WSL_CI_IMAGES" verify "$(image_archive "$pin")" "$pin") ||
+          exit "$images_unusable_status"
+        gpu_id=$(load_image "$pin" "$identity" slot_docker "$slot")
+        outer_ids+=("$gpu_id")
+      fi
       warm_bun_cache=no
       if [[ $slot != template && -n ${WSL_CI_WARM_IMAGE:-} && -n ${warm_identity[$WSL_CI_WARM_IMAGE]:-} ]]; then
         warm_id=$(inspect_image "${warm_identity[$WSL_CI_WARM_IMAGE]}" slot_docker "$slot")
@@ -620,6 +648,92 @@ warm_load() {
       stamp "WARM: slot $slot has $name"
     fi
   done
+}
+
+# Bind only the D3D12 loader and NVIDIA's userspace driver, at the paths the
+# loader uses. Keep both a library alias and its resolved WSL target when
+# they differ; never expose a driver-store directory wholesale.
+prepare_gpu_libraries() {
+  local source target path root=$runtime/gpu-libs driver=no
+  local -a sources=(
+    /usr/lib/wsl/lib/libd3d12.so
+    /usr/lib/wsl/lib/libd3d12core.so
+    /usr/lib/wsl/lib/libdxcore.so
+  )
+  for path in /usr/lib/wsl/{lib,drivers/nv*.inf_amd64_*}/{libnvwgf2umx,libnvidia-gpucomp}.so; do
+    if [[ -f $path ]]; then
+      sources+=("$path")
+      if [[ ${path##*/} == libnvwgf2umx.so ]]; then driver=yes; fi
+    fi
+  done
+  [[ $driver == yes && ! -e $root ]] || return 1
+  install -d -m 0755 "$root" || return 1
+  mount --bind "$root" "$root" && mount --make-private "$root" || return 1
+  for source in "${sources[@]}"; do
+    target=$(realpath -e -- "$source") || return 1
+    [[ -f $target && $target == /usr/lib/wsl/@(lib|drivers)/* ]] || return 1
+    for path in "$source" "$target"; do
+      path=$root/${path#/usr/lib/wsl/}
+      [[ ! -e $path ]] || continue
+      install -d -m 0755 "${path%/*}" && touch "$path" &&
+        mount --bind "$target" "$path" && mount -o remount,bind,ro "$path" || return 1
+    done
+  done
+}
+
+clear_gpu_slot() {
+  local slot=$1 root=$runtime/gpu-libs
+  if mountpoint --quiet "$root"; then umount --recursive "$root" || return 1; fi
+  rm -rf -- "$root" || return 1
+  rm -f -- "$runtime/gpu-engine-$slot" "$runtime/gpu-proof-$slot"
+}
+
+gpu_driver_files() {
+  local file root=$runtime/gpu-libs
+  for file in "$root"/{lib/*,drivers/*/*}; do
+    [[ ! -f $file ]] || printf '/usr/lib/wsl/%s\n' "${file#"$root"/}"
+  done
+}
+
+# PID 1 starts as the job UID and waits without credentials. Only the host
+# can supply JIT, over stdin, after the probe in this same container passes.
+start_gpu_runner() {
+  local slot=$1 container file
+  shift
+  local -a mounts=()
+  for file; do mounts+=(--mount "type=bind,src=$file,dst=$file,readonly"); done
+  # shellcheck disable=SC2016 # Expanded inside the runner container.
+  container=$(slot_docker "$slot" create --name runner --user 1001:1001 \
+    --cap-drop ALL --security-opt no-new-privileges --security-opt "seccomp=$WSL_CI_GPU_SECCOMP" \
+    --mount type=bind,src=/dev/dxg,dst=/dev/dxg,readonly \
+    --mount "type=bind,src=$WSL_CI_GPU_PROBE,dst=/run/pc-gpu-attest,readonly" \
+    "${mounts[@]}" --env MYPARCELLE_RENDER_GPU=1 --env GATE_CORES=3 \
+    --entrypoint /bin/bash --pull never "$gpu_id" -ec '
+      umask 077
+      mkfifo /tmp/pc-gpu-jit
+      IFS= read -r ACTIONS_RUNNER_INPUT_JITCONFIG </tmp/pc-gpu-jit
+      rm /tmp/pc-gpu-jit
+      export ACTIONS_RUNNER_INPUT_JITCONFIG
+      exec /home/runner/run.sh
+    ') || return 1
+  [[ $container =~ ^[a-f0-9]{64}$ ]] || return 1
+  slot_docker "$slot" start "$container" >/dev/null || return 1
+  printf '%s\n' "$container"
+}
+
+probe_gpu_runner() {
+  local slot=$1 container=$2 renderer
+  shift 2
+  # Do not collect diagnostics or unbounded output from the browser.
+  renderer=$(slot_docker "$slot" exec "$container" /bin/bash /run/pc-gpu-attest "$@" 2>/dev/null | LC_ALL=C head -c 513) ||
+    return 1
+  [[ ${#renderer} -le 512 && $renderer =~ ^[[:print:]]+$ ]] || return 1
+  printf '%s\n' "$renderer"
+}
+
+admit_gpu_runner() {
+  # shellcheck disable=SC2016 # Expanded inside the runner container.
+  slot_docker "$1" exec -i "$2" /bin/bash -ec 'cat >/tmp/pc-gpu-jit'
 }
 
 # Usage: start_runner SLOT ENTRYPOINT [ARG...]: create the runner container,

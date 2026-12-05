@@ -1,4 +1,9 @@
-{ pkgs, wslConfig }:
+{
+  pkgs,
+  wslConfig,
+  wslCpuConfig,
+  wslGpuConfig,
+}:
 let
   privateFixture = wslAddress.cutoverFixture.lan4;
   wslAddress = import ../../fleet/machines/wsl/address.nix;
@@ -12,9 +17,15 @@ let
     ]
     ++ wslAddress.blockedAdditionalIPv4
   );
-  manager = pkgs.lib.findFirst (
-    p: pkgs.lib.getName p == "ci-burst"
-  ) (throw "ci-burst is missing from the WSL system packages") wslConfig.environment.systemPackages;
+  managerFor =
+    config:
+    pkgs.lib.findFirst (
+      p: pkgs.lib.getName p == "ci-burst"
+    ) (throw "ci-burst is missing from the WSL system packages") config.environment.systemPackages;
+  manager = managerFor wslConfig;
+  gpuManager = managerFor wslGpuConfig;
+  renderPin = wslConfig.services.myparcelle-ci-wsl.gpuRunnerImage;
+  gpuFixturePin = wslGpuConfig.services.myparcelle-ci-wsl.gpuRunnerImage;
   probe = ../../modules/nixos/myparcelle-ci-wsl-probe.sh;
   canary = ../../modules/nixos/myparcelle-ci-wsl-canary.py;
   budget = import ../../modules/nixos/myparcelle-ci-wsl-budget.nix wslConfig.services.myparcelle-ci-wsl.attestBudget;
@@ -26,8 +37,14 @@ let
   ++ images.serviceImages
   ++ pkgs.lib.optional (images.warmImage != null) images.warmImage;
   repositories = pkgs.lib.unique (map (images.repositoryOf pkgs.lib) pinned);
+  scopes =
+    pin:
+    builtins.toJSON (
+      builtins.sort builtins.lessThan (repositories ++ pkgs.lib.optional (pin != null) pin)
+    );
   autoService = wslConfig.systemd.services."myparcelle-ci-wsl-attest-auto";
   autoPath = wslConfig.systemd.paths."myparcelle-ci-wsl-attest-auto";
+  egressFor = config: config.systemd.services.myparcelle-ci-wsl-egress.serviceConfig.ExecStart;
   capBytes = wslConfig.services.myparcelle-ci-wsl.bandwidthMbit * 125000;
   upBytes = wslConfig.services.myparcelle-ci-wsl.uploadMbit * 125000;
 in
@@ -142,6 +159,23 @@ pkgs.runCommand "check-wsl-ci-attest"
     grep -Fx 'export WSL_CI_ATTEST_PROBE_SECONDS=${toString budget.probeSeconds}' "$cli"
     echo 'PASS: orchestrator budget ${toString budget.orchestratorSeconds}s < probe ${toString budget.probeSeconds}s < listeners ${toString budget.listenerSeconds}s < kill ${toString budget.nativeKillSeconds}s'
 
+    # DriverStore is 9p even after binding one approved file. No other
+    # 9p mount, or writable bind of the approved file, is permitted.
+    (
+      source <(sed -n '/^check_gpu_mounts() {/,/^}/p' ${../../modules/nixos/myparcelle-ci-wsl-gpu-probe.sh})
+      driver=/usr/lib/wsl/drivers/nv_disp.inf_amd64_a/libnvwgf2umx.so
+      cat > mountinfo <<EOF
+    21 20 0:9 /dxg /dev/dxg ro,nosuid - devtmpfs udev rw
+    22 20 0:10 /nv_disp.inf_amd64_a/libnvwgf2umx.so $driver ro,relatime - 9p drivers rw,aname=drvfs
+    EOF
+      check_gpu_mounts "$driver" < mountinfo
+      if { cat mountinfo; echo '23 20 0:10 / /mnt/c ro,relatime - 9p C: rw,aname=drvfs'; } |
+        check_gpu_mounts "$driver"; then exit 1; fi
+      if sed 's/ro,relatime/rw,relatime/' mountinfo | check_gpu_mounts "$driver"; then exit 1; fi
+      if check_gpu_mounts < mountinfo; then exit 1; fi
+      echo 'PASS: only the exact approved read-only DriverStore bind may use 9p'
+    )
+
     # Every orchestrator failure branch, resumption and archive tampering, on
     # the installed manager's PATH only, so a missing runtime tool fails here.
     (
@@ -157,7 +191,10 @@ pkgs.runCommand "check-wsl-ci-attest"
       ${../../modules/nixos/myparcelle-ci-wsl-hold.sh} ${../../modules/nixos/myparcelle-ci-wsl-engine-stop.py} \
       ${../../modules/nixos/myparcelle-ci-wsl-slots.sh} ${../../modules/nixos/myparcelle-ci-wsl-slot-report.sh} \
       ${../../modules/nixos/myparcelle-ci-wsl-report.sh} ${../../modules/nixos/myparcelle-ci-wsl-auto.sh}
-    bash ${./wsl-ci-apply-test.sh} ${../../pkgs/atyrode/lib/apply.sh}
+    bash ${./wsl-ci-apply-test.sh} ${../../pkgs/atyrode/lib/apply.sh} ${../../pkgs/atyrode/lib/clean.sh} \
+      ${../../modules/nixos/myparcelle-ci-wsl-gpu-console.sh} \
+      ${../../modules/nixos/myparcelle-ci-wsl-gpu-set-token.sh} \
+      ${../../modules/nixos/myparcelle-ci-wsl-gpu-apply.sh}
     # The plain-words status report and the daily traffic ledger.
     (
       PATH=/nonexistent
@@ -215,28 +252,33 @@ pkgs.runCommand "check-wsl-ci-attest"
     test ! -e act-run/attest-wake
     test -s act/attest-pending
     echo 'PASS: only an applied switch requests the post-apply attestation; its unit never blocks the switch'
-    # One shared download ceiling and one shared upload ceiling for the engine
-    # UID (every slot) and the fetch UID, each counted before and after.
-    # The egress script calls flock (the cut state's lock): its PATH must carry it.
-    egress=${wslConfig.systemd.services.myparcelle-ci-wsl-egress.serviceConfig.ExecStart}
-    grep -E '^export PATH=.*util-linux' "$egress"
-    rules=$(grep -o '/nix/store/[a-z0-9]*-myparcelle-ci-wsl-egress.nft' ${wslConfig.systemd.services.myparcelle-ci-wsl-egress.serviceConfig.ExecStart})
-    grep -Fx 'add limit inet myparcelle_ci_wsl bandwidth_down { rate over ${toString capBytes} bytes/second burst ${toString (capBytes / 4)} bytes }' "$rules"
-    grep -Fx 'add limit inet myparcelle_ci_wsl bandwidth_up { rate over ${toString upBytes} bytes/second burst ${toString (upBytes / 4)} bytes }' "$rules"
-    grep -Fx 'add rule inet myparcelle_ci_wsl output meta skuid { 941, 942, 943 } ct mark set ct mark or 0x00100000' "$rules"
-    grep -Fx 'add rule inet myparcelle_ci_wsl output ct mark and 0x00100000 == 0x00100000 limit name "bandwidth_up" counter name pool_up_dropped drop' "$rules"
-    grep -Fx 'add rule inet myparcelle_ci_wsl output ct mark and 0x00100000 == 0x00100000 counter name pool_up' "$rules"
-    grep -Fx 'add rule inet myparcelle_ci_wsl input ct mark and 0x00100000 == 0x00100000 limit name "bandwidth_down" counter name pool_down_dropped drop' "$rules"
-    grep -Fx 'add rule inet myparcelle_ci_wsl input ct mark and 0x00100000 == 0x00100000 counter name pool_down' "$rules"
-    # The delivered counter comes after the dropping rule, so it never counts a dropped packet.
-    test "$(grep -n 'limit name "bandwidth_up" counter name pool_up_dropped drop' "$rules" | cut -d: -f1)" -lt "$(grep -n 'counter name pool_up$' "$rules" | cut -d: -f1)"
-    test "$(grep -n 'limit name "bandwidth_down" counter name pool_down_dropped drop' "$rules" | cut -d: -f1)" -lt "$(grep -n 'counter name pool_down$' "$rules" | cut -d: -f1)"
+    # Evaluate both egress variants independently of the real fleet pin.
+    # A shared up/down ceiling covers the engine, fetch and registrar, plus the
+    # narrowly allowed retirement traffic when GPU support is enabled.
+    check_egress() {
+      local egress=$1 mark=$2 blocked_uids=$3 rules
+      # The egress script calls flock (the cut state's lock).
+      grep -E '^export PATH=.*util-linux' "$egress"
+      rules=$(grep -o '/nix/store/[a-z0-9]*-myparcelle-ci-wsl-egress.nft' "$egress")
+      grep -Fx 'add limit inet myparcelle_ci_wsl bandwidth_down { rate over ${toString capBytes} bytes/second burst ${toString (capBytes / 4)} bytes }' "$rules"
+      grep -Fx 'add limit inet myparcelle_ci_wsl bandwidth_up { rate over ${toString upBytes} bytes/second burst ${toString (upBytes / 4)} bytes }' "$rules"
+      grep -Fx 'add rule inet myparcelle_ci_wsl output meta skuid { 941, 942, 943 } ct mark set ct mark or 0x00100000' "$rules"
+      grep -Fx "add rule inet myparcelle_ci_wsl output ct mark $mark limit name \"bandwidth_up\" counter name pool_up_dropped drop" "$rules"
+      grep -Fx "add rule inet myparcelle_ci_wsl output ct mark $mark counter name pool_up" "$rules"
+      grep -Fx "add rule inet myparcelle_ci_wsl input ct mark $mark limit name \"bandwidth_down\" counter name pool_down_dropped drop" "$rules"
+      grep -Fx "add rule inet myparcelle_ci_wsl input ct mark $mark counter name pool_down" "$rules"
+      # The delivered counter comes after the drop rule, so it never counts a dropped packet.
+      test "$(grep -n 'limit name "bandwidth_up" counter name pool_up_dropped drop' "$rules" | cut -d: -f1)" -lt "$(grep -n 'counter name pool_up$' "$rules" | cut -d: -f1)"
+      test "$(grep -n 'limit name "bandwidth_down" counter name pool_down_dropped drop' "$rules" | cut -d: -f1)" -lt "$(grep -n 'counter name pool_down$' "$rules" | cut -d: -f1)"
+      # The unprivileged fetch gets the same destination denies as a slot.
+      grep -Fx 'add rule inet myparcelle_ci_wsl output meta skuid { 941, 942, 943 } meta nfproto ipv6 goto deny' "$rules"
+      grep -Fx "add rule inet myparcelle_ci_wsl output meta skuid { $blocked_uids } ip daddr { ${deniedIPv4} } goto deny" "$rules"
+    }
+    check_egress ${egressFor wslCpuConfig} 'and 0x00100000 == 0x00100000' '941, 942, 943'
+    check_egress ${egressFor wslGpuConfig} 'and 0x00300000 != 0' '941, 942, 943, 944'
     grep -Fx 'export WSL_CI_FETCH_UID=942' "$cli"
     grep -Fx 'export WSL_CI_REG_UID=943' "$cli"
-    echo 'PASS: one ${toString wslConfig.services.myparcelle-ci-wsl.bandwidthMbit} Mbit/s download and one ${toString wslConfig.services.myparcelle-ci-wsl.uploadMbit} Mbit/s upload ceiling cover every slot and the fetch'
-    # The unprivileged fetch gets the same destination denies as a slot.
-    grep -Fx 'add rule inet myparcelle_ci_wsl output meta skuid { 941, 942, 943 } meta nfproto ipv6 goto deny' "$rules"
-    grep -Fx 'add rule inet myparcelle_ci_wsl output meta skuid { 941, 942, 943 } ip daddr { ${deniedIPv4} } goto deny' "$rules"
+    echo 'PASS: shared download and upload ceilings and destination denies cover both CPU-only and GPU-enabled egress'
     # A missing archive at template preparation is not a transient job error.
     test ${
       wslConfig.systemd.services."myparcelle-ci-wsl-slot@".serviceConfig.RestartPreventExitStatus
@@ -254,9 +296,10 @@ pkgs.runCommand "check-wsl-ci-attest"
     )
     # The authenticated pull of the private warm image, against a real
     # authenticated registry on loopback with the real skopeo.
+    gpu_policy=$(awk -F= '$1 == "export WSL_CI_SKOPEO_POLICY" { print $2 }' ${pkgs.lib.getExe gpuManager})
     bash ${./wsl-ci-auth-test.sh} ${../../modules/nixos/myparcelle-ci-wsl-slots.sh} \
       ${../../modules/nixos/myparcelle-ci-wsl-images.py} ${pkgs.lib.getExe pkgs.distribution} \
-      ${pkgs.apacheHttpd}/bin/htpasswd ${pkgs.lib.getExe pkgs.skopeo}
+      ${pkgs.apacheHttpd}/bin/htpasswd ${pkgs.lib.getExe pkgs.skopeo} "$gpu_policy" ${gpuFixturePin}
     # Preparing a cold warm set with the pool off: the controller's own admission
     # functions against the same authenticated registry and the real skopeo.
     bash ${./wsl-ci-warm-admission-test.sh} ${../../modules/nixos/myparcelle-ci-wsl-control.sh} \
@@ -272,14 +315,22 @@ pkgs.runCommand "check-wsl-ci-attest"
       python3 ${../../modules/nixos/myparcelle-ci-wsl-images.py} tag "$image" >/dev/null
     done
     test ${wslConfig.systemd.services."myparcelle-ci-wsl-warm".serviceConfig.Type} = oneshot
-    # The skopeo policy admits exactly the repositories of the pinned images,
-    # as the verifier normalizes them.
+    # Check every scope, including the absence of a render repository-wide
+    # rule when a digest is pinned. The pull test exercises the real policy.
     policy=$(awk -F= '$1 == "export WSL_CI_SKOPEO_POLICY" { print $2 }' "$cli")
-    for image in ${pkgs.lib.escapeShellArgs pinned}; do
-      repository=$(python3 ${../../modules/nixos/myparcelle-ci-wsl-images.py} reference "$image" | cut -d ' ' -f 1)
-      grep -Fq "\"$repository\"" "$policy"
+    for pair in canonical enabled; do
+      if [[ $pair == canonical ]]; then
+        path=$policy
+        expected=${pkgs.lib.escapeShellArg (scopes renderPin)}
+      else
+        path=$gpu_policy
+        expected=${pkgs.lib.escapeShellArg (scopes gpuFixturePin)}
+      fi
+      jq -e --argjson expected "$expected" '
+        .default == [{type:"reject"}] and (.transports.docker | keys == $expected and
+          all(.[]; . == [{type:"insecureAcceptAnything"}]))
+      ' "$path" >/dev/null
     done
-    test "$(grep -o '"insecureAcceptAnything"' "$policy" | wc -l)" = ${toString (builtins.length repositories)}
 
     LAST_SLOT_SECONDS=$((${toString budget.probeSeconds} + 45)) LIFETIME_SECONDS=${toString budget.listenerSeconds} \
       LIFETIME_TEST=${./wsl-ci-canary-lifetime.cs} PRIVATE_FIXTURE=${privateFixture} \

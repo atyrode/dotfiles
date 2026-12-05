@@ -45,10 +45,12 @@ let
     # the operator, never the remote toggle identity.
     "apply-drain"
     "apply-abort"
+    "gpu-proof"
   ];
   consoleOperations = [
     "apply-drain"
     "apply-abort"
+    "gpu-proof"
   ];
   toggleEnv = verb: lib.toUpper (lib.replaceStrings [ "-" ] [ "_" ] verb);
   toggleAction = verb: "org.atyrode.ci-burst.${verb}";
@@ -71,6 +73,8 @@ let
     '';
   };
   tokenFile = "/run/secrets/vars/myparcelle-ci-github-token/token";
+  gpuImage = config.services.myparcelle-ci-wsl.gpuRunnerImage;
+  gpuTokenFile = config.clan.core.vars.generators.myparcelle-ci-wsl-gpu.files.token.path;
   # Read-only credential for the private warm image: a classic GitHub token with
   # only read:packages, placed root-only like the minting token above.
   registryTokenFile = config.clan.core.vars.generators.myparcelle-ci-ghcr-read.files.token.path;
@@ -103,11 +107,19 @@ let
   # inside the same marks, ceilings, blocklists and cutoff as the slots.
   registrarUser = "${prefix}-registrar";
   registrarUid = 943;
+  # Only the outgoing controller's GPU registration cleanup uses this UID.
+  retireUser = "${prefix}-retire";
+  retireUid = 944;
+  retireMark = "0x00200000";
   fetchRoot = "/var/lib/${prefix}-fetch";
   bandwidthBytes = config.services.myparcelle-ci-wsl.bandwidthMbit * 125000;
   uploadBytes = config.services.myparcelle-ci-wsl.uploadMbit * 125000;
   # Conntrack mark bit of every connection opened by a slot or the fetch.
   ciMark = "0x00100000";
+  bandwidthMatch = if gpuImage == null then "and ${ciMark} == ${ciMark}" else "and 0x00300000 != 0";
+  retireSet = lib.optionalString (gpuImage != null) ''
+    add set inet myparcelle_ci_wsl retire_ipv4 { type ipv4_addr; flags timeout; timeout 10s; size 1; }
+  '';
 
   # This is an independent nft table, not a change to WSL's iptables firewall.
   # Cover even IPv4-mapped connections at the packet layer and reject all IPv6.
@@ -126,6 +138,10 @@ let
     add chain inet myparcelle_ci_wsl cut_out { type filter hook output priority filter - 10; policy accept; }
     add chain inet myparcelle_ci_wsl cut_in { type filter hook input priority filter - 10; policy accept; }
     add counter inet myparcelle_ci_wsl cut_dropped
+    ${retireSet}
+    ${lib.optionalString (gpuImage != null) ''
+      add rule inet myparcelle_ci_wsl output meta skuid ${toString retireUid} ct mark set ct mark or ${retireMark}
+    ''}
     add counter inet myparcelle_ci_wsl deny_tcp
     add counter inet myparcelle_ci_wsl deny_udp
     # Per destination deny counters, so that the verifier can attribute each
@@ -152,12 +168,14 @@ let
     add counter inet myparcelle_ci_wsl pool_up
     add counter inet myparcelle_ci_wsl pool_up_dropped
     add rule inet myparcelle_ci_wsl output meta skuid { ${toString uid}, ${toString fetchUid}, ${toString registrarUid} } ct mark set ct mark or ${ciMark}
-    add rule inet myparcelle_ci_wsl output ct mark and ${ciMark} == ${ciMark} limit name "bandwidth_up" counter name pool_up_dropped drop
-    add rule inet myparcelle_ci_wsl output ct mark and ${ciMark} == ${ciMark} counter name pool_up
-    add rule inet myparcelle_ci_wsl input ct mark and ${ciMark} == ${ciMark} limit name "bandwidth_down" counter name pool_down_dropped drop
-    add rule inet myparcelle_ci_wsl input ct mark and ${ciMark} == ${ciMark} counter name pool_down
+    add rule inet myparcelle_ci_wsl output ct mark ${bandwidthMatch} limit name "bandwidth_up" counter name pool_up_dropped drop
+    add rule inet myparcelle_ci_wsl output ct mark ${bandwidthMatch} counter name pool_up
+    add rule inet myparcelle_ci_wsl input ct mark ${bandwidthMatch} limit name "bandwidth_down" counter name pool_down_dropped drop
+    add rule inet myparcelle_ci_wsl input ct mark ${bandwidthMatch} counter name pool_down
     add rule inet myparcelle_ci_wsl output meta skuid { ${toString uid}, ${toString fetchUid}, ${toString registrarUid} } meta nfproto ipv6 goto deny
-    add rule inet myparcelle_ci_wsl output meta skuid { ${toString uid}, ${toString fetchUid}, ${toString registrarUid} } ip daddr { ${
+    add rule inet myparcelle_ci_wsl output meta skuid { ${toString uid}, ${toString fetchUid}, ${toString registrarUid}${
+      lib.optionalString (gpuImage != null) ", ${toString retireUid}"
+    } } ip daddr { ${
       lib.concatStringsSep ", " (
         blockedJobIPv4
         ++ [
@@ -168,6 +186,10 @@ let
       )
     } } goto deny
     add rule inet myparcelle_ci_wsl output meta skuid ${toString uid} oifname != "eth0" goto deny
+    ${lib.optionalString (gpuImage != null) ''
+      add rule inet myparcelle_ci_wsl output meta skuid ${toString retireUid} oifname "eth0" ip daddr @retire_ipv4 tcp dport 443 accept
+      add rule inet myparcelle_ci_wsl output meta skuid ${toString retireUid} goto deny
+    ''}
   '';
 
   # Cut: every packet of the pool (engine, fetch and registrar UIDs, and any
@@ -176,6 +198,7 @@ let
   # (set at the output hook, kept by conntrack), so its inbound packets are
   # marked too; nothing else of the guest is touched.
   cutBodyText = ''
+    ${lib.optionalString (gpuImage != null) "flush set inet myparcelle_ci_wsl retire_ipv4"}
     add rule inet myparcelle_ci_wsl cut_out meta skuid { ${toString uid}, ${toString fetchUid}, ${toString registrarUid} } counter name cut_dropped drop
     add rule inet myparcelle_ci_wsl cut_out ct mark and ${ciMark} == ${ciMark} counter name cut_dropped drop
     add rule inet myparcelle_ci_wsl cut_in ct mark and ${ciMark} == ${ciMark} counter name cut_dropped drop
@@ -188,6 +211,7 @@ let
     add chain inet myparcelle_ci_wsl cut_out { type filter hook output priority filter - 10; policy accept; }
     add chain inet myparcelle_ci_wsl cut_in { type filter hook input priority filter - 10; policy accept; }
     add counter inet myparcelle_ci_wsl cut_dropped
+    ${retireSet}
     flush chain inet myparcelle_ci_wsl cut_out
     flush chain inet myparcelle_ci_wsl cut_in
     ${cutBodyText}
@@ -251,6 +275,7 @@ let
       crashing_uid=''${2:-}
       if [[ $crashing_uid =~ ^[0-9]+$ ]] &&
          (( crashing_uid == ${toString uid} || crashing_uid == ${toString fetchUid} ||
+            crashing_uid == ${toString registrarUid} || crashing_uid == ${toString retireUid} ||
             (crashing_uid >= ${toString subIdStart} && crashing_uid <= ${toString subIdEnd}) )); then
         exit 0
       fi
@@ -278,6 +303,25 @@ let
     cp "$out/etc/subuid" "$out/etc/subgid"
     printf 'nameserver %s\n' ${lib.escapeShellArgs address.publicResolvers} > "$out/etc/resolv.conf"
   '';
+  gpuEngineRoot = pkgs.runCommand "myparcelle-ci-wsl-gpu-engine-root" { } ''
+    mkdir -p "$out"
+    cp -R --no-preserve=mode ${engineRoot}/. "$out"
+    mkdir -p "$out/usr/lib/wsl"
+  '';
+  # Moby's default sandbox, with just the namespace operations Chromium uses
+  # for its unprivileged user/PID/network sandbox on this x86_64 host.
+  gpuSeccompBase = pkgs.fetchurl {
+    url = "https://raw.githubusercontent.com/moby/profiles/a0fa70805f742f7da15b367770d802ea2a86c68b/seccomp/default.json";
+    hash = "sha256-MyBSfUVoJlrJegd2CbG/1M/Q14nuuSObfglLFSZnVAY=";
+  };
+  gpuSeccomp =
+    pkgs.runCommand "myparcelle-ci-wsl-chromium-seccomp.json" { nativeBuildInputs = [ pkgs.jq ]; }
+      ''
+        jq '.syscalls += [
+          {names:["clone"], action:"SCMP_ACT_ALLOW", args:[{index:0, value:235012096, valueTwo:0, op:"SCMP_CMP_MASKED_EQ"}]},
+          {names:["unshare"], action:"SCMP_ACT_ALLOW", args:[{index:0, value:268435456, op:"SCMP_CMP_EQ"}]}
+        ]' ${gpuSeccompBase} > "$out"
+      '';
   daemon = pkgs.writeShellApplication {
     name = "myparcelle-ci-wsl-engine";
     runtimeInputs = [
@@ -298,8 +342,9 @@ let
         >>"$STATE_DIRECTORY/daemon.log" 2>&1
     '';
   };
-  engineService = directory: {
+  engineService = directory: gpu: {
     description = "Fresh chrooted rootless Docker engine for WSL CI slot %i";
+    conflicts = lib.optionals gpu [ "${prefix}-engine@%i.service" ];
     bindsTo = [
       "${prefix}-egress.service"
       "${prefix}-slice@%i.service"
@@ -311,18 +356,19 @@ let
     serviceConfig = {
       User = user;
       Group = user;
-      RootDirectory = engineRoot;
+      RootDirectory = if gpu then gpuEngineRoot else engineRoot;
       BindReadOnlyPaths = [
         "/nix/store:/nix/store:norbind"
         "/run/wrappers/bin/newuidmap"
         "/run/wrappers/bin/newgidmap"
-      ];
+      ]
+      ++ lib.optional gpu "/run/${prefix}/gpu-libs:/usr/lib/wsl:rbind";
       MountAPIVFS = true;
       BindLogSockets = false;
       ProtectProc = "invisible";
       MountFlags = "private";
       PrivateDevices = true;
-      DeviceAllow = [ "/dev/net/tun rw" ];
+      DeviceAllow = [ "/dev/net/tun rw" ] ++ lib.optionals gpu [ "/dev/dxg rw" ];
       TemporaryFileSystem = [ "/tmp:mode=1777" ];
       # NixOS supplies capability-bearing newuidmap/newgidmap. Do not let the
       # address-family restriction implicitly set NoNewPrivileges: install
@@ -345,7 +391,8 @@ let
         "/var/lib/${directory}:/var/lib/${prefix}-engine"
         "/run/${directory}:/run/${prefix}-engine"
         "/dev/net/tun"
-      ];
+      ]
+      ++ lib.optionals gpu [ "/dev/dxg" ];
       Environment = [ "STATE_DIRECTORY=/var/lib/${prefix}-engine" ];
       RuntimeDirectory = directory;
       RuntimeDirectoryMode = "0700";
@@ -599,15 +646,26 @@ let
       trap - EXIT
     '';
   };
-  # Authorize three fixed, zero-argument executables, not a privileged
-  # dispatcher or systemd's general manage-units API.
+  # Authorize fixed executables, not a privileged dispatcher or systemd's
+  # general manage-units API. GPU proof accepts only the reviewed store path.
+  gpuGenerationPattern = "^/nix/store/[a-z0-9]{32}-nixos-system-wsl-[A-Za-z0-9.+_-]+$";
   toggles = lib.genAttrs toggleOperations (
     verb:
     pkgs.writeShellApplication {
       name = "ci-burst-${verb}";
       text = ''
-        [[ $# == 0 ]] || exit 64
-        exec /run/current-system/sw/bin/ci-burst ${verb}
+        ${
+          if verb == "gpu-proof" then
+            ''
+              [[ $# == 1 && $1 =~ ${gpuGenerationPattern} ]] || exit 64
+              exec /run/current-system/sw/bin/ci-burst ${verb} "$1"
+            ''
+          else
+            ''
+              [[ $# == 0 ]] || exit 64
+              exec /run/current-system/sw/bin/ci-burst ${verb}
+            ''
+        }
       '';
     }
   );
@@ -647,22 +705,26 @@ let
   skopeoPolicy = pkgs.writeText "myparcelle-ci-wsl-skopeo-policy.json" (
     builtins.toJSON {
       default = [ { type = "reject"; } ];
-      # The repositories of every pinned image, as normalized by
-      # myparcelle-ci-wsl-images.py reference (a check compares them).
-      transports.docker = lib.genAttrs (lib.unique (
-        map (images.repositoryOf lib) (
-          [
-            runnerImage
-            dindImage
-          ]
-          ++ serviceImages
-          ++ lib.optional (warmImage != null) warmImage
+      # Keep the existing CPU/warm repository scopes. The separate render
+      # package is authorized by its canonical digest reference only.
+      transports.docker = lib.genAttrs (
+        lib.unique (
+          map (images.repositoryOf lib) (
+            [
+              runnerImage
+              dindImage
+            ]
+            ++ serviceImages
+            ++ lib.optional (warmImage != null) warmImage
+          )
         )
-      )) (_: [ { type = "insecureAcceptAnything"; } ]);
+        ++ lib.optional (gpuImage != null) gpuImage
+      ) (_: [ { type = "insecureAcceptAnything"; } ]);
     }
   );
   manager = pkgs.writeShellApplication {
     name = "ci-burst";
+    passthru = { inherit rulesCut cutRules; };
     runtimeInputs = with pkgs; [
       bash
       coreutils
@@ -671,6 +733,7 @@ let
       docker
       findutils
       gawk
+      glibc.bin
       gnugrep
       iproute2
       jq
@@ -697,8 +760,11 @@ let
           case "$1" in
             ${lib.concatMapStringsSep "\n" (verb: ''
               ${verb}) exec /run/wrappers/bin/pkexec --disable-internal-agent "$WSL_CI_TOGGLE_${toggleEnv verb}" ;;
-            '') toggleOperations}
+            '') (lib.remove "gpu-proof" toggleOperations)}
           esac
+        fi
+        if [[ $# == 2 && $1 == gpu-proof && $2 =~ ${gpuGenerationPattern} ]]; then
+          exec /run/wrappers/bin/pkexec --disable-internal-agent "$WSL_CI_TOGGLE_GPU_PROOF" "$2"
         fi
         echo 'ci-burst: unprivileged usage: ci-burst on | off | status' >&2
         exit 64
@@ -723,6 +789,10 @@ let
       export WSL_CI_SLOT_REPORT=${./myparcelle-ci-wsl-slot-report.sh}
       export WSL_CI_COUNTS=${./myparcelle-ci-wsl-counts.sh}
       export WSL_CI_SLOTS=${./myparcelle-ci-wsl-slots.sh}
+      export WSL_CI_GPU_IMAGE=${lib.escapeShellArg (if gpuImage == null then "" else gpuImage)}
+      export WSL_CI_GPU_TOKEN_FILE=${lib.escapeShellArg (if gpuImage == null then "" else gpuTokenFile)}
+      export WSL_CI_GPU_PROBE=${./myparcelle-ci-wsl-gpu-probe.sh}
+      export WSL_CI_GPU_SECCOMP=${if gpuImage == null then "''" else gpuSeccomp}
       export WSL_CI_AUTO=${./myparcelle-ci-wsl-auto.sh}
       export WSL_CI_REPORT=${./myparcelle-ci-wsl-report.sh}
       export WSL_CI_CUT_RULES=${cutRules}
@@ -740,6 +810,7 @@ let
       }
       export WSL_CI_FETCH_UID=${toString fetchUid}
       export WSL_CI_REG_UID=${toString registrarUid}
+      export WSL_CI_RETIRE_UID=${if gpuImage == null then "''" else toString retireUid}
       export WSL_CI_FETCH_USER=${fetchUser}
       export WSL_CI_FETCH_ROOT=${fetchRoot}
       export WSL_CI_ATTEST_HOST_SECONDS=${toString budget.hostSeconds}
@@ -776,6 +847,13 @@ in
   imports = [
     {
       options.services.myparcelle-ci-wsl = {
+        gpuRunnerImage = lib.mkOption {
+          type = lib.types.nullOr (
+            lib.types.strMatching "ghcr\\.io/tyrode-dev/myparcelle-ci-render@sha256:[a-f0-9]{64}"
+          );
+          default = null;
+          description = "Digest of the isolated render image; when set, use the last of the three attested burst slots for the restricted GPU group.";
+        };
         maxSlots = lib.mkOption {
           type = lib.types.ints.between 1 3;
           default = 3;
@@ -856,9 +934,27 @@ in
     '';
   };
 
+  clan.core.vars.generators.myparcelle-ci-wsl-gpu = lib.mkIf (gpuImage != null) {
+    prompts.token = {
+      description = "Fine-grained GitHub token for tyrode-dev with only Self-hosted runners: write (organization)";
+      type = "hidden";
+    };
+    files.token = {
+      secret = true;
+      owner = "root";
+      group = "root";
+      mode = "0400";
+    };
+    script = ''
+      token=$(<"$prompts/token")
+      [[ "$token" =~ ^github_pat_[[:alnum:]_]{30,}$ ]] || { echo 'Invalid fine-grained GitHub token' >&2; exit 1; }
+      printf '%s' "$token" >"$out/token"
+    '';
+  };
+
   clan.core.vars.generators.myparcelle-ci-ghcr-read = {
     prompts.token = {
-      description = "Classic GitHub token with ONLY read:packages, to pull the private ghcr.io/tyrode-dev/myparcelle-ci-warm image";
+      description = "Classic GitHub token with ONLY read:packages for the pinned private myParcelle warm and render images";
       type = "hidden";
     };
     files.token = {
@@ -898,6 +994,12 @@ in
   users.users.${registrarUser} = {
     uid = registrarUid;
     group = registrarUser;
+    isSystemUser = true;
+  };
+  users.groups.${retireUser} = lib.mkIf (gpuImage != null) { gid = retireUid; };
+  users.users.${retireUser} = lib.mkIf (gpuImage != null) {
+    uid = retireUid;
+    group = retireUser;
     isSystemUser = true;
   };
   users.groups.${fetchUser}.gid = fetchUid;
@@ -991,6 +1093,7 @@ in
   ];
   # The target CLI may run before this controller has been activated.
   environment.etc."atyrode/wsl-ci-apply-drain-v1".text = "1\n";
+  environment.etc."atyrode/wsl-ci-render-v1" = lib.mkIf (gpuImage != null) { text = "1\n"; };
   systemd.tmpfiles.rules = [
     "d /run/${prefix} 0700 root root -"
     "d /var/lib/${prefix} 0700 root root -"
@@ -1072,10 +1175,11 @@ in
         ExecStopPost = "${lib.getExe storage} stop %i";
       };
     };
-    "${prefix}-engine@" = engineService "${prefix}-engine-%i";
+    "${prefix}-engine@" = engineService "${prefix}-engine-%i" false;
+    "${prefix}-engine-gpu@" = lib.mkIf (gpuImage != null) (engineService "${prefix}-engine-%i" true);
     # Only the builder can enter its staging directory and reach its socket.
     # Bind them into the same chroot paths, from root-only host parents.
-    "${prefix}-engine@template" = engineService "${prefix}/engine-template";
+    "${prefix}-engine@template" = engineService "${prefix}/engine-template" false;
     "${prefix}-slot@" = {
       description = "Disposable myParcelle merge-queue runner (WSL slot %i)";
       serviceConfig = {

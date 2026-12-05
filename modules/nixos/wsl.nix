@@ -108,6 +108,8 @@ in
   systemd.services.nvidia-container-toolkit-cdi-generator.serviceConfig.Environment =
     "LD_LIBRARY_PATH=/usr/lib/wsl/lib";
 
+  services.myparcelle-ci-wsl.gpuRunnerImage = "ghcr.io/tyrode-dev/myparcelle-ci-render@sha256:98e24b57cd97da79bbbb3d742c0e56081c788ab7a7f926ebc7eff6583de8bba2";
+
   programs.zsh.enable = true;
 
   # System administration remains local; the CI module owns the separate

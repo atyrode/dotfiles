@@ -195,7 +195,8 @@ unprivileged read finds nothing and is indistinguishable from a volume whose
 key is gone. If mounting and any attempted unlock fail, bootstrap deletes
 the volume rather than leaving its label to block the installer. This is
 irreversible: the run prints the mount failure and does not preserve the
-store contents. Older bootstrap versions may overpromise reversibility.
+store contents. If `--help` or the displayed plan promises a rename or an
+undo for every volume, do not rely on that promise: deletion has no undo.
 Automatic repair is suppressed if the database is visible at
 `/nix/var/nix/db/db.sqlite` before any mount attempt. That check does not
 inspect an unmounted volume: it may contain a real database and data

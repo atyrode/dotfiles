@@ -73,38 +73,39 @@ atyrode doctor           # every family, one verdict
 atyrode doctor --json
 ```
 
-`doctor` is the only definition of a healthy machine, and it changes nothing.
-It reports six families: the host's identity against the registry, the system
-boundary (login shell, Nix policy, container engine, and on macOS the residue
-of an interrupted Nix installation), Git authentication and signing, the tools
-a capability promises, the provisioning surfaces this machine declares, and
-the generated agent context. Exit 69 means a family is incomplete, and every
-incomplete row carries the command that clears it. A more severe status wins
-over 69: 65 when the machine is not the registered host, 70 when a family could
-not report at all. `doctor --json` prints the same document and exits with the
-same status (0 when ok), so a script can rely on the exit code alone.
+`doctor` inspects five families without changing the machine: host identity,
+the system boundary, Git identity and signing, capability tools, and
+provisioning (including generated agent context). Exit 69 means a required
+check is incomplete; identity mismatches use 65, and an unavailable report
+can return 70. Read the rows for individual findings: an unconfigured
+optional surface can be reported even when the aggregate exits successfully.
+Use `--json` for a structured report with these same families.
 
-`atyrode apply` runs the provisioning review as its last step, so a surface
-that is not configured is offered rather than merely reported.
+`atyrode apply` reviews provisioning after activation. In a terminal it
+offers ceremonies the CLI owns and names the separate operator actions for
+the others.
 
 ## Adding a machine
 
 1. Register it in [`fleet/hosts.nix`](../fleet/hosts.nix): a name that says
-   what the machine is, its system, activation and capabilities. A clan
-   machine (nix-darwin or NixOS) also gets a directory under
-   `fleet/machines/<name>/` for its disk, boot, network and hardware report.
-2. Open a pull request. CI builds the closure for every system and publishes
-   what it compiled, so the machine downloads rather than builds.
+   what the machine is, its system, activation and capabilities. A headless
+   NixOS machine also gets a directory under `fleet/machines/<name>/` for its
+   disk, boot, network and hardware report.
+2. Open a pull request. CI verifies the applicable host closures and platform
+   checks; it does not publish custom binaries. The machine substitutes
+   available paths from the official Nix cache and builds the rest.
 3. On an operator device, in a checkout: `clan vars generate <name>`. This
-   mints the machine's age key and its declared secrets, encrypts them to the
-   `admins` group, and commits. `atyrode provision machine-key --repo PATH`
-   runs it from an explicitly selected checkout on an operator device.
-4. On the machine, `atyrode apply` — or `atyrode fleet apply <name> --repo PATH`
-   from elsewhere. The first step places the machine key so the activation that
-   follows can decrypt the machine's vars.
+   mints the machine's age key and its declared secrets and commits the
+   encrypted output. `atyrode provision machine-key --repo PATH` runs it from
+   an explicitly selected checkout on an operator device. Publish the result
+   before applying it.
+4. On the machine, `atyrode apply` places the machine key before activation
+   so that it can decrypt the machine's vars. For a remote-deployable
+   machine, use `atyrode fleet apply <name> --repo PATH` instead.
 
-A machine with no Nix at all starts one step earlier, with
-[bootstrap.md](bootstrap.md).
+For a fresh installation use [Mac or portable Linux bootstrap](bootstrap.md),
+the [headless NixOS procedure](hosts.md#installing-a-nixos-machine), or
+[native Windows bootstrap](system-boundary.md#windows-and-nixos-wsl).
 
 ## Adding a device you edit secrets from
 
@@ -129,9 +130,8 @@ A secret is an output of a `clan.core.vars.generators.<name>` entry in a
 machine's Nix configuration: a script, its inputs, and the files it produces,
 each marked secret or not. Declare it, then on an operator device run
 `clan vars generate <machine>` and commit; `atyrode apply` on the machine
-delivers it at activation. Nothing is fetched at runtime and no ceremony
-holds a session open. The details, including what may read what, are in
-[secrets.md](secrets.md).
+places its deployed outputs at activation. The details, including what may
+read what and how to run Clan writes on Linux, are in [secrets.md](secrets.md).
 
 ## Losing a device
 

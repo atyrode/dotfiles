@@ -10,9 +10,9 @@ not in a checklist.
 | Document | Covers |
 | --- | --- |
 | [day-to-day.md](day-to-day.md) | Running the fleet: converging a machine, adding one, adding a device, and what `doctor` is for |
-| [system-boundary.md](system-boundary.md) | Home Manager vs system (nix-darwin) ownership and the Homebrew convergence policy |
-| [hosts.md](hosts.md) | The host registry (`fleet/hosts.nix`): identity, platform, and capabilities |
-| [bootstrap.md](bootstrap.md) | The only supported path from an unmanaged machine to a registered host: what bootstrap owns before it relays to `atyrode apply`, repairs, failure codes, recovery |
+| [system-boundary.md](system-boundary.md) | Home Manager, nix-darwin, NixOS and native Windows ownership; Homebrew convergence and Windows bootstrap |
+| [hosts.md](hosts.md) | The host registry (`fleet/hosts.nix`), capabilities, headless NixOS installation, and host services |
+| [bootstrap.md](bootstrap.md) | Mac and portable Linux bootstrap: the handoff to `atyrode apply`, repairs, failure codes and recovery |
 | [atyrode.md](atyrode.md) | What the `atyrode` CLI promises: the mutation boundary, what reaches the terminal, and where its identities and surfaces come from (`atyrode --help` is the syntax) |
 | [secrets.md](secrets.md) | Secrets and their audience: sops-nix, the operator and machine identities, enrolment and revocation |
 | [tern-workspace.md](tern-workspace.md) | Private Tern workspace and desktop settings: service ownership, device enrollment, verification and recovery |
@@ -29,6 +29,6 @@ that had real alternatives, it links to the ADR rather than re-arguing it.
 
 ## Adding a machine
 
-[day-to-day.md](day-to-day.md#adding-a-machine) has the four steps; a machine
-with no Nix at all starts one step earlier, with [bootstrap.md](bootstrap.md).
+[day-to-day.md](day-to-day.md#adding-a-machine) has the registration and
+activation flow and points to the installer for each platform.
 The documentation above is intended to be sufficient without chat history.

@@ -12,6 +12,7 @@
 #              sharing its network namespace, so every job has its own
 #              loopback and ports. Both are deleted with their volumes when
 #              the job ends; the next job starts from the images again.
+#              Each slot's engine is on its own Docker bridge.
 #   ephemeral  each start mints a just-in-time runner configuration: one
 #              runner, one job, then it de-registers and the unit restarts.
 #   credential the long-lived GitHub token that mints those configurations is
@@ -43,7 +44,10 @@ let
   docker = config.virtualisation.docker.rootless.package;
 
   repository = "tyrode-dev/myParcelle";
-  runnerCount = 2;
+  slots = lib.imap1 (slot: network: { inherit slot network; }) [
+    "myparcelle-ci"
+    "myparcelle-ci-2"
+  ];
   labels = [
     "self-hosted"
     "linux"
@@ -56,9 +60,6 @@ let
   # Root-only; the operator places it, nothing in this repository holds it.
   tokenDirectory = "/var/lib/myparcelle-ci-runners";
   tokenFile = "${tokenDirectory}/github-token";
-
-  network = "myparcelle-ci";
-
   runnerBase = "ghcr.io/actions/actions-runner:2.338.2@sha256:6d0b2d80d80f143f77dcb676e50920100bbb547e39e883454d57f45ab8c31300";
   composeBin = "docker/compose-bin:v2.40.3@sha256:e39da8206cc48c6e2c99ce371935eef9d7eff7db600a993fd357de8b75621edf";
   dindImage = "docker:28.5.2-dind@sha256:2a232a42256f70d78e3cc5d2b5d6b3276710a0de0596c145f627ecfae90282ac";
@@ -182,6 +183,7 @@ let
     ];
     text = ''
       slot=$1
+      network=$2
       name=myparcelle-ci-runner-$slot
       ACTIONS_RUNNER_INPUT_JITCONFIG=$(<"$RUNTIME_DIRECTORY/jitconfig")
       export ACTIONS_RUNNER_INPUT_JITCONFIG
@@ -192,7 +194,7 @@ let
       # The job's engine. Its socket and the job's workspace are volumes both
       # containers mount at the same paths, so bind mounts a job asks the
       # engine for (compose files, build contexts) resolve to the same files.
-      docker run --detach --rm --privileged --name "$name-engine" --network ${network} \
+      docker run --detach --rm --privileged --name "$name-engine" --network "$network" \
         ${lib.escapeShellArgs engineLimits} \
         --env DOCKER_TLS_CERTDIR= \
         --volume "$name-socket:/var/run/engine" --volume "$name-work:/home/runner/_work" \
@@ -213,7 +215,9 @@ let
     name = "myparcelle-ci-prepare";
     runtimeInputs = [ docker ];
     text = ''
-      docker network inspect ${network} >/dev/null 2>&1 || docker network create ${network} >/dev/null
+      for network in ${lib.escapeShellArgs (map (slot: slot.network) slots)}; do
+        docker network inspect "$network" >/dev/null 2>&1 || docker network create "$network" >/dev/null
+      done
       docker image inspect ${runnerImage} >/dev/null 2>&1 ||
         docker build --pull --tag ${runnerImage} - <${dockerfile}
     '';
@@ -282,7 +286,7 @@ in
     }
     // lib.listToAttrs (
       map (
-        slot:
+        { slot, network }:
         lib.nameValuePair "myparcelle-ci-runner-${toString slot}" {
           description = "myParcelle CI runner ${toString slot} (one job, then re-registers)";
           after = [
@@ -301,7 +305,7 @@ in
             RuntimeDirectory = "myparcelle-ci-runner-${toString slot}";
             RuntimeDirectoryMode = "0700";
             ExecStartPre = "+${lib.getExe mintRunner} ${toString slot} ${lib.escapeShellArg (builtins.toJSON (slotLabels slot))}";
-            ExecStart = "${lib.getExe runJob} ${toString slot}";
+            ExecStart = "${lib.getExe runJob} ${toString slot} ${lib.escapeShellArg network}";
             ExecStopPost = [
               "${lib.getExe removeJob} ${toString slot}"
               "+${lib.getExe forgetRunner}"
@@ -316,7 +320,7 @@ in
             NoNewPrivileges = true;
           };
         }
-      ) (lib.range 1 runnerCount)
+      ) slots
     );
   };
 }

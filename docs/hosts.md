@@ -344,14 +344,15 @@ myParcelle's deployment and preview jobs run here:
 [`modules/nixos/myparcelle-ci-runners.nix`](../modules/nixos/myparcelle-ci-runners.nix)
 declares two ephemeral self-hosted GitHub Actions runners (`dev-01-ops-1-…`
 and `dev-01-ops-2-…`) with labels `self-hosted`, `linux`, `x64`, `dev-01`,
-and `dev-01-ops`. Only slot 1 also carries `dev-01-ops-build`, so preview
-builds cannot occupy both slots and crowd out stop and deploy jobs.
+and `dev-01-ops`. Only slot 1 also carries `dev-01-ops-build`. Once myParcelle's
+`deploy-preview.yml` requests that label for builds, builds cannot occupy both
+slots and crowd out stop and deploy jobs.
 Both use the `myparcelle-ci` system account and its own rootless Docker engine.
 Each job runs in a fresh Docker-in-Docker engine (pulling Docker Hub images
-through `mirror.gcr.io`, as on `ci-01`) and runner container pair. Each pair
-has the same container limits; the shared account slice caps the pool at
-4 CPUs and 6 GiB. The pair is deleted when the job ends; each start mints a
-single-use runner configuration from the same root-only token the operator places at
+through `mirror.gcr.io`, as on `ci-01`) and runner container pair on the slot's
+own Docker bridge. Each pair has the same container limits; the shared account
+slice caps the pool at 4 CPUs and 6 GiB. The pair is deleted when the job ends;
+each start mints a single-use runner configuration from the same root-only token at
 `/var/lib/myparcelle-ci-runners/github-token` (a fine-grained token on that
 one repository, Administration: write). Until the file exists the runners
 wait and retry.

@@ -45,10 +45,12 @@ let
     # the operator, never the remote toggle identity.
     "apply-drain"
     "apply-abort"
+    "gpu-proof"
   ];
   consoleOperations = [
     "apply-drain"
     "apply-abort"
+    "gpu-proof"
   ];
   toggleEnv = verb: lib.toUpper (lib.replaceStrings [ "-" ] [ "_" ] verb);
   toggleAction = verb: "org.atyrode.ci-burst.${verb}";
@@ -612,7 +614,7 @@ let
       trap - EXIT
     '';
   };
-  # Authorize three fixed, zero-argument executables, not a privileged
+  # Authorize fixed, zero-argument executables, not a privileged
   # dispatcher or systemd's general manage-units API.
   toggles = lib.genAttrs toggleOperations (
     verb:
@@ -900,7 +902,7 @@ in
 
   clan.core.vars.generators.myparcelle-ci-ghcr-read = {
     prompts.token = {
-      description = "Classic GitHub token with ONLY read:packages, to pull the private ghcr.io/tyrode-dev/myparcelle-ci-warm image";
+      description = "Classic GitHub token with ONLY read:packages for the pinned private myParcelle warm and render images";
       type = "hidden";
     };
     files.token = {

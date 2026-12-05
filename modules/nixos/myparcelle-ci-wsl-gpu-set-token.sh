@@ -1,19 +1,96 @@
 #!/usr/bin/env bash
-# Run only by the operator from the managed WSL console in a fresh dotfiles checkout.
+# First sitting. Run from the operator's fresh checkout of the reviewed fleet PR branch.
 set +ax
 set -euo pipefail
-[[ -t 0 ]] || {
-  printf 'Run this from the managed terminal, not a pipe.\n' >&2
-  exit 64
+fail() {
+  printf '%s\n' "$*" >&2
+  exit 1
 }
+# shellcheck source=modules/nixos/myparcelle-ci-wsl-gpu-console.sh
+source "$(dirname -- "$0")/myparcelle-ci-wsl-gpu-console.sh"
+require_gpu_console
+[[ ! -v GH_TOKEN && ! -v GITHUB_TOKEN && ! -v GH_ENTERPRISE_TOKEN ]] ||
+  fail "Use the operator's stored gh login, without token environment overrides."
 cd -- "$(git -C "$(dirname -- "$0")" rev-parse --show-toplevel)"
-unset token
-cleanup() { unset token; }
-trap cleanup EXIT
-IFS= read -r -s -p 'Fine-grained GitHub token (org Self-hosted runners: write): ' token
-printf '\n' >&2
-[[ $token =~ ^github_pat_[[:alnum:]_]{30,}$ ]] || {
-  printf 'Not a fine-grained GitHub token.\n' >&2
-  exit 65
+branch=ci/wsl-render-gpu
+secret_dir=vars/per-machine/wsl/myparcelle-ci-wsl-gpu/token
+credential_commit_valid() {
+  local base=$1 head=$2 path
+  [[ $(git rev-parse "$head^") == "$base" && -s $secret_dir/secret ]] || return 1
+  sops filestatus "$secret_dir/secret" | jq -e '.encrypted == true' >/dev/null || return 1
+  while IFS= read -r path; do
+    [[ $path == "$secret_dir/"* ]] || return 1
+  done < <(git diff --name-only "$base" "$head")
 }
-printf '%s' "$token" | clan vars set wsl myparcelle-ci-wsl-gpu/token
+before=$(git rev-parse HEAD)
+[[ $(git branch --show-current) == "$branch" && -z $(git status --porcelain) ]] ||
+  fail "Start from a clean checkout of $branch."
+upstream=$(git ls-remote --exit-code origin "refs/heads/$branch" | cut -f1)
+[[ $(gh pr view 1043 --repo atyrode/dotfiles --json headRefOid --jq .headRefOid) == "$upstream" ]] ||
+  fail 'The remote branch is not the fleet pull request head.'
+if [[ $before != "$upstream" ]]; then
+  credential_commit_valid "$upstream" "$before" ||
+    fail "Update to $branch or retain only the pending Clan credential commit."
+fi
+image=$(nix eval --raw .#nixosConfigurations.wsl.config.services.myparcelle-ci-wsl.gpuRunnerImage) ||
+  fail 'The reviewed render image digest is not pinned in this generation.'
+[[ $image =~ ^ghcr\.io/tyrode-dev/myparcelle-ci-render@sha256:[a-f0-9]{64}$ ]] || fail 'The private render image is not pinned.'
+
+unset token
+org=orgs/tyrode-dev/actions/runner-groups
+workflow=tyrode-dev/myParcelle/.github/workflows/render-pc.yml@refs/heads/main
+name=myparcelle-pc-gpu
+scope=0
+cleanup() {
+  local status=$?
+  unset token
+  trap - EXIT
+  if ((scope)) && ! gh auth refresh --hostname github.com --remove-scopes admin:org; then
+    printf '%s\n' 'Could not remove admin:org. Run gh auth refresh --hostname github.com --remove-scopes admin:org from this same login.' >&2
+    exit 1
+  fi
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+scope=1
+gh auth refresh --hostname github.com --scopes admin:org
+repo_id=$(gh api repos/tyrode-dev/myParcelle --jq .id)
+groups=$(gh api --paginate "$org?per_page=100" | jq -ces --arg name "$name" '[.[].runner_groups[] | select(.name == $name)]')
+case $(jq 'length' <<<"$groups") in
+  0)
+    group_id=$(jq -n --arg name "$name" --arg workflow "$workflow" --argjson repo "$repo_id" \
+      '{name:$name,visibility:"selected",selected_repository_ids:[$repo],allows_public_repositories:false,restricted_to_workflows:true,selected_workflows:[$workflow]}' |
+      gh api -X POST "$org" --input - --jq .id)
+    ;;
+  1) group_id=$(jq -er '.[0].id' <<<"$groups") ;;
+  *) fail 'More than one render runner group matched; refusing to alter the organization.' ;;
+esac
+[[ $group_id =~ ^[1-9][0-9]*$ ]] || fail 'GitHub did not return a valid runner group ID.'
+gh api "$org/$group_id" | jq -e --arg name "$name" --arg workflow "$workflow" '
+  .name == $name and .default == false and .visibility == "selected" and .allows_public_repositories == false
+  and .restricted_to_workflows == true and .selected_workflows == [$workflow]' >/dev/null ||
+  fail 'The runner group does not match the reviewed workflow restriction; no settings were overwritten.'
+gh api "$org/$group_id/repositories?per_page=100" | jq -e '
+  .total_count == 1 and [.repositories[].full_name] == ["tyrode-dev/myParcelle"]' >/dev/null ||
+  fail 'The render runner group is not restricted to myParcelle.'
+printf 'Verified GitHub runner group %s: tyrode-dev/myParcelle, protected main render workflow only.\n' "$group_id"
+
+if [[ ! -s $secret_dir/secret ]]; then
+  printf '%s\n' 'Create the 30-day token with organization Self-hosted runners: write only:' \
+    'https://github.com/settings/personal-access-tokens/new?name=WSL+render+runner&target_name=tyrode-dev&expires_in=30&organization_self_hosted_runners=write'
+  IFS= read -r -s -p 'Paste the fine-grained token: ' token
+  printf '\n' >&2
+  [[ $token =~ ^github_pat_[[:alnum:]_]{30,}$ ]] || fail 'Not a fine-grained GitHub token.'
+  printf '%s' "$token" | nix shell --inputs-from . nixpkgs#age-plugin-se -c clan vars set wsl myparcelle-ci-wsl-gpu/token
+  unset token
+  if [[ -n $(git status --porcelain) ]] || ! credential_commit_valid "$upstream" "$(git rev-parse HEAD)"; then
+    fail 'Clan did not commit only the encrypted variable; nothing has been pushed.'
+  fi
+fi
+if [[ $(git rev-parse HEAD) != "$upstream" ]]; then
+  git push origin "HEAD:refs/heads/$branch"
+else
+  printf '%s\n' 'The encrypted JIT variable is already published; no credential change.'
+fi

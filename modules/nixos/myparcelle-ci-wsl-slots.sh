@@ -117,7 +117,7 @@ as_fetcher() {
 # Clan var myparcelle-ci-ghcr-read; root turns it into a containers auth file in
 # the fetch share (0600, the fetch UID's own directory, removed with the share
 # after the fetch). The token is never an argument, an environment value or output.
-credential_help='create a classic GitHub token with ONLY read:packages (it must be able to read ghcr.io/tyrode-dev/myparcelle-ci-warm), then on the operator device run: clan vars generate wsl --generator myparcelle-ci-ghcr-read --regenerate, publish the encrypted var, apply, and run: sudo ci-burst warm (docs/hosts.md, Warm set credential)'
+credential_help='provide the existing WSL classic GitHub token with ONLY read:packages for the pinned private warm and render images (see docs/hosts.md, Warm set credential)'
 
 # The credential is never addressable by path while skopeo runs. Root writes the
 # auth file into a root-only (0700) directory of this fetch (a.<pid>.<random>, on
@@ -147,7 +147,7 @@ remove_dead_auth_dirs() {
 open_credential() {
   local registry=${1%%/*} file
   if [[ -z ${WSL_CI_REGISTRY_TOKEN_FILE:-} || ! -s $WSL_CI_REGISTRY_TOKEN_FILE ]]; then
-    printf 'ci-burst: the private warm image needs a read-only registry credential and none is installed: %s\n' "$credential_help" >&2
+    printf 'ci-burst: this pinned image needs a read-only registry credential and none is installed: %s\n' "$credential_help" >&2
     return 1
   fi
   install -d -m 0700 "$auth_parent"
@@ -210,7 +210,8 @@ fetch_image_body() {
   remove_dead_auth_dirs
   work=$(mktemp -d "${archive_root:-$images_root}/.fetch.XXXXXX")
   share=$(fetch_share)
-  if [[ -n ${WSL_CI_AUTH_REPOSITORY:-} && $repository == "$WSL_CI_AUTH_REPOSITORY" ]]; then
+  if [[ (-n ${WSL_CI_AUTH_REPOSITORY:-} && $repository == "$WSL_CI_AUTH_REPOSITORY") ||
+    (-n ${WSL_CI_GPU_IMAGE:-} && $reference == "$WSL_CI_GPU_IMAGE") ]]; then
     open_credential "$repository" || {
       rm -rf -- "$work" "$share"
       exit 1

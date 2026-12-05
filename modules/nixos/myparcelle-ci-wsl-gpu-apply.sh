@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Second sitting. Preview the reviewed fleet generation, then prove the live slot.
+set +ax
+set -euo pipefail
+# shellcheck source=modules/nixos/myparcelle-ci-wsl-gpu-console.sh
+source "$(dirname -- "$0")/myparcelle-ci-wsl-gpu-console.sh"
+require_gpu_console
+
+ref=$(gh pr view 1043 --repo atyrode/dotfiles --json state,mergeCommit --jq 'select(.state == "MERGED") | .mergeCommit.oid')
+[[ $ref =~ ^[a-f0-9]{40}$ ]] || {
+  printf '%s\n' 'Fleet PR #1043 has not merged; nothing was applied.' >&2
+  exit 1
+}
+preview=$(atyrode apply wsl --ref "$ref" --preview-json --settings keep)
+if ! jq -er '
+  .disruption as $d |
+  "Disruption: \($d.status).",
+  "Current generation: \($d.currentGeneration)",
+  "Candidate generation: \($d.candidateGeneration)",
+  (if ($d.effects | length) == 0 then "No service changes." else
+    ($d.effects[] | "  \(.scope):\(.service) — \(.action): \(.reason)") end),
+  ($d.reasons[] | "  Refusal: \(.)"),
+  "Windows readiness: \(if .windowsPlan.canApply then "ready" else "not ready" end)."
+' <<<"$preview"; then
+  printf '%s\n' 'Could not read the disruption report; nothing was applied.' >&2
+  exit 1
+fi
+fingerprint=$(jq -er 'select(.disruption.status == "safe" and .windowsPlan.canApply == true) | .disruption.fingerprint' <<<"$preview") || {
+  printf '%s\n' 'The preview did not authorize this switch; nothing was applied.' >&2
+  exit 1
+}
+[[ $fingerprint =~ ^[a-f0-9]{64}$ ]] || exit 1
+printf '%s\n' 'This also enables the attested WSL CI burst so the live GPU slot can be checked. Any existing operator hold is preserved.'
+IFS= read -r -p 'Apply this reviewed generation and prove the GPU? [y/N] ' consent
+case $consent in
+  y | Y | yes | YES) ;;
+  *)
+    printf '%s\n' 'No activation requested.'
+    exit 0
+    ;;
+esac
+if ! jq -e '.disruption.currentGeneration == .disruption.candidateGeneration' <<<"$preview" >/dev/null; then
+  atyrode apply wsl --ref "$ref" --expected-disruption "$fingerprint" --settings keep
+fi
+ci=(/run/current-system/sw/bin/ci-burst)
+state=$("${ci[@]}" status)
+if [[ $state != 'WSL burst on:'* ]]; then "${ci[@]}" on; fi
+"${ci[@]}" gpu-proof

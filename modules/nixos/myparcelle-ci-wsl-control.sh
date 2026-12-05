@@ -264,11 +264,15 @@ gpu_group() {
     select(.total_count == (.runner_groups | length))
     | [.runner_groups[] | select(.name == "myparcelle-pc-gpu")]
     | select(length == 1) | .[0]
-    | select(.default == false and .visibility == "selected" and .allows_public_repositories == false
-      and .restricted_to_workflows == true
-      and .selected_workflows == ["tyrode-dev/myParcelle/.github/workflows/render-pc.yml@refs/heads/main"])
     | .id | select(type == "number" and . > 0 and floor == .)
   ' <<<"$reply") || return 1
+  reply=$(request GET "/$group" --fail) || return 1
+  jq -e --argjson id "$group" '
+    .id == $id and .name == "myparcelle-pc-gpu" and .default == false
+    and .visibility == "selected" and .allows_public_repositories == false
+    and .restricted_to_workflows == true
+    and .selected_workflows == ["tyrode-dev/myParcelle/.github/workflows/render-pc.yml@refs/heads/main"]
+  ' <<<"$reply" >/dev/null || return 1
   reply=$(request GET "/$group/repositories?per_page=100" --fail) || return 1
   jq -e '.total_count == 1 and [.repositories[].full_name] == ["tyrode-dev/myParcelle"]' <<<"$reply" >/dev/null ||
     return 1
@@ -1125,8 +1129,8 @@ github_capacity() {
 
 verify_toggle_authorization() {
   local username got helper command denial dir
-  local -a verbs=(on off status apply-drain apply-abort)
-  local -a helpers=("$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS" "$WSL_CI_TOGGLE_APPLY_DRAIN" "$WSL_CI_TOGGLE_APPLY_ABORT")
+  local -a verbs=(on off status apply-drain apply-abort gpu-proof)
+  local -a helpers=("$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS" "$WSL_CI_TOGGLE_APPLY_DRAIN" "$WSL_CI_TOGGLE_APPLY_ABORT" "$WSL_CI_TOGGLE_GPU_PROOF")
   local -a forbidden=(attest attest-auto attest-failed traffic-sample attest-reserve attest-cut attest-images attest-probe attest-finish verify resume run-slot clean-slot check-disk verification-status storage-status warm release)
   for dir in "$runtime" "$store_dir"; do
     if runuser -u "$prefix" -- test -x "$dir"; then fail "CI UID can traverse template parent $dir"; fi
@@ -1163,7 +1167,7 @@ verify_toggle_authorization() {
   done
   # The drain and its undo belong to the operator at the console, not to the
   # remote toggle identity, which may only switch the pool.
-  for helper in "$WSL_CI_TOGGLE_APPLY_DRAIN" "$WSL_CI_TOGGLE_APPLY_ABORT"; do
+  for helper in "$WSL_CI_TOGGLE_APPLY_DRAIN" "$WSL_CI_TOGGLE_APPLY_ABORT" "$WSL_CI_TOGGLE_GPU_PROOF"; do
     for username in "$WSL_CI_REMOTE_OPERATOR" "$WSL_CI_FETCH_USER"; do
       got=0
       denial=$(runuser -u "$username" -- env -u SHELL LC_ALL=C \
@@ -1712,8 +1716,31 @@ warm_command() {
   printf '%s\n' 'PASS: the warm set is present and verified'
 }
 
+gpu_proof() {
+  [[ -t 0 ]] || fail 'use ci-burst gpu-proof from the managed WSL console'
+  [[ -n ${WSL_CI_GPU_IMAGE:-} ]] || fail 'this generation does not pin the GPU image'
+  local slot=$max_slots count renderer slot_docker_timeout=25
+  local deadline=$((SECONDS + 180))
+  count=$(pool_slots) || fail 'the WSL CI burst is not running'
+  ((count == slot)) || fail 'the current burst has no capacity for the dedicated GPU slot'
+  while ((SECONDS < deadline)); do
+    if [[ -f $runtime/gpu-engine-$slot ]] && renderer=$(slot_docker "$slot" exec runner bash /run/pc-gpu-attest); then
+      [[ $renderer == 'PASS: WebGL2 renderer: '* ]] || fail 'the running container returned no renderer proof'
+      printf '%s\n' "$renderer"
+      return
+    elif [[ $(systemctl show -p ActiveState --value "$(slot_unit "$slot")") == failed ]]; then
+      fail "the dedicated GPU slot failed before it could report a renderer; inspect $(slot_unit "$slot")"
+    fi
+    sleep 2
+  done
+  fail 'no live renderer proof from the GPU runner within three minutes; existing CPU routing is unchanged'
+}
+
 # Leftovers of a SIGKILLed fetch (never a live one's): at every control start.
-[[ ${1:-} == status ]] || remove_dead_auth_dirs
+case ${1:-} in
+  status | gpu-proof) ;;
+  *) remove_dead_auth_dirs ;;
+esac
 
 case ${1:-} in
   status | resume | release | traffic-sample) recut_if_idle ;;
@@ -1721,6 +1748,10 @@ esac
 
 case ${1:-} in
   on) turn_on ;;
+  gpu-proof)
+    [[ $# == 1 ]] || fail 'gpu-proof takes no arguments'
+    gpu_proof
+    ;;
   off)
     if [[ $# == 2 && $2 == --hold && -t 0 ]]; then
       cut_for_stop hold || cut_failed=1

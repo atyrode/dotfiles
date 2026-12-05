@@ -240,3 +240,12 @@ WSL_CI_AUTH_REPOSITORY=$host/other/repo attempt ""
 [[ $status != 0 ]] || die 'an unlisted repository was fetched without a credential'
 grep -q 'could not fetch\|refused' "$root/out" || die 'an unlisted repository was not refused'
 printf '%s\n' 'PASS: a credential is only used for the repository it is for'
+
+# The render exception is an exact image pin, not a second registry-wide read.
+WSL_CI_AUTH_REPOSITORY=$host/other/warm WSL_CI_GPU_IMAGE=$reference attempt "$root/token"
+[[ $status == 0 ]] || die 'the exact private render pin did not receive the existing credential'
+rm -f "$root/args"
+WSL_CI_AUTH_REPOSITORY=$host/other/warm WSL_CI_GPU_IMAGE="${reference%:*}:$(printf '%064d' 0)" attempt "$root/token"
+[[ $status != 0 ]] || die 'a different pin on the render repository received a credential'
+if grep -qF '/dev/fd/3' "$root/args"; then die 'the registry credential was forwarded for a different render digest'; fi
+printf '%s\n' 'PASS: only the exact pinned render reference can reuse the warm image credential'

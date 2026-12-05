@@ -135,6 +135,7 @@ prompt_and_encrypt() {
   require_token_tmpfs
   # Clan keeps the plaintext only in tmpfs for the duration of encryption.
   # It tries /dev/shm first; keep its Python temp fallback there too.
+  # If /dev/shm disappears after the check, Clan can still fall back to Python's system temp directory.
   export TMPDIR=/dev/shm TEMP=/dev/shm TMP=/dev/shm
   printf '%s\n' "Encrypting with Clan. This can take a few minutes; don't interrupt."
   printf '%s' "$token" | clan vars set wsl myparcelle-ci-wsl-gpu/token

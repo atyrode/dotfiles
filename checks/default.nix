@@ -174,6 +174,10 @@ let
     "wireguard-keys-fleet"
     "wireguard-network-fleet"
   ];
+  wslCpuConfig =
+    (canonicalNixosConfigs.wsl.extendModules {
+      modules = [ { services.myparcelle-ci-wsl.gpuRunnerImage = lib.mkForce null; } ];
+    }).config;
   wslGpuConfig =
     (canonicalNixosConfigs.wsl.extendModules {
       modules = [
@@ -445,7 +449,7 @@ let
       wslConfig = canonicalNixosConfigs.wsl.config;
     };
     wsl-ci-attest = import ./fleet/wsl-ci-attest.nix {
-      inherit pkgs wslGpuConfig;
+      inherit pkgs wslCpuConfig wslGpuConfig;
       wslConfig = canonicalNixosConfigs.wsl.config;
     };
     mac-tern-fleet = import ./fleet/mac-tern-fleet.nix {

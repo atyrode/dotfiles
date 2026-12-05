@@ -1,6 +1,7 @@
 {
   pkgs,
   wslConfig,
+  wslCpuConfig,
   wslGpuConfig,
 }:
 let
@@ -43,6 +44,7 @@ let
     );
   autoService = wslConfig.systemd.services."myparcelle-ci-wsl-attest-auto";
   autoPath = wslConfig.systemd.paths."myparcelle-ci-wsl-attest-auto";
+  egressFor = config: config.systemd.services.myparcelle-ci-wsl-egress.serviceConfig.ExecStart;
   capBytes = wslConfig.services.myparcelle-ci-wsl.bandwidthMbit * 125000;
   upBytes = wslConfig.services.myparcelle-ci-wsl.uploadMbit * 125000;
 in
@@ -250,28 +252,33 @@ pkgs.runCommand "check-wsl-ci-attest"
     test ! -e act-run/attest-wake
     test -s act/attest-pending
     echo 'PASS: only an applied switch requests the post-apply attestation; its unit never blocks the switch'
-    # One shared download ceiling and one shared upload ceiling for the engine
-    # UID (every slot) and the fetch UID, each counted before and after.
-    # The egress script calls flock (the cut state's lock): its PATH must carry it.
-    egress=${wslConfig.systemd.services.myparcelle-ci-wsl-egress.serviceConfig.ExecStart}
-    grep -E '^export PATH=.*util-linux' "$egress"
-    rules=$(grep -o '/nix/store/[a-z0-9]*-myparcelle-ci-wsl-egress.nft' ${wslConfig.systemd.services.myparcelle-ci-wsl-egress.serviceConfig.ExecStart})
-    grep -Fx 'add limit inet myparcelle_ci_wsl bandwidth_down { rate over ${toString capBytes} bytes/second burst ${toString (capBytes / 4)} bytes }' "$rules"
-    grep -Fx 'add limit inet myparcelle_ci_wsl bandwidth_up { rate over ${toString upBytes} bytes/second burst ${toString (upBytes / 4)} bytes }' "$rules"
-    grep -Fx 'add rule inet myparcelle_ci_wsl output meta skuid { 941, 942, 943 } ct mark set ct mark or 0x00100000' "$rules"
-    grep -Fx 'add rule inet myparcelle_ci_wsl output ct mark and 0x00100000 == 0x00100000 limit name "bandwidth_up" counter name pool_up_dropped drop' "$rules"
-    grep -Fx 'add rule inet myparcelle_ci_wsl output ct mark and 0x00100000 == 0x00100000 counter name pool_up' "$rules"
-    grep -Fx 'add rule inet myparcelle_ci_wsl input ct mark and 0x00100000 == 0x00100000 limit name "bandwidth_down" counter name pool_down_dropped drop' "$rules"
-    grep -Fx 'add rule inet myparcelle_ci_wsl input ct mark and 0x00100000 == 0x00100000 counter name pool_down' "$rules"
-    # The delivered counter comes after the dropping rule, so it never counts a dropped packet.
-    test "$(grep -n 'limit name "bandwidth_up" counter name pool_up_dropped drop' "$rules" | cut -d: -f1)" -lt "$(grep -n 'counter name pool_up$' "$rules" | cut -d: -f1)"
-    test "$(grep -n 'limit name "bandwidth_down" counter name pool_down_dropped drop' "$rules" | cut -d: -f1)" -lt "$(grep -n 'counter name pool_down$' "$rules" | cut -d: -f1)"
+    # Evaluate both egress variants independently of the real fleet pin.
+    # A shared up/down ceiling covers the engine, fetch and registrar, plus the
+    # narrowly allowed retirement traffic when GPU support is enabled.
+    check_egress() {
+      local egress=$1 mark=$2 blocked_uids=$3 rules
+      # The egress script calls flock (the cut state's lock).
+      grep -E '^export PATH=.*util-linux' "$egress"
+      rules=$(grep -o '/nix/store/[a-z0-9]*-myparcelle-ci-wsl-egress.nft' "$egress")
+      grep -Fx 'add limit inet myparcelle_ci_wsl bandwidth_down { rate over ${toString capBytes} bytes/second burst ${toString (capBytes / 4)} bytes }' "$rules"
+      grep -Fx 'add limit inet myparcelle_ci_wsl bandwidth_up { rate over ${toString upBytes} bytes/second burst ${toString (upBytes / 4)} bytes }' "$rules"
+      grep -Fx 'add rule inet myparcelle_ci_wsl output meta skuid { 941, 942, 943 } ct mark set ct mark or 0x00100000' "$rules"
+      grep -Fx "add rule inet myparcelle_ci_wsl output ct mark $mark limit name \"bandwidth_up\" counter name pool_up_dropped drop" "$rules"
+      grep -Fx "add rule inet myparcelle_ci_wsl output ct mark $mark counter name pool_up" "$rules"
+      grep -Fx "add rule inet myparcelle_ci_wsl input ct mark $mark limit name \"bandwidth_down\" counter name pool_down_dropped drop" "$rules"
+      grep -Fx "add rule inet myparcelle_ci_wsl input ct mark $mark counter name pool_down" "$rules"
+      # The delivered counter comes after the drop rule, so it never counts a dropped packet.
+      test "$(grep -n 'limit name "bandwidth_up" counter name pool_up_dropped drop' "$rules" | cut -d: -f1)" -lt "$(grep -n 'counter name pool_up$' "$rules" | cut -d: -f1)"
+      test "$(grep -n 'limit name "bandwidth_down" counter name pool_down_dropped drop' "$rules" | cut -d: -f1)" -lt "$(grep -n 'counter name pool_down$' "$rules" | cut -d: -f1)"
+      # The unprivileged fetch gets the same destination denies as a slot.
+      grep -Fx 'add rule inet myparcelle_ci_wsl output meta skuid { 941, 942, 943 } meta nfproto ipv6 goto deny' "$rules"
+      grep -Fx "add rule inet myparcelle_ci_wsl output meta skuid { $blocked_uids } ip daddr { ${deniedIPv4} } goto deny" "$rules"
+    }
+    check_egress ${egressFor wslCpuConfig} 'and 0x00100000 == 0x00100000' '941, 942, 943'
+    check_egress ${egressFor wslGpuConfig} 'and 0x00300000 != 0' '941, 942, 943, 944'
     grep -Fx 'export WSL_CI_FETCH_UID=942' "$cli"
     grep -Fx 'export WSL_CI_REG_UID=943' "$cli"
-    echo 'PASS: one ${toString wslConfig.services.myparcelle-ci-wsl.bandwidthMbit} Mbit/s download and one ${toString wslConfig.services.myparcelle-ci-wsl.uploadMbit} Mbit/s upload ceiling cover every slot and the fetch'
-    # The unprivileged fetch gets the same destination denies as a slot.
-    grep -Fx 'add rule inet myparcelle_ci_wsl output meta skuid { 941, 942, 943 } meta nfproto ipv6 goto deny' "$rules"
-    grep -Fx 'add rule inet myparcelle_ci_wsl output meta skuid { 941, 942, 943 } ip daddr { ${deniedIPv4} } goto deny' "$rules"
+    echo 'PASS: shared download and upload ceilings and destination denies cover both CPU-only and GPU-enabled egress'
     # A missing archive at template preparation is not a transient job error.
     test ${
       wslConfig.systemd.services."myparcelle-ci-wsl-slot@".serviceConfig.RestartPreventExitStatus

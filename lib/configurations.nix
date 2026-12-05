@@ -220,6 +220,11 @@ let
         ../modules/nixos/myparcelle-ci-runners.nix
         ../modules/nixos/myparcelle-dev-account.nix
         ../modules/nixos/resource-shares.nix
+        # Keep local Nix builds from contending with interactive sessions.
+        {
+          nix.daemonCPUSchedPolicy = "idle";
+          nix.daemonIOSchedClass = "idle";
+        }
         ../modules/nixos/dev-memory.nix
         ../modules/nixos/dev-host-services.nix
         ../modules/nixos/dev-01-state-backup.nix

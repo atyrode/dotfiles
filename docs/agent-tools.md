@@ -506,10 +506,11 @@ Undeclared keys are not removed, including keys dropped from a prior declaration
 
 The primary agent uses Opus; workers and review use Codex primaries. Each
 role can fall back to the other provider, including widget, memory and vision.
-Fable is the planning primary. Its model-specific chain takes precedence over
-the role chain wherever Fable is active and carries the active thinking level
-to the fallback model. The advisor uses a larger-context model at low effort
-and does not block the primary agent while catching up.
+Fable is the planning primary, billed first to the plan's monthly API credits
+(see [Fable on API credits](#fable-on-api-credits)). Model-specific chains take
+precedence over the role chain wherever the model is active and carry the
+active thinking level to the fallback model. The advisor uses a larger-context
+model at low effort and does not block the primary agent while catching up.
 
 The declaration also enables the Git guard to protect uncommitted work in
 shared main checkouts and automatic recall relevance filtering to keep
@@ -547,25 +548,39 @@ callers before retiring them; do not publish a private file inventory.
 
 ### Fable on API credits
 
-When the Anthropic subscription cannot serve Fable, its chain first tries the
-same model billed to an Anthropic API key: `anthropic-api`, then
-`anthropic-api-2` for a second account's key. They are separate provider ids
-because OMP never uses an API key stored under `anthropic` while subscription
-logins exist, and does not rotate between API keys of one provider when one
-runs out of credit. Each key lives in the shared broker under its provider id;
-no file holds it. Store each key once, before or after the apply:
+API credits included with the plan lapse at the end of each billing cycle, so
+the `plan` role runs Fable on them first, as `anthropic-api/claude-fable-5-2`,
+and the subscription is reached only through fallback:
+
+| Active model | Fallback chain |
+| --- | --- |
+| `anthropic-api/claude-fable-5-2` (plan role) | `anthropic-api-2`, subscription Fable, Astra, Opus, Sol |
+| `anthropic-api-2/claude-fable-5-2` | subscription Fable, Astra, Opus, Sol |
+| `anthropic/claude-fable-5-2` (picked by hand) | Astra, Opus, Sol |
+
+`anthropic-api` and `anthropic-api-2` hold one account's API key each. They are
+separate provider ids because OMP never uses an API key stored under
+`anthropic` while subscription logins exist, and does not rotate between API
+keys of one provider when one runs out of credit. Each key lives in the shared
+broker under its provider id; no file holds it. Store each key once, before or
+after the apply:
 
 ```sh
 atyrode auth broker add-api-key anthropic-api    # prompts, input hidden
-atyrode auth broker add-api-key anthropic-api-2  # the second account, when available
+atyrode auth broker add-api-key anthropic-api-2  # the second account
 ```
 
-An entry whose key is missing, rejected or out of credit fails without a
-retry and the chain moves to its next entry. The switch reverts to the subscription
-when its usage window resets (`fallbackRevertPolicy: cooldown-expiry`). Spend
-is bounded by the key's own Console limits, not by OMP: the chain is taken on
-usage limits, on the usage-aware reserve, and on other errors that exhaust
-the subscription model's retries (`retry.fallbackOn` is `any`).
+A key that is missing, rejected or out of credit fails at once, without a
+retry, and the chain moves to its next entry. The subscription's own chain
+never names the API providers, so a walk never returns to an exhausted key.
+The failed model is set aside for five minutes, OMP's cooldown for an error
+without a reset time; under `fallbackRevertPolicy: cooldown-expiry` the next
+turn after that tries the credits again, which costs one immediate refusal per
+exhausted key while they stay empty, and picks up refilled credits by itself.
+Choosing `anthropic/claude-fable-5-2` by hand uses the subscription as before.
+
+Spend is bounded by each key's own Console limits, not by OMP: planning bills
+the credits whenever they have balance.
 
 ## Session archive
 

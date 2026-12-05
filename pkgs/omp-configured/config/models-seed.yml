@@ -1,7 +1,8 @@
-# Pay-per-token Anthropic API access, kept apart from the `anthropic`
-# subscription provider so it is reached only through retry.fallbackChains in
-# plain-seed.yml, never by account rotation. Each provider id holds one API key,
-# stored in the shared OMP broker under that id
+# Pay-per-token Anthropic API access on the plan's monthly API credits, kept
+# apart from the `anthropic` subscription provider: plain-seed.yml routes the
+# plan role here first and reaches the subscription through
+# retry.fallbackChains, never by account rotation. Each provider id holds one
+# API key, stored in the shared OMP broker under that id
 # (`atyrode auth broker add-api-key anthropic-api`); no key is in this file.
 #
 # `auth: none` is what lets the stored key through: any `apiKey` here, even one

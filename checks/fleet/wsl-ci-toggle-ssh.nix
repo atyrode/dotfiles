@@ -10,6 +10,7 @@
 }:
 let
   inherit (pkgs) lib;
+  addresses = import ./myparcelle-preview-address/address.nix;
   toggle = wslConfig.users.users.wsl-ci-toggle;
   manager = lib.findFirst (
     p: lib.getName p == "ci-burst"
@@ -31,6 +32,45 @@ let
     exec 7</run/atyrode-wsl-ci-activation.lock
     flock -x 7
     verify_apply_interlock "$(readlink -f /run/current-system)"
+    exec 7<&-
+    status=0
+    result=$(runuser -u alex -- env PATH=/nonexistent /etc/profiles/per-user/alex/bin/atyrode \
+      apply wsl --candidate /run/atyrode-wsl-ci-no-such-candidate 2>&1 </dev/null) || status=$?
+    if [[ $status != 69 || $result != *'apply from the managed WSL console'* ]]; then
+      fail "uncontended preflight with restricted PATH: exit $status: $result"
+    fi
+  '';
+  retirement = pkgs.writeShellScript "wsl-gpu-retirement-test" ''
+    set -euo pipefail
+    runtime=/tmp/wsl-retirement
+    mkdir -p "$runtime"
+    WSL_CI_CUT_RULES=${manager.cutRules}
+    WSL_CI_RETIRE_UID=944
+    org_actions=https://api.github.com/orgs/fixture/actions
+    repository=$org_actions/runners
+    token_file=$runtime/fixture
+    printf 'synthetic fixture\n' >"$token_file"
+    retire_api_ipv4=${addresses.publicPeer}
+    source <(sed -n '/^request() {/,/^}/p;/^grant_gpu_retirement() {/,/^}/p;/^hold_lock() {/,/^}/p;/^hold_unlock() {/,/^}/p;/^cut_seq() {/,/^}/p;/^cut_locked() {/,/^}/p;/^cut_pool() {/,/^}/p' ${../../modules/nixos/myparcelle-ci-wsl-control.sh})
+    # Do not call GitHub. The genuine nft grant must cover both returned
+    # requests and transport failures even though the HTTP response is local.
+    setpriv() { shift 4; "$@"; }
+    curl() {
+      cat >/dev/null
+      nft get element inet myparcelle_ci_wsl retire_ipv4 "{ $retire_api_ipv4 }" >/dev/null || return 99
+      return "$transport_result"
+    }
+    case "$1" in
+      request)
+        retire_epoch=$(cut_seq)
+        transport_result=$2
+        status=0
+        request GET '?name=wsl-render-fixture' || status=$?
+        [[ $status == "$transport_result" ]]
+        ;;
+      grant) grant_gpu_retirement "$2" "$retire_api_ipv4" ;;
+      cut) cut_pool ;;
+    esac
   '';
   # The module pins the dev-01 key and source address; the test swaps in its own
   # key and keeps `restrict` and the command (the `from=` list is checked by the
@@ -115,6 +155,8 @@ pkgs.testers.runNixOSTest {
     };
   };
   testScript = ''
+    from datetime import timedelta
+
     start_all()
     wsl.wait_for_unit("sshd.service")
     # polkitd is bus-activated; start it so the bound below measures the toggle path.
@@ -160,28 +202,40 @@ pkgs.testers.runNixOSTest {
           ip -n ci-cut link set cut0 name eth0
           ip -n ci-cut link set eth0 up
           ip -n ci-api link set api0 up
-          ip -n ci-cut addr add 198.51.100.1/24 dev eth0
-          ip -n ci-api addr add 198.51.100.2/24 dev api0
-          ip -n ci-api addr add 198.51.100.3/24 dev api0
+          ip -n ci-cut addr add ${addresses.publicGateway}/24 dev eth0
+          ip -n ci-api addr add ${addresses.publicPeer}/24 dev api0
+          ip -n ci-api addr add ${addresses.ipv4}/32 dev api0
+          ip -n ci-cut route add ${addresses.ipv4}/32 dev eth0
           ip netns exec ci-cut nft -f ${manager.rulesCut}
-          ip netns exec ci-api python3 -m http.server 443 --bind 0.0.0.0 </dev/null >/tmp/retire-api 2>&1 &
-          ip netns exec ci-api python3 -m http.server 444 --bind 0.0.0.0 </dev/null >/tmp/retire-other 2>&1 &
+          systemd-run --unit=retire-api -p NetworkNamespacePath=/run/netns/ci-api \
+            ${lib.getExe pkgs.python3} -m http.server 443 --bind 0.0.0.0
+          systemd-run --unit=retire-other -p NetworkNamespacePath=/run/netns/ci-api \
+            ${lib.getExe pkgs.python3} -m http.server 444 --bind 0.0.0.0
         """)
         curl = "curl --noproxy '*' -fs --max-time 1 -o /dev/null"
-        for port in (443, 444):
-            wsl.wait_until_succeeds(f"ip netns exec ci-cut {curl} http://198.51.100.2:{port}", timeout=10)
+        for host, port in (("${addresses.publicPeer}", 443), ("${addresses.publicPeer}", 444), ("${addresses.ipv4}", 443)):
+            wsl.wait_until_succeeds(f"ip netns exec ci-cut {curl} http://{host}:{port}", timeout=timedelta(seconds=30))
 
-        def as_uid(uid, host="198.51.100.2", port=443):
+        def as_uid(uid, host="${addresses.publicPeer}", port=443):
             return f"ip netns exec ci-cut setpriv --reuid={uid} --regid={uid} --clear-groups {curl} http://{host}:{port}"
 
         wsl.fail(as_uid(944))
-        wsl.succeed("ip netns exec ci-cut nft 'add element inet myparcelle_ci_wsl retire_ipv4 { 198.51.100.2 }'")
+        wsl.succeed("ip netns exec ci-cut nft 'add element inet myparcelle_ci_wsl retire_ipv4 { ${addresses.publicPeer} }'")
         wsl.succeed(as_uid(944))
         wsl.fail(as_uid(944, port=444))
-        wsl.fail(as_uid(944, host="198.51.100.3"))
+        wsl.fail(as_uid(944, host="${addresses.ipv4}"))
         for uid in (941, 942, 943):
             wsl.fail(as_uid(uid))
-        wsl.wait_until_succeeds("! ip netns exec ci-cut nft list set inet myparcelle_ci_wsl retire_ipv4 | grep -q 198.51.100.2", timeout=15)
+        wsl.wait_until_succeeds("! ip netns exec ci-cut nft list set inet myparcelle_ci_wsl retire_ipv4 | grep -qF '${addresses.publicPeer}'", timeout=timedelta(seconds=20))
         wsl.fail(as_uid(944))
+
+        retire = "ip netns exec ci-cut ${retirement}"
+        allowed = "ip netns exec ci-cut nft get element inet myparcelle_ci_wsl retire_ipv4 '{ ${addresses.publicPeer} }'"
+        for transport_result in (0, 28):
+            wsl.succeed(f"{retire} request {transport_result} && ! {allowed}")
+        wsl.succeed(f"{retire} grant 0 && {allowed} && {retire} cut && ! {allowed}")
+        wsl.fail(f"{retire} grant 0")
+        wsl.fail(as_uid(944))
+        wsl.succeed(f"{retire} grant 1 && {allowed}")
   '';
 }

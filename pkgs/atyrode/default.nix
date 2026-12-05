@@ -50,6 +50,7 @@
   # Checks can package an independent peer inventory without changing runtime validation.
   ternWorkspace ? import ../../fleet/tern-workspace.nix,
   tmux,
+  util-linux,
   windowsPackages,
   writeShellApplication,
   zsh,
@@ -367,8 +368,12 @@ stdenvNoCC.mkDerivation {
           # the plugin's Linux closure is a Swift runtime no Linux host needs
           # (modules/home/profiles/security.nix says why).
           ++ lib.optional stdenvNoCC.hostPlatform.isDarwin age-plugin-se
-          # The Windows phase encodes its PowerShell script for WSL interop.
-          ++ lib.optional stdenvNoCC.hostPlatform.isLinux glibc.bin
+          # WSL apply needs flock even when the caller provides no system PATH.
+          # Its Windows phase also encodes a PowerShell script for WSL interop.
+          ++ lib.optionals stdenvNoCC.hostPlatform.isLinux [
+            glibc.bin
+            util-linux
+          ]
         )
       }
   '';

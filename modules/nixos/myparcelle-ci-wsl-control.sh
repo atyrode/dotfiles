@@ -247,25 +247,40 @@ attest_preflight() {
   printf '%s\n' 'PASS: no leftover slot or builder units, cgroups, mounts, Docker sockets or snapshot devices' >&2
 }
 
+# Called while holding the registration lock, but release the hold lock
+# before doing network I/O so an immediate stop can revoke the grant.
+grant_gpu_retirement() {
+  local epoch=$1 address=$2 status=1
+  hold_lock || return 1
+  if [[ $(cut_seq) == "$epoch" && ! -e $runtime/lifted ]] &&
+    printf 'flush set inet myparcelle_ci_wsl retire_ipv4\nadd element inet myparcelle_ci_wsl retire_ipv4 { %s }\n' "$address" |
+    nft -f -; then status=0; fi
+  hold_unlock
+  return "$status"
+}
+
 request() {
   local verb=$1 path=$2
   shift 2
   [[ -s $token_file ]] || fail 'place the separate per-repository minting token first'
-  local uid=${WSL_CI_REG_UID:-}
+  local uid=${WSL_CI_REG_UID:-} status=0
   local -a as_registrar=() network=()
   if [[ -n ${retire_api_ipv4:-} ]]; then
     [[ $repository == "$org_actions/runners" ]] &&
       [[ ($verb == GET && $path == '?name=wsl-render-'*) || ($verb == DELETE && $path =~ ^/[1-9][0-9]*$) ]] || return 1
     uid=${WSL_CI_RETIRE_UID:?GPU retirement UID is missing}
-    printf 'flush set inet myparcelle_ci_wsl retire_ipv4\nadd element inet myparcelle_ci_wsl retire_ipv4 { %s }\n' "$retire_api_ipv4" |
-      nft -f - || return 1
+    grant_gpu_retirement "$retire_epoch" "$retire_api_ipv4" || return 1
     network=(--ipv4 --resolve "api.github.com:443:$retire_api_ipv4")
   fi
   [[ -z $uid ]] || as_registrar=(setpriv --reuid="$uid" --regid="$uid" --clear-groups --)
   printf 'Authorization: Bearer %s\n' "$(<"$token_file")" |
     "${as_registrar[@]}" curl -q --noproxy '*' "${network[@]}" --silent --show-error --connect-timeout 5 --max-time "${request_max_time:-30}" -H @- \
       -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' \
-      -H 'Content-Type: application/json' -X "$verb" "$repository$path" "$@"
+      -H 'Content-Type: application/json' -X "$verb" "$repository$path" "$@" || status=$?
+  if [[ -n ${retire_api_ipv4:-} ]]; then
+    nft flush set inet myparcelle_ci_wsl retire_ipv4 || return 1
+  fi
+  return "$status"
 }
 
 gpu_group() {
@@ -1327,7 +1342,7 @@ turn_off_locked() {
 # those records before the console apply can switch to a CPU-only closure.
 reconcile_gpu_before_apply() {
   [[ -n ${WSL_CI_GPU_IMAGE:-} ]] || return 0
-  local slot suffix path name request_max_time=5 retire_api_ipv4=''
+  local slot suffix path name request_max_time=5 retire_api_ipv4='' retire_epoch=$1
   slot_lock
   for ((slot = 1; slot <= max_slots; slot++)); do
     for suffix in deferred current; do
@@ -1343,6 +1358,7 @@ reconcile_gpu_before_apply() {
         [[ $retire_api_ipv4 =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || fail 'no IPv4 address for GPU registration retirement'
       fi
       forget "$slot" "$suffix" || fail "GPU registration in slot $slot has not cleared; no generation was switched, retry apply"
+      [[ $(cut_seq) == "$retire_epoch" ]] || fail 'a stop superseded GPU registration retirement; nothing was applied'
     done
   done
   slot_unlock

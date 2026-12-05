@@ -117,6 +117,9 @@ let
   # Conntrack mark bit of every connection opened by a slot or the fetch.
   ciMark = "0x00100000";
   bandwidthMatch = if gpuImage == null then "and ${ciMark} == ${ciMark}" else "and 0x00300000 != 0";
+  retireSet = lib.optionalString (gpuImage != null) ''
+    add set inet myparcelle_ci_wsl retire_ipv4 { type ipv4_addr; flags timeout; timeout 10s; size 1; }
+  '';
 
   # This is an independent nft table, not a change to WSL's iptables firewall.
   # Cover even IPv4-mapped connections at the packet layer and reject all IPv6.
@@ -135,8 +138,8 @@ let
     add chain inet myparcelle_ci_wsl cut_out { type filter hook output priority filter - 10; policy accept; }
     add chain inet myparcelle_ci_wsl cut_in { type filter hook input priority filter - 10; policy accept; }
     add counter inet myparcelle_ci_wsl cut_dropped
+    ${retireSet}
     ${lib.optionalString (gpuImage != null) ''
-      add set inet myparcelle_ci_wsl retire_ipv4 { type ipv4_addr; flags timeout; timeout 10s; size 1; }
       add rule inet myparcelle_ci_wsl output meta skuid ${toString retireUid} ct mark set ct mark or ${retireMark}
     ''}
     add counter inet myparcelle_ci_wsl deny_tcp
@@ -195,6 +198,7 @@ let
   # (set at the output hook, kept by conntrack), so its inbound packets are
   # marked too; nothing else of the guest is touched.
   cutBodyText = ''
+    ${lib.optionalString (gpuImage != null) "flush set inet myparcelle_ci_wsl retire_ipv4"}
     add rule inet myparcelle_ci_wsl cut_out meta skuid { ${toString uid}, ${toString fetchUid}, ${toString registrarUid} } counter name cut_dropped drop
     add rule inet myparcelle_ci_wsl cut_out ct mark and ${ciMark} == ${ciMark} counter name cut_dropped drop
     add rule inet myparcelle_ci_wsl cut_in ct mark and ${ciMark} == ${ciMark} counter name cut_dropped drop
@@ -207,6 +211,7 @@ let
     add chain inet myparcelle_ci_wsl cut_out { type filter hook output priority filter - 10; policy accept; }
     add chain inet myparcelle_ci_wsl cut_in { type filter hook input priority filter - 10; policy accept; }
     add counter inet myparcelle_ci_wsl cut_dropped
+    ${retireSet}
     flush chain inet myparcelle_ci_wsl cut_out
     flush chain inet myparcelle_ci_wsl cut_in
     ${cutBodyText}
@@ -719,7 +724,7 @@ let
   );
   manager = pkgs.writeShellApplication {
     name = "ci-burst";
-    passthru = { inherit rulesCut; };
+    passthru = { inherit rulesCut cutRules; };
     runtimeInputs = with pkgs; [
       bash
       coreutils

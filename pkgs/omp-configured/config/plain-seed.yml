@@ -69,6 +69,16 @@ task:
     enabled: true
     merge: patch
   showResolvedModelBadge: true
+  perCallModel: "on"
+  perCallModelAllow:
+    - anthropic/claude-fable-5-2
+    - anthropic/claude-haiku-5-5
+    - anthropic/claude-opus-5-5
+    - anthropic/claude-sonnet-5-5
+    - openai-codex/gpt-6-luna
+    - openai-codex/gpt-6.1-terra
+    - openai-codex/gpt-6.2-astra
+    - openai-codex/gpt-6.2-sol
   # Native bundled agents choose shared roles. Retired per-agent overrides in
   # existing writable configurations remain local until explicitly removed.
   # Keep all bundled agents spawnable by declaring an empty disabled list.

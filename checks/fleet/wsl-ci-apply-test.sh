@@ -2,10 +2,11 @@
 # Drives the one-step WSL CI apply (wsl_ci_apply in pkgs/atyrode/lib/apply.sh)
 # with a fake ci-burst, systemctl and inner apply: the order of its steps, and
 # what it prints and does when the apply or the attestation does not go well.
-# Usage: wsl-ci-apply-test.sh APPLY_SH CLEAN_SH
+# Usage: wsl-ci-apply-test.sh APPLY_SH CLEAN_SH GPU_CONSOLE_SH GPU_SET_TOKEN_SH GPU_APPLY_SH
 set -euo pipefail
 apply_lib=$1
 clean_lib=$2
+gpu_console=$3 gpu_set_token=$4 gpu_apply=$5
 root=$(mktemp -d)
 trap 'rm -rf -- "$root"' EXIT
 
@@ -254,3 +255,52 @@ echo 'PASS: a competing terminal apply is refused before it touches the winning 
   fi
 )
 echo 'PASS: rollback aborts a drain if selecting the target generation fails'
+
+# Exercise both actual entry points under a PTY. Stop at checkout
+# inspection (sitting 1) or PR lookup (sitting 2); never use GitHub or Clan.
+mkdir -p "$root/gpu-console/bin"
+cp "$gpu_console" "$root/gpu-console/myparcelle-ci-wsl-gpu-console.sh"
+cp "$gpu_set_token" "$root/gpu-console/set-token.sh"
+cp "$gpu_apply" "$root/gpu-console/apply.sh"
+{
+  printf '#!%s\n' "$(command -v bash)"
+  cat <<'EOF'
+case ${0##*/} in
+  powershell.exe)
+    if [[ $fixture_elevated == yes ]]; then exit 0; else exit 1; fi
+    ;;
+  git)
+    if [[ ${*: -1} == --show-toplevel ]]; then
+      printf '%s\n' "$fixture_console"
+    else
+      printf '%s\n' 'reached checkout inspection' >&2
+      exit 42
+    fi
+    ;;
+  gh) printf '%s\n' 'reached PR lookup' >&2; exit 43 ;;
+esac
+EOF
+} >"$root/gpu-console/bin/powershell.exe"
+chmod +x "$root/gpu-console/bin/powershell.exe"
+ln -s powershell.exe "$root/gpu-console/bin/git"
+ln -s powershell.exe "$root/gpu-console/bin/gh"
+expect_console() {
+  local expected=$1 message=$2 sitting=$3 elevation=$4 status=0
+  shift 4
+  env -i PATH="$root/gpu-console/bin:$PATH" SHELL="$(command -v bash)" \
+    WSL_DISTRO_NAME=atyrode-nixos WSL_INTEROP=fixture fixture_console="$root/gpu-console" \
+    fixture_elevated="$elevation" "$@" \
+    script -qec "bash '$root/gpu-console/$sitting.sh'" /dev/null >"$root/out" 2>&1 </dev/null || status=$?
+  if [[ $status != "$expected" ]] || ! grep -Fq "$message" "$root/out"; then
+    die "$sitting ($elevation, $*): expected exit $expected and $message, got $status"
+  fi
+}
+expect_console 42 'reached checkout inspection' set-token no
+expect_console 1 'Windows Terminal as Administrator' apply no
+expect_console 43 'reached PR lookup' apply yes
+for sitting in set-token apply; do
+  for outside in WSL_DISTRO_NAME=Ubuntu SSH_CONNECTION=fixture CI=true ATYRODE_AGENT_SESSION=fixture OMP_SESSION_ID=fixture; do
+    expect_console 1 'not SSH, CI or an agent' "$sitting" yes "$outside"
+  done
+done
+echo 'PASS: sitting 1 accepts a normal managed WSL terminal; sitting 2 still requires elevation'

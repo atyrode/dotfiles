@@ -1,12 +1,16 @@
 # shellcheck shell=bash
-# This gate rejects ordinary automation. Windows elevation, GitHub device
-# approval and the apply prompt, not a TTY alone, are the human controls.
+# Both sittings require the local managed WSL terminal. Only the second
+# sitting changes the host and requires Windows elevation.
 require_gpu_console() {
   [[ -t 0 && -t 1 && -n ${WSL_INTEROP:-} && ${WSL_DISTRO_NAME:-} == atyrode-nixos &&
     -z ${SSH_CONNECTION:-}${SSH_TTY:-}${CI:-}${ATYRODE_AGENT_SESSION:-}${OMP_SESSION_ID:-} ]] || {
     printf '%s\n' "Use the operator's managed WSL terminal, not SSH, CI or an agent." >&2
     return 1
   }
+}
+
+require_elevated_gpu_console() {
+  require_gpu_console || return 1
   # shellcheck disable=SC2016 # Expanded by PowerShell, not Bash.
   powershell.exe -NoProfile -NonInteractive -Command '
     $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())

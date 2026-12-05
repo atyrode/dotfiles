@@ -189,7 +189,10 @@ pkgs.runCommand "check-wsl-ci-attest"
       ${../../modules/nixos/myparcelle-ci-wsl-hold.sh} ${../../modules/nixos/myparcelle-ci-wsl-engine-stop.py} \
       ${../../modules/nixos/myparcelle-ci-wsl-slots.sh} ${../../modules/nixos/myparcelle-ci-wsl-slot-report.sh} \
       ${../../modules/nixos/myparcelle-ci-wsl-report.sh} ${../../modules/nixos/myparcelle-ci-wsl-auto.sh}
-    bash ${./wsl-ci-apply-test.sh} ${../../pkgs/atyrode/lib/apply.sh} ${../../pkgs/atyrode/lib/clean.sh}
+    bash ${./wsl-ci-apply-test.sh} ${../../pkgs/atyrode/lib/apply.sh} ${../../pkgs/atyrode/lib/clean.sh} \
+      ${../../modules/nixos/myparcelle-ci-wsl-gpu-console.sh} \
+      ${../../modules/nixos/myparcelle-ci-wsl-gpu-set-token.sh} \
+      ${../../modules/nixos/myparcelle-ci-wsl-gpu-apply.sh}
     # The plain-words status report and the daily traffic ledger.
     (
       PATH=/nonexistent

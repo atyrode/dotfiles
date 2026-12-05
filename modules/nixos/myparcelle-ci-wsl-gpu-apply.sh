@@ -4,7 +4,7 @@ set +ax
 set -euo pipefail
 # shellcheck source=modules/nixos/myparcelle-ci-wsl-gpu-console.sh
 source "$(dirname -- "$0")/myparcelle-ci-wsl-gpu-console.sh"
-require_gpu_console
+require_elevated_gpu_console
 
 ref=$(gh pr view 1043 --repo atyrode/dotfiles --json state,mergeCommit --jq 'select(.state == "MERGED") | .mergeCommit.oid')
 [[ $ref =~ ^[a-f0-9]{40}$ ]] || {

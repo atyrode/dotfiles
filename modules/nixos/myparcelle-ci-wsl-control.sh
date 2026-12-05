@@ -548,7 +548,11 @@ run_slot() {
   record_registration "$slot" "$name" "$id"
   encoded=$(jq -er '.encoded_jit_config | strings | select(test("^[A-Za-z0-9+/=]+$"))' <<<"$response")
   [[ $(cut_seq) == "$seq" && ! -f $hold ]] || return 0
-  ACTIONS_RUNNER_INPUT_JITCONFIG=$encoded start_runner "$slot" /usr/local/bin/myparcelle-ci-entry job
+  if [[ $kind == render ]]; then
+    ACTIONS_RUNNER_INPUT_JITCONFIG=$encoded start_gpu_runner "$slot"
+  else
+    ACTIONS_RUNNER_INPUT_JITCONFIG=$encoded start_runner "$slot" /usr/local/bin/myparcelle-ci-entry job
+  fi
   hold_lock
   if [[ $(cut_seq) == "$seq" && -f $state/on && ! -f $state/draining && ! -f $hold ]]; then
     # Type=exec only acknowledges execution. Registration and actual runner
@@ -648,7 +652,7 @@ clean_slot() {
   check_slot "$slot"
   # Local only, and nothing else: no network and no lock in a unit's ExecStopPost.
   # A runner registration still on record is removed by the next start of the slot.
-  stop_engine "$slot"
+  stop_engine "$slot" || return
   if [[ -f $runtime/gpu-engine-$slot ]]; then
     engine_teardown "$slot"
     rm -f -- "$runtime/gpu-engine-$slot"

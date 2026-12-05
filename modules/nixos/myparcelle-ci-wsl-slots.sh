@@ -645,28 +645,29 @@ warm_load() {
   done
 }
 
+# No DinD, Docker socket or elevated container UID. Check the actual
+# job's renderer before connecting the JIT registration to GitHub.
+start_gpu_runner() {
+  local slot=$1
+  # shellcheck disable=SC2016 # Expanded inside the runner container.
+  slot_docker "$slot" create --name runner --user 1001:1001 \
+    --cap-drop ALL --security-opt no-new-privileges \
+    --mount type=bind,src=/dev/dxg,dst=/dev/dxg \
+    --mount type=bind,src=/usr/lib/wsl/lib,dst=/usr/lib/wsl/lib,readonly \
+    --mount type=bind,src=/usr/lib/wsl/drivers,dst=/usr/lib/wsl/drivers,readonly \
+    --mount "type=bind,src=$WSL_CI_GPU_PROBE,dst=/run/pc-gpu-attest,readonly" \
+    --env ACTIONS_RUNNER_INPUT_JITCONFIG --env MYPARCELLE_RENDER_GPU=1 --env GATE_CORES=3 \
+    --entrypoint /bin/bash --pull never "$gpu_id" -ec \
+    'bash /run/pc-gpu-attest; exec /home/runner/run.sh' >/dev/null
+  slot_docker "$slot" start runner >/dev/null
+}
+
 # Usage: start_runner SLOT ENTRYPOINT [ARG...]: create the runner container,
 # put the warm image's Bun where setup-bun looks, and start it.
 # ACTIONS_RUNNER_INPUT_JITCONFIG, when set, is passed through by name.
 start_runner() {
   local slot=$1 entrypoint=$2
   shift 2
-  if [[ -f $runtime/gpu-engine-$slot ]]; then
-    # No DinD, Docker socket or elevated container UID. Check the actual
-    # job's renderer before connecting the JIT registration to GitHub.
-    # shellcheck disable=SC2016 # Expanded inside the runner container.
-    slot_docker "$slot" create --name runner --user 1001:1001 \
-      --cap-drop ALL --security-opt no-new-privileges \
-      --mount type=bind,src=/dev/dxg,dst=/dev/dxg \
-      --mount type=bind,src=/usr/lib/wsl/lib,dst=/usr/lib/wsl/lib,readonly \
-      --mount type=bind,src=/usr/lib/wsl/drivers,dst=/usr/lib/wsl/drivers,readonly \
-      --mount "type=bind,src=$WSL_CI_GPU_PROBE,dst=/run/pc-gpu-attest,readonly" \
-      --env ACTIONS_RUNNER_INPUT_JITCONFIG --env MYPARCELLE_RENDER_GPU=1 --env GATE_CORES=3 \
-      --entrypoint /bin/bash --pull never "$gpu_id" -ec \
-      'bash /run/pc-gpu-attest; exec /home/runner/run.sh' >/dev/null
-    slot_docker "$slot" start runner >/dev/null
-    return
-  fi
   local -a environment=(--env GATE_CORES=3 --env DOCKER_HOST=unix:///var/run/engine/docker.sock)
   [[ -z ${ACTIONS_RUNNER_INPUT_JITCONFIG:-} ]] || environment+=(--env ACTIONS_RUNNER_INPUT_JITCONFIG)
   [[ $warm_bun_cache != yes ]] || environment+=(--env BUN_INSTALL_CACHE_DIR=/home/runner/_work/.bun-install-cache)

@@ -47,7 +47,14 @@ assert lib.assertMsg (
   map (u: u.name) (config "dev-01").urls == [
     "fleet"
     "admin"
+    "PortalHub collector"
   ]
+  &&
+    map (u: u.reason or null) (config "dev-01").urls == [
+      null
+      null
+      "json"
+    ]
   && (config "ci-01").urls == [ ]
 ) "the public endpoints are probed from dev-01 only";
 assert lib.assertMsg (

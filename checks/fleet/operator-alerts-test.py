@@ -5,6 +5,7 @@ import http.client
 import http.server
 import io
 import importlib.util
+import json
 import socket
 import subprocess
 import sys
@@ -284,11 +285,18 @@ h.fail_send = http.client.IncompleteRead(b"")
 with contextlib.redirect_stderr(io.StringIO()):
     expect(h.tick({"a": "x"}) == 1, "HTTPException counts as a send failure")
 
-# Real collectors against loopback services.
+# Real collectors against loopback services. BODIES maps a path to the
+# status and body it answers; unknown paths answer a bare 503.
+BODIES = {"/ok": (200, b'{"ok":true}')}
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        self.send_response(200 if self.path == "/ok" else 503)
+        status, body = BODIES.get(self.path, (503, b""))
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body)))
         self.end_headers()
+        self.wfile.write(body)
 
     def log_message(self, *args):
         pass
@@ -299,6 +307,61 @@ threading.Thread(target=server.serve_forever, daemon=True).start()
 base = f"http://127.0.0.1:{server.server_port}"
 got, _ = oa.check_http({"urls": [{"name": "ok", "url": base + "/ok"}, {"name": "bad", "url": base + "/healthz"}]})
 expect(got == {"http:ok": None, "http:bad": "HTTP 503"}, f"http collector {got}")
+
+
+def failing(reason, padding=0):
+    body = json.dumps({"ok": False, "reason": reason, "since": 1, "pad": "p" * padding, "note": "body-marker"})
+    return (503, body.encode())
+
+
+def scan_reason(path, body, declared=True):
+    BODIES[path] = body
+    site = {"name": "PortalHub collector", "url": base + path}
+    if declared:
+        site["reason"] = "json"
+    return oa.check_http({"urls": [site]})[0]["http:PortalHub collector"]
+
+
+# A declared reason replaces the status; anything else falls back to it.
+expect(scan_reason("/r", failing("collector silent")) == "HTTP 503: collector silent", "reason read")
+expect(scan_reason("/r", failing("collector silent"), declared=False) == "HTTP 503", "undeclared check ignores the body")
+for bad in ("Collector Silent", "<b>down</b>", "x" * 61, "", "silent\n", "down: now", 7, None, ["down"]):
+    expect(scan_reason("/r", failing(bad)) == "HTTP 503", f"invalid reason ignored: {bad!r}")
+at_limit = failing("off the island")
+at_limit = failing("off the island", oa.REASON_BODY_LIMIT - len(at_limit[1]))
+expect(len(at_limit[1]) == oa.REASON_BODY_LIMIT and scan_reason("/r", at_limit) == "HTTP 503: off the island", "4 KiB body read")
+oversized = b'{"ok": false, "reason": "off the island"}' + b" " * oa.REASON_BODY_LIMIT
+expect(scan_reason("/r", (503, oversized)) == "HTTP 503", "oversized body ignored, even when its prefix parses")
+deep = b"[" * 2048 + b"]" * 2048
+for raw in (b"collector silent", b"<html>collector silent</html>", b'{"reason": "collector silent"', b"\xff\xfe{", deep, b'"collector silent"'):
+    expect(scan_reason("/r", (503, raw)) == "HTTP 503", f"non-JSON or non-object body ignored: {raw[:20]!r}")
+
+# Lifecycle: the alert names the reason, a new reason while failing is kept
+# silently and carried by the daily reminder, recovery is unchanged.
+h = Harness()
+
+
+def reason_tick(body, minutes=5):
+    h.tick({"http:PortalHub collector": scan_reason("/healthz/collector", body)}, minutes=minutes)
+
+
+reason_tick(failing("collector silent"))
+reason_tick(failing("collector silent"))
+expect(h.sent == ["\U0001f534 **t-01** \u00b7 PortalHub collector: collector silent\nFailing for 5 min"], f"reason alert: {h.sent}")
+reason_tick(failing("off the island"))
+expect(len(h.sent) == 1, "a new reason while failing sends nothing")
+expect(h.state["checks"]["http:PortalHub collector"]["detail"] == "HTTP 503: off the island", "the new reason is stored")
+reason_tick(failing("off the island"), minutes=24 * 60)
+expect(h.sent[1:] == ["\U0001f534 **t-01** \u00b7 PortalHub collector: off the island\nFailing for 24 h 10 min"], f"reminder carries the reason: {h.sent}")
+reason_tick((503, b"not json"))
+expect(len(h.sent) == 2 and h.state["checks"]["http:PortalHub collector"]["detail"] == "HTTP 503", "a lost reason falls back silently")
+reason_tick((200, b'{"ok":true}'))
+expect(h.sent[2:] == ["\U0001f7e2 **t-01** \u00b7 PortalHub collector recovered\nWas failing for 24 h 20 min"], f"reason recovery: {h.sent}")
+h = Harness()
+reason_tick((503, b"<html>down</html>"))
+reason_tick((503, b"<html>down</html>"))
+expect(h.sent == ["\U0001f534 **t-01** \u00b7 PortalHub collector unreachable (HTTP 503)\nFailing for 5 min"], f"fallback wording: {h.sent}")
+expect(all("body-marker" not in m and "html" not in m for m in h.sent), "no other body content in messages")
 
 ssh = socket.socket()
 ssh.bind(("127.0.0.1", 0))

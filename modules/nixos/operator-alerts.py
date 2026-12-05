@@ -109,7 +109,30 @@ def check_user_units(cfg):
     return results, owned
 
 
+REASON_BODY_LIMIT = 4096
+REASON = re.compile(r"[a-z0-9 ,.'-]{1,60}")
+
+
+def body_reason(error):
+    """The `reason` of a JSON failure body, or None.
+
+    At most REASON_BODY_LIMIT bytes are kept; a longer, unreadable or
+    unparsable body, or a reason outside REASON, yields None. Nothing else of
+    the body leaves this function, so no other content reaches a message or log.
+    """
+    try:
+        body = error.read(REASON_BODY_LIMIT + 1)
+        if len(body) > REASON_BODY_LIMIT:
+            return None
+        reason = json.loads(body).get("reason")
+    except (OSError, ValueError, AttributeError, RecursionError, http.client.HTTPException):
+        return None
+    return reason if isinstance(reason, str) and REASON.fullmatch(reason) else None
+
+
 def check_http(cfg):
+    """A 2xx or 3xx answer passes. A check with `reason = "json"` reads a
+    failure body for a short reason, kept as "HTTP <code>: <reason>"."""
     results = {}
     for site in cfg["urls"]:
         key = f"http:{site['name']}"
@@ -118,7 +141,9 @@ def check_http(cfg):
             with urllib.request.urlopen(request, timeout=20) as response:
                 results[key] = None if 200 <= response.status < 400 else f"HTTP {response.status}"
         except urllib.error.HTTPError as error:
-            results[key] = f"HTTP {error.code}"
+            with error:
+                reason = body_reason(error) if site.get("reason") == "json" else None
+            results[key] = f"HTTP {error.code}: {reason}" if reason else f"HTTP {error.code}"
         except (OSError, ValueError, http.client.HTTPException) as error:
             results[key] = f"unreachable ({type(error).__name__})"
     return results, []
@@ -240,7 +265,10 @@ def describe(key, detail):
         return (f"Failed-unit listing ({scope})", f"Cannot list failed units ({scope}): {inner(detail)}", None, None)
     if kind == "http":
         name = rest[:1].upper() + rest[1:]
-        return (name, f"{name} unreachable ({inner(detail)})", None, None)
+        status, _, reason = detail.partition(": ")
+        if reason:
+            return (name, f"{name}: {reason}", None, None)
+        return (name, f"{name} unreachable ({inner(status)})", None, None)
     if kind == "peer":
         title = f"{rest} unreachable ({inner(detail)})" if detail.startswith("unreachable") else f"{rest}: {detail}"
         return (rest, title, None, None)

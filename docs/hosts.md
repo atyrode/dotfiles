@@ -564,6 +564,9 @@ Check: `journalctl -u 'alert-probe.service' -n 50`
 🔴 **dev-01** · Fleet unreachable (HTTP 502)
 Failing for 12 min
 
+🔴 **dev-01** · PortalHub collector: collector silent
+Failing for 12 min
+
 🟢 **dev-01** · `alert-probe.service` recovered
 Was failing for 3 min
 ```
@@ -579,8 +582,17 @@ It checks:
   (`systemctl --failed`, including backup units), except `operator-alerts`
   itself;
 - on `dev-01` only, so an outage is one message: Fleet's `/healthz` (host read
-  from [`fleet/osquery.nix`](../fleet/osquery.nix)) and `https://admin.tyrode.dev/`,
-  each healthy on a 2xx or 3xx answer;
+  from [`fleet/osquery.nix`](../fleet/osquery.nix)), `https://admin.tyrode.dev/`
+  and the PortalHub collector,
+  `https://portalhub.tyrode.dev/healthz/collector`, each healthy on a 2xx or
+  3xx answer. The collector endpoint answers 503 with a JSON `reason`
+  (`collector silent`, `off the island`); the alert shows that reason instead
+  of `unreachable (HTTP 503)`. Only a body of at most 4 KiB is parsed, and
+  only a `reason` of 1 to 60 characters from lowercase letters, digits, space
+  and `,.'-` is used; otherwise the alert falls back to the status. Nothing
+  else from the body reaches a message or the log. A reason that changes
+  while the check keeps failing sends nothing new: the daily reminder shows the
+  current one, and recovery reads `PortalHub collector recovered`;
 - the other machine: `dev-01` and `ci-01` connect to each other's sshd on
   `<host>.<domain>:22` and expect the `SSH-` greeting. No login, no credential
   and no new listener. A machine that is down is reported by the survivor, and
@@ -593,7 +605,8 @@ It checks:
   [WSL CI apply and attestation](#wsl-ci-apply-and-attest).
 
 State is `/var/lib/operator-alerts/state.json` (root, mode 0700): per check a
-failure count, whether an alert is open and when it was last sent. Read it with
+failure count, the current failure (for example `HTTP 503: collector silent`),
+whether an alert is open and when it was last sent. Read it with
 `sudo cat`, and the last run with `journalctl -u operator-alerts`. A send that
 fails leaves the unit failed for that run and logs only the error class and
 HTTP status, never the token or the message body.

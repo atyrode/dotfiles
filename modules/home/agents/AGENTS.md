@@ -163,11 +163,12 @@ disposable script instead of sending the operator to a web console. Tell the
 operator exactly what to paste and where to obtain it. The script must read
 with echo disabled, validate the value's expected shape without displaying it,
 and send it through standard input or directly in an API request, never as a
-command argument or through a file on disk. The owning secret tool may create
-and remove a RAM-only (tmpfs) file during encryption, as Clan does in `/dev/shm`.
-To keep plaintext off disk, the script must refuse to run unless that staging
-location is RAM-backed. Print only the names of the secrets or settings being
-set, never their values, and delete the script after use.
+command argument or through a file. Only the owning secret tool may stage
+plaintext in a RAM-only (tmpfs) file that it creates and removes during
+encryption, as Clan does in `/dev/shm`. To prevent fallback to disk, the script
+must refuse to run unless that location is RAM-backed, writable by the tool
+and otherwise usable for staging. Print only the names of the secrets or
+settings being set, never their values, and delete the script after use.
 
 The operator runs the script in their own terminal on the destination machine.
 The script must refuse to start if standard input is not a terminal or if

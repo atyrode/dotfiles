@@ -105,12 +105,13 @@ intentional local work. A Git `url.*.insteadOf` rewrite cannot redirect the
 accepted GitHub origin unnoticed.
 
 `recover` is the exit when a state has no repair; `--help` lists its options.
-On macOS it prints the plan and asks for confirmation unless `--yes` was
-supplied. It archives the configuration it removes and normally renames the
-old store volume. If an unmounted volume cannot be mounted to rename it,
-recovery can delete it instead. Unlike automatic repair, explicit recovery
-does not limit this step to a volume detected as orphaned. `recover` refuses
-on Linux.
+On macOS it prints the plan and asks for confirmation at an interactive
+terminal. Without a terminal it refuses unless `--yes` was supplied.
+`--yes` still prints the plan but skips confirmation; there is no separate
+prompt before the volume deletion fallback. Recovery archives the
+configuration it removes and normally renames the old store volume.
+Unlike automatic repair, explicit recovery does not require the volume
+to be detected as orphaned. `recover` refuses on Linux.
 
 Bootstrap and `atyrode apply` share one narration contract -- the argv of
 anything that acts, printed shell-quoted before it runs; silence for
@@ -169,7 +170,7 @@ stated as part of the install step.
 | Links anywhere under `/etc` resolve into a store that no longer exists | Remove them; links not owned by this toolchain are left alone |
 | A TLS trust anchor this machine reads is not a usable CA bundle | Point it at the CA bundle in the Nix profile; archive the original |
 | `/etc/fstab` names a `/nix` volume UUID that no longer resolves | Drop the line; archive the file first |
-| An orphaned `Nix Store` volume exists | Rename it so the installer creates a fresh one; delete it if it cannot be mounted to rename it |
+| A `Nix Store` volume is found while Nix and the database at the current `/nix` path are absent | Rename it so the installer creates a fresh one; delete it if it cannot be mounted to rename it |
 | A shell rc file nix-darwin manages holds the Nix installer's block | Move it to `<file>.before-nix-darwin`, where nix-darwin puts it too |
 
 **The rc backup.** The upstream installer copies every shell rc file it
@@ -194,8 +195,11 @@ unprivileged read finds nothing and is indistinguishable from a volume whose
 key is gone. If mounting and any attempted unlock fail, bootstrap deletes
 the volume rather than leaving its label to block the installer. This is
 irreversible: the run prints the mount failure and does not preserve the
-store contents. In the automatic repair path, a populated store database
-means the volume is in use, not orphaned, and suppresses the repair.
+store contents. Older bootstrap versions may overpromise reversibility.
+Automatic repair is suppressed if the database is visible at
+`/nix/var/nix/db/db.sqlite` before any mount attempt. That check does not
+inspect an unmounted volume: it may contain a real database and data
+even when nothing is visible at the current `/nix` path.
 
 **The `/etc` files nix-darwin refuses.** nix-darwin refuses to activate when
 an `/etc` file it manages holds content it does not recognise, and the Nix

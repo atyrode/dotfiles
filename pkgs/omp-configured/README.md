@@ -24,10 +24,14 @@ shell. For myParcelle calls it uses that repository's quota-guarded launcher,
 `scripts/ci/bin/gh`, from the archived main revision under
 `$XDG_DATA_HOME/atyrode/gh-guard/current` (default
 `~/.local/share/atyrode/gh-guard/current`). Home Manager configures the
-15-minute `atyrode-gh-guard-sync` user timer on dev-01 only. Calls for other
-repositories, `gh auth`, or calls without a usable launcher or pinned `bun`
-go straight to the real `gh`. The shim lives under `libexec/`, not in a profile
-`bin`. It provides quota routing, not myParcelle's merge policy.
+15-minute `atyrode-gh-guard-sync` user timer on dev-01 only. An explicit
+`-R` or `--repo` selecting another repository goes straight to the real `gh`,
+as do `gh auth` and calls without a usable launcher or pinned `bun`. A
+foreign `gh api repos/...` path alone does not select another repository:
+without a repository override, the shim can fall back to the checkout's
+origin and route the call through the guard. The shim lives under `libexec/`,
+not in a profile `bin`. It provides quota routing, not myParcelle's merge
+policy.
 
 ## `git` for agents
 

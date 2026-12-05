@@ -233,8 +233,10 @@ not **Allow access**, then run an elevated `atyrode apply wsl`: it removes the
 rules the prompt created and restores the managed ones.
 
 The dev-01 `myparcelle-wsl-autoscale.timer` checks about every two minutes.
-A TCP connection failure to WSL logs a wait; an SSH authentication or
-session failure is reported as an error without changing the pool.
+A TCP connection failure during the status probe logs a wait. Other status
+probe failures report an error; neither requests a toggle. If SSH loses the
+reply after a toggle is sent, the outcome is unknown: check `ci-burst status`
+before retrying.
 After three consecutive observations of all four dedicated shared runners
 busy, a fresh eligible queued job can start the attested PC pool. Eligible workflow
 paths and events come from `origin/main` in the canonical myParcelle checkout.

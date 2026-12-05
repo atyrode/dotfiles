@@ -48,11 +48,13 @@ assert lib.assertMsg (
     "fleet"
     "admin"
     "PortalHub collector"
+    "PortalHub storage"
   ]
   &&
     map (u: u.reason or null) (config "dev-01").urls == [
       null
       null
+      "json"
       "json"
     ]
   && (config "ci-01").urls == [ ]

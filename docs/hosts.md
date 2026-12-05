@@ -567,6 +567,9 @@ Failing for 12 min
 🔴 **dev-01** · PortalHub collector: collector silent
 Failing for 12 min
 
+🔴 **dev-01** · PortalHub storage: database at 4.1 of 5 GB
+Failing for 12 min
+
 🟢 **dev-01** · `alert-probe.service` recovered
 Was failing for 3 min
 ```
@@ -582,17 +585,18 @@ It checks:
   (`systemctl --failed`, including backup units), except `operator-alerts`
   itself;
 - on `dev-01` only, so an outage is one message: Fleet's `/healthz` (host read
-  from [`fleet/osquery.nix`](../fleet/osquery.nix)), `https://admin.tyrode.dev/`
-  and the PortalHub collector,
-  `https://portalhub.tyrode.dev/healthz/collector`, each healthy on a 2xx or
-  3xx answer. The collector endpoint answers 503 with a JSON `reason`
-  (`collector silent`, `off the island`); the alert shows that reason instead
-  of `unreachable (HTTP 503)`. Only a body of at most 4 KiB is parsed, and
-  only a `reason` of 1 to 60 characters from lowercase letters, digits, space
-  and `,.'-` is used; otherwise the alert falls back to the status. Nothing
-  else from the body reaches a message or the log. A reason that changes
-  while the check keeps failing sends nothing new: the daily reminder shows the
-  current one, and recovery reads `PortalHub collector recovered`;
+  from [`fleet/osquery.nix`](../fleet/osquery.nix)), `https://admin.tyrode.dev/`,
+  the PortalHub collector, `https://portalhub.tyrode.dev/healthz/collector`,
+  and PortalHub storage, `https://portalhub.tyrode.dev/healthz/storage`, each
+  healthy on a 2xx or 3xx answer. The two PortalHub endpoints answer 503 with
+  a JSON `reason` (`collector silent`, `off the island`,
+  `database at 4.1 of 5 GB`); the alert shows that reason instead of
+  `unreachable (HTTP 503)`. Only a body of at most 4 KiB is parsed, and only a
+  `reason` of 1 to 60 characters from letters, digits, space and `,.'-` is
+  used; otherwise the alert falls back to the status. Nothing else from the
+  body reaches a message or the log. A reason that changes while the check
+  keeps failing sends nothing new: the daily reminder shows the current one,
+  and recovery reads, for example, `PortalHub storage recovered`;
 - the other machine: `dev-01` and `ci-01` connect to each other's sshd on
   `<host>.<domain>:22` and expect the `SSH-` greeting. No login, no credential
   and no new listener. A machine that is down is reported by the survivor, and

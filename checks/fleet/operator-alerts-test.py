@@ -324,8 +324,9 @@ def scan_reason(path, body, declared=True):
 
 # A declared reason replaces the status; anything else falls back to it.
 expect(scan_reason("/r", failing("collector silent")) == "HTTP 503: collector silent", "reason read")
+expect(scan_reason("/r", failing("database at 4.1 of 5 GB")) == "HTTP 503: database at 4.1 of 5 GB", "storage reason read")
 expect(scan_reason("/r", failing("collector silent"), declared=False) == "HTTP 503", "undeclared check ignores the body")
-for bad in ("Collector Silent", "<b>down</b>", "x" * 61, "", "silent\n", "down: now", 7, None, ["down"]):
+for bad in ("**silent**", "<b>down</b>", "x" * 61, "", "silent\n", "down: now", "@everyone", 7, None, ["down"]):
     expect(scan_reason("/r", failing(bad)) == "HTTP 503", f"invalid reason ignored: {bad!r}")
 at_limit = failing("off the island")
 at_limit = failing("off the island", oa.REASON_BODY_LIMIT - len(at_limit[1]))

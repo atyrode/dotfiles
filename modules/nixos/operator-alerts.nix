@@ -66,6 +66,11 @@ let
         url = "https://portalhub.tyrode.dev/healthz/collector";
         reason = "json";
       }
+      {
+        name = "PortalHub storage";
+        url = "https://portalhub.tyrode.dev/healthz/storage";
+        reason = "json";
+      }
     ];
     peers = [
       {

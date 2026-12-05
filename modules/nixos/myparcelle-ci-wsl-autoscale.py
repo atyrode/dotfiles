@@ -56,16 +56,21 @@ def occupancy(document, slots):
     dedicated = {}
     pc = {}
     for runner in runners:
-        if runner["status"] != "online" or not any(
-            label["name"] == "ci-shared" for label in runner["labels"]
-        ):
+        if runner["status"] != "online":
             continue
         name = runner["name"]
-        match = re.fullmatch(r"ci-01-([1-4])-\d+", name)
-        group = dedicated
-        if not match:
-            match = re.fullmatch(r"wsl-merge-([1-4])-[\da-f-]+", name)
+        labels = {label["name"] for label in runner["labels"]}
+        if "ci-shared" in labels:
+            match = re.fullmatch(r"ci-01-([1-4])-\d+", name)
+            group = dedicated
+            if not match:
+                match = re.fullmatch(r"wsl-merge-([1-4])-[\da-f-]+", name)
+                group = pc
+        elif "pc-gpu" in labels:
+            match = re.fullmatch(r"wsl-render-([1-3])-[\da-f-]+", name)
             group = pc
+        else:
+            continue
         if match:
             number = int(match[1])
             busy = runner["busy"]

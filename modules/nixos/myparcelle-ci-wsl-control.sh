@@ -17,6 +17,7 @@ subid_end=${14}
 core_pattern=${15}
 shift 15
 repository=https://api.github.com/repos/tyrode-dev/myParcelle/actions/runners
+org_actions=https://api.github.com/orgs/tyrode-dev/actions
 runtime=/run/$prefix
 store_dir=/var/lib/$prefix
 store=$store_dir/jobs.img
@@ -85,15 +86,18 @@ fingerprint_part() {
 
 fingerprint_tools() {
   sha256sum "$0" "$probe" "$WSL_CI_COUNTS" "$WSL_CI_PROCESSES" "$WSL_CI_SLOTS" "$WSL_CI_AUTO" "$WSL_CI_REPORT" "$WSL_CI_IMAGES" \
-    "$WSL_CI_SKOPEO_POLICY" "$WSL_CI_ATTEST" "$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS"
+    "$WSL_CI_SKOPEO_POLICY" "$WSL_CI_ATTEST" "$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS" || return 1
+  # A separate GPU check complements, never substitutes for, the CPU slot probes.
+  if [[ -n ${WSL_CI_GPU_IMAGE:-} ]]; then sha256sum "$WSL_CI_GPU_PROBE"; fi
 }
 
 fingerprint_units() {
   local slot
   systemctl cat "$(engine_unit template)" || return 1
   for ((slot = 1; slot <= max_slots; slot++)); do
-    systemctl cat "$(engine_unit "$slot")" "$(slice_unit "$slot")" || return 1
+    systemctl cat "$prefix-engine@$slot.service" "$(slice_unit "$slot")" || return 1
   done
+  if [[ -n ${WSL_CI_GPU_IMAGE:-} ]]; then systemctl cat "$prefix-engine-gpu@$max_slots.service"; fi
 }
 
 fingerprint_rules() {
@@ -117,7 +121,7 @@ fingerprint_input() {
   [[ $actual_core == "$core_pattern" ]] || return 2
   # Reserve status 2 for the successful read above: commands below may
   # themselves exit 2, but any such failure means unreadable evidence.
-  if fingerprint_part images printf '%s\n' "$runner_image" "$dind_image" &&
+  if fingerprint_part images printf '%s\n' "$runner_image" "$dind_image" "${WSL_CI_GPU_IMAGE:-}" &&
     fingerprint_part kernel uname -r &&
     fingerprint_part tools fingerprint_tools &&
     fingerprint_part authorization sha256sum /etc/polkit-1/rules.d/10-nixos.rules \
@@ -251,6 +255,24 @@ request() {
     "${as_registrar[@]}" curl -q --noproxy '*' --silent --show-error --connect-timeout 5 --max-time "${request_max_time:-30}" -H @- \
       -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' \
       -H 'Content-Type: application/json' -X "$verb" "$repository$path" "$@"
+}
+
+gpu_group() {
+  local repository=$org_actions/runner-groups token_file=$WSL_CI_GPU_TOKEN_FILE reply group
+  reply=$(request GET '?per_page=100' --fail) || return 1
+  group=$(jq -er '
+    select(.total_count == (.runner_groups | length))
+    | [.runner_groups[] | select(.name == "myparcelle-pc-gpu")]
+    | select(length == 1) | .[0]
+    | select(.default == false and .visibility == "selected" and .allows_public_repositories == false
+      and .restricted_to_workflows == true
+      and .selected_workflows == ["tyrode-dev/myParcelle/.github/workflows/render-pc.yml@refs/heads/main"])
+    | .id | select(type == "number" and . > 0 and floor == .)
+  ' <<<"$reply") || return 1
+  reply=$(request GET "/$group/repositories?per_page=100" --fail) || return 1
+  jq -e '.total_count == 1 and [.repositories[].full_name] == ["tyrode-dev/myParcelle"]' <<<"$reply" >/dev/null ||
+    return 1
+  printf '%s\n' "$group"
 }
 
 # Commands which mutate GitHub runner registrations are serialized with off.
@@ -432,7 +454,7 @@ record_registration() {
 
 find_registration() {
   local name=$1 reply
-  [[ $name =~ ^wsl-merge-[1-4]-[a-f0-9-]{36}$ ]] || fail 'invalid stored registration name'
+  [[ $name =~ ^wsl-(merge|render)-[1-4]-[a-f0-9-]{36}$ ]] || fail 'invalid stored registration name'
   # A lookup that did not complete (a timeout, even one after valid JSON began
   # to arrive, an HTTP error, a body that is not the complete reply) is a
   # FAILURE, never "absent": the caller keeps its record. The status is checked
@@ -463,6 +485,8 @@ wait_runner() {
 
 run_slot() {
   local slot=$1 count body response encoded id name verified_slots seq retired request_max_time=10
+  local repository=$repository token_file=$token_file group=1 kind=merge
+  local labels='["self-hosted","linux","x64","ci-shared","ci-compare"]' gpu_result
   check_slot "$slot"
   seq=$(cut_seq)
   [[ -f $state/on && ! -f $state/draining && ! -f $hold ]] || return 0
@@ -482,10 +506,25 @@ run_slot() {
     return 1
   fi
   slot_unlock
+  if [[ -n ${WSL_CI_GPU_IMAGE:-} && $slot == "$max_slots" ]]; then
+    [[ -c /dev/dxg && -s $WSL_CI_GPU_TOKEN_FILE ]] || {
+      stamp 'GPU attestation: device or organization JIT credential absent; GPU slot left offline'
+      return "$images_unusable_status"
+    }
+    group=$(gpu_group) || {
+      stamp 'GPU attestation: restricted organization runner group did not match; GPU slot left offline'
+      return "$images_unusable_status"
+    }
+    kind=render
+    labels='["self-hosted","linux","x64","pc-gpu"]'
+    repository=$org_actions/runners
+    token_file=$WSL_CI_GPU_TOKEN_FILE
+    touch "$runtime/gpu-engine-$slot"
+  fi
   open_template "$count"
   start_engine "$slot"
   close_template
-  start_dind "$slot"
+  if [[ $kind == merge ]]; then start_dind "$slot"; fi
   slot_lock
   [[ -f $state/on && ! -f $state/draining && ! -f $hold ]] || return 0
   count=$(pool_slots) || fail 'missing configured slot count'
@@ -494,9 +533,9 @@ run_slot() {
   check_verification slot "$seq" "$slot"
   ((count <= verified_slots)) || fail 'burst exceeds verified slot capacity'
   [[ ! -e $state/registration-$slot ]] || fail "slot $slot still owns a runner registration"
-  name="wsl-merge-$slot-$(</proc/sys/kernel/random/uuid)"
-  body=$(jq -cn --arg name "$name" \
-    '{name:$name,runner_group_id:1,labels:["self-hosted","linux","x64","ci-shared","ci-compare"],work_folder:"_work"}')
+  name="wsl-$kind-$slot-$(</proc/sys/kernel/random/uuid)"
+  body=$(jq -cn --arg name "$name" --argjson group "$group" --argjson labels "$labels" \
+    '{name:$name,runner_group_id:$group,labels:$labels,work_folder:"_work"}')
   [[ $(cut_seq) == "$seq" && ! -f $hold ]] || return 0
   record_registration "$slot" "$name"
   if ! response=$(request POST /generate-jitconfig --fail --data "$body"); then
@@ -524,7 +563,13 @@ run_slot() {
   hold_unlock
   slot_unlock
   # Runner output and its diagnostic files stay inside the fixed job store.
-  wait_runner "$slot"
+  if [[ $kind == render ]]; then
+    gpu_result=$(wait_runner "$slot")
+    slot_docker "$slot" logs runner 2>&1 | grep -E '^(PASS: WebGL2 renderer:|GPU attestation:)' >&2 || :
+    if [[ $gpu_result == "$images_unusable_status" ]]; then return "$images_unusable_status"; fi
+  else
+    wait_runner "$slot"
+  fi
   # Re-register only if the toggle remains on; cleanup runs before restart.
   [[ ! -f $state/on || -f $hold ]]
 }
@@ -553,11 +598,16 @@ prepare_registration() {
 # 2 means a positively identified offline, assigned runner, not an API failure.
 forget() {
   local slot=$1 path=$state/registration-$1 status entry name id
+  local repository=$repository token_file=$token_file
   local -a registration
   [[ ${2:-} != deferred ]] || path+=-deferred
   [[ -e $path ]] || return 0
   mapfile -t registration <"$path" || return 1
   name=${registration[0]}
+  if [[ $name == wsl-render-* ]]; then
+    repository=$org_actions/runners
+    token_file=$WSL_CI_GPU_TOKEN_FILE
+  fi
   if ! entry=$(find_registration "$name"); then
     printf 'ci-burst: slot %s: could not read previous GitHub registration; record retained\n' "$slot" >&2
     return 1
@@ -599,6 +649,10 @@ clean_slot() {
   # Local only, and nothing else: no network and no lock in a unit's ExecStopPost.
   # A runner registration still on record is removed by the next start of the slot.
   stop_engine "$slot"
+  if [[ -f $runtime/gpu-engine-$slot ]]; then
+    engine_teardown "$slot"
+    rm -f -- "$runtime/gpu-engine-$slot"
+  fi
 }
 
 check_host() {

@@ -4,7 +4,13 @@
 # shellcheck disable=SC2154 # Globals are assigned by the controller.
 
 slot_unit() { printf '%s-slot@%s.service' "$prefix" "$1"; }
-engine_unit() { printf '%s-engine@%s.service' "$prefix" "$1"; }
+engine_unit() {
+  if [[ -f $runtime/gpu-engine-$1 ]]; then
+    printf '%s-engine-gpu@%s.service' "$prefix" "$1"
+  else
+    printf '%s-engine@%s.service' "$prefix" "$1"
+  fi
+}
 slice_unit() { printf '%s-slice@%s.service' "$prefix" "$1"; }
 stop_engine() { systemctl stop "$(engine_unit "$1")" "$(slice_unit "$1")"; }
 
@@ -267,6 +273,7 @@ ensure_images() {
   exec {lock}>"$images_root/.lock"
   flock "$lock"
   keep=" ${runner_image#*@sha256:} ${dind_image#*@sha256:} "
+  if [[ -n ${WSL_CI_GPU_IMAGE:-} ]]; then keep+="${WSL_CI_GPU_IMAGE#*@sha256:} "; fi
   for entry in "$images_root"/* "$images_root"/.fetch.*; do
     [[ -e $entry ]] || continue
     name=${entry##*/}
@@ -296,6 +303,15 @@ ensure_images() {
     fi
     if [[ $entry == "$runner_image" ]]; then runner_image_identity=$identity; else dind_image_identity=$identity; fi
   done
+  # A broken optional image must not invalidate the CPU pool's attestation.
+  if [[ $mode == fetch && -n ${WSL_CI_GPU_IMAGE:-} ]]; then
+    entry=$WSL_CI_GPU_IMAGE
+    archive=$(image_archive "${entry#*@}")
+    if ! python3 "$WSL_CI_IMAGES" verify "$archive" "${entry#*@}" >/dev/null 2>&1; then
+      rm -rf -- "$archive"
+      (fetch_image "$entry") || stamp "GPU attestation: image fetch failed; GPU slot will not register"
+    fi
+  fi
   flock -u "$lock"
   exec {lock}>&-
 }
@@ -348,6 +364,13 @@ start_engine() {
         dind_id=$(inspect_image "$dind_image_identity" slot_docker "$slot")
       fi
       outer_ids=("$runner_id" "$dind_id")
+      if [[ -f $runtime/gpu-engine-$slot ]]; then
+        local pin=${WSL_CI_GPU_IMAGE#*@} identity
+        identity=$(python3 "$WSL_CI_IMAGES" verify "$(image_archive "$pin")" "$pin") ||
+          exit "$images_unusable_status"
+        gpu_id=$(load_image "$pin" "$identity" slot_docker "$slot")
+        outer_ids+=("$gpu_id")
+      fi
       warm_bun_cache=no
       if [[ $slot != template && -n ${WSL_CI_WARM_IMAGE:-} && -n ${warm_identity[$WSL_CI_WARM_IMAGE]:-} ]]; then
         warm_id=$(inspect_image "${warm_identity[$WSL_CI_WARM_IMAGE]}" slot_docker "$slot")
@@ -628,6 +651,22 @@ warm_load() {
 start_runner() {
   local slot=$1 entrypoint=$2
   shift 2
+  if [[ -f $runtime/gpu-engine-$slot ]]; then
+    # No DinD, Docker socket or elevated container UID. Check the actual
+    # job's renderer before connecting the JIT registration to GitHub.
+    # shellcheck disable=SC2016 # Expanded inside the runner container.
+    slot_docker "$slot" create --name runner --user 1001:1001 \
+      --cap-drop ALL --security-opt no-new-privileges \
+      --mount type=bind,src=/dev/dxg,dst=/dev/dxg \
+      --mount type=bind,src=/usr/lib/wsl/lib,dst=/usr/lib/wsl/lib,readonly \
+      --mount type=bind,src=/usr/lib/wsl/drivers,dst=/usr/lib/wsl/drivers,readonly \
+      --mount "type=bind,src=$WSL_CI_GPU_PROBE,dst=/run/pc-gpu-attest,readonly" \
+      --env ACTIONS_RUNNER_INPUT_JITCONFIG --env MYPARCELLE_RENDER_GPU=1 --env GATE_CORES=3 \
+      --entrypoint /bin/bash --pull never "$gpu_id" -ec \
+      'bash /run/pc-gpu-attest; exec /home/runner/run.sh' >/dev/null
+    slot_docker "$slot" start runner >/dev/null
+    return
+  fi
   local -a environment=(--env GATE_CORES=3 --env DOCKER_HOST=unix:///var/run/engine/docker.sock)
   [[ -z ${ACTIONS_RUNNER_INPUT_JITCONFIG:-} ]] || environment+=(--env ACTIONS_RUNNER_INPUT_JITCONFIG)
   [[ $warm_bun_cache != yes ]] || environment+=(--env BUN_INSTALL_CACHE_DIR=/home/runner/_work/.bun-install-cache)

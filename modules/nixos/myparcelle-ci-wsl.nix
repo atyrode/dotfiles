@@ -71,6 +71,8 @@ let
     '';
   };
   tokenFile = "/run/secrets/vars/myparcelle-ci-github-token/token";
+  gpuImage = config.services.myparcelle-ci-wsl.gpuRunnerImage;
+  gpuTokenFile = config.clan.core.vars.generators.myparcelle-ci-wsl-gpu.files.token.path;
   # Read-only credential for the private warm image: a classic GitHub token with
   # only read:packages, placed root-only like the minting token above.
   registryTokenFile = config.clan.core.vars.generators.myparcelle-ci-ghcr-read.files.token.path;
@@ -278,6 +280,11 @@ let
     cp "$out/etc/subuid" "$out/etc/subgid"
     printf 'nameserver %s\n' ${lib.escapeShellArgs address.publicResolvers} > "$out/etc/resolv.conf"
   '';
+  gpuEngineRoot = pkgs.runCommand "myparcelle-ci-wsl-gpu-engine-root" { } ''
+    mkdir -p "$out"
+    cp -R --no-preserve=mode ${engineRoot}/. "$out"
+    mkdir -p "$out/usr/lib/wsl/"{lib,drivers}
+  '';
   daemon = pkgs.writeShellApplication {
     name = "myparcelle-ci-wsl-engine";
     runtimeInputs = [
@@ -298,8 +305,9 @@ let
         >>"$STATE_DIRECTORY/daemon.log" 2>&1
     '';
   };
-  engineService = directory: {
+  engineService = directory: gpu: {
     description = "Fresh chrooted rootless Docker engine for WSL CI slot %i";
+    conflicts = lib.optionals gpu [ "${prefix}-engine@%i.service" ];
     bindsTo = [
       "${prefix}-egress.service"
       "${prefix}-slice@%i.service"
@@ -311,18 +319,18 @@ let
     serviceConfig = {
       User = user;
       Group = user;
-      RootDirectory = engineRoot;
+      RootDirectory = if gpu then gpuEngineRoot else engineRoot;
       BindReadOnlyPaths = [
         "/nix/store:/nix/store:norbind"
         "/run/wrappers/bin/newuidmap"
         "/run/wrappers/bin/newgidmap"
-      ];
+      ] ++ lib.optionals gpu [ "/usr/lib/wsl/lib" "/usr/lib/wsl/drivers" ];
       MountAPIVFS = true;
       BindLogSockets = false;
       ProtectProc = "invisible";
       MountFlags = "private";
       PrivateDevices = true;
-      DeviceAllow = [ "/dev/net/tun rw" ];
+      DeviceAllow = [ "/dev/net/tun rw" ] ++ lib.optionals gpu [ "/dev/dxg rw" ];
       TemporaryFileSystem = [ "/tmp:mode=1777" ];
       # NixOS supplies capability-bearing newuidmap/newgidmap. Do not let the
       # address-family restriction implicitly set NoNewPrivileges: install
@@ -345,7 +353,7 @@ let
         "/var/lib/${directory}:/var/lib/${prefix}-engine"
         "/run/${directory}:/run/${prefix}-engine"
         "/dev/net/tun"
-      ];
+      ] ++ lib.optionals gpu [ "/dev/dxg" ];
       Environment = [ "STATE_DIRECTORY=/var/lib/${prefix}-engine" ];
       RuntimeDirectory = directory;
       RuntimeDirectoryMode = "0700";
@@ -657,6 +665,7 @@ let
           ]
           ++ serviceImages
           ++ lib.optional (warmImage != null) warmImage
+          ++ lib.optional (gpuImage != null) gpuImage
         )
       )) (_: [ { type = "insecureAcceptAnything"; } ]);
     }
@@ -723,6 +732,9 @@ let
       export WSL_CI_SLOT_REPORT=${./myparcelle-ci-wsl-slot-report.sh}
       export WSL_CI_COUNTS=${./myparcelle-ci-wsl-counts.sh}
       export WSL_CI_SLOTS=${./myparcelle-ci-wsl-slots.sh}
+      export WSL_CI_GPU_IMAGE=${lib.escapeShellArg (if gpuImage == null then "" else gpuImage)}
+      export WSL_CI_GPU_TOKEN_FILE=${lib.escapeShellArg (if gpuImage == null then "" else gpuTokenFile)}
+      export WSL_CI_GPU_PROBE=${./myparcelle-ci-wsl-gpu-probe.sh}
       export WSL_CI_AUTO=${./myparcelle-ci-wsl-auto.sh}
       export WSL_CI_REPORT=${./myparcelle-ci-wsl-report.sh}
       export WSL_CI_CUT_RULES=${cutRules}
@@ -776,6 +788,11 @@ in
   imports = [
     {
       options.services.myparcelle-ci-wsl = {
+        gpuRunnerImage = lib.mkOption {
+          type = lib.types.nullOr (lib.types.strMatching "ghcr\\.io/tyrode-dev/myparcelle-ci-render@sha256:[a-f0-9]{64}");
+          default = null;
+          description = "Digest of the isolated render image; when set, use the last of the three attested burst slots for the restricted GPU group.";
+        };
         maxSlots = lib.mkOption {
           type = lib.types.ints.between 1 3;
           default = 3;
@@ -853,6 +870,24 @@ in
       token=$(tr -d '\n' <"$prompts/token")
       [[ "$token" =~ ^[A-Za-z0-9_]{20,}$ ]] || { echo 'Invalid GitHub token' >&2; exit 1; }
       printf '%s\n' "$token" >"$out/token"
+    '';
+  };
+
+  clan.core.vars.generators.myparcelle-ci-wsl-gpu = lib.mkIf (gpuImage != null) {
+    prompts.token = {
+      description = "Fine-grained GitHub token for tyrode-dev with only Self-hosted runners: write (organization)";
+      type = "hidden";
+    };
+    files.token = {
+      secret = true;
+      owner = "root";
+      group = "root";
+      mode = "0400";
+    };
+    script = ''
+      token=$(<"$prompts/token")
+      [[ "$token" =~ ^github_pat_[[:alnum:]_]{30,}$ ]] || { echo 'Invalid fine-grained GitHub token' >&2; exit 1; }
+      printf '%s' "$token" >"$out/token"
     '';
   };
 
@@ -1072,10 +1107,11 @@ in
         ExecStopPost = "${lib.getExe storage} stop %i";
       };
     };
-    "${prefix}-engine@" = engineService "${prefix}-engine-%i";
+    "${prefix}-engine@" = engineService "${prefix}-engine-%i" false;
+    "${prefix}-engine-gpu@" = lib.mkIf (gpuImage != null) (engineService "${prefix}-engine-%i" true);
     # Only the builder can enter its staging directory and reach its socket.
     # Bind them into the same chroot paths, from root-only host parents.
-    "${prefix}-engine@template" = engineService "${prefix}/engine-template";
+    "${prefix}-engine@template" = engineService "${prefix}/engine-template" false;
     "${prefix}-slot@" = {
       description = "Disposable myParcelle merge-queue runner (WSL slot %i)";
       serviceConfig = {

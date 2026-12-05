@@ -80,6 +80,14 @@ class AutoscalerTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             occupancy({**snapshot, "total_count": len(runners)}, 1)
 
+    def test_isolated_render_slot_counts_for_drain_only(self):
+        cpu = {"name": "wsl-merge-1-ab12", "busy": False, "labels": [{"name": "ci-shared"}], "status": "online"}
+        gpu = {"name": "wsl-render-2-ab12", "busy": False, "labels": [{"name": "pc-gpu"}], "status": "online"}
+        snapshot = {"total_count": 2, "runners": [cpu, gpu]}
+        self.assertEqual(occupancy(snapshot, 2), (False, True))
+        gpu["busy"] = True
+        self.assertEqual(occupancy(snapshot, 2), (False, False))
+
     def test_trusted_route_and_event_filter(self):
         shared = {"runs-on": ["self-hosted", "ci-shared"], "permissions": {"contents": "read"}}
         host = {"runs-on": ["self-hosted", "ci-01-host"], "permissions": {"issues": "write"}}

@@ -324,7 +324,11 @@ let
         "/nix/store:/nix/store:norbind"
         "/run/wrappers/bin/newuidmap"
         "/run/wrappers/bin/newgidmap"
-      ] ++ lib.optionals gpu [ "/usr/lib/wsl/lib" "/usr/lib/wsl/drivers" ];
+      ]
+      ++ lib.optionals gpu [
+        "/usr/lib/wsl/lib"
+        "/usr/lib/wsl/drivers"
+      ];
       MountAPIVFS = true;
       BindLogSockets = false;
       ProtectProc = "invisible";
@@ -353,7 +357,8 @@ let
         "/var/lib/${directory}:/var/lib/${prefix}-engine"
         "/run/${directory}:/run/${prefix}-engine"
         "/dev/net/tun"
-      ] ++ lib.optionals gpu [ "/dev/dxg" ];
+      ]
+      ++ lib.optionals gpu [ "/dev/dxg" ];
       Environment = [ "STATE_DIRECTORY=/var/lib/${prefix}-engine" ];
       RuntimeDirectory = directory;
       RuntimeDirectoryMode = "0700";
@@ -789,7 +794,9 @@ in
     {
       options.services.myparcelle-ci-wsl = {
         gpuRunnerImage = lib.mkOption {
-          type = lib.types.nullOr (lib.types.strMatching "ghcr\\.io/tyrode-dev/myparcelle-ci-render@sha256:[a-f0-9]{64}");
+          type = lib.types.nullOr (
+            lib.types.strMatching "ghcr\\.io/tyrode-dev/myparcelle-ci-render@sha256:[a-f0-9]{64}"
+          );
           default = null;
           description = "Digest of the isolated render image; when set, use the last of the three attested burst slots for the restricted GPU group.";
         };

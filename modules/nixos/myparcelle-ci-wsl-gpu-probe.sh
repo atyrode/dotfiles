@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # This gate runs as the actual Actions job UID in its isolated container.
 set -euo pipefail
-fail() { printf 'GPU attestation: %s\n' "$*" >&2; exit 78; }
+fail() {
+  printf 'GPU attestation: %s\n' "$*" >&2
+  exit 78
+}
 [[ $(id -u) != 0 && -c /dev/dxg && -r /dev/dxg && -w /dev/dxg ]] ||
   fail 'the non-root job user cannot access /dev/dxg'
 [[ -r /usr/lib/wsl/lib/libd3d12.so && -r /usr/lib/wsl/lib/libdxcore.so ]] ||

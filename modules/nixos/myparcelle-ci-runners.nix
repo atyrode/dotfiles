@@ -1,4 +1,4 @@
-# Self-hosted GitHub Actions operations runner for myParcelle on dev-01
+# Self-hosted GitHub Actions operations runners for myParcelle on dev-01
 # (myParcelle's deploy/README.md § CI runners).
 #
 # Deployment and preview jobs run under a dedicated account:
@@ -22,7 +22,7 @@
 #   limits     each job's containers are capped (CPU, memory), and the CI
 #              account's whole slice is capped below what dev, Keycloak and
 #              the agents need.
-#   routing    deployment and preview jobs run on this runner.
+#   routing    deployment and preview jobs run on these runners.
 #              PR checks and merge-queue jobs go to ci-01 instead.
 #
 # Docker Hub limits anonymous pulls per address, and every job's engine starts
@@ -43,23 +43,16 @@ let
   docker = config.virtualisation.docker.rootless.package;
 
   repository = "tyrode-dev/myParcelle";
-  runnerCount = 1;
-  pullRequestRunners = 0;
+  runnerCount = 2;
   labels = [
     "self-hosted"
     "linux"
     "x64"
     "dev-01"
+    "dev-01-ops"
   ];
-  # The last slot also carries `dev-01-ops`: the label the jobs that act on
-  # dev-01 itself ask for (myParcelle's deploy/README.md § Cutover runbook),
-  # and the one runner dev-01 keeps once CI moves to ci-01.
-  opsRunner = runnerCount;
-  slotLabels =
-    slot:
-    labels
-    ++ lib.optional (slot <= pullRequestRunners) "pull-request"
-    ++ lib.optional (slot == opsRunner) "dev-01-ops";
+  # Preview builds select slot 1 so they cannot occupy both operations slots.
+  slotLabels = slot: labels ++ lib.optional (slot == 1) "dev-01-ops-build";
   # Root-only; the operator places it, nothing in this repository holds it.
   tokenDirectory = "/var/lib/myparcelle-ci-runners";
   tokenFile = "${tokenDirectory}/github-token";
@@ -97,13 +90,8 @@ let
   '';
   runnerImage = "localhost/myparcelle-ci-runner:${builtins.substring 0 12 (baseNameOf dockerfile)}";
 
-  # Job budget: GitHub's hosted runner for private repositories is 2 vCPU,
-  # 7 GB. The runner container holds the job's own processes (Bun, Vite,
-  # Chromium); the engine holds its services (PostgreSQL, Keycloak, buildx).
-  # The runner container has no memory limit of its own: the application
-  # under test reads its cgroup's memory.max and refuses heavy work near it,
-  # as it must in production, and a job then sees what a GitHub-hosted VM
-  # shows it (no limit). The account's slice below still bounds every job.
+  # The runner container holds the job's processes, and the engine holds its
+  # services. Both are capped per slot and also share the account slice below.
   runnerLimits = [
     "--cpus=2"
     "--memory=1536m"
@@ -134,12 +122,12 @@ let
     text = ''
       slot=$1
       labels=$2
-      prefix=$3
+      name=dev-01-ops-$slot-$(date +%s)
       [[ -s ${tokenFile} ]] || {
         echo "myparcelle-ci: ${tokenFile} is not placed; the runner waits for it" >&2
         exit 1
       }
-      body=$(jq -cn --arg name "$prefix-$slot-$(date +%s)" --argjson labels "$labels" \
+      body=$(jq -cn --arg name "$name" --argjson labels "$labels" \
         '{name: $name, runner_group_id: 1, labels: $labels, work_folder: "_work"}')
       umask 077
       response=$(printf 'Authorization: Bearer %s\n' "$(<${tokenFile})" |
@@ -149,6 +137,7 @@ let
       jq -er .encoded_jit_config <<<"$response" >"$RUNTIME_DIRECTORY/jitconfig"
       jq -er .runner.id <<<"$response" >"$RUNTIME_DIRECTORY/runner-id"
       chown ${user}: "$RUNTIME_DIRECTORY/jitconfig"
+      printf 'Registered runner %s with labels %s\n' "$name" "$labels"
     '';
   };
 
@@ -261,16 +250,15 @@ in
   systemd = {
     tmpfiles.rules = [ "d ${tokenDirectory} 0700 root root - -" ];
 
-    # After the CI cutover to ci-01, dev-01 keeps one operations runner for the
-    # jobs that act on this machine. The whole CI account (its engine and the
-    # job in it) is held to 2 CPUs and 3 GiB, leaving the rest of the machine to
-    # dev, Keycloak and the agents. The half CPU weight yields under contention.
+    # Budget 2 CPUs and 3 GiB per slot in the shared account slice so a preview
+    # build and an operations job can run together. The half CPU weight yields
+    # to dev, Keycloak and the agents under contention.
     slices."user-${toString uid}" = {
       overrideStrategy = "asDropin";
       sliceConfig = {
-        MemoryHigh = "2900M";
-        MemoryMax = "3G";
-        CPUQuota = "200%";
+        MemoryHigh = "5800M";
+        MemoryMax = "6G";
+        CPUQuota = "400%";
         CPUWeight = 50;
       };
     };
@@ -312,9 +300,7 @@ in
             Environment = dockerEnvironment;
             RuntimeDirectory = "myparcelle-ci-runner-${toString slot}";
             RuntimeDirectoryMode = "0700";
-            ExecStartPre = "+${lib.getExe mintRunner} ${toString slot} ${lib.escapeShellArg (builtins.toJSON (slotLabels slot))} ${
-              if slot == opsRunner then "dev-01-ops" else "dev-01"
-            }";
+            ExecStartPre = "+${lib.getExe mintRunner} ${toString slot} ${lib.escapeShellArg (builtins.toJSON (slotLabels slot))}";
             ExecStart = "${lib.getExe runJob} ${toString slot}";
             ExecStopPost = [
               "${lib.getExe removeJob} ${toString slot}"

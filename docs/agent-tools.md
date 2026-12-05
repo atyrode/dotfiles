@@ -490,11 +490,15 @@ an independent agent-tool ceremony.
 ## Declared plain-OMP settings
 
 [`plain-seed.yml`](../pkgs/omp-configured/config/plain-seed.yml) declares
-trusted-machine guardrails, shared-role routing and interface preferences. It
-is not a managed launch layer. After the switch, `atyrode apply` reconciles
-the declared keys in `~/.omp/agent/config.yml`, or `config.yaml` if that file
-exists and `config.yml` does not. It uses settings from the selected closure.
-Home Manager does not write them, and named OMP profiles are outside this operation.
+trusted-machine guardrails, shared-role routing and interface preferences, and
+[`models-seed.yml`](../pkgs/omp-configured/config/models-seed.yml) declares
+the custom providers that routing names. Neither is a managed launch layer.
+After the switch, `atyrode apply` reconciles the declared keys in
+`~/.omp/agent/config.yml` and `~/.omp/agent/models.yml` (or the `.yaml`
+spelling when only that file exists) under one plan and confirmation; changes
+to `models.yml` are listed with a `models.yml:` prefix. It uses settings from
+the selected closure. Home Manager does not write them, and named OMP profiles
+are outside this operation.
 
 Declared keys are set to the repository values, whether missing or locally
 changed. Mappings are overlaid by key; lists are replaced as a whole.
@@ -502,10 +506,11 @@ Undeclared keys are not removed, including keys dropped from a prior declaration
 
 The primary agent uses Opus; workers and review use Codex primaries. Each
 role can fall back to the other provider, including widget, memory and vision.
-Fable is the planning primary. Its model-specific chain takes precedence over
-the role chain wherever Fable is active and carries the active thinking level
-to the fallback model. The advisor uses a larger-context model at low effort
-and does not block the primary agent while catching up.
+Fable is the planning primary, billed first to the plan's monthly API credits
+(see [Fable on API credits](#fable-on-api-credits)). Model-specific chains take
+precedence over the role chain wherever the model is active and carry the
+active thinking level to the fallback model. The advisor uses a larger-context
+model at low effort and does not block the primary agent while catching up.
 
 The declaration also enables the Git guard to protect uncommitted work in
 shared main checkouts and automatic recall relevance filtering to keep
@@ -540,6 +545,42 @@ native-routing cutover clears only the retired override record with
 `omp config reset task.agentModelOverrides`. Review custom definitions under
 `~/.omp/agent/agents/` (or the corresponding profile root) and migrate their
 callers before retiring them; do not publish a private file inventory.
+
+### Fable on API credits
+
+API credits included with the plan lapse at the end of each billing cycle, so
+the `plan` role runs Fable on them first, as `anthropic-api/claude-fable-5-2`,
+and the subscription is reached only through fallback:
+
+| Active model | Fallback chain |
+| --- | --- |
+| `anthropic-api/claude-fable-5-2` (plan role) | `anthropic-api-2`, subscription Fable, Astra, Opus, Sol |
+| `anthropic-api-2/claude-fable-5-2` | subscription Fable, Astra, Opus, Sol |
+| `anthropic/claude-fable-5-2` (picked by hand) | Astra, Opus, Sol |
+
+`anthropic-api` and `anthropic-api-2` hold one account's API key each. They are
+separate provider ids because OMP never uses an API key stored under
+`anthropic` while subscription logins exist, and does not rotate between API
+keys of one provider when one runs out of credit. Each key lives in the shared
+broker under its provider id; no file holds it. Store each key once, before or
+after the apply:
+
+```sh
+atyrode auth broker add-api-key anthropic-api    # prompts, input hidden
+atyrode auth broker add-api-key anthropic-api-2  # the second account
+```
+
+A key that is missing, rejected or out of credit fails at once, without a
+retry, and the chain moves to its next entry. The subscription's own chain
+never names the API providers, so a walk never returns to an exhausted key.
+The failed model is set aside for five minutes, OMP's cooldown for an error
+without a reset time; under `fallbackRevertPolicy: cooldown-expiry` the next
+turn after that tries the credits again, which costs one immediate refusal per
+exhausted key while they stay empty, and picks up refilled credits by itself.
+Choosing `anthropic/claude-fable-5-2` by hand uses the subscription as before.
+
+Spend is bounded by each key's own Console limits, not by OMP: planning bills
+the credits whenever they have balance.
 
 ## Session archive
 

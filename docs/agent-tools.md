@@ -94,6 +94,14 @@ routes operator questions, decisions and action requests through the harness's
 question tool (OMP: `ask`). If no question tool exists, put the question alone
 on a clearly marked last line.
 
+The personal policy also declares the operator's IANA timezone once, as its
+`Operator timezone:` line; the `omp-context` check rejects a missing, repeated
+or unknown zone. It changes how agents phrase times, not any clock: system
+clocks, services, timers, CI runners, logs and the shells agents run commands
+in stay UTC on the fleet's Linux machines, including WSL. Shells deliberately
+get no `TZ` override, so command output and stored timestamps never mix zones;
+agents convert when they talk to the operator.
+
 Home Manager links `~/.omp/agent/AGENTS.md`, `~/.claude/CLAUDE.md` and
 `~/.codex/AGENTS.md` to the rendered file. These are cross-tool adapters, not
 three independently injected OMP copies. The OMP link covers its default agent

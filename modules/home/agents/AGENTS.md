@@ -91,6 +91,13 @@ Keep the prompt short, include the context needed to answer, and put any
 commands to run in copyable code blocks. If the harness has no question tool,
 end the reply with the question alone on a clearly marked last line.
 
+## Operator time
+
+Operator timezone: `Europe/Paris`. The fleet's Linux machines, including WSL,
+and their tool shells run in UTC: keep stored data, logs and command timestamps
+in UTC, and convert times to this zone when talking to the operator, naming the
+zone when it could be ambiguous.
+
 ## Direction and pushback
 
 The operator steers by direction, not decree. Treat a request as the intended

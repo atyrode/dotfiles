@@ -15,9 +15,10 @@ check_gpu_mounts() {
         delete ARGV[i]
       }
     }
-    / - (9p|drvfs|virtiofs) |(^|[ ,])aname=drvfs/ { invalid = 1; exit }
+    / - (9p|drvfs|virtiofs|ntfs3|cifs) |(^|[ ,])aname=drvfs/ { invalid = 1; exit }
     $5 in expected {
       if ($6 !~ /^ro(,|$)/ || seen[$5]++) { invalid = 1; exit }
+      if ($5 ~ /^\/usr\/lib\/wsl\// && $0 !~ / - tmpfs /) { invalid = 1; exit }
       next
     }
     $5 ~ /^\/usr\/lib\/wsl(\/|$)/ { invalid = 1; exit }

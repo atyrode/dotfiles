@@ -165,7 +165,7 @@ pkgs.runCommand "check-wsl-ci-attest"
       umask 077
       probe=${../../modules/nixos/myparcelle-ci-wsl-gpu-probe.sh}
       source <(sed -n '/^fail() {/,/^}/p; /^check_gpu_mounts() {/,/^}/p; /^check_gpu_libraries() {/,/^}/p; /^classify_chromium_failure() {/,/^}/p' "$probe")
-      source <(sed -n '/^stamp() /p; /^prepare_gpu_libraries() {/,/^}/p; /^gpu_driver_files() {/,/^}/p; /^start_gpu_runner() {/,/^}/p; /^probe_gpu_runner() {/,/^}/p' ${../../modules/nixos/myparcelle-ci-wsl-slots.sh})
+      source <(sed -n '/^stamp() /p; /^prepare_gpu_libraries() (/,/^)/p; /^gpu_driver_files() {/,/^}/p; /^start_gpu_runner() {/,/^}/p; /^probe_gpu_runner() {/,/^}/p' ${../../modules/nixos/myparcelle-ci-wsl-slots.sh})
       WSL_CI_GPU_LIBRARIES=${../../modules/nixos/myparcelle-ci-wsl-required-gpu-libs}
       WSL_CI_GPU_PROBE=$probe WSL_CI_GPU_SECCOMP=fixture gpu_id=fixture
       runtime=$PWD/graphics-run
@@ -204,7 +204,9 @@ pkgs.runCommand "check-wsl-ci-attest"
         printf '23 20 0:11 /file %s ro,relatime - tmpfs tmpfs rw\n' "''${libs[@]}"
       } > mountinfo
       check_gpu_mounts "''${libs[@]}" < mountinfo
-      if sed 's/tmpfs tmpfs rw/9p drivers rw,aname=drvfs/' mountinfo | check_gpu_mounts "''${libs[@]}"; then exit 1; fi
+      for fs in ext4 ntfs3 cifs 9p drvfs virtiofs; do
+        if sed "s/tmpfs tmpfs rw/$fs source rw/" mountinfo | check_gpu_mounts "''${libs[@]}"; then exit 1; fi
+      done
       if sed 's/ro,relatime/rw,relatime/' mountinfo | check_gpu_mounts "''${libs[@]}"; then exit 1; fi
       if check_gpu_mounts < mountinfo; then exit 1; fi
 
@@ -238,6 +240,24 @@ pkgs.runCommand "check-wsl-ci-attest"
       if prepare_gpu_libraries "$host" > graphics-out 2> graphics-log; then exit 1; fi
       test ! -e "$runtime/gpu-libs/lib/$missing"
       grep -F 'WSL graphics staging exceeds the 805306368-byte limit' graphics-log
+
+      # A file that grows after the estimate must not overrun its allocation
+      # or publish a partial tree. Report the size change without raw output.
+      printf 'known size\n' > "$driver_dir/$missing"
+      stat() {
+        command stat "$@" || return
+        if [[ $1 == -Lc && ''${*: -1} == "$driver_dir/$missing" ]]; then
+          printf 'growth' >> "$driver_dir/$missing"
+        fi
+      }
+      if prepare_gpu_libraries "$host" > graphics-out 2> graphics-log; then exit 1; fi
+      unset -f stat
+      test -z "$(ls -A "$runtime")"
+      grep -F "WSL graphics library size changed while staging $missing" graphics-log
+      df() { printf 'Avail\n1\n'; }
+      if prepare_gpu_libraries "$host" > graphics-out 2> graphics-log; then exit 1; fi
+      test -z "$(ls -A "$runtime")"
+      grep -F 'insufficient /run headroom' graphics-log
     )
 
     # Every orchestrator failure branch, resumption and archive tampering, on

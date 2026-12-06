@@ -653,11 +653,12 @@ warm_load() {
 # Stage only vetted files as readable Linux regular files. Rootless Docker
 # must not depend on Windows metadata or on nested binds carrying over from
 # the host into systemd's chroot. Preserve loader paths without live symlinks.
-prepare_gpu_libraries() {
-  local host=$1 source target path name size root=$runtime/gpu-libs driver=no bytes=0
-  local limit=$((768 * 1024 * 1024))
+prepare_gpu_libraries() (
+  local host=$1 source target path name size available fd extra actual
+  local root=$runtime/gpu-libs temp='' driver=no bytes=0 estimate=0
+  local limit=$((768 * 1024 * 1024)) reserve=$((64 * 1024 * 1024))
   local -a sources=()
-  local -A staged=()
+  local -A sizes=() aliases=()
   while IFS= read -r name; do
     sources+=("$host/lib/$name")
   done <"$WSL_CI_GPU_LIBRARIES"
@@ -668,33 +669,68 @@ prepare_gpu_libraries() {
     fi
   done
   [[ $driver == yes && ! -e $root ]] || return 1
-  install -d -m 0755 "$root" || return 1
+  # Resolve and size unique files before allocating memory on /run.
   for source in "${sources[@]}"; do
     if ! target=$(realpath -e -- "$source" 2>/dev/null) ||
       [[ ! -s $target || ! -f $target || $target != "$host"/@(lib|drivers)/* ]]; then
       stamp "GPU attestation: cannot resolve vetted library ${source##*/} inside the WSL driver tree"
       return 1
     fi
-    for path in "$target" "$source"; do
-      path=$root/${path#"$host"/}
-      [[ ! -e $path ]] || continue
-      install -d -m 0755 "${path%/*}" || return 1
-      if [[ -v 'staged[$target]' ]]; then
-        ln -- "${staged[$target]}" "$path" || return 1
-      else
-        size=$(stat -Lc '%s' -- "$target") || return 1
-        if ((size > limit - bytes)); then
-          stamp "GPU attestation: WSL graphics staging exceeds the $limit-byte limit"
-          return 1
-        fi
-        install -m 0444 -- "$target" "$path" || return 1
-        staged[$target]=$path
-        bytes=$((bytes + size))
+    aliases[$source]=$target
+    if [[ ! -v 'sizes[$target]' ]]; then
+      size=$(stat -Lc '%s' -- "$target") || return 1
+      if ((size > limit - estimate)); then
+        stamp "GPU attestation: WSL graphics staging exceeds the $limit-byte limit"
+        return 1
       fi
-    done
+      sizes[$target]=$size
+      estimate=$((estimate + size))
+    fi
   done
+  read -r available < <(df -B1 --output=avail -- "$runtime" | tail -n 1) || return 1
+  if [[ ! $available =~ ^[0-9]+$ ]] || ((available < estimate + reserve)); then
+    stamp 'GPU attestation: insufficient /run headroom for WSL graphics staging'
+    return 1
+  fi
+
+  trap '[[ -z $temp ]] || rm -rf -- "$temp"' EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  temp=$(mktemp -d -- "$runtime/.gpu-libs.XXXXXXXX") || return 1
+  for target in "${!sizes[@]}"; do
+    path=$temp/${target#"$host"/}
+    size=${sizes[$target]}
+    install -d -m 0755 "${path%/*}" || return 1
+    # A Windows admin or driver update can replace a vetted file before open; the staged result still must pass the probe.
+    exec {fd}<"$target" || return 1
+    [[ $(readlink -e -- "/proc/self/fd/$fd") == "$target" ]] || return 1
+    if ! dd iflag=count_bytes,fullblock bs=1M count="$size" status=none <&"$fd" >"$path" ||
+      ! extra=$(head -c 1 <&"$fd" | wc -c) ||
+      ! actual=$(stat -c '%s' -- "$path"); then
+      return 1
+    fi
+    exec {fd}<&-
+    if ((actual != size || extra != 0)); then
+      stamp "GPU attestation: WSL graphics library size changed while staging ${target##*/}"
+      return 1
+    fi
+    chmod 0444 -- "$path" || return 1
+    bytes=$((bytes + actual))
+  done
+  for source in "${!aliases[@]}"; do
+    target=${aliases[$source]}
+    [[ $source != "$target" ]] || continue
+    path=$temp/${source#"$host"/}
+    install -d -m 0755 "${path%/*}" &&
+      ln -- "$temp/${target#"$host"/}" "$path" || return 1
+  done
+  chmod 0755 -- "$temp" &&
+    mv -T --no-clobber -- "$temp" "$root" &&
+    [[ ! -e $temp ]] || return 1
+  temp=''
   stamp "GPU attestation: staged $bytes bytes of WSL driver libraries"
-}
+)
 
 clear_gpu_slot() {
   local slot=$1 root=$runtime/gpu-libs

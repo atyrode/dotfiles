@@ -112,6 +112,7 @@ halves of that rule. `dev-01`, the persistent development VPS, is the
 first machine of this shape: `modules/nixos/vps.nix` is its policy — SSH plus
 the web ports of exactly the vhosts
 `modules/nixos/myparcelle-dev.nix` names (the parcel fronts), with upstreams bound to loopback,
+TCP 25565 for the operator's Minecraft test server,
 declarative root-owned SSH keys drawn from the reviewed fleet key registry,
 passwordless sudo for the operator's account alone (plus the one scoped preview
 wrapper for the account below), and rootless Docker — and

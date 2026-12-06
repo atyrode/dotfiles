@@ -91,6 +91,13 @@ Keep the prompt short, include the context needed to answer, and put any
 commands to run in copyable code blocks. If the harness has no question tool,
 end the reply with the question alone on a clearly marked last line.
 
+## Operator time
+
+Operator timezone: `Europe/Paris`. The fleet's Linux machines, including WSL,
+and their tool shells run in UTC: keep stored data, logs and command timestamps
+in UTC, and convert times to this zone when talking to the operator, naming the
+zone when it could be ambiguous.
+
 ## Direction and pushback
 
 The operator steers by direction, not decree. Treat a request as the intended
@@ -154,16 +161,20 @@ work, pass `--settings keep` and report those differences to the operator.
 Leave tool-owned configuration, authentication, sessions and caches with their
 owning tool. When authentication is authorized, use its supported flow; never
 borrow, copy between machines, export or disclose credentials or session material.
-Keep secret values out of commands, logs, shell history and persistent temporary
-files. A reference to a secret may identify its name and authorized location,
-never its value.
+Keep secret values out of commands, logs, shell history and temporary files that
+are persistent or disk-backed. A reference to a secret may identify its name
+and authorized location, never its value.
 
 When an authorized secret must be set and a tool can set it, write a small,
 disposable script instead of sending the operator to a web console. Tell the
 operator exactly what to paste and where to obtain it. The script must read
 with echo disabled, validate the value's expected shape without displaying it,
 and send it through standard input or directly in an API request, never as a
-command argument or through a file. Print only the names of the secrets or
+command argument or through a file. Only the owning secret tool may stage
+plaintext in a RAM-only (tmpfs) file that it creates and removes during
+encryption, as Clan does in `/dev/shm`. To prevent fallback to disk, the script
+must refuse to run unless that location is RAM-backed, writable by the tool
+and otherwise usable for staging. Print only the names of the secrets or
 settings being set, never their values, and delete the script after use.
 
 The operator runs the script in their own terminal on the destination machine.
@@ -173,7 +184,7 @@ tool terminal: it can echo and record what is typed even when the program
 disables echo. Manually entering the value in a console is error-prone and
 leaves the operator doing work the script can do safely; a prompt in the
 operator's own terminal keeps the value out of command lines, shell history,
-files, logs and the agent's transcript.
+disk-backed files, logs and the agent's transcript.
 
 ## Optional command discovery
 

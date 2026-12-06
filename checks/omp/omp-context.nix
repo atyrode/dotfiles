@@ -52,6 +52,7 @@ let
     import subprocess
     import tempfile
     import time
+    import zoneinfo
 
     spec = importlib.util.spec_from_file_location("context_check", "${../../ci/check-agent-context.py}")
     check = importlib.util.module_from_spec(spec)
@@ -62,6 +63,15 @@ let
     homes = json.loads(Path("${manifest}").read_text())
     check.require(bool(homes), "no evaluated Home Manager configuration supplied")
     stamp = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+
+    # The personal policy declares the operator's zone once; it must name a
+    # real IANA zone, or agents would convert times into a nonexistent one.
+    zones = re.findall(r"^Operator timezone: `([^`]+)`\.", source, re.MULTILINE)
+    check.require(len(zones) == 1, "personal policy must declare exactly one operator timezone")
+    try:
+        zoneinfo.ZoneInfo(zones[0])
+    except (ValueError, zoneinfo.ZoneInfoNotFoundError):
+        raise AssertionError("operator timezone is not an IANA zone: " + zones[0])
 
     def run(argv, home, config_home=None):
         process = subprocess.Popen(argv, env=check.clean_environment(home, config_home), cwd=home,
@@ -179,7 +189,7 @@ pkgs.runCommand "check-omp-context"
     ];
   }
   ''
-    python3 ${deploymentCheck}
+    PYTHONTZPATH=${pkgs.tzdata}/share/zoneinfo python3 ${deploymentCheck}
     python3 ${./myparcelle-freshness-test.py} \
       ${../../ci/check-agent-context.py} ${lib.getExe pkgs.omp} \
       ${../../modules/home/agent-tools/myparcelle-fetch.sh} \

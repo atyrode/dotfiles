@@ -8,13 +8,19 @@ in
   inherit name;
   text = ''
     # Select the normal OMP profile, not a scoped caller's PI_CODING_AGENT_DIR.
-    target="$HOME/.omp/agent/config.yml"
-    alternate="$HOME/.omp/agent/config.yaml"
-    if [[ ! -e "$target" && ! -L "$target" && ( -e "$alternate" || -L "$alternate" ) ]]; then
-      target="$alternate"
-    fi
+    # OMP reads the .yml spelling first and the .yaml one only in its absence.
+    profile_file() { # stem
+      local target="$HOME/.omp/agent/$1.yml" alternate="$HOME/.omp/agent/$1.yaml"
+      if [[ ! -e "$target" && ! -L "$target" && ( -e "$alternate" || -L "$alternate" ) ]]; then
+        target="$alternate"
+      fi
+      printf '%s\n' "$target"
+    }
+    config="$(profile_file config)"
+    models="$(profile_file models)"
     exec ${python}/bin/python3 ${../apply-settings/apply_settings.py} \
-      --target "$target" --settings ${./config/plain-seed.yml} "$@"
+      --target "$config" --settings ${./config/plain-seed.yml} \
+      --target "$models" --settings ${./config/models-seed.yml} "$@"
   '';
 }).overrideAttrs
   { destination = "/libexec/atyrode/${name}"; }

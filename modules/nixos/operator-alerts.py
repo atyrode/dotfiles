@@ -110,7 +110,7 @@ def check_user_units(cfg):
 
 
 REASON_BODY_LIMIT = 4096
-REASON = re.compile(r"[a-z0-9 ,.'-]{1,60}")
+REASON = re.compile(r"[A-Za-z0-9 ,.'-]{1,60}")
 
 
 def body_reason(error):

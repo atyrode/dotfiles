@@ -159,21 +159,85 @@ pkgs.runCommand "check-wsl-ci-attest"
     grep -Fx 'export WSL_CI_ATTEST_PROBE_SECONDS=${toString budget.probeSeconds}' "$cli"
     echo 'PASS: orchestrator budget ${toString budget.orchestratorSeconds}s < probe ${toString budget.probeSeconds}s < listeners ${toString budget.listenerSeconds}s < kill ${toString budget.nativeKillSeconds}s'
 
-    # DriverStore is 9p even after binding one approved file. No other
-    # 9p mount, or writable bind of the approved file, is permitted.
+    # Stage DriverStore aliases as readable Linux files and carry the same
+    # mandatory basename manifest all the way to the container probe.
     (
-      source <(sed -n '/^check_gpu_mounts() {/,/^}/p' ${../../modules/nixos/myparcelle-ci-wsl-gpu-probe.sh})
-      driver=/usr/lib/wsl/drivers/nv_disp.inf_amd64_a/libnvwgf2umx.so
-      cat > mountinfo <<EOF
-    21 20 0:9 /dxg /dev/dxg ro,nosuid - devtmpfs udev rw
-    22 20 0:10 /nv_disp.inf_amd64_a/libnvwgf2umx.so $driver ro,relatime - 9p drivers rw,aname=drvfs
-    EOF
-      check_gpu_mounts "$driver" < mountinfo
-      if { cat mountinfo; echo '23 20 0:10 / /mnt/c ro,relatime - 9p C: rw,aname=drvfs'; } |
-        check_gpu_mounts "$driver"; then exit 1; fi
-      if sed 's/ro,relatime/rw,relatime/' mountinfo | check_gpu_mounts "$driver"; then exit 1; fi
+      umask 077
+      probe=${../../modules/nixos/myparcelle-ci-wsl-gpu-probe.sh}
+      source <(sed -n '/^fail() {/,/^}/p; /^check_gpu_mounts() {/,/^}/p; /^check_gpu_libraries() {/,/^}/p; /^classify_chromium_failure() {/,/^}/p' "$probe")
+      source <(sed -n '/^stamp() /p; /^prepare_gpu_libraries() {/,/^}/p; /^gpu_driver_files() {/,/^}/p; /^start_gpu_runner() {/,/^}/p; /^probe_gpu_runner() {/,/^}/p' ${../../modules/nixos/myparcelle-ci-wsl-slots.sh})
+      WSL_CI_GPU_LIBRARIES=${../../modules/nixos/myparcelle-ci-wsl-required-gpu-libs}
+      WSL_CI_GPU_PROBE=$probe WSL_CI_GPU_SECCOMP=fixture gpu_id=fixture
+      runtime=$PWD/graphics-run
+      host=$PWD/wsl-files
+      driver_dir=$host/drivers/nv_disp.inf_amd64_a
+      mkdir -p "$runtime" "$host/lib" "$driver_dir"
+      while IFS= read -r name; do
+        printf '%s\n' "$name" > "$driver_dir/$name"
+        ln -s "../drivers/nv_disp.inf_amd64_a/$name" "$host/lib/$name"
+      done < "$WSL_CI_GPU_LIBRARIES"
+      printf 'driver\n' > "$driver_dir/libnvwgf2umx.so"
+      printf 'unapproved\n' > "$driver_dir/extra.dll"
+      prepare_gpu_libraries "$host"
+      check_gpu_libraries "$runtime/gpu-libs" "$WSL_CI_GPU_LIBRARIES"
+      test ! -e "$runtime/gpu-libs/drivers/nv_disp.inf_amd64_a/extra.dll"
+      mapfile -t libs < <(gpu_driver_files)
+      slot_docker() {
+        if [[ $2 == create ]]; then
+          printf '%s\n' "$@" > graphics-docker-args
+          printf '%064d\n' 0
+        fi
+      }
+      start_gpu_runner 3 "''${libs[@]}" >/dev/null
+      grep -Fx "type=bind,src=$WSL_CI_GPU_LIBRARIES,dst=/run/pc-gpu-required-libs,readonly" graphics-docker-args
+      while IFS= read -r name; do
+        grep -Fx "type=bind,src=/usr/lib/wsl/lib/$name,dst=/usr/lib/wsl/lib/$name,readonly" graphics-docker-args
+        staged=$runtime/gpu-libs/lib/$name
+        test "$(stat -c %a "$staged")" = 444
+        test ! -L "$staged"
+        test "$staged" -ef "$runtime/gpu-libs/drivers/nv_disp.inf_amd64_a/$name"
+        cmp "$staged" "$driver_dir/$name"
+      done < "$WSL_CI_GPU_LIBRARIES"
+      {
+        printf '%s\n' '21 20 0:9 /dxg /dev/dxg ro,nosuid - devtmpfs udev rw'
+        printf '%s\n' '22 20 0:10 /manifest /run/pc-gpu-required-libs ro - ext4 store rw'
+        printf '23 20 0:11 /file %s ro,relatime - tmpfs tmpfs rw\n' "''${libs[@]}"
+      } > mountinfo
+      check_gpu_mounts "''${libs[@]}" < mountinfo
+      if sed 's/tmpfs tmpfs rw/9p drivers rw,aname=drvfs/' mountinfo | check_gpu_mounts "''${libs[@]}"; then exit 1; fi
+      if sed 's/ro,relatime/rw,relatime/' mountinfo | check_gpu_mounts "''${libs[@]}"; then exit 1; fi
       if check_gpu_mounts < mountinfo; then exit 1; fi
-      echo 'PASS: only the exact approved read-only DriverStore bind may use 9p'
+
+      # An absent required path names the exact vetted file, but unexpected
+      # Docker output, loader diagnostics and invented library names stay private.
+      read -r missing < "$WSL_CI_GPU_LIBRARIES"
+      rm -- "$runtime/gpu-libs/lib/$missing"
+      slot_docker() { check_gpu_libraries "$runtime/gpu-libs" "$WSL_CI_GPU_LIBRARIES"; }
+      if probe_gpu_runner 3 container > graphics-out 2> graphics-log; then exit 1; fi
+      test ! -s graphics-out
+      grep -F "required WSL library $missing is missing, empty, or unreadable" graphics-log
+      printf '%s\n' 'Vulkan loader: VK_ERROR_INCOMPATIBLE_DRIVER: internal loader details' > chromium-error
+      slot_docker() {
+        printf '%s\n' 'raw Docker diagnostics' >&2
+        classify_chromium_failure 1 chromium-error
+      }
+      if probe_gpu_runner 3 container > graphics-out 2> graphics-log; then exit 1; fi
+      test ! -s graphics-out
+      grep -Ex '[^ ]+ GPU attestation: Vulkan or D3D12 driver load failed; GPU slot left offline' graphics-log
+      test "$(wc -l < graphics-log)" -eq 1
+      slot_docker() { printf '%s\n' 'GPU_PROBE_REASON=library:libother.so'; return 78; }
+      if probe_gpu_runner 3 container > graphics-out 2> graphics-log; then exit 1; fi
+      test ! -s graphics-out
+      grep -Ex '[^ ]+ GPU attestation: invalid GPU probe failure report; GPU slot left offline' graphics-log
+      test "$(wc -l < graphics-log)" -eq 1
+
+      # Use a sparse file to exercise the real byte limit without consuming RAM.
+      runtime=$PWD/oversize-run
+      mkdir "$runtime"
+      truncate -s 805306369 "$driver_dir/$missing"
+      if prepare_gpu_libraries "$host" > graphics-out 2> graphics-log; then exit 1; fi
+      test ! -e "$runtime/gpu-libs/lib/$missing"
+      grep -F 'WSL graphics staging exceeds the 805306368-byte limit' graphics-log
     )
 
     # Every orchestrator failure branch, resumption and archive tampering, on

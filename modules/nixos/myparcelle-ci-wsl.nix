@@ -362,7 +362,7 @@ let
         "/run/wrappers/bin/newuidmap"
         "/run/wrappers/bin/newgidmap"
       ]
-      ++ lib.optional gpu "/run/${prefix}/gpu-libs:/usr/lib/wsl:rbind";
+      ++ lib.optional gpu "/run/${prefix}/gpu-libs:/usr/lib/wsl:norbind";
       MountAPIVFS = true;
       BindLogSockets = false;
       ProtectProc = "invisible";
@@ -792,6 +792,7 @@ let
       export WSL_CI_GPU_IMAGE=${lib.escapeShellArg (if gpuImage == null then "" else gpuImage)}
       export WSL_CI_GPU_TOKEN_FILE=${lib.escapeShellArg (if gpuImage == null then "" else gpuTokenFile)}
       export WSL_CI_GPU_PROBE=${./myparcelle-ci-wsl-gpu-probe.sh}
+      export WSL_CI_GPU_LIBRARIES=${./myparcelle-ci-wsl-required-gpu-libs}
       export WSL_CI_GPU_SECCOMP=${if gpuImage == null then "''" else gpuSeccomp}
       export WSL_CI_AUTO=${./myparcelle-ci-wsl-auto.sh}
       export WSL_CI_REPORT=${./myparcelle-ci-wsl-report.sh}

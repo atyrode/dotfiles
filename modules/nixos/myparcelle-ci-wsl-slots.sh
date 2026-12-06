@@ -650,17 +650,18 @@ warm_load() {
   done
 }
 
-# Bind only the D3D12 loader and NVIDIA's userspace driver, at the paths the
-# loader uses. Keep both a library alias and its resolved WSL target when
-# they differ; never expose a driver-store directory wholesale.
+# Stage only vetted files as readable Linux regular files. Rootless Docker
+# must not depend on Windows metadata or on nested binds carrying over from
+# the host into systemd's chroot. Preserve loader paths without live symlinks.
 prepare_gpu_libraries() {
-  local source target path root=$runtime/gpu-libs driver=no
-  local -a sources=(
-    /usr/lib/wsl/lib/libd3d12.so
-    /usr/lib/wsl/lib/libd3d12core.so
-    /usr/lib/wsl/lib/libdxcore.so
-  )
-  for path in /usr/lib/wsl/{lib,drivers/nv*.inf_amd64_*}/{libnvwgf2umx,libnvidia-gpucomp}.so; do
+  local host=$1 source target path name size root=$runtime/gpu-libs driver=no bytes=0
+  local limit=$((768 * 1024 * 1024))
+  local -a sources=()
+  local -A staged=()
+  while IFS= read -r name; do
+    sources+=("$host/lib/$name")
+  done <"$WSL_CI_GPU_LIBRARIES"
+  for path in "$host"/{lib,drivers/nv*.inf_amd64_*}/{libnvwgf2umx,libnvidia-gpucomp}.so; do
     if [[ -f $path ]]; then
       sources+=("$path")
       if [[ ${path##*/} == libnvwgf2umx.so ]]; then driver=yes; fi
@@ -668,17 +669,31 @@ prepare_gpu_libraries() {
   done
   [[ $driver == yes && ! -e $root ]] || return 1
   install -d -m 0755 "$root" || return 1
-  mount --bind "$root" "$root" && mount --make-private "$root" || return 1
   for source in "${sources[@]}"; do
-    target=$(realpath -e -- "$source") || return 1
-    [[ -f $target && $target == /usr/lib/wsl/@(lib|drivers)/* ]] || return 1
-    for path in "$source" "$target"; do
-      path=$root/${path#/usr/lib/wsl/}
+    if ! target=$(realpath -e -- "$source" 2>/dev/null) ||
+      [[ ! -s $target || ! -f $target || $target != "$host"/@(lib|drivers)/* ]]; then
+      stamp "GPU attestation: cannot resolve vetted library ${source##*/} inside the WSL driver tree"
+      return 1
+    fi
+    for path in "$target" "$source"; do
+      path=$root/${path#"$host"/}
       [[ ! -e $path ]] || continue
-      install -d -m 0755 "${path%/*}" && touch "$path" &&
-        mount --bind "$target" "$path" && mount -o remount,bind,ro "$path" || return 1
+      install -d -m 0755 "${path%/*}" || return 1
+      if [[ -v 'staged[$target]' ]]; then
+        ln -- "${staged[$target]}" "$path" || return 1
+      else
+        size=$(stat -Lc '%s' -- "$target") || return 1
+        if ((size > limit - bytes)); then
+          stamp "GPU attestation: WSL graphics staging exceeds the $limit-byte limit"
+          return 1
+        fi
+        install -m 0444 -- "$target" "$path" || return 1
+        staged[$target]=$path
+        bytes=$((bytes + size))
+      fi
     done
   done
+  stamp "GPU attestation: staged $bytes bytes of WSL driver libraries"
 }
 
 clear_gpu_slot() {
@@ -689,10 +704,7 @@ clear_gpu_slot() {
 }
 
 gpu_driver_files() {
-  local file root=$runtime/gpu-libs
-  for file in "$root"/{lib/*,drivers/*/*}; do
-    [[ ! -f $file ]] || printf '/usr/lib/wsl/%s\n' "${file#"$root"/}"
-  done
+  find "$runtime/gpu-libs" -type f -printf '/usr/lib/wsl/%P\n'
 }
 
 # PID 1 starts as the job UID and waits without credentials. Only the host
@@ -707,6 +719,7 @@ start_gpu_runner() {
     --cap-drop ALL --security-opt no-new-privileges --security-opt "seccomp=$WSL_CI_GPU_SECCOMP" \
     --mount type=bind,src=/dev/dxg,dst=/dev/dxg,readonly \
     --mount "type=bind,src=$WSL_CI_GPU_PROBE,dst=/run/pc-gpu-attest,readonly" \
+    --mount "type=bind,src=$WSL_CI_GPU_LIBRARIES,dst=/run/pc-gpu-required-libs,readonly" \
     "${mounts[@]}" --env MYPARCELLE_RENDER_GPU=1 --env GATE_CORES=3 \
     --entrypoint /bin/bash --pull never "$gpu_id" -ec '
       umask 077
@@ -715,20 +728,64 @@ start_gpu_runner() {
       rm /tmp/pc-gpu-jit
       export ACTIONS_RUNNER_INPUT_JITCONFIG
       exec /home/runner/run.sh
-    ') || return 1
-  [[ $container =~ ^[a-f0-9]{64}$ ]] || return 1
-  slot_docker "$slot" start "$container" >/dev/null || return 1
+    ' 2>/dev/null) || {
+    stamp 'GPU attestation: container creation failed before JIT; GPU slot left offline'
+    return 1
+  }
+  [[ $container =~ ^[a-f0-9]{64}$ ]] || {
+    stamp 'GPU attestation: Docker returned an invalid container ID before JIT; GPU slot left offline'
+    return 1
+  }
+  if ! slot_docker "$slot" start "$container" >/dev/null 2>&1; then
+    stamp 'GPU attestation: container start failed before JIT; GPU slot left offline'
+    return 1
+  fi
   printf '%s\n' "$container"
 }
 
 probe_gpu_runner() {
-  local slot=$1 container=$2 renderer
+  local slot=$1 container=$2 renderer status=0 reason name
   shift 2
-  # Do not collect diagnostics or unbounded output from the browser.
+  # Never forward Docker/browser stderr or a failure's stdout to the journal.
   renderer=$(slot_docker "$slot" exec "$container" /bin/bash /run/pc-gpu-attest "$@" 2>/dev/null | LC_ALL=C head -c 513) ||
-    return 1
-  [[ ${#renderer} -le 512 && $renderer =~ ^[[:print:]]+$ ]] || return 1
-  printf '%s\n' "$renderer"
+    status=$?
+  if ((status == 0)) && [[ ${#renderer} -le 512 && $renderer =~ ^[[:print:]]+$ ]]; then
+    printf '%s\n' "$renderer"
+    return 0
+  fi
+  if ((status == 78)); then
+    case $renderer in
+      GPU_PROBE_REASON=dxg-access) reason='job user could not access /dev/dxg' ;;
+      GPU_PROBE_REASON=library:*)
+        name=${renderer#GPU_PROBE_REASON=library:}
+        if [[ $name =~ ^lib[a-z0-9]+\.so$ ]] && grep -Fxq -- "$name" "$WSL_CI_GPU_LIBRARIES"; then
+          reason="required WSL library $name is missing, empty, or unreadable"
+        else
+          reason='invalid GPU probe failure report'
+        fi
+        ;;
+      GPU_PROBE_REASON=library-list) reason='required WSL library manifest is missing or unreadable' ;;
+      GPU_PROBE_REASON=unexpected-host-surface | GPU_PROBE_REASON=unexpected-mounts) reason='unexpected host filesystem or device exposure' ;;
+      GPU_PROBE_REASON=unexpected-environment) reason='unexpected credentials or Windows interop environment' ;;
+      GPU_PROBE_REASON=missing-chromium) reason='expected one pinned Playwright Chromium' ;;
+      GPU_PROBE_REASON=chromium-timeout) reason='sandboxed Chromium timed out' ;;
+      GPU_PROBE_REASON=chromium-sandbox) reason='Chromium sandbox or namespace setup failed' ;;
+      GPU_PROBE_REASON=graphics-driver) reason='Vulkan or D3D12 driver load failed' ;;
+      GPU_PROBE_REASON=chromium-exit) reason='Chromium exited without diagnostics identifying the cause' ;;
+      GPU_PROBE_REASON=missing-webgl) reason='Chromium did not report WebGL2 diagnostics' ;;
+      GPU_PROBE_REASON=software-renderer) reason='Chromium selected software rendering' ;;
+      GPU_PROBE_REASON=wrong-renderer) reason='Chromium did not select the RTX 3090 D3D12 renderer' ;;
+      *) reason='invalid GPU probe failure report' ;;
+    esac
+  elif ((status == 124)); then
+    reason='Docker exec timed out while running the GPU probe'
+  elif ((status == 0)); then
+    reason='invalid GPU probe renderer report'
+  else
+    reason='Docker exec or GPU probe failed before reporting a renderer'
+  fi
+  stamp "GPU attestation: $reason; GPU slot left offline"
+  return 1
 }
 
 admit_gpu_runner() {

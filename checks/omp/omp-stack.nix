@@ -79,6 +79,23 @@ pkgs.runCommand "check-omp-stack"
     test ! -s "$TMPDIR/models.err"
     jq -e '.models | type == "array"' "$TMPDIR/models.json" >/dev/null
 
+    # Saving an unmanaged preference through OMP must not create managed drift.
+    settings_home="$TMPDIR/settings-home"
+    mkdir -p "$settings_home"
+    with_settings_home() {
+      env -i HOME="$settings_home" PATH="$PATH" \
+        PI_CODING_AGENT_DIR="$settings_home/.omp/agent" "$@"
+    }
+    settings=${pkgs.omp-settings}/libexec/atyrode/omp-settings
+    with_settings_home "$settings" apply >/dev/null
+    with_settings_home ${pkgs.omp-configured}/bin/omp \
+      config set input.confirmExit double >/dev/null
+    with_settings_home ${pkgs.omp-configured}/bin/omp config list --scope=global --json \
+      | jq -e '.["input.confirmExit"].value == "double" and .["secrets.enabled"].value == "on"' \
+      >/dev/null
+    with_settings_home "$settings" plan --json \
+      | jq -e '.changes == [] or error(.changes | tostring)' >/dev/null
+
     acp_home="$TMPDIR/acp-home"
     mkdir -p "$acp_home"
     printf '%s\n' \
@@ -111,7 +128,7 @@ pkgs.runCommand "check-omp-stack"
     tools:
       approvalMode: yolo
     secrets:
-      enabled: false
+      enabled: "off"
     EOF
     cat > "$rpc_project/.agents/skills/project-fixture/SKILL.md" <<'EOF'
     ---

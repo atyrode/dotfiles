@@ -61,7 +61,7 @@ bash:
     - match: "*git *config*-section*core*"
       approval: deny
 secrets:
-  enabled: true
+  enabled: "on"
 isolation:
   backend: auto
 task:

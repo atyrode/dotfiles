@@ -167,6 +167,8 @@ pkgs.runCommand "check-wsl-ci-attest"
       source <(sed -n '/^fail() {/,/^}/p; /^check_gpu_mounts() {/,/^}/p; /^check_gpu_libraries() {/,/^}/p; /^classify_chromium_failure() {/,/^}/p; /^report_chromium_failure() {/,/^}/p' "$probe")
       source <(sed -n '/^stamp() /p; /^prepare_gpu_libraries() (/,/^)/p; /^clear_gpu_slot() {/,/^}/p; /^gpu_driver_files() {/,/^}/p; /^start_gpu_runner() {/,/^}/p; /^probe_gpu_runner() {/,/^}/p' ${../../modules/nixos/myparcelle-ci-wsl-slots.sh})
       WSL_CI_GPU_LIBRARIES=${../../modules/nixos/myparcelle-ci-wsl-required-gpu-libs}
+      WSL_CI_GPU_DIAGNOSTICS=${../../modules/nixos/myparcelle-ci-wsl-chromium-diagnostics.sh}
+      source "$WSL_CI_GPU_DIAGNOSTICS"
       WSL_CI_GPU_PROBE=$probe WSL_CI_GPU_SECCOMP=fixture gpu_id=fixture
       runtime=$PWD/graphics-run
       host=$PWD/wsl-files
@@ -190,6 +192,7 @@ pkgs.runCommand "check-wsl-ci-attest"
       }
       start_gpu_runner 3 "''${libs[@]}" >/dev/null
       grep -Fx "type=bind,src=$WSL_CI_GPU_LIBRARIES,dst=/run/pc-gpu-required-libs,readonly" graphics-docker-args
+      grep -Fx "type=bind,src=$WSL_CI_GPU_DIAGNOSTICS,dst=/run/pc-gpu-diagnostics,readonly" graphics-docker-args
       while IFS= read -r name; do
         grep -Fx "type=bind,src=/usr/lib/wsl/lib/$name,dst=/usr/lib/wsl/lib/$name,readonly" graphics-docker-args
         staged=$runtime/gpu-libs/lib/$name
@@ -201,6 +204,7 @@ pkgs.runCommand "check-wsl-ci-attest"
       {
         printf '%s\n' '21 20 0:9 /dxg /dev/dxg ro,nosuid - devtmpfs udev rw'
         printf '%s\n' '22 20 0:10 /manifest /run/pc-gpu-required-libs ro - ext4 store rw'
+        printf '%s\n' '24 20 0:10 /redactor /run/pc-gpu-diagnostics ro - ext4 store rw'
         printf '23 20 0:11 /file %s ro,relatime - tmpfs tmpfs rw\n' "''${libs[@]}"
       } > mountinfo
       check_gpu_mounts "''${libs[@]}" < mountinfo
@@ -223,7 +227,7 @@ pkgs.runCommand "check-wsl-ci-attest"
         printf 'filler diagnostic\n%.0s' {1..42}
         printf '%s\n' 'Vulkan loader: VK_ERROR_INCOMPATIBLE_DRIVER'
         printf '%s\n' 'url=https://user-marker:pass-marker@example.invalid/'
-        printf '%s\n' 'token=t-marker secret "s marker" password=p-marker passwd: w-marker key=k-marker'
+        printf '%s\n' 'password=example,fixtureSuffix' 'passwd: example;fixtureSuffix' 'token=t-marker' 'secret "s marker"' 'key=k-marker'
         printf '%s\n' 'Authorization: Bearer auth-marker' 'Cookie: one=c-marker; two=d-marker' 'bearer b-marker'
         printf '%s\n' 'binary ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef01234567' 'hash 0123456789abcdef0123456789abcdef'
         printf 'nonascii: \033\002\303\251 done\n'
@@ -248,7 +252,34 @@ pkgs.runCommand "check-wsl-ci-attest"
         END { exit (bad || lines != 40 || !truncated) }
       ' graphics-log
       test "$(wc -l < graphics-log)" -eq 41
-      if grep -Eq 'old diagnostic|raw Docker diagnostics|marker|ABCDE|0123456789abcdef' graphics-log; then exit 1; fi
+      if grep -Eq 'old diagnostic|raw Docker diagnostics|marker|fixtureSuffix|ABCDE|0123456789abcdef' graphics-log; then exit 1; fi
+
+      # The host must refuse a malformed envelope and sanitize even when a
+      # syntactically valid container envelope includes raw credentials.
+      slot_docker() {
+        printf 'token=unsafe-marker\n'
+        printf 'unframed diagnostic %d\n' {1..39}
+        printf 'GPU_PROBE_REASON=chromium-exit\n'
+        return 78
+      }
+      if probe_gpu_runner 3 container > graphics-out 2> graphics-log; then exit 1; fi
+      test ! -s graphics-out
+      grep -Ex '[^ ]+ GPU attestation: Chromium exited without diagnostics identifying the cause; GPU slot left offline' graphics-log
+      test "$(wc -l < graphics-log)" -eq 1
+
+      slot_docker() {
+        printf 'GPU_CHROMIUM_STATUS=7\n'
+        printf 'synthetic diagnostic %d\n' {1..39}
+        printf 'token=unsafe-marker;fixtureSuffix\n'
+        printf 'GPU_PROBE_REASON=chromium-exit\n'
+        return 78
+      }
+      if probe_gpu_runner 3 container > graphics-out 2> graphics-log; then exit 1; fi
+      test ! -s graphics-out
+      grep -Fx 'GPU attestation: chromium: exit status 7' graphics-log
+      grep -Fx 'GPU attestation: chromium: token=[REDACTED]' graphics-log
+      test "$(wc -l < graphics-log)" -eq 41
+      if grep -Eq 'unsafe-marker|fixtureSuffix|synthetic diagnostic 1$' graphics-log; then exit 1; fi
       slot_docker() { printf '%s\n' 'GPU_PROBE_REASON=library:libother.so'; return 78; }
       if probe_gpu_runner 3 container > graphics-out 2> graphics-log; then exit 1; fi
       test ! -s graphics-out

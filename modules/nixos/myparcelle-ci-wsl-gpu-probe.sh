@@ -10,6 +10,7 @@ check_gpu_mounts() {
     BEGIN {
       expected["/dev/dxg"] = 1
       expected["/run/pc-gpu-required-libs"] = 1
+      expected["/run/pc-gpu-diagnostics"] = 1
       for (i = 1; i < ARGC; i++) {
         expected[ARGV[i]] = 1
         delete ARGV[i]
@@ -57,30 +58,13 @@ report_chromium_failure() {
   # This fresh, pinned container has no credential mounts or JIT yet; the
   # probe rejects credential/interop variables before Chromium. Still bound
   # and redact diagnostics before returning them to the privileged journal.
-  printf 'GPU attestation: chromium: exit status %d' "$status"
-  if ((status == 124)); then
-    printf ' (timeout)'
-  elif ((status > 128 && status <= 192)); then
-    printf ' (signal-style status: %d)' "$((status - 128))"
-  fi
-  printf '\n'
-  (
-    export LC_ALL=C
-    if (($(stat -c '%s' -- "$log") > 65536)); then
-      # Skip the potentially partial first record of the byte window.
-      tail -c 65536 -- "$log" | sed '1d'
-    else
-      cat -- "$log"
-    fi |
-      tail -n 39 |
-      tr -c '\12\40-\176' ' ' |
-      sed -E \
-        -e 's~([[:alpha:]][[:alnum:]+.-]*://)[^/?#[:space:]]+@~\1[REDACTED]@~g' \
-        -e 's~((authorization|cookie)["\x27]?([[:blank:]]*[:=][[:blank:]]*|[[:blank:]]+)).*~\1[REDACTED]~gI' \
-        -e 's~((token|secret|password|passwd|bearer|key)["\x27]?([[:blank:]]*[:=][[:blank:]]*|[[:blank:]]+))("([^"\\]|\\.)*"?|\x27([^\x27\\]|\\.)*\x27?|[^[:blank:],;]+)~\1[REDACTED]~gI' \
-        -e 's~[[:alnum:]+/_-]{32,}={0,2}~[REDACTED]~g' |
-      awk '{ printf "GPU attestation: chromium: %.213s\n", $0 }'
-  )
+  printf 'GPU_CHROMIUM_STATUS=%d\n' "$status"
+  if (($(stat -c '%s' -- "$log") > 65536)); then
+    # Skip the potentially partial first record of the byte window.
+    tail -c 65536 -- "$log" | sed '1d'
+  else
+    cat -- "$log"
+  fi | redact_chromium_stderr
   classify_chromium_failure "$status" "$log"
 }
 
@@ -95,6 +79,8 @@ done
 if ! check_gpu_mounts "$@" </proc/self/mountinfo; then
   fail unexpected-mounts
 fi
+# shellcheck source=modules/nixos/myparcelle-ci-wsl-chromium-diagnostics.sh
+source /run/pc-gpu-diagnostics
 # Chromium's headless shell can fall back to SwiftShader even with Vulkan
 # selected. Exercise WebGL2 and check the adapter, not merely Vulkan support.
 shopt -s nullglob

@@ -757,6 +757,7 @@ start_gpu_runner() {
     --cap-drop ALL --security-opt no-new-privileges --security-opt "seccomp=$WSL_CI_GPU_SECCOMP" \
     --mount type=bind,src=/dev/dxg,dst=/dev/dxg,readonly \
     --mount "type=bind,src=$WSL_CI_GPU_PROBE,dst=/run/pc-gpu-attest,readonly" \
+    --mount "type=bind,src=$WSL_CI_GPU_DIAGNOSTICS,dst=/run/pc-gpu-diagnostics,readonly" \
     --mount "type=bind,src=$WSL_CI_GPU_LIBRARIES,dst=/run/pc-gpu-required-libs,readonly" \
     "${mounts[@]}" --env MYPARCELLE_RENDER_GPU=1 --env GATE_CORES=3 \
     --entrypoint /bin/bash --pull never "$gpu_id" -ec '
@@ -782,11 +783,11 @@ start_gpu_runner() {
 }
 
 probe_gpu_runner() {
-  local slot=$1 container=$2 report status=0 code reason name line lines=0 LC_ALL=C
+  local slot=$1 container=$2 report status=0 code reason name payload header chromium_status LC_ALL=C
   shift 2
   # Trust no raw Docker stderr. Bound stdout while allowing the Chromium
-  # failure protocol (40 x 240 characters plus newlines and the reason).
-  report=$(slot_docker "$slot" exec "$container" /bin/bash /run/pc-gpu-attest "$@" 2>/dev/null | head -c 9728) ||
+  # failure protocol (status, at most 39 x 213 bytes, and the reason).
+  report=$(slot_docker "$slot" exec "$container" /bin/bash /run/pc-gpu-attest "$@" 2>/dev/null | head -c 8704) ||
     status=$?
   if ((status == 0)) && [[ ${#report} -le 512 && $report =~ ^[[:print:]]+$ ]]; then
     printf '%s\n' "$report"
@@ -828,12 +829,25 @@ probe_gpu_runner() {
   if ((status == 78)) && [[ $report == *$'\n'* ]]; then
     case $code in
       GPU_PROBE_REASON=chromium-timeout | GPU_PROBE_REASON=chromium-sandbox | GPU_PROBE_REASON=chromium-exit | GPU_PROBE_REASON=graphics-driver | GPU_PROBE_REASON=dxg-access)
-        while IFS= read -r line && ((lines < 40)); do
-          if [[ $line == 'GPU attestation: chromium: '* && ${#line} -le 240 && $line != *[![:print:]]* ]]; then
-            printf '%s\n' "$line" >&2
-            ((++lines))
+        payload=${report%$'\n'*}
+        header=${payload%%$'\n'*}
+        if [[ $header =~ ^GPU_CHROMIUM_STATUS=([1-9][0-9]{0,2})$ ]] && ((BASH_REMATCH[1] <= 255)); then
+          chromium_status=${BASH_REMATCH[1]}
+          printf 'GPU attestation: chromium: exit status %d' "$chromium_status" >&2
+          if ((chromium_status == 124)); then
+            printf ' (timeout)' >&2
+          elif ((chromium_status > 128 && chromium_status <= 192)); then
+            printf ' (signal-style status: %d)' "$((chromium_status - 128))" >&2
           fi
-        done <<<"${report%$'\n'*}"
+          printf '\n' >&2
+          if [[ $payload == *$'\n'* ]]; then
+            # The journal boundary never relies on container-side redaction.
+            # shellcheck source=modules/nixos/myparcelle-ci-wsl-chromium-diagnostics.sh
+            source "$WSL_CI_GPU_DIAGNOSTICS"
+            redact_chromium_stderr <<<"${payload#*$'\n'}" |
+              sed 's/^/GPU attestation: chromium: /' >&2
+          fi
+        fi
         ;;
     esac
   fi

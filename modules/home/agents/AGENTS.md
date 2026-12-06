@@ -91,6 +91,14 @@ Keep the prompt short, include the context needed to answer, and put any
 commands to run in copyable code blocks. If the harness has no question tool,
 end the reply with the question alone on a clearly marked last line.
 
+When presenting visual results through the question tool (concepts, storyboards,
+animations or captures), show every concept and variant produced, not just the
+recommendation. Include each one's GIF inline and its board or frames, plus the
+gallery path, so the operator can watch and compare them in the app. Stage all
+the batch's MP4s under `share/<batch>/<NN-concept>/` and give one ready-to-copy
+Windows PowerShell command to download the whole batch in order, not one command
+per file (for example, `scp -r user@host:/path/to/share/batch "$HOME\Downloads"`).
+
 ## Operator time
 
 Operator timezone: `Europe/Paris`. The fleet's Linux machines, including WSL,

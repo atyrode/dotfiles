@@ -256,8 +256,7 @@ echo 'PASS: a competing terminal apply is refused before it touches the winning 
 )
 echo 'PASS: rollback aborts a drain if selecting the target generation fails'
 
-# Exercise both actual entry points under a PTY. Stop at checkout
-# inspection (sitting 1) or PR lookup (sitting 2); never use GitHub or Clan.
+# Exercise both actual entry points under a PTY without GitHub, Clan, or WSL.
 mkdir -p "$root/gpu-console/bin"
 cp "$gpu_console" "$root/gpu-console/myparcelle-ci-wsl-gpu-console.sh"
 cp "$gpu_set_token" "$root/gpu-console/set-token.sh"
@@ -270,40 +269,111 @@ case ${0##*/} in
     if [[ $fixture_elevated == yes ]]; then exit 0; else exit 1; fi
     ;;
   git)
-    if [[ ${*: -1} == --show-toplevel ]]; then
+    if [[ ${*: -2} == 'origin refs/heads/main' ]]; then
+      printf '%s\trefs/heads/main\n' "$fixture_ref"
+    elif [[ ${*: -1} == --show-toplevel ]]; then
       printf '%s\n' "$fixture_console"
     else
       printf '%s\n' 'reached checkout inspection' >&2
       exit 42
     fi
     ;;
-  gh) printf '%s\n' 'reached PR lookup' >&2; exit 43 ;;
+  gh)
+    [[ $* == 'api --hostname github.com repos/atyrode/dotfiles/commits/main --jq .sha' ]] || exit 43
+    printf '%s\n' "$fixture_github_ref"
+    ;;
+  atyrode)
+    case $* in
+      "apply wsl --ref $fixture_ref --preview-json --settings keep")
+        printf 'preview\n' >>"$fixture_console/actions"
+        jq -n --arg status "$fixture_disruption" --arg current "$fixture_current" --arg generation "$fixture_generation" \
+          --arg fingerprint "$fixture_fingerprint" --argjson ready "$fixture_ready" \
+          '{disruption:{status:$status,currentGeneration:$current,candidateGeneration:$generation,fingerprint:$fingerprint,effects:[],reasons:[]},windowsPlan:{canApply:$ready}}'
+        ;;
+      "apply wsl --ref $fixture_ref --expected-disruption $fixture_fingerprint --settings keep")
+        printf 'apply\n' >>"$fixture_console/actions"
+        ;;
+      *) exit 44 ;;
+    esac
+    ;;
+  readlink)
+    [[ $* == '-f /run/current-system' ]] || exit 45
+    printf '%s\n' "$fixture_active"
+    ;;
 esac
 EOF
 } >"$root/gpu-console/bin/powershell.exe"
 chmod +x "$root/gpu-console/bin/powershell.exe"
 ln -s powershell.exe "$root/gpu-console/bin/git"
 ln -s powershell.exe "$root/gpu-console/bin/gh"
+ln -s powershell.exe "$root/gpu-console/bin/atyrode"
+ln -s powershell.exe "$root/gpu-console/bin/readlink"
+# Intercept the installed absolute path only within this fixture process.
+{
+  cat <<'EOF'
+function /run/current-system/sw/bin/ci-burst {
+  case $* in
+    status) printf '%s\n' "$fixture_attestation" >&2 ;;
+    "gpu-proof $fixture_generation")
+      printf 'proof\n' >>"$fixture_console/actions"
+      printf '%s\n' 'PASS: WebGL2 renderer: NVIDIA RTX 3090 D3D12'
+      ;;
+    *) return 46 ;;
+  esac
+}
+EOF
+} >"$root/gpu-console/fixture-env"
+console_ref=$(printf '%040d' 1)
+console_generation=/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-wsl-fixture
+console_previous=/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-nixos-system-wsl-previous
+console_pass="attest: PASS at 2026-01-01T00:00:00Z for $console_generation"
+touch "$root/gpu-console/consent"
 expect_console() {
   local expected=$1 message=$2 sitting=$3 elevation=$4 status=0
   shift 4
+  : >"$root/gpu-console/actions"
   env -i PATH="$root/gpu-console/bin:$PATH" SHELL="$(command -v bash)" \
     WSL_DISTRO_NAME=atyrode-nixos WSL_INTEROP=fixture fixture_console="$root/gpu-console" \
-    fixture_elevated="$elevation" "$@" \
-    script -qec "bash '$root/gpu-console/$sitting.sh'" /dev/null >"$root/out" 2>&1 </dev/null || status=$?
+    BASH_ENV="$root/gpu-console/fixture-env" fixture_elevated="$elevation" \
+    fixture_ref="$console_ref" fixture_github_ref="$console_ref" fixture_fingerprint="$(printf '%064d' 1)" \
+    fixture_generation="$console_generation" fixture_current="$console_previous" fixture_active="$console_generation" \
+    fixture_disruption=safe fixture_ready=true fixture_attestation="$console_pass" "$@" \
+    script -qec "bash '$root/gpu-console/$sitting.sh'" /dev/null >"$root/out" 2>&1 <"$root/gpu-console/consent" || status=$?
   if [[ $status != "$expected" ]] || ! grep -Fq "$message" "$root/out"; then
     die "$sitting ($elevation, $*): expected exit $expected and $message, got $status"
   fi
 }
 expect_console 42 'reached checkout inspection' set-token no
 expect_console 1 'Windows Terminal as Administrator' apply no
-expect_console 43 'reached PR lookup' apply yes
+expect_console 1 'Could not verify origin/main' apply yes fixture_github_ref="$(printf '%040d' 2)"
+[[ ! -s $root/gpu-console/actions ]] || die 'mismatched main must not preview or apply'
 for sitting in set-token apply; do
   for outside in WSL_DISTRO_NAME=Ubuntu SSH_CONNECTION=fixture CI=true ATYRODE_AGENT_SESSION=fixture OMP_SESSION_ID=fixture; do
     expect_console 1 'not SSH, CI or an agent' "$sitting" yes "$outside"
   done
 done
 echo 'PASS: sitting 1 accepts a normal managed WSL terminal; sitting 2 still requires elevation'
+
+printf 'n\n' >"$root/gpu-console/consent"
+expect_console 0 'No activation requested.' apply yes
+[[ $(<"$root/gpu-console/actions") == preview ]] || die 'declining must not apply or prove'
+printf 'y\n' >"$root/gpu-console/consent"
+expect_console 1 'The preview did not authorize this switch' apply yes fixture_disruption=blocked
+[[ $(<"$root/gpu-console/actions") == preview ]] || die 'blocked preview must not apply or prove'
+expect_console 1 'The preview did not authorize this switch' apply yes fixture_ready=false
+[[ $(<"$root/gpu-console/actions") == preview ]] || die 'Windows refusal must not apply or prove'
+expect_console 1 'active generation differs from the preview' apply yes fixture_active="$console_previous"
+[[ $(<"$root/gpu-console/actions") == $'preview\napply' ]] || die 'changed generation must not be proved'
+expect_console 1 'No attestation PASS for the previewed generation' apply yes fixture_attestation="attest: FAIL at 2026-01-01T00:00:00Z"
+[[ $(<"$root/gpu-console/actions") == $'preview\napply' ]] || die 'failed attestation must not prove GPU'
+expect_console 1 'No attestation PASS for the previewed generation' apply yes fixture_attestation="$console_pass-other"
+[[ $(<"$root/gpu-console/actions") == $'preview\napply' ]] || die 'similar but different generation receipt must not prove GPU'
+expect_console 0 'PASS: WebGL2 renderer: NVIDIA RTX 3090 D3D12' apply yes fixture_attestation="$console_pass; receipt unchanged"
+[[ $(<"$root/gpu-console/actions") == $'preview\napply\nproof' ]] || die 'safe approved main must apply with the preview fingerprint before proof'
+expect_console 0 'PASS: WebGL2 renderer: NVIDIA RTX 3090 D3D12' apply yes fixture_current="$console_generation"
+[[ $(<"$root/gpu-console/actions") == $'preview\nproof' ]] || die 'already attested generation must not be reapplied'
+: >"$root/gpu-console/consent"
+echo 'PASS: GPU apply verifies main, checks disruption and consent, and proves only the attested candidate'
 
 # Run the actual token prompt function under a PTY like the prepared Nix
 # shell, without a remote, a credential, or a dependence on the host mount.

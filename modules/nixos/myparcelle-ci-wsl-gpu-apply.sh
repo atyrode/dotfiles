@@ -6,12 +6,14 @@ set -euo pipefail
 source "$(dirname -- "$0")/myparcelle-ci-wsl-gpu-console.sh"
 require_elevated_gpu_console
 
-printf '%s\n' 'Looking up the reviewed fleet generation.'
-ref=$(gh pr view 1043 --repo atyrode/dotfiles --json state,mergeCommit --jq 'select(.state == "MERGED") | .mergeCommit.oid')
-[[ $ref =~ ^[a-f0-9]{40}$ ]] || {
-  printf '%s\n' 'Fleet PR #1043 has not merged; nothing was applied.' >&2
+printf '%s\n' 'Verifying the current dotfiles main commit.'
+if ! remote=$(git -C "$(dirname -- "$0")" ls-remote --exit-code origin refs/heads/main) ||
+  ! ref=$(gh api --hostname github.com repos/atyrode/dotfiles/commits/main --jq .sha) ||
+  [[ ! $ref =~ ^[a-f0-9]{40}$ || $remote != "$ref"$'\t'refs/heads/main ]]; then
+  printf '%s\n' 'Could not verify origin/main against atyrode/dotfiles on GitHub; nothing was applied.' >&2
   exit 1
-}
+fi
+printf 'Verified dotfiles main: %s\n' "$ref"
 printf '%s\n' "Preparing the disruption preview. Nix may take a few minutes; don't interrupt."
 preview=$(atyrode apply wsl --ref "$ref" --preview-json --settings keep)
 if ! jq -er '
@@ -46,7 +48,25 @@ if ! jq -e '.disruption.currentGeneration == .disruption.candidateGeneration' <<
   printf '%s\n' "Applying the reviewed generation and waiting for WSL CI attestation. This can take several minutes; don't interrupt."
   atyrode apply wsl --ref "$ref" --expected-disruption "$fingerprint" --settings keep
 fi
+if [[ $(readlink -f /run/current-system) != "$generation" ]]; then
+  printf '%s\n' 'The active generation differs from the preview; GPU proof was not run.' >&2
+  exit 1
+fi
+burst=/run/current-system/sw/bin/ci-burst
+status=$("$burst" status 2>&1) || {
+  printf '%s\n' "$status" 'Could not read the attestation status; GPU proof was not run.' >&2
+  exit 1
+}
+printf '%s\n' "$status"
+if ! awk -v generation="$generation" '
+  $1 == "attest:" && $2 == "PASS" && $3 == "at" && $5 == "for" &&
+    ($6 == generation || $6 == generation ";") { passed = 1 }
+  END { exit !passed }
+' <<<"$status"; then
+  printf '%s\n' 'No attestation PASS for the previewed generation; GPU proof was not run.' >&2
+  exit 1
+fi
 # The controller checks again under the same lease that excludes apply,
 # including when the preview said the candidate was already active.
 printf '%s\n' 'Waiting up to three minutes for the live GPU proof.'
-/run/current-system/sw/bin/ci-burst gpu-proof "$generation"
+"$burst" gpu-proof "$generation"

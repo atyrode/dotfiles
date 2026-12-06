@@ -654,7 +654,7 @@ warm_load() {
 # must not depend on Windows metadata or on nested binds carrying over from
 # the host into systemd's chroot. Preserve loader paths without live symlinks.
 prepare_gpu_libraries() (
-  local slot=$1 host=$2 source target path name size available fd extra actual
+  local slot=$1 stage_host=$2 source target path name size available fd extra actual
   local root=$runtime/gpu-libs temp=$runtime/gpu-libs.pending-$slot driver=no bytes=0 estimate=0
   local limit=$((768 * 1024 * 1024)) reserve=$((64 * 1024 * 1024))
   local -a sources=()
@@ -662,9 +662,9 @@ prepare_gpu_libraries() (
   # A killed stager leaves a discoverable slot-owned tree; reclaim it before checking headroom.
   rm -rf -- "$temp" || return 1
   while IFS= read -r name; do
-    sources+=("$host/lib/$name")
+    sources+=("$stage_host/lib/$name")
   done <"$WSL_CI_GPU_LIBRARIES"
-  for path in "$host"/{lib,drivers/nv*.inf_amd64_*}/{libnvwgf2umx,libnvidia-gpucomp}.so; do
+  for path in "$stage_host"/{lib,drivers/nv*.inf_amd64_*}/{libnvwgf2umx,libnvidia-gpucomp}.so; do
     if [[ -f $path ]]; then
       sources+=("$path")
       if [[ ${path##*/} == libnvwgf2umx.so ]]; then driver=yes; fi
@@ -674,7 +674,7 @@ prepare_gpu_libraries() (
   # Resolve and size unique files before allocating memory on /run.
   for source in "${sources[@]}"; do
     if ! target=$(realpath -e -- "$source" 2>/dev/null) ||
-      [[ ! -s $target || ! -f $target || $target != "$host"/@(lib|drivers)/* ]]; then
+      [[ ! -s $target || ! -f $target || $target != "$stage_host"/@(lib|drivers)/* ]]; then
       stamp "GPU attestation: cannot resolve vetted library ${source##*/} inside the WSL driver tree"
       return 1
     fi
@@ -701,7 +701,7 @@ prepare_gpu_libraries() (
   trap 'exit 143' TERM
   mkdir -m 0700 -- "$temp" || return 1
   for target in "${!sizes[@]}"; do
-    path=$temp/${target#"$host"/}
+    path=$temp/${target#"$stage_host"/}
     size=${sizes[$target]}
     install -d -m 0755 "${path%/*}" || return 1
     # A Windows admin or driver update can replace a vetted file before open; the staged result still must pass the probe.
@@ -723,9 +723,9 @@ prepare_gpu_libraries() (
   for source in "${!aliases[@]}"; do
     target=${aliases[$source]}
     [[ $source != "$target" ]] || continue
-    path=$temp/${source#"$host"/}
+    path=$temp/${source#"$stage_host"/}
     install -d -m 0755 "${path%/*}" &&
-      ln -- "$temp/${target#"$host"/}" "$path" || return 1
+      ln -- "$temp/${target#"$stage_host"/}" "$path" || return 1
   done
   chmod 0755 -- "$temp" &&
     mv -T --no-clobber -- "$temp" "$root" &&

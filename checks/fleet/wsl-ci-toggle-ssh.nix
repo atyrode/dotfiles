@@ -15,6 +15,35 @@ let
   manager = lib.findFirst (
     p: lib.getName p == "ci-burst"
   ) (throw "missing enabled GPU controller") wslGpuConfig.environment.systemPackages;
+  gpuEngine = wslGpuConfig.systemd.services."myparcelle-ci-wsl-engine-gpu@".serviceConfig;
+  gpuLibraries = ../../modules/nixos/myparcelle-ci-wsl-required-gpu-libs;
+  seedGpuLibraries = pkgs.writeShellScript "wsl-gpu-seed-libraries" ''
+    set -euo pipefail
+    umask 077
+    runtime=/run/myparcelle-ci-wsl
+    wsl=/run/fixture-wsl
+    WSL_CI_GPU_LIBRARIES=${gpuLibraries}
+    source <(sed -n '/^stamp() /p; /^prepare_gpu_libraries() (/,/^)/p' ${../../modules/nixos/myparcelle-ci-wsl-slots.sh})
+    install -d -m 0700 "$runtime" "$wsl/lib"
+    while IFS= read -r name; do printf 'fixture %s\n' "$name" >"$wsl/lib/$name"; done <"$WSL_CI_GPU_LIBRARIES"
+    printf 'fixture NVIDIA\n' >"$wsl/lib/libnvwgf2umx.so"
+    prepare_gpu_libraries 3 "$wsl"
+    # A nested mount must not come along for the ride into the real chroot.
+    install -d -m 0755 "$runtime/gpu-libs/excluded"
+    mount -t tmpfs -o size=1m,mode=0755 none "$runtime/gpu-libs/excluded"
+    touch "$runtime/gpu-libs/excluded/mounted"
+  '';
+  readGpuLibraries = pkgs.writeShellScript "wsl-gpu-read-libraries" ''
+    set -euo pipefail
+    [[ $EUID == 1001 ]]
+    read -r target type opts < <(${lib.getExe' pkgs.util-linux "findmnt"} -n -o TARGET,FSTYPE,OPTIONS --target /usr/lib/wsl)
+    [[ $target == /usr/lib/wsl && $type == tmpfs && ,$opts, == *,ro,* ]]
+    while IFS= read -r name; do
+      IFS= read -r payload <"/usr/lib/wsl/lib/$name"
+      [[ $payload == "fixture $name" ]]
+    done <${gpuLibraries}
+    [[ ! -e /usr/lib/wsl/excluded/mounted ]]
+  '';
   verifyApply = pkgs.writeShellScript "wsl-gpu-apply-interlock-test" ''
     set -euo pipefail
     activation_inhibit=/run/atyrode-wsl-ci-enabled
@@ -117,6 +146,14 @@ pkgs.testers.runNixOSTest {
         "f /run/atyrode-wsl-ci-activation.lock 0644 root root -"
         "f /run/atyrode-wsl-ci-console-apply.lock 0644 root root -"
       ];
+      systemd.services.wsl-gpu-library-reader.serviceConfig = {
+        inherit (gpuEngine) RootDirectory MountAPIVFS;
+        BindReadOnlyPaths = lib.filter (
+          path: lib.hasPrefix "/nix/store:" path || lib.hasPrefix "/run/myparcelle-ci-wsl/gpu-libs:" path
+        ) gpuEngine.BindReadOnlyPaths;
+        Type = "oneshot";
+        ExecStart = "${lib.getExe' pkgs.util-linux "setpriv"} --reuid=1001 --regid=1001 --clear-groups ${readGpuLibraries}";
+      };
       services.openssh = {
         enable = true;
         authorizedKeysFiles = lib.mkForce [ "/etc/ssh/authorized_keys.d/%u" ];
@@ -164,6 +201,10 @@ pkgs.testers.runNixOSTest {
     client.succeed("install -m 600 ${fixtureKey}/id /root/id")
     wsl.succeed("test -x ${wslConfig.services.openssh.settings.ForceCommand}")
     wsl.fail("test -L /run/current-system/sw/bin/ci-burst-remote")
+    with subtest("UID 1001 can read the staged libraries through the non-recursive read-only GPU chroot bind"):
+        wsl.succeed("${seedGpuLibraries}")
+        wsl.succeed("systemctl start wsl-gpu-library-reader.service")
+        wsl.succeed("umount /run/myparcelle-ci-wsl/gpu-libs/excluded && rm -rf /run/myparcelle-ci-wsl/gpu-libs")
 
     def toggle(verb):
         return client.execute(

@@ -222,11 +222,16 @@ pkgs.runCommand "check-wsl-ci-attest"
       if probe_gpu_runner 3 container > graphics-out 2> graphics-log; then exit 1; fi
       test ! -s graphics-out
       grep -F "required WSL library $missing is missing, empty, or unreadable" graphics-log
+      chrome_error='[1469:1469:1206/152137.518571:ERROR:ui/gl/init/gl_factory.cc:102] Requested GL implementation is not available.'
       {
         printf 'old diagnostic to omit\n'
         printf 'filler diagnostic\n%.0s' {1..42}
         printf '%s\n' 'Vulkan loader: VK_ERROR_INCOMPATIBLE_DRIVER'
         printf '%s\n' 'url=https://user-marker:pass-marker@example.invalid/'
+        printf '%s\n' 'url //relative-user:relative-marker@example.invalid/'
+        printf '%s\n' 'unfamiliar_name=assignment-marker keep this diagnostic'
+        printf '%s\n' 'passphrase=phrase-marker phraseSuffix' 'client_secret_value=value-marker valueSuffix'
+        printf '%s\n' "$chrome_error"
         printf '%s\n' 'password=example,fixtureSuffix' 'passwd: example;fixtureSuffix' 'token=t-marker' 'secret "s marker"' 'key=k-marker'
         printf '%s\n' 'Authorization: Bearer auth-marker' 'Cookie: one=c-marker; two=d-marker' 'bearer b-marker'
         printf '%s\n' 'binary ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef01234567' 'hash 0123456789abcdef0123456789abcdef'
@@ -242,7 +247,12 @@ pkgs.runCommand "check-wsl-ci-attest"
       grep -Ex '[^ ]+ GPU attestation: Vulkan or D3D12 driver load failed; GPU slot left offline' graphics-log
       grep -Fx 'GPU attestation: chromium: exit status 139 (signal-style status: 11)' graphics-log
       grep -Fx 'GPU attestation: chromium: Vulkan loader: VK_ERROR_INCOMPATIBLE_DRIVER' graphics-log
-      grep -Fx 'GPU attestation: chromium: url=https://[REDACTED]@example.invalid/' graphics-log
+      grep -Fx 'GPU attestation: chromium: url=[REDACTED]' graphics-log
+      grep -Fx 'GPU attestation: chromium: url //[REDACTED]@example.invalid/' graphics-log
+      grep -Fx 'GPU attestation: chromium: unfamiliar_name=[REDACTED] keep this diagnostic' graphics-log
+      grep -Fx 'GPU attestation: chromium: passphrase=[REDACTED]' graphics-log
+      grep -Fx 'GPU attestation: chromium: client_secret_value=[REDACTED]' graphics-log
+      grep -Fx "GPU attestation: chromium: $chrome_error" graphics-log
       LC_ALL=C awk '
         /^GPU attestation: chromium: / {
           ++lines
@@ -252,7 +262,7 @@ pkgs.runCommand "check-wsl-ci-attest"
         END { exit (bad || lines != 40 || !truncated) }
       ' graphics-log
       test "$(wc -l < graphics-log)" -eq 41
-      if grep -Eq 'old diagnostic|raw Docker diagnostics|marker|fixtureSuffix|ABCDE|0123456789abcdef' graphics-log; then exit 1; fi
+      if grep -Eq 'old diagnostic|raw Docker diagnostics|marker|relative-user|[[:alpha:]]Suffix|ABCDE|0123456789abcdef' graphics-log; then exit 1; fi
 
       # The host must refuse a malformed envelope and sanitize even when a
       # syntactically valid container envelope includes raw credentials.
@@ -260,6 +270,15 @@ pkgs.runCommand "check-wsl-ci-attest"
         printf 'token=unsafe-marker\n'
         printf 'unframed diagnostic %d\n' {1..39}
         printf 'GPU_PROBE_REASON=chromium-exit\n'
+        return 78
+      }
+      if probe_gpu_runner 3 container > graphics-out 2> graphics-log; then exit 1; fi
+      test ! -s graphics-out
+      grep -Ex '[^ ]+ GPU attestation: Chromium exited without diagnostics identifying the cause; GPU slot left offline' graphics-log
+      test "$(wc -l < graphics-log)" -eq 1
+
+      slot_docker() {
+        printf 'GPU_CHROMIUM_STATUS=\0007\nmust not reach the journal\nGPU_PROBE_REASON=chromium-exit\n'
         return 78
       }
       if probe_gpu_runner 3 container > graphics-out 2> graphics-log; then exit 1; fi

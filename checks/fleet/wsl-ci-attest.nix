@@ -230,6 +230,7 @@ pkgs.runCommand "check-wsl-ci-attest"
         printf '%s\n' 'url=https://user-marker:pass-marker@example.invalid/'
         printf '%s\n' 'url //relative-user:relative-marker@example.invalid/'
         printf '%s\n' 'unfamiliar_name=assignment-marker keep this diagnostic'
+        printf 'unfamiliar_name=caf\303\251utfPart\n'
         printf '%s\n' 'passphrase=phrase-marker phraseSuffix' 'client_secret_value=value-marker valueSuffix'
         printf '%s\n' "$chrome_error"
         printf '%s\n' 'password=example,fixtureSuffix' 'passwd: example;fixtureSuffix' 'token=t-marker' 'secret "s marker"' 'key=k-marker'
@@ -250,6 +251,7 @@ pkgs.runCommand "check-wsl-ci-attest"
       grep -Fx 'GPU attestation: chromium: url=[REDACTED]' graphics-log
       grep -Fx 'GPU attestation: chromium: url //[REDACTED]@example.invalid/' graphics-log
       grep -Fx 'GPU attestation: chromium: unfamiliar_name=[REDACTED] keep this diagnostic' graphics-log
+      grep -Fx 'GPU attestation: chromium: unfamiliar_name=[REDACTED]' graphics-log
       grep -Fx 'GPU attestation: chromium: passphrase=[REDACTED]' graphics-log
       grep -Fx 'GPU attestation: chromium: client_secret_value=[REDACTED]' graphics-log
       grep -Fx "GPU attestation: chromium: $chrome_error" graphics-log
@@ -262,7 +264,7 @@ pkgs.runCommand "check-wsl-ci-attest"
         END { exit (bad || lines != 40 || !truncated) }
       ' graphics-log
       test "$(wc -l < graphics-log)" -eq 41
-      if grep -Eq 'old diagnostic|raw Docker diagnostics|marker|relative-user|[[:alpha:]]Suffix|ABCDE|0123456789abcdef' graphics-log; then exit 1; fi
+      if grep -Eq 'old diagnostic|raw Docker diagnostics|marker|relative-user|[[:alpha:]]Suffix|utfPart|ABCDE|0123456789abcdef' graphics-log; then exit 1; fi
 
       # The host must refuse a malformed envelope and sanitize even when a
       # syntactically valid container envelope includes raw credentials.
@@ -304,6 +306,17 @@ pkgs.runCommand "check-wsl-ci-attest"
       test ! -s graphics-out
       grep -Ex '[^ ]+ GPU attestation: invalid GPU probe failure report; GPU slot left offline' graphics-log
       test "$(wc -l < graphics-log)" -eq 1
+
+      # Failure diagnostics may be normalized, but raw renderer admission
+      # must not turn a non-printable character into printable output.
+      slot_docker() { printf '%b\n' "$raw_renderer"; }
+      for raw_renderer in 'ANGLE NVIDIA RTX\t3090 D3D12' 'ANGLE NVIDIA RTX\0003090 D3D12'; do
+        if probe_gpu_runner 3 container > graphics-out 2> graphics-log; then exit 1; fi
+        test ! -s graphics-out
+        grep -Ex '[^ ]+ GPU attestation: invalid GPU probe renderer report; GPU slot left offline' graphics-log
+      done
+      raw_renderer='ANGLE NVIDIA RTX 3090 D3D12'
+      test "$(probe_gpu_runner 3 container)" = "$raw_renderer"
 
       # Use a sparse file to exercise the real byte limit without consuming RAM.
       runtime=$PWD/oversize-run

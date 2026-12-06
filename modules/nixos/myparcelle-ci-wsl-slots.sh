@@ -787,10 +787,18 @@ probe_gpu_runner() {
   shift 2
   # Trust no raw Docker stderr. Bound stdout while allowing the Chromium
   # failure protocol (status, at most 39 x 213 bytes, and the reason).
-  # Bash would discard NUL before we can reject a malformed status header.
-  report=$(slot_docker "$slot" exec "$container" /bin/bash /run/pc-gpu-attest "$@" 2>/dev/null |
-    head -c 8704 | LC_ALL=C tr -c '\12\40-\176' '?') ||
-    status=$?
+  # Bash drops NUL and trailing newlines in substitutions. Preserve invalid
+  # bytes as invalid, remove only the record newline, and don't normalize a
+  # renderer report into something the admission check would accept.
+  report=$(
+    capture_status=0
+    slot_docker "$slot" exec "$container" /bin/bash /run/pc-gpu-attest "$@" 2>/dev/null |
+      head -c 8704 | LC_ALL=C tr '\000' '\001' || capture_status=$?
+    printf '.'
+    exit "$capture_status"
+  ) || status=$?
+  report=${report%.}
+  report=${report%$'\n'}
   if ((status == 0)) && [[ ${#report} -le 512 && $report =~ ^[[:print:]]+$ ]]; then
     printf '%s\n' "$report"
     return 0

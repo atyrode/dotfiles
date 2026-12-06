@@ -165,7 +165,7 @@ pkgs.runCommand "check-wsl-ci-attest"
       umask 077
       probe=${../../modules/nixos/myparcelle-ci-wsl-gpu-probe.sh}
       source <(sed -n '/^fail() {/,/^}/p; /^check_gpu_mounts() {/,/^}/p; /^check_gpu_libraries() {/,/^}/p; /^classify_chromium_failure() {/,/^}/p' "$probe")
-      source <(sed -n '/^stamp() /p; /^prepare_gpu_libraries() (/,/^)/p; /^gpu_driver_files() {/,/^}/p; /^start_gpu_runner() {/,/^}/p; /^probe_gpu_runner() {/,/^}/p' ${../../modules/nixos/myparcelle-ci-wsl-slots.sh})
+      source <(sed -n '/^stamp() /p; /^prepare_gpu_libraries() (/,/^)/p; /^clear_gpu_slot() {/,/^}/p; /^gpu_driver_files() {/,/^}/p; /^start_gpu_runner() {/,/^}/p; /^probe_gpu_runner() {/,/^}/p' ${../../modules/nixos/myparcelle-ci-wsl-slots.sh})
       WSL_CI_GPU_LIBRARIES=${../../modules/nixos/myparcelle-ci-wsl-required-gpu-libs}
       WSL_CI_GPU_PROBE=$probe WSL_CI_GPU_SECCOMP=fixture gpu_id=fixture
       runtime=$PWD/graphics-run
@@ -178,7 +178,7 @@ pkgs.runCommand "check-wsl-ci-attest"
       done < "$WSL_CI_GPU_LIBRARIES"
       printf 'driver\n' > "$driver_dir/libnvwgf2umx.so"
       printf 'unapproved\n' > "$driver_dir/extra.dll"
-      prepare_gpu_libraries "$host"
+      prepare_gpu_libraries 3 "$host"
       check_gpu_libraries "$runtime/gpu-libs" "$WSL_CI_GPU_LIBRARIES"
       test ! -e "$runtime/gpu-libs/drivers/nv_disp.inf_amd64_a/extra.dll"
       mapfile -t libs < <(gpu_driver_files)
@@ -237,7 +237,7 @@ pkgs.runCommand "check-wsl-ci-attest"
       runtime=$PWD/oversize-run
       mkdir "$runtime"
       truncate -s 805306369 "$driver_dir/$missing"
-      if prepare_gpu_libraries "$host" > graphics-out 2> graphics-log; then exit 1; fi
+      if prepare_gpu_libraries 3 "$host" > graphics-out 2> graphics-log; then exit 1; fi
       test ! -e "$runtime/gpu-libs/lib/$missing"
       grep -F 'WSL graphics staging exceeds the 805306368-byte limit' graphics-log
 
@@ -250,14 +250,31 @@ pkgs.runCommand "check-wsl-ci-attest"
           printf 'growth' >> "$driver_dir/$missing"
         fi
       }
-      if prepare_gpu_libraries "$host" > graphics-out 2> graphics-log; then exit 1; fi
+      if prepare_gpu_libraries 3 "$host" > graphics-out 2> graphics-log; then exit 1; fi
       unset -f stat
       test -z "$(ls -A "$runtime")"
       grep -F "WSL graphics library size changed while staging $missing" graphics-log
       df() { printf 'Avail\n1\n'; }
-      if prepare_gpu_libraries "$host" > graphics-out 2> graphics-log; then exit 1; fi
+      if prepare_gpu_libraries 3 "$host" > graphics-out 2> graphics-log; then exit 1; fi
       test -z "$(ls -A "$runtime")"
       grep -F 'insufficient /run headroom' graphics-log
+      unset -f df
+
+      # Model SIGKILL without racing a real process: teardown and the next
+      # stage must each recover a pending tree left by an absent stager.
+      pending=$runtime/gpu-libs.pending-3
+      mkdir "$pending"
+      touch "$pending/partial" "$runtime/gpu-engine-3"
+      clear_gpu_slot 3
+      test ! -e "$pending"
+      test ! -e "$runtime/gpu-engine-3"
+      mkdir "$pending"
+      touch "$pending/partial"
+      df() { test ! -e "$pending" && command df "$@"; }
+      prepare_gpu_libraries 3 "$host"
+      check_gpu_libraries "$runtime/gpu-libs" "$WSL_CI_GPU_LIBRARIES"
+      test ! -e "$pending"
+      test ! -e "$runtime/gpu-libs/partial"
     )
 
     # Every orchestrator failure branch, resumption and archive tampering, on

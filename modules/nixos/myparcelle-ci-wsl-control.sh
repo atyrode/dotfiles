@@ -558,7 +558,7 @@ run_slot() {
     repository=$org_actions/runners
     token_file=$WSL_CI_GPU_TOKEN_FILE
     touch "$runtime/gpu-engine-$slot"
-    if ! prepare_gpu_libraries /usr/lib/wsl; then
+    if ! prepare_gpu_libraries "$slot" /usr/lib/wsl; then
       stamp 'GPU attestation: WSL graphics staging failed; GPU slot left offline'
       return "$images_unusable_status"
     fi

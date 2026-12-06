@@ -27,7 +27,7 @@ let
     install -d -m 0700 "$runtime" "$wsl/lib"
     while IFS= read -r name; do printf 'fixture %s\n' "$name" >"$wsl/lib/$name"; done <"$WSL_CI_GPU_LIBRARIES"
     printf 'fixture NVIDIA\n' >"$wsl/lib/libnvwgf2umx.so"
-    prepare_gpu_libraries "$wsl"
+    prepare_gpu_libraries 3 "$wsl"
     # A nested mount must not come along for the ride into the real chroot.
     install -d -m 0755 "$runtime/gpu-libs/excluded"
     mount -t tmpfs -o size=1m,mode=0755 none "$runtime/gpu-libs/excluded"

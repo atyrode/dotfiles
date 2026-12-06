@@ -654,11 +654,13 @@ warm_load() {
 # must not depend on Windows metadata or on nested binds carrying over from
 # the host into systemd's chroot. Preserve loader paths without live symlinks.
 prepare_gpu_libraries() (
-  local host=$1 source target path name size available fd extra actual
-  local root=$runtime/gpu-libs temp='' driver=no bytes=0 estimate=0
+  local slot=$1 host=$2 source target path name size available fd extra actual
+  local root=$runtime/gpu-libs temp=$runtime/gpu-libs.pending-$slot driver=no bytes=0 estimate=0
   local limit=$((768 * 1024 * 1024)) reserve=$((64 * 1024 * 1024))
   local -a sources=()
   local -A sizes=() aliases=()
+  # A killed stager leaves a discoverable slot-owned tree; reclaim it before checking headroom.
+  rm -rf -- "$temp" || return 1
   while IFS= read -r name; do
     sources+=("$host/lib/$name")
   done <"$WSL_CI_GPU_LIBRARIES"
@@ -697,7 +699,7 @@ prepare_gpu_libraries() (
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
-  temp=$(mktemp -d -- "$runtime/.gpu-libs.XXXXXXXX") || return 1
+  mkdir -m 0700 -- "$temp" || return 1
   for target in "${!sizes[@]}"; do
     path=$temp/${target#"$host"/}
     size=${sizes[$target]}
@@ -735,7 +737,7 @@ prepare_gpu_libraries() (
 clear_gpu_slot() {
   local slot=$1 root=$runtime/gpu-libs
   if mountpoint --quiet "$root"; then umount --recursive "$root" || return 1; fi
-  rm -rf -- "$root" || return 1
+  rm -rf -- "$root" "$runtime/gpu-libs.pending-$slot" || return 1
   rm -f -- "$runtime/gpu-engine-$slot" "$runtime/gpu-proof-$slot"
 }
 

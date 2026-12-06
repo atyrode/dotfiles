@@ -151,10 +151,8 @@ pkgs.testers.runNixOSTest {
         BindReadOnlyPaths = lib.filter (
           path: lib.hasPrefix "/nix/store:" path || lib.hasPrefix "/run/myparcelle-ci-wsl/gpu-libs:" path
         ) gpuEngine.BindReadOnlyPaths;
-        User = "1001";
-        Group = "1001";
         Type = "oneshot";
-        ExecStart = readGpuLibraries;
+        ExecStart = "${lib.getExe' pkgs.util-linux "setpriv"} --reuid=1001 --regid=1001 --clear-groups ${readGpuLibraries}";
       };
       services.openssh = {
         enable = true;

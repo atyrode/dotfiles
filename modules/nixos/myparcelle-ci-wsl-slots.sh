@@ -782,20 +782,22 @@ start_gpu_runner() {
 }
 
 probe_gpu_runner() {
-  local slot=$1 container=$2 renderer status=0 reason name
+  local slot=$1 container=$2 report status=0 code reason name line lines=0 LC_ALL=C
   shift 2
-  # Never forward Docker/browser stderr or a failure's stdout to the journal.
-  renderer=$(slot_docker "$slot" exec "$container" /bin/bash /run/pc-gpu-attest "$@" 2>/dev/null | LC_ALL=C head -c 513) ||
+  # Trust no raw Docker stderr. Bound stdout while allowing the Chromium
+  # failure protocol (40 x 240 characters plus newlines and the reason).
+  report=$(slot_docker "$slot" exec "$container" /bin/bash /run/pc-gpu-attest "$@" 2>/dev/null | head -c 9728) ||
     status=$?
-  if ((status == 0)) && [[ ${#renderer} -le 512 && $renderer =~ ^[[:print:]]+$ ]]; then
-    printf '%s\n' "$renderer"
+  if ((status == 0)) && [[ ${#report} -le 512 && $report =~ ^[[:print:]]+$ ]]; then
+    printf '%s\n' "$report"
     return 0
   fi
   if ((status == 78)); then
-    case $renderer in
+    code=${report##*$'\n'}
+    case $code in
       GPU_PROBE_REASON=dxg-access) reason='job user could not access /dev/dxg' ;;
       GPU_PROBE_REASON=library:*)
-        name=${renderer#GPU_PROBE_REASON=library:}
+        name=${code#GPU_PROBE_REASON=library:}
         if [[ $name =~ ^lib[a-z0-9]+\.so$ ]] && grep -Fxq -- "$name" "$WSL_CI_GPU_LIBRARIES"; then
           reason="required WSL library $name is missing, empty, or unreadable"
         else
@@ -823,6 +825,18 @@ probe_gpu_runner() {
     reason='Docker exec or GPU probe failed before reporting a renderer'
   fi
   stamp "GPU attestation: $reason; GPU slot left offline"
+  if ((status == 78)) && [[ $report == *$'\n'* ]]; then
+    case $code in
+      GPU_PROBE_REASON=chromium-timeout | GPU_PROBE_REASON=chromium-sandbox | GPU_PROBE_REASON=chromium-exit | GPU_PROBE_REASON=graphics-driver | GPU_PROBE_REASON=dxg-access)
+        while IFS= read -r line && ((lines < 40)); do
+          if [[ $line == 'GPU attestation: chromium: '* && ${#line} -le 240 && $line != *[![:print:]]* ]]; then
+            printf '%s\n' "$line" >&2
+            ((++lines))
+          fi
+        done <<<"${report%$'\n'*}"
+        ;;
+    esac
+  fi
   return 1
 }
 

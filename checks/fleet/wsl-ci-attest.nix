@@ -164,7 +164,7 @@ pkgs.runCommand "check-wsl-ci-attest"
     (
       umask 077
       probe=${../../modules/nixos/myparcelle-ci-wsl-gpu-probe.sh}
-      source <(sed -n '/^fail() {/,/^}/p; /^check_gpu_mounts() {/,/^}/p; /^check_gpu_libraries() {/,/^}/p; /^classify_chromium_failure() {/,/^}/p' "$probe")
+      source <(sed -n '/^fail() {/,/^}/p; /^check_gpu_mounts() {/,/^}/p; /^check_gpu_libraries() {/,/^}/p; /^classify_chromium_failure() {/,/^}/p; /^report_chromium_failure() {/,/^}/p' "$probe")
       source <(sed -n '/^stamp() /p; /^prepare_gpu_libraries() (/,/^)/p; /^clear_gpu_slot() {/,/^}/p; /^gpu_driver_files() {/,/^}/p; /^start_gpu_runner() {/,/^}/p; /^probe_gpu_runner() {/,/^}/p' ${../../modules/nixos/myparcelle-ci-wsl-slots.sh})
       WSL_CI_GPU_LIBRARIES=${../../modules/nixos/myparcelle-ci-wsl-required-gpu-libs}
       WSL_CI_GPU_PROBE=$probe WSL_CI_GPU_SECCOMP=fixture gpu_id=fixture
@@ -210,23 +210,45 @@ pkgs.runCommand "check-wsl-ci-attest"
       if sed 's/ro,relatime/rw,relatime/' mountinfo | check_gpu_mounts "''${libs[@]}"; then exit 1; fi
       if check_gpu_mounts < mountinfo; then exit 1; fi
 
-      # An absent required path names the exact vetted file, but unexpected
-      # Docker output, loader diagnostics and invented library names stay private.
+      # A missing path names the exact vetted file. Only bounded, sanitized
+      # Chromium stderr may accompany the fixed failure reason.
       read -r missing < "$WSL_CI_GPU_LIBRARIES"
       rm -- "$runtime/gpu-libs/lib/$missing"
       slot_docker() { check_gpu_libraries "$runtime/gpu-libs" "$WSL_CI_GPU_LIBRARIES"; }
       if probe_gpu_runner 3 container > graphics-out 2> graphics-log; then exit 1; fi
       test ! -s graphics-out
       grep -F "required WSL library $missing is missing, empty, or unreadable" graphics-log
-      printf '%s\n' 'Vulkan loader: VK_ERROR_INCOMPATIBLE_DRIVER: internal loader details' > chromium-error
+      {
+        printf 'old diagnostic to omit\n'
+        printf 'filler diagnostic\n%.0s' {1..42}
+        printf '%s\n' 'Vulkan loader: VK_ERROR_INCOMPATIBLE_DRIVER'
+        printf '%s\n' 'url=https://user-marker:pass-marker@example.invalid/'
+        printf '%s\n' 'token=t-marker secret "s marker" password=p-marker passwd: w-marker key=k-marker'
+        printf '%s\n' 'Authorization: Bearer auth-marker' 'Cookie: one=c-marker; two=d-marker' 'bearer b-marker'
+        printf '%s\n' 'binary ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef01234567' 'hash 0123456789abcdef0123456789abcdef'
+        printf 'nonascii: \033\002\303\251 done\n'
+        printf 'long diagnostic: %300s end\n' ""
+      } > chromium-error
       slot_docker() {
         printf '%s\n' 'raw Docker diagnostics' >&2
-        classify_chromium_failure 1 chromium-error
+        report_chromium_failure 139 chromium-error
       }
       if probe_gpu_runner 3 container > graphics-out 2> graphics-log; then exit 1; fi
       test ! -s graphics-out
       grep -Ex '[^ ]+ GPU attestation: Vulkan or D3D12 driver load failed; GPU slot left offline' graphics-log
-      test "$(wc -l < graphics-log)" -eq 1
+      grep -Fx 'GPU attestation: chromium: exit status 139 (signal-style status: 11)' graphics-log
+      grep -Fx 'GPU attestation: chromium: Vulkan loader: VK_ERROR_INCOMPATIBLE_DRIVER' graphics-log
+      grep -Fx 'GPU attestation: chromium: url=https://[REDACTED]@example.invalid/' graphics-log
+      LC_ALL=C awk '
+        /^GPU attestation: chromium: / {
+          ++lines
+          if (length($0) > 240 || $0 ~ /[^ -~]/) bad=1
+          if (length($0) == 240) truncated=1
+        }
+        END { exit (bad || lines != 40 || !truncated) }
+      ' graphics-log
+      test "$(wc -l < graphics-log)" -eq 41
+      if grep -Eq 'old diagnostic|raw Docker diagnostics|marker|ABCDE|0123456789abcdef' graphics-log; then exit 1; fi
       slot_docker() { printf '%s\n' 'GPU_PROBE_REASON=library:libother.so'; return 78; }
       if probe_gpu_runner 3 container > graphics-out 2> graphics-log; then exit 1; fi
       test ! -s graphics-out

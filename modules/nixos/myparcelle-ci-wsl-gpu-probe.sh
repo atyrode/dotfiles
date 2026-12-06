@@ -52,6 +52,38 @@ classify_chromium_failure() {
   fi
 }
 
+report_chromium_failure() {
+  local status=$1 log=$2
+  # This fresh, pinned container has no credential mounts or JIT yet; the
+  # probe rejects credential/interop variables before Chromium. Still bound
+  # and redact diagnostics before returning them to the privileged journal.
+  printf 'GPU attestation: chromium: exit status %d' "$status"
+  if ((status == 124)); then
+    printf ' (timeout)'
+  elif ((status > 128 && status <= 192)); then
+    printf ' (signal-style status: %d)' "$((status - 128))"
+  fi
+  printf '\n'
+  (
+    export LC_ALL=C
+    if (($(stat -c '%s' -- "$log") > 65536)); then
+      # Skip the potentially partial first record of the byte window.
+      tail -c 65536 -- "$log" | sed '1d'
+    else
+      cat -- "$log"
+    fi |
+      tail -n 39 |
+      tr -c '\12\40-\176' ' ' |
+      sed -E \
+        -e 's~([[:alpha:]][[:alnum:]+.-]*://)[^/?#[:space:]]+@~\1[REDACTED]@~g' \
+        -e 's~((authorization|cookie)["\x27]?([[:blank:]]*[:=][[:blank:]]*|[[:blank:]]+)).*~\1[REDACTED]~gI' \
+        -e 's~((token|secret|password|passwd|bearer|key)["\x27]?([[:blank:]]*[:=][[:blank:]]*|[[:blank:]]+))("([^"\\]|\\.)*"?|\x27([^\x27\\]|\\.)*\x27?|[^[:blank:],;]+)~\1[REDACTED]~gI' \
+        -e 's~[[:alnum:]+/_-]{32,}={0,2}~[REDACTED]~g' |
+      awk '{ printf "GPU attestation: chromium: %.213s\n", $0 }'
+  )
+  classify_chromium_failure "$status" "$log"
+}
+
 [[ $(id -u) == 1001 && $(id -g) == 1001 && -c /dev/dxg && -r /dev/dxg && -w /dev/dxg ]] ||
   fail dxg-access
 check_gpu_libraries /usr/lib/wsl /run/pc-gpu-required-libs
@@ -73,7 +105,7 @@ trap 'rm -rf -- "$profile"' EXIT
 out=$(VK_LOADER_DEBUG=error,warn timeout 20 "${browsers[0]}" --headless --enable-logging=stderr --enable-gpu --use-gl=angle --use-angle=vulkan \
   --disable-dev-shm-usage --no-first-run --no-default-browser-check --user-data-dir="$profile" --dump-dom \
   'data:text/html,<body><script>const g=document.createElement("canvas").getContext("webgl2");const i=g?.getExtension("WEBGL_debug_renderer_info");document.body.innerText=i?g.getParameter(i.UNMASKED_RENDERER_WEBGL):"no WebGL2 renderer";</script>' \
-  2>"$profile/chromium.log") || classify_chromium_failure "$?" "$profile/chromium.log"
+  2>"$profile/chromium.log") || report_chromium_failure "$?" "$profile/chromium.log"
 renderer=$(printf '%s\n' "$out" | grep -oE '<body>[^<]+</body>' | cut -c7- | sed 's@</body>$@@') || fail missing-webgl
 if grep -Eiq 'swiftshader|llvmpipe|lavapipe|warp|software|basic render' <<<"$renderer"; then
   fail software-renderer

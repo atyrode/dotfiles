@@ -10,6 +10,7 @@ check_gpu_mounts() {
     BEGIN {
       expected["/dev/dxg"] = 1
       expected["/run/pc-gpu-required-libs"] = 1
+      expected["/run/pc-gpu-diagnostics"] = 1
       for (i = 1; i < ARGC; i++) {
         expected[ARGV[i]] = 1
         delete ARGV[i]
@@ -52,6 +53,21 @@ classify_chromium_failure() {
   fi
 }
 
+report_chromium_failure() {
+  local status=$1 log=$2
+  # This fresh, pinned container has no credential mounts or JIT yet; the
+  # probe rejects credential/interop variables before Chromium. Still bound
+  # and redact diagnostics before returning them to the privileged journal.
+  printf 'GPU_CHROMIUM_STATUS=%d\n' "$status"
+  if (($(stat -c '%s' -- "$log") > 65536)); then
+    # Skip the potentially partial first record of the byte window.
+    tail -c 65536 -- "$log" | sed '1d'
+  else
+    cat -- "$log"
+  fi | redact_chromium_stderr
+  classify_chromium_failure "$status" "$log"
+}
+
 [[ $(id -u) == 1001 && $(id -g) == 1001 && -c /dev/dxg && -r /dev/dxg && -w /dev/dxg ]] ||
   fail dxg-access
 check_gpu_libraries /usr/lib/wsl /run/pc-gpu-required-libs
@@ -63,6 +79,8 @@ done
 if ! check_gpu_mounts "$@" </proc/self/mountinfo; then
   fail unexpected-mounts
 fi
+# shellcheck source=modules/nixos/myparcelle-ci-wsl-chromium-diagnostics.sh
+source /run/pc-gpu-diagnostics
 # Chromium's headless shell can fall back to SwiftShader even with Vulkan
 # selected. Exercise WebGL2 and check the adapter, not merely Vulkan support.
 shopt -s nullglob
@@ -73,7 +91,7 @@ trap 'rm -rf -- "$profile"' EXIT
 out=$(VK_LOADER_DEBUG=error,warn timeout 20 "${browsers[0]}" --headless --enable-logging=stderr --enable-gpu --use-gl=angle --use-angle=vulkan \
   --disable-dev-shm-usage --no-first-run --no-default-browser-check --user-data-dir="$profile" --dump-dom \
   'data:text/html,<body><script>const g=document.createElement("canvas").getContext("webgl2");const i=g?.getExtension("WEBGL_debug_renderer_info");document.body.innerText=i?g.getParameter(i.UNMASKED_RENDERER_WEBGL):"no WebGL2 renderer";</script>' \
-  2>"$profile/chromium.log") || classify_chromium_failure "$?" "$profile/chromium.log"
+  2>"$profile/chromium.log") || report_chromium_failure "$?" "$profile/chromium.log"
 renderer=$(printf '%s\n' "$out" | grep -oE '<body>[^<]+</body>' | cut -c7- | sed 's@</body>$@@') || fail missing-webgl
 if grep -Eiq 'swiftshader|llvmpipe|lavapipe|warp|software|basic render' <<<"$renderer"; then
   fail software-renderer

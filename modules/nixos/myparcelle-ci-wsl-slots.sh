@@ -757,6 +757,7 @@ start_gpu_runner() {
     --cap-drop ALL --security-opt no-new-privileges --security-opt "seccomp=$WSL_CI_GPU_SECCOMP" \
     --mount type=bind,src=/dev/dxg,dst=/dev/dxg,readonly \
     --mount "type=bind,src=$WSL_CI_GPU_PROBE,dst=/run/pc-gpu-attest,readonly" \
+    --mount "type=bind,src=$WSL_CI_GPU_DIAGNOSTICS,dst=/run/pc-gpu-diagnostics,readonly" \
     --mount "type=bind,src=$WSL_CI_GPU_LIBRARIES,dst=/run/pc-gpu-required-libs,readonly" \
     "${mounts[@]}" --env MYPARCELLE_RENDER_GPU=1 --env GATE_CORES=3 \
     --entrypoint /bin/bash --pull never "$gpu_id" -ec '
@@ -782,20 +783,32 @@ start_gpu_runner() {
 }
 
 probe_gpu_runner() {
-  local slot=$1 container=$2 renderer status=0 reason name
+  local slot=$1 container=$2 report status=0 code reason name payload header chromium_status LC_ALL=C
   shift 2
-  # Never forward Docker/browser stderr or a failure's stdout to the journal.
-  renderer=$(slot_docker "$slot" exec "$container" /bin/bash /run/pc-gpu-attest "$@" 2>/dev/null | LC_ALL=C head -c 513) ||
-    status=$?
-  if ((status == 0)) && [[ ${#renderer} -le 512 && $renderer =~ ^[[:print:]]+$ ]]; then
-    printf '%s\n' "$renderer"
+  # Trust no raw Docker stderr. Bound stdout while allowing the Chromium
+  # failure protocol (status, at most 39 x 213 bytes, and the reason).
+  # Bash drops NUL and trailing newlines in substitutions. Preserve invalid
+  # bytes as invalid, remove only the record newline, and don't normalize a
+  # renderer report into something the admission check would accept.
+  report=$(
+    capture_status=0
+    slot_docker "$slot" exec "$container" /bin/bash /run/pc-gpu-attest "$@" 2>/dev/null |
+      head -c 8704 | LC_ALL=C tr '\000' '\001' || capture_status=$?
+    printf '.'
+    exit "$capture_status"
+  ) || status=$?
+  report=${report%.}
+  report=${report%$'\n'}
+  if ((status == 0)) && [[ ${#report} -le 512 && $report =~ ^[[:print:]]+$ ]]; then
+    printf '%s\n' "$report"
     return 0
   fi
   if ((status == 78)); then
-    case $renderer in
+    code=${report##*$'\n'}
+    case $code in
       GPU_PROBE_REASON=dxg-access) reason='job user could not access /dev/dxg' ;;
       GPU_PROBE_REASON=library:*)
-        name=${renderer#GPU_PROBE_REASON=library:}
+        name=${code#GPU_PROBE_REASON=library:}
         if [[ $name =~ ^lib[a-z0-9]+\.so$ ]] && grep -Fxq -- "$name" "$WSL_CI_GPU_LIBRARIES"; then
           reason="required WSL library $name is missing, empty, or unreadable"
         else
@@ -823,6 +836,31 @@ probe_gpu_runner() {
     reason='Docker exec or GPU probe failed before reporting a renderer'
   fi
   stamp "GPU attestation: $reason; GPU slot left offline"
+  if ((status == 78)) && [[ $report == *$'\n'* ]]; then
+    case $code in
+      GPU_PROBE_REASON=chromium-timeout | GPU_PROBE_REASON=chromium-sandbox | GPU_PROBE_REASON=chromium-exit | GPU_PROBE_REASON=graphics-driver | GPU_PROBE_REASON=dxg-access)
+        payload=${report%$'\n'*}
+        header=${payload%%$'\n'*}
+        if [[ $header =~ ^GPU_CHROMIUM_STATUS=([1-9][0-9]{0,2})$ ]] && ((BASH_REMATCH[1] <= 255)); then
+          chromium_status=${BASH_REMATCH[1]}
+          printf 'GPU attestation: chromium: exit status %d' "$chromium_status" >&2
+          if ((chromium_status == 124)); then
+            printf ' (timeout)' >&2
+          elif ((chromium_status > 128 && chromium_status <= 192)); then
+            printf ' (signal-style status: %d)' "$((chromium_status - 128))" >&2
+          fi
+          printf '\n' >&2
+          if [[ $payload == *$'\n'* ]]; then
+            # The journal boundary never relies on container-side redaction.
+            # shellcheck source=modules/nixos/myparcelle-ci-wsl-chromium-diagnostics.sh
+            source "$WSL_CI_GPU_DIAGNOSTICS"
+            redact_chromium_stderr <<<"${payload#*$'\n'}" |
+              sed 's/^/GPU attestation: chromium: /' >&2
+          fi
+        fi
+        ;;
+    esac
+  fi
   return 1
 }
 

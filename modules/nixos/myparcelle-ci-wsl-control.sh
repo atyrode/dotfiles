@@ -89,7 +89,9 @@ fingerprint_tools() {
   sha256sum "$0" "$probe" "$WSL_CI_COUNTS" "$WSL_CI_PROCESSES" "$WSL_CI_SLOTS" "$WSL_CI_AUTO" "$WSL_CI_REPORT" "$WSL_CI_IMAGES" \
     "$WSL_CI_SKOPEO_POLICY" "$WSL_CI_ATTEST" "$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS" || return 1
   # A separate GPU check complements, never substitutes for, the CPU slot probes.
-  if [[ -n ${WSL_CI_GPU_IMAGE:-} ]]; then sha256sum "$WSL_CI_GPU_PROBE" "$WSL_CI_GPU_SECCOMP" "$WSL_CI_GPU_LIBRARIES"; fi
+  if [[ -n ${WSL_CI_GPU_IMAGE:-} ]]; then
+    sha256sum "$WSL_CI_GPU_PROBE" "$WSL_CI_GPU_DIAGNOSTICS" "$WSL_CI_GPU_SECCOMP" "$WSL_CI_GPU_LIBRARIES"
+  fi
 }
 
 fingerprint_units() {

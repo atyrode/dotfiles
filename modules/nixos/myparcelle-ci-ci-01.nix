@@ -37,6 +37,7 @@
 #              set by `bun run ci:compare-route -- on` once both slots list the
 #              label), so at most two compares run at once while every slot
 #              still takes every other job: capped by placement, nothing idles.
+#   build     slot 4 also carries `ci-01-production-image` for the release image build.
 #   image      the public image myParcelle publishes, pinned by digest like
 #              every other input of this repository (Chromium, Firefox and
 #              WebKit included). To follow a new image, bump `runnerImage` from
@@ -45,18 +46,18 @@
 # Sizing (a starting point, tuned from the queue's real load). The machine has
 # 12 shared vCPUs and 32 GiB; about 3 GiB stay with the host (kernel, sshd, the
 # mirror, a deployment's Nix evaluation), so the account's slice is held to
-# 29 GiB. Four identical slots, because a fixed large/small split queued
-# browser jobs ~18 minutes behind two large slots while the small ones idled.
-# Each slot's engine (DinD) has the same 2.5 GiB limit (Keycloak peaked at
-# 2.16 GiB). The runner containers deliberately have NO memory limit, as on
-# dev-01: the application under test reads its cgroup's memory.max and
+# 29 GiB. Keep all four slots eligible for ordinary jobs: a fixed large/small
+# split queued browser jobs ~18 minutes behind two large slots while the small ones idled.
+# Each slot's engine (DinD) has a 2.5 GiB limit (Keycloak peaked at 2.16 GiB),
+# except slot 4, whose release image build can use 6 GiB. The runner containers
+# deliberately have NO memory limit, as on dev-01: the application under test reads its cgroup's memory.max and
 # refuses heavy document work near it, and counts page cache. With a 4 GiB
 # runner limit its `bun` lane failed (plu-admin-questions-documents,
 # cgroupBytes 2.9 GB) though nothing was OOM-killed; with 2.5 GiB the types
 # lane was OOM-killed (exit 137). The trade-off: no per-runner memory wall. A
 # runaway job can take memory from the other slots up to the account slice's
-# 29 GiB, never the host's 3 GiB reserve. Worst case, four browser jobs at
-# about 3.3 GiB of runner plus the 2.5 GiB engine each come to ~23 GiB.
+# 29 GiB, never the host's 3 GiB reserve. Four browser runners at about 3.3 GiB
+# each, all four engine limits, and the light slot's 1 GiB total about 28 GiB.
 # Slots are not CPU-pinned: cgroup weight shares the account's 11-core quota
 # (CPU weight 50 favours the host under contention). Without an affinity mask
 # every job would see 12 CPUs and size its workers (myParcelle's GATE_CORES,
@@ -104,10 +105,15 @@ let
     1
     2
   ];
-  slotLabels = slot: labels ++ lib.optional (builtins.elem slot compareSlots) "ci-compare";
-  # Memory limit of every slot's engine, and the core budget each job sizes
-  # its parallelism to (4 slots x 3 = the 12 vCPUs).
-  engineMemory = "2560m";
+  # Production Vite builds hit the ordinary engine's 2.5 GiB cgroup ceiling.
+  # One larger engine leaves the other slots and the account's 29 GiB cap unchanged.
+  productionImageSlot = 4;
+  slotLabels =
+    slot:
+    labels
+    ++ lib.optional (builtins.elem slot compareSlots) "ci-compare"
+    ++ lib.optional (slot == productionImageSlot) "ci-01-production-image";
+  engineMemory = slot: if slot == productionImageSlot then "6g" else "2560m";
   gateCores = 3;
   slotNumbers = lib.range 1 lightSlot;
 
@@ -523,7 +529,7 @@ in
               if slot == lightSlot then
                 "${lib.getExe startLightJob} ${toString slot}"
               else
-                "${lib.getExe startJob} ${toString slot} ${engineMemory} ${slotNetwork slot}";
+                "${lib.getExe startJob} ${toString slot} ${engineMemory slot} ${slotNetwork slot}";
             ExecStopPost = "${lib.getExe stopJob} ${toString slot}";
             Restart = "always";
             RestartSec = 5;

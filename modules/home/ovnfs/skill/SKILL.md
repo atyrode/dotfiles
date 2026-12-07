@@ -8,7 +8,8 @@ License: MIT; see LICENSE.
 Local changes: publish by branch and PR; require explicit authorization for source
 writes and prohibit them into protected, shared, or served checkouts; replace the
 landing recipes with a short command reference; clarify virtual local files,
-managed user configuration, and Git metadata writes; use a non-secret rules example.
+managed user configuration, Git metadata writes, and daemon startup; gate
+the branch setup on checkout creation; use a non-secret rules example.
 -->
 
 # ovnfs
@@ -33,10 +34,16 @@ those.
 ## Core loop
 
 ```sh
-cd ~/src/app
-cd "$(ovnfs new --name fix-auth)"   # stdout is only the path; the summary goes to stderr
-git switch -c fix-auth
-# ...edit, build, test, then commit on that branch...
+cd ~/src/app &&
+  checkout=$(ovnfs new --rev origin/main --name fix-auth) &&
+  cd "$checkout" &&
+  git switch -c fix-auth
+```
+
+Only continue once setup succeeds. Edit, test, and commit inside that checkout,
+then inspect and push the branch for review:
+
+```sh
 ovnfs diff fix-auth -p              # source changes since the checkout opened
 git push -u origin fix-auth         # publish the branch for review
 ```
@@ -55,10 +62,11 @@ git push -u origin fix-auth         # publish the branch for review
   checkouts matching every criterion given; `ovnfs ls` takes the same flags
   to preview. `rm` and `prune` remove unused snapshots; add
   `--sticky-snapshots` to keep them.
-- Any verb starts the daemon if it isn't running. `ovnfs status` and
-  `ovnfs stop` manage it, and `ovnfs restart` replaces it with one from the
+- Use `ovnfs start` to start the daemon explicitly. `ovnfs status` reports
+  on a running daemon; it does not start one and exits 1 if none is running.
+  `ovnfs stop` stops it, and `ovnfs restart` replaces it with one from the
   current binary without unmounting (NFS, SMB), so shells inside checkouts
-  carry on; its log is `serve.log` in the state directory. `ovnfs stats`
+  carry on. Its log is `serve.log` in the state directory. `ovnfs stats`
   totals what it spent the last hour on (`--since 10m`, `--since 2d`): CPU,
   background jobs, file calls per checkout.
 

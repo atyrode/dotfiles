@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Slot lifecycle and three-slot attestation. Sourced only by the root
+# Slot lifecycle and attestation. Sourced only by the root
 # controller (and by its offline failure-path test); never mounted in a worker.
 # shellcheck disable=SC2154 # Globals are assigned by the controller.
 

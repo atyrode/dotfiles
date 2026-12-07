@@ -729,7 +729,7 @@ prompt, it:
 1. gracefully drains the pool if it is still on, remembering that it was
    on. After a console apply, the pool is already drained and the unit uses
    the record of its previous state;
-2. runs the three-slot attestation, logging to
+2. attests the slots that fit, up to three by default, logging to
    `/var/lib/myparcelle-ci-wsl/attest-logs/<UTC time>.log` (the last ten
    are kept);
 3. on a pass, releases only the hold it took itself (or the apply's), never
@@ -744,15 +744,15 @@ The outcome is the last line of the log and the second line of
 | Line | Meaning |
 | --- | --- |
 | `attest: RUNNING since <time> for <generation>; log: <path>` | in progress |
-| `attest: PASS at <time> for <generation>; pool off, as before` | attested; the pool was off and stays off; automatic starts are allowed |
-| `attest: PASS at <time> for <generation>; pool restored on (3 slots)` | attested and the pool is back on |
-| `attest: PASS at <time> for <generation>; operator hold from before the apply is kept; pool stays off` | attested; the hold you had set before the apply stays; release it yourself when you want |
-| `attest: PASS at <time> for <generation>; operator hold set or changed during the run is kept; pool stays off` | attested; release the hold yourself when you want |
+| `attest: PASS at <time> for <generation>; <N> WSL slots attested; pool off, as before` | the pool was off and stays off; automatic starts are allowed |
+| `attest: PASS at <time> for <generation>; <N> WSL slots attested; pool restored on (<count> slots)` | the pool is back on |
+| `attest: PASS at <time> for <generation>; <N> WSL slots attested; operator hold from before the apply is kept; pool stays off` | the hold you had set before the apply stays; release it yourself when you want |
+| `attest: PASS at <time> for <generation>; <N> WSL slots attested; operator hold set or changed during the run is kept; pool stays off` | release the hold yourself when you want |
 | `attest: PASS at <time> for <generation>; receipt unchanged, nothing to re-run` | the apply did not touch the attested policy |
-| `attest: PASS at <time> for <generation>; restoring the pool failed: ...` | attested earlier, but the separate restore attempt failed; check the current status reason |
+| `attest: PASS at <time> for <generation>; <N> WSL slots attested; restoring the pool failed: ...` | attested earlier, but the separate restore attempt failed; check the current status reason |
 | `attest: FAIL at <time>: <phase>: <reason>; log: <path>` | pool off and held; see below |
 | `attest: WAITING: no Windows session/WSL interop; will retry at next Windows logon` | no attestation ran and nothing changed |
-| `attest: PASS at <time> for <generation> (local console)` | a manual `sudo ci-burst attest` passed |
+| `attest: PASS at <time> for <generation> (local console); <N> WSL slots attested` | a manual `sudo ci-burst attest` passed |
 
 **Seeing how it is going.** One command, no sudo:
 
@@ -856,10 +856,13 @@ denies (LAN, fleet, metadata) and resolves through the slots' public resolvers,
 so a network that blocks public DNS breaks the fetch, as it already breaks the
 slots.
 
-**Slots.** `services.myparcelle-ci-wsl.maxSlots` defaults to three. Though
-the option accepts smaller values, the current verifier publishes a
-three-slot receipt and admission rejects a receipt larger than `maxSlots`.
-A smaller setting is not a supported way to attest and run fewer slots.
+**Slots.** `services.myparcelle-ci-wsl.maxSlots` defaults to three. The
+verifier attests as many slots as the current CPU, RAM and disk can support,
+up to that maximum. The pool cannot start more slots than were attested.
+If you free disk or add resources later, run a new `sudo ci-burst attest`
+with the pool off before starting a larger pool. When fewer slots pass
+because fewer fit, the attestation notes the count and the current Windows
+disk requirement for the configured maximum.
 The ceilings below are shared; a cold download multiplies with slot count.
 
 **Job storage.** On the first use each boot, or when the image pins or
@@ -892,7 +895,7 @@ direction and for all slots together: `services.myparcelle-ci-wsl.bandwidthMbit`
 default 3; the owner's line was unusable at 40 down and 10 up). "Everything" is the one-time image fetch and every job of every
 slot: its own pulls, package installs, checkouts, artifacts, logs and cache
 saves. The guest's nft table marks every connection of the engine UID
-(rootless Docker's network helper, so all three slots) and of the fetch UID;
+(rootless Docker's network helper, so all slots) and of the fetch UID;
 one token bucket per direction drops traffic above its ceiling, so TCP
 senders slow down to it. The ceilings are enforced by the host, not by the
 jobs: a job cannot change them, and three busy slots share one bucket however

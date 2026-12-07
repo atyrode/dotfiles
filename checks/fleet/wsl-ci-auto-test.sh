@@ -32,6 +32,7 @@ run() {
   # shellcheck disable=SC2016 # The child shell expands its own script.
   fixture='
     prefix=myparcelle-ci-wsl
+    max_slots=3
     store_dir=$ROOT/store
     state=$store_dir/control
     store=$store_dir/jobs.img
@@ -153,7 +154,10 @@ run() {
       rm -f "$runtime/lifted"
       echo 1 >"$runtime/cut-seq"
     fi
-    if [[ ${FAKE_RECEIPT:-stale} == current ]]; then touch "$store"; echo "fingerprint 3" >"$state/verified"; fi
+    if [[ ${FAKE_RECEIPT:-stale} == current ]]; then
+      touch "$store"
+      echo "fingerprint ${FAKE_SLOTS:-3}" >"$state/verified"
+    fi
     if [[ ${FAKE_HOLD:-no} == yes ]]; then printf "operator\n" >"$hold"; fi
     if [[ -n ${FAKE_MARKER:-} ]]; then tr , "\n" <<<"$FAKE_MARKER,recordid=old" >"$apply_marker"; fi
     if [[ ${FAKE_MANAGER:-current} != handoff && -s $auto_request ]]; then
@@ -181,11 +185,11 @@ case \${FAKE_ATTEST:-pass} in
       printf "/nix/store/aaaa-nixos-system-wsl-new\nsuccessor-request\nnew\n" >"$auto_request"
       touch "$auto_wake"
     fi
-    printf "\nOK: three WSL slots attested; burst remains OFF.\n" ;;
+    printf "\nOK: %s WSL slots attested; burst remains OFF.\n" "\${FAKE_SLOTS:-3}" ;;
   fail)
     rm -f "$hold"
     echo "ci-burst: slot 2 is not clean"
-    printf "\nFAIL: WSL CI attestation: installed three-slot attestation (exit 1); do not enable burst.\n"
+    printf "\nFAIL: WSL CI attestation: installed slot attestation (exit 1); do not enable burst.\n"
     exit 1 ;;
 esac
 EOF
@@ -285,7 +289,7 @@ status=$(run waiting FAKE_INTEROP=no)
 echo 'PASS: without Windows interop it fails closed with WAITING, changes nothing and keeps the request'
 
 status=$(run handoff FAKE_MANAGER=outgoing FAKE_HOLD=yes FAKE_MARKER=prior=3,hold=taken,holdid=operator)
-{ [[ $status == 0 ]] && result | grep -Eqx "attest: PASS at $stamp for $generation; pool restored on \(3 slots\)" &&
+{ [[ $status == 0 ]] && result | grep -Eqx "attest: PASS at $stamp for $generation; 3 WSL slots attested; pool restored on \(3 slots\)" &&
   [[ $(head -n 2 "$root/calls") == $'lease-ready\nhandoff' && ! -e $root/runtime/attest-wake ]] &&
   called 'turn_on hold=absent' && ! request && ! held; } || die 'outgoing unit did not hand off before touching the request'
 echo 'PASS: the queued worker waits for the lease, hands off to the installed manager, and restores once'
@@ -307,15 +311,17 @@ status=$(run empty-wake FAKE_EMPTY_WAKE=yes)
 echo 'PASS: failed and empty dispatches consume the wake without retrying'
 
 status=$(run boot-retry FAKE_INTEROP=no FAKE_BOOT_RETRY=yes)
-{ [[ $status == 0 ]] && result | grep -Eqx "attest: PASS at $stamp for $generation; pool off, as before" &&
+{ [[ $status == 0 ]] && result | grep -Eqx "attest: PASS at $stamp for $generation; 3 WSL slots attested; pool off, as before" &&
   called attest && ! request && ! held && [[ ! -e $root/runtime/attest-wake ]]; } ||
   die 'boot without a wake did not retry the pending request'
 echo 'PASS: boot retries a durable WAITING request even without a runtime wake'
 
-status=$(run current FAKE_RECEIPT=current)
-{ [[ $status == 0 ]] && result | grep -Eqx "attest: PASS at $stamp for $generation; receipt unchanged, nothing to re-run" &&
-  ! called attest && ! request; } || die 'unchanged receipt'
-echo 'PASS: an apply that leaves the receipt valid re-runs nothing'
+for slots in 2 3; do
+  status=$(run current FAKE_RECEIPT=current "FAKE_SLOTS=$slots")
+  { [[ $status == 0 ]] && result | grep -Eqx "attest: PASS at $stamp for $generation; receipt unchanged, nothing to re-run" &&
+    ! called attest && ! request; } || die "unchanged $slots-slot receipt"
+done
+echo 'PASS: an apply that leaves a two- or three-slot receipt valid re-runs nothing'
 
 for change in request generation; do
   status=$(run "successor-$change" FAKE_RECEIPT=current FAKE_HOLD=yes FAKE_MARKER=prior=3,hold=taken,holdid=operator \
@@ -331,14 +337,14 @@ status=$(run successor-record FAKE_RECEIPT=current FAKE_HOLD=yes FAKE_MARKER=pri
   die 'the outgoing worker released an apply hold installed before its new request'
 echo 'PASS: superseded work leaves a newer request, generation and restore record to their owner'
 
-status=$(run off-pass)
-{ [[ $status == 0 ]] && result | grep -Eqx "attest: PASS at $stamp for $generation; pool off, as before" &&
+status=$(run off-pass FAKE_SLOTS=2)
+{ [[ $status == 0 ]] && result | grep -Eqx "attest: PASS at $stamp for $generation; 2 WSL slots attested; pool off, as before" &&
   grep -Eq '^attest --auto owned=[0-9a-f-]{36} hold=[0-9a-f-]{36}$' "$root/calls" && ! called turn_ && ! held && ! request; } || die 'pass with the pool off'
 [[ ! -e $root/store.notice ]] || die 'notice kept after a pass'
 echo 'PASS: pool off, no hold: attests, keeps the pool off and leaves no hold'
 
 status=$(run on-pass FAKE_POOL=on)
-{ [[ $status == 0 ]] && result | grep -Eqx "attest: PASS at $stamp for $generation; pool restored on \(3 slots\)" &&
+{ [[ $status == 0 ]] && result | grep -Eqx "attest: PASS at $stamp for $generation; 3 WSL slots attested; pool restored on \(3 slots\)" &&
   grep -Eq '^drain_for_apply 0 hold=[0-9a-f-]{36}$' "$root/calls" && grep -Eq '^attest --auto owned=[0-9a-f-]{36} hold=[0-9a-f-]{36}$' "$root/calls" &&
   called 'turn_on hold=absent' && ! held && ! request; } || die 'pass with the pool on'
 echo 'PASS: pool on: drains under its own hold, attests, and restores the pool on'
@@ -351,7 +357,7 @@ echo 'PASS: without a drain record automatic attestation keeps the existing oper
 
 status=$(run kept-hold FAKE_POOL=on FAKE_ATTEST=keep-hold)
 { [[ $status == 0 ]] &&
-  result | grep -Eqx "attest: PASS at $stamp for $generation; operator hold set or changed during the run is kept; pool stays off" &&
+  result | grep -Eqx "attest: PASS at $stamp for $generation; 3 WSL slots attested; operator hold set or changed during the run is kept; pool stays off" &&
   ! called turn_on && held; } || die 'restored over a kept hold'
 echo 'PASS: a hold the attestation kept (set or changed during the run) keeps the pool off'
 
@@ -387,7 +393,7 @@ echo 'PASS: control contention retains restore intent for successor adoption or 
 status=$(run fail FAKE_POOL=on FAKE_ATTEST=fail)
 log=$(result | awk -F '; log: ' 'NF == 2 { print $2 }')
 { [[ $status == 0 ]] &&
-  result | grep -Eqx "attest: FAIL at $stamp: installed three-slot attestation \(exit 1\): ci-burst: slot 2 is not clean; log: .*/attest-logs/[0-9TZ]+\.log" &&
+  result | grep -Eqx "attest: FAIL at $stamp: installed slot attestation \(exit 1\): ci-burst: slot 2 is not clean; log: .*/attest-logs/[0-9TZ]+\.log" &&
   [[ -f $log && $(tail -n 1 "$log") == "$(result)" ]] && ! called turn_on && held && ! request; } || die 'failure'
 [[ $(notice) == *'attestation after your last apply FAILED'* && $(notice) == *'slot 2 is not clean'* &&
 $(notice) == *'sudo ci-burst attest --release-hold'* ]] || die 'no failure notice'
@@ -433,17 +439,17 @@ echo 'PASS: a repeated apply keeps the record of what the pool originally was'
 
 # The unit's side: the apply already drained the pool, so the record decides.
 status=$(run marker-on FAKE_HOLD=yes FAKE_MARKER=prior=3,hold=taken,holdid=operator)
-{ [[ $status == 0 ]] && result | grep -Eqx "attest: PASS at $stamp for $generation; pool restored on \(3 slots\)" &&
+{ [[ $status == 0 ]] && result | grep -Eqx "attest: PASS at $stamp for $generation; 3 WSL slots attested; pool restored on \(3 slots\)" &&
   called 'attest --auto owned=operator' && called 'turn_on hold=absent' && ! held && [[ -z $(marker) ]]; } || die 'restore from the record'
 echo 'PASS: a pool the apply drained is restored on after a passing attestation, and the apply hold is released'
 
 status=$(run marker-kept FAKE_HOLD=yes FAKE_MARKER=prior=3,hold=kept,holdid=operator)
-{ [[ $status == 0 ]] && result | grep -Eqx "attest: PASS at $stamp for $generation; operator hold from before the apply is kept; pool stays off" &&
+{ [[ $status == 0 ]] && result | grep -Eqx "attest: PASS at $stamp for $generation; 3 WSL slots attested; operator hold from before the apply is kept; pool stays off" &&
   called 'attest --auto owned= hold=operator' && ! called turn_on && held && [[ -z $(marker) ]]; } || die 'operator hold cleared'
 echo 'PASS: an operator hold present before the apply survives a passing attestation, with the pool off'
 
 status=$(run marker-off FAKE_HOLD=yes FAKE_MARKER=prior=off,hold=taken,holdid=operator)
-{ [[ $status == 0 ]] && result | grep -Eqx "attest: PASS at $stamp for $generation; pool off, as before" && ! called turn_on && ! held; } ||
+{ [[ $status == 0 ]] && result | grep -Eqx "attest: PASS at $stamp for $generation; 3 WSL slots attested; pool off, as before" && ! called turn_on && ! held; } ||
   die 'off pool turned on'
 echo 'PASS: a pool that was off before the apply stays off and unheld'
 
@@ -475,7 +481,7 @@ echo 'PASS: an off pool under a pending apply retains its exact hold and restore
 # A record whose hold is gone or changed is stale: nobody may turn the pool on
 # from it.
 status=$(run stale-released FAKE_MARKER=prior=3,hold=taken,holdid=operator)
-{ [[ $status == 0 ]] && result | grep -Eqx "attest: PASS at $stamp for $generation; pool off, as before" && ! called turn_on && [[ -z $(marker) ]]; } ||
+{ [[ $status == 0 ]] && result | grep -Eqx "attest: PASS at $stamp for $generation; 3 WSL slots attested; pool off, as before" && ! called turn_on && [[ -z $(marker) ]]; } ||
   die 'stale record, hold released'
 status=$(run stale-current FAKE_RECEIPT=current FAKE_MARKER=prior=3,hold=taken,holdid=operator)
 { [[ $status == 0 ]] && result | grep -Eqx "attest: PASS at $stamp for $generation; receipt unchanged, nothing to re-run" && ! called turn_on && [[ -z $(marker) ]]; } ||

@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Drives every failure branch of the three-slot attestation orchestrator
+# Drives every failure branch of the slot attestation orchestrator
 # (modules/nixos/myparcelle-ci-wsl-slots.sh) under `set -euo pipefail`, with
 # fake docker/systemctl/mountpoint and the real image-archive verifier. Each
 # numbered external step is made to fail once; a failing run must print the
@@ -175,12 +175,15 @@ fi
 echo 'PASS: insufficient headroom after loading the runner blocks attestation before probing'
 
 # Exercise admission with the builder's actual receipt and three allocated COW
-# extents. Only host measurements, verification and service starts are faked.
+# extents. Only host measurements and system boundaries are faked.
 # shellcheck disable=SC2329 # The sourced controller invokes these test seams.
 check_admission() {
   local PATH=$PATH store_dir runtime state store hold
   local activation_inhibit activation_lease apply_marker token_file guest_free native_free provisioned_slots
-  local storage=$storage loop_inventory simulate_tail=no
+  local storage=$storage loop_inventory simulate_tail=no gib_kib=1024
+  # shellcheck disable=SC2034 # Read by the sourced controller.
+  local max_slots=3
+  local fixture_generation=/nix/store/aaaa-nixos-system-wsl-test baseline fixture_policy saved bad_count disk
   # shellcheck source=modules/nixos/myparcelle-ci-wsl-store-resize.sh
   source "$resize_lib"
   loop_inventory="0 $((control_kib * 1024))"
@@ -195,7 +198,7 @@ check_admission() {
   # shellcheck source=modules/nixos/myparcelle-ci-wsl-slots.sh
   source "$slots_lib"
   # shellcheck disable=SC1090
-  source <(awk '/^(fail|prepare_store|store_capacity|capacity_slots|check_disk_reserve|windows_capacity_ok|control_lock|exclude_activation|cut_seq|slot_lock|slot_unlock|control_unlock|hold_lock|hold_unlock|start_cancelled)\(\) \{/,/^}/;/^turn_on\(\) \(/,/^\)/' "$control")
+  source <(awk '/^(fail|prepare_store|store_capacity|capacity_reserve_kib|capacity_slots|check_disk_reserve|verify_disk_reserve|control_lock|exclude_activation|cut_seq|slot_lock|slot_unlock|control_unlock|hold_lock|hold_unlock|start_cancelled|fingerprint_hash|fingerprint_changes|verification_refused|check_verification|attest_finish)\(\) \{/,/^}/;/^turn_on\(\) \(/,/^\)/' "$control")
   store_dir=$root/admission/store runtime=$root/admission/run
   state=$store_dir/control store=$store_dir/jobs.img hold=$store_dir/operator-hold
   activation_inhibit=$runtime/inhibit activation_lease=$runtime/lease token_file=$runtime/token
@@ -219,14 +222,39 @@ check_admission() {
     fi
     printf 'Avail\n%8d\n' "$guest_free"
   }
-  windows_disk() { echo "$native_free"; }
+  windows_disk() {
+    [[ $native_free != unavailable ]] || return 1
+    printf '%s\n' "$native_free"
+  }
   cpu_memory_slots() { echo 3; }
   open_state() { :; }
   check_host() { :; }
-  # shellcheck disable=SC2034 # Sets turn_on's dynamic variable.
-  check_verification() { verified_slots=3; }
+  fingerprint_input() { printf '%s\n' "$fixture_policy"; }
+  check_auto_attestation_scope() { :; }
+  cut_pool() { :; }
+  from_auto_unit() { return 0; }
+  burst_status() { echo 'WSL burst off: 0 active slots; operator hold=no; configured slots=0'; }
+  readlink() {
+    if [[ $* == '-f /run/current-system' ]]; then printf '%s\n' "$fixture_generation"; else command readlink "$@"; fi
+  }
   lift_cut() { :; }
-  systemctl() { printf '%s\n' "$*" >>"$runtime/starts"; }
+  systemctl() {
+    if [[ $* != "start $prefix-egress.service" ]]; then printf '%s\n' "$*" >>"$runtime/starts"; fi
+  }
+
+  baseline=$(printf 'kernel %064d\ntools %064d\n' 0 0)
+  fixture_policy=$baseline
+  saved=$(fingerprint_hash "$baseline")
+  printf '%s 3\n%s\n' "$saved" "$baseline" >"$state/verified"
+
+  native_free=$((reserve_kib + slot_kib))
+  (verify_disk_reserve) >"$root/out" 2>&1 || die 'disk verifier rejected the exact native reserve plus one slot'
+  if (
+    check_disk_reserve() { :; }
+    verify_disk_reserve
+  ) >"$root/out" 2>&1 || ! grep -Fq 'failed-measurement guard did not close' "$root/out"; then
+    die 'disk verifier passed despite a fail-open admission guard'
+  fi
 
   guest_free=$reserve_kib
   native_free=$((reserve_kib + 3 * slot_kib))
@@ -242,6 +270,57 @@ check_admission() {
   prepare_store
   [[ $provisioned_slots == 2 ]] || die 'attestation disagrees with stale-template admission'
 
+  rm -- "$state/on" "$activation_inhibit" "$runtime/starts" "$state/verified"
+  for bad_count in 0 4; do
+    printf '%s %s\n%s\n' "$saved" "$bad_count" "$baseline" >"$state/verified.pending"
+    if (attest_finish "$fixture_generation" absent no) >"$root/out" 2>&1 ||
+      ! grep -Fq 'invalid attestation receipt slot count' "$root/out" || [[ -e $state/verified ]]; then
+      die "attest-finish accepted $bad_count slots or omitted the slot-count diagnosis"
+    fi
+  done
+  printf '%s %s\n%s\n' "$saved" "$provisioned_slots" "$baseline" >"$state/verified.pending"
+  fixture_policy=$(printf 'kernel %064d\ntools %064d\n' 1 0)
+  if (attest_finish "$fixture_generation" absent no) >"$root/out" 2>&1 ||
+    ! grep -Fq 'fingerprint does not match the installed host policy (changed components: kernel)' "$root/out" ||
+    [[ -e $state/verified ]]; then
+    die 'attest-finish accepted a stale fingerprint or omitted the changed component'
+  fi
+  fixture_policy=$baseline
+  (
+    local original_native=$native_free
+    for disk in unavailable "$((reserve_kib + provisioned_slots * slot_kib - 1))"; do
+      native_free=$disk
+      if (attest_finish "$fixture_generation" absent no) >"$root/out" 2>&1 ||
+        ! grep -Fq 'Windows VHD drive cannot cover 2 full job slices' "$root/out" || [[ -e $state/verified ]]; then
+        die 'attest-finish did not use the verified native disk guard'
+      fi
+    done
+    native_free=$original_native
+    capacity_reserve_kib() { return 1; }
+    release_hold_if_unchanged() { rm -- "$hold"; }
+    touch "$hold"
+    if (attest_finish "$fixture_generation" absent yes) >"$root/out" 2>&1 ||
+      [[ -e $state/verified || ! -e $state/verified.pending || ! -e $hold ]]; then
+      die 'failed disk guidance published the receipt or cleared the hold'
+    fi
+    rm -- "$hold"
+  )
+  (attest_finish "$fixture_generation" absent no) >"$root/out" 2>&1 || die 'attest-finish rejected two proven slots'
+  grep -Fxq 'OK: 2 WSL slots attested; burst remains OFF.' "$root/out" &&
+    grep -Eq '^NOTE: attested 2 of 3 .*Free about 1 GiB more' "$root/out" &&
+    [[ ! -e $state/verified.pending && ! -e $state/on ]] || die 'two-slot receipt did not finish with usable capacity guidance'
+
+  # With more Windows space, admission has the resources and extents for
+  # three slots, but only two passed attestation.
+  native_free=$((reserve_kib + 4 * slot_kib))
+  (turn_on)
+  if [[ $(<"$state/on") != 2 ]] ||
+    ! grep -Fxq 'start wsltest-slot@1.service' "$runtime/starts" ||
+    ! grep -Fxq 'start wsltest-slot@2.service' "$runtime/starts" ||
+    grep -Fxq 'start wsltest-slot@3.service' "$runtime/starts"; then
+    die 'freeing disk let admission exceed the verified count or start too few slots'
+  fi
+
   rm -- "$state/on" "$activation_inhibit" "$runtime/starts"
   guest_free=$((reserve_kib + slot_kib - 1))
   native_free=$((reserve_kib + 4 * slot_kib))
@@ -249,9 +328,17 @@ check_admission() {
   [[ ! -e $state/on && ! -e $activation_inhibit && ! -e $runtime/starts ]] ||
     die 'insufficient guest staging space partially enabled the pool'
 
+  (
+    capacity_reserve_kib() { return 1; }
+    guest_free=$((reserve_kib + 4 * slot_kib))
+    if (turn_on) || (prepare_store); then die 'failed headroom calculation did not block start and provisioning'; fi
+    [[ ! -e $state/on && ! -e $activation_inhibit && ! -e $runtime/starts ]] ||
+      die 'failed headroom calculation partially enabled the pool'
+  )
+
   # Scale real 13/16/22 GiB layouts to MiB. The old 16 GiB extent count
   # may exceed the new admission count without making the store unusable.
-  local gib_kib=1024 slot_kib=$((22 * 1024))
+  local slot_kib=$((22 * gib_kib))
   guest_free=$((reserve_kib + 4 * slot_kib))
   local legacy_payload
   for legacy_payload in 13 48; do

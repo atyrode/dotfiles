@@ -7,20 +7,24 @@ Upstream: https://github.com/stencil-hq/ovnfs/blob/517c65fc54d20715df2a8a5e1644c
 License: MIT; see LICENSE.
 Local changes: publish by branch and PR; require explicit authorization for source
 writes and prohibit them into protected, shared, or served checkouts; replace the
-landing recipes with a short command reference; clarify virtual local files and
-the managed user configuration; use a non-secret rules example.
+landing recipes with a short command reference; clarify virtual local files,
+managed user configuration, and Git metadata writes; use a non-secret rules example.
 -->
 
 # ovnfs
 
 An ovnfs checkout is a copy-on-write view of a folder, served from one mount
 (`~/checkouts/<name>` on macOS and Linux, drive `O:` on Windows). Opening one
-takes about a second at any size and copies nothing. Writes stay in the
-checkout unless you explicitly copy changes back. A Git checkout has a private
-Git directory: publish its commits by pushing a named branch from the checkout
-and opening a pull request. In a jj repository it is also a jj workspace of
-that repository, named after the checkout: use `jj` inside it directly,
-never `jj git init`.
+takes about a second at any size and copies nothing. Ordinary file edits stay
+in the checkout. The checkout has a private Git directory, but ovnfs registers
+its [checkout remote](https://github.com/stencil-hq/ovnfs/blob/v0.13.1/docs/checkouts.md#git-remotes)
+in the source repository's Git metadata. With `git_hooks: true`, the
+[hooks link](https://github.com/stencil-hq/ovnfs/blob/v0.13.1/docs/checkouts.md#git-hooks)
+points into the source repository: **do not run hook installers inside a
+checkout**. They can change the source hooks. Publish checkout commits by
+pushing a named branch and opening a pull request. In a jj repository the
+checkout is also a jj workspace of that repository, named after the checkout:
+use `jj` inside it directly, never `jj git init`.
 
 When you need a second copy of a folder, open an ovnfs checkout instead of
 `git worktree add`, `git clone` or `cp -r`, unless the user asks for one of

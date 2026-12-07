@@ -14,7 +14,7 @@ import uuid
 
 
 sys.dont_write_bytecode = True
-rpc_fixture, omp, helper, extension = map(Path, sys.argv[1:])
+rpc_fixture, omp, helper, extension, ovnfs = map(Path, sys.argv[1:])
 spec = importlib.util.spec_from_file_location("context_check", rpc_fixture)
 context = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(context)
@@ -36,16 +36,25 @@ with tempfile.TemporaryDirectory(prefix="myparcelle-freshness-") as temporary:
     installed = home / ".omp/agent/extensions/myparcelle-rules.js"
     put(installed.parent.parent / "myparcelle-rule-module.js", extension.read_text(encoding="utf-8")
         .replace("@canonicalUrl@", str(upstream)).replace("@maxAgeSeconds@", "1020")
-        .replace("@observerGit@", str(cache)).replace("@observationDir@", "atyrode-myparcelle"))
+        .replace("@observerGit@", str(cache)).replace("@observationDir@", "atyrode-myparcelle")
+        .replace("@ovnfs@", str(ovnfs)))
     # Supply the isolated manager's service result at the existing extension
     # exec boundary. Git probes, OMP lifecycle and provider are still real.
     put(installed, '''
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import guard from "../myparcelle-rule-module.js";
+const ovnfs = ''' + json.dumps(str(ovnfs)) + ''';
 export default (pi) => guard({
   on: pi.on.bind(pi),
   async exec(command, args, options) {
+    if (command === ovnfs && args.length === 2 && args[0] === "--json") {
+      const override = await readFile(join(process.env.HOME, "ovnfs-test-reply"), "utf8")
+        .then(JSON.parse, () => undefined);
+      if (override && options.cwd === override.cwd && Object.hasOwn(override.replies, args[1])) {
+        return { code: 0, stdout: JSON.stringify(override.replies[args[1]]) };
+      }
+    }
     if (command !== "systemctl") return pi.exec(command, args, options);
     if (!args.includes("--user") || !args.includes("show") || !args.includes("atyrode-myparcelle-fetch.service")) {
       throw new Error("Not the read-only user service status probe");
@@ -253,16 +262,15 @@ export default (pi) => {
     git(primary, "worktree", "add", "-q", "--detach", str(older), old)
     warning(cwd=healthy)
 
-    # ovnfs checkouts have a private Git directory and local source metadata.
-    checkout = home / "ovnfs-checkout"
+    # A Git clone can claim both ovnfs keys without any mounted checkout.
+    checkout = home / "checkouts/freshness-fixture"
+    checkout.parent.mkdir()
     git(upstream, "clone", "-q", "--separate-git-dir", str(home / "ovnfs-git"),
         str(upstream), str(checkout))
-    git(checkout, "config", "--local", "ovnfs.checkout", "freshness-fixture")
+    git(checkout, "config", "--local", "ovnfs.checkout", checkout.name)
     git(checkout, "config", "--local", "ovnfs.source", str(repository))
-    git(checkout, "checkout", "-q", "--detach", old)
-    warning(*stale, cwd=checkout, loaded="old", forbidden=("launch folder is",))
-    put(checkout / "AGENTS.md", changed)
-    warning(cwd=checkout, loaded="current")
+    warning("cannot verify the ovnfs checkout's source repository", *verify,
+            cwd=checkout, loaded="current")
 
     # A failed rename can leave the previous success readable without making
     # it authoritative. Exercise both the service failure and provider.
@@ -368,9 +376,6 @@ export default (pi) => {
     replacement = fixture / "independent"
     git(upstream, "clone", "-q", str(upstream), str(replacement))
     warning("recorded result belongs to another clone", *verify, cwd=replacement)
-    git(checkout, "config", "--local", "ovnfs.source", str(replacement))
-    warning("recorded result belongs to another clone", *verify, cwd=checkout, loaded="current")
-    git(checkout, "config", "--local", "ovnfs.source", str(repository))
     original_launch = fixture / "original-launch"
     repository.rename(original_launch)
     replacement.rename(repository)
@@ -398,7 +403,16 @@ export default (pi) => {
     git(repository, "remote", "rename", "origin", "old-origin")
     fetch(reason="origin-mismatch")
     warning("freshness is unknown", "origin is not the canonical repository", cwd=healthy)
-    warning("freshness is unknown", "origin is not the canonical repository", cwd=checkout)
+    # Inject a checkout lookup at the existing exec seam to exercise source
+    # validation; the checkout itself has kept its canonical origin.
+    lookup = home / "ovnfs-test-reply"
+    put(lookup, json.dumps({"cwd": str(checkout), "replies": {
+        "status": {"mount": str(checkout.parent)},
+        "source": {"checkout": checkout.name, "source": str(repository)},
+    }}))
+    warning("freshness is unknown", "the ovnfs source origin is not the canonical repository",
+            *verify, cwd=checkout, loaded="current")
+    lookup.unlink()
     launch.unlink()
     fetch(reason="checkout-missing")
     warning("freshness is unknown", "origin is not the canonical repository", cwd=healthy)

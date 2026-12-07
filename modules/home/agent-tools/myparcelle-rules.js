@@ -7,8 +7,10 @@ import { dirname, isAbsolute, join } from "node:path";
 const canonicalUrl = "@canonicalUrl@";
 const observerGit = "@observerGit@";
 const observationDir = "@observationDir@";
+const ovnfs = "@ovnfs@";
 const maxAgeMs = Number("@maxAgeSeconds@") * 1000;
 const observedRef = "refs/heads/main";
+const checkoutName = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const verifyUpstream = `Before working, verify canonical main with \`git ls-remote --exit-code ${canonicalUrl} refs/heads/main\`, then read \`GIT_NO_LAZY_FETCH=1 git --no-replace-objects show <verified-commit>:AGENTS.md\`. If objects are missing, fetch and read in an independent clone. Stop if you cannot verify the rules.`;
 const freshCheckout = "From a repository outside the ovnfs mount with the verified commit, use `ovnfs new --rev <verified-commit>` when ovnfs is available; otherwise use `git worktree add -b <branch> <new-path> <verified-commit>`. Leave the launch checkout alone.";
@@ -122,27 +124,51 @@ export default function myParcelleRules(pi) {
       if (!root) return;
     }
 
-    // ovnfs records the source's physical path in the checkout's private Git
-    // config. Bind the receipt to that Git common directory, not the private one.
-    const source = await git("config", "--local", "--get", "ovnfs.source");
-    const sourcePath = source.code === 0 ? source.stdout.slice(0, -1) : undefined;
-    const sourceRoot = sourcePath && isAbsolute(sourcePath)
-      ? await realpath(sourcePath).catch(() => undefined) : undefined;
-    const sourceRepo = sourceRoot && await locate("-C", sourceRoot);
-    const observedCommon = source.code === 1 ? common
-      : sourceRepo?.[0] === sourceRoot ? sourceRepo?.[1] : undefined;
-    const identity = observedCommon && await stat(observedCommon, { bigint: true }).catch(() => undefined);
+    const remote = await git("remote", "get-url", "--all", "origin");
+    const canonicalOrigin = (result) => result.code === 0 && result.stdout === `${canonicalUrl}\n`;
+    const hasCanonicalOrigin = canonicalOrigin(remote);
+    // The local key is only a hint to query ovnfs; ordinary Git config can
+    // claim any name or source. Require the registered checkout root and a
+    // cwd-based lookup so Git repos nested inside a checkout cannot borrow it.
+    const hint = await git("config", "--local", "--get", "ovnfs.checkout");
+    let observedCommon = common;
+    if (hint.code === 0) {
+      const ovnfsJson = async (verb) => {
+        try {
+          const result = await pi.exec(ovnfs, ["--json", verb], { cwd: ctx.cwd, timeout: 2000 });
+          if (result.code === 0) return JSON.parse(result.stdout);
+        } catch {
+          // A stopped daemon, timeout or malformed response supplies no identity.
+        }
+      };
+      const name = hint.stdout.slice(0, -1);
+      // status does not start ovnfs; source may autostart, so only query it
+      // after confirming that the daemon is running and this is its mount.
+      const daemon = checkoutName.test(name) && await ovnfsJson("status");
+      const mountRoot = typeof daemon?.mount === "string" && isAbsolute(daemon.mount)
+        ? await realpath(daemon.mount).catch(() => undefined) : undefined;
+      const reply = mountRoot && join(mountRoot, name) === root && await ovnfsJson("source");
+      const sourceRoot = reply?.checkout === name && typeof reply.source === "string" && isAbsolute(reply.source)
+        ? await realpath(reply.source).catch(() => undefined) : undefined;
+      const sourceRepo = sourceRoot && await locate("-C", sourceRoot);
+      if (!sourceRepo || sourceRepo[0] !== sourceRoot) {
+        if (hasCanonicalOrigin) return unknown("cannot verify the ovnfs checkout's source repository");
+      } else {
+        observedCommon = sourceRepo[1];
+        if (hasCanonicalOrigin && !canonicalOrigin(await git("-C", sourceRoot, "remote", "get-url", "--all", "origin"))) {
+          return unknown("the ovnfs source origin is not the canonical repository");
+        }
+      }
+    }
+    const identity = await stat(observedCommon, { bigint: true }).catch(() => undefined);
     const id = identity && `${identity.dev}:${identity.ino}`;
     const runtime = process.env.XDG_RUNTIME_DIR;
     const statePath = runtime && join(runtime, observationDir, "freshness.json");
     const state = await readState(statePath);
     const isLaunch = root === launchRoot;
-    const remote = await git("remote", "get-url", "--all", "origin");
-    const sourceRemote = sourceRepo && await git("-C", sourceRoot, "remote", "get-url", "--all", "origin");
-    if (remote.code !== 0 || remote.stdout !== `${canonicalUrl}\n`
-      || (sourceRemote && (sourceRemote.code !== 0 || sourceRemote.stdout !== `${canonicalUrl}\n`))) {
-      // An origin rename affects every linked worktree. Only an exact launch
-      // top-level or a previously observed common directory establishes scope.
+    if (!hasCanonicalOrigin) {
+      // A linked worktree shares its origin. An ovnfs checkout can have a
+      // different one; only a known repository identity establishes scope.
       if (isLaunch || (id && (id === repositoryId(state)
         || (statePath && id === repositoryId(await readState(`${statePath}.previous`)))))) {
         return unknown(stateReasons["origin-mismatch"]);

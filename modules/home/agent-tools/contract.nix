@@ -67,6 +67,7 @@ let
     observerGit = myParcelleObserverGit;
     observationDir = myParcelleObservationDir;
     maxAgeSeconds = toString (myParcelleSyncMinutes * 60 + myParcelleFetchTimeoutSeconds);
+    ovnfs = lib.getExe pkgs.ovnfs;
   };
   myParcelleFetch = pkgs.writeShellApplication {
     name = "myparcelle-fetch";

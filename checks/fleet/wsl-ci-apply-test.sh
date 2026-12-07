@@ -219,11 +219,13 @@ echo 'PASS: a competing terminal apply is refused before it touches the winning 
 # The rollback must use the outgoing controller before touching the profile.
 # shellcheck disable=SC2034,SC2329 # The sourced rollback reads these fixtures.
 (
-  mkdir -p "$root/outgoing/etc/atyrode" "$root/outgoing/sw/bin" "$root/cpu/bin"
+  mkdir -p "$root/outgoing/etc/atyrode" "$root/outgoing/sw/bin" "$root/cpu/bin" "$root/bin"
   touch "$root/outgoing/etc/atyrode/wsl-ci-render-v1"
   cp "$root/ci-burst" "$root/outgoing/sw/bin/ci-burst"
   printf '#!%s\nexit 0\n' "$(command -v bash)" >"$root/cpu/bin/switch-to-configuration"
-  chmod +x "$root/cpu/bin/switch-to-configuration"
+  printf '#!%s\nprintf "1\\n2 (current)\\n"\n' "$(command -v bash)" >"$root/bin/nix-env"
+  chmod +x "$root/cpu/bin/switch-to-configuration" "$root/bin/nix-env"
+  export PATH="$root/bin:$PATH"
   ln -sfn "$root/cpu" "$root/profile-1-link"
   export ROOT=$root
   # shellcheck disable=SC1090
@@ -231,10 +233,15 @@ echo 'PASS: a competing terminal apply is refused before it touches the winning 
   # shellcheck disable=SC1090
   source "$clean_lib"
   test_hooks=1 EX_UNAVAILABLE=69 EX_SOFTWARE=70
-  resolve_host() { echo wsl; }
-  host_json() { echo '{"activation":"nixos-wsl"}'; }
+  resolve_host() { printf '%s\n' "$1"; }
+  host_json() {
+    case $1 in
+      wsl) echo '{"activation":"nixos-wsl"}' ;;
+      dev-01) echo '{"activation":"nixos"}' ;;
+    esac
+  }
   gen_profile() { printf '%s\n' "$root/profile"; }
-  nix_env() { printf '1\n2 (current)\n'; }
+  nix_env() { command nix-env "$@"; }
   activation_lock() { :; }
   actual_user() { echo fixture; }
   effective_uid() { echo 0; }
@@ -259,11 +266,13 @@ echo 'PASS: a competing terminal apply is refused before it touches the winning 
       *) "$@" ;;
     esac
   }
-  for mode in retire-fails profile-fails activation-fails late-activation-fails success; do
+  for mode in retire-fails profile-fails activation-fails late-activation-fails success other-host; do
     ln -sfn "$root/outgoing" "$root/profile"
     ln -sfn "$root/outgoing" "$root/current"
     : >"$root/calls"
     status=0
+    requested=wsl
+    if [[ $mode == other-host ]]; then requested=dev-01; fi
     if [[ $mode == retire-fails ]]; then
       export FAKE_DRAIN=fail
     else
@@ -274,14 +283,14 @@ echo 'PASS: a competing terminal apply is refused before it touches the winning 
         printf '%s\n' "$2" >&2
         exit "$1"
       }
-      cmd_rollback wsl --to 1 --yes
+      cmd_rollback "$requested" --to 1 --yes
     ) >"$root/out" 2>&1 || status=$?
     case $mode in
       retire-fails) expected='69:ci-burst apply-drain|' ;;
       profile-fails) expected='70:ci-burst apply-drain|select profile|ci-burst apply-abort|' ;;
       activation-fails) expected='70:ci-burst apply-drain|select profile|activate|ci-burst apply-abort|' ;;
       late-activation-fails) expected='70:ci-burst apply-drain|select profile|activate|' ;;
-      success) expected='0:ci-burst apply-drain|select profile|activate|' ;;
+      success | other-host) expected='0:ci-burst apply-drain|select profile|activate|' ;;
     esac
     [[ $status:$(calls) == "$expected" ]] || die "$mode rollback did not preserve the retirement transaction"
   done

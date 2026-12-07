@@ -200,8 +200,7 @@ cmd_rollback() {
     [[ -x "$genpath/bin/switch-to-configuration" ]] ||
       die "$EX_DATAERR" "generation $target has no NixOS switch-to-configuration program"
     local drained=0
-    if [[ "$activation" == nixos-wsl ]] &&
-      wsl_ci_outgoing_needs_drain "$running" && ! wsl_ci_outgoing_needs_drain "$genpath"; then
+    if wsl_ci_outgoing_needs_drain "$running" && ! wsl_ci_outgoing_needs_drain "$genpath"; then
       run_visible "$running/sw/bin/ci-burst" apply-drain ||
         die "$EX_UNAVAILABLE" "GPU registrations must be retired from the managed WSL console; nothing was switched"
       drained=1

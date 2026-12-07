@@ -649,9 +649,11 @@ pool_slots() {
 }
 
 check_disk_reserve() {
-  local count=${1:-1}
-  windows_capacity_ok "$((reserve_kib + count * slot_kib))" windows_disk ||
+  local count=${1:-1} free
+  if ! free=$(windows_disk) || [[ ! $free =~ ^[0-9]+$ ]] || ((free < reserve_kib + count * slot_kib)); then
     fail "Windows VHD drive cannot cover $count full job slices above its native reserve"
+  fi
+  if [[ ${2:-} == report ]]; then printf '%s\n' "$free"; fi
 }
 
 guard_disk() (
@@ -705,20 +707,26 @@ cpu_memory_slots() {
   printf '%d\n' "$count"
 }
 
-capacity_slots() {
-  local job_credit_kib=$1 available native count disk_slots staging_kib=0
+capacity_reserve_kib() {
+  local staging_kib=0
   template_is_current || staging_kib=$slot_kib
+  printf '%d\n' "$((reserve_kib + staging_kib))"
+}
+
+capacity_slots() {
+  local job_credit_kib=$1 available native count disk_slots headroom
+  headroom=$(capacity_reserve_kib)
   available=$(df -k --output=avail "$store_dir" | awk 'NR == 2 {print $1}') || fail 'cannot measure guest disk headroom'
   [[ $available =~ ^[0-9]+$ ]] || fail 'cannot measure guest disk headroom'
-  ((available >= reserve_kib + staging_kib)) ||
-    fail "guest disk has $available KiB free; need $reserve_kib KiB reserve plus $staging_kib KiB for template staging"
+  ((available >= headroom)) ||
+    fail "guest disk has $available KiB free; need $reserve_kib KiB reserve plus $((headroom - reserve_kib)) KiB for template staging"
   # Already allocated jobs.img blocks cover job writes, never template staging.
   # Windows gets no credit: those guest blocks may not yet be backed in its VHD.
   available=$((available + job_credit_kib))
   count=$(cpu_memory_slots) || return 1
   native=$(windows_disk) || fail 'Windows disk or network headroom is unverified'
   ((available <= native)) || available=$native
-  disk_slots=$(((available - reserve_kib - staging_kib) / slot_kib))
+  disk_slots=$(((available - headroom) / slot_kib))
   ((count <= disk_slots)) || count=$disk_slots
   ((count > 0)) || fail 'not enough CPU, RAM or disk for one WSL CI slot with headroom'
   printf '%s\n' "$count"
@@ -1501,6 +1509,72 @@ verify() {
   printf 'PASS: all %d WSL slots passed runner/DinD probes and teardown\n' "$provisioned_slots"
 }
 
+attest_finish() {
+  local generation=$1 reserved_hold=$2 release_hold=$3 saved slots live baseline changed request
+  local fingerprint_status=0 free headroom missing slot_label=slots
+  control_lock
+  exclude_activation
+  slot_lock
+  hold_lock
+  check_auto_attestation_scope
+  hold_unlock
+  [[ $(readlink -f /run/current-system) == "$generation" &&
+  $(burst_status) == 'WSL burst off: 0 active slots'* ]] ||
+    fail 'generation changed or burst is not off'
+  cut_pool || fail 'cannot cut the pool'
+  open_state
+  if ! read -r saved slots <"$state/verified.pending" ||
+    [[ ! $slots =~ ^[1-4]$ ]] || ((slots > max_slots)); then
+    fail "invalid attestation receipt slot count (expected 1 to $max_slots)"
+  fi
+  live=$(fingerprint_input) || fingerprint_status=$?
+  case $fingerprint_status in
+    0) ;;
+    2) fail 'attestation receipt fingerprint does not match the installed host policy (changed components: core-pattern)' ;;
+    *) fail 'cannot reread the installed host policy fingerprint' ;;
+  esac
+  if [[ $(fingerprint_hash "$live") != "$saved" ]]; then
+    baseline=$(tail -n +2 "$state/verified.pending") || baseline=
+    if [[ -n $baseline && $(fingerprint_hash "$baseline") == "$saved" ]]; then
+      changed=$(fingerprint_changes "$baseline" "$live")
+      if [[ -n $changed ]]; then
+        fail "attestation receipt fingerprint does not match the installed host policy (changed components: ${changed//$'\n'/, })"
+      fi
+    fi
+    fail 'attestation receipt fingerprint does not match the installed host policy'
+  fi
+  check_host
+  free=$(check_disk_reserve "$slots" report) || return 1
+  mv -T -- "$state/verified.pending" "$state/verified"
+  sync "$state"
+  if ((slots == 1)); then slot_label=slot; fi
+  if ! from_auto_unit; then
+    record_result "attest: PASS at $(utc_now) for $generation (local console); $slots WSL $slot_label attested" >/dev/null
+    if [[ -f $auto_request ]]; then
+      request=$(<"$auto_request")
+      if [[ ${request%%$'\n'*} == "$generation" ]]; then clear_request "$request"; fi
+    fi
+  fi
+  if [[ $release_hold == yes ]] && release_hold_if_unchanged "$reserved_hold"; then
+    printf '%s\n' 'Operator hold released; automatic starts are allowed.'
+  elif [[ -f $hold ]]; then
+    printf '%s\n' 'Operator hold retained; automatic starts are disabled.'
+  fi
+  if ((slots < max_slots)); then
+    headroom=$(capacity_reserve_kib)
+    missing=$((headroom + max_slots * slot_kib - free))
+    printf 'NOTE: attested %d of %d configured WSL slots. ' "$slots" "$max_slots"
+    if ((missing > 0)); then
+      printf 'Free about %d GiB more on the Windows VHD drive to cover all %d slots at current template requirements. ' \
+        "$(((missing + gib_kib - 1) / gib_kib))" "$max_slots"
+    else
+      printf 'Free Windows disk now covers all %d slots at current template requirements. ' "$max_slots"
+    fi
+    printf 'Run a new attestation when enough CPU, RAM and disk are available to add slots.\n'
+  fi
+  printf '\nOK: %d WSL %s attested; burst remains OFF.\n' "$slots" "$slot_label"
+}
+
 # The warm set is fetched by the fetch UID, which the pool's packet cutoff drops. With
 # the pool off, `ci-burst warm` therefore takes the attestation's own admission, once an
 # isolation receipt for this host policy exists, and gives it back afterwards:
@@ -1784,36 +1858,7 @@ case ${1:-} in
   attest-finish)
     [[ $# == 4 && $4 == @(yes|no) ]] || fail 'run sudo ci-burst attest'
     attest_caller || fail 'run sudo ci-burst attest'
-    control_lock
-    exclude_activation
-    slot_lock
-    hold_lock
-    check_auto_attestation_scope
-    hold_unlock
-    [[ $(readlink -f /run/current-system) == "$2" &&
-    $(burst_status) == 'WSL burst off: 0 active slots'* ]] ||
-      fail 'generation changed or burst is not off'
-    cut_pool || fail 'cannot cut the pool'
-    open_state
-    read -r saved slots <"$state/verified.pending"
-    [[ $slots == 3 && $(verify_fingerprint) == "$saved" ]] ||
-      fail 'three-slot attestation receipt does not match the installed host policy'
-    check_host
-    check_disk_reserve 3
-    mv -T -- "$state/verified.pending" "$state/verified"
-    sync "$state"
-    if ! from_auto_unit; then
-      record_result "attest: PASS at $(utc_now) for $2 (local console)" >/dev/null
-      if [[ -f $auto_request ]]; then
-        request=$(<"$auto_request")
-        if [[ ${request%%$'\n'*} == "$2" ]]; then clear_request "$request"; fi
-      fi
-    fi
-    if [[ $4 == yes ]] && release_hold_if_unchanged "$3"; then
-      printf '%s\n' 'Operator hold released; automatic starts are allowed.'
-    elif [[ -f $hold ]]; then
-      printf '%s\n' 'Operator hold retained; automatic starts are disabled.'
-    fi
+    attest_finish "$2" "$3" "$4"
     ;;
   storage-status) storage_status ;;
   verification-status)

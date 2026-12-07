@@ -129,8 +129,9 @@ application workflows and planner decide what can use those labels or
 GitHub-hosted runners. `ci-01-host` selects the dedicated CI host, not WSL.
 These are placement labels, not access control. The checked-in `merge_group`
 routes are retained infrastructure, not the normal pull-request path.
-The pool's default and current attestation capacity is three slots. Each
-slot reserves three logical CPUs, 10 GiB RAM without swap, and a fixed
+The verifier attests the slots that fit, up to three by default. More free
+disk does not increase the pool beyond that count without a new attestation.
+Each slot reserves three logical CPUs, 10 GiB RAM without swap, and a fixed
 22 GiB disk slice. Admission reserves two logical CPUs, 5 GiB guest RAM,
 and 15 GiB native disk in addition to the job slices (81 GiB free for three
 workers, or 103 GiB when a replacement template is needed). The offline

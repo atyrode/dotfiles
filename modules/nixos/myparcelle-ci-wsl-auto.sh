@@ -305,8 +305,8 @@ windows_interop() {
 receipt_current() {
   local saved slots
   [[ -f $store ]] && (open_state) && [[ -s $state/verified ]] || return 1
-  read -r saved slots <"$state/verified"
-  [[ $slots == 3 ]] || return 1
+  read -r saved slots <"$state/verified" || return 1
+  [[ $slots =~ ^[1-4]$ ]] && ((slots <= max_slots)) || return 1
   systemctl start "$prefix-egress.service"
   [[ $(verify_fingerprint) == "$saved" ]]
 }
@@ -352,7 +352,7 @@ finish_auto_pass() {
 
 auto_attest() {
   local generation=$1 request=$2 record_id=$3 request_id=$4 log prior=off status=0 line old owned_hold='' operator_hold=''
-  local seq drain_failed=0 auto_scope_fd
+  local seq drain_failed=0 auto_scope_fd verdict
   local -a logs
   install -d -m 0700 "$auto_logs"
   mapfile -t logs < <(find "$auto_logs" -maxdepth 1 -name '*.log' -printf '%f\n' | sort -r)
@@ -413,8 +413,10 @@ auto_attest() {
       WSL_CI_ATTEST_REQUEST=$request WSL_CI_ATTEST_RECORD=$record_id WSL_CI_ATTEST_RESTORE=$prior \
       "$WSL_CI_ATTEST" --auto 2>&1 | TZ=UTC awk '{ print strftime("%Y-%m-%dT%H:%M:%SZ"), $0; fflush() }' >>"$log" || status=$?
   fi
-  if ((status == 0)) && grep -q ' OK: three WSL slots attested' "$log"; then
-    line="attest: PASS at $(utc_now) for $generation"
+  if ((status == 0)) &&
+    verdict=$(sed -nE 's/^.* OK: ([1-4] WSL slots? attested); burst remains OFF\.$/\1/p' "$log") &&
+    [[ -n $verdict ]]; then
+    line="attest: PASS at $(utc_now) for $generation; $verdict"
     if [[ -f $hold && -n $operator_hold && $(hold_id "$hold") == "$operator_hold" ]]; then
       line+='; operator hold from before the apply is kept; pool stays off'
     elif [[ $prior != off ]] && { [[ ! -f $hold ]] || [[ -n $owned_hold && $(hold_id "$hold") == "$owned_hold" ]]; }; then

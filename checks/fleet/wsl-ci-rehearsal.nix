@@ -388,7 +388,7 @@ pkgs.testers.runNixOSTest {
       SCENARIOS = os.environ.get("REHEARSAL_SCENARIOS", "cold,warm,fetch-retry,slot2-fault,auto,autofail,bandwidth,no-interop").split(",")
       # Beyond this a run is reported by its per-phase timings, not awaited.
       RUN_TIMEOUT = int(os.environ.get("REHEARSAL_RUN_TIMEOUT", str(3 * 3600)))
-      OK = "OK: three WSL slots attested; burst remains OFF."
+      OK = "OK: 3 WSL slots attested; burst remains OFF."
       WAITING = "attest: WAITING: no Windows session/WSL interop; will retry at next Windows logon"
       OFF = "WSL burst off: 0 active slots; operator hold=no; configured slots=0"
       ON3 = "WSL burst on: 3 active slots; operator hold=no; configured slots=3"
@@ -888,7 +888,7 @@ pkgs.testers.runNixOSTest {
           wsl.succeed("script -qec 'ci-burst off --hold' /dev/null")
           before = wsl.succeed(f"cat {hold}").strip()
           wsl.fail(f"test -e {STORE}/apply-restore")
-          line, log = auto("auto-first-held", apply_wsl, r"attest: PASS at \S+ for /nix/store/\S+; operator hold from before the apply is kept; pool stays off")
+          line, log = auto("auto-first-held", apply_wsl, r"attest: PASS at \S+ for /nix/store/\S+; 3 WSL slots attested; operator hold from before the apply is kept; pool stays off")
           assert "Operator hold released" not in log
           wsl.fail(f"test -e {REQUEST}")
           out, err = status_lines("alex")
@@ -913,7 +913,7 @@ pkgs.testers.runNixOSTest {
           assert status_lines()[0] == ON3
           wsl.succeed("ip -4 rule add priority 31000 fwmark 0x2a lookup main")
           wsl.fail("ci-burst verification-status")
-          _, log = auto("auto-drain", apply_wsl, r"attest: PASS at \S+ for /nix/store/\S+; pool restored on \(3 slots\)")
+          _, log = auto("auto-drain", apply_wsl, r"attest: PASS at \S+ for /nix/store/\S+; 3 WSL slots attested; pool restored on \(3 slots\)")
           assert "HOST: draining before attestation: WSL burst on: 3 active slots" in log
           out, err = status_lines("alex")
           assert out == ON3 and "; pool restored on (3 slots)" in err, (out, err)
@@ -958,7 +958,7 @@ pkgs.testers.runNixOSTest {
                   timeout=15,
               )
               console_drain()
-              _, log = auto("apply-changed", apply_wsl, r"attest: PASS at \S+ for /nix/store/\S+; pool restored on \(3 slots\)")
+              _, log = auto("apply-changed", apply_wsl, r"attest: PASS at \S+ for /nix/store/\S+; 3 WSL slots attested; pool restored on \(3 slots\)")
               assert "PASS: terminal apply was refused by the active console apply lock" in log
               wsl.succeed(f"{systemctl} is-active --quiet {lock_unit}")
           finally:
@@ -978,7 +978,7 @@ pkgs.testers.runNixOSTest {
           )
           drained = console_drain()
           assert "Operator hold already set; it stays as it is." in drained, drained
-          auto("apply-held", apply_wsl, r"attest: PASS at \S+ for /nix/store/\S+; operator hold from before the apply is kept; pool stays off")
+          auto("apply-held", apply_wsl, r"attest: PASS at \S+ for /nix/store/\S+; 3 WSL slots attested; operator hold from before the apply is kept; pool stays off")
           out, err = status_lines("alex")
           assert out == "WSL burst off: 0 active slots; operator hold=yes; configured slots=0", out
           wsl.succeed(
@@ -1075,7 +1075,7 @@ pkgs.testers.runNixOSTest {
           def logon():
               wsl.succeed("systemd-run --quiet --collect --unit=wsl-rehearsal-logon /run/current-system/sw/bin/ci-burst resume")
 
-          auto("logon-retry", logon, r"attest: PASS at \S+ for /nix/store/\S+; pool off, as before")
+          auto("logon-retry", logon, r"attest: PASS at \S+ for /nix/store/\S+; 3 WSL slots attested; pool off, as before")
           wsl.fail(f"test -e {REQUEST}")
           wsl.succeed("systemctl is-active wsl-rehearsal-logon.service")
           wsl.succeed("systemctl stop wsl-rehearsal-logon.service")

@@ -422,7 +422,7 @@ let
       number=$2
       case "$action:$number" in
         start:template|stop:template|inspect:template|publish:template|start:[0-${toString maxSlots}]|stop:[0-${toString maxSlots}]|inspect:[1-${toString maxSlots}]) ;;
-        prepare:[1-${toString maxSlots}]|resize:[1-${toString maxSlots}]) ;;
+        prepare:[1-${toString maxSlots}]|resize:[1-${toString maxSlots}]|reconcile:0) ;;
         *) exit 64 ;;
       esac
       umask 077
@@ -451,24 +451,9 @@ let
         exit 0
       fi
 
-      if [[ $action == resize ]]; then
-        [[ -f $image && ! -L $image ]]
-        old_size=$(stat -c %s "$image")
-        new_size=$((control_bytes + number * slot_bytes))
-        [[ $old_size -ge $control_bytes && $old_size != "$new_size" ]]
-        attached=$(losetup --list --raw --noheadings --output OFFSET,SIZELIMIT --associated "$image")
-        while read -r offset extent; do
-          # Only the bounded control loop can survive a layout change.
-          [[ -z $offset || ($offset == 0 && $extent == "$control_bytes") ]]
-        done <<<"$attached"
-        # Preserve the control filesystem; worker extents hold only COW data.
-        # Reserve a growing tail before changing the logical size.
-        if ((new_size > old_size)); then
-          fallocate --keep-size --offset "$old_size" --length "$((new_size - old_size))" -- "$image"
-          sync "$image"
-        fi
-        truncate --size "$new_size" -- "$image"
-        sync "$image"
+      if [[ $action == resize || $action == reconcile ]]; then
+        ${builtins.readFile ./myparcelle-ci-wsl-store-resize.sh}
+        wsl_slot_store_resize "$action" "$image" "$control_bytes" "$slot_bytes" "$number"
         exit 0
       fi
 

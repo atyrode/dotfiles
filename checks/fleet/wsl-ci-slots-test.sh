@@ -5,9 +5,9 @@
 # numbered external step is made to fail once; a failing run must print the
 # DIAG block, then its cleanup line, then the FAIL line, in that order, and
 # never an unbound variable. Also checks resumption and its invalidation.
-# Usage: wsl-ci-slots-test.sh SLOTS_LIB SLOT_REPORT_LIB HOLD_LIB IMAGES_PY FAKE_SH CONTROL_SH
+# Usage: wsl-ci-slots-test.sh SLOTS_LIB SLOT_REPORT_LIB HOLD_LIB IMAGES_PY FAKE_SH CONTROL_SH RESIZE_LIB
 set -euo pipefail
-slots_lib=$1 hold_lib=$3 images_py=$4 fake=$5 control=$6
+slots_lib=$1 hold_lib=$3 images_py=$4 fake=$5 control=$6 resize_lib=$7
 root=$(mktemp -d)
 trap 'chmod -R u+w -- "$root"; rm -rf -- "$root"' EXIT
 mkdir -p "$root/bin" "$root/archive"
@@ -180,6 +180,17 @@ echo 'PASS: insufficient headroom after loading the runner blocks attestation be
 check_admission() {
   local PATH=$PATH store_dir runtime state store hold
   local activation_inhibit activation_lease apply_marker token_file guest_free native_free provisioned_slots
+  local storage=$storage loop_inventory simulate_tail=no
+  # shellcheck source=modules/nixos/myparcelle-ci-wsl-store-resize.sh
+  source "$resize_lib"
+  loop_inventory="0 $((control_kib * 1024))"
+  losetup() {
+    [[ $* == "--list --raw --noheadings --output OFFSET,SIZELIMIT --associated $store" ]] || return 1
+    printf '%s\n' "$loop_inventory"
+  }
+  resize_fixture() {
+    wsl_slot_store_resize "$1" "$store" "$((control_kib * 1024))" "$((slot_kib * 1024))" "$2"
+  }
   export PATH="$root/bin:$PATH"
   # shellcheck source=modules/nixos/myparcelle-ci-wsl-slots.sh
   source "$slots_lib"
@@ -200,6 +211,12 @@ check_admission() {
   WSL_CI_PREVIOUS_DISK_GIB=16 WSL_CI_LEGACY_SINGLE_DISK_GIB=13
   df() {
     [[ ${!#} == "$store_dir" ]] || return 1
+    if [[ $simulate_tail == yes ]]; then
+      local logical blocks
+      read -r logical blocks < <(stat -c '%s %b' -- "$store")
+      printf 'Avail\n%8d\n' "$((guest_free - (blocks * 512 - logical) / 1024))"
+      return
+    fi
     printf 'Avail\n%8d\n' "$guest_free"
   }
   windows_disk() { echo "$native_free"; }
@@ -217,6 +234,7 @@ check_admission() {
   [[ $(<"$state/on") == 3 ]] || die 'current template double-charged staging or allocated job extents'
 
   rm -- "$activation_inhibit" "$runtime/template"
+  storage=resize_fixture
   guest_free=$((reserve_kib + slot_kib))
   (turn_on resume)
   [[ $(<"$state/on") == 2 ]] || die 'resume did not reserve one native staging extent'
@@ -233,14 +251,7 @@ check_admission() {
 
   # Scale real 13/16/22 GiB layouts to MiB. The old 16 GiB extent count
   # may exceed the new admission count without making the store unusable.
-  local gib_kib=1024 slot_kib=$((22 * 1024)) storage=resize_fixture
-  resize_fixture() {
-    [[ $1 == resize && $# == 2 ]] || return 1
-    printf '%s\n' "$2" >>"$runtime/resizes"
-    local bytes=$(((control_kib + $2 * slot_kib) * 1024))
-    if (($(stat -c %s "$store") < bytes)); then fallocate -l "$bytes" "$store"; fi
-    truncate -s "$bytes" "$store"
-  }
+  local gib_kib=1024 slot_kib=$((22 * 1024))
   guest_free=$((reserve_kib + 4 * slot_kib))
   local legacy_payload
   for legacy_payload in 13 48; do
@@ -252,7 +263,39 @@ check_admission() {
     [[ $provisioned_slots == 2 && $(store_capacity) == 2 && $(head -c 15 "$store") == 'control receipt' ]] ||
       die 'older store did not resize in place for two newly sized slots'
   done
-  [[ $(<"$runtime/resizes") == $'2\n2' ]] || die 'older stores did not take both resize paths'
+  # A worker loop or unbounded offset-zero loop must block the real resize
+  # branch without modifying bytes or allocation.
+  local old_size before bounded_loop=$loop_inventory worker_loop
+  old_size=$(((control_kib + 16 * gib_kib) * 1024))
+  rm -- "$store"
+  fallocate -l "$old_size" "$store"
+  printf 'control receipt' | dd of="$store" conv=notrunc status=none
+  worker_loop=$(printf '%d %d' "$((control_kib * 1024))" "$((16 * gib_kib * 1024))")
+  store_signature() {
+    stat -c '%s %b' -- "$store"
+    sha256sum -- "$store"
+  }
+  before=$(store_signature)
+  for loop_inventory in "$bounded_loop"$'\n'"$worker_loop" "0 0"; do
+    if resize_fixture resize 2; then die 'resize accepted an attached non-control loop'; fi
+    [[ $(store_signature) == "$before" ]] || die 'refused resize changed the store'
+  done
+  loop_inventory=$bounded_loop
+
+  # A killed resize reserved a tail but did not change EOF. With the tail
+  # present df cannot fund even staging; production preparation must free it.
+  fallocate --keep-size --offset "$old_size" --length "$((34 * gib_kib * 1024))" -- "$store"
+  if [[ $(stat -c %s -- "$store") != "$old_size" ]] || (($(stat -c %b -- "$store") * 512 <= old_size)); then
+    die 'interrupted resize fixture did not reserve a tail'
+  fi
+  simulate_tail=yes
+  guest_free=$((40 * gib_kib))
+  native_free=$((reserve_kib + 2 * slot_kib))
+  prepare_store
+  [[ $provisioned_slots == 1 && $(store_capacity) == 1 && $(head -c 15 "$store") == 'control receipt' ]] ||
+    die 'interrupted reservation prevented retry or lost control data'
+  (($(stat -c %b -- "$store") * 512 == $(stat -c %s -- "$store"))) ||
+    die 'retry retained a reservation beyond the new EOF'
 }
 (check_admission)
 echo 'PASS: start, resume and provisioning budget staging only for a stale template without charging guest job blocks twice'

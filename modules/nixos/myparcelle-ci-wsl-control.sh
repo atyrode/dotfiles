@@ -861,6 +861,11 @@ prepare_store() {
     else
       existing=$(store_capacity) || return 1
     fi
+    # A previous resize may have reserved blocks beyond EOF before dying.
+    # Reclaim them under the storage lock before measuring guest capacity.
+    "$storage" reconcile 0 || fail 'could not reconcile unused fixed-store allocation'
+    blocks=$(stat -c '%b' -- "$store") || return 1
+    ((blocks * 512 >= size)) || fail 'fixed store is not fully allocated after reconciliation'
   fi
   # With no jobs.img, the control filesystem must also fit in free space.
   count=$(capacity_slots "$((size / 1024 - control_kib))") || return 1

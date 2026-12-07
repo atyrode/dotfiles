@@ -199,7 +199,13 @@ wsl_ci_endpoints() {
   fi
 }
 
+# Only the outgoing generation can retire its organization registrations.
+wsl_ci_outgoing_needs_drain() {
+  [[ -f "$1/etc/atyrode/wsl-ci-render-v1" ]]
+}
+
 wsl_ci_apply_interlock() {
+  local json="$1"
   if [[ -e "$wsl_ci_enabled" ]]; then
     die "$EX_UNAVAILABLE" 'WSL CI burst is on; run ci-burst off first'$'\n''then apply again, or apply from an interactive terminal, which drains it'
   fi
@@ -210,6 +216,9 @@ wsl_ci_apply_interlock() {
     if [[ -e "$wsl_ci_enabled" ]]; then
       die "$EX_UNAVAILABLE" 'WSL CI burst is on; run ci-burst off first'$'\n''then apply again, or apply from an interactive terminal, which drains it'
     fi
+  fi
+  if wsl_ci_outgoing_needs_drain "$wsl_ci_system" && { [[ "$json" == 1 ]] || ! interactive; }; then
+    die "$EX_UNAVAILABLE" 'apply from the managed WSL console so the active generation can retire its GPU registrations; nothing was applied'
   fi
 }
 
@@ -462,7 +471,7 @@ apply_config_run() {
   local wsl_ci_lease
   if [[ "$dry" == 0 && "$plan" == 0 ]]; then
     wsl_ci_endpoints
-    wsl_ci_apply_interlock
+    wsl_ci_apply_interlock "$json"
   fi
   local git_command=git
   if [[ "$test_hooks" == 1 && -n "${ATYRODE_GIT:-}" ]]; then

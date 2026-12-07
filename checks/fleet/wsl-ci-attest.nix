@@ -26,6 +26,11 @@ let
   ++ images.serviceImages
   ++ pkgs.lib.optional (images.warmImage != null) images.warmImage;
   repositories = pkgs.lib.unique (map (images.repositoryOf pkgs.lib) pinned);
+  coreFilter = pkgs.lib.head (
+    pkgs.lib.splitString " " (
+      pkgs.lib.removePrefix "|" wslConfig.boot.kernel.sysctl."kernel.core_pattern"
+    )
+  );
   autoService = wslConfig.systemd.services."myparcelle-ci-wsl-attest-auto";
   autoPath = wslConfig.systemd.paths."myparcelle-ci-wsl-attest-auto";
   capBytes = wslConfig.services.myparcelle-ci-wsl.bandwidthMbit * 125000;
@@ -157,7 +162,17 @@ pkgs.runCommand "check-wsl-ci-attest"
       ${../../modules/nixos/myparcelle-ci-wsl-hold.sh} ${../../modules/nixos/myparcelle-ci-wsl-engine-stop.py} \
       ${../../modules/nixos/myparcelle-ci-wsl-slots.sh} ${../../modules/nixos/myparcelle-ci-wsl-slot-report.sh} \
       ${../../modules/nixos/myparcelle-ci-wsl-report.sh} ${../../modules/nixos/myparcelle-ci-wsl-auto.sh}
-    bash ${./wsl-ci-apply-test.sh} ${../../pkgs/atyrode/lib/apply.sh}
+    bash ${./wsl-ci-apply-test.sh} ${../../pkgs/atyrode/lib/apply.sh} ${../../pkgs/atyrode/lib/clean.sh}
+
+    # Execute the real core-pattern filter, substituting only its downstream handler.
+    sed 's@^exec /nix/store/[^ ]*/lib/systemd/systemd-coredump .*@exit 42@' ${coreFilter} > core-filter
+    grep -Fx 'exit 42' core-filter
+    for crashing_uid in 941 942 943; do
+      bash core-filter 1 "$crashing_uid"
+    done
+    forwarded=0
+    bash core-filter 1 944 || forwarded=$?
+    test "$forwarded" = 42
     # The plain-words status report and the daily traffic ledger.
     (
       PATH=/nonexistent
@@ -275,11 +290,11 @@ pkgs.runCommand "check-wsl-ci-attest"
     # The skopeo policy admits exactly the repositories of the pinned images,
     # as the verifier normalizes them.
     policy=$(awk -F= '$1 == "export WSL_CI_SKOPEO_POLICY" { print $2 }' "$cli")
-    for image in ${pkgs.lib.escapeShellArgs pinned}; do
-      repository=$(python3 ${../../modules/nixos/myparcelle-ci-wsl-images.py} reference "$image" | cut -d ' ' -f 1)
-      grep -Fq "\"$repository\"" "$policy"
-    done
-    test "$(grep -o '"insecureAcceptAnything"' "$policy" | wc -l)" = ${toString (builtins.length repositories)}
+    expected=${pkgs.lib.escapeShellArg (builtins.toJSON (builtins.sort builtins.lessThan repositories))}
+    jq -e --argjson expected "$expected" '
+      .default == [{type:"reject"}] and (.transports.docker | keys == $expected and
+        all(.[]; . == [{type:"insecureAcceptAnything"}]))
+    ' "$policy" >/dev/null
 
     LAST_SLOT_SECONDS=$((${toString budget.probeSeconds} + 45)) LIFETIME_SECONDS=${toString budget.listenerSeconds} \
       LIFETIME_TEST=${./wsl-ci-canary-lifetime.cs} PRIVATE_FIXTURE=${privateFixture} \

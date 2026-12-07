@@ -243,14 +243,15 @@ let
   };
 
   # Linux ignores RLIMIT_CORE=0 when core_pattern pipes to a userspace
-  # handler. Reject the WSL CI host IDs, the image fetch UID included (it holds
-  # a registry credential in memory), before invoking systemd-coredump.
+  # handler. The engine, fetcher and registrar must not pass memory to it:
+  # the fetcher and registrar handle credentials.
   coreFilter = pkgs.writeShellApplication {
     name = "wsl-ci-core";
     text = ''
       crashing_uid=''${2:-}
       if [[ $crashing_uid =~ ^[0-9]+$ ]] &&
          (( crashing_uid == ${toString uid} || crashing_uid == ${toString fetchUid} ||
+            crashing_uid == ${toString registrarUid} ||
             (crashing_uid >= ${toString subIdStart} && crashing_uid <= ${toString subIdEnd}) )); then
         exit 0
       fi

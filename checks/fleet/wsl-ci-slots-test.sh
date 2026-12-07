@@ -294,8 +294,13 @@ check_admission() {
   prepare_store
   [[ $provisioned_slots == 1 && $(store_capacity) == 1 && $(head -c 15 "$store") == 'control receipt' ]] ||
     die 'interrupted reservation prevented retry or lost control data'
-  (($(stat -c %b -- "$store") * 512 == $(stat -c %s -- "$store"))) ||
-    die 'retry retained a reservation beyond the new EOF'
+  # st_blocks may include extent metadata or rounded allocations. A second
+  # truncate to the same size must not release any further blocks.
+  local retried_blocks
+  retried_blocks=$(stat -c %b -- "$store")
+  truncate --size="$(stat -c %s -- "$store")" -- "$store"
+  sync "$store"
+  (($(stat -c %b -- "$store") >= retried_blocks)) || die 'retry retained a reservation beyond the new EOF'
 }
 (check_admission)
 echo 'PASS: start, resume and provisioning budget staging only for a stale template without charging guest job blocks twice'

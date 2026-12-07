@@ -14,10 +14,7 @@ REPO = "repos/tyrode-dev/myParcelle/actions"
 MAX_GAP = 300
 IDLE_SECONDS = 20 * 60
 COOLDOWN_SECONDS = 15 * 60
-STATUS = re.compile(
-    r"WSL burst (on|off|draining): (\d+) active slots; operator hold=(yes|no); configured slots=(\d+)"
-)
-GPU_CAPACITY = re.compile(r"online idle|online busy|offline idle|offline assigned|stopped and unassigned|not confirmed")
+STATUS = re.compile(r"WSL burst (on|off|draining): (\d+) active slots; operator hold=(yes|no); configured slots=(\d+)")
 WORKFLOW_EVENTS = {"pull_request", "merge_group"}
 ACTIVE_RUNS = {"queued", "in_progress"}
 MAX_SLOTS = 3
@@ -52,35 +49,31 @@ def decide(previous, now, *, pool_on=False, held=False, slots=0, saturated=False
     return state, None
 
 
-def occupancy(document, slots, *, gpu=None):
+def occupancy(document, slots):
     runners = document["runners"]
     if document["total_count"] != len(runners):
         raise ValueError("runner inventory exceeds one page")
     dedicated = {}
     pc = {}
     for runner in runners:
-        if runner["status"] != "online":
+        if runner["status"] != "online" or not any(
+            label["name"] == "ci-shared" for label in runner["labels"]
+        ):
             continue
         name = runner["name"]
-        labels = {label["name"] for label in runner["labels"]}
-        if "ci-shared" in labels:
-            match = re.fullmatch(r"ci-01-([1-4])-\d+", name)
-            group = dedicated
-            if not match:
-                match = re.fullmatch(r"wsl-merge-([1-4])-[\da-f-]+", name)
-                group = pc
-        else:
-            continue
+        match = re.fullmatch(r"ci-01-([1-4])-\d+", name)
+        group = dedicated
+        if not match:
+            match = re.fullmatch(r"wsl-merge-([1-4])-[\da-f-]+", name)
+            group = pc
         if match:
             number = int(match[1])
             busy = runner["busy"]
             if number in group or type(busy) is not bool:
                 raise ValueError("ambiguous runner occupancy")
             group[number] = busy
-    cpu_slots = slots - (gpu is not None)
     return len(dedicated) == 4 and all(dedicated.values()), (
-        slots > 0 and gpu in (None, "online idle", "stopped and unassigned")
-        and pc.keys() == set(range(1, cpu_slots + 1)) and not any(pc.values())
+        slots > 0 and pc.keys() == set(range(1, slots + 1)) and not any(pc.values())
     )
 
 
@@ -221,19 +214,6 @@ def ssh(verb, *, deadline=25):
     return capture(*ssh_command(verb, diagnostics=True), deadline=deadline, env={**os.environ, "LC_ALL": "C"})
 
 
-def ssh_status():
-    result = subprocess.run(
-        ssh_command("status", diagnostics=True), check=True, capture_output=True, text=True,
-        timeout=25, env={**os.environ, "LC_ALL": "C"},
-    )
-    prefix = "GPU capacity: "
-    observations = [line.removeprefix(prefix) for line in (result.stderr or "").splitlines() if line.startswith(prefix)]
-    gpu = None
-    if observations:
-        gpu = observations[0] if len(observations) == 1 and GPU_CAPACITY.fullmatch(observations[0]) else "not confirmed"
-    return result.stdout.strip(), gpu
-
-
 def save(path, boot, state):
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps({**state, "boot": boot}))
@@ -257,7 +237,7 @@ def main():
     sampled = previous.get("sampled_run", 0)
     try:
         try:
-            status, gpu = ssh_status()
+            status = ssh("status")
         except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
             if not _status_unreachable(error):
                 raise
@@ -275,8 +255,8 @@ def main():
             print(f"{status}; decision=status-only (waiting for operator attestation)", flush=True)
             save(path, boot, decide(previous, now, observed=False)[0])
             return 0
-        saturated, idle = occupancy(api("runners?per_page=100"), configured, gpu=gpu)
-        idle = idle and active == configured - (gpu == "stopped and unassigned")
+        saturated, idle = occupancy(api("runners?per_page=100"), configured)
+        idle = idle and active == configured
         queued = False
         catalog = workflow_catalog(Path.home() / "myParcelle")
         if saturated and match[1] == "off" and active == 0 and not held and previous.get("pressure", 0) >= 2:

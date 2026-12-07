@@ -199,31 +199,15 @@ cmd_rollback() {
       die "$EX_UNAVAILABLE" "NixOS rollback requires root; rerun as: sudo atyrode rollback $host (with the same options)"
     [[ -x "$genpath/bin/switch-to-configuration" ]] ||
       die "$EX_DATAERR" "generation $target has no NixOS switch-to-configuration program"
-    # The outgoing GPU controller owns the organization token; the target
-    # CPU-only generation may not be able to reconcile its registrations.
-    local gpu_drained=0
-    if [[ -f "$running/etc/atyrode/wsl-ci-render-v1" && ! -f "$genpath/etc/atyrode/wsl-ci-render-v1" ]]; then
-      run_visible "$running/sw/bin/ci-burst" apply-drain ||
-        die "$EX_UNAVAILABLE" "GPU registrations must be retired from the managed WSL console; nothing was switched"
-      gpu_drained=1
-    fi
     # Resolved rather than run through core's nix_env wrapper: an announced
     # command has to be one an operator can paste back, and a shell function name
     # is not a program.
     local nix_env_command=nix-env
     [[ "$test_hooks" != 1 || -z "${ATYRODE_NIX_ENV:-}" ]] || nix_env_command="$ATYRODE_NIX_ENV"
-    if ! run_visible "$nix_env_command" -p "$profile" --switch-generation "$target"; then
-      if [[ "$gpu_drained" == 1 ]]; then
-        wsl_ci_abort_unchanged "$running" "$running/sw/bin/ci-burst" "$(current_system_link)"
-      fi
+    run_visible "$nix_env_command" -p "$profile" --switch-generation "$target" ||
       die "$EX_SOFTWARE" "could not select NixOS generation $target"
-    fi
-    if ! run_visible "$profile/bin/switch-to-configuration" switch; then
-      if [[ "$gpu_drained" == 1 ]]; then
-        wsl_ci_abort_unchanged "$running" "$running/sw/bin/ci-burst" "$(current_system_link)"
-      fi
+    run_visible "$profile/bin/switch-to-configuration" switch ||
       die "$EX_SOFTWARE" "NixOS rollback activation failed"
-    fi
   else
     [[ -x "$genpath/activate" ]] || die "$EX_DATAERR" "generation $target has no activate script"
     run_visible "$genpath/activate" || die "$EX_SOFTWARE" "rollback activation failed"

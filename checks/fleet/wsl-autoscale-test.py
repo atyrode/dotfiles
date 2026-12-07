@@ -80,20 +80,6 @@ class AutoscalerTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             occupancy({**snapshot, "total_count": len(runners)}, 1)
 
-    def test_isolated_render_occupancy_comes_from_wsl(self):
-        cpu = {"name": "wsl-merge-1-ab12", "busy": False, "labels": [{"name": "ci-shared"}], "status": "online"}
-        render = {"name": "wsl-render-2-ab12", "busy": False, "labels": [{"name": "pc-gpu"}], "status": "online"}
-        cpu_only = {"total_count": 1, "runners": [cpu]}
-        self.assertEqual(occupancy(cpu_only, 2), (False, False))
-        self.assertEqual(occupancy(cpu_only, 2, gpu="online idle"), (False, True))
-        self.assertEqual(occupancy(cpu_only, 2, gpu="stopped and unassigned"), (False, True))
-        snapshot = {"total_count": 2, "runners": [cpu, render]}
-        for observation in ("online busy", "offline assigned", "offline idle", "not confirmed"):
-            with self.subTest(observation=observation):
-                self.assertEqual(occupancy(snapshot, 2, gpu=observation), (False, False))
-        cpu["busy"] = True
-        self.assertEqual(occupancy(cpu_only, 2, gpu="online idle"), (False, False))
-
     def test_trusted_route_and_event_filter(self):
         shared = {"runs-on": ["self-hosted", "ci-shared"], "permissions": {"contents": "read"}}
         host = {"runs-on": ["self-hosted", "ci-01-host"], "permissions": {"issues": "write"}}
@@ -152,9 +138,9 @@ class AutoscalerTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, patch.dict(
             os.environ, {"STATE_DIRECTORY": directory},
         ), patch.dict(main.__globals__, {
-            "ssh": lambda verb: self.fail(f"unarmed SSH command {verb}"),
-            "ssh_status": lambda: (
-                "WSL burst off: 0 active slots; operator hold=no; configured slots=0", None
+            "ssh": lambda verb: (
+                "WSL burst off: 0 active slots; operator hold=no; configured slots=0"
+                if verb == "status" else self.fail(f"unarmed SSH command {verb}")
             ),
             "api": lambda path: self.fail(f"unarmed API call {path}"),
         }):
@@ -245,24 +231,6 @@ class AutoscalerMainTest(unittest.TestCase):
         self.run.return_value = subprocess.CompletedProcess("ssh", 0, stdout="unexpected status")
         self.assertEqual(self.main(), 1)
         self.assertIn("WSL status is unavailable", self.stderr.getvalue())
-
-    def test_idle_organization_gpu_observed_over_ssh_stderr(self):
-        state = json.loads(self.state.read_text())
-        self.state.write_text(json.dumps({**state, "idle_since": 0}))
-        self.run.side_effect = (
-            subprocess.CompletedProcess(
-                "ssh", 0, stdout="WSL burst on: 3 active slots; operator hold=no; configured slots=3\n",
-                stderr="debug1: Connection established.\nGPU capacity: online idle\n",
-            ),
-            subprocess.CompletedProcess("ssh", 0, stdout="WSL burst off\n"),
-        )
-        snapshot = {"total_count": 2, "runners": [
-            {"name": f"wsl-merge-{i}-ab12", "status": "online", "labels": [{"name": "ci-shared"}], "busy": False}
-            for i in (1, 2)
-        ]}
-        with patch.dict(self.main.__globals__, {"api": lambda _path: snapshot, "workflow_catalog": lambda _path: {}}):
-            self.assertEqual(self.main(), 0)
-        self.assertEqual([call.args[0][-1] for call in self.run.call_args_list], ["status", "off"])
 
     def test_failed_on_toggle_is_a_failure_and_starts_cooldown(self):
         self.run.side_effect = (

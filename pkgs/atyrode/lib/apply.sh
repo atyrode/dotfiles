@@ -213,10 +213,6 @@ wsl_ci_apply_interlock() {
   fi
 }
 
-wsl_ci_require_console() {
-  die "$EX_UNAVAILABLE" 'apply from the managed WSL console so the active generation can retire its GPU registrations; nothing was applied'
-}
-
 wsl_ci_abort_unchanged() {
   local before="$1" controller="$2" system_link="$3"
   if [[ "$(readlink -f "$system_link")" == "$before" ]]; then
@@ -467,9 +463,6 @@ apply_config_run() {
   if [[ "$dry" == 0 && "$plan" == 0 ]]; then
     wsl_ci_endpoints
     wsl_ci_apply_interlock
-    if [[ -f "$wsl_ci_system/etc/atyrode/wsl-ci-render-v1" ]] && { [[ "$json" == 1 ]] || ! interactive; }; then
-      wsl_ci_require_console
-    fi
   fi
   local git_command=git
   if [[ "$test_hooks" == 1 && -n "${ATYRODE_GIT:-}" ]]; then

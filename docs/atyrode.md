@@ -113,10 +113,6 @@ attest](hosts.md#wsl-ci-apply-and-attest). Without a terminal it never drains:
 apply refuses while the burst is on and the message says to run `ci-burst off`
 and apply again.
 
-With the PC GPU render slot enabled, apply requires the managed WSL console
-even if the pool is off, so the outgoing generation can retire its runner
-registrations.
-
 Context rendering re-enters the inspected candidate's CLI, never an unrelated
 global profile. These checks prevent accidental disruption through supported
 tools, not raw commands run outside them by an unrestricted account.

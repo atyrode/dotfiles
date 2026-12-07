@@ -2,7 +2,7 @@ import { getAgentDir, prompt } from "@oh-my-pi/pi-utils";
 import { createHash } from "node:crypto";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 
 const canonicalUrl = "@canonicalUrl@";
 const observerGit = "@observerGit@";
@@ -11,7 +11,7 @@ const maxAgeMs = Number("@maxAgeSeconds@") * 1000;
 const observedRef = "refs/heads/main";
 const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const verifyUpstream = `Before working, verify canonical main with \`git ls-remote --exit-code ${canonicalUrl} refs/heads/main\`, then read \`GIT_NO_LAZY_FETCH=1 git --no-replace-objects show <verified-commit>:AGENTS.md\`. If objects are missing, fetch and read in an independent clone. Stop if you cannot verify the rules.`;
-const freshWorktree = "From a repository with the verified commit, use `git worktree add -b <branch> <new-path> <verified-commit>`; leave the launch checkout alone.";
+const freshCheckout = "From a repository outside the ovnfs mount with the verified commit, use `ovnfs new --rev <verified-commit>` when ovnfs is available; otherwise use `git worktree add -b <branch> <new-path> <verified-commit>`. Leave the launch checkout alone.";
 const customType = "myparcelle-freshness";
 const stateReasons = {
   "checkout-missing": "the launch checkout is missing or unreadable",
@@ -122,14 +122,25 @@ export default function myParcelleRules(pi) {
       if (!root) return;
     }
 
-    const identity = await stat(common, { bigint: true }).catch(() => undefined);
+    // ovnfs records the source's physical path in the checkout's private Git
+    // config. Bind the receipt to that Git common directory, not the private one.
+    const source = await git("config", "--local", "--get", "ovnfs.source");
+    const sourcePath = source.code === 0 ? source.stdout.slice(0, -1) : undefined;
+    const sourceRoot = sourcePath && isAbsolute(sourcePath)
+      ? await realpath(sourcePath).catch(() => undefined) : undefined;
+    const sourceRepo = sourceRoot && await locate("-C", sourceRoot);
+    const observedCommon = source.code === 1 ? common
+      : sourceRepo?.[0] === sourceRoot ? sourceRepo?.[1] : undefined;
+    const identity = observedCommon && await stat(observedCommon, { bigint: true }).catch(() => undefined);
     const id = identity && `${identity.dev}:${identity.ino}`;
     const runtime = process.env.XDG_RUNTIME_DIR;
     const statePath = runtime && join(runtime, observationDir, "freshness.json");
     const state = await readState(statePath);
     const isLaunch = root === launchRoot;
     const remote = await git("remote", "get-url", "--all", "origin");
-    if (remote.code !== 0 || remote.stdout !== `${canonicalUrl}\n`) {
+    const sourceRemote = sourceRepo && await git("-C", sourceRoot, "remote", "get-url", "--all", "origin");
+    if (remote.code !== 0 || remote.stdout !== `${canonicalUrl}\n`
+      || (sourceRemote && (sourceRemote.code !== 0 || sourceRemote.stdout !== `${canonicalUrl}\n`))) {
       // An origin rename affects every linked worktree. Only an exact launch
       // top-level or a previously observed common directory establishes scope.
       if (isLaunch || (id && (id === repositoryId(state)
@@ -137,7 +148,7 @@ export default function myParcelleRules(pi) {
         return unknown(stateReasons["origin-mismatch"]);
       }
       const launch = launchRoot && await locate("-C", launchRoot);
-      if (launch?.[0] === launchRoot && launch?.[1] === common) {
+      if (launch?.[0] === launchRoot && launch?.[1] === observedCommon) {
         return unknown(stateReasons["origin-mismatch"]);
       }
       return;
@@ -184,12 +195,12 @@ export default function myParcelleRules(pi) {
       }
     }
     if (loaded !== expected) {
-      return `The loaded myParcelle repository rules differ from the last observed upstream rules. ${verifyUpstream} Follow the verified rules. Tell the operator in your first reply. ${freshWorktree}`;
+      return `The loaded myParcelle repository rules differ from the last observed upstream rules. ${verifyUpstream} Follow the verified rules. Tell the operator in your first reply. ${freshCheckout}`;
     }
     if (!isLaunch) return;
     const { behind } = observation;
     if (behind > 0) {
-      return `myParcelle launch folder is ${behind} ${behind === 1 ? "commit" : "commits"} behind main; the rules match. Do not read or run files from this folder as current. ${verifyUpstream} ${freshWorktree}`;
+      return `myParcelle launch folder is ${behind} ${behind === 1 ? "commit" : "commits"} behind main; the rules match. Do not read or run files from this folder as current. ${verifyUpstream} ${freshCheckout}`;
     }
   }
 

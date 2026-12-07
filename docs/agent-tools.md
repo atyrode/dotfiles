@@ -52,12 +52,18 @@ checkouts with private Git state. When OMP finds `ovnfs` on `PATH`, it
 directs agents to use ovnfs instead of Git worktrees and gives isolated
 subagents their own checkouts.
 
-Dotfiles pins ovnfs and deploys its upstream skill on dev-01, wsl, and
-macbook. Home Manager sets `git_hooks: true` in `~/.o2/ovnfs.yml` so Git
-commands run inside checkouts use the repository's hooks. Checkouts appear
-under `~/checkouts` using FUSE on NixOS and NFS on macOS. Tern owns the
-ovnfs installation on native Windows; dotfiles manages only the Linux side
-of WSL. Update the Nix pin, not the managed binary with `ovnfs update`.
+Dotfiles pins ovnfs and deploys a reviewed adaptation of its upstream skill
+on dev-01, wsl, and macbook. Home Manager sets `git_hooks: true` in
+`~/.o2/ovnfs.yml` so Git commands run inside checkouts use the repository's hooks.
+Checkouts appear under `~/checkouts` using FUSE on NixOS and NFS on macOS.
+Tern owns the ovnfs installation on native Windows; dotfiles manages only
+the Linux side of WSL. Update the Nix pin, not the managed binary with
+`ovnfs update`.
+
+On dev-01, start a fresh login after activation so it gets the `ovnfs` group
+before the first mount. WSL's `wsl-tern-daemon` survives activation, so its
+panes keep the old groups until the service is restarted. Schedule that
+restart separately to avoid interrupting active panes.
 
 ## Instruction architecture
 
@@ -239,13 +245,16 @@ interrupted check left it readable.
 OMP checks the loaded prompt before the first model request of each run,
 including on typed or bare continuation of a saved session. A mismatch tells
 the agent to verify and follow upstream, report it in its first reply and use
-a fresh worktree. Missing, invalid, overdue or unmatched observations, and
-prompt layouts whose document boundaries cannot be verified, give an unknown
-verdict instead. No diagnostic is added to a healthy request.
+a fresh ovnfs checkout (or Git worktree when ovnfs is unavailable). Missing,
+invalid, overdue or unmatched observations, and prompt layouts whose document
+boundaries cannot be verified, give an unknown verdict instead. No diagnostic
+is added to a healthy request.
 
-Linked worktrees share the observation, not the launch folder’s behind notice.
-Independent clones must verify upstream themselves. Personal policy still
-applies when OMP does not load the extension.
+Linked worktrees and ovnfs checkouts from the observed repository share the
+observation, not the launch folder’s behind notice. For ovnfs the extension
+verifies the source repository, not the checkout's private Git directory.
+Independent clones and their checkouts must verify upstream themselves.
+Personal policy still applies when OMP does not load the extension.
 
 ## Instruction authoring and distribution
 
@@ -703,7 +712,7 @@ instead of leaving a stale list.
 | [`ts-react-dead-code-sweep`](../modules/home/agents/skills/ts-react-dead-code-sweep/SKILL.md) | generic | repository-authored |
 | [`tui-visual-verification`](../modules/home/agents/skills/tui-visual-verification/SKILL.md) | generic | repository-authored |
 | [`update-check`](../modules/home/agents/skills/update-check/SKILL.md) | generic | repository-authored |
-| [`ovnfs`](https://github.com/stencil-hq/ovnfs/tree/main/skills/ovnfs) | generic, fixed agent hosts | from the pinned MIT-licensed ovnfs source |
+| [`ovnfs`](../modules/home/ovnfs/skill/SKILL.md) | generic, fixed agent hosts | adapted from the upstream MIT-licensed skill |
 
 `ts-react-dead-code-sweep` has no surface in this repository — it is a
 cross-project skill, deployed to the global `~/.agents/skills` so it is
@@ -749,7 +758,9 @@ pin. Bumps consume upstream `can1357/oh-my-pi` releases directly; there is no
 fork. `ci/update-pins.sh agy` refreshes `pkgs/agy/default.nix` from the
 official Antigravity CLI release manifests.
 `ci/update-pins.sh ovnfs` refreshes its release and both the source archive
-and Go dependency hashes.
+and Go dependency hashes. It does not update the installed skill. Review
+changes to the upstream skill separately, and keep the local branch-and-PR
+workflow and source-write restrictions when adopting them.
 
 Claude Code uses the locked nixpkgs installer and wrapper with a
 [repository-owned release manifest](../lib/packages.nix). For a targeted bump,

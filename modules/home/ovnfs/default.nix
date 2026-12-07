@@ -1,7 +1,7 @@
 { pkgs, ... }:
 
 let
-  skill = "${pkgs.ovnfs.src}/skills/ovnfs";
+  skill = ./skill;
 in
 {
   home.packages = [ pkgs.ovnfs ];

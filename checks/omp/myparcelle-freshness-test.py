@@ -223,7 +223,7 @@ export default (pi) => {
             and watchdog.read_text() == "local untracked file\n",
             "the observer changed human refs, objects, index or working files")
     verify = ("git ls-remote --exit-code", "GIT_NO_LAZY_FETCH=1 git --no-replace-objects show", "first reply")
-    stale = ("loaded myParcelle repository rules differ", "git worktree add -b", *verify)
+    stale = ("loaded myParcelle repository rules differ", "ovnfs new --rev", *verify)
     warning(*stale)
     # Both entered paths must reach the first provider call with the warning;
     # an unanswered leaf tests native agent.continue(), not a synthetic prompt.
@@ -252,6 +252,18 @@ export default (pi) => {
     older = home / "older-worktree"
     git(primary, "worktree", "add", "-q", "--detach", str(older), old)
     warning(cwd=healthy)
+
+    # ovnfs checkouts have a private Git directory and local source metadata.
+    checkout = home / "ovnfs-checkout"
+    git(upstream, "clone", "-q", "--separate-git-dir", str(home / "ovnfs-git"),
+        str(upstream), str(checkout))
+    git(checkout, "config", "--local", "ovnfs.checkout", "freshness-fixture")
+    git(checkout, "config", "--local", "ovnfs.source", str(repository))
+    git(checkout, "checkout", "-q", "--detach", old)
+    warning(*stale, cwd=checkout, loaded="old", forbidden=("launch folder is",))
+    put(checkout / "AGENTS.md", changed)
+    warning(cwd=checkout, loaded="current")
+
     # A failed rename can leave the previous success readable without making
     # it authoritative. Exercise both the service failure and provider.
     previous_receipt = state.read_bytes()
@@ -356,6 +368,9 @@ export default (pi) => {
     replacement = fixture / "independent"
     git(upstream, "clone", "-q", str(upstream), str(replacement))
     warning("recorded result belongs to another clone", *verify, cwd=replacement)
+    git(checkout, "config", "--local", "ovnfs.source", str(replacement))
+    warning("recorded result belongs to another clone", *verify, cwd=checkout, loaded="current")
+    git(checkout, "config", "--local", "ovnfs.source", str(repository))
     original_launch = fixture / "original-launch"
     repository.rename(original_launch)
     replacement.rename(repository)
@@ -383,6 +398,7 @@ export default (pi) => {
     git(repository, "remote", "rename", "origin", "old-origin")
     fetch(reason="origin-mismatch")
     warning("freshness is unknown", "origin is not the canonical repository", cwd=healthy)
+    warning("freshness is unknown", "origin is not the canonical repository", cwd=checkout)
     launch.unlink()
     fetch(reason="checkout-missing")
     warning("freshness is unknown", "origin is not the canonical repository", cwd=healthy)

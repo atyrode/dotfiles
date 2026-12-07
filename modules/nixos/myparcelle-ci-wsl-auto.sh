@@ -132,12 +132,6 @@ apply_drain() {
     printf 'WSL CI: the pool is off; nothing to drain\n'
   else
     drain_for_apply "$seq"
-    seq=$((seq + 1))
-  fi
-  if [[ -n ${WSL_CI_GPU_IMAGE:-} ]]; then
-    if [[ $pool_off == yes ]]; then exclude_activation; fi
-    reconcile_gpu_before_apply "$seq"
-    exec 7<&-
   fi
 }
 

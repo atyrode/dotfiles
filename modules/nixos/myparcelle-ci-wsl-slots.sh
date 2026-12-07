@@ -4,13 +4,7 @@
 # shellcheck disable=SC2154 # Globals are assigned by the controller.
 
 slot_unit() { printf '%s-slot@%s.service' "$prefix" "$1"; }
-engine_unit() {
-  if [[ -f $runtime/gpu-engine-$1 ]]; then
-    printf '%s-engine-gpu@%s.service' "$prefix" "$1"
-  else
-    printf '%s-engine@%s.service' "$prefix" "$1"
-  fi
-}
+engine_unit() { printf '%s-engine@%s.service' "$prefix" "$1"; }
 slice_unit() { printf '%s-slice@%s.service' "$prefix" "$1"; }
 stop_engine() { systemctl stop "$(engine_unit "$1")" "$(slice_unit "$1")"; }
 
@@ -54,7 +48,6 @@ storage_clean() {
 finish_engine_stop() {
   local slot=$1 rc=0
   engine_teardown "$slot" || fail "slot $slot teardown unconfirmed; retry off"
-  if [[ -f $runtime/gpu-engine-$slot ]]; then clear_gpu_slot "$slot" || fail "could not clear GPU slot $slot; retry off"; fi
   storage_clean "$slot" || rc=$?
   case $rc in
     0) return 0 ;;
@@ -118,7 +111,7 @@ as_fetcher() {
 # Clan var myparcelle-ci-ghcr-read; root turns it into a containers auth file in
 # the fetch share (0600, the fetch UID's own directory, removed with the share
 # after the fetch). The token is never an argument, an environment value or output.
-credential_help='provide the existing WSL classic GitHub token with ONLY read:packages for the pinned private warm and render images (see docs/hosts.md, Warm set credential)'
+credential_help='create a classic GitHub token with ONLY read:packages (it must be able to read ghcr.io/tyrode-dev/myparcelle-ci-warm), then on the operator device run: clan vars generate wsl --generator myparcelle-ci-ghcr-read --regenerate, publish the encrypted var, apply, and run: sudo ci-burst warm (docs/hosts.md, Warm set credential)'
 
 # The credential is never addressable by path while skopeo runs. Root writes the
 # auth file into a root-only (0700) directory of this fetch (a.<pid>.<random>, on
@@ -148,7 +141,7 @@ remove_dead_auth_dirs() {
 open_credential() {
   local registry=${1%%/*} file
   if [[ -z ${WSL_CI_REGISTRY_TOKEN_FILE:-} || ! -s $WSL_CI_REGISTRY_TOKEN_FILE ]]; then
-    printf 'ci-burst: this pinned image needs a read-only registry credential and none is installed: %s\n' "$credential_help" >&2
+    printf 'ci-burst: the private warm image needs a read-only registry credential and none is installed: %s\n' "$credential_help" >&2
     return 1
   fi
   install -d -m 0700 "$auth_parent"
@@ -183,9 +176,6 @@ fetch_attempt() {
     return 1
   }
   platform=$(python3 "$WSL_CI_IMAGES" platform "$work/top" "$pin") || return 2
-  # Preserve the pin as the policy identity when a render index selects its
-  # amd64 instance. The archive verifier still checks that instance's digest.
-  if [[ $repository@$pin == "${WSL_CI_GPU_IMAGE:-}" ]]; then platform=$pin; fi
   # One layer at a time keeps the one-time fetch to a single connection;
   # the host bandwidth guard bounds its rate.
   as_fetcher "$share" timeout --foreground -k 30s 20m skopeo --policy "$WSL_CI_SKOPEO_POLICY" copy --quiet "${copy_auth[@]}" \
@@ -214,8 +204,7 @@ fetch_image_body() {
   remove_dead_auth_dirs
   work=$(mktemp -d "${archive_root:-$images_root}/.fetch.XXXXXX")
   share=$(fetch_share)
-  if [[ (-n ${WSL_CI_AUTH_REPOSITORY:-} && $repository == "$WSL_CI_AUTH_REPOSITORY") ||
-    (-n ${WSL_CI_GPU_IMAGE:-} && $reference == "$WSL_CI_GPU_IMAGE") ]]; then
+  if [[ -n ${WSL_CI_AUTH_REPOSITORY:-} && $repository == "$WSL_CI_AUTH_REPOSITORY" ]]; then
     open_credential "$repository" || {
       rm -rf -- "$work" "$share"
       exit 1
@@ -278,7 +267,6 @@ ensure_images() {
   exec {lock}>"$images_root/.lock"
   flock "$lock"
   keep=" ${runner_image#*@sha256:} ${dind_image#*@sha256:} "
-  if [[ -n ${WSL_CI_GPU_IMAGE:-} ]]; then keep+="${WSL_CI_GPU_IMAGE#*@sha256:} "; fi
   for entry in "$images_root"/* "$images_root"/.fetch.*; do
     [[ -e $entry ]] || continue
     name=${entry##*/}
@@ -308,15 +296,6 @@ ensure_images() {
     fi
     if [[ $entry == "$runner_image" ]]; then runner_image_identity=$identity; else dind_image_identity=$identity; fi
   done
-  # A broken optional image must not invalidate the CPU pool's attestation.
-  if [[ $mode == fetch && -n ${WSL_CI_GPU_IMAGE:-} ]]; then
-    entry=$WSL_CI_GPU_IMAGE
-    archive=$(image_archive "${entry#*@}")
-    if ! python3 "$WSL_CI_IMAGES" verify "$archive" "${entry#*@}" >/dev/null 2>&1; then
-      rm -rf -- "$archive"
-      (fetch_image "$entry") || stamp "GPU attestation: image fetch failed; GPU slot will not register"
-    fi
-  fi
   flock -u "$lock"
   exec {lock}>&-
 }
@@ -369,13 +348,6 @@ start_engine() {
         dind_id=$(inspect_image "$dind_image_identity" slot_docker "$slot")
       fi
       outer_ids=("$runner_id" "$dind_id")
-      if [[ -f $runtime/gpu-engine-$slot ]]; then
-        local pin=${WSL_CI_GPU_IMAGE#*@} identity
-        identity=$(python3 "$WSL_CI_IMAGES" verify "$(image_archive "$pin")" "$pin") ||
-          exit "$images_unusable_status"
-        gpu_id=$(load_image "$pin" "$identity" slot_docker "$slot")
-        outer_ids+=("$gpu_id")
-      fi
       warm_bun_cache=no
       if [[ $slot != template && -n ${WSL_CI_WARM_IMAGE:-} && -n ${warm_identity[$WSL_CI_WARM_IMAGE]:-} ]]; then
         warm_id=$(inspect_image "${warm_identity[$WSL_CI_WARM_IMAGE]}" slot_docker "$slot")
@@ -648,225 +620,6 @@ warm_load() {
       stamp "WARM: slot $slot has $name"
     fi
   done
-}
-
-# Stage only vetted files as readable Linux regular files. Rootless Docker
-# must not depend on Windows metadata or on nested binds carrying over from
-# the host into systemd's chroot. Preserve loader paths without live symlinks.
-prepare_gpu_libraries() (
-  local slot=$1 stage_host=$2 source target path name size available fd extra actual
-  local root=$runtime/gpu-libs temp=$runtime/gpu-libs.pending-$slot driver=no bytes=0 estimate=0
-  local limit=$((768 * 1024 * 1024)) reserve=$((64 * 1024 * 1024))
-  local -a sources=()
-  local -A sizes=() aliases=()
-  # A killed stager leaves a discoverable slot-owned tree; reclaim it before checking headroom.
-  rm -rf -- "$temp" || return 1
-  while IFS= read -r name; do
-    sources+=("$stage_host/lib/$name")
-  done <"$WSL_CI_GPU_LIBRARIES"
-  for path in "$stage_host"/{lib,drivers/nv*.inf_amd64_*}/{libnvwgf2umx,libnvidia-gpucomp}.so; do
-    if [[ -f $path ]]; then
-      sources+=("$path")
-      if [[ ${path##*/} == libnvwgf2umx.so ]]; then driver=yes; fi
-    fi
-  done
-  [[ $driver == yes && ! -e $root ]] || return 1
-  # Resolve and size unique files before allocating memory on /run.
-  for source in "${sources[@]}"; do
-    if ! target=$(realpath -e -- "$source" 2>/dev/null) ||
-      [[ ! -s $target || ! -f $target || $target != "$stage_host"/@(lib|drivers)/* ]]; then
-      stamp "GPU attestation: cannot resolve vetted library ${source##*/} inside the WSL driver tree"
-      return 1
-    fi
-    aliases[$source]=$target
-    if [[ ! -v 'sizes[$target]' ]]; then
-      size=$(stat -Lc '%s' -- "$target") || return 1
-      if ((size > limit - estimate)); then
-        stamp "GPU attestation: WSL graphics staging exceeds the $limit-byte limit"
-        return 1
-      fi
-      sizes[$target]=$size
-      estimate=$((estimate + size))
-    fi
-  done
-  read -r available < <(df -B1 --output=avail -- "$runtime" | tail -n 1) || return 1
-  if [[ ! $available =~ ^[0-9]+$ ]] || ((available < estimate + reserve)); then
-    stamp 'GPU attestation: insufficient /run headroom for WSL graphics staging'
-    return 1
-  fi
-
-  trap '[[ -z $temp ]] || rm -rf -- "$temp"' EXIT
-  trap 'exit 129' HUP
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
-  mkdir -m 0700 -- "$temp" || return 1
-  for target in "${!sizes[@]}"; do
-    path=$temp/${target#"$stage_host"/}
-    size=${sizes[$target]}
-    install -d -m 0755 "${path%/*}" || return 1
-    # A Windows admin or driver update can replace a vetted file before open; the staged result still must pass the probe.
-    exec {fd}<"$target" || return 1
-    [[ $(readlink -e -- "/proc/self/fd/$fd") == "$target" ]] || return 1
-    if ! dd iflag=count_bytes,fullblock bs=1M count="$size" status=none <&"$fd" >"$path" ||
-      ! extra=$(head -c 1 <&"$fd" | wc -c) ||
-      ! actual=$(stat -c '%s' -- "$path"); then
-      return 1
-    fi
-    exec {fd}<&-
-    if ((actual != size || extra != 0)); then
-      stamp "GPU attestation: WSL graphics library size changed while staging ${target##*/}"
-      return 1
-    fi
-    chmod 0444 -- "$path" || return 1
-    bytes=$((bytes + actual))
-  done
-  for source in "${!aliases[@]}"; do
-    target=${aliases[$source]}
-    [[ $source != "$target" ]] || continue
-    path=$temp/${source#"$stage_host"/}
-    install -d -m 0755 "${path%/*}" &&
-      ln -- "$temp/${target#"$stage_host"/}" "$path" || return 1
-  done
-  chmod 0755 -- "$temp" &&
-    mv -T --no-clobber -- "$temp" "$root" &&
-    [[ ! -e $temp ]] || return 1
-  temp=''
-  stamp "GPU attestation: staged $bytes bytes of WSL driver libraries"
-)
-
-clear_gpu_slot() {
-  local slot=$1 root=$runtime/gpu-libs
-  if mountpoint --quiet "$root"; then umount --recursive "$root" || return 1; fi
-  rm -rf -- "$root" "$runtime/gpu-libs.pending-$slot" || return 1
-  rm -f -- "$runtime/gpu-engine-$slot" "$runtime/gpu-proof-$slot"
-}
-
-gpu_driver_files() {
-  find "$runtime/gpu-libs" -type f -printf '/usr/lib/wsl/%P\n'
-}
-
-# PID 1 starts as the job UID and waits without credentials. Only the host
-# can supply JIT, over stdin, after the probe in this same container passes.
-start_gpu_runner() {
-  local slot=$1 container file
-  shift
-  local -a mounts=()
-  for file; do mounts+=(--mount "type=bind,src=$file,dst=$file,readonly"); done
-  # shellcheck disable=SC2016 # Expanded inside the runner container.
-  container=$(slot_docker "$slot" create --name runner --user 1001:1001 \
-    --cap-drop ALL --security-opt no-new-privileges --security-opt "seccomp=$WSL_CI_GPU_SECCOMP" \
-    --mount type=bind,src=/dev/dxg,dst=/dev/dxg,readonly \
-    --mount "type=bind,src=$WSL_CI_GPU_PROBE,dst=/run/pc-gpu-attest,readonly" \
-    --mount "type=bind,src=$WSL_CI_GPU_DIAGNOSTICS,dst=/run/pc-gpu-diagnostics,readonly" \
-    --mount "type=bind,src=$WSL_CI_GPU_LIBRARIES,dst=/run/pc-gpu-required-libs,readonly" \
-    "${mounts[@]}" --env MYPARCELLE_RENDER_GPU=1 --env GATE_CORES=3 \
-    --entrypoint /bin/bash --pull never "$gpu_id" -ec '
-      umask 077
-      mkfifo /tmp/pc-gpu-jit
-      IFS= read -r ACTIONS_RUNNER_INPUT_JITCONFIG </tmp/pc-gpu-jit
-      rm /tmp/pc-gpu-jit
-      export ACTIONS_RUNNER_INPUT_JITCONFIG
-      exec /home/runner/run.sh
-    ' 2>/dev/null) || {
-    stamp 'GPU attestation: container creation failed before JIT; GPU slot left offline'
-    return 1
-  }
-  [[ $container =~ ^[a-f0-9]{64}$ ]] || {
-    stamp 'GPU attestation: Docker returned an invalid container ID before JIT; GPU slot left offline'
-    return 1
-  }
-  if ! slot_docker "$slot" start "$container" >/dev/null 2>&1; then
-    stamp 'GPU attestation: container start failed before JIT; GPU slot left offline'
-    return 1
-  fi
-  printf '%s\n' "$container"
-}
-
-probe_gpu_runner() {
-  local slot=$1 container=$2 report status=0 code reason name payload header chromium_status LC_ALL=C
-  shift 2
-  # Trust no raw Docker stderr. Bound stdout while allowing the Chromium
-  # failure protocol (status, at most 39 x 213 bytes, and the reason).
-  # Bash drops NUL and trailing newlines in substitutions. Preserve invalid
-  # bytes as invalid, remove only the record newline, and don't normalize a
-  # renderer report into something the admission check would accept.
-  report=$(
-    capture_status=0
-    slot_docker "$slot" exec "$container" /bin/bash /run/pc-gpu-attest "$@" 2>/dev/null |
-      head -c 8704 | LC_ALL=C tr '\000' '\001' || capture_status=$?
-    printf '.'
-    exit "$capture_status"
-  ) || status=$?
-  report=${report%.}
-  report=${report%$'\n'}
-  if ((status == 0)) && [[ ${#report} -le 512 && $report =~ ^[[:print:]]+$ ]]; then
-    printf '%s\n' "$report"
-    return 0
-  fi
-  if ((status == 78)); then
-    code=${report##*$'\n'}
-    case $code in
-      GPU_PROBE_REASON=dxg-access) reason='job user could not access /dev/dxg' ;;
-      GPU_PROBE_REASON=library:*)
-        name=${code#GPU_PROBE_REASON=library:}
-        if [[ $name =~ ^lib[a-z0-9]+\.so$ ]] && grep -Fxq -- "$name" "$WSL_CI_GPU_LIBRARIES"; then
-          reason="required WSL library $name is missing, empty, or unreadable"
-        else
-          reason='invalid GPU probe failure report'
-        fi
-        ;;
-      GPU_PROBE_REASON=library-list) reason='required WSL library manifest is missing or unreadable' ;;
-      GPU_PROBE_REASON=unexpected-host-surface | GPU_PROBE_REASON=unexpected-mounts) reason='unexpected host filesystem or device exposure' ;;
-      GPU_PROBE_REASON=unexpected-environment) reason='unexpected credentials or Windows interop environment' ;;
-      GPU_PROBE_REASON=missing-chromium) reason='expected one pinned Playwright Chromium' ;;
-      GPU_PROBE_REASON=chromium-timeout) reason='sandboxed Chromium timed out' ;;
-      GPU_PROBE_REASON=chromium-sandbox) reason='Chromium sandbox or namespace setup failed' ;;
-      GPU_PROBE_REASON=graphics-driver) reason='Vulkan or D3D12 driver load failed' ;;
-      GPU_PROBE_REASON=chromium-exit) reason='Chromium exited without diagnostics identifying the cause' ;;
-      GPU_PROBE_REASON=missing-webgl) reason='Chromium did not report WebGL2 diagnostics' ;;
-      GPU_PROBE_REASON=software-renderer) reason='Chromium selected software rendering' ;;
-      GPU_PROBE_REASON=wrong-renderer) reason='Chromium did not select the RTX 3090 D3D12 renderer' ;;
-      *) reason='invalid GPU probe failure report' ;;
-    esac
-  elif ((status == 124)); then
-    reason='Docker exec timed out while running the GPU probe'
-  elif ((status == 0)); then
-    reason='invalid GPU probe renderer report'
-  else
-    reason='Docker exec or GPU probe failed before reporting a renderer'
-  fi
-  stamp "GPU attestation: $reason; GPU slot left offline"
-  if ((status == 78)) && [[ $report == *$'\n'* ]]; then
-    case $code in
-      GPU_PROBE_REASON=chromium-timeout | GPU_PROBE_REASON=chromium-sandbox | GPU_PROBE_REASON=chromium-exit | GPU_PROBE_REASON=graphics-driver | GPU_PROBE_REASON=dxg-access)
-        payload=${report%$'\n'*}
-        header=${payload%%$'\n'*}
-        if [[ $header =~ ^GPU_CHROMIUM_STATUS=([1-9][0-9]{0,2})$ ]] && ((BASH_REMATCH[1] <= 255)); then
-          chromium_status=${BASH_REMATCH[1]}
-          printf 'GPU attestation: chromium: exit status %d' "$chromium_status" >&2
-          if ((chromium_status == 124)); then
-            printf ' (timeout)' >&2
-          elif ((chromium_status > 128 && chromium_status <= 192)); then
-            printf ' (signal-style status: %d)' "$((chromium_status - 128))" >&2
-          fi
-          printf '\n' >&2
-          if [[ $payload == *$'\n'* ]]; then
-            # The journal boundary never relies on container-side redaction.
-            # shellcheck source=modules/nixos/myparcelle-ci-wsl-chromium-diagnostics.sh
-            source "$WSL_CI_GPU_DIAGNOSTICS"
-            redact_chromium_stderr <<<"${payload#*$'\n'}" |
-              sed 's/^/GPU attestation: chromium: /' >&2
-          fi
-        fi
-        ;;
-    esac
-  fi
-  return 1
-}
-
-admit_gpu_runner() {
-  # shellcheck disable=SC2016 # Expanded inside the runner container.
-  slot_docker "$1" exec -i "$2" /bin/bash -ec 'cat >/tmp/pc-gpu-jit'
 }
 
 # Usage: start_runner SLOT ENTRYPOINT [ARG...]: create the runner container,

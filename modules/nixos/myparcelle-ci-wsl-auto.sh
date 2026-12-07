@@ -414,7 +414,12 @@ auto_attest() {
       "$WSL_CI_ATTEST" --auto 2>&1 | TZ=UTC awk '{ print strftime("%Y-%m-%dT%H:%M:%SZ"), $0; fflush() }' >>"$log" || status=$?
   fi
   if ((status == 0)) &&
-    verdict=$(sed -nE 's/^.* OK: ([1-4] WSL slots? attested); burst remains OFF\.$/\1/p' "$log") &&
+    verdict=$(awk '/^[^ ]+ OK: [1-4] WSL slots? attested; burst remains OFF\.$/ {
+      sub(/^[^ ]+ OK: /, "")
+      sub(/; burst remains OFF\.$/, "")
+      print
+      exit
+    }' "$log") &&
     [[ -n $verdict ]]; then
     line="attest: PASS at $(utc_now) for $generation; $verdict"
     if [[ -f $hold && -n $operator_hold && $(hold_id "$hold") == "$operator_hold" ]]; then

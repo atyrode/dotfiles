@@ -367,24 +367,24 @@ shares the [operator alerts](#operator-alerts) credential with `dev-01`.
 It does not receive the operator's agent broker, archive, custody, Git
 identity or fleet overlay secrets. It is reached at its public name over SSH.
 [`modules/nixos/myparcelle-ci-ci-01.nix`](../modules/nixos/myparcelle-ci-ci-01.nix)
-declares four identically sized ephemeral runners under a local
-`myparcelle-ci` account with a rootless Docker engine. Slots 1–4 all carry
-`ci-01`, `ci-01-heavy`, `ci-01-small`, `ci-shared`, and `ci-01-host`.
-Slots 1 and 2 also carry `ci-compare`, as does WSL; eligibility depends on
-the labels the application workflow requests. These are declarations, not
-evidence of online capacity or the application's merge policy.
-Each of the four engines is capped at 2.5 GiB. CPU is shared by cgroup
-weight under the account's 11-core quota, not pinned per slot.
+declares four ephemeral runners under a local `myparcelle-ci` account with a
+rootless Docker engine. Slots 1–4 all carry `ci-01`, `ci-01-heavy`,
+`ci-01-small`, `ci-shared`, and `ci-01-host`. Slots 1 and 2 also carry
+`ci-compare`, as does WSL. Slot 4 carries `ci-01-production-image` and has a
+6 GiB engine for the release qualification's image build; engines on slots
+1–3 are capped at 2.5 GiB. These declarations do not establish online capacity
+or the application's merge policy. CPU is shared by cgroup weight under the
+account's 11-core quota, not pinned per slot.
 Every slot's unit sets `restartIfChanged = false`: `atyrode apply ci-01`
 updates the unit files without restarting a running job, and each slot mints its new labels, runner image and limits at its
-next one-job restart; verify with the runner list of `tyrode-dev/myParcelle` (for a label change, both slots list `ci-compare`
-after their next job). An idle slot keeps its old registration until it takes a job; to force it, restart one slot at a time
-in a quiet or drained window, after confirming it is online and idle with no eligible work queued, and verify its fresh
-runner shows the change before the next.
+next one-job restart. Verify the fresh registration and labels in the runner
+list of `tyrode-dev/myParcelle`. An idle slot keeps its old registration until
+it takes a job; to force turnover, restart one slot at a time in a drained
+window after confirming it is online and idle with no eligible work queued.
 Each runner gets `GATE_CORES=3` so four concurrent jobs size their workers for the
 12 vCPUs together, not 12 each. Runner containers have no memory limit of their own
 (the application under test reads its cgroup limit and refuses heavy work near it);
-the account's 29 GiB slice bounds them together (four browser jobs are about 23 GiB).
+the account's 29 GiB slice bounds them together.
 The fifth runner (slot 5) registers with `ci-01-light` and `ci-01-host`.
 It has no engine and is capped at 0.5 CPU and 1 GiB. Workflows select it
 with `ci-01-light` so small jobs need not wait for the other slots.

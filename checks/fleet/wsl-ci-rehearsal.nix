@@ -45,7 +45,8 @@ let
   windows6 = "fe80::2";
   storeDir = "/var/lib/myparcelle-ci-wsl";
   gib = 1024 * 1024 * 1024;
-  slotBytes = 16 * gib;
+  storageBudget = import ../../modules/nixos/myparcelle-ci-wsl-storage-budget.nix;
+  slotBytes = storageBudget.slotGiB * gib;
   controlBytes = 64 * 1024 * 1024;
   engineUid = 941;
   fetchUid = 942;
@@ -223,11 +224,11 @@ pkgs.testers.runNixOSTest {
           # dev-01's earlyoom kills the largest process; hand freed guest
           # pages back so qemu's RSS tracks the guest's real use.
           qemu.options = [ "-device virtio-balloon-pci,free-page-reporting=on" ];
-          # Three 16 GiB COW extents, a sealed origin and its replacement
-          # must fit above the disk reserve. Only written qcow2 blocks cost host space.
+          # Three COW extents, a sealed origin and its replacement, plus
+          # 15 GiB reserve and 19 GiB for archives. Only written blocks cost host space.
           emptyDiskImages = [
             {
-              size = 100 * 1024;
+              size = (5 * storageBudget.slotGiB + 15 + 19) * 1024;
               driveConfig.driveExtraOpts = {
                 discard = "unmap";
                 detect-zeroes = "unmap";

@@ -70,6 +70,7 @@ control_kib=64 slot_kib=1024 reserve_kib=1024 gib_kib=1048576
 runner_image=ghcr.io/test/runner@$runner_pin
 dind_image=docker:28-dind@$dind_pin
 export WSL_CI_IMAGES=$images_py WSL_CI_ATTEST_HOST_SECONDS=240 WSL_CI_ATTEST_SLOT_SECONDS=420 WSL_CI_SKOPEO_POLICY=/dev/null
+export WSL_CI_SEED_HEADROOM_GIB=2
 export WSL_CI_SLOTS=$slots_lib FAKE_ORIGIN=$store_dir/template.img
 export WSL_CI_ENGINE_STOP=$root/engine-stop.py
 cat >"$WSL_CI_ENGINE_STOP" <<'PY'
@@ -99,6 +100,13 @@ harness() {
   # Here each one is a numbered step that can fail like any other.
   inject() { bash "$fake" inject "$@"; }
   check_disk_reserve() { inject reserve "$1"; }
+  df() {
+    if [[ ${!#} == /var/lib/"$prefix"-engine-* ]]; then
+      printf 'Avail\n %s\n' "${FAKE_SEED_FREE_KIB:-$((2 * gib_kib))}"
+    else
+      command df "$@"
+    fi
+  }
   sleep() { :; }
   slot_report() { printf 'DIAG slot %s: test snapshot\n' "$1"; }
   slot_residue() { return 1; }
@@ -159,6 +167,13 @@ awk '
 ' "$root/fake/calls" || die 'a slot probed before all three were prepared'
 echo 'PASS: three slots are prepared at once and probed one after another'
 
+status=$(run 0 seed-headroom 1 FAKE_SEED_FREE_KIB=$((2 * gib_kib - 1)))
+if [[ $status == 0 ]] || ! grep -Fq 'slot 1 needs 2 GiB free after seeding DinD' "$root/out" ||
+  grep -Fq -- '--checkout' "$root/fake/calls"; then
+  die 'a seeded slot without usable headroom reached the job probe'
+fi
+echo 'PASS: insufficient headroom after loading the runner blocks attestation before probing'
+
 # Exercise admission with the builder's actual receipt and three allocated COW
 # extents. Only host measurements, verification and service starts are faked.
 # shellcheck disable=SC2329 # The sourced controller invokes these test seams.
@@ -182,7 +197,7 @@ check_admission() {
   : >"$activation_lease"
   echo fixture >"$token_file"
   # shellcheck disable=SC2034 # Read by the sourced controller.
-  WSL_CI_PREVIOUS_DISK_GIB=13
+  WSL_CI_PREVIOUS_DISK_GIB=16 WSL_CI_LEGACY_SINGLE_DISK_GIB=13
   df() {
     [[ ${!#} == "$store_dir" ]] || return 1
     printf 'Avail\n%8d\n' "$guest_free"
@@ -215,6 +230,29 @@ check_admission() {
   if (turn_on) || (prepare_store); then die 'allocated job extents hid a guest staging shortage'; fi
   [[ ! -e $state/on && ! -e $activation_inhibit && ! -e $runtime/starts ]] ||
     die 'insufficient guest staging space partially enabled the pool'
+
+  # Scale real 13/16/22 GiB layouts to MiB. The old 16 GiB extent count
+  # may exceed the new admission count without making the store unusable.
+  local gib_kib=1024 slot_kib=$((22 * 1024)) storage=resize_fixture
+  resize_fixture() {
+    [[ $1 == resize && $# == 2 ]] || return 1
+    printf '%s\n' "$2" >>"$runtime/resizes"
+    local bytes=$(((control_kib + $2 * slot_kib) * 1024))
+    if (($(stat -c %s "$store") < bytes)); then fallocate -l "$bytes" "$store"; fi
+    truncate -s "$bytes" "$store"
+  }
+  guest_free=$((reserve_kib + 4 * slot_kib))
+  local legacy_payload
+  for legacy_payload in 13 48; do
+    rm -- "$store"
+    fallocate -l "$(((control_kib + legacy_payload * gib_kib) * 1024))" "$store"
+    printf 'control receipt' | dd of="$store" conv=notrunc status=none
+    native_free=$((reserve_kib + 3 * slot_kib))
+    prepare_store
+    [[ $provisioned_slots == 2 && $(store_capacity) == 2 && $(head -c 15 "$store") == 'control receipt' ]] ||
+      die 'older store did not resize in place for two newly sized slots'
+  done
+  [[ $(<"$runtime/resizes") == $'2\n2' ]] || die 'older stores did not take both resize paths'
 }
 (check_admission)
 echo 'PASS: start, resume and provisioning budget staging only for a stale template without charging guest job blocks twice'

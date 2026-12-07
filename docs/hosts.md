@@ -868,11 +868,13 @@ A smaller setting is not a supported way to attest and run fewer slots.
 The ceilings below are shared; a cold download multiplies with slot count.
 
 **Job storage.** On the first use each boot, or when the image pins or
-available warm archives change, the controller formats one 16 GiB ext4
+available warm archives change, the controller formats one 22 GiB ext4
 template, loads verified images, checks their IDs and layers, stops the
 engine and unmounts the filesystem before publishing it read-only. Budget
-one extra 16 GiB slot above the reserve to build a replacement. A running
+one extra 22 GiB slot above the reserve to build a replacement. A running
 job keeps its old origin until it finishes.
+Attestation requires at least 2 GiB free in each slot after loading the
+pinned runner into its nested Docker engine.
 
 Each job mounts a transient device-mapper snapshot. Its origin loop is
 read-only, its private COW loop covers just that slot's reserved `jobs.img`

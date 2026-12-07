@@ -30,8 +30,6 @@ control_kib=$((64 * 1024))
 reserve_kib=$((15 * 1024 * 1024))
 gib_kib=$((1024 * 1024))
 slot_kib=$((slot_disk_gib * 1024 * 1024))
-# ext4 preallocation may not have materialized in the dynamic Windows VHD.
-admission_kib=$((reserve_kib + slot_kib))
 
 fail() {
   printf 'ci-burst: %s\n' "$*" >&2
@@ -634,13 +632,6 @@ windows_disk() {
   printf '%s\n' "${profile%% *}"
 }
 
-windows_capacity_ok() {
-  local minimum=$1 free
-  shift
-  free=$("$@") || return 1
-  [[ $free =~ ^[0-9]+$ ]] && ((free >= minimum))
-}
-
 pool_slots() {
   local count
   count=$(<"$state/on") || return 1
@@ -654,6 +645,26 @@ check_disk_reserve() {
     fail "Windows VHD drive cannot cover $count full job slices above its native reserve"
   fi
   if [[ ${2:-} == report ]]; then printf '%s\n' "$free"; fi
+}
+
+verify_disk_reserve() {
+  local insufficient=$((reserve_kib + slot_kib - 1))
+  check_disk_reserve
+  # Exercise the production guard with failed interop and with just under a
+  # full slot above the reserve, regardless of the host's actual free space.
+  if (
+    windows_disk() { return 1; }
+    check_disk_reserve
+  ) 2>/dev/null; then
+    fail 'failed-measurement guard did not close'
+  fi
+  if (
+    windows_disk() { printf '%d\n' "$insufficient"; }
+    check_disk_reserve
+  ) 2>/dev/null; then
+    fail 'native admission omitted the unmaterialized job slice'
+  fi
+  printf '%s\n' 'PASS: failed measurement and insufficient native reserve plus job slice both denied admission'
 }
 
 guard_disk() (
@@ -715,7 +726,8 @@ capacity_reserve_kib() {
 
 capacity_slots() {
   local job_credit_kib=$1 available native count disk_slots headroom
-  headroom=$(capacity_reserve_kib)
+  headroom=$(capacity_reserve_kib) || fail 'cannot calculate disk reserve and template staging headroom'
+  [[ $headroom =~ ^[0-9]+$ ]] || fail 'cannot calculate disk reserve and template staging headroom'
   available=$(df -k --output=avail "$store_dir" | awk 'NR == 2 {print $1}') || fail 'cannot measure guest disk headroom'
   [[ $available =~ ^[0-9]+$ ]] || fail 'cannot measure guest disk headroom'
   ((available >= headroom)) ||
@@ -1390,13 +1402,7 @@ verify() {
     fail 'generation changed or operator hold disappeared before verification'
   verify_apply_interlock "$expected_generation"
   check_host
-  check_disk_reserve
-  if windows_capacity_ok 1152921504606846976 windows_disk; then fail 'forced low-space guard did not close'; fi
-  if windows_capacity_ok "$admission_kib" false; then fail 'failed-measurement guard did not close'; fi
-  if windows_capacity_ok "$admission_kib" printf '%s\n' "$((admission_kib - 1))"; then
-    fail 'native admission omitted the unmaterialized job slice'
-  fi
-  printf '%s\n' 'PASS: failed measurement and insufficient native reserve plus job slice both denied admission'
+  verify_disk_reserve
   if [[ -f $store ]]; then
     open_state
     [[ ! -f $state/on ]] || fail 'turn burst off before running the tokenless verifier'
@@ -1511,7 +1517,7 @@ verify() {
 
 attest_finish() {
   local generation=$1 reserved_hold=$2 release_hold=$3 saved slots live baseline changed request
-  local fingerprint_status=0 free headroom missing slot_label=slots
+  local fingerprint_status=0 free headroom missing extra_gib slot_label=slots
   control_lock
   exclude_activation
   slot_lock
@@ -1545,6 +1551,12 @@ attest_finish() {
   fi
   check_host
   free=$(check_disk_reserve "$slots" report) || return 1
+  if ((slots < max_slots)); then
+    headroom=$(capacity_reserve_kib) || fail 'cannot calculate disk reserve and template staging headroom'
+    [[ $headroom =~ ^[0-9]+$ ]] || fail 'cannot calculate disk reserve and template staging headroom'
+    missing=$((headroom + max_slots * slot_kib - free))
+    extra_gib=$(((missing + gib_kib - 1) / gib_kib))
+  fi
   mv -T -- "$state/verified.pending" "$state/verified"
   sync "$state"
   if ((slots == 1)); then slot_label=slot; fi
@@ -1561,12 +1573,9 @@ attest_finish() {
     printf '%s\n' 'Operator hold retained; automatic starts are disabled.'
   fi
   if ((slots < max_slots)); then
-    headroom=$(capacity_reserve_kib)
-    missing=$((headroom + max_slots * slot_kib - free))
     printf 'NOTE: attested %d of %d configured WSL slots. ' "$slots" "$max_slots"
-    if ((missing > 0)); then
-      printf 'Free about %d GiB more on the Windows VHD drive to cover all %d slots at current template requirements. ' \
-        "$(((missing + gib_kib - 1) / gib_kib))" "$max_slots"
+    if ((extra_gib > 0)); then
+      printf 'Free about %d GiB more on the Windows VHD drive to cover all %d slots at current template requirements. ' "$extra_gib" "$max_slots"
     else
       printf 'Free Windows disk now covers all %d slots at current template requirements. ' "$max_slots"
     fi

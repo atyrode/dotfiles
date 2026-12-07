@@ -183,7 +183,7 @@ check_admission() {
   local storage=$storage loop_inventory simulate_tail=no gib_kib=1024
   # shellcheck disable=SC2034 # Read by the sourced controller.
   local max_slots=3
-  local fixture_generation=/nix/store/aaaa-nixos-system-wsl-test baseline fixture_policy saved bad_count
+  local fixture_generation=/nix/store/aaaa-nixos-system-wsl-test baseline fixture_policy saved bad_count disk
   # shellcheck source=modules/nixos/myparcelle-ci-wsl-store-resize.sh
   source "$resize_lib"
   loop_inventory="0 $((control_kib * 1024))"
@@ -198,7 +198,7 @@ check_admission() {
   # shellcheck source=modules/nixos/myparcelle-ci-wsl-slots.sh
   source "$slots_lib"
   # shellcheck disable=SC1090
-  source <(awk '/^(fail|prepare_store|store_capacity|capacity_reserve_kib|capacity_slots|check_disk_reserve|control_lock|exclude_activation|cut_seq|slot_lock|slot_unlock|control_unlock|hold_lock|hold_unlock|start_cancelled|fingerprint_hash|fingerprint_changes|verification_refused|check_verification|attest_finish)\(\) \{/,/^}/;/^turn_on\(\) \(/,/^\)/' "$control")
+  source <(awk '/^(fail|prepare_store|store_capacity|capacity_reserve_kib|capacity_slots|check_disk_reserve|verify_disk_reserve|control_lock|exclude_activation|cut_seq|slot_lock|slot_unlock|control_unlock|hold_lock|hold_unlock|start_cancelled|fingerprint_hash|fingerprint_changes|verification_refused|check_verification|attest_finish)\(\) \{/,/^}/;/^turn_on\(\) \(/,/^\)/' "$control")
   store_dir=$root/admission/store runtime=$root/admission/run
   state=$store_dir/control store=$store_dir/jobs.img hold=$store_dir/operator-hold
   activation_inhibit=$runtime/inhibit activation_lease=$runtime/lease token_file=$runtime/token
@@ -222,7 +222,10 @@ check_admission() {
     fi
     printf 'Avail\n%8d\n' "$guest_free"
   }
-  windows_disk() { echo "$native_free"; }
+  windows_disk() {
+    [[ $native_free != unavailable ]] || return 1
+    printf '%s\n' "$native_free"
+  }
   cpu_memory_slots() { echo 3; }
   open_state() { :; }
   check_host() { :; }
@@ -243,6 +246,15 @@ check_admission() {
   fixture_policy=$baseline
   saved=$(fingerprint_hash "$baseline")
   printf '%s 3\n%s\n' "$saved" "$baseline" >"$state/verified"
+
+  native_free=$((reserve_kib + slot_kib))
+  (verify_disk_reserve) >"$root/out" 2>&1 || die 'disk verifier rejected the exact native reserve plus one slot'
+  if (
+    check_disk_reserve() { :; }
+    verify_disk_reserve
+  ) >"$root/out" 2>&1 || ! grep -Fq 'failed-measurement guard did not close' "$root/out"; then
+    die 'disk verifier passed despite a fail-open admission guard'
+  fi
 
   guest_free=$reserve_kib
   native_free=$((reserve_kib + 3 * slot_kib))
@@ -274,6 +286,25 @@ check_admission() {
     die 'attest-finish accepted a stale fingerprint or omitted the changed component'
   fi
   fixture_policy=$baseline
+  (
+    local original_native=$native_free
+    for disk in unavailable "$((reserve_kib + provisioned_slots * slot_kib - 1))"; do
+      native_free=$disk
+      if (attest_finish "$fixture_generation" absent no) >"$root/out" 2>&1 ||
+        ! grep -Fq 'Windows VHD drive cannot cover 2 full job slices' "$root/out" || [[ -e $state/verified ]]; then
+        die 'attest-finish did not use the verified native disk guard'
+      fi
+    done
+    native_free=$original_native
+    capacity_reserve_kib() { return 1; }
+    release_hold_if_unchanged() { rm -- "$hold"; }
+    touch "$hold"
+    if (attest_finish "$fixture_generation" absent yes) >"$root/out" 2>&1 ||
+      [[ -e $state/verified || ! -e $state/verified.pending || ! -e $hold ]]; then
+      die 'failed disk guidance published the receipt or cleared the hold'
+    fi
+    rm -- "$hold"
+  )
   (attest_finish "$fixture_generation" absent no) >"$root/out" 2>&1 || die 'attest-finish rejected two proven slots'
   grep -Fxq 'OK: 2 WSL slots attested; burst remains OFF.' "$root/out" &&
     grep -Eq '^NOTE: attested 2 of 3 .*Free about 1 GiB more' "$root/out" &&
@@ -296,6 +327,14 @@ check_admission() {
   if (turn_on) || (prepare_store); then die 'allocated job extents hid a guest staging shortage'; fi
   [[ ! -e $state/on && ! -e $activation_inhibit && ! -e $runtime/starts ]] ||
     die 'insufficient guest staging space partially enabled the pool'
+
+  (
+    capacity_reserve_kib() { return 1; }
+    guest_free=$((reserve_kib + 4 * slot_kib))
+    if (turn_on) || (prepare_store); then die 'failed headroom calculation did not block start and provisioning'; fi
+    [[ ! -e $state/on && ! -e $activation_inhibit && ! -e $runtime/starts ]] ||
+      die 'failed headroom calculation partially enabled the pool'
+  )
 
   # Scale real 13/16/22 GiB layouts to MiB. The old 16 GiB extent count
   # may exceed the new admission count without making the store unusable.

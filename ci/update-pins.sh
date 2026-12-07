@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Refresh selected repository-owned binary pins to their latest releases.
-# With no package names, refresh OMP, Codex, and Antigravity CLI. Prints one line per
-# bump on stdout -- the manifest the workflow reads -- and narrates what it
-# fetched and rewrote on stderr. Requires curl, jq, awk, and nix.
+# Refresh selected repository-owned package pins to their latest releases.
+# With no package names, refresh OMP, Codex, ovnfs, and Antigravity CLI.
+# Prints one line per bump on stdout -- the manifest the workflow reads --
+# and narrates what it fetched and rewrote on stderr. Requires curl, jq, awk, and nix.
 set -euo pipefail
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -22,10 +22,10 @@ NARRATE_NAME=update-pins
 targets=("$@")
 for target in "${targets[@]}"; do
   case "$target" in
-    omp | codex | agy | warm) ;;
+    omp | codex | ovnfs | agy | warm) ;;
     *)
       refuse "$NARRATE_NAME" "$target is not a pin this repository owns"
-      say "usage: ${0##*/} [omp|codex|agy|warm]..."
+      say "usage: ${0##*/} [omp|codex|ovnfs|agy|warm]..."
       exit 2
       ;;
   esac
@@ -105,6 +105,22 @@ if wants codex; then
   bump codex "$repo_root/pkgs/codex/default.nix" openai/codex rust-v \
     'https://github.com/openai/codex/releases/download/@tag@/@asset@.tar.gz' \
     codex-aarch64-apple-darwin codex-x86_64-unknown-linux-musl codex-aarch64-unknown-linux-musl
+fi
+
+if wants ovnfs; then
+  # nix-update refreshes both the source archive and Go module hashes.
+  current="$(current_version "$repo_root/pkgs/ovnfs/default.nix")"
+  tag="$(latest_tag stencil-hq/ovnfs)"
+  version="${tag#v}"
+  if [[ "$current" == "$version" ]]; then
+    say "ovnfs is current at $current"
+  else
+    (
+      cd "$repo_root"
+      run_visible nix run --inputs-from . nixpkgs#nix-update -- --flake --version "$version" ovnfs
+    ) >&2
+    printf 'ovnfs %s -> %s\n' "$current" "$version"
+  fi
 fi
 
 bump_agy() {

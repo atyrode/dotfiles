@@ -45,6 +45,20 @@ Reusable package derivations live in `pkgs/`, Home Manager deployment lives in
 (`PT_INTERP`), preserving the appended Bun payload and the binary's self-reexec
 path for subprocess workers; it does not run the binary through a loader command.
 
+## Isolated checkouts
+
+[ovnfs](https://github.com/stencil-hq/ovnfs) gives agents copy-on-write
+checkouts with private Git state. When OMP finds `ovnfs` on `PATH`, it
+directs agents to use ovnfs instead of Git worktrees and gives isolated
+subagents their own checkouts.
+
+Dotfiles pins ovnfs and deploys its upstream skill on dev-01, wsl, and
+macbook. Home Manager sets `git_hooks: true` in `~/.o2/ovnfs.yml` so Git
+commands run inside checkouts use the repository's hooks. Checkouts appear
+under `~/checkouts` using FUSE on NixOS and NFS on macOS. Tern owns the
+ovnfs installation on native Windows; dotfiles manages only the Linux side
+of WSL. Update the Nix pin, not the managed binary with `ovnfs update`.
+
 ## Instruction architecture
 
 Keep three readers separate:
@@ -689,6 +703,7 @@ instead of leaving a stale list.
 | [`ts-react-dead-code-sweep`](../modules/home/agents/skills/ts-react-dead-code-sweep/SKILL.md) | generic | repository-authored |
 | [`tui-visual-verification`](../modules/home/agents/skills/tui-visual-verification/SKILL.md) | generic | repository-authored |
 | [`update-check`](../modules/home/agents/skills/update-check/SKILL.md) | generic | repository-authored |
+| [`ovnfs`](https://github.com/stencil-hq/ovnfs/tree/main/skills/ovnfs) | generic, fixed agent hosts | from the pinned MIT-licensed ovnfs source |
 
 `ts-react-dead-code-sweep` has no surface in this repository — it is a
 cross-project skill, deployed to the global `~/.agents/skills` so it is
@@ -716,7 +731,7 @@ leaving `/skill:<name>` as its explicit entry point.
 
 ## Updating
 
-The `update-pins` workflow refreshes repository-owned binary pins every six
+The `update-pins` workflow refreshes repository-owned package pins every six
 hours. `ci/update-pins.sh` updates versions and hashes, the workflow approves
 the bot pull request's parked `ci-gate` and `agent-policy` runs, and a green
 pair merges itself. Pass package names to narrow a manual refresh; for
@@ -733,6 +748,8 @@ to a specific release: the four asset hashes and the version are the whole
 pin. Bumps consume upstream `can1357/oh-my-pi` releases directly; there is no
 fork. `ci/update-pins.sh agy` refreshes `pkgs/agy/default.nix` from the
 official Antigravity CLI release manifests.
+`ci/update-pins.sh ovnfs` refreshes its release and both the source archive
+and Go dependency hashes.
 
 Claude Code uses the locked nixpkgs installer and wrapper with a
 [repository-owned release manifest](../lib/packages.nix). For a targeted bump,
@@ -749,8 +766,8 @@ been open that long.
 
 The generic [`update-check`](../modules/home/agents/skills/update-check/SKILL.md)
 skill is the agent-side counterpart. Its single read-only command compares
-these pins and this machine's OMP and Codex
-with the latest releases, and it reports a pending pin PR.
+the OMP, Codex, and ovnfs pins with the latest releases, checks this machine's
+OMP and Codex versions, and reports a pending pin PR.
 The personal policy runs it at most once per session. When nothing is
 available it says nothing; otherwise it asks the operator before anything is
 bumped.

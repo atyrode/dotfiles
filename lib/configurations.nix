@@ -175,6 +175,7 @@ let
       sops-nix.nixosModules.sops
       dotfilesHomeNixosModule
       ../modules/nixos/wsl.nix
+      ../modules/nixos/ovnfs.nix
     ]
     ++ fleetMachineModules
     ++ operatorMachineModules;
@@ -217,6 +218,7 @@ let
         # The operator's Minecraft build/test server (an unmanaged user
         # process); mkForce merges with the SSH and web ports.
         { networking.firewall.allowedTCPPorts = lib.mkForce [ 25565 ]; }
+        ../modules/nixos/ovnfs.nix
         ../modules/nixos/tern-workspace-runtime.nix
         ../modules/nixos/tern-workspace-network.nix
         ../modules/nixos/mac-tern-fleet.nix

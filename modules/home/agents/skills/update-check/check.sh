@@ -44,6 +44,8 @@ if command -v codex >/dev/null; then
   here codex "$(codex --version | sed -nE 's/^codex-cli //p')"
 fi
 
+bump ovnfs pkgs/ovnfs/default.nix stencil-hq/ovnfs v
+
 # An open bot bump is already proposed; its merge state says what it waits on.
 pending="$(gh pr list -R atyrode/dotfiles --head bot/update-pins --state open \
   --json url,createdAt,mergeStateStatus \

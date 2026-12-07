@@ -846,21 +846,32 @@ store_capacity() {
 }
 
 prepare_store() {
-  local size=0 blocks old_bytes existing=0 count
+  local size=0 blocks payload legacy_single previous_slice existing=0 count
   if [[ -e $store ]]; then
+    [[ -f $store && ! -L $store ]] || fail 'fixed store unavailable'
     read -r size blocks < <(stat -c '%s %b' -- "$store")
-    old_bytes=$(((control_kib + WSL_CI_PREVIOUS_DISK_GIB * gib_kib) * 1024))
-    if ((size != old_bytes)); then
-      existing=$(store_capacity)
-    else
+    payload=$((size - control_kib * 1024))
+    legacy_single=$((WSL_CI_LEGACY_SINGLE_DISK_GIB * gib_kib * 1024))
+    previous_slice=$((WSL_CI_PREVIOUS_DISK_GIB * gib_kib * 1024))
+    # Older layouts can be resized while the pool is off. Do not treat
+    # arbitrary noncurrent geometry as ours, even if it is fully allocated.
+    if ((payload == legacy_single)) ||
+      ((payload >= previous_slice && payload <= 4 * previous_slice && payload % previous_slice == 0)); then
       ((blocks * 512 >= size)) || fail 'legacy fixed store is not fully allocated'
+    else
+      existing=$(store_capacity) || return 1
     fi
+    # A previous resize may have reserved blocks beyond EOF before dying.
+    # Reclaim them under the storage lock before measuring guest capacity.
+    "$storage" reconcile 0 || fail 'could not reconcile unused fixed-store allocation'
+    blocks=$(stat -c '%b' -- "$store") || return 1
+    ((blocks * 512 >= size)) || fail 'fixed store is not fully allocated after reconciliation'
   fi
   # With no jobs.img, the control filesystem must also fit in free space.
   count=$(capacity_slots "$((size / 1024 - control_kib))") || return 1
   if ((count > existing)); then
     if [[ -e $store ]]; then
-      "$storage" expand "$count"
+      "$storage" resize "$count"
     else
       "$storage" prepare "$count"
     fi

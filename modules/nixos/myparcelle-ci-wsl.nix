@@ -92,10 +92,10 @@ let
   address = import ../../fleet/machines/wsl/address.nix;
   natProbe = builtins.head address.publicResolvers;
   windowsOnLinkIPv4 = blockedJobIPv4 ++ address.windowsOnLinkAdditionalIPv4;
-  # The real Keycloak job used 11.19 GB including 5.78 GB of base images.
-  # Base plus 1.5x the job writes exceeds the old filesystem's usable bytes.
-  slotDiskGiB = 16;
-  previousSlotDiskGiB = 13;
+  storageBudget = import ./myparcelle-ci-wsl-storage-budget.nix;
+  slotDiskGiB = storageBudget.slotGiB;
+  previousSlotDiskGiB = 16;
+  legacySingleSlotDiskGiB = 13;
   memoryHighGiB = config.services.myparcelle-ci-wsl.memoryGiB.high;
   memoryMaxGiB = config.services.myparcelle-ci-wsl.memoryGiB.max;
   memoryReserveGiB = config.services.myparcelle-ci-wsl.memoryGiB.reserve;
@@ -422,7 +422,7 @@ let
       number=$2
       case "$action:$number" in
         start:template|stop:template|inspect:template|publish:template|start:[0-${toString maxSlots}]|stop:[0-${toString maxSlots}]|inspect:[1-${toString maxSlots}]) ;;
-        prepare:[1-${toString maxSlots}]|expand:[1-${toString maxSlots}]) ;;
+        prepare:[1-${toString maxSlots}]|resize:[1-${toString maxSlots}]|reconcile:0) ;;
         *) exit 64 ;;
       esac
       umask 077
@@ -451,21 +451,9 @@ let
         exit 0
       fi
 
-      if [[ $action == expand ]]; then
-        [[ -f $image && ! -L $image ]]
-        old_size=$(stat -c %s "$image")
-        new_size=$((control_bytes + number * slot_bytes))
-        [[ $old_size -ge $control_bytes && $old_size -lt $new_size ]]
-        offsets=$(losetup --list --noheadings --output OFFSET --associated "$image")
-        while read -r offset; do
-          [[ -z $offset || $offset == 0 ]]
-        done <<<"$offsets"
-        # Preserve the control filesystem. Reserve the tail before committing
-        # the new logical size; worker extents hold only disposable COW data.
-        fallocate --keep-size --offset "$old_size" --length "$((new_size - old_size))" -- "$image"
-        sync "$image"
-        truncate --size "$new_size" -- "$image"
-        sync "$image"
+      if [[ $action == resize || $action == reconcile ]]; then
+        ${builtins.readFile ./myparcelle-ci-wsl-store-resize.sh}
+        wsl_slot_store_resize "$action" "$image" "$control_bytes" "$slot_bytes" "$number"
         exit 0
       fi
 
@@ -783,6 +771,8 @@ let
       export WSL_CI_MEMORY_MAX_GIB=${toString memoryMaxGiB}
       export WSL_CI_MEMORY_RESERVE_GIB=${toString memoryReserveGiB}
       export WSL_CI_PREVIOUS_DISK_GIB=${toString previousSlotDiskGiB}
+      export WSL_CI_LEGACY_SINGLE_DISK_GIB=${toString legacySingleSlotDiskGiB}
+      export WSL_CI_SEED_HEADROOM_GIB=${toString storageBudget.seedHeadroomGiB}
       export WSL_CI_HOLD_LIB=${./myparcelle-ci-wsl-hold.sh}
       export WSL_CI_PROCESSES=${./myparcelle-ci-wsl-processes.py}
       export WSL_CI_ENGINE_STOP=${./myparcelle-ci-wsl-engine-stop.py}

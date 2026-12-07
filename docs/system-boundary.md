@@ -131,10 +131,10 @@ These are placement labels, not access control. The checked-in `merge_group`
 routes are retained infrastructure, not the normal pull-request path.
 The pool's default and current attestation capacity is three slots. Each
 slot reserves three logical CPUs, 10 GiB RAM without swap, and a fixed
-16 GiB disk slice. Admission reserves two logical CPUs, 5 GiB guest RAM,
-and 15 GiB native disk in addition to the job slices (63 GiB free for three
-workers). The offline verifier can expand the original store without moving
-its control filesystem.
+22 GiB disk slice. Admission reserves two logical CPUs, 5 GiB guest RAM,
+and 15 GiB native disk in addition to the job slices (81 GiB free for three
+workers, or 103 GiB when a replacement template is needed). The offline
+verifier can resize older stores without moving the control filesystem.
 If rolling back to an older generation that cannot use it, leave burst off.
 The root-only verifier must first pass isolation checks and clone a public
 repository with the bundled JavaScript action runtime. With WSL off,

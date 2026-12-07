@@ -1081,7 +1081,7 @@ tag_slot_output() {
 # Phase 1 of one slot. Runs in its own process; hands the image IDs the
 # engines assigned to phase 2 through a file in the control filesystem.
 prepare_slot() {
-  local slot=$1 image
+  local slot=$1 image free seed_headroom_kib=$((WSL_CI_SEED_HEADROOM_GIB * gib_kib))
   rm -f -- "$state/attest-prep-$slot"
   printf 'PHASE: slot %d start fresh snapshot and check pinned images\n' "$slot"
   start_engine "$slot"
@@ -1093,6 +1093,13 @@ prepare_slot() {
   printf 'PHASE: slot %d seed fresh DinD from the verified archive\n' "$slot"
   image=$(load_image "${runner_image#*@}" "$runner_image_identity" \
     slot_docker "$slot" exec -i dind docker --host unix:///var/run/engine/docker.sock)
+  # Outer and nested runner layers share this ext4 filesystem. Registry
+  # compressed sizes cannot prove how much usable space the real seed leaves.
+  free=$(df -k --output=avail "/var/lib/$prefix-engine-$slot" | tail -n 1) ||
+    fail "could not measure slot $slot disk headroom after seeding DinD"
+  if ! [[ $free =~ ^[[:blank:]]*[0-9]+[[:blank:]]*$ ]] || ((free < seed_headroom_kib)); then
+    fail "slot $slot needs $WSL_CI_SEED_HEADROOM_GIB GiB free after seeding DinD"
+  fi
   printf 'PASS: slot %d seeded verified image into fresh DinD\n' "$slot"
   verify_worker_resources "$slot"
   [[ $(container_process "$slot" verifier sleep) == present ]] ||

@@ -129,6 +129,7 @@ class Rpc:
     def __enter__(self):
         try:
             environment = clean_environment(self.home, self.config_home)
+            environment["OMP_DAEMON_DIR"] = str(self.home / "daemon")
             # A reserved, non-listening loopback socket rejects catalog HTTP(S)
             # fetches without reaching a provider or a pre-existing local service.
             # The fixture also disables implicit localhost model discovery.
@@ -146,6 +147,8 @@ class Rpc:
                 "startup": {"checkUpdate": False},
                 "marketplace": {"autoUpdate": False},
                 "mcp": {"enabled": False},
+                # The default RPC agent mesh starts a detached per-user daemon.
+                "task": {"crossInstance": False},
                 **({"enabledProviders": ["claude", "codex"]} if self.legacy_user_adapters else {}),
             }))
             args = [str(self.executable), "--mode", "rpc",
@@ -468,6 +471,12 @@ def exercise(executable, root, personal, common):
             check_prompt(rpc.prompt(), [], [("personal", personal), ("repository", root),
                                            ("common", common), ("nested", NESTED)])
         print("ok: outside repository without personal policy", flush=True)
+
+        # A daemon client creates its runtime directory before spawning the
+        # detached worker, even if RPC exits before the worker is ready.
+        for rpc_home in (home, portable_home):
+            require(not (rpc_home / "daemon").exists(),
+                    f"OMP RPC started a daemon in {rpc_home.name}")
 
 
 def main():

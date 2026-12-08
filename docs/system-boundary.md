@@ -245,9 +245,15 @@ When saturated, the controller rotates through recent active eligible runs,
 checking one run's actual job labels for a queued job this PC can take.
 After twenty observed idle minutes the controller can stop the pool.
 Toggle attempts are spaced by at least 15 minutes. If GitHub, the checkout,
-or WSL status cannot be read, it does not request a toggle. Read decisions
+or WSL status cannot be read, it does not request a toggle. An exhausted API
+quota, throttling, a GitHub server error or a network failure logs
+`decision=wait; github unavailable (…)` and leaves the unit healthy; the
+controller skips GitHub until the announced reset. The unit fails only when
+GitHub stays unavailable for 30 minutes, or at once for a refused token,
+a lost permission or an unreadable answer. Read decisions
 on dev-01 with `journalctl --user -u myparcelle-wsl-autoscale.service`; an
-observation uses at most four GitHub REST calls (normally one).
+observation uses at most four GitHub REST calls (normally one), and an
+unchanged answer is a conditional read GitHub does not count against the quota.
 
 The dev-01 service is status-only until the operator's WSL attestation passes.
 On dev-01, after receiving that receipt, create `armed` with mode `0600`

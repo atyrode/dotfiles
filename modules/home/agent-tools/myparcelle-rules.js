@@ -100,8 +100,6 @@ async function loadedDocument(systemPrompt, root) {
 
 export default function myParcelleRules(pi) {
   let verdict;
-  const sessionReports = () => ({ reported: new Set(), pending: new Map() });
-  let reports = sessionReports();
   let tokenizer;
   let tokenizerModel;
 
@@ -228,8 +226,7 @@ export default function myParcelleRules(pi) {
     }
     if (loaded !== expected) {
       return {
-        blob: hash,
-        label: `The loaded myParcelle AGENTS.md is stale (loaded prompt blob ${hashBlob(loaded, algorithm)}). The verified upstream AGENTS.md at ${observation.revision} (observed ${observation.checked}) follows, governs this run and supersedes the loaded myParcelle copy.`,
+        preamble: `The loaded myParcelle AGENTS.md is stale (loaded prompt blob ${hashBlob(loaded, algorithm)}). The verified upstream AGENTS.md at ${observation.revision} (observed ${observation.checked}) follows, governs this run and supersedes the loaded myParcelle copy. ${freshCheckout}\n\n`,
         rules: upstream.stdout,
       };
     }
@@ -258,50 +255,22 @@ export default function myParcelleRules(pi) {
     return bytes <= model.contextWindow - used - model.maxTokens - 1024;
   }
 
-  function containsNotice(value, notice, seen = new WeakSet()) {
-    if (typeof value === "string") return value.includes(notice);
-    if (!value || typeof value !== "object" || seen.has(value)) return false;
-    seen.add(value);
-    for (const key in value) {
-      if (Object.hasOwn(value, key) && containsNotice(value[key], notice, seen)) return true;
-    }
-    return false;
-  }
-
   // The context transform is on the provider path for both typed input and
   // bare agent.continue(), after a switched session has installed its prompt.
   // Recheck each run and keep the verdict out of persisted conversation history.
   const reset = () => { verdict = undefined; };
   pi.on("agent_start", reset);
-  pi.on("session_switch", () => {
-    reset();
-    reports = sessionReports();
-  });
-  // Context previews never reach the provider payload hook. Match the actual
-  // notice in the encoded request, including requests from idle /btw turns.
-  pi.on("before_provider_request", ({ payload }) => {
-    for (const [notice, blob] of reports.pending) {
-      if (!containsNotice(payload, notice)) continue;
-      reports.reported.add(blob);
-      reports.pending.delete(notice);
-    }
-  });
+  pi.on("session_switch", reset);
   pi.on("context", async (event, ctx) => {
-    const session = reports;
     const result = await (ctx.isIdle() ? check(ctx) : (verdict ??= check(ctx)));
     const messages = event.messages.filter((message) => message.role !== "custom" || message.customType !== customType);
     let content = result;
-    if (result?.blob) {
-      const notice = " Tell the operator about this rules change once.";
-      const bytes = Buffer.byteLength(result.label) + Buffer.byteLength(notice)
-        + Buffer.byteLength(freshCheckout) + 3 + Buffer.byteLength(result.rules);
-      if (await replacementFits(ctx, messages, bytes)) {
-        const label = session.reported.has(result.blob) ? result.label : result.label + notice;
-        content = `${label} ${freshCheckout}\n\n${result.rules}`;
-        if (label !== result.label) session.pending.set(label, result.blob);
-      } else {
-        content = unknown("the verified upstream rules exceed the safe model input budget");
-      }
+    if (result?.rules) {
+      const { preamble, rules } = result;
+      const bytes = Buffer.byteLength(preamble) + Buffer.byteLength(rules);
+      content = await replacementFits(ctx, messages, bytes)
+        ? preamble + rules
+        : unknown("the verified upstream rules exceed the safe model input budget");
     }
     if (content) messages.push({ role: "custom", customType, content, display: false, timestamp: Date.now() });
     if (messages.length !== event.messages.length || content) return { messages };

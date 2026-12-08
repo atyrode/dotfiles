@@ -279,21 +279,18 @@ including on typed or bare continuation of a saved session. When the loaded
 document differs from the verified upstream blob, OMP receives the upstream
 `AGENTS.md` text with its commit, observation time and the stale prompt's
 blob fingerprint. That text supersedes the loaded myParcelle copy for the
-run, without manual re-verification. The extension asks the agent to report
-the change only once per upstream rules blob in that session. A request
-carrying the notice counts at provider dispatch, including `/btw` or a
-request interrupted mid-stream. Inspecting context with `/dump all` does
-not count. The extension still directs work to a fresh ovnfs checkout
-(or Git worktree when ovnfs is unavailable). Nothing is added to a healthy
-request or saved to the conversation history by this check.
+run without manual re-verification or an operator notice. The extension
+still directs work to a fresh ovnfs checkout (or Git worktree when ovnfs is
+unavailable). Nothing is added to a healthy request or saved to the
+conversation history by this check.
 
 Missing, invalid, overdue or unmatched observations, and prompt layouts whose
 document boundaries cannot be verified, give an unknown verdict and require
 manual verification. A verified replacement that exceeds the safe input
 budget after accounting for outgoing messages, including pending input,
 also requires manual verification; the extension never supplies a partial
-document. Report if the rules cannot be obtained. Do not repeat a notice
-already given in the session.
+document. Report only if the rules cannot be verified or a change materially
+affects the work in progress.
 
 Linked worktrees and ovnfs checkouts from the observed repository share the
 observation, not the launch folder’s behind notice. For ovnfs the extension

@@ -11,7 +11,6 @@ import sys
 import tempfile
 import time
 import uuid
-from zipfile import ZipFile
 
 
 sys.dont_write_bytecode = True
@@ -122,7 +121,7 @@ export default (pi) => {
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: 32768, maxTokens: 2048,
     }],
-    streamSimple(model, context, options) {
+    streamSimple(model, context) {
       if (context.tools?.some(tool => tool.name !== "report_issue")) {
         throw new Error("An unrequested tool was exposed");
       }
@@ -143,9 +142,9 @@ export default (pi) => {
           !message.endsWith("typed fixture request") && !message.includes("btw fixture question") &&
           !message.includes("Ephemeral side-channel turn;")),
       }), { flag: "wx" });
+      try { linkSync(temporary, path); }
+      finally { unlinkSync(temporary); }
       const stream = new AssistantMessageEventStream();
-      const interrupt = messages.findLast(message => message.endsWith("typed fixture request"))
-        ?.includes("interrupt fixture");
       const message = {
         role: "assistant", content: [{ type: "text", text: "Offline fixture complete" }],
         api: model.api, provider: model.provider, model: model.id, stopReason: "stop",
@@ -153,25 +152,7 @@ export default (pi) => {
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
         timestamp: Date.now(),
       };
-      void (async () => {
-        // The real providers invoke this with their encoded payload before sending.
-        await options.onPayload({ input: context.messages }, model, options.signal);
-        try { linkSync(temporary, path); }
-        finally { unlinkSync(temporary); }
-        if (interrupt) {
-          stream.push({ type: "start", partial: { ...message, content: [] } });
-          stream.push({ type: "text_start", contentIndex: 0,
-            partial: { ...message, content: [{ type: "text", text: "" }] } });
-          stream.push({ type: "text_delta", contentIndex: 0, delta: message.content[0].text, partial: message });
-          options.signal.addEventListener("abort", () => {
-            stream.push({ type: "error", reason: "aborted", error: { ...message, stopReason: "aborted" } });
-          }, { once: true });
-        } else {
-          stream.push({ type: "done", reason: "stop", message });
-        }
-      })().catch(error => {
-        stream.push({ type: "error", reason: "error", error: { ...message, stopReason: "error", errorMessage: String(error) } });
-      });
+      queueMicrotask(() => stream.push({ type: "done", reason: "stop", message }));
       return stream;
     },
   });
@@ -182,16 +163,14 @@ export default (pi) => {
         return context.Rpc(omp, home, cwd, extensions=True, persist=persist,
                            model="freshness-fixture/test")
 
-    def request_model(rpc, *expected, bare=False, resumed=False, forbidden=(), loaded=None,
-                      btw=None, interrupt=False):
+    def request_model(rpc, *expected, bare=False, resumed=False, forbidden=(), loaded=None, btw=None):
         receipt.unlink(missing_ok=True)
         if btw is not None:
             rpc.request("btw", question=btw)
         elif bare:
             rpc.request("resume", allow_inference=True)
         else:
-            message = "interrupt fixture typed fixture request" if interrupt else "typed fixture request"
-            rpc.request("prompt", allow_inference=True, message=message)
+            rpc.request("prompt", allow_inference=True, message="typed fixture request")
         deadline = time.monotonic() + context.TIMEOUT
         frame = None
         while not receipt.exists():
@@ -222,14 +201,11 @@ export default (pi) => {
         while True:
             if frame is None:
                 frame = rpc.receive(deadline)
-            if interrupt and frame.get("type") == "message_start" and frame["message"]["role"] == "assistant":
-                rpc.request("abort", allow_inference=True)
-                break
             if btw is not None and frame.get("type") == "btw_record" and frame["record"]["status"] != "running":
                 require(frame["record"]["status"] == "complete", f"side turn did not complete: {frame}")
                 break
             if frame.get("type") == "agent_end":
-                require(not interrupt and btw is None, f"unexpected end before the requested path completed: {frame}")
+                require(btw is None, f"unexpected main turn during side request: {frame}")
                 break
             frame = None
 
@@ -285,24 +261,15 @@ export default (pi) => {
             "the observer changed human refs, objects, index or working files")
     verify = ("freshness is unknown",)
 
-    def replacement_rules(rpc, rules=changed, *, report=True, **kwargs):
+    def replacement_rules(rpc, rules=changed, **kwargs):
         observed = json.loads(state.read_text())
-        notice = ("Tell the operator about this rules change once.",) if report else ()
-        forbidden = () if report else ("operator",)
-        request_model(rpc, observed["revision"], observed["checked"], rules, *notice,
+        request_model(rpc, observed["revision"], observed["checked"], rules,
                       "is stale (loaded prompt blob ", "supersedes the loaded myParcelle copy",
                       "ovnfs new --rev", "git worktree add", loaded="old", **kwargs,
-                      forbidden=(*forbidden, "git ls-remote", "git --no-replace-objects show", "FIXTURE_RULES_old"))
+                      forbidden=("operator", "git ls-remote", "git --no-replace-objects show", "FIXTURE_RULES_old"))
 
     with rpc_session() as rpc:
         replacement_rules(rpc)
-        replacement_rules(rpc, report=False)
-    with rpc_session(persist=True) as rpc:
-        replacement_rules(rpc, btw="btw fixture question")
-        replacement_rules(rpc, report=False)
-    with rpc_session() as rpc:
-        replacement_rules(rpc, interrupt=True)
-        replacement_rules(rpc, report=False)
     # Both entered paths must receive the verified rules on the first provider call;
     # an unanswered leaf tests native agent.continue(), not a synthetic prompt.
     timestamp = datetime.now(timezone.utc)
@@ -480,21 +447,6 @@ export default (pi) => {
         git(upstream, "commit", "-qam", "Revise the instructions again")
         fetch(3, differs=True)
         replacement_rules(rpc, updated)
-        replacement_rules(rpc, updated, report=False)
-        header = dict(type="session", version=3, id=str(uuid.uuid4()), timestamp=stamp, cwd=str(repository))
-        target = fixture / "notice-after-switch.jsonl"
-        put(target, json.dumps(header) + "\n" + json.dumps(marker) + "\n")
-        switched = rpc.request("switch_session", sessionPath=str(target))
-        require(not switched["cancelled"], "did not switch to the new session")
-        receipt.unlink(missing_ok=True)
-        dump = rpc.request("prompt", message="/dump all")
-        require(dump["agentInvoked"] is False and not receipt.exists(), "/dump all dispatched a model request")
-        archives = list((home / "tmp").glob("omp-dump-*.zip"))
-        require(len(archives) == 1, "/dump all did not produce its request archive")
-        with ZipFile(archives[0]) as archive:
-            require(b"Tell the operator about this rules change once." in archive.read("llm-request.json"),
-                    "the dump did not build context containing the outstanding notice")
-        replacement_rules(rpc, updated, bare=True, resumed=True)
     # These rules fit alone, but not beside a long input that exists only in
     # the outgoing side request, not in the session's message history.
     medium = changed + ("Preserve local work.\n" * 550)
@@ -512,7 +464,7 @@ export default (pi) => {
     git(upstream, "commit", "-qam", "Exceed the safe model input budget")
     fetch(5, differs=True)
     warning("verified upstream rules exceed the safe model input budget", *verify,
-            forbidden=("FIXTURE_RULES_oversized", "supersedes", "Tell the operator about this rules change"))
+            forbidden=("FIXTURE_RULES_oversized", "supersedes"))
     git(repository, "remote", "rename", "origin", "old-origin")
     fetch(reason="origin-mismatch")
     warning("freshness is unknown", "origin is not the canonical repository", cwd=healthy)

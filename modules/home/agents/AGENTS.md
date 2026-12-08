@@ -37,9 +37,9 @@ and read `GIT_NO_LAZY_FETCH=1 git --no-replace-objects show <verified-commit>:AG
 at that commit. If the local ref is behind or objects are missing, fetch and
 read in an independent clone, not the operator's checkout.
 
-Report a rules change once per session when first observed or when it affects
-the work in progress. If you cannot obtain the current rules, tell the operator
-and stop before acting on the repository. Never repeat a notice in the session.
+Follow verified rules without reporting a stale copy. Tell the operator only
+if a rules change materially affects the work in progress or you cannot verify
+the current rules. In the latter case, stop before acting on the repository.
 Pass the current rules explicitly to each subagent, or require it to read the
 same verified revision in its own worktree before acting. Never assume the
 harness passed them along.

@@ -355,7 +355,9 @@ What stays on the operator's account, because an App cannot do it: approving
 production deployments (an environment's required reviewer is a person),
 repository and organization administration (webhooks, rulesets, environments,
 secrets, runner registration), approving a pull request the App opened, and
-user endpoints (`/user`, notifications, `@me`).
+user endpoints (`/user`, notifications, `@me`). Do those from your own shell
+or the browser: there `gh` is the real one with your login, and agents never
+reach it through the App.
 
 One-time setup, in order:
 

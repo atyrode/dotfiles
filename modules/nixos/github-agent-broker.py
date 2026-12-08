@@ -106,7 +106,8 @@ class Broker:
         if owner not in self.installations:
             # The App's own requests (JWT) do not spend an installation's quota.
             for installation in self._app_call("GET", "/app/installations?per_page=100"):
-                self.installations[installation["account"]["login"]] = int(installation["id"])
+                # Account names are case-insensitive; the sockets use lower case.
+                self.installations[installation["account"]["login"].lower()] = int(installation["id"])
             if owner not in self.installations:
                 raise BrokerError(f"the App is not installed on {owner}")
         return self.installations[owner]

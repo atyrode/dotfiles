@@ -74,7 +74,7 @@ class Fake(BaseHTTPRequestHandler):
         github.calls.append(("GET", self.path, None))
         assert self._jwt_ok()
         if self.path == "/app/installations?per_page=100":
-            self._json(200, [{"id": 11, "account": {"login": "tyrode-dev"}}, {"id": 22, "account": {"login": "atyrode"}}])
+            self._json(200, [{"id": 11, "account": {"login": "Tyrode-Dev"}}, {"id": 22, "account": {"login": "atyrode"}}])
         else:
             self._json(404, {"message": "Not Found"})
 

@@ -917,7 +917,11 @@ turn_on() (
   count=$(capacity_slots "$((store_slots * slot_kib))") || return 1
   ((count <= store_slots)) || count=$store_slots
   ((count <= verified_slots)) || count=$verified_slots
-  if [[ -n $saved ]] && ((saved <= count)); then count=$saved; fi
+  if [[ -n $saved ]]; then
+    # Refused before any state changes: lowering the count would leave the surplus slots running.
+    ((saved <= count)) || fail "the saved $saved slots no longer fit ($count do); run ci-burst off, then ci-burst on"
+    count=$saved
+  fi
   systemctl start "$prefix-space-guard.timer" || fail 'could not start the WSL CI space guard'
   slot_lock
   hold_lock

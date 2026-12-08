@@ -363,6 +363,7 @@ class GitHubReadTest(unittest.TestCase):
         for stderr in (
             'Get "https://api.github.com/repos": dial tcp: lookup api.github.com: no such host\n',
             'Get "https://api.github.com/repos": EOF\n',
+            'Get "https://api.github.com/repos": write tcp [fd00::2]:50000->[2606:50c0::6]:443: write: broken pipe\n',
         ):
             self.assert_transient(subprocess.CompletedProcess("gh", 1, stdout="", stderr=stderr), None)
         # The connection dropped in the middle of a successful answer.
@@ -465,11 +466,15 @@ class GitHubOutageTickTest(unittest.TestCase):
         self.assertEqual(self.stderr.getvalue(), "decision=wait; github unavailable for 30 min (HTTP 502)\n")
         self.assertEqual(len(self.gh_calls()), 1)
 
-    def test_a_reboot_keeps_waiting_for_the_announced_reset(self):
+    def test_ticks_that_do_not_read_github_keep_waiting_for_the_announced_reset(self):
         outage = {"since": RESET - 900, "until": RESET, "reason": "rate limited, HTTP 403"}
+        # A reboot, then a failed WSL status: neither read GitHub, so neither ends the outage.
         self.state.write_text(json.dumps({**self.burst, "boot": "before-reboot", "github": outage}))
         self.assertEqual(self.tick(), 0)
         self.assertEqual(self.gh_calls(), [])
+        self.assertEqual(json.loads(self.state.read_text())["github"], outage)
+        self.run.side_effect = subprocess.CalledProcessError(255, "ssh", stderr="Host key verification failed.\n")
+        self.assertEqual(self.tick(), 1)
         self.assertEqual(json.loads(self.state.read_text())["github"], outage)
 
     def test_revoked_auth_fails_at_once(self):

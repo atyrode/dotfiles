@@ -31,11 +31,14 @@ ORIGINS = {
 def decide(previous, now, *, pool_on=False, held=False, slots=0, saturated=False,
            queued=False, idle=False, observed=True):
     """Return the next observation state and an optional fixed toggle command."""
-    last_flip = previous.get("last_flip")
+    last_flip, outage = previous.get("last_flip"), previous.get("github")
     if not 0 < now - previous.get("last", -MAX_GAP) <= MAX_GAP:
         previous = {}
     state = {"last": now, "pressure": 0, "idle_since": None, "last_flip": last_flip}
     if not observed:
+        # Nor was GitHub read: an outage stands until a read ends it.
+        if outage:
+            state["github"] = outage
         return state, None
     cooled = last_flip is None or now - last_flip >= COOLDOWN_SECONDS
     if not held and not pool_on and slots == 0 and saturated:
@@ -180,7 +183,8 @@ GITHUB_GRACE = 30 * 60
 # gh reports a failure without an HTTP response through Go's network errors or its own connection notice.
 NETWORK = re.compile(
     r"error connecting to |dial tcp|i/o timeout|TLS handshake timeout|connection reset|connection refused"
-    r"|no such host|network is unreachable|context deadline exceeded|Client\.Timeout|\bEOF\b|GOAWAY|stream error",
+    r"|no such host|network is unreachable|context deadline exceeded|Client\.Timeout|\bEOF\b|GOAWAY|stream error"
+    r"|(?:read|write) tcp ",
     re.IGNORECASE,
 )
 
@@ -373,8 +377,6 @@ def main():
             if not _status_unreachable(error):
                 raise
             reset, _ = decide(previous, time.monotonic(), observed=False)
-            if previous.get("github"):
-                reset["github"] = previous["github"]
             save(path, boot, {**reset, "sampled_run": sampled})
             print("wsl unreachable; decision=wait")
             return 0
@@ -386,10 +388,7 @@ def main():
             raise ValueError("WSL pool exceeds the three-slot authorization")
         if not (path.parent / "armed").is_file():
             print(f"{status}; decision=status-only (waiting for operator attestation)", flush=True)
-            reset = decide(previous, now, observed=False)[0]
-            if previous.get("github"):
-                reset["github"] = previous["github"]
-            save(path, boot, reset)
+            save(path, boot, decide(previous, now, observed=False)[0])
             return 0
         outage = previous.get("github")
         if outage and outage.get("until") is not None and time.time() < outage["until"]:

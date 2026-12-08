@@ -351,15 +351,25 @@ class GitHubReadTest(unittest.TestCase):
 
     def test_server_errors_and_network_failures_are_transient(self):
         self.assert_transient(gh(502, (), "<html>Bad gateway</html>"), None)
+        self.assert_transient(gh(408), None)
         self.assert_transient(gh(503, (("Retry-After", "120"),)), RESET - 180)
-        self.assert_transient(subprocess.CompletedProcess("gh", 1, stdout="", stderr=(
-            'Get "https://api.github.com/repos": dial tcp: lookup api.github.com: no such host\n'
-        )), None)
+        self.assert_transient(gh(503, (("Retry-After", "Tue, 08 Dec 2026 21:13:30 GMT"),)), RESET)
+        for stderr in (
+            'Get "https://api.github.com/repos": dial tcp: lookup api.github.com: no such host\n',
+            'Get "https://api.github.com/repos": EOF\n',
+        ):
+            self.assert_transient(subprocess.CompletedProcess("gh", 1, stdout="", stderr=stderr), None)
+        # The connection dropped in the middle of a successful answer.
+        truncated = gh(200, (), '{"total_count": 4, "run')
+        self.assert_transient(subprocess.CompletedProcess("gh", 1, stdout=truncated.stdout, stderr="unexpected EOF\n"), None)
         self.assert_transient(subprocess.TimeoutExpired("gh", 25), None)
 
     def test_revoked_auth_lost_permission_and_unknown_failures_are_real(self):
         self.assert_real(gh(401, (), '{"message": "Bad credentials"}'))
-        # A full quota names no reset: a 403 that is not a limit is a permission GitHub withdrew.
+        # The request that spends the last of the quota still names a refused permission as such.
+        self.assert_real(gh(403, (("X-Ratelimit-Remaining", "0"), ("X-Ratelimit-Reset", str(RESET))),
+                             '{"message": "Resource not accessible by integration"}'))
+        # Nor with quota to spare.
         self.assert_real(gh(403, (("X-Ratelimit-Remaining", "4999"),), '{"message": "Resource not accessible by integration"}'))
         self.assert_real(gh(404, (), '{"message": "Not Found"}'))
         self.assert_real(subprocess.CompletedProcess("gh", 4, stdout="", stderr="To get started with GitHub CLI, run: gh auth login\n"))

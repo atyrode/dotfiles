@@ -1,5 +1,6 @@
 """Observe the GitHub queue proxy and operate the restricted WSL toggle."""
 
+from email.utils import parsedate_to_datetime
 import json
 import os
 from pathlib import Path
@@ -179,7 +180,7 @@ GITHUB_GRACE = 30 * 60
 # gh reports a failure without an HTTP response through Go's network errors or its own connection notice.
 NETWORK = re.compile(
     r"error connecting to |dial tcp|i/o timeout|TLS handshake timeout|connection reset|connection refused"
-    r"|no such host|network is unreachable|context deadline exceeded|Client\.Timeout|unexpected EOF|GOAWAY",
+    r"|no such host|network is unreachable|context deadline exceeded|Client\.Timeout|\bEOF\b|GOAWAY",
     re.IGNORECASE,
 )
 
@@ -200,12 +201,20 @@ def unavailable(code, headers, message):
     until = None
     if retry.isdigit():
         until = now + int(retry)
+    elif retry:
+        try:
+            until = parsedate_to_datetime(retry).timestamp()
+        except (TypeError, ValueError):
+            pass
     elif headers.get("x-ratelimit-remaining") == "0" and reset.isdigit():
         until = int(reset)
-    if code == 429 or (code == 403 and (until is not None or "rate limit" in message.lower())):
+    # The request that spends the last of the quota carries `remaining: 0` too: only the message tells a limit from a
+    # permission GitHub refused on that request.
+    limited = "rate limit" in message.lower() or (not message and headers.get("x-ratelimit-remaining") == "0")
+    if code == 429 or (code == 403 and limited):
         # GitHub asks for at least a minute after a secondary limit that names no time.
         return GitHubUnavailable(f"rate limited, HTTP {code}", until or now + 60)
-    if code >= 500:
+    if code == 408 or code >= 500:
         return GitHubUnavailable(f"HTTP {code}", until)
     return subprocess.SubprocessError(f"GitHub answered HTTP {code}: {message}")
 
@@ -227,11 +236,12 @@ def api(path):
     head, _, body = re.sub(r"\r\n", "\n", result.stdout).partition("\n\n")
     status, *lines = head.split("\n")
     answer = re.fullmatch(r"HTTP/[\d.]+ (\d{3})(?: .*)?", status)
+    error = result.stderr.strip()
+    # A connection lost before the answer, or in the middle of a successful one.
+    if result.returncode and NETWORK.search(error) and (not answer or answer[1].startswith("2")):
+        raise GitHubUnavailable(f"network: {error.splitlines()[-1]}")
     if not answer:
-        error = result.stderr.strip() or f"gh exited {result.returncode} without an HTTP answer"
-        if NETWORK.search(error):
-            raise GitHubUnavailable(f"network: {error.splitlines()[-1]}")
-        raise subprocess.SubprocessError(f"gh api {path}: {error}")
+        raise subprocess.SubprocessError(f"gh api {path}: {error or f'gh exited {result.returncode} without an answer'}")
     code = int(answer[1])
     headers = {name.strip().lower(): value.strip() for name, _, value in (line.partition(":") for line in lines)}
     if code == 304 and cached:
@@ -242,7 +252,7 @@ def api(path):
         try:
             message = json.loads(body)["message"]
         except (KeyError, TypeError, ValueError):
-            message = result.stderr.strip()
+            message = error
         raise unavailable(code, headers, message)
     if etag:
         seen[path] = [etag, document]
@@ -336,7 +346,9 @@ def main():
     try:
         previous = json.loads(path.read_text())
         if previous.get("boot") != boot:
-            previous = {"last_flip": now} if previous.get("last_flip") is not None else {}
+            # Monotonic times do not survive a reboot; a GitHub outage is in wall-clock time and does.
+            kept = {"last_flip": now} if previous.get("last_flip") is not None else {}
+            previous = {**kept, "github": previous["github"]} if previous.get("github") else kept
     except FileNotFoundError:
         previous = {}
     except (AttributeError, OSError, ValueError) as error:
@@ -358,6 +370,8 @@ def main():
             if not _status_unreachable(error):
                 raise
             reset, _ = decide(previous, time.monotonic(), observed=False)
+            if previous.get("github"):
+                reset["github"] = previous["github"]
             save(path, boot, {**reset, "sampled_run": sampled})
             print("wsl unreachable; decision=wait")
             return 0

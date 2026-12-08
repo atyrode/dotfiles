@@ -15,6 +15,12 @@ return findings or changes. Do not have it generate each next step of OMP's
 agent loop or route it through a raw model provider. The OMP Antigravity model
 provider is not needed.
 
+Section 6 expressly allows calling the unmodified harness “as a tool or
+subagent from another harness.” An OMP worker handing `agy` a whole task fits
+that permission. The terms do not explicitly address nesting depth or
+concurrency. Keep each worker to one bounded task, stay within the account's
+quota and never route around limits.
+
 Do not modify or bypass the runtime, export, share or pool entitlements, or
 read, copy, refresh or reuse credentials outside the official runtime. In
 particular, leave `~/.gemini/antigravity-cli/antigravity-oauth-token` alone.
@@ -48,28 +54,38 @@ Gemini and Orchestrator task fit, and
 Claude models. Choose a lower thinking level for quick work and a higher
 one when deeper reasoning is needed. Orchestrator's planner and executor
 effort are configured in `agy`, not by standalone `--effort`.
-Prefer OMP's configured providers when you just need a Claude worker; use
-Claude through `agy` when the operator wants that or needs its harness.
+Use Claude through OMP's configured providers for OMP workers, not as the
+delegated model inside `agy`.
 
-## Choose who coordinates
+## Give each task a visible OMP worker
 
-- **OMP fans out:** Have the OMP orchestrator (for example, Opus) assign
-  independent tasks and ownership to OMP workers. Each picks a listed model
-  that fits its task and runs one `agy` at a time. Use separate isolated
-  checkouts for parallel writes. OMP collects and reconciles the results.
-- **Antigravity fans out:** Give a whole batch to one `agy` Orchestrator
-  session, passing a listed Orchestrator ID as `--model`. Ask it to delegate
-  independent chunks to [native subagents](https://antigravity.google/docs/subagents/)
-  where available, tell them their scope and repo rules, and return a combined
-  result. Orchestrator itself pairs a planner and executor inside one agent;
-  that pairing alone is not parallel fan-out. Bound child scope and writes
-  under the same repo rules; keep the batch read-only if compliant write
-  isolation is unavailable. OMP reviews the combined result.
+Use OMP's `task` tool for **every** `agy` task, even a single short review.
+Give the subagent a descriptive CamelCase name, such as `AgyParserReview`,
+and select Claude Sonnet 5.5 (`anthropic/claude-sonnet-5-5`) at low effort
+by default. The named worker appears in OMP's Agents panel with its status,
+activity and transcript; the operator can message or stop it there. Never
+launch the task as an anonymous background shell job from the orchestrator.
 
-Neither pattern guarantees concurrency or adds quota. Do not assign the same
-batch to both coordinators.
+For parallel work, assign independent tasks and ownership to named OMP
+workers, with separate isolated checkouts for parallel writes. The parent
+reconciles the results. Each worker supervises one `agy` process at a time,
+using a listed standalone Gemini model appropriate to its task.
 
-## Launch and supervise
+Only named OMP workers appear in OMP's agent tree. `agy`'s internal steps and
+subagents do not. Reserve Antigravity's
+[native subagents](https://antigravity.google/docs/subagents/) for operators
+working directly in `agy`.
+An Orchestrator model pairs a planner and executor in one agent; native
+subagents are a separate mechanism for parallel work. If a legacy conversation
+already fans out internally, let its current turn finish before switching
+subsequent work to named OMP workers.
+
+Remote Control is optional and is never started by default. Bare
+`agy remote-control start` registers a persistent daemon that starts at boot;
+run it only with explicit operator opt-in. For a login-scoped web or mobile
+view, the operator can opt in with `agy remote-control start --session`.
+
+## Run and supervise inside the worker
 
 1. Run from the intended repository checkout.
 2. Give `agy` the objective, scope and allowed actions, expected output,
@@ -80,31 +96,39 @@ batch to both coordinators.
    this runtime.
 3. Prefer `--mode plan` for reviews and `--mode accept-edits` when edits are
    authorized. State the actual boundaries in the prompt; a mode is not
-   authorization. Do not bypass permission prompts. Review findings and any
-   diff before integrating; OMP owns the final result.
+   authorization. Do not bypass permission prompts.
 
-Set `task` to the complete handoff from step 2 and `model_id` to a listed ID.
-For example, delegate a read-only review of a parser patch and ask for file
-and line evidence for regressions:
+Hand off **one whole task** in one prompt. For example, delegate a read-only
+parser review and ask for file and line evidence for regressions. Set `task`
+to the handoff above and `model_id` to a listed standalone Gemini ID:
 
 ```sh
-agy --mode plan --model "$model_id" -p "$task"
+agy --mode plan --model "$model_id" -p "$task" --output-format stream-json
 ```
 
-For a machine-readable final result, supply a schema for the task's deliverable.
-Check the exit status and JSON `status`, read `structured_output` and keep
-`conversation_id` for resume. See the [headless guide](https://antigravity.google/docs/cli/headless/).
+Run with a finite OMP `bash` timeout. For a long run, the named worker can
+use `async: true` and a narrow `notify` pattern over stream events, or follow
+its job's stream log. Use `--print-timeout 0` to let the outer deadline bound
+the call. Record the conversation ID from `init` and relay meaningful
+milestones, blocks and decisions to the parent, not raw event payloads.
+Observe the run; do not prompt `agy` step by step, generate its next actions
+in OMP, or touch its credentials.
+
+Check the CLI exit status and the final `result` event's status. A timeout or
+missing final event is not completion. Sanity-check the result and any diff
+against the acceptance criteria, then report findings, evidence and any gaps
+to the parent. The parent owns integration.
+
+For a machine-readable deliverable, add a schema to the same invocation:
 
 ```sh
-agy --mode plan --model "$model_id" -p "$task" --output-format json \
+agy --mode plan --model "$model_id" -p "$task" --output-format stream-json \
   --json-schema '{"type":"object","properties":{"findings":{"type":"array","items":{"type":"string"}}},"required":["findings"]}'
 ```
 
-For a long task, run the command in OMP's `bash` tool with `async: true` and a
-finite task-specific `timeout`. Use `--print-timeout 0` to let the outer deadline
-bound the run rather than imposing a second deadline on the turn. Keep track
-of the job and conversation ID; let OMP deliver the outcome instead of polling
-or launching a duplicate. A timeout is not task completion.
+Read `result.structured_output` from the final event, not partial output. See
+the [headless guide](https://antigravity.google/docs/cli/headless/) for event
+formats.
 
 ## Inspect, pause and resume
 
@@ -125,11 +149,13 @@ or launching a duplicate. A timeout is not task completion.
   technical conclusions and sanitized evidence.
 - If decisions are needed, have `agy` stop and return a handoff with progress,
   open questions and a proposed resume prompt. Inspect the handoff read-only,
-  collect decisions through OMP's `ask` tool, then send **one** consolidated
-  instruction to the same conversation from the same checkout:
+  collect decisions through OMP's `ask` tool, then have the named worker send
+  **one** consolidated instruction to the same conversation from the same
+  checkout, once the previous `agy` process has exited:
 
   ```sh
-  agy -r "$conversation_id" --mode plan -p "$resume_instruction" --output-format json
+  agy -r "$conversation_id" --mode plan -p "$resume_instruction" --output-format stream-json
   ```
 
-  Use the mode appropriate to the authorized work when resuming.
+  Keep one writer per conversation: never let two wrappers send to the same
+  conversation ID. Use the mode appropriate to the authorized work.

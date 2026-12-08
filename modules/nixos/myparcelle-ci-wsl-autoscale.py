@@ -197,6 +197,10 @@ class GitHubUnavailable(Exception):
         self.until = until
 
 
+class GitHubRefused(subprocess.SubprocessError):
+    """GitHub answered, with an error that will not pass on its own: it is reachable, and the unit must fail."""
+
+
 def unavailable(code, headers, message):
     """The failure an HTTP error answer stands for: transient for the quota, throttling and server errors, real otherwise
     (a revoked token, a lost permission, a moved endpoint). `message` is GitHub's, None when the body did not arrive."""
@@ -221,7 +225,7 @@ def unavailable(code, headers, message):
         return GitHubUnavailable(f"rate limited, HTTP {code}", until or now + 60)
     if code == 408 or code >= 500:
         return GitHubUnavailable(f"HTTP {code}", until)
-    return subprocess.SubprocessError(f"GitHub answered HTTP {code}: {message or 'no readable body'}")
+    return GitHubRefused(f"GitHub answered HTTP {code}: {message or 'no readable body'}")
 
 
 # ETag and document of each read, kept between ticks: an unchanged answer to a conditional read is a 304, which GitHub
@@ -452,6 +456,9 @@ def main():
     except (AttributeError, KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError, yaml.YAMLError) as error:
         print(f"decision=wait; observation or toggle failed: {error}", file=sys.stderr)
         reset, _ = decide(previous, time.monotonic(), observed=False)
+        if isinstance(error, GitHubRefused):
+            # GitHub answered: an outage that follows starts its own grace.
+            reset.pop("github", None)
         save(path, boot, {**reset, "sampled_run": sampled})
         return 1
     return 0

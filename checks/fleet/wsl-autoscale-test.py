@@ -490,11 +490,16 @@ class GitHubOutageTickTest(unittest.TestCase):
             self.assertEqual(self.tick(), 1)
         self.assertNotIn("github", json.loads(self.state.read_text()))
 
-    def test_revoked_auth_fails_at_once(self):
-        self.answers = [gh(401, (), '{"message": "Bad credentials"}')]
+    def test_revoked_auth_fails_at_once_and_ends_the_outage(self):
+        self.answers = [gh(502), gh(401, (), '{"message": "Bad credentials"}'), gh(502)]
+        self.assertEqual(self.tick(), 0)
+        self.wall.return_value += 28 * 60
         self.assertEqual(self.tick(), 1)
         self.assertIn("GitHub answered HTTP 401: Bad credentials", self.stderr.getvalue())
         self.assertNotIn("github", json.loads(self.state.read_text()))
+        # The next outage starts its own grace instead of inheriting the first one's.
+        self.wall.return_value += 2 * 60
+        self.assertEqual(self.tick(), 0)
 
 
 if __name__ == "__main__":

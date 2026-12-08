@@ -1,9 +1,11 @@
 { lib, pkgs }:
 
-# The `gh` that omp puts first on its agents' PATH: myParcelle calls go through
-# that repository's guard launcher (with the pinned bun and the real gh handed
-# over), every other call and every missing guard runs the real gh unchanged,
-# and the operator's own PATH is never touched.
+# The `gh` that omp puts first on its agents' PATH: every call, whatever the
+# repository, goes through myParcelle's guard launcher (with the pinned bun and
+# the real gh handed over); a missing guard refuses the call instead of running
+# the real gh, agents never get the token, and git's credential helper always
+# works. The user's routed gh sends omp's agent processes the same way, whatever
+# their PATH, and leaves the operator's shells on the real gh.
 let
   fixtures = import ../lib/omp-fixtures.nix { inherit lib pkgs; };
   inherit (fixtures) configuredStub;
@@ -42,51 +44,57 @@ pkgs.runCommand "check-omp-agent-gh"
     shimdir="$(dirname ${agentGh})"
     agent() { ln -sfn rev-a "$XDG_DATA_HOME/atyrode/gh-guard/current"; PATH="$shimdir:$TMPDIR/real:${pkgs.coreutils}/bin" ${agentGh} "$@"; }
     expect() { [[ "$1" == "$2" ]] || { printf 'expected: %s\n     got: %s\n' "$2" "$1" >&2; exit 1; }; }
-    mkdir -p "$TMPDIR/elsewhere" "$TMPDIR/parcel" "$TMPDIR/other" "$TMPDIR/lookalike"
+    mkdir -p "$TMPDIR/elsewhere" "$TMPDIR/parcel" "$TMPDIR/other"
     git -C "$TMPDIR/parcel" init -q
     git -C "$TMPDIR/parcel" remote add origin git@github.com:tyrode-dev/myParcelle.git
     git -C "$TMPDIR/other" init -q
     git -C "$TMPDIR/other" remote add origin https://github.com/atyrode/dotfiles.git
-    git -C "$TMPDIR/lookalike" init -q
-    git -C "$TMPDIR/lookalike" remote add origin https://github.com/tyrode-dev/myParcelle-foo.git
     guarded="guard from=rev-a real=$TMPDIR/real/gh bun=${pkgs.bun}/bin/bun"
 
+    # Every repository spends the one token's quota, so every call is guarded.
     cd "$TMPDIR/parcel"
     expect "$(agent run list)" "$guarded run list"
-    expect "$(agent -R atyrode/dotfiles run list)" "real -R atyrode/dotfiles run list"
-    expect "$(GH_REPO=atyrode/dotfiles agent run list)" "real run list"
-    expect "$(agent auth git-credential get)" "real auth git-credential get"
-    # Text that merely mentions the repository does not make a call about it; the last repository named wins.
-    expect "$(agent issue comment 1 --body 'see tyrode-dev/myParcelle' -R atyrode/dotfiles)" "real issue comment 1 --body see tyrode-dev/myParcelle -R atyrode/dotfiles"
-    expect "$(agent -R TYRODE-DEV/myparcelle run list)" "$guarded -R TYRODE-DEV/myparcelle run list"
-    expect "$(agent -R https://github.com/tyrode-dev/myParcelle run list)" "$guarded -R https://github.com/tyrode-dev/myParcelle run list"
+    expect "$(agent -R atyrode/dotfiles run list)" "$guarded -R atyrode/dotfiles run list"
+    expect "$(GH_REPO=atyrode/dotfiles agent run list)" "$guarded run list"
     cd "$TMPDIR/other"
-    expect "$(agent run list)" "real run list"
-    expect "$(agent -R tyrode-dev/myParcelle run list)" "$guarded -R tyrode-dev/myParcelle run list"
-    expect "$(agent api repos/tyrode-dev/myparcelle/actions/runs)" "$guarded api repos/tyrode-dev/myparcelle/actions/runs"
-    expect "$(agent issue create --body 'repos/tyrode-dev/myParcelle/x')" "real issue create --body repos/tyrode-dev/myParcelle/x"
-    # An API path names its repository whatever GH_REPO says; a repository or URL among the leading words does too.
-    expect "$(GH_REPO=atyrode/dotfiles agent api repos/tyrode-dev/myparcelle/actions/runs)" "$guarded api repos/tyrode-dev/myparcelle/actions/runs"
-    expect "$(agent repo view tyrode-dev/myParcelle)" "$guarded repo view tyrode-dev/myParcelle"
-    expect "$(agent pr view https://github.com/tyrode-dev/myParcelle/pull/7)" "$guarded pr view https://github.com/tyrode-dev/myParcelle/pull/7"
-    expect "$(agent api https://api.github.com/repos/tyrode-dev/myParcelle/pulls)" "$guarded api https://api.github.com/repos/tyrode-dev/myParcelle/pulls"
-    cd "$TMPDIR/lookalike"
-    expect "$(agent run list)" "real run list"
+    expect "$(agent api repos/atyrode/dotfiles/actions/runs)" "$guarded api repos/atyrode/dotfiles/actions/runs"
     cd "$TMPDIR/elsewhere"
-    expect "$(GH_REPO=tyrode-dev/myParcelle agent run list)" "$guarded run list"
-    expect "$(agent run list)" "real run list"
+    expect "$(agent api repos/stencil-hq/ovnfs/releases)" "$guarded api repos/stencil-hq/ovnfs/releases"
 
-    # A guard copy that is not there never costs a call, and neither does a missing bun.
+    # git authenticates through the real gh; the token itself never reaches an agent.
+    expect "$(agent auth git-credential get)" "real auth git-credential get"
+    expect "$(agent auth status)" "real auth status"
+    for read in "auth token" "auth status -t" "auth status --show-token"; do
+      # shellcheck disable=SC2086 # the words are the arguments
+      agent $read >"$TMPDIR/out" 2>"$TMPDIR/err" && { echo "token read allowed: $read" >&2; exit 1; }
+      expect "$(cat "$TMPDIR/out")" ""
+      grep -q 'agents never read the GitHub token' "$TMPDIR/err"
+    done
+
+    # A guard copy that is not there, or a missing bun, refuses the call: never the real gh unguarded.
     cd "$TMPDIR/parcel"
-    expect "$(XDG_DATA_HOME="$TMPDIR/missing" PATH="$shimdir:$TMPDIR/real:${pkgs.coreutils}/bin" ${agentGh} run list)" "real run list"
+    status=0
+    got=$(XDG_DATA_HOME="$TMPDIR/missing" PATH="$shimdir:$TMPDIR/real:${pkgs.coreutils}/bin" ${agentGh} run list 2>"$TMPDIR/err") || status=$?
+    expect "$status $got" "75 "
+    grep -q 'quota guard is not installed' "$TMPDIR/err"
+    status=0
+    got=$(ln -sfn rev-a "$XDG_DATA_HOME/atyrode/gh-guard/current"; PATH="$(dirname ${noBunGh}):$TMPDIR/real:${pkgs.coreutils}/bin" ${noBunGh} run list 2>/dev/null) || status=$?
+    expect "$status $got" "75 "
 
     # A shim from another omp build in front of this one is no gh to hand over to.
     mkdir -p "$TMPDIR/other-generation/libexec/omp-configured/agent-path"
     cp ${agentGh} "$TMPDIR/other-generation/libexec/omp-configured/agent-path/gh"
     expect "$(PATH="$TMPDIR/other-generation/libexec/omp-configured/agent-path:$shimdir:$TMPDIR/real:${pkgs.coreutils}/bin" ${agentGh} run list)" "$guarded run list"
 
-    # No bun: the real gh.
-    expect "$(ln -sfn rev-a "$XDG_DATA_HOME/atyrode/gh-guard/current"; PATH="$(dirname ${noBunGh}):$TMPDIR/real:${pkgs.coreutils}/bin" ${noBunGh} run list)" "real run list"
+    # The routed user gh: an agent process (any of omp's markers) is guarded with the real gh handed over, even with no
+    # launcher on its PATH; the operator's shell runs the real gh.
+    routed=${configuredStub.ghRouted}/bin/gh
+    for marker in OMP_BASH_SESSION OMPCODE PI_SESSION_ID PI_SESSION_FILE; do
+      ln -sfn rev-a "$XDG_DATA_HOME/atyrode/gh-guard/current"
+      expect "$(env "$marker=x" PATH="${pkgs.coreutils}/bin" "$routed" run list)" "guard from=rev-a real=${lib.getExe pkgs.gh} bun=${pkgs.bun}/bin/bun run list"
+    done
+    PATH="${pkgs.coreutils}/bin" "$routed" --version | grep -q '^gh version'
+    test -d ${configuredStub.ghRouted}/share/man
 
     # The sync: one revision behind a symlink, an unchanged main is a no-op, a few revisions are kept and the current one never goes.
     export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid

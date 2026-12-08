@@ -753,6 +753,7 @@ instead of leaving a stale list.
 |---|---|---|
 | [`ts-react-dead-code-sweep`](../modules/home/agents/skills/ts-react-dead-code-sweep/SKILL.md) | generic | repository-authored |
 | [`tui-visual-verification`](../modules/home/agents/skills/tui-visual-verification/SKILL.md) | generic | repository-authored |
+| [`tyrode-notify`](../modules/home/agents/skills/tyrode-notify/SKILL.md) | generic | repository-authored |
 | [`update-check`](../modules/home/agents/skills/update-check/SKILL.md) | generic | repository-authored |
 | [`ovnfs`](../modules/home/ovnfs/skill/SKILL.md) | generic, fixed agent hosts | adapted from the upstream MIT-licensed skill |
 

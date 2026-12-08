@@ -1,9 +1,18 @@
 ---
 name: antigravity-cli-subagent
-description: Use when delegating a bounded task to the official Antigravity CLI (agy) from OMP or supervising and resuming its saved work.
+description: Use ONLY when the operator asks the current session to work through Antigravity/agy subagents. It is never a default for other sessions, and a session must not choose agy on its own.
 ---
 
 # Antigravity CLI subagent
+
+Use this skill **ONLY** when the operator asks the current session to work
+through Antigravity/`agy` subagents. It is never a default for other sessions,
+and a session must not choose `agy` on its own.
+
+Once the operator opts a session in, that session routes its code and ticket
+work through Sonnet-wrapped `agy` workers; machine or fleet operations,
+credential-touching work and reviews of `agy`'s output stay with ordinary OMP
+workers.
 
 ## Delegate a task, not a model turn
 

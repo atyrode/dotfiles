@@ -1,8 +1,9 @@
 # The agents' GitHub token broker: its behaviour against a fake GitHub
 # (./github-agent-broker-test.py), and its wiring on dev-01: the App key is
 # readable by the broker's own user alone, the sockets by the operator alone,
-# the key never in a command line, nothing runs before the App's Client ID is
-# set, and no other host carries any of it.
+# the key never in a command line, nothing runs without the App's Client ID,
+# and no other host carries any of it. ./github-agent-credential-test.bash runs
+# the resolver myParcelle's guard calls against a fake broker.
 {
   lib,
   pkgs,
@@ -11,7 +12,24 @@
 let
   dev = nixosConfigs.dev-01;
   withApp = dev.extendModules {
-    modules = [ { atyrode.githubAgentBroker.clientId = "Iv23liCheck"; } ];
+    modules = [
+      {
+        atyrode.githubAgentBroker.clientId = "Iv23liCheck";
+        # GitHub account names are case-insensitive: the broker uses lower case.
+        atyrode.githubAgentBroker.owners = [
+          "Tyrode-Dev"
+          "atyrode"
+        ];
+      }
+    ];
+  };
+  withoutApp = dev.extendModules {
+    modules = [ { atyrode.githubAgentBroker.clientId = null; } ];
+  };
+  brokers = "/tmp/check-github-agent-credential";
+  credential = import ../../modules/nixos/github-agent-credential.nix {
+    inherit pkgs brokers;
+    enrolled = "${brokers}-owners";
   };
   inherit (withApp.config.systemd) services sockets;
   service = services.github-agent-broker;
@@ -33,13 +51,17 @@ assert lib.assertMsg (
   && key.files.private-key.mode == "0400"
 ) "the App key is a per-machine prompted var, 0400 for gh-broker alone";
 assert lib.assertMsg (
-  !(dev.config.environment.etc ? "github-agent-broker/owners")
-  && withApp.config.environment.etc."github-agent-broker/owners".text == "tyrode-dev\n"
-) "the agents' gh learns the enrolled accounts from /etc, once the App exists";
+  !(withoutApp.config.environment.etc ? "github-agent-broker/owners")
+  && !(withoutApp.config.environment.etc ? "github-agent-broker/credential")
+  && withApp.config.environment.etc."github-agent-broker/owners".text == "tyrode-dev\natyrode\n"
+  && lib.hasSuffix "/libexec/atyrode/github-agent-credential" (
+    toString withApp.config.environment.etc."github-agent-broker/credential".source
+  )
+) "the guard learns the enrolled accounts and the resolver from /etc, once the App exists";
 assert lib.assertMsg (
-  !(dev.config.systemd.services ? github-agent-broker)
-  && !(dev.config.systemd.sockets ? github-agent-broker-tyrode-dev)
-) "no broker runs before the App's Client ID is set";
+  !(withoutApp.config.systemd.services ? github-agent-broker)
+  && !(withoutApp.config.systemd.sockets ? github-agent-broker-tyrode-dev)
+) "no broker runs without the App's Client ID";
 assert lib.assertMsg (
   service.serviceConfig.User == "gh-broker"
   && service.serviceConfig.NoNewPrivileges
@@ -52,7 +74,11 @@ assert lib.assertMsg (
   socket.socketConfig.ListenStream == "/run/github-agent-broker/tyrode-dev.sock"
   && socket.socketConfig.FileDescriptorName == "tyrode-dev"
   && socket.socketConfig.Service == "github-agent-broker.service"
-  && service.serviceConfig.Sockets == [ "github-agent-broker-tyrode-dev.socket" ]
+  &&
+    service.serviceConfig.Sockets == [
+      "github-agent-broker-tyrode-dev.socket"
+      "github-agent-broker-atyrode.socket"
+    ]
   && socket.socketConfig.SocketUser == operator
   && socket.socketConfig.SocketMode == "0600"
   && socket.unitConfig.ConditionPathExists == config.keyFile
@@ -60,7 +86,15 @@ assert lib.assertMsg (
 assert lib.assertMsg (lib.all (
   c: !(c.config.clan.core.vars.generators ? github-agent-app) && !(c.config.users.users ? gh-broker)
 ) (lib.attrValues others)) "only dev-01 holds the agents' App key";
-pkgs.runCommand "check-github-agent-broker" { } ''
-  ${python}/bin/python3 ${./github-agent-broker-test.py} ${../../modules/nixos/github-agent-broker.py}
-  mkdir "$out"
-''
+pkgs.runCommand "check-github-agent-broker"
+  {
+    nativeBuildInputs = [
+      pkgs.git
+      pkgs.python3
+    ];
+  }
+  ''
+    ${python}/bin/python3 ${./github-agent-broker-test.py} ${../../modules/nixos/github-agent-broker.py}
+    bash ${./github-agent-credential-test.bash} ${credential}/libexec/atyrode/github-agent-credential ${brokers}
+    mkdir "$out"
+  ''

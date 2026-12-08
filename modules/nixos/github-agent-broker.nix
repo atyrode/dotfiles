@@ -11,10 +11,11 @@
 # /run/github-agent-broker/<account>.sock, owned by the operator and mode 0600:
 # his agents reach them, other accounts on the machine do not.
 #
-# The agents' `gh` (pkgs/omp-configured/agent-gh.bash) takes its token from
-# the socket of the account a call is for and falls back to the operator's
-# login where no socket exists. docs/secrets.md#agents-github-app holds the
-# operator's one-time setup.
+# myParcelle's quota guard launcher asks ./github-agent-credential.bash, at
+# /etc/github-agent-broker/credential, which credential an agent's call uses:
+# the App's token for an enrolled account (refused if the broker does not
+# answer), the operator's login otherwise. docs/secrets.md#agents-github-app
+# holds the operator's one-time setup.
 {
   config,
   host,
@@ -28,7 +29,10 @@ let
   reported = config.clan.core.vars.generators.${generator}.files."private-key".path;
   user = "gh-broker";
   runtime = "/run/github-agent-broker";
-  inherit (config.atyrode.githubAgentBroker) clientId owners;
+  inherit (config.atyrode.githubAgentBroker) clientId;
+  # GitHub account names are case-insensitive; sockets and the list use lower case.
+  owners = map lib.toLower config.atyrode.githubAgentBroker.owners;
+  credential = import ./github-agent-credential.nix { inherit pkgs; };
   socketUnits = map (owner: "github-agent-broker-${owner}.socket") owners;
 
   configFile = pkgs.writeText "github-agent-broker.json" (
@@ -50,14 +54,17 @@ in
   options.atyrode.githubAgentBroker = {
     clientId = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
-      # Public: the App's Client ID is its JWT issuer, not a secret. Null until
-      # the App exists; the key can be stored before, nothing runs without both.
-      default = null;
-      description = "Client ID of the agents' GitHub App.";
+      # Public: the App's issuer (Client ID of `tyrode-dev-agents`, App ID 6125211), not a secret.
+      # Null disables everything; nothing runs until the key is placed either.
+      default = "Iv23liIxrOGEq9Wrajnv";
+      description = "The agents' GitHub App's JWT issuer: its Client ID or App ID.";
     };
     owners = lib.mkOption {
       type = lib.types.listOf lib.types.str;
-      default = [ "tyrode-dev" ];
+      default = [
+        "tyrode-dev"
+        "atyrode"
+      ];
       description = "Accounts the App is installed on; each gets a socket.";
     };
   };
@@ -103,11 +110,14 @@ in
       '';
     };
 
-    # The agents' gh reads which accounts are enrolled here, not from the
+    # The resolver reads which accounts are enrolled here, not from the
     # sockets: an enrolled account whose broker is down is refused, never sent
     # with the operator's login.
-    environment.etc."github-agent-broker/owners" = lib.mkIf (clientId != null) {
-      text = lib.concatMapStrings (owner: "${owner}\n") owners;
+    environment.etc = lib.mkIf (clientId != null) {
+      "github-agent-broker/owners".text = lib.concatMapStrings (owner: "${owner}\n") owners;
+      # Run by myParcelle's quota guard launcher for each agent call
+      # (./github-agent-credential.bash).
+      "github-agent-broker/credential".source = "${credential}/libexec/atyrode/github-agent-credential";
     };
 
     systemd = lib.mkIf (clientId != null) {
@@ -118,9 +128,8 @@ in
           value = {
             description = "The agents' GitHub token broker for ${owner}";
             wantedBy = [ "sockets.target" ];
-            # No key, no socket: the agents' gh then keeps the operator's
-            # login, as before the App, rather than wait on a broker that
-            # cannot mint.
+            # No key, no socket (and the resolver refuses enrolled calls):
+            # nothing starts a broker that cannot mint.
             unitConfig.ConditionPathExists = keyFile;
             socketConfig = {
               ListenStream = "${runtime}/${owner}.sock";

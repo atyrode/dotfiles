@@ -1,7 +1,6 @@
 {
   bun,
   coreutils,
-  curl,
   findutils,
   gh,
   git,
@@ -16,11 +15,6 @@
   runtimeShell,
   typescript-language-server,
   writeShellApplication,
-  # Where modules/nixos/github-agent-broker.nix puts the agents' GitHub App
-  # sockets; the checks point it at a fixture.
-  githubAgentBrokers ? "/run/github-agent-broker",
-  # The accounts it is enrolled for, one per line (none: the file is absent).
-  githubAgentEnrolled ? "/etc/github-agent-broker/owners",
 }:
 
 let
@@ -34,11 +28,6 @@ let
       --subst-var-by bunbin ${bun}/bin \
       --subst-var-by gh ${lib.getExe gh} \
       --subst-var-by readlink ${coreutils}/bin/readlink \
-      --subst-var-by curl ${lib.getExe curl} \
-      --subst-var-by git ${lib.getExe git} \
-      --subst-var-by brokers ${lib.escapeShellArg githubAgentBrokers} \
-      --subst-var-by enrolled ${lib.escapeShellArg githubAgentEnrolled} \
-      --subst-var-by grep ${gnugrep}/bin/grep \
       --subst-var-by bash ${runtimeShell}
     chmod +x "$out/libexec/omp-configured/agent-path/gh"
     substitute ${./agent-git.bash} "$out/libexec/omp-configured/agent-path/git" \

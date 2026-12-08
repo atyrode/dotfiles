@@ -11,37 +11,7 @@ let
   inherit (fixtures) configuredStub;
   # The pinned real gh, replaced by one that says so.
   fakeGh = pkgs.writeShellScriptBin "gh" ''echo "real $*"'';
-  brokers = "/tmp/check-omp-agent-gh-brokers";
-  stub = configuredStub.override {
-    gh = fakeGh;
-    githubAgentBrokers = brokers;
-    githubAgentEnrolled = "${brokers}-owners";
-  };
-  # The agents' GitHub App broker. Enrolled: tyrode-dev (answers), broken
-  # (answers 502), stopped (a socket nobody listens on) and missing (no
-  # socket). atyrode is not enrolled.
-  fakeBroker = pkgs.writeText "fake-github-agent-broker.py" ''
-    import os, socket, sys, threading
-    from http.server import BaseHTTPRequestHandler
-    from socketserver import ThreadingMixIn, UnixStreamServer
-    class S(ThreadingMixIn, UnixStreamServer):
-        daemon_threads = True
-    def handler(owner):
-        class H(BaseHTTPRequestHandler):
-            def do_GET(self):
-                body = "tok-org" if owner == "tyrode-dev" and self.path == "/token" else "nope"
-                self.send_response(200 if owner == "tyrode-dev" else 502)
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body.encode())
-            def log_message(self, *_):
-                pass
-        return H
-    S(os.path.join(sys.argv[1], "stopped.sock"), handler("stopped")).server_close()
-    servers = [S(os.path.join(sys.argv[1], f"{o}.sock"), handler(o)) for o in ("tyrode-dev", "broken")]
-    threading.Thread(target=servers[1].serve_forever, daemon=True).start()
-    servers[0].serve_forever()
-  '';
+  stub = configuredStub.override { gh = fakeGh; };
   agentGh = "${stub.agentPath}/libexec/omp-configured/agent-path/gh";
   # The same package with a bun that is not there.
   noBunGh = "${
@@ -53,7 +23,6 @@ pkgs.runCommand "check-omp-agent-gh"
     nativeBuildInputs = [
       pkgs.git
       pkgs.gnugrep
-      pkgs.python3
     ];
   }
   (
@@ -113,72 +82,6 @@ pkgs.runCommand "check-omp-agent-gh"
         expect "$(cat "$TMPDIR/out")" ""
         grep -q 'agents never read the GitHub token' "$TMPDIR/err"
       done
-
-      # A call for an account the agents' App is enrolled for carries its installation token (and names that pool to
-      # the guard); any other account keeps the operator's login; an enrolled account whose broker does not answer is
-      # refused, never sent with the operator's login.
-      rm -rf ${brokers} ${brokers}-owners
-      mkdir -p ${brokers} "$XDG_DATA_HOME/atyrode/gh-guard/rev-token/scripts/ci/bin"
-      printf '%s\n' tyrode-dev broken stopped missing > ${brokers}-owners
-      python3 ${fakeBroker} ${brokers} &
-      broker=$!
-      for _ in $(seq 100); do [[ -S ${brokers}/broken.sock ]] && break; sleep 0.1; done
-      cat > "$XDG_DATA_HOME/atyrode/gh-guard/rev-token/scripts/ci/bin/gh" <<'EOF'
-      #!${pkgs.runtimeShell}
-      echo "token=''${GH_TOKEN:-none} pool=''${MYPARCELLE_GH_CREDENTIAL:-operator} $*"
-      EOF
-      chmod +x "$XDG_DATA_HOME/atyrode/gh-guard/rev-token/scripts/ci/bin/gh"
-      tokened() { ln -sfn rev-token "$XDG_DATA_HOME/atyrode/gh-guard/current"; PATH="$shimdir:$TMPDIR/real:${pkgs.coreutils}/bin" ${agentGh} "$@"; }
-      app="token=tok-org pool=app:tyrode-dev"
-      human="token=none pool=operator"
-      cd "$TMPDIR/parcel"
-      expect "$(tokened run list)" "$app run list"
-      expect "$(tokened -R atyrode/dotfiles run list)" "$human -R atyrode/dotfiles run list"
-      expect "$(tokened api repos/atyrode/dotfiles/pulls)" "$human api repos/atyrode/dotfiles/pulls"
-      # Repository-shaped data is not a destination; only the API path or --repo is.
-      expect "$(tokened pr create --title repos/atyrode/dotfiles --body x)" "$app pr create --title repos/atyrode/dotfiles --body x"
-      expect "$(tokened api -f q=repos/atyrode/dotfiles graphql)" "$app api -f q=repos/atyrode/dotfiles graphql"
-      # Another host is never given the App's token.
-      expect "$(tokened api --hostname ghe.example repos/tyrode-dev/x)" "$human api --hostname ghe.example repos/tyrode-dev/x"
-      expect "$(GH_HOST=ghe.example tokened run list)" "$human run list"
-      expect "$(tokened -R ghe.example/tyrode-dev/x run list)" "$human -R ghe.example/tyrode-dev/x run list"
-      cd "$TMPDIR/other"
-      expect "$(tokened run list)" "$human run list"
-      expect "$(tokened --repo=tyrode-dev/myParcelle run list)" "$app --repo=tyrode-dev/myParcelle run list"
-      expect "$(GH_REPO=tyrode-dev/website tokened pr list)" "$app pr list"
-      cd "$TMPDIR/elsewhere"
-      expect "$(tokened api /repos/tyrode-dev/myParcelle/actions/runs)" "$app api /repos/tyrode-dev/myParcelle/actions/runs"
-      expect "$(tokened -R https://github.com/tyrode-dev/myParcelle pr view 1)" "$app -R https://github.com/tyrode-dev/myParcelle pr view 1"
-      expect "$(tokened api user)" "$human api user"
-      # Remotes of several accounts, one enrolled: which one gh would use is not guessed.
-      git -C "$TMPDIR/parcel" remote add fork https://github.com/atyrode/myParcelle.git
-      cd "$TMPDIR/parcel"
-      status=0
-      got=$(tokened pr list 2>"$TMPDIR/err") || status=$?
-      expect "$status $got" "75 "
-      grep -q 'several accounts' "$TMPDIR/err"
-      expect "$(tokened -R tyrode-dev/myParcelle pr list)" "$app -R tyrode-dev/myParcelle pr list"
-      git -C "$TMPDIR/parcel" remote remove fork
-      git -C "$TMPDIR/parcel" remote add upstream https://github.com/tyrode-dev/myParcelle.git
-      expect "$(tokened pr list)" "$app pr list"
-      git -C "$TMPDIR/parcel" remote remove upstream
-      # An enrolled account whose broker fails, is stopped or has no socket: refused.
-      cd "$TMPDIR/elsewhere"
-      for down in broken stopped missing; do
-        status=0
-        got=$(tokened api "repos/$down/x" 2>"$TMPDIR/err") || status=$?
-        expect "$status $got" "75 "
-        grep -q "broker did not answer for $down" "$TMPDIR/err"
-      done
-      # git's credential helper is the operator's, untouched.
-      expect "$(printf 'protocol=https\nhost=github.com\npath=tyrode-dev/myParcelle.git\n' | tokened auth git-credential get)" "real auth git-credential get"
-      # The user's curlrc cannot trace the token.
-      printf 'trace-ascii %s\n' "$TMPDIR/curl-trace" > "$HOME/.curlrc"
-      expect "$(tokened api repos/tyrode-dev/x)" "$app api repos/tyrode-dev/x"
-      test ! -e "$TMPDIR/curl-trace"
-      rm "$HOME/.curlrc"
-      kill "$broker"
-      rm -rf ${brokers} ${brokers}-owners
 
       # A guard copy that is not there, or a missing bun, refuses the call: never the real gh unguarded.
       cd "$TMPDIR/parcel"

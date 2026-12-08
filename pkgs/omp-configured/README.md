@@ -32,15 +32,6 @@ relay). Without a usable launcher or pinned `bun` the shim refuses the call
 (exit 75) rather than run the real `gh` unguarded. `gh auth git-credential`
 always reaches the real `gh`; `gh auth token` and `--show-token` are refused.
 
-Where dev-01's [agents' GitHub App](../../docs/secrets.md#agents-github-app)
-is enrolled for the account a call is for (the `gh api` path's account, then
-`--repo`, then `GH_REPO`, then the checkout's github.com remotes; another host
-never), the call carries one of the App's installation tokens from its broker
-instead of the operator's login, and `MYPARCELLE_GH_CREDENTIAL=app:<account>`
-tells the guard which quota it spends. An enrolled account whose broker does
-not answer, or a checkout whose remotes span several accounts with no
-`--repo`, is refused (exit 75).
-
 On dev-01 the user's own `gh` (`programs.gh.package`) is the routed `gh`: a
 process carrying one of OMP's agent markers (`OMP_BASH_SESSION`, `OMPCODE`,
 `PI_SESSION_ID`, `PI_SESSION_FILE`) goes through the same shim whatever PATH

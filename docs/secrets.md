@@ -341,12 +341,14 @@ for the `gh-broker` user alone (0400).
 [`github-agent-broker`](../modules/nixos/github-agent-broker.nix) runs as
 that user, signs the App's JWT, mints and caches the tokens, and answers on
 `/run/github-agent-broker/<account>.sock`, one socket per account the App is
-installed on, owned by the operator (mode 0600). The agents' `gh`
-([`agent-gh.bash`](../pkgs/omp-configured/agent-gh.bash)) takes the token for
-the account a call is for when that account is listed in
-`/etc/github-agent-broker/owners`, and refuses the call if the broker does not
-answer; any other account keeps the operator's login, and so does git (which
-spends no API quota). Nothing runs until the App's Client ID is set
+installed on, owned by the operator (mode 0600). Before each agent `gh`
+call, myParcelle's quota guard launcher runs `/etc/github-agent-broker/credential`
+([the resolver](../modules/nixos/github-agent-credential.bash)): a call whose
+destination is an account listed in `/etc/github-agent-broker/owners` gets
+that installation's token and is admitted against that installation's quota;
+if the broker does not answer, the call is refused. Any other account keeps
+the operator's login, and so does git (which spends no API quota). Nothing
+runs until the App's Client ID is set
 (`atyrode.githubAgentBroker.clientId`) and the key is placed.
 
 What stays on the operator's account, because an App cannot do it: approving

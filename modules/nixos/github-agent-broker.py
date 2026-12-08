@@ -60,7 +60,8 @@ def _b64(data: bytes) -> bytes:
 class Broker:
     def __init__(self, config: dict, now=time.time):
         self.api = config["api"].rstrip("/")
-        self.client_id = config["clientId"]
+        # An App ID is a number in the JWT, a Client ID a string.
+        self.issuer = int(config["clientId"]) if config["clientId"].isdigit() else config["clientId"]
         self.key_file = config["keyFile"]
         self.now = now
         self.lock = threading.Lock()
@@ -77,7 +78,7 @@ class Broker:
         issued = int(self.now())
         header = _b64(json.dumps({"alg": "RS256", "typ": "JWT"}).encode())
         # Backdated a minute against clock drift; GitHub refuses more than ten.
-        claims = _b64(json.dumps({"iat": issued - 60, "exp": issued + 540, "iss": self.client_id}).encode())
+        claims = _b64(json.dumps({"iat": issued - 60, "exp": issued + 540, "iss": self.issuer}).encode())
         signature = key.sign(header + b"." + claims, padding.PKCS1v15(), hashes.SHA256())
         return (header + b"." + claims + b"." + _b64(signature)).decode()
 

@@ -354,6 +354,8 @@ class GitHubReadTest(unittest.TestCase):
         ), '{"message": "API rate limit exceeded"}'), RESET)
         # The body was cut off: the headers alone tell a limit.
         self.assert_transient(gh(403, (("Retry-After", "60"),), '{"mess'), RESET - 240)
+        self.assert_transient(gh(403, (("Retry-After", "60"),),
+                                 '{"message": "You have triggered an abuse detection mechanism."}'), RESET - 240)
 
     def test_server_errors_and_network_failures_are_transient(self):
         self.assert_transient(gh(502, (), "<html>Bad gateway</html>"), None)
@@ -476,6 +478,17 @@ class GitHubOutageTickTest(unittest.TestCase):
         self.run.side_effect = subprocess.CalledProcessError(255, "ssh", stderr="Host key verification failed.\n")
         self.assertEqual(self.tick(), 1)
         self.assertEqual(json.loads(self.state.read_text())["github"], outage)
+
+    def test_an_answer_from_github_ends_the_outage(self):
+        outage = {"since": RESET - 3600, "until": None, "reason": "HTTP 502"}
+        self.state.write_text(json.dumps({**self.burst, "github": outage}))
+        self.answers = [gh(200, (), json.dumps({"total_count": 0, "runners": []}))]
+
+        def checkout_unreadable(_checkout):
+            raise subprocess.CalledProcessError(128, "git")
+        with patch.dict(module["main"].__globals__, {"workflow_catalog": checkout_unreadable}):
+            self.assertEqual(self.tick(), 1)
+        self.assertNotIn("github", json.loads(self.state.read_text()))
 
     def test_revoked_auth_fails_at_once(self):
         self.answers = [gh(401, (), '{"message": "Bad credentials"}')]

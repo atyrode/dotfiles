@@ -213,9 +213,9 @@ def unavailable(code, headers, message):
     if remaining == "0" and reset.isdigit():
         deadlines.append(int(reset))
     until = max(deadlines, default=None)
-    # The request that spends the last of the quota carries `remaining: 0` too: GitHub's message, when it arrived, tells a
-    # limit from a permission refused on that request.
-    limited = "rate limit" in message.lower() if message is not None else bool(retry) or remaining == "0"
+    # GitHub sends `Retry-After` only to throttle. The request that spends the last of the quota carries `remaining: 0`
+    # too: GitHub's message, when it arrived, tells a limit from a permission refused on that request.
+    limited = bool(retry) or ("rate limit" in message.lower() if message is not None else remaining == "0")
     if code == 429 or (code == 403 and limited):
         # GitHub asks for at least a minute after a secondary limit that names no time.
         return GitHubUnavailable(f"rate limited, HTTP {code}", until or now + 60)
@@ -234,8 +234,9 @@ def api(path):
     cached = etags.get(path)
     condition = ("-H", f"If-None-Match: {cached[0]}") if cached else ()
     try:
+        # A body cut off in the middle of a character must reach the network check below, not fail to decode.
         result = subprocess.run(("gh", "api", "--include", *condition, f"{REPO}/{path}"),
-                                capture_output=True, text=True, timeout=25)
+                                capture_output=True, text=True, errors="replace", timeout=25)
     except subprocess.TimeoutExpired:
         raise GitHubUnavailable("no answer in 25 s") from None
     head, _, body = re.sub(r"\r\n", "\n", result.stdout).partition("\n\n")
@@ -394,7 +395,10 @@ def main():
         if outage and outage.get("until") is not None and time.time() < outage["until"]:
             # Polling before the announced reset would fail the same way and spend what the quota has left.
             raise GitHubUnavailable(outage["reason"], outage["until"])
-        saturated, idle = occupancy(api("runners?per_page=100"), configured)
+        runners = api("runners?per_page=100")
+        # GitHub answered: a failure later in this tick is a new outage, not part of the old one.
+        previous.pop("github", None)
+        saturated, idle = occupancy(runners, configured)
         idle = idle and active == configured
         queued = False
         catalog = workflow_catalog(Path.home() / "myParcelle")

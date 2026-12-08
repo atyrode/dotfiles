@@ -127,7 +127,12 @@ runCommand "omp-configured-${lib.getVersion omp}"
 
     passthru = {
       rawOmp = omp;
-      inherit goplsCommand agentPath ghGuardSync ghRouted;
+      inherit
+        goplsCommand
+        agentPath
+        ghGuardSync
+        ghRouted
+        ;
     };
 
     meta = omp.meta // {

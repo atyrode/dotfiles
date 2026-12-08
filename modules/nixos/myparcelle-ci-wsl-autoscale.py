@@ -182,16 +182,21 @@ MAX_PAGES = 10
 
 
 def api_all(path, key):
-    """Every page of a listing, as one document whose `total_count` matches its items."""
+    """Every page of a listing as one document. Pages that disagree on `total_count` or repeat an item (the listing moved
+    between reads) raise, so a shifted listing never passes as complete."""
     document = api(path)
     items = list(document[key])
     page = 1
     while len(items) < document["total_count"] and page < MAX_PAGES:
         page += 1
-        more = api(f"{path}&page={page}")[key]
-        if not more:
+        more = api(f"{path}&page={page}")
+        if more["total_count"] != document["total_count"]:
+            raise ValueError("run inventory changed between pages")
+        if not more[key]:
             break
-        items += more
+        items += more[key]
+    if len({item["id"] for item in items}) != len(items):
+        raise ValueError("run inventory changed between pages")
     return {**document, key: items}
 
 

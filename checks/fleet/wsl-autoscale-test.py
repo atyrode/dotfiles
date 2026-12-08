@@ -294,6 +294,20 @@ class AutoscalerMainTest(unittest.TestCase):
         self.assertEqual([call.args[0][-1] for call in self.run.call_args_list], ["status", "on"])
         self.assertIn("sampled-run=100; queued-shared=True", self.stdout.getvalue())
 
+    def test_a_listing_that_moves_between_pages_is_not_complete(self):
+        api_all = self.main.__globals__["api_all"]
+        first = [{"id": i} for i in range(100)]
+        for second in (
+            # One run finished between the reads: the count moved.
+            {"total_count": 100, "workflow_runs": [{"id": 100}]},
+            # One run started and another finished: the count held, but page two repeats the last item of page one.
+            {"total_count": 101, "workflow_runs": [{"id": 99}]},
+        ):
+            pages = {"runs?x": {"total_count": 101, "workflow_runs": first}, "runs?x&page=2": second}
+            with self.subTest(second=second), patch.dict(self.main.__globals__, {"api": pages.__getitem__}):
+                with self.assertRaises(ValueError):
+                    api_all("runs?x", "workflow_runs")
+
 
 if __name__ == "__main__":
     unittest.main()

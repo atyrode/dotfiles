@@ -11,7 +11,34 @@ let
   inherit (fixtures) configuredStub;
   # The pinned real gh, replaced by one that says so.
   fakeGh = pkgs.writeShellScriptBin "gh" ''echo "real $*"'';
-  stub = configuredStub.override { gh = fakeGh; };
+  brokers = "/tmp/check-omp-agent-gh-brokers";
+  stub = configuredStub.override {
+    gh = fakeGh;
+    githubAgentBrokers = brokers;
+  };
+  # The agents' GitHub App broker: tyrode-dev has a socket, `broken` has one
+  # whose broker fails, atyrode has none.
+  fakeBroker = pkgs.writeText "fake-github-agent-broker.py" ''
+    import os, socket, sys, threading
+    from http.server import BaseHTTPRequestHandler
+    from socketserver import ThreadingMixIn, UnixStreamServer
+    class S(ThreadingMixIn, UnixStreamServer):
+        daemon_threads = True
+    def handler(owner):
+        class H(BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = {"/token": "tok-org", "/git-token": "push-org"}.get(self.path, "") if owner == "tyrode-dev" else "nope"
+                self.send_response(200 if owner == "tyrode-dev" else 502)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body.encode())
+            def log_message(self, *_):
+                pass
+        return H
+    servers = [S(os.path.join(sys.argv[1], f"{o}.sock"), handler(o)) for o in ("tyrode-dev", "broken")]
+    threading.Thread(target=servers[1].serve_forever, daemon=True).start()
+    servers[0].serve_forever()
+  '';
   agentGh = "${stub.agentPath}/libexec/omp-configured/agent-path/gh";
   # The same package with a bun that is not there.
   noBunGh = "${
@@ -23,6 +50,7 @@ pkgs.runCommand "check-omp-agent-gh"
     nativeBuildInputs = [
       pkgs.git
       pkgs.gnugrep
+      pkgs.python3
     ];
   }
   (
@@ -82,6 +110,46 @@ pkgs.runCommand "check-omp-agent-gh"
         expect "$(cat "$TMPDIR/out")" ""
         grep -q 'agents never read the GitHub token' "$TMPDIR/err"
       done
+
+      # Where the agents' App has a broker socket for the call's account, the call carries its installation token;
+      # elsewhere the operator's login. git gets the App's push token the same way.
+      rm -rf ${brokers}
+      mkdir -p ${brokers} "$XDG_DATA_HOME/atyrode/gh-guard/rev-token/scripts/ci/bin"
+      python3 ${fakeBroker} ${brokers} &
+      broker=$!
+      for _ in $(seq 100); do [[ -S ${brokers}/broken.sock ]] && break; sleep 0.1; done
+      cat > "$XDG_DATA_HOME/atyrode/gh-guard/rev-token/scripts/ci/bin/gh" <<'EOF'
+      #!${pkgs.runtimeShell}
+      echo "token=''${GH_TOKEN:-none} $*"
+      EOF
+      chmod +x "$XDG_DATA_HOME/atyrode/gh-guard/rev-token/scripts/ci/bin/gh"
+      tokened() { ln -sfn rev-token "$XDG_DATA_HOME/atyrode/gh-guard/current"; PATH="$shimdir:$TMPDIR/real:${pkgs.coreutils}/bin" ${agentGh} "$@"; }
+      cd "$TMPDIR/parcel"
+      expect "$(tokened run list)" "token=tok-org run list"
+      expect "$(tokened -R atyrode/dotfiles run list)" "token=none -R atyrode/dotfiles run list"
+      expect "$(tokened api repos/atyrode/dotfiles/pulls)" "token=none api repos/atyrode/dotfiles/pulls"
+      cd "$TMPDIR/other"
+      expect "$(tokened run list)" "token=none run list"
+      expect "$(tokened --repo=tyrode-dev/myParcelle run list)" "token=tok-org --repo=tyrode-dev/myParcelle run list"
+      expect "$(GH_REPO=tyrode-dev/website tokened pr list)" "token=tok-org pr list"
+      cd "$TMPDIR/elsewhere"
+      expect "$(tokened api /repos/tyrode-dev/myParcelle/actions/runs)" "token=tok-org api /repos/tyrode-dev/myParcelle/actions/runs"
+      expect "$(tokened -R https://github.com/tyrode-dev/myParcelle pr view 1)" "token=tok-org -R https://github.com/tyrode-dev/myParcelle pr view 1"
+      push=$'protocol=https\nhost=github.com\nusername=x-access-token\npassword=push-org'
+      expect "$(printf 'protocol=https\nhost=github.com\npath=tyrode-dev/myParcelle.git\n' | tokened auth git-credential get)" "$push"
+      cd "$TMPDIR/parcel"
+      expect "$(printf 'protocol=https\nhost=github.com\n' | tokened auth git-credential get)" "$push"
+      expect "$(printf 'protocol=https\nhost=gist.github.com\n' | tokened auth git-credential get)" "real auth git-credential get"
+      expect "$(printf 'protocol=https\nhost=github.com\n' | tokened auth git-credential store)" "real auth git-credential store"
+      cd "$TMPDIR/other"
+      expect "$(printf 'protocol=https\nhost=github.com\n' | tokened auth git-credential get)" "real auth git-credential get"
+      # A socket whose broker fails ends the call; the operator's login is never the fallback.
+      status=0
+      got=$(tokened api repos/broken/x 2>"$TMPDIR/err") || status=$?
+      expect "$status $got" "75 "
+      grep -q 'broker did not answer for broken' "$TMPDIR/err"
+      kill "$broker"
+      rm -rf ${brokers}
 
       # A guard copy that is not there, or a missing bun, refuses the call: never the real gh unguarded.
       cd "$TMPDIR/parcel"

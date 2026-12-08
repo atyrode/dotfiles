@@ -196,6 +196,7 @@ let
           "cloudflare-dns"
           "dev-01-state-backup"
           "dev-01-state-backup-password"
+          "github-agent-app"
           "operator-alerts"
           "tern-workspace-dns"
         ]
@@ -452,6 +453,10 @@ let
       inherit pkgs;
     };
     operator-alerts = import ./fleet/operator-alerts.nix {
+      inherit lib pkgs;
+      nixosConfigs = canonicalNixosConfigs;
+    };
+    github-agent-broker = import ./fleet/github-agent-broker.nix {
       inherit lib pkgs;
       nixosConfigs = canonicalNixosConfigs;
     };

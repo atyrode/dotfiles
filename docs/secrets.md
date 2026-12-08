@@ -330,6 +330,62 @@ once the install is fixed.
 Rotate by resetting the token in the portal and running the same command with
 `--regenerate`, then apply both machines.
 
+## Agents' GitHub App
+
+omp's agents on `dev-01` call GitHub with installation tokens of their own
+GitHub App, `tyrode-dev-agents`, not with the operator's login: an
+installation has its own hourly quota, a token lasts an hour and reaches only
+the repositories the installation was given. The App's private key is the
+per-machine prompted var `github-agent-app/private-key`, placed at activation
+for the `gh-broker` user alone (0400).
+[`github-agent-broker`](../modules/nixos/github-agent-broker.nix) runs as
+that user, signs the App's JWT, mints and caches the tokens, and answers on
+`/run/github-agent-broker/<account>.sock`, one socket per account the App is
+installed on, owned by the operator (mode 0600). The agents' `gh`
+([`agent-gh.bash`](../pkgs/omp-configured/agent-gh.bash)) takes the token for
+the account a call is for, and git's credential helper a push token limited to
+contents and workflows; an account without a socket keeps the operator's
+login. Nothing runs until the App's Client ID is set
+(`atyrode.githubAgentBroker.clientId`) and the key is placed.
+
+What stays on the operator's account, because an App cannot do it: approving
+production deployments (an environment's required reviewer is a person),
+repository and organization administration (webhooks, rulesets, environments,
+secrets, runner registration), approving a pull request the App opened, and
+user endpoints (`/user`, notifications, `@me`).
+
+One-time setup, in order:
+
+1. Create the App at
+   `https://github.com/organizations/tyrode-dev/settings/apps/new`: no user
+   authorization, no device flow, webhook inactive, no events. Repository
+   permissions: Actions, Contents, Issues, Pull requests and Workflows
+   **Read and write**; Checks, Commit statuses, Deployments, Environments and
+   Variables **Read-only**; Metadata is implied; everything else **No
+   access**. Organization permissions: Projects **Read-only**.
+2. Note the **Client ID** (public) for `atyrode.githubAgentBroker.clientId`,
+   and **Generate a private key** once.
+3. **Install App** on `tyrode-dev` with only the repositories agents work on.
+4. In your own terminal, on an operator device, in a checkout of the branch
+   that sets the Client ID (prefix `clan` with
+   `nix shell nixpkgs#age-plugin-se -c` on Linux):
+
+   ```sh
+   pem=$(ls -t ~/Downloads/tyrode-dev-agents.*.private-key.pem | head -1)
+   openssl pkey -in "$pem" -noout && clan vars set dev-01 github-agent-app/private-key < "$pem" && rm "$pem"
+   ```
+
+   The key travels on stdin only. Publish the encrypted output, merge, then
+   `atyrode apply dev-01`.
+
+Verify after apply, from an agent shell in a `tyrode-dev` checkout:
+`gh api rate_limit --jq .resources.core.limit` shows the installation's limit
+rather than 5,000, and `journalctl -u github-agent-broker` shows one
+"minted a token for tyrode-dev" line per hour of use.
+
+Rotate by generating a new key on the App's page, storing it with the same
+command, applying, and then deleting the old key on GitHub.
+
 ## osquery enrollment
 
 Two generators, both random enrollment credentials rather than API tokens:

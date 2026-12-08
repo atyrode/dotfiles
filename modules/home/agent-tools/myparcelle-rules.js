@@ -1,3 +1,4 @@
+import { Tokenizer } from "@oh-my-pi/pi-agent-core";
 import { getAgentDir, prompt } from "@oh-my-pi/pi-utils";
 import { createHash } from "node:crypto";
 import { readFile, realpath, stat } from "node:fs/promises";
@@ -98,8 +99,11 @@ async function loadedDocument(systemPrompt, root) {
 }
 
 export default function myParcelleRules(pi) {
-  let run = {};
-  let reportedBlobs = new Set();
+  let verdict;
+  const sessionReports = () => ({ reported: new Set(), pending: new Map() });
+  let reports = sessionReports();
+  let tokenizer;
+  let tokenizerModel;
 
   function unknown(problem) {
     return `myParcelle freshness is unknown: ${problem}. ${verifyUpstream} Tell the operator only if you cannot obtain the current rules, and do not repeat a notice already given in this session.`;
@@ -236,50 +240,69 @@ export default function myParcelleRules(pi) {
     }
   }
 
-  function replacementFits(ctx, bytes) {
-    // Budget one token per UTF-8 byte rather than assuming a provider's tokenizer.
-    // Leave room for output and request framing, and cap the supplemental copy
-    // even on large models because the loaded copy is still in the system prompt.
-    if (bytes > 32 * 1024) return false;
-    const usage = ctx.getContextUsage();
-    if (!usage || !ctx.model) return false;
-    const { tokens, contextWindow } = usage;
-    return bytes <= Math.min(contextWindow / 2, contextWindow - tokens - ctx.model.maxTokens - 1024);
+  async function replacementFits(ctx, messages, bytes) {
+    // Charge one token per replacement byte and retain room for output and
+    // framing. Count the actual outgoing messages, not the saved history:
+    // pending input and /btw's side prompt may not be in the history yet.
+    const model = ctx.model;
+    if (!model || bytes > Math.min(32 * 1024, model.contextWindow / 2)) return false;
+    const breakdown = await ctx.getContextBreakdown();
+    if (!breakdown) return false;
+    const fixedTokens = breakdown.categories.reduce((total, category) =>
+      category.id === "messages" ? total : total + category.tokens, 0);
+    if (tokenizerModel !== model) {
+      tokenizer = new Tokenizer(model);
+      tokenizerModel = model;
+    }
+    const used = Math.max(breakdown.usedTokens, fixedTokens + tokenizer.countMessages(messages));
+    return bytes <= model.contextWindow - used - model.maxTokens - 1024;
+  }
+
+  function containsNotice(value, notice, seen = new WeakSet()) {
+    if (typeof value === "string") return value.includes(notice);
+    if (!value || typeof value !== "object" || seen.has(value)) return false;
+    seen.add(value);
+    for (const key in value) {
+      if (Object.hasOwn(value, key) && containsNotice(value[key], notice, seen)) return true;
+    }
+    return false;
   }
 
   // The context transform is on the provider path for both typed input and
   // bare agent.continue(), after a switched session has installed its prompt.
   // Recheck each run and keep the verdict out of persisted conversation history.
-  const reset = () => { run = {}; };
+  const reset = () => { verdict = undefined; };
   pi.on("agent_start", reset);
   pi.on("session_switch", () => {
     reset();
-    reportedBlobs = new Set();
+    reports = sessionReports();
   });
-  // An assistant result confirms a provider turn; context inspection alone
-  // (including /dump all) cannot consume a notice.
-  pi.on("assistant_message", ({ message }) => {
-    if (run.noticeBlob && message.stopReason !== "error" && message.stopReason !== "aborted") {
-      reportedBlobs.add(run.noticeBlob);
-      run.noticeBlob = undefined;
+  // Context previews never reach the provider payload hook. Match the actual
+  // notice in the encoded request, including requests from idle /btw turns.
+  pi.on("before_provider_request", ({ payload }) => {
+    for (const [notice, blob] of reports.pending) {
+      if (!containsNotice(payload, notice)) continue;
+      reports.reported.add(blob);
+      reports.pending.delete(notice);
     }
   });
   pi.on("context", async (event, ctx) => {
-    const activeRun = run;
-    const sessionReports = reportedBlobs;
-    activeRun.verdict ??= check(ctx);
-    const result = await activeRun.verdict;
+    const session = reports;
+    const result = await (ctx.isIdle() ? check(ctx) : (verdict ??= check(ctx)));
+    const messages = event.messages.filter((message) => message.role !== "custom" || message.customType !== customType);
     let content = result;
     if (result?.blob) {
-      const notice = sessionReports.has(result.blob) ? "" : " Tell the operator about this rules change once.";
-      const preamble = `${result.label}${notice} ${freshCheckout}\n\n`;
-      const fits = replacementFits(ctx, Buffer.byteLength(preamble) + Buffer.byteLength(result.rules));
-      if (!ctx.isIdle()) activeRun.noticeBlob = notice && fits ? result.blob : undefined;
-      content = fits
-        ? preamble + result.rules
-        : unknown("the verified upstream rules exceed the safe model input budget");
+      const notice = " Tell the operator about this rules change once.";
+      const bytes = Buffer.byteLength(result.label) + Buffer.byteLength(notice)
+        + Buffer.byteLength(freshCheckout) + 3 + Buffer.byteLength(result.rules);
+      if (await replacementFits(ctx, messages, bytes)) {
+        const label = session.reported.has(result.blob) ? result.label : result.label + notice;
+        content = `${label} ${freshCheckout}\n\n${result.rules}`;
+        if (label !== result.label) session.pending.set(label, result.blob);
+      } else {
+        content = unknown("the verified upstream rules exceed the safe model input budget");
+      }
     }
-    const messages = event.messages.filter((message) => message.role !== "custom" || message.customType !== customType);
     if (content) messages.push({ role: "custom", customType, content, display: false, timestamp: Date.now() });
     if (messages.length !== event.messages.length || content) return { messages };
   });

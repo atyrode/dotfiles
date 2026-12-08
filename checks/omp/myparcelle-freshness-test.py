@@ -122,7 +122,7 @@ export default (pi) => {
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: 32768, maxTokens: 2048,
     }],
-    streamSimple(model, context) {
+    streamSimple(model, context, options) {
       if (context.tools?.some(tool => tool.name !== "report_issue")) {
         throw new Error("An unrequested tool was exposed");
       }
@@ -139,11 +139,13 @@ export default (pi) => {
         destination: text.includes("destination marker"),
         typedRequest: text.includes("typed fixture request"),
         leaked: text.includes("untrusted payload"),
-        diagnostics: messages.filter(message => !message.endsWith("destination marker") && !message.endsWith("typed fixture request")),
+        diagnostics: messages.filter(message => !message.endsWith("destination marker") &&
+          !message.endsWith("typed fixture request") && !message.includes("btw fixture question") &&
+          !message.includes("Ephemeral side-channel turn;")),
       }), { flag: "wx" });
-      try { linkSync(temporary, path); }
-      finally { unlinkSync(temporary); }
       const stream = new AssistantMessageEventStream();
+      const interrupt = messages.findLast(message => message.endsWith("typed fixture request"))
+        ?.includes("interrupt fixture");
       const message = {
         role: "assistant", content: [{ type: "text", text: "Offline fixture complete" }],
         api: model.api, provider: model.provider, model: model.id, stopReason: "stop",
@@ -151,7 +153,25 @@ export default (pi) => {
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
         timestamp: Date.now(),
       };
-      queueMicrotask(() => stream.push({ type: "done", reason: "stop", message }));
+      void (async () => {
+        // The real providers invoke this with their encoded payload before sending.
+        await options.onPayload({ input: context.messages }, model, options.signal);
+        try { linkSync(temporary, path); }
+        finally { unlinkSync(temporary); }
+        if (interrupt) {
+          stream.push({ type: "start", partial: { ...message, content: [] } });
+          stream.push({ type: "text_start", contentIndex: 0,
+            partial: { ...message, content: [{ type: "text", text: "" }] } });
+          stream.push({ type: "text_delta", contentIndex: 0, delta: message.content[0].text, partial: message });
+          options.signal.addEventListener("abort", () => {
+            stream.push({ type: "error", reason: "aborted", error: { ...message, stopReason: "aborted" } });
+          }, { once: true });
+        } else {
+          stream.push({ type: "done", reason: "stop", message });
+        }
+      })().catch(error => {
+        stream.push({ type: "error", reason: "error", error: { ...message, stopReason: "error", errorMessage: String(error) } });
+      });
       return stream;
     },
   });
@@ -162,20 +182,29 @@ export default (pi) => {
         return context.Rpc(omp, home, cwd, extensions=True, persist=persist,
                            model="freshness-fixture/test")
 
-    def request_model(rpc, *expected, bare=False, resumed=False, forbidden=(), loaded=None):
+    def request_model(rpc, *expected, bare=False, resumed=False, forbidden=(), loaded=None,
+                      btw=None, interrupt=False):
         receipt.unlink(missing_ok=True)
-        if bare:
+        if btw is not None:
+            rpc.request("btw", question=btw)
+        elif bare:
             rpc.request("resume", allow_inference=True)
         else:
-            rpc.request("prompt", allow_inference=True, message="typed fixture request")
+            message = "interrupt fixture typed fixture request" if interrupt else "typed fixture request"
+            rpc.request("prompt", allow_inference=True, message=message)
         deadline = time.monotonic() + context.TIMEOUT
+        frame = None
         while not receipt.exists():
             frame = rpc.receive(deadline)
             require(frame.get("type") != "agent_end", f"turn ended without reaching the provider: {frame}")
+            if frame.get("type") == "btw_record":
+                require(frame["record"]["status"] != "error", f"side turn failed: {frame}")
         payload = json.loads(receipt.read_text())
-        require(payload["typed"] is not bare, "fixture did not exercise the requested typed or bare path")
+        require(payload["typed"] is not (bare or btw is not None),
+                "fixture did not exercise the requested typed, bare or side path")
         require(not resumed or payload["destination"], "provider did not receive the resumed conversation")
-        require(payload["typedRequest"] is not bare, "provider did not receive the requested input")
+        require(payload["typedRequest"] is not (bare or btw is not None),
+                "provider did not receive the requested input")
         if loaded is not None:
             require(payload["loaded"] == [loaded], f"wrong rules reached the provider: {payload['loaded']}")
         diagnostics = payload["diagnostics"]
@@ -190,8 +219,19 @@ export default (pi) => {
             require("FIXTURE_RULES_current" not in text, "unknown verdict injected unverified rules")
         require(not payload["leaked"] and not any(part in text for part in (*forbidden, "pull --ff-only")),
                 f"unsafe provider diagnostic: {diagnostics}")
-        while rpc.receive(deadline).get("type") != "agent_end":
-            pass
+        while True:
+            if frame is None:
+                frame = rpc.receive(deadline)
+            if interrupt and frame.get("type") == "message_start" and frame["message"]["role"] == "assistant":
+                rpc.request("abort", allow_inference=True)
+                break
+            if btw is not None and frame.get("type") == "btw_record" and frame["record"]["status"] != "running":
+                require(frame["record"]["status"] == "complete", f"side turn did not complete: {frame}")
+                break
+            if frame.get("type") == "agent_end":
+                require(not interrupt and btw is None, f"unexpected end before the requested path completed: {frame}")
+                break
+            frame = None
 
     def warning(*expected, cwd=repository, forbidden=(), loaded=None):
         with rpc_session(cwd) as rpc:
@@ -256,6 +296,12 @@ export default (pi) => {
 
     with rpc_session() as rpc:
         replacement_rules(rpc)
+        replacement_rules(rpc, report=False)
+    with rpc_session(persist=True) as rpc:
+        replacement_rules(rpc, btw="btw fixture question")
+        replacement_rules(rpc, report=False)
+    with rpc_session() as rpc:
+        replacement_rules(rpc, interrupt=True)
         replacement_rules(rpc, report=False)
     # Both entered paths must receive the verified rules on the first provider call;
     # an unanswered leaf tests native agent.continue(), not a synthetic prompt.
@@ -449,11 +495,22 @@ export default (pi) => {
             require(b"Tell the operator about this rules change once." in archive.read("llm-request.json"),
                     "the dump did not build context containing the outstanding notice")
         replacement_rules(rpc, updated, bare=True, resumed=True)
+    # These rules fit alone, but not beside a long input that exists only in
+    # the outgoing side request, not in the session's message history.
+    medium = changed + ("Preserve local work.\n" * 550)
+    put(upstream / "AGENTS.md", medium)
+    git(upstream, "commit", "-qam", "Add detailed instructions")
+    fetch(4, differs=True)
+    with rpc_session(persist=True) as rpc:
+        request_model(rpc, "verified upstream rules exceed the safe model input budget", *verify,
+                      btw="btw fixture question\n" + ("x " * 24000),
+                      forbidden=("supersedes", "Preserve local work."))
+        replacement_rules(rpc, medium)
     # Bigger than half the fixture model's window, but under the global byte cap.
     oversized = "FIXTURE_RULES_oversized_start\n" + ("Preserve local work.\n" * 1000) + "FIXTURE_RULES_oversized_end\n"
     put(upstream / "AGENTS.md", oversized)
     git(upstream, "commit", "-qam", "Exceed the safe model input budget")
-    fetch(4, differs=True)
+    fetch(5, differs=True)
     warning("verified upstream rules exceed the safe model input budget", *verify,
             forbidden=("FIXTURE_RULES_oversized", "supersedes", "Tell the operator about this rules change"))
     git(repository, "remote", "rename", "origin", "old-origin")

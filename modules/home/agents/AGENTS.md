@@ -129,6 +129,14 @@ only when the operator confirms it is lasting, and write it with its reason,
 never as an appeal to the operator's authority, so it can be revisited when the
 reason no longer holds.
 
+## Work sessions
+
+By default, start one session per line of work in a fresh isolated checkout:
+use an ovnfs checkout where available, otherwise a Git worktree. Keep
+long-running sessions for coordination and hand implementation to new sessions
+or subagents. Harnesses load instructions once at startup, so a long-running
+session's instructions can fall behind the repository's current rules.
+
 ## Task tracking
 
 Keep tracking proportional to multi-step work and continuity across interruptions.

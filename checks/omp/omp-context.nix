@@ -193,6 +193,6 @@ pkgs.runCommand "check-omp-context"
     python3 ${./myparcelle-freshness-test.py} \
       ${../../ci/check-agent-context.py} ${lib.getExe pkgs.omp} \
       ${../../modules/home/agent-tools/myparcelle-fetch.sh} \
-      ${../../modules/home/agent-tools/myparcelle-rules.js}
+      ${../../modules/home/agent-tools/myparcelle-rules.js} ${lib.getExe pkgs.ovnfs}
     mkdir "$out"
   ''

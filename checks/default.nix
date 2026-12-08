@@ -304,6 +304,23 @@ let
     omp-models-seed = import ./omp/omp-models-seed.nix { inherit pkgs; };
     omp-native-routing = import ./omp/omp-native-routing.nix { inherit pkgs; };
     omp-git-hooks = import ./omp/omp-git-hooks.nix { inherit pkgs; };
+    ovnfs =
+      let
+        nixosConfigs = lib.filterAttrs (
+          name: _:
+          builtins.elem name [
+            "dev-01"
+            "wsl"
+          ]
+        ) systemNixosConfigs;
+        macbookConfig = builtins.intersectAttrs { macbook = null; } systemDarwinConfigs;
+      in
+      import ./omp/ovnfs.nix {
+        inherit lib pkgs nixosConfigs;
+        homeConfigs = lib.mapAttrs (
+          name: machine: machine.config.home-manager.users.${hosts.${name}.username}
+        ) (nixosConfigs // macbookConfig);
+      };
     agent-tools-terminal-viewing = import ./atyrode/agent-terminal-viewing.nix { inherit pkgs; };
     omp-session-archive = import ./atyrode/omp-session-archive.nix {
       inherit lib pkgs;

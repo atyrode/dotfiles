@@ -253,11 +253,17 @@ let
       inherit (host) capabilities system;
     }
     ++ [ (mkHostIdentityModule { inherit host name; }) ]
-    ++ lib.optional (builtins.elem name [
-      "macbook"
-      "dev-01"
-      "wsl"
-    ]) ../modules/home/tern;
+    ++
+      lib.optionals
+        (builtins.elem name [
+          "macbook"
+          "dev-01"
+          "wsl"
+        ])
+        [
+          ../modules/home/ovnfs
+          ../modules/home/tern
+        ];
 in
 {
   inherit

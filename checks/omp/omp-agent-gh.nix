@@ -29,6 +29,13 @@ pkgs.runCommand "check-omp-agent-gh"
     export HOME="$TMPDIR/home"
     export XDG_DATA_HOME="$TMPDIR/data"
     mkdir -p "$HOME" "$TMPDIR/real" "$XDG_DATA_HOME/atyrode/gh-guard/rev-a/scripts/ci/bin"
+    # A host without the guard's sync timer (not dev-01) has no quota policy: the real gh, even with no guard copy.
+    expect() { [[ "$1" == "$2" ]] || { printf 'expected: %s\n     got: %s\n' "$2" "$1" >&2; exit 1; }; }
+    expect "$(XDG_DATA_HOME="$TMPDIR/missing" ${agentGh} run list)" "real run list"
+    expect "$(${agentGh} auth token)" "real auth token"
+    # dev-01: Home Manager links the timer, and the policy holds from here on.
+    mkdir -p "$HOME/.config/systemd/user"
+    touch "$HOME/.config/systemd/user/atyrode-gh-guard-sync.timer"
     ln -s rev-a "$XDG_DATA_HOME/atyrode/gh-guard/current"
     guard="$XDG_DATA_HOME/atyrode/gh-guard/current/scripts/ci/bin/gh"
     # A gh on PATH is never taken for the real one.

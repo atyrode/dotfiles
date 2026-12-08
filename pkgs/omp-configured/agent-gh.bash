@@ -14,6 +14,12 @@ set -u
 # another omp build's shim, or a checkout's launcher.
 real=@gh@
 
+# The quota policy holds where Home Manager installs the guard's sync timer
+# (dev-01): elsewhere there is no guard to go through, and gh is the real one.
+if [[ ! -e ${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/atyrode-gh-guard-sync.timer ]]; then
+  exec "$real" "$@"
+fi
+
 if [[ ${1:-} == auth ]]; then
   # A token in an agent's hands is a way around the floor (curl, a script's own client).
   for arg in "$@"; do

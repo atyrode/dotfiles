@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 import uuid
+from zipfile import ZipFile
 
 
 sys.dont_write_bytecode = True
@@ -439,7 +440,22 @@ export default (pi) => {
         put(target, json.dumps(header) + "\n" + json.dumps(marker) + "\n")
         switched = rpc.request("switch_session", sessionPath=str(target))
         require(not switched["cancelled"], "did not switch to the new session")
+        receipt.unlink(missing_ok=True)
+        dump = rpc.request("prompt", message="/dump all")
+        require(dump["agentInvoked"] is False and not receipt.exists(), "/dump all dispatched a model request")
+        archives = list((home / "tmp").glob("omp-dump-*.zip"))
+        require(len(archives) == 1, "/dump all did not produce its request archive")
+        with ZipFile(archives[0]) as archive:
+            require(b"Tell the operator about this rules change once." in archive.read("llm-request.json"),
+                    "the dump did not build context containing the outstanding notice")
         replacement_rules(rpc, updated, bare=True, resumed=True)
+    # Bigger than half the fixture model's window, but under the global byte cap.
+    oversized = "FIXTURE_RULES_oversized_start\n" + ("Preserve local work.\n" * 1000) + "FIXTURE_RULES_oversized_end\n"
+    put(upstream / "AGENTS.md", oversized)
+    git(upstream, "commit", "-qam", "Exceed the safe model input budget")
+    fetch(4, differs=True)
+    warning("verified upstream rules exceed the safe model input budget", *verify,
+            forbidden=("FIXTURE_RULES_oversized", "supersedes", "Tell the operator about this rules change"))
     git(repository, "remote", "rename", "origin", "old-origin")
     fetch(reason="origin-mismatch")
     warning("freshness is unknown", "origin is not the canonical repository", cwd=healthy)

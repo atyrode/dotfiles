@@ -30,9 +30,10 @@ rules are supplied or freshness is unknown, verify manually when starting
 repository work or before a consequential action (merge, release or policy
 change), not before each command.
 
-Verify `origin` is canonical, compare `git rev-parse origin/main` with
-`git ls-remote --exit-code origin refs/heads/main`, and read
-`GIT_NO_LAZY_FETCH=1 git --no-replace-objects show <verified-commit>:AGENTS.md`
+For `tyrode-dev/myParcelle`, verify `origin` points to the canonical
+`https://github.com/tyrode-dev/myParcelle.git` repository. Compare
+`git rev-parse origin/main` with `git ls-remote --exit-code origin refs/heads/main`
+and read `GIT_NO_LAZY_FETCH=1 git --no-replace-objects show <verified-commit>:AGENTS.md`
 at that commit. If the local ref is behind or objects are missing, fetch and
 read in an independent clone, not the operator's checkout.
 

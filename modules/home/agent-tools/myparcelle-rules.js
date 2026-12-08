@@ -98,7 +98,7 @@ async function loadedDocument(systemPrompt, root) {
 }
 
 export default function myParcelleRules(pi) {
-  let verdict;
+  let run = {};
   let reportedBlobs = new Set();
 
   function unknown(problem) {
@@ -236,24 +236,48 @@ export default function myParcelleRules(pi) {
     }
   }
 
+  function replacementFits(ctx, bytes) {
+    // Budget one token per UTF-8 byte rather than assuming a provider's tokenizer.
+    // Leave room for output and request framing, and cap the supplemental copy
+    // even on large models because the loaded copy is still in the system prompt.
+    if (bytes > 32 * 1024) return false;
+    const usage = ctx.getContextUsage();
+    if (!usage || !ctx.model) return false;
+    const { tokens, contextWindow } = usage;
+    return bytes <= Math.min(contextWindow / 2, contextWindow - tokens - ctx.model.maxTokens - 1024);
+  }
+
   // The context transform is on the provider path for both typed input and
   // bare agent.continue(), after a switched session has installed its prompt.
   // Recheck each run and keep the verdict out of persisted conversation history.
-  const reset = () => { verdict = undefined; };
+  const reset = () => { run = {}; };
   pi.on("agent_start", reset);
   pi.on("session_switch", () => {
     reset();
     reportedBlobs = new Set();
   });
+  // An assistant result confirms a provider turn; context inspection alone
+  // (including /dump all) cannot consume a notice.
+  pi.on("assistant_message", ({ message }) => {
+    if (run.noticeBlob && message.stopReason !== "error" && message.stopReason !== "aborted") {
+      reportedBlobs.add(run.noticeBlob);
+      run.noticeBlob = undefined;
+    }
+  });
   pi.on("context", async (event, ctx) => {
+    const activeRun = run;
     const sessionReports = reportedBlobs;
-    verdict ??= check(ctx);
-    const result = await verdict;
+    activeRun.verdict ??= check(ctx);
+    const result = await activeRun.verdict;
     let content = result;
     if (result?.blob) {
       const notice = sessionReports.has(result.blob) ? "" : " Tell the operator about this rules change once.";
-      sessionReports.add(result.blob);
-      content = `${result.label}${notice} ${freshCheckout}\n\n${result.rules}`;
+      const preamble = `${result.label}${notice} ${freshCheckout}\n\n`;
+      const fits = replacementFits(ctx, Buffer.byteLength(preamble) + Buffer.byteLength(result.rules));
+      if (!ctx.isIdle()) activeRun.noticeBlob = notice && fits ? result.blob : undefined;
+      content = fits
+        ? preamble + result.rules
+        : unknown("the verified upstream rules exceed the safe model input budget");
     }
     const messages = event.messages.filter((message) => message.role !== "custom" || message.customType !== customType);
     if (content) messages.push({ role: "custom", customType, content, display: false, timestamp: Date.now() });

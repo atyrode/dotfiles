@@ -114,6 +114,16 @@ milestones, blocks and decisions to the parent, not raw event payloads.
 Observe the run; do not prompt `agy` step by step, generate its next actions
 in OMP, or touch its credentials.
 
+Stopping the wrapper (Kill in the Agents panel or `proc://<id>/kill`) ends
+a child started by its foreground `bash` call. This was tested with a
+stand-in process on 2026-12-08, not with `agy` itself. Keep `agy` in the
+foreground of that call, even when using OMP's `async: true`. Never detach
+it with `nohup`, `&`, or `setsid`; a detached process can survive the stop.
+After stopping, check that no stray `agy` remains. For a resumed run, use
+`pgrep -af 'agy .*--conversation <id>'` with the actual conversation ID.
+For a fresh run, check the job's process instead; its command line has no
+`--conversation` argument.
+
 Check the CLI exit status and the final `result` event's status. A timeout or
 missing final event is not completion. Sanity-check the result and any diff
 against the acceptance criteria, then report findings, evidence and any gaps
@@ -154,7 +164,7 @@ formats.
   checkout, once the previous `agy` process has exited:
 
   ```sh
-  agy -r "$conversation_id" --mode plan -p "$resume_instruction" --output-format stream-json
+  agy --conversation "$conversation_id" --mode plan -p "$resume_instruction" --output-format stream-json
   ```
 
   Keep one writer per conversation: never let two wrappers send to the same

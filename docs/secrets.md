@@ -343,9 +343,10 @@ that user, signs the App's JWT, mints and caches the tokens, and answers on
 `/run/github-agent-broker/<account>.sock`, one socket per account the App is
 installed on, owned by the operator (mode 0600). The agents' `gh`
 ([`agent-gh.bash`](../pkgs/omp-configured/agent-gh.bash)) takes the token for
-the account a call is for, and git's credential helper a push token limited to
-contents and workflows; an account without a socket keeps the operator's
-login. Nothing runs until the App's Client ID is set
+the account a call is for when that account is listed in
+`/etc/github-agent-broker/owners`, and refuses the call if the broker does not
+answer; any other account keeps the operator's login, and so does git (which
+spends no API quota). Nothing runs until the App's Client ID is set
 (`atyrode.githubAgentBroker.clientId`) and the key is placed.
 
 What stays on the operator's account, because an App cannot do it: approving

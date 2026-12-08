@@ -5,11 +5,9 @@ App's private key. systemd hands it one listening Unix socket per account the
 App is installed on (the socket's name is the account), owned by the operator
 and mode 0600, so only the operator's processes (his agents) reach it.
 
-On each socket:
-  GET /token      an installation token for that account: the repositories the
-                  installation was given, every permission the App has
-  GET /git-token  the same, limited to contents and workflows (what a push needs)
-The body is the token alone (text/plain); the response says when it expires.
+On each socket, GET /token answers an installation token for that account (the
+repositories the installation was given, every permission the App has): the
+body is the token alone (text/plain); a header says when it expires.
 
 A token lasts an hour; it is minted once and served from memory while more than
 ten minutes remain. Minting signs a ten-minute JWT with the key; neither the
@@ -38,8 +36,17 @@ from cryptography.hazmat.primitives.asymmetric import padding
 # A cached token is served only while it has more than this left, so a caller
 # never receives one that expires during its command.
 REFRESH_BEFORE = 600
-KINDS = {"/token": None, "/git-token": {"contents": "write", "workflows": "write"}}
 USER_AGENT = "github-agent-broker"
+
+
+class _Refuse(urllib.request.HTTPRedirectHandler):
+    """A redirect is an error: urllib would replay the JWT to its target."""
+
+    def redirect_request(self, *_):
+        return None
+
+
+NO_REDIRECTS = urllib.request.build_opener(_Refuse)
 
 
 class BrokerError(Exception):
@@ -58,7 +65,7 @@ class Broker:
         self.now = now
         self.lock = threading.Lock()
         self.installations: dict[str, int] = {}
-        self.tokens: dict[tuple[str, str], tuple[str, int]] = {}
+        self.tokens: dict[str, tuple[str, int]] = {}
 
     def jwt(self) -> str:
         # Read at each mint: a rotated key is used without a restart.
@@ -87,7 +94,7 @@ class Broker:
             },
         )
         try:
-            with urllib.request.urlopen(request, timeout=30) as response:
+            with NO_REDIRECTS.open(request, timeout=30) as response:
                 return json.load(response)
         except urllib.error.HTTPError as error:
             raise BrokerError(f"GitHub answered {error.code} to {method} {path}") from None
@@ -103,18 +110,16 @@ class Broker:
                 raise BrokerError(f"the App is not installed on {owner}")
         return self.installations[owner]
 
-    def token(self, owner: str, path: str) -> tuple[str, int]:
-        """(token, expiry as epoch seconds) of the kind `path` names, for `owner`."""
+    def token(self, owner: str) -> tuple[str, int]:
+        """(token, expiry as epoch seconds) for `owner`."""
         with self.lock:
-            cached = self.tokens.get((owner, path))
+            cached = self.tokens.get(owner)
             if cached and cached[1] - self.now() > REFRESH_BEFORE:
                 return cached
-            permissions = KINDS[path]
-            body = None if permissions is None else {"permissions": permissions}
-            minted = self._app_call("POST", f"/app/installations/{self._installation(owner)}/access_tokens", body)
+            minted = self._app_call("POST", f"/app/installations/{self._installation(owner)}/access_tokens")
             expires = calendar.timegm(time.strptime(minted["expires_at"], "%Y-%m-%dT%H:%M:%SZ"))
-            self.tokens[(owner, path)] = (minted["token"], expires)
-            print(f"minted a {path[1:]} for {owner}, expiring {minted['expires_at']}", flush=True)
+            self.tokens[owner] = (minted["token"], expires)
+            print(f"minted a token for {owner}, expiring {minted['expires_at']}", flush=True)
             return minted["token"], expires
 
 
@@ -145,11 +150,11 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self) -> None:  # noqa: N802 (http.server's name)
-        if self.path not in KINDS:
-            self._send(404, "github-agent-broker: unknown path; GET /token or /git-token\n")
+        if self.path != "/token":
+            self._send(404, "github-agent-broker: unknown path; GET /token\n")
             return
         try:
-            token, expires = self.server.broker.token(self.server.owner, self.path)
+            token, expires = self.server.broker.token(self.server.owner)
         except BrokerError as error:
             print(f"{self.server.owner}: {error}", file=sys.stderr, flush=True)
             self._send(502, f"github-agent-broker: {error}\n")

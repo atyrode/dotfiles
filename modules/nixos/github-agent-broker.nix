@@ -103,6 +103,13 @@ in
       '';
     };
 
+    # The agents' gh reads which accounts are enrolled here, not from the
+    # sockets: an enrolled account whose broker is down is refused, never sent
+    # with the operator's login.
+    environment.etc."github-agent-broker/owners" = lib.mkIf (clientId != null) {
+      text = lib.concatMapStrings (owner: "${owner}\n") owners;
+    };
+
     systemd = lib.mkIf (clientId != null) {
       # One unit per account: systemd names a socket unit's descriptors as one.
       sockets = lib.listToAttrs (

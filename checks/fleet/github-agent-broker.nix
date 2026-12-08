@@ -33,6 +33,10 @@ assert lib.assertMsg (
   && key.files.private-key.mode == "0400"
 ) "the App key is a per-machine prompted var, 0400 for gh-broker alone";
 assert lib.assertMsg (
+  !(dev.config.environment.etc ? "github-agent-broker/owners")
+  && withApp.config.environment.etc."github-agent-broker/owners".text == "tyrode-dev\n"
+) "the agents' gh learns the enrolled accounts from /etc, once the App exists";
+assert lib.assertMsg (
   !(dev.config.systemd.services ? github-agent-broker)
   && !(dev.config.systemd.sockets ? github-agent-broker-tyrode-dev)
 ) "no broker runs before the App's Client ID is set";

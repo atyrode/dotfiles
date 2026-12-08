@@ -1,6 +1,6 @@
 """The agents' GitHub token broker against a fake GitHub: real RS256 JWTs,
-installation lookup, one mint per token lifetime, the push token's narrower
-permissions, and no credential in a refusal or the log.
+installation lookup, one mint per token lifetime, redirects refused (the JWT
+never follows one), and no credential in a refusal or the log.
 
     python3 github-agent-broker-test.py BROKER.py
 """
@@ -37,6 +37,7 @@ class GitHub:
         self.calls: list[tuple[str, str, dict | None]] = []
         self.lifetime = 3600
         self.fail_mint = False
+        self.redirect = False
         self.serial = 0
 
 
@@ -66,6 +67,10 @@ class Fake(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):  # noqa: N802
+        if self.path == "/elsewhere":
+            github.calls.append(("LEAK", self.headers.get("Authorization", ""), None))
+            self._json(200, {"token": "leaked", "expires_at": "2099-01-01T00:00:00Z"})
+            return
         github.calls.append(("GET", self.path, None))
         assert self._jwt_ok()
         if self.path == "/app/installations?per_page=100":
@@ -77,7 +82,18 @@ class Fake(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(length)) if length else None
         github.calls.append(("POST", self.path, body))
+        if self.path == "/elsewhere":
+            # The redirect's target: it must never be reached, let alone with the JWT.
+            github.calls.append(("LEAK", self.headers.get("Authorization", ""), None))
+            self._json(201, {"token": "leaked", "expires_at": "2099-01-01T00:00:00Z"})
+            return
         assert self._jwt_ok()
+        if github.redirect:
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/elsewhere")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if github.fail_mint:
             self._json(403, {"message": "token secret-in-error"})
             return
@@ -121,40 +137,40 @@ def main() -> None:
                     break
                 time.sleep(0.05)
 
-            # Each socket is its account's installation; the full token asks for no narrower permissions.
+            # Each socket is its account's installation, asked for a token with the App's permissions.
             status, token, headers = get(org, "/token")
             assert (status, token) == (200, "ghs_11_1"), (status, token)
             assert headers["Cache-Control"] == "no-store" and headers["X-Token-Expires"].endswith("Z")
             assert mints() == [("POST", "/app/installations/11/access_tokens", None)], mints()
-            status, token, _ = get(user, "/token")
-            assert (status, token) == (200, "ghs_22_2"), (status, token)
-            # The installations are listed once.
-            assert [call for call in github.calls if call[0] == "GET"] == [("GET", "/app/installations?per_page=100", None)]
-
             # Served from memory for its hour: no second mint.
             assert get(org, "/token")[1] == "ghs_11_1"
-            assert len(mints()) == 2
-
-            # The push token is separate and limited to contents and workflows.
-            status, token, _ = get(org, "/git-token")
-            assert (status, token) == (200, "ghs_11_3"), (status, token)
-            assert mints()[-1] == ("POST", "/app/installations/11/access_tokens", {"permissions": {"contents": "write", "workflows": "write"}})
+            assert len(mints()) == 1
 
             # A token with ten minutes or less left is never handed out: a new one is minted.
             github.lifetime = 300
-            assert get(user, "/git-token")[1] == "ghs_22_4"
-            assert get(user, "/git-token")[1] == "ghs_22_5"
+            assert get(user, "/token")[1] == "ghs_22_2"
+            assert get(user, "/token")[1] == "ghs_22_3"
+            # The installations are listed once.
+            assert [call for call in github.calls if call[0] == "GET"] == [("GET", "/app/installations?per_page=100", None)]
 
-            # A refusal names the failure, never GitHub's body; unknown paths are refused.
+            # A refusal names the failure, never GitHub's body.
             github.fail_mint = True
-            status, body, _ = get(user, "/git-token")
+            status, body, _ = get(user, "/token")
             assert status == 502 and "403" in body and "secret" not in body, (status, body)
-            assert get(org, "/repos/x/y")[0] == 404
-            # A key that cannot be read is a refusal, not a hung request.
             github.fail_mint = False
+
+            # A redirect is refused: the JWT never reaches its target.
+            github.redirect = True
+            status, body, _ = get(user, "/token")
+            assert status == 502 and "302" in body and "leaked" not in body, (status, body)
+            assert not [call for call in github.calls if call[0] == "LEAK"], github.calls
+            github.redirect = False
+
+            # A key that cannot be read is a refusal, not a hung request; unknown paths are refused.
             os.rename(key_file, key_file + ".gone")
-            status, body, _ = get(user, "/git-token")
+            status, body, _ = get(user, "/token")
             assert status == 502 and "App key" in body, (status, body)
+            assert get(org, "/repos/x/y")[0] == 404
         finally:
             broker.terminate()
             broker.wait(timeout=10)

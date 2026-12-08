@@ -5,9 +5,11 @@
 # launcher (scripts/ci/bin/gh, kept at main by the atyrode-gh-guard-sync
 # timer): it keeps the floor the WSL autoscaler, merges and releases rely on
 # and refuses an agent session's bulk reads past its hourly cap. Without the
-# guard (no guard copy, no bun) a call is refused, never run unguarded; git's
-# credential helper never goes through the guard.
+# guard (no guard copy, no bun) a call is refused, never run unguarded; only
+# git's credential helper always reaches the real gh (git costs no API quota).
 set -u
+# Tokens pass through this script: never trace it, whatever the caller set.
+set +x
 
 # The real gh is pinned, never looked up on PATH: there it could be the user's
 # routed gh (which sends agents back here, so one call would be admitted twice),
@@ -20,51 +22,104 @@ if [[ ! -e ${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/atyrode-gh-guard-sync.
   exec "$real" "$@"
 fi
 
-# The agents' GitHub App (modules/nixos/github-agent-broker.nix): its broker
-# has a socket for each account the App is installed on. A call for such an
-# account carries one of the App's installation tokens (its own hourly quota,
-# an hour long, only the installation's repositories); any other call keeps the
-# operator's login.
+# The agents' GitHub App (modules/nixos/github-agent-broker.nix): the accounts
+# it is installed on are listed in @enrolled@, and its broker has a socket for
+# each. A call for such an account carries one of the App's installation tokens
+# (its own hourly quota, an hour long, only the installation's repositories);
+# if the broker cannot give one, the call is refused, never sent with the
+# operator's login. A call for any other account keeps the operator's login.
 brokers=@brokers@
+enrolled=@enrolled@
 
-# The account a call is for, as gh would pick the repository: --repo, then
-# GH_REPO, then the checkout's origin; a `gh api` path naming one wins.
-remote_owner() {
-  local url
-  url=$(@git@ remote get-url origin 2>/dev/null) || return 0
-  [[ $url =~ github\.com[:/]([^/]+)/ ]] && printf '%s' "${BASH_REMATCH[1]}"
+refuse() {
+  printf 'gh: refused: %s\n' "$1" >&2
+  exit 75
 }
+is_enrolled() {
+  [[ -n $1 && -r $enrolled ]] && @grep@ -qxF -- "$1" "$enrolled"
+}
+# The account of a repository as gh takes it (OWNER/REPO, HOST/OWNER/REPO or a
+# URL); nothing for a host other than github.com.
+repo_owner() {
+  local repo=${1#https://}
+  repo=${repo#http://}
+  repo=${repo#git@}
+  repo=${repo/://}
+  if [[ $repo == */*/* ]]; then
+    [[ ${repo%%/*} == github.com ]] || return 0
+    repo=${repo#*/}
+  fi
+  [[ $repo == */* ]] && printf '%s' "${repo%%/*}"
+}
+# Sets `owner` to the account a call is for, as gh resolves its destination:
+# a `gh api` path naming one, then --repo, then GH_REPO, then the github.com
+# remotes of the checkout. Another host leaves it empty; remotes of several
+# accounts, one of them enrolled, are ambiguous and refused.
 call_owner() {
-  local arg previous='' repo=${GH_REPO:-} path=''
+  owner=''
+  local arg command='' endpoint='' hostname=${GH_HOST:-github.com} repo=${GH_REPO:-} expect=''
   for arg in "$@"; do
-    case $previous in -R | --repo) repo=$arg ;; esac
+    if [[ -n $expect ]]; then
+      case $expect in repo) repo=$arg ;; hostname) hostname=$arg ;; esac
+      expect=''
+      continue
+    fi
     case $arg in
+      -R | --repo) expect=repo ;;
       --repo=*) repo=${arg#--repo=} ;;
       -R?*) repo=${arg#-R} ;;
-      repos/*/* | /repos/*/* | orgs/* | /orgs/*) [[ -z $path ]] && path=${arg#/} ;;
+      --hostname) [[ $command == api ]] && expect=hostname || expect=skip ;;
+      --hostname=*) hostname=${arg#--hostname=} ;;
+      # gh api's other options with a value: the value is no endpoint.
+      --cache | --field | --header | --input | --jq | --method | --preview | --raw-field | --template | -[FHqXpft])
+        [[ $command == api ]] && expect=skip
+        ;;
+      -*) ;;
+      *)
+        if [[ -z $command ]]; then
+          command=$arg
+        elif [[ $command == api && -z $endpoint ]]; then
+          endpoint=${arg#/}
+        fi
+        ;;
     esac
-    previous=$arg
   done
-  if [[ -n $path ]]; then
-    path=${path#*/}
-    printf '%s' "${path%%/*}"
-  elif [[ -n $repo ]]; then
-    repo=${repo#https://}
-    repo=${repo#github.com/}
-    printf '%s' "${repo%%/*}"
-  else
-    remote_owner
+  [[ $hostname == github.com ]] || return 0
+  case $endpoint in
+    repos/*/* | orgs/*/* | orgs/*)
+      endpoint=${endpoint#*/}
+      owner=${endpoint%%/*}
+      return 0
+      ;;
+  esac
+  if [[ -n $repo ]]; then
+    owner=$(repo_owner "$repo")
+    return 0
   fi
+  local url owners=()
+  while read -r _ url _; do
+    url=$(repo_owner "$url")
+    [[ -n $url && " ${owners[*]} " != *" $url "* ]] && owners+=("$url")
+  done < <(@git@ remote -v 2>/dev/null)
+  if ((${#owners[@]} > 1)); then
+    for url in "${owners[@]}"; do
+      is_enrolled "$url" && refuse "this checkout has GitHub remotes of several accounts (${owners[*]}); name the repository with --repo."
+    done
+    return 0
+  fi
+  owner=${owners[0]:-}
 }
-# Sets `token` to the broker's token of that kind for that account and
-# succeeds; fails where the account has no socket. A socket whose broker does
-# not answer ends the call: never the operator's login instead.
+# For an enrolled account, sets `token` to the broker's token and succeeds;
+# fails for any other account. An enrolled account whose broker does not answer
+# (no socket, stopped, an error) ends the call.
 broker_token() {
+  is_enrolled "$1" || return 1
   local socket=$brokers/$1.sock
-  [[ -n $1 && -S $socket ]] || return 1
-  token=$(@curl@ --silent --fail --max-time 30 --unix-socket "$socket" "http://broker/$2") && [[ -n $token ]] && return 0
-  printf 'gh: refused: the agents GitHub App broker did not answer for %s (systemctl status github-agent-broker); not falling back to the operator login.\n' "$1" >&2
-  exit 75
+  # --disable first: the user's curlrc must not trace or redirect the response.
+  if [[ -S $socket ]] && token=$(@curl@ --disable --silent --fail --max-time 30 --unix-socket "$socket" http://broker/token) && [[ -n $token ]]; then
+    return 0
+  fi
+  refuse "the agents' GitHub App broker did not answer for $1 (systemctl status github-agent-broker); the operator's login is never used instead."
 }
 
 if [[ ${1:-} == auth ]]; then
@@ -75,29 +130,12 @@ if [[ ${1:-} == auth ]]; then
       exit 1
     fi
   done
-  # git asks for github.com credentials: the App's push token for an account
-  # it is installed on (contents and workflows only), else the operator's.
-  if [[ ${2:-} == git-credential && ${3:-} == get ]]; then
-    request=$(cat)
-    host='' path=''
-    while IFS='=' read -r key value; do
-      case $key in host) host=$value ;; path) path=$value ;; esac
-    done <<<"$request"
-    if [[ $host == github.com ]]; then
-      owner=${path%%/*}
-      [[ -n $owner ]] || owner=$(remote_owner)
-      if broker_token "$owner" git-token; then
-        printf 'protocol=https\nhost=github.com\nusername=x-access-token\npassword=%s\n' "$token"
-        exit 0
-      fi
-    fi
-    exec "$real" "$@" <<<"$request"
-  fi
   exec "$real" "$@"
 fi
 
-if broker_token "$(call_owner "$@")" token; then
-  export GH_TOKEN=$token
+call_owner "$@"
+if broker_token "$owner"; then
+  export GH_TOKEN=$token MYPARCELLE_GH_CREDENTIAL=app:$owner
 fi
 
 # One revision for the whole call: resolve the symlink the sync swaps once.

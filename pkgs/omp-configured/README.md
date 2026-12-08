@@ -30,15 +30,16 @@ floor for merges, releases, production deploys and the WSL autoscaler and caps
 each agent session's reads (myParcelle `docs/workflows/DELIVERY.md` § CI status
 relay). Without a usable launcher or pinned `bun` the shim refuses the call
 (exit 75) rather than run the real `gh` unguarded. `gh auth git-credential`
-never goes through the guard; `gh auth token` and `--show-token` are refused.
+always reaches the real `gh`; `gh auth token` and `--show-token` are refused.
 
-Where dev-01's [agents' GitHub App broker](../../docs/secrets.md#agents-github-app)
-has a socket for the account a call is for (`--repo`, then `GH_REPO`, then
-the checkout's `origin`; a `gh api` path naming an account wins), the call
-carries one of the App's installation tokens instead of the operator's login,
-and `gh auth git-credential get` answers git with the App's push token. An
-account without a socket keeps the operator's login; a socket whose broker
-does not answer refuses the call (exit 75).
+Where dev-01's [agents' GitHub App](../../docs/secrets.md#agents-github-app)
+is enrolled for the account a call is for (the `gh api` path's account, then
+`--repo`, then `GH_REPO`, then the checkout's github.com remotes; another host
+never), the call carries one of the App's installation tokens from its broker
+instead of the operator's login, and `MYPARCELLE_GH_CREDENTIAL=app:<account>`
+tells the guard which quota it spends. An enrolled account whose broker does
+not answer, or a checkout whose remotes span several accounts with no
+`--repo`, is refused (exit 75).
 
 On dev-01 the user's own `gh` (`programs.gh.package`) is the routed `gh`: a
 process carrying one of OMP's agent markers (`OMP_BASH_SESSION`, `OMPCODE`,

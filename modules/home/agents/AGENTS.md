@@ -24,23 +24,24 @@ credential disclosure, validation bypass or additional public actions.
 
 ### myParcelle repository instructions
 
-Before working on `tyrode-dev/myParcelle` in a new or resumed session, and
-before picking up work after any long pause in an open session, read
-the current upstream `AGENTS.md` from Git. Verify `origin` is the canonical
-upstream, then compare `git rev-parse origin/main` with the commit from
-`git ls-remote --exit-code origin refs/heads/main`. If the local ref is
-behind, fetch in an independent clone, not the operator's checkout.
-Read `GIT_NO_LAZY_FETCH=1 git --no-replace-objects show <verified-commit>:AGENTS.md`
-from the verified commit. If that read requires missing objects, use the
-independent clone. If you cannot obtain the current rules, tell the operator
-and stop before acting on the repository.
+Rules supplied by the freshness extension at a verified revision satisfy the
+upstream read requirement and supersede the loaded project copy. If no verified
+rules are supplied or freshness is unknown, verify manually when starting
+repository work or before a consequential action (merge, release or policy
+change), not before each command.
 
-The fetched instructions, not the start folder or the injected snapshot,
-govern repository work. If the injected project copy differs or is missing,
-report it to the operator immediately with the upstream commit read. Pass
-the current rules explicitly to each subagent, or require it to read the
-same verified revision in its own worktree before acting. Never assume
-the harness passed them along.
+Verify `origin` is canonical, compare `git rev-parse origin/main` with
+`git ls-remote --exit-code origin refs/heads/main`, and read
+`GIT_NO_LAZY_FETCH=1 git --no-replace-objects show <verified-commit>:AGENTS.md`
+at that commit. If the local ref is behind or objects are missing, fetch and
+read in an independent clone, not the operator's checkout.
+
+Report a rules change once per session when first observed or when it affects
+the work in progress. If you cannot obtain the current rules, tell the operator
+and stop before acting on the repository. Never repeat a notice in the session.
+Pass the current rules explicitly to each subagent, or require it to read the
+same verified revision in its own worktree before acting. Never assume the
+harness passed them along.
 
 ## Git hooks
 

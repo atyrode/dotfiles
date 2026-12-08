@@ -172,8 +172,87 @@ def has_queued_job(document):
     return eligible
 
 
+# GitHub reads that fail on their own and pass on their own (the shared quota, throttling, a server error, the network)
+# wait for the next tick instead of failing the unit: the quota ran out on 8 December 21:03 and every two-minute tick
+# alerted until it refilled. Only an outage that outlasts this grace fails the unit.
+GITHUB_GRACE = 30 * 60
+# gh reports a failure without an HTTP response through Go's network errors or its own connection notice.
+NETWORK = re.compile(
+    r"error connecting to |dial tcp|i/o timeout|TLS handshake timeout|connection reset|connection refused"
+    r"|no such host|network is unreachable|context deadline exceeded|Client\.Timeout|unexpected EOF|GOAWAY",
+    re.IGNORECASE,
+)
+
+
+class GitHubUnavailable(Exception):
+    """A transient GitHub failure; `until` is the wall-clock time before which a new read fails the same way."""
+
+    def __init__(self, reason, until=None):
+        super().__init__(reason)
+        self.until = until
+
+
+def unavailable(code, headers, message):
+    """The failure an HTTP error answer stands for: transient for the quota, throttling and server errors, real otherwise
+    (a revoked token, a lost permission, a moved endpoint)."""
+    now = time.time()
+    retry, reset = headers.get("retry-after", ""), headers.get("x-ratelimit-reset", "")
+    until = None
+    if retry.isdigit():
+        until = now + int(retry)
+    elif headers.get("x-ratelimit-remaining") == "0" and reset.isdigit():
+        until = int(reset)
+    if code == 429 or (code == 403 and (until is not None or "rate limit" in message.lower())):
+        # GitHub asks for at least a minute after a secondary limit that names no time.
+        return GitHubUnavailable(f"rate limited, HTTP {code}", until or now + 60)
+    if code >= 500:
+        return GitHubUnavailable(f"HTTP {code}", until)
+    return subprocess.SubprocessError(f"GitHub answered HTTP {code}: {message}")
+
+
+# ETag and document of each read, kept between ticks: an unchanged answer to a conditional read is a 304, which GitHub
+# does not charge to the quota. `seen` holds this tick's reads and replaces `etags` on disk.
+etags = {}
+seen = {}
+
+
 def api(path):
-    return json.loads(capture("gh", "api", f"{REPO}/{path}"))
+    cached = etags.get(path)
+    condition = ("-H", f"If-None-Match: {cached[0]}") if cached else ()
+    try:
+        result = subprocess.run(("gh", "api", "--include", *condition, f"{REPO}/{path}"),
+                                capture_output=True, text=True, timeout=25)
+    except subprocess.TimeoutExpired:
+        raise GitHubUnavailable("no answer in 25 s") from None
+    head, _, body = re.sub(r"\r\n", "\n", result.stdout).partition("\n\n")
+    status, *lines = head.split("\n")
+    answer = re.fullmatch(r"HTTP/[\d.]+ (\d{3})(?: .*)?", status)
+    if not answer:
+        error = result.stderr.strip() or f"gh exited {result.returncode} without an HTTP answer"
+        if NETWORK.search(error):
+            raise GitHubUnavailable(f"network: {error.splitlines()[-1]}")
+        raise subprocess.SubprocessError(f"gh api {path}: {error}")
+    code = int(answer[1])
+    headers = {name.strip().lower(): value.strip() for name, _, value in (line.partition(":") for line in lines)}
+    if code == 304 and cached:
+        etag, document = cached
+    elif 200 <= code < 300:
+        etag, document = headers.get("etag"), json.loads(body)
+    else:
+        try:
+            message = json.loads(body)["message"]
+        except (KeyError, TypeError, ValueError):
+            message = result.stderr.strip()
+        raise unavailable(code, headers, message)
+    if etag:
+        seen[path] = [etag, document]
+    return document
+
+
+def outage_detail(reason, until):
+    if until is None:
+        return reason
+    return f"{reason}; retry after {time.strftime('%H:%M:%SZ', time.gmtime(until))}"
 
 
 # Queued and running runs passed one page (100) on 8 December, and the failed read reset the pressure count each time it
@@ -251,6 +330,7 @@ def save(path, boot, state):
 
 def main():
     path = Path(os.environ["STATE_DIRECTORY"]) / "decision.json"
+    responses = path.with_name("responses.json")
     boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     now = time.monotonic()
     try:
@@ -263,6 +343,13 @@ def main():
         print(f"decision=wait; state unreadable: {error}", file=sys.stderr)
         save(path, boot, {"last_flip": now})
         return 1
+    seen.clear()
+    etags.clear()
+    try:
+        etags.update(json.loads(responses.read_text()))
+    except (OSError, TypeError, ValueError):
+        # Only a cache: without it every read is charged.
+        pass
     sampled = previous.get("sampled_run", 0)
     try:
         try:
@@ -284,6 +371,10 @@ def main():
             print(f"{status}; decision=status-only (waiting for operator attestation)", flush=True)
             save(path, boot, decide(previous, now, observed=False)[0])
             return 0
+        outage = previous.get("github")
+        if outage and outage.get("until") is not None and time.time() < outage["until"]:
+            # Polling before the announced reset would fail the same way and spend what the quota has left.
+            raise GitHubUnavailable(outage["reason"], outage["until"])
         saturated, idle = occupancy(api("runners?per_page=100"), configured)
         idle = idle and active == configured
         queued = False
@@ -316,6 +407,21 @@ def main():
             print(ssh(action, deadline=900), flush=True)
             state = decide(previous, time.monotonic(), observed=False)[0]
         save(path, boot, {**state, "sampled_run": sampled})
+        temporary = responses.with_suffix(".tmp")
+        temporary.write_text(json.dumps(seen))
+        temporary.replace(responses)
+    except GitHubUnavailable as error:
+        # Keep the burst state as it was: the observations it holds age out through `MAX_GAP` if the outage lasts.
+        wall = time.time()
+        outage = {"since": (previous.get("github") or {}).get("since", wall), "until": error.until, "reason": str(error)}
+        save(path, boot, {**previous, "github": outage})
+        detail = outage_detail(outage["reason"], error.until)
+        if wall - outage["since"] >= GITHUB_GRACE:
+            print(f"decision=wait; github unavailable for {int(wall - outage['since']) // 60} min ({detail})",
+                  file=sys.stderr)
+            return 1
+        print(f"decision=wait; github unavailable ({detail})", flush=True)
+        return 0
     except (AttributeError, KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError, yaml.YAMLError) as error:
         print(f"decision=wait; observation or toggle failed: {error}", file=sys.stderr)
         reset, _ = decide(previous, time.monotonic(), observed=False)

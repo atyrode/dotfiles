@@ -176,6 +176,35 @@ def api(path):
     return json.loads(capture("gh", "api", f"{REPO}/{path}"))
 
 
+# Queued and running runs passed one page (100) on 8 December, and the failed read reset the pressure count each time it
+# reached two, so the pool never turned on.
+MAX_PAGES = 10
+
+
+def api_all(path, key):
+    """Every page of a listing as one document. Pages that disagree on `total_count` or repeat an item (the listing moved
+    between reads) raise, so a shifted listing never passes as complete."""
+    document = api(path)
+    items = list(document[key])
+    page = 1
+    while len(items) < document["total_count"] and page < MAX_PAGES:
+        page += 1
+        more = api(f"{path}&page={page}")
+        if more["total_count"] != document["total_count"]:
+            raise ValueError("run inventory changed between pages")
+        if not more[key]:
+            break
+        items += more[key]
+    if len({item["id"] for item in items}) != len(items):
+        raise ValueError("run inventory changed between pages")
+    return {**document, key: items}
+
+
+# A run GitHub left queued without publishing any job (five since 7 December 19:28) has no queued job to find: sampling
+# only one run per tick kept landing on one, so pressure never met a queued shared job. Look at a few runs per tick.
+SAMPLE_RUNS = 5
+
+
 def ssh_command(verb, *, diagnostics=False):
     if verb not in {"on", "off", "status"}:
         raise ValueError("unexpected WSL toggle verb")
@@ -261,12 +290,15 @@ def main():
         catalog = workflow_catalog(Path.home() / "myParcelle")
         if saturated and match[1] == "off" and active == 0 and not held and previous.get("pressure", 0) >= 2:
             candidates = sorted(set(
-                eligible_runs(api("runs?status=queued&per_page=100"), catalog)
-                + eligible_runs(api("runs?status=in_progress&per_page=100"), catalog)
+                eligible_runs(api_all("runs?status=queued&per_page=100", "workflow_runs"), catalog)
+                + eligible_runs(api_all("runs?status=in_progress&per_page=100", "workflow_runs"), catalog)
             ))
-            if candidates:
-                sampled = next((run for run in candidates if run > sampled), candidates[0])
-                queued = has_queued_job(api(f"runs/{sampled}/jobs?filter=latest&per_page=100"))
+            ordered = [run for run in candidates if run > sampled] + [run for run in candidates if run <= sampled]
+            for run in ordered[:SAMPLE_RUNS]:
+                sampled = run
+                if has_queued_job(api(f"runs/{run}/jobs?filter=latest&per_page=100")):
+                    queued = True
+                    break
         now = time.monotonic()
         state, action = decide(previous, now, pool_on=pool_on, held=held,
                                slots=active, saturated=saturated and match[1] == "off", queued=queued, idle=idle)

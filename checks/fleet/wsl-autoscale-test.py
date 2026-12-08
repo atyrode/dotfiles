@@ -261,6 +261,53 @@ class AutoscalerMainTest(unittest.TestCase):
         self.assertNotIn("wsl unreachable", self.stdout.getvalue())
         self.assertEqual(json.loads(self.state.read_text())["last_flip"], 1200)
 
+    def test_inventory_over_one_page_is_read_whole_and_a_jobless_run_is_skipped(self):
+        self.run.side_effect = (
+            subprocess.CompletedProcess(
+                "ssh", 0, stdout="WSL burst off: 0 active slots; operator hold=no; configured slots=0",
+            ),
+            subprocess.CompletedProcess("ssh", 0, stdout="WSL burst on: 3 active slots; operator hold=no; configured slots=3"),
+        )
+        workflow = ".github/workflows/shared.yml"
+        queued = [{"id": 100 + i, "status": "queued", "event": "pull_request", "path": workflow} for i in range(100)]
+        responses = {
+            "runners?per_page=100": {"total_count": 4, "runners": [
+                {"name": f"ci-01-{i}-1", "status": "online", "labels": [{"name": "ci-shared"}], "busy": True}
+                for i in range(1, 5)
+            ]},
+            # 101 queued runs: the second page holds the last one.
+            "runs?status=queued&per_page=100": {"total_count": 101, "workflow_runs": queued},
+            "runs?status=queued&per_page=100&page=2": {"total_count": 101, "workflow_runs": [
+                {"id": 8, "status": "queued", "event": "pull_request", "path": workflow},
+            ]},
+            "runs?status=in_progress&per_page=100": {"total_count": 0, "workflow_runs": []},
+            # Run 8, left queued by GitHub, never published a job; run 100 waits for a shared runner.
+            "runs/8/jobs?filter=latest&per_page=100": {"total_count": 0, "jobs": []},
+            "runs/100/jobs?filter=latest&per_page=100": {"total_count": 1, "jobs": [
+                {"status": "queued", "labels": ["ci-shared"], "runner_group_id": 0, "runner_group_name": ""},
+            ]},
+        }
+        with patch.dict(self.main.__globals__, {
+            "api": responses.__getitem__, "workflow_catalog": lambda _checkout: {workflow: {"pull_request"}},
+        }):
+            self.assertEqual(self.main(), 0)
+        self.assertEqual([call.args[0][-1] for call in self.run.call_args_list], ["status", "on"])
+        self.assertIn("sampled-run=100; queued-shared=True", self.stdout.getvalue())
+
+    def test_a_listing_that_moves_between_pages_is_not_complete(self):
+        api_all = self.main.__globals__["api_all"]
+        first = [{"id": i} for i in range(100)]
+        for second in (
+            # One run finished between the reads: the count moved.
+            {"total_count": 100, "workflow_runs": [{"id": 100}]},
+            # One run started and another finished: the count held, but page two repeats the last item of page one.
+            {"total_count": 101, "workflow_runs": [{"id": 99}]},
+        ):
+            pages = {"runs?x": {"total_count": 101, "workflow_runs": first}, "runs?x&page=2": second}
+            with self.subTest(second=second), patch.dict(self.main.__globals__, {"api": pages.__getitem__}):
+                with self.assertRaises(ValueError):
+                    api_all("runs?x", "workflow_runs")
+
 
 if __name__ == "__main__":
     unittest.main()

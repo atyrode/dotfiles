@@ -180,7 +180,7 @@ GITHUB_GRACE = 30 * 60
 # gh reports a failure without an HTTP response through Go's network errors or its own connection notice.
 NETWORK = re.compile(
     r"error connecting to |dial tcp|i/o timeout|TLS handshake timeout|connection reset|connection refused"
-    r"|no such host|network is unreachable|context deadline exceeded|Client\.Timeout|\bEOF\b|GOAWAY",
+    r"|no such host|network is unreachable|context deadline exceeded|Client\.Timeout|\bEOF\b|GOAWAY|stream error",
     re.IGNORECASE,
 )
 
@@ -195,28 +195,29 @@ class GitHubUnavailable(Exception):
 
 def unavailable(code, headers, message):
     """The failure an HTTP error answer stands for: transient for the quota, throttling and server errors, real otherwise
-    (a revoked token, a lost permission, a moved endpoint)."""
+    (a revoked token, a lost permission, a moved endpoint). `message` is GitHub's, None when the body did not arrive."""
     now = time.time()
-    retry, reset = headers.get("retry-after", ""), headers.get("x-ratelimit-reset", "")
-    until = None
+    retry, remaining, reset = (headers.get(name, "") for name in ("retry-after", "x-ratelimit-remaining", "x-ratelimit-reset"))
+    deadlines = []
     if retry.isdigit():
-        until = now + int(retry)
+        deadlines.append(now + int(retry))
     elif retry:
         try:
-            until = parsedate_to_datetime(retry).timestamp()
+            deadlines.append(parsedate_to_datetime(retry).timestamp())
         except (TypeError, ValueError):
             pass
-    elif headers.get("x-ratelimit-remaining") == "0" and reset.isdigit():
-        until = int(reset)
-    # The request that spends the last of the quota carries `remaining: 0` too: only the message tells a limit from a
-    # permission GitHub refused on that request.
-    limited = "rate limit" in message.lower() or (not message and headers.get("x-ratelimit-remaining") == "0")
+    if remaining == "0" and reset.isdigit():
+        deadlines.append(int(reset))
+    until = max(deadlines, default=None)
+    # The request that spends the last of the quota carries `remaining: 0` too: GitHub's message, when it arrived, tells a
+    # limit from a permission refused on that request.
+    limited = "rate limit" in message.lower() if message is not None else bool(retry) or remaining == "0"
     if code == 429 or (code == 403 and limited):
         # GitHub asks for at least a minute after a secondary limit that names no time.
         return GitHubUnavailable(f"rate limited, HTTP {code}", until or now + 60)
     if code == 408 or code >= 500:
         return GitHubUnavailable(f"HTTP {code}", until)
-    return subprocess.SubprocessError(f"GitHub answered HTTP {code}: {message}")
+    return subprocess.SubprocessError(f"GitHub answered HTTP {code}: {message or 'no readable body'}")
 
 
 # ETag and document of each read, kept between ticks: an unchanged answer to a conditional read is a 304, which GitHub
@@ -247,12 +248,14 @@ def api(path):
     if code == 304 and cached:
         etag, document = cached
     elif 200 <= code < 300:
+        if result.returncode:
+            raise subprocess.SubprocessError(f"gh api {path}: HTTP {code} but gh exited {result.returncode}: {error}")
         etag, document = headers.get("etag"), json.loads(body)
     else:
         try:
-            message = json.loads(body)["message"]
+            message = str(json.loads(body)["message"])
         except (KeyError, TypeError, ValueError):
-            message = error
+            message = None
         raise unavailable(code, headers, message)
     if etag:
         seen[path] = [etag, document]
@@ -383,7 +386,10 @@ def main():
             raise ValueError("WSL pool exceeds the three-slot authorization")
         if not (path.parent / "armed").is_file():
             print(f"{status}; decision=status-only (waiting for operator attestation)", flush=True)
-            save(path, boot, decide(previous, now, observed=False)[0])
+            reset = decide(previous, now, observed=False)[0]
+            if previous.get("github"):
+                reset["github"] = previous["github"]
+            save(path, boot, reset)
             return 0
         outage = previous.get("github")
         if outage and outage.get("until") is not None and time.time() < outage["until"]:
@@ -421,9 +427,13 @@ def main():
             print(ssh(action, deadline=900), flush=True)
             state = decide(previous, time.monotonic(), observed=False)[0]
         save(path, boot, {**state, "sampled_run": sampled})
-        temporary = responses.with_suffix(".tmp")
-        temporary.write_text(json.dumps(seen))
-        temporary.replace(responses)
+        try:
+            temporary = responses.with_suffix(".tmp")
+            temporary.write_text(json.dumps(seen))
+            temporary.replace(responses)
+        except OSError as error:
+            # Only a cache: the decision above stands, and the next reads are charged in full.
+            print(f"response cache not saved: {error}", file=sys.stderr)
     except GitHubUnavailable as error:
         # Keep the burst state as it was: the observations it holds age out through `MAX_GAP` if the outage lasts.
         wall = time.time()

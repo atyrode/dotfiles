@@ -348,6 +348,12 @@ class GitHubReadTest(unittest.TestCase):
     def test_throttling_waits_for_retry_after_or_a_minute(self):
         self.assert_transient(gh(429, (("Retry-After", "30"),)), RESET - 270)
         self.assert_transient(gh(403, (), '{"message": "You have exceeded a secondary rate limit."}'), RESET - 240)
+        # A retry sooner than the quota reset would still find the quota empty.
+        self.assert_transient(gh(403, (
+            ("Retry-After", "60"), ("X-Ratelimit-Remaining", "0"), ("X-Ratelimit-Reset", str(RESET)),
+        ), '{"message": "API rate limit exceeded"}'), RESET)
+        # The body was cut off: the headers alone tell a limit.
+        self.assert_transient(gh(403, (("Retry-After", "60"),), '{"mess'), RESET - 240)
 
     def test_server_errors_and_network_failures_are_transient(self):
         self.assert_transient(gh(502, (), "<html>Bad gateway</html>"), None)
@@ -362,6 +368,9 @@ class GitHubReadTest(unittest.TestCase):
         # The connection dropped in the middle of a successful answer.
         truncated = gh(200, (), '{"total_count": 4, "run')
         self.assert_transient(subprocess.CompletedProcess("gh", 1, stdout=truncated.stdout, stderr="unexpected EOF\n"), None)
+        self.assert_transient(subprocess.CompletedProcess("gh", 1, stdout=truncated.stdout, stderr=(
+            "stream error: stream ID 1; INTERNAL_ERROR; received from peer\n"
+        )), None)
         self.assert_transient(subprocess.TimeoutExpired("gh", 25), None)
 
     def test_revoked_auth_lost_permission_and_unknown_failures_are_real(self):
@@ -373,6 +382,7 @@ class GitHubReadTest(unittest.TestCase):
         self.assert_real(gh(403, (("X-Ratelimit-Remaining", "4999"),), '{"message": "Resource not accessible by integration"}'))
         self.assert_real(gh(404, (), '{"message": "Not Found"}'))
         self.assert_real(subprocess.CompletedProcess("gh", 4, stdout="", stderr="To get started with GitHub CLI, run: gh auth login\n"))
+        self.assert_real(subprocess.CompletedProcess("gh", 1, stdout=gh(200, (), "{}").stdout, stderr="write /dev/stdout: broken pipe\n"))
 
     def test_unparseable_answer_is_real(self):
         with self.assertRaises(ValueError):

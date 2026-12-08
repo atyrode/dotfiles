@@ -25,6 +25,8 @@ test("refuses commands that put a secret in argv, the trace or the output", () =
     "clever env --format json --alias production | jq -r '.env[].name, .env[].value'",
     "clever env --format json --alias production | bun -e 'console.log(1) // .name'",
     "clever env set AUTH_SESSION_SECRET x --alias production",
+    "  clever env --alias production",
+    "\tclever curl https://api.clever-cloud.com/v2/self",
     "clever profile",
     "clever curl https://api.clever-cloud.com/v2/self",
     "gh auth token",
@@ -85,6 +87,8 @@ test("masks credential shapes in results and keeps everything else", () => {
   for (const value of [
     `SMTP_PASSWORD="pa ss;word ${tail}"`,
     `KC_SECRET='x,y z ${tail}'`,
+    `SMTP_PASSWORD=pa ss;word,x ${tail}`,
+    `DB_PASSWORD: a b, ${tail}`,
     `{"name":"OIDC_CLIENT_SECRET","value":"a\\"b ${tail}"}`,
     `"refresh_token": "x y ${tail}"`,
     `Authorization: OAuth oauth_consumer_key="k", oauth_signature="${tail}"`,

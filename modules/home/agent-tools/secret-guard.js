@@ -37,8 +37,8 @@ export const SECRET_SHAPES = [
   /\b((?:Authorization|Proxy-Authorization|X-Api-Key|Private-Token):[ \t]*)(?=[^\r\n]{8,})[^\r\n]+/gi,
   // clever's `{"name":"NAME_SECRET","value":"…"}`: the whole JSON string, escapes included.
   new RegExp(String.raw`("name"\s*:\s*"${SECRET_NAME}"\s*,\s*"value"\s*:\s*)"(?:[^"\\]|\\.)*"`, "g"),
-  // `NAME_SECRET=value`, `NAME_SECRET: value`, `"NAME_SECRET": "value"`: a quoted value whole, else up to a separator.
-  new RegExp(String.raw`\b(${SECRET_NAME}["']?[ \t]*[:=][ \t]*)(?="[^"\n]{6,}|'[^'\n]{6,}|[^\s"']{6,})(?:"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|[^\s,;}'"]+)`, "g"),
+  // `NAME_SECRET=value`, `NAME_SECRET: value`, `"NAME_SECRET": "value"`: a quoted value whole, else the rest of the line.
+  new RegExp(String.raw`\b(${SECRET_NAME}["']?[ \t]*[:=][ \t]*)(?="[^"\n]{6,}|'[^'\n]{6,}|[^\s"']{6,})(?:"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|[^\r\n]+)`, "g"),
   /("(?:password|secret|token|clientSecret|client_secret|webhookSecret|refreshToken|refresh_token|access_token|privateKey)"\s*:\s*)"(?:[^"\\]|\\.){6,}"/g,
 ];
 /** What each shape becomes: the context it captured stays readable, the value does not. */
@@ -52,7 +52,7 @@ const REPLACEMENTS = new Map([
 
 // Where a command word starts: line or list start, `bash -c '…'`, or after sudo/timeout/env prefixes. Text in
 // messages and search patterns (`git commit -m "… clever env …"`) is not a command.
-const AT_COMMAND = String.raw`(?:^|[;&|(\n]\s*|\s-c\s+['"]?|\bsudo\s+(?:-\S+\s+(?:[\w.-]+\s+)?)*|\btimeout\s+\S+\s+|\benv\s+(?:\S+=\S*\s+)*)`;
+const AT_COMMAND = String.raw`(?:^\s*|[;&|(\n]\s*|\s-c\s+['"]?|\bsudo\s+(?:-\S+\s+(?:[\w.-]+\s+)?)*|\btimeout\s+\S+\s+|\benv\s+(?:\S+=\S*\s+)*)`;
 
 const BASH_RULES = [
   [new RegExp(String.raw`\$\{?#?!?${SECRET_NAME}\b`), "a secret-named variable is expanded by the tool's shell, so its value lands in the session trace"],

@@ -48,8 +48,8 @@ repo_owner() {
 
 # The account a call is for, as gh resolves its destination: a `gh api` path
 # naming one, then --repo, then GH_REPO, then the github.com remotes of the
-# checkout (a path's `{owner}` placeholder is filled from the same repository
-# context). Another host has none; remotes of several accounts, one of them
+# checkout (a path's `{owner}` or `:owner` placeholder is filled from the same
+# repository context). Another host has none; remotes of several accounts, one of them
 # enrolled, are ambiguous and refused.
 owner=''
 command='' endpoint='' hostname=${GH_HOST:-github.com} repo=${GH_REPO:-} expect=''
@@ -87,7 +87,8 @@ case $(lower "$endpoint") in
     owner=${endpoint%%/*}
     ;;
 esac
-if [[ -z $owner || $owner == '{owner}' ]]; then
+# gh fills `{owner}` and the older `:owner` from the repository context.
+if [[ -z $owner || $owner == '{owner}' || $owner == ':owner' ]]; then
   owner=''
   if [[ -n $repo ]]; then
     owner=$(repo_owner "$repo")

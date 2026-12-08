@@ -74,6 +74,8 @@ expect "$(resolve api https://api.github.com/repos/atyrode/dotfiles/pulls)" "$us
 # gh fills `{owner}` from the repository context.
 expect "$(resolve api 'repos/{owner}/{repo}/pulls')" "$org"
 expect "$(GH_REPO=atyrode/dotfiles resolve api 'repos/{owner}/{repo}/pulls')" "$user"
+expect "$(resolve api 'repos/:owner/:repo/pulls')" "$org"
+expect "$(GH_REPO=atyrode/dotfiles resolve api repos/:owner/:repo/pulls)" "$user"
 # Account names are case-insensitive.
 expect "$(resolve api repos/ATyrode/dotfiles/pulls)" "$user"
 expect "$(resolve -R Tyrode-Dev/myParcelle pr list)" "$org"

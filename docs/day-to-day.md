@@ -10,6 +10,25 @@ made of is [hosts.md](hosts.md), who can read a secret is
 [secrets.md](secrets.md), and the reasoning behind the fleet's shape is
 [ADR 0008](adr/0008-fleet-shape-and-substrate.md).
 
+## Starting an OMP session
+
+```sh
+atyrode session fix-import --origin https://github.com/owner/project.git --repo ~/project
+atyrode session review-import --origin https://github.com/owner/project.git -- --preset deep
+```
+
+Omit `--repo` to use the repository containing the current directory. Supply
+its expected fetch URL, in the same form Git uses after any URL rewrites
+(`git remote get-url origin`). The command refuses a mismatch before
+contacting the remote. It fetches the remote's current default branch and
+starts OMP in a fresh [ovnfs checkout](agent-tools.md#isolated-checkouts),
+without switching or editing the source tree. Put OMP options and prompts
+after `--`; `--cwd` is not allowed because the checkout is the session's cwd.
+Choose a new name for each checkout. The checkout stays available after OMP
+exits; run `ovnfs rm NAME` when you no longer need it.
+
+Run `atyrode session --help` for the syntax.
+
 ## Converging a machine
 
 ```sh

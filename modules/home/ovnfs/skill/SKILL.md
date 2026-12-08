@@ -62,11 +62,13 @@ git push -u origin fix-auth         # publish the branch for review
   checkouts matching every criterion given; `ovnfs ls` takes the same flags
   to preview. `rm` and `prune` remove unused snapshots; add
   `--sticky-snapshots` to keep them.
-- Use `ovnfs start` to start the daemon explicitly. `ovnfs status` reports
-  on a running daemon; it does not start one and exits 1 if none is running.
-  `ovnfs stop` stops it, and `ovnfs restart` replaces it with one from the
-  current binary without unmounting (NFS, SMB), so shells inside checkouts
-  carry on. Its log is `serve.log` in the state directory. `ovnfs stats`
+- `ovnfs status` reports on a running daemon; it does not start one and
+  exits 1 if none is running. On dev-01 and WSL, diagnose the system-managed
+  daemon with `systemctl status ovnfs.service`; do not start, stop, or
+  restart it with the ovnfs CLI. On other hosts, use `ovnfs start` to start it
+  explicitly, `ovnfs stop` to stop it, or `ovnfs restart` to replace it with
+  the current binary while retaining an NFS or SMB mount. For a manually
+  launched daemon, the log is `serve.log` in the state directory. `ovnfs stats`
   totals what it spent the last hour on (`--since 10m`, `--since 2d`): CPU,
   background jobs, file calls per checkout.
 

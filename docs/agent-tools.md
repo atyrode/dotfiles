@@ -60,10 +60,42 @@ Tern owns the ovnfs installation on native Windows; dotfiles manages only
 the Linux side of WSL. Update the Nix pin, not the managed binary with
 `ovnfs update`.
 
-On dev-01, start a fresh login after activation so it gets the `ovnfs` group
-before the first mount. WSL's `wsl-tern-daemon` survives activation, so its
-panes keep the old groups until the service is restarted. Schedule that
-restart separately to avoid interrupting active panes.
+On dev-01 and WSL, the system `ovnfs.service` runs as the primary user with
+fresh group membership. Existing shells and Tern panes can use its socket
+without a new login or a service restart. It uses the default state directory
+(`~/.local/state/ovnfs`) and mount (`~/checkouts`); leave those defaults in
+agent shells.
+
+Use `ovnfs status` to check availability without starting a daemon and
+`systemctl status ovnfs.service` to diagnose the system unit. Use the unit,
+not `ovnfs start` or `ovnfs restart`, to manage it on these hosts. ovnfs
+v0.13.1 has no setting to disable client autostart. If the unit is down or
+restarting, a client in an older shell can fail to mount; a shell with the
+`ovnfs` group can instead start an unmanaged daemon that takes the socket.
+Let any hand-started daemon on the default paths exit before first activation.
+
+If the unit reports that the socket is already listening:
+
+1. Pause agent checkout commands so clients cannot start another daemon.
+   As the primary user on the default state path, compare the PID in
+   `ovnfs status` with `systemctl show -p MainPID --value ovnfs.service`.
+   A different PID (or a unit PID of `0`) means the socket's daemon is
+   unmanaged by this unit.
+2. Stop the system unit to pause its retries. Save pending work and leave
+   the unmanaged daemon's checkouts in all shells and tools. Recheck
+   `ovnfs status`; let the unmanaged daemon idle-exit, or run `ovnfs stop`
+   once as the primary user after it is drained. If it reports a busy
+   mount, find and close the remaining users of the mount before trying
+   again: a second stop can forcibly detach it.
+3. Once `ovnfs status` reports it is not running, start `ovnfs.service`
+   with `sudo systemctl start ovnfs.service`. Confirm the PIDs now match
+   before resuming checkout commands.
+
+Before restarting the unit or switching to a generation that changes it,
+leave active checkouts. The unit signals only its own daemon. If the first
+SIGTERM cannot unmount because the mount is busy, a second SIGTERM lets
+ovnfs force the unmount and finish flushing. systemd kills a daemon that
+still does not exit by the deadline; the next start detaches a stale mount.
 
 ## Instruction architecture
 

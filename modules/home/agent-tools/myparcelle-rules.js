@@ -1,3 +1,4 @@
+import { Tokenizer } from "@oh-my-pi/pi-agent-core";
 import { getAgentDir, prompt } from "@oh-my-pi/pi-utils";
 import { createHash } from "node:crypto";
 import { readFile, realpath, stat } from "node:fs/promises";
@@ -54,10 +55,12 @@ function observe(state) {
     || (head === revision && (behind !== 0 || rulesDiffer))) {
     return { problem: "timer state is malformed" };
   }
-  return { revision, rules, repository, head, behind };
+  return { revision, rules, repository, head, behind, checked: state.checked };
 }
 
 const render = (text) => prompt.format(prompt.closeCodeFence(text));
+const hashBlob = (text, algorithm) => createHash(algorithm)
+  .update(`blob ${Buffer.byteLength(text, "utf8")}\0`).update(text, "utf8").digest("hex");
 const boundary = /^\s*<\/?(?:repo-rules|file)\b/m;
 
 async function loadedDocument(systemPrompt, root) {
@@ -97,9 +100,11 @@ async function loadedDocument(systemPrompt, root) {
 
 export default function myParcelleRules(pi) {
   let verdict;
+  let tokenizer;
+  let tokenizerModel;
 
   function unknown(problem) {
-    return `myParcelle freshness is unknown: ${problem}. ${verifyUpstream} Report this to the operator in your first reply.`;
+    return `myParcelle freshness is unknown: ${problem}. ${verifyUpstream} Tell the operator only if you cannot obtain the current rules, and do not repeat a notice already given in this session.`;
   }
 
   async function check(ctx) {
@@ -204,9 +209,8 @@ export default function myParcelleRules(pi) {
     }
     const upstream = await git(cache, "cat-file", "blob", `${observation.revision}:AGENTS.md`);
     if (upstream.code !== 0) return unknown("cannot read the original observed rules");
-    const bytes = Buffer.from(upstream.stdout, "utf8");
-    const hash = createHash(observation.rules.length === 40 ? "sha1" : "sha256")
-      .update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+    const algorithm = observation.rules.length === 40 ? "sha1" : "sha256";
+    const hash = hashBlob(upstream.stdout, algorithm);
     if (hash !== observation.rules) return unknown("the observed rules do not match the recorded blob");
 
     const expected = render(upstream.stdout);
@@ -221,13 +225,34 @@ export default function myParcelleRules(pi) {
       }
     }
     if (loaded !== expected) {
-      return `The loaded myParcelle repository rules differ from the last observed upstream rules. ${verifyUpstream} Follow the verified rules. Tell the operator in your first reply. ${freshCheckout}`;
+      return {
+        preamble: `The loaded myParcelle AGENTS.md is stale (loaded prompt blob ${hashBlob(loaded, algorithm)}). The verified upstream AGENTS.md at ${observation.revision} (observed ${observation.checked}) follows, governs this run and supersedes the loaded myParcelle copy. ${freshCheckout}\n\n`,
+        rules: upstream.stdout,
+      };
     }
     if (!isLaunch) return;
     const { behind } = observation;
     if (behind > 0) {
       return `myParcelle launch folder is ${behind} ${behind === 1 ? "commit" : "commits"} behind main; the rules match. Do not read or run files from this folder as current. ${verifyUpstream} ${freshCheckout}`;
     }
+  }
+
+  async function replacementFits(ctx, messages, bytes) {
+    // Charge one token per replacement byte and retain room for output and
+    // framing. Count the actual outgoing messages, not the saved history:
+    // pending input and /btw's side prompt may not be in the history yet.
+    const model = ctx.model;
+    if (!model || bytes > Math.min(32 * 1024, model.contextWindow / 2)) return false;
+    const breakdown = await ctx.getContextBreakdown();
+    if (!breakdown) return false;
+    const fixedTokens = breakdown.categories.reduce((total, category) =>
+      category.id === "messages" ? total : total + category.tokens, 0);
+    if (tokenizerModel !== model) {
+      tokenizer = new Tokenizer(model);
+      tokenizerModel = model;
+    }
+    const used = Math.max(breakdown.usedTokens, fixedTokens + tokenizer.countMessages(messages));
+    return bytes <= model.contextWindow - used - model.maxTokens - 1024;
   }
 
   // The context transform is on the provider path for both typed input and
@@ -237,9 +262,16 @@ export default function myParcelleRules(pi) {
   pi.on("agent_start", reset);
   pi.on("session_switch", reset);
   pi.on("context", async (event, ctx) => {
-    verdict ??= check(ctx);
-    const content = await verdict;
+    const result = await (ctx.isIdle() ? check(ctx) : (verdict ??= check(ctx)));
     const messages = event.messages.filter((message) => message.role !== "custom" || message.customType !== customType);
+    let content = result;
+    if (result?.rules) {
+      const { preamble, rules } = result;
+      const bytes = Buffer.byteLength(preamble) + Buffer.byteLength(rules);
+      content = await replacementFits(ctx, messages, bytes)
+        ? preamble + rules
+        : unknown("the verified upstream rules exceed the safe model input budget");
+    }
     if (content) messages.push({ role: "custom", customType, content, display: false, timestamp: Date.now() });
     if (messages.length !== event.messages.length || content) return { messages };
   });

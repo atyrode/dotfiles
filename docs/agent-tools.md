@@ -275,12 +275,22 @@ check begins. OMP also requires a completed, successful run from the user
 service manager. A previous receipt is not authoritative if a failed or
 interrupted check left it readable.
 OMP checks the loaded prompt before the first model request of each run,
-including on typed or bare continuation of a saved session. A mismatch tells
-the agent to verify and follow upstream, report it in its first reply and use
-a fresh ovnfs checkout (or Git worktree when ovnfs is unavailable). Missing,
-invalid, overdue or unmatched observations, and prompt layouts whose document
-boundaries cannot be verified, give an unknown verdict instead. No diagnostic
-is added to a healthy request.
+including on typed or bare continuation of a saved session. When the loaded
+document differs from the verified upstream blob, OMP receives the upstream
+`AGENTS.md` text with its commit, observation time and the stale prompt's
+blob fingerprint. That text supersedes the loaded myParcelle copy for the
+run without manual re-verification or an operator notice. The extension
+still directs work to a fresh ovnfs checkout (or Git worktree when ovnfs is
+unavailable). Nothing is added to a healthy request or saved to the
+conversation history by this check.
+
+Missing, invalid, overdue or unmatched observations, and prompt layouts whose
+document boundaries cannot be verified, give an unknown verdict and require
+manual verification. A verified replacement that exceeds the safe input
+budget after accounting for outgoing messages, including pending input,
+also requires manual verification; the extension never supplies a partial
+document. Report only if the rules cannot be verified or a change materially
+affects the work in progress.
 
 Linked worktrees and ovnfs checkouts from the observed repository share the
 observation, not the launch folder’s behind notice. For ovnfs the extension

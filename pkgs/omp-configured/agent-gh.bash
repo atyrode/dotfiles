@@ -9,25 +9,10 @@
 # git's credential helper always reaches the real gh.
 set -u
 
-# The real gh: the one handed over by the routed gh (modules/home/agent-tools),
-# else the first one on PATH that is neither this shim nor another generation
-# of it (an omp started from another build puts its own shim in front of this
-# one, and two shims would otherwise pick each other forever).
-real=
-if [[ ${MYPARCELLE_REAL_GH:-} == /* && -x ${MYPARCELLE_REAL_GH:-} && ! ${MYPARCELLE_REAL_GH:-} -ef $0 ]]; then
-  real=$MYPARCELLE_REAL_GH
-else
-  while IFS= read -r candidate; do
-    if [[ -x $candidate && ! $candidate -ef $0 && $candidate != */libexec/omp-configured/agent-path/gh && $candidate != */scripts/ci/bin/gh ]]; then
-      real=$candidate
-      break
-    fi
-  done < <(type -aP gh)
-fi
-if [[ -z $real ]]; then
-  printf '%s\n' 'gh: no gh on PATH besides the agent launcher.' >&2
-  exit 127
-fi
+# The real gh is pinned, never looked up on PATH: there it could be the user's
+# routed gh (which sends agents back here, so one call would be admitted twice),
+# another omp build's shim, or a checkout's launcher.
+real=@gh@
 
 if [[ ${1:-} == auth ]]; then
   # A token in an agent's hands is a way around the floor (curl, a script's own client).

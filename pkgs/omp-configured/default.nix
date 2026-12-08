@@ -26,6 +26,7 @@ let
     mkdir -p "$out/libexec/omp-configured/agent-path"
     substitute ${./agent-gh.bash} "$out/libexec/omp-configured/agent-path/gh" \
       --subst-var-by bunbin ${bun}/bin \
+      --subst-var-by gh ${lib.getExe gh} \
       --subst-var-by readlink ${coreutils}/bin/readlink \
       --subst-var-by bash ${runtimeShell}
     chmod +x "$out/libexec/omp-configured/agent-path/gh"
@@ -45,6 +46,7 @@ let
     substitute ${./gh-routed.bash} "$out/bin/gh" \
       --subst-var-by gh ${lib.getExe gh} \
       --subst-var-by agentGh ${agentPath}/libexec/omp-configured/agent-path/gh \
+      --subst-var-by readlink ${coreutils}/bin/readlink \
       --subst-var-by bash ${runtimeShell}
     chmod +x "$out/bin/gh"
   '';

@@ -9,10 +9,13 @@
 let
   fixtures = import ../lib/omp-fixtures.nix { inherit lib pkgs; };
   inherit (fixtures) configuredStub;
-  agentGh = "${configuredStub.agentPath}/libexec/omp-configured/agent-path/gh";
+  # The pinned real gh, replaced by one that says so.
+  fakeGh = pkgs.writeShellScriptBin "gh" ''echo "real $*"'';
+  stub = configuredStub.override { gh = fakeGh; };
+  agentGh = "${stub.agentPath}/libexec/omp-configured/agent-path/gh";
   # The same package with a bun that is not there.
   noBunGh = "${
-    (configuredStub.override { bun = pkgs.emptyDirectory; }).agentPath
+    (stub.override { bun = pkgs.emptyDirectory; }).agentPath
   }/libexec/omp-configured/agent-path/gh";
 in
 pkgs.runCommand "check-omp-agent-gh"
@@ -28,9 +31,10 @@ pkgs.runCommand "check-omp-agent-gh"
     mkdir -p "$HOME" "$TMPDIR/real" "$XDG_DATA_HOME/atyrode/gh-guard/rev-a/scripts/ci/bin"
     ln -s rev-a "$XDG_DATA_HOME/atyrode/gh-guard/current"
     guard="$XDG_DATA_HOME/atyrode/gh-guard/current/scripts/ci/bin/gh"
+    # A gh on PATH is never taken for the real one.
     cat > "$TMPDIR/real/gh" <<'EOF'
     #!${pkgs.runtimeShell}
-    echo "real $*"
+    echo "path gh $*"
     EOF
     cat > "$XDG_DATA_HOME/atyrode/gh-guard/rev-a/scripts/ci/bin/gh" <<'EOF'
     #!${pkgs.runtimeShell}
@@ -49,7 +53,7 @@ pkgs.runCommand "check-omp-agent-gh"
     git -C "$TMPDIR/parcel" remote add origin git@github.com:tyrode-dev/myParcelle.git
     git -C "$TMPDIR/other" init -q
     git -C "$TMPDIR/other" remote add origin https://github.com/atyrode/dotfiles.git
-    guarded="guard from=rev-a real=$TMPDIR/real/gh bun=${pkgs.bun}/bin/bun"
+    guarded="guard from=rev-a real=${lib.getExe fakeGh} bun=${pkgs.bun}/bin/bun"
 
     # Every repository spends the one token's quota, so every call is guarded.
     cd "$TMPDIR/parcel"
@@ -86,15 +90,32 @@ pkgs.runCommand "check-omp-agent-gh"
     cp ${agentGh} "$TMPDIR/other-generation/libexec/omp-configured/agent-path/gh"
     expect "$(PATH="$TMPDIR/other-generation/libexec/omp-configured/agent-path:$shimdir:$TMPDIR/real:${pkgs.coreutils}/bin" ${agentGh} run list)" "$guarded run list"
 
-    # The routed user gh: an agent process (any of omp's markers) is guarded with the real gh handed over, even with no
-    # launcher on its PATH; the operator's shell runs the real gh.
-    routed=${configuredStub.ghRouted}/bin/gh
+    # The routed user gh: an agent process (any of omp's markers, or omp itself running its GitHub tool) is guarded even
+    # with no launcher on its PATH; the operator's shell runs the real gh.
+    routed=${stub.ghRouted}/bin/gh
     for marker in OMP_BASH_SESSION OMPCODE PI_SESSION_ID PI_SESSION_FILE; do
       ln -sfn rev-a "$XDG_DATA_HOME/atyrode/gh-guard/current"
-      expect "$(env "$marker=x" PATH="${pkgs.coreutils}/bin" "$routed" run list)" "guard from=rev-a real=${lib.getExe pkgs.gh} bun=${pkgs.bun}/bin/bun run list"
+      expect "$(env "$marker=x" PATH="${pkgs.coreutils}/bin" "$routed" run list)" "$guarded run list"
     done
-    PATH="${pkgs.coreutils}/bin" "$routed" --version | grep -q '^gh version'
+    mkdir -p "$TMPDIR/omp/libexec"
+    cp ${pkgs.runtimeShell} "$TMPDIR/omp/libexec/omp"
+    ln -sfn rev-a "$XDG_DATA_HOME/atyrode/gh-guard/current"
+    expect "$(PATH="${pkgs.coreutils}/bin" "$TMPDIR/omp/libexec/omp" -c "$routed run list; :")" "$guarded run list"
+    expect "$(PATH="${pkgs.coreutils}/bin" "$routed" run list)" "real run list"
+    PATH="${pkgs.coreutils}/bin" ${configuredStub.ghRouted}/bin/gh --version | grep -q '^gh version'
     test -d ${configuredStub.ghRouted}/share/man
+
+    # The usual agent PATH, the launcher first and the routed gh behind it: one admission, one request.
+    mkdir -p "$XDG_DATA_HOME/atyrode/gh-guard/rev-pass/scripts/ci/bin"
+    cat > "$XDG_DATA_HOME/atyrode/gh-guard/rev-pass/scripts/ci/bin/gh" <<'EOF'
+    #!${pkgs.runtimeShell}
+    echo admitted >> "$TMPDIR/admits"
+    exec "$MYPARCELLE_REAL_GH" "$@"
+    EOF
+    chmod +x "$XDG_DATA_HOME/atyrode/gh-guard/rev-pass/scripts/ci/bin/gh"
+    ln -sfn rev-pass "$XDG_DATA_HOME/atyrode/gh-guard/current"
+    expect "$(OMPCODE=1 PATH="$shimdir:$(dirname "$routed"):${pkgs.coreutils}/bin" gh run list)" "real run list"
+    expect "$(cat "$TMPDIR/admits")" "admitted"
 
     # The sync: one revision behind a symlink, an unchanged main is a no-op, a few revisions are kept and the current one never goes.
     export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid

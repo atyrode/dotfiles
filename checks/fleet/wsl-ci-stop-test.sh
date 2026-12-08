@@ -1061,6 +1061,14 @@ PY
   unset stop_during_fingerprint
   [[ $(start_report "$off") == 'Receipt admission: clear' && ! -e $store_dir/start-blocked-1 ]] ||
     die 'a slot refusal recreated an incident after the stop'
+
+  # `on` while already ON (slot 2 stopped meanwhile) finishes the start with the saved count instead of asking for off.
+  printf '%s\n' "$fixture_policy" >"$root/live-policy"
+  printf '%s\n' 2 >"$state/on"
+  rm -f "$hold" "$state/draining" "$runtime/apply-drain" "$root/starts" "$activation_inhibit"
+  start_race=0 turn_on >"$root/again.log" 2>&1 || die "on while ON refused: $(cat "$root/again.log")"
+  [[ $(<"$state/on") == 2 && $(<"$root/starts") == $'slot@1\nslot@2' && $(<"$root/again.log") == *'WSL burst on: 2 slots'* ]] ||
+    die "on while ON did not restart the saved slots: $(cat "$root/again.log")"
   printf '%s\n' 'PASS: stale restore and both slot admissions fail closed; stop wins; only actual slot recovery clears a block'
 )
 

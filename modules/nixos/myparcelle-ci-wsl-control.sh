@@ -906,15 +906,18 @@ turn_on() (
   fi
   if [[ $mode == resume && ! -f $state/on ]]; then return 0; fi
   check_host
-  if [[ -f $state/on && $mode == on ]]; then
-    fail 'already enabled; run ci-burst off before changing the slot count'
-  fi
+  # Already ON: finish the start instead of refusing. A start interrupted after it saved ON, or a slot that failed or
+  # stopped, left the pool ON with fewer slots running, and `on` used to refuse until `off` (8 December: the owner had
+  # to run off and on by hand). The saved slot count is kept; `off` is still how the count changes.
+  local saved=
+  if [[ -f $state/on && $mode == on ]]; then saved=$(pool_slots) || fail 'invalid saved slot count'; fi
   [[ -s $token_file ]] || fail 'place the separate per-repository minting token first'
   check_verification "$mode" "$seq" "${2:-}"
   store_slots=$(store_capacity) || return 1
   count=$(capacity_slots "$((store_slots * slot_kib))") || return 1
   ((count <= store_slots)) || count=$store_slots
   ((count <= verified_slots)) || count=$verified_slots
+  if [[ -n $saved ]] && ((saved <= count)); then count=$saved; fi
   systemctl start "$prefix-space-guard.timer" || fail 'could not start the WSL CI space guard'
   slot_lock
   hold_lock

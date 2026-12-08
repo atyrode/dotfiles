@@ -50,9 +50,13 @@ in
       Restart = "on-failure";
       RestartSec = "5s";
 
-      # v0.13.1 handles SIGTERM in the same quiesce/unmount loop as stop.
-      # Signal the tracked process, not whichever daemon answers the socket.
-      # A busy mount can refuse graceful shutdown; bound the wait for exit.
+      # Start the graceful unmount and allow it to exit. If the mount was
+      # busy, systemd's normal SIGTERM after ExecStop triggers ovnfs's next
+      # unmount attempt and final flush before the SIGKILL deadline.
+      ExecStop = [
+        "-${lib.getExe' pkgs.coreutils "kill"} -TERM $MAINPID"
+        "-${lib.getExe' pkgs.coreutils "timeout"} 5s ${lib.getExe' pkgs.coreutils "tail"} --pid $MAINPID -f /dev/null"
+      ];
       KillSignal = "SIGTERM";
       KillMode = "mixed";
       TimeoutStopSec = 60;

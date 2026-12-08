@@ -47,7 +47,11 @@ assert lib.all (
   && builtins.elem "${lib.getBin pkgs.jujutsu}/bin" path
   && unit.ExecStart == "${cli} serve --idle-exit 0"
   && unit.Restart == "on-failure"
-  && !(unit ? ExecStop)
+  &&
+    unit.ExecStop == [
+      "-${lib.getExe' pkgs.coreutils "kill"} -TERM $MAINPID"
+      "-${lib.getExe' pkgs.coreutils "timeout"} 5s ${lib.getExe' pkgs.coreutils "tail"} --pid $MAINPID -f /dev/null"
+    ]
   && unit.KillSignal == "SIGTERM"
   && unit.KillMode == "mixed"
   && builtins.isInt unit.TimeoutStopSec

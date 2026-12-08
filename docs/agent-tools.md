@@ -92,9 +92,10 @@ If the unit reports that the socket is already listening:
    before resuming checkout commands.
 
 Before restarting the unit or switching to a generation that changes it,
-leave active checkouts. systemd sends SIGTERM only to its own daemon to
-try a graceful unmount. If a busy mount prevents exit, systemd eventually
-kills the daemon and the next start detaches the stale FUSE mount.
+leave active checkouts. The unit signals only its own daemon. If the first
+SIGTERM cannot unmount because the mount is busy, a second SIGTERM lets
+ovnfs force the unmount and finish flushing. systemd kills a daemon that
+still does not exit by the deadline; the next start detaches a stale mount.
 
 ## Instruction architecture
 

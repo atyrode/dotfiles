@@ -104,57 +104,62 @@ pkgs.runCommand "check-omp-agent-gh"
       ln -sfn rev-a "$XDG_DATA_HOME/atyrode/gh-guard/current"
       expect "$(env "$marker=x" PATH="${pkgs.coreutils}/bin" "$routed" run list)" "$guarded run list"
     done
-    mkdir -p "$TMPDIR/omp/libexec"
-    cp ${pkgs.runtimeShell} "$TMPDIR/omp/libexec/omp"
-    ln -sfn rev-a "$XDG_DATA_HOME/atyrode/gh-guard/current"
-    expect "$(PATH="${pkgs.coreutils}/bin" "$TMPDIR/omp/libexec/omp" -c "$routed run list; :")" "$guarded run list"
-    expect "$(PATH="${pkgs.coreutils}/bin" "$routed" run list)" "real run list"
-    PATH="${pkgs.coreutils}/bin" ${configuredStub.ghRouted}/bin/gh --version | grep -q '^gh version'
-    test -d ${configuredStub.ghRouted}/share/man
-
-    # The usual agent PATH, the launcher first and the routed gh behind it: one admission, one request.
-    mkdir -p "$XDG_DATA_HOME/atyrode/gh-guard/rev-pass/scripts/ci/bin"
-    cat > "$XDG_DATA_HOME/atyrode/gh-guard/rev-pass/scripts/ci/bin/gh" <<'EOF'
-    #!${pkgs.runtimeShell}
-    echo admitted >> "$TMPDIR/admits"
-    exec "$MYPARCELLE_REAL_GH" "$@"
-    EOF
-    chmod +x "$XDG_DATA_HOME/atyrode/gh-guard/rev-pass/scripts/ci/bin/gh"
-    ln -sfn rev-pass "$XDG_DATA_HOME/atyrode/gh-guard/current"
-    expect "$(OMPCODE=1 PATH="$shimdir:$(dirname "$routed"):${pkgs.coreutils}/bin" gh run list)" "real run list"
-    expect "$(cat "$TMPDIR/admits")" "admitted"
-
-    # The sync: one revision behind a symlink, an unchanged main is a no-op, a few revisions are kept and the current one never goes.
-    export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
-    git init -q --bare -b main "$TMPDIR/remote.git"
-    git init -q -b main "$TMPDIR/work"
-    commit() { echo "$1" > "$TMPDIR/work/marker"; git -C "$TMPDIR/work" add marker; git -C "$TMPDIR/work" commit -q -m "$1"; git -C "$TMPDIR/work" push -q -f "$TMPDIR/remote.git" main; }
-    sync() { ${configuredStub.ghGuardSync}/bin/gh-guard-sync "$TMPDIR/sync" "file://$TMPDIR/remote.git"; }
-    current() { cat "$TMPDIR/sync/current/marker"; }
-    revs() { ls -d "$TMPDIR"/sync/rev-* | wc -l; }
-    commit one; sync
-    expect "$(current)" one
-    sync
-    expect "$(revs)" 1
-    commit two; sync
-    expect "$(current)" two
-    commit three; sync; commit four; sync
-    expect "$(current)" four
-    # Three kept: the current one and two before it.
-    expect "$(revs)" 3
-    grep -q one "$TMPDIR"/sync/rev-*/marker && { echo "oldest revision kept" >&2; exit 1; }
-    # Main moved back to a revision still on disk: it becomes current again and is not the one pruned next.
-    git -C "$TMPDIR/work" reset -q --hard HEAD~1
-    git -C "$TMPDIR/work" push -q -f "$TMPDIR/remote.git" main
-    sync
-    expect "$(current)" three
-    commit five; sync
-    expect "$(current)" five
-    test -d "$TMPDIR"/sync/current/
-
-    # Only omp's own process tree gets the launcher.
-    GH_STUB_LOG="$TMPDIR/gh.path" PATH="$TMPDIR/real:${pkgs.coreutils}/bin" ${configuredStub}/bin/omp --version >/dev/null
-    expect "$(cat "$TMPDIR/gh.path")" "${configuredStub.agentPath}/libexec/omp-configured/agent-path/gh"
-
-    mkdir "$out"
   ''
+# omp as the caller is read from /proc, which only Linux has (the routed gh is installed only on dev-01).
++ lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+  mkdir -p "$TMPDIR/omp/libexec"
+  cp ${pkgs.runtimeShell} "$TMPDIR/omp/libexec/omp"
+  ln -sfn rev-a "$XDG_DATA_HOME/atyrode/gh-guard/current"
+  expect "$(PATH="${pkgs.coreutils}/bin" "$TMPDIR/omp/libexec/omp" -c "$routed run list; :")" "$guarded run list"
+''
++ ''
+  expect "$(PATH="${pkgs.coreutils}/bin" "$routed" run list)" "real run list"
+  PATH="${pkgs.coreutils}/bin" ${configuredStub.ghRouted}/bin/gh --version | grep -q '^gh version'
+  test -d ${configuredStub.ghRouted}/share/man
+
+  # The usual agent PATH, the launcher first and the routed gh behind it: one admission, one request.
+  mkdir -p "$XDG_DATA_HOME/atyrode/gh-guard/rev-pass/scripts/ci/bin"
+  cat > "$XDG_DATA_HOME/atyrode/gh-guard/rev-pass/scripts/ci/bin/gh" <<'EOF'
+  #!${pkgs.runtimeShell}
+  echo admitted >> "$TMPDIR/admits"
+  exec "$MYPARCELLE_REAL_GH" "$@"
+  EOF
+  chmod +x "$XDG_DATA_HOME/atyrode/gh-guard/rev-pass/scripts/ci/bin/gh"
+  ln -sfn rev-pass "$XDG_DATA_HOME/atyrode/gh-guard/current"
+  expect "$(OMPCODE=1 PATH="$shimdir:$(dirname "$routed"):${pkgs.coreutils}/bin" gh run list)" "real run list"
+  expect "$(cat "$TMPDIR/admits")" "admitted"
+
+  # The sync: one revision behind a symlink, an unchanged main is a no-op, a few revisions are kept and the current one never goes.
+  export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
+  git init -q --bare -b main "$TMPDIR/remote.git"
+  git init -q -b main "$TMPDIR/work"
+  commit() { echo "$1" > "$TMPDIR/work/marker"; git -C "$TMPDIR/work" add marker; git -C "$TMPDIR/work" commit -q -m "$1"; git -C "$TMPDIR/work" push -q -f "$TMPDIR/remote.git" main; }
+  sync() { ${configuredStub.ghGuardSync}/bin/gh-guard-sync "$TMPDIR/sync" "file://$TMPDIR/remote.git"; }
+  current() { cat "$TMPDIR/sync/current/marker"; }
+  revs() { ls -d "$TMPDIR"/sync/rev-* | wc -l; }
+  commit one; sync
+  expect "$(current)" one
+  sync
+  expect "$(revs)" 1
+  commit two; sync
+  expect "$(current)" two
+  commit three; sync; commit four; sync
+  expect "$(current)" four
+  # Three kept: the current one and two before it.
+  expect "$(revs)" 3
+  grep -q one "$TMPDIR"/sync/rev-*/marker && { echo "oldest revision kept" >&2; exit 1; }
+  # Main moved back to a revision still on disk: it becomes current again and is not the one pruned next.
+  git -C "$TMPDIR/work" reset -q --hard HEAD~1
+  git -C "$TMPDIR/work" push -q -f "$TMPDIR/remote.git" main
+  sync
+  expect "$(current)" three
+  commit five; sync
+  expect "$(current)" five
+  test -d "$TMPDIR"/sync/current/
+
+  # Only omp's own process tree gets the launcher.
+  GH_STUB_LOG="$TMPDIR/gh.path" PATH="$TMPDIR/real:${pkgs.coreutils}/bin" ${configuredStub}/bin/omp --version >/dev/null
+  expect "$(cat "$TMPDIR/gh.path")" "${configuredStub.agentPath}/libexec/omp-configured/agent-path/gh"
+
+  mkdir "$out"
+''

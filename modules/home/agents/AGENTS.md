@@ -132,10 +132,12 @@ reason no longer holds.
 ## Work sessions
 
 By default, start one session per line of work in a fresh isolated checkout:
-use an ovnfs checkout where available, otherwise a Git worktree. Keep
-long-running sessions for coordination and hand implementation to new sessions
-or subagents. Harnesses load instructions once at startup, so a long-running
-session's instructions can fall behind the repository's current rules.
+use an ovnfs checkout where available, otherwise a Git worktree. To start OMP
+from the current upstream default branch, run
+`atyrode session NAME --origin URL` from the repository. Keep long-running
+sessions for coordination and hand implementation to new sessions or subagents.
+Harnesses load instructions once at startup, so a long-running session's
+instructions can fall behind the repository's current rules.
 
 ## Task tracking
 

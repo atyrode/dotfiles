@@ -90,6 +90,8 @@ apply_job_worker=0
 . "$lib_dir/fleet.sh"
 # shellcheck source=lib/context.sh
 . "$lib_dir/context.sh"
+# shellcheck source=lib/session.sh
+. "$lib_dir/session.sh"
 # shellcheck source=lib/operator.sh
 . "$lib_dir/operator.sh"
 
@@ -115,6 +117,7 @@ Usage:
   atyrode provision machine-key --repo PATH
   atyrode context [show] [--json]
   atyrode context render
+  atyrode session NAME --origin URL [--repo PATH] [-- OMP_ARGS...]
   atyrode operator show
   atyrode operator init
   atyrode doctor [HOST] [--json]
@@ -221,6 +224,8 @@ context [show] prints the policy followed by on-demand machine diagnostics;
 diagnostics include host/fleet, auth accounts and readable-secret names/paths,
 never secret values. Auth checks may contact providers (gh: up to 10s; Clever:
 up to two 15s calls). Undeclared clone/checkout paths remain null.
+session verifies the expected fetch URL, fetches the remote's default branch,
+and starts OMP in a fresh ovnfs checkout without switching the source tree.
 operator is this device's own age identity, the one that edits secrets: every
 fixed host holds one, minted where it is used and never copied. On a Mac it is
 minted inside the Secure Enclave by age-plugin-se and asks for Touch ID on every
@@ -328,6 +333,7 @@ main() {
     auth) cmd_auth "$@" ;;
     provision) cmd_provision "$@" ;;
     context) cmd_context "$@" ;;
+    session) cmd_session "$@" ;;
     operator) [[ "${1:-}" != init ]] || guard_production_mutation "operator init"; cmd_operator "$@" ;;
     capabilities) capabilities "$@" ;;
     doctor)

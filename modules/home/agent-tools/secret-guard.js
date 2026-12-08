@@ -38,7 +38,7 @@ export const SECRET_SHAPES = [
   // clever's `{"name":"NAME_SECRET","value":"…"}`: the whole JSON string, escapes included.
   new RegExp(String.raw`("name"\s*:\s*"${SECRET_NAME}"\s*,\s*"value"\s*:\s*)"(?:[^"\\]|\\.)*"`, "g"),
   // `NAME_SECRET=value`, `NAME_SECRET: value`, `"NAME_SECRET": "value"`: a quoted value whole, else the rest of the line.
-  new RegExp(String.raw`\b(${SECRET_NAME}["']?[ \t]*[:=][ \t]*)(?="[^"\n]{6,}|'[^'\n]{6,}|[^\s"']{6,})(?:"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|[^\r\n]+)`, "g"),
+  new RegExp(String.raw`\b(${SECRET_NAME}["']?[ \t]*[:=][ \t]*)(?="[^"\n]{6,}|'[^'\n]{6,}|[^\s"'][^\r\n]{5,})(?:"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|[^\r\n]+)`, "g"),
   /("(?:password|secret|token|clientSecret|client_secret|webhookSecret|refreshToken|refresh_token|access_token|privateKey)"\s*:\s*)"(?:[^"\\]|\\.){6,}"/g,
 ];
 /** What each shape becomes: the context it captured stays readable, the value does not. */

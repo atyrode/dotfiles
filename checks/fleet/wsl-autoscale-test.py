@@ -455,6 +455,13 @@ class GitHubOutageTickTest(unittest.TestCase):
         self.assertEqual(self.stderr.getvalue(), "decision=wait; github unavailable for 30 min (HTTP 502)\n")
         self.assertEqual(len(self.gh_calls()), 1)
 
+    def test_a_reboot_keeps_waiting_for_the_announced_reset(self):
+        outage = {"since": RESET - 900, "until": RESET, "reason": "rate limited, HTTP 403"}
+        self.state.write_text(json.dumps({**self.burst, "boot": "before-reboot", "github": outage}))
+        self.assertEqual(self.tick(), 0)
+        self.assertEqual(self.gh_calls(), [])
+        self.assertEqual(json.loads(self.state.read_text())["github"], outage)
+
     def test_revoked_auth_fails_at_once(self):
         self.answers = [gh(401, (), '{"message": "Bad credentials"}')]
         self.assertEqual(self.tick(), 1)

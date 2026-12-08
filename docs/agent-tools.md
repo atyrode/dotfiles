@@ -60,10 +60,21 @@ Tern owns the ovnfs installation on native Windows; dotfiles manages only
 the Linux side of WSL. Update the Nix pin, not the managed binary with
 `ovnfs update`.
 
-On dev-01, start a fresh login after activation so it gets the `ovnfs` group
-before the first mount. WSL's `wsl-tern-daemon` survives activation, so its
-panes keep the old groups until the service is restarted. Schedule that
-restart separately to avoid interrupting active panes.
+On dev-01 and WSL, the system `ovnfs.service` runs as the primary user with
+fresh group membership. Existing shells and Tern panes can use its socket
+without a new login or a service restart. It uses the default state directory
+(`~/.local/state/ovnfs`) and mount (`~/checkouts`); leave those defaults in
+agent shells.
+
+Use `ovnfs status` to check availability and `systemctl status ovnfs.service`
+to diagnose it. Use the system unit, not `ovnfs start` or `ovnfs restart`, to
+manage the daemon on those hosts. ovnfs v0.13.1 has no setting to disable
+client autostart, so if the unit is down a checkout command can try to launch
+a daemon from an older shell and fail to mount. Restore the unit and retry.
+Before first activation, let any hand-started daemon on those paths exit
+or stop it once its checkouts are no longer in use. Before restarting the
+unit or switching to a generation that changes it, leave active checkouts;
+a busy FUSE mount can be forcibly detached during shutdown.
 
 ## Instruction architecture
 

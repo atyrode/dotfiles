@@ -44,8 +44,14 @@ assert lib.all (
   && daemon.environment.HOME == homeDirectory
   && builtins.head path == security.wrapperDir
   && builtins.elem "${lib.getBin pkgs.git}/bin" path
+  && builtins.elem "${lib.getBin pkgs.jujutsu}/bin" path
   && unit.ExecStart == "${cli} serve --idle-exit 0"
   && unit.Restart == "on-failure"
+  && !(unit ? ExecStop)
+  && unit.KillSignal == "SIGTERM"
+  && unit.KillMode == "mixed"
+  && builtins.isInt unit.TimeoutStopSec
+  && unit.TimeoutStopSec > 0
   && builtins.elem "multi-user.target" daemon.wantedBy
   && builtins.elem "suid-sgid-wrappers.service" daemon.after
   &&

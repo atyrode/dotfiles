@@ -9,14 +9,6 @@
 
 let
   ovnfs = lib.getExe pkgs.ovnfs;
-  stop = pkgs.writeShellScript "ovnfs-service-stop" ''
-    set -o pipefail
-    # Do not stop a daemon started outside this unit if our process has exited.
-    if [[ -n "''${MAINPID:-}" ]] &&
-      ${ovnfs} --json status | ${lib.getExe pkgs.jq} -e --arg pid "$MAINPID" '.pid == ($pid | tonumber)' >/dev/null; then
-      exec ${ovnfs} stop
-    fi
-  '';
 in
 {
   # The operator's checkout daemon needs this helper. Do not grant the
@@ -45,6 +37,7 @@ in
       # NixOS appends /bin to each entry when constructing the service PATH.
       (dirOf config.security.wrapperDir)
       pkgs.git
+      pkgs.jujutsu
       pkgs.openssh
     ];
 
@@ -57,12 +50,12 @@ in
       Restart = "on-failure";
       RestartSec = "5s";
 
-      # Stop first asks ovnfs to quiesce and unmount. If a busy mount refuses,
-      # systemd's SIGTERM to the main process takes the daemon's next (forced)
-      # stop path. Bound both the RPC and the subsequent shutdown.
-      ExecStop = "-${stop}";
+      # v0.13.1 handles SIGTERM in the same quiesce/unmount loop as stop.
+      # Signal the tracked process, not whichever daemon answers the socket.
+      # A busy mount can refuse graceful shutdown; bound the wait for exit.
+      KillSignal = "SIGTERM";
       KillMode = "mixed";
-      TimeoutStopSec = "60s";
+      TimeoutStopSec = 60;
     };
   };
 }

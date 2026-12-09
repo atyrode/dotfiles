@@ -242,6 +242,7 @@ let
         fleet-reporter.nixosModules.default
         ../modules/nixos/fleet-status.nix
         ../modules/nixos/operator-alerts.nix
+        ../modules/nixos/github-agent-broker.nix
       ]
       ++ lib.optionals (name == "ci-01") [
         ../modules/nixos/myparcelle-ci-ci-01.nix

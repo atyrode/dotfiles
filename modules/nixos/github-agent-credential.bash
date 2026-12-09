@@ -1,0 +1,121 @@
+#!@bash@
+# shellcheck shell=bash
+# Which GitHub credential an agent's gh call uses, for myParcelle's quota guard
+# launcher (scripts/ci/bin/gh), which runs it as /etc/github-agent-broker/credential
+# with the call's arguments, in the call's directory, before admitting it.
+#
+# The agents' GitHub App is installed on the accounts listed in @enrolled@ and
+# its broker (./github-agent-broker.nix) has a socket for each, through which it
+# sends agents' requests to GitHub with the installation's token: no token ever
+# reaches an agent. For a call whose destination is such an account this
+# prints, one per line, what the launcher exports for the call:
+#   GH_CONFIG_DIR=<gh configuration naming that account's socket (http_unix_socket)>
+#   GH_TOKEN=github-agent-broker   (a placeholder the broker replaces)
+#   MYPARCELLE_GH_CREDENTIAL=app:<account>   (the quota pool the guard admits it against)
+#   MYPARCELLE_GH_BROKER=proxy-v1   (the broker keeps that pool's floors; the guard may leave them to it)
+# and exits 0. For any other destination it prints nothing and exits 1 (the
+# operator's login). An enrolled destination whose broker does not answer, or
+# one that cannot be told apart from an enrolled one, exits 75 with a reason on
+# stderr: the call is refused, never sent with the operator's login.
+set -u
+brokers=@brokers@
+configs=@configs@
+enrolled=@enrolled@
+
+refuse() {
+  printf 'gh: refused: %s\n' "$1" >&2
+  exit 75
+}
+lower() {
+  printf '%s' "${1,,}"
+}
+# GitHub account names are case-insensitive: compared in lower case.
+is_enrolled() {
+  [[ -n $1 && -r $enrolled ]] && @grep@ -qixF -- "$1" "$enrolled"
+}
+# The account of a repository as gh takes it (OWNER/REPO, HOST/OWNER/REPO or a
+# URL); nothing for a host other than github.com.
+repo_owner() {
+  local repo=${1#https://}
+  repo=${repo#http://}
+  repo=${repo#ssh://}
+  repo=${repo#git@}
+  repo=${repo/://}
+  if [[ $repo == */*/* ]]; then
+    [[ $(lower "${repo%%/*}") == github.com ]] || return 0
+    repo=${repo#*/}
+  fi
+  [[ $repo == */* ]] && lower "${repo%%/*}"
+}
+
+# The account a call is for, as gh resolves its destination: a `gh api` path
+# naming one, then --repo, then GH_REPO, then the github.com remotes of the
+# checkout (a path's `{owner}` or `:owner` placeholder is filled from the same
+# repository context). Another host has none; remotes of several accounts, one of them
+# enrolled, are ambiguous and refused.
+owner=''
+command='' endpoint='' hostname=${GH_HOST:-github.com} repo=${GH_REPO:-} expect=''
+for arg in "$@"; do
+  if [[ -n $expect ]]; then
+    case $expect in repo) repo=$arg ;; hostname) hostname=$arg ;; esac
+    expect=''
+    continue
+  fi
+  case $arg in
+    -R | --repo) expect=repo ;;
+    --repo=*) repo=${arg#--repo=} ;;
+    -R?*) repo=${arg#-R} ;;
+    --hostname) expect=hostname ;;
+    --hostname=*) hostname=${arg#--hostname=} ;;
+    # gh api's other options with a value: the value is no endpoint.
+    --cache | --field | --header | --input | --jq | --method | --preview | --raw-field | --template | -[FHqXpft])
+      [[ $command == api ]] && expect=skip
+      ;;
+    -*) ;;
+    *)
+      if [[ -z $command ]]; then
+        command=$arg
+      elif [[ $command == api && -z $endpoint ]]; then
+        endpoint=${arg#/}
+      fi
+      ;;
+  esac
+done
+[[ $(lower "$hostname") == github.com ]] || exit 1
+endpoint=${endpoint#https://api.github.com/}
+case $(lower "$endpoint") in
+  repos/*/* | orgs/*/* | orgs/*)
+    endpoint=${endpoint#*/}
+    owner=${endpoint%%/*}
+    ;;
+esac
+# gh fills `{owner}` and the older `:owner` from the repository context.
+if [[ -z $owner || $owner == '{owner}' || $owner == ':owner' ]]; then
+  owner=''
+  if [[ -n $repo ]]; then
+    owner=$(repo_owner "$repo")
+  else
+    owners=()
+    while read -r _ url _; do
+      url=$(repo_owner "$url")
+      [[ -n $url && " ${owners[*]} " != *" $url "* ]] && owners+=("$url")
+    done < <(@git@ remote -v 2>/dev/null)
+    if ((${#owners[@]} > 1)); then
+      for url in "${owners[@]}"; do
+        is_enrolled "$url" && refuse "this checkout has GitHub remotes of several accounts (${owners[*]}); name the repository with --repo."
+      done
+      exit 1
+    fi
+    owner=${owners[0]:-}
+  fi
+fi
+owner=$(lower "$owner")
+is_enrolled "$owner" || exit 1
+
+socket=$brokers/$owner.sock
+# The broker answers /health itself, nothing goes to GitHub; --disable first: the user's curlrc must not redirect it.
+if [[ -S $socket && -r $configs/$owner/config.yml ]] && @curl@ --disable --silent --fail --max-time 30 --output /dev/null --unix-socket "$socket" http://github-agent-broker/health; then
+  printf 'GH_CONFIG_DIR=%s\nGH_TOKEN=github-agent-broker\nMYPARCELLE_GH_CREDENTIAL=app:%s\nMYPARCELLE_GH_BROKER=proxy-v1\n' "$configs/$owner" "$owner"
+  exit 0
+fi
+refuse "the agents' GitHub App broker did not answer for $owner (systemctl status github-agent-broker); the operator's login is never used instead."

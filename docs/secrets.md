@@ -330,6 +330,87 @@ once the install is fixed.
 Rotate by resetting the token in the portal and running the same command with
 `--regenerate`, then apply both machines.
 
+## Agents' GitHub App
+
+omp's agents on `dev-01` call GitHub with installation tokens of their own
+GitHub App, `tyrode-dev-agents`, not with the operator's login: an
+installation has its own hourly quota, a token lasts an hour and reaches only
+the repositories the installation was given. The App's private key is the
+per-machine prompted var `github-agent-app/private-key`, placed at activation
+for the `gh-broker` user alone (0400).
+[`github-agent-broker`](../modules/nixos/github-agent-broker.nix) runs as
+that user, signs the App's JWT, mints and caches the tokens, and listens on
+`/run/github-agent-broker/<account>.sock`, one socket per account the App is
+installed on, owned by the operator (mode 0600). It is a proxy: no agent ever
+holds a token. Before each agent `gh` call, myParcelle's quota guard launcher
+runs `/etc/github-agent-broker/credential`
+([the resolver](../modules/nixos/github-agent-credential.bash)): a call whose
+destination is an account listed in `/etc/github-agent-broker/owners` gets
+the gh configuration `/etc/github-agent-broker/gh/<account>`, whose
+`http_unix_socket` sends it to that account's socket, and a placeholder
+token, and is admitted against that installation's quota; if the broker does
+not answer, the call is refused. The broker replaces the placeholder with the
+installation's token for the routes agents use, on the repositories
+`atyrode.githubAgentBroker.repositories` lists, and refuses the rest (other
+repositories, administration, writes and GraphQL mutations not on its list).
+It mints that token for the listed repositories only, so GraphQL and search
+reach no other private repository; public repositories stay readable, as with
+any token. It keeps the installation's floors
+(`atyrode.githubAgentBroker.floor`) from GitHub's own `x-ratelimit-*` counts,
+less what requests in flight may spend: below 500 requests left only writes go
+on, below 100 only a merge, a release or a production deploy. The GraphQL
+floor is best effort: GitHub reports a query's cost only after running it, so
+the broker reserves 10 points per query, and within 200 points of the reserve
+floor GraphQL requests go one at a time: a floor is passed by at most one
+query admitted there (plus any already in flight when the count entered that
+band), by what it really costs beyond its 10 points. Without a readable count
+only a merge, a release or a production deploy goes on. The resolver
+tells the guard so (`MYPARCELLE_GH_BROKER=proxy-v1`), and the guard then
+leaves that pool's floors to the broker. Any other account keeps
+the operator's login, and so does git (which spends no API quota). Nothing
+runs until the App's Client ID is set
+(`atyrode.githubAgentBroker.clientId`) and the key is placed.
+
+What stays on the operator's account, because an App cannot do it: approving
+production deployments (an environment's required reviewer is a person),
+repository and organization administration (webhooks, rulesets, environments,
+secrets, runner registration), approving a pull request the App opened, and
+user endpoints (`/user`, notifications, `@me`). Do those from your own shell
+or the browser: there `gh` is the real one with your login, and agents never
+reach it through the App.
+
+One-time setup, in order:
+
+1. Create the App at
+   `https://github.com/organizations/tyrode-dev/settings/apps/new`: no user
+   authorization, no device flow, webhook inactive, no events. Repository
+   permissions: Actions, Contents, Issues, Pull requests and Workflows
+   **Read and write**; Checks, Commit statuses, Deployments, Environments and
+   Variables **Read-only**; Metadata is implied; everything else **No
+   access**. Organization permissions: Projects **Read-only**.
+2. Note the **Client ID** (public) for `atyrode.githubAgentBroker.clientId`,
+   and **Generate a private key** once.
+3. **Install App** on `tyrode-dev` with only the repositories agents work on.
+4. In your own terminal, on an operator device, in a checkout of the branch
+   that sets the Client ID (prefix `clan` with
+   `nix shell nixpkgs#age-plugin-se -c` on Linux):
+
+   ```sh
+   pem=$(ls -t ~/Downloads/tyrode-dev-agents.*.private-key.pem | head -1)
+   openssl pkey -in "$pem" -noout && clan vars set dev-01 github-agent-app/private-key < "$pem" && rm "$pem"
+   ```
+
+   The key travels on stdin only. Publish the encrypted output, merge, then
+   `atyrode apply dev-01`.
+
+Verify after apply, from an agent shell in a `tyrode-dev` checkout:
+`gh api rate_limit --jq .resources.core.limit` shows the installation's limit
+rather than 5,000, and `journalctl -u github-agent-broker` shows one
+"minted a token for tyrode-dev" line per hour of use.
+
+Rotate by generating a new key on the App's page, storing it with the same
+command, applying, and then deleting the old key on GitHub.
+
 ## osquery enrollment
 
 Two generators, both random enrollment credentials rather than API tokens:

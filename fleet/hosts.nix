@@ -95,4 +95,23 @@
       "containers"
     ];
   };
+
+  "ci-03" = {
+    description = "Third dedicated, rebuildable GitHub Actions runner host for myParcelle's CI, identical to ci-01";
+    system = "x86_64-linux";
+    platform = "linux";
+    activation = "nixos";
+    username = "alex";
+    homeDirectory = "/home/alex";
+    hostname = "ci-03";
+    nixTrustedUsers = [
+      "root"
+      "alex"
+    ];
+    capabilities = [
+      "base"
+      "security"
+      "containers"
+    ];
+  };
 }

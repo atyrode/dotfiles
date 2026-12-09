@@ -71,6 +71,9 @@ let
     '';
   };
   tokenFile = "/run/secrets/vars/myparcelle-ci-github-token/token";
+  # The PC's runners register in tyrode-dev's organisation runner group whose workflow access admits only
+  # myParcelle's pc-pool.yml at refs/heads/main (the runner wall); the operator's one-time setup records its ID here.
+  pcPool = lib.importJSON ./myparcelle-ci-pc-pool.json;
   # Read-only credential for the private warm image: a classic GitHub token with
   # only read:packages, placed root-only like the minting token above.
   registryTokenFile = config.clan.core.vars.generators.myparcelle-ci-ghcr-read.files.token.path;
@@ -731,6 +734,7 @@ let
       }
       export WSL_CI_FETCH_UID=${toString fetchUid}
       export WSL_CI_REG_UID=${toString registrarUid}
+      export WSL_CI_RUNNER_GROUP_ID=${toString pcPool.runnerGroupId}
       export WSL_CI_FETCH_USER=${fetchUser}
       export WSL_CI_FETCH_ROOT=${fetchRoot}
       export WSL_CI_ATTEST_HOST_SECONDS=${toString budget.hostSeconds}
@@ -827,11 +831,15 @@ in
       assertion = reported == "/no-such-path" || reported == tokenFile;
       message = "WSL CI expects the per-machine GitHub minting token at ${tokenFile}.";
     }
+    {
+      assertion = builtins.isInt pcPool.runnerGroupId && pcPool.runnerGroupId > 1;
+      message = "WSL CI registers its runners in the PC's organisation runner group: set runnerGroupId in modules/nixos/myparcelle-ci-pc-pool.json.";
+    }
   ];
 
   clan.core.vars.generators.myparcelle-ci-github-token = {
     prompts.token = {
-      description = "WSL's separate fine-grained tyrode-dev/myParcelle token (repository Administration: write)";
+      description = "WSL's separate fine-grained tyrode-dev token (organisation Self-hosted runners: read and write; no repository)";
       type = "hidden";
     };
     files.token = {

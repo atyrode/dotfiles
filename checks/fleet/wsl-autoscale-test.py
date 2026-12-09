@@ -11,7 +11,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+os.environ["MYPARCELLE_PC_RUNNER_GROUP_ID"] = "7"
 module = runpy.run_path(sys.argv.pop())
+PC_RUNNERS = module["PC_RUNNERS"]
 decide = module["decide"]
 occupancy = module["occupancy"]
 eligible_events = module["eligible_events"]
@@ -111,6 +113,33 @@ class AutoscalerTest(unittest.TestCase):
             # One privileged job that may land on a shared runner keeps the whole workflow from waking the PC.
             self.assertEqual(eligible_events({"on": "push", "jobs": {"safe": shared, "job": job}}),
                              set() if job is not host else {"push"})
+
+    def test_only_the_pinned_pool_call_is_a_reusable_job_that_wakes_the_pc(self):
+        read = {"contents": "read"}
+        pool = {"on": {"workflow_call": {"inputs": {}}}, "permissions": {}, "jobs": {
+            "guard": {"runs-on": "ubuntu-24.04", "permissions": read, "steps": [{"run": "bun scripts/ci/pc-guard.ts"}]},
+            "suite-shard": {"needs": "guard", "runs-on": "${{ fromJSON(needs.guard.outputs.route) }}", "permissions": read},
+        }}
+        call = {"uses": "tyrode-dev/myParcelle/.github/workflows/pc-pool.yml@main", "permissions": read,
+                "with": {"route": "${{ needs.runners.outputs.shards }}"}}
+        host = {"runs-on": ["self-hosted", "ci-01-host"], "permissions": {"issues": "write"}}
+        check = {"on": ["pull_request", "workflow_dispatch", "push"], "jobs": {"suite-shard": call, "report": host}}
+        self.assertEqual(eligible_events(check, pool), {"workflow_dispatch", "push"})
+        # Without main's pool, or with an unsafe one, the call is unknown scope.
+        self.assertEqual(eligible_events(check), set())
+        for unsafe in ({**pool, "on": "push"},
+                       {**pool, "jobs": {**pool["jobs"], "guard": {**pool["jobs"]["guard"], "permissions": {"contents": "write"}}}},
+                       {**pool, "jobs": {**pool["jobs"], "x": {"permissions": read, "env": {"T": "${{ secrets.T }}"}}}},
+                       {**pool, "jobs": {**pool["jobs"], "x": {"permissions": read, "uses": "o/r/.github/workflows/x.yml@main"}}},
+                       # No stated permissions anywhere: the repository default.
+                       {"on": pool["on"], "jobs": {**pool["jobs"], "x": {"runs-on": "ubuntu-24.04"}}}):
+            self.assertEqual(eligible_events(check, unsafe), set())
+        # Any other call, a local copy, another ref or inherited secrets: refused.
+        for other in ({**call, "uses": "./.github/workflows/pc-pool.yml"},
+                      {**call, "uses": "tyrode-dev/myParcelle/.github/workflows/pc-pool.yml@feature"},
+                      {**call, "uses": "tyrode-dev/myParcelle/.github/workflows/other.yml@main"},
+                      {**call, "secrets": "inherit"}, {**call, "permissions": {"contents": "write"}}):
+            self.assertEqual(eligible_events({**check, "jobs": {"suite-shard": other, "report": host}}, pool), set(), other)
 
     def test_every_job_the_pc_may_take_is_inspected(self):
         shared = {"runs-on": ["self-hosted", "ci-shared"], "permissions": {"contents": "read"}}
@@ -270,7 +299,7 @@ class AutoscalerMainTest(unittest.TestCase):
         self.run.side_effect = error
         empty = {"total_count": 0, "workflow_runs": []}
         responses = {
-            "runners?per_page=100": {"total_count": 0, "runners": []},
+            PC_RUNNERS: {"total_count": 0, "runners": []},
             "runs?status=queued&per_page=100": empty, "runs?status=in_progress&per_page=100": empty,
         }
         with patch.dict(self.main.__globals__, {
@@ -288,7 +317,7 @@ class AutoscalerMainTest(unittest.TestCase):
     def test_pc_work_waiting_five_minutes_without_a_pc_runner_is_one_outage(self):
         workflow = ".github/workflows/shared.yml"
         responses = {
-            "runners?per_page=100": {"total_count": 0, "runners": []},
+            PC_RUNNERS: {"total_count": 0, "runners": []},
             "runs?status=queued&per_page=100": {"total_count": 1, "workflow_runs": [
                 {"id": 8, "status": "queued", "path": workflow, **QUALIFICATION},
             ]},
@@ -390,7 +419,7 @@ class AutoscalerMainTest(unittest.TestCase):
         )
         workflow = ".github/workflows/shared.yml"
         responses = {
-            "runners?per_page=100": {"total_count": 4, "runners": [
+            PC_RUNNERS: {"total_count": 4, "runners": [
                 {"name": f"ci-01-{i}-1", "status": "online", "labels": [{"name": "ci-shared"}], "busy": True}
                 for i in range(1, 5)
             ]},
@@ -420,7 +449,7 @@ class AutoscalerMainTest(unittest.TestCase):
         workflow = ".github/workflows/shared.yml"
         queued = [{"id": 100 + i, "status": "queued", "path": workflow, **QUALIFICATION} for i in range(100)]
         responses = {
-            "runners?per_page=100": {"total_count": 4, "runners": [
+            PC_RUNNERS: {"total_count": 4, "runners": [
                 {"name": f"ci-01-{i}-1", "status": "online", "labels": [{"name": "ci-shared"}], "busy": True}
                 for i in range(1, 5)
             ]},
@@ -490,7 +519,7 @@ class GitHubReadTest(unittest.TestCase):
 
     def read(self, answer):
         self.run.side_effect = (answer,)
-        return module["api"]("runners?per_page=100")
+        return module["api"](PC_RUNNERS)
 
     def assert_transient(self, answer, until):
         with self.assertRaises(module["GitHubUnavailable"]) as raised:
@@ -561,7 +590,7 @@ class GitHubReadTest(unittest.TestCase):
         module["seen"].clear()
         self.assertEqual(self.read(gh(304, (("ETag", 'W/"a1"'),))), document)
         self.assertIn('If-None-Match: W/"a1"', self.run.call_args.args[0])
-        self.assertEqual(module["seen"], {"runners?per_page=100": ['W/"a1"', document]})
+        self.assertEqual(module["seen"], {PC_RUNNERS: ['W/"a1"', document]})
 
 
 class GitHubOutageTickTest(unittest.TestCase):

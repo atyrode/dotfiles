@@ -258,10 +258,15 @@ placed for root only.
 secrets, or an overlay key. It has its own osquery enrollment secret and
 shares the [operator alerts](#operator-alerts) credential with `dev-01`.
 `ci-01` and the optional WSL burst pool each have a separate
-`myparcelle-ci-github-token`: a fine-grained GitHub token with
-access only to `tyrode-dev/myParcelle` and repository Administration: write,
-used to mint single-use runner registrations. It is prompted per machine and placed
-root-only at activation. Generate or rotate just this var with
+`myparcelle-ci-github-token`, used to mint single-use runner registrations.
+ci-01's is a fine-grained token with access only to `tyrode-dev/myParcelle` and
+repository Administration: write. WSL's is a fine-grained token owned by
+`tyrode-dev` with organisation Self-hosted runners: read and write and no
+repository: the PC registers in the organisation runner group of
+[`myparcelle-ci-pc-pool.json`](../modules/nixos/myparcelle-ci-pc-pool.json),
+which GitHub opens to myParcelle's `pc-pool.yml` at `refs/heads/main` alone.
+Each is prompted per machine and placed root-only at activation. Generate or
+rotate just this var with
 `clan vars generate <host> --generator myparcelle-ci-github-token` (add
 `--regenerate` for rotation), publish the encrypted output, then apply.
 

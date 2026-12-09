@@ -16,7 +16,14 @@ subid_start=${13}
 subid_end=${14}
 core_pattern=${15}
 shift 15
-repository=https://api.github.com/repos/tyrode-dev/myParcelle/actions/runners
+# The PC's runners are tyrode-dev organisation runners in the runner group whose workflow access admits only
+# myParcelle's pc-pool.yml at refs/heads/main (myparcelle-ci-pc-pool.json): GitHub refuses them every other workflow.
+repository=https://api.github.com/orgs/tyrode-dev/actions/runners
+runner_group_id=${WSL_CI_RUNNER_GROUP_ID:-}
+[[ $runner_group_id =~ ^[1-9][0-9]*$ && $runner_group_id != 1 ]] || {
+  printf 'ci-burst: %s\n' 'the PC runner group ID is not set' >&2
+  exit 1
+}
 runtime=/run/$prefix
 store_dir=/var/lib/$prefix
 store=$store_dir/jobs.img
@@ -493,8 +500,9 @@ run_slot() {
   ((count <= verified_slots)) || fail 'burst exceeds verified slot capacity'
   [[ ! -e $state/registration-$slot ]] || fail "slot $slot still owns a runner registration"
   name="wsl-merge-$slot-$(</proc/sys/kernel/random/uuid)"
-  body=$(jq -cn --arg name "$name" \
-    '{name:$name,runner_group_id:1,labels:["self-hosted","linux","x64","ci-shared","ci-compare"],work_folder:"_work"}')
+  # `wsl-pool` is the PC's own label: a job asking it can only ever wait for the PC (the runner wall's refusal test).
+  body=$(jq -cn --arg name "$name" --argjson group "$runner_group_id" \
+    '{name:$name,runner_group_id:$group,labels:["self-hosted","linux","x64","ci-shared","ci-compare","wsl-pool"],work_folder:"_work"}')
   [[ $(cut_seq) == "$seq" && ! -f $hold ]] || return 0
   record_registration "$slot" "$name"
   if ! response=$(request POST /generate-jitconfig --fail --data "$body"); then

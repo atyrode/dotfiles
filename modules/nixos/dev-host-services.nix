@@ -18,6 +18,8 @@
   ...
 }:
 let
+  # The PC's organisation runner group (the runner wall): the autoscaler reads the PC's runners there.
+  pcPool = lib.importJSON ./myparcelle-ci-pc-pool.json;
   autoscaler = pkgs.writeShellApplication {
     name = "myparcelle-wsl-autoscale";
     runtimeInputs = [
@@ -42,6 +44,7 @@ in
         Environment = [
           "GH_PROMPT_DISABLED=1"
           "GH_NO_UPDATE_NOTIFIER=1"
+          "MYPARCELLE_PC_RUNNER_GROUP_ID=${toString pcPool.runnerGroupId}"
         ];
         StateDirectory = "myparcelle-wsl-autoscale";
         StateDirectoryMode = "0700";

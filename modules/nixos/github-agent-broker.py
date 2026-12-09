@@ -36,6 +36,11 @@ Public repositories stay readable through GraphQL and search, as with any
 GitHub token; the token cannot write to them.
 `GET /health` with `Host: github-agent-broker` is answered by the broker
 itself (200 when the key is readable) for the resolver's check.
+`POST /git-credential` (same Host; a git credential request as its body, with
+the repository path) answers git's credential helper, for the Unix users
+listed in `gitUsers` alone (by the socket peer's uid): a token minted for that
+one repository with contents and workflows write only, so the agents' pushes
+go through the App and no key of the operator's is involved.
 Neither the key, the JWT nor a token is ever logged or answered.
 
     github-agent-broker CONFIG.json            sockets from systemd (LISTEN_FDS)
@@ -49,6 +54,7 @@ import json
 import os
 import re
 import socket
+import struct
 import sys
 import threading
 import time
@@ -155,7 +161,9 @@ class Broker:
         self.now = now
         self.lock = threading.Lock()
         self.installations: dict[str, int] = {}
-        self.tokens: dict[str, tuple[str, int]] = {}
+        self.tokens: dict[tuple[str, str | None], tuple[str, int]] = {}
+        # Unix users git's credential helper may get a push token for (uids).
+        self.git_users = set(config.get("gitUsers", []))
 
     def jwt(self) -> str:
         # Read at each mint: a rotated key is used without a restart.
@@ -201,17 +209,23 @@ class Broker:
                 raise BrokerError(f"the App is not installed on {owner}")
         return self.installations[owner]
 
-    def token(self, owner: str) -> tuple[str, int]:
-        """(token, expiry as epoch seconds) for `owner`."""
+    def token(self, owner: str, repository: str | None = None) -> tuple[str, int]:
+        """(token, expiry as epoch seconds) for `owner`'s allowed repositories; with `repository`, git's: that one
+        repository, contents and workflows write only."""
+        key = (owner, repository)
         with self.lock:
-            cached = self.tokens.get(owner)
+            cached = self.tokens.get(key)
             if cached and cached[1] - self.now() > REFRESH_BEFORE:
                 return cached
             # Bound to the allowed repositories: the installation may reach more.
-            minted = self._app_call("POST", f"/app/installations/{self._installation(owner)}/access_tokens", {"repositories": sorted(self.repositories[owner])})
+            body: dict = {"repositories": [repository] if repository else sorted(self.repositories[owner])}
+            if repository:
+                body["permissions"] = {"contents": "write", "workflows": "write", "metadata": "read"}
+            minted = self._app_call("POST", f"/app/installations/{self._installation(owner)}/access_tokens", body)
             expires = calendar.timegm(time.strptime(minted["expires_at"], "%Y-%m-%dT%H:%M:%SZ"))
-            self.tokens[owner] = (minted["token"], expires)
-            print(f"minted a token for {owner}, expiring {minted['expires_at']}", flush=True)
+            self.tokens[key] = (minted["token"], expires)
+            what = f"a git token for {owner}/{repository}" if repository else f"a token for {owner}"
+            print(f"minted {what}, expiring {minted['expires_at']}", flush=True)
             return minted["token"], expires
 
 
@@ -455,6 +469,9 @@ class Handler(BaseHTTPRequestHandler):
             usable = os.access(broker.key_file, os.R_OK)
             self._send(200 if usable else 503, json.dumps({"ok": usable}) + "\n")
             return
+        if host == PLACEHOLDER and self.path == "/git-credential" and self.command == "POST":
+            self._git_credential(body)
+            return
         resource, cost = "core", 0
         try:
             kind, resource = broker.route(owner, self.command, host, self.path, body)
@@ -495,6 +512,35 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(chunk)
         finally:
             connection.close()
+
+    def _git_credential(self, body: bytes) -> None:
+        broker, owner = self.server.broker, self.server.owner
+        _, uid, _ = struct.unpack("3i", self.request.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
+        fields = dict(line.split("=", 1) for line in body.decode(errors="replace").splitlines() if "=" in line)
+        path = fields.get("path", "").removesuffix(".git").strip("/")
+        found = re.fullmatch(r"([^/]+)/([^/]+)", path)
+        try:
+            if uid not in broker.git_users:
+                raise Refused(403, f"uid {uid} is not one git push tokens are handed to")
+            if fields.get("protocol") != "https" or fields.get("host", "").lower() != "github.com" or not found:
+                raise Refused(400, "a credential request for https://github.com/OWNER/REPO (credential.useHttpPath) is expected")
+            broker._repository(owner, *found.groups())
+            token, _ = broker.token(owner, found.group(2).lower())
+        except Refused as refused:
+            self._refuse(refused)
+            return
+        except BrokerError as error:
+            print(f"{owner}: {error}", file=sys.stderr, flush=True)
+            self._send(502, json.dumps({"message": f"github-agent-broker: {error}"}) + "\n")
+            return
+        print(f"{owner}: git token for {path} handed to uid {uid}", flush=True)
+        data = f"username=x-access-token\npassword={token}\n".encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
 
     do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = _proxy
 

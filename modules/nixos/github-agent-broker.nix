@@ -50,6 +50,7 @@ let
       inherit clientId keyFile;
       owners = repositories;
       inherit (cfg) floor;
+      gitUsers = map (name: config.users.users.${name}.uid) cfg.gitUsers;
     }
   );
   broker = pkgs.writeTextFile {
@@ -85,6 +86,11 @@ in
         atyrode = [ "dotfiles" ];
       };
       description = "Accounts the App is installed on (each gets a socket) and the repositories agents may use there.";
+    };
+    gitUsers = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = "Unix users (with a declared uid) whose git gets push tokens from the broker (/etc/github-agent-broker/git-credential).";
     };
     floor = {
       reserve = lib.mkOption {
@@ -154,6 +160,13 @@ in
         # Run by myParcelle's quota guard launcher for each agent call
         # (./github-agent-credential.bash).
         "github-agent-broker/credential".source = "${credential}/libexec/atyrode/github-agent-credential";
+        # git's credential helper for the users in gitUsers (the broker refuses anyone else).
+        "github-agent-broker/git-credential".source = pkgs.replaceVars ./github-agent-git-credential.bash {
+          bash = "${pkgs.bash}/bin/bash";
+          brokers = runtime;
+          curl = lib.getExe pkgs.curl;
+        };
+        "github-agent-broker/git-credential".mode = "0555";
       }
       # The gh configuration of an agent call for each account: its requests
       # go to the broker's socket. git stays on SSH, as for the operator.

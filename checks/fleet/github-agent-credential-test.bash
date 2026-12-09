@@ -1,14 +1,19 @@
 # shellcheck shell=bash
 # The resolver myParcelle's guard runs before each agent gh call, against a
 # fake broker. Enrolled: tyrode-dev (answers), atyrode (answers), broken
-# (answers 502), stopped (a socket nobody listens on), missing (no socket).
+# (answers 503: no usable key), stopped (a socket nobody listens on), missing
+# (no socket), unconfigured (answers, but has no gh configuration).
 #   bash github-agent-credential-test.bash RESOLVER BROKERS
 set -euo pipefail
 resolver=$1
 brokers=$2
-rm -rf "$brokers" "$brokers-owners"
+rm -rf "$brokers" "$brokers-owners" "$brokers-gh"
 mkdir -p "$brokers"
-printf '%s\n' tyrode-dev atyrode broken stopped missing >"$brokers-owners"
+printf '%s\n' tyrode-dev atyrode broken stopped missing unconfigured >"$brokers-owners"
+for o in tyrode-dev atyrode broken stopped missing; do
+  mkdir -p "$brokers-gh/$o"
+  printf 'http_unix_socket: %s\n' "$brokers/$o.sock" >"$brokers-gh/$o/config.yml"
+done
 python3 - "$brokers" <<'EOF' &
 import os, sys, threading
 from http.server import BaseHTTPRequestHandler
@@ -18,9 +23,10 @@ class S(ThreadingMixIn, UnixStreamServer):
 def handler(owner):
     class H(BaseHTTPRequestHandler):
         def do_GET(self):
-            ok = owner in ("tyrode-dev", "atyrode") and self.path == "/token"
-            body = f"tok-{owner}" if ok else "nope"
-            self.send_response(200 if ok else 502)
+            asked = self.path == "/health" and self.headers["Host"] == "github-agent-broker"
+            ok = asked and owner in ("tyrode-dev", "atyrode", "unconfigured")
+            body = '{"ok": true}' if ok else "nope"
+            self.send_response(200 if ok else 503)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body.encode())
@@ -28,7 +34,7 @@ def handler(owner):
             pass
     return H
 S(os.path.join(sys.argv[1], "stopped.sock"), handler("stopped")).server_close()
-servers = [S(os.path.join(sys.argv[1], f"{o}.sock"), handler(o)) for o in ("tyrode-dev", "atyrode", "broken")]
+servers = [S(os.path.join(sys.argv[1], f"{o}.sock"), handler(o)) for o in ("tyrode-dev", "atyrode", "broken", "unconfigured")]
 for server in servers[1:]:
     threading.Thread(target=server.serve_forever, daemon=True).start()
 servers[0].serve_forever()
@@ -51,8 +57,9 @@ resolve() {
   printf '%s %s' "$status" "$(printf '%s' "$out" | tr '\n' ' ')"
 }
 o=tyrode-dev
-org="0 GH_TOKEN=tok-${o} MYPARCELLE_GH_CREDENTIAL=app:${o}"
-user="0 GH_TOKEN=tok-atyrode MYPARCELLE_GH_CREDENTIAL=app:atyrode"
+# The broker's socket through a gh configuration, and a placeholder: never a token.
+org="0 GH_CONFIG_DIR=$brokers-gh/${o} GH_TOKEN=github-agent-broker MYPARCELLE_GH_CREDENTIAL=app:${o}"
+user="0 GH_CONFIG_DIR=$brokers-gh/atyrode GH_TOKEN=github-agent-broker MYPARCELLE_GH_CREDENTIAL=app:atyrode"
 human="1 "
 refused="75 "
 
@@ -112,18 +119,13 @@ git remote remove upstream
 
 # An enrolled account whose broker fails, is stopped or has no socket: refused, never the operator's login.
 cd "$TMPDIR/elsewhere"
-for down in broken stopped missing; do
+for down in broken stopped missing unconfigured; do
   expect "$(resolve api "repos/$down/x")" "$refused"
   grep -q "broker did not answer for $down" "$TMPDIR/err"
 done
 
-# Tracing set by the caller, or the user's curlrc, never records the token.
+# The user's curlrc does not reach the broker check.
 printf 'trace-ascii %s\n' "$TMPDIR/curl-trace" >"$HOME/.curlrc"
 expect "$(resolve api repos/tyrode-dev/x)" "$org"
 test ! -e "$TMPDIR/curl-trace"
-bash -x "$resolver" api repos/tyrode-dev/x >/dev/null 2>"$TMPDIR/trace"
-if grep -q tok-tyrode-dev "$TMPDIR/trace"; then
-  echo "token traced" >&2
-  exit 1
-fi
 echo "github-agent-credential: ok"

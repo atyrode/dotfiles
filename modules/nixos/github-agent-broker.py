@@ -18,6 +18,8 @@ For each request the broker:
   - sends it with the installation's token, minted with the App's JWT and kept
     for its hour (re-minted with ten minutes left); downloads GitHub redirects
     to (logs, artifacts) are followed here, without the token.
+`GET /health` with `Host: github-agent-broker` is answered by the broker
+itself (200 when the key is readable) for the resolver's check.
 Neither the key, the JWT nor a token is ever logged or answered.
 
     github-agent-broker CONFIG.json            sockets from systemd (LISTEN_FDS)
@@ -386,6 +388,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         host = (self.headers.get("Host") or "").split(":", 1)[0].lower()
+        if host == PLACEHOLDER and self.path == "/health" and self.command == "GET":
+            # The resolver's check, answered here: nothing goes to GitHub.
+            usable = os.access(broker.key_file, os.R_OK)
+            self._send(200 if usable else 503, json.dumps({"ok": usable}) + "\n")
+            return
         reserved = (self.headers.get("Authorization") or "").split(" ", 1)[-1].strip() == RESERVED
         try:
             kind, resource = broker.route(owner, self.command, host, self.path, body)

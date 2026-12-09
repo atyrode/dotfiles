@@ -339,14 +339,24 @@ the repositories the installation was given. The App's private key is the
 per-machine prompted var `github-agent-app/private-key`, placed at activation
 for the `gh-broker` user alone (0400).
 [`github-agent-broker`](../modules/nixos/github-agent-broker.nix) runs as
-that user, signs the App's JWT, mints and caches the tokens, and answers on
+that user, signs the App's JWT, mints and caches the tokens, and listens on
 `/run/github-agent-broker/<account>.sock`, one socket per account the App is
-installed on, owned by the operator (mode 0600). Before each agent `gh`
-call, myParcelle's quota guard launcher runs `/etc/github-agent-broker/credential`
+installed on, owned by the operator (mode 0600). It is a proxy: no agent ever
+holds a token. Before each agent `gh` call, myParcelle's quota guard launcher
+runs `/etc/github-agent-broker/credential`
 ([the resolver](../modules/nixos/github-agent-credential.bash)): a call whose
 destination is an account listed in `/etc/github-agent-broker/owners` gets
-that installation's token and is admitted against that installation's quota;
-if the broker does not answer, the call is refused. Any other account keeps
+the gh configuration `/etc/github-agent-broker/gh/<account>`, whose
+`http_unix_socket` sends it to that account's socket, and a placeholder
+token, and is admitted against that installation's quota; if the broker does
+not answer, the call is refused. The broker replaces the placeholder with the
+installation's token for the routes agents use, on the repositories
+`atyrode.githubAgentBroker.repositories` lists, and refuses the rest (other
+repositories, administration, writes and GraphQL mutations not on its list).
+It keeps the installation's floors (`atyrode.githubAgentBroker.floor`) from
+GitHub's own `x-ratelimit-*` counts: below 500 requests left only writes and
+the guard's reserved reads go on, below 100 only a merge, a release or a
+production deploy. Any other account keeps
 the operator's login, and so does git (which spends no API quota). Nothing
 runs until the App's Client ID is set
 (`atyrode.githubAgentBroker.clientId`) and the key is placed.

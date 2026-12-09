@@ -2,8 +2,9 @@
 # (./github-agent-broker-test.py), and its wiring on dev-01: the App key is
 # readable by the broker's own user alone, the sockets by the operator alone,
 # the key never in a command line, nothing runs without the App's Client ID,
-# and no other host carries any of it. ./github-agent-credential-test.bash runs
-# the resolver myParcelle's guard calls against a fake broker.
+# its repository allowlist and floors, and no other host carries any of it.
+# ./github-agent-credential-test.bash runs the resolver myParcelle's guard
+# calls against a fake broker.
 {
   lib,
   pkgs,
@@ -16,10 +17,10 @@ let
       {
         atyrode.githubAgentBroker.clientId = "Iv23liCheck";
         # GitHub account names are case-insensitive: the broker uses lower case.
-        atyrode.githubAgentBroker.owners = [
-          "Tyrode-Dev"
-          "atyrode"
-        ];
+        atyrode.githubAgentBroker.repositories = {
+          Tyrode-Dev = [ "myParcelle" ];
+          atyrode = [ "dotfiles" ];
+        };
       }
     ];
   };
@@ -30,6 +31,7 @@ let
   credential = import ../../modules/nixos/github-agent-credential.nix {
     inherit pkgs brokers;
     enrolled = "${brokers}-owners";
+    configs = "${brokers}-gh";
   };
   inherit (withApp.config.systemd) services sockets;
   service = services.github-agent-broker;
@@ -53,7 +55,10 @@ assert lib.assertMsg (
 assert lib.assertMsg (
   !(withoutApp.config.environment.etc ? "github-agent-broker/owners")
   && !(withoutApp.config.environment.etc ? "github-agent-broker/credential")
-  && withApp.config.environment.etc."github-agent-broker/owners".text == "tyrode-dev\natyrode\n"
+  && withApp.config.environment.etc."github-agent-broker/owners".text == "atyrode\ntyrode-dev\n"
+  &&
+    lib.hasInfix "http_unix_socket: /run/github-agent-broker/tyrode-dev.sock\n"
+      withApp.config.environment.etc."github-agent-broker/gh/tyrode-dev/config.yml".text
   && lib.hasSuffix "/libexec/atyrode/github-agent-credential" (
     toString withApp.config.environment.etc."github-agent-broker/credential".source
   )
@@ -71,13 +76,24 @@ assert lib.assertMsg (
   && config.clientId == "Iv23liCheck"
 ) "the broker runs as gh-broker and reads the key by path, never from its command line";
 assert lib.assertMsg (
+  config.owners == {
+    tyrode-dev = [ "myparcelle" ];
+    atyrode = [ "dotfiles" ];
+  }
+  &&
+    config.floor == {
+      reserve = 500;
+      emergency = 100;
+    }
+) "the broker allows only the listed repositories, and keeps the 500/100 floors";
+assert lib.assertMsg (
   socket.socketConfig.ListenStream == "/run/github-agent-broker/tyrode-dev.sock"
   && socket.socketConfig.FileDescriptorName == "tyrode-dev"
   && socket.socketConfig.Service == "github-agent-broker.service"
   &&
     service.serviceConfig.Sockets == [
-      "github-agent-broker-tyrode-dev.socket"
       "github-agent-broker-atyrode.socket"
+      "github-agent-broker-tyrode-dev.socket"
     ]
   && socket.socketConfig.SocketUser == operator
   && socket.socketConfig.SocketMode == "0600"

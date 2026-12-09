@@ -5,19 +5,20 @@
 # with the call's arguments, in the call's directory, before admitting it.
 #
 # The agents' GitHub App is installed on the accounts listed in @enrolled@ and
-# its broker (./github-agent-broker.nix) has a socket for each. For a call whose
-# destination is such an account this prints, one per line, what the launcher
-# exports for the call:
-#   GH_TOKEN=<an installation token of the App for that account>
+# its broker (./github-agent-broker.nix) has a socket for each, through which it
+# sends agents' requests to GitHub with the installation's token: no token ever
+# reaches an agent. For a call whose destination is such an account this
+# prints, one per line, what the launcher exports for the call:
+#   GH_CONFIG_DIR=<gh configuration naming that account's socket (http_unix_socket)>
+#   GH_TOKEN=github-agent-broker   (a placeholder the broker replaces)
 #   MYPARCELLE_GH_CREDENTIAL=app:<account>   (the quota pool the guard admits it against)
 # and exits 0. For any other destination it prints nothing and exits 1 (the
 # operator's login). An enrolled destination whose broker does not answer, or
 # one that cannot be told apart from an enrolled one, exits 75 with a reason on
 # stderr: the call is refused, never sent with the operator's login.
 set -u
-# A token passes through here: never trace it, whatever the caller set.
-set +x
 brokers=@brokers@
+configs=@configs@
 enrolled=@enrolled@
 
 refuse() {
@@ -111,9 +112,9 @@ owner=$(lower "$owner")
 is_enrolled "$owner" || exit 1
 
 socket=$brokers/$owner.sock
-# --disable first: the user's curlrc must not trace or redirect the response.
-if [[ -S $socket ]] && token=$(@curl@ --disable --silent --fail --max-time 30 --unix-socket "$socket" http://broker/token) && [[ -n $token ]]; then
-  printf 'GH_TOKEN=%s\nMYPARCELLE_GH_CREDENTIAL=app:%s\n' "$token" "$owner"
+# The broker answers /health itself, nothing goes to GitHub; --disable first: the user's curlrc must not redirect it.
+if [[ -S $socket && -r $configs/$owner/config.yml ]] && @curl@ --disable --silent --fail --max-time 30 --output /dev/null --unix-socket "$socket" http://github-agent-broker/health; then
+  printf 'GH_CONFIG_DIR=%s\nGH_TOKEN=github-agent-broker\nMYPARCELLE_GH_CREDENTIAL=app:%s\n' "$configs/$owner" "$owner"
   exit 0
 fi
 refuse "the agents' GitHub App broker did not answer for $owner (systemctl status github-agent-broker); the operator's login is never used instead."

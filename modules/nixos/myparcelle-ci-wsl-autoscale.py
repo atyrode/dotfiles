@@ -102,34 +102,42 @@ def eligible_events(document):
     def labels(job):
         route = job.get("runs-on", "")
         if isinstance(route, str):
-            return {route} | set(re.findall(r'"([a-z0-9-]+)"', route))
+            return {route.lower()} | set(re.findall(r'"([a-z0-9-]+)"', route.lower()))
         if isinstance(route, list):
-            return set(route)
+            return {str(label).lower() for label in route}
         return set()
 
     def on_pc(job):
-        """Whether the job may be placed on the PC: any route it can resolve to uses only labels the PC carries. A route
-        that cannot be read (a runner group, a missing key, an expression that reads a variable, an output or an input
-        outside a literal label list) is assumed to reach it."""
+        """Whether the job may be placed on the PC. It is assumed to, unless every label set it can resolve to is
+        proven to hold a label the PC lacks: a plain list or string, or a template of a recognised shape (conditions
+        choosing between literal label lists, read through fromJSON, contains, startsWith and endsWith). A runner group,
+        a missing key, or any other template (a direct reference, another function, a value read from a variable, an
+        output or an input) reaches it. GitHub compares labels without case."""
         route = job.get("runs-on")
         if isinstance(route, list):
-            return any(not isinstance(label, str) or "${{" in label for label in route) or set(route) <= SHARED_LABELS
+            return not all(isinstance(label, str) and "${{" not in label for label in route) or {
+                label.lower() for label in route} <= SHARED_LABELS
         if not isinstance(route, str):
             return True
         if "${{" not in route:
-            return route in SHARED_LABELS
+            return route.lower() in SHARED_LABELS
         literals = re.findall(r"\[[^\[\]]*\]", route)
-        if any(set(re.findall(r'"([^"]+)"', literal)) <= SHARED_LABELS for literal in literals):
-            return True
+        rest = re.sub(r"\[[^\[\]]*\]", "", route)
         # A reference that can supply the route (not one only compared in a condition) may hold anything.
         value = r"(?:fromJSON\(|&&|\|\|)\s*\(?\s*(?:needs|vars|inputs|matrix|env|secrets)\.[\w.-]++\s*+(?:\|\|\s*'[^']*'\s*)?+\)?+(?!\s*[!=<>])(?=\s*(?:\)|\|\||&&|\}\}|$))"
-        return bool(re.search(value, re.sub(r"\[[^\[\]]*\]", "", route)))
+        functions = set(re.findall(r"([A-Za-z_][\w]*)\s*\(", rest))
+        return (
+            not literals
+            or bool(functions - {"fromJSON", "contains", "startsWith", "endsWith"})
+            or any({label.lower() for label in re.findall(r'"([^"]+)"', literal)} <= SHARED_LABELS for literal in literals)
+            or bool(re.search(value, rest))
+        )
 
     def privileged(job):
         # The effective permissions must be stated and read-only: an absent block inherits the repository default.
         permissions = job.get("permissions", document.get("permissions"))
         readonly = permissions == "read-all" or (
-            isinstance(permissions, dict) and not {"write", "write-all"} & set(permissions.values())
+            isinstance(permissions, dict) and set(permissions.values()) <= {"read", "none"}
         )
         declarations = re.sub(r"\bsecrets\.GITHUB_TOKEN\b", "", json.dumps(job))
         return not readonly or "environment" in job or re.search(r'\bsecrets(?:\.|\s*\[)|"secrets"\s*:', declarations)

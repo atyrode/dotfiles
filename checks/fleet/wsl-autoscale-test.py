@@ -117,13 +117,17 @@ class AutoscalerTest(unittest.TestCase):
         write = {"permissions": {"contents": "write"}}
         for route in ("self-hosted", ["self-hosted"], ["self-hosted", "linux", "ci-compare"],
                       "${{ fromJSON(needs.plan.outputs.route) }}", "${{ fromJSON(vars.ROUTE || '[\"ubuntu-24.04\"]') }}",
-                      {"group": "pool"}, None):
+                      "${{ matrix.os }}", "${{ format('{0}', 'self-hosted') }}", "${{ fromJSON('[\"ubuntu-24.04\"]') || inputs.route }}",
+                      "${{ fromJSON(format('[\"{0}\"]', matrix.os)) }}", ["Self-Hosted", "CI-Shared"], "Self-Hosted",
+                      "${{ fromJSON('[\"Self-Hosted\",\"CI-SHARED\"]') }}", {"group": "pool"}, None):
             job = {**write, **({} if route is None else {"runs-on": route})}
             self.assertEqual(eligible_events({"on": "push", "jobs": {"ok": shared, "bad": job}}), set(), route)
         # Not the PC: another label, a condition that only reads a variable, a hosted runner.
         for route in (["self-hosted", "ci-01-host"], "ubuntu-24.04",
                       "${{ fromJSON((vars.HOSTED != '1' || (vars.X || '1') == '0') && '[\"self-hosted\",\"ci-01-light\"]' || '[\"ubuntu-24.04\"]') }}"):
             self.assertEqual(eligible_events({"on": "push", "jobs": {"ok": shared, "other": {**write, "runs-on": route}}}), {"push"}, route)
+        for permissions in ({"contents": "admin"}, {"contents": "Write"}, "write-all", "none", {"contents": ""}):
+            self.assertEqual(eligible_events({"on": "push", "permissions": permissions, "jobs": {"ok": {**shared, "permissions": permissions}}}), set(), permissions)
         # Permissions must be stated: an absent block inherits the repository default.
         self.assertEqual(eligible_events({"on": "push", "jobs": {"ok": {"runs-on": ["self-hosted", "ci-shared"]}}}), set())
         self.assertEqual(eligible_events({"on": "push", "permissions": {"contents": "read"},

@@ -22,8 +22,22 @@ _: {
 
   services.caddy.virtualHosts = {
     "myparcelle.tyrode.dev".extraConfig = ''
-      encode zstd gzip
-      reverse_proxy 127.0.0.1:4173
+      # The CI webhook: exactly this method and path, a 1 MB body at most, case-sensitive on the raw request URI, to the loopback receiver
+      # (myParcelle scripts/ci/status-hook.ts, the operator's user unit myparcelle-ci-hook). The receiver
+      # authenticates every delivery by GitHub's HMAC signature; nothing else of the host reaches it.
+      @ciHook {
+        expression `{http.request.method} == "POST" && {http.request.orig_uri} == "/_hooks/github"`
+      }
+      handle @ciHook {
+        request_body {
+          max_size 1MB
+        }
+        reverse_proxy 127.0.0.1:4310
+      }
+      handle {
+        encode zstd gzip
+        reverse_proxy 127.0.0.1:4173
+      }
     '';
     "auth.myparcelle.tyrode.dev".extraConfig = ''
       @public path /realms/myparcelle/* /resources/* /robots.txt

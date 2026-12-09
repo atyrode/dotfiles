@@ -1,5 +1,6 @@
 """Observe the GitHub queue proxy and operate the restricted WSL toggle."""
 
+import base64
 from email.utils import parsedate_to_datetime
 import json
 import os
@@ -95,34 +96,96 @@ def capture(*args, deadline=25, env=None):
     return result.stdout.strip()
 
 
+def exclusive_choice(route):
+    """Whether `route` is exactly `${{ fromJSON((g1) && (g2) && '[A]' || '[B]') }}` (any number of parenthesised
+    conditions) with both literal label lists holding a label the PC lacks. Such an expression yields A or B whatever
+    the conditions are; any other template may yield something this cannot see."""
+    head, tail = "${{ fromJSON(", ") }}"
+    if not (route.startswith(head) and route.endswith(tail)):
+        return False
+    body, at, groups = route[len(head):-len(tail)], 0, 0
+    while body.startswith("(", at):
+        depth, quoted = 0, False
+        for index in range(at, len(body)):
+            char = body[index]
+            if char == "'":
+                quoted = not quoted
+            elif not quoted:
+                depth += (char == "(") - (char == ")")
+                if depth == 0:
+                    break
+        else:
+            return False
+        at, groups = index + 1, groups + 1
+        if not body.startswith(" && ", at):
+            return False
+        at += 4
+    final = re.fullmatch(r"'(\[[^'\[\]]*\])' \|\| '(\[[^'\[\]]*\])'", body[at:])
+    if not groups or not final:
+        return False
+    for array in final.groups():
+        try:
+            labels = json.loads(array)
+        except ValueError:
+            return False
+        # The labels GitHub's fromJSON yields: decoded, plain strings, never an empty list.
+        if not isinstance(labels, list) or not labels or not all(isinstance(label, str) for label in labels):
+            return False
+        if {label.lower() for label in labels} <= SHARED_LABELS:
+            return False
+    return True
+
+
 def eligible_events(document):
     """The events under which a run of this workflow may wake the PC: it has a job the PC can take, and none of its jobs
     that may land on a shared runner holds a write permission, a secret or an environment."""
     def labels(job):
         route = job.get("runs-on", "")
         if isinstance(route, str):
-            return {route} | set(re.findall(r'"([a-z0-9-]+)"', route))
+            return {route.lower()} | set(re.findall(r'"([a-z0-9-]+)"', route.lower()))
         if isinstance(route, list):
-            return set(route)
+            return {str(label).lower() for label in route}
         return set()
 
+    def on_pc(job):
+        """Whether the job may be placed on the PC. It is assumed to, unless every label set it can resolve to holds a
+        label the PC lacks: a plain list or string, or the one audited template form (see `exclusive_choice`). A runner
+        group, a missing key, and every other template reach it. GitHub compares labels without case."""
+        route = job.get("runs-on")
+        if isinstance(route, list):
+            return not all(isinstance(label, str) and "${{" not in label for label in route) or {
+                label.lower() for label in route} <= SHARED_LABELS
+        if not isinstance(route, str):
+            return True
+        if "${{" not in route:
+            return route.lower() in SHARED_LABELS
+        return not exclusive_choice(route)
+
     def privileged(job):
-        permissions = job.get("permissions", document.get("permissions", {}))
-        writes = permissions == "write-all" or (
-            isinstance(permissions, dict) and "write" in permissions.values()
+        # The effective permissions must be stated and read-only: an absent block inherits the repository default.
+        permissions = job.get("permissions", document.get("permissions"))
+        readonly = permissions == "read-all" or (
+            isinstance(permissions, dict) and set(permissions.values()) <= {"read", "none"}
         )
         declarations = re.sub(r"\bsecrets\.GITHUB_TOKEN\b", "", json.dumps(job))
-        return writes or "environment" in job or re.search(r'\bsecrets(?:\.|\s*\[)|"secrets"\s*:', declarations)
+        return not readonly or "environment" in job or re.search(r'\bsecrets(?:\.|\s*\[)|"secrets"\s*:', declarations)
 
-    shared = [job for job in document["jobs"].values() if "ci-shared" in labels(job)]
-    if any(privileged(job) for job in shared) or not any("ci-01-host" not in labels(job) for job in shared):
+    jobs = list(document["jobs"].values())
+    # Unknown scope fails closed: a reusable job's own routes and secrets are not read here, and a workflow-level
+    # `env` or `defaults` may hold a secret every job inherits.
+    if any("uses" in job for job in jobs) or re.search(
+        r'\bsecrets(?:\.|\s*\[)|"secrets"\s*:', json.dumps([document.get("env"), document.get("defaults")])
+    ):
+        return set()
+    shared = [job for job in jobs if "ci-shared" in labels(job)]
+    if any(privileged(job) for job in jobs if on_pc(job)) or not any("ci-01-host" not in labels(job) for job in shared):
         return set()
     offered = document["on"]
     return ({offered} if isinstance(offered, str) else set(offered)) & WAKE_EVENTS
 
 
 def workflow_catalog(checkout):
-    """{path: (eligible events, blob)} of the workflows on trusted origin/main that may wake the PC."""
+    """{path: eligible events} of the workflows on origin/main today that may wake the PC (the revocation gate)."""
     def git(*args):
         return capture("git", "-C", str(checkout), *args)
 
@@ -137,7 +200,7 @@ def workflow_catalog(checkout):
         document = yaml.load(git("show", "--no-textconv", f"{revision}:{path}"), Loader=yaml.BaseLoader)
         events = eligible_events(document)
         if events:
-            catalog[path] = (events, git("rev-parse", "--verify", f"{revision}:{path}"))
+            catalog[path] = events
     if not catalog:
         raise ValueError("trusted origin/main has no eligible workflow routes")
     return catalog
@@ -155,20 +218,20 @@ def protected_ref(run):
 
 def eligible_runs(document, catalog, trusted):
     """Active runs that may wake the PC: the repository's own (never a fork's), on a protected ref, of an eligible
-    workflow and event, whose commit `trusted(path, sha, blob)` proves is on protected main and carries main's own
-    workflow file. A branch name proves nothing (release-check/* has no ruleset), and a run executes its own commit's
-    workflow, scripts and local actions; anything unverifiable refuses the run."""
+    workflow and event today (`catalog`), whose commit `trusted(path, sha, event)` proves is on protected main and whose
+    own copy of the workflow is eligible for that event. A branch name proves nothing (release-check/* has no ruleset),
+    and a run executes its own commit's workflow, scripts and local actions; anything unverifiable refuses the run."""
     runs = document["workflow_runs"]
     ids = []
     for run in runs:
         path = run["path"].partition("@")[0]
-        events, blob = catalog.get(path, ((), None))
+        events = catalog.get(path, ())
         if (
             run["status"] in ACTIVE_RUNS
             and run["event"] in events
             and (run.get("head_repository") or {}).get("full_name") == REPOSITORY
             and protected_ref(run)
-            and trusted(path, run["head_sha"], blob)
+            and trusted(path, run["head_sha"], run["event"])
         ):
             ids.append(run["id"])
     if any(type(run_id) is not int or run_id <= 0 for run_id in ids):
@@ -176,14 +239,22 @@ def eligible_runs(document, catalog, trusted):
     return sorted(set(ids))
 
 
-def trusted(path, sha, blob):
-    """Whether commit `sha` is on main (the one ruleset-protected branch) and its `path` is `blob`, read from GitHub."""
+def trusted(path, sha, event):
+    """Whether commit `sha` is on main (the one ruleset-protected branch) and its own copy of `path` may wake the PC
+    for `event`, read from GitHub. Main's later edits to the file do not matter; main's current disallowance does
+    (the catalog)."""
     base = f"repos/{REPOSITORY}"
     # Comparing the commit with main: `ahead` (main has it, plus later commits) or `identical` puts it on main.
     if api(f"compare/{sha}...main?per_page=1", base=base).get("status") not in {"ahead", "identical"}:
         return False
     document = api(f"contents/{path}?ref={sha}", base=base)
-    return isinstance(document, dict) and document.get("type") == "file" and document.get("sha") == blob
+    if not isinstance(document, dict) or document.get("type") != "file" or document.get("encoding") != "base64":
+        return False
+    try:
+        workflow = yaml.load(base64.b64decode(document["content"], validate=False).decode(), Loader=yaml.BaseLoader)
+        return event in eligible_events(workflow)
+    except (KeyError, TypeError, ValueError, AttributeError, yaml.YAMLError):
+        return False
 
 
 def has_queued_job(document):

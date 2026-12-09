@@ -15,6 +15,7 @@ import importlib.util
 import http.client
 import json
 import os
+import pwd
 import socket
 import subprocess
 import sys
@@ -33,6 +34,11 @@ PLACEHOLDER = "token github-agent-broker"
 OLD_MARKER = "token github-agent-broker:reserve"
 key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 public = key.public_key()
+POOL_WORKFLOW = "tyrode-dev/myParcelle/.github/workflows/pc-pool.yml@refs/heads/main"
+CONFINED = {"id": 7, "name": "pc-pool", "default": False, "visibility": "selected", "allows_public_repositories": False,
+            "restricted_to_workflows": True, "selected_workflows": [POOL_WORKFLOW]}
+PC_LABELS = ["self-hosted", "linux", "x64", "ci-shared", "ci-compare", "wsl-pool"]
+PC_NAME = "wsl-merge-2-0123abcd-0000-4000-8000-00000000beef"
 
 
 def unb64(part: str) -> bytes:
@@ -53,6 +59,12 @@ class GitHub:
         self.fail_mint = False
         self.redirect_mint = False
         self.serial = 0
+        self.minted: dict[str, dict] = {}  # each token minted, by the body of its mint
+        # The PC registrar's group as GitHub shows it, its repositories and its runners (`Pool`).
+        self.group = dict(CONFINED)
+        self.group_repositories = {"total_count": 1, "repositories": [{"id": 1244832303, "name": "myParcelle"}]}
+        self.pool_runners: list[dict] = []
+        self.inventory_skew = 0
 
 
 github = GitHub()
@@ -101,7 +113,11 @@ class Fake(BaseHTTPRequestHandler):
             github.app.append((self.command, path, json.loads(body) if body else None))
             assert self._jwt_ok()
             if path == "/app/installations?per_page=100":
-                self._answer(200, [{"id": 11, "account": {"login": "Tyrode-Dev"}}, {"id": 22, "account": {"login": "atyrode"}}])
+                self._answer(200, [
+                    {"id": 11, "account": {"login": "Tyrode-Dev"}, "permissions": {
+                        "metadata": "read", "pull_requests": "write", "organization_self_hosted_runners": "write"}},
+                    {"id": 22, "account": {"login": "atyrode"}, "permissions": {"metadata": "read", "contents": "write"}},
+                ])
             elif github.redirect_mint:
                 self._answer(302, b"", {"Location": f"http://127.0.0.1:{self.server.server_port}/elsewhere"})
             elif github.fail_mint:
@@ -111,9 +127,15 @@ class Fake(BaseHTTPRequestHandler):
                 expires = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + github.lifetime))
                 ids = {"myparcelle": 4242, "dotfiles": 4343}
                 listed = [{"id": ids.get(name, 1), "name": name} for name in (json.loads(body) if body else {}).get("repositories", [])]
-                self._answer(201, {"token": f"ghs_{path.split('/')[3]}_{github.serial}", "expires_at": expires, "repositories": listed})
+                token = f"ghs_{path.split('/')[3]}_{github.serial}"
+                github.minted[token] = json.loads(body) if body else {}
+                self._answer(201, {"token": token, "expires_at": expires, "repositories": listed})
             return
         github.api.append((self.command, path, authorization, body))
+        pooled = self._pool(path, body)
+        if pooled is not None:
+            self._answer(*pooled)
+            return
         reset = str(github.reset)
         if path == "/rate_limit":
             limits = {"remaining": github.remaining, "reset": github.reset}
@@ -127,6 +149,25 @@ class Fake(BaseHTTPRequestHandler):
         else:
             resource = "graphql" if path == "/graphql" else "core"
             self._answer(200, {"ok": True}, {"x-ratelimit-resource": resource, "x-ratelimit-remaining": str(github.remaining), "x-ratelimit-reset": reset})
+
+    def _pool(self, path: str, body: bytes):
+        """The PC registrar's GitHub routes (`Pool`), or None for any other."""
+        group = "/orgs/tyrode-dev/actions/runner-groups/7"
+        counted = {"x-ratelimit-resource": "core", "x-ratelimit-remaining": str(github.remaining), "x-ratelimit-reset": str(github.reset)}
+        if path == group:
+            return 200, github.group, counted
+        if path == f"{group}/repositories?per_page=100":
+            return 200, github.group_repositories, counted
+        if path.startswith(f"{group}/runners?per_page=100&page="):
+            page = int(path.rsplit("=", 1)[1])
+            runners = github.pool_runners
+            return 200, {"total_count": len(runners) + github.inventory_skew, "runners": runners[(page - 1) * 100:page * 100]}, counted
+        if path == "/orgs/tyrode-dev/actions/runners/generate-jitconfig":
+            request = json.loads(body)
+            return 201, {"runner": {"id": 501, "name": request["name"], "labels": request["labels"]}, "encoded_jit_config": "SklUQ09ORklH", "extra": "dropped"}, counted
+        if path.startswith("/orgs/tyrode-dev/actions/runners/"):
+            return (204 if self.command == "DELETE" else 200), b"", counted
+        return None
 
     do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = _handle
 
@@ -292,6 +333,133 @@ def unreadable() -> None:
     assert broker.admit("o", "emergency", "core") == 0
 
 
+def pool_registrar(base: str, work: str) -> None:
+    """The PC registrar's socket: its four operations only, each from the registrar's UID, against the group's own
+    inventory and settings as GitHub shows them; a token holding the runner write alone; no JIT configuration logged."""
+    key_file = os.path.join(work, "pool-key.pem")
+    with open(key_file, "wb") as handle:
+        handle.write(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption()))
+
+    def start(caller: str, per_hour: int):
+        config = os.path.join(work, f"pool-{caller}-{per_hour}.json")
+        with open(config, "w") as handle:
+            json.dump({
+                "api": base, "clientId": CLIENT_ID, "keyFile": key_file, "owners": {"tyrode-dev": ["myparcelle"]},
+                "floor": {"reserve": 500, "emergency": 100}, "upstreams": {"api.github.com": base, "uploads.github.com": base},
+                "pcPool": {"owner": "tyrode-dev", "group": 7, "repositoryId": 1244832303, "workflow": POOL_WORKFLOW,
+                           "labels": PC_LABELS, "callerUser": caller, "requestsPerHour": per_hour},
+            }, handle)
+        sock = os.path.join(work, f"pool-{caller}-{per_hour}.sock")
+        log = open(os.path.join(work, f"pool-{caller}-{per_hour}.log"), "w+")
+        process = subprocess.Popen([sys.executable, BROKER, config, f"pc-pool={sock}"], stdout=log, stderr=subprocess.STDOUT)
+        for _ in range(100):
+            if os.path.exists(sock):
+                break
+            time.sleep(0.05)
+        return process, sock, log
+
+    def mint(sock: str, request) -> tuple[int, dict]:
+        status, body, _ = call(sock, "POST", "/mint", json.dumps(request).encode(), host="github-agent-broker", authorization="")
+        return status, json.loads(body)
+
+    def upstream(since: int) -> list[tuple[str, str]]:
+        return [(method, path) for method, path, _, _ in github.api[since:] if path != "/rate_limit"]
+
+    github.app.clear()
+    github.api.clear()
+    github.remaining, github.reset, github.lifetime = 5000, int(time.time()) + 3600, 3600
+    process, sock, log = start(pwd.getpwuid(os.getuid()).pw_name, 200)
+    group = "/orgs/tyrode-dev/actions/runner-groups/7"
+    try:
+        # A mint: the group read back first, then a registration whose group, labels and folder are the broker's own; the
+        # answer is the runner's ID and its configuration alone.
+        status, answer = mint(sock, {"name": PC_NAME})
+        assert (status, answer) == (201, {"runner": {"id": 501}, "encoded_jit_config": "SklUQ09ORklH"}), (status, answer)
+        assert upstream(0) == [("GET", group), ("GET", f"{group}/repositories?per_page=100"),
+                               ("POST", "/orgs/tyrode-dev/actions/runners/generate-jitconfig")], github.api
+        assert json.loads(github.api[-1][3]) == {"name": PC_NAME, "runner_group_id": 7, "labels": PC_LABELS, "work_folder": "_work"}
+        # Its token holds the organisation's runner write alone; an agents' token never carries it.
+        assert github.minted[github.api[-1][2].removeprefix("token ")] == {
+            "repositories": ["myparcelle"], "permissions": {"organization_self_hosted_runners": "write"}}, github.minted
+        assert all(body["permissions"].get("organization_self_hosted_runners") != "write"
+                   for token, body in github.minted.items() if token != github.api[-1][2].removeprefix("token "))
+        # Anything but one PC name, or a group GitHub no longer shows confined, mints nothing.
+        sent = len(github.api)
+        for request in ({"name": "wsl-merge-9-x"}, {"name": "ci-01-1-1"}, {"name": PC_NAME, "labels": ["self-hosted"]},
+                        {"name": PC_NAME, "runner_group_id": 1}, [PC_NAME]):
+            assert mint(sock, request)[0] == 400, request
+        assert len(github.api) == sent, github.api[sent:]
+        for change in ({"restricted_to_workflows": False}, {"selected_workflows": [POOL_WORKFLOW, "o/r/.github/workflows/x.yml@refs/heads/main"]},
+                       {"selected_workflows": [POOL_WORKFLOW.replace("refs/heads/main", "refs/heads/feature")]},
+                       {"allows_public_repositories": True}, {"visibility": "all"}, {"default": True}, {"id": 8}):
+            github.group = {**CONFINED, **change}
+            sent = len(github.api)
+            assert mint(sock, {"name": PC_NAME})[0] == 409, change
+            assert "generate-jitconfig" not in json.dumps(upstream(sent)), change
+        github.group = dict(CONFINED)
+        github.group_repositories = {"total_count": 2, "repositories": [{"id": 1244832303}, {"id": 1}]}
+        assert mint(sock, {"name": PC_NAME})[0] == 409
+        github.group_repositories = {"total_count": 1, "repositories": [{"id": 1244832303}]}
+
+        # The group's inventory, every page of it; one name's entry; an inventory that moves while read is refused.
+        github.pool_runners = [{"id": 1000 + n, "name": f"wsl-merge-1-0123abcd-0000-4000-8000-{n:012x}", "status": "online", "busy": False,
+                                "labels": [], "runner_group_id": 7} for n in range(150)] + [{"id": 77, "name": "stray", "status": "online", "busy": False}]
+        status, body, _ = call(sock, "GET", "/runners", host="github-agent-broker", authorization="")
+        assert status == 200 and json.loads(body)["total_count"] == 151, (status, body[:200])
+        name = github.pool_runners[120]["name"]
+        status, body, _ = call(sock, "GET", f"/runners?name={name}", host="github-agent-broker", authorization="")
+        assert status == 200 and [entry["id"] for entry in json.loads(body)["runners"]] == [1120], body
+        for query in ("/runners?name=stray", "/runners?name=a&name=b", "/runners?per_page=1"):
+            assert call(sock, "GET", query, host="github-agent-broker", authorization="")[0] == 400, query
+        github.inventory_skew = 1
+        assert call(sock, "GET", "/runners", host="github-agent-broker", authorization="")[0] == 502
+        github.inventory_skew = 0
+
+        # Deleting or draining: only an ID the group's inventory lists under a PC name; any other is 404, untouched.
+        sent = len(github.api)
+        assert call(sock, "DELETE", "/runners/1120", host="github-agent-broker", authorization="")[0] == 204
+        assert call(sock, "PUT", "/runners/1003/drain", host="github-agent-broker", authorization="")[0] == 200
+        assert [entry for entry in upstream(sent) if not entry[1].startswith(f"{group}/runners")] == [
+            ("DELETE", "/orgs/tyrode-dev/actions/runners/1120"), ("PUT", "/orgs/tyrode-dev/actions/runners/1003/labels")], github.api[sent:]
+        assert json.loads(github.api[-1][3]) == {"labels": ["wsl-ci-draining"]}
+        sent = len(github.api)
+        for method, path in (("DELETE", "/runners/77"), ("DELETE", "/runners/999"), ("PUT", "/runners/999/drain")):
+            assert call(sock, method, path, host="github-agent-broker", authorization="")[0] == 404, path
+        assert all(entry[1].startswith(f"{group}/runners") for entry in upstream(sent)), github.api[sent:]
+        # No other operation, whatever its path.
+        for method, path in (("GET", f"/orgs/tyrode-dev/actions/runner-groups/7"), ("PATCH", "/runners/1003"), ("POST", "/runners"),
+                             ("DELETE", "/runners/abc"), ("PUT", "/runners/1003/labels"), ("POST", "/mint?x=1"), ("GET", "/health")):
+            assert call(sock, method, path, b"{}" if method in ("POST", "PATCH") else b"", host="github-agent-broker", authorization="")[0] in (400, 403), path
+
+        # Near the quota's floors the registrar is still served: a release's proof needs the PC's shards.
+        github.remaining = 50
+        assert mint(sock, {"name": PC_NAME})[0] == 201
+        github.remaining = 5000
+    finally:
+        process.terminate()
+        process.wait(timeout=10)
+    log.seek(0)
+    logged = log.read()
+    assert f"registered {PC_NAME} as runner 501" in logged and "deleted runner 1120" in logged, logged
+    for secret in ("SklUQ09ORklH", "ghs_", "BEGIN", "Bearer"):
+        assert secret not in logged, f"{secret!r} logged: {logged}"
+
+    # Another UID, even one that reaches the socket, is refused before GitHub; and the hourly cap holds.
+    process, sock, log = start("nobody", 200)
+    try:
+        sent = len(github.api)
+        assert mint(sock, {"name": PC_NAME})[0] == 403 and len(github.api) == sent
+    finally:
+        process.terminate()
+        process.wait(timeout=10)
+    process, sock, log = start(pwd.getpwuid(os.getuid()).pw_name, 3)
+    try:
+        assert [call(sock, "GET", "/runners", host="github-agent-broker", authorization="")[0] for _ in range(4)] == [200, 200, 200, 429]
+    finally:
+        process.terminate()
+        process.wait(timeout=10)
+
+
 def main() -> None:
     fake = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
     threading.Thread(target=fake.serve_forever, daemon=True).start()
@@ -334,8 +502,10 @@ def main() -> None:
             status, body, headers = call(org, "GET", "/repos/Tyrode-Dev/myParcelle/pulls?state=open")
             assert status == 200 and json.loads(body) == {"ok": True}, (status, body)
             assert "ghs_" not in body + json.dumps(headers)
-            # Minted for the allowed repositories only: GraphQL and search reach no other private repository.
-            assert mints() == [("POST", "/app/installations/11/access_tokens", {"repositories": ["myparcelle"]})], mints()
+            # Minted for the allowed repositories only (GraphQL and search reach no other private repository), with the
+            # installation's permissions but the organisation's self-hosted runner write, which an agents' token reads at most.
+            assert mints() == [("POST", "/app/installations/11/access_tokens", {"repositories": ["myparcelle"], "permissions": {
+                "metadata": "read", "pull_requests": "write", "organization_self_hosted_runners": "read"}})], mints()
             # The floor's first look at the quota is GitHub's free /rate_limit, then the read itself.
             assert [(m, p, a) for m, p, a, _ in github.api] == [
                 ("GET", "/rate_limit", "token ghs_11_1"),
@@ -350,7 +520,7 @@ def main() -> None:
             github.lifetime = 300
             assert call(user, "GET", "/repos/atyrode/dotfiles")[0] == 200
             assert call(user, "GET", "/repos/atyrode/dotfiles")[0] == 200
-            assert [entry[1:] for entry in mints()][-2:] == [("/app/installations/22/access_tokens", {"repositories": ["dotfiles"]})] * 2, mints()
+            assert [entry[1:] for entry in mints()][-2:] == [("/app/installations/22/access_tokens", {"repositories": ["dotfiles"], "permissions": {"metadata": "read", "contents": "write"}})] * 2, mints()
             assert github.api[-1][2] == f"token ghs_22_{github.serial}"
             github.lifetime = 3600
             # The installations are listed once.
@@ -421,6 +591,11 @@ def main() -> None:
                 (org, "GET", "/repos/tyrode-dev/myparcelle/collaborators/x/permission", b"", "api.github.com"),
                 (org, "GET", "/repos/tyrode-dev/myparcelle/actions/secrets", b"", "api.github.com"),
                 (org, "GET", "/orgs/atyrode", b"", "api.github.com"),
+                # The runner wall's administration never goes through an agents' socket.
+                (org, "POST", "/orgs/tyrode-dev/actions/runners/generate-jitconfig", b"{}", "api.github.com"),
+                (org, "PATCH", "/orgs/tyrode-dev/actions/runner-groups/7", b"{}", "api.github.com"),
+                (org, "DELETE", "/orgs/tyrode-dev/actions/runners/1", b"", "api.github.com"),
+                (org, "POST", "/repos/tyrode-dev/myparcelle/actions/runners/registration-token", b"", "api.github.com"),
                 (org, "GET", "/user", b"", "api.github.com"),
                 (org, "GET", "/repositories/9999/pulls", b"", "api.github.com"),  # not an allowed repository
                 (org, "GET", "/repositories/4242/hooks", b"", "api.github.com"),  # administration, by ID too
@@ -507,6 +682,10 @@ def main() -> None:
         # An account the configuration does not name gets no socket served.
         stray = subprocess.run([sys.executable, BROKER, config, f"stranger={os.path.join(work, 'x.sock')}"], capture_output=True, text=True, timeout=30)
         assert stray.returncode != 0 and "unconfigured" in stray.stderr, stray
+        # Nor does the PC registrar without a pool configuration.
+        stray = subprocess.run([sys.executable, BROKER, config, f"pc-pool={os.path.join(work, 'y.sock')}"], capture_output=True, text=True, timeout=30)
+        assert stray.returncode != 0 and "unconfigured" in stray.stderr, stray
+        pool_registrar(base, work)
     accounting()
     unreadable()
     print("github-agent-broker: ok")

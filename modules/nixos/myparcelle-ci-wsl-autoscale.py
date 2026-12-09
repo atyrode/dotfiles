@@ -33,8 +33,21 @@ STATUS = re.compile(r"WSL burst (on|off|draining): (\d+) active slots; operator 
 WAKE_EVENTS = {"push", "workflow_dispatch", "pull_request"}
 ACTIVE_RUNS = {"queued", "in_progress"}
 MAX_SLOTS = 3
-# The PC runners' labels: a queued job asking only these can start there.
-SHARED_LABELS = {"self-hosted", "linux", "x64", "ci-shared", "ci-compare"}
+# The PC runners' labels: a queued job asking only these can start there (`wsl-pool` is the PC's own).
+SHARED_LABELS = {"self-hosted", "linux", "x64", "ci-shared", "ci-compare", "wsl-pool"}
+# The full check's PC jobs live in one workflow, called at main; the PC's organisation runner group admits that workflow at
+# refs/heads/main alone (myparcelle-ci-pc-pool.json). This exact call is the one reusable job a waking workflow may hold.
+POOL_PATH = ".github/workflows/pc-pool.yml"
+POOL_CALL = f"{REPOSITORY}/{POOL_PATH}@main"
+# The PC's runners are listed in that group (its ID comes from the unit's environment, set from myparcelle-ci-pc-pool.json),
+# read through the agents' App broker on dev-01 (github-agent-broker.nix): gh's configuration naming tyrode-dev's socket,
+# and the placeholder token the broker replaces.
+PC_RUNNER_GROUP_ID = os.environ.get("MYPARCELLE_PC_RUNNER_GROUP_ID", "")
+PC_RUNNERS = f"/orgs/tyrode-dev/actions/runner-groups/{PC_RUNNER_GROUP_ID}/runners?per_page=100"
+# The placeholder the broker replaces (github-agent-credential.bash): never a token.
+BROKER_ENVIRONMENT = {"GH_CONFIG_DIR": "/etc/github-agent-broker/gh/tyrode-dev", "GH_TOKEN": "github-agent-broker"}
+# The repository's own runners (ci-01's): no PC runner may remain among them.
+REPOSITORY_RUNNERS = "runners?per_page=100"
 ORIGINS = {
     "git@github.com:tyrode-dev/myParcelle.git",
     "https://github.com/tyrode-dev/myParcelle.git",
@@ -399,9 +412,29 @@ def exclusive_choice(route):
     return True
 
 
-def eligible_events(document):
+def pool_safe(pool):
+    """Whether main's pc-pool.yml, which the pinned call runs, is only called, and none of its jobs holds a write
+    permission, a secret, an environment or a reusable job of its own."""
+    if not isinstance(pool, dict) or not isinstance(pool.get("jobs"), dict):
+        return False
+    offered = pool.get("on")
+    if offered != "workflow_call" and not (isinstance(offered, dict) and set(offered) == {"workflow_call"}):
+        return False
+    secrets = r'\bsecrets(?:\.|\s*\[)|"secrets"\s*:'
+    if re.search(secrets, json.dumps([pool.get("env"), pool.get("defaults")])):
+        return False
+    for job in pool["jobs"].values():
+        permissions = job.get("permissions", pool.get("permissions"))
+        readonly = isinstance(permissions, dict) and set(permissions.values()) <= {"read", "none"}
+        if not readonly or "uses" in job or "environment" in job or re.search(secrets, json.dumps(job)):
+            return False
+    return True
+
+
+def eligible_events(document, pool=None):
     """The events under which a run of this workflow may wake the PC: it has a job the PC can take, and none of its jobs
-    that may land on a shared runner holds a write permission, a secret or an environment."""
+    that may land on a shared runner holds a write permission, a secret or an environment. The one reusable job allowed
+    is the pinned call of pc-pool.yml at main, when main's `pool` is safe (`pool_safe`); it counts as a PC job."""
     def labels(job):
         route = job.get("runs-on", "")
         if isinstance(route, str):
@@ -434,14 +467,16 @@ def eligible_events(document):
         return not readonly or "environment" in job or re.search(r'\bsecrets(?:\.|\s*\[)|"secrets"\s*:', declarations)
 
     jobs = list(document["jobs"].values())
-    # Unknown scope fails closed: a reusable job's own routes and secrets are not read here, and a workflow-level
-    # `env` or `defaults` may hold a secret every job inherits.
-    if any("uses" in job for job in jobs) or re.search(
+    # Unknown scope fails closed: a reusable job's own routes and secrets are not read here (but the pinned pool's,
+    # which `pool` holds), and a workflow-level `env` or `defaults` may hold a secret every job inherits.
+    calls = [job for job in jobs if "uses" in job]
+    if any(job["uses"] != POOL_CALL or "secrets" in job for job in calls) or (calls and not pool_safe(pool)) or re.search(
         r'\bsecrets(?:\.|\s*\[)|"secrets"\s*:', json.dumps([document.get("env"), document.get("defaults")])
     ):
         return set()
     shared = [job for job in jobs if "ci-shared" in labels(job)]
-    if any(privileged(job) for job in jobs if on_pc(job)) or not any("ci-01-host" not in labels(job) for job in shared):
+    pc_jobs = [job for job in jobs if "uses" not in job and on_pc(job)] + calls
+    if any(privileged(job) for job in pc_jobs) or not (calls or any("ci-01-host" not in labels(job) for job in shared)):
         return set()
     offered = document["on"]
     return ({offered} if isinstance(offered, str) else set(offered)) & WAKE_EVENTS
@@ -457,11 +492,15 @@ def workflow_catalog(checkout):
     revision = git("rev-parse", "--verify", "refs/remotes/origin/main^{commit}")
     paths = git("ls-tree", "-r", "--name-only", revision, "--", ".github/workflows")
     catalog = {}
-    for path in paths.splitlines():
+    listed = paths.splitlines()
+    pool = None
+    if POOL_PATH in listed:
+        pool = yaml.load(git("show", "--no-textconv", f"{revision}:{POOL_PATH}"), Loader=yaml.BaseLoader)
+    for path in listed:
         if not re.fullmatch(r"\.github/workflows/[a-zA-Z0-9_.-]+\.ya?ml", path):
             continue
         document = yaml.load(git("show", "--no-textconv", f"{revision}:{path}"), Loader=yaml.BaseLoader)
-        events = eligible_events(document)
+        events = eligible_events(document, pool)
         if events:
             catalog[path] = events
     if not catalog:
@@ -482,7 +521,7 @@ def protected_ref(run):
 
 def eligible_runs(document, catalog, trusted):
     """Active runs that may wake the PC: the repository's own (never a fork's), on a protected ref, of an eligible
-    workflow and event today (`catalog`), whose commit `trusted(path, sha, event)` proves is on protected main and whose
+    workflow and event today (`catalog`), whose commit `trusted(path, run)` proves is on protected main and whose
     own copy of the workflow is eligible for that event. A branch name proves nothing (release-check/* has no ruleset),
     and a run executes its own commit's workflow, scripts and local actions; anything unverifiable refuses the run."""
     runs = document["workflow_runs"]
@@ -503,7 +542,7 @@ def eligible_runs(document, catalog, trusted):
             and (run.get("head_repository") or {}).get("full_name") == REPOSITORY
             and protected_ref(run)
             and (run["event"] != "pull_request" or open_for_pull_requests())
-            and trusted(path, run["head_sha"], run["event"])
+            and trusted(path, run)
         ):
             ids.append(run["id"])
     if any(type(run_id) is not int or run_id <= 0 for run_id in ids):
@@ -522,22 +561,50 @@ def pull_request_gate_open():
         return False
 
 
-def trusted(path, sha, event):
-    """Whether commit `sha` is on main (the one ruleset-protected branch; not required for a pull request's) and its own copy of `path` may wake the PC
-    for `event`, read from GitHub. Main's later edits to the file do not matter; main's current disallowance does
-    (the catalog)."""
+def trusted(path, run):
+    """Whether the run's commit is on main (the one ruleset-protected branch; not required for a pull request's) and its
+    own copy of `path` may wake the PC for its event, read from GitHub. Main's later edits to the file do not matter;
+    main's current disallowance does (the catalog). A run that calls the pool is judged by the pool revision GitHub
+    resolved for that exact attempt (its attempt record's `referenced_workflows`, a commit of main), never by main's copy
+    today."""
     base = f"repos/{REPOSITORY}"
-    # Comparing the commit with main: `ahead` (main has it, plus later commits) or `identical` puts it on main. A pull
-    # request's commit is not on main (by definition): its own copy of the workflow must pass the same test, and main's
-    # current copy must too (the catalog), so a branch cannot make a workflow eligible that main does not allow.
-    if event != "pull_request" and api(f"compare/{sha}...main?per_page=1", base=base).get("status") not in {"ahead", "identical"}:
-        return False
-    document = api(f"contents/{path}?ref={sha}", base=base)
-    if not isinstance(document, dict) or document.get("type") != "file" or document.get("encoding") != "base64":
+    sha, event = run["head_sha"], run["event"]
+
+    def on_main(commit):
+        # Comparing the commit with main: `ahead` (main has it, plus later commits) or `identical` puts it on main.
+        return api(f"compare/{commit}...main?per_page=1", base=base).get("status") in {"ahead", "identical"}
+
+    def workflow_at(file, ref):
+        document = api(f"contents/{file}?ref={ref}", base=base)
+        if not isinstance(document, dict) or document.get("type") != "file" or document.get("encoding") != "base64":
+            raise ValueError(f"{file} at {ref} is not a readable file")
+        return yaml.load(base64.b64decode(document["content"], validate=False).decode(), Loader=yaml.BaseLoader)
+
+    # A pull request's commit is not on main (by definition): its own copy of the workflow must pass the same test, and
+    # main's current copy must too (the catalog), so a branch cannot make a workflow eligible that main does not allow.
+    if event != "pull_request" and not on_main(sha):
         return False
     try:
-        workflow = yaml.load(base64.b64decode(document["content"], validate=False).decode(), Loader=yaml.BaseLoader)
-        return event in eligible_events(workflow)
+        workflow = workflow_at(path, sha)
+        pool = None
+        if any("uses" in job for job in workflow["jobs"].values()):
+            attempt = run["run_attempt"]
+            if type(attempt) is not int or attempt < 1:
+                return False
+            record = api(f"actions/runs/{run['id']}/attempts/{attempt}", base=base)
+            # The record of that run, that attempt, at that commit. Exactly one callee, the pinned pool at main, at a
+            # commit of main; the jobs run that revision of the pool.
+            bound = (record.get("id"), record.get("run_attempt"), record.get("head_sha")) == (run["id"], attempt, sha)
+            called = record.get("referenced_workflows") if bound else None
+            if not isinstance(called, list) or len(called) != 1 or not isinstance(called[0], dict):
+                return False
+            revision = called[0].get("sha")
+            if (called[0].get("path"), called[0].get("ref")) != (POOL_CALL, "refs/heads/main") or not (
+                isinstance(revision, str) and re.fullmatch(r"[0-9a-f]{40}", revision) and on_main(revision)
+            ):
+                return False
+            pool = workflow_at(POOL_PATH, revision)
+        return event in eligible_events(workflow, pool)
     except (KeyError, TypeError, ValueError, AttributeError, yaml.YAMLError):
         return False
 
@@ -563,9 +630,9 @@ def has_queued_job(document):
             continue
         if type(group) is not int or group < 0 or not isinstance(group_name, str):
             raise ValueError("invalid queued job runner group")
-        # Queued, group-free jobs in the checked-in shared workflow have
-        # not been assigned a runner yet: GitHub reports 0 and an empty name.
-        eligible |= group == 1 or (group == 0 and group_name == "")
+        # Queued, group-free jobs in the checked-in shared workflow have not been assigned a runner yet: GitHub reports
+        # 0 and an empty name. A job held for another group (the default one included) can never reach the PC's.
+        eligible |= group == int(PC_RUNNER_GROUP_ID) or (group == 0 and group_name == "")
     return eligible
 
 
@@ -628,12 +695,16 @@ seen = {}
 
 
 def api(path, base=REPO):
+    """GitHub's answer to `base/path`, or to `path` itself when it starts with `/` (outside the repository: the
+    organisation's PC runner group, read through the agents' App broker, whose token reads the organisation's runners;
+    the operator's login cannot)."""
     cached = etags.get(path)
     condition = ("-H", f"If-None-Match: {cached[0]}") if cached else ()
+    environment = {**os.environ, **BROKER_ENVIRONMENT} if path.startswith("/") else None
     try:
         # A body cut off in the middle of a character must reach the network check below, not fail to decode.
-        result = subprocess.run(("gh", "api", "--include", *condition, f"{base}/{path}"),
-                                capture_output=True, text=True, errors="replace", timeout=25)
+        result = subprocess.run(("gh", "api", "--include", *condition, path[1:] if path.startswith("/") else f"{base}/{path}"),
+                                capture_output=True, text=True, errors="replace", timeout=25, env=environment)
     except subprocess.TimeoutExpired:
         raise GitHubUnavailable("no answer in 25 s") from None
     head, _, body = re.sub(r"\r\n", "\n", result.stdout).partition("\n\n")
@@ -1008,9 +1079,18 @@ def observe(path, responses, boot, now, previous, news, button=False):
         if outage and outage.get("until") is not None and time.time() < outage["until"]:
             # Polling before the announced reset would fail the same way and spend what the quota has left.
             raise GitHubUnavailable(outage["reason"], outage["until"])
-        runners = api("runners?per_page=100")
+        if not re.fullmatch(r"[1-9][0-9]*", PC_RUNNER_GROUP_ID) or PC_RUNNER_GROUP_ID == "1":
+            raise ValueError("the PC runner group ID is not set")
+        runners = api(PC_RUNNERS)
         # GitHub answered: a failure later in this tick is a new outage, not part of the old one.
         previous.pop("github", None)
+        # A PC runner registered at the repository, outside the group, would take any of myParcelle's workflows: none
+        # may survive the move to the group (the PC's token can no longer register one there).
+        legacy = api(REPOSITORY_RUNNERS)
+        if legacy["total_count"] != len(legacy["runners"]):
+            raise ValueError("repository runner inventory exceeds one page")
+        if any(runner["name"].startswith("wsl-") for runner in legacy["runners"]):
+            raise ValueError("a PC runner is still registered at the repository, outside the runner wall: delete it")
         pc_online, idle = occupancy(runners, configured)
         idle = idle and active == configured
         queued = urgent = False

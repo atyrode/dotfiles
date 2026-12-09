@@ -13,7 +13,12 @@ from unittest.mock import patch
 import socket
 import urllib.request
 
+os.environ["MYPARCELLE_PC_RUNNER_GROUP_ID"] = "7"
 module = runpy.run_path(sys.argv.pop())
+PC_RUNNERS = module["PC_RUNNERS"]
+REPOSITORY_RUNNERS = module["REPOSITORY_RUNNERS"]
+# The repository holds no PC runner (the move to the organisation group is complete).
+NO_LEGACY = {REPOSITORY_RUNNERS: {"total_count": 2, "runners": [{"name": "ci-01-1-1"}, {"name": "dev-01-ops-1-1"}]}}
 
 
 def no_network(*_args, **_kwargs):
@@ -194,6 +199,34 @@ class AutoscalerTest(unittest.TestCase):
             # One privileged job that may land on a shared runner keeps the whole workflow from waking the PC.
             self.assertEqual(eligible_events({"on": "push", "jobs": {"safe": shared, "job": job}}),
                              set() if job is not host else {"push"})
+
+    def test_only_the_pinned_pool_call_is_a_reusable_job_that_wakes_the_pc(self):
+        read = {"contents": "read"}
+        pool = {"on": {"workflow_call": {"inputs": {}}}, "permissions": {}, "jobs": {
+            "guard": {"runs-on": "ubuntu-24.04", "permissions": read, "steps": [{"run": "bun scripts/ci/pc-guard.ts"}]},
+            "suite-shard": {"needs": "guard", "runs-on": "${{ fromJSON(needs.guard.outputs.route) }}", "permissions": read},
+        }}
+        call = {"uses": "tyrode-dev/myParcelle/.github/workflows/pc-pool.yml@main", "permissions": read,
+                "with": {"route": "${{ needs.runners.outputs.shards }}"}}
+        host = {"runs-on": ["self-hosted", "ci-01-host"], "permissions": {"issues": "write"}}
+        check = {"on": ["pull_request", "workflow_dispatch", "push"], "jobs": {"suite-shard": call, "report": host}}
+        # A pull request is eligible here too (#1106); CI_PC_PR_WORK gates it in `eligible_runs`.
+        self.assertEqual(eligible_events(check, pool), {"pull_request", "workflow_dispatch", "push"})
+        # Without main's pool, or with an unsafe one, the call is unknown scope.
+        self.assertEqual(eligible_events(check), set())
+        for unsafe in ({**pool, "on": "push"},
+                       {**pool, "jobs": {**pool["jobs"], "guard": {**pool["jobs"]["guard"], "permissions": {"contents": "write"}}}},
+                       {**pool, "jobs": {**pool["jobs"], "x": {"permissions": read, "env": {"T": "${{ secrets.T }}"}}}},
+                       {**pool, "jobs": {**pool["jobs"], "x": {"permissions": read, "uses": "o/r/.github/workflows/x.yml@main"}}},
+                       # No stated permissions anywhere: the repository default.
+                       {"on": pool["on"], "jobs": {**pool["jobs"], "x": {"runs-on": "ubuntu-24.04"}}}):
+            self.assertEqual(eligible_events(check, unsafe), set())
+        # Any other call, a local copy, another ref or inherited secrets: refused.
+        for other in ({**call, "uses": "./.github/workflows/pc-pool.yml"},
+                      {**call, "uses": "tyrode-dev/myParcelle/.github/workflows/pc-pool.yml@feature"},
+                      {**call, "uses": "tyrode-dev/myParcelle/.github/workflows/other.yml@main"},
+                      {**call, "secrets": "inherit"}, {**call, "permissions": {"contents": "write"}}):
+            self.assertEqual(eligible_events({**check, "jobs": {"suite-shard": other, "report": host}}, pool), set(), other)
 
     def test_every_job_the_pc_may_take_is_inspected(self):
         shared = {"runs-on": ["self-hosted", "ci-shared"], "permissions": {"contents": "read"}}
@@ -383,6 +416,52 @@ class AutoscalerTest(unittest.TestCase):
             self.assertEqual(eligible_runs(runs, {check: {"push"}}, module["trusted"]), [2])
             self.assertEqual(eligible_runs(runs, {}, module["trusted"]), [])
 
+    def test_a_pool_call_is_judged_by_the_pool_revision_github_resolved_for_that_attempt(self):
+        check, pool_path = ".github/workflows/check.yml", ".github/workflows/pc-pool.yml"
+        resolved, unsafe, off_main = "1" * 40, "2" * 40, "3" * 40
+        caller = ("on: [workflow_dispatch, push]\npermissions: {contents: read}\njobs:\n  pool:\n"
+                  "    uses: tyrode-dev/myParcelle/.github/workflows/pc-pool.yml@main\n")
+        safe = ("on: workflow_call\njobs:\n  suite-shard:\n    permissions: {contents: read}\n"
+                "    runs-on: [self-hosted, ci-shared]\n")
+        encoded = {"type": "file", "encoding": "base64"}
+        files = {(check, SHA): caller, (pool_path, resolved): safe, (pool_path, off_main): safe,
+                 (pool_path, unsafe): safe.replace("contents: read", "contents: write")}
+        call = {"path": "tyrode-dev/myParcelle/.github/workflows/pc-pool.yml@main", "ref": "refs/heads/main", "sha": resolved}
+        responses = {
+            **{f"compare/{sha}...main?per_page=1": {"status": "ahead"} for sha in (SHA, resolved, unsafe)},
+            f"compare/{off_main}...main?per_page=1": {"status": "diverged"},
+            **{f"contents/{file}?ref={ref}": {**encoded, "content": base64.b64encode(text.encode()).decode()}
+               for (file, ref), text in files.items()},
+        }
+        asked = []
+
+        def api(path, base):
+            asked.append(path)
+            return responses[path]
+
+        def judged(*referenced, attempt=2, **record):
+            responses[f"actions/runs/9/attempts/{attempt}"] = {
+                "id": 9, "run_attempt": attempt, "head_sha": SHA, **record, "referenced_workflows": list(referenced)}
+            run = {"id": 9, "run_attempt": attempt, **QUALIFICATION}
+            with patch.dict(module["trusted"].__globals__, {"api": api}):
+                return module["trusted"](check, run)
+
+        self.assertTrue(judged(call))
+        # The pool is read at the revision that attempt resolved, never main's copy today.
+        self.assertIn(f"contents/{pool_path}?ref={resolved}", asked)
+        self.assertNotIn(f"contents/{pool_path}?ref=main", asked)
+        self.assertFalse(judged({**call, "sha": unsafe}))
+        self.assertFalse(judged({**call, "sha": off_main}))
+        for refused in ({**call, "ref": "refs/heads/feature"}, {**call, "path": call["path"].replace("@main", "@feature")},
+                        {**call, "sha": "main"}):
+            self.assertFalse(judged(refused), refused)
+        self.assertFalse(judged())
+        self.assertFalse(judged(call, {**call, "path": "tyrode-dev/myParcelle/.github/workflows/other.yml@main"}))
+        self.assertFalse(judged(call, attempt=0))
+        # The record must be that run's, of that attempt, at that commit.
+        for other in ({"id": 10}, {"run_attempt": 1}, {"head_sha": "b" * 40}):
+            self.assertFalse(judged(call, **other), other)
+
     def test_a_queued_job_whose_runner_group_is_not_filled_is_not_seen_and_the_pass_goes_on(self):
         shared = {"status": "queued", "labels": ["self-hosted", "linux", "x64", "ci-shared"]}
         unfilled = {**shared, "name": "suite-shard 1", "runner_group_id": None, "runner_group_name": None}
@@ -392,7 +471,7 @@ class AutoscalerTest(unittest.TestCase):
             self.assertFalse(has_queued_job({"total_count": 1, "jobs": [unfilled]}))
         self.assertIn("'suite-shard 1': runner group not filled by GitHub (None, None); not seen this pass", printed.getvalue())
         # A filled group other than 1, 0 with a name, or a malformed value stays ineligible or refused as before.
-        self.assertFalse(has_queued_job({"total_count": 1, "jobs": [{**eligible, "runner_group_id": 7, "runner_group_name": "pool"}]}))
+        self.assertFalse(has_queued_job({"total_count": 1, "jobs": [{**eligible, "runner_group_id": 8, "runner_group_name": "pool"}]}))
         with self.assertRaises(ValueError):
             has_queued_job({"total_count": 1, "jobs": [{**eligible, "runner_group_id": "0"}]})
 
@@ -410,6 +489,11 @@ class AutoscalerTest(unittest.TestCase):
         self.assertTrue(has_queued_job(compare))
         jobs["jobs"][-1].update(status="queued", runner_group_id=2)
         self.assertFalse(has_queued_job(jobs))
+        # A job held for the default group (ci-01's, where the PC no longer registers) is no demand for the PC.
+        jobs["jobs"][-1]["runner_group_id"] = 1
+        self.assertFalse(has_queued_job(jobs))
+        jobs["jobs"][-1]["runner_group_id"] = 7
+        self.assertTrue(has_queued_job(jobs))
         jobs["jobs"][-1]["runner_group_id"] = 0
         jobs["jobs"][-1]["status"] = "queued"
         self.assertTrue(has_queued_job(jobs))
@@ -465,7 +549,7 @@ class AutoscalerMainTest(unittest.TestCase):
         }[args[-1]])
         empty = {"total_count": 0, "workflow_runs": []}
         responses = {
-            "runners?per_page=100": {"total_count": 3, "runners": [
+            **NO_LEGACY, PC_RUNNERS: {"total_count": 3, "runners": [
                 {"name": f"wsl-merge-{i}-ab12", "status": "online", "labels": [{"name": "ci-shared"}], "busy": False}
                 for i in range(1, 4)
             ]},
@@ -505,7 +589,7 @@ class AutoscalerMainTest(unittest.TestCase):
         self.state.write_text(json.dumps({**state, "last": 1080, "idle_since": 0, "last_flip": 0, "seen": "on"}))
         empty = {"total_count": 0, "workflow_runs": []}
         with patch.dict(self.main.__globals__, {"api": {
-            "runners?per_page=100": {"total_count": 3, "runners": [
+            **NO_LEGACY, PC_RUNNERS: {"total_count": 3, "runners": [
                 {"name": f"wsl-merge-{i}-ab12", "status": "online", "labels": [{"name": "ci-shared"}], "busy": False}
                 for i in range(1, 4)
             ]},
@@ -525,7 +609,8 @@ class AutoscalerMainTest(unittest.TestCase):
         self.run.side_effect = error
         empty = {"total_count": 0, "workflow_runs": []}
         responses = {
-            "runners?per_page=100": {"total_count": 0, "runners": []},
+            **NO_LEGACY,
+            PC_RUNNERS: {"total_count": 0, "runners": []},
             "runs?status=queued&per_page=100": empty, "runs?status=in_progress&per_page=100": empty,
         }
         with patch.dict(self.main.__globals__, {
@@ -543,13 +628,14 @@ class AutoscalerMainTest(unittest.TestCase):
     def test_pc_work_waiting_five_minutes_without_a_pc_runner_is_one_outage(self):
         workflow = ".github/workflows/shared.yml"
         responses = {
-            "runners?per_page=100": {"total_count": 0, "runners": []},
+            **NO_LEGACY,
+            PC_RUNNERS: {"total_count": 0, "runners": []},
             "runs?status=queued&per_page=100": {"total_count": 1, "workflow_runs": [
                 {"id": 8, "status": "queued", "path": workflow, **QUALIFICATION},
             ]},
             "runs?status=in_progress&per_page=100": {"total_count": 0, "workflow_runs": []},
             "runs/8/jobs?filter=latest&per_page=100": {"total_count": 1, "jobs": [
-                {"status": "queued", "labels": ["self-hosted", "ci-shared"], "runner_group_id": 1, "runner_group_name": "Default"},
+                {"status": "queued", "labels": ["self-hosted", "ci-shared"], "runner_group_id": 7, "runner_group_name": "pc-pool"},
             ]},
         }
         # The PC is unreachable (Windows asleep): no start is possible, and the work has waited since 900.
@@ -558,7 +644,7 @@ class AutoscalerMainTest(unittest.TestCase):
             "debug1: Connecting to wsl.fleet [fd00::1] port 22.\n"
             "ssh: connect to host wsl.fleet port 22: No route to host\n"
         ))
-        globals_ = {"api": responses.__getitem__, "workflow_catalog": lambda _checkout: {workflow: {"workflow_dispatch"}}, "trusted": lambda _path, _sha, _event: True}
+        globals_ = {"api": responses.__getitem__, "workflow_catalog": lambda _checkout: {workflow: {"workflow_dispatch"}}, "trusted": lambda _path, _run: True}
         with patch.dict(self.main.__globals__, globals_):
             self.assertEqual(self.main(), 0)
         self.assertEqual([call.args[0][-1] for call in self.run.call_args_list], ["status"])
@@ -616,6 +702,19 @@ class AutoscalerMainTest(unittest.TestCase):
         self.assertEqual(self.main(), 1)
         self.assertNotIn("wsl unreachable", self.stdout.getvalue())
 
+    def test_a_pc_runner_left_at_the_repository_fails_the_tick_before_any_wake(self):
+        self.run.return_value = subprocess.CompletedProcess(
+            "ssh", 0, stdout="WSL burst off: 0 active slots; operator hold=no; configured slots=1",
+        )
+        legacy = {"total_count": 2, "runners": [{"name": "ci-01-1-1"}, {"name": "wsl-merge-1-" + "0" * 36}]}
+        responses = {REPOSITORY_RUNNERS: legacy, PC_RUNNERS: {"total_count": 0, "runners": []}}
+        with patch.dict(self.main.__globals__, {
+            "api": responses.__getitem__, "workflow_catalog": lambda _checkout: self.fail("read past the residue"),
+        }):
+            self.assertEqual(self.main(), 1)
+        self.assertIn("still registered at the repository", self.stderr.getvalue())
+        self.assertEqual([call.args[0][-1] for call in self.run.call_args_list], ["status"])
+
     def test_status_timeout_without_connect_evidence_fails(self):
         self.run.side_effect = subprocess.TimeoutExpired("ssh", 25)
         self.assertEqual(self.main(), 1)
@@ -642,7 +741,7 @@ class AutoscalerMainTest(unittest.TestCase):
         self.run.side_effect = lambda args, **_: (
             (answers or {}).get(args[-1]) or subprocess.CompletedProcess(args, 0, stdout=status))
         empty = {"total_count": 0, "workflow_runs": []}
-        responses = {"runners?per_page=100": {"total_count": 0, "runners": []},
+        responses = {**NO_LEGACY, PC_RUNNERS: {"total_count": 0, "runners": []},
                      "runs?status=queued&per_page=100": empty, "runs?status=in_progress&per_page=100": empty}
         sent = []
 
@@ -676,7 +775,7 @@ class AutoscalerMainTest(unittest.TestCase):
                     )
                     workflow = ".github/workflows/shared.yml"
                     responses = {
-                        "runners?per_page=100": {"total_count": 4, "runners": [
+                        **NO_LEGACY, PC_RUNNERS: {"total_count": 4, "runners": [
                             {"name": f"ci-01-{i}-1", "status": "online", "labels": [{"name": "ci-shared"}], "busy": True}
                             for i in range(1, 5)
                         ]},
@@ -694,7 +793,7 @@ class AutoscalerMainTest(unittest.TestCase):
                         sent.append(item)
                         return stamp + 1, "1"
                     with patch.dict(self.main.__globals__, {
-                        "api": responses.__getitem__, "workflow_catalog": lambda _checkout: {workflow: {"workflow_dispatch"}}, "trusted": lambda _path, _sha, _event: True,
+                        "api": responses.__getitem__, "workflow_catalog": lambda _checkout: {workflow: {"workflow_dispatch"}}, "trusted": lambda _path, _run: True,
                     }):
                         self.assertEqual(self.main(send=capture), 1)
                     self.assertEqual([call.args[0][-1] for call in self.run.call_args_list], ["status", "auto-on"])
@@ -719,7 +818,7 @@ class AutoscalerMainTest(unittest.TestCase):
             subprocess.CompletedProcess(args, 0, stdout="WSL burst on: 3 active slots; operator hold=no; configured slots=3")
             if args[-1] == "status" else (_ for _ in ()).throw(subprocess.TimeoutExpired("ssh", 900)))
         with patch.dict(self.main.__globals__, {"api": {
-            "runners?per_page=100": runners, "runs?status=queued&per_page=100": empty,
+            **NO_LEGACY, PC_RUNNERS: runners, "runs?status=queued&per_page=100": empty,
             "runs?status=in_progress&per_page=100": empty,
         }.__getitem__, "workflow_catalog": lambda _checkout: {}}):
             self.assertEqual(self.main(send=lambda item, stamp: self.fail(f"told before the outcome: {item}")), 1)
@@ -759,7 +858,8 @@ class AutoscalerMainTest(unittest.TestCase):
         workflow = ".github/workflows/shared.yml"
         queued = [{"id": 100 + i, "status": "queued", "path": workflow, **QUALIFICATION} for i in range(100)]
         responses = {
-            "runners?per_page=100": {"total_count": 4, "runners": [
+            **NO_LEGACY,
+            PC_RUNNERS: {"total_count": 4, "runners": [
                 {"name": f"ci-01-{i}-1", "status": "online", "labels": [{"name": "ci-shared"}], "busy": True}
                 for i in range(1, 5)
             ]},
@@ -776,7 +876,7 @@ class AutoscalerMainTest(unittest.TestCase):
             ]},
         }
         with patch.dict(self.main.__globals__, {
-            "api": responses.__getitem__, "workflow_catalog": lambda _checkout: {workflow: {"workflow_dispatch"}}, "trusted": lambda _path, _sha, _event: True,
+            "api": responses.__getitem__, "workflow_catalog": lambda _checkout: {workflow: {"workflow_dispatch"}}, "trusted": lambda _path, _run: True,
         }):
             self.assertEqual(self.main(), 0)
         self.assertEqual([call.args[0][-1] for call in self.run.call_args_list], ["status", "auto-on"])
@@ -785,7 +885,8 @@ class AutoscalerMainTest(unittest.TestCase):
     def test_the_first_sighting_of_a_queued_release_check_starts_the_pc_and_a_push_to_main_needs_two(self):
         workflow = ".github/workflows/check.yml"
         responses = {
-            "runners?per_page=100": {"total_count": 0, "runners": []},
+            **NO_LEGACY,
+            PC_RUNNERS: {"total_count": 0, "runners": []},
             "runs?status=queued&per_page=100": {"total_count": 1, "workflow_runs": [{"id": 100, "status": "queued", "path": workflow, "name": "check full qualification (suite shards: 4)", **QUALIFICATION}]},
             "runs?status=in_progress&per_page=100": {"total_count": 0, "workflow_runs": []},
             "runs/100/jobs?filter=latest&per_page=100": {"total_count": 1, "jobs": [
@@ -810,7 +911,7 @@ class AutoscalerMainTest(unittest.TestCase):
                     return stamp + 1, "1"
                 with patch.dict(self.main.__globals__, {
                     "api": shown.__getitem__, "workflow_catalog": lambda _checkout: {workflow: {"workflow_dispatch", "push"}},
-                    "trusted": lambda _path, _sha, _event: True,
+                    "trusted": lambda _path, _run: True,
                 }):
                     self.assertEqual(self.main(send=capture), 0)
                 self.assertEqual([call.args[0][-1] for call in self.run.call_args_list], verbs)
@@ -1020,7 +1121,7 @@ class GitHubReadTest(unittest.TestCase):
 
     def read(self, answer):
         self.run.side_effect = (answer,)
-        return module["api"]("runners?per_page=100")
+        return module["api"](PC_RUNNERS)
 
     def assert_transient(self, answer, until):
         with self.assertRaises(module["GitHubUnavailable"]) as raised:
@@ -1091,7 +1192,7 @@ class GitHubReadTest(unittest.TestCase):
         module["seen"].clear()
         self.assertEqual(self.read(gh(304, (("ETag", 'W/"a1"'),))), document)
         self.assertIn('If-None-Match: W/"a1"', self.run.call_args.args[0])
-        self.assertEqual(module["seen"], {"runners?per_page=100": ['W/"a1"', document]})
+        self.assertEqual(module["seen"], {PC_RUNNERS: ['W/"a1"', document]})
 
 
 class GitHubOutageTickTest(unittest.TestCase):
@@ -1145,10 +1246,11 @@ class GitHubOutageTickTest(unittest.TestCase):
 
         self.wall.return_value = RESET + 1
         empty = gh(200, (), json.dumps({"total_count": 0, "workflow_runs": []}))
-        self.answers = [gh(200, (), json.dumps({"total_count": 0, "runners": []})), empty, empty]
+        no_runners = gh(200, (), json.dumps({"total_count": 0, "runners": []}))
+        self.answers = [no_runners, no_runners, empty, empty]
         with patch.dict(module["main"].__globals__, {"workflow_catalog": lambda _checkout: {}}):
             self.assertEqual(self.tick(), 0)
-        self.assertEqual(len(self.gh_calls()), 3)
+        self.assertEqual(len(self.gh_calls()), 4)
         self.assertIn("decision=wait", self.stdout.getvalue())
         self.assertNotIn("github", json.loads(self.state.read_text()))
 
@@ -1177,7 +1279,7 @@ class GitHubOutageTickTest(unittest.TestCase):
     def test_an_answer_from_github_ends_the_outage(self):
         outage = {"since": RESET - 3600, "until": None, "reason": "HTTP 502"}
         self.state.write_text(json.dumps({**self.burst, "github": outage}))
-        self.answers = [gh(200, (), json.dumps({"total_count": 0, "runners": []}))]
+        self.answers = [gh(200, (), json.dumps({"total_count": 0, "runners": []}))] * 2
 
         def checkout_unreadable(_checkout):
             raise subprocess.CalledProcessError(128, "git")

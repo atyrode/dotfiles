@@ -21,12 +21,38 @@ let
           Tyrode-Dev = [ "myParcelle" ];
           atyrode = [ "dotfiles" ];
         };
+        atyrode.githubAgentBroker.pcPool.runnerGroupId = null;
       }
     ];
   };
   withoutApp = dev.extendModules {
     modules = [ { atyrode.githubAgentBroker.clientId = null; } ];
   };
+  # The PC registrar, once the runner wall's group exists.
+  registrarKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICheckCheckCheckCheckCheckCheckCheckCheckChe wsl-pc-registrar";
+  withPool = withApp.extendModules {
+    modules = [
+      {
+        atyrode.githubAgentBroker.pcPool = {
+          runnerGroupId = lib.mkForce 7;
+          registrarPublicKey = registrarKey;
+        };
+      }
+    ];
+  };
+  poolConfig =
+    (builtins.fromJSON (
+      builtins.unsafeDiscardStringContext (
+        builtins.readFile (
+          lib.last (
+            lib.splitString " " withPool.config.systemd.services.github-agent-broker.serviceConfig.ExecStart
+          )
+        )
+      )
+    )).pcPool;
+  poolSocket = withPool.config.systemd.sockets.github-agent-broker-pc-pool;
+  registrarUser = withPool.config.users.users.wsl-pc-registrar;
+  wslAddress = (import ../../fleet/wsl-tern-host.nix).address;
   brokers = "/tmp/check-github-agent-credential";
   credential = import ../../modules/nixos/github-agent-credential.nix {
     inherit pkgs brokers;
@@ -102,6 +128,37 @@ assert lib.assertMsg (
 assert lib.assertMsg (lib.all (
   c: !(c.config.clan.core.vars.generators ? github-agent-app) && !(c.config.users.users ? gh-broker)
 ) (lib.attrValues others)) "only dev-01 holds the agents' App key";
+assert lib.assertMsg (
+  !(withApp.config.systemd.sockets ? github-agent-broker-pc-pool)
+  && !(withApp.config.users.users ? wsl-pc-registrar)
+  && !(config ? pcPool)
+) "no PC registrar before the runner wall's group exists";
+assert lib.assertMsg (
+  poolSocket.socketConfig.ListenStream == "/run/github-agent-broker/pc-pool.sock"
+  && poolSocket.socketConfig.FileDescriptorName == "pc-pool"
+  && poolSocket.socketConfig.SocketUser == "wsl-pc-registrar"
+  && poolSocket.socketConfig.SocketMode == "0600"
+  && lib.elem "github-agent-broker-pc-pool.socket" withPool.config.systemd.services.github-agent-broker.serviceConfig.Sockets
+  && poolConfig.group == 7
+  && poolConfig.callerUser == "wsl-pc-registrar"
+  && poolConfig.workflow == "tyrode-dev/myParcelle/.github/workflows/pc-pool.yml@refs/heads/main"
+  && poolConfig.repositoryId == 1244832303
+) "the PC registrar's socket is its account's alone, for the runner wall's group and workflow";
+assert lib.assertMsg
+  (
+    registrarUser.isSystemUser
+    && lib.length registrarUser.openssh.authorizedKeys.keys == 1
+    && lib.hasPrefix ''restrict,from="${wslAddress}/128",command="/nix/store/'' (
+      lib.head registrarUser.openssh.authorizedKeys.keys
+    )
+    && lib.hasSuffix ''/bin/wsl-pc-registrar" ${registrarKey}'' (
+      lib.head registrarUser.openssh.authorizedKeys.keys
+    )
+    && lib.elem "wsl-pc-registrar@${wslAddress}" withPool.config.services.openssh.settings.AllowUsers
+    && lib.hasInfix "Match User wsl-pc-registrar\n  ForceCommand /nix/store/" withPool.config.services.openssh.extraConfig
+    && lib.hasInfix "DisableForwarding yes\n  PermitTTY no\n" withPool.config.services.openssh.extraConfig
+  )
+  "the registrar's account: WSL's key alone, from WSL's fleet address, one forced command, no TTY or forwarding";
 pkgs.runCommand "check-github-agent-broker"
   {
     nativeBuildInputs = [

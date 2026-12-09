@@ -187,7 +187,8 @@ let
       lib.sort builtins.lessThan (
         fleetGenerators
         ++ lib.optionals (name == "wsl") [
-          "myparcelle-ci-github-token"
+          # Generated: the PC registrar's SSH identity for dev-01 (the PC holds no GitHub credential).
+          "myparcelle-ci-pc-registrar"
           # Operator-supplied (a prompt, never generated): the read-only registry
           # credential for the private warm image; only the wsl machine reads it.
           "myparcelle-ci-ghcr-read"

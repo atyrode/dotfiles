@@ -18,6 +18,8 @@
   ...
 }:
 let
+  # The PC's organisation runner group (the runner wall): the autoscaler reads the PC's runners there.
+  pcPool = lib.importJSON ./myparcelle-ci-pc-pool.json;
   autoscaler = pkgs.writeShellApplication {
     name = "myparcelle-wsl-autoscale";
     runtimeInputs = [
@@ -45,6 +47,7 @@ in
         Environment = [
           "GH_PROMPT_DISABLED=1"
           "GH_NO_UPDATE_NOTIFIER=1"
+          "MYPARCELLE_PC_RUNNER_GROUP_ID=${toString pcPool.runnerGroupId}"
           # The PC CI section's two keys (admin pages/pc-ci, notify:plug --admin-variable): the reporter of pool
           # states and the claimer of the operator's button requests. Named here only, so a test or a run by hand
           # never reports nor claims.

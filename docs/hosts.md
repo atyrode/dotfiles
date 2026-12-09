@@ -1039,8 +1039,8 @@ Steps, once:
 2. On an operator device, in a checkout of this repository, run
    `clan vars generate wsl --generator myparcelle-ci-ghcr-read`. Paste the
    token at the hidden prompt (not into a chat or a file); the var is
-   age-encrypted to the `wsl` machine and the admins and committed like the
-   minting token (`docs/secrets.md`). Commit and push it, then apply on the PC.
+   age-encrypted to the `wsl` machine and the admins and committed like every
+   Clan var (`docs/secrets.md`). Commit and push it, then apply on the PC.
 3. Check: `sudo ci-burst warm` prints `WARM: using the read-only registry
    credential for ghcr.io/tyrode-dev/myparcelle-ci-warm (its value is never
    printed or passed as an argument)` and `PASS: the warm set is present and

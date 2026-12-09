@@ -37,7 +37,12 @@ Public repositories stay readable through GraphQL and search, as with any
 GitHub token; the token cannot write to them.
 `GET /health` with `Host: github-agent-broker` is answered by the broker
 itself (200 when the key is readable) for the resolver's check.
-Neither the key, the JWT nor a token is ever logged or answered.
+Neither the key, the JWT nor a token is ever logged or answered. Every token is
+minted with explicit permissions: an agents' token never carries the
+organisation's self-hosted runner write, the runner wall's administration.
+With a `pcPool` configuration, one more socket, `pc-pool`, serves the PC
+registrar alone (`Pool`): the PC's runner registrations, minted here so the PC
+holds no GitHub credential.
 
     github-agent-broker CONFIG.json            sockets from systemd (LISTEN_FDS)
     github-agent-broker CONFIG.json OWNER=PATH ...   binds the sockets itself (tests)
@@ -48,8 +53,10 @@ import calendar
 import http.client
 import json
 import os
+import pwd
 import re
 import socket
+import struct
 import sys
 import threading
 import time
@@ -120,6 +127,11 @@ MUTATIONS = {
     "removeAssigneesFromAssignable", "addReaction", "removeReaction", "minimizeComment", "unminimizeComment",
 }
 EMERGENCY_MUTATIONS = {"mergePullRequest", "markPullRequestReadyForReview", "enablePullRequestAutoMerge", "enqueuePullRequest"}
+# The installation permission that manages the organisation's self-hosted runners and runner groups: the runner wall's
+# administration. Only the PC registrar's token (`Pool`) carries its write; an agents' token reads at most.
+RUNNERS = "organization_self_hosted_runners"
+# The PC registrar's socket name (see `Pool`); never an account's.
+POOL_SOCKET = "pc-pool"
 
 
 class _Refuse(urllib.request.HTTPRedirectHandler):
@@ -164,8 +176,11 @@ class Broker:
         self.graphql_wait = config.get("graphqlWait", 30)
         self.now = now
         self.lock = threading.Lock()
-        self.installations: dict[str, int] = {}
-        self.tokens: dict[str, tuple[str, int]] = {}
+        # Account -> (installation ID, the permissions GitHub lists the installation holding).
+        self.installations: dict[str, tuple[int, dict]] = {}
+        # (account, scope) -> (token, expiry): `agents` for the agents' sockets, `pool` for the PC registrar's.
+        self.tokens: dict[tuple[str, str], tuple[str, int]] = {}
+        self.pool = Pool(self, config["pcPool"]) if config.get("pcPool") else None
 
     def jwt(self) -> str:
         # Read at each mint: a rotated key is used without a restart.
@@ -201,34 +216,50 @@ class Broker:
         except (urllib.error.URLError, OSError) as error:
             raise BrokerError(f"GitHub unreachable for {method} {path}: {type(error).__name__}") from None
 
-    def _installation(self, owner: str) -> int:
+    def _installation(self, owner: str) -> tuple[int, dict]:
         if owner not in self.installations:
             # The App's own requests (JWT) do not spend an installation's quota.
             for installation in self._app_call("GET", "/app/installations?per_page=100"):
+                permissions = installation.get("permissions")
                 # Account names are case-insensitive; the sockets use lower case.
-                self.installations[installation["account"]["login"].lower()] = int(installation["id"])
+                self.installations[installation["account"]["login"].lower()] = (
+                    int(installation["id"]), permissions if isinstance(permissions, dict) else {})
             if owner not in self.installations:
                 raise BrokerError(f"the App is not installed on {owner}")
         return self.installations[owner]
 
-    def token(self, owner: str) -> tuple[str, int]:
-        """(token, expiry as epoch seconds) for `owner`."""
+    def token(self, owner: str, scope: str = "agents") -> tuple[str, int]:
+        """(token, expiry as epoch seconds) for `owner`. Each token is minted with explicit permissions: an agents' one
+        never carries the organisation's self-hosted runner write (read at most), which only the PC registrar's `pool`
+        token carries, alone and with no repository."""
         with self.lock:
-            cached = self.tokens.get(owner)
+            cached = self.tokens.get((owner, scope))
             if cached and cached[1] - self.now() > REFRESH_BEFORE:
                 return cached
-            # Bound to the allowed repositories: the installation may reach more.
-            minted = self._app_call("POST", f"/app/installations/{self._installation(owner)}/access_tokens", {"repositories": sorted(self.repositories[owner])})
+            installation, granted = self._installation(owner)
+            if scope == "pool":
+                permissions = {RUNNERS: "write"}
+            else:
+                permissions = {name: level for name, level in granted.items() if name != RUNNERS}
+                if RUNNERS in granted:
+                    permissions[RUNNERS] = "read"
+                if not permissions:
+                    raise BrokerError(f"GitHub listed no permission for the installation on {owner}")
+            # Bound to the allowed repositories: the installation may reach more (the pool's token reads their metadata
+            # at most: it holds no repository permission).
+            body = {"repositories": sorted(self.repositories[owner]), "permissions": permissions}
+            minted = self._app_call("POST", f"/app/installations/{installation}/access_tokens", body)
             expires = calendar.timegm(time.strptime(minted["expires_at"], "%Y-%m-%dT%H:%M:%SZ"))
-            self.tokens[owner] = (minted["token"], expires)
-            # The repositories this token reaches, as GitHub lists them on the mint (by ID, for its /repositories/ID
-            # pagination links): only allowed names, replaced at each mint so a renamed or moved one does not linger.
-            self.repository_ids[owner] = {
-                int(entry["id"]): entry["name"].lower()
-                for entry in minted.get("repositories", [])
-                if isinstance(entry, dict) and str(entry.get("name", "")).lower() in self.repositories[owner]
-            }
-            print(f"minted a token for {owner}, expiring {minted['expires_at']}", flush=True)
+            self.tokens[(owner, scope)] = (minted["token"], expires)
+            if scope == "agents":
+                # The repositories this token reaches, as GitHub lists them on the mint (by ID, for its /repositories/ID
+                # pagination links): only allowed names, replaced at each mint so a renamed or moved one does not linger.
+                self.repository_ids[owner] = {
+                    int(entry["id"]): entry["name"].lower()
+                    for entry in minted.get("repositories", [])
+                    if isinstance(entry, dict) and str(entry.get("name", "")).lower() in self.repositories[owner]
+                }
+            print(f"minted a{' PC registrar' if scope == 'pool' else ''} token for {owner}, expiring {minted['expires_at']}", flush=True)
             return minted["token"], expires
 
 
@@ -374,9 +405,9 @@ class Broker:
             return resource
         return None
 
-    def send(self, owner: str, method: str, host: str, target: str, headers: dict, body: bytes):
-        """The request upstream with the installation's token: (response, connection)."""
-        token, _ = self.token(owner)
+    def send(self, owner: str, method: str, host: str, target: str, headers: dict, body: bytes, scope: str = "agents"):
+        """The request upstream with the installation's token of `scope`: (response, connection)."""
+        token, _ = self.token(owner, scope)
         return self._open(self.upstreams[host], method, target, {**headers, "Authorization": f"token {token}"}, body)
 
     def _open(self, base: str, method: str, target: str, headers: dict, body: bytes):
@@ -396,6 +427,154 @@ class Broker:
             return None
         target = url.path + (f"?{url.query}" if url.query else "")
         return self._open(f"{url.scheme}://{url.netloc}", "GET", target, {}, b"")
+
+
+class Pool:
+    """The PC registrar's four operations on the `pc-pool` socket, which only the registrar's account reaches (systemd
+    makes it its own, 0600, and the broker checks the caller's UID itself). The PC holds no GitHub credential: dev-01's
+    forced SSH command (wsl-pc-registrar) turns its verbs into these requests, and the broker does the rest with a
+    token that carries the organisation's self-hosted runner write and nothing else:
+      - POST /mint {"name": NAME}: a JIT configuration of a runner named NAME (`wsl-merge-<slot>-<uuid>`) in the PC's
+        group with the PC's labels, both from this configuration, only once GitHub has just shown that group still
+        confined as the runner wall needs (`confined`); the answer is the runner's ID and its configuration, nothing else;
+      - GET /runners[?name=NAME]: the group's runners, read whole (every page, or refused), optionally one name's;
+      - DELETE /runners/ID and PUT /runners/ID/drain: only a runner that group's inventory lists under a PC name; any
+        other ID is answered 404, untouched.
+    At most `requestsPerHour` requests an hour. Calls are kept like an emergency's (served past the quota floors): a
+    release's proof needs the PC's shards. Nothing logged names a body, a JIT configuration or a token."""
+
+    NAME = r"wsl-merge-[1-4]-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+    PAGES = 10
+
+    def __init__(self, broker: "Broker", config: dict):
+        self.broker = broker
+        self.owner = config["owner"].lower()
+        self.group = int(config["group"])
+        self.repository_id = int(config["repositoryId"])
+        self.workflow = config["workflow"]
+        self.labels = list(config["labels"])
+        # The registrar's account, as the system knows it now: its UID is not fixed.
+        self.caller = pwd.getpwnam(config["callerUser"]).pw_uid
+        self.per_hour = int(config["requestsPerHour"])
+        self.recent: list[float] = []
+        self.recent_lock = threading.Lock()
+        if self.group <= 1:
+            raise SystemExit("github-agent-broker: the PC pool needs its own runner group (not the default one)")
+
+    def admit(self) -> None:
+        with self.recent_lock:
+            now = self.broker.now()
+            self.recent = [at for at in self.recent if now - at < 3600]
+            if len(self.recent) >= self.per_hour:
+                raise Refused(429, f"the PC registrar made {self.per_hour} requests in the last hour")
+            self.recent.append(now)
+
+    def call(self, method: str, path: str, body: dict | None = None):
+        """(status, parsed answer or None) of one request to GitHub with the pool's token."""
+        cost = self.broker.admit(self.owner, "emergency", "core")
+        data = b"" if body is None else json.dumps(body).encode()
+        headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+        if data:
+            headers |= {"Content-Type": "application/json", "Content-Length": str(len(data))}
+        try:
+            response, connection = self.broker.send(self.owner, method, "api.github.com", path, headers, data, "pool")
+        except (BrokerError, OSError, http.client.HTTPException) as error:
+            self.broker.release(self.owner, "core", cost, False)
+            if isinstance(error, BrokerError):
+                raise
+            raise BrokerError(f"GitHub unreachable for {method} {path.split('?', 1)[0]}") from None
+        try:
+            self.broker.release(self.owner, "core", cost, self.broker.observe(self.owner, response.headers) == "core")
+            raw = response.read()
+        finally:
+            connection.close()
+        try:
+            return response.status, json.loads(raw) if raw else None
+        except ValueError:
+            return response.status, None
+
+    def read(self, path: str):
+        status, answer = self.call("GET", path)
+        if status != 200 or not isinstance(answer, dict):
+            raise BrokerError(f"GitHub answered {status} to GET {path.split('?', 1)[0]}")
+        return answer
+
+    def inventory(self) -> list[dict]:
+        """The group's runners, every page of them, or BrokerError."""
+        runners: list[dict] = []
+        for page in range(1, self.PAGES + 1):
+            answer = self.read(f"/orgs/{self.owner}/actions/runner-groups/{self.group}/runners?per_page=100&page={page}")
+            listed, total = answer.get("runners"), answer.get("total_count")
+            if not isinstance(listed, list) or type(total) is not int or not all(isinstance(entry, dict) for entry in listed):
+                raise BrokerError("the group's runner inventory is malformed")
+            runners += listed
+            if len(runners) >= total or not listed:
+                if len(runners) != total:
+                    raise BrokerError("the group's runner inventory changed while it was read")
+                return runners
+        raise BrokerError("the group's runner inventory exceeds its page limit")
+
+    def confined(self) -> bool:
+        """Whether GitHub shows the group, now, as the runner wall needs it: not the default group, its workflow access
+        restricted to exactly the pool workflow at main, open to myParcelle alone and to no public repository."""
+        group = self.read(f"/orgs/{self.owner}/actions/runner-groups/{self.group}")
+        repositories = self.read(f"/orgs/{self.owner}/actions/runner-groups/{self.group}/repositories?per_page=100")
+        listed = repositories.get("repositories")
+        return (
+            group.get("id") == self.group and group.get("default") is False and group.get("visibility") == "selected"
+            and group.get("allows_public_repositories") is False and group.get("restricted_to_workflows") is True
+            and group.get("selected_workflows") == [self.workflow]
+            and repositories.get("total_count") == 1 and isinstance(listed, list) and len(listed) == 1
+            and isinstance(listed[0], dict) and listed[0].get("id") == self.repository_id
+        )
+
+    def member(self, runner_id: int) -> dict | None:
+        """The group's runner with this ID under a PC name, from the group's own inventory; None otherwise."""
+        return next((entry for entry in self.inventory()
+                     if entry.get("id") == runner_id and re.fullmatch(self.NAME, str(entry.get("name", "")))), None)
+
+    def handle(self, method: str, target: str, body: bytes) -> tuple[int, dict]:
+        """(status, answer) of one registrar request. Raises Refused or BrokerError."""
+        path, _, query = target.partition("?")
+        self.admit()
+        if method == "POST" and path == "/mint" and not query:
+            try:
+                request = json.loads(body)
+            except ValueError:
+                raise Refused(400, "the mint request is not JSON") from None
+            if not isinstance(request, dict) or set(request) != {"name"} or not re.fullmatch(self.NAME, str(request["name"])):
+                raise Refused(400, "a mint names exactly one PC runner name and nothing else")
+            if not self.confined():
+                raise Refused(409, f"GitHub does not show group {self.group} confined to the pool workflow; no registration")
+            status, answer = self.call("POST", f"/orgs/{self.owner}/actions/runners/generate-jitconfig", {
+                "name": request["name"], "runner_group_id": self.group, "labels": self.labels, "work_folder": "_work"})
+            runner = (answer or {}).get("runner") if isinstance(answer, dict) else None
+            config = answer.get("encoded_jit_config") if isinstance(answer, dict) else None
+            if status != 201 or not isinstance(runner, dict) or type(runner.get("id")) is not int or not isinstance(config, str):
+                raise BrokerError(f"GitHub answered {status} to the JIT registration")
+            print(f"pc-pool: registered {request['name']} as runner {runner['id']}", flush=True)
+            return 201, {"runner": {"id": runner["id"]}, "encoded_jit_config": config}
+        if method == "GET" and path == "/runners":
+            wanted = urllib.parse.parse_qs(query, keep_blank_values=True)
+            if set(wanted) - {"name"} or len(wanted.get("name", [])) > 1 or not all(re.fullmatch(self.NAME, n) for n in wanted.get("name", [])):
+                raise Refused(400, "the runner list takes at most one PC runner name")
+            runners = [
+                {key: entry.get(key) for key in ("id", "name", "status", "busy", "labels")}
+                for entry in self.inventory() if not wanted or entry.get("name") == wanted["name"][0]
+            ]
+            return 200, {"total_count": len(runners), "runners": runners}
+        found = re.fullmatch(r"/runners/([1-9][0-9]{0,15})(/drain)?", path)
+        if found and not query and ((method == "DELETE" and not found[2]) or (method == "PUT" and found[2])):
+            runner_id = int(found[1])
+            if self.member(runner_id) is None:
+                return 404, {"message": "no PC runner with this ID in the pool's group"}
+            if method == "DELETE":
+                status, _ = self.call("DELETE", f"/orgs/{self.owner}/actions/runners/{runner_id}")
+            else:
+                status, _ = self.call("PUT", f"/orgs/{self.owner}/actions/runners/{runner_id}/labels", {"labels": ["wsl-ci-draining"]})
+            print(f"pc-pool: {'deleted' if method == 'DELETE' else 'drained'} runner {runner_id}: HTTP {status}", flush=True)
+            return status, {"status": status}
+        raise Refused(403, f"{method} {path} is not a PC registrar operation")
 
 
 def mutations(body: bytes):
@@ -526,6 +705,23 @@ class Handler(BaseHTTPRequestHandler):
                 raise Refused(400, "malformed chunked request body (trailer)")
         raise Refused(400, "more than 64 trailers in a chunked request body")
 
+    def _pool(self, pool: "Pool", body: bytes) -> None:
+        """A PC registrar request (see `Pool`), from the registrar's UID alone, whatever the socket's mode says."""
+        uid = struct.unpack("3i", self.request.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))[1]
+        try:
+            if uid != pool.caller:
+                raise Refused(403, f"UID {uid} is not the PC registrar's")
+            status, answer = pool.handle(self.command, self.path, body)
+        except Refused as refused:
+            self._refuse(refused)
+            return
+        except (BrokerError, OSError, http.client.HTTPException) as error:
+            reason = str(error) if isinstance(error, BrokerError) else f"GitHub unreachable: {type(error).__name__}"
+            print(f"{POOL_SOCKET}: {reason}", file=sys.stderr, flush=True)
+            self._send(502, json.dumps({"message": f"github-agent-broker: {reason}"}) + "\n")
+            return
+        self._send(status, json.dumps(answer) + "\n")
+
     def _proxy(self) -> None:
         broker, owner = self.server.broker, self.server.owner
         self.close_connection = True
@@ -533,6 +729,9 @@ class Handler(BaseHTTPRequestHandler):
             body = self._body()
         except Refused as refused:
             self._refuse(refused)
+            return
+        if owner == POOL_SOCKET:
+            self._pool(broker.pool, body)
             return
         host = (self.headers.get("Host") or "").split(":", 1)[0].lower()
         if host == PLACEHOLDER and self.path == "/health" and self.command == "GET":
@@ -608,7 +807,7 @@ def main() -> None:
         config = json.load(handle)
     broker = Broker(config)
     sockets = listeners(sys.argv[2:])
-    unknown = set(sockets) - set(config["owners"])
+    unknown = set(sockets) - set(config["owners"]) - ({POOL_SOCKET} if broker.pool else set())
     if unknown:
         raise SystemExit(f"github-agent-broker: sockets for unconfigured accounts: {sorted(unknown)}")
     servers = [Server(listener, broker, owner) for owner, listener in sockets.items()]

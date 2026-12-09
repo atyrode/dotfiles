@@ -257,13 +257,32 @@ placed for root only.
 The CI hosts (`ci-01`, `ci-02`) do not receive the operator's Git identity,
 archive or broker secrets, or an overlay key. Each has its own osquery
 enrollment secret and shares the [operator alerts](#operator-alerts)
-credential with `dev-01`. Each CI host and the optional WSL burst pool have a separate
-`myparcelle-ci-github-token`: a fine-grained GitHub token with
-access only to `tyrode-dev/myParcelle` and repository Administration: write,
-used to mint single-use runner registrations. It is prompted per machine and placed
-root-only at activation. Generate or rotate just this var with
+credential with `dev-01`. Each CI host has its own
+`myparcelle-ci-github-token`, used to mint single-use runner registrations: a
+fine-grained token with access only to `tyrode-dev/myParcelle` and repository
+Administration: write, prompted per machine and placed root-only at
+activation. Generate or rotate just this var with
 `clan vars generate <host> --generator myparcelle-ci-github-token` (add
 `--regenerate` for rotation), publish the encrypted output, then apply.
+
+The optional WSL burst pool (the PC) holds no GitHub credential. Its runners
+sit in tyrode-dev's organisation runner group of
+[`myparcelle-ci-pc-pool.json`](../modules/nixos/myparcelle-ci-pc-pool.json),
+which GitHub opens to myParcelle's `pc-pool.yml` at `refs/heads/main` alone.
+dev-01 registers them through the [agents' GitHub App](#agents-github-app)
+broker's `pc-pool` socket, which only the `wsl-pc-registrar` account reaches:
+the PC's registrar UID logs in there over fleet WireGuard with the generated
+var `myparcelle-ci-pc-registrar` (an SSH key, placed for that UID alone; its
+public half is published with the vars) for one forced command. Before each
+registration the broker reads the group back from GitHub and registers nothing
+unless it still holds exactly that workflow, myParcelle alone and no public
+repository; it picks the group and the labels itself, and deletes or drains
+only a runner that group lists under a PC name. Only its token carries the
+organisation's Self-hosted runners write; an agents' token reads at most.
+dev-01's autoscaler fails while any PC runner is still registered at the
+repository. Rotate the key with
+`clan vars generate wsl --generator myparcelle-ci-pc-registrar --regenerate`,
+publish it, then apply dev-01 before WSL.
 
 The [private Tern workspace](tern-workspace.md#first-provision) has separate
 per-machine WireGuard keys and a dev-01-only DNS-01 credential. Windows and
@@ -375,7 +394,7 @@ runs until the App's Client ID is set
 What stays on the operator's account, because an App cannot do it: approving
 production deployments (an environment's required reviewer is a person),
 repository and organization administration (webhooks, rulesets, environments,
-secrets, runner registration), approving a pull request the App opened, and
+secrets, ci-01's runner registration), approving a pull request the App opened, and
 user endpoints (`/user`, notifications, `@me`). Do those from your own shell
 or the browser: there `gh` is the real one with your login, and agents never
 reach it through the App.
@@ -388,7 +407,9 @@ One-time setup, in order:
    permissions: Actions, Contents, Issues, Pull requests and Workflows
    **Read and write**; Checks, Commit statuses, Deployments, Environments and
    Variables **Read-only**; Metadata is implied; everything else **No
-   access**. Organization permissions: Projects **Read-only**.
+   access**. Organization permissions: Projects **Read-only**; Self-hosted
+   runners **Read and write** (the PC registrar's alone: an agents' token is minted
+   with it lowered to read).
 2. Note the **Client ID** (public) for `atyrode.githubAgentBroker.clientId`,
    and **Generate a private key** once.
 3. **Install App** on `tyrode-dev` with only the repositories agents work on.

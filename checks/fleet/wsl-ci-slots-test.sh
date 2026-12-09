@@ -63,7 +63,7 @@ runtime=$root/run
 storage=$root/bin/storage
 hold=$store_dir/operator-hold
 probe=$root/probe
-token_file=$root/token
+registrar_key=$root/registrar-key
 engine_uid=941 subid_start=265536 subid_end=331071 core_pattern=none
 # Tiny synthetic extents; only the real rehearsal reserves GiBs.
 control_kib=64 slot_kib=1024 reserve_kib=1024 gib_kib=1048576
@@ -135,7 +135,7 @@ run() {
   mkdir -p "$root/fake"
   cp "$root/outer.map" "$root/nested.map" "$root/fake/"
   env "$@" FAKE_STATE="$root/fake" FAKE_FAIL_AT="$at" PATH="$root/bin:$PATH" \
-    bash -euo pipefail -c "$(declare -f harness); $(declare -p prefix store_dir state runtime storage images_root store hold probe token_file \
+    bash -euo pipefail -c "$(declare -f harness); $(declare -p prefix store_dir state runtime storage images_root store hold probe registrar_key \
       engine_uid subid_start subid_end core_pattern control_kib slot_kib reserve_kib gib_kib runner_image dind_image hold_lib slots_lib fake); harness $binding $slots" \
     >"$root/out" 2>&1 || status=$?
   printf '%s\n' "$status"
@@ -179,7 +179,7 @@ echo 'PASS: insufficient headroom after loading the runner blocks attestation be
 # shellcheck disable=SC2329 # The sourced controller invokes these test seams.
 check_admission() {
   local PATH=$PATH store_dir runtime state store hold
-  local activation_inhibit activation_lease apply_marker token_file guest_free native_free provisioned_slots
+  local activation_inhibit activation_lease apply_marker registrar_key guest_free native_free provisioned_slots
   local storage=$storage loop_inventory simulate_tail=no gib_kib=1024
   # shellcheck disable=SC2034 # Read by the sourced controller.
   local max_slots=3
@@ -203,7 +203,7 @@ check_admission() {
   source <(awk '/^(fail|prepare_store|store_capacity|capacity_reserve_kib|capacity_slots|check_disk_reserve|verify_disk_reserve|control_lock|exclude_activation|cut_seq|slot_lock|slot_unlock|control_unlock|hold_lock|hold_unlock|start_cancelled|fingerprint_hash|fingerprint_changes|verification_refused|check_verification|attest_finish)\(\) \{/,/^}/;/^turn_on\(\) \(/,/^\)/' "$control")
   store_dir=$root/admission/store runtime=$root/admission/run
   state=$store_dir/control store=$store_dir/jobs.img hold=$store_dir/operator-hold
-  activation_inhibit=$runtime/inhibit activation_lease=$runtime/lease token_file=$runtime/token
+  activation_inhibit=$runtime/inhibit activation_lease=$runtime/lease registrar_key=$runtime/registrar-key
   # shellcheck disable=SC2034 # Read by the dynamically sourced turn_on.
   apply_marker=$runtime/apply-restore
   mkdir -p "$state" "$runtime"
@@ -211,7 +211,7 @@ check_admission() {
   cp "$FAKE_ORIGIN" "$store_dir/template.img"
   fallocate -l "$(((control_kib + 3 * slot_kib) * 1024))" "$store"
   : >"$activation_lease"
-  echo fixture >"$token_file"
+  echo fixture >"$registrar_key"
   # shellcheck disable=SC2034 # Read by the sourced controller.
   WSL_CI_PREVIOUS_DISK_GIB=16 WSL_CI_LEGACY_SINGLE_DISK_GIB=13
   df() {

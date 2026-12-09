@@ -47,17 +47,16 @@ source "$hold_lib"
 sync() { :; }
 # The functions under test, taken from the controller itself.
 # shellcheck disable=SC1090
-source <(sed -n '/^request() {/,/^}/p;/^find_registration() {/,/^}/p;/^forget() {/,/^}/p;/^hold_lock() {/,/^}/p;/^hold_unlock() {/,/^}/p;/^publish_hold() {/,/^}/p;/^release_hold_if_unchanged() {/,/^}/p;/^egress_policy() {/,/^}/p;/^cut_seq() {/,/^}/p;/^epoch() {/,/^}/p;/^cut_pool() {/,/^}/p;/^lift_cut() {/,/^}/p;/^cut_locked() {/,/^}/p;/^cut_pool_if_owned() {/,/^}/p;/^attest_idle() {/,/^}/p;/^recut_if_idle() {/,/^}/p;/^cut_in_force() {/,/^}/p;/^cut_mismatch_report() {/,/^}/p;/^slot_lock() {/,/^}/p;/^reconcile_registrations() {/,/^}/p' "$control")
+source <(sed -n '/^registrar() {/,/^}/p;/^find_registration() {/,/^}/p;/^forget() {/,/^}/p;/^hold_lock() {/,/^}/p;/^hold_unlock() {/,/^}/p;/^publish_hold() {/,/^}/p;/^release_hold_if_unchanged() {/,/^}/p;/^egress_policy() {/,/^}/p;/^cut_seq() {/,/^}/p;/^epoch() {/,/^}/p;/^cut_pool() {/,/^}/p;/^lift_cut() {/,/^}/p;/^cut_locked() {/,/^}/p;/^cut_pool_if_owned() {/,/^}/p;/^attest_idle() {/,/^}/p;/^recut_if_idle() {/,/^}/p;/^cut_in_force() {/,/^}/p;/^cut_mismatch_report() {/,/^}/p;/^slot_lock() {/,/^}/p;/^reconcile_registrations() {/,/^}/p' "$control")
 # shellcheck disable=SC1090
 source <(sed -n '/^prepare_registration() {/,/^}/p;/^github_capacity() {/,/^}/p' "$control")
-declare -F cut_locked cut_pool_if_owned cut_in_force cut_mismatch_report cut_seq cut_pool lift_cut reconcile_registrations egress_policy request find_registration forget hold_lock hold_unlock publish_hold release_hold_if_unchanged >/dev/null ||
+declare -F cut_locked cut_pool_if_owned cut_in_force cut_mismatch_report cut_seq cut_pool lift_cut reconcile_registrations egress_policy registrar find_registration forget hold_lock hold_unlock publish_hold release_hold_if_unchanged >/dev/null ||
   die 'a function under test was not found in the controller'
 
 # shellcheck disable=SC2034 # Read by the controller functions sourced above.
-token_file=$root/token
-printf 'ghp_testtesttesttesttesttesttesttesttest\n' >"$token_file"
-# shellcheck disable=SC2034 # Read by the sourced controller functions.
-repository=https://example.invalid/runners
+registrar_key=$root/registrar-key
+printf 'fixture-key\n' >"$registrar_key"
+export WSL_CI_REGISTRAR_HOST=fd00::1 WSL_CI_REGISTRAR_KNOWN_HOSTS=$root/known-hosts
 # shellcheck disable=SC2034 # Read by the sourced controller functions.
 runtime=$root/runtime
 state=$root/state
@@ -69,17 +68,23 @@ request_max_time=5
 name=wsl-merge-1-00000000-0000-0000-0000-000000000001
 export FAKE_NAME=$name
 
-# A fake curl: the verb and FAKE_MODE choose what GitHub "answers".
+# A fake ssh to dev-01's PC registrar: the verb and FAKE_MODE choose what it "answers" (exit 28 stands for a request
+# that timed out, after valid JSON or not; 22 for a refusal).
 {
   printf '#!%s\n' "$bash_bin"
   cat <<'EOF'
-cat >/dev/null
-verb=GET
-path=
+verb= argument=
 args=("$@")
 for ((i = 0; i < ${#args[@]}; i++)); do
-  [[ ${args[i]} != -X ]] || { verb=${args[i + 1]}; path=${args[i + 2]}; }
+  [[ ${args[i]} != wsl-pc-registrar@* ]] || { verb=${args[i + 1]:-}; argument=${args[i + 2]:-}; }
 done
+case $verb in
+  find) verb=GET path="?name=$argument" ;;
+  list) verb=GET path='?per_page=100' ;;
+  delete) verb=DELETE ;;
+  drain) verb=PUT ;;
+  *) echo "unexpected registrar verb $verb" >&2; exit 99 ;;
+esac
 case "$verb:$FAKE_MODE" in
   GET:timeout_after_json) echo '{"total_count":0,"runners":[]}'; exit 28 ;;
   GET:http500) exit 22 ;;
@@ -110,8 +115,8 @@ case "$verb:$FAKE_MODE" in
   *) echo "unexpected $verb:$FAKE_MODE" >&2; exit 99 ;;
 esac
 EOF
-} >"$root/bin/curl"
-chmod +x "$root/bin/curl"
+} >"$root/bin/ssh"
+chmod +x "$root/bin/ssh"
 
 record() {
   printf '%s\n' "$name" >"$state/registration-1"
@@ -476,7 +481,7 @@ printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; 
   store=$root/pool-store max_slots=1
   touch "$activation_lease" "$store"
   # shellcheck disable=SC2030,SC2034 # Fixture scope; read by the sourced controller.
-  reserve_kib=100 slot_kib=20 token_file=$root/token
+  reserve_kib=100 slot_kib=20 registrar_key=$root/registrar-key
   # shellcheck disable=SC2329
   flock() {
     if [[ ${publish_grace_on_lock:-0} == 1 && $* == '-n 9' ]]; then
@@ -602,11 +607,11 @@ printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; 
     echo '{"id":7,"busy":true}'
   }
   # shellcheck disable=SC2329
-  request() {
-    if [[ $1 == POST ]]; then
+  registrar() {
+    if [[ $1 == mint ]]; then
       printf 'POST\n' >>"$root/posted"
       printf '%s\n' '{"runner":{"id":7},"encoded_jit_config":"abcd"}'
-    elif [[ $1 == PUT && $2 == /7/labels ]]; then
+    elif [[ $1 == drain && $2 == 7 ]]; then
       echo "${label_status:-200}"
     else
       echo 200

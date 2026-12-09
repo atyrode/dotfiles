@@ -21,6 +21,9 @@ let
         if [[ -n "$GOPLS_STUB_LOG" ]]; then
           command -v gopls > "$GOPLS_STUB_LOG"
         fi
+        if [[ -n "$GH_STUB_LOG" ]]; then
+          command -v gh > "$GH_STUB_LOG"
+        fi
         if [[ -n "$TYPESCRIPT_LSP_STUB_LOG" ]]; then
           command -v typescript-language-server > "$TYPESCRIPT_LSP_STUB_LOG"
         fi
@@ -73,6 +76,7 @@ let
                 type = lib.types.attrsOf lib.types.anything;
                 default = { };
               };
+              xdg.dataHome = lib.mkOption { type = lib.types.str; };
               xdg.stateHome = lib.mkOption { type = lib.types.str; };
               xdg.configHome = lib.mkOption { type = lib.types.str; };
               xdg.cacheHome = lib.mkOption { type = lib.types.str; };
@@ -96,6 +100,10 @@ let
                 type = lib.types.attrsOf lib.types.anything;
                 default = { };
               };
+              programs.gh = lib.mkOption {
+                type = lib.types.attrsOf lib.types.anything;
+                default = { };
+              };
               assertions = lib.mkOption {
                 type = lib.types.listOf lib.types.anything;
                 default = [ ];
@@ -104,6 +112,7 @@ let
 
             config = {
               xdg.configHome = "/tmp/check-agent-auth-broker/xdg-config";
+              xdg.dataHome = "/tmp/check-agent-auth-broker/xdg-data";
               xdg.stateHome = "/tmp/check-agent-auth-broker/xdg-state";
               xdg.cacheHome = "/tmp/check-agent-auth-broker/xdg-cache";
               services.ollama.enable = false;

@@ -45,47 +45,13 @@ let
   windows6 = "fe80::2";
   storeDir = "/var/lib/myparcelle-ci-wsl";
   gib = 1024 * 1024 * 1024;
-  slotBytes = 16 * gib;
+  storageBudget = import ../../modules/nixos/myparcelle-ci-wsl-storage-budget.nix;
+  slotBytes = storageBudget.slotGiB * gib;
   controlBytes = 64 * 1024 * 1024;
   engineUid = 941;
   fetchUid = 942;
   registrarUid = 943;
   logDir = "/var/log/wsl-ci-rehearsal";
-
-  # Mirrors the clan option surface the module reads and writes.
-  clanVarsStub =
-    { lib, ... }:
-    {
-      options.clan.core.vars.generators = lib.mkOption {
-        default = { };
-        type = lib.types.attrsOf (
-          lib.types.submodule (
-            { name, ... }:
-            let
-              generator = name;
-            in
-            {
-              freeformType = lib.types.attrsOf lib.types.anything;
-              options.files = lib.mkOption {
-                default = { };
-                type = lib.types.attrsOf (
-                  lib.types.submodule (
-                    { name, ... }:
-                    {
-                      freeformType = lib.types.attrsOf lib.types.anything;
-                      options.path = lib.mkOption {
-                        type = lib.types.str;
-                        default = "/run/secrets/vars/${generator}/${name}";
-                      };
-                    }
-                  )
-                );
-              };
-            }
-          )
-        );
-      };
-    };
 
   wslinfo = pkgs.writeShellScript "wslinfo-rehearsal" ''
     [[ $# == 1 && $1 == --networking-mode ]] || exit 64
@@ -227,7 +193,7 @@ pkgs.testers.runNixOSTest {
       {
         imports = [
           ../../modules/nixos/myparcelle-ci-wsl.nix
-          clanVarsStub
+          ./wsl-ci-clan-stub.nix
         ];
         # Three slots must fit a 3.5 GiB VM: (MemTotal - reserve) / max >= 3.
         services.myparcelle-ci-wsl = {
@@ -258,11 +224,11 @@ pkgs.testers.runNixOSTest {
           # dev-01's earlyoom kills the largest process; hand freed guest
           # pages back so qemu's RSS tracks the guest's real use.
           qemu.options = [ "-device virtio-balloon-pci,free-page-reporting=on" ];
-          # The fixed store needs 15 GiB native reserve plus three 16 GiB
-          # slices free. Sparse qcow2; discard returns released slots.
+          # Three COW extents, a sealed origin and its replacement, plus
+          # 15 GiB reserve and 19 GiB for archives. Only written blocks cost host space.
           emptyDiskImages = [
             {
-              size = 72 * 1024;
+              size = (5 * storageBudget.slotGiB + 15 + 19) * 1024;
               driveConfig.driveExtraOpts = {
                 discard = "unmap";
                 detect-zeroes = "unmap";
@@ -293,6 +259,7 @@ pkgs.testers.runNixOSTest {
         boot.kernelModules = [
           "tun"
           "loop"
+          "dm_snapshot"
           "overlay"
           "veth"
           "bridge"
@@ -411,7 +378,7 @@ pkgs.testers.runNixOSTest {
       LOG_DIR = "${logDir}"
       STORE = "${storeDir}"
       RESULT = f"{STORE}/attest-result"
-      REQUEST = f"{STORE}/attest-request"
+      REQUEST = f"{STORE}/attest-pending"
       ENGINE_UID = ${toString engineUid}
       FETCH_UID = ${toString fetchUid}
       REG_UID = ${toString registrarUid}
@@ -421,7 +388,7 @@ pkgs.testers.runNixOSTest {
       SCENARIOS = os.environ.get("REHEARSAL_SCENARIOS", "cold,warm,fetch-retry,slot2-fault,auto,autofail,bandwidth,no-interop").split(",")
       # Beyond this a run is reported by its per-phase timings, not awaited.
       RUN_TIMEOUT = int(os.environ.get("REHEARSAL_RUN_TIMEOUT", str(3 * 3600)))
-      OK = "OK: three WSL slots attested; burst remains OFF."
+      OK = "OK: 3 WSL slots attested; burst remains OFF."
       WAITING = "attest: WAITING: no Windows session/WSL interop; will retry at next Windows logon"
       OFF = "WSL burst off: 0 active slots; operator hold=no; configured slots=0"
       ON3 = "WSL burst on: 3 active slots; operator hold=no; configured slots=3"
@@ -498,11 +465,15 @@ pkgs.testers.runNixOSTest {
           return [(rows[i + 1][0] - rows[i][0], rows[i + 1][1]) for i in range(len(rows) - 1)], rows
 
 
-      def start_attestation(name):
+      def start_attestation(name, shell=None):
           """Launch the installed attestation as alex, on a pty, logging to LOG_DIR/<name>.log."""
           log = f"{LOG_DIR}/{name}.log"
           wsl.succeed(f"rm -f {log} {log}.status")
-          inner = "script -qec 'sudo ci-burst attest --release-hold' /dev/null"
+          command = ["sudo"]
+          if shell is not None:
+              command.append(f"SHELL={shell}")
+          command.extend(["ci-burst", "attest", "--release-hold"])
+          inner = f"script -qec {shlex.quote(shlex.join(command))} /dev/null"
           # Only this namespace sees the WSL release string; /proc is made
           # private first so the bind never propagates to the host, while
           # every other mount stays shared with it.
@@ -524,7 +495,7 @@ pkgs.testers.runNixOSTest {
           for command in (
               "systemctl list-units 'myparcelle-ci-wsl*' --all --no-pager",
               "ps -eo pid,ppid,stat,etime,wchan:32,args --forest | grep -v ' \\[' | tail -n 120",
-              "losetup -l; findmnt -R /var/lib/myparcelle-ci-wsl; df -h",
+              "losetup -l; ${pkgs.lvm2.bin}/bin/dmsetup status; findmnt -R /var/lib/myparcelle-ci-wsl; df -h",
               "journalctl -b --no-pager -n 400 -u 'myparcelle-ci-wsl*'",
               "dmesg | grep -v drop_caches | tail -n 60",
           ):
@@ -582,9 +553,9 @@ pkgs.testers.runNixOSTest {
           return follow(name, lambda: log, finished, timeout, release_slots)
 
 
-      def attest(name, expect_ok=True):
+      def attest(name, expect_ok=True, *, shell=None):
           started = time.monotonic()
-          start_attestation(name)
+          start_attestation(name, shell=shell)
           status, log = wait_attestation(name)
           wall = time.monotonic() - started
           print_timings(log)
@@ -593,6 +564,16 @@ pkgs.testers.runNixOSTest {
           results[name] = {"status": status, "wall": wall, "log": log}
           if expect_ok:
               assert status == 0 and OK in log, f"{name}: attestation did not pass (exit {status})"
+              # Each unproven slot must time the real stop -> new engine and
+              # DinD-ready path, then pass the work-volume sentinel check.
+              resumed = {int(n) for n in re.findall(r"RESUME: slot (\d+) already passed", log)}
+              slots = sorted({1, 2, 3} - resumed)
+              samples = re.findall(r"METRIC: slot (\d+) recycle_seconds=(\d+)\s*$", log, re.MULTILINE)
+              passes = re.findall(r"PASS: slot (\d+) fresh restart has no prior worker data\s*$", log, re.MULTILINE)
+              assert [int(n) for n, _ in samples] == slots == list(map(int, passes)), (name, slots, samples, passes)
+              direct = re.findall(r"HOST: slot (\d+) loop direct I/O origin=1 cow=1", log)
+              assert sorted(map(int, direct)) == slots, f"{name}: expected direct I/O for both loops in {slots}"
+              print(f"RECYCLE [{name}] stop to DinD ready (seconds): {dict(samples)}")
           return status, log
 
 
@@ -672,22 +653,59 @@ pkgs.testers.runNixOSTest {
 
 
       def scenario_cold():
-          attest("cold")
+          _, log = attest("cold")
+          assert log.count("TEMPLATE: sealed verified images") == 1, "cold: expected one sealed origin for three slots"
+          observed["origin"] = wsl.succeed(f"stat -c '%d:%i' {STORE}/template.img").strip()
 
 
       def scenario_warm():
-          attest("warm")
+          _, log = attest("warm")
+          if "origin" in observed:
+              assert "TEMPLATE: sealed verified images" not in log
+              assert wsl.succeed(f"stat -c '%d:%i' {STORE}/template.img").strip() == observed["origin"]
 
       def scenario_held():
           # The operator's starting state: attested before, then
           # `ci-burst off --hold` on the console, then attest --release-hold.
+          # An inactive slice unit will not run ExecStopPost again. Keep
+          # both its mount and the builder mount busy until each off retry.
+          prefix = "myparcelle-ci-wsl"
+          wsl.succeed(f"""set -eu
+              storage=$(systemctl show -p ExecStart --value {prefix}-store.service | grep -o 'path=[^ ;]*' | head -n 1 | cut -d = -f 2)
+              "$storage" start 1
+              test "$(systemctl show -p ActiveState --value {prefix}-slice@1.service)" = inactive
+              ${pkgs.lvm2.bin}/bin/dmsetup info {prefix}-snapshot-1
+              "$storage" start template
+              systemd-run --collect --unit=wsl-rehearsal-hold-slot --service-type=exec -p WorkingDirectory=/var/lib/{prefix}-engine-1 ${pkgs.coreutils}/bin/sleep infinity
+              systemd-run --collect --unit=wsl-rehearsal-hold-stage --service-type=exec -p WorkingDirectory={STORE}/engine-template ${pkgs.coreutils}/bin/sleep infinity
+              losetup --find --show --read-only --loop-ref rehearsal-diagnostic --offset ${toString controlBytes} --sizelimit ${toString slotBytes} {STORE}/jobs.img >/run/rehearsal-diagnostic-loop
+              rm {STORE}/template.next
+              test ! -e {STORE}/template.next
+              for tag in {prefix}-1-origin {prefix}-1-cow {prefix}-template-stage; do
+                  losetup --list --raw --noheadings --output REF | grep -Fx "$tag"
+              done""")
+          for holder, mount in (("slot", f"/var/lib/{prefix}-engine-1"), ("stage", f"{STORE}/engine-template")):
+              wsl.fail("ci-burst off")
+              wsl.succeed(f"test -e {STORE}/control/draining && test -e /run/atyrode-wsl-ci-enabled && mountpoint -q {mount}")
+              wsl.succeed(f"systemctl stop wsl-rehearsal-hold-{holder}")
           wsl.succeed(
               "runuser -l alex -c \"script -qec 'sudo ci-burst off --hold' /dev/null\" | tee /dev/stderr"
               " | grep -F 'Operator hold set'"
           )
+          wsl.fail(f"${pkgs.lvm2.bin}/bin/dmsetup info {prefix}-snapshot-1")
+          refs = wsl.succeed("losetup --list --raw --noheadings --output REF").splitlines()
+          assert not {f"{prefix}-1-origin", f"{prefix}-1-cow", f"{prefix}-template-stage"}.intersection(refs), refs
+          assert "rehearsal-diagnostic" in refs, "off detached a separately tagged read-only diagnostic loop"
+          wsl.succeed("losetup --detach \"$(cat /run/rehearsal-diagnostic-loop)\"")
+          print("PASS: retries recovered both busy mounts after their holders exited; an unrelated loop on the job extent was untouched")
           wsl.succeed("ci-burst status | grep -F 'operator hold=yes'")
-          _, log = attest("held")
+          # A console sudo can leave a SHELL that pkexec rejects before the
+          # headless drain probe reaches the control script.
+          _, log = attest("held", shell="/wsl-ci-rehearsal/not-a-login-shell")
           assert "Operator hold released" in log, "held: the operator's hold was not released"
+          if "origin" in observed:
+              assert "TEMPLATE: sealed verified images" not in log
+              assert wsl.succeed(f"stat -c '%d:%i' {STORE}/template.img").strip() == observed["origin"]
           wsl.succeed("ci-burst status | grep -F 'operator hold=no'")
 
 
@@ -706,7 +724,7 @@ pkgs.testers.runNixOSTest {
           name = "slot2-fault"
           started = time.monotonic()
           start_attestation(name)
-          block_443_between(name, "PASS: slot 1 fresh restart", "FAIL: slot 2|PASS: slot 2 runner", 3600)
+          block_443_between(name, "PHASE: slot 1 crash suppression", "FAIL: slot 2|PASS: slot 2 runner", 3600)
           status, log = wait_attestation(name)
           results[name] = {"status": status, "wall": time.monotonic() - started}
           print_timings(log)
@@ -870,7 +888,7 @@ pkgs.testers.runNixOSTest {
           wsl.succeed("script -qec 'ci-burst off --hold' /dev/null")
           before = wsl.succeed(f"cat {hold}").strip()
           wsl.fail(f"test -e {STORE}/apply-restore")
-          line, log = auto("auto-first-held", apply_wsl, r"attest: PASS at \S+ for /nix/store/\S+; operator hold from before the apply is kept; pool stays off")
+          line, log = auto("auto-first-held", apply_wsl, r"attest: PASS at \S+ for /nix/store/\S+; 3 WSL slots attested; operator hold from before the apply is kept; pool stays off")
           assert "Operator hold released" not in log
           wsl.fail(f"test -e {REQUEST}")
           out, err = status_lines("alex")
@@ -895,12 +913,12 @@ pkgs.testers.runNixOSTest {
           assert status_lines()[0] == ON3
           wsl.succeed("ip -4 rule add priority 31000 fwmark 0x2a lookup main")
           wsl.fail("ci-burst verification-status")
-          _, log = auto("auto-drain", apply_wsl, r"attest: PASS at \S+ for /nix/store/\S+; pool restored on \(3 slots\)")
+          _, log = auto("auto-drain", apply_wsl, r"attest: PASS at \S+ for /nix/store/\S+; 3 WSL slots attested; pool restored on \(3 slots\)")
           assert "HOST: draining before attestation: WSL burst on: 3 active slots" in log
-          assert "Operator hold released; automatic starts are allowed." in log
           out, err = status_lines("alex")
           assert out == ON3 and "; pool restored on (3 slots)" in err, (out, err)
-          assert "Pool: ON: 3 of 3 slots running jobs for GitHub." in err, err
+          assert "Pool: ON: 3 of 3 slot services active locally." in err, err
+          assert "GitHub capacity: not measured (no current registrations on record)." in err, err
           running = observed["auto-drain"].get("while-running")
           assert running and ("the attestation after your last apply is draining" in running[1] or "an attestation is running now" in running[1]), running
           print(f"WHILE IT RUNS, ci-burst status says:\n{running[1]}")
@@ -940,12 +958,11 @@ pkgs.testers.runNixOSTest {
                   timeout=15,
               )
               console_drain()
-              _, log = auto("apply-changed", apply_wsl, r"attest: PASS at \S+ for /nix/store/\S+; pool restored on \(3 slots\)")
+              _, log = auto("apply-changed", apply_wsl, r"attest: PASS at \S+ for /nix/store/\S+; 3 WSL slots attested; pool restored on \(3 slots\)")
               assert "PASS: terminal apply was refused by the active console apply lock" in log
               wsl.succeed(f"{systemctl} is-active --quiet {lock_unit}")
           finally:
               wsl.succeed(f"{systemctl} stop {lock_unit}")
-          assert "Operator hold released; automatic starts are allowed." in log
           out, err = status_lines("alex")
           assert out == ON3, (out, err)
           wsl.succeed("ci-burst verification-status >&2")
@@ -961,7 +978,7 @@ pkgs.testers.runNixOSTest {
           )
           drained = console_drain()
           assert "Operator hold already set; it stays as it is." in drained, drained
-          auto("apply-held", apply_wsl, r"attest: PASS at \S+ for /nix/store/\S+; operator hold from before the apply is kept; pool stays off")
+          auto("apply-held", apply_wsl, r"attest: PASS at \S+ for /nix/store/\S+; 3 WSL slots attested; operator hold from before the apply is kept; pool stays off")
           out, err = status_lines("alex")
           assert out == "WSL burst off: 0 active slots; operator hold=yes; configured slots=0", out
           wsl.succeed(
@@ -1058,7 +1075,7 @@ pkgs.testers.runNixOSTest {
           def logon():
               wsl.succeed("systemd-run --quiet --collect --unit=wsl-rehearsal-logon /run/current-system/sw/bin/ci-burst resume")
 
-          auto("logon-retry", logon, r"attest: PASS at \S+ for /nix/store/\S+; pool off, as before")
+          auto("logon-retry", logon, r"attest: PASS at \S+ for /nix/store/\S+; 3 WSL slots attested; pool off, as before")
           wsl.fail(f"test -e {REQUEST}")
           wsl.succeed("systemctl is-active wsl-rehearsal-logon.service")
           wsl.succeed("systemctl stop wsl-rehearsal-logon.service")

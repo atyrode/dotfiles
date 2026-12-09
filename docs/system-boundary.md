@@ -123,22 +123,25 @@ launchers so the managed guest boots alone.
 
 Optional myParcelle CI capacity: as `alex`, run `ci-burst on`,
 `ci-burst status`, or `ci-burst off` (immediate stop) without sudo.
-Checked-in read-only PR, merge-group, and scheduled jobs use `ci-shared`
-on WSL or ci-01. Jobs with protected credentials and old workflow reruns
-remain on dedicated hosts. Fork PRs are disabled; a same-repo PR can
-change its workflow and request a write-scoped job token. Labels are
-placement, not an access-control gate.
-The configurable pool defaults to at most three slots. Each reserves
-three logical CPUs, 10 GiB RAM without swap, and a fixed 16 GiB disk slice.
-Admission reserves two logical CPUs, 5 GiB guest RAM, and 15 GiB native disk
-in addition to the job slices (63 GiB free for three workers). The offline
-verifier can expand the original store without moving its control filesystem.
+`ci-shared` selects eligible work on WSL or the four general-purpose
+`ci-01` slots; WSL and two of those slots also carry `ci-compare`. The
+application workflows and planner decide what can use those labels or
+GitHub-hosted runners. `ci-01-host` selects the dedicated CI host, not WSL.
+These are placement labels, not access control. The checked-in `merge_group`
+routes are retained infrastructure, not the normal pull-request path.
+The verifier attests the slots that fit, up to three by default. More free
+disk does not increase the pool beyond that count without a new attestation.
+Each slot reserves three logical CPUs, 10 GiB RAM without swap, and a fixed
+22 GiB disk slice. Admission reserves two logical CPUs, 5 GiB guest RAM,
+and 15 GiB native disk in addition to the job slices (81 GiB free for three
+workers, or 103 GiB when a replacement template is needed). The offline
+verifier can resize older stores without moving the control filesystem.
 If rolling back to an older generation that cannot use it, leave burst off.
 The root-only verifier must first pass isolation checks and clone a public
-repository with the bundled JavaScript action runtime. ci-01 serves the queue
-with WSL off. `ci-burst off` cuts the pool's traffic without waiting for
-GitHub and stops the slots, abandoning in-flight jobs. Shutting down the
-PC also fails its in-flight jobs. Re-arm an affected pull request in the merge queue.
+repository with the bundled JavaScript action runtime. With WSL off,
+only the consumer's other configured runner routes are available.
+`ci-burst off` cuts the pool's traffic without waiting for GitHub and
+abandons in-flight jobs. Shutting down the PC also fails those jobs.
 While the pool is enabled or draining, `atyrode apply` on WSL refuses to
 switch generations. From a terminal it drains the pool first and restores it
 after the attestation ([procedure](hosts.md#wsl-ci-apply-and-attest)); without
@@ -167,7 +170,9 @@ ssh -F /dev/null -6 -T -i ~/.ssh/atyrode-wsl-ci-toggle -o IdentitiesOnly=yes \
 
 Replace `status` with exactly `on` or `off` when authorized. There is no shell,
 PTY, forwarding, or remote attestation verb. The command and any refusal are
-logged under `ci-burst-remote` in the WSL journal. The toggle's sshd session opens no logind session (`pam_systemd` is off for
+logged under `ci-burst-remote` in the WSL journal. SSH runs that helper directly
+from the system closure; it is not installed on the operator's PATH.
+The toggle's sshd session opens no logind session (`pam_systemd` is off for
 `sshd`, which admits only this account), so a request answers without waiting
 for a user manager, and its login shell is `dash`, which reads no system shell init
 (that init calls Windows interop and can block); `checks.<system>.wsl-ci-toggle-ssh` runs the real endpoint
@@ -178,9 +183,9 @@ and uses a disposable guest namespace for LAN/overlay/metadata controls; it
 opens no listener on the physical LAN. It checks all three runner/DinD slots
 and publishes the new receipt only after both fixtures are cleaned up.
 Only the final `OK` confirms the attestation passed and burst remained off.
-Never arm the dev-01 controller on a partial result. After a successful
-attestation and hold release, `on` reports `WSL burst on: 3 slots` if
-resources still fit; `off` returns after drain.
+Only arm the dev-01 controller after a successful attestation.
+`ci-burst status` reports local pool state separately from GitHub runner
+availability. `off` is an immediate stop, not the graceful apply drain.
 
 #### The attestation's Windows firewall rule
 
@@ -228,19 +233,27 @@ If the Windows Firewall prompt ever appears for PowerShell, choose **Cancel**,
 not **Allow access**, then run an elevated `atyrode apply wsl`: it removes the
 rules the prompt created and restores the managed ones.
 
-The dev-01 `myparcelle-wsl-autoscale.service` has no timer while the WSL pool
-is parked, so nothing runs it; with a timer defined again, it checks about
-every two minutes.
+The dev-01 `myparcelle-wsl-autoscale.timer` checks about every two minutes.
+A TCP connection failure during the status probe logs a wait. Other status
+probe failures report an error; neither requests a toggle. If SSH loses the
+reply after a toggle is sent, the outcome is unknown: check `ci-burst status`
+before retrying.
 After three consecutive observations of all four dedicated shared runners
 busy, a fresh eligible queued job can start the attested PC pool. Eligible workflow
 paths and events come from `origin/main` in the canonical myParcelle checkout.
 When saturated, the controller rotates through recent active eligible runs,
 checking one run's actual job labels for a queued job this PC can take.
-Twenty observed idle minutes can drain the pool, and toggle attempts are
-spaced by at least 15 minutes. If GitHub, the checkout, or WSL cannot be read,
-it leaves the pool unchanged. Read decisions on dev-01 with
-`journalctl --user -u myparcelle-wsl-autoscale.service`; an observation uses
-at most four GitHub REST calls (normally one).
+After twenty observed idle minutes the controller can stop the pool.
+Toggle attempts are spaced by at least 15 minutes. If GitHub, the checkout,
+or WSL status cannot be read, it does not request a toggle. An exhausted API
+quota, throttling, a GitHub server error or a network failure logs
+`decision=wait; github unavailable (…)` and leaves the unit healthy; the
+controller skips GitHub until the announced reset. The unit fails only when
+GitHub stays unavailable for 30 minutes, or at once for a refused token,
+a lost permission or an unreadable answer. Read decisions
+on dev-01 with `journalctl --user -u myparcelle-wsl-autoscale.service`; an
+observation uses at most four GitHub REST calls (normally one), and an
+unchanged answer is a conditional read GitHub does not count against the quota.
 
 The dev-01 service is status-only until the operator's WSL attestation passes.
 On dev-01, after receiving that receipt, create `armed` with mode `0600`
@@ -424,6 +437,6 @@ Activation runs Homebrew Bundle with forced cleanup and zap: undeclared taps,
 formulae, and casks are uninstalled and their support files purged, so
 retiring a declaration removes the software from the machine on the next
 apply with no bespoke removal code. Zap is deliberately data-destructive for
-undeclared casks; native state worth keeping must be declared. Automatic
-update and upgrade remain disabled, and Homebrew's cellar and application
-state remain native mutable state rather than Nix store content.
+undeclared casks; native state worth keeping must be declared. Broad automatic
+updates and upgrades remain disabled; Zen Twilight is the named exception
+above. Homebrew's cellar and application state remain native mutable state.

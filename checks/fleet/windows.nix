@@ -55,6 +55,7 @@ assert lib.assertMsg (
   && !ssh.settings.PermitUserRC
   && !ssh.settings.PermitUserEnvironment
   && ssh.settings.DisableForwarding
+  && lib.hasPrefix "${builtins.storeDir}/" ssh.settings.ForceCommand
   && lib.hasSuffix "/bin/ci-burst-remote" ssh.settings.ForceCommand
 ) "WSL SSH must allow only the forced CI command from the dev-01 overlay address";
 assert lib.assertMsg (

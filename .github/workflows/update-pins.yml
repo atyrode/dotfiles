@@ -1,7 +1,7 @@
 name: Update pins
 
 # Dependency-update policy (#13):
-# - Narrow, repository-owned binary pins are validated by their approved
+# - Narrow, repository-owned package pins are validated by their approved
 #   pull-request CI and retain this workflow's existing auto-merge behavior.
 # - Environment-wide flake.lock updates are opened for operator review by
 #   flake-update.yml and are never auto-merged, as required by #13.
@@ -35,7 +35,7 @@ jobs:
       - name: Install Nix
         uses: nixbuild/nix-quick-install-action@e0ea8f6061c766e5c1d927cea8be769a1c5108a9 # v36
 
-      - name: Refresh pins
+      - name: Refresh binary and source pins
         id: refresh
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -74,14 +74,14 @@ jobs:
           else
             git checkout -B "$branch"
             git add pkgs
-            git commit -m "chore(pins): refresh repository-owned binaries" -m "$SUMMARY"
+            git commit -m "chore(pins): refresh repository-owned packages" -m "$SUMMARY"
             git push -f origin "$branch"
             # An existing open PR for the branch makes `gh pr create` fail on
             # re-runs; anything else must fail the job here instead of
             # surfacing later as a confusing `gh pr merge` error with no PR
             # open. A re-run rewrites the bump, so it also replaces the body.
             if ! gh pr create --base main --head "$branch" \
-              --title "chore(pins): refresh repository-owned binaries" \
+              --title "chore(pins): refresh repository-owned packages" \
               --body "$SUMMARY"; then
               gh pr view "$branch" --json url --jq .url
               gh pr edit "$branch" --body "$SUMMARY"

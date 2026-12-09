@@ -30,8 +30,6 @@ control_kib=$((64 * 1024))
 reserve_kib=$((15 * 1024 * 1024))
 gib_kib=$((1024 * 1024))
 slot_kib=$((slot_disk_gib * 1024 * 1024))
-# ext4 preallocation may not have materialized in the dynamic Windows VHD.
-admission_kib=$((reserve_kib + slot_kib))
 
 fail() {
   printf 'ci-burst: %s\n' "$*" >&2
@@ -74,53 +72,143 @@ egress_policy() {
     | walk(if type == "object" then del(.handle) else . end)'
 }
 
-# Everything the attestation binds to, one item per line, before hashing.
+# Hash the full output of each named component, including interior and
+# trailing newlines, so a failed read cannot produce a partial receipt.
+fingerprint_part() {
+  local name=$1 hash
+  shift
+  hash=$("$@" | sha256sum) || return 1
+  printf '%s %s\n' "$name" "${hash%% *}"
+}
+
+fingerprint_tools() {
+  sha256sum "$0" "$probe" "$WSL_CI_COUNTS" "$WSL_CI_PROCESSES" "$WSL_CI_SLOTS" "$WSL_CI_AUTO" "$WSL_CI_REPORT" "$WSL_CI_IMAGES" \
+    "$WSL_CI_SKOPEO_POLICY" "$WSL_CI_ATTEST" "$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS"
+}
+
+fingerprint_units() {
+  local slot
+  systemctl cat "$(engine_unit template)" || return 1
+  for ((slot = 1; slot <= max_slots; slot++)); do
+    systemctl cat "$(engine_unit "$slot")" "$(slice_unit "$slot")" || return 1
+  done
+}
+
+fingerprint_rules() {
+  # Ignore only UID ranges which cannot match the worker.
+  ip -j -4 rule show | jq -c --argjson uid "$engine_uid" '
+    [.[] | select(has("not") or .uid_start == null or .uid_end == null or (.uid_start <= $uid and $uid <= .uid_end))]
+  '
+}
+
+fingerprint_nat() {
+  ip -j -4 route show table all dev eth0 | jq -c '[.[] | {dst, gateway, prefsrc}] | sort_by(.dst, .gateway, .prefsrc)'
+}
+
+read_core_pattern() {
+  cat /proc/sys/kernel/core_pattern
+}
+
 fingerprint_input() {
-  local slot rules
-  rules=$(egress_policy) || return 1
-  [[ $(</proc/sys/kernel/core_pattern) == "$core_pattern" ]] || return 1
-  {
-    printf '%s\n' "$runner_image" "$dind_image" "$(uname -r)"
-    sha256sum "$0" "$probe" "$WSL_CI_COUNTS" "$WSL_CI_PROCESSES" "$WSL_CI_SLOTS" "$WSL_CI_AUTO" "$WSL_CI_REPORT" "$WSL_CI_IMAGES" \
-      "$WSL_CI_SKOPEO_POLICY" "$WSL_CI_ATTEST" "$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS" \
-      /etc/polkit-1/rules.d/10-nixos.rules \
-      /run/current-system/sw/share/polkit-1/actions/org.atyrode.ci-burst.policy || return 1
-    for ((slot = 1; slot <= max_slots; slot++)); do
-      systemctl cat "$(engine_unit "$slot")" "$(slice_unit "$slot")" || return 1
-    done
-    printf '%s\n' "$rules"
-    ip -j -4 route show table "$engine_uid" || return 1
-    # Root-only fixture routes cannot affect the slirp socket owner's IPv4
-    # policy. Still bind approval to every rule that can match that UID.
-    ip -j -4 rule show |
-      jq -c --argjson uid "$engine_uid" '
-              [.[] | select(has("not") or .uid_start == null or .uid_end == null or (.uid_start <= $uid and $uid <= .uid_end))]
-            ' ||
-      return 1
-    printf '%s\n' "$core_pattern"
-    ip -j -4 route show table all dev eth0 | jq -c '[.[] | {dst, gateway, prefsrc}] | sort_by(.dst, .gateway, .prefsrc)' || return 1
-    # IPv6 is dropped unconditionally at the host nft hook, independently
-    # of its routing table. Temporary IPv6 canaries must not stale a pass.
-    /bin/wslinfo --networking-mode || return 1
-  }
+  local actual_core
+  actual_core=$(read_core_pattern) || return 1
+  [[ $actual_core == "$core_pattern" ]] || return 2
+  # Reserve status 2 for the successful read above: commands below may
+  # themselves exit 2, but any such failure means unreadable evidence.
+  if fingerprint_part images printf '%s\n' "$runner_image" "$dind_image" &&
+    fingerprint_part kernel uname -r &&
+    fingerprint_part tools fingerprint_tools &&
+    fingerprint_part authorization sha256sum /etc/polkit-1/rules.d/10-nixos.rules \
+      /run/current-system/sw/share/polkit-1/actions/org.atyrode.ci-burst.policy &&
+    fingerprint_part units fingerprint_units &&
+    fingerprint_part egress egress_policy &&
+    fingerprint_part worker-routes ip -j -4 route show table "$engine_uid" &&
+    fingerprint_part policy-routing fingerprint_rules &&
+    fingerprint_part core-pattern printf '%s\n' "$core_pattern" &&
+    fingerprint_part nat-routes fingerprint_nat &&
+    # IPv6 is dropped independently of its routing table; the temporary
+    # IPv6 canary routes must not invalidate a pass.
+    fingerprint_part networking-mode /bin/wslinfo --networking-mode; then
+    return 0
+  fi
+  return 1
+}
+
+fingerprint_hash() {
+  printf '%s\n' "$1" | sha256sum | cut -d ' ' -f 1
+}
+
+# Diagnostic only: a legacy receipt has no named baseline. Bind the baseline
+# to the saved hash before using it, and emit only names from the live schema.
+fingerprint_changes() {
+  local baseline=$1 actual=$2 name hash before
+  # Never persist arbitrary fingerprint input, even if a future component
+  # accidentally emits additional fields.
+  while IFS=' ' read -r name hash; do
+    [[ $name =~ ^(images|kernel|tools|authorization|units|egress|worker-routes|policy-routing|core-pattern|nat-routes|networking-mode)$ &&
+      $hash =~ ^[0-9a-f]{64}$ ]] || continue
+    before=$(awk -v component="$name" '$1 == component { print $2; exit }' <<<"$baseline")
+    [[ $before == "$hash" ]] || printf '%s\n' "$name"
+  done <<<"$actual"
 }
 
 verify_fingerprint() {
   local input
-  input=$(fingerprint_input) || return 1
-  printf '%s\n' "$input" | sha256sum | cut -d ' ' -f 1
+  input=$(fingerprint_input) || return "$?"
+  fingerprint_hash "$input"
+}
+
+verification_refused() {
+  local reason=$1 message=$2 mode=${3:-} seq=${4:-} nonce=${5:-} differences=${6:-}
+  # Only an attempted start opens an incident. A racing stop or hold
+  # retires the attempt; a slot must also still belong to the live pool.
+  if [[ -n $mode ]]; then
+    hold_lock
+    if [[ $(cut_seq) != "$seq" || -f $hold ]] ||
+      { [[ $mode == restore ]] && ! restore_authorized "$nonce" "${restore_generation:-}" "${restore_request:-}" "${restore_record:-}"; } ||
+      [[ $mode == slot && (! -f $state/on || -f $state/draining || ! -f $runtime/lifted) ]]; then
+      hold_unlock
+      if [[ $mode == restore ]]; then exit 3; fi
+      if [[ $mode == slot ]]; then exit 0; fi
+    else
+      local slot=
+      [[ $mode != slot ]] || slot=$nonce
+      record_start_block "$reason" "$slot" "$differences" ||
+        printf 'ci-burst: could not record the receipt block\n' >&2
+      hold_unlock
+    fi
+  fi
+  fail "$message"
 }
 
 check_verification() {
-  local actual saved
-  [[ -s $state/verified ]] || fail 'run the local isolation verifier first'
-  read -r saved verified_slots <"$state/verified"
-  if [[ ! $verified_slots =~ ^[1-4]$ ]] || ((verified_slots > max_slots)); then
-    fail 'verified slot count missing; run the local isolation verifier first'
+  local live actual saved baseline differences='' fingerprint_status=0
+  local mode=${1:-} seq=${2:-} owner=${3:-}
+  [[ -s $state/verified ]] ||
+    verification_refused missing 'run the local isolation verifier first' "$mode" "$seq" "$owner"
+  if ! read -r saved verified_slots <"$state/verified" ||
+    [[ ! $saved =~ ^[0-9a-f]{64}$ || ! $verified_slots =~ ^[1-4]$ ]] || ((verified_slots > max_slots)); then
+    verification_refused invalid 'invalid isolation verification receipt; run the local isolation verifier first' "$mode" "$seq" "$owner"
   fi
-  systemctl start "$prefix-egress.service"
-  actual=$(verify_fingerprint)
-  [[ $actual == "$saved" ]] || fail 'isolation verification is stale'
+  systemctl start "$prefix-egress.service" ||
+    verification_refused unreadable 'could not read live isolation policy' "$mode" "$seq" "$owner"
+  live=$(fingerprint_input) || fingerprint_status=$?
+  case $fingerprint_status in
+    0) ;;
+    2) verification_refused stale 'isolation verification is stale (crash policy changed)' "$mode" "$seq" "$owner" core-pattern ;;
+    *) verification_refused unreadable 'could not read live isolation policy' "$mode" "$seq" "$owner" ;;
+  esac
+  actual=$(fingerprint_hash "$live") ||
+    verification_refused unreadable 'could not read live isolation policy' "$mode" "$seq" "$owner"
+  if [[ $actual != "$saved" ]]; then
+    if [[ -n $mode ]]; then
+      baseline=$(tail -n +2 "$state/verified") || baseline=
+      if [[ -n $baseline && $(fingerprint_hash "$baseline") == "$saved" ]]; then
+        differences=$(fingerprint_changes "$baseline" "$live") || differences=
+      fi
+    fi
+    verification_refused stale 'isolation verification is stale' "$mode" "$seq" "$owner" "$differences"
+  fi
 }
 
 check_slot() {
@@ -131,13 +219,15 @@ attest_preflight() {
   local slot residue marker
   for ((slot = 1; slot <= max_slots; slot++)); do
     marker=$state/attest-owned-$slot
-    [[ ! -e $state/registration-$slot ]] || fail "slot $slot still has a runner registration; drain before attesting"
+    [[ ! -e $state/registration-$slot && ! -e $state/registration-$slot-deferred ]] ||
+      fail "slot $slot still has a runner registration; drain before attesting"
     if slot_residue "$slot"; then
       slot_report "$slot" >&2
       [[ -f $marker && $(systemctl show -p ActiveState --value "$(slot_unit "$slot")") == inactive ]] ||
         fail "unexpected slot $slot resources; refusing to stop a slot not owned by attestation"
       printf 'HOST: cleaning interrupted attestation resources in slot %d\n' "$slot" >&2
-      stop_engine "$slot"
+      stop_engine "$slot" || fail "could not stop interrupted slot $slot"
+      finish_engine_stop "$slot"
       verify_slot_clean "$slot"
     else
       residue=$?
@@ -145,7 +235,8 @@ attest_preflight() {
     fi
     rm -f -- "$marker"
   done
-  printf '%s\n' 'PASS: no leftover slot units, cgroups, mounts or Docker sockets' >&2
+  discard_staging
+  printf '%s\n' 'PASS: no leftover slot or builder units, cgroups, mounts, Docker sockets or snapshot devices' >&2
 }
 
 request() {
@@ -291,8 +382,9 @@ reconcile_registrations() {
   local slot
   request_max_time=10
   for ((slot = 1; slot <= max_slots; slot++)); do
-    [[ -e $state/registration-$slot ]] || continue
-    forget "$slot" || fail "slot $slot still has a runner registration that could not be removed (is the line up?); retry the attestation"
+    if ! forget "$slot" deferred || ! forget "$slot"; then
+      fail "slot $slot still has a runner registration that could not be removed; retry the attestation"
+    fi
   done
 }
 publish_hold() {
@@ -344,11 +436,13 @@ find_registration() {
   # FAILURE, never "absent": the caller keeps its record. The status is checked
   # here, because a call site under `||` or `!` turns errexit off.
   reply=$(request GET "?name=$name" --fail) || return 1
-  jq -e '.runners | type == "array"' <<<"$reply" >/dev/null 2>&1 || return 1
-  jq -ce --arg name "$name" '
-      [.runners[] | select(.name == $name)]
-      | if length == 0 then "absent" elif length == 1 then .[0] else error("duplicate runner name") end
-    ' <<<"$reply"
+  jq -cse --arg name "$name" '
+      select(length == 1) | .[0]
+      | select((.runners | type == "array") and .total_count == (.runners | length)
+          and all(.runners[]; (.name | type == "string" and length > 0)))
+      | [.runners[] | select(.name == $name)]
+      | if length == 0 then "absent" elif length == 1 then .[0] else empty end
+    ' <<<"$reply" 2>/dev/null
 }
 
 wait_runner() {
@@ -366,76 +460,134 @@ wait_runner() {
 }
 
 run_slot() {
-  local slot=$1 count body response encoded id name verified_slots
+  local slot=$1 count body response encoded id name verified_slots seq retired request_max_time=10
   check_slot "$slot"
+  seq=$(cut_seq)
   [[ -f $state/on && ! -f $state/draining && ! -f $hold ]] || return 0
   [[ -f $activation_inhibit ]] || fail 'WSL apply interlock is not active'
   count=$(pool_slots) || fail 'missing configured slot count'
   ((slot <= count)) || fail 'slot is not part of this burst'
   check_disk_reserve "$count"
-  check_verification
+  check_verification slot "$seq" "$slot"
   ((count <= verified_slots)) || fail 'burst exceeds verified slot capacity'
   slot_lock
-  forget "$slot" || fail "could not remove the previous runner registration of slot $slot; the record is kept"
+  if ! prepare_registration "$slot" "$seq"; then
+    slot_unlock
+    # Back off without the registration lock or an engine. The next systemd
+    # start rechecks the hold, disk, receipt and cutoff before doing any work.
+    printf 'ci-burst: slot %s: registration cleanup is blocked; retrying with backoff\n' "$slot" >&2
+    sleep 60
+    return 1
+  fi
   slot_unlock
-  # A CI slot never fetches: only attestation fills the image archive, and
-  # `ci-burst warm` the warm set. The slot loads whatever warm entries verify.
-  ensure_images offline
-  ensure_warm offline || :
-  start_engine "$slot" images
+  open_template "$count"
+  start_engine "$slot"
+  close_template
   start_dind "$slot"
-  warm_load "$slot"
   slot_lock
   [[ -f $state/on && ! -f $state/draining && ! -f $hold ]] || return 0
   count=$(pool_slots) || fail 'missing configured slot count'
   ((slot <= count)) || fail 'slot is not part of this burst'
   check_disk_reserve "$count"
-  check_verification
+  check_verification slot "$seq" "$slot"
   ((count <= verified_slots)) || fail 'burst exceeds verified slot capacity'
   [[ ! -e $state/registration-$slot ]] || fail "slot $slot still owns a runner registration"
   name="wsl-merge-$slot-$(</proc/sys/kernel/random/uuid)"
   body=$(jq -cn --arg name "$name" \
-    '{name:$name,runner_group_id:1,labels:["self-hosted","linux","x64","ci-shared"],work_folder:"_work"}')
-  [[ ! -f $hold ]] || return 0
+    '{name:$name,runner_group_id:1,labels:["self-hosted","linux","x64","ci-shared","ci-compare"],work_folder:"_work"}')
+  [[ $(cut_seq) == "$seq" && ! -f $hold ]] || return 0
   record_registration "$slot" "$name"
-  response=$(request POST /generate-jitconfig --fail --data "$body")
+  if ! response=$(request POST /generate-jitconfig --fail --data "$body"); then
+    slot_unlock
+    printf 'ci-burst: slot %s: JIT registration failed; retrying with backoff\n' "$slot" >&2
+    sleep 60
+    return 1
+  fi
   id=$(jq -er '.runner.id | select(type == "number" and . > 0 and floor == .)' <<<"$response")
   record_registration "$slot" "$name" "$id"
   encoded=$(jq -er '.encoded_jit_config | strings | select(test("^[A-Za-z0-9+/=]+$"))' <<<"$response")
-  [[ ! -f $hold ]] || return 0
+  [[ $(cut_seq) == "$seq" && ! -f $hold ]] || return 0
   ACTIONS_RUNNER_INPUT_JITCONFIG=$encoded start_runner "$slot" /usr/local/bin/myparcelle-ci-entry job
+  hold_lock
+  if [[ $(cut_seq) == "$seq" && -f $state/on && ! -f $state/draining && ! -f $hold ]]; then
+    # Type=exec only acknowledges execution. Registration and actual runner
+    # startup clear this slot's block, never another slot's newer refusal.
+    rm -f -- "$store_dir/start-blocked" "$store_dir/start-blocked-$slot" || :
+    # A previous larger pool can leave failures for slots no longer
+    # configured. Only an actually started runner retires those incidents.
+    for ((retired = count + 1; retired <= max_slots; retired++)); do
+      rm -f -- "$store_dir/start-blocked-$retired" || :
+    done
+  fi
+  hold_unlock
   slot_unlock
   # Runner output and its diagnostic files stay inside the fixed job store.
-  wait_runner "$slot"
+  wait_runner "$slot" >/dev/null
   # Re-register only if the toggle remains on; cleanup runs before restart.
   [[ ! -f $state/on || -f $hold ]]
 }
 
+# Runs before opening a fresh engine, with the registration lock held.
+# ExecStopPost requests teardown; verify it actually finished before
+# retaining an offline, still-assigned predecessor.
+prepare_registration() {
+  local slot=$1 seq=$2 rc=0
+  [[ $(cut_seq) == "$seq" && -f $state/on && ! -f $state/draining && ! -f $hold ]] || return 1
+  forget "$slot" deferred || rc=$?
+  ((rc == 0 || rc == 2)) || return 1
+  [[ $(cut_seq) == "$seq" && -f $state/on && ! -f $state/draining && ! -f $hold ]] || return 1
+  rc=0
+  forget "$slot" || rc=$?
+  if ((rc == 2)) && [[ ! -e $state/registration-$slot-deferred ]]; then
+    engine_teardown "$slot" || return 1
+    mv -T -- "$state/registration-$slot" "$state/registration-$slot-deferred" || return 1
+    sync "$state" || return 1
+    printf 'ci-burst: slot %s: predecessor is offline but still assigned; retained for cleanup on the next recycle or attestation\n' "$slot" >&2
+  else
+    return "$rc"
+  fi
+}
+
+# 2 means a positively identified offline, assigned runner, not an API failure.
 forget() {
-  local slot=$1 id status entry name
+  local slot=$1 path=$state/registration-$1 status entry name id
   local -a registration
-  [[ -e $state/registration-$slot ]] || return 0
-  mapfile -t registration <"$state/registration-$slot"
+  [[ ${2:-} != deferred ]] || path+=-deferred
+  [[ -e $path ]] || return 0
+  mapfile -t registration <"$path" || return 1
   name=${registration[0]}
-  id=${registration[1]:-}
-  # Every lookup failure (a timed-out GET, an unreadable reply) returns with the
-  # record kept: only a confirmed removal or a confirmed absence erases it. This
-  # does not rely on errexit, which a negated or `||` call site disables.
-  if [[ -z $id ]]; then
-    entry=$(find_registration "$name") || return 1
-    if [[ $entry != '"absent"' ]]; then id=$(jq -er '.id' <<<"$entry") || return 1; fi
+  if ! entry=$(find_registration "$name"); then
+    printf 'ci-burst: slot %s: could not read previous GitHub registration; record retained\n' "$slot" >&2
+    return 1
   fi
-  if [[ -n $id ]]; then
-    [[ $id =~ ^[1-9][0-9]*$ ]] || return 1
-    status=$(request DELETE "/$id" -o /dev/null -w '%{http_code}') || return 1
-    if [[ $status == 404 ]]; then
-      entry=$(find_registration "$name") || return 1
-      [[ $entry == '"absent"' ]] || return 1
-    else
-      [[ $status == 204 ]] || return 1
+  if [[ $entry != '"absent"' ]]; then
+    id=$(jq -er '.id | select(type == "number" and . > 0 and floor == .)' <<<"$entry") || return 1
+    [[ -z ${registration[1]:-} || ${registration[1]} == "$id" ]] || return 1
+    case $(jq -r 'select((.busy | type) == "boolean") | [.status,.busy] | join(":")' <<<"$entry") in
+      offline:true)
+        [[ ${registration[1]:-} == "$id" ]] && return 2
+        return 1
+        ;;
+      offline:false) ;;
+      *)
+        printf 'ci-burst: slot %s: previous GitHub registration is not confirmed offline and idle; record retained\n' "$slot" >&2
+        return 1
+        ;;
+    esac
+    if ! status=$(request DELETE "/$id" -o /dev/null -w '%{http_code}'); then
+      printf 'ci-burst: slot %s: GitHub DELETE transport failure; record retained\n' "$slot" >&2
+      return 1
     fi
+    case $status in
+      204) ;;
+      404) [[ $(find_registration "$name") == '"absent"' ]] || return 1 ;;
+      *)
+        printf 'ci-burst: slot %s: GitHub DELETE returned HTTP %s; record retained\n' "$slot" "$status" >&2
+        return 1
+        ;;
+    esac
   fi
-  rm "$state/registration-$slot" || return 1
+  rm -- "$path" || return 1
   sync "$state"
 }
 
@@ -480,13 +632,6 @@ windows_disk() {
   printf '%s\n' "${profile%% *}"
 }
 
-windows_capacity_ok() {
-  local minimum=$1 free
-  shift
-  free=$("$@") || return 1
-  [[ $free =~ ^[0-9]+$ ]] && ((free >= minimum))
-}
-
 pool_slots() {
   local count
   count=$(<"$state/on") || return 1
@@ -495,9 +640,31 @@ pool_slots() {
 }
 
 check_disk_reserve() {
-  local count=${1:-1}
-  windows_capacity_ok "$((reserve_kib + count * slot_kib))" windows_disk ||
+  local count=${1:-1} free
+  if ! free=$(windows_disk) || [[ ! $free =~ ^[0-9]+$ ]] || ((free < reserve_kib + count * slot_kib)); then
     fail "Windows VHD drive cannot cover $count full job slices above its native reserve"
+  fi
+  if [[ ${2:-} == report ]]; then printf '%s\n' "$free"; fi
+}
+
+verify_disk_reserve() {
+  local insufficient=$((reserve_kib + slot_kib - 1))
+  check_disk_reserve
+  # Exercise the production guard with failed interop and with just under a
+  # full slot above the reserve, regardless of the host's actual free space.
+  if (
+    windows_disk() { return 1; }
+    check_disk_reserve
+  ) 2>/dev/null; then
+    fail 'failed-measurement guard did not close'
+  fi
+  if (
+    windows_disk() { printf '%d\n' "$insufficient"; }
+    check_disk_reserve
+  ) 2>/dev/null; then
+    fail 'native admission omitted the unmaterialized job slice'
+  fi
+  printf '%s\n' 'PASS: failed measurement and insufficient native reserve plus job slice both denied admission'
 }
 
 guard_disk() (
@@ -551,12 +718,27 @@ cpu_memory_slots() {
   printf '%d\n' "$count"
 }
 
+capacity_reserve_kib() {
+  local staging_kib=0
+  template_is_current || staging_kib=$slot_kib
+  printf '%d\n' "$((reserve_kib + staging_kib))"
+}
+
 capacity_slots() {
-  local available=$1 native count disk_slots
-  count=$(cpu_memory_slots)
+  local job_credit_kib=$1 available native count disk_slots headroom
+  headroom=$(capacity_reserve_kib) || fail 'cannot calculate disk reserve and template staging headroom'
+  [[ $headroom =~ ^[0-9]+$ ]] || fail 'cannot calculate disk reserve and template staging headroom'
+  available=$(df -k --output=avail "$store_dir" | awk 'NR == 2 {print $1}') || fail 'cannot measure guest disk headroom'
+  [[ $available =~ ^[0-9]+$ ]] || fail 'cannot measure guest disk headroom'
+  ((available >= headroom)) ||
+    fail "guest disk has $available KiB free; need $reserve_kib KiB reserve plus $((headroom - reserve_kib)) KiB for template staging"
+  # Already allocated jobs.img blocks cover job writes, never template staging.
+  # Windows gets no credit: those guest blocks may not yet be backed in its VHD.
+  available=$((available + job_credit_kib))
+  count=$(cpu_memory_slots) || return 1
   native=$(windows_disk) || fail 'Windows disk or network headroom is unverified'
   ((available <= native)) || available=$native
-  disk_slots=$(((available - reserve_kib) / slot_kib))
+  disk_slots=$(((available - headroom) / slot_kib))
   ((count <= disk_slots)) || count=$disk_slots
   ((count > 0)) || fail 'not enough CPU, RAM or disk for one WSL CI slot with headroom'
   printf '%s\n' "$count"
@@ -573,23 +755,32 @@ store_capacity() {
 }
 
 prepare_store() {
-  local available size=0 blocks old_bytes existing=0 count
+  local size=0 blocks payload legacy_single previous_slice existing=0 count
   if [[ -e $store ]]; then
+    [[ -f $store && ! -L $store ]] || fail 'fixed store unavailable'
     read -r size blocks < <(stat -c '%s %b' -- "$store")
-    old_bytes=$(((control_kib + WSL_CI_PREVIOUS_DISK_GIB * gib_kib) * 1024))
-    if ((size != old_bytes)); then
-      existing=$(store_capacity)
-    else
+    payload=$((size - control_kib * 1024))
+    legacy_single=$((WSL_CI_LEGACY_SINGLE_DISK_GIB * gib_kib * 1024))
+    previous_slice=$((WSL_CI_PREVIOUS_DISK_GIB * gib_kib * 1024))
+    # Older layouts can be resized while the pool is off. Do not treat
+    # arbitrary noncurrent geometry as ours, even if it is fully allocated.
+    if ((payload == legacy_single)) ||
+      ((payload >= previous_slice && payload <= 4 * previous_slice && payload % previous_slice == 0)); then
       ((blocks * 512 >= size)) || fail 'legacy fixed store is not fully allocated'
+    else
+      existing=$(store_capacity) || return 1
     fi
+    # A previous resize may have reserved blocks beyond EOF before dying.
+    # Reclaim them under the storage lock before measuring guest capacity.
+    "$storage" reconcile 0 || fail 'could not reconcile unused fixed-store allocation'
+    blocks=$(stat -c '%b' -- "$store") || return 1
+    ((blocks * 512 >= size)) || fail 'fixed store is not fully allocated after reconciliation'
   fi
-  available=$(df --output=avail "$store_dir" | tail -n 1)
-  # Existing guest blocks count toward provisioning. The native-side check
-  # still budgets the entire possible guest-to-VHD expansion.
-  count=$(capacity_slots "$((available + size / 1024 - control_kib))")
+  # With no jobs.img, the control filesystem must also fit in free space.
+  count=$(capacity_slots "$((size / 1024 - control_kib))") || return 1
   if ((count > existing)); then
     if [[ -e $store ]]; then
-      "$storage" expand "$count"
+      "$storage" resize "$count"
     else
       "$storage" prepare "$count"
     fi
@@ -678,12 +869,32 @@ exclude_activation() {
 }
 
 turn_on() (
-  local count store_slots available slot verified_slots
+  local count store_slots slot verified_slots
   local mode=${1:-on} seq
+  local restore_generation=${3:-} restore_request=${4:-} restore_record=${5:-}
   control_lock
   exclude_activation
   seq=$(cut_seq)
+  if [[ $mode == restore ]]; then
+    hold_lock
+    if ! restore_authorized "${2:-}" "$restore_generation" "$restore_request" "$restore_record"; then
+      hold_unlock
+      return 3
+    fi
+    # Keep the intent adoptable until we hold control and the activation
+    # lease. A successor drain can otherwise see an off pool and no hold.
+    if [[ -f $hold ]]; then
+      if [[ $(marker_field hold) != taken || $(hold_id "$hold") != "$2" ]]; then
+        hold_unlock
+        return 3
+      fi
+      rm -f -- "$hold"
+      sync "$store_dir"
+    fi
+    hold_unlock
+  fi
   if [[ -f $hold ]]; then
+    [[ $mode != restore ]] || return 3
     [[ $mode != resume ]] || return 0
     fail 'operator hold is set; release it from the local console'
   fi
@@ -695,23 +906,32 @@ turn_on() (
   fi
   if [[ $mode == resume && ! -f $state/on ]]; then return 0; fi
   check_host
-  if [[ -f $state/on && $mode == on ]]; then
-    fail 'already enabled; run ci-burst off before changing the slot count'
-  fi
+  # Already ON: finish the start instead of refusing. A start interrupted after it saved ON, or a slot that failed or
+  # stopped, left the pool ON with fewer slots running, and `on` used to refuse until `off` (8 December: the owner had
+  # to run off and on by hand). The saved slot count is kept; `off` is still how the count changes.
+  local saved=
+  if [[ -f $state/on && $mode == on ]]; then saved=$(pool_slots) || fail 'invalid saved slot count'; fi
   [[ -s $token_file ]] || fail 'place the separate per-repository minting token first'
-  check_verification
-  store_slots=$(store_capacity)
-  ((store_slots <= verified_slots)) || store_slots=$verified_slots
-  available=$((reserve_kib + store_slots * slot_kib))
-  count=$(capacity_slots "$available")
-  check_disk_reserve "$count"
+  check_verification "$mode" "$seq" "${2:-}"
+  store_slots=$(store_capacity) || return 1
+  count=$(capacity_slots "$((store_slots * slot_kib))") || return 1
+  ((count <= store_slots)) || count=$store_slots
+  ((count <= verified_slots)) || count=$verified_slots
+  if [[ -n $saved ]]; then
+    # Refused before any state changes: lowering the count would leave the surplus slots running.
+    ((saved <= count)) || fail "the saved $saved slots no longer fit ($count do); run ci-burst off, then ci-burst on"
+    count=$saved
+  fi
   systemctl start "$prefix-space-guard.timer" || fail 'could not start the WSL CI space guard'
   slot_lock
   hold_lock
   if [[ $mode == restore ]]; then
-    [[ -n $2 && $(marker_field holdid) == "$2" ]] || return 3
+    restore_authorized "$2" "$restore_generation" "$restore_request" "$restore_record" || return 3
   fi
-  [[ ! -f $hold ]] || fail 'operator hold was set during startup'
+  if [[ -f $hold ]]; then
+    [[ $mode != restore ]] || return 3
+    fail 'operator hold was set during startup'
+  fi
   touch "$activation_inhibit" || fail 'cannot set the WSL apply interlock'
   printf '%s\n' "$count" >"$state/on" || fail 'could not save the slot count'
   if [[ $mode != resume ]]; then rm -f -- "$apply_marker"; fi
@@ -773,6 +993,7 @@ attest_reserve() {
     fail 'generation changed or burst is not off'
   slot_lock
   hold_lock
+  check_auto_attestation_scope
   if [[ $(hold_id "$hold") != "$3" ]]; then
     hold_unlock
     fail 'operator hold changed before attestation; preserving it'
@@ -825,11 +1046,71 @@ burst_status() {
   printf 'WSL burst %s: %d active slots; operator hold=%s; configured slots=%d\n' "$status" "$active" "$held" "$configured"
 }
 
+# A single bounded inventory request, only when there are registrations to
+# check. IDs from retired UUIDs never count toward current physical capacity.
+github_capacity() {
+  local configured=$1 request_max_time=5 slot record id name reply rows has_record=no
+  local -a records=()
+  for ((slot = 1; slot <= configured; slot++)); do
+    if [[ -f $state/registration-$slot ]] && record=$(<"$state/registration-$slot"); then
+      records+=("$record")
+      has_record=yes
+    else
+      records+=("")
+    fi
+  done
+  if [[ $has_record == no ]]; then
+    printf 'GitHub capacity: not measured (no current registrations on record).\n'
+    return 0
+  fi
+  if [[ -s $token_file ]] &&
+    reply=$(request GET '?per_page=100' --fail 2>/dev/null) &&
+    rows=$(jq -ce '
+      select((.total_count | type == "number") and (.runners | type == "array"))
+      | {complete: (.total_count == (.runners | length)), runners}
+    ' <<<"$reply" 2>/dev/null); then
+    local idle=0 busy=0 detail label
+    for ((slot = 1; slot <= configured; slot++)); do
+      record=${records[slot - 1]}
+      name=${record%%$'\n'*}
+      id=${record#*$'\n'}
+      if [[ ! -e $state/registration-$slot && -z $record ]]; then
+        label='no current registration'
+      elif [[ ! -f $state/registration-$slot || $(<"$state/registration-$slot") != "$record" || ! $id =~ ^[1-9][0-9]*$ ]]; then
+        label='starting or recycling (not confirmed)'
+      else
+        label=$(jq -er --arg name "$name" --arg id "$id" '
+          [.runners[] | select(.name == $name and (.id | tostring) == $id)] as $found
+          | if ($found | length) == 0 then
+              if .complete then "absent from GitHub" else "unknown (inventory truncated)" end
+            elif ($found | length) != 1 then "unknown"
+            else $found[0] | select((.busy | type) == "boolean") | [.status, .busy] | join(":")
+              | {"online:false":"online / idle","online:true":"online / busy",
+                 "offline:false":"offline / idle","offline:true":"offline / assigned"}[.] // "unknown"
+            end
+        ' <<<"$rows" 2>/dev/null) || label=unknown
+      fi
+      case "$label" in
+        'online / idle') idle=$((idle + 1)) ;;
+        'online / busy') busy=$((busy + 1)) ;;
+      esac
+      printf -v detail '%s  Slot %d: %s.\n' "${detail:-}" "$slot" "$label"
+    done
+    printf 'GitHub capacity (%s): %d of %d confirmed online (%d idle, %d busy).\n%s' \
+      "$(date -u +%FT%TZ)" "$((idle + busy))" "$configured" "$idle" "$busy" "$detail"
+  else
+    printf 'GitHub capacity: unknown (runner inventory unavailable).\n'
+  fi
+}
+
 verify_toggle_authorization() {
-  local username got helper command denial
+  local username got helper command denial dir
   local -a verbs=(on off status apply-drain apply-abort)
   local -a helpers=("$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS" "$WSL_CI_TOGGLE_APPLY_DRAIN" "$WSL_CI_TOGGLE_APPLY_ABORT")
   local -a forbidden=(attest attest-auto attest-failed traffic-sample attest-reserve attest-cut attest-images attest-probe attest-finish verify resume run-slot clean-slot check-disk verification-status storage-status warm release)
+  for dir in "$runtime" "$store_dir"; do
+    if runuser -u "$prefix" -- test -x "$dir"; then fail "CI UID can traverse template parent $dir"; fi
+  done
   for username in "$WSL_CI_OPERATOR" "$WSL_CI_REMOTE_OPERATOR" "$prefix" "$WSL_CI_FETCH_USER"; do
     for command in "${forbidden[@]}"; do
       got=0
@@ -902,17 +1183,21 @@ turn_off() {
 
 turn_off_locked() {
   exclude_activation
-  # Explicit stop has already cut traffic. No registration lock or GitHub
-  # call is needed, including when a graceful drain is blocked on either.
-  if [[ ! -f $store ]]; then
-    rm -f -- "$activation_inhibit"
-    printf 'WSL burst off: no store or runners\n'
-    return 0
+  # The packet cutoff is already in force (the dispatcher's first act). No
+  # registration lock or GitHub call here, including when a graceful drain is
+  # blocked on either: run_slot holds the lock across GitHub's request, and a
+  # stop must not wait for the network. The markers are single atomic file
+  # operations.
+  touch "$activation_inhibit"
+  if [[ -f $store ]]; then
+    open_state
+    touch "$state/draining"
+    rm -f -- "$state/on"
+    sync "$state"
   fi
-  open_state
-  touch "$state/draining" "$activation_inhibit"
-  rm -f -- "$state/on"
-  sync "$state"
+  # Stop first, locally and at once: no network call stands between the owner
+  # and silence. A job in flight is abandoned (GitHub fails it); that is the
+  # price of an immediate stop on a saturated line.
   printf '%s\n' 'Stopping the slots now (local; running jobs are abandoned)...'
   stop_slots_locally
 }
@@ -927,24 +1212,23 @@ stop_slots_locally() {
   done
   systemctl stop "${units[@]}" || fail 'could not stop the slot units; retry off'
   for ((slot = 1; slot <= max_slots; slot++)); do
-    local rc=0
-    python3 "$WSL_CI_ENGINE_STOP" "$(engine_unit "$slot")" || rc=$?
-    case $rc in
-      0) ;;
-      1) fail "slot $slot engine still has live resources; retry off" ;;
-      *) fail "cannot verify teardown of slot $slot engine; retry off" ;;
-    esac
-    [[ ! -S /run/$prefix-engine-$slot/docker.sock ]] || fail "slot $slot Docker socket remains; retry off"
-    rc=0
-    mountpoint -q "/var/lib/$prefix-engine-$slot" || rc=$?
-    # mountpoint exits 32 for a non-mountpoint, 1 for an inspection error.
-    if [[ -d /var/lib/$prefix-engine-$slot && $rc != 32 ]]; then fail "slot $slot slice teardown unconfirmed; retry off"; fi
+    finish_engine_stop "$slot"
   done
+  discard_staging
   printf '%s\n' 'Slots stopped.'
-  rm -f -- "$state/draining" "$runtime/apply-drain"
-  sync "$state"
+  # No network afterwards either: a runner registration still on record is
+  # removed by the next start (run_slot retries it under its own bounds).
+  rm -f -- "$runtime/apply-drain"
+  if [[ -f $store ]]; then
+    rm -f -- "$state/draining"
+    sync "$state"
+  fi
   rm -f -- "$activation_inhibit"
-  printf 'WSL burst off: no listening runners\n'
+  if [[ -f $store ]]; then
+    printf 'WSL burst off: no listening runners\n'
+  else
+    printf 'WSL burst off: no store or runners\n'
+  fi
 }
 
 cut_for_stop() {
@@ -953,6 +1237,7 @@ cut_for_stop() {
   hold_lock
   rm -f -- "$apply_marker" "$runtime/apply-drain"
   cut_locked || status=1
+  cancel_start_blocks || :
   sync "$store_dir"
   hold_unlock
   return "$status"
@@ -963,11 +1248,14 @@ cut_for_stop() {
 # for observation, allowing the explicit local stop to preempt the drain.
 drain_for_apply() {
   local seq=$1 slot entry id status engine active busy_jobs=0 settle remaining count
+  local generation=${2:-} request=${3:-} record=${4:-}
   local deadline=$((SECONDS + 1800)) slot_docker_timeout=5s request_max_time=10
   local -a registration
   exclude_activation
   open_state
   hold_lock
+  [[ -z $generation ]] || auto_work_matches "$generation" "$request" "$record" ||
+    fail 'an apply superseded the attestation drain'
   [[ $(cut_seq) == "$seq" ]] || fail 'a stop superseded the apply drain'
   count=$(pool_slots) || count=$(marker_field prior)
   printf '%s %s\n' "$seq" "$count" >"$runtime/apply-drain"
@@ -987,8 +1275,10 @@ drain_for_apply() {
     entry=$(find_registration "${registration[0]}") || fail "cannot read registration for slot $slot; run apply again"
     [[ $entry != '"absent"' ]] || continue
     id=$(jq -er '.id | select(type == "number" and . > 0 and floor == .)' <<<"$entry")
+    [[ -z ${registration[1]:-} || ${registration[1]} == "$id" ]] || fail "registration ID changed for slot $slot"
     status=$(request PUT "/$id/labels" --data '{"labels":["wsl-ci-draining"]}' -o /dev/null -w '%{http_code}')
-    [[ $status == 200 || $status == 404 ]] || fail "cannot drain registration $id (HTTP $status); run apply again"
+    if [[ $status == 404 && $(find_registration "${registration[0]}") == '"absent"' ]]; then continue; fi
+    [[ $status == 200 ]] || fail "cannot drain registration $id (HTTP $status); run apply again"
     if [[ $(jq -r '.busy' <<<"$entry") == true ]]; then busy_jobs=$((busy_jobs + 1)); fi
   done
   slot_unlock
@@ -1039,6 +1329,8 @@ drain_for_apply() {
   exclude_activation
   hold_lock
   [[ $(cut_seq) == "$seq" ]] || fail 'a stop superseded the apply drain'
+  [[ -z $generation ]] || auto_work_matches "$generation" "$request" "$record" ||
+    fail 'an apply superseded the attestation drain'
   cut_locked || fail 'cannot cut the drained pool; run apply again'
   hold_unlock
   stop_slots_locally
@@ -1058,7 +1350,7 @@ verify_apply_interlock() (
   record=$(cat -- "$apply_marker" 2>/dev/null || echo absent)
   before_hold=$(hold_id "$hold")
   status=0
-  result=$(timeout 15s runuser -u "$WSL_CI_OPERATOR" -- script -qec \
+  result=$(timeout 15s runuser -u "$WSL_CI_OPERATOR" -- env -u SHELL script -qec \
     "$cli apply wsl --candidate $invalid_candidate" /dev/null 2>&1 </dev/null) || status=$?
   [[ $status == 69 ]] || fail 'terminal atyrode apply did not promptly refuse during verification'
   case "$result" in
@@ -1088,9 +1380,14 @@ verify_apply_interlock() (
   # may, and a drain leaves its hold and record.
   # The record of an apply that drained before this run may legitimately exist.
   record=$(cat -- "$store_dir/apply-restore" 2>/dev/null || echo absent)
-  if result=$(runuser -u "$WSL_CI_OPERATOR" -- "$WSL_CI_CLI" apply-drain 2>&1 </dev/null) ||
-    [[ $result != *'local console'* ]]; then
-    fail 'ci-burst apply-drain ran without a terminal'
+  # runuser -u preserves the caller's SHELL. As for the terminal probe,
+  # remove it so pkexec reaches the helper even if it is not in /etc/shells.
+  status=0
+  result=$(timeout 15s runuser -u "$WSL_CI_OPERATOR" -- env -u SHELL \
+    "$WSL_CI_CLI" apply-drain 2>&1 </dev/null) || status=$?
+  if ((status != 1)) ||
+    ! grep -Fxq 'ci-burst: apply-drain takes no arguments and runs only from the local console' <<<"$result"; then
+    fail "headless apply-drain probe expected the local console refusal (exit 1), got exit $status: $result"
   fi
   [[ $(cat -- "$store_dir/apply-restore" 2>/dev/null || echo absent) == "$record" ]] ||
     fail 'apply-drain changed the apply record without a terminal'
@@ -1099,6 +1396,7 @@ verify_apply_interlock() (
 
 verify() {
   local expected_generation=$1 item name endpoint endpoint_key address port gateway4 tcp_before udp_before tcp_after udp_after tcp_denied udp_denied fingerprint route_state stats slot provisioned_slots binding started=$SECONDS
+  local baseline live changed
   shift
   local -a reachable=()
   control_lock
@@ -1111,13 +1409,7 @@ verify() {
     fail 'generation changed or operator hold disappeared before verification'
   verify_apply_interlock "$expected_generation"
   check_host
-  check_disk_reserve
-  if windows_capacity_ok 1152921504606846976 windows_disk; then fail 'forced low-space guard did not close'; fi
-  if windows_capacity_ok "$admission_kib" false; then fail 'failed-measurement guard did not close'; fi
-  if windows_capacity_ok "$admission_kib" printf '%s\n' "$((admission_kib - 1))"; then
-    fail 'native admission omitted the unmaterialized job slice'
-  fi
-  printf '%s\n' 'PASS: failed measurement and insufficient native reserve plus job slice both denied admission'
+  verify_disk_reserve
   if [[ -f $store ]]; then
     open_state
     [[ ! -f $state/on ]] || fail 'turn burst off before running the tokenless verifier'
@@ -1128,7 +1420,6 @@ verify() {
     ! systemctl is-active --quiet "$(slot_unit "$slot")" "$(engine_unit "$slot")" "$(slice_unit "$slot")" ||
       fail "slot $slot has not drained"
   done
-  ensure_images offline
   local -A seen=() endpoints=()
   gateway4=$(ip -j -4 route get "$WSL_CI_NAT_PROBE" | jq -er '.[0].gateway')
   for item; do
@@ -1169,8 +1460,8 @@ verify() {
   jq -se 'length > 0 and all(.[]; .tcp > 0 and .udp > 0)' <<<"$stats" >/dev/null ||
     fail 'listener counters do not record both positive control protocols'
   systemctl start "$prefix-egress.service"
-  fingerprint_input >"$runtime/fingerprint-before" || fail 'cannot read the host policy'
-  fingerprint=$(verify_fingerprint)
+  baseline=$(fingerprint_input) || fail 'cannot read the host policy'
+  fingerprint=$(fingerprint_hash "$baseline")
   # Direct UID sockets have the host routes, including IPv6, so a worker
   # with no route cannot accidentally stand in for a working host filter.
   # All canaries are probed at once; each must have its own TCP and UDP
@@ -1205,24 +1496,99 @@ verify() {
     fail 'the host deny chain counted fewer TCP and UDP denials from the fetch UID than canaries'
   check_canary_stats 'fetch UID' "$stats" "${reachable[@]}" || exit 1
   prepare_store
+  open_template "$provisioned_slots"
   verify_toggle_authorization
   printf 'TIME: host checks took %ds (budget %ds)\n' "$((SECONDS - started))" "$WSL_CI_ATTEST_HOST_SECONDS"
   # Any change to what the slots were proven against discards earlier passes.
   binding=$(
-    printf '%s\n' "$fingerprint" "$(</proc/sys/kernel/random/boot_id)" "$(hold_id "$hold")" "$provisioned_slots" \
-      "$runner_image_identity" "$dind_image_identity" "$@" | sha256sum | cut -d ' ' -f 1
+    {
+      printf '%s\n' "$fingerprint" "$(</proc/sys/kernel/random/boot_id)" "$(hold_id "$hold")" "$provisioned_slots" "$template_key" "$@"
+      # A replaced origin with the same pins is still a new filesystem.
+      TZ=UTC stat -c '%d:%i:%z' -- "$store_dir/template.img"
+    } | sha256sum | cut -d ' ' -f 1
   )
   attest_slots "$binding" "$provisioned_slots" "$@"
-  if [[ $(verify_fingerprint) != "$fingerprint" ]]; then
-    printf 'HOST: the policy inputs that changed during verification:\n' >&2
-    fingerprint_input | diff "$runtime/fingerprint-before" - >&2 || :
+  close_template
+  live=$(fingerprint_input) || fail 'cannot reread the host policy after verification'
+  if [[ $(fingerprint_hash "$live") != "$fingerprint" ]]; then
+    changed=$(fingerprint_changes "$baseline" "$live")
+    printf 'HOST: isolation policy components changed during verification:\n%s\n' "$changed" >&2
     fail 'host or worker policy changed during verification'
   fi
-  printf '%s %s\n' "$fingerprint" "$provisioned_slots" >"$state/verified.pending"
+  printf '%s %s\n%s\n' "$fingerprint" "$provisioned_slots" "$baseline" >"$state/verified.pending"
   sync "$state"
   rm -f -- "$(progress_file)"
   sync "$state"
   printf 'PASS: all %d WSL slots passed runner/DinD probes and teardown\n' "$provisioned_slots"
+}
+
+attest_finish() {
+  local generation=$1 reserved_hold=$2 release_hold=$3 saved slots live baseline changed request
+  local fingerprint_status=0 free headroom missing extra_gib slot_label=slots
+  control_lock
+  exclude_activation
+  slot_lock
+  hold_lock
+  check_auto_attestation_scope
+  hold_unlock
+  [[ $(readlink -f /run/current-system) == "$generation" &&
+  $(burst_status) == 'WSL burst off: 0 active slots'* ]] ||
+    fail 'generation changed or burst is not off'
+  cut_pool || fail 'cannot cut the pool'
+  open_state
+  if ! read -r saved slots <"$state/verified.pending" ||
+    [[ ! $slots =~ ^[1-4]$ ]] || ((slots > max_slots)); then
+    fail "invalid attestation receipt slot count (expected 1 to $max_slots)"
+  fi
+  live=$(fingerprint_input) || fingerprint_status=$?
+  case $fingerprint_status in
+    0) ;;
+    2) fail 'attestation receipt fingerprint does not match the installed host policy (changed components: core-pattern)' ;;
+    *) fail 'cannot reread the installed host policy fingerprint' ;;
+  esac
+  if [[ $(fingerprint_hash "$live") != "$saved" ]]; then
+    baseline=$(tail -n +2 "$state/verified.pending") || baseline=
+    if [[ -n $baseline && $(fingerprint_hash "$baseline") == "$saved" ]]; then
+      changed=$(fingerprint_changes "$baseline" "$live")
+      if [[ -n $changed ]]; then
+        fail "attestation receipt fingerprint does not match the installed host policy (changed components: ${changed//$'\n'/, })"
+      fi
+    fi
+    fail 'attestation receipt fingerprint does not match the installed host policy'
+  fi
+  check_host
+  free=$(check_disk_reserve "$slots" report) || return 1
+  if ((slots < max_slots)); then
+    headroom=$(capacity_reserve_kib) || fail 'cannot calculate disk reserve and template staging headroom'
+    [[ $headroom =~ ^[0-9]+$ ]] || fail 'cannot calculate disk reserve and template staging headroom'
+    missing=$((headroom + max_slots * slot_kib - free))
+    extra_gib=$(((missing + gib_kib - 1) / gib_kib))
+  fi
+  mv -T -- "$state/verified.pending" "$state/verified"
+  sync "$state"
+  if ((slots == 1)); then slot_label=slot; fi
+  if ! from_auto_unit; then
+    record_result "attest: PASS at $(utc_now) for $generation (local console); $slots WSL $slot_label attested" >/dev/null
+    if [[ -f $auto_request ]]; then
+      request=$(<"$auto_request")
+      if [[ ${request%%$'\n'*} == "$generation" ]]; then clear_request "$request"; fi
+    fi
+  fi
+  if [[ $release_hold == yes ]] && release_hold_if_unchanged "$reserved_hold"; then
+    printf '%s\n' 'Operator hold released; automatic starts are allowed.'
+  elif [[ -f $hold ]]; then
+    printf '%s\n' 'Operator hold retained; automatic starts are disabled.'
+  fi
+  if ((slots < max_slots)); then
+    printf 'NOTE: attested %d of %d configured WSL slots. ' "$slots" "$max_slots"
+    if ((extra_gib > 0)); then
+      printf 'Free about %d GiB more on the Windows VHD drive to cover all %d slots at current template requirements. ' "$extra_gib" "$max_slots"
+    else
+      printf 'Free Windows disk now covers all %d slots at current template requirements. ' "$max_slots"
+    fi
+    printf 'Run a new attestation when enough CPU, RAM and disk are available to add slots.\n'
+  fi
+  printf '\nOK: %d WSL %s attested; burst remains OFF.\n' "$slots" "$slot_label"
 }
 
 # The warm set is fetched by the fetch UID, which the pool's packet cutoff drops. With
@@ -1432,7 +1798,11 @@ case ${1:-} in
     printf '%s\n' "$line"
     result=$(attest_result)
     [[ -z $result ]] || printf '%s\n' "$result" >&2
+    start_report "$line" >&2
     plain_report "$line" "$result"
+    if [[ $line =~ ^WSL\ burst\ on:.*configured\ slots=([1-4])$ ]]; then
+      github_capacity "${BASH_REMATCH[1]}" >&2
+    fi
     cut_mismatch_report "$line" >&2
     # The warm set (stderr, like the report): shown when a fetch left an entry
     # missing, so the owner sees it before jobs pay for it.
@@ -1504,30 +1874,7 @@ case ${1:-} in
   attest-finish)
     [[ $# == 4 && $4 == @(yes|no) ]] || fail 'run sudo ci-burst attest'
     attest_caller || fail 'run sudo ci-burst attest'
-    control_lock
-    exclude_activation
-    slot_lock
-    [[ $(readlink -f /run/current-system) == "$2" &&
-    $(burst_status) == 'WSL burst off: 0 active slots'* ]] ||
-      fail 'generation changed or burst is not off'
-    cut_pool || fail 'cannot cut the pool'
-    open_state
-    read -r saved slots <"$state/verified.pending"
-    [[ $slots == 3 && $(verify_fingerprint) == "$saved" ]] ||
-      fail 'three-slot attestation receipt does not match the installed host policy'
-    check_host
-    check_disk_reserve 3
-    mv -T -- "$state/verified.pending" "$state/verified"
-    sync "$state"
-    if ! from_auto_unit; then
-      record_result "attest: PASS at $(utc_now) for $2 (local console)" >/dev/null
-      clear_request "$2"
-    fi
-    if [[ $4 == yes ]] && release_hold_if_unchanged "$3"; then
-      printf '%s\n' 'Operator hold released; automatic starts are allowed.'
-    elif [[ -f $hold ]]; then
-      printf '%s\n' 'Operator hold retained; automatic starts are disabled.'
-    fi
+    attest_finish "$2" "$3" "$4"
     ;;
   storage-status) storage_status ;;
   verification-status)

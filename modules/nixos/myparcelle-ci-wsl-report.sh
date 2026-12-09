@@ -11,6 +11,59 @@ traffic_dir=$store_dir/traffic
 notice_file=$store_dir.notice
 traffic_table=myparcelle_ci_wsl
 
+# Receipt admission is separate from historical attestation output. Only
+# fixed codes cross the existing status channel; do not send fingerprints,
+# command output or logs. Writers and clears share the hold lock.
+record_start_block() {
+  local reason=$1 slot=$2 differences=$3 file=$store_dir/start-blocked next
+  [[ -z $slot ]] || file+=-$slot
+  local body=$reason
+  [[ -z $differences ]] || body+=$'\n'"$differences"
+  if [[ -f $file && $(<"$file") == "$body" ]]; then return 0; fi
+  next=$(mktemp "$file.XXXXXX") || return 1
+  if ! printf '%s\n' "$body" >"$next" || ! mv -fT -- "$next" "$file"; then
+    rm -f -- "$next"
+    return 1
+  fi
+}
+
+# A stop retires a receipt-blocked start, but is not proof of repair.
+cancel_start_blocks() {
+  local file=$store_dir/start-blocked
+  local -a slots=("$file"-[1-4])
+  if [[ -f $file || -f ${slots[0]} ]]; then
+    record_start_block cancelled '' '' || return 1
+    rm -f -- "${slots[@]}"
+  fi
+}
+
+start_report() {
+  local reason=clear detail file
+  # Prioritize actual slot refusals over the older pool-level attempt.
+  for file in "$store_dir"/start-blocked-[1-4] "$store_dir/start-blocked"; do
+    [[ -f $file ]] || continue
+    if ! { IFS= read -r reason <"$file"; } 2>/dev/null; then reason=deferred; fi
+    break
+  done
+  if [[ $1 == *'; operator hold=yes;'* && $reason != cancelled ]]; then reason=deferred; fi
+  case $reason in
+    clear | deferred | cancelled) ;;
+    stale) detail='the saved isolation receipt does not match the live policy (even if the last attestation passed)' ;;
+    missing) detail='the isolation receipt is missing' ;;
+    invalid) detail='the isolation receipt is invalid' ;;
+    unreadable) detail='the live isolation policy could not be read' ;;
+    *) reason=deferred ;;
+  esac
+  printf 'Receipt admission: %s\n' "$reason"
+  if [[ $reason == cancelled ]]; then
+    printf 'A stop cancelled the receipt-blocked start or restore; this does not verify the receipt.\n'
+  fi
+  if [[ -n ${detail:-} ]]; then
+    printf 'Start or restore blocked: %s.\n' "$detail"
+    printf 'Check the active isolation policy at the local WSL console. If the receipt is missing, invalid, or no longer matches, run sudo ci-burst attest. Preserve any intentional hold.\n'
+  fi
+}
+
 # Bytes the host guard counted, "down down_dropped up up_dropped": what the
 # ceilings let through (really delivered) and what they dropped instead.
 traffic_counters() {
@@ -102,7 +155,7 @@ write_notice() {
 # Plain-words report, on stderr after the machine-readable first line.
 # Arguments: the burst_status line, the attest result line (may be empty).
 plain_report() {
-  local line=$1 result=$2 mode active held configured headline why last stamp age
+  local line=$1 result=$2 mode active held configured headline why last stamp age restore_failure
   local -a today
   if [[ $line =~ ^WSL\ burst\ (.*):\ ([0-9]+)\ active\ slots\;\ operator\ hold=(yes|no)\;\ configured\ slots=([0-9]+)$ ]]; then
     mode=${BASH_REMATCH[1]} active=${BASH_REMATCH[2]} held=${BASH_REMATCH[3]} configured=${BASH_REMATCH[4]}
@@ -111,7 +164,7 @@ plain_report() {
   fi
   case $mode in
     on)
-      headline="ON: $active of $configured slots running jobs for GitHub"
+      headline="ON: $active of $configured slot services active locally"
       why='it was switched on and nothing holds it'
       [[ $held == no ]] || why='an operator hold is set, so no new job starts; running ones finish'
       ;;
@@ -149,6 +202,10 @@ plain_report() {
       ;;
   esac
   printf 'Pool: %s.\n  Why: %s.\n' "$headline" "$why" >&2
+  if [[ $result == *'; restoring the pool failed: '* ]]; then
+    restore_failure=${result#*; restoring the pool failed: }
+    result=${result%%; restoring the pool failed: *}
+  fi
   if [[ $result =~ ^attest:\ (PASS|FAIL)\ at\ ([0-9T:Z-]+) ]]; then
     last=${BASH_REMATCH[1]} stamp=${BASH_REMATCH[2]}
     age=$(($(date +%s) - $(date -u -d "${stamp/T/ }" +%s 2>/dev/null || echo 0)))
@@ -158,6 +215,10 @@ plain_report() {
     printf 'Last attestation: %s.\n' "${result#attest: }" >&2
   else
     printf 'Last attestation: none recorded since the last apply.\n' >&2
+  fi
+  if [[ -n ${restore_failure:-} ]]; then
+    printf 'Last automatic restore: failed (%s). A past PASS does not guarantee that the receipt still matched at restore time.\n' \
+      "$restore_failure" >&2
   fi
   traffic_sample 2>/dev/null || :
   if [[ -s $traffic_dir/$(date +%F) ]]; then read -ra today <"$traffic_dir/$(date +%F)"; else today=(0 0 0 0); fi

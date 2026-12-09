@@ -199,15 +199,29 @@ cmd_rollback() {
       die "$EX_UNAVAILABLE" "NixOS rollback requires root; rerun as: sudo atyrode rollback $host (with the same options)"
     [[ -x "$genpath/bin/switch-to-configuration" ]] ||
       die "$EX_DATAERR" "generation $target has no NixOS switch-to-configuration program"
+    local drained=0
+    if wsl_ci_outgoing_needs_drain "$running" && ! wsl_ci_outgoing_needs_drain "$genpath"; then
+      run_visible "$running/sw/bin/ci-burst" apply-drain ||
+        die "$EX_UNAVAILABLE" "GPU registrations must be retired from the managed WSL console; nothing was switched"
+      drained=1
+    fi
     # Resolved rather than run through core's nix_env wrapper: an announced
     # command has to be one an operator can paste back, and a shell function name
     # is not a program.
     local nix_env_command=nix-env
     [[ "$test_hooks" != 1 || -z "${ATYRODE_NIX_ENV:-}" ]] || nix_env_command="$ATYRODE_NIX_ENV"
-    run_visible "$nix_env_command" -p "$profile" --switch-generation "$target" ||
+    if ! run_visible "$nix_env_command" -p "$profile" --switch-generation "$target"; then
+      if [[ "$drained" == 1 ]]; then
+        wsl_ci_abort_unchanged "$running" "$running/sw/bin/ci-burst" "$(current_system_link)"
+      fi
       die "$EX_SOFTWARE" "could not select NixOS generation $target"
-    run_visible "$profile/bin/switch-to-configuration" switch ||
+    fi
+    if ! run_visible "$profile/bin/switch-to-configuration" switch; then
+      if [[ "$drained" == 1 ]]; then
+        wsl_ci_abort_unchanged "$running" "$running/sw/bin/ci-burst" "$(current_system_link)"
+      fi
       die "$EX_SOFTWARE" "NixOS rollback activation failed"
+    fi
   else
     [[ -x "$genpath/activate" ]] || die "$EX_DATAERR" "generation $target has no activate script"
     run_visible "$genpath/activate" || die "$EX_SOFTWARE" "rollback activation failed"

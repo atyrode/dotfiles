@@ -11,9 +11,9 @@ report stripped of spinner frames and terminal controls. `nh` does not expose
 this report as JSON, which is the only reason this package exists; unknown
 package status lines fail closed rather than dropping a change.
 
-Its only caller is `pkgs/atyrode/lib/apply.sh`, which pipes nh's output to it on
-stdin and passes the three flags. `nix build .#atyrode-preview` runs the fixture
-tests covering every current dix change kind, totals, generation paths,
-no-change output, terminal controls, and format drift. Version 1 may gain
-optional fields; removing or changing the meaning of a field requires
-incrementing `schemaVersion`.
+`pkgs/atyrode/lib/apply.sh` passes nh's output on stdin and supplies those
+three flags. Apply adds its own fields, including disruption and settings
+changes, after parsing. The Go fixtures in `preview/parser_test.go` cover
+diff kinds, totals, generation paths, no-change output, terminal controls,
+and format drift. Version 1 may gain optional fields; removing or changing
+the meaning of a field requires incrementing `schemaVersion`.

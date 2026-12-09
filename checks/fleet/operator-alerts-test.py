@@ -5,10 +5,15 @@ import http.client
 import http.server
 import io
 import importlib.util
+import json
 import socket
+import subprocess
 import sys
+import tempfile
 import threading
 import urllib.error
+from types import SimpleNamespace
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("operator_alerts", sys.argv[1])
 oa = importlib.util.module_from_spec(spec)
@@ -104,6 +109,85 @@ expect(h.state["checks"]["a"]["alerting"], "recovery not committed without deliv
 h.fail_send = None
 h.tick({"a": None})
 expect(len(h.sent) == 2 and "a recovered" in h.sent[1], "deferred recovery goes out later")
+
+# Exercise the receipt observation and message lifecycle, not the live SSH or
+# Discord endpoints. A healthy held/off pool is quiet; a lost connection or
+# old WSL controller does not close an incident on the dev-01 side.
+wsl_cfg = {**CFG, "wslReceipt": {"user": "fixture", "command": ["fixture-status", "--status"]}}
+h = Harness(wsl_cfg)
+off = "WSL burst off: 0 active slots; operator hold=no; configured slots=0\n"
+held = off.replace("hold=no", "hold=yes")
+on = "WSL burst on: 3 active slots; operator hold=no; configured slots=3\n"
+
+
+def receipt_scan(stdout, stderr, *, error=None, minutes=5):
+    with (
+        patch.object(oa.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=1000, pw_gid=1000, pw_dir="/fixture")),
+        patch.object(oa.subprocess, "run", return_value=SimpleNamespace(stdout=stdout, stderr=stderr), side_effect=error),
+    ):
+        results, owned = oa.check_wsl_receipt(wsl_cfg)
+    return h.tick(results, owned, minutes=minutes)
+
+
+def produce_receipt_status(stdout, stage):
+    with tempfile.TemporaryDirectory() as state:
+        result = subprocess.run(
+            ["bash", "-eu", "-c", """
+                store_dir=$1
+                source "$2"
+                if [[ $4 != idle ]]; then
+                  record_start_block stale 2 nat-routes
+                fi
+                case $4 in
+                  cancelled) cancel_start_blocks ;;
+                  recovered) rm "$store_dir/start-blocked-2" ;;
+                esac
+                printf '%s\\n' "$3"
+                printf '%s\\n' 'attest: PASS at fixture; private fixture log' >&2
+                start_report "$3" >&2
+            """, "fixture", state, sys.argv[2], stdout.rstrip("\n"), stage],
+            capture_output=True, check=True, text=True,
+        )
+    return result.stdout, result.stderr
+
+
+for output in (off, held):
+    idle = produce_receipt_status(output, "idle")
+    receipt_scan(*idle)
+    receipt_scan(*idle)
+expect(h.sent == [], "an intentional off or hold is not a failure")
+details = produce_receipt_status(off, "stale")
+receipt_scan(*details)
+receipt_scan(*details)
+expect(
+    len(h.sent) == 1 and "saved isolation receipt no longer matches" in h.sent[0]
+    and "ci-burst status" in h.sent[0] and "sudo ci-burst attest" in h.sent[0]
+    and "private fixture log" not in h.sent[0] and "nat-routes" not in h.sent[0],
+    f"actionable and sanitized receipt alert: {h.sent}",
+)
+receipt_scan(*details, minutes=25 * 60)
+receipt_scan(*produce_receipt_status(held, "stale"))
+receipt_scan(held, "Receipt admission: clear\n")  # Transitional controller
+receipt_scan("WSL burst ", "Receipt admission: clear\n")
+receipt_scan(on + "\n", "Receipt admission: clear\n")
+receipt_scan("", "", error=oa.subprocess.TimeoutExpired("fixture-status", 25))
+receipt_scan(off, "attest: PASS at fixture; no new status marker\n")
+expect(len(h.sent) == 1, "identical failures, holds, and unknown observations do not send duplicates or false recovery")
+recovered = produce_receipt_status(on, "recovered")
+receipt_scan(*recovered)
+expect(len(h.sent) == 2 and "no longer reports a receipt-blocked start or restore" in h.sent[1], "recovery announced")
+receipt_scan(*recovered)
+expect(len(h.sent) == 2, "recovery is not repeated")
+h = Harness(wsl_cfg)
+receipt_scan(*details)
+receipt_scan(*details)
+cancelled = produce_receipt_status(on, "cancelled")
+receipt_scan(*cancelled)
+receipt_scan(*cancelled)
+expect(
+    len(h.sent) == 2 and "cancelled, not verified" in h.sent[1] and "CI stopped" not in h.sent[1] and "\U0001f7e2" not in h.sent[1],
+    "held stop closes an alerted incident without claiming verification",
+)
 
 # Flapping cannot flood: at most maxMessagesPerHour per rolling hour, the rest deferred.
 h = Harness()
@@ -201,11 +285,18 @@ h.fail_send = http.client.IncompleteRead(b"")
 with contextlib.redirect_stderr(io.StringIO()):
     expect(h.tick({"a": "x"}) == 1, "HTTPException counts as a send failure")
 
-# Real collectors against loopback services.
+# Real collectors against loopback services. BODIES maps a path to the
+# status and body it answers; unknown paths answer a bare 503.
+BODIES = {"/ok": (200, b'{"ok":true}')}
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        self.send_response(200 if self.path == "/ok" else 503)
+        status, body = BODIES.get(self.path, (503, b""))
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body)))
         self.end_headers()
+        self.wfile.write(body)
 
     def log_message(self, *args):
         pass
@@ -216,6 +307,105 @@ threading.Thread(target=server.serve_forever, daemon=True).start()
 base = f"http://127.0.0.1:{server.server_port}"
 got, _ = oa.check_http({"urls": [{"name": "ok", "url": base + "/ok"}, {"name": "bad", "url": base + "/healthz"}]})
 expect(got == {"http:ok": None, "http:bad": "HTTP 503"}, f"http collector {got}")
+
+
+def failing(reason, padding=0):
+    body = json.dumps({"ok": False, "reason": reason, "since": 1, "pad": "p" * padding, "note": "body-marker"})
+    return (503, body.encode())
+
+
+def scan_reason(path, body, declared=True):
+    BODIES[path] = body
+    site = {"name": "PortalHub collector", "url": base + path}
+    if declared:
+        site["reason"] = "json"
+    return oa.check_http({"urls": [site]})[0]["http:PortalHub collector"]
+
+
+# A declared reason replaces the status; anything else falls back to it.
+expect(scan_reason("/r", failing("collector silent")) == "HTTP 503: collector silent", "reason read")
+expect(scan_reason("/r", failing("database at 4.1 of 5 GB")) == "HTTP 503: database at 4.1 of 5 GB", "storage reason read")
+expect(scan_reason("/r", failing("collector silent"), declared=False) == "HTTP 503", "undeclared check ignores the body")
+for bad in ("**silent**", "<b>down</b>", "x" * 61, "", "silent\n", "down: now", "@everyone", 7, None, ["down"]):
+    expect(scan_reason("/r", failing(bad)) == "HTTP 503", f"invalid reason ignored: {bad!r}")
+at_limit = failing("off the island")
+at_limit = failing("off the island", oa.REASON_BODY_LIMIT - len(at_limit[1]))
+expect(len(at_limit[1]) == oa.REASON_BODY_LIMIT and scan_reason("/r", at_limit) == "HTTP 503: off the island", "4 KiB body read")
+oversized = b'{"ok": false, "reason": "off the island"}' + b" " * oa.REASON_BODY_LIMIT
+expect(scan_reason("/r", (503, oversized)) == "HTTP 503", "oversized body ignored, even when its prefix parses")
+deep = b"[" * 2048 + b"]" * 2048
+for raw in (b"collector silent", b"<html>collector silent</html>", b'{"reason": "collector silent"', b"\xff\xfe{", deep, b'"collector silent"'):
+    expect(scan_reason("/r", (503, raw)) == "HTTP 503", f"non-JSON or non-object body ignored: {raw[:20]!r}")
+
+# Lifecycle: the alert names the reason; a new reason while failing is sent
+# once it holds for failuresBeforeAlert runs, a blip of another reason is not;
+# the daily reminder and recovery are unchanged.
+h = Harness()
+
+
+def reason_tick(body, minutes=5):
+    return h.tick({"http:PortalHub collector": scan_reason("/healthz/collector", body)}, minutes=minutes)
+
+
+reason_tick(failing("collector silent"))
+reason_tick(failing("collector silent"))
+expect(h.sent == ["\U0001f534 **t-01** \u00b7 PortalHub collector: collector silent\nFailing for 5 min"], f"reason alert: {h.sent}")
+reason_tick(failing("off the island"))
+expect(len(h.sent) == 1, "one run of a new reason sends nothing")
+expect(h.state["checks"]["http:PortalHub collector"]["detail"] == "HTTP 503: off the island", "the new reason is stored")
+reason_tick(failing("collector silent"))
+reason_tick(failing("off the island"))
+expect(len(h.sent) == 1, "a reason flapping run by run sends nothing")
+reason_tick(failing("off the island"))
+expect(
+    h.sent[1:] == ["\U0001f534 **t-01** \u00b7 PortalHub collector: off the island\nFailing for 25 min\nPreviously: PortalHub collector: collector silent"],
+    f"a held new reason is sent: {h.sent}",
+)
+reason_tick(failing("off the island"))
+reason_tick(failing("off the island"), minutes=23 * 60)
+expect(len(h.sent) == 2, "a sent reason is not repeated, and resets the reminder clock")
+reason_tick(failing("off the island"), minutes=55)
+expect(h.sent[2:] == ["\U0001f534 **t-01** \u00b7 PortalHub collector: off the island\nFailing for 24 h 25 min"], f"reminder carries the reason: {h.sent}")
+reason_tick((503, b"not json"))
+reason_tick((503, b"not json"))
+expect(
+    h.sent[3:] == ["\U0001f534 **t-01** \u00b7 PortalHub collector unreachable (HTTP 503)\nFailing for 24 h 35 min\nPreviously: PortalHub collector: off the island"],
+    f"a lost reason is a change too: {h.sent}",
+)
+reason_tick((200, b'{"ok":true}'))
+expect(h.sent[4:] == ["\U0001f7e2 **t-01** \u00b7 PortalHub collector recovered\nWas failing for 24 h 40 min"], f"reason recovery: {h.sent}")
+expect(h.state["checks"] == {}, "recovery drops the change tracking")
+
+# A change counts against maxMessagesPerHour and is deferred, not lost.
+h = Harness()
+h.state["sent"] = [h.now + 60, h.now + 120]
+reason_tick(failing("collector silent"), minutes=1)
+reason_tick(failing("collector silent"), minutes=1)
+expect(len(h.sent) == 1, "alert uses the last slot")
+with contextlib.redirect_stderr(io.StringIO()):
+    reason_tick(failing("off the island"), minutes=1)
+    reason_tick(failing("off the island"), minutes=1)
+expect(len(h.sent) == 1 and h.state["checks"]["http:PortalHub collector"]["shown"] == "HTTP 503: collector silent", "change deferred by the rate limit")
+reason_tick(failing("off the island"), minutes=60)
+expect(len(h.sent) == 2 and "off the island" in h.sent[1] and "Previously: PortalHub collector: collector silent" in h.sent[1], f"deferred change sent: {h.sent}")
+
+# An open alert from state written before `shown` existed is not re-sent for its stored detail.
+h = Harness()
+h.state = {"checks": {"http:PortalHub collector": {"fails": 259, "alerting": True, "notified": h.now - 3600, "since": h.now - 7200, "detail": "HTTP 503: off the island"}}}
+for _ in range(3):
+    reason_tick(failing("off the island"))
+expect(h.sent == [], f"legacy open alert stays quiet: {h.sent}")
+reason_tick(failing("prtl silent"))
+reason_tick(failing("prtl silent"))
+expect(
+    h.sent == ["\U0001f534 **t-01** \u00b7 PortalHub collector: prtl silent\nFailing for 2 h 25 min\nPreviously: PortalHub collector: off the island"],
+    f"legacy open alert re-alerts on a change: {h.sent}",
+)
+h = Harness()
+reason_tick((503, b"<html>down</html>"))
+reason_tick((503, b"<html>down</html>"))
+expect(h.sent == ["\U0001f534 **t-01** \u00b7 PortalHub collector unreachable (HTTP 503)\nFailing for 5 min"], f"fallback wording: {h.sent}")
+expect(all("body-marker" not in m and "html" not in m for m in h.sent), "no other body content in messages")
 
 ssh = socket.socket()
 ssh.bind(("127.0.0.1", 0))

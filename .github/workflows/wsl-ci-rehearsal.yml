@@ -1,11 +1,9 @@
 name: WSL CI rehearsal
 
-# Manual only; the WSL CI pool is parked. Runs `sudo ci-burst attest
-# --release-hold`, the post-apply attest-auto unit and the bandwidth guard on
-# the real modules/nixos/myparcelle-ci-wsl.nix in two KVM guests (see
-# checks/fleet/wsl-ci-rehearsal.nix). It needs ghcr.io, docker.io and
-# github.com, so it runs the built driver outside the Nix sandbox and is not
-# part of the required ci-gate. Each scenario is a fresh pair of VMs.
+# Manual dispatch only; drives the production WSL CI module in KVM guests.
+# Network scenarios use a fresh WSL/NAT pair and reach ghcr.io, docker.io and
+# github.com, so the driver runs outside the Nix sandbox. The generation
+# handoff uses one offline guest. Neither is part of the required ci-gate.
 on:
   workflow_dispatch:
     inputs:
@@ -22,6 +20,7 @@ on:
           - bandwidth
           - no-interop
           - jobs
+          - generation-handoff
 
 permissions:
   contents: read
@@ -41,7 +40,7 @@ jobs:
           REQUESTED: ${{ inputs.scenarios }}
         run: |
           if [ "$REQUESTED" = all ]; then
-            out='scenarios=["cold,warm,held","fetch-retry","slot2-fault","auto,autofail","bandwidth","no-interop","jobs"]'
+            out='scenarios=["cold,warm,held","fetch-retry","slot2-fault","auto,autofail","bandwidth","no-interop","jobs","generation-handoff"]'
           else
             out="scenarios=$(jq -cn --arg group "$REQUESTED" '[$group]')"
           fi
@@ -58,8 +57,8 @@ jobs:
       matrix:
         # The groups, listed in the plan job above.
         # cold, warm, held: three green runs on one VM, the second and third
-        # from the fetched archive, the third from the operator's own starting
-        # state (attested, then `ci-burst off --hold`).
+        # reusing the sealed template, the third from the operator's own
+        # starting state (attested, then `ci-burst off --hold`).
         # fetch-retry: a stalled registry during the one-time fetch.
         # slot2-fault: a failure inside slot 2 (DIAG, cleanup), then resume.
         # auto,autofail: the post-apply unit (pool off, then on: drain, attest,
@@ -70,6 +69,7 @@ jobs:
         # jobs: what a job downloads in a real slot without and with the warm
         # set, counted on the NAT gateway, against a byte budget.
         # no-interop: no Windows session (WAITING), then the logon retry.
+        # generation-handoff: one offline guest, two real switches; no jobs.
         scenarios: ${{ fromJSON(needs.plan.outputs.scenarios) }}
     steps:
       - name: Check out repository
@@ -95,14 +95,16 @@ jobs:
           nix_conf: substituters = https://cache.nixos.org
 
       - name: Build the rehearsal driver
-        run: nix build .#wsl-ci-rehearsal.driver --print-build-logs --out-link /mnt/rehearsal/driver
+        env:
+          DRIVER: ${{ matrix.scenarios == 'generation-handoff' && 'wsl-ci-generation-rehearsal' || 'wsl-ci-rehearsal' }}
+        run: nix build ".#$DRIVER.driver" --print-build-logs --out-link /mnt/rehearsal/driver
 
       - name: Rehearse
         env:
           REHEARSAL_SCENARIOS: ${{ matrix.scenarios }}
           REHEARSAL_RUN_TIMEOUT: '9000'
           TMPDIR: /mnt/rehearsal
-          # The driver keeps VM state (the 72 GB sparse store disk included)
+          # The driver keeps VM state (the sparse store disk included)
           # under XDG_RUNTIME_DIR when set; the runner's is a small tmpfs.
           XDG_RUNTIME_DIR: /mnt/rehearsal/run
         run: |

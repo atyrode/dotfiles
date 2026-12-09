@@ -196,6 +196,7 @@ let
           "cloudflare-dns"
           "dev-01-state-backup"
           "dev-01-state-backup-password"
+          "github-agent-app"
           "operator-alerts"
           "tern-workspace-dns"
         ]
@@ -265,6 +266,20 @@ let
   # .github/workflows/nix.yml) so a drifting ci/ci.json fails
   # evaluation instead of silently desynchronizing.
   checksForSystem = {
+    agy = import ./omp/agy.nix {
+      inherit lib pkgs;
+      homeConfigs =
+        lib.filterAttrs (
+          name: _config: builtins.elem "agent-tools" hosts.${name}.capabilities
+        ) systemHomeConfigs
+        // lib.optionalAttrs isLinux {
+          portable = mkPortableHomeConfiguration {
+            profileName = "development-${system}";
+            username = "agy-check";
+            homeDirectory = "/home/agy-check";
+          };
+        };
+    };
     bun-fd-ownership = import ./atyrode/bun.nix { inherit pkgs; };
     omp-auth-broker = import ./omp/omp-auth-broker.nix { inherit lib pkgs; };
     omp-stack = import ./omp/omp-stack.nix { inherit lib pkgs; };
@@ -283,10 +298,31 @@ let
         };
     };
     omp-wrapper = import ./omp/omp-wrapper.nix { inherit lib pkgs; };
+    omp-agent-gh = import ./omp/omp-agent-gh.nix { inherit lib pkgs; };
+    omp-agent-git = import ./omp/omp-agent-git.nix { inherit lib pkgs; };
     omp-interactive = import ./omp/omp-interactive.nix { inherit lib pkgs; };
     omp-agent-references = import ./omp/omp-agent-references.nix { inherit pkgs; };
+    omp-secret-guard = import ./omp/secret-guard.nix { inherit pkgs; };
+    omp-models-seed = import ./omp/omp-models-seed.nix { inherit pkgs; };
     omp-native-routing = import ./omp/omp-native-routing.nix { inherit pkgs; };
     omp-git-hooks = import ./omp/omp-git-hooks.nix { inherit pkgs; };
+    ovnfs =
+      let
+        nixosConfigs = lib.filterAttrs (
+          name: _:
+          builtins.elem name [
+            "dev-01"
+            "wsl"
+          ]
+        ) systemNixosConfigs;
+        macbookConfig = builtins.intersectAttrs { macbook = null; } systemDarwinConfigs;
+      in
+      import ./omp/ovnfs.nix {
+        inherit lib pkgs nixosConfigs;
+        homeConfigs = lib.mapAttrs (
+          name: machine: machine.config.home-manager.users.${hosts.${name}.username}
+        ) (nixosConfigs // macbookConfig);
+      };
     agent-tools-terminal-viewing = import ./atyrode/agent-terminal-viewing.nix { inherit pkgs; };
     omp-session-archive = import ./atyrode/omp-session-archive.nix {
       inherit lib pkgs;
@@ -418,6 +454,10 @@ let
       inherit pkgs;
     };
     operator-alerts = import ./fleet/operator-alerts.nix {
+      inherit lib pkgs;
+      nixosConfigs = canonicalNixosConfigs;
+    };
+    github-agent-broker = import ./fleet/github-agent-broker.nix {
       inherit lib pkgs;
       nixosConfigs = canonicalNixosConfigs;
     };

@@ -112,6 +112,7 @@ halves of that rule. `dev-01`, the persistent development VPS, is the
 first machine of this shape: `modules/nixos/vps.nix` is its policy — SSH plus
 the web ports of exactly the vhosts
 `modules/nixos/myparcelle-dev.nix` names (the parcel fronts), with upstreams bound to loopback,
+TCP 25565 for the operator's Minecraft test server,
 declarative root-owned SSH keys drawn from the reviewed fleet key registry,
 passwordless sudo for the operator's account alone (plus the one scoped preview
 wrapper for the account below), and rootless Docker — and
@@ -342,14 +343,17 @@ the operator: `sudo systemctl --user -M myparcelle-dev@ status myparcelle-dev`,
 
 myParcelle's deployment and preview jobs run here:
 [`modules/nixos/myparcelle-ci-runners.nix`](../modules/nixos/myparcelle-ci-runners.nix)
-declares one ephemeral self-hosted GitHub Actions runner after CI moved to
-`ci-01` (labels `self-hosted`, `linux`, `x64`, `dev-01`, `dev-01-ops`; named
-`dev-01-ops-1-…`) under the `myparcelle-ci` system
-account and its own rootless Docker engine. Each job runs in a fresh
-Docker-in-Docker engine (pulling Docker Hub images through `mirror.gcr.io`, as on
-`ci-01`; there is no mirror service here) and runner container pair, capped per
-job and as a whole slice, and deleted when the job ends; each start mints a single-use
-runner configuration from a root-only token the operator places at
+declares two ephemeral self-hosted GitHub Actions runners (`dev-01-ops-1-…`
+and `dev-01-ops-2-…`) with labels `self-hosted`, `linux`, `x64`, `dev-01`,
+and `dev-01-ops`. Only slot 1 also carries `dev-01-ops-build`. Once myParcelle's
+`deploy-preview.yml` requests that label for builds, builds cannot occupy both
+slots and crowd out stop and deploy jobs.
+Both use the `myparcelle-ci` system account and its own rootless Docker engine.
+Each job runs in a fresh Docker-in-Docker engine (pulling Docker Hub images
+through `mirror.gcr.io`, as on `ci-01`) and runner container pair on the slot's
+own Docker bridge. Each pair has the same container limits; the shared account
+slice caps the pool at 4 CPUs and 6 GiB. The pair is deleted when the job ends;
+each start mints a single-use runner configuration from the same root-only token at
 `/var/lib/myparcelle-ci-runners/github-token` (a fine-grained token on that
 one repository, Administration: write). Until the file exists the runners
 wait and retry.
@@ -357,34 +361,33 @@ wait and retry.
 `ci-01` is the dedicated CI host: a NixOS machine like `dev-01` that serves
 nothing but myParcelle's CI. It listens on SSH alone (no Caddy, no web ports;
 `modules/nixos/public-web-edge.nix` and the edge modules are `dev-01`'s) and
-carries `base`, `security` and `containers`. Because it runs pull-request code
-behind a privileged Docker-in-Docker engine, it holds only its machine key,
-runner registration token and its own osquery enrollment credential
-(`fleet-osquery-ci-01`, not the one the other machines share).
-It holds none of the operator's shared secrets (agent broker token, session
-archive, custody keys), no Git identity, and no place on the fleet overlay;
-it is reached at its public name over SSH.
+carries `base`, `security` and `containers`. It has its machine key, runner
+registration token, and a separate osquery enrollment credential. It also
+shares the [operator alerts](#operator-alerts) credential with `dev-01`.
+It does not receive the operator's agent broker, archive, custody, Git
+identity or fleet overlay secrets. It is reached at its public name over SSH.
 [`modules/nixos/myparcelle-ci-ci-01.nix`](../modules/nixos/myparcelle-ci-ci-01.nix)
-declares four identically sized ephemeral runners under a local
-`myparcelle-ci` account with a rootless Docker engine. Slots 1–4 all carry
-`ci-01`, `ci-01-heavy` and `ci-01-small`; PR and merge-group jobs can use the
-first available matching slot. Each slot has a 2.5 GiB engine and no CPU
-pinning (cgroup weights share the account's 11-core quota); each
-runner uses the shared CPU budget. All ci-01 slots also carry `ci-01-host`
-so jobs with write credentials stay on the dedicated CI host.
-Slots 1 and 2 also carry `ci-compare`, requested only by myParcelle's advisory visual compare, so at most two compares run
-at once while those slots still take every other job. Every slot's unit sets `restartIfChanged = false`: `atyrode apply ci-01`
+declares four ephemeral runners under a local `myparcelle-ci` account with a
+rootless Docker engine. Slots 1–4 all carry `ci-01`, `ci-01-heavy`,
+`ci-01-small`, `ci-shared`, and `ci-01-host`. Slots 1 and 2 also carry
+`ci-compare`, as does WSL. Slot 4 carries `ci-01-production-image` and has a
+6 GiB engine for the release qualification's image build; engines on slots
+1–3 are capped at 2.5 GiB. These declarations do not establish online capacity
+or the application's merge policy. CPU is shared by cgroup weight under the
+account's 11-core quota, not pinned per slot.
+Every slot's unit sets `restartIfChanged = false`: `atyrode apply ci-01`
 updates the unit files without restarting a running job, and each slot mints its new labels, runner image and limits at its
-next one-job restart; verify with the runner list of `tyrode-dev/myParcelle` (for a label change, both slots list `ci-compare`
-after their next job). An idle slot keeps its old registration until it takes a job; to force it, restart one slot at a time
-in a quiet or drained window, after confirming it is online and idle with no eligible work queued, and verify its fresh
-runner shows the change before the next.
+next one-job restart. Verify the fresh registration and labels in the runner
+list of `tyrode-dev/myParcelle`. An idle slot keeps its old registration until
+it takes a job; to force turnover, restart one slot at a time in a drained
+window after confirming it is online and idle with no eligible work queued.
 Each runner gets `GATE_CORES=3` so four concurrent jobs size their workers for the
 12 vCPUs together, not 12 each. Runner containers have no memory limit of their own
 (the application under test reads its cgroup limit and refuses heavy work near it);
-the account's 29 GiB slice bounds them together (four browser jobs are about 23 GiB).
-A fifth runner (slot 5) carries only `ci-01-light`: no engine, 0.5 CPU, 1 GiB, taking
-only the tiny jobs a workflow routes to it, so they do not queue behind heavy ones.
+the account's 29 GiB slice bounds them together.
+The fifth runner (slot 5) registers with `ci-01-light` and `ci-01-host`.
+It has no engine and is capped at 0.5 CPU and 1 GiB. Workflows select it
+with `ci-01-light` so small jobs need not wait for the other slots.
 The labels distinguish capacity, not privilege. The count and budget are a
 starting point to tune. Each slot runs one job in a fresh runner and
 Docker-in-Docker engine, on its own network, with no writable state that
@@ -547,7 +550,10 @@ logic in [`operator-alerts.py`](../modules/nixos/operator-alerts.py)) scans
 the machine and sends the operator one Discord direct message from the
 operator's own bot when something changed. A check alerts after **two
 consecutive failures** (about ten minutes), is repeated once a day while it
-stays failed, and sends `recovered` when it passes. One scan sends one message,
+stays failed, and sends `recovered` when it passes. A failing check whose
+failure detail changes (for example a new `reason`) is sent again once the new
+detail holds for two consecutive runs, with a `Previously:` line naming the
+last one sent; this restarts the daily reminder. One scan sends one message,
 at most six messages per rolling hour; a change that could not be delivered
 (Discord down, rate limit) stays pending and goes out on a later run.
 
@@ -560,6 +566,12 @@ System unit
 Check: `journalctl -u 'alert-probe.service' -n 50`
 
 🔴 **dev-01** · Fleet unreachable (HTTP 502)
+Failing for 12 min
+
+🔴 **dev-01** · PortalHub collector: collector silent
+Failing for 12 min
+
+🔴 **dev-01** · PortalHub storage: database at 4.1 of 5 GB
 Failing for 12 min
 
 🟢 **dev-01** · `alert-probe.service` recovered
@@ -577,15 +589,32 @@ It checks:
   (`systemctl --failed`, including backup units), except `operator-alerts`
   itself;
 - on `dev-01` only, so an outage is one message: Fleet's `/healthz` (host read
-  from [`fleet/osquery.nix`](../fleet/osquery.nix)) and `https://admin.tyrode.dev/`,
-  each healthy on a 2xx or 3xx answer;
+  from [`fleet/osquery.nix`](../fleet/osquery.nix)), `https://admin.tyrode.dev/`,
+  the PortalHub collector, `https://portalhub.tyrode.dev/healthz/collector`,
+  and PortalHub storage, `https://portalhub.tyrode.dev/healthz/storage`, each
+  healthy on a 2xx or 3xx answer. The two PortalHub endpoints answer 503 with
+  a JSON `reason` (`collector silent`, `off the island`,
+  `database at 4.1 of 5 GB`); the alert shows that reason instead of
+  `unreachable (HTTP 503)`. Only a body of at most 4 KiB is parsed, and only a
+  `reason` of 1 to 60 characters from letters, digits, space and `,.'-` is
+  used; otherwise the alert falls back to the status. Nothing else from the
+  body reaches a message or the log. A reason that changes while the check
+  keeps failing (including a lost reason) is a changed detail, sent as above,
+  and recovery reads, for example, `PortalHub storage recovered`;
 - the other machine: `dev-01` and `ci-01` connect to each other's sshd on
   `<host>.<domain>:22` and expect the `SSH-` greeting. No login, no credential
   and no new listener. A machine that is down is reported by the survivor, and
   while `dev-01` is down nobody probes the public endpoints.
+- on `dev-01` only, an isolation receipt that blocked a WSL CI pool start
+  or restore. The scan makes the existing pinned SSH `status` call as the
+  owner of the existing toggle key; it does not request `on`, `off` or
+  attestation and is independent of the autoscaler timer. This alert sends
+  once per open incident, without the daily reminder. See
+  [WSL CI apply and attestation](#wsl-ci-apply-and-attest).
 
 State is `/var/lib/operator-alerts/state.json` (root, mode 0700): per check a
-failure count, whether an alert is open and when it was last sent. Read it with
+failure count, the current failure (for example `HTTP 503: collector silent`),
+whether an alert is open and when it was last sent. Read it with
 `sudo cat`, and the last run with `journalctl -u operator-alerts`. A send that
 fails leaves the unit failed for that run and logs only the error class and
 HTTP status, never the token or the message body.
@@ -680,21 +709,30 @@ operator only, refuse without a terminal, and are not available to the remote
 toggle identity. Nothing else can start it: only NixOS
 activation of a switch (`NIXOS_ACTION=switch` or `test`, which `atyrode
 apply` runs) writes the root-only request
-`/var/lib/myparcelle-ci-wsl/attest-request`, naming the generation it
+`/var/lib/myparcelle-ci-wsl/attest-pending`, naming the generation it
 activated. Boot activation, `--dry-run` and `--plan` never do. The CI, fetch
 and remote-toggle identities can neither start the
 `myparcelle-ci-wsl-attest-auto` unit (no polkit grant) nor write the request;
 each attestation re-checks both.
 
 **What runs by itself.** After the apply has finished (the unit waits for its
-activation lease), the `myparcelle-ci-wsl-attest-auto` unit compares the
-installed isolation receipt with the new policy. If it still matches, nothing
-is re-run. Otherwise, with no terminal and no sudo prompt, it:
+activation lease), `myparcelle-ci-wsl-attest-auto` uses the active
+generation's controller, even if systemd queued the unit before it loaded the
+new configuration. A separate one-shot wake requests the service. A failed
+start or unavailable Windows interop leaves the work pending for boot or
+Windows sign-in without repeatedly waking the unit. An apply that selects
+the same generation still owns a separate request: an earlier worker cannot
+acknowledge it or release its hold. On rollback each controller reads only
+its own request file and rejects requests for a different generation.
+
+The controller compares the installed isolation receipt with the new policy.
+If it still matches, nothing is re-run. Otherwise, with no terminal and no sudo
+prompt, it:
 
 1. gracefully drains the pool if it is still on, remembering that it was
    on. After a console apply, the pool is already drained and the unit uses
    the record of its previous state;
-2. runs the three-slot attestation, logging to
+2. attests the slots that fit, up to three by default, logging to
    `/var/lib/myparcelle-ci-wsl/attest-logs/<UTC time>.log` (the last ten
    are kept);
 3. on a pass, releases only the hold it took itself (or the apply's), never
@@ -709,14 +747,15 @@ The outcome is the last line of the log and the second line of
 | Line | Meaning |
 | --- | --- |
 | `attest: RUNNING since <time> for <generation>; log: <path>` | in progress |
-| `attest: PASS at <time> for <generation>; pool off, as before` | attested; the pool was off and stays off; automatic starts are allowed |
-| `attest: PASS at <time> for <generation>; pool restored on (3 slots)` | attested and the pool is back on |
-| `attest: PASS at <time> for <generation>; operator hold from before the apply is kept; pool stays off` | attested; the hold you had set before the apply stays; release it yourself when you want |
-| `attest: PASS at <time> for <generation>; operator hold set or changed during the run is kept; pool stays off` | attested; release the hold yourself when you want |
+| `attest: PASS at <time> for <generation>; <N> WSL slots attested; pool off, as before` | the pool was off and stays off; automatic starts are allowed |
+| `attest: PASS at <time> for <generation>; <N> WSL slots attested; pool restored on (<count> slots)` | the pool is back on |
+| `attest: PASS at <time> for <generation>; <N> WSL slots attested; operator hold from before the apply is kept; pool stays off` | the hold you had set before the apply stays; release it yourself when you want |
+| `attest: PASS at <time> for <generation>; <N> WSL slots attested; operator hold set or changed during the run is kept; pool stays off` | release the hold yourself when you want |
 | `attest: PASS at <time> for <generation>; receipt unchanged, nothing to re-run` | the apply did not touch the attested policy |
+| `attest: PASS at <time> for <generation>; <N> WSL slots attested; restoring the pool failed: ...` | attested earlier, but the separate restore attempt failed; check the current status reason |
 | `attest: FAIL at <time>: <phase>: <reason>; log: <path>` | pool off and held; see below |
 | `attest: WAITING: no Windows session/WSL interop; will retry at next Windows logon` | no attestation ran and nothing changed |
-| `attest: PASS at <time> for <generation> (local console)` | a manual `sudo ci-burst attest` passed |
+| `attest: PASS at <time> for <generation> (local console); <N> WSL slots attested` | a manual `sudo ci-burst attest` passed |
 
 **Seeing how it is going.** One command, no sudo:
 
@@ -724,16 +763,36 @@ The outcome is the last line of the log and the second line of
 ci-burst status
 ```
 
-prints, after its machine-readable first line, the pool as plain words:
-on, off, held or draining, and why; the last attestation (passed or failed,
-how long ago, for which revision); the day's download and upload; and the
-two ceilings. A failed (or waiting) post-apply attestation is also shown at
-the top of the next terminal opened in the managed WSL distribution, from
-`/var/lib/myparcelle-ci-wsl.notice` (world-readable, two plain lines, no
-secret; it disappears when an attestation passes). The pool is then off and
-held until `sudo ci-burst attest --release-hold` passes. Nothing is sent to
-Windows or to GitHub: if the PC is on and nobody opens a terminal, the pool
-simply stays off, which is also what the controller sees.
+prints, after its unchanged machine-readable stdout line, the pool mode and
+local slot services, separate from a bounded GitHub inventory check of the
+current registrations while ON. Online slots are split into idle and busy;
+an offline, assigned runner is not available capacity. Failed inventory
+checks report unknown. A predecessor that is offline but still assigned
+does not block a replacement once the previous local engine is confirmed
+stopped: its registration is kept until a later recycle or attestation
+can safely remove it. Only one such predecessor is retained per slot; if
+the next one is also still assigned, the slot waits and retries.
+
+Status also shows the last attestation, any receipt block on the last start
+or restore, and the day's traffic and ceilings. Historical attestation and
+current admission are separate: `attest: PASS` does not mean the receipt
+still matches. Restore checks the live policy again and can refuse even
+after a PASS (for example if the WSL NAT route changed in between). A failed
+(or waiting) post-apply attestation is
+also shown at the top of the next terminal opened in the managed WSL
+distribution, from `/var/lib/myparcelle-ci-wsl.notice`.
+
+When a start or restore is refused because the receipt is stale, missing,
+invalid, or the live isolation policy cannot be read, `ci-burst status` shows
+the reason on stderr. No WSL terminal needs to be open for `dev-01` to send
+the [operator alert](#operator-alerts) to Discord after two scans see the
+block. Registration and runner startup clear that slot's block, not just
+systemd acknowledging that it launched the slot service. An explicit stop
+cancels the incident without claiming the receipt was repaired. An
+intentional off or hold alone is not an incident. If WSL is not running, the
+SSH path is unavailable, or WSL has not yet been upgraded to report this
+status, the scan cannot observe a failure or recovery. The local status is
+the source of truth. No new credentials are needed.
 
 The native canaries need the Windows session through WSL interop. The unit
 has no `WSL_INTEROP`, so `/init` uses the distribution's own interop server,
@@ -754,45 +813,92 @@ cleared. Wait for the final `OK` and confirm `operator hold=no` before
 enabling automatic starts. A manual pass also satisfies a pending post-apply
 request.
 
-Attest on first enrolment and whenever `ci-burst` says the isolation receipt
-is missing or stale. Changes to the runner or DinD image, the verifier, the
-sandbox or resource limits, the bandwidth guard, the host kernel, or the
-worker's network policy or routes invalidate the receipt. A pass authorizes up
-to three isolated slots under that policy; it does not start any jobs. A
-change that does not reach WSL through an apply (a new WSL kernel from
-Windows Update, a different WSL NAT subnet) also stales the receipt, but
-requests nothing: attest by hand, or apply. Attestation needs Linux root, not
-a separate Windows Administrator elevation; apply has its own
-[Windows elevation rules](system-boundary.md#windows-and-nixos-wsl).
+**Receipt validity.** The installed receipt has no fixed expiry. It records
+the tested slot capacity and a fingerprint that must exactly match the
+current inputs at admission. Starting a new attestation removes the old
+receipt; ordinary traffic, per-destination deny counters, and elapsed time
+do not invalidate it. Changes to the image pins, controller or verifier,
+slot units and resource limits, kernel, egress rules (including the bandwidth
+guard), policy routing, WSL NAT routes/addresses or networking mode, crash
+policy or polkit policy can invalidate it. The six-hour limit below applies
+only to reusing individual slot results in an interrupted attestation, not
+to the installed receipt.
+
+On a planned change to these inputs, expect to need a fresh attestation
+before the pool returns. A console apply warns about this before switching
+and rechecks the receipt after activation. Changes outside apply, such as a
+Windows WSL kernel update or a new NAT subnet, do not request an attestation.
+If start or restore is blocked, inspect `ci-burst status` from the managed
+WSL console. If the policy cannot be read, resolve that problem first. If
+the current policy is the intended one but the receipt is missing, invalid or
+stale, run `sudo ci-burst attest` to verify it. Use `--release-hold` only if
+you intend to clear the existing hold; otherwise leave a deliberate hold in
+place. Run `ci-burst on` only if you intend to run jobs, the hold has been
+intentionally cleared, and the receipt now passes. Never edit the receipt or
+assume a historical PASS overrides the next admission check. Attestation
+needs Linux root, not a separate Windows Administrator elevation; apply has
+its own [Windows elevation rules](system-boundary.md#windows-and-nixos-wsl).
+
+For a stale receipt with a saved component baseline, the controller records
+the names of changed components, not their values, in the root-only
+`/var/lib/myparcelle-ci-wsl/start-blocked` or `start-blocked-N` for a slot.
+Older receipts do not provide that diagnosis; no diagnostic is needed to
+enforce the fingerprint check. Component names are not sent to Discord.
 
 **Images.** Only attestation fetches: each pinned runner and DinD image is
 fetched once per machine, by digest, one layer at a time, into a root-only
 archive (`/var/lib/myparcelle-ci-wsl/images`), with up to four attempts and
-timestamped `FETCH`/`RETRY` lines. Every slot start (attestation and every
-CI job) loads that archive into the slot's fresh engine after re-hashing it
-against the pin; no slot contacts a registry for these images. If the archive
-is missing or no longer verifies, a CI slot stops without restarting and
-`journalctl -u 'myparcelle-ci-wsl-slot@*'` says to attest again; the next
-attestation replaces the archive (`HOST: removed the archive ...`). A new
-pin is fetched once and the old archive pruned. The fetch runs as its own
+timestamped `FETCH`/`RETRY` lines. No slot contacts a registry for these
+images. If a template build cannot verify either archive, the slot stops
+without restarting and `journalctl -u 'myparcelle-ci-wsl-slot@*'` says to
+attest again. Attestation replaces bad archives and prunes obsolete pins.
+The fetch runs as its own
 unprivileged UID (`myparcelle-ci-wsl-fetch`), never as root; root copies the
 result into the archive and only then verifies it. The fetch has the slots' destination
 denies (LAN, fleet, metadata) and resolves through the slots' public resolvers,
 so a network that blocks public DNS breaks the fetch, as it already breaks the
 slots.
 
-**Slots.** `services.myparcelle-ci-wsl.maxSlots` (default 3, 1 to 3) is the one
-setting for the number of concurrent jobs; lowering it also lowers the
-attested capacity, so apply and attest again. The ceilings below are shared by
-the slots, while a cold download multiplies with their number.
+**Slots.** `services.myparcelle-ci-wsl.maxSlots` defaults to three. The
+verifier attests as many slots as the current CPU, RAM and disk can support,
+up to that maximum. The pool cannot start more slots than were attested.
+If you free disk or add resources later, run a new `sudo ci-burst attest`
+with the pool off before starting a larger pool. When fewer slots pass
+because fewer fit, the attestation notes the count and the current Windows
+disk requirement for the configured maximum.
+The ceilings below are shared; a cold download multiplies with slot count.
+
+**Job storage.** On the first use each boot, or when the image pins or
+available warm archives change, the controller formats one 22 GiB ext4
+template, loads verified images, checks their IDs and layers, stops the
+engine and unmounts the filesystem before publishing it read-only. Budget
+one extra 22 GiB slot above the reserve to build a replacement. A running
+job keeps its old origin until it finishes.
+Attestation requires at least 2 GiB free in each slot after loading the
+pinned runner into its nested Docker engine.
+
+Each job mounts a transient device-mapper snapshot. Its origin loop is
+read-only, its private COW loop covers just that slot's reserved `jobs.img`
+extent, and neither backing file nor origin device enters the worker chroot.
+Removing the mapper discards its in-memory block map: the next snapshot
+reads the verified origin, not old job writes. The new engine checks image
+IDs and layers without reloading the archives. The job loops use direct I/O
+to avoid caching the same writes in both ext4 filesystems.
+
+This needs the running WSL kernel's `snapshot` target. [Microsoft's x86
+config](https://github.com/microsoft/WSL2-Linux-Kernel/blob/a07f9ea8a99139913acbcc1c160b132cb2a49c81/arch/x86/configs/config-wsl#L2454-L2462)
+builds `dm-snapshot` as a module; the guest must have that module for its
+actual kernel. A missing target fails attestation rather than switching to
+a weaker storage path. The unit's 15-second restart delay is unchanged:
+it paces real failures as well as successful runner turnover.
 
 **Bandwidth.** Two ceilings cover everything the pool sends or receives, per
 direction and for all slots together: `services.myparcelle-ci-wsl.bandwidthMbit`
-(download, default 15) and `services.myparcelle-ci-wsl.uploadMbit` (upload,
+(download, default 30) and `services.myparcelle-ci-wsl.uploadMbit` (upload,
 default 3; the owner's line was unusable at 40 down and 10 up). "Everything" is the one-time image fetch and every job of every
 slot: its own pulls, package installs, checkouts, artifacts, logs and cache
 saves. The guest's nft table marks every connection of the engine UID
-(rootless Docker's network helper, so all three slots) and of the fetch UID;
+(rootless Docker's network helper, so all slots) and of the fetch UID;
 one token bucket per direction drops traffic above its ceiling, so TCP
 senders slow down to it. The ceilings are enforced by the host, not by the
 jobs: a job cannot change them, and three busy slots share one bucket however
@@ -828,40 +934,41 @@ the same way, and put into each slot before its runner starts:
   stdout line machine readers parse is unchanged; `<warm dir>/.status` holds the
   last result). The fetch is #952's own: the fetch UID, its share and the
   bandwidth guard (`fetch_guard` refuses to fetch without it). Each image is
-  loaded into the slot's DinD and tagged `postgres:17-alpine`
+  loaded into the template's DinD and tagged `postgres:17-alpine`
   and so on, so the job's own `docker pull` finds the same image ID and
   transfers only a manifest;
 - `warmImage`, the image myParcelle publishes from main (the Bun cache of its
   lockfile and the Bun of `.bun-version`): its cache lands in the job's work
   volume (`BUN_INSTALL_CACHE_DIR`), its Bun in the runner's home where
-  setup-bun looks for an existing installation. `null` until published.
+  setup-bun looks for an existing installation. The declaration now has a
+  digest pin; a pin is not evidence that the local warm archive verified.
 
-Nothing is trusted by position: each archive is re-hashed against its Nix pin
-before every use, a job writes only to its own copy, and the next slot starts
-from the verified archive again. A slot never fetches. If a warm entry is
-missing or does not verify, the slot **starts without it** and the job
+The builder hashes each available archive against its Nix pin before sealing
+the template. Each new job starts from those same bytes in a private snapshot;
+its engines check the image IDs and layers again, without fetching or loading
+the archives. If a warm entry is missing or does not verify, the job
 downloads what is missing under the same egress policy (`WARM: no verified
-archive for ...` in the slot's journal): an optimisation must not stop the
-merge queue, and a mismatch is refused, never loaded. A file that changes
-while it streams fails the slot. Bun does not re-check its extracted cache
+archive for ...` during template preparation): a mismatch is never loaded.
+A file that changes while streaming fails template preparation. Bun does not re-check its extracted cache
 against the lockfile (`checks/fleet/wsl-ci-bun-integrity-test.py` pins that
 with the real binary, and that a poisoned *download* is refused), so the pinned
 digest is the cache's only voucher. **Integrity at use is not verified by Bun.**
-What replaces it: the warm image is consumed by its pinned digest only (re-hashed
-on the host before every copy; a different digest is never copied), and each
-job gets a private *copy* (tar-extracted into its own work volume, never a bind
-mount of the host archive), so nothing a job writes reaches the host archive
-or another job. The rehearsal's `jobs` scenario proves it: the `after` job
+The builder extracts only the digest-verified warm image's cache into the
+template's work volume. Each job gets a private copy-on-write view, never
+a bind mount of the host archive, so nothing a job writes reaches the
+template, the host archive or another job. The rehearsal's `jobs` scenario proves it: the `after` job
 rewrites every file of its cache and the next slot's cache hashes byte-identical
 to the pristine one, with every host archive still verifying.
 
-Pins stay current by themselves for the service images (`ci/update-pins.sh
-warm`, run by the six-hourly `update-pins` workflow: it re-reads each tag's
-digest and opens the usual auto-merging pull request); `warmImage` is bumped
-by hand from `bun deploy/ci-runner-image/warm.ts digest` in a myParcelle
-checkout, and a job on an older pin only downloads the difference (about 15 MB
-after two weeks of lockfile changes, about 75 MB after a month, measured). A
-project change to another tag (`postgres:18-alpine`) is a download per job
+The scheduled `update-pins` workflow does not refresh these image pins.
+`ci/update-pins.sh warm` explicitly refreshes the pinned service-image
+digests for a reviewed pull request. `warmImage` is bumped separately using
+`bun deploy/ci-runner-image/warm.ts digest` in a myParcelle checkout. A job
+with an older cache pin downloads the missing packages. In earlier
+measurements, two weeks of lockfile changes added about 15 MB, and a month
+added about 75 MB.
+
+A project change to another tag (`postgres:18-alpine`) is a download per job
 until the tag is added to `serviceImages`. The `jobs` scenario of the
 rehearsal (`checks/fleet/wsl-ci-rehearsal.nix`, run by manual dispatch)
 fails when a warm job downloads more than 25 MB on the NAT gateway's wire,
@@ -962,8 +1069,8 @@ its own verdict: the listeners count per canary, and on the host the deny
 chain counts every denied packet per destination address, protocol and port
 (`denied4`/`denied6` sets, diagnostic only), so a host denial is still
 attributed to its canary. The slots are attested in two phases. Phase 1
-prepares all three at once: a fresh engine, both archives loaded, the nested
-engine seeded, the verifier started, the resource checks; it sends no canary
+prepares all three at once: a new snapshot, pinned image identities checked,
+the nested engine seeded, the verifier started, the resource checks; it sends no canary
 packet, and a failure in it is attributed by the failing slot's own process
 and output (every other line is tagged `slot N:`; the slot's engine, cleanup
 and `DIAG` are its own). Phase 2 probes the slots one after another (canary
@@ -972,6 +1079,9 @@ and the NAT source address, so a canary hit is attributed to a slot only
 because exactly one slot sends canary traffic at a time. Phase 2 never
 starts before every slot is prepared, and each proven slot is recorded for
 resumption as before. Each phase is timed in the log (`TIME:` lines).
+`METRIC: slot N recycle_seconds=X` measures engine stop through a fresh
+DinD ready. It excludes the systemd restart delay and GitHub registration.
+Each restart also checks that a write in the preceding job's work volume is gone.
 
 **Rehearsal.** The `WSL CI rehearsal` workflow runs this attestation on the
 real module in two KVM guests on a GitHub-hosted runner, with real Docker,
@@ -994,8 +1104,8 @@ ceilings. This counts retransmissions, not gateway-local canaries, link-layer
 overhead or traffic on the operator's physical line. The fixture replaces
 GitHub registration, not the packet policy. During a loaded `off --hold`, the
 guest samples delivered bytes, cutoff drops and uplink transmissions across the
-stop. The workflow runs only by manual dispatch (the WSL CI pool is parked), every
-group or one picked group, outside `ci-gate`. It cannot cover VSOCK,
+stop. The workflow runs only by manual dispatch, for all groups or one selected
+group, outside `ci-gate`. It cannot cover VSOCK,
 real Windows interop from a root unit under a locked or absent Windows
 session, the real Windows listeners and firewall, WSL NAT and the Hyper-V
 switch, the native disk probe, the operator's line, or the WSL kernel (in

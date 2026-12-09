@@ -175,6 +175,7 @@ let
       sops-nix.nixosModules.sops
       dotfilesHomeNixosModule
       ../modules/nixos/wsl.nix
+      ../modules/nixos/ovnfs.nix
     ]
     ++ fleetMachineModules
     ++ operatorMachineModules;
@@ -214,18 +215,34 @@ let
         # Tern's SSH installer replaces its generic Linux binary on each retry.
         { programs.nix-ld.enable = true; }
         ({ pkgs, ... }: { environment.systemPackages = [ pkgs.fleetctl ]; })
+        # The operator's Minecraft build/test server (an unmanaged user
+        # process); mkForce merges with the SSH and web ports.
+        { networking.firewall.allowedTCPPorts = lib.mkForce [ 25565 ]; }
+        ../modules/nixos/ovnfs.nix
         ../modules/nixos/tern-workspace-runtime.nix
         ../modules/nixos/tern-workspace-network.nix
         ../modules/nixos/mac-tern-fleet.nix
         ../modules/nixos/myparcelle-ci-runners.nix
         ../modules/nixos/myparcelle-dev-account.nix
         ../modules/nixos/resource-shares.nix
+        # Builds yield to interactive work but always progress: `idle` could
+        # starve the builds `atyrode apply` runs while holding its lock.
+        {
+          nix.daemonCPUSchedPolicy = "batch";
+          nix.daemonIOSchedClass = "best-effort";
+          nix.daemonIOSchedPriority = 7;
+          systemd.services.nix-daemon.serviceConfig = {
+            CPUWeight = 20;
+            IOWeight = 20;
+          };
+        }
         ../modules/nixos/dev-memory.nix
         ../modules/nixos/dev-host-services.nix
         ../modules/nixos/dev-01-state-backup.nix
         fleet-reporter.nixosModules.default
         ../modules/nixos/fleet-status.nix
         ../modules/nixos/operator-alerts.nix
+        ../modules/nixos/github-agent-broker.nix
       ]
       ++ lib.optionals (name == "ci-01") [
         ../modules/nixos/myparcelle-ci-ci-01.nix

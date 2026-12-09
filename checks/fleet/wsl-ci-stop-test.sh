@@ -1,4 +1,5 @@
 # shellcheck shell=bash
+# shellcheck disable=SC2030,SC2031 # Fixture subshells intentionally isolate bindings.
 # Two properties of the local stop that need no VM, run against the REAL functions of
 # the controller (extracted from its script):
 #  1. A registration lookup that did not complete is a failure, never "absent":
@@ -9,7 +10,7 @@
 #     a hold published while another command is between its compare and its rm is
 #     never erased (and the same sequence without the lock does erase it, so the
 #     test can fail).
-# Usage: wsl-ci-stop-test.sh CONTROL_SH HOLD_LIB ENGINE_STOP_PY
+# Usage: wsl-ci-stop-test.sh CONTROL_SH HOLD_LIB ENGINE_STOP_PY SLOTS_LIB SLOT_REPORT_LIB REPORT_LIB AUTO_LIB
 set -euo pipefail
 control=$1 hold_lib=$2 engine_stop=$3
 root=$(mktemp -d)
@@ -28,6 +29,18 @@ die() {
   exit 1
 }
 
+# A Nix build sandbox has no host /run. Resolve the generation through a
+# fixture symlink, including all of the controller's reads of that path.
+mkdir -p "$root/run" "$root/generation"
+ln -s "$root/generation" "$root/run/current-system"
+readlink() {
+  if [[ $# == 2 && $1 == -f && $2 == /run/current-system ]]; then
+    command readlink -f "$root/run/current-system"
+  else
+    command readlink "$@"
+  fi
+}
+
 # shellcheck disable=SC1090
 source "$hold_lib"
 # The sandbox has no real storage to flush.
@@ -35,6 +48,8 @@ sync() { :; }
 # The functions under test, taken from the controller itself.
 # shellcheck disable=SC1090
 source <(sed -n '/^request() {/,/^}/p;/^find_registration() {/,/^}/p;/^forget() {/,/^}/p;/^hold_lock() {/,/^}/p;/^hold_unlock() {/,/^}/p;/^publish_hold() {/,/^}/p;/^release_hold_if_unchanged() {/,/^}/p;/^egress_policy() {/,/^}/p;/^cut_seq() {/,/^}/p;/^cut_pool() {/,/^}/p;/^lift_cut() {/,/^}/p;/^cut_locked() {/,/^}/p;/^cut_pool_if_owned() {/,/^}/p;/^attest_idle() {/,/^}/p;/^recut_if_idle() {/,/^}/p;/^cut_in_force() {/,/^}/p;/^cut_mismatch_report() {/,/^}/p;/^slot_lock() {/,/^}/p;/^reconcile_registrations() {/,/^}/p' "$control")
+# shellcheck disable=SC1090
+source <(sed -n '/^prepare_registration() {/,/^}/p;/^github_capacity() {/,/^}/p' "$control")
 declare -F cut_locked cut_pool_if_owned cut_in_force cut_mismatch_report cut_seq cut_pool lift_cut reconcile_registrations egress_policy request find_registration forget hold_lock hold_unlock publish_hold release_hold_if_unchanged >/dev/null ||
   die 'a function under test was not found in the controller'
 
@@ -60,15 +75,37 @@ export FAKE_NAME=$name
   cat <<'EOF'
 cat >/dev/null
 verb=GET
+path=
 args=("$@")
-for ((i = 0; i < ${#args[@]}; i++)); do [[ ${args[i]} == -X ]] && verb=${args[i + 1]}; done
+for ((i = 0; i < ${#args[@]}; i++)); do
+  [[ ${args[i]} != -X ]] || { verb=${args[i + 1]}; path=${args[i + 2]}; }
+done
 case "$verb:$FAKE_MODE" in
   GET:timeout_after_json) echo '{"total_count":0,"runners":[]}'; exit 28 ;;
   GET:http500) exit 22 ;;
   GET:malformed) echo '{"message":"Not Found"}'; exit 0 ;;
+  GET:truncated) echo '{"total_count":1,"runners":[]}'; exit 0 ;;
+  GET:nameless) echo '{"total_count":1,"runners":[{"id":7,"status":"offline","busy":true}]}'; exit 0 ;;
   GET:absent) echo '{"total_count":0,"runners":[]}'; exit 0 ;;
-  GET:found) printf '{"total_count":1,"runners":[{"id":7,"name":"%s"}]}\n' "$FAKE_NAME"; exit 0 ;;
-  DELETE:ok) printf 204; exit 0 ;;
+  GET:inventory)
+    printf '{"total_count":3,"runners":[{"id":7,"name":"%s","status":"offline","busy":true},{"id":9,"name":"%s","status":"online","busy":false},{"id":10,"name":"%s","status":"online","busy":true}]}\n' "$FAKE_NAME" "$FAKE_SECOND" "$FAKE_THIRD"
+    ;;
+  GET:ambiguous_inventory)
+    printf '{"total_count":1,"runners":[{"id":9,"name":"%s","status":"online","busy":"false"}]}\n' "$FAKE_SECOND"
+    ;;
+  GET:busy|GET:ambiguous_busy|GET:online|GET:ok|GET:dt|GET:denied|GET:settled)
+    status=offline busy=false id=7
+    [[ $path != *"${FAKE_NEXT:-invalid}" ]] || id=8
+    case $FAKE_MODE in
+      busy) busy=true ;;
+      ambiguous_busy) busy='"true"' ;;
+      online) status=online busy=true ;;
+      settled) [[ $id == 7 ]] || busy=true ;;
+    esac
+    printf '{"total_count":1,"runners":[{"id":%s,"name":"%s","status":"%s","busy":%s}]}\n' "$id" "${path##*name=}" "$status" "$busy"
+    ;;
+  DELETE:ok|DELETE:settled) printf 204; exit 0 ;;
+  DELETE:denied) printf 403; exit 0 ;;
   DELETE:dt) exit 28 ;;
   *) echo "unexpected $verb:$FAKE_MODE" >&2; exit 99 ;;
 esac
@@ -87,8 +124,8 @@ try() { # try MODE [id]: run forget with the fake GitHub; sets $result to its ex
   result=0
   FAKE_MODE=$1 forget 1 >"$root/last" 2>&1 || result=$?
 }
-for mode in timeout_after_json http500 malformed; do
-  try "$mode"
+for mode in timeout_after_json http500 malformed truncated nameless; do
+  try "$mode" id
   [[ $result != 0 ]] || die "forget succeeded on a $mode lookup"
   kept || die "forget erased the record on a $mode lookup"
 done
@@ -114,6 +151,55 @@ record id
 FAKE_MODE=ok forget 1 >/dev/null 2>&1 || die 'a confirmed removal failed'
 ! kept || die 'a confirmed removal did not remove the record'
 printf '%s\n' 'PASS: a registration lookup or removal that did not complete keeps its record (timeout after valid JSON, HTTP error, malformed reply, DELETE timeout, under || and !)'
+
+(
+  # Live (1) or unobservable (2) engine resources must prevent retirement.
+  # shellcheck disable=SC2329 # Invoked by the sourced prepare_registration.
+  engine_teardown() { return "${engine_receipt:-0}"; }
+  export FAKE_NEXT=wsl-merge-1-00000000-0000-0000-0000-000000000002
+  export FAKE_SECOND=wsl-merge-2-00000000-0000-0000-0000-000000000001
+  export FAKE_THIRD=wsl-merge-3-00000000-0000-0000-0000-000000000001
+  record id
+  printf '%s\n' 3 >"$state/on"
+  seq=$(cut_seq)
+  for mode in online denied timeout_after_json ambiguous_busy; do
+    FAKE_MODE=$mode prepare_registration 1 "$seq" >"$root/last" 2>&1 && die "cleanup treated $mode as safe to replace"
+    kept && [[ ! -e $state/registration-1-deferred ]] || die "$mode changed ownership"
+    if [[ $mode == denied ]]; then grep -Fq 'HTTP 403' "$root/last" || die 'DELETE denial was not diagnosed'; fi
+  done
+  for engine_receipt in 1 2; do
+    FAKE_MODE=busy prepare_registration 1 "$seq" >"$root/last" 2>&1 &&
+      die "replacement accepted an unconfirmed local teardown ($engine_receipt)"
+    [[ $(<"$state/registration-1") == "$name"$'\n7' && ! -e $state/registration-1-deferred ]] ||
+      die 'unconfirmed local teardown changed registration ownership'
+  done
+  unset engine_receipt
+  FAKE_MODE=busy prepare_registration 1 "$seq" || die 'an offline assigned predecessor blocked a fresh start'
+  [[ ! -e $state/registration-1 && $(<"$state/registration-1-deferred") == "$name"$'\n7' ]] ||
+    die 'replacement lost the previous registration identity'
+  printf '%s\n' "$FAKE_NEXT" 8 >"$state/registration-1"
+  FAKE_MODE=busy prepare_registration 1 "$seq" && die 'cleanup allowed two deferred predecessors'
+  [[ $(<"$state/registration-1-deferred") == "$name"$'\n7' && $(<"$state/registration-1") == "$FAKE_NEXT"$'\n8' ]] ||
+    die 'repeated disconnect lost a registration'
+  FAKE_MODE=settled prepare_registration 1 "$seq" || die 'slot failed to recover after the first assignment cleared'
+  [[ ! -e $state/registration-1 && $(<"$state/registration-1-deferred") == "$FAKE_NEXT"$'\n8' ]] ||
+    die 'cleanup did not replace the first deferred record after confirming the DELETE'
+
+  record id
+  printf '%s\n' "$FAKE_SECOND" 9 >"$state/registration-2"
+  printf '%s\n' "$FAKE_NEXT" 8 >"$state/registration-3"
+  capacity=$(FAKE_MODE=inventory github_capacity 3)
+  [[ $capacity == *'1 of 3 confirmed online (1 idle, 0 busy)'*'Slot 1: offline / assigned.'*'Slot 3: absent from GitHub.'* ]] ||
+    die "status counted an unrelated or offline registration: $capacity"
+  capacity=$(FAKE_MODE=timeout_after_json github_capacity 3)
+  [[ $capacity == 'GitHub capacity: unknown (runner inventory unavailable).' ]] ||
+    die 'timed-out inventory reported a known capacity'
+  capacity=$(FAKE_MODE=ambiguous_inventory github_capacity 3)
+  [[ $capacity == *'0 of 3 confirmed online (0 idle, 0 busy)'*'Slot 2: unknown.'* ]] ||
+    die 'non-boolean runner assignment reported a confirmed capacity'
+  rm -f -- "$state"/registration-* "$state/on"
+)
+printf '%s\n' 'PASS: offline assigned runners defer at most one predecessor and never count as online; ambiguous cleanup retains ownership'
 
 # 2. The hold race.
 slow_rm() {
@@ -330,7 +416,7 @@ wait "$probe"
 # its preflight): the real function, with its collaborators stubbed.
 exec 8>&- # section 6 left the registration lock open; attest_reserve takes it itself
 # shellcheck disable=SC1090
-source <(sed -n '/^attest_reserve() {/,/^}/p' "$control")
+source <(sed -n '/^attest_reserve() {/,/^}/p;/^check_auto_attestation_scope() {/,/^}/p' "$control" "$7")
 # shellcheck disable=SC2329 # Called by attest_reserve.
 attest_caller() { :; }
 # shellcheck disable=SC2329
@@ -365,12 +451,29 @@ printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; 
   source <(sed -n '/^control_lock() {/,/^}/p;/^control_unlock() {/,/^}/p;/^exclude_activation() {/,/^}/p;/^slot_unlock() {/,/^}/p;/^turn_off() {/,/^}/p;/^turn_off_locked() {/,/^}/p;/^stop_slots_locally() {/,/^}/p;/^cut_for_stop() {/,/^}/p;/^drain_for_apply() {/,/^}/p' "$control")
   # shellcheck disable=SC1090
   source <(sed -n '/^turn_on() (/,/^)/p;/^start_cancelled() {/,/^}/p;/^guard_disk() (/,/^)/p' "$control")
+  # shellcheck disable=SC1090
+  source <(sed -n '/^fingerprint_hash() {/,/^}/p;/^fingerprint_changes() {/,/^}/p;/^verify_fingerprint() {/,/^}/p;/^verification_refused() {/,/^}/p;/^check_verification() {/,/^}/p;/^check_slot() {/,/^}/p;/^run_slot() {/,/^}/p;/^record_registration() {/,/^}/p' "$control")
+  # shellcheck source=modules/nixos/myparcelle-ci-wsl-report.sh
+  source "$6"
+  # shellcheck source=modules/nixos/myparcelle-ci-wsl-auto.sh
+  source "$7"
+  # The stop's teardown is the production census and storage receipt; only
+  # the storage helper itself (no devices in the sandbox) is a stub.
+  # shellcheck disable=SC1090
+  source <(sed -n '/^engine_teardown() {/,/^}/p;/^storage_clean() {/,/^}/p;/^finish_engine_stop() {/,/^}/p' "$4")
+  # shellcheck disable=SC2030 # Fixture scope: only this subshell's stop path reads it.
+  storage=$root/bin/storage
+  # shellcheck disable=SC2016 # The generated helper's $1 must stay literal.
+  printf '#!%s\n[ "$1" = inspect ] && echo clean\n' "$bash_bin" >"$storage"
+  chmod +x "$storage"
+  # shellcheck disable=SC2329
+  discard_staging() { :; }
   # shellcheck disable=SC2034 # Read by the sourced controller functions.
   activation_lease=$root/activation-lease activation_inhibit=$root/activation-inhibit
-  # shellcheck disable=SC2034
-  store=$root/pool-store apply_marker=$store_dir/apply-restore max_slots=1
+  # shellcheck disable=SC2030,SC2034 # Fixture scope of this subshell.
+  store=$root/pool-store max_slots=1
   touch "$activation_lease" "$store"
-  # shellcheck disable=SC2034 # Read by the sourced controller.
+  # shellcheck disable=SC2030,SC2034 # Fixture scope; read by the sourced controller.
   reserve_kib=100 slot_kib=20 token_file=$root/token
   # shellcheck disable=SC2329
   flock() {
@@ -379,6 +482,12 @@ printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; 
       printf '%s %s\n' "$(cut_seq)" 1 >"$runtime/apply-drain"
       rm -f "$state/on"
       publish_grace_on_lock=0
+    fi
+    if [[ ${hold_after_unlock:-0} == 1 && $* == '-u 5' ]]; then
+      command flock "$@"
+      printf 'operator\n' >"$hold"
+      hold_after_unlock=0
+      return
     fi
     command flock "$@"
   }
@@ -405,12 +514,23 @@ printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; 
   # shellcheck disable=SC2329
   pool_slots() { cat "$state/on"; }
   # shellcheck disable=SC2329
-  marker_field() { echo restore-nonce; }
-  # shellcheck disable=SC2329
   check_host() { :; }
-  # shellcheck disable=SC2329
-  # shellcheck disable=SC2034 # Read by the sourced startup function.
-  check_verification() { verified_slots=2; }
+  # shellcheck disable=SC2030,SC2034 # Read by sourced admission code.
+  core_pattern=expected
+  # shellcheck disable=SC2329 # Invoked by the sourced check_verification.
+  read_core_pattern() {
+    if [[ ${core_unreadable:-0} == 1 ]]; then return 1; fi
+    printf '%s\n' "${fixture_core:-expected}"
+  }
+  # shellcheck disable=SC2329 # Invoked by the sourced verify_fingerprint.
+  fingerprint_input() {
+    if [[ ${stop_during_fingerprint:-0} == 1 ]]; then cut_for_stop plain; fi
+    cat "$root/live-policy"
+  }
+  fixture_policy=$(printf 'kernel %064d\nnat-routes %064d' 1 2)
+  changed_policy=$(printf 'kernel %064d\nnat-routes %064d' 1 3)
+  printf '%s\n' "$fixture_policy" >"$root/live-policy"
+  printf '%s 2\n%s\n' "$(verify_fingerprint)" "$fixture_policy" >"$state/verified"
   # shellcheck disable=SC2329
   store_capacity() { echo 2; }
   # shellcheck disable=SC2329
@@ -453,7 +573,7 @@ printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; 
         if [[ $2 == slot@* ]]; then
           printf '%s\n' "$2" >>"$root/starts"
           echo active >"$root/engine-state"
-          if [[ $2 == slot@1 ]]; then
+          if [[ $2 == slot@1 && ${start_race:-1} == 1 ]]; then
             # Plain off admits its cut but finds this start owns control.
             if (
               cut_for_stop plain
@@ -463,6 +583,11 @@ printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; 
             fi
             grep -q 'another toggle/verification is running' "$root/raced-stop.log" ||
               die 'the racing stop did not encounter the startup lock'
+          fi
+          if [[ $2 == slot@1 && ${type_exec_race:-0} == 1 ]]; then
+            # Type=exec succeeds even though this attempt refuses before POST.
+            slot_attempt 1 7<&- 9>&- || die "$(cat "$root/slot.log")"
+            grep -q 'ci-burst: isolation verification is stale' "$root/slot.log" || die "$(cat "$root/slot.log")"
           fi
         fi
         ;;
@@ -475,7 +600,38 @@ printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; 
     echo '{"id":7,"busy":true}'
   }
   # shellcheck disable=SC2329
-  request() { echo 200; }
+  request() {
+    if [[ $1 == POST ]]; then
+      printf 'POST\n' >>"$root/posted"
+      printf '%s\n' '{"runner":{"id":7},"encoded_jit_config":"abcd"}'
+    elif [[ $1 == PUT && $2 == /7/labels ]]; then
+      echo "${label_status:-200}"
+    else
+      echo 200
+    fi
+  }
+  # shellcheck disable=SC2329 # Invoked by the sourced run_slot.
+  open_template() { :; }
+  # shellcheck disable=SC2329
+  start_engine() { :; }
+  # shellcheck disable=SC2329
+  close_template() { :; }
+  # shellcheck disable=SC2329
+  start_dind() {
+    if [[ ${type_exec_race:-0} == 1 ]]; then printf '%s\n' "$changed_policy" >"$root/live-policy"; fi
+  }
+  # shellcheck disable=SC2329
+  start_runner() { printf '%s\n' "$1" >>"$root/runners"; }
+  # shellcheck disable=SC2329
+  wait_runner() { :; }
+  slot_attempt() (
+    set +e
+    (
+      set -e
+      run_slot "$1"
+    ) >"$root/slot.log" 2>&1
+    [[ $? == 1 ]]
+  )
   # shellcheck disable=SC2329
   container_process() { echo present; }
   # shellcheck disable=SC2329
@@ -485,8 +641,16 @@ printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; 
     if [[ ${worker_result:-ok} == failed-empty ]]; then
       echo failed >"$root/engine-state"
       return 125
-    elif [[ ${worker_result:-ok} != ok ]]; then
+    elif [[ ${worker_result:-ok} != ok && ${worker_result:-ok} != takeover ]]; then
       return 124
+    fi
+    if [[ ${worker_result:-ok} == takeover ]]; then
+      (
+        hold_lock
+        replace_hold "$hold"
+        write_marker 1 taken "$(hold_id "$hold")"
+        hold_unlock
+      )
     fi
     echo inactive >"$root/engine-state"
   }
@@ -503,10 +667,34 @@ printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; 
     drain_for_apply "$(cut_seq)"
   )
 
+  prepare_job
+  seq=$(cut_seq)
+  generation=$(readlink -f /run/current-system)
+  replace_hold "$hold"
+  write_marker 1 taken "$(hold_id "$hold")"
+  record=$(auto_record_id)
+  request=$generation$'\n'fixture-request$'\n'$record
+  printf '%s\n' "$request" >"$auto_request"
+  if (
+    set -e
+    worker_result=takeover
+    control_lock
+    drain_for_apply "$seq" "$generation" "$request" "$record"
+  ) >"$root/takeover.log" 2>&1; then
+    die 'superseded automatic drain cut the pool'
+  fi
+  grep -Fq 'an apply superseded the attestation drain' "$root/takeover.log"
+  if ! { [[ $(cut_seq) == "$seq" && $(<"$root/nft-state") == lift && ! -s $root/stops &&
+  $(auto_record_id) != "$record" ]] && marker_valid; }; then
+    die 'outgoing worker modified the successor drain'
+  fi
+  rm -f "$hold" "$apply_marker" "$auto_request"
+  echo 'PASS: long automatic drain rechecks record ownership before cutting, even at the same stop epoch'
+
   # Run the production census against fixture systemd properties and a
   # cgroup tree. Both dispatch paths must keep activation inhibited if the
   # actual verifier cannot certify that teardown is complete.
-  # shellcheck disable=SC2034 # Read by the sourced controller.
+  # shellcheck disable=SC2030,SC2034 # Fixture scope; read by the sourced controller.
   WSL_CI_ENGINE_STOP=$engine_stop
   # shellcheck disable=SC2329
   python3() {
@@ -581,6 +769,15 @@ PY
   [[ $(cat "$root/nft-state") == cut && -s $root/stops && ! -e $activation_inhibit ]] || die 'completed job did not allow local teardown'
   [[ -f $state/registration-1 ]] || die 'the drain erased a registration without reconciliation'
   printf '%s\n' 'PASS: graceful maintenance retries a settling slot and cuts only after its worker exits'
+
+  prepare_job
+  if label_status=404 grace >"$root/failed-relabel.log" 2>&1; then
+    die 'a 404 drained a still-present CPU registration'
+  fi
+  if [[ -s $root/stops || ! -f $state/registration-1 ]] ||
+    ! grep -Fq 'cannot drain registration 7 (HTTP 404)' "$root/failed-relabel.log"; then
+    die 'the drain did not leave the registered CPU worker running after a failed label change'
+  fi
 
   prepare_job
   # Slot 1 is busy; slot 2 was already failed/timeout before apply.
@@ -686,7 +883,7 @@ PY
   printf '%s\n' 'PASS: the last worker can finish and finalize the drain during the native probe without losing the hold or restore record'
 
   rm -f "$root/stops" "$hold"
-  touch "$apply_marker"
+  printf 'holdid=restore-nonce\n' >"$apply_marker"
   # shellcheck disable=SC2034 # Read by the sourced teardown function.
   max_slots=2
   status=0
@@ -705,4 +902,291 @@ PY
     }
   if grep -q 'WSL burst on:' "$root/restore.log"; then die 'cancelled restore reported success'; fi
   printf '%s\n' 'PASS: plain off after lift and during first slot startup prevents the next slot and leaves the pool off'
+
+  # A verified fingerprint can stop matching after PASS. Restore and a
+  # subsequent normal start both refuse it without lifting the cutoff.
+  rm -f "$root/starts"
+  printf 'prior=2\nhold=taken\nholdid=restore-nonce\n' >"$apply_marker"
+  printf 'restore-nonce\n' >"$hold"
+  printf '%s\n' "$changed_policy" >"$root/live-policy"
+  receipt=$(<"$state/verified")
+  restore_on restore-nonce
+  [[ $restore_note == *'restoring the pool failed: ci-burst: isolation verification is stale' &&
+    $(<"$state/verified") == "$receipt" && ! -e $root/starts && ! -e $state/on &&
+    $(<"$root/nft-state") == cut && ! -e $hold ]] || die 'stale restore changed admission'
+  off='WSL burst off: 0 active slots; operator hold=no; configured slots=0'
+  held='WSL burst off: 0 active slots; operator hold=yes; configured slots=0'
+  report=$(start_report "$off")
+  [[ $report == 'Receipt admission: stale'*'even if the last attestation passed'* ]] ||
+    die 'status did not separate the receipt block from the historical PASS'
+  [[ $(<"$store_dir/start-blocked") == $'stale\nnat-routes' && $report != *'0000000000000003'* ]] ||
+    die 'the local diagnostic did not name just the changed component'
+  status=0
+  turn_on >"$root/stale.log" 2>&1 || status=$?
+  [[ $status == 1 && $(start_report "$off") == "$report" && ! -e $root/starts ]] ||
+    die 'ordinary start did not refuse the same stale receipt'
+
+  # A stop requested while the fingerprint is being read cancels the
+  # incident as well as preventing any late (failed) restore.
+  stop_during_fingerprint=1
+  restore_on restore-nonce
+  unset stop_during_fingerprint
+  [[ $restore_note == '; pool stays off (restore cancelled)' &&
+    $(start_report "$off") == 'Receipt admission: cancelled'* &&
+    ! -e $apply_marker && ! -e $root/starts ]] || die 'late receipt refusal resurrected a stopped restore'
+  restore_on restore-nonce
+  [[ $restore_note == '; pool stays off (restore cancelled)' ]] ||
+    die 'a restore attempted after the stop did not report cancellation'
+  printf 'holdid=restore-nonce\n' >"$apply_marker"
+  hold_after_unlock=1 restore_on restore-nonce
+  [[ $restore_note == '; pool stays off (restore cancelled)' && -s $hold ]] ||
+    die 'a hold published immediately after restore admission was not cancellation'
+  rm -f "$hold" "$apply_marker"
+
+  # A newer switch can take the lease between the auto worker's initial
+  # handoff and restore. Its earlier controller must not report stale.
+  printf 'holdid=restore-nonce\nrecordid=old\n' >"$apply_marker"
+  request=$'/nix/store/fixture-old\nold-request\nold'
+  printf '%s\n' "$request" >"$auto_request"
+  restore_on restore-nonce /nix/store/fixture-old "$request" old
+  [[ $restore_note == '; pool stays off (restore cancelled)' &&
+    $(start_report "$off") == 'Receipt admission: cancelled'* && ! -e $root/starts ]] ||
+    die 'a superseded auto manager tried to restore under the new generation'
+  rm -f "$apply_marker"
+
+  # A deliberate held stop supersedes a failure. A held retry does not
+  # claim receipt failure or start slots.
+  status=0
+  turn_on >"$root/stale.log" 2>&1 || status=$?
+  [[ $status == 1 && $(start_report "$off") == "$report" ]] || die 'start did not report receipt block'
+  cut_for_stop hold
+  status=0
+  turn_on >"$root/held.log" 2>&1 || status=$?
+  [[ $status == 1 && -s $hold && ! -e $root/starts && $(start_report "$held") == 'Receipt admission: cancelled'* ]] ||
+    die 'held stop was confused with receipt failure'
+  rm "$hold"
+  # Exercise the production enforcing fingerprint, not the policy stub used
+  # by the transition scenarios above. Only host I/O is substituted.
+  core_fixture() {
+    local state=$root/core-state store_dir=$root/core-store
+    local baseline status fixture_core core_unreadable part_failure
+    mkdir -p "$state" "$store_dir"
+    # shellcheck disable=SC1090
+    source <(sed -n '/^fingerprint_input() {/,/^}/p' "$control")
+    local runner_image=runner dind_image=dind engine_uid=42
+    # shellcheck disable=SC2329 # Invoked by the production fingerprint.
+    fingerprint_part() {
+      [[ ${part_failure:-0} != 1 ]] || return 2
+      printf '%s %064d\n' "$1" 1
+    }
+    # shellcheck disable=SC2329 # Invoked by the production fingerprint.
+    read_core_pattern() {
+      printf 'read\n' >>"$root/core-reads"
+      [[ ${core_unreadable:-0} != 1 ]] || return 1
+      printf '%s\n' "${fixture_core:-expected}"
+    }
+    baseline=$(fingerprint_input)
+    printf '%s 2\n%s\n' "$(fingerprint_hash "$baseline")" "$baseline" >"$state/verified"
+    : >"$root/core-reads"
+    check_verification on "$(cut_seq)"
+    [[ $(wc -l <"$root/core-reads") == 1 ]] || die 'matching admission read crash policy more than once'
+
+    : >"$root/core-reads"
+    fixture_core=changed
+    status=0
+    (check_verification on "$(cut_seq)") >"$root/core-stale.log" 2>&1 || status=$?
+    [[ $status == 1 && $(<"$store_dir/start-blocked") == $'stale\ncore-pattern' &&
+    $(wc -l <"$root/core-reads") == 1 ]] || die 'readable crash drift was not diagnosed from the enforcing read'
+    status=0
+    verify_fingerprint >/dev/null || status=$?
+    [[ $status == 2 ]] || die 'the fingerprint wrapper lost the crash mismatch status'
+
+    unset fixture_core
+    core_unreadable=1
+    : >"$root/core-reads"
+    status=0
+    (check_verification on "$(cut_seq)") >"$root/core-unreadable.log" 2>&1 || status=$?
+    [[ $status == 1 && $(start_report "$off") == 'Receipt admission: unreadable'* &&
+    $(wc -l <"$root/core-reads") == 1 ]] || die 'unreadable crash policy was not reported as unreadable'
+    unset core_unreadable
+    part_failure=1
+    status=0
+    (check_verification on "$(cut_seq)") >"$root/core-part-fail.log" 2>&1 || status=$?
+    [[ $status == 1 && $(start_report "$off") == 'Receipt admission: unreadable'* ]] ||
+      die 'another component exit 2 was mistaken for crash policy drift'
+  }
+  old_fingerprint=$(declare -f fingerprint_input)
+  core_fixture
+  eval "$old_fingerprint"
+
+  # Unavailable evidence is not a mismatch. A matching live fingerprint
+  # after that does not clear the incident at Type=exec acknowledgement.
+  rm "$root/live-policy"
+  status=0
+  turn_on >"$root/unreadable.log" 2>&1 || status=$?
+  [[ $status == 1 && $(start_report "$off") == 'Receipt admission: unreadable'* && ! -e $root/starts ]] ||
+    die 'unreadable policy was confused with a stale receipt'
+  printf '%s\n' "$fixture_policy" >"$root/live-policy"
+  # A previous three-slot epoch was drained and a new two-slot start is
+  # admitted. Its removed slot remains an incident until a runner registers.
+  max_slots=3
+  record_start_block stale 3 nat-routes
+  rm -f "$state"/registration-*
+  type_exec_race=1 start_race=0 turn_on >"$root/recovered.log" ||
+    die "$(cat "$root/recovered.log" "$root/slot.log")"
+  on='WSL burst on: 2 active slots; operator hold=no; configured slots=2'
+  [[ $(<"$state/verified") == "$receipt" && $(<"$state/on") == 2 &&
+  $(<"$root/starts") == $'slot@1\nslot@2' && $(<"$root/nft-state") == lift &&
+  $(start_report "$on") == 'Receipt admission: stale'* && -e $store_dir/start-blocked-3 && ! -e $root/posted ]] ||
+    die 'Type=exec acknowledgement hid the pre-registration refusal or minted a runner'
+
+  slot_attempt 2
+  [[ $(<"$store_dir/start-blocked-2") == $'stale\nnat-routes' && ! -e $root/posted ]] ||
+    die 'the first slot admission did not record the refusal before minting'
+  printf '%s\n' "$fixture_policy" >"$root/live-policy"
+  slot_attempt 1
+  [[ $(<"$root/runners") == 1 && $(start_report "$on") == 'Receipt admission: stale'* ]] ||
+    die 'one slot registration erased another slot refusal'
+  [[ ! -e $store_dir/start-blocked-3 && -e $store_dir/start-blocked-2 ]] ||
+    die 'a registered runner did not retire only the out-of-range slot incident'
+  slot_attempt 2
+  [[ $(<"$root/runners") == $'1\n2' && $(start_report "$on") == 'Receipt admission: clear' ]] ||
+    die 'both slots registered against the matching receipt, but the block is still open'
+  # A slot's stale check that overlaps an explicit stop must not recreate
+  # the incident, even if a stale on-toggle remains during teardown.
+  printf '%s\n' "$changed_policy" >"$root/live-policy"
+  rm -f "$state"/registration-*
+  stop_during_fingerprint=1
+  if slot_attempt 1; then die 'a cancelled slot refusal returned an error'; fi
+  unset stop_during_fingerprint
+  [[ $(start_report "$off") == 'Receipt admission: clear' && ! -e $store_dir/start-blocked-1 ]] ||
+    die 'a slot refusal recreated an incident after the stop'
+
+  # `on` while already ON (slot 2 stopped meanwhile) finishes the start with the saved count instead of asking for off.
+  printf '%s\n' "$fixture_policy" >"$root/live-policy"
+  printf '%s\n' 2 >"$state/on"
+  rm -f "$hold" "$state/draining" "$runtime/apply-drain" "$root/starts" "$activation_inhibit"
+  start_race=0 turn_on >"$root/again.log" 2>&1 || die "on while ON refused: $(cat "$root/again.log")"
+  [[ $(<"$state/on") == 2 && $(<"$root/starts") == $'slot@1\nslot@2' && $(<"$root/again.log") == *'WSL burst on: 2 slots'* ]] ||
+    die "on while ON did not restart the saved slots: $(cat "$root/again.log")"
+  printf '%s\n' 'PASS: stale restore and both slot admissions fail closed; stop wins; only actual slot recovery clears a block'
 )
+
+# 9. Stop-command success is not a storage or cgroup receipt. Units in this
+# fixture always report inactive; resource evidence survives independently.
+# shellcheck source=modules/nixos/myparcelle-ci-wsl-slots.sh
+source "$4"
+# shellcheck source=modules/nixos/myparcelle-ci-wsl-slot-report.sh
+source "$5"
+# shellcheck disable=SC1090
+source <(sed -n '/^control_lock() {/,/^}/p;/^exclude_activation() {/,/^}/p;/^turn_off() {/,/^}/p;/^turn_off_locked() {/,/^}/p;/^stop_slots_locally() {/,/^}/p;/^attest_preflight() {/,/^}/p' "$control")
+rm -f -- "$state"/registration-*
+store=$store_dir/jobs.img
+activation_lease=$root/activation-lease
+touch "$store" "$activation_lease"
+# shellcheck disable=SC2034 # Read by the sourced controller.
+activation_inhibit=$runtime/inhibit
+# shellcheck disable=SC2329
+open_state() { :; }
+# shellcheck disable=SC2329
+slot_report() { printf 'DIAG slot %s\n' "$1" >&2; }
+# shellcheck disable=SC2329
+systemctl() {
+  case "$1:$2" in
+    stop:*) return 0 ;;
+    show:-p)
+      case "$3" in
+        ActiveState) echo inactive ;;
+        ControlGroup) echo ;;
+        *) return 2 ;;
+      esac
+      ;;
+    *) return 2 ;;
+  esac
+}
+storage=device_fixture
+# shellcheck disable=SC2329 # Invoked via "$storage".
+device_fixture() {
+  local device=$root/device-$2
+  case "$1" in
+    inspect)
+      [[ ${fault:-} != "inspect-$2" ]] || return 1
+      if [[ $2 == template && ${mount_rc:-32} != 32 ]]; then
+        [[ $mount_rc == 0 ]] || return 1
+        echo residue
+        return
+      fi
+      if [[ -f $device ]]; then echo residue; else echo clean; fi
+      ;;
+    stop)
+      [[ ${fault:-} != "stop-$2" ]] || return 1
+      if [[ $2 == template && ${mount_rc:-32} == 0 ]]; then
+        [[ ${fixture_holder:-gone} == gone ]] || return 1
+        mount_rc=32
+      fi
+      if [[ ${fault:-} != "pinned-$2" ]]; then rm -f -- "$device"; fi
+      ;;
+    *) return 2 ;;
+  esac
+}
+# The receipt's exit codes distinguish live descendants from unknown state.
+# shellcheck disable=SC2034 # Read by engine_teardown.
+WSL_CI_ENGINE_STOP=$root/receipt.py
+cat >"$WSL_CI_ENGINE_STOP" <<'PY'
+import os, sys
+slot = sys.argv[1].split("@")[1].removesuffix(".service")
+sys.exit(int(os.environ.get("RECEIPT_" + slot, "0")))
+PY
+# shellcheck disable=SC2034 # Read by the sourced turn_off and attest_preflight.
+max_slots=1
+for fault in inspect-1 stop-1 pinned-1 inspect-template stop-template pinned-template; do
+  touch "$root/device-1" "$root/device-template" "$store_dir/template.next"
+  if (turn_off) >"$root/last" 2>&1; then die "$fault allowed off"; fi
+  [[ -f $state/draining && -f $activation_inhibit && -f $store_dir/template.next ]] ||
+    die "$fault cleared a drain interlock or unlinked staging"
+  ! grep -Fxq 'Slots stopped.' "$root/last" || die "$fault reported successful teardown"
+done
+unset fault
+rm "$store_dir/template.next" # orphaned loop still pins an unlinked inode
+touch "$root/device-1" "$root/device-template"
+(turn_off) >"$root/last" 2>&1 || die 'off could not reclaim devices of inactive units'
+[[ ! -e $root/device-1 && ! -e $root/device-template && ! -e $activation_inhibit && ! -e $state/draining ]] ||
+  die 'off ignored orphaned devices or kept a proven drain interlocked'
+echo 'PASS: off reclaims devices of inactive units, including a builder without a staging pathname; failed observation or cleanup keeps the drain interlocked'
+
+touch "$store_dir/template.next"
+mkdir -p "$runtime/engine-template" "$store_dir/engine-template"
+python3 -c 'import os, socket, sys; os.chdir(sys.argv[1]); socket.socket(socket.AF_UNIX).bind("docker.sock")' "$runtime/engine-template"
+if (turn_off) >"$root/last" 2>&1; then die 'off ignored the surviving builder socket'; fi
+[[ -f $store_dir/template.next && -f $state/draining && -f $activation_inhibit ]] || die 'builder socket did not preserve staging and drain'
+rm -f -- "$runtime/engine-template/docker.sock"
+fixture_holder=busy
+for mount_rc in 0 1; do
+  if (turn_off) >"$root/last" 2>&1; then die "off accepted builder mount result $mount_rc"; fi
+  [[ -f $store_dir/template.next && -f $activation_inhibit ]] || die 'builder mount observation did not preserve staging and drain'
+done
+mount_rc=0
+fixture_holder=gone
+for receipt in 1 2; do
+  if (
+    export RECEIPT_template=$receipt
+    turn_off
+  ) >"$root/last" 2>&1; then die "off accepted builder cgroup result $receipt"; fi
+  [[ -f $store_dir/template.next && -f $activation_inhibit ]] || die 'builder cgroup observation did not preserve staging and drain'
+done
+(turn_off) >"$root/last" 2>&1 || die 'clean builder not discarded'
+[[ ! -e $store_dir/template.next && ! -e $activation_inhibit ]] || die 'proven builder kept staging or drain'
+echo 'PASS: only a confirmed builder cgroup, socket, mount and storage teardown permits unlink and drain release'
+
+touch "$root/device-1"
+if (attest_preflight) >"$root/last" 2>&1; then die 'preflight accepted an unowned slot device'; fi
+[[ -e $root/device-1 ]] || die 'preflight touched an unowned slot device'
+touch "$state/attest-owned-1" "$root/device-template"
+fault=pinned-1
+if (attest_preflight) >"$root/last" 2>&1; then die 'preflight accepted a surviving owned slot device'; fi
+[[ -e $state/attest-owned-1 ]] || die 'preflight dropped the pinned slot ownership marker'
+unset fault
+(attest_preflight) >"$root/last" 2>&1 || die 'preflight could not clean interrupted attestation'
+[[ ! -e $root/device-1 && ! -e $root/device-template && ! -e $state/attest-owned-1 ]] ||
+  die 'preflight left an owned slot or unlinked builder device'
+echo 'PASS: attestation refuses unowned slot devices, retains unproven ownership and recovers owned and orphaned builder devices'

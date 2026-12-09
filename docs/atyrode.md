@@ -120,7 +120,9 @@ tools, not raw commands run outside them by an unrestricted account.
 Activation success and apply completion are distinct. A failed settings step
 or provisioning ceremony, login-shell convergence, timer start, or context
 render produces a nonzero exit and an incomplete apply verdict, including
-in the supervised job result. Optional surfaces left unconfigured are listed as
+in the supervised job result. `atyrode apply wsl` also exits 69 when the
+post-apply WSL CI attestation it waited for reports FAIL; the activation
+verdict and supervised job result above it are unchanged. Optional surfaces left unconfigured are listed as
 outstanding rather than labelled a complete apply; explicitly declining an
 optional surface is not a failure.
 
@@ -144,15 +146,15 @@ reconciles the [`atyrode-tern` WireGuard tunnel](tern-workspace.md#first-provisi
 and reconciles declared native Tern settings and the pinned plugin entry.
 The tunnel step distinguishes a working local tunnel from a public key not yet
 enrolled on the server. A settings error does not stop package or tunnel work.
-Only the tunnel needs a Windows administrator token. A non-elevated apply with
-the WireGuard client installed passes the preflight with a note, switches the
-guest, reconciles packages and declared settings, and reports the tunnel step
-as skipped with the way to verify or change it: open Windows Terminal as
-Administrator, run `wsl -d atyrode-nixos`, then `atyrode apply wsl`. That is a
-complete apply, not an error, since nothing declared was refused; it never
-attempts a tunnel read or change that needs elevation. First provisioning and
-any run that must verify or change the tunnel need the Administrator terminal.
-WSL `sudo` does not elevate the Windows token.
+The tunnel, native osquery, and the WSL CI attestation firewall rules need a
+Windows administrator token. With the WireGuard client installed, a
+non-elevated apply can switch the guest and reconcile packages and declared
+settings, but reports those protected surfaces as not checked. That deferral
+alone is not an error. For first provisioning or to verify or reconcile
+those surfaces, open Windows Terminal as Administrator, run
+`wsl -d atyrode-nixos`, then `atyrode apply wsl`. WSL `sudo` does not elevate
+the Windows token. See [the Windows boundary](system-boundary.md#windows-and-nixos-wsl).
+
 If only the native phase failed after the switch,
 `atyrode windows apply` retries it without switching WSL again.
 If a retained Tern profile reports `client-missing`, run `atyrode windows apply`
@@ -171,13 +173,13 @@ any of them run; `--plan` prints exactly that list and stops.
 
 **The argv of anything that acts.** Every command that changes the machine,
 reaches the network, prompts, or takes real time is printed before it runs,
-shell-quoted so the line can be pasted back to repeat that step by hand, for
-every mutating verb from the `nh` switch and the `git ls-remote` that resolves
-a ref to each provisioning ceremony, every rollback, the Clan deployment of a
-remote host and the `curl` that enrolls this machine with a fleet master.
-Narration goes to stderr, leaving structured stdout usable with `--json` and
-`--preview-json`. It is an action transcript, not shell tracing: `set -x`
-would expose secret-bearing expansions and is not a verbosity mode.
+shell-quoted so the line can be pasted back to repeat that step by hand:
+for example, the switch backend, the `git ls-remote` that resolves a ref,
+provisioning commands, rollback, and the build, copy and activation steps of
+a remote deployment. Narration goes to stderr, leaving structured stdout
+usable with `--json` and `--preview-json`. It is an action transcript, not
+shell tracing: `set -x` would expose secret-bearing expansions and is not a
+verbosity mode.
 
 Read-only probing stays silent, because printing every `command -v` would bury
 the handful of commands that act. So does the shell's own bookkeeping -- a
@@ -281,16 +283,14 @@ The obsolete `$XDG_STATE_HOME/atyrode/omp-plain-seed` and
 `~/.local/state`) and Windows `%LOCALAPPDATA%\atyrode\tern-seed` directory
 can be deleted.
 
-Apply then reviews the provisioning surfaces this machine has left
-unconfigured. Every surface is declared once in `fleet/provisioning.json` with
-the command that configures it and what that command implies, and nothing on
-a machine needs a session opened before a surface can be configured, because
-every secret a surface needs is a clan var that activation placed. A surface
-is therefore either *offered*, when the command is a ceremony this CLI owns
-and runs here, or *told*, when the command runs on an operator device and this
-machine only reports what it is owed (`clan vars generate HOST` there, then
-apply). Accepting an offer runs exactly the command it named in this terminal,
-so what apply does and what the operator would have typed are the same thing.
+After activation, apply reviews the provisioning surfaces listed in
+`fleet/provisioning.json`, which records each surface's command and what it
+does. A CLI-owned ceremony can be offered in the terminal; an action that
+belongs elsewhere is reported with the relevant command, for example
+`clan vars generate HOST` on an operator device followed by apply.
+`doctor provisioning` also reports diagnostic-only rows for osquery,
+memory pressure, and nixpkgs input drift.
+
 Declining a surface marked `declinable` is recorded per machine and per
 surface, so it is not offered again -- asking twice is how a prompt becomes
 noise -- and the way back in is the command the offer named, which clears the
@@ -327,14 +327,15 @@ the shell hook are declared in
 
 ### What a clean would reclaim
 
-Cleanup stays an explicit command. A daily user timer measures the
-unreferenced part of `/nix/store` (no root needed; it can take a minute on a
-store with tens of thousands of dead paths) and the fullness of the disk
-holding it, and records both in `~/.local/state/atyrode/store.json`. A failed
-look leaves the previous record in place. Every new interactive shell prints
-one muted line from that record when at least 50 GB would be reclaimed or the
-disk is over 85% full, naming `atyrode clean --dry-run` to review and
-`atyrode clean` to take it. Nothing is collected until an operator runs clean.
+Cleanup is separate from apply. A daily user timer measures the unreferenced
+part of `/nix/store` (no root needed; it can take a minute on a store with
+tens of thousands of dead paths) and the fullness of the disk holding it,
+and records both in `~/.local/state/atyrode/store.json`. A failed look leaves
+the previous record in place. Every new interactive shell prints one muted
+line from that record when at least 50 GB would be reclaimed or the disk is
+over 85% full, naming `atyrode clean --dry-run` to review and `atyrode clean`
+to take it. The notice never collects anything. The
+[headless server schedule](day-to-day.md#keeping-the-machine-small) is separate.
 
 ## Deploying another machine
 

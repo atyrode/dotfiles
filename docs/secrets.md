@@ -110,8 +110,8 @@ device runs first, keeps the private half in the repository under
 `sops/secrets/<host>-age.key` encrypted to the group, and records the public
 half under `sops/machines/<host>/key.json`. On the machine it lives at
 `/var/lib/sops-nix/key.txt`, root's, mode 0600 under a mode-0700 directory:
-`atyrode apply` places it there on the machine the operator sits on, and
-`clan machines update` places it on a machine reached over SSH.
+`atyrode apply` places it on the local machine. For a remote-deployable
+machine, `atyrode fleet apply <host> --repo PATH` uses Clan's vars upload.
 [`modules/shared/clan-machine.nix`](../modules/shared/clan-machine.nix)
 states that path to sops-nix so the three agree. SSH host keys are not used:
 an explicit key is simpler to name, to reason about, and to revoke.
@@ -166,13 +166,12 @@ decrypt it; the actual decryption must succeed before activation begins.
    `/var/lib/sops-nix/key.txt` -- decrypted into a mode-600 file in a
    mode-700 scratch directory, installed from there as root, both commands
    announced and neither carrying the key in argv -- and the activation that
-   follows decrypts the machine's vars. A machine reached over SSH gets the
-   same from `clan machines update <host>`.
-   If the local operator identity cannot decrypt that key, apply stops before
-   activation. `atyrode operator show` diagnoses local registration. Remote
-   deployment is an alternative only for a host with a reviewed SSH target;
-   `macbook` currently has no such target, so `fleet apply macbook` is not a
-   recovery command. Its registered local identity must perform placement.
+   follows decrypts the machine's vars. If the local operator identity cannot
+   decrypt that key, apply stops before activation. `atyrode operator show`
+   diagnoses local registration. For a remote-deployable NixOS host, use
+   `atyrode fleet apply <host> --repo PATH` from an operator device instead.
+   The Mac and WSL converge locally; `fleet apply` is not a recovery command
+   for either.
 
 ## Declaring a secret
 
@@ -184,14 +183,13 @@ path under `/run/secrets` at activation and never in the Nix store. The
 `host-registry` check asserts that the declared set is exactly the fleet's, so
 a new generator is a reviewed change rather than a side effect.
 
-The fleet declares these on every clan machine. The first, [`git-identity`](../modules/shared/git-identity.nix),
-is on every clan machine: an authentication key and a signing key, ed25519, minted
-per machine and never shared, so retiring a machine deletes one registration
-instead of rotating a key the whole fleet uses. The private halves are secrets
-placed by sops-nix and owned by the account that uses them; the public halves
-are ordinary values in `vars/`, which is what keeps the signer set reviewable.
-How Git and `ssh` consume them is its own section, [Git identity](#git-identity),
-below.
+All clan machines except the dedicated CI host declare
+[`git-identity`](../modules/shared/git-identity.nix): an authentication key
+and a signing key, ed25519, minted per machine and never shared. The private
+halves are secrets placed by sops-nix and owned by the account that uses
+them; the public halves are ordinary values in `vars/`, which keeps the
+signer set reviewable. See [Git identity](#git-identity) for how Git and
+`ssh` consume them.
 
 The second is the pair that provisions the session archive.
 [`babel-custody`](../modules/shared/babel-custody.nix) is shared and prompted
@@ -256,10 +254,11 @@ add-on, whose key stays offline with the operator); the password is minted by
 its own generator so a credential rotation never replaces it. Both are
 placed for root only.
 
-Except for its own osquery enrollment secret, `ci-01` is deliberately
-outside the fleet-wide generators above: no operator shared secrets, Git
-identity, or overlay key. `ci-01` and the optional WSL burst pool each have
-a **separate** `myparcelle-ci-github-token`: a fine-grained GitHub token with
+`ci-01` does not receive the operator's Git identity, archive or broker
+secrets, or an overlay key. It has its own osquery enrollment secret and
+shares the [operator alerts](#operator-alerts) credential with `dev-01`.
+`ci-01` and the optional WSL burst pool each have a separate
+`myparcelle-ci-github-token`: a fine-grained GitHub token with
 access only to `tyrode-dev/myParcelle` and repository Administration: write,
 used to mint single-use runner registrations. It is prompted per machine and placed
 root-only at activation. Generate or rotate just this var with
@@ -310,7 +309,7 @@ One-time setup, in order:
 
    Paste the token and then the user ID at the hidden prompts. Publish the
    encrypted output, merge, then `atyrode apply dev-01` and
-   `atyrode fleet apply ci-01`.
+   `atyrode fleet apply ci-01 --repo PATH` from the reviewed checkout.
 
 Verify after apply, on `dev-01` and then on `ci-01`. Each manual start is one
 scan, and the token is never handled (the unit reads its own credential):
@@ -331,6 +330,87 @@ once the install is fixed.
 Rotate by resetting the token in the portal and running the same command with
 `--regenerate`, then apply both machines.
 
+## Agents' GitHub App
+
+omp's agents on `dev-01` call GitHub with installation tokens of their own
+GitHub App, `tyrode-dev-agents`, not with the operator's login: an
+installation has its own hourly quota, a token lasts an hour and reaches only
+the repositories the installation was given. The App's private key is the
+per-machine prompted var `github-agent-app/private-key`, placed at activation
+for the `gh-broker` user alone (0400).
+[`github-agent-broker`](../modules/nixos/github-agent-broker.nix) runs as
+that user, signs the App's JWT, mints and caches the tokens, and listens on
+`/run/github-agent-broker/<account>.sock`, one socket per account the App is
+installed on, owned by the operator (mode 0600). It is a proxy: no agent ever
+holds a token. Before each agent `gh` call, myParcelle's quota guard launcher
+runs `/etc/github-agent-broker/credential`
+([the resolver](../modules/nixos/github-agent-credential.bash)): a call whose
+destination is an account listed in `/etc/github-agent-broker/owners` gets
+the gh configuration `/etc/github-agent-broker/gh/<account>`, whose
+`http_unix_socket` sends it to that account's socket, and a placeholder
+token, and is admitted against that installation's quota; if the broker does
+not answer, the call is refused. The broker replaces the placeholder with the
+installation's token for the routes agents use, on the repositories
+`atyrode.githubAgentBroker.repositories` lists, and refuses the rest (other
+repositories, administration, writes and GraphQL mutations not on its list).
+It mints that token for the listed repositories only, so GraphQL and search
+reach no other private repository; public repositories stay readable, as with
+any token. It keeps the installation's floors
+(`atyrode.githubAgentBroker.floor`) from GitHub's own `x-ratelimit-*` counts,
+less what requests in flight may spend: below 500 requests left only writes go
+on, below 100 only a merge, a release or a production deploy. The GraphQL
+floor is best effort: GitHub reports a query's cost only after running it, so
+the broker reserves 10 points per query, and within 200 points of the reserve
+floor GraphQL requests go one at a time: a floor is passed by at most one
+query admitted there (plus any already in flight when the count entered that
+band), by what it really costs beyond its 10 points. Without a readable count
+only a merge, a release or a production deploy goes on. The resolver
+tells the guard so (`MYPARCELLE_GH_BROKER=proxy-v1`), and the guard then
+leaves that pool's floors to the broker. Any other account keeps
+the operator's login, and so does git (which spends no API quota). Nothing
+runs until the App's Client ID is set
+(`atyrode.githubAgentBroker.clientId`) and the key is placed.
+
+What stays on the operator's account, because an App cannot do it: approving
+production deployments (an environment's required reviewer is a person),
+repository and organization administration (webhooks, rulesets, environments,
+secrets, runner registration), approving a pull request the App opened, and
+user endpoints (`/user`, notifications, `@me`). Do those from your own shell
+or the browser: there `gh` is the real one with your login, and agents never
+reach it through the App.
+
+One-time setup, in order:
+
+1. Create the App at
+   `https://github.com/organizations/tyrode-dev/settings/apps/new`: no user
+   authorization, no device flow, webhook inactive, no events. Repository
+   permissions: Actions, Contents, Issues, Pull requests and Workflows
+   **Read and write**; Checks, Commit statuses, Deployments, Environments and
+   Variables **Read-only**; Metadata is implied; everything else **No
+   access**. Organization permissions: Projects **Read-only**.
+2. Note the **Client ID** (public) for `atyrode.githubAgentBroker.clientId`,
+   and **Generate a private key** once.
+3. **Install App** on `tyrode-dev` with only the repositories agents work on.
+4. In your own terminal, on an operator device, in a checkout of the branch
+   that sets the Client ID (prefix `clan` with
+   `nix shell nixpkgs#age-plugin-se -c` on Linux):
+
+   ```sh
+   pem=$(ls -t ~/Downloads/tyrode-dev-agents.*.private-key.pem | head -1)
+   openssl pkey -in "$pem" -noout && clan vars set dev-01 github-agent-app/private-key < "$pem" && rm "$pem"
+   ```
+
+   The key travels on stdin only. Publish the encrypted output, merge, then
+   `atyrode apply dev-01`.
+
+Verify after apply, from an agent shell in a `tyrode-dev` checkout:
+`gh api rate_limit --jq .resources.core.limit` shows the installation's limit
+rather than 5,000, and `journalctl -u github-agent-broker` shows one
+"minted a token for tyrode-dev" line per hour of use.
+
+Rotate by generating a new key on the App's page, storing it with the same
+command, applying, and then deleting the old key on GitHub.
+
 ## osquery enrollment
 
 Two generators, both random enrollment credentials rather than API tokens:
@@ -339,9 +419,9 @@ Two generators, both random enrollment credentials rather than API tokens:
   (and the native Windows daemon through `wsl`). The repository carries its
   encrypted form for those three recipients.
 - `fleet-osquery-ci-01/enroll-secret` is `ci-01`'s own, a per-machine var.
-  `ci-01` runs pull-request code, so it holds no credential another machine
-  uses and Fleet can revoke it alone. Clan derives a shared var's readers from
-  the machines that declare its generator, and
+  No other machine uses this enrollment secret, so Fleet can revoke it
+  separately. Clan derives a shared var's readers from the machines that
+  declare its generator, and
   [`modules/shared/fleet-osquery.nix`](../modules/shared/fleet-osquery.nix)
   declares the shared generator everywhere except `ci-01`;
   `checks/fleet/osquery.nix` asserts each machine declares exactly one.

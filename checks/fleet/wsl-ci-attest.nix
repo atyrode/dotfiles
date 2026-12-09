@@ -26,6 +26,11 @@ let
   ++ images.serviceImages
   ++ pkgs.lib.optional (images.warmImage != null) images.warmImage;
   repositories = pkgs.lib.unique (map (images.repositoryOf pkgs.lib) pinned);
+  coreFilter = pkgs.lib.head (
+    pkgs.lib.splitString " " (
+      pkgs.lib.removePrefix "|" wslConfig.boot.kernel.sysctl."kernel.core_pattern"
+    )
+  );
   autoService = wslConfig.systemd.services."myparcelle-ci-wsl-attest-auto";
   autoPath = wslConfig.systemd.paths."myparcelle-ci-wsl-attest-auto";
   capBytes = wslConfig.services.myparcelle-ci-wsl.bandwidthMbit * 125000;
@@ -85,7 +90,7 @@ pkgs.runCommand "check-wsl-ci-attest"
     (
       PATH=/nonexistent
       eval "$runtime_path"
-      for tool in awk bash blockdev cat chown cp curl cut date dd df docker env find findmnt flock grep head install ip journalctl jq losetup mkfifo mktemp mount mountpoint mv nft nproc python3 readlink rm runuser setpriv sha256sum sleep sort stat sync systemctl tail timeout touch tr uname unshare; do
+      for tool in awk bash blockdev cat chown cp curl cut date dd df dmsetup docker env find findmnt flock grep head install ip journalctl jq losetup mkfifo mktemp mount mountpoint mv nft nproc python3 readlink rm runuser setpriv sha256sum sleep sort stat sync systemctl tail timeout touch tr uname unshare; do
         command -v "$tool" >/dev/null || { echo "ci-burst runtime PATH lacks $tool" >&2; exit 1; }
       done
       endpoint=host4=127.0.0.1:45938
@@ -149,12 +154,25 @@ pkgs.runCommand "check-wsl-ci-attest"
       eval "$runtime_path"
       bash ${./wsl-ci-slots-test.sh} ${../../modules/nixos/myparcelle-ci-wsl-slots.sh} \
         ${../../modules/nixos/myparcelle-ci-wsl-slot-report.sh} ${../../modules/nixos/myparcelle-ci-wsl-hold.sh} \
-        ${../../modules/nixos/myparcelle-ci-wsl-images.py} ${./wsl-ci-fake-docker.sh}
+        ${../../modules/nixos/myparcelle-ci-wsl-images.py} ${./wsl-ci-fake-docker.sh} \
+        ${../../modules/nixos/myparcelle-ci-wsl-control.sh} ${../../modules/nixos/myparcelle-ci-wsl-store-resize.sh}
     )
     # Local-only stop and graceful apply are separate paths.
     bash ${./wsl-ci-stop-test.sh} ${../../modules/nixos/myparcelle-ci-wsl-control.sh} \
-      ${../../modules/nixos/myparcelle-ci-wsl-hold.sh} ${../../modules/nixos/myparcelle-ci-wsl-engine-stop.py}
-    bash ${./wsl-ci-apply-test.sh} ${../../pkgs/atyrode/lib/apply.sh}
+      ${../../modules/nixos/myparcelle-ci-wsl-hold.sh} ${../../modules/nixos/myparcelle-ci-wsl-engine-stop.py} \
+      ${../../modules/nixos/myparcelle-ci-wsl-slots.sh} ${../../modules/nixos/myparcelle-ci-wsl-slot-report.sh} \
+      ${../../modules/nixos/myparcelle-ci-wsl-report.sh} ${../../modules/nixos/myparcelle-ci-wsl-auto.sh}
+    bash ${./wsl-ci-apply-test.sh} ${../../pkgs/atyrode/lib/apply.sh} ${../../pkgs/atyrode/lib/clean.sh}
+
+    # Execute the real core-pattern filter, substituting only its downstream handler.
+    sed 's@^exec /nix/store/[^ ]*/lib/systemd/systemd-coredump .*@exit 42@' ${coreFilter} > core-filter
+    grep -Fx 'exit 42' core-filter
+    for crashing_uid in 941 942 943; do
+      bash core-filter 1 "$crashing_uid"
+    done
+    forwarded=0
+    bash core-filter 1 944 || forwarded=$?
+    test "$forwarded" = 42
     # The plain-words status report and the daily traffic ledger.
     (
       PATH=/nonexistent
@@ -170,24 +188,47 @@ pkgs.runCommand "check-wsl-ci-attest"
     )
     # Only activation of a switch (an apply) requests it: never boot
     # activation (no NIXOS_ACTION), a dry activation or a boot entry.
+    mkdir -m 0700 act
+    printf 'legacy-request\n' > act/attest-request
+    printf 'recordid=restore-a\n' > act/apply-restore
+    previous_request=
     for action in "" boot dry-activate switch test; do
-      rm -f act/attest-request
+      rm -f act/attest-pending act-run/attest-wake
       systemConfig=/nix/store/aaaa-nixos-system-wsl-x NIXOS_ACTION=$action bash ${
         pkgs.writeText "attest-request-activation" (
-          builtins.replaceStrings [ "/var/lib/myparcelle-ci-wsl" ] [ "$PWD/act" ]
+          builtins.replaceStrings
+            [ "/var/lib/myparcelle-ci-wsl" "/run/myparcelle-ci-wsl" ]
+            [ "$PWD/act" "$PWD/act-run" ]
             wslConfig.system.activationScripts."myparcelle-ci-wsl-attest-request".text
         )
       }
       case $action in
-        switch | test) test "$(cat act/attest-request)" = /nix/store/aaaa-nixos-system-wsl-x ;;
-        *) test ! -e act/attest-request ;;
+        switch | test)
+          mapfile -t request < act/attest-pending
+          test "''${#request[@]}" = 3
+          test "''${request[0]}" = /nix/store/aaaa-nixos-system-wsl-x
+          [[ ''${request[1]} =~ ^[0-9a-f-]{36}$ && ''${request[1]} != "$previous_request" ]]
+          test "''${request[2]}" = restore-a
+          previous_request=''${request[1]}
+          test -f act-run/attest-wake
+          ;;
+        *) test ! -e act/attest-pending && test ! -e act-run/attest-wake ;;
       esac
     done
+    test "$(cat act/attest-request)" = legacy-request # Do not wake the old watcher or adopt old work.
     test "$(stat -c %a act)" = 700
     test ${autoService.serviceConfig.Type} = exec
-    test ${autoService.unitConfig.ConditionPathExists} = /var/lib/myparcelle-ci-wsl/attest-request
-    test ${autoPath.pathConfig.PathChanged} = /var/lib/myparcelle-ci-wsl/attest-request
+    test '${pkgs.lib.concatStringsSep " " autoService.unitConfig.ConditionPathExists}' = '|/var/lib/myparcelle-ci-wsl/attest-pending |/run/myparcelle-ci-wsl/attest-wake'
+    test ${autoPath.pathConfig.PathExists} = /run/myparcelle-ci-wsl/attest-wake
     test ${autoPath.pathConfig.Unit} = myparcelle-ci-wsl-attest-auto.service
+    bash ${
+      pkgs.writeText "attest-wake-claim" (
+        builtins.replaceStrings [ "/run/myparcelle-ci-wsl" ] [ "$PWD/act-run" ]
+          autoService.serviceConfig.ExecStartPre
+      )
+    }
+    test ! -e act-run/attest-wake
+    test -s act/attest-pending
     echo 'PASS: only an applied switch requests the post-apply attestation; its unit never blocks the switch'
     # One shared download ceiling and one shared upload ceiling for the engine
     # UID (every slot) and the fetch UID, each counted before and after.
@@ -211,20 +252,13 @@ pkgs.runCommand "check-wsl-ci-attest"
     # The unprivileged fetch gets the same destination denies as a slot.
     grep -Fx 'add rule inet myparcelle_ci_wsl output meta skuid { 941, 942, 943 } meta nfproto ipv6 goto deny' "$rules"
     grep -Fx 'add rule inet myparcelle_ci_wsl output meta skuid { 941, 942, 943 } ip daddr { ${deniedIPv4} } goto deny' "$rules"
-    # A CI slot never fetches, and its unit does not restart when the archive
-    # is unusable (exit 78): only attestation fills or replaces the archive,
-    # and only `ci-burst warm` the warm set.
+    # A missing archive at template preparation is not a transient job error.
     test ${
       wslConfig.systemd.services."myparcelle-ci-wsl-slot@".serviceConfig.RestartPreventExitStatus
     } = 78
-    awk '/^run_slot\(\) \{/ { inside = 1 } inside && /ensure_(images|warm)/ { print } inside && /^}/ { exit }' \
-      ${../../modules/nixos/myparcelle-ci-wsl-control.sh} > run-slot-images
-    grep -Fx '  ensure_images offline' run-slot-images
-    grep -Fx '  ensure_warm offline || :' run-slot-images
-    test "$(wc -l < run-slot-images)" = 2
     grep -Fx '  (ensure_warm fetch) 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- </dev/null &' ${../../modules/nixos/myparcelle-ci-wsl-control.sh}
     test "$(grep -c 'ensure_warm fetch' ${../../modules/nixos/myparcelle-ci-wsl-control.sh})" = 1
-    echo 'PASS: a CI slot loads images offline only and does not restart on an unusable archive'
+    echo 'PASS: only the warm command fetches warm images; an unusable required archive stops the slot without retry'
     # The warm set: loading, refusal of a tampered archive, the fetch. On the
     # installed manager's PATH only.
     (
@@ -256,11 +290,11 @@ pkgs.runCommand "check-wsl-ci-attest"
     # The skopeo policy admits exactly the repositories of the pinned images,
     # as the verifier normalizes them.
     policy=$(awk -F= '$1 == "export WSL_CI_SKOPEO_POLICY" { print $2 }' "$cli")
-    for image in ${pkgs.lib.escapeShellArgs pinned}; do
-      repository=$(python3 ${../../modules/nixos/myparcelle-ci-wsl-images.py} reference "$image" | cut -d ' ' -f 1)
-      grep -Fq "\"$repository\"" "$policy"
-    done
-    test "$(grep -o '"insecureAcceptAnything"' "$policy" | wc -l)" = ${toString (builtins.length repositories)}
+    expected=${pkgs.lib.escapeShellArg (builtins.toJSON (builtins.sort builtins.lessThan repositories))}
+    jq -e --argjson expected "$expected" '
+      .default == [{type:"reject"}] and (.transports.docker | keys == $expected and
+        all(.[]; . == [{type:"insecureAcceptAnything"}]))
+    ' "$policy" >/dev/null
 
     LAST_SLOT_SECONDS=$((${toString budget.probeSeconds} + 45)) LIFETIME_SECONDS=${toString budget.listenerSeconds} \
       LIFETIME_TEST=${./wsl-ci-canary-lifetime.cs} PRIVATE_FIXTURE=${privateFixture} \

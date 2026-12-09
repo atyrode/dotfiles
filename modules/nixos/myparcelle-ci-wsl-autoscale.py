@@ -1,5 +1,6 @@
 """Observe the GitHub queue proxy and operate the restricted WSL toggle."""
 
+from email.utils import parsedate_to_datetime
 import json
 import os
 from pathlib import Path
@@ -18,7 +19,8 @@ STATUS = re.compile(r"WSL burst (on|off|draining): (\d+) active slots; operator 
 WORKFLOW_EVENTS = {"pull_request", "merge_group"}
 ACTIVE_RUNS = {"queued", "in_progress"}
 MAX_SLOTS = 3
-SHARED_LABELS = {"self-hosted", "linux", "x64", "ci-shared"}
+# `ci-compare`: on-request, full-run and Docker jobs of the consumer ask it so that they cannot take ci-01-3 and -4, which stay for merge groups.
+SHARED_LABELS = {"self-hosted", "linux", "x64", "ci-shared", "ci-compare"}
 ORIGINS = {
     "git@github.com:tyrode-dev/myParcelle.git",
     "https://github.com/tyrode-dev/myParcelle.git",
@@ -29,11 +31,14 @@ ORIGINS = {
 def decide(previous, now, *, pool_on=False, held=False, slots=0, saturated=False,
            queued=False, idle=False, observed=True):
     """Return the next observation state and an optional fixed toggle command."""
-    last_flip = previous.get("last_flip")
+    last_flip, outage = previous.get("last_flip"), previous.get("github")
     if not 0 < now - previous.get("last", -MAX_GAP) <= MAX_GAP:
         previous = {}
     state = {"last": now, "pressure": 0, "idle_since": None, "last_flip": last_flip}
     if not observed:
+        # Nor was GitHub read: an outage stands until a read ends it.
+        if outage:
+            state["github"] = outage
         return state, None
     cooled = last_flip is None or now - last_flip >= COOLDOWN_SECONDS
     if not held and not pool_on and slots == 0 and saturated:
@@ -76,8 +81,8 @@ def occupancy(document, slots):
     )
 
 
-def capture(*args, deadline=25):
-    result = subprocess.run(args, check=True, capture_output=True, text=True, timeout=deadline)
+def capture(*args, deadline=25, env=None):
+    result = subprocess.run(args, check=True, capture_output=True, text=True, timeout=deadline, env=env)
     return result.stdout.strip()
 
 
@@ -171,21 +176,172 @@ def has_queued_job(document):
     return eligible
 
 
+# GitHub reads that fail on their own and pass on their own (the shared quota, throttling, a server error, the network)
+# wait for the next tick instead of failing the unit: the quota ran out on 8 December 21:03 and every two-minute tick
+# alerted until it refilled. Only an outage that outlasts this grace fails the unit.
+GITHUB_GRACE = 30 * 60
+# gh reports a failure without an HTTP response through Go's network errors or its own connection notice.
+NETWORK = re.compile(
+    r"error connecting to |dial tcp|i/o timeout|TLS handshake timeout|connection reset|connection refused"
+    r"|no such host|network is unreachable|context deadline exceeded|Client\.Timeout|\bEOF\b|GOAWAY|stream error"
+    r"|(?:read|write) tcp ",
+    re.IGNORECASE,
+)
+
+
+class GitHubUnavailable(Exception):
+    """A transient GitHub failure; `until` is the wall-clock time before which a new read fails the same way."""
+
+    def __init__(self, reason, until=None):
+        super().__init__(reason)
+        self.until = until
+
+
+class GitHubRefused(subprocess.SubprocessError):
+    """GitHub answered, with an error that will not pass on its own: it is reachable, and the unit must fail."""
+
+
+def unavailable(code, headers, message):
+    """The failure an HTTP error answer stands for: transient for the quota, throttling and server errors, real otherwise
+    (a revoked token, a lost permission, a moved endpoint). `message` is GitHub's, None when the body did not arrive."""
+    now = time.time()
+    retry, remaining, reset = (headers.get(name, "") for name in ("retry-after", "x-ratelimit-remaining", "x-ratelimit-reset"))
+    deadlines = []
+    if retry.isdigit():
+        deadlines.append(now + int(retry))
+    elif retry:
+        try:
+            deadlines.append(parsedate_to_datetime(retry).timestamp())
+        except (TypeError, ValueError):
+            pass
+    if remaining == "0" and reset.isdigit():
+        deadlines.append(int(reset))
+    until = max(deadlines, default=None)
+    # GitHub sends `Retry-After` only to throttle. The request that spends the last of the quota carries `remaining: 0`
+    # too: GitHub's message, when it arrived, tells a limit from a permission refused on that request.
+    limited = bool(retry) or ("rate limit" in message.lower() if message is not None else remaining == "0")
+    if code == 429 or (code == 403 and limited):
+        # GitHub asks for at least a minute after a secondary limit that names no time.
+        return GitHubUnavailable(f"rate limited, HTTP {code}", until or now + 60)
+    if code == 408 or code >= 500:
+        return GitHubUnavailable(f"HTTP {code}", until)
+    return GitHubRefused(f"GitHub answered HTTP {code}: {message or 'no readable body'}")
+
+
+# ETag and document of each read, kept between ticks: an unchanged answer to a conditional read is a 304, which GitHub
+# does not charge to the quota. `seen` holds this tick's reads and replaces `etags` on disk.
+etags = {}
+seen = {}
+
+
 def api(path):
-    return json.loads(capture("gh", "api", f"{REPO}/{path}"))
+    cached = etags.get(path)
+    condition = ("-H", f"If-None-Match: {cached[0]}") if cached else ()
+    try:
+        # A body cut off in the middle of a character must reach the network check below, not fail to decode.
+        result = subprocess.run(("gh", "api", "--include", *condition, f"{REPO}/{path}"),
+                                capture_output=True, text=True, errors="replace", timeout=25)
+    except subprocess.TimeoutExpired:
+        raise GitHubUnavailable("no answer in 25 s") from None
+    head, _, body = re.sub(r"\r\n", "\n", result.stdout).partition("\n\n")
+    status, *lines = head.split("\n")
+    answer = re.fullmatch(r"HTTP/[\d.]+ (\d{3})(?: .*)?", status)
+    error = result.stderr.strip()
+    # A connection lost before the answer, or in the middle of a successful one.
+    if result.returncode and NETWORK.search(error) and (not answer or answer[1].startswith("2")):
+        raise GitHubUnavailable(f"network: {error.splitlines()[-1]}")
+    if not answer:
+        raise subprocess.SubprocessError(f"gh api {path}: {error or f'gh exited {result.returncode} without an answer'}")
+    code = int(answer[1])
+    headers = {name.strip().lower(): value.strip() for name, _, value in (line.partition(":") for line in lines)}
+    if code == 304 and cached:
+        etag, document = cached
+    elif 200 <= code < 300:
+        if result.returncode:
+            raise subprocess.SubprocessError(f"gh api {path}: HTTP {code} but gh exited {result.returncode}: {error}")
+        etag, document = headers.get("etag"), json.loads(body)
+    else:
+        try:
+            message = str(json.loads(body)["message"])
+        except (KeyError, TypeError, ValueError):
+            message = None
+        raise unavailable(code, headers, message)
+    if etag:
+        seen[path] = [etag, document]
+    return document
 
 
-def ssh(verb, *, deadline=25):
+def outage_detail(reason, until):
+    if until is None:
+        return reason
+    return f"{reason}; retry after {time.strftime('%H:%M:%SZ', time.gmtime(until))}"
+
+
+# Queued and running runs passed one page (100) on 8 December, and the failed read reset the pressure count each time it
+# reached two, so the pool never turned on.
+MAX_PAGES = 10
+
+
+def api_all(path, key):
+    """Every page of a listing as one document. Pages that disagree on `total_count` or repeat an item (the listing moved
+    between reads) raise, so a shifted listing never passes as complete."""
+    document = api(path)
+    items = list(document[key])
+    page = 1
+    while len(items) < document["total_count"] and page < MAX_PAGES:
+        page += 1
+        more = api(f"{path}&page={page}")
+        if more["total_count"] != document["total_count"]:
+            raise ValueError("run inventory changed between pages")
+        if not more[key]:
+            break
+        items += more[key]
+    if len({item["id"] for item in items}) != len(items):
+        raise ValueError("run inventory changed between pages")
+    return {**document, key: items}
+
+
+# A run GitHub left queued without publishing any job (five since 7 December 19:28) has no queued job to find: sampling
+# only one run per tick kept landing on one, so pressure never met a queued shared job. Look at a few runs per tick.
+SAMPLE_RUNS = 5
+
+
+def ssh_command(verb, *, diagnostics=False):
     if verb not in {"on", "off", "status"}:
         raise ValueError("unexpected WSL toggle verb")
     identity = Path.home() / ".ssh/atyrode-wsl-ci-toggle"
-    return capture(
-        "ssh", "-F", "/dev/null", "-6", "-T", "-i", str(identity),
+    options = ("-v",) if diagnostics and verb == "status" else ()
+    return (
+        "ssh", *options, "-F", "/dev/null", "-6", "-T", "-i", str(identity),
         "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
         "-o", "GlobalKnownHostsFile=/dev/null", "-o", f"UserKnownHostsFile={identity}.known_hosts",
         "-o", "KexAlgorithms=curve25519-sha256", "-o", "ConnectTimeout=8",
-        "wsl-ci-toggle@wsl.fleet", verb, deadline=deadline,
+        "wsl-ci-toggle@wsl.fleet", verb,
     )
+
+
+def _status_unreachable(error):
+    timed_out = isinstance(error, subprocess.TimeoutExpired)
+    # TimeoutExpired carries bytes even with subprocess text mode.
+    trace = (error.stderr or b"").decode("ascii", errors="replace") if timed_out else (error.stderr or "")
+    # Inspect this same attempt: a separate probe can succeed while SSH hangs
+    # in the handshake or session. Without phase evidence, fail the tick.
+    if re.search(r"(?m)^debug1: Connection established\.\r?$", trace):
+        return False
+    if timed_out:
+        return re.search(r"(?m)^debug1: Connecting to wsl\.fleet \[[^\]\r\n]+\] port 22\.\r?$", trace) is not None
+    # OpenSSH uses 255 for authentication and host-key errors too. Match
+    # only a final TCP connect diagnostic in the forced C locale.
+    return error.returncode == 255 and re.search(
+        r"(?m)^ssh: connect to host wsl\.fleet port 22: "
+        r"(?:Connection timed out|Connection refused|No route to host|Network is unreachable"
+        r"|Host is down|Network is down)\Z",
+        trace.rstrip(),
+    ) is not None
+
+
+def ssh(verb, *, deadline=25):
+    return capture(*ssh_command(verb, diagnostics=True), deadline=deadline, env={**os.environ, "LC_ALL": "C"})
 
 
 def save(path, boot, state):
@@ -196,21 +352,39 @@ def save(path, boot, state):
 
 def main():
     path = Path(os.environ["STATE_DIRECTORY"]) / "decision.json"
+    responses = path.with_name("responses.json")
     boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     now = time.monotonic()
     try:
         previous = json.loads(path.read_text())
         if previous.get("boot") != boot:
-            previous = {"last_flip": now} if previous.get("last_flip") is not None else {}
+            # Monotonic times do not survive a reboot; a GitHub outage is in wall-clock time and does.
+            kept = {"last_flip": now} if previous.get("last_flip") is not None else {}
+            previous = {**kept, "github": previous["github"]} if previous.get("github") else kept
     except FileNotFoundError:
         previous = {}
     except (AttributeError, OSError, ValueError) as error:
         print(f"decision=wait; state unreadable: {error}", file=sys.stderr)
         save(path, boot, {"last_flip": now})
         return 1
+    seen.clear()
+    etags.clear()
+    try:
+        etags.update(json.loads(responses.read_text()))
+    except (OSError, TypeError, ValueError):
+        # Only a cache: without it every read is charged.
+        pass
     sampled = previous.get("sampled_run", 0)
     try:
-        status = ssh("status")
+        try:
+            status = ssh("status")
+        except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
+            if not _status_unreachable(error):
+                raise
+            reset, _ = decide(previous, time.monotonic(), observed=False)
+            save(path, boot, {**reset, "sampled_run": sampled})
+            print("wsl unreachable; decision=wait")
+            return 0
         match = STATUS.fullmatch(status)
         if not match:
             raise ValueError(f"WSL status is unavailable: {status!r}")
@@ -221,18 +395,28 @@ def main():
             print(f"{status}; decision=status-only (waiting for operator attestation)", flush=True)
             save(path, boot, decide(previous, now, observed=False)[0])
             return 0
-        saturated, idle = occupancy(api("runners?per_page=100"), configured)
+        outage = previous.get("github")
+        if outage and outage.get("until") is not None and time.time() < outage["until"]:
+            # Polling before the announced reset would fail the same way and spend what the quota has left.
+            raise GitHubUnavailable(outage["reason"], outage["until"])
+        runners = api("runners?per_page=100")
+        # GitHub answered: a failure later in this tick is a new outage, not part of the old one.
+        previous.pop("github", None)
+        saturated, idle = occupancy(runners, configured)
         idle = idle and active == configured
         queued = False
         catalog = workflow_catalog(Path.home() / "myParcelle")
         if saturated and match[1] == "off" and active == 0 and not held and previous.get("pressure", 0) >= 2:
             candidates = sorted(set(
-                eligible_runs(api("runs?status=queued&per_page=100"), catalog)
-                + eligible_runs(api("runs?status=in_progress&per_page=100"), catalog)
+                eligible_runs(api_all("runs?status=queued&per_page=100", "workflow_runs"), catalog)
+                + eligible_runs(api_all("runs?status=in_progress&per_page=100", "workflow_runs"), catalog)
             ))
-            if candidates:
-                sampled = next((run for run in candidates if run > sampled), candidates[0])
-                queued = has_queued_job(api(f"runs/{sampled}/jobs?filter=latest&per_page=100"))
+            ordered = [run for run in candidates if run > sampled] + [run for run in candidates if run <= sampled]
+            for run in ordered[:SAMPLE_RUNS]:
+                sampled = run
+                if has_queued_job(api(f"runs/{run}/jobs?filter=latest&per_page=100")):
+                    queued = True
+                    break
         now = time.monotonic()
         state, action = decide(previous, now, pool_on=pool_on, held=held,
                                slots=active, saturated=saturated and match[1] == "off", queued=queued, idle=idle)
@@ -250,13 +434,38 @@ def main():
             print(ssh(action, deadline=900), flush=True)
             state = decide(previous, time.monotonic(), observed=False)[0]
         save(path, boot, {**state, "sampled_run": sampled})
+        try:
+            temporary = responses.with_suffix(".tmp")
+            temporary.write_text(json.dumps(seen))
+            temporary.replace(responses)
+        except OSError as error:
+            # Only a cache: the decision above stands, and the next reads are charged in full.
+            print(f"response cache not saved: {error}", file=sys.stderr)
+    except GitHubUnavailable as error:
+        # Keep the burst state as it was: the observations it holds age out through `MAX_GAP` if the outage lasts.
+        wall = time.time()
+        outage = {"since": (previous.get("github") or {}).get("since", wall), "until": error.until, "reason": str(error)}
+        save(path, boot, {**previous, "github": outage})
+        detail = outage_detail(outage["reason"], error.until)
+        if wall - outage["since"] >= GITHUB_GRACE:
+            print(f"decision=wait; github unavailable for {int(wall - outage['since']) // 60} min ({detail})",
+                  file=sys.stderr)
+            return 1
+        print(f"decision=wait; github unavailable ({detail})", flush=True)
+        return 0
     except (AttributeError, KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError, yaml.YAMLError) as error:
         print(f"decision=wait; observation or toggle failed: {error}", file=sys.stderr)
         reset, _ = decide(previous, time.monotonic(), observed=False)
+        if isinstance(error, GitHubRefused):
+            # GitHub answered: an outage that follows starts its own grace.
+            reset.pop("github", None)
         save(path, boot, {**reset, "sampled_run": sampled})
         return 1
     return 0
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--status"]:
+        # Operator alerts consume both streams, with their own timeout.
+        os.execvp("ssh", ssh_command("status"))
     sys.exit(main())

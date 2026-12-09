@@ -174,6 +174,7 @@
         in
         {
           inherit (pkgs)
+            agy
             atyrode
             atyrode-preview
             codex
@@ -181,6 +182,7 @@
             omp
             omp-configured
             omp-settings
+            ovnfs
             ;
           # One verification root per system; CI builds each host closure.
           # Members are named by host id for inspection.
@@ -201,6 +203,11 @@
       legacyPackages.x86_64-linux.wsl-ci-rehearsal = import ./checks/fleet/wsl-ci-rehearsal.nix {
         pkgs = repositoryPkgsFor "x86_64-linux";
       };
+      legacyPackages.x86_64-linux.wsl-ci-generation-rehearsal =
+        import ./checks/fleet/wsl-ci-generation-rehearsal.nix
+          {
+            pkgs = repositoryPkgsFor "x86_64-linux";
+          };
 
       checks = forAllSystems (
         system:

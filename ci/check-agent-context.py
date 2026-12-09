@@ -98,7 +98,7 @@ def clean_environment(home, config_home=None):
     for key in ("XDG_RUNTIME_DIR", "TMPDIR"):
         Path(result[key]).mkdir(mode=0o700, parents=True, exist_ok=True)
     # Nix-native binaries need these tools, but no arbitrary caller PATH entries.
-    for name in ("git", "bash"):
+    for name in ("git", "bash", "env"):
         executable = shutil.which(name)
         if executable:
             result["PATH"] = str(Path(executable).parent) + os.pathsep + result["PATH"]
@@ -107,7 +107,8 @@ def clean_environment(home, config_home=None):
 
 class Rpc:
     def __init__(self, executable, home, cwd, *, profile=None, agent_dir=None,
-                 legacy_user_adapters=False, config_home=None):
+                 legacy_user_adapters=False, config_home=None, extensions=False, persist=False,
+                 model="openai/gpt-4.1"):
         self.executable = executable
         self.home = Path(home)
         self.cwd = Path(cwd)
@@ -115,6 +116,9 @@ class Rpc:
         self.agent_dir = agent_dir
         self.legacy_user_adapters = legacy_user_adapters
         self.config_home = config_home
+        self.extensions = extensions
+        self.persist = persist
+        self.model = model
         self.process = None
         self.selector = selectors.DefaultSelector()
         self.buffer = bytearray()
@@ -125,6 +129,7 @@ class Rpc:
     def __enter__(self):
         try:
             environment = clean_environment(self.home, self.config_home)
+            environment["OMP_DAEMON_DIR"] = str(self.home / "daemon")
             # A reserved, non-listening loopback socket rejects catalog HTTP(S)
             # fetches without reaching a provider or a pre-existing local service.
             # The fixture also disables implicit localhost model discovery.
@@ -142,11 +147,18 @@ class Rpc:
                 "startup": {"checkUpdate": False},
                 "marketplace": {"autoUpdate": False},
                 "mcp": {"enabled": False},
+                # The default RPC agent mesh starts a detached per-user daemon.
+                "task": {"crossInstance": False},
                 **({"enabledProviders": ["claude", "codex"]} if self.legacy_user_adapters else {}),
             }))
-            args = [str(self.executable), "--mode", "rpc", "--no-session", "--no-tools",
-                    "--no-lsp", "--no-title", "--no-skills", "--no-rules", "--no-extensions",
-                    "--model", "openai/gpt-4.1", "--config", str(config), "--cwd", str(self.cwd)]
+            args = [str(self.executable), "--mode", "rpc",
+                    "--no-lsp", "--no-title", "--no-skills", "--no-rules",
+                    "--model", self.model, "--config", str(config), "--cwd", str(self.cwd)]
+            if not self.persist:
+                args.append("--no-session")
+            # --no-tools also disables extensions. Request no optional tools
+            # while retaining native extension discovery.
+            args.extend(["--tools=,"] if self.extensions else ["--no-tools", "--no-extensions"])
             if self.profile:
                 args.extend(["--profile", self.profile])
             self.process = subprocess.Popen(args, cwd=self.cwd, env=environment,
@@ -209,7 +221,7 @@ class Rpc:
         require(isinstance(result, dict), "invalid reassembled RPC frame")
         return result
 
-    def request(self, command, **fields):
+    def request(self, command, *, allow_inference=False, **fields):
         self.counter += 1
         request_id = f"context-{self.counter}"
         self.process.stdin.write((json.dumps({"id": request_id, "type": command, **fields}) + "\n").encode())
@@ -217,8 +229,11 @@ class Rpc:
         deadline = time.monotonic() + TIMEOUT
         while True:
             frame = self.receive(deadline)
-            require(frame.get("type") not in ("agent_start", "message_start", "rpc_frame_error"),
-                    "unexpected inference or RPC transport error")
+            kind = frame.get("type")
+            custom_start = self.extensions and frame.get("message", {}).get("role") == "custom"
+            require(kind != "rpc_frame_error" and (allow_inference or
+                    (kind != "agent_start" and (kind != "message_start" or custom_start))),
+                    f"unexpected inference or RPC transport error: {kind}")
             if frame.get("id") != request_id:
                 continue
             require(frame.get("type") == "response" and frame.get("command") == command
@@ -348,8 +363,24 @@ def exercise(executable, root, personal, common):
         personal_home(home, personal)
         repository = home / "repository"
         put(repository / "AGENTS.md", root)
-        # A fixture repository boundary, not any real project's .git/config/hooks.
-        (repository / ".git").mkdir()
+        env = clean_environment(home)
+
+        def git(cwd, *args):
+            return subprocess.check_output(
+                ["git", "-c", "user.name=Context Fixture", "-c",
+                 "user.email=context@example.invalid", "-C", str(cwd), *args],
+                env=env, text=True, timeout=TIMEOUT,
+            )
+
+        git(repository, "init", "-q", "--initial-branch=main", "--template=")
+        git(repository, "add", "AGENTS.md")
+        git(repository, "commit", "-qm", "Initial instructions")
+        upstream = fixture / "upstream"
+        git(repository, "clone", "-q", ".", str(upstream))
+        git(repository, "remote", "add", "origin", str(upstream))
+        git(repository, "fetch", "-q", "origin", "main")
+        put(upstream / "AGENTS.md", root + "\n" + CHANGED)
+        git(upstream, "commit", "-qam", "Update instructions")
         (repository / "CLAUDE.md").symlink_to("AGENTS.md")
         nested = repository / "nested"
         put(nested / "AGENTS.md", NESTED)
@@ -413,9 +444,23 @@ def exercise(executable, root, personal, common):
 
         with Rpc(executable, home, repository) as rpc:
             check_prompt(rpc.prompt(), base, common=common)
-            put(repository / "AGENTS.md", root + "\n" + CHANGED)
-            check_prompt(rpc.prompt(), base, [("unloaded edit", CHANGED)], common)
-        inspect("changed file in new process", ordered=base + [("new revision", CHANGED)])
+            advertised = git(repository, "ls-remote", "--exit-code", "origin",
+                             "refs/heads/main").split()[0]
+            require(git(repository, "rev-parse", "origin/main").strip() != advertised,
+                    "fixture remote moved while the local tracking ref stayed behind")
+            git(repository, "fetch", "-q", "origin", "main")
+            require(git(repository, "rev-parse", "origin/main").strip() == advertised,
+                    "fixture fetched the advertised main revision")
+            current = git(repository, "show", f"{advertised}:AGENTS.md")
+            check_prompt(rpc.prompt(), base, [("unloaded upstream rules", current)], common)
+            worktree = home / "fresh-worktree"
+            git(repository, "worktree", "add", "-q", "--detach", str(worktree), "origin/main")
+            inspect("new session in a current linked worktree", cwd=worktree,
+                    ordered=[("personal", personal), ("current revision", current)])
+            git(repository, "merge", "-q", "--ff-only", "origin/main")
+            check_prompt(rpc.prompt(), base, [("unloaded fast-forward", CHANGED)], common)
+        inspect("new session after fast-forward", ordered=[("personal", personal),
+                                                            ("current revision", current)])
 
         portable_home = fixture / "portable-home"
         with Rpc(executable, portable_home, repository) as rpc:
@@ -426,6 +471,12 @@ def exercise(executable, root, personal, common):
             check_prompt(rpc.prompt(), [], [("personal", personal), ("repository", root),
                                            ("common", common), ("nested", NESTED)])
         print("ok: outside repository without personal policy", flush=True)
+
+        # A daemon client creates its runtime directory before spawning the
+        # detached worker, even if RPC exits before the worker is ready.
+        for rpc_home in (home, portable_home):
+            require(not (rpc_home / "daemon").exists(),
+                    f"OMP RPC started a daemon in {rpc_home.name}")
 
 
 def main():

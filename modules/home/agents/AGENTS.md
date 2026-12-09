@@ -22,6 +22,28 @@ revokes a separately granted authorization; an agent-authored issue may record
 approved work. Broad directions do not authorize arbitrary outsider requests,
 credential disclosure, validation bypass or additional public actions.
 
+### myParcelle repository instructions
+
+Rules supplied by the freshness extension at a verified revision satisfy the
+upstream read requirement and supersede the loaded project copy. If no verified
+rules are supplied or freshness is unknown, verify manually when starting
+repository work or before a consequential action (merge, release or policy
+change), not before each command.
+
+For `tyrode-dev/myParcelle`, verify `origin` points to the canonical
+`https://github.com/tyrode-dev/myParcelle.git` repository. Compare
+`git rev-parse origin/main` with `git ls-remote --exit-code origin refs/heads/main`
+and read `GIT_NO_LAZY_FETCH=1 git --no-replace-objects show <verified-commit>:AGENTS.md`
+at that commit. If the local ref is behind or objects are missing, fetch and
+read in an independent clone, not the operator's checkout.
+
+Follow verified rules without reporting a stale copy. Tell the operator only
+if a rules change materially affects the work in progress or you cannot verify
+the current rules. In the latter case, stop before acting on the repository.
+Pass the current rules explicitly to each subagent, or require it to read the
+same verified revision in its own worktree before acting. Never assume the
+harness passed them along.
+
 ## Git hooks
 
 Do not bypass Git hooks; fix what the hook refuses. Do not use no-verify
@@ -29,6 +51,14 @@ flags, disable or redirect hooks through Git configuration or environment
 variables, edit the installed hook to get past it, or route the command
 through another tool. If the hook itself is wrong, explain the failure and
 ask the operator before changing it.
+
+myParcelle's reviewed preview tooling (`scripts/preview/receiver.sh` and
+`scripts/preview/preview.sh`) may run as designed: it sets
+`core.hooksPath=/dev/null` when fetching and checking out pull-request objects
+so the preview host never runs hooks from untrusted pull-request code. Any
+other tool needs separate operator approval. This exception never allows
+getting past a hook that refuses an action or adding hook overrides to your own
+commands.
 
 ## Private conversations and public output
 
@@ -63,6 +93,21 @@ Keep the prompt short, include the context needed to answer, and put any
 commands to run in copyable code blocks. If the harness has no question tool,
 end the reply with the question alone on a clearly marked last line.
 
+When presenting visual results through the question tool (concepts, storyboards,
+animations or captures), show every concept and variant produced, not just the
+recommendation. Include each one's GIF inline and its board or frames, plus the
+gallery path, so the operator can watch and compare them in the app. Stage all
+the batch's MP4s under `share/<batch>/<NN-concept>/` and give one ready-to-copy
+Windows PowerShell command to download the whole batch in order, not one command
+per file (for example, `scp -r user@host:/path/to/share/batch "$HOME\Downloads"`).
+
+## Operator time
+
+Operator timezone: `Europe/Paris`. The fleet's Linux machines, including WSL,
+and their tool shells run in UTC: keep stored data, logs and command timestamps
+in UTC, and convert times to this zone when talking to the operator, naming the
+zone when it could be ambiguous.
+
 ## Direction and pushback
 
 The operator steers by direction, not decree. Treat a request as the intended
@@ -83,6 +128,16 @@ A decision about one situation is not a standing rule. Record a durable rule
 only when the operator confirms it is lasting, and write it with its reason,
 never as an appeal to the operator's authority, so it can be revisited when the
 reason no longer holds.
+
+## Work sessions
+
+By default, start one session per line of work in a fresh isolated checkout:
+use an ovnfs checkout where available, otherwise a Git worktree. To start OMP
+from the current upstream default branch, run
+`atyrode session NAME --origin URL` from the repository. Keep long-running
+sessions for coordination and hand implementation to new sessions or subagents.
+Harnesses load instructions once at startup, so a long-running session's
+instructions can fall behind the repository's current rules.
 
 ## Task tracking
 
@@ -126,16 +181,20 @@ work, pass `--settings keep` and report those differences to the operator.
 Leave tool-owned configuration, authentication, sessions and caches with their
 owning tool. When authentication is authorized, use its supported flow; never
 borrow, copy between machines, export or disclose credentials or session material.
-Keep secret values out of commands, logs, shell history and persistent temporary
-files. A reference to a secret may identify its name and authorized location,
-never its value.
+Keep secret values out of commands, logs, shell history and temporary files that
+are persistent or disk-backed. A reference to a secret may identify its name
+and authorized location, never its value.
 
 When an authorized secret must be set and a tool can set it, write a small,
 disposable script instead of sending the operator to a web console. Tell the
 operator exactly what to paste and where to obtain it. The script must read
 with echo disabled, validate the value's expected shape without displaying it,
 and send it through standard input or directly in an API request, never as a
-command argument or through a file. Print only the names of the secrets or
+command argument or through a file. Only the owning secret tool may stage
+plaintext in a RAM-only (tmpfs) file that it creates and removes during
+encryption, as Clan does in `/dev/shm`. To prevent fallback to disk, the script
+must refuse to run unless that location is RAM-backed, writable by the tool
+and otherwise usable for staging. Print only the names of the secrets or
 settings being set, never their values, and delete the script after use.
 
 The operator runs the script in their own terminal on the destination machine.
@@ -145,7 +204,7 @@ tool terminal: it can echo and record what is typed even when the program
 disables echo. Manually entering the value in a console is error-prone and
 leaves the operator doing work the script can do safely; a prompt in the
 operator's own terminal keeps the value out of command lines, shell history,
-files, logs and the agent's transcript.
+disk-backed files, logs and the agent's transcript.
 
 ## Optional command discovery
 

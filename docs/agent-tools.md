@@ -15,7 +15,11 @@ Dotfiles owns deployment and the operator's authored configuration:
   `~/.config/agents/AGENTS.md`) with minimal generation provenance, not a
   machine inventory; Home Manager links the default OMP user path and optional
   Claude/Codex adapters to it (see [Instruction architecture](#instruction-architecture));
-- Claude Code's user-scope `~/.claude/settings.json` permission rules; and
+- Claude Code's user-scope `~/.claude/settings.json` permission rules;
+- the pinned Antigravity CLI (`agy`) package and its declared baseline in
+  `~/.gemini/antigravity-cli/settings.json` (merged by key during activation,
+  preserving CLI-owned keys such as `trustedWorkspaces`, `model`, and `gcp`);
+  and
 - mise itself, with no globally declared mise tools.
 
 OMP owns execution: role resolution, retries, live credential selection,
@@ -25,11 +29,11 @@ defaults and personal instructions, not a replacement runtime. Secrets never
 belong in this repository or the Nix store.
 
 
-Activation does not rewrite or back up pre-existing mutable paths before Home
-Manager links managed configuration and skills. If
-`checkLinkTargets` reports a collision, inspect the exact path named by Home
-Manager, preserve wanted content outside the managed namespace, move or remove
-the collision, and rerun `atyrode apply`.
+Home Manager does not rewrite or back up an existing unmanaged file that
+collides with a managed link. If `checkLinkTargets` names a collision, preserve
+wanted content outside the managed namespace, move or remove the collision,
+and rerun `atyrode apply`. The [one-time Codex config seed](codex-state.md#the-seed)
+is separate from link installation.
 
 Agents remain built into OMP, preserving their native source identity and
 inheritance. Plain `omp` loads extensions and configuration through native OMP
@@ -40,6 +44,58 @@ Reusable package derivations live in `pkgs/`, Home Manager deployment lives in
 `lib/packages.nix`. On Linux, the OMP package patches only the ELF interpreter
 (`PT_INTERP`), preserving the appended Bun payload and the binary's self-reexec
 path for subprocess workers; it does not run the binary through a loader command.
+
+## Isolated checkouts
+
+[ovnfs](https://github.com/stencil-hq/ovnfs) gives agents copy-on-write
+checkouts with private Git state. When OMP finds `ovnfs` on `PATH`, it
+directs agents to use ovnfs instead of Git worktrees and gives isolated
+subagents their own checkouts.
+
+Dotfiles pins ovnfs and deploys a reviewed adaptation of its upstream skill
+on dev-01, wsl, and macbook. Home Manager sets `git_hooks: true` in
+`~/.o2/ovnfs.yml` so Git commands run inside checkouts use the repository's hooks.
+Checkouts appear under `~/checkouts` using FUSE on NixOS and NFS on macOS.
+Tern owns the ovnfs installation on native Windows; dotfiles manages only
+the Linux side of WSL. Update the Nix pin, not the managed binary with
+`ovnfs update`.
+
+On dev-01 and WSL, the system `ovnfs.service` runs as the primary user with
+fresh group membership. Existing shells and Tern panes can use its socket
+without a new login or a service restart. It uses the default state directory
+(`~/.local/state/ovnfs`) and mount (`~/checkouts`); leave those defaults in
+agent shells.
+
+Use `ovnfs status` to check availability without starting a daemon and
+`systemctl status ovnfs.service` to diagnose the system unit. Use the unit,
+not `ovnfs start` or `ovnfs restart`, to manage it on these hosts. ovnfs
+v0.13.1 has no setting to disable client autostart. If the unit is down or
+restarting, a client in an older shell can fail to mount; a shell with the
+`ovnfs` group can instead start an unmanaged daemon that takes the socket.
+Let any hand-started daemon on the default paths exit before first activation.
+
+If the unit reports that the socket is already listening:
+
+1. Pause agent checkout commands so clients cannot start another daemon.
+   As the primary user on the default state path, compare the PID in
+   `ovnfs status` with `systemctl show -p MainPID --value ovnfs.service`.
+   A different PID (or a unit PID of `0`) means the socket's daemon is
+   unmanaged by this unit.
+2. Stop the system unit to pause its retries. Save pending work and leave
+   the unmanaged daemon's checkouts in all shells and tools. Recheck
+   `ovnfs status`; let the unmanaged daemon idle-exit, or run `ovnfs stop`
+   once as the primary user after it is drained. If it reports a busy
+   mount, find and close the remaining users of the mount before trying
+   again: a second stop can forcibly detach it.
+3. Once `ovnfs status` reports it is not running, start `ovnfs.service`
+   with `sudo systemctl start ovnfs.service`. Confirm the PIDs now match
+   before resuming checkout commands.
+
+Before restarting the unit or switching to a generation that changes it,
+leave active checkouts. The unit signals only its own daemon. If the first
+SIGTERM cannot unmount because the mount is busy, a second SIGTERM lets
+ovnfs force the unmount and finish flushing. systemd kills a daemon that
+still does not exit by the deadline; the next start detaches a stale mount.
 
 ## Instruction architecture
 
@@ -74,8 +130,8 @@ authentication or network inventory probes. When machine facts matter, an agent
 can run `atyrode context show` or `atyrode context show --json` directly, without
 asking the operator to fetch them. Neither command needs a previous render or
 reads an inventory from the generated file: each gathers current diagnostics,
-including bounded GitHub authentication status (10 seconds) and Clever status
-probing (15 seconds).
+including bounded GitHub authentication status (10 seconds) and up to two
+Clever status probes (15 seconds each).
 They can contact services and expose account/secret-path metadata, never secret
 values; do not copy their output wholesale into public artifacts or instructions.
 An undeclared checkout remains unknown/null rather than inferred from a
@@ -89,6 +145,14 @@ The [operator's question rule](../modules/home/agents/AGENTS.md#questions-to-the
 routes operator questions, decisions and action requests through the harness's
 question tool (OMP: `ask`). If no question tool exists, put the question alone
 on a clearly marked last line.
+
+The personal policy also declares the operator's IANA timezone once, as its
+`Operator timezone:` line; the `omp-context` check rejects a missing, repeated
+or unknown zone. It changes how agents phrase times, not any clock: system
+clocks, services, timers, CI runners, logs and the shells agents run commands
+in stay UTC on the fleet's Linux machines, including WSL. Shells deliberately
+get no `TZ` override, so command output and stored timestamps never mix zones;
+agents convert when they talk to the operator.
 
 Home Manager links `~/.omp/agent/AGENTS.md`, `~/.claude/CLAUDE.md` and
 `~/.codex/AGENTS.md` to the rendered file. These are cross-tool adapters, not
@@ -192,6 +256,48 @@ layout or model's compliance with the instructions. The command regressions in
 `atyrode-apply` separately prove that text/JSON diagnostics work with absent,
 stale or corrupt startup files without changing them.
 
+### myParcelle startup freshness on dev-01
+
+The operator's user timer `atyrode-myparcelle-fetch.timer` uses the same
+15-minute interval as the quota-guard sync. It checks the configured origin
+and fetches canonical main into its own bare repository at
+`${XDG_STATE_HOME:-$HOME/.local/state}/atyrode/myparcelle-freshness.git`.
+The observer refuses storage inside a worktree or Git directory, including
+through a symlink. It does not write objects, refs, the index or files in
+`~/myParcelle` or any linked worktree. Its private directory is not a boundary
+against another process deliberately modifying it as the same user.
+
+`systemctl --user status atyrode-myparcelle-fetch.service` shows the behind
+count and whether committed `AGENTS.md` differs, or why the check was unable
+to run. The current-boot receipt at
+`$XDG_RUNTIME_DIR/atyrode-myparcelle/freshness.json` is invalidated as each
+check begins. OMP also requires a completed, successful run from the user
+service manager. A previous receipt is not authoritative if a failed or
+interrupted check left it readable.
+OMP checks the loaded prompt before the first model request of each run,
+including on typed or bare continuation of a saved session. When the loaded
+document differs from the verified upstream blob, OMP receives the upstream
+`AGENTS.md` text with its commit, observation time and the stale prompt's
+blob fingerprint. That text supersedes the loaded myParcelle copy for the
+run without manual re-verification or an operator notice. The extension
+still directs work to a fresh ovnfs checkout (or Git worktree when ovnfs is
+unavailable). Nothing is added to a healthy request or saved to the
+conversation history by this check.
+
+Missing, invalid, overdue or unmatched observations, and prompt layouts whose
+document boundaries cannot be verified, give an unknown verdict and require
+manual verification. A verified replacement that exceeds the safe input
+budget after accounting for outgoing messages, including pending input,
+also requires manual verification; the extension never supplies a partial
+document. Report only if the rules cannot be verified or a change materially
+affects the work in progress.
+
+Linked worktrees and ovnfs checkouts from the observed repository share the
+observation, not the launch folder’s behind notice. For ovnfs the extension
+verifies the source repository, not the checkout's private Git directory.
+Independent clones and their checkouts must verify upstream themselves.
+Personal policy still applies when OMP does not load the extension.
+
 ## Instruction authoring and distribution
 
 Edit local repository guidance outside the marked common envelope. For a shared
@@ -268,10 +374,12 @@ host Nix store or Docker socket as part of the default environment.
 
 Every start runs Home Manager activation, including its generation management,
 managed-file conflict checks, Codex seeding, migrations and context rendering.
-After Home Manager succeeds, the image reconciles declared OMP settings
-noninteractively before launching the supplied command. Automatic speech-model
-downloads, Ollama, resource-guard and ssh-agent services are disabled; no
-systemd manager or model supervisor is started.
+After Home Manager succeeds, the image attempts to reconcile declared OMP
+settings noninteractively before launching the supplied command. A settings
+error is reported but does not prevent launching that command. Activation
+does not prefetch [speech models](#speech-models). Ollama, resource-guard and
+ssh-agent services are disabled; no systemd manager or model supervisor is
+started.
 Provider authentication is not bundled. Native tools remain
 responsible for their sign-in flow and current model availability.
 
@@ -311,9 +419,11 @@ for the pinned upstream command surface.
 may describe behavior newer than the repository pin.
 
 The launcher executes upstream OMP with the operator's writable configuration;
-it injects no extension, defaults, or policy overlay. It blocks `omp update`
-so it cannot shadow the Nix-pinned binary and forwards every other argument
-unchanged.
+it injects no extension, defaults, or policy overlay. It supplies language
+servers and puts the [`gh` and `git` shims](../pkgs/omp-configured/README.md#gh-for-agents)
+on the PATH for OMP and its children, not the login shell. It blocks
+`omp update` so it cannot shadow the Nix-pinned binary and forwards every other
+argument unchanged.
 
 `nix build --no-link .#checks.x86_64-linux.omp-wrapper` checks the plain
 wrapper's argument forwarding without provider credentials.
@@ -348,7 +458,7 @@ Dotfiles configures only OMP's shared roles. The declarations for their
 models, effort and fallback chains are in
 [`plain-seed.yml`](../pkgs/omp-configured/config/plain-seed.yml).
 
-The bundled OMP 18.22.2 agents retain their upstream prompts, tools and routing:
+The bundled agents retain their upstream prompts, tools and routing:
 
 | Bundled agent | Native model declaration | Native effort declaration |
 | --- | --- | --- |
@@ -441,11 +551,38 @@ machines.
 Token rotation follows [the secret owner](secrets.md#declaring-a-secret), not
 an independent agent-tool ceremony.
 
+### Secret guard
+
+The OMP bash tool keeps every expanded word, assignment and sourced file of a
+command in the session file (`details.trace`), and tool output reaches the
+model provider. Home Manager installs two files on every managed machine:
+
+- `~/.omp/agent/extensions/secret-guard.js`
+  ([source](../modules/home/agent-tools/secret-guard.js)) refuses, before it
+  runs, a tool call that would put a secret in argv, the trace or the output:
+  a secret-named variable expanded by the tool's shell or assigned a literal,
+  `source`, `$(cat …)` or a reader on a secret file, `clever env` beyond
+  names, `clever profile`/`curl`, `gh auth token`, `printenv` or a bare `env`,
+  `systemctl cat`/full `show` of `myparcelle-dev`, a credential in `curl`
+  arguments, or a credential literal. The refusal names the safe form: only a
+  child process reads the secret, from its file or stdin. After a call it
+  masks credential shapes in the result and drops a bash trace that still
+  binds or carries one, so the session file keeps neither. OMP's extension
+  tool wrapper applies a `tool_result` patch to the result it returns, before
+  the result is saved or sent, and only when the patch carries `content`;
+  the guard always includes it.
+- `~/.omp/agent/secrets.yml` ([source](../modules/home/agent-tools/secrets.yml))
+  adds the shapes OMP's provider-side masking does not know (PostHog keys,
+  Discord webhooks, connection-URL passwords, `NAME_SECRET=value` lines).
+
+The guard reads command text, not what a started script does, and covers OMP
+only. It lowers accidents; it does not replace the written rule.
+
 ## State ownership
 
 | State | Owner |
 | --- | --- |
-| `~/.omp/agent/` and named profile roots | OMP/operator mutable configuration, authentication, sessions, and UI state; the one exception is `~/.omp/agent/AGENTS.md`, a Home Manager symlink to the generated agent context |
+| `~/.omp/agent/` and named profile roots | OMP/operator mutable configuration, authentication, sessions, and UI state. Home Manager supplies the default profile's `AGENTS.md` link, the [secret guard](#secret-guard) extension and `secrets.yml`, and, on dev-01, the [myParcelle freshness extension](#myparcelle-startup-freshness-on-dev-01). |
 | `~/.omp/auth-broker.token` | Home Manager link to the `omp-auth-broker` clan var sops-nix places; the shared bearer token the broker checks and every client sends, mode `0600` |
 | `$XDG_CACHE_HOME/atyrode/omp-auth-broker/` | Broker client snapshot cache |
 | `~/.omp/agent/managed-skills` | OMP; project-specific auto-learned mutable skills |
@@ -453,11 +590,15 @@ an independent agent-tool ceremony.
 ## Declared plain-OMP settings
 
 [`plain-seed.yml`](../pkgs/omp-configured/config/plain-seed.yml) declares
-trusted-machine guardrails, shared-role routing and interface preferences. It
-is not a managed launch layer. After the switch, `atyrode apply` reconciles
-the declared keys in the writable machine configuration (`~/.omp/agent/config.yml`),
-using settings from the selected closure. Home Manager does not write them,
-and named OMP profiles are outside this operation.
+trusted-machine guardrails, shared-role routing and interface preferences, and
+[`models-seed.yml`](../pkgs/omp-configured/config/models-seed.yml) declares
+the custom providers that routing names. Neither is a managed launch layer.
+After the switch, `atyrode apply` reconciles the declared keys in
+`~/.omp/agent/config.yml` and `~/.omp/agent/models.yml` (or the `.yaml`
+spelling when only that file exists) under one plan and confirmation; changes
+to `models.yml` are listed with a `models.yml:` prefix. It uses settings from
+the selected closure. Home Manager does not write them, and named OMP profiles
+are outside this operation.
 
 Declared keys are set to the repository values, whether missing or locally
 changed. Mappings are overlaid by key; lists are replaced as a whole.
@@ -465,10 +606,11 @@ Undeclared keys are not removed, including keys dropped from a prior declaration
 
 The primary agent uses Opus; workers and review use Codex primaries. Each
 role can fall back to the other provider, including widget, memory and vision.
-Fable is the planning primary. Its model-specific chain takes precedence over
-the role chain wherever Fable is active and carries the active thinking level
-to the fallback model. The advisor uses a larger-context model at low effort
-and does not block the primary agent while catching up.
+Fable is the planning primary, billed first to the plan's monthly API credits
+(see [Fable on API credits](#fable-on-api-credits)). Model-specific chains take
+precedence over the role chain wherever the model is active and carry the
+active thinking level to the fallback model. The advisor uses a larger-context
+model at low effort and does not block the primary agent while catching up.
 
 The declaration also enables the Git guard to protect uncommitted work in
 shared main checkouts and automatic recall relevance filtering to keep
@@ -503,6 +645,42 @@ native-routing cutover clears only the retired override record with
 `omp config reset task.agentModelOverrides`. Review custom definitions under
 `~/.omp/agent/agents/` (or the corresponding profile root) and migrate their
 callers before retiring them; do not publish a private file inventory.
+
+### Fable on API credits
+
+API credits included with the plan lapse at the end of each billing cycle, so
+the `plan` role runs Fable on them first, as `anthropic-api/claude-fable-5-2`,
+and the subscription is reached only through fallback:
+
+| Active model | Fallback chain |
+| --- | --- |
+| `anthropic-api/claude-fable-5-2` (plan role) | `anthropic-api-2`, subscription Fable, Astra, Opus, Sol |
+| `anthropic-api-2/claude-fable-5-2` | subscription Fable, Astra, Opus, Sol |
+| `anthropic/claude-fable-5-2` (picked by hand) | Astra, Opus, Sol |
+
+`anthropic-api` and `anthropic-api-2` hold one account's API key each. They are
+separate provider ids because OMP never uses an API key stored under
+`anthropic` while subscription logins exist, and does not rotate between API
+keys of one provider when one runs out of credit. Each key lives in the shared
+broker under its provider id; no file holds it. Store each key once, before or
+after the apply:
+
+```sh
+atyrode auth broker add-api-key anthropic-api    # prompts, input hidden
+atyrode auth broker add-api-key anthropic-api-2  # the second account
+```
+
+A key that is missing, rejected or out of credit fails at once, without a
+retry, and the chain moves to its next entry. The subscription's own chain
+never names the API providers, so a walk never returns to an exhausted key.
+The failed model is set aside for five minutes, OMP's cooldown for an error
+without a reset time; under `fallbackRevertPolicy: cooldown-expiry` the next
+turn after that tries the credits again, which costs one immediate refusal per
+exhausted key while they stay empty, and picks up refilled credits by itself.
+Choosing `anthropic/claude-fable-5-2` by hand uses the subscription as before.
+
+Spend is bounded by each key's own Console limits, not by OMP: planning bills
+the credits whenever they have balance.
 
 ## Session archive
 
@@ -560,15 +738,15 @@ writes, destructive recovery, key rotation or activation.
 
 ## Skills
 
-Generic cross-project skills belong in `modules/home/agents/skills/`; Home Manager
-joins them with immutable package-owned skills and links the shared tree to
-`~/.agents/skills`. OMP and Codex discover that user root natively. Claude Code
-uses `~/.claude/skills`, so Home Manager exposes the same store tree there through
-recursive symlinks, not another authored copy. Unrelated local skills remain
-tool-owned; colliding managed paths stop activation rather than being overwritten.
+Generic cross-project skills belong in `modules/home/agents/skills/`. Home
+Manager links this tree recursively under `~/.agents/skills`, which OMP and
+Codex discover natively. Claude Code uses `~/.claude/skills`, so Home Manager
+links the same tree there, not another authored copy. Unrelated local skills
+remain tool-owned; colliding managed paths stop activation rather than being
+overwritten.
 Custom harness configuration roots and disabled discovery need separate review.
 
-Discovery sources for the packaged versions:
+Historical discovery references (the [maintained OMP check](#omp-commands) uses the current pin):
 [OMP 18.2.3 Agent Dirs](https://github.com/can1357/oh-my-pi/blob/v18.2.3/packages/coding-agent/src/discovery/agents.ts)
 scans `.agent/skills` and `.agents/skills` at home and along project ancestors;
 [Codex 0.153.4 host roots](https://github.com/openai/codex/blob/rust-v0.153.4/codex-rs/ext/skills/src/host_roots.rs)
@@ -600,9 +778,12 @@ instead of leaving a stale list.
 
 | Skill | Tree | Origin |
 |---|---|---|
+| [`antigravity-cli-subagent`](../modules/home/agents/skills/antigravity-cli-subagent/SKILL.md) | generic | repository-authored |
 | [`ts-react-dead-code-sweep`](../modules/home/agents/skills/ts-react-dead-code-sweep/SKILL.md) | generic | repository-authored |
 | [`tui-visual-verification`](../modules/home/agents/skills/tui-visual-verification/SKILL.md) | generic | repository-authored |
+| [`tyrode-notify`](../modules/home/agents/skills/tyrode-notify/SKILL.md) | generic | repository-authored |
 | [`update-check`](../modules/home/agents/skills/update-check/SKILL.md) | generic | repository-authored |
+| [`ovnfs`](../modules/home/ovnfs/skill/SKILL.md) | generic, fixed agent hosts | adapted from the upstream MIT-licensed skill |
 
 `ts-react-dead-code-sweep` has no surface in this repository — it is a
 cross-project skill, deployed to the global `~/.agents/skills` so it is
@@ -630,13 +811,14 @@ leaving `/skill:<name>` as its explicit entry point.
 
 ## Updating
 
-The `update-pins` workflow refreshes repository-owned binary pins every six
+The `update-pins` workflow refreshes repository-owned package pins every six
 hours. `ci/update-pins.sh` updates versions and hashes, the workflow approves
 the bot pull request's parked `ci-gate` and `agent-policy` runs, and a green
 pair merges itself. Pass package names to narrow a manual refresh; for
-example, `ci/update-pins.sh omp` changes only OMP. `warm` re-reads the digests of
-the WSL CI service images in `modules/nixos/myparcelle-ci-images.nix` (their tags
-stay; see docs/hosts.md § Warm set).
+example, `ci/update-pins.sh omp` changes only OMP. The scheduled job does not
+refresh WSL CI service-image digests. The explicit `ci/update-pins.sh warm`
+target refreshes the Docker Hub digests in `modules/nixos/myparcelle-ci-images.nix`
+without changing their tags (see docs/hosts.md § Warm set).
 A red run remains open for curation when upstream bundled content changes.
 Commits pushed onto that open PR survive later refreshes that compute the same
 pins; a newer upstream release replaces the branch with a fresh bump.
@@ -644,7 +826,12 @@ pins; a newer upstream release replaces the branch with a fresh bump.
 A manual OMP bump is `ci/update-pins.sh omp`, or the same file edited by hand
 to a specific release: the four asset hashes and the version are the whole
 pin. Bumps consume upstream `can1357/oh-my-pi` releases directly; there is no
-fork.
+fork. `ci/update-pins.sh agy` refreshes `pkgs/agy/default.nix` from the
+official Antigravity CLI release manifests.
+`ci/update-pins.sh ovnfs` refreshes its release and both the source archive
+and Go dependency hashes. It does not update the installed skill. Review
+changes to the upstream skill separately, and keep the local branch-and-PR
+workflow and source-write restrictions when adopting them.
 
 Claude Code uses the locked nixpkgs installer and wrapper with a
 [repository-owned release manifest](../lib/packages.nix). For a targeted bump,
@@ -661,8 +848,8 @@ been open that long.
 
 The generic [`update-check`](../modules/home/agents/skills/update-check/SKILL.md)
 skill is the agent-side counterpart. Its single read-only command compares
-these pins and this machine's OMP and Codex
-with the latest releases, and it reports a pending pin PR.
+the OMP, Codex, and ovnfs pins with the latest releases, checks this machine's
+OMP and Codex versions, and reports a pending pin PR.
 The personal policy runs it at most once per session. When nothing is
 available it says nothing; otherwise it asks the operator before anything is
 bumped.

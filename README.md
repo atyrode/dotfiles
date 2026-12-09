@@ -4,13 +4,13 @@ Reproducible, agent-first personal operating environment for [Alex Tyrode](https
 
 ## Install
 
-macOS or Linux, from nothing but Git and Bash:
+macOS or Linux, with Git, Bash, and `curl`:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/atyrode/dotfiles/main/get.sh | bash
 ```
 
-It lists the registered presets for this platform, asks which one to install, and hands off to the cloned `bootstrap/install.sh`, which installs the pinned Nix if needed and relays to `atyrode apply`. What bootstrap owns, how it repairs a half-installed machine, and how an interrupted run recovers are in [Bootstrap](docs/bootstrap.md). From then on the only command is `atyrode apply`.
+It lists the registered presets for this platform, asks which one to install, and hands off to the cloned `bootstrap/install.sh`, which installs the pinned Nix if needed and relays to `atyrode apply`. What bootstrap owns, how it repairs a half-installed machine, and how an interrupted run recovers are in [Bootstrap](docs/bootstrap.md). Use `atyrode apply` for routine updates.
 
 Native Windows 11, from PowerShell, is plan-only by default: it resolves `main` to an exact commit and reports the native and WSL changes without applying them. After review, run the printed revision in an elevated PowerShell as the Windows user who will own the WSL distribution:
 
@@ -52,10 +52,10 @@ Apply verifies a pinned NixOS-WSL image, checks native Windows readiness before 
 
 ### macOS Apps
 - **Nix/Home Manager apps** - ChatGPT, Lichess, Obsidian, OrbStack,
-  Postman, Prism Launcher, REAPER, Signal, Spotify, and VLC
+  Postman, Prism Launcher, REAPER, Spotify, and VLC
 - **Homebrew casks** - Arduino IDE, Bitwarden, Claude Desktop, Codex Desktop,
-  Discord, Display Pilot, Godot, Parsec, PlugData, Sonos, Steam, and Zen Browser
-  Twilight, managed through nix-darwin
+  Discord, Display Pilot, Godot, osquery, Parsec, PlugData, Signal, Sonos,
+  Steam, and Zen Browser Twilight, managed through nix-darwin
 - **Manual/vendor-managed macOS apps** - ROLI Connect, ROLI Dashboard, ROLI
   Studio Player, and Vital stay outside the declarative setup until they have a
   stable public installer or package source.

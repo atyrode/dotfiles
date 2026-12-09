@@ -1,11 +1,12 @@
 # Bootstrap
 
-The bootstrap is the only supported path from an unmanaged machine to a
-registered dotfiles host. It is conservative because it runs before the
-managed environment is known to work. `./bootstrap/install.sh --help` lists
-its phases and options; this page records the contracts behind them -- what
-bootstrap owns and what it hands over, how a repair may behave, what a failure
-code means, and how an interrupted run is recovered.
+The Unix bootstrap in this document supports the Mac and portable Linux
+profiles. [Headless NixOS installs](hosts.md#installing-a-nixos-machine)
+and [Windows/WSL bootstrap](system-boundary.md#windows-and-nixos-wsl) use
+different entry points. `./bootstrap/install.sh --help` lists the phases
+and options; this page records the contracts behind them: what this
+bootstrap owns, what it hands over, how repairs behave, and how an
+interrupted run is recovered.
 
 ## Bootstrap once, apply forever
 
@@ -66,9 +67,9 @@ truncated download executes nothing, the confirmation prompt reads from the
 terminal and a non-interactive run requires an explicit `--yes`, and the
 bootstrap executes only from cloned, inspectable code. Cloning first and
 running `bootstrap/install.sh apply --config <host>` yourself is equivalent.
-The unmanaged prerequisites are Git and Bash; `curl` is needed only when `nix`
-is absent, and `tar` plus `sha256sum` or `shasum` only for a fresh Nix
-install.
+The fetched entry point needs Git, Bash, and `curl`. From an existing clone,
+bootstrap itself needs `curl`, `tar`, and `sha256sum` or `shasum` only for a
+fresh Nix install.
 
 ## Phases and source policy
 
@@ -103,13 +104,14 @@ local `main` holding commits absent from `origin/main` still stops it.
 intentional local work. A Git `url.*.insteadOf` rewrite cannot redirect the
 accepted GitHub origin unnoticed.
 
-`recover` is the exit when a state has no repair; `--help` says what it resets
-on macOS. It prints the whole plan and changes nothing without confirmation,
-and obeys the same two constraints as every repair: each file it removes is
-archived first and the store volume is renamed rather than deleted, so the old
-store keeps its data until the operator reclaims the space. On Linux the
-managed environment lives in `/nix`, where removing it is destruction rather
-than recovery, and `recover` refuses.
+`recover` is the exit when a state has no repair; `--help` lists its options.
+On macOS it prints the plan and asks for confirmation at an interactive
+terminal. Without a terminal it refuses unless `--yes` was supplied.
+`--yes` still prints the plan but skips confirmation; there is no separate
+prompt before the volume deletion fallback. Recovery archives the
+configuration it removes and normally renames the old store volume.
+Unlike automatic repair, explicit recovery does not require the volume
+to be detected as orphaned. `recover` refuses on Linux.
 
 Bootstrap and `atyrode apply` share one narration contract -- the argv of
 anything that acts, printed shell-quoted before it runs; silence for
@@ -139,23 +141,20 @@ which is outside bootstrap hardening. Determinate Nix in particular needs
 nix-darwin's declaration. The self-healing repairs below therefore stay with
 bootstrap; ADR 0008 records the same decision.
 
-Bootstrap never removes a system-wide Nix install and never deletes a store,
-because that could destroy state it cannot reconstruct. To uninstall a
-bootstrap-created Nix, confirm that Nix was not present before the run and
-follow the official
-[multi-user uninstall procedure](https://nix.dev/manual/nix/2.22/installation/uninstall);
-it is destructive and intentionally an operator action.
+Bootstrap does not offer a general Nix uninstaller. To uninstall a
+bootstrap-created Nix, first confirm that Nix was not present before the run.
+Follow the [official uninstall instructions](https://nix.dev/manual/nix/latest/installation/uninstall)
+for the installed mode (single-user on Linux, multi-user on macOS). Uninstall
+is destructive and intentionally an operator action.
 
 ## Self-healing repairs
 
-Bootstrap is the only supported deployment path, so a state it can recognise
-is a state it repairs rather than one it reports. Every repair obeys two
-constraints. **Idempotent:** detection is read-only and re-derived each run,
-so a repeated run converges instead of compounding, and a repair whose work is
-already done is not planned. **Reversible:** no repair may destroy state it
-cannot reconstruct; where content would be lost it is archived first under
-`${XDG_STATE_HOME:-$HOME/.local/state}/atyrode/bootstrap/repairs/`, and every
-repair appends the exact command that undoes it to `undo.log` there.
+Repair detection is read-only and re-derived each run. A repeated run
+converges instead of compounding, and a repair whose work is already done
+is not planned. Repairs archive files that would otherwise be lost under
+`${XDG_STATE_HOME:-$HOME/.local/state}/atyrode/bootstrap/repairs/` and log
+their undo commands in `undo.log`. The store-volume fallback below is
+irreversible and has no undo command.
 
 Detection runs in `preflight`, `plan` lists each repair, and `apply` performs
 it with explicit privilege after confirmation, immediately before the step it
@@ -171,7 +170,7 @@ stated as part of the install step.
 | Links anywhere under `/etc` resolve into a store that no longer exists | Remove them; links not owned by this toolchain are left alone |
 | A TLS trust anchor this machine reads is not a usable CA bundle | Point it at the CA bundle in the Nix profile; archive the original |
 | `/etc/fstab` names a `/nix` volume UUID that no longer resolves | Drop the line; archive the file first |
-| An orphaned `Nix Store` volume exists | Rename it so the installer creates a fresh one |
+| A `Nix Store` volume is found while Nix and the database at the current `/nix` path are absent | Rename it so the installer creates a fresh one; delete it if it cannot be mounted to rename it |
 | A shell rc file nix-darwin manages holds the Nix installer's block | Move it to `<file>.before-nix-darwin`, where nix-darwin puts it too |
 
 **The rc backup.** The upstream installer copies every shell rc file it
@@ -193,13 +192,15 @@ and undoes with one command. `diskutil` renames through the mounted
 filesystem, and an encrypted volume needs the passphrase the installer stored
 in the root-only System keychain, so the lookup runs privileged: an
 unprivileged read finds nothing and is indistinguishable from a volume whose
-key is gone. When the key really is gone the volume cannot be renamed, and
-leaving it labelled `Nix Store` routes the installer back onto the crash, so
-it is deleted instead -- the store-database check has already proved no live
-install is on it, and every path in a Nix store re-downloads. Deletion is the
-one irreversible repair, so the run prints the reason it could not mount. A
-populated store database means the volume is in use, not orphaned, and
-suppresses the repair entirely.
+key is gone. If mounting and any attempted unlock fail, bootstrap deletes
+the volume rather than leaving its label to block the installer. This is
+irreversible: the run prints the mount failure and does not preserve the
+store contents. If `--help` or the displayed plan promises a rename or an
+undo for every volume, do not rely on that promise: deletion has no undo.
+Automatic repair is suppressed if the database is visible at
+`/nix/var/nix/db/db.sqlite` before any mount attempt. That check does not
+inspect an unmounted volume: it may contain a real database and data
+even when nothing is visible at the current `/nix` path.
 
 **The `/etc` files nix-darwin refuses.** nix-darwin refuses to activate when
 an `/etc` file it manages holds content it does not recognise, and the Nix

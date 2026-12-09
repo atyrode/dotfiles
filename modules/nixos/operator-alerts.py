@@ -6,7 +6,9 @@ the state directory, and sends the changes to the operator as a single direct
 message from the operator's own bot: create the DM channel (Discord returns the existing one), post the message.
 
 A check alerts after two consecutive failures and sends one "recovered" when
-it passes again. An alert that stays open is repeated daily. The credential is
+it passes again. An alert that stays open is repeated daily, and sent again
+early when its failure detail changes and the new detail holds for as many
+consecutive runs as a new alert needs. The credential is
 a JSON file read from the systemd credential directory, never from argv.
 State only moves to "alerting" or "recovered" once the DM was accepted, so a
 Discord outage or the rate limit defers a message instead of losing it.
@@ -18,6 +20,7 @@ import http.client
 import json
 import os
 import pwd
+import re
 import socket
 import subprocess
 import sys
@@ -108,7 +111,30 @@ def check_user_units(cfg):
     return results, owned
 
 
+REASON_BODY_LIMIT = 4096
+REASON = re.compile(r"[A-Za-z0-9 ,.'-]{1,60}")
+
+
+def body_reason(error):
+    """The `reason` of a JSON failure body, or None.
+
+    At most REASON_BODY_LIMIT bytes are kept; a longer, unreadable or
+    unparsable body, or a reason outside REASON, yields None. Nothing else of
+    the body leaves this function, so no other content reaches a message or log.
+    """
+    try:
+        body = error.read(REASON_BODY_LIMIT + 1)
+        if len(body) > REASON_BODY_LIMIT:
+            return None
+        reason = json.loads(body).get("reason")
+    except (OSError, ValueError, AttributeError, RecursionError, http.client.HTTPException):
+        return None
+    return reason if isinstance(reason, str) and REASON.fullmatch(reason) else None
+
+
 def check_http(cfg):
+    """A 2xx or 3xx answer passes. A check with `reason = "json"` reads a
+    failure body for a short reason, kept as "HTTP <code>: <reason>"."""
     results = {}
     for site in cfg["urls"]:
         key = f"http:{site['name']}"
@@ -117,7 +143,9 @@ def check_http(cfg):
             with urllib.request.urlopen(request, timeout=20) as response:
                 results[key] = None if 200 <= response.status < 400 else f"HTTP {response.status}"
         except urllib.error.HTTPError as error:
-            results[key] = f"HTTP {error.code}"
+            with error:
+                reason = body_reason(error) if site.get("reason") == "json" else None
+            results[key] = f"HTTP {error.code}: {reason}" if reason else f"HTTP {error.code}"
         except (OSError, ValueError, http.client.HTTPException) as error:
             results[key] = f"unreachable ({type(error).__name__})"
     return results, []
@@ -138,7 +166,51 @@ def check_peers(cfg):
     return results, []
 
 
-COLLECTORS = (check_system_units, check_user_units, check_http, check_peers)
+WSL_RECEIPT_KEY = "wsl-receipt"
+WSL_RECEIPT_CANCELLED = object()
+WSL_STATUS = re.compile(
+    r"WSL burst (on|off|draining|stopped \(saved toggle not mounted\)): ([0-4]) active slots; "
+    r"operator hold=(yes|no); configured slots=([0-4])\n"
+)
+WSL_RECEIPT_DETAILS = {
+    "stale": "saved isolation receipt no longer matches the live policy",
+    "missing": "isolation receipt is missing",
+    "invalid": "isolation receipt is invalid",
+    "unreadable": "live isolation policy could not be read",
+}
+
+
+def check_wsl_receipt(cfg):
+    probe = cfg.get("wslReceipt")
+    if probe is None:
+        return {}, []
+    try:
+        user = pwd.getpwnam(probe["user"])
+        result = subprocess.run(
+            probe["command"], capture_output=True, text=True, timeout=25, check=True,
+            user=user.pw_uid, group=user.pw_gid, extra_groups=[],
+            env={"HOME": user.pw_dir, "PATH": os.environ.get("PATH", "")},
+        )
+    except (KeyError, OSError, UnicodeError, subprocess.SubprocessError):
+        return {}, []  # Unreachable is not a recovery. No SSH or remote log goes to Discord.
+    prefix = "Receipt admission: "
+    codes = [line.removeprefix(prefix) for line in result.stderr.splitlines() if line.startswith(prefix)]
+    status = WSL_STATUS.fullmatch(result.stdout)
+    if not status or len(codes) != 1:
+        return {}, []  # Older controller or incomplete status, not proof of recovery.
+    code = codes[0]
+    if code == "cancelled":
+        return {WSL_RECEIPT_KEY: WSL_RECEIPT_CANCELLED}, []
+    if status[3] == "yes":
+        return {}, []  # A hold does not verify the receipt.
+    if code == "clear":
+        return {WSL_RECEIPT_KEY: None}, []
+    if code in WSL_RECEIPT_DETAILS:
+        return {WSL_RECEIPT_KEY: WSL_RECEIPT_DETAILS[code]}, []
+    return {}, []
+
+
+COLLECTORS = (check_system_units, check_user_units, check_http, check_peers, check_wsl_receipt)
 
 
 def collect(cfg):
@@ -195,24 +267,40 @@ def describe(key, detail):
         return (f"Failed-unit listing ({scope})", f"Cannot list failed units ({scope}): {inner(detail)}", None, None)
     if kind == "http":
         name = rest[:1].upper() + rest[1:]
-        return (name, f"{name} unreachable ({inner(detail)})", None, None)
+        status, _, reason = detail.partition(": ")
+        if reason:
+            return (name, f"{name}: {reason}", None, None)
+        return (name, f"{name} unreachable ({inner(status)})", None, None)
     if kind == "peer":
         title = f"{rest} unreachable ({inner(detail)})" if detail.startswith("unreachable") else f"{rest}: {detail}"
         return (rest, title, None, None)
+    if key == WSL_RECEIPT_KEY:
+        return (
+            "WSL CI receipt block",
+            f"WSL CI start or restore blocked: {detail}",
+            None,
+            "ci-burst status",  # At the local WSL console; the failure block explains recovery.
+        )
     return (key, f"{key}: {detail}", None, None)
 
 
-def block(host, key, detail, seconds, recovered=False, reminder=False):
+def block(host, key, detail, seconds, recovered=False, reminder=False, previous=None):
     subject, title, state, hint = describe(key, detail)
     if recovered:
+        if key == WSL_RECEIPT_KEY:
+            return f"\U0001f7e2 **{host}** \u00b7 WSL CI no longer reports a receipt-blocked start or restore"
         return f"\U0001f7e2 **{host}** \u00b7 {subject} recovered\nWas failing for {duration(seconds)}"
     lines = [f"\U0001f534 **{host}** \u00b7 {title}"]
     if state:
         lines.append(state)
     if reminder or state is None:
         lines.append(f"Failing for {duration(seconds)}")
+    if previous is not None:
+        lines.append(f"Previously: {describe(key, previous)[1]}")
     if hint:
         lines.append(f"Check: `{hint}`")
+    if key == WSL_RECEIPT_KEY:
+        lines.append("At the local WSL console, check the policy and receipt. If a new receipt is needed, run `sudo ci-burst attest`; keep intentional holds.")
     return "\n".join(lines)
 
 
@@ -223,6 +311,9 @@ def advance(state, results, owned, now, cfg):
     passed. Any other recorded key the run did not report (its probe could not
     run) is left as it was. `since` is the first failure of the current run of
     failures; entries from before it was kept fall back to when they alerted.
+    `shown` is the detail last delivered for an open alert and `repeats` the
+    consecutive runs with the current detail: an open alert whose detail
+    differs from `shown` for `failuresBeforeAlert` runs is sent again.
     """
     checks = state.setdefault("checks", {})
     changes = []
@@ -236,6 +327,15 @@ def advance(state, results, owned, now, cfg):
         entry = checks.setdefault(key, {"fails": 0, "alerting": False, "notified": 0})
         if "since" not in entry:
             entry["since"] = entry["notified"] if entry["alerting"] else now
+        if detail is WSL_RECEIPT_CANCELLED:
+            if entry["alerting"]:
+                message = (
+                    f"**{cfg['host']}** · The WSL CI receipt-blocked start or restore "
+                    "was cancelled, not verified; a stop may still be in progress."
+                )
+                changes.append((message, entry, False))
+            entry["fails"] = 0
+            continue
         if detail is None:
             if entry["alerting"]:
                 shown = entry.get("detail", "")
@@ -244,12 +344,21 @@ def advance(state, results, owned, now, cfg):
             continue
         if entry["fails"] == 0:
             entry["since"] = now
+            entry["repeats"] = 0
         entry["fails"] += 1
+        if entry["alerting"]:
+            # Open alerts from before `shown` was kept delivered their stored detail.
+            entry.setdefault("shown", entry.get("detail", detail))
+        entry["repeats"] = entry.get("repeats", 0) + 1 if detail == entry.get("detail") else 1
         entry["detail"] = detail
         elapsed = now - entry["since"]
         if entry["fails"] >= cfg["failuresBeforeAlert"] and not entry["alerting"]:
             changes.append((block(cfg["host"], key, detail, elapsed), entry, True))
-        elif entry["alerting"] and now - entry["notified"] >= cfg["reminderSeconds"]:
+        elif not entry["alerting"] or key == WSL_RECEIPT_KEY:
+            continue
+        elif detail != entry["shown"] and entry["repeats"] >= cfg["failuresBeforeAlert"]:
+            changes.append((block(cfg["host"], key, detail, elapsed, reminder=True, previous=entry["shown"]), entry, True))
+        elif now - entry["notified"] >= cfg["reminderSeconds"]:
             changes.append((block(cfg["host"], key, detail, elapsed, reminder=True), entry, True))
     return changes
 
@@ -337,9 +446,11 @@ def run(cfg, state, sender, collector=collect, now=None):
                 for _, entry, alerting in taken:
                     entry["alerting"] = alerting
                     entry["notified"] = now
-                    if not alerting:
-                        entry.pop("detail", None)
-                        entry.pop("since", None)
+                    if alerting:
+                        entry["shown"] = entry["detail"]
+                    else:
+                        for field in ("detail", "since", "shown", "repeats"):
+                            entry.pop(field, None)
     for key in [k for k, e in state.get("checks", {}).items() if not e["alerting"] and e["fails"] == 0]:
         del state["checks"][key]
     return status

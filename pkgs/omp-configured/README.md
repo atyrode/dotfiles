@@ -17,6 +17,41 @@ review and remove those separately before expecting native routing.
 
 Use `omp --help` and `omp <command> --help` for the pinned upstream command surface.
 
+## `gh` for agents
+
+The launcher prepends a `gh` shim to OMP's PATH, not the operator's login
+shell. Every call, whatever the repository (all of them spend the one token's
+hourly quota), goes through myParcelle's quota-guarded launcher,
+`scripts/ci/bin/gh`, from the archived main revision under
+`$XDG_DATA_HOME/atyrode/gh-guard/current` (default
+`~/.local/share/atyrode/gh-guard/current`). Home Manager configures the
+15-minute `atyrode-gh-guard-sync` user timer on dev-01 only. The guard keeps a
+floor for merges, releases, production deploys and the WSL autoscaler and caps
+each agent session's reads (myParcelle `docs/workflows/DELIVERY.md` § CI status
+relay). Without a usable launcher or pinned `bun` the shim refuses the call
+(exit 75) rather than run the real `gh` unguarded. `gh auth git-credential`
+always reaches the real `gh`; `gh auth token` and `--show-token` are refused.
+
+On dev-01 the user's own `gh` (`programs.gh.package`) is the routed `gh`: a
+process carrying one of OMP's agent markers (`OMP_BASH_SESSION`, `OMPCODE`,
+`PI_SESSION_ID`, `PI_SESSION_FILE`) goes through the same shim whatever PATH
+its session started with, so an older session or a script resolving `gh`
+itself is guarded too; the operator's shells get the real `gh`. The shim lives
+under `libexec/`, not in a profile `bin`. It provides quota routing, not
+myParcelle's merge policy, and it is not a sandbox: the token stays readable to
+the user account.
+
+## `git` for agents
+
+The same PATH directory provides a `git` shim. In OMP tool shells (where
+`OMP_BASH_SESSION` or `OMPCODE` is set), it refuses recognized mutating commands
+when Git resolves the target as the operator's `$HOME/myParcelle` checkout.
+Linked worktrees elsewhere are not protected by that checkout check. In OMP
+tool shells in any repository, it also refuses commit or push with `--no-verify`
+(including abbreviations it recognizes) and commit with `-n` as an option.
+`push -n` is a dry run, not a hook bypass. These are guards against accidents,
+not a sandbox or a complete enforcement of the written hook rule.
+
 ## Install it standalone (Nix)
 
 This package is a **flake output**, so it does **not** require the rest of these dotfiles. On

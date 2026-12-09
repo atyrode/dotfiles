@@ -29,7 +29,9 @@ let
   config =
     name:
     builtins.fromJSON (
-      builtins.readFile (lib.last (lib.splitString " " (scan name).serviceConfig.ExecStart))
+      builtins.unsafeDiscardStringContext (
+        builtins.readFile (lib.last (lib.splitString " " (scan name).serviceConfig.ExecStart))
+      )
     );
 in
 assert lib.assertMsg wired
@@ -45,10 +47,25 @@ assert lib.assertMsg (
   map (u: u.name) (config "dev-01").urls == [
     "fleet"
     "admin"
+    "PortalHub collector"
+    "PortalHub storage"
   ]
+  &&
+    map (u: u.reason or null) (config "dev-01").urls == [
+      null
+      null
+      "json"
+      "json"
+    ]
   && (config "ci-01").urls == [ ]
 ) "the public endpoints are probed from dev-01 only";
+assert lib.assertMsg (
+  (config "dev-01").wslReceipt.user == (import ../../fleet/hosts.nix).dev-01.username
+  && lib.last (config "dev-01").wslReceipt.command == "--status"
+  && !(config "ci-01" ? wslReceipt)
+) "WSL receipt observations run only as the key owner on dev-01 and request only status";
 pkgs.runCommand "check-operator-alerts" { nativeBuildInputs = [ pkgs.python3 ]; } ''
-  python3 ${./operator-alerts-test.py} ${../../modules/nixos/operator-alerts.py}
+  python3 ${./operator-alerts-test.py} ${../../modules/nixos/operator-alerts.py} \
+    ${../../modules/nixos/myparcelle-ci-wsl-report.sh}
   mkdir "$out"
 ''

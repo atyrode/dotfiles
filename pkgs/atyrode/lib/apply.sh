@@ -189,11 +189,44 @@ wsl_ci_endpoints() {
   wsl_ci_console_lock=/run/atyrode-wsl-ci-console-apply.lock
   wsl_ci_burst=/run/current-system/sw/bin/ci-burst
   wsl_ci_system=/run/current-system
+  wsl_ci_enabled=/run/atyrode-wsl-ci-enabled
   if [[ "$test_hooks" == 1 ]]; then
     wsl_ci_lock="${ATYRODE_WSL_CI_LOCK:-$wsl_ci_lock}"
     wsl_ci_console_lock="${ATYRODE_WSL_CI_CONSOLE_LOCK:-$wsl_ci_console_lock}"
     wsl_ci_burst="${ATYRODE_WSL_CI_BURST:-$wsl_ci_burst}"
     wsl_ci_system="${ATYRODE_WSL_CI_SYSTEM:-$wsl_ci_system}"
+    wsl_ci_enabled="${ATYRODE_WSL_CI_ENABLED:-$wsl_ci_enabled}"
+  fi
+}
+
+# Only the outgoing generation can retire its organization registrations.
+wsl_ci_outgoing_needs_drain() {
+  [[ -f "$1/etc/atyrode/wsl-ci-render-v1" ]]
+}
+
+wsl_ci_apply_interlock() {
+  local json="$1"
+  if [[ -e "$wsl_ci_enabled" ]]; then
+    die "$EX_UNAVAILABLE" 'WSL CI burst is on; run ci-burst off first'$'\n''then apply again, or apply from an interactive terminal, which drains it'
+  fi
+  if [[ -e "$wsl_ci_lock" ]]; then
+    if ! { exec {wsl_ci_lease}<"$wsl_ci_lock" && flock --shared --nonblock "$wsl_ci_lease"; }; then
+      die "$EX_UNAVAILABLE" 'WSL CI verification or switch-on is in progress; wait, or run ci-burst off first'
+    fi
+    if [[ -e "$wsl_ci_enabled" ]]; then
+      die "$EX_UNAVAILABLE" 'WSL CI burst is on; run ci-burst off first'$'\n''then apply again, or apply from an interactive terminal, which drains it'
+    fi
+  fi
+  if wsl_ci_outgoing_needs_drain "$wsl_ci_system" && { [[ "$json" == 1 ]] || ! interactive; }; then
+    die "$EX_UNAVAILABLE" 'apply from the managed WSL console so the active generation can retire its GPU registrations; nothing was applied'
+  fi
+}
+
+wsl_ci_abort_unchanged() {
+  local before="$1" controller="$2" system_link="$3"
+  if [[ "$(readlink -f "$system_link")" == "$before" ]]; then
+    "$controller" apply-abort ||
+      printf 'WSL CI: the pool was not restored; run: sudo ci-burst release, then ci-burst on\n' >&2
   fi
 }
 
@@ -220,7 +253,8 @@ wsl_ci_attest_active() {
 }
 
 # Wait, bounded, for the attestation the activation requested, then end on its
-# outcome line. Returns 1 when no attestation ran for this apply.
+# outcome line. Returns 1 when no attestation ran for this apply, 2 when the
+# attestation it waited for reports FAIL.
 wsl_ci_attest_wait() { # previous outcome line
   local baseline="$1" limit=2700 line started="$SECONDS" announced=0
   interactive || limit=600
@@ -246,10 +280,11 @@ wsl_ci_attest_wait() { # previous outcome line
     return 1
   fi
   printf '%s\n' "$line" >&2
+  [[ "$line" != 'attest: FAIL'* ]] || return 2
 }
 
 wsl_ci_apply() { # apply arguments
-  local before after status drained=0 baseline legacy=0 pool
+  local before after status drained=0 baseline legacy=0 pool attest
   local console_lease
   before="$(readlink -f "$wsl_ci_system")"
   if [[ ! -f "$before/etc/atyrode/wsl-ci-apply-drain-v1" ]]; then
@@ -278,7 +313,7 @@ wsl_ci_apply() { # apply arguments
       fi
       printf 'WSL CI: draining the pool before applying (a pool that is off stays off)\n' >&2
       "$wsl_ci_burst" apply-drain >&2 ||
-        die "$EX_UNAVAILABLE" 'the WSL CI pool could not be drained; nothing was applied'$'\n''if it is held and draining, run apply again to continue, or lift it with: sudo ci-burst release'
+        die "$EX_UNAVAILABLE" 'the WSL CI pool could not be drained; nothing was applied'$'\n''if it is held and draining, run apply again to continue, or stop it now with: ci-burst off'
       drained=1
     fi
   fi
@@ -294,7 +329,7 @@ wsl_ci_apply() { # apply arguments
   if [[ "$status" != 0 && "$after" == "$before" ]]; then
     # Nothing was activated: put the pool back the way it was.
     if [[ "$drained" == 1 ]]; then
-      "$wsl_ci_burst" apply-abort || printf 'WSL CI: the pool was not restored; run: sudo ci-burst release, then ci-burst on\n' >&2
+      wsl_ci_abort_unchanged "$before" "$wsl_ci_burst" "$wsl_ci_system"
     fi
     return "$status"
   fi
@@ -303,9 +338,13 @@ wsl_ci_apply() { # apply arguments
     printf 'WSL CI: attestation pending; run ci-burst status and check for PASS for %s (or FAIL/WAITING).\n' "$after" >&2
     return "$status"
   fi
-  if ! wsl_ci_attest_wait "$baseline" && [[ "$drained" == 1 ]]; then
+  attest=0
+  wsl_ci_attest_wait "$baseline" || attest=$?
+  if [[ "$attest" == 1 && "$drained" == 1 ]]; then
     "$wsl_ci_burst" apply-abort || printf 'WSL CI: the pool was not restored; run: sudo ci-burst release, then ci-burst on\n' >&2
   fi
+  # A failed attestation is a failed apply, whatever the activation said.
+  if [[ "$attest" == 2 && "$status" == 0 ]]; then status="$EX_UNAVAILABLE"; fi
   return "$status"
 }
 
@@ -428,24 +467,11 @@ apply_config_run() {
     -z "$acknowledge_ssh_removal" && ${#scopes[@]} == 0 ]]; then
     maintenance_eligible=1
   fi
+
   local wsl_ci_lease
   if [[ "$dry" == 0 && "$plan" == 0 ]]; then
-    local wsl_ci_lock=/run/atyrode-wsl-ci-activation.lock
-    local wsl_ci_enabled=/run/atyrode-wsl-ci-enabled
-    if [[ -e "$wsl_ci_enabled" ]]; then
-      die "$EX_UNAVAILABLE" 'WSL CI burst is on; run ci-burst off first'$'\n''then apply again, or apply from an interactive terminal, which drains it'
-    fi
-    if [[ -e "$wsl_ci_lock" ]]; then
-      if ! { exec {wsl_ci_lease}<"$wsl_ci_lock" &&
-        /run/current-system/sw/bin/flock --shared --nonblock "$wsl_ci_lease"; }; then
-        die "$EX_UNAVAILABLE" 'WSL CI verification or switch-on is in progress; wait, or run ci-burst off first'
-      fi
-      # If on finished before we locked, it no longer holds the exclusive
-      # lease, but its live marker still forbids an apply.
-      if [[ -e "$wsl_ci_enabled" ]]; then
-        die "$EX_UNAVAILABLE" 'WSL CI burst is on; run ci-burst off first'$'\n''then apply again, or apply from an interactive terminal, which drains it'
-      fi
-    fi
+    wsl_ci_endpoints
+    wsl_ci_apply_interlock "$json"
   fi
   local git_command=git
   if [[ "$test_hooks" == 1 && -n "${ATYRODE_GIT:-}" ]]; then

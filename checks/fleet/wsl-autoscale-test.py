@@ -1,9 +1,13 @@
-import runpy
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+import json
 import os
 from pathlib import Path
+import runpy
+import subprocess
 import sys
-import unittest
 import tempfile
+import unittest
 from unittest.mock import patch
 
 module = runpy.run_path(sys.argv.pop())
@@ -110,6 +114,10 @@ class AutoscalerTest(unittest.TestCase):
              "runner_group_id": 0, "runner_group_name": ""},
         ]}
         self.assertFalse(has_queued_job(jobs))
+        # A job that also asks ci-compare (the consumer's on-request and full-run work) is demand for the pool like any shared job.
+        compare = {"total_count": 1, "jobs": [{"status": "queued", "labels": ["self-hosted", "linux", "x64", "ci-shared", "ci-compare"],
+                                               "runner_group_id": 0, "runner_group_name": ""}]}
+        self.assertTrue(has_queued_job(compare))
         jobs["jobs"][-1].update(status="queued", runner_group_id=2)
         self.assertFalse(has_queued_job(jobs))
         jobs["jobs"][-1]["runner_group_id"] = 0
@@ -139,6 +147,359 @@ class AutoscalerTest(unittest.TestCase):
             self.assertEqual(main(), 0)
             self.assertFalse(Path(directory, "armed").exists())
 
+
+class AutoscalerMainTest(unittest.TestCase):
+    def setUp(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"STATE_DIRECTORY": directory}))
+        self.stdout = self.enterContext(redirect_stdout(StringIO()))
+        self.stderr = self.enterContext(redirect_stderr(StringIO()))
+        self.main = module["main"]
+        self.state = Path(directory, "decision.json")
+        self.state.write_text(json.dumps({
+            "boot": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+            "last": 1080, "last_flip": 120, "pressure": 2, "idle_since": 900, "sampled_run": 7,
+        }))
+        self.state.with_name("armed").touch()
+        self.enterContext(patch.object(module["time"], "monotonic", return_value=1200))
+        self.run = self.enterContext(patch.object(subprocess, "run"))
+
+    def assert_status_waits(self, error):
+        original = json.loads(self.state.read_text())
+        self.run.side_effect = error
+        self.assertEqual(self.main(), 0)
+        self.assertEqual(self.stdout.getvalue(), "wsl unreachable; decision=wait\n")
+        self.assertEqual(self.stderr.getvalue(), "")
+        self.assertEqual([call.args[0][-1] for call in self.run.call_args_list], ["status"])
+        self.assertEqual(json.loads(self.state.read_text()), {
+            **original, "last": 1200, "pressure": 0, "idle_since": None,
+        })
+
+    def test_receipt_reader_shares_identity_without_verbose_diagnostics(self):
+        command = module["ssh_command"]
+        status = command("status")
+        observed = command("status", diagnostics=True)
+        self.assertEqual(observed, (status[0], "-v", *status[1:]))
+        self.assertEqual(status[-1], "status")
+        self.assertIn("StrictHostKeyChecking=yes", status)
+        self.assertIn("IdentitiesOnly=yes", status)
+        self.run.return_value = subprocess.CompletedProcess("ssh", 0, stdout="ok")
+        self.assertEqual(module["ssh"]("status"), "ok")
+        self.assertEqual(self.run.call_args.args[0], observed)
+        self.assertEqual(self.run.call_args.kwargs["env"]["LC_ALL"], "C")
+
+    def test_status_tcp_connect_timeout_waits_and_resets_observations(self):
+        self.assert_status_waits(subprocess.TimeoutExpired(
+            "ssh", 25, stderr=b"debug1: Connecting to wsl.fleet [fd00::1] port 22.\r\n",
+        ))
+
+    def test_status_connect_error_waits_and_resets_observations(self):
+        self.assert_status_waits(subprocess.CalledProcessError(
+            255, "ssh", stderr=(
+                "debug1: Connecting to wsl.fleet [fd00::1] port 22.\n"
+                "ssh: connect to host wsl.fleet port 22: No route to host\n"
+            ),
+        ))
+
+    def test_status_timeout_after_tcp_connect_fails(self):
+        self.run.side_effect = subprocess.TimeoutExpired(
+            "ssh", 25, stderr=(
+                b"debug1: Connecting to wsl.fleet [fd00::1] port 22.\r\n"
+                b"debug1: Connection established.\r\n"
+                b"debug1: Entering interactive session.\r\n"
+            ),
+        )
+        self.assertEqual(self.main(), 1)
+        self.assertNotIn("wsl unreachable", self.stdout.getvalue())
+
+    def test_status_timeout_without_connect_evidence_fails(self):
+        self.run.side_effect = subprocess.TimeoutExpired("ssh", 25)
+        self.assertEqual(self.main(), 1)
+        self.assertNotIn("wsl unreachable", self.stdout.getvalue())
+
+    def test_other_status_errors_are_failures(self):
+        for error in (
+            subprocess.CalledProcessError(255, "ssh", stderr="Host key verification failed.\n"),
+            subprocess.CalledProcessError(255, "ssh", stderr="wsl-ci-toggle@wsl.fleet: Permission denied (publickey).\n"),
+        ):
+            with self.subTest(error=error.stderr):
+                self.run.side_effect = error
+                self.assertEqual(self.main(), 1)
+                self.assertNotIn("wsl unreachable", self.stdout.getvalue())
+
+    def test_malformed_status_is_a_failure(self):
+        self.run.return_value = subprocess.CompletedProcess("ssh", 0, stdout="unexpected status")
+        self.assertEqual(self.main(), 1)
+        self.assertIn("WSL status is unavailable", self.stderr.getvalue())
+
+    def test_failed_on_toggle_is_a_failure_and_starts_cooldown(self):
+        self.run.side_effect = (
+            subprocess.CompletedProcess(
+                "ssh", 0, stdout="WSL burst off: 0 active slots; operator hold=no; configured slots=1",
+            ),
+            subprocess.TimeoutExpired("ssh", 900),
+        )
+        workflow = ".github/workflows/shared.yml"
+        responses = {
+            "runners?per_page=100": {"total_count": 4, "runners": [
+                {"name": f"ci-01-{i}-1", "status": "online", "labels": [{"name": "ci-shared"}], "busy": True}
+                for i in range(1, 5)
+            ]},
+            "runs?status=queued&per_page=100": {"total_count": 1, "workflow_runs": [
+                {"id": 8, "status": "queued", "event": "pull_request", "path": workflow},
+            ]},
+            "runs?status=in_progress&per_page=100": {"total_count": 0, "workflow_runs": []},
+            "runs/8/jobs?filter=latest&per_page=100": {"total_count": 1, "jobs": [
+                {"status": "queued", "labels": ["ci-shared"], "runner_group_id": 0, "runner_group_name": ""},
+            ]},
+        }
+        with patch.dict(self.main.__globals__, {
+            "api": responses.__getitem__, "workflow_catalog": lambda _checkout: {workflow: {"pull_request"}},
+        }):
+            self.assertEqual(self.main(), 1)
+        self.assertEqual([call.args[0][-1] for call in self.run.call_args_list], ["status", "on"])
+        self.assertNotIn("wsl unreachable", self.stdout.getvalue())
+        self.assertEqual(json.loads(self.state.read_text())["last_flip"], 1200)
+
+    def test_inventory_over_one_page_is_read_whole_and_a_jobless_run_is_skipped(self):
+        self.run.side_effect = (
+            subprocess.CompletedProcess(
+                "ssh", 0, stdout="WSL burst off: 0 active slots; operator hold=no; configured slots=0",
+            ),
+            subprocess.CompletedProcess("ssh", 0, stdout="WSL burst on: 3 active slots; operator hold=no; configured slots=3"),
+        )
+        workflow = ".github/workflows/shared.yml"
+        queued = [{"id": 100 + i, "status": "queued", "event": "pull_request", "path": workflow} for i in range(100)]
+        responses = {
+            "runners?per_page=100": {"total_count": 4, "runners": [
+                {"name": f"ci-01-{i}-1", "status": "online", "labels": [{"name": "ci-shared"}], "busy": True}
+                for i in range(1, 5)
+            ]},
+            # 101 queued runs: the second page holds the last one.
+            "runs?status=queued&per_page=100": {"total_count": 101, "workflow_runs": queued},
+            "runs?status=queued&per_page=100&page=2": {"total_count": 101, "workflow_runs": [
+                {"id": 8, "status": "queued", "event": "pull_request", "path": workflow},
+            ]},
+            "runs?status=in_progress&per_page=100": {"total_count": 0, "workflow_runs": []},
+            # Run 8, left queued by GitHub, never published a job; run 100 waits for a shared runner.
+            "runs/8/jobs?filter=latest&per_page=100": {"total_count": 0, "jobs": []},
+            "runs/100/jobs?filter=latest&per_page=100": {"total_count": 1, "jobs": [
+                {"status": "queued", "labels": ["ci-shared"], "runner_group_id": 0, "runner_group_name": ""},
+            ]},
+        }
+        with patch.dict(self.main.__globals__, {
+            "api": responses.__getitem__, "workflow_catalog": lambda _checkout: {workflow: {"pull_request"}},
+        }):
+            self.assertEqual(self.main(), 0)
+        self.assertEqual([call.args[0][-1] for call in self.run.call_args_list], ["status", "on"])
+        self.assertIn("sampled-run=100; queued-shared=True", self.stdout.getvalue())
+
+    def test_a_listing_that_moves_between_pages_is_not_complete(self):
+        api_all = self.main.__globals__["api_all"]
+        first = [{"id": i} for i in range(100)]
+        for second in (
+            # One run finished between the reads: the count moved.
+            {"total_count": 100, "workflow_runs": [{"id": 100}]},
+            # One run started and another finished: the count held, but page two repeats the last item of page one.
+            {"total_count": 101, "workflow_runs": [{"id": 99}]},
+        ):
+            pages = {"runs?x": {"total_count": 101, "workflow_runs": first}, "runs?x&page=2": second}
+            with self.subTest(second=second), patch.dict(self.main.__globals__, {"api": pages.__getitem__}):
+                with self.assertRaises(ValueError):
+                    api_all("runs?x", "workflow_runs")
+
+
+RESET = 1796764410  # 8 December 2026 21:13:30 UTC
+STATUS_OFF = "WSL burst off: 0 active slots; operator hold=no; configured slots=0"
+
+
+def gh(code, headers=(), body="", stderr=""):
+    """What `gh api --include` prints: gh exits 1 on any status outside 2xx, 304 included."""
+    head = "\r\n".join((f"HTTP/2.0 {code} Status", *(f"{name}: {value}" for name, value in headers)))
+    return subprocess.CompletedProcess("gh", 0 if 200 <= code < 300 else 1, stdout=f"{head}\r\n\r\n{body}", stderr=stderr)
+
+
+class GitHubReadTest(unittest.TestCase):
+    def setUp(self):
+        self.run = self.enterContext(patch.object(subprocess, "run"))
+        self.enterContext(patch.object(module["time"], "time", return_value=RESET - 300))
+        self.enterContext(patch.dict(module["etags"], clear=True))
+        self.enterContext(patch.dict(module["seen"], clear=True))
+
+    def read(self, answer):
+        self.run.side_effect = (answer,)
+        return module["api"]("runners?per_page=100")
+
+    def assert_transient(self, answer, until):
+        with self.assertRaises(module["GitHubUnavailable"]) as raised:
+            self.read(answer)
+        self.assertEqual(raised.exception.until, until)
+
+    def assert_real(self, answer):
+        with self.assertRaises(subprocess.SubprocessError) as raised:
+            self.read(answer)
+        self.assertNotIsInstance(raised.exception, module["GitHubUnavailable"])
+
+    def test_exhausted_quota_waits_for_the_announced_reset(self):
+        self.assert_transient(gh(403, (
+            ("X-Ratelimit-Remaining", "0"), ("X-Ratelimit-Reset", str(RESET)),
+        ), '{"message": "API rate limit exceeded for user ID 1."}'), RESET)
+
+    def test_throttling_waits_for_retry_after_or_a_minute(self):
+        self.assert_transient(gh(429, (("Retry-After", "30"),)), RESET - 270)
+        self.assert_transient(gh(403, (), '{"message": "You have exceeded a secondary rate limit."}'), RESET - 240)
+        # A retry sooner than the quota reset would still find the quota empty.
+        self.assert_transient(gh(403, (
+            ("Retry-After", "60"), ("X-Ratelimit-Remaining", "0"), ("X-Ratelimit-Reset", str(RESET)),
+        ), '{"message": "API rate limit exceeded"}'), RESET)
+        # The body was cut off: the headers alone tell a limit.
+        self.assert_transient(gh(403, (("Retry-After", "60"),), '{"mess'), RESET - 240)
+        self.assert_transient(gh(403, (("Retry-After", "60"),),
+                                 '{"message": "You have triggered an abuse detection mechanism."}'), RESET - 240)
+
+    def test_server_errors_and_network_failures_are_transient(self):
+        self.assert_transient(gh(502, (), "<html>Bad gateway</html>"), None)
+        self.assert_transient(gh(408), None)
+        self.assert_transient(gh(503, (("Retry-After", "120"),)), RESET - 180)
+        self.assert_transient(gh(503, (("Retry-After", "Tue, 08 Dec 2026 21:13:30 GMT"),)), RESET)
+        for stderr in (
+            'Get "https://api.github.com/repos": dial tcp: lookup api.github.com: no such host\n',
+            'Get "https://api.github.com/repos": EOF\n',
+            'Get "https://api.github.com/repos": write tcp [fd00::2]:50000->[2606:50c0::6]:443: write: broken pipe\n',
+        ):
+            self.assert_transient(subprocess.CompletedProcess("gh", 1, stdout="", stderr=stderr), None)
+        # The connection dropped in the middle of a successful answer.
+        truncated = gh(200, (), '{"total_count": 4, "run')
+        self.assert_transient(subprocess.CompletedProcess("gh", 1, stdout=truncated.stdout, stderr="unexpected EOF\n"), None)
+        self.assert_transient(subprocess.CompletedProcess("gh", 1, stdout=truncated.stdout, stderr=(
+            "stream error: stream ID 1; INTERNAL_ERROR; received from peer\n"
+        )), None)
+        self.assert_transient(subprocess.TimeoutExpired("gh", 25), None)
+
+    def test_revoked_auth_lost_permission_and_unknown_failures_are_real(self):
+        self.assert_real(gh(401, (), '{"message": "Bad credentials"}'))
+        # The request that spends the last of the quota still names a refused permission as such.
+        self.assert_real(gh(403, (("X-Ratelimit-Remaining", "0"), ("X-Ratelimit-Reset", str(RESET))),
+                             '{"message": "Resource not accessible by integration"}'))
+        # Nor with quota to spare.
+        self.assert_real(gh(403, (("X-Ratelimit-Remaining", "4999"),), '{"message": "Resource not accessible by integration"}'))
+        self.assert_real(gh(404, (), '{"message": "Not Found"}'))
+        self.assert_real(subprocess.CompletedProcess("gh", 4, stdout="", stderr="To get started with GitHub CLI, run: gh auth login\n"))
+        self.assert_real(subprocess.CompletedProcess("gh", 1, stdout=gh(200, (), "{}").stdout, stderr="write /dev/stdout: broken pipe\n"))
+
+    def test_unparseable_answer_is_real(self):
+        with self.assertRaises(ValueError):
+            self.read(gh(200, (), "{truncated"))
+
+    def test_unchanged_answer_is_a_free_conditional_read(self):
+        document = {"total_count": 0, "runners": []}
+        self.assertEqual(self.read(gh(200, (("ETag", 'W/"a1"'),), json.dumps(document))), document)
+        self.assertNotIn("If-None-Match", " ".join(self.run.call_args.args[0]))
+        module["etags"].update(module["seen"])
+        module["seen"].clear()
+        self.assertEqual(self.read(gh(304, (("ETag", 'W/"a1"'),))), document)
+        self.assertIn('If-None-Match: W/"a1"', self.run.call_args.args[0])
+        self.assertEqual(module["seen"], {"runners?per_page=100": ['W/"a1"', document]})
+
+
+class GitHubOutageTickTest(unittest.TestCase):
+    def setUp(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"STATE_DIRECTORY": directory}))
+        self.stdout = self.enterContext(redirect_stdout(StringIO()))
+        self.stderr = self.enterContext(redirect_stderr(StringIO()))
+        self.state = Path(directory, "decision.json")
+        self.burst = {
+            "boot": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+            "last": 1080, "last_flip": 120, "pressure": 2, "idle_since": None, "sampled_run": 7,
+        }
+        self.state.write_text(json.dumps(self.burst))
+        self.state.with_name("armed").touch()
+        self.enterContext(patch.object(module["time"], "monotonic", return_value=1200))
+        self.wall = self.enterContext(patch.object(module["time"], "time", return_value=RESET - 600))
+        self.run = self.enterContext(patch.object(subprocess, "run"))
+        self.answers = []
+        self.run.side_effect = lambda args, **_: (
+            subprocess.CompletedProcess("ssh", 0, stdout=STATUS_OFF) if args[0] == "ssh" else self.answers.pop(0)
+        )
+
+    def tick(self):
+        self.stdout.truncate(0)
+        self.stdout.seek(0)
+        self.run.reset_mock()
+        return module["main"]()
+
+    def gh_calls(self):
+        return [call.args[0] for call in self.run.call_args_list if call.args[0][0] == "gh"]
+
+    def test_exhausted_quota_waits_without_polling_until_reset_then_resumes(self):
+        self.answers = [gh(403, (("X-Ratelimit-Remaining", "0"), ("X-Ratelimit-Reset", str(RESET))),
+                           '{"message": "API rate limit exceeded"}')]
+        self.assertEqual(self.tick(), 0)
+        self.assertEqual(self.stdout.getvalue(),
+                         "decision=wait; github unavailable (rate limited, HTTP 403; retry after 21:13:30Z)\n")
+        self.assertEqual(self.stderr.getvalue(), "")
+        outage = {"since": RESET - 600, "until": RESET, "reason": "rate limited, HTTP 403"}
+        # The burst state stays as the last real observation left it.
+        self.assertEqual(json.loads(self.state.read_text()), {**self.burst, "github": outage})
+
+        self.wall.return_value = RESET - 120
+        self.assertEqual(self.tick(), 0)
+        self.assertEqual(self.gh_calls(), [])
+        self.assertIn("github unavailable (rate limited, HTTP 403; retry after 21:13:30Z)", self.stdout.getvalue())
+        self.assertEqual(json.loads(self.state.read_text())["github"], outage)
+
+        self.wall.return_value = RESET + 1
+        self.answers = [gh(200, (), json.dumps({"total_count": 0, "runners": []}))]
+        with patch.dict(module["main"].__globals__, {"workflow_catalog": lambda _checkout: {}}):
+            self.assertEqual(self.tick(), 0)
+        self.assertEqual(len(self.gh_calls()), 1)
+        self.assertIn("decision=wait", self.stdout.getvalue())
+        self.assertNotIn("github", json.loads(self.state.read_text()))
+
+    def test_outage_past_the_grace_fails_the_unit(self):
+        self.answers = [gh(502), gh(502), gh(502)]
+        self.assertEqual(self.tick(), 0)
+        self.assertEqual(self.stdout.getvalue(), "decision=wait; github unavailable (HTTP 502)\n")
+        self.wall.return_value += 29 * 60
+        self.assertEqual(self.tick(), 0)
+        self.wall.return_value += 60
+        self.assertEqual(self.tick(), 1)
+        self.assertEqual(self.stderr.getvalue(), "decision=wait; github unavailable for 30 min (HTTP 502)\n")
+        self.assertEqual(len(self.gh_calls()), 1)
+
+    def test_ticks_that_do_not_read_github_keep_waiting_for_the_announced_reset(self):
+        outage = {"since": RESET - 900, "until": RESET, "reason": "rate limited, HTTP 403"}
+        # A reboot, then a failed WSL status: neither read GitHub, so neither ends the outage.
+        self.state.write_text(json.dumps({**self.burst, "boot": "before-reboot", "github": outage}))
+        self.assertEqual(self.tick(), 0)
+        self.assertEqual(self.gh_calls(), [])
+        self.assertEqual(json.loads(self.state.read_text())["github"], outage)
+        self.run.side_effect = subprocess.CalledProcessError(255, "ssh", stderr="Host key verification failed.\n")
+        self.assertEqual(self.tick(), 1)
+        self.assertEqual(json.loads(self.state.read_text())["github"], outage)
+
+    def test_an_answer_from_github_ends_the_outage(self):
+        outage = {"since": RESET - 3600, "until": None, "reason": "HTTP 502"}
+        self.state.write_text(json.dumps({**self.burst, "github": outage}))
+        self.answers = [gh(200, (), json.dumps({"total_count": 0, "runners": []}))]
+
+        def checkout_unreadable(_checkout):
+            raise subprocess.CalledProcessError(128, "git")
+        with patch.dict(module["main"].__globals__, {"workflow_catalog": checkout_unreadable}):
+            self.assertEqual(self.tick(), 1)
+        self.assertNotIn("github", json.loads(self.state.read_text()))
+
+    def test_revoked_auth_fails_at_once_and_ends_the_outage(self):
+        self.answers = [gh(502), gh(401, (), '{"message": "Bad credentials"}'), gh(502)]
+        self.assertEqual(self.tick(), 0)
+        self.wall.return_value += 28 * 60
+        self.assertEqual(self.tick(), 1)
+        self.assertIn("GitHub answered HTTP 401: Bad credentials", self.stderr.getvalue())
+        self.assertNotIn("github", json.loads(self.state.read_text()))
+        # The next outage starts its own grace instead of inheriting the first one's.
+        self.wall.return_value += 2 * 60
+        self.assertEqual(self.tick(), 0)
 
 
 if __name__ == "__main__":

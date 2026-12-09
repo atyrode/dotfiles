@@ -48,6 +48,39 @@ let
       ''
   );
 
+  # The myParcelle quota guard that omp's agent shells put in front of `gh`
+  # (pkgs/omp-configured/agent-gh.bash) is that repository's own launcher. It
+  # is kept at origin/main as immutable per-revision trees behind a `current`
+  # symlink, so a call that starts while main moves reads one whole revision.
+  ghGuardRoot = "${config.xdg.dataHome}/atyrode/gh-guard";
+  ghGuardEnabled =
+    pkgs.stdenv.hostPlatform.isLinux && (config.home.sessionVariables.ATYRODE_HOST or null) == "dev-01";
+  ghGuardSync = cfg.ompPackage.ghGuardSync or pkgs.omp-configured.ghGuardSync;
+  ghRouted = cfg.ompPackage.ghRouted or pkgs.omp-configured.ghRouted;
+  myParcelleCanonicalUrl = "https://github.com/tyrode-dev/myParcelle.git";
+  myParcelleSyncMinutes = 15;
+  myParcelleSyncInterval = "${toString myParcelleSyncMinutes}m";
+  myParcelleFetchTimeoutSeconds = 120;
+  myParcelleObservationDir = "atyrode-myparcelle";
+  myParcelleObserverGit = "${config.xdg.stateHome}/atyrode/myparcelle-freshness.git";
+  myParcelleRules = pkgs.replaceVars ./myparcelle-rules.js {
+    canonicalUrl = myParcelleCanonicalUrl;
+    observerGit = myParcelleObserverGit;
+    observationDir = myParcelleObservationDir;
+    maxAgeSeconds = toString (myParcelleSyncMinutes * 60 + myParcelleFetchTimeoutSeconds);
+    ovnfs = lib.getExe pkgs.ovnfs;
+  };
+  myParcelleFetch = pkgs.writeShellApplication {
+    name = "myparcelle-fetch";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.findutils
+      pkgs.git
+      pkgs.jq
+    ];
+    text = builtins.readFile ./myparcelle-fetch.sh;
+  };
+
   # Per-user pressure guard, for hosts without a host-wide one (wsl, portable
   # profiles). Floors and the reasoning for both guards are in
   # modules/shared/earlyoom-policy.nix. This guard's arguments are what they
@@ -221,6 +254,60 @@ in
           cfg.ompPackage
           pkgs.omp-settings
         ];
+
+        # The user's own gh hands omp's agent processes to the guard too, so a
+        # session whose PATH predates the agent launcher, or a script resolving
+        # `gh` on its own, cannot spend the shared quota unguarded.
+        programs.gh.package = lib.mkIf ghGuardEnabled ghRouted;
+
+        systemd.user.services.atyrode-gh-guard-sync = lib.mkIf ghGuardEnabled {
+          Unit.Description = "Keep the myParcelle gh quota guard at origin/main";
+          Service = {
+            Type = "oneshot";
+            ExecStart = "${lib.getExe ghGuardSync} ${lib.escapeShellArg ghGuardRoot} ${lib.escapeShellArg myParcelleCanonicalUrl}";
+            Nice = 10;
+          };
+        };
+        systemd.user.timers.atyrode-gh-guard-sync = lib.mkIf ghGuardEnabled {
+          Unit.Description = "Quarter-hourly refresh of the myParcelle gh quota guard";
+          Timer = {
+            OnStartupSec = "1m";
+            OnUnitActiveSec = myParcelleSyncInterval;
+          };
+          Install.WantedBy = [ "timers.target" ];
+        };
+
+        # This is the operator's checkout, not the served or quota-guard copy.
+        systemd.user.services.atyrode-myparcelle-fetch = lib.mkIf ghGuardEnabled {
+          Unit.Description = "Fetch and check myParcelle main without changing the launch checkout";
+          Service = {
+            Type = "oneshot";
+            RuntimeDirectory = myParcelleObservationDir;
+            RuntimeDirectoryMode = "0700";
+            RuntimeDirectoryPreserve = "yes";
+            ExecStart = "${lib.getExe myParcelleFetch} ${lib.escapeShellArg "${config.home.homeDirectory}/myParcelle"} %t/${myParcelleObservationDir}/freshness.json ${lib.escapeShellArg myParcelleObserverGit} ${lib.escapeShellArg myParcelleCanonicalUrl}";
+            TimeoutStartSec = "${toString myParcelleFetchTimeoutSeconds}s";
+            Nice = 10;
+          };
+        };
+        systemd.user.timers.atyrode-myparcelle-fetch = lib.mkIf ghGuardEnabled {
+          Unit.Description = "Check myParcelle launch checkout freshness";
+          Timer = {
+            OnStartupSec = "1m";
+            OnUnitActiveSec = myParcelleSyncInterval;
+          };
+          Install.WantedBy = [ "timers.target" ];
+        };
+
+        home.file.".omp/agent/extensions/myparcelle-rules.js" = lib.mkIf ghGuardEnabled {
+          source = myParcelleRules;
+        };
+
+        # Refuses tool calls that would put a secret in argv, the session
+        # trace or tool output, and masks credential shapes in results; the
+        # shapes file extends OMP's provider-side masking. docs/agent-tools.md#secret-guard
+        home.file.".omp/agent/extensions/secret-guard.js".source = ./secret-guard.js;
+        home.file.".omp/agent/secrets.yml".source = ./secrets.yml;
 
         home.file.".agents/skills" = {
           source = managedSkills;

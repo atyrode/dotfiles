@@ -57,11 +57,18 @@ fi
 exec 6>/run/wsl-ci-attest.lock
 flock -n 6
 candidate=$(readlink -f /run/current-system)
+if [[ $auto == yes && -n ${WSL_CI_ATTEST_GENERATION:-} ]]; then
+  [[ $candidate == "$WSL_CI_ATTEST_GENERATION" ]] || {
+    echo 'an apply superseded this attestation'
+    exit 1
+  }
+fi
 [[ $candidate =~ ^/nix/store/[a-z0-9]+-nixos-system-wsl-[a-zA-Z0-9._+-]+$ ]]
 burst=$candidate/sw/bin/ci-burst
 [[ $("$burst" status 2>/dev/null) == 'WSL burst off: 0 active slots'* ]]
 initial_hold=$(hold_id /var/lib/myparcelle-ci-wsl/operator-hold)
-if [[ $auto == yes && $initial_hold != absent && $initial_hold == "${WSL_CI_ATTEST_OWNED_HOLD:-}" ]]; then
+if [[ $auto == yes && ${WSL_CI_ATTEST_RESTORE:-off} == off && $initial_hold != absent &&
+  $initial_hold == "${WSL_CI_ATTEST_OWNED_HOLD:-}" ]]; then
   release_hold=yes
 fi
 phase='reserve local operator hold'
@@ -107,9 +114,9 @@ if [[ ! $windows6 =~ ^fe80:[0-9a-fA-F:]+$ ]]; then
   exit 1
 fi
 
-phase='installed three-slot attestation'
+phase='installed slot attestation'
 "$fixture" "$candidate" "$gateway" "$windows6" 6>&-
-phase='finish'
+phase='finish attestation'
 touch "$work/stop"
 wait "$native_pid"
 native_pid=
@@ -118,4 +125,3 @@ work=
 [[ $(readlink -f /run/current-system) == "$candidate" ]]
 [[ $("$burst" status 2>/dev/null) == 'WSL burst off: 0 active slots'* ]]
 "$burst" attest-finish "$candidate" "$reserved_hold" "$release_hold"
-printf '\nOK: three WSL slots attested; burst remains OFF.\n'

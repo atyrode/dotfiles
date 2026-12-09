@@ -123,10 +123,11 @@ launchers so the managed guest boots alone.
 
 Optional myParcelle CI capacity: as `alex`, run `ci-burst on`,
 `ci-burst status`, or `ci-burst off` (immediate stop) without sudo.
-`ci-shared` selects eligible work on WSL or the four general-purpose
-`ci-01` slots; WSL and two of those slots also carry `ci-compare`. The
-application workflows and planner decide what can use those labels or
-GitHub-hosted runners. `ci-01-host` selects the dedicated CI host, not WSL.
+`ci-shared` selects eligible work on WSL or the general-purpose slots of the
+CI hosts (four each on `ci-01` and `ci-02`); WSL and two slots per host also
+carry `ci-compare`. The application workflows and planner decide what can use
+those labels or GitHub-hosted runners. `ci-01-host` selects the dedicated CI
+hosts (either one), not WSL.
 These are placement labels, not access control. The checked-in `merge_group`
 routes are retained infrastructure, not the normal pull-request path.
 The verifier attests the slots that fit, up to three by default. More free
@@ -420,7 +421,7 @@ path without building locally. Development-image publication remains
 separate and continues after successful main verification.
 
 Main pushes and manual runs keep the full native matrix. Pull requests
-with only explicitly allowlisted Linux paths (such as the `ci-01` NixOS
+with only explicitly allowlisted Linux paths (such as the CI hosts' NixOS
 module) and documentation run both Linux legs. The changed paths come from
 the pull request's merge checkout, relative to its first parent. Shared,
 unknown, workflow, and classifier paths keep the full matrix. A

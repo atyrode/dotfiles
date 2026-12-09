@@ -1,8 +1,10 @@
-# ci-01: the dedicated GitHub Actions runner host for myParcelle's CI
-# (myParcelle's deploy/README.md § The ci-01 host contract). The runners follow
-# the same shape as dev-01's (myparcelle-ci-runners.nix), which this module
-# does not touch; what differs is stated here so a reader of one need not
-# diff the other.
+# ci-01 and ci-02: the dedicated GitHub Actions runner hosts for myParcelle's
+# CI (myParcelle's deploy/README.md § The CI host contract). Both machines are
+# the same size and import this one module; only the machine's name, in its
+# runner names and journal lines, tells them apart. The runners follow the
+# same shape as dev-01's (myparcelle-ci-runners.nix), which this module does
+# not touch; what differs is stated here so a reader of one need not diff the
+# other.
 #
 #   user       `myparcelle-ci`, a system account with its own home under
 #              /var/lib and its own rootless Docker engine; no wheel, no
@@ -23,10 +25,13 @@
 #              on the one repository, Administration: write), placed root-only
 #              by sops-nix. Only root's ExecStartPre reads it; the CI account
 #              receives the single-use runner configuration and nothing else.
-#   labels     slots 1–4 all carry
+#   labels     slots 1–4 of every CI host carry
 #              `self-hosted linux x64 ci-01 ci-01-heavy ci-01-small ci-shared ci-01-host`.
-#              PR and merge-group jobs can use any available slot. Labels
-#              select capacity, never privilege. Names are `ci-01-<slot>-<epoch>`.
+#              These name the dedicated CI pool, not a machine: ci-02 registers
+#              the same labels, so every route that names them takes either
+#              host with no workflow change. PR and merge-group jobs can use any
+#              available slot. Labels select capacity, never privilege. Names
+#              are `<host>-<slot>-<epoch>` (`ci-01-3-…`, `ci-02-3-…`).
 #              A fifth runner (slot 5) carries
 #              `self-hosted linux x64 ci-01-light ci-01-host`: capped at 0.5 CPU and
 #              1 GiB, no engine, for the tiny jobs that would otherwise queue
@@ -35,9 +40,10 @@
 #   compare    slots 1 and 2 also carry `ci-compare`. The advisory visual compare
 #              of myParcelle requests it (repository variable CI_RUNS_ON_COMPARE,
 #              set by `bun run ci:compare-route -- on` once both slots list the
-#              label), so at most two compares run at once while every slot
-#              still takes every other job: capped by placement, nothing idles.
-#   build     slot 4 also carries `ci-01-production-image` for the release image build.
+#              label), so at most two compares per host run at once while every
+#              slot still takes every other job: capped by placement, nothing idles.
+#   build     slot 4 also carries `ci-01-production-image` for the release image
+#              build, so either host can build a release image.
 #   image      the public image myParcelle publishes, pinned by digest like
 #              every other input of this repository (Chromium, Firefox and
 #              WebKit included). To follow a new image, bump `runnerImage` from
@@ -68,13 +74,14 @@
 # Isolation: each slot has its own network and no shared host-writable mount.
 # Jobs use GitHub Actions' ref-scoped cache, not a host browser-build store.
 #
-# Network: jobs reach the public internet only (nftables table below); ci-01
-# is not on the fleet overlay at all.
+# Network: jobs reach the public internet only (nftables table below); the CI
+# hosts are not on the fleet overlay at all.
 #
 # Each fresh engine uses a public Docker Hub mirror. There is no shared
 # on-host registry cache or Bun generation.
 {
   config,
+  hostId,
   lib,
   machineDirectory,
   pkgs,
@@ -170,7 +177,7 @@ let
         echo "myparcelle-ci: ${tokenFile} is not placed; the runner waits for it" >&2
         exit 1
       }
-      body=$(jq -cn --arg name "ci-01-$slot-$(date +%s)" --argjson labels "$labels" \
+      body=$(jq -cn --arg name "${hostId}-$slot-$(date +%s)" --argjson labels "$labels" \
         '{name: $name, runner_group_id: 1, labels: $labels, work_folder: "_work"}')
       umask 077
       response=$(printf 'Authorization: Bearer %s\n' "$(<${tokenFile})" |
@@ -322,7 +329,7 @@ let
       if timeout --kill-after=5s 45s ${asCI} ${lib.getExe removeJob} "$1"; then
         exit 0
       fi
-      logger -p daemon.crit -t myparcelle-ci "ci-01 slot $1 quarantined: failed to verify container and volume cleanup; see runner unit journal"
+      logger -p daemon.crit -t myparcelle-ci "${hostId} slot $1 quarantined: failed to verify container and volume cleanup; see runner unit journal"
       exit 1
     '';
   };
@@ -337,7 +344,7 @@ let
       # Reserve the on-disk directory entry before job state can exist. An
       # out-of-space failure during teardown then cannot lose quarantine.
       if ! touch "$STATE_DIRECTORY/lease" || ! sync "$STATE_DIRECTORY"; then
-        logger -p daemon.crit -t myparcelle-ci "ci-01 slot $1 refused startup: could not persist the cleanup lease"
+        logger -p daemon.crit -t myparcelle-ci "${hostId} slot $1 refused startup: could not persist the cleanup lease"
         exit 1
       fi
       ${lib.getExe verifyCleanup} "$1"
@@ -386,14 +393,14 @@ in
   assertions = [
     {
       assertion = reported == "/no-such-path" || reported == tokenFile;
-      message = "myparcelle-ci-ci-01 expects ${tokenFile}, but sops-nix places it at ${reported}";
+      message = "myparcelle-ci-host expects ${tokenFile}, but sops-nix places it at ${reported}";
     }
   ];
 
   # Per machine and prompted, never shared or minted: GitHub issues the token.
   clan.core.vars.generators.myparcelle-ci-github-token = {
     prompts."token" = {
-      description = "the GitHub token that mints ci-01's runner registrations (fine-grained, tyrode-dev/myParcelle only, Administration: write)";
+      description = "the GitHub token that mints ${hostId}'s runner registrations (fine-grained, tyrode-dev/myParcelle only, Administration: write)";
       type = "hidden";
     };
 
@@ -489,7 +496,7 @@ in
       map (
         slot:
         lib.nameValuePair "myparcelle-ci-runner-${toString slot}" {
-          description = "myParcelle CI runner ci-01-${toString slot} (one job, then re-registers)";
+          description = "myParcelle CI runner ${hostId}-${toString slot} (one job, then re-registers)";
           after = [
             "network-online.target"
             "nftables.service"

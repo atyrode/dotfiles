@@ -6,10 +6,10 @@ let
   devAddress = import ../../fleet/machines/dev-01/address.nix;
   deniedIPv4 = pkgs.lib.concatStringsSep ", " (
     ciAddress.blockedJobIPv4
-    ++ [
-      ciAddress.ipv4
-      devAddress.ipv4
-    ]
+    ++ map (host: (import (../../fleet/machines + "/${host}/address.nix")).ipv4) (
+      import ../../fleet/ci-hosts.nix
+    )
+    ++ [ devAddress.ipv4 ]
     ++ wslAddress.blockedAdditionalIPv4
   );
   manager = pkgs.lib.findFirst (

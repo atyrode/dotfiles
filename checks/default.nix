@@ -162,8 +162,8 @@ let
   # Every clan machine decrypts with the key `atyrode apply` places
   # (pkgs/atyrode/lib/apply.sh names the same path), every value is encrypted
   # to the admins group, and the declared generators are exactly the fleet's:
-  # a new one is a reviewed change, not a side effect. ci-01 holds only its
-  # runner registration token, its own osquery enrollment secret and the
+  # a new one is a reviewed change, not a side effect. Each CI host holds only
+  # its runner registration token, its own osquery enrollment secret and the
   # operator-alerts bot credential it shares with dev-01.
   fleetGenerators = [
     "babel-custody"
@@ -176,10 +176,10 @@ let
   ];
   expectedGenerators =
     name:
-    if name == "ci-01" then
+    if builtins.elem name (import ../fleet/ci-hosts.nix) then
       # Holds only osquery enrollment and CI credentials, no Git or overlay keys.
       [
-        "fleet-osquery-ci-01"
+        "fleet-osquery-${name}"
         "myparcelle-ci-github-token"
         "operator-alerts"
       ]

@@ -17,9 +17,9 @@ while IFS= read -r -d '' path; do
     README.md | docs/*)
       ;;
 
-    # Imported only by the ci-01 NixOS constructor in lib/configurations.nix.
+    # Imported only by the CI hosts' NixOS constructor in lib/configurations.nix.
     # Other NixOS files, including the constructor, are not allowlisted here.
-    modules/nixos/myparcelle-ci-ci-01.nix)
+    modules/nixos/myparcelle-ci-host.nix)
       code=true
       ;;
 

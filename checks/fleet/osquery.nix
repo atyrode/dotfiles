@@ -5,9 +5,11 @@
   darwinConfigs,
 }:
 let
-  # ci-01 runs pull-request code and enrolls with its own credential; every
-  # other machine shares one.
-  generatorFor = name: if name == "ci-01" then "fleet-osquery-ci-01" else "fleet-osquery";
+  # The CI hosts run pull-request code and each enrolls with its own
+  # credential; every other machine shares one.
+  ciHosts = import ../../fleet/ci-hosts.nix;
+  isCi = name: builtins.elem name ciHosts;
+  generatorFor = name: if isCi name then "fleet-osquery-${name}" else "fleet-osquery";
   secretPathFor = name: "/run/secrets/vars/${generatorFor name}/enroll-secret";
   requiredFlags = {
     config_plugin = "tls";
@@ -60,20 +62,20 @@ let
       secret = generator.files.enroll-secret;
       secretPath = secretPathFor name;
       # Clan derives a shared generator's audience from the machines that
-      # declare it: ci-01 must not declare the shared one, nor others its own.
+      # declare it: a CI host must not declare the shared one, nor others their own.
       declared = lib.attrNames (lib.filterAttrs (n: _: lib.hasPrefix "fleet-osquery" n) generators);
     in
     lib.assertMsg
       (
         declared == [ (generatorFor name) ]
-        && generator.share == (name != "ci-01")
+        && generator.share == !(isCi name)
         && secret.deploy
         && secret.secret
         && secret.owner == "root"
         && secret.mode == "0600"
         && (secret.path == "/no-such-path" || secret.path == secretPath)
       )
-      "${name}: osquery must use exactly its own deployed, root-only runtime secret (shared except on ci-01)";
+      "${name}: osquery must use exactly its own deployed, root-only runtime secret (shared except on the CI hosts)";
   checkNixos =
     name: machine:
     let

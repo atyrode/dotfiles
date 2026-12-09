@@ -254,10 +254,10 @@ add-on, whose key stays offline with the operator); the password is minted by
 its own generator so a credential rotation never replaces it. Both are
 placed for root only.
 
-`ci-01` does not receive the operator's Git identity, archive or broker
-secrets, or an overlay key. It has its own osquery enrollment secret and
-shares the [operator alerts](#operator-alerts) credential with `dev-01`.
-`ci-01` and the optional WSL burst pool each have a separate
+The CI hosts (`ci-01`, `ci-02`) do not receive the operator's Git identity,
+archive or broker secrets, or an overlay key. Each has its own osquery
+enrollment secret and shares the [operator alerts](#operator-alerts)
+credential with `dev-01`. Each CI host and the optional WSL burst pool have a separate
 `myparcelle-ci-github-token`: a fine-grained GitHub token with
 access only to `tyrode-dev/myParcelle` and repository Administration: write,
 used to mint single-use runner registrations. It is prompted per machine and placed
@@ -273,7 +273,8 @@ inventory. The Tern browser token is application state, not a Clan secret.
 ## Operator alerts
 
 [`operator-alerts`](../modules/nixos/operator-alerts.nix) is shared by `dev-01`
-and `ci-01` alone (clan derives the audience from the machines that declare it)
+and the CI hosts alone (clan derives the audience from the machines that declare it;
+`clan vars fix <host>` re-encrypts it for a newly added CI host)
 and prompted: the Discord bot token and the operator's Discord user ID, both at
 a hidden prompt, checked by shape without being echoed and stored as one JSON
 file, `/run/secrets/vars/operator-alerts/discord.json`, root-only. What the
@@ -418,12 +419,12 @@ Two generators, both random enrollment credentials rather than API tokens:
 - `fleet-osquery/enroll-secret` is shared by `dev-01`, `wsl` and `macbook`
   (and the native Windows daemon through `wsl`). The repository carries its
   encrypted form for those three recipients.
-- `fleet-osquery-ci-01/enroll-secret` is `ci-01`'s own, a per-machine var.
-  No other machine uses this enrollment secret, so Fleet can revoke it
-  separately. Clan derives a shared var's readers from the machines that
-  declare its generator, and
+- `fleet-osquery-<host>/enroll-secret` is each CI host's own (`ci-01`,
+  `ci-02`), a per-machine var. No other machine uses that enrollment secret,
+  so Fleet can revoke each separately. Clan derives a shared var's readers
+  from the machines that declare its generator, and
   [`modules/shared/fleet-osquery.nix`](../modules/shared/fleet-osquery.nix)
-  declares the shared generator everywhere except `ci-01`;
+  declares the shared generator everywhere except the CI hosts;
   `checks/fleet/osquery.nix` asserts each machine declares exactly one.
 
 If one is absent in a new fleet checkout, confirm that with
@@ -436,22 +437,23 @@ mean to rotate it:
 ```sh
 clan vars generate dev-01 wsl macbook --generator fleet-osquery
 clan vars generate ci-01 --generator fleet-osquery-ci-01
+clan vars generate ci-02 --generator fleet-osquery-ci-02
 ```
 
 On Linux operator devices, wrap the commands with
 `nix shell nixpkgs#age-plugin-se -c`, as for the other Clan writes.
 sops-nix places the credentials at `/run/secrets/vars/fleet-osquery/enroll-secret`
-(`/run/secrets/vars/fleet-osquery-ci-01/enroll-secret` on `ci-01`), owned by
+(`/run/secrets/vars/fleet-osquery-<host>/enroll-secret` on a CI host), owned by
 root with mode `0600`; the osquery flagfile contains only that path.
 The Fleet administrator installs each value on the server as a separate
 enrollment secret. Never place one in a command argument or store-backed
 configuration. `atyrode doctor provisioning` probes the path of the machine it
 runs on.
 
-To revoke `ci-01` alone, remove only its secret from Fleet's enrollment
+To revoke one CI host alone, remove only its secret from Fleet's enrollment
 secrets, then regenerate it with
-`clan vars generate ci-01 --generator fleet-osquery-ci-01 --regenerate`,
-publish, apply `ci-01`, and register the new value in Fleet. Hosts enrolled
+`clan vars generate <host> --generator fleet-osquery-<host> --regenerate`,
+publish, apply that host, and register the new value in Fleet. Hosts enrolled
 with it keep their node keys until removed in Fleet.
 
 Before this split `ci-01` was a recipient of the shared secret, so that
@@ -484,10 +486,10 @@ preventing unrelated WSL provisioning.
 
 To rotate or introduce credentials without a gap, in this order: generate
 once (`clan vars generate dev-01 wsl macbook --generator fleet-osquery
---regenerate`, and `clan vars generate ci-01 --generator fleet-osquery-ci-01
---regenerate` for `ci-01`; skip a var that is already newly generated and
+--regenerate`, and `clan vars generate <host> --generator fleet-osquery-<host>
+--regenerate` for each CI host; skip a var that is already newly generated and
 published), publish, register the new values in the Fleet server (it accepts
-several), apply every recipient (`ci-01`, `dev-01`, `macbook`, and `wsl` from an
+several), apply every recipient (`ci-01`, `ci-02`, `dev-01`, `macbook`, and `wsl` from an
 Administrator terminal so Windows receives its file), then retire the old shared
 value from the Fleet server. Never regenerate after registering: the registered
 value would no longer match what the machines receive.

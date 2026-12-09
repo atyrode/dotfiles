@@ -8,12 +8,13 @@
 let
   isDarwin = _class == "darwin";
   machine = config.clan.core.settings.machine.name;
-  # ci-01 runs pull-request code: it enrolls with its own credential, so it
-  # never holds the one shared by the operator's machines and Fleet can revoke
-  # it alone. Clan derives a shared generator's audience from the machines that
-  # declare it, hence the two generators are declared on disjoint machines.
-  perMachine = machine == "ci-01";
-  generatorName = if perMachine then "fleet-osquery-ci-01" else "fleet-osquery";
+  # The CI hosts run pull-request code: each enrolls with its own credential,
+  # so none holds the one shared by the operator's machines and Fleet can
+  # revoke each alone. Clan derives a shared generator's audience from the
+  # machines that declare it, hence the generators are declared on disjoint
+  # machines.
+  perMachine = builtins.elem machine (import ../../fleet/ci-hosts.nix);
+  generatorName = if perMachine then "fleet-osquery-${machine}" else "fleet-osquery";
   secret = config.clan.core.vars.generators.${generatorName}.files.enroll-secret;
   # Clan reports /no-such-path until the encrypted value has been generated.
   secretPath = "/run/secrets/vars/${generatorName}/enroll-secret";
@@ -45,7 +46,7 @@ let
 in
 {
   clan.core.vars.generators = lib.mkMerge [
-    (lib.mkIf perMachine { fleet-osquery-ci-01 = generator; })
+    (lib.mkIf perMachine { ${generatorName} = generator; })
     (lib.mkIf (!perMachine) { fleet-osquery = generator; })
   ];
 

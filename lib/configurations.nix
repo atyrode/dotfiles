@@ -224,6 +224,8 @@ let
         ../modules/nixos/mac-tern-fleet.nix
         ../modules/nixos/myparcelle-ci-runners.nix
         ../modules/nixos/myparcelle-dev-account.nix
+        # PROTOTYPE branch only: omp's agents under their own account (operator's test).
+        ../modules/nixos/agents-account.nix
         ../modules/nixos/resource-shares.nix
         # Builds yield to interactive work but always progress: `idle` could
         # starve the builds `atyrode apply` runs while holding its lock.

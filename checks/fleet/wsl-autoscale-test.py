@@ -122,6 +122,8 @@ class AutoscalerTest(unittest.TestCase):
                       "${{ fromJSON((vars.A == '1') && '[\"self-hosted\",\"ci-01\"]' || 'self-hosted') }}",
                       "${{ fromJSON(vars.A == '1' && '[\"ci-01\"]' || '[\"ci-01\"]') }}",
                       "${{ fromJSON((vars.A == '1') && '[\"ci-01\"]' || '[\"ci-01\"]' || matrix['os']) }}",
+                      "${{ fromJSON((vars.A) && '[\"ci-01\"]' || '[\"self-hosted\",\"ci\\u002dshared\"]') }}",
+                      "${{ fromJSON((vars.A) && '[\"ci-01\"]' || '[]') }}", "${{ fromJSON((vars.A) && '[\"ci-01\"]' || '[1]') }}",
                       "${{ fromJSON((vars['A']) && '[\"ci-01\"]' || '[\"self-hosted\"]') }}", ["Self-Hosted", "CI-Shared"], "Self-Hosted",
                       "${{ fromJSON('[\"Self-Hosted\",\"CI-SHARED\"]') }}", {"group": "pool"}, None):
             job = {**write, **({} if route is None else {"runs-on": route})}

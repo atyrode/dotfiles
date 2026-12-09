@@ -123,7 +123,17 @@ def exclusive_choice(route):
     final = re.fullmatch(r"'(\[[^'\[\]]*\])' \|\| '(\[[^'\[\]]*\])'", body[at:])
     if not groups or not final:
         return False
-    return all(not {label.lower() for label in re.findall(r'"([^"]+)"', array)} <= SHARED_LABELS for array in final.groups())
+    for array in final.groups():
+        try:
+            labels = json.loads(array)
+        except ValueError:
+            return False
+        # The labels GitHub's fromJSON yields: decoded, plain strings, never an empty list.
+        if not isinstance(labels, list) or not labels or not all(isinstance(label, str) for label in labels):
+            return False
+        if {label.lower() for label in labels} <= SHARED_LABELS:
+            return False
+    return True
 
 
 def eligible_events(document):

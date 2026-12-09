@@ -276,17 +276,36 @@ minutes (six ticks; slots re-registering between jobs last at most five) gets
 record alone.
 
 Each change the operator should know of is one direct message through
-admin.tyrode.dev (`notify.pc-ci-state`): started by the controller (and why),
-started at the console, stopped for idleness, stopped on the PC (with a hold,
-or without one: console `off`, the Windows disk or network guard, WSL
-stopping; dev-01 cannot tell these apart and says so), unreachable for two
-ticks while on and reachable again, slots restarted, a start refused (in fixed
-words: stale attestation, hold, apply in progress, disk; never the PC's text).
-The signing key is `~/.config/atyrode/pc-ci-notify.env` (`notify:plug --key-id
-pc-ci --target file:…`), named only by the unit (`PC_CI_NOTIFY_FILE`): a run by
-hand or a test prints its notices and sends nothing. When a send fails, the
-messages wait in `notify.json` in the state directory (the 20 newest) and the
-decision is unchanged.
+admin.tyrode.dev's PC CI section (`POST /api/pc-ci/event`): started by the
+controller (and why), started at the console, started or stopped by his
+button, stopped for idleness, stopped on the PC (with a hold, or without one:
+console `off`, the Windows disk or network guard, WSL stopping; dev-01 cannot
+tell these apart and says so), unreachable for two ticks while on and
+reachable again, slots restarted, a start refused (stale attestation, hold,
+apply in progress, disk; never the PC's text). dev-01 sends only a cause from
+the admin's fixed list and slot counts; the admin writes every word, and each
+message carries one button for the opposite state.
+
+A press of that button, once confirmed, is a request dev-01 claims on its
+next tick (`POST /api/pc-ci/claim`, a separate key). Just before running the
+PC's own `on` or `off`, dev-01 checks that the request's generation is the
+newest state it reported, that the pool it reads right then is in the state
+the button was offered for, and that the request's absolute expiry has not
+passed; otherwise it reports the request superseded or expired. The PC's
+hold, attestation and cutoff decide as they do at its console. The outcome
+goes to `POST /api/pc-ci/result`; a command whose answer was lost, or that a
+tick ended under, is reported unknown and never run again. A button stop
+returns the pool to automatic mode. Nothing is claimed while the unit is
+disarmed or while a state report waits to be sent.
+
+The keys are `~/.config/atyrode/pc-ci-event.env` and `pc-ci-claim.env`
+(`notify:plug --admin-variable PC_CI_EVENT_PUBLIC_KEYS` or
+`PC_CI_CLAIM_PUBLIC_KEYS`, `--target file:…`), named only by the unit
+(`PC_CI_EVENT_FILE`, `PC_CI_CLAIM_FILE`): a run by hand or a test prints its
+notices, sends nothing and claims nothing. When a send fails, the messages
+wait in `notify.json` in the state directory (the 20 newest) and the decision
+is unchanged; `button.json` there holds a claimed request's outcome until it
+is reported.
 When work the PC can take has waited five minutes with no PC runner online (the PC
 unreachable, a start that failed, a lost registration), the controller logs
 one `PC wait outage: …` line and keeps `pending.json` in its state

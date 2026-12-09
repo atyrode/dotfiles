@@ -118,39 +118,34 @@ def decide(previous, now, *, pool_on=False, held=False, slots=0, queued=False, p
 # Who started the pool is the PC's record, not dev-01's: `idle-off` answers « kept, started by the operator » for a
 # pool started with `on`, and only that answer makes `mode` manual here (which spares the next idle stops).
 UNREACHABLE_SAMPLES = 2
-MODES = {"manual": "manuel", "auto": "automatique", None: "inconnu"}
 KEPT = "WSL burst on: kept, started by the operator"
+# The admin's PC CI section (tyrode-dev/website, admin/pages/pc-ci) writes every word the operator reads: dev-01 sends a
+# cause from its fixed list (`CAUSES` there), the pool state that cause stands for, and slot counts.
+ON_CAUSES = {"auto-start-release", "auto-start-main", "auto-start-confirmed", "console-start", "button-start",
+             "slots-missing", "reachable-on"}
 
 
-def event(severity, title, *lines, run=None):
-    """One notice; `run`: the workflow run it is about, linked."""
-    notice = {"severity": severity, "title": title, "lines": list(lines)}
-    if run:
-        notice["link"] = {"label": "Voir le run", "url": f"https://github.com/{REPOSITORY}/actions/runs/{int(run)}"}
-    return notice
+def event(cause, active=0, configured=0, run=None):
+    """One notice: a cause, slot counts and, for an automatic start, the workflow run it starts for."""
+    return {"cause": cause, "active": active, "configured": configured, "run": int(run) if run else None}
 
 
-def auto_started(note, run=None):
-    return event("info", "PC CI allumé (automatique)", note, "S'éteint après 20 min sans travail.", run=run)
-
-
-def idle_stopped(note):
-    return event("info", "PC CI éteint (20 min sans travail)", note)
+def cause_state(cause):
+    return "on" if cause in ON_CAUSES else "unreachable" if cause == "unreachable" else "off"
 
 
 def witness(memory, *, reachable, status, held, active, configured):
     """The operator-visible change between the last observed pool and this status, and the memory to keep. `memory`
     holds `seen` (on or off), `mode` (auto, manual or None while on), `lost` (ticks in a row without WSL), and
-    `starting` or `stopping` while a command of this unit has no known outcome (its answer was lost): this tick tells
-    how it ended, once. The first observation after this unit is installed tells nothing new and is not announced."""
+    `starting`, `stopping` or `pressed` (the button's verb) while a command has no known outcome (its answer was
+    lost): this tick tells how it ended, once. The first observation after this unit is installed is not announced."""
     seen, mode, lost = memory.get("seen"), memory.get("mode"), memory.get("lost", 0)
+    pressed = memory.get("pressed")
     events = []
     if not reachable:
         lost += 1
         if seen == "on" and lost == UNREACHABLE_SAMPLES:
-            events.append(event("warning", "PC CI injoignable",
-                                "Pool allumé, mais WSL ne répond plus depuis 4 min : PC en veille, WSL arrêté ou réseau.",
-                                "Il reprend seul au réveil de Windows."))
+            events.append(event("unreachable", active, configured))
         return {**memory, "lost": lost}, events
     back = seen == "on" and lost >= UNREACHABLE_SAMPLES
     memory = {**memory, "lost": 0}
@@ -158,88 +153,79 @@ def witness(memory, *, reachable, status, held, active, configured):
         return memory, events
     state = "on" if status == "on" else "off"
     if state == "on" and seen != "on":
-        if memory.get("starting"):
+        if pressed == "on":
+            # The PC records a button start as the operator's (`on`): manual.
+            mode = "manual"
+            events.append(event("button-start", active, configured))
+        elif memory.get("starting"):
             mode = "auto"
-            events.append(auto_started("Démarrage confirmé au passage suivant (réponse du PC perdue)."))
+            events.append(event("auto-start-confirmed", active, configured))
         else:
             mode = None
             if seen is not None:
-                events.append(event("info", "PC CI allumé (console)",
-                                    f"{active} emplacements sur {configured}. Reste allumé jusqu'à ce que vous l'éteigniez."))
+                events.append(event("console-start", active, configured))
     elif state == "off" and memory.get("starting"):
-        events.append(event("warning", "PC CI : démarrage sans effet",
-                            "dev-01 a demandé un démarrage, le PC n'a pas répondu et le pool est éteint."))
+        events.append(event("start-no-effect", active, configured))
     elif state == "on" and back:
-        events.append(event("info", "PC CI de nouveau joignable", f"Toujours allumé, {active} emplacements sur {configured}."))
+        events.append(event("reachable-on", active, configured))
     elif state == "off" and seen == "on":
-        if memory.get("stopping"):
-            events.append(idle_stopped("Arrêt confirmé au passage suivant (réponse du PC perdue)."))
+        if pressed == "off":
+            events.append(event("button-stop", active, configured))
+        elif memory.get("stopping"):
+            events.append(event("idle-stop-confirmed", active, configured))
         else:
-            events.append(event(
-                "warning", "PC CI arrêté sur le PC",
-                "Hold posé à la console (ou mise à jour du PC) : pas de démarrage automatique avant sudo ci-burst release."
-                if held else
-                "Hors de dev-01 : ci-burst off à la console, garde disque ou réseau de Windows, ou arrêt de WSL.",
-            ))
+            events.append(event("stopped-held" if held else "stopped-outside", active, configured))
     elif state == "off" and back:
-        events.append(event("info", "PC CI de nouveau joignable", "Le pool est éteint."))
-    return {**memory, "seen": state, "mode": mode if state == "on" else None, "starting": False, "stopping": False}, events
+        events.append(event("reachable-off", active, configured))
+    return {**memory, "seen": state, "mode": mode if state == "on" else None, "starting": False, "stopping": False,
+            "pressed": None}, events
 
 
-# A refused command, in words from this list only: the PC's own message never reaches Discord.
+# A refused command, as a cause from this list only: the PC's own message never reaches Discord.
 REFUSALS = (
-    (re.compile(r"isolation verification|isolation verifier|receipt"),
-     "attestation du PC périmée : sudo ci-burst attest au PC"),
-    (re.compile(r"operator hold"), "hold posé à la console : sudo ci-burst release au PC"),
-    (re.compile(r"apply is in progress|interrupted drain"), "mise à jour ou arrêt du PC en cours"),
-    (re.compile(r"disk|headroom|reserve"), "espace disque insuffisant sur le PC"),
-    (re.compile(r"minting token"), "jeton d'enregistrement absent sur le PC"),
+    (re.compile(r"isolation verification|isolation verifier|receipt"), "attest"),
+    (re.compile(r"operator hold"), "hold"),
+    (re.compile(r"apply is in progress|interrupted drain"), "apply"),
+    (re.compile(r"disk|headroom|reserve"), "disk"),
+    (re.compile(r"minting token"), "token"),
 )
 
 
 def refusal(error):
-    """The words for a command the PC answered with a refusal. A command without an answer is not a refusal."""
+    """Why the PC refused a command it answered. A command without an answer is not a refusal."""
     text = error.stderr if isinstance(error.stderr, str) else (error.stderr or b"").decode("utf-8", "replace")
-    for pattern, words in REFUSALS:
+    for pattern, reason in REFUSALS:
         if pattern.search(text):
-            return words
-    return "refus sans cause reconnue : sudo ci-burst status au PC"
+            return reason
+    return "other"
 
 
-# The transport is a parameter of `main`: only the unit's own run (`__main__`, with `PC_CI_NOTIFY_FILE` set by the unit)
-# builds the signed sender. Without one, as in a test or a run by hand, notices are printed and never sent nor queued.
+# The transports are parameters of `main`: only the unit's own run (`__main__`, with `PC_CI_EVENT_FILE` and
+# `PC_CI_CLAIM_FILE` set by the unit) builds the signed ones. Without them, as in a test or a run by hand, notices are
+# printed and never sent nor queued, and no request is claimed.
 NOTIFY_KEEP = 20
-NOTIFY_KEY_ID = re.compile(r"[a-z0-9-]{1,32}")
+KEY_ID = re.compile(r"[a-z0-9-]{1,32}")
+ROW_ID = re.compile(r"[1-9][0-9]{0,17}")
 
 
-def notify_credential(path):
-    """The ingest URL, key id and private key, checked before anything is signed with them."""
+def credential(path, route):
+    """The section URL of `route`, key id and private key, checked before anything is signed with them."""
     values = {}
     for line in Path(path).read_text().splitlines():
         name, _, value = line.partition("=")
         values[name.strip()] = value.strip()
     url, key_id = values["TYRODE_NOTIFY_URL"], values["TYRODE_NOTIFY_KEY_ID"]
-    if not re.fullmatch(r"https://[a-z0-9.-]+/api/notify/ingest", url) or not NOTIFY_KEY_ID.fullmatch(key_id):
-        raise ValueError("notify credential: unexpected URL or key id")
+    if not re.fullmatch(rf"https://[a-z0-9.-]+/api/pc-ci/{route}", url) or not KEY_ID.fullmatch(key_id):
+        raise ValueError("pc-ci credential: unexpected URL or key id")
     return url, key_id, values["TYRODE_NOTIFY_PRIVATE_KEY"]
 
 
-def signed_sender(credential):
-    """The production transport: `send(events, last_stamp)` posts one signed batch and returns the timestamp used."""
-    return lambda events, last_stamp: post_events(credential, events, last_stamp)
-
-
-def post_events(credential, events, last_stamp):
-    """Send `events` (socle.ingest/v1, one signed batch) and return the timestamp used. Raises on any failure: the
-    caller keeps them for the next tick."""
+def post(url, key_id, private, payload, last_stamp):
+    """POST `payload` signed (socle.ingest/v1) and return the timestamp used and the parsed answer. Raises on any
+    failure."""
     from cryptography.hazmat.primitives.serialization import load_der_private_key
     import urllib.request
-    url, key_id, private = notify_credential(credential)
-    body = json.dumps({"schema": 1, "messages": [
-        {"kind": "notify.pc-ci-state", "dedupeKey": item["id"], "class": "immediate", "severity": item["severity"],
-         "title": item["title"], "lines": item["lines"][:3], **({"link": item["link"]} if "link" in item else {})}
-        for item in events
-    ]}, ensure_ascii=False).encode()
+    body = json.dumps(payload, ensure_ascii=False).encode()
     # Strictly increasing per key: a retry with the same second is a replay to the server.
     stamp = max(int(time.time()), last_stamp + 1)
     signature = load_der_private_key(base64.b64decode(private), None).sign(
@@ -248,17 +234,41 @@ def post_events(credential, events, last_stamp):
         "content-type": "application/json", "content-length": str(len(body)), "x-socle-key": key_id,
         "x-socle-timestamp": str(stamp), "x-socle-signature": base64.b64encode(signature).decode(),
     })
-    with urllib.request.urlopen(request, timeout=15):
-        pass
-    return stamp
+    with urllib.request.urlopen(request, timeout=15) as answer:
+        return stamp, json.loads(answer.read())
+
+
+def signed_sender(path):
+    """The production event transport: `send(item, last_stamp)` reports one notice and returns the timestamp used and
+    the generation the admin numbered that state with."""
+    def send(item, last_stamp):
+        stamp, answer = post(*credential(path, "event"), {
+            "schema": 1, "change": item["id"], "state": cause_state(item["cause"]), "cause": item["cause"],
+            "active": item["active"], "configured": item["configured"], "run": item["run"],
+        }, last_stamp)
+        generation = answer["generation"]
+        if not isinstance(generation, str) or not ROW_ID.fullmatch(generation):
+            raise ValueError("pc-ci: unexpected generation")
+        return stamp, generation
+    return send
+
+
+def signed_claimer(path):
+    """The production claim transport: `claim(route, payload, last_stamp)` posts to `claim` or `result` with the claim
+    key and returns the timestamp used and the answer."""
+    def claim(route, payload, last_stamp):
+        url, key_id, private = credential(path, "claim")
+        return post(url.removesuffix("claim") + route, key_id, private, payload, last_stamp)
+    return claim
 
 
 def deliver(directory, new, send):
-    """Queue `new` events in `notify.json` and send whatever is queued through `send` (None: print only). A failed send
-    keeps the newest NOTIFY_KEEP for the next tick. Nothing here raises: a notification never changes a decision or
-    the unit's result."""
+    """Queue `new` events in `notify.json` and send whatever is queued through `send` (None: print only), in order. A
+    failed send keeps the newest NOTIFY_KEEP for the next tick. `generation` is the admin's number for the newest
+    state it holds from here; it is None while one was refused. Nothing here raises: a notification never changes a
+    decision or the unit's result."""
     for item in new:
-        print(f"event: {item['title']}: {' / '.join(item['lines'])}", flush=True)
+        print(f"event: {item['cause']} ({item['active']}/{item['configured']})", flush=True)
     if send is None:
         return
     path = directory / "notify.json"
@@ -266,22 +276,24 @@ def deliver(directory, new, send):
         try:
             queued = json.loads(path.read_text())
         except FileNotFoundError:
-            queued = {"pending": [], "stamp": 0}
+            queued = {"pending": [], "stamp": 0, "generation": None}
         queued["pending"] = (queued["pending"] + [{**item, "id": f"pc-ci-{time.time_ns()}-{n}"}
                                                   for n, item in enumerate(new)])[-NOTIFY_KEEP:]
-        if queued["pending"]:
+        while queued["pending"]:
             try:
-                queued["stamp"] = send(queued["pending"], queued.get("stamp", 0))
-                queued["pending"] = []
+                queued["stamp"], queued["generation"] = send(queued["pending"][0], queued.get("stamp", 0))
             except (OSError, KeyError, ValueError, TypeError, ImportError) as error:
                 # The type and an HTTP status only: never the server's text, nor anything of the credential.
                 code = getattr(error, "code", None)
                 refused = isinstance(code, int) and 400 <= code < 500 and code not in (408, 409, 429)
-                if refused:
-                    # Refused as it stands (malformed, unknown key): sending it again cannot pass.
-                    queued["pending"] = []
                 print(f"notify: {'refused, dropped' if refused else 'not sent, kept for the next tick'} "
                       f"({type(error).__name__}{f' {code}' if code else ''})", file=sys.stderr, flush=True)
+                if not refused:
+                    break
+                # Refused as it stands (malformed, unknown key): sending it again cannot pass, and the admin's newest
+                # state is no longer the one this unit knows.
+                queued["generation"] = None
+            queued["pending"].pop(0)
         temporary = path.with_suffix(".tmp")
         temporary.write_text(json.dumps(queued, ensure_ascii=False))
         temporary.replace(path)
@@ -641,7 +653,7 @@ SAMPLE_RUNS = 5
 
 
 def ssh_command(verb, *, diagnostics=False):
-    if verb not in {"auto-on", "idle-off", "status"}:
+    if verb not in {"auto-on", "idle-off", "on", "off", "status"}:
         raise ValueError("unexpected WSL toggle verb")
     identity = Path.home() / ".ssh/atyrode-wsl-ci-toggle"
     options = ("-v",) if diagnostics and verb == "status" else ()
@@ -681,9 +693,9 @@ def ssh(verb, *, deadline=25):
 # What the operator was last told about the pool (`witness`), in wall-clock terms: kept through a reboot and through
 # every save of the tick's observations.
 memory = {}
-# `starting`/`stopping`: a command whose answer was lost, told by the next tick; `healing`: the operator was told of this
-# shortage of slots already.
-MEMORY = ("seen", "mode", "lost", "refused", "starting", "stopping", "healing")
+# `starting`/`stopping`/`pressed`: a command whose answer was lost, told by the next tick; `healing`: the operator was
+# told of this shortage of slots already.
+MEMORY = ("seen", "mode", "lost", "refused", "starting", "stopping", "pressed", "healing")
 
 
 def save(path, boot, state):
@@ -692,7 +704,7 @@ def save(path, boot, state):
     temporary.replace(path)
 
 
-def toggle(action, news, *, urgent, sampled, idle_for):
+def toggle(action, news, *, urgent, sampled, active, configured):
     """Run `action` (decide's on or off) on the PC as this unit's own `auto-on` or `idle-off`, and record what the
     operator is told. A failure is re-raised for the unit; a lost answer leaves `starting` or `stopping` for `witness`."""
     try:
@@ -708,7 +720,7 @@ def toggle(action, news, *, urgent, sampled, idle_for):
             reason = refusal(error)
             if memory.get("refused") != reason:
                 memory["refused"] = reason
-                news.append(event("warning", "PC CI : démarrage refusé", f"{reason}.", run=sampled))
+                news.append(event(f"start-refused-{reason}", active, configured))
         raise
     print(output, flush=True)
     memory.update(starting=False, stopping=False)
@@ -716,22 +728,128 @@ def toggle(action, news, *, urgent, sampled, idle_for):
         # The PC's record: the operator started it. No message, he knows; no more idle stops while it stays on.
         memory["mode"] = "manual"
     elif action == "off":
-        news.append(idle_stopped(f"Aucun travail pour le PC depuis {idle_for // 60} min (mode automatique)."))
+        news.append(event("idle-stop", 0, configured))
         memory.update(seen="off", mode=None)
     elif memory.get("seen") == "on":
         # One notice per shortage: the retries every 12 min while the slots stay missing say nothing new.
         if not memory.get("healing"):
-            news.append(event("info", "PC CI : emplacements manquants",
-                              f"Moins d'emplacements actifs que prévu depuis {2 * SHORT_SAMPLES} min : "
-                              "dev-01 a demandé au PC de relancer ceux qui manquent."))
+            news.append(event("slots-missing", active, configured))
         memory["healing"] = True
     else:
-        news.append(auto_started("Une qualification de release l'attend." if urgent else "Du travail de main l'attend.",
-                                 run=sampled))
+        news.append(event("auto-start-release" if urgent else "auto-start-main", active, configured, run=sampled))
         memory.update(seen="on", mode="auto", refused=None)
 
 
-def main(send=None):
+OPPOSITE = {"on": "off", "off": "on"}
+
+
+def press(path, claim, news):
+    """The operator's button (the admin's pages/pc-ci): report what is owed, then claim one confirmed request and run
+    the PC's own `on` or `off` only if, just before, the request's generation is still the newest state reported from
+    here, the pool as observed right then is in the state the button was offered for, and it has not expired. The PC's
+    hold, attestation and cutoff decide as they do for its console. A command whose answer was lost is reported
+    unknown and never run again."""
+    book_path = path.with_name("button.json")
+    try:
+        book = json.loads(book_path.read_text())
+    except FileNotFoundError:
+        book = {"stamp": 0}
+
+    def keep():
+        temporary = book_path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(book))
+        temporary.replace(book_path)
+
+    def send(route, payload):
+        book["stamp"], answer = claim(route, {"schema": 1, **payload}, book["stamp"])
+        keep()
+        return answer
+
+    if "running" in book:
+        # Claimed by a tick that ended before its outcome was recorded: it may have run, so it never runs again.
+        book["result"] = {"id": book.pop("running"), "outcome": "unknown"}
+        keep()
+    if "result" in book:
+        send("result", book["result"])
+        del book["result"]
+        keep()
+    try:
+        queued = json.loads(path.with_name("notify.json").read_text())
+    except FileNotFoundError:
+        queued = {}
+    if queued.get("pending"):
+        # The admin does not hold the newest state yet: a request now would be judged against an older one.
+        return
+    request = send("claim", {})["request"]
+    if request is None:
+        return
+    if not (isinstance(request, dict) and request.keys() == {"id", "want", "generation", "expiresAt"}
+            and isinstance(request["id"], str) and ROW_ID.fullmatch(request["id"]) and request["want"] in OPPOSITE):
+        raise ValueError("pc-ci: unexpected request")
+    want = request["want"]
+    outcome = judge(request, queued.get("generation"))
+    if outcome is None:
+        book["running"] = request["id"]
+        keep()
+        outcome = pressed(path, want, news)
+        del book["running"]
+    book["result"] = {"id": request["id"], "outcome": outcome}
+    keep()
+    print(f"button: request {request['id']} ({want}): {outcome}", flush=True)
+    send("result", book["result"])
+    del book["result"]
+    keep()
+
+
+def judge(request, generation):
+    """None when `request` still holds right now; otherwise the outcome to report instead of running it."""
+    if request["generation"] != generation:
+        return "superseded"
+    try:
+        match = STATUS.fullmatch(ssh("status"))
+    except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
+        return "refused-unreachable" if _status_unreachable(error) else "refused-other"
+    if not match:
+        return "refused-other"
+    if match[1] != OPPOSITE[request["want"]]:
+        return "superseded"
+    # Last, right before the command: the absolute expiry the admin set.
+    if time.time() >= datetime.fromisoformat(request["expiresAt"].replace("Z", "+00:00")).timestamp():
+        return "expired"
+    return None
+
+
+def pressed(path, want, news):
+    """Run the PC's own `want` (the operator's verb, recorded by the PC as his) and return its outcome. What the
+    operator is told and the memory of the pool follow it; a lost answer leaves `pressed` for `witness`."""
+    try:
+        output = ssh(want, deadline=900)
+        outcome = "done"
+    except subprocess.CalledProcessError as error:
+        if error.returncode != 255:
+            return f"refused-{refusal(error)}"
+        outcome = "unknown"
+    except subprocess.TimeoutExpired:
+        outcome = "unknown"
+    state = json.loads(path.read_text())
+    memory.clear()
+    memory.update({key: state[key] for key in MEMORY if key in state})
+    if outcome == "unknown":
+        memory["pressed"] = want
+    elif want == "on":
+        started = re.search(r"WSL burst on: (\d) slots", output)
+        slots = int(started[1]) if started else 0
+        news.append(event("button-start", slots, slots))
+        memory.update(seen="on", mode="manual", refused=None, pressed=None)
+    else:
+        news.append(event("button-stop"))
+        memory.update(seen="off", mode=None, pressed=None)
+    # The autoscaler's own cooldown starts now: no automatic toggle right behind the operator's.
+    save(path, state["boot"], {**state, "last_flip": time.monotonic()})
+    return outcome
+
+
+def main(send=None, claim=None):
     path = Path(os.environ["STATE_DIRECTORY"]) / "decision.json"
     responses = path.with_name("responses.json")
     boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
@@ -752,9 +870,21 @@ def main(send=None):
         save(path, boot, {"last_flip": now})
         return 1
     try:
-        return observe(path, responses, boot, now, previous, news)
+        result = observe(path, responses, boot, now, previous, news)
     finally:
         deliver(path.parent, news, send)
+    if claim is not None and (path.parent / "armed").is_file():
+        news = []
+        try:
+            press(path, claim, news)
+        except (OSError, KeyError, ValueError, TypeError, ImportError, subprocess.SubprocessError) as error:
+            # The type and an HTTP status only, as for notices.
+            code = getattr(error, "code", None)
+            print(f"button: not claimed ({type(error).__name__}{f' {code}' if isinstance(code, int) else ''})",
+                  file=sys.stderr, flush=True)
+        finally:
+            deliver(path.parent, news, send)
+    return result
 
 
 def observe(path, responses, boot, now, previous, news):
@@ -842,7 +972,7 @@ def observe(path, responses, boot, now, previous, news):
             if not (path.parent / "armed").is_file():
                 print("decision=status-only (disarmed before toggle)", flush=True)
                 return 0
-            toggle(action, news, urgent=urgent, sampled=sampled, idle_for=idle_for)
+            toggle(action, news, urgent=urgent, sampled=sampled, active=active, configured=configured)
             # The wait for a PC runner goes on until one is online, whatever was started.
             state = {**decide(previous, time.monotonic(), observed=False)[0], "waiting_since": state["waiting_since"]}
         pending = path.with_name("pending.json")
@@ -894,5 +1024,5 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--status"]:
         # Operator alerts consume both streams, with their own timeout.
         os.execvp("ssh", ssh_command("status"))
-    credential = os.environ.get("PC_CI_NOTIFY_FILE")
-    sys.exit(main(send=signed_sender(credential) if credential else None))
+    events, claims = os.environ.get("PC_CI_EVENT_FILE"), os.environ.get("PC_CI_CLAIM_FILE")
+    sys.exit(main(send=signed_sender(events) if events else None, claim=signed_claimer(claims) if claims else None))

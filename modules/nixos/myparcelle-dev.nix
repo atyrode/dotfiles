@@ -22,12 +22,11 @@ _: {
 
   services.caddy.virtualHosts = {
     "myparcelle.tyrode.dev".extraConfig = ''
-      # The CI webhook: exactly this method and path, a 1 MB body at most, to the loopback receiver
+      # The CI webhook: exactly this method and path, a 1 MB body at most, case-sensitive on the raw request URI, to the loopback receiver
       # (myParcelle scripts/ci/status-hook.ts, the operator's user unit myparcelle-ci-hook). The receiver
       # authenticates every delivery by GitHub's HMAC signature; nothing else of the host reaches it.
       @ciHook {
-        method POST
-        path /_hooks/github
+        expression `{http.request.method} == "POST" && {http.request.orig_uri} == "/_hooks/github"`
       }
       handle @ciHook {
         request_body {

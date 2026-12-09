@@ -167,10 +167,16 @@ class AutoscalerTest(unittest.TestCase):
         release_check_runs = module["release_check_runs"]
         now = 1_000_000.0
         stamp = lambda age: __import__("datetime").datetime.fromtimestamp(now - age, __import__("datetime").timezone.utc).isoformat().replace("+00:00", "Z")
-        run = lambda number, age, **fields: {"id": number, "event": "workflow_dispatch", "head_branch": f"release-check/{SHA}", "created_at": stamp(age), **fields}
+        run = lambda number, age, **fields: {"id": number, "event": "workflow_dispatch", "head_branch": f"release-check/{SHA}", "created_at": stamp(age),
+                                              "path": ".github/workflows/check.yml", "name": "check full qualification (suite shards: 4)", **fields}
         listed = [{"workflow_runs": [run(1, 3600), run(2, 3 * 3600 + 60), run(3, 60, event="push", head_branch="main"), run(4, 60, created_at="never")]}]
         with patch.object(module["time"], "time", return_value=now):
             every, recent = release_check_runs(listed)
+        # Another eligible workflow, and a targeted dispatch of check.yml at the very same release ref, are not full checks.
+        other = {"workflow_runs": [run(5, 60, path=".github/workflows/visual-compare.yml"), run(6, 60, name="check on-request tests/browser/a.spec.ts slot 1"),
+                                   run(7, 60, path=".github/workflows/check.yml@refs/heads/release-check/x")]}
+        with patch.object(module["time"], "time", return_value=now):
+            self.assertEqual(release_check_runs([other]), ({7}, {7}))
         # A run left queued for days is still a release check, but no longer holds the PC; an unreadable age cannot.
         self.assertEqual((every, recent), ({1, 2, 4}, {1}))
 
@@ -479,10 +485,10 @@ class AutoscalerMainTest(unittest.TestCase):
         self.assertIn("sampled-run=100; queued-shared=True", self.stdout.getvalue())
 
     def test_the_first_sighting_of_a_queued_release_check_starts_the_pc_and_a_push_to_main_needs_two(self):
-        workflow = ".github/workflows/shared.yml"
+        workflow = ".github/workflows/check.yml"
         responses = {
             "runners?per_page=100": {"total_count": 0, "runners": []},
-            "runs?status=queued&per_page=100": {"total_count": 1, "workflow_runs": [{"id": 100, "status": "queued", "path": workflow, **QUALIFICATION}]},
+            "runs?status=queued&per_page=100": {"total_count": 1, "workflow_runs": [{"id": 100, "status": "queued", "path": workflow, "name": "check full qualification (suite shards: 4)", **QUALIFICATION}]},
             "runs?status=in_progress&per_page=100": {"total_count": 0, "workflow_runs": []},
             "runs/100/jobs?filter=latest&per_page=100": {"total_count": 1, "jobs": [
                 {"status": "queued", "labels": ["ci-shared"], "runner_group_id": 0, "runner_group_name": ""},

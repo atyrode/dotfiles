@@ -46,12 +46,19 @@ RELEASE_MAX_AGE_SECONDS = 3 * 3600
 
 
 def release_check_runs(listed):
-    """Ids of the queued or in-progress full-check dispatches on a release-check branch, and of those created within
+    """Ids of the queued or in-progress full qualifications of check.yml on a release-check branch, and of those created within
     the last `RELEASE_MAX_AGE_SECONDS` (a run GitHub leaves queued or running for ever must not hold the PC on)."""
     every, recent = set(), set()
     for runs in listed:
         for run in runs["workflow_runs"]:
-            if run.get("event") != "workflow_dispatch" or not str(run.get("head_branch")).startswith("release-check/"):
+            # Only check.yml's full qualification (its run name), not another workflow or a targeted dispatch of check.yml
+            # at the same release ref.
+            if (
+                run.get("event") != "workflow_dispatch"
+                or not str(run.get("head_branch")).startswith("release-check/")
+                or str(run.get("path", "")).partition("@")[0] != ".github/workflows/check.yml"
+                or not str(run.get("name", "")).startswith("check full qualification")
+            ):
                 continue
             every.add(run["id"])
             try:

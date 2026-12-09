@@ -277,6 +277,17 @@ class AutoscalerTest(unittest.TestCase):
             self.assertEqual(eligible_runs(runs, {}, module["trusted"]), [])
         # A pull request's commit is never compared with main (it is not on it): only the gate and its own workflow copy are read.
         self.assertTrue(all(path.startswith("contents/") or path == "actions/variables/CI_PC_PR_WORK" for path in asked))
+        # The gate is read once per call, however many pull request runs are active, and not at all without one.
+        asked.clear()
+        gate = {"value": "1"}
+        many = {"workflow_runs": [pull(number, "b" * 40) for number in range(10, 18)]}
+        with patch.dict(module["trusted"].__globals__, {"api": api}):
+            self.assertEqual(len(eligible_runs(many, {check: {"pull_request"}}, module["trusted"])), 8)
+        self.assertEqual(asked.count("actions/variables/CI_PC_PR_WORK"), 1)
+        asked.clear()
+        with patch.dict(module["trusted"].__globals__, {"api": api}):
+            eligible_runs({"workflow_runs": []}, {check: {"pull_request"}}, module["trusted"])
+        self.assertEqual(asked, [])
         # The operator's rollout gate: closed ("0", unset/404, anything else) means a same-repository pull request run never wakes it;
         # (a protected push or dispatch never reads it: `trusted` asks only for a pull request.)
         for closed in ({"value": "0"}, {"value": ""}, {}, None):

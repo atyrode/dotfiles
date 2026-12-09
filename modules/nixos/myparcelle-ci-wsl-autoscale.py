@@ -443,6 +443,13 @@ def eligible_runs(document, catalog, trusted):
     and a run executes its own commit's workflow, scripts and local actions; anything unverifiable refuses the run."""
     runs = document["workflow_runs"]
     ids = []
+    gate = []  # the operator's pull-request gate, read once per call and only when a pull request run is a candidate
+
+    def open_for_pull_requests():
+        if not gate:
+            gate.append(pull_request_gate_open())
+        return gate[0]
+
     for run in runs:
         path = run["path"].partition("@")[0]
         events = catalog.get(path, ())
@@ -451,6 +458,7 @@ def eligible_runs(document, catalog, trusted):
             and run["event"] in events
             and (run.get("head_repository") or {}).get("full_name") == REPOSITORY
             and protected_ref(run)
+            and (run["event"] != "pull_request" or open_for_pull_requests())
             and trusted(path, run["head_sha"], run["event"])
         ):
             ids.append(run["id"])
@@ -465,7 +473,8 @@ def pull_request_gate_open():
     try:
         document = api("actions/variables/CI_PC_PR_WORK", base=f"repos/{REPOSITORY}")
         return isinstance(document, dict) and document.get("value") == "1"
-    except (GitHubUnavailable, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+    except (GitHubUnavailable, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
+        print(f"PR wake gate closed: CI_PC_PR_WORK not readable ({error})", flush=True)
         return False
 
 
@@ -474,9 +483,6 @@ def trusted(path, sha, event):
     for `event`, read from GitHub. Main's later edits to the file do not matter; main's current disallowance does
     (the catalog)."""
     base = f"repos/{REPOSITORY}"
-    # A pull request wakes the PC only while the operator's rollout gate is open (the planner routes nothing to it otherwise).
-    if event == "pull_request" and not pull_request_gate_open():
-        return False
     # Comparing the commit with main: `ahead` (main has it, plus later commits) or `identical` puts it on main. A pull
     # request's commit is not on main (by definition): its own copy of the workflow must pass the same test, and main's
     # current copy must too (the catalog), so a branch cannot make a workflow eligible that main does not allow.

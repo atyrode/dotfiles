@@ -80,7 +80,7 @@ repo_owner() {
 # repository context). Another host has none; remotes of several accounts, one of them
 # enrolled, are ambiguous and refused.
 owner=''
-command='' subcommand='' endpoint='' selected='' hostname=${GH_HOST:-github.com} repo=${GH_REPO:-} expect=''
+command='' subcommand='' endpoint='' selected='' seen='' hostname=${GH_HOST:-github.com} repo=${GH_REPO:-} expect=''
 for arg in "$@"; do
   if [[ -n $expect ]]; then
     case $expect in repo) repo=$arg ;; hostname) hostname=$arg ;; esac
@@ -113,10 +113,13 @@ for arg in "$@"; do
         endpoint=${arg#/}
       elif [[ ($command == pr || $command == issue) && -z $subcommand ]]; then
         subcommand=$arg
-      elif [[ -z $selected && $command == pr && $subcommand == @(view|comment|edit|close|reopen|merge|checks|diff|review|ready|checkout|lock|unlock|update-branch|revert) && ${arg,,} =~ ^https://github\.com/[^/]+/[^/]+/pull/[0-9]+ ]] ||
-        [[ -z $selected && $command == issue && $subcommand == @(view|comment|edit|close|reopen|delete|transfer|lock|unlock|pin|unpin|develop) && ${arg,,} =~ ^https://github\.com/[^/]+/[^/]+/issues/[0-9]+ ]]; then
-        # gh pr/issue take a pull request or issue URL as the selector, and its repository over --repo.
-        selected=$arg
+      elif [[ $subcommand == comment && -z $seen ]]; then
+        # `gh pr comment` / `gh issue comment`: a pull request or issue URL as the selector names its repository,
+        # over --repo, as in gh. Only that first argument; other commands keep the checkout's or --repo's account.
+        seen=1
+        if [[ ($command == pr && ${arg,,} =~ ^https://github\.com/[^/]+/[^/]+/pull/[0-9]+([/?#]|$)) || ($command == issue && ${arg,,} =~ ^https://github\.com/[^/]+/[^/]+/issues/[0-9]+([/?#]|$)) ]]; then
+          selected=$arg
+        fi
       fi
       ;;
   esac

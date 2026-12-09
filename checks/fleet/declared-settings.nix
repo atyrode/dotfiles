@@ -17,7 +17,8 @@ assert lib.assertMsg (
   platform != "darwin" || hasTern "macbook"
 ) "macbook must provide its Tern settings command";
 assert lib.assertMsg (
-  system != "x86_64-linux" || (hasTern "dev-01" && hasTern "wsl" && !(hasTern "ci-01"))
+  system != "x86_64-linux"
+  || (hasTern "dev-01" && hasTern "wsl" && !(lib.any hasTern (import ../../fleet/ci-hosts.nix)))
 ) "only the Linux Tern hosts should provide the Tern settings command";
 pkgs.runCommand "check-declared-settings"
   {

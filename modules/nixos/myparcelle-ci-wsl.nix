@@ -83,6 +83,10 @@ let
     warmImage
     ;
   ciAddress = import ../../fleet/machines/ci-01/address.nix;
+  # A PC job reaches no CI host, as a CI host's job reaches none either.
+  ciHostIPv4 = map (host: (import (../../fleet/machines + "/${host}/address.nix")).ipv4) (
+    import ../../fleet/ci-hosts.nix
+  );
   devAddress = import ../../fleet/machines/dev-01/address.nix;
   inherit (ciAddress) blockedJobIPv4;
   address = import ../../fleet/machines/wsl/address.nix;
@@ -159,12 +163,7 @@ let
     add rule inet myparcelle_ci_wsl output meta skuid { ${toString uid}, ${toString fetchUid}, ${toString registrarUid} } meta nfproto ipv6 goto deny
     add rule inet myparcelle_ci_wsl output meta skuid { ${toString uid}, ${toString fetchUid}, ${toString registrarUid} } ip daddr { ${
       lib.concatStringsSep ", " (
-        blockedJobIPv4
-        ++ [
-          ciAddress.ipv4
-          devAddress.ipv4
-        ]
-        ++ address.blockedAdditionalIPv4
+        blockedJobIPv4 ++ ciHostIPv4 ++ [ devAddress.ipv4 ] ++ address.blockedAdditionalIPv4
       )
     } } goto deny
     add rule inet myparcelle_ci_wsl output meta skuid ${toString uid} oifname != "eth0" goto deny

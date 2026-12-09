@@ -175,8 +175,8 @@ Cloudflare Access token, `~/.config/myparcelle`, the myParcelle env files in
 tokens. Out: tool logins, caches and sessions (the [session
 archive](agent-tools.md) covers sessions), and the hosted-dev Keycloak
 database, whose realm `hosted-dev-identity.mjs` provisions from the myParcelle
-repository. `ci-01` has no state worth a backup: its host key is minted again
-at install, as for any rebuilt machine.
+repository. The CI hosts have no state worth a backup: their host keys are
+minted again at install, as for any rebuilt machine.
 
 The backup credential cannot delete data, and no key on a fleet machine can
 delete the backup. Cellar has no per-key scopes, but it enforces S3 bucket
@@ -358,24 +358,29 @@ each start mints a single-use runner configuration from the same root-only token
 one repository, Administration: write). Until the file exists the runners
 wait and retry.
 
-`ci-01` is the dedicated CI host: a NixOS machine like `dev-01` that serves
-nothing but myParcelle's CI. It listens on SSH alone (no Caddy, no web ports;
+`ci-01` and `ci-02` are the dedicated CI hosts, listed in
+[`fleet/ci-hosts.nix`](../fleet/ci-hosts.nix): two identical NixOS machines
+like `dev-01` (12 vCPUs, 32 GiB) that serve nothing but myParcelle's CI. Each
+listens on SSH alone (no Caddy, no web ports;
 `modules/nixos/public-web-edge.nix` and the edge modules are `dev-01`'s) and
-carries `base`, `security` and `containers`. It has its machine key, runner
-registration token, and a separate osquery enrollment credential. It also
-shares the [operator alerts](#operator-alerts) credential with `dev-01`.
-It does not receive the operator's agent broker, archive, custody, Git
-identity or fleet overlay secrets. It is reached at its public name over SSH.
-[`modules/nixos/myparcelle-ci-ci-01.nix`](../modules/nixos/myparcelle-ci-ci-01.nix)
-declares four ephemeral runners under a local `myparcelle-ci` account with a
-rootless Docker engine. Slots 1–4 all carry `ci-01`, `ci-01-heavy`,
-`ci-01-small`, `ci-shared`, and `ci-01-host`. Slots 1 and 2 also carry
+carries `base`, `security` and `containers`. Each has its own machine key,
+runner registration token, and osquery enrollment credential, and shares the
+[operator alerts](#operator-alerts) credential with `dev-01`.
+Neither receives the operator's agent broker, archive, custody, Git
+identity or fleet overlay secrets. Each is reached at its public name over SSH.
+Both import [`modules/nixos/myparcelle-ci-host.nix`](../modules/nixos/myparcelle-ci-host.nix),
+which declares four ephemeral runners under a local `myparcelle-ci` account with a
+rootless Docker engine; only the runner names (`ci-01-<slot>-…`,
+`ci-02-<slot>-…`) and journal lines differ. The labels name the pool, not a
+machine: slots 1–4 of both hosts carry `ci-01`, `ci-01-heavy`,
+`ci-01-small`, `ci-shared`, and `ci-01-host`, so every route naming them takes
+either host. Slots 1 and 2 also carry
 `ci-compare`, as does WSL. Slot 4 carries `ci-01-production-image` and has a
 6 GiB engine for the release qualification's image build; engines on slots
 1–3 are capped at 2.5 GiB. These declarations do not establish online capacity
 or the application's merge policy. CPU is shared by cgroup weight under the
 account's 11-core quota, not pinned per slot.
-Every slot's unit sets `restartIfChanged = false`: `atyrode apply ci-01`
+Every slot's unit sets `restartIfChanged = false`: `atyrode apply ci-01` (or `ci-02`)
 updates the unit files without restarting a running job, and each slot mints its new labels, runner image and limits at its
 next one-job restart. Verify the fresh registration and labels in the runner
 list of `tyrode-dev/myParcelle`. An idle slot keeps its old registration until
@@ -494,7 +499,7 @@ See [local convergence](day-to-day.md#converging-a-machine).
 
 ## Endpoint inventory
 
-Stock `osqueryd` runs as a systemd service on `dev-01`, `ci-01`, and `wsl`,
+Stock `osqueryd` runs as a systemd service on `dev-01`, `ci-01`, `ci-02`, and `wsl`,
 as `org.nixos.osqueryd` under launchd on `macbook`, and as the `osqueryd`
 LocalSystem service installed by WinGet on native Windows. The Mac's Homebrew
 cask provides `/opt/osquery/lib/osquery.app/Contents/MacOS/osqueryd` and an
@@ -542,7 +547,7 @@ Enrollment is separate from operator API credentials; see
 
 ## Operator alerts
 
-`dev-01` and `ci-01` each run `operator-alerts.timer` (3 minutes after boot,
+`dev-01` and the CI hosts each run `operator-alerts.timer` (3 minutes after boot,
 then 5 minutes after each run). There is no daemon: the oneshot
 `operator-alerts.service`
 ([`modules/nixos/operator-alerts.nix`](../modules/nixos/operator-alerts.nix),
@@ -601,8 +606,9 @@ It checks:
   body reaches a message or the log. A reason that changes while the check
   keeps failing (including a lost reason) is a changed detail, sent as above,
   and recovery reads, for example, `PortalHub storage recovered`;
-- the other machine: `dev-01` and `ci-01` connect to each other's sshd on
-  `<host>.<domain>:22` and expect the `SSH-` greeting. No login, no credential
+- the other machines: `dev-01` connects to every CI host's sshd and each CI
+  host to `dev-01`'s, on
+  `<host>.<domain>:22`, and expects the `SSH-` greeting. No login, no credential
   and no new listener. A machine that is down is reported by the survivor, and
   while `dev-01` is down nobody probes the public endpoints.
 - on `dev-01` only, an isolation receipt that blocked a WSL CI pool start
@@ -628,9 +634,9 @@ fails leaves the unit failed for that run and logs only the error class and
 HTTP status, never the token or the message body.
 
 The bot token and the operator's Discord user ID are one prompted, shared clan
-var, `operator-alerts/discord.json`, placed root-only (mode 0400) on those two
-machines and handed to the unit as a systemd credential. `ci-01` runs
-pull-request code and is otherwise secret-poor; this token is a deliberate
+var, `operator-alerts/discord.json`, placed root-only (mode 0400) on those
+machines and handed to the unit as a systemd credential. The CI hosts run
+pull-request code and are otherwise secret-poor; this token is a deliberate
 exception. The token lets its holder act as the bot: read the bot's DM
 history with the operator, send the operator fake alerts, edit the bot's profile
 and see the servers and channels it is in. It grants nothing on the operator's

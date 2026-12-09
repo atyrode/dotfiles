@@ -1,4 +1,4 @@
-# Public images shared by ci-01 and the optional WSL merge queue capacity.
+# Public images shared by the CI hosts and the optional WSL merge queue capacity.
 {
   runnerImage = "ghcr.io/tyrode-dev/myparcelle-ci-runner@sha256:64fcb31a1d2cf0dc856ba37db5e9f6dd95f6796d4507600137ccc047e6d7f7d7";
   dindImage = "docker:28.5.2-dind@sha256:2a232a42256f70d78e3cc5d2b5d6b3276710a0de0596c145f627ecfae90282ac";

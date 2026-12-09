@@ -36,8 +36,10 @@ let
     ../modules/shared/clan-machine.nix
     ../modules/shared/fleet-osquery.nix
   ];
-  # ci-01 runs pull-request code and does not carry the operator's Git keys,
-  # agent broker or archive credentials. It is not on the fleet overlay.
+  # The CI hosts (fleet/ci-hosts.nix) run pull-request code and do not carry
+  # the operator's Git keys, agent broker or archive credentials. They are not
+  # on the fleet overlay.
+  ciHosts = import ../fleet/ci-hosts.nix;
   operatorMachineModules = [
     ../modules/shared/git-identity.nix
     ../modules/shared/babel-custody.nix
@@ -244,12 +246,12 @@ let
         ../modules/nixos/operator-alerts.nix
         ../modules/nixos/github-agent-broker.nix
       ]
-      ++ lib.optionals (name == "ci-01") [
-        ../modules/nixos/myparcelle-ci-ci-01.nix
+      ++ lib.optionals (builtins.elem name ciHosts) [
+        ../modules/nixos/myparcelle-ci-host.nix
         ../modules/nixos/operator-alerts.nix
       ]
       ++ fleetMachineModules
-      ++ lib.optionals (name != "ci-01") operatorMachineModules;
+      ++ lib.optionals (!(builtins.elem name ciHosts)) operatorMachineModules;
     };
 
   # Every registered host is a clan machine, one class each; the Darwin
@@ -265,8 +267,8 @@ let
   #
   # The overlay (ADR 0008 "Identity and reachability", #582) is clan's
   # wireguard service, one instance named `fleet`: the workshop is the
-  # controller. The Mac and WSL peer with it from behind NAT; ci-01 stays
-  # off the overlay. Clan generates keys and ULA addresses and writes the
+  # controller. The Mac and WSL peer with it from behind NAT; the CI hosts
+  # stay off the overlay. Clan generates keys and ULA addresses and writes the
   # `<name>.fleet` host mappings. WSL uses this network for its private Tern
   # endpoint, not for deployment.
   overlayInstance = "fleet";
@@ -299,7 +301,7 @@ let
         hosts.${overlayController}.hostname
       }.${(import (../fleet/machines + "/${overlayController}/address.nix")).domain}";
       roles.peer.machines = lib.mapAttrs (_name: _host: { }) (
-        lib.filterAttrs (name: _host: name != overlayController && name != "ci-01") clanHosts
+        lib.filterAttrs (name: _host: name != overlayController && !(builtins.elem name ciHosts)) clanHosts
       );
     };
     machines = lib.mapAttrs (

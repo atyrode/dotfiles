@@ -1438,9 +1438,11 @@ doctor_osquery_surface() {
   else
     unit=osqueryd.service
     [[ "$activation" != nix-darwin ]] || unit=system/org.nixos.osqueryd
-    # ci-01 enrolls with its own credential, not the one the other machines share.
+    # A CI host (fleet/ci-hosts.nix) enrolls with its own credential, not the one the other machines share.
     secret_path=/run/secrets/vars/fleet-osquery/enroll-secret
-    [[ "$(resolve_host)" != ci-01 ]] || secret_path=/run/secrets/vars/fleet-osquery-ci-01/enroll-secret
+    case "$(resolve_host)" in
+      ci-01 | ci-02) secret_path="/run/secrets/vars/fleet-osquery-$(resolve_host)/enroll-secret" ;;
+    esac
     daemon="$(osquery_daemon_state "$activation")"
     secret="$(osquery_enrollment_secret_state "$(machine_key_system_root)$secret_path")"
     case "$daemon" in

@@ -169,7 +169,8 @@ ssh -F /dev/null -6 -T -i ~/.ssh/atyrode-wsl-ci-toggle -o IdentitiesOnly=yes \
   -o KexAlgorithms=curve25519-sha256 wsl-ci-toggle@wsl.fleet status
 ```
 
-Replace `status` with exactly `on` or `off` when authorized. There is no shell,
+Replace `status` with exactly `on`, `off`, `auto-on` or `idle-off` when
+authorized (the last two are the dev-01 controller's own; see below). There is no shell,
 PTY, forwarding, or remote attestation verb. The command and any refusal are
 logged under `ci-burst-remote` in the WSL journal. SSH runs that helper directly
 from the system closure; it is not installed on the operator's PATH.
@@ -258,11 +259,35 @@ therefore place the run's commit on `main` (a comparison with `main` reads
 `ahead` or `identical`), and the workflow file at that commit must itself pass
 the same test for the run's event. Pull requests, on-request dispatches and every other branch never
 wake it; anything the controller cannot verify does not wake it either.
-After twenty observed idle minutes the controller stops the pool, at least
+After twenty observed idle minutes the controller sends `idle-off`, at least
 15 minutes after the previous toggle, never while an eligible `release-check`
 run created in the last three hours is queued or in progress (the journal line
-prints `release-active=`).
-When such a job has waited five minutes with no PC runner online (the PC
+prints `release-active=`). Who started the pool is the PC's record, saved with
+the pool's state under the hold lock: `on` (the console, even on a pool already
+on) records manual; the controller's `auto-on` records automatic, and only for
+a pool that was off; a resume or a restore keeps the record. `idle-off` stops
+an automatic pool and answers `WSL burst on: kept, started by the operator` for
+a manual one, in the same locked step as the cut, so an `on` saved while it
+waited wins. The controller then stops asking until the pool goes off (the
+journal line prints `mode=manual`, `mode=auto` or `mode=-` for not yet known).
+A pool that stays on with fewer slots active than configured for twelve
+minutes (six ticks; slots re-registering between jobs last at most five) gets
+`auto-on` again, which starts the missing slots and leaves running ones and the
+record alone.
+
+Each change the operator should know of is one direct message through
+admin.tyrode.dev (`notify.pc-ci-state`): started by the controller (and why),
+started at the console, stopped for idleness, stopped on the PC (with a hold,
+or without one: console `off`, the Windows disk or network guard, WSL
+stopping; dev-01 cannot tell these apart and says so), unreachable for two
+ticks while on and reachable again, slots restarted, a start refused (in fixed
+words: stale attestation, hold, apply in progress, disk; never the PC's text).
+The signing key is `~/.config/atyrode/pc-ci-notify.env` (`notify:plug --key-id
+pc-ci --target file:…`), named only by the unit (`PC_CI_NOTIFY_FILE`): a run by
+hand or a test prints its notices and sends nothing. When a send fails, the
+messages wait in `notify.json` in the state directory (the 20 newest) and the
+decision is unchanged.
+When work the PC can take has waited five minutes with no PC runner online (the PC
 unreachable, a start that failed, a lost registration), the controller logs
 one `PC wait outage: …` line and keeps `pending.json` in its state
 directory until the work is taken. operator-alerts turns it into one direct

@@ -70,15 +70,23 @@ def release_check_runs(listed):
     return every, recent
 
 
+# The pool ON with fewer slots active than configured, on this many ticks in a row (12 min), is a stall, not slots
+# re-registering between jobs (those last 3 to 5 ticks at most, 5 to 9 December): `on` starts the missing slots (the
+# PC finishes an incomplete start and leaves running slots alone). 5 December: 0 of 3 slots for five hours after the PC
+# woke, until the operator ran off and on by hand.
+SHORT_SAMPLES = 6
+
+
 def decide(previous, now, *, pool_on=False, held=False, slots=0, queued=False, pc_online=False,
-           idle=False, reachable=True, observed=True, urgent=False, release_active=False):
+           idle=False, reachable=True, observed=True, urgent=False, release_active=False, sticky=False, configured=0):
     """Return the next observation state and an optional fixed toggle command. `urgent`: the queued job belongs to a
     protected full check of a release, which is never noise: one sighting is enough, not two. `release_active`: such a
-    check, younger than three hours, is queued or running, so the PC is never turned off under it."""
+    check, younger than three hours, is queued or running, so the PC is never turned off under it. `sticky`: the
+    operator turned the pool on, so it is never turned off for idleness."""
     last_flip, outage = previous.get("last_flip"), previous.get("github")
     if not 0 < now - previous.get("last", -MAX_GAP) <= MAX_GAP:
         previous = {}
-    state = {"last": now, "pressure": 0, "idle_since": None, "waiting_since": None, "last_flip": last_flip}
+    state = {"last": now, "pressure": 0, "idle_since": None, "waiting_since": None, "last_flip": last_flip, "short": 0}
     if not observed:
         # Nor was GitHub read: an outage stands until a read ends it.
         if outage:
@@ -87,18 +95,198 @@ def decide(previous, now, *, pool_on=False, held=False, slots=0, queued=False, p
     if queued and not pc_online and not held:
         since = previous.get("waiting_since")
         state["waiting_since"] = now if since is None else since
+    retried = last_flip is None or now - last_flip >= ON_RETRY_SECONDS
     if queued and reachable and not held and (not pool_on or slots == 0):
         state["pressure"] = min(PENDING_SAMPLES, previous.get("pressure", 0) + 1)
-        retried = last_flip is None or now - last_flip >= ON_RETRY_SECONDS
         if retried and state["pressure"] >= (1 if urgent else PENDING_SAMPLES):
+            return state, "on"
+    if pool_on and reachable and not held and slots < configured:
+        state["short"] = min(SHORT_SAMPLES, previous.get("short", 0) + 1)
+        if retried and state["short"] >= SHORT_SAMPLES:
             return state, "on"
     cooled = last_flip is None or now - last_flip >= COOLDOWN_SECONDS
     if pool_on and idle:
         since = previous.get("idle_since")
         state["idle_since"] = now if since is None else since
-        if cooled and not release_active and now - state["idle_since"] >= IDLE_SECONDS:
+        if cooled and not release_active and not sticky and now - state["idle_since"] >= IDLE_SECONDS:
             return state, "off"
     return state, None
+
+
+# What the operator is told when the pool goes on or off, and why. dev-01 sees the PC only through `ci-burst status`:
+# a stop it did not order is named by what it can tell apart (a hold, the PC unreachable), never guessed further.
+# Who started the pool is the PC's record, not dev-01's: `idle-off` answers « kept, started by the operator » for a
+# pool started with `on`, and only that answer makes `mode` manual here (which spares the next idle stops).
+UNREACHABLE_SAMPLES = 2
+MODES = {"manual": "manuel", "auto": "automatique", None: "inconnu"}
+KEPT = "WSL burst on: kept, started by the operator"
+
+
+def event(severity, title, *lines, run=None):
+    """One notice; `run`: the workflow run it is about, linked."""
+    notice = {"severity": severity, "title": title, "lines": list(lines)}
+    if run:
+        notice["link"] = {"label": "Voir le run", "url": f"https://github.com/{REPOSITORY}/actions/runs/{int(run)}"}
+    return notice
+
+
+def auto_started(note, run=None):
+    return event("info", "PC CI allumé (automatique)", note, "S'éteint après 20 min sans travail.", run=run)
+
+
+def idle_stopped(note):
+    return event("info", "PC CI éteint (20 min sans travail)", note)
+
+
+def witness(memory, *, reachable, status, held, active, configured):
+    """The operator-visible change between the last observed pool and this status, and the memory to keep. `memory`
+    holds `seen` (on or off), `mode` (auto, manual or None while on), `lost` (ticks in a row without WSL), and
+    `starting` or `stopping` while a command of this unit has no known outcome (its answer was lost): this tick tells
+    how it ended, once. The first observation after this unit is installed tells nothing new and is not announced."""
+    seen, mode, lost = memory.get("seen"), memory.get("mode"), memory.get("lost", 0)
+    events = []
+    if not reachable:
+        lost += 1
+        if seen == "on" and lost == UNREACHABLE_SAMPLES:
+            events.append(event("warning", "PC CI injoignable",
+                                "Pool allumé, mais WSL ne répond plus depuis 4 min : PC en veille, WSL arrêté ou réseau.",
+                                "Il reprend seul au réveil de Windows."))
+        return {**memory, "lost": lost}, events
+    back = seen == "on" and lost >= UNREACHABLE_SAMPLES
+    memory = {**memory, "lost": 0}
+    if status == "draining":
+        return memory, events
+    state = "on" if status == "on" else "off"
+    if state == "on" and seen != "on":
+        if memory.get("starting"):
+            mode = "auto"
+            events.append(auto_started("Démarrage confirmé au passage suivant (réponse du PC perdue)."))
+        else:
+            mode = None
+            if seen is not None:
+                events.append(event("info", "PC CI allumé (console)",
+                                    f"{active} emplacements sur {configured}. Reste allumé jusqu'à ce que vous l'éteigniez."))
+    elif state == "off" and memory.get("starting"):
+        events.append(event("warning", "PC CI : démarrage sans effet",
+                            "dev-01 a demandé un démarrage, le PC n'a pas répondu et le pool est éteint."))
+    elif state == "on" and back:
+        events.append(event("info", "PC CI de nouveau joignable", f"Toujours allumé, {active} emplacements sur {configured}."))
+    elif state == "off" and seen == "on":
+        if memory.get("stopping"):
+            events.append(idle_stopped("Arrêt confirmé au passage suivant (réponse du PC perdue)."))
+        else:
+            events.append(event(
+                "warning", "PC CI arrêté sur le PC",
+                "Hold posé à la console (ou mise à jour du PC) : pas de démarrage automatique avant sudo ci-burst release."
+                if held else
+                "Hors de dev-01 : ci-burst off à la console, garde disque ou réseau de Windows, ou arrêt de WSL.",
+            ))
+    elif state == "off" and back:
+        events.append(event("info", "PC CI de nouveau joignable", "Le pool est éteint."))
+    return {**memory, "seen": state, "mode": mode if state == "on" else None, "starting": False, "stopping": False}, events
+
+
+# A refused command, in words from this list only: the PC's own message never reaches Discord.
+REFUSALS = (
+    (re.compile(r"isolation verification|isolation verifier|receipt"),
+     "attestation du PC périmée : sudo ci-burst attest au PC"),
+    (re.compile(r"operator hold"), "hold posé à la console : sudo ci-burst release au PC"),
+    (re.compile(r"apply is in progress|interrupted drain"), "mise à jour ou arrêt du PC en cours"),
+    (re.compile(r"disk|headroom|reserve"), "espace disque insuffisant sur le PC"),
+    (re.compile(r"minting token"), "jeton d'enregistrement absent sur le PC"),
+)
+
+
+def refusal(error):
+    """The words for a command the PC answered with a refusal. A command without an answer is not a refusal."""
+    text = error.stderr if isinstance(error.stderr, str) else (error.stderr or b"").decode("utf-8", "replace")
+    for pattern, words in REFUSALS:
+        if pattern.search(text):
+            return words
+    return "refus sans cause reconnue : sudo ci-burst status au PC"
+
+
+# The transport is a parameter of `main`: only the unit's own run (`__main__`, with `PC_CI_NOTIFY_FILE` set by the unit)
+# builds the signed sender. Without one, as in a test or a run by hand, notices are printed and never sent nor queued.
+NOTIFY_KEEP = 20
+NOTIFY_KEY_ID = re.compile(r"[a-z0-9-]{1,32}")
+
+
+def notify_credential(path):
+    """The ingest URL, key id and private key, checked before anything is signed with them."""
+    values = {}
+    for line in Path(path).read_text().splitlines():
+        name, _, value = line.partition("=")
+        values[name.strip()] = value.strip()
+    url, key_id = values["TYRODE_NOTIFY_URL"], values["TYRODE_NOTIFY_KEY_ID"]
+    if not re.fullmatch(r"https://[a-z0-9.-]+/api/notify/ingest", url) or not NOTIFY_KEY_ID.fullmatch(key_id):
+        raise ValueError("notify credential: unexpected URL or key id")
+    return url, key_id, values["TYRODE_NOTIFY_PRIVATE_KEY"]
+
+
+def signed_sender(credential):
+    """The production transport: `send(events, last_stamp)` posts one signed batch and returns the timestamp used."""
+    return lambda events, last_stamp: post_events(credential, events, last_stamp)
+
+
+def post_events(credential, events, last_stamp):
+    """Send `events` (socle.ingest/v1, one signed batch) and return the timestamp used. Raises on any failure: the
+    caller keeps them for the next tick."""
+    from cryptography.hazmat.primitives.serialization import load_der_private_key
+    import urllib.request
+    url, key_id, private = notify_credential(credential)
+    body = json.dumps({"schema": 1, "messages": [
+        {"kind": "notify.pc-ci-state", "dedupeKey": item["id"], "class": "immediate", "severity": item["severity"],
+         "title": item["title"], "lines": item["lines"][:3], **({"link": item["link"]} if "link" in item else {})}
+        for item in events
+    ]}, ensure_ascii=False).encode()
+    # Strictly increasing per key: a retry with the same second is a replay to the server.
+    stamp = max(int(time.time()), last_stamp + 1)
+    signature = load_der_private_key(base64.b64decode(private), None).sign(
+        f"socle.ingest/v1\n{url}\n{key_id}\n{stamp}\n".encode() + body)
+    request = urllib.request.Request(url, data=body, method="POST", headers={
+        "content-type": "application/json", "content-length": str(len(body)), "x-socle-key": key_id,
+        "x-socle-timestamp": str(stamp), "x-socle-signature": base64.b64encode(signature).decode(),
+    })
+    with urllib.request.urlopen(request, timeout=15):
+        pass
+    return stamp
+
+
+def deliver(directory, new, send):
+    """Queue `new` events in `notify.json` and send whatever is queued through `send` (None: print only). A failed send
+    keeps the newest NOTIFY_KEEP for the next tick. Nothing here raises: a notification never changes a decision or
+    the unit's result."""
+    for item in new:
+        print(f"event: {item['title']}: {' / '.join(item['lines'])}", flush=True)
+    if send is None:
+        return
+    path = directory / "notify.json"
+    try:
+        try:
+            queued = json.loads(path.read_text())
+        except FileNotFoundError:
+            queued = {"pending": [], "stamp": 0}
+        queued["pending"] = (queued["pending"] + [{**item, "id": f"pc-ci-{time.time_ns()}-{n}"}
+                                                  for n, item in enumerate(new)])[-NOTIFY_KEEP:]
+        if queued["pending"]:
+            try:
+                queued["stamp"] = send(queued["pending"], queued.get("stamp", 0))
+                queued["pending"] = []
+            except (OSError, KeyError, ValueError, TypeError, ImportError) as error:
+                # The type and an HTTP status only: never the server's text, nor anything of the credential.
+                code = getattr(error, "code", None)
+                refused = isinstance(code, int) and 400 <= code < 500 and code not in (408, 409, 429)
+                if refused:
+                    # Refused as it stands (malformed, unknown key): sending it again cannot pass.
+                    queued["pending"] = []
+                print(f"notify: {'refused, dropped' if refused else 'not sent, kept for the next tick'} "
+                      f"({type(error).__name__}{f' {code}' if code else ''})", file=sys.stderr, flush=True)
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(queued, ensure_ascii=False))
+        temporary.replace(path)
+    except (OSError, KeyError, ValueError, TypeError, AttributeError) as error:
+        print(f"notify: queue unusable, these messages are lost ({type(error).__name__})", file=sys.stderr, flush=True)
 
 
 def occupancy(document, slots):
@@ -453,7 +641,7 @@ SAMPLE_RUNS = 5
 
 
 def ssh_command(verb, *, diagnostics=False):
-    if verb not in {"on", "off", "status"}:
+    if verb not in {"auto-on", "idle-off", "status"}:
         raise ValueError("unexpected WSL toggle verb")
     identity = Path.home() / ".ssh/atyrode-wsl-ci-toggle"
     options = ("-v",) if diagnostics and verb == "status" else ()
@@ -490,19 +678,69 @@ def ssh(verb, *, deadline=25):
     return capture(*ssh_command(verb, diagnostics=True), deadline=deadline, env={**os.environ, "LC_ALL": "C"})
 
 
+# What the operator was last told about the pool (`witness`), in wall-clock terms: kept through a reboot and through
+# every save of the tick's observations.
+memory = {}
+# `starting`/`stopping`: a command whose answer was lost, told by the next tick; `healing`: the operator was told of this
+# shortage of slots already.
+MEMORY = ("seen", "mode", "lost", "refused", "starting", "stopping", "healing")
+
+
 def save(path, boot, state):
     temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps({**state, "boot": boot}))
+    temporary.write_text(json.dumps({**state, **memory, "boot": boot}))
     temporary.replace(path)
 
 
-def main():
+def toggle(action, news, *, urgent, sampled, idle_for):
+    """Run `action` (decide's on or off) on the PC as this unit's own `auto-on` or `idle-off`, and record what the
+    operator is told. A failure is re-raised for the unit; a lost answer leaves `starting` or `stopping` for `witness`."""
+    try:
+        output = ssh("auto-on" if action == "on" else "idle-off", deadline=900)
+    except subprocess.CalledProcessError as error:
+        if error.returncode == 255:
+            # OpenSSH's own failure (the connection, not the PC): the outcome is unknown, like a timeout; the next
+            # tick tells how it ended.
+            raise
+        # The PC answered: the command did not happen, and the next tick has nothing left to tell of it.
+        memory.update(starting=False, stopping=False)
+        if action == "on":
+            reason = refusal(error)
+            if memory.get("refused") != reason:
+                memory["refused"] = reason
+                news.append(event("warning", "PC CI : démarrage refusé", f"{reason}.", run=sampled))
+        raise
+    print(output, flush=True)
+    memory.update(starting=False, stopping=False)
+    if action == "off" and output == KEPT:
+        # The PC's record: the operator started it. No message, he knows; no more idle stops while it stays on.
+        memory["mode"] = "manual"
+    elif action == "off":
+        news.append(idle_stopped(f"Aucun travail pour le PC depuis {idle_for // 60} min (mode automatique)."))
+        memory.update(seen="off", mode=None)
+    elif memory.get("seen") == "on":
+        # One notice per shortage: the retries every 12 min while the slots stay missing say nothing new.
+        if not memory.get("healing"):
+            news.append(event("info", "PC CI : emplacements manquants",
+                              f"Moins d'emplacements actifs que prévu depuis {2 * SHORT_SAMPLES} min : "
+                              "dev-01 a demandé au PC de relancer ceux qui manquent."))
+        memory["healing"] = True
+    else:
+        news.append(auto_started("Une qualification de release l'attend." if urgent else "Du travail de main l'attend.",
+                                 run=sampled))
+        memory.update(seen="on", mode="auto", refused=None)
+
+
+def main(send=None):
     path = Path(os.environ["STATE_DIRECTORY"]) / "decision.json"
     responses = path.with_name("responses.json")
     boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     now = time.monotonic()
+    memory.clear()
+    news = []
     try:
         previous = json.loads(path.read_text())
+        memory.update({key: previous[key] for key in MEMORY if key in previous})
         if previous.get("boot") != boot:
             # Monotonic times do not survive a reboot; a GitHub outage is in wall-clock time and does.
             kept = {"last_flip": now} if previous.get("last_flip") is not None else {}
@@ -513,6 +751,13 @@ def main():
         print(f"decision=wait; state unreadable: {error}", file=sys.stderr)
         save(path, boot, {"last_flip": now})
         return 1
+    try:
+        return observe(path, responses, boot, now, previous, news)
+    finally:
+        deliver(path.parent, news, send)
+
+
+def observe(path, responses, boot, now, previous, news):
     seen.clear()
     etags.clear()
     try:
@@ -539,6 +784,16 @@ def main():
                 raise ValueError("WSL pool exceeds the three-slot authorization")
         else:
             pool_on, active, held, configured = False, 0, False, 0
+        kept, events = witness(memory, reachable=reachable, status=match[1] if reachable else None, held=held,
+                               active=active, configured=configured)
+        memory.clear()
+        memory.update(kept)
+        news.extend(events)
+        if memory.get("seen") == "on":
+            memory["refused"] = None
+        if reachable and (not pool_on or active >= configured):
+            # The shortage is over (or the pool is off): the next one is told again.
+            memory.pop("healing", None)
         if not (path.parent / "armed").is_file():
             print(f"{status}; decision=status-only (waiting for operator attestation)", flush=True)
             save(path, boot, decide(previous, now, observed=False)[0])
@@ -570,20 +825,24 @@ def main():
                     break
         now = time.monotonic()
         state, action = decide(previous, now, pool_on=pool_on, held=held, slots=active, queued=queued,
-                               pc_online=pc_online > 0, idle=idle, reachable=reachable, urgent=urgent, release_active=release_active)
+                               pc_online=pc_online > 0, idle=idle, reachable=reachable, urgent=urgent, release_active=release_active,
+                               sticky=memory.get("mode") == "manual", configured=configured)
         idle_for = 0 if state["idle_since"] is None else int(now - state["idle_since"])
         print(f"{status}; pc-online={pc_online}; sampled-run={sampled or '-'}; queued-shared={queued}; "
-              f"pressure-samples={state['pressure']}; idle-seconds={idle_for}; release-active={release_active}; decision={action or 'wait'}", flush=True)
+              f"pressure-samples={state['pressure']}; idle-seconds={idle_for}; release-active={release_active}; decision={action or 'wait'}; "
+              f"mode={memory.get('mode') or '-'}", flush=True)
         ongoing = previous.get("outage", False)
         if action:
             # A disconnected command may still finish on WSL. Commit the
             # cooldown before issuing it so an ambiguous result cannot flap.
             previous = {**state, "last_flip": now, "sampled_run": sampled, "outage": ongoing}
+            # Saved with the cooldown: if the answer is lost, the next tick still tells whose change it was.
+            memory["starting" if action == "on" else "stopping"] = True
             save(path, boot, previous)
             if not (path.parent / "armed").is_file():
                 print("decision=status-only (disarmed before toggle)", flush=True)
                 return 0
-            print(ssh(action, deadline=900), flush=True)
+            toggle(action, news, urgent=urgent, sampled=sampled, idle_for=idle_for)
             # The wait for a PC runner goes on until one is online, whatever was started.
             state = {**decide(previous, time.monotonic(), observed=False)[0], "waiting_since": state["waiting_since"]}
         pending = path.with_name("pending.json")
@@ -635,4 +894,5 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--status"]:
         # Operator alerts consume both streams, with their own timeout.
         os.execvp("ssh", ssh_command("status"))
-    sys.exit(main())
+    credential = os.environ.get("PC_CI_NOTIFY_FILE")
+    sys.exit(main(send=signed_sender(credential) if credential else None))

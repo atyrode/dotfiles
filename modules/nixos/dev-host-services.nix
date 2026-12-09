@@ -24,7 +24,10 @@ let
       pkgs.gh
       pkgs.git
       pkgs.openssh
-      (pkgs.python3.withPackages (p: [ p.pyyaml ]))
+      (pkgs.python3.withPackages (p: [
+        p.pyyaml
+        p.cryptography
+      ]))
     ];
     text = ''
       exec python3 ${./myparcelle-ci-wsl-autoscale.py}
@@ -42,6 +45,9 @@ in
         Environment = [
           "GH_PROMPT_DISABLED=1"
           "GH_NO_UPDATE_NOTIFIER=1"
+          # The PC CI notices' signing key (notify:plug --key-id pc-ci): named here only, so a test or a run by hand
+          # never sends one.
+          "PC_CI_NOTIFY_FILE=%h/.config/atyrode/pc-ci-notify.env"
         ];
         StateDirectory = "myparcelle-wsl-autoscale";
         StateDirectoryMode = "0700";

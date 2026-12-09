@@ -126,6 +126,15 @@ pkgs.runCommand "check-git-hooks"
       echo "an agent commit without the trailer must be refused" >&2
       exit 1
     fi
+    # Crediting someone else is no exemption, whatever the session claims.
+    env GIT_AUTHOR_NAME="$bot" GIT_COMMITTER_NAME="$bot" GIT_AUTHOR_EMAIL="$botmail" GIT_COMMITTER_EMAIL="$botmail" \
+      ATYRODE_GIT_COAUTHOR='Someone Else <1+else@users.noreply.github.com>' git commit -q --allow-empty -m other-credit
+    for claim in "$coauthor" 'Someone Else <1+else@users.noreply.github.com>'; do
+      if ATYRODE_GIT_COAUTHOR="$claim" push "$(git rev-parse HEAD)" 2>/dev/null; then
+        echo "a bot commit crediting another identity must be refused" >&2
+        exit 1
+      fi
+    done
     git checkout -q --orphan human-only
     git -c user.name='Alex TYRODE' -c user.email=alex@tyrode.dev commit -q --allow-empty -m unsigned
     if ATYRODE_GIT_COAUTHOR="$coauthor" push "$(git rev-parse HEAD)" 2>/dev/null; then

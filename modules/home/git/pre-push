@@ -34,8 +34,11 @@ expected_email="alex@tyrode.dev"
 # the squash merge on main. Only there, and only for commits that are exactly
 # the bot's and credit the operator, the signature is not required. The
 # operator's own commits, in any session, still need his signature.
+# A convention, not an isolation boundary: agent and operator shells share his
+# Unix user, and the environment and Git metadata are self-asserted.
 agent_name="tyrode-dev-agents[bot]"
 agent_email="366742266+tyrode-dev-agents[bot]@users.noreply.github.com"
+operator_credit="Alex Tyrode <20166883+atyrode@users.noreply.github.com>"
 failed=0
 
 while read -r local_ref local_oid remote_ref remote_oid; do
@@ -62,10 +65,10 @@ while read -r local_ref local_oid remote_ref remote_oid; do
     committer_name=$(git show -s --format=%cn "$commit")
     committer_email=$(git show -s --format=%ce "$commit")
 
-    if [[ -n ${ATYRODE_GIT_COAUTHOR:-} && "$author_name" == "$agent_name" && "$author_email" == "$agent_email" &&
+    if [[ ${ATYRODE_GIT_COAUTHOR:-} == "$operator_credit" && "$author_name" == "$agent_name" && "$author_email" == "$agent_email" &&
           "$committer_name" == "$agent_name" && "$committer_email" == "$agent_email" ]]; then
-      if ! git show -s --format=%B "$commit" | git interpret-trailers --parse | grep -qxF "Co-authored-by: $ATYRODE_GIT_COAUTHOR"; then
-        printf >&2 'Rejected GitHub push: agent commit %s does not credit %s.\n' "$commit" "$ATYRODE_GIT_COAUTHOR"
+      if ! git show -s --format=%B "$commit" | git interpret-trailers --parse | grep -qxF "Co-authored-by: $operator_credit"; then
+        printf >&2 'Rejected GitHub push: agent commit %s does not credit %s.\n' "$commit" "$operator_credit"
         failed=1
       fi
       continue

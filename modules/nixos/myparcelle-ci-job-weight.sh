@@ -4,11 +4,13 @@
 # sent it ("Job message:", then the message as indented JSON, one line per
 # entry, closed by a bare "}") among its first lines, before any step of the
 # job runs. Only that first record counts: a step can write to the container's
-# output later, never before. The header must come within the Worker's first
-# 100 lines and 60 seconds, and the message must close within 60 seconds of
-# the Worker's start and 8 MiB; at most 16 MiB of log is read in all. Past any
-# bound, or if the runner ends without a job, nothing is printed and the
-# default weight stays. Prints `<weight> <class>`.
+# output later, never before. Usage: myparcelle-ci-job-weight [SECONDS]
+# (default 60). The runner may wait hours for its job, so the clock starts at
+# the Worker's first line: from there the header must come within the Worker's
+# first 100 lines, and the message must close within SECONDS and 8 MiB; at
+# most 1 MiB is read before the Worker and 16 MiB after it. Past any
+# without a job, nothing is printed (or `100 unread`) and the default weight
+# stays. Prints `<weight> <class>`.
 #
 #   full-check  200  the release's full check, exactly: check.yml dispatched on
 #                    release-check/<its own commit> or hotfix/<version>, with no
@@ -24,20 +26,32 @@
 # under contention, never a cap: a wrong class costs speed, not correctness.
 set -euo pipefail
 
-message=$(head -c 16777216 | gawk '
-  !/^\[WORKER / { next }
-  !started { started = systime() }
-  systime() - started > 60 { if (on) print "unclosed"; exit }
-  !on && /^\[WORKER [^]]* INFO Worker\] Job message:$/ { on = 1; next }
-  !on { if (++worker >= 100) exit; next }
-  /^\[WORKER [^]]* INFO Worker\] / {
-    sub(/^\[WORKER [^]]* INFO Worker\] /, "")
-    bytes += length($0) + 1
-    if (bytes > 8388608) { print "unclosed"; exit }
-    print
-    if ($0 == "}") exit
-  }
-') || true # the reader stops early on purpose: `head` may die of SIGPIPE
+deadline=${1:-60}
+
+message=$({
+  # Before the Worker: only the idle Listener's few lines, until a job comes
+  # or the container ends.
+  line='' seen=0
+  while IFS= read -r line && [[ $line != '[WORKER '* ]]; do
+    seen=$((seen + ${#line} + 1))
+    ((seen <= 1048576)) || exit 0
+  done
+  [[ $line == '[WORKER '* ]] || exit 0
+  # From the Worker's first line, every reader is under the deadline.
+  { printf '%s\n' "$line" && timeout "$deadline" head -c 16777216 2>/dev/null; } | gawk '
+    !/^\[WORKER / { next }
+    !on && /^\[WORKER [^]]* INFO Worker\] Job message:$/ { on = 1; next }
+    !on { if (++worker >= 100) exit; next }
+    /^\[WORKER [^]]* INFO Worker\] / {
+      sub(/^\[WORKER [^]]* INFO Worker\] /, "")
+      bytes += length($0) + 1
+      if (bytes > 8388608) exit
+      print
+      if ($0 == "}") { closed = 1; exit }
+    }
+    END { if (on && !closed) print "unclosed" }
+  '
+}) || true # the readers stop early on purpose; the writers may die of SIGPIPE
 [[ -n $message ]] || exit 0
 
 jq -r '

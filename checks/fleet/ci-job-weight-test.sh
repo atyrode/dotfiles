@@ -39,7 +39,7 @@ log() {
 
 expect() {
   local want=$1 got
-  got=$(bash "$classify")
+  got=$(bash "$classify" "${deadline:-60}")
   if [[ $got != "$want" ]]; then
     printf 'FAIL %s: want %q, got %q\n' "$2" "$want" "$got" >&2
     failures=$((failures + 1))
@@ -91,6 +91,24 @@ expect '' 'header after the Worker started' < <(
 expect '' 'no job' <<<'[RUNNER 2026-12-09 22:35:17Z INFO Runner] Listening for jobs'
 expect '100 unread' 'unreadable message' < <(printf '%s\n' '[WORKER 2026-12-09 22:35:20Z INFO Worker] Job message:' \
   '[WORKER 2026-12-09 22:35:20Z INFO Worker]  {"fileTable": [' '[WORKER 2026-12-09 22:35:20Z INFO Worker] }')
+# A stream that falls silent mid-message, or before the header, stops at the
+# deadline (1 s here), whatever the writer does next.
+silent() {
+  local start=$SECONDS
+  deadline=1 expect "$1" "$2"
+  ((SECONDS - start <= 5)) || {
+    printf 'FAIL %s: still reading after %d s\n' "$2" "$((SECONDS - start))" >&2
+    failures=$((failures + 1))
+  }
+}
+silent '100 unread' 'silent mid-message' < <(
+  printf '%s\n' '[WORKER 2026-12-09 22:35:20Z INFO Worker] Job message:' '[WORKER 2026-12-09 22:35:20Z INFO Worker]  {'
+  exec sleep 30
+)
+silent '' 'silent before the header' < <(
+  printf '%s\n' '[WORKER 2026-12-09 22:35:20Z INFO Worker] Version: 2.338.2'
+  exec sleep 30
+)
 expect '100 unread' 'message that never closes' < <(printf '%s\n' '[WORKER 2026-12-09 22:35:20Z INFO Worker] Job message:' \
   '[WORKER 2026-12-09 22:35:20Z INFO Worker]  {')
 expect '100 unread' 'message over 8 MiB' < <(

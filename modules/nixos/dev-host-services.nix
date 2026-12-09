@@ -45,9 +45,11 @@ in
         Environment = [
           "GH_PROMPT_DISABLED=1"
           "GH_NO_UPDATE_NOTIFIER=1"
-          # The PC CI notices' signing key (notify:plug --key-id pc-ci): named here only, so a test or a run by hand
-          # never sends one.
-          "PC_CI_NOTIFY_FILE=%h/.config/atyrode/pc-ci-notify.env"
+          # The PC CI section's two keys (admin pages/pc-ci, notify:plug --admin-variable): the reporter of pool
+          # states and the claimer of the operator's button requests. Named here only, so a test or a run by hand
+          # never reports nor claims.
+          "PC_CI_EVENT_FILE=%h/.config/atyrode/pc-ci-event.env"
+          "PC_CI_CLAIM_FILE=%h/.config/atyrode/pc-ci-claim.env"
         ];
         StateDirectory = "myparcelle-wsl-autoscale";
         StateDirectoryMode = "0700";

@@ -26,8 +26,8 @@ fail() {
 # shellcheck disable=SC1090
 source "$hold_lib"
 # shellcheck disable=SC1090
-source <(sed -n '/^control_lock() {/,/^}/p;/^control_unlock() {/,/^}/p;/^hold_lock() {/,/^}/p;/^hold_unlock() {/,/^}/p;/^idle_off() {/,/^}/p' "$control")
-declare -F control_lock control_unlock hold_lock hold_unlock idle_off >/dev/null ||
+source <(sed -n '/^control_lock() {/,/^}/p;/^control_unlock() {/,/^}/p;/^hold_lock() {/,/^}/p;/^hold_unlock() {/,/^}/p;/^cut_seq() {/,/^}/p;/^epoch() {/,/^}/p;/^idle_off() {/,/^}/p' "$control")
+declare -F control_lock control_unlock hold_lock hold_unlock cut_seq epoch idle_off >/dev/null ||
   die 'a function under test was not found in the controller'
 
 # shellcheck disable=SC2034 # Read by the sourced controller functions.

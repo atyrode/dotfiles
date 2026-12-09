@@ -101,42 +101,45 @@ class AutoscalerTest(unittest.TestCase):
         memory, events = witness({}, **on)
         self.assertEqual((memory["mode"], events), (None, []))
         memory, events = witness({"seen": "off"}, **on)
-        self.assertEqual((memory["mode"], [e["title"] for e in events]), (None, ["PC CI allumé (console)"]))
+        self.assertEqual((memory["mode"], [e["cause"] for e in events]), (None, ["console-start"]))
         # This unit's start whose answer was lost is still its own, told late; so is a lost idle stop.
         memory, events = witness({"seen": "off", "starting": True}, **on)
-        self.assertEqual((memory["mode"], memory["starting"], [e["title"] for e in events]),
-                         ("auto", False, ["PC CI allumé (automatique)"]))
-        self.assertEqual([e["title"] for e in witness({"seen": "on", "stopping": True}, **off)[1]],
-                         ["PC CI éteint (20 min sans travail)"])
+        self.assertEqual((memory["mode"], memory["starting"], [e["cause"] for e in events]),
+                         ("auto", False, ["auto-start-confirmed"]))
+        self.assertEqual([e["cause"] for e in witness({"seen": "on", "stopping": True}, **off)[1]],
+                         ["idle-stop-confirmed"])
+        # The button's command whose answer was lost: told as the operator's, his start a manual pool.
+        memory, events = witness({"seen": "off", "pressed": "on"}, **on)
+        self.assertEqual((memory["mode"], memory["pressed"], [e["cause"] for e in events]),
+                         ("manual", None, ["button-start"]))
+        self.assertEqual([e["cause"] for e in witness({"seen": "on", "pressed": "off"}, **off)[1]], ["button-stop"])
         # A start of this unit records itself; seeing it on again is not news.
         self.assertEqual(witness({"seen": "on", "mode": "auto"}, **on),
-                         ({"seen": "on", "mode": "auto", "lost": 0, "starting": False, "stopping": False}, []))
+                         ({"seen": "on", "mode": "auto", "lost": 0, "starting": False, "stopping": False,
+                           "pressed": None}, []))
         memory, events = witness({"seen": "on", "mode": "manual"}, **{**off, "held": True})
-        self.assertEqual((memory["mode"], events[0]["severity"]), (None, "warning"))
-        self.assertIn("sudo ci-burst release", events[0]["lines"][0])
-        self.assertNotIn("release", witness({"seen": "on"}, **off)[1][0]["lines"][0])
+        self.assertEqual((memory["mode"], [e["cause"] for e in events]), (None, ["stopped-held"]))
+        self.assertEqual([e["cause"] for e in witness({"seen": "on"}, **off)[1]], ["stopped-outside"])
         self.assertEqual(witness({"seen": "off"}, **off)[1], [])
         # Unreachable on two ticks in a row while on is one message, and its end another; a draining pool is no news.
         gone = {**off, "reachable": False, "status": None}
         memory, events = witness({"seen": "on", "mode": "manual"}, **gone)
         self.assertEqual(events, [])
         memory, events = witness(memory, **gone)
-        self.assertEqual([e["title"] for e in events], ["PC CI injoignable"])
+        self.assertEqual([e["cause"] for e in events], ["unreachable"])
         self.assertEqual(witness(memory, **gone)[1], [])
         memory, events = witness(memory, **on)
-        self.assertEqual(([e["title"] for e in events], memory["mode"]), (["PC CI de nouveau joignable"], "manual"))
+        self.assertEqual(([e["cause"] for e in events], memory["mode"]), (["reachable-on"], "manual"))
         self.assertEqual(witness({"seen": "on", "mode": "auto"}, **{**on, "status": "draining"})[1], [])
 
-    def test_a_refusal_is_told_in_fixed_words_never_the_pcs_text(self):
+    def test_a_refusal_is_told_as_a_fixed_cause_never_the_pcs_text(self):
         stale = subprocess.CalledProcessError(1, "ssh", stderr="ci-burst: isolation verification is stale /secret/path")
-        self.assertIn("sudo ci-burst attest", refusal(stale))
-        self.assertNotIn("secret", refusal(stale))
-        self.assertIn("release", refusal(subprocess.CalledProcessError(1, "ssh", stderr="operator hold is set; x")))
+        self.assertEqual(refusal(stale), "attest")
+        self.assertEqual(refusal(subprocess.CalledProcessError(1, "ssh", stderr="operator hold is set; x")), "hold")
         # A command without an answer is not a refusal: the next tick tells how it ended.
         off = {"reachable": True, "status": "off", "held": False, "active": 0, "configured": 0}
-        self.assertEqual([e["title"] for e in witness({"seen": "off", "starting": True}, **off)[1]],
-                         ["PC CI : démarrage sans effet"])
-        self.assertNotIn("token", refusal(subprocess.CalledProcessError(1, "ssh", stderr="ghp_token leaked")))
+        self.assertEqual([e["cause"] for e in witness({"seen": "off", "starting": True}, **off)[1]], ["start-no-effect"])
+        self.assertEqual(refusal(subprocess.CalledProcessError(1, "ssh", stderr="ghp_token leaked")), "other")
 
     def test_error_clears_observations_but_retains_flip_cooldown(self):
         pending = {"queued": True}
@@ -490,7 +493,7 @@ class AutoscalerMainTest(unittest.TestCase):
         self.assertEqual((saved["seen"], saved["mode"]), ("off", None))
         # Not delivered (no network here): kept for the next tick, in words the operator reads.
         [notice] = json.loads(Path(self.state.parent, "notify.json").read_text())["pending"]
-        self.assertEqual(notice["title"], "PC CI éteint (20 min sans travail)")
+        self.assertEqual(notice["cause"], "idle-stop")
         self.assertIn("notify: not sent", self.stderr.getvalue())
 
     def test_without_a_transport_a_notice_is_printed_and_never_queued(self):
@@ -509,7 +512,7 @@ class AutoscalerMainTest(unittest.TestCase):
             "runs?status=queued&per_page=100": empty, "runs?status=in_progress&per_page=100": empty,
         }.__getitem__, "workflow_catalog": lambda _checkout: {}}):
             self.assertEqual(self.main(), 0)
-        self.assertIn("event: PC CI éteint (20 min sans travail)", self.stdout.getvalue())
+        self.assertIn("event: idle-stop (0/3)", self.stdout.getvalue())
         self.assertFalse(Path(self.state.parent, "notify.json").exists())
 
     def test_a_notice_that_cannot_be_queued_never_changes_the_tick(self):
@@ -643,9 +646,9 @@ class AutoscalerMainTest(unittest.TestCase):
                      "runs?status=queued&per_page=100": empty, "runs?status=in_progress&per_page=100": empty}
         sent = []
 
-        def capture(events, stamp):
-            sent.extend(events)
-            return stamp + 1
+        def capture(item, stamp):
+            sent.append(item)
+            return stamp + 1, "1"
         with patch.object(module["time"], "monotonic", return_value=at), patch.dict(self.main.__globals__, {
             "api": responses.__getitem__, "workflow_catalog": lambda _checkout: {},
         }):
@@ -658,11 +661,8 @@ class AutoscalerMainTest(unittest.TestCase):
         for lost in (subprocess.TimeoutExpired("ssh", 900),
                      subprocess.CalledProcessError(255, "ssh", stderr="Connection to wsl.fleet closed by remote host.\n")):
             for after, told in (
-                ("WSL burst on: 3 active slots; operator hold=no; configured slots=3",
-                 ("PC CI allumé (automatique)", "Démarrage confirmé au passage suivant (réponse du PC perdue).")),
-                ("WSL burst off: 0 active slots; operator hold=no; configured slots=3",
-                 ("PC CI : démarrage sans effet",
-                  "dev-01 a demandé un démarrage, le PC n'a pas répondu et le pool est éteint.")),
+                ("WSL burst on: 3 active slots; operator hold=no; configured slots=3", "auto-start-confirmed"),
+                ("WSL burst off: 0 active slots; operator hold=no; configured slots=3", "start-no-effect"),
             ):
                 with self.subTest(lost=type(lost).__name__, after=after):
                     self.state.write_text(json.dumps({"boot": boot, "last": 1080, "last_flip": 120, "pressure": 2,
@@ -690,9 +690,9 @@ class AutoscalerMainTest(unittest.TestCase):
                     }
                     sent = []
 
-                    def capture(events, stamp):
-                        sent.extend(events)
-                        return stamp + 1
+                    def capture(item, stamp):
+                        sent.append(item)
+                        return stamp + 1, "1"
                     with patch.dict(self.main.__globals__, {
                         "api": responses.__getitem__, "workflow_catalog": lambda _checkout: {workflow: {"workflow_dispatch"}}, "trusted": lambda _path, _sha, _event: True,
                     }):
@@ -704,7 +704,7 @@ class AutoscalerMainTest(unittest.TestCase):
                     self.assertEqual(sent, [])
 
                     # The next tick, through main() as the unit runs it: one notice, in true words, then nothing.
-                    self.assertEqual([(e["title"], e["lines"][0]) for e in self.quiet_tick(after, at=1320)], [told])
+                    self.assertEqual([e["cause"] for e in self.quiet_tick(after, at=1320)], [told])
                     self.assertEqual(self.quiet_tick(after, at=1440), [])
 
     def test_an_unanswered_idle_stop_is_told_as_the_idle_stop_it_was(self):
@@ -722,12 +722,12 @@ class AutoscalerMainTest(unittest.TestCase):
             "runners?per_page=100": runners, "runs?status=queued&per_page=100": empty,
             "runs?status=in_progress&per_page=100": empty,
         }.__getitem__, "workflow_catalog": lambda _checkout: {}}):
-            self.assertEqual(self.main(send=lambda events, stamp: self.fail(f"told before the outcome: {events}")), 1)
+            self.assertEqual(self.main(send=lambda item, stamp: self.fail(f"told before the outcome: {item}")), 1)
         self.assertTrue(json.loads(self.state.read_text())["stopping"])
         self.assertEqual(
-            [(e["title"], e["lines"][0]) for e in self.quiet_tick(
+            [e["cause"] for e in self.quiet_tick(
                 "WSL burst off: 0 active slots; operator hold=no; configured slots=3", at=1320)],
-            [("PC CI éteint (20 min sans travail)", "Arrêt confirmé au passage suivant (réponse du PC perdue).")])
+            ["idle-stop-confirmed"])
 
     def test_slots_that_stay_missing_are_told_once_per_shortage(self):
         self.state.write_text(json.dumps({**json.loads(self.state.read_text()), "last": 1080, "last_flip": 0,
@@ -737,17 +737,17 @@ class AutoscalerMainTest(unittest.TestCase):
         retried = {"auto-on": subprocess.CompletedProcess("ssh", 0, stdout=short)}
         titles, starts, at = [], 0, 1200
         for _ in range(45):  # 90 min, one tick every 2 min
-            titles += [e["title"] for e in self.quiet_tick(short, at=at, answers=retried)]
+            titles += [e["cause"] for e in self.quiet_tick(short, at=at, answers=retried)]
             starts += [call.args[0][-1] for call in self.run.call_args_list].count("auto-on")
             at += 120
         self.assertGreater(starts, 1)
-        self.assertEqual(titles, ["PC CI : emplacements manquants"])
+        self.assertEqual(titles, ["slots-missing"])
         # Whole again, then short again: a new shortage, told again.
         self.assertEqual(self.quiet_tick(full, at=at), [])
         for _ in range(7):
             at += 120
-            titles += [e["title"] for e in self.quiet_tick(short, at=at, answers=retried)]
-        self.assertEqual(titles, ["PC CI : emplacements manquants"] * 2)
+            titles += [e["cause"] for e in self.quiet_tick(short, at=at, answers=retried)]
+        self.assertEqual(titles, ["slots-missing"] * 2)
 
     def test_inventory_over_one_page_is_read_whole_and_a_jobless_run_is_skipped(self):
         self.run.side_effect = (
@@ -805,19 +805,18 @@ class AutoscalerMainTest(unittest.TestCase):
                 shown = {**responses, "runs?status=queued&per_page=100": {"total_count": 1, "workflow_runs": [run]}}
                 sent = []
 
-                def capture(events, stamp):
-                    sent.extend(events)
-                    return stamp + 1
+                def capture(item, stamp):
+                    sent.append(item)
+                    return stamp + 1, "1"
                 with patch.dict(self.main.__globals__, {
                     "api": shown.__getitem__, "workflow_catalog": lambda _checkout: {workflow: {"workflow_dispatch", "push"}},
                     "trusted": lambda _path, _sha, _event: True,
                 }):
                     self.assertEqual(self.main(send=capture), 0)
                 self.assertEqual([call.args[0][-1] for call in self.run.call_args_list], verbs)
-                # A start is one notice, linking the run that waits for the PC; no start, no notice.
-                self.assertEqual([(e["title"], e.get("link", {}).get("url")) for e in sent],
-                                 [("PC CI allumé (automatique)", "https://github.com/tyrode-dev/myParcelle/actions/runs/100")]
-                                 if "auto-on" in verbs else [])
+                # A start is one notice, naming the run that waits for the PC; no start, no notice.
+                self.assertEqual([(e["cause"], e["run"]) for e in sent],
+                                 [("auto-start-release", 100)] if "auto-on" in verbs else [])
 
     def test_a_listing_that_moves_between_pages_is_not_complete(self):
         api_all = self.main.__globals__["api_all"]
@@ -845,6 +844,155 @@ class AutoscalerMainTest(unittest.TestCase):
         with patch.dict(self.main.__globals__, {"api": full.__getitem__}):
             with self.assertRaises(ValueError):
                 api_all("runs?per_page=1", "workflow_runs")
+
+
+class ButtonTest(unittest.TestCase):
+    """The operator's button: a request the admin hands over reaches the PC only while it still holds, and the PC is
+    handed the epoch of the state the button was offered for and the deadline, to check again at its transition."""
+    NOW = 1796764410  # 8 December 2026 21:13:30 UTC
+    REQUEST = {"id": "4", "want": "on", "generation": "7", "expiresAt": "2026-12-08T21:18:30.000Z"}
+    # The PC's boot ID and cut count, as `ci-burst epoch` prints them.
+    EPOCH = "0b6f2a1c-3d4e-4f50-8a6b-7c8d9e0f1a2b.12"
+    SENT = f"{EPOCH} 1796764710\n"
+
+    def setUp(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.state = Path(directory, "decision.json")
+        self.state.write_text(json.dumps({"boot": "b", "last": 4900, "seen": "off", "mode": None, "last_flip": 0}))
+        self.queue = Path(directory, "notify.json")
+        self.queue.write_text(json.dumps({"pending": [], "stamp": 3, "generation": "7", "epoch": self.EPOCH, "told": 0}))
+        self.state.with_name("armed").touch()
+        self.enterContext(patch.object(module["time"], "monotonic", return_value=5000))
+        self.enterContext(patch.object(module["time"], "time", return_value=self.NOW))
+        self.enterContext(redirect_stdout(StringIO()))
+
+    def press(self, request, pool="off", answer="Slots started.\nWSL burst on: 3 slots", eligible=True):
+        """One claim: the admin hands `request`, `ssh status` shows `pool` (an exception: raised), and the PC's verb
+        prints `answer` (an exception: raised). The results reported, the PC verbs run (with what they read on
+        standard input), the notices, the claims."""
+        verbs, reported, claims, news = [], [], [], []
+
+        def ssh(verb, deadline=25, stdin=None):
+            verbs.append(verb if stdin is None else (verb, stdin))
+            reply = pool if verb == "status" else answer
+            if isinstance(reply, Exception):
+                raise reply
+            if verb == "status":
+                return f"WSL burst {pool}: {3 if pool == 'on' else 0} active slots; operator hold=no; configured slots=3"
+            return reply
+
+        def claim(route, payload, stamp):
+            (claims if route == "claim" else reported).append(payload)
+            return stamp + 1, {"request": request} if route == "claim" else {"recorded": True}
+        with patch.dict(module["press"].__globals__, {"ssh": ssh}):
+            module["press"](self.state, claim, news, eligible)
+        return ([r["outcome"] for r in reported], verbs, [(e["cause"], e["active"], e["epoch"]) for e in news],
+                claims)
+
+    def test_a_request_that_still_holds_hands_the_pc_its_epoch_and_deadline_once(self):
+        self.assertEqual(self.press(self.REQUEST)[:3], (
+            ["done"], ["status", ("button-on", self.SENT)], [("button-start", 3, self.EPOCH)]))
+        saved = json.loads(self.state.read_text())
+        # The PC records it as the operator's start: no idle stop, and the autoscaler's cooldown starts now.
+        self.assertEqual((saved["seen"], saved["mode"], saved["last_flip"], saved["boot"]), ("on", "manual", 5000, "b"))
+        self.assertNotIn("running", json.loads(self.state.with_name("button.json").read_text()))
+        # A button stop's own cut moves the epoch: the PC's new one goes with the stop it reports.
+        stopped = "0b6f2a1c-3d4e-4f50-8a6b-7c8d9e0f1a2b.13"
+        self.assertEqual(self.press({**self.REQUEST, "want": "off"}, pool="on", answer=f"WSL burst epoch: {stopped}\nStopped")[:3],
+                         (["done"], ["status", ("button-off", self.SENT)], [("button-stop", 0, stopped)]))
+
+    def test_a_request_that_no_longer_holds_is_reported_and_never_run(self):
+        unreachable = subprocess.CalledProcessError(
+            255, "ssh", stderr="ssh: connect to host wsl.fleet port 22: Connection timed out\n")
+        for name, request, pool, outcome, verbs in (
+            ("a newer state was reported", {**self.REQUEST, "generation": "6"}, "off", "superseded", []),
+            ("the pool is already in the wanted state", self.REQUEST, "on", "superseded", ["status"]),
+            ("its absolute expiry passed", {**self.REQUEST, "expiresAt": "2026-12-08T21:13:30.000Z"}, "off",
+             "expired", ["status"]),
+            ("WSL does not answer", self.REQUEST, unreachable, "refused-unreachable", ["status"]),
+        ):
+            with self.subTest(name):
+                self.assertEqual(self.press(request, pool=pool)[:3], ([outcome], verbs, []))
+                self.assertEqual(json.loads(self.state.read_text())["seen"], "off")
+        # The state's epoch was refused with its report: no button for it can act.
+        self.queue.write_text(json.dumps({"pending": [], "stamp": 3, "generation": "7", "epoch": None}))
+        self.assertEqual(self.press(self.REQUEST)[:3], (["superseded"], [], []))
+
+    def test_the_pc_judges_again_at_its_transition(self):
+        # A console stop then start since dev-01's reading (a new epoch), or the deadline passed by the time the PC
+        # holds its lock: the PC refuses, and the request is reported as such.
+        for words, outcome in (("button request is stale", "superseded"), ("button request expired", "expired")):
+            with self.subTest(outcome):
+                refused = subprocess.CalledProcessError(1, "ssh", stderr=f"ci-burst: {words}\n")
+                self.assertEqual(self.press(self.REQUEST, answer=refused)[:3],
+                                 ([outcome], ["status", ("button-on", self.SENT)], []))
+                self.assertEqual(json.loads(self.state.read_text())["seen"], "off")
+
+    def test_nothing_is_claimed_unless_every_report_of_the_tick_went_through(self):
+        self.assertEqual(self.press(self.REQUEST, eligible=False), ([], [], [], []))
+
+    def test_a_unit_disarmed_after_the_claim_hands_the_pc_nothing(self):
+        self.state.with_name("armed").unlink()
+        self.assertEqual(self.press(self.REQUEST)[:3], (["superseded"], ["status"], []))
+
+    def test_a_refusal_is_reported_as_its_cause_and_changes_nothing(self):
+        hold = subprocess.CalledProcessError(1, "ssh", stderr="operator hold is set; run ci-burst release")
+        self.assertEqual(self.press(self.REQUEST, answer=hold)[:3],
+                         (["refused-hold"], ["status", ("button-on", self.SENT)], []))
+        self.assertEqual(json.loads(self.state.read_text())["last_flip"], 0)
+
+    def test_a_command_whose_answer_was_lost_is_unknown_and_never_run_again(self):
+        lost = subprocess.TimeoutExpired("ssh", 900)
+        self.assertEqual(self.press(self.REQUEST, answer=lost)[:3],
+                         (["unknown"], ["status", ("button-on", self.SENT)], []))
+        # The next tick tells how it ended, as the operator's.
+        self.assertEqual(json.loads(self.state.read_text())["pressed"], "on")
+        # A tick that ended while the command ran: the next one reports it unknown and runs nothing for it.
+        self.state.with_name("button.json").write_text(json.dumps({"stamp": 9, "running": "5"}))
+        reported, verbs, news, claims = self.press(None)
+        self.assertEqual((reported, verbs, news, len(claims)), (["unknown"], [], [], 1))
+
+    def test_a_tick_whose_reports_are_not_all_saved_is_not_eligible(self):
+        deliver, event = module["deliver"], module["event"]
+        directory = self.state.parent
+        self.assertTrue(deliver(directory, [event("console-start", 3, 3, epoch="b.14")],
+                                lambda item, stamp: (stamp + 1, "8"), 1))
+        saved = json.loads(self.queue.read_text())
+        self.assertEqual((saved["generation"], saved["epoch"], saved["pending"]), ("8", "b.14", []))
+        self.enterContext(redirect_stderr(StringIO()))
+        self.assertFalse(deliver(directory, [event("idle-stop")], lambda item, stamp: (_ for _ in ()).throw(
+            OSError("offline")), 2))
+
+    def test_a_report_owed_but_never_queued_disables_the_button_until_a_new_one_goes_through(self):
+        deliver, event = module["deliver"], module["event"]
+        directory = self.state.parent
+        self.enterContext(redirect_stderr(StringIO()))
+        posted = []
+
+        def offline(item, stamp):
+            raise OSError("offline")
+
+        def sent(item, stamp):
+            posted.append(item["cause"])
+            return stamp + 1, "9"
+        # Tick 1: `console-start` (told=1) is queued but the admin cannot be reached: it waits in notify.json, whose
+        # generation is still 7.
+        self.assertFalse(deliver(directory, [event("console-start", 3, 3, epoch=self.EPOCH)], offline, 1))
+        # Tick 2: the witness (saved, told=2) owes `slots-missing`, and neither the admin nor the queue can be reached.
+        self.queue.with_suffix(".tmp").mkdir()
+        self.assertFalse(deliver(directory, [event("slots-missing", 2, 3, epoch=self.EPOCH)], offline, 2))
+        self.queue.with_suffix(".tmp").rmdir()
+        self.assertEqual([e["cause"] for e in json.loads(self.queue.read_text())["pending"]], ["console-start"])
+        # Tick 3: nothing new, everything is back. The lost report is seen: the older one still queued is not sent
+        # (it names a state that is gone), and no button may act.
+        self.assertTrue(deliver(directory, [], sent, 2))
+        saved = json.loads(self.queue.read_text())
+        self.assertEqual((posted, saved["generation"], saved["epoch"], saved["told"], saved["pending"]),
+                         ([], None, None, 2, []))
+        self.assertEqual(self.press(self.REQUEST)[:3], (["superseded"], [], []))
+        # The next report observed and sent names the state again.
+        self.assertTrue(deliver(directory, [event("reachable-on", 3, 3, epoch=self.EPOCH)], sent, 3))
+        self.assertEqual((posted, json.loads(self.queue.read_text())["generation"]), (["reachable-on"], "9"))
 
 
 RESET = 1796764410  # 8 December 2026 21:13:30 UTC
@@ -951,7 +1099,7 @@ class GitHubOutageTickTest(unittest.TestCase):
             "boot": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
             "last": 1080, "last_flip": 120, "pressure": 2, "idle_since": None, "sampled_run": 7,
             # The pool as last seen (`witness`): unchanged by these ticks.
-            "seen": "off", "mode": None, "lost": 0, "starting": False, "stopping": False,
+            "seen": "off", "mode": None, "lost": 0, "starting": False, "stopping": False, "pressed": None,
         }
         self.state.write_text(json.dumps(self.burst))
         self.state.with_name("armed").touch()

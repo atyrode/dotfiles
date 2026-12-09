@@ -253,7 +253,12 @@ in
         home.packages = [
           cfg.ompPackage
           pkgs.omp-settings
-        ];
+        ]
+        # The agents' gh (pkgs/omp-configured/agent-gh.bash) holds the quota
+        # policy where this marker is in the user's profile (libexec/atyrode is
+        # linked there), and finds the guard at the root it names: both fixed,
+        # whatever HOME or XDG_* a sandbox sets.
+        ++ lib.optional ghGuardEnabled (pkgs.writeTextDir "libexec/atyrode/gh-guard-root" ghGuardRoot);
 
         # The user's own gh hands omp's agent processes to the guard too, so a
         # session whose PATH predates the agent launcher, or a script resolving

@@ -55,7 +55,7 @@ pkgs.runCommand "check-wsl-ci-attest"
     status=0
     PATH=/nonexistent "$cli" attest --release-hold > error 2>&1 || status=$?
     test "$status" = 64
-    grep -Fx 'ci-burst: unprivileged usage: ci-burst on | off | status' error
+    grep -Fx 'ci-burst: unprivileged usage: ci-burst on | off | status | auto-on | idle-off' error
 
     status=0
     PATH=/nonexistent "$attest" unexpected > error 2>&1 || status=$?
@@ -162,6 +162,8 @@ pkgs.runCommand "check-wsl-ci-attest"
       ${../../modules/nixos/myparcelle-ci-wsl-hold.sh} ${../../modules/nixos/myparcelle-ci-wsl-engine-stop.py} \
       ${../../modules/nixos/myparcelle-ci-wsl-slots.sh} ${../../modules/nixos/myparcelle-ci-wsl-slot-report.sh} \
       ${../../modules/nixos/myparcelle-ci-wsl-report.sh} ${../../modules/nixos/myparcelle-ci-wsl-auto.sh}
+    bash ${./wsl-ci-idle-off-test.sh} ${../../modules/nixos/myparcelle-ci-wsl-control.sh} \
+      ${../../modules/nixos/myparcelle-ci-wsl-hold.sh}
     bash ${./wsl-ci-apply-test.sh} ${../../pkgs/atyrode/lib/apply.sh} ${../../pkgs/atyrode/lib/clean.sh}
 
     # Execute the real core-pattern filter, substituting only its downstream handler.

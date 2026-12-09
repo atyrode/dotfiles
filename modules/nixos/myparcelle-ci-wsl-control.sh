@@ -83,7 +83,8 @@ fingerprint_part() {
 
 fingerprint_tools() {
   sha256sum "$0" "$probe" "$WSL_CI_COUNTS" "$WSL_CI_PROCESSES" "$WSL_CI_SLOTS" "$WSL_CI_AUTO" "$WSL_CI_REPORT" "$WSL_CI_IMAGES" \
-    "$WSL_CI_SKOPEO_POLICY" "$WSL_CI_ATTEST" "$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS"
+    "$WSL_CI_SKOPEO_POLICY" "$WSL_CI_ATTEST" "$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS" \
+    "$WSL_CI_TOGGLE_AUTO_ON" "$WSL_CI_TOGGLE_IDLE_OFF"
 }
 
 fingerprint_units() {
@@ -934,6 +935,12 @@ turn_on() (
   fi
   touch "$activation_inhibit" || fail 'cannot set the WSL apply interlock'
   printf '%s\n' "$count" >"$state/on" || fail 'could not save the slot count'
+  # Who started the pool, read by `idle-off` under the hold lock: `on` (the console, or a remote `on` the operator
+  # asked for) is manual, even on a pool already on; the autoscaler's `auto-on` marks only a pool that was off, so it
+  # never takes over a manual one. A resume or a restore keeps what was there.
+  if [[ $mode == on && ($start_owner == manual || -z $saved) ]]; then
+    printf '%s\n' "$start_owner" >"$state/mode" || fail 'could not save who started the pool'
+  fi
   if [[ $mode != resume ]]; then rm -f -- "$apply_marker"; fi
   hold_unlock
   slot_unlock
@@ -1105,8 +1112,8 @@ github_capacity() {
 
 verify_toggle_authorization() {
   local username got helper command denial dir
-  local -a verbs=(on off status apply-drain apply-abort)
-  local -a helpers=("$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS" "$WSL_CI_TOGGLE_APPLY_DRAIN" "$WSL_CI_TOGGLE_APPLY_ABORT")
+  local -a verbs=(on off status auto-on idle-off apply-drain apply-abort)
+  local -a helpers=("$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS" "$WSL_CI_TOGGLE_AUTO_ON" "$WSL_CI_TOGGLE_IDLE_OFF" "$WSL_CI_TOGGLE_APPLY_DRAIN" "$WSL_CI_TOGGLE_APPLY_ABORT")
   local -a forbidden=(attest attest-auto attest-failed traffic-sample attest-reserve attest-cut attest-images attest-probe attest-finish verify resume run-slot clean-slot check-disk verification-status storage-status warm release)
   for dir in "$runtime" "$store_dir"; do
     if runuser -u "$prefix" -- test -x "$dir"; then fail "CI UID can traverse template parent $dir"; fi
@@ -1760,12 +1767,42 @@ warm_command() {
 # Leftovers of a SIGKILLed fetch (never a live one's): at every control start.
 [[ ${1:-} == status ]] || remove_dead_auth_dirs
 
+# The autoscaler's idle stop: a plain stop, unless the operator started the pool. The whole stop holds the control
+# lock, taken before the hold lock as a start takes them: the check and the cut under the hold lock, then the stop
+# under the same control lock, so no start runs between the check and the stop, and an `on` that saved « manual »
+# before it wins. Unlike `off`, it waits for a start in progress instead of cutting it.
+idle_off() {
+  local cut_failed=
+  control_lock wait
+  hold_lock
+  if mountpoint --quiet "$state" && [[ -f $state/on && -s $state/mode && $(<"$state/mode") == manual ]]; then
+    hold_unlock
+    control_unlock
+    printf '%s\n' 'WSL burst on: kept, started by the operator'
+    return 0
+  fi
+  rm -f -- "$apply_marker" "$runtime/apply-drain"
+  cut_locked || cut_failed=1
+  cancel_start_blocks || :
+  sync "$store_dir"
+  hold_unlock
+  turn_off_locked
+  [[ -z $cut_failed ]] ||
+    fail 'the pool was stopped locally, but its packet cutoff could not be applied; check the nft table and run ci-burst off again'
+}
+
 case ${1:-} in
   status | resume | release | traffic-sample) recut_if_idle ;;
 esac
 
+start_owner=manual
 case ${1:-} in
   on) turn_on ;;
+  auto-on)
+    start_owner=auto
+    turn_on
+    ;;
+  idle-off) idle_off ;;
   off)
     if [[ $# == 2 && $2 == --hold && -t 0 ]]; then
       cut_for_stop hold || cut_failed=1

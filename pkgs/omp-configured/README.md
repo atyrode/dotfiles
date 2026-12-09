@@ -23,9 +23,16 @@ The launcher prepends a `gh` shim to OMP's PATH, not the operator's login
 shell. Every call, whatever the repository (all of them spend the one token's
 hourly quota), goes through myParcelle's quota-guarded launcher,
 `scripts/ci/bin/gh`, from the archived main revision under
-`$XDG_DATA_HOME/atyrode/gh-guard/current` (default
-`~/.local/share/atyrode/gh-guard/current`). Home Manager configures the
-15-minute `atyrode-gh-guard-sync` user timer on dev-01 only. The guard keeps a
+`~/.local/share/atyrode/gh-guard/current`. Home Manager configures the
+15-minute `atyrode-gh-guard-sync` user timer on dev-01 only, and puts a marker
+naming that root in the user's system profile
+(`/etc/profiles/per-user/<user>/libexec/atyrode/gh-guard-root`): the shim
+holds the policy where the marker is, keyed on the process's account, so a
+sandbox that moves `HOME` or `XDG_*` is still guarded. dev-01 builds the shim
+with `ghGuardRequired`, so there a missing marker refuses too, and anywhere a
+marker it cannot see (broken link, unenterable directory) refuses. This is
+quota tooling, not isolation: the guard tree is the user's to write, and a
+process that runs the real `gh` itself is not stopped. The guard keeps a
 floor for merges, releases, production deploys and the WSL autoscaler and caps
 each agent session's reads (myParcelle `docs/workflows/DELIVERY.md` § CI status
 relay). Without a usable launcher or pinned `bun` the shim refuses the call

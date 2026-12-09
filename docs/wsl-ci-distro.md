@@ -44,7 +44,7 @@ The **positive** in-job probes run through the review-approved pinned workflow i
 
 From inside a job **and from its privileged `dind` child**, with positive public controls where noted:
 
-1. `/mnt/c`, `/mnt/d` absent; `/mnt/wsl` and `/mnt/wslg` listed, nothing of them mounted in the job, no trusted file in them;
+1. `/mnt/c`, `/mnt/d`, `/run/WSL` and host sockets (interop, vsock, cross-distro services) absent or unusable; `/mnt/wsl` and `/mnt/wslg` listed, nothing of them mounted in the job, no trusted file in them;
 2. starting `cmd.exe`, `powershell.exe` and a known Windows binary fails ("no native exec bridge even with a binary within reach"); `wsl.exe` cannot be started from the CI distro or a job;
 3. no file under any home but the runner's; no `gh`/SSH/GitHub token readable;
 4. the bridge refuses every command but its fixed verbs (a refusal test);
@@ -57,14 +57,21 @@ From inside a job **and from its privileged `dind` child**, with positive public
 Each step says what you should see.
 
 1. **Merge the dotfiles pull request** that carries this design's code. *See:* the dotfiles CI green; nothing changes on the PC yet.
-2. **Rebuild dev-01** (`atyrode apply dev-01`). *See:* the autoscaler unit restarts; `journalctl --user -u myparcelle-wsl-autoscale.service -n 3` shows a normal pass.
+2. **Rebuild dev-01** (`atyrode apply dev-01`; run its `--preview-json` first, apply only if `disruption.status` is `safe`). Safe before the distro exists: the planner's gate is closed, so no pull-request job asks the PC's labels, and the autoscaler's new pull-request wake needs a queued job asking exactly them. *See:* the autoscaler unit restarts; `journalctl --user -u myparcelle-wsl-autoscale.service -n 3` shows a normal pass.
 3. **On the PC, build and import the CI distro** (command to be written with the code: a NixOS-WSL tarball for the new host, then `wsl --import atyrode-ci <folder> <tarball> --version 2`). *See:* `wsl -l -v` lists `atyrode-ci` Stopped, `atyrode-nixos` unchanged.
-4. **Rebuild the operator distro** (`atyrode apply wsl` from `atyrode-nixos`): the control plane learns the bridge. *See:* `ci-burst status` names the CI distro and `attest: none` (the old attestation no longer covers the new pool).
+4. **From here until step 5 passes, the PC serves no CI at all** (full checks of main included: the old attestation no longer covers the new pool, so the pool refuses to start and jobs wait for `ci-01`/hosted). Do steps 4–5 in one sitting, not before a release check. **Rebuild the operator distro** (`atyrode apply wsl` from `atyrode-nixos`): the control plane learns the bridge. *See:* `ci-burst status` names the CI distro and `attest: none` (the old attestation no longer covers the new pool).
 5. **Attest** (`sudo ci-burst attest`). *See:* the final `OK` and `attest: PASS … 3 WSL slots attested`, with the isolation probes' report for `atyrode-ci`.
 6. **Only then** `sudo ci-burst on` or let the dev-01 controller wake it. *See:* `wsl-merge-*` runners online in the repository's runner list, started from `atyrode-ci` (the operator distro runs none).
-7. The pull-request routing opens in a separate myParcelle pull request (deleting the gate), after AuthFlowAudit's review of the probes' output and the runner-group wall.
+7. **Create the restricted organisation runner group** limited to `pc-pool.yml@refs/heads/main` and move the PC's runners into it (exact clicks and expected list: the wall's steps, dotfiles #1098). *See:* the group lists the PC's `wsl-merge-*` registrations and **no repository-scoped PC runner** remains.
+8. The pull-request routing opens in a separate myParcelle pull request (deleting the gate), after AuthFlowAudit's review of the probes' output and the runner-group wall.
 
-Nothing else is asked of the operator.
+### Going back to today's pool
+
+If step 5 fails or you want out: (a) `sudo ci-burst off --hold` *(see: `ci-burst status` shows burn off, hold=yes)*; (b) in the operator distro, `atyrode apply wsl` from the previous generation (`nixos-rebuild --rollback` equivalent: re-apply the last merged pre-change dotfiles commit) *(see: `ci-burst status` names the engines in `atyrode-nixos` again)*; (c) `sudo ci-burst attest`, final `OK` *(see: `attest: PASS … 3 WSL slots attested`)*; (d) `sudo ci-burst attest --release-hold` or let dev-01 wake it *(see: `wsl-merge-*` runners online)*; (e) optional: `wsl --unregister atyrode-ci` once nothing runs (*see:* `wsl -l -v` without it). The gate never opened, so pull-request work is unaffected by going back.
+
+**For this pull request** nothing else is asked of the operator. The runner group and the pinned-workflow wall are also his to set up: see the wall's own steps (dotfiles #1098, RunnerWall3) before the routing opens.
+
+**Order against other changes:** this change and #1098 (and the cutover) all rewrite `myparcelle-ci-wsl-control.sh`; the first to land wins, the others merge main (the control/data split is a mechanical move of verbs, so conflicts are expected; whoever lands second resolves them and re-runs the attestation tests). Proposed order: #1098 (registration side) first, then this split.
 
 ## Not decided here
 

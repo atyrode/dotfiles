@@ -683,8 +683,9 @@ verify_worker_resources() {
   ((period > 0 && quota == 6 * period)) || fail 'engine effective CPU quota is not 600%'
   [[ ${cgroup%/*} == */"$prefix.slice" ]] || fail 'engine is outside the pool slice'
   read -r quota period <"/sys/fs/cgroup${cgroup%/*}/cpu.max"
-  [[ $quota =~ ^[0-9]+$ && $period =~ ^[0-9]+$ ]] && ((period > 0 && quota == 10 * period)) ||
+  if ! [[ $quota =~ ^[0-9]+$ && $period =~ ^[0-9]+$ ]] || ! ((period > 0 && quota == 10 * period)); then
     fail 'pool slice effective CPU quota is not 1000%'
+  fi
   [[ $(<"/sys/fs/cgroup$cgroup/pids.max") == 4096 ]] ||
     fail 'engine effective task limit is not 4096'
   engine_pid=$(systemctl show -p MainPID --value "$unit")

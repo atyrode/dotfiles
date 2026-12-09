@@ -551,11 +551,38 @@ machines.
 Token rotation follows [the secret owner](secrets.md#declaring-a-secret), not
 an independent agent-tool ceremony.
 
+### Secret guard
+
+The OMP bash tool keeps every expanded word, assignment and sourced file of a
+command in the session file (`details.trace`), and tool output reaches the
+model provider. Home Manager installs two files on every managed machine:
+
+- `~/.omp/agent/extensions/secret-guard.js`
+  ([source](../modules/home/agent-tools/secret-guard.js)) refuses, before it
+  runs, a tool call that would put a secret in argv, the trace or the output:
+  a secret-named variable expanded by the tool's shell or assigned a literal,
+  `source`, `$(cat …)` or a reader on a secret file, `clever env` beyond
+  names, `clever profile`/`curl`, `gh auth token`, `printenv` or a bare `env`,
+  `systemctl cat`/full `show` of `myparcelle-dev`, a credential in `curl`
+  arguments, or a credential literal. The refusal names the safe form: only a
+  child process reads the secret, from its file or stdin. After a call it
+  masks credential shapes in the result and drops a bash trace that still
+  binds or carries one, so the session file keeps neither. OMP's extension
+  tool wrapper applies a `tool_result` patch to the result it returns, before
+  the result is saved or sent, and only when the patch carries `content`;
+  the guard always includes it.
+- `~/.omp/agent/secrets.yml` ([source](../modules/home/agent-tools/secrets.yml))
+  adds the shapes OMP's provider-side masking does not know (PostHog keys,
+  Discord webhooks, connection-URL passwords, `NAME_SECRET=value` lines).
+
+The guard reads command text, not what a started script does, and covers OMP
+only. It lowers accidents; it does not replace the written rule.
+
 ## State ownership
 
 | State | Owner |
 | --- | --- |
-| `~/.omp/agent/` and named profile roots | OMP/operator mutable configuration, authentication, sessions, and UI state. Home Manager supplies the default profile's `AGENTS.md` link and, on dev-01, the [myParcelle freshness extension](#myparcelle-startup-freshness-on-dev-01). |
+| `~/.omp/agent/` and named profile roots | OMP/operator mutable configuration, authentication, sessions, and UI state. Home Manager supplies the default profile's `AGENTS.md` link, the [secret guard](#secret-guard) extension and `secrets.yml`, and, on dev-01, the [myParcelle freshness extension](#myparcelle-startup-freshness-on-dev-01). |
 | `~/.omp/auth-broker.token` | Home Manager link to the `omp-auth-broker` clan var sops-nix places; the shared bearer token the broker checks and every client sends, mode `0600` |
 | `$XDG_CACHE_HOME/atyrode/omp-auth-broker/` | Broker client snapshot cache |
 | `~/.omp/agent/managed-skills` | OMP; project-specific auto-learned mutable skills |

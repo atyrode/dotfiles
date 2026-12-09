@@ -303,6 +303,12 @@ in
           source = myParcelleRules;
         };
 
+        # Refuses tool calls that would put a secret in argv, the session
+        # trace or tool output, and masks credential shapes in results; the
+        # shapes file extends OMP's provider-side masking. docs/agent-tools.md#secret-guard
+        home.file.".omp/agent/extensions/secret-guard.js".source = ./secret-guard.js;
+        home.file.".omp/agent/secrets.yml".source = ./secrets.yml;
+
         home.file.".agents/skills" = {
           source = managedSkills;
           recursive = true;

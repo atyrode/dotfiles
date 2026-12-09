@@ -337,27 +337,70 @@ deep = b"[" * 2048 + b"]" * 2048
 for raw in (b"collector silent", b"<html>collector silent</html>", b'{"reason": "collector silent"', b"\xff\xfe{", deep, b'"collector silent"'):
     expect(scan_reason("/r", (503, raw)) == "HTTP 503", f"non-JSON or non-object body ignored: {raw[:20]!r}")
 
-# Lifecycle: the alert names the reason, a new reason while failing is kept
-# silently and carried by the daily reminder, recovery is unchanged.
+# Lifecycle: the alert names the reason; a new reason while failing is sent
+# once it holds for failuresBeforeAlert runs, a blip of another reason is not;
+# the daily reminder and recovery are unchanged.
 h = Harness()
 
 
 def reason_tick(body, minutes=5):
-    h.tick({"http:PortalHub collector": scan_reason("/healthz/collector", body)}, minutes=minutes)
+    return h.tick({"http:PortalHub collector": scan_reason("/healthz/collector", body)}, minutes=minutes)
 
 
 reason_tick(failing("collector silent"))
 reason_tick(failing("collector silent"))
 expect(h.sent == ["\U0001f534 **t-01** \u00b7 PortalHub collector: collector silent\nFailing for 5 min"], f"reason alert: {h.sent}")
 reason_tick(failing("off the island"))
-expect(len(h.sent) == 1, "a new reason while failing sends nothing")
+expect(len(h.sent) == 1, "one run of a new reason sends nothing")
 expect(h.state["checks"]["http:PortalHub collector"]["detail"] == "HTTP 503: off the island", "the new reason is stored")
-reason_tick(failing("off the island"), minutes=24 * 60)
-expect(h.sent[1:] == ["\U0001f534 **t-01** \u00b7 PortalHub collector: off the island\nFailing for 24 h 10 min"], f"reminder carries the reason: {h.sent}")
+reason_tick(failing("collector silent"))
+reason_tick(failing("off the island"))
+expect(len(h.sent) == 1, "a reason flapping run by run sends nothing")
+reason_tick(failing("off the island"))
+expect(
+    h.sent[1:] == ["\U0001f534 **t-01** \u00b7 PortalHub collector: off the island\nFailing for 25 min\nPreviously: PortalHub collector: collector silent"],
+    f"a held new reason is sent: {h.sent}",
+)
+reason_tick(failing("off the island"))
+reason_tick(failing("off the island"), minutes=23 * 60)
+expect(len(h.sent) == 2, "a sent reason is not repeated, and resets the reminder clock")
+reason_tick(failing("off the island"), minutes=55)
+expect(h.sent[2:] == ["\U0001f534 **t-01** \u00b7 PortalHub collector: off the island\nFailing for 24 h 25 min"], f"reminder carries the reason: {h.sent}")
 reason_tick((503, b"not json"))
-expect(len(h.sent) == 2 and h.state["checks"]["http:PortalHub collector"]["detail"] == "HTTP 503", "a lost reason falls back silently")
+reason_tick((503, b"not json"))
+expect(
+    h.sent[3:] == ["\U0001f534 **t-01** \u00b7 PortalHub collector unreachable (HTTP 503)\nFailing for 24 h 35 min\nPreviously: PortalHub collector: off the island"],
+    f"a lost reason is a change too: {h.sent}",
+)
 reason_tick((200, b'{"ok":true}'))
-expect(h.sent[2:] == ["\U0001f7e2 **t-01** \u00b7 PortalHub collector recovered\nWas failing for 24 h 20 min"], f"reason recovery: {h.sent}")
+expect(h.sent[4:] == ["\U0001f7e2 **t-01** \u00b7 PortalHub collector recovered\nWas failing for 24 h 40 min"], f"reason recovery: {h.sent}")
+expect(h.state["checks"] == {}, "recovery drops the change tracking")
+
+# A change counts against maxMessagesPerHour and is deferred, not lost.
+h = Harness()
+h.state["sent"] = [h.now + 60, h.now + 120]
+reason_tick(failing("collector silent"), minutes=1)
+reason_tick(failing("collector silent"), minutes=1)
+expect(len(h.sent) == 1, "alert uses the last slot")
+with contextlib.redirect_stderr(io.StringIO()):
+    reason_tick(failing("off the island"), minutes=1)
+    reason_tick(failing("off the island"), minutes=1)
+expect(len(h.sent) == 1 and h.state["checks"]["http:PortalHub collector"]["shown"] == "HTTP 503: collector silent", "change deferred by the rate limit")
+reason_tick(failing("off the island"), minutes=60)
+expect(len(h.sent) == 2 and "off the island" in h.sent[1] and "Previously: PortalHub collector: collector silent" in h.sent[1], f"deferred change sent: {h.sent}")
+
+# An open alert from state written before `shown` existed is not re-sent for its stored detail.
+h = Harness()
+h.state = {"checks": {"http:PortalHub collector": {"fails": 259, "alerting": True, "notified": h.now - 3600, "since": h.now - 7200, "detail": "HTTP 503: off the island"}}}
+for _ in range(3):
+    reason_tick(failing("off the island"))
+expect(h.sent == [], f"legacy open alert stays quiet: {h.sent}")
+reason_tick(failing("prtl silent"))
+reason_tick(failing("prtl silent"))
+expect(
+    h.sent == ["\U0001f534 **t-01** \u00b7 PortalHub collector: prtl silent\nFailing for 2 h 25 min\nPreviously: PortalHub collector: off the island"],
+    f"legacy open alert re-alerts on a change: {h.sent}",
+)
 h = Harness()
 reason_tick((503, b"<html>down</html>"))
 reason_tick((503, b"<html>down</html>"))

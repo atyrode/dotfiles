@@ -839,7 +839,8 @@ def press(path, claim, news, eligible):
     if request is None:
         return
     if not (isinstance(request, dict) and request.keys() == {"id", "want", "generation", "expiresAt"}
-            and isinstance(request["id"], str) and ROW_ID.fullmatch(request["id"]) and request["want"] in OPPOSITE):
+            and isinstance(request["id"], str) and ROW_ID.fullmatch(request["id"]) and request["want"] in OPPOSITE
+            and isinstance(request["expiresAt"], str)):
         raise ValueError("pc-ci: unexpected request")
     want = request["want"]
     deadline = int(datetime.fromisoformat(request["expiresAt"].replace("Z", "+00:00")).timestamp())

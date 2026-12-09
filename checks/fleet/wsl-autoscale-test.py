@@ -275,8 +275,14 @@ class AutoscalerTest(unittest.TestCase):
             # Main's current copy no longer offers the event, or does not exist: no wake, whatever the branch's copy says.
             self.assertEqual(eligible_runs(runs, {check: {"workflow_dispatch"}}, module["trusted"]), [])
             self.assertEqual(eligible_runs(runs, {}, module["trusted"]), [])
-        # A pull request's commit is never compared with main (it is not on it): only its own workflow copy is read.
-        self.assertTrue(all(path.startswith("contents/") for path in asked))
+        # A pull request's commit is never compared with main (it is not on it): only the gate and its own workflow copy are read.
+        self.assertTrue(all(path.startswith("contents/") or path == "actions/variables/CI_PC_PR_WORK" for path in asked))
+        # The operator's rollout gate: closed ("0", unset/404, anything else) means a same-repository pull request run never wakes it;
+        # (a protected push or dispatch never reads it: `trusted` asks only for a pull request.)
+        for closed in ({"value": "0"}, {"value": ""}, {}, None):
+            gate = closed
+            with patch.dict(module["trusted"].__globals__, {"api": api}):
+                self.assertEqual(eligible_runs({"workflow_runs": [runs["workflow_runs"][0]]}, {check: {"pull_request", "workflow_dispatch", "push"}}, module["trusted"]), [], closed)
 
     def test_a_release_check_holds_the_pc_on_only_while_it_is_younger_than_three_hours(self):
         release_check_runs = module["release_check_runs"]

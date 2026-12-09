@@ -259,7 +259,7 @@ therefore place the run's commit on `main` (a comparison with `main` reads
 `ahead` or `identical`; a pull request's commit is not on it, so only its own
 workflow copy and main's are tested), and the workflow file at that commit must
 itself pass the same test for the run's event. On-request dispatches and every other
-branch never wake it, and a pull request only for a queued job asking nothing but PC labels (the planner issues that route only while its gate is open); anything the controller cannot verify does not wake it either.
+branch never wake it, and a pull request only while the repository variable `CI_PC_PR_WORK` reads exactly `1` (the operator's rollout gate, read fail-closed on each decision: unset, refused or unreachable means closed) and only for a queued job asking nothing but PC labels (the wake filter is not runner admission: the runner group and the attestation still decide who may take a job); anything the controller cannot verify does not wake it either.
 After twenty observed idle minutes the controller sends `idle-off`, at least
 15 minutes after the previous toggle, never while an eligible `release-check`
 run created in the last three hours is queued or in progress (the journal line

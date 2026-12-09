@@ -1,5 +1,6 @@
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
+import base64
 import json
 import os
 from pathlib import Path
@@ -111,17 +112,23 @@ class AutoscalerTest(unittest.TestCase):
             self.assertEqual(eligible_events({"on": "push", "jobs": {"safe": shared, "job": job}}),
                              set() if job is not host else {"push"})
 
-    def test_only_protected_refs_on_main_running_main_s_workflow_wake_the_pc(self):
+    def test_only_protected_refs_on_main_running_an_eligible_workflow_wake_the_pc(self):
         check = ".github/workflows/check.yml"
-        catalog = {check: ({"workflow_dispatch", "push"}, "main-blob")}
-        other, branch_only, unknown = "b" * 40, "d" * 40, "c" * 40
-        # GitHub's answers: `other` is on main but carries an edited check.yml; `branch_only` carries main's file but
-        # was never merged (release-check/* has no ruleset: its name proves nothing); `unknown` is a commit GitHub lacks.
-        compare = {SHA: "ahead", other: "identical", branch_only: "diverged"}
-        blobs = {SHA: "main-blob", other: "edited-blob", branch_only: "main-blob"}
+        catalog = {check: {"workflow_dispatch", "push"}}
+        other, branch_only, unknown, privileged, malformed = "b" * 40, "d" * 40, "c" * 40, "e" * 40, "f" * 40
+        safe = "on: [workflow_dispatch, push]\njobs:\n  a:\n    runs-on: [self-hosted, ci-shared]\n"
+        # `other` is on main and carries a harmlessly different workflow; `privileged` is on main but its revision of the
+        # workflow holds a secret in its workflow-level env, or a reusable job; `branch_only` was never merged
+        # (release-check/* has no ruleset: its name proves nothing); `unknown` is a commit GitHub lacks.
+        files = {
+            SHA: safe, other: safe + "    env:\n      X: y\n", branch_only: safe,
+            privileged: "env:\n  T: ${{ secrets.T }}\n" + safe, malformed: "on: [",
+        }
+        compare = {SHA: "ahead", other: "identical", branch_only: "diverged", privileged: "ahead", malformed: "ahead"}
         responses = {
             **{f"compare/{sha}...main?per_page=1": {"status": status} for sha, status in compare.items()},
-            **{f"contents/{check}?ref={sha}": {"type": "file", "sha": blob} for sha, blob in blobs.items()},
+            **{f"contents/{check}?ref={sha}": {"type": "file", "encoding": "base64",
+                                              "content": base64.b64encode(text.encode()).decode()} for sha, text in files.items()},
             f"compare/{unknown}...main?per_page=1": {},
         }
         asked = []
@@ -134,17 +141,19 @@ class AutoscalerTest(unittest.TestCase):
         def run(number, **fields):
             return {"id": number, "path": check, "status": "queued", **QUALIFICATION, **fields}
 
-        runs = {"total_count": 11, "workflow_runs": [
+        runs = {"total_count": 12, "workflow_runs": [
             run(1),
             run(2, event="push", head_branch="main"),
             # A same-repository pull request, whatever its workflow.
             run(3, event="pull_request", head_branch="feature"),
-            # A same-repository branch dispatch with main's workflow, then with an edited one.
+            # A same-repository branch dispatch on main's commit, then on another main commit whose file differs harmlessly.
             run(4, head_branch="feature"),
             run(5, head_branch="feature", head_sha=other),
-            # A release-check run whose workflow file was modified, and one whose commit is not on main.
-            run(6, head_sha=other, head_branch=f"release-check/{other}"),
+            # A release-check run on main's commit whose revision of the workflow is privileged, one whose commit is not
+            # on main, and one whose workflow content is unreadable.
+            run(6, head_sha=privileged, head_branch=f"release-check/{privileged}"),
             run(7, head_sha=branch_only, head_branch=f"release-check/{branch_only}"),
+            run(12, head_sha=malformed, head_branch=f"release-check/{malformed}"),
             # A release-check branch that does not name its own commit.
             run(8, head_branch=f"release-check/{other}"),
             # A fork's run, a finished run, and a commit GitHub cannot place.
@@ -158,10 +167,18 @@ class AutoscalerTest(unittest.TestCase):
         self.assertEqual(asked, [
             f"compare/{SHA}...main?per_page=1", f"contents/{check}?ref={SHA}",
             f"compare/{SHA}...main?per_page=1", f"contents/{check}?ref={SHA}",
-            f"compare/{other}...main?per_page=1", f"contents/{check}?ref={other}",
+            f"compare/{privileged}...main?per_page=1", f"contents/{check}?ref={privileged}",
             f"compare/{branch_only}...main?per_page=1",
+            f"compare/{malformed}...main?per_page=1", f"contents/{check}?ref={malformed}",
             f"compare/{unknown}...main?per_page=1",
         ])
+        # Main's own later edit of the workflow does not refuse a run of an eligible earlier revision.
+        with patch.dict(module["trusted"].__globals__, {"api": api}):
+            self.assertEqual(eligible_runs({"workflow_runs": [run(5, head_sha=other, head_branch=f"release-check/{other}")]},
+                                           catalog, module["trusted"]), [5])
+            # A workflow main disallows today, or for an event it no longer offers, wakes nothing, whatever the run's revision.
+            self.assertEqual(eligible_runs(runs, {check: {"push"}}, module["trusted"]), [2])
+            self.assertEqual(eligible_runs(runs, {}, module["trusted"]), [])
 
     def test_effective_job_labels_and_incomplete_responses(self):
         jobs = {"total_count": 3, "jobs": [
@@ -259,7 +276,7 @@ class AutoscalerMainTest(unittest.TestCase):
             "debug1: Connecting to wsl.fleet [fd00::1] port 22.\n"
             "ssh: connect to host wsl.fleet port 22: No route to host\n"
         ))
-        globals_ = {"api": responses.__getitem__, "workflow_catalog": lambda _checkout: {workflow: ({"workflow_dispatch"}, "blob")}, "trusted": lambda _path, _sha, _blob: True}
+        globals_ = {"api": responses.__getitem__, "workflow_catalog": lambda _checkout: {workflow: {"workflow_dispatch"}}, "trusted": lambda _path, _sha, _event: True}
         with patch.dict(self.main.__globals__, globals_):
             self.assertEqual(self.main(), 0)
         self.assertEqual([call.args[0][-1] for call in self.run.call_args_list], ["status"])
@@ -359,7 +376,7 @@ class AutoscalerMainTest(unittest.TestCase):
             ]},
         }
         with patch.dict(self.main.__globals__, {
-            "api": responses.__getitem__, "workflow_catalog": lambda _checkout: {workflow: ({"workflow_dispatch"}, "blob")}, "trusted": lambda _path, _sha, _blob: True,
+            "api": responses.__getitem__, "workflow_catalog": lambda _checkout: {workflow: {"workflow_dispatch"}}, "trusted": lambda _path, _sha, _event: True,
         }):
             self.assertEqual(self.main(), 1)
         self.assertEqual([call.args[0][-1] for call in self.run.call_args_list], ["status", "on"])
@@ -393,7 +410,7 @@ class AutoscalerMainTest(unittest.TestCase):
             ]},
         }
         with patch.dict(self.main.__globals__, {
-            "api": responses.__getitem__, "workflow_catalog": lambda _checkout: {workflow: ({"workflow_dispatch"}, "blob")}, "trusted": lambda _path, _sha, _blob: True,
+            "api": responses.__getitem__, "workflow_catalog": lambda _checkout: {workflow: {"workflow_dispatch"}}, "trusted": lambda _path, _sha, _event: True,
         }):
             self.assertEqual(self.main(), 0)
         self.assertEqual([call.args[0][-1] for call in self.run.call_args_list], ["status", "on"])

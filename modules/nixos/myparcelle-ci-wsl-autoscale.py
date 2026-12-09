@@ -1,5 +1,6 @@
 """Observe the GitHub queue proxy and operate the restricted WSL toggle."""
 
+import base64
 from email.utils import parsedate_to_datetime
 import json
 import os
@@ -114,7 +115,14 @@ def eligible_events(document):
         declarations = re.sub(r"\bsecrets\.GITHUB_TOKEN\b", "", json.dumps(job))
         return writes or "environment" in job or re.search(r'\bsecrets(?:\.|\s*\[)|"secrets"\s*:', declarations)
 
-    shared = [job for job in document["jobs"].values() if "ci-shared" in labels(job)]
+    jobs = document["jobs"].values()
+    # Unknown scope fails closed: a reusable job's own routes and secrets are not read here, and a workflow-level
+    # `env` or `defaults` may hold a secret every job inherits.
+    if any("uses" in job for job in jobs) or re.search(
+        r'\bsecrets(?:\.|\s*\[)|"secrets"\s*:', json.dumps([document.get("env"), document.get("defaults")])
+    ):
+        return set()
+    shared = [job for job in jobs if "ci-shared" in labels(job)]
     if any(privileged(job) for job in shared) or not any("ci-01-host" not in labels(job) for job in shared):
         return set()
     offered = document["on"]
@@ -122,7 +130,7 @@ def eligible_events(document):
 
 
 def workflow_catalog(checkout):
-    """{path: (eligible events, blob)} of the workflows on trusted origin/main that may wake the PC."""
+    """{path: eligible events} of the workflows on origin/main today that may wake the PC (the revocation gate)."""
     def git(*args):
         return capture("git", "-C", str(checkout), *args)
 
@@ -137,7 +145,7 @@ def workflow_catalog(checkout):
         document = yaml.load(git("show", "--no-textconv", f"{revision}:{path}"), Loader=yaml.BaseLoader)
         events = eligible_events(document)
         if events:
-            catalog[path] = (events, git("rev-parse", "--verify", f"{revision}:{path}"))
+            catalog[path] = events
     if not catalog:
         raise ValueError("trusted origin/main has no eligible workflow routes")
     return catalog
@@ -155,20 +163,20 @@ def protected_ref(run):
 
 def eligible_runs(document, catalog, trusted):
     """Active runs that may wake the PC: the repository's own (never a fork's), on a protected ref, of an eligible
-    workflow and event, whose commit `trusted(path, sha, blob)` proves is on protected main and carries main's own
-    workflow file. A branch name proves nothing (release-check/* has no ruleset), and a run executes its own commit's
-    workflow, scripts and local actions; anything unverifiable refuses the run."""
+    workflow and event today (`catalog`), whose commit `trusted(path, sha, event)` proves is on protected main and whose
+    own copy of the workflow is eligible for that event. A branch name proves nothing (release-check/* has no ruleset),
+    and a run executes its own commit's workflow, scripts and local actions; anything unverifiable refuses the run."""
     runs = document["workflow_runs"]
     ids = []
     for run in runs:
         path = run["path"].partition("@")[0]
-        events, blob = catalog.get(path, ((), None))
+        events = catalog.get(path, ())
         if (
             run["status"] in ACTIVE_RUNS
             and run["event"] in events
             and (run.get("head_repository") or {}).get("full_name") == REPOSITORY
             and protected_ref(run)
-            and trusted(path, run["head_sha"], blob)
+            and trusted(path, run["head_sha"], run["event"])
         ):
             ids.append(run["id"])
     if any(type(run_id) is not int or run_id <= 0 for run_id in ids):
@@ -176,14 +184,22 @@ def eligible_runs(document, catalog, trusted):
     return sorted(set(ids))
 
 
-def trusted(path, sha, blob):
-    """Whether commit `sha` is on main (the one ruleset-protected branch) and its `path` is `blob`, read from GitHub."""
+def trusted(path, sha, event):
+    """Whether commit `sha` is on main (the one ruleset-protected branch) and its own copy of `path` may wake the PC
+    for `event`, read from GitHub. Main's later edits to the file do not matter; main's current disallowance does
+    (the catalog)."""
     base = f"repos/{REPOSITORY}"
     # Comparing the commit with main: `ahead` (main has it, plus later commits) or `identical` puts it on main.
     if api(f"compare/{sha}...main?per_page=1", base=base).get("status") not in {"ahead", "identical"}:
         return False
     document = api(f"contents/{path}?ref={sha}", base=base)
-    return isinstance(document, dict) and document.get("type") == "file" and document.get("sha") == blob
+    if not isinstance(document, dict) or document.get("type") != "file" or document.get("encoding") != "base64":
+        return False
+    try:
+        workflow = yaml.load(base64.b64decode(document["content"], validate=False).decode(), Loader=yaml.BaseLoader)
+        return event in eligible_events(workflow)
+    except (KeyError, TypeError, ValueError, AttributeError, yaml.YAMLError):
+        return False
 
 
 def has_queued_job(document):

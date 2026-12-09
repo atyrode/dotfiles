@@ -10,7 +10,8 @@ plain HTTP on the socket, `Host: api.github.com`) with a placeholder token.
 For each request the broker:
   - allows only the routes agents use: reads of the account's allowed
     repositories (but not their administration: hooks, keys, collaborators,
-    secrets) and organization, the writes listed in REPO_WRITES, GraphQL
+    secrets) and organization, the writes listed in REPO_WRITES (and, on its
+    account's socket alone, ACCOUNT_WRITES), GraphQL
     queries and the mutations in MUTATIONS, `/rate_limit` and search;
   - keeps the quota floors of the installation: below `reserve` left only
     writes go on, below `emergency` only a merge, a release or a production
@@ -97,6 +98,9 @@ REPO_WRITES = {
         r"pulls/\d+/requested_reviewers", r"git/refs/heads/(?!main$).+", r"actions/caches(?:/\d+)?",
     ],
 }
+# Writes allowed on one account's socket only (account in lower case), same layout as REPO_WRITES. tyrode-dev's review
+# captures delete their run's artifact once downloaded (myParcelle scripts/review-remote.mjs).
+ACCOUNT_WRITES = {"tyrode-dev": {"DELETE": [r"actions/artifacts/\d+"]}}
 # Repository administration an installation token is never used to read, whatever the App's permissions.
 REPO_ADMIN_READS = r"(?:hooks|keys|collaborators|invitations|actions/secrets|dependabot/secrets|codespaces/secrets|environments/[^/]+/secrets|actions/runners/(?:registration|remove)-token)(?:/.*)?"
 # The emergency operations, the only calls the last `emergency` requests are kept for.
@@ -263,7 +267,8 @@ class Broker:
                 if re.fullmatch(REPO_ADMIN_READS, rest):
                     raise Refused(403, f"{rest} is repository administration, not for agents")
                 return "read", "core"
-            if not any(re.fullmatch(pattern, rest) for pattern in REPO_WRITES.get(method, [])):
+            allowed = REPO_WRITES.get(method, []) + ACCOUNT_WRITES.get(owner, {}).get(method, [])
+            if not any(re.fullmatch(pattern, rest) for pattern in allowed):
                 raise Refused(403, f"{method} {rest or '(repository)'} is not a write agents make")
             emergency = any(method == wanted and re.fullmatch(pattern, rest) for wanted, pattern in EMERGENCY_WRITES)
             return ("emergency" if emergency else "write"), "core"

@@ -392,6 +392,9 @@ def main() -> None:
             assert len(github.api) == sent, github.api[sent:]
             assert call(org, "POST", "/graphql", graphql("mutation($id: ID!) { addComment(input: {subjectId: $id, body: \"x\"}) { clientMutationId } }"))[0] == 200
             assert call(org, "POST", "/repos/tyrode-dev/myparcelle/releases/1/assets?name=a.zip", b"zip", host="uploads.github.com")[0] == 200
+            # tyrode-dev's socket alone may delete one Actions artifact (a review capture's, once downloaded).
+            assert call(org, "DELETE", "/repos/tyrode-dev/myparcelle/actions/artifacts/123")[0] == 200
+            assert github.api[-1][:2] == ("DELETE", "/repos/tyrode-dev/myparcelle/actions/artifacts/123"), github.api[-1]
 
             # GitHub's pagination links by repository ID read the same allowed repository; any other ID is refused.
             assert call(org, "GET", "/repositories/4242/pulls/1/files?per_page=100&page=2")[0] == 200
@@ -405,6 +408,12 @@ def main() -> None:
                 (org, "GET", "/repos/atyrode/dotfiles", b"", "api.github.com"),  # another account's socket
                 (org, "GET", "/repos/tyrode-dev/secrets", b"", "api.github.com"),  # not an agents' repository
                 (org, "DELETE", "/repos/tyrode-dev/myparcelle", b"", "api.github.com"),
+                (user, "DELETE", "/repos/atyrode/dotfiles/actions/artifacts/123", b"", "api.github.com"),  # tyrode-dev's only
+                (org, "DELETE", "/repos/tyrode-dev/myparcelle/actions/artifacts", b"", "api.github.com"),
+                (org, "DELETE", "/repos/tyrode-dev/myparcelle/actions/artifacts/123/zip", b"", "api.github.com"),
+                (org, "DELETE", "/repos/tyrode-dev/myparcelle/actions/runs/1/artifacts", b"", "api.github.com"),
+                (org, "DELETE", "/repos/tyrode-dev/myparcelle/actions/runs/1", b"", "api.github.com"),
+                (org, "DELETE", "/repositories/4242/actions/artifacts/123", b"", "api.github.com"),
                 (org, "PATCH", "/repos/tyrode-dev/myparcelle/git/refs/heads/main", b"{}", "api.github.com"),
                 (org, "PUT", "/repos/tyrode-dev/myparcelle/collaborators/x", b"{}", "api.github.com"),
                 (org, "POST", "/repos/tyrode-dev/myparcelle/hooks", b"{}", "api.github.com"),

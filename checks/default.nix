@@ -442,6 +442,18 @@ let
     wsl-tern-network = import ./fleet/wsl-tern-network.nix {
       inherit pkgs;
     };
+    ci-job-weight =
+      pkgs.runCommand "check-ci-job-weight"
+        {
+          nativeBuildInputs = [
+            pkgs.gawk
+            pkgs.jq
+          ];
+        }
+        ''
+          bash ${./fleet/ci-job-weight-test.sh} ${../modules/nixos/myparcelle-ci-job-weight.sh}
+          touch "$out"
+        '';
     wsl-ci-autoscale =
       pkgs.runCommand "check-wsl-ci-autoscale"
         { nativeBuildInputs = [ (pkgs.python3.withPackages (p: [ p.pyyaml ])) ]; }

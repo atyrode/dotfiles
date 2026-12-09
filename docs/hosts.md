@@ -408,7 +408,13 @@ either host. Slots 1 and 2 also carry
 6 GiB engine for the release qualification's image build; engines on slots
 1–3 are capped at 2.5 GiB. These declarations do not establish online capacity
 or the application's merge policy. CPU is shared by cgroup weight under the
-account's 11-core quota, not pinned per slot.
+account's 12-core quota, not pinned per slot. When a heavy slot's runner
+receives its job, the slot weighs the job's containers from the job message
+the runner logs before any step runs: 200 for a `release-check/` or `hotfix/`
+ref (the release's full check), 25 for advisory and on-request work (visual
+compare, review-remote, post-merge advisory, the nightly and daily runs, an
+on-request dispatch), 100 for the rest. The journal line
+`myparcelle-ci: slot <n> <class> job: … CPU weight <w>` records each choice.
 Every slot's unit sets `restartIfChanged = false`: `atyrode apply ci-01` (or `ci-02`)
 updates the unit files without restarting a running job, and each slot mints its new labels, runner image and limits at its
 next one-job restart. Verify the fresh registration and labels in the runner

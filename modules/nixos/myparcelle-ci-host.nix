@@ -64,12 +64,19 @@
 # runaway job can take memory from the other slots up to the account slice's
 # 29 GiB, never the host's 3 GiB reserve. Four browser runners at about 3.3 GiB
 # each, all four engine limits, and the light slot's 1 GiB total about 28 GiB.
-# Slots are not CPU-pinned: cgroup weight shares the account's 11-core quota
-# (CPU weight 50 favours the host under contention). Without an affinity mask
-# every job would see 12 CPUs and size its workers (myParcelle's GATE_CORES,
-# else availableParallelism) for all of them, so each runner gets
+# Slots are not CPU-pinned: cgroup weight shares the account's 12-core quota
+# (CPU weight 50 favours the host's own services under contention). Without an
+# affinity mask every job would see 12 CPUs and size its workers (myParcelle's
+# GATE_CORES, else availableParallelism) for all of them, so each runner gets
 # GATE_CORES=3 (`gateCores` below): four jobs then budget 12 cores together. Counts
 # and the budget remain a starting point to tune.
+#
+# Priority: when a heavy slot's runner receives its job, the slot sets the CPU
+# weight of the job's two containers from the job message the runner logs
+# before any step runs (`myparcelle-ci-job-weight.sh`): 200 for the release's
+# full check, 25 for advisory and on-request work, 100 for the rest. A weight
+# decides who slows down when the four slots want more than the quota; it
+# never caps a job on a quiet host.
 #
 # Isolation: each slot has its own network and no shared host-writable mount.
 # Jobs use GitHub Actions' ref-scoped cache, not a host browser-build store.
@@ -238,11 +245,25 @@ let
     '';
   };
 
+  # A job's CPU weight class, read from its runner's log (header: Priority).
+  jobWeight = pkgs.writeShellApplication {
+    name = "myparcelle-ci-job-weight";
+    runtimeInputs = [
+      pkgs.gawk
+      pkgs.jq
+    ];
+    text = builtins.readFile ./myparcelle-ci-job-weight.sh;
+  };
+
   # The CI account: one job in fresh containers, then exit; systemd restarts
   # the unit, which mints the next runner.
   runJob = pkgs.writeShellApplication {
     name = "myparcelle-ci-run-job";
-    runtimeInputs = [ docker ];
+    runtimeInputs = [
+      docker
+      pkgs.coreutils
+      pkgs.systemd
+    ];
     text = ''
       slot=$1
       engine_memory=$2
@@ -271,6 +292,29 @@ let
          exec dockerd-entrypoint.sh dockerd --config-file /etc/docker/daemon.json --host unix:///var/run/engine/docker.sock --group 123' \
         sh ${lib.escapeShellArg innerDaemonConfig} \
         >/dev/null
+      # The job's CPU weight, beside it: once the runner logs the job message,
+      # both containers (and so every container in the job's engine) get the
+      # class's weight. Reading stops at the first message; a failure leaves the
+      # default weight and never touches the job.
+      weigh() {
+        local container id line weight class
+        for _ in $(seq 120); do
+          docker container inspect "$name" >/dev/null 2>&1 && break
+          sleep 1
+        done
+        line=$(${lib.getExe jobWeight} < <(docker logs --follow "$name" 2>&1)) || return 0
+        [[ -n $line ]] || return 0
+        read -r weight class <<<"$line"
+        for container in "$name" "$name-engine"; do
+          if id=$(docker container inspect --format '{{.Id}}' "$container") &&
+            systemctl --user set-property --runtime "docker-$id.scope" "CPUWeight=$weight"; then
+            echo "myparcelle-ci: slot $slot $class job: $container CPU weight $weight"
+          else
+            echo "myparcelle-ci: slot $slot $class job: could not set the CPU weight of $container" >&2
+          fi
+        done
+      }
+      weigh &
 
       # As root: the image's own entry gives the `runner` account its home and
       # waits up to 60 s for the engine, then drops to `runner`.
@@ -486,7 +530,7 @@ in
       sliceConfig = {
         MemoryHigh = "28G";
         MemoryMax = "29G";
-        CPUQuota = "1100%";
+        CPUQuota = "1200%";
         CPUWeight = 50;
       };
     };

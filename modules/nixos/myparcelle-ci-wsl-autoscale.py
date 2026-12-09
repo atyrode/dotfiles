@@ -29,8 +29,8 @@ ALERT_SECONDS = 5 * 60
 OUTAGE_LINE = "PC wait outage"
 STATUS = re.compile(r"WSL burst (on|off|draining): (\d+) active slots; operator hold=(yes|no); configured slots=(\d+)")
 # Only protected refs wake the PC (the operator's decision, 9 December): a push to main, or a qualification dispatched on
-# release-check/<sha>. A pull request, an on-request dispatch or any other branch never does.
-WAKE_EVENTS = {"push", "workflow_dispatch"}
+# release-check/<sha>, or a pull request of this repository (never a fork's) whose own and main's workflow copies are eligible.
+WAKE_EVENTS = {"push", "workflow_dispatch", "pull_request"}
 ACTIVE_RUNS = {"queued", "in_progress"}
 MAX_SLOTS = 3
 # The PC runners' labels: a queued job asking only these can start there.
@@ -426,11 +426,12 @@ def workflow_catalog(checkout):
 
 
 def protected_ref(run):
-    """A push to main, or a dispatch on release-check/<its own commit>."""
+    """A push to main, a dispatch on release-check/<its own commit>, or a pull request run (the caller has already required
+    the repository's own head: never a fork's)."""
     sha, branch = run.get("head_sha"), run.get("head_branch")
     if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
         return False
-    return (run["event"] == "push" and branch == "main") or (
+    return (run["event"] == "push" and branch == "main") or run["event"] == "pull_request" or (
         run["event"] == "workflow_dispatch" and branch == f"release-check/{sha}"
     )
 
@@ -442,6 +443,13 @@ def eligible_runs(document, catalog, trusted):
     and a run executes its own commit's workflow, scripts and local actions; anything unverifiable refuses the run."""
     runs = document["workflow_runs"]
     ids = []
+    gate = []  # the operator's pull-request gate, read once per call and only when a pull request run is a candidate
+
+    def open_for_pull_requests():
+        if not gate:
+            gate.append(pull_request_gate_open())
+        return gate[0]
+
     for run in runs:
         path = run["path"].partition("@")[0]
         events = catalog.get(path, ())
@@ -450,6 +458,7 @@ def eligible_runs(document, catalog, trusted):
             and run["event"] in events
             and (run.get("head_repository") or {}).get("full_name") == REPOSITORY
             and protected_ref(run)
+            and (run["event"] != "pull_request" or open_for_pull_requests())
             and trusted(path, run["head_sha"], run["event"])
         ):
             ids.append(run["id"])
@@ -458,13 +467,26 @@ def eligible_runs(document, catalog, trusted):
     return sorted(set(ids))
 
 
+def pull_request_gate_open():
+    """The operator-owned rollout gate for pull-request work on the PC: the repository variable CI_PC_PR_WORK is exactly "1".
+    Fail closed: an unset variable (404), a refusal, an outage or any other answer keeps pull requests from waking the PC."""
+    try:
+        document = api("actions/variables/CI_PC_PR_WORK", base=f"repos/{REPOSITORY}")
+        return isinstance(document, dict) and document.get("value") == "1"
+    except (GitHubUnavailable, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
+        print(f"PR wake gate closed: CI_PC_PR_WORK not readable ({error})", flush=True)
+        return False
+
+
 def trusted(path, sha, event):
-    """Whether commit `sha` is on main (the one ruleset-protected branch) and its own copy of `path` may wake the PC
+    """Whether commit `sha` is on main (the one ruleset-protected branch; not required for a pull request's) and its own copy of `path` may wake the PC
     for `event`, read from GitHub. Main's later edits to the file do not matter; main's current disallowance does
     (the catalog)."""
     base = f"repos/{REPOSITORY}"
-    # Comparing the commit with main: `ahead` (main has it, plus later commits) or `identical` puts it on main.
-    if api(f"compare/{sha}...main?per_page=1", base=base).get("status") not in {"ahead", "identical"}:
+    # Comparing the commit with main: `ahead` (main has it, plus later commits) or `identical` puts it on main. A pull
+    # request's commit is not on main (by definition): its own copy of the workflow must pass the same test, and main's
+    # current copy must too (the catalog), so a branch cannot make a workflow eligible that main does not allow.
+    if event != "pull_request" and api(f"compare/{sha}...main?per_page=1", base=base).get("status") not in {"ahead", "identical"}:
         return False
     document = api(f"contents/{path}?ref={sha}", base=base)
     if not isinstance(document, dict) or document.get("type") != "file" or document.get("encoding") != "base64":

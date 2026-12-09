@@ -180,7 +180,7 @@ class AutoscalerTest(unittest.TestCase):
         host = {"runs-on": ["self-hosted", "ci-01-host"], "permissions": {"issues": "write"}}
         mixed = {"on": ["pull_request", "merge_group", "workflow_dispatch", "schedule", "pull_request_target", "push"],
                  "jobs": {"typecheck": shared, "report": host}}
-        self.assertEqual(eligible_events(mixed), {"workflow_dispatch", "push"})
+        self.assertEqual(eligible_events(mixed), {"workflow_dispatch", "push", "pull_request"})
         self.assertEqual(eligible_events({
             "on": "workflow_dispatch", "jobs": {"capture": shared},
         }), {"workflow_dispatch"})
@@ -241,6 +241,59 @@ class AutoscalerTest(unittest.TestCase):
 
         self.assertEqual(idle_for_a_while(), "off")
         self.assertIsNone(idle_for_a_while(release_active=True))
+
+    def test_a_same_repository_pull_request_run_of_an_eligible_workflow_wakes_the_pc_a_fork_s_never(self):
+        check = ".github/workflows/check.yml"
+        safe = "on: [workflow_dispatch, pull_request]\npermissions: {contents: read}\njobs:\n  a:\n    runs-on: [self-hosted, ci-shared]\n"
+        privileged = "on: [pull_request]\npermissions: {contents: write}\njobs:\n  a:\n    runs-on: [self-hosted, ci-shared]\n"
+        files = {"b" * 40: safe, "c" * 40: privileged}
+        asked = []
+
+        gate = {"value": "1"}
+
+        def api(path, base):
+            asked.append(path)
+            if path == "actions/variables/CI_PC_PR_WORK":
+                if gate is None:
+                    raise module["GitHubRefused"]("HTTP 404")
+                return gate
+            commit = path.rsplit("ref=", 1)[-1]
+            return {"type": "file", "encoding": "base64", "content": base64.b64encode(files[commit].encode()).decode()}
+
+        def pull(number, head, **fields):
+            return {"id": number, "path": check, "status": "queued", "event": "pull_request", "head_sha": head, "head_branch": "feature",
+                    "head_repository": {"full_name": "tyrode-dev/myParcelle"}, **fields}
+
+        runs = {"workflow_runs": [
+            pull(1, "b" * 40),
+            # A fork's run, and one whose own copy of the workflow is privileged.
+            pull(2, "b" * 40, head_repository={"full_name": "someone/myParcelle"}),
+            pull(3, "c" * 40),
+        ]}
+        with patch.dict(module["trusted"].__globals__, {"api": api}):
+            self.assertEqual(eligible_runs(runs, {check: {"pull_request", "workflow_dispatch"}}, module["trusted"]), [1])
+            # Main's current copy no longer offers the event, or does not exist: no wake, whatever the branch's copy says.
+            self.assertEqual(eligible_runs(runs, {check: {"workflow_dispatch"}}, module["trusted"]), [])
+            self.assertEqual(eligible_runs(runs, {}, module["trusted"]), [])
+        # A pull request's commit is never compared with main (it is not on it): only the gate and its own workflow copy are read.
+        self.assertTrue(all(path.startswith("contents/") or path == "actions/variables/CI_PC_PR_WORK" for path in asked))
+        # The gate is read once per call, however many pull request runs are active, and not at all without one.
+        asked.clear()
+        gate = {"value": "1"}
+        many = {"workflow_runs": [pull(number, "b" * 40) for number in range(10, 18)]}
+        with patch.dict(module["trusted"].__globals__, {"api": api}):
+            self.assertEqual(len(eligible_runs(many, {check: {"pull_request"}}, module["trusted"])), 8)
+        self.assertEqual(asked.count("actions/variables/CI_PC_PR_WORK"), 1)
+        asked.clear()
+        with patch.dict(module["trusted"].__globals__, {"api": api}):
+            eligible_runs({"workflow_runs": []}, {check: {"pull_request"}}, module["trusted"])
+        self.assertEqual(asked, [])
+        # The operator's rollout gate: closed ("0", unset/404, anything else) means a same-repository pull request run never wakes it;
+        # (a protected push or dispatch never reads it: `trusted` asks only for a pull request.)
+        for closed in ({"value": "0"}, {"value": ""}, {}, None):
+            gate = closed
+            with patch.dict(module["trusted"].__globals__, {"api": api}):
+                self.assertEqual(eligible_runs({"workflow_runs": [runs["workflow_runs"][0]]}, {check: {"pull_request", "workflow_dispatch", "push"}}, module["trusted"]), [], closed)
 
     def test_a_release_check_holds_the_pc_on_only_while_it_is_younger_than_three_hours(self):
         release_check_runs = module["release_check_runs"]

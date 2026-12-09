@@ -1,6 +1,7 @@
 """Observe the GitHub queue proxy and operate the restricted WSL toggle."""
 
 import base64
+from datetime import datetime
 from email.utils import parsedate_to_datetime
 import json
 import os
@@ -41,11 +42,32 @@ ORIGINS = {
 }
 
 
+RELEASE_MAX_AGE_SECONDS = 3 * 3600
+
+
+def release_check_runs(listed):
+    """Ids of the queued or in-progress full-check dispatches on a release-check branch, and of those created within
+    the last `RELEASE_MAX_AGE_SECONDS` (a run GitHub leaves queued or running for ever must not hold the PC on)."""
+    every, recent = set(), set()
+    for runs in listed:
+        for run in runs["workflow_runs"]:
+            if run.get("event") != "workflow_dispatch" or not str(run.get("head_branch")).startswith("release-check/"):
+                continue
+            every.add(run["id"])
+            try:
+                created = datetime.fromisoformat(run["created_at"].replace("Z", "+00:00")).timestamp()
+            except (KeyError, AttributeError, ValueError):
+                continue
+            if 0 <= time.time() - created < RELEASE_MAX_AGE_SECONDS:
+                recent.add(run["id"])
+    return every, recent
+
+
 def decide(previous, now, *, pool_on=False, held=False, slots=0, queued=False, pc_online=False,
            idle=False, reachable=True, observed=True, urgent=False, release_active=False):
     """Return the next observation state and an optional fixed toggle command. `urgent`: the queued job belongs to a
     protected full check of a release, which is never noise: one sighting is enough, not two. `release_active`: such a
-    check is queued or running, so the PC is never turned off under it."""
+    check, younger than three hours, is queued or running, so the PC is never turned off under it."""
     last_flip, outage = previous.get("last_flip"), previous.get("github")
     if not 0 < now - previous.get("last", -MAX_GAP) <= MAX_GAP:
         previous = {}
@@ -524,9 +546,8 @@ def main():
                   api_all("runs?status=in_progress&per_page=100", "workflow_runs")]
         candidates = sorted(set(sum((eligible_runs(runs, catalog, trusted) for runs in listed), [])))
         # An eligible release-check dispatch is a full check of a release (the ref is its own commit's, proven above).
-        releases = {run["id"] for runs in listed for run in runs["workflow_runs"]
-                    if run.get("event") == "workflow_dispatch" and str(run.get("head_branch")).startswith("release-check/")}
-        release_active = any(run in releases for run in candidates)
+        releases, recent = release_check_runs(listed)
+        release_active = any(run in recent for run in candidates)
         # An idle, complete pool takes queued work by itself; otherwise look for a queued job only the PC can still take.
         if not idle:
             ordered = [run for run in candidates if run > sampled] + [run for run in candidates if run <= sampled]
@@ -540,7 +561,7 @@ def main():
                                pc_online=pc_online > 0, idle=idle, reachable=reachable, urgent=urgent, release_active=release_active)
         idle_for = 0 if state["idle_since"] is None else int(now - state["idle_since"])
         print(f"{status}; pc-online={pc_online}; sampled-run={sampled or '-'}; queued-shared={queued}; "
-              f"pressure-samples={state['pressure']}; idle-seconds={idle_for}; decision={action or 'wait'}", flush=True)
+              f"pressure-samples={state['pressure']}; idle-seconds={idle_for}; release-active={release_active}; decision={action or 'wait'}", flush=True)
         ongoing = previous.get("outage", False)
         if action:
             # A disconnected command may still finish on WSL. Commit the

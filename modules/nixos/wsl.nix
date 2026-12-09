@@ -30,6 +30,7 @@ in
     ./wsl-tern-host.nix
     ./wsl-tern-network.nix
     ./myparcelle-ci-wsl.nix
+    ./machine-metrics.nix
   ];
 
   assertions = [

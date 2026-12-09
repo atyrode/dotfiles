@@ -241,8 +241,11 @@ check `ci-burst status` before retrying.
 Wake-on-pending: unless every PC slot is online and idle, each tick looks
 through recent active eligible runs for a queued job this PC can take (labels
 within `self-hosted, linux, x64, ci-shared, ci-compare`). The same finding on
-two ticks in a row starts the attested PC pool: ci-01 has left the job
-waiting, whether or not all its slots are busy. A start that brought no
+two ticks in a row starts the attested PC pool (ci-01 has left the job
+waiting, whether or not all its slots are busy); one finding is enough for a
+dispatch on `release-check/<sha>`, whose jobs are never noise. A sleeping
+Windows cannot be started from dev-01: the work waits and the outage line below
+is the only signal. A start that brought no
 slot up is retried after four minutes. Only protected refs wake the PC: a
 push to `main`, or a dispatch on `release-check/<sha>` naming its own commit,
 of the repository itself (never a fork). The workflow must, on `origin/main`
@@ -251,11 +254,13 @@ permission, secret or environment on any job that may land on a shared
 runner. A run executes its own commit's workflow, scripts and local actions,
 and only `main` has a ruleset, so a branch name proves nothing. GitHub must
 therefore place the run's commit on `main` (a comparison with `main` reads
-`ahead` or `identical`), and the workflow file at that commit must be the very
-blob of `origin/main`. Pull requests, on-request dispatches and every other branch never
+`ahead` or `identical`), and the workflow file at that commit must itself pass
+the same test for the run's event. Pull requests, on-request dispatches and every other branch never
 wake it; anything the controller cannot verify does not wake it either.
 After twenty observed idle minutes the controller stops the pool, at least
-15 minutes after the previous toggle.
+15 minutes after the previous toggle, never while an eligible `release-check`
+run created in the last three hours is queued or in progress (the journal line
+prints `release-active=`).
 When such a job has waited five minutes with no PC runner online (the PC
 unreachable, a start that failed, a lost registration), the controller logs
 one `PC wait outage: …` line and keeps `pending.json` in its state

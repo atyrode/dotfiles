@@ -2,6 +2,7 @@
   bun,
   coreutils,
   findutils,
+  gh,
   git,
   gnugrep,
   gnutar,
@@ -19,13 +20,13 @@
 let
   # Agent shells only: omp (and so every shell its tools start) gets this
   # directory first on PATH, the operator's own login shell never does. The
-  # `gh` in it hands myParcelle calls to that repository's quota-guarded
-  # launcher (see ./agent-gh.bash) and everything else to the real gh.
+  # `gh` in it hands every call to myParcelle's quota-guarded launcher (see
+  # ./agent-gh.bash).
   agentPath = runCommand "omp-agent-path" { } ''
     mkdir -p "$out/libexec/omp-configured/agent-path"
     substitute ${./agent-gh.bash} "$out/libexec/omp-configured/agent-path/gh" \
       --subst-var-by bunbin ${bun}/bin \
-      --subst-var-by git ${lib.getExe git} \
+      --subst-var-by gh ${lib.getExe gh} \
       --subst-var-by readlink ${coreutils}/bin/readlink \
       --subst-var-by bash ${runtimeShell}
     chmod +x "$out/libexec/omp-configured/agent-path/gh"
@@ -33,6 +34,21 @@ let
       --subst-var-by readlink ${coreutils}/bin/readlink \
       --subst-var-by bash ${runtimeShell}
     chmod +x "$out/libexec/omp-configured/agent-path/git"
+  '';
+
+  # The user's own `gh` (programs.gh.package where the guard is enabled): an
+  # omp agent process goes through the agent launcher above whatever PATH its
+  # session started with (a session older than this omp build, a Python
+  # script's subprocess); the operator's shells get the real gh.
+  ghRouted = runCommand "gh-routed-${lib.getVersion gh}" { meta.mainProgram = "gh"; } ''
+    mkdir -p "$out/bin"
+    ln -s ${gh}/share "$out/share"
+    substitute ${./gh-routed.bash} "$out/bin/gh" \
+      --subst-var-by gh ${lib.getExe gh} \
+      --subst-var-by agentGh ${agentPath}/libexec/omp-configured/agent-path/gh \
+      --subst-var-by readlink ${coreutils}/bin/readlink \
+      --subst-var-by bash ${runtimeShell}
+    chmod +x "$out/bin/gh"
   '';
 
   # gopls shells out to the Go command while loading a workspace. Keep that
@@ -111,7 +127,12 @@ runCommand "omp-configured-${lib.getVersion omp}"
 
     passthru = {
       rawOmp = omp;
-      inherit goplsCommand agentPath ghGuardSync;
+      inherit
+        goplsCommand
+        agentPath
+        ghGuardSync
+        ghRouted
+        ;
     };
 
     meta = omp.meta // {

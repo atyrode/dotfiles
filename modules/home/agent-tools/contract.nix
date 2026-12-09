@@ -56,6 +56,7 @@ let
   ghGuardEnabled =
     pkgs.stdenv.hostPlatform.isLinux && (config.home.sessionVariables.ATYRODE_HOST or null) == "dev-01";
   ghGuardSync = cfg.ompPackage.ghGuardSync or pkgs.omp-configured.ghGuardSync;
+  ghRouted = cfg.ompPackage.ghRouted or pkgs.omp-configured.ghRouted;
   myParcelleCanonicalUrl = "https://github.com/tyrode-dev/myParcelle.git";
   myParcelleSyncMinutes = 15;
   myParcelleSyncInterval = "${toString myParcelleSyncMinutes}m";
@@ -253,6 +254,11 @@ in
           cfg.ompPackage
           pkgs.omp-settings
         ];
+
+        # The user's own gh hands omp's agent processes to the guard too, so a
+        # session whose PATH predates the agent launcher, or a script resolving
+        # `gh` on its own, cannot spend the shared quota unguarded.
+        programs.gh.package = lib.mkIf ghGuardEnabled ghRouted;
 
         systemd.user.services.atyrode-gh-guard-sync = lib.mkIf ghGuardEnabled {
           Unit.Description = "Keep the myParcelle gh quota guard at origin/main";

@@ -100,6 +100,10 @@ let
                 type = lib.types.attrsOf lib.types.anything;
                 default = { };
               };
+              programs.gh = lib.mkOption {
+                type = lib.types.attrsOf lib.types.anything;
+                default = { };
+              };
               assertions = lib.mkOption {
                 type = lib.types.listOf lib.types.anything;
                 default = [ ];

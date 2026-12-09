@@ -125,9 +125,19 @@ ON_CAUSES = {"auto-start-release", "auto-start-main", "auto-start-confirmed", "c
              "slots-missing", "reachable-on"}
 
 
-def event(cause, active=0, configured=0, run=None):
-    """One notice: a cause, slot counts and, for an automatic start, the workflow run it starts for."""
-    return {"cause": cause, "active": active, "configured": configured, "run": int(run) if run else None}
+def event(cause, active=0, configured=0, run=None, epoch=None):
+    """One notice: a cause, slot counts and, for an automatic start, the workflow run it starts for. `epoch`: the PC's
+    cut epoch read before the state it reports (kept here, never sent): the button offered for that state names it."""
+    return {"cause": cause, "active": active, "configured": configured, "run": int(run) if run else None,
+            "epoch": epoch}
+
+
+EPOCH = re.compile(r"(?m)^WSL burst epoch: (\d{1,12})$")
+
+
+def epoch_of(output):
+    found = EPOCH.search(output)
+    return int(found[1]) if found else None
 
 
 def cause_state(cause):
@@ -265,23 +275,26 @@ def signed_claimer(path):
 def deliver(directory, new, send):
     """Queue `new` events in `notify.json` and send whatever is queued through `send` (None: print only), in order. A
     failed send keeps the newest NOTIFY_KEEP for the next tick. `generation` is the admin's number for the newest
-    state it holds from here; it is None while one was refused. Nothing here raises: a notification never changes a
-    decision or the unit's result."""
+    state it holds from here and `epoch` that state's; both are None while one was refused. Nothing here raises: a
+    notification never changes a decision or the unit's result. True only when everything is sent and the queue saved:
+    only then may a button request be judged against `generation`."""
     for item in new:
         print(f"event: {item['cause']} ({item['active']}/{item['configured']})", flush=True)
     if send is None:
-        return
+        return False
     path = directory / "notify.json"
     try:
         try:
             queued = json.loads(path.read_text())
         except FileNotFoundError:
-            queued = {"pending": [], "stamp": 0, "generation": None}
+            queued = {"pending": [], "stamp": 0, "generation": None, "epoch": None}
         queued["pending"] = (queued["pending"] + [{**item, "id": f"pc-ci-{time.time_ns()}-{n}"}
                                                   for n, item in enumerate(new)])[-NOTIFY_KEEP:]
         while queued["pending"]:
+            item = queued["pending"][0]
             try:
-                queued["stamp"], queued["generation"] = send(queued["pending"][0], queued.get("stamp", 0))
+                queued["stamp"], queued["generation"] = send(item, queued.get("stamp", 0))
+                queued["epoch"] = item.get("epoch")
             except (OSError, KeyError, ValueError, TypeError, ImportError) as error:
                 # The type and an HTTP status only: never the server's text, nor anything of the credential.
                 code = getattr(error, "code", None)
@@ -292,13 +305,15 @@ def deliver(directory, new, send):
                     break
                 # Refused as it stands (malformed, unknown key): sending it again cannot pass, and the admin's newest
                 # state is no longer the one this unit knows.
-                queued["generation"] = None
+                queued["generation"] = queued["epoch"] = None
             queued["pending"].pop(0)
         temporary = path.with_suffix(".tmp")
         temporary.write_text(json.dumps(queued, ensure_ascii=False))
         temporary.replace(path)
+        return not queued["pending"]
     except (OSError, KeyError, ValueError, TypeError, AttributeError) as error:
         print(f"notify: queue unusable, these messages are lost ({type(error).__name__})", file=sys.stderr, flush=True)
+        return False
 
 
 def occupancy(document, slots):
@@ -322,8 +337,8 @@ def occupancy(document, slots):
     return len(pc), slots > 0 and pc.keys() == set(range(1, slots + 1)) and not any(pc.values())
 
 
-def capture(*args, deadline=25, env=None):
-    result = subprocess.run(args, check=True, capture_output=True, text=True, timeout=deadline, env=env)
+def capture(*args, deadline=25, env=None, stdin=None):
+    result = subprocess.run(args, check=True, capture_output=True, text=True, timeout=deadline, env=env, input=stdin)
     return result.stdout.strip()
 
 
@@ -653,7 +668,7 @@ SAMPLE_RUNS = 5
 
 
 def ssh_command(verb, *, diagnostics=False):
-    if verb not in {"auto-on", "idle-off", "on", "off", "status"}:
+    if verb not in {"auto-on", "idle-off", "status", "epoch", "button-on", "button-off"}:
         raise ValueError("unexpected WSL toggle verb")
     identity = Path.home() / ".ssh/atyrode-wsl-ci-toggle"
     options = ("-v",) if diagnostics and verb == "status" else ()
@@ -686,8 +701,9 @@ def _status_unreachable(error):
     ) is not None
 
 
-def ssh(verb, *, deadline=25):
-    return capture(*ssh_command(verb, diagnostics=True), deadline=deadline, env={**os.environ, "LC_ALL": "C"})
+def ssh(verb, *, deadline=25, stdin=None):
+    return capture(*ssh_command(verb, diagnostics=True), deadline=deadline, env={**os.environ, "LC_ALL": "C"},
+                   stdin=stdin)
 
 
 # What the operator was last told about the pool (`witness`), in wall-clock terms: kept through a reboot and through
@@ -704,7 +720,7 @@ def save(path, boot, state):
     temporary.replace(path)
 
 
-def toggle(action, news, *, urgent, sampled, active, configured):
+def toggle(action, news, *, urgent, sampled, active, configured, epoch):
     """Run `action` (decide's on or off) on the PC as this unit's own `auto-on` or `idle-off`, and record what the
     operator is told. A failure is re-raised for the unit; a lost answer leaves `starting` or `stopping` for `witness`."""
     try:
@@ -720,7 +736,7 @@ def toggle(action, news, *, urgent, sampled, active, configured):
             reason = refusal(error)
             if memory.get("refused") != reason:
                 memory["refused"] = reason
-                news.append(event(f"start-refused-{reason}", active, configured))
+                news.append(event(f"start-refused-{reason}", active, configured, epoch=epoch))
         raise
     print(output, flush=True)
     memory.update(starting=False, stopping=False)
@@ -728,27 +744,30 @@ def toggle(action, news, *, urgent, sampled, active, configured):
         # The PC's record: the operator started it. No message, he knows; no more idle stops while it stays on.
         memory["mode"] = "manual"
     elif action == "off":
-        news.append(event("idle-stop", 0, configured))
+        # The stop's own cut moved the epoch; the PC prints the new one.
+        news.append(event("idle-stop", 0, configured, epoch=epoch_of(output)))
         memory.update(seen="off", mode=None)
     elif memory.get("seen") == "on":
         # One notice per shortage: the retries every 12 min while the slots stay missing say nothing new.
         if not memory.get("healing"):
-            news.append(event("slots-missing", active, configured))
+            news.append(event("slots-missing", active, configured, epoch=epoch))
         memory["healing"] = True
     else:
-        news.append(event("auto-start-release" if urgent else "auto-start-main", active, configured, run=sampled))
+        news.append(event("auto-start-release" if urgent else "auto-start-main", active, configured, run=sampled,
+                          epoch=epoch))
         memory.update(seen="on", mode="auto", refused=None)
 
 
 OPPOSITE = {"on": "off", "off": "on"}
 
 
-def press(path, claim, news):
-    """The operator's button (the admin's pages/pc-ci): report what is owed, then claim one confirmed request and run
-    the PC's own `on` or `off` only if, just before, the request's generation is still the newest state reported from
-    here, the pool as observed right then is in the state the button was offered for, and it has not expired. The PC's
-    hold, attestation and cutoff decide as they do for its console. A command whose answer was lost is reported
-    unknown and never run again."""
+def press(path, claim, news, eligible):
+    """The operator's button (the admin's pages/pc-ci): report what is owed, then, when this tick's reports are all
+    sent (`eligible`), claim one confirmed request and hand it to the PC only if the request's generation is still the
+    newest state reported from here, the pool as observed right then is in the state the button was offered for, and
+    it has not expired. The PC checks the epoch of that state, the pool state and the deadline again under its own
+    transition lock, and its hold, attestation and cutoff decide as they do for its console. A command whose answer
+    was lost is reported unknown and never run again."""
     book_path = path.with_name("button.json")
     try:
         book = json.loads(book_path.read_text())
@@ -773,13 +792,10 @@ def press(path, claim, news):
         send("result", book["result"])
         del book["result"]
         keep()
-    try:
-        queued = json.loads(path.with_name("notify.json").read_text())
-    except FileNotFoundError:
-        queued = {}
-    if queued.get("pending"):
-        # The admin does not hold the newest state yet: a request now would be judged against an older one.
+    if not eligible:
+        # The admin may not hold the newest state: a request now would be judged against an older one.
         return
+    queued = json.loads(path.with_name("notify.json").read_text())
     request = send("claim", {})["request"]
     if request is None:
         return
@@ -787,11 +803,13 @@ def press(path, claim, news):
             and isinstance(request["id"], str) and ROW_ID.fullmatch(request["id"]) and request["want"] in OPPOSITE):
         raise ValueError("pc-ci: unexpected request")
     want = request["want"]
-    outcome = judge(request, queued.get("generation"))
+    deadline = int(datetime.fromisoformat(request["expiresAt"].replace("Z", "+00:00")).timestamp())
+    epoch = queued.get("epoch")
+    outcome = judge(request, queued.get("generation"), epoch, deadline)
     if outcome is None:
         book["running"] = request["id"]
         keep()
-        outcome = pressed(path, want, news)
+        outcome = pressed(path, want, news, epoch, deadline)
         del book["running"]
     book["result"] = {"id": request["id"], "outcome": outcome}
     keep()
@@ -801,9 +819,9 @@ def press(path, claim, news):
     keep()
 
 
-def judge(request, generation):
+def judge(request, generation, epoch, deadline):
     """None when `request` still holds right now; otherwise the outcome to report instead of running it."""
-    if request["generation"] != generation:
+    if request["generation"] != generation or epoch is None:
         return "superseded"
     try:
         match = STATUS.fullmatch(ssh("status"))
@@ -813,20 +831,28 @@ def judge(request, generation):
         return "refused-other"
     if match[1] != OPPOSITE[request["want"]]:
         return "superseded"
-    # Last, right before the command: the absolute expiry the admin set.
-    if time.time() >= datetime.fromisoformat(request["expiresAt"].replace("Z", "+00:00")).timestamp():
+    if time.time() >= deadline:
         return "expired"
     return None
 
 
-def pressed(path, want, news):
-    """Run the PC's own `want` (the operator's verb, recorded by the PC as his) and return its outcome. What the
-    operator is told and the memory of the pool follow it; a lost answer leaves `pressed` for `witness`."""
+def pressed(path, want, news, epoch, deadline):
+    """Hand the PC its `button-on` or `button-off` (the operator's verb, recorded by the PC as his) with the epoch and
+    deadline it must still match under its transition lock, and return the outcome. What the operator is told and the
+    memory of the pool follow it; a lost answer leaves `pressed` for `witness`."""
+    if not (path.parent / "armed").is_file():
+        # Disarmed since the claim: nothing reaches the PC.
+        return "superseded"
     try:
-        output = ssh(want, deadline=900)
+        output = ssh(f"button-{want}", deadline=900, stdin=f"{epoch} {deadline}\n")
         outcome = "done"
     except subprocess.CalledProcessError as error:
         if error.returncode != 255:
+            stderr = error.stderr or ""
+            if "button request is stale" in stderr:
+                return "superseded"
+            if "button request expired" in stderr:
+                return "expired"
             return f"refused-{refusal(error)}"
         outcome = "unknown"
     except subprocess.TimeoutExpired:
@@ -839,10 +865,11 @@ def pressed(path, want, news):
     elif want == "on":
         started = re.search(r"WSL burst on: (\d) slots", output)
         slots = int(started[1]) if started else 0
-        news.append(event("button-start", slots, slots))
+        # A start makes no cut: the epoch stays the one the request named.
+        news.append(event("button-start", slots, slots, epoch=epoch))
         memory.update(seen="on", mode="manual", refused=None, pressed=None)
     else:
-        news.append(event("button-stop"))
+        news.append(event("button-stop", epoch=epoch_of(output)))
         memory.update(seen="off", mode=None, pressed=None)
     # The autoscaler's own cooldown starts now: no automatic toggle right behind the operator's.
     save(path, state["boot"], {**state, "last_flip": time.monotonic()})
@@ -870,13 +897,13 @@ def main(send=None, claim=None):
         save(path, boot, {"last_flip": now})
         return 1
     try:
-        result = observe(path, responses, boot, now, previous, news)
+        result = observe(path, responses, boot, now, previous, news, button=claim is not None)
     finally:
-        deliver(path.parent, news, send)
+        eligible = deliver(path.parent, news, send)
     if claim is not None and (path.parent / "armed").is_file():
         news = []
         try:
-            press(path, claim, news)
+            press(path, claim, news, eligible)
         except (OSError, KeyError, ValueError, TypeError, ImportError, subprocess.SubprocessError) as error:
             # The type and an HTTP status only, as for notices.
             code = getattr(error, "code", None)
@@ -887,7 +914,7 @@ def main(send=None, claim=None):
     return result
 
 
-def observe(path, responses, boot, now, previous, news):
+def observe(path, responses, boot, now, previous, news, button=False):
     seen.clear()
     etags.clear()
     try:
@@ -897,6 +924,14 @@ def observe(path, responses, boot, now, previous, news):
         pass
     sampled = previous.get("sampled_run", 0)
     try:
+        epoch = None
+        if button:
+            # Read before the status it stands for: a transition in between leaves an older epoch, which can only make
+            # a button stale, never let it act on a newer pool.
+            try:
+                epoch = epoch_of(ssh("epoch"))
+            except subprocess.SubprocessError:
+                pass
         try:
             status = ssh("status")
             reachable = True
@@ -918,7 +953,7 @@ def observe(path, responses, boot, now, previous, news):
                                active=active, configured=configured)
         memory.clear()
         memory.update(kept)
-        news.extend(events)
+        news.extend({**item, "epoch": epoch} for item in events)
         if memory.get("seen") == "on":
             memory["refused"] = None
         if reachable and (not pool_on or active >= configured):
@@ -972,7 +1007,7 @@ def observe(path, responses, boot, now, previous, news):
             if not (path.parent / "armed").is_file():
                 print("decision=status-only (disarmed before toggle)", flush=True)
                 return 0
-            toggle(action, news, urgent=urgent, sampled=sampled, active=active, configured=configured)
+            toggle(action, news, urgent=urgent, sampled=sampled, active=active, configured=configured, epoch=epoch)
             # The wait for a PC runner goes on until one is online, whatever was started.
             state = {**decide(previous, time.monotonic(), observed=False)[0], "waiting_since": state["waiting_since"]}
         pending = path.with_name("pending.json")

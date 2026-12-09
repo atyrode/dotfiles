@@ -794,7 +794,8 @@ class AutoscalerMainTest(unittest.TestCase):
 
 
 class ButtonTest(unittest.TestCase):
-    """The operator's button: a request the admin hands over runs the PC's own verb only while it still holds."""
+    """The operator's button: a request the admin hands over reaches the PC only while it still holds, and the PC is
+    handed the epoch of the state the button was offered for and the deadline, to check again at its transition."""
     NOW = 1796764410  # 8 December 2026 21:13:30 UTC
     REQUEST = {"id": "4", "want": "on", "generation": "7", "expiresAt": "2026-12-08T21:18:30.000Z"}
 
@@ -803,18 +804,20 @@ class ButtonTest(unittest.TestCase):
         self.state = Path(directory, "decision.json")
         self.state.write_text(json.dumps({"boot": "b", "last": 4900, "seen": "off", "mode": None, "last_flip": 0}))
         self.queue = Path(directory, "notify.json")
-        self.queue.write_text(json.dumps({"pending": [], "stamp": 3, "generation": "7"}))
+        self.queue.write_text(json.dumps({"pending": [], "stamp": 3, "generation": "7", "epoch": 12}))
+        self.state.with_name("armed").touch()
         self.enterContext(patch.object(module["time"], "monotonic", return_value=5000))
         self.enterContext(patch.object(module["time"], "time", return_value=self.NOW))
         self.enterContext(redirect_stdout(StringIO()))
 
-    def press(self, request, pool="off", answer="Slots started.\nWSL burst on: 3 slots"):
+    def press(self, request, pool="off", answer="Slots started.\nWSL burst on: 3 slots", eligible=True):
         """One claim: the admin hands `request`, `ssh status` shows `pool` (an exception: raised), and the PC's verb
-        prints `answer` (an exception: raised). The results reported, the PC verbs run, the notices."""
+        prints `answer` (an exception: raised). The results reported, the PC verbs run (with what they read on
+        standard input), the notices, the claims."""
         verbs, reported, claims, news = [], [], [], []
 
-        def ssh(verb, deadline=25):
-            verbs.append(verb)
+        def ssh(verb, deadline=25, stdin=None):
+            verbs.append(verb if stdin is None else (verb, stdin))
             reply = pool if verb == "status" else answer
             if isinstance(reply, Exception):
                 raise reply
@@ -826,15 +829,20 @@ class ButtonTest(unittest.TestCase):
             (claims if route == "claim" else reported).append(payload)
             return stamp + 1, {"request": request} if route == "claim" else {"recorded": True}
         with patch.dict(module["press"].__globals__, {"ssh": ssh}):
-            module["press"](self.state, claim, news)
-        return [r["outcome"] for r in reported], verbs, [(e["cause"], e["active"]) for e in news], claims
+            module["press"](self.state, claim, news, eligible)
+        return ([r["outcome"] for r in reported], verbs, [(e["cause"], e["active"], e["epoch"]) for e in news],
+                claims)
 
-    def test_a_request_that_still_holds_runs_the_operators_verb_once(self):
-        self.assertEqual(self.press(self.REQUEST)[:3], (["done"], ["status", "on"], [("button-start", 3)]))
+    def test_a_request_that_still_holds_hands_the_pc_its_epoch_and_deadline_once(self):
+        self.assertEqual(self.press(self.REQUEST)[:3], (
+            ["done"], ["status", ("button-on", "12 1796764710\n")], [("button-start", 3, 12)]))
         saved = json.loads(self.state.read_text())
         # The PC records it as the operator's start: no idle stop, and the autoscaler's cooldown starts now.
         self.assertEqual((saved["seen"], saved["mode"], saved["last_flip"], saved["boot"]), ("on", "manual", 5000, "b"))
         self.assertNotIn("running", json.loads(self.state.with_name("button.json").read_text()))
+        # A button stop's own cut moves the epoch: the PC's new one goes with the stop it reports.
+        self.assertEqual(self.press({**self.REQUEST, "want": "off"}, pool="on", answer="WSL burst epoch: 13\nStopped")[:3],
+                         (["done"], ["status", ("button-off", "12 1796764710\n")], [("button-stop", 0, 13)]))
 
     def test_a_request_that_no_longer_holds_is_reported_and_never_run(self):
         unreachable = subprocess.CalledProcessError(
@@ -849,25 +857,59 @@ class ButtonTest(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(self.press(request, pool=pool)[:3], ([outcome], verbs, []))
                 self.assertEqual(json.loads(self.state.read_text())["seen"], "off")
+        # The state's epoch was refused with its report: no button for it can act.
+        self.queue.write_text(json.dumps({"pending": [], "stamp": 3, "generation": "7", "epoch": None}))
+        self.assertEqual(self.press(self.REQUEST)[:3], (["superseded"], [], []))
 
-    def test_nothing_is_claimed_while_a_state_report_waits(self):
-        self.queue.write_text(json.dumps({"pending": [{"cause": "console-start"}], "stamp": 3, "generation": "7"}))
-        self.assertEqual(self.press(self.REQUEST), ([], [], [], []))
+    def test_the_pc_judges_again_at_its_transition(self):
+        # A console stop then start since dev-01's reading (a new epoch), or the deadline passed by the time the PC
+        # holds its lock: the PC refuses, and the request is reported as such.
+        for words, outcome in (("button request is stale", "superseded"), ("button request expired", "expired")):
+            with self.subTest(outcome):
+                refused = subprocess.CalledProcessError(1, "ssh", stderr=f"ci-burst: {words}\n")
+                self.assertEqual(self.press(self.REQUEST, answer=refused)[:3],
+                                 ([outcome], ["status", ("button-on", "12 1796764710\n")], []))
+                self.assertEqual(json.loads(self.state.read_text())["seen"], "off")
+
+    def test_nothing_is_claimed_unless_every_report_of_the_tick_went_through(self):
+        self.assertEqual(self.press(self.REQUEST, eligible=False), ([], [], [], []))
+
+    def test_a_unit_disarmed_after_the_claim_hands_the_pc_nothing(self):
+        self.state.with_name("armed").unlink()
+        self.assertEqual(self.press(self.REQUEST)[:3], (["superseded"], ["status"], []))
 
     def test_a_refusal_is_reported_as_its_cause_and_changes_nothing(self):
         hold = subprocess.CalledProcessError(1, "ssh", stderr="operator hold is set; run ci-burst release")
-        self.assertEqual(self.press(self.REQUEST, answer=hold)[:3], (["refused-hold"], ["status", "on"], []))
+        self.assertEqual(self.press(self.REQUEST, answer=hold)[:3],
+                         (["refused-hold"], ["status", ("button-on", "12 1796764710\n")], []))
         self.assertEqual(json.loads(self.state.read_text())["last_flip"], 0)
 
     def test_a_command_whose_answer_was_lost_is_unknown_and_never_run_again(self):
         lost = subprocess.TimeoutExpired("ssh", 900)
-        self.assertEqual(self.press(self.REQUEST, answer=lost)[:3], (["unknown"], ["status", "on"], []))
+        self.assertEqual(self.press(self.REQUEST, answer=lost)[:3],
+                         (["unknown"], ["status", ("button-on", "12 1796764710\n")], []))
         # The next tick tells how it ended, as the operator's.
         self.assertEqual(json.loads(self.state.read_text())["pressed"], "on")
         # A tick that ended while the command ran: the next one reports it unknown and runs nothing for it.
         self.state.with_name("button.json").write_text(json.dumps({"stamp": 9, "running": "5"}))
         reported, verbs, news, claims = self.press(None)
         self.assertEqual((reported, verbs, news, len(claims)), (["unknown"], [], [], 1))
+
+    def test_a_tick_whose_reports_are_not_all_saved_is_not_eligible(self):
+        deliver = module["deliver"]
+        directory = self.state.parent
+        self.assertTrue(deliver(directory, [module["event"]("console-start", 3, 3, epoch=14)],
+                                lambda item, stamp: (stamp + 1, "8")))
+        saved = json.loads(self.queue.read_text())
+        self.assertEqual((saved["generation"], saved["epoch"], saved["pending"]), ("8", 14, []))
+        self.enterContext(redirect_stderr(StringIO()))
+        self.assertFalse(deliver(directory, [module["event"]("idle-stop")], lambda item, stamp: (_ for _ in ()).throw(
+            OSError("offline"))))
+        # The queue cannot be saved: the old file still names a generation, but this tick may not claim against it.
+        self.queue.write_text(json.dumps({"pending": [], "stamp": 3, "generation": "7", "epoch": 12}))
+        self.queue.with_suffix(".tmp").mkdir()
+        self.assertFalse(deliver(directory, [module["event"]("idle-stop")], lambda item, stamp: (stamp + 1, "9")))
+        self.assertEqual(json.loads(self.queue.read_text())["generation"], "7")
 
 
 RESET = 1796764410  # 8 December 2026 21:13:30 UTC

@@ -30,6 +30,9 @@ let
     fi
     case "$1" in
       on|off|auto-on|idle-off) printf 'fixture ran %s as root\n' "$1" ;;
+      # The button's request travels on standard input, through ssh and pkexec.
+      button-on|button-off) IFS= read -r line; printf 'fixture ran %s as root with %s\n' "$1" "$line" ;;
+      epoch) echo 'WSL burst epoch: 7' ;;
       status) echo 'WSL burst off: 0 active slots; operator hold=no; configured slots=3' ;;
       *) exit 64 ;;
     esac
@@ -84,9 +87,10 @@ pkgs.testers.runNixOSTest {
     wsl.succeed("test -x ${wslConfig.services.openssh.settings.ForceCommand}")
     wsl.fail("test -L /run/current-system/sw/bin/ci-burst-remote")
 
-    def toggle(verb):
+    def toggle(verb, request=None):
         return client.execute(
-            "timeout ${toString seconds} ssh -F /dev/null -T -i /root/id -o IdentitiesOnly=yes -o BatchMode=yes "
+            (f"printf '%s\\n' '{request}' | " if request else "")
+            + "timeout ${toString seconds} ssh -F /dev/null -T -i /root/id -o IdentitiesOnly=yes -o BatchMode=yes "
             "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "
             f"-o ServerAliveInterval=60 wsl-ci-toggle@wsl {verb} 2>&1"
         )
@@ -97,6 +101,11 @@ pkgs.testers.runNixOSTest {
     for verb in ("on", "off", "auto-on", "idle-off"):
         status, out = toggle(verb)
         assert status == 0 and f"fixture ran {verb} as root" in out, (status, out)
+    status, out = toggle("epoch")
+    assert status == 0 and "WSL burst epoch: 7" in out, (status, out)
+    for verb in ("button-on", "button-off"):
+        status, out = toggle(verb, "7 1796764710")
+        assert status == 0 and f"fixture ran {verb} as root with 7 1796764710" in out, (status, out)
     # The cause: a logind session (and with it the user manager) for the
     # account. The 15 s bound alone could pass on a fast host.
     wsl.fail("grep -q pam_systemd /etc/pam.d/sshd")
@@ -105,8 +114,8 @@ pkgs.testers.runNixOSTest {
     assert "request: status" in wsl.succeed("journalctl -b --no-pager -t ci-burst-remote")
 
     # Still a forced command: anything else is refused, with no shell.
-    for verb in ("", "id", "status extra", "apply-drain"):
+    for verb in ("", "id", "status extra", "button-on 7 1796764710", "apply-drain"):
         status, out = toggle(verb)
-        assert status == 64 and "Only on, off, status, auto-on and idle-off" in out, (status, out)
+        assert status == 64 and "Only on, off, status, auto-on, idle-off, epoch, button-on and button-off" in out, (status, out)
   '';
 }

@@ -169,8 +169,10 @@ ssh -F /dev/null -6 -T -i ~/.ssh/atyrode-wsl-ci-toggle -o IdentitiesOnly=yes \
   -o KexAlgorithms=curve25519-sha256 wsl-ci-toggle@wsl.fleet status
 ```
 
-Replace `status` with exactly `on`, `off`, `auto-on` or `idle-off` when
-authorized (the last two are the dev-01 controller's own; see below). There is no shell,
+Replace `status` with exactly `on`, `off`, `auto-on`, `idle-off`, `epoch`,
+`button-on` or `button-off` when authorized (all but the first two are the
+dev-01 controller's own; see below; the button verbs read `<epoch> <deadline>`
+on standard input). There is no shell,
 PTY, forwarding, or remote attestation verb. The command and any refusal are
 logged under `ci-burst-remote` in the WSL journal. SSH runs that helper directly
 from the system closure; it is not installed on the operator's PATH.
@@ -287,16 +289,22 @@ the admin's fixed list and slot counts; the admin writes every word, and each
 message carries one button for the opposite state.
 
 A press of that button, once confirmed, is a request dev-01 claims on its
-next tick (`POST /api/pc-ci/claim`, a separate key). Just before running the
-PC's own `on` or `off`, dev-01 checks that the request's generation is the
-newest state it reported, that the pool it reads right then is in the state
-the button was offered for, and that the request's absolute expiry has not
-passed; otherwise it reports the request superseded or expired. The PC's
-hold, attestation and cutoff decide as they do at its console. The outcome
-goes to `POST /api/pc-ci/result`; a command whose answer was lost, or that a
-tick ended under, is reported unknown and never run again. A button stop
-returns the pool to automatic mode. Nothing is claimed while the unit is
-disarmed or while a state report waits to be sent.
+next tick (`POST /api/pc-ci/claim`, a separate key). Each reported state
+carries, on dev-01 only, the PC's cut epoch read just before it (`ci-burst
+epoch`; every stop's cut moves it). dev-01 hands the PC a request only if its
+generation is the newest state it reported, the pool it reads right then is in
+the state the button was offered for, and the request's absolute expiry has
+not passed. The PC's `button-on`/`button-off` then read `<epoch> <deadline>`
+on standard input and check the epoch, the pool state and the deadline again
+under the hold lock every cut transition takes, at the transition itself: a
+console stop then start in between leaves the pool in the same state with a
+new epoch, and the stale button does nothing. Its hold, attestation and cutoff
+decide as they do at its console. The outcome goes to `POST
+/api/pc-ci/result` (superseded, expired, refused with its cause, or done); a
+command whose answer was lost, or that a tick ended under, is reported unknown
+and never run again. A button stop returns the pool to automatic mode.
+Nothing is claimed while the unit is disarmed (checked again just before the
+PC is called) or unless every report of the tick was sent and saved.
 
 The keys are `~/.config/atyrode/pc-ci-event.env` and `pc-ci-claim.env`
 (`notify:plug --admin-variable PC_CI_EVENT_PUBLIC_KEYS` or

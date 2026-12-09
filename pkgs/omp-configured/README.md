@@ -28,7 +28,11 @@ hourly quota), goes through myParcelle's quota-guarded launcher,
 naming that root in the user's system profile
 (`/etc/profiles/per-user/<user>/libexec/atyrode/gh-guard-root`): the shim
 holds the policy where the marker is, keyed on the process's account, so a
-sandbox that moves `HOME` or `XDG_*` is still guarded. The guard keeps a
+sandbox that moves `HOME` or `XDG_*` is still guarded. dev-01 builds the shim
+with `ghGuardRequired`, so there a missing marker refuses too, and anywhere a
+marker it cannot see (broken link, unenterable directory) refuses. This is
+quota tooling, not isolation: the guard tree is the user's to write, and a
+process that runs the real `gh` itself is not stopped. The guard keeps a
 floor for merges, releases, production deploys and the WSL autoscaler and caps
 each agent session's reads (myParcelle `docs/workflows/DELIVERY.md` § CI status
 relay). Without a usable launcher or pinned `bun` the shim refuses the call

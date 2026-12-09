@@ -22,12 +22,23 @@ refuse() {
 # The quota policy holds where Home Manager installs the guard's marker (dev-01),
 # read from the user's system-managed profile: the account comes from the
 # process's uid and the path is fixed, so no HOME or XDG_* a sandbox sets can
-# move it. Elsewhere there is no guard to go through, and gh is the real one.
+# move it. A host built to require the guard (dev-01: ghGuardRequired) refuses without
+# the marker; elsewhere a marker that is plainly absent means no guard to go
+# through, and gh is the real one. A marker this process cannot see (a broken
+# link, a directory it cannot enter) is never taken for an absent one.
 user=$(@id@ -un) || refuse 'this account has no name'
-marker=@userProfiles@/$user/libexec/atyrode/gh-guard-root
-if [[ ! -e $marker ]]; then
+profile=@userProfiles@/$user
+marker=$profile/libexec/atyrode/gh-guard-root
+if [[ ! -e $marker && ! -L $marker ]]; then
+  for step in @userProfiles@ "$profile" "$profile/libexec" "$profile/libexec/atyrode"; do
+    [[ -L $step && ! -e $step ]] && refuse "the guard's marker path has a broken link ($step)"
+    [[ -e $step ]] || break
+    [[ -x $step ]] || refuse "the guard's marker path cannot be entered ($step)"
+  done
+  @ghGuardRequired@ && refuse "this host requires the guard's marker, and $marker is absent"
   exec "$real" "$@"
 fi
+[[ -e $marker ]] || refuse "the guard's marker is a broken link"
 guardRoot=$(<"$marker") || refuse "the guard's marker is unreadable"
 
 if [[ ${1:-} == auth ]]; then

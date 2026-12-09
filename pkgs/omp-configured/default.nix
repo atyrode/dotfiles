@@ -19,6 +19,9 @@
   # marker among them (modules/home/agent-tools/contract.nix). A fixed system path:
   # no environment variable moves it. Checks point it at their own fixture.
   userProfiles ? "/etc/profiles/per-user",
+  # Set where the guard must hold (dev-01, lib/configurations.nix): without the
+  # marker the agents' gh refuses instead of running the real gh.
+  ghGuardRequired ? false,
 }:
 
 let
@@ -34,6 +37,7 @@ let
       --subst-var-by readlink ${coreutils}/bin/readlink \
       --subst-var-by id ${coreutils}/bin/id \
       --subst-var-by userProfiles ${userProfiles} \
+      --subst-var-by ghGuardRequired ${lib.boolToString ghGuardRequired} \
       --subst-var-by bash ${runtimeShell}
     chmod +x "$out/libexec/omp-configured/agent-path/gh"
     substitute ${./agent-git.bash} "$out/libexec/omp-configured/agent-path/git" \

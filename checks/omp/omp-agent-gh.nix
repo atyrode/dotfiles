@@ -22,6 +22,10 @@ let
   noBunGh = "${
     (stub.override { bun = pkgs.emptyDirectory; }).agentPath
   }/libexec/omp-configured/agent-path/gh";
+  # dev-01's build: the guard must hold, so no marker is no gh.
+  strictGh = "${
+    (stub.override { ghGuardRequired = true; }).agentPath
+  }/libexec/omp-configured/agent-path/gh";
 in
 pkgs.runCommand "check-omp-agent-gh"
   {
@@ -39,6 +43,11 @@ pkgs.runCommand "check-omp-agent-gh"
       expect() { [[ "$1" == "$2" ]] || { printf 'expected: %s\n     got: %s\n' "$2" "$1" >&2; exit 1; }; }
       expect "$(XDG_DATA_HOME="$TMPDIR/missing" ${agentGh} run list)" "real run list"
       expect "$(${agentGh} auth token)" "real auth token"
+      # A host built to require the guard has no real gh without the marker, not even for auth.
+      status=0
+      got=$(${strictGh} auth status 2>"$TMPDIR/err") || status=$?
+      expect "$status $got" "75 "
+      grep -q "requires the guard's marker" "$TMPDIR/err"
       # dev-01: Home Manager puts the marker, naming the guard's root, in the user's profile; the policy holds from here on.
       marker="${profiles}/$(id -un)/libexec/atyrode/gh-guard-root"
       mkdir -p "$(dirname "$marker")"
@@ -107,6 +116,26 @@ pkgs.runCommand "check-omp-agent-gh"
       expect "$status $got" "75 "
       grep -q "marker is unreadable" "$TMPDIR/err"
       chmod 644 "$marker"
+      # A marker the shim cannot see is not an absent one: a broken link, or a directory on its path it cannot enter.
+      refused() {
+        status=0
+        got=$(PATH="$shimdir:$TMPDIR/real:${pkgs.coreutils}/bin" ${agentGh} run list 2>"$TMPDIR/err") || status=$?
+        expect "$status $got" "75 "
+        grep -q "$1" "$TMPDIR/err"
+      }
+      mv "$marker" "$TMPDIR/marker.kept"
+      ln -s "$TMPDIR/nowhere" "$marker"
+      refused "marker is a broken link"
+      rm "$marker"
+      mv "$TMPDIR/marker.kept" "$marker"
+      chmod 000 "$(dirname "$marker")"
+      refused "marker path cannot be entered"
+      chmod 755 "$(dirname "$marker")"
+      mv "${profiles}/$(id -un)" "${profiles}/kept"
+      ln -s "$TMPDIR/nowhere" "${profiles}/$(id -un)"
+      refused "marker path has a broken link"
+      rm "${profiles}/$(id -un)"
+      mv "${profiles}/kept" "${profiles}/$(id -un)"
       status=0
       got=$(ln -sfn rev-a "$XDG_DATA_HOME/atyrode/gh-guard/current"; PATH="$(dirname ${noBunGh}):$TMPDIR/real:${pkgs.coreutils}/bin" ${noBunGh} run list 2>/dev/null) || status=$?
       expect "$status $got" "75 "

@@ -67,7 +67,7 @@ Each step says what you should see.
 
 ### Going back to today's pool
 
-If step 5 fails or you want out: (a) `sudo ci-burst off --hold` *(see: `ci-burst status` shows burn off, hold=yes)*; (b) in the operator distro, `atyrode apply wsl` from the previous generation (`nixos-rebuild --rollback` equivalent: re-apply the last merged pre-change dotfiles commit) *(see: `ci-burst status` names the engines in `atyrode-nixos` again)*; (c) `sudo ci-burst attest`, final `OK` *(see: `attest: PASS … 3 WSL slots attested`)*; (d) `sudo ci-burst attest --release-hold` or let dev-01 wake it *(see: `wsl-merge-*` runners online)*; (e) optional: `wsl --unregister atyrode-ci` once nothing runs (*see:* `wsl -l -v` without it). The gate never opened, so pull-request work is unaffected by going back.
+If step 5 fails or you want out: (a) `sudo ci-burst off --hold` *(see: `ci-burst status` shows burn off, hold=yes)*; (b) in the operator distro, `atyrode apply wsl` from the previous generation (`nixos-rebuild --rollback` equivalent: re-apply the last merged pre-change dotfiles commit) *(see: `ci-burst status` names the engines in `atyrode-nixos` again)*; (c) `sudo ci-burst attest`, final `OK` *(see: `attest: PASS … 3 WSL slots attested`)*; (d) `sudo ci-burst attest --release-hold` or let dev-01 wake it *(see: `wsl-merge-*` runners online)*; (e) optional, **destructive**: `wsl --unregister` deletes a distro's whole disk by name, and with `atyrode-nixos` it would destroy your system. The code PR provides a wrapper that accepts only `atyrode-ci` and refuses any other name; until it exists, do not run this step by hand (*see:* `wsl -l -v` without `atyrode-ci`, `atyrode-nixos` still listed). The gate never opened, so pull-request work is unaffected by going back.
 
 **For this pull request** nothing else is asked of the operator. The runner group and the pinned-workflow wall are also his to set up: see the wall's own steps (dotfiles #1098, RunnerWall3) before the routing opens.
 
@@ -77,3 +77,10 @@ If step 5 fails or you want out: (a) `sudo ci-burst off --hold` *(see: `ci-burst
 
 - The runner-group wall (organisation group, `pc-pool.yml@main` callers): RunnerWall3 (dotfiles #1098 is the registration side).
 - Whether outbound is narrowed to an allow-list in a day: if not, the denied sets and what each denies are stated to AuthFlowAudit.
+
+## Conditions on the code pull request (DeliveryAuditor2)
+
+- the unregister wrapper above, with its refusal test;
+- « re-apply the previous generation » gets the exact command and the commit it names;
+- every command in the steps confirmed against the code with real output before the steps go to the operator;
+- one line says whose procedure step 7 belongs to (the wall's, RunnerWall's), so the operator has one owner per step.

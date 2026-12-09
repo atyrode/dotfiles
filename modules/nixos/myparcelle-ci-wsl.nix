@@ -45,6 +45,13 @@ let
     # operator started (`on`), which `auto-on` never takes over.
     "auto-on"
     "idle-off"
+    # The operator's Discord button, relayed by dev-01: `epoch` is read before
+    # the pool state the button is offered for, and `button-on`/`button-off`
+    # take `<epoch> <deadline>` on standard input and act only while both hold,
+    # checked under the hold lock at the transition itself.
+    "epoch"
+    "button-on"
+    "button-off"
     # The console half of `atyrode apply` (hosts.md, "WSL CI: apply"): only
     # the operator, never the remote toggle identity.
     "apply-drain"
@@ -61,14 +68,14 @@ let
     runtimeInputs = [ pkgs.util-linux ];
     text = ''
       case "''${SSH_ORIGINAL_COMMAND:-}" in
-        on|off|status|auto-on|idle-off)
+        on|off|status|auto-on|idle-off|epoch|button-on|button-off)
           logger -t ci-burst-remote -- "request: $SSH_ORIGINAL_COMMAND"
           unset SHELL
           exec /run/current-system/sw/bin/ci-burst "$SSH_ORIGINAL_COMMAND"
           ;;
         *)
           logger -t ci-burst-remote -- 'refused: unsupported or missing command'
-          echo 'Only on, off, status, auto-on and idle-off are available on this SSH endpoint.' >&2
+          echo 'Only on, off, status, auto-on, idle-off, epoch, button-on and button-off are available on this SSH endpoint.' >&2
           exit 64
           ;;
       esac
@@ -699,7 +706,7 @@ let
             '') toggleOperations}
           esac
         fi
-        echo 'ci-burst: unprivileged usage: ci-burst on | off | status | auto-on | idle-off' >&2
+        echo 'ci-burst: unprivileged usage: ci-burst on | off | status | auto-on | idle-off | epoch | button-on | button-off' >&2
         exit 64
       fi
       export WSL_CI_ATTEST=${lib.getExe attest}

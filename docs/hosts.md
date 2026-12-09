@@ -446,7 +446,7 @@ containers; uid-0 processes are skipped with `--ignore-root-user`; no
 notifications). It acts only while available memory is under 15% **and** swap
 is more than 80% used, and then stops the largest recreatable worker (`node`,
 `bun`, `chromium`, the `nix` client, QEMU guests), whoever owns it. Never
-chosen: `omp`, `tern`, `tmux`, `sshd`, `sshd-session`, `zsh`, systemd and its
+chosen: `omp`, `tern`, `ovnfs` (the checkout daemon: stopping it takes every agent's workspace at once), `tmux`, `sshd`, `sshd-session`, `zsh`, systemd and its
 helpers, the D-Bus daemons, the container engines (`dockerd`, `containerd`,
 `rootlesskit`, `slirp4netns`), `caddy` and `nsncd`. The `bash` shells used by
 Tern workspaces are eligible, but their small resident size makes them

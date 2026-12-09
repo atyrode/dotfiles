@@ -60,6 +60,7 @@ let
         omp-configured = final.callPackage ../pkgs/omp-configured { };
         omp-settings = final.callPackage ../pkgs/omp-configured/settings.nix { };
         ovnfs = final.callPackage ../pkgs/ovnfs { };
+        ovnfs-guard = final.callPackage ../pkgs/ovnfs-guard { };
         # The fleet CLI, from the same clan-core revision that builds the
         # machines, so `clan secrets` and `clan vars` on the operator's
         # machine speak the layout the machines evaluate.

@@ -87,7 +87,8 @@ fingerprint_part() {
 fingerprint_tools() {
   sha256sum "$0" "$probe" "$WSL_CI_COUNTS" "$WSL_CI_PROCESSES" "$WSL_CI_SLOTS" "$WSL_CI_AUTO" "$WSL_CI_REPORT" "$WSL_CI_IMAGES" \
     "$WSL_CI_SKOPEO_POLICY" "$WSL_CI_ATTEST" "$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS" \
-    "$WSL_CI_TOGGLE_AUTO_ON" "$WSL_CI_TOGGLE_IDLE_OFF"
+    "$WSL_CI_TOGGLE_AUTO_ON" "$WSL_CI_TOGGLE_IDLE_OFF" "$WSL_CI_TOGGLE_EPOCH" "$WSL_CI_TOGGLE_BUTTON_ON" \
+    "$WSL_CI_TOGGLE_BUTTON_OFF"
 }
 
 fingerprint_units() {
@@ -941,6 +942,8 @@ turn_on() (
     [[ $mode != restore ]] || return 3
     fail 'operator hold was set during startup'
   fi
+  # The operator's button (`button-on`): still the pool it was offered for, at the transition itself.
+  [[ -z ${button_epoch:-} ]] || button_holds off
   touch "$activation_inhibit" || fail 'cannot set the WSL apply interlock'
   printf '%s\n' "$count" >"$state/on" || fail 'could not save the slot count'
   # Who started the pool, read by `idle-off` under the hold lock: `on` (the console, or a remote `on` the operator
@@ -1120,8 +1123,8 @@ github_capacity() {
 
 verify_toggle_authorization() {
   local username got helper command denial dir
-  local -a verbs=(on off status auto-on idle-off apply-drain apply-abort)
-  local -a helpers=("$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS" "$WSL_CI_TOGGLE_AUTO_ON" "$WSL_CI_TOGGLE_IDLE_OFF" "$WSL_CI_TOGGLE_APPLY_DRAIN" "$WSL_CI_TOGGLE_APPLY_ABORT")
+  local -a verbs=(on off status auto-on idle-off epoch button-on button-off apply-drain apply-abort)
+  local -a helpers=("$WSL_CI_TOGGLE_ON" "$WSL_CI_TOGGLE_OFF" "$WSL_CI_TOGGLE_STATUS" "$WSL_CI_TOGGLE_AUTO_ON" "$WSL_CI_TOGGLE_IDLE_OFF" "$WSL_CI_TOGGLE_EPOCH" "$WSL_CI_TOGGLE_BUTTON_ON" "$WSL_CI_TOGGLE_BUTTON_OFF" "$WSL_CI_TOGGLE_APPLY_DRAIN" "$WSL_CI_TOGGLE_APPLY_ABORT")
   local -a forbidden=(attest attest-auto attest-failed traffic-sample attest-reserve attest-cut attest-images attest-probe attest-finish verify resume run-slot clean-slot check-disk verification-status storage-status warm release)
   for dir in "$runtime" "$store_dir"; do
     if runuser -u "$prefix" -- test -x "$dir"; then fail "CI UID can traverse template parent $dir"; fi
@@ -1246,12 +1249,38 @@ stop_slots_locally() {
   fi
 }
 
+# The operator's Discord button, relayed by dev-01 (`button-on`, `button-off`): one line on standard input,
+# `<epoch> <deadline>`, the epoch dev-01 read before the pool state the button was offered for and the request's
+# absolute expiry (Unix seconds). The epoch is this boot's ID and its cut count: a console stop then start in between
+# leaves the pool in the same state but moves the count, and a reboot (which restarts the count in /run) changes the
+# ID, so a button pressed for an earlier pool never acts on a later one.
+epoch() {
+  printf '%s.%s\n' "$(<"${boot_id_file:-/proc/sys/kernel/random/boot_id}")" "$(cut_seq)"
+}
+button_request() {
+  local line=
+  IFS= read -r -t 5 -n 64 line || [[ -n $line ]] || fail 'button: no request on standard input'
+  [[ $line =~ ^([0-9a-f-]{36}\.[0-9]{1,12})\ ([0-9]{10})$ ]] || fail 'button: malformed request'
+  button_epoch=${BASH_REMATCH[1]} button_deadline=${BASH_REMATCH[2]}
+}
+# With the hold lock held (every cut transition takes it): the button's request still holds for a pool now `$1`.
+# Refuses (exits) otherwise, in words dev-01 reads.
+button_holds() {
+  local pool=off
+  if mountpoint --quiet "$state" && [[ -f $state/on ]]; then pool=on; fi
+  [[ $(epoch) == "$button_epoch" && $pool == "$1" ]] || fail 'button request is stale'
+  (($(date +%s) < button_deadline)) || fail 'button request expired'
+}
+
 cut_for_stop() {
   local status=0
   if [[ $1 == hold ]]; then publish_hold; fi
   hold_lock
+  if [[ $1 == button ]]; then button_holds on; fi
   rm -f -- "$apply_marker" "$runtime/apply-drain"
   cut_locked || status=1
+  # The new epoch, read under the lock that made it: what dev-01 reports with the stop.
+  cut_epoch=$(epoch)
   cancel_start_blocks || :
   sync "$store_dir"
   hold_unlock
@@ -1791,9 +1820,11 @@ idle_off() {
   fi
   rm -f -- "$apply_marker" "$runtime/apply-drain"
   cut_locked || cut_failed=1
+  cut_epoch=$(epoch)
   cancel_start_blocks || :
   sync "$store_dir"
   hold_unlock
+  printf 'WSL burst epoch: %s\n' "$cut_epoch"
   turn_off_locked
   [[ -z $cut_failed ]] ||
     fail 'the pool was stopped locally, but its packet cutoff could not be applied; check the nft table and run ci-burst off again'
@@ -1811,6 +1842,22 @@ case ${1:-} in
     turn_on
     ;;
   idle-off) idle_off ;;
+  # The epoch a button request must name: read before the pool state it is offered for.
+  epoch) printf 'WSL burst epoch: %s\n' "$(epoch)" ;;
+  button-on)
+    [[ $# == 1 ]] || fail 'button-on takes its request on standard input'
+    button_request
+    turn_on
+    ;;
+  button-off)
+    [[ $# == 1 ]] || fail 'button-off takes its request on standard input'
+    button_request
+    cut_for_stop button || cut_failed=1
+    printf 'WSL burst epoch: %s\n' "$cut_epoch"
+    turn_off
+    [[ -z ${cut_failed:-} ]] ||
+      fail 'the pool was stopped locally, but its packet cutoff could not be applied; check the nft table and run ci-burst off again'
+    ;;
   off)
     if [[ $# == 2 && $2 == --hold && -t 0 ]]; then
       cut_for_stop hold || cut_failed=1

@@ -248,9 +248,11 @@ push to `main`, or a dispatch on `release-check/<sha>` naming its own commit,
 of the repository itself (never a fork). The workflow must, on `origin/main`
 in the canonical myParcelle checkout, have a job the PC can take and no write
 permission, secret or environment on any job that may land on a shared
-runner. Its file at the run's commit must also be the very blob of
-`origin/main`, read from GitHub, because a run executes its own revision of
-the workflow. Pull requests, on-request dispatches and every other branch never
+runner. A run executes its own commit's workflow, scripts and local actions,
+and only `main` has a ruleset, so a branch name proves nothing. GitHub must
+therefore place the run's commit on `main` (a comparison with `main` reads
+`ahead` or `identical`), and the workflow file at that commit must be the very
+blob of `origin/main`. Pull requests, on-request dispatches and every other branch never
 wake it; anything the controller cannot verify does not wake it either.
 After twenty observed idle minutes the controller stops the pool, at least
 15 minutes after the previous toggle.

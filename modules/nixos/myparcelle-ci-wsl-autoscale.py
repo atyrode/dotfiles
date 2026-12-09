@@ -153,11 +153,11 @@ def protected_ref(run):
     )
 
 
-def eligible_runs(document, catalog, blob_at):
+def eligible_runs(document, catalog, trusted):
     """Active runs that may wake the PC: the repository's own (never a fork's), on a protected ref, of an eligible
-    workflow and event, whose workflow file at the run's commit is the very blob of origin/main. A run executes its
-    own revision of the workflow, so one whose file differs (a secret or a write added on a branch) is refused.
-    `blob_at(path, sha)` reads that blob from GitHub; anything it cannot say refuses the run."""
+    workflow and event, whose commit `trusted(path, sha, blob)` proves is on protected main and carries main's own
+    workflow file. A branch name proves nothing (release-check/* has no ruleset), and a run executes its own commit's
+    workflow, scripts and local actions; anything unverifiable refuses the run."""
     runs = document["workflow_runs"]
     ids = []
     for run in runs:
@@ -168,7 +168,7 @@ def eligible_runs(document, catalog, blob_at):
             and run["event"] in events
             and (run.get("head_repository") or {}).get("full_name") == REPOSITORY
             and protected_ref(run)
-            and blob_at(path, run["head_sha"]) == blob
+            and trusted(path, run["head_sha"], blob)
         ):
             ids.append(run["id"])
     if any(type(run_id) is not int or run_id <= 0 for run_id in ids):
@@ -176,10 +176,14 @@ def eligible_runs(document, catalog, blob_at):
     return sorted(set(ids))
 
 
-def blob_at(path, sha):
-    """The blob of `path` at commit `sha` on GitHub, or None when GitHub does not name one."""
-    document = api(f"contents/{path}?ref={sha}", base=f"repos/{REPOSITORY}")
-    return document.get("sha") if isinstance(document, dict) and document.get("type") == "file" else None
+def trusted(path, sha, blob):
+    """Whether commit `sha` is on main (the one ruleset-protected branch) and its `path` is `blob`, read from GitHub."""
+    base = f"repos/{REPOSITORY}"
+    # Comparing the commit with main: `ahead` (main has it, plus later commits) or `identical` puts it on main.
+    if api(f"compare/{sha}...main?per_page=1", base=base).get("status") not in {"ahead", "identical"}:
+        return False
+    document = api(f"contents/{path}?ref={sha}", base=base)
+    return isinstance(document, dict) and document.get("type") == "file" and document.get("sha") == blob
 
 
 def has_queued_job(document):
@@ -446,8 +450,8 @@ def main():
         if not idle:
             catalog = workflow_catalog(Path.home() / "myParcelle")
             candidates = sorted(set(
-                eligible_runs(api_all("runs?status=queued&per_page=100", "workflow_runs"), catalog, blob_at)
-                + eligible_runs(api_all("runs?status=in_progress&per_page=100", "workflow_runs"), catalog, blob_at)
+                eligible_runs(api_all("runs?status=queued&per_page=100", "workflow_runs"), catalog, trusted)
+                + eligible_runs(api_all("runs?status=in_progress&per_page=100", "workflow_runs"), catalog, trusted)
             ))
             ordered = [run for run in candidates if run > sampled] + [run for run in candidates if run <= sampled]
             for run in ordered[:SAMPLE_RUNS]:

@@ -111,22 +111,30 @@ class AutoscalerTest(unittest.TestCase):
             self.assertEqual(eligible_events({"on": "push", "jobs": {"safe": shared, "job": job}}),
                              set() if job is not host else {"push"})
 
-    def test_only_protected_refs_running_main_s_workflow_wake_the_pc(self):
+    def test_only_protected_refs_on_main_running_main_s_workflow_wake_the_pc(self):
         check = ".github/workflows/check.yml"
         catalog = {check: ({"workflow_dispatch", "push"}, "main-blob")}
-        other = "b" * 40
-        # The workflow file at each commit, as GitHub would answer: `other` carries an edited check.yml.
-        blobs = {SHA: "main-blob", other: "edited-blob"}
+        other, branch_only, unknown = "b" * 40, "d" * 40, "c" * 40
+        # GitHub's answers: `other` is on main but carries an edited check.yml; `branch_only` carries main's file but
+        # was never merged (release-check/* has no ruleset: its name proves nothing); `unknown` is a commit GitHub lacks.
+        compare = {SHA: "ahead", other: "identical", branch_only: "diverged"}
+        blobs = {SHA: "main-blob", other: "edited-blob", branch_only: "main-blob"}
+        responses = {
+            **{f"compare/{sha}...main?per_page=1": {"status": status} for sha, status in compare.items()},
+            **{f"contents/{check}?ref={sha}": {"type": "file", "sha": blob} for sha, blob in blobs.items()},
+            f"compare/{unknown}...main?per_page=1": {},
+        }
         asked = []
 
-        def blob_at(path, sha):
-            asked.append(sha)
-            return blobs.get(sha)
+        def api(path, base):
+            self.assertEqual(base, "repos/tyrode-dev/myParcelle")
+            asked.append(path)
+            return responses[path]
 
         def run(number, **fields):
             return {"id": number, "path": check, "status": "queued", **QUALIFICATION, **fields}
 
-        runs = {"total_count": 10, "workflow_runs": [
+        runs = {"total_count": 11, "workflow_runs": [
             run(1),
             run(2, event="push", head_branch="main"),
             # A same-repository pull request, whatever its workflow.
@@ -134,18 +142,26 @@ class AutoscalerTest(unittest.TestCase):
             # A same-repository branch dispatch with main's workflow, then with an edited one.
             run(4, head_branch="feature"),
             run(5, head_branch="feature", head_sha=other),
-            # A release-check run whose workflow file was modified.
+            # A release-check run whose workflow file was modified, and one whose commit is not on main.
             run(6, head_sha=other, head_branch=f"release-check/{other}"),
+            run(7, head_sha=branch_only, head_branch=f"release-check/{branch_only}"),
             # A release-check branch that does not name its own commit.
-            run(7, head_branch=f"release-check/{other}"),
-            # A fork's run, a finished run, and one GitHub names no blob for.
-            run(8, head_repository={"full_name": "someone/myParcelle"}),
-            run(9, status="completed"),
-            run(10, head_sha="c" * 40, head_branch=f"release-check/{'c' * 40}"),
+            run(8, head_branch=f"release-check/{other}"),
+            # A fork's run, a finished run, and a commit GitHub cannot place.
+            run(9, head_repository={"full_name": "someone/myParcelle"}),
+            run(10, status="completed"),
+            run(11, head_sha=unknown, head_branch=f"release-check/{unknown}"),
         ]}
-        self.assertEqual(eligible_runs(runs, catalog, blob_at), [1, 2])
-        # Only runs that pass every other condition cost a read.
-        self.assertEqual(asked, [SHA, SHA, other, "c" * 40])
+        with patch.dict(module["trusted"].__globals__, {"api": api}):
+            self.assertEqual(eligible_runs(runs, catalog, module["trusted"]), [1, 2])
+        # Only runs that pass every other condition cost a read; a commit off main costs no contents read.
+        self.assertEqual(asked, [
+            f"compare/{SHA}...main?per_page=1", f"contents/{check}?ref={SHA}",
+            f"compare/{SHA}...main?per_page=1", f"contents/{check}?ref={SHA}",
+            f"compare/{other}...main?per_page=1", f"contents/{check}?ref={other}",
+            f"compare/{branch_only}...main?per_page=1",
+            f"compare/{unknown}...main?per_page=1",
+        ])
 
     def test_effective_job_labels_and_incomplete_responses(self):
         jobs = {"total_count": 3, "jobs": [
@@ -243,7 +259,7 @@ class AutoscalerMainTest(unittest.TestCase):
             "debug1: Connecting to wsl.fleet [fd00::1] port 22.\n"
             "ssh: connect to host wsl.fleet port 22: No route to host\n"
         ))
-        globals_ = {"api": responses.__getitem__, "workflow_catalog": lambda _checkout: {workflow: ({"workflow_dispatch"}, "blob")}, "blob_at": lambda _path, _sha: "blob"}
+        globals_ = {"api": responses.__getitem__, "workflow_catalog": lambda _checkout: {workflow: ({"workflow_dispatch"}, "blob")}, "trusted": lambda _path, _sha, _blob: True}
         with patch.dict(self.main.__globals__, globals_):
             self.assertEqual(self.main(), 0)
         self.assertEqual([call.args[0][-1] for call in self.run.call_args_list], ["status"])
@@ -343,7 +359,7 @@ class AutoscalerMainTest(unittest.TestCase):
             ]},
         }
         with patch.dict(self.main.__globals__, {
-            "api": responses.__getitem__, "workflow_catalog": lambda _checkout: {workflow: ({"workflow_dispatch"}, "blob")}, "blob_at": lambda _path, _sha: "blob",
+            "api": responses.__getitem__, "workflow_catalog": lambda _checkout: {workflow: ({"workflow_dispatch"}, "blob")}, "trusted": lambda _path, _sha, _blob: True,
         }):
             self.assertEqual(self.main(), 1)
         self.assertEqual([call.args[0][-1] for call in self.run.call_args_list], ["status", "on"])
@@ -377,7 +393,7 @@ class AutoscalerMainTest(unittest.TestCase):
             ]},
         }
         with patch.dict(self.main.__globals__, {
-            "api": responses.__getitem__, "workflow_catalog": lambda _checkout: {workflow: ({"workflow_dispatch"}, "blob")}, "blob_at": lambda _path, _sha: "blob",
+            "api": responses.__getitem__, "workflow_catalog": lambda _checkout: {workflow: ({"workflow_dispatch"}, "blob")}, "trusted": lambda _path, _sha, _blob: True,
         }):
             self.assertEqual(self.main(), 0)
         self.assertEqual([call.args[0][-1] for call in self.run.call_args_list], ["status", "on"])

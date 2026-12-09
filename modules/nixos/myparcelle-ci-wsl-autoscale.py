@@ -122,79 +122,75 @@ MODES = {"manual": "manuel", "auto": "automatique", None: "inconnu"}
 KEPT = "WSL burst on: kept, started by the operator"
 
 
-def event(severity, title, *lines):
-    return {"severity": severity, "title": title, "lines": list(lines)}
+def event(severity, title, *lines, run=None):
+    """One notice; `run`: the workflow run it is about, linked."""
+    notice = {"severity": severity, "title": title, "lines": list(lines)}
+    if run:
+        notice["link"] = {"label": "Voir le run", "url": f"https://github.com/{REPOSITORY}/actions/runs/{int(run)}"}
+    return notice
 
 
-def auto_started(note):
-    return event("info", "PC CI allumé automatiquement", note,
-                 "Mode automatique : éteint après 20 min sans travail. sudo ci-burst on au PC le garde allumé.")
+def auto_started(note, run=None):
+    return event("info", "PC CI allumé (automatique)", note, "S'éteint après 20 min sans travail.", run=run)
 
 
 def idle_stopped(note):
-    return event("info", "PC CI éteint : inactif depuis 20 min", note,
-                 "Il se rallume seul quand du travail de main ou d'une release l'attend.")
+    return event("info", "PC CI éteint (20 min sans travail)", note)
 
 
 def witness(memory, *, reachable, status, held, active, configured):
     """The operator-visible change between the last observed pool and this status, and the memory to keep. `memory`
     holds `seen` (on or off), `mode` (auto, manual or None while on), `lost` (ticks in a row without WSL), and
-    `starting` or `stopping` while a command of this unit has no known outcome (its answer was lost). The first
-    observation after this unit is installed tells nothing new and is not announced."""
+    `starting` or `stopping` while a command of this unit has no known outcome (its answer was lost): this tick tells
+    how it ended, once. The first observation after this unit is installed tells nothing new and is not announced."""
     seen, mode, lost = memory.get("seen"), memory.get("mode"), memory.get("lost", 0)
     events = []
     if not reachable:
         lost += 1
         if seen == "on" and lost == UNREACHABLE_SAMPLES:
-            events.append(event(
-                "warning", "PC CI injoignable",
-                f"dev-01 ne joint plus WSL depuis {2 * lost} min alors que le pool était allumé (mode {MODES[mode]}).",
-                "Cause probable : PC en veille ou éteint, WSL arrêté, ou réseau coupé.",
-                "Le pool reprend seul quand Windows se réveille et que le terminal atyrode-nixos est ouvert.",
-            ))
+            events.append(event("warning", "PC CI injoignable",
+                                "Pool allumé, mais WSL ne répond plus depuis 4 min : PC en veille, WSL arrêté ou réseau.",
+                                "Il reprend seul au réveil de Windows."))
         return {**memory, "lost": lost}, events
     back = seen == "on" and lost >= UNREACHABLE_SAMPLES
     memory = {**memory, "lost": 0}
     if status == "draining":
         return memory, events
-    late = "Confirmé au tick suivant : la réponse du PC à dev-01 s'était perdue."
     state = "on" if status == "on" else "off"
     if state == "on" and seen != "on":
         if memory.get("starting"):
             mode = "auto"
-            events.append(auto_started(late))
+            events.append(auto_started("Démarrage confirmé au passage suivant (réponse du PC perdue)."))
         else:
             mode = None
             if seen is not None:
-                events.append(event(
-                    "info", "PC CI allumé à la console",
-                    f"Allumé hors de dev-01 (sudo ci-burst on au PC), {active} emplacements sur {configured}.",
-                    "Le PC le note comme démarré par vous : dev-01 ne l'éteint pas pour inactivité, il reste allumé jusqu'à ce que vous l'éteigniez.",
-                ))
+                events.append(event("info", "PC CI allumé (console)",
+                                    f"{active} emplacements sur {configured}. Reste allumé jusqu'à ce que vous l'éteigniez."))
+    elif state == "off" and memory.get("starting"):
+        events.append(event("warning", "PC CI : démarrage sans effet",
+                            "dev-01 a demandé un démarrage, le PC n'a pas répondu et le pool est éteint."))
     elif state == "on" and back:
-        events.append(event("info", "PC CI de nouveau joignable",
-                            f"Le pool est allumé, {active} emplacements sur {configured} (mode {MODES[mode]})."))
+        events.append(event("info", "PC CI de nouveau joignable", f"Toujours allumé, {active} emplacements sur {configured}."))
     elif state == "off" and seen == "on":
         if memory.get("stopping"):
-            events.append(idle_stopped(late))
+            events.append(idle_stopped("Arrêt confirmé au passage suivant (réponse du PC perdue)."))
         else:
             events.append(event(
                 "warning", "PC CI arrêté sur le PC",
-                "Arrêté à la console avec un hold (sudo ci-burst off --hold, ou une mise à jour du PC) : aucun démarrage automatique avant sudo ci-burst release."
+                "Hold posé à la console (ou mise à jour du PC) : pas de démarrage automatique avant sudo ci-burst release."
                 if held else
-                "Arrêté sans passer par dev-01 : sudo ci-burst off à la console, garde disque ou réseau de Windows, ou arrêt de WSL. dev-01 ne voit pas laquelle.",
-                f"Il était en mode {MODES[mode]}. Pour le rallumer : sudo ci-burst on au PC.",
+                "Hors de dev-01 : ci-burst off à la console, garde disque ou réseau de Windows, ou arrêt de WSL.",
             ))
     elif state == "off" and back:
         events.append(event("info", "PC CI de nouveau joignable", "Le pool est éteint."))
     return {**memory, "seen": state, "mode": mode if state == "on" else None, "starting": False, "stopping": False}, events
 
 
-# A refused or failed command, in words from this list only: the PC's own message never reaches Discord.
+# A refused command, in words from this list only: the PC's own message never reaches Discord.
 REFUSALS = (
     (re.compile(r"isolation verification|isolation verifier|receipt"),
-     "attestation du PC absente ou périmée : sudo ci-burst attest au PC, puis sudo ci-burst on"),
-    (re.compile(r"operator hold"), "hold posé à la console du PC : sudo ci-burst release au PC"),
+     "attestation du PC périmée : sudo ci-burst attest au PC"),
+    (re.compile(r"operator hold"), "hold posé à la console : sudo ci-burst release au PC"),
     (re.compile(r"apply is in progress|interrupted drain"), "mise à jour ou arrêt du PC en cours"),
     (re.compile(r"disk|headroom|reserve"), "espace disque insuffisant sur le PC"),
     (re.compile(r"minting token"), "jeton d'enregistrement absent sur le PC"),
@@ -202,24 +198,24 @@ REFUSALS = (
 
 
 def refusal(error):
-    if isinstance(error, subprocess.TimeoutExpired):
-        return "pas de réponse du PC en 15 min"
+    """The words for a command the PC answered with a refusal. A command without an answer is not a refusal."""
     text = error.stderr if isinstance(error.stderr, str) else (error.stderr or b"").decode("utf-8", "replace")
     for pattern, words in REFUSALS:
         if pattern.search(text):
             return words
-    return "refus du PC sans cause reconnue : sudo ci-burst status au PC"
+    return "refus sans cause reconnue : sudo ci-burst status au PC"
 
 
-NOTIFY_FILE = Path.home() / ".config/atyrode/pc-ci-notify.env"
+# The transport is a parameter of `main`: only the unit's own run (`__main__`, with `PC_CI_NOTIFY_FILE` set by the unit)
+# builds the signed sender. Without one, as in a test or a run by hand, notices are printed and never sent nor queued.
 NOTIFY_KEEP = 20
 NOTIFY_KEY_ID = re.compile(r"[a-z0-9-]{1,32}")
 
 
-def notify_credential():
+def notify_credential(path):
     """The ingest URL, key id and private key, checked before anything is signed with them."""
     values = {}
-    for line in NOTIFY_FILE.read_text().splitlines():
+    for line in Path(path).read_text().splitlines():
         name, _, value = line.partition("=")
         values[name.strip()] = value.strip()
     url, key_id = values["TYRODE_NOTIFY_URL"], values["TYRODE_NOTIFY_KEY_ID"]
@@ -228,15 +224,20 @@ def notify_credential():
     return url, key_id, values["TYRODE_NOTIFY_PRIVATE_KEY"]
 
 
-def post_events(events, last_stamp):
+def signed_sender(credential):
+    """The production transport: `send(events, last_stamp)` posts one signed batch and returns the timestamp used."""
+    return lambda events, last_stamp: post_events(credential, events, last_stamp)
+
+
+def post_events(credential, events, last_stamp):
     """Send `events` (socle.ingest/v1, one signed batch) and return the timestamp used. Raises on any failure: the
     caller keeps them for the next tick."""
     from cryptography.hazmat.primitives.serialization import load_der_private_key
     import urllib.request
-    url, key_id, private = notify_credential()
+    url, key_id, private = notify_credential(credential)
     body = json.dumps({"schema": 1, "messages": [
         {"kind": "notify.pc-ci-state", "dedupeKey": item["id"], "class": "immediate", "severity": item["severity"],
-         "title": item["title"], "lines": item["lines"][:3]}
+         "title": item["title"], "lines": item["lines"][:3], **({"link": item["link"]} if "link" in item else {})}
         for item in events
     ]}, ensure_ascii=False).encode()
     # Strictly increasing per key: a retry with the same second is a replay to the server.
@@ -252,11 +253,14 @@ def post_events(events, last_stamp):
     return stamp
 
 
-def deliver(directory, new):
-    """Queue `new` events in `notify.json` and send whatever is queued. A failed send keeps the newest NOTIFY_KEEP for
-    the next tick. Nothing here raises: a notification never changes a decision or the unit's result."""
+def deliver(directory, new, send):
+    """Queue `new` events in `notify.json` and send whatever is queued through `send` (None: print only). A failed send
+    keeps the newest NOTIFY_KEEP for the next tick. Nothing here raises: a notification never changes a decision or
+    the unit's result."""
     for item in new:
         print(f"event: {item['title']}: {' / '.join(item['lines'])}", flush=True)
+    if send is None:
+        return
     path = directory / "notify.json"
     try:
         try:
@@ -267,7 +271,7 @@ def deliver(directory, new):
                                                   for n, item in enumerate(new)])[-NOTIFY_KEEP:]
         if queued["pending"]:
             try:
-                queued["stamp"] = post_events(queued["pending"], queued.get("stamp", 0))
+                queued["stamp"] = send(queued["pending"], queued.get("stamp", 0))
                 queued["pending"] = []
             except (OSError, KeyError, ValueError, TypeError, ImportError) as error:
                 # The type and an HTTP status only: never the server's text, nor anything of the credential.
@@ -691,12 +695,14 @@ def toggle(action, news, *, urgent, sampled, idle_for):
     operator is told. A failure is re-raised for the unit; a lost answer leaves `starting` or `stopping` for `witness`."""
     try:
         output = ssh("auto-on" if action == "on" else "idle-off", deadline=900)
-    except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
+    except subprocess.CalledProcessError as error:
+        # The PC answered: the command did not happen, and the next tick has nothing left to tell of it.
+        memory.update(starting=False, stopping=False)
         if action == "on":
             reason = refusal(error)
             if memory.get("refused") != reason:
                 memory["refused"] = reason
-                news.append(event("warning", "PC CI : démarrage refusé", f"dev-01 a demandé un démarrage : {reason}."))
+                news.append(event("warning", "PC CI : démarrage refusé", f"{reason}.", run=sampled))
         raise
     print(output, flush=True)
     memory.update(starting=False, stopping=False)
@@ -704,18 +710,18 @@ def toggle(action, news, *, urgent, sampled, idle_for):
         # The PC's record: the operator started it. No message, he knows; no more idle stops while it stays on.
         memory["mode"] = "manual"
     elif action == "off":
-        news.append(idle_stopped(f"Mode automatique : aucun travail pour le PC depuis {idle_for // 60} min."))
+        news.append(idle_stopped(f"Aucun travail pour le PC depuis {idle_for // 60} min (mode automatique)."))
         memory.update(seen="off", mode=None)
     elif memory.get("seen") == "on":
         news.append(event("info", "PC CI : emplacements relancés",
-                          f"Moins d'emplacements actifs que prévu depuis {2 * SHORT_SAMPLES} min : dev-01 a relancé ceux qui manquaient."))
+                          f"Emplacements manquants depuis {2 * SHORT_SAMPLES} min, relancés."))
     else:
-        news.append(auto_started(("Une qualification de release" if urgent else "Du travail de main")
-                                 + f" attend le PC (run {sampled})."))
+        news.append(auto_started("Une qualification de release l'attend." if urgent else "Du travail de main l'attend.",
+                                 run=sampled))
         memory.update(seen="on", mode="auto", refused=None)
 
 
-def main():
+def main(send=None):
     path = Path(os.environ["STATE_DIRECTORY"]) / "decision.json"
     responses = path.with_name("responses.json")
     boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
@@ -738,7 +744,7 @@ def main():
     try:
         return observe(path, responses, boot, now, previous, news)
     finally:
-        deliver(path.parent, news)
+        deliver(path.parent, news, send)
 
 
 def observe(path, responses, boot, now, previous, news):
@@ -875,4 +881,5 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--status"]:
         # Operator alerts consume both streams, with their own timeout.
         os.execvp("ssh", ssh_command("status"))
-    sys.exit(main())
+    credential = os.environ.get("PC_CI_NOTIFY_FILE")
+    sys.exit(main(send=signed_sender(credential) if credential else None))

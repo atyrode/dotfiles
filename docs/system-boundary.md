@@ -283,9 +283,10 @@ stopping; dev-01 cannot tell these apart and says so), unreachable for two
 ticks while on and reachable again, slots restarted, a start refused (in fixed
 words: stale attestation, hold, apply in progress, disk; never the PC's text).
 The signing key is `~/.config/atyrode/pc-ci-notify.env` (`notify:plug --key-id
-pc-ci --target file:…`); without it, or when the send fails, the messages wait
-in `notify.json` in the state directory (the 20 newest) and the decision is
-unchanged.
+pc-ci --target file:…`), named only by the unit (`PC_CI_NOTIFY_FILE`): a run by
+hand or a test prints its notices and sends nothing. When a send fails, the
+messages wait in `notify.json` in the state directory (the 20 newest) and the
+decision is unchanged.
 When work the PC can take has waited five minutes with no PC runner online (the PC
 unreachable, a start that failed, a lost registration), the controller logs
 one `PC wait outage: …` line and keeps `pending.json` in its state

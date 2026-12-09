@@ -83,7 +83,7 @@ let
     warmImage
     ;
   ciAddress = import ../../fleet/machines/ci-01/address.nix;
-  # A PC job reaches no CI host, as no CI job reaches another machine.
+  # A PC job reaches no CI host, as a CI host's job reaches none either.
   ciHostIPv4 = map (host: (import (../../fleet/machines + "/${host}/address.nix")).ipv4) (
     import ../../fleet/ci-hosts.nix
   );

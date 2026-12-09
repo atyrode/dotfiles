@@ -89,6 +89,10 @@
 }:
 let
   machineAddress = import (machineDirectory + "/address.nix");
+  # Every CI host's own uplink, this one included: a job reaches no CI host.
+  ciHostAddresses = map (host: import (../../fleet/machines + "/${host}/address.nix")) (
+    import ../../fleet/ci-hosts.nix
+  );
   user = "myparcelle-ci";
   uid = 940;
   home = "/var/lib/${user}";
@@ -425,9 +429,12 @@ in
   # engine's own userspace networking emits it as this uid) is public
   # internet only: private ranges, carrier-grade NAT, link-local (the
   # hosting metadata endpoint included) and their IPv6 equivalents are
-  # refused, and so is the machine's own public address (no route to its sshd
-  # from a job). Loopback is left alone: the engine's resolver may be there, and
-  # the rootless engine already hides the host's loopback from containers.
+  # refused, and so are the public addresses of every CI host, this one
+  # included (no route from a job to any CI host's sshd or to a sibling's
+  # jobs). dev-01's public address stays reachable: it serves public web
+  # hosts, and its sshd is key-only. Loopback is left alone: the engine's
+  # resolver may be there, and the rootless engine already hides the host's
+  # loopback from containers.
   networking.nftables = {
     enable = true;
     tables.myparcelle-ci-egress = {
@@ -436,10 +443,10 @@ in
         chain output {
           type filter hook output priority filter; policy accept;
           meta skuid ${toString uid} ip daddr { ${
-            lib.concatStringsSep ", " (machineAddress.blockedJobIPv4 ++ [ machineAddress.ipv4 ])
+            lib.concatStringsSep ", " (machineAddress.blockedJobIPv4 ++ map (a: a.ipv4) ciHostAddresses)
           } } counter reject
           meta skuid ${toString uid} ip6 daddr { ${
-            lib.concatStringsSep ", " (machineAddress.blockedJobIPv6 ++ [ machineAddress.ipv6 ])
+            lib.concatStringsSep ", " (machineAddress.blockedJobIPv6 ++ map (a: a.ipv6) ciHostAddresses)
           } } counter reject
         }
       '';

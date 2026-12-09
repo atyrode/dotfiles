@@ -12,7 +12,7 @@ fi
 
 # A global hooks path hides the repository's own hooks from git, so this hook
 # runs the local one itself when a project installs one.
-# A linked worktree's own hooks first, then the repository's common ones.
+# A linked worktree's own commit-msg hook if it has one, otherwise the repository's common one.
 for dir in "$(git rev-parse --git-dir)" "$(git rev-parse --git-common-dir)"; do
   if [[ -x "$dir/hooks/commit-msg" ]]; then
     exec "$dir/hooks/commit-msg" "$@"

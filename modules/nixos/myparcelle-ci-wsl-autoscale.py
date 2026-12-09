@@ -696,6 +696,10 @@ def toggle(action, news, *, urgent, sampled, idle_for):
     try:
         output = ssh("auto-on" if action == "on" else "idle-off", deadline=900)
     except subprocess.CalledProcessError as error:
+        if error.returncode == 255:
+            # OpenSSH's own failure (the connection, not the PC): the outcome is unknown, like a timeout; the next
+            # tick tells how it ended.
+            raise
         # The PC answered: the command did not happen, and the next tick has nothing left to tell of it.
         memory.update(starting=False, stopping=False)
         if action == "on":

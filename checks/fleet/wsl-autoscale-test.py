@@ -85,13 +85,20 @@ class AutoscalerTest(unittest.TestCase):
     def test_who_turned_the_pool_on_and_why_it_stopped(self):
         on = {"reachable": True, "status": "on", "held": False, "active": 3, "configured": 3}
         off = {**on, "status": "off", "active": 0, "configured": 0}
-        # The first observation is not news, but a pool already on was the operator's.
+        # The first observation is not news. Who started a pool is the PC's record, learnt from `idle-off`: unknown here.
         memory, events = witness({}, **on)
-        self.assertEqual((memory["mode"], events), ("manual", []))
+        self.assertEqual((memory["mode"], events), (None, []))
         memory, events = witness({"seen": "off"}, **on)
-        self.assertEqual((memory["mode"], [e["title"] for e in events]), ("manual", ["PC CI allumé à la console"]))
+        self.assertEqual((memory["mode"], [e["title"] for e in events]), (None, ["PC CI allumé à la console"]))
+        # This unit's start whose answer was lost is still its own, told late; so is a lost idle stop.
+        memory, events = witness({"seen": "off", "starting": True}, **on)
+        self.assertEqual((memory["mode"], memory["starting"], [e["title"] for e in events]),
+                         ("auto", False, ["PC CI allumé automatiquement"]))
+        self.assertEqual([e["title"] for e in witness({"seen": "on", "stopping": True}, **off)[1]],
+                         ["PC CI éteint : inactif depuis 20 min"])
         # A start of this unit records itself; seeing it on again is not news.
-        self.assertEqual(witness({"seen": "on", "mode": "auto"}, **on), ({"seen": "on", "mode": "auto", "lost": 0}, []))
+        self.assertEqual(witness({"seen": "on", "mode": "auto"}, **on),
+                         ({"seen": "on", "mode": "auto", "lost": 0, "starting": False, "stopping": False}, []))
         memory, events = witness({"seen": "on", "mode": "manual"}, **{**off, "held": True})
         self.assertEqual((memory["mode"], events[0]["severity"]), (None, "warning"))
         self.assertIn("hold", events[0]["lines"][0])
@@ -376,14 +383,14 @@ class AutoscalerMainTest(unittest.TestCase):
         self.enterContext(patch.object(module["time"], "monotonic", return_value=1200))
         self.run = self.enterContext(patch.object(subprocess, "run"))
 
-    def idle_tick(self, mode):
+    def idle_tick(self, mode, answer="Slots stopped.\nWSL burst off: no listening runners"):
         """One tick 25 idle minutes into a complete, idle pool last seen on in `mode`."""
         state = json.loads(self.state.read_text())
         self.state.write_text(json.dumps({**state, "last": 1080, "idle_since": 1200 - 25 * 60, "last_flip": 0,
                                           "seen": "on", "mode": mode, "lost": 0}))
         self.run.side_effect = lambda args, **_: subprocess.CompletedProcess(args, 0, stdout={
             "status": "WSL burst on: 3 active slots; operator hold=no; configured slots=3",
-            "off": "Slots stopped.",
+            "idle-off": answer,
         }[args[-1]])
         empty = {"total_count": 0, "workflow_runs": []}
         responses = {
@@ -402,17 +409,28 @@ class AutoscalerMainTest(unittest.TestCase):
         return [call.args[0][-1] for call in self.run.call_args_list]
 
     def test_an_idle_pool_the_operator_started_stays_on_and_an_automatic_one_goes_off_with_a_notice(self):
+        # Whatever dev-01 believes, the PC keeps a pool the operator started, and dev-01 then stops asking.
+        self.assertEqual(self.idle_tick(None, answer="WSL burst on: kept, started by the operator"), ["status", "idle-off"])
+        saved = json.loads(self.state.read_text())
+        self.assertEqual((saved["seen"], saved["mode"], saved["stopping"]), ("on", "manual", False))
+        self.assertFalse(Path(self.state.parent, "notify.json").exists() and
+                         json.loads(Path(self.state.parent, "notify.json").read_text())["pending"])
+        self.run.reset_mock()
         self.assertEqual(self.idle_tick("manual"), ["status"])
         self.assertIn("decision=wait; mode=manual", self.stdout.getvalue())
-        self.assertEqual(json.loads(Path(self.state.parent, "notify.json").read_text())["pending"], [])
         self.run.reset_mock()
-        self.assertEqual(self.idle_tick("auto"), ["status", "off"])
+        self.assertEqual(self.idle_tick("auto"), ["status", "idle-off"])
         saved = json.loads(self.state.read_text())
         self.assertEqual((saved["seen"], saved["mode"]), ("off", None))
         # Not delivered (no network here): kept for the next tick, in words the operator reads.
         [notice] = json.loads(Path(self.state.parent, "notify.json").read_text())["pending"]
         self.assertEqual(notice["title"], "PC CI éteint : inactif depuis 20 min")
         self.assertIn("notify: not sent", self.stderr.getvalue())
+
+    def test_a_notice_that_cannot_be_queued_never_changes_the_tick(self):
+        Path(self.state.parent, "notify.json").mkdir()
+        self.assertEqual(self.idle_tick("auto"), ["status", "idle-off"])
+        self.assertIn("notify: queue unusable", self.stderr.getvalue())
 
     def assert_status_waits(self, error):
         original = json.loads(self.state.read_text())
@@ -555,7 +573,7 @@ class AutoscalerMainTest(unittest.TestCase):
             "api": responses.__getitem__, "workflow_catalog": lambda _checkout: {workflow: {"workflow_dispatch"}}, "trusted": lambda _path, _sha, _event: True,
         }):
             self.assertEqual(self.main(), 1)
-        self.assertEqual([call.args[0][-1] for call in self.run.call_args_list], ["status", "on"])
+        self.assertEqual([call.args[0][-1] for call in self.run.call_args_list], ["status", "auto-on"])
         self.assertNotIn("wsl unreachable", self.stdout.getvalue())
         self.assertEqual(json.loads(self.state.read_text())["last_flip"], 1200)
 
@@ -589,7 +607,7 @@ class AutoscalerMainTest(unittest.TestCase):
             "api": responses.__getitem__, "workflow_catalog": lambda _checkout: {workflow: {"workflow_dispatch"}}, "trusted": lambda _path, _sha, _event: True,
         }):
             self.assertEqual(self.main(), 0)
-        self.assertEqual([call.args[0][-1] for call in self.run.call_args_list], ["status", "on"])
+        self.assertEqual([call.args[0][-1] for call in self.run.call_args_list], ["status", "auto-on"])
         self.assertIn("sampled-run=100; queued-shared=True", self.stdout.getvalue())
 
     def test_the_first_sighting_of_a_queued_release_check_starts_the_pc_and_a_push_to_main_needs_two(self):
@@ -603,7 +621,7 @@ class AutoscalerMainTest(unittest.TestCase):
             ]},
         }
         boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-        for event, branch, verbs in (("workflow_dispatch", f"release-check/{SHA}", ["status", "on"]), ("push", "main", ["status"])):
+        for event, branch, verbs in (("workflow_dispatch", f"release-check/{SHA}", ["status", "auto-on"]), ("push", "main", ["status"])):
             with self.subTest(event=event):
                 self.state.write_text(json.dumps({"boot": boot, "last": 1080, "last_flip": 120, "pressure": 0, "sampled_run": 7}))
                 self.run.reset_mock()
@@ -752,7 +770,7 @@ class GitHubOutageTickTest(unittest.TestCase):
             "boot": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
             "last": 1080, "last_flip": 120, "pressure": 2, "idle_since": None, "sampled_run": 7,
             # The pool as last seen (`witness`): unchanged by these ticks.
-            "seen": "off", "mode": None, "lost": 0,
+            "seen": "off", "mode": None, "lost": 0, "starting": False, "stopping": False,
         }
         self.state.write_text(json.dumps(self.burst))
         self.state.with_name("armed").touch()

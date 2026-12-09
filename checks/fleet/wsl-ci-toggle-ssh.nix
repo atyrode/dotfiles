@@ -29,7 +29,7 @@ let
       exec /run/wrappers/bin/pkexec --disable-internal-agent "$program"
     fi
     case "$1" in
-      on|off) printf 'fixture ran %s as root\n' "$1" ;;
+      on|off|auto-on|idle-off) printf 'fixture ran %s as root\n' "$1" ;;
       status) echo 'WSL burst off: 0 active slots; operator hold=no; configured slots=3' ;;
       *) exit 64 ;;
     esac
@@ -94,7 +94,7 @@ pkgs.testers.runNixOSTest {
     status, out = toggle("status")
     print(wsl.execute("journalctl -b --no-pager -u sshd -t ci-burst-remote -t systemd-logind")[1])
     assert status == 0 and "WSL burst off" in out, (status, out)
-    for verb in ("on", "off"):
+    for verb in ("on", "off", "auto-on", "idle-off"):
         status, out = toggle(verb)
         assert status == 0 and f"fixture ran {verb} as root" in out, (status, out)
     # The cause: a logind session (and with it the user manager) for the
@@ -107,6 +107,6 @@ pkgs.testers.runNixOSTest {
     # Still a forced command: anything else is refused, with no shell.
     for verb in ("", "id", "status extra", "apply-drain"):
         status, out = toggle(verb)
-        assert status == 64 and "Only on, off, and status" in out, (status, out)
+        assert status == 64 and "Only on, off, status, auto-on and idle-off" in out, (status, out)
   '';
 }

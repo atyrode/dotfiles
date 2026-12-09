@@ -115,18 +115,31 @@ def decide(previous, now, *, pool_on=False, held=False, slots=0, queued=False, p
 
 # What the operator is told when the pool goes on or off, and why. dev-01 sees the PC only through `ci-burst status`:
 # a stop it did not order is named by what it can tell apart (a hold, the PC unreachable), never guessed further.
+# Who started the pool is the PC's record, not dev-01's: `idle-off` answers « kept, started by the operator » for a
+# pool started with `on`, and only that answer makes `mode` manual here (which spares the next idle stops).
 UNREACHABLE_SAMPLES = 2
-MODES = {"manual": "manuel", "auto": "automatique"}
+MODES = {"manual": "manuel", "auto": "automatique", None: "inconnu"}
+KEPT = "WSL burst on: kept, started by the operator"
 
 
 def event(severity, title, *lines):
     return {"severity": severity, "title": title, "lines": list(lines)}
 
 
+def auto_started(note):
+    return event("info", "PC CI allumé automatiquement", note,
+                 "Mode automatique : éteint après 20 min sans travail. sudo ci-burst on au PC le garde allumé.")
+
+
+def idle_stopped(note):
+    return event("info", "PC CI éteint : inactif depuis 20 min", note,
+                 "Il se rallume seul quand du travail de main ou d'une release l'attend.")
+
+
 def witness(memory, *, reachable, status, held, active, configured):
     """The operator-visible change between the last observed pool and this status, and the memory to keep. `memory`
-    holds `seen` (on or off), `mode` (manual or auto while on) and `lost` (ticks in a row without WSL). A pool seen on
-    that this unit did not start (its own start records `seen` at once) was started by the operator: manual. The first
+    holds `seen` (on or off), `mode` (auto, manual or None while on), `lost` (ticks in a row without WSL), and
+    `starting` or `stopping` while a command of this unit has no known outcome (its answer was lost). The first
     observation after this unit is installed tells nothing new and is not announced."""
     seen, mode, lost = memory.get("seen"), memory.get("mode"), memory.get("lost", 0)
     events = []
@@ -135,7 +148,7 @@ def witness(memory, *, reachable, status, held, active, configured):
         if seen == "on" and lost == UNREACHABLE_SAMPLES:
             events.append(event(
                 "warning", "PC CI injoignable",
-                f"dev-01 ne joint plus WSL depuis {2 * lost} min alors que le pool était allumé (mode {MODES.get(mode, mode)}).",
+                f"dev-01 ne joint plus WSL depuis {2 * lost} min alors que le pool était allumé (mode {MODES[mode]}).",
                 "Cause probable : PC en veille ou éteint, WSL arrêté, ou réseau coupé.",
                 "Le pool reprend seul quand Windows se réveille et que le terminal atyrode-nixos est ouvert.",
             ))
@@ -144,30 +157,37 @@ def witness(memory, *, reachable, status, held, active, configured):
     memory = {**memory, "lost": 0}
     if status == "draining":
         return memory, events
+    late = "Confirmé au tick suivant : la réponse du PC à dev-01 s'était perdue."
     state = "on" if status == "on" else "off"
     if state == "on" and seen != "on":
-        mode = "manual"
-        if seen is not None:
-            events.append(event(
-                "info", "PC CI allumé à la console",
-                f"Allumé hors de dev-01 (sudo ci-burst on au PC), {active} emplacements sur {configured}.",
-                "Mode manuel : dev-01 ne l'éteint jamais pour inactivité ; il reste allumé jusqu'à ce que vous l'éteigniez.",
-            ))
+        if memory.get("starting"):
+            mode = "auto"
+            events.append(auto_started(late))
+        else:
+            mode = None
+            if seen is not None:
+                events.append(event(
+                    "info", "PC CI allumé à la console",
+                    f"Allumé hors de dev-01 (sudo ci-burst on au PC), {active} emplacements sur {configured}.",
+                    "Le PC le note comme démarré par vous : dev-01 ne l'éteint pas pour inactivité, il reste allumé jusqu'à ce que vous l'éteigniez.",
+                ))
     elif state == "on" and back:
         events.append(event("info", "PC CI de nouveau joignable",
-                            f"Le pool est allumé, {active} emplacements sur {configured} (mode {MODES.get(mode, mode)})."))
+                            f"Le pool est allumé, {active} emplacements sur {configured} (mode {MODES[mode]})."))
     elif state == "off" and seen == "on":
-        events.append(event(
-            "warning", "PC CI arrêté sur le PC",
-            "Arrêté à la console avec un hold (sudo ci-burst off --hold, ou une mise à jour du PC) : aucun démarrage automatique avant sudo ci-burst release."
-            if held else
-            "Arrêté sans passer par dev-01 : sudo ci-burst off à la console, garde disque ou réseau de Windows, ou arrêt de WSL. dev-01 ne voit pas laquelle.",
-            f"Il était en mode {MODES.get(mode, mode)}. Pour le rallumer : sudo ci-burst on au PC.",
-        ))
-        mode = None
+        if memory.get("stopping"):
+            events.append(idle_stopped(late))
+        else:
+            events.append(event(
+                "warning", "PC CI arrêté sur le PC",
+                "Arrêté à la console avec un hold (sudo ci-burst off --hold, ou une mise à jour du PC) : aucun démarrage automatique avant sudo ci-burst release."
+                if held else
+                "Arrêté sans passer par dev-01 : sudo ci-burst off à la console, garde disque ou réseau de Windows, ou arrêt de WSL. dev-01 ne voit pas laquelle.",
+                f"Il était en mode {MODES[mode]}. Pour le rallumer : sudo ci-burst on au PC.",
+            ))
     elif state == "off" and back:
         events.append(event("info", "PC CI de nouveau joignable", "Le pool est éteint."))
-    return {**memory, "seen": state, "mode": mode if state == "on" else None}, events
+    return {**memory, "seen": state, "mode": mode if state == "on" else None, "starting": False, "stopping": False}, events
 
 
 # A refused or failed command, in words from this list only: the PC's own message never reaches Discord.
@@ -193,14 +213,19 @@ def refusal(error):
 
 NOTIFY_FILE = Path.home() / ".config/atyrode/pc-ci-notify.env"
 NOTIFY_KEEP = 20
+NOTIFY_KEY_ID = re.compile(r"[a-z0-9-]{1,32}")
 
 
 def notify_credential():
+    """The ingest URL, key id and private key, checked before anything is signed with them."""
     values = {}
     for line in NOTIFY_FILE.read_text().splitlines():
         name, _, value = line.partition("=")
         values[name.strip()] = value.strip()
-    return values["TYRODE_NOTIFY_URL"], values["TYRODE_NOTIFY_KEY_ID"], values["TYRODE_NOTIFY_PRIVATE_KEY"]
+    url, key_id = values["TYRODE_NOTIFY_URL"], values["TYRODE_NOTIFY_KEY_ID"]
+    if not re.fullmatch(r"https://[a-z0-9.-]+/api/notify/ingest", url) or not NOTIFY_KEY_ID.fullmatch(key_id):
+        raise ValueError("notify credential: unexpected URL or key id")
+    return url, key_id, values["TYRODE_NOTIFY_PRIVATE_KEY"]
 
 
 def post_events(events, last_stamp):
@@ -222,34 +247,42 @@ def post_events(events, last_stamp):
         "content-type": "application/json", "content-length": str(len(body)), "x-socle-key": key_id,
         "x-socle-timestamp": str(stamp), "x-socle-signature": base64.b64encode(signature).decode(),
     })
-    with urllib.request.urlopen(request, timeout=15) as response:
-        response.read()
+    with urllib.request.urlopen(request, timeout=15):
+        pass
     return stamp
 
 
 def deliver(directory, new):
     """Queue `new` events in `notify.json` and send whatever is queued. A failed send keeps the newest NOTIFY_KEEP for
-    the next tick; the notification never changes a decision."""
+    the next tick. Nothing here raises: a notification never changes a decision or the unit's result."""
+    for item in new:
+        print(f"event: {item['title']}: {' / '.join(item['lines'])}", flush=True)
     path = directory / "notify.json"
     try:
-        queued = json.loads(path.read_text())
-    except (OSError, ValueError):
-        queued = {"pending": [], "stamp": 0}
-    for item in new:
-        item = {**item, "id": f"pc-ci-{time.time_ns()}"}
-        print(f"event: {item['title']}: {' / '.join(item['lines'])}", flush=True)
-        queued["pending"].append(item)
-    queued["pending"] = queued["pending"][-NOTIFY_KEEP:]
-    if queued["pending"]:
         try:
-            queued["stamp"] = post_events(queued["pending"], queued.get("stamp", 0))
-            queued["pending"] = []
-        except (OSError, KeyError, ValueError, TypeError, ImportError) as error:
-            # A notification never fails the tick (urllib's network and HTTP errors are OSErrors).
-            print(f"notify: not sent, kept for the next tick ({type(error).__name__}: {error})", file=sys.stderr, flush=True)
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(queued, ensure_ascii=False))
-    temporary.replace(path)
+            queued = json.loads(path.read_text())
+        except FileNotFoundError:
+            queued = {"pending": [], "stamp": 0}
+        queued["pending"] = (queued["pending"] + [{**item, "id": f"pc-ci-{time.time_ns()}-{n}"}
+                                                  for n, item in enumerate(new)])[-NOTIFY_KEEP:]
+        if queued["pending"]:
+            try:
+                queued["stamp"] = post_events(queued["pending"], queued.get("stamp", 0))
+                queued["pending"] = []
+            except (OSError, KeyError, ValueError, TypeError, ImportError) as error:
+                # The type and an HTTP status only: never the server's text, nor anything of the credential.
+                code = getattr(error, "code", None)
+                refused = isinstance(code, int) and 400 <= code < 500 and code not in (408, 409, 429)
+                if refused:
+                    # Refused as it stands (malformed, unknown key): sending it again cannot pass.
+                    queued["pending"] = []
+                print(f"notify: {'refused, dropped' if refused else 'not sent, kept for the next tick'} "
+                      f"({type(error).__name__}{f' {code}' if code else ''})", file=sys.stderr, flush=True)
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(queued, ensure_ascii=False))
+        temporary.replace(path)
+    except (OSError, KeyError, ValueError, TypeError, AttributeError) as error:
+        print(f"notify: queue unusable, these messages are lost ({type(error).__name__})", file=sys.stderr, flush=True)
 
 
 def occupancy(document, slots):
@@ -604,7 +637,7 @@ SAMPLE_RUNS = 5
 
 
 def ssh_command(verb, *, diagnostics=False):
-    if verb not in {"on", "off", "status"}:
+    if verb not in {"auto-on", "idle-off", "status"}:
         raise ValueError("unexpected WSL toggle verb")
     identity = Path.home() / ".ssh/atyrode-wsl-ci-toggle"
     options = ("-v",) if diagnostics and verb == "status" else ()
@@ -654,33 +687,31 @@ def save(path, boot, state):
 
 
 def toggle(action, news, *, urgent, sampled, idle_for):
-    """Run `action` on the PC and record what the operator is told. A failure is re-raised for the unit."""
+    """Run `action` (decide's on or off) on the PC as this unit's own `auto-on` or `idle-off`, and record what the
+    operator is told. A failure is re-raised for the unit; a lost answer leaves `starting` or `stopping` for `witness`."""
     try:
-        output = ssh(action, deadline=900)
+        output = ssh("auto-on" if action == "on" else "idle-off", deadline=900)
     except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
         if action == "on":
             reason = refusal(error)
             if memory.get("refused") != reason:
                 memory["refused"] = reason
-                news.append(event("warning", "PC CI : démarrage refusé", f"dev-01 a demandé on : {reason}."))
+                news.append(event("warning", "PC CI : démarrage refusé", f"dev-01 a demandé un démarrage : {reason}."))
         raise
     print(output, flush=True)
-    if action == "off":
-        news.append(event(
-            "info", "PC CI éteint : inactif depuis 20 min",
-            f"Mode automatique : aucun travail pour le PC depuis {idle_for // 60} min.",
-            "Il se rallume seul quand du travail de main ou d'une release l'attend.",
-        ))
+    memory.update(starting=False, stopping=False)
+    if action == "off" and output == KEPT:
+        # The PC's record: the operator started it. No message, he knows; no more idle stops while it stays on.
+        memory["mode"] = "manual"
+    elif action == "off":
+        news.append(idle_stopped(f"Mode automatique : aucun travail pour le PC depuis {idle_for // 60} min."))
         memory.update(seen="off", mode=None)
     elif memory.get("seen") == "on":
         news.append(event("info", "PC CI : emplacements relancés",
                           f"Moins d'emplacements actifs que prévu depuis {2 * SHORT_SAMPLES} min : dev-01 a relancé ceux qui manquaient."))
     else:
-        news.append(event(
-            "info", "PC CI allumé automatiquement",
-            ("Une qualification de release" if urgent else "Du travail de main") + f" attend le PC (run {sampled}).",
-            "Mode automatique : éteint après 20 min sans travail. sudo ci-burst on au PC le garde allumé.",
-        ))
+        news.append(auto_started(("Une qualification de release" if urgent else "Du travail de main")
+                                 + f" attend le PC (run {sampled})."))
         memory.update(seen="on", mode="auto", refused=None)
 
 
@@ -786,6 +817,8 @@ def observe(path, responses, boot, now, previous, news):
             # A disconnected command may still finish on WSL. Commit the
             # cooldown before issuing it so an ambiguous result cannot flap.
             previous = {**state, "last_flip": now, "sampled_run": sampled, "outage": ongoing}
+            # Saved with the cooldown: if the answer is lost, the next tick still tells whose change it was.
+            memory["starting" if action == "on" else "stopping"] = True
             save(path, boot, previous)
             if not (path.parent / "armed").is_file():
                 print("decision=status-only (disarmed before toggle)", flush=True)

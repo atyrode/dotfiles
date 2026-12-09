@@ -169,7 +169,8 @@ ssh -F /dev/null -6 -T -i ~/.ssh/atyrode-wsl-ci-toggle -o IdentitiesOnly=yes \
   -o KexAlgorithms=curve25519-sha256 wsl-ci-toggle@wsl.fleet status
 ```
 
-Replace `status` with exactly `on` or `off` when authorized. There is no shell,
+Replace `status` with exactly `on`, `off`, `auto-on` or `idle-off` when
+authorized (the last two are the dev-01 controller's own; see below). There is no shell,
 PTY, forwarding, or remote attestation verb. The command and any refusal are
 logged under `ci-burst-remote` in the WSL journal. SSH runs that helper directly
 from the system closure; it is not installed on the operator's PATH.
@@ -258,16 +259,21 @@ therefore place the run's commit on `main` (a comparison with `main` reads
 `ahead` or `identical`), and the workflow file at that commit must itself pass
 the same test for the run's event. Pull requests, on-request dispatches and every other branch never
 wake it; anything the controller cannot verify does not wake it either.
-After twenty observed idle minutes the controller stops a pool it started
-itself, at least 15 minutes after the previous toggle, never while an eligible
-`release-check` run created in the last three hours is queued or in progress
-(the journal line prints `release-active=`). A pool the operator started
-(`sudo ci-burst on` at the PC: a pool seen on that the controller did not start)
-is manual and is never stopped for idleness; it stays on until he stops it or
-the PC stops it (the journal line prints `mode=manual`, `mode=auto` or `mode=-`).
+After twenty observed idle minutes the controller sends `idle-off`, at least
+15 minutes after the previous toggle, never while an eligible `release-check`
+run created in the last three hours is queued or in progress (the journal line
+prints `release-active=`). Who started the pool is the PC's record, saved with
+the pool's state under the hold lock: `on` (the console, even on a pool already
+on) records manual; the controller's `auto-on` records automatic, and only for
+a pool that was off; a resume or a restore keeps the record. `idle-off` stops
+an automatic pool and answers `WSL burst on: kept, started by the operator` for
+a manual one, in the same locked step as the cut, so an `on` saved while it
+waited wins. The controller then stops asking until the pool goes off (the
+journal line prints `mode=manual`, `mode=auto` or `mode=-` for not yet known).
 A pool that stays on with fewer slots active than configured for twelve
 minutes (six ticks; slots re-registering between jobs last at most five) gets
-`on` again, which starts the missing slots and leaves running ones alone.
+`auto-on` again, which starts the missing slots and leaves running ones and the
+record alone.
 
 Each change the operator should know of is one direct message through
 admin.tyrode.dev (`notify.pc-ci-state`): started by the controller (and why),

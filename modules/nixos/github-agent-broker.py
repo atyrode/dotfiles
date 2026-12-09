@@ -153,6 +153,9 @@ class Broker:
         # (account, resource) -> [remaining GitHub last reported, its reset epoch, spendable by requests in flight].
         self.quota: dict[tuple[str, str], list[int]] = {}
         self.quota_lock = threading.Lock()
+        # Account -> {repository ID: name} of its allowed repositories, for GitHub's /repositories/ID pagination links.
+        self.repository_ids: dict[str, dict[int, str]] = {}
+        self.ids_lock = threading.Lock()
         self.quota_changed = threading.Condition(self.quota_lock)
         self.graphql_wait = config.get("graphqlWait", 30)
         self.now = now
@@ -239,6 +242,12 @@ class Broker:
             if not fields or unknown:
                 raise Refused(403, f"GraphQL mutation not allowed for agents: {', '.join(unknown) or 'unreadable'}")
             return ("emergency" if set(fields) <= EMERGENCY_MUTATIONS else "write"), "graphql"
+        found = re.fullmatch(r"/repositories/([0-9]+)(/.*)?", path)
+        if found:
+            # GitHub's pagination links name a repository by its ID: a read of the same routes as /repos/OWNER/NAME.
+            if method != "GET":
+                raise Refused(403, f"{method} /repositories/... is not a route agents use")
+            path = f"/repos/{owner}/{self._repository_name(owner, int(found.group(1)))}{found.group(2) or ''}"
         found = re.fullmatch(r"/repos/([^/]+)/([^/]+)(?:/(.*))?", path)
         if found:
             self._repository(owner, found.group(1), found.group(2))
@@ -259,6 +268,27 @@ class Broker:
         if path.startswith("/search/") and method == "GET":
             return "read", "search"
         raise Refused(403, f"{method} {path} is not a route agents use")
+
+    def _repository_name(self, owner: str, repository_id: int) -> str:
+        """The allowed repository of `owner` with this ID (learnt once from GitHub); Refused for any other."""
+        with self.ids_lock:
+            if owner not in self.repository_ids:
+                ids = {}
+                for name in sorted(self.repositories[owner]):
+                    try:
+                        response, connection = self.send(owner, "GET", "api.github.com", f"/repos/{owner}/{name}", {"Accept": "application/vnd.github+json"}, b"")
+                        try:
+                            if response.status == 200:
+                                ids[int(json.loads(response.read())["id"])] = name
+                        finally:
+                            connection.close()
+                    except (BrokerError, OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
+                        raise Refused(503, "the agents' repositories' IDs cannot be read") from None
+                self.repository_ids[owner] = ids
+            name = self.repository_ids[owner].get(repository_id)
+        if name is None:
+            raise Refused(403, f"repository {repository_id} is not among the agents' repositories")
+        return name
 
     def _repository(self, owner: str, account: str, name: str) -> None:
         if account.lower() != owner:

@@ -118,6 +118,8 @@ class Fake(BaseHTTPRequestHandler):
             self._answer(200, {"resources": {"core": limits, "graphql": limits}})
         elif path.endswith("/actions/runs/1/logs"):
             self._answer(302, b"", {"Location": f"http://127.0.0.1:{self.server.server_port}/download/log?sig=1"})
+        elif path.lower() == "/repos/tyrode-dev/myparcelle":
+            self._answer(200, {"id": 4242, "full_name": "tyrode-dev/myParcelle"}, {"x-ratelimit-resource": "core", "x-ratelimit-remaining": str(github.remaining), "x-ratelimit-reset": reset})
         elif path.endswith("/uncounted"):
             self._answer(200, {"ok": True})  # no x-ratelimit-* headers
         elif path.endswith("/away"):
@@ -391,6 +393,11 @@ def main() -> None:
             assert call(org, "POST", "/graphql", graphql("mutation($id: ID!) { addComment(input: {subjectId: $id, body: \"x\"}) { clientMutationId } }"))[0] == 200
             assert call(org, "POST", "/repos/tyrode-dev/myparcelle/releases/1/assets?name=a.zip", b"zip", host="uploads.github.com")[0] == 200
 
+            # GitHub's pagination links by repository ID read the same allowed repository; any other ID is refused.
+            assert call(org, "GET", "/repositories/4242/pulls/1/files?per_page=100&page=2")[0] == 200
+            assert github.api[-1][1] == "/repositories/4242/pulls/1/files?per_page=100&page=2", github.api[-1]
+            assert call(org, "GET", "/repositories/4242/pulls/2/files?page=3")[0] == 200
+            assert sum(1 for entry in github.api if entry[1].lower() == "/repos/tyrode-dev/myparcelle") == 1  # IDs learnt once
             # Anything else is refused by the broker and never reaches GitHub.
             sent = len(github.api)
             refused = [
@@ -405,6 +412,9 @@ def main() -> None:
                 (org, "GET", "/repos/tyrode-dev/myparcelle/actions/secrets", b"", "api.github.com"),
                 (org, "GET", "/orgs/atyrode", b"", "api.github.com"),
                 (org, "GET", "/user", b"", "api.github.com"),
+                (org, "GET", "/repositories/9999/pulls", b"", "api.github.com"),  # not an allowed repository
+                (org, "GET", "/repositories/4242/hooks", b"", "api.github.com"),  # administration, by ID too
+                (org, "POST", "/repositories/4242/issues/1/comments", b"{}", "api.github.com"),
                 (org, "GET", "/repos/tyrode-dev/myparcelle", b"", "evil.example"),
                 (org, "GET", "/repos/tyrode-dev/myparcelle/releases", b"", "uploads.github.com"),
                 (org, "POST", "/graphql", graphql("mutation { deleteRepository(input: {}) { clientMutationId } }"), "api.github.com"),

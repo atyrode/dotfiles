@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 module = runpy.run_path(sys.argv.pop())
 decide = module["decide"]
+IDLE_SECONDS = module["IDLE_SECONDS"]
 occupancy = module["occupancy"]
 eligible_events = module["eligible_events"]
 eligible_runs = module["eligible_runs"]
@@ -138,6 +139,29 @@ class AutoscalerTest(unittest.TestCase):
         self.assertEqual(eligible_events({"on": "push", "jobs": {"ok": {"runs-on": ["self-hosted", "ci-shared"]}}}), set())
         self.assertEqual(eligible_events({"on": "push", "permissions": {"contents": "read"},
                                           "jobs": {"ok": {"runs-on": ["self-hosted", "ci-shared"]}}}), {"push"})
+
+    def test_a_release_check_wakes_the_pc_at_the_first_sighting_and_other_work_needs_two(self):
+        pending = {"queued": True, "reachable": True}
+        # An ordinary queued shared job must be seen twice.
+        state, action = decide({}, 100, **pending)
+        self.assertIsNone(action)
+        self.assertEqual(decide(state, 220, **pending)[1], "on")
+        # One of a release's full check is never noise: the first sighting starts the PC.
+        self.assertEqual(decide({}, 100, urgent=True, **pending)[1], "on")
+        # Still nothing when an operator holds the PC, or one is already online, or the start was just retried.
+        self.assertIsNone(decide({}, 100, urgent=True, held=True, **pending)[1])
+        self.assertIsNone(decide({"last": 40, "last_flip": 40}, 100, urgent=True, **pending)[1])
+
+    def test_the_pc_is_never_turned_off_under_a_release_check(self):
+        def idle_for_a_while(**extra):
+            state, action, now = {}, None, 100
+            while now <= 100 + IDLE_SECONDS + 240 and action is None:
+                state, action = decide(state, now, pool_on=True, idle=True, slots=3, **extra)
+                now += 120
+            return action
+
+        self.assertEqual(idle_for_a_while(), "off")
+        self.assertIsNone(idle_for_a_while(release_active=True))
 
     def test_only_protected_refs_on_main_running_an_eligible_workflow_wake_the_pc(self):
         check = ".github/workflows/check.yml"
@@ -442,6 +466,34 @@ class AutoscalerMainTest(unittest.TestCase):
             self.assertEqual(self.main(), 0)
         self.assertEqual([call.args[0][-1] for call in self.run.call_args_list], ["status", "on"])
         self.assertIn("sampled-run=100; queued-shared=True", self.stdout.getvalue())
+
+    def test_the_first_sighting_of_a_queued_release_check_starts_the_pc_and_a_push_to_main_needs_two(self):
+        workflow = ".github/workflows/shared.yml"
+        responses = {
+            "runners?per_page=100": {"total_count": 0, "runners": []},
+            "runs?status=queued&per_page=100": {"total_count": 1, "workflow_runs": [{"id": 100, "status": "queued", "path": workflow, **QUALIFICATION}]},
+            "runs?status=in_progress&per_page=100": {"total_count": 0, "workflow_runs": []},
+            "runs/100/jobs?filter=latest&per_page=100": {"total_count": 1, "jobs": [
+                {"status": "queued", "labels": ["ci-shared"], "runner_group_id": 0, "runner_group_name": ""},
+            ]},
+        }
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        for event, branch, verbs in (("workflow_dispatch", f"release-check/{SHA}", ["status", "on"]), ("push", "main", ["status"])):
+            with self.subTest(event=event):
+                self.state.write_text(json.dumps({"boot": boot, "last": 1080, "last_flip": 120, "pressure": 0, "sampled_run": 7}))
+                self.run.reset_mock()
+                self.run.side_effect = (
+                    subprocess.CompletedProcess("ssh", 0, stdout="WSL burst off: 0 active slots; operator hold=no; configured slots=0"),
+                    subprocess.CompletedProcess("ssh", 0, stdout="WSL burst on: 3 active slots; operator hold=no; configured slots=3"),
+                )
+                run = {**responses["runs?status=queued&per_page=100"]["workflow_runs"][0], "event": event, "head_branch": branch}
+                shown = {**responses, "runs?status=queued&per_page=100": {"total_count": 1, "workflow_runs": [run]}}
+                with patch.dict(self.main.__globals__, {
+                    "api": shown.__getitem__, "workflow_catalog": lambda _checkout: {workflow: {"workflow_dispatch", "push"}},
+                    "trusted": lambda _path, _sha, _event: True,
+                }):
+                    self.assertEqual(self.main(), 0)
+                self.assertEqual([call.args[0][-1] for call in self.run.call_args_list], verbs)
 
     def test_a_listing_that_moves_between_pages_is_not_complete(self):
         api_all = self.main.__globals__["api_all"]

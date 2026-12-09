@@ -42,8 +42,10 @@ ORIGINS = {
 
 
 def decide(previous, now, *, pool_on=False, held=False, slots=0, queued=False, pc_online=False,
-           idle=False, reachable=True, observed=True):
-    """Return the next observation state and an optional fixed toggle command."""
+           idle=False, reachable=True, observed=True, urgent=False, release_active=False):
+    """Return the next observation state and an optional fixed toggle command. `urgent`: the queued job belongs to a
+    protected full check of a release, which is never noise: one sighting is enough, not two. `release_active`: such a
+    check is queued or running, so the PC is never turned off under it."""
     last_flip, outage = previous.get("last_flip"), previous.get("github")
     if not 0 < now - previous.get("last", -MAX_GAP) <= MAX_GAP:
         previous = {}
@@ -59,13 +61,13 @@ def decide(previous, now, *, pool_on=False, held=False, slots=0, queued=False, p
     if queued and reachable and not held and (not pool_on or slots == 0):
         state["pressure"] = min(PENDING_SAMPLES, previous.get("pressure", 0) + 1)
         retried = last_flip is None or now - last_flip >= ON_RETRY_SECONDS
-        if retried and state["pressure"] == PENDING_SAMPLES:
+        if retried and state["pressure"] >= (1 if urgent else PENDING_SAMPLES):
             return state, "on"
     cooled = last_flip is None or now - last_flip >= COOLDOWN_SECONDS
     if pool_on and idle:
         since = previous.get("idle_since")
         state["idle_since"] = now if since is None else since
-        if cooled and now - state["idle_since"] >= IDLE_SECONDS:
+        if cooled and not release_active and now - state["idle_since"] >= IDLE_SECONDS:
             return state, "off"
     return state, None
 
@@ -516,23 +518,26 @@ def main():
         previous.pop("github", None)
         pc_online, idle = occupancy(runners, configured)
         idle = idle and active == configured
-        queued = False
+        queued = urgent = False
+        catalog = workflow_catalog(Path.home() / "myParcelle")
+        listed = [api_all("runs?status=queued&per_page=100", "workflow_runs"),
+                  api_all("runs?status=in_progress&per_page=100", "workflow_runs")]
+        candidates = sorted(set(sum((eligible_runs(runs, catalog, trusted) for runs in listed), [])))
+        # An eligible release-check dispatch is a full check of a release (the ref is its own commit's, proven above).
+        releases = {run["id"] for runs in listed for run in runs["workflow_runs"]
+                    if run.get("event") == "workflow_dispatch" and str(run.get("head_branch")).startswith("release-check/")}
+        release_active = any(run in releases for run in candidates)
         # An idle, complete pool takes queued work by itself; otherwise look for a queued job only the PC can still take.
         if not idle:
-            catalog = workflow_catalog(Path.home() / "myParcelle")
-            candidates = sorted(set(
-                eligible_runs(api_all("runs?status=queued&per_page=100", "workflow_runs"), catalog, trusted)
-                + eligible_runs(api_all("runs?status=in_progress&per_page=100", "workflow_runs"), catalog, trusted)
-            ))
             ordered = [run for run in candidates if run > sampled] + [run for run in candidates if run <= sampled]
             for run in ordered[:SAMPLE_RUNS]:
                 sampled = run
                 if has_queued_job(api(f"runs/{run}/jobs?filter=latest&per_page=100")):
-                    queued = True
+                    queued, urgent = True, run in releases
                     break
         now = time.monotonic()
         state, action = decide(previous, now, pool_on=pool_on, held=held, slots=active, queued=queued,
-                               pc_online=pc_online > 0, idle=idle, reachable=reachable)
+                               pc_online=pc_online > 0, idle=idle, reachable=reachable, urgent=urgent, release_active=release_active)
         idle_for = 0 if state["idle_since"] is None else int(now - state["idle_since"])
         print(f"{status}; pc-online={pc_online}; sampled-run={sampled or '-'}; queued-shared={queued}; "
               f"pressure-samples={state['pressure']}; idle-seconds={idle_for}; decision={action or 'wait'}", flush=True)

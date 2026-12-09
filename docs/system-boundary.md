@@ -290,21 +290,25 @@ message carries one button for the opposite state.
 
 A press of that button, once confirmed, is a request dev-01 claims on its
 next tick (`POST /api/pc-ci/claim`, a separate key). Each reported state
-carries, on dev-01 only, the PC's cut epoch read just before it (`ci-burst
-epoch`; every stop's cut moves it). dev-01 hands the PC a request only if its
+carries, on dev-01 only, the PC's epoch read just before it (`ci-burst
+epoch`: the PC's boot ID and its cut count, which every stop moves and a
+reboot restarts). dev-01 hands the PC a request only if its
 generation is the newest state it reported, the pool it reads right then is in
 the state the button was offered for, and the request's absolute expiry has
 not passed. The PC's `button-on`/`button-off` then read `<epoch> <deadline>`
 on standard input and check the epoch, the pool state and the deadline again
 under the hold lock every cut transition takes, at the transition itself: a
-console stop then start in between leaves the pool in the same state with a
-new epoch, and the stale button does nothing. Its hold, attestation and cutoff
-decide as they do at its console. The outcome goes to `POST
-/api/pc-ci/result` (superseded, expired, refused with its cause, or done); a
-command whose answer was lost, or that a tick ended under, is reported unknown
-and never run again. A button stop returns the pool to automatic mode.
-Nothing is claimed while the unit is disarmed (checked again just before the
-PC is called) or unless every report of the tick was sent and saved.
+console stop then start in between, or a reboot, leaves a new epoch even when
+the pool is in the same state, and the stale button does nothing. Its hold,
+attestation and cutoff decide as they do at its console. The outcome goes to
+`POST /api/pc-ci/result` (superseded, expired, refused with its cause, or
+done); a command whose answer was lost, or that a tick ended under, is
+reported unknown and never run again. A button stop returns the pool to
+automatic mode. Nothing is claimed while the unit is disarmed (checked again
+just before the PC is called) or unless every report of the tick was sent and
+saved. The count of reports owed is saved with what the controller last saw
+of the pool; a report owed but lost before it was queued disables every
+button until the next report goes through.
 
 The keys are `~/.config/atyrode/pc-ci-event.env` and `pc-ci-claim.env`
 (`notify:plug --admin-variable PC_CI_EVENT_PUBLIC_KEYS` or

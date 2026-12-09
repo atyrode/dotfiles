@@ -127,17 +127,25 @@ ON_CAUSES = {"auto-start-release", "auto-start-main", "auto-start-confirmed", "c
 
 def event(cause, active=0, configured=0, run=None, epoch=None):
     """One notice: a cause, slot counts and, for an automatic start, the workflow run it starts for. `epoch`: the PC's
-    cut epoch read before the state it reports (kept here, never sent): the button offered for that state names it."""
+    boot ID and cut count read before the state it reports (kept here, never sent): the button offered for that state
+    names it."""
     return {"cause": cause, "active": active, "configured": configured, "run": int(run) if run else None,
             "epoch": epoch}
 
 
-EPOCH = re.compile(r"(?m)^WSL burst epoch: (\d{1,12})$")
+def tell(news, item):
+    """Owe the operator `item`. `told` counts every notice owed, saved with the witness that owes it: `deliver` sees a
+    notice that was owed but never queued and no longer lets a button act on the state before it."""
+    news.append(item)
+    memory["told"] = memory.get("told", 0) + 1
+
+
+EPOCH = re.compile(r"(?m)^WSL burst epoch: ([0-9a-f-]{36}\.[0-9]{1,12})$")
 
 
 def epoch_of(output):
     found = EPOCH.search(output)
-    return int(found[1]) if found else None
+    return found[1] if found else None
 
 
 def cause_state(cause):
@@ -272,12 +280,13 @@ def signed_claimer(path):
     return claim
 
 
-def deliver(directory, new, send):
+def deliver(directory, new, send, told):
     """Queue `new` events in `notify.json` and send whatever is queued through `send` (None: print only), in order. A
     failed send keeps the newest NOTIFY_KEEP for the next tick. `generation` is the admin's number for the newest
-    state it holds from here and `epoch` that state's; both are None while one was refused. Nothing here raises: a
-    notification never changes a decision or the unit's result. True only when everything is sent and the queue saved:
-    only then may a button request be judged against `generation`."""
+    state it holds from here and `epoch` that state's; both are None while one was refused, or while a notice owed
+    (`told`, every notice the saved witness owes) never reached the queue. Nothing here raises: a notification never
+    changes a decision or the unit's result. True only when everything is sent and the queue saved: only then may a
+    button request be judged against `generation`."""
     for item in new:
         print(f"event: {item['cause']} ({item['active']}/{item['configured']})", flush=True)
     if send is None:
@@ -287,7 +296,12 @@ def deliver(directory, new, send):
         try:
             queued = json.loads(path.read_text())
         except FileNotFoundError:
-            queued = {"pending": [], "stamp": 0, "generation": None, "epoch": None}
+            queued = {"pending": [], "stamp": 0, "generation": None, "epoch": None, "told": 0}
+        if queued.get("told", 0) + len(new) != told:
+            # A notice owed by an earlier tick was lost before it was queued (or the queue was lost): the admin's
+            # newest state is not the one this unit knows, and no button for it may act.
+            queued["generation"] = queued["epoch"] = None
+        queued["told"] = told
         queued["pending"] = (queued["pending"] + [{**item, "id": f"pc-ci-{time.time_ns()}-{n}"}
                                                   for n, item in enumerate(new)])[-NOTIFY_KEEP:]
         while queued["pending"]:
@@ -710,8 +724,8 @@ def ssh(verb, *, deadline=25, stdin=None):
 # every save of the tick's observations.
 memory = {}
 # `starting`/`stopping`/`pressed`: a command whose answer was lost, told by the next tick; `healing`: the operator was
-# told of this shortage of slots already.
-MEMORY = ("seen", "mode", "lost", "refused", "starting", "stopping", "pressed", "healing")
+# told of this shortage of slots already; `told`: every notice owed so far (`tell`).
+MEMORY = ("seen", "mode", "lost", "refused", "starting", "stopping", "pressed", "healing", "told")
 
 
 def save(path, boot, state):
@@ -736,7 +750,7 @@ def toggle(action, news, *, urgent, sampled, active, configured, epoch):
             reason = refusal(error)
             if memory.get("refused") != reason:
                 memory["refused"] = reason
-                news.append(event(f"start-refused-{reason}", active, configured, epoch=epoch))
+                tell(news, event(f"start-refused-{reason}", active, configured, epoch=epoch))
         raise
     print(output, flush=True)
     memory.update(starting=False, stopping=False)
@@ -745,16 +759,16 @@ def toggle(action, news, *, urgent, sampled, active, configured, epoch):
         memory["mode"] = "manual"
     elif action == "off":
         # The stop's own cut moved the epoch; the PC prints the new one.
-        news.append(event("idle-stop", 0, configured, epoch=epoch_of(output)))
+        tell(news, event("idle-stop", 0, configured, epoch=epoch_of(output)))
         memory.update(seen="off", mode=None)
     elif memory.get("seen") == "on":
         # One notice per shortage: the retries every 12 min while the slots stay missing say nothing new.
         if not memory.get("healing"):
-            news.append(event("slots-missing", active, configured, epoch=epoch))
+            tell(news, event("slots-missing", active, configured, epoch=epoch))
         memory["healing"] = True
     else:
-        news.append(event("auto-start-release" if urgent else "auto-start-main", active, configured, run=sampled,
-                          epoch=epoch))
+        tell(news, event("auto-start-release" if urgent else "auto-start-main", active, configured, run=sampled,
+                         epoch=epoch))
         memory.update(seen="on", mode="auto", refused=None)
 
 
@@ -866,10 +880,10 @@ def pressed(path, want, news, epoch, deadline):
         started = re.search(r"WSL burst on: (\d) slots", output)
         slots = int(started[1]) if started else 0
         # A start makes no cut: the epoch stays the one the request named.
-        news.append(event("button-start", slots, slots, epoch=epoch))
+        tell(news, event("button-start", slots, slots, epoch=epoch))
         memory.update(seen="on", mode="manual", refused=None, pressed=None)
     else:
-        news.append(event("button-stop", epoch=epoch_of(output)))
+        tell(news, event("button-stop", epoch=epoch_of(output)))
         memory.update(seen="off", mode=None, pressed=None)
     # The autoscaler's own cooldown starts now: no automatic toggle right behind the operator's.
     save(path, state["boot"], {**state, "last_flip": time.monotonic()})
@@ -899,7 +913,7 @@ def main(send=None, claim=None):
     try:
         result = observe(path, responses, boot, now, previous, news, button=claim is not None)
     finally:
-        eligible = deliver(path.parent, news, send)
+        eligible = deliver(path.parent, news, send, memory.get("told", 0))
     if claim is not None and (path.parent / "armed").is_file():
         news = []
         try:
@@ -910,7 +924,7 @@ def main(send=None, claim=None):
             print(f"button: not claimed ({type(error).__name__}{f' {code}' if isinstance(code, int) else ''})",
                   file=sys.stderr, flush=True)
         finally:
-            deliver(path.parent, news, send)
+            deliver(path.parent, news, send, memory.get("told", 0))
     return result
 
 
@@ -953,7 +967,8 @@ def observe(path, responses, boot, now, previous, news, button=False):
                                active=active, configured=configured)
         memory.clear()
         memory.update(kept)
-        news.extend({**item, "epoch": epoch} for item in events)
+        for item in events:
+            tell(news, {**item, "epoch": epoch})
         if memory.get("seen") == "on":
             memory["refused"] = None
         if reachable and (not pool_on or active >= configured):

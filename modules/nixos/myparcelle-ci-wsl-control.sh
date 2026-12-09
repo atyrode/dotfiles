@@ -1242,13 +1242,17 @@ stop_slots_locally() {
 }
 
 # The operator's Discord button, relayed by dev-01 (`button-on`, `button-off`): one line on standard input,
-# `<epoch> <deadline>`, the cut epoch dev-01 read before the pool state the button was offered for and the request's
-# absolute expiry (Unix seconds). A console stop then start in between leaves the pool in the same state but moves the
-# epoch, so a button pressed for the earlier pool never acts on the new one.
+# `<epoch> <deadline>`, the epoch dev-01 read before the pool state the button was offered for and the request's
+# absolute expiry (Unix seconds). The epoch is this boot's ID and its cut count: a console stop then start in between
+# leaves the pool in the same state but moves the count, and a reboot (which restarts the count in /run) changes the
+# ID, so a button pressed for an earlier pool never acts on a later one.
+epoch() {
+  printf '%s.%s\n' "$(<"${boot_id_file:-/proc/sys/kernel/random/boot_id}")" "$(cut_seq)"
+}
 button_request() {
   local line=
   IFS= read -r -t 5 -n 64 line || [[ -n $line ]] || fail 'button: no request on standard input'
-  [[ $line =~ ^([0-9]{1,12})\ ([0-9]{10})$ ]] || fail 'button: malformed request'
+  [[ $line =~ ^([0-9a-f-]{36}\.[0-9]{1,12})\ ([0-9]{10})$ ]] || fail 'button: malformed request'
   button_epoch=${BASH_REMATCH[1]} button_deadline=${BASH_REMATCH[2]}
 }
 # With the hold lock held (every cut transition takes it): the button's request still holds for a pool now `$1`.
@@ -1256,7 +1260,7 @@ button_request() {
 button_holds() {
   local pool=off
   if mountpoint --quiet "$state" && [[ -f $state/on ]]; then pool=on; fi
-  [[ $(cut_seq) == "$button_epoch" && $pool == "$1" ]] || fail 'button request is stale'
+  [[ $(epoch) == "$button_epoch" && $pool == "$1" ]] || fail 'button request is stale'
   (($(date +%s) < button_deadline)) || fail 'button request expired'
 }
 
@@ -1268,7 +1272,7 @@ cut_for_stop() {
   rm -f -- "$apply_marker" "$runtime/apply-drain"
   cut_locked || status=1
   # The new epoch, read under the lock that made it: what dev-01 reports with the stop.
-  cut_epoch=$(cut_seq)
+  cut_epoch=$(epoch)
   cancel_start_blocks || :
   sync "$store_dir"
   hold_unlock
@@ -1808,7 +1812,7 @@ idle_off() {
   fi
   rm -f -- "$apply_marker" "$runtime/apply-drain"
   cut_locked || cut_failed=1
-  cut_epoch=$(cut_seq)
+  cut_epoch=$(epoch)
   cancel_start_blocks || :
   sync "$store_dir"
   hold_unlock
@@ -1831,7 +1835,7 @@ case ${1:-} in
     ;;
   idle-off) idle_off ;;
   # The epoch a button request must name: read before the pool state it is offered for.
-  epoch) printf 'WSL burst epoch: %s\n' "$(cut_seq)" ;;
+  epoch) printf 'WSL burst epoch: %s\n' "$(epoch)" ;;
   button-on)
     [[ $# == 1 ]] || fail 'button-on takes its request on standard input'
     button_request

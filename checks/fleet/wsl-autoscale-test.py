@@ -798,13 +798,16 @@ class ButtonTest(unittest.TestCase):
     handed the epoch of the state the button was offered for and the deadline, to check again at its transition."""
     NOW = 1796764410  # 8 December 2026 21:13:30 UTC
     REQUEST = {"id": "4", "want": "on", "generation": "7", "expiresAt": "2026-12-08T21:18:30.000Z"}
+    # The PC's boot ID and cut count, as `ci-burst epoch` prints them.
+    EPOCH = "0b6f2a1c-3d4e-4f50-8a6b-7c8d9e0f1a2b.12"
+    SENT = f"{EPOCH} 1796764710\n"
 
     def setUp(self):
         directory = self.enterContext(tempfile.TemporaryDirectory())
         self.state = Path(directory, "decision.json")
         self.state.write_text(json.dumps({"boot": "b", "last": 4900, "seen": "off", "mode": None, "last_flip": 0}))
         self.queue = Path(directory, "notify.json")
-        self.queue.write_text(json.dumps({"pending": [], "stamp": 3, "generation": "7", "epoch": 12}))
+        self.queue.write_text(json.dumps({"pending": [], "stamp": 3, "generation": "7", "epoch": self.EPOCH, "told": 0}))
         self.state.with_name("armed").touch()
         self.enterContext(patch.object(module["time"], "monotonic", return_value=5000))
         self.enterContext(patch.object(module["time"], "time", return_value=self.NOW))
@@ -835,14 +838,15 @@ class ButtonTest(unittest.TestCase):
 
     def test_a_request_that_still_holds_hands_the_pc_its_epoch_and_deadline_once(self):
         self.assertEqual(self.press(self.REQUEST)[:3], (
-            ["done"], ["status", ("button-on", "12 1796764710\n")], [("button-start", 3, 12)]))
+            ["done"], ["status", ("button-on", self.SENT)], [("button-start", 3, self.EPOCH)]))
         saved = json.loads(self.state.read_text())
         # The PC records it as the operator's start: no idle stop, and the autoscaler's cooldown starts now.
         self.assertEqual((saved["seen"], saved["mode"], saved["last_flip"], saved["boot"]), ("on", "manual", 5000, "b"))
         self.assertNotIn("running", json.loads(self.state.with_name("button.json").read_text()))
         # A button stop's own cut moves the epoch: the PC's new one goes with the stop it reports.
-        self.assertEqual(self.press({**self.REQUEST, "want": "off"}, pool="on", answer="WSL burst epoch: 13\nStopped")[:3],
-                         (["done"], ["status", ("button-off", "12 1796764710\n")], [("button-stop", 0, 13)]))
+        stopped = "0b6f2a1c-3d4e-4f50-8a6b-7c8d9e0f1a2b.13"
+        self.assertEqual(self.press({**self.REQUEST, "want": "off"}, pool="on", answer=f"WSL burst epoch: {stopped}\nStopped")[:3],
+                         (["done"], ["status", ("button-off", self.SENT)], [("button-stop", 0, stopped)]))
 
     def test_a_request_that_no_longer_holds_is_reported_and_never_run(self):
         unreachable = subprocess.CalledProcessError(
@@ -868,7 +872,7 @@ class ButtonTest(unittest.TestCase):
             with self.subTest(outcome):
                 refused = subprocess.CalledProcessError(1, "ssh", stderr=f"ci-burst: {words}\n")
                 self.assertEqual(self.press(self.REQUEST, answer=refused)[:3],
-                                 ([outcome], ["status", ("button-on", "12 1796764710\n")], []))
+                                 ([outcome], ["status", ("button-on", self.SENT)], []))
                 self.assertEqual(json.loads(self.state.read_text())["seen"], "off")
 
     def test_nothing_is_claimed_unless_every_report_of_the_tick_went_through(self):
@@ -881,13 +885,13 @@ class ButtonTest(unittest.TestCase):
     def test_a_refusal_is_reported_as_its_cause_and_changes_nothing(self):
         hold = subprocess.CalledProcessError(1, "ssh", stderr="operator hold is set; run ci-burst release")
         self.assertEqual(self.press(self.REQUEST, answer=hold)[:3],
-                         (["refused-hold"], ["status", ("button-on", "12 1796764710\n")], []))
+                         (["refused-hold"], ["status", ("button-on", self.SENT)], []))
         self.assertEqual(json.loads(self.state.read_text())["last_flip"], 0)
 
     def test_a_command_whose_answer_was_lost_is_unknown_and_never_run_again(self):
         lost = subprocess.TimeoutExpired("ssh", 900)
         self.assertEqual(self.press(self.REQUEST, answer=lost)[:3],
-                         (["unknown"], ["status", ("button-on", "12 1796764710\n")], []))
+                         (["unknown"], ["status", ("button-on", self.SENT)], []))
         # The next tick tells how it ended, as the operator's.
         self.assertEqual(json.loads(self.state.read_text())["pressed"], "on")
         # A tick that ended while the command ran: the next one reports it unknown and runs nothing for it.
@@ -896,20 +900,35 @@ class ButtonTest(unittest.TestCase):
         self.assertEqual((reported, verbs, news, len(claims)), (["unknown"], [], [], 1))
 
     def test_a_tick_whose_reports_are_not_all_saved_is_not_eligible(self):
-        deliver = module["deliver"]
+        deliver, event = module["deliver"], module["event"]
         directory = self.state.parent
-        self.assertTrue(deliver(directory, [module["event"]("console-start", 3, 3, epoch=14)],
-                                lambda item, stamp: (stamp + 1, "8")))
+        self.assertTrue(deliver(directory, [event("console-start", 3, 3, epoch="b.14")],
+                                lambda item, stamp: (stamp + 1, "8"), 1))
         saved = json.loads(self.queue.read_text())
-        self.assertEqual((saved["generation"], saved["epoch"], saved["pending"]), ("8", 14, []))
+        self.assertEqual((saved["generation"], saved["epoch"], saved["pending"]), ("8", "b.14", []))
         self.enterContext(redirect_stderr(StringIO()))
-        self.assertFalse(deliver(directory, [module["event"]("idle-stop")], lambda item, stamp: (_ for _ in ()).throw(
-            OSError("offline"))))
-        # The queue cannot be saved: the old file still names a generation, but this tick may not claim against it.
-        self.queue.write_text(json.dumps({"pending": [], "stamp": 3, "generation": "7", "epoch": 12}))
+        self.assertFalse(deliver(directory, [event("idle-stop")], lambda item, stamp: (_ for _ in ()).throw(
+            OSError("offline")), 2))
+
+    def test_a_report_owed_but_never_queued_disables_the_button_until_a_new_one_goes_through(self):
+        deliver, event = module["deliver"], module["event"]
+        directory = self.state.parent
+        self.enterContext(redirect_stderr(StringIO()))
+        sent = lambda item, stamp: (stamp + 1, "9")  # noqa: E731
+        # Tick 1: the witness (saved, told=1) owes `slots-missing`, but the queue cannot be saved; the old
+        # notify.json, still naming generation 7, is left as it was.
         self.queue.with_suffix(".tmp").mkdir()
-        self.assertFalse(deliver(directory, [module["event"]("idle-stop")], lambda item, stamp: (stamp + 1, "9")))
+        self.assertFalse(deliver(directory, [event("slots-missing", 2, 3, epoch=self.EPOCH)], sent, 1))
         self.assertEqual(json.loads(self.queue.read_text())["generation"], "7")
+        self.queue.with_suffix(".tmp").rmdir()
+        # Tick 2: nothing new, the queue saves; the lost report is seen, and no button for generation 7 may act.
+        self.assertTrue(deliver(directory, [], sent, 1))
+        saved = json.loads(self.queue.read_text())
+        self.assertEqual((saved["generation"], saved["epoch"], saved["told"]), (None, None, 1))
+        self.assertEqual(self.press(self.REQUEST)[:3], (["superseded"], [], []))
+        # The next report that goes through names the state again.
+        self.assertTrue(deliver(directory, [event("reachable-on", 3, 3, epoch=self.EPOCH)], sent, 2))
+        self.assertEqual(json.loads(self.queue.read_text())["generation"], "9")
 
 
 RESET = 1796764410  # 8 December 2026 21:13:30 UTC

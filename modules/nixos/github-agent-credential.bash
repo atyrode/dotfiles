@@ -34,16 +34,20 @@ is_enrolled() {
   [[ -n $1 && -r $enrolled ]] && @grep@ -qixF -- "$1" "$enrolled"
 }
 # The account of a repository as gh takes it (OWNER/REPO, HOST/OWNER/REPO or a
-# URL); nothing for a host other than github.com.
+# URL, scp-style `user@host:OWNER/REPO` included); nothing for a host other
+# than github.com. A URL or scp form always names its host: `user@host:app.git`
+# (a Clever Cloud remote, say) is another host, never OWNER/REPO.
 repo_owner() {
-  local repo=${1#https://}
-  repo=${repo#http://}
-  repo=${repo#ssh://}
-  repo=${repo#git@}
+  local repo=$1 hosted=''
+  [[ $repo == *://* || $repo == *@*:* ]] && hosted=1
+  repo=${repo#*://}
+  repo=${repo#*@}
   repo=${repo/://}
   if [[ $repo == */*/* ]]; then
     [[ $(lower "${repo%%/*}") == github.com ]] || return 0
     repo=${repo#*/}
+  elif [[ -n $hosted ]]; then
+    return 0
   fi
   [[ $repo == */* ]] && lower "${repo%%/*}"
 }

@@ -116,6 +116,12 @@ git remote remove fork
 git remote add upstream https://github.com/Tyrode-Dev/myParcelle.git
 expect "$(resolve pr list)" "$org"
 git remote remove upstream
+# A remote on another host (scp-style, like Clever Cloud's) is not an account.
+git remote add clever git@push-n3-par-clevercloud-customers.services.clever-cloud.com:app_0000.git
+git remote add deploy ssh://git@deploy.example:22/app.git
+expect "$(resolve pr list)" "$org"
+git remote remove clever
+git remote remove deploy
 
 # An enrolled account whose broker fails, is stopped or has no socket: refused, never the operator's login.
 cd "$TMPDIR/elsewhere"

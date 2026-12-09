@@ -580,34 +580,49 @@ class AutoscalerMainTest(unittest.TestCase):
         self.assertEqual(self.main(), 1)
         self.assertIn("WSL status is unavailable", self.stderr.getvalue())
 
-    def test_failed_on_toggle_is_a_failure_and_starts_cooldown(self):
-        self.run.side_effect = (
-            subprocess.CompletedProcess(
-                "ssh", 0, stdout="WSL burst off: 0 active slots; operator hold=no; configured slots=1",
-            ),
-            subprocess.TimeoutExpired("ssh", 900),
-        )
-        workflow = ".github/workflows/shared.yml"
-        responses = {
-            "runners?per_page=100": {"total_count": 4, "runners": [
-                {"name": f"ci-01-{i}-1", "status": "online", "labels": [{"name": "ci-shared"}], "busy": True}
-                for i in range(1, 5)
-            ]},
-            "runs?status=queued&per_page=100": {"total_count": 1, "workflow_runs": [
-                {"id": 8, "status": "queued", "path": workflow, **QUALIFICATION},
-            ]},
-            "runs?status=in_progress&per_page=100": {"total_count": 0, "workflow_runs": []},
-            "runs/8/jobs?filter=latest&per_page=100": {"total_count": 1, "jobs": [
-                {"status": "queued", "labels": ["ci-shared"], "runner_group_id": 0, "runner_group_name": ""},
-            ]},
-        }
-        with patch.dict(self.main.__globals__, {
-            "api": responses.__getitem__, "workflow_catalog": lambda _checkout: {workflow: {"workflow_dispatch"}}, "trusted": lambda _path, _sha, _event: True,
-        }):
-            self.assertEqual(self.main(), 1)
-        self.assertEqual([call.args[0][-1] for call in self.run.call_args_list], ["status", "auto-on"])
-        self.assertNotIn("wsl unreachable", self.stdout.getvalue())
-        self.assertEqual(json.loads(self.state.read_text())["last_flip"], 1200)
+    def test_an_unanswered_on_toggle_is_a_failure_and_starts_cooldown_but_is_never_told_as_refused(self):
+        # A timeout and OpenSSH's own exit 255 both lose the PC's answer: the next tick tells how the start ended.
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        for lost in (subprocess.TimeoutExpired("ssh", 900),
+                     subprocess.CalledProcessError(255, "ssh", stderr="Connection to wsl.fleet closed by remote host.\n")):
+            with self.subTest(lost=type(lost).__name__):
+                self.state.write_text(json.dumps({"boot": boot, "last": 1080, "last_flip": 120, "pressure": 2,
+                                                  "idle_since": 900, "sampled_run": 7}))
+                self.run.reset_mock()
+                self.run.side_effect = (
+                    subprocess.CompletedProcess(
+                        "ssh", 0, stdout="WSL burst off: 0 active slots; operator hold=no; configured slots=1",
+                    ),
+                    lost,
+                )
+                workflow = ".github/workflows/shared.yml"
+                responses = {
+                    "runners?per_page=100": {"total_count": 4, "runners": [
+                        {"name": f"ci-01-{i}-1", "status": "online", "labels": [{"name": "ci-shared"}], "busy": True}
+                        for i in range(1, 5)
+                    ]},
+                    "runs?status=queued&per_page=100": {"total_count": 1, "workflow_runs": [
+                        {"id": 8, "status": "queued", "path": workflow, **QUALIFICATION},
+                    ]},
+                    "runs?status=in_progress&per_page=100": {"total_count": 0, "workflow_runs": []},
+                    "runs/8/jobs?filter=latest&per_page=100": {"total_count": 1, "jobs": [
+                        {"status": "queued", "labels": ["ci-shared"], "runner_group_id": 0, "runner_group_name": ""},
+                    ]},
+                }
+                sent = []
+
+                def capture(events, stamp):
+                    sent.extend(events)
+                    return stamp + 1
+                with patch.dict(self.main.__globals__, {
+                    "api": responses.__getitem__, "workflow_catalog": lambda _checkout: {workflow: {"workflow_dispatch"}}, "trusted": lambda _path, _sha, _event: True,
+                }):
+                    self.assertEqual(self.main(send=capture), 1)
+                self.assertEqual([call.args[0][-1] for call in self.run.call_args_list], ["status", "auto-on"])
+                self.assertNotIn("wsl unreachable", self.stdout.getvalue())
+                saved = json.loads(self.state.read_text())
+                self.assertEqual((saved["last_flip"], saved["starting"]), (1200, True))
+                self.assertEqual(sent, [])
 
     def test_inventory_over_one_page_is_read_whole_and_a_jobless_run_is_skipped(self):
         self.run.side_effect = (

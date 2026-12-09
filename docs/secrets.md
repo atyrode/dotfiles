@@ -360,8 +360,11 @@ any token. It keeps the installation's floors
 less what requests in flight may spend: below 500 requests left only writes go
 on, below 100 only a merge, a release or a production deploy. The GraphQL
 floor is best effort: GitHub reports a query's cost only after running it, so
-the broker reserves 10 points per query and each query in flight can go past
-that by what it really costs beyond them. The resolver
+the broker reserves 10 points per query, and within 200 points of the reserve
+floor GraphQL requests go one at a time: a floor is passed by at most one
+query admitted there (plus any already in flight when the count entered that
+band), by what it really costs beyond its 10 points. Without a readable count
+only a merge, a release or a production deploy goes on. The resolver
 tells the guard so (`MYPARCELLE_GH_BROKER=proxy-v1`), and the guard then
 leaves that pool's floors to the broker. Any other account keeps
 the operator's login, and so does git (which spends no API quota). Nothing

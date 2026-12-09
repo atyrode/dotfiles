@@ -234,9 +234,37 @@ def accounting() -> None:
     waiter.join(timeout=5)
     assert second == [module.GRAPHQL_RESERVE], second
     broker.release("o", "graphql", module.GRAPHQL_RESERVE, True)
+    # One decision for every kind: at 550, a read alone goes; a write (whose own floor is lower) still waits its turn.
+    broker.quota[("o", "graphql")][0] = 550 + module.GRAPHQL_RESERVE
+    assert broker.admit("o", "read", "graphql") == module.GRAPHQL_RESERVE
+    for kind in ("write", "emergency"):
+        try:
+            broker.admit("o", kind, "graphql")
+            raise AssertionError(f"a GraphQL {kind} ran beside a read near the floor")
+        except module.Refused as refused:
+            assert "one GraphQL request at a time" in refused.reason, refused.reason
+    broker.release("o", "graphql", module.GRAPHQL_RESERVE, True)
+    assert broker.admit("o", "write", "graphql") == module.GRAPHQL_RESERVE
+    broker.release("o", "graphql", module.GRAPHQL_RESERVE, True)
     # The next window replaces the count, keeping what is still in flight.
     broker.observe("o", {"x-ratelimit-resource": "core", "x-ratelimit-remaining": "5000", "x-ratelimit-reset": str(reset + 3600)})
     assert broker.quota[("o", "core")][:2] == [5000, reset + 3600]
+
+
+def unreadable() -> None:
+    """Without a readable count, only an emergency goes on."""
+    spec = importlib.util.spec_from_file_location("broker", BROKER)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    broker = module.Broker({"api": "http://unused", "clientId": "1", "keyFile": "/nonexistent", "owners": {"o": ["r"]}, "floor": {"reserve": 500, "emergency": 100}})
+    broker._rate = lambda owner, resource: None
+    for kind in ("read", "write"):
+        try:
+            broker.admit("o", kind, "core")
+            raise AssertionError(f"a {kind} went on without a readable count")
+        except module.Refused as refused:
+            assert refused.status == 503, refused.status
+    assert broker.admit("o", "emergency", "core") == 0
 
 
 def main() -> None:
@@ -407,6 +435,7 @@ def main() -> None:
         stray = subprocess.run([sys.executable, BROKER, config, f"stranger={os.path.join(work, 'x.sock')}"], capture_output=True, text=True, timeout=30)
         assert stray.returncode != 0 and "unconfigured" in stray.stderr, stray
     accounting()
+    unreadable()
     print("github-agent-broker: ok")
 
 

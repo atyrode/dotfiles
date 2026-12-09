@@ -17,7 +17,11 @@ For each request the broker:
     deploy. It counts from GitHub's own `x-ratelimit-*` answers, never raising
     a count within a reset window (answers can arrive out of order), less what
     requests in flight may spend (a GraphQL request is reserved
-    GRAPHQL_RESERVE points until its answer says);
+    GRAPHQL_RESERVE points until its answer says), and keeping the debit of
+    a request whose answer carries no count (lost, or headerless): it may
+    have spent. The GraphQL floor is best effort: GitHub reports a query's
+    cost only after running it, so each GraphQL request in flight can go
+    past its reservation by what it really costs beyond GRAPHQL_RESERVE;
   - sends it with the installation's token, minted with the App's JWT for the
     account's allowed repositories only (so GraphQL and search reach no other
     private repository) and kept for its hour (re-minted with ten minutes
@@ -57,7 +61,8 @@ from cryptography.hazmat.primitives.asymmetric import padding
 REFRESH_BEFORE = 600
 USER_AGENT = "github-agent-broker"
 PLACEHOLDER = "github-agent-broker"
-# What a GraphQL request may cost before its answer reports it (GitHub charges at least one point).
+# What a GraphQL request is reserved before its answer reports its cost: an estimate (GitHub charges at least one
+# point, the agents' queries rarely more), not a bound; the GraphQL floor is best effort by that margin.
 GRAPHQL_RESERVE = 10
 HOP_BY_HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade"}
 
@@ -268,13 +273,16 @@ class Broker:
             state[2] += cost
             return cost
 
-    def release(self, owner: str, resource: str, cost: int) -> None:
-        """The request's answer is in (or it failed): GitHub's count now holds what it spent."""
+    def release(self, owner: str, resource: str, cost: int, counted: bool) -> None:
+        """The request is over. `counted`: its answer carried GitHub's count of `resource`, which holds what it spent.
+        Otherwise (no answer, a lost connection, no usable header) it may have spent: the debit stays in the count."""
         if cost:
             with self.quota_lock:
                 state = self.quota.get((owner, resource))
                 if state:
                     state[2] = max(0, state[2] - cost)
+                    if not counted:
+                        state[0] -= cost
 
     def _rate(self, owner: str, resource: str):
         """Asks GitHub (free of quota) for the installation's remaining calls; None if it cannot be read. Called under quota_lock."""
@@ -300,12 +308,14 @@ class Broker:
         elif reset == state[1]:
             state[0] = min(state[0], remaining)
 
-    def observe(self, owner: str, headers) -> None:
-        """GitHub's own count, from an answer's x-ratelimit-* headers."""
+    def observe(self, owner: str, headers) -> str | None:
+        """GitHub's own count, from an answer's x-ratelimit-* headers: the resource it counted, if any."""
         resource, remaining, reset = (headers.get(f"x-ratelimit-{name}") for name in ("resource", "remaining", "reset"))
         if resource in ("core", "graphql") and remaining and reset and remaining.isdigit() and reset.isdigit():
             with self.quota_lock:
                 self._record(owner, resource, int(remaining), int(reset))
+            return resource
+        return None
 
     def send(self, owner: str, method: str, host: str, target: str, headers: dict, body: bytes):
         """The request upstream with the installation's token: (response, connection)."""
@@ -438,12 +448,11 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokerError, OSError, http.client.HTTPException) as error:
             reason = str(error) if isinstance(error, BrokerError) else f"GitHub unreachable: {type(error).__name__}"
             print(f"{owner}: {reason}", file=sys.stderr, flush=True)
-            broker.release(owner, resource, cost)
+            broker.release(owner, resource, cost, False)
             self._send(502, json.dumps({"message": f"github-agent-broker: {reason}"}) + "\n")
             return
         try:
-            broker.observe(owner, response.headers)
-            broker.release(owner, resource, cost)
+            broker.release(owner, resource, cost, broker.observe(owner, response.headers) == resource)
             location = response.headers.get("Location", "")
             if self.command == "GET" and response.status in (301, 302, 303, 307, 308) and location:
                 followed = None

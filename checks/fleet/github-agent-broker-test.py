@@ -118,6 +118,8 @@ class Fake(BaseHTTPRequestHandler):
             self._answer(200, {"resources": {"core": limits, "graphql": limits}})
         elif path.endswith("/actions/runs/1/logs"):
             self._answer(302, b"", {"Location": f"http://127.0.0.1:{self.server.server_port}/download/log?sig=1"})
+        elif path.endswith("/uncounted"):
+            self._answer(200, {"ok": True})  # no x-ratelimit-* headers
         elif path.endswith("/away"):
             self._answer(302, b"", {"Location": "http://evil.example/x"})
         else:
@@ -176,8 +178,18 @@ def accounting() -> None:
     # Writes go on to the emergency floor, emergencies past it.
     assert broker.admit("o", "write", "core") == 1
     for _ in held + [1]:
-        broker.release("o", "core", 1)
+        broker.release("o", "core", 1, True)
     assert broker.admit("o", "read", "core") == 1
+    # A request whose answer is lost (or carries no count) may have spent: its debit stays.
+    broker.release("o", "core", 1, False)
+    assert broker.quota[("o", "core")][0] == 501 and broker.quota[("o", "core")][2] == 0
+    assert broker.admit("o", "read", "core") == 1
+    broker.release("o", "core", 1, False)
+    try:
+        broker.admit("o", "read", "core")
+        raise AssertionError("a lost request's spend was restored")
+    except module.Refused:
+        pass
     # A GraphQL request holds GRAPHQL_RESERVE points until its answer reports the real cost.
     broker.observe("o", {"x-ratelimit-resource": "graphql", "x-ratelimit-remaining": str(500 + module.GRAPHQL_RESERVE), "x-ratelimit-reset": str(reset)})
     assert broker.admit("o", "read", "graphql") == module.GRAPHQL_RESERVE
@@ -187,7 +199,7 @@ def accounting() -> None:
     except module.Refused:
         pass
     broker.observe("o", {"x-ratelimit-resource": "graphql", "x-ratelimit-remaining": str(500 + module.GRAPHQL_RESERVE - 1), "x-ratelimit-reset": str(reset)})
-    broker.release("o", "graphql", module.GRAPHQL_RESERVE)
+    broker.release("o", "graphql", module.GRAPHQL_RESERVE, True)
     # Its answer said it cost one point: the next request is checked against that count.
     try:
         broker.admit("o", "read", "graphql")
@@ -319,6 +331,16 @@ def main() -> None:
             github.reset += 3600
             assert call(org, "PUT", "/repos/tyrode-dev/myparcelle/pulls/1/merge", b"{}")[0] == 200
             assert call(org, "GET", "/repos/tyrode-dev/myparcelle/pulls")[0] == 200
+            # An answer without GitHub's count leaves its debit: the request may have spent.
+            github.reset += 3600
+            github.remaining = 502
+            assert call(org, "PUT", "/repos/tyrode-dev/myparcelle/pulls/1/merge", b"{}")[0] == 200  # GitHub says 502
+            assert call(org, "GET", "/repos/tyrode-dev/myparcelle/uncounted")[0] == 200
+            assert call(org, "GET", "/repos/tyrode-dev/myparcelle/uncounted")[0] == 200
+            assert call(org, "GET", "/repos/tyrode-dev/myparcelle/pulls")[0] == 429
+            github.reset += 3600
+            github.remaining = 5000
+            assert call(org, "PUT", "/repos/tyrode-dev/myparcelle/pulls/1/merge", b"{}")[0] == 200
 
             # A download GitHub redirects to is fetched by the broker, without the token; a redirect elsewhere is not followed.
             status, body, _ = call(org, "GET", "/repos/tyrode-dev/myparcelle/actions/runs/1/logs")

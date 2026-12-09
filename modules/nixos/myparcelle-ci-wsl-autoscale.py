@@ -15,11 +15,20 @@ REPO = "repos/tyrode-dev/myParcelle/actions"
 MAX_GAP = 300
 IDLE_SECONDS = 20 * 60
 COOLDOWN_SECONDS = 15 * 60
+# Wake-on-pending: a queued job the PC can take, seen on two ticks in a row (2-4 min: ci-01 did not take it), turns the
+# pool on. A start that did not bring the PC online is retried after this long, never sooner (a start takes minutes).
+PENDING_SAMPLES = 2
+ON_RETRY_SECONDS = 4 * 60
+# Work the PC can take has waited this long with no PC runner online: the tick fails, and operator-alerts (which reports
+# failed user units) sends the operator a direct message.
+ALERT_SECONDS = 5 * 60
 STATUS = re.compile(r"WSL burst (on|off|draining): (\d+) active slots; operator hold=(yes|no); configured slots=(\d+)")
-WORKFLOW_EVENTS = {"pull_request", "merge_group"}
+# The events a run can be queued under whose workflow content is the repository's own: not `pull_request_target` or
+# `workflow_run`, which run base code with a fork's or another run's input.
+WORKFLOW_EVENTS = {"pull_request", "merge_group", "push", "schedule", "workflow_dispatch"}
 ACTIVE_RUNS = {"queued", "in_progress"}
 MAX_SLOTS = 3
-# `ci-compare`: on-request, full-run and Docker jobs of the consumer ask it so that they cannot take ci-01-3 and -4, which stay for merge groups.
+# The PC runners' labels: a queued job asking only these can start there.
 SHARED_LABELS = {"self-hosted", "linux", "x64", "ci-shared", "ci-compare"}
 ORIGINS = {
     "git@github.com:tyrode-dev/myParcelle.git",
@@ -28,23 +37,27 @@ ORIGINS = {
 }
 
 
-def decide(previous, now, *, pool_on=False, held=False, slots=0, saturated=False,
-           queued=False, idle=False, observed=True):
+def decide(previous, now, *, pool_on=False, held=False, slots=0, queued=False, pc_online=False,
+           idle=False, reachable=True, observed=True):
     """Return the next observation state and an optional fixed toggle command."""
     last_flip, outage = previous.get("last_flip"), previous.get("github")
     if not 0 < now - previous.get("last", -MAX_GAP) <= MAX_GAP:
         previous = {}
-    state = {"last": now, "pressure": 0, "idle_since": None, "last_flip": last_flip}
+    state = {"last": now, "pressure": 0, "idle_since": None, "waiting_since": None, "last_flip": last_flip}
     if not observed:
         # Nor was GitHub read: an outage stands until a read ends it.
         if outage:
             state["github"] = outage
         return state, None
-    cooled = last_flip is None or now - last_flip >= COOLDOWN_SECONDS
-    if not held and not pool_on and slots == 0 and saturated:
-        state["pressure"] = min(3, previous.get("pressure", 0) + 1)
-        if queued and cooled and state["pressure"] == 3:
+    if queued and not pc_online and not held:
+        since = previous.get("waiting_since")
+        state["waiting_since"] = now if since is None else since
+    if queued and reachable and not held and (not pool_on or slots == 0):
+        state["pressure"] = min(PENDING_SAMPLES, previous.get("pressure", 0) + 1)
+        retried = last_flip is None or now - last_flip >= ON_RETRY_SECONDS
+        if retried and state["pressure"] == PENDING_SAMPLES:
             return state, "on"
+    cooled = last_flip is None or now - last_flip >= COOLDOWN_SECONDS
     if pool_on and idle:
         since = previous.get("idle_since")
         state["idle_since"] = now if since is None else since
@@ -54,31 +67,24 @@ def decide(previous, now, *, pool_on=False, held=False, slots=0, saturated=False
 
 
 def occupancy(document, slots):
+    """The PC runners online, and whether every configured PC slot is online and idle."""
     runners = document["runners"]
     if document["total_count"] != len(runners):
         raise ValueError("runner inventory exceeds one page")
-    dedicated = {}
     pc = {}
     for runner in runners:
         if runner["status"] != "online" or not any(
             label["name"] == "ci-shared" for label in runner["labels"]
         ):
             continue
-        name = runner["name"]
-        match = re.fullmatch(r"ci-01-([1-4])-\d+", name)
-        group = dedicated
-        if not match:
-            match = re.fullmatch(r"wsl-merge-([1-4])-[\da-f-]+", name)
-            group = pc
+        match = re.fullmatch(r"wsl-merge-([1-4])-[\da-f-]+", runner["name"])
         if match:
             number = int(match[1])
             busy = runner["busy"]
-            if number in group or type(busy) is not bool:
+            if number in pc or type(busy) is not bool:
                 raise ValueError("ambiguous runner occupancy")
-            group[number] = busy
-    return len(dedicated) == 4 and all(dedicated.values()), (
-        slots > 0 and pc.keys() == set(range(1, slots + 1)) and not any(pc.values())
-    )
+            pc[number] = busy
+    return len(pc), slots > 0 and pc.keys() == set(range(1, slots + 1)) and not any(pc.values())
 
 
 def capture(*args, deadline=25, env=None):
@@ -87,35 +93,29 @@ def capture(*args, deadline=25, env=None):
 
 
 def eligible_events(document):
-    def shared(job):
+    """The events under which a run of this workflow may wake the PC: it has a job the PC can take, and none of its jobs
+    that may land on a shared runner holds a write permission, a secret or an environment."""
+    def labels(job):
         route = job.get("runs-on", "")
         if isinstance(route, str):
-            labels = {route} | set(re.findall(r'"([a-z0-9-]+)"', route))
-        elif isinstance(route, list):
-            labels = set(route)
-        else:
-            return False
+            return {route} | set(re.findall(r'"([a-z0-9-]+)"', route))
+        if isinstance(route, list):
+            return set(route)
+        return set()
+
+    def privileged(job):
         permissions = job.get("permissions", document.get("permissions", {}))
         writes = permissions == "write-all" or (
             isinstance(permissions, dict) and "write" in permissions.values()
         )
         declarations = re.sub(r"\bsecrets\.GITHUB_TOKEN\b", "", json.dumps(job))
-        return (
-            "ci-shared" in labels and "ci-01-host" not in labels and not writes
-            and "environment" not in job
-            and not re.search(r'\bsecrets(?:\.|\s*\[)|"secrets"\s*:', declarations)
-        )
+        return writes or "environment" in job or re.search(r'\bsecrets(?:\.|\s*\[)|"secrets"\s*:', declarations)
 
-    jobs = list(document["jobs"].values())
-    shared_jobs = [job for job in jobs if shared(job)]
-    if not shared_jobs:
+    shared = [job for job in document["jobs"].values() if "ci-shared" in labels(job)]
+    if any(privileged(job) for job in shared) or not any("ci-01-host" not in labels(job) for job in shared):
         return set()
     offered = document["on"]
-    events = {offered} if isinstance(offered, str) else set(offered)
-    eligible = events & WORKFLOW_EVENTS
-    if len(shared_jobs) == len(jobs) and "workflow_dispatch" in events:
-        eligible.add("workflow_dispatch")
-    return eligible
+    return ({offered} if isinstance(offered, str) else set(offered)) & WORKFLOW_EVENTS
 
 
 def workflow_catalog(checkout):
@@ -145,7 +145,6 @@ def eligible_runs(document, catalog):
         run["id"] for run in runs
         if run["status"] in ACTIVE_RUNS
         and run["event"] in catalog.get(run["path"].partition("@")[0], ())
-        and (run["event"] != "workflow_dispatch" or run["head_branch"] == "main")
     ]
     if any(type(run_id) is not int or run_id <= 0 for run_id in ids):
         raise ValueError("invalid active workflow run ID")
@@ -383,19 +382,21 @@ def main():
     try:
         try:
             status = ssh("status")
+            reachable = True
         except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
             if not _status_unreachable(error):
                 raise
-            reset, _ = decide(previous, time.monotonic(), observed=False)
-            save(path, boot, {**reset, "sampled_run": sampled})
-            print("wsl unreachable; decision=wait")
-            return 0
-        match = STATUS.fullmatch(status)
-        if not match:
-            raise ValueError(f"WSL status is unavailable: {status!r}")
-        pool_on, active, held, configured = match[1] == "on", int(match[2]), match[3] == "yes", int(match[4])
-        if not 0 <= active <= MAX_SLOTS or not 0 <= configured <= MAX_SLOTS:
-            raise ValueError("WSL pool exceeds the three-slot authorization")
+            # Windows asleep or WSL stopped: nothing can start it from here, but queued work still counts toward the alert.
+            status, reachable = "wsl unreachable", False
+        if reachable:
+            match = STATUS.fullmatch(status)
+            if not match:
+                raise ValueError(f"WSL status is unavailable: {status!r}")
+            pool_on, active, held, configured = match[1] == "on", int(match[2]), match[3] == "yes", int(match[4])
+            if not 0 <= active <= MAX_SLOTS or not 0 <= configured <= MAX_SLOTS:
+                raise ValueError("WSL pool exceeds the three-slot authorization")
+        else:
+            pool_on, active, held, configured = False, 0, False, 0
         if not (path.parent / "armed").is_file():
             print(f"{status}; decision=status-only (waiting for operator attestation)", flush=True)
             save(path, boot, decide(previous, now, observed=False)[0])
@@ -407,11 +408,12 @@ def main():
         runners = api("runners?per_page=100")
         # GitHub answered: a failure later in this tick is a new outage, not part of the old one.
         previous.pop("github", None)
-        saturated, idle = occupancy(runners, configured)
+        pc_online, idle = occupancy(runners, configured)
         idle = idle and active == configured
         queued = False
-        catalog = workflow_catalog(Path.home() / "myParcelle")
-        if saturated and match[1] == "off" and active == 0 and not held and previous.get("pressure", 0) >= 2:
+        # An idle, complete pool takes queued work by itself; otherwise look for a queued job only the PC can still take.
+        if not idle:
+            catalog = workflow_catalog(Path.home() / "myParcelle")
             candidates = sorted(set(
                 eligible_runs(api_all("runs?status=queued&per_page=100", "workflow_runs"), catalog)
                 + eligible_runs(api_all("runs?status=in_progress&per_page=100", "workflow_runs"), catalog)
@@ -423,10 +425,10 @@ def main():
                     queued = True
                     break
         now = time.monotonic()
-        state, action = decide(previous, now, pool_on=pool_on, held=held,
-                               slots=active, saturated=saturated and match[1] == "off", queued=queued, idle=idle)
+        state, action = decide(previous, now, pool_on=pool_on, held=held, slots=active, queued=queued,
+                               pc_online=pc_online > 0, idle=idle, reachable=reachable)
         idle_for = 0 if state["idle_since"] is None else int(now - state["idle_since"])
-        print(f"{status}; saturated={saturated}; sampled-run={sampled or '-'}; queued-shared={queued}; "
+        print(f"{status}; pc-online={pc_online}; sampled-run={sampled or '-'}; queued-shared={queued}; "
               f"pressure-samples={state['pressure']}; idle-seconds={idle_for}; decision={action or 'wait'}", flush=True)
         if action:
             # A disconnected command may still finish on WSL. Commit the
@@ -437,7 +439,8 @@ def main():
                 print("decision=status-only (disarmed before toggle)", flush=True)
                 return 0
             print(ssh(action, deadline=900), flush=True)
-            state = decide(previous, time.monotonic(), observed=False)[0]
+            # The wait for a PC runner goes on until one is online, whatever was started.
+            state = {**decide(previous, time.monotonic(), observed=False)[0], "waiting_since": state["waiting_since"]}
         save(path, boot, {**state, "sampled_run": sampled})
         try:
             temporary = responses.with_suffix(".tmp")
@@ -446,6 +449,12 @@ def main():
         except OSError as error:
             # Only a cache: the decision above stands, and the next reads are charged in full.
             print(f"response cache not saved: {error}", file=sys.stderr)
+        waiting = state["waiting_since"]
+        if waiting is not None and time.monotonic() - waiting >= ALERT_SECONDS:
+            cause = "WSL unreachable: Windows asleep or WSL stopped" if not reachable else status
+            print(f"PC work queued for {int(time.monotonic() - waiting) // 60} min and no PC runner online ({cause})",
+                  file=sys.stderr)
+            return 1
     except GitHubUnavailable as error:
         # Keep the burst state as it was: the observations it holds age out through `MAX_GAP` if the outage lasts.
         wall = time.time()

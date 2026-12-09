@@ -19,21 +19,28 @@ has_queued_job = module["has_queued_job"]
 
 
 class AutoscalerTest(unittest.TestCase):
-    def test_three_consecutive_pressure_observations(self):
-        pressure = {"saturated": True, "queued": True}
-        state, action = decide({}, 120, **pressure)
+    def test_pending_pc_work_on_two_ticks_wakes_the_pool(self):
+        state, action = decide({}, 120, queued=True)
         self.assertIsNone(action)
-        state, action = decide(state, 240, **pressure)
+        self.assertEqual(state["waiting_since"], 120)
+        self.assertEqual(decide(state, 240, queued=True)[1], "on")
+        self.assertEqual(decide(state, 240, queued=True)[0]["waiting_since"], 120)
+        self.assertIsNone(decide(state, 240, queued=False)[1])
+        self.assertIsNone(decide(state, 240, held=True, queued=True)[1])
+        self.assertIsNone(decide(state, 240, pool_on=True, slots=1, queued=True)[1])
+        # On, but no slot came up: start it again.
+        self.assertEqual(decide(state, 240, pool_on=True, slots=0, queued=True)[1], "on")
+        # Nothing can start an unreachable PC, but the wait for it goes on.
+        unreachable, action = decide(state, 240, queued=True, reachable=False)
         self.assertIsNone(action)
-        self.assertEqual(decide(state, 360, **pressure)[1], "on")
-        self.assertIsNone(decide(state, 360, saturated=True, queued=False)[1])
-        no_match, action = decide(state, 360, saturated=True)
-        self.assertIsNone(action)
-        self.assertEqual(decide(no_match, 480, **pressure)[1], "on")
-        self.assertIsNone(decide(state, 360, saturated=False, queued=True)[1])
-        self.assertIsNone(decide(state, 360, held=True, **pressure)[1])
-        self.assertIsNone(decide(state, 360, slots=1, **pressure)[1])
-        self.assertIsNone(decide(state, 600, **pressure)[1])
+        self.assertEqual(unreachable["waiting_since"], 120)
+        # A PC runner online, or an operator hold, is no wait to alert on.
+        self.assertIsNone(decide(state, 240, queued=True, pc_online=True)[0]["waiting_since"])
+        self.assertIsNone(decide(state, 240, queued=True, held=True)[0]["waiting_since"])
+        # Observations older than one tick gap start over.
+        self.assertIsNone(decide(state, 600, queued=True)[1])
+        # No ci-01 saturation is needed: the planner sent the job to the pool because ci-01 had no room for it.
+        self.assertEqual(decide(decide({}, 120, queued=True, idle=False)[0], 240, queued=True)[1], "on")
 
     def test_twenty_minutes_idle_and_busy_resets(self):
         state = {}
@@ -46,17 +53,20 @@ class AutoscalerTest(unittest.TestCase):
         self.assertIsNone(decide(busy, 1440, pool_on=True, idle=True)[1])
 
     def test_error_clears_observations_but_retains_flip_cooldown(self):
-        pressure = {"saturated": True, "queued": True}
-        state, action = decide({"last": 200, "pressure": 2, "last_flip": 100},
-                               300, observed=False, **pressure)
+        pending = {"queued": True}
+        state, action = decide({"last": 200, "pressure": 1, "last_flip": 300, "waiting_since": 100},
+                               300, observed=False, **pending)
         self.assertIsNone(action)
         self.assertEqual(state["pressure"], 0)
         self.assertIsNone(state["idle_since"])
-        self.assertEqual(state["last_flip"], 100)
-        for now in (400, 520, 640, 760, 880, 999):
-            state, action = decide(state, now, **pressure)
-            self.assertIsNone(action)
-        self.assertEqual(decide(state, 1000, **pressure)[1], "on")
+        self.assertIsNone(state["waiting_since"])
+        self.assertEqual(state["last_flip"], 300)
+        state, action = decide(state, 400, **pending)
+        self.assertIsNone(action)
+        # Two samples, but the last start is under four minutes old.
+        state, action = decide(state, 520, **pending)
+        self.assertIsNone(action)
+        self.assertEqual(decide(state, 640, **pending)[1], "on")
 
     def test_only_online_shared_runners_count(self):
         def runner(name, busy, label="ci-shared", status="online"):
@@ -65,27 +75,26 @@ class AutoscalerTest(unittest.TestCase):
         runners = [runner(f"ci-01-{slot}-1000", True) for slot in range(1, 5)]
         runners += [runner("wsl-merge-1-a1b2", False), runner("ci-01-5-1000", False, "ci-01-light")]
         snapshot = {"total_count": len(runners), "runners": runners}
-        self.assertEqual(occupancy(snapshot, 1), (True, True))
-        self.assertEqual(occupancy(snapshot, 2), (True, False))
-        self.assertEqual(occupancy(snapshot, 0), (True, False))
-        runners[0]["busy"] = False
-        self.assertEqual(occupancy(snapshot, 1), (False, True))
+        self.assertEqual(occupancy(snapshot, 1), (1, True))
+        self.assertEqual(occupancy(snapshot, 2), (1, False))
+        self.assertEqual(occupancy(snapshot, 0), (1, False))
         runners[4]["busy"] = True
-        self.assertEqual(occupancy(snapshot, 1), (False, False))
+        self.assertEqual(occupancy(snapshot, 1), (1, False))
         runners[4]["status"] = "offline"
-        self.assertEqual(occupancy(snapshot, 1), (False, False))
-        runners.append(runner("ci-01-1-1001", True))
-        with self.assertRaises(ValueError):
-            occupancy(snapshot, 1)
+        self.assertEqual(occupancy(snapshot, 1), (0, False))
+        runners[4]["status"] = "online"
+        runners.append(runner("wsl-merge-1-c3d4", True))
         with self.assertRaises(ValueError):
             occupancy({**snapshot, "total_count": len(runners)}, 1)
+        with self.assertRaises(ValueError):
+            occupancy(snapshot, 1)
 
     def test_trusted_route_and_event_filter(self):
         shared = {"runs-on": ["self-hosted", "ci-shared"], "permissions": {"contents": "read"}}
         host = {"runs-on": ["self-hosted", "ci-01-host"], "permissions": {"issues": "write"}}
-        mixed = {"on": ["pull_request", "merge_group", "workflow_dispatch"],
+        mixed = {"on": ["pull_request", "merge_group", "workflow_dispatch", "schedule", "pull_request_target"],
                  "jobs": {"typecheck": shared, "report": host}}
-        self.assertEqual(eligible_events(mixed), {"pull_request", "merge_group"})
+        self.assertEqual(eligible_events(mixed), {"pull_request", "merge_group", "workflow_dispatch", "schedule"})
         self.assertEqual(eligible_events({
             "on": "workflow_dispatch", "jobs": {"capture": shared},
         }), {"workflow_dispatch"})
@@ -93,6 +102,9 @@ class AutoscalerTest(unittest.TestCase):
                     {**shared, "env": {"BOT": "${{ secrets.CI_BOT }}"}},
                     {**shared, "permissions": {"contents": "write"}}):
             self.assertEqual(eligible_events({"on": "pull_request", "jobs": {"job": job}}), set())
+            # One privileged job that may land on a shared runner keeps the whole workflow from waking the PC.
+            self.assertEqual(eligible_events({"on": "pull_request", "jobs": {"safe": shared, "job": job}}),
+                             set() if job is not host else {"pull_request"})
 
         catalog = {".github/workflows/check.yml": eligible_events(mixed)}
         runs = {"total_count": 4, "workflow_runs": [
@@ -102,7 +114,7 @@ class AutoscalerTest(unittest.TestCase):
             {"id": 4, "path": ".github/workflows/check.yml@refs/pull/1/merge",
              "event": "pull_request", "status": "in_progress"},
         ]}
-        self.assertEqual(eligible_runs(runs, catalog), [4])
+        self.assertEqual(eligible_runs(runs, catalog), [2, 4])
 
     def test_effective_job_labels_and_incomplete_responses(self):
         jobs = {"total_count": 3, "jobs": [
@@ -165,13 +177,48 @@ class AutoscalerMainTest(unittest.TestCase):
     def assert_status_waits(self, error):
         original = json.loads(self.state.read_text())
         self.run.side_effect = error
-        self.assertEqual(self.main(), 0)
-        self.assertEqual(self.stdout.getvalue(), "wsl unreachable; decision=wait\n")
+        empty = {"total_count": 0, "workflow_runs": []}
+        responses = {
+            "runners?per_page=100": {"total_count": 0, "runners": []},
+            "runs?status=queued&per_page=100": empty, "runs?status=in_progress&per_page=100": empty,
+        }
+        with patch.dict(self.main.__globals__, {
+            "api": responses.__getitem__, "workflow_catalog": lambda _checkout: {},
+        }):
+            self.assertEqual(self.main(), 0)
+        self.assertEqual(self.stdout.getvalue(), "wsl unreachable; pc-online=0; sampled-run=7; queued-shared=False; "
+                                                 "pressure-samples=0; idle-seconds=0; decision=wait\n")
         self.assertEqual(self.stderr.getvalue(), "")
         self.assertEqual([call.args[0][-1] for call in self.run.call_args_list], ["status"])
         self.assertEqual(json.loads(self.state.read_text()), {
-            **original, "last": 1200, "pressure": 0, "idle_since": None,
+            **original, "last": 1200, "pressure": 0, "idle_since": None, "waiting_since": None,
         })
+
+    def test_pc_work_waiting_five_minutes_without_a_pc_runner_fails_the_tick(self):
+        workflow = ".github/workflows/shared.yml"
+        responses = {
+            "runners?per_page=100": {"total_count": 0, "runners": []},
+            "runs?status=queued&per_page=100": {"total_count": 1, "workflow_runs": [
+                {"id": 8, "status": "queued", "event": "pull_request", "path": workflow},
+            ]},
+            "runs?status=in_progress&per_page=100": {"total_count": 0, "workflow_runs": []},
+            "runs/8/jobs?filter=latest&per_page=100": {"total_count": 1, "jobs": [
+                {"status": "queued", "labels": ["self-hosted", "ci-shared"], "runner_group_id": 1, "runner_group_name": "Default"},
+            ]},
+        }
+        # The PC is unreachable (Windows asleep): no start is possible, and the work has waited since 900.
+        self.state.write_text(json.dumps({**json.loads(self.state.read_text()), "waiting_since": 900}))
+        self.run.side_effect = subprocess.CalledProcessError(255, "ssh", stderr=(
+            "debug1: Connecting to wsl.fleet [fd00::1] port 22.\n"
+            "ssh: connect to host wsl.fleet port 22: No route to host\n"
+        ))
+        with patch.dict(self.main.__globals__, {
+            "api": responses.__getitem__, "workflow_catalog": lambda _checkout: {workflow: {"pull_request"}},
+        }):
+            self.assertEqual(self.main(), 1)
+        self.assertEqual([call.args[0][-1] for call in self.run.call_args_list], ["status"])
+        self.assertIn("PC work queued for 5 min and no PC runner online (WSL unreachable", self.stderr.getvalue())
+        self.assertEqual(json.loads(self.state.read_text())["waiting_since"], 900)
 
     def test_receipt_reader_shares_identity_without_verbose_diagnostics(self):
         command = module["ssh_command"]
@@ -461,10 +508,11 @@ class GitHubOutageTickTest(unittest.TestCase):
         self.assertEqual(json.loads(self.state.read_text())["github"], outage)
 
         self.wall.return_value = RESET + 1
-        self.answers = [gh(200, (), json.dumps({"total_count": 0, "runners": []}))]
+        empty = gh(200, (), json.dumps({"total_count": 0, "workflow_runs": []}))
+        self.answers = [gh(200, (), json.dumps({"total_count": 0, "runners": []})), empty, empty]
         with patch.dict(module["main"].__globals__, {"workflow_catalog": lambda _checkout: {}}):
             self.assertEqual(self.tick(), 0)
-        self.assertEqual(len(self.gh_calls()), 1)
+        self.assertEqual(len(self.gh_calls()), 3)
         self.assertIn("decision=wait", self.stdout.getvalue())
         self.assertNotIn("github", json.loads(self.state.read_text()))
 

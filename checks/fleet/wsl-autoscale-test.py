@@ -112,11 +112,28 @@ class AutoscalerTest(unittest.TestCase):
             self.assertEqual(eligible_events({"on": "push", "jobs": {"safe": shared, "job": job}}),
                              set() if job is not host else {"push"})
 
+    def test_every_job_the_pc_may_take_is_inspected(self):
+        shared = {"runs-on": ["self-hosted", "ci-shared"], "permissions": {"contents": "read"}}
+        write = {"permissions": {"contents": "write"}}
+        for route in ("self-hosted", ["self-hosted"], ["self-hosted", "linux", "ci-compare"],
+                      "${{ fromJSON(needs.plan.outputs.route) }}", "${{ fromJSON(vars.ROUTE || '[\"ubuntu-24.04\"]') }}",
+                      {"group": "pool"}, None):
+            job = {**write, **({} if route is None else {"runs-on": route})}
+            self.assertEqual(eligible_events({"on": "push", "jobs": {"ok": shared, "bad": job}}), set(), route)
+        # Not the PC: another label, a condition that only reads a variable, a hosted runner.
+        for route in (["self-hosted", "ci-01-host"], "ubuntu-24.04",
+                      "${{ fromJSON((vars.HOSTED != '1' || (vars.X || '1') == '0') && '[\"self-hosted\",\"ci-01-light\"]' || '[\"ubuntu-24.04\"]') }}"):
+            self.assertEqual(eligible_events({"on": "push", "jobs": {"ok": shared, "other": {**write, "runs-on": route}}}), {"push"}, route)
+        # Permissions must be stated: an absent block inherits the repository default.
+        self.assertEqual(eligible_events({"on": "push", "jobs": {"ok": {"runs-on": ["self-hosted", "ci-shared"]}}}), set())
+        self.assertEqual(eligible_events({"on": "push", "permissions": {"contents": "read"},
+                                          "jobs": {"ok": {"runs-on": ["self-hosted", "ci-shared"]}}}), {"push"})
+
     def test_only_protected_refs_on_main_running_an_eligible_workflow_wake_the_pc(self):
         check = ".github/workflows/check.yml"
         catalog = {check: {"workflow_dispatch", "push"}}
         other, branch_only, unknown, privileged, malformed = "b" * 40, "d" * 40, "c" * 40, "e" * 40, "f" * 40
-        safe = "on: [workflow_dispatch, push]\njobs:\n  a:\n    runs-on: [self-hosted, ci-shared]\n"
+        safe = "on: [workflow_dispatch, push]\npermissions: {contents: read}\njobs:\n  a:\n    runs-on: [self-hosted, ci-shared]\n"
         # `other` is on main and carries a harmlessly different workflow; `privileged` is on main but its revision of the
         # workflow holds a secret in its workflow-level env, or a reusable job; `branch_only` was never merged
         # (release-check/* has no ruleset: its name proves nothing); `unknown` is a commit GitHub lacks.

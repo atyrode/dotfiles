@@ -107,15 +107,34 @@ def eligible_events(document):
             return set(route)
         return set()
 
+    def on_pc(job):
+        """Whether the job may be placed on the PC: any route it can resolve to uses only labels the PC carries. A route
+        that cannot be read (a runner group, a missing key, an expression that reads a variable, an output or an input
+        outside a literal label list) is assumed to reach it."""
+        route = job.get("runs-on")
+        if isinstance(route, list):
+            return any(not isinstance(label, str) or "${{" in label for label in route) or set(route) <= SHARED_LABELS
+        if not isinstance(route, str):
+            return True
+        if "${{" not in route:
+            return route in SHARED_LABELS
+        literals = re.findall(r"\[[^\[\]]*\]", route)
+        if any(set(re.findall(r'"([^"]+)"', literal)) <= SHARED_LABELS for literal in literals):
+            return True
+        # A reference that can supply the route (not one only compared in a condition) may hold anything.
+        value = r"(?:fromJSON\(|&&|\|\|)\s*\(?\s*(?:needs|vars|inputs|matrix|env|secrets)\.[\w.-]++\s*+(?:\|\|\s*'[^']*'\s*)?+\)?+(?!\s*[!=<>])(?=\s*(?:\)|\|\||&&|\}\}|$))"
+        return bool(re.search(value, re.sub(r"\[[^\[\]]*\]", "", route)))
+
     def privileged(job):
-        permissions = job.get("permissions", document.get("permissions", {}))
-        writes = permissions == "write-all" or (
-            isinstance(permissions, dict) and "write" in permissions.values()
+        # The effective permissions must be stated and read-only: an absent block inherits the repository default.
+        permissions = job.get("permissions", document.get("permissions"))
+        readonly = permissions == "read-all" or (
+            isinstance(permissions, dict) and not {"write", "write-all"} & set(permissions.values())
         )
         declarations = re.sub(r"\bsecrets\.GITHUB_TOKEN\b", "", json.dumps(job))
-        return writes or "environment" in job or re.search(r'\bsecrets(?:\.|\s*\[)|"secrets"\s*:', declarations)
+        return not readonly or "environment" in job or re.search(r'\bsecrets(?:\.|\s*\[)|"secrets"\s*:', declarations)
 
-    jobs = document["jobs"].values()
+    jobs = list(document["jobs"].values())
     # Unknown scope fails closed: a reusable job's own routes and secrets are not read here, and a workflow-level
     # `env` or `defaults` may hold a secret every job inherits.
     if any("uses" in job for job in jobs) or re.search(
@@ -123,7 +142,7 @@ def eligible_events(document):
     ):
         return set()
     shared = [job for job in jobs if "ci-shared" in labels(job)]
-    if any(privileged(job) for job in shared) or not any("ci-01-host" not in labels(job) for job in shared):
+    if any(privileged(job) for job in jobs if on_pc(job)) or not any("ci-01-host" not in labels(job) for job in shared):
         return set()
     offered = document["on"]
     return ({offered} if isinstance(offered, str) else set(offered)) & WAKE_EVENTS

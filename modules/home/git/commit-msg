@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Runs on every commit in every repository on this machine (the hooks path is
+# global). In omp's agent sessions, which commit under the agents' own
+# identity, ATYRODE_GIT_COAUTHOR names the operator: the trailer credits him on
+# the commit and on the squash merge GitHub builds from it.
+set -euo pipefail
+
+if [[ -n ${ATYRODE_GIT_COAUTHOR:-} ]]; then
+  git interpret-trailers --in-place --if-exists addIfDifferent \
+    --trailer "Co-authored-by: $ATYRODE_GIT_COAUTHOR" "$1"
+fi
+
+# A global hooks path hides the repository's own hooks from git, so this hook
+# runs the local one itself when a project installs one.
+local_hook="$(git rev-parse --git-dir)/hooks/commit-msg"
+if [[ -x "$local_hook" ]]; then
+  exec "$local_hook" "$@"
+fi

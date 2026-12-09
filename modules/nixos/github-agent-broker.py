@@ -153,9 +153,9 @@ class Broker:
         # (account, resource) -> [remaining GitHub last reported, its reset epoch, spendable by requests in flight].
         self.quota: dict[tuple[str, str], list[int]] = {}
         self.quota_lock = threading.Lock()
-        # Account -> {repository ID: name} of its allowed repositories, for GitHub's /repositories/ID pagination links.
+        # Account -> {repository ID: name} of its allowed repositories, for GitHub's /repositories/ID pagination links;
+        # from each token GitHub mints (under self.lock).
         self.repository_ids: dict[str, dict[int, str]] = {}
-        self.ids_lock = threading.Lock()
         self.quota_changed = threading.Condition(self.quota_lock)
         self.graphql_wait = config.get("graphqlWait", 30)
         self.now = now
@@ -217,6 +217,13 @@ class Broker:
             minted = self._app_call("POST", f"/app/installations/{self._installation(owner)}/access_tokens", {"repositories": sorted(self.repositories[owner])})
             expires = calendar.timegm(time.strptime(minted["expires_at"], "%Y-%m-%dT%H:%M:%SZ"))
             self.tokens[owner] = (minted["token"], expires)
+            # The repositories this token reaches, as GitHub lists them on the mint (by ID, for its /repositories/ID
+            # pagination links): only allowed names, replaced at each mint so a renamed or moved one does not linger.
+            self.repository_ids[owner] = {
+                int(entry["id"]): entry["name"].lower()
+                for entry in minted.get("repositories", [])
+                if isinstance(entry, dict) and str(entry.get("name", "")).lower() in self.repositories[owner]
+            }
             print(f"minted a token for {owner}, expiring {minted['expires_at']}", flush=True)
             return minted["token"], expires
 
@@ -270,22 +277,13 @@ class Broker:
         raise Refused(403, f"{method} {path} is not a route agents use")
 
     def _repository_name(self, owner: str, repository_id: int) -> str:
-        """The allowed repository of `owner` with this ID (learnt once from GitHub); Refused for any other."""
-        with self.ids_lock:
-            if owner not in self.repository_ids:
-                ids = {}
-                for name in sorted(self.repositories[owner]):
-                    try:
-                        response, connection = self.send(owner, "GET", "api.github.com", f"/repos/{owner}/{name}", {"Accept": "application/vnd.github+json"}, b"")
-                        try:
-                            if response.status == 200:
-                                ids[int(json.loads(response.read())["id"])] = name
-                        finally:
-                            connection.close()
-                    except (BrokerError, OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
-                        raise Refused(503, "the agents' repositories' IDs cannot be read") from None
-                self.repository_ids[owner] = ids
-            name = self.repository_ids[owner].get(repository_id)
+        """The allowed repository of `owner` with this ID; Refused for any other. The IDs come with the installation
+        token GitHub mints for the allowed repositories (a JWT call, no installation quota spent)."""
+        self.token(owner)
+        ids = self.repository_ids.get(owner)
+        if not ids:
+            raise Refused(503, "GitHub listed no repository with the installation token; retry after the next one")
+        name = ids.get(repository_id)
         if name is None:
             raise Refused(403, f"repository {repository_id} is not among the agents' repositories")
         return name

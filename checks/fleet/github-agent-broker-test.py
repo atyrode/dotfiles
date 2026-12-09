@@ -109,7 +109,9 @@ class Fake(BaseHTTPRequestHandler):
             else:
                 github.serial += 1
                 expires = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + github.lifetime))
-                self._answer(201, {"token": f"ghs_{path.split('/')[3]}_{github.serial}", "expires_at": expires})
+                ids = {"myparcelle": 4242, "dotfiles": 4343}
+                listed = [{"id": ids.get(name, 1), "name": name} for name in (json.loads(body) if body else {}).get("repositories", [])]
+                self._answer(201, {"token": f"ghs_{path.split('/')[3]}_{github.serial}", "expires_at": expires, "repositories": listed})
             return
         github.api.append((self.command, path, authorization, body))
         reset = str(github.reset)
@@ -118,8 +120,6 @@ class Fake(BaseHTTPRequestHandler):
             self._answer(200, {"resources": {"core": limits, "graphql": limits}})
         elif path.endswith("/actions/runs/1/logs"):
             self._answer(302, b"", {"Location": f"http://127.0.0.1:{self.server.server_port}/download/log?sig=1"})
-        elif path.lower() == "/repos/tyrode-dev/myparcelle":
-            self._answer(200, {"id": 4242, "full_name": "tyrode-dev/myParcelle"}, {"x-ratelimit-resource": "core", "x-ratelimit-remaining": str(github.remaining), "x-ratelimit-reset": reset})
         elif path.endswith("/uncounted"):
             self._answer(200, {"ok": True})  # no x-ratelimit-* headers
         elif path.endswith("/away"):
@@ -397,7 +397,8 @@ def main() -> None:
             assert call(org, "GET", "/repositories/4242/pulls/1/files?per_page=100&page=2")[0] == 200
             assert github.api[-1][1] == "/repositories/4242/pulls/1/files?per_page=100&page=2", github.api[-1]
             assert call(org, "GET", "/repositories/4242/pulls/2/files?page=3")[0] == 200
-            assert sum(1 for entry in github.api if entry[1].lower() == "/repos/tyrode-dev/myparcelle") == 1  # IDs learnt once
+            # The IDs come with the minted token: no lookup spends the installation's quota.
+            assert not [entry for entry in github.api if entry[1].lower() == "/repos/tyrode-dev/myparcelle"], github.api
             # Anything else is refused by the broker and never reaches GitHub.
             sent = len(github.api)
             refused = [

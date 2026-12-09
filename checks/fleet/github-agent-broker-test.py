@@ -376,6 +376,10 @@ def main() -> None:
                 (CHUNK_HEAD + b"Transfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n", 400),  # EOF before the blank line
                 (CHUNK_HEAD + b"Transfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\nX: " + b"a" * 9000 + b"\r\n\r\n", 400),  # overlong trailer
                 (CHUNK_HEAD + b"Transfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\nnot a header\r\n\r\n", 400),
+                (CHUNK_HEAD + b"Transfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n: empty name\r\n\r\n", 400),
+                (CHUNK_HEAD + b"Transfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\nBad Name: x\r\n\r\n", 400),
+                (CHUNK_HEAD + b"Transfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\nX: a\x01b\r\n\r\n", 400),
+                (CHUNK_HEAD + b"Transfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n" + b"X: y\r\n" * 65 + b"\r\n", 400),
                 (CHUNK_HEAD + b"Transfer-Encoding: chunked\r\n\r\n9\r\n{}", 400),  # chunk cut short
                 (CHUNK_HEAD + b"Content-Length: -1\r\n\r\n{}", 400),
                 (CHUNK_HEAD + b"Content-Length: 2\r\nContent-Length: 2\r\n\r\n{}", 400),

@@ -483,14 +483,15 @@ class Handler(BaseHTTPRequestHandler):
             if len(chunk) != length or self.rfile.read(2) != b"\r\n":
                 raise Refused(400, "malformed chunked request body (chunk cut short or not followed by CRLF)")
             body += chunk
-        # Trailers, each a header line, up to an actual blank line; not forwarded.
-        for _ in range(64):
+        # Trailers, each a header field (a token name, then a value without controls but HTAB), up to an actual blank
+        # line; not forwarded.
+        for _ in range(65):
             trailer = line(8192)
             if not trailer:
                 return bytes(body)
-            if b":" not in trailer:
+            if not re.fullmatch(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+:[\t\x20-\x7e\x80-\xff]*", trailer):
                 raise Refused(400, "malformed chunked request body (trailer)")
-        raise Refused(400, "too many trailers in a chunked request body")
+        raise Refused(400, "more than 64 trailers in a chunked request body")
 
     def _proxy(self) -> None:
         broker, owner = self.server.broker, self.server.owner

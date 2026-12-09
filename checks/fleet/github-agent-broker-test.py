@@ -161,7 +161,7 @@ def accounting() -> None:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     now = 1_000_000
-    broker = module.Broker({"api": "http://unused", "clientId": "1", "keyFile": "/nonexistent", "owners": {"o": ["r"]}, "floor": {"reserve": 500, "emergency": 100}}, now=lambda: now)
+    broker = module.Broker({"api": "http://unused", "clientId": "1", "keyFile": "/nonexistent", "owners": {"o": ["r"]}, "floor": {"reserve": 500, "emergency": 100}, "graphqlWait": 0.2}, now=lambda: now)
     reset = now + 3600
     broker.observe("o", {"x-ratelimit-resource": "core", "x-ratelimit-remaining": "502", "x-ratelimit-reset": str(reset)})
     # A delayed answer from earlier in the window never raises the count.
@@ -207,6 +207,33 @@ def accounting() -> None:
     except module.Refused:
         pass
     assert broker.admit("o", "write", "graphql") == module.GRAPHQL_RESERVE
+    # Within GRAPHQL_SERIAL_BAND of the floor GraphQL goes one at a time: a second request waits for the first's answer,
+    # or is refused when it does not come in time; further from the floor they run side by side.
+    band = 500 + module.GRAPHQL_SERIAL_BAND
+    broker.graphql_wait = 2
+    broker.observe("o", {"x-ratelimit-resource": "graphql", "x-ratelimit-remaining": "3000", "x-ratelimit-reset": str(reset + 3600)})
+    broker.quota[("o", "graphql")][2] = 0
+    assert [broker.admit("o", "read", "graphql") for _ in range(2)] == [module.GRAPHQL_RESERVE] * 2
+    broker.release("o", "graphql", module.GRAPHQL_RESERVE, True)
+    broker.release("o", "graphql", module.GRAPHQL_RESERVE, True)
+    broker.quota[("o", "graphql")][0] = band + module.GRAPHQL_RESERVE + 5
+    assert broker.admit("o", "read", "graphql") == module.GRAPHQL_RESERVE  # alone: goes
+    started = time.monotonic()
+    try:
+        broker.admit("o", "read", "graphql")
+        raise AssertionError("a second GraphQL request near the floor ran beside the first")
+    except module.Refused as refused:
+        assert refused.status == 429 and "one GraphQL request at a time" in refused.reason, refused.reason
+    assert time.monotonic() - started >= 1.9
+    second: list = []
+    waiter = threading.Thread(target=lambda: second.append(broker.admit("o", "read", "graphql")))
+    waiter.start()
+    time.sleep(0.3)
+    assert not second  # still waiting its turn
+    broker.release("o", "graphql", module.GRAPHQL_RESERVE, True)
+    waiter.join(timeout=5)
+    assert second == [module.GRAPHQL_RESERVE], second
+    broker.release("o", "graphql", module.GRAPHQL_RESERVE, True)
     # The next window replaces the count, keeping what is still in flight.
     broker.observe("o", {"x-ratelimit-resource": "core", "x-ratelimit-remaining": "5000", "x-ratelimit-reset": str(reset + 3600)})
     assert broker.quota[("o", "core")][:2] == [5000, reset + 3600]

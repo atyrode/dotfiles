@@ -20,8 +20,10 @@ For each request the broker:
     GRAPHQL_RESERVE points until its answer says), and keeping the debit of
     a request whose answer carries no count (lost, or headerless): it may
     have spent. The GraphQL floor is best effort: GitHub reports a query's
-    cost only after running it, so each GraphQL request in flight can go
-    past its reservation by what it really costs beyond GRAPHQL_RESERVE;
+    cost only after running it, so a GraphQL request can go past its
+    reservation by what it really costs beyond GRAPHQL_RESERVE; within
+    GRAPHQL_SERIAL_BAND points of the floor GraphQL requests go one at a time,
+    so at most one such query passes it;
   - sends it with the installation's token, minted with the App's JWT for the
     account's allowed repositories only (so GraphQL and search reach no other
     private repository) and kept for its hour (re-minted with ten minutes
@@ -62,8 +64,11 @@ REFRESH_BEFORE = 600
 USER_AGENT = "github-agent-broker"
 PLACEHOLDER = "github-agent-broker"
 # What a GraphQL request is reserved before its answer reports its cost: an estimate (GitHub charges at least one
-# point, the agents' queries rarely more), not a bound; the GraphQL floor is best effort by that margin.
+# point, the agents' queries rarely more), not a bound; the GraphQL floor is best effort by one query's margin.
 GRAPHQL_RESERVE = 10
+# Within this many points of a GraphQL request's floor (holds included), GraphQL requests go one at a time, so the floor
+# is passed by at most one query's cost beyond its reservation; a request waits up to `graphqlWait` seconds for its turn.
+GRAPHQL_SERIAL_BAND = 200
 HOP_BY_HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade"}
 
 # The writes agents make, under /repos/{account}/{repository}/, by method.
@@ -141,6 +146,8 @@ class Broker:
         # (account, resource) -> [remaining GitHub last reported, its reset epoch, spendable by requests in flight].
         self.quota: dict[tuple[str, str], list[int]] = {}
         self.quota_lock = threading.Lock()
+        self.quota_changed = threading.Condition(self.quota_lock)
+        self.graphql_wait = config.get("graphqlWait", 30)
         self.now = now
         self.lock = threading.Lock()
         self.installations: dict[str, int] = {}
@@ -265,6 +272,16 @@ class Broker:
                 if kind == "read":
                     raise Refused(503, "the installation's quota cannot be read, so reads cannot be checked against the floor")
                 return 0
+            if resource == "graphql":
+                # A query's real cost is known only from its answer: near the floor that applies to it, one at a time,
+                # so the floor is passed by at most one query's cost beyond its reservation.
+                floor = self.reserve if kind == "read" else self.emergency if kind == "write" else 0
+                deadline = time.monotonic() + self.graphql_wait
+                while state[2] > 0 and state[0] - state[2] - cost < floor + GRAPHQL_SERIAL_BAND:
+                    left = deadline - time.monotonic()
+                    if left <= 0 or not self.quota_changed.wait(left):
+                        raise Refused(429, f"{state[0] - state[2]} graphql points left this hour, within {GRAPHQL_SERIAL_BAND} of the floor: one GraphQL request at a time, and another is still running", state[1])
+                    state = self.quota[(owner, resource)]
             left = state[0] - state[2] - cost
             if left < self.emergency and kind != "emergency":
                 raise Refused(429, f"{state[0] - state[2]} {resource} requests left this hour; the last {self.emergency} are kept for merge, release and production deploy", state[1])
@@ -283,6 +300,7 @@ class Broker:
                     state[2] = max(0, state[2] - cost)
                     if not counted:
                         state[0] -= cost
+                self.quota_changed.notify_all()
 
     def _rate(self, owner: str, resource: str):
         """Asks GitHub (free of quota) for the installation's remaining calls; None if it cannot be read. Called under quota_lock."""

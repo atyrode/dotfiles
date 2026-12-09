@@ -103,8 +103,6 @@ class AutoscalerTest(unittest.TestCase):
              "event": "pull_request", "status": "in_progress"},
         ]}
         self.assertEqual(eligible_runs(runs, catalog), [4])
-        with self.assertRaises(ValueError):
-            eligible_runs({**runs, "total_count": 5}, catalog)
 
     def test_effective_job_labels_and_incomplete_responses(self):
         jobs = {"total_count": 3, "jobs": [
@@ -303,10 +301,23 @@ class AutoscalerMainTest(unittest.TestCase):
             # One run started and another finished: the count held, but page two repeats the last item of page one.
             {"total_count": 101, "workflow_runs": [{"id": 99}]},
         ):
-            pages = {"runs?x": {"total_count": 101, "workflow_runs": first}, "runs?x&page=2": second}
+            pages = {"runs?per_page=100": {"total_count": 101, "workflow_runs": first}, "runs?per_page=100&page=2": second}
             with self.subTest(second=second), patch.dict(self.main.__globals__, {"api": pages.__getitem__}):
                 with self.assertRaises(ValueError):
-                    api_all("runs?x", "workflow_runs")
+                    api_all("runs?per_page=100", "workflow_runs")
+
+    def test_a_listing_ends_at_its_first_short_page_whatever_total_count_says(self):
+        api_all = self.main.__globals__["api_all"]
+        # 9 December 11:53: GitHub counted 12 queued runs and listed 11; asking page two would only report 13 and nothing.
+        listed = [{"id": i} for i in range(11)]
+        pages = {"runs?status=queued&per_page=100": {"total_count": 12, "workflow_runs": listed}}
+        with patch.dict(self.main.__globals__, {"api": pages.__getitem__}):
+            self.assertEqual(api_all("runs?status=queued&per_page=100", "workflow_runs")["workflow_runs"], listed)
+        full = {f"runs?per_page=1{'' if page == 1 else f'&page={page}'}": {"total_count": 99, "workflow_runs": [{"id": page}]}
+                for page in range(1, 11)}
+        with patch.dict(self.main.__globals__, {"api": full.__getitem__}):
+            with self.assertRaises(ValueError):
+                api_all("runs?per_page=1", "workflow_runs")
 
 
 RESET = 1796764410  # 8 December 2026 21:13:30 UTC

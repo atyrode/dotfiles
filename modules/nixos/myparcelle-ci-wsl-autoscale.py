@@ -141,8 +141,6 @@ def workflow_catalog(checkout):
 
 def eligible_runs(document, catalog):
     runs = document["workflow_runs"]
-    if document["total_count"] != len(runs):
-        raise ValueError("recent workflow inventory exceeds one page")
     ids = [
         run["id"] for run in runs
         if run["status"] in ACTIVE_RUNS
@@ -278,24 +276,31 @@ def outage_detail(reason, until):
 
 
 # Queued and running runs passed one page (100) on 8 December, and the failed read reset the pressure count each time it
-# reached two, so the pool never turned on.
+# reached two, so the pool never turned on. A listing ends at its first short page: GitHub's `total_count` for a status
+# filter counts runs it does not list (9 December 11:53: queued 12 on page one, 13 on page two, 11 runs listed in all),
+# and waiting for it failed every tick that reached two pressure samples, so the pool again never turned on.
 MAX_PAGES = 10
 
 
 def api_all(path, key):
-    """Every page of a listing as one document. Pages that disagree on `total_count` or repeat an item (the listing moved
-    between reads) raise, so a shifted listing never passes as complete."""
+    """Every page of a listing as one document, up to its first short page. Pages that disagree on `total_count` or
+    repeat an item (the listing moved between reads) raise, and so does a listing still full after `MAX_PAGES`, so a
+    shifted or cut listing never passes as complete."""
+    size = int(re.search(r"[?&]per_page=(\d+)", path)[1])
     document = api(path)
     items = list(document[key])
-    page = 1
-    while len(items) < document["total_count"] and page < MAX_PAGES:
-        page += 1
+    last = document[key]
+    for page in range(2, MAX_PAGES + 1):
+        if len(last) < size:
+            break
         more = api(f"{path}&page={page}")
         if more["total_count"] != document["total_count"]:
             raise ValueError("run inventory changed between pages")
-        if not more[key]:
-            break
-        items += more[key]
+        last = more[key]
+        items += last
+    else:
+        if len(last) == size:
+            raise ValueError(f"run inventory exceeds {MAX_PAGES} pages")
     if len({item["id"] for item in items}) != len(items):
         raise ValueError("run inventory changed between pages")
     return {**document, key: items}

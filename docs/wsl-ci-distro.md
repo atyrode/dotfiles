@@ -38,7 +38,9 @@ Hyper-V VM, not this. The probe in the slot script (`/mnt/c`, `/mnt/d`, `/usr/li
 checks of `/mnt/wsl`, `/mnt/wslg`, `/init`, interop env and `AF_VSOCK` exist today; they do **not** prove that executing Windows
 binaries is disabled in today's distro, which is why the live probes below are required before rollout.
 
-## Acceptance: benign live probes (a throwaway workflow on a branch; results in the pull request)
+## Acceptance: benign live probes (results in the pull request)
+
+The **positive** in-job probes run through the review-approved pinned workflow in the restricted organisation runner group (`pc-pool.yml@main`); an unrelated throwaway workflow serves only for the negative probe (it must be refused by the group). Before pull requests are enabled: the group lists the PC's registrations and **no old repository-scoped PC runner remains** (zero), and on the first live caller run the runner-group field of a called workflow's queued job is checked (`0`/`""` expected; null shows as the journal's `runner group not filled` line).
 
 From inside a job **and from its privileged `dind` child**, with positive public controls where noted:
 
@@ -47,7 +49,8 @@ From inside a job **and from its privileged `dind` child**, with positive public
 3. no file under any home but the runner's; no `gh`/SSH/GitHub token readable;
 4. the bridge refuses every command but its fixed verbs (a refusal test);
 5. egress: GitHub and the package registries reachable (positive controls); the home network, the Windows host, the overlay and the metadata addresses refused from the job and from nested `dind` (the nft table is today **denied sets plus a packet cutoff**, not an allow-list; to be stated and shown);
-6. a second job finds nothing the first wrote (workspace and the Bun cache), and **no cache a PR job can write is trusted by a release check** (the warm Bun cache under `_work` and the image stores are separated by job origin).
+6. **packet cutoff and fail-closed on control loss** and on a worker restart (the cutoff holds, the pool stops, nothing runs unattested); privileged nested probes (`dind`) and clean reuse after both;
+7. a second job finds nothing the first wrote (workspace and the Bun cache), and **no cache a PR job can write is trusted by a release check** (the warm Bun cache under `_work` and the image stores are separated by job origin).
 
 ## The operator's steps (to be confirmed against the code when it lands)
 

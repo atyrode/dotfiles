@@ -373,7 +373,9 @@ let
       MemoryMax = "${toString memoryMaxGiB}G";
       MemorySwapMax = 0;
       LimitCORE = 0;
-      CPUQuota = "300%";
+      # Within the pool's shared budget (systemd.slices below).
+      Slice = "${prefix}.slice";
+      CPUQuota = "600%";
       CPUWeight = 25;
       IOWeight = 25;
       TasksMax = 4096;
@@ -1007,6 +1009,20 @@ in
     "f /run/atyrode-wsl-ci-console-apply.lock 0644 root root -"
     "d ${fetchRoot} 0700 ${fetchUser} ${fetchUser} -"
   ];
+  # Every engine (the slots and the template builder) shares one CPU budget:
+  # 10 of the PC's 12 logical CPUs, the two that admission keeps for the
+  # guest (cpu_memory_slots in myparcelle-ci-wsl-control.sh). Inside it a slot
+  # may use up to 6, so a lone job runs about twice as fast as under the
+  # former 3-CPU cap, and three busy slots share 10 instead of 9. The low
+  # weight yields to anything else the guest runs; Windows keeps the threads
+  # the pool leaves idle and the two above its cap.
+  systemd.slices.${prefix} = {
+    description = "WSL CI engines' shared CPU budget";
+    sliceConfig = {
+      CPUQuota = "1000%";
+      CPUWeight = 25;
+    };
+  };
   systemd.services = {
     "${prefix}-store" = {
       description = "Mount control state in the fixed-size WSL CI store";

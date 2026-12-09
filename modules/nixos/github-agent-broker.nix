@@ -65,9 +65,10 @@ in
   options.atyrode.githubAgentBroker = {
     clientId = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
-      # Public: the App's issuer (Client ID of `tyrode-dev-agents`, App ID 6125211), not a secret.
+      # Public: the App ID of `tyrode-dev-agents`, its JWT issuer (its Client ID, Iv23lilxrOGEq9Wrajnv, reads
+      # ambiguously: an `l`, not an `I`, after `Iv23li`), not a secret.
       # Null disables everything; nothing runs until the key is placed either.
-      default = "Iv23liIxrOGEq9Wrajnv";
+      default = "6125211";
       description = "The agents' GitHub App's JWT issuer: its Client ID or App ID.";
     };
     repositories = lib.mkOption {

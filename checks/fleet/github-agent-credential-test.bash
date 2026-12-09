@@ -116,6 +116,37 @@ git remote remove fork
 git remote add upstream https://github.com/Tyrode-Dev/myParcelle.git
 expect "$(resolve pr list)" "$org"
 git remote remove upstream
+# A remote on another host (scp-style, like Clever Cloud's) is not an account.
+git remote add clever git@push-n3-par-clevercloud-customers.services.clever-cloud.com:app_0000.git
+git remote add deploy ssh://git@deploy.example:22/app.git
+# An `@` in another host's path names no GitHub account either.
+git remote add mirror https://deploy.example/a@github.com/stencil-hq/x.git
+git remote add mirror2 ssh://git@deploy.example/user@github.com:stencil-hq/x.git
+# scp without a user, on another host and on GitHub.
+git remote add bare deploy.example:app.git
+expect "$(resolve pr list)" "$org"
+git remote remove clever
+git remote remove deploy
+git remote remove mirror
+git remote remove mirror2
+git remote remove bare
+# Local remotes name no account.
+git remote add local1 file:///stencil-hq/x.git
+git remote add local2 /stencil-hq/x.git
+git remote add local3 ../stencil-hq/x.git
+git remote add local4 ATyrode/dotfiles.git
+git remote add local5 file://github.com/stencil-hq/x.git
+expect "$(resolve pr list)" "$org"
+git remote remove local1
+git remote remove local2
+git remote remove local3
+git remote remove local4
+git remote remove local5
+# GitHub's scp form without a user, as the only remote, names its account.
+mkdir -p "$TMPDIR/scp"
+git -C "$TMPDIR/scp" init -q
+git -C "$TMPDIR/scp" remote add origin github.com:ATyrode/dotfiles.git
+(cd "$TMPDIR/scp" && expect "$(resolve pr list)" "$user")
 
 # An enrolled account whose broker fails, is stopped or has no socket: refused, never the operator's login.
 cd "$TMPDIR/elsewhere"

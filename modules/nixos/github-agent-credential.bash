@@ -34,18 +34,44 @@ is_enrolled() {
   [[ -n $1 && -r $enrolled ]] && @grep@ -qixF -- "$1" "$enrolled"
 }
 # The account of a repository as gh takes it (OWNER/REPO, HOST/OWNER/REPO or a
-# URL); nothing for a host other than github.com.
+# URL, scp-style `user@host:OWNER/REPO` included); nothing for a host other
+# than github.com. A URL or scp form always names its host: `user@host:app.git`
+# (a Clever Cloud remote, say) is another host, never OWNER/REPO.
+# $2 = remote: a git remote, where a bare OWNER/REPO is a filesystem path and
+# file:// is local whatever its authority.
 repo_owner() {
-  local repo=${1#https://}
-  repo=${repo#http://}
-  repo=${repo#ssh://}
-  repo=${repo#git@}
-  repo=${repo/://}
-  if [[ $repo == */*/* ]]; then
-    [[ $(lower "${repo%%/*}") == github.com ]] || return 0
-    repo=${repo#*/}
+  local repo=$1 host='' path bare=''
+  [[ ${2:-} == remote && (${repo,,} == file://* || $repo != *:*) ]] && return 0
+  if [[ $repo == *://* ]]; then
+    # scheme://[user@]host[:port]/path: the authority ends at the first slash.
+    repo=${repo#*://}
+    host=${repo%%/*}
+    path=${repo#"$host"}
+    host=${host##*@}
+    host=${host%%:*}
+  elif [[ $repo =~ ^[^/]+: ]]; then
+    # scp: [user@]host:path, a colon before any slash.
+    host=${repo%%:*}
+    host=${host##*@}
+    path=${repo#*:}
+  else
+    # OWNER/REPO, or HOST/OWNER/REPO; a local path (absolute or relative) is no repository on GitHub.
+    [[ $repo == /* || $repo == .* ]] && return 0
+    path=$repo
+    bare=1
+    if [[ $path == */*/* ]]; then
+      host=${path%%/*}
+      path=${path#*/}
+    fi
   fi
-  [[ $repo == */* ]] && lower "${repo%%/*}"
+  path=${path#/}
+  # Only the bare form may name no host; an empty URL authority (file:///...) is local.
+  if [[ -z $host ]]; then
+    [[ -n $bare ]] || return 0
+  elif [[ $(lower "$host") != github.com ]]; then
+    return 0
+  fi
+  [[ $path == */* ]] && lower "${path%%/*}"
 }
 
 # The account a call is for, as gh resolves its destination: a `gh api` path
@@ -97,7 +123,7 @@ if [[ -z $owner || $owner == '{owner}' || $owner == ':owner' ]]; then
   else
     owners=()
     while read -r _ url _; do
-      url=$(repo_owner "$url")
+      url=$(repo_owner "$url" remote)
       [[ -n $url && " ${owners[*]} " != *" $url "* ]] && owners+=("$url")
     done < <(@git@ remote -v 2>/dev/null)
     if ((${#owners[@]} > 1)); then

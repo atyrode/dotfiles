@@ -69,6 +69,9 @@ PLACEHOLDER = "github-agent-broker"
 # What a GraphQL request is reserved before its answer reports its cost: an estimate (GitHub charges at least one
 # point, the agents' queries rarely more), not a bound; the GraphQL floor is best effort by one query's margin.
 GRAPHQL_RESERVE = 10
+# The largest chunked request body decoded (gh sends piped `--input -` chunked): far above a dispatch or a comment
+# (GitHub caps one at 65,536 characters); a release asset is uploaded with a Content-Length, not held to it.
+CHUNKED_MAX = 8 * 1024 * 1024
 # Within this many points of the reserve floor (holds included), GraphQL requests of every kind go one at a time: a floor
 # is passed by at most one query admitted inside the band (plus any admitted before the count entered it) beyond its
 # reservation. A request waits up to `graphqlWait` seconds for its turn.
@@ -442,13 +445,46 @@ class Handler(BaseHTTPRequestHandler):
             headers["X-RateLimit-Reset"] = str(refused.reset)
         self._send(refused.status, body, headers)
 
+    def _body(self) -> bytes:
+        """The request body: by Content-Length, or decoded from chunked transfer (gh sends piped `--input -` so), at most
+        CHUNKED_MAX bytes. Raises Refused for a malformed or ambiguous framing."""
+        encoding = self.headers.get("Transfer-Encoding", "").strip().lower()
+        if not encoding:
+            return self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if encoding != "chunked":
+            raise Refused(501, f"Transfer-Encoding {encoding} is not supported")
+        if self.headers.get("Content-Length") is not None:
+            raise Refused(400, "a request with both Content-Length and chunked transfer is refused")
+        body = bytearray()
+        while True:
+            line = self.rfile.readline(1026)
+            size = line.split(b";", 1)[0].strip()
+            if not line.endswith(b"\n") or not size or not all(c in b"0123456789abcdefABCDEF" for c in size):
+                raise Refused(400, "malformed chunked request body")
+            length = int(size, 16)
+            if length == 0:
+                break
+            if len(body) + length > CHUNKED_MAX:
+                raise Refused(413, f"chunked request body over {CHUNKED_MAX} bytes")
+            chunk = self.rfile.read(length)
+            if len(chunk) != length or self.rfile.readline(3) not in (b"\r\n", b"\n"):
+                raise Refused(400, "malformed chunked request body")
+            body += chunk
+        # Trailers, up to the blank line; not forwarded.
+        for _ in range(64):
+            line = self.rfile.readline(8194)
+            if line in (b"\r\n", b"\n", b""):
+                return bytes(body)
+        raise Refused(400, "too many trailers in a chunked request body")
+
     def _proxy(self) -> None:
         broker, owner = self.server.broker, self.server.owner
         self.close_connection = True
-        if "chunked" in self.headers.get("Transfer-Encoding", "").lower():
-            self._refuse(Refused(411, "chunked request bodies are not supported; send a Content-Length"))
+        try:
+            body = self._body()
+        except Refused as refused:
+            self._refuse(refused)
             return
-        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         host = (self.headers.get("Host") or "").split(":", 1)[0].lower()
         if host == PLACEHOLDER and self.path == "/health" and self.command == "GET":
             # The resolver's check, answered here: nothing goes to GitHub.

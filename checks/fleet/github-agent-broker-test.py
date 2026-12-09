@@ -147,6 +147,25 @@ def call(sock: str, method: str, path: str, body: bytes = b"", host: str = "api.
     return result
 
 
+def raw(sock: str, request: bytes) -> tuple[int, str]:
+    """A request written byte for byte (chunked framing), its status and body."""
+    connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    connection.connect(sock)
+    connection.sendall(request)
+    data = b""
+    while chunk := connection.recv(65536):
+        data += chunk
+    connection.close()
+    head, _, body = data.partition(b"\r\n\r\n")
+    return int(head.split(b" ", 2)[1]), body.decode(errors="replace")
+
+
+def chunked(path: str, chunks: list[bytes], extra: bytes = b"", host: str = "api.github.com") -> bytes:
+    framed = b"".join(b"%x;ext=1\r\n%s\r\n" % (len(chunk), chunk) for chunk in chunks)
+    return (f"POST {path} HTTP/1.1\r\nHost: {host}\r\nAuthorization: {PLACEHOLDER}\r\nContent-Type: application/json\r\n".encode()
+            + extra + b"Transfer-Encoding: chunked\r\n\r\n" + framed + b"0\r\nX-Trailer: t\r\n\r\n")
+
+
 def graphql(query: str) -> bytes:
     return json.dumps({"query": query}).encode()
 
@@ -335,6 +354,21 @@ def main() -> None:
             assert call(org, "POST", "/repos/tyrode-dev/myparcelle/issues/1/comments", b'{"body":"x"}')[0] == 200
             assert github.api[-1][3] == b'{"body":"x"}'
             assert call(org, "POST", "/graphql", graphql('query { search(query: "mutation { deleteRepository }") { issueCount } }'))[0] == 200
+            # A chunked body (gh's piped `--input -`) is decoded and sent on with its Content-Length, extensions and
+            # trailers dropped; a malformed, ambiguous or oversized one is refused before GitHub.
+            assert raw(org, chunked("/repos/tyrode-dev/myparcelle/issues/1/comments", [b'{"bo', b'dy":"piped"}']))[0] == 200
+            assert github.api[-1][3] == b'{"body":"piped"}', github.api[-1]
+            assert raw(org, chunked("/graphql", [graphql("query { viewer { login } }")]))[0] == 200
+            sent = len(github.api)
+            for request, status in (
+                (chunked("/repos/tyrode-dev/myparcelle/issues/1/comments", [b"{}"], b"Content-Length: 2\r\n"), 400),
+                (b"POST /repos/tyrode-dev/myparcelle/issues/1/comments HTTP/1.1\r\nHost: api.github.com\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n{}\r\n0\r\n\r\n", 400),
+                (b"POST /repos/tyrode-dev/myparcelle/issues/1/comments HTTP/1.1\r\nHost: api.github.com\r\nTransfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n", 501),
+                (b"POST /repos/tyrode-dev/myparcelle/issues/1/comments HTTP/1.1\r\nHost: api.github.com\r\nTransfer-Encoding: chunked\r\n\r\n%x\r\n" % (8 * 1024 * 1024 + 1), 413),
+            ):
+                got, answer = raw(org, request)
+                assert got == status and "refused" in answer, (request[:80], got, answer)
+            assert len(github.api) == sent, github.api[sent:]
             assert call(org, "POST", "/graphql", graphql("mutation($id: ID!) { addComment(input: {subjectId: $id, body: \"x\"}) { clientMutationId } }"))[0] == 200
             assert call(org, "POST", "/repos/tyrode-dev/myparcelle/releases/1/assets?name=a.zip", b"zip", host="uploads.github.com")[0] == 200
 

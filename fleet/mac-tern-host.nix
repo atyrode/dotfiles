@@ -33,7 +33,7 @@ let
     builtins.filter (
       machine:
       machine != "dev-01"
-      # ci-01 is not on the overlay and holds no key pair or suffix.
+      # The CI hosts are not on the overlay and hold no key pair or suffix.
       && builtins.pathExists (../vars/per-machine + "/${machine}/wireguard-network-fleet")
     ) (builtins.attrNames (builtins.readDir ../vars/per-machine))
   );

@@ -1,16 +1,17 @@
 # Operator alerts: a timer, not a service. Every five minutes this machine
 # scans its own health and, when something has failed twice in a row, sends the
 # operator one Discord direct message from the operator's own bot (and one when
-# it recovers). dev-01 and ci-01 run it and each watches the other's sshd, so a
-# dead machine is reported by the survivor. The logic is
+# it recovers). dev-01 and the CI hosts (fleet/ci-hosts.nix) run it: dev-01
+# watches every CI host's sshd and each CI host watches dev-01's, so a dead
+# machine is reported by a survivor. The logic is
 # modules/nixos/operator-alerts.py; docs/hosts.md#operator-alerts says what it
 # checks, how to read the state and what the operator does once.
 #
 # The bot token and the operator's user id are one prompted clan var, placed
 # root-only and handed to the unit as a systemd credential, so neither is ever
-# in the store or an argument. ci-01 runs pull-request code and is otherwise
-# secret-poor; holding this token is a deliberate exception (it can only send
-# direct messages to the operator).
+# in the store or an argument. The CI hosts run pull-request code and are
+# otherwise secret-poor; holding this token is a deliberate exception (it can
+# only send direct messages to the operator).
 {
   config,
   hostId,
@@ -20,8 +21,7 @@
 }:
 let
   hosts = import ../../fleet/hosts.nix;
-  peerId = if hostId == "dev-01" then "ci-01" else "dev-01";
-  peerAddress = import (../../fleet/machines + "/${peerId}/address.nix");
+  peerIds = if hostId == "dev-01" then import ../../fleet/ci-hosts.nix else [ "dev-01" ];
 
   # Fleet's public address is stated once, in the osquery flags.
   fleetHost = lib.head (
@@ -49,7 +49,7 @@ let
       "operator-alerts.service"
     ];
     # The endpoints are probed from dev-01 only: one message per outage, and
-    # ci-01 keeps to its own units and to dev-01.
+    # the CI hosts keep to their own units and to dev-01.
     urls = lib.optionals (hostId == "dev-01") [
       {
         name = "fleet";
@@ -72,13 +72,13 @@ let
         reason = "json";
       }
     ];
-    peers = [
-      {
-        name = peerId;
-        address = "${hosts.${peerId}.hostname}.${peerAddress.domain}";
-        port = 22;
-      }
-    ];
+    peers = map (peerId: {
+      name = peerId;
+      address = "${hosts.${peerId}.hostname}.${
+        (import (../../fleet/machines + "/${peerId}/address.nix")).domain
+      }";
+      port = 22;
+    }) peerIds;
   }
   // lib.optionalAttrs (hostId == "dev-01") {
     wslReceipt = {
@@ -116,7 +116,7 @@ in
     }
   ];
 
-  # Prompted and shared by dev-01 and ci-01 alone (clan derives the audience
+  # Prompted and shared by dev-01 and the CI hosts alone (clan derives the audience
   # from the machines that declare it). Both values arrive at the operator's
   # hidden prompt, are checked by shape without being echoed, and travel only
   # through clan's $prompts files and jq's file inputs, never argv.

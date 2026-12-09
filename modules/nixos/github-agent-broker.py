@@ -447,34 +447,49 @@ class Handler(BaseHTTPRequestHandler):
 
     def _body(self) -> bytes:
         """The request body: by Content-Length, or decoded from chunked transfer (gh sends piped `--input -` so), at most
-        CHUNKED_MAX bytes. Raises Refused for a malformed or ambiguous framing."""
-        encoding = self.headers.get("Transfer-Encoding", "").strip().lower()
-        if not encoding:
-            return self.rfile.read(int(self.headers.get("Content-Length") or 0))
-        if encoding != "chunked":
-            raise Refused(501, f"Transfer-Encoding {encoding} is not supported")
-        if self.headers.get("Content-Length") is not None:
-            raise Refused(400, "a request with both Content-Length and chunked transfer is refused")
+        CHUNKED_MAX bytes. Raises Refused, before anything goes upstream, for any framing that is not exactly that."""
+        encodings = self.headers.get_all("Transfer-Encoding") or []
+        lengths = self.headers.get_all("Content-Length") or []
+        if encodings and lengths:
+            raise Refused(400, "a request with both Content-Length and Transfer-Encoding is refused")
+        if not encodings:
+            if len(lengths) > 1 or (lengths and not re.fullmatch(r"[0-9]{1,15}", lengths[0].strip())):
+                raise Refused(400, "Content-Length must be one decimal number")
+            length = int(lengths[0]) if lengths else 0
+            body = self.rfile.read(length)
+            if len(body) != length:
+                raise Refused(400, "the request body is shorter than its Content-Length")
+            return body
+        if len(encodings) != 1 or encodings[0].strip().lower() != "chunked":
+            raise Refused(501, "only one Transfer-Encoding, chunked, is supported")
+
+        def line(limit: int) -> bytes:
+            read = self.rfile.readline(limit + 1)
+            if len(read) > limit or not read.endswith(b"\r\n"):
+                raise Refused(400, "malformed chunked request body (a line without CRLF, overlong or cut short)")
+            return read[:-2]
+
         body = bytearray()
         while True:
-            line = self.rfile.readline(1026)
-            size = line.split(b";", 1)[0].strip()
-            if not line.endswith(b"\n") or not size or not all(c in b"0123456789abcdefABCDEF" for c in size):
-                raise Refused(400, "malformed chunked request body")
+            size = line(1024).split(b";", 1)[0].strip()
+            if not re.fullmatch(rb"[0-9A-Fa-f]{1,8}", size):
+                raise Refused(400, "malformed chunked request body (chunk size)")
             length = int(size, 16)
             if length == 0:
                 break
             if len(body) + length > CHUNKED_MAX:
                 raise Refused(413, f"chunked request body over {CHUNKED_MAX} bytes")
             chunk = self.rfile.read(length)
-            if len(chunk) != length or self.rfile.readline(3) not in (b"\r\n", b"\n"):
-                raise Refused(400, "malformed chunked request body")
+            if len(chunk) != length or self.rfile.read(2) != b"\r\n":
+                raise Refused(400, "malformed chunked request body (chunk cut short or not followed by CRLF)")
             body += chunk
-        # Trailers, up to the blank line; not forwarded.
+        # Trailers, each a header line, up to an actual blank line; not forwarded.
         for _ in range(64):
-            line = self.rfile.readline(8194)
-            if line in (b"\r\n", b"\n", b""):
+            trailer = line(8192)
+            if not trailer:
                 return bytes(body)
+            if b":" not in trailer:
+                raise Refused(400, "malformed chunked request body (trailer)")
         raise Refused(400, "too many trailers in a chunked request body")
 
     def _proxy(self) -> None:

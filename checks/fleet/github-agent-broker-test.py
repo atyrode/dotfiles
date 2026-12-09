@@ -152,6 +152,7 @@ def raw(sock: str, request: bytes) -> tuple[int, str]:
     connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     connection.connect(sock)
     connection.sendall(request)
+    connection.shutdown(socket.SHUT_WR)  # a cut-short request ends here, as a client that gives up would
     data = b""
     while chunk := connection.recv(65536):
         data += chunk
@@ -164,6 +165,9 @@ def chunked(path: str, chunks: list[bytes], extra: bytes = b"", host: str = "api
     framed = b"".join(b"%x;ext=1\r\n%s\r\n" % (len(chunk), chunk) for chunk in chunks)
     return (f"POST {path} HTTP/1.1\r\nHost: {host}\r\nAuthorization: {PLACEHOLDER}\r\nContent-Type: application/json\r\n".encode()
             + extra + b"Transfer-Encoding: chunked\r\n\r\n" + framed + b"0\r\nX-Trailer: t\r\n\r\n")
+
+
+CHUNK_HEAD = f"POST /repos/tyrode-dev/myparcelle/issues/1/comments HTTP/1.1\r\nHost: api.github.com\r\nAuthorization: {PLACEHOLDER}\r\n".encode()
 
 
 def graphql(query: str) -> bytes:
@@ -365,6 +369,17 @@ def main() -> None:
                 (b"POST /repos/tyrode-dev/myparcelle/issues/1/comments HTTP/1.1\r\nHost: api.github.com\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n{}\r\n0\r\n\r\n", 400),
                 (b"POST /repos/tyrode-dev/myparcelle/issues/1/comments HTTP/1.1\r\nHost: api.github.com\r\nTransfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n", 501),
                 (b"POST /repos/tyrode-dev/myparcelle/issues/1/comments HTTP/1.1\r\nHost: api.github.com\r\nTransfer-Encoding: chunked\r\n\r\n%x\r\n" % (8 * 1024 * 1024 + 1), 413),
+                (CHUNK_HEAD + b"Transfer-Encoding: chunked\r\nTransfer-Encoding: identity\r\n\r\n2\r\n{}\r\n0\r\n\r\n", 501),  # duplicate TE
+                (CHUNK_HEAD + b"Transfer-Encoding: gzip\r\nContent-Length: 2\r\n\r\n{}", 400),  # CL with any TE
+                (CHUNK_HEAD + b"Transfer-Encoding: chunked\r\n\r\n2\n{}\r\n0\r\n\r\n", 400),  # LF size line
+                (CHUNK_HEAD + b"Transfer-Encoding: chunked\r\n\r\n2\r\n{}\n0\r\n\r\n", 400),  # LF after data
+                (CHUNK_HEAD + b"Transfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n", 400),  # EOF before the blank line
+                (CHUNK_HEAD + b"Transfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\nX: " + b"a" * 9000 + b"\r\n\r\n", 400),  # overlong trailer
+                (CHUNK_HEAD + b"Transfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\nnot a header\r\n\r\n", 400),
+                (CHUNK_HEAD + b"Transfer-Encoding: chunked\r\n\r\n9\r\n{}", 400),  # chunk cut short
+                (CHUNK_HEAD + b"Content-Length: -1\r\n\r\n{}", 400),
+                (CHUNK_HEAD + b"Content-Length: 2\r\nContent-Length: 2\r\n\r\n{}", 400),
+                (CHUNK_HEAD + b"Content-Length: 9\r\n\r\n{}", 400),  # body shorter than its length
             ):
                 got, answer = raw(org, request)
                 assert got == status and "refused" in answer, (request[:80], got, answer)

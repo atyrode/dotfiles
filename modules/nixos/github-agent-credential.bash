@@ -37,8 +37,11 @@ is_enrolled() {
 # URL, scp-style `user@host:OWNER/REPO` included); nothing for a host other
 # than github.com. A URL or scp form always names its host: `user@host:app.git`
 # (a Clever Cloud remote, say) is another host, never OWNER/REPO.
+# $2 = remote: a git remote, where a bare OWNER/REPO is a filesystem path and
+# file:// is local whatever its authority.
 repo_owner() {
   local repo=$1 host='' path bare=''
+  [[ ${2:-} == remote && (${repo,,} == file://* || $repo != *:*) ]] && return 0
   if [[ $repo == *://* ]]; then
     # scheme://[user@]host[:port]/path: the authority ends at the first slash.
     repo=${repo#*://}
@@ -120,7 +123,7 @@ if [[ -z $owner || $owner == '{owner}' || $owner == ':owner' ]]; then
   else
     owners=()
     while read -r _ url _; do
-      url=$(repo_owner "$url")
+      url=$(repo_owner "$url" remote)
       [[ -n $url && " ${owners[*]} " != *" $url "* ]] && owners+=("$url")
     done < <(@git@ remote -v 2>/dev/null)
     if ((${#owners[@]} > 1)); then

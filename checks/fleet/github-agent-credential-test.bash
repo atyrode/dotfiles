@@ -134,10 +134,14 @@ git remote remove bare
 git remote add local1 file:///stencil-hq/x.git
 git remote add local2 /stencil-hq/x.git
 git remote add local3 ../stencil-hq/x.git
+git remote add local4 ATyrode/dotfiles.git
+git remote add local5 file://github.com/stencil-hq/x.git
 expect "$(resolve pr list)" "$org"
 git remote remove local1
 git remote remove local2
 git remote remove local3
+git remote remove local4
+git remote remove local5
 # GitHub's scp form without a user, as the only remote, names its account.
 mkdir -p "$TMPDIR/scp"
 git -C "$TMPDIR/scp" init -q

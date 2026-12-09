@@ -5,40 +5,47 @@
 # entry, closed by a bare "}") among its first lines, before any step of the
 # job runs. Only that first record counts: a step can write to the container's
 # output later, never before. The header must come within the Worker's first
-# 100 lines and the message must close within 100000 lines; otherwise, or if
-# the runner ends without a job, nothing is printed and the default weight
-# stays. Prints `<weight> <class>`.
+# 100 lines and 60 seconds, and the message must close within 60 seconds of
+# the Worker's start and 8 MiB; at most 16 MiB of log is read in all. Past any
+# bound, or if the runner ends without a job, nothing is printed and the
+# default weight stays. Prints `<weight> <class>`.
 #
 #   full-check  200  the release's full check, exactly: check.yml dispatched on
 #                    release-check/<its own commit> or hotfix/<version>, with no
-#                    targeted, daily, burn-in or on-request input
+#                    targeted (ui_compat_*), daily, burn-in or on-request input
 #   advisory     25  visual compare, review-remote captures and stories, post-merge
 #                    advisory, check.yml's nightly (schedule) and daily runs,
 #                    on-request dispatches (an `on_request_slot` input)
 #   ordinary    100  everything else: pull-request checks, snapshot, release jobs
 #   unread      100  a message that is not JSON
 #
-# A weight is a share under contention, never a cap: a wrong class costs speed,
-# not correctness.
+# A scheduling hint, never release authority: the ref's shape and commit are
+# what the dispatch says, not proof of protected ancestry. A weight is a share
+# under contention, never a cap: a wrong class costs speed, not correctness.
 set -euo pipefail
 
-message=$(awk '
+message=$(head -c 16777216 | gawk '
   !/^\[WORKER / { next }
+  !started { started = systime() }
+  systime() - started > 60 { if (on) print "unclosed"; exit }
   !on && /^\[WORKER [^]]* INFO Worker\] Job message:$/ { on = 1; next }
   !on { if (++worker >= 100) exit; next }
   /^\[WORKER [^]]* INFO Worker\] / {
     sub(/^\[WORKER [^]]* INFO Worker\] /, "")
-    if (++lines > 100000) { print "unclosed"; exit }
+    bytes += length($0) + 1
+    if (bytes > 8388608) { print "unclosed"; exit }
     print
     if ($0 == "}") exit
   }
-')
+') || true # the reader stops early on purpose: `head` may die of SIGPIPE
 [[ -n $message ]] || exit 0
 
 jq -r '
   # contextData: a dictionary is {"t": 2, "d": [{"k": key, "v": value}]}.
   def context: if type == "object" and .t == 2 then (.d // [] | map({(.k): (.v | context)}) | add // {}) else . end;
-  def set: (. // "" | tostring) as $value | $value != "" and $value != "false";
+  # check.yml: a string input counts when non-empty, a boolean one when true.
+  def given: (. // "" | tostring) != "";
+  def yes: (. // false | tostring) == "true";
   (.contextData.github | context) as $github
   | ($github.ref // "") as $ref
   | ($github.event_name // "") as $event
@@ -47,12 +54,13 @@ jq -r '
   | if $workflow == "check.yml" and $event == "workflow_dispatch"
       and ($ref == "refs/heads/release-check/\($github.sha // "")" or ($ref | test("^refs/heads/hotfix/[^/]+$")))
       and ($ref | test("^refs/heads/(release-check/[0-9a-f]{40}|hotfix/[^/]+)$"))
-      and ([$inputs | to_entries[] | select((.key | test("^ui_compat_|^on_request_slot$|^daily$|^burn_in$")) and (.value | set))] | length) == 0
+      and ([$inputs | to_entries[] | select(.key | test("^ui_compat_|^on_request_slot$")) | .value | select(given)] | length) == 0
+      and ($inputs.daily | yes | not) and ($inputs.burn_in | yes | not)
     then "200 full-check"
     elif ($workflow | IN("visual-compare.yml", "review-remote.yml", "post-merge-advisory.yml"))
       or ($workflow == "check.yml" and $event == "schedule")
-      or ($inputs.daily | set)
-      or ($inputs.on_request_slot | set)
+      or ($inputs.daily | yes)
+      or ($inputs.on_request_slot | given)
     then "25 advisory"
     else "100 ordinary"
     end

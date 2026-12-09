@@ -60,6 +60,8 @@ expect '100 ordinary' 'release-check ref that is not a commit' < <(log refs/head
 expect '100 ordinary' 'targeted dispatch on a release-check ref' < <(log "$release" workflow_dispatch check.yml \
   '{"ui_compat_spec": "tests/browser/a.spec.ts"}')
 expect '100 ordinary' 'burn-in dispatch on a release-check ref' < <(log "$release" workflow_dispatch check.yml '{"burn_in": "true"}')
+expect '100 ordinary' 'compatibility dispatch on a release-check ref, input "false"' < <(log "$release" workflow_dispatch check.yml \
+  '{"ui_compat_grep": "false"}')
 expect '25 advisory' 'on-request dispatch on a release-check ref' < <(log "$release" workflow_dispatch check.yml '{"on_request_slot": "1"}')
 expect '25 advisory' 'daily dispatch on a hotfix ref' < <(log refs/heads/hotfix/2026.12.1 workflow_dispatch check.yml '{"daily": true}')
 
@@ -91,6 +93,11 @@ expect '100 unread' 'unreadable message' < <(printf '%s\n' '[WORKER 2026-12-09 2
   '[WORKER 2026-12-09 22:35:20Z INFO Worker]  {"fileTable": [' '[WORKER 2026-12-09 22:35:20Z INFO Worker] }')
 expect '100 unread' 'message that never closes' < <(printf '%s\n' '[WORKER 2026-12-09 22:35:20Z INFO Worker] Job message:' \
   '[WORKER 2026-12-09 22:35:20Z INFO Worker]  {')
+expect '100 unread' 'message over 8 MiB' < <(
+  printf '%s\n' '[WORKER 2026-12-09 22:35:20Z INFO Worker] Job message:' '[WORKER 2026-12-09 22:35:20Z INFO Worker]  {'
+  head -c 9000000 /dev/zero | tr '\0' x | fold -w 1000 | sed 's/^/[WORKER 2026-12-09 22:35:20Z INFO Worker]   /'
+  echo '[WORKER 2026-12-09 22:35:20Z INFO Worker] }'
+)
 
 ((failures == 0)) || exit 1
 echo 'PASS: CI job weight classes'

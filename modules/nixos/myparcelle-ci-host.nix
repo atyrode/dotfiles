@@ -249,6 +249,7 @@ let
   jobWeight = pkgs.writeShellApplication {
     name = "myparcelle-ci-job-weight";
     runtimeInputs = [
+      pkgs.coreutils
       pkgs.gawk
       pkgs.jq
     ];

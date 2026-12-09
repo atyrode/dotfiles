@@ -101,7 +101,7 @@ class AutoscalerTest(unittest.TestCase):
         host = {"runs-on": ["self-hosted", "ci-01-host"], "permissions": {"issues": "write"}}
         mixed = {"on": ["pull_request", "merge_group", "workflow_dispatch", "schedule", "pull_request_target", "push"],
                  "jobs": {"typecheck": shared, "report": host}}
-        self.assertEqual(eligible_events(mixed), {"workflow_dispatch", "push"})
+        self.assertEqual(eligible_events(mixed), {"workflow_dispatch", "push", "pull_request"})
         self.assertEqual(eligible_events({
             "on": "workflow_dispatch", "jobs": {"capture": shared},
         }), {"workflow_dispatch"})
@@ -162,6 +162,36 @@ class AutoscalerTest(unittest.TestCase):
 
         self.assertEqual(idle_for_a_while(), "off")
         self.assertIsNone(idle_for_a_while(release_active=True))
+
+    def test_a_same_repository_pull_request_run_of_an_eligible_workflow_wakes_the_pc_a_fork_s_never(self):
+        check = ".github/workflows/check.yml"
+        safe = "on: [workflow_dispatch, pull_request]\npermissions: {contents: read}\njobs:\n  a:\n    runs-on: [self-hosted, ci-shared]\n"
+        privileged = "on: [pull_request]\npermissions: {contents: write}\njobs:\n  a:\n    runs-on: [self-hosted, ci-shared]\n"
+        files = {"b" * 40: safe, "c" * 40: privileged}
+        asked = []
+
+        def api(path, base):
+            asked.append(path)
+            commit = path.rsplit("ref=", 1)[-1]
+            return {"type": "file", "encoding": "base64", "content": base64.b64encode(files[commit].encode()).decode()}
+
+        def pull(number, head, **fields):
+            return {"id": number, "path": check, "status": "queued", "event": "pull_request", "head_sha": head, "head_branch": "feature",
+                    "head_repository": {"full_name": "tyrode-dev/myParcelle"}, **fields}
+
+        runs = {"workflow_runs": [
+            pull(1, "b" * 40),
+            # A fork's run, and one whose own copy of the workflow is privileged.
+            pull(2, "b" * 40, head_repository={"full_name": "someone/myParcelle"}),
+            pull(3, "c" * 40),
+        ]}
+        with patch.dict(module["trusted"].__globals__, {"api": api}):
+            self.assertEqual(eligible_runs(runs, {check: {"pull_request", "workflow_dispatch"}}, module["trusted"]), [1])
+            # Main's current copy no longer offers the event, or does not exist: no wake, whatever the branch's copy says.
+            self.assertEqual(eligible_runs(runs, {check: {"workflow_dispatch"}}, module["trusted"]), [])
+            self.assertEqual(eligible_runs(runs, {}, module["trusted"]), [])
+        # A pull request's commit is never compared with main (it is not on it): only its own workflow copy is read.
+        self.assertTrue(all(path.startswith("contents/") for path in asked))
 
     def test_a_release_check_holds_the_pc_on_only_while_it_is_younger_than_three_hours(self):
         release_check_runs = module["release_check_runs"]

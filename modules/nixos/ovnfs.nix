@@ -30,7 +30,14 @@ in
       "suid-sgid-wrappers.service"
       "home-manager-${utils.escapeSystemdPath host.username}.service"
     ];
-    unitConfig.RequiresMountsFor = host.homeDirectory;
+    unitConfig = {
+      RequiresMountsFor = host.homeDirectory;
+      # A daemon that cannot mount (no helper, busy mountpoint) would loop on
+      # its 30 s state load; ten tries in ten minutes stop the loop and leave
+      # the unit failed, which the dev-01 watcher reports.
+      StartLimitIntervalSec = 600;
+      StartLimitBurst = 10;
+    };
 
     environment.HOME = host.homeDirectory;
     path = [
@@ -47,8 +54,16 @@ in
       Type = "exec";
       User = host.username;
       ExecStart = "${ovnfs} serve --idle-exit 0";
-      Restart = "on-failure";
+      # Always, not on-failure: the daemon traps SIGTERM (earlyoom's first
+      # signal, 9 Dec 2026), unmounts and exits 0, which systemd counts as
+      # success, so on-failure left every agent without checkouts until a
+      # human noticed. `systemctl stop` still stops it.
+      Restart = "always";
       RestartSec = "5s";
+      # Every agent's workspace is a view this process serves. Keep it behind
+      # any worker for the kernel's own OOM killer; earlyoom ignores it by name
+      # (modules/shared/earlyoom-policy.nix).
+      OOMScoreAdjust = -500;
 
       # Start the graceful unmount and allow it to exit. If the mount was
       # busy, systemd's normal SIGTERM after ExecStop triggers ovnfs's next

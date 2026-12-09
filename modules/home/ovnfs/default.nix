@@ -4,7 +4,9 @@ let
   skill = ./skill;
 in
 {
-  home.packages = [ pkgs.ovnfs ];
+  # The client that refuses to start a private daemon where the system
+  # service owns it (pkgs/ovnfs-guard); the service itself runs pkgs.ovnfs.
+  home.packages = [ pkgs.ovnfs-guard ];
 
   home.file = {
     ".o2/ovnfs.yml".text = ''

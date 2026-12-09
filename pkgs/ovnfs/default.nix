@@ -25,8 +25,12 @@ buildGoModule (finalAttrs: {
 
   # Unlike `go install …@vX.Y.Z`, building the archive stamps (devel) into
   # Go's build info. Supply the pin for display, not for the self-updater.
+  # OVNFS_NO_AUTOSTART=1 makes every client verb fail on a daemon that does not
+  # answer instead of spawning a private `ovnfs serve` (pkgs/ovnfs-guard sets it
+  # on hosts where a system unit owns the daemon).
   postPatch = ''
     substituteInPlace main.go \
+      --replace-fail 'c := &cli{autostart: true}' 'c := &cli{autostart: os.Getenv("OVNFS_NO_AUTOSTART") == ""}' \
       --replace-fail 'Version: "(devel)"' 'Version: "v${finalAttrs.version}"' \
       --replace-fail 'bi.Main.Version != ""' 'bi.Main.Version != "" && bi.Main.Version != "(devel)"'
   '';

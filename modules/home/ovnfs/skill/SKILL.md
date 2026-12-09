@@ -71,6 +71,14 @@ git push -u origin fix-auth         # publish the branch for review
   launched daemon, the log is `serve.log` in the state directory. `ovnfs stats`
   totals what it spent the last hour on (`--since 10m`, `--since 2d`): CPU,
   background jobs, file calls per checkout.
+- On dev-01 and WSL the installed `ovnfs` waits for a daemon that is still
+  loading and otherwise exits 69 with `ovnfs.service is <state>`: the managed
+  daemon is down. Do not run `ovnfs serve` or `start`, and do not retry in a
+  loop; tell the operator and keep working outside ovnfs meanwhile.
+- The daemon keeps every open checkout's tree in memory (about 20 MB each),
+  so a checkout you no longer need is a cost to every agent. When your branch
+  is pushed and nothing in the checkout is still needed, `ovnfs rm` it. Never
+  `rm` or `prune` one you did not open; the operator prunes idle ones.
 
 ## Choosing what the checkout starts from
 

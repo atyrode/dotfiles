@@ -69,10 +69,33 @@ agent shells.
 Use `ovnfs status` to check availability without starting a daemon and
 `systemctl status ovnfs.service` to diagnose the system unit. Use the unit,
 not `ovnfs start` or `ovnfs restart`, to manage it on these hosts. ovnfs
-v0.13.1 has no setting to disable client autostart. If the unit is down or
-restarting, a client in an older shell can fail to mount; a shell with the
-`ovnfs` group can instead start an unmanaged daemon that takes the socket.
-Let any hand-started daemon on the default paths exit before first activation.
+v0.13.1 has no setting to disable client autostart, so the package patches in `OVNFS_NO_AUTOSTART=1` and the `ovnfs` that Home
+Manager installs is a wrapper (`pkgs/ovnfs-guard`) that, where the unit file
+exists, waits up to three minutes for a unit that is still loading its state
+(about half a minute for 200 checkouts) and otherwise exits 69 naming the
+unit's state, instead of starting a private daemon (it also sets `OVNFS_NO_AUTOSTART=1`, so a daemon that exits after its probe is not replaced by a private one); it refuses `serve`,
+`start` and `restart`. An explicit `OVNFS_STATE`/`OVNFS_MOUNT` (or `--state`,
+`--mount`) is a deliberate private daemon and passes through. Only a binary
+called by store path, or a shell that has not yet picked up the wrapper, can
+still start one; let any hand-started daemon on the default paths exit before
+first activation.
+
+The unit restarts always, not only on failure: earlyoom's SIGTERM makes the
+daemon unmount and exit 0, which `Restart=on-failure` treated as success
+(9 Dec 2026, dev-01: no agent had checkouts until someone noticed). Ten
+starts in ten minutes stop the loop. earlyoom never chooses `ovnfs`
+(`modules/shared/earlyoom-policy.nix`), and the unit has `OOMScoreAdjust=-500`.
+The dev-01 watcher (`scripts/watcher.ts` in myParcelle) alerts when the unit is
+not active or the mount is gone.
+
+The daemon holds each open checkout's tree in memory (about 20 MB per checkout
+of myParcelle at load, 4 GB live heap for 197 checkouts, more as agents work:
+15 GB resident before the 9 Dec 2026 stop). `--memory` bounds only the small
+written files, not that. The bound is the number of checkouts: remove yours
+once its branch is pushed (`ovnfs rm` refuses unpublished commits). The
+operator prunes the rest with `ovnfs ls --idle 12h --no-diff` and
+`ovnfs prune --idle 7d --dry-run` after checking that nothing listed holds
+unpushed work; agents never run `prune`.
 
 If the unit reports that the socket is already listening:
 

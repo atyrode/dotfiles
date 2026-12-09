@@ -80,7 +80,7 @@ repo_owner() {
 # repository context). Another host has none; remotes of several accounts, one of them
 # enrolled, are ambiguous and refused.
 owner=''
-command='' endpoint='' hostname=${GH_HOST:-github.com} repo=${GH_REPO:-} expect=''
+command='' endpoint='' selected='' positional=0 hostname=${GH_HOST:-github.com} repo=${GH_REPO:-} expect=''
 for arg in "$@"; do
   if [[ -n $expect ]]; then
     case $expect in repo) repo=$arg ;; hostname) hostname=$arg ;; esac
@@ -97,17 +97,29 @@ for arg in "$@"; do
     --cache | --field | --header | --input | --jq | --method | --preview | --raw-field | --template | -[FHqXpft])
       [[ $command == api ]] && expect=skip
       ;;
+    # pr/issue/run/release options with a value: the value is no selector.
+    --body | --body-file | --title | --base | --head | --label | --assignee | --milestone | --reviewer | --project | --json | --template | --subject | --notes | --notes-file | -[btFBlamrpqTn])
+      [[ $command != api ]] && expect=skip
+      ;;
     -*) ;;
     *)
       if [[ -z $command ]]; then
         command=$arg
       elif [[ $command == api && -z $endpoint ]]; then
         endpoint=${arg#/}
+      elif [[ $command != api ]] && ((++positional == 2)) && [[ $arg =~ ^https?://[Gg][Ii][Tt][Hh][Uu][Bb]\.[Cc][Oo][Mm]/[^/]+/[^/]+/(pull|issues|actions/runs|releases)(/|$) ]]; then
+        # gh takes a pull request, issue, run or release URL as the selector, and its repository over --repo.
+        selected=$arg
       fi
       ;;
   esac
 done
 [[ $(lower "$hostname") == github.com ]] || exit 1
+if [[ -n $selected ]]; then
+  repo=${selected#*://}
+  repo=${repo#*/}
+  repo=${repo%%/*}/$(cut -d/ -f2 <<<"$repo")
+fi
 endpoint=${endpoint#https://api.github.com/}
 case $(lower "$endpoint") in
   repos/*/* | orgs/*/* | orgs/*)

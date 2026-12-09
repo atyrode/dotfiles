@@ -91,6 +91,13 @@ let
         "--status"
       ];
     };
+    # The autoscaler's record of PC CI work waiting with no PC runner online, and the journal line that counts outages.
+    wslPending = rec {
+      user = hosts.${hostId}.username;
+      file = "${config.users.users.${user}.home}/.local/state/myparcelle-wsl-autoscale/pending.json";
+      unit = "myparcelle-wsl-autoscale.service";
+      line = "PC wait outage";
+    };
   };
 
   script = pkgs.writeTextFile {

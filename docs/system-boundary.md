@@ -234,17 +234,34 @@ not **Allow access**, then run an elevated `atyrode apply wsl`: it removes the
 rules the prompt created and restores the managed ones.
 
 The dev-01 `myparcelle-wsl-autoscale.timer` checks about every two minutes.
-A TCP connection failure during the status probe logs a wait. Other status
-probe failures report an error; neither requests a toggle. If SSH loses the
-reply after a toggle is sent, the outcome is unknown: check `ci-burst status`
-before retrying.
-After three consecutive observations of all four dedicated shared runners
-busy, a fresh eligible queued job can start the attested PC pool. Eligible workflow
-paths and events come from `origin/main` in the canonical myParcelle checkout.
-When saturated, the controller rotates through recent active eligible runs,
-checking one run's actual job labels for a queued job this PC can take.
-After twenty observed idle minutes the controller can stop the pool.
-Toggle attempts are spaced by at least 15 minutes. If GitHub, the checkout,
+A TCP connection failure during the status probe (Windows asleep, WSL stopped)
+still reads GitHub but requests no toggle. Other status probe failures report
+an error. If SSH loses the reply after a toggle is sent, the outcome is unknown:
+check `ci-burst status` before retrying.
+Wake-on-pending: unless every PC slot is online and idle, each tick looks
+through recent active eligible runs for a queued job this PC can take (labels
+within `self-hosted, linux, x64, ci-shared, ci-compare`). The same finding on
+two ticks in a row starts the attested PC pool: ci-01 has left the job
+waiting, whether or not all its slots are busy. A start that brought no
+slot up is retried after four minutes. Only protected refs wake the PC: a
+push to `main`, or a dispatch on `release-check/<sha>` naming its own commit,
+of the repository itself (never a fork). The workflow must, on `origin/main`
+in the canonical myParcelle checkout, have a job the PC can take and no write
+permission, secret or environment on any job that may land on a shared
+runner. A run executes its own commit's workflow, scripts and local actions,
+and only `main` has a ruleset, so a branch name proves nothing. GitHub must
+therefore place the run's commit on `main` (a comparison with `main` reads
+`ahead` or `identical`), and the workflow file at that commit must be the very
+blob of `origin/main`. Pull requests, on-request dispatches and every other branch never
+wake it; anything the controller cannot verify does not wake it either.
+After twenty observed idle minutes the controller stops the pool, at least
+15 minutes after the previous toggle.
+When such a job has waited five minutes with no PC runner online (the PC
+unreachable, a start that failed, a lost registration), the controller logs
+one `PC wait outage: …` line and keeps `pending.json` in its state
+directory until the work is taken. operator-alerts turns it into one direct
+message per outage ([operator alerts](hosts.md#operator-alerts)). An
+operator hold is not an outage. If GitHub, the checkout,
 or WSL status cannot be read, it does not request a toggle. An exhausted API
 quota, throttling, a GitHub server error or a network failure logs
 `decision=wait; github unavailable (…)` and leaves the unit healthy; the
@@ -252,8 +269,8 @@ controller skips GitHub until the announced reset. The unit fails only when
 GitHub stays unavailable for 30 minutes, or at once for a refused token,
 a lost permission or an unreadable answer. Read decisions
 on dev-01 with `journalctl --user -u myparcelle-wsl-autoscale.service`; an
-observation uses at most four GitHub REST calls (normally one), and an
-unchanged answer is a conditional read GitHub does not count against the quota.
+observation uses at most eight GitHub REST calls on the operator's quota, and
+an unchanged answer is a conditional read GitHub does not count against it.
 
 The dev-01 service is status-only until the operator's WSL attestation passes.
 On dev-01, after receiving that receipt, create `armed` with mode `0600`

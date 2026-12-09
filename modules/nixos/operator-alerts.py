@@ -210,7 +210,55 @@ def check_wsl_receipt(cfg):
     return {}, []
 
 
-COLLECTORS = (check_system_units, check_user_units, check_http, check_peers, check_wsl_receipt)
+WSL_PENDING_KEY = "wsl-pending"
+WSL_PENDING_WEEK = "wsl-pending-week"
+# The autoscaler rewrites its record every two minutes: an older one means it stopped ticking, which its unit reports.
+WSL_PENDING_STALE = 10 * 60
+# More outages than two a day over seven days go into one Monday line instead of one message each.
+WSL_PENDING_PER_WEEK = 14
+WSL_PENDING_ACTIONS = {
+    "unreachable": "dev-01 cannot reach WSL: the PC is off or asleep, or WSL stopped. Wake the PC and open the "
+                   "atyrode-nixos terminal; the pool then starts by itself.",
+    "start": "WSL answers, but no PC runner came online. At the WSL console, run `ci-burst status` and follow its line.",
+}
+
+
+def wsl_outages_this_week(probe):
+    """`PC wait outage` lines the autoscaler logged in the last seven days, or None when the journal cannot say."""
+    try:
+        uid = pwd.getpwnam(probe["user"]).pw_uid
+        result = subprocess.run(
+            ["journalctl", f"_UID={uid}", f"_SYSTEMD_USER_UNIT={probe['unit']}", "--since=-7d",
+             f"--grep=^{probe['line']}", "--output=cat", "--no-pager", "--quiet"],
+            capture_output=True, text=True, timeout=25,
+        )
+    except (KeyError, OSError, UnicodeError, subprocess.SubprocessError):
+        return None
+    if result.returncode not in (0, 1):  # 1: no line matched.
+        return None
+    return sum(1 for line in result.stdout.splitlines() if line.strip())
+
+
+def check_wsl_pending(cfg):
+    """Work the PC can take that has waited five minutes with no PC runner online, from the autoscaler's record."""
+    probe = cfg.get("wslPending")
+    if probe is None:
+        return {}, []
+    results = {WSL_PENDING_WEEK: wsl_outages_this_week(probe)}
+    try:
+        with open(probe["file"]) as handle:
+            record = json.load(handle)
+        updated, action = float(record["updated"]), WSL_PENDING_ACTIONS[record["cause"]]
+    except FileNotFoundError:
+        return {**results, WSL_PENDING_KEY: None}, []
+    except (OSError, KeyError, TypeError, ValueError):
+        return results, []
+    if time.time() - updated > WSL_PENDING_STALE:
+        return results, []
+    return {**results, WSL_PENDING_KEY: action}, []
+
+
+COLLECTORS = (check_system_units, check_user_units, check_http, check_peers, check_wsl_receipt, check_wsl_pending)
 
 
 def collect(cfg):
@@ -281,6 +329,8 @@ def describe(key, detail):
             None,
             "ci-burst status",  # At the local WSL console; the failure block explains recovery.
         )
+    if key == WSL_PENDING_KEY:
+        return ("WSL CI wake", f"PC CI work has waited 5 min with no PC runner online. {detail}", None, None)
     return (key, f"{key}: {detail}", None, None)
 
 
@@ -337,7 +387,10 @@ def advance(state, results, owned, now, cfg):
             entry["fails"] = 0
             continue
         if detail is None:
-            if entry["alerting"]:
+            if entry["alerting"] and key == WSL_PENDING_KEY:
+                # One message per outage: its end is not announced.
+                entry["alerting"] = False
+            elif entry["alerting"]:
                 shown = entry.get("detail", "")
                 changes.append((block(cfg["host"], key, shown, now - entry["since"], recovered=True), entry, False))
             entry["fails"] = 0
@@ -352,9 +405,11 @@ def advance(state, results, owned, now, cfg):
         entry["repeats"] = entry.get("repeats", 0) + 1 if detail == entry.get("detail") else 1
         entry["detail"] = detail
         elapsed = now - entry["since"]
-        if entry["fails"] >= cfg["failuresBeforeAlert"] and not entry["alerting"]:
+        # The autoscaler has already waited five minutes before it reports a PC wait.
+        threshold = 1 if key == WSL_PENDING_KEY else cfg["failuresBeforeAlert"]
+        if entry["fails"] >= threshold and not entry["alerting"]:
             changes.append((block(cfg["host"], key, detail, elapsed), entry, True))
-        elif not entry["alerting"] or key == WSL_RECEIPT_KEY:
+        elif not entry["alerting"] or key in (WSL_RECEIPT_KEY, WSL_PENDING_KEY):
             continue
         elif detail != entry["shown"] and entry["repeats"] >= cfg["failuresBeforeAlert"]:
             changes.append((block(cfg["host"], key, detail, elapsed, reminder=True, previous=entry["shown"]), entry, True))
@@ -418,7 +473,19 @@ def run(cfg, state, sender, collector=collect, now=None):
     """Advance `state` by one scan. `sender(text)` raises when undelivered."""
     now = time.time() if now is None else now
     results, owned = collector(cfg)
+    week = results.pop(WSL_PENDING_WEEK, None)
+    frequent = week is not None and week > WSL_PENDING_PER_WEEK
+    if frequent and WSL_PENDING_KEY in results:
+        results[WSL_PENDING_KEY] = None
     changes = advance(state, results, owned, now, cfg)
+    stamp = time.strftime("%G-W%V", time.gmtime(now))
+    if frequent and time.gmtime(now).tm_wday == 0 and state.get("wslWeekly") != stamp:
+        line = (
+            f"\U0001f7e1 **{cfg['host']}** \u00b7 WSL CI wake: {week} outages in the last 7 days, more than two a day, "
+            "so they come in this Monday line instead of one message each. Causes: "
+            f"`journalctl --user -u {cfg['wslPending']['unit']} --grep '{cfg['wslPending']['line']}'`"
+        )
+        changes.append((line, {"weekly": stamp}, None))
     status = 0
     if changes:
         sent = [t for t in state.get("sent", []) if now - t < 3600]
@@ -444,6 +511,9 @@ def run(cfg, state, sender, collector=collect, now=None):
             else:
                 sent.append(now)
                 for _, entry, alerting in taken:
+                    if alerting is None:
+                        state["wslWeekly"] = entry["weekly"]
+                        continue
                     entry["alerting"] = alerting
                     entry["notified"] = now
                     if alerting:

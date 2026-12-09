@@ -16,6 +16,8 @@ occupancy = module["occupancy"]
 eligible_events = module["eligible_events"]
 eligible_runs = module["eligible_runs"]
 has_queued_job = module["has_queued_job"]
+# A run whose code is a branch of the repository itself.
+OWN = {"head_repository": {"full_name": "tyrode-dev/myParcelle"}}
 
 
 class AutoscalerTest(unittest.TestCase):
@@ -107,12 +109,15 @@ class AutoscalerTest(unittest.TestCase):
                              set() if job is not host else {"pull_request"})
 
         catalog = {".github/workflows/check.yml": eligible_events(mixed)}
-        runs = {"total_count": 4, "workflow_runs": [
-            {"id": 1, "path": ".github/workflows/ci-runner-image.yml", "event": "pull_request", "status": "queued"},
-            {"id": 2, "path": ".github/workflows/check.yml", "event": "workflow_dispatch", "status": "queued"},
-            {"id": 3, "path": ".github/workflows/check.yml", "event": "merge_group", "status": "completed"},
+        runs = {"total_count": 5, "workflow_runs": [
+            {"id": 1, "path": ".github/workflows/ci-runner-image.yml", "event": "pull_request", "status": "queued", **OWN},
+            {"id": 2, "path": ".github/workflows/check.yml", "event": "workflow_dispatch", "status": "queued", **OWN},
+            {"id": 3, "path": ".github/workflows/check.yml", "event": "merge_group", "status": "completed", **OWN},
             {"id": 4, "path": ".github/workflows/check.yml@refs/pull/1/merge",
-             "event": "pull_request", "status": "in_progress"},
+             "event": "pull_request", "status": "in_progress", **OWN},
+            # A fork's pull request never wakes the PC, whatever its workflow.
+            {"id": 5, "path": ".github/workflows/check.yml", "event": "pull_request", "status": "queued",
+             "head_repository": {"full_name": "someone/myParcelle"}},
         ]}
         self.assertEqual(eligible_runs(runs, catalog), [2, 4])
 
@@ -194,12 +199,12 @@ class AutoscalerMainTest(unittest.TestCase):
             **original, "last": 1200, "pressure": 0, "idle_since": None, "waiting_since": None,
         })
 
-    def test_pc_work_waiting_five_minutes_without_a_pc_runner_fails_the_tick(self):
+    def test_pc_work_waiting_five_minutes_without_a_pc_runner_is_one_outage(self):
         workflow = ".github/workflows/shared.yml"
         responses = {
             "runners?per_page=100": {"total_count": 0, "runners": []},
             "runs?status=queued&per_page=100": {"total_count": 1, "workflow_runs": [
-                {"id": 8, "status": "queued", "event": "pull_request", "path": workflow},
+                {"id": 8, "status": "queued", "event": "pull_request", "path": workflow, **OWN},
             ]},
             "runs?status=in_progress&per_page=100": {"total_count": 0, "workflow_runs": []},
             "runs/8/jobs?filter=latest&per_page=100": {"total_count": 1, "jobs": [
@@ -212,13 +217,26 @@ class AutoscalerMainTest(unittest.TestCase):
             "debug1: Connecting to wsl.fleet [fd00::1] port 22.\n"
             "ssh: connect to host wsl.fleet port 22: No route to host\n"
         ))
-        with patch.dict(self.main.__globals__, {
-            "api": responses.__getitem__, "workflow_catalog": lambda _checkout: {workflow: {"pull_request"}},
-        }):
-            self.assertEqual(self.main(), 1)
+        globals_ = {"api": responses.__getitem__, "workflow_catalog": lambda _checkout: {workflow: {"pull_request"}}}
+        with patch.dict(self.main.__globals__, globals_):
+            self.assertEqual(self.main(), 0)
         self.assertEqual([call.args[0][-1] for call in self.run.call_args_list], ["status"])
-        self.assertIn("PC work queued for 5 min and no PC runner online (WSL unreachable", self.stderr.getvalue())
-        self.assertEqual(json.loads(self.state.read_text())["waiting_since"], 900)
+        self.assertIn("PC wait outage: work queued for 5 min and no PC runner online (wsl unreachable)", self.stdout.getvalue())
+        saved = json.loads(self.state.read_text())
+        self.assertEqual((saved["waiting_since"], saved["outage"]), (900, True))
+        pending = json.loads(self.state.with_name("pending.json").read_text())
+        self.assertEqual((pending["cause"], pending["status"]), ("unreachable", "wsl unreachable"))
+        # The next tick of the same outage logs no second outage line; work taken ends it and removes the record.
+        self.stdout.truncate(0)
+        self.stdout.seek(0)
+        with patch.dict(self.main.__globals__, globals_):
+            self.assertEqual(self.main(), 0)
+        self.assertNotIn("PC wait outage", self.stdout.getvalue())
+        responses["runs/8/jobs?filter=latest&per_page=100"] = {"total_count": 0, "jobs": []}
+        with patch.dict(self.main.__globals__, globals_):
+            self.assertEqual(self.main(), 0)
+        self.assertFalse(self.state.with_name("pending.json").exists())
+        self.assertNotIn("outage", json.loads(self.state.read_text()))
 
     def test_receipt_reader_shares_identity_without_verbose_diagnostics(self):
         command = module["ssh_command"]
@@ -291,7 +309,7 @@ class AutoscalerMainTest(unittest.TestCase):
                 for i in range(1, 5)
             ]},
             "runs?status=queued&per_page=100": {"total_count": 1, "workflow_runs": [
-                {"id": 8, "status": "queued", "event": "pull_request", "path": workflow},
+                {"id": 8, "status": "queued", "event": "pull_request", "path": workflow, **OWN},
             ]},
             "runs?status=in_progress&per_page=100": {"total_count": 0, "workflow_runs": []},
             "runs/8/jobs?filter=latest&per_page=100": {"total_count": 1, "jobs": [
@@ -314,7 +332,7 @@ class AutoscalerMainTest(unittest.TestCase):
             subprocess.CompletedProcess("ssh", 0, stdout="WSL burst on: 3 active slots; operator hold=no; configured slots=3"),
         )
         workflow = ".github/workflows/shared.yml"
-        queued = [{"id": 100 + i, "status": "queued", "event": "pull_request", "path": workflow} for i in range(100)]
+        queued = [{"id": 100 + i, "status": "queued", "event": "pull_request", "path": workflow, **OWN} for i in range(100)]
         responses = {
             "runners?per_page=100": {"total_count": 4, "runners": [
                 {"name": f"ci-01-{i}-1", "status": "online", "labels": [{"name": "ci-shared"}], "busy": True}
@@ -323,7 +341,7 @@ class AutoscalerMainTest(unittest.TestCase):
             # 101 queued runs: the second page holds the last one.
             "runs?status=queued&per_page=100": {"total_count": 101, "workflow_runs": queued},
             "runs?status=queued&per_page=100&page=2": {"total_count": 101, "workflow_runs": [
-                {"id": 8, "status": "queued", "event": "pull_request", "path": workflow},
+                {"id": 8, "status": "queued", "event": "pull_request", "path": workflow, **OWN},
             ]},
             "runs?status=in_progress&per_page=100": {"total_count": 0, "workflow_runs": []},
             # Run 8, left queued by GitHub, never published a job; run 100 waits for a shared runner.

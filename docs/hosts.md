@@ -611,6 +611,14 @@ It checks:
   attestation and is independent of the autoscaler timer. This alert sends
   once per open incident, without the daily reminder. See
   [WSL CI apply and attestation](#wsl-ci-apply-and-attest).
+- on `dev-01` only, CI work the PC can take that has waited five minutes
+  with no PC runner online, from the autoscaler's
+  `~/.local/state/myparcelle-wsl-autoscale/pending.json`. One message per
+  outage says what to do (wake the PC and open the `atyrode-nixos` terminal,
+  or run `ci-burst status` at the WSL console). Nothing is sent while it
+  lasts or when it ends. When the autoscaler logged more than 14
+  `PC wait outage` lines in the last seven days, outages are not sent one
+  by one: a single line on Monday gives the count.
 
 State is `/var/lib/operator-alerts/state.json` (root, mode 0700): per check a
 failure count, the current failure (for example `HTTP 503: collector silent`),

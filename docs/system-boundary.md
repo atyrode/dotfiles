@@ -251,10 +251,11 @@ on any job that may land on a shared runner.
 After twenty observed idle minutes the controller stops the pool, at least
 15 minutes after the previous toggle.
 When such a job has waited five minutes with no PC runner online (the PC
-unreachable, a start that failed, a lost registration), the tick fails with
-`PC work queued for N min and no PC runner online (…)`. operator-alerts
-reports the failed user unit as a direct message. An operator hold is not
-an alert. If GitHub, the checkout,
+unreachable, a start that failed, a lost registration), the controller logs
+one `PC wait outage: …` line and keeps `pending.json` in its state
+directory until the work is taken. operator-alerts turns it into one direct
+message per outage ([operator alerts](hosts.md#operator-alerts)). An
+operator hold is not an outage. If GitHub, the checkout,
 or WSL status cannot be read, it does not request a toggle. An exhausted API
 quota, throttling, a GitHub server error or a network failure logs
 `decision=wait; github unavailable (…)` and leaves the unit healthy; the

@@ -457,4 +457,58 @@ expect(oa.parse_failed("", []) == {}, "no failed units")
 oa.systemctl_failed = lambda ignore, user=None: oa.parse_failed(canned, ignore)
 got, owned = oa.check_system_units({"ignoreUnits": ["gone.service"]})
 expect(got == {"units:system": None, "unit:system:a.service": "failed", "unit:system:b.mount": "failed"} and owned == ["unit:system:"], f"units {got}")
+
+# A PC CI wait: the autoscaler's record becomes one message per outage, which says what to do; nothing while it lasts,
+# nothing when it ends. More than two outages a day over seven days: no message each, one Monday line.
+pending_cfg = {**CFG, "wslPending": {"user": "fixture", "file": "/fixture/pending.json",
+                                     "unit": "myparcelle-wsl-autoscale.service", "line": "PC wait outage"}}
+
+
+def pending_scan(h, record, outages=0, minutes=5):
+    with tempfile.TemporaryDirectory() as directory:
+        path = f"{directory}/pending.json"
+        if record is not None:
+            with open(path, "w") as handle:
+                json.dump(record, handle)
+        cfg = {**pending_cfg, "wslPending": {**pending_cfg["wslPending"], "file": path}}
+        journal = SimpleNamespace(returncode=0 if outages else 1, stdout="PC wait outage: …\n" * outages)
+        with (
+            patch.object(oa.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=1000)),
+            patch.object(oa.subprocess, "run", return_value=journal),
+        ):
+            got = oa.check_wsl_pending(cfg)
+    return h.tick(*got, minutes=minutes)
+
+
+def fresh(cause):
+    return {"cause": cause, "status": "wsl unreachable", "updated": oa.time.time()}
+
+
+h = Harness(pending_cfg)
+pending_scan(h, None)
+expect(h.sent == [], "no record, no message")
+pending_scan(h, fresh("unreachable"), outages=1)
+expect(len(h.sent) == 1 and "PC CI work has waited 5 min" in h.sent[0] and "Wake the PC" in h.sent[0],
+       f"first scan of an outage alerts with what to do: {h.sent}")
+for _ in range(3):
+    pending_scan(h, fresh("start"), outages=1)
+pending_scan(h, fresh("unreachable"), outages=1, minutes=24 * 60)
+expect(len(h.sent) == 1, f"nothing while it lasts, not even a changed cause or a day: {h.sent}")
+pending_scan(h, None, outages=1)
+expect(len(h.sent) == 1 and h.state["checks"] == {}, "its end is silent")
+pending_scan(h, fresh("start"), outages=2)
+expect(len(h.sent) == 2 and "`ci-burst status`" in h.sent[1], "the next outage is a new message")
+# A record the autoscaler stopped rewriting says nothing either way.
+h = Harness(pending_cfg)
+pending_scan(h, {**fresh("unreachable"), "updated": 0})
+expect(h.sent == [] and h.state["checks"] == {}, "stale record is unknown")
+# Frequent outages: none sent one by one; one line on Monday, once per week.
+h = Harness(pending_cfg)
+h.now = 1797206400.0 - 600  # Monday 14 December 2026 00:00 UTC, less two scans.
+pending_scan(h, fresh("unreachable"), outages=15)
+expect(h.sent == [], f"Sunday: no message for a frequent outage: {h.sent}")
+pending_scan(h, fresh("unreachable"), outages=15)
+expect(len(h.sent) == 1 and "15 outages in the last 7 days" in h.sent[0], f"Monday line: {h.sent}")
+pending_scan(h, fresh("unreachable"), outages=15)
+expect(len(h.sent) == 1, "one Monday line a week")
 print("operator-alerts: ok")

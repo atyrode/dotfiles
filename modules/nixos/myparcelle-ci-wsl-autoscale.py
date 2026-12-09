@@ -11,7 +11,8 @@ import time
 
 import yaml
 
-REPO = "repos/tyrode-dev/myParcelle/actions"
+REPOSITORY = "tyrode-dev/myParcelle"
+REPO = f"repos/{REPOSITORY}/actions"
 MAX_GAP = 300
 IDLE_SECONDS = 20 * 60
 COOLDOWN_SECONDS = 15 * 60
@@ -19,9 +20,11 @@ COOLDOWN_SECONDS = 15 * 60
 # pool on. A start that did not bring the PC online is retried after this long, never sooner (a start takes minutes).
 PENDING_SAMPLES = 2
 ON_RETRY_SECONDS = 4 * 60
-# Work the PC can take has waited this long with no PC runner online: the tick fails, and operator-alerts (which reports
-# failed user units) sends the operator a direct message.
+# Work the PC can take has waited this long with no PC runner online: an outage. Its first tick logs one `PC wait outage`
+# line (operator-alerts counts them over seven days), and every tick of it keeps `pending.json` in the state directory,
+# which operator-alerts turns into one direct message per outage.
 ALERT_SECONDS = 5 * 60
+OUTAGE_LINE = "PC wait outage"
 STATUS = re.compile(r"WSL burst (on|off|draining): (\d+) active slots; operator hold=(yes|no); configured slots=(\d+)")
 # The events a run can be queued under whose workflow content is the repository's own: not `pull_request_target` or
 # `workflow_run`, which run base code with a fork's or another run's input.
@@ -140,11 +143,14 @@ def workflow_catalog(checkout):
 
 
 def eligible_runs(document, catalog):
+    """Active runs of an eligible workflow and event whose code is a branch of the repository itself: a fork's never wakes
+    the PC."""
     runs = document["workflow_runs"]
     ids = [
         run["id"] for run in runs
         if run["status"] in ACTIVE_RUNS
         and run["event"] in catalog.get(run["path"].partition("@")[0], ())
+        and (run.get("head_repository") or {}).get("full_name") == REPOSITORY
     ]
     if any(type(run_id) is not int or run_id <= 0 for run_id in ids):
         raise ValueError("invalid active workflow run ID")
@@ -430,10 +436,11 @@ def main():
         idle_for = 0 if state["idle_since"] is None else int(now - state["idle_since"])
         print(f"{status}; pc-online={pc_online}; sampled-run={sampled or '-'}; queued-shared={queued}; "
               f"pressure-samples={state['pressure']}; idle-seconds={idle_for}; decision={action or 'wait'}", flush=True)
+        ongoing = previous.get("outage", False)
         if action:
             # A disconnected command may still finish on WSL. Commit the
             # cooldown before issuing it so an ambiguous result cannot flap.
-            previous = {**state, "last_flip": now, "sampled_run": sampled}
+            previous = {**state, "last_flip": now, "sampled_run": sampled, "outage": ongoing}
             save(path, boot, previous)
             if not (path.parent / "armed").is_file():
                 print("decision=status-only (disarmed before toggle)", flush=True)
@@ -441,6 +448,20 @@ def main():
             print(ssh(action, deadline=900), flush=True)
             # The wait for a PC runner goes on until one is online, whatever was started.
             state = {**decide(previous, time.monotonic(), observed=False)[0], "waiting_since": state["waiting_since"]}
+        pending = path.with_name("pending.json")
+        waiting = state["waiting_since"]
+        if waiting is not None and time.monotonic() - waiting >= ALERT_SECONDS:
+            if not ongoing:
+                print(f"{OUTAGE_LINE}: work queued for {int(time.monotonic() - waiting) // 60} min and no PC runner "
+                      f"online ({status})", flush=True)
+            state["outage"] = True
+            temporary = pending.with_suffix(".tmp")
+            temporary.write_text(json.dumps({
+                "cause": "start" if reachable else "unreachable", "status": status, "updated": time.time(),
+            }))
+            temporary.replace(pending)
+        else:
+            pending.unlink(missing_ok=True)
         save(path, boot, {**state, "sampled_run": sampled})
         try:
             temporary = responses.with_suffix(".tmp")
@@ -449,12 +470,6 @@ def main():
         except OSError as error:
             # Only a cache: the decision above stands, and the next reads are charged in full.
             print(f"response cache not saved: {error}", file=sys.stderr)
-        waiting = state["waiting_since"]
-        if waiting is not None and time.monotonic() - waiting >= ALERT_SECONDS:
-            cause = "WSL unreachable: Windows asleep or WSL stopped" if not reachable else status
-            print(f"PC work queued for {int(time.monotonic() - waiting) // 60} min and no PC runner online ({cause})",
-                  file=sys.stderr)
-            return 1
     except GitHubUnavailable as error:
         # Keep the burst state as it was: the observations it holds age out through `MAX_GAP` if the outage lasts.
         wall = time.time()

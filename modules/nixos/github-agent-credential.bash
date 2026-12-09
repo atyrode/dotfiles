@@ -38,18 +38,30 @@ is_enrolled() {
 # than github.com. A URL or scp form always names its host: `user@host:app.git`
 # (a Clever Cloud remote, say) is another host, never OWNER/REPO.
 repo_owner() {
-  local repo=$1 hosted=''
-  [[ $repo == *://* || $repo == *@*:* ]] && hosted=1
-  repo=${repo#*://}
-  repo=${repo#*@}
-  repo=${repo/://}
-  if [[ $repo == */*/* ]]; then
-    [[ $(lower "${repo%%/*}") == github.com ]] || return 0
-    repo=${repo#*/}
-  elif [[ -n $hosted ]]; then
-    return 0
+  local repo=$1 host='' path
+  if [[ $repo == *://* ]]; then
+    # scheme://[user@]host[:port]/path: the authority ends at the first slash.
+    repo=${repo#*://}
+    host=${repo%%/*}
+    path=${repo#"$host"}
+    host=${host##*@}
+    host=${host%%:*}
+  elif [[ $repo =~ ^[^/]+: ]]; then
+    # scp: [user@]host:path, a colon before any slash.
+    host=${repo%%:*}
+    host=${host##*@}
+    path=${repo#*:}
+  else
+    # OWNER/REPO, or HOST/OWNER/REPO.
+    path=$repo
+    if [[ $path == */*/* ]]; then
+      host=${path%%/*}
+      path=${path#*/}
+    fi
   fi
-  [[ $repo == */* ]] && lower "${repo%%/*}"
+  path=${path#/}
+  [[ -z $host || $(lower "$host") == github.com ]] || return 0
+  [[ $path == */* ]] && lower "${path%%/*}"
 }
 
 # The account a call is for, as gh resolves its destination: a `gh api` path

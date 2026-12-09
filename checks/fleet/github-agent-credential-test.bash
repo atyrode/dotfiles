@@ -119,9 +119,20 @@ git remote remove upstream
 # A remote on another host (scp-style, like Clever Cloud's) is not an account.
 git remote add clever git@push-n3-par-clevercloud-customers.services.clever-cloud.com:app_0000.git
 git remote add deploy ssh://git@deploy.example:22/app.git
+# An `@` in another host's path names no GitHub account either.
+git remote add mirror https://deploy.example/a@github.com/stencil-hq/x.git
+git remote add mirror2 ssh://git@deploy.example/user@github.com:stencil-hq/x.git
+# scp without a user, on another host and on GitHub.
+git remote add bare deploy.example:app.git
 expect "$(resolve pr list)" "$org"
 git remote remove clever
 git remote remove deploy
+git remote remove mirror
+git remote remove mirror2
+git remote remove bare
+git remote add bare github.com:Tyrode-Dev/myParcelle.git
+expect "$(resolve pr list)" "$org"
+git remote remove bare
 
 # An enrolled account whose broker fails, is stopped or has no socket: refused, never the operator's login.
 cd "$TMPDIR/elsewhere"

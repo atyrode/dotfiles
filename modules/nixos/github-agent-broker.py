@@ -69,6 +69,9 @@ PLACEHOLDER = "github-agent-broker"
 # What a GraphQL request is reserved before its answer reports its cost: an estimate (GitHub charges at least one
 # point, the agents' queries rarely more), not a bound; the GraphQL floor is best effort by one query's margin.
 GRAPHQL_RESERVE = 10
+# The largest chunked request body decoded (gh sends piped `--input -` chunked): far above a dispatch or a comment
+# (GitHub caps one at 65,536 characters); a release asset is uploaded with a Content-Length, not held to it.
+CHUNKED_MAX = 8 * 1024 * 1024
 # Within this many points of the reserve floor (holds included), GraphQL requests of every kind go one at a time: a floor
 # is passed by at most one query admitted inside the band (plus any admitted before the count entered it) beyond its
 # reservation. A request waits up to `graphqlWait` seconds for its turn.
@@ -442,13 +445,62 @@ class Handler(BaseHTTPRequestHandler):
             headers["X-RateLimit-Reset"] = str(refused.reset)
         self._send(refused.status, body, headers)
 
+    def _body(self) -> bytes:
+        """The request body: by Content-Length, or decoded from chunked transfer (gh sends piped `--input -` so), at most
+        CHUNKED_MAX bytes. Raises Refused, before anything goes upstream, for any framing that is not exactly that."""
+        encodings = self.headers.get_all("Transfer-Encoding") or []
+        lengths = self.headers.get_all("Content-Length") or []
+        if encodings and lengths:
+            raise Refused(400, "a request with both Content-Length and Transfer-Encoding is refused")
+        if not encodings:
+            if len(lengths) > 1 or (lengths and not re.fullmatch(r"[0-9]{1,15}", lengths[0].strip())):
+                raise Refused(400, "Content-Length must be one decimal number")
+            length = int(lengths[0]) if lengths else 0
+            body = self.rfile.read(length)
+            if len(body) != length:
+                raise Refused(400, "the request body is shorter than its Content-Length")
+            return body
+        if len(encodings) != 1 or encodings[0].strip().lower() != "chunked":
+            raise Refused(501, "only one Transfer-Encoding, chunked, is supported")
+
+        def line(limit: int) -> bytes:
+            read = self.rfile.readline(limit + 1)
+            if len(read) > limit or not read.endswith(b"\r\n"):
+                raise Refused(400, "malformed chunked request body (a line without CRLF, overlong or cut short)")
+            return read[:-2]
+
+        body = bytearray()
+        while True:
+            size = line(1024).split(b";", 1)[0].strip()
+            if not re.fullmatch(rb"[0-9A-Fa-f]{1,8}", size):
+                raise Refused(400, "malformed chunked request body (chunk size)")
+            length = int(size, 16)
+            if length == 0:
+                break
+            if len(body) + length > CHUNKED_MAX:
+                raise Refused(413, f"chunked request body over {CHUNKED_MAX} bytes")
+            chunk = self.rfile.read(length)
+            if len(chunk) != length or self.rfile.read(2) != b"\r\n":
+                raise Refused(400, "malformed chunked request body (chunk cut short or not followed by CRLF)")
+            body += chunk
+        # Trailers, each a header field (a token name, then a value without controls but HTAB), up to an actual blank
+        # line; not forwarded.
+        for _ in range(65):
+            trailer = line(8192)
+            if not trailer:
+                return bytes(body)
+            if not re.fullmatch(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+:[\t\x20-\x7e\x80-\xff]*", trailer):
+                raise Refused(400, "malformed chunked request body (trailer)")
+        raise Refused(400, "more than 64 trailers in a chunked request body")
+
     def _proxy(self) -> None:
         broker, owner = self.server.broker, self.server.owner
         self.close_connection = True
-        if "chunked" in self.headers.get("Transfer-Encoding", "").lower():
-            self._refuse(Refused(411, "chunked request bodies are not supported; send a Content-Length"))
+        try:
+            body = self._body()
+        except Refused as refused:
+            self._refuse(refused)
             return
-        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         host = (self.headers.get("Host") or "").split(":", 1)[0].lower()
         if host == PLACEHOLDER and self.path == "/health" and self.command == "GET":
             # The resolver's check, answered here: nothing goes to GitHub.

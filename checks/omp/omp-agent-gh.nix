@@ -11,7 +11,12 @@ let
   inherit (fixtures) configuredStub;
   # The pinned real gh, replaced by one that says so.
   fakeGh = pkgs.writeShellScriptBin "gh" ''echo "real $*"'';
-  stub = configuredStub.override { gh = fakeGh; };
+  # The system's per-user profiles, as a fixture: where Home Manager puts the guard's marker on dev-01.
+  profiles = "/tmp/check-omp-agent-gh-profiles";
+  stub = configuredStub.override {
+    gh = fakeGh;
+    userProfiles = profiles;
+  };
   agentGh = "${stub.agentPath}/libexec/omp-configured/agent-path/gh";
   # The same package with a bun that is not there.
   noBunGh = "${
@@ -30,13 +35,14 @@ pkgs.runCommand "check-omp-agent-gh"
       export HOME="$TMPDIR/home"
       export XDG_DATA_HOME="$TMPDIR/data"
       mkdir -p "$HOME" "$TMPDIR/real" "$XDG_DATA_HOME/atyrode/gh-guard/rev-a/scripts/ci/bin"
-      # A host without the guard's sync timer (not dev-01) has no quota policy: the real gh, even with no guard copy.
+      # A host without the guard's marker (not dev-01) has no quota policy: the real gh, even with no guard copy.
       expect() { [[ "$1" == "$2" ]] || { printf 'expected: %s\n     got: %s\n' "$2" "$1" >&2; exit 1; }; }
       expect "$(XDG_DATA_HOME="$TMPDIR/missing" ${agentGh} run list)" "real run list"
       expect "$(${agentGh} auth token)" "real auth token"
-      # dev-01: Home Manager links the timer, and the policy holds from here on.
-      mkdir -p "$HOME/.config/systemd/user"
-      touch "$HOME/.config/systemd/user/atyrode-gh-guard-sync.timer"
+      # dev-01: Home Manager puts the marker, naming the guard's root, in the user's profile; the policy holds from here on.
+      marker="${profiles}/$(id -un)/libexec/atyrode/gh-guard-root"
+      mkdir -p "$(dirname "$marker")"
+      echo "$XDG_DATA_HOME/atyrode/gh-guard" > "$marker"
       ln -s rev-a "$XDG_DATA_HOME/atyrode/gh-guard/current"
       guard="$XDG_DATA_HOME/atyrode/gh-guard/current/scripts/ci/bin/gh"
       # A gh on PATH is never taken for the real one.
@@ -83,12 +89,24 @@ pkgs.runCommand "check-omp-agent-gh"
         grep -q 'agents never read the GitHub token' "$TMPDIR/err"
       done
 
-      # A guard copy that is not there, or a missing bun, refuses the call: never the real gh unguarded.
+      # A sandbox that moves HOME and every XDG_* directory still goes through the guard the marker names.
+      ln -sfn rev-a "$XDG_DATA_HOME/atyrode/gh-guard/current"
+      expect "$(HOME="$TMPDIR/sandbox" XDG_CONFIG_HOME="$TMPDIR/sandbox/config" XDG_DATA_HOME="$TMPDIR/sandbox/data" PATH="$shimdir:$TMPDIR/real:${pkgs.coreutils}/bin" ${agentGh} run list)" "$guarded run list"
+
+      # A guard copy that is not there, an unreadable marker or a missing bun refuses the call: never the real gh unguarded.
       cd "$TMPDIR/parcel"
+      echo "$TMPDIR/missing" > "$marker"
       status=0
-      got=$(XDG_DATA_HOME="$TMPDIR/missing" PATH="$shimdir:$TMPDIR/real:${pkgs.coreutils}/bin" ${agentGh} run list 2>"$TMPDIR/err") || status=$?
+      got=$(PATH="$shimdir:$TMPDIR/real:${pkgs.coreutils}/bin" ${agentGh} run list 2>"$TMPDIR/err") || status=$?
       expect "$status $got" "75 "
       grep -q 'quota guard is not installed' "$TMPDIR/err"
+      echo "$XDG_DATA_HOME/atyrode/gh-guard" > "$marker"
+      chmod 000 "$marker"
+      status=0
+      got=$(PATH="$shimdir:$TMPDIR/real:${pkgs.coreutils}/bin" ${agentGh} run list 2>"$TMPDIR/err") || status=$?
+      expect "$status $got" "75 "
+      grep -q "marker is unreadable" "$TMPDIR/err"
+      chmod 644 "$marker"
       status=0
       got=$(ln -sfn rev-a "$XDG_DATA_HOME/atyrode/gh-guard/current"; PATH="$(dirname ${noBunGh}):$TMPDIR/real:${pkgs.coreutils}/bin" ${noBunGh} run list 2>/dev/null) || status=$?
       expect "$status $got" "75 "

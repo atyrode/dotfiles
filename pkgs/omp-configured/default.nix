@@ -15,6 +15,10 @@
   runtimeShell,
   typescript-language-server,
   writeShellApplication,
+  # Where the NixOS Home Manager module installs each user's packages, the guard's
+  # marker among them (modules/home/agent-tools/contract.nix). A fixed system path:
+  # no environment variable moves it. Checks point it at their own fixture.
+  userProfiles ? "/etc/profiles/per-user",
 }:
 
 let
@@ -28,6 +32,8 @@ let
       --subst-var-by bunbin ${bun}/bin \
       --subst-var-by gh ${lib.getExe gh} \
       --subst-var-by readlink ${coreutils}/bin/readlink \
+      --subst-var-by id ${coreutils}/bin/id \
+      --subst-var-by userProfiles ${userProfiles} \
       --subst-var-by bash ${runtimeShell}
     chmod +x "$out/libexec/omp-configured/agent-path/gh"
     substitute ${./agent-git.bash} "$out/libexec/omp-configured/agent-path/git" \

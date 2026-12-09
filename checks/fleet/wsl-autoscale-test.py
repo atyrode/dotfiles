@@ -931,6 +931,12 @@ class ButtonTest(unittest.TestCase):
     def test_nothing_is_claimed_unless_every_report_of_the_tick_went_through(self):
         self.assertEqual(self.press(self.REQUEST, eligible=False), ([], [], [], []))
 
+    def test_a_request_whose_expiry_is_not_a_time_is_refused_as_malformed_and_never_run(self):
+        # ValueError is what the unit's caller catches: the tick's own result stands, and nothing reaches the PC.
+        for expiry in (1796764710, None, "tomorrow"):
+            with self.subTest(expiry=expiry), self.assertRaises(ValueError):
+                self.press({**self.REQUEST, "expiresAt": expiry})
+
     def test_a_unit_disarmed_after_the_claim_hands_the_pc_nothing(self):
         self.state.with_name("armed").unlink()
         self.assertEqual(self.press(self.REQUEST)[:3], (["superseded"], ["status"], []))

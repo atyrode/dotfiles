@@ -102,7 +102,7 @@ expect "$(GH_REPO=tyrode-dev/website resolve pr list)" "$org"
 cd "$TMPDIR/elsewhere"
 expect "$(resolve api /repos/tyrode-dev/myParcelle/actions/runs)" "$org"
 expect "$(resolve -R https://github.com/tyrode-dev/myParcelle pr view 1)" "$org"
-# A pull request, issue or run URL names its repository, over the checkout's remotes and --repo, as in gh.
+# A `pr comment` or `issue comment` URL selector names its repository, over the checkout's remotes and --repo, as in gh.
 cd "$TMPDIR/parcel"
 expect "$(resolve pr comment https://github.com/atyrode/dotfiles/pull/1085 --body x)" "$user"
 expect "$(resolve -R tyrode-dev/myParcelle issue comment https://GitHub.com/ATyrode/dotfiles/issues/3 -b x)" "$user"

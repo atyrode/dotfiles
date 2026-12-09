@@ -302,6 +302,11 @@ def has_queued_job(document):
         if "ci-shared" not in labels or not labels <= SHARED_LABELS:
             continue
         group, group_name = job["runner_group_id"], job["runner_group_name"]
+        if group is None or group_name is None:
+            # GitHub has not filled the group yet (seen 14 s after a run was created, 9 December 18:14): not seen this pass,
+            # never eligible, and the raw values are logged so the next occurrence says what GitHub sent.
+            print(f"queued job {job.get('name')!r}: runner group not filled by GitHub ({group!r}, {group_name!r}); not seen this pass", flush=True)
+            continue
         if type(group) is not int or group < 0 or not isinstance(group_name, str):
             raise ValueError("invalid queued job runner group")
         # Queued, group-free jobs in the checked-in shared workflow have

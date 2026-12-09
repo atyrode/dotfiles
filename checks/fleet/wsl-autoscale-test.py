@@ -248,6 +248,19 @@ class AutoscalerTest(unittest.TestCase):
             self.assertEqual(eligible_runs(runs, {check: {"push"}}, module["trusted"]), [2])
             self.assertEqual(eligible_runs(runs, {}, module["trusted"]), [])
 
+    def test_a_queued_job_whose_runner_group_is_not_filled_is_not_seen_and_the_pass_goes_on(self):
+        shared = {"status": "queued", "labels": ["self-hosted", "linux", "x64", "ci-shared"]}
+        unfilled = {**shared, "name": "suite-shard 1", "runner_group_id": None, "runner_group_name": None}
+        eligible = {**shared, "name": "engines", "runner_group_id": 0, "runner_group_name": ""}
+        with redirect_stdout(StringIO()) as printed:
+            self.assertTrue(has_queued_job({"total_count": 2, "jobs": [unfilled, eligible]}))
+            self.assertFalse(has_queued_job({"total_count": 1, "jobs": [unfilled]}))
+        self.assertIn("'suite-shard 1': runner group not filled by GitHub (None, None); not seen this pass", printed.getvalue())
+        # A filled group other than 1, 0 with a name, or a malformed value stays ineligible or refused as before.
+        self.assertFalse(has_queued_job({"total_count": 1, "jobs": [{**eligible, "runner_group_id": 7, "runner_group_name": "pool"}]}))
+        with self.assertRaises(ValueError):
+            has_queued_job({"total_count": 1, "jobs": [{**eligible, "runner_group_id": "0"}]})
+
     def test_effective_job_labels_and_incomplete_responses(self):
         jobs = {"total_count": 3, "jobs": [
             {"status": "queued", "labels": ["self-hosted", "ci-01-host"]},
@@ -265,7 +278,7 @@ class AutoscalerTest(unittest.TestCase):
         jobs["jobs"][-1]["runner_group_id"] = 0
         jobs["jobs"][-1]["status"] = "queued"
         self.assertTrue(has_queued_job(jobs))
-        jobs["jobs"][-1]["runner_group_id"] = None
+        jobs["jobs"][-1]["runner_group_id"] = "0"
         with self.assertRaises(ValueError):
             has_queued_job(jobs)
         jobs["jobs"][-1]["runner_group_id"] = 1

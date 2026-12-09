@@ -914,21 +914,32 @@ class ButtonTest(unittest.TestCase):
         deliver, event = module["deliver"], module["event"]
         directory = self.state.parent
         self.enterContext(redirect_stderr(StringIO()))
-        sent = lambda item, stamp: (stamp + 1, "9")  # noqa: E731
-        # Tick 1: the witness (saved, told=1) owes `slots-missing`, but the queue cannot be saved; the old
-        # notify.json, still naming generation 7, is left as it was.
+        posted = []
+
+        def offline(item, stamp):
+            raise OSError("offline")
+
+        def sent(item, stamp):
+            posted.append(item["cause"])
+            return stamp + 1, "9"
+        # Tick 1: `console-start` (told=1) is queued but the admin cannot be reached: it waits in notify.json, whose
+        # generation is still 7.
+        self.assertFalse(deliver(directory, [event("console-start", 3, 3, epoch=self.EPOCH)], offline, 1))
+        # Tick 2: the witness (saved, told=2) owes `slots-missing`, and neither the admin nor the queue can be reached.
         self.queue.with_suffix(".tmp").mkdir()
-        self.assertFalse(deliver(directory, [event("slots-missing", 2, 3, epoch=self.EPOCH)], sent, 1))
-        self.assertEqual(json.loads(self.queue.read_text())["generation"], "7")
+        self.assertFalse(deliver(directory, [event("slots-missing", 2, 3, epoch=self.EPOCH)], offline, 2))
         self.queue.with_suffix(".tmp").rmdir()
-        # Tick 2: nothing new, the queue saves; the lost report is seen, and no button for generation 7 may act.
-        self.assertTrue(deliver(directory, [], sent, 1))
+        self.assertEqual([e["cause"] for e in json.loads(self.queue.read_text())["pending"]], ["console-start"])
+        # Tick 3: nothing new, everything is back. The lost report is seen: the older one still queued is not sent
+        # (it names a state that is gone), and no button may act.
+        self.assertTrue(deliver(directory, [], sent, 2))
         saved = json.loads(self.queue.read_text())
-        self.assertEqual((saved["generation"], saved["epoch"], saved["told"]), (None, None, 1))
+        self.assertEqual((posted, saved["generation"], saved["epoch"], saved["told"], saved["pending"]),
+                         ([], None, None, 2, []))
         self.assertEqual(self.press(self.REQUEST)[:3], (["superseded"], [], []))
-        # The next report that goes through names the state again.
-        self.assertTrue(deliver(directory, [event("reachable-on", 3, 3, epoch=self.EPOCH)], sent, 2))
-        self.assertEqual(json.loads(self.queue.read_text())["generation"], "9")
+        # The next report observed and sent names the state again.
+        self.assertTrue(deliver(directory, [event("reachable-on", 3, 3, epoch=self.EPOCH)], sent, 3))
+        self.assertEqual((posted, json.loads(self.queue.read_text())["generation"]), (["reachable-on"], "9"))
 
 
 RESET = 1796764410  # 8 December 2026 21:13:30 UTC

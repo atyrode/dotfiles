@@ -299,8 +299,11 @@ def deliver(directory, new, send, told):
             queued = {"pending": [], "stamp": 0, "generation": None, "epoch": None, "told": 0}
         if queued.get("told", 0) + len(new) != told:
             # A notice owed by an earlier tick was lost before it was queued (or the queue was lost): the admin's
-            # newest state is not the one this unit knows, and no button for it may act.
+            # newest state is not the one this unit knows, and no button for it may act. The notices still queued
+            # predate the lost one: sent now, they would name a state that is gone, so they are dropped, and only a
+            # notice observed from here on names a state again.
             queued["generation"] = queued["epoch"] = None
+            queued["pending"] = []
         queued["told"] = told
         queued["pending"] = (queued["pending"] + [{**item, "id": f"pc-ci-{time.time_ns()}-{n}"}
                                                   for n, item in enumerate(new)])[-NOTIFY_KEEP:]

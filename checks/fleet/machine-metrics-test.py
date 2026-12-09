@@ -27,6 +27,10 @@ first = metrics.group_processes(now, {}, None)
 assert first["cpu"] == [] and first["memory"][1]["cpuPct"] is None, first
 
 assert metrics.label("Web Content<x>\x01") == "Web Content?x??", metrics.label("Web Content<x>\x01")
+# A name that is not UTF-8, with a parenthesis of its own, still yields its process.
+fields = " ".join(["S"] + ["0"] * 10 + ["7", "3"] + ["0"] * 6 + ["123", "0", "2"])
+parsed = metrics.parse_stat(b"42 (bad\xff) name) " + fields.encode())
+assert parsed == ["123", 10, 2 * metrics.PAGE, "bad?) name"], parsed
 
 with tempfile.TemporaryDirectory() as directory:
     relay = Path(directory) / "status.json"
@@ -43,6 +47,17 @@ with tempfile.TemporaryDirectory() as directory:
         "generatedAt": "2031-02-01T00:00:00Z", "open": 3, "draft": 1, "ready": 1, "failing": 1, "pending": 0,
         "mergeQueue": 1, "runsQueued": 1, "runsInProgress": 1,
     }, metrics.read_relay(str(relay))
+    # Only a UTC instant leaves the file, whatever it held; a link, an oversize file or a free-text time is refused.
+    relay.write_text(json.dumps({"generatedAt": "2031-02-01T01:00:00+01:00", "pullRequests": [], "runs": []}))
+    assert metrics.read_relay(str(relay))["generatedAt"] == "2031-02-01T00:00:00Z"
+    relay.write_text(json.dumps({"generatedAt": "<b>soon</b>", "pullRequests": [], "runs": []}))
+    assert metrics.read_relay(str(relay)) is None
+    link = Path(directory) / "link.json"
+    relay.write_text(json.dumps({"generatedAt": "2031-02-01T00:00:00Z", "pullRequests": [], "runs": []}))
+    link.symlink_to(relay)
+    assert metrics.read_relay(str(link)) is None
+    metrics.RELAY_MAX_BYTES = 16
+    assert metrics.read_relay(str(relay)) is None
     relay.write_text("{")
     assert metrics.read_relay(str(relay)) is None
 

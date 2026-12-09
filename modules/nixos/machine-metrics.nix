@@ -4,7 +4,8 @@
 # (fleet/ci-hosts.nix) and WSL run it. The logic is ./machine-metrics.py; docs/hosts.md#machine-metrics says how a key
 # is registered and how to read a host's state.
 #
-# Each machine signs with its own Ed25519 key, a Clan var: the private half is placed root-only, the public half is
+# Each machine signs with its own Ed25519 key, a Clan var: the private half is placed for the unit's account
+# alone (0400), the public half is
 # committed (vars/per-machine/<host>/machine-metrics/public-key) and registered in the admin's
 # MACHINES_INGEST_PUBLIC_KEYS as `<host>-metrics:<host>:1:<public key>`. The key can sign this host's samples and
 # nothing else.
@@ -20,6 +21,10 @@ let
   keyFile = "/run/secrets/vars/${generator}/private-key";
   reported = config.clan.core.vars.generators.${generator}.files.private-key.path;
   hosts = import ../../fleet/hosts.nix;
+  # Never root. On dev-01 the operator, who owns the relay's snapshot it reads (and is root-equivalent there already);
+  # elsewhere a system account of its own. /proc's process entries, statvfs and systemd's unit list need no privilege.
+  user = if hostId == "dev-01" then hosts.${hostId}.username else "machine-metrics";
+  group = config.users.users.${user}.group;
 
   cfg = {
     endpoint = "https://admin.tyrode.dev/api/machines/ingest";
@@ -63,8 +68,8 @@ in
   clan.core.vars.generators.${generator} = {
     files.private-key = {
       secret = true;
-      owner = "root";
-      group = "root";
+      owner = user;
+      inherit group;
       mode = "0400";
     };
     files.public-key.secret = false;
@@ -84,19 +89,20 @@ in
     path = [ config.systemd.package ];
     serviceConfig = {
       Type = "oneshot";
+      User = user;
+      Group = group;
       ExecStart = "${script}/libexec/atyrode/machine-metrics ${configFile}";
       # The per-minute counters the next run measures from (ProtectSystem=strict leaves only this writable).
       StateDirectory = "machine-metrics";
       StateDirectoryMode = "0700";
       TimeoutStartSec = "50s";
       Nice = 10;
-      # Root for the key and every process's /proc entry; read-only everywhere, and the one capability it keeps
-      # reads the relay's file in the operator's home on dev-01.
-      CapabilityBoundingSet = [ "CAP_DAC_READ_SEARCH" ];
+      CapabilityBoundingSet = [ "" ];
       NoNewPrivileges = true;
       PrivateTmp = true;
       ProtectSystem = "strict";
-      ProtectHome = "read-only";
+      # dev-01 reads the relay's snapshot in the operator's home; nothing else reads a home.
+      ProtectHome = if hostId == "dev-01" then "read-only" else true;
       ProtectKernelModules = true;
       ProtectKernelTunables = true;
       ProtectControlGroups = true;
@@ -106,6 +112,14 @@ in
         "AF_UNIX"
       ];
     };
+  };
+
+  users = lib.mkIf (user == "machine-metrics") {
+    users.machine-metrics = {
+      isSystemUser = true;
+      group = "machine-metrics";
+    };
+    groups.machine-metrics = { };
   };
 
   systemd.timers.machine-metrics = {

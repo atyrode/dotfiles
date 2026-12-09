@@ -9,10 +9,12 @@ Usage: machine-metrics CONFIG.json            collect, sign and post one sample
 """
 
 import base64
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -29,6 +31,7 @@ DISK_TYPES = {"ext4", "ext3", "xfs", "btrfs", "zfs", "f2fs", "bcachefs"}
 SKIP_LINKS = re.compile(r"^(lo|veth|docker|br-|virbr|cni|flannel|wg|tun|tap|tailscale|vnet|kube)")
 UNIT_STATES = {"active", "activating", "deactivating", "reloading", "inactive", "failed"}
 SLOT = re.compile(r"[-@]([0-9]{1,2})\.service$")
+RELAY_MAX_BYTES = 8 * 2**20
 KEY_ID = re.compile(r"^[a-z0-9-]{1,32}$")
 
 
@@ -92,6 +95,15 @@ def read_network():
     return rx, tx
 
 
+def parse_stat(raw):
+    """[start time, cpu ticks, rss bytes, name] from a /proc/<pid>/stat line. A process name is bytes, not necessarily
+    UTF-8, and may hold parentheses: it runs from the first `(` to the last `)`."""
+    text = raw.decode("utf-8", "replace")
+    name, rest = text[text.index("(") + 1:text.rindex(")")], text[text.rindex(")") + 2:].split()
+    # Fields after the name, from 3 (state): utime is 14, stime 15, starttime 22, rss 24.
+    return [rest[19], int(rest[11]) + int(rest[12]), int(rest[21]) * PAGE, label(name)]
+
+
 def read_processes():
     """{pid: [start time, cpu ticks, rss bytes, name]} of every process readable now."""
     processes = {}
@@ -99,12 +111,9 @@ def read_processes():
         if not entry.name.isdigit():
             continue
         try:
-            text = (entry / "stat").read_text()
-        except OSError:
+            processes[entry.name] = parse_stat((entry / "stat").read_bytes())
+        except (OSError, ValueError, IndexError):
             continue
-        name, rest = text[text.index("(") + 1:text.rindex(")")], text[text.rindex(")") + 2:].split()
-        # Fields after the name, from 3 (state): utime is 14, stime 15, starttime 22, rss 24.
-        processes[entry.name] = [rest[19], int(rest[11]) + int(rest[12]), int(rest[21]) * PAGE, label(name)]
     return processes
 
 
@@ -170,15 +179,25 @@ def read_runners(patterns):
 
 def read_relay(path):
     """Counts from dev-01's CI-status relay snapshot (myParcelle scripts/ci/status-model.ts); None when absent or not
-    readable as one."""
+    readable as one. Read with the snapshot owner's own rights (the unit's user), never through a link, from a regular
+    file of at most RELAY_MAX_BYTES; only counts and a UTC instant leave it."""
     if path is None:
         return None
     try:
-        snapshot = json.loads(Path(path).read_text())
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as file:
+            stats = os.fstat(file.fileno())
+            if not stat.S_ISREG(stats.st_mode) or stats.st_size > RELAY_MAX_BYTES:
+                raise ValueError("not a regular file within the size bound")
+            snapshot = json.loads(file.read(RELAY_MAX_BYTES + 1))
+        generated = datetime.fromisoformat(str(snapshot["generatedAt"]).replace("Z", "+00:00"))
+        if generated.tzinfo is None:
+            raise ValueError("generatedAt has no offset")
+        generated_at = generated.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         pulls, runs = snapshot["pullRequests"], snapshot["runs"]
         live = [pull for pull in pulls if not pull.get("isDraft")]
         return {
-            "generatedAt": str(snapshot["generatedAt"]),
+            "generatedAt": generated_at,
             "open": len(pulls),
             "draft": len(pulls) - len(live),
             "ready": sum(pull.get("verdict") == "passing" for pull in live),

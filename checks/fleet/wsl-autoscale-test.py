@@ -587,7 +587,8 @@ class AutoscalerMainTest(unittest.TestCase):
     def test_the_first_sighting_of_a_queued_release_check_starts_the_pc_and_a_push_to_main_needs_two(self):
         workflow = ".github/workflows/check.yml"
         responses = {
-            "runners?per_page=100": {"total_count": 0, "runners": []},
+            **NO_LEGACY,
+            PC_RUNNERS: {"total_count": 0, "runners": []},
             "runs?status=queued&per_page=100": {"total_count": 1, "workflow_runs": [{"id": 100, "status": "queued", "path": workflow, "name": "check full qualification (suite shards: 4)", **QUALIFICATION}]},
             "runs?status=in_progress&per_page=100": {"total_count": 0, "workflow_runs": []},
             "runs/100/jobs?filter=latest&per_page=100": {"total_count": 1, "jobs": [
@@ -607,7 +608,7 @@ class AutoscalerMainTest(unittest.TestCase):
                 shown = {**responses, "runs?status=queued&per_page=100": {"total_count": 1, "workflow_runs": [run]}}
                 with patch.dict(self.main.__globals__, {
                     "api": shown.__getitem__, "workflow_catalog": lambda _checkout: {workflow: {"workflow_dispatch", "push"}},
-                    "trusted": lambda _path, _sha, _event: True,
+                    "trusted": lambda _path, _run: True,
                 }):
                     self.assertEqual(self.main(), 0)
                 self.assertEqual([call.args[0][-1] for call in self.run.call_args_list], verbs)

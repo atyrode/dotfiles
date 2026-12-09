@@ -459,11 +459,24 @@ def eligible_runs(document, catalog, trusted):
     return sorted(set(ids))
 
 
+def pull_request_gate_open():
+    """The operator-owned rollout gate for pull-request work on the PC: the repository variable CI_PC_PR_WORK is exactly "1".
+    Fail closed: an unset variable (404), a refusal, an outage or any other answer keeps pull requests from waking the PC."""
+    try:
+        document = api("actions/variables/CI_PC_PR_WORK", base=f"repos/{REPOSITORY}")
+        return isinstance(document, dict) and document.get("value") == "1"
+    except (GitHubUnavailable, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        return False
+
+
 def trusted(path, sha, event):
     """Whether commit `sha` is on main (the one ruleset-protected branch; not required for a pull request's) and its own copy of `path` may wake the PC
     for `event`, read from GitHub. Main's later edits to the file do not matter; main's current disallowance does
     (the catalog)."""
     base = f"repos/{REPOSITORY}"
+    # A pull request wakes the PC only while the operator's rollout gate is open (the planner routes nothing to it otherwise).
+    if event == "pull_request" and not pull_request_gate_open():
+        return False
     # Comparing the commit with main: `ahead` (main has it, plus later commits) or `identical` puts it on main. A pull
     # request's commit is not on main (by definition): its own copy of the workflow must pass the same test, and main's
     # current copy must too (the catalog), so a branch cannot make a workflow eligible that main does not allow.

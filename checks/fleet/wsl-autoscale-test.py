@@ -249,8 +249,14 @@ class AutoscalerTest(unittest.TestCase):
         files = {"b" * 40: safe, "c" * 40: privileged}
         asked = []
 
+        gate = {"value": "1"}
+
         def api(path, base):
             asked.append(path)
+            if path == "actions/variables/CI_PC_PR_WORK":
+                if gate is None:
+                    raise module["GitHubRefused"]("HTTP 404")
+                return gate
             commit = path.rsplit("ref=", 1)[-1]
             return {"type": "file", "encoding": "base64", "content": base64.b64encode(files[commit].encode()).decode()}
 

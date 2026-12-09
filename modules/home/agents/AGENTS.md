@@ -93,6 +93,10 @@ Keep the prompt short, include the context needed to answer, and put any
 commands to run in copyable code blocks. If the harness has no question tool,
 end the reply with the question alone on a clearly marked last line.
 
+Put each option's details in its own label or in a list immediately before the
+option group. Use lists for comparisons within a question, never tables (even
+plain-text ones), because the question tool may omit columns.
+
 When presenting visual results through the question tool (concepts, storyboards,
 animations or captures), show every concept and variant produced, not just the
 recommendation. Include each one's GIF inline and its board or frames, plus the

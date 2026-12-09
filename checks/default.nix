@@ -163,8 +163,9 @@ let
   # (pkgs/atyrode/lib/apply.sh names the same path), every value is encrypted
   # to the admins group, and the declared generators are exactly the fleet's:
   # a new one is a reviewed change, not a side effect. Each CI host holds only
-  # its runner registration token, its own osquery enrollment secret and the
-  # operator-alerts bot credential it shares with dev-01.
+  # its runner registration token, its own osquery enrollment secret, the
+  # operator-alerts bot credential it shares with dev-01 and its own
+  # machine-metrics signing key (it can sign that host's samples only).
   fleetGenerators = [
     "babel-custody"
     "fleet-osquery"
@@ -177,9 +178,10 @@ let
   expectedGenerators =
     name:
     if builtins.elem name (import ../fleet/ci-hosts.nix) then
-      # Holds only osquery enrollment and CI credentials, no Git or overlay keys.
+      # Holds only osquery enrollment, CI credentials and its metrics key, no Git or overlay keys.
       [
         "fleet-osquery-${name}"
+        "machine-metrics"
         "myparcelle-ci-github-token"
         "operator-alerts"
       ]
@@ -201,6 +203,10 @@ let
           "operator-alerts"
           "tern-workspace-dns"
         ]
+        ++ lib.optional (builtins.elem name [
+          "dev-01"
+          "wsl"
+        ]) "machine-metrics"
         ++ lib.optional (builtins.elem name [
           "dev-01"
           "macbook"

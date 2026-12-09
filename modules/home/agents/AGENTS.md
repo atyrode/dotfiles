@@ -178,6 +178,9 @@ work, pass `--settings keep` and report those differences to the operator.
 
 ## Credentials and tool state
 
+This personal policy owns the general secret-handling rule. Project rules add
+only the secrets and accepted value formats specific to that project.
+
 Leave tool-owned configuration, authentication, sessions and caches with their
 owning tool. When authentication is authorized, use its supported flow; never
 borrow, copy between machines, export or disclose credentials or session material.
@@ -186,25 +189,36 @@ are persistent or disk-backed. A reference to a secret may identify its name
 and authorized location, never its value.
 
 When an authorized secret must be set and a tool can set it, write a small,
-disposable script instead of sending the operator to a web console. Tell the
-operator exactly what to paste and where to obtain it. The script must read
-with echo disabled, validate the value's expected shape without displaying it,
-and send it through standard input or directly in an API request, never as a
-command argument or through a file. Only the owning secret tool may stage
-plaintext in a RAM-only (tmpfs) file that it creates and removes during
-encryption, as Clan does in `/dev/shm`. To prevent fallback to disk, the script
-must refuse to run unless that location is RAM-backed, writable by the tool
-and otherwise usable for staging. Print only the names of the secrets or
-settings being set, never their values, and delete the script after use.
+disposable script instead of sending the operator to a web console. Delete the
+script after use.
 
-The operator runs the script in their own terminal on the destination machine.
-The script must refuse to start if standard input is not a terminal or if
-launched by an agent tool call. Never run a secret prompt through an agent's
+For a prompting script, tell the operator exactly what to paste and where to
+obtain it. The script must read with echo disabled, validate the value's
+expected shape without displaying it, and send it through standard input or
+directly in an API request, never as a command argument or through a file. Only
+the owning secret tool may stage plaintext in a RAM-only (tmpfs) file that it
+creates and removes during encryption, as Clan does in `/dev/shm`. To prevent
+fallback to disk, the script must refuse to run unless that location is
+RAM-backed, writable by the tool and otherwise usable for staging. Print only
+the names of the secrets or settings being set, never their values.
+
+The operator runs a prompting script in their own terminal on the destination
+machine. The script must refuse to start if standard input is not a terminal or
+if launched by an agent tool call. Never run a secret prompt through an agent's
 tool terminal: it can echo and record what is typed even when the program
 disables echo. Manually entering the value in a console is error-prone and
 leaves the operator doing work the script can do safely; a prompt in the
 operator's own terminal keeps the value out of command lines, shell history,
 disk-backed files, logs and the agent's transcript.
+
+An agent may offer to run a secret-changing script only if unit tests prove
+that it fetches the value directly from its source through a child process
+(for example, `clever addon env`), keeps it only in memory, never puts it in
+command arguments, the environment, a file, a log or an error, and prints only
+names. The agent never sees the value and runs the script only after the
+operator agrees.
+Include a short operator-run alternative with each offer: one or two copyable
+commands, with nothing to type by hand.
 
 ## Optional command discovery
 

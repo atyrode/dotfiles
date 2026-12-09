@@ -80,7 +80,7 @@ repo_owner() {
 # repository context). Another host has none; remotes of several accounts, one of them
 # enrolled, are ambiguous and refused.
 owner=''
-command='' endpoint='' hostname=${GH_HOST:-github.com} repo=${GH_REPO:-} expect=''
+command='' subcommand='' endpoint='' selected='' seen='' hostname=${GH_HOST:-github.com} repo=${GH_REPO:-} expect=''
 for arg in "$@"; do
   if [[ -n $expect ]]; then
     case $expect in repo) repo=$arg ;; hostname) hostname=$arg ;; esac
@@ -95,7 +95,15 @@ for arg in "$@"; do
     --hostname=*) hostname=${arg#--hostname=} ;;
     # gh api's other options with a value: the value is no endpoint.
     --cache | --field | --header | --input | --jq | --method | --preview | --raw-field | --template | -[FHqXpft])
-      [[ $command == api ]] && expect=skip
+      if [[ $command == api ]]; then
+        expect=skip
+      elif [[ $arg == @(--jq|--template|-[FHqpt]) ]]; then
+        expect=skip # pr/issue: --body-file, --head, --jq, --project, --title
+      fi
+      ;;
+    # pr/issue options with a value: the value is no selector.
+    --body | --body-file | --title | --base | --head | --label | --add-label | --remove-label | --assignee | --add-assignee | --remove-assignee | --milestone | --reviewer | --add-reviewer | --remove-reviewer | --project | --add-project | --remove-project | --json | --subject | --match-head-commit | --author-email | --reason | --comment | -[bBlamrcT])
+      [[ $command != api ]] && expect=skip
       ;;
     -*) ;;
     *)
@@ -103,11 +111,25 @@ for arg in "$@"; do
         command=$arg
       elif [[ $command == api && -z $endpoint ]]; then
         endpoint=${arg#/}
+      elif [[ ($command == pr || $command == issue) && -z $subcommand ]]; then
+        subcommand=$arg
+      elif [[ $subcommand == comment && -z $seen ]]; then
+        # `gh pr comment` / `gh issue comment`: a pull request or issue URL as the selector names its repository,
+        # over --repo, as in gh. Only that first argument; other commands keep the checkout's or --repo's account.
+        seen=1
+        if [[ ($command == pr && ${arg,,} =~ ^https://github\.com/[^/]+/[^/]+/pull/[0-9]+([/?#]|$)) || ($command == issue && ${arg,,} =~ ^https://github\.com/[^/]+/[^/]+/issues/[0-9]+([/?#]|$)) ]]; then
+          selected=$arg
+        fi
       fi
       ;;
   esac
 done
 [[ $(lower "$hostname") == github.com ]] || exit 1
+if [[ -n $selected ]]; then
+  repo=${selected#*://}
+  repo=${repo#*/}
+  repo=${repo%%/*}/$(cut -d/ -f2 <<<"$repo")
+fi
 endpoint=${endpoint#https://api.github.com/}
 case $(lower "$endpoint") in
   repos/*/* | orgs/*/* | orgs/*)

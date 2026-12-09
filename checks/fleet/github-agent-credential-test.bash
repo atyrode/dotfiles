@@ -102,6 +102,27 @@ expect "$(GH_REPO=tyrode-dev/website resolve pr list)" "$org"
 cd "$TMPDIR/elsewhere"
 expect "$(resolve api /repos/tyrode-dev/myParcelle/actions/runs)" "$org"
 expect "$(resolve -R https://github.com/tyrode-dev/myParcelle pr view 1)" "$org"
+# A pull request, issue or run URL names its repository, over the checkout's remotes and --repo, as in gh.
+cd "$TMPDIR/parcel"
+expect "$(resolve pr comment https://github.com/atyrode/dotfiles/pull/1085 --body x)" "$user"
+expect "$(resolve -R tyrode-dev/myParcelle issue comment https://GitHub.com/ATyrode/dotfiles/issues/3 -b x)" "$user"
+# Only pr/issue comment, only its first argument.
+expect "$(resolve issue edit 12 --parent https://github.com/atyrode/dotfiles/issues/3)" "$org"
+expect "$(resolve issue comment 12 https://github.com/atyrode/dotfiles/issues/3)" "$org"
+expect "$(resolve pr view https://github.com/atyrode/dotfiles/pull/1)" "$org"
+expect "$(resolve pr comment https://github.com/atyrode/dotfiles/pull/1x -b x)" "$org"
+expect "$(resolve pr comment https://github.com/atyrode/dotfiles/pull/1/files -b x)" "$user"
+# Only pr/issue selectors: a run or release argument is an ID or a tag, a search term no selector.
+expect "$(resolve run view https://github.com/atyrode/dotfiles/actions/runs/9)" "$org"
+expect "$(resolve search prs https://github.com/atyrode/dotfiles/pull/1)" "$org"
+expect "$(resolve pr list https://github.com/atyrode/dotfiles/pull/1)" "$org"
+# Option values are no selector, before or after it.
+expect "$(resolve pr comment 12 --body https://github.com/atyrode/dotfiles/pull/1)" "$org"
+expect "$(resolve pr comment -F https://github.com/atyrode/dotfiles/pull/1 12)" "$org"
+expect "$(resolve pr merge --match-head-commit https://github.com/atyrode/dotfiles/pull/1 12)" "$org"
+expect "$(resolve pr edit -t https://github.com/atyrode/dotfiles/pull/1 12)" "$org"
+
+cd "$TMPDIR/elsewhere"
 expect "$(resolve api orgs/tyrode-dev)" "$org"
 expect "$(resolve api user)" "$human"
 expect "$(resolve api 'repos/{owner}/{repo}/pulls')" "$human"

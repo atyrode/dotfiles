@@ -111,6 +111,15 @@ let
       # PATH for the agents this omp runs; the real gh stays behind it.
       export PATH="${agentPath}/libexec/omp-configured/agent-path:$PATH"
 
+      # The agents commit under their own identity, the agents' GitHub App's bot,
+      # unsigned (the operator's signing key is his), and credit the operator: the
+      # global commit-msg hook (modules/home/git/commit-msg) adds this trailer.
+      export GIT_AUTHOR_NAME='tyrode-dev-agents[bot]' GIT_COMMITTER_NAME='tyrode-dev-agents[bot]'
+      export GIT_AUTHOR_EMAIL='366742266+tyrode-dev-agents[bot]@users.noreply.github.com'
+      export GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
+      export ATYRODE_GIT_COAUTHOR='Alex Tyrode <20166883+atyrode@users.noreply.github.com>'
+      export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=commit.gpgsign GIT_CONFIG_VALUE_0=false
+
       if [[ "''${1:-}" == update ]]; then
         printf '%s\n' "OMP is managed by Nix. Update the pinned derivation, then run 'atyrode apply'." >&2
         exit 2

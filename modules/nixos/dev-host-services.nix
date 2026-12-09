@@ -24,7 +24,10 @@ let
       pkgs.gh
       pkgs.git
       pkgs.openssh
-      (pkgs.python3.withPackages (p: [ p.pyyaml ]))
+      (pkgs.python3.withPackages (p: [
+        p.pyyaml
+        p.cryptography
+      ]))
     ];
     text = ''
       exec python3 ${./myparcelle-ci-wsl-autoscale.py}

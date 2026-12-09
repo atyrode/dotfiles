@@ -258,11 +258,29 @@ therefore place the run's commit on `main` (a comparison with `main` reads
 `ahead` or `identical`), and the workflow file at that commit must itself pass
 the same test for the run's event. Pull requests, on-request dispatches and every other branch never
 wake it; anything the controller cannot verify does not wake it either.
-After twenty observed idle minutes the controller stops the pool, at least
-15 minutes after the previous toggle, never while an eligible `release-check`
-run created in the last three hours is queued or in progress (the journal line
-prints `release-active=`).
-When such a job has waited five minutes with no PC runner online (the PC
+After twenty observed idle minutes the controller stops a pool it started
+itself, at least 15 minutes after the previous toggle, never while an eligible
+`release-check` run created in the last three hours is queued or in progress
+(the journal line prints `release-active=`). A pool the operator started
+(`sudo ci-burst on` at the PC: a pool seen on that the controller did not start)
+is manual and is never stopped for idleness; it stays on until he stops it or
+the PC stops it (the journal line prints `mode=manual`, `mode=auto` or `mode=-`).
+A pool that stays on with fewer slots active than configured for twelve
+minutes (six ticks; slots re-registering between jobs last at most five) gets
+`on` again, which starts the missing slots and leaves running ones alone.
+
+Each change the operator should know of is one direct message through
+admin.tyrode.dev (`notify.pc-ci-state`): started by the controller (and why),
+started at the console, stopped for idleness, stopped on the PC (with a hold,
+or without one: console `off`, the Windows disk or network guard, WSL
+stopping; dev-01 cannot tell these apart and says so), unreachable for two
+ticks while on and reachable again, slots restarted, a start refused (in fixed
+words: stale attestation, hold, apply in progress, disk; never the PC's text).
+The signing key is `~/.config/atyrode/pc-ci-notify.env` (`notify:plug --key-id
+pc-ci --target file:…`); without it, or when the send fails, the messages wait
+in `notify.json` in the state directory (the 20 newest) and the decision is
+unchanged.
+When work the PC can take has waited five minutes with no PC runner online (the PC
 unreachable, a start that failed, a lost registration), the controller logs
 one `PC wait outage: …` line and keeps `pending.json` in its state
 directory until the work is taken. operator-alerts turns it into one direct

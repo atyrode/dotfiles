@@ -13,6 +13,9 @@ from unittest.mock import patch
 
 module = runpy.run_path(sys.argv.pop())
 decide = module["decide"]
+witness = module["witness"]
+refusal = module["refusal"]
+SHORT_SAMPLES = module["SHORT_SAMPLES"]
 IDLE_SECONDS = module["IDLE_SECONDS"]
 occupancy = module["occupancy"]
 eligible_events = module["eligible_events"]
@@ -58,6 +61,60 @@ class AutoscalerTest(unittest.TestCase):
         busy, action = decide(state, 1320, pool_on=True, idle=False)
         self.assertIsNone(action)
         self.assertIsNone(decide(busy, 1440, pool_on=True, idle=True)[1])
+
+    def test_a_pool_the_operator_turned_on_is_never_turned_off_for_idleness(self):
+        state = {}
+        for now in range(120, 3 * IDLE_SECONDS, 120):
+            state, action = decide(state, now, pool_on=True, idle=True, slots=3, configured=3, sticky=True)
+            self.assertIsNone(action)
+        self.assertEqual(decide(state, 3 * IDLE_SECONDS, pool_on=True, idle=True, slots=3, configured=3)[1], "off")
+
+    def test_a_stalled_slot_is_restarted_but_slots_between_jobs_are_not(self):
+        state = {}
+        for now in range(1, SHORT_SAMPLES):
+            state, action = decide(state, 120 * now, pool_on=True, slots=1, configured=3, sticky=True)
+            self.assertIsNone(action)
+        self.assertEqual(decide(state, 120 * SHORT_SAMPLES, pool_on=True, slots=1, configured=3)[1], "on")
+        # A full tick in between restarts the count; a hold or an unreachable PC is never restarted from here.
+        full, _ = decide(state, 120 * SHORT_SAMPLES, pool_on=True, slots=3, configured=3)
+        self.assertIsNone(decide(full, 120 * SHORT_SAMPLES + 120, pool_on=True, slots=1, configured=3)[1])
+        self.assertIsNone(decide(state, 120 * SHORT_SAMPLES, pool_on=True, held=True, slots=1, configured=3)[1])
+        self.assertIsNone(decide({**state, "last_flip": 120 * SHORT_SAMPLES - 60}, 120 * SHORT_SAMPLES,
+                                 pool_on=True, slots=1, configured=3)[1])
+
+    def test_who_turned_the_pool_on_and_why_it_stopped(self):
+        on = {"reachable": True, "status": "on", "held": False, "active": 3, "configured": 3}
+        off = {**on, "status": "off", "active": 0, "configured": 0}
+        # The first observation is not news, but a pool already on was the operator's.
+        memory, events = witness({}, **on)
+        self.assertEqual((memory["mode"], events), ("manual", []))
+        memory, events = witness({"seen": "off"}, **on)
+        self.assertEqual((memory["mode"], [e["title"] for e in events]), ("manual", ["PC CI allumé à la console"]))
+        # A start of this unit records itself; seeing it on again is not news.
+        self.assertEqual(witness({"seen": "on", "mode": "auto"}, **on), ({"seen": "on", "mode": "auto", "lost": 0}, []))
+        memory, events = witness({"seen": "on", "mode": "manual"}, **{**off, "held": True})
+        self.assertEqual((memory["mode"], events[0]["severity"]), (None, "warning"))
+        self.assertIn("hold", events[0]["lines"][0])
+        self.assertIn("dev-01 ne voit pas laquelle", witness({"seen": "on"}, **off)[1][0]["lines"][0])
+        self.assertEqual(witness({"seen": "off"}, **off)[1], [])
+        # Unreachable on two ticks in a row while on is one message, and its end another; a draining pool is no news.
+        gone = {**off, "reachable": False, "status": None}
+        memory, events = witness({"seen": "on", "mode": "manual"}, **gone)
+        self.assertEqual(events, [])
+        memory, events = witness(memory, **gone)
+        self.assertEqual([e["title"] for e in events], ["PC CI injoignable"])
+        self.assertEqual(witness(memory, **gone)[1], [])
+        memory, events = witness(memory, **on)
+        self.assertEqual(([e["title"] for e in events], memory["mode"]), (["PC CI de nouveau joignable"], "manual"))
+        self.assertEqual(witness({"seen": "on", "mode": "auto"}, **{**on, "status": "draining"})[1], [])
+
+    def test_a_refusal_is_told_in_fixed_words_never_the_pcs_text(self):
+        stale = subprocess.CalledProcessError(1, "ssh", stderr="ci-burst: isolation verification is stale /secret/path")
+        self.assertIn("sudo ci-burst attest", refusal(stale))
+        self.assertNotIn("secret", refusal(stale))
+        self.assertIn("release", refusal(subprocess.CalledProcessError(1, "ssh", stderr="operator hold is set; x")))
+        self.assertIn("15 min", refusal(subprocess.TimeoutExpired("ssh", 900)))
+        self.assertNotIn("token", refusal(subprocess.CalledProcessError(1, "ssh", stderr="ghp_token leaked")))
 
     def test_error_clears_observations_but_retains_flip_cooldown(self):
         pending = {"queued": True}
@@ -319,6 +376,44 @@ class AutoscalerMainTest(unittest.TestCase):
         self.enterContext(patch.object(module["time"], "monotonic", return_value=1200))
         self.run = self.enterContext(patch.object(subprocess, "run"))
 
+    def idle_tick(self, mode):
+        """One tick 25 idle minutes into a complete, idle pool last seen on in `mode`."""
+        state = json.loads(self.state.read_text())
+        self.state.write_text(json.dumps({**state, "last": 1080, "idle_since": 1200 - 25 * 60, "last_flip": 0,
+                                          "seen": "on", "mode": mode, "lost": 0}))
+        self.run.side_effect = lambda args, **_: subprocess.CompletedProcess(args, 0, stdout={
+            "status": "WSL burst on: 3 active slots; operator hold=no; configured slots=3",
+            "off": "Slots stopped.",
+        }[args[-1]])
+        empty = {"total_count": 0, "workflow_runs": []}
+        responses = {
+            "runners?per_page=100": {"total_count": 3, "runners": [
+                {"name": f"wsl-merge-{i}-ab12", "status": "online", "labels": [{"name": "ci-shared"}], "busy": False}
+                for i in range(1, 4)
+            ]},
+            "runs?status=queued&per_page=100": empty, "runs?status=in_progress&per_page=100": empty,
+        }
+        def offline(_events, _stamp):
+            raise OSError("offline")
+        with patch.dict(self.main.__globals__, {
+            "api": responses.__getitem__, "workflow_catalog": lambda _checkout: {}, "post_events": offline,
+        }):
+            self.assertEqual(self.main(), 0)
+        return [call.args[0][-1] for call in self.run.call_args_list]
+
+    def test_an_idle_pool_the_operator_started_stays_on_and_an_automatic_one_goes_off_with_a_notice(self):
+        self.assertEqual(self.idle_tick("manual"), ["status"])
+        self.assertIn("decision=wait; mode=manual", self.stdout.getvalue())
+        self.assertEqual(json.loads(Path(self.state.parent, "notify.json").read_text())["pending"], [])
+        self.run.reset_mock()
+        self.assertEqual(self.idle_tick("auto"), ["status", "off"])
+        saved = json.loads(self.state.read_text())
+        self.assertEqual((saved["seen"], saved["mode"]), ("off", None))
+        # Not delivered (no network here): kept for the next tick, in words the operator reads.
+        [notice] = json.loads(Path(self.state.parent, "notify.json").read_text())["pending"]
+        self.assertEqual(notice["title"], "PC CI éteint : inactif depuis 20 min")
+        self.assertIn("notify: not sent", self.stderr.getvalue())
+
     def assert_status_waits(self, error):
         original = json.loads(self.state.read_text())
         self.run.side_effect = error
@@ -332,11 +427,11 @@ class AutoscalerMainTest(unittest.TestCase):
         }):
             self.assertEqual(self.main(), 0)
         self.assertEqual(self.stdout.getvalue(), "wsl unreachable; pc-online=0; sampled-run=7; queued-shared=False; "
-                                                 "pressure-samples=0; idle-seconds=0; release-active=False; decision=wait\n")
+                                                 "pressure-samples=0; idle-seconds=0; release-active=False; decision=wait; mode=-\n")
         self.assertEqual(self.stderr.getvalue(), "")
         self.assertEqual([call.args[0][-1] for call in self.run.call_args_list], ["status"])
         self.assertEqual(json.loads(self.state.read_text()), {
-            **original, "last": 1200, "pressure": 0, "idle_since": None, "waiting_since": None,
+            **original, "last": 1200, "pressure": 0, "idle_since": None, "waiting_since": None, "short": 0, "lost": 1,
         })
 
     def test_pc_work_waiting_five_minutes_without_a_pc_runner_is_one_outage(self):
@@ -656,6 +751,8 @@ class GitHubOutageTickTest(unittest.TestCase):
         self.burst = {
             "boot": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
             "last": 1080, "last_flip": 120, "pressure": 2, "idle_since": None, "sampled_run": 7,
+            # The pool as last seen (`witness`): unchanged by these ticks.
+            "seen": "off", "mode": None, "lost": 0,
         }
         self.state.write_text(json.dumps(self.burst))
         self.state.with_name("armed").touch()

@@ -550,7 +550,10 @@ logic in [`operator-alerts.py`](../modules/nixos/operator-alerts.py)) scans
 the machine and sends the operator one Discord direct message from the
 operator's own bot when something changed. A check alerts after **two
 consecutive failures** (about ten minutes), is repeated once a day while it
-stays failed, and sends `recovered` when it passes. One scan sends one message,
+stays failed, and sends `recovered` when it passes. A failing check whose
+failure detail changes (for example a new `reason`) is sent again once the new
+detail holds for two consecutive runs, with a `Previously:` line naming the
+last one sent; this restarts the daily reminder. One scan sends one message,
 at most six messages per rolling hour; a change that could not be delivered
 (Discord down, rate limit) stays pending and goes out on a later run.
 
@@ -596,7 +599,7 @@ It checks:
   `reason` of 1 to 60 characters from letters, digits, space and `,.'-` is
   used; otherwise the alert falls back to the status. Nothing else from the
   body reaches a message or the log. A reason that changes while the check
-  keeps failing sends nothing new: the daily reminder shows the current one,
+  keeps failing (including a lost reason) is a changed detail, sent as above,
   and recovery reads, for example, `PortalHub storage recovered`;
 - the other machine: `dev-01` and `ci-01` connect to each other's sshd on
   `<host>.<domain>:22` and expect the `SSH-` greeting. No login, no credential

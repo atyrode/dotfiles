@@ -6,7 +6,9 @@ the state directory, and sends the changes to the operator as a single direct
 message from the operator's own bot: create the DM channel (Discord returns the existing one), post the message.
 
 A check alerts after two consecutive failures and sends one "recovered" when
-it passes again. An alert that stays open is repeated daily. The credential is
+it passes again. An alert that stays open is repeated daily, and sent again
+early when its failure detail changes and the new detail holds for as many
+consecutive runs as a new alert needs. The credential is
 a JSON file read from the systemd credential directory, never from argv.
 State only moves to "alerting" or "recovered" once the DM was accepted, so a
 Discord outage or the rate limit defers a message instead of losing it.
@@ -282,7 +284,7 @@ def describe(key, detail):
     return (key, f"{key}: {detail}", None, None)
 
 
-def block(host, key, detail, seconds, recovered=False, reminder=False):
+def block(host, key, detail, seconds, recovered=False, reminder=False, previous=None):
     subject, title, state, hint = describe(key, detail)
     if recovered:
         if key == WSL_RECEIPT_KEY:
@@ -293,6 +295,8 @@ def block(host, key, detail, seconds, recovered=False, reminder=False):
         lines.append(state)
     if reminder or state is None:
         lines.append(f"Failing for {duration(seconds)}")
+    if previous is not None:
+        lines.append(f"Previously: {describe(key, previous)[1]}")
     if hint:
         lines.append(f"Check: `{hint}`")
     if key == WSL_RECEIPT_KEY:
@@ -307,6 +311,9 @@ def advance(state, results, owned, now, cfg):
     passed. Any other recorded key the run did not report (its probe could not
     run) is left as it was. `since` is the first failure of the current run of
     failures; entries from before it was kept fall back to when they alerted.
+    `shown` is the detail last delivered for an open alert and `repeats` the
+    consecutive runs with the current detail: an open alert whose detail
+    differs from `shown` for `failuresBeforeAlert` runs is sent again.
     """
     checks = state.setdefault("checks", {})
     changes = []
@@ -337,12 +344,21 @@ def advance(state, results, owned, now, cfg):
             continue
         if entry["fails"] == 0:
             entry["since"] = now
+            entry["repeats"] = 0
         entry["fails"] += 1
+        if entry["alerting"]:
+            # Open alerts from before `shown` was kept delivered their stored detail.
+            entry.setdefault("shown", entry.get("detail", detail))
+        entry["repeats"] = entry.get("repeats", 0) + 1 if detail == entry.get("detail") else 1
         entry["detail"] = detail
         elapsed = now - entry["since"]
         if entry["fails"] >= cfg["failuresBeforeAlert"] and not entry["alerting"]:
             changes.append((block(cfg["host"], key, detail, elapsed), entry, True))
-        elif entry["alerting"] and key != WSL_RECEIPT_KEY and now - entry["notified"] >= cfg["reminderSeconds"]:
+        elif not entry["alerting"] or key == WSL_RECEIPT_KEY:
+            continue
+        elif detail != entry["shown"] and entry["repeats"] >= cfg["failuresBeforeAlert"]:
+            changes.append((block(cfg["host"], key, detail, elapsed, reminder=True, previous=entry["shown"]), entry, True))
+        elif now - entry["notified"] >= cfg["reminderSeconds"]:
             changes.append((block(cfg["host"], key, detail, elapsed, reminder=True), entry, True))
     return changes
 
@@ -430,9 +446,11 @@ def run(cfg, state, sender, collector=collect, now=None):
                 for _, entry, alerting in taken:
                     entry["alerting"] = alerting
                     entry["notified"] = now
-                    if not alerting:
-                        entry.pop("detail", None)
-                        entry.pop("since", None)
+                    if alerting:
+                        entry["shown"] = entry["detail"]
+                    else:
+                        for field in ("detail", "since", "shown", "repeats"):
+                            entry.pop(field, None)
     for key in [k for k, e in state.get("checks", {}).items() if not e["alerting"] and e["fails"] == 0]:
         del state["checks"][key]
     return status

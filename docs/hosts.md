@@ -416,6 +416,8 @@ with no targeted, daily, burn-in or on-request input), 25 for advisory and on-re
 compare, review-remote, post-merge advisory, the nightly and daily runs, an
 on-request dispatch), 100 for the rest. The journal line
 `myparcelle-ci: slot <n> <class> job: … CPU weight <w>` records each choice.
+The class is a scheduling hint, never release authority: the ref's shape and
+commit are what the dispatch says, not proof of protected ancestry.
 Every slot's unit sets `restartIfChanged = false`: `atyrode apply ci-01` (or `ci-02`)
 updates the unit files without restarting a running job, and each slot mints its new labels, runner image and limits at its
 next one-job restart. Verify the fresh registration and labels in the runner

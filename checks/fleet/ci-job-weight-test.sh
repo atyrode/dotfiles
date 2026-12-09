@@ -94,6 +94,7 @@ expect '100 unread' 'unreadable message' < <(printf '%s\n' '[WORKER 2026-12-09 2
 expect '100 unread' 'message that never closes' < <(printf '%s\n' '[WORKER 2026-12-09 22:35:20Z INFO Worker] Job message:' \
   '[WORKER 2026-12-09 22:35:20Z INFO Worker]  {')
 expect '100 unread' 'message over 8 MiB' < <(
+  exec 2>/dev/null # the generator outlives the reader's 8 MiB stop
   printf '%s\n' '[WORKER 2026-12-09 22:35:20Z INFO Worker] Job message:' '[WORKER 2026-12-09 22:35:20Z INFO Worker]  {'
   head -c 9000000 /dev/zero | tr '\0' x | fold -w 1000 | sed 's/^/[WORKER 2026-12-09 22:35:20Z INFO Worker]   /'
   echo '[WORKER 2026-12-09 22:35:20Z INFO Worker] }'

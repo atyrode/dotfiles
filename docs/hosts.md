@@ -160,6 +160,32 @@ register its public half
 (`sudo "$openssl" pkey -in /var/lib/fleet-status/signing-key -pubout -outform DER | tail -c 32 | base64`)
 under a new key id.
 
+### Machine metrics
+
+`dev-01`, the CI hosts and `wsl` run
+[`modules/nixos/machine-metrics.nix`](../modules/nixos/machine-metrics.nix):
+at half past every minute, `machine-metrics.service` posts one signed sample to
+the admin's machines page (`https://admin.tyrode.dev/machines`, website
+`admin/pages/machines`), which keeps the history and shows when a host last
+reported. A sample holds CPU (over the whole minute, from the previous run's
+counters in `/var/lib/machine-metrics`), load, memory and swap, real
+filesystems, traffic of the machine's own links, the busiest processes grouped
+by short name (never a command line), the myParcelle runner units
+(`myparcelle-ci-runner-*`, `myparcelle-ci-wsl-slot@*`) and, on `wsl`, the GPU
+through WSL's `nvidia-smi`. On `dev-01` it adds counts read from the CI-status
+relay's `status.json`; it never calls GitHub.
+
+Each machine signs with its own Clan var `machine-metrics` (private half at
+`/run/secrets/vars/machine-metrics/private-key`, public half committed under
+`vars/per-machine/<host>/machine-metrics/public-key`), registered in the
+admin's `MACHINES_INGEST_PUBLIC_KEYS` as
+`<host>-metrics:<host>:1:<public key>`. A failed post loses that minute only
+and is logged as `sample not sent: <type> <status>`
+(`journalctl -u machine-metrics`); the unit still succeeds, so the page, not
+an alert, shows a silent host. `--dry-run` after the configuration path
+prints the sample instead of sending it. For a live, on-host view, `btop`
+comes with the base profile (`modules/home/profiles/base.nix`).
+
 ### State backup on dev-01
 
 [`modules/nixos/dev-01-state-backup.nix`](../modules/nixos/dev-01-state-backup.nix)

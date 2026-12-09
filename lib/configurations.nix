@@ -255,10 +255,12 @@ let
         ../modules/nixos/fleet-status.nix
         ../modules/nixos/operator-alerts.nix
         ../modules/nixos/github-agent-broker.nix
+        ../modules/nixos/machine-metrics.nix
       ]
       ++ lib.optionals (builtins.elem name ciHosts) [
         ../modules/nixos/myparcelle-ci-host.nix
         ../modules/nixos/operator-alerts.nix
+        ../modules/nixos/machine-metrics.nix
       ]
       ++ fleetMachineModules
       ++ lib.optionals (!(builtins.elem name ciHosts)) operatorMachineModules;

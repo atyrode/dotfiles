@@ -279,7 +279,12 @@ in
           ];
         };
         path = tools;
-        environment.LD_LIBRARY_PATH = libraryPath;
+        environment = {
+          LD_LIBRARY_PATH = libraryPath;
+          # Whose heartbeat the watcher trusts in /var/lib/myparcelle-release-proposal
+          # (the tmpfiles rule above); without it the watcher does not watch.
+          RELEASE_PROPOSAL_HEARTBEAT_WRITER = host.username;
+        };
         serviceConfig = {
           Type = "oneshot";
           WorkingDirectory = checkout;

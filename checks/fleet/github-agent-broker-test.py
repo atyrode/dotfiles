@@ -1,7 +1,9 @@
 """The agents' GitHub broker, a proxy, against a fake GitHub: real RS256 JWTs,
 installation lookup, one mint per token lifetime, the installation's token
 added by the broker alone (the agent's placeholder never leaves it), only the
-agents' routes and repositories, the quota floors from GitHub's own counts,
+agents' routes and repositories (the token itself bound to them), the quota
+floors from GitHub's own counts (monotone within a window, less what requests
+in flight may spend),
 downloads followed without the token, redirects of the App's own calls refused
 (the JWT never follows one), and no credential in an answer or the log.
 
@@ -9,6 +11,7 @@ downloads followed without the token, redirects of the App's own calls refused
 """
 
 import base64
+import importlib.util
 import http.client
 import json
 import os
@@ -26,7 +29,8 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 BROKER = sys.argv[1]
 CLIENT_ID = "Iv23liTestClientId"
 PLACEHOLDER = "token github-agent-broker"
-RESERVED = "token github-agent-broker:reserve"
+# Not an authority: the broker has no reserve exception a caller could claim.
+OLD_MARKER = "token github-agent-broker:reserve"
 key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 public = key.public_key()
 
@@ -39,12 +43,13 @@ class GitHub:
     """What the broker sent, and what to answer."""
 
     def __init__(self):
-        self.app: list[tuple[str, str]] = []  # the App's own (JWT) calls
+        self.app: list[tuple[str, str, dict | None]] = []  # the App's own (JWT) calls, with their body
         self.api: list[tuple[str, str, str, bytes]] = []  # (method, path, Authorization, body) of proxied calls
         self.downloads: list[str] = []  # the Authorization a download was fetched with
         self.leaks: list[str] = []
         self.lifetime = 3600
         self.remaining = 5000
+        self.reset = int(time.time()) + 3600
         self.fail_mint = False
         self.redirect_mint = False
         self.serial = 0
@@ -93,7 +98,7 @@ class Fake(BaseHTTPRequestHandler):
             self._answer(200, b"log-bytes")
             return
         if path.startswith("/app/"):
-            github.app.append((self.command, path))
+            github.app.append((self.command, path, json.loads(body) if body else None))
             assert self._jwt_ok()
             if path == "/app/installations?per_page=100":
                 self._answer(200, [{"id": 11, "account": {"login": "Tyrode-Dev"}}, {"id": 22, "account": {"login": "atyrode"}}])
@@ -107,9 +112,9 @@ class Fake(BaseHTTPRequestHandler):
                 self._answer(201, {"token": f"ghs_{path.split('/')[3]}_{github.serial}", "expires_at": expires})
             return
         github.api.append((self.command, path, authorization, body))
-        reset = str(int(time.time()) + 3600)
+        reset = str(github.reset)
         if path == "/rate_limit":
-            limits = {"remaining": github.remaining, "reset": int(reset)}
+            limits = {"remaining": github.remaining, "reset": github.reset}
             self._answer(200, {"resources": {"core": limits, "graphql": limits}})
         elif path.endswith("/actions/runs/1/logs"):
             self._answer(302, b"", {"Location": f"http://127.0.0.1:{self.server.server_port}/download/log?sig=1"})
@@ -146,6 +151,53 @@ def graphql(query: str) -> bytes:
 
 def mints() -> list:
     return [entry for entry in github.app if entry[0] == "POST"]
+
+
+def accounting() -> None:
+    """The floors' arithmetic, with answers out of order and requests in flight."""
+    spec = importlib.util.spec_from_file_location("broker", BROKER)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    now = 1_000_000
+    broker = module.Broker({"api": "http://unused", "clientId": "1", "keyFile": "/nonexistent", "owners": {"o": ["r"]}, "floor": {"reserve": 500, "emergency": 100}}, now=lambda: now)
+    reset = now + 3600
+    broker.observe("o", {"x-ratelimit-resource": "core", "x-ratelimit-remaining": "502", "x-ratelimit-reset": str(reset)})
+    # A delayed answer from earlier in the window never raises the count.
+    broker.observe("o", {"x-ratelimit-resource": "core", "x-ratelimit-remaining": "900", "x-ratelimit-reset": str(reset)})
+    assert broker.quota[("o", "core")][0] == 502
+    # Two reads in flight spend down to the floor exactly; a third would cross it.
+    held = [broker.admit("o", "read", "core"), broker.admit("o", "read", "core")]
+    assert held == [1, 1]
+    try:
+        broker.admit("o", "read", "core")
+        raise AssertionError("a read below the reserve floor was admitted")
+    except module.Refused as refused:
+        assert refused.status == 429 and refused.reset == reset
+    # Writes go on to the emergency floor, emergencies past it.
+    assert broker.admit("o", "write", "core") == 1
+    for _ in held + [1]:
+        broker.release("o", "core", 1)
+    assert broker.admit("o", "read", "core") == 1
+    # A GraphQL request holds GRAPHQL_RESERVE points until its answer reports the real cost.
+    broker.observe("o", {"x-ratelimit-resource": "graphql", "x-ratelimit-remaining": str(500 + module.GRAPHQL_RESERVE), "x-ratelimit-reset": str(reset)})
+    assert broker.admit("o", "read", "graphql") == module.GRAPHQL_RESERVE
+    try:
+        broker.admit("o", "read", "graphql")
+        raise AssertionError("a GraphQL read below the reserve floor was admitted")
+    except module.Refused:
+        pass
+    broker.observe("o", {"x-ratelimit-resource": "graphql", "x-ratelimit-remaining": str(500 + module.GRAPHQL_RESERVE - 1), "x-ratelimit-reset": str(reset)})
+    broker.release("o", "graphql", module.GRAPHQL_RESERVE)
+    # Its answer said it cost one point: the next request is checked against that count.
+    try:
+        broker.admit("o", "read", "graphql")
+        raise AssertionError("a GraphQL read below the reserve floor was admitted")
+    except module.Refused:
+        pass
+    assert broker.admit("o", "write", "graphql") == module.GRAPHQL_RESERVE
+    # The next window replaces the count, keeping what is still in flight.
+    broker.observe("o", {"x-ratelimit-resource": "core", "x-ratelimit-remaining": "5000", "x-ratelimit-reset": str(reset + 3600)})
+    assert broker.quota[("o", "core")][:2] == [5000, reset + 3600]
 
 
 def main() -> None:
@@ -190,7 +242,8 @@ def main() -> None:
             status, body, headers = call(org, "GET", "/repos/Tyrode-Dev/myParcelle/pulls?state=open")
             assert status == 200 and json.loads(body) == {"ok": True}, (status, body)
             assert "ghs_" not in body + json.dumps(headers)
-            assert mints() == [("POST", "/app/installations/11/access_tokens")], mints()
+            # Minted for the allowed repositories only: GraphQL and search reach no other private repository.
+            assert mints() == [("POST", "/app/installations/11/access_tokens", {"repositories": ["myparcelle"]})], mints()
             # The floor's first look at the quota is GitHub's free /rate_limit, then the read itself.
             assert [(m, p, a) for m, p, a, _ in github.api] == [
                 ("GET", "/rate_limit", "token ghs_11_1"),
@@ -205,11 +258,11 @@ def main() -> None:
             github.lifetime = 300
             assert call(user, "GET", "/repos/atyrode/dotfiles")[0] == 200
             assert call(user, "GET", "/repos/atyrode/dotfiles")[0] == 200
-            assert [entry[1] for entry in mints()][-2:] == ["/app/installations/22/access_tokens"] * 2, mints()
+            assert [entry[1:] for entry in mints()][-2:] == [("/app/installations/22/access_tokens", {"repositories": ["dotfiles"]})] * 2, mints()
             assert github.api[-1][2] == f"token ghs_22_{github.serial}"
             github.lifetime = 3600
             # The installations are listed once.
-            assert [entry for entry in github.app if entry[0] == "GET"] == [("GET", "/app/installations?per_page=100")]
+            assert [entry for entry in github.app if entry[0] == "GET"] == [("GET", "/app/installations?per_page=100", None)]
 
             # Writes agents make go on; GraphQL queries are reads, even naming a mutation in a string.
             assert call(org, "POST", "/repos/tyrode-dev/myparcelle/issues/1/comments", b'{"body":"x"}')[0] == 200
@@ -227,6 +280,9 @@ def main() -> None:
                 (org, "PATCH", "/repos/tyrode-dev/myparcelle/git/refs/heads/main", b"{}", "api.github.com"),
                 (org, "PUT", "/repos/tyrode-dev/myparcelle/collaborators/x", b"{}", "api.github.com"),
                 (org, "POST", "/repos/tyrode-dev/myparcelle/hooks", b"{}", "api.github.com"),
+                (org, "GET", "/repos/tyrode-dev/myparcelle/hooks", b"", "api.github.com"),  # administration, even as a read
+                (org, "GET", "/repos/tyrode-dev/myparcelle/collaborators/x/permission", b"", "api.github.com"),
+                (org, "GET", "/repos/tyrode-dev/myparcelle/actions/secrets", b"", "api.github.com"),
                 (org, "GET", "/orgs/atyrode", b"", "api.github.com"),
                 (org, "GET", "/user", b"", "api.github.com"),
                 (org, "GET", "/repos/tyrode-dev/myparcelle", b"", "evil.example"),
@@ -240,27 +296,28 @@ def main() -> None:
                 assert status in (400, 403) and "refused" in answer, (method, path, host, status, answer)
             assert len(github.api) == sent, github.api[sent:]
 
-            # Floors, from GitHub's own count: below the reserve only writes and the guard's reserved reads go on.
+            # Floors, from GitHub's own count: below the reserve only writes go on, and no caller's marker changes that.
             github.remaining = 400
-            assert call(org, "GET", "/repos/tyrode-dev/myparcelle/pulls")[0] == 200  # GitHub now says 400
-            status, answer, headers = call(org, "GET", "/repos/tyrode-dev/myparcelle/pulls")
-            assert status == 429 and "below 500" in answer and headers.get("X-RateLimit-Reset", "").isdigit(), (status, answer, headers)
-            assert call(org, "GET", "/repos/tyrode-dev/myparcelle/pulls", authorization=RESERVED)[0] == 200
-            assert github.api[-1][2] == "token ghs_11_1"  # the marker is the broker's, never GitHub's
+            assert call(org, "POST", "/repos/tyrode-dev/myparcelle/issues/1/comments", b'{"body":"x"}')[0] == 200  # GitHub now says 400
+            for auth in (PLACEHOLDER, OLD_MARKER):
+                status, answer, headers = call(org, "GET", "/repos/tyrode-dev/myparcelle/pulls", authorization=auth)
+                assert status == 429 and "below 500" in answer and headers.get("X-RateLimit-Reset") == str(github.reset), (status, answer, headers)
             assert call(org, "POST", "/repos/tyrode-dev/myparcelle/issues/1/comments", b'{"body":"x"}')[0] == 200
             # Below the emergency floor, only a merge, a release or a production deploy.
             github.remaining = 50
             assert call(org, "POST", "/repos/tyrode-dev/myparcelle/issues/1/comments", b'{"body":"x"}')[0] == 200  # GitHub now says 50
-            for path, body, auth in (
-                ("/repos/tyrode-dev/myparcelle/issues/1/comments", b'{"body":"x"}', PLACEHOLDER),
-                ("/repos/tyrode-dev/myparcelle/pulls", b"", RESERVED),
-            ):
-                status, answer, _ = call(org, "POST" if body else "GET", path, body, authorization=auth)
-                assert status == 429 and "kept for merge" in answer, (path, status, answer)
+            status, answer, _ = call(org, "POST", "/repos/tyrode-dev/myparcelle/issues/1/comments", b'{"body":"x"}')
+            assert status == 429 and "kept for merge" in answer, (status, answer)
             assert call(org, "PUT", "/repos/tyrode-dev/myparcelle/pulls/1/merge", b"{}")[0] == 200
             assert call(org, "POST", "/repos/tyrode-dev/myparcelle/actions/workflows/deploy.yml/dispatches", b'{"ref":"main"}')[0] == 200
+            # A higher count in the same window is an older answer: still refused.
             github.remaining = 5000
-            assert call(org, "POST", "/repos/tyrode-dev/myparcelle/actions/workflows/deploy.yml/dispatches", b'{"ref":"main"}')[0] == 200
+            assert call(org, "POST", "/repos/tyrode-dev/myparcelle/issues/1/comments", b'{"body":"x"}')[0] == 429
+            assert call(org, "PUT", "/repos/tyrode-dev/myparcelle/pulls/1/merge", b"{}")[0] == 200  # GitHub says 5000, same window
+            assert call(org, "GET", "/repos/tyrode-dev/myparcelle/pulls")[0] == 429
+            # A new window's count replaces it.
+            github.reset += 3600
+            assert call(org, "PUT", "/repos/tyrode-dev/myparcelle/pulls/1/merge", b"{}")[0] == 200
             assert call(org, "GET", "/repos/tyrode-dev/myparcelle/pulls")[0] == 200
 
             # A download GitHub redirects to is fetched by the broker, without the token; a redirect elsewhere is not followed.
@@ -300,6 +357,7 @@ def main() -> None:
         # An account the configuration does not name gets no socket served.
         stray = subprocess.run([sys.executable, BROKER, config, f"stranger={os.path.join(work, 'x.sock')}"], capture_output=True, text=True, timeout=30)
         assert stray.returncode != 0 and "unconfigured" in stray.stderr, stray
+    accounting()
     print("github-agent-broker: ok")
 
 

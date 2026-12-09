@@ -58,8 +58,8 @@ resolve() {
 }
 o=tyrode-dev
 # The broker's socket through a gh configuration, and a placeholder: never a token.
-org="0 GH_CONFIG_DIR=$brokers-gh/${o} GH_TOKEN=github-agent-broker MYPARCELLE_GH_CREDENTIAL=app:${o}"
-user="0 GH_CONFIG_DIR=$brokers-gh/atyrode GH_TOKEN=github-agent-broker MYPARCELLE_GH_CREDENTIAL=app:atyrode"
+org="0 GH_CONFIG_DIR=$brokers-gh/${o} GH_TOKEN=github-agent-broker MYPARCELLE_GH_CREDENTIAL=app:${o} MYPARCELLE_GH_BROKER=proxy-v1"
+user="0 GH_CONFIG_DIR=$brokers-gh/atyrode GH_TOKEN=github-agent-broker MYPARCELLE_GH_CREDENTIAL=app:atyrode MYPARCELLE_GH_BROKER=proxy-v1"
 human="1 "
 refused="75 "
 

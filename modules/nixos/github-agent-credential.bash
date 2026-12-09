@@ -12,6 +12,7 @@
 #   GH_CONFIG_DIR=<gh configuration naming that account's socket (http_unix_socket)>
 #   GH_TOKEN=github-agent-broker   (a placeholder the broker replaces)
 #   MYPARCELLE_GH_CREDENTIAL=app:<account>   (the quota pool the guard admits it against)
+#   MYPARCELLE_GH_BROKER=proxy-v1   (the broker keeps that pool's floors; the guard may leave them to it)
 # and exits 0. For any other destination it prints nothing and exits 1 (the
 # operator's login). An enrolled destination whose broker does not answer, or
 # one that cannot be told apart from an enrolled one, exits 75 with a reason on
@@ -114,7 +115,7 @@ is_enrolled "$owner" || exit 1
 socket=$brokers/$owner.sock
 # The broker answers /health itself, nothing goes to GitHub; --disable first: the user's curlrc must not redirect it.
 if [[ -S $socket && -r $configs/$owner/config.yml ]] && @curl@ --disable --silent --fail --max-time 30 --output /dev/null --unix-socket "$socket" http://github-agent-broker/health; then
-  printf 'GH_CONFIG_DIR=%s\nGH_TOKEN=github-agent-broker\nMYPARCELLE_GH_CREDENTIAL=app:%s\n' "$configs/$owner" "$owner"
+  printf 'GH_CONFIG_DIR=%s\nGH_TOKEN=github-agent-broker\nMYPARCELLE_GH_CREDENTIAL=app:%s\nMYPARCELLE_GH_BROKER=proxy-v1\n' "$configs/$owner" "$owner"
   exit 0
 fi
 refuse "the agents' GitHub App broker did not answer for $owner (systemctl status github-agent-broker); the operator's login is never used instead."

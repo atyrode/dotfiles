@@ -353,10 +353,14 @@ not answer, the call is refused. The broker replaces the placeholder with the
 installation's token for the routes agents use, on the repositories
 `atyrode.githubAgentBroker.repositories` lists, and refuses the rest (other
 repositories, administration, writes and GraphQL mutations not on its list).
-It keeps the installation's floors (`atyrode.githubAgentBroker.floor`) from
-GitHub's own `x-ratelimit-*` counts: below 500 requests left only writes and
-the guard's reserved reads go on, below 100 only a merge, a release or a
-production deploy. Any other account keeps
+It mints that token for the listed repositories only, so GraphQL and search
+reach no other private repository; public repositories stay readable, as with
+any token. It keeps the installation's floors
+(`atyrode.githubAgentBroker.floor`) from GitHub's own `x-ratelimit-*` counts,
+less what requests in flight may spend: below 500 requests left only writes go
+on, below 100 only a merge, a release or a production deploy. The resolver
+tells the guard so (`MYPARCELLE_GH_BROKER=proxy-v1`), and the guard then
+leaves that pool's floors to the broker. Any other account keeps
 the operator's login, and so does git (which spends no API quota). Nothing
 runs until the App's Client ID is set
 (`atyrode.githubAgentBroker.clientId`) and the key is placed.

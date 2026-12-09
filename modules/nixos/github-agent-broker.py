@@ -9,15 +9,22 @@ plain HTTP on the socket, `Host: api.github.com`) with a placeholder token.
 
 For each request the broker:
   - allows only the routes agents use: reads of the account's allowed
-    repositories and organization, the writes listed in REPO_WRITES, GraphQL
+    repositories (but not their administration: hooks, keys, collaborators,
+    secrets) and organization, the writes listed in REPO_WRITES, GraphQL
     queries and the mutations in MUTATIONS, `/rate_limit` and search;
-  - keeps the quota floors of the installation, from GitHub's own
-    `x-ratelimit-*` answers: below `reserve` left only writes and calls the
-    guard marks as reserved (placeholder `github-agent-broker:reserve`) go on;
-    below `emergency` only a merge, a release or a production deploy;
-  - sends it with the installation's token, minted with the App's JWT and kept
-    for its hour (re-minted with ten minutes left); downloads GitHub redirects
-    to (logs, artifacts) are followed here, without the token.
+  - keeps the quota floors of the installation: below `reserve` left only
+    writes go on, below `emergency` only a merge, a release or a production
+    deploy. It counts from GitHub's own `x-ratelimit-*` answers, never raising
+    a count within a reset window (answers can arrive out of order), less what
+    requests in flight may spend (a GraphQL request is reserved
+    GRAPHQL_RESERVE points until its answer says);
+  - sends it with the installation's token, minted with the App's JWT for the
+    account's allowed repositories only (so GraphQL and search reach no other
+    private repository) and kept for its hour (re-minted with ten minutes
+    left); downloads GitHub redirects to (logs, artifacts) are followed here,
+    without the token.
+Public repositories stay readable through GraphQL and search, as with any
+GitHub token; the token cannot write to them.
 `GET /health` with `Host: github-agent-broker` is answered by the broker
 itself (200 when the key is readable) for the resolver's check.
 Neither the key, the JWT nor a token is ever logged or answered.
@@ -50,7 +57,8 @@ from cryptography.hazmat.primitives.asymmetric import padding
 REFRESH_BEFORE = 600
 USER_AGENT = "github-agent-broker"
 PLACEHOLDER = "github-agent-broker"
-RESERVED = PLACEHOLDER + ":reserve"
+# What a GraphQL request may cost before its answer reports it (GitHub charges at least one point).
+GRAPHQL_RESERVE = 10
 HOP_BY_HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade"}
 
 # The writes agents make, under /repos/{account}/{repository}/, by method.
@@ -72,6 +80,8 @@ REPO_WRITES = {
         r"pulls/\d+/requested_reviewers", r"git/refs/heads/(?!main$).+", r"actions/caches(?:/\d+)?",
     ],
 }
+# Repository administration an installation token is never used to read, whatever the App's permissions.
+REPO_ADMIN_READS = r"(?:hooks|keys|collaborators|invitations|actions/secrets|dependabot/secrets|codespaces/secrets|environments/[^/]+/secrets|actions/runners/(?:registration|remove)-token)(?:/.*)?"
 # The emergency operations, the only calls the last `emergency` requests are kept for.
 EMERGENCY_WRITES = [
     ("PUT", r"pulls/\d+/merge"),
@@ -123,7 +133,7 @@ class Broker:
         self.upstreams = config.get("upstreams", {"api.github.com": "https://api.github.com", "uploads.github.com": "https://uploads.github.com"})
         self.download_hosts = config.get("downloadHosts", [".githubusercontent.com", ".blob.core.windows.net", "codeload.github.com"])
         self.download_schemes = config.get("downloadSchemes", ["https"])
-        # (account, resource) -> [remaining, reset epoch], from GitHub's answers.
+        # (account, resource) -> [remaining GitHub last reported, its reset epoch, spendable by requests in flight].
         self.quota: dict[tuple[str, str], list[int]] = {}
         self.quota_lock = threading.Lock()
         self.now = now
@@ -181,7 +191,8 @@ class Broker:
             cached = self.tokens.get(owner)
             if cached and cached[1] - self.now() > REFRESH_BEFORE:
                 return cached
-            minted = self._app_call("POST", f"/app/installations/{self._installation(owner)}/access_tokens")
+            # Bound to the allowed repositories: the installation may reach more.
+            minted = self._app_call("POST", f"/app/installations/{self._installation(owner)}/access_tokens", {"repositories": sorted(self.repositories[owner])})
             expires = calendar.timegm(time.strptime(minted["expires_at"], "%Y-%m-%dT%H:%M:%SZ"))
             self.tokens[owner] = (minted["token"], expires)
             print(f"minted a token for {owner}, expiring {minted['expires_at']}", flush=True)
@@ -212,9 +223,11 @@ class Broker:
         found = re.fullmatch(r"/repos/([^/]+)/([^/]+)(?:/(.*))?", path)
         if found:
             self._repository(owner, found.group(1), found.group(2))
-            if method == "GET":
-                return "read", "core"
             rest = found.group(3) or ""
+            if method == "GET":
+                if re.fullmatch(REPO_ADMIN_READS, rest):
+                    raise Refused(403, f"{rest} is repository administration, not for agents")
+                return "read", "core"
             if not any(re.fullmatch(pattern, rest) for pattern in REPO_WRITES.get(method, [])):
                 raise Refused(403, f"{method} {rest or '(repository)'} is not a write agents make")
             emergency = any(method == wanted and re.fullmatch(pattern, rest) for wanted, pattern in EMERGENCY_WRITES)
@@ -234,10 +247,11 @@ class Broker:
         if name.lower() not in self.repositories[owner]:
             raise Refused(403, f"{account}/{name} is not among the agents' repositories")
 
-    def admit(self, owner: str, kind: str, resource: str, reserved: bool) -> None:
-        """Keeps the floors of `resource` (core and GraphQL); raises Refused below them."""
+    def admit(self, owner: str, kind: str, resource: str) -> int:
+        """Keeps the floors of `resource` (core and GraphQL): what the request may spend, held until `release`. Raises Refused below them."""
         if kind == "free" or resource not in ("core", "graphql"):
-            return
+            return 0
+        cost = GRAPHQL_RESERVE if resource == "graphql" else 1
         with self.quota_lock:
             state = self.quota.get((owner, resource))
             if state is None or state[1] <= self.now():
@@ -245,16 +259,25 @@ class Broker:
             if state is None:
                 if kind == "read":
                     raise Refused(503, "the installation's quota cannot be read, so reads cannot be checked against the floor")
-                return
-            remaining = state[0]
-            if remaining < self.emergency and kind != "emergency":
-                raise Refused(429, f"{remaining} {resource} requests left this hour; the last {self.emergency} are kept for merge, release and production deploy", state[1])
-            if remaining < self.reserve and kind == "read" and not reserved:
-                raise Refused(429, f"{remaining} {resource} requests left this hour; below {self.reserve} only writes and the tools' reserved reads go on", state[1])
-            state[0] -= 1  # until GitHub's answer says better
+                return 0
+            left = state[0] - state[2] - cost
+            if left < self.emergency and kind != "emergency":
+                raise Refused(429, f"{state[0] - state[2]} {resource} requests left this hour; the last {self.emergency} are kept for merge, release and production deploy", state[1])
+            if left < self.reserve and kind == "read":
+                raise Refused(429, f"{state[0] - state[2]} {resource} requests left this hour; below {self.reserve} only writes go on", state[1])
+            state[2] += cost
+            return cost
+
+    def release(self, owner: str, resource: str, cost: int) -> None:
+        """The request's answer is in (or it failed): GitHub's count now holds what it spent."""
+        if cost:
+            with self.quota_lock:
+                state = self.quota.get((owner, resource))
+                if state:
+                    state[2] = max(0, state[2] - cost)
 
     def _rate(self, owner: str, resource: str):
-        """Asks GitHub (free of quota) for the installation's remaining calls; None if it cannot be read."""
+        """Asks GitHub (free of quota) for the installation's remaining calls; None if it cannot be read. Called under quota_lock."""
         try:
             response, connection = self.send(owner, "GET", "api.github.com", "/rate_limit", {}, b"")
             try:
@@ -264,17 +287,25 @@ class Broker:
             finally:
                 connection.close()
             for name in ("core", "graphql"):
-                self.quota[(owner, name)] = [int(resources[name]["remaining"]), int(resources[name]["reset"])]
+                self._record(owner, name, int(resources[name]["remaining"]), int(resources[name]["reset"]))
             return self.quota[(owner, resource)]
         except (BrokerError, OSError, ValueError, KeyError, TypeError):
             return None
+
+    def _record(self, owner: str, resource: str, remaining: int, reset: int) -> None:
+        """GitHub's count: a later window replaces the count, the same window only lowers it (answers arrive out of order)."""
+        state = self.quota.get((owner, resource))
+        if state is None or reset > state[1]:
+            self.quota[(owner, resource)] = [remaining, reset, state[2] if state else 0]
+        elif reset == state[1]:
+            state[0] = min(state[0], remaining)
 
     def observe(self, owner: str, headers) -> None:
         """GitHub's own count, from an answer's x-ratelimit-* headers."""
         resource, remaining, reset = (headers.get(f"x-ratelimit-{name}") for name in ("resource", "remaining", "reset"))
         if resource in ("core", "graphql") and remaining and reset and remaining.isdigit() and reset.isdigit():
             with self.quota_lock:
-                self.quota[(owner, resource)] = [int(remaining), int(reset)]
+                self._record(owner, resource, int(remaining), int(reset))
 
     def send(self, owner: str, method: str, host: str, target: str, headers: dict, body: bytes):
         """The request upstream with the installation's token: (response, connection)."""
@@ -393,10 +424,10 @@ class Handler(BaseHTTPRequestHandler):
             usable = os.access(broker.key_file, os.R_OK)
             self._send(200 if usable else 503, json.dumps({"ok": usable}) + "\n")
             return
-        reserved = (self.headers.get("Authorization") or "").split(" ", 1)[-1].strip() == RESERVED
+        resource, cost = "core", 0
         try:
             kind, resource = broker.route(owner, self.command, host, self.path, body)
-            broker.admit(owner, kind, resource, reserved)
+            cost = broker.admit(owner, kind, resource)
             headers = {name: value for name, value in self.headers.items() if name.lower() not in HOP_BY_HOP | {"authorization", "host", "content-length", "expect"}}
             if body:
                 headers["Content-Length"] = str(len(body))
@@ -407,10 +438,12 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokerError, OSError, http.client.HTTPException) as error:
             reason = str(error) if isinstance(error, BrokerError) else f"GitHub unreachable: {type(error).__name__}"
             print(f"{owner}: {reason}", file=sys.stderr, flush=True)
+            broker.release(owner, resource, cost)
             self._send(502, json.dumps({"message": f"github-agent-broker: {reason}"}) + "\n")
             return
         try:
             broker.observe(owner, response.headers)
+            broker.release(owner, resource, cost)
             location = response.headers.get("Location", "")
             if self.command == "GET" and response.status in (301, 302, 303, 307, 308) and location:
                 followed = None

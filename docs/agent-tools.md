@@ -69,11 +69,11 @@ agent shells.
 Use `ovnfs status` to check availability without starting a daemon and
 `systemctl status ovnfs.service` to diagnose the system unit. Use the unit,
 not `ovnfs start` or `ovnfs restart`, to manage it on these hosts. ovnfs
-v0.13.1 has no setting to disable client autostart, so the `ovnfs` that Home
+v0.13.1 has no setting to disable client autostart, so the package patches in `OVNFS_NO_AUTOSTART=1` and the `ovnfs` that Home
 Manager installs is a wrapper (`pkgs/ovnfs-guard`) that, where the unit file
 exists, waits up to three minutes for a unit that is still loading its state
 (about half a minute for 200 checkouts) and otherwise exits 69 naming the
-unit's state, instead of starting a private daemon; it refuses `serve`,
+unit's state, instead of starting a private daemon (it also sets `OVNFS_NO_AUTOSTART=1`, so a daemon that exits after its probe is not replaced by a private one); it refuses `serve`,
 `start` and `restart`. An explicit `OVNFS_STATE`/`OVNFS_MOUNT` (or `--state`,
 `--mount`) is a deliberate private daemon and passes through. Only a binary
 called by store path, or a shell that has not yet picked up the wrapper, can

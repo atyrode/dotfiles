@@ -43,6 +43,9 @@ if guarded "$@"; then
       exit 69
       ;;
   esac
+  # The probes below only narrow the window: this makes the client itself
+  # refuse to spawn a private daemon if the managed one exits after them.
+  export OVNFS_NO_AUTOSTART=1
   if ! "$real" status >/dev/null 2>&1; then
     active=$("$systemctl" show -p ActiveState --value ovnfs.service 2>/dev/null || true)
     # The unit is up while the daemon loads its state, which takes about

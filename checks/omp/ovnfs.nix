@@ -118,6 +118,14 @@ pkgs.runCommand "check-ovnfs" { nativeBuildInputs = [ pkgs.jq ]; } ''
   grep -Fq 'systemctl status ovnfs.service' "$TMPDIR/guard.err"
   test ! -e "$HOME/.local/state/ovnfs"
   ${lib.getExe' (guardedBy "inactive") "ovnfs"} --json version | jq -e --arg version 'v${lib.getVersion pkgs.ovnfs}' '.version == $version'
+  # The client itself never spawns a daemon when told not to (a daemon that
+  # exits between the wrapper's probe and the request): it fails, leaving no
+  # serve log or socket.
+  export HOME="$TMPDIR/noautostart"
+  mkdir -p "$HOME"
+  if OVNFS_NO_AUTOSTART=1 ${cli} ls 2>/dev/null; then exit 1; fi
+  test ! -e "$HOME/.local/state/ovnfs/serve.log"
+  test ! -e "$HOME/.local/state/ovnfs/admin.sock"
   # Without the unit (macbook, portable profiles) it is the plain client.
   ${
     lib.getExe (pkgs.ovnfs-guard.override { unitFile = "/nonexistent/ovnfs.service"; })

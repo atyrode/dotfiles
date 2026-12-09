@@ -130,9 +130,19 @@ git remote remove deploy
 git remote remove mirror
 git remote remove mirror2
 git remote remove bare
-git remote add bare github.com:Tyrode-Dev/myParcelle.git
+# Local remotes name no account.
+git remote add local1 file:///stencil-hq/x.git
+git remote add local2 /stencil-hq/x.git
+git remote add local3 ../stencil-hq/x.git
 expect "$(resolve pr list)" "$org"
-git remote remove bare
+git remote remove local1
+git remote remove local2
+git remote remove local3
+# GitHub's scp form without a user, as the only remote, names its account.
+mkdir -p "$TMPDIR/scp"
+git -C "$TMPDIR/scp" init -q
+git -C "$TMPDIR/scp" remote add origin github.com:ATyrode/dotfiles.git
+(cd "$TMPDIR/scp" && expect "$(resolve pr list)" "$user")
 
 # An enrolled account whose broker fails, is stopped or has no socket: refused, never the operator's login.
 cd "$TMPDIR/elsewhere"

@@ -38,7 +38,7 @@ is_enrolled() {
 # than github.com. A URL or scp form always names its host: `user@host:app.git`
 # (a Clever Cloud remote, say) is another host, never OWNER/REPO.
 repo_owner() {
-  local repo=$1 host='' path
+  local repo=$1 host='' path bare=''
   if [[ $repo == *://* ]]; then
     # scheme://[user@]host[:port]/path: the authority ends at the first slash.
     repo=${repo#*://}
@@ -52,15 +52,22 @@ repo_owner() {
     host=${host##*@}
     path=${repo#*:}
   else
-    # OWNER/REPO, or HOST/OWNER/REPO.
+    # OWNER/REPO, or HOST/OWNER/REPO; a local path (absolute or relative) is no repository on GitHub.
+    [[ $repo == /* || $repo == .* ]] && return 0
     path=$repo
+    bare=1
     if [[ $path == */*/* ]]; then
       host=${path%%/*}
       path=${path#*/}
     fi
   fi
   path=${path#/}
-  [[ -z $host || $(lower "$host") == github.com ]] || return 0
+  # Only the bare form may name no host; an empty URL authority (file:///...) is local.
+  if [[ -z $host ]]; then
+    [[ -n $bare ]] || return 0
+  elif [[ $(lower "$host") != github.com ]]; then
+    return 0
+  fi
   [[ $path == */* ]] && lower "${path%%/*}"
 }
 

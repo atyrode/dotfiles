@@ -410,8 +410,9 @@ either host. Slots 1 and 2 also carry
 or the application's merge policy. CPU is shared by cgroup weight under the
 account's 12-core quota, not pinned per slot. When a heavy slot's runner
 receives its job, the slot weighs the job's containers from the job message
-the runner logs before any step runs: 200 for a `release-check/` or `hotfix/`
-ref (the release's full check), 25 for advisory and on-request work (visual
+the runner logs before any step runs: 200 for the release's full check
+(`check.yml` dispatched on `release-check/<its own commit>` or `hotfix/<version>`
+with no targeted, daily, burn-in or on-request input), 25 for advisory and on-request work (visual
 compare, review-remote, post-merge advisory, the nightly and daily runs, an
 on-request dispatch), 100 for the rest. The journal line
 `myparcelle-ci: slot <n> <class> job: … CPU weight <w>` records each choice.

@@ -280,7 +280,7 @@ let
       # shares this IPv4-only namespace, and RootlessKit has no IPv6. The
       # inner daemon defaults to IPv4-only; a job may still create its own
       # private IPv6 network inside its disposable engine.
-      docker run --detach --rm --privileged --name "$name-engine" --network "$network" \
+      engine=$(docker run --detach --rm --privileged --name "$name-engine" --network "$network" \
         --memory="$engine_memory" --memory-swap="$engine_memory" \
         --sysctl net.ipv6.conf.all.disable_ipv6=1 \
         --sysctl net.ipv6.conf.default.disable_ipv6=1 \
@@ -290,27 +290,32 @@ let
         --entrypoint sh ${dindImage} -c \
         'mkdir -p /etc/docker && printf "%s\n" "$1" >/etc/docker/daemon.json && chown 1001:1001 /home/runner/_work &&
          exec dockerd-entrypoint.sh dockerd --config-file /etc/docker/daemon.json --host unix:///var/run/engine/docker.sock --group 123' \
-        sh ${lib.escapeShellArg innerDaemonConfig} \
-        >/dev/null
+        sh ${lib.escapeShellArg innerDaemonConfig})
+
       # The job's CPU weight, beside it: once the runner logs the job message,
       # both containers (and so every container in the job's engine) get the
-      # class's weight. Reading stops at the first message; a failure leaves the
-      # default weight and never touches the job.
+      # class's weight. Both are bound by ID (the engine's from its start, the
+      # runner's from --cidfile), never re-resolved by name. Reading stops at
+      # the first message; a failure leaves the default weight and never
+      # touches the job.
+      cidfile=$XDG_RUNTIME_DIR/myparcelle-ci-runner-$slot.cid
+      rm -f "$cidfile"
+      trap 'rm -f "$cidfile"' EXIT
       weigh() {
-        local container id line weight class
+        local runner="" id line weight class
         for _ in $(seq 120); do
-          docker container inspect "$name" >/dev/null 2>&1 && break
+          [[ -s $cidfile ]] && runner=$(<"$cidfile") && break
           sleep 1
         done
-        line=$(${lib.getExe jobWeight} < <(docker logs --follow "$name" 2>&1)) || return 0
+        [[ $runner =~ ^[0-9a-f]{64}$ && $engine =~ ^[0-9a-f]{64}$ ]] || return 0
+        line=$(${lib.getExe jobWeight} < <(docker logs --follow "$runner" 2>&1)) || return 0
         [[ -n $line ]] || return 0
         read -r weight class <<<"$line"
-        for container in "$name" "$name-engine"; do
-          if id=$(docker container inspect --format '{{.Id}}' "$container") &&
-            systemctl --user set-property --runtime "docker-$id.scope" "CPUWeight=$weight"; then
-            echo "myparcelle-ci: slot $slot $class job: $container CPU weight $weight"
+        for id in "$runner" "$engine"; do
+          if systemctl --user set-property --runtime "docker-$id.scope" "CPUWeight=$weight"; then
+            echo "myparcelle-ci: slot $slot $class job: container ''${id:0:12} CPU weight $weight"
           else
-            echo "myparcelle-ci: slot $slot $class job: could not set the CPU weight of $container" >&2
+            echo "myparcelle-ci: slot $slot $class job: could not set the CPU weight of container ''${id:0:12}" >&2
           fi
         done
       }
@@ -318,7 +323,7 @@ let
 
       # As root: the image's own entry gives the `runner` account its home and
       # waits up to 60 s for the engine, then drops to `runner`.
-      docker run --rm --name "$name" --network "container:$name-engine" --user 0 \
+      docker run --rm --name "$name" --cidfile "$cidfile" --network "container:$name-engine" --user 0 \
         --env GATE_CORES=${toString gateCores} \
         --env ACTIONS_RUNNER_INPUT_JITCONFIG --env DOCKER_HOST=unix:///var/run/engine/docker.sock \
         --volume "$name-socket:/var/run/engine" --volume "$name-work:/home/runner/_work" \

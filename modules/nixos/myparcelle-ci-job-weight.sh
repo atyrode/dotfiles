@@ -2,15 +2,19 @@
 # The CPU weight of one CI job, read from its runner container's log on stdin
 # (myparcelle-ci-host.nix). The runner's Worker logs the job message GitHub
 # sent it ("Job message:", then the message as indented JSON, one line per
-# entry, closed by a bare "}") before any step of the job runs. Only that
-# first message counts: a step can write to the container's output later, but
-# never before it. Reading stops there; prints `<weight> <class>`, or nothing
-# if the runner ended without a job.
+# entry, closed by a bare "}") among its first lines, before any step of the
+# job runs. Only that first record counts: a step can write to the container's
+# output later, never before. The header must come within the Worker's first
+# 100 lines and the message must close within 100000 lines; otherwise, or if
+# the runner ends without a job, nothing is printed and the default weight
+# stays. Prints `<weight> <class>`.
 #
-#   full-check  200  a release-check/<sha> or hotfix/<version> ref (the release's full check)
+#   full-check  200  the release's full check, exactly: check.yml dispatched on
+#                    release-check/<its own commit> or hotfix/<version>, with no
+#                    targeted, daily, burn-in or on-request input
 #   advisory     25  visual compare, review-remote captures and stories, post-merge
-#                    advisory, check.yml's nightly (schedule) and daily runs, on-request
-#                    dispatches (an `on_request_slot` input)
+#                    advisory, check.yml's nightly (schedule) and daily runs,
+#                    on-request dispatches (an `on_request_slot` input)
 #   ordinary    100  everything else: pull-request checks, snapshot, release jobs
 #   unread      100  a message that is not JSON
 #
@@ -19,9 +23,12 @@
 set -euo pipefail
 
 message=$(awk '
+  !/^\[WORKER / { next }
   !on && /^\[WORKER [^]]* INFO Worker\] Job message:$/ { on = 1; next }
-  on && /^\[WORKER [^]]* INFO Worker\] / {
+  !on { if (++worker >= 100) exit; next }
+  /^\[WORKER [^]]* INFO Worker\] / {
     sub(/^\[WORKER [^]]* INFO Worker\] /, "")
+    if (++lines > 100000) { print "unclosed"; exit }
     print
     if ($0 == "}") exit
   }
@@ -31,16 +38,21 @@ message=$(awk '
 jq -r '
   # contextData: a dictionary is {"t": 2, "d": [{"k": key, "v": value}]}.
   def context: if type == "object" and .t == 2 then (.d // [] | map({(.k): (.v | context)}) | add // {}) else . end;
+  def set: (. // "" | tostring) as $value | $value != "" and $value != "false";
   (.contextData.github | context) as $github
   | ($github.ref // "") as $ref
   | ($github.event_name // "") as $event
   | ($github.event.inputs // {}) as $inputs
   | ((.fileTable // [])[0] // "" | sub("^\\.github/workflows/"; "")) as $workflow
-  | if ($ref | test("^refs/heads/(release-check|hotfix)/")) then "200 full-check"
+  | if $workflow == "check.yml" and $event == "workflow_dispatch"
+      and ($ref == "refs/heads/release-check/\($github.sha // "")" or ($ref | test("^refs/heads/hotfix/[^/]+$")))
+      and ($ref | test("^refs/heads/(release-check/[0-9a-f]{40}|hotfix/[^/]+)$"))
+      and ([$inputs | to_entries[] | select((.key | test("^ui_compat_|^on_request_slot$|^daily$|^burn_in$")) and (.value | set))] | length) == 0
+    then "200 full-check"
     elif ($workflow | IN("visual-compare.yml", "review-remote.yml", "post-merge-advisory.yml"))
       or ($workflow == "check.yml" and $event == "schedule")
-      or ($inputs.daily | tostring) == "true"
-      or (($inputs.on_request_slot // "") | tostring) != ""
+      or ($inputs.daily | set)
+      or ($inputs.on_request_slot | set)
     then "25 advisory"
     else "100 ordinary"
     end

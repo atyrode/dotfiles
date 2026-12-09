@@ -14,6 +14,7 @@ let
     )
   );
   prePush = pkgs.writeScript "pre-push" (builtins.readFile ../../modules/home/git/pre-push);
+  commitMsg = pkgs.writeScript "commit-msg" (builtins.readFile ../../modules/home/git/commit-msg);
 in
 pkgs.runCommand "check-git-hooks"
   {
@@ -28,6 +29,7 @@ pkgs.runCommand "check-git-hooks"
     mkdir -p "$HOME/hooks" "$TMPDIR/repo"
     cp ${preCommit} "$HOME/hooks/pre-commit"
     cp ${prePush} "$HOME/hooks/pre-push"
+    cp ${commitMsg} "$HOME/hooks/commit-msg"
     chmod +x "$HOME/hooks/"*
     patchShebangs "$HOME/hooks"
     cd "$TMPDIR/repo"
@@ -75,6 +77,61 @@ pkgs.runCommand "check-git-hooks"
       | "$HOME/hooks/pre-push" origin https://example.invalid/repo.git
     grep -q '^refs/heads/main ' "$TMPDIR/local-pre-push-stdin" \
       || { echo "the repository's own pre-push hook must receive the ref list" >&2; exit 1; }
+
+    # Agent sessions: the bot's commits carry one Co-authored-by trailer; the
+    # operator's own commits get none.
+    coauthor='Alex Tyrode <20166883+atyrode@users.noreply.github.com>'
+    bot='tyrode-dev-agents[bot]'
+    botmail='366742266+tyrode-dev-agents[bot]@users.noreply.github.com'
+    asbot() {
+      env GIT_AUTHOR_NAME="$bot" GIT_COMMITTER_NAME="$bot" GIT_AUTHOR_EMAIL="$botmail" GIT_COMMITTER_EMAIL="$botmail" "$@"
+    }
+    agent() { asbot env ATYRODE_GIT_COAUTHOR="$coauthor" "$@"; }
+    printf 'agent\n' >> clean.txt
+    git add clean.txt
+    agent git commit -q -m agent
+    agent git commit -q --amend --no-edit
+    test "$(git show -s --format=%B HEAD | grep -cxF "Co-authored-by: $coauthor")" = 1 \
+      || { echo "an agent commit must carry the trailer exactly once" >&2; exit 1; }
+    git commit -q --allow-empty -m human
+    if git show -s --format=%B HEAD | grep -q Co-authored-by; then
+      echo "the operator's commits must get no trailer" >&2
+      exit 1
+    fi
+
+    # In a linked worktree, the repository's common commit-msg hook still runs.
+    printf '#!/bin/sh\ntouch "$TMPDIR/common-commit-msg-ran"\n' > .git/hooks/commit-msg
+    chmod +x .git/hooks/commit-msg
+    git worktree add -q "$TMPDIR/wt"
+    (cd "$TMPDIR/wt" && agent git commit -q --allow-empty -m in-worktree)
+    test -e "$TMPDIR/common-commit-msg-ran" \
+      || { echo "the common commit-msg hook must be chained from a linked worktree" >&2; exit 1; }
+    git -C "$TMPDIR/wt" show -s --format=%B HEAD | grep -qxF "Co-authored-by: $coauthor"
+
+    # pre-push to GitHub: only in an agent session, an unsigned commit that is
+    # exactly the bot's and credits the operator passes; the operator's
+    # unsigned commits and the bot's elsewhere are refused.
+    rm .git/hooks/pre-push
+    zero=$(printf '0%.0s' $(seq 1 40))
+    push() { printf 'refs/heads/x %s refs/heads/x %s\n' "$1" "$zero" | "$HOME/hooks/pre-push" origin git@github.com:o/r.git; }
+    git checkout -q --orphan agent-only
+    agent git commit -q --allow-empty -m bot-only
+    ATYRODE_GIT_COAUTHOR="$coauthor" push "$(git rev-parse HEAD)" || { echo "an agent's own commit must pass in its session" >&2; exit 1; }
+    if push "$(git rev-parse HEAD)" 2>/dev/null; then
+      echo "the bot's commit must be refused outside an agent session" >&2
+      exit 1
+    fi
+    asbot git commit -q --allow-empty -m no-trailer
+    if ATYRODE_GIT_COAUTHOR="$coauthor" push "$(git rev-parse HEAD)" 2>/dev/null; then
+      echo "an agent commit without the trailer must be refused" >&2
+      exit 1
+    fi
+    git checkout -q --orphan human-only
+    git -c user.name='Alex TYRODE' -c user.email=alex@tyrode.dev commit -q --allow-empty -m unsigned
+    if ATYRODE_GIT_COAUTHOR="$coauthor" push "$(git rev-parse HEAD)" 2>/dev/null; then
+      echo "the operator's unsigned commit must be refused, even in an agent session" >&2
+      exit 1
+    fi
 
     mkdir "$out"
   ''

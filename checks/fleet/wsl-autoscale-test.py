@@ -118,7 +118,11 @@ class AutoscalerTest(unittest.TestCase):
         for route in ("self-hosted", ["self-hosted"], ["self-hosted", "linux", "ci-compare"],
                       "${{ fromJSON(needs.plan.outputs.route) }}", "${{ fromJSON(vars.ROUTE || '[\"ubuntu-24.04\"]') }}",
                       "${{ matrix.os }}", "${{ format('{0}', 'self-hosted') }}", "${{ fromJSON('[\"ubuntu-24.04\"]') || inputs.route }}",
-                      "${{ fromJSON(format('[\"{0}\"]', matrix.os)) }}", ["Self-Hosted", "CI-Shared"], "Self-Hosted",
+                      "${{ fromJSON(format('[\"{0}\"]', matrix.os)) }}",
+                      "${{ fromJSON((vars.A == '1') && '[\"self-hosted\",\"ci-01\"]' || 'self-hosted') }}",
+                      "${{ fromJSON(vars.A == '1' && '[\"ci-01\"]' || '[\"ci-01\"]') }}",
+                      "${{ fromJSON((vars.A == '1') && '[\"ci-01\"]' || '[\"ci-01\"]' || matrix['os']) }}",
+                      "${{ fromJSON((vars['A']) && '[\"ci-01\"]' || '[\"self-hosted\"]') }}", ["Self-Hosted", "CI-Shared"], "Self-Hosted",
                       "${{ fromJSON('[\"Self-Hosted\",\"CI-SHARED\"]') }}", {"group": "pool"}, None):
             job = {**write, **({} if route is None else {"runs-on": route})}
             self.assertEqual(eligible_events({"on": "push", "jobs": {"ok": shared, "bad": job}}), set(), route)

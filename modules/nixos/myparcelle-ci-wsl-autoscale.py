@@ -96,6 +96,36 @@ def capture(*args, deadline=25, env=None):
     return result.stdout.strip()
 
 
+def exclusive_choice(route):
+    """Whether `route` is exactly `${{ fromJSON((g1) && (g2) && '[A]' || '[B]') }}` (any number of parenthesised
+    conditions) with both literal label lists holding a label the PC lacks. Such an expression yields A or B whatever
+    the conditions are; any other template may yield something this cannot see."""
+    head, tail = "${{ fromJSON(", ") }}"
+    if not (route.startswith(head) and route.endswith(tail)):
+        return False
+    body, at, groups = route[len(head):-len(tail)], 0, 0
+    while body.startswith("(", at):
+        depth, quoted = 0, False
+        for index in range(at, len(body)):
+            char = body[index]
+            if char == "'":
+                quoted = not quoted
+            elif not quoted:
+                depth += (char == "(") - (char == ")")
+                if depth == 0:
+                    break
+        else:
+            return False
+        at, groups = index + 1, groups + 1
+        if not body.startswith(" && ", at):
+            return False
+        at += 4
+    final = re.fullmatch(r"'(\[[^'\[\]]*\])' \|\| '(\[[^'\[\]]*\])'", body[at:])
+    if not groups or not final:
+        return False
+    return all(not {label.lower() for label in re.findall(r'"([^"]+)"', array)} <= SHARED_LABELS for array in final.groups())
+
+
 def eligible_events(document):
     """The events under which a run of this workflow may wake the PC: it has a job the PC can take, and none of its jobs
     that may land on a shared runner holds a write permission, a secret or an environment."""
@@ -108,11 +138,9 @@ def eligible_events(document):
         return set()
 
     def on_pc(job):
-        """Whether the job may be placed on the PC. It is assumed to, unless every label set it can resolve to is
-        proven to hold a label the PC lacks: a plain list or string, or a template of a recognised shape (conditions
-        choosing between literal label lists, read through fromJSON, contains, startsWith and endsWith). A runner group,
-        a missing key, or any other template (a direct reference, another function, a value read from a variable, an
-        output or an input) reaches it. GitHub compares labels without case."""
+        """Whether the job may be placed on the PC. It is assumed to, unless every label set it can resolve to holds a
+        label the PC lacks: a plain list or string, or the one audited template form (see `exclusive_choice`). A runner
+        group, a missing key, and every other template reach it. GitHub compares labels without case."""
         route = job.get("runs-on")
         if isinstance(route, list):
             return not all(isinstance(label, str) and "${{" not in label for label in route) or {
@@ -121,17 +149,7 @@ def eligible_events(document):
             return True
         if "${{" not in route:
             return route.lower() in SHARED_LABELS
-        literals = re.findall(r"\[[^\[\]]*\]", route)
-        rest = re.sub(r"\[[^\[\]]*\]", "", route)
-        # A reference that can supply the route (not one only compared in a condition) may hold anything.
-        value = r"(?:fromJSON\(|&&|\|\|)\s*\(?\s*(?:needs|vars|inputs|matrix|env|secrets)\.[\w.-]++\s*+(?:\|\|\s*'[^']*'\s*)?+\)?+(?!\s*[!=<>])(?=\s*(?:\)|\|\||&&|\}\}|$))"
-        functions = set(re.findall(r"([A-Za-z_][\w]*)\s*\(", rest))
-        return (
-            not literals
-            or bool(functions - {"fromJSON", "contains", "startsWith", "endsWith"})
-            or any({label.lower() for label in re.findall(r'"([^"]+)"', literal)} <= SHARED_LABELS for literal in literals)
-            or bool(re.search(value, rest))
-        )
+        return not exclusive_choice(route)
 
     def privileged(job):
         # The effective permissions must be stated and read-only: an absent block inherits the repository default.

@@ -5,7 +5,7 @@ max_slots=$2
 slot_disk_gib=$3
 runner_image=$4
 dind_image=$5
-token_file=$6
+registrar_key=$6
 probe=$7
 canary=$8
 ci_public_ipv4=$9
@@ -17,17 +17,9 @@ subid_end=${14}
 core_pattern=${15}
 shift 15
 # The PC's runners are tyrode-dev organisation runners in the runner group whose workflow access admits only
-# myParcelle's pc-pool.yml at refs/heads/main (myparcelle-ci-pc-pool.json): GitHub refuses them every other workflow.
-# `check_wall` reads that access back from GitHub before every registration.
-github=https://api.github.com
-repository=/orgs/tyrode-dev/actions/runners
-runner_group_id=${WSL_CI_RUNNER_GROUP_ID:-}
-[[ $runner_group_id =~ ^[1-9][0-9]*$ && $runner_group_id != 1 ]] || {
-  printf 'ci-burst: %s\n' 'the PC runner group ID is not set' >&2
-  exit 1
-}
-pool_workflow=tyrode-dev/myParcelle/.github/workflows/pc-pool.yml@refs/heads/main
-pool_repository_id=1244832303
+# myParcelle's pc-pool.yml at refs/heads/main: GitHub refuses them every other workflow. The PC holds no GitHub
+# credential: dev-01 registers them (the agents' App broker's `pc-pool` socket, which reads the group back before each
+# registration and chooses its group and labels), reached by `registrar` through one forced SSH command.
 runtime=/run/$prefix
 store_dir=/var/lib/$prefix
 store=$store_dir/jobs.img
@@ -250,44 +242,21 @@ attest_preflight() {
   printf '%s\n' 'PASS: no leftover slot or builder units, cgroups, mounts, Docker sockets or snapshot devices' >&2
 }
 
-# GitHub's answer to `$github$path` with the minting token, as the registrar.
-github_request() {
-  local verb=$1 path=$2
-  shift 2
-  [[ -s $token_file ]] || fail 'place the separate per-repository minting token first'
+# One operation of dev-01's PC registrar, as the registrar UID with its own SSH key, over fleet WireGuard:
+#   mint NAME     the JIT registration of runner NAME: {"runner":{"id":ID},"encoded_jit_config":...}
+#   find NAME     the pool group's runners named NAME: {"total_count":N,"runners":[...]}
+#   list          every runner of the pool group, the same shape
+#   delete ID     remove that runner of the pool group: prints GitHub's HTTP status (404: no such PC runner)
+#   drain ID      label that runner of the pool group `wsl-ci-draining`: prints GitHub's HTTP status
+# A failed answer (no connection, a refusal, GitHub unreachable) fails.
+registrar() {
+  [[ -s $registrar_key ]] || fail 'the PC registrar key is not placed'
   local -a as_registrar=()
   [[ -z ${WSL_CI_REG_UID:-} ]] || as_registrar=(setpriv --reuid="$WSL_CI_REG_UID" --regid="$WSL_CI_REG_UID" --clear-groups --)
-  printf 'Authorization: Bearer %s\n' "$(<"$token_file")" |
-    "${as_registrar[@]}" curl -q --noproxy '*' --silent --show-error --connect-timeout 5 --max-time "${request_max_time:-30}" -H @- \
-      -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' \
-      -H 'Content-Type: application/json' -X "$verb" "$github$path" "$@"
-}
-
-request() {
-  local verb=$1 path=$2
-  shift 2
-  github_request "$verb" "$repository$path" "$@"
-}
-
-# Succeeds only when GitHub itself still confines the PC's group as the runner wall needs, read back now: the group is
-# not the default one, admits exactly myParcelle's pc-pool.yml at refs/heads/main, is open to myParcelle alone and to
-# no public repository. The minting token must also stay a registrar: it reads neither myParcelle's own runners
-# (repository Administration), nor the organisation's Actions settings (Administration) or secrets. Any other answer,
-# including no answer, refuses the registration.
-check_wall() {
-  local group repositories probe status
-  group=$(github_request GET "/orgs/tyrode-dev/actions/runner-groups/$runner_group_id" --fail) || return 1
-  jq -e --argjson id "$runner_group_id" --arg workflow "$pool_workflow" '
-    .id == $id and .default == false and .visibility == "selected" and .allows_public_repositories == false
-    and .restricted_to_workflows == true and .selected_workflows == [$workflow]' <<<"$group" >/dev/null || return 1
-  repositories=$(github_request GET "/orgs/tyrode-dev/actions/runner-groups/$runner_group_id/repositories?per_page=100" --fail) ||
-    return 1
-  jq -e --argjson id "$pool_repository_id" '.total_count == 1 and [.repositories[].id] == [$id]' <<<"$repositories" >/dev/null ||
-    return 1
-  for probe in /repos/tyrode-dev/myParcelle/actions/runners /orgs/tyrode-dev/actions/permissions /orgs/tyrode-dev/actions/secrets; do
-    status=$(github_request GET "$probe" -o /dev/null -w '%{http_code}') || return 1
-    [[ $status == 403 || $status == 404 ]] || return 1
-  done
+  timeout "${request_max_time:-30}" "${as_registrar[@]}" ssh -F /dev/null -6 -T -i "$registrar_key" \
+    -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null \
+    -o UserKnownHostsFile="$WSL_CI_REGISTRAR_KNOWN_HOSTS" -o ConnectTimeout=5 -o ClearAllForwardings=yes \
+    "wsl-pc-registrar@$WSL_CI_REGISTRAR_HOST" "$@" </dev/null
 }
 
 # Commands which mutate GitHub runner registrations are serialized with off.
@@ -474,7 +443,7 @@ find_registration() {
   # to arrive, an HTTP error, a body that is not the complete reply) is a
   # FAILURE, never "absent": the caller keeps its record. The status is checked
   # here, because a call site under `||` or `!` turns errexit off.
-  reply=$(request GET "?name=$name" --fail) || return 1
+  reply=$(registrar find "$name") || return 1
   jq -cse --arg name "$name" '
       select(length == 1) | .[0]
       | select((.runners | type == "array") and .total_count == (.runners | length)
@@ -532,18 +501,11 @@ run_slot() {
   ((count <= verified_slots)) || fail 'burst exceeds verified slot capacity'
   [[ ! -e $state/registration-$slot ]] || fail "slot $slot still owns a runner registration"
   name="wsl-merge-$slot-$(</proc/sys/kernel/random/uuid)"
-  # `wsl-pool` is the PC's own label: a job asking it can only ever wait for the PC (the runner wall's refusal test).
-  body=$(jq -cn --arg name "$name" --argjson group "$runner_group_id" \
-    '{name:$name,runner_group_id:$group,labels:["self-hosted","linux","x64","ci-shared","ci-compare","wsl-pool"],work_folder:"_work"}')
-  if ! check_wall; then
-    slot_unlock
-    printf 'ci-burst: slot %s: GitHub does not confirm the runner wall (group %s, its workflow access and repository, a registrar-only token); no registration\n' "$slot" "$runner_group_id" >&2
-    sleep 60
-    return 1
-  fi
+  # The registrar chooses the group and the labels (`wsl-pool` is the PC's own: a job asking it can only ever wait for
+  # the PC, the runner wall's refusal test), and refuses while GitHub does not show the group confined.
   [[ $(cut_seq) == "$seq" && ! -f $hold ]] || return 0
   record_registration "$slot" "$name"
-  if ! response=$(request POST /generate-jitconfig --fail --data "$body"); then
+  if ! response=$(registrar mint "$name"); then
     slot_unlock
     printf 'ci-burst: slot %s: JIT registration failed; retrying with backoff\n' "$slot" >&2
     sleep 60
@@ -620,7 +582,7 @@ forget() {
         return 1
         ;;
     esac
-    if ! status=$(request DELETE "/$id" -o /dev/null -w '%{http_code}'); then
+    if ! status=$(registrar delete "$id"); then
       printf 'ci-burst: slot %s: GitHub DELETE transport failure; record retained\n' "$slot" >&2
       return 1
     fi
@@ -957,7 +919,7 @@ turn_on() (
   # to run off and on by hand). The saved slot count is kept; `off` is still how the count changes.
   local saved=
   if [[ -f $state/on && $mode == on ]]; then saved=$(pool_slots) || fail 'invalid saved slot count'; fi
-  [[ -s $token_file ]] || fail 'place the separate per-repository minting token first'
+  [[ -s $registrar_key ]] || fail 'the PC registrar key is not placed'
   check_verification "$mode" "$seq" "${2:-}"
   store_slots=$(store_capacity) || return 1
   count=$(capacity_slots "$((store_slots * slot_kib))") || return 1
@@ -1109,8 +1071,8 @@ github_capacity() {
     printf 'GitHub capacity: not measured (no current registrations on record).\n'
     return 0
   fi
-  if [[ -s $token_file ]] &&
-    reply=$(request GET '?per_page=100' --fail 2>/dev/null) &&
+  if [[ -s $registrar_key ]] &&
+    reply=$(registrar list 2>/dev/null) &&
     rows=$(jq -ce '
       select((.total_count | type == "number") and (.runners | type == "array"))
       | {complete: (.total_count == (.runners | length)), runners}
@@ -1322,7 +1284,7 @@ drain_for_apply() {
     [[ $entry != '"absent"' ]] || continue
     id=$(jq -er '.id | select(type == "number" and . > 0 and floor == .)' <<<"$entry")
     [[ -z ${registration[1]:-} || ${registration[1]} == "$id" ]] || fail "registration ID changed for slot $slot"
-    status=$(request PUT "/$id/labels" --data '{"labels":["wsl-ci-draining"]}' -o /dev/null -w '%{http_code}')
+    status=$(registrar drain "$id")
     if [[ $status == 404 && $(find_registration "${registration[0]}") == '"absent"' ]]; then continue; fi
     [[ $status == 200 ]] || fail "cannot drain registration $id (HTTP $status); run apply again"
     if [[ $(jq -r '.busy' <<<"$entry") == true ]]; then busy_jobs=$((busy_jobs + 1)); fi

@@ -56,7 +56,7 @@ esac
 if [ "$mode" = worker ]; then
   for path in /mnt/c /mnt/d /mnt/wsl /mnt/wslg /usr/lib/wsl/drivers /run/WSL /init \
     /dev/dxg /dev/vsock /dev/loop-control /home/alex /root/.ssh /root/.config/gh /var/run/docker.sock \
-    /run/secrets/vars/myparcelle-ci-github-token/token; do
+    /run/secrets/vars/myparcelle-ci-pc-registrar/private-key; do
     [ ! -e "$path" ] && [ ! -L "$path" ] || fail "host path visible: $path"
   done
   if grep -Ei ' - (9p|drvfs|virtiofs) |(^|[ ,])aname=drvfs' /proc/self/mountinfo; then

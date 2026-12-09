@@ -70,14 +70,15 @@ let
       esac
     '';
   };
-  tokenFile = "/run/secrets/vars/myparcelle-ci-github-token/token";
-  # The PC's runners register in tyrode-dev's organisation runner group whose workflow access admits only
-  # myParcelle's pc-pool.yml at refs/heads/main (the runner wall); the operator's one-time setup records its ID here.
-  pcPool = lib.importJSON ./myparcelle-ci-pc-pool.json;
+  # The PC holds no GitHub credential: its runners are registered by dev-01 (the agents' App broker's `pc-pool` socket,
+  # behind the forced command of dev-01's `wsl-pc-registrar` account, ./github-agent-broker.nix), which this key alone
+  # reaches, from the registrar UID, over fleet WireGuard. dev-01's host key is pinned here.
+  registrarKey = "/run/secrets/vars/myparcelle-ci-pc-registrar/private-key";
+  registrarKnownHosts = pkgs.writeText "myparcelle-ci-wsl-registrar-known-hosts" "${controllerAddress} ${lib.removeSuffix "\n" (builtins.readFile ../../fleet/machines/dev-01/ssh-host-ed25519.pub)}\n";
   # Read-only credential for the private warm image: a classic GitHub token with
-  # only read:packages, placed root-only like the minting token above.
+  # only read:packages, placed root-only.
   registryTokenFile = config.clan.core.vars.generators.myparcelle-ci-ghcr-read.files.token.path;
-  reported = config.clan.core.vars.generators.myparcelle-ci-github-token.files.token.path;
+  reported = config.clan.core.vars.generators.myparcelle-ci-pc-registrar.files.private-key.path;
   images = import ./myparcelle-ci-images.nix;
   inherit (images)
     runnerImage
@@ -113,8 +114,9 @@ let
   ciMark = "0x00100000";
 
   # This is an independent nft table, not a change to WSL's iptables firewall.
-  # Cover even IPv4-mapped connections at the packet layer and reject all IPv6.
-  # Only the NAT uplink is eligible, not the overlay or another host interface.
+  # Cover even IPv4-mapped connections at the packet layer and reject all IPv6
+  # but one destination: the registrar UID's SSH to dev-01's PC registrar over
+  # the fleet overlay. Otherwise only the NAT uplink is eligible.
   # The table is replaced whole, so a changed limit or set takes effect.
   rules = pkgs.writeText "myparcelle-ci-wsl-egress.nft" ''
     add table inet myparcelle_ci_wsl
@@ -159,6 +161,7 @@ let
     add rule inet myparcelle_ci_wsl output ct mark and ${ciMark} == ${ciMark} counter name pool_up
     add rule inet myparcelle_ci_wsl input ct mark and ${ciMark} == ${ciMark} limit name "bandwidth_down" counter name pool_down_dropped drop
     add rule inet myparcelle_ci_wsl input ct mark and ${ciMark} == ${ciMark} counter name pool_down
+    add rule inet myparcelle_ci_wsl output meta skuid ${toString registrarUid} oifname "${overlay.interface}" ip6 daddr ${controllerAddress} tcp dport 22 accept
     add rule inet myparcelle_ci_wsl output meta skuid { ${toString uid}, ${toString fetchUid}, ${toString registrarUid} } meta nfproto ipv6 goto deny
     add rule inet myparcelle_ci_wsl output meta skuid { ${toString uid}, ${toString fetchUid}, ${toString registrarUid} } ip daddr { ${
       lib.concatStringsSep ", " (
@@ -668,6 +671,7 @@ let
       jq
       lvm2
       nftables
+      openssh
       python3
       skopeo
       systemd
@@ -734,7 +738,8 @@ let
       }
       export WSL_CI_FETCH_UID=${toString fetchUid}
       export WSL_CI_REG_UID=${toString registrarUid}
-      export WSL_CI_RUNNER_GROUP_ID=${toString pcPool.runnerGroupId}
+      export WSL_CI_REGISTRAR_HOST=${controllerAddress}
+      export WSL_CI_REGISTRAR_KNOWN_HOSTS=${registrarKnownHosts}
       export WSL_CI_FETCH_USER=${fetchUser}
       export WSL_CI_FETCH_ROOT=${fetchRoot}
       export WSL_CI_ATTEST_HOST_SECONDS=${toString budget.hostSeconds}
@@ -747,7 +752,7 @@ let
           lib.escapeShellArgs [
             runnerImage
             dindImage
-            tokenFile
+            registrarKey
           ]
         } ${./myparcelle-ci-wsl-probe.sh} \
         ${./myparcelle-ci-wsl-canary.py} ${
@@ -828,30 +833,25 @@ in
 
   assertions = [
     {
-      assertion = reported == "/no-such-path" || reported == tokenFile;
-      message = "WSL CI expects the per-machine GitHub minting token at ${tokenFile}.";
-    }
-    {
-      assertion = builtins.isInt pcPool.runnerGroupId && pcPool.runnerGroupId > 1;
-      message = "WSL CI registers its runners in the PC's organisation runner group: set runnerGroupId in modules/nixos/myparcelle-ci-pc-pool.json.";
+      assertion = reported == "/no-such-path" || reported == registrarKey;
+      message = "WSL CI expects the PC registrar's SSH key at ${registrarKey}.";
     }
   ];
 
-  clan.core.vars.generators.myparcelle-ci-github-token = {
-    prompts.token = {
-      description = "WSL's separate fine-grained tyrode-dev token (organisation Self-hosted runners: read and write; no repository)";
-      type = "hidden";
-    };
-    files.token = {
+  # The registrar's SSH identity for dev-01's PC registrar (no GitHub credential): generated, never prompted. Its
+  # public half is published with the vars and read by dev-01 (./github-agent-broker.nix).
+  clan.core.vars.generators.myparcelle-ci-pc-registrar = {
+    files.private-key = {
       secret = true;
-      owner = "root";
-      group = "root";
+      owner = registrarUser;
+      group = registrarUser;
       mode = "0400";
     };
+    files.public-key.secret = false;
+    runtimeInputs = [ pkgs.openssh ];
     script = ''
-      token=$(tr -d '\n' <"$prompts/token")
-      [[ "$token" =~ ^[A-Za-z0-9_]{20,}$ ]] || { echo 'Invalid GitHub token' >&2; exit 1; }
-      printf '%s\n' "$token" >"$out/token"
+      ssh-keygen -q -t ed25519 -N "" -C wsl-pc-registrar -f "$out/private-key"
+      mv "$out/private-key.pub" "$out/public-key"
     '';
   };
 

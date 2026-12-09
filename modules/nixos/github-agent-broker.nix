@@ -42,15 +42,93 @@ let
   ) cfg.repositories;
   owners = lib.attrNames repositories;
   credential = import ./github-agent-credential.nix { inherit pkgs; };
-  socketUnits = map (owner: "github-agent-broker-${owner}.socket") owners;
+  socketUnits =
+    map (owner: "github-agent-broker-${owner}.socket") owners ++ lib.optional pool.enable poolSocket;
+
+  # The PC registrar (the runner wall, myParcelle's pc-pool.yml): the WSL PC holds no GitHub credential. Its registrar
+  # UID reaches `registrar`'s account here by SSH over fleet WireGuard, with its own key, for one forced command, which
+  # asks the broker's `pc-pool` socket (that account's alone) to register, list, delete or drain the PC's runners in
+  # their organisation group; the broker reads the group back from GitHub before every registration.
+  pool = cfg.pcPool // {
+    enable = clientId != null && cfg.pcPool.runnerGroupId != null;
+  };
+  poolSocket = "github-agent-broker-pc-pool.socket";
+  registrar = "wsl-pc-registrar";
+  wslAddress = (import ../../fleet/wsl-tern-host.nix).address;
+  registrarCommand = pkgs.writeShellApplication {
+    name = "wsl-pc-registrar";
+    runtimeInputs = [
+      pkgs.curl
+      pkgs.util-linux
+    ];
+    text = ''
+      # One verb and at most one argument, each checked here before the broker checks them again.
+      read -r verb argument extra <<<"''${SSH_ORIGINAL_COMMAND:-}" || :
+      name='^wsl-merge-[1-4]-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+      id='^[1-9][0-9]{0,15}$'
+      refuse() {
+        logger -t wsl-pc-registrar -- 'refused: unsupported command'
+        echo 'Only mint NAME, find NAME, list, delete ID and drain ID are available on this SSH endpoint.' >&2
+        exit 64
+      }
+      broker() {
+        curl -q --silent --show-error --max-time 60 --unix-socket ${runtime}/pc-pool.sock -H 'Host: github-agent-broker' "$@"
+      }
+      [[ -z ''${extra:-} ]] || refuse
+      case "''${verb:-}" in
+        mint)
+          [[ ''${argument:-} =~ $name ]] || refuse
+          broker --fail -X POST -H 'Content-Type: application/json' --data "{\"name\":\"$argument\"}" http://broker/mint
+          ;;
+        find)
+          [[ ''${argument:-} =~ $name ]] || refuse
+          broker --fail "http://broker/runners?name=$argument"
+          ;;
+        list)
+          [[ -z ''${argument:-} ]] || refuse
+          broker --fail http://broker/runners
+          ;;
+        delete)
+          [[ ''${argument:-} =~ $id ]] || refuse
+          broker -o /dev/null -w '%{http_code}' -X DELETE "http://broker/runners/$argument"
+          ;;
+        drain)
+          [[ ''${argument:-} =~ $id ]] || refuse
+          broker -o /dev/null -w '%{http_code}' -X PUT "http://broker/runners/$argument/drain"
+          ;;
+        *) refuse ;;
+      esac
+    '';
+  };
 
   configFile = pkgs.writeText "github-agent-broker.json" (
-    builtins.toJSON {
-      api = "https://api.github.com";
-      inherit clientId keyFile;
-      owners = repositories;
-      inherit (cfg) floor;
-    }
+    builtins.toJSON (
+      {
+        api = "https://api.github.com";
+        inherit clientId keyFile;
+        owners = repositories;
+        inherit (cfg) floor;
+      }
+      // lib.optionalAttrs pool.enable {
+        pcPool = {
+          owner = "tyrode-dev";
+          group = pool.runnerGroupId;
+          repositoryId = 1244832303;
+          workflow = "tyrode-dev/myParcelle/.github/workflows/pc-pool.yml@refs/heads/main";
+          labels = [
+            "self-hosted"
+            "linux"
+            "x64"
+            "ci-shared"
+            "ci-compare"
+            # The PC's own: a job asking it can only ever wait for the PC (the runner wall's refusal test).
+            "wsl-pool"
+          ];
+          callerUser = registrar;
+          inherit (pool) requestsPerHour;
+        };
+      }
+    )
   );
   broker = pkgs.writeTextFile {
     name = "atyrode-github-agent-broker";
@@ -99,6 +177,33 @@ in
         description = "Below this many left, only a merge, a release or a production deploy goes on.";
       };
     };
+    pcPool = {
+      runnerGroupId = lib.mkOption {
+        type = lib.types.nullOr lib.types.ints.positive;
+        # Recorded by the operator's one-time setup (myParcelle's runner wall); null keeps the PC registrar off.
+        default = (lib.importJSON ./myparcelle-ci-pc-pool.json).runnerGroupId;
+        description = "tyrode-dev's runner group of the PC's runners (workflow access: myParcelle's pc-pool.yml at main).";
+      };
+      registrarPublicKey = lib.mkOption {
+        type = lib.types.str;
+        # WSL's generated var (modules/nixos/myparcelle-ci-wsl.nix), published with the vars: public material.
+        default =
+          let
+            path = ../../vars/per-machine/wsl/myparcelle-ci-pc-registrar/public-key/value;
+          in
+          if builtins.pathExists path then
+            lib.removeSuffix "\n" (builtins.readFile path)
+          else
+            throw "The PC registrar needs WSL's key: run `clan vars generate wsl --generator myparcelle-ci-pc-registrar`.";
+        description = "The WSL registrar's SSH public key, the only one dev-01's PC registrar account accepts.";
+      };
+      requestsPerHour = lib.mkOption {
+        type = lib.types.ints.positive;
+        # Three slots each take one registration a job, plus lookups and cleanup: far under this.
+        default = 240;
+        description = "At most this many PC registrar requests an hour.";
+      };
+    };
   };
 
   config = {
@@ -111,12 +216,39 @@ in
         assertion = reported == "/no-such-path" || reported == keyFile;
         message = "github-agent-broker expects ${keyFile}, but sops-nix places it at ${reported}";
       }
+      {
+        assertion = !pool.enable || pool.runnerGroupId > 1;
+        message = "the PC registrar needs its own runner group, not the default one";
+      }
     ];
 
     users.groups.${user} = { };
     users.users.${user} = {
       isSystemUser = true;
       group = user;
+    };
+
+    # The PC registrar's account: no password, no home, one forced command from WSL's fleet address alone (the key's
+    # options and sshd's Match block both say so), no TTY, no forwarding. Its key file is root-owned (vps.nix).
+    users.groups.${registrar} = lib.mkIf pool.enable { };
+    users.users.${registrar} = lib.mkIf pool.enable {
+      isSystemUser = true;
+      group = registrar;
+      # sshd runs the forced command as `$SHELL -c`; dash reads no rc file for it.
+      shell = pkgs.dash;
+      openssh.authorizedKeys.keys = [
+        ''restrict,from="${wslAddress}/128",command="${lib.getExe registrarCommand}" ${pool.registrarPublicKey}''
+      ];
+    };
+    services.openssh = lib.mkIf pool.enable {
+      settings.AllowUsers = [ "${registrar}@${wslAddress}" ];
+      extraConfig = ''
+        Match User ${registrar}
+          ForceCommand ${lib.getExe registrarCommand}
+          DisableForwarding yes
+          PermitTTY no
+          PermitUserRC no
+      '';
     };
 
     # Per machine, prompted, never minted here: GitHub generates the key. The
@@ -175,27 +307,45 @@ in
 
     systemd = lib.mkIf (clientId != null) {
       # One unit per account: systemd names a socket unit's descriptors as one.
-      sockets = lib.listToAttrs (
-        map (owner: {
-          name = "github-agent-broker-${owner}";
-          value = {
-            description = "The agents' GitHub token broker for ${owner}";
+      sockets =
+        lib.listToAttrs (
+          map (owner: {
+            name = "github-agent-broker-${owner}";
+            value = {
+              description = "The agents' GitHub token broker for ${owner}";
+              wantedBy = [ "sockets.target" ];
+              # No key, no socket (and the resolver refuses enrolled calls):
+              # nothing starts a broker that cannot mint.
+              unitConfig.ConditionPathExists = keyFile;
+              socketConfig = {
+                ListenStream = "${runtime}/${owner}.sock";
+                FileDescriptorName = owner;
+                Service = "github-agent-broker.service";
+                SocketUser = host.username;
+                SocketMode = "0600";
+                DirectoryMode = "0755";
+                RemoveOnStop = true;
+              };
+            };
+          }) owners
+        )
+        // lib.optionalAttrs pool.enable {
+          github-agent-broker-pc-pool = {
+            description = "The agents' GitHub broker's PC registrar";
             wantedBy = [ "sockets.target" ];
-            # No key, no socket (and the resolver refuses enrolled calls):
-            # nothing starts a broker that cannot mint.
             unitConfig.ConditionPathExists = keyFile;
             socketConfig = {
-              ListenStream = "${runtime}/${owner}.sock";
-              FileDescriptorName = owner;
+              ListenStream = "${runtime}/pc-pool.sock";
+              FileDescriptorName = "pc-pool";
               Service = "github-agent-broker.service";
-              SocketUser = host.username;
+              # The registrar's account alone; the broker also checks the caller's UID itself.
+              SocketUser = registrar;
               SocketMode = "0600";
               DirectoryMode = "0755";
               RemoveOnStop = true;
             };
           };
-        }) owners
-      );
+        };
 
       services.github-agent-broker = {
         description = "The agents' GitHub token broker";

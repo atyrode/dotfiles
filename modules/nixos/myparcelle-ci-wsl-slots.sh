@@ -708,7 +708,7 @@ verify_worker_resources() {
     root=/proc/$pid/root
     for path in /mnt/c /mnt/d /usr/lib/wsl/drivers /run/WSL /run/systemd/journal/socket /run/dbus/system_bus_socket \
       /dev/mapper/control "/dev/${origin##*/}" /run/wrappers/bin/pkexec \
-      /home/alex "$token_file" "$images_root" "$warm_root" "$store" "$store_dir/template.img" \
+      /home/alex "$registrar_key" "$images_root" "$warm_root" "$store" "$store_dir/template.img" \
       "$store_dir/engine-template" "$runtime/engine-template/docker.sock"; do
       [[ ! -e $root$path && ! -L $root$path ]] || fail "host path visible from PID $pid: $path"
     done

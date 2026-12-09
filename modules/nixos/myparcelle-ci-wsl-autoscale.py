@@ -38,9 +38,13 @@ SHARED_LABELS = {"self-hosted", "linux", "x64", "ci-shared", "ci-compare", "wsl-
 # refs/heads/main alone (myparcelle-ci-pc-pool.json). This exact call is the one reusable job a waking workflow may hold.
 POOL_PATH = ".github/workflows/pc-pool.yml"
 POOL_CALL = f"{REPOSITORY}/{POOL_PATH}@main"
-# The PC's runners are listed in that group (its ID comes from the unit's environment, set from myparcelle-ci-pc-pool.json).
+# The PC's runners are listed in that group (its ID comes from the unit's environment, set from myparcelle-ci-pc-pool.json),
+# read through the agents' App broker on dev-01 (github-agent-broker.nix): gh's configuration naming tyrode-dev's socket,
+# and the placeholder token the broker replaces.
 PC_RUNNER_GROUP_ID = os.environ.get("MYPARCELLE_PC_RUNNER_GROUP_ID", "")
 PC_RUNNERS = f"/orgs/tyrode-dev/actions/runner-groups/{PC_RUNNER_GROUP_ID}/runners?per_page=100"
+# The placeholder the broker replaces (github-agent-credential.bash): never a token.
+BROKER_ENVIRONMENT = {"GH_CONFIG_DIR": "/etc/github-agent-broker/gh/tyrode-dev", "GH_TOKEN": "github-agent-broker"}
 # The repository's own runners (ci-01's): no PC runner may remain among them.
 REPOSITORY_RUNNERS = "runners?per_page=100"
 ORIGINS = {
@@ -302,8 +306,10 @@ def trusted(path, run):
             if type(attempt) is not int or attempt < 1:
                 return False
             record = api(f"actions/runs/{run['id']}/attempts/{attempt}", base=base)
-            # Exactly one callee, the pinned pool at main, at a commit of main; the jobs run that revision of the pool.
-            called = record.get("referenced_workflows") if record.get("id") == run["id"] else None
+            # The record of that run, that attempt, at that commit. Exactly one callee, the pinned pool at main, at a
+            # commit of main; the jobs run that revision of the pool.
+            bound = (record.get("id"), record.get("run_attempt"), record.get("head_sha")) == (run["id"], attempt, sha)
+            called = record.get("referenced_workflows") if bound else None
             if not isinstance(called, list) or len(called) != 1 or not isinstance(called[0], dict):
                 return False
             revision = called[0].get("sha")
@@ -398,13 +404,16 @@ seen = {}
 
 
 def api(path, base=REPO):
-    """GitHub's answer to `base/path`, or to `path` itself when it starts with `/` (outside the repository)."""
+    """GitHub's answer to `base/path`, or to `path` itself when it starts with `/` (outside the repository: the
+    organisation's PC runner group, read through the agents' App broker, whose token reads the organisation's runners;
+    the operator's login cannot)."""
     cached = etags.get(path)
     condition = ("-H", f"If-None-Match: {cached[0]}") if cached else ()
+    environment = {**os.environ, **BROKER_ENVIRONMENT} if path.startswith("/") else None
     try:
         # A body cut off in the middle of a character must reach the network check below, not fail to decode.
         result = subprocess.run(("gh", "api", "--include", *condition, path[1:] if path.startswith("/") else f"{base}/{path}"),
-                                capture_output=True, text=True, errors="replace", timeout=25)
+                                capture_output=True, text=True, errors="replace", timeout=25, env=environment)
     except subprocess.TimeoutExpired:
         raise GitHubUnavailable("no answer in 25 s") from None
     head, _, body = re.sub(r"\r\n", "\n", result.stdout).partition("\n\n")

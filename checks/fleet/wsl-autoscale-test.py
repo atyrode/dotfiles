@@ -262,8 +262,9 @@ class AutoscalerTest(unittest.TestCase):
             asked.append(path)
             return responses[path]
 
-        def judged(*referenced, attempt=2, record_id=9):
-            responses[f"actions/runs/9/attempts/{attempt}"] = {"id": record_id, "referenced_workflows": list(referenced)}
+        def judged(*referenced, attempt=2, **record):
+            responses[f"actions/runs/9/attempts/{attempt}"] = {
+                "id": 9, "run_attempt": attempt, "head_sha": SHA, **record, "referenced_workflows": list(referenced)}
             run = {"id": 9, "run_attempt": attempt, **QUALIFICATION}
             with patch.dict(module["trusted"].__globals__, {"api": api}):
                 return module["trusted"](check, run)
@@ -280,7 +281,9 @@ class AutoscalerTest(unittest.TestCase):
         self.assertFalse(judged())
         self.assertFalse(judged(call, {**call, "path": "tyrode-dev/myParcelle/.github/workflows/other.yml@main"}))
         self.assertFalse(judged(call, attempt=0))
-        self.assertFalse(judged(call, record_id=10))
+        # The record must be that run's, of that attempt, at that commit.
+        for other in ({"id": 10}, {"run_attempt": 1}, {"head_sha": "b" * 40}):
+            self.assertFalse(judged(call, **other), other)
 
     def test_effective_job_labels_and_incomplete_responses(self):
         jobs = {"total_count": 3, "jobs": [

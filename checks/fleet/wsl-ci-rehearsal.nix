@@ -320,9 +320,9 @@ pkgs.testers.runNixOSTest {
         systemd.timers.myparcelle-ci-wsl-warm.wantedBy = lib.mkForce [ ];
 
         systemd.tmpfiles.rules = [
-          "d /run/secrets/vars/myparcelle-ci-github-token 0700 root root -"
-          # Never used: the attestation does not call GitHub's API.
-          "f /run/secrets/vars/myparcelle-ci-github-token/token 0400 root root - rehearsal_token_never_sent_to_github"
+          "d /run/secrets/vars/myparcelle-ci-pc-registrar 0755 root root -"
+          # Never used: the attestation does not reach the PC registrar.
+          "f /run/secrets/vars/myparcelle-ci-pc-registrar/private-key 0400 myparcelle-ci-wsl-registrar myparcelle-ci-wsl-registrar - rehearsal_key_never_sent"
           "L+ /bin/wslinfo - - - - ${wslinfo}"
           "L+ /bin/wslpath - - - - ${wslpath}"
           "d /mnt/c/Windows/System32/WindowsPowerShell/v1.0 0755 root root -"

@@ -580,49 +580,121 @@ class AutoscalerMainTest(unittest.TestCase):
         self.assertEqual(self.main(), 1)
         self.assertIn("WSL status is unavailable", self.stderr.getvalue())
 
-    def test_an_unanswered_on_toggle_is_a_failure_and_starts_cooldown_but_is_never_told_as_refused(self):
+    def quiet_tick(self, status, *, at, answers=None):
+        """One tick through main() with nothing queued and no PC runner, at monotonic `at`; the notices it sends."""
+        self.run.reset_mock()
+        self.run.side_effect = lambda args, **_: (
+            (answers or {}).get(args[-1]) or subprocess.CompletedProcess(args, 0, stdout=status))
+        empty = {"total_count": 0, "workflow_runs": []}
+        responses = {"runners?per_page=100": {"total_count": 0, "runners": []},
+                     "runs?status=queued&per_page=100": empty, "runs?status=in_progress&per_page=100": empty}
+        sent = []
+
+        def capture(events, stamp):
+            sent.extend(events)
+            return stamp + 1
+        with patch.object(module["time"], "monotonic", return_value=at), patch.dict(self.main.__globals__, {
+            "api": responses.__getitem__, "workflow_catalog": lambda _checkout: {},
+        }):
+            self.main(send=capture)
+        return sent
+
+    def test_an_unanswered_on_toggle_is_never_told_as_refused_and_the_next_tick_tells_how_it_ended(self):
         # A timeout and OpenSSH's own exit 255 both lose the PC's answer: the next tick tells how the start ended.
         boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
         for lost in (subprocess.TimeoutExpired("ssh", 900),
                      subprocess.CalledProcessError(255, "ssh", stderr="Connection to wsl.fleet closed by remote host.\n")):
-            with self.subTest(lost=type(lost).__name__):
-                self.state.write_text(json.dumps({"boot": boot, "last": 1080, "last_flip": 120, "pressure": 2,
-                                                  "idle_since": 900, "sampled_run": 7}))
-                self.run.reset_mock()
-                self.run.side_effect = (
-                    subprocess.CompletedProcess(
-                        "ssh", 0, stdout="WSL burst off: 0 active slots; operator hold=no; configured slots=1",
-                    ),
-                    lost,
-                )
-                workflow = ".github/workflows/shared.yml"
-                responses = {
-                    "runners?per_page=100": {"total_count": 4, "runners": [
-                        {"name": f"ci-01-{i}-1", "status": "online", "labels": [{"name": "ci-shared"}], "busy": True}
-                        for i in range(1, 5)
-                    ]},
-                    "runs?status=queued&per_page=100": {"total_count": 1, "workflow_runs": [
-                        {"id": 8, "status": "queued", "path": workflow, **QUALIFICATION},
-                    ]},
-                    "runs?status=in_progress&per_page=100": {"total_count": 0, "workflow_runs": []},
-                    "runs/8/jobs?filter=latest&per_page=100": {"total_count": 1, "jobs": [
-                        {"status": "queued", "labels": ["ci-shared"], "runner_group_id": 0, "runner_group_name": ""},
-                    ]},
-                }
-                sent = []
+            for after, told in (
+                ("WSL burst on: 3 active slots; operator hold=no; configured slots=3",
+                 ("PC CI allumé (automatique)", "Démarrage confirmé au passage suivant (réponse du PC perdue).")),
+                ("WSL burst off: 0 active slots; operator hold=no; configured slots=3",
+                 ("PC CI : démarrage sans effet",
+                  "dev-01 a demandé un démarrage, le PC n'a pas répondu et le pool est éteint.")),
+            ):
+                with self.subTest(lost=type(lost).__name__, after=after):
+                    self.state.write_text(json.dumps({"boot": boot, "last": 1080, "last_flip": 120, "pressure": 2,
+                                                      "idle_since": 900, "sampled_run": 7, "seen": "off"}))
+                    self.run.reset_mock()
+                    self.run.side_effect = (
+                        subprocess.CompletedProcess(
+                            "ssh", 0, stdout="WSL burst off: 0 active slots; operator hold=no; configured slots=1",
+                        ),
+                        lost,
+                    )
+                    workflow = ".github/workflows/shared.yml"
+                    responses = {
+                        "runners?per_page=100": {"total_count": 4, "runners": [
+                            {"name": f"ci-01-{i}-1", "status": "online", "labels": [{"name": "ci-shared"}], "busy": True}
+                            for i in range(1, 5)
+                        ]},
+                        "runs?status=queued&per_page=100": {"total_count": 1, "workflow_runs": [
+                            {"id": 8, "status": "queued", "path": workflow, **QUALIFICATION},
+                        ]},
+                        "runs?status=in_progress&per_page=100": {"total_count": 0, "workflow_runs": []},
+                        "runs/8/jobs?filter=latest&per_page=100": {"total_count": 1, "jobs": [
+                            {"status": "queued", "labels": ["ci-shared"], "runner_group_id": 0, "runner_group_name": ""},
+                        ]},
+                    }
+                    sent = []
 
-                def capture(events, stamp):
-                    sent.extend(events)
-                    return stamp + 1
-                with patch.dict(self.main.__globals__, {
-                    "api": responses.__getitem__, "workflow_catalog": lambda _checkout: {workflow: {"workflow_dispatch"}}, "trusted": lambda _path, _sha, _event: True,
-                }):
-                    self.assertEqual(self.main(send=capture), 1)
-                self.assertEqual([call.args[0][-1] for call in self.run.call_args_list], ["status", "auto-on"])
-                self.assertNotIn("wsl unreachable", self.stdout.getvalue())
-                saved = json.loads(self.state.read_text())
-                self.assertEqual((saved["last_flip"], saved["starting"]), (1200, True))
-                self.assertEqual(sent, [])
+                    def capture(events, stamp):
+                        sent.extend(events)
+                        return stamp + 1
+                    with patch.dict(self.main.__globals__, {
+                        "api": responses.__getitem__, "workflow_catalog": lambda _checkout: {workflow: {"workflow_dispatch"}}, "trusted": lambda _path, _sha, _event: True,
+                    }):
+                        self.assertEqual(self.main(send=capture), 1)
+                    self.assertEqual([call.args[0][-1] for call in self.run.call_args_list], ["status", "auto-on"])
+                    self.assertNotIn("wsl unreachable", self.stdout.getvalue())
+                    saved = json.loads(self.state.read_text())
+                    self.assertEqual((saved["last_flip"], saved["starting"]), (1200, True))
+                    self.assertEqual(sent, [])
+
+                    # The next tick, through main() as the unit runs it: one notice, in true words, then nothing.
+                    self.assertEqual([(e["title"], e["lines"][0]) for e in self.quiet_tick(after, at=1320)], [told])
+                    self.assertEqual(self.quiet_tick(after, at=1440), [])
+
+    def test_an_unanswered_idle_stop_is_told_as_the_idle_stop_it_was(self):
+        self.state.write_text(json.dumps({**json.loads(self.state.read_text()), "last": 1080, "last_flip": 0,
+                                          "idle_since": 1200 - 25 * 60, "seen": "on", "mode": "auto", "lost": 0}))
+        runners = {"total_count": 3, "runners": [
+            {"name": f"wsl-merge-{i}-ab12", "status": "online", "labels": [{"name": "ci-shared"}], "busy": False}
+            for i in range(1, 4)
+        ]}
+        empty = {"total_count": 0, "workflow_runs": []}
+        self.run.side_effect = lambda args, **_: (
+            subprocess.CompletedProcess(args, 0, stdout="WSL burst on: 3 active slots; operator hold=no; configured slots=3")
+            if args[-1] == "status" else (_ for _ in ()).throw(subprocess.TimeoutExpired("ssh", 900)))
+        with patch.dict(self.main.__globals__, {"api": {
+            "runners?per_page=100": runners, "runs?status=queued&per_page=100": empty,
+            "runs?status=in_progress&per_page=100": empty,
+        }.__getitem__, "workflow_catalog": lambda _checkout: {}}):
+            self.assertEqual(self.main(send=lambda events, stamp: self.fail(f"told before the outcome: {events}")), 1)
+        self.assertTrue(json.loads(self.state.read_text())["stopping"])
+        self.assertEqual(
+            [(e["title"], e["lines"][0]) for e in self.quiet_tick(
+                "WSL burst off: 0 active slots; operator hold=no; configured slots=3", at=1320)],
+            [("PC CI éteint (20 min sans travail)", "Arrêt confirmé au passage suivant (réponse du PC perdue).")])
+
+    def test_slots_that_stay_missing_are_told_once_per_shortage(self):
+        self.state.write_text(json.dumps({**json.loads(self.state.read_text()), "last": 1080, "last_flip": 0,
+                                          "seen": "on", "mode": "auto", "lost": 0}))
+        short = "WSL burst on: 2 active slots; operator hold=no; configured slots=3"
+        full = "WSL burst on: 3 active slots; operator hold=no; configured slots=3"
+        retried = {"auto-on": subprocess.CompletedProcess("ssh", 0, stdout=short)}
+        titles, starts, at = [], 0, 1200
+        for _ in range(45):  # 90 min, one tick every 2 min
+            titles += [e["title"] for e in self.quiet_tick(short, at=at, answers=retried)]
+            starts += [call.args[0][-1] for call in self.run.call_args_list].count("auto-on")
+            at += 120
+        self.assertGreater(starts, 1)
+        self.assertEqual(titles, ["PC CI : emplacements manquants"])
+        # Whole again, then short again: a new shortage, told again.
+        self.assertEqual(self.quiet_tick(full, at=at), [])
+        for _ in range(7):
+            at += 120
+            titles += [e["title"] for e in self.quiet_tick(short, at=at, answers=retried)]
+        self.assertEqual(titles, ["PC CI : emplacements manquants"] * 2)
 
     def test_inventory_over_one_page_is_read_whole_and_a_jobless_run_is_skipped(self):
         self.run.side_effect = (

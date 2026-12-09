@@ -681,7 +681,9 @@ def ssh(verb, *, deadline=25):
 # What the operator was last told about the pool (`witness`), in wall-clock terms: kept through a reboot and through
 # every save of the tick's observations.
 memory = {}
-MEMORY = ("seen", "mode", "lost", "refused")
+# `starting`/`stopping`: a command whose answer was lost, told by the next tick; `healing`: the operator was told of this
+# shortage of slots already.
+MEMORY = ("seen", "mode", "lost", "refused", "starting", "stopping", "healing")
 
 
 def save(path, boot, state):
@@ -717,8 +719,12 @@ def toggle(action, news, *, urgent, sampled, idle_for):
         news.append(idle_stopped(f"Aucun travail pour le PC depuis {idle_for // 60} min (mode automatique)."))
         memory.update(seen="off", mode=None)
     elif memory.get("seen") == "on":
-        news.append(event("info", "PC CI : emplacements relancés",
-                          f"Emplacements manquants depuis {2 * SHORT_SAMPLES} min, relancés."))
+        # One notice per shortage: the retries every 12 min while the slots stay missing say nothing new.
+        if not memory.get("healing"):
+            news.append(event("info", "PC CI : emplacements manquants",
+                              f"Moins d'emplacements actifs que prévu depuis {2 * SHORT_SAMPLES} min : "
+                              "dev-01 a demandé au PC de relancer ceux qui manquent."))
+        memory["healing"] = True
     else:
         news.append(auto_started("Une qualification de release l'attend." if urgent else "Du travail de main l'attend.",
                                  run=sampled))
@@ -785,6 +791,9 @@ def observe(path, responses, boot, now, previous, news):
         news.extend(events)
         if memory.get("seen") == "on":
             memory["refused"] = None
+        if reachable and (not pool_on or active >= configured):
+            # The shortage is over (or the pool is off): the next one is told again.
+            memory.pop("healing", None)
         if not (path.parent / "armed").is_file():
             print(f"{status}; decision=status-only (waiting for operator attestation)", flush=True)
             save(path, boot, decide(previous, now, observed=False)[0])

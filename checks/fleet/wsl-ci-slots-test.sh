@@ -183,6 +183,8 @@ check_admission() {
   local storage=$storage loop_inventory simulate_tail=no gib_kib=1024
   # shellcheck disable=SC2034 # Read by the sourced controller.
   local max_slots=3
+  # shellcheck disable=SC2034 # Read by the sourced turn_on: the console's `on`, as the script's own dispatch sets it.
+  local start_owner=manual
   local fixture_generation=/nix/store/aaaa-nixos-system-wsl-test baseline fixture_policy saved bad_count disk
   # shellcheck source=modules/nixos/myparcelle-ci-wsl-store-resize.sh
   source "$resize_lib"

@@ -1767,14 +1767,17 @@ warm_command() {
 # Leftovers of a SIGKILLed fetch (never a live one's): at every control start.
 [[ ${1:-} == status ]] || remove_dead_auth_dirs
 
-# The autoscaler's idle stop: a plain stop, unless the operator started the pool. The check and the cut are one step
-# under the hold lock, which a start also takes to save who started it: a manual start never loses to an idle stop
-# decided before it.
+# The autoscaler's idle stop: a plain stop, unless the operator started the pool. The whole stop holds the control
+# lock, taken before the hold lock as a start takes them: the check and the cut under the hold lock, then the stop
+# under the same control lock, so no start runs between the check and the stop, and an `on` that saved « manual »
+# before it wins. Unlike `off`, it waits for a start in progress instead of cutting it.
 idle_off() {
   local cut_failed=
+  control_lock wait
   hold_lock
   if mountpoint --quiet "$state" && [[ -f $state/on && -s $state/mode && $(<"$state/mode") == manual ]]; then
     hold_unlock
+    control_unlock
     printf '%s\n' 'WSL burst on: kept, started by the operator'
     return 0
   fi
@@ -1783,7 +1786,7 @@ idle_off() {
   cancel_start_blocks || :
   sync "$store_dir"
   hold_unlock
-  turn_off
+  turn_off_locked
   [[ -z $cut_failed ]] ||
     fail 'the pool was stopped locally, but its packet cutoff could not be applied; check the nft table and run ci-burst off again'
 }

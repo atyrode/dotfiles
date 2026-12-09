@@ -2,8 +2,9 @@
 # The autoscaler's idle stop against the REAL functions of the controller (extracted from its script):
 #  1. `idle-off` keeps a pool the operator started (`on`) and stops one the autoscaler started (`auto-on`) or one
 #     with no record (started before the record existed).
-#  2. The decision and the cut are one step under the hold lock: an `on` that saves "manual" while `idle-off` waits
-#     for the lock is honoured (the same sequence reading the mode before the lock would stop it).
+#  2. The whole idle stop holds the control lock a start holds, and checks under the hold lock a start saves under:
+#     an `on` that saves "manual" while `idle-off` waits is honoured, and no start can run between the check and the
+#     stop (the stop itself runs with the control lock still held).
 #  3. A start saves who started it: `on` always says manual, even on a pool already on; `auto-on` says auto only for
 #     a pool that was off, never over a manual one; a resume or restore keeps what is there.
 # Usage: wsl-ci-idle-off-test.sh CONTROL_SH HOLD_LIB
@@ -25,8 +26,9 @@ fail() {
 # shellcheck disable=SC1090
 source "$hold_lib"
 # shellcheck disable=SC1090
-source <(sed -n '/^hold_lock() {/,/^}/p;/^hold_unlock() {/,/^}/p;/^idle_off() {/,/^}/p' "$control")
-declare -F hold_lock hold_unlock idle_off >/dev/null || die 'a function under test was not found in the controller'
+source <(sed -n '/^control_lock() {/,/^}/p;/^control_unlock() {/,/^}/p;/^hold_lock() {/,/^}/p;/^hold_unlock() {/,/^}/p;/^idle_off() {/,/^}/p' "$control")
+declare -F control_lock control_unlock hold_lock hold_unlock idle_off >/dev/null ||
+  die 'a function under test was not found in the controller'
 
 # shellcheck disable=SC2034 # Read by the sourced controller functions.
 runtime=$root/runtime
@@ -40,13 +42,19 @@ mountpoint() { :; }
 sync() { :; }
 cut_locked() { echo cut >>"$root/calls"; }
 cancel_start_blocks() { :; }
-turn_off() { echo off >>"$root/calls"; rm -f -- "$state/on"; }
+# The stop: recorded, and it must still find the control lock held (a start cannot slip in before it).
+turn_off_locked() {
+  echo off >>"$root/calls"
+  if flock -n "$runtime/control" true; then echo unlocked >>"$root/calls"; fi
+  rm -f -- "$state/on"
+}
 
 case_off() {
   rm -f -- "$root/calls"
   printf '3\n' >"$state/on"
   if [[ -n $1 ]]; then printf '%s\n' "$1" >"$state/mode"; else rm -f -- "$state/mode"; fi
-  idle_off >"$root/out"
+  # A process of its own, as on the PC: its locks end with it.
+  (idle_off) >"$root/out"
 }
 
 case_off manual
@@ -58,22 +66,26 @@ for mode in auto ''; do
 done
 echo 'PASS: idle-off keeps a manual pool and stops an automatic or unrecorded one'
 
-# An `on` holds the hold lock while it saves "manual"; idle-off, decided before, waits for the lock and then sees it.
+# A start (`on`) holds the control lock, then the hold lock while it saves "manual"; idle-off, decided before, waits
+# for both and then sees it.
 rm -f -- "$root/calls"
 printf '3\n' >"$state/on"
 printf 'auto\n' >"$state/mode"
 (
-  hold_lock
+  control_lock
   : >"$root/locked"
   sleep 1
+  hold_lock
   printf 'manual\n' >"$state/mode"
   hold_unlock
+  sleep 1
+  control_unlock
 ) &
 until [[ -e $root/locked ]]; do sleep 0.05; done
-idle_off >"$root/out"
+(idle_off) >"$root/out"
 wait
-[[ ! -e $root/calls ]] || die 'idle-off stopped a pool made manual while it waited for the lock'
-echo 'PASS: an operator start saved under the hold lock wins over an idle stop decided before it'
+[[ ! -e $root/calls ]] || die 'idle-off stopped a pool made manual while it waited for the start'
+echo 'PASS: an operator start wins over an idle stop decided before it, and the stop holds the control lock throughout'
 
 # The start's own record, read straight from turn_on: the line that saves the mode and its condition.
 # shellcheck disable=SC2016 # The pattern names the controller's literal variables.

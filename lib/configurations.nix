@@ -217,6 +217,16 @@ let
         # Tern's SSH installer replaces its generic Linux binary on each retry.
         { programs.nix-ld.enable = true; }
         ({ pkgs, ... }: { environment.systemPackages = [ pkgs.fleetctl ]; })
+        # The myParcelle quota guard holds here (modules/home/agent-tools/contract.nix
+        # installs its marker): omp's gh for agents, in the profile and in
+        # atyrode's sessions, refuses without the marker instead of falling back
+        # to the real gh. Quota tooling, not isolation.
+        {
+          # After the package overlay that defines omp-configured.
+          nixpkgs.overlays = lib.mkAfter [
+            (_: prev: { omp-configured = prev.omp-configured.override { ghGuardRequired = true; }; })
+          ];
+        }
         # The operator's Minecraft build/test server (an unmanaged user
         # process); mkForce merges with the SSH and web ports.
         { networking.firewall.allowedTCPPorts = lib.mkForce [ 25565 ]; }

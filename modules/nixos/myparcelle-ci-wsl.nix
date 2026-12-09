@@ -41,6 +41,10 @@ let
     "on"
     "off"
     "status"
+    # The dev-01 autoscaler's own start and idle stop: `idle-off` keeps a pool the
+    # operator started (`on`), which `auto-on` never takes over.
+    "auto-on"
+    "idle-off"
     # The console half of `atyrode apply` (hosts.md, "WSL CI: apply"): only
     # the operator, never the remote toggle identity.
     "apply-drain"
@@ -57,14 +61,14 @@ let
     runtimeInputs = [ pkgs.util-linux ];
     text = ''
       case "''${SSH_ORIGINAL_COMMAND:-}" in
-        on|off|status)
+        on|off|status|auto-on|idle-off)
           logger -t ci-burst-remote -- "request: $SSH_ORIGINAL_COMMAND"
           unset SHELL
           exec /run/current-system/sw/bin/ci-burst "$SSH_ORIGINAL_COMMAND"
           ;;
         *)
           logger -t ci-burst-remote -- 'refused: unsupported or missing command'
-          echo 'Only on, off, and status are available on this SSH endpoint.' >&2
+          echo 'Only on, off, status, auto-on and idle-off are available on this SSH endpoint.' >&2
           exit 64
           ;;
       esac
@@ -695,7 +699,7 @@ let
             '') toggleOperations}
           esac
         fi
-        echo 'ci-burst: unprivileged usage: ci-burst on | off | status' >&2
+        echo 'ci-burst: unprivileged usage: ci-burst on | off | status | auto-on | idle-off' >&2
         exit 64
       fi
       export WSL_CI_ATTEST=${lib.getExe attest}

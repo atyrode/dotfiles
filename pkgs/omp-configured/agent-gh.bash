@@ -14,11 +14,32 @@ set -u
 # another omp build's shim, or a checkout's launcher.
 real=@gh@
 
-# The quota policy holds where Home Manager installs the guard's sync timer
-# (dev-01): elsewhere there is no guard to go through, and gh is the real one.
-if [[ ! -e ${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/atyrode-gh-guard-sync.timer ]]; then
+refuse() {
+  printf 'gh: refused: %s, and agents never call GitHub without the quota guard (systemctl --user start atyrode-gh-guard-sync).\n' "$1" >&2
+  exit 75
+}
+
+# The quota policy holds where Home Manager installs the guard's marker (dev-01),
+# read from the user's system-managed profile: the account comes from the
+# process's uid and the path is fixed, so no HOME or XDG_* a sandbox sets can
+# move it. A host built to require the guard (dev-01: ghGuardRequired) refuses without
+# the marker; elsewhere a marker that is plainly absent means no guard to go
+# through, and gh is the real one. A marker this process cannot see (a broken
+# link, a directory it cannot enter) is never taken for an absent one.
+user=$(@id@ -un) || refuse 'this account has no name'
+profile=@userProfiles@/$user
+marker=$profile/libexec/atyrode/gh-guard-root
+if [[ ! -e $marker && ! -L $marker ]]; then
+  for step in @userProfiles@ "$profile" "$profile/libexec" "$profile/libexec/atyrode"; do
+    [[ -L $step && ! -e $step ]] && refuse "the guard's marker path has a broken link ($step)"
+    [[ -e $step ]] || break
+    [[ -x $step ]] || refuse "the guard's marker path cannot be entered ($step)"
+  done
+  @ghGuardRequired@ && refuse "this host requires the guard's marker, and $marker is absent"
   exec "$real" "$@"
 fi
+[[ -e $marker ]] || refuse "the guard's marker is a broken link"
+guardRoot=$(<"$marker") || refuse "the guard's marker is unreadable"
 
 if [[ ${1:-} == auth ]]; then
   # A token in an agent's hands is a way around the floor (curl, a script's own client).
@@ -31,12 +52,12 @@ if [[ ${1:-} == auth ]]; then
   exec "$real" "$@"
 fi
 
-# One revision for the whole call: resolve the symlink the sync swaps once.
-root=$(@readlink@ -f "${XDG_DATA_HOME:-$HOME/.local/share}/atyrode/gh-guard/current" 2>/dev/null) || root=
+# One revision for the whole call: resolve the symlink the sync swaps once. The
+# root is the marker's absolute path, not one the environment names.
+root=$(@readlink@ -f "$guardRoot/current" 2>/dev/null) || root=
 guard=$root/scripts/ci/bin/gh
 if [[ -z $root || ! -x $guard || ! -x @bunbin@/bun ]]; then
-  printf '%s\n' 'gh: refused: the quota guard is not installed, and agents never call GitHub without it (systemctl --user start atyrode-gh-guard-sync).' >&2
-  exit 75
+  refuse 'the quota guard is not installed'
 fi
 
 # Outside `nix develop` bun is not on PATH: the launcher gets the pinned one

@@ -295,6 +295,9 @@ lingers, with its own rootless Docker engine (the development Keycloak and its
 database) and its own checkouts `~/myParcelle-preview` and
 `~/myparcelle-previews/tooling`. A bad merge or a stolen deploy key reaches this
 account's data, never root. Caddy, ports and the vhosts are unchanged (loopback).
+The one thing it reads of the operator's is `/var/lib/myparcelle-release-proposal`
+(`2750`, the operator's, this account's group): the release proposal's heartbeat,
+so the watcher hears when the operator's proposal timer stops.
 The units are declared in the module with store paths from this repository, so a
 rebuilt host has them (`ConditionUser` keeps every other user manager from
 running them, and a unit of the same name in a user's `~/.config/systemd/user`

@@ -188,7 +188,14 @@ in
         ".gate"
         ".handoff"
       ]
-      ++ [ "x /tmp/myparcelle-heavy.lock*" ];
+      ++ [ "x /tmp/myparcelle-heavy.lock*" ]
+      # The release proposal's heartbeat (myParcelle scripts/release-proposal-alert.ts
+      # writes it after every pass as the operator; scripts/watcher.ts reads it
+      # here). The watcher hears a proposal timer that stopped, which the
+      # operator's own units cannot, and this account cannot read his home.
+      # Only he writes it; only this account's group traverses it; setgid so
+      # each heartbeat is this group's, and nothing else is shared.
+      ++ [ "d /var/lib/myparcelle-release-proposal 2750 ${host.username} ${account} -" ];
 
     systemd.user.services = {
       # Both modes of the surface in one unit; scripts/dev-hosted.sh reads the
@@ -272,7 +279,12 @@ in
           ];
         };
         path = tools;
-        environment.LD_LIBRARY_PATH = libraryPath;
+        environment = {
+          LD_LIBRARY_PATH = libraryPath;
+          # Whose heartbeat the watcher trusts in /var/lib/myparcelle-release-proposal
+          # (the tmpfiles rule above); without it the watcher does not watch.
+          RELEASE_PROPOSAL_HEARTBEAT_WRITER = host.username;
+        };
         serviceConfig = {
           Type = "oneshot";
           WorkingDirectory = checkout;

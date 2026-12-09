@@ -456,6 +456,8 @@ printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; 
   source <(sed -n '/^control_lock() {/,/^}/p;/^control_unlock() {/,/^}/p;/^exclude_activation() {/,/^}/p;/^slot_unlock() {/,/^}/p;/^turn_off() {/,/^}/p;/^turn_off_locked() {/,/^}/p;/^stop_slots_locally() {/,/^}/p;/^cut_for_stop() {/,/^}/p;/^drain_for_apply() {/,/^}/p' "$control")
   # shellcheck disable=SC1090
   source <(sed -n '/^turn_on() (/,/^)/p;/^start_cancelled() {/,/^}/p;/^guard_disk() (/,/^)/p' "$control")
+  # shellcheck disable=SC2034 # Read by the sourced turn_on: the console's `on`, as the script's own dispatch sets it.
+  start_owner=manual
   # shellcheck disable=SC1090
   source <(sed -n '/^fingerprint_hash() {/,/^}/p;/^fingerprint_changes() {/,/^}/p;/^verify_fingerprint() {/,/^}/p;/^verification_refused() {/,/^}/p;/^check_verification() {/,/^}/p;/^check_slot() {/,/^}/p;/^run_slot() {/,/^}/p;/^record_registration() {/,/^}/p' "$control")
   # shellcheck source=modules/nixos/myparcelle-ci-wsl-report.sh

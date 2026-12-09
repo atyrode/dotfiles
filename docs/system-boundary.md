@@ -259,7 +259,8 @@ the same test for the run's event. Pull requests, on-request dispatches and ever
 wake it; anything the controller cannot verify does not wake it either.
 After twenty observed idle minutes the controller stops the pool, at least
 15 minutes after the previous toggle, never while an eligible `release-check`
-run is queued or in progress.
+run created in the last three hours is queued or in progress (the journal line
+prints `release-active=`).
 When such a job has waited five minutes with no PC runner online (the PC
 unreachable, a start that failed, a lost registration), the controller logs
 one `PC wait outage: …` line and keeps `pending.json` in its state

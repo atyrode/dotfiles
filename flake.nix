@@ -183,6 +183,7 @@
             omp-configured
             omp-settings
             ovnfs
+            ovnfs-guard
             ;
           # One verification root per system; CI builds each host closure.
           # Members are named by host id for inspection.

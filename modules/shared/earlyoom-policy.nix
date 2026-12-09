@@ -54,7 +54,12 @@
 # D-Bus daemons, the container engines (`dockerd`, `containerd`, `rootlesskit`,
 # `slirp4netns`: the repo's own service protection already treats both docker
 # units as protected), the web edge (`caddy`) and the name service cache
-# (`nsncd`, which runs as `nscd`, not root) are ignored. `tern` is the
+# (`nsncd`, which runs as `nscd`, not root) are ignored. So is `ovnfs`, the
+# checkout daemon: every agent's workspace is a view it serves, so stopping it
+# stops them all at once, and the largest process on the host (15 GB for 197
+# checkouts, 9 Dec 2026) is exactly what --sort-by-rss picks first. Its own
+# bound is the watcher's alert and the operator's pruning of finished
+# checkouts, not a kill (docs/agent-tools.md § Isolated checkouts). `tern` is the
 # daemon every `omp` session's shell hangs off, the role tmux plays elsewhere:
 # stopping it disconnects them all. `sshd-session` is the per-login SSH process
 # of current OpenSSH. The harness's helper processes whose comm differs
@@ -79,7 +84,7 @@
 # (they start at oom_score_adj 200, daemon-launched builders at 0), which keeps
 # that from happening. A host where that matters moves to the system guard.
 let
-  systemIgnore = "^(sshd|sshd-session|systemd.*|dbus.*|zsh|tmux.*|omp|tern|dockerd|containerd.*|rootlesskit|slirp4netns|caddy|nsncd)$";
+  systemIgnore = "^(sshd|sshd-session|systemd.*|dbus.*|zsh|tmux.*|omp|tern|ovnfs|dockerd|containerd.*|rootlesskit|slirp4netns|caddy|nsncd)$";
   systemPrefer = "^(bun|node|chrome|chromium|MainThread|nix|qemu-system-.*)$";
 in
 {
@@ -101,7 +106,7 @@ in
   };
 
   user = {
-    avoid = "^(sshd|systemd|dbus-daemon|zsh|tmux.*|omp)$";
+    avoid = "^(sshd|systemd|dbus-daemon|zsh|tmux.*|omp|ovnfs)$";
     prefer = "^(bun|node|chrome|chromium|MainThread)$";
   };
 }

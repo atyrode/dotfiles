@@ -81,7 +81,7 @@ pkgs.runCommand "check-agent-resource-guard" { } ''
   grep -Fq -- '--ignore' "$guard" && false
   grep -Fq -- 'qemu' "$guard" && false
   userArgs=$(sed -n '/^exec /,$p' "$guard" | tr -d '\\\n' | sed 's|^exec [^ ]*earlyoom ||; s/  */ /g; s/^ //; s/ $//')
-  test "$userArgs" = "-m 15 -s 20 -r 0 --avoid '^(sshd|systemd|dbus-daemon|zsh|tmux.*|omp)\$' --prefer '^(bun|node|chrome|chromium|MainThread)\$'"
+  test "$userArgs" = "-m 15 -s 20 -r 0 --avoid '^(sshd|systemd|dbus-daemon|zsh|tmux.*|omp|ovnfs)\$' --prefer '^(bun|node|chrome|chromium|MainThread)\$'"
 
   # Victim policy is the point of the flags, so evaluate the patterns against
   # real process names rather than grepping their source: the patterns are
@@ -139,7 +139,7 @@ pkgs.runCommand "check-agent-resource-guard" { } ''
   done
   # Session anchors and the machine services a root guard could now reach.
   for protected in omp sshd sshd-session systemd systemd-journal systemd-logind dbus-daemon dbus-broker \
-    zsh tmux 'tmux: server' tern dockerd containerd containerd-shim rootlesskit slirp4netns caddy nsncd; do
+    zsh tmux 'tmux: server' tern dockerd containerd containerd-shim rootlesskit slirp4netns caddy nsncd ovnfs; do
     grep -Eq -- "$sysIgnore" <<<"$protected"
     if grep -Eq -- "$sysPrefer" <<<"$protected"; then exit 1; fi
   done

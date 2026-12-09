@@ -1,0 +1,131 @@
+# shellcheck shell=bash
+# The resolver myParcelle's guard runs before each agent gh call, against a
+# fake broker. Enrolled: tyrode-dev (answers), atyrode (answers), broken
+# (answers 503: no usable key), stopped (a socket nobody listens on), missing
+# (no socket), unconfigured (answers, but has no gh configuration).
+#   bash github-agent-credential-test.bash RESOLVER BROKERS
+set -euo pipefail
+resolver=$1
+brokers=$2
+rm -rf "$brokers" "$brokers-owners" "$brokers-gh"
+mkdir -p "$brokers"
+printf '%s\n' tyrode-dev atyrode broken stopped missing unconfigured >"$brokers-owners"
+for o in tyrode-dev atyrode broken stopped missing; do
+  mkdir -p "$brokers-gh/$o"
+  printf 'http_unix_socket: %s\n' "$brokers/$o.sock" >"$brokers-gh/$o/config.yml"
+done
+python3 - "$brokers" <<'EOF' &
+import os, sys, threading
+from http.server import BaseHTTPRequestHandler
+from socketserver import ThreadingMixIn, UnixStreamServer
+class S(ThreadingMixIn, UnixStreamServer):
+    daemon_threads = True
+def handler(owner):
+    class H(BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked = self.path == "/health" and self.headers["Host"] == "github-agent-broker"
+            ok = asked and owner in ("tyrode-dev", "atyrode", "unconfigured")
+            body = '{"ok": true}' if ok else "nope"
+            self.send_response(200 if ok else 503)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body.encode())
+        def log_message(self, *_):
+            pass
+    return H
+S(os.path.join(sys.argv[1], "stopped.sock"), handler("stopped")).server_close()
+servers = [S(os.path.join(sys.argv[1], f"{o}.sock"), handler(o)) for o in ("tyrode-dev", "atyrode", "broken", "unconfigured")]
+for server in servers[1:]:
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+servers[0].serve_forever()
+EOF
+broker=$!
+trap 'kill $broker' EXIT
+for _ in $(seq 100); do
+  [[ -S $brokers/broken.sock ]] && break
+  sleep 0.1
+done
+
+expect() { [[ "$1" == "$2" ]] || {
+  printf 'expected: %s\n     got: %s\n' "$2" "$1" >&2
+  exit 1
+}; }
+# "<status> <exports on one line>"
+resolve() {
+  local out status=0
+  out=$("$resolver" "$@" 2>"$TMPDIR/err") || status=$?
+  printf '%s %s' "$status" "$(printf '%s' "$out" | tr '\n' ' ')"
+}
+o=tyrode-dev
+# The broker's socket through a gh configuration, and a placeholder: never a token.
+org="0 GH_CONFIG_DIR=$brokers-gh/${o} GH_TOKEN=github-agent-broker MYPARCELLE_GH_CREDENTIAL=app:${o} MYPARCELLE_GH_BROKER=proxy-v1"
+user="0 GH_CONFIG_DIR=$brokers-gh/atyrode GH_TOKEN=github-agent-broker MYPARCELLE_GH_CREDENTIAL=app:atyrode MYPARCELLE_GH_BROKER=proxy-v1"
+human="1 "
+refused="75 "
+
+export GIT_CONFIG_GLOBAL=/dev/null HOME=$TMPDIR
+mkdir -p "$TMPDIR/parcel" "$TMPDIR/other" "$TMPDIR/elsewhere" "$TMPDIR/ghe"
+git -C "$TMPDIR/parcel" init -q
+git -C "$TMPDIR/parcel" remote add origin git@github.com:tyrode-dev/myParcelle.git
+git -C "$TMPDIR/other" init -q
+git -C "$TMPDIR/other" remote add origin https://github.com/stencil-hq/ovnfs.git
+git -C "$TMPDIR/ghe" init -q
+git -C "$TMPDIR/ghe" remote add origin https://ghe.example/tyrode-dev/x.git
+
+cd "$TMPDIR/parcel"
+expect "$(resolve run list)" "$org"
+expect "$(resolve -R atyrode/dotfiles run list)" "$user"
+expect "$(resolve -R stencil-hq/ovnfs run list)" "$human"
+expect "$(resolve api repos/atyrode/dotfiles/pulls)" "$user"
+expect "$(resolve api https://api.github.com/repos/atyrode/dotfiles/pulls)" "$user"
+# gh fills `{owner}` from the repository context.
+expect "$(resolve api 'repos/{owner}/{repo}/pulls')" "$org"
+expect "$(GH_REPO=atyrode/dotfiles resolve api 'repos/{owner}/{repo}/pulls')" "$user"
+expect "$(resolve api 'repos/:owner/:repo/pulls')" "$org"
+expect "$(GH_REPO=atyrode/dotfiles resolve api repos/:owner/:repo/pulls)" "$user"
+# Account names are case-insensitive.
+expect "$(resolve api repos/ATyrode/dotfiles/pulls)" "$user"
+expect "$(resolve -R Tyrode-Dev/myParcelle pr list)" "$org"
+# Repository-shaped data is not a destination; only the API path or --repo is.
+expect "$(resolve pr create --title repos/stencil-hq/x --body x)" "$org"
+expect "$(resolve api -f q=repos/stencil-hq/x graphql)" "$org"
+# Another host is never given the App's token.
+expect "$(resolve api --hostname ghe.example repos/tyrode-dev/x)" "$human"
+expect "$(GH_HOST=ghe.example resolve run list)" "$human"
+expect "$(resolve -R ghe.example/tyrode-dev/x run list)" "$human"
+cd "$TMPDIR/ghe"
+expect "$(resolve run list)" "$human"
+cd "$TMPDIR/other"
+expect "$(resolve run list)" "$human"
+expect "$(resolve --repo=tyrode-dev/myParcelle run list)" "$org"
+expect "$(GH_REPO=tyrode-dev/website resolve pr list)" "$org"
+cd "$TMPDIR/elsewhere"
+expect "$(resolve api /repos/tyrode-dev/myParcelle/actions/runs)" "$org"
+expect "$(resolve -R https://github.com/tyrode-dev/myParcelle pr view 1)" "$org"
+expect "$(resolve api orgs/tyrode-dev)" "$org"
+expect "$(resolve api user)" "$human"
+expect "$(resolve api 'repos/{owner}/{repo}/pulls')" "$human"
+
+# Remotes of several accounts, one enrolled: which one gh would use is not guessed.
+cd "$TMPDIR/parcel"
+git remote add fork https://github.com/stencil-hq/myParcelle.git
+expect "$(resolve pr list)" "$refused"
+grep -q 'several accounts' "$TMPDIR/err"
+expect "$(resolve -R tyrode-dev/myParcelle pr list)" "$org"
+git remote remove fork
+git remote add upstream https://github.com/Tyrode-Dev/myParcelle.git
+expect "$(resolve pr list)" "$org"
+git remote remove upstream
+
+# An enrolled account whose broker fails, is stopped or has no socket: refused, never the operator's login.
+cd "$TMPDIR/elsewhere"
+for down in broken stopped missing unconfigured; do
+  expect "$(resolve api "repos/$down/x")" "$refused"
+  grep -q "broker did not answer for $down" "$TMPDIR/err"
+done
+
+# The user's curlrc does not reach the broker check.
+printf 'trace-ascii %s\n' "$TMPDIR/curl-trace" >"$HOME/.curlrc"
+expect "$(resolve api repos/tyrode-dev/x)" "$org"
+test ! -e "$TMPDIR/curl-trace"
+echo "github-agent-credential: ok"

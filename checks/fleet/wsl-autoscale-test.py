@@ -18,6 +18,9 @@ eligible_runs = module["eligible_runs"]
 has_queued_job = module["has_queued_job"]
 # A run whose code is a branch of the repository itself.
 OWN = {"head_repository": {"full_name": "tyrode-dev/myParcelle"}}
+SHA = "a" * 40
+# A full qualification dispatched on release-check/<its own commit>: a protected ref.
+QUALIFICATION = {**OWN, "event": "workflow_dispatch", "head_sha": SHA, "head_branch": f"release-check/{SHA}"}
 
 
 class AutoscalerTest(unittest.TestCase):
@@ -94,32 +97,55 @@ class AutoscalerTest(unittest.TestCase):
     def test_trusted_route_and_event_filter(self):
         shared = {"runs-on": ["self-hosted", "ci-shared"], "permissions": {"contents": "read"}}
         host = {"runs-on": ["self-hosted", "ci-01-host"], "permissions": {"issues": "write"}}
-        mixed = {"on": ["pull_request", "merge_group", "workflow_dispatch", "schedule", "pull_request_target"],
+        mixed = {"on": ["pull_request", "merge_group", "workflow_dispatch", "schedule", "pull_request_target", "push"],
                  "jobs": {"typecheck": shared, "report": host}}
-        self.assertEqual(eligible_events(mixed), {"pull_request", "merge_group", "workflow_dispatch", "schedule"})
+        self.assertEqual(eligible_events(mixed), {"workflow_dispatch", "push"})
         self.assertEqual(eligible_events({
             "on": "workflow_dispatch", "jobs": {"capture": shared},
         }), {"workflow_dispatch"})
         for job in (host, {**shared, "environment": "protected"},
                     {**shared, "env": {"BOT": "${{ secrets.CI_BOT }}"}},
                     {**shared, "permissions": {"contents": "write"}}):
-            self.assertEqual(eligible_events({"on": "pull_request", "jobs": {"job": job}}), set())
+            self.assertEqual(eligible_events({"on": "push", "jobs": {"job": job}}), set())
             # One privileged job that may land on a shared runner keeps the whole workflow from waking the PC.
-            self.assertEqual(eligible_events({"on": "pull_request", "jobs": {"safe": shared, "job": job}}),
-                             set() if job is not host else {"pull_request"})
+            self.assertEqual(eligible_events({"on": "push", "jobs": {"safe": shared, "job": job}}),
+                             set() if job is not host else {"push"})
 
-        catalog = {".github/workflows/check.yml": eligible_events(mixed)}
-        runs = {"total_count": 5, "workflow_runs": [
-            {"id": 1, "path": ".github/workflows/ci-runner-image.yml", "event": "pull_request", "status": "queued", **OWN},
-            {"id": 2, "path": ".github/workflows/check.yml", "event": "workflow_dispatch", "status": "queued", **OWN},
-            {"id": 3, "path": ".github/workflows/check.yml", "event": "merge_group", "status": "completed", **OWN},
-            {"id": 4, "path": ".github/workflows/check.yml@refs/pull/1/merge",
-             "event": "pull_request", "status": "in_progress", **OWN},
-            # A fork's pull request never wakes the PC, whatever its workflow.
-            {"id": 5, "path": ".github/workflows/check.yml", "event": "pull_request", "status": "queued",
-             "head_repository": {"full_name": "someone/myParcelle"}},
+    def test_only_protected_refs_running_main_s_workflow_wake_the_pc(self):
+        check = ".github/workflows/check.yml"
+        catalog = {check: ({"workflow_dispatch", "push"}, "main-blob")}
+        other = "b" * 40
+        # The workflow file at each commit, as GitHub would answer: `other` carries an edited check.yml.
+        blobs = {SHA: "main-blob", other: "edited-blob"}
+        asked = []
+
+        def blob_at(path, sha):
+            asked.append(sha)
+            return blobs.get(sha)
+
+        def run(number, **fields):
+            return {"id": number, "path": check, "status": "queued", **QUALIFICATION, **fields}
+
+        runs = {"total_count": 10, "workflow_runs": [
+            run(1),
+            run(2, event="push", head_branch="main"),
+            # A same-repository pull request, whatever its workflow.
+            run(3, event="pull_request", head_branch="feature"),
+            # A same-repository branch dispatch with main's workflow, then with an edited one.
+            run(4, head_branch="feature"),
+            run(5, head_branch="feature", head_sha=other),
+            # A release-check run whose workflow file was modified.
+            run(6, head_sha=other, head_branch=f"release-check/{other}"),
+            # A release-check branch that does not name its own commit.
+            run(7, head_branch=f"release-check/{other}"),
+            # A fork's run, a finished run, and one GitHub names no blob for.
+            run(8, head_repository={"full_name": "someone/myParcelle"}),
+            run(9, status="completed"),
+            run(10, head_sha="c" * 40, head_branch=f"release-check/{'c' * 40}"),
         ]}
-        self.assertEqual(eligible_runs(runs, catalog), [2, 4])
+        self.assertEqual(eligible_runs(runs, catalog, blob_at), [1, 2])
+        # Only runs that pass every other condition cost a read.
+        self.assertEqual(asked, [SHA, SHA, other, "c" * 40])
 
     def test_effective_job_labels_and_incomplete_responses(self):
         jobs = {"total_count": 3, "jobs": [
@@ -204,7 +230,7 @@ class AutoscalerMainTest(unittest.TestCase):
         responses = {
             "runners?per_page=100": {"total_count": 0, "runners": []},
             "runs?status=queued&per_page=100": {"total_count": 1, "workflow_runs": [
-                {"id": 8, "status": "queued", "event": "pull_request", "path": workflow, **OWN},
+                {"id": 8, "status": "queued", "path": workflow, **QUALIFICATION},
             ]},
             "runs?status=in_progress&per_page=100": {"total_count": 0, "workflow_runs": []},
             "runs/8/jobs?filter=latest&per_page=100": {"total_count": 1, "jobs": [
@@ -217,7 +243,7 @@ class AutoscalerMainTest(unittest.TestCase):
             "debug1: Connecting to wsl.fleet [fd00::1] port 22.\n"
             "ssh: connect to host wsl.fleet port 22: No route to host\n"
         ))
-        globals_ = {"api": responses.__getitem__, "workflow_catalog": lambda _checkout: {workflow: {"pull_request"}}}
+        globals_ = {"api": responses.__getitem__, "workflow_catalog": lambda _checkout: {workflow: ({"workflow_dispatch"}, "blob")}, "blob_at": lambda _path, _sha: "blob"}
         with patch.dict(self.main.__globals__, globals_):
             self.assertEqual(self.main(), 0)
         self.assertEqual([call.args[0][-1] for call in self.run.call_args_list], ["status"])
@@ -309,7 +335,7 @@ class AutoscalerMainTest(unittest.TestCase):
                 for i in range(1, 5)
             ]},
             "runs?status=queued&per_page=100": {"total_count": 1, "workflow_runs": [
-                {"id": 8, "status": "queued", "event": "pull_request", "path": workflow, **OWN},
+                {"id": 8, "status": "queued", "path": workflow, **QUALIFICATION},
             ]},
             "runs?status=in_progress&per_page=100": {"total_count": 0, "workflow_runs": []},
             "runs/8/jobs?filter=latest&per_page=100": {"total_count": 1, "jobs": [
@@ -317,7 +343,7 @@ class AutoscalerMainTest(unittest.TestCase):
             ]},
         }
         with patch.dict(self.main.__globals__, {
-            "api": responses.__getitem__, "workflow_catalog": lambda _checkout: {workflow: {"pull_request"}},
+            "api": responses.__getitem__, "workflow_catalog": lambda _checkout: {workflow: ({"workflow_dispatch"}, "blob")}, "blob_at": lambda _path, _sha: "blob",
         }):
             self.assertEqual(self.main(), 1)
         self.assertEqual([call.args[0][-1] for call in self.run.call_args_list], ["status", "on"])
@@ -332,7 +358,7 @@ class AutoscalerMainTest(unittest.TestCase):
             subprocess.CompletedProcess("ssh", 0, stdout="WSL burst on: 3 active slots; operator hold=no; configured slots=3"),
         )
         workflow = ".github/workflows/shared.yml"
-        queued = [{"id": 100 + i, "status": "queued", "event": "pull_request", "path": workflow, **OWN} for i in range(100)]
+        queued = [{"id": 100 + i, "status": "queued", "path": workflow, **QUALIFICATION} for i in range(100)]
         responses = {
             "runners?per_page=100": {"total_count": 4, "runners": [
                 {"name": f"ci-01-{i}-1", "status": "online", "labels": [{"name": "ci-shared"}], "busy": True}
@@ -341,7 +367,7 @@ class AutoscalerMainTest(unittest.TestCase):
             # 101 queued runs: the second page holds the last one.
             "runs?status=queued&per_page=100": {"total_count": 101, "workflow_runs": queued},
             "runs?status=queued&per_page=100&page=2": {"total_count": 101, "workflow_runs": [
-                {"id": 8, "status": "queued", "event": "pull_request", "path": workflow, **OWN},
+                {"id": 8, "status": "queued", "path": workflow, **QUALIFICATION},
             ]},
             "runs?status=in_progress&per_page=100": {"total_count": 0, "workflow_runs": []},
             # Run 8, left queued by GitHub, never published a job; run 100 waits for a shared runner.
@@ -351,7 +377,7 @@ class AutoscalerMainTest(unittest.TestCase):
             ]},
         }
         with patch.dict(self.main.__globals__, {
-            "api": responses.__getitem__, "workflow_catalog": lambda _checkout: {workflow: {"pull_request"}},
+            "api": responses.__getitem__, "workflow_catalog": lambda _checkout: {workflow: ({"workflow_dispatch"}, "blob")}, "blob_at": lambda _path, _sha: "blob",
         }):
             self.assertEqual(self.main(), 0)
         self.assertEqual([call.args[0][-1] for call in self.run.call_args_list], ["status", "on"])

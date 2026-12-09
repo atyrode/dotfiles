@@ -26,9 +26,9 @@ ON_RETRY_SECONDS = 4 * 60
 ALERT_SECONDS = 5 * 60
 OUTAGE_LINE = "PC wait outage"
 STATUS = re.compile(r"WSL burst (on|off|draining): (\d+) active slots; operator hold=(yes|no); configured slots=(\d+)")
-# The events a run can be queued under whose workflow content is the repository's own: not `pull_request_target` or
-# `workflow_run`, which run base code with a fork's or another run's input.
-WORKFLOW_EVENTS = {"pull_request", "merge_group", "push", "schedule", "workflow_dispatch"}
+# Only protected refs wake the PC (the operator's decision, 9 December): a push to main, or a qualification dispatched on
+# release-check/<sha>. A pull request, an on-request dispatch or any other branch never does.
+WAKE_EVENTS = {"push", "workflow_dispatch"}
 ACTIVE_RUNS = {"queued", "in_progress"}
 MAX_SLOTS = 3
 # The PC runners' labels: a queued job asking only these can start there.
@@ -118,10 +118,11 @@ def eligible_events(document):
     if any(privileged(job) for job in shared) or not any("ci-01-host" not in labels(job) for job in shared):
         return set()
     offered = document["on"]
-    return ({offered} if isinstance(offered, str) else set(offered)) & WORKFLOW_EVENTS
+    return ({offered} if isinstance(offered, str) else set(offered)) & WAKE_EVENTS
 
 
 def workflow_catalog(checkout):
+    """{path: (eligible events, blob)} of the workflows on trusted origin/main that may wake the PC."""
     def git(*args):
         return capture("git", "-C", str(checkout), *args)
 
@@ -136,25 +137,49 @@ def workflow_catalog(checkout):
         document = yaml.load(git("show", "--no-textconv", f"{revision}:{path}"), Loader=yaml.BaseLoader)
         events = eligible_events(document)
         if events:
-            catalog[path] = events
+            catalog[path] = (events, git("rev-parse", "--verify", f"{revision}:{path}"))
     if not catalog:
         raise ValueError("trusted origin/main has no eligible workflow routes")
     return catalog
 
 
-def eligible_runs(document, catalog):
-    """Active runs of an eligible workflow and event whose code is a branch of the repository itself: a fork's never wakes
-    the PC."""
+def protected_ref(run):
+    """A push to main, or a dispatch on release-check/<its own commit>."""
+    sha, branch = run.get("head_sha"), run.get("head_branch")
+    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        return False
+    return (run["event"] == "push" and branch == "main") or (
+        run["event"] == "workflow_dispatch" and branch == f"release-check/{sha}"
+    )
+
+
+def eligible_runs(document, catalog, blob_at):
+    """Active runs that may wake the PC: the repository's own (never a fork's), on a protected ref, of an eligible
+    workflow and event, whose workflow file at the run's commit is the very blob of origin/main. A run executes its
+    own revision of the workflow, so one whose file differs (a secret or a write added on a branch) is refused.
+    `blob_at(path, sha)` reads that blob from GitHub; anything it cannot say refuses the run."""
     runs = document["workflow_runs"]
-    ids = [
-        run["id"] for run in runs
-        if run["status"] in ACTIVE_RUNS
-        and run["event"] in catalog.get(run["path"].partition("@")[0], ())
-        and (run.get("head_repository") or {}).get("full_name") == REPOSITORY
-    ]
+    ids = []
+    for run in runs:
+        path = run["path"].partition("@")[0]
+        events, blob = catalog.get(path, ((), None))
+        if (
+            run["status"] in ACTIVE_RUNS
+            and run["event"] in events
+            and (run.get("head_repository") or {}).get("full_name") == REPOSITORY
+            and protected_ref(run)
+            and blob_at(path, run["head_sha"]) == blob
+        ):
+            ids.append(run["id"])
     if any(type(run_id) is not int or run_id <= 0 for run_id in ids):
         raise ValueError("invalid active workflow run ID")
     return sorted(set(ids))
+
+
+def blob_at(path, sha):
+    """The blob of `path` at commit `sha` on GitHub, or None when GitHub does not name one."""
+    document = api(f"contents/{path}?ref={sha}", base=f"repos/{REPOSITORY}")
+    return document.get("sha") if isinstance(document, dict) and document.get("type") == "file" else None
 
 
 def has_queued_job(document):
@@ -237,12 +262,12 @@ etags = {}
 seen = {}
 
 
-def api(path):
+def api(path, base=REPO):
     cached = etags.get(path)
     condition = ("-H", f"If-None-Match: {cached[0]}") if cached else ()
     try:
         # A body cut off in the middle of a character must reach the network check below, not fail to decode.
-        result = subprocess.run(("gh", "api", "--include", *condition, f"{REPO}/{path}"),
+        result = subprocess.run(("gh", "api", "--include", *condition, f"{base}/{path}"),
                                 capture_output=True, text=True, errors="replace", timeout=25)
     except subprocess.TimeoutExpired:
         raise GitHubUnavailable("no answer in 25 s") from None
@@ -421,8 +446,8 @@ def main():
         if not idle:
             catalog = workflow_catalog(Path.home() / "myParcelle")
             candidates = sorted(set(
-                eligible_runs(api_all("runs?status=queued&per_page=100", "workflow_runs"), catalog)
-                + eligible_runs(api_all("runs?status=in_progress&per_page=100", "workflow_runs"), catalog)
+                eligible_runs(api_all("runs?status=queued&per_page=100", "workflow_runs"), catalog, blob_at)
+                + eligible_runs(api_all("runs?status=in_progress&per_page=100", "workflow_runs"), catalog, blob_at)
             ))
             ordered = [run for run in candidates if run > sampled] + [run for run in candidates if run <= sampled]
             for run in ordered[:SAMPLE_RUNS]:

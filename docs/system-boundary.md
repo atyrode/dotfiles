@@ -243,11 +243,15 @@ through recent active eligible runs for a queued job this PC can take (labels
 within `self-hosted, linux, x64, ci-shared, ci-compare`). The same finding on
 two ticks in a row starts the attested PC pool: ci-01 has left the job
 waiting, whether or not all its slots are busy. A start that brought no
-slot up is retried after four minutes. Eligible workflows come from
-`origin/main` in the canonical myParcelle checkout: any `pull_request`,
-`merge_group`, `push`, `schedule` or `workflow_dispatch` run of a workflow
-with a job the PC can take and no write permission, secret or environment
-on any job that may land on a shared runner.
+slot up is retried after four minutes. Only protected refs wake the PC: a
+push to `main`, or a dispatch on `release-check/<sha>` naming its own commit,
+of the repository itself (never a fork). The workflow must, on `origin/main`
+in the canonical myParcelle checkout, have a job the PC can take and no write
+permission, secret or environment on any job that may land on a shared
+runner. Its file at the run's commit must also be the very blob of
+`origin/main`, read from GitHub, because a run executes its own revision of
+the workflow. Pull requests, on-request dispatches and every other branch never
+wake it; anything the controller cannot verify does not wake it either.
 After twenty observed idle minutes the controller stops the pool, at least
 15 minutes after the previous toggle.
 When such a job has waited five minutes with no PC runner online (the PC

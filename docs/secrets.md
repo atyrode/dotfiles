@@ -265,6 +265,11 @@ repository Administration: write. WSL's is a fine-grained token owned by
 repository: the PC registers in the organisation runner group of
 [`myparcelle-ci-pc-pool.json`](../modules/nixos/myparcelle-ci-pc-pool.json),
 which GitHub opens to myParcelle's `pc-pool.yml` at `refs/heads/main` alone.
+Before each registration the PC reads the group back from GitHub and mints
+nothing unless it still holds exactly that workflow, myParcelle alone and no
+public repository, and unless the token is still refused myParcelle's own
+runners and the organisation's Actions settings and secrets. dev-01's
+autoscaler fails while any PC runner is still registered at the repository.
 Each is prompted per machine and placed root-only at activation. Generate or
 rotate just this var with
 `clan vars generate <host> --generator myparcelle-ci-github-token` (add

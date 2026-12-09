@@ -18,12 +18,16 @@ core_pattern=${15}
 shift 15
 # The PC's runners are tyrode-dev organisation runners in the runner group whose workflow access admits only
 # myParcelle's pc-pool.yml at refs/heads/main (myparcelle-ci-pc-pool.json): GitHub refuses them every other workflow.
-repository=https://api.github.com/orgs/tyrode-dev/actions/runners
+# `check_wall` reads that access back from GitHub before every registration.
+github=https://api.github.com
+repository=/orgs/tyrode-dev/actions/runners
 runner_group_id=${WSL_CI_RUNNER_GROUP_ID:-}
 [[ $runner_group_id =~ ^[1-9][0-9]*$ && $runner_group_id != 1 ]] || {
   printf 'ci-burst: %s\n' 'the PC runner group ID is not set' >&2
   exit 1
 }
+pool_workflow=tyrode-dev/myParcelle/.github/workflows/pc-pool.yml@refs/heads/main
+pool_repository_id=1244832303
 runtime=/run/$prefix
 store_dir=/var/lib/$prefix
 store=$store_dir/jobs.img
@@ -246,7 +250,8 @@ attest_preflight() {
   printf '%s\n' 'PASS: no leftover slot or builder units, cgroups, mounts, Docker sockets or snapshot devices' >&2
 }
 
-request() {
+# GitHub's answer to `$github$path` with the minting token, as the registrar.
+github_request() {
   local verb=$1 path=$2
   shift 2
   [[ -s $token_file ]] || fail 'place the separate per-repository minting token first'
@@ -255,7 +260,34 @@ request() {
   printf 'Authorization: Bearer %s\n' "$(<"$token_file")" |
     "${as_registrar[@]}" curl -q --noproxy '*' --silent --show-error --connect-timeout 5 --max-time "${request_max_time:-30}" -H @- \
       -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' \
-      -H 'Content-Type: application/json' -X "$verb" "$repository$path" "$@"
+      -H 'Content-Type: application/json' -X "$verb" "$github$path" "$@"
+}
+
+request() {
+  local verb=$1 path=$2
+  shift 2
+  github_request "$verb" "$repository$path" "$@"
+}
+
+# Succeeds only when GitHub itself still confines the PC's group as the runner wall needs, read back now: the group is
+# not the default one, admits exactly myParcelle's pc-pool.yml at refs/heads/main, is open to myParcelle alone and to
+# no public repository. The minting token must also stay a registrar: it reads neither myParcelle's own runners
+# (repository Administration), nor the organisation's Actions settings (Administration) or secrets. Any other answer,
+# including no answer, refuses the registration.
+check_wall() {
+  local group repositories probe status
+  group=$(github_request GET "/orgs/tyrode-dev/actions/runner-groups/$runner_group_id" --fail) || return 1
+  jq -e --argjson id "$runner_group_id" --arg workflow "$pool_workflow" '
+    .id == $id and .default == false and .visibility == "selected" and .allows_public_repositories == false
+    and .restricted_to_workflows == true and .selected_workflows == [$workflow]' <<<"$group" >/dev/null || return 1
+  repositories=$(github_request GET "/orgs/tyrode-dev/actions/runner-groups/$runner_group_id/repositories?per_page=100" --fail) ||
+    return 1
+  jq -e --argjson id "$pool_repository_id" '.total_count == 1 and [.repositories[].id] == [$id]' <<<"$repositories" >/dev/null ||
+    return 1
+  for probe in /repos/tyrode-dev/myParcelle/actions/runners /orgs/tyrode-dev/actions/permissions /orgs/tyrode-dev/actions/secrets; do
+    status=$(github_request GET "$probe" -o /dev/null -w '%{http_code}') || return 1
+    [[ $status == 403 || $status == 404 ]] || return 1
+  done
 }
 
 # Commands which mutate GitHub runner registrations are serialized with off.
@@ -503,6 +535,12 @@ run_slot() {
   # `wsl-pool` is the PC's own label: a job asking it can only ever wait for the PC (the runner wall's refusal test).
   body=$(jq -cn --arg name "$name" --argjson group "$runner_group_id" \
     '{name:$name,runner_group_id:$group,labels:["self-hosted","linux","x64","ci-shared","ci-compare","wsl-pool"],work_folder:"_work"}')
+  if ! check_wall; then
+    slot_unlock
+    printf 'ci-burst: slot %s: GitHub does not confirm the runner wall (group %s, its workflow access and repository, a registrar-only token); no registration\n' "$slot" "$runner_group_id" >&2
+    sleep 60
+    return 1
+  fi
   [[ $(cut_seq) == "$seq" && ! -f $hold ]] || return 0
   record_registration "$slot" "$name"
   if ! response=$(request POST /generate-jitconfig --fail --data "$body"); then

@@ -153,6 +153,9 @@ class Broker:
         # (account, resource) -> [remaining GitHub last reported, its reset epoch, spendable by requests in flight].
         self.quota: dict[tuple[str, str], list[int]] = {}
         self.quota_lock = threading.Lock()
+        # Account -> {repository ID: name} of its allowed repositories, for GitHub's /repositories/ID pagination links;
+        # from each token GitHub mints (under self.lock).
+        self.repository_ids: dict[str, dict[int, str]] = {}
         self.quota_changed = threading.Condition(self.quota_lock)
         self.graphql_wait = config.get("graphqlWait", 30)
         self.now = now
@@ -214,6 +217,13 @@ class Broker:
             minted = self._app_call("POST", f"/app/installations/{self._installation(owner)}/access_tokens", {"repositories": sorted(self.repositories[owner])})
             expires = calendar.timegm(time.strptime(minted["expires_at"], "%Y-%m-%dT%H:%M:%SZ"))
             self.tokens[owner] = (minted["token"], expires)
+            # The repositories this token reaches, as GitHub lists them on the mint (by ID, for its /repositories/ID
+            # pagination links): only allowed names, replaced at each mint so a renamed or moved one does not linger.
+            self.repository_ids[owner] = {
+                int(entry["id"]): entry["name"].lower()
+                for entry in minted.get("repositories", [])
+                if isinstance(entry, dict) and str(entry.get("name", "")).lower() in self.repositories[owner]
+            }
             print(f"minted a token for {owner}, expiring {minted['expires_at']}", flush=True)
             return minted["token"], expires
 
@@ -239,6 +249,12 @@ class Broker:
             if not fields or unknown:
                 raise Refused(403, f"GraphQL mutation not allowed for agents: {', '.join(unknown) or 'unreadable'}")
             return ("emergency" if set(fields) <= EMERGENCY_MUTATIONS else "write"), "graphql"
+        found = re.fullmatch(r"/repositories/([0-9]+)(/.*)?", path)
+        if found:
+            # GitHub's pagination links name a repository by its ID: a read of the same routes as /repos/OWNER/NAME.
+            if method != "GET":
+                raise Refused(403, f"{method} /repositories/... is not a route agents use")
+            path = f"/repos/{owner}/{self._repository_name(owner, int(found.group(1)))}{found.group(2) or ''}"
         found = re.fullmatch(r"/repos/([^/]+)/([^/]+)(?:/(.*))?", path)
         if found:
             self._repository(owner, found.group(1), found.group(2))
@@ -259,6 +275,18 @@ class Broker:
         if path.startswith("/search/") and method == "GET":
             return "read", "search"
         raise Refused(403, f"{method} {path} is not a route agents use")
+
+    def _repository_name(self, owner: str, repository_id: int) -> str:
+        """The allowed repository of `owner` with this ID; Refused for any other. The IDs come with the installation
+        token GitHub mints for the allowed repositories (a JWT call, no installation quota spent)."""
+        self.token(owner)
+        ids = self.repository_ids.get(owner)
+        if not ids:
+            raise Refused(503, "GitHub listed no repository with the installation token; retry after the next one")
+        name = ids.get(repository_id)
+        if name is None:
+            raise Refused(403, f"repository {repository_id} is not among the agents' repositories")
+        return name
 
     def _repository(self, owner: str, account: str, name: str) -> None:
         if account.lower() != owner:

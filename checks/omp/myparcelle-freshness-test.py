@@ -160,6 +160,7 @@ export default (pi) => {
         typedRequest: text.includes("typed fixture request"),
         leaked: text.includes("untrusted payload"),
         diagnostics: messages.filter(message => !message.endsWith("destination marker") &&
+          !message.endsWith("request interrupted at freshness probe") &&
           !message.endsWith("typed fixture request") && !message.includes("btw fixture question") &&
           !message.includes("Ephemeral side-channel turn;")),
       }), { flag: "wx" });
@@ -382,17 +383,21 @@ export default (pi) => {
             require(time.monotonic() < deadline, f"missing race marker {name}")
             time.sleep(0.01)
 
-    with rpc_session(healthy) as rpc:
-        receipt.unlink(missing_ok=True)
-        put(home / "race-arm", "")
-        rpc.request("prompt", allow_inference=True, message="request interrupted at freshness probe")
-        wait_for_race_marker("entered")
-        rpc.request("abort", allow_inference=True)
-        rpc.request("new_session")
-        put(home / "race-release", "")
-        wait_for_race_marker("finished")
-        require(not receipt.exists(), "the interrupted request reached the provider")
-        request_model(rpc, "cannot verify the timer service result", *verify, loaded="current")
+    for switch in (False, True):
+        with rpc_session(healthy) as rpc:
+            receipt.unlink(missing_ok=True)
+            for name in ("entered", "release", "finished"):
+                (home / f"race-{name}").unlink(missing_ok=True)
+            put(home / "race-arm", "")
+            rpc.request("prompt", allow_inference=True, message="request interrupted at freshness probe")
+            wait_for_race_marker("entered")
+            rpc.request("abort", allow_inference=True)
+            if switch:
+                rpc.request("new_session")
+            put(home / "race-release", "")
+            wait_for_race_marker("finished")
+            require(not receipt.exists(), "the interrupted request reached the provider")
+            request_model(rpc, "cannot verify the timer service result", *verify, loaded="current")
 
     for protected in (repository, healthy, primary / ".git"):
         alias = fixture / "unsafe-ancestor"

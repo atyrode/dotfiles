@@ -5,8 +5,6 @@ let
     enabledModels:
       - native-routing-fixture/*
     defaultThinkingLevel: low
-    async:
-      enabled: false
     advisor:
       enabled: false
     autolearn:
@@ -216,15 +214,14 @@ pkgs.runCommand "check-omp-native-routing"
     ' "$trace"
     assert_json 'five bundled identities complete without schema overrides' '
       length == 5
-      and all(.[]; (.isError | not) and (.details.results | length == 1))
-      and ([.[].details.results[0].agent] | sort) == ["reviewer", "scout", "security-reviewer", "sonic", "task"]
-      and all(.[].details.results[0];
-        .agentSource == "bundled" and .exitCode == 0 and (.error == null) and (.aborted != true)
+      and ([.[].agent] | sort) == ["reviewer", "scout", "security-reviewer", "sonic", "task"]
+      and all(.[];
+        .agentSource == "bundled" and .status == "completed" and .job.status == "completed"
         and all(.extractedToolData.yield[]?; .schemaOverridden != true))
-      and all(.[].details.results[0] | select(.agent == "reviewer" or .agent == "scout" or .agent == "security-reviewer");
-        .structuredOutput.source == "agent" and .structuredOutput.mode == "strict" and .structuredOutput.status == "valid")
-      and any(.[].details.results[0]; .agent == "reviewer" and .structuredOutput.data.overall_correctness == "correct")
-      and any(.[].details.results[0]; .agent == "security-reviewer" and .structuredOutput.data.findings == [])
+      and all(.[] | select(.agent == "reviewer" or .agent == "scout" or .agent == "security-reviewer");
+        .job.structured.source == "agent" and .job.structured.mode == "strict" and .job.structured.status == "valid")
+      and any(.[]; .agent == "reviewer" and .job.structured.data.overall_correctness == "correct")
+      and any(.[]; .agent == "security-reviewer" and .job.structured.data.findings == [])
     ' "$trace.grid-results.json"
 
     # Genuine retry oracle: task/slow/smol AND default share one lead and
@@ -249,11 +246,11 @@ pkgs.runCommand "check-omp-native-routing"
     ' "$trace"
     assert_json 'own chains succeed; explicit empty chain surfaces failure' '
       length == 3
-      and all(.[]; .details.results | length == 1)
-      and all(.[].details.results[0]; .agentSource == "bundled")
-      and all(.[].details.results[0] | select(.agent == "task" or .agent == "reviewer");
-        .exitCode == 0 and (.error == null) and .resolvedModelIsFallback == true)
-      and any(.[].details.results[0]; .agent == "scout" and (.exitCode != 0 or .error != null))
-      and any(.[].details.results[0]; .agent == "reviewer" and .structuredOutput.status == "valid")
+      and ([.[].agent] | sort) == ["reviewer", "scout", "task"]
+      and all(.[]; .agentSource == "bundled")
+      and all(.[] | select(.agent == "task" or .agent == "reviewer");
+        .status == "completed" and .job.status == "completed" and .resolvedModelIsFallback == true)
+      and any(.[]; .agent == "scout" and .status == "failed" and .job.status == "failed")
+      and any(.[]; .agent == "reviewer" and .job.structured.status == "valid")
     ' "$trace.retry-results.json"
   ''

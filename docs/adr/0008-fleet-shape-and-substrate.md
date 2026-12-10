@@ -21,7 +21,7 @@ is history.
 
 | Decision or step | Status | What the repository does |
 | --- | --- | --- |
-| Machines: `dev-01`, the Mac, WSL; the original VPS left; `tyrode-ci-01` deleted | Built, plus three CI machines (`ci-01`, amendment 2026-11-27; `ci-02` and `ci-03`, amendments 2026-12-09) | `fleet/hosts.nix` registers `macbook`, `wsl`, `dev-01`, `ci-01`, `ci-02`, `ci-03`; `sops/machines/` and `sops/users/` name no other machine. Step 0's inventory manifest and its 90-day snapshot are not recorded in the repository |
+| Machines: `dev-01`, the Mac, WSL; the original VPS left; `tyrode-ci-01` deleted | Built, plus three CI machines (`ci-01`, amendment 2026-11-27; `ci-02`, amendment 2026-12-09; `ci-03`, amendment 2026-12-10) | `fleet/hosts.nix` registers `macbook`, `wsl`, `dev-01`, `ci-01`, `ci-02`, `ci-03`; `sops/machines/` and `sops/users/` name no other machine. Step 0's inventory manifest and its 90-day snapshot are not recorded in the repository |
 | One box with two slices (`services.slice` floor, `workshop.slice` ceiling; decision 1) | Not built | dev-01 instead caps its CI account slice ([runner module](../../modules/nixos/myparcelle-ci-runners.nix)) and follow-main rebuilds ([development account](../../modules/nixos/myparcelle-dev-account.nix)), guards memory host-wide ([memory policy](../../modules/nixos/dev-memory.nix)), and floors `system.slice` and sshd memory ([resource shares](../../modules/nixos/resource-shares.nix)) |
 | Clan as the fleet layer; secrets as clan vars over sops-nix; one operator key per device | Built | `lib/configurations.nix:270-282` (clan inventory); `sops/users/` holds `alex-dev-01`, `alex-macbook`, `alex-wsl` and `alex-recovery` |
 | Plain WireGuard overlay through clan, workshop as controller | Built | `lib/configurations.nix:252-260`; `ci-01` is deliberately off the overlay |
@@ -266,7 +266,7 @@ configuration as `ci-01` (`fleet/ci-hosts.nix`), so the CI pool has two
 interchangeable hosts and either can build the release image. It is not on
 the overlay either.
 
-*(amended 2026-12-09)* A sixth machine joins: `ci-03`, the same size and
+*(amended 2026-12-10)* A sixth machine joins: `ci-03`, the same size and
 configuration again (`fleet/ci-hosts.nix`), so the CI pool has three
 interchangeable hosts. It is not on the overlay either.
 

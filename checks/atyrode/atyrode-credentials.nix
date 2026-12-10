@@ -37,7 +37,6 @@ pkgs.runCommand "check-atyrode-credentials"
       atyrode
       pkgs.gh
       pkgs.jq
-      pkgs.util-linux
     ];
   }
   ''
@@ -705,7 +704,14 @@ pkgs.runCommand "check-atyrode-credentials"
     printf '{"errors":[{"reason":"%s"}]}' "$(jq -r '.spec.secrets[0].secret' "$data")" > "$out"
     printf '%s' "$status"
     EOF
-    chmod +x "$TMPDIR/bin/register-clan" "$TMPDIR/bin/register-nix" "$TMPDIR/bin/register-curl"
+    # A pseudo-terminal on both Linux and Darwin (util-linux's script is Linux-only).
+    cat > "$TMPDIR/bin/in-terminal" <<'EOF'
+    #!${pkgs.python3}/bin/python3
+    import os, pty, sys
+    sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))
+    EOF
+    chmod +x "$TMPDIR/bin/register-clan" "$TMPDIR/bin/register-nix" "$TMPDIR/bin/register-curl" \
+      "$TMPDIR/bin/in-terminal"
     register_env=(
       env
       ATYRODE_CLAN="$TMPDIR/bin/register-clan"
@@ -717,8 +723,8 @@ pkgs.runCommand "check-atyrode-credentials"
     register() { # log [env...] -- under a terminal
       local log="$1"
       shift
-      script -qec "$(printf '%q ' "''${register_env[@]}" "$@" atyrode fleet register-secrets \
-        --repo "$TMPDIR/repo" --token-file "$TMPDIR/fleet-token")" /dev/null > "$TMPDIR/$log" 2>&1
+      "$TMPDIR/bin/in-terminal" "''${register_env[@]}" "$@" atyrode fleet register-secrets \
+        --repo "$TMPDIR/repo" --token-file "$TMPDIR/fleet-token" </dev/null > "$TMPDIR/$log" 2>&1
     }
     fleet_list() { jq -c '[.spec.secrets[].secret[0:1]] | sort' "$TMPDIR/fleet-api/list.json"; }
     jq -n --arg s "$shared_secret" --arg r "$retired_secret" \

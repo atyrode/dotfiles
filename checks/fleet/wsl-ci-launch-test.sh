@@ -13,13 +13,15 @@ die() {
   exit 1
 }
 
-cat >"$root/bin/docker" <<'EOF'
-#!/usr/bin/env bash
+{
+  printf '#!%s\n' "$(command -v bash)"
+  cat <<'EOF'
 set -euo pipefail
 printf '%s\n' "$*" >>"$FAKE_LOG/argv"
 while [[ ${1:-} == --host ]]; do shift 2; done
 [[ ${1:-} == create ]] && printf '%s' "${ACTIONS_RUNNER_INPUT_JITCONFIG-__UNSET__}" >"$FAKE_LOG/env-jit" || :
 EOF
+} >"$root/bin/docker"
 chmod +x "$root/bin/docker"
 
 run_launch() (
@@ -67,7 +69,7 @@ printf '%s\n' 'PASS: launch_slot_runner passes exact JIT bytes by named env only
 for bad_slot in '' 0 5 01 1a '1 '; do assert_refused "bad slot $bad_slot" "$bad_slot" <<<"$sentinel"; done
 max_slots=2 assert_refused 'slot > max_slots' 3 <<<"$sentinel"
 assert_refused 'extra argv' 1 "$sentinel" <<<"$sentinel"
-for bad_jit in '' 'abc' '====' 'a===' 'a=bc' 'ab-c' "${sentinel}!" "${sentinel}"$'\n'"extra" "${sentinel}"$'\n\n' $'\n'"${sentinel}" "${exact_max}A" "${sentinel}${exact_max}"; do
+for bad_jit in '' 'abc' 'abcde' '====' 'a===' 'a=bc' 'ab-c' "${sentinel}!" "${sentinel}"$'\n'"extra" "${sentinel}"$'\n\n' $'\n'"${sentinel}" "${exact_max}A" "${exact_max}AA==" "${sentinel}${exact_max}"; do
   assert_refused 'malformed/oversize' 1 < <(printf '%s' "$bad_jit")
 done
 assert_refused 'embedded NUL' 1 < <(printf '%s\0%s\n' "$sentinel" extra)

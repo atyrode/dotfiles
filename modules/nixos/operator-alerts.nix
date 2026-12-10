@@ -22,6 +22,8 @@
 let
   hosts = import ../../fleet/hosts.nix;
   peerIds = if hostId == "dev-01" then import ../../fleet/ci-hosts.nix else [ "dev-01" ];
+  fqdn =
+    id: "${hosts.${id}.hostname}.${(import (../../fleet/machines + "/${id}/address.nix")).domain}";
 
   # Fleet's public address is stated once, in the osquery flags.
   fleetHost = lib.head (
@@ -74,9 +76,7 @@ let
     ];
     peers = map (peerId: {
       name = peerId;
-      address = "${hosts.${peerId}.hostname}.${
-        (import (../../fleet/machines + "/${peerId}/address.nix")).domain
-      }";
+      address = fqdn peerId;
       port = 22;
     }) peerIds;
   }
@@ -97,6 +97,22 @@ let
       file = "${config.users.users.${user}.home}/.local/state/myparcelle-wsl-autoscale/pending.json";
       unit = "myparcelle-wsl-autoscale.service";
       line = "PC wait outage";
+    };
+    # Every machine with a declared address must be enrolled in Fleet: the
+    # listing runs as the operator account, whose ~/.fleet/config is Fleet's
+    # read-only `agents` login, and only host names are compared.
+    fleetEnrollment = {
+      user = hosts.${hostId}.username;
+      command = [
+        "${pkgs.fleetctl}/bin/fleetctl"
+        "get"
+        "hosts"
+        "--json"
+      ];
+      hosts = map (name: {
+        inherit name;
+        hostname = fqdn name;
+      }) ([ hostId ] ++ peerIds);
     };
   };
 

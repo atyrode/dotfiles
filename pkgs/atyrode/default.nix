@@ -104,6 +104,19 @@ let
       expectedPublicKey = ternWorkspace.peers.windows.publicKey;
     }
   );
+  # Fleet's public address is stated once, in the osquery flags; register-secrets
+  # writes the enrollment secrets to the server the endpoints enroll with.
+  fleetUrl = "https://${
+    lib.head (
+      lib.concatMap (
+        flag:
+        let
+          m = builtins.match "--tls_hostname=(.*)" flag;
+        in
+        lib.optionals (m != null) m
+      ) (import ../../fleet/osquery.nix { secretPath = "/unused"; })
+    )
+  }";
   authBrokerInventory = ../../fleet/auth-broker.json;
   systemPolicy = ../../fleet/system-boundary.json;
   provisioningPolicy = ../../fleet/provisioning.json;
@@ -331,6 +344,7 @@ stdenvNoCC.mkDerivation {
       --replace-fail '@sops_directory@' '${sopsDirectory}' \
       --replace-fail '@clan_var_names@' '${clanVarNames}' \
       --replace-fail '@auth_broker_inventory@' '${authBrokerInventory}' \
+      --replace-fail '@fleet_url@' '${fleetUrl}' \
       --replace-fail '@system_policy@' '${systemPolicy}' \
       --replace-fail '@provisioning_policy@' '${provisioningPolicy}' \
       --replace-fail '@lib_dir@' "$out/libexec/atyrode/lib" \

@@ -467,15 +467,25 @@ On Linux operator devices, wrap the commands with
 sops-nix places the credentials at `/run/secrets/vars/fleet-osquery/enroll-secret`
 (`/run/secrets/vars/fleet-osquery-<host>/enroll-secret` on a CI host), owned by
 root with mode `0600`; the osquery flagfile contains only that path.
-The Fleet administrator installs each value on the server as a separate
-enrollment secret. Never place one in a command argument or store-backed
-configuration. `atyrode doctor provisioning` probes the path of the machine it
-runs on.
+Fleet accepts an endpoint only once its value is among the server's enroll
+secrets. Once the vars are published, the operator registers them, in his own
+terminal on an operator device, from a checkout of published `main`:
+
+```sh
+atyrode fleet register-secrets --repo ~/nix-dotfiles
+```
+
+It covers the shared value and one per entry of
+[`fleet/ci-hosts.nix`](../fleet/ci-hosts.nix), so a new CI host needs no other
+step, and it never removes a value. Until Fleet lists a declared host,
+`dev-01`'s [operator alerts](hosts.md#operator-alerts) report it. Never place a
+value in a command argument or store-backed configuration.
+`atyrode doctor provisioning` probes the path of the machine it runs on.
 
 To revoke one CI host alone, remove only its secret from Fleet's enrollment
 secrets, then regenerate it with
 `clan vars generate <host> --generator fleet-osquery-<host> --regenerate`,
-publish, apply that host, and register the new value in Fleet. Hosts enrolled
+publish, apply that host, and run `atyrode fleet register-secrets`. Hosts enrolled
 with it keep their node keys until removed in Fleet.
 
 Before this split `ci-01` was a recipient of the shared secret, so that
@@ -510,10 +520,10 @@ To rotate or introduce credentials without a gap, in this order: generate
 once (`clan vars generate dev-01 wsl macbook --generator fleet-osquery
 --regenerate`, and `clan vars generate <host> --generator fleet-osquery-<host>
 --regenerate` for each CI host; skip a var that is already newly generated and
-published), publish, register the new values in the Fleet server (it accepts
-several), apply every recipient (`ci-01`, `ci-02`, `ci-03`, `dev-01`, `macbook`, and `wsl` from an
+published), publish, register the new values with `atyrode fleet
+register-secrets` (Fleet accepts several), apply every recipient (`ci-01`, `ci-02`, `ci-03`, `dev-01`, `macbook`, and `wsl` from an
 Administrator terminal so Windows receives its file), then retire the old shared
-value from the Fleet server. Never regenerate after registering: the registered
+value from the Fleet server, which that command never does. Never regenerate after registering: the registered
 value would no longer match what the machines receive.
 
 A WinGet upgrade of osquery replaces the installer-owned

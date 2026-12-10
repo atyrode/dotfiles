@@ -358,6 +358,17 @@ session opened per run, and where a machine is reached is its own
 `clan.core.networking.targetHost` rather than a separate enrollment
 inventory.
 
+`fleet register-secrets --repo PATH` registers every osquery enrollment secret
+the checkout declares on the Fleet server: the shared `fleet-osquery` one and
+each CI host's own, one per entry of [`fleet/ci-hosts.nix`](../fleet/ci-hosts.nix).
+It reads them with `clan vars get`, adds the missing ones to Fleet's list while
+keeping every value already there, validates the result with Fleet before
+writing it and reads it back. It authenticates with Fleet's API-only
+administrator token (`~/.local/state/fleet-handoff/gitops-token`, mode 600, or
+`--token-file PATH`), prints each secret's name with ok or fail, never a value,
+and refuses to run without a terminal or from an agent. A second run changes
+nothing. See [osquery enrollment](secrets.md#osquery-enrollment).
+
 ## Agent context
 
 `context render` writes the static personal policy embedded from

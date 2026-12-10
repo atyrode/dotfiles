@@ -511,4 +511,43 @@ pending_scan(h, fresh("unreachable"), outages=15)
 expect(len(h.sent) == 1 and "15 outages in the last 7 days" in h.sent[0], f"Monday line: {h.sent}")
 pending_scan(h, fresh("unreachable"), outages=15)
 expect(len(h.sent) == 1, "one Monday line a week")
+# Fleet enrollment: each declared host must be in the read-only account's host list.
+fleet_cfg = {**CFG, "fleetEnrollment": {"user": "fixture", "command": ["fleetctl", "get", "hosts", "--json"],
+                                        "hosts": [{"name": "dev-01", "hostname": "dev-01.example"},
+                                                  {"name": "ci-02", "hostname": "ci-02.example"}]}}
+
+
+def listing(*names, warning=True, code=0, error=None):
+    lines = (["Warning: Version mismatch."] if warning else []) + [
+        json.dumps({"kind": "host", "spec": {"hostname": name, "status": "online"}}) for name in names]
+    return SimpleNamespace(returncode=code, stdout="\n".join(lines) + "\n", stderr=""), error
+
+
+def fleet_scan(h, answer, minutes=5):
+    result, error = answer
+    with (
+        patch.object(oa.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=1000, pw_gid=1000, pw_dir="/fixture")),
+        patch.object(oa.subprocess, "run", return_value=result, side_effect=error),
+    ):
+        results, owned = oa.check_fleet_enrollment(fleet_cfg)
+    return h.tick(results, owned, minutes=minutes)
+
+
+h = Harness(fleet_cfg)
+fleet_scan(h, listing("dev-01.example", "ci-02.example"))
+expect(h.sent == [] and h.state["checks"] == {}, "every declared host enrolled is quiet")
+fleet_scan(h, listing("dev-01.example"))
+expect(h.sent == [], "one missing scan does not alert")
+fleet_scan(h, listing("dev-01.example"))
+expect(len(h.sent) == 1 and "ci-02 is not enrolled in Fleet" in h.sent[0]
+       and "atyrode fleet register-secrets" in h.sent[0], f"second missing scan alerts with the remedy: {h.sent}")
+# A failed listing is its own alert and never closes the host's.
+for _ in range(2):
+    fleet_scan(h, listing(code=1))
+expect(len(h.sent) == 2 and "Cannot list Fleet hosts: exit 1" in h.sent[1], f"listing failure: {h.sent}")
+expect(h.state["checks"]["fleet-host:ci-02"]["alerting"], "an unknown listing is not a recovery")
+fleet_scan(h, listing(error=subprocess.TimeoutExpired("fleetctl", 60)))
+fleet_scan(h, listing("dev-01.example", "ci-02.example"))
+expect(len(h.sent) == 3 and "ci-02 in Fleet recovered" in h.sent[2]
+       and "Fleet host listing recovered" in h.sent[2], f"enrollment and listing recover together: {h.sent}")
 print("operator-alerts: ok")

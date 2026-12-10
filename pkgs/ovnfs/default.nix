@@ -6,13 +6,13 @@
 
 buildGoModule (finalAttrs: {
   pname = "ovnfs";
-  version = "0.13.1";
+  version = "0.13.2";
 
   src = fetchFromGitHub {
     owner = "stencil-hq";
     repo = "ovnfs";
     rev = "v${finalAttrs.version}";
-    hash = "sha256-NUrCbzRrm8v/utUrm8Vn5f1JEE7lZyBboo6cokwokJ0=";
+    hash = "sha256-t1PBAGCUx/VwSR5I/eBdhO1GR3TL+Alf/knJQzv7X8c=";
   };
   vendorHash = "sha256-WtbC6l/5Y7Nle1eOlNndpG6F/maxNmXvHXNUL9O0FRY=";
 

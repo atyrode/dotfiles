@@ -124,6 +124,7 @@
         clan
         fleetClosuresFor
         mkPortableHomeConfiguration
+        standaloneNixosConfigs
         ;
 
       treefmtEval = forAllSystems (
@@ -155,7 +156,7 @@
     in
     {
       darwinConfigurations = canonicalDarwinConfigs;
-      nixosConfigurations = canonicalNixosConfigs;
+      nixosConfigurations = canonicalNixosConfigs // standaloneNixosConfigs;
       # The clan CLI locates machines through these two outputs
       # (`clan machines update` reads `clanInternals.machines.<system>.<name>`).
       clan = clan.config;

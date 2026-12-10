@@ -28,6 +28,7 @@ let
     clan
     darwinHosts
     mkPortableHomeConfiguration
+    standaloneNixosConfigs
     ;
 
   isLinux = lib.hasSuffix "-linux" system;
@@ -468,6 +469,16 @@ let
     wsl-ci-attest = import ./fleet/wsl-ci-attest.nix {
       inherit pkgs;
       wslConfig = canonicalNixosConfigs.wsl.config;
+    };
+    atyrode-ci-wsl-bootstrap = import ./fleet/atyrode-ci-wsl-bootstrap.nix {
+      inherit
+        canonicalNixosConfigs
+        clan
+        hosts
+        lib
+        pkgs
+        ;
+      ciWslConfig = standaloneNixosConfigs.atyrode-ci;
     };
     mac-tern-fleet = import ./fleet/mac-tern-fleet.nix {
       inherit pkgs;

@@ -62,6 +62,13 @@ assert lib.assertMsg (
   && lib.last (config "dev-01").wslReceipt.command == "--status"
   && lib.all (name: !(config name ? wslReceipt)) ciHosts
 ) "WSL receipt observations run only as the key owner on dev-01 and request only status";
+assert lib.assertMsg (
+  (config "dev-01").fleetEnrollment.user == (import ../../fleet/hosts.nix).dev-01.username
+  &&
+    map (h: h.hostname) (config "dev-01").fleetEnrollment.hosts
+    == map (name: "${name}.tyrode.dev") hosts
+  && lib.all (name: !(config name ? fleetEnrollment)) ciHosts
+) "dev-01 alone compares itself and every CI host with Fleet's host list";
 pkgs.runCommand "check-operator-alerts" { nativeBuildInputs = [ pkgs.python3 ]; } ''
   python3 ${./operator-alerts-test.py} ${../../modules/nixos/operator-alerts.py} \
     ${../../modules/nixos/myparcelle-ci-wsl-report.sh}

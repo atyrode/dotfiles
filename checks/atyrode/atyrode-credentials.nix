@@ -645,5 +645,163 @@ pkgs.runCommand "check-atyrode-credentials"
     grep -qF 'BROKER-TOKEN-TEST' "$TMPDIR/auth-add-key.err" && false
     test ! -e "$TMPDIR/auth-broker-restarted"
 
+    # --- fleet register-secrets: Fleet's enroll secrets follow the checkout ---
+    # A fake Fleet that answers indented JSON as the real one does, a clan that
+    # hands out fixed 64-hex secrets, and a ci-hosts.nix of two hosts. The
+    # command runs under a pseudo-terminal, as in the operator's own shell.
+    shared_secret="$(printf 'a%.0s' {1..64})"
+    ci1_secret="$(printf 'b%.0s' {1..64})"
+    ci2_secret="$(printf 'c%.0s' {1..64})"
+    retired_secret="$(printf 'd%.0s' {1..64})"
+    mkdir -p "$TMPDIR/repo/vars/shared/fleet-osquery/enroll-secret/machines/dev-01" "$TMPDIR/fleet-api"
+    printf 'FLEET-ADMIN-TOKEN\n' > "$TMPDIR/fleet-token"
+    chmod 600 "$TMPDIR/fleet-token"
+    cat > "$TMPDIR/bin/register-clan" <<EOF
+    #!${pkgs.runtimeShell}
+    printf '%s\n' "\$*" >> "$TMPDIR/register-clan-args"
+    case "\$3 \$4" in
+      "dev-01 fleet-osquery/enroll-secret") echo $shared_secret ;;
+      "ci-01 fleet-osquery-ci-01/enroll-secret") echo $ci1_secret ;;
+      "ci-02 fleet-osquery-ci-02/enroll-secret") [[ -z "\''${REGISTER_CI2_MISSING:-}" ]] || exit 1; echo $ci2_secret ;;
+      *) exit 64 ;;
+    esac
+    EOF
+    cat > "$TMPDIR/bin/register-nix" <<'EOF'
+    #!${pkgs.runtimeShell}
+    [[ "$*" == "eval --json --file $REGISTER_REPO/fleet/ci-hosts.nix" ]] || exit 64
+    printf '["ci-01","ci-02"]\n'
+    EOF
+    # Records every argv; answers GET with the stored list, POST with the
+    # status in REGISTER_POST_STATUS and a body that echoes a secret.
+    cat > "$TMPDIR/bin/register-curl" <<'EOF'
+    #!${pkgs.runtimeShell}
+    printf '%s\n' "$*" >> "$TMPDIR/register-curl-args"
+    out="" format="" data="" post=0 config=""
+    while [[ $# -gt 1 ]]; do
+      case "$1" in
+        --config) config="$2"; shift ;;
+        -o) out="$2"; shift ;;
+        -w) format="$2"; shift ;;
+        -X) post=1; shift ;;
+        --data-binary) data="''${2#@}"; shift ;;
+      esac
+      shift
+    done
+    url="$1"
+    grep -qxF 'header = "Authorization: Bearer FLEET-ADMIN-TOKEN"' "$config" || exit 22
+    # The token's file is the operator's alone, whatever his umask.
+    [[ "$(stat -c %a "$config")" == 600 ]] || exit 23
+    if [[ "$post" == 0 ]]; then
+      jq . "$TMPDIR/fleet-api/list.json" > "$out"
+      exit 0
+    fi
+    status="''${REGISTER_POST_STATUS:-200}"
+    case "$url" in
+      *'?dry_run=true') printf 'validate\n' >> "$TMPDIR/register-order" ;;
+      *) printf 'write\n' >> "$TMPDIR/register-order"
+         [[ "$status" != 200 ]] || cp "$data" "$TMPDIR/fleet-api/list.json" ;;
+    esac
+    printf '{"errors":[{"reason":"%s"}]}' "$(jq -r '.spec.secrets[0].secret' "$data")" > "$out"
+    printf '%s' "$status"
+    EOF
+    # A pseudo-terminal on both Linux and Darwin (util-linux's script is Linux-only).
+    cat > "$TMPDIR/bin/in-terminal" <<'EOF'
+    #!${pkgs.python3}/bin/python3
+    import os, pty, sys
+    sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))
+    EOF
+    chmod +x "$TMPDIR/bin/register-clan" "$TMPDIR/bin/register-nix" "$TMPDIR/bin/register-curl" \
+      "$TMPDIR/bin/in-terminal"
+    register_env=(
+      env
+      ATYRODE_CLAN="$TMPDIR/bin/register-clan"
+      ATYRODE_NIX="$TMPDIR/bin/register-nix"
+      ATYRODE_FETCH="$TMPDIR/bin/register-curl"
+      ATYRODE_GIT=${pkgs.gitMinimal}/bin/git
+      REGISTER_REPO="$TMPDIR/repo"
+    )
+    register() { # log [env...] -- under a terminal
+      local log="$1"
+      shift
+      "$TMPDIR/bin/in-terminal" "''${register_env[@]}" "$@" atyrode fleet register-secrets \
+        --repo "$TMPDIR/repo" --token-file "$TMPDIR/fleet-token" </dev/null > "$TMPDIR/$log" 2>&1
+    }
+    fleet_list() { jq -c '[.spec.secrets[].secret[0:1]] | sort' "$TMPDIR/fleet-api/list.json"; }
+    jq -n --arg s "$shared_secret" --arg r "$retired_secret" \
+      '{spec: {secrets: [{secret: $s, created_at: "2026-12-01T04:09:00Z"}, {secret: $r}]}}' \
+      > "$TMPDIR/fleet-api/list.json"
+
+    # Not a terminal, or launched by an agent: refused before any secret is read.
+    set +e
+    "''${register_env[@]}" atyrode fleet register-secrets --repo "$TMPDIR/repo" \
+      --token-file "$TMPDIR/fleet-token" </dev/null >"$TMPDIR/register-pipe.out" 2>&1
+    register_status="$?"
+    register register-agent.out OMPCODE=1
+    agent_status="$?"
+    set -e
+    test "$register_status" = 64
+    grep -qF "runs only in the operator's own terminal" "$TMPDIR/register-pipe.out"
+    test "$agent_status" = 64
+    grep -qF 'refuses to run from an agent (OMPCODE is set)' "$TMPDIR/register-agent.out"
+    test ! -e "$TMPDIR/register-clan-args"
+    test ! -e "$TMPDIR/register-curl-args"
+
+    # Validation then write; the retired value stays, the shared one is not
+    # duplicated, and both CI hosts are added.
+    register register-first.out
+    test "$(fleet_list)" = '["a","b","c","d"]'
+    test "$(cat "$TMPDIR/register-order")" = "$(printf 'validate\nwrite')"
+    grep -qF 'fleet-osquery: ok (already registered)' "$TMPDIR/register-first.out"
+    grep -qF 'fleet-osquery-ci-01: ok' "$TMPDIR/register-first.out"
+    grep -qF 'fleet-osquery-ci-02: ok' "$TMPDIR/register-first.out"
+
+    # A second run finds everything registered and sends nothing.
+    : > "$TMPDIR/register-order"
+    register register-again.out
+    test ! -s "$TMPDIR/register-order"
+    test "$(fleet_list)" = '["a","b","c","d"]'
+
+    # Fleet refusing the validation pass: nothing is written, the answer's
+    # body is not shown, and the exit names the service as unavailable.
+    jq -n --arg s "$shared_secret" '{spec: {secrets: [{secret: $s}]}}' > "$TMPDIR/fleet-api/list.json"
+    : > "$TMPDIR/register-order"
+    set +e
+    register register-refused.out REGISTER_POST_STATUS=422
+    register_status="$?"
+    set -e
+    test "$register_status" = 69
+    test "$(cat "$TMPDIR/register-order")" = validate
+    test "$(fleet_list)" = '["a"]'
+    grep -qF 'Fleet answered HTTP 422' "$TMPDIR/register-refused.out"
+
+    # An unreadable CI secret fails that host alone; the others are still added.
+    : > "$TMPDIR/register-order"
+    set +e
+    register register-missing.out REGISTER_CI2_MISSING=1
+    register_status="$?"
+    set -e
+    test "$register_status" = 70
+    test "$(fleet_list)" = '["a","b"]'
+    grep -qF 'fleet-osquery-ci-02: fail (clan vars get ci-02 fleet-osquery-ci-02/enroll-secret' \
+      "$TMPDIR/register-missing.out"
+
+    # An empty list on the server is never overwritten.
+    jq -n '{spec: {secrets: []}}' > "$TMPDIR/fleet-api/list.json"
+    : > "$TMPDIR/register-order"
+    set +e
+    register register-empty.out
+    register_status="$?"
+    set -e
+    test "$register_status" = 69
+    test ! -s "$TMPDIR/register-order"
+
+    # Neither the token nor any secret reached an argument or the terminal.
+    for leaked in FLEET-ADMIN-TOKEN "$shared_secret" "$ci1_secret" "$ci2_secret" "$retired_secret"; do
+      if grep -qF "$leaked" "$TMPDIR"/register-*.out "$TMPDIR/register-curl-args" "$TMPDIR/register-clan-args"; then
+        echo 'fleet register-secrets exposed a secret or the token' >&2
+        exit 1
+      fi
+    done
+
     mkdir "$out"
   ''

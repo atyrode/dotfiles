@@ -258,7 +258,48 @@ def check_wsl_pending(cfg):
     return {**results, WSL_PENDING_KEY: action}, []
 
 
-COLLECTORS = (check_system_units, check_user_units, check_http, check_peers, check_wsl_receipt, check_wsl_pending)
+FLEET_INVENTORY_KEY = "fleet-inventory"
+
+
+def check_fleet_enrollment(cfg):
+    """Each declared host is enrolled in Fleet, from the read-only account's host list.
+
+    `fleetctl get hosts --json` runs as the account whose ~/.fleet/config holds
+    that login and prints one JSON object per host (warnings on other lines are
+    skipped). Only host names are read. A listing that fails is its own check
+    and leaves the per-host checks as they were: unknown is not a recovery.
+    """
+    probe = cfg.get("fleetEnrollment")
+    if probe is None:
+        return {}, []
+    try:
+        user = pwd.getpwnam(probe["user"])
+        result = subprocess.run(
+            probe["command"], capture_output=True, text=True, timeout=60,
+            user=user.pw_uid, group=user.pw_gid, extra_groups=[],
+            env={"HOME": user.pw_dir, "PATH": os.environ.get("PATH", "")},
+        )
+    except (KeyError, OSError, UnicodeError, subprocess.SubprocessError) as error:
+        return {FLEET_INVENTORY_KEY: f"cannot list Fleet hosts ({type(error).__name__})"}, []
+    if result.returncode != 0:
+        return {FLEET_INVENTORY_KEY: f"cannot list Fleet hosts (exit {result.returncode})"}, []
+    enrolled = set()
+    try:
+        for line in result.stdout.splitlines():
+            if line.startswith("{"):
+                enrolled.add(json.loads(line)["spec"]["hostname"])
+    except (ValueError, KeyError, TypeError):
+        return {FLEET_INVENTORY_KEY: "cannot list Fleet hosts (unreadable answer)"}, []
+    results = {FLEET_INVENTORY_KEY: None}
+    for host in probe["hosts"]:
+        results[f"fleet-host:{host['name']}"] = None if host["hostname"] in enrolled else "not enrolled"
+    return results, ["fleet-host:"]
+
+
+COLLECTORS = (
+    check_system_units, check_user_units, check_http, check_peers, check_wsl_receipt, check_wsl_pending,
+    check_fleet_enrollment,
+)
 
 
 def collect(cfg):
@@ -331,6 +372,15 @@ def describe(key, detail):
         )
     if key == WSL_PENDING_KEY:
         return ("WSL CI wake", f"PC CI work has waited 5 min with no PC runner online. {detail}", None, None)
+    if key == FLEET_INVENTORY_KEY:
+        return ("Fleet host listing", f"Cannot list Fleet hosts: {inner(detail)}", None, "fleetctl get hosts")
+    if kind == "fleet-host":
+        return (
+            f"{rest} in Fleet",
+            f"{rest} is not enrolled in Fleet; register its enrollment secret",
+            None,
+            "atyrode fleet register-secrets --repo PATH",
+        )
     return (key, f"{key}: {detail}", None, None)
 
 

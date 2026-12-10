@@ -393,8 +393,9 @@ like `dev-01` (12 vCPUs, 32 GiB) that serve nothing but myParcelle's CI. Each
 listens on SSH alone (no Caddy, no web ports;
 `modules/nixos/public-web-edge.nix` and the edge modules are `dev-01`'s) and
 carries `base`, `security` and `containers`. Each has its own machine key,
-runner registration token, and osquery enrollment credential, and shares the
-[operator alerts](#operator-alerts) credential with `dev-01`.
+runner registration token, and osquery enrollment credential (registered in
+Fleet with `atyrode fleet register-secrets`, which reads the list of CI hosts),
+and shares the [operator alerts](#operator-alerts) credential with `dev-01`.
 None receives the operator's agent broker, archive, custody, Git
 identity or fleet overlay secrets. Each is reached at its public name over SSH.
 Every CI host imports [`modules/nixos/myparcelle-ci-host.nix`](../modules/nixos/myparcelle-ci-host.nix),
@@ -581,7 +582,11 @@ fleetctl report --hosts dev-01 --exit --timeout 60s --query 'SELECT version, pla
 ```
 
 Enrollment is separate from operator API credentials; see
-[osquery enrollment](secrets.md#osquery-enrollment).
+[osquery enrollment](secrets.md#osquery-enrollment). Every enrollment secret
+the checkout declares is registered on the server with
+`atyrode fleet register-secrets --repo PATH`, and `dev-01`'s
+[operator alerts](#operator-alerts) report `dev-01` or a CI host that Fleet
+does not list.
 
 ## Operator alerts
 
@@ -663,6 +668,14 @@ It checks:
   lasts or when it ends. When the autoscaler logged more than 14
   `PC wait outage` lines in the last seven days, outages are not sent one
   by one: a single line on Monday gives the count.
+- on `dev-01` only, that `dev-01` and every CI host (by `<host>.<domain>`)
+  are enrolled in Fleet: `fleetctl get hosts --json` runs as the operator
+  account, whose `~/.fleet/config` is Fleet's read-only `agents` login, and
+  only host names are compared. A missing host reads
+  `ci-02 is not enrolled in Fleet; register its enrollment secret` with
+  `atyrode fleet register-secrets --repo PATH` as the remedy. A listing that
+  fails (expired login, Fleet down) is its own `Cannot list Fleet hosts`
+  alert and neither raises nor clears a host's.
 
 State is `/var/lib/operator-alerts/state.json` (root, mode 0700): per check a
 failure count, the current failure (for example `HTTP 503: collector silent`),
@@ -1177,6 +1190,11 @@ For a fixed machine identity:
    requires a stable hostname. A `nixos` host must declare a unique, non-empty
    `nixTrustedUsers` list containing `root`, and its hardware and network facts
    go in `fleet/machines/<host>/`.
+3. A CI host also joins [`fleet/ci-hosts.nix`](../fleet/ci-hosts.nix). Generate
+   its `fleet-osquery-<host>` var ([osquery enrollment](secrets.md#osquery-enrollment)),
+   and once it is published run `atyrode fleet register-secrets --repo PATH`
+   in your own terminal; `dev-01`'s operator alerts report the host until
+   Fleet lists it.
 
 For a portable Linux bootstrap profile:
 

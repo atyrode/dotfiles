@@ -35,6 +35,7 @@ readonly managed_git_allowed_signers='@git_allowed_signers@'
 readonly sops_directory='@sops_directory@'
 readonly clan_var_names='@clan_var_names@'
 readonly auth_broker_inventory='@auth_broker_inventory@'
+readonly fleet_url='@fleet_url@'
 readonly flake_ref='@flakeRef@'
 readonly embedded_revision='@revision@'
 readonly flake_remote_url="https://github.com/${flake_ref#github:}"
@@ -112,6 +113,7 @@ Usage:
   atyrode runtime boot
   atyrode runtime shortcut [local-qwen]
   atyrode fleet plan|apply HOST --repo PATH [--json] [--yes] [--scope SCOPE:SERVICE]...
+  atyrode fleet register-secrets --repo PATH [--token-file PATH]
   atyrode auth broker status [--json]
   atyrode auth broker add-api-key PROVIDER
   atyrode provision machine-key --repo PATH
@@ -209,6 +211,14 @@ machine-key each commit into or build from a checkout the
 operator selected, report its revision and whether its tree is dirty, and
 never substitute a conventional ~/nix-dotfiles for it. Plain apply resolves the
 selected published revision; doctor inspects the source packaged with its CLI.
+fleet register-secrets adds every osquery enrollment secret the checkout
+declares -- the shared fleet-osquery one and each CI host's own, one per entry
+of fleet/ci-hosts.nix -- to the Fleet server's enroll secrets. It reads them
+with clan vars get, authenticates with Fleet's API-only admin token (default
+~/.local/state/fleet-handoff/gitops-token, mode 600), keeps every secret
+Fleet already has, validates the merged list with Fleet before writing it, and
+reads it back. It runs only in the operator's own terminal, never from an
+agent, and prints secret names and ok/fail, never a value.
 doctor git is an offline audit of SSH authentication, signing, forge remotes,
 credential helpers, and GitHub CLI storage. --online additionally checks the
 selected authentication key's registration with the gh account on github.com.

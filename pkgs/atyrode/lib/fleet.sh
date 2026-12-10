@@ -104,7 +104,12 @@ cmd_fleet() {
   local action="${1:-}"
   case "$action" in
     plan | apply) shift ;;
-    *) die "$EX_USAGE" "fleet expects plan or apply" ;;
+    register-secrets)
+      shift
+      fleet_register_secrets "$@"
+      return
+      ;;
+    *) die "$EX_USAGE" "fleet expects plan, apply or register-secrets" ;;
   esac
 
   local requested="" repo="" json=0 assume_yes=0
@@ -308,4 +313,202 @@ cmd_fleet() {
         revision:$source.revision,resolvedRevision:$source.resolvedRevision,dirty:$source.dirty,
         targetHost:$targetHost,closure:$closure,disruption:$disruption,verified:true}'
   fi
+}
+
+# --- osquery enrollment secrets on the Fleet server --------------------------
+# Every endpoint enrolls with Fleet using a clan-generated secret: the shared
+# fleet-osquery one and each CI host's own fleet-osquery-<host>, one per entry
+# of fleet/ci-hosts.nix. Fleet accepts a host only once its secret is among the
+# server's enroll secrets, and Fleet's API replaces that list whole, so this
+# reads the list, adds what the checkout declares and writes the union back:
+# nothing already registered (an old value kept during a rotation) is dropped.
+# The token and the secrets travel only through mode-600 files in a mode-700
+# directory in memory, and a response body is never shown, since one can echo
+# a secret back.
+
+# Agents author and test this; they never run it. It decrypts every enrollment
+# secret and writes the server's list with an administrator token.
+fleet_require_operator_terminal() { # verb
+  local marker pid comm
+  [[ -t 0 && -t 1 ]] ||
+    die "$EX_USAGE" "$1 runs only in the operator's own terminal (stdin and stdout must be a terminal)"
+  for marker in OMPCODE OMP_BASH_SESSION PI_TOOL_CALL_ID PI_SESSION_ID CLAUDECODE CLAUDE_CODE_ENTRYPOINT \
+    CODEX_SANDBOX CODEX_THREAD_ID GEMINI_CLI ANTIGRAVITY_AGENT AGENT; do
+    [[ -z "${!marker:-}" ]] ||
+      die "$EX_USAGE" "$1 refuses to run from an agent ($marker is set); the operator runs it"
+  done
+  pid="$PPID"
+  while [[ "$pid" =~ ^[0-9]+$ && "$pid" -gt 1 ]]; do
+    comm="$(cat "/proc/$pid/comm" 2>/dev/null)" || comm=""
+    case "$comm" in
+      omp | claude | codex | agy | gemini | aider)
+        die "$EX_USAGE" "$1 refuses to run under an agent process ($comm); the operator runs it"
+        ;;
+    esac
+    pid="$(awk '{print $4}' "/proc/$pid/stat" 2>/dev/null)" || pid=0
+  done
+}
+
+fleet_register_secrets() {
+  local repo="" token_file="$HOME/.local/state/fleet-handoff/gitops-token"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --repo)
+        shift
+        repo="${1:-}"
+        [[ -n "$repo" ]] || die "$EX_USAGE" "--repo expects a path"
+        ;;
+      --token-file)
+        shift
+        token_file="${1:-}"
+        [[ -n "$token_file" ]] || die "$EX_USAGE" "--token-file expects a path"
+        ;;
+      *) die "$EX_USAGE" "unknown fleet register-secrets option: $1" ;;
+    esac
+    shift
+  done
+  repo="$(fleet_repository "$repo")"
+  guard_production_mutation "fleet register-secrets"
+  fleet_require_operator_terminal "fleet register-secrets"
+  [[ -f "$token_file" && -r "$token_file" ]] ||
+    die "$EX_NOINPUT" "Fleet's API-only administrator token is not at $token_file; name it with --token-file PATH"
+  [[ -z "$(find -L "$token_file" -maxdepth 0 -perm /077)" ]] ||
+    die "$EX_DATAERR" "$token_file is readable by other accounts; chmod 600 it first"
+
+  local clan fetch source_state ci_hosts reader_dir reader
+  clan="$(clan_program)"
+  fetch="$(optional_host_command ATYRODE_FETCH curl)" ||
+    die "$EX_UNAVAILABLE" "curl is required to register enrollment secrets"
+  source_state="$(fleet_repository_state "$repo")"
+  say "source: $(fleet_repository_describe "$repo" "$source_state")"
+
+  # What the checkout declares: the CI hosts from their inventory, and the
+  # shared secret through any machine clan encrypted it to.
+  ci_hosts="$(fleet_nix eval --json --file "$repo/fleet/ci-hosts.nix")" &&
+    jq -e 'type == "array" and all(.[]; type == "string")' <<<"$ci_hosts" >/dev/null ||
+    die "$EX_DATAERR" "$repo/fleet/ci-hosts.nix does not evaluate to a list of host names"
+  reader_dir="$repo/vars/shared/fleet-osquery/enroll-secret/machines"
+  reader="$(find "$reader_dir" -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null | sort | head -n 1)"
+  [[ -n "$reader" ]] ||
+    die "$EX_NOINPUT" "the shared fleet-osquery secret is not generated in $repo (no $reader_dir)"
+  local -a names=(fleet-osquery) machines=("$reader") outcome=()
+  local host
+  while IFS= read -r host; do
+    names+=("fleet-osquery-$host")
+    machines+=("$host")
+  done < <(jq -r '.[]' <<<"$ci_hosts")
+
+  local api="$fleet_url/api/v1/fleet/spec/enroll_secret" scratch token code query i readable=0 failed=0
+  plan_steps "Read the declared enrollment secrets" \
+    "Read Fleet's enroll secrets" \
+    "Validate the merged list with Fleet" \
+    "Write the merged list to Fleet" \
+    "Read the list back"
+  scratch="$(secure_temp_dir atyrode-fleet-secrets)"
+  fleet_register_cleanup() { rm -rf -- "${scratch:-}"; }
+  trap fleet_register_cleanup EXIT HUP INT TERM
+  # secure_temp_dir's umask stays in its subshell; every file below holds a
+  # secret, the token, or Fleet's list of them, so each is created mode 600.
+  umask 077
+
+  step_begin "Read the declared enrollment secrets"
+  step_why "Fleet must hold every secret an endpoint of this checkout enrolls with"
+  for i in "${!names[@]}"; do
+    if "$clan" vars get "${machines[i]}" "${names[i]}/enroll-secret" --flake "$repo" >"$scratch/secret.$i" &&
+      tr -d '\n' <"$scratch/secret.$i" | grep -Eqx '[0-9a-f]{64}'; then
+      outcome[i]=read
+      readable=$((readable + 1))
+    else
+      rm -f -- "$scratch/secret.$i"
+      outcome[i]="fail (clan vars get ${machines[i]} ${names[i]}/enroll-secret gave no 64-hex secret)"
+      failed=1
+    fi
+  done
+  [[ "$readable" -gt 0 ]] || {
+    step_fail "no secret could be read"
+    die "$EX_NOINPUT" "generate the vars first (docs/secrets.md#osquery-enrollment); Fleet was not changed"
+  }
+  step_ok "$readable of ${#names[@]}"
+
+  token="$(<"$token_file")"
+  [[ -n "$token" && "$token" != *[[:space:]\"\\]* ]] ||
+    die "$EX_DATAERR" "$token_file does not hold a single-line API token"
+  printf 'header = "Authorization: Bearer %s"\n' "$token" >"$scratch/curl.cfg"
+  token=""
+
+  step_begin "Read Fleet's enroll secrets"
+  step_why "Fleet replaces the whole list on a write, so the current one must be known first"
+  if ! "$fetch" -fsS --max-time 60 --config "$scratch/curl.cfg" -o "$scratch/current.json" "$api" ||
+    ! jq -e '.spec.secrets | type == "array" and length > 0' "$scratch/current.json" >/dev/null 2>&1; then
+    step_fail "the list is unreadable or empty"
+    die "$EX_UNAVAILABLE" "check the token and $fleet_url/healthz; Fleet was not changed"
+  fi
+  step_ok "$(jq '.spec.secrets | length' "$scratch/current.json") registered"
+
+  local -a files=()
+  for i in "${!names[@]}"; do
+    [[ "${outcome[i]}" == read ]] || continue
+    files+=("$scratch/secret.$i")
+    if jq -e --rawfile s "$scratch/secret.$i" 'any(.spec.secrets[]; .secret == ($s | rtrimstr("\n")))' \
+      "$scratch/current.json" >/dev/null; then
+      outcome[i]="ok (already registered)"
+    fi
+  done
+  jq -Rn '[inputs | select(length > 0)]' "${files[@]}" >"$scratch/new.json"
+  jq -c --slurpfile new "$scratch/new.json" \
+    '{spec: {secrets: ((.spec.secrets | map({secret})) + ($new[0] | map({secret: .})) | unique_by(.secret))}}' \
+    "$scratch/current.json" >"$scratch/merged.json"
+
+  if [[ "$(jq '.spec.secrets | length' "$scratch/merged.json")" == "$(jq '.spec.secrets | length' "$scratch/current.json")" ]]; then
+    step_begin "Validate the merged list with Fleet"
+    step_skip "every readable secret is already registered"
+    step_begin "Write the merged list to Fleet"
+    step_skip "nothing to add"
+  else
+    for query in '?dry_run=true' ''; do
+      if [[ -n "$query" ]]; then
+        step_begin "Validate the merged list with Fleet"
+        step_why "Fleet checks the list, including that no secret belongs to a team, before anything is saved"
+      else
+        step_begin "Write the merged list to Fleet"
+        step_why "the endpoints that hold the new secrets are accepted at their next enrollment attempt"
+      fi
+      code="$("$fetch" -sS --max-time 60 --config "$scratch/curl.cfg" -o /dev/null -w '%{http_code}' \
+        -X POST -H 'content-type: application/json' --data-binary "@$scratch/merged.json" "$api$query")" ||
+        code="no answer"
+      [[ "$code" == 200 ]] || {
+        step_fail "Fleet answered HTTP $code"
+        die "$EX_UNAVAILABLE" "Fleet refused the merged list; nothing more was sent"
+      }
+      step_ok
+    done
+  fi
+
+  step_begin "Read the list back"
+  step_why "a secret counts as registered only once Fleet lists it"
+  "$fetch" -fsS --max-time 60 --config "$scratch/curl.cfg" -o "$scratch/after.json" "$api" &&
+    jq -e '.spec.secrets | type == "array"' "$scratch/after.json" >/dev/null 2>&1 || {
+    step_fail "the list is unreadable"
+    die "$EX_UNAVAILABLE" "the write was sent but could not be confirmed; run this again to check"
+  }
+  for i in "${!names[@]}"; do
+    [[ "${outcome[i]}" != fail* ]] || continue
+    if jq -e --rawfile s "$scratch/secret.$i" 'any(.spec.secrets[]; .secret == ($s | rtrimstr("\n")))' \
+      "$scratch/after.json" >/dev/null; then
+      [[ "${outcome[i]}" != read ]] || outcome[i]=ok
+    else
+      outcome[i]="fail (not listed by Fleet after the write)"
+      failed=1
+    fi
+  done
+  step_ok "$(jq '.spec.secrets | length' "$scratch/after.json") registered"
+
+  for i in "${!names[@]}"; do
+    printf '%s: %s\n' "${names[i]}" "${outcome[i]}"
+  done
+  fleet_register_cleanup
+  trap - EXIT HUP INT TERM
+  [[ "$failed" == 0 ]] ||
+    die "$EX_SOFTWARE" "a declared secret is not registered; clear the cause named above and run this again"
+  say "Endpoints holding these secrets enroll at their next attempt; check with fleetctl get hosts."
 }

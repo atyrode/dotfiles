@@ -39,7 +39,16 @@ in
       StartLimitBurst = 10;
     };
 
-    environment.HOME = host.homeDirectory;
+    environment = {
+      HOME = host.homeDirectory;
+      # Its live heap is mostly one record per cache snapshot, loaded at start
+      # (4.3 GB for 224 checkouts, 9 Dec 2026), and its checkouts keep it busy
+      # enough that it never returns idle heap. Go's default GOGC=100 let it hold
+      # twice that, 9-18 GB, before earlyoom killed it. Collect at half the live
+      # heap and at 8 GiB whatever the live heap, at some CPU cost past that.
+      GOGC = "50";
+      GOMEMLIMIT = "8GiB";
+    };
     path = [
       # NixOS appends /bin to each entry when constructing the service PATH.
       (dirOf config.security.wrapperDir)

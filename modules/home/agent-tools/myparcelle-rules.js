@@ -1,4 +1,5 @@
 import { Tokenizer } from "@oh-my-pi/pi-agent-core";
+import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { getAgentDir, prompt } from "@oh-my-pi/pi-utils";
 import { createHash } from "node:crypto";
 import { readFile, realpath, stat } from "node:fs/promises";
@@ -63,40 +64,49 @@ const hashBlob = (text, algorithm) => createHash(algorithm)
   .update(`blob ${Buffer.byteLength(text, "utf8")}\0`).update(text, "utf8").digest("hex");
 const boundary = /^\s*<\/?(?:repo-rules|file)\b/m;
 
-async function loadedDocument(systemPrompt, root) {
-  const blocks = systemPrompt.filter((block) => /^\s*<\/?repo-rules\b/m.test(block));
-  if (blocks.length !== 1) return;
-  const sections = [...blocks[0].matchAll(/^[ \t]*<\/?repo-rules\b[^\n]*/gm)];
+async function loadedDocument(ctx, root) {
+  const systemPrompt = ctx.getSystemPrompt();
+  const tagged = (block) => /^\s*<\/?repo-rules\b/m.test(block);
+  const index = systemPrompt.findIndex(tagged);
+  if (index === -1 || index !== systemPrompt.findLastIndex(tagged)) return;
+  const block = systemPrompt[index];
+  const sections = [...block.matchAll(/^[ \t]*<\/?repo-rules\b[^\n]*/gm)];
   if (sections.length !== 2 || sections[0][0] !== "<repo-rules>" || sections[1][0] !== "</repo-rules>") return;
   const prefix = "<repo-rules>\nMUST follow these context files for all tasks:\n";
-  const start = sections[0].index;
-  if (!blocks[0].startsWith(prefix, start)) return;
-  let contents = blocks[0].slice(start + prefix.length, sections[1].index);
+  if (!block.startsWith(prefix, sections[0].index)) return;
 
-  // The format does not escape tags in document bodies. Accept only the
-  // project root, optionally after one personal file with no boundary tags.
-  // Both bodies come from the loaded prompt, not files that may have changed.
-  const closer = "\n</file>\n";
-  const userOpener = `<file path="${join(getAgentDir(), "AGENTS.md")}">\n`;
-  if (contents.startsWith(userOpener)) {
-    const end = contents.indexOf(closer, userOpener.length);
-    if (end === -1 || boundary.test(contents.slice(userOpener.length, end))) return;
-    contents = contents.slice(end + closer.length);
-  }
-  const opener = /^<file path="(\/[^"\n]*\/AGENTS\.md)">\n/.exec(contents);
-  if (!opener || !contents.endsWith(closer)) return;
-  const parent = dirname(opener[1]);
+  // Only OMP's render-time source ranges distinguish real envelopes from
+  // boundary tags in loaded file text. Never consult today's personal file.
+  const metadata = AgentRegistry.global().get(ctx.agent.id)?.session?.systemPromptSources;
+  if (metadata?.blocks[index] !== block) return;
+  const files = metadata.sources.filter((source) => source.kind === "instruction-files");
+  if (files.length < 1 || files.length > 2) return;
+  const project = files.at(-1);
+  if (!/^\/[^"\n]*\/AGENTS\.md$/.test(project.label)) return;
+  const parent = dirname(project.label);
   // OMP can preserve a symlink spelling in the envelope; Git reports the
   // physical root. Resolve the parent only, never read the live rules body.
   if (parent !== root && await realpath(parent).catch(() => undefined) !== root) return;
-  const body = contents.slice(opener[0].length, -closer.length);
-  if (!body || boundary.test(body)) return;
-  return body;
+  if (files.length === 2 && files[0].label !== join(getAgentDir(), "AGENTS.md")) return;
+
+  let next = sections[0].index + prefix.length;
+  let body;
+  const closer = "\n</file>";
+  for (const file of files) {
+    const opener = `<file path="${file.label}">\n`;
+    const bodyEnd = file.end - closer.length;
+    if (file.block !== index || file.start !== next ||
+      !block.startsWith(opener, next) || !block.startsWith(closer + "\n", bodyEnd)) return;
+    body = block.slice(next + opener.length, bodyEnd);
+    if (!body || boundary.test(body)) return;
+    next = file.end + 1;
+  }
+  if (next === sections[1].index) return body;
 }
 
 export default function myParcelleRules(pi) {
   let verdict;
-  const reportedUnknowns = new Set();
+  let reportedUnknowns = new Set();
   let tokenizer;
   let tokenizerModel;
 
@@ -211,7 +221,7 @@ export default function myParcelleRules(pi) {
     if (hash !== observation.rules) return unknown("the observed rules do not match the recorded blob");
 
     const expected = render(upstream.stdout);
-    const loaded = await loadedDocument(ctx.getSystemPrompt(), root);
+    const loaded = await loadedDocument(ctx, root);
     if (loaded === undefined || !expected || boundary.test(expected)) {
       return unknown("the loaded repository rules cannot be identified unambiguously");
     }
@@ -259,9 +269,10 @@ export default function myParcelleRules(pi) {
   pi.on("agent_start", reset);
   pi.on("session_switch", () => {
     reset();
-    reportedUnknowns.clear();
+    reportedUnknowns = new Set();
   });
   pi.on("context", async (event, ctx) => {
+    const sessionUnknowns = reportedUnknowns;
     const result = await (ctx.isIdle() ? check(ctx) : (verdict ??= check(ctx)));
     const messages = event.messages.filter((message) => message.role !== "custom" || message.customType !== customType);
     let content = typeof result === "string" ? result : undefined;
@@ -272,8 +283,9 @@ export default function myParcelleRules(pi) {
       if (await replacementFits(ctx, messages, bytes)) content = preamble + rules;
       else problem = "the verified upstream rules exceed the safe model input budget";
     }
-    if (problem && !reportedUnknowns.has(problem)) {
-      reportedUnknowns.add(problem);
+    if (sessionUnknowns !== reportedUnknowns) return;
+    if (problem && !sessionUnknowns.has(problem)) {
+      sessionUnknowns.add(problem);
       content = `myParcelle freshness is unknown: ${problem}. ${verifyUpstream} Tell the operator only if you cannot obtain the current rules, and do not repeat a notice already given in this session.`;
     }
     if (content) messages.push({ role: "custom", customType, content, display: false, timestamp: Date.now() });

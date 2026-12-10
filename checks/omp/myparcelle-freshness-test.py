@@ -41,49 +41,28 @@ with tempfile.TemporaryDirectory(prefix="myparcelle-freshness-") as temporary:
     # Supply the isolated manager's service result at the existing extension
     # exec boundary. Git probes, OMP lifecycle and provider are still real.
     put(installed, '''
-import { access, readFile, unlink, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import guard from "../myparcelle-rule-module.js";
 const ovnfs = ''' + json.dumps(str(ovnfs)) + ''';
-export default (pi) => {
-  const race = name => join(process.env.HOME, "race-" + name);
-  let blocked = false;
-  guard({
-    on(event, handler) {
-      if (event !== "context") return pi.on(event, handler);
-      pi.on(event, async (event, ctx) => {
-        try {
-          return await handler(event, ctx);
-        } finally {
-          if (blocked) {
-            blocked = false;
-            await writeFile(race("finished"), "");
-          }
-        }
-      });
-    },
-    async exec(command, args, options) {
-      if (command === ovnfs && args.length === 2 && args[0] === "--json") {
-        const override = await readFile(join(process.env.HOME, "ovnfs-test-reply"), "utf8")
-          .then(JSON.parse, () => undefined);
-        if (override && options.cwd === override.cwd && Object.hasOwn(override.replies, args[1])) {
-          return { code: 0, stdout: JSON.stringify(override.replies[args[1]]) };
-        }
+export default (pi) => guard({
+  on: pi.on.bind(pi),
+  async exec(command, args, options) {
+    if (command === ovnfs && args.length === 2 && args[0] === "--json") {
+      const override = await readFile(join(process.env.HOME, "ovnfs-test-reply"), "utf8")
+        .then(JSON.parse, () => undefined);
+      if (override && options.cwd === override.cwd && Object.hasOwn(override.replies, args[1])) {
+        return { code: 0, stdout: JSON.stringify(override.replies[args[1]]) };
       }
-      if (command !== "systemctl") return pi.exec(command, args, options);
-      if (!args.includes("--user") || !args.includes("show") || !args.includes("atyrode-myparcelle-fetch.service")) {
-        throw new Error("Not the read-only user service status probe");
-      }
-      if (await unlink(race("arm")).then(() => true, () => false)) {
-        blocked = true;
-        await writeFile(race("entered"), "");
-        while (!await access(race("release")).then(() => true, () => false)) await Bun.sleep(10);
-      }
-      return readFile(join(process.env.HOME, "service-result"), "utf8")
-        .then(stdout => ({ code: 0, stdout }), () => ({ code: 1, stdout: "" }));
-    },
-  });
-};
+    }
+    if (command !== "systemctl") return pi.exec(command, args, options);
+    if (!args.includes("--user") || !args.includes("show") || !args.includes("atyrode-myparcelle-fetch.service")) {
+      throw new Error("Not the read-only user service status probe");
+    }
+    return readFile(join(process.env.HOME, "service-result"), "utf8")
+      .then(stdout => ({ code: 0, stdout }), () => ({ code: 1, stdout: "" }));
+  },
+});
 ''')
     env = context.clean_environment(home)
     for program in ("jq", "timeout", "find"):
@@ -160,7 +139,6 @@ export default (pi) => {
         typedRequest: text.includes("typed fixture request"),
         leaked: text.includes("untrusted payload"),
         diagnostics: messages.filter(message => !message.endsWith("destination marker") &&
-          !message.endsWith("request interrupted at freshness probe") &&
           !message.endsWith("typed fixture request") && !message.includes("btw fixture question") &&
           !message.includes("Ephemeral side-channel turn;")),
       }), { flag: "wx" });
@@ -254,15 +232,7 @@ export default (pi) => {
     launch.symlink_to(repository, target_is_directory=True)
     old = git(repository, "rev-parse", "HEAD")
 
-    with rpc_session() as rpc:
-        request_model(rpc, "freshness is unknown", "state is missing", loaded="old")
-        request_model(rpc, loaded="old")
-        put(state, "{}")
-        request_model(rpc, "freshness is unknown", "timer timestamp is invalid", loaded="old")
-        state.unlink()
-        request_model(rpc, loaded="old")
-        rpc.request("new_session")
-        request_model(rpc, "freshness is unknown", "state is missing", loaded="old")
+    warning("freshness is unknown", "state is missing")
     fetch(0, differs=False)
     with rpc_session(launch) as rpc:
         put(personal, personal_document.replace("2026-01-01T", "2026-01-02T"))
@@ -376,28 +346,6 @@ export default (pi) => {
     warning("service run did not complete successfully", *verify, cwd=healthy, loaded="current")
     service_receipt.unlink()
     warning("cannot verify the timer service result", *verify, cwd=healthy, loaded="current")
-
-    def wait_for_race_marker(name):
-        deadline = time.monotonic() + context.TIMEOUT
-        while not (home / f"race-{name}").exists():
-            require(time.monotonic() < deadline, f"missing race marker {name}")
-            time.sleep(0.01)
-
-    for switch in (False, True):
-        with rpc_session(healthy) as rpc:
-            receipt.unlink(missing_ok=True)
-            for name in ("entered", "release", "finished"):
-                (home / f"race-{name}").unlink(missing_ok=True)
-            put(home / "race-arm", "")
-            rpc.request("prompt", allow_inference=True, message="request interrupted at freshness probe")
-            wait_for_race_marker("entered")
-            rpc.request("abort", allow_inference=True)
-            if switch:
-                rpc.request("new_session")
-            put(home / "race-release", "")
-            wait_for_race_marker("finished")
-            require(not receipt.exists(), "the interrupted request reached the provider")
-            request_model(rpc, "cannot verify the timer service result", *verify, loaded="current")
 
     for protected in (repository, healthy, primary / ".git"):
         alias = fixture / "unsafe-ancestor"

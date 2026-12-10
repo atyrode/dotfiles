@@ -64,7 +64,7 @@ const hashBlob = (text, algorithm) => createHash(algorithm)
   .update(`blob ${Buffer.byteLength(text, "utf8")}\0`).update(text, "utf8").digest("hex");
 const boundary = /^\s*<\/?(?:repo-rules|file)\b/m;
 
-async function loadedDocument(ctx, session, root) {
+async function loadedDocument(ctx, root) {
   const systemPrompt = ctx.getSystemPrompt();
   const tagged = (block) => /^\s*<\/?repo-rules\b/m.test(block);
   const index = systemPrompt.findIndex(tagged);
@@ -77,7 +77,7 @@ async function loadedDocument(ctx, session, root) {
 
   // Only OMP's render-time source ranges distinguish real envelopes from
   // boundary tags in loaded file text. Never consult today's personal file.
-  const metadata = session?.systemPromptSources;
+  const metadata = AgentRegistry.global().get(ctx.agent.id)?.session?.systemPromptSources;
   if (metadata?.blocks[index] !== block) return;
   const files = metadata.sources.filter((source) => source.kind === "instruction-files");
   if (files.length < 1 || files.length > 2) return;
@@ -106,15 +106,14 @@ async function loadedDocument(ctx, session, root) {
 
 export default function myParcelleRules(pi) {
   let verdict;
-  let reportedUnknowns = new Set();
   let tokenizer;
   let tokenizerModel;
 
   function unknown(problem) {
-    return { problem };
+    return `myParcelle freshness is unknown: ${problem}. ${verifyUpstream} Tell the operator only if you cannot obtain the current rules, and do not repeat a notice already given in this session.`;
   }
 
-  async function check(ctx, session) {
+  async function check(ctx) {
     // OMP drops AGENTS.md from task subagents; the parent hands off their rules.
     if (ctx.agent.kind !== "main") return;
     const home = homedir();
@@ -221,7 +220,7 @@ export default function myParcelleRules(pi) {
     if (hash !== observation.rules) return unknown("the observed rules do not match the recorded blob");
 
     const expected = render(upstream.stdout);
-    const loaded = await loadedDocument(ctx, session, root);
+    const loaded = await loadedDocument(ctx, root);
     if (loaded === undefined || !expected || boundary.test(expected)) {
       return unknown("the loaded repository rules cannot be identified unambiguously");
     }
@@ -267,30 +266,17 @@ export default function myParcelleRules(pi) {
   // Recheck each run and keep the verdict out of persisted conversation history.
   const reset = () => { verdict = undefined; };
   pi.on("agent_start", reset);
-  pi.on("session_switch", () => {
-    reset();
-    reportedUnknowns = new Set();
-  });
+  pi.on("session_switch", reset);
   pi.on("context", async (event, ctx) => {
-    const sessionUnknowns = reportedUnknowns;
-    const session = AgentRegistry.global().get(ctx.agent.id)?.session;
-    // OMP doesn't pass its context handler's signal to extensions. This
-    // session signal is aborted and replaced synchronously by session.abort().
-    const abortSignal = session?.titleGenerationSignal;
-    const result = await (ctx.isIdle() ? check(ctx, session) : (verdict ??= check(ctx, session)));
+    const result = await (ctx.isIdle() ? check(ctx) : (verdict ??= check(ctx)));
     const messages = event.messages.filter((message) => message.role !== "custom" || message.customType !== customType);
-    let content = typeof result === "string" ? result : undefined;
-    let problem = result?.problem;
+    let content = result;
     if (result?.rules) {
       const { preamble, rules } = result;
       const bytes = Buffer.byteLength(preamble) + Buffer.byteLength(rules);
-      if (await replacementFits(ctx, messages, bytes)) content = preamble + rules;
-      else problem = "the verified upstream rules exceed the safe model input budget";
-    }
-    if (abortSignal?.aborted || sessionUnknowns !== reportedUnknowns) return;
-    if (problem && !sessionUnknowns.has(problem)) {
-      sessionUnknowns.add(problem);
-      content = `myParcelle freshness is unknown: ${problem}. ${verifyUpstream} Tell the operator only if you cannot obtain the current rules, and do not repeat a notice already given in this session.`;
+      content = await replacementFits(ctx, messages, bytes)
+        ? preamble + rules
+        : unknown("the verified upstream rules exceed the safe model input budget");
     }
     if (content) messages.push({ role: "custom", customType, content, display: false, timestamp: Date.now() });
     if (messages.length !== event.messages.length || content) return { messages };

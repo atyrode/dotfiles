@@ -167,13 +167,23 @@ context_render_document() { # optional generation timestamp and revision
 
 # Written whole and moved into place, mode 0644: an agent reading the file
 # mid-render sees the previous complete one, never a torn one. Shell
-# bookkeeping stays silent; the caller names the path it produced.
+# bookkeeping stays silent; report whether the startup file needed a write.
 context_write() (
-  local target directory temporary
+  local target directory temporary stamp rendered_at revision
   target="$(context_target)" || return
   directory="${target%/*}"
   [[ ! -L "$target" ]] || die "$EX_DATAERR" "the agent context must be a regular file, not a symlink: $target"
   [[ ! -e "$target" || -f "$target" ]] || die "$EX_DATAERR" "the agent context must be a regular file: $target"
+  if [[ -f "$target" ]] && stamp="$(context_stamp "$target" 2>/dev/null)"; then
+    read -r rendered_at revision <<<"$stamp"
+    if [[ "$revision" == "$embedded_revision" &&
+      "$rendered_at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ &&
+      "$(stat -c '%a' -- "$target")" == 644 ]] &&
+      context_document_matches "$target" "$rendered_at" "$revision"; then
+      say "unchanged $target"
+      return 0
+    fi
+  fi
   mkdir -p "$directory" || return
   temporary="$(mktemp "$directory/.AGENTS.md.XXXXXX")" || return
   # A subshell scopes cleanup to this write without replacing apply's traps.
@@ -183,7 +193,7 @@ context_write() (
   chmod 644 "$temporary" || return
   mv -fT -- "$temporary" "$target" || return
   trap - EXIT
-  printf '%s\n' "$target"
+  say "wrote $target"
 )
 
 # Re-enter the inspected generation, not a mutable global profile: a standalone
@@ -218,11 +228,18 @@ context_stamp() { # file
   sed -nE 's/^Generated at ([^ ]+) from atyrode\/dotfiles revision ([^ ]+) by .*$/\1 \2/p' "$1" | head -n 1
 }
 
+context_document_matches() { # target timestamp revision
+  local expected actual
+  expected="$(context_render_document "$2" "$3" | sha256sum)" || return
+  actual="$(sha256sum <"$1")" || return
+  [[ "$actual" == "$expected" ]]
+}
+
 # Policy does not expire with age. Compare the full expected document using its
 # original timestamp so edits, older policy and retired inventory all need a
 # render even when the embedded revision is an unpublished development build.
 probe_agent_context() {
-  local target stamp rendered_at revision expected actual
+  local target stamp rendered_at revision
   target="$(context_target)"
   if [[ ! -f "$target" ]]; then
     provisioning_unconfigured agent-context \
@@ -245,9 +262,7 @@ probe_agent_context() {
       "atyrode context render"
     return 0
   fi
-  expected="$(context_render_document "$rendered_at" "$revision" | sha256sum)"
-  actual="$(sha256sum <"$target")"
-  if [[ "$actual" != "$expected" ]]; then
+  if ! context_document_matches "$target" "$rendered_at" "$revision"; then
     provisioning_check_add agent-context degraded context-stale \
       "the agent context does not match this CLI's personal policy and provenance" \
       "atyrode context render"
@@ -258,7 +273,7 @@ probe_agent_context() {
 }
 
 cmd_context() {
-  local action="" json=0 machine target
+  local action="" json=0 machine
   while [[ $# -gt 0 ]]; do
     case "$1" in
       render | show)
@@ -273,8 +288,7 @@ cmd_context() {
   [[ "$json" == 0 || "$action" != render ]] ||
     die "$EX_USAGE" "context render writes the file; use context show --json for diagnostics"
   if [[ "$action" == render ]]; then
-    target="$(context_write)" || return
-    say "wrote $target"
+    context_write || return
     return 0
   fi
   machine="$(context_machine_json)"

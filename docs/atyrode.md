@@ -369,6 +369,8 @@ instructions, not this personal context.
 
 The target is `$XDG_CONFIG_HOME/agents/AGENTS.md` (default
 `~/.config/agents/AGENTS.md`): an atomically replaced regular file, mode 0644.
+If the policy, revision and file permissions already match, rendering leaves
+the file and its original timestamp unchanged.
 Rendering returns nonzero if it cannot read the policy or create, secure and
 publish the replacement; it preserves the previous document on failure and does
 not announce a successful write. Temporary-file cleanup is scoped to that render.

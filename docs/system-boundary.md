@@ -124,10 +124,10 @@ launchers so the managed guest boots alone.
 Optional myParcelle CI capacity: as `alex`, run `ci-burst on`,
 `ci-burst status`, or `ci-burst off` (immediate stop) without sudo.
 `ci-shared` selects eligible work on WSL or the general-purpose slots of the
-CI hosts (four each on `ci-01` and `ci-02`); WSL and two slots per host also
+CI hosts (four each on `ci-01`, `ci-02` and `ci-03`); WSL and two slots per host also
 carry `ci-compare`. The application workflows and planner decide what can use
 those labels or GitHub-hosted runners. `ci-01-host` selects the dedicated CI
-hosts (either one), not WSL.
+hosts (any of them), not WSL.
 These are placement labels, not access control. The checked-in `merge_group`
 routes are retained infrastructure, not the normal pull-request path.
 The verifier attests the slots that fit, up to three by default. More free

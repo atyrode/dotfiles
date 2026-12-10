@@ -387,23 +387,23 @@ each start mints a single-use runner configuration from the same root-only token
 one repository, Administration: write). Until the file exists the runners
 wait and retry.
 
-`ci-01` and `ci-02` are the dedicated CI hosts, listed in
-[`fleet/ci-hosts.nix`](../fleet/ci-hosts.nix): two identical NixOS machines
+`ci-01`, `ci-02` and `ci-03` are the dedicated CI hosts, listed in
+[`fleet/ci-hosts.nix`](../fleet/ci-hosts.nix): three identical NixOS machines
 like `dev-01` (12 vCPUs, 32 GiB) that serve nothing but myParcelle's CI. Each
 listens on SSH alone (no Caddy, no web ports;
 `modules/nixos/public-web-edge.nix` and the edge modules are `dev-01`'s) and
 carries `base`, `security` and `containers`. Each has its own machine key,
 runner registration token, and osquery enrollment credential, and shares the
 [operator alerts](#operator-alerts) credential with `dev-01`.
-Neither receives the operator's agent broker, archive, custody, Git
+None receives the operator's agent broker, archive, custody, Git
 identity or fleet overlay secrets. Each is reached at its public name over SSH.
-Both import [`modules/nixos/myparcelle-ci-host.nix`](../modules/nixos/myparcelle-ci-host.nix),
+Every CI host imports [`modules/nixos/myparcelle-ci-host.nix`](../modules/nixos/myparcelle-ci-host.nix),
 which declares four ephemeral runners under a local `myparcelle-ci` account with a
 rootless Docker engine; only the runner names (`ci-01-<slot>-…`,
-`ci-02-<slot>-…`) and journal lines differ. The labels name the pool, not a
-machine: slots 1–4 of both hosts carry `ci-01`, `ci-01-heavy`,
+`ci-02-<slot>-…`, `ci-03-<slot>-…`) and journal lines differ. The labels name the pool, not a
+machine: slots 1–4 of every host carry `ci-01`, `ci-01-heavy`,
 `ci-01-small`, `ci-shared`, and `ci-01-host`, so every route naming them takes
-either host. Slots 1 and 2 also carry
+any host. Slots 1 and 2 also carry
 `ci-compare`, as does WSL. Slot 4 carries `ci-01-production-image` and has a
 6 GiB engine for the release qualification's image build; engines on slots
 1–3 are capped at 2.5 GiB. These declarations do not establish online capacity
@@ -418,7 +418,7 @@ on-request dispatch), 100 for the rest. The journal line
 `myparcelle-ci: slot <n> <class> job: … CPU weight <w>` records each choice.
 The class is a scheduling hint, never release authority: the ref's shape and
 commit are what the dispatch says, not proof of protected ancestry.
-Every slot's unit sets `restartIfChanged = false`: `atyrode apply ci-01` (or `ci-02`)
+Every slot's unit sets `restartIfChanged = false`: `atyrode apply ci-01` (or `ci-02`, `ci-03`)
 updates the unit files without restarting a running job, and each slot mints its new labels, runner image and limits at its
 next one-job restart. Verify the fresh registration and labels in the runner
 list of `tyrode-dev/myParcelle`. An idle slot keeps its old registration until
@@ -537,7 +537,7 @@ See [local convergence](day-to-day.md#converging-a-machine).
 
 ## Endpoint inventory
 
-Stock `osqueryd` runs as a systemd service on `dev-01`, `ci-01`, `ci-02`, and `wsl`,
+Stock `osqueryd` runs as a systemd service on `dev-01`, `ci-01`, `ci-02`, `ci-03`, and `wsl`,
 as `org.nixos.osqueryd` under launchd on `macbook`, and as the `osqueryd`
 LocalSystem service installed by WinGet on native Windows. The Mac's Homebrew
 cask provides `/opt/osquery/lib/osquery.app/Contents/MacOS/osqueryd` and an

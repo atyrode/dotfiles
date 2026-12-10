@@ -1441,7 +1441,7 @@ doctor_osquery_surface() {
     # A CI host (fleet/ci-hosts.nix) enrolls with its own credential, not the one the other machines share.
     secret_path=/run/secrets/vars/fleet-osquery/enroll-secret
     case "$(resolve_host)" in
-      ci-01 | ci-02) secret_path="/run/secrets/vars/fleet-osquery-$(resolve_host)/enroll-secret" ;;
+      ci-01 | ci-02 | ci-03) secret_path="/run/secrets/vars/fleet-osquery-$(resolve_host)/enroll-secret" ;;
     esac
     daemon="$(osquery_daemon_state "$activation")"
     secret="$(osquery_enrollment_secret_state "$(machine_key_system_root)$secret_path")"

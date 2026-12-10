@@ -254,7 +254,7 @@ add-on, whose key stays offline with the operator); the password is minted by
 its own generator so a credential rotation never replaces it. Both are
 placed for root only.
 
-The CI hosts (`ci-01`, `ci-02`) do not receive the operator's Git identity,
+The CI hosts (`ci-01`, `ci-02`, `ci-03`) do not receive the operator's Git identity,
 archive or broker secrets, or an overlay key. Each has its own osquery
 enrollment secret and shares the [operator alerts](#operator-alerts)
 credential with `dev-01`. Each CI host has its own
@@ -441,7 +441,7 @@ Two generators, both random enrollment credentials rather than API tokens:
   (and the native Windows daemon through `wsl`). The repository carries its
   encrypted form for those three recipients.
 - `fleet-osquery-<host>/enroll-secret` is each CI host's own (`ci-01`,
-  `ci-02`), a per-machine var. No other machine uses that enrollment secret,
+  `ci-02`, `ci-03`), a per-machine var. No other machine uses that enrollment secret,
   so Fleet can revoke each separately. Clan derives a shared var's readers
   from the machines that declare its generator, and
   [`modules/shared/fleet-osquery.nix`](../modules/shared/fleet-osquery.nix)
@@ -459,6 +459,7 @@ mean to rotate it:
 clan vars generate dev-01 wsl macbook --generator fleet-osquery
 clan vars generate ci-01 --generator fleet-osquery-ci-01
 clan vars generate ci-02 --generator fleet-osquery-ci-02
+clan vars generate ci-03 --generator fleet-osquery-ci-03
 ```
 
 On Linux operator devices, wrap the commands with
@@ -510,7 +511,7 @@ once (`clan vars generate dev-01 wsl macbook --generator fleet-osquery
 --regenerate`, and `clan vars generate <host> --generator fleet-osquery-<host>
 --regenerate` for each CI host; skip a var that is already newly generated and
 published), publish, register the new values in the Fleet server (it accepts
-several), apply every recipient (`ci-01`, `ci-02`, `dev-01`, `macbook`, and `wsl` from an
+several), apply every recipient (`ci-01`, `ci-02`, `ci-03`, `dev-01`, `macbook`, and `wsl` from an
 Administrator terminal so Windows receives its file), then retire the old shared
 value from the Fleet server. Never regenerate after registering: the registered
 value would no longer match what the machines receive.

@@ -102,6 +102,21 @@ in
     default = "myparcelle-dev";
     description = "System account that runs myParcelle's unattended services.";
   };
+  options.atyrode.myparcelleDev.memoryHigh = lib.mkOption {
+    type = lib.types.str;
+    default = "4G";
+    description = "MemoryHigh for the development surface, or infinity to disable throttling.";
+  };
+  options.atyrode.myparcelleDev.memoryMax = lib.mkOption {
+    type = lib.types.str;
+    default = "5G";
+    description = "MemoryMax for the development surface.";
+  };
+  options.atyrode.myparcelleDev.oomScoreAdjust = lib.mkOption {
+    type = lib.types.ints.between 0 1000;
+    default = 200;
+    description = "Kernel OOM score adjustment for the development surface.";
+  };
 
   config = {
     atyrode.myparcellePreview.owner = account;
@@ -236,8 +251,9 @@ in
           # unit counts: API, tsc --watch and Vite. Normal use stays near
           # 1.5-2.5 GB; MemoryHigh throttles reclaim before the hard limit,
           # which leaves room for tsc's full compile at start.
-          MemoryHigh = "4G";
-          MemoryMax = "5G";
+          MemoryHigh = cfg.memoryHigh;
+          MemoryMax = cfg.memoryMax;
+          OOMScoreAdjust = cfg.oomScoreAdjust;
           MemorySwapMax = 0;
         };
       };

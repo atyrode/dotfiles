@@ -407,6 +407,9 @@ fleet_register_secrets() {
   scratch="$(secure_temp_dir atyrode-fleet-secrets)"
   fleet_register_cleanup() { rm -rf -- "${scratch:-}"; }
   trap fleet_register_cleanup EXIT HUP INT TERM
+  # secure_temp_dir's umask stays in its subshell; every file below holds a
+  # secret, the token, or Fleet's list of them, so each is created mode 600.
+  umask 077
 
   step_begin "Read the declared enrollment secrets"
   step_why "Fleet must hold every secret an endpoint of this checkout enrolls with"

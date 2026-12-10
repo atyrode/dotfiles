@@ -690,6 +690,8 @@ pkgs.runCommand "check-atyrode-credentials"
     done
     url="$1"
     grep -qxF 'header = "Authorization: Bearer FLEET-ADMIN-TOKEN"' "$config" || exit 22
+    # The token's file is the operator's alone, whatever his umask.
+    [[ "$(stat -c %a "$config")" == 600 ]] || exit 23
     if [[ "$post" == 0 ]]; then
       jq . "$TMPDIR/fleet-api/list.json" > "$out"
       exit 0

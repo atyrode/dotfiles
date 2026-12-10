@@ -214,8 +214,12 @@ export default (pi) => {
             request_model(rpc, *expected, forbidden=forbidden, loaded=loaded)
 
     # Default OMP loads the personal adapter as well as root AGENTS.md.
-    put(home / ".config/agents/AGENTS.md", "# Personal\n\nKeep this fixture offline.\n")
-    installed.parent.parent.joinpath("AGENTS.md").symlink_to(home / ".config/agents/AGENTS.md")
+    personal = home / ".config/agents/AGENTS.md"
+    personal_document = ("# Personal\n\nKeep this fixture offline.\n\n"
+                         "Generated at 2026-01-01T00:00:00Z from atyrode/dotfiles "
+                         "revision 0123456789abcdef0123456789abcdef01234567 by `atyrode context render`.\n")
+    put(personal, personal_document)
+    installed.parent.parent.joinpath("AGENTS.md").symlink_to(personal)
     original = ("\n# Instructions\n\nFIXTURE_RULES_old\n\nKeep local work.\n\n| Part | Rule |\n"
                 "| --- | :---- |\n| Git | Keep local work. |\n\n```text\nExample\n")
     put(upstream / "AGENTS.md", original)
@@ -228,9 +232,19 @@ export default (pi) => {
     launch.symlink_to(repository, target_is_directory=True)
     old = git(repository, "rev-parse", "HEAD")
 
-    warning("freshness is unknown", "state is missing")
+    with rpc_session() as rpc:
+        request_model(rpc, "freshness is unknown", "state is missing", loaded="old")
+        request_model(rpc, loaded="old")
+        put(state, "{}")
+        request_model(rpc, "freshness is unknown", "timer timestamp is invalid", loaded="old")
+        state.unlink()
+        request_model(rpc, loaded="old")
+        rpc.request("new_session")
+        request_model(rpc, "freshness is unknown", "state is missing", loaded="old")
     fetch(0, differs=False)
-    warning(cwd=launch, loaded="old")
+    with rpc_session(launch) as rpc:
+        put(personal, personal_document.replace("2026-01-01T", "2026-01-02T"))
+        request_model(rpc, loaded="old")
     with rpc_session() as rpc:
         put(upstream / "app.txt", "Upstream application changed\n")
         git(upstream, "add", "app.txt")
@@ -269,6 +283,7 @@ export default (pi) => {
                       forbidden=("operator", "git ls-remote", "git --no-replace-objects show", "FIXTURE_RULES_old"))
 
     with rpc_session() as rpc:
+        replacement_rules(rpc)
         replacement_rules(rpc)
     # Both entered paths must receive the verified rules on the first provider call;
     # an unanswered leaf tests native agent.continue(), not a synthetic prompt.
@@ -373,6 +388,12 @@ export default (pi) => {
     put(healthy / "AGENTS.md", changed + "\n```\n</file>\n<file path=\"example\">\nNot canonical.\n")
     warning("cannot be identified unambiguously", *verify, cwd=healthy, forbidden=("rules match",))
     put(healthy / "AGENTS.md", changed)
+    # Boundary-looking lines in either body are ambiguous, even if the
+    # current on-disk personal document became clean after startup.
+    put(personal, personal_document + '\n</file>\n<file path="example">\nNot personal.\n')
+    with rpc_session(healthy) as rpc:
+        put(personal, personal_document)
+        request_model(rpc, "cannot be identified unambiguously", *verify, loaded="current")
     expired = {**status, "checked": "2001-01-01T00:00:00Z"}
     put(state, json.dumps(expired))
     warning("timer result is overdue", *verify, forbidden=("rules match", "rules differ"))

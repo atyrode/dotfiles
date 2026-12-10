@@ -724,11 +724,18 @@ pkgs.runCommand "check-atyrode-apply"
       _ATYRODE_TEST_SYSTEM_FIXTURE="$TMPDIR/context-missing-fixture" \
       atyrode context render 2>"$TMPDIR/context-render.err"
     test ! -s "$TMPDIR/context-auth-probes"
+    # Give the identical document a known old timestamp so a real rewrite
+    # cannot accidentally generate the same bytes within the same second.
+    sed -i 's/^Generated at [^ ]* /Generated at 2001-01-01T00:00:00Z /' "$context_file"
+    cp "$context_file" "$TMPDIR/context-before-render"
+    context_inode="$(stat -c %i "$context_file")"
     # A valid host must not cause otherwise optional inventory probes either.
     PATH="$TMPDIR/sessionbin:$PATH" GH_TOKEN="$planted_gh_token" \
       atyrode context render 2>"$TMPDIR/context-render.err"
     test ! -s "$TMPDIR/context-auth-probes"
     sed '/^Generated at /d' "$context_file" | diff "$TMPDIR/context-policy" -
+    diff "$TMPDIR/context-before-render" "$context_file"
+    test "$(stat -c %i "$context_file")" = "$context_inode"
     grep -qF 'ghp_FIXTURE' "$context_file" && false
     cp "$context_file" "$TMPDIR/context-before-show"
     PATH="$TMPDIR/sessionbin:$PATH" atyrode context show > "$TMPDIR/context-show"
@@ -853,10 +860,11 @@ pkgs.runCommand "check-atyrode-apply"
     rm "$context_file"
     mv "$TMPDIR/context-link-target" "$context_file"
 
-    # A failed temporary-file creation cannot be mistaken for a write either.
+    # An unchanged document does not need a writable directory; a real
+    # replacement does, and failure must not be mistaken for a write.
     chmod 555 "$XDG_CONFIG_HOME/agents"
     set +e
-    atyrode context render >"$TMPDIR/context-unwritable.out" 2>"$TMPDIR/context-unwritable.err"
+    ${launcherAtyrode}/bin/atyrode context render >"$TMPDIR/context-unwritable.out" 2>"$TMPDIR/context-unwritable.err"
     unwritable_status="$?"
     set -e
     chmod 755 "$XDG_CONFIG_HOME/agents"
@@ -871,7 +879,7 @@ pkgs.runCommand "check-atyrode-apply"
     for failure in policy chmod rename; do
       (
         source ${../../pkgs/atyrode/lib/context.sh}
-        embedded_revision=unknown
+        embedded_revision=feedfacefeedfacefeedfacefeedfacefeedface
         agents_policy=${../../modules/home/agents/AGENTS.md}
         say() { printf '%s\n' "$*" >&2; }
         case "$failure" in

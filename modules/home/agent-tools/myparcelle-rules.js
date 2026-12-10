@@ -73,21 +73,17 @@ async function loadedDocument(systemPrompt, root) {
   if (!blocks[0].startsWith(prefix, start)) return;
   let contents = blocks[0].slice(start + prefix.length, sections[1].index);
 
-  // The format does not escape tags in document bodies. In the supported
-  // layout the root is the only project document, optionally preceded by
-  // the user-owned AGENTS.md whose rendered bytes we can verify independently.
-  const userPath = join(getAgentDir(), "AGENTS.md");
-  const userOpener = `<file path="${userPath}">\n`;
+  // The format does not escape tags in document bodies. Accept only the
+  // project root, optionally after one personal file with no boundary tags.
+  // Both bodies come from the loaded prompt, not files that may have changed.
+  const closer = "\n</file>\n";
+  const userOpener = `<file path="${join(getAgentDir(), "AGENTS.md")}">\n`;
   if (contents.startsWith(userOpener)) {
-    const user = await readFile(userPath, "utf8").catch(() => undefined);
-    if (user === undefined) return;
-    const body = render(user);
-    const userBlock = `${userOpener}${body}\n</file>\n`;
-    if (boundary.test(body) || !contents.startsWith(userBlock)) return;
-    contents = contents.slice(userBlock.length);
+    const end = contents.indexOf(closer, userOpener.length);
+    if (end === -1 || boundary.test(contents.slice(userOpener.length, end))) return;
+    contents = contents.slice(end + closer.length);
   }
   const opener = /^<file path="(\/[^"\n]*\/AGENTS\.md)">\n/.exec(contents);
-  const closer = "\n</file>\n";
   if (!opener || !contents.endsWith(closer)) return;
   const parent = dirname(opener[1]);
   // OMP can preserve a symlink spelling in the envelope; Git reports the
@@ -100,11 +96,12 @@ async function loadedDocument(systemPrompt, root) {
 
 export default function myParcelleRules(pi) {
   let verdict;
+  const reportedUnknowns = new Set();
   let tokenizer;
   let tokenizerModel;
 
   function unknown(problem) {
-    return `myParcelle freshness is unknown: ${problem}. ${verifyUpstream} Tell the operator only if you cannot obtain the current rules, and do not repeat a notice already given in this session.`;
+    return { problem };
   }
 
   async function check(ctx) {
@@ -260,17 +257,24 @@ export default function myParcelleRules(pi) {
   // Recheck each run and keep the verdict out of persisted conversation history.
   const reset = () => { verdict = undefined; };
   pi.on("agent_start", reset);
-  pi.on("session_switch", reset);
+  pi.on("session_switch", () => {
+    reset();
+    reportedUnknowns.clear();
+  });
   pi.on("context", async (event, ctx) => {
     const result = await (ctx.isIdle() ? check(ctx) : (verdict ??= check(ctx)));
     const messages = event.messages.filter((message) => message.role !== "custom" || message.customType !== customType);
-    let content = result;
+    let content = typeof result === "string" ? result : undefined;
+    let problem = result?.problem;
     if (result?.rules) {
       const { preamble, rules } = result;
       const bytes = Buffer.byteLength(preamble) + Buffer.byteLength(rules);
-      content = await replacementFits(ctx, messages, bytes)
-        ? preamble + rules
-        : unknown("the verified upstream rules exceed the safe model input budget");
+      if (await replacementFits(ctx, messages, bytes)) content = preamble + rules;
+      else problem = "the verified upstream rules exceed the safe model input budget";
+    }
+    if (problem && !reportedUnknowns.has(problem)) {
+      reportedUnknowns.add(problem);
+      content = `myParcelle freshness is unknown: ${problem}. ${verifyUpstream} Tell the operator only if you cannot obtain the current rules, and do not repeat a notice already given in this session.`;
     }
     if (content) messages.push({ role: "custom", customType, content, display: false, timestamp: Date.now() });
     if (messages.length !== event.messages.length || content) return { messages };

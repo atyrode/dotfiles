@@ -642,6 +642,50 @@ start_runner() {
   slot_docker "$slot" start runner >/dev/null
 }
 
+# Usage: launch_slot_runner SLOT <jit-on-stdin
+# Worker-side production runner launch boundary. Accepts only a slot number in
+# argv and one standard base64 JIT config on stdin (optional single trailing LF,
+# no NULs, no inherited caller env). Fails closed without starting on
+# malformed, multi-line, or oversize input.
+launch_slot_runner() {
+  local LC_ALL=C max_jit_bytes=32768 slot raw='' jit rc=0
+  (($# == 1)) || {
+    fail 'invalid runner launch arguments'
+    return 1
+  }
+  slot=$1
+  [[ $slot =~ ^[1-4]$ ]] || {
+    fail 'invalid slot'
+    return 1
+  }
+  if [[ -n ${max_slots:-} ]]; then
+    if ! [[ $max_slots =~ ^[1-4]$ ]] || ((slot > max_slots)); then
+      fail 'invalid slot'
+      return 1
+    fi
+  fi
+  # Bound the stdin read to 32 KiB (plus optional trailing LF and one sentinel
+  # byte) so malformed or oversized input fails closed without an unbounded read.
+  IFS= read -r -d '' -n $((max_jit_bytes + 2)) raw || rc=$?
+  # With NUL as delimiter and limit max_jit_bytes+2, rc==0 means either a NUL
+  # byte appeared or stdin exceeded max_jit_bytes+1 bytes; only EOF (rc==1) can
+  # carry a complete, bounded JIT value.
+  ((rc == 1)) || {
+    fail 'invalid or oversize JIT configuration'
+    return 1
+  }
+  jit=${raw%$'\n'}
+  ((${#jit} >= 4 && ${#jit} <= max_jit_bytes && ${#jit} % 4 == 0)) || {
+    fail 'invalid or oversize JIT configuration'
+    return 1
+  }
+  [[ $jit =~ ^[A-Za-z0-9+/]+={0,2}$ ]] || {
+    fail 'invalid or oversize JIT configuration'
+    return 1
+  }
+  ACTIONS_RUNNER_INPUT_JITCONFIG=$jit start_runner "$slot" /usr/local/bin/myparcelle-ci-entry job </dev/null
+}
+
 container_process() {
   local slot=$1 container=$2 name=$3 before after running pid engine result
   before=$(slot_docker "$slot" inspect --format '{{.State.Running}} {{.State.Pid}} {{.Id}}' "$container") || return 1

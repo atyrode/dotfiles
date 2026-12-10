@@ -10,6 +10,7 @@ import {
   type Usage,
 } from "@oh-my-pi/pi-ai";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+import { AsyncJobManager, agentProgress } from "@oh-my-pi/pi-coding-agent/async";
 
 const provider = "native-routing-fixture";
 const zeroUsage: Usage = {
@@ -173,10 +174,36 @@ export default function nativeRoutingProvider(pi: ExtensionAPI): void {
         return childResponse(model, context, scenario, agent);
       }
       const agents = scenario === "grid" ? gridAgents : retryAgents;
-      const results = context.messages.filter((message): message is ToolResultMessage =>
+      const launched = context.messages.filter((message): message is ToolResultMessage =>
         message.role === "toolResult" && message.toolName === "task" &&
         message.toolCallId.startsWith(`native-routing-${scenario}-`));
-      if (results.length > agents.length) throw new Error("Native task returned too many fixture results");
+      if (launched.length > agents.length) throw new Error("Native task returned too many fixture results");
+      // Since 19.4.10, a nonblocking bundled agent's task receipt names a
+      // native job; its settled progress and structured output stay on that job.
+      const results = launched.map((message, index) => {
+        if (message.isError) throw new Error(`Native task refused fixture spawn ${message.toolCallId}`);
+        const id = `NativeRoute${index + 1}`;
+        const job = AsyncJobManager.instance()?.getJob(id);
+        if (!job) throw new Error(`Native task did not register job ${id}`);
+        if (job.status === "running") return;
+        const progress = agentProgress(job.latestDetails, id);
+        return {
+          agent: progress?.agent,
+          agentSource: progress?.agentSource,
+          status: progress?.status,
+          resolvedModelIsFallback: progress?.resolvedModelIsFallback,
+          extractedToolData: progress?.extractedToolData,
+          job: { status: job.status, structured: job.structured },
+        };
+      });
+      if (results.some(result => !result)) {
+        return emit(model, [{
+          type: "toolCall",
+          id: `native-routing-wait-${context.messages.length}`,
+          name: "wait",
+          arguments: {},
+        }]);
+      }
       if (results.length === agents.length) {
         writeFileSync(`${observation}.${scenario}-results.json`, JSON.stringify(results));
         return emit(model, [{ type: "text", text: `native routing ${scenario} finished` }]);

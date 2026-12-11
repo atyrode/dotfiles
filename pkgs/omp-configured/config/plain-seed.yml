@@ -81,8 +81,8 @@ task:
     - anthropic/claude-sonnet-5-5
     - openai-codex/gpt-6-luna
     - openai-codex/gpt-6.1-terra
-    - openai-codex/gpt-6.2-astra
     - openai-codex/gpt-6.2-sol
+    - openai-codex/gpt-6.3-astra
   # Native bundled agents choose shared roles. Retired per-agent overrides in
   # existing writable configurations remain local until explicitly removed.
   # Keep all bundled agents spawnable by declaring an empty disabled list.
@@ -95,7 +95,7 @@ modelRoles:
   default: anthropic/claude-opus-5-5:medium
   advisor: openai-codex/gpt-6.1-terra:low
   smol: anthropic/claude-haiku-5-5:medium
-  slow: openai-codex/gpt-6.2-astra:xhigh
+  slow: openai-codex/gpt-6.3-astra:xhigh
   task: openai-codex/gpt-6.2-sol:medium
   plan: anthropic-api/claude-fable-5-2:xhigh
   tiny: anthropic/claude-haiku-5-5:low
@@ -121,7 +121,7 @@ retry:
       - openai-codex/gpt-6.2-sol:medium
       - openai-codex/gpt-6.1-terra:medium
     plan:
-      - openai-codex/gpt-6.2-astra:xhigh
+      - openai-codex/gpt-6.3-astra:xhigh
       - anthropic/claude-opus-5-5:xhigh
       - openai-codex/gpt-6.2-sol:xhigh
     slow:
@@ -154,16 +154,16 @@ retry:
     anthropic-api/claude-fable-5-2:
       - anthropic-api-2/claude-fable-5-2
       - anthropic/claude-fable-5-2
-      - openai-codex/gpt-6.2-astra
+      - openai-codex/gpt-6.3-astra
       - anthropic/claude-opus-5-5
       - openai-codex/gpt-6.2-sol
     anthropic-api-2/claude-fable-5-2:
       - anthropic/claude-fable-5-2
-      - openai-codex/gpt-6.2-astra
+      - openai-codex/gpt-6.3-astra
       - anthropic/claude-opus-5-5
       - openai-codex/gpt-6.2-sol
     anthropic/claude-fable-5-2:
-      - openai-codex/gpt-6.2-astra
+      - openai-codex/gpt-6.3-astra
       - anthropic/claude-opus-5-5
       - openai-codex/gpt-6.2-sol
 

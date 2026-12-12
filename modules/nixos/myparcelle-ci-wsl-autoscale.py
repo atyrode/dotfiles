@@ -251,14 +251,17 @@ def credential(path, route):
     return url, key_id, values["TYRODE_NOTIFY_PRIVATE_KEY"]
 
 
-def post(url, key_id, private, payload, last_stamp):
-    """POST `payload` signed (socle.ingest/v1) and return the timestamp used and the parsed answer. Raises on any
+def next_stamp(last_stamp):
+    """Strictly increasing per key and route: a retry with the same second is a replay to the server."""
+    return max(int(time.time()), last_stamp + 1)
+
+
+def post(url, key_id, private, payload, stamp):
+    """POST `payload` signed (socle.ingest/v1) at timestamp `stamp` and return the parsed answer. Raises on any
     failure."""
     from cryptography.hazmat.primitives.serialization import load_der_private_key
     import urllib.request
     body = json.dumps(payload, ensure_ascii=False).encode()
-    # Strictly increasing per key: a retry with the same second is a replay to the server.
-    stamp = max(int(time.time()), last_stamp + 1)
     signature = load_der_private_key(base64.b64decode(private), None).sign(
         f"socle.ingest/v1\n{url}\n{key_id}\n{stamp}\n".encode() + body)
     request = urllib.request.Request(url, data=body, method="POST", headers={
@@ -266,17 +269,18 @@ def post(url, key_id, private, payload, last_stamp):
         "x-socle-timestamp": str(stamp), "x-socle-signature": base64.b64encode(signature).decode(),
     })
     with urllib.request.urlopen(request, timeout=15) as answer:
-        return stamp, json.loads(answer.read())
+        return json.loads(answer.read())
 
 
 def signed_sender(path):
     """The production event transport: `send(item, last_stamp)` reports one notice and returns the timestamp used and
     the generation the admin numbered that state with."""
     def send(item, last_stamp):
-        stamp, answer = post(*credential(path, "event"), {
+        stamp = next_stamp(last_stamp)
+        answer = post(*credential(path, "event"), {
             "schema": 1, "change": item["id"], "state": cause_state(item["cause"]), "cause": item["cause"],
             "active": item["active"], "configured": item["configured"], "run": item["run"],
-        }, last_stamp)
+        }, stamp)
         generation = answer["generation"]
         if not isinstance(generation, str) or not ROW_ID.fullmatch(generation):
             raise ValueError("pc-ci: unexpected generation")
@@ -289,8 +293,73 @@ def signed_claimer(path):
     key and returns the timestamp used and the answer."""
     def claim(route, payload, last_stamp):
         url, key_id, private = credential(path, "claim")
-        return post(url.removesuffix("claim") + route, key_id, private, payload, last_stamp)
+        stamp = next_stamp(last_stamp)
+        return stamp, post(url.removesuffix("claim") + route, key_id, private, payload, stamp)
     return claim
+
+
+def signed_beater(path):
+    """The production heartbeat transport: `beat(payload, stamp)` posts the tick's observation to `heartbeat` with the
+    event key. The admin answers 200 with nothing this unit uses, and keeps the latest heartbeat only."""
+    def beat(payload, stamp):
+        url, key_id, private = credential(path, "event")
+        post(url.removesuffix("event") + "heartbeat", key_id, private, payload, stamp)
+    return beat
+
+
+# What this tick read of the pool, for the heartbeat: `state` is on, off or draining with the status's counts and hold,
+# `unreachable` when SSH could not connect, and stays `unknown` when the status could not be read or made no sense.
+sighting = {}
+POOL_STATES = {"on", "off", "draining"}
+
+
+def heartbeat(directory, beat, armed):
+    """Send the admin's live view of the pool (pages/pc-ci): this tick's sighting and whether the controller is armed
+    (`armed` here and a claim transport: toggles may run and button requests are claimed). Never queued nor retried, a
+    lost heartbeat is only one tick of staleness; never part of the notices, a decision or a request. Each attempt's
+    timestamp is saved before it is sent, so a heartbeat whose answer was lost never makes the next one a replay. A
+    failure is logged when it starts and when it ends, not every tick (the route is absent until the admin deploys)."""
+    state = sighting.get("state", "unknown")
+    counts = ((sighting["active"], sighting["configured"], sighting["held"]) if state in POOL_STATES
+              else (None, None, None))
+    payload = {"schema": 1, "armed": armed, "state": state,
+               **dict(zip(("active", "configured", "held"), counts))}
+    if beat is None:
+        return
+    path = directory / "heartbeat.json"
+
+    def keep(record):
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(record))
+        temporary.replace(path)
+
+    try:
+        try:
+            record = json.loads(path.read_text())
+            if not isinstance(record, dict) or type(record.get("stamp")) is not int:
+                raise ValueError("heartbeat record")
+        except FileNotFoundError:
+            record = {"stamp": 0, "failed": None}
+        except ValueError:
+            # Only the last timestamp was lost: the wall clock has moved past it since the last tick.
+            print("heartbeat: record unreadable, restarted", file=sys.stderr, flush=True)
+            record = {"stamp": 0, "failed": None}
+        record["stamp"] = next_stamp(record["stamp"])
+        keep(record)
+        try:
+            beat(payload, record["stamp"])
+            failed = None
+        except (OSError, KeyError, ValueError, TypeError, ImportError) as error:
+            # The type and an HTTP status only, as for notices.
+            code = getattr(error, "code", None)
+            failed = f"{type(error).__name__}{f' {code}' if isinstance(code, int) else ''}"
+        if failed != record.get("failed"):
+            print(f"heartbeat: not sent ({failed})" if failed else "heartbeat: sent again", file=sys.stderr,
+                  flush=True)
+            record["failed"] = failed
+            keep(record)
+    except OSError as error:
+        print(f"heartbeat: record not saved, not sent ({type(error).__name__})", file=sys.stderr, flush=True)
 
 
 def deliver(directory, new, send, told):
@@ -987,13 +1056,19 @@ def pressed(path, want, news, epoch, deadline):
     return outcome
 
 
-def main(send=None, claim=None):
+def main(send=None, claim=None, beat=None):
     path = Path(os.environ["STATE_DIRECTORY"]) / "decision.json"
     responses = path.with_name("responses.json")
     boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     now = time.monotonic()
     memory.clear()
+    sighting.clear()
     news = []
+
+    def armed():
+        """Armed as the admin shows it: this unit may toggle, and claims the operator's button requests (`press`)."""
+        return claim is not None and (path.parent / "armed").is_file()
+
     try:
         previous = json.loads(path.read_text())
         memory.update({key: previous[key] for key in MEMORY if key in previous})
@@ -1006,12 +1081,15 @@ def main(send=None, claim=None):
     except (AttributeError, OSError, ValueError) as error:
         print(f"decision=wait; state unreadable: {error}", file=sys.stderr)
         save(path, boot, {"last_flip": now})
+        heartbeat(path.parent, beat, armed())
         return 1
     try:
         result = observe(path, responses, boot, now, previous, news, button=claim is not None)
     finally:
+        # Before this tick's notices: a change they report is newer than the pool the heartbeat saw.
+        heartbeat(path.parent, beat, armed())
         eligible = deliver(path.parent, news, send, memory.get("told", 0))
-    if claim is not None and (path.parent / "armed").is_file():
+    if armed():
         news = []
         try:
             press(path, claim, news, eligible)
@@ -1051,6 +1129,7 @@ def observe(path, responses, boot, now, previous, news, button=False):
                 raise
             # Windows asleep or WSL stopped: nothing can start it from here, but queued work still counts toward the alert.
             status, reachable = "wsl unreachable", False
+            sighting["state"] = "unreachable"
         if reachable:
             match = STATUS.fullmatch(status)
             if not match:
@@ -1058,6 +1137,7 @@ def observe(path, responses, boot, now, previous, news, button=False):
             pool_on, active, held, configured = match[1] == "on", int(match[2]), match[3] == "yes", int(match[4])
             if not 0 <= active <= MAX_SLOTS or not 0 <= configured <= MAX_SLOTS:
                 raise ValueError("WSL pool exceeds the three-slot authorization")
+            sighting.update(state=match[1], active=active, configured=configured, held=held)
         else:
             pool_on, active, held, configured = False, 0, False, 0
         kept, events = witness(memory, reachable=reachable, status=match[1] if reachable else None, held=held,
@@ -1181,4 +1261,5 @@ if __name__ == "__main__":
         # Operator alerts consume both streams, with their own timeout.
         os.execvp("ssh", ssh_command("status"))
     events, claims = os.environ.get("PC_CI_EVENT_FILE"), os.environ.get("PC_CI_CLAIM_FILE")
-    sys.exit(main(send=signed_sender(events) if events else None, claim=signed_claimer(claims) if claims else None))
+    sys.exit(main(send=signed_sender(events) if events else None, claim=signed_claimer(claims) if claims else None,
+                  beat=signed_beater(events) if events else None))

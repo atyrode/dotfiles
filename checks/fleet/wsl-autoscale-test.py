@@ -1299,5 +1299,127 @@ class GitHubOutageTickTest(unittest.TestCase):
         self.assertEqual(self.tick(), 0)
 
 
+class HeartbeatTest(unittest.TestCase):
+    """The admin's live view: one heartbeat per tick, whatever the tick decides, that changes nothing else."""
+
+    def setUp(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"STATE_DIRECTORY": directory}))
+        self.enterContext(redirect_stdout(StringIO()))
+        self.stderr = self.enterContext(redirect_stderr(StringIO()))
+        self.state = Path(directory, "decision.json")
+        self.record = self.state.with_name("heartbeat.json")
+        self.state.write_text(json.dumps({"boot": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+                                          "seen": "off", "lost": 0}))
+        self.enterContext(patch.object(module["time"], "monotonic", return_value=1200))
+        # A frozen clock: only the saved timestamp keeps heartbeats strictly increasing.
+        self.enterContext(patch.object(module["time"], "time", return_value=RESET))
+        self.status = subprocess.CompletedProcess("ssh", 0, stdout=STATUS_OFF)
+        self.enterContext(patch.object(subprocess, "run", side_effect=lambda args, **_: (
+            self.status(args) if callable(self.status) else self.status)))
+        self.beats = []
+
+    def beat(self, payload, stamp):
+        # Saved before it is sent: a lost answer never makes the next heartbeat a replay.
+        self.assertEqual(json.loads(self.record.read_text())["stamp"], stamp)
+        self.beats.append((payload, stamp))
+
+    def tick(self, beat=None, claim=None):
+        return module["main"](claim=claim, beat=beat or self.beat)
+
+    def test_a_status_only_tick_reports_the_pool_disarmed_and_touches_nothing_else(self):
+        before = self.state.read_text()
+        self.assertEqual(self.tick(), 0)
+        self.assertEqual(self.beats, [({"schema": 1, "armed": False, "state": "off", "active": 0, "configured": 0,
+                                        "held": False}, RESET)])
+        self.assertFalse(self.state.with_name("armed").exists())
+        self.assertFalse(self.state.with_name("notify.json").exists())
+        self.assertFalse(self.state.with_name("button.json").exists())
+        # The decision state is the one a tick without heartbeat saves.
+        after = self.state.read_text()
+        self.state.write_text(before)
+        self.assertEqual(module["main"](), 0)
+        self.assertEqual(self.state.read_text(), after)
+
+    def test_armed_needs_the_armed_file_and_the_claim_transport(self):
+        self.state.with_name("armed").touch()
+        self.status = subprocess.CompletedProcess(
+            "ssh", 0, stdout="WSL burst draining: 2 active slots; operator hold=yes; configured slots=3")
+        outage = {"since": RESET - 60, "until": RESET + 600, "reason": "HTTP 502"}
+        self.state.write_text(json.dumps({**json.loads(self.state.read_text()), "github": outage}))
+        self.assertEqual(self.tick(claim=lambda *_: self.fail("claimed with reports unsent")), 0)
+        self.assertEqual(self.tick(), 0)
+        self.assertEqual([payload for payload, _ in self.beats], [
+            {"schema": 1, "armed": armed, "state": "draining", "active": 2, "configured": 3, "held": True}
+            for armed in (True, False)])
+
+    def test_unreachable_and_unreadable_status_report_no_counts(self):
+        self.status = subprocess.CalledProcessError(
+            255, "ssh", stderr="ssh: connect to host wsl.fleet port 22: Connection timed out\n")
+
+        def fail(_args):
+            raise self.failure
+        self.failure, self.status = self.status, fail
+        self.assertEqual(self.tick(), 0)
+        self.failure = subprocess.CalledProcessError(255, "ssh", stderr="Host key verification failed.\n")
+        self.assertEqual(self.tick(), 1)
+        for stdout in ("WSL burst on: 3 active slots", "WSL burst on: 4 active slots; operator hold=no; configured slots=4"):
+            self.status = subprocess.CompletedProcess("ssh", 0, stdout=stdout)
+            self.assertEqual(self.tick(), 1)
+        self.state.write_text("{")
+        self.assertEqual(self.tick(), 1)
+        nothing = {"active": None, "configured": None, "held": None}
+        self.assertEqual([payload for payload, _ in self.beats], [
+            {"schema": 1, "armed": False, "state": state, **nothing}
+            for state in ("unreachable", "unknown", "unknown", "unknown", "unknown")])
+        self.assertEqual([stamp for _, stamp in self.beats], list(range(RESET, RESET + 5)))
+
+    def test_a_failing_route_is_logged_once_and_changes_nothing(self):
+        def absent(payload, stamp):
+            self.beat(payload, stamp)
+            # What urllib's HTTPError carries for this report: its type and status.
+            error = OSError("Not Found")
+            error.code = 404
+            raise error
+        self.assertEqual(self.tick(beat=absent), 0)
+        self.assertEqual(self.tick(beat=absent), 0)
+        self.assertEqual(self.tick(), 0)
+        self.assertEqual(self.stderr.getvalue(), "heartbeat: not sent (OSError 404)\nheartbeat: sent again\n")
+        self.assertEqual([stamp for _, stamp in self.beats], [RESET, RESET + 1, RESET + 2])
+        # An unreadable record only restarts the timestamps from the clock.
+        self.record.write_text("[")
+        self.assertEqual(self.tick(), 0)
+        self.assertEqual(self.beats[-1][1], RESET)
+
+    def test_the_heartbeat_is_signed_with_the_event_key_for_its_own_route(self):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
+        key = Ed25519PrivateKey.generate()
+        der = key.private_bytes(Encoding.DER, PrivateFormat.PKCS8, NoEncryption())
+        credentials = self.state.with_name("event.env")
+        credentials.write_text("TYRODE_NOTIFY_URL=https://admin.invalid/api/pc-ci/event\nTYRODE_NOTIFY_KEY_ID=pc-ci\n"
+                               f"TYRODE_NOTIFY_PRIVATE_KEY={base64.b64encode(der).decode()}\n")
+        sent = []
+
+        class Answer(StringIO):
+            def __exit__(self, *_):
+                return False
+
+        def urlopen(request, timeout):
+            sent.append(request)
+            return Answer('{"recorded": true}')
+        payload = {"schema": 1, "armed": True, "state": "on", "active": 3, "configured": 3, "held": False}
+        with patch.object(urllib.request, "urlopen", urlopen):
+            module["signed_beater"](credentials)(payload, RESET + 7)
+        [request] = sent
+        url = "https://admin.invalid/api/pc-ci/heartbeat"
+        self.assertEqual((request.full_url, request.get_method(), json.loads(request.data)), (url, "POST", payload))
+        headers = {name.lower(): value for name, value in request.header_items()}
+        self.assertEqual((headers["x-socle-key"], headers["x-socle-timestamp"], headers["content-length"]),
+                         ("pc-ci", str(RESET + 7), str(len(request.data))))
+        key.public_key().verify(base64.b64decode(headers["x-socle-signature"]),
+                                f"socle.ingest/v1\n{url}\npc-ci\n{RESET + 7}\n".encode() + request.data)
+
+
 if __name__ == "__main__":
     unittest.main()

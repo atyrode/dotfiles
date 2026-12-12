@@ -147,9 +147,26 @@ instructions can fall behind the repository's current rules.
 
 The task giver chooses both the worker model and its supported thinking level
 for each task. Use the current context, complexity, cost of failure or retries,
-and the context window, inputs and tools the task needs. Factor in remaining
-subscription capacity and reset times when available. Choose the least costly
+and the context window, inputs and tools the task needs. Choose the least costly
 fit for the work, not the cheapest call or the strongest model by default.
+Prefer Claude Sonnet 5.5 at High thinking over Sol when both fit the task.
+
+Before choosing models and effort for a batch, check live usage for Anthropic
+and OpenAI through OMP and for Gemini through AGY, projecting only decision
+fields:
+
+```sh
+omp usage --redact --json | jq -c '.reports[] | select(.provider=="anthropic" or .provider=="openai-codex") | {provider,fetchedAt,limits:[.limits[] | {label,status,remaining:.amount.remainingFraction,reset:.window.resetsAt}]}'
+agy usage --json | jq -c '.command.data.groups[] | select(.name=="Gemini Models") | .buckets[] | {window,remaining_fraction,reset_time}'
+```
+
+Reuse one reading across sibling tasks in the batch; refresh it when a
+provider reports exhaustion or a window resets. A provider whose usage cannot
+be read is unknown: treat it as neither scarce nor plentiful, do not guess, and
+do not pool percentages across providers or accounts. Compare shared and
+model-specific windows, available eligible accounts and their resets, task fit
+and effective cost. Never log raw usage output or account identifiers, and do
+not persist quota numbers in files or memory.
 
 Use the session's `task` allowlist, roles and supported overrides to determine
 what can actually run. Consult the live OMP catalog, projecting only decision

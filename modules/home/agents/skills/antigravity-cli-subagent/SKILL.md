@@ -10,9 +10,9 @@ through Antigravity/`agy` subagents. It is never a default for other sessions,
 and a session must not choose `agy` on its own.
 
 Once the operator opts a session in, that session routes its code and ticket
-work through Sonnet-wrapped `agy` workers; machine or fleet operations,
-credential-touching work and reviews of `agy`'s output stay with ordinary OMP
-workers.
+work through `agy`, supervised by named OMP workers. Machine or fleet
+operations, credential-touching work and reviews of `agy`'s output stay with
+ordinary OMP workers.
 
 ## Delegate a task, not a model turn
 
@@ -69,11 +69,13 @@ delegated model inside `agy`.
 ## Give each task a visible OMP worker
 
 Use OMP's `task` tool for **every** `agy` task, even a single short review.
-Give the subagent a descriptive CamelCase name, such as `AgyParserReview`,
-and select Claude Sonnet 5.5 (`anthropic/claude-sonnet-5-5`) at low effort
-by default. The named worker appears in OMP's Agents panel with its status,
-activity and transcript; the operator can message or stop it there. Never
-launch the task as an anonymous background shell job from the orchestrator.
+Give the subagent a descriptive CamelCase name, such as `AgyParserReview`.
+Choose the OMP supervisor's model and thinking level using **OMP delegation**
+in the personal Operator policy. That choice is separate from the model
+running inside `agy`, selected through the CLI as described above. The named
+supervisor appears in OMP's Agents panel with its status, activity and
+transcript; the operator can message or stop it there. Never launch the task
+as an anonymous background shell job from the orchestrator.
 
 For parallel work, assign independent tasks and ownership to named OMP
 workers, with separate isolated checkouts for parallel writes. The parent

@@ -143,6 +143,34 @@ sessions for coordination and hand implementation to new sessions or subagents.
 Harnesses load instructions once at startup, so a long-running session's
 instructions can fall behind the repository's current rules.
 
+## OMP delegation
+
+The task giver chooses both the worker model and its supported thinking level
+for each task. Use the current context, complexity, cost of failure or retries,
+and the context window, inputs and tools the task needs. Factor in remaining
+subscription capacity and reset times when available. Choose the least costly
+fit for the work, not the cheapest call or the strongest model by default.
+
+Use the session's `task` allowlist, roles and supported overrides to determine
+what can actually run. Consult the live OMP catalog, projecting only decision
+fields rather than logging the raw response:
+
+```sh
+omp models ls --json | jq -c '.models[] | {selector, contextWindow, input, thinking, cost, pricingStatus}'
+```
+
+Reuse one snapshot across a batch; do not rely on stale model or price sheets
+or inspect credentials. Catalog pricing is not proof of how a session will
+be billed. Honor explicit operator choices, eligible roles, overrides and
+other constraints. Use OMP's role defaults when there is no clear reason to
+override them, subject to the same approval boundary as explicit selections.
+
+Ask the operator before using Fable or a route that spends separate API
+credits. This includes implicit defaults (such as `plan`) and possible paid
+routing: if a separate charge cannot be ruled out, choose a known eligible
+alternative or ask before starting. This is agent guidance, not a runtime
+guard. Give a brief rationale per batch, not a routing report per task.
+
 ## Task tracking
 
 Keep tracking proportional to multi-step work and continuity across interruptions.

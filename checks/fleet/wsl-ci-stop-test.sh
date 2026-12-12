@@ -467,7 +467,7 @@ printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; 
   # The stop's teardown is the production census and storage receipt; only
   # the storage helper itself (no devices in the sandbox) is a stub.
   # shellcheck disable=SC1090
-  source <(sed -n '/^engine_teardown() {/,/^}/p;/^storage_clean() {/,/^}/p;/^finish_engine_stop() {/,/^}/p' "$4")
+  source <(sed -n '/^engine_teardown() {/,/^}/p;/^storage_clean() {/,/^}/p;/^finish_engine_stop() {/,/^}/p;/^launch_slot_runner() {/,/^}/p' "$4")
   # shellcheck disable=SC2030 # Fixture scope: only this subshell's stop path reads it.
   storage=$root/bin/storage
   # shellcheck disable=SC2016 # The generated helper's $1 must stay literal.

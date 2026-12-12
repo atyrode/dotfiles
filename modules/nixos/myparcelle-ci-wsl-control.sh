@@ -517,7 +517,8 @@ run_slot() {
   record_registration "$slot" "$name" "$id"
   encoded=$(jq -er '.encoded_jit_config | strings | select(test("^[A-Za-z0-9+/=]+$"))' <<<"$response")
   [[ $(cut_seq) == "$seq" && ! -f $hold ]] || return 0
-  ACTIONS_RUNNER_INPUT_JITCONFIG=$encoded start_runner "$slot" /usr/local/bin/myparcelle-ci-entry job
+  launch_slot_runner "$slot" <<<"$encoded"
+  unset response encoded
   hold_lock
   if [[ $(cut_seq) == "$seq" && -f $state/on && ! -f $state/draining && ! -f $hold ]]; then
     # Type=exec only acknowledges execution. Registration and actual runner

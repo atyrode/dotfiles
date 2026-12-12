@@ -156,6 +156,7 @@ pkgs.runCommand "check-wsl-ci-attest"
         ${../../modules/nixos/myparcelle-ci-wsl-slot-report.sh} ${../../modules/nixos/myparcelle-ci-wsl-hold.sh} \
         ${../../modules/nixos/myparcelle-ci-wsl-images.py} ${./wsl-ci-fake-docker.sh} \
         ${../../modules/nixos/myparcelle-ci-wsl-control.sh} ${../../modules/nixos/myparcelle-ci-wsl-store-resize.sh}
+      bash ${./wsl-ci-launch-test.sh} ${../../modules/nixos/myparcelle-ci-wsl-slots.sh}
     )
     # Local-only stop and graceful apply are separate paths.
     bash ${./wsl-ci-stop-test.sh} ${../../modules/nixos/myparcelle-ci-wsl-control.sh} \

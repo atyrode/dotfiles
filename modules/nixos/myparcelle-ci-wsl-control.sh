@@ -250,15 +250,36 @@ attest_preflight() {
 #   list          every runner of the pool group, the same shape
 #   delete ID     remove that runner of the pool group: prints GitHub's HTTP status (404: no such PC runner)
 #   drain ID      label that runner of the pool group `wsl-ci-draining`: prints GitHub's HTTP status
-# A failed answer (no connection, a refusal, GitHub unreachable) fails.
+# A failed answer (no connection, a refusal, GitHub unreachable) fails. ssh's own
+# message still reaches stderr; exit 75 replaces ssh's 255 only when that message
+# names a connection that could not be made or kept (registrar_transport_lost).
 registrar() {
   [[ -s $registrar_key ]] || fail 'the PC registrar key is not placed'
+  local errors rc=0
   local -a as_registrar=()
   [[ -z ${WSL_CI_REG_UID:-} ]] || as_registrar=(setpriv --reuid="$WSL_CI_REG_UID" --regid="$WSL_CI_REG_UID" --clear-groups --)
-  timeout "${request_max_time:-30}" "${as_registrar[@]}" ssh -F /dev/null -6 -T -i "$registrar_key" \
-    -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null \
-    -o UserKnownHostsFile="$WSL_CI_REGISTRAR_KNOWN_HOSTS" -o ConnectTimeout=5 -o ClearAllForwardings=yes \
-    "wsl-pc-registrar@$WSL_CI_REGISTRAR_HOST" "$@" </dev/null
+  # stdout stays the caller's (fd 3); stderr is read here, then passed on.
+  {
+    errors=$(timeout "${request_max_time:-30}" "${as_registrar[@]}" ssh -F /dev/null -6 -T -i "$registrar_key" \
+      -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null \
+      -o UserKnownHostsFile="$WSL_CI_REGISTRAR_KNOWN_HOSTS" -o ConnectTimeout=5 -o ClearAllForwardings=yes \
+      "wsl-pc-registrar@$WSL_CI_REGISTRAR_HOST" "$@" </dev/null 2>&1 1>&3 3>&-) || rc=$?
+  } 3>&1
+  [[ -z $errors ]] || printf '%s\n' "$errors" >&2
+  if ((rc == 255)) && registrar_transport_lost "$errors"; then rc=75; fi
+  return "$rc"
+}
+# Whether ssh's messages name a connection that could not be made or kept, and no
+# authentication or host key refusal: only that is a transient transport failure.
+registrar_transport_lost() {
+  case $1 in
+    *'Host key verification failed'* | *'IDENTIFICATION HAS CHANGED'* | *'host key'* | *'Permission denied'* | *'Too many authentication failures'*) return 1 ;;
+  esac
+  case $1 in
+    *'Connection timed out'* | *'timed out during banner exchange'* | *'No route to host'* | *'Network is unreachable'* | \
+      *'Connection refused'* | *'Connection reset by peer'* | *'kex_exchange_identification: Connection closed by remote host'*) return 0 ;;
+  esac
+  return 1
 }
 
 # Commands which mutate GitHub runner registrations are serialized with off.
@@ -386,15 +407,26 @@ cut_mismatch_report() {
   fi
 }
 # Registrations still on record are removed under the ceilings (the registrar
-# UID), bounded, before an attestation inspects them.
+# UID), bounded, before an attestation inspects them. Exit 75 only when dev-01's
+# PC registrar could not be reached: GitHub's state is then unknown, the record is
+# kept, and the same attestation may simply be retried.
 reconcile_registrations() {
   # Runs with the registration lock already held by the caller (attest-reserve).
-  local slot
+  local slot rc
   request_max_time=10
   for ((slot = 1; slot <= max_slots; slot++)); do
-    if ! forget "$slot" deferred || ! forget "$slot"; then
-      fail "slot $slot still has a runner registration that could not be removed; retry the attestation"
-    fi
+    rc=0
+    forget "$slot" deferred || rc=$?
+    ((rc != 0)) || forget "$slot" || rc=$?
+    case $rc in
+      0) ;;
+      2) fail "slot $slot: GitHub still shows its previous runner offline but assigned to a job; it is never removed while assigned; retry the attestation once GitHub has ended that job" ;;
+      3)
+        printf 'ci-burst: %s\n' "slot $slot: dev-01's PC registrar could not be reached, so the previous runner registration's GitHub state is unknown; its record is kept; retry the attestation once dev-01 is reachable" >&2
+        exit 75
+        ;;
+      *) fail "slot $slot still has a runner registration that could not be removed (cause above); retry the attestation" ;;
+    esac
   done
 }
 publish_hold() {
@@ -438,14 +470,27 @@ record_registration() {
   sync "$state"
 }
 
+# `registrar` exit statuses that mean no complete answer came back from dev-01 for
+# a reason other than a refusal: 124, the local bound; 75, a connection ssh could
+# not make or keep. A bare 255 (which also covers a host key or key refusal), the
+# forced command's refusals and the broker's HTTP errors are not among them.
+registrar_unreached() {
+  (($1 == 124 || $1 == 75))
+}
+
+# 0 and the entry (or "absent"); 3 when dev-01 could not be reached; 1 otherwise.
 find_registration() {
-  local name=$1 reply
+  local name=$1 reply rc=0
   [[ $name =~ ^wsl-merge-[1-4]-[a-f0-9-]{36}$ ]] || fail 'invalid stored registration name'
   # A lookup that did not complete (a timeout, even one after valid JSON began
   # to arrive, an HTTP error, a body that is not the complete reply) is a
   # FAILURE, never "absent": the caller keeps its record. The status is checked
   # here, because a call site under `||` or `!` turns errexit off.
-  reply=$(registrar find "$name") || return 1
+  reply=$(registrar find "$name") || rc=$?
+  if ((rc != 0)); then
+    registrar_unreached "$rc" && return 3
+    return 1
+  fi
   jq -cse --arg name "$name" '
       select(length == 1) | .[0]
       | select((.runners | type == "array") and .total_count == (.runners | length)
@@ -558,24 +603,37 @@ prepare_registration() {
   fi
 }
 
-# 2 means a positively identified offline, assigned runner, not an API failure.
+# 2 means a positively identified offline, assigned runner, not an API failure;
+# 3 that dev-01's PC registrar could not be reached. Every other refusal is 1.
 forget() {
-  local slot=$1 path=$state/registration-$1 status entry name id
+  local slot=$1 path=$state/registration-$1 status entry name id rc=0
   local -a registration
   [[ ${2:-} != deferred ]] || path+=-deferred
   [[ -e $path ]] || return 0
   mapfile -t registration <"$path" || return 1
   name=${registration[0]}
-  if ! entry=$(find_registration "$name"); then
+  entry=$(find_registration "$name") || rc=$?
+  if ((rc == 3)); then
+    printf 'ci-burst: slot %s: dev-01 PC registrar unreachable while reading the previous GitHub registration; record retained\n' "$slot" >&2
+    return 3
+  elif ((rc != 0)); then
     printf 'ci-burst: slot %s: could not read previous GitHub registration; record retained\n' "$slot" >&2
     return 1
   fi
   if [[ $entry != '"absent"' ]]; then
-    id=$(jq -er '.id | select(type == "number" and . > 0 and floor == .)' <<<"$entry") || return 1
-    [[ -z ${registration[1]:-} || ${registration[1]} == "$id" ]] || return 1
+    if ! id=$(jq -er '.id | select(type == "number" and . > 0 and floor == .)' <<<"$entry"); then
+      printf 'ci-burst: slot %s: previous GitHub registration has no valid runner ID; record retained\n' "$slot" >&2
+      return 1
+    fi
+    if [[ -n ${registration[1]:-} && ${registration[1]} != "$id" ]]; then
+      printf 'ci-burst: slot %s: GitHub lists runner %s under the recorded name, not the recorded runner %s; record retained\n' \
+        "$slot" "$id" "${registration[1]}" >&2
+      return 1
+    fi
     case $(jq -r 'select((.busy | type) == "boolean") | [.status,.busy] | join(":")' <<<"$entry") in
       offline:true)
         [[ ${registration[1]:-} == "$id" ]] && return 2
+        printf 'ci-burst: slot %s: previous GitHub registration is offline but assigned to a job, and its runner ID was never recorded; record retained\n' "$slot" >&2
         return 1
         ;;
       offline:false) ;;
@@ -584,13 +642,30 @@ forget() {
         return 1
         ;;
     esac
-    if ! status=$(registrar delete "$id"); then
+    rc=0
+    status=$(registrar delete "$id") || rc=$?
+    if ((rc != 0)); then
+      # Whether GitHub received the DELETE is unknown; the next lookup decides.
+      if registrar_unreached "$rc"; then
+        printf 'ci-burst: slot %s: dev-01 PC registrar unreachable during GitHub DELETE; record retained\n' "$slot" >&2
+        return 3
+      fi
       printf 'ci-burst: slot %s: GitHub DELETE transport failure; record retained\n' "$slot" >&2
       return 1
     fi
     case $status in
       204) ;;
-      404) [[ $(find_registration "$name") == '"absent"' ]] || return 1 ;;
+      404)
+        rc=0
+        entry=$(find_registration "$name") || rc=$?
+        if ((rc == 3)); then
+          printf 'ci-burst: slot %s: dev-01 PC registrar unreachable while confirming the removal; record retained\n' "$slot" >&2
+          return 3
+        elif ((rc != 0)) || [[ $entry != '"absent"' ]]; then
+          printf 'ci-burst: slot %s: GitHub DELETE returned 404 but the registration is not confirmed absent; record retained\n' "$slot" >&2
+          return 1
+        fi
+        ;;
       *)
         printf 'ci-burst: slot %s: GitHub DELETE returned HTTP %s; record retained\n' "$slot" "$status" >&2
         return 1
@@ -1062,6 +1137,23 @@ burst_status() {
     fi
   done
   printf 'WSL burst %s: %d active slots; operator hold=%s; configured slots=%d\n' "$status" "$active" "$held" "$configured"
+}
+
+# While the pool is not on: the runner registrations still on record locally, by
+# slot, without asking GitHub. Each is checked with dev-01 before an attestation
+# or a slot start goes on; what GitHub shows for it is not known here.
+registration_records() {
+  local slot path note
+  mountpoint --quiet "$state" || return 0
+  for ((slot = 1; slot <= max_slots; slot++)); do
+    for path in "$state/registration-$slot" "$state/registration-$slot-deferred"; do
+      [[ -e $path ]] || continue
+      note=
+      [[ $path != *-deferred ]] || note=' (last seen on GitHub offline but assigned to a job)'
+      printf 'Slot %d: a previous runner registration is on record%s; the next attestation or slot start checks it with dev-01 before going on.\n' \
+        "$slot" "$note"
+    done
+  done
 }
 
 # A single bounded inventory request, only when there are registrations to
@@ -1894,6 +1986,8 @@ case ${1:-} in
     plain_report "$line" "$result"
     if [[ $line =~ ^WSL\ burst\ on:.*configured\ slots=([1-4])$ ]]; then
       github_capacity "${BASH_REMATCH[1]}" >&2
+    else
+      registration_records >&2
     fi
     cut_mismatch_report "$line" >&2
     # The warm set (stderr, like the report): shown when a fetch left an entry

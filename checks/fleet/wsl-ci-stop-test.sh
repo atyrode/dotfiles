@@ -47,7 +47,7 @@ source "$hold_lib"
 sync() { :; }
 # The functions under test, taken from the controller itself.
 # shellcheck disable=SC1090
-source <(sed -n '/^registrar() {/,/^}/p;/^find_registration() {/,/^}/p;/^forget() {/,/^}/p;/^hold_lock() {/,/^}/p;/^hold_unlock() {/,/^}/p;/^publish_hold() {/,/^}/p;/^release_hold_if_unchanged() {/,/^}/p;/^egress_policy() {/,/^}/p;/^cut_seq() {/,/^}/p;/^epoch() {/,/^}/p;/^cut_pool() {/,/^}/p;/^lift_cut() {/,/^}/p;/^cut_locked() {/,/^}/p;/^cut_pool_if_owned() {/,/^}/p;/^attest_idle() {/,/^}/p;/^recut_if_idle() {/,/^}/p;/^cut_in_force() {/,/^}/p;/^cut_mismatch_report() {/,/^}/p;/^slot_lock() {/,/^}/p;/^reconcile_registrations() {/,/^}/p' "$control")
+source <(sed -n '/^registrar() {/,/^}/p;/^registrar_transport_lost() {/,/^}/p;/^registrar_unreached() {/,/^}/p;/^find_registration() {/,/^}/p;/^forget() {/,/^}/p;/^hold_lock() {/,/^}/p;/^hold_unlock() {/,/^}/p;/^publish_hold() {/,/^}/p;/^release_hold_if_unchanged() {/,/^}/p;/^egress_policy() {/,/^}/p;/^cut_seq() {/,/^}/p;/^epoch() {/,/^}/p;/^cut_pool() {/,/^}/p;/^lift_cut() {/,/^}/p;/^cut_locked() {/,/^}/p;/^cut_pool_if_owned() {/,/^}/p;/^attest_idle() {/,/^}/p;/^recut_if_idle() {/,/^}/p;/^cut_in_force() {/,/^}/p;/^cut_mismatch_report() {/,/^}/p;/^slot_lock() {/,/^}/p;/^reconcile_registrations() {/,/^}/p' "$control")
 # shellcheck disable=SC1090
 source <(sed -n '/^prepare_registration() {/,/^}/p;/^github_capacity() {/,/^}/p' "$control")
 declare -F cut_locked cut_pool_if_owned cut_in_force cut_mismatch_report cut_seq cut_pool lift_cut reconcile_registrations egress_policy registrar find_registration forget hold_lock hold_unlock publish_hold release_hold_if_unchanged >/dev/null ||
@@ -86,6 +86,9 @@ case $verb in
   *) echo "unexpected registrar verb $verb" >&2; exit 99 ;;
 esac
 case "$verb:$FAKE_MODE" in
+  # ssh's own failures (exit 255): a connection it could not keep, and a host key refusal.
+  *:unreachable) echo "Connection timed out during banner exchange" >&2; echo "Connection to fd00::1 port 22 timed out" >&2; exit 255 ;;
+  *:hostkey) echo "Host key verification failed." >&2; exit 255 ;;
   GET:timeout_after_json) echo '{"total_count":0,"runners":[]}'; exit 28 ;;
   GET:http500) exit 22 ;;
   GET:malformed) echo '{"message":"Not Found"}'; exit 0 ;;
@@ -355,6 +358,27 @@ record id
 (FAKE_MODE=dt reconcile_registrations) >/dev/null 2>&1 && die 'reconcile succeeded although the removal timed out'
 kept || die 'reconcile erased a record it could not remove'
 printf '%s\n' 'PASS: the attestation clears stale registrations under its own lock, or refuses with the record kept'
+
+# 6b. Why a registration could not be removed decides what the attestation says and whether it may be retried:
+# only an ssh connection that could not be made or kept is exit 75; a host key refusal, an assigned runner
+# and any other refusal are not.
+outcome() { # outcome MODE: reconcile's exit status and message with the fake GitHub
+  record id
+  result=0
+  (FAKE_MODE=$1 reconcile_registrations) >"$root/last" 2>&1 || result=$?
+  kept || die "reconcile erased a record on a $1 answer"
+}
+outcome unreachable
+[[ $result == 75 ]] || die "an unreachable registrar exited $result, not 75"
+grep -q 'Connection timed out during banner exchange' "$root/last" || die "ssh's own message was not passed on"
+grep -q 'unreachable while reading' "$root/last" || die 'the unreachable registrar was not named as the cause'
+outcome hostkey
+[[ $result == 1 ]] || die "a host key refusal exited $result, not 1"
+outcome busy
+{ [[ $result == 1 ]] && grep -q 'offline but assigned to a job' "$root/last"; } || die 'an assigned runner was not named as the cause'
+outcome denied
+{ [[ $result == 1 ]] && grep -q 'HTTP 403' "$root/last"; } || die 'a refused DELETE was not named as the cause'
+printf '%s\n' 'PASS: only a registrar connection that could not be made or kept is a retryable exit 75; host key refusals, assigned runners and refusals are not'
 
 # 7. attest-finish -> on -> the attestation's exit trap: the trap must not cut a pool that was started
 # meanwhile. Effective firewall state AND what status says are both checked.

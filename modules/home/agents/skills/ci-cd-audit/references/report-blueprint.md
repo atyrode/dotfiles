@@ -60,7 +60,7 @@ Build `index.html` with clean editorial craft rather than boilerplate admin chro
 - **Explicit epistemic and availability badges:** Visually distinguish `[MEASURED]` facts, `[PROJECTED MODEL]` simulations, and `[UNAVAILABLE]` evidence boundaries everywhere numbers appear. For any `unavailable` section, render an explicit callout stating the exact `boundary_reason` instead of empty charts or fabricated placeholders.
 - **Inline SVG visualizations (zero chart libraries):**
   - *CI Waterfall Gantt:* Run switcher across sampled runs, color-coded phases (queue, setup/cache, build, test, teardown), critical-path highlight, and hover/click step inspector (or explicit `unavailable` callout when CI run API telemetry was inaccessible).
-  - *Straggler Pareto Bars:* Tabbed datasets showing top-N slowest files/cases with summed-work `work_share_pct` (summing to `100%`), separate critical-path wall contribution, and CPU/RSS metadata.
+  - *Straggler Pareto Bars:* Tabbed datasets showing top-N slowest files/cases with summed-work `work_share_pct` computed over the full suite's `total_work_sec` (top-N shares therefore sum to `<=100%`, optionally accompanied by an explicit `Other / Remainder` bar rather than renormalizing top-N to `100%`), separate critical-path wall contribution, and CPU/RSS metadata.
   - *Fleet & Cache Capacity Bars:* Utilization plotted explicitly against platform/fleet capacity ceilings so saturation and eviction cliffs are visually obvious.
   - *Throughput & Operating-Model Grouped Charts:* Compare measured baseline against projected concurrency tiers.
 - **Interactive controls:**

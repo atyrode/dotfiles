@@ -97,11 +97,12 @@ repository:
    target repository files, query its git log, list its open issues, or inspect
    its CI runs. If the session was launched inside the target repository's
    working directory, the harness may already have auto-loaded repository
-   instructions (`AGENTS.md`/`CLAUDE.md`) into startup context; when that
-   applies, either start Phase 1 from a neutral working directory outside the
-   target repository or delegate Phase 1 research and rubric synthesis to clean
-   subagents running from a neutral directory with zero target-repo context
-   passed.
+   instructions (`AGENTS.md`/`CLAUDE.md`) into startup context — changing
+   directories later in the same session does not unload them. When that
+   applies, either launch a **fresh session** from a neutral working directory
+   outside the target repository or delegate Phase 1 research and rubric
+   synthesis to clean, non-inheriting subagents launched from a neutral
+   directory with zero target-repo context passed.
 
 ## Phase 1: Independent 4-wave SOTA research and rubric synthesis
 

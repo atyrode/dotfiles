@@ -143,6 +143,14 @@ sessions for coordination and hand implementation to new sessions or subagents.
 Harnesses load instructions once at startup, so a long-running session's
 instructions can fall behind the repository's current rules.
 
+## Shared machines
+
+On a shared machine, stop only a job you started, by its exact owned handle (in
+OMP, `proc://<id>/kill`), never by a pattern or process name: shared queues run
+near-identical commands from unrelated sessions. If a client exits or is
+interrupted, establish whether a remote job was already dispatched before
+retrying.
+
 ## OMP delegation
 
 This section's named-agent routing applies in OMP, whose `task` tool supports

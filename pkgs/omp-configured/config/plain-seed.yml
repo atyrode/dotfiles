@@ -88,15 +88,16 @@ task:
   # Keep all bundled agents spawnable by declaring an empty disabled list.
   disabledAgents: []
 
-# Workers (task) and review (slow) run on a different provider than the
-# primary agent. Planning runs Fable on API credits (models-seed.yml) first,
+# Review (slow) runs on a different provider than the primary agent. Workers
+# (task) run Sonnet 5.5 at High effort and reach Codex through their chain.
+# Planning runs Fable on API credits (models-seed.yml) first,
 # because those lapse monthly, and reaches the subscription through its chain.
 modelRoles:
   default: anthropic/claude-opus-5-5:medium
   advisor: openai-codex/gpt-6.1-terra:low
   smol: anthropic/claude-haiku-5-5:medium
   slow: openai-codex/gpt-6.3-astra:xhigh
-  task: openai-codex/gpt-6.2-sol:medium
+  task: anthropic/claude-sonnet-5-5:high
   plan: anthropic-api/claude-fable-5-2:xhigh
   tiny: anthropic/claude-haiku-5-5:low
   commit: anthropic/claude-haiku-5-5:low
@@ -129,7 +130,6 @@ retry:
       - openai-codex/gpt-6.2-sol:xhigh
     task:
       - openai-codex/gpt-6.1-terra:medium
-      - anthropic/claude-sonnet-5-5:medium
     smol:
       - openai-codex/gpt-6.1-terra:low
     advisor:

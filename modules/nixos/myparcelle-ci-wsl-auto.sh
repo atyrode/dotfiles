@@ -17,6 +17,11 @@ auto_logs=$store_dir/attest-logs
 # as they were without a second mechanism.
 apply_marker=$store_dir/apply-restore
 auto_waiting='attest: WAITING: no Windows session/WSL interop; will retry at next Windows logon'
+auto_registrar_waiting='attest: WAITING: dev-01 PC registrar unreachable'
+# Seconds before each retry of an attestation that could not reach dev-01's PC
+# registrar to check the previous runner registrations (attest exit 75): about
+# 45 minutes in all, then it fails as any attestation does.
+auto_registrar_backoff=(60 120 240 480 900 900)
 
 # Match the activation ID systemd passes to the unit and its descendants.
 # The ID is public via systemctl; the controller already requires root.
@@ -352,7 +357,7 @@ finish_auto_pass() {
 
 auto_attest() {
   local generation=$1 request=$2 record_id=$3 request_id=$4 log prior=off status=0 line old owned_hold='' operator_hold=''
-  local seq drain_failed=0 auto_scope_fd verdict
+  local seq drain_failed=0 auto_scope_fd verdict retry=0 delay held
   local -a logs
   install -d -m 0700 "$auto_logs"
   mapfile -t logs < <(find "$auto_logs" -maxdepth 1 -name '*.log' -printf '%f\n' | sort -r)
@@ -408,11 +413,39 @@ auto_attest() {
       printf '%s\n' 'FAIL: WSL CI attestation: drain before attestation; do not enable burst.' >>"$log"
     fi
   fi
-  if ((status == 0)); then
+  # Only a registrar that could not be reached (exit 75: a connection ssh could
+  # not make or keep, or the local bound) is retried, and only while this same
+  # apply is pending and the hold and the pool are as that attempt left them.
+  # Every attempt is a whole attestation, under the same hold rules.
+  while ((status == 0)); do
     WSL_CI_ATTEST_OWNED_HOLD=$owned_hold WSL_CI_ATTEST_GENERATION=$generation \
       WSL_CI_ATTEST_REQUEST=$request WSL_CI_ATTEST_RECORD=$record_id WSL_CI_ATTEST_RESTORE=$prior \
       "$WSL_CI_ATTEST" --auto 2>&1 | TZ=UTC awk '{ print strftime("%Y-%m-%dT%H:%M:%SZ"), $0; fflush() }' >>"$log" || status=$?
-  fi
+    ((status == 75 && retry < ${#auto_registrar_backoff[@]})) || break
+    delay=${auto_registrar_backoff[retry]}
+    retry=$((retry + 1))
+    auto_scope_lock
+    if ! auto_work_matches "$generation" "$request" "$record_id"; then
+      auto_scope_unlock
+      break
+    fi
+    held=$(hold_id "$hold")
+    record_result "$auto_registrar_waiting at $(utc_now); retry $retry of ${#auto_registrar_backoff[@]} in $((delay / 60)) min while this apply is pending; log: $log"
+    auto_scope_unlock
+    printf 'HOST: dev-01 PC registrar unreachable; retry %d of %d in %d s\n' "$retry" "${#auto_registrar_backoff[@]}" "$delay" >>"$log"
+    sleep "$delay"
+    auto_scope_lock
+    if ! auto_work_matches "$generation" "$request" "$record_id" || [[ $(hold_id "$hold") != "$held" ]] ||
+      [[ $(burst_status) != 'WSL burst off: 0 active slots'* ]]; then
+      auto_scope_unlock
+      # Its own phase: the last attempt's "registrar unreachable" is no longer why it stopped.
+      printf '%s\n' 'FAIL: WSL CI attestation: retry stopped: the apply, the operator hold or the pool changed while waiting for dev-01; do not enable burst.' >>"$log"
+      break
+    fi
+    record_result "attest: RUNNING since $(utc_now) for $generation (retry $retry after dev-01 PC registrar was unreachable); log: $log"
+    auto_scope_unlock
+    status=0
+  done
   if ((status == 0)) &&
     verdict=$(awk '/^[^ ]+ OK: [1-4] WSL slots? attested; burst remains OFF\.$/ {
       sub(/^[^ ]+ OK: /, "")

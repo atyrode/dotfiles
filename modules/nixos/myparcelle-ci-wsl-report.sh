@@ -137,10 +137,18 @@ write_notice() {
           printf 'WSL CI: the apply drain failed; jobs may still be running.\n'
           printf '  %s\n' "${line#attest: }"
           printf '  Run: ci-burst status. Retry apply to drain, or use ci-burst off to stop immediately and abandon any remaining jobs.\n'
+        elif [[ $line == 'attest: FAIL at '*'dev-01 PC registrar unreachable'* && $line != *'retry stopped'* ]]; then
+          printf 'WSL CI: the last attestation could not reach dev-01'\''s PC registrar to check previous runner registrations. The pool is OFF and HELD; no job runs on this PC.\n'
+          printf '  %s\n' "${line#attest: }"
+          printf '  Run: ci-burst status      Once dev-01 is reachable over the fleet overlay, run the attestation again.\n'
         elif [[ $line == 'attest: FAIL at '* ]]; then
           printf 'WSL CI: the attestation after your last apply FAILED. The pool is OFF and HELD; no job runs on this PC.\n'
           printf '  %s\n' "${line#attest: }"
           printf '  Run: ci-burst status      After fixing it: sudo ci-burst attest --release-hold\n'
+        elif [[ $line == 'attest: WAITING: dev-01 PC registrar unreachable'* ]]; then
+          printf 'WSL CI: the attestation after your last apply is waiting for dev-01'\''s PC registrar; the pool stays off until it passes.\n'
+          printf '  %s\n' "${line#attest: }"
+          printf '  It retries by itself, a bounded number of times, while that apply is pending. Run: ci-burst status\n'
         else
           printf 'WSL CI: waiting for a Windows session to attest the last apply; the pool stays off until it passes.\n'
           printf '  It retries by itself at your next Windows sign-in. Run: ci-burst status\n'
@@ -187,7 +195,16 @@ plain_report() {
           'attest: FAIL at '*': drain before attestation; jobs may still be running;'*)
             why='the last apply drain failed; retry apply to finish the update'
             ;;
+          'attest: FAIL at '*'retry stopped'*)
+            why='the attestation stopped retrying because the apply, the operator hold or the pool changed; the pool stays off until an attestation passes'
+            ;;
+          'attest: FAIL at '*'dev-01 PC registrar unreachable'*)
+            why='the last attestation could not reach dev-01'\''s PC registrar to check previous runner registrations; the pool stays off until an attestation passes'
+            ;;
           'attest: FAIL'*) why='the last attestation FAILED; the pool stays off until one passes (sudo ci-burst attest --release-hold)' ;;
+          'attest: WAITING: dev-01 PC registrar unreachable'*)
+            why='the attestation after your last apply could not reach dev-01'\''s PC registrar; it retries by itself, a bounded number of times, while that apply is pending'
+            ;;
           'attest: WAITING'*) why='the attestation is waiting for a Windows session; it retries at the next Windows sign-in' ;;
           *) why='an operator hold is set (ci-burst off --hold); sudo ci-burst release lifts it' ;;
         esac
@@ -206,11 +223,16 @@ plain_report() {
     restore_failure=${result#*; restoring the pool failed: }
     result=${result%%; restoring the pool failed: *}
   fi
-  if [[ $result =~ ^attest:\ (PASS|FAIL)\ at\ ([0-9T:Z-]+) ]]; then
+  # The stamp ends at its `Z`: a FAIL line goes on with `: PHASE`, which is no part of it.
+  if [[ $result =~ ^attest:\ (PASS|FAIL)\ at\ ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z) ]]; then
     last=${BASH_REMATCH[1]} stamp=${BASH_REMATCH[2]}
-    age=$(($(date +%s) - $(date -u -d "${stamp/T/ }" +%s 2>/dev/null || echo 0)))
     [[ $last == PASS ]] && last=PASSED || last=FAILED
-    printf 'Last attestation: %s %s ago (%s).\n' "$last" "$(human_age "$age")" "${result#attest: }" >&2
+    if stamp=$(date -u -d "${stamp/T/ }" +%s 2>/dev/null); then
+      age=$(($(date +%s) - stamp))
+      printf 'Last attestation: %s %s ago (%s).\n' "$last" "$(human_age "$age")" "${result#attest: }" >&2
+    else
+      printf 'Last attestation: %s (%s).\n' "$last" "${result#attest: }" >&2
+    fi
   elif [[ -n $result ]]; then
     printf 'Last attestation: %s.\n' "${result#attest: }" >&2
   else

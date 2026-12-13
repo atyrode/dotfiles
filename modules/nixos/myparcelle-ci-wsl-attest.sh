@@ -71,8 +71,14 @@ if [[ $auto == yes && ${WSL_CI_ATTEST_RESTORE:-off} == off && $initial_hold != a
   $initial_hold == "${WSL_CI_ATTEST_OWNED_HOLD:-}" ]]; then
   release_hold=yes
 fi
-phase='reserve local operator hold'
-reserved_hold=$("$burst" attest-reserve "$candidate" "$initial_hold")
+# attest-reserve also clears the previous runner registrations: its exit 75 says
+# dev-01's PC registrar could not be reached for that (its message says which slot).
+phase='reserve local operator hold and clear previous runner registrations'
+reserved_hold=$("$burst" attest-reserve "$candidate" "$initial_hold") || {
+  status=$?
+  ((status != 75)) || phase='clear previous runner registrations: dev-01 PC registrar unreachable'
+  exit "$status"
+}
 # Fetch before any listener starts, so a slow registry never eats into the
 # Windows canaries' lifetime. Cached by digest: usually no network at all.
 phase='fetch pinned images into the root-only archive'

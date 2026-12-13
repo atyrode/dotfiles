@@ -820,6 +820,7 @@ The outcome is the last line of the log and the second line of
 | `attest: PASS at <time> for <generation>; <N> WSL slots attested; restoring the pool failed: ...` | attested earlier, but the separate restore attempt failed; check the current status reason |
 | `attest: FAIL at <time>: <phase>: <reason>; log: <path>` | pool off and held; see below |
 | `attest: WAITING: no Windows session/WSL interop; will retry at next Windows logon` | no attestation ran and nothing changed |
+| `attest: WAITING: dev-01 PC registrar unreachable at <time>; retry <n> of 6 in <m> min while this apply is pending; log: <path>` | the attestation could not reach dev-01 to check earlier runner registrations; the pool stays off and held while it retries |
 | `attest: PASS at <time> for <generation> (local console); <N> WSL slots attested` | a manual `sudo ci-burst attest` passed |
 
 **Seeing how it is going.** One command, no sudo:
@@ -868,6 +869,20 @@ keeps the request. The [At-log-on task](system-boundary.md#windows-and-nixos-wsl
 next boot of the distribution. That task also keeps the distribution running
 while the attestation takes its few minutes; closing the last WSL terminal
 without it can stop the run, which then fails and leaves the pool held.
+
+Before it attests, the unit checks the runner registrations still on record with
+dev-01's PC registrar. If ssh cannot make or keep that connection (a timeout,
+a refused or reset connection, no route), the unit shows the `WAITING` line
+above and retries the whole attestation after 1, 2, 4, 8, 15 and 15 minutes.
+It retries only while the same apply is still pending, the hold is unchanged
+and the pool is still off. If none of those attempts passes, it records `FAIL`.
+A host key or key refusal, a runner GitHub still shows assigned to a job, or any
+other refusal fails at once. A manual `sudo ci-burst attest` never retries.
+"Unreachable" here also covers a registrar that did not answer within its
+10-second bound. Retrying keeps the pool off. If you release the hold while it
+waits, the retries stop and the failure puts a hold back, as any failed
+attestation does. A new apply made during a wait is picked up when the current
+wait ends, at most 15 minutes later.
 
 **Doing it by hand.** `sudo ci-burst attest` still works in the managed
 console and leaves burst off and the hold in place. Only if you authorize

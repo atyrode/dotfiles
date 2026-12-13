@@ -72,6 +72,15 @@ expect "$out" 'Pool: OFF and HELD'
 expect "$out" 'the last attestation FAILED'
 expect "$out" 'sudo ci-burst attest --release-hold'
 expect "$out" 'Last attestation: FAILED '
+# The stamp of a FAIL line is followed by `: PHASE`; its age is its own, never the epoch's.
+out=$(report 'WSL burst off: 0 active slots; operator hold=yes; configured slots=0' \
+  "attest: FAIL at $old: clear previous runner registrations: dev-01 PC registrar unreachable (exit 75) (local console)")
+expect "$out" 'Last attestation: FAILED 3 h'
+expect "$out" "could not reach dev-01's PC registrar"
+[[ $out != *days* ]] || die 'a FAIL stamp was read as the epoch'
+out=$(report 'WSL burst off: 0 active slots; operator hold=yes; configured slots=0' \
+  "attest: WAITING: dev-01 PC registrar unreachable at $now; retry 1 of 6 in 1 min while this apply is pending; log: /x.log")
+expect "$out" 'retries by itself, a bounded number of times, while that apply is pending'
 
 out=$(report 'WSL burst off: 0 active slots; operator hold=yes; configured slots=0' "attest: RUNNING since $now for /nix/store/x; log: /x.log")
 expect "$out" 'an attestation is running now'

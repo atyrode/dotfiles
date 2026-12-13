@@ -3,6 +3,7 @@
 import base64
 from datetime import datetime
 from email.utils import parsedate_to_datetime
+import http.client
 import json
 import os
 from pathlib import Path
@@ -349,7 +350,7 @@ def heartbeat(directory, beat, armed):
         try:
             beat(payload, record["stamp"])
             failed = None
-        except (OSError, KeyError, ValueError, TypeError, ImportError) as error:
+        except (OSError, KeyError, ValueError, TypeError, ImportError, http.client.HTTPException) as error:
             # The type and an HTTP status only, as for notices.
             code = getattr(error, "code", None)
             failed = f"{type(error).__name__}{f' {code}' if isinstance(code, int) else ''}"

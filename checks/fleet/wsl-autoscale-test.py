@@ -1391,6 +1391,19 @@ class HeartbeatTest(unittest.TestCase):
         self.assertEqual(self.tick(), 0)
         self.assertEqual(self.beats[-1][1], RESET)
 
+    def test_a_broken_answer_still_lets_the_notices_go(self):
+        import http.client
+
+        def cut(_payload, _stamp):
+            raise http.client.IncompleteRead(b"")
+        notices = []
+        self.status = subprocess.CompletedProcess(
+            "ssh", 0, stdout="WSL burst on: 3 active slots; operator hold=no; configured slots=3")
+        self.assertEqual(module["main"](send=lambda item, stamp: notices.append(item["cause"]) or (stamp + 1, "1"),
+                                        beat=cut), 0)
+        self.assertEqual(notices, ["console-start"])
+        self.assertEqual(self.stderr.getvalue(), "heartbeat: not sent (IncompleteRead)\n")
+
     def test_the_heartbeat_is_signed_with_the_event_key_for_its_own_route(self):
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
         from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat

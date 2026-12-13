@@ -105,6 +105,14 @@ the batch's MP4s under `share/<batch>/<NN-concept>/` and give one ready-to-copy
 Windows PowerShell command to download the whole batch in order, not one command
 per file (for example, `scp -r user@host:/path/to/share/batch "$HOME\Downloads"`).
 
+Ask as soon as a decision is identified, never at the end of the work: work it
+blocks waits for nobody but the operator. Continue with everything it doesn't
+block in the meantime. A subagent that hits a decision sends it to its
+orchestrator at once, and the orchestrator turns it into an ask immediately. A
+decision noted only in a report, a PR comment or a draft counts as not asked.
+Each question gives simple context, before/after images when the choice is
+visual, links, and a recommendation.
+
 ## Operator time
 
 Operator timezone: `Europe/Paris`. The fleet's Linux machines, including WSL,

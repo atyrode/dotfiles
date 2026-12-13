@@ -21,6 +21,7 @@ pkgs.runCommand "check-omp-agent-references"
     fi
     # Built-in Claude and Codex selectors, plus every custom provider the
     # models seed declares (Fable on API credits), as routing names them.
+    # Chain keys name models selected by hand, so they stay in the allowlist.
     custom=$(yq eval '.providers | keys | map(sub("\.", "\\.")) | join("|")' ${modelsSeed})
     expected=$(PATTERN="^(anthropic/claude-|openai-codex/''${custom:+|(''${custom})/})" yq eval '
       [.modelRoles[], (.retry.fallbackChains | keys | .[]), .retry.fallbackChains[][]]
@@ -31,6 +32,16 @@ pkgs.runCommand "check-omp-agent-references"
     if [ "$allowed" != "$expected" ]; then
       printf 'per-call model allowlist in %s must match Claude, Codex and models-seed routing selectors without effort suffixes\n' "$config" >&2
       printf 'expected:\n%s\n' "$expected" >&2
+      status=1
+    fi
+    # Automatic routes (role values and chain targets) never name Fable or a
+    # models-seed provider: those are chosen by hand or per call, never routed.
+    auto=$(PATTERN="claude-fable''${custom:+|^(''${custom})/}" yq eval '
+      [.modelRoles[], .retry.fallbackChains[][]]
+      | map(select(test(strenv(PATTERN)))) | .[]
+    ' "$config")
+    if [ -n "$auto" ]; then
+      printf 'automatic routing in %s selects Fable or an API-credit provider:\n%s\n' "$config" "$auto" >&2
       status=1
     fi
     while IFS= read -r role; do

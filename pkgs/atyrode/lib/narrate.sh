@@ -47,10 +47,46 @@ paint() {
 # the wall of white this palette exists to break.
 muted() { paint 90 "$*"; }
 
-# A detached apply has no operator, even if a wrapper supplies a terminal.
+# Whether an AI agent's tool shell launched this command. Such a shell often
+# has a pseudo-terminal, so a terminal on stdin proves nobody is reading what
+# the command prints. Prints why and returns 0 under an agent, returns 1
+# otherwise: an environment marker the agent harness exports, or an ancestor
+# process that is an agent. Pure bash, so a probe costs no forks.
+agent_context_reason() {
+  local marker pid comm stat
+  for marker in OMPCODE OMP_BASH_SESSION PI_TOOL_CALL_ID PI_SESSION_ID CLAUDECODE CLAUDE_CODE_ENTRYPOINT \
+    CODEX_SANDBOX CODEX_THREAD_ID GEMINI_CLI ANTIGRAVITY_AGENT AGENT; do
+    if [[ -n "${!marker:-}" ]]; then
+      printf '%s is set' "$marker"
+      return 0
+    fi
+  done
+  pid="$PPID"
+  while [[ "$pid" =~ ^[0-9]+$ && "$pid" -gt 1 ]]; do
+    comm=""
+    read -r comm 2>/dev/null <"/proc/$pid/comm" || true
+    case "$comm" in
+      omp | claude | codex | agy | gemini | aider)
+        printf 'agent process %s' "$comm"
+        return 0
+        ;;
+    esac
+    # comm may hold spaces and parentheses; the fields after the last ")" are
+    # state, then the parent's pid.
+    stat=""
+    read -r stat 2>/dev/null <"/proc/$pid/stat" || true
+    stat="${stat##*) }"
+    read -r _ pid _ <<<"$stat"
+  done
+  return 1
+}
+
+# A detached apply has no operator, even if a wrapper supplies a terminal, and
+# neither does a command an agent runs: nobody sees or answers its prompts.
 # Otherwise, terminal input is enough: either output can be redirected.
 interactive() {
   [[ ${apply_job_live:-true} == true ]] || return 1
+  ! agent_context_reason >/dev/null || return 1
   [[ -n "${_ATYRODE_TEST_TTY:-}" ]] && return 0
   [[ -t 0 ]]
 }

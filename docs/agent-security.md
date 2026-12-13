@@ -45,6 +45,23 @@ Accepting settings reconciliation in `atyrode apply` replaces the whole
 `bash.patterns` list; add durable changes in the declaration rather than
 expecting local list edits to survive apply.
 
+## Stop-by-name utilities
+
+On a shared machine, `pkill` and `killall` signal every process with a given
+name, including jobs owned by unrelated sessions. The same declared
+`bash.patterns` list denies them, also in `yolo` mode, whether bare, with
+arguments, by an absolute path, or in any shell segment of a larger command
+line. A rule matches from the first word of the command or segment, so text
+that only mentions the names, such as `echo pkill` or a search for them, still
+runs. Stop your own job by its exact handle (in OMP, `proc://<id>/kill`, which
+is not a `bash` command), never by name.
+
+Wrappers that hide the first word (`sudo`, `env`, `bash -c`, `xargs`), other
+kill-by-name tools and scripts are not covered: matching them would need
+unbounded globs that also match harmless text, and `eval` is outside
+`bash.patterns`. Plain `kill` stays available for a process you started. The
+written instruction remains the rule; the denial is a backstop.
+
 ## Limits
 
 OMP task isolation is a worktree/copy-and-patch boundary, not process, kernel,

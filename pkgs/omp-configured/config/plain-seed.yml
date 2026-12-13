@@ -60,6 +60,26 @@ bash:
     # Dropping or renaming [core] would also remove its hooksPath.
     - match: "*git *config*-section*core*"
       approval: deny
+    # Stop-by-name utilities signal every process with that name, including
+    # other sessions' jobs on a shared machine. A rule matches the whole
+    # command or one shell segment from its first word, so text that only
+    # mentions the name still runs. Stop your own job by its handle instead.
+    - match: "pkill"
+      approval: deny
+    - match: "pkill *"
+      approval: deny
+    - match: "killall"
+      approval: deny
+    - match: "killall *"
+      approval: deny
+    - match: "/*/pkill"
+      approval: deny
+    - match: "/*/pkill *"
+      approval: deny
+    - match: "/*/killall"
+      approval: deny
+    - match: "/*/killall *"
+      approval: deny
 secrets:
   enabled: "on"
 isolation:

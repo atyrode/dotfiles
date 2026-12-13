@@ -36,6 +36,9 @@ let
     "(pkill -0 -x fixture-absent)"
     "{ pkill -0 -x fixture-absent; }"
     "echo $(pkill -0 -x fixture-absent)"
+    # The path rules' `*` spans spaces, so a mention after an absolute-path
+    # command is refused too (documented in docs/agent-security.md).
+    "/usr/bin/echo /usr/bin/pkill"
     # Wrappers such as sudo, env or bash -c hide the utility from the first
     # word; the rules deliberately do not guess at them.
   ];

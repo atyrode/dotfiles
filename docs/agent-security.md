@@ -52,15 +52,20 @@ name, including jobs owned by unrelated sessions. The same declared
 `bash.patterns` list denies them, also in `yolo` mode, whether bare, with
 arguments, by an absolute path, or in any shell segment of a larger command
 line. A rule matches from the first word of the command or segment, so text
-that only mentions the names, such as `echo pkill` or a search for them, still
-runs. Stop your own job by its exact handle (in OMP, `proc://<id>/kill`, which
-is not a `bash` command), never by name.
+that only mentions the names, such as `echo pkill` or a search for them,
+usually still runs. The absolute-path rules are broader than that: `*` spans
+spaces, so a command that itself starts with an absolute path and merely
+names `/…/pkill` or `/…/killall` (for example `/usr/bin/echo /usr/bin/pkill`)
+is refused too. Stop your own job by its exact handle (in OMP,
+`proc://<id>/kill`, which is not a `bash` command), never by name or process
+ID.
 
 Wrappers that hide the first word (`sudo`, `env`, `bash -c`, `xargs`), other
 kill-by-name tools and scripts are not covered: matching them would need
 unbounded globs that also match harmless text, and `eval` is outside
-`bash.patterns`. Plain `kill` stays available for a process you started. The
-written instruction remains the rule; the denial is a backstop.
+`bash.patterns`. Plain `kill` is not matched by these rules, but that does not
+make a process ID a way to stop work. The written instruction remains the rule;
+the denial is a backstop.
 
 ## Limits
 

@@ -263,7 +263,10 @@ theme:
 colorBlindMode: true
 display:
   shimmer: classic
-  showTokenUsage: false
+  # OMP 19.6 replaced showTokenUsage/showTurnTime with display.usage.*, and its
+  # default now draws a usage line under every answer; keep them off.
+  usage:
+    enabled: false
   cacheMissMarker: true
 statusLine:
   sessionAccent: true

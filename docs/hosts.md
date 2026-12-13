@@ -878,6 +878,11 @@ It retries only while the same apply is still pending, the hold is unchanged
 and the pool is still off. If none of those attempts passes, it records `FAIL`.
 A host key or key refusal, a runner GitHub still shows assigned to a job, or any
 other refusal fails at once. A manual `sudo ci-burst attest` never retries.
+"Unreachable" here also covers a registrar that did not answer within its
+10-second bound. Retrying keeps the pool off. If you release the hold while it
+waits, the retries stop and the failure puts a hold back, as any failed
+attestation does. A new apply made during a wait is picked up when the current
+wait ends, at most 15 minutes later.
 
 **Doing it by hand.** `sudo ci-burst attest` still works in the managed
 console and leaves burst off and the hold in place. Only if you authorize

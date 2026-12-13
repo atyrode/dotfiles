@@ -438,7 +438,8 @@ auto_attest() {
     if ! auto_work_matches "$generation" "$request" "$record_id" || [[ $(hold_id "$hold") != "$held" ]] ||
       [[ $(burst_status) != 'WSL burst off: 0 active slots'* ]]; then
       auto_scope_unlock
-      printf '%s\n' 'FAIL: retry stopped: the apply, the operator hold or the pool changed while waiting for dev-01' >>"$log"
+      # Its own phase: the last attempt's "registrar unreachable" is no longer why it stopped.
+      printf '%s\n' 'FAIL: WSL CI attestation: retry stopped: the apply, the operator hold or the pool changed while waiting for dev-01; do not enable burst.' >>"$log"
       break
     fi
     record_result "attest: RUNNING since $(utc_now) for $generation (retry $retry after dev-01 PC registrar was unreachable); log: $log"

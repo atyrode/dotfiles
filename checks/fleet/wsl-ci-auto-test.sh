@@ -311,8 +311,9 @@ status=$(run registrar-down FAKE_ATTEST=unreachable)
 [[ $(notice) == *"could not reach dev-01's PC registrar"* ]] || die 'no notice after the registrar retries ran out'
 status=$(run registrar-hold-changed FAKE_ATTEST=unreachable FAKE_SLEEP_HOLD=yes)
 { [[ $status == 0 && $(attempts) == 1 && $(cat "$root/store/operator-hold") == console ]] &&
-  result | grep -q 'retry stopped: the apply, the operator hold or the pool changed'; } ||
-  die 'a retry went on after the operator changed the hold'
+  result | grep -q 'retry stopped: the apply, the operator hold or the pool changed' &&
+  [[ $(notice) != *"could not reach dev-01"* ]]; } ||
+  die 'a retry went on after the operator changed the hold, or its stop was reported as an unreachable registrar'
 echo 'PASS: an unreachable PC registrar is retried with bounded backoff, never past a changed hold, and fails closed'
 
 status=$(run handoff FAKE_MANAGER=outgoing FAKE_HOLD=yes FAKE_MARKER=prior=3,hold=taken,holdid=operator)

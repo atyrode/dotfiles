@@ -137,7 +137,7 @@ write_notice() {
           printf 'WSL CI: the apply drain failed; jobs may still be running.\n'
           printf '  %s\n' "${line#attest: }"
           printf '  Run: ci-burst status. Retry apply to drain, or use ci-burst off to stop immediately and abandon any remaining jobs.\n'
-        elif [[ $line == 'attest: FAIL at '*'dev-01 PC registrar unreachable'* ]]; then
+        elif [[ $line == 'attest: FAIL at '*'dev-01 PC registrar unreachable'* && $line != *'retry stopped'* ]]; then
           printf 'WSL CI: the last attestation could not reach dev-01'\''s PC registrar to check previous runner registrations. The pool is OFF and HELD; no job runs on this PC.\n'
           printf '  %s\n' "${line#attest: }"
           printf '  Run: ci-burst status      Once dev-01 is reachable over the fleet overlay, run the attestation again.\n'
@@ -194,6 +194,9 @@ plain_report() {
           'attest: RUNNING'*) why='an attestation is running now; it releases its hold by itself if it passes' ;;
           'attest: FAIL at '*': drain before attestation; jobs may still be running;'*)
             why='the last apply drain failed; retry apply to finish the update'
+            ;;
+          'attest: FAIL at '*'retry stopped'*)
+            why='the attestation stopped retrying because the apply, the operator hold or the pool changed; the pool stays off until an attestation passes'
             ;;
           'attest: FAIL at '*'dev-01 PC registrar unreachable'*)
             why='the last attestation could not reach dev-01'\''s PC registrar to check previous runner registrations; the pool stays off until an attestation passes'

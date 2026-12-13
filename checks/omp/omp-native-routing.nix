@@ -182,7 +182,7 @@ pkgs.runCommand "check-omp-native-routing"
         and .plan == "openai-codex/gpt-6.3-astra:xhigh"
         and .slow == "openai-codex/gpt-6.3-astra:xhigh"
         and all(.[]; test("fable|anthropic-api") | not)
-    ' >/dev/null || { echo 'seed modelRoles: plan and slow must be Astra xhigh, task Sonnet 5.5 High, default unchanged, and no role may select Fable or an API-credit provider' >&2; exit 1; }
+    ' >/dev/null || { echo 'seed modelRoles: plan and slow must be Astra xhigh, task Sonnet 5.5 High, default unchanged, and no configured role may name Fable or an API-credit provider' >&2; exit 1; }
     seed_get retry.fallbackChains | jq -e '
       .value as $chains
       | $chains.task == ["openai-codex/gpt-6.1-terra:medium"]
@@ -190,7 +190,7 @@ pkgs.runCommand "check-omp-native-routing"
         and $chains.plan == $chains.slow
         and ([$chains[][]] | all(test("fable|anthropic-api") | not))
         and ($chains["anthropic-api/claude-fable-5-2"] | length > 0)
-    ' >/dev/null || { echo 'seed fallbacks: task Terra only; plan Opus High then Sol like slow; no chain entry may name Fable or an API-credit provider; a hand-selected Fable keeps its subscription recovery chain' >&2; exit 1; }
+    ' >/dev/null || { echo 'seed fallbacks: task Terra only; plan Opus High then Sol like slow; no configured chain entry may name Fable or an API-credit provider; a hand-selected Fable keeps its subscription recovery chain' >&2; exit 1; }
     seed_get retry.usageReservePct | jq -e '.value == 5' >/dev/null \
       || { echo 'seed usage reserve must stay 5' >&2; exit 1; }
     seed_get retry.usageReservePolicy | jq -e '.value == "confirm"' >/dev/null \
@@ -201,7 +201,7 @@ pkgs.runCommand "check-omp-native-routing"
         and index("anthropic-api/claude-fable-5-2") != null
         and index("anthropic-api-2/claude-fable-5-2") != null
         and index("anthropic/claude-fable-5-2") != null
-    ' >/dev/null || { echo 'seed per-call allowlist lost Sonnet, Opus or a deliberately selectable Fable' >&2; exit 1; }
+    ' >/dev/null || { echo 'seed per-call allowlist lost Sonnet, Opus or a Fable entry (membership is not a grant)' >&2; exit 1; }
     seed_get task.agentModelOverrides | jq -e '.value == {} or .value == null' >/dev/null \
       || { echo 'seed must not declare per-agent model overrides' >&2; exit 1; }
 

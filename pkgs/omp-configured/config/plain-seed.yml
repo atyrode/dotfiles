@@ -70,10 +70,13 @@ task:
     merge: patch
   showResolvedModelBadge: true
   perCallModel: "on"
-  # Exact models routing names, plus the Fable providers kept for deliberate
-  # selection (models-seed.yml). No role or chain target names Fable: it is
-  # chosen by hand or per call, with the operator's prior approval where the
-  # route spends separate API credits. Checked by omp-agent-references.
+  # Exact models routing names, plus the Fable selectors kept in the allowlist
+  # (models-seed.yml). Membership alone grants nothing: a per-call model also
+  # needs an independent grant, such as an active matching parent model, and
+  # the plan role no longer supplies one for the API Fable selectors. Fable and
+  # any route that spends separate API credits need the operator's prior
+  # approval (agent policy, not a runtime guard). Checked by
+  # omp-agent-references.
   perCallModelAllow:
     - anthropic-api-2/claude-fable-5-2
     - anthropic-api/claude-fable-5-2
@@ -92,8 +95,11 @@ task:
 
 # Review (slow) and planning (plan) run Astra at xhigh, a different provider
 # than the primary agent. Workers (task) run Sonnet 5.5 at High effort and
-# reach Codex through their chain. Every automatic route stays on the
-# subscriptions; none selects Fable or an API-credit provider.
+# reach Codex through their chain. The configured role values and fallback
+# targets name subscription models only, never Fable or an API-credit
+# provider. That is configuration, not a runtime exclusion: if resolution
+# fails, OMP can use whatever model is available, and /plan keeps the current
+# model when Astra is unavailable.
 modelRoles:
   default: anthropic/claude-opus-5-5:medium
   advisor: openai-codex/gpt-6.1-terra:low
@@ -152,11 +158,11 @@ retry:
       - openai-codex/gpt-6.2-sol:low
     # Model-selector keys: apply wherever the model is active (a session
     # switched to it by hand) and win over the role chain. They are recovery
-    # for a deliberate Fable selection, not routes to Fable: every entry is a
-    # subscription model outside Fable, so no walk from an API key or the
-    # subscription ever reaches Fable or an API-credit provider, and a key out
-    # of credit fails at once and the chain moves on. Bare entries inherit the
-    # failing model's thinking level.
+    # for a deliberate Fable selection, not routes to Fable: every configured
+    # entry is a subscription model outside Fable, so no chain walk returns to
+    # Fable or an API-credit provider, and a key out of credit fails at once
+    # and the chain moves on. Bare entries inherit the failing model's
+    # thinking level.
     anthropic-api/claude-fable-5-2:
       - openai-codex/gpt-6.3-astra
       - anthropic/claude-opus-5-5

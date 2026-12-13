@@ -34,14 +34,14 @@ pkgs.runCommand "check-omp-agent-references"
       printf 'expected:\n%s\n' "$expected" >&2
       status=1
     fi
-    # Automatic routes (role values and chain targets) never name Fable or a
-    # models-seed provider: those are chosen by hand or per call, never routed.
+    # Configured routes (role values and chain targets) never name Fable or a
+    # models-seed provider. This checks configuration, not runtime resolution.
     auto=$(PATTERN="claude-fable''${custom:+|^(''${custom})/}" yq eval '
       [.modelRoles[], .retry.fallbackChains[][]]
       | map(select(test(strenv(PATTERN)))) | .[]
     ' "$config")
     if [ -n "$auto" ]; then
-      printf 'automatic routing in %s selects Fable or an API-credit provider:\n%s\n' "$config" "$auto" >&2
+      printf 'configured routing in %s names Fable or an API-credit provider:\n%s\n' "$config" "$auto" >&2
       status=1
     fi
     while IFS= read -r role; do

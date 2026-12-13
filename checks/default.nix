@@ -521,6 +521,7 @@ let
     development-image-publish = import ./lints/development-image-publish.nix { inherit pkgs; };
     macos-bash = import ./lints/macos-bash.nix { inherit pkgs; };
     update-check = import ./lints/update-check.nix { inherit pkgs; };
+    ask-images-check = import ./lints/ask-images-check.nix { inherit pkgs; };
     production-facts = import ./lints/production-facts.nix { inherit pkgs; };
     secret-shapes = import ./lints/secret-shapes.nix { inherit lib pkgs; };
     git-hooks = import ./lints/git-hooks.nix { inherit lib pkgs; };

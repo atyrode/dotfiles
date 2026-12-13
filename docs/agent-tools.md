@@ -302,10 +302,12 @@ OMP checks the loaded prompt before the first model request of each run,
 including on typed or bare continuation of a saved session. A code-only
 change or a launch checkout behind main does not invalidate matching rules.
 The timer reports checkout lag separately; use a fresh isolated checkout for
-work. When OMP can establish that the observed rules supersede the loaded
-ones, it supplies the verified `AGENTS.md` with its revision, observation
-time and the loaded prompt's blob fingerprint. The replacement governs the
-run without an operator notice. Nothing is saved to conversation history.
+work. Matching rules cause no prompt. Only a previously verified document or
+one matching a proven ancestor can be replaced; an unrecognized local edit
+requires manual verification. A replacement supplies the verified `AGENTS.md`
+with its revision, observation time and the loaded prompt's blob fingerprint.
+The replacement governs the run without an operator notice. Nothing is saved
+to conversation history.
 
 Missing, invalid, overdue or unmatched observations, uncertain ordering of
 different rules, and ambiguous prompt boundaries require manual verification

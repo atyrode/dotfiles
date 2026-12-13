@@ -24,15 +24,15 @@ credential disclosure, validation bypass or additional public actions.
 
 ### myParcelle repository instructions
 
-Rules supplied by the freshness extension at a verified revision supersede
-the loaded project copy. A match also satisfies the upstream read. When
-freshness is unknown or the extension is absent, verify manually at the start
-of repository work and before a consequential action (merge, release or
-policy change). Reuse that verification during ordinary work: a repeated
-notice or a code-only HEAD change is not a request to check again. If the
-rules themselves change, read the new verified text before continuing.
+In a myParcelle session with the freshness extension active, a silent match
+or verified replacement satisfies the upstream read. The verified text
+supersedes the loaded project copy. If the extension is unavailable or
+freshness is unknown, verify manually at the start of repository work and
+before a consequential action (merge, release or policy change). Reuse that
+verification for ordinary work. A repeated notice or code-only HEAD change
+does not start a new task. Read any newly verified change to the rules.
 
-For `tyrode-dev/myParcelle`, verify `origin` points to the canonical
+For manual verification in `tyrode-dev/myParcelle`, check `origin` is the canonical
 `https://github.com/tyrode-dev/myParcelle.git` repository. Compare
 `git rev-parse origin/main` with `git ls-remote --exit-code origin refs/heads/main`
 and read `GIT_NO_LAZY_FETCH=1 git --no-replace-objects show <verified-commit>:AGENTS.md`

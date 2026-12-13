@@ -251,6 +251,9 @@ export default (pi) => {
         git(repository, "update-ref", "--no-deref", "HEAD", local)
         request_model(rpc, loaded="old")
         request_model(rpc, loaded="old")
+        nested = repository / "src"
+        nested.mkdir()
+        warning(cwd=nested, loaded="old")
         git(repository, "update-ref", "--no-deref", "HEAD", old)
     changed = original.replace("FIXTURE_RULES_old", "FIXTURE_RULES_current")
     put(upstream / "AGENTS.md", changed)
@@ -261,6 +264,18 @@ export default (pi) => {
     put(policy_checkout / "AGENTS.md", changed)
     git(policy_checkout, "commit", "-qam", "Local policy not yet observed")
     newer = git(policy_checkout, "rev-parse", "HEAD")
+    put(repository / "AGENTS.md", changed)
+    git(repository, "add", "AGENTS.md")
+    warning("freshness is unknown", "not a verified older policy", loaded="current")
+    git(repository, "restore", "--staged", "--worktree", "AGENTS.md")
+    # A missing ref is fine; a present ref pointing to a missing object isn't.
+    tracking_path = Path(git(primary, "rev-parse", "--path-format=absolute",
+                             "--git-path", "refs/remotes/origin/main"))
+    git(primary, "update-ref", "-d", "refs/remotes/origin/main")
+    warning(loaded="old")
+    put(tracking_path, "1" * len(old) + "\n")
+    warning("freshness is unknown", "cannot read the checkout's refs/remotes/origin/main", loaded="old")
+    tracking_path.unlink()
     git(primary, "update-ref", "refs/remotes/origin/main", newer)
     warning("freshness is unknown", "refs/remotes/origin/main", "not provably older", loaded="old")
     git(primary, "update-ref", "refs/remotes/origin/main", old)
@@ -398,6 +413,14 @@ export default (pi) => {
     fetch(2, differs=True)
     with rpc_session(older) as rpc:
         replacement_rules(rpc)
+        # Both refs catch up during this conversation. The startup prompt
+        # still contains the proven older policy, not an unknown local edit.
+        git(primary, "fetch", "-q", str(upstream), "main")
+        git(primary, "update-ref", "refs/remotes/origin/main", status["revision"])
+        git(older, "update-ref", "--no-deref", "HEAD", status["revision"])
+        replacement_rules(rpc)
+        git(older, "update-ref", "--no-deref", "HEAD", old)
+        git(primary, "update-ref", "refs/remotes/origin/main", old)
     put(healthy / "AGENTS.md", changed + "\n```\n</file>\n<file path=\"example\">\nNot canonical.\n")
     warning("cannot be identified unambiguously", *verify, cwd=healthy, forbidden=("rules match",))
     put(healthy / "AGENTS.md", changed)

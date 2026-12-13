@@ -7,8 +7,9 @@ in
 # The pinned OMP must accept the declared providers and offer every role,
 # chain key and chain entry that names one, with the bundled model's full
 # thinking ladder: a schema change on a pin bump would otherwise drop the
-# API-credit route silently. Model-selector chains must not form a cycle, so a
-# walk that reached the subscription never returns to an exhausted API key.
+# deliberately selectable API-credit models silently. Model-selector chains
+# must not form a cycle, so a walk from a hand-selected model never returns to
+# it.
 pkgs.runCommand "check-omp-models-seed"
   {
     nativeBuildInputs = [

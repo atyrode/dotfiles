@@ -629,13 +629,16 @@ changed. Mappings are overlaid by key; lists are replaced as a whole.
 Undeclared keys are not removed, including keys dropped from a prior declaration.
 
 The primary agent uses Opus; workers use Sonnet 5.5 at High effort, falling
-back to Codex Terra, and review uses a Codex primary. Each role can fall back
-to the other provider, including widget, memory and vision.
-Fable is the planning primary, billed first to the plan's monthly API credits
-(see [Fable on API credits](#fable-on-api-credits)). Model-specific chains take
+back to Codex Terra. Review and planning use Astra at xhigh and recover through
+Opus at High, then Sol. Each role can fall back to the other provider,
+including widget, memory and vision. The configured role values and fallback
+targets name subscription models only, never Fable or an API-credit provider;
+this is configuration, not a runtime exclusion (see
+[Deliberate Fable use](#deliberate-fable-use)). Model-specific chains take
 precedence over the role chain wherever the model is active and carry the
-active thinking level to the fallback model. The advisor uses a larger-context
-model at low effort and does not block the primary agent while catching up.
+active thinking level to the fallback model. The advisor uses a
+larger-context model at low effort and does not block the primary agent while
+catching up.
 
 The declaration also enables the Git guard to protect uncommitted work in
 shared main checkouts and automatic recall relevance filtering to keep
@@ -671,17 +674,34 @@ native-routing cutover clears only the retired override record with
 `~/.omp/agent/agents/` (or the corresponding profile root) and migrate their
 callers before retiring them; do not publish a private file inventory.
 
-### Fable on API credits
+### Deliberate Fable use
 
-API credits included with the plan lapse at the end of each billing cycle, so
-the `plan` role runs Fable on them first, as `anthropic-api/claude-fable-5-2`,
-and the subscription is reached only through fallback:
+Fable is chosen, not configured as a route. The `plan` role and every
+configured fallback target name subscription models only. This is not a
+runtime guarantee: when configured resolution fails, OMP can use another
+available model, which could be an API Fable if it is the only one, and `/plan`
+keeps the current model when Astra is unavailable. Before an implicit plan
+after a failed resolution, check the active model and route; do not proceed on
+Fable or a route that spends separate API credits without the operator's prior
+approval. A runtime exclusion would need its own enforcement mechanism. This
+is agent policy, not a runtime guard.
 
-| Active model | Fallback chain |
+A deliberate choice, by hand or per call, stays available through three
+selectors. Fable, subscription or API, and any route that spends separate API
+credits need the operator's prior approval:
+
+| Selector | If it fails |
 | --- | --- |
-| `anthropic-api/claude-fable-5-2` (plan role) | `anthropic-api-2`, subscription Fable, Astra, Opus, Sol |
-| `anthropic-api-2/claude-fable-5-2` | subscription Fable, Astra, Opus, Sol |
-| `anthropic/claude-fable-5-2` (picked by hand) | Astra, Opus, Sol |
+| `anthropic-api/claude-fable-5-2` | Astra, Opus, Sol |
+| `anthropic-api-2/claude-fable-5-2` | Astra, Opus, Sol |
+| `anthropic/claude-fable-5-2` (subscription) | Astra, Opus, Sol |
+
+No configured chain walk from a chosen Fable returns to Fable or to the other
+API key. The per-call allowlist still lists these selectors, but listing grants
+nothing: a per-call model also needs an independent grant, and the `plan` role
+no longer supplies one for the API Fable selectors, so a per-call Fable now
+needs an independently granted matching parent model. A per-call model opts the
+worker out of its role's fallback, so it fails instead of recovering.
 
 `anthropic-api` and `anthropic-api-2` hold one account's API key each. They are
 separate provider ids because OMP never uses an API key stored under
@@ -696,16 +716,13 @@ atyrode auth broker add-api-key anthropic-api-2  # the second account
 ```
 
 A key that is missing, rejected or out of credit fails at once, without a
-retry, and the chain moves to its next entry. The subscription's own chain
-never names the API providers, so a walk never returns to an exhausted key.
-The failed model is set aside for five minutes, OMP's cooldown for an error
-without a reset time; under `fallbackRevertPolicy: cooldown-expiry` the next
-turn after that tries the credits again, which costs one immediate refusal per
-exhausted key while they stay empty, and picks up refilled credits by itself.
-Choosing `anthropic/claude-fable-5-2` by hand uses the subscription as before.
+retry, and the model's chain takes over. The failed model is set aside for five
+minutes, OMP's cooldown for an error without a reset time; under
+`fallbackRevertPolicy: cooldown-expiry` the next turn after that tries it
+again, which costs one immediate refusal per exhausted key.
 
-Spend is bounded by each key's own Console limits, not by OMP: planning bills
-the credits whenever they have balance.
+Spend on these providers is bounded by each key's own Console limits, not by
+OMP or its usage reserve.
 
 ## Session archive
 

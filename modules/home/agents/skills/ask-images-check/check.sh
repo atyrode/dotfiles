@@ -2,7 +2,7 @@
 # Gate for images put in an operator question (Tern renders them): prints one
 # line per image and exits 1 if the form would lose any of them or one is not
 # worth sending.
-#   - a side over 4096 px, or a batch over 6 MB: Tern drops the image silently
+#   - a side over 4096 px, or a batch over 6,000,000 bytes: Tern drops images silently
 #   - a file that is not a readable jpg, png, webp or gif, or does not exist
 #   - a near-uniform image: its bytes per pixel are far below a real capture,
 #     so it is blank, failed or almost all empty margin
@@ -12,7 +12,7 @@
 set -euo pipefail
 
 max_side=4096
-max_total=$((6 * 1024 * 1024))
+max_total=6000000
 # Compressed bytes per pixel (in thousandths) below which an image is blank or
 # nearly all empty margin. A uniform 1440x900 PNG or JPEG is a few KB (about
 # 3 thousandths); a 1440x900 capture with one small widget in a white page is
@@ -76,7 +76,7 @@ for f in "$@"; do
   fi
 done
 if [ "$total" -gt "$max_total" ]; then
-  echo "BATCH $((total / 1024)) KB > 6144 KB: save big PNGs as JPEG, or split across asks"
+  echo "BATCH $total bytes > $max_total: save big PNGs as JPEG, or split across asks"
   bad=1
 fi
 exit "$bad"

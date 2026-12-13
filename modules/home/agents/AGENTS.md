@@ -100,7 +100,7 @@ plain-text ones), because the question tool may omit columns.
 Every image in a question passes `bash ~/.agents/skills/ask-images-check/check.sh
 <image>...` right before the ask, and the ask is sent only if it exits 0. Tern
 drops an image with a side over 4096 px without a word, and drops images from a
-form over about 6 MB, so never trust a producing agent's reported size. Quality
+form over 6,000,000 bytes, so never trust a producing agent's reported size. Quality
 rules for what you send:
 
 - Show every concept and variant produced, not just the recommendation.
@@ -111,7 +111,7 @@ rules for what you send:
 - Legible at native resolution, each side at most 4096 px. Never downscale to
   fit: split instead. Group a long page into a few meaningful crops, not one
   full-page strip.
-- Keep the form under about 6 MB: save large PNG boards as JPEG, and inline
+- Keep the form under 6,000,000 bytes: save large PNG boards as JPEG, and inline
   only small GIFs.
 - For motion, stage the batch's MP4s under `share/<batch>/<NN-concept>/`, give
   the gallery path if there is one, and one ready-to-copy Windows PowerShell

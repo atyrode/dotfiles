@@ -150,7 +150,7 @@ it; another harness delegates with its own supported mechanism and does not
 assume these agent names or routes.
 
 Choose the bundled agent by the job and the tools it needs first: `scout` for
-read-only reconnaissance, `sonic` for quick bounded work, `reviewer` and
+read-only reconnaissance, `sonic` for mechanical collection or edits, `reviewer` and
 `security-reviewer` for review, `task` for general implementation. Let it
 inherit its native role model and effort; they are the operator's declared
 routing. Pass an exact per-call model or effort only as a justified exception,
@@ -158,8 +158,8 @@ for example when the inherited route cannot hold the task's context or tools,
 or the cost of a miss or retry clearly outweighs the premium, and state the
 reason in the batch rationale. An exact per-call model loses the role's
 automatic fallback: it fails instead of moving to another model when
-unavailable or limited, and it must be approved by the operator's routing (an
-entry in an allowlist alone grants nothing). Explicit operator choices,
+unavailable or limited, and it must be a model the operator's routing already
+grants (an allowlist entry alone grants nothing). Explicit operator choices,
 existing overrides and settings are never replaced or worked around.
 
 Before a substantial batch, check capacity for every route it may use:

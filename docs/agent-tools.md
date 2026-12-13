@@ -507,17 +507,19 @@ An existing explicit writable override can still take precedence; source
 publication and apply do not remove it. See [Declared plain-OMP settings](#declared-plain-omp-settings).
 
 Role-keyed fallback chains follow native shared-role identity rather than an
-agent-name alias policy. Usage-aware fallback retains the 5% reserve and asks
-before spending it once every account of a provider is inside that margin; it
-does not grant access to a new account or spend
-either reset-credit window. A fallback entry is not evidence that a provider
-is currently served or above reserve.
+agent-name alias policy. Usage-aware fallback keeps a 5% reserve as a preference
+for when to switch models: the declared policy confirms before spending it, but
+with no matching alternative or no interactive confirmer the outcome can
+differ. It does not grant access to a new account or spend either reset-credit
+window. A fallback entry is not evidence that a provider is currently served or
+above reserve.
 
 The personal policy's **OMP delegation** section builds on this identity. The
 delegating agent picks the bundled agent by job and tools and lets it inherit
 the native role model and effort; an exact per-call model or effort is a
-justified exception. A per-call model needs `task.perCallModel` and the
-operator's approval: a listed allowlist entry alone grants nothing. It never
+justified exception. A per-call model needs `task.perCallModel` and a
+configured grant from the operator's routing, not interactive approval: a listed
+allowlist entry alone grants nothing. It never
 replaces an operator override, and it opts the worker out of the role's retry
 fallback, so it fails rather than moving to another model. The policy does not
 rely on a machine's live reserve setting and never changes it: the reserve is a

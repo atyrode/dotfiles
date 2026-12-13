@@ -80,6 +80,19 @@ prompt defaults to no. Unattended runs, `--json`, `--preview-json`, `--plan`,
 `--dry-run`, `--expected-disruption` and `--scope` never prompt: they refuse as
 before, and a refusal ends with the exact commands to run.
 
+A command an agent runs is never at a terminal, although its shell often has a
+pseudo-terminal: nobody sees or answers what it prints. An agent context is an
+agent environment marker (`OMPCODE`, `OMP_BASH_SESSION`, `PI_TOOL_CALL_ID`,
+`PI_SESSION_ID`, `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `CODEX_SANDBOX`,
+`CODEX_THREAD_ID`, `GEMINI_CLI`, `ANTIGRAVITY_AGENT`, `AGENT`) or an `omp`,
+`claude`, `codex`, `agy`, `gemini` or `aider` process among the ancestors, and
+every prompt below is decided as if there were no terminal: the settings
+question, the offers to stop protected services, accept an SSH removal, reboot
+and run provisioning, and the handoff of a terminal to the apply job, which
+runs detached with its output captured. `fleet register-secrets` shares the
+detection and refuses outright. In an agent context a mutating apply must also
+choose its settings behavior; see [After activation](#after-activation).
+
 - **Protected services.** When the report is blocked only because protected
   units would be stopped, restarted or reloaded (nothing unknown, no scope
   violation, no SSH removal, no unit that cannot be stopped without cutting
@@ -237,6 +250,8 @@ than copied, so status does not promise a transcript it never captured.
 Without an interactive terminal, apply skips optional provisioning questions
 and prints the commands to run later. Use `ssh -T` for unattended applies;
 forcing a pseudo-terminal with `ssh -t` enables the interactive path.
+A command an agent runs is always treated as having no terminal, whatever its
+shell provides.
 
 `atyrode apply-status [JOB] [--json]` reports the current step, whether it is
 waiting for input, the originating terminal, and whether activation completed.
@@ -266,7 +281,15 @@ report a reorder. The Tern plugin entry is one row. On a terminal, apply
 asks once before writing these changes: press Enter or `y` to accept, or `n`
 to leave them alone. Skipping is not an error and creates no saved exception:
 the changes will appear on the next apply. Without a terminal, apply writes
-the declared values and lists what it overwrote.
+the declared values and lists what it overwrote. An unattended run that no agent
+started, such as a timer or CI, keeps that default.
+
+An agent never counts as a terminal, and overwriting live settings unasked is
+not a default it may take silently. An apply from an agent context that would
+activate (not `--plan`, `--dry-run` or `--preview-json`) and has no explicit
+`--settings declared|keep` refuses with a usage error during validation, before
+anything is built, naming `--preview-json` to read `settingsChanges` and
+`--settings declared|keep` to choose.
 
 - `--settings declared` writes the declared values without asking, even at a
   terminal.

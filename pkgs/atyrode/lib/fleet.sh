@@ -329,24 +329,11 @@ cmd_fleet() {
 # Agents author and test this; they never run it. It decrypts every enrollment
 # secret and writes the server's list with an administrator token.
 fleet_require_operator_terminal() { # verb
-  local marker pid comm
+  local reason
   [[ -t 0 && -t 1 ]] ||
     die "$EX_USAGE" "$1 runs only in the operator's own terminal (stdin and stdout must be a terminal)"
-  for marker in OMPCODE OMP_BASH_SESSION PI_TOOL_CALL_ID PI_SESSION_ID CLAUDECODE CLAUDE_CODE_ENTRYPOINT \
-    CODEX_SANDBOX CODEX_THREAD_ID GEMINI_CLI ANTIGRAVITY_AGENT AGENT; do
-    [[ -z "${!marker:-}" ]] ||
-      die "$EX_USAGE" "$1 refuses to run from an agent ($marker is set); the operator runs it"
-  done
-  pid="$PPID"
-  while [[ "$pid" =~ ^[0-9]+$ && "$pid" -gt 1 ]]; do
-    comm="$(cat "/proc/$pid/comm" 2>/dev/null)" || comm=""
-    case "$comm" in
-      omp | claude | codex | agy | gemini | aider)
-        die "$EX_USAGE" "$1 refuses to run under an agent process ($comm); the operator runs it"
-        ;;
-    esac
-    pid="$(awk '{print $4}' "/proc/$pid/stat" 2>/dev/null)" || pid=0
-  done
+  ! reason="$(agent_context_reason)" ||
+    die "$EX_USAGE" "$1 refuses to run from an agent ($reason); the operator runs it"
 }
 
 fleet_register_secrets() {

@@ -348,7 +348,22 @@ wsl_ci_apply() { # apply arguments
   return "$status"
 }
 
+# An agent's shell cannot answer the settings question, and the answer without
+# one is to overwrite live settings with declared values. So a mutating apply
+# from an agent states its choice before anything is built. Previews and plans
+# write nothing and need no choice; unattended runs that no agent started
+# (timers, CI) keep the no-terminal default.
+apply_require_settings_choice() { # apply arguments
+  local reason argument
+  reason="$(agent_context_reason)" || return 0
+  for argument in "$@"; do
+    case "$argument" in --plan | --dry-run | --preview-json | --settings | -h | --help) return 0 ;; esac
+  done
+  die "$EX_USAGE" "apply from an agent ($reason) would overwrite differing live OMP and Tern settings with declared values without asking; nothing was applied"$'\n'"run atyrode apply --preview-json and read settingsChanges, then repeat the same apply with --settings keep (leave live settings unchanged) or --settings declared (overwrite them)"
+}
+
 apply_config() {
+  apply_require_settings_choice "$@"
   if wsl_ci_apply_wanted "$@"; then
     wsl_ci_apply "$@"
   else

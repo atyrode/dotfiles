@@ -172,7 +172,11 @@ exact SSH-only blocked preview's sshRemovalFingerprint. At a terminal, apply
 instead offers to stop the protected services a blocked report names (and
 starts them again afterwards), to accept an
 SSH access removal, and, after a kernel change on NixOS, to reboot; unattended
-runs only refuse, naming the commands. --candidate activates a
+runs only refuse, naming the commands. A command an agent runs (an agent
+environment marker, or an agent process among its ancestors) is never at a
+terminal, even in a shell that has a pseudo-terminal: it is unattended for
+every question, including handing the terminal to the apply job.
+--candidate activates a
 closure already built and copied here (the fleet's path) after the same
 reading. apply validates everything before building. Mutating Linux Home
 Manager applies run as manager-owned jobs rather than as children of the
@@ -189,9 +193,12 @@ once before writing them (Enter or y to accept, n to leave them unchanged).
 Without a terminal, apply overwrites differing live OMP and Tern settings
 with declared values and lists what changed; --settings declared does this
 without asking even on a terminal, and --settings keep leaves all settings
-unchanged and lists the differences. If --preview-json shows non-empty
-settingsChanges unrelated to your work, pass --settings keep and report the
-differences to the operator.
+unchanged and lists the differences. An apply that an agent runs and that
+would activate must say which: without --settings declared or keep it refuses
+before building anything. Run apply --preview-json, read settingsChanges, then
+repeat the apply with --settings keep unless the operator wants the declared
+values; report unrelated differences to the operator. --plan, --dry-run and
+--preview-json write nothing and need no choice.
 On a terminal apply offers to run the provisioning command for each surface
 it finds unconfigured instead of only naming it.
 fleet deploys a machine of this clan that the operator is not sitting at:

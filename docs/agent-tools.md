@@ -507,8 +507,9 @@ An existing explicit writable override can still take precedence; source
 publication and apply do not remove it. See [Declared plain-OMP settings](#declared-plain-omp-settings).
 
 Role-keyed fallback chains follow native shared-role identity rather than an
-agent-name alias policy. Usage-aware fallback retains the 5% reserve and can
-switch without a prompt; it does not grant access to a new account or spend
+agent-name alias policy. Usage-aware fallback retains the 5% reserve and asks
+before spending it once every account of a provider is inside that margin; it
+does not grant access to a new account or spend
 either reset-credit window. A fallback entry is not evidence that a provider
 is currently served or above reserve.
 

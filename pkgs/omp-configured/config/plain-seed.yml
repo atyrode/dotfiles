@@ -113,10 +113,11 @@ retry:
   modelFallback: true
   fallbackRevertPolicy: cooldown-expiry
   # Fall through to available accounts and then these model chains before
-  # hard exhaustion. Unattended sessions can switch without a prompt.
+  # hard exhaustion. When every account of a provider is inside the reserve
+  # margin, ask before spending it rather than switching silently.
   usageAwareFallback: true
   usageReservePct: 5
-  usageReservePolicy: auto
+  usageReservePolicy: confirm
   fallbackChains:
     default:
       - openai-codex/gpt-6.2-sol:medium

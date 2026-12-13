@@ -44,7 +44,7 @@ pins codex 2.0.0
 pins ovnfs 3.0.0
 
 OMP_LINE() { printf 'omp %s -> %s: atyrode/dotfiles pkgs/omp/default.nix' "$1" "$2"; }
-quiet="updates: nothing new (every candidate was already put to the operator; --all lists them)"
+quiet="updates: nothing new (every candidate was already claimed on this machine; --all lists them)"
 entry() { # key -> the ledger entry that records it
   printf '%s/key-%s' "$ledger" "$(printf '%s' "$1" | sha256sum | cut -d' ' -f1)"
 }
@@ -120,7 +120,7 @@ pr '[{"url":"https://github.com/atyrode/dotfiles/pull/10","createdAt":"2026-12-1
 expect "$(run)" "updates: nothing to do" "unknown merge state"
 
 # Sessions started together: every one succeeds, exactly one tells the whole
-# set, and the rest are told it was already put.
+# set, and the rest are told it was already claimed.
 reset
 release omp 1.1.0
 release codex 2.1.0

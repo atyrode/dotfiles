@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Prints one line per update of the fast-moving tools the operator relies on
-# that has not yet been put to the operator, or says there is nothing to do.
+# that this machine has not yet claimed, or says there is nothing to do.
 # It asks GitHub through the authenticated `gh` and changes no pin, package or
 # machine. Pins are read from each owner's default branch, not a checkout.
 #
-# Whether a candidate was already put to the operator is kept in a user-local
+# Whether a candidate was already claimed on this machine is kept in a user-local
 # ledger, $XDG_STATE_HOME/atyrode/update-check/offered/ (default
 # ~/.local/state/...): one symlink per entry, created atomically inside a
 # private directory, so there is no lock to expire and nothing is rewritten.
@@ -12,8 +12,10 @@
 # candidate inside it as one key; whoever creates the entry prints, so later and
 # concurrent sessions stay silent about it until it changes: a new release, a
 # different pin, a different version on this machine, another pending pull
-# request or another merge state. The ledger only records that the question
-# was put. It never records an answer and is never approval.
+# request or another merge state. A claim is made before the lines are printed,
+# so the guarantee is at most one claim and one emission per machine, not that
+# an agent relayed them: if the claiming session ends first, nobody asks until
+# the set changes. The ledger never records an answer and is never approval.
 #
 # `--all` lists every current candidate without reading or writing the ledger.
 # Requires gh and jq; any failed query or unusable ledger fails the whole
@@ -153,7 +155,7 @@ claim() { # name target: 0 when this call created it, 1 when it was already ther
 round="round-$(digest "$(printf '%s' "$candidates" | cut -f1)")"
 active="$round"
 if ! claim "$round" "$(date +%s)"; then
-  echo "updates: nothing new (every candidate was already put to the operator; --all lists them)"
+  echo "updates: nothing new (every candidate was already claimed on this machine; --all lists them)"
   exit 0
 fi
 
@@ -171,7 +173,7 @@ $candidates
 EOF_CANDIDATES
 
 if [ -z "$fresh" ]; then
-  echo "updates: nothing new (every candidate was already put to the operator; --all lists them)"
+  echo "updates: nothing new (every candidate was already claimed on this machine; --all lists them)"
 else
   printf '%s' "$fresh"
 fi

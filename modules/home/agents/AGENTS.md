@@ -288,6 +288,8 @@ delegated worker does not. If it reports nothing to do or nothing new, or
 cannot run, continue without mentioning it. Otherwise ask the operator with the
 available question tool which candidates to take, before bumping, merging or
 activating anything; if no question can be put, report them once as a blocker.
-The command tells each candidate once per machine, so do not ask again for the
-same ones. A ledger entry, silence or an earlier answer is not approval, and
-approving a bump is not approving activation.
+The command claims and prints each candidate at most once per machine, so do not
+run it again to retry; a claim does not prove anyone was asked. A ledger entry,
+silence or an earlier answer is not approval, approving a bump is not approving
+activation, and a bump that resolves to different versions than approved needs
+fresh approval.

@@ -880,20 +880,25 @@ talks to the operator. When nothing is new it says nothing; otherwise it asks
 the operator before anything is bumped, or reports a blocker once if no
 question can be put.
 
-The command tells each candidate once per machine, not once per session: it
-claims what it prints in a private ledger under
+The command claims and prints each candidate at most once per machine, not once
+per session: it claims what it prints in a private ledger under
 `${XDG_STATE_HOME:-~/.local/state}/atyrode/update-check/`, one atomically
 created entry per candidate set and per candidate, so a later or concurrent
-session stays silent about it. Entries are never rewritten; the history is
-trimmed to the newest entries, keeping every current one. A candidate is new
-again when its release, the pin it is measured against, the version on this
-machine, the pending pull request or that request's merge state changes. The
-ledger records that the question was put, never an answer, and is neither
-approval nor activation authority: approval is the operator's answer in the
-conversation, and `atyrode apply` stays a separate grant. An approval that
-covers some candidates is carried out with `ci/update-pins.sh <names>`, never by
-dispatching `update-pins`, which refreshes every pin. `check.sh --all` lists
-every candidate without touching the ledger.
+session stays silent about it. The claim is made before the lines are printed,
+so it does not prove the operator was asked: a session that ends after claiming
+leaves the candidates quiet until they change, and no delivery acknowledgement
+is kept. Entries are never rewritten; the history is trimmed to the newest
+entries, keeping every current one. A candidate is new again when its release,
+the pin it is measured against, the version on this machine, the pending pull
+request or that request's merge state changes. The ledger never records an
+answer and is neither approval nor activation authority: approval is the
+operator's answer in the conversation, and `atyrode apply` stays a separate
+grant. An approval that covers some candidates is carried out with
+`ci/update-pins.sh <names>`, never by dispatching `update-pins`, which refreshes
+every pin; the updater resolves the latest release again, so the versions it
+writes are compared with the approved ones before anything is published, and a
+different version needs fresh approval. `check.sh --all` lists every candidate
+without touching the ledger.
 
 Plain `omp` uses the built-in agents directly, without extension copies that
 would shadow native identity. `omp-agent-references` rejects source per-agent

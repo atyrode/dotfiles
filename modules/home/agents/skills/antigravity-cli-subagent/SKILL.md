@@ -1,18 +1,31 @@
 ---
 name: antigravity-cli-subagent
-description: Use ONLY when the operator asks the current session to work through Antigravity/agy subagents. It is never a default for other sessions, and a session must not choose agy on its own.
+description: Use when delegating an eligible independent, bounded task and the Antigravity (agy) route is an option, unless the operator has opted out. Covers worker naming, capacity, supervision and what stays on OMP.
 ---
 
 # Antigravity CLI subagent
 
-Use this skill **ONLY** when the operator asks the current session to work
-through Antigravity/`agy` subagents. It is never a default for other sessions,
-and a session must not choose `agy` on its own.
+Use this skill before routing a task through Antigravity/`agy`. Supervised
+`agy` is a standing option in every session for eligible independent tasks,
+unless the operator or the session has opted out; the personal Operator policy
+(**Supervised AGY routes**) decides when to use it. It is neither
+all-or-nothing nor a last resort. An operator's instruction not to use `agy`,
+Gemini or Google ends the option for its scope.
 
-Once the operator opts a session in, that session routes its code and ticket
-work through `agy`, supervised by named OMP workers. Machine or fleet
-operations, credential-touching work and reviews of `agy`'s output stay with
-ordinary OMP workers.
+A task is eligible when it is bounded, can be handed over as one
+self-contained prompt and involves no private conversations or personal data,
+sensitive systems, operations or credentials. Code, ticket and research work,
+and first-pass reviews fit. Machine or fleet operations, credential-touching
+work, anything needing private context, and the final review of `agy`'s output
+stay with ordinary OMP workers.
+
+The named-worker routing below is OMP's: it needs the `task` tool's named,
+operator-visible workers. A session in a harness without them is not eligible;
+it does not run `agy` another way.
+
+Carry any applicable exclusion or opt-out into every delegated assignment and
+handoff, without forwarding private conversation text. A delegated worker does
+not choose `agy` itself unless its assignment allows it.
 
 ## Delegate a task, not a model turn
 
@@ -40,10 +53,13 @@ never rotate accounts or route around it.
 ## Choose a model
 
 Run `agy models` to see the IDs available to the current account and CLI.
-Run `agy usage` before a large fan-out; check both the weekly and five-hour
-limits for the relevant pool. The CLI has shown separate pools for **Gemini
-Models** and **Claude and GPT models**. Reduce or defer the batch if quota is
-low. Use `agy changelog` to check CLI behavior for the installed version.
+Check `agy usage` before a substantial batch, using the policy's decision-field
+projection; check both the weekly and five-hour windows for the relevant pool.
+The CLI has shown separate pools for **Gemini Models** and **Claude and GPT
+models**. Reuse one reading across the batch and its tiny dispatches; refresh it
+on a limit, a reset or a stale reading. Reduce or defer the batch if the
+relevant headroom is low against its time to reset. Use `agy changelog` to
+check CLI behavior for the installed version.
 
 Example catalog from `agy models` on 2026-12-08; the live list takes precedence.
 The brace lists below describe ID suffixes, not arguments to pass verbatim.
@@ -64,18 +80,27 @@ Claude models. Choose a lower thinking level for quick work and a higher
 one when deeper reasoning is needed. Orchestrator's planner and executor
 effort are configured in `agy`, not by standalone `--effort`.
 Use Claude through OMP's configured providers for OMP workers, not as the
-delegated model inside `agy`.
+delegated model inside `agy`. Pick from the live `agy models` catalog:
+Hydrogen for routine work, Neon for complex work.
 
 ## Give each task a visible OMP worker
 
-Use OMP's `task` tool for **every** `agy` task, even a single short review.
-Give the subagent a descriptive CamelCase name, such as `AgyParserReview`.
-Choose the OMP supervisor's model and thinking level using **OMP delegation**
-in the personal Operator policy. That choice is separate from the model
-running inside `agy`, selected through the CLI as described above. The named
-supervisor appears in OMP's Agents panel with its status, activity and
-transcript; the operator can message or stop it there. Never launch the task
-as an anonymous background shell job from the orchestrator.
+Use OMP's `task` tool for **every** `agy` task, even a single short review,
+with one named worker per bounded `agy` job. Name it descriptively in CamelCase
+with the inner model's family first, such as `AgyHydrogenDocsFix` or
+`AgyNeonParserReview`, so the Agents panel shows which model actually runs.
+Choose the OMP supervisor by **OMP delegation** in the personal Operator
+policy: a shell-capable bundled agent (`task`, not a read-only `scout` or a
+git-only `reviewer`), inheriting its native model and
+effort. That choice is separate from the model running inside `agy`, selected
+through the CLI as described above. The named supervisor appears in OMP's
+Agents panel with its status, activity and transcript; the operator can
+message or stop it there. Never launch the task as an anonymous background
+shell job from the orchestrator. If no eligible OMP supervisor can run, stop and
+report instead of substituting a script, a bash job or any other shim.
+
+Shift eligible work early, while OMP capacity remains, but conserve OMP runway:
+supervision, final review and verification still run on OMP.
 
 For parallel work, assign independent tasks and ownership to named OMP
 workers, with separate isolated checkouts for parallel writes. The parent
@@ -117,18 +142,18 @@ to the handoff above and `model_id` to a listed standalone Gemini ID:
 agy --mode plan --model "$model_id" -p "$task" --output-format stream-json
 ```
 
-Run with a finite OMP `bash` timeout. For a long run, the named worker can
-use `async: true` and a narrow `notify` pattern over stream events, or follow
-its job's stream log. Use `--print-timeout 0` to let the outer deadline bound
-the call. Record the conversation ID from `init` and relay meaningful
-milestones, blocks and decisions to the parent, not raw event payloads.
-Observe the run; do not prompt `agy` step by step, generate its next actions
-in OMP, or touch its credentials.
+Run with a finite foreground OMP `bash` timeout; OMP promotes a long call to a
+background job by itself, so do not request that. Use `wait` or the job's stream
+log, and a narrow `notify` pattern over stream events if useful. Use
+`--print-timeout 0` to let the outer deadline bound the call. Record the
+conversation ID from `init` and relay meaningful milestones, blocks and
+decisions to the parent, not raw event payloads. Observe the run; do not prompt
+`agy` step by step, generate its next actions in OMP, or touch its credentials.
 
 Stopping the wrapper (Kill in the Agents panel or `proc://<id>/kill`) ends
 a child started by its foreground `bash` call. This was tested with a
 stand-in process on 2026-12-08, not with `agy` itself. Keep `agy` in the
-foreground of that call, even when using OMP's `async: true`. Never detach
+foreground of that call, including when OMP promotes it to a job. Never detach
 it with `nohup`, `&`, or `setsid`; a detached process can survive the stop.
 After stopping, check that no stray `agy` remains. For a resumed run, use
 `pgrep -af 'agy .*--conversation <id>'` with the actual conversation ID.
@@ -153,8 +178,11 @@ formats.
 
 ## Inspect, pause and resume
 
-- Start with `agy conversations list --limit 0 --sort age`. Match the intended
-  conversation and status before resuming; do not use `-c` to guess.
+- Resume only the conversation ID recorded from this worker's `init` event and
+  handed over in the handoff. Never list or browse saved conversations: the
+  listing shows titles or first-prompt previews from unrelated sessions. With no
+  recorded ID, start a fresh run; do not use `-c` to guess. Confirm the previous
+  process has exited and read its final `result` status first.
 - If more evidence is needed, inspect only the authorized conversation. Under
   `~/.gemini/antigravity-cli/`, open `conversations/<id>.db` using an SQLite URI
   with `mode=ro` (Python `sqlite3.connect(uri, uri=True)` works without the CLI).
@@ -180,3 +208,13 @@ formats.
 
   Keep one writer per conversation: never let two wrappers send to the same
   conversation ID. Use the mode appropriate to the authorized work.
+
+## Limits, partial work and reassignment
+
+On a quota or HTTP 429 response, the worker stops, backs off and reports the
+limit and any stated reset time. It never switches or rotates accounts or
+logins, or routes around the limit. Keep the checkout, diff and conversation
+ID as partial work and report their state; do not discard or redo them.
+Keep one writer per checkout and per conversation. Reassign the remainder to
+another worker or route only after the first worker's `agy` process is confirmed
+stopped, and hand the successor the preserved state.

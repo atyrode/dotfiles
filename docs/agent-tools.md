@@ -520,8 +520,9 @@ justified exception. A per-call model needs `task.perCallModel` and the
 operator's approval: a listed allowlist entry alone grants nothing. It never
 replaces an operator override, and it opts the worker out of the role's retry
 fallback, so it fails rather than moving to another model. The policy does not
-rely on a machine's live reserve setting and never changes it; spending the
-reserve or a paid route still needs the operator's approval.
+rely on a machine's live reserve setting and never changes it: the reserve is a
+switching preference, not a spending gate, and a paid route still needs the
+operator's approval.
 
 The same section makes supervised Antigravity (`agy`) a standing option for
 eligible independent tasks, unless the operator opts out; the

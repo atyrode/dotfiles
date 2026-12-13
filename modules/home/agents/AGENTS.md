@@ -145,6 +145,10 @@ instructions can fall behind the repository's current rules.
 
 ## OMP delegation
 
+This section's named-agent routing applies in OMP, whose `task` tool supports
+it; another harness delegates with its own supported mechanism and does not
+assume these agent names or routes.
+
 Choose the bundled agent by the job and the tools it needs first: `scout` for
 read-only reconnaissance, `sonic` for quick bounded work, `reviewer` and
 `security-reviewer` for review, `task` for general implementation. Let it
@@ -171,10 +175,11 @@ Reuse one reading across the batch and its tiny dispatches; refresh it when a
 provider reports a limit, a window resets or the reading is stale, not before
 each small dispatch. A provider whose usage cannot be read is unknown: treat it
 as neither scarce nor plentiful, do not guess, and do not pool percentages
-across providers or accounts. Compare shared and model-specific windows,
-available eligible accounts and their resets, task fit and effective cost.
-Never log raw usage output or account identifiers, and do not persist quota
-numbers in files or memory.
+across providers or accounts. Compare the windows that apply to the route by
+their non-identifying scope (shared or model-specific) where the report gives
+it, with available eligible accounts and their resets, task fit and effective
+cost. Never log raw usage output or account identifiers, and do not persist
+quota numbers in files or memory.
 
 Consult the live OMP catalog only when an exception or an unfamiliar route needs
 it, projecting decision fields rather than logging the raw response:
@@ -188,13 +193,14 @@ or inspect credentials. Catalog pricing is not proof of how a session will be
 billed. Use the session's `task` allowlist and supported options to determine
 what can actually run.
 
-Ask the operator before using Fable, a route that spends separate API credits,
-or the native usage reserve. This includes implicit defaults (such as `plan`)
-and possible paid routing: if a separate charge cannot be ruled out, choose a
-known eligible alternative or ask before starting. This is agent guidance, not
-a runtime guard, and a machine's live reserve setting may differ from the
-declared one: neither assume it will ask nor change it. Give a brief rationale
-per batch, not a routing report per task.
+Ask the operator before using Fable or a route that spends separate API
+credits. This includes implicit defaults (such as `plan`) and possible paid
+routing: if a separate charge cannot be ruled out, choose a known eligible
+alternative or ask before starting. OMP's usage reserve is a preference for
+when to switch models, not a guarantee against spending: do not claim it is a
+spending gate, and neither assume what a machine's live reserve setting does
+nor change it. This is agent guidance, not a runtime guard. Give a brief
+rationale per batch, not a routing report per task.
 
 ### Supervised AGY routes
 

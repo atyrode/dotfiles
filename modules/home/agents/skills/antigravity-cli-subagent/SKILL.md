@@ -19,6 +19,10 @@ and first-pass reviews fit. Machine or fleet operations, credential-touching
 work, anything needing private context, and the final review of `agy`'s output
 stay with ordinary OMP workers.
 
+The named-worker routing below is OMP's: it needs the `task` tool's named,
+operator-visible workers. A session in a harness without them is not eligible;
+it does not run `agy` another way.
+
 ## Delegate a task, not a model turn
 
 Under the [Google Antigravity Terms, §6](https://antigravity.google/terms), use
@@ -133,18 +137,18 @@ to the handoff above and `model_id` to a listed standalone Gemini ID:
 agy --mode plan --model "$model_id" -p "$task" --output-format stream-json
 ```
 
-Run with a finite OMP `bash` timeout. For a long run, the named worker can
-use `async: true` and a narrow `notify` pattern over stream events, or follow
-its job's stream log. Use `--print-timeout 0` to let the outer deadline bound
-the call. Record the conversation ID from `init` and relay meaningful
-milestones, blocks and decisions to the parent, not raw event payloads.
-Observe the run; do not prompt `agy` step by step, generate its next actions
-in OMP, or touch its credentials.
+Run with a finite foreground OMP `bash` timeout; OMP promotes a long call to a
+background job by itself, so do not request that. Use `wait` or the job's stream
+log, and a narrow `notify` pattern over stream events if useful. Use
+`--print-timeout 0` to let the outer deadline bound the call. Record the
+conversation ID from `init` and relay meaningful milestones, blocks and
+decisions to the parent, not raw event payloads. Observe the run; do not prompt
+`agy` step by step, generate its next actions in OMP, or touch its credentials.
 
 Stopping the wrapper (Kill in the Agents panel or `proc://<id>/kill`) ends
 a child started by its foreground `bash` call. This was tested with a
 stand-in process on 2026-12-08, not with `agy` itself. Keep `agy` in the
-foreground of that call, even when using OMP's `async: true`. Never detach
+foreground of that call, including when OMP promotes it to a job. Never detach
 it with `nohup`, `&`, or `setsid`; a detached process can survive the stop.
 After stopping, check that no stray `agy` remains. For a resumed run, use
 `pgrep -af 'agy .*--conversation <id>'` with the actual conversation ID.

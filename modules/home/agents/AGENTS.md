@@ -145,48 +145,75 @@ instructions can fall behind the repository's current rules.
 
 ## OMP delegation
 
-The task giver chooses both the worker model and its supported thinking level
-for each task. Use the current context, complexity, cost of failure or retries,
-and the context window, inputs and tools the task needs. Choose the least costly
-fit for the work, not the cheapest call or the strongest model by default.
-Prefer Claude Sonnet 5.5 at High thinking over Sol when both fit the task.
+Choose the bundled agent by the job and the tools it needs first: `scout` for
+read-only reconnaissance, `sonic` for quick bounded work, `reviewer` and
+`security-reviewer` for review, `task` for general implementation. Let it
+inherit its native role model and effort; they are the operator's declared
+routing. Pass an exact per-call model or effort only as a justified exception,
+for example when the inherited route cannot hold the task's context or tools,
+or the cost of a miss or retry clearly outweighs the premium, and state the
+reason in the batch rationale. An exact per-call model loses the role's
+automatic fallback: it fails instead of moving to another model when
+unavailable or limited, and it must be approved by the operator's routing (an
+entry in an allowlist alone grants nothing). Explicit operator choices,
+existing overrides and settings are never replaced or worked around.
 
-Before choosing models and effort for a batch, check live usage for Anthropic
-and OpenAI through OMP and for Gemini through AGY, projecting only decision
-fields:
+Before a substantial batch, check capacity for every route it may use:
+Anthropic and OpenAI through OMP, and Gemini through AGY when an AGY route is
+eligible. Project only decision fields:
 
 ```sh
 omp usage --redact --json | jq -c '.reports[] | select(.provider=="anthropic" or .provider=="openai-codex") | {provider,fetchedAt,limits:[.limits[] | {label,status,remaining:.amount.remainingFraction,reset:.window.resetsAt}]}'
 agy usage --json | jq -c '.command.data.groups[] | select(.name=="Gemini Models") | .buckets[] | {window,remaining_fraction,reset_time}'
 ```
 
-Reuse one reading across sibling tasks in the batch; refresh it when a
-provider reports exhaustion or a window resets. A provider whose usage cannot
-be read is unknown: treat it as neither scarce nor plentiful, do not guess, and
-do not pool percentages across providers or accounts. Compare shared and
-model-specific windows, available eligible accounts and their resets, task fit
-and effective cost. Never log raw usage output or account identifiers, and do
-not persist quota numbers in files or memory.
+Reuse one reading across the batch and its tiny dispatches; refresh it when a
+provider reports a limit, a window resets or the reading is stale, not before
+each small dispatch. A provider whose usage cannot be read is unknown: treat it
+as neither scarce nor plentiful, do not guess, and do not pool percentages
+across providers or accounts. Compare shared and model-specific windows,
+available eligible accounts and their resets, task fit and effective cost.
+Never log raw usage output or account identifiers, and do not persist quota
+numbers in files or memory.
 
-Use the session's `task` allowlist, roles and supported overrides to determine
-what can actually run. Consult the live OMP catalog, projecting only decision
-fields rather than logging the raw response:
+Consult the live OMP catalog only when an exception or an unfamiliar route needs
+it, projecting decision fields rather than logging the raw response:
 
 ```sh
 omp models ls --json | jq -c '.models[] | {selector, contextWindow, input, thinking, cost, pricingStatus}'
 ```
 
 Reuse one snapshot across a batch; do not rely on stale model or price sheets
-or inspect credentials. Catalog pricing is not proof of how a session will
-be billed. Honor explicit operator choices, eligible roles, overrides and
-other constraints. Use OMP's role defaults when there is no clear reason to
-override them, subject to the same approval boundary as explicit selections.
+or inspect credentials. Catalog pricing is not proof of how a session will be
+billed. Use the session's `task` allowlist and supported options to determine
+what can actually run.
 
-Ask the operator before using Fable or a route that spends separate API
-credits. This includes implicit defaults (such as `plan`) and possible paid
-routing: if a separate charge cannot be ruled out, choose a known eligible
-alternative or ask before starting. This is agent guidance, not a runtime
-guard. Give a brief rationale per batch, not a routing report per task.
+Ask the operator before using Fable, a route that spends separate API credits,
+or the native usage reserve. This includes implicit defaults (such as `plan`)
+and possible paid routing: if a separate charge cannot be ruled out, choose a
+known eligible alternative or ask before starting. This is agent guidance, not
+a runtime guard, and a machine's live reserve setting may differ from the
+declared one: neither assume it will ask nor change it. Give a brief rationale
+per batch, not a routing report per task.
+
+### Supervised AGY routes
+
+Supervised AGY is a standing option in every session for eligible independent
+tasks unless the operator has opted out; it is neither all-or-nothing nor a
+last resort. The `antigravity-cli-subagent` skill owns the mechanics: read it
+before routing work through `agy`. A task is eligible when it is bounded, can be
+handed over as one self-contained prompt, and involves no private conversations
+or personal data, sensitive systems, operations or credentials. Machine, fleet
+and release operations, and the final review of what `agy` produced, stay
+with ordinary OMP workers.
+
+When both AGY windows have capacity, send a meaningful share of eligible work
+there. Weigh the share by the relevant headroom against the time to its reset,
+outstanding workers, and the retry, review and CI cost of the work, not by a
+wish to use up quota. Shift work early, while OMP capacity remains: supervision,
+review and verification still run on OMP even when Gemini is available, so
+conserve that runway. If no eligible OMP supervisor can run, stop and report;
+never start `agy` as an unsupervised substitute.
 
 ## Task tracking
 

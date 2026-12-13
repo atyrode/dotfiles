@@ -513,6 +513,27 @@ does not grant access to a new account or spend
 either reset-credit window. A fallback entry is not evidence that a provider
 is currently served or above reserve.
 
+The personal policy's **OMP delegation** section builds on this identity. The
+delegating agent picks the bundled agent by job and tools and lets it inherit
+the native role model and effort; an exact per-call model or effort is a
+justified exception. A per-call model needs `task.perCallModel` and the
+operator's approval: a listed allowlist entry alone grants nothing. It never
+replaces an operator override, and it opts the worker out of the role's retry
+fallback, so it fails rather than moving to another model. The policy does not
+rely on a machine's live reserve setting and never changes it; spending the
+reserve or a paid route still needs the operator's approval.
+
+The same section makes supervised Antigravity (`agy`) a standing option for
+eligible independent tasks, unless the operator opts out; the
+[`antigravity-cli-subagent`](../modules/home/agents/skills/antigravity-cli-subagent/SKILL.md)
+skill's trigger matches. Each `agy` job still runs under one named OMP worker
+whose name states the inner model, and capacity is checked before a
+substantial batch. Private data, sensitive systems, operations and the final
+review stay on OMP workers, and OMP runway is conserved for supervision and
+verification. With no eligible OMP supervisor the work stops and is reported,
+without a shim. The route never changes logins or accounts, and a limit stops
+the worker rather than rotating anything.
+
 Historical OMP 18.1.14 role-identity failures cannot establish current
 behavior. When changing routing or the OMP pin, use disposable
 credential-free state and a deterministic local provider: spawn real bundled

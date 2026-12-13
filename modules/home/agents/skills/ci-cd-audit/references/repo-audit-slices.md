@@ -4,9 +4,10 @@ Open the target repository **only after** `<work>/sota-baseline/` has passed the
 
 ## Step 1: Isolated pre-flight recon
 
-1. **Create an isolated read-only checkout at `origin/main`:**
-   - Prefer `ovnfs new --rev origin/main --name audit-<repo>` when `ovnfs` is available so the operator's working tree and uncommitted files stay untouched.
-   - Where `ovnfs` is unavailable, use an isolated detached `git worktree` or temporary shallow clone outside the operator's checkout, and remove it only when no longer needed.
+1. **Resolve the exact target revision and open an isolated read-only checkout:**
+   - After the Phase 1 anti-bias firewall lifts, resolve the target revision explicitly: use the operator-requested commit or ref (including the target commit SHA on a Phase 4 longitudinal re-audit), or resolve the repository's actual default branch (`git symbolic-ref refs/remotes/origin/HEAD` or `gh repo view --json defaultBranchRef`).
+   - Pin the resolved full commit SHA (`TARGET_SHA`), open the checkout with `ovnfs new --rev "$TARGET_SHA" --name audit-<repo>` when `ovnfs` is available so the operator's working tree and uncommitted files stay untouched, and carry `TARGET_SHA` through every telemetry query, slice report, and checkpoint.
+   - Where `ovnfs` is unavailable, use an isolated detached `git worktree` or temporary shallow clone pinned to `TARGET_SHA` outside the operator's checkout, and remove it only when no longer needed.
 2. **Collect the pre-flight inventory (read-only):**
    - **Repository map:** languages, workspaces/packages, build systems, test runners, task runners, lockfiles, container/Nix definitions.
    - **CI/CD workflow inventory:** every workflow file, reusable workflow, composite action, script, merge-queue/branch-protection config, and deployment definition.
@@ -41,10 +42,18 @@ Select and tailor every profiling slice that matches the repository's actual sur
 
 - **S11 — Live CI Run & Waterfall Telemetry:** Fetch recent representative runs (passing, failing, retried, cancelled) via read-only CI API; compute step-level queue wait, checkout/setup, cache restore/save, build/typecheck, test execution, and critical-path distributions (p50/p90/p95).
 - **S12 — Cache Size, Hit Rate, Key Volatility & Eviction Physics:** Inspect cache keys, total footprint vs platform cache ceiling, hit/miss ratios, save/restore seconds, and whether volatile inputs trigger LRU eviction thrash.
-- **S13 — Local Dev Loop, Git Hooks & Lock Contention Forensics:** Time real local commands (format, lint, typecheck, narrow unit test, full pre-push hook) cold and warm; identify serial locks, build-cache invalidation, or hook bottlenecks.
-- **S14 — Fast-Anything Toolchain & Test Straggler Micro-Benchmarks:** Run read-only local benchmarks on the isolated checkout to produce Pareto top-N slowest test files/cases, compiler/bundler phases, CPU vs wall utilization, and peak RSS.
-- **S15 — Heavy Surface Profiling (triggered when present):** Profile browser E2E suites, visual snapshot/story suites, container/database boot overhead, or multi-service harness startup.
+- **S13 — Local Dev Loop, Git Hooks & Lock Contention Forensics:** Time safe local commands (format, lint, typecheck, narrow unit test, pre-push checks) cold and warm using check-only/offline flags; identify serial locks, build-cache invalidation, or hook bottlenecks.
+- **S14 — Fast-Anything Toolchain & Test Straggler Micro-Benchmarks:** Run verified side-effect-free local benchmarks on the isolated checkout to produce Pareto top-N slowest test files/cases, compiler/bundler phases, CPU vs wall utilization, and peak RSS.
+- **S15 — Heavy Surface Profiling (triggered when present):** Profile browser E2E suites, visual snapshot/story suites, ephemeral container/database boot overhead, or loopback-isolated multi-service harness startup.
 - **S16 — Import-Graph Coupling, Blast-Radius Hubs & PR/Commit Anatomy:** Build a static import/dependency graph to identify high-fan-in hub modules (whose edits trigger maximal transitive test blast radius) and correlate with recent PR touch heatmaps.
+
+### Process and network safety during profiling (mandatory)
+
+Copy-on-write checkouts (such as `ovnfs`) isolate **local files**, NOT processes, network calls, external APIs, or shared host services. Before executing any git hook, formatter, build script, test runner, or service harness in slices S13–S15:
+
+- Inspect the script/hook source first to confirm it has **no external side effects** (no git pushes, remote API writes, external database/service mutations, secret exfiltration, or shared host-daemon restarts).
+- Prefer check-only, offline, and hermetic flags (for example `--check`, `--dry-run`, ephemeral containers/ports, and `127.0.0.1` loopback-only binds).
+- Whenever safe isolated execution cannot be guaranteed, **skip execution** and record that measurement explicitly as `unavailable` with the exact reason rather than risking live mutation or fabricating numbers.
 
 ## Step 3: Fast-anything profiling discipline
 
@@ -58,7 +67,7 @@ For every hot path in CI and local development, collect where feasible:
 - **CPU utilization** (user + sys vs wall) to distinguish CPU-bound work from I/O, lock, or network-wait stalls.
 - **Peak RSS and memory pressure** to detect worker OOM risk, GC thrash, or swap stalls that masquerade as slow tests.
 - **Cold vs warm deltas** to isolate incremental-cache effectiveness from first-run setup tax.
-- **Straggler Pareto distributions** listing the top 10–20 slowest test files, suites, or build targets and their share of total wall time.
+- **Straggler Pareto distributions** listing the top 10–20 slowest test files, suites, or build targets. Compute Pareto work shares using **summed execution time** (total task-seconds or CPU-seconds across all cases/jobs) as the denominator so concurrent jobs sum to `100%`, never `>100%`. Derive **critical-path wall-time contributions** separately (longest serial chain / straggler tail) for wall-time projections and Amdahl floors.
 
 ### Amdahl's-law and critical-path floor math
 

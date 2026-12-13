@@ -73,10 +73,11 @@ repository:
    strictly; never sum overlapping speedups additively or equate correlation
    with proven causation.
 6. **Read-only until Wave 2.** Run Phase 2 inside an isolated read-only
-   checkout (`ovnfs new --rev origin/main` where available) with zero
-   repository, issue-tracker, or live-system mutations. Only read-only
-   telemetry probes and local benchmarks are permitted until the operator
-   approves Wave-2 actions.
+   checkout pinned to the resolved target SHA (`ovnfs new --rev "$TARGET_SHA"`
+   where available) with zero repository, issue-tracker, or live-system
+   mutations. Copy-on-write checkouts isolate files, not processes or network
+   calls: inspect scripts/hooks before running and skip anything that cannot be
+   proven side-effect-free, recording it as `unavailable`.
 
 ## Phase 0: Isolation, capacity, and scope setup
 
@@ -84,15 +85,23 @@ repository:
    `/tmp/ci-cd-audit-<repo>-<date>`) with `sota-baseline/` and `repo-audit/`.
    Never write audit scratch files into the target repository.
 2. **Record scope metadata without inspecting the repo:** target repository
-   identifier, default branch, and whether this is an initial baseline or a
+   identifier, operator-requested target ref/SHA if supplied (or resolve the
+   default branch after Phase 1), and whether this is an initial baseline or a
    longitudinal re-audit (recording the prior checkpoint path and baseline
    commit SHA when re-auditing).
 3. **Check delegation capacity once per wave.** Inspect available subagent
    providers, routes, and concurrency budgets up front so parallel research
    waves and forensic slices fan out cleanly without saturating one route.
-4. **Enforce the firewall.** Until `<work>/sota-baseline/` passes the Phase 1
-   verification gate, do not open target repository files, query its git log,
-   list its open issues, or inspect its CI runs.
+4. **Enforce the firewall (including startup context).** Until
+   `<work>/sota-baseline/` passes the Phase 1 verification gate, do not open
+   target repository files, query its git log, list its open issues, or inspect
+   its CI runs. If the session was launched inside the target repository's
+   working directory, the harness may already have auto-loaded repository
+   instructions (`AGENTS.md`/`CLAUDE.md`) into startup context; when that
+   applies, either start Phase 1 from a neutral working directory outside the
+   target repository or delegate Phase 1 research and rubric synthesis to clean
+   subagents running from a neutral directory with zero target-repo context
+   passed.
 
 ## Phase 1: Independent 4-wave SOTA research and rubric synthesis
 
@@ -138,9 +147,14 @@ Read [references/repo-audit-slices.md](references/repo-audit-slices.md) for
 pre-flight recon, wide fan-out design, profiling discipline, and reconciliation
 rules.
 
-1. **Isolated pre-flight recon.** Open a clean read-only checkout at
-   `origin/main` (prefer `ovnfs new --rev origin/main`; otherwise an isolated
-   detached worktree). Gather the repository map, workflow inventory, git/PR
+1. **Isolated pre-flight recon.** Resolve the exact target revision first: use
+   the operator-requested commit/ref (including the target SHA on a Phase 4
+   re-audit) or resolve the repository's actual default branch
+   (`git symbolic-ref refs/remotes/origin/HEAD` / `gh repo view --json defaultBranchRef`).
+   Pin that exact resolved SHA (`TARGET_SHA`), open a clean read-only checkout
+   with `ovnfs new --rev "$TARGET_SHA"` (or an isolated detached worktree at
+   `TARGET_SHA`), and carry `TARGET_SHA` through every telemetry query, report,
+   and checkpoint. Gather the repository map, workflow inventory, git/PR
    cadence statistics, local hooks and scripts, open CI/testing issues, and
    read-only live CI API availability. Classify maturity tier and blast-radius
    modifiers using observed metrics.
@@ -190,9 +204,11 @@ Chromium verification checklist.
    - Assert `0` `console.error`, `0` `pageerror`, `0` visible
      `undefined`/`NaN` tokens, and `0` horizontal overflow
      (`scrollWidth <= innerWidth`).
-   - Exercise every interactive control (domino selection, simulator presets
-     and levers, waterfall run switcher, profiling tabs, scorecard
-     filters/search, decision axes, issue wave filters, theme toggle).
+   - Exercise every available interactive control (domino selection, simulator
+     presets and levers, waterfall run switcher, profiling tabs, scorecard
+     filters/search, decision axes, issue wave filters + `NET-NEW`/`EXTENDS`
+     copy actions, theme toggle) and confirm any `unavailable` surfaces render
+     their explicit evidence boundary cleanly without fabricated placeholders.
    - Capture and visually inspect dark and light screenshots; fix any label
      clipping, SVG overlap, or contrast defect before presenting.
 4. **Present for review.** Open the verified dashboard in a loopback browser

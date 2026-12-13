@@ -283,7 +283,11 @@ diagnostic result.
 ## Update checks
 
 At the start of substantial work, at most once per session, run the
-`update-check` skill's command. If it reports nothing to do or cannot run,
-continue without mentioning it. Otherwise ask the operator with the available
-question tool which candidates to take, before bumping, merging or activating
-anything.
+`update-check` skill's command in the session that talks to the operator; a
+delegated worker does not. If it reports nothing to do or nothing new, or
+cannot run, continue without mentioning it. Otherwise ask the operator with the
+available question tool which candidates to take, before bumping, merging or
+activating anything; if no question can be put, report them once as a blocker.
+The command tells each candidate once per machine, so do not ask again for the
+same ones. A ledger entry, silence or an earlier answer is not approval, and
+approving a bump is not approving activation.

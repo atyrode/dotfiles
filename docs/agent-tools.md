@@ -875,9 +875,21 @@ The generic [`update-check`](../modules/home/agents/skills/update-check/SKILL.md
 skill is the agent-side counterpart. Its single read-only command compares
 the OMP, Codex, and ovnfs pins with the latest releases, checks this machine's
 OMP and Codex versions, and reports a pending pin PR.
-The personal policy runs it at most once per session. When nothing is
-available it says nothing; otherwise it asks the operator before anything is
-bumped.
+The personal policy runs it at most once per session, in the session that
+talks to the operator. When nothing is new it says nothing; otherwise it asks
+the operator before anything is bumped, or reports a blocker once if no
+question can be put.
+
+The command tells each candidate once per machine, not once per session: it
+claims what it prints in a private ledger under
+`${XDG_STATE_HOME:-~/.local/state}/atyrode/update-check/`, under a lock, so a
+later or concurrent session stays silent about it. A candidate is new again when
+its release, the pin it is measured against, the version on this machine, the
+pending pull request or that request's merge state changes. The ledger records
+that the question was put, never an answer, and is neither approval nor
+activation authority: approval is the operator's answer in the conversation,
+and `atyrode apply` stays a separate grant. `check.sh --all` lists every
+candidate without touching the ledger.
 
 Plain `omp` uses the built-in agents directly, without extension copies that
 would shadow native identity. `omp-agent-references` rejects source per-agent

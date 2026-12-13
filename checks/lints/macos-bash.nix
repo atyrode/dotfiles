@@ -18,6 +18,7 @@ pkgs.runCommand "check-macos-bash"
       ../../ci/update-pins.sh
       ../../ci/docs-drift-guard.sh
       ../../ci/classify-ci-paths.sh
+      ../../modules/home/agents/skills/update-check/check.sh
     ];
   }
   ''

@@ -52,10 +52,11 @@ bump() { # name file release_repo tag_prefix
 }
 
 # A machine behind the published pin needs activation, not another bump.
-host="$(uname -n)"
+# The ledger is this machine's own, so the machine is not part of the key; what
+# makes a machine line new is the version it runs or the pin it lags.
 here() { # name version_on_this_machine
   if [ -n "$2" ] && [ "$2" != "$pinned" ]; then
-    candidate "machine $host $1 $2 $pinned" \
+    candidate "machine $1 $2 $pinned" \
       "$1 $2 on this machine, dotfiles main pins $pinned: activation"
   fi
 }
@@ -73,12 +74,13 @@ fi
 bump ovnfs pkgs/ovnfs/default.nix stencil-hq/ovnfs v
 
 # An open bot bump is already proposed; its merge state says what it waits on,
-# so a change of state is a new thing to know.
+# so a change of state is a new thing to know. GitHub answers UNKNOWN while it
+# is still computing the state of a fresh or just-updated PR; that is not news.
 pending="$(gh pr list -R atyrode/dotfiles --head bot/update-pins --state open \
   --json url,createdAt,mergeStateStatus \
   --jq '.[] | [.url, .createdAt[:10], .mergeStateStatus] | @tsv')"
 while IFS="$tab" read -r url since state; do
-  if [ -n "$url" ]; then
+  if [ -n "$url" ] && [ "$state" != UNKNOWN ]; then
     candidate "pending $url $state" \
       "pending $url open since $since, merge state $state"
   fi

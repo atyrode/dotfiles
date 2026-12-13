@@ -106,6 +106,10 @@ expect "$(run)" "$pending DIRTY" "pending state changed"
 pr '[{"url":"https://github.com/atyrode/dotfiles/pull/9","createdAt":"2026-12-13T04:34:41Z","mergeStateStatus":"BLOCKED"}]'
 expect "$(run | cut -c1-19)" "updates: nothing ne" "state flip back"
 
+# GitHub is still computing a fresh PR's state: nothing to tell yet.
+pr '[{"url":"https://github.com/atyrode/dotfiles/pull/10","createdAt":"2026-12-13T04:34:41Z","mergeStateStatus":"UNKNOWN"}]'
+expect "$(run)" "updates: nothing to do" "unknown merge state"
+
 # Sessions started together: exactly one is told.
 reset
 release omp 1.1.0

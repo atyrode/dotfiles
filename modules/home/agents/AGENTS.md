@@ -127,6 +127,17 @@ decision noted only in a report, a PR comment or a draft counts as not asked.
 Each question gives simple context, before/after images when the choice is
 visual, links, and a recommendation.
 
+An agent's tool shell is not the operator's terminal, even when the tool
+allocates a PTY: the operator cannot see or answer a prompt raised there, and
+the command hangs on it. Never start a command that can stop for input without
+the flags that settle every decision up front. For `atyrode apply`, read
+`--preview-json` first, then pass `--settings declared` or `--settings keep`
+(and `--expected-disruption` where required). If a decision belongs to the
+operator, ask it with the question tool before running anything. If the
+operator must run the command, send it through the question tool as one
+copyable command. Never tell the operator to answer a prompt you have not seen
+waiting in their own terminal.
+
 ## Operator time
 
 Operator timezone: `Europe/Paris`. The fleet's Linux machines, including WSL,

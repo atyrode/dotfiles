@@ -457,7 +457,14 @@ let
         '';
     wsl-ci-autoscale =
       pkgs.runCommand "check-wsl-ci-autoscale"
-        { nativeBuildInputs = [ (pkgs.python3.withPackages (p: [ p.pyyaml ])) ]; }
+        {
+          nativeBuildInputs = [
+            (pkgs.python3.withPackages (p: [
+              p.pyyaml
+              p.cryptography
+            ]))
+          ];
+        }
         ''
           python3 ${./fleet/wsl-autoscale-test.py} ${../modules/nixos/myparcelle-ci-wsl-autoscale.py}
           touch "$out"

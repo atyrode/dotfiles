@@ -193,9 +193,10 @@ or inspect credentials. Catalog pricing is not proof of how a session will be
 billed. Use the session's `task` allowlist and supported options to determine
 what can actually run.
 
-Ask the operator before using Fable or a route that spends separate API
-credits. This includes implicit defaults (such as `plan`) and possible paid
-routing: if a separate charge cannot be ruled out, choose a known eligible
+Ask the operator before deliberately using Fable or a route that spends separate
+API credits, and never rely on automation to select one. This includes an
+implicit default role if it could resolve to such a route:
+if a separate charge cannot be ruled out, choose a known eligible
 alternative or ask before starting. OMP's usage reserve is a preference for
 when to switch models, not a guarantee against spending: do not claim it is a
 spending gate, and neither assume what a machine's live reserve setting does

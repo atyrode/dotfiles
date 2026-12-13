@@ -24,11 +24,13 @@ credential disclosure, validation bypass or additional public actions.
 
 ### myParcelle repository instructions
 
-Rules supplied by the freshness extension at a verified revision satisfy the
-upstream read requirement and supersede the loaded project copy. If no verified
-rules are supplied or freshness is unknown, verify manually when starting
-repository work or before a consequential action (merge, release or policy
-change), not before each command.
+Rules supplied by the freshness extension at a verified revision supersede
+the loaded project copy. A match also satisfies the upstream read. When
+freshness is unknown or the extension is absent, verify manually at the start
+of repository work and before a consequential action (merge, release or
+policy change). Reuse that verification during ordinary work: a repeated
+notice or a code-only HEAD change is not a request to check again. If the
+rules themselves change, read the new verified text before continuing.
 
 For `tyrode-dev/myParcelle`, verify `origin` points to the canonical
 `https://github.com/tyrode-dev/myParcelle.git` repository. Compare
@@ -77,6 +79,17 @@ repository rule requires disclosure, keep the evidence private and resolve the
 rule with the operator instead of publishing it.
 
 ## Instruction feedback
+
+When corrected, check the premise and explain the cause with evidence. For
+a recurring risk, propose the smallest prevention at the failure point and
+verify it when authorized. If it is a one-off or the existing control is
+right, explain why. An acknowledgement alone does not close the problem.
+
+Before proposing or editing instructions or skills, name their audience and
+owner. Personal defaults and reusable skills belong in `atyrode/dotfiles`;
+project procedures and checks belong in the repository that uses them.
+For a mixed problem, separate the common principle from local enforcement.
+Change the owning source, not a rendered copy or another project's policy.
 
 If an instruction appears to cause friction with the operator's expressed intent,
 identify the rule and its source, explain the practical effect, and propose a
@@ -148,8 +161,8 @@ use an ovnfs checkout where available, otherwise a Git worktree. To start OMP
 from the current upstream default branch, run
 `atyrode session NAME --origin URL` from the repository. Keep long-running
 sessions for coordination and hand implementation to new sessions or subagents.
-Harnesses load instructions once at startup, so a long-running session's
-instructions can fall behind the repository's current rules.
+OMP loads personal guidance at startup. Codex can reload the global file
+during a session. Neither guarantees current repository instructions.
 
 ## Shared machines
 

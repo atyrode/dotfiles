@@ -11,7 +11,7 @@ $ bash ~/.agents/skills/update-check/check.sh
 
 It compares the dotfiles `main` pins for OMP, Codex, and ovnfs with the latest published releases. It also checks that this machine runs the pinned OMP and Codex, and reports an open dotfiles pin-refresh PR. It changes no pin, package or machine and takes a few seconds.
 
-Each candidate is put to the operator once per machine, across sessions. The command records what it prints in a private ledger under `${XDG_STATE_HOME:-~/.local/state}/atyrode/update-check/`, claiming it under a lock, so a session that starts later or at the same moment prints nothing for it. The ledger records only that the question was put, never an answer. A candidate comes back only when it changes: a newer release, a different pin, a different version on this machine, another pending PR, or a changed merge state of the pending PR.
+Each candidate is put to the operator once per machine, across sessions. The command records what it prints in a private ledger under `${XDG_STATE_HOME:-~/.local/state}/atyrode/update-check/`, claiming each set of candidates and each candidate with one atomic create, so a session that starts later or at the same moment prints nothing for it. The ledger records only that the question was put, never an answer. A candidate comes back only when it changes: a newer release, a different pin, a different version on this machine, another pending PR, or a changed merge state of the pending PR.
 
 Run it only in the session that talks to the operator, never in a worker another agent delegated: the delegating agent owns that conversation.
 
@@ -26,6 +26,6 @@ Each kind of line lands differently once the operator approves:
 
 | Line | Route |
 | --- | --- |
-| `omp`, `codex`, `ovnfs` | In atyrode/dotfiles, dispatch the `update-pins` workflow or run `ci/update-pins.sh <name>`. The bot PR lands through its required checks. |
+| `omp`, `codex`, `ovnfs` | Update only the approved names: in an isolated checkout of atyrode/dotfiles `main`, run `ci/update-pins.sh <approved names>` and land the PR through its required checks. Never dispatch the `update-pins` workflow for a partial approval: it refreshes every pin (and merges the result), including candidates the operator declined or was never asked about. |
 | `… on this machine …` | The machine is not running the generation dotfiles `main` pins. Activation is a separately authorized `atyrode apply`, never part of a bump, and needs its own approval even after a bump is approved. |
 | `pending …` | A bump is already proposed. Report its merge state instead of opening another. |

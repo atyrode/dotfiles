@@ -882,14 +882,18 @@ question can be put.
 
 The command tells each candidate once per machine, not once per session: it
 claims what it prints in a private ledger under
-`${XDG_STATE_HOME:-~/.local/state}/atyrode/update-check/`, under a lock, so a
-later or concurrent session stays silent about it. A candidate is new again when
-its release, the pin it is measured against, the version on this machine, the
-pending pull request or that request's merge state changes. The ledger records
-that the question was put, never an answer, and is neither approval nor
-activation authority: approval is the operator's answer in the conversation,
-and `atyrode apply` stays a separate grant. `check.sh --all` lists every
-candidate without touching the ledger.
+`${XDG_STATE_HOME:-~/.local/state}/atyrode/update-check/`, one atomically
+created entry per candidate set and per candidate, so a later or concurrent
+session stays silent about it. Entries are never rewritten; the history is
+trimmed to the newest entries, keeping every current one. A candidate is new
+again when its release, the pin it is measured against, the version on this
+machine, the pending pull request or that request's merge state changes. The
+ledger records that the question was put, never an answer, and is neither
+approval nor activation authority: approval is the operator's answer in the
+conversation, and `atyrode apply` stays a separate grant. An approval that
+covers some candidates is carried out with `ci/update-pins.sh <names>`, never by
+dispatching `update-pins`, which refreshes every pin. `check.sh --all` lists
+every candidate without touching the ledger.
 
 Plain `omp` uses the built-in agents directly, without extension copies that
 would shadow native identity. `omp-agent-references` rejects source per-agent

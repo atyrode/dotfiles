@@ -5,13 +5,15 @@
 # machine. Pins are read from each owner's default branch, not a checkout.
 #
 # Whether a candidate was already put to the operator is kept in a user-local
-# ledger, $XDG_STATE_HOME/atyrode/update-check/offered (default
-# ~/.local/state/...), one candidate identity per line. A candidate is printed
-# once on this machine, to whichever session claims it first under a lock, so
-# later and concurrent sessions stay silent about it until it changes: a new
-# release, a different pin, a different version on this machine, another
-# pending pull request or another merge state. The ledger only records that
-# the question was put. It never records an answer and is never approval.
+# ledger, $XDG_STATE_HOME/atyrode/update-check/offered/ (default
+# ~/.local/state/...): one symlink per entry, created atomically inside a
+# private directory, so there is no lock to expire and nothing is rewritten.
+# Each distinct set of current candidates is claimed as one round, and each
+# candidate inside it as one key; whoever creates the entry prints, so later and
+# concurrent sessions stay silent about it until it changes: a new release, a
+# different pin, a different version on this machine, another pending pull
+# request or another merge state. The ledger only records that the question
+# was put. It never records an answer and is never approval.
 #
 # `--all` lists every current candidate without reading or writing the ledger.
 # Requires gh and jq; any failed query or unusable ledger fails the whole
@@ -105,60 +107,62 @@ case "${XDG_STATE_HOME:-}" in
   *) state_base="$HOME/.local/state" ;;
 esac
 state_dir="$state_base/atyrode/update-check"
-(umask 077 && mkdir -p "$state_dir")
-if [ -L "$state_dir" ] || [ ! -d "$state_dir" ] || [ ! -O "$state_dir" ]; then
-  echo "update-check: $state_dir is not a directory this user owns" >&2
-  exit 1
-fi
-chmod 700 "$state_dir"
 ledger="$state_dir/offered"
-lock="$state_dir/lock"
-keep=200
-
-# The lock is a symlink whose target is the time it was taken: created in one
-# atomic step, so a holder that dies leaves a lock that says how old it is.
-# Held only while the ledger is read and appended, never across the network.
-locked=0
-release() {
-  if [ "$locked" -eq 1 ]; then
-    rm -f "$lock"
-    locked=0
-  fi
-}
-trap release EXIT
-tries=0
-while ! ln -s "$(date +%s)" "$lock" 2>/dev/null; do
-  tries=$((tries + 1))
-  if [ "$tries" -ge 100 ]; then
-    echo "update-check: ledger lock is held" >&2
+private_dir() { # path: create it private, refuse one this user does not own
+  (umask 077 && mkdir -p "$1")
+  if [ -L "$1" ] || [ ! -d "$1" ] || [ ! -O "$1" ]; then
+    echo "update-check: $1 is not a directory this user owns" >&2
     exit 1
   fi
-  taken="$(readlink "$lock" 2>/dev/null || true)"
-  case "$taken" in
-    '' | *[!0-9]*) ;;
-    *)
-      if [ $(($(date +%s) - taken)) -gt 30 ]; then
-        # Take a dead holder's lock aside; only one waiter wins the rename.
-        if mv "$lock" "$lock.stale.$$" 2>/dev/null; then
-          rm -f "$lock.stale.$$"
-        fi
-        continue
-      fi
-      ;;
-  esac
-  sleep 0.1
-done
-locked=1
+  chmod 700 "$1"
+}
+private_dir "$state_dir"
+private_dir "$ledger"
+keep=200
 
-touch "$ledger"
-chmod 600 "$ledger"
+digest() {
+  if command -v sha256sum >/dev/null; then
+    printf '%s' "$1" | sha256sum | cut -d' ' -f1
+  else
+    printf '%s' "$1" | shasum -a 256 | cut -d' ' -f1
+  fi
+}
+
+# Creating a symlink either succeeds or finds the entry already there, in one
+# step, so exactly one session claims an entry. Any other failure undoes this
+# run's claims and fails the check, so a later session asks.
+made=""
+claim() { # name target: 0 when this call created it, 1 when it was already there
+  if ln -s -- "$2" "$ledger/$1" 2>/dev/null; then
+    made="$made $1"
+    return 0
+  fi
+  if [ -L "$ledger/$1" ]; then
+    return 1
+  fi
+  for name in $made; do
+    rm -f "$ledger/$name"
+  done
+  echo "update-check: cannot record in $ledger" >&2
+  exit 1
+}
+
+# Sessions that see the same candidates race for one round, so one of them tells
+# the whole set; a session that sees a different set claims its own round, and
+# the per-candidate keys still keep any single candidate from being told twice.
+round="round-$(digest "$(printf '%s' "$candidates" | cut -f1)")"
+active="$round"
+if ! claim "$round" "$(date +%s)"; then
+  echo "updates: nothing new (every candidate was already put to the operator; --all lists them)"
+  exit 0
+fi
+
 fresh=""
-claimed=""
 while IFS="$tab" read -r key text; do
   [ -n "$key" ] || continue
-  if ! grep -qxF -- "$key" "$ledger"; then
-    claimed="$claimed$key
-"
+  name="key-$(digest "$key")"
+  active="$active $name"
+  if claim "$name" "$key"; then
     fresh="$fresh$text
 "
   fi
@@ -167,15 +171,21 @@ $candidates
 EOF_CANDIDATES
 
 if [ -z "$fresh" ]; then
-  release
   echo "updates: nothing new (every candidate was already put to the operator; --all lists them)"
-  exit 0
+else
+  printf '%s' "$fresh"
 fi
 
-printf '%s' "$claimed" >>"$ledger"
-if [ "$(wc -l <"$ledger")" -gt "$keep" ]; then
-  tail -n "$keep" "$ledger" >"$ledger.tmp"
-  mv "$ledger.tmp" "$ledger"
-fi
-release
-printf '%s' "$fresh"
+# Bound the history after the answer is out, keeping what is current however old
+# it is, so an unresolved candidate is not told again for being long-standing.
+# Failing to trim never changes what was said.
+prune() {
+  # shellcheck disable=SC2012 # mtime order; the names are fixed prefixes and hex
+  ls -t "$ledger" | tail -n +"$((keep + 1))" | while read -r name; do
+    case " $active " in
+      *" $name "*) ;;
+      *) rm -f "$ledger/$name" ;;
+    esac
+  done
+}
+prune || true

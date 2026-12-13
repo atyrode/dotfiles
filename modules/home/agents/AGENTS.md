@@ -167,7 +167,7 @@ Anthropic and OpenAI through OMP, and Gemini through AGY when an AGY route is
 eligible. Project only decision fields:
 
 ```sh
-omp usage --redact --json | jq -c '.reports[] | select(.provider=="anthropic" or .provider=="openai-codex") | {provider,fetchedAt,limits:[.limits[] | {label,status,remaining:.amount.remainingFraction,reset:.window.resetsAt}]}'
+omp usage --redact --json | jq -c '.reports[] | select(.provider=="anthropic" or .provider=="openai-codex") | {provider,fetchedAt,limits:[.limits[] | {label,status,scope:{shared:.scope.shared,tier:.scope.tier,windowId:.scope.windowId},remaining:.amount.remainingFraction,reset:.window.resetsAt}]}'
 agy usage --json | jq -c '.command.data.groups[] | select(.name=="Gemini Models") | .buckets[] | {window,remaining_fraction,reset_time}'
 ```
 
@@ -220,6 +220,11 @@ wish to use up quota. Shift work early, while OMP capacity remains: supervision,
 review and verification still run on OMP even when Gemini is available, so
 conserve that runway. If no eligible OMP supervisor can run, stop and report;
 never start `agy` as an unsupervised substitute.
+
+Carry any applicable AGY exclusion or opt-out into every delegated assignment
+and handoff, without forwarding private conversation text. A delegated worker
+does not choose AGY itself unless its assignment allows it; supervise `agy`
+with a shell-capable bundled agent, not a read-only or git-only one.
 
 ## Task tracking
 

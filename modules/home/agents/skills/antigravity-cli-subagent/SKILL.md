@@ -23,6 +23,10 @@ The named-worker routing below is OMP's: it needs the `task` tool's named,
 operator-visible workers. A session in a harness without them is not eligible;
 it does not run `agy` another way.
 
+Carry any applicable exclusion or opt-out into every delegated assignment and
+handoff, without forwarding private conversation text. A delegated worker does
+not choose `agy` itself unless its assignment allows it.
+
 ## Delegate a task, not a model turn
 
 Under the [Google Antigravity Terms, §6](https://antigravity.google/terms), use
@@ -86,7 +90,8 @@ with one named worker per bounded `agy` job. Name it descriptively in CamelCase
 with the inner model's family first, such as `AgyHydrogenDocsFix` or
 `AgyNeonParserReview`, so the Agents panel shows which model actually runs.
 Choose the OMP supervisor by **OMP delegation** in the personal Operator
-policy: a bundled agent picked for the job, inheriting its native model and
+policy: a shell-capable bundled agent (`task`, not a read-only `scout` or a
+git-only `reviewer`), inheriting its native model and
 effort. That choice is separate from the model running inside `agy`, selected
 through the CLI as described above. The named supervisor appears in OMP's
 Agents panel with its status, activity and transcript; the operator can
@@ -173,8 +178,11 @@ formats.
 
 ## Inspect, pause and resume
 
-- Start with `agy conversations list --limit 0 --sort age`. Match the intended
-  conversation and status before resuming; do not use `-c` to guess.
+- Resume only the conversation ID recorded from this worker's `init` event and
+  handed over in the handoff. Never list or browse saved conversations: the
+  listing shows titles or first-prompt previews from unrelated sessions. With no
+  recorded ID, start a fresh run; do not use `-c` to guess. Confirm the previous
+  process has exited and read its final `result` status first.
 - If more evidence is needed, inspect only the authorized conversation. Under
   `~/.gemini/antigravity-cli/`, open `conversations/<id>.db` using an SQLite URI
   with `mode=ro` (Python `sqlite3.connect(uri, uri=True)` works without the CLI).

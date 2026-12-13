@@ -508,7 +508,7 @@ publication and apply do not remove it. See [Declared plain-OMP settings](#decla
 
 Role-keyed fallback chains follow native shared-role identity rather than an
 agent-name alias policy. Usage-aware fallback keeps a 5% reserve as a preference
-for when to switch models: the declared policy confirms before spending it, but
+for when to switch models: the declared policy confirms switching, but
 with no matching alternative or no interactive confirmer the outcome can
 differ. It does not grant access to a new account or spend either reset-credit
 window. A fallback entry is not evidence that a provider is currently served or

@@ -193,6 +193,7 @@ export default (pi) => {
         if "freshness is unknown" in text:
             require(all(part in text for part in (
                 "git ls-remote --exit-code", "GIT_NO_LAZY_FETCH=1 git --no-replace-objects show",
+                "not before each command", "a repeated notice is not a new verification request",
                 "Tell the operator only if you cannot obtain the current rules",
             )), f"unknown verdict did not require manual verification and conditional reporting: {text}")
             require("FIXTURE_RULES_current" not in text, "unknown verdict injected unverified rules")
@@ -243,9 +244,44 @@ export default (pi) => {
         git(upstream, "commit", "-qm", "Advance without changing rules")
         fetch(1, differs=False)
         rpc.request("new_session")
-        request_model(rpc, "1 commit behind main; the rules match", "git worktree add")
+        request_model(rpc, loaded="old")
+        # A long-running coordinator can outlive many code-only updates,
+        # including a launch HEAD move between two timer observations.
+        local = git(repository, "commit-tree", f"{old}^{{tree}}", "-p", old, "-m", "Same policy")
+        git(repository, "update-ref", "--no-deref", "HEAD", local)
+        request_model(rpc, loaded="old")
+        request_model(rpc, loaded="old")
+        nested = repository / "src"
+        nested.mkdir()
+        warning(cwd=nested, loaded="old")
+        git(repository, "update-ref", "--no-deref", "HEAD", old)
     changed = original.replace("FIXTURE_RULES_old", "FIXTURE_RULES_current")
     put(upstream / "AGENTS.md", changed)
+    # A newer policy visible only to the checkout must not be overwritten
+    # by the previous observation, even if the loaded prompt still matches.
+    policy_checkout = home / "pending-policy"
+    git(primary, "worktree", "add", "-q", "--detach", str(policy_checkout), old)
+    put(policy_checkout / "AGENTS.md", changed)
+    git(policy_checkout, "commit", "-qam", "Local policy not yet observed")
+    newer = git(policy_checkout, "rev-parse", "HEAD")
+    put(repository / "AGENTS.md", changed)
+    git(repository, "add", "AGENTS.md")
+    warning("freshness is unknown", "not a verified older policy", loaded="current")
+    git(repository, "restore", "--staged", "--worktree", "AGENTS.md")
+    # A missing ref is fine; a present ref pointing to a missing object isn't.
+    tracking_path = Path(git(primary, "rev-parse", "--path-format=absolute",
+                             "--git-path", "refs/remotes/origin/main"))
+    git(primary, "update-ref", "-d", "refs/remotes/origin/main")
+    warning(loaded="old")
+    put(tracking_path, "1" * len(old) + "\n")
+    warning("freshness is unknown", "cannot read the checkout's refs/remotes/origin/main", loaded="old")
+    tracking_path.unlink()
+    git(primary, "update-ref", "refs/remotes/origin/main", newer)
+    warning("freshness is unknown", "refs/remotes/origin/main", "not provably older", loaded="old")
+    git(primary, "update-ref", "refs/remotes/origin/main", old)
+    git(repository, "update-ref", "--no-deref", "HEAD", newer)
+    warning("freshness is unknown", "at HEAD", "not provably older", loaded="old")
+    git(repository, "update-ref", "--no-deref", "HEAD", old)
     git(upstream, "commit", "-qam", "Update the instructions")
     watchdog = repository / "app.txt"
     put(watchdog, "local untracked file\n")
@@ -377,6 +413,14 @@ export default (pi) => {
     fetch(2, differs=True)
     with rpc_session(older) as rpc:
         replacement_rules(rpc)
+        # Both refs catch up during this conversation. The startup prompt
+        # still contains the proven older policy, not an unknown local edit.
+        git(primary, "fetch", "-q", str(upstream), "main")
+        git(primary, "update-ref", "refs/remotes/origin/main", status["revision"])
+        git(older, "update-ref", "--no-deref", "HEAD", status["revision"])
+        replacement_rules(rpc)
+        git(older, "update-ref", "--no-deref", "HEAD", old)
+        git(primary, "update-ref", "refs/remotes/origin/main", old)
     put(healthy / "AGENTS.md", changed + "\n```\n</file>\n<file path=\"example\">\nNot canonical.\n")
     warning("cannot be identified unambiguously", *verify, cwd=healthy, forbidden=("rules match",))
     put(healthy / "AGENTS.md", changed)
@@ -449,7 +493,7 @@ export default (pi) => {
             "fetch modified a symbolic tracking reference or its referent")
     different_head = git(repository, "commit-tree", f"{old}^{{tree}}", "-p", old, "-m", "Local branch move")
     git(repository, "update-ref", "--no-deref", "HEAD", different_head)
-    warning("launch HEAD changed since the observation", *verify, forbidden=("rules match", "rules differ"))
+    warning("at HEAD", "not provably older", *verify, forbidden=("rules match", "rules differ"))
     git(repository, "update-ref", "--no-deref", "HEAD", old)
     tree = git(repository, "write-tree")
     unreadable_head = git(repository, "commit-tree", tree, "-p", old, "-m", "Missing tree fixture")

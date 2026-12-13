@@ -143,8 +143,9 @@ Home Manager supplies the OMP user-file link, and OMP loads that file plus the
 applicable repository instructions when a session starts. An agent does not
 prepare its instructions by running `context render`, and the operator does not
 need to paste them. Apply also performs a final render using the activated
-generation's CLI. Rendering and loading are separate operations; neither
-rendering nor diagnostics refreshes an already-running session's loaded policy.
+generation's CLI. Rendering and loading are separate operations. OMP keeps the
+personal policy it loaded at startup; Codex can reload the global file in an
+existing session.
 
 Personal guidance contains durable preferences and safety/authority boundaries,
 not a fleet handbook or a second copy of repository engineering. Machine state
@@ -298,26 +299,28 @@ check begins. OMP also requires a completed, successful run from the user
 service manager. A previous receipt is not authoritative if a failed or
 interrupted check left it readable.
 OMP checks the loaded prompt before the first model request of each run,
-including on typed or bare continuation of a saved session. When the loaded
-document differs from the verified upstream blob, OMP receives the upstream
-`AGENTS.md` text with its commit, observation time and the stale prompt's
-blob fingerprint. That text supersedes the loaded myParcelle copy for the
-run without manual re-verification or an operator notice. The extension
-still directs work to a fresh ovnfs checkout (or Git worktree when ovnfs is
-unavailable). Nothing is added to a healthy request or saved to the
-conversation history by this check.
+including on typed or bare continuation of a saved session. A code-only
+change or a launch checkout behind main does not invalidate matching rules.
+The timer reports checkout lag separately; use a fresh isolated checkout for
+work. Matching rules cause no prompt. Only a previously verified document or
+one matching a proven ancestor can be replaced; an unrecognized local edit
+requires manual verification. A replacement supplies the verified `AGENTS.md`
+with its revision, observation time and the loaded prompt's blob fingerprint.
+The replacement governs the run without an operator notice. Nothing is saved
+to conversation history.
 
-Missing, invalid, overdue or unmatched observations, and prompt layouts whose
-document boundaries cannot be verified, give an unknown verdict and require
-manual verification. A verified replacement that exceeds the safe input
-budget after accounting for outgoing messages, including pending input,
-also requires manual verification; the extension never supplies a partial
-document. Report only if the rules cannot be verified or a change materially
-affects the work in progress.
+Missing, invalid, overdue or unmatched observations, uncertain ordering of
+different rules, and ambiguous prompt boundaries require manual verification
+at the start of work and before consequential actions, not per command.
+An observed copy must never override demonstrably newer rules. A verified
+replacement that exceeds the safe input budget after accounting for outgoing
+messages, including pending input, also requires manual verification; the
+extension never supplies a partial document. Report only if the rules cannot
+be verified or a change materially affects the work in progress.
 
 Linked worktrees and ovnfs checkouts from the observed repository share the
-observation, not the launch folder’s behind notice. For ovnfs the extension
-verifies the source repository, not the checkout's private Git directory.
+observation. For ovnfs the extension verifies the source repository, not the
+checkout's private Git directory.
 Independent clones and their checkouts must verify upstream themselves.
 Personal policy still applies when OMP does not load the extension.
 
@@ -366,8 +369,8 @@ a checkout. Authoring operations require an explicit `--repo PATH`, never a
 particular machine or directory name. Rendering does not activate a generation.
 Neither a source merge nor a bot merge authorizes apply, fleet deployment,
 secret migration, provider/archive mutation or any other live operation.
-Historical checkouts and already-running sessions retain their loaded snapshot;
-publication and activation do not silently rewrite it.
+Publication alone does not affect a running session. After activation, loading
+depends on the harness as described in [Instruction architecture](#instruction-architecture).
 
 ## Standalone Linux development image
 

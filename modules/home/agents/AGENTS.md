@@ -97,13 +97,27 @@ Put each option's details in its own label or in a list immediately before the
 option group. Use lists for comparisons within a question, never tables (even
 plain-text ones), because the question tool may omit columns.
 
-When presenting visual results through the question tool (concepts, storyboards,
-animations or captures), show every concept and variant produced, not just the
-recommendation. Include each one's GIF inline and its board or frames, plus the
-gallery path, so the operator can watch and compare them in the app. Stage all
-the batch's MP4s under `share/<batch>/<NN-concept>/` and give one ready-to-copy
-Windows PowerShell command to download the whole batch in order, not one command
-per file (for example, `scp -r user@host:/path/to/share/batch "$HOME\Downloads"`).
+Every image in a question passes `bash ~/.agents/skills/ask-images-check/check.sh
+<image>...` right before the ask, and the ask is sent only if it exits 0. Tern
+drops an image with a side over 4096 px without a word, and drops images from a
+form over about 6 MB, so never trust a producing agent's reported size. Quality
+rules for what you send:
+
+- Show every concept and variant produced, not just the recommendation.
+- Crop to the content: no long empty margins, no blank or failed captures. Look
+  at every image yourself before sending it.
+- One comparison per image. Put before and after side by side in one image,
+  each labelled.
+- Legible at native resolution, each side at most 4096 px. Never downscale to
+  fit: split instead. Group a long page into a few meaningful crops, not one
+  full-page strip.
+- Keep the form under about 6 MB: save large PNG boards as JPEG, and inline
+  only small GIFs.
+- For motion, stage the batch's MP4s under `share/<batch>/<NN-concept>/`, give
+  the gallery path if there is one, and one ready-to-copy Windows PowerShell
+  command that downloads the whole batch, not one per file (for example,
+  `scp -r user@host:/path/to/share/batch "$HOME\Downloads"`). Still pictures
+  need no download command.
 
 Ask as soon as a decision is identified, never at the end of the work: work it
 blocks waits for nobody but the operator. Continue with everything it doesn't

@@ -627,8 +627,9 @@ Declared keys are set to the repository values, whether missing or locally
 changed. Mappings are overlaid by key; lists are replaced as a whole.
 Undeclared keys are not removed, including keys dropped from a prior declaration.
 
-The primary agent uses Opus; workers and review use Codex primaries. Each
-role can fall back to the other provider, including widget, memory and vision.
+The primary agent uses Opus; workers use Sonnet 5.5 at High effort, falling
+back to Codex Terra, and review uses a Codex primary. Each role can fall back
+to the other provider, including widget, memory and vision.
 Fable is the planning primary, billed first to the plan's monthly API credits
 (see [Fable on API credits](#fable-on-api-credits)). Model-specific chains take
 precedence over the role chain wherever the model is active and carry the

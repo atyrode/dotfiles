@@ -1,20 +1,27 @@
 # Keeps the WSL guest's fleet tunnel usable. The guest's WireGuard can stop reaching dev-01 while the guest itself
 # stays up (14 December: no packet left it for over 14 minutes; dev-01 could not start a session toward the PC, so the CI
 # toggle, the runner registrar and the attestation all failed). `systemctl restart wireguard-fleet.service` ended it at
-# once and moved the NAT mapping, but the link then lasted only two to five minutes (14 December, 19:55 and 21:51), so
-# the watchdog is a mitigation, not a cure: it must notice within a minute and not wait long to try again. The cause is
-# not yet known; each silence therefore logs one `state:` line (peer endpoint, handshake age, byte counters, the
-# tunnel's transmit drops, the route to the endpoint and the packet-cutoff counter) to settle it from the journal.
+# once, but the link then lasted only two to five minutes (14 December, 19:55 and 21:51), so the watchdog is a
+# mitigation, not a cure.
+#
+# Hypothesis, not proven: the Windows NAT mapping behind WSL's NAT mode stops carrying the tunnel's UDP flow after a few
+# minutes although it is in use (microsoft/WSL#8369), and a restart helps because the interface comes back on a new
+# random source port, hence a new mapping. The watchdog therefore tries the gentler remedy first: it rebinds the
+# WireGuard socket to a new random port (`wg set <interface> listen-port 0`), which changes nothing else, and only if
+# the controller still does not answer `settleSeconds` later does it restart the tunnel unit. Each silence logs `state:`
+# lines (peer endpoint, handshake age, byte counters, the tunnel's transmit drops, the route to the endpoint and the
+# packet-cutoff counter) so the journal can confirm or refute the hypothesis.
 #
 # Every `intervalSeconds` it pings the fleet controller over the tunnel. After `graceSeconds` of unbroken silence it
-# restarts the tunnel unit, and never twice within `minRestartSeconds`. While the controller answers, a tick changes
-# nothing and says nothing: the unit's own Starting/Finished lines are below `LogLevelMax`, and the watchdog's lines are
-# notices. A tunnel unit that is not active is left alone (a stop is somebody's decision, and the restart is a
-# `try-restart`, so a stop that lands during the check is not undone). The controller itself being down only costs one
-# harmless restart per `minRestartSeconds`.
+# rotates the source port; after `settleSeconds` more it restarts the unit, never twice within `minRestartSeconds`, and
+# when that fails too the cycle starts again. While the controller answers, a tick changes nothing and says nothing:
+# the unit's own Starting/Finished lines are below `LogLevelMax`, and the watchdog's lines are notices. A tunnel unit
+# that is not active is left alone (a stop is somebody's decision, and the restart is a `try-restart`, so a stop that
+# lands during the check is not undone). The controller itself being down only costs a rotation and one harmless
+# restart per cycle.
 #
 # Restarting the tunnel unit restarts what is bound to it: the toggle `sshd`, the Tern frontend `wsl-tern-native`
-# (its connections drop and reconnect) and the tunnel's own per-peer units.
+# (its connections drop and reconnect) and the tunnel's own per-peer units; a rotation restarts nothing.
 #
 # Everything it says is a journal line of `wsl-fleet-watchdog.service` (identifier `wsl-fleet-watchdog`).
 {
@@ -32,6 +39,7 @@ let
       or "${lib.removeSuffix "\n" (builtins.readFile ../../vars/per-machine/dev-01/wireguard-network-fleet/prefix/value)}::1";
   intervalSeconds = fixture.intervalSeconds or 15;
   graceSeconds = fixture.graceSeconds or 60;
+  settleSeconds = fixture.settleSeconds or 30;
   minRestartSeconds = fixture.minRestartSeconds or 120;
   unit = "wireguard-${interface}.service";
 
@@ -52,6 +60,7 @@ let
       unit=${unit}
       interface=${interface}
       grace=${toString graceSeconds}
+      settle=${toString settleSeconds}
       min_gap=${toString minRestartSeconds}
       state=''${RUNTIME_DIRECTORY:-/run/wsl-fleet-watchdog}
       # The guest's own uptime: unaffected by a clock that moves.
@@ -90,7 +99,10 @@ let
 
       if ping -6 -n -q -c 2 -W 3 -- "$controller" >/dev/null 2>&1; then
         if since=$(number silent-since) && [[ -n $since ]]; then
-          say "$controller answers again after $((now - since)) s of silence"
+          last=$(number last-action)
+          remedy=none
+          if [[ -n $last && $last -ge $since ]]; then remedy=$(number last-kind); fi
+          say "$controller answers again after $((now - since)) s of silence (last remedy: $remedy)"
           rm -f -- "$state/silent-since"
         fi
         exit 0
@@ -100,18 +112,50 @@ let
       if [[ -z $since ]]; then
         since=$now
         printf '%s\n' "$now" >"$state/silent-since"
-        say "$controller does not answer over ${interface}; restarting $unit if it stays silent for $grace s"
+        say "$controller does not answer over ${interface}; rotating its source port after $grace s of silence, restarting $unit $settle s later if that does not help"
         state_line
       fi
-      last=$(number last-restart)
-      # After a restart the silence is counted again from the restart, not from the first miss.
+      last=$(number last-action)
+      kind=
+      # The silence is counted again from the last remedy of this outage, not from the first miss: a rotation gets
+      # `settle` seconds to work, a restart (or the first remedy) `grace`.
       from=$since
-      if [[ -n $last && $last -gt $since ]]; then from=$last; fi
-      ((now - from >= grace)) || exit 0
-      if [[ -n $last ]] && ((now - last < min_gap)); then exit 0; fi
+      needed=$grace
+      if [[ -n $last && $last -ge $since ]]; then
+        from=$last
+        kind=$(number last-kind)
+        if [[ $kind == rotate ]]; then needed=$settle; fi
+      fi
+      ((now - from >= needed)) || exit 0
 
-      printf '%s\n' "$now" >"$state/last-restart"
+      action=rotate
+      if [[ $kind == rotate ]]; then action=restart; fi
+      if [[ $action == restart ]]; then
+        lr=$(number last-restart)
+        if [[ -n $lr ]] && ((now - lr < min_gap)); then exit 0; fi
+      fi
+
       state_line
+      if [[ $action == rotate ]]; then
+        old=$(wg show "$interface" listen-port 2>/dev/null || :)
+        if wg set "$interface" listen-port 0 2>/dev/null; then
+          printf '%s\n' "$now" >"$state/last-action"
+          printf '%s\n' rotate >"$state/last-kind"
+          new=$(wg show "$interface" listen-port 2>/dev/null || :)
+          # A port that did not change (the link is down, so the socket is not bound) is said so: it is not a rotation.
+          if [[ $new =~ ^[1-9][0-9]*$ && $new != "$old" ]]; then
+            say "$controller silent for $((now - since)) s over ${interface}; rotated the WireGuard source port (was ''${old:-?}, now $new); restarting $unit in $settle s if that does not help"
+          else
+            say "$controller silent for $((now - since)) s over ${interface}; the WireGuard source port did not change (was ''${old:-?}, now ''${new:-?}); restarting $unit in $settle s if that does not help"
+          fi
+          exit 0
+        fi
+        complain "could not rotate the source port of $interface; restarting $unit instead"
+      fi
+
+      printf '%s\n' "$now" >"$state/last-action"
+      printf '%s\n' restart >"$state/last-kind"
+      printf '%s\n' "$now" >"$state/last-restart"
       say "$controller silent for $((now - since)) s over ${interface}; restarting $unit"
       if ! systemctl try-restart "$unit"; then
         complain "restarting $unit failed"
@@ -128,13 +172,13 @@ in
 {
   assertions = [
     {
-      assertion = graceSeconds >= 2 * intervalSeconds && minRestartSeconds >= graceSeconds;
-      message = "The fleet watchdog needs a grace of at least two intervals and a restart gap of at least the grace.";
+      assertion = graceSeconds >= 2 * intervalSeconds && settleSeconds >= 2 * intervalSeconds && minRestartSeconds >= graceSeconds;
+      message = "The fleet watchdog needs a grace and a settle time of at least two intervals and a restart gap of at least the grace.";
     }
   ];
 
   systemd.services.wsl-fleet-watchdog = {
-    description = "Restart the WSL fleet tunnel when the controller stops answering over it";
+    description = "Rotate or restart the WSL fleet tunnel when the controller stops answering over it";
     # A switch must neither run it nor stop one in flight.
     restartIfChanged = false;
     serviceConfig = {

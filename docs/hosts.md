@@ -863,22 +863,35 @@ the guest itself stays up (14 December: no packet left it for over 14 minutes,
 so dev-01's `wsl unreachable` log, the toggle, the registrar and the
 attestation all failed until `systemctl restart wireguard-fleet.service`; the
 link then lasted only two to five minutes, so the watchdog is a mitigation and
-the cause is still open). `wsl-fleet-watchdog.timer` pings dev-01's overlay
-address (`::1` of the fleet prefix) every 15 seconds. After 60 seconds of
-unbroken silence it runs `systemctl try-restart wireguard-fleet.service`,
-never twice within 120 seconds, and logs notices under
-`journalctl -t wsl-fleet-watchdog`: the first silent check, the restart, and
-the link answering again. Each silence also logs two `state:` lines (at the
-first silent check and just before the restart): the peer endpoint, handshake
-age, byte counters, the tunnel's transmit drops, the route to the endpoint and
-the packet-cutoff counter, to settle from the journal where the packets stop.
-A healthy link changes nothing, and the unit's journal stays empty (`LogLevelMax=notice`
-keeps systemd's own start and finish lines out). A tunnel unit that is not
-active is left alone, and a stop that lands during a check is not undone.
-A restart also restarts everything bound to the tunnel unit: the toggle `sshd`,
-the Tern frontend `wsl-tern-native` (its connections drop and reconnect) and
-the tunnel's own per-peer units. It does not touch the pool, the hold or any
-receipt.
+the cause is still open).
+
+*Hypothesis, not proven:* the Windows NAT behind WSL's NAT mode stops carrying
+the tunnel's UDP flow after a few minutes although it is in use
+([microsoft/WSL#8369](https://github.com/microsoft/WSL/issues/8369)), and a
+restart helps because the interface comes back on a new random source port,
+hence a new mapping. The `listenPort` stays unset (random) for that reason.
+
+`wsl-fleet-watchdog.timer` pings dev-01's overlay address (`::1` of the fleet
+prefix) every 15 seconds. After 60 seconds of unbroken silence it first
+**rotates the source port** (`wg set fleet listen-port 0`): the socket rebinds
+to a new random port and nothing else restarts. If the controller still does
+not answer 30 seconds later it runs `systemctl try-restart
+wireguard-fleet.service`, never twice within 120 seconds, and the cycle starts
+again while the silence lasts. Notices under `journalctl -t wsl-fleet-watchdog`
+say which remedy ran: the first silent check, the rotation (old and new port),
+the restart, and the link answering again with the last remedy that preceded
+it. Each silence also logs `state:` lines (at the first silent check and just
+before each remedy): the peer endpoint, handshake age, byte counters, the
+tunnel's transmit drops, the route to the endpoint and the packet-cutoff
+counter, so the journal can confirm or refute the hypothesis (a link that
+heals after a rotation supports it; one that needs the restart does not).
+A healthy link changes nothing, and the unit's journal stays empty
+(`LogLevelMax=notice` keeps systemd's own start and finish lines out). A tunnel
+unit that is not active is left alone, and a stop that lands during a check is
+not undone. A restart also restarts everything bound to the tunnel unit: the
+toggle `sshd`, the Tern frontend `wsl-tern-native` (its connections drop and
+reconnect) and the tunnel's own per-peer units; a rotation restarts nothing.
+Neither touches the pool, the hold or any receipt.
 
 Status also shows the last attestation, any receipt block on the last start
 or restore, and the day's traffic and ceilings. Historical attestation and

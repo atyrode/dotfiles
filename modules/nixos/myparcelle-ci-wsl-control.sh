@@ -1412,7 +1412,7 @@ cut_for_stop() {
 drain_for_apply() {
   local seq=$1 slot entry id status engine active busy_jobs=0 settle remaining count
   local generation=${2:-} request=${3:-} record=${4:-}
-  local deadline=$((SECONDS + 1800)) slot_docker_timeout=5s request_max_time=10
+  local deadline=$((SECONDS + 1800)) slot_docker_timeout=5s request_max_time=40
   local -a registration
   exclude_activation
   open_state
@@ -1430,7 +1430,7 @@ drain_for_apply() {
   control_unlock
 
   exec 8>"$runtime/registrations"
-  flock -w 15 8 || fail 'runner registration did not settle; no jobs were stopped; run apply again'
+  flock -w 45 8 || fail 'runner registration did not settle; no jobs were stopped; run apply again'
   for ((slot = 1; slot <= max_slots; slot++)); do
     [[ $(cut_seq) == "$seq" ]] || fail 'a stop superseded the apply drain'
     [[ -e $state/registration-$slot ]] || continue

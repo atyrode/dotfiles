@@ -21,6 +21,13 @@
 # (/etc/github-agent-broker/gh/<account>) and the placeholder (refused if the
 # broker does not answer), the operator's login otherwise. docs/secrets.md#agents-github-app
 # holds the operator's one-time setup.
+#
+# A second App, the reviewer (`myparcelle-reviewer`, myParcelle #5517), has its
+# own key and its own socket, /run/github-agent-broker/reviewer.sock: the broker
+# mints its tokens with pull request write and metadata read alone, for
+# myParcelle alone, and the socket only reads a pull request and its reviews
+# and submits a review bound to the head it examined. Nothing of it exists until
+# its App ID is set (docs/secrets.md#reviewer-github-app).
 {
   config,
   host,
@@ -43,7 +50,9 @@ let
   owners = lib.attrNames repositories;
   credential = import ./github-agent-credential.nix { inherit pkgs; };
   socketUnits =
-    map (owner: "github-agent-broker-${owner}.socket") owners ++ lib.optional pool.enable poolSocket;
+    map (owner: "github-agent-broker-${owner}.socket") owners
+    ++ lib.optional pool.enable poolSocket
+    ++ lib.optional reviewer.enable reviewerSocket;
 
   # The PC registrar: the WSL PC holds no GitHub credential. Its registrar
   # UID reaches `registrar`'s account here by SSH over fleet WireGuard, with its own key, for one forced command, which
@@ -55,6 +64,43 @@ let
   poolSocket = "github-agent-broker-pc-pool.socket";
   registrar = "wsl-pc-registrar";
   wslAddress = (import ../../fleet/wsl-tern-host.nix).address;
+
+  # The reviewer App: its own prompted key, placed only once its App ID is set.
+  reviewer = cfg.reviewer // {
+    enable = clientId != null && cfg.reviewer.appId != null;
+    generator = "github-reviewer-app";
+    keyFile = "/run/secrets/vars/github-reviewer-app/private-key";
+    socket = "reviewer";
+  };
+  reviewerReported = config.clan.core.vars.generators.${reviewer.generator}.files."private-key".path;
+  reviewerSocket = "github-agent-broker-reviewer.socket";
+
+  # A GitHub App's private key: per machine, prompted, never minted here (GitHub generates it). The operator feeds the
+  # downloaded PEM on stdin (`clan vars set`), so it never crosses a screen, an argument or shell history; it is placed
+  # for the broker's user alone.
+  appKey = name: description: {
+    prompts."private-key" = {
+      inherit description;
+      type = "multiline-hidden";
+    };
+
+    files."private-key" = {
+      secret = true;
+      owner = user;
+      group = user;
+      mode = "0400";
+    };
+
+    runtimeInputs = [ pkgs.openssl ];
+
+    # A bad paste fails on the operator's terminal, never at activation, and
+    # the diagnostic does not quote it.
+    script = ''
+      openssl pkey -in "$prompts/private-key" -noout 2>/dev/null ||
+        { echo "${name}: private-key is not a PEM private key" >&2; exit 1; }
+      cp "$prompts/private-key" "$out/private-key"
+    '';
+  };
   registrarCommand = pkgs.writeShellApplication {
     name = "wsl-pc-registrar";
     runtimeInputs = [
@@ -125,6 +171,13 @@ let
           ];
           callerUser = registrar;
           inherit (pool) requestsPerHour;
+        };
+      }
+      // lib.optionalAttrs reviewer.enable {
+        reviewer = {
+          inherit (reviewer) appId keyFile callerUser;
+          owner = "tyrode-dev";
+          repository = "myparcelle";
         };
       }
     )
@@ -203,6 +256,20 @@ in
         description = "At most this many PC registrar requests an hour.";
       };
     };
+    reviewer = {
+      appId = lib.mkOption {
+        type = lib.types.nullOr (lib.types.strMatching "[1-9][0-9]*");
+        # Placeholder until the operator creates `myparcelle-reviewer` (docs/secrets.md#reviewer-github-app): null
+        # keeps its route, socket and key off, and nothing falls back to the agents' App.
+        default = null;
+        description = "The reviewer App's (`myparcelle-reviewer`) App ID, its JWT issuer (public). Null keeps the reviewer route off.";
+      };
+      callerUser = lib.mkOption {
+        type = lib.types.str;
+        default = host.username;
+        description = "The only account whose processes the reviewer's socket serves.";
+      };
+    };
   };
 
   config = {
@@ -218,6 +285,11 @@ in
       {
         assertion = !pool.enable || pool.runnerGroupId > 1;
         message = "the PC registrar needs its own runner group, not the default one";
+      }
+      {
+        assertion =
+          !reviewer.enable || reviewerReported == "/no-such-path" || reviewerReported == reviewer.keyFile;
+        message = "the reviewer route expects ${reviewer.keyFile}, but sops-nix places it at ${reviewerReported}";
       }
     ];
 
@@ -250,31 +322,12 @@ in
       '';
     };
 
-    # Per machine, prompted, never minted here: GitHub generates the key. The
-    # operator feeds the downloaded PEM on stdin (`clan vars set`), so it never
-    # crosses a screen, an argument or shell history.
-    clan.core.vars.generators.${generator} = {
-      prompts."private-key" = {
-        description = "the agents' GitHub App private key (App settings > Private keys > Generate a private key; the downloaded .pem)";
-        type = "multiline-hidden";
-      };
-
-      files."private-key" = {
-        secret = true;
-        owner = user;
-        group = user;
-        mode = "0400";
-      };
-
-      runtimeInputs = [ pkgs.openssl ];
-
-      # A bad paste fails on the operator's terminal, never at activation, and
-      # the diagnostic does not quote it.
-      script = ''
-        openssl pkey -in "$prompts/private-key" -noout 2>/dev/null ||
-          { echo "github-agent-app: private-key is not a PEM private key" >&2; exit 1; }
-        cp "$prompts/private-key" "$out/private-key"
-      '';
+    clan.core.vars.generators = {
+      ${generator} =
+        appKey generator "the agents' GitHub App private key (App settings > Private keys > Generate a private key; the downloaded .pem)";
+      ${reviewer.generator} = lib.mkIf reviewer.enable (
+        appKey reviewer.generator "the reviewer GitHub App (myparcelle-reviewer) private key (App settings > Private keys > Generate a private key; the downloaded .pem)"
+      );
     };
 
     # The resolver reads which accounts are enrolled here, not from the
@@ -302,6 +355,16 @@ in
           }
         ) owners
       )
+      # The reviewer's gh configuration: its requests go to the reviewer's socket. Not an enrolled account: the
+      # resolver never selects it; a reviewer names it (GH_CONFIG_DIR).
+      // lib.optionalAttrs reviewer.enable {
+        "github-agent-broker/gh/${reviewer.socket}/config.yml".text = ''
+          version: "1"
+          git_protocol: ssh
+          prompt: disabled
+          http_unix_socket: ${runtime}/${reviewer.socket}.sock
+        '';
+      }
     );
 
     systemd = lib.mkIf (clientId != null) {
@@ -339,6 +402,24 @@ in
               Service = "github-agent-broker.service";
               # The registrar's account alone; the broker also checks the caller's UID itself.
               SocketUser = registrar;
+              SocketMode = "0600";
+              DirectoryMode = "0755";
+              RemoveOnStop = true;
+            };
+          };
+        }
+        // lib.optionalAttrs reviewer.enable {
+          github-agent-broker-reviewer = {
+            description = "The reviewer App's route: pull request reviews alone";
+            wantedBy = [ "sockets.target" ];
+            # The reviewer's own key: without it no socket, and the agents' App is never used instead.
+            unitConfig.ConditionPathExists = reviewer.keyFile;
+            socketConfig = {
+              ListenStream = "${runtime}/${reviewer.socket}.sock";
+              FileDescriptorName = reviewer.socket;
+              Service = "github-agent-broker.service";
+              # The reviewer's caller alone; the broker also checks the caller's UID itself.
+              SocketUser = reviewer.callerUser;
               SocketMode = "0600";
               DirectoryMode = "0755";
               RemoveOnStop = true;

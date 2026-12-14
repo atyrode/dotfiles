@@ -433,6 +433,81 @@ rather than 5,000, and `journalctl -u github-agent-broker` shows one
 Rotate by generating a new key on the App's page, storing it with the same
 command, applying, and then deleting the old key on GitHub.
 
+## Reviewer GitHub App
+
+A second App, `myparcelle-reviewer`, gives pull request reviews an identity
+other than the agents' App that writes the branches (myParcelle #5517). The
+same broker serves it on its own socket,
+`/run/github-agent-broker/reviewer.sock`, with its own key, the per-machine
+prompted var `github-reviewer-app/private-key` (0400 for `gh-broker`). Its
+installation holds Contents write, because GitHub counts an App's approval
+toward a required review only then. The broker never uses that permission. It
+mints every reviewer token with Pull requests write and Metadata read alone,
+for myParcelle alone. The socket allows only reads of a pull request and its
+reviews (`GET pulls/N`, `pulls/N/reviews`, `pulls/N/reviews/ID`,
+`pulls/N/reviews/ID/comments`) and one write,
+`POST /repos/tyrode-dev/myParcelle/pulls/N/reviews`. The review must name its
+`event` (`APPROVE`, `REQUEST_CHANGES` or `COMMENT`) and the full SHA of the
+head it examined (`commit_id`), so GitHub never binds it to a head pushed
+since. The broker refuses any other route before it reaches GitHub, including
+merges, pushes, dismissals, comments and GraphQL. Without its key the socket
+does not start, and the broker refuses its calls. The agents' App is never
+used instead.
+
+The socket serves one account, `atyrode.githubAgentBroker.reviewer.callerUser`
+(the operator's by default). The broker checks the caller's UID itself. Every
+agent session of that account can therefore reach it, branch writers included.
+The route limits what can be done, not who asks. To keep branch writers from
+it, run the reviewer under its own account and name that account here.
+
+A reviewer calls it with `gh`, outside myParcelle's guard launcher; the
+resolver never selects this socket. `gh` needs some token to send, and the
+broker replaces whatever it sends:
+
+```sh
+GH_CONFIG_DIR=/etc/github-agent-broker/gh/reviewer GH_TOKEN=unused \
+  gh api -X POST repos/tyrode-dev/myParcelle/pulls/N/reviews \
+  -f event=APPROVE -f commit_id=<head SHA> -f body='…'
+```
+
+The route is off until the App exists:
+`atyrode.githubAgentBroker.reviewer.appId` is null, and nothing is declared
+for the reviewer, neither a socket nor a key. One-time setup, in order:
+
+1. Create the App at
+   `https://github.com/organizations/tyrode-dev/settings/apps/new`, named
+   `myparcelle-reviewer`: no user authorization, no device flow, webhook
+   inactive, no events, installable on this account only. Repository
+   permissions: Contents and Pull requests **Read and write**; Metadata is
+   implied; everything else, and every organization permission, **No access**.
+2. Note the **App ID** (public) and **Generate a private key** once.
+3. **Install App** on `tyrode-dev` with **Only select repositories**:
+   `myParcelle`.
+4. On a branch, set the default of `atyrode.githubAgentBroker.reviewer.appId`
+   in [the module](../modules/nixos/github-agent-broker.nix) to the App ID as
+   a string. Then, in your own terminal, on an operator device, in a checkout
+   of that branch (prefix `clan` with `nix shell nixpkgs#age-plugin-se -c` on
+   Linux):
+
+   ```sh
+   pem=$(ls -t ~/Downloads/myparcelle-reviewer.*.private-key.pem | head -1)
+   openssl pkey -in "$pem" -noout && clan vars set dev-01 github-reviewer-app/private-key < "$pem" && rm "$pem"
+   ```
+
+   The key travels on stdin only. Publish the encrypted output, merge, then
+   `atyrode apply dev-01`.
+
+Verify after apply: `systemctl status github-agent-broker-reviewer.socket` is
+listening. A review submitted as above appears on the pull request under
+`myparcelle-reviewer[bot]`. `journalctl -u github-agent-broker` shows "minted a
+reviewer token for tyrode-dev". A merge through the same socket
+(`gh api -X PUT repos/tyrode-dev/myParcelle/pulls/N/merge` with the same
+environment) is answered 403 "not a reviewer route".
+
+Rotate as for the agents' App, with `github-reviewer-app/private-key`. To turn
+the route off, set the App ID back to null and apply; then delete the App's
+keys on GitHub, or uninstall the App.
+
 ## osquery enrollment
 
 Two generators, both random enrollment credentials rather than API tokens:

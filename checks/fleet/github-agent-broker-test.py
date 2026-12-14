@@ -5,7 +5,8 @@ agents' routes and repositories (the token itself bound to them), the quota
 floors from GitHub's own counts (monotone within a window, less what requests
 in flight may spend),
 downloads followed without the token, redirects of the App's own calls refused
-(the JWT never follows one), and no credential in an answer or the log.
+(the JWT never follows one), no credential in an answer or the log, and the
+reviewer App's socket: its own key, narrowed tokens and review routes alone.
 
     python3 github-agent-broker-test.py BROKER.py
 """
@@ -16,6 +17,7 @@ import http.client
 import json
 import os
 import pwd
+import re
 import socket
 import subprocess
 import sys
@@ -38,6 +40,22 @@ CONFINED = {"id": 7, "name": "pc-pool", "default": False, "visibility": "selecte
             "restricted_to_workflows": False}
 PC_LABELS = ["self-hosted", "linux", "x64", "ci-shared", "ci-compare", "wsl-pool"]
 PC_NAME = "wsl-merge-2-0123abcd-0000-4000-8000-00000000beef"
+# The reviewer App (`Reviewer`): its own key and issuer.
+REVIEWER_APP = 424242
+reviewer_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+ISSUERS = {CLIENT_ID: public, REVIEWER_APP: reviewer_key.public_key()}
+# Each App's installations, by its JWT issuer. The reviewer's holds Contents write (its approval counts only so); its
+# tokens never carry it.
+INSTALLATIONS = {
+    CLIENT_ID: [
+        {"id": 11, "account": {"login": "Tyrode-Dev"}, "permissions": {
+            "metadata": "read", "pull_requests": "write", "organization_self_hosted_runners": "write"}},
+        {"id": 22, "account": {"login": "atyrode"}, "permissions": {"metadata": "read", "contents": "write"}},
+    ],
+    REVIEWER_APP: [{"id": 33, "account": {"login": "tyrode-dev"}, "permissions": {
+        "metadata": "read", "contents": "write", "pull_requests": "write"}}],
+}
+HEAD = "0123456789abcdef0123456789abcdef01234567"
 
 
 def unb64(part: str) -> bytes:
@@ -72,18 +90,17 @@ github = GitHub()
 class Fake(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
-    def _jwt_ok(self) -> bool:
+    def _jwt_ok(self):
+        """The App whose key signed the JWT (its issuer), or an AssertionError."""
         scheme, _, jwt = self.headers.get("Authorization", "").partition(" ")
-        if scheme != "Bearer":
-            return False
+        assert scheme == "Bearer", scheme
         header, claims, signature = jwt.split(".")
-        public.verify(unb64(signature), f"{header}.{claims}".encode(), padding.PKCS1v15(), hashes.SHA256())
         decoded = json.loads(unb64(claims))
+        ISSUERS[decoded["iss"]].verify(unb64(signature), f"{header}.{claims}".encode(), padding.PKCS1v15(), hashes.SHA256())
         now = time.time()
         assert json.loads(unb64(header)) == {"alg": "RS256", "typ": "JWT"}
-        assert decoded["iss"] == CLIENT_ID, decoded
         assert decoded["iat"] <= now and decoded["exp"] - decoded["iat"] <= 600 and decoded["exp"] > now, decoded
-        return True
+        return decoded["iss"]
 
     def _answer(self, status: int, value, headers: dict | None = None) -> None:
         data = value if isinstance(value, bytes) else json.dumps(value).encode()
@@ -110,14 +127,13 @@ class Fake(BaseHTTPRequestHandler):
             return
         if path.startswith("/app/"):
             github.app.append((self.command, path, json.loads(body) if body else None))
-            assert self._jwt_ok()
+            issuer = self._jwt_ok()
             if path == "/app/installations?per_page=100":
-                self._answer(200, [
-                    {"id": 11, "account": {"login": "Tyrode-Dev"}, "permissions": {
-                        "metadata": "read", "pull_requests": "write", "organization_self_hosted_runners": "write"}},
-                    {"id": 22, "account": {"login": "atyrode"}, "permissions": {"metadata": "read", "contents": "write"}},
-                ])
-            elif github.redirect_mint:
+                self._answer(200, INSTALLATIONS[issuer])
+                return
+            # An App mints only for its own installations.
+            assert int(path.split("/")[3]) in {entry["id"] for entry in INSTALLATIONS[issuer]}, (issuer, path)
+            if github.redirect_mint:
                 self._answer(302, b"", {"Location": f"http://127.0.0.1:{self.server.server_port}/elsewhere"})
             elif github.fail_mint:
                 self._answer(403, {"message": "token secret-in-error"})
@@ -457,6 +473,174 @@ def pool_registrar(base: str, work: str) -> None:
         process.wait(timeout=10)
 
 
+def reviewer_route(base: str, work: str) -> None:
+    """The reviewer App's socket: its own key, issuer and installation; tokens minted with pull request write and
+    metadata read alone, for myParcelle alone; a pull request and its reviews read and a review bound to a head
+    submitted, every other route refused before GitHub; nothing without its configuration, its caller or its key."""
+    spec = importlib.util.spec_from_file_location("broker", BROKER)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    agents_key, review_key = os.path.join(work, "reviewer-agents-key.pem"), os.path.join(work, "reviewer-key.pem")
+    for path, private in ((agents_key, key), (review_key, reviewer_key)):
+        with open(path, "wb") as handle:
+            handle.write(private.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption()))
+    me = pwd.getpwuid(os.getuid()).pw_name
+
+    def configure(name: str, reviewer) -> str:
+        config = os.path.join(work, f"reviewer-{name}.json")
+        with open(config, "w") as handle:
+            json.dump({
+                "api": base, "clientId": CLIENT_ID, "keyFile": agents_key, "owners": {"tyrode-dev": ["myparcelle"]},
+                "floor": {"reserve": 500, "emergency": 100}, "upstreams": {"api.github.com": base, "uploads.github.com": base},
+                **({} if reviewer is None else {"reviewer": reviewer}),
+            }, handle)
+        return config
+
+    def reviewer(**change) -> dict:
+        return {"appId": str(REVIEWER_APP), "keyFile": review_key, "callerUser": me, "owner": "tyrode-dev", "repository": "myparcelle", **change}
+
+    def start(name: str, settings: dict):
+        org, rev = os.path.join(work, f"reviewer-{name}-org.sock"), os.path.join(work, f"reviewer-{name}.sock")
+        log = open(os.path.join(work, f"reviewer-{name}.log"), "w+")
+        process = subprocess.Popen([sys.executable, BROKER, configure(name, settings), f"tyrode-dev={org}", f"reviewer={rev}"],
+                                   stdout=log, stderr=subprocess.STDOUT)
+        for _ in range(100):
+            if os.path.exists(org) and os.path.exists(rev):
+                break
+            time.sleep(0.05)
+        return process, org, rev, log
+
+    def stop(process) -> None:
+        process.terminate()
+        process.wait(timeout=10)
+
+    # Without its configuration, or with its App ID still unset, the broker serves no reviewer socket at all.
+    for name, settings, reason in (("none", None, "unconfigured"), ("unset", reviewer(appId=None), "reviewer App's ID is not set"),
+                                   ("empty", reviewer(appId=""), "reviewer App's ID is not set")):
+        stray = subprocess.run([sys.executable, BROKER, configure(name, settings), f"reviewer={os.path.join(work, f'{name}.sock')}"],
+                               capture_output=True, text=True, timeout=30)
+        assert stray.returncode != 0 and reason in stray.stderr, (name, stray)
+
+    reviews = "/repos/tyrode-dev/myParcelle/pulls/5/reviews"
+    review = json.dumps({"event": "APPROVE", "commit_id": HEAD, "body": "Reviewed at this head."}).encode()
+    github.app.clear()
+    github.api.clear()
+    github.remaining, github.reset, github.lifetime = 5000, int(time.time()) + 3600, 3600
+    process, org, rev, log = start("on", reviewer())
+    try:
+        # A review bound to the head examined goes on, with a token the reviewer App minted for myParcelle alone with
+        # pull request write and metadata read, and nothing else (its installation's Contents write included).
+        assert call(rev, "POST", reviews, review)[0] == 200
+        assert mints() == [("POST", "/app/installations/33/access_tokens", {
+            "repositories": ["myparcelle"], "permissions": {"metadata": "read", "pull_requests": "write"}})], mints()
+        token = f"token ghs_33_{github.serial}"
+        assert github.api[-1] == ("POST", reviews, token, review), github.api[-1]
+        # Its reads: the pull request (its head) and its reviews.
+        for path in ("/repos/tyrode-dev/myparcelle/pulls/5", f"{reviews}?per_page=100", f"{reviews}/9", f"{reviews}/9/comments"):
+            assert call(rev, "GET", path)[0] == 200, path
+            assert github.api[-1][1:3] == (path, token), github.api[-1]
+        for event in ("REQUEST_CHANGES", "COMMENT"):
+            assert call(rev, "POST", reviews, json.dumps({"event": event, "commit_id": HEAD}).encode())[0] == 200, event
+        assert len(mints()) == 1
+        # The agents' socket of the same broker keeps the agents' App and its own token; the reviewer's calls (its
+        # quota look included) carry the reviewer's token alone.
+        reviewed = len(github.api)
+        assert call(org, "GET", "/repos/tyrode-dev/myparcelle/pulls/5")[0] == 200
+        assert github.api[-1][2].startswith("token ghs_11_"), github.api[-1]
+        assert all(entry[2] == token for entry in github.api[:reviewed]), github.api[:reviewed]
+
+        # Every other write, each one an agents' write (all of REPO_WRITES and tyrode-dev's ACCOUNT_WRITES) or one on a
+        # review, is refused, with a well-formed review as its body, and never reaches GitHub.
+        writes = [
+            ("POST", rest) for rest in (
+                "pulls", "pulls/5/comments", "pulls/5/requested_reviewers", "pulls/5/reviews/9/events",
+                "pulls/5/comments/1/replies", "issues", "issues/5/comments", "issues/5/labels", "issues/5/assignees",
+                "issues/5/reactions", "issues/comments/1/reactions", "actions/workflows/deploy.yml/dispatches",
+                "actions/runs/1/rerun", "actions/runs/1/rerun-failed-jobs", "actions/runs/1/cancel", "actions/jobs/1/rerun",
+                "releases", "releases/1/assets", "git/refs", "git/blobs", "git/trees", "git/commits", "git/tags",
+                "dispatches", "labels", "pulls/5/reviews/9/comments", "pulls/5/merge")
+        ] + [
+            ("PATCH", rest) for rest in (
+                "pulls/5", "pulls/comments/1", "issues/5", "issues/comments/1", "releases/1", "git/refs/heads/feature",
+                "git/refs/heads/main", "labels/bug", "pulls/5/reviews")
+        ] + [
+            ("PUT", rest) for rest in (
+                "pulls/5/merge", "pulls/5/update-branch", "issues/5/labels", "contents/README.md", "pulls/5/reviews/9",
+                "pulls/5/reviews/9/dismissals", "pulls/5/reviews")
+        ] + [
+            ("DELETE", rest) for rest in (
+                "pulls/comments/1", "issues/comments/1", "issues/5/labels", "issues/5/labels/bug", "issues/5/assignees",
+                "pulls/5/requested_reviewers", "git/refs/heads/feature", "actions/caches", "actions/caches/1",
+                "actions/artifacts/1", "pulls/5/reviews/9", "pulls/5/reviews")
+        ]
+        agents = {method: patterns + module.ACCOUNT_WRITES["tyrode-dev"].get(method, []) for method, patterns in module.REPO_WRITES.items()}
+        for method, patterns in agents.items():
+            for pattern in patterns:
+                assert any(wanted == method and re.fullmatch(pattern, rest) for wanted, rest in writes), (method, pattern)
+        sent = len(github.api)
+        for method, rest in writes:
+            status, answer, _ = call(rev, method, f"/repos/tyrode-dev/myParcelle/{rest}", review)
+            assert status == 403 and "not a reviewer route" in answer, (method, rest, status, answer)
+        # Nor any other read, repository, account, host or GraphQL (whose mutations include a review's).
+        for method, path, body, host in (
+            ("GET", "/repos/tyrode-dev/myparcelle", b"", "api.github.com"),
+            ("GET", "/repos/tyrode-dev/myparcelle/contents/README.md", b"", "api.github.com"),
+            ("GET", "/repos/tyrode-dev/myparcelle/pulls/5/files", b"", "api.github.com"),
+            ("GET", "/repos/tyrode-dev/myparcelle/actions/secrets", b"", "api.github.com"),
+            ("GET", "/orgs/tyrode-dev", b"", "api.github.com"),
+            ("GET", "/user", b"", "api.github.com"),
+            ("GET", "/search/issues?q=x", b"", "api.github.com"),
+            ("GET", "/repositories/4242/pulls/5/reviews", b"", "api.github.com"),
+            ("POST", "/repositories/4242/pulls/5/reviews", review, "api.github.com"),
+            ("POST", "/repos/tyrode-dev/website/pulls/5/reviews", review, "api.github.com"),
+            ("POST", "/repos/atyrode/dotfiles/pulls/5/reviews", review, "api.github.com"),
+            ("POST", reviews, review, "uploads.github.com"),
+            ("POST", "/graphql", graphql('mutation { addPullRequestReview(input: {pullRequestId: "x", event: APPROVE}) { clientMutationId } }'), "api.github.com"),
+            ("POST", "/graphql", graphql("query { viewer { login } }"), "api.github.com"),
+        ):
+            status, answer, _ = call(rev, method, path, body, host)
+            assert status == 403 and "refused" in answer, (method, path, host, status, answer)
+        # A review not bound to a full head SHA, or left pending, or not one review object, is refused too.
+        for body in (b"", b"not json", b"[]", json.dumps({"event": "APPROVE"}).encode(),
+                     json.dumps({"event": "APPROVE", "commit_id": HEAD[:7]}).encode(),
+                     json.dumps({"event": "APPROVE", "commit_id": HEAD.upper()}).encode(),
+                     json.dumps({"event": "APPROVE", "commit_id": [HEAD]}).encode(),
+                     json.dumps({"commit_id": HEAD}).encode(), json.dumps({"event": "PENDING", "commit_id": HEAD}).encode(),
+                     json.dumps({"event": ["APPROVE"], "commit_id": HEAD}).encode()):
+            status, answer, _ = call(rev, "POST", reviews, body)
+            assert status == 400 and "commit_id" in answer, (body, status, answer)
+        assert len(github.api) == sent and len(mints()) == 2, (github.api[sent:], mints())
+    finally:
+        stop(process)
+    log.seek(0)
+    logged = log.read()
+    assert "minted a reviewer token for tyrode-dev" in logged and "reviewer: refused PUT" in logged, logged
+    for secret in ("ghs_", "BEGIN", "Bearer"):
+        assert secret not in logged, f"{secret!r} logged: {logged}"
+
+    # Another caller, even one that reaches the socket, is refused before GitHub.
+    process, _, rev, log = start("other", reviewer(callerUser="nobody"))
+    try:
+        sent, minted = len(github.api), len(mints())
+        status, answer, _ = call(rev, "POST", reviews, review)
+        assert status == 403 and "reviewer's caller" in answer, (status, answer)
+        assert (len(github.api), len(mints())) == (sent, minted)
+    finally:
+        stop(process)
+
+    # Without its own key, the socket's health fails and a review is refused: never sent with the agents' App.
+    process, _, rev, log = start("keyless", reviewer(keyFile=os.path.join(work, "no-reviewer-key.pem")))
+    try:
+        sent, calls = len(github.api), len(github.app)
+        assert call(rev, "GET", "/health", host="github-agent-broker")[0] == 503
+        status, answer, _ = call(rev, "POST", reviews, review)
+        # No token without its key: its quota cannot be read, so the floor refuses the review.
+        assert status == 503 and "refused" in answer, (status, answer)
+        assert (len(github.api), len(github.app)) == (sent, calls), (github.api[sent:], github.app[calls:])
+    finally:
+        stop(process)
+
+
 def main() -> None:
     fake = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
     threading.Thread(target=fake.serve_forever, daemon=True).start()
@@ -683,6 +867,7 @@ def main() -> None:
         stray = subprocess.run([sys.executable, BROKER, config, f"pc-pool={os.path.join(work, 'y.sock')}"], capture_output=True, text=True, timeout=30)
         assert stray.returncode != 0 and "unconfigured" in stray.stderr, stray
         pool_registrar(base, work)
+        reviewer_route(base, work)
     accounting()
     unreadable()
     print("github-agent-broker: ok")

@@ -2,7 +2,8 @@
 # (./github-agent-broker-test.py), and its wiring on dev-01: the App key is
 # readable by the broker's own user alone, the sockets by the operator alone,
 # the key never in a command line, nothing runs without the App's Client ID,
-# its repository allowlist and floors, and no other host carries any of it.
+# its repository allowlist and floors, the reviewer App's route nowhere before
+# its App ID is set, and no other host carries any of it.
 # ./github-agent-credential-test.bash runs the resolver myParcelle's guard
 # calls against a fake broker.
 {
@@ -70,6 +71,27 @@ let
       builtins.readFile (lib.last (lib.splitString " " service.serviceConfig.ExecStart))
     )
   );
+  # The reviewer App, once the operator has created it.
+  withReviewer = withApp.extendModules {
+    modules = [ { atyrode.githubAgentBroker.reviewer.appId = "123456"; } ];
+  };
+  reviewerConfig = withReviewer.config;
+  reviewerSocket = reviewerConfig.systemd.sockets.github-agent-broker-reviewer;
+  reviewerKey = reviewerConfig.clan.core.vars.generators.github-reviewer-app;
+  reviewerBroker =
+    (builtins.fromJSON (
+      builtins.unsafeDiscardStringContext (
+        builtins.readFile (
+          lib.last (
+            lib.splitString " " reviewerConfig.systemd.services.github-agent-broker.serviceConfig.ExecStart
+          )
+        )
+      )
+    )).reviewer;
+  # Its App ID alone, without the agents' App: still nothing.
+  reviewerOnly = withoutApp.extendModules {
+    modules = [ { atyrode.githubAgentBroker.reviewer.appId = "123456"; } ];
+  };
   python = pkgs.python3.withPackages (p: [ p.cryptography ]);
 in
 assert lib.assertMsg (
@@ -158,6 +180,45 @@ assert lib.assertMsg
     && lib.hasInfix "DisableForwarding yes\n  PermitTTY no\n" withPool.config.services.openssh.extraConfig
   )
   "the registrar's account: WSL's key alone, from WSL's fleet address, one forced command, no TTY or forwarding";
+assert lib.assertMsg (
+  lib.all (c: !(c.config.clan.core.vars.generators ? github-reviewer-app)) [
+    withApp
+    reviewerOnly
+  ]
+  && !(withApp.config.systemd.sockets ? github-agent-broker-reviewer)
+  && !(withApp.config.environment.etc ? "github-agent-broker/gh/reviewer/config.yml")
+  && !(config ? reviewer)
+  && !(reviewerOnly.config.systemd.services ? github-agent-broker)
+  && !(reviewerOnly.config.systemd.sockets ? github-agent-broker-reviewer)
+) "no reviewer route, socket or key before its App ID is set (and the agents' App exists)";
+assert lib.assertMsg (
+  !reviewerKey.share
+  && reviewerKey.prompts.private-key.type == "multiline-hidden"
+  && reviewerKey.files.private-key.owner == "gh-broker"
+  && reviewerKey.files.private-key.mode == "0400"
+  &&
+    reviewerBroker == {
+      appId = "123456";
+      keyFile = "/run/secrets/vars/github-reviewer-app/private-key";
+      callerUser = operator;
+      owner = "tyrode-dev";
+      repository = "myparcelle";
+    }
+) "the reviewer's own key, 0400 for gh-broker alone, for myParcelle alone";
+assert lib.assertMsg
+  (
+    reviewerSocket.socketConfig.ListenStream == "/run/github-agent-broker/reviewer.sock"
+    && reviewerSocket.socketConfig.FileDescriptorName == "reviewer"
+    && reviewerSocket.socketConfig.SocketUser == operator
+    && reviewerSocket.socketConfig.SocketMode == "0600"
+    && reviewerSocket.unitConfig.ConditionPathExists == reviewerBroker.keyFile
+    && lib.elem "github-agent-broker-reviewer.socket" reviewerConfig.systemd.services.github-agent-broker.serviceConfig.Sockets
+    &&
+      lib.hasInfix "http_unix_socket: /run/github-agent-broker/reviewer.sock\n"
+        reviewerConfig.environment.etc."github-agent-broker/gh/reviewer/config.yml".text
+    && reviewerConfig.environment.etc."github-agent-broker/owners".text == "atyrode\ntyrode-dev\n"
+  )
+  "the reviewer's socket is its caller's alone, none without its key, and the resolver never selects it";
 pkgs.runCommand "check-github-agent-broker"
   {
     nativeBuildInputs = [

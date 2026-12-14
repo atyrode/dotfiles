@@ -262,11 +262,15 @@ rationale per batch, not a routing report per task.
 Supervised AGY is a standing option in every session for eligible independent
 tasks unless the operator has opted out; it is neither all-or-nothing nor a
 last resort. The `antigravity-cli-subagent` skill owns the mechanics: read it
-before routing work through `agy`. A task is eligible when it is bounded, can be
-handed over as one self-contained prompt, and involves no private conversations
-or personal data, sensitive systems, operations or credentials. Machine, fleet
-and release operations, and the final review of what `agy` produced, stay
-with ordinary OMP workers.
+before routing work through `agy`. A task is eligible when it is bounded and can
+be handed over as one self-contained prompt. Eligibility depends on what the
+`agy` run can reach, not on what the code is about. A code, test, docs or
+research task in any area (CI routing, release evidence and auth code included)
+is eligible when the run needs no credentials, private conversations or personal
+data, or live-system access, and its result gets an independent OMP review before
+landing. Reading or handling credentials, acting on live systems, machine, fleet
+and release operations, and the final review of what `agy` produced stay with
+ordinary OMP workers.
 
 When both AGY windows have capacity, send a meaningful share of eligible work
 there. Weigh the share by the relevant headroom against the time to its reset,

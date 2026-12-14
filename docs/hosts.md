@@ -870,19 +870,37 @@ identity, registration reply or journal is part of this read.
 **Fleet tunnel watchdog.** The guest's WireGuard can stop reaching dev-01 while
 the guest itself stays up (14 December: no packet left it for over 14 minutes,
 so dev-01's `wsl unreachable` log, the toggle, the registrar and the
-attestation all failed until `systemctl restart wireguard-fleet.service`).
+attestation all failed until `systemctl restart wireguard-fleet.service`; the
+link then lasted only two to five minutes, so the watchdog is a mitigation and
+the cause is still open).
+
+*Hypothesis, not proven:* the Windows NAT behind WSL's NAT mode stops carrying
+the tunnel's UDP flow after a few minutes although it is in use
+([microsoft/WSL#8369](https://github.com/microsoft/WSL/issues/8369)), and a
+restart helps because the interface comes back on a new random source port,
+hence a new mapping. The `listenPort` stays unset (random) for that reason.
+
 `wsl-fleet-watchdog.timer` pings dev-01's overlay address (`::1` of the fleet
-prefix) every 30 seconds. After 120 seconds of unbroken silence it runs
-`systemctl try-restart wireguard-fleet.service`, never twice within 300
-seconds, and logs one notice per event under `journalctl -t wsl-fleet-watchdog`:
-the first silent check, the restart, and the link answering again. A healthy
-link changes nothing, and the unit's journal stays empty (`LogLevelMax=notice`
-keeps systemd's own start and finish lines out). A tunnel unit that is not
-active is left alone, and a stop that lands during a check is not undone.
-A restart also restarts everything bound to the tunnel unit: the toggle `sshd`,
-the Tern frontend `wsl-tern-native` (its connections drop and reconnect) and
-the tunnel's own per-peer units. It does not touch the pool, the hold or any
-receipt.
+prefix) every 15 seconds. After 60 seconds of unbroken silence it first
+**rotates the source port** (`wg set fleet listen-port 0`): the socket rebinds
+to a new random port and nothing else restarts. If the controller still does
+not answer 30 seconds later it runs `systemctl try-restart
+wireguard-fleet.service`, never twice within 120 seconds, and the cycle starts
+again while the silence lasts. Notices under `journalctl -t wsl-fleet-watchdog`
+say which remedy ran: the first silent check, the rotation (old and new port),
+the restart, and the link answering again with the last remedy that preceded
+it. Each silence also logs `state:` lines (at the first silent check and just
+before each remedy): the peer endpoint, handshake age, byte counters, the
+tunnel's transmit drops, the route to the endpoint and the packet-cutoff
+counter, so the journal can confirm or refute the hypothesis (a link that
+heals after a rotation supports it; one that needs the restart does not).
+A healthy link changes nothing, and the unit's journal stays empty
+(`LogLevelMax=notice` keeps systemd's own start and finish lines out). A tunnel
+unit that is not active is left alone, and a stop that lands during a check is
+not undone. A restart also restarts everything bound to the tunnel unit: the
+toggle `sshd`, the Tern frontend `wsl-tern-native` (its connections drop and
+reconnect) and the tunnel's own per-peer units; a rotation restarts nothing.
+Neither touches the pool, the hold or any receipt.
 
 Status also shows the last attestation, any receipt block on the last start
 or restore, and the day's traffic and ceilings. Historical attestation and
@@ -924,7 +942,8 @@ and the pool is still off. If none of those attempts passes, it records `FAIL`.
 A host key or key refusal, a runner GitHub still shows assigned to a job, or any
 other refusal fails at once. A manual `sudo ci-burst attest` never retries.
 "Unreachable" here also covers a registrar that did not answer within its
-10-second bound. Retrying keeps the pool off. If you release the hold while it
+40-second bound (a connect waits up to 20 seconds, so one lost WireGuard
+handshake initiation on a quiet tunnel does not fail it). Retrying keeps the pool off. If you release the hold while it
 waits, the retries stop and the failure puts a hold back, as any failed
 attestation does. A new apply made during a wait is picked up when the current
 wait ends, at most 15 minutes later.

@@ -76,6 +76,7 @@ export FAKE_NAME=$name
   printf '#!%s\n' "$bash_bin"
   cat <<'EOF'
 verb= argument=
+[[ -z ${FAKE_ARGS_LOG:-} ]] || printf '%s\n' "$*" >>"$FAKE_ARGS_LOG"
 args=("$@")
 for ((i = 0; i < ${#args[@]}; i++)); do
   [[ ${args[i]} != wsl-pc-registrar@* ]] || { verb=${args[i + 1]:-}; argument=${args[i + 2]:-}; }
@@ -123,6 +124,15 @@ EOF
 } >"$root/bin/ssh"
 chmod +x "$root/bin/ssh"
 [[ $(type -P ssh) == "$root/bin/ssh" ]] || die 'offline registrar fixture unavailable'
+
+# A quiet fleet tunnel holds the first packet until WireGuard's handshake completes (an initiation every 5 s, retried
+# once on loss), so the registrar's connect must outlast that: a 5 s limit could never survive one lost initiation.
+FAKE_ARGS_LOG=$root/ssh-args FAKE_MODE=absent registrar find "$name" >/dev/null
+connect=$(grep -o -- '-o ConnectTimeout=[0-9]*' "$root/ssh-args" | head -n 1 | cut -d= -f2)
+if [[ ! $connect =~ ^[0-9]+$ ]] || ((connect < 20)); then
+  die "the registrar connect limit is '$connect' s, under one lost WireGuard initiation plus its retry"
+fi
+printf '%s\n' 'PASS: the registrar connect outlasts a cold tunnel handshake'
 
 # The only published fields are a fixed operation, its transport outcome and
 # the marker mtime. The fixture never contacts a registrar.

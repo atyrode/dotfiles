@@ -1,6 +1,7 @@
 # Runs the real modules/nixos/wsl-fleet-watchdog.nix against a WireGuard `fleet` link to a stand-in controller. Keys
 # are generated in the guests and every address is a fixture. The tunnel unit mimics the real one in the way that
-# matters here: starting it applies its configured peer endpoint, so restarting it replaces a stale one.
+# matters here: starting it applies its configured peer endpoint on a new random source port (`listenPort = null`),
+# so restarting it replaces a stale endpoint and a dead source-port mapping.
 { pkgs }:
 let
   inherit (pkgs) lib;
@@ -13,6 +14,7 @@ let
     controller = hubOverlay;
     intervalSeconds = 2;
     graceSeconds = 6;
+    settleSeconds = 6;
     minRestartSeconds = 45;
   };
   keyFile = "/var/lib/fleet-fixture.key";
@@ -46,7 +48,7 @@ pkgs.testers.runNixOSTest {
           script = ''
             [ -s ${keyFile} ] || wg genkey >${keyFile}
             ip link add ${interface} type wireguard
-            wg set ${interface} private-key ${keyFile} listen-port ${toString wgPort} \
+            wg set ${interface} private-key ${keyFile} \
               peer "$(cat /var/lib/fleet-fixture.hub)" allowed-ips ${hubOverlay}/128 \
               endpoint "$(cat /var/lib/fleet-fixture.endpoint)" persistent-keepalive 1
             ip -6 addr add ${wslOverlay}/64 dev ${interface}
@@ -59,6 +61,7 @@ pkgs.testers.runNixOSTest {
       environment.systemPackages = [
         pkgs.wireguard-tools
         pkgs.iproute2
+        pkgs.iptables
       ];
       networking.firewall.enable = false;
     };
@@ -107,24 +110,58 @@ pkgs.testers.runNixOSTest {
       assert wsl.succeed("journalctl -u wsl-fleet-watchdog.service --no-pager -q -o cat").strip() == ""
       assert journal().strip() == ""
 
-      # The guest's tunnel state goes wrong while its unit stays active (here the peer is gone; on 14 December the guest sent
-      # nothing at all): the controller stops answering. One restart re-applies the configured tunnel and heals it.
+      def wait_count(text, n, timeout=90):
+          wsl.wait_until_succeeds(f"test \"$(journalctl -t wsl-fleet-watchdog --no-pager -o cat | grep -cF '{text}')\" = {n}", timeout=timeout)
+
+      def states(window, endpoint):
+          # The evidence lines: the peer's endpoint (the fixture's, or none once the peer is gone), its counters and the
+          # tunnel's transmit drops are read, and the cutoff counter, whose table this fixture does not have, is a
+          # placeholder, not a failure.
+          lines = [line for line in window.splitlines() if line.startswith("wsl-fleet-watchdog: state: ")]
+          for line in lines:
+              assert f"endpoint={endpoint}" in line and "cutoff_dropped=n/a" in line and "${interface}_tx_dropped=" in line, line
+          return lines
+
+      # A dead source-port mapping (what the Windows NAT behind WSL is suspected of): the controller stops hearing the
+      # tunnel's current source port. Rotating to a new random port heals it without restarting the unit, or anything
+      # bound to it.
+      base = len(journal())
+      port = wsl.succeed("wg show ${interface} listen-port").strip()
+      hub.succeed(f"iptables -I INPUT -p udp --sport {port} -j DROP")
+      wsl.wait_until_fails("ping -6 -c1 -W2 ${hubOverlay}")
+      wait_count("rotated the WireGuard source port", 1)
+      wsl.wait_until_succeeds("ping -6 -c1 -W2 ${hubOverlay}", timeout=60)
+      wait_count("answers again after", 1)
+      window = journal()[base:]
+      assert wsl.succeed("wg show ${interface} listen-port").strip() != port, "the source port did not change"
+      assert invocation() == healthy, "a rotation restarted the tunnel unit"
+      assert "restarted; the next restart" not in window and "did not change" not in window, window
+      assert "(last remedy: rotate)" in window, window
+      assert len(states(window, f"{HUB4}:")) == 2, window
+      hub.succeed("iptables -F INPUT")
+
+      # The guest's tunnel state goes wrong in a way a new port cannot fix (here the peer is gone from the interface; on
+      # 14 December the guest sent nothing at all): the rotation does not help, and the unit restart that follows
+      # `settleSeconds` later re-applies the configured tunnel and heals it.
+      base = len(journal())
       wsl.succeed("wg set ${interface} peer " + hub_pub + " remove")
       wsl.fail("ping -6 -c1 -W2 ${hubOverlay}")
-      wsl.wait_until_succeeds("journalctl -t wsl-fleet-watchdog --no-pager -o cat | grep -E ' silent for [0-9]+ s over'", timeout=60)
+      wait_count("rotated the WireGuard source port", 2)
+      wait_count("restarted; the next restart is not before ${toString fixture.minRestartSeconds} s", 1)
       wsl.wait_until_succeeds("ping -6 -c1 -W2 ${hubOverlay}", timeout=60)
       healed = invocation()
       assert healed != healthy
-      wsl.wait_until_succeeds("journalctl -t wsl-fleet-watchdog --no-pager -o cat | grep -F 'answers again after'", timeout=60)
-      out = journal()
-      assert out.count("restarted; the next restart is not before ${toString fixture.minRestartSeconds} s") == 1, out
-      assert "does not answer over ${interface}" in out, out
+      wait_count("answers again after", 2)
+      window = journal()[base:]
+      assert window.index("rotated the WireGuard source port") < window.index("restarted; the next restart"), window
+      assert "(last remedy: restart)" in window, window
+      assert len(states(window, "none")) == 3, window
 
       # A controller that stays silent: the restart is repeated only after the minimum gap, never sooner.
       first = int(wsl.succeed("cat /run/wsl-fleet-watchdog/last-restart"))
       hub.succeed("wg set ${interface} peer " + wsl_pub + " remove")
       wsl.wait_until_fails("ping -6 -c1 -W2 ${hubOverlay}")
-      wsl.wait_until_succeeds("test \"$(journalctl -t wsl-fleet-watchdog --no-pager -o cat | grep -c 'restarted; the next restart')\" = 2", timeout=150)
+      wait_count("restarted; the next restart is not before ${toString fixture.minRestartSeconds} s", 2, timeout=150)
       second = int(wsl.succeed("cat /run/wsl-fleet-watchdog/last-restart"))
       assert second - first >= ${toString fixture.minRestartSeconds}, (first, second)
 

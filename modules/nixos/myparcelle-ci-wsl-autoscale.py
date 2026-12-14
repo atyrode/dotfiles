@@ -881,6 +881,15 @@ def _status_unreachable(error):
     ) is not None
 
 
+def _unreachable_reason(error):
+    """What the unreachable verdict (`_status_unreachable`) saw, for the journal alone: a refusal means a host answered
+    with sshd closed, anything else that the overlay carried nothing. Never part of a notice, an alert or a decision."""
+    if isinstance(error, subprocess.TimeoutExpired):
+        return "no answer within the deadline"
+    final = (error.stderr or "").rstrip().rpartition(": ")[2]
+    return final.lower()
+
+
 def ssh(verb, *, deadline=25, stdin=None):
     return capture(*ssh_command(verb, diagnostics=True), deadline=deadline, env={**os.environ, "LC_ALL": "C"},
                    stdin=stdin)
@@ -1125,11 +1134,13 @@ def observe(path, responses, boot, now, previous, news, button=False):
         try:
             status = ssh("status")
             reachable = True
+            shown = status
         except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
             if not _status_unreachable(error):
                 raise
             # Windows asleep or WSL stopped: nothing can start it from here, but queued work still counts toward the alert.
             status, reachable = "wsl unreachable", False
+            shown = f"{status} ({_unreachable_reason(error)})"
             sighting["state"] = "unreachable"
         if reachable:
             match = STATUS.fullmatch(status)
@@ -1153,7 +1164,7 @@ def observe(path, responses, boot, now, previous, news, button=False):
             # The shortage is over (or the pool is off): the next one is told again.
             memory.pop("healing", None)
         if not (path.parent / "armed").is_file():
-            print(f"{status}; decision=status-only (waiting for operator attestation)", flush=True)
+            print(f"{shown}; decision=status-only (waiting for operator attestation)", flush=True)
             save(path, boot, decide(previous, now, observed=False)[0])
             return 0
         outage = previous.get("github")
@@ -1195,7 +1206,7 @@ def observe(path, responses, boot, now, previous, news, button=False):
                                pc_online=pc_online > 0, idle=idle, reachable=reachable, urgent=urgent, release_active=release_active,
                                sticky=memory.get("mode") == "manual", configured=configured)
         idle_for = 0 if state["idle_since"] is None else int(now - state["idle_since"])
-        print(f"{status}; pc-online={pc_online}; sampled-run={sampled or '-'}; queued-shared={queued}; "
+        print(f"{shown}; pc-online={pc_online}; sampled-run={sampled or '-'}; queued-shared={queued}; "
               f"pressure-samples={state['pressure']}; idle-seconds={idle_for}; release-active={release_active}; decision={action or 'wait'}; "
               f"mode={memory.get('mode') or '-'}", flush=True)
         ongoing = previous.get("outage", False)

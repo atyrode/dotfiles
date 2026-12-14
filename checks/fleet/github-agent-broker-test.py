@@ -588,7 +588,7 @@ def main() -> None:
                 (org, "GET", "/repos/tyrode-dev/myparcelle/collaborators/x/permission", b"", "api.github.com"),
                 (org, "GET", "/repos/tyrode-dev/myparcelle/actions/secrets", b"", "api.github.com"),
                 (org, "GET", "/orgs/atyrode", b"", "api.github.com"),
-                # The runner wall's administration never goes through an agents' socket.
+                # Runner and runner-group administration never goes through an agents' socket.
                 (org, "POST", "/orgs/tyrode-dev/actions/runners/generate-jitconfig", b"{}", "api.github.com"),
                 (org, "PATCH", "/orgs/tyrode-dev/actions/runner-groups/7", b"{}", "api.github.com"),
                 (org, "DELETE", "/orgs/tyrode-dev/actions/runners/1", b"", "api.github.com"),

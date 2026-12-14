@@ -604,7 +604,7 @@ class AutoscalerMainTest(unittest.TestCase):
         self.assertEqual(self.idle_tick("auto"), ["status", "idle-off"])
         self.assertIn("notify: queue unusable", self.stderr.getvalue())
 
-    def assert_status_waits(self, error):
+    def assert_status_waits(self, error, reason):
         original = json.loads(self.state.read_text())
         self.run.side_effect = error
         empty = {"total_count": 0, "workflow_runs": []}
@@ -617,7 +617,7 @@ class AutoscalerMainTest(unittest.TestCase):
             "api": responses.__getitem__, "workflow_catalog": lambda _checkout: {},
         }):
             self.assertEqual(self.main(), 0)
-        self.assertEqual(self.stdout.getvalue(), "wsl unreachable; pc-online=0; sampled-run=7; queued-shared=False; "
+        self.assertEqual(self.stdout.getvalue(), f"wsl unreachable ({reason}); pc-online=0; sampled-run=7; queued-shared=False; "
                                                  "pressure-samples=0; idle-seconds=0; release-active=False; decision=wait; mode=-\n")
         self.assertEqual(self.stderr.getvalue(), "")
         self.assertEqual([call.args[0][-1] for call in self.run.call_args_list], ["status"])
@@ -681,7 +681,7 @@ class AutoscalerMainTest(unittest.TestCase):
     def test_status_tcp_connect_timeout_waits_and_resets_observations(self):
         self.assert_status_waits(subprocess.TimeoutExpired(
             "ssh", 25, stderr=b"debug1: Connecting to wsl.fleet [fd00::1] port 22.\r\n",
-        ))
+        ), "no answer within the deadline")
 
     def test_status_connect_error_waits_and_resets_observations(self):
         self.assert_status_waits(subprocess.CalledProcessError(
@@ -689,7 +689,22 @@ class AutoscalerMainTest(unittest.TestCase):
                 "debug1: Connecting to wsl.fleet [fd00::1] port 22.\n"
                 "ssh: connect to host wsl.fleet port 22: No route to host\n"
             ),
-        ))
+        ), "no route to host")
+
+    def test_each_connect_failure_is_named_apart_from_a_refusal_by_sshd(self):
+        # A refusal is an answer from the PC with sshd closed; a timeout says the overlay carried nothing.
+        for phrase in ("Connection timed out", "Connection refused", "Network is unreachable", "Host is down", "Network is down"):
+            with self.subTest(phrase=phrase):
+                self.stdout.truncate(0)
+                self.stdout.seek(0)
+                self.state.with_name("armed").unlink(missing_ok=True)
+                self.run.side_effect = subprocess.CalledProcessError(255, "ssh", stderr=(
+                    "debug1: Connecting to wsl.fleet [fd00::1] port 22.\n"
+                    f"ssh: connect to host wsl.fleet port 22: {phrase}\n"
+                ))
+                self.assertEqual(self.main(), 0)
+                self.assertEqual(self.stdout.getvalue(), f"wsl unreachable ({phrase.lower()}); decision=status-only (waiting for operator attestation)\n")
+                self.assertEqual(self.stderr.getvalue(), "")
 
     def test_status_timeout_after_tcp_connect_fails(self):
         self.run.side_effect = subprocess.TimeoutExpired(

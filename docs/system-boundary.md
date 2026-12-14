@@ -337,6 +337,13 @@ on dev-01 with `journalctl --user -u myparcelle-wsl-autoscale.service`; an
 observation uses at most eight GitHub REST calls on the operator's quota, and
 an unchanged answer is a conditional read GitHub does not count against it.
 
+When the SSH `status` call cannot connect, the line reads `wsl unreachable (<reason>)`
+with OpenSSH's own final connect diagnostic: `connection refused` means the PC
+answered over the fleet overlay while its toggle `sshd` is closed, whereas
+`connection timed out`, `no route to host` or `no answer within the deadline`
+mean the overlay carried nothing to the PC. This is a journal detail only; the
+notices, `pending.json` and the decision still read `wsl unreachable`.
+
 The dev-01 service is status-only until the operator's WSL attestation passes.
 On dev-01, after receiving that receipt, create `armed` with mode `0600`
 in `~/.local/state/myparcelle-wsl-autoscale/`. Removing it disarms the

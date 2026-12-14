@@ -5,10 +5,15 @@
 #
 # Every `intervalSeconds` it pings the fleet controller over the tunnel. After `graceSeconds` of unbroken silence it
 # restarts the tunnel unit, and never twice within `minRestartSeconds`. While the controller answers, a tick changes
-# nothing and logs nothing. A tunnel unit that is not active is left alone (a stop is somebody's decision). The
-# controller itself being down only costs one harmless restart per `minRestartSeconds`.
+# nothing and says nothing: the unit's own Starting/Finished lines are below `LogLevelMax`, and the watchdog's lines are
+# notices. A tunnel unit that is not active is left alone (a stop is somebody's decision, and the restart is a
+# `try-restart`, so a stop that lands during the check is not undone). The controller itself being down only costs one
+# harmless restart per `minRestartSeconds`.
 #
-# Everything it says is a journal line of `wsl-fleet-watchdog.service`.
+# Restarting the tunnel unit restarts what is bound to it: the toggle `sshd`, the Tern frontend `wsl-tern-native`
+# (its connections drop and reconnect) and the tunnel's own per-peer units.
+#
+# Everything it says is a journal line of `wsl-fleet-watchdog.service` (identifier `wsl-fleet-watchdog`).
 {
   config,
   lib,
@@ -42,11 +47,13 @@ let
       unit=${unit}
       grace=${toString graceSeconds}
       min_gap=${toString minRestartSeconds}
-      state=''${STATE_DIRECTORY:-/run/wsl-fleet-watchdog}
+      state=''${RUNTIME_DIRECTORY:-/run/wsl-fleet-watchdog}
       # The guest's own uptime: unaffected by a clock that moves.
       now=$(cut -d. -f1 /proc/uptime)
 
-      say() { printf 'wsl-fleet-watchdog: %s\n' "$*"; }
+      # `<5>` is the journal's notice level, `<3>` an error: the unit logs notices and above only.
+      say() { printf '<5>wsl-fleet-watchdog: %s\n' "$*"; }
+      complain() { printf '<3>wsl-fleet-watchdog: %s\n' "$*"; }
       number() { cat "$state/$1" 2>/dev/null || :; }
 
       # Somebody stopped the tunnel on purpose, or it never started: not this timer's to decide.
@@ -78,11 +85,14 @@ let
 
       printf '%s\n' "$now" >"$state/last-restart"
       say "$controller silent for $((now - since)) s over ${interface}; restarting $unit"
-      if systemctl restart "$unit"; then
+      if ! systemctl try-restart "$unit"; then
+        complain "restarting $unit failed"
+        exit 1
+      fi
+      if systemctl is-active --quiet "$unit"; then
         say "$unit restarted; the next restart is not before $min_gap s from now"
       else
-        say "restarting $unit failed"
-        exit 1
+        say "$unit was stopped meanwhile; left stopped"
       fi
     '';
   };
@@ -101,6 +111,7 @@ in
     restartIfChanged = false;
     serviceConfig = {
       Type = "oneshot";
+      LogLevelMax = "notice";
       ExecStart = lib.getExe watchdog;
       RuntimeDirectory = "wsl-fleet-watchdog";
       RuntimeDirectoryMode = "0700";

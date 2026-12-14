@@ -98,14 +98,16 @@ pkgs.testers.runNixOSTest {
       def journal():
           return wsl.succeed("journalctl -t wsl-fleet-watchdog --no-pager -o cat")
 
-      # Only the timer drives the check: it is active, and on a healthy link its ticks change nothing and log nothing.
+      # Only the timer drives the check: it is active, and on a healthy link its ticks change nothing and the unit's journal
+      # stays empty (the watchdog says nothing, and LogLevelMax keeps systemd's own Starting/Finished lines out).
       wsl.succeed(f"systemctl start {TIMER}")
       wsl.succeed(f"systemctl is-active {TIMER}")
       healthy = invocation()
       wsl.sleep(15)
-      assert wsl.succeed("systemctl show -p NRestarts --value wsl-fleet-watchdog.service").strip() in ("0", "")
+      assert wsl.succeed("systemctl show -p ExecMainStartTimestamp --value wsl-fleet-watchdog.service").strip() != "", "the timer never ran the check"
       assert invocation() == healthy
-      assert "wsl-fleet-watchdog" not in journal(), journal()
+      assert wsl.succeed("journalctl -u wsl-fleet-watchdog.service --no-pager -q -o cat").strip() == ""
+      assert journal().strip() == ""
 
       # The guest's tunnel state goes wrong while its unit stays active (here the peer is gone; on 14 December the guest sent
       # nothing at all): the controller stops answering. One restart re-applies the configured tunnel and heals it.
@@ -121,12 +123,12 @@ pkgs.testers.runNixOSTest {
       assert "does not answer over ${interface}" in out, out
 
       # A controller that stays silent: the restart is repeated only after the minimum gap, never sooner.
+      first = int(wsl.succeed("cat /run/wsl-fleet-watchdog/last-restart"))
       hub.succeed("wg set ${interface} peer " + wsl_pub + " remove")
       wsl.wait_until_fails("ping -6 -c1 -W2 ${hubOverlay}")
-      wsl.sleep(${toString (fixture.graceSeconds + 6)})
-      assert invocation() == healed, "restarted again inside the minimum gap"
-      wsl.wait_until_succeeds(f"test \"$(systemctl show -p InvocationID --value {UNIT})\" != {healed}", timeout=120)
-      wsl.wait_until_succeeds("test \"$(journalctl -t wsl-fleet-watchdog --no-pager -o cat | grep -c 'restarted; the next restart')\" = 2", timeout=60)
+      wsl.wait_until_succeeds("test \"$(journalctl -t wsl-fleet-watchdog --no-pager -o cat | grep -c 'restarted; the next restart')\" = 2", timeout=150)
+      second = int(wsl.succeed("cat /run/wsl-fleet-watchdog/last-restart"))
+      assert second - first >= ${toString fixture.minRestartSeconds}, (first, second)
 
       # A tunnel that is stopped on purpose is left alone, whatever the controller does.
       wsl.succeed(f"systemctl stop {UNIT}")

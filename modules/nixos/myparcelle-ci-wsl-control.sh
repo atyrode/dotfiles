@@ -16,8 +16,8 @@ subid_start=${13}
 subid_end=${14}
 core_pattern=${15}
 shift 15
-# The PC's runners are tyrode-dev organisation runners in the runner group whose workflow access admits only
-# myParcelle's pc-pool.yml at refs/heads/main: GitHub refuses them every other workflow. The PC holds no GitHub
+# The PC's runners are tyrode-dev organisation runners in the PC's own runner group, open to myParcelle alone: plain
+# runners of the shared pool, taking what ci-01, ci-02 and ci-03 take. The PC holds no GitHub
 # credential: dev-01 registers them (the agents' App broker's `pc-pool` socket, which reads the group back before each
 # registration and chooses its group and labels), reached by `registrar` through one forced SSH command.
 runtime=/run/$prefix
@@ -572,7 +572,7 @@ run_slot() {
   [[ ! -e $state/registration-$slot ]] || fail "slot $slot still owns a runner registration"
   name="wsl-merge-$slot-$(</proc/sys/kernel/random/uuid)"
   # The registrar chooses the group and the labels (`wsl-pool` is the PC's own: a job asking it can only ever wait for
-  # the PC, the runner wall's refusal test), and refuses while GitHub does not show the group confined.
+  # the PC), and refuses while GitHub does not show the group confined to myParcelle.
   [[ $(cut_seq) == "$seq" && ! -f $hold ]] || return 0
   record_registration "$slot" "$name"
   if ! response=$(registrar mint "$name"); then

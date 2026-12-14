@@ -39,7 +39,7 @@ GitHub token; the token cannot write to them.
 itself (200 when the key is readable) for the resolver's check.
 Neither the key, the JWT nor a token is ever logged or answered. Every token is
 minted with explicit permissions: an agents' token never carries the
-organisation's self-hosted runner write, the runner wall's administration.
+organisation's self-hosted runner write, its runner administration.
 With a `pcPool` configuration, one more socket, `pc-pool`, serves the PC
 registrar alone (`Pool`): the PC's runner registrations, minted here so the PC
 holds no GitHub credential.
@@ -127,7 +127,7 @@ MUTATIONS = {
     "removeAssigneesFromAssignable", "addReaction", "removeReaction", "minimizeComment", "unminimizeComment",
 }
 EMERGENCY_MUTATIONS = {"mergePullRequest", "markPullRequestReadyForReview", "enablePullRequestAutoMerge", "enqueuePullRequest"}
-# The installation permission that manages the organisation's self-hosted runners and runner groups: the runner wall's
+# The installation permission that manages the organisation's self-hosted runners and runner groups: its runner
 # administration. Only the PC registrar's token (`Pool`) carries its write; an agents' token reads at most.
 RUNNERS = "organization_self_hosted_runners"
 # The PC registrar's socket name (see `Pool`); never an account's.
@@ -436,7 +436,7 @@ class Pool:
     token that carries the organisation's self-hosted runner write and nothing else:
       - POST /mint {"name": NAME}: a JIT configuration of a runner named NAME (`wsl-merge-<slot>-<uuid>`) in the PC's
         group with the PC's labels, both from this configuration, only once GitHub has just shown that group still
-        confined as the runner wall needs (`confined`); the answer is the runner's ID and its configuration, nothing else;
+        confined to myParcelle (`confined`); the answer is the runner's ID and its configuration, nothing else;
       - GET /runners[?name=NAME]: the group's runners, read whole (every page, or refused), optionally one name's;
       - DELETE /runners/ID and PUT /runners/ID/drain: only a runner that group's inventory lists under a PC name; any
         other ID is answered 404, untouched.
@@ -451,7 +451,6 @@ class Pool:
         self.owner = config["owner"].lower()
         self.group = int(config["group"])
         self.repository_id = int(config["repositoryId"])
-        self.workflow = config["workflow"]
         self.labels = list(config["labels"])
         # The registrar's account, as the system knows it now: its UID is not fixed.
         self.caller = pwd.getpwnam(config["callerUser"]).pw_uid
@@ -515,15 +514,14 @@ class Pool:
         raise BrokerError("the group's runner inventory exceeds its page limit")
 
     def confined(self) -> bool:
-        """Whether GitHub shows the group, now, as the runner wall needs it: not the default group, its workflow access
-        restricted to exactly the pool workflow at main, open to myParcelle alone and to no public repository."""
+        """Whether GitHub shows the group, now, as the PC needs it: not the default group, open to myParcelle alone and to
+        no public repository. Any workflow of myParcelle may use it: the PC is a plain runner of the shared pool."""
         group = self.read(f"/orgs/{self.owner}/actions/runner-groups/{self.group}")
         repositories = self.read(f"/orgs/{self.owner}/actions/runner-groups/{self.group}/repositories?per_page=100")
         listed = repositories.get("repositories")
         return (
             group.get("id") == self.group and group.get("default") is False and group.get("visibility") == "selected"
-            and group.get("allows_public_repositories") is False and group.get("restricted_to_workflows") is True
-            and group.get("selected_workflows") == [self.workflow]
+            and group.get("allows_public_repositories") is False
             and repositories.get("total_count") == 1 and isinstance(listed, list) and len(listed) == 1
             and isinstance(listed[0], dict) and listed[0].get("id") == self.repository_id
         )
@@ -545,7 +543,7 @@ class Pool:
             if not isinstance(request, dict) or set(request) != {"name"} or not re.fullmatch(self.NAME, str(request["name"])):
                 raise Refused(400, "a mint names exactly one PC runner name and nothing else")
             if not self.confined():
-                raise Refused(409, f"GitHub does not show group {self.group} confined to the pool workflow; no registration")
+                raise Refused(409, f"GitHub does not show group {self.group} confined to myParcelle; no registration")
             status, answer = self.call("POST", f"/orgs/{self.owner}/actions/runners/generate-jitconfig", {
                 "name": request["name"], "runner_group_id": self.group, "labels": self.labels, "work_folder": "_work"})
             runner = (answer or {}).get("runner") if isinstance(answer, dict) else None

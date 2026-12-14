@@ -34,9 +34,8 @@ PLACEHOLDER = "token github-agent-broker"
 OLD_MARKER = "token github-agent-broker:reserve"
 key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 public = key.public_key()
-POOL_WORKFLOW = "tyrode-dev/myParcelle/.github/workflows/pc-pool.yml@refs/heads/main"
 CONFINED = {"id": 7, "name": "pc-pool", "default": False, "visibility": "selected", "allows_public_repositories": False,
-            "restricted_to_workflows": True, "selected_workflows": [POOL_WORKFLOW]}
+            "restricted_to_workflows": False}
 PC_LABELS = ["self-hosted", "linux", "x64", "ci-shared", "ci-compare", "wsl-pool"]
 PC_NAME = "wsl-merge-2-0123abcd-0000-4000-8000-00000000beef"
 
@@ -346,7 +345,7 @@ def pool_registrar(base: str, work: str) -> None:
             json.dump({
                 "api": base, "clientId": CLIENT_ID, "keyFile": key_file, "owners": {"tyrode-dev": ["myparcelle"]},
                 "floor": {"reserve": 500, "emergency": 100}, "upstreams": {"api.github.com": base, "uploads.github.com": base},
-                "pcPool": {"owner": "tyrode-dev", "group": 7, "repositoryId": 1244832303, "workflow": POOL_WORKFLOW,
+                "pcPool": {"owner": "tyrode-dev", "group": 7, "repositoryId": 1244832303,
                            "labels": PC_LABELS, "callerUser": caller, "requestsPerHour": per_hour},
             }, handle)
         sock = os.path.join(work, f"pool-{caller}-{per_hour}.sock")
@@ -389,9 +388,7 @@ def pool_registrar(base: str, work: str) -> None:
                         {"name": PC_NAME, "runner_group_id": 1}, [PC_NAME]):
             assert mint(sock, request)[0] == 400, request
         assert len(github.api) == sent, github.api[sent:]
-        for change in ({"restricted_to_workflows": False}, {"selected_workflows": [POOL_WORKFLOW, "o/r/.github/workflows/x.yml@refs/heads/main"]},
-                       {"selected_workflows": [POOL_WORKFLOW.replace("refs/heads/main", "refs/heads/feature")]},
-                       {"allows_public_repositories": True}, {"visibility": "all"}, {"default": True}, {"id": 8}):
+        for change in ({"allows_public_repositories": True}, {"visibility": "all"}, {"default": True}, {"id": 8}):
             github.group = {**CONFINED, **change}
             sent = len(github.api)
             assert mint(sock, {"name": PC_NAME})[0] == 409, change

@@ -29,17 +29,13 @@ ON_RETRY_SECONDS = 4 * 60
 ALERT_SECONDS = 5 * 60
 OUTAGE_LINE = "PC wait outage"
 STATUS = re.compile(r"WSL burst (on|off|draining): (\d+) active slots; operator hold=(yes|no); configured slots=(\d+)")
-# Only protected refs wake the PC (the operator's decision, 9 December): a push to main, or a qualification dispatched on
-# release-check/<sha>, or a pull request of this repository (never a fork's) whose own and main's workflow copies are eligible.
+# Only protected refs wake the PC: a push to main, a qualification dispatched on release-check/<sha>, or a pull request of
+# this repository (never a fork's) whose own and main's workflow copies ask the PC's labels.
 WAKE_EVENTS = {"push", "workflow_dispatch", "pull_request"}
 ACTIVE_RUNS = {"queued", "in_progress"}
 MAX_SLOTS = 3
 # The PC runners' labels: a queued job asking only these can start there (`wsl-pool` is the PC's own).
 SHARED_LABELS = {"self-hosted", "linux", "x64", "ci-shared", "ci-compare", "wsl-pool"}
-# The full check's PC jobs live in one workflow, called at main; the PC's organisation runner group admits that workflow at
-# refs/heads/main alone (myparcelle-ci-pc-pool.json). This exact call is the one reusable job a waking workflow may hold.
-POOL_PATH = ".github/workflows/pc-pool.yml"
-POOL_CALL = f"{REPOSITORY}/{POOL_PATH}@main"
 # The PC's runners are listed in that group (its ID comes from the unit's environment, set from myparcelle-ci-pc-pool.json),
 # read through the agents' App broker on dev-01 (github-agent-broker.nix): gh's configuration naming tyrode-dev's socket,
 # and the placeholder token the broker replaces.
@@ -47,8 +43,6 @@ PC_RUNNER_GROUP_ID = os.environ.get("MYPARCELLE_PC_RUNNER_GROUP_ID", "")
 PC_RUNNERS = f"/orgs/tyrode-dev/actions/runner-groups/{PC_RUNNER_GROUP_ID}/runners?per_page=100"
 # The placeholder the broker replaces (github-agent-credential.bash): never a token.
 BROKER_ENVIRONMENT = {"GH_CONFIG_DIR": "/etc/github-agent-broker/gh/tyrode-dev", "GH_TOKEN": "github-agent-broker"}
-# The repository's own runners (ci-01's): no PC runner may remain among them.
-REPOSITORY_RUNNERS = "runners?per_page=100"
 ORIGINS = {
     "git@github.com:tyrode-dev/myParcelle.git",
     "https://github.com/tyrode-dev/myParcelle.git",
@@ -442,69 +436,10 @@ def capture(*args, deadline=25, env=None, stdin=None):
     return result.stdout.strip()
 
 
-def exclusive_choice(route):
-    """Whether `route` is exactly `${{ fromJSON((g1) && (g2) && '[A]' || '[B]') }}` (any number of parenthesised
-    conditions) with both literal label lists holding a label the PC lacks. Such an expression yields A or B whatever
-    the conditions are; any other template may yield something this cannot see."""
-    head, tail = "${{ fromJSON(", ") }}"
-    if not (route.startswith(head) and route.endswith(tail)):
-        return False
-    body, at, groups = route[len(head):-len(tail)], 0, 0
-    while body.startswith("(", at):
-        depth, quoted = 0, False
-        for index in range(at, len(body)):
-            char = body[index]
-            if char == "'":
-                quoted = not quoted
-            elif not quoted:
-                depth += (char == "(") - (char == ")")
-                if depth == 0:
-                    break
-        else:
-            return False
-        at, groups = index + 1, groups + 1
-        if not body.startswith(" && ", at):
-            return False
-        at += 4
-    final = re.fullmatch(r"'(\[[^'\[\]]*\])' \|\| '(\[[^'\[\]]*\])'", body[at:])
-    if not groups or not final:
-        return False
-    for array in final.groups():
-        try:
-            labels = json.loads(array)
-        except ValueError:
-            return False
-        # The labels GitHub's fromJSON yields: decoded, plain strings, never an empty list.
-        if not isinstance(labels, list) or not labels or not all(isinstance(label, str) for label in labels):
-            return False
-        if {label.lower() for label in labels} <= SHARED_LABELS:
-            return False
-    return True
-
-
-def pool_safe(pool):
-    """Whether main's pc-pool.yml, which the pinned call runs, is only called, and none of its jobs holds a write
-    permission, a secret, an environment or a reusable job of its own."""
-    if not isinstance(pool, dict) or not isinstance(pool.get("jobs"), dict):
-        return False
-    offered = pool.get("on")
-    if offered != "workflow_call" and not (isinstance(offered, dict) and set(offered) == {"workflow_call"}):
-        return False
-    secrets = r'\bsecrets(?:\.|\s*\[)|"secrets"\s*:'
-    if re.search(secrets, json.dumps([pool.get("env"), pool.get("defaults")])):
-        return False
-    for job in pool["jobs"].values():
-        permissions = job.get("permissions", pool.get("permissions"))
-        readonly = isinstance(permissions, dict) and set(permissions.values()) <= {"read", "none"}
-        if not readonly or "uses" in job or "environment" in job or re.search(secrets, json.dumps(job)):
-            return False
-    return True
-
-
-def eligible_events(document, pool=None):
-    """The events under which a run of this workflow may wake the PC: it has a job the PC can take, and none of its jobs
-    that may land on a shared runner holds a write permission, a secret or an environment. The one reusable job allowed
-    is the pinned call of pc-pool.yml at main, when main's `pool` is safe (`pool_safe`); it counts as a PC job."""
+def eligible_events(document):
+    """The events under which a run of this workflow may wake the PC: it has a job asking the shared labels. The PC is a
+    plain runner of the shared pool, so it takes what ci-01, ci-02 and ci-03 take: no job's permissions, secrets or
+    environment keep it from waking the PC, as they do not keep it from those runners."""
     def labels(job):
         route = job.get("runs-on", "")
         if isinstance(route, str):
@@ -513,40 +448,8 @@ def eligible_events(document, pool=None):
             return {str(label).lower() for label in route}
         return set()
 
-    def on_pc(job):
-        """Whether the job may be placed on the PC. It is assumed to, unless every label set it can resolve to holds a
-        label the PC lacks: a plain list or string, or the one audited template form (see `exclusive_choice`). A runner
-        group, a missing key, and every other template reach it. GitHub compares labels without case."""
-        route = job.get("runs-on")
-        if isinstance(route, list):
-            return not all(isinstance(label, str) and "${{" not in label for label in route) or {
-                label.lower() for label in route} <= SHARED_LABELS
-        if not isinstance(route, str):
-            return True
-        if "${{" not in route:
-            return route.lower() in SHARED_LABELS
-        return not exclusive_choice(route)
-
-    def privileged(job):
-        # The effective permissions must be stated and read-only: an absent block inherits the repository default.
-        permissions = job.get("permissions", document.get("permissions"))
-        readonly = permissions == "read-all" or (
-            isinstance(permissions, dict) and set(permissions.values()) <= {"read", "none"}
-        )
-        declarations = re.sub(r"\bsecrets\.GITHUB_TOKEN\b", "", json.dumps(job))
-        return not readonly or "environment" in job or re.search(r'\bsecrets(?:\.|\s*\[)|"secrets"\s*:', declarations)
-
-    jobs = list(document["jobs"].values())
-    # Unknown scope fails closed: a reusable job's own routes and secrets are not read here (but the pinned pool's,
-    # which `pool` holds), and a workflow-level `env` or `defaults` may hold a secret every job inherits.
-    calls = [job for job in jobs if "uses" in job]
-    if any(job["uses"] != POOL_CALL or "secrets" in job for job in calls) or (calls and not pool_safe(pool)) or re.search(
-        r'\bsecrets(?:\.|\s*\[)|"secrets"\s*:', json.dumps([document.get("env"), document.get("defaults")])
-    ):
-        return set()
-    shared = [job for job in jobs if "ci-shared" in labels(job)]
-    pc_jobs = [job for job in jobs if "uses" not in job and on_pc(job)] + calls
-    if any(privileged(job) for job in pc_jobs) or not (calls or any("ci-01-host" not in labels(job) for job in shared)):
+    shared = [job for job in document["jobs"].values() if "uses" not in job and "ci-shared" in labels(job)]
+    if not any("ci-01-host" not in labels(job) for job in shared):
         return set()
     offered = document["on"]
     return ({offered} if isinstance(offered, str) else set(offered)) & WAKE_EVENTS
@@ -563,14 +466,11 @@ def workflow_catalog(checkout):
     paths = git("ls-tree", "-r", "--name-only", revision, "--", ".github/workflows")
     catalog = {}
     listed = paths.splitlines()
-    pool = None
-    if POOL_PATH in listed:
-        pool = yaml.load(git("show", "--no-textconv", f"{revision}:{POOL_PATH}"), Loader=yaml.BaseLoader)
     for path in listed:
         if not re.fullmatch(r"\.github/workflows/[a-zA-Z0-9_.-]+\.ya?ml", path):
             continue
         document = yaml.load(git("show", "--no-textconv", f"{revision}:{path}"), Loader=yaml.BaseLoader)
-        events = eligible_events(document, pool)
+        events = eligible_events(document)
         if events:
             catalog[path] = events
     if not catalog:
@@ -634,9 +534,7 @@ def pull_request_gate_open():
 def trusted(path, run):
     """Whether the run's commit is on main (the one ruleset-protected branch; not required for a pull request's) and its
     own copy of `path` may wake the PC for its event, read from GitHub. Main's later edits to the file do not matter;
-    main's current disallowance does (the catalog). A run that calls the pool is judged by the pool revision GitHub
-    resolved for that exact attempt (its attempt record's `referenced_workflows`, a commit of main), never by main's copy
-    today."""
+    main's current disallowance does (the catalog)."""
     base = f"repos/{REPOSITORY}"
     sha, event = run["head_sha"], run["event"]
 
@@ -656,25 +554,7 @@ def trusted(path, run):
         return False
     try:
         workflow = workflow_at(path, sha)
-        pool = None
-        if any("uses" in job for job in workflow["jobs"].values()):
-            attempt = run["run_attempt"]
-            if type(attempt) is not int or attempt < 1:
-                return False
-            record = api(f"actions/runs/{run['id']}/attempts/{attempt}", base=base)
-            # The record of that run, that attempt, at that commit. Exactly one callee, the pinned pool at main, at a
-            # commit of main; the jobs run that revision of the pool.
-            bound = (record.get("id"), record.get("run_attempt"), record.get("head_sha")) == (run["id"], attempt, sha)
-            called = record.get("referenced_workflows") if bound else None
-            if not isinstance(called, list) or len(called) != 1 or not isinstance(called[0], dict):
-                return False
-            revision = called[0].get("sha")
-            if (called[0].get("path"), called[0].get("ref")) != (POOL_CALL, "refs/heads/main") or not (
-                isinstance(revision, str) and re.fullmatch(r"[0-9a-f]{40}", revision) and on_main(revision)
-            ):
-                return False
-            pool = workflow_at(POOL_PATH, revision)
-        return event in eligible_events(workflow, pool)
+        return event in eligible_events(workflow)
     except (KeyError, TypeError, ValueError, AttributeError, yaml.YAMLError):
         return False
 
@@ -1176,13 +1056,6 @@ def observe(path, responses, boot, now, previous, news, button=False):
         runners = api(PC_RUNNERS)
         # GitHub answered: a failure later in this tick is a new outage, not part of the old one.
         previous.pop("github", None)
-        # A PC runner registered at the repository, outside the group, would take any of myParcelle's workflows: none
-        # may survive the move to the group (the PC's token can no longer register one there).
-        legacy = api(REPOSITORY_RUNNERS)
-        if legacy["total_count"] != len(legacy["runners"]):
-            raise ValueError("repository runner inventory exceeds one page")
-        if any(runner["name"].startswith("wsl-") for runner in legacy["runners"]):
-            raise ValueError("a PC runner is still registered at the repository, outside the runner wall: delete it")
         pc_online, idle = occupancy(runners, configured)
         idle = idle and active == configured
         queued = urgent = False

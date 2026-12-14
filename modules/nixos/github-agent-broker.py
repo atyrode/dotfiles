@@ -42,7 +42,9 @@ minted with explicit permissions: an agents' token never carries the
 organisation's self-hosted runner write, the runner wall's administration.
 With a `pcPool` configuration, one more socket, `pc-pool`, serves the PC
 registrar alone (`Pool`): the PC's runner registrations, minted here so the PC
-holds no GitHub credential.
+holds no GitHub credential. With a `reviewer` configuration, one more,
+`reviewer`, serves a second App, the reviewer (`Reviewer`): pull request
+reviews alone, with that App's own key and tokens.
 
     github-agent-broker CONFIG.json            sockets from systemd (LISTEN_FDS)
     github-agent-broker CONFIG.json OWNER=PATH ...   binds the sockets itself (tests)
@@ -132,6 +134,14 @@ EMERGENCY_MUTATIONS = {"mergePullRequest", "markPullRequestReadyForReview", "ena
 RUNNERS = "organization_self_hosted_runners"
 # The PC registrar's socket name (see `Pool`); never an account's.
 POOL_SOCKET = "pc-pool"
+# The reviewer App's socket name (see `Reviewer`); never an account's.
+REVIEWER_SOCKET = "reviewer"
+# Every reviewer token carries these and nothing else, whatever its installation holds (Contents write included).
+REVIEWER_PERMISSIONS = {"metadata": "read", "pull_requests": "write"}
+# The reviewer's routes, under /repos/{owner}/{repository}/, by method: a pull request and its reviews read, a review
+# submitted. No other read, no other write.
+REVIEWER_ROUTES = {"GET": r"pulls/\d+(?:/reviews(?:/\d+(?:/comments)?)?)?", "POST": r"pulls/\d+/reviews"}
+REVIEW_EVENTS = ("APPROVE", "REQUEST_CHANGES", "COMMENT")
 
 
 class _Refuse(urllib.request.HTTPRedirectHandler):
@@ -231,7 +241,7 @@ class Broker:
     def token(self, owner: str, scope: str = "agents") -> tuple[str, int]:
         """(token, expiry as epoch seconds) for `owner`. Each token is minted with explicit permissions: an agents' one
         never carries the organisation's self-hosted runner write (read at most), which only the PC registrar's `pool`
-        token carries, alone and with no repository."""
+        token carries, alone and with no repository; a `reviewer` token carries REVIEWER_PERMISSIONS alone."""
         with self.lock:
             cached = self.tokens.get((owner, scope))
             if cached and cached[1] - self.now() > REFRESH_BEFORE:
@@ -239,6 +249,8 @@ class Broker:
             installation, granted = self._installation(owner)
             if scope == "pool":
                 permissions = {RUNNERS: "write"}
+            elif scope == "reviewer":
+                permissions = dict(REVIEWER_PERMISSIONS)
             else:
                 permissions = {name: level for name, level in granted.items() if name != RUNNERS}
                 if RUNNERS in granted:
@@ -259,7 +271,8 @@ class Broker:
                     for entry in minted.get("repositories", [])
                     if isinstance(entry, dict) and str(entry.get("name", "")).lower() in self.repositories[owner]
                 }
-            print(f"minted a{' PC registrar' if scope == 'pool' else ''} token for {owner}, expiring {minted['expires_at']}", flush=True)
+            label = {"pool": " PC registrar", "reviewer": " reviewer"}.get(scope, "")
+            print(f"minted a{label} token for {owner}, expiring {minted['expires_at']}", flush=True)
             return minted["token"], expires
 
 
@@ -577,6 +590,51 @@ class Pool:
         raise Refused(403, f"{method} {path} is not a PC registrar operation")
 
 
+class Reviewer(Broker):
+    """The reviewer App (`myparcelle-reviewer`) on the `reviewer` socket: another App than the agents' one, with its
+    own key, issuer, installation and tokens, so its approval is a review by an identity other than the branch
+    writer's. Its installation holds Contents write (an App's approval counts toward a required review only so), but
+    every token minted here carries REVIEWER_PERMISSIONS alone, for its one repository, and the socket allows only
+    REVIEWER_ROUTES: a review bound to the exact head examined, never a merge, a push, a dismissal or a comment
+    elsewhere. Only `callerUser`'s processes are served, whatever the socket's mode says. Without its App ID the
+    broker does not start; without its key every call is refused, never sent with the agents' App."""
+
+    def __init__(self, config: dict, now=time.time):
+        reviewer = config["reviewer"]
+        if not re.fullmatch(r"[1-9][0-9]*", str(reviewer.get("appId") or "")):
+            raise SystemExit("github-agent-broker: the reviewer App's ID is not set")
+        self.account = reviewer["owner"].lower()
+        super().__init__({**config, "clientId": str(reviewer["appId"]), "keyFile": reviewer["keyFile"],
+                          "owners": {self.account: [reviewer["repository"]]}, "pcPool": None}, now)
+        self.caller = pwd.getpwnam(reviewer["callerUser"]).pw_uid
+
+    def send(self, owner: str, method: str, host: str, target: str, headers: dict, body: bytes, scope: str = "reviewer"):
+        return super().send(owner, method, host, target, headers, body, "reviewer")
+
+    def route(self, owner: str, method: str, host: str, target: str, body: bytes) -> tuple[str, str]:
+        path = target.split("?", 1)[0]
+        if host != "api.github.com":
+            raise Refused(403, f"{host} is not GitHub's API")
+        if path == "/rate_limit" and method == "GET":
+            return "free", "core"
+        found = re.fullmatch(r"/repos/([^/]+)/([^/]+)/(.*)", path)
+        if not found or not re.fullmatch(REVIEWER_ROUTES.get(method, r"(?!)"), found.group(3)):
+            raise Refused(403, f"{method} {path} is not a reviewer route: it reads a pull request and its reviews and submits a review, nothing else")
+        self._repository(owner, found.group(1), found.group(2))
+        if method == "GET":
+            return "read", "core"
+        try:
+            review = json.loads(body or b"null")
+        except ValueError:
+            review = None
+        # Bound to the head examined: GitHub would otherwise bind a review without `commit_id` to the head now, which
+        # may have been pushed since. One call submits it; no pending review is left to edit.
+        if (not isinstance(review, dict) or review.get("event") not in REVIEW_EVENTS
+                or not isinstance(review.get("commit_id"), str) or not re.fullmatch(r"[0-9a-f]{40}", review["commit_id"])):
+            raise Refused(400, f"a review names its event ({', '.join(REVIEW_EVENTS)}) and the full SHA of the head it examined (commit_id)")
+        return "write", "core"
+
+
 def mutations(body: bytes):
     """The top-level fields of a GraphQL request's mutation, or None for a query. Refuses what it cannot read."""
     try:
@@ -626,12 +684,14 @@ class Refused(Exception):
 class Server(ThreadingMixIn, UnixStreamServer):
     daemon_threads = True
 
-    def __init__(self, listener: socket.socket, broker: Broker, owner: str):
+    def __init__(self, listener: socket.socket, broker: Broker, name: str, owner: str | None = None):
         super().__init__("", Handler, bind_and_activate=False)
         self.socket.close()
         self.socket = listener
         self.broker = broker
-        self.owner = owner
+        # The socket's name (logs, and which socket it is) and the account its requests are for.
+        self.name = name
+        self.owner = owner or name
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -650,7 +710,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def _refuse(self, refused: Refused) -> None:
-        print(f"{self.server.owner}: refused {self.command} {self.path.split('?', 1)[0]}: {refused.reason}", file=sys.stderr, flush=True)
+        print(f"{self.server.name}: refused {self.command} {self.path.split('?', 1)[0]}: {refused.reason}", file=sys.stderr, flush=True)
         body = json.dumps({"message": f"github-agent-broker: refused: {refused.reason}"}) + "\n"
         headers = {}
         if refused.reset:
@@ -705,9 +765,13 @@ class Handler(BaseHTTPRequestHandler):
                 raise Refused(400, "malformed chunked request body (trailer)")
         raise Refused(400, "more than 64 trailers in a chunked request body")
 
+    def _peer(self) -> int:
+        """The caller's UID, from the kernel."""
+        return struct.unpack("3i", self.request.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))[1]
+
     def _pool(self, pool: "Pool", body: bytes) -> None:
         """A PC registrar request (see `Pool`), from the registrar's UID alone, whatever the socket's mode says."""
-        uid = struct.unpack("3i", self.request.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))[1]
+        uid = self._peer()
         try:
             if uid != pool.caller:
                 raise Refused(403, f"UID {uid} is not the PC registrar's")
@@ -730,8 +794,11 @@ class Handler(BaseHTTPRequestHandler):
         except Refused as refused:
             self._refuse(refused)
             return
-        if owner == POOL_SOCKET:
+        if self.server.name == POOL_SOCKET:
             self._pool(broker.pool, body)
+            return
+        if isinstance(broker, Reviewer) and (uid := self._peer()) != broker.caller:
+            self._refuse(Refused(403, f"UID {uid} is not the reviewer's caller"))
             return
         host = (self.headers.get("Host") or "").split(":", 1)[0].lower()
         if host == PLACEHOLDER and self.path == "/health" and self.command == "GET":
@@ -752,7 +819,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         except (BrokerError, OSError, http.client.HTTPException) as error:
             reason = str(error) if isinstance(error, BrokerError) else f"GitHub unreachable: {type(error).__name__}"
-            print(f"{owner}: {reason}", file=sys.stderr, flush=True)
+            print(f"{self.server.name}: {reason}", file=sys.stderr, flush=True)
             broker.release(owner, resource, cost, False)
             self._send(502, json.dumps({"message": f"github-agent-broker: {reason}"}) + "\n")
             return
@@ -806,11 +873,13 @@ def main() -> None:
     with open(sys.argv[1]) as handle:
         config = json.load(handle)
     broker = Broker(config)
+    reviewer = Reviewer(config) if config.get("reviewer") else None
     sockets = listeners(sys.argv[2:])
-    unknown = set(sockets) - set(config["owners"]) - ({POOL_SOCKET} if broker.pool else set())
+    unknown = set(sockets) - set(config["owners"]) - ({POOL_SOCKET} if broker.pool else set()) - ({REVIEWER_SOCKET} if reviewer else set())
     if unknown:
         raise SystemExit(f"github-agent-broker: sockets for unconfigured accounts: {sorted(unknown)}")
-    servers = [Server(listener, broker, owner) for owner, listener in sockets.items()]
+    servers = [Server(listener, reviewer, name, reviewer.account) if reviewer and name == REVIEWER_SOCKET else Server(listener, broker, name)
+               for name, listener in sockets.items()]
     for server in servers[1:]:
         threading.Thread(target=server.serve_forever, daemon=True).start()
     servers[0].serve_forever()

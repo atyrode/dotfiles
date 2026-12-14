@@ -29,6 +29,7 @@ in
   imports = [
     ./wsl-tern-host.nix
     ./wsl-tern-network.nix
+    ./wsl-fleet-watchdog.nix
     ./myparcelle-ci-wsl.nix
     ./machine-metrics.nix
   ];

@@ -443,6 +443,9 @@ let
     wsl-tern-network = import ./fleet/wsl-tern-network.nix {
       inherit pkgs;
     };
+    wsl-fleet-watchdog = import ./fleet/wsl-fleet-watchdog.nix {
+      inherit pkgs;
+    };
     ci-job-weight =
       pkgs.runCommand "check-ci-job-weight"
         {

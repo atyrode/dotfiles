@@ -858,6 +858,23 @@ covers other errors. A missing, ambiguous or more than five-minute-old
 observation gives `unknown`. A busy observer can miss a call. No runner
 identity, registration reply or journal is part of this read.
 
+**Fleet tunnel watchdog.** The guest's WireGuard can stop reaching dev-01 while
+the guest itself stays up (14 December: no packet left it for over 14 minutes,
+so dev-01's `wsl unreachable` log, the toggle, the registrar and the
+attestation all failed until `systemctl restart wireguard-fleet.service`).
+`wsl-fleet-watchdog.timer` pings dev-01's overlay address (`::1` of the fleet
+prefix) every 30 seconds. After 120 seconds of unbroken silence it runs
+`systemctl try-restart wireguard-fleet.service`, never twice within 300
+seconds, and logs one notice per event under `journalctl -t wsl-fleet-watchdog`:
+the first silent check, the restart, and the link answering again. A healthy
+link changes nothing, and the unit's journal stays empty (`LogLevelMax=notice`
+keeps systemd's own start and finish lines out). A tunnel unit that is not
+active is left alone, and a stop that lands during a check is not undone.
+A restart also restarts everything bound to the tunnel unit: the toggle `sshd`,
+the Tern frontend `wsl-tern-native` (its connections drop and reconnect) and
+the tunnel's own per-peer units. It does not touch the pool, the hold or any
+receipt.
+
 Status also shows the last attestation, any receipt block on the last start
 or restore, and the day's traffic and ceilings. Historical attestation and
 current admission are separate: `attest: PASS` does not mean the receipt

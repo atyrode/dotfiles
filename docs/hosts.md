@@ -440,9 +440,11 @@ ref (myParcelle's runner planners), so they neither occupy slot 5, which
 carries protected joins and reports, nor bill GitHub-hosted minutes. It
 carries no `ci-01*` label, so no pool, light or protected route reaches it.
 The labels distinguish capacity, not privilege. The count and budget are a
-starting point to tune. Each slot runs one job in a fresh runner and
-Docker-in-Docker engine, on its own network, with no writable state that
-another job can mount. Jobs use GitHub's ref-scoped cache, not a persistent
+starting point to tune. Each slot runs one job in a fresh runner (with a
+Docker-in-Docker engine on slots 1–4) on its own Docker network
+(`myparcelle-ci-<slot>`), with no writable state that another job can mount.
+Traffic between containers on one network would not meet the egress rule
+below, so no two slots share one. Jobs use GitHub's ref-scoped cache, not a persistent
 browser-build directory on the host. Fresh engines pull through the public
 registry mirror, not one shared on this host.
 Jobs reach the public internet only: private ranges, link-local and the host's

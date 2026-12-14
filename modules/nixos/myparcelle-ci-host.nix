@@ -183,7 +183,9 @@ let
   tokenFile = "/run/secrets/vars/myparcelle-ci-github-token/token";
   reported = config.clan.core.vars.generators.myparcelle-ci-github-token.files."token".path;
 
-  # A distinct user-defined bridge for each runner/engine pair.
+  # A distinct user-defined bridge for each slot: a heavy slot's runner/engine
+  # pair, or a light slot's one container. Traffic between containers on one
+  # bridge never meets the egress table, so no two slots may share one.
   slotNetwork = slot: "myparcelle-ci-${toString slot}";
 
   inherit (import ./myparcelle-ci-images.nix) runnerImage dindImage;
@@ -360,7 +362,8 @@ let
     '';
   };
 
-  # A light runner: one container, capped, with no engine and no Docker socket.
+  # A light runner: one container, capped, with no engine and no Docker socket,
+  # alone on its slot's network.
   runLightJob = pkgs.writeShellApplication {
     name = "myparcelle-ci-run-light-job";
     runtimeInputs = [ docker ];
@@ -368,10 +371,11 @@ let
       slot=$1
       memory=$2
       cpus=$3
+      network=$4
       name=myparcelle-ci-runner-$slot
       IFS= read -r ACTIONS_RUNNER_INPUT_JITCONFIG
       export ACTIONS_RUNNER_INPUT_JITCONFIG
-      docker run --rm --name "$name" --user 1001:1001 \
+      docker run --rm --name "$name" --network "$network" --user 1001:1001 \
         --memory="$memory" --memory-swap="$memory" --cpus="$cpus" \
         --env HOME=/home/runner --env ACTIONS_RUNNER_INPUT_JITCONFIG \
         --volume "$name-work:/home/runner/_work" \
@@ -624,7 +628,7 @@ in
             ];
             ExecStart =
               if light != null then
-                "${lib.getExe startLightJob} ${toString slot} ${light.memory} ${light.cpus}"
+                "${lib.getExe startLightJob} ${toString slot} ${light.memory} ${light.cpus} ${slotNetwork slot}"
               else
                 "${lib.getExe startJob} ${toString slot} ${engineMemory slot} ${slotNetwork slot}";
             ExecStopPost = "${lib.getExe stopJob} ${toString slot}";

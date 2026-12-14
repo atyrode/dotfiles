@@ -20,6 +20,27 @@ let
     "export GIT_CONFIG_PARAMETERS=\"'core.hooksPath'='/dev/null'\""
     "git config --remove-section core"
     "git config --rename-section core displaced"
+    "pkill -0 -x fixture-absent"
+    "pkill"
+    "killall -0 fixture-absent"
+    "killall"
+    "/usr/bin/pkill -0 -x fixture-absent"
+    "/run/current-system/sw/bin/killall -0 fixture-absent"
+    "/nix/store/00000000000000000000000000000000-procps/bin/pkill -0 -x fixture-absent"
+    "cd . && pkill -0 -x fixture-absent"
+    "echo ready; killall -0 fixture-absent"
+    "echo ready\npkill -0 -x fixture-absent"
+    "false || pkill -0 -x fixture-absent"
+    "echo ready | pkill -0 -x fixture-absent"
+    "FOO=1 pkill -0 -x fixture-absent"
+    "(pkill -0 -x fixture-absent)"
+    "{ pkill -0 -x fixture-absent; }"
+    "echo $(pkill -0 -x fixture-absent)"
+    # The path rules' `*` spans spaces, so a mention after an absolute-path
+    # command is refused too (documented in docs/agent-security.md).
+    "/usr/bin/echo /usr/bin/pkill"
+    # Wrappers such as sudo, env or bash -c hide the utility from the first
+    # word; the rules deliberately do not guess at them.
   ];
   allowed = [
     "echo test --no-verify"
@@ -31,6 +52,15 @@ let
     "git rev-parse HEAD && echo --match-head-commit && sed -n 1p tracked"
     "git commit --allow-empty -m inspect && head -n 1 tracked && find . -name tracked"
     "set -e\ngit commit --allow-empty -m multiline\ntail -n 1 tracked"
+    "echo pkill killall"
+    "echo /usr/bin/pkill"
+    "echo ready; echo killall"
+    "echo pkill | cat"
+    "printf '%s\\n' 'stop an owned job by its handle, e.g. proc://job-1/kill, never with pkill'"
+    "git log --grep pkill --format=%s"
+    "grep -c pkill tracked || true"
+    "wait"
+    "set -e\necho killall\ntail -n 1 tracked"
   ];
   # A shell glob for a late short flag would also span unrelated commands.
   # The agent Git shim sees the actual arguments and must refuse it instead.
@@ -53,6 +83,14 @@ pkgs.runCommand "check-omp-git-hooks"
   }
   ''
     export HOME="$TMPDIR/home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+    # The stop-by-name cases must stay inert even if a rule regressed: this
+    # sandbox provides neither utility and their arguments select no process.
+    for utility in pkill killall; do
+      if command -v "$utility" >/dev/null; then
+        echo "the fixture must not provide $utility" >&2
+        exit 1
+      fi
+    done
     project="$TMPDIR/project"
     mkdir -p "$HOME" "$TMPDIR/repo"
     cd "$TMPDIR/repo"

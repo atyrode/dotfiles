@@ -12,12 +12,15 @@ unless the operator or the session has opted out; the personal Operator policy
 all-or-nothing nor a last resort. An operator's instruction not to use `agy`,
 Gemini or Google ends the option for its scope.
 
-A task is eligible when it is bounded, can be handed over as one
-self-contained prompt and involves no private conversations or personal data,
-sensitive systems, operations or credentials. Code, ticket and research work,
-and first-pass reviews fit. Machine or fleet operations, credential-touching
-work, anything needing private context, and the final review of `agy`'s output
-stay with ordinary OMP workers.
+A task is eligible when it is bounded and can be handed over as one
+self-contained prompt. Eligibility depends on what the `agy` run can reach, not
+on what the code is about. A code, test, docs or research task in any area (CI
+routing, release evidence and auth code included) is eligible when the run needs
+no credentials, private conversations or personal data, or live-system access,
+and its result gets an independent OMP review before landing. Reading or
+handling credentials, acting on live systems, machine, fleet and release
+operations, and the final review of what `agy` produced stay with ordinary OMP
+workers.
 
 The named-worker routing below is OMP's: it needs the `task` tool's named,
 operator-visible workers. A session in a harness without them is not eligible;

@@ -21,6 +21,7 @@ and its result gets an independent OMP review before landing. Reading or
 handling credentials, acting on live systems, machine, fleet and release
 operations, and the final review of what `agy` produced stay with ordinary OMP
 workers.
+Code, test, docs, ticket and research work, and first-pass reviews, fit.
 
 The named-worker routing below is OMP's: it needs the `task` tool's named,
 operator-visible workers. A session in a harness without them is not eligible;

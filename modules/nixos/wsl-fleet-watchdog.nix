@@ -172,7 +172,10 @@ in
 {
   assertions = [
     {
-      assertion = graceSeconds >= 2 * intervalSeconds && settleSeconds >= 2 * intervalSeconds && minRestartSeconds >= graceSeconds;
+      assertion =
+        graceSeconds >= 2 * intervalSeconds
+        && settleSeconds >= 2 * intervalSeconds
+        && minRestartSeconds >= graceSeconds;
       message = "The fleet watchdog needs a grace and a settle time of at least two intervals and a restart gap of at least the grace.";
     }
   ];

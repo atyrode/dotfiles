@@ -129,7 +129,9 @@ chmod +x "$root/bin/ssh"
 # once on loss), so the registrar's connect must outlast that: a 5 s limit could never survive one lost initiation.
 FAKE_ARGS_LOG=$root/ssh-args FAKE_MODE=absent registrar find "$name" >/dev/null
 connect=$(grep -o -- '-o ConnectTimeout=[0-9]*' "$root/ssh-args" | head -n 1 | cut -d= -f2)
-[[ $connect =~ ^[0-9]+$ ]] && ((connect >= 20)) || die "the registrar connect limit is '$connect' s, under one lost WireGuard initiation plus its retry"
+if [[ ! $connect =~ ^[0-9]+$ ]] || ((connect < 20)); then
+  die "the registrar connect limit is '$connect' s, under one lost WireGuard initiation plus its retry"
+fi
 printf '%s\n' 'PASS: the registrar connect outlasts a cold tunnel handshake'
 
 # The only published fields are a fixed operation, its transport outcome and

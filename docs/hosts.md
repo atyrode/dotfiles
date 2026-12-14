@@ -716,9 +716,10 @@ asks for sudo as usual.
 2. **Applies.** Activation includes the Windows phase and only starts once
    the pool is off, under the activation interlock.
 3. **Attests.** Apply waits up to 45 minutes for the post-apply attestation
-   (10 without a terminal) and reports PASS, FAIL with a log path, WAITING,
-   or that the receipt is unchanged. If it is still running after the limit,
-   check `ci-burst status` later.
+   (10 without a terminal). It prints progress when the status changes, then
+   reports PASS, FAIL with a log path, WAITING, or that the receipt is
+   unchanged. The time limit ends monitoring, not the background check.
+   A scheduled retry is not a result. Read the outcome with `ci-burst status`.
 4. **Restores.** After a pass, the unit restores a pool that apply drained
    from on. A pool that was off stays off. A hold you set stays in place; only
    the apply's own hold is released on a pass. A failure leaves the pool

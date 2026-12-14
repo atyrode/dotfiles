@@ -255,15 +255,16 @@ is the only signal. A start that brought no
 slot up is retried after four minutes. Only protected refs wake the PC: a
 push to `main`, a dispatch on `release-check/<sha>` naming its own commit, or a
 pull request run, of the repository itself (never a fork). The workflow must, on `origin/main`
-in the canonical myParcelle checkout, have a job the PC can take and no write
-permission, secret or environment on any job that may land on a shared
-runner. A run executes its own commit's workflow, scripts and local actions,
+in the canonical myParcelle checkout, have a job asking the shared labels
+without pinning a CI host (the PC is a plain runner of the shared pool, taking
+what ci-01, ci-02 and ci-03 take, so a job's permissions or secrets do not
+keep it from waking the PC). A run executes its own commit's workflow, scripts and local actions,
 and only `main` has a ruleset, so a branch name proves nothing. GitHub must
 therefore place the run's commit on `main` (a comparison with `main` reads
 `ahead` or `identical`; a pull request's commit is not on it, so only its own
 workflow copy and main's are tested), and the workflow file at that commit must
 itself pass the same test for the run's event. On-request dispatches and every other
-branch never wake it, and a pull request only while the repository variable `CI_PC_PR_WORK` reads exactly `1` (the operator's rollout gate, read fail-closed on each decision: unset, refused or unreachable means closed) and only for a queued job asking nothing but PC labels (the wake filter is not runner admission: the runner group and the attestation still decide who may take a job); anything the controller cannot verify does not wake it either.
+branch never wake it, and a pull request only while the repository variable `CI_PC_PR_WORK` reads exactly `1` (the operator's rollout gate, read fail-closed on each decision: unset, refused or unreachable means closed) and only for a queued job asking nothing but PC labels (the wake filter is not runner admission: the attestation still decides whether the pool may start); anything the controller cannot verify does not wake it either.
 After twenty observed idle minutes the controller sends `idle-off`, at least
 15 minutes after the previous toggle, never while an eligible `release-check`
 run created in the last three hours is queued or in progress (the journal line

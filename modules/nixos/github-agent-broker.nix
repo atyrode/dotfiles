@@ -45,7 +45,7 @@ let
   socketUnits =
     map (owner: "github-agent-broker-${owner}.socket") owners ++ lib.optional pool.enable poolSocket;
 
-  # The PC registrar (the runner wall, myParcelle's pc-pool.yml): the WSL PC holds no GitHub credential. Its registrar
+  # The PC registrar: the WSL PC holds no GitHub credential. Its registrar
   # UID reaches `registrar`'s account here by SSH over fleet WireGuard, with its own key, for one forced command, which
   # asks the broker's `pc-pool` socket (that account's alone) to register, list, delete or drain the PC's runners in
   # their organisation group; the broker reads the group back from GitHub before every registration.
@@ -114,14 +114,13 @@ let
           owner = "tyrode-dev";
           group = pool.runnerGroupId;
           repositoryId = 1244832303;
-          workflow = "tyrode-dev/myParcelle/.github/workflows/pc-pool.yml@refs/heads/main";
           labels = [
             "self-hosted"
             "linux"
             "x64"
             "ci-shared"
             "ci-compare"
-            # The PC's own: a job asking it can only ever wait for the PC (the runner wall's refusal test).
+            # The PC's own: a job asking it can only ever wait for the PC.
             "wsl-pool"
           ];
           callerUser = registrar;
@@ -180,9 +179,9 @@ in
     pcPool = {
       runnerGroupId = lib.mkOption {
         type = lib.types.nullOr lib.types.ints.positive;
-        # Recorded by the operator's one-time setup (myParcelle's runner wall); null keeps the PC registrar off.
+        # Recorded by the operator's one-time setup (the PC's own group in tyrode-dev); null keeps the PC registrar off.
         default = (lib.importJSON ./myparcelle-ci-pc-pool.json).runnerGroupId;
-        description = "tyrode-dev's runner group of the PC's runners (workflow access: myParcelle's pc-pool.yml at main).";
+        description = "tyrode-dev's runner group of the PC's runners (open to myParcelle alone).";
       };
       registrarPublicKey = lib.mkOption {
         type = lib.types.str;

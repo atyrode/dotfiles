@@ -28,7 +28,7 @@ let
   withoutApp = dev.extendModules {
     modules = [ { atyrode.githubAgentBroker.clientId = null; } ];
   };
-  # The PC registrar, once the runner wall's group exists.
+  # The PC registrar, once the PC's group exists.
   registrarKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICheckCheckCheckCheckCheckCheckCheckCheckChe wsl-pc-registrar";
   withPool = withApp.extendModules {
     modules = [
@@ -132,7 +132,7 @@ assert lib.assertMsg (
   !(withApp.config.systemd.sockets ? github-agent-broker-pc-pool)
   && !(withApp.config.users.users ? wsl-pc-registrar)
   && !(config ? pcPool)
-) "no PC registrar before the runner wall's group exists";
+) "no PC registrar before the PC's group exists";
 assert lib.assertMsg (
   poolSocket.socketConfig.ListenStream == "/run/github-agent-broker/pc-pool.sock"
   && poolSocket.socketConfig.FileDescriptorName == "pc-pool"
@@ -141,9 +141,8 @@ assert lib.assertMsg (
   && lib.elem "github-agent-broker-pc-pool.socket" withPool.config.systemd.services.github-agent-broker.serviceConfig.Sockets
   && poolConfig.group == 7
   && poolConfig.callerUser == "wsl-pc-registrar"
-  && poolConfig.workflow == "tyrode-dev/myParcelle/.github/workflows/pc-pool.yml@refs/heads/main"
   && poolConfig.repositoryId == 1244832303
-) "the PC registrar's socket is its account's alone, for the runner wall's group and workflow";
+) "the PC registrar's socket is its account's alone, for the PC's group";
 assert lib.assertMsg
   (
     registrarUser.isSystemUser

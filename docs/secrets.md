@@ -268,19 +268,19 @@ activation. Generate or rotate just this var with
 The optional WSL burst pool (the PC) holds no GitHub credential. Its runners
 sit in tyrode-dev's organisation runner group of
 [`myparcelle-ci-pc-pool.json`](../modules/nixos/myparcelle-ci-pc-pool.json),
-which GitHub opens to myParcelle's `pc-pool.yml` at `refs/heads/main` alone.
+which GitHub opens to myParcelle alone and to no public repository, with no
+workflow restriction: the PC is a plain runner of the shared pool, and the
+pull-request code it runs sees what its WSL distribution sees.
 dev-01 registers them through the [agents' GitHub App](#agents-github-app)
 broker's `pc-pool` socket, which only the `wsl-pc-registrar` account reaches:
 the PC's registrar UID logs in there over fleet WireGuard with the generated
 var `myparcelle-ci-pc-registrar` (an SSH key, placed for that UID alone; its
 public half is published with the vars) for one forced command. Before each
 registration the broker reads the group back from GitHub and registers nothing
-unless it still holds exactly that workflow, myParcelle alone and no public
-repository; it picks the group and the labels itself, and deletes or drains
+unless it still holds myParcelle alone and no public repository; it picks the group and the labels itself, and deletes or drains
 only a runner that group lists under a PC name. Only its token carries the
 organisation's Self-hosted runners write; an agents' token reads at most.
-dev-01's autoscaler fails while any PC runner is still registered at the
-repository. Rotate the key with
+Rotate the key with
 `clan vars generate wsl --generator myparcelle-ci-pc-registrar --regenerate`,
 publish it, then apply dev-01 before WSL.
 

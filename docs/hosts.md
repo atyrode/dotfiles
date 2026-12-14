@@ -399,7 +399,8 @@ and shares the [operator alerts](#operator-alerts) credential with `dev-01`.
 None receives the operator's agent broker, archive, custody, Git
 identity or fleet overlay secrets. Each is reached at its public name over SSH.
 Every CI host imports [`modules/nixos/myparcelle-ci-host.nix`](../modules/nixos/myparcelle-ci-host.nix),
-which declares four ephemeral runners under a local `myparcelle-ci` account with a
+which declares six ephemeral runners (four engine-backed, two without an
+engine) under a local `myparcelle-ci` account with a
 rootless Docker engine; only the runner names (`ci-01-<slot>-…`,
 `ci-02-<slot>-…`, `ci-03-<slot>-…`) and journal lines differ. The labels name the pool, not a
 machine: slots 1–4 of every host carry `ci-01`, `ci-01-heavy`,
@@ -432,6 +433,12 @@ the account's 29 GiB slice bounds them together.
 The fifth runner (slot 5) registers with `ci-01-light` and `ci-01-host`.
 It has no engine and is capped at 0.5 CPU and 1 GiB. Workflows select it
 with `ci-01-light` so small jobs need not wait for the other slots.
+The sixth runner (slot 6) registers with `self-hosted`, `linux`, `x64` and
+`ci-untrusted-light` only. It has no engine and is capped at 0.5 CPU and
+512 MiB. It takes short jobs whose workflow file a dispatch may take from any
+ref (myParcelle's runner planners), so they neither occupy slot 5, which
+carries protected joins and reports, nor bill GitHub-hosted minutes. It
+carries no `ci-01*` label, so no pool, light or protected route reaches it.
 The labels distinguish capacity, not privilege. The count and budget are a
 starting point to tune. Each slot runs one job in a fresh runner and
 Docker-in-Docker engine, on its own network, with no writable state that

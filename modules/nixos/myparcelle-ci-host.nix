@@ -37,6 +37,12 @@
 #              1 GiB, no engine, for the tiny jobs that would otherwise queue
 #              behind four heavy ones. It has no `ci-01` label, so no gate or
 #              heavy route reaches it.
+#              A sixth runner (slot 6) carries
+#              `self-hosted linux x64 ci-untrusted-light`: capped at 0.5 CPU and
+#              512 MiB, no engine, for short jobs whose workflow file may come
+#              from any ref (the dispatch runner planners). It carries no
+#              `ci-01*` label, so no pool or protected route reaches it, and
+#              those jobs neither take slot 5 from protected work nor go hosted.
 #   compare    slots 1 and 2 also carry `ci-compare`. The advisory visual compare
 #              of myParcelle requests it (repository variable CI_RUNS_ON_COMPARE,
 #              set by `bun run ci:compare-route -- on` once both slots list the
@@ -63,7 +69,8 @@
 # lane was OOM-killed (exit 137). The trade-off: no per-runner memory wall. A
 # runaway job can take memory from the other slots up to the account slice's
 # 29 GiB, never the host's 3 GiB reserve. Four browser runners at about 3.3 GiB
-# each, all four engine limits, and the light slot's 1 GiB total about 28 GiB.
+# each, all four engine limits, the light slot's 1 GiB and the untrusted light
+# slot's 0.5 GiB total about 28.2 GiB.
 # Slots are not CPU-pinned: cgroup weight shares the account's 12-core quota
 # (CPU weight 50 favours the host's own services under contention). Without an
 # affinity mask every job would see 12 CPUs and size its workers (myParcelle's
@@ -133,23 +140,44 @@ let
     ++ lib.optional (slot == productionImageSlot) "ci-01-production-image";
   engineMemory = slot: if slot == productionImageSlot then "6g" else "2560m";
   gateCores = 3;
-  slotNumbers = lib.range 1 lightSlot;
+  slotNumbers = lib.range 1 4 ++ map lib.toInt (lib.attrNames lightSlots);
 
-  # The fifth runner takes only the tiny jobs (typecheck aggregates, report
-  # jobs, push-scope, queue hygiene) so they never queue behind four heavy
-  # ones. Its labels exclude `ci-01`, so no gate or heavy route can reach it;
-  # a workflow opts in with `ci-01-light`. No engine: those jobs run no
-  # containers.
-  lightSlot = 5;
-  lightLabels = [
-    "self-hosted"
-    "linux"
-    "x64"
-    "ci-01-light"
-    "ci-01-host"
-  ];
-  lightMemory = "1g";
-  lightCpus = "0.5";
+  # Engine-less runners: one capped container each, with no engine and no
+  # Docker socket, since their jobs run no containers.
+  lightSlots = {
+    # The tiny jobs (typecheck aggregates, report jobs, push-scope, queue
+    # hygiene), so they never queue behind four heavy ones. Its labels exclude
+    # `ci-01`, so no gate or heavy route can reach it; a workflow opts in with
+    # `ci-01-light`.
+    "5" = {
+      labels = [
+        "self-hosted"
+        "linux"
+        "x64"
+        "ci-01-light"
+        "ci-01-host"
+      ];
+      memory = "1g";
+      cpus = "0.5";
+    };
+    # Short jobs whose workflow file a dispatch may take from any ref (the
+    # runner planners), so they neither starve slot 5's protected joins and
+    # reports nor bill hosted minutes. No `ci-01*` label: no pool, light or
+    # protected route reaches it; a workflow opts in with `ci-untrusted-light`.
+    # Seventeen planner jobs sampled on slot 5 peaked at 258 MiB of cgroup
+    # memory (page cache included; about 100 MiB anonymous), so 512 MiB leaves
+    # twice that.
+    "6" = {
+      labels = [
+        "self-hosted"
+        "linux"
+        "x64"
+        "ci-untrusted-light"
+      ];
+      memory = "512m";
+      cpus = "0.5";
+    };
+  };
 
   # Root-only, placed by sops-nix from the clan var below.
   tokenFile = "/run/secrets/vars/myparcelle-ci-github-token/token";
@@ -332,17 +360,19 @@ let
     '';
   };
 
-  # The light runner: one container, capped, with no engine and no Docker socket.
+  # A light runner: one container, capped, with no engine and no Docker socket.
   runLightJob = pkgs.writeShellApplication {
     name = "myparcelle-ci-run-light-job";
     runtimeInputs = [ docker ];
     text = ''
       slot=$1
+      memory=$2
+      cpus=$3
       name=myparcelle-ci-runner-$slot
       IFS= read -r ACTIONS_RUNNER_INPUT_JITCONFIG
       export ACTIONS_RUNNER_INPUT_JITCONFIG
       docker run --rm --name "$name" --user 1001:1001 \
-        --memory=${lightMemory} --memory-swap=${lightMemory} --cpus=${lightCpus} \
+        --memory="$memory" --memory-swap="$memory" --cpus="$cpus" \
         --env HOME=/home/runner --env ACTIONS_RUNNER_INPUT_JITCONFIG \
         --volume "$name-work:/home/runner/_work" \
         --entrypoint /home/runner/run.sh ${runnerImage}
@@ -552,6 +582,9 @@ in
     // lib.listToAttrs (
       map (
         slot:
+        let
+          light = lightSlots.${toString slot} or null;
+        in
         lib.nameValuePair "myparcelle-ci-runner-${toString slot}" {
           description = "myParcelle CI runner ${hostId}-${toString slot} (one job, then re-registers)";
           after = [
@@ -586,12 +619,12 @@ in
               "${asCI} ${lib.getExe prepare} ${slotNetwork slot}"
               "${lib.getExe reserveSlot} ${toString slot}"
               "${lib.getExe mintRunner} ${toString slot} ${
-                lib.escapeShellArg (builtins.toJSON (if slot == lightSlot then lightLabels else slotLabels slot))
+                lib.escapeShellArg (builtins.toJSON (if light != null then light.labels else slotLabels slot))
               }"
             ];
             ExecStart =
-              if slot == lightSlot then
-                "${lib.getExe startLightJob} ${toString slot}"
+              if light != null then
+                "${lib.getExe startLightJob} ${toString slot} ${light.memory} ${light.cpus}"
               else
                 "${lib.getExe startJob} ${toString slot} ${engineMemory slot} ${slotNetwork slot}";
             ExecStopPost = "${lib.getExe stopJob} ${toString slot}";

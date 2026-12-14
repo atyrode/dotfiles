@@ -267,6 +267,7 @@ registrar() {
   } 3>&1
   [[ -z $errors ]] || printf '%s\n' "$errors" >&2
   if ((rc == 255)) && registrar_transport_lost "$errors"; then rc=75; fi
+  observe_registrar "${1:-}" "$rc" >/dev/null 2>&1 || :
   return "$rc"
 }
 # Whether ssh's messages name a connection that could not be made or kept, and no
@@ -476,6 +477,28 @@ record_registration() {
 # forced command's refusals and the broker's HTTP errors are not among them.
 registrar_unreached() {
   (($1 == 124 || $1 == 75))
+}
+
+# Only the empty file's name and mtime matter. Never wait for another writer;
+# a missing sample is preferable to delaying registration. An answer is not API success.
+observe_registrar() {
+  case $1 in
+    find | mint | delete | drain | list) ;;
+    *) return 0 ;;
+  esac
+  [[ -d ${state:-} && -O $state && ! -L $state ]] || return 1
+  local dir=$state/registrar-status outcome=failed
+  if (($2 == 0)); then
+    outcome=answered
+  elif registrar_unreached "$2"; then
+    outcome=unreachable
+  fi
+  [[ -d $dir && -O $dir && ! -L $dir ]] || mkdir -m 0700 -- "$dir" || return 1
+  {
+    flock -n 3 &&
+      rm -f -- "$dir"/{find,mint,delete,drain,list}-{answered,unreachable,failed} &&
+      install -T -m 0600 /dev/null "$dir/$1-$outcome"
+  } 3<"$dir"
 }
 
 # 0 and the entry (or "absent"); 3 when dev-01 could not be reached; 1 otherwise.

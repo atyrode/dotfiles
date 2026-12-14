@@ -162,6 +162,7 @@ pkgs.runCommand "check-wsl-ci-attest"
       ${../../modules/nixos/myparcelle-ci-wsl-hold.sh} ${../../modules/nixos/myparcelle-ci-wsl-engine-stop.py} \
       ${../../modules/nixos/myparcelle-ci-wsl-slots.sh} ${../../modules/nixos/myparcelle-ci-wsl-slot-report.sh} \
       ${../../modules/nixos/myparcelle-ci-wsl-report.sh} ${../../modules/nixos/myparcelle-ci-wsl-auto.sh}
+    python3 ${./wsl-ci-observation-test.py} ${../../fleet/wsl-ci-observation.sql}
     bash ${./wsl-ci-idle-off-test.sh} ${../../modules/nixos/myparcelle-ci-wsl-control.sh} \
       ${../../modules/nixos/myparcelle-ci-wsl-hold.sh}
     bash ${./wsl-ci-button-test.sh} ${../../modules/nixos/myparcelle-ci-wsl-control.sh} \

@@ -839,6 +839,24 @@ stopped: its registration is kept until a later recycle or attestation
 can safely remove it. Only one such predecessor is retained per slot; if
 the next one is also still assigned, the slot waits and retries.
 
+When that connection is down, the existing Fleet reader can take a
+[WSL-only observation](../fleet/wsl-ci-observation.sql) over HTTPS. This is
+an on-demand read, not a recovery command. Use two fresh replies a few
+seconds apart on the same boot. An increase in `received` or `sent` means
+packets moved that way on the whole fleet interface, not that the CI request
+worked. Unchanged counters may just mean idle. A missing reply or interface,
+a counter reset or a reboot leaves the comparison unknown.
+
+`observed_utc` and `last_call_utc` are Unix seconds. The latter dates the
+last observed registrar call on this boot. The controller leaves one empty,
+root-only marker for a completed call. The reader uses only its name and
+metadata. `find`, `list`, `delete`, `drain` and `mint` name the operation;
+`answered` means the transport returned normally, not that the action
+succeeded. `unreachable` means contact was lost or timed out; `failed`
+covers other errors. A missing, ambiguous or more than five-minute-old
+observation gives `unknown`. A busy observer can miss a call. No runner
+identity, registration reply or journal is part of this read.
+
 Status also shows the last attestation, any receipt block on the last start
 or restore, and the day's traffic and ceilings. Historical attestation and
 current admission are separate: `attest: PASS` does not mean the receipt

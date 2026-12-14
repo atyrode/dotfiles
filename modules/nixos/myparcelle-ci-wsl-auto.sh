@@ -18,6 +18,12 @@ auto_logs=$store_dir/attest-logs
 apply_marker=$store_dir/apply-restore
 auto_waiting='attest: WAITING: no Windows session/WSL interop; will retry at next Windows logon'
 auto_registrar_waiting='attest: WAITING: dev-01 PC registrar unreachable'
+# The mode is set in Windows (.wslconfig) and only read by the VM at its start.
+networking_mode_running() { /bin/wslinfo --networking-mode; }
+auto_mode_waiting() {
+  printf 'attest: WAITING: WSL runs in %s networking mode but this apply declares %s; run "wsl --shutdown" in Windows and reopen WSL, the pending attestation then runs by itself' \
+    "$(networking_mode_running)" "$WSL_CI_NETWORKING_MODE"
+}
 # Seconds before each retry of an attestation that could not reach dev-01's PC
 # registrar to check the previous runner registrations (attest exit 75): about
 # 45 minutes in all, then it fails as any attestation does.
@@ -535,6 +541,16 @@ attest_auto() {
       finish_auto_pass "$generation" "$request" "$record_id" \
         "attest: PASS at $(utc_now) for $generation; receipt unchanged, nothing to re-run$restore_note"
       if [[ $auto_deferred == yes ]]; then return 0; fi
+      continue
+    fi
+    if [[ $(networking_mode_running) != "$WSL_CI_NETWORKING_MODE" ]]; then
+      auto_scope_lock
+      if auto_work_matches "$generation" "$request"; then
+        record_result "$(auto_mode_waiting)"
+        auto_scope_unlock
+        return 0
+      fi
+      auto_scope_unlock
       continue
     fi
     if ! windows_interop; then

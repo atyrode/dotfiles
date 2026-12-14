@@ -184,8 +184,9 @@ for a user manager, and its login shell is `dash`, which reads no system shell i
 (that init calls Windows interop and can block); `checks.<system>.wsl-ci-toggle-ssh` runs the real endpoint
 in a VM and requires an answer within 15 s. Follow the local
 [apply and attestation procedure](hosts.md#wsl-ci-apply-and-attest) after a verifier-policy change.
-Attestation binds native TCP/UDP canaries only on the WSL virtual switch
-and uses a disposable guest namespace for LAN/overlay/metadata controls; it
+Attestation binds native TCP/UDP canaries only on the WSL virtual switch (NAT mode)
+or on the loopback Windows shares with the guest (mirrored mode, see
+[Networking mode: mirrored](hosts.md#wsl-ci-apply-and-attest)) and uses a disposable guest namespace for LAN/overlay/metadata controls; it
 opens no listener on the physical LAN. It checks all three runner/DinD slots
 and publishes the new receipt only after both fixtures are cleaned up.
 Only the final `OK` confirms the attestation passed and burst remained off.
@@ -221,6 +222,12 @@ The same elevated apply removes the inbound rules named
 Block the Windows prompt creates) and no other rule. An unelevated apply or plan only
 reports them. If the guest cannot reach the canary, the verifier says to run an
 elevated `atyrode apply wsl`.
+
+Under mirrored networking the canary listens on `127.0.0.1` and `::1` at the same
+port, so the rule above is the same and the *Residual risk* below shrinks: no
+listener is on any LAN address at all. Whether Windows applies this rule to the
+guest's loopback traffic is only known from a live attestation (the Windows
+phase also writes the networking mode to `.wslconfig`: [hosts.md](hosts.md#wsl-ci-apply-and-attest)).
 
 The rule is not what keeps the LAN out. The canary binds only the WSL gateway
 and the vEthernet link-local address

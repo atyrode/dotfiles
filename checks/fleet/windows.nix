@@ -145,6 +145,15 @@ pkgs.runCommand "check-windows-control-plane"
       ${../../modules/nixos/myparcelle-ci-wsl-attest.sh}
     grep -Fx 'port=${toString (import ../../fleet/machines/wsl/address.nix).attestationPort}' \
       ${../../modules/nixos/myparcelle-ci-wsl-attest-fixture.sh}
+    # The .wslconfig reconciler is run the same way: ASCII, one command line, and
+    # exercised for real against temporary files (it needs nothing of Windows but a path).
+    if LC_ALL=C grep -qP '[^\x00-\x7F]' ${../../pkgs/atyrode/windows/wsl-config.ps1}; then exit 1; fi
+    test "$(( $(wc -c < ${../../pkgs/atyrode/windows/wsl-config.ps1}) * 8 / 3 + 200 ))" -lt 30000
+    WSL_CONFIG_SCRIPT=${../../pkgs/atyrode/windows/wsl-config.ps1} \
+      pwsh -NoLogo -NoProfile -NonInteractive -File ${./windows-wsl-config-test.ps1}
+    # The attestation's native canary travels the same way, in both networking modes.
+    if LC_ALL=C grep -qP '[^\x00-\x7F]' ${../../modules/nixos/myparcelle-ci-wsl-attest-native.ps1}; then exit 1; fi
+    test "$(( $(wc -c < ${../../modules/nixos/myparcelle-ci-wsl-attest-native.ps1}) * 8 / 3 + 200 ))" -lt 30000
 
     export BOOTSTRAP_PATH=${../../get.ps1}
     export WSL_STATE="$TMPDIR/wsl-state"

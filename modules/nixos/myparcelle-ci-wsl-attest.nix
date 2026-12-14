@@ -3,6 +3,7 @@
   operator,
   autoUnit,
   budget,
+  networkingMode,
 }:
 let
   inherit (pkgs) lib;
@@ -32,6 +33,7 @@ let
       inner4=${lib.escapeShellArg wslAddress.cutoverFixture.inner4}
       imds6=fd00:ec2::254
       canary=${./myparcelle-ci-wsl-canary.py}
+      host_mirrored_port=${toString wslAddress.mirroredHostCanaryPort}
       ${builtins.readFile ./myparcelle-ci-wsl-attest-fixture.sh}
     '';
   };
@@ -55,6 +57,7 @@ pkgs.writeShellApplication {
     # shellcheck source=/dev/null
     source ${./myparcelle-ci-wsl-hold.sh}
     native_canary=${./myparcelle-ci-wsl-attest-native.ps1}
+    networking_mode=${lib.escapeShellArg networkingMode}
     listener_seconds=${toString budget.listenerSeconds}
     native_kill_seconds=${toString budget.nativeKillSeconds}
     fixture=${lib.getExe fixture}

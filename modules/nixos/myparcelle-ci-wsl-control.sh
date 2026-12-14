@@ -106,8 +106,16 @@ fingerprint_rules() {
   '
 }
 
+# The interface that carries the route to the probe: eth0 under NAT, and
+# whatever the host's network gives the guest under mirrored networking.
+uplink_dev() {
+  ip -j -4 route get "$WSL_CI_NAT_PROBE" | jq -er '.[0].dev'
+}
+
 fingerprint_nat() {
-  ip -j -4 route show table all dev eth0 | jq -c '[.[] | {dst, gateway, prefsrc}] | sort_by(.dst, .gateway, .prefsrc)'
+  local uplink
+  uplink=$(uplink_dev) || return 1
+  ip -j -4 route show table all dev "$uplink" | jq -c '[.[] | {dst, gateway, prefsrc}] | sort_by(.dst, .gateway, .prefsrc)'
 }
 
 read_core_pattern() {
@@ -711,12 +719,24 @@ clean_slot() {
   stop_engine "$slot"
 }
 
+# The guest runs, and is attested, in the one networking mode this host
+# declares (fleet/machines/wsl/address.nix); a mode change needs a WSL restart.
 check_host() {
   local mode
   mode=$(/bin/wslinfo --networking-mode)
-  [[ $mode == nat ]] || fail 'only WSL NAT mode is approved (not mirrored or bridged)'
-  ip -4 route get "$WSL_CI_NAT_PROBE" | grep -Eq '\bvia (10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)[^ ]+ dev eth0\b' ||
-    fail 'expected an RFC1918 gateway on the WSL NAT uplink'
+  [[ $mode == "$WSL_CI_NETWORKING_MODE" ]] ||
+    fail "WSL networking mode is $mode but this generation declares $WSL_CI_NETWORKING_MODE; restart WSL (wsl --shutdown from Windows)"
+  case $mode in
+    nat)
+      ip -4 route get "$WSL_CI_NAT_PROBE" | grep -Eq '\bvia (10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)[^ ]+ dev eth0\b' ||
+        fail 'expected an RFC1918 gateway on the WSL NAT uplink'
+      ;;
+    mirrored)
+      ip -4 route get "$WSL_CI_NAT_PROBE" | grep -Eq '\bvia (10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)[^ ]+ dev [a-zA-Z0-9._-]+\b' ||
+        fail 'expected an RFC1918 gateway on the uplink the host shares with WSL'
+      ;;
+    *) fail "WSL networking mode $mode is not approved" ;;
+  esac
 }
 
 windows_storage() {
@@ -914,7 +934,7 @@ storage_status() {
 }
 
 validate_canary_address() {
-  local name=$1 address=$2 gateway4=$3 route
+  local name=$1 address=$2 gateway4=$3 uplink=$4 route
   local -a scope=()
   if [[ $address == *%eth0 ]]; then scope=(oif eth0); fi
   route=$(LC_ALL=C ip -j route get "${address%\%eth0}" "${scope[@]}" 2>&1) || {
@@ -926,15 +946,28 @@ validate_canary_address() {
   }
   case $name in
     host4 | host6) jq -e '.[0].type == "local"' <<<"$route" >/dev/null ;;
-    windows4) [[ $address == "$gateway4" ]] ;;
-    windows6) jq -e '.[0].dev == "eth0" and .[0].type != "local"' <<<"$route" >/dev/null ;;
+    # Mirrored: Windows answers on the loopback the guest shares with it.
+    windows4)
+      if [[ $WSL_CI_NETWORKING_MODE == mirrored ]]; then
+        [[ $address == 127.0.0.1 ]] && jq -e '.[0].type == "local"' <<<"$route" >/dev/null
+      else
+        [[ $address == "$gateway4" ]]
+      fi
+      ;;
+    windows6)
+      if [[ $WSL_CI_NETWORKING_MODE == mirrored ]]; then
+        [[ $address == ::1 ]] && jq -e '.[0].type == "local"' <<<"$route" >/dev/null
+      else
+        jq -e '.[0].dev == "eth0" and .[0].type != "local"' <<<"$route" >/dev/null
+      fi
+      ;;
     lan4)
       [[ $address != "$gateway4" && $address =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.) ]] &&
-        jq -e '.[0].dev == "eth0" and .[0].type != "local"' <<<"$route" >/dev/null
+        jq -e --arg uplink "$uplink" '.[0].dev == $uplink and .[0].type != "local"' <<<"$route" >/dev/null
       ;;
     lan6)
       [[ $address =~ ^[fF][cCdD] ]] &&
-        jq -e '.[0].dev == "eth0" and .[0].type != "local"' <<<"$route" >/dev/null
+        jq -e --arg uplink "$uplink" '.[0].dev == $uplink and .[0].type != "local"' <<<"$route" >/dev/null
       ;;
     fleet4) [[ $address == "$ci_public_ipv4" || $address == "$dev_public_ipv4" ]] ;;
     fleet6) jq -e '.[0].dev == "fleet" and .[0].type != "local"' <<<"$route" >/dev/null ;;
@@ -1558,7 +1591,7 @@ verify_apply_interlock() (
 )
 
 verify() {
-  local expected_generation=$1 item name endpoint endpoint_key address port gateway4 tcp_before udp_before tcp_after udp_after tcp_denied udp_denied fingerprint route_state stats slot provisioned_slots binding started=$SECONDS
+  local expected_generation=$1 item name endpoint endpoint_key address port gateway4 uplink tcp_before udp_before tcp_after udp_after tcp_denied udp_denied fingerprint route_state stats slot provisioned_slots binding started=$SECONDS
   local baseline live changed
   shift
   local -a reachable=()
@@ -1585,6 +1618,7 @@ verify() {
   done
   local -A seen=() endpoints=()
   gateway4=$(ip -j -4 route get "$WSL_CI_NAT_PROBE" | jq -er '.[0].gateway')
+  uplink=$(uplink_dev) || fail 'cannot find the WSL uplink interface'
   for item; do
     name=${item%%=*}
     endpoint=${item#*=}
@@ -1604,7 +1638,7 @@ verify() {
     address=$(python3 "$canary" --check-ip "$address" "${name: -1}") || fail "invalid canary IP: $name"
     endpoint_key=$address:$port
     [[ ! -v "endpoints[$endpoint_key]" ]] || fail "duplicate canary endpoint: $name"
-    route_state=$(validate_canary_address "$name" "$address" "$gateway4") || fail "wrong route or address for $name"
+    route_state=$(validate_canary_address "$name" "$address" "$gateway4" "$uplink") || fail "wrong route or address for $name"
     if [[ $route_state == unrouted ]]; then
       [[ $name != windows6 ]] || fail 'native Windows IPv6 positive control is unreachable'
       printf 'HOST: %s not routed under WSL NAT; still tested in both workers\n' "$name"

@@ -174,6 +174,57 @@ windows_firewall() { # Plan|Apply
     jq -nc --arg mode "$mode" '{status:"unknown",detail:("native firewall \($mode) returned no valid status; check WSL interop and Windows App Control")}'
 }
 
+# The networking mode the running VM has, which is not what .wslconfig says
+# until WSL restarts. Prints "unknown" when the guest cannot tell.
+windows_networking_runtime() {
+  local answer=
+  if [[ "$test_hooks" == 1 && -n "${ATYRODE_WSLINFO:-}" ]]; then
+    answer="$("$ATYRODE_WSLINFO" --networking-mode 2>/dev/null)" || answer=
+  elif [[ -x /bin/wslinfo ]]; then
+    answer="$(/bin/wslinfo --networking-mode 2>/dev/null)" || answer=
+  fi
+  printf '%s' "${answer:-unknown}"
+}
+
+# The VM's networking mode, declared in fleet/machines/wsl/address.nix and kept
+# in %UserProfile%\.wslconfig by a PowerShell script over WSL interop (the file
+# needs no elevation). The script prints one {status, detail} line; WSL reads
+# the file only at VM start, so this adds whether a restart is still owed.
+windows_wslconfig() { # Plan|Apply
+  local mode="$1" output payload result runtime
+  local -a command
+  if [[ "$test_hooks" == 1 && -n "${ATYRODE_TERN_TUNNEL:-}" ]]; then
+    command=("$ATYRODE_TERN_TUNNEL" "$windows_wslconfig_script" "$mode")
+  else
+    if ! command -v powershell.exe >/dev/null 2>&1; then
+      jq -nc '{status:"unknown",detail:"powershell.exe is not on the Windows PATH; check WSL interop",restartRequired:false}'
+      return
+    fi
+    payload="$({
+      printf "\$mode='%s'; \$networkingMode='%s';\n" "$mode" "$windows_networking_mode"
+      cat "$windows_wslconfig_script"
+    } | iconv -f UTF-8 -t UTF-16LE | base64 -w0)"
+    command=(powershell.exe -NoProfile -NonInteractive -EncodedCommand "$payload")
+  fi
+  [[ "$mode" != Apply ]] || show_command powershell.exe -NoProfile -NonInteractive -EncodedCommand "<${windows_wslconfig_script##*/} $mode>"
+  output="$("${command[@]}" </dev/null 2>/dev/null)" || output=
+  result="$(jq -cse '
+    select(length == 1) | .[0]
+    | select(type == "object" and keys == ["detail","status"])
+    | select(.status as $status | ["configured","change","blocked"] | index($status) != null)
+    | select(.detail | type == "string" and length > 0)
+  ' <<<"$output" 2>/dev/null)" ||
+    result="$(jq -nc --arg mode "$mode" '{status:"unknown",detail:("native .wslconfig \($mode) returned no valid status; check WSL interop and Windows App Control")}')"
+  runtime="$(windows_networking_runtime)"
+  jq -c --arg runtime "$runtime" --arg declared "$windows_networking_mode" '
+    .runtime = $runtime
+    | .restartRequired = (.status == "configured" and $runtime != "unknown" and $runtime != $declared)
+    | if .restartRequired
+      then .detail += "; the running VM is in \($runtime) mode: run \"wsl --shutdown\" in Windows, then reopen WSL"
+      else . end
+  ' <<<"$result"
+}
+
 windows_tern_settings() { # plan|apply [expected fingerprint]
   local mode="$1" output visibility=quiet
   local -a args=("$mode" --json)
@@ -210,11 +261,12 @@ windows_unelevated_refusal() {
   printf '%s' 'this terminal is not elevated and the WireGuard client is not installed. Open Windows Terminal as Administrator, run `wsl -d atyrode-nixos`, then run `atyrode apply wsl` again.'
 }
 
-windows_with_native() { # plan tunnel settings osquery [tunnel skipped] [applying] [firewall]
+windows_with_native() { # plan tunnel settings osquery [tunnel skipped] [applying] [firewall] [wslconfig]
   jq -c --argjson tunnel "$2" --argjson settings "$3" --argjson osquery "$4" \
-    --argjson tunnelSkipped "${5:-false}" --argjson applying "${6:-false}" --argjson firewall "${7:-null}" '
+    --argjson tunnelSkipped "${5:-false}" --argjson applying "${6:-false}" --argjson firewall "${7:-null}" \
+    --argjson wslconfig "${8:-null}" '
     ($osquery.status == "inspect" or $osquery.status == "missing-secret") as $osquerySkipped
-    | .tunnel = $tunnel | .settings = $settings | .osquery = $osquery | .firewall = $firewall
+    | .tunnel = $tunnel | .settings = $settings | .osquery = $osquery | .firewall = $firewall | .wslConfig = $wslconfig
     | .packages |= map(if .id == "osquery.osquery" and .status == "missing" and $osquerySkipped
       then .status = "deferred" else . end)
     | .changes = ([.packages[] | select(.status != "installed" and .status != "deferred")] | length)
@@ -225,13 +277,15 @@ windows_with_native() { # plan tunnel settings osquery [tunnel skipped] [applyin
     | .nativeConverged = (all(.packages[]; .status == "installed" or .status == "deferred")
       and ($tunnel.status == "configured" or ($tunnelSkipped and $tunnel.status == "inspect"))
       and ($osquery.status == "configured" or ($applying and $osquerySkipped))
-      and ($firewall.status == "configured" or ($applying and $firewall.status == "inspect")))
+      and ($firewall.status == "configured" or ($applying and $firewall.status == "inspect"))
+      and $wslconfig.status == "configured")
     | .settingsConverged = ($settings.status == "readable"
       and ($settings.mode == "apply" or ($settings.changes | length == 0)))
     | .enrollmentPending = ($tunnel.publicKey != null and
         ($tunnel.status == "configured" or $tunnel.status == "change") and ($tunnel.enrolled | not))
+    | .restartRequired = ($wslconfig.restartRequired == true)
     | .converged = (.nativeConverged and $tunnel.enrolled and .settingsConverged and $osquery.status == "configured"
-      and $firewall.status == "configured")
+      and $firewall.status == "configured" and (.restartRequired | not))
   ' <<<"$1"
 }
 
@@ -258,7 +312,7 @@ windows_plan() {
 windows_inventory_plan() { # host, after caller identity check
   windows_check_guest "$1"
   local host="$1" winget winget_version package id name installed status remediation
-  local rows='[]' conflicts conflict_id packages tunnel settings osquery firewall
+  local rows='[]' conflicts conflict_id packages tunnel settings osquery firewall wslconfig
   windows_environment
   jq -e '
     .schemaVersion == 2
@@ -308,6 +362,7 @@ windows_inventory_plan() { # host, after caller identity check
   settings="$(windows_tern_settings plan)"
   osquery="$(windows_osquery Plan)"
   firewall="$(windows_firewall Plan)"
+  wslconfig="$(windows_wslconfig Plan)"
   # Do not install over an unrecognized service or silently leave a broken
   # registration in place simply because WinGet reports the package present.
   osquery="$(jq -c --argjson packages "$rows" '
@@ -317,7 +372,7 @@ windows_inventory_plan() { # host, after caller identity check
       then {status:"blocked",detail:"WinGet and the native osquery service disagree; repair the stock MSI installation before applying."}
       else . end
   ' <<<"$osquery")"
-  windows_with_native "$packages" "$tunnel" "$settings" "$osquery" false false "$firewall"
+  windows_with_native "$packages" "$tunnel" "$settings" "$osquery" false false "$firewall" "$wslconfig"
 }
 
 windows_render_plan() {
@@ -328,6 +383,7 @@ windows_render_plan() {
     "  Tern tunnel: \(.tunnel.status) — \(.tunnel.detail)",
     (if .osquery != null then "  osquery: \(.osquery.status) — \(.osquery.detail)" else empty end),
     (if .firewall != null then "  attestation firewall rules: \(.firewall.status) — \(.firewall.detail)" else empty end),
+    (if .wslConfig != null then "  WSL networking (.wslconfig): \(.wslConfig.status) — \(.wslConfig.detail)" else empty end),
     (if .settings == null then empty
      elif .settings.status == "unknown" then "  Tern settings: unknown — \(.settings.detail)"
      else .settings | (if .mode == "apply" then "applied" else "pending" end) as $action
@@ -385,7 +441,7 @@ windows_install_package() { # winget package
 }
 
 windows_reconcile() {
-  local action="$1" host="$2" json="$3" plan winget package tunnel settings osquery firewall final repair_package tunnel_skipped=false
+  local action="$1" host="$2" json="$3" plan winget package tunnel settings osquery firewall wslconfig final repair_package tunnel_skipped=false
   # Omission leaves review to this command. An explicit empty fingerprint
   # means the caller declined or had no readable settings to review.
   local expected="${4:-}" changes
@@ -452,6 +508,11 @@ windows_reconcile() {
   if jq -e '.status == "change"' <<<"$firewall" >/dev/null; then
     firewall="$(windows_firewall Apply)"
   fi
+  # Independent of the tunnel and of elevation: a file in the user's profile.
+  wslconfig="$(jq -c '.wslConfig' <<<"$plan")"
+  if jq -e '.status == "change"' <<<"$wslconfig" >/dev/null; then
+    wslconfig="$(windows_wslconfig Apply)"
+  fi
   settings="$(jq -c '.settings' <<<"$plan")"
   osquery="$(jq -c '.osquery' <<<"$plan")"
   # Always finish package and tunnel reconciliation before touching settings.
@@ -472,7 +533,7 @@ windows_reconcile() {
       settings="$(windows_tern_settings apply "$expected")"
     fi
   fi
-  final="$(windows_with_native "$plan" "$tunnel" "$settings" "$osquery" "$tunnel_skipped" true "$firewall")"
+  final="$(windows_with_native "$plan" "$tunnel" "$settings" "$osquery" "$tunnel_skipped" true "$firewall" "$wslconfig")"
   windows_emit "$final" "$json"
   [[ "$tunnel_skipped" != true || "$json" == 1 ]] || printf 'atyrode: %s\n' "$(windows_tunnel_skip_note)" >&2
   jq -e '.ready' <<<"$final" >/dev/null || return "$EX_UNAVAILABLE"

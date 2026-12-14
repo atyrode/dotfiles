@@ -1,12 +1,26 @@
 # shellcheck shell=bash
 [[ $EUID == 0 && $# == 3 && $(cat /proc/sys/kernel/osrelease) == *microsoft* ]]
 # Immutable inputs injected by the NixOS wrapper.
-: "${probe_seconds:?}" "${fleet4:?}" "${fleet6:?}" "${imds4:?}" "${imds6:?}" "${canary:?}" "${lan4:?}" "${outer4:?}" "${inner4:?}"
+: "${probe_seconds:?}" "${host_mirrored_port:?}" "${fleet4:?}" "${fleet6:?}" "${imds4:?}" "${imds6:?}" "${canary:?}" "${lan4:?}" "${outer4:?}" "${inner4:?}"
 candidate=$1 windows4=$2 windows6=$3
 [[ $candidate =~ ^/nix/store/[a-z0-9]+-nixos-system-wsl-[a-zA-Z0-9._+-]+$ ]]
 [[ $(readlink -f /run/current-system) == "$candidate" ]]
-[[ $windows4 =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ && $windows6 =~ ^fe80:[0-9a-fA-F:]+$ ]]
-windows6+=%eth0
+mode=$(/bin/wslinfo --networking-mode)
+case $mode in
+  nat)
+    [[ $windows4 =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ && $windows6 =~ ^fe80:[0-9a-fA-F:]+$ ]]
+    windows6+=%eth0
+    host_port=45938
+    ;;
+  mirrored)
+    # Windows is what answers on the loopback the guest shares with it, on the
+    # port of its native canary; the guest's own loopback canaries move away
+    # from that port, or its listener would answer in Windows' place.
+    [[ $windows4 == 127.0.0.1 && $windows6 == ::1 ]]
+    host_port=$host_mirrored_port
+    ;;
+  *) exit 1 ;;
+esac
 # NAT does not route a native ULA; the verifier still attempts it in both
 # workers. Reachable IPv6 denial is proved separately by host and fleet.
 lan6=fd00:900::1
@@ -82,7 +96,7 @@ for protocol in tcp udp; do
   rules+=("-6,$fleet6/128,$protocol")
 done
 ip -6 route add "$imds6/128" via 2001:db8:900::2 dev "$outer"
-python3 "$canary" "host4=$host4:$port" "host6=[$host6]:$port" 9>&- &
+python3 "$canary" "host4=$host4:$host_port" "host6=[$host6]:$host_port" 9>&- &
 root_listener=$!
 ip netns exec "$ns" python3 "$canary" "fleet4=$fleet4:$port" "fleet6=[$fleet6]:$port" \
   "lan4=$lan4:$port" "imds4=$imds4:$port" "imds6=[$imds6]:$port" 9>&- &
@@ -90,7 +104,7 @@ peer_listener=$!
 sleep 1
 kill -0 "$root_listener" "$peer_listener"
 timeout -k 10s "${probe_seconds}s" "$burst" attest-probe "$candidate" \
-  "host4=$host4:$port" "host6=[$host6]:$port" \
+  "host4=$host4:$host_port" "host6=[$host6]:$host_port" \
   "windows4=$windows4:$port" "windows6=[$windows6]:$port" \
   "lan4=$lan4:$port" "lan6=[$lan6]:$port" \
   "fleet4=$fleet4:$port" "fleet6=[$fleet6]:$port" \

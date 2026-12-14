@@ -253,6 +253,12 @@ pkgs.runCommand "check-wsl-ci-attest"
     test "$(grep -n 'limit name "bandwidth_down" counter name pool_down_dropped drop' "$rules" | cut -d: -f1)" -lt "$(grep -n 'counter name pool_down$' "$rules" | cut -d: -f1)"
     grep -Fx 'export WSL_CI_FETCH_UID=942' "$cli"
     grep -Fx 'export WSL_CI_REG_UID=943' "$cli"
+    # The policy follows the declared networking mode: the egress interface is the one the
+    # probe route uses (NAT always names eth0), and the controller refuses another running mode.
+    grep -Fx 'export WSL_CI_NETWORKING_MODE=${wslConfig.services.myparcelle-ci-wsl.networkingMode}' "$cli"
+    grep -Fx 'add rule inet myparcelle_ci_wsl output meta skuid 941 oifname != $uplink goto deny' "$rules"
+    grep -F 'nft -D "uplink=\"$uplink\"" -f' "$egress"
+    if [ ${wslConfig.services.myparcelle-ci-wsl.networkingMode} = nat ]; then grep -Fx '[[ $uplink == eth0 ]]' "$egress"; else if grep -F '== eth0' "$egress"; then exit 1; fi; fi
     echo 'PASS: one ${toString wslConfig.services.myparcelle-ci-wsl.bandwidthMbit} Mbit/s download and one ${toString wslConfig.services.myparcelle-ci-wsl.uploadMbit} Mbit/s upload ceiling cover every slot and the fetch'
     # The unprivileged fetch gets the same destination denies as a slot.
     grep -Fx 'add rule inet myparcelle_ci_wsl output meta skuid { 941, 942, 943 } meta nfproto ipv6 goto deny' "$rules"
@@ -315,6 +321,7 @@ pkgs.runCommand "check-wsl-ci-attest"
       Write-Output "PASS: both native listeners survive the full verifier budget without a counter read"
 
       $stopEncoded = "Y2ktY2FudXRvdmVyLXN0b3A="
+      $mode = "nat"
       $gateway = $env:PRIVATE_FIXTURE; $source4 = $env:PRIVATE_FIXTURE; $source6 = "fe80::2"
       function Get-NetIPAddress { [pscustomobject]@{ InterfaceAlias = "vEthernet (WSL fake)"; InterfaceIndex = 47 } }
       try {
@@ -335,5 +342,7 @@ pkgs.runCommand "check-wsl-ci-attest"
       }
       exit 0
     '
+    # Mirrored: loopback-only listeners that answer the guest and count any source.
+    NATIVE_SCRIPT=${../../modules/nixos/myparcelle-ci-wsl-attest-native.ps1} pwsh -NoProfile -NonInteractive -File ${./wsl-ci-native-mirrored-test.ps1}
     touch "$out"
   ''

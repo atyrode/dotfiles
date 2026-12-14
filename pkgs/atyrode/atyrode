@@ -29,6 +29,8 @@ readonly windows_package_inventory='@windows_packages@'
 readonly windows_osquery_exe='@windows_osquery_exe@'
 readonly windows_canary_port='@windows_canary_port@'
 readonly windows_firewall_script='@windows_firewall_script@'
+readonly windows_wslconfig_script='@windows_wslconfig_script@'
+readonly windows_networking_mode='@windows_networking_mode@'
 readonly windows_tunnel_exe='@windows_tunnel_exe@'
 readonly windows_tern_settings_exe='@windows_tern_settings_exe@'
 readonly managed_git_allowed_signers='@git_allowed_signers@'
@@ -275,6 +277,10 @@ unelevated terminal defers osquery work and plan reports it.
 An elevated run also places the two inbound firewall rules the WSL CI
 attestation needs and removes the prompt-created "Windows PowerShell 5.1"
 rules (a PowerShell script over interop); unelevated runs only report them.
+The WSL VM's networking mode is declared too: windows apply writes it (and the
+Hyper-V firewall switch) to the [wsl2] section of %UserProfile%\.wslconfig, keeping
+every other line. WSL reads it only at VM start, so plan and apply report a
+restart: run "wsl --shutdown" in Windows, then reopen WSL.
 It also reviews and applies declared Tern settings and the pinned plugin,
 retaining undeclared settings. A settings error or decline does not stop
 package or tunnel work.

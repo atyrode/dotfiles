@@ -25,11 +25,8 @@ let
   interface = fixture.interface or (import ../../fleet/wsl-tern-host.nix).interface;
   # dev-01 is the fleet's only controller and takes ::1 of the overlay prefix, as in myparcelle-ci-wsl.nix.
   controller =
-    fixture.controller or "${
-      lib.removeSuffix "\n" (
-        builtins.readFile ../../vars/per-machine/dev-01/wireguard-network-fleet/prefix/value
-      )
-    }::1";
+    fixture.controller
+      or "${lib.removeSuffix "\n" (builtins.readFile ../../vars/per-machine/dev-01/wireguard-network-fleet/prefix/value)}::1";
   intervalSeconds = fixture.intervalSeconds or 30;
   graceSeconds = fixture.graceSeconds or 120;
   minRestartSeconds = fixture.minRestartSeconds or 300;

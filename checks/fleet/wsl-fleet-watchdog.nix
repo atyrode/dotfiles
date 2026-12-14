@@ -55,15 +55,13 @@ pkgs.testers.runNixOSTest {
           preStop = "ip link del ${interface}";
         };
       };
-    hub =
-      { ... }:
-      {
-        environment.systemPackages = [
-          pkgs.wireguard-tools
-          pkgs.iproute2
-        ];
-        networking.firewall.enable = false;
-      };
+    hub = _: {
+      environment.systemPackages = [
+        pkgs.wireguard-tools
+        pkgs.iproute2
+      ];
+      networking.firewall.enable = false;
+    };
   };
   testScript =
     { nodes, ... }:

@@ -256,7 +256,7 @@ wsl_ci_attest_active() {
 # outcome line. Returns 1 when no attestation ran for this apply, 2 when the
 # attestation it waited for reports FAIL.
 wsl_ci_attest_wait() { # previous outcome line
-  local baseline="$1" limit=2700 line started="$SECONDS" announced=0
+  local baseline="$1" limit=2700 line last_printed='' started="$SECONDS" announced=0
   interactive || limit=600
   [[ "$test_hooks" != 1 || -z "${ATYRODE_WSL_CI_ATTEST_WAIT:-}" ]] || limit="$ATYRODE_WSL_CI_ATTEST_WAIT"
   printf '\nWSL CI: waiting for the post-apply attestation (at most %d minutes)\n' "$((limit / 60 > 0 ? limit / 60 : 1))" >&2
@@ -264,13 +264,19 @@ wsl_ci_attest_wait() { # previous outcome line
   while wsl_ci_attest_active; do
     if ((SECONDS - started >= limit)); then
       line="$(wsl_ci_attest_line)"
-      printf 'WSL CI: still attesting after %d minutes; it keeps running by itself. Check: ci-burst status\n' "$((limit / 60))" >&2
-      [[ -z "$line" ]] || printf '%s\n' "$line" >&2
+      if [[ -n "$line" && "$line" != "$baseline" && "$line" != "$last_printed" ]]; then
+        printf 'WSL CI: %s\n' "$line" >&2
+      fi
+      printf 'WSL CI: still attesting after %d minutes; foreground monitoring stopped, but background attestation continues. Check: ci-burst status\n' "$((limit / 60))" >&2
       return 0
     fi
     if ((SECONDS - started >= 60 * (announced + 1))); then
       announced=$((announced + 1))
-      printf 'WSL CI: %s\n' "$(wsl_ci_attest_line)" >&2
+      line="$(wsl_ci_attest_line)"
+      if [[ -n "$line" && "$line" != "$baseline" && "$line" != "$last_printed" ]]; then
+        printf 'WSL CI: %s\n' "$line" >&2
+        last_printed="$line"
+      fi
     fi
     sleep 5
   done

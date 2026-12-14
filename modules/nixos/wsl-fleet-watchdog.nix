@@ -1,7 +1,10 @@
 # Keeps the WSL guest's fleet tunnel usable. The guest's WireGuard can stop reaching dev-01 while the guest itself
 # stays up (14 December: no packet left it for over 14 minutes; dev-01 could not start a session toward the PC, so the CI
 # toggle, the runner registrar and the attestation all failed). `systemctl restart wireguard-fleet.service` ended it at
-# once and moved the NAT mapping. This timer does that restart by itself.
+# once and moved the NAT mapping, but the link then lasted only two to five minutes (14 December, 19:55 and 21:51), so
+# the watchdog is a mitigation, not a cure: it must notice within a minute and not wait long to try again. The cause is
+# not yet known; each silence therefore logs one `state:` line (peer endpoint, handshake age, byte counters, the
+# tunnel's transmit drops, the route to the endpoint and the packet-cutoff counter) to settle it from the journal.
 #
 # Every `intervalSeconds` it pings the fleet controller over the tunnel. After `graceSeconds` of unbroken silence it
 # restarts the tunnel unit, and never twice within `minRestartSeconds`. While the controller answers, a tick changes
@@ -27,21 +30,27 @@ let
   controller =
     fixture.controller
       or "${lib.removeSuffix "\n" (builtins.readFile ../../vars/per-machine/dev-01/wireguard-network-fleet/prefix/value)}::1";
-  intervalSeconds = fixture.intervalSeconds or 30;
-  graceSeconds = fixture.graceSeconds or 120;
-  minRestartSeconds = fixture.minRestartSeconds or 300;
+  intervalSeconds = fixture.intervalSeconds or 15;
+  graceSeconds = fixture.graceSeconds or 60;
+  minRestartSeconds = fixture.minRestartSeconds or 120;
   unit = "wireguard-${interface}.service";
 
   watchdog = pkgs.writeShellApplication {
     name = "wsl-fleet-watchdog";
     runtimeInputs = [
       pkgs.coreutils
+      pkgs.gawk
+      pkgs.iproute2
       pkgs.iputils
+      pkgs.jq
+      pkgs.nftables
+      pkgs.wireguard-tools
       config.systemd.package
     ];
     text = ''
       controller=${controller}
       unit=${unit}
+      interface=${interface}
       grace=${toString graceSeconds}
       min_gap=${toString minRestartSeconds}
       state=''${RUNTIME_DIRECTORY:-/run/wsl-fleet-watchdog}
@@ -51,6 +60,26 @@ let
       # `<5>` is the journal's notice level, `<3>` an error: the unit logs notices and above only.
       say() { printf '<5>wsl-fleet-watchdog: %s\n' "$*"; }
       complain() { printf '<3>wsl-fleet-watchdog: %s\n' "$*"; }
+
+      # What the tunnel and the firewall look like now, on one line, for whoever reads the journal afterwards. Read-only,
+      # and a failing probe prints a placeholder: it never decides anything.
+      state_line() {
+        local peer endpoint handshake rx tx age dropped route cutoff
+        peer=$(wg show "$interface" dump 2>/dev/null | awk -F'\t' 'NR == 2') || peer=
+        endpoint=$(cut -f3 <<<"$peer")
+        handshake=$(cut -f5 <<<"$peer")
+        rx=$(cut -f6 <<<"$peer")
+        tx=$(cut -f7 <<<"$peer")
+        age=never
+        if [[ $handshake =~ ^[1-9][0-9]*$ ]]; then age="$(($(date +%s) - handshake)) s"; fi
+        dropped=$(ip -s -j link show "$interface" 2>/dev/null | jq -r '.[0].stats64.tx.dropped // "?"') || dropped='?'
+        route=none
+        if [[ -n $endpoint && $endpoint != '(none)' ]]; then
+          route=$(ip -j route get "''${endpoint%:*}" 2>/dev/null | jq -r '.[0] | "\(.dev) via \(.gateway // "-")"') || route='?'
+        fi
+        cutoff=$(nft -j list counter inet myparcelle_ci_wsl cut_dropped 2>/dev/null | jq -r '[.nftables[] | select(.counter) | .counter.packets][0] // "n/a"') || cutoff=n/a
+        say "state: endpoint=''${endpoint:-none} handshake_age=$age rx=''${rx:-?}B tx=''${tx:-?}B ${interface}_tx_dropped=$dropped route=$route cutoff_dropped=$cutoff"
+      }
       number() { cat "$state/$1" 2>/dev/null || :; }
 
       # Somebody stopped the tunnel on purpose, or it never started: not this timer's to decide.
@@ -72,6 +101,7 @@ let
         since=$now
         printf '%s\n' "$now" >"$state/silent-since"
         say "$controller does not answer over ${interface}; restarting $unit if it stays silent for $grace s"
+        state_line
       fi
       last=$(number last-restart)
       # After a restart the silence is counted again from the restart, not from the first miss.
@@ -81,6 +111,7 @@ let
       if [[ -n $last ]] && ((now - last < min_gap)); then exit 0; fi
 
       printf '%s\n' "$now" >"$state/last-restart"
+      state_line
       say "$controller silent for $((now - since)) s over ${interface}; restarting $unit"
       if ! systemctl try-restart "$unit"; then
         complain "restarting $unit failed"

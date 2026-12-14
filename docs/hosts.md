@@ -861,13 +861,18 @@ identity, registration reply or journal is part of this read.
 **Fleet tunnel watchdog.** The guest's WireGuard can stop reaching dev-01 while
 the guest itself stays up (14 December: no packet left it for over 14 minutes,
 so dev-01's `wsl unreachable` log, the toggle, the registrar and the
-attestation all failed until `systemctl restart wireguard-fleet.service`).
-`wsl-fleet-watchdog.timer` pings dev-01's overlay address (`::1` of the fleet
-prefix) every 30 seconds. After 120 seconds of unbroken silence it runs
-`systemctl try-restart wireguard-fleet.service`, never twice within 300
-seconds, and logs one notice per event under `journalctl -t wsl-fleet-watchdog`:
-the first silent check, the restart, and the link answering again. A healthy
-link changes nothing, and the unit's journal stays empty (`LogLevelMax=notice`
+attestation all failed until `systemctl restart wireguard-fleet.service`; the
+link then lasted only two to five minutes, so the watchdog is a mitigation and
+the cause is still open). `wsl-fleet-watchdog.timer` pings dev-01's overlay
+address (`::1` of the fleet prefix) every 15 seconds. After 60 seconds of
+unbroken silence it runs `systemctl try-restart wireguard-fleet.service`,
+never twice within 120 seconds, and logs notices under
+`journalctl -t wsl-fleet-watchdog`: the first silent check, the restart, and
+the link answering again. Each silence also logs two `state:` lines (at the
+first silent check and just before the restart): the peer endpoint, handshake
+age, byte counters, the tunnel's transmit drops, the route to the endpoint and
+the packet-cutoff counter, to settle from the journal where the packets stop.
+A healthy link changes nothing, and the unit's journal stays empty (`LogLevelMax=notice`
 keeps systemd's own start and finish lines out). A tunnel unit that is not
 active is left alone, and a stop that lands during a check is not undone.
 A restart also restarts everything bound to the tunnel unit: the toggle `sshd`,
@@ -915,7 +920,8 @@ and the pool is still off. If none of those attempts passes, it records `FAIL`.
 A host key or key refusal, a runner GitHub still shows assigned to a job, or any
 other refusal fails at once. A manual `sudo ci-burst attest` never retries.
 "Unreachable" here also covers a registrar that did not answer within its
-10-second bound. Retrying keeps the pool off. If you release the hold while it
+40-second bound (a connect waits up to 20 seconds, so one lost WireGuard
+handshake initiation on a quiet tunnel does not fail it). Retrying keeps the pool off. If you release the hold while it
 waits, the retries stop and the failure puts a hold back, as any failed
 attestation does. A new apply made during a wait is picked up when the current
 wait ends, at most 15 minutes later.

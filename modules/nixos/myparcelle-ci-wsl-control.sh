@@ -253,6 +253,10 @@ attest_preflight() {
 # A failed answer (no connection, a refusal, GitHub unreachable) fails. ssh's own
 # message still reaches stderr; exit 75 replaces ssh's 255 only when that message
 # names a connection that could not be made or kept (registrar_transport_lost).
+# A fleet tunnel that has been quiet holds the first packet until WireGuard's handshake completes: one initiation
+# every 5 s (REKEY_TIMEOUT) plus jitter, so a connect needs well over 5 s. ConnectTimeout is 20 s, and a caller that
+# must reach dev-01 (attestation, slot start) bounds the whole request at 40 s through request_max_time; a status
+# read keeps its short bound and reports "unknown" instead of waiting.
 registrar() {
   [[ -s $registrar_key ]] || fail 'the PC registrar key is not placed'
   local errors rc=0
@@ -262,7 +266,7 @@ registrar() {
   {
     errors=$(timeout "${request_max_time:-30}" "${as_registrar[@]}" ssh -F /dev/null -6 -T -i "$registrar_key" \
       -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null \
-      -o UserKnownHostsFile="$WSL_CI_REGISTRAR_KNOWN_HOSTS" -o ConnectTimeout=5 -o ClearAllForwardings=yes \
+      -o UserKnownHostsFile="$WSL_CI_REGISTRAR_KNOWN_HOSTS" -o ConnectTimeout=20 -o ClearAllForwardings=yes \
       "wsl-pc-registrar@$WSL_CI_REGISTRAR_HOST" "$@" </dev/null 2>&1 1>&3 3>&-) || rc=$?
   } 3>&1
   [[ -z $errors ]] || printf '%s\n' "$errors" >&2
@@ -414,7 +418,7 @@ cut_mismatch_report() {
 reconcile_registrations() {
   # Runs with the registration lock already held by the caller (attest-reserve).
   local slot rc
-  request_max_time=10
+  request_max_time=40
   for ((slot = 1; slot <= max_slots; slot++)); do
     rc=0
     forget "$slot" deferred || rc=$?
@@ -538,7 +542,7 @@ wait_runner() {
 }
 
 run_slot() {
-  local slot=$1 count body response encoded id name verified_slots seq retired request_max_time=10
+  local slot=$1 count body response encoded id name verified_slots seq retired request_max_time=40
   check_slot "$slot"
   seq=$(cut_seq)
   [[ -f $state/on && ! -f $state/draining && ! -f $hold ]] || return 0

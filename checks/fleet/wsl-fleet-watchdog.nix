@@ -107,9 +107,10 @@ pkgs.testers.runNixOSTest {
       assert wsl.succeed("journalctl -u wsl-fleet-watchdog.service --no-pager -q -o cat").strip() == ""
       assert journal().strip() == ""
 
-      # The guest's tunnel state goes wrong while its unit stays active (here the peer is gone; on 14 December the guest sent
-      # nothing at all): the controller stops answering. One restart re-applies the configured tunnel and heals it.
-      wsl.succeed("wg set ${interface} peer " + hub_pub + " remove")
+      # The guest's tunnel state goes wrong while its unit stays active (here the link is down with its peer still
+      # configured; on 14 December the guest sent nothing at all): the controller stops answering. One restart
+      # re-applies the configured tunnel and heals it.
+      wsl.succeed("ip link set ${interface} down")
       wsl.fail("ping -6 -c1 -W2 ${hubOverlay}")
       wsl.wait_until_succeeds("journalctl -t wsl-fleet-watchdog --no-pager -o cat | grep -E ' silent for [0-9]+ s over'", timeout=60)
       wsl.wait_until_succeeds("ping -6 -c1 -W2 ${hubOverlay}", timeout=60)
@@ -119,6 +120,13 @@ pkgs.testers.runNixOSTest {
       out = journal()
       assert out.count("restarted; the next restart is not before ${toString fixture.minRestartSeconds} s") == 1, out
       assert "does not answer over ${interface}" in out, out
+      # One evidence line when the silence is first seen and one just before the restart: the peer's endpoint is
+      # known (the fixture's), its transfer counters and the tunnel's transmit drops are read, and the cutoff counter,
+      # whose table this fixture does not have, is a placeholder rather than a failure.
+      states = [line for line in out.splitlines() if line.startswith("wsl-fleet-watchdog: state: ")]
+      assert len(states) == 2, out
+      for line in states:
+          assert f"endpoint={HUB4}:${toString wgPort} " in line and "cutoff_dropped=n/a" in line and "${interface}_tx_dropped=" in line, line
 
       # A controller that stays silent: the restart is repeated only after the minimum gap, never sooner.
       first = int(wsl.succeed("cat /run/wsl-fleet-watchdog/last-restart"))

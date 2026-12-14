@@ -49,6 +49,8 @@ sync() { :; }
 # shellcheck disable=SC1090
 source <(sed -n '/^registrar() {/,/^}/p;/^registrar_transport_lost() {/,/^}/p;/^registrar_unreached() {/,/^}/p;/^find_registration() {/,/^}/p;/^forget() {/,/^}/p;/^hold_lock() {/,/^}/p;/^hold_unlock() {/,/^}/p;/^publish_hold() {/,/^}/p;/^release_hold_if_unchanged() {/,/^}/p;/^egress_policy() {/,/^}/p;/^cut_seq() {/,/^}/p;/^epoch() {/,/^}/p;/^cut_pool() {/,/^}/p;/^lift_cut() {/,/^}/p;/^cut_locked() {/,/^}/p;/^cut_pool_if_owned() {/,/^}/p;/^attest_idle() {/,/^}/p;/^recut_if_idle() {/,/^}/p;/^cut_in_force() {/,/^}/p;/^cut_mismatch_report() {/,/^}/p;/^slot_lock() {/,/^}/p;/^reconcile_registrations() {/,/^}/p' "$control")
 # shellcheck disable=SC1090
+source <(sed -n '/^observe_registrar() {/,/^}/p' "$control")
+# shellcheck disable=SC1090
 source <(sed -n '/^prepare_registration() {/,/^}/p;/^github_capacity() {/,/^}/p' "$control")
 declare -F cut_locked cut_pool_if_owned cut_in_force cut_mismatch_report cut_seq cut_pool lift_cut reconcile_registrations egress_policy registrar find_registration forget hold_lock hold_unlock publish_hold release_hold_if_unchanged >/dev/null ||
   die 'a function under test was not found in the controller'
@@ -120,6 +122,44 @@ esac
 EOF
 } >"$root/bin/ssh"
 chmod +x "$root/bin/ssh"
+[[ $(type -P ssh) == "$root/bin/ssh" ]] || die 'offline registrar fixture unavailable'
+
+# The only published fields are a fixed operation, its transport outcome and
+# the marker mtime. The fixture never contacts a registrar.
+observation=$state/registrar-status
+observed() {
+  local -a entries=("$observation"/*)
+  [[ ${#entries[@]} == 1 && ${entries[0]} == "$observation/$1" &&
+    -f ${entries[0]} && ! -L ${entries[0]} && $(stat -c '%a:%s' -- "${entries[0]}") == '600:0' &&
+    $(stat -c %a -- "$observation") == 700 ]] || die "expected a single empty, private $1 marker"
+}
+(
+  status=0
+  FAKE_MODE=unreachable registrar find "$name" >"$root/reply" 2>"$root/error" || status=$?
+  [[ $status == 75 && ! -s $root/reply ]] || die 'observer changed transport loss'
+  observed find-unreachable
+  status=0
+  FAKE_MODE=hostkey registrar list >"$root/reply" 2>"$root/error" || status=$?
+  [[ $status == 255 && ! -s $root/reply ]] || die 'observer changed registrar refusal'
+  observed list-failed
+  [[ $(FAKE_MODE=denied registrar delete 7) == 403 ]] || die 'observer changed a completed registrar reply'
+  observed delete-answered
+  # A locked or unwritable report must never block the real command or turn
+  # lost contact into a successful reply.
+  exec 9<"$observation"
+  flock -n 9 || die 'cannot hold observation lock'
+  [[ $(FAKE_MODE=absent registrar find "$name" 2>"$root/error") == '{"total_count":0,"runners":[]}' &&
+  ! -s $root/error ]] || die 'a busy observer changed the response'
+  observed delete-answered
+  exec 9<&-
+  mv "$observation" "$root/observations"
+  : >"$observation"
+  status=0
+  FAKE_MODE=http500 registrar list >"$root/reply" 2>"$root/error" || status=$?
+  [[ $status == 22 && ! -s $root/reply && ! -s $root/error ]] || die 'failed observer leaked or altered a failure'
+  rm "$observation"
+)
+printf '%s\n' 'PASS: registrar observation is private, bounded and independent of the command outcome'
 
 record() {
   printf '%s\n' "$name" >"$state/registration-1"

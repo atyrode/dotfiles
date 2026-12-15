@@ -154,6 +154,7 @@ retry:
   usageReservePolicy: confirm
   fallbackChains:
     default:
+      - openai-codex/gpt-6.3-astra:xhigh
       - openai-codex/gpt-6.2-sol:medium
       - openai-codex/gpt-6.1-terra:medium
     # Planning shares review's recovery: Opus at High, then Sol.

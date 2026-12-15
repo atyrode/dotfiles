@@ -113,25 +113,27 @@ in
       gitCredentialHelper.enable = true;
     };
 
-    xdg.configFile = {
-      "git/allowed_signers".source = ./allowed-signers;
-      "git/hooks/pre-push" = {
-        source = ./pre-push;
-        executable = true;
+    xdg.configFile =
+      let
+        hooks = import ./hook-text.nix { inherit lib pkgs; };
+      in
+      {
+        "git/allowed_signers".source = ./allowed-signers;
+        "git/hooks/commit-msg" = {
+          source = ./commit-msg;
+          executable = true;
+        };
+        # The scanners are store paths inside the hooks, not packages on PATH,
+        # so a commit from an editor or a GUI client is scanned exactly like
+        # one from a shell.
+        "git/hooks/pre-commit" = {
+          text = hooks.preCommit;
+          executable = true;
+        };
+        "git/hooks/pre-push" = {
+          text = hooks.prePush;
+          executable = true;
+        };
       };
-      "git/hooks/commit-msg" = {
-        source = ./commit-msg;
-        executable = true;
-      };
-      # The scanner is a store path inside the hook, not a package on PATH, so
-      # a commit from an editor or a GUI client is scanned exactly like one
-      # from a shell.
-      "git/hooks/pre-commit" = {
-        text = builtins.replaceStrings [ "@gitleaks@" ] [ (lib.getExe pkgs.gitleaks) ] (
-          builtins.readFile ./pre-commit
-        );
-        executable = true;
-      };
-    };
   };
 }

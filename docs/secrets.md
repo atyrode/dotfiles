@@ -754,3 +754,45 @@ place that knows what clan's directories must look like: a file named
 `secret` under `sops/` or `vars/` that lacks a `sops` block or an `ENC[...]`
 value fails the build, and so does a `sops/**/key.json` holding anything but
 a public recipient and its type.
+
+### Private terms
+
+Some text is not a credential but must still never reach a public branch: a
+name, a place, anything the operator keeps private. A scanner cannot know what
+those are, and a list of them in a public repository would be the disclosure it
+exists to prevent, so the list lives on the machine and nowhere else.
+
+The same two hooks read it from `~/.config/atyrode/private-terms.txt` (under
+`$XDG_CONFIG_HOME` when that is set; nothing else can point them at another
+file). One term per line; blank lines and lines starting with `#` are ignored;
+matching is case-insensitive and literal, not a regular expression. Case
+folding is that of a UTF-8 locale the hooks pin themselves, so an accented
+capital matches its lowercase spelling; the composed and decomposed Unicode
+spellings of one accented letter do **not** match each other, so list a term
+in each spelling that is in use. The file is **never committed** to any
+repository, and it must be mode `600`: a file that other accounts can read, or
+that cannot be read, makes the hook refuse rather than run unchecked. A machine
+with no such file is simply not set up for the check, and the hooks pass in
+silence. Once the file exists the check fails closed: a scan that cannot
+finish is a refusal, never a pass.
+
+`pre-commit` scans the added lines of the staged diff and the staged file
+names. `pre-push` scans, for every ref pushed, the added lines, file names and
+commit messages of the commits the destination remote does not hold yet (what
+a different remote holds does not count), a merge against its first parent,
+and the message of every annotated tag; a pushed ref that does not end at a
+commit is refused. Content git would treat as binary is scanned as text. A
+finding prints where it is and nothing more, so a log or a screenshot of the
+refusal carries no term:
+
+```text
+private term found in docs/notes.md:12
+private term found in commit message 3f9a2c1
+private term found in tag message 7be41d0
+private term found in a file name (staged, entry 1)
+```
+
+The terms are read by `grep` from a mode-`600` temporary copy, never passed as
+arguments or in the environment, so they do not show in `ps`. The scan is
+[`modules/home/git/private-term-guard.sh`](../modules/home/git/private-term-guard.sh);
+like gitleaks it is a store path inside the hooks, and `--no-verify` skips it.

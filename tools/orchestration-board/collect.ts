@@ -232,9 +232,9 @@ function sessionTail(path: string): string {
   } finally { closeSync(fd); }
 }
 
-/** HTMLRewriter decodes entities while collecting the first heading, legend or paragraph. */
-async function questionText(html: string): Promise<string> {
-  for (const selector of ["h1, h2, h3, h4, h5, h6", "legend", "p"]) {
+/** Prefer a heading or first paragraph over form labels; HTMLRewriter decodes entities. */
+async function questionText(html: string, inLane: boolean): Promise<string> {
+  for (const selector of ["h1, h2, h3, h4", "p", "legend"]) {
     let found = false, active = false, text = "";
     const rewriter = new HTMLRewriter().on(selector, {
       element(element) {
@@ -245,7 +245,12 @@ async function questionText(html: string): Promise<string> {
       text(chunk) { if (active) text += chunk.text; },
     });
     await rewriter.transform(new Response(html)).text();
-    if (clean(text)) return cap(clean(text), 200);
+    text = clean(text);
+    if (!text || (selector === "legend" && /^(?:verdict|setting|result|output|decision)[\s:]*$/i.test(text))) continue;
+    if (selector === "p") text = cap(text.split(/(?<=[.!?])\s/)[0], 90);
+    else text = cap(text, 200);
+    const ref = inLane ? /n°\s*\d{1,5}\b|(?<!&)#\d{2,5}\b/i.exec(html)?.[0] : undefined;
+    return ref && !text.toLowerCase().includes(ref.toLowerCase()) ? `${ref} · ${text}` : text;
   }
   return "Question in Tern";
 }
@@ -283,7 +288,7 @@ async function pendingAsks(lanes: Lane[]): Promise<LiveAsk[]> {
       session: clean(location.session.name.replace(/\p{Co}/gu, "")),
       tab: clean(location.tab.name.replace(/\p{Co}/gu, "")),
       title: clean((pane.title ?? "").replace(/\p{Co}/gu, "")),
-      since: call.since, question: await questionText(call.html), tickets: tickets(call.html),
+      since: call.since, question: await questionText(call.html, !!lane), tickets: tickets(call.html),
     });
   }
   return results;

@@ -16,6 +16,11 @@ let
   );
   ssh = config.services.openssh;
   toggle = config.users.users.wsl-ci-toggle;
+  agentKeys = config.users.users.alex.openssh.authorizedKeys.keys;
+  # The forced command, read back from the toggle's own key.
+  toggleCommand = builtins.head (
+    builtins.match ''.*command="([^"]+)".*'' (builtins.head toggle.openssh.authorizedKeys.keys)
+  );
 in
 assert lib.assertMsg config.wsl.enable "the managed Windows host must enable NixOS-WSL";
 assert lib.assertMsg (config.wsl.defaultUser == "alex") "NixOS-WSL must launch as the managed user";
@@ -46,7 +51,11 @@ assert lib.assertMsg (
 ) "WSL SSH must listen only on its fleet address, behind its independent ingress guard";
 assert lib.assertMsg (
   ssh.authorizedKeysFiles == [ "/etc/ssh/authorized_keys.d/%u" ]
-  && ssh.settings.AllowUsers == [ "wsl-ci-toggle@${devPrefix}::1/128" ]
+  &&
+    ssh.settings.AllowUsers == [
+      "wsl-ci-toggle@${devPrefix}::1/128"
+      "alex@${devPrefix}::1/128"
+    ]
   && ssh.settings.AuthenticationMethods == "publickey"
   && !ssh.settings.PasswordAuthentication
   && !ssh.settings.KbdInteractiveAuthentication
@@ -55,21 +64,37 @@ assert lib.assertMsg (
   && !ssh.settings.PermitUserRC
   && !ssh.settings.PermitUserEnvironment
   && ssh.settings.DisableForwarding
-  && lib.hasPrefix "${builtins.storeDir}/" ssh.settings.ForceCommand
-  && lib.hasSuffix "/bin/ci-burst-remote" ssh.settings.ForceCommand
-) "WSL SSH must allow only the forced CI command from the dev-01 overlay address";
+  && !(ssh.settings ? ForceCommand)
+  && lib.hasPrefix "${builtins.storeDir}/" toggleCommand
+  && lib.hasSuffix "/bin/ci-burst-remote" toggleCommand
+  && lib.hasSuffix "\nMatch User wsl-ci-toggle\n  ForceCommand ${toggleCommand}\n" ssh.extraConfig
+) "WSL SSH must admit only dev-01's two accounts, forcing the CI command on the toggle alone";
 assert lib.assertMsg (
   toggle.isSystemUser
   && toggle.extraGroups == [ ]
   && builtins.length toggle.openssh.authorizedKeys.keys == 1
-  && lib.hasPrefix ''restrict,from="${devPrefix}::1/128",command="${ssh.settings.ForceCommand}" ssh-ed25519 '' (
+  && lib.hasPrefix ''restrict,from="${devPrefix}::1/128",command="${toggleCommand}" ssh-ed25519 '' (
     builtins.head toggle.openssh.authorizedKeys.keys
   )
   && lib.all (user: user.openssh.authorizedKeys.keyFiles == [ ]) (lib.attrValues config.users.users)
   && lib.all (user: user.openssh.authorizedKeys.keys == [ ]) (
-    lib.attrValues (builtins.removeAttrs config.users.users [ "wsl-ci-toggle" ])
+    lib.attrValues (
+      builtins.removeAttrs config.users.users [
+        "wsl-ci-toggle"
+        "alex"
+      ]
+    )
   )
-) "the sole WSL SSH key must be a restricted dev-01 toggle key";
+) "the toggle key must be restricted to the forced CI command from dev-01";
+assert lib.assertMsg
+  (
+    builtins.length agentKeys == 1
+    && lib.hasPrefix ''restrict,from="${devPrefix}::1/128" ssh-ed25519 '' (builtins.head agentKeys)
+    && !(lib.hasInfix "command=" (builtins.head agentKeys))
+    && !config.security.sudo.wheelNeedsPassword
+    && builtins.elem "wheel" config.users.users.alex.extraGroups
+  )
+  "dev-01's agent key must be a single dev-01-only key for the operator's own account, which keeps passwordless sudo";
 assert lib.assertMsg (
   config.clan.core.networking.targetHost == null
 ) "the WSL guest must not advertise a remote deployment target";

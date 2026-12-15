@@ -20,6 +20,10 @@ let
   );
   controllerAddress = "${controllerPrefix}::1";
   remotePublicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM9Pytwz9LinW9BH+T78GUFuQh+Ztx1mSOCu8aI3qvLj dev-01-wsl-ci-toggle";
+  # dev-01's agent administration key (`~/.ssh/wsl-agent-admin`, generated there as `alex`; the private half never
+  # leaves it). Unlike the toggle key it opens a normal login for the operator's own account, so what it may do is
+  # everything that account may do, `sudo` included (see docs/hosts.md, "WSL agent access").
+  agentPublicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOlYDUalnOspDlMYONkNUb5ah1LxPAGAeX7k/LaoPk5H dev-01-wsl-agent-admin";
   remoteCommand = lib.getExe remoteToggle;
   remoteIngress = "wsl-ci-toggle-ingress";
   remoteRequires = [
@@ -959,6 +963,11 @@ in
     group = fetchUser;
     isSystemUser = true;
   };
+  users.users.${operator}.openssh.authorizedKeys.keys = [
+    # `restrict` closes forwarding, agent, X11 and the PTY; the key is honoured only from dev-01's overlay address,
+    # which the ingress guard below also enforces before sshd sees the connection.
+    ''restrict,from="${controllerAddress}/128" ${agentPublicKey}''
+  ];
   users.groups.${remoteOperator} = { };
   users.users.${remoteOperator} = {
     isSystemUser = true;
@@ -983,7 +992,10 @@ in
     ];
     authorizedKeysFiles = lib.mkForce [ "/etc/ssh/authorized_keys.d/%u" ];
     settings = {
-      AllowUsers = [ "${remoteOperator}@${controllerAddress}/128" ];
+      AllowUsers = [
+        "${remoteOperator}@${controllerAddress}/128"
+        "${operator}@${controllerAddress}/128"
+      ];
       AuthenticationMethods = "publickey";
       PasswordAuthentication = false;
       KbdInteractiveAuthentication = false;
@@ -992,15 +1004,20 @@ in
       PermitUserRC = false;
       PermitUserEnvironment = false;
       DisableForwarding = true;
-      ForceCommand = remoteCommand;
     };
+    # The forced command belongs to the toggle account alone; the operator's
+    # account, admitted from the same address, keeps its shell.
+    extraConfig = ''
+      Match User ${remoteOperator}
+        ForceCommand ${remoteCommand}
+    '';
   };
-  # The toggle runs one forced command with no TTY: it needs no logind session.
-  # With pam_systemd, every request first waits for logind to start the
-  # non-lingering toggle account's user manager (user@UID.service), which the
-  # command never uses; the answer arrives only after the client gives up.
-  # sshd admits only the toggle account (AllowUsers), so no other login loses
-  # a session.
+  # Neither account needs a logind session: the toggle runs one forced command
+  # with no TTY, and the agent's commands need no user manager. With pam_systemd,
+  # every request first waits for logind to start the account's user manager
+  # (user@UID.service); for the non-lingering toggle account the answer arrives
+  # only after the client gives up. sshd admits only dev-01's two accounts
+  # (AllowUsers), so no other login loses a session.
   security.pam.services.sshd.startSession = lib.mkForce false;
   # WSL disables the standard firewall and udev-backed device units. Bind
   # sshd to the WireGuard service and a standalone ingress rule instead.

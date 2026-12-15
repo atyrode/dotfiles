@@ -69,8 +69,10 @@ assert lib.assertMsg (
     == map (name: "${name}.tyrode.dev") hosts
   && lib.all (name: !(config name ? fleetEnrollment)) ciHosts
 ) "dev-01 alone compares itself and every CI host with Fleet's host list";
-pkgs.runCommand "check-operator-alerts" { nativeBuildInputs = [ (pkgs.python3.withPackages (p: [ p.cryptography ])) ]; } ''
-  python3 ${./operator-alerts-test.py} ${../../modules/nixos/operator-alerts.py} \
-    ${../../modules/nixos/myparcelle-ci-wsl-report.sh}
-  mkdir "$out"
-''
+pkgs.runCommand "check-operator-alerts"
+  { nativeBuildInputs = [ (pkgs.python3.withPackages (p: [ p.cryptography ])) ]; }
+  ''
+    python3 ${./operator-alerts-test.py} ${../../modules/nixos/operator-alerts.py} \
+      ${../../modules/nixos/myparcelle-ci-wsl-report.sh}
+    mkdir "$out"
+  ''

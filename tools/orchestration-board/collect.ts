@@ -1,0 +1,607 @@
+/**
+ * Collector for the orchestration dashboard.
+ *
+ * Reads GitHub (lane:* labels on open PRs and issues, PRs merged in the last 24 h, the latest
+ * release), the charters, the per-lane manifests and `tern ls`, and returns one snapshot.
+ * derive.ts turns that snapshot into what the dashboard shows.
+ *
+ * Everything taken from GitHub is fact. Everything taken from the manifests is parsed from
+ * free text and marked `source: "parsed"`; anything we conclude ourselves is `source: "inferred"`.
+ *
+ * Optional structured lines a lane may write in its manifest (all are plain text lines):
+ *   now: <what the lane is doing, 8 words at most>          above the first `##`
+ *   short: <plain phrase, 6 words at most>.                 in any item or decision bullet
+ *   release: frozen | qualifying | waiting on go | shipped  above the first `##`, RELEASE only
+ *   pin: <sha>   eta: <when>   blocker: <what>              above the first `##`, RELEASE only
+ *
+ * Private terms to hide are read at run time from DIR/redact.txt (one per line); none live here.
+ *
+ * Run through refresh.ts (once) or serve.ts (live).
+ * Environment: ORCH_REPO (owner/name), ORCH_DIR (charters, manifests, redact.txt).
+ */
+import { readFileSync, readdirSync, statSync, existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+export const REPO = process.env.ORCH_REPO ?? "tyrode-dev/myParcelle";
+const HOME = homedir();
+export const ORCH = process.env.ORCH_DIR ?? join(HOME, ".local/state/myparcelle/orchestration");
+export const DEFAULT_OUT = join(ORCH, "proto");
+export const TERN = join(HOME, ".local/share/tern/build/tern");
+
+export const STALE_PR_HOURS = 24;
+export const STALE_ISSUE_HOURS = 24 * 7;
+export const STALE_MANIFEST_HOURS = 12;
+
+// ---------------------------------------------------------------- types
+export type State = "draft" | "ready" | "approved" | "changes" | "blocked" | "merged" | "open";
+export interface Lane {
+  id: string; name: string; tab: string | null; agent: string | null; label: string | null; owns: string;
+  /** The manifest's `now:` line, when the lane wrote one. */
+  now: string | null;
+  doesNotOwn: string;
+  session: { tab: string; paneId: number | null; title: string | null; live: boolean } | null;
+  manifestUpdatedAt: string | null; manifestAgeHours: number | null;
+  handoffs: string[];
+  counts: { prs: Record<string, number>; issues: Record<string, number>; prTotal: number; issueTotal: number };
+}
+export interface Item {
+  kind: "pr" | "issue"; repo: string; number: number; title: string; lane: string; laneSource: "label" | "manifest" | "none"; state: State;
+  stateSource: string; draft: boolean; url: string; updatedAt: string; ageHours: number;
+  blocker: string | null; blockerKind: "item" | "freeze" | "ci-capacity" | "lane" | "other" | null;
+  waitingOnOperator: boolean; heldBy: string[]; head: string | null;
+  ci: "green" | "red" | "running" | "none" | null; mergeState: string | null; review: string | null;
+  next: string | null; manifestLane: string | null;
+  /** The manifest's `short:` phrase for this item, when the lane wrote one. */
+  short: string | null;
+}
+export interface Dependency { from: string; to: string; reason: string; source: "parsed" | "inferred"; fromNumber: number; toNumber: number | null; toLane: string | null }
+export interface Hold { by: string; what: string; until: string | null; source: "parsed" | "inferred"; affects: number[] | "all landings"; ref: string | null }
+export interface Decision {
+  id: string; lane: string; question: string; short: string | null; since: string | null;
+  /** asked/flagged: the operator has it. replied: he answered and the lane owes the follow-up. The rest: not put to him yet. */
+  status: "asked" | "flagged" | "replied" | "not-asked" | "not-due" | "delegated" | "unspecified";
+  items: number[]; subjects: number[]; tickets: number[]; section: string; source: "parsed";
+}
+export interface Release {
+  /** Structured lines of the RELEASE manifest; null where the lane wrote none. */
+  declared: { state: string | null; pin: string | null; eta: string | null; blocker: string | null };
+  /** Pins the manifest prose reports as failed, oldest first. */
+  failedPins: { pin: string; why: string }[];
+  freeze: boolean; freezeUntil: string | null;
+  /** PRs allowed to land during the freeze: what the next pin waits for. */
+  exempt: number[];
+  /** Latest GitHub release (fact). */
+  lastShipped: { name: string; at: string; url: string } | null;
+}
+export interface Promise_ { lane: string; text: string; done: boolean; items: number[] }
+export interface Stale { item: string; reason: string; lane: string | null; ageHours: number | null; source: "parsed" | "inferred" }
+
+export interface Snapshot {
+  generatedAt: string; repo: string;
+  thresholds: { stalePrHours: number; staleIssueHours: number; staleManifestHours: number };
+  lanes: Lane[]; items: Item[]; dependencies: Dependency[]; holds: Hold[];
+  operatorDecisions: Decision[]; promises: Promise_[]; stale: Stale[]; release: Release;
+  notes: { sources: string; parsing: string; states: string };
+}
+
+// ---------------------------------------------------------------- helpers
+/** Private terms (people named in manifest text) that must not reach a screen: one per line in DIR/redact.txt. */
+function loadRedactions(): RegExp | null {
+  const p = join(ORCH, "redact.txt");
+  if (!existsSync(p)) return null;
+  const terms = readFileSync(p, "utf8").split("\n").map((t) => t.trim()).filter(Boolean);
+  return terms.length ? new RegExp(`\\b(${terms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})\\b`, "g") : null;
+}
+const REDACT = loadRedactions();
+const clean = (s: string) => (REDACT ? s.replace(REDACT, "[name]") : s).replace(/\*\*/g, "").replace(/`/g, "").replace(/\s+/g, " ").trim();
+/** Lane names as the charters spell them; set by parseCharters, used to spot a lane named in free text. */
+let laneNames: string[] = [];
+const namedLane = (s: string) => new RegExp(`\\b(${laneNames.join("|")})\\b`).exec(s)?.[1].toLowerCase() ?? null;
+const cap = (s: string, n = 260) => (s.length > n ? s.slice(0, n - 1).trimEnd() + "…" : s);
+const nums = (s: string) => [...new Set([...s.matchAll(/#(\d{2,5})\b/g)].map((m) => +m[1]))];
+const tickets = (s: string) => [...new Set([...s.matchAll(/n°\s*(\d{1,4})/g)].map((m) => +m[1]))];
+
+async function gh<T>(args: string[]): Promise<T> {
+  const p = Bun.spawn(["gh", ...args], { stdout: "pipe", stderr: "pipe" });
+  const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
+  if ((await p.exited) !== 0) throw new Error(`gh ${args.slice(0, 3).join(" ")} failed: ${err.trim()}`);
+  return JSON.parse(out) as T; // output of our own `--json` field list
+}
+
+interface GhLabel { name: string }
+interface GhCheck { conclusion?: string | null; status?: string | null; state?: string | null }
+interface GhPr {
+  number: number; title: string; labels: GhLabel[]; isDraft: boolean; reviewDecision: string; mergeStateStatus: string;
+  updatedAt: string; url: string; headRefOid: string; statusCheckRollup: GhCheck[] | null;
+}
+interface GhIssue { number: number; title: string; labels: GhLabel[]; updatedAt: string; url: string }
+interface GhMerged { number: number; title: string; labels: GhLabel[]; mergedAt: string | null; url: string; headRefOid: string }
+interface GhRelease { name: string; tagName: string; publishedAt: string }
+interface TernBlock { id: number; title: string; browser: string; exited: unknown }
+interface TernLs { sessions?: { name: string; tabs?: { name: string; blocks?: TernBlock[] }[] }[] }
+
+// ---------------------------------------------------------------- markdown parsing
+interface Bullet { text: string; children: Bullet[] }
+interface Section { title: string; lines: string[] }
+
+function sections(text: string): Section[] {
+  const out: Section[] = [];
+  let cur: Section | null = null;
+  for (const line of text.split("\n")) {
+    const m = /^##\s+(.*)$/.exec(line);
+    if (m) { cur = { title: m[1].trim(), lines: [] }; out.push(cur); } else if (cur) cur.lines.push(line);
+  }
+  return out;
+}
+
+/** Nested bullet tree from `- ` lines; continuation lines are appended to the previous bullet. */
+function bullets(lines: string[]): Bullet[] {
+  const roots: Bullet[] = [];
+  const stack: { indent: number; b: Bullet }[] = [];
+  for (const line of lines) {
+    const m = /^(\s*)[-*]\s+(.*)$/.exec(line);
+    if (m) {
+      const indent = m[1].length;
+      const b: Bullet = { text: m[2], children: [] };
+      while (stack.length && stack[stack.length - 1].indent >= indent) stack.pop();
+      if (stack.length) stack[stack.length - 1].b.children.push(b); else roots.push(b);
+      stack.push({ indent, b });
+    } else if (/^\s+\S/.test(line) && stack.length) {
+      stack[stack.length - 1].b.text += " " + line.trim();
+    } else if (/^\S/.test(line) && !/^\|/.test(line)) stack.length = 0;
+  }
+  return roots;
+}
+
+function tableRows(lines: string[]): string[] {
+  const out: string[] = [];
+  let header: string[] | null = null;
+  for (const line of lines) {
+    if (!/^\s*\|/.test(line)) { header = null; continue; }
+    const cells = line.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+    if (cells.every((c) => /^:?-{2,}:?$/.test(c))) continue;
+    if (!header) { header = cells; continue; }
+    out.push(cells.map((c, i) => (i === 0 ? c : `${header![i] ?? ""}: ${c}`)).join("\n"));
+  }
+  return out;
+}
+
+const flat = (b: Bullet): string => [b.text, ...b.children.map(flat)].join("\n");
+
+// ---------------------------------------------------------------- charters
+function parseCharters(): Lane[] {
+  const lines = readFileSync(join(ORCH, "CHARTERS.md"), "utf8").split("\n").filter((l) => /^\|/.test(l));
+  const lanes: Lane[] = [];
+  for (const l of lines.slice(2)) {
+    const c = l.trim().replace(/^\||\|$/g, "").split("|").map((x) => x.trim());
+    if (c.length < 5) continue;
+    const m = /^(\S+)(?:\s+\(([^)]*)\))?/.exec(c[0])!;
+    const label = /lane:(\w+)/.exec(c[2])?.[1] ?? null;
+    const id = label ?? m[1].toLowerCase();
+    const agent = /agent:\/\/\d+/.exec(c[1])?.[0] ?? null;
+    lanes.push({
+      id, name: m[1], tab: m[2]?.replace(/ tab$/, "") ?? null, agent, label: label ? `lane:${label}` : null,
+      owns: clean(c[3]), doesNotOwn: clean(c[4]), now: null, session: null, manifestUpdatedAt: null, manifestAgeHours: null, handoffs: [],
+      counts: { prs: {}, issues: {}, prTotal: 0, issueTotal: 0 },
+    });
+  }
+  laneNames = lanes.map((l) => l.name);
+  return lanes;
+}
+
+// ---------------------------------------------------------------- tern
+async function ternSessions(lanes: Lane[]) {
+  if (!existsSync(TERN)) return;
+  try {
+    const p = Bun.spawn([TERN, "ls", "--json"], { stdout: "pipe", stderr: "ignore" });
+    const j = JSON.parse(await new Response(p.stdout).text()) as TernLs; // `tern ls --json`
+    const sess = (j.sessions ?? []).find((s) => s.name === "myParcelle") ?? j.sessions?.[0];
+    for (const tab of sess?.tabs ?? []) {
+      const lane = lanes.find((l) => l.tab && l.tab === tab.name);
+      if (!lane) continue;
+      const agent = (tab.blocks ?? []).find((b) => !b.browser && b.title);
+      lane.session = {
+        tab: tab.name, paneId: agent?.id ?? null,
+        title: agent ? String(agent.title).replace(/\p{Co}/gu, "").trim() : null,
+        live: !!agent && agent.exited == null,
+      };
+    }
+  } catch { /* tern not running: sessions stay null */ }
+}
+
+// ---------------------------------------------------------------- manifests
+interface Block { lane: string; number: number; text: string }
+/** `head` is the text above the first `##`: where the structured lines live. */
+interface Manifest { lane: string; mtime: Date; secs: Section[]; text: string; head: string }
+
+/** A structured `key: value` line of the head; a leading bullet or bold marks around the key are tolerated. */
+const headLine = (m: Manifest, key: string) => { const v = new RegExp(`^\\s*(?:[-*]\\s+)?\\**${key}\\**\\s*:\\**\\s*(.+)$`, "im").exec(m.head)?.[1]; return v ? clean(v) : null; };
+
+function readManifests(): Manifest[] {
+  const dir = join(ORCH, "manifests");
+  return readdirSync(dir).filter((f) => f.endsWith(".md")).map((f) => {
+    const p = join(dir, f);
+    const text = readFileSync(p, "utf8");
+    return { lane: f.replace(/\.md$/, "").toLowerCase(), mtime: statSync(p).mtime, secs: sections(text), text, head: text.split(/^##\s/m)[0] };
+  });
+}
+
+function itemBlocks(m: Manifest): Block[] {
+  const out: Block[] = [];
+  for (const s of m.secs.filter((s) => /^open (prs|pull|issues)/i.test(s.title))) {
+    for (const b of bullets(s.lines)) {
+      const n = /^\**#(\d{2,5})\b/.exec(b.text);
+      if (n) out.push({ lane: m.lane, number: +n[1], text: flat(b) });
+    }
+    for (const r of tableRows(s.lines)) {
+      const n = /^\**#(\d{2,5})\b/.exec(r);
+      if (n) out.push({ lane: m.lane, number: +n[1], text: r });
+    }
+  }
+  return out;
+}
+
+function pickBlocker(text: string): string | null {
+  let raw = /\bblockers?:\s*([^\n—]+)/i.exec(text)?.[1];
+  if (!raw) raw = /\b(held until [^.\n;—]+|blocked (?:on|until|by) [^.\n;—]+|waiting (?:for|on) [^.\n;—]+)/i.exec(text)?.[1];
+  if (!raw) {
+    // "… blocked" without explanation: take the sentence after it.
+    const b = /\bBLOCKED\b[.,]?\s*([^\n]*)/.exec(text);
+    if (b?.[1]) raw = b[1].split(/\bNext:/)[0];
+  }
+  if (!raw) return null;
+  raw = clean(raw).replace(/[.\s]+$/, "");
+  const rest = /^none\b[;,]\s*(.+)$/i.exec(raw);
+  if (rest) raw = rest[1];
+  else if (!raw || /^none\b/i.test(raw)) return null;
+  return cap(raw);
+}
+
+function blockerKind(b: string): Item["blockerKind"] {
+  if (/\bfreeze\b/i.test(b)) return "freeze";
+  if (/ci slot|slots? held|waiting for .*slot|release qualification|^CI$/i.test(b)) return "ci-capacity";
+  if (/#\d{2,5}/.test(b)) return "item";
+  if (namedLane(b) || /\b(RO|dispatch|qualification)\b/.test(b)) return "lane";
+  return "other";
+}
+
+function pickNext(text: string): string | null {
+  const m = /Next(?: step)?:\s*([^\n]*?)(?=\s+Blockers?:|\n|$)/i.exec(text);
+  return m ? cap(clean(m[1]).replace(/[.\s]+$/, ""), 220) : null;
+}
+
+function pickShort(text: string): string | null {
+  const m = /\bshort:\s*([^.\n|—]+)/i.exec(text);
+  return m ? clean(m[1]) : null;
+}
+
+function manifestState(text: string, head: string | null): { state: Item["state"] | null; draft: boolean | null; reason: string } {
+  const head1 = text.split("\n")[0];
+  const draft = /\bdraft\b/i.test(head1 + " " + (/State:\s*([^\n]*)/i.exec(text)?.[1] ?? "")) ? true : /\bready\b/i.test(head1) ? false : null;
+  const ch = /(?:changes requested|request changes)(?:[^.\n]{0,20}?\bat\s+([0-9a-f]{7,40}))?/i.exec(text);
+  let state: Item["state"] | null = null;
+  let reason = "";
+  if (ch) {
+    const sha = ch[1];
+    const stale = sha && head && !head.startsWith(sha.slice(0, 7)) && !sha.startsWith(head.slice(0, 7));
+    if (!stale) { state = "changes"; reason = "manifest: changes requested"; }
+  }
+  if (!state && /\bapproved\b|approve at/i.test(head1 + " " + (/State:\s*([^\n]*)/i.exec(text)?.[1] ?? ""))) { state = "approved"; reason = "manifest: approved"; }
+  return { state, draft, reason };
+}
+
+// ---------------------------------------------------------------- operator decisions, promises, holds
+const PARIS_OFFSET = 1; // December: CET, UTC+1
+function parseSince(s: string, now: Date): string | null {
+  const m = /(?:(\d{1,2}) Dec[^0-9]{0,14})?~?(\d{1,2}):(\d{2})\s*Paris/.exec(s);
+  if (!m) return null;
+  const day = m[1] ? +m[1] : now.getUTCDate(); // "~20:50 Paris" without a date means today (or yesterday if that would be in the future)
+  let d = new Date(Date.UTC(now.getUTCFullYear(), 11, day, +m[2] - PARIS_OFFSET, +m[3]));
+  if (!m[1] && d > now) d = new Date(+d - 864e5);
+  return d.toISOString();
+}
+
+function parseDecisions(m: Manifest, now: Date): Decision[] {
+  const out: Decision[] = [];
+  for (const s of m.secs.filter((s) => /^(decisions waiting on the operator|needs operator)/i.test(s.title))) {
+    const section = /needs/i.test(s.title) ? "needs-operator" : "decisions-waiting";
+    for (const b of bullets(s.lines)) {
+      const t = clean(b.text);
+      if (/^(?:none|decided|answered)\b/i.test(t) || /other than the operator|^Handled by/i.test(t)) continue;
+      const hint = (x: string): Decision["status"] =>
+        /\bnot due\b/i.test(x) ? "not-due" : /not (?:yet )?asked/i.test(x) ? "not-asked"
+        : /\b(?:operator|he) (?:chose|answered|said|leans|wants)\b/i.test(x) ? "replied" : /Recorded as .* flags|flagged/i.test(x) ? "flagged"
+        : /\bRO owns\b/.test(x) ? "delegated" : /\basked\b/i.test(x) ? "asked" : "unspecified";
+      const kids = b.children.filter((c) => !/other than the operator|^Handled by/i.test(c.text));
+      const entries = kids.length ? kids.map((c) => ({ txt: flat(c), st: hint(flat(c)) === "unspecified" ? hint(t) : hint(flat(c)) })) : [{ txt: b.text + (b.children.length ? "" : ""), st: hint(b.text) }];
+      for (const e of entries) {
+        const q = clean(e.txt);
+        const subjects = nums(q.split(":")[0]).length ? nums(q.split(":")[0]) : nums(q).slice(0, 1);
+        const key = subjects.length ? `#${subjects[0]}` : tickets(q).length ? `n${tickets(q)[0]}` : q.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24);
+        out.push({
+          id: `${m.lane}:${key}`, lane: m.lane, question: cap(q.replace(/\bshort:\s*[^.\n|—]+[.|—]?\s*/i, ""), 420), short: pickShort(q),
+          since: parseSince(q, now), status: e.st, items: nums(q), subjects, tickets: tickets(q), section, source: "parsed",
+        });
+      }
+    }
+  }
+  return out;
+}
+
+function parsePromises(m: Manifest): Promise_[] {
+  const out: Promise_[] = [];
+  for (const s of m.secs.filter((s) => /^promises to the operator/i.test(s.title))) {
+    for (const b of bullets(s.lines)) {
+      const t = clean(flat(b));
+      if (/^none\b/i.test(t)) continue;
+      out.push({ lane: m.lane, text: cap(t, 360), done: /\bdone\b|\blive\b/i.test(t.slice(0, 120)) && /\bdone\b/i.test(t), items: nums(t) });
+    }
+  }
+  return out;
+}
+
+function parseHolds(ms: Manifest[]): Hold[] {
+  const holds: Hold[] = [];
+  // Landing freeze (owned by RELEASE, repeated by other lanes).
+  const freezeLines: { lane: string; line: string }[] = [];
+  for (const m of ms) for (const l of m.text.split("\n")) if (/\bfreeze\b/i.test(l)) freezeLines.push({ lane: m.lane, line: clean(l) });
+  if (freezeLines.length) {
+    let until: string | null = null;
+    for (const { line } of freezeLines) { const e = /ends with ([^;)]+)/i.exec(line); if (e) { until = clean(e[1]); break; } }
+    if (!until) for (const { line } of freezeLines) { const e = /nothing lands until ([^.;]+)/i.exec(line); if (e) { until = clean(e[1]); break; } }
+    const exempt = freezeExempt(ms);
+    holds.push({ by: "release", what: "Landing freeze: nothing lands except the revert and fix set", until, source: "parsed", affects: "all landings", ref: `acknowledged by ${[...new Set(freezeLines.map((f) => f.lane))].join(", ")}; exempt: ${exempt.map((n) => "#" + n).join(", ")}` });
+  }
+  for (const m of ms) {
+    for (const l of m.text.split("\n")) {
+      const t = clean(l);
+      const n = /^[-*|]?\s*\|?\s*#(\d{2,5})\b/.exec(t);
+      let e: RegExpExecArray | null;
+      if (n && (e = /(?:closed until|CLOSED \(held[^)]*\)|temporarily CLOSED)[^.;]*?(?:until ([^.;|]+))?(?:\.|;|$)/i.exec(t)) && /closed/i.test(t)) {
+        const until = /closed until ([^.;|]+)/i.exec(t)?.[1] ?? /Reopen after ([^.;|]+)/i.exec(t)?.[1] ?? null;
+        holds.push({ by: m.lane, what: `PR #${n[1]} closed on purpose`, until: until ? clean(until) : null, source: "parsed", affects: [+n[1]], ref: `#${n[1]}` });
+      } else if ((e = /#(\d{2,5})[^|]*\|?\s*trial running until ([^;|.]+)/i.exec(t))) {
+        holds.push({ by: m.lane, what: `#${e[1]} trial running`, until: clean(e[2]), source: "parsed", affects: [+e[1]], ref: `#${e[1]}` });
+      } else if ((e = /overflow stays off until ([^.;]+)/i.exec(t))) {
+        holds.push({ by: m.lane, what: "Hosted CI overflow stays off", until: clean(e[1]), source: "parsed", affects: [], ref: null });
+      }
+    }
+  }
+  const seen = new Set<string>();
+  return holds.filter((h) => !seen.has(h.what) && seen.add(h.what));
+}
+
+function freezeExempt(ms: Manifest[]): number[] {
+  const rel = ms.find((m) => m.lane === "release");
+  if (!rel) return [];
+  const s = new Set<number>();
+  for (const l of rel.text.split("\n")) if (/allowed in the freeze|Revert and fix PRs/i.test(l)) nums(l).forEach((n) => s.add(n));
+  return [...s];
+}
+
+function parseRelease(ms: Manifest[], holds: Hold[], exempt: number[], freeze: boolean, last: GhRelease | null): Release {
+  const rel = ms.find((m) => m.lane === "release");
+  const failedPins: Release["failedPins"] = [];
+  // Prose such as "Pins 1a2b3c4d (refused at the gate) and 5e6f7a8b (red qualification) failed".
+  for (const l of rel?.text.split("\n") ?? []) {
+    if (!/\bpins?\b/i.test(l) || !/\bfailed\b/i.test(l)) continue;
+    for (const m of l.matchAll(/\b(?=[0-9a-f]*[a-f])([0-9a-f]{7,12})\b\s*\(([^)]+)\)/g)) if (!failedPins.some((p) => p.pin === m[1])) failedPins.push({ pin: m[1], why: clean(m[2]) });
+  }
+  return {
+    declared: { state: rel ? headLine(rel, "release") : null, pin: rel ? headLine(rel, "pin") : null, eta: rel ? headLine(rel, "eta") : null, blocker: rel ? headLine(rel, "blocker") : null },
+    failedPins, freeze, freezeUntil: holds.find((h) => h.affects === "all landings")?.until ?? null, exempt,
+    lastShipped: last ? { name: last.name || last.tagName, at: last.publishedAt, url: `https://github.com/${REPO}/releases/tag/${last.tagName}` } : null,
+  };
+}
+
+// ---------------------------------------------------------------- main collect
+export async function collect(): Promise<Snapshot> {
+  const now = new Date();
+  const hoursSince = (iso: string) => Math.max(0, Math.round(((+now - +new Date(iso)) / 36e5) * 10) / 10);
+
+  const lanes = parseCharters();
+  const manifests = readManifests().filter((m) => lanes.some((l) => l.id === m.lane || l.name.toLowerCase() === m.lane));
+  await ternSessions(lanes);
+
+  const [prs, issues, mergedPrs, releases] = await Promise.all([
+    gh<GhPr[]>(["pr", "list", "-R", REPO, "--state", "open", "--limit", "300", "--json", "number,title,labels,isDraft,reviewDecision,mergeStateStatus,updatedAt,url,headRefOid,statusCheckRollup"]),
+    gh<GhIssue[]>(["issue", "list", "-R", REPO, "--state", "open", "--limit", "800", "--json", "number,title,labels,updatedAt,url"]),
+    gh<GhMerged[]>(["pr", "list", "-R", REPO, "--state", "merged", "--limit", "60", "--json", "number,title,labels,mergedAt,url,headRefOid"]),
+    gh<GhRelease[]>(["release", "list", "-R", REPO, "--limit", "1", "--json", "name,tagName,publishedAt"]),
+  ]);
+
+  // Manifest blocks by number (merged across manifests); needed before lane resolution.
+  const blocks = new Map<number, Block[]>();
+  for (const m of manifests) for (const b of itemBlocks(m)) { (blocks.get(b.number) ?? blocks.set(b.number, []).get(b.number)!).push(b); }
+
+  // Numbers a manifest mentions outside "Not mine": merged PRs have usually lost their label, so this is how they find a lane.
+  const mentions = new Map<number, string>();
+  for (const m of manifests) for (const s of m.secs) if (!/^not mine/i.test(s.title)) for (const n of nums(s.lines.join("\n"))) if (!mentions.has(n)) mentions.set(n, m.lane);
+
+  /** Lane from the label; items without one fall back to the manifest that lists them, then to one that mentions them. */
+  const laneOf = (labels: GhLabel[], number: number, fallback: boolean): { lane: string; laneSource: "label" | "manifest" | "none" } => {
+    const l = labels.map((x) => x.name).find((n) => n.startsWith("lane:"));
+    if (l) return { lane: l.slice(5), laneSource: "label" };
+    const m = fallback ? blocks.get(number)?.[0]?.lane ?? mentions.get(number) : undefined;
+    return m ? { lane: m, laneSource: "manifest" } : { lane: "unlabelled", laneSource: "none" };
+  };
+
+  const exempt = freezeExempt(manifests);
+  const freezeActive = manifests.some((m) => m.lane === "release" && /\bfreeze\b/i.test(m.text));
+
+  const decisions = manifests.flatMap((m) => parseDecisions(m, now));
+  const operatorRefs = new Set<number>(decisions.filter((d) => d.status !== "not-due").flatMap((d) => d.subjects));
+
+  const items: Item[] = [];
+  for (const p of prs) {
+    const { lane, laneSource } = laneOf(p.labels, p.number, true);
+    const bl = blocks.get(p.number) ?? [];
+    const own = bl.find((b) => b.lane === lane) ?? bl[0];
+    const text = own?.text ?? "";
+    const head: string | null = p.headRefOid ?? null;
+    const rollup = p.statusCheckRollup ?? [];
+    const ci: Item["ci"] = !rollup.length ? "none"
+      : rollup.some((c) => c.conclusion === "FAILURE" || c.conclusion === "TIMED_OUT" || c.state === "FAILURE" || c.state === "ERROR") ? "red"
+      : rollup.some((c) => (c.status && c.status !== "COMPLETED") || c.state === "PENDING") ? "running" : "green";
+    const blocker = pickBlocker(text);
+    const bKind = blocker ? blockerKind(blocker) : null;
+    const ms = manifestState(text, head);
+    let state: Item["state"] = p.isDraft ? "draft" : "ready";
+    let stateSource = "github";
+    if (p.reviewDecision === "APPROVED") state = "approved";
+    else if (p.reviewDecision === "CHANGES_REQUESTED") state = "changes";
+    else if (ms.state) { state = ms.state; stateSource = "manifest"; }
+    // Only a real dependency blocks; a freeze or a CI-slot wait leaves the state alone (heldBy / blocker carry it).
+    if (bKind === "item" || bKind === "lane" || bKind === "other") { state = "blocked"; stateSource = "manifest"; }
+    else if (p.mergeStateStatus === "DIRTY") { state = "blocked"; stateSource = "github"; }
+    const b = blocker ?? (p.mergeStateStatus === "DIRTY" ? "Merge conflict with main" : null);
+    const draft = !!p.isDraft;
+    const landable = !draft && (state === "ready" || state === "approved");
+    items.push({
+      kind: "pr", repo: REPO, number: p.number, title: p.title, lane, laneSource, state, stateSource, draft,
+      url: p.url, updatedAt: p.updatedAt, ageHours: hoursSince(p.updatedAt),
+      blocker: b, blockerKind: b ? (blocker ? bKind : "other") : null,
+      waitingOnOperator: operatorRefs.has(p.number),
+      heldBy: freezeActive && !draft && !exempt.includes(p.number) && (landable || bKind === "freeze") ? ["release-freeze"] : [],
+      head, ci, mergeState: p.mergeStateStatus ?? null, review: p.reviewDecision || null,
+      next: pickNext(text), manifestLane: own?.lane ?? null, short: pickShort(text),
+    });
+  }
+  for (const i of issues) {
+    const { lane, laneSource } = laneOf(i.labels, i.number, true);
+    const bl = blocks.get(i.number) ?? [];
+    const own = bl.find((b) => b.lane === lane) ?? bl[0];
+    const text = own?.text ?? "";
+    const blocker = pickBlocker(text);
+    items.push({
+      kind: "issue", repo: REPO, number: i.number, title: i.title, lane, laneSource, state: blocker ? "blocked" : "open", stateSource: blocker ? "manifest" : "github",
+      draft: false, url: i.url, updatedAt: i.updatedAt, ageHours: hoursSince(i.updatedAt),
+      blocker, blockerKind: blocker ? blockerKind(blocker) : null, waitingOnOperator: operatorRefs.has(i.number),
+      heldBy: [], head: null, ci: null, mergeState: null, review: null, next: pickNext(text), manifestLane: own?.lane ?? null, short: pickShort(text),
+    });
+  }
+  for (const p of mergedPrs) {
+    const { lane, laneSource } = laneOf(p.labels, p.number, true);
+    if (!p.mergedAt || hoursSince(p.mergedAt) > 24) continue;
+    items.push({
+      kind: "pr", repo: REPO, number: p.number, title: p.title, lane, laneSource, state: "merged", stateSource: "github", draft: false,
+      url: p.url, updatedAt: p.mergedAt, ageHours: hoursSince(p.mergedAt), blocker: null, blockerKind: null, waitingOnOperator: false,
+      heldBy: [], head: p.headRefOid ?? null, ci: null, mergeState: null, review: null, next: null, manifestLane: null, short: null,
+    });
+  }
+
+  const byNumber = new Map(items.map((i) => [i.number, i]));
+
+  // Dependencies: #N references in blocker and "next" texts, lane mentions, and the freeze.
+  const deps: Dependency[] = [];
+  const seenDep = new Set<string>();
+  const addDep = (d: Dependency) => { const k = `${d.from}>${d.to}`; if (!seenDep.has(k)) { seenDep.add(k); deps.push(d); } };
+  for (const it of items) {
+    if (it.state === "merged") continue;
+    const from = `${it.lane}:#${it.number}`;
+    const texts: { t: string; viaBlocker: boolean }[] = [];
+    if (it.blocker) texts.push({ t: it.blocker, viaBlocker: true });
+    if (it.next) texts.push({ t: it.next, viaBlocker: false });
+    for (const { t, viaBlocker } of texts) {
+      const refs = viaBlocker
+        ? nums(t)
+        : [...t.matchAll(/\b(?:held until|land after|lands? after|after|waiting (?:for|on)|blocked on|once)\b[^#.;:]{0,60}#(\d{2,5})/gi)].map((m) => +m[1]);
+      for (const n of refs) {
+        if (n === it.number) continue;
+        const tgt = byNumber.get(n);
+        if (!tgt || tgt.state === "merged") continue; // only live dependencies: the target must still be open
+        addDep({ from, to: `${tgt.lane}:#${n}`, reason: cap(t, 200), source: "parsed", fromNumber: it.number, toNumber: n, toLane: tgt.lane });
+      }
+      if (viaBlocker && !nums(t).length) {
+        const lane = namedLane(t) ?? (/\b(?:dispatch|qualification|RO)\b/.test(t) ? "release" : null);
+        if (lane && lane !== it.lane) addDep({ from, to: `${lane}:${/dispatch/i.test(t) ? "dispatch" : /qualification/i.test(t) ? "qualification" : "(no PR yet)"}`, reason: cap(t, 200), source: "parsed", fromNumber: it.number, toNumber: null, toLane: lane });
+      }
+      if (viaBlocker && /\bfreeze\b/i.test(t)) addDep({ from, to: "release:landing freeze", reason: cap(t, 200), source: "parsed", fromNumber: it.number, toNumber: null, toLane: "release" });
+    }
+  }
+  // Inferred: every landable PR is held by the freeze (stated by RELEASE, applied by us).
+  for (const it of items.filter((i) => i.heldBy.includes("release-freeze") && !i.blocker)) {
+    addDep({ from: `${it.lane}:#${it.number}`, to: "release:landing freeze", reason: "Landing freeze is active; not on the revert/fix exempt list", source: "inferred", fromNumber: it.number, toNumber: null, toLane: "release" });
+  }
+
+  const openPrNumbers = new Set(items.filter((i) => i.kind === "pr" && i.state !== "merged").map((i) => i.number));
+  const allHolds = parseHolds(manifests);
+  // A "closed on purpose" PR that GitHub shows open again is no hold any more: report the contradiction instead.
+  const reopened = allHolds.filter((h) => /closed on purpose/.test(h.what) && Array.isArray(h.affects) && h.affects.some((n) => openPrNumbers.has(n)));
+  const holds = allHolds.filter((h) => !reopened.includes(h));
+
+  // Stale items and stale manifests.
+  const stale: Stale[] = [];
+  for (const it of items) {
+    if (it.state === "merged") continue;
+    const lim = it.kind === "pr" ? STALE_PR_HOURS : STALE_ISSUE_HOURS;
+    if (it.ageHours >= lim) stale.push({ item: `${it.kind}:#${it.number}`, reason: `no update for ${Math.round(it.ageHours)} h (limit ${lim} h for a ${it.kind})`, lane: it.lane, ageHours: it.ageHours, source: "inferred" });
+  }
+  for (const m of manifests) {
+    const lane = lanes.find((l) => l.id === m.lane || l.name.toLowerCase() === m.lane);
+    const age = hoursSince(m.mtime.toISOString());
+    if (lane) { lane.manifestUpdatedAt = m.mtime.toISOString(); lane.manifestAgeHours = age; lane.handoffs = pendingHandoffs(m); lane.now = headLine(m, "now"); }
+    if (age >= STALE_MANIFEST_HOURS) stale.push({ item: `manifest:${m.lane}`, reason: `manifest not rewritten for ${Math.round(age)} h`, lane: m.lane, ageHours: age, source: "inferred" });
+  }
+  for (const h of reopened) stale.push({ item: `manifest-hold:${h.ref}`, reason: `${h.by} manifest says ${h.what} (until ${h.until ?? "?"}); GitHub shows it open`, lane: h.by, ageHours: null, source: "parsed" });
+  // Drift: manifests list an item as open that GitHub no longer shows open.
+  const drift: number[] = [];
+  for (const [n, bl] of blocks) if (!byNumber.has(n) && !bl.some((b) => /\b(closed|merged|landed|reverted)\b/i.test(b.text))) drift.push(n);
+  const driftInfo = await Promise.all(drift.slice(0, 40).map(async (n) => {
+    try {
+      const j = await gh<{ state: string; title: string; pull_request?: { merged_at: string | null } }>(["api", `repos/${REPO}/issues/${n}`]);
+      return { n, state: j.pull_request?.merged_at ? "merged" : j.state, title: j.title };
+    } catch { return { n, state: "unknown", title: "" }; }
+  }));
+  for (const d of driftInfo) {
+    const owner = blocks.get(d.n)![0].lane;
+    stale.push({ item: `manifest-entry:#${d.n}`, reason: `${owner} manifest lists #${d.n} as open; GitHub says ${d.state}`, lane: owner, ageHours: null, source: "parsed" });
+  }
+  // Unlabelled items break the "exactly one lane label" rule.
+  for (const it of items.filter((i) => i.laneSource !== "label" && i.state !== "merged")) {
+    stale.push({ item: `${it.kind}:#${it.number}`, reason: `no lane:* label (charter: exactly one)${it.laneSource === "manifest" ? `; lane taken from the ${it.lane} manifest` : ""}`, lane: it.laneSource === "manifest" ? it.lane : null, ageHours: it.ageHours, source: "inferred" });
+  }
+
+  const promises = manifests.flatMap(parsePromises);
+
+  // Lane counts.
+  if (items.some((i) => i.lane === "unlabelled" && i.state !== "merged")) lanes.push({ id: "unlabelled", name: "Unlabelled", tab: null, agent: null, label: null, owns: "Items with no lane:* label", doesNotOwn: "", now: null, session: null, manifestUpdatedAt: null, manifestAgeHours: null, handoffs: [], counts: { prs: {}, issues: {}, prTotal: 0, issueTotal: 0 } });
+  for (const it of items) {
+    const l = lanes.find((x) => x.id === it.lane);
+    if (!l) continue;
+    const bucket = it.kind === "pr" ? l.counts.prs : l.counts.issues;
+    bucket[it.state] = (bucket[it.state] ?? 0) + 1;
+    if (it.state !== "merged") it.kind === "pr" ? l.counts.prTotal++ : l.counts.issueTotal++;
+  }
+
+  items.sort((a, b) => a.lane.localeCompare(b.lane) || (a.kind === b.kind ? b.number - a.number : a.kind === "pr" ? -1 : 1));
+
+  return {
+    generatedAt: now.toISOString(),
+    repo: REPO,
+    thresholds: { stalePrHours: STALE_PR_HOURS, staleIssueHours: STALE_ISSUE_HOURS, staleManifestHours: STALE_MANIFEST_HOURS },
+    lanes, items, dependencies: deps, holds,
+    operatorDecisions: decisions,
+    promises, stale,
+    release: parseRelease(manifests, allHolds, exempt, freezeActive, releases[0] ?? null),
+    notes: {
+      sources: "GitHub live (gh), CHARTERS.md, manifests/*.md, tern ls --json",
+      parsing: "Dependencies, holds, blockers, operator decisions and promises are parsed from manifest free text (source: parsed) or concluded by the collector (source: inferred). GitHub review decisions are mostly empty because lanes approve with PR comments, so approved/changes come from the manifests.",
+      states: "pr: draft|ready|approved|changes|blocked|merged (merged = last 24 h). issue: open|blocked.",
+    },
+  };
+}
+
+function pendingHandoffs(m: Manifest): string[] {
+  const s = m.secs.find((s) => /^pending handoffs/i.test(s.title));
+  if (!s) return [];
+  const bs = bullets(s.lines);
+  const out: string[] = [];
+  for (const b of bs) {
+    const t = clean(b.text);
+    if (/^none\b/i.test(t)) continue;
+    out.push(cap(t, 300));
+  }
+  return out;
+}

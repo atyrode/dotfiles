@@ -1,0 +1,329 @@
+"use strict";
+// The dashboard's script: state, small formatters, the drawer, refresh and theme, then the main screen.
+// Everything clickable carries data-open="kind:id" and opens the drawer on that view.
+let S = /*STATE*/null;
+let B = S.board;
+const $ = (s, r = document) => r.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+
+const PATHS = {
+  review: '<circle cx="12" cy="12" r="3"/><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/>',
+  blocked: '<circle cx="12" cy="12" r="9"/><path d="M5.7 5.7l12.6 12.6"/>',
+  landed: '<path d="M4.5 12.5l5 5L19.5 7"/>',
+  you: '<circle cx="12" cy="8" r="3.5"/><path d="M5 20c.6-3.6 3.4-5.5 7-5.5s6.4 1.9 7 5.5"/>',
+  refresh: '<path d="M20 12a8 8 0 1 1-2.4-5.7"/><path d="M20 4v5h-5"/>',
+  close: '<path d="M6 6l12 12M18 6L6 18"/>',
+  arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
+  out: '<path d="M14 5h5v5M19 5l-8 8"/><path d="M19 14v4a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h4"/>',
+  theme: '<path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5Z"/>',
+  wait: '<path d="M7 3h10M7 21h10M8 3c0 5 8 5 8 9s-8 4-8 9M16 3c0 5-8 5-8 9s8 4 8 9"/>',
+  free: '<path d="M4 12h9"/><path d="M10 8l4 4-4 4"/><path d="M17 5v14"/>',
+};
+const ic = (n) => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${PATHS[n]}</svg>`;
+
+const age = (h) => (h == null ? "" : h < 1 ? `${Math.max(1, Math.round(h * 60))} min` : h < 48 ? `${Math.round(h)} h` : `${Math.round(h / 24)} d`);
+const lane = (id) => B.lanes.find((l) => l.id === id);
+const item = (n) => S.items.find((i) => i.number === n);
+const label = (n) => B.labels[n]?.text ?? `#${n}`;
+const laneChip = (id) => `<span class="chip">${esc(lane(id)?.name ?? id.toUpperCase())}</span>`;
+const src = (s) => `<span class="src" title="${s === "parsed" ? "Read from a lane manifest" : "Worked out by the dashboard"}">${s}</span>`;
+const paris = (iso, opts) => new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Paris", ...opts }).format(new Date(iso));
+const day = (name) => (/^\d{4}-\d{2}-\d{2}$/.test(name) ? paris(name + "T12:00:00Z", { day: "numeric", month: "short" }) : name);
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+const STATE = { blocked: ["Blocked", "red"], changes: ["Fixing review", "amber"], ready: ["In review", "amber"], approved: ["Approved", "green"], draft: ["Draft", ""], open: ["Open", ""], merged: ["Landed", "green"] };
+const STATUS = {
+  asked: (a) => `You were asked${a.ageHours != null ? ` ${age(a.ageHours)} ago` : ""}`,
+  flagged: (a) => `Flagged for you in Suivi${a.ageHours != null ? ` ${age(a.ageHours)} ago` : ""}`,
+  replied: () => "You replied; the lane owes the follow-up",
+  "not-asked": () => "Not asked yet",
+  unspecified: () => "Not asked yet",
+  "not-due": () => "Not due yet",
+  delegated: () => "Handled by the release owner",
+};
+/** The asks the main screen shows: his first, then the agents' own backlog up to `n` rows in all. */
+function topAsks(n) {
+  const yours = B.asks.filter((a) => a.group === "yours");
+  const agents = B.asks.filter((a) => a.group === "agents");
+  const shown = yours.slice(0, n);
+  return { yours: shown, agents: agents.slice(0, Math.max(0, n - shown.length)), total: yours.length + agents.length };
+}
+
+// ---------------------------------------------------------------- top bar
+function barHTML() {
+  return `<span class="brand">${esc(S.repo.split("/")[1])} <span>orchestration</span></span><span class="grow"></span>
+    <span class="fresh" id="fresh"></span>
+    <button class="iconbtn" id="refresh" title="Refresh now" aria-label="Refresh now">${ic("refresh")}</button>
+    <button class="iconbtn" id="theme" title="Light or dark" aria-label="Light or dark">${ic("theme")}</button>`;
+}
+function freshness() {
+  const el = $("#fresh");
+  if (!el) return;
+  const min = Math.max(0, Math.round((Date.now() - +new Date(S.generatedAt)) / 6e4));
+  el.innerHTML = `<span class="when">${offline ? "Server not reachable" : paris(S.generatedAt, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })} · </span>${min < 1 ? "just now" : age(min / 60) + " ago"}`;
+  el.classList.toggle("old", offline || min > 15);
+}
+
+// ---------------------------------------------------------------- drawer rows
+function itemRow(n) {
+  const it = item(n);
+  if (!it) return "";
+  const [word, tone] = STATE[it.state];
+  const note = it.blocker ? `Blocked by: ${esc(it.blocker)}${it.blocker.startsWith("Merge conflict") ? "" : src("parsed")}`
+    : it.heldBy.length ? `Held by the landing freeze${src("inferred")}`
+    : it.next ? `Next: ${esc(it.next)}${src("parsed")}` : "";
+  return `<a class="row ${tone}" href="${esc(it.url)}" target="_blank" rel="noopener"><span class="dot"></span><span class="l one">${esc(label(n))}</span>
+    <span class="meta">${word}${it.ci === "red" ? " · CI red" : ""} · #${n} ${ic("out")}</span>${note ? `<span class="more">${note}</span>` : ""}</a>`;
+}
+function askRow(a) {
+  return `<button class="row ${a.group === "yours" ? "you" : ""}" data-open="ask:${esc(a.id)}"><span class="dot"></span><span class="l one">${esc(a.label)}</span>
+    <span class="meta">${a.unblocks > 1 ? `${ic("free")}${a.unblocks}` : ""} ${laneChip(a.lane)} ${a.ageHours != null ? age(a.ageHours) : ""}</span></button>`;
+}
+const section = (title, html, n) => (html ? `<section><div class="eyebrow">${esc(title)}${n != null ? ` · ${n}` : ""}</div>${html}</section>` : "");
+const rows = (nums) => nums.map(itemRow).join("");
+
+// ---------------------------------------------------------------- drawer views
+const VIEWS = {
+  lane(id) {
+    const l = lane(id), raw = S.lanes.find((x) => x.id === id);
+    const prs = S.items.filter((i) => i.lane === id && i.kind === "pr");
+    const of = (...st) => prs.filter((i) => st.includes(i.state)).map((i) => i.number);
+    const asks = B.asks.filter((a) => a.lane === id);
+    const owed = S.promises.filter((p) => p.lane === id && !p.done);
+    const issues = S.items.filter((i) => i.lane === id && i.kind === "issue").length;
+    return {
+      title: `<span class="light ${l.light}"></span>${esc(l.name)}`,
+      sub: `${esc(l.now)}${src(l.nowSource)}<br><span class="muted">${esc(l.why)}</span>`,
+      body: `<div class="actions">${l.paneId ? `<button class="btn primary" data-focus="${l.paneId}">${ic("arrow")}Go to Tern tab</button>` : ""}
+          ${raw.label ? `<a class="btn" target="_blank" rel="noopener" href="https://github.com/${S.repo}/pulls?q=${encodeURIComponent(`is:pr is:open label:${raw.label}`)}">Pull requests ${ic("out")}</a>
+          <a class="btn" target="_blank" rel="noopener" href="https://github.com/${S.repo}/issues?q=${encodeURIComponent(`is:issue is:open label:${raw.label}`)}">${issues} issues ${ic("out")}</a>` : ""}</div>`
+        + section("Needs you", asks.filter((a) => a.group === "yours").map(askRow).join(""))
+        + section("Not asked yet", asks.filter((a) => a.group === "agents").map(askRow).join(""))
+        + section("Waiting on", l.waitingOn.length ? `<div class="actions">${l.waitingOn.map((w) => `<span class="chip tone amber">${esc(w.label)} · ${w.count}</span>`).join("")}</div>` : "")
+        + section("Blocked", rows(of("blocked")), of("blocked").length)
+        + section("In review", rows(of("changes", "ready", "approved")), of("changes", "ready", "approved").length)
+        + section("Drafts", rows(of("draft")), of("draft").length)
+        + section("Landed today", rows(of("merged")), of("merged").length)
+        + section("Owed to you", owed.map((p) => `<p class="prose">${esc(p.text)}${src("parsed")}</p>`).join(""), owed.length)
+        + section("Handoffs", raw.handoffs.map((h) => `<p class="prose">${esc(h)}${src("parsed")}</p>`).join(""))
+        + section("Owns", `<p class="prose">${esc(raw.owns)}</p>`),
+    };
+  },
+  ask(id) {
+    const a = B.asks.find((x) => x.id === id), l = lane(a.lane);
+    return {
+      title: esc(a.label),
+      sub: `${laneChip(a.lane)} ${esc(STATUS[a.status](a))}`,
+      body: `<div class="actions">${a.refs.map((r) => `<a class="btn" target="_blank" rel="noopener" href="${esc(r.url)}">${esc(r.text)} ${ic("out")}</a>`).join("")}
+          <button class="btn" data-open="lane:${esc(a.lane)}">${esc(l?.name ?? a.lane)} lane</button>
+          ${l?.paneId ? `<button class="btn primary" data-focus="${l.paneId}">${ic("arrow")}Answer in Tern</button>` : ""}</div>`
+        + section("The question", `<p class="prose">${esc(a.question)}${src("parsed")}</p>`)
+        + `<dl class="kv"><dt>Short title</dt><dd>${src(a.labelSource)}</dd>${a.since ? `<dt>Since</dt><dd>${paris(a.since, { weekday: "short", hour: "2-digit", minute: "2-digit" })} Paris</dd>` : ""}
+          <dt>Frees</dt><dd>${a.unblocks} open item${a.unblocks === 1 ? "" : "s"}${src("inferred")}</dd></dl>`,
+    };
+  },
+  asks() {
+    const of = (g) => B.asks.filter((a) => a.group === g);
+    return {
+      title: "Needs you",
+      sub: `${of("yours").length} waiting on you · ${of("agents").length} the agents have not asked yet`,
+      body: section("You were asked", of("yours").map(askRow).join(""), of("yours").length)
+        + section("Agents have not asked yet", of("agents").map(askRow).join(""), of("agents").length)
+        + section("Not due, or handled elsewhere", of("later").map(askRow).join(""), of("later").length),
+    };
+  },
+  stuck(id) {
+    const causes = id ? B.stuck.filter((c) => c.id === id) : B.stuck;
+    return {
+      title: id ? esc(causes[0].label) : "Stuck",
+      sub: `${causes.reduce((n, c) => n + c.items.length, 0)} pull requests cannot move on their own`,
+      body: causes.map((c) => section(c.label, rows(c.items), c.items.length)).join(""),
+    };
+  },
+  shipped() {
+    const merged = S.items.filter((i) => i.state === "merged").sort((a, b) => a.ageHours - b.ageHours);
+    const feats = new Set(B.shipped.highlights);
+    return {
+      title: "Landed today",
+      sub: B.shipped.kinds.map((k) => `${k.count} ${k.label.toLowerCase()}`).join(" · "),
+      body: section("Features", rows([...feats]), feats.size) + section("Everything else", rows(merged.filter((i) => !feats.has(i.number)).map((i) => i.number)), merged.length - feats.size),
+    };
+  },
+  release() {
+    const r = B.release, f = S.release;
+    const waits = f.exempt.filter((n) => item(n) && item(n).state !== "merged");
+    return {
+      title: `<span class="light ${r.light}"></span>Release: ${esc(r.state)}`,
+      sub: r.blocker ? `Blocked by ${esc(r.blocker.label)}` : "No blocker known",
+      body: `<dl class="kv"><dt>State</dt><dd>${esc(cap(r.state))}${src(r.stateSource)}</dd>
+          <dt>Pin</dt><dd>${r.pin ? `<span class="mono">${esc(r.pin)}</span>${r.pinNote ? ` ${esc(r.pinNote)}` : ""}${src(r.pinSource)}` : "none"}</dd>
+          <dt>ETA</dt><dd>${r.eta ? `${esc(r.eta)}${src("parsed")}` : `<span class="muted">not given</span>`}</dd>
+          <dt>Blocker</dt><dd>${r.blocker ? `${esc(r.blocker.detail ?? r.blocker.label)}${src(r.blocker.source)}` : `<span class="muted">none known</span>`}</dd>
+          ${f.freezeUntil ? `<dt>Freeze until</dt><dd>${esc(f.freezeUntil)}${src("parsed")}</dd>` : ""}
+          ${r.lastShipped ? `<dt>Last shipped</dt><dd><a href="${esc(r.lastShipped.url)}" target="_blank" rel="noopener">${esc(day(r.lastShipped.name))}, ${age(r.lastShipped.ageHours)} ago ${ic("out")}</a></dd>` : ""}</dl>`
+        + (r.blocker?.number ? section("The blocker", itemRow(r.blocker.number)) : "")
+        + section("The next pin waits for", rows(waits), waits.length)
+        + section("Held by the freeze", rows(B.stuck.find((c) => c.id === "freeze")?.items ?? []), r.held),
+    };
+  },
+  item(n) {
+    const it = item(+n);
+    return { title: esc(label(+n)), sub: `${laneChip(it.lane)} ${esc(it.title)}`, body: itemRow(+n) };
+  },
+  housekeeping() {
+    return {
+      title: "Housekeeping",
+      sub: "Stale items and records that disagree with GitHub",
+      body: S.stale.map((x) => `<p class="prose">${x.lane ? laneChip(x.lane) + " " : ""}${esc(x.reason)}${src(x.source)}</p>`).join(""),
+    };
+  },
+};
+
+let current = null;
+function openDrawer(target) {
+  const i = target.indexOf(":");
+  const v = VIEWS[i < 0 ? target : target.slice(0, i)](i < 0 ? "" : target.slice(i + 1));
+  $("#drawer").innerHTML = `<header><div class="t"><h2>${v.title}</h2><div class="sub">${v.sub}</div></div><button class="iconbtn" data-close aria-label="Close">${ic("close")}</button></header><div class="body">${v.body}</div>`;
+  document.body.classList.add("open");
+  if (current !== target) $("#drawer [data-close]").focus({ preventScroll: true });
+  current = target;
+}
+function closeDrawer() { document.body.classList.remove("open"); current = null; }
+
+// ---------------------------------------------------------------- refresh, theme, wiring
+const served = location.protocol.startsWith("http");
+let offline = false;
+async function refresh(force) {
+  $("#refresh")?.classList.add("busy");
+  try {
+    const r = await fetch(force ? "/refresh" : "/state.json", { method: force ? "POST" : "GET" });
+    offline = !r.ok;
+    if (r.ok) { S = await r.json(); B = S.board; }
+  } catch { offline = true; }
+  paint();
+}
+function paint() {
+  renderMain();
+  freshness();
+  if (current) openDrawer(current);
+}
+function setTheme(t) {
+  if (t) document.documentElement.dataset.theme = t;
+}
+document.addEventListener("click", (e) => {
+  const t = e.target.closest("[data-open],[data-close],[data-focus],#refresh,#theme,.scrim");
+  if (!t) return;
+  if (t.dataset.open) openDrawer(t.dataset.open);
+  else if (t.dataset.focus) fetch("/focus", { method: "POST", body: t.dataset.focus });
+  else if (t.id === "refresh") refresh(true);
+  else if (t.id === "theme") {
+    const dark = (document.documentElement.dataset.theme ?? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")) === "dark";
+    setTheme(dark ? "light" : "dark");
+    localStorage.setItem("theme", dark ? "light" : "dark");
+  } else closeDrawer();
+});
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawer(); });
+/** Runs once, after everything below is defined. */
+function boot() {
+  setTheme(new URLSearchParams(location.search).get("theme") ?? localStorage.getItem("theme"));
+  document.body.insertAdjacentHTML("beforeend", `<div class="scrim"></div><aside class="drawer" id="drawer" aria-label="Details"></aside>`);
+  paint();
+  setInterval(freshness, 30e3);
+  if (served) setInterval(() => refresh(false), 60e3);
+  else $("#refresh")?.remove();
+}
+
+// ---------------------------------------------------------------- main screen
+const TONE = { freeze: "amber", ci: "amber", conflict: "red", other: "red", queue: "grey" };
+const pill = (icon, n, tone, title) => `<span class="pill ${n ? tone : "zero"}" title="${title}">${ic(icon)}${n}</span>`;
+const pills = (l) => pill("review", l.pills.review, "", "In review") + pill("blocked", l.pills.blocked, "red", "Blocked") + pill("landed", l.pills.landed, "green", "Landed today");
+
+function askHTML(a) {
+  return `<button class="ask ${a.group === "yours" ? "" : "agent"}" data-open="ask:${esc(a.id)}"><span class="bar"></span><span class="l one">${esc(a.label)}</span>
+    <span class="m">${laneChip(a.lane)}${a.ageHours != null ? `<span>${age(a.ageHours)}</span>` : ""}${a.unblocks > 1 ? `<span class="free" title="Frees ${a.unblocks} items">${ic("free")}${a.unblocks}</span>` : ""}</span></button>`;
+}
+
+/**
+ * Lanes on an ellipse around the lane most others wait on; arrows point at the lane waited on.
+ * When the card that still clears its ring neighbour would be too narrow to read, the lanes show as rows instead.
+ */
+function drawMap() {
+  const main = $(".main"), box = $("#map");
+  if (!box) return;
+  main.classList.remove("as-rows");
+  const W = box.clientWidth, H = box.clientHeight, cx = W / 2, cy = H / 2 + 6;
+  const into = (id) => B.edges.filter((e) => e.to === id).reduce((n, e) => n + e.count, 0);
+  const hub = B.lanes.reduce((a, b) => (into(b.id) > into(a.id) ? b : a), lane("release") ?? B.lanes[0]);
+  const ring = B.lanes.filter((l) => l !== hub);
+  const step = (2 * Math.PI) / ring.length, ry = H / 2 - 84;
+  const nodeW = ring.length < 2 || ry * (1 - Math.cos(step)) >= 102 ? 208 : Math.min(208, Math.floor(((W / 2 - 18) * Math.sin(step) - 10) / (1 + Math.sin(step) / 2)));
+  if (nodeW < 168) { main.classList.add("as-rows"); return; }
+  const size = (l) => (l === hub ? [236, 108] : [nodeW, 92]);
+  const pos = new Map([[hub.id, [cx, cy]]]);
+  ring.forEach((l, i) => {
+    const a = -Math.PI / 2 + i * step;
+    pos.set(l.id, [cx + (W / 2 - nodeW / 2 - 18) * Math.cos(a), cy + ry * Math.sin(a)]);
+  });
+  // Where the line from `from` meets the edge of the card at `to`.
+  const edgeOf = (from, to, [w, h], gap) => {
+    const dx = to[0] - from[0], dy = to[1] - from[1];
+    const k = Math.min((w / 2 + gap) / Math.abs(dx || 1e-6), (h / 2 + gap) / Math.abs(dy || 1e-6));
+    return [to[0] - dx * k, to[1] - dy * k];
+  };
+  const byId = new Map(B.lanes.map((l) => [l.id, l]));
+  // Lines run under the cards; the counts sit in a second layer above them, so a short edge keeps its number.
+  let lines = "", counts = "";
+  for (const e of B.edges) {
+    if (!pos.has(e.from) || !pos.has(e.to)) continue;
+    const a = edgeOf(pos.get(e.to), pos.get(e.from), size(byId.get(e.from)), 2), b = edgeOf(pos.get(e.from), pos.get(e.to), size(byId.get(e.to)), 9);
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, ux = (b[0] - a[0]) / len, uy = (b[1] - a[1]) / len;
+    const tip = [[b[0] + 4 * ux, b[1] + 4 * uy], [b[0] - 6 * ux - 4.5 * uy, b[1] - 6 * uy + 4.5 * ux], [b[0] - 6 * ux + 4.5 * uy, b[1] - 6 * uy - 4.5 * ux]];
+    lines += `<path class="edge" d="M${a}L${b}" stroke-width="${1.5 + Math.min(e.count, 10) * 0.35}"/><polygon class="tip" points="${tip.join(" ")}"/>`;
+    counts += `<circle class="n" cx="${(a[0] + b[0]) / 2}" cy="${(a[1] + b[1]) / 2}" r="10"/><text x="${(a[0] + b[0]) / 2}" y="${(a[1] + b[1]) / 2}">${e.count}</text>`;
+  }
+  const r = B.release;
+  box.innerHTML = `<svg aria-hidden="true">${lines}</svg><span class="eyebrow title">Lanes</span>
+    ${B.lanes.map((l) => `<button class="node ${l.light} ${l === hub ? "hub" : ""}" style="left:${pos.get(l.id)[0]}px;top:${pos.get(l.id)[1]}px;width:${size(l)[0]}px;height:${size(l)[1]}px" data-open="lane:${esc(l.id)}">
+      <span class="top"><span class="light"></span><span class="name">${esc(l.name)}</span>${l.needsYou ? `<span class="count you" title="Needs you">${l.needsYou}</span>` : l.id === "release" ? `<span class="chip tone ${r.light}">${esc(cap(r.state))}</span>` : ""}</span>
+      <span class="now">${esc(l.now)}</span><span class="pills">${pills(l)}</span></button>`).join("")}
+    <svg class="over" aria-hidden="true">${counts}</svg>
+    <span class="legend"><span>${ic("arrow")} waits on, with how many</span><span class="pill">${ic("review")} in review</span><span class="pill red">${ic("blocked")} blocked</span><span class="pill green">${ic("landed")} landed today</span></span>`;
+}
+
+function renderMain() {
+  const r = B.release, top = topAsks(5);
+  const at = ["frozen", "qualifying", "waiting on go", "shipped"].indexOf(r.state);
+  const feats = B.shipped.kinds.find((k) => k.id === "feat")?.count ?? 0;
+  $("#app").innerHTML = `
+  <div class="bar">${barHTML()}</div>
+  <div class="tiles">
+    <button class="card tile ${B.counts.needsYou ? "you" : "quiet"}" data-open="asks"><span class="eyebrow">Needs you</span><span class="big">${B.counts.needsYou}</span>
+      <span class="sub">${B.counts.notAsked} more not asked yet</span></button>
+    <button class="card tile ${r.light}" data-open="release"><span class="eyebrow">Release</span><span class="big">${esc(cap(r.state))}</span>
+      <span class="sub">${r.blocker ? `Blocked by ${esc(r.blocker.label.charAt(0).toLowerCase() + r.blocker.label.slice(1))}` : "No blocker known"}</span>
+      <span class="viz">${[0, 1, 2, 3].map((i) => `<i style="flex:1" class="${i === at ? "" : i < at ? "dim" : "off"}"></i>`).join("")}</span>
+      <span class="sub muted">${r.pin ? `pin <span class="mono">${esc(r.pin)}</span>${r.pinNote ? " failed" : ""} · ` : ""}${r.eta ? `ETA ${esc(r.eta)}` : "no ETA"}</span></button>
+    <button class="card tile ${B.counts.stuck ? "amber" : "quiet"}" data-open="stuck"><span class="eyebrow">Stuck</span><span class="big">${B.counts.stuck}</span>
+      <span class="sub">${B.stuck.slice(0, 2).map((c) => `${c.items.length} ${esc(c.short === "freeze" ? "frozen" : c.on ? "on " + c.short : c.short)}`).join(" · ") || "Nothing is stuck"}</span>
+      <span class="viz">${B.stuck.map((c) => `<i style="flex:${c.items.length}" class="${TONE[c.id] ?? "amber"}" title="${c.items.length} ${esc(c.label)}"></i>`).join("")}</span></button>
+    <button class="card tile green" data-open="shipped"><span class="eyebrow">Landed today</span><span class="big">${B.shipped.total}</span>
+      <span class="sub">${feats} features${r.lastShipped ? ` · last release ${esc(day(r.lastShipped.name))}` : ""}</span>
+      <span class="viz">${B.shipped.kinds.map((k, i) => `<i style="flex:${k.count}" class="${i ? "dim" : ""}" title="${k.count} ${esc(k.label)}"></i>`).join("")}</span></button>
+  </div>
+  <div class="main">
+    <div class="card map" id="map"></div>
+    <div class="rows">${B.lanes.map((l) => `<button class="card lrow ${l.light}" data-open="lane:${esc(l.id)}"><span class="light"></span><span class="name">${esc(l.name)}</span>
+      <span class="on">${l.waitingOn.slice(0, 1).map((w) => `<span class="chip">${w.lane ? ic("wait") : ""}${esc(w.label)} ${w.count}</span>`).join("")}${l.needsYou ? `<span class="count you">${l.needsYou}</span>` : ""}</span>
+      <span class="now one">${esc(l.now)}</span></button>`).join("")}</div>
+    <section class="card needs">
+      <div class="head"><h1>Needs you</h1><span class="count ${B.counts.needsYou ? "you" : "quiet"}">${B.counts.needsYou}</span></div>
+      ${top.yours.map(askHTML).join("") || `<p class="calm">Nothing is waiting on you.</p>`}
+      ${top.agents.length ? `<div class="split eyebrow">Agents have not asked yet · ${B.counts.notAsked}</div>` : ""}
+      ${top.agents.map(askHTML).join("")}
+      <button class="all" data-open="asks">See all ${top.total} ${ic("arrow")}</button>
+    </section>
+  </div>
+  ${B.housekeeping ? `<button class="house" data-open="housekeeping">Housekeeping · ${B.housekeeping} records to tidy</button>` : ""}`;
+  drawMap();
+}
+addEventListener("resize", drawMap);
+boot();

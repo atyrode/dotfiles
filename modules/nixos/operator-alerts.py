@@ -16,8 +16,12 @@ failed state without running the unit. An alert that stays open is repeated
 daily, and sent again early when its failure detail changes and the new detail
 holds for as many consecutive runs as a new alert needs. The signing key is
 a file read from the systemd credential directory, never from argv.
-State only moves to "alerting" or "recovered" once the ingest accepted the
-message, so an admin outage or the rate limit defers a message instead of losing it.
+Every check keeps its observations (the run of failures, its first time, the repeats of a detail) apart from
+what it owes the admin: the open `card` as the admin will show it once everything planned has arrived, and a
+`queue` of messages, each planned whole when its transition is seen (opening, change, recovery, cancellation) with
+the time observed and the episode it belongs to. The head of every queue goes out each run, in order, whether or
+not the check was seen this run, and leaves the queue only when the ingest accepted it, so an admin outage, an
+unregistered key or the rate limit defers messages instead of losing or reordering them.
 
 Usage: operator-alerts CONFIG.json
 """
@@ -669,11 +673,23 @@ def standalone_message(host, title, line, severity, tag):
     }
 
 
+def migrate(entry, now):
+    """Entries from before transitions were queued: `alerting` was the delivered state, now the open `card`."""
+    if "alerting" not in entry:
+        return
+    alerting, notified, shown = entry.pop("alerting"), entry.pop("notified", 0), entry.pop("shown", None)
+    entry.setdefault("since", notified if alerting else now)
+    if alerting:
+        entry["card"] = {"since": entry["since"], "shown": entry.get("detail", "") if shown is None else shown, "notified": notified}
+
+
 def advance(state, results, owned, now, cfg, recovered=unit_recovered):
-    """Update counters in place; return [(block, entry, alerting, message)]: the plain block and the ingest message.
+    """Update the state in place; return [(block, entry, queued, message)]: the plain block and the ingest message.
+
+    The changes are the head of every check's queue; `run` removes one when it is accepted.
 
     A recorded key under an `owned` prefix that the run no longer reports has
-    passed, except an alerting unit: a reload, re-exec or reset-failed clears
+    passed, except a unit with an open card: a reload, re-exec or reset-failed clears
     its failed state without running it, so it stays failing, with its last
     detail, until `recovered(key, observed, deadline)` finds a run after the
     failed list last showed it. All of a scan's probes share one `deadline`;
@@ -685,37 +701,33 @@ def advance(state, results, owned, now, cfg, recovered=unit_recovered):
     account is confirmed removed, which ends it. Any other recorded key the run
     did not report (its probe could not run) is left as it was. `since` is the
     first failure of the current run of failures; entries from before it was
-    kept fall back to when they alerted. `observed` is when the failed list
+    kept fall back to when they alerted (`alerting` and `notified` of those entries
+    become the `card`). `observed` is when the failed list
     last showed the failure, in microseconds; an alert from before it was kept
     takes this scan's start, whether or not the unit is listed, so only a run
     after the upgrade can close it. `probed` is when its recovery was last
     looked for.
-    `shown` is the detail last delivered for an open alert and `repeats` the
+    The card's `shown` is the detail last planned for an open alert and `repeats` the
     consecutive runs with the current detail: an open alert whose detail
-    differs from `shown` for `failuresBeforeAlert` runs is sent again.
+    differs from `shown` for `failuresBeforeAlert` runs is planned again. A reminder
+    waiting behind the head of a queue is replaced by a newer one.
     """
     checks = state.setdefault("checks", {})
+    for entry in checks.values():
+        migrate(entry, now)
     changes = []
     deadline = time.monotonic() + RECOVERY_SECONDS
     scan_start = int(now * 1_000_000)
 
     def is_open_unit(key):
-        # Open, or about to be: an opening still waiting for delivery needs the same proof of a start as a delivered one.
-        entry = checks.get(key)
-        return key.startswith("unit:") and entry is not None and (entry["alerting"] or entry.get("pending", {}).get("alerting", False))
-
-    def emit(entry, alerting, shown, body, message):
-        """Record a transition as the entry's pending one, and plan it.
-
-        The message is stored whole and sent unchanged until the ingest accepts it: a retry after a lost
-        acknowledgement is the same payload (the same dedupe key), and what is committed is what was sent, not what a
-        later scan saw.
-        """
-        entry["pending"] = {"alerting": alerting, "shown": shown, "body": body, "message": message}
-        changes.append((body, entry, alerting, message))
+        # A card planned and not yet delivered is as open as a delivered one: it needs the same proof of a start.
+        return key.startswith("unit:") and key in checks and "card" in checks[key]
 
     def listed(key):
         return any(key.startswith(prefix) for prefix in owned)
+
+    def enqueue(entry, phase, body, message, previous=None):
+        entry.setdefault("queue", []).append({"phase": phase, "body": body, "message": message, "previous": previous})
 
     for key in checks:
         if is_open_unit(key):
@@ -744,41 +756,31 @@ def advance(state, results, owned, now, cfg, recovered=unit_recovered):
         elif key in removed:
             detail = None
         elif is_open_unit(key) and listed(key):
-            detail = None if proven.get(key) else entry.get("detail", "failed")
+            detail = None if proven.get(key) else entry["detail"] if "detail" in entry else "failed"
         elif listed(key) and not is_open_unit(key):
             detail = None
         else:
             continue
-        entry = checks.setdefault(key, {"fails": 0, "alerting": False, "notified": 0})
-        if "since" not in entry:
-            entry["since"] = entry["notified"] if entry["alerting"] else now
-        if detail is WSL_RECEIPT_CANCELLED:
-            if "pending" in entry:
-                changes.append((entry["pending"]["body"], entry, entry["pending"]["alerting"], entry["pending"]["message"]))
-            elif entry["alerting"]:
-                message = (
-                    f"**{cfg['host']}** · The WSL CI receipt-blocked start or restore "
-                    "was cancelled, not verified; a stop may still be in progress."
-                )
-                changes.append((message, entry, False, standalone_message(
-                    cfg["host"], "WSL CI receipt-blocked start or restore cancelled",
-                    "The WSL CI receipt-blocked start or restore was cancelled, not verified; a stop may still be in progress.",
-                    "info", f"wsl-receipt-cancelled:{int(entry['since'])}")))
-            entry["fails"] = 0
-            continue
-        if detail is None:
-            # An observed pass ends the run of failures, whatever became of the messages about it.
-            entry["fails"] = 0
-            entry["repeats"] = 0
-            if "pending" in entry:
-                changes.append((entry["pending"]["body"], entry, entry["pending"]["alerting"], entry["pending"]["message"]))
-            elif entry["alerting"] and key == WSL_PENDING_KEY:
-                # One message per outage: its end is not announced.
-                entry["alerting"] = False
-            elif entry["alerting"]:
-                shown = entry.get("detail", "")
-                body = block(cfg["host"], key, shown, now - entry["since"], recovered=True)
-                emit(entry, False, None, body, ingest_message(cfg["host"], key, shown, entry["since"], now, "resolved", text=body))
+        entry = checks.setdefault(key, {"fails": 0})
+        card = entry.get("card")
+        if detail is WSL_RECEIPT_CANCELLED or detail is None:
+            # The run of failures ends, whatever became of the messages about it; what it owes is queued whole, with
+            # the time observed and the identity of the card it closes, behind whatever is still undelivered.
+            entry.pop("card", None)
+            for field in ("fails", "repeats"):
+                entry[field] = 0
+            for field in ("detail", "since", "observed", "probed"):
+                entry.pop(field, None)
+            if card is None:
+                continue
+            if detail is WSL_RECEIPT_CANCELLED:
+                text = "The WSL CI receipt-blocked start or restore was cancelled, not verified; a stop may still be in progress."
+                enqueue(entry, "cancelled", f"**{cfg['host']}** \u00b7 {text}", standalone_message(
+                    cfg["host"], "WSL CI receipt-blocked start or restore cancelled", text,
+                    "info", f"wsl-receipt-cancelled:{int(card['since'])}"))
+            elif key != WSL_PENDING_KEY:  # One message per outage: its end is not announced.
+                body = block(cfg["host"], key, card["shown"], now - card["since"], recovered=True)
+                enqueue(entry, "resolved", body, ingest_message(cfg["host"], key, card["shown"], card["since"], now, "resolved", text=body))
             continue
         if entry["fails"] == 0:
             entry["since"] = now
@@ -786,29 +788,36 @@ def advance(state, results, owned, now, cfg, recovered=unit_recovered):
         entry["fails"] += 1
         if reported and key.startswith("unit:"):
             entry["observed"] = getattr(detail, "observed", scan_start)
-        if entry["alerting"]:
-            # Open alerts from before `shown` was kept delivered their stored detail.
-            entry.setdefault("shown", entry.get("detail", detail))
         entry["repeats"] = entry.get("repeats", 0) + 1 if detail == entry.get("detail") else 1
         entry["detail"] = detail
-        if "pending" in entry:
-            # A transition not yet accepted goes first, unchanged; what this scan saw is judged after it.
-            changes.append((entry["pending"]["body"], entry, entry["pending"]["alerting"], entry["pending"]["message"]))
-            continue
-        elapsed = now - entry["since"]
         # The autoscaler has already waited five minutes before it reports a PC wait.
         threshold = 1 if key == WSL_PENDING_KEY else cfg["failuresBeforeAlert"]
-        if entry["fails"] >= threshold and not entry["alerting"]:
-            body = block(cfg["host"], key, detail, elapsed)
-            emit(entry, True, detail, body, ingest_message(cfg["host"], key, detail, entry["since"], now, "opened", text=body))
-        elif not entry["alerting"] or key in (WSL_RECEIPT_KEY, WSL_PENDING_KEY):
+        if card is None:
+            if entry["fails"] >= threshold:
+                body = block(cfg["host"], key, detail, now - entry["since"])
+                entry["card"] = {"since": entry["since"], "shown": detail, "notified": now}
+                enqueue(entry, "opened", body, ingest_message(cfg["host"], key, detail, entry["since"], now, "opened", text=body))
             continue
-        elif detail != entry["shown"] and entry["repeats"] >= cfg["failuresBeforeAlert"]:
-            body = block(cfg["host"], key, detail, elapsed, reminder=True, previous=entry["shown"])
-            emit(entry, True, detail, body, ingest_message(cfg["host"], key, detail, entry["since"], now, "ongoing", entry["shown"], text=body, marker=entry["notified"]))
-        elif now - entry["notified"] >= cfg["reminderSeconds"]:
-            body = block(cfg["host"], key, detail, elapsed, reminder=True)
-            emit(entry, True, detail, body, ingest_message(cfg["host"], key, detail, entry["since"], now, "ongoing", text=body, marker=entry["notified"]))
+        if key in (WSL_RECEIPT_KEY, WSL_PENDING_KEY):
+            continue
+        changed = detail != card["shown"] and entry["repeats"] >= cfg["failuresBeforeAlert"]
+        if not changed and now - card["notified"] < cfg["reminderSeconds"]:
+            continue
+        queue = entry.get("queue", [])
+        # A newer reminder replaces one still waiting behind the head (the head may already be at the admin): a long
+        # outage of the admin does not pile up one per change.
+        superseded = queue.pop() if len(queue) > 1 and queue[-1]["phase"] == "ongoing" else None
+        previous = superseded["previous"] if superseded else card["shown"] if changed else None
+        elapsed = now - card["since"]
+        body = block(cfg["host"], key, detail, elapsed, reminder=True, previous=previous)
+        message = ingest_message(cfg["host"], key, detail, card["since"], now, "ongoing", previous, text=body, marker=now)
+        enqueue(entry, "ongoing", body, message, previous)
+        card["shown"], card["notified"] = detail, now
+    # Everything planned goes out in order, one message per check a run, whether or not this scan saw the check.
+    for key in sorted(checks):
+        if checks[key].get("queue"):
+            head = checks[key]["queue"][0]
+            changes.append((head["body"], checks[key], True, head["message"]))
     return changes
 
 
@@ -949,21 +958,15 @@ def run(cfg, state, sender, collector=collect, now=None, recovered=unit_recovere
                 status = 1
             else:
                 sent.append(now)
-                for _, entry, alerting, _ in taken:
-                    if alerting is None:
+                for _, entry, queued, _ in taken:
+                    if queued is None:
                         state["wslWeekly"] = entry["weekly"]
                         continue
-                    # What was accepted is the pending message itself, whatever the scans since have seen.
-                    pending = entry.pop("pending", None)
-                    entry["alerting"] = alerting
-                    entry["notified"] = now
-                    if alerting:
-                        entry["shown"] = pending["shown"] if pending else entry["detail"]
-                    else:
-                        # A failure seen since the closure was planned is a new run of failures, which keeps its state.
-                        for field in ("shown", "probed") if entry["fails"] else ("detail", "since", "observed", "probed", "shown", "repeats"):
-                            entry.pop(field, None)
-    for key in [k for k, e in state.get("checks", {}).items() if not e["alerting"] and e["fails"] == 0 and "pending" not in e]:
+                    # Accepted: the head of its queue, which is what was sent.
+                    del entry["queue"][0]
+                    if not entry["queue"]:
+                        del entry["queue"]
+    for key in [k for k, e in state.get("checks", {}).items() if "card" not in e and e["fails"] == 0 and not e.get("queue")]:
         del state["checks"][key]
     return status
 

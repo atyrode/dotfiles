@@ -320,6 +320,15 @@ pkgs.testers.runNixOSTest {
         # A timer starts the warm unit in production; the rehearsal runs it
         # (through `ci-burst warm`) where a scenario needs it.
         systemd.timers.myparcelle-ci-wsl-warm.wantedBy = lib.mkForce [ ];
+        # NixOS-WSL's interop registration, which the controller re-registers if it goes missing. Test-only and
+        # harmless: the rehearsal's Windows programs are scripts, which the MZ magic never matches.
+        boot.binfmt.registrations.WSLInterop = {
+          magicOrExtension = "MZ";
+          interpreter = "${pkgs.coreutils}/bin/false";
+          fixBinary = true;
+          wrapInterpreterInShell = false;
+          preserveArgvZero = true;
+        };
 
         systemd.tmpfiles.rules = [
           "d /run/secrets/vars/myparcelle-ci-pc-registrar 0755 root root -"

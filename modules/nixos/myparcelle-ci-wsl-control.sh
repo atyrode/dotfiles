@@ -756,19 +756,28 @@ check_host() {
 }
 
 # Every Windows probe runs a Windows program through the `WSLInterop` binfmt_misc entry, which NixOS-WSL registers
-# at boot from this generation (wsl.interop.register, applied by systemd-binfmt). Another distro of the same VM can
+# at boot from this generation (wsl.interop.register, written by systemd-binfmt). Another distro of the same VM can
 # remove it (15 December, 16:15Z: booting the old Ubuntu distro did); the probes then return nothing, which is not a
-# capacity problem. The entry is restored once from this generation's own declaration, as boot does; if it is still
-# missing, the probes fail with this reason, and the pool still fails closed.
+# capacity problem. The entry is restored once by registering this generation's own `WSLInterop` line (from its
+# binfmt.d file) and nothing else: restarting systemd-binfmt would first unregister every handler, other distros'
+# included. If it is still missing, no probe runs, the probes fail with this reason, and the pool still fails closed.
 interop_binfmt=/proc/sys/fs/binfmt_misc/WSLInterop
-interop_reason='Windows interop unavailable (WSLInterop binfmt missing); run sudo systemctl restart systemd-binfmt.service'
+interop_reason='Windows interop unavailable (WSLInterop binfmt missing, and re-registering it failed); restart the WSL distribution'
 interop_ready() {
   [[ $(head -n 1 "$interop_binfmt" 2>/dev/null) == enabled ]]
 }
+# The kernel's one interface for it: a registration line written to binfmt_misc's `register` file.
+register_binfmt() {
+  printf '%s\n' "$1" >"${interop_binfmt%/*}/register"
+}
 restore_interop() {
+  local line
   interop_ready && return 0
   printf 'ci-burst: %s\n' 'Windows interop unavailable (WSLInterop binfmt missing); re-registering it from this generation' >&2
-  systemctl restart systemd-binfmt.service >/dev/null 2>&1 || :
+  line=$(grep -m 1 '^:WSLInterop:' "$WSL_CI_BINFMT_CONF") || return 1
+  # A disabled entry is replaced, not left in the way of the registration.
+  if [[ -e $interop_binfmt ]]; then printf '%s' -1 >"$interop_binfmt" || return 1; fi
+  register_binfmt "$line" || return 1
   interop_ready
 }
 
@@ -840,8 +849,9 @@ guard_disk() (
   seq=$(cut_seq)
   # WSL interop can take seconds. Never hold control or hold admission while
   # measuring. Compare the raw free space with the *current* slot count.
-  restore_interop || interop=0
-  free=$(windows_disk) || free=''
+  # Without interop no probe runs (another binfmt handler could answer for it): capacity is unavailable.
+  free=''
+  if restore_interop; then free=$(windows_disk) || free=''; else interop=0; fi
 
   control_lock
   hold_lock

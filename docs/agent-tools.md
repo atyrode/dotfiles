@@ -655,10 +655,11 @@ Declared keys are set to the repository values, whether missing or locally
 changed. Mappings are overlaid by key; lists are replaced as a whole.
 Undeclared keys are not removed, including keys dropped from a prior declaration.
 
-The primary agent uses Opus; workers use Sonnet 5.5 at High effort, falling
-back to Codex Terra. Review and planning use Astra at xhigh and recover through
-Opus at High, then Sol. Each role can fall back to the other provider,
-including widget, memory and vision. The configured role values and fallback
+The primary agent uses Opus, falling back to Astra at xhigh, then Sol and Terra
+at medium; workers use Sonnet 5.5 at High effort, falling back to Codex Terra.
+Review and planning use Astra at xhigh and recover through Opus at High, then
+Sol. Each role can fall back to the other provider, including widget, memory and
+vision. The configured role values and fallback
 targets name subscription models only, never Fable or an API-credit provider;
 this is configuration, not a runtime exclusion (see
 [Deliberate Fable use](#deliberate-fable-use)). Model-specific chains take

@@ -185,12 +185,13 @@ pkgs.runCommand "check-omp-native-routing"
     ' >/dev/null || { echo 'seed modelRoles: plan and slow must be Astra xhigh, task Sonnet 5.5 High, default unchanged, and no configured role may name Fable or an API-credit provider' >&2; exit 1; }
     seed_get retry.fallbackChains | jq -e '
       .value as $chains
-      | $chains.task == ["openai-codex/gpt-6.1-terra:medium"]
+      | $chains.default == ["openai-codex/gpt-6.3-astra:xhigh", "openai-codex/gpt-6.2-sol:medium", "openai-codex/gpt-6.1-terra:medium"]
+        and $chains.task == ["openai-codex/gpt-6.1-terra:medium"]
         and $chains.plan == ["anthropic/claude-opus-5-5:high", "openai-codex/gpt-6.2-sol:xhigh"]
         and $chains.plan == $chains.slow
         and ([$chains[][]] | all(test("fable|anthropic-api") | not))
         and ($chains["anthropic-api/claude-fable-5-2"] | length > 0)
-    ' >/dev/null || { echo 'seed fallbacks: task Terra only; plan Opus High then Sol like slow; no configured chain entry may name Fable or an API-credit provider; a hand-selected Fable keeps its subscription recovery chain' >&2; exit 1; }
+    ' >/dev/null || { echo 'seed fallbacks: default Astra xhigh then Sol and Terra medium; task Terra only; plan Opus High then Sol like slow; no configured chain entry may name Fable or an API-credit provider; a hand-selected Fable keeps its subscription recovery chain' >&2; exit 1; }
     seed_get retry.usageReservePct | jq -e '.value == 5' >/dev/null \
       || { echo 'seed usage reserve must stay 5' >&2; exit 1; }
     seed_get retry.usageReservePolicy | jq -e '.value == "confirm"' >/dev/null \

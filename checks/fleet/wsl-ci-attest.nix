@@ -1,4 +1,8 @@
-{ pkgs, wslConfig }:
+{
+  pkgs,
+  wslConfig,
+  wslNatConfig,
+}:
 let
   privateFixture = wslAddress.cutoverFixture.lan4;
   wslAddress = import ../../fleet/machines/wsl/address.nix;
@@ -262,8 +266,9 @@ pkgs.runCommand "check-wsl-ci-attest"
     # Mirrored: the guest owns the host's LAN address and its own firewall is masked, so a boot-time
     # unit, independent of the pool and of the on-demand egress table, drops new TCP/UDP flows from
     # every interface but loopback (`lo`, WSL's `loopback0`) and the overlay (dev-01's UDP exempt).
-    # NAT keeps no such rule or unit (Windows reaches the guest over eth0).
-    if [ ${wslConfig.services.myparcelle-ci-wsl.networkingMode} = mirrored ]; then
+    # NAT keeps no such rule or unit (Windows reaches the guest over eth0): the declared mode is
+    # evaluated both ways below, and only the mirrored one has the unit to look at.
+    ${pkgs.lib.optionalString (wslConfig.services.myparcelle-ci-wsl.networkingMode == "mirrored") ''
       guard='${wslConfig.systemd.services.myparcelle-ci-wsl-inbound-guard.serviceConfig.ExecStart}'
       guard_rules=$(echo "$guard" | grep -o '/nix/store/[a-z0-9]*-myparcelle-ci-wsl-inbound.nft')
       grep -Fx 'add rule inet myparcelle_ci_wsl_inbound input iifname != { "lo", "loopback0", "fleet" } meta l4proto { tcp, udp } ct state new drop' "$guard_rules"
@@ -272,7 +277,21 @@ pkgs.runCommand "check-wsl-ci-attest"
       test ${toString (builtins.elem "multi-user.target" wslConfig.systemd.services.myparcelle-ci-wsl-inbound-guard.wantedBy)} = 1
       if grep -F 'counter' "$guard_rules"; then exit 1; fi
       if grep -F 'inbound' "$rules"; then exit 1; fi
-    fi
+    ''}
+    # The NAT rollback (the same system with the mode switched): no inbound guard unit at all, the
+    # controller told it is NAT, and the egress policy still evaluates.
+    test "${toString (builtins.hasAttr "myparcelle-ci-wsl-inbound-guard.service" wslNatConfig.systemd.units)}" = ""
+    grep -Fx 'export WSL_CI_NETWORKING_MODE=nat' ${
+      pkgs.lib.getExe (
+        pkgs.lib.findFirst (p: pkgs.lib.getName p == "ci-burst")
+          (throw "ci-burst is missing from the NAT rollback's packages")
+          wslNatConfig.environment.systemPackages
+      )
+    }
+    nat_egress='${wslNatConfig.systemd.services.myparcelle-ci-wsl-egress.serviceConfig.ExecStart}'
+    nat_rules=$(grep -o '/nix/store/[a-z0-9]*-myparcelle-ci-wsl-egress.nft' "$nat_egress")
+    grep -Fx 'add rule inet myparcelle_ci_wsl output meta skuid 941 oifname != $uplink goto deny' "$nat_rules"
+    if grep -F 'inbound' "$nat_rules"; then exit 1; fi
     echo 'PASS: one ${toString wslConfig.services.myparcelle-ci-wsl.bandwidthMbit} Mbit/s download and one ${toString wslConfig.services.myparcelle-ci-wsl.uploadMbit} Mbit/s upload ceiling cover every slot and the fetch'
     # The unprivileged fetch gets the same destination denies as a slot.
     grep -Fx 'add rule inet myparcelle_ci_wsl output meta skuid { 941, 942, 943 } meta nfproto ipv6 goto deny' "$rules"

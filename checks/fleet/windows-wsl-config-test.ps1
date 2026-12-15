@@ -12,7 +12,12 @@ function Get-NetFirewallHyperVVMSetting {
     if ($global:HvUnreadable) { throw 'Access is denied.' }
     [pscustomobject]@{ Enabled = 'True'; DefaultInboundAction = $global:HvInbound }
 }
-function Get-NetFirewallHyperVRule { param($VMCreatorId, $PolicyStore, $ErrorAction) $global:HvRules }
+$global:HvRulesUnreadable = $false
+function Get-NetFirewallHyperVRule {
+    param($VMCreatorId, $PolicyStore, $ErrorAction)
+    if ($global:HvRulesUnreadable) { throw 'The rule store is unavailable.' }
+    $global:HvRules
+}
 function Invoke-Config([string]$runMode, [string]$declaredMode, [string]$path) {
     $mode = $runMode; $networkingMode = $declaredMode; $configPath = $path
     $line = @(. $script)
@@ -155,17 +160,24 @@ try {
     # WSL's own inbound Allow rules (ICMP errors, mDNS) are not holes; the same names with another
     # protocol or scope, and any other allow (a local-subnet rule, a TCP rule), are.
     $path = Join-Path $dir 'stock.wslconfig'
-    function New-HvRule($name, $display, $protocol, $addresses) {
-        [pscustomobject]@{ Name = $name; DisplayName = $display; Direction = 'Inbound'; Action = 'Allow'; Enabled = 'True'; Protocol = $protocol; LocalAddresses = $addresses }
+    function New-HvRule($name, $display, $protocol, $addresses, $ports = @()) {
+        [pscustomobject]@{ Name = $name; DisplayName = $display; Direction = 'Inbound'; Action = 'Allow'; Enabled = 'True'; Protocol = $protocol; LocalAddresses = $addresses; LocalPorts = $ports }
     }
     $mdns4 = (224, 0, 0, 251) -join '.'
-    $id = '0c4b7e1e-2f3a-4d3b-9c55-0a1b2c3d4e5f'
+    $id = '40e0ac32-46a5-438a-a0b2-2b479e8f2e90'
     $stock = @(
         (New-HvRule "WslCore-Allow-Inbound-ICMPv6-1-$id" 'WslCore Inbound ICMPv6 Default Allow Rule' 'ICMPv6' @()),
         (New-HvRule "WslCore-Allow-Inbound-ICMPv4-1-$id" 'WslCore Inbound ICMPv4 Default Allow Rule' 'ICMPv4' @()),
         (New-HvRule "WslCore-Allow-Inbound-mDNS-IPv4-1-$id" 'WslCore Inbound IPv4 mDNS Default Allow Rule' 'UDP' @($mdns4)),
         (New-HvRule "WslCore-Allow-Inbound-mDNS-IPv6-1-$id" 'WslCore Inbound IPv6 mDNS Default Allow Rule' 'UDP' @('ff02::fb'))
     )
+    # Ports as WSL sets them, or omitted when it had to retry without them (a Windows bug), are both stock.
+    $global:HvRules = $stock + @(
+        (New-HvRule "WslCore-Allow-Inbound-ICMPv4-1-$id" 'WslCore Inbound ICMPv4 Default Allow Rule' 'ICMPv4' @() @('3', '11')),
+        (New-HvRule "WslCore-Allow-Inbound-mDNS-IPv4-1-$id" 'WslCore Inbound IPv4 mDNS Default Allow Rule' 'UDP' @($mdns4) @('5353')))
+    $result = Invoke-Config 'Apply' 'mirrored' $path
+    Assert-Equal $result.status 'configured' "stock rules with their ports are not blocked: $($result.detail)"
+    Remove-Item $path
     $global:HvRules = $stock
     $result = Invoke-Config 'Apply' 'mirrored' $path
     Assert-Equal $result.status 'configured' "a stock WSL install is not blocked: $($result.detail)"
@@ -175,6 +187,9 @@ try {
             (New-HvRule "WslCore-Allow-Inbound-mDNS-IPv4-1-$id" 'WslCore Inbound IPv4 mDNS Default Allow Rule' 'UDP' @($mdns4, $mdns4 -replace '251$', '7')),
             (New-HvRule "WslCore-Allow-Inbound-mDNS-IPv4-1-$id" 'WslCore Inbound IPv4 mDNS Default Allow Rule' 'UDP' @()),
             (New-HvRule "WslCore-Allow-Inbound-ICMPv4-1-$id-extra" 'WslCore Inbound ICMPv4 Default Allow Rule' 'ICMPv4' @()),
+            (New-HvRule 'WslCore-Allow-Inbound-ICMPv4-1-0c4b7e1e-2f3a-4d3b-9c55-0a1b2c3d4e5f' 'WslCore Inbound ICMPv4 Default Allow Rule' 'ICMPv4' @()),
+            (New-HvRule "WslCore-Allow-Inbound-ICMPv4-1-$id" 'WslCore Inbound ICMPv4 Default Allow Rule' 'ICMPv4' @() @('3', '8')),
+            (New-HvRule "WslCore-Allow-Inbound-mDNS-IPv6-1-$id" 'WslCore Inbound IPv6 mDNS Default Allow Rule' 'UDP' @('ff02::fb') @('5353', '22')),
             (New-HvRule "WslCore-LocalSubnet-Allow-Rule-1-$id" 'WslCore LocalSubnet Allow Rule' $null @()),
             (New-HvRule 'someone-elses-rule' 'WslCore Inbound ICMPv4 Default Allow Rule' 'ICMPv4' @()))) {
         $global:HvRules = $stock + @($bad)
@@ -183,6 +198,21 @@ try {
         if ($result.detail -notmatch 'beyond WSL') { throw "stock detail: $($result.detail)" }
     }
     $global:HvRules = @()
+
+    # A violation the VM setting proves is not forgotten when the rules cannot be listed afterwards;
+    # a clean setting with unreadable rules is only unverified.
+    $path = Join-Path $dir 'partial.wslconfig'
+    $global:HvRulesUnreadable = $true
+    $global:HvInbound = 'Allow'
+    $result = Invoke-Config 'Apply' 'mirrored' $path
+    Assert-Equal $result.status 'blocked' 'a proven violation stays blocked when the rules are unreadable'
+    if ($result.detail -notmatch 'default inbound action is Allow' -or (Test-Path $path)) { throw "partial detail: $($result.detail)" }
+    $global:HvInbound = 'Block'
+    $result = Invoke-Config 'Apply' 'mirrored' $path
+    Assert-Equal $result.status 'inspect' 'a clean setting with unreadable rules is inspect'
+    if ($result.detail -notmatch 'rules of the WSL VM could not be read') { throw "partial inspect detail: $($result.detail)" }
+    $global:HvRulesUnreadable = $false
+    Remove-Item $path -ErrorAction SilentlyContinue
 
     # An unwritable location is blocked, not silently ignored.
     $locked = Join-Path $dir 'missing-directory/.wslconfig'

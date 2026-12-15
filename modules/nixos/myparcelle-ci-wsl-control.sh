@@ -171,7 +171,7 @@ fingerprint_changes() {
   # Never persist arbitrary fingerprint input, even if a future component
   # accidentally emits additional fields.
   while IFS=' ' read -r name hash; do
-    [[ $name =~ ^(images|kernel|tools|authorization|units|egress|worker-routes|policy-routing|core-pattern|nat-routes|networking-mode)$ &&
+    [[ $name =~ ^(images|kernel|tools|authorization|units|egress|worker-routes|policy-routing|core-pattern|nat-routes|networking-mode|inbound-guard)$ &&
       $hash =~ ^[0-9a-f]{64}$ ]] || continue
     before=$(awk -v component="$name" '$1 == component { print $2; exit }' <<<"$baseline")
     [[ $before == "$hash" ]] || printf '%s\n' "$name"

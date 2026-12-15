@@ -479,6 +479,11 @@ let
     wsl-ci-attest = import ./fleet/wsl-ci-attest.nix {
       inherit pkgs;
       wslConfig = canonicalNixosConfigs.wsl.config;
+      # The documented rollback: the same system, declared NAT.
+      wslNatConfig =
+        (canonicalNixosConfigs.wsl.extendModules {
+          modules = [ { services.myparcelle-ci-wsl.networkingMode = "nat"; } ];
+        }).config;
     };
     atyrode-ci-wsl-bootstrap = import ./fleet/atyrode-ci-wsl-bootstrap.nix {
       inherit

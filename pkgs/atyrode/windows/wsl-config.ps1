@@ -38,20 +38,26 @@ function Write-Result([string]$status, [string]$detail) {
     Write-Output (ConvertTo-Json -Compress $result)
 }
 # The inbound Allow rules WSL installs itself with the Hyper-V firewall (WslCoreFirewallSupport.cpp):
-# ICMP error replies and mDNS to its multicast groups. Matched by exact identity and scope, never by
-# prefix alone: anything else that allows inbound traffic to the VM is a hole.
+# ICMP error replies and mDNS to its multicast groups. Each is named prefix + the VM creator GUID WSL
+# registers under, and carries a fixed protocol, local ports (when the platform could set them: it
+# retries without ports, so an omitted list is accepted, an unexpected one is not) and, for mDNS, its
+# multicast group as the local address. Matched exactly, never by prefix alone: anything else that
+# allows inbound traffic to the VM is a hole.
 # (The group address is spelled as octets: the repository holds no address literals.)
 $mdns4 = (224, 0, 0, 251) -join '.'
+$creatorGuid = $vmCreator.Trim('{', '}')
 $stockRules = @(
-    @{ Prefix = 'WslCore-Allow-Inbound-ICMPv6-1-'; Display = 'WslCore Inbound ICMPv6 Default Allow Rule'; Protocol = @('ICMPv6', '58'); Address = $null },
-    @{ Prefix = 'WslCore-Allow-Inbound-ICMPv4-1-'; Display = 'WslCore Inbound ICMPv4 Default Allow Rule'; Protocol = @('ICMPv4', '1'); Address = $null },
-    @{ Prefix = 'WslCore-Allow-Inbound-mDNS-IPv4-1-'; Display = 'WslCore Inbound IPv4 mDNS Default Allow Rule'; Protocol = @('UDP', '17'); Address = $mdns4 },
-    @{ Prefix = 'WslCore-Allow-Inbound-mDNS-IPv6-1-'; Display = 'WslCore Inbound IPv6 mDNS Default Allow Rule'; Protocol = @('UDP', '17'); Address = 'ff02::fb' }
+    @{ Prefix = 'WslCore-Allow-Inbound-ICMPv6-1-'; Display = 'WslCore Inbound ICMPv6 Default Allow Rule'; Protocol = @('ICMPv6', '58'); Ports = @('135', '136', '1', '3'); Address = $null },
+    @{ Prefix = 'WslCore-Allow-Inbound-ICMPv4-1-'; Display = 'WslCore Inbound ICMPv4 Default Allow Rule'; Protocol = @('ICMPv4', '1'); Ports = @('3', '11'); Address = $null },
+    @{ Prefix = 'WslCore-Allow-Inbound-mDNS-IPv4-1-'; Display = 'WslCore Inbound IPv4 mDNS Default Allow Rule'; Protocol = @('UDP', '17'); Ports = @('5353'); Address = $mdns4 },
+    @{ Prefix = 'WslCore-Allow-Inbound-mDNS-IPv6-1-'; Display = 'WslCore Inbound IPv6 mDNS Default Allow Rule'; Protocol = @('UDP', '17'); Ports = @('5353'); Address = 'ff02::fb' }
 )
 function Test-StockRule($rule) {
     foreach ($stock in $stockRules) {
-        if (("$($rule.Name)" -notmatch ('^' + [regex]::Escape($stock.Prefix) + '[0-9a-fA-F-]{36}$')) -or ("$($rule.DisplayName)" -cne $stock.Display)) { continue }
+        if (("$($rule.Name)" -ine ($stock.Prefix + $creatorGuid)) -or ("$($rule.DisplayName)" -cne $stock.Display)) { continue }
         if ($stock.Protocol -notcontains "$($rule.Protocol)") { return $false }
+        $ports = @(@($rule.LocalPorts) | ForEach-Object { "$_" } | Where-Object { $_ -ne '' -and $_ -ne 'Any' })
+        foreach ($port in $ports) { if ($stock.Ports -notcontains $port) { return $false } }
         if ($stock.Address) {
             $local = @(@($rule.LocalAddresses) | ForEach-Object { "$_" } | Where-Object { $_ -ne '' })
             if ($local.Count -ne 1 -or $local[0] -ine $stock.Address) { return $false }
@@ -60,19 +66,26 @@ function Test-StockRule($rule) {
     }
     return $false
 }
-# ok, bad (with the reasons) or unknown (the cmdlets are missing or refuse this token).
+# ok, bad (with the reasons) or unknown (the cmdlets are missing or refuse this token). What the VM
+# setting shows is judged first and on its own: a violation it proves stays bad even when the rules
+# cannot be listed afterwards.
 function Get-HyperVFirewall {
+    $reasons = @()
     try {
         $setting = Get-NetFirewallHyperVVMSetting -Name $vmCreator -PolicyStore ActiveStore -ErrorAction Stop
+    } catch {
+        return @{ State = 'unknown'; Reasons = @("the Hyper-V firewall of the WSL VM could not be read: $($_.Exception.Message)") }
+    }
+    if ("$($setting.Enabled)" -ne 'True') { $reasons += "the Hyper-V firewall is not enabled for the WSL VM ($($setting.Enabled))" }
+    if ("$($setting.DefaultInboundAction)" -ne 'Block') { $reasons += "the WSL VM's default inbound action is $($setting.DefaultInboundAction), not Block" }
+    try {
         $allow = @(Get-NetFirewallHyperVRule -VMCreatorId $vmCreator -PolicyStore ActiveStore -ErrorAction Stop |
             Where-Object { "$($_.Direction)" -eq 'Inbound' -and "$($_.Action)" -eq 'Allow' -and "$($_.Enabled)" -eq 'True' } |
             Where-Object { -not (Test-StockRule $_) })
     } catch {
-        return @{ State = 'unknown'; Reasons = @("the Hyper-V firewall of the WSL VM could not be read: $($_.Exception.Message)") }
+        if ($reasons.Count -gt 0) { return @{ State = 'bad'; Reasons = $reasons } }
+        return @{ State = 'unknown'; Reasons = @("the Hyper-V firewall rules of the WSL VM could not be read: $($_.Exception.Message)") }
     }
-    $reasons = @()
-    if ("$($setting.Enabled)" -ne 'True') { $reasons += "the Hyper-V firewall is not enabled for the WSL VM ($($setting.Enabled))" }
-    if ("$($setting.DefaultInboundAction)" -ne 'Block') { $reasons += "the WSL VM's default inbound action is $($setting.DefaultInboundAction), not Block" }
     if ($allow.Count -gt 0) { $reasons += "$($allow.Count) enabled inbound Allow Hyper-V rule(s) for the WSL VM beyond WSL's own defaults: $((@($allow | ForEach-Object { $_.DisplayName })) -join ', ')" }
     if ($reasons.Count -gt 0) { return @{ State = 'bad'; Reasons = $reasons } }
     return @{ State = 'ok'; Reasons = @() }

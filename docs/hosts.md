@@ -768,7 +768,11 @@ packet's socket and UID: without the first exception, any pool UID's tunnelled
 packet made the tunnel's own UDP flow a pool flow, which the deny list dropped
 and the cutoff then cut for everybody (15 December). Setting a mark
 (`SO_MARK`) takes `CAP_NET_ADMIN`, or `CAP_NET_RAW` since Linux 5.17, over the
-guest's network namespace; no pool UID holds either. The next
+guest's network namespace; no pool UID holds either. Both exceptions come
+before the rule that gives the pool's flows their conntrack mark, so they are
+also outside the pool's bandwidth ceilings: acceptable, as the tunnel's own
+datagrams are not the pool's, and the registrar's SSH is a small control-plane
+flow to one address and one port. The next
 attestation or start reconciles any remaining GitHub registrations under the
 bandwidth ceilings. The cutoff is the default while off; a start only lifts
 it if no stop intervened, and an attestation always restores it. Both stop
@@ -1146,11 +1150,14 @@ Every Windows probe of the pool (the VHD disk guard, start, status) runs a
 Windows program through the `WSLInterop` binfmt entry that NixOS-WSL registers
 at boot. Starting another distribution in the same WSL VM can remove it (15
 December: the old `Ubuntu` distribution did, and the disk guard then stopped
-the pool as if the disk were short). The controller now restores the entry once
-from this generation's own declaration (`systemctl restart
-systemd-binfmt.service`, as boot does) and measures as usual. If it is still
-missing, it says `Windows interop unavailable (WSLInterop binfmt missing)` and
-the pool still fails closed; run that restart, then `sudo ci-burst on`.
+the pool as if the disk were short). The controller restores it once by
+registering this generation's own `WSLInterop` line (from its `binfmt.d` file)
+with binfmt_misc, and only that line: restarting `systemd-binfmt` would first
+unregister every handler, other distributions' included. It then measures as
+usual. If the entry is still missing, no Windows probe runs, the controller says
+`Windows interop unavailable (WSLInterop binfmt missing, and re-registering it
+failed)`, and the pool still fails closed; restart the WSL distribution, then
+`sudo ci-burst on`.
 
 Before it attests, the unit checks the runner registrations still on record with
 dev-01's PC registrar. If ssh cannot make or keep that connection (a timeout,

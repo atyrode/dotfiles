@@ -1542,13 +1542,12 @@ several seconds, as the guest's system shell init asks Windows for its PATH
 (bounded at 5 s per call).
 
 **If the login times out after the apply.** `Permission denied` means the key
-is not active yet. A timeout or `No route to host` means the overlay itself is
-down, and agent access cannot repair that. From the guest console, check
-`ip -6 route get <dev-01 overlay address>` and `wg show fleet`
-(`latest handshake`), and `journalctl -u wireguard-fleet -u wsl-fleet-pin`. The way back is the other networking mode:
-set `networkingMode = "nat"` in `fleet/machines/wsl/address.nix` (the
-declaration owns the mode; the "Networking mode" notes in
-[WSL CI: apply and attest](#wsl-ci-apply-and-attest) say what NAT costs), merge, then `atyrode apply wsl` again.
+is not active yet or has expired. A timeout or `No route to host` means the
+overlay itself is down, and agent access cannot repair that. From the guest
+console, check `ip -6 route get <dev-01 overlay address>`, `wg show fleet`
+(`latest handshake`) and `journalctl -u wireguard-fleet`. The declared mode is
+NAT (see "Networking mode" in [WSL CI: apply and attest](#wsl-ci-apply-and-attest)),
+where the watchdog's rotation and restart are the mitigation.
 
 **Revoke.** Remove the `agentPublicKey` entry from the module and apply. To cut
 it at once from the guest console: `sudo rm /etc/ssh/authorized_keys.d/alex`
@@ -1556,9 +1555,12 @@ it at once from the guest console: `sudo rm /etc/ssh/authorized_keys.d/alex`
 
 **Activation.** Merging this does not change the PC. The operator's one-time
 `atyrode apply wsl` (answering its sudo prompt, if the running generation asks
-for one) activates it, and also carries the guest's pinned fleet route and port
-reservation (#1166). Nothing from `dev-01` works before it: until then sshd refuses
-`alex@wsl.fleet` with `Permission denied (publickey)`.
+for one) activates it. The same apply carries the Windows firewall fix for the
+`::1` scope (#1166) and the declared NAT networking mode (#1167), which the apply writes to
+`.wslconfig` and then asks him to take effect with `wsl --shutdown` (the
+operator's step, never an agent's). Nothing from
+`dev-01` works before it: until then sshd refuses `alex@wsl.fleet` with
+`Permission denied (publickey)`.
 
 ## Adding a target
 

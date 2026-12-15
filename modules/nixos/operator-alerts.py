@@ -589,8 +589,33 @@ def instant(seconds):
 QUIET_KEYS = (WSL_RECEIPT_KEY, WSL_PENDING_KEY, FLEET_INVENTORY_KEY)
 
 
-def ingest_message(host, key, detail, since, now, phase, previous=None, text=""):
-    """One check's change as a payload schema 2 message; `text` is its plain form (the schema 1 body)."""
+def next_step(host, key, detail, hint):
+    """What the operator does first, by check: the command is read-only, the text says where it runs."""
+    if key == WSL_RECEIPT_KEY:
+        return {
+            "text": "At the local WSL console, check the policy and receipt; if a new receipt is needed, run sudo ci-burst attest, and keep intentional holds.",
+            "command": "ci-burst status",
+            "where": "at the PC's WSL console, not on " + plain(host, 40),
+        }
+    if key == WSL_PENDING_KEY:
+        return {"text": plain(detail, 200)}
+    if key.startswith("fleet-host:"):
+        return {
+            "text": "Register its enrollment secret, replacing PATH with a checkout of the fleet repository.",
+            "command": "atyrode fleet register-secrets --repo PATH",
+            "where": "from your own terminal",
+        }
+    if hint:
+        return {"text": "Read why it failed.", "command": plain(hint, 200), "where": plain(f"on {host}", 60)}
+    return None
+
+
+def ingest_message(host, key, detail, since, now, phase, previous=None, text="", marker=None):
+    """One check's change as a payload schema 2 message; `text` is its plain form (the schema 1 body).
+
+    `marker` names the transition (the episode's start for its opening and its closing, the last delivered
+    notification for a repeat), so a retry after a lost acknowledgement carries the same dedupe key.
+    """
     subject, title, state, hint = describe(key, detail)
     resolved = phase == "resolved"
     severity = "info" if resolved else "warning" if key in QUIET_KEYS or key.startswith("fleet-host:") else "critical"
@@ -598,7 +623,11 @@ def ingest_message(host, key, detail, since, now, phase, previous=None, text="")
     if resolved and key == WSL_RECEIPT_KEY:
         headline = "WSL CI no longer reports a receipt-blocked start or restore"
     lines = [plain(line, 200) for line in text.split("\n")[1:4]] or [plain(headline, 200)]
-    episode = {"id": f"ops:{host}:{slug(key, 70)}"[:80], "phase": phase, "since": instant(since)}
+    # The hash of the whole key keeps two checks that normalise or truncate alike (`foo@bar.service`, `foo-bar.service`)
+    # in two episodes; the admin folds messages of one id and start into one card.
+    digest = hashlib.sha256(key.encode()).hexdigest()[:10]
+    prefix = f"ops:{slug(host, 20)}:"
+    episode = {"id": f"{prefix}{slug(key, 80 - len(prefix) - 11)}-{digest}", "phase": phase, "since": instant(since)}
     if resolved:
         episode["until"] = instant(now)
     facts = []
@@ -612,12 +641,13 @@ def ingest_message(host, key, detail, since, now, phase, previous=None, text="")
         "episode": episode,
         **({"facts": facts} if facts else {}),
     }
-    if hint and not resolved:
-        alert["next"] = {"text": "Read why it failed.", "command": plain(hint, 200), "where": plain(f"on {host}", 60)}
-    digest = hashlib.sha256(key.encode()).hexdigest()[:12]
+    if not resolved:
+        step = next_step(host, key, detail, hint)
+        if step:
+            alert["next"] = step
     return {
         "kind": "notify.host-check",
-        "dedupeKey": f"operator-alerts:{plain(host, 32)}:{digest}:{phase}:{int(now)}",
+        "dedupeKey": f"operator-alerts:{plain(host, 32)}:{digest}:{phase}:{int(since if marker is None else marker)}",
         "class": "immediate",
         "severity": severity,
         "title": plain(headline, 80),
@@ -626,11 +656,11 @@ def ingest_message(host, key, detail, since, now, phase, previous=None, text="")
     }
 
 
-def standalone_message(host, title, line, severity, now, tag):
+def standalone_message(host, title, line, severity, tag):
     """A one-off message (no episode): a cancelled receipt, the Monday count of PC waits."""
     return {
         "kind": "notify.host-check",
-        "dedupeKey": f"operator-alerts:{plain(host, 32)}:{tag}:{int(now)}",
+        "dedupeKey": f"operator-alerts:{plain(host, 32)}:{tag}",
         "class": "immediate",
         "severity": severity,
         "title": plain(title, 80),
@@ -719,7 +749,7 @@ def advance(state, results, owned, now, cfg, recovered=unit_recovered):
                 changes.append((message, entry, False, standalone_message(
                     cfg["host"], "WSL CI receipt-blocked start or restore cancelled",
                     "The WSL CI receipt-blocked start or restore was cancelled, not verified; a stop may still be in progress.",
-                    "info", now, "wsl-receipt-cancelled")))
+                    "info", f"wsl-receipt-cancelled:{int(entry['since'])}")))
             entry["fails"] = 0
             continue
         if detail is None:
@@ -730,9 +760,19 @@ def advance(state, results, owned, now, cfg, recovered=unit_recovered):
                 shown = entry.get("detail", "")
                 body = block(cfg["host"], key, shown, now - entry["since"], recovered=True)
                 changes.append((body, entry, False, ingest_message(cfg["host"], key, shown, entry["since"], now, "resolved", text=body)))
+            elif entry["fails"] >= cfg["failuresBeforeAlert"] and key != WSL_PENDING_KEY:
+                # The failure counted as an alert, but its opening was never delivered (the admin was down, or this
+                # host's key was not registered yet): the recovery is owed all the same, and goes out as a card of
+                # its own. `fails` stays until it is accepted, so a later scan still owes it.
+                shown = entry.get("detail", "")
+                body = block(cfg["host"], key, shown, now - entry["since"], recovered=True)
+                changes.append((body, entry, False, ingest_message(cfg["host"], key, shown, entry["since"], now, "resolved", text=body)))
+                continue
             entry["fails"] = 0
             continue
-        if entry["fails"] == 0:
+        if entry["fails"] == 0 and not entry["alerting"]:
+            # An open alert keeps its start: a recovery the admin refused, then a new failure, is still the same
+            # episode, and the eventual closure must match the card it opened.
             entry["since"] = now
             entry["repeats"] = 0
         entry["fails"] += 1
@@ -753,10 +793,10 @@ def advance(state, results, owned, now, cfg, recovered=unit_recovered):
             continue
         elif detail != entry["shown"] and entry["repeats"] >= cfg["failuresBeforeAlert"]:
             body = block(cfg["host"], key, detail, elapsed, reminder=True, previous=entry["shown"])
-            changes.append((body, entry, True, ingest_message(cfg["host"], key, detail, entry["since"], now, "ongoing", entry["shown"], text=body)))
+            changes.append((body, entry, True, ingest_message(cfg["host"], key, detail, entry["since"], now, "ongoing", entry["shown"], text=body, marker=entry["notified"])))
         elif now - entry["notified"] >= cfg["reminderSeconds"]:
             body = block(cfg["host"], key, detail, elapsed, reminder=True)
-            changes.append((body, entry, True, ingest_message(cfg["host"], key, detail, entry["since"], now, "ongoing", text=body)))
+            changes.append((body, entry, True, ingest_message(cfg["host"], key, detail, entry["since"], now, "ongoing", text=body, marker=entry["notified"])))
     return changes
 
 
@@ -766,19 +806,22 @@ def advance(state, results, owned, now, cfg, recovered=unit_recovered):
 class Ingest:
     """Posts messages to the admin's notify ingest (`socle.ingest/v1`, payload schema 2), signed with this machine's key."""
 
-    def __init__(self, endpoint, key_id, key_pem):
+    def __init__(self, endpoint, key_id, key_pem, floor=0, persist=lambda stamp: None):
         from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
         if not re.fullmatch(r"[a-z0-9-]{1,32}", key_id) or not endpoint.startswith("https://"):
             raise ValueError("unexpected endpoint or key id")
         self.endpoint, self.key_id = endpoint, key_id
         self.key = load_pem_private_key(key_pem, None)
-        self.stamp = 0
+        # The last timestamp used, kept across runs (`persist` stores it before the request goes out): a restart or a
+        # clock set back must not repeat one, which the admin refuses as a replay.
+        self.stamp, self.persist = floor, persist
 
     def post(self, schema, messages):
         body = json.dumps({"schema": schema, "messages": messages}, separators=(",", ":")).encode()
         # Strictly increasing: the admin refuses a repeated timestamp as a replay.
         self.stamp = max(int(time.time()), self.stamp + 1)
+        self.persist(self.stamp)
         signature = self.key.sign(f"socle.ingest/v1\n{self.endpoint}\n{self.key_id}\n{self.stamp}\n".encode() + body)
         request = urllib.request.Request(
             self.endpoint,
@@ -808,9 +851,21 @@ class Ingest:
 
 
 def schema1(message):
-    """The plain form of a message: title, lines and the alert's first link, no alert body."""
+    """The plain form of a message for an admin that has not taken schema 2.
+
+    There is no source header there, so the host leads the title, and the next step (the WSL wake instructions, the
+    command to run) takes the last of the three lines.
+    """
+    alert = message.get("alert", {})
     plain_message = {k: v for k, v in message.items() if k != "alert"}
-    links = message.get("alert", {}).get("links", [])
+    host = alert.get("source", {}).get("host")
+    if host:
+        plain_message["title"] = plain(f"{host} \u00b7 {message['title']}", 80)
+    step = alert.get("next")
+    if step:
+        action = f"{step['text']} Run: {step['command']}" if step.get("command") else step["text"]
+        plain_message["lines"] = [*message.get("lines", [])[:2], plain(action, 200)]
+    links = alert.get("links", [])
     if links:
         plain_message["link"] = {"label": links[0]["label"], "url": links[0]["url"]}
     return plain_message
@@ -861,7 +916,7 @@ def run(cfg, state, sender, collector=collect, now=None, recovered=unit_recovere
             cfg["host"], "WSL CI wake: more than two outages a day",
             f"{week} outages in the last 7 days, so they come in this Monday line instead of one message each. "
             f"Causes: journalctl --user -u {cfg['wslPending']['unit']} --grep '{cfg['wslPending']['line']}'",
-            "warning", now, "wsl-pending-week")))
+            "warning", f"wsl-pending-week:{stamp}")))
     status = 0
     if changes:
         sent = [t for t in state.get("sent", []) if now - t < 3600]
@@ -891,6 +946,7 @@ def run(cfg, state, sender, collector=collect, now=None, recovered=unit_recovere
                     if alerting:
                         entry["shown"] = entry["detail"]
                     else:
+                        entry["fails"] = 0
                         for field in ("detail", "since", "observed", "probed", "shown", "repeats"):
                             entry.pop(field, None)
     for key in [k for k, e in state.get("checks", {}).items() if not e["alerting"] and e["fails"] == 0]:
@@ -920,6 +976,12 @@ def main(argv):
         ingest = Ingest(cfg["endpoint"], cfg["keyId"], handle.read())
     path = os.path.join(os.environ["STATE_DIRECTORY"], "state.json")
     state = load_state(path)
+
+    def persist(stamp):
+        state["stamp"] = stamp
+        save_state(path, state)
+
+    ingest.stamp, ingest.persist = int(state.get("stamp", 0)), persist
     status = run(cfg, state, ingest.send)
     save_state(path, state)
     return status

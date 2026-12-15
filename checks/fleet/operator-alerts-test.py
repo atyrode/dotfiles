@@ -641,7 +641,87 @@ h = Harness()
 h.tick({"fleet-host:ci-02": "not enrolled", "http:PortalHub collector": "HTTP 503: collector silent"})
 h.tick({"fleet-host:ci-02": "not enrolled", "http:PortalHub collector": "HTTP 503: collector silent"})
 by_id = {m["alert"]["episode"]["id"]: m for m in h.messages}
-expect(by_id["ops:t-01:fleet-host:ci-02"]["severity"] == "warning" and by_id["ops:t-01:http:portalhub-collector"]["severity"] == "critical", f"severities {sorted(by_id)}")
+severity_of = lambda prefix: [m["severity"] for i, m in by_id.items() if i.startswith(prefix)]
+expect(severity_of("ops:t-01:fleet-host:ci-02-") == ["warning"] and severity_of("ops:t-01:http:portalhub-collector-") == ["critical"], f"severities {sorted(by_id)}")
+
+# Two checks that normalise or truncate alike are two episodes: the admin folds messages of one id and start into one card.
+def episode_id(key):
+    return oa.ingest_message("t-01", key, "failed", 1_000_000.0, 1_000_600.0, "opened")["alert"]["episode"]["id"]
+
+ids = [episode_id(k) for k in ("unit:system:foo@bar.service", "unit:system:foo-bar.service", "unit:system:" + "x" * 150 + "a", "unit:system:" + "x" * 150 + "b")]
+expect(len(set(ids)) == 4 and all(re.fullmatch(r"[a-z0-9][a-z0-9:._-]{0,79}", i) for i in ids), f"episode ids {ids}")
+
+# An opening the admin never received is not lost with the failure: its recovery is owed until accepted, and goes out as a
+# card of the same episode, once.
+h = Harness()
+h.fail_send = urllib.error.HTTPError("u", 503, "down", {}, None)
+with contextlib.redirect_stderr(io.StringIO()):
+    h.tick({"unit:system:ovnfs.service": "failed"})
+    h.tick({"unit:system:ovnfs.service": "failed"})
+    expect(h.messages == [], "nothing delivered while the admin is down")
+    h.tick({"unit:system:ovnfs.service": None}, ("unit:system:",))
+    expect(h.messages == [], "the owed recovery is retried, not dropped")
+h.fail_send = None
+h.tick({}, ("unit:system:",))
+owed = h.messages[-1]
+expect(owed["alert"]["episode"]["phase"] == "resolved" and owed["alert"]["episode"]["id"] == episode_id("unit:system:ovnfs.service"), f"owed recovery {owed}")
+h.tick({}, ("unit:system:",))
+expect(len(h.messages) == 1 and h.state["checks"] == {}, "delivered once, then forgotten")
+
+# A recovery the admin refused, then a new failure, is still the episode the card was opened for: its start does not move.
+h = Harness()
+h.tick({"unit:system:ovnfs.service": "failed"})
+h.tick({"unit:system:ovnfs.service": "failed"})
+opened = h.messages[-1]
+h.fail_send = urllib.error.HTTPError("u", 503, "down", {}, None)
+with contextlib.redirect_stderr(io.StringIO()):
+    h.tick({"unit:system:ovnfs.service": None})
+h.fail_send = None
+h.tick({"unit:system:ovnfs.service": "failed"})
+h.tick({"unit:system:ovnfs.service": None})
+closed = h.messages[-1]
+expect(closed["alert"]["episode"]["phase"] == "resolved" and closed["alert"]["episode"]["since"] == opened["alert"]["episode"]["since"], f"closure keeps the opened start: {closed['alert']['episode']} vs {opened['alert']['episode']}")
+
+# A retry after a lost acknowledgement carries the transition's own dedupe key, not one made from the time of the retry.
+h = Harness()
+attempts = []
+
+
+def lost(text, messages):
+    attempts.extend(messages)
+    raise OSError("lost")
+
+
+h.sender = lost
+with contextlib.redirect_stderr(io.StringIO()):
+    for _ in range(3):
+        h.tick({"a": "x"})
+expect(len(attempts) == 2 and attempts[0]["dedupeKey"] == attempts[1]["dedupeKey"], f"retried opening keys {[a['dedupeKey'] for a in attempts]}")
+
+# The timestamp floor outlives a run: a restart, or a clock set back, must not repeat one, and it is stored before the request.
+import time
+
+events = []
+floor = int(time.time()) + 10_000
+resumed = oa.Ingest("https://admin.example.invalid/api/notify/ingest", "t-01-alerts", pem, floor, lambda stamp: events.append(("persist", stamp)))
+posts.clear()
+
+
+def watching(request, timeout=0):
+    events.append(("post", int(request.headers["X-socle-timestamp"])))
+    return Answer()
+
+
+with patch.object(oa.urllib.request, "urlopen", watching):
+    resumed.send("text", [card])
+expect(events == [("persist", floor + 1), ("post", floor + 1)], f"floor kept and stored first: {events}")
+
+# On a 422 the plain form keeps the host (there is no source header) and the next step, WSL wake instructions included.
+wsl = oa.ingest_message("t-01", oa.WSL_RECEIPT_KEY, "x", 1_000_000.0, 1_000_600.0, "opened", text=oa.block("t-01", oa.WSL_RECEIPT_KEY, "x", 600))
+expect(wsl["alert"]["next"]["command"] == "ci-burst status" and "WSL console" in wsl["alert"]["next"]["where"] and "t-01" in wsl["alert"]["next"]["where"], f"WSL next step {wsl['alert']['next']}")
+fallback = oa.schema1(wsl)
+expect(fallback["title"].startswith("t-01 \u00b7 ") and len(fallback["title"]) <= 80 and len(fallback["lines"]) <= 3 and "alert" not in fallback, f"schema 1 form {fallback}")
+expect("ci-burst attest" in fallback["lines"][-1] and "ci-burst status" in fallback["lines"][-1], f"schema 1 keeps the instructions: {fallback['lines']}")
 
 # A refused signature is logged clearly, not retried, and stays pending.
 h = Harness()

@@ -303,23 +303,27 @@ Discord bot token it replaces could. A key that leaks from a CI host is revoked 
 host's entry from the admin; nothing else rotates. What the alerts check is in
 [hosts](hosts.md#operator-alerts).
 
-One-time setup, in order (the admin side is the operator's, against the live admin):
+One-time setup, in order (the admin side is the operator's, against the live admin). Register the keys
+before any host applies this unit: a host whose key is unknown logs "key is not registered" and its
+alerts wait (none is lost), but no alert reaches the operator meanwhile.
 
 1. In your own terminal, in a checkout, on an operator device (wrap with
-   `nix shell nixpkgs#age-plugin-se -c` on Linux, as for other clan writes):
+   `nix shell nixpkgs#age-plugin-se -c` on Linux, as for other clan writes), generate the keys and
+   publish the encrypted output and the public keys (the change is not merged to `main` yet, where
+   fleet applies read it):
 
    ```sh
    clan vars generate dev-01 --generator operator-alerts
    clan vars generate ci-01 --generator operator-alerts   # and every CI host
    ```
 
-   Publish the encrypted output and the public keys, merge, then `atyrode apply dev-01` and
-   `atyrode fleet apply ci-01 --repo PATH` from the reviewed checkout.
 2. Register each public key on the admin, keeping the existing entries (the value is a
    comma-separated list; the admin is `tyrode-dev/website` `admin/RUNBOOK.md` §17):
    `<host>-alerts:<host>:1:<public key>`. The admin must read payload schema 2 (tyrode-dev/socle
    notify §8.1); an older admin answers 422 and the unit then sends the plain schema 1 form.
-3. Remove the retired shared var `operator-alerts/discord.json` (the bot token) once every host
+3. Merge, then `atyrode apply dev-01` and `atyrode fleet apply ci-01 --repo PATH` from the
+   reviewed checkout, host by host, running the verification below on each before the next.
+4. Remove the retired shared var `operator-alerts/discord.json` (the bot token) once every host
    sends through the ingest, and reset the bot token in the Discord Developer Portal.
 
 Verify after apply, on `dev-01` and then on `ci-01`. Each manual start is one
@@ -334,12 +338,12 @@ sudo systemctl start operator-alerts.service       # the card turns green: "aler
 journalctl -u operator-alerts -n 20 --no-pager     # on failure only "send failed: <class> <status>"
 ```
 
-Other units that are already failing appear in the same DM. A 403 logs "Discord
-refused the DM (50007)"; the change stays pending and goes out on a later scan
-once the install is fixed.
+Other units that are already failing appear as cards of their own. A send that fails logs only
+`send failed: <class> <status>` (401, 403 or 409 add that the host's key is not registered or its
+clock is off); the change stays pending and goes out on a later scan.
 
-Rotate by resetting the token in the portal and running the same command with
-`--regenerate`, then apply both machines.
+To rotate the key, run the same `clan vars generate` with `--regenerate`, replace that host's
+entry on the admin, then apply the host.
 
 ## Agents' GitHub App
 

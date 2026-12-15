@@ -516,6 +516,10 @@ let
       inherit lib pkgs;
       nixosConfigs = canonicalNixosConfigs;
     };
+    github-reviewer-review = import ./fleet/github-reviewer-review.nix {
+      inherit lib pkgs;
+      nixosConfigs = canonicalNixosConfigs;
+    };
     fleet-status = import ./fleet/fleet-status.nix {
       inherit lib pkgs;
       nixosConfigs = canonicalNixosConfigs;

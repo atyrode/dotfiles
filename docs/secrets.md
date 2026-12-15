@@ -454,21 +454,34 @@ merges, pushes, dismissals, comments and GraphQL. Without its key the socket
 does not start, and the broker refuses its calls. The agents' App is never
 used instead.
 
-The socket serves one account, `atyrode.githubAgentBroker.reviewer.callerUser`
-(the operator's by default). The broker checks the caller's UID itself. Every
-agent session of that account can therefore reach it, branch writers included.
-The route limits what can be done, not who asks. To keep branch writers from
-it, run the reviewer under its own account and name that account here.
-
-A reviewer calls it with `gh`, outside myParcelle's guard launcher; the
-resolver never selects this socket. `gh` needs some token to send, and the
-broker replaces whatever it sends:
+The socket belongs to a dedicated system account,
+`atyrode.githubAgentBroker.reviewer.callerUser` (`myparcelle-reviewer`: no
+login, no password, no home, no SSH key). The broker checks the caller's UID
+itself, so the operator's account, which every agent session runs as, cannot
+connect to it directly. The operator's account may run exactly one command as
+the reviewer account, through a sudoers rule:
 
 ```sh
-GH_CONFIG_DIR=/etc/github-agent-broker/gh/reviewer GH_TOKEN=unused \
-  gh api -X POST repos/tyrode-dev/myParcelle/pulls/N/reviews \
-  -f event=APPROVE -f commit_id=<head SHA> -f body='…'
+sudo -n -u myparcelle-reviewer /run/current-system/sw/bin/github-reviewer-review \
+  <PR> <full head SHA> APPROVE|REQUEST_CHANGES|COMMENT < body.txt
 ```
+
+[The wrapper](../modules/nixos/github-reviewer-review.bash) takes the review
+text on standard input (required, at most 60000 bytes). Before any request it
+checks the three arguments. It then reads the pull request and refuses one that
+is not open or whose head is no longer the SHA given. Then it submits one review
+bound to that head and prints its URL. Each call is logged to the journal with
+the calling account (`journalctl -t github-reviewer-review`).
+
+This is attribution and a guard against approving by mistake, not a security
+boundary. The operator's account has passwordless sudo
+([#1148](https://github.com/atyrode/dotfiles/issues/1148), accepted risk), so an
+author agent that deliberately sets out to approve its own pull request can
+still become the reviewer account. What it does give: a session that is not
+trying to cannot approve by accident, because the socket refuses its UID and the
+one command is named only in the reviewer's instructions; every approval is a
+GitHub review by `myparcelle-reviewer[bot]`, never the branch writer's identity,
+bound to the head examined; and the sudo log and the journal record who asked.
 
 The route is off until the App exists:
 `atyrode.githubAgentBroker.reviewer.appId` is null, and nothing is declared
@@ -500,9 +513,14 @@ for the reviewer, neither a socket nor a key. One-time setup, in order:
 Verify after apply: `systemctl status github-agent-broker-reviewer.socket` is
 listening. A review submitted as above appears on the pull request under
 `myparcelle-reviewer[bot]`. `journalctl -u github-agent-broker` shows "minted a
-reviewer token for tyrode-dev". A merge through the same socket
-(`gh api -X PUT repos/tyrode-dev/myParcelle/pulls/N/merge` with the same
-environment) is answered 403 "not a reviewer route".
+reviewer token for tyrode-dev". `ls -l /run/github-agent-broker/reviewer.sock`
+shows `myparcelle-reviewer` as its owner, and the operator's own `curl
+--unix-socket` to it is refused (permission denied). A merge through the same
+socket (`sudo -n -u myparcelle-reviewer curl --unix-socket
+/run/github-agent-broker/reviewer.sock -H 'Host: api.github.com' -X PUT
+http://localhost/repos/tyrode-dev/myParcelle/pulls/N/merge`) is answered 403
+"not a reviewer route". That `sudo` form is for this check only: the sudoers
+rule names the wrapper, so run it from a root shell.
 
 Rotate as for the agents' App, with `github-reviewer-app/private-key`. To turn
 the route off, set the App ID back to null and apply; then delete the App's

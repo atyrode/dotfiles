@@ -203,7 +203,7 @@ assert lib.assertMsg (
     reviewerBroker == {
       appId = "123456";
       keyFile = "/run/secrets/vars/github-reviewer-app/private-key";
-      callerUser = operator;
+      callerUser = "myparcelle-reviewer";
       owner = "tyrode-dev";
       repository = "myparcelle";
     }
@@ -212,16 +212,14 @@ assert lib.assertMsg
   (
     reviewerSocket.socketConfig.ListenStream == "/run/github-agent-broker/reviewer.sock"
     && reviewerSocket.socketConfig.FileDescriptorName == "reviewer"
-    && reviewerSocket.socketConfig.SocketUser == operator
+    && reviewerSocket.socketConfig.SocketUser == "myparcelle-reviewer"
     && reviewerSocket.socketConfig.SocketMode == "0600"
     && reviewerSocket.unitConfig.ConditionPathExists == reviewerBroker.keyFile
     && lib.elem "github-agent-broker-reviewer.socket" reviewerConfig.systemd.services.github-agent-broker.serviceConfig.Sockets
-    &&
-      lib.hasInfix "http_unix_socket: /run/github-agent-broker/reviewer.sock\n"
-        reviewerConfig.environment.etc."github-agent-broker/gh/reviewer/config.yml".text
+    && !(reviewerConfig.environment.etc ? "github-agent-broker/gh/reviewer/config.yml")
     && reviewerConfig.environment.etc."github-agent-broker/owners".text == "atyrode\ntyrode-dev\n"
   )
-  "the reviewer's socket is its caller's alone, none without its key, and the resolver never selects it";
+  "the reviewer's socket is its dedicated caller's alone (not the operator's), and none without its key";
 pkgs.runCommand "check-github-agent-broker"
   {
     nativeBuildInputs = [

@@ -26,8 +26,14 @@
 # own key and its own socket, /run/github-agent-broker/reviewer.sock: the broker
 # mints its tokens with pull request write and metadata read alone, for
 # myParcelle alone, and the socket only reads a pull request and its reviews
-# and submits a review bound to the head it examined. Nothing of it exists until
-# its App ID is set (docs/secrets.md#reviewer-github-app).
+# and submits a review bound to the head it examined. The socket belongs to a
+# dedicated system account, not the operator's, so an agent session does not
+# reach it by accident: the operator's account may run one wrapper as that
+# account (./github-reviewer-review.bash). That is attribution and a guard
+# against an author agent approving its own work by mistake, not a boundary:
+# the operator's account has passwordless sudo (accepted risk,
+# atyrode/dotfiles#1148). Nothing of it exists until its App ID is set
+# (docs/secrets.md#reviewer-github-app).
 {
   config,
   host,
@@ -68,12 +74,15 @@ let
   # The reviewer App: its own prompted key, placed only once its App ID is set.
   reviewer = cfg.reviewer // {
     enable = clientId != null && cfg.reviewer.appId != null;
+    # Its account is declared and may be sudoed to only when it is not the operator's (an assertion refuses that).
+    own = clientId != null && cfg.reviewer.appId != null && cfg.reviewer.callerUser != host.username;
     generator = "github-reviewer-app";
     keyFile = "/run/secrets/vars/github-reviewer-app/private-key";
     socket = "reviewer";
   };
   reviewerReported = config.clan.core.vars.generators.${reviewer.generator}.files."private-key".path;
   reviewerSocket = "github-agent-broker-reviewer.socket";
+  reviewerReview = import ./github-reviewer-review.nix { inherit pkgs; };
 
   # A GitHub App's private key: per machine, prompted, never minted here (GitHub generates it). The operator feeds the
   # downloaded PEM on stdin (`clan vars set`), so it never crosses a screen, an argument or shell history; it is placed
@@ -266,8 +275,9 @@ in
       };
       callerUser = lib.mkOption {
         type = lib.types.str;
-        default = host.username;
-        description = "The only account whose processes the reviewer's socket serves.";
+        # Its own account, never the operator's: whatever the operator's sessions run could reach the socket otherwise.
+        default = "myparcelle-reviewer";
+        description = "The only account whose processes the reviewer's socket serves; the operator's account reaches it through ./github-reviewer-review.bash.";
       };
     };
   };
@@ -291,12 +301,38 @@ in
           !reviewer.enable || reviewerReported == "/no-such-path" || reviewerReported == reviewer.keyFile;
         message = "the reviewer route expects ${reviewer.keyFile}, but sops-nix places it at ${reviewerReported}";
       }
+      {
+        assertion = !reviewer.enable || reviewer.callerUser != host.username;
+        message = "the reviewer's caller account must not be the operator's (${host.username}): agent sessions run as the operator";
+      }
     ];
 
     users.groups.${user} = { };
     users.users.${user} = {
       isSystemUser = true;
       group = user;
+    };
+
+    # The reviewer's account: no password, no home, no login shell, no group but its own. It runs nothing by itself: the
+    # operator's account reaches it through one sudo rule for ./github-reviewer-review.bash, the only command that rule
+    # names, which submits a review through the reviewer's socket (that account's alone).
+    users.groups.${reviewer.callerUser} = lib.mkIf reviewer.own { };
+    users.users.${reviewer.callerUser} = lib.mkIf reviewer.own {
+      isSystemUser = true;
+      group = reviewer.callerUser;
+      description = "myParcelle reviewer App caller";
+      shell = "/run/current-system/sw/bin/nologin";
+    };
+    environment.systemPackages = lib.optional reviewer.enable reviewerReview;
+    security.sudo.extraRules = lib.optional reviewer.own {
+      users = [ host.username ];
+      runAs = reviewer.callerUser;
+      commands = [
+        {
+          command = "/run/current-system/sw/bin/github-reviewer-review";
+          options = [ "NOPASSWD" ];
+        }
+      ];
     };
 
     # The PC registrar's account: no password, no home, one forced command from WSL's fleet address alone (the key's
@@ -355,16 +391,6 @@ in
           }
         ) owners
       )
-      # The reviewer's gh configuration: its requests go to the reviewer's socket. Not an enrolled account: the
-      # resolver never selects it; a reviewer names it (GH_CONFIG_DIR).
-      // lib.optionalAttrs reviewer.enable {
-        "github-agent-broker/gh/${reviewer.socket}/config.yml".text = ''
-          version: "1"
-          git_protocol: ssh
-          prompt: disabled
-          http_unix_socket: ${runtime}/${reviewer.socket}.sock
-        '';
-      }
     );
 
     systemd = lib.mkIf (clientId != null) {

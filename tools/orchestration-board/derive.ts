@@ -136,7 +136,7 @@ export function derive(s: Snapshot): Board {
     });
   }
   const rank = { yours: 0, agents: 1, later: 2 };
-  asks.sort((a, b) => rank[a.group] - rank[b.group] || (a.group === "yours" ? (b.ageHours ?? -1) - (a.ageHours ?? -1) : b.unblocks - a.unblocks || (b.ageHours ?? -1) - (a.ageHours ?? -1)));
+  asks.sort((a, b) => rank[a.group] - rank[b.group] || (a.group === "yours" ? Number(!!a.laneLabel) - Number(!!b.laneLabel) || (b.ageHours ?? -1) - (a.ageHours ?? -1) : b.unblocks - a.unblocks || (b.ageHours ?? -1) - (a.ageHours ?? -1)));
 
   // ---- stuck: one cause per open PR that cannot move on its own
   const causes = new Map<string, Cause>();

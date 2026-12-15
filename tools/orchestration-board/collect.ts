@@ -232,25 +232,28 @@ function sessionTail(path: string): string {
   } finally { closeSync(fd); }
 }
 
-/** Prefer a heading or first paragraph over form labels; HTMLRewriter decodes entities. */
+/** Prefer a descriptive question legend, then a heading or first paragraph. */
 async function questionText(html: string, inLane: boolean): Promise<string> {
-  for (const selector of ["h1, h2, h3, h4", "p", "legend"]) {
-    let found = false, active = false, text = "";
+  for (const selector of ["legend", "h1, h2, h3, h4", "p"]) {
+    let active = false, text = "";
+    const candidates: string[] = [];
     const rewriter = new HTMLRewriter().on(selector, {
       element(element) {
-        if (found) return;
-        found = active = true;
-        element.onEndTag(() => { active = false; });
+        active = true;
+        text = "";
+        element.onEndTag(() => { active = false; candidates.push(text); });
       },
       text(chunk) { if (active) text += chunk.text; },
     });
     await rewriter.transform(new Response(html)).text();
-    text = clean(text);
-    if (!text || (selector === "legend" && /^(?:verdict|setting|result|output|decision)[\s:]*$/i.test(text))) continue;
-    if (selector === "p") text = cap(text.split(/(?<=[.!?])\s/)[0], 90);
-    else text = cap(text, 200);
-    const ref = inLane ? /n°\s*\d{1,5}\b|(?<!&)#\d{2,5}\b/i.exec(html)?.[0] : undefined;
-    return ref && !text.toLowerCase().includes(ref.toLowerCase()) ? `${ref} · ${text}` : text;
+    for (let candidate of candidates) {
+      candidate = clean(candidate).replace(/^\d+\.\s+/, "");
+      if (!candidate || (selector === "legend" && (/^(?:verdict|setting|result|output|decision)[\s:]*$/i.test(candidate) || (!candidate.endsWith("?") && candidate.split(/\s+/).length < 3)))) continue;
+      if (selector === "p") candidate = cap(candidate.split(/(?<=[.!?])\s/)[0], 90);
+      else candidate = cap(candidate, 200);
+      const ref = inLane ? /n°\s*\d{1,5}\b|(?<!&)#\d{2,5}\b/i.exec(html)?.[0] : undefined;
+      return ref && !candidate.toLowerCase().includes(ref.toLowerCase()) ? `${ref} · ${candidate}` : candidate;
+    }
   }
   return "Question in Tern";
 }

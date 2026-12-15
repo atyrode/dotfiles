@@ -126,10 +126,12 @@ const VIEWS = {
   },
   asks() {
     const of = (g) => B.asks.filter((a) => a.group === g);
+    const yours = of("yours"), lanes = yours.filter((a) => !a.laneLabel), others = yours.filter((a) => a.laneLabel);
     return {
       title: "Needs you",
-      sub: `${of("yours").length} put to you · ${of("agents").length} the agents have not asked yet`,
-      body: section("Put to you", of("yours").map(askRow).join(""), of("yours").length)
+      sub: `${yours.length} put to you · ${of("agents").length} the agents have not asked yet`,
+      body: section("Put to you", lanes.map(askRow).join(""), lanes.length)
+        + section("Other sessions", others.map(askRow).join(""), others.length)
         + section("Agents have not asked yet", of("agents").map(askRow).join(""), of("agents").length)
         + section("Not due, or handled elsewhere", of("later").map(askRow).join(""), of("later").length),
     };
@@ -296,13 +298,14 @@ function drawMap() {
 
 function renderMain() {
   const r = B.release, yours = B.asks.filter((a) => a.group === "yours");
+  const laneAsks = yours.filter((a) => !a.laneLabel), otherAsks = yours.filter((a) => a.laneLabel);
   const at = ["frozen", "qualifying", "waiting on go", "shipped"].indexOf(r.state);
   const feats = B.shipped.kinds.find((k) => k.id === "feat")?.count ?? 0;
   $("#app").innerHTML = `
   <div class="bar">${barHTML()}</div>
   <div class="tiles">
-    <button class="card tile ${B.counts.needsYou ? "you" : "quiet"}" data-open="asks"><span class="eyebrow">Needs you</span><span class="big">${B.counts.needsYou}</span>
-      <span class="sub">${B.counts.notAsked} more not asked yet</span></button>
+    <button class="card tile ${B.counts.needsYou ? "you" : "quiet"}" data-open="asks"><span class="eyebrow">Needs you</span><span class="big">${laneAsks.length}</span>
+      <span class="sub">${otherAsks.length ? `+${otherAsks.length} in other sessions · ` : ""}${B.counts.notAsked} more not asked yet</span></button>
     <button class="card tile ${r.light}" data-open="release"><span class="eyebrow">Release</span><span class="big">${esc(cap(r.state))}</span>
       <span class="sub">${r.blocker ? `Blocked by ${esc(r.blocker.label.charAt(0).toLowerCase() + r.blocker.label.slice(1))}` : "No blocker known"}</span>
       <span class="viz">${[0, 1, 2, 3].map((i) => `<i style="flex:1" class="${i === at ? "" : i < at ? "dim" : "off"}"></i>`).join("")}</span>
@@ -321,8 +324,8 @@ function renderMain() {
       <span class="now one">${esc(l.now)}</span></button>`).join("")}</div>
     <section class="card needs">
       <div class="head"><h1>Needs you</h1><span class="count ${B.counts.needsYou ? "you" : "quiet"}">${B.counts.needsYou}</span></div>
-      ${yours.slice(0, 5).map(askHTML).join("") || `<p class="calm">Nothing is waiting on you.</p>`}
-      <button class="all" data-open="asks">${yours.length > 5 ? `${yours.length - 5} more put to you · ` : ""}${B.counts.notAsked} the agents have not asked yet ${ic("arrow")}</button>
+      ${laneAsks.map(askHTML).join("")}${otherAsks.length ? `<div class="eyebrow">Other sessions</div>${otherAsks.map(askHTML).join("")}` : ""}${yours.length ? "" : `<p class="calm">Nothing is waiting on you.</p>`}
+      <button class="all" data-open="asks">${B.counts.notAsked} the agents have not asked yet ${ic("arrow")}</button>
     </section>
   </div>
   ${B.housekeeping ? `<button class="house" data-open="housekeeping">Housekeeping · ${B.housekeeping} records to tidy</button>` : ""}`;

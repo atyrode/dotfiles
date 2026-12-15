@@ -544,8 +544,10 @@ back to its default) to return to the previous arrangement.
 `wsl` is a deliberate local-workstation exception: this flake exports its
 complete `nixosConfigurations` entry and owns that WSL guest, while native
 Windows packages and state retain their separate WinGet/application boundary.
-The guest has no general SSH login or remote deployment target. Its sole SSH
-key reaches only [the CI toggle](system-boundary.md#windows-and-nixos-wsl).
+The guest has no remote deployment target. Its SSH admits two keys, both only
+from `dev-01`'s overlay address: the forced-command
+[CI toggle](system-boundary.md#windows-and-nixos-wsl) and, for agents,
+[a login as `alex`](#wsl-agent-access).
 See [local convergence](day-to-day.md#converging-a-machine).
 
 ## Endpoint inventory
@@ -1455,6 +1457,110 @@ particular whether its nft supports the shared limits and counters).
 
 The full Home Manager, nix-darwin, NixOS-WSL, and Windows ownership model is
 documented in [Home Manager and system boundary](system-boundary.md).
+
+## WSL agent access
+
+Agents on `dev-01` can log in to the WSL guest as `alex` to diagnose and
+recover the CI pool, so the operator need not relay commands
+([#1160](https://github.com/atyrode/dotfiles/issues/1160)). This is separate
+from the toggle key, which stays a forced command for the autoscaler.
+
+- **Key.** `~/.ssh/wsl-agent-admin` on `dev-01`, owned by `alex`, mode `0600`,
+  no passphrase, generated there with
+  `ssh-keygen -t ed25519 -N '' -C dev-01-wsl-agent-admin -f ~/.ssh/wsl-agent-admin`.
+  Like the toggle key, the private half never leaves `~/.ssh` (hand-placed,
+  outside the repository); the public half is pinned in
+  `modules/nixos/myparcelle-ci-wsl.nix`. Rotate by generating a new key,
+  replacing that line and applying.
+- **Guest.** The key is authorized for `alex` as
+  `restrict,from="<dev-01 overlay address>/128",expiry-time="<YYYYMMDD>"`: no
+  forwarding, agent, X11 or terminal, only from `dev-01`, and only until the
+  expiry date (30 days from the change; the `windows` check requires the
+  option, so renewal is a reviewed PR that moves `agentKeyExpiry`). After it
+  sshd answers `Permission denied (publickey)`. sshd still listens only on the fleet
+  address behind the ingress guard that admits only that address, and admits
+  only `wsl-ci-toggle` and `alex` from it. The toggle's forced command applies
+  to the toggle account alone.
+- **`dev-01` side.** Hand-placed in `~/.ssh/config`, next to the toggle's
+  pinned host key (`~/.ssh/atyrode-wsl-ci-toggle.known_hosts`, the same
+  guest host key). The key exchange is pinned to `curve25519-sha256` because
+  the overlay path carries IPv6 packets of at most 1360 bytes, which the
+  larger default post-quantum exchange exceeds:
+
+  ```sshconfig
+  Host wsl-agent
+    HostName wsl.fleet
+    User alex
+    AddressFamily inet6
+    IdentityFile ~/.ssh/wsl-agent-admin
+    IdentitiesOnly yes
+    BatchMode yes
+    StrictHostKeyChecking yes
+    GlobalKnownHostsFile /dev/null
+    UserKnownHostsFile ~/.ssh/atyrode-wsl-ci-toggle.known_hosts
+    KexAlgorithms curve25519-sha256
+    ConnectTimeout 15
+    ServerAliveInterval 15
+    ServerAliveCountMax 3
+  ```
+
+  Then `ssh wsl-agent 'sudo ci-burst status'`, `ssh wsl-agent 'sudo ci-burst attest'`,
+  `ssh wsl-agent 'sudo journalctl -u wireguard-fleet -n 100 --no-pager'` and
+  `ssh wsl-agent 'sudo wg show fleet'` work without a password. Agents do not run
+  `atyrode apply wsl` from a session (see the rules below).
+
+**Authority.** `alex` is in `wheel`, and the guest's `wheel` has passwordless
+`sudo` (NixOS-WSL's default, which `modules/nixos/wsl.nix` keeps, and the
+`osquery` check asserts it because a supervised apply has no terminal). So this
+key is root on the guest. No narrower grant works for what agents need:
+`atyrode apply` activates an arbitrary closure as root, and the other tools in
+the recovery path escalate too: `ip netns exec` runs any command, `systemctl`
+starts or edits any unit, and `wg showconf` prints the tunnel's private key. A
+`sudoers` allowlist of them would only look narrower.
+
+Root on the guest is more than the guest. The guest registers Windows interop
+(`wsl.interop.register`, `wslConf.interop`), so root, and therefore this key,
+can run `cmd.exe` or `powershell.exe` as the operator's Windows user and read
+and write `/mnt/c`. Interop cannot be separated from this guest: the CI pool's
+native attestation, the Windows phase of apply and the Windows PATH recovery all
+use it. Treat the key as a login to the operator's Windows account.
+
+The declared bounds are the transport (one key, one address, the fleet overlay)
+and the expiry date. It is a standing grant until then, not the approval
+#1160's acceptance asks for; that remains open. Every login is in the guest's
+journal (`journalctl -u sshd`) and `sudo` commands in `journalctl _COMM=sudo`,
+but that is a convenience log, not a tamper-evident one: root can rewrite it.
+
+**Rules for agents.** Never run `wsl --shutdown` (it ends this session and the
+CI pool's jobs). Never change Windows state without asking the operator first.
+The Windows phase of `atyrode apply wsl` counts as a Windows change, so the
+operator runs the apply and agents do not.
+
+When the overlay is down the key is unreachable, and that is exactly when the
+guest needs fixing: use the local console. A session's first command may take
+several seconds, as the guest's system shell init asks Windows for its PATH
+(bounded at 5 s per call).
+
+**If the login times out after the apply.** `Permission denied` means the key
+is not active yet or has expired. A timeout or `No route to host` means the
+overlay itself is down, and agent access cannot repair that. From the guest
+console, check `ip -6 route get <dev-01 overlay address>`, `wg show fleet`
+(`latest handshake`) and `journalctl -u wireguard-fleet`. The declared mode is
+NAT (see "Networking mode" in [WSL CI: apply and attest](#wsl-ci-apply-and-attest)),
+where the watchdog's rotation and restart are the mitigation.
+
+**Revoke.** Remove the `agentPublicKey` entry from the module and apply. To cut
+it at once from the guest console: `sudo rm /etc/ssh/authorized_keys.d/alex`
+(the next activation recreates it from the declaration).
+
+**Activation.** Merging this does not change the PC. The operator's one-time
+`atyrode apply wsl` (answering its sudo prompt, if the running generation asks
+for one) activates it. The same apply carries the Windows firewall fix for the
+`::1` scope (#1166) and the declared NAT networking mode (#1167), which the apply writes to
+`.wslconfig` and then asks him to take effect with `wsl --shutdown` (the
+operator's step, never an agent's). Nothing from
+`dev-01` works before it: until then sshd refuses `alex@wsl.fleet` with
+`Permission denied (publickey)`.
 
 ## Adding a target
 

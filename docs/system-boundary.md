@@ -174,8 +174,9 @@ ssh -F /dev/null -6 -T -i ~/.ssh/atyrode-wsl-ci-toggle -o IdentitiesOnly=yes \
 Replace `status` with exactly `on`, `off`, `auto-on`, `idle-off`, `epoch`,
 `button-on` or `button-off` when authorized (all but the first two are the
 dev-01 controller's own; see below; the button verbs read `<epoch> <deadline>`
-on standard input). There is no shell,
-PTY, forwarding, or remote attestation verb. The command and any refusal are
+on standard input). The toggle key has no shell,
+PTY, forwarding, or remote attestation verb (agent administration is a separate
+[key and login](hosts.md#wsl-agent-access)). The command and any refusal are
 logged under `ci-burst-remote` in the WSL journal. SSH runs that helper directly
 from the system closure; it is not installed on the operator's PATH.
 The toggle's sshd session opens no logind session (`pam_systemd` is off for

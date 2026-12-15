@@ -35,11 +35,6 @@ class Harness:
         self.cfg, self.state, self.sent, self.results, self.owned = cfg, {}, [], {}, []
         self.fail_send = None
         self.now = 1_000_000.0
-        self.ran, self.asked = True, []
-
-    def recovered(self, key, since):
-        self.asked.append((key, since))
-        return self.ran
 
     def sender(self, text):
         if self.fail_send:
@@ -48,7 +43,7 @@ class Harness:
 
     def tick(self, results, owned=(), minutes=5):
         self.now += minutes * 60
-        status = oa.run(self.cfg, self.state, self.sender, lambda cfg: (results, list(owned)), self.now, self.recovered)
+        status = oa.run(self.cfg, self.state, self.sender, lambda cfg: (results, list(owned)), self.now)
         return status
 
 
@@ -87,70 +82,11 @@ for _ in range(2):
 expect(len(h.sent) == 1, "unit alert")
 h.tick({"units:system": None}, ["unit:system:"])
 expect(len(h.sent) == 2 and "`a.service` recovered" in h.sent[1], "vanished unit recovers")
-expect(h.asked == [("unit:system:a.service", h.now - 300)], f"success asked since the last scan that saw it fail: {h.asked}")
 h = Harness()
 for _ in range(2):
     h.tick({"unit:system:a.service": "failed"}, ["unit:system:"])
 h.tick({"units:system": "cannot list failed system units (OSError)"}, [])
 expect(len(h.sent) == 1 and h.state["checks"]["unit:system:a.service"]["alerting"], "unknown is not recovery")
-
-# A failed state cleared without a run (reload, re-exec or reset-failed during an activation) is not a recovery:
-# the alert stays open, keeps its reminders, and closes on the first successful run after the last sighting.
-h = Harness()
-h.ran = False
-for _ in range(2):
-    h.tick({"unit:user:alex:s.service": "failed", "units:user:alex": None}, ["unit:user:alex:"])
-seen = h.now
-h.tick({"units:user:alex": None}, ["unit:user:alex:"])
-h.tick({"units:user:alex": None}, ["unit:user:alex:"])
-expect(len(h.sent) == 1 and h.state["checks"]["unit:user:alex:s.service"]["alerting"], f"cleared state without a run is silent: {h.sent}")
-expect(h.asked == [("unit:user:alex:s.service", seen)] * 2, f"the window stays at the last real sighting: {h.asked}")
-h.tick({"units:user:alex": None}, ["unit:user:alex:"], minutes=24 * 60)
-expect(len(h.sent) == 2 and "`s.service` failed" in h.sent[1] and "Failing for" in h.sent[1], f"the unproven unit is still reminded: {h.sent}")
-h.ran = True
-h.tick({"units:user:alex": None}, ["unit:user:alex:"])
-expect(len(h.sent) == 3 and "`s.service` recovered" in h.sent[2], f"a successful run recovers it: {h.sent}")
-# A single unalerted failure that clears is a blip and needs no proof.
-h = Harness()
-h.ran = False
-h.tick({"unit:system:a.service": "failed"}, ["unit:system:"])
-h.tick({}, ["unit:system:"])
-expect(h.sent == [] and h.asked == [] and h.state["checks"] == {}, "an unalerted blip is dropped")
-
-# unit_recovered: a finished start job after the last sighting, or a unit that no longer exists; any probe failure is no.
-calls = []
-def fake_run(answers):
-    def run(command, **kwargs):
-        calls.append((command, kwargs))
-        answer = answers.pop(0)
-        if isinstance(answer, Exception):
-            raise answer
-        return SimpleNamespace(stdout=answer)
-    return run
-user = SimpleNamespace(pw_uid=1234, pw_gid=100)
-with patch.object(oa.pwd, "getpwnam", return_value=user):
-    with patch.object(oa.subprocess, "run", fake_run(["loaded\n", "Finished s.\n"])):
-        expect(oa.unit_recovered("unit:user:alex:s.service", 1234.9), "a finished start job recovers")
-    show, journal = calls
-    expect(show[0][:2] == ["systemctl", "--user"] and show[1]["user"] == 1234, f"user manager asked as the user: {show}")
-    expect(
-        all(t in journal[0] for t in ["@1234", "_UID=1234", "USER_UNIT=s.service", f"MESSAGE_ID={oa.JOB_FINISHED}", "JOB_RESULT=done", "JOB_TYPE=start"]),
-        f"journal match: {journal}",
-    )
-    with patch.object(oa.subprocess, "run", fake_run(["loaded\n", "\n"])):
-        expect(not oa.unit_recovered("unit:user:alex:s.service", 1), "no finished start job is no recovery")
-    with patch.object(oa.subprocess, "run", fake_run(["not-found\n"])):
-        expect(oa.unit_recovered("unit:user:alex:s.service", 1), "a unit file that is gone has nothing left to fail")
-    with patch.object(oa.subprocess, "run", fake_run(["loaded\n", subprocess.CalledProcessError(1, "journalctl")])):
-        expect(not oa.unit_recovered("unit:user:alex:s.service", 1), "an unreadable journal does not recover")
-    with patch.object(oa.subprocess, "run", fake_run([OSError("no systemctl")])):
-        expect(not oa.unit_recovered("unit:user:alex:s.service", 1), "a missing systemctl does not recover")
-calls.clear()
-with patch.object(oa.subprocess, "run", fake_run(["loaded\n", "Finished a.\n"])):
-    expect(oa.unit_recovered("unit:system:a.service", 5), "system unit recovers on a finished start job")
-expect("UNIT=a.service" in calls[1][0] and "user" not in calls[0][1], f"system units are matched by UNIT and asked as root: {calls}")
-with patch.object(oa.pwd, "getpwnam", side_effect=KeyError("gone")):
-    expect(oa.unit_recovered("unit:user:gone:s.service", 1), "a removed account has no units left")
 
 # Several changes of one scan share one DM.
 h = Harness()

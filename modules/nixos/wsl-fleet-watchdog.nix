@@ -27,16 +27,20 @@
 #
 # Under mirrored networking (fleet/machines/wsl/address.nix) the module also owns two things the guest's tunnel needs
 # from WSL, in `wsl-fleet-pin.service`, which follows the tunnel unit:
-#  - The overlay is pinned to the tunnel by policy routing. WSL copies the Windows host's interfaces and routes into the
-#    guest and steers the guest's own TCP and UDP with policy rules of its own (IPv4 today, src/linux/init/
-#    NetworkManager.cpp in microsoft/WSL), so the main table is no longer the guest's to rely on. A rule ahead of any
-#    WSL rule (priority 0, after the kernel's `lookup local`, so the guest's own overlay address stays local) sends
-#    what the tunnel carries to a table holding only the tunnel's routes.
-#  - The tunnel's UDP port is reserved on the Windows host. Mirrored WSL learns which ports belong to the guest by
-#    trapping bind() (GnsPortTracker), and the kernel's WireGuard socket never calls it, so the host has no reason to
-#    deliver the controller's datagrams to the guest (microsoft/WSL#10842). A userspace bind() of the same port makes
-#    the tracker reserve it; the bind itself fails with EADDRINUSE, which proves it named the tunnel's own port, and
-#    the reservation lasts as long as the kernel socket. The watchdog repeats it after a rotation moves the port.
+#  - The overlay addresses the guest itself talks to are pinned to the tunnel by policy routing. WSL copies the Windows
+#    host's interfaces and routes into the guest and steers the guest's own TCP and UDP with policy rules of its own
+#    (IPv4 today, src/linux/init/NetworkManager.cpp in microsoft/WSL), so the main table is no longer the guest's to
+#    rely on. A rule per address ahead of any WSL rule (priority 0, after the kernel's `lookup local`) sends dev-01
+#    and the Mac (the Tern client the guest answers) to a table holding only their routes through the tunnel. Single
+#    /128s, never the whole prefix: the attestation's `fleet6` canary is another overlay address, which its fixture
+#    routes elsewhere for root's positive control (myparcelle-ci-wsl-attest-fixture.sh), and that must keep winning.
+#  - The tunnel's UDP port is offered to WSL for reservation on the Windows host. Mirrored WSL learns which ports
+#    belong to the guest by trapping bind() (GnsPortTracker), and the kernel's WireGuard socket never calls it, so the
+#    host has no reason to deliver the controller's datagrams to the guest (microsoft/WSL#10842). A userspace bind()
+#    of the same port asks the tracker to reserve it. The bind fails with EADDRINUSE either way, and WSL returns the
+#    same error when the host refuses the reservation, so it proves nothing: it is logged as an attempt, and only the
+#    controller answering over the tunnel (the watchdog's ping, the operator's TCP pre-flight) shows it worked. A bind
+#    that succeeds shows the port is not the tunnel's. The watchdog repeats the attempt after a rotation.
 {
   config,
   lib,
@@ -58,17 +62,18 @@ let
   mirrored =
     (fixture.networkingMode or (import ../../fleet/machines/wsl/address.nix).networkingMode)
     == "mirrored";
-  # What the tunnel carries: the IPv6 allowed IPs of its peers (clan: the controller's /56).
-  overlayRoutes =
-    fixture.overlayRoutes or (lib.filter (lib.hasInfix ":") (
-      lib.concatMap (peer: peer.allowedIPs) config.networking.wireguard.interfaces.${interface}.peers
-    ));
+  # The overlay addresses the guest originates to: dev-01 and the Mac's Tern client.
+  pinned =
+    fixture.pinned or [
+      controller
+      (import ../../fleet/wsl-tern-host.nix).clientAddress
+    ];
   # Not WSL's: it uses 127, 128 and 1000 + an interface index.
   routeTable = 51820;
-  pinRules = map (route: "to ${route} lookup ${toString routeTable}") overlayRoutes;
+  pinRules = map (address: "to ${address}/128 lookup ${toString routeTable}") pinned;
 
-  # Reserves the tunnel's UDP port on the Windows host through WSL's bind() tracker. Exit 1 when the port is free on
-  # both families: then it is not the tunnel's, and nothing was proven.
+  # Asks WSL's bind() tracker to reserve the tunnel's UDP port on the Windows host. Exit 1 when the port is free on
+  # both families: then it is not the tunnel's. EADDRINUSE is no proof of a reservation (see the header).
   reserve = pkgs.writers.writePython3 "wsl-fleet-reserve" { } ''
     import errno
     import socket
@@ -90,7 +95,8 @@ let
     if not held:
         print(f"UDP port {port} is not held by the tunnel")
         sys.exit(1)
-    print(f"reserved UDP port {port} ({', '.join(held)} held by the tunnel)")
+    print(f"attempted a reservation of UDP port {port} "
+          f"(bind refused on {', '.join(held)})")
   '';
 
   pin = pkgs.writeShellApplication {
@@ -111,9 +117,9 @@ let
       }
       unpin
       [[ ''${1:-} == stop ]] && exit 0
-      ${lib.concatMapStrings (route: ''
-        ip -6 route replace ${route} dev ${interface} table ${toString routeTable}
-      '') overlayRoutes}
+      ${lib.concatMapStrings (address: ''
+        ip -6 route replace ${address}/128 dev ${interface} table ${toString routeTable}
+      '') pinned}
       for rule in "''${rules[@]}"; do
         # shellcheck disable=SC2086
         ip -6 rule add pref 0 $rule
@@ -228,9 +234,10 @@ let
           # A port that did not change (the link is down, so the socket is not bound) is said so: it is not a rotation.
           if [[ $new =~ ^[1-9][0-9]*$ && $new != "$old" ]]; then
             say "$controller silent for $((now - since)) s over ${interface}; rotated the WireGuard source port (was ''${old:-?}, now $new); restarting $unit in $settle s if that does not help"
-            # Mirrored WSL delivers the controller's datagrams only to a port reserved on the host.
+            # Mirrored WSL delivers the controller's datagrams only to a port reserved on the host; whether this one is
+            # shows only in the controller answering on a later tick.
             if [[ $mirrored == true ]]; then
-              if reserved=$(${reserve} "$new" 2>&1); then say "$reserved"; else complain "could not reserve the new port: $reserved"; fi
+              if attempt=$(${reserve} "$new" 2>&1); then say "$attempt"; else complain "the new port is not the tunnel's: $attempt"; fi
             fi
           else
             say "$controller silent for $((now - since)) s over ${interface}; the WireGuard source port did not change (was ''${old:-?}, now ''${new:-?}); restarting $unit in $settle s if that does not help"
@@ -264,10 +271,6 @@ in
         && settleSeconds >= 2 * intervalSeconds
         && minRestartSeconds >= graceSeconds;
       message = "The fleet watchdog needs a grace and a settle time of at least two intervals and a restart gap of at least the grace.";
-    }
-    {
-      assertion = !mirrored || overlayRoutes != [ ];
-      message = "The fleet pin needs the IPv6 routes the ${interface} tunnel carries.";
     }
   ];
 

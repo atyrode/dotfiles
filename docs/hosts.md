@@ -1042,18 +1042,21 @@ What changes in the isolation argument, and what does not:
   elevated apply rewrites them.
 - **The watchdog's source-port rotation stays.** It is harmless without NAT (a
   new port on the same path) and still covers a different cause of silence; it
-  is no longer the expected cure. After a rotation it reserves the new port
-  (next item).
-- **The fleet tunnel is pinned and its port reserved.** `wsl-fleet-pin.service`
-  follows `wireguard-fleet.service`. It adds an IPv6 rule at priority 0 that
-  sends the tunnel's `/56` to a table holding only the route through `fleet`, so
-  a route WSL mirrors from Windows, or a rule WSL adds for the guest's own
-  traffic (priority 1 and later), cannot take dev-01's overlay away from the
-  tunnel. It then binds the tunnel's UDP port once from
-  user space: mirrored WSL reserves a guest port on the Windows host only when it
-  sees a `bind()`, and the kernel's WireGuard socket never makes one
-  ([microsoft/WSL#10842](https://github.com/microsoft/WSL/issues/10842)). The
-  bind fails with `EADDRINUSE`, which shows it named the tunnel's own port.
+  is no longer the expected cure. After a rotation it offers the new port for
+  reservation (next item).
+- **The fleet tunnel is pinned, and its port offered for reservation.**
+  `wsl-fleet-pin.service` follows `wireguard-fleet.service`. It adds IPv6 rules
+  at priority 0 that send dev-01's `::1` and the Mac's address (single `/128`s)
+  to a table holding only their routes through `fleet`. A route WSL mirrors from
+  Windows, or a rule WSL adds for the guest's own traffic (priority 1 and
+  later), cannot take them away from the tunnel. The rest of the prefix is left
+  alone, so the attestation fixture's own routing of the `fleet6` canary still
+  wins. The unit then binds the tunnel's UDP port once from user space: mirrored
+  WSL reserves a guest port on the Windows host only when it sees a `bind()`,
+  and the kernel's WireGuard socket never makes one
+  ([microsoft/WSL#10842](https://github.com/microsoft/WSL/issues/10842)). It is
+  logged as an attempt: the bind fails with `EADDRINUSE` whether or not the host
+  reserved the port, so only dev-01 answering over the tunnel shows it worked.
   The watchdog's `state:` lines name the device the guest uses to reach dev-01
   (`controller_dev=`).
 

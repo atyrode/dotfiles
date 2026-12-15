@@ -11,6 +11,8 @@ let
   wgPort = 51820;
   hubOverlay = "fd42:944:0:100::1";
   wslOverlay = "fd42:944:0:100::10";
+  # Stands for the attestation's fleet6 canary: another address of the overlay prefix.
+  canary = "fd42:944:0:100:0:ffff:0:2";
   fixture = {
     inherit interface;
     controller = hubOverlay;
@@ -19,7 +21,7 @@ let
     settleSeconds = 6;
     minRestartSeconds = 45;
     networkingMode = "mirrored";
-    overlayRoutes = [ "fd42:944:0:100::/64" ];
+    pinned = [ hubOverlay ];
   };
   keyFile = "/var/lib/fleet-fixture.key";
 in
@@ -109,10 +111,11 @@ pkgs.testers.runNixOSTest {
       def pin_journal():
           return wsl.succeed("journalctl -u wsl-fleet-pin.service --no-pager -o cat")
 
-      # The pin came up with the tunnel and reserved the tunnel's own port: the bind it made failed on that port.
+      # The pin came up with the tunnel and offered the tunnel's own port to WSL: the bind it made was refused on that
+      # port. (That is all a refusal shows; reachability is what proves delivery.)
       wsl.wait_for_unit("wsl-fleet-pin.service")
       start_port = wsl.succeed("wg show ${interface} listen-port").strip()
-      assert f"reserved UDP port {start_port} (IPv6, IPv4 held by the tunnel)" in pin_journal(), pin_journal()
+      assert f"attempted a reservation of UDP port {start_port} (bind refused on IPv6, IPv4)" in pin_journal(), pin_journal()
 
       # What mirrored WSL puts in the guest, as stand-ins: a Windows route to the controller on another device (more
       # specific than the tunnel's), and a rule that sends the guest's TCP to a table of its own first.
@@ -127,6 +130,15 @@ pkgs.testers.runNixOSTest {
       for proto in ("", "ipproto tcp", "ipproto udp"):
           assert dev("${hubOverlay}", proto) == "${interface}", proto
       assert dev("${wslOverlay}") == "lo", "the guest's own overlay address must stay local"
+      # The attestation's fleet6 canary is another overlay address; its fixture routes root's TCP and UDP to it
+      # elsewhere at priority 1910 (myparcelle-ci-wsl-attest-fixture.sh), and that must still win over the pin.
+      wsl.succeed(
+          "ip -6 route add ${canary}/128 dev mirror0 table 1910 && "
+          "ip -6 rule add priority 1910 uidrange 0-0 to ${canary}/128 ipproto tcp dport 45938 lookup 1910 && "
+          "ip -6 rule add priority 1910 uidrange 0-0 to ${canary}/128 ipproto udp dport 45938 lookup 1910"
+      )
+      for proto in ("tcp", "udp"):
+          assert dev("${canary}", f"ipproto {proto} dport 45938 uid 0") == "mirror0", proto
       wsl.succeed("ping -6 -c1 -W2 ${hubOverlay}")
       wsl.succeed("curl -g -sf --max-time 5 -o /dev/null 'http://[${hubOverlay}]:8000/'")
 
@@ -138,15 +150,16 @@ pkgs.testers.runNixOSTest {
       wsl.succeed("systemctl start wsl-fleet-pin.service")
       assert dev("${hubOverlay}", "ipproto tcp") == "${interface}"
 
-      # A restart of the tunnel recreates the device and its port: the pin follows, once, with the new port reserved.
+      # A restart of the tunnel recreates the device and its port: the pin follows, once, and offers the new port.
       wsl.succeed(f"systemctl restart {UNIT}")
       wsl.wait_for_unit("wsl-fleet-pin.service")
       wsl.wait_until_succeeds("ping -6 -c1 -W2 ${hubOverlay}")
       assert wsl.succeed("ip -6 rule show | grep -cF 'lookup 51820'").strip() == "1"
       assert dev("${hubOverlay}", "ipproto tcp") == "${interface}"
+      assert dev("${canary}", "ipproto tcp dport 45938 uid 0") == "mirror0"
       wsl.succeed("curl -g -sf --max-time 5 -o /dev/null 'http://[${hubOverlay}]:8000/'")
       restart_port = wsl.succeed("wg show ${interface} listen-port").strip()
-      assert f"reserved UDP port {restart_port} (" in pin_journal(), pin_journal()
+      assert f"attempted a reservation of UDP port {restart_port} (" in pin_journal(), pin_journal()
 
       def invocation():
           return wsl.succeed(f"systemctl show -p InvocationID --value {UNIT}").strip()
@@ -194,7 +207,7 @@ pkgs.testers.runNixOSTest {
       assert "restarted; the next restart" not in window and "did not change" not in window, window
       assert "(last remedy: rotate)" in window, window
       assert len(states(window, f"{HUB4}:")) == 2, window
-      assert f"reserved UDP port {wsl.succeed('wg show ${interface} listen-port').strip()} (" in window, window
+      assert f"attempted a reservation of UDP port {wsl.succeed('wg show ${interface} listen-port').strip()} (" in window, window
       hub.succeed("iptables -F INPUT")
 
       # The guest's tunnel state goes wrong in a way a new port cannot fix (here the peer is gone from the interface; on

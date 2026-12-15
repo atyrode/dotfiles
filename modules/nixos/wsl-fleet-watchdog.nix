@@ -309,7 +309,9 @@ in
       Type = "oneshot";
       RemainAfterExit = true;
       ExecStart = lib.getExe pin;
-      ExecStop = "${lib.getExe pin} stop";
+      # Post, not ExecStop: a stop that lands while the start is still running (a tunnel stopped just after a restart)
+      # kills the start after it may have added rules, and systemd runs ExecStop only for a unit that became active.
+      ExecStopPost = "${lib.getExe pin} stop";
     };
   };
 

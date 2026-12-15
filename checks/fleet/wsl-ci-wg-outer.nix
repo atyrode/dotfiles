@@ -27,8 +27,9 @@ let
     "myparcelle-ci-wsl-fetch"
     "myparcelle-ci-wsl-registrar"
   ];
-  # The mark only counts if no pool UID can set it: SO_MARK takes CAP_NET_ADMIN (or CAP_NET_RAW) over the guest's
-  # network namespace. No unit of a pool user may carry ambient capabilities, and no wrapper may hand out either.
+  # The mark only counts if no pool UID can set it: SO_MARK takes CAP_NET_ADMIN, or CAP_NET_RAW since Linux 5.17, over
+  # the guest's network namespace. No unit of a pool user may carry ambient capabilities, and no wrapper may hand out
+  # either.
   poolUnitCaps = lib.filterAttrs (
     _: unit:
     builtins.elem (unit.serviceConfig.User or null) poolUsers
@@ -38,6 +39,23 @@ let
     _: wrapper:
     builtins.match ".*cap_net_(admin|raw).*" (lib.toLower (wrapper.capabilities or "")) != null
   ) wslConfig.security.wrappers;
+  # The controller's own cut and lift (`ci-burst off`/`on`, a failed-closed stop), sourced from the controller like
+  # checks/fleet/wsl-ci-stop-test.sh does, with the rule files the guest's controller is given.
+  controlScript = pkgs.writeShellScript "wsl-ci-wg-outer-controller" ''
+    set -euo pipefail
+    source ${../../modules/nixos/myparcelle-ci-wsl-hold.sh}
+    source <(${lib.getExe pkgs.gnused} -n '/^hold_lock() {/,/^}/p;/^hold_unlock() {/,/^}/p;/^cut_seq() {/,/^}/p;/^cut_locked() {/,/^}/p;/^cut_pool() {/,/^}/p;/^lift_cut() {/,/^}/p' ${../../modules/nixos/myparcelle-ci-wsl-control.sh})
+    declare -F hold_lock hold_unlock cut_seq cut_locked cut_pool lift_cut >/dev/null
+    runtime=/run/wsl-ci-wg-outer
+    hold=$runtime/operator-hold
+    WSL_CI_CUT_RULES=${cutRules}
+    WSL_CI_LIFT_RULES=${liftRules}
+    mkdir -p "$runtime"
+    case $1 in
+      cut) cut_pool ;;
+      lift) lift_cut "$(cut_seq)" absent ;;
+    esac
+  '';
 in
 assert lib.assertMsg (fwMark != null) "the guest's fleet tunnel must carry an fwMark";
 assert lib.assertMsg (
@@ -185,17 +203,37 @@ pkgs.testers.runNixOSTest {
       check_pool(lifted=True)
       check_mark(lifted=True)
 
-      # Cut, as after `ci-burst off`.
-      load("${cutRules}")
+      # Cut, as after `ci-burst off` or a failed-closed stop: through the controller's own transaction.
+      def control(action):
+          wsl.succeed(f"${controlScript} {action}")
+
+      def exemptions_on_top(chain):
+          lines = [line.strip() for line in wsl.succeed(f"nft list chain inet myparcelle_ci_wsl {chain}").splitlines()]
+          rules = [line for line in lines if line and not line.startswith(("table", "chain", "type", "}"))]
+          assert rules[0] == f"meta mark 0x{int('${fwMark}', 16):08x} udp dport 51820 accept", (chain, rules)
+          assert rules[1] == 'meta skuid ${toString registrarUid} oifname "fleet" ip6 daddr ${controller} tcp dport 22 accept', (chain, rules)
+
+      control("cut")
+      exemptions_on_top("cut_out")
+      exemptions_on_top("output")
       before = cut_dropped()
       check_pool(lifted=False)
       check_mark(lifted=False)
       assert cut_dropped() > before, "the cut dropped nothing of the pool"
 
       # Lifted again (`ci-burst on`), and the same proof holds.
-      load("${liftRules}")
+      control("lift")
+      exemptions_on_top("output")
       check_pool(lifted=True)
       check_mark(lifted=True)
+
+      # Every cut rebuilds `cut_out` from the same transaction: the exemptions are its first rules each time.
+      for action in ("cut", "lift", "cut", "lift"):
+          control(action)
+          exemptions_on_top("output")
+          if action == "cut":
+              exemptions_on_top("cut_out")
+              assert ssh_banner(${toString registrarUid}) and ssh_banner(), action
 
       # Mutation: without the tunnel's own accept, the registrar's SSH dies in the deny list again, the tunnel's flow
       # takes the pool's mark, and the cut then silences the tunnel for everybody.
@@ -210,7 +248,7 @@ pkgs.testers.runNixOSTest {
       # Restored: a flow that already carries the pool's mark keeps it (conntrack outlives the rules), so the tunnel
       # comes back on a new source port, as the watchdog's rotation gives it; then everything holds again.
       load("${rules}", table=True)
-      load("${cutRules}")
+      control("cut")
       wsl.succeed("wg set fleet listen-port 0")
       wsl.wait_until_succeeds("ping -6 -c1 -W2 ${controller}", timeout=60)
       check_pool(lifted=False)

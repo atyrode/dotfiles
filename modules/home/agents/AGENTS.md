@@ -189,6 +189,10 @@ sessions for coordination and hand implementation to new sessions or subagents.
 OMP loads personal guidance at startup. Codex can reload the global file
 during a session. Neither guarantees current repository instructions.
 
+Code an agent writes, pilots and diagnostics included, is written in a
+checkout on a branch and pushed; `/tmp` holds only disposable output. Why:
+approved pilot code that lived only in a `/tmp` directory was nearly lost.
+
 ## Shared machines
 
 On a shared machine, stop only a job you started, by its exact owned handle (in

@@ -201,6 +201,8 @@ let
           "dev-01-state-backup"
           "dev-01-state-backup-password"
           "github-agent-app"
+          # Operator-supplied (a prompt): the myparcelle-reviewer App's private key; only the broker reads it.
+          "github-reviewer-app"
           "operator-alerts"
           "tern-workspace-dns"
         ]

@@ -6,7 +6,11 @@ the state directory, and sends the changes to the operator as a single direct
 message from the operator's own bot: create the DM channel (Discord returns the existing one), post the message.
 
 A check alerts after two consecutive failures and sends one "recovered" when
-it passes again. An alert that stays open is repeated daily, and sent again
+it passes again. A failed unit that merely disappears from the failed list
+passes only when systemd's journal records a successful start of it after the
+last scan that saw it failing (or the unit no longer exists): a reload,
+re-exec or reset-failed during an activation clears the failed state without
+running the unit. An alert that stays open is repeated daily, and sent again
 early when its failure detail changes and the new detail holds for as many
 consecutive runs as a new alert needs. The credential is
 a JSON file read from the systemd credential directory, never from argv.
@@ -46,6 +50,16 @@ def parse_failed(output, ignore):
     return units
 
 
+def manager_context(user):
+    """subprocess.run arguments that reach `user`'s systemd manager (a pwd entry) as that user."""
+    return {
+        "user": user.pw_uid,
+        "group": user.pw_gid,
+        "extra_groups": [],
+        "env": {"XDG_RUNTIME_DIR": f"/run/user/{user.pw_uid}", "PATH": os.environ.get("PATH", "")},
+    }
+
+
 def systemctl_failed(ignore, user=None):
     """Failed units of the system manager, or of `user`'s (a pwd entry).
 
@@ -57,14 +71,52 @@ def systemctl_failed(ignore, user=None):
     command = ["systemctl", "list-units", "--failed", "--plain", "--no-legend", "--no-pager", "--full"]
     if user is not None:
         command.insert(1, "--user")
-        kwargs = {
-            "user": user.pw_uid,
-            "group": user.pw_gid,
-            "extra_groups": [],
-            "env": {"XDG_RUNTIME_DIR": f"/run/user/{user.pw_uid}", "PATH": os.environ.get("PATH", "")},
-        }
+        kwargs = manager_context(user)
     out = subprocess.run(command, capture_output=True, text=True, timeout=30, check=True, **kwargs).stdout
     return parse_failed(out, ignore)
+
+
+JOB_FINISHED = "39f53479d3a045ac8e11786248231fbf"  # systemd's MESSAGE_ID for a finished job: "Finished X." / "Started X."
+
+
+def unit_recovered(key, since):
+    """Whether the failed unit behind `key` has since run successfully, or is gone.
+
+    `key` is `unit:system:UNIT` or `unit:user:NAME:UNIT`. systemd forgets a
+    failed state on a reload, re-exec or reset-failed, and a unit that is clean
+    again keeps no result, so its absence from the failed list proves nothing.
+    The journal does: a start job of the unit that finished with `done` after
+    `since`. A unit file that no longer exists has nothing left to fail. When
+    either probe cannot run, the answer is no: the alert stays open.
+    """
+    kwargs, scope = {}, ["systemctl"]
+    if key.startswith("unit:user:"):
+        name, _, unit = key[len("unit:user:") :].partition(":")
+        try:
+            user = pwd.getpwnam(name)
+        except KeyError:
+            return True  # The account is gone with its units.
+        scope = ["systemctl", "--user"]
+        kwargs = manager_context(user)
+        match = ["--since", f"@{int(since)}", f"_UID={user.pw_uid}", f"USER_UNIT={unit}"]
+    else:
+        unit = key[len("unit:system:") :]
+        match = ["--since", f"@{int(since)}", f"UNIT={unit}"]
+    try:
+        load = subprocess.run(
+            scope + ["show", "--property=LoadState", "--value", unit],
+            capture_output=True, text=True, timeout=30, check=True, **kwargs,
+        ).stdout.strip()
+        if load == "not-found":
+            return True
+        journal = subprocess.run(
+            ["journalctl", "--no-pager", "--quiet", "--lines=1", "--output=cat", *match,
+             f"MESSAGE_ID={JOB_FINISHED}", "JOB_RESULT=done", "JOB_TYPE=start"],
+            capture_output=True, text=True, timeout=30, check=True,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return bool(journal.strip())
 
 
 def check_system_units(cfg):
@@ -404,13 +456,17 @@ def block(host, key, detail, seconds, recovered=False, reminder=False, previous=
     return "\n".join(lines)
 
 
-def advance(state, results, owned, now, cfg):
+def advance(state, results, owned, now, cfg, recovered=unit_recovered):
     """Update counters in place; return [(block, entry, alerting)] for the DM.
 
     A recorded key under an `owned` prefix that the run no longer reports has
-    passed. Any other recorded key the run did not report (its probe could not
+    passed, except an alerting unit: a reload, re-exec or reset-failed clears
+    its failed state without running it, so it stays failing, with its last
+    detail, until `recovered(key, last seen failing)` finds a successful run.
+    Any other recorded key the run did not report (its probe could not
     run) is left as it was. `since` is the first failure of the current run of
     failures; entries from before it was kept fall back to when they alerted.
+    `seen` is the last scan that reported the failure.
     `shown` is the detail last delivered for an open alert and `repeats` the
     consecutive runs with the current detail: an open alert whose detail
     differs from `shown` for `failuresBeforeAlert` runs is sent again.
@@ -418,10 +474,15 @@ def advance(state, results, owned, now, cfg):
     checks = state.setdefault("checks", {})
     changes = []
     for key in sorted(set(checks) | set(results)):
-        if key in results:
+        reported = key in results
+        if reported:
             detail = results[key]
         elif any(key.startswith(prefix) for prefix in owned):
             detail = None
+            entry = checks[key]
+            if key.startswith("unit:") and entry["alerting"]:
+                if not recovered(key, entry.get("seen", entry.get("since", entry["notified"]))):
+                    detail = entry.get("detail", "failed")
         else:
             continue
         entry = checks.setdefault(key, {"fails": 0, "alerting": False, "notified": 0})
@@ -449,6 +510,8 @@ def advance(state, results, owned, now, cfg):
             entry["since"] = now
             entry["repeats"] = 0
         entry["fails"] += 1
+        if reported:
+            entry["seen"] = now
         if entry["alerting"]:
             # Open alerts from before `shown` was kept delivered their stored detail.
             entry.setdefault("shown", entry.get("detail", detail))
@@ -519,7 +582,7 @@ def fit(changes):
 # ---- one run ----------------------------------------------------------------
 
 
-def run(cfg, state, sender, collector=collect, now=None):
+def run(cfg, state, sender, collector=collect, now=None, recovered=unit_recovered):
     """Advance `state` by one scan. `sender(text)` raises when undelivered."""
     now = time.time() if now is None else now
     results, owned = collector(cfg)
@@ -527,7 +590,7 @@ def run(cfg, state, sender, collector=collect, now=None):
     frequent = week is not None and week > WSL_PENDING_PER_WEEK
     if frequent and WSL_PENDING_KEY in results:
         results[WSL_PENDING_KEY] = None
-    changes = advance(state, results, owned, now, cfg)
+    changes = advance(state, results, owned, now, cfg, recovered)
     stamp = time.strftime("%G-W%V", time.gmtime(now))
     if frequent and time.gmtime(now).tm_wday == 0 and state.get("wslWeekly") != stamp:
         line = (
@@ -569,7 +632,7 @@ def run(cfg, state, sender, collector=collect, now=None):
                     if alerting:
                         entry["shown"] = entry["detail"]
                     else:
-                        for field in ("detail", "since", "shown", "repeats"):
+                        for field in ("detail", "since", "seen", "shown", "repeats"):
                             entry.pop(field, None)
     for key in [k for k, e in state.get("checks", {}).items() if not e["alerting"] and e["fails"] == 0]:
         del state["checks"][key]

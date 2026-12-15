@@ -68,18 +68,23 @@ LC_ALL=C sed -e 's/\r$//' -e '/^[[:space:]]*#/d' -e '/^[[:space:]]*$/d' "$terms"
   refuse "the private-terms file at $terms could not be read"
 [[ -s "$pat" ]] || exit 0
 
-# stdin: records to match; the numbers of the records that match go to stdout.
-# Extra arguments go to grep (-z for NUL-separated records). A grep status above
-# 1 is an error, not "no match": the check could not run, so it refuses. Reads
-# all of stdin, so an upstream writer never dies of SIGPIPE.
+# stdin: records to match; the numbers of the records that match go to stdout,
+# one per line, and nothing else ever does: anything that is not a number is an
+# error, because it would be text of a record, and so possibly a term. Extra
+# arguments go to grep (-z for NUL-separated records, which then stay NUL-
+# separated until only numbers are left, since a record may hold a newline). A
+# grep status above 1 is an error, not "no match": the check could not run, so
+# it refuses. Reads all of stdin, so an upstream writer never dies of SIGPIPE.
 # shellcheck disable=SC2329 # reached through the checkers
 hit_indices() {
-  local st
+  local st cutz=()
+  [[ "${1:-}" != -z ]] || cutz=(-z)
   set +e
-  grep -n -a -F -i -f "$pat" "$@" | cut -d: -f1
+  grep -n -a -F -i -f "$pat" "$@" | cut "${cutz[@]}" -d: -f1 | tr '\0' '\n' |
+    awk '!/^[0-9]+$/ { bad = 1; next } { print } END { exit bad }'
   st=("${PIPESTATUS[@]}")
   set -e
-  ((st[0] <= 1 && st[1] == 0))
+  ((st[0] <= 1 && st[1] == 0 && st[2] == 0 && st[3] == 0))
 }
 
 # stdin: NUL-separated paths; $1 says where they came from. A path that matches

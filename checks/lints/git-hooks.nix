@@ -250,6 +250,19 @@ pkgs.runCommand "check-git-hooks"
     git rm -q -f --cached "$term-notes.txt"
     rm "$term-notes.txt"
 
+    # A name may hold a newline. The record stays whole, and what is printed
+    # is still only a number.
+    nlname=$(printf 'x\n%s.txt' "$term")
+    printf 'clean\n' > "$nlname"
+    git add .
+    if git commit -q -m newline >"$TMPDIR/pt.out" 2>&1; then
+      echo "a staged file name with a newline and a private term must be refused" >&2
+      exit 1
+    fi
+    refused 'staged newline name' 'private term found in a file name (staged, entry 1)'
+    git rm -q -f --cached "$nlname"
+    rm "$nlname"
+
     # A deny-list of only comments and blank lines refuses nothing.
     printf 'says %s here\n' "$term" > leak.txt
     git add leak.txt
@@ -457,6 +470,22 @@ pkgs.runCommand "check-git-hooks"
     fi
     grep -q 'does not point to a commit' "$TMPDIR/pt.out" \
       || { echo "the refusal must say the ref is not a commit" >&2; cat "$TMPDIR/pt.out" >&2; exit 1; }
+
+    # The same newline name in a pushed commit.
+    printf 'clean\n' > "$nlname"
+    git add .
+    git commit -q -m 'add newline name'
+    if ptpush "$(git rev-parse HEAD~1)" "$(git rev-parse HEAD)" >"$TMPDIR/pt.out" 2>&1; then
+      echo "a pushed file name with a newline and a private term must be refused" >&2
+      exit 1
+    fi
+    grep -q 'private term found in a file name (commit ' "$TMPDIR/pt.out" \
+      || { echo "the push refusal must name a file name" >&2; cat "$TMPDIR/pt.out" >&2; exit 1; }
+    if grep -qi placeholder "$TMPDIR/pt.out"; then
+      echo "the newline file name refusal must not echo the term" >&2
+      cat "$TMPDIR/pt.out" >&2
+      exit 1
+    fi
 
     mkdir "$out"
   ''

@@ -117,7 +117,7 @@ async function gh<T>(args: string[]): Promise<T> {
   return JSON.parse(out) as T; // output of our own `--json` field list
 }
 
-interface WaitingRun { id: number; path: string; name: string; head_sha: string; created_at: string; updated_at: string; html_url: string }
+interface WaitingRun { id: number; path: string; display_title: string; head_sha: string; created_at: string; updated_at: string; html_url: string }
 const changelogCache = new Map<string, string | null>();
 export async function pendingDeployments(): Promise<PendingDeploy[]> {
   const runs = await gh<{ workflow_runs: WaitingRun[] }>(["api", `repos/${REPO}/actions/runs?status=waiting&per_page=100`]);
@@ -125,15 +125,15 @@ export async function pendingDeployments(): Promise<PendingDeploy[]> {
     const pending = await gh<{ environment: { name: string }; wait_timer_started_at: string | null }[]>(["api", `repos/${REPO}/actions/runs/${run.id}/pending_deployments`]);
     const production = pending.find((p) => p.environment.name === "production");
     if (!production) return null;
-    if (!changelogCache.has(run.head_sha)) {
+    const sha = /^deploy ([0-9a-f]{40})$/i.exec(run.display_title)?.[1] ?? run.head_sha;
+    if (!changelogCache.has(sha)) {
       let files: { name: string }[];
-      try { files = await gh<{ name: string }[]>(["api", `repos/${REPO}/contents/release-notes?ref=${run.head_sha}`]); }
+      try { files = await gh<{ name: string }[]>(["api", `repos/${REPO}/contents/release-notes?ref=${sha}`]); }
       catch (e) { if (!String(e).includes("HTTP 404")) throw e; files = []; }
       const latest = files.map((f) => f.name).filter((n) => /^\d{4}-\d{2}-\d{2}\.md$/.test(n)).sort().at(-1);
-      changelogCache.set(run.head_sha, latest ? `https://github.com/${REPO}/blob/${run.head_sha}/release-notes/${latest}` : null);
+      changelogCache.set(sha, latest ? `https://github.com/${REPO}/blob/${sha}/release-notes/${latest}` : null);
     }
-    const sha = /\b[0-9a-f]{40}\b/i.exec(run.name)?.[0] ?? run.head_sha;
-    return { id: run.id, sha, since: production.wait_timer_started_at ?? run.updated_at ?? run.created_at, url: run.html_url, changelog: changelogCache.get(run.head_sha) ?? null };
+    return { id: run.id, sha, since: production.wait_timer_started_at ?? run.updated_at ?? run.created_at, url: run.html_url, changelog: changelogCache.get(sha) ?? null };
   }));
   return deploys.filter((d): d is PendingDeploy => d !== null);
 }

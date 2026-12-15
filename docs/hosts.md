@@ -930,6 +930,16 @@ port holds an attestation. The guest therefore runs in WSL's *mirrored*
 networking mode, which has no NAT: it shares the host's interfaces and
 addresses, and the tunnel's UDP leaves through the host's own stack.
 
+**Declared now: nat (fallback).** The first mirrored run (15 December) could not
+reach dev-01 over the tunnel: dev-01 lost about half its pings to the guest,
+and the guest's TCP to dev-01 timed out, although handshakes continued. The
+guest is back on NAT, where the WinNAT drop above returns and only the
+watchdog's rotation and restart mitigate it. Mirrored mode with the fleet pin
+and port reservation below (#1166, covered by `checks.wsl-fleet-watchdog`) is
+the path to try again later. Neither runs under NAT: `wsl-fleet-pin.service`
+exists only when the declared mode is `mirrored`. Everything below about
+mirrored mode applies once `networkingMode` is set to `mirrored` again.
+
 The mode is declared once, `networkingMode` in
 [`fleet/machines/wsl/address.nix`](../fleet/machines/wsl/address.nix)
 (`services.myparcelle-ci-wsl.networkingMode`, default that value). Two things

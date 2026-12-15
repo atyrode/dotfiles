@@ -117,8 +117,9 @@ const VIEWS = {
           <button class="btn" data-open="lane:${esc(a.lane)}">${esc(l?.name ?? a.lane)} lane</button>
           ${l?.paneId ? `<button class="btn primary" data-focus="${l.paneId}">${ic("arrow")}Answer in Tern</button>` : ""}</div>`
         + section("The question", `<p class="prose">${esc(a.question)}${src("parsed")}</p>`)
-        + `<dl class="kv"><dt>Short title</dt><dd>${src(a.labelSource)}</dd>${a.since ? `<dt>Since</dt><dd>${paris(a.since, { weekday: "short", hour: "2-digit", minute: "2-digit" })} Paris</dd>` : ""}
-          <dt>Frees</dt><dd>${a.unblocks} open item${a.unblocks === 1 ? "" : "s"}${src("inferred")}</dd></dl>`,
+        + `<dl class="kv"><dt>Short title</dt><dd>${a.labelSource === "parsed" ? "Written by the lane" : "Worked out from the question"}${src(a.labelSource)}</dd>
+          ${a.since ? `<dt>Since</dt><dd>${paris(a.since, { weekday: "short", hour: "2-digit", minute: "2-digit" })} Paris</dd>` : ""}
+          ${a.unblocks ? `<dt>Frees</dt><dd>${a.unblocks} open item${a.unblocks === 1 ? "" : "s"}${src("inferred")}</dd>` : ""}</dl>`,
     };
   },
   asks() {

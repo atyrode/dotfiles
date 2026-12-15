@@ -144,20 +144,26 @@ pkgs.runCommand "check-git-hooks"
       exit 1
     fi
 
-    # Private-term guard. A throwaway deny-list holds one made-up term, in a
-    # different case from the text that names it, between a comment and a blank
-    # line. A refusal must say where, and must never say what.
+    # Private-term guard. A throwaway deny-list holds made-up terms, in a
+    # different case from the text that names them (one has an accented
+    # capital, one a CRLF line ending), between a comment and a blank line. A
+    # refusal must say where, and must never say what: no output of the guard
+    # may contain the word "placeholder".
     term='zz-placeholder-term'
     guard=${privateTermGuard}
-    terms="$TMPDIR/private-terms.txt"
-    printf '# placeholder deny-list\n\nZZ-Placeholder-Term\n' > "$terms"
-    chmod 600 "$terms"
-    export ATYRODE_PRIVATE_TERMS_FILE="$terms"
+    use_terms() { # use_terms <name> <mode>: a deny-list in $TMPDIR/xdg-<name>
+      mkdir -p "$TMPDIR/xdg-$1/atyrode"
+      printf '# placeholder deny-list\n\nZZ-Placeholder-Term\r\nzz-ÉCOLE-placeholder\n' > "$TMPDIR/xdg-$1/atyrode/private-terms.txt"
+      chmod "$2" "$TMPDIR/xdg-$1/atyrode/private-terms.txt"
+      export XDG_CONFIG_HOME="$TMPDIR/xdg-$1"
+    }
+    use_terms main 600
     refused() { # refused <description> <expected output line>
       grep -qxF "$2" "$TMPDIR/pt.out" \
         || { echo "$1: expected the output to say: $2" >&2; cat "$TMPDIR/pt.out" >&2; exit 1; }
-      if grep -qi "$term" "$TMPDIR/pt.out"; then
+      if grep -qi placeholder "$TMPDIR/pt.out"; then
         echo "$1: the refusal must not echo the term" >&2
+        cat "$TMPDIR/pt.out" >&2
         exit 1
       fi
     }
@@ -183,6 +189,14 @@ pkgs.runCommand "check-git-hooks"
       exit 1
     fi
     refused 'staged line' 'private term found in leak.txt:3'
+
+    # The deny-list is where the machine's configuration puts it and nowhere
+    # else: an environment variable cannot point the hook at another file.
+    if ATYRODE_PRIVATE_TERMS_FILE="$TMPDIR/absent.txt" "$guard" commit >"$TMPDIR/pt.out" 2>&1; then
+      echo "the deny-list location must not be overridable" >&2
+      exit 1
+    fi
+    refused 'override attempt' 'private term found in leak.txt:3'
     git rm -q --cached leak.txt
     rm leak.txt
 
@@ -195,6 +209,35 @@ pkgs.runCommand "check-git-hooks"
     fi
     refused 'appended line' 'private term found in ok.txt:4'
     git reset -q --hard
+
+    # Case folding follows the locale the guard pins, so an accented capital
+    # in the list matches its lowercase spelling.
+    printf 'says zz-école-placeholder here\n' > accent.txt
+    git add accent.txt
+    if git commit -q -m accent >"$TMPDIR/pt.out" 2>&1; then
+      echo "an accented term must match in another case" >&2
+      exit 1
+    fi
+    refused 'accented line' 'private term found in accent.txt:1'
+    git rm -q -f --cached accent.txt
+    rm accent.txt
+
+    # Content git would call binary is scanned as text: a NUL byte, and the
+    # binary and -diff attributes.
+    printf 'a\0says %s\n' "$term" > bin.dat
+    printf '*.attr binary\n*.nd -diff\n' > .gitattributes
+    printf 'says %s\n' "$term" > a.attr
+    printf 'says %s\n' "$term" > b.nd
+    git add .
+    if git commit -q -m binary >"$TMPDIR/pt.out" 2>&1; then
+      echo "binary-looking content naming a private term must be refused" >&2
+      exit 1
+    fi
+    refused 'NUL byte' 'private term found in bin.dat:1'
+    refused 'binary attribute' 'private term found in a.attr:1'
+    refused 'diff attribute' 'private term found in b.nd:1'
+    git rm -q -f --cached bin.dat a.attr b.nd .gitattributes
+    rm bin.dat a.attr b.nd .gitattributes
 
     # A file name is a place a term can hide; the refusal cannot print it.
     printf 'clean\n' > "$term-notes.txt"
@@ -210,31 +253,32 @@ pkgs.runCommand "check-git-hooks"
     # A deny-list of only comments and blank lines refuses nothing.
     printf 'says %s here\n' "$term" > leak.txt
     git add leak.txt
-    printf '# nothing yet\n\n' > "$TMPDIR/empty-terms.txt"
-    chmod 600 "$TMPDIR/empty-terms.txt"
-    ATYRODE_PRIVATE_TERMS_FILE="$TMPDIR/empty-terms.txt" "$guard" commit \
+    mkdir -p "$TMPDIR/xdg-empty/atyrode"
+    printf '# nothing yet\n\n' > "$TMPDIR/xdg-empty/atyrode/private-terms.txt"
+    chmod 600 "$TMPDIR/xdg-empty/atyrode/private-terms.txt"
+    XDG_CONFIG_HOME="$TMPDIR/xdg-empty" "$guard" commit \
       || { echo "a deny-list with no terms must refuse nothing" >&2; exit 1; }
 
     # No file at all: the check is not set up here, so it passes in silence,
     # including at the default location.
-    ATYRODE_PRIVATE_TERMS_FILE="$TMPDIR/absent.txt" "$guard" commit >"$TMPDIR/pt.out" 2>&1 \
+    XDG_CONFIG_HOME="$TMPDIR/xdg-absent" "$guard" commit >"$TMPDIR/pt.out" 2>&1 \
       || { echo "an absent deny-list must pass" >&2; exit 1; }
     test ! -s "$TMPDIR/pt.out" || { echo "an absent deny-list must pass in silence" >&2; cat "$TMPDIR/pt.out" >&2; exit 1; }
-    env -u ATYRODE_PRIVATE_TERMS_FILE "$guard" commit >"$TMPDIR/pt.out" 2>&1 \
+    env -u XDG_CONFIG_HOME "$guard" commit >"$TMPDIR/pt.out" 2>&1 \
       || { echo "an absent default deny-list must pass" >&2; exit 1; }
     test ! -s "$TMPDIR/pt.out" || { echo "an absent default deny-list must pass in silence" >&2; exit 1; }
 
     # A deny-list other accounts can read is a disclosure of its own, and one
     # that cannot be read is a check that is not running: both refuse, and
     # neither prints a term.
-    chmod 644 "$terms"
+    use_terms open 644
     if "$guard" commit >"$TMPDIR/pt.out" 2>&1; then
       echo "a group- or world-readable deny-list must be refused" >&2
       exit 1
     fi
     grep -q 'must be mode 600' "$TMPDIR/pt.out" \
       || { echo "the refusal must name the mode problem" >&2; cat "$TMPDIR/pt.out" >&2; exit 1; }
-    if grep -qi "$term" "$TMPDIR/pt.out"; then
+    if grep -qi placeholder "$TMPDIR/pt.out"; then
       echo "the mode refusal must not echo the term" >&2
       exit 1
     fi
@@ -243,7 +287,7 @@ pkgs.runCommand "check-git-hooks"
       exit 1
     fi
     if test "$(id -u)" != 0; then
-      chmod 000 "$terms"
+      use_terms closed 000
       if "$guard" commit >"$TMPDIR/pt.out" 2>&1; then
         echo "an unreadable deny-list must be refused" >&2
         exit 1
@@ -251,11 +295,21 @@ pkgs.runCommand "check-git-hooks"
       grep -q 'not readable' "$TMPDIR/pt.out" \
         || { echo "the refusal must say the deny-list is unreadable" >&2; cat "$TMPDIR/pt.out" >&2; exit 1; }
     fi
-    chmod 600 "$terms"
+    use_terms main 600
+
+    # Fail closed: a scan that cannot run is a refusal, not a pass. Outside a
+    # repository git cannot produce the staged diff.
+    mkdir -p "$TMPDIR/ptnogit"
+    if (cd "$TMPDIR/ptnogit" && GIT_CEILING_DIRECTORIES="$TMPDIR" "$guard" commit) >"$TMPDIR/pt.out" 2>&1; then
+      echo "a scan that cannot run must refuse" >&2
+      exit 1
+    fi
+    grep -q 'private-term check refused: could not scan' "$TMPDIR/pt.out" \
+      || { echo "a failed scan must say so" >&2; cat "$TMPDIR/pt.out" >&2; exit 1; }
 
     # Pushes, in a repository with no hooks of its own so the fixture commits
-    # land unscanned and only the pre-push hook is under test. The range is
-    # what no remote ref holds; history the push builds on is not judged again.
+    # land unscanned and only the pre-push hook is under test. What a push
+    # introduces is what its destination does not hold yet.
     rm -rf "$TMPDIR/ptpush"
     mkdir "$TMPDIR/ptpush"
     cd "$TMPDIR/ptpush"
@@ -268,9 +322,9 @@ pkgs.runCommand "check-git-hooks"
     git add f.txt
     git commit -q -m fine
     zero=$(printf '0%.0s' $(seq 1 40))
-    ptpush() { # ptpush <remote oid> <local oid>
-      printf 'refs/heads/main %s refs/heads/main %s\n' "$2" "$1" \
-        | "$HOME/hooks/pre-push" origin https://example.invalid/r.git
+    ptpush() { # ptpush <remote oid> <local oid> [remote name] [ref]
+      printf '%s %s %s %s\n' "''${4:-refs/heads/main}" "$2" "''${4:-refs/heads/main}" "$1" \
+        | "$HOME/hooks/pre-push" "''${3:-origin}" "https://example.invalid/''${3:-origin}.git"
     }
     ptpush "$base" "$(git rev-parse HEAD)" >"$TMPDIR/pt.out" 2>&1 \
       || { echo "a clean push range must pass" >&2; cat "$TMPDIR/pt.out" >&2; exit 1; }
@@ -306,18 +360,103 @@ pkgs.runCommand "check-git-hooks"
     fi
     grep -q 'private term found in a file name (commit ' "$TMPDIR/pt.out" \
       || { echo "the push refusal must name a file name" >&2; cat "$TMPDIR/pt.out" >&2; exit 1; }
-    if grep -qi "$term" "$TMPDIR/pt.out"; then
+    if grep -qi placeholder "$TMPDIR/pt.out"; then
       echo "the file name refusal must not echo the term" >&2
       exit 1
     fi
 
-    # Once a remote ref holds a commit it is history, not something this push
-    # introduces: a clean commit on top of it goes through.
+    # Once the destination holds a commit it is history, not something this
+    # push introduces: a clean commit on top of it goes through. Another
+    # remote's copy of that history is no such excuse: it is new to a remote
+    # that does not have it, and is scanned again for that one.
     git update-ref refs/remotes/origin/main "$(git rev-parse HEAD)"
     git rm -q -f "$term.txt"
     git commit -q -m 'drop name'
     ptpush "$zero" "$(git rev-parse HEAD)" >"$TMPDIR/pt.out" 2>&1 \
-      || { echo "history a remote ref already holds must not be judged again" >&2; cat "$TMPDIR/pt.out" >&2; exit 1; }
+      || { echo "history the destination already holds must not be judged again" >&2; cat "$TMPDIR/pt.out" >&2; exit 1; }
+    if ptpush "$zero" "$(git rev-parse HEAD)" public >"$TMPDIR/pt.out" 2>&1; then
+      echo "history only another remote holds must be scanned for this one" >&2
+      exit 1
+    fi
+    refused 'second remote' 'private term found in g.txt:2'
+
+    # Binary-looking content in a pushed commit is scanned as text too.
+    printf 'a\0says %s\n' "$term" > bin.dat
+    git add bin.dat
+    git commit -q -m 'add binary'
+    if ptpush "$(git rev-parse HEAD~1)" "$(git rev-parse HEAD)" >"$TMPDIR/pt.out" 2>&1; then
+      echo "a pushed NUL-byte file naming a term must be refused" >&2
+      exit 1
+    fi
+    refused 'pushed NUL byte' 'private term found in bin.dat:1'
+    printf '*.attr binary\n*.nd -diff\n' > .gitattributes
+    printf 'says %s\n' "$term" > a.attr
+    printf 'says %s\n' "$term" > b.nd
+    git add .gitattributes a.attr b.nd
+    git commit -q -m 'add attributes'
+    if ptpush "$(git rev-parse HEAD~1)" "$(git rev-parse HEAD)" >"$TMPDIR/pt.out" 2>&1; then
+      echo "pushed binary-attribute files naming a term must be refused" >&2
+      exit 1
+    fi
+    refused 'pushed binary attribute' 'private term found in a.attr:1'
+    refused 'pushed diff attribute' 'private term found in b.nd:1'
+
+    # A merge is judged against its first parent: a term that only the merge
+    # introduces is found, and a clean merge of clean branches passes.
+    rm -rf "$TMPDIR/ptmerge"
+    mkdir "$TMPDIR/ptmerge"
+    cd "$TMPDIR/ptmerge"
+    git init -q -b main
+    git config user.name fixture
+    git config user.email fixture@example.invalid
+    printf 'base\n' > m.txt
+    git add m.txt
+    git commit -q -m base
+    git checkout -q -b side
+    printf 'side\n' > s.txt
+    git add s.txt
+    git commit -q -m side
+    git checkout -q main
+    printf 'main\n' > n.txt
+    git add n.txt
+    git commit -q -m main
+    pre=$(git rev-parse HEAD)
+    git checkout -q -b clean-merge
+    git merge -q --no-ff -m 'clean merge' side
+    clean_merge=$(git rev-parse HEAD)
+    git checkout -q main
+    git merge -q --no-ff --no-commit side
+    printf 'says %s\n' "$term" > evil.txt
+    git add evil.txt
+    git commit -q -m 'merge'
+    ptpush "$zero" "$clean_merge" >"$TMPDIR/pt.out" 2>&1 \
+      || { echo "a clean merge must pass" >&2; cat "$TMPDIR/pt.out" >&2; exit 1; }
+    if ptpush "$pre" "$(git rev-parse HEAD)" >"$TMPDIR/pt.out" 2>&1; then
+      echo "a merge that introduces a term must be refused" >&2
+      exit 1
+    fi
+    refused 'evil merge' 'private term found in evil.txt:1'
+
+    # Tag messages leave the machine with the tag, and a tag that names
+    # something other than a commit is not something this scan can judge.
+    git checkout -q clean-merge
+    git tag -a -m 'release notes' vclean
+    git tag -a -m "release $term" vterm
+    git tag blob-tag "$(git rev-parse HEAD:s.txt)"
+    ptpush "$zero" "$(git rev-parse refs/tags/vclean)" origin refs/tags/vclean >"$TMPDIR/pt.out" 2>&1 \
+      || { echo "a clean annotated tag must pass" >&2; cat "$TMPDIR/pt.out" >&2; exit 1; }
+    vterm=$(git rev-parse refs/tags/vterm)
+    if ptpush "$zero" "$vterm" origin refs/tags/vterm >"$TMPDIR/pt.out" 2>&1; then
+      echo "a tag message naming a term must be refused" >&2
+      exit 1
+    fi
+    refused 'tag message' "private term found in tag message $(git rev-parse --short "$vterm")"
+    if ptpush "$zero" "$(git rev-parse refs/tags/blob-tag)" origin refs/tags/blob-tag >"$TMPDIR/pt.out" 2>&1; then
+      echo "a tag that does not peel to a commit must be refused" >&2
+      exit 1
+    fi
+    grep -q 'does not point to a commit' "$TMPDIR/pt.out" \
+      || { echo "the refusal must say the ref is not a commit" >&2; cat "$TMPDIR/pt.out" >&2; exit 1; }
 
     mkdir "$out"
   ''

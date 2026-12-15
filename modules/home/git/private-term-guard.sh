@@ -2,33 +2,44 @@
 # Refuses text that names anything on the operator's local deny-list of private
 # terms. Run by the global pre-commit and pre-push hooks (modules/home/git),
 # so it holds in every repository on the machine. Nix wraps this body into
-# private-term-guard.nix, which adds the shebang, strict mode and PATH.
+# private-term-guard.nix, which adds the shebang, strict mode, PATH and locale.
 #
-#   private-term-guard commit        scan the staged changes
-#   private-term-guard push          scan the commits a push introduces; the
-#                                    pre-push ref list arrives on stdin
+#   private-term-guard commit           scan the staged changes
+#   private-term-guard push <remote>    scan what a push to <remote> introduces;
+#                                       the pre-push ref list arrives on stdin
 #
 # The deny-list is a file outside every repository, one term per line, `#`
 # comments and blank lines ignored, matched as case-insensitive fixed strings:
-#   ${ATYRODE_PRIVATE_TERMS_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/atyrode/private-terms.txt}
+#   ${XDG_CONFIG_HOME:-$HOME/.config}/atyrode/private-terms.txt
 # An absent file means the check is not set up on this machine and passes. A
 # file that exists but is group- or world-accessible, or cannot be read, is
-# refused: a deny-list that others can read is itself a disclosure.
+# refused: a deny-list that others can read is itself a disclosure. Past that
+# point the check fails closed: anything it cannot finish is a refusal, never a
+# pass. Case folding is the locale's, so accented letters fold; two spellings
+# of one accented letter (composed and decomposed Unicode) do not match each
+# other, and a term must be listed in each spelling that is in use.
 #
-# The terms are only ever read by grep through a file descriptor: they are not
-# put in any argument list or in the environment, where `ps` would show them,
-# and the findings name a location, never the term or the line it was in.
+# The terms are read by grep from a mode-600 copy in a temporary file: they are
+# not put in any argument list or in the environment, where `ps` would show
+# them, and the findings name a location, never the term or the line it was in.
 
 mode=${1:-}
+remote=${2:-}
 case "$mode" in
-  commit | push) ;;
+  commit) ;;
+  push)
+    if [[ -z "$remote" ]]; then
+      printf >&2 'usage: private-term-guard push <remote>\n'
+      exit 2
+    fi
+    ;;
   *)
-    printf >&2 'usage: private-term-guard commit|push\n'
+    printf >&2 'usage: private-term-guard commit | push <remote>\n'
     exit 2
     ;;
 esac
 
-terms=${ATYRODE_PRIVATE_TERMS_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/atyrode/private-terms.txt}
+terms=${XDG_CONFIG_HOME:-$HOME/.config}/atyrode/private-terms.txt
 
 if [[ ! -e "$terms" && ! -L "$terms" ]]; then
   exit 0
@@ -46,30 +57,37 @@ if ((8#$perms & 8#077)); then
 fi
 [[ -r "$terms" ]] || refuse "the private-terms file at $terms is not readable"
 
-# The effective terms. A blank line must never reach grep -f, where it would
-# match every line.
-patterns() {
-  tr -d '\r' <"$terms" | grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' || true
+umask 077
+pat=$(mktemp) || refuse 'no temporary file for the private terms'
+meta=$(mktemp) || refuse 'no temporary file for the diff locations'
+trap 'rm -f "$pat" "$meta"' EXIT
+
+# The effective terms, read once. A blank line must never reach grep -f, where
+# it would match every line.
+LC_ALL=C sed -e 's/\r$//' -e '/^[[:space:]]*#/d' -e '/^[[:space:]]*$/d' "$terms" >"$pat" ||
+  refuse "the private-terms file at $terms could not be read"
+[[ -s "$pat" ]] || exit 0
+
+# stdin: records to match; the numbers of the records that match go to stdout.
+# Extra arguments go to grep (-z for NUL-separated records). A grep status above
+# 1 is an error, not "no match": the check could not run, so it refuses. Reads
+# all of stdin, so an upstream writer never dies of SIGPIPE.
+# shellcheck disable=SC2329 # reached through the checkers
+hit_indices() {
+  local st
+  set +e
+  grep -n -a -F -i -f "$pat" "$@" | cut -d: -f1
+  st=("${PIPESTATUS[@]}")
+  set -e
+  ((st[0] <= 1 && st[1] == 0))
 }
 
-if [[ $(patterns | wc -l) -eq 0 ]]; then
-  exit 0
-fi
-
-# Case-insensitive fixed-string matching of stdin against the deny-list. Reads
-# all of stdin, so an upstream writer never dies of SIGPIPE under pipefail.
-matches() {
-  grep -n -a -F -i -f <(patterns) | cut -d: -f1 || true
-}
-
-tmp=$(mktemp)
-trap 'rm -f "$tmp"' EXIT
-
-# stdin: one path per line; $1 says where they came from. A path that matches
+# stdin: NUL-separated paths; $1 says where they came from. A path that matches
 # is not printed, because printing it would print the term.
+# shellcheck disable=SC2329 # reached through scan's "$checker"
 check_paths() {
   local hits n bad=0
-  hits=$(matches)
+  hits=$(hit_indices -z) || return 2
   while IFS= read -r n; do
     [[ -n "$n" ]] || continue
     printf >&2 'private term found in a file name (%s, entry %s)\n' "$1" "$n"
@@ -78,92 +96,150 @@ check_paths() {
   ((bad == 0))
 }
 
-# stdin: a zero-context unified diff. Hunk headers say how many lines each hunk
-# removes and adds, so a content line that merely begins with `++` is not
-# mistaken for a `+++` file header. Added lines go to the matcher; where each
-# came from goes to $tmp, in the same order.
-check_diff() {
+# stdin: free text (a commit or tag message); $1 names it in the finding.
+# shellcheck disable=SC2329 # reached through scan's "$checker"
+check_text() {
   local hits
-  : >"$tmp"
-  hits=$(
-    LC_ALL=C awk -v meta="$tmp" '
-      del > 0 && /^-/ { del--; next }
-      add > 0 && /^\+/ {
-        print substr($0, 2)
-        print path ":" line >> meta
-        line++
-        add--
-        next
-      }
-      del == 0 && add == 0 && /^\+\+\+ / {
-        path = substr($0, 5)
-        sub(/^b\//, "", path)
-        sub(/\t.*$/, "", path)
-        next
-      }
-      /^@@ / {
-        split($2, a, ",")
-        split($3, b, ",")
-        del = (a[2] == "") ? 1 : a[2] + 0
-        add = (b[2] == "") ? 1 : b[2] + 0
-        line = substr(b[1], 2) + 0
-      }
-    ' | matches
-  )
-  [[ -n "$hits" ]] || return 0
-  printf '%s\n' "$hits" | LC_ALL=C awk -v meta="$tmp" '
-    BEGIN { while ((getline l < meta) > 0) where[++k] = l }
-    NR <= 20 { print "private term found in " where[$1] }
-    END { if (NR > 20) print "private term found in " NR - 20 " more added lines" }
-  ' >&2
+  hits=$(hit_indices) || return 2
+  [[ -z "$hits" ]] && return 0
+  printf >&2 'private term found in %s\n' "$1"
   return 1
 }
 
-diff_flags=(-U0 --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/)
+# stdin: a zero-context unified diff. Hunk headers say how many lines each hunk
+# removes and adds, so a content line that merely begins with `++` is not
+# mistaken for a `+++` file header. Prints the added lines; where each came
+# from goes to $meta, in the same order.
+# shellcheck disable=SC2329 # reached through scan's "$checker"
+added_lines() {
+  : >"$meta"
+  LC_ALL=C awk -v meta="$meta" '
+    del > 0 && /^-/ { del--; next }
+    add > 0 && /^\+/ {
+      print substr($0, 2)
+      print path ":" line >> meta
+      line++
+      add--
+      next
+    }
+    del == 0 && add == 0 && /^\+\+\+ / {
+      path = substr($0, 5)
+      sub(/^b\//, "", path)
+      sub(/\t.*$/, "", path)
+      next
+    }
+    /^@@ / {
+      split($2, a, ",")
+      split($3, b, ",")
+      del = (a[2] == "") ? 1 : a[2] + 0
+      add = (b[2] == "") ? 1 : b[2] + 0
+      line = substr(b[1], 2) + 0
+    }
+  '
+}
+
+# shellcheck disable=SC2329 # reached through scan's "$checker"
+diff_hits() {
+  local st
+  set +e
+  added_lines | hit_indices
+  st=("${PIPESTATUS[@]}")
+  set -e
+  ((st[0] == 0 && st[1] == 0))
+}
+
+# shellcheck disable=SC2329 # reached through scan's "$checker"
+check_diff() {
+  local hits
+  hits=$(diff_hits) || return 2
+  [[ -n "$hits" ]] || return 0
+  LC_ALL=C awk -v meta="$meta" '
+    BEGIN { while ((getline l < meta) > 0) where[++k] = l }
+    NR <= 20 { print "private term found in " where[$1] }
+    END { if (NR > 20) print "private term found in " NR - 20 " more added lines" }
+  ' <<<"$hits" >&2 || return 2
+  return 1
+}
+
+# scan <checker> <label> <git arguments...>: runs git and pipes what it prints
+# through the checker. 0 is clean and 1 a finding, which the checker has
+# already printed; 2 is a scan that did not complete, whether git or the checker
+# failed, and counts as a refusal just the same.
+scan() {
+  local checker=$1 label=$2 st
+  shift 2
+  set +e
+  git "$@" | "$checker" "$label"
+  st=("${PIPESTATUS[@]}")
+  set -e
+  if ((st[0] != 0 || st[1] > 1)); then
+    printf >&2 'private-term check refused: could not scan %s\n' "$label"
+    return 2
+  fi
+  return "${st[1]}"
+}
+
+# Binary-looking content (a NUL byte, a binary attribute) is scanned as text,
+# hunks never merge, and nothing a repository's diff configuration adds around
+# a change reaches the scan.
+diff_flags=(-U0 --inter-hunk-context=0 --text --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/)
 failed=0
 
 case "$mode" in
   commit)
-    paths_clean=1
-    git -c core.quotePath=false diff --cached --name-only --diff-filter=d |
-      check_paths 'staged' || paths_clean=0
-    if ((paths_clean)); then
-      git diff --cached "${diff_flags[@]}" | check_diff || failed=1
+    if scan check_paths 'staged' diff --cached --name-only -z --diff-filter=d; then
+      scan check_diff 'the staged changes' diff --cached "${diff_flags[@]}" || failed=1
     else
       failed=1
     fi
     ;;
   push)
-    # The commits a push introduces are the ones no remote ref already holds,
-    # which is what the identity check in pre-push judges as well: history the
-    # push merely builds on was reviewed when it arrived.
+    # The commits a push introduces are the ones its destination does not hold
+    # yet. What another remote holds says nothing about this one: history
+    # that is private on one remote is new to a public one.
     zero_oid=0000000000000000000000000000000000000000
     declare -A seen=()
     while read -r _ local_oid _ remote_oid; do
       [[ -n "$local_oid" && "$local_oid" != "$zero_oid" ]] || continue
-      if [[ "$remote_oid" != "$zero_oid" ]] && git cat-file -e "$remote_oid^{commit}" 2>/dev/null; then
-        range="$remote_oid..$local_oid"
-      else
-        range="$local_oid"
+
+      # A tag ref may hold a chain of tag objects, whose messages are text that
+      # leaves the machine like a commit message. What the ref finally names
+      # must be a commit; anything else this scan cannot judge.
+      tip=$local_oid
+      while [[ $(git cat-file -t "$tip" 2>/dev/null) == tag ]]; do
+        scan check_text "tag message $(git rev-parse --short "$tip")" cat-file tag "$tip" || failed=1
+        tip=$(git cat-file tag "$tip" | awk '/^object / { print $2; exit }')
+      done
+      if [[ $(git cat-file -t "$tip" 2>/dev/null) != commit ]]; then
+        printf >&2 'private-term check refused: a pushed ref does not point to a commit\n'
+        failed=1
+        continue
       fi
-      mapfile -t commits < <(git rev-list "$range" --not --remotes)
-      for commit in "${commits[@]}"; do
-        [[ -z "${seen[$commit]:-}" ]] || continue
+
+      if [[ "$remote_oid" != "$zero_oid" ]] && git cat-file -e "$remote_oid^{commit}" 2>/dev/null; then
+        range="$remote_oid..$tip"
+      else
+        range="$tip"
+      fi
+      if ! commits=$(git rev-list "$range" --not "--remotes=$remote"); then
+        printf >&2 'private-term check refused: could not list the commits of the push\n'
+        failed=1
+        continue
+      fi
+
+      while IFS= read -r commit; do
+        [[ -n "$commit" && -z "${seen[$commit]:-}" ]] || continue
         seen[$commit]=1
         short=$(git rev-parse --short "$commit")
-        if git show -s --format=%B "$commit" | grep -a -F -i -f <(patterns) >/dev/null; then
-          printf >&2 'private term found in commit message %s\n' "$short"
-          failed=1
-        fi
-        paths_clean=1
-        git -c core.quotePath=false diff-tree -r --root --no-commit-id --name-only --diff-filter=d "$commit" |
-          check_paths "commit $short" || paths_clean=0
-        if ((paths_clean)); then
-          git diff-tree -r -p --root --no-commit-id "${diff_flags[@]}" "$commit" | check_diff || failed=1
+        scan check_text "commit message $short" show -s --format=%B "$commit" || failed=1
+        # A merge is judged against its first parent, so what the merge itself
+        # introduces, an evil merge's change included, is scanned.
+        if scan check_paths "commit $short" diff-tree -r -z --root --no-commit-id --name-only --diff-filter=d --diff-merges=first-parent "$commit"; then
+          scan check_diff "the added lines of commit $short" diff-tree -r -p --root --no-commit-id --diff-merges=first-parent "${diff_flags[@]}" "$commit" || failed=1
         else
           failed=1
         fi
-      done
+      done <<<"$commits"
     done
     ;;
 esac

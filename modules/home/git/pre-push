@@ -12,9 +12,11 @@ private_term_guard=@private_term_guard@
 refs="$(cat)"
 
 # Commits that name anything on the operator's local deny-list never leave the
-# machine, whatever the remote: the scan prints where it found a term, never
-# the term (docs/secrets.md).
-printf '%s\n' "$refs" | "$private_term_guard" push || {
+# machine, whatever the remote. What the destination already holds is judged
+# by the destination's own remote-tracking refs, so history another remote
+# holds is scanned again for this one. The scan prints where it found a term,
+# never the term (docs/secrets.md).
+printf '%s\n' "$refs" | "$private_term_guard" push "$remote_name" || {
   printf >&2 'Push blocked by the private-term check (above).\n'
   exit 1
 }

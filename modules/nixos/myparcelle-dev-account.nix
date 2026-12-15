@@ -25,8 +25,8 @@
 # home at the paths myParcelle's tooling validates (owner-only files under
 # `~/.config/atyrode` and `~/.config/myparcelle`, drop-ins in
 # `~/.config/systemd/user/myparcelle-dev.service.d`); the units that need one
-# are skipped until it exists (the watcher alone fails instead: see its unit).
-# docs/hosts.md lists them.
+# are skipped until it exists, except the watcher, which fails instead (see its
+# unit). docs/hosts.md lists them.
 {
   config,
   host,
@@ -96,16 +96,6 @@ let
     ConditionUser = user;
   };
   docs = anchor: "https://github.com/tyrode-dev/myParcelle/blob/main/${anchor}";
-
-  # The watcher's notify credential (TYRODE_NOTIFY_*, mode 0600; the watcher
-  # itself refuses a looser mode). Absent means the run fails, loudly.
-  notifyEnv = "${home}/.config/myparcelle/tyrode-notify.env";
-  watcherCredentialCheck = pkgs.writeShellScript "myparcelle-watcher-credential" ''
-    [ -f ${lib.escapeShellArg notifyEnv} ] || {
-      echo "myparcelle-watcher: ${notifyEnv} is missing, so the watcher cannot alert" >&2
-      exit 1
-    }
-  '';
 in
 {
   options.atyrode.myparcelleDev.account = lib.mkOption {
@@ -279,14 +269,15 @@ in
       };
 
       # Production and its login; alerts through admin.tyrode.dev's notify
-      # ingest with the credential below. Unlike the units above it carries no
-      # ConditionPathExists: a condition-skipped oneshot never leaves inactive,
-      # so its timer (OnUnitActiveSec) is not re-armed and nothing reports it.
-      # That is how the watcher went dark from 2026-12-08 14:21Z, when its
-      # condition still named the retired Discord bot credential
-      # (tyrode-dev/myParcelle#4484 moved it to tyrode-notify.env). A missing
-      # credential or checkout now fails the run: `failed` under the account's
-      # `systemctl --user --failed`, which operator-alerts reports.
+      # ingest with the credential in `~/.config/myparcelle/tyrode-notify.env`.
+      # Unlike the units above it has no ConditionPathExists: a skipped run is
+      # neither failed nor reported, so a wrong condition is silent. That is how
+      # the watcher produced nothing from 2026-12-08 14:21Z, when its condition
+      # still named the retired Discord bot credential (tyrode-dev/myParcelle#4484
+      # moved it to tyrode-notify.env). Without the credential or the checkout
+      # the run now fails (the watcher exits 1 after saving its probe evidence;
+      # a missing checkout fails on WorkingDirectory): `failed` under the
+      # account's `systemctl --user --failed`, which operator-alerts reports.
       myparcelle-watcher = {
         description = "myParcelle watcher: production and its login, alerts via admin.tyrode.dev";
         documentation = [ (docs "deploy/dev-surface.md") ];
@@ -301,7 +292,6 @@ in
         serviceConfig = {
           Type = "oneshot";
           WorkingDirectory = checkout;
-          ExecStartPre = watcherCredentialCheck;
           ExecStart = "${bunBin} scripts/watcher.ts";
           TimeoutStartSec = 120;
         };

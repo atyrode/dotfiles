@@ -327,12 +327,12 @@ so the watcher hears when the operator's proposal timer stops.
 The units are declared in the module with store paths from this repository, so a
 rebuilt host has them (`ConditionUser` keeps every other user manager from
 running them, and a unit of the same name in a user's `~/.config/systemd/user`
-still wins until it is removed). The surface and the router are skipped, not failed, until what each
-needs exists: the checkout, the identity file, the router's Caddyfile. The
-watcher is the exception: without its checkout or its `tyrode-notify.env` its
-run fails, so the account's `systemctl --user --failed` lists it and
-operator-alerts reports it (a skipped oneshot stays silent and its timer is not
-re-armed).
+still wins until it is removed). Each is skipped, not failed, until what it
+needs exists: the checkout (the surface, `myparcelle-dev-follow`), the identity
+file, the router's Caddyfile. The watcher is the exception: it has no condition,
+because a skipped run is neither failed nor reported. Without its checkout or its
+`tyrode-notify.env` its run fails, so the account's `systemctl --user --failed`
+lists it and operator-alerts reports it.
 
 The account's secrets and state are not declared: they stay in its home at the
 paths myParcelle validates (owner-only files and 0700 directories, which its

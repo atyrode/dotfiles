@@ -119,6 +119,10 @@ in
         source = ./pre-push;
         executable = true;
       };
+      "git/hooks/commit-msg" = {
+        source = ./commit-msg;
+        executable = true;
+      };
       # The scanner is a store path inside the hook, not a package on PATH, so
       # a commit from an editor or a GUI client is scanned exactly like one
       # from a shell.

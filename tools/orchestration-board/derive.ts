@@ -23,6 +23,8 @@ export interface Ask {
   status: Decision["status"]; since: string | null; ageHours: number | null;
   /** Open items this answer frees: its subjects and everything queued behind them. */
   unblocks: number; refs: Ref[];
+  /** Where he answers what was put to him: the Suivi ticket for a flag, the lane's Tern tab otherwise. */
+  answer: { where: "suivi" | "tern"; url: string | null } | null;
 }
 /** One thing a lane waits on: another lane (`lane`), or a cause such as its own queue. */
 export interface Waiting { on: string; label: string; lane: boolean; count: number }
@@ -67,6 +69,7 @@ export function plainTitle(title: string): string {
 /** A manifest question as one short line: no leading references, asides, paths or status tail. */
 export function askLabel(question: string): string {
   const t = question
+    .replace(/https?:\/\/\S+/g, " ")
     .replace(/\([^)]*\)/g, " ")
     .replace(/(?:~|\/|local:\/\/)[\w.-]*\/[\w./-]*/g, " ")
     .replace(/^(?:(?:[\w-]*#\d+|n°\s*\d+)(?:\s+item\s+\d+)?\s*(?:\/|,|and\b)?\s*)+[:\s]*/i, "")
@@ -118,8 +121,9 @@ export function derive(s: Snapshot): Board {
     unblocks: reach(d.subjects.filter(open), waitedBy).size,
     refs: [
       ...d.subjects.map((n) => ({ text: `#${n}`, url: byNumber.get(n)?.url ?? `https://github.com/${REPO}/issues/${n}` })),
-      ...d.tickets.map((n) => ({ text: `n° ${n}`, url: SUIVI_URL })),
+      ...d.tickets.map((n) => ({ text: `n° ${n}`, url: d.link ?? SUIVI_URL })),
     ],
+    answer: d.status === "flagged" ? { where: "suivi", url: d.link ?? SUIVI_URL } : d.status === "asked" ? { where: "tern", url: null } : null,
   }));
   const rank = { yours: 0, agents: 1, later: 2 };
   asks.sort((a, b) => rank[a.group] - rank[b.group] || b.unblocks - a.unblocks || (b.ageHours ?? -1) - (a.ageHours ?? -1));

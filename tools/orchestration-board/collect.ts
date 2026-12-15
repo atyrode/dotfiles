@@ -59,6 +59,8 @@ export interface Dependency { from: string; to: string; reason: string; source: 
 export interface Hold { by: string; what: string; until: string | null; source: "parsed" | "inferred"; affects: number[] | "all landings"; ref: string | null }
 export interface Decision {
   id: string; lane: string; question: string; short: string | null; since: string | null;
+  /** The first URL the bullet gives: for a flag, the Suivi ticket where he decides. */
+  link: string | null;
   /** asked/flagged: the operator has it. replied: he answered and the lane owes the follow-up. The rest: not put to him yet. */
   status: "asked" | "flagged" | "replied" | "not-asked" | "not-due" | "delegated" | "unspecified";
   items: number[]; subjects: number[]; tickets: number[]; section: string; source: "parsed";
@@ -321,7 +323,7 @@ function parseDecisions(m: Manifest, now: Date): Decision[] {
         const key = subjects.length ? `#${subjects[0]}` : tickets(q).length ? `n${tickets(q)[0]}` : q.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24);
         out.push({
           id: `${m.lane}:${key}`, lane: m.lane, question: cap(q.replace(/\bshort:\s*[^.\n|—]+[.|—]?\s*/i, ""), 420), short: pickShort(q),
-          since: parseSince(q, now), status: e.st, items: nums(q), subjects, tickets: tickets(q), section, source: "parsed",
+          since: parseSince(q, now), link: /https?:\/\/[^\s)>\]]+/.exec(q)?.[0].replace(/[.,;]+$/, "") ?? null, status: e.st, items: nums(q), subjects, tickets: tickets(q), section, source: "parsed",
         });
       }
     }

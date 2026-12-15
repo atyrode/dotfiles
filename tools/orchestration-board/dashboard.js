@@ -33,19 +33,19 @@ const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 const STATE = { blocked: ["Blocked", "red"], changes: ["Fixing review", "amber"], ready: ["In review", "amber"], approved: ["Approved", "green"], draft: ["Draft", ""], open: ["Open", ""], merged: ["Landed", "green"] };
 const STATUS = {
   asked: (a) => `You were asked${a.ageHours != null ? ` ${age(a.ageHours)} ago` : ""}`,
-  flagged: (a) => `Flagged for you in Suivi${a.ageHours != null ? ` ${age(a.ageHours)} ago` : ""}`,
+  flagged: (a) => `Decide in Suivi${a.ageHours != null ? `; flagged ${age(a.ageHours)} ago` : ""}`,
   replied: () => "You replied; the lane owes the follow-up",
   "not-asked": () => "Not asked yet",
   unspecified: () => "Not asked yet",
   "not-due": () => "Not due yet",
   delegated: () => "Handled by the release owner",
 };
-/** The asks the main screen shows: his first, then the agents' own backlog up to `n` rows in all. */
-function topAsks(n) {
-  const yours = B.asks.filter((a) => a.group === "yours");
-  const agents = B.asks.filter((a) => a.group === "agents");
-  const shown = yours.slice(0, n);
-  return { yours: shown, agents: agents.slice(0, Math.max(0, n - shown.length)), total: yours.length + agents.length };
+/** Where he answers: the Suivi ticket for a flag, the lane's Tern tab for a question asked there. Nothing for what was not put to him. */
+function answerLink(a, cls) {
+  if (!a.answer) return "";
+  if (a.answer.where === "suivi") return `<a class="${cls}" target="_blank" rel="noopener" href="${esc(a.answer.url)}">Decide in Suivi ${ic("out")}</a>`;
+  const pane = lane(a.lane)?.paneId;
+  return pane ? `<button class="${cls}" data-focus="${pane}">Answer in Tern ${ic("arrow")}</button>` : "";
 }
 
 // ---------------------------------------------------------------- top bar
@@ -76,7 +76,8 @@ function itemRow(n) {
 }
 function askRow(a) {
   return `<button class="row ${a.group === "yours" ? "you" : ""}" data-open="ask:${esc(a.id)}"><span class="dot"></span><span class="l one">${esc(a.label)}</span>
-    <span class="meta">${a.unblocks > 1 ? `${ic("free")}${a.unblocks}` : ""} ${laneChip(a.lane)} ${a.ageHours != null ? age(a.ageHours) : ""}</span></button>`;
+    <span class="meta">${a.unblocks > 1 ? `${ic("free")}${a.unblocks}` : ""} ${laneChip(a.lane)} ${a.ageHours != null ? age(a.ageHours) : ""}</span>
+    ${a.answer ? `<span class="more">${a.answer.where === "suivi" ? "Decide in Suivi" : "Answer in Tern"}</span>` : ""}</button>`;
 }
 const section = (title, html, n) => (html ? `<section><div class="eyebrow">${esc(title)}${n != null ? ` · ${n}` : ""}</div>${html}</section>` : "");
 const rows = (nums) => nums.map(itemRow).join("");
@@ -113,9 +114,9 @@ const VIEWS = {
     return {
       title: esc(a.label),
       sub: `${laneChip(a.lane)} ${esc(STATUS[a.status](a))}`,
-      body: `<div class="actions">${a.refs.map((r) => `<a class="btn" target="_blank" rel="noopener" href="${esc(r.url)}">${esc(r.text)} ${ic("out")}</a>`).join("")}
-          <button class="btn" data-open="lane:${esc(a.lane)}">${esc(l?.name ?? a.lane)} lane</button>
-          ${l?.paneId ? `<button class="btn primary" data-focus="${l.paneId}">${ic("arrow")}Answer in Tern</button>` : ""}</div>`
+      body: `<div class="actions">${answerLink(a, "btn primary")}
+          ${a.refs.filter((r) => r.url !== a.answer?.url).map((r) => `<a class="btn" target="_blank" rel="noopener" href="${esc(r.url)}">${esc(r.text)} ${ic("out")}</a>`).join("")}
+          <button class="btn" data-open="lane:${esc(a.lane)}">${esc(l?.name ?? a.lane)} lane</button></div>`
         + section("The question", `<p class="prose">${esc(a.question)}${src("parsed")}</p>`)
         + `<dl class="kv"><dt>Short title</dt><dd>${a.labelSource === "parsed" ? "Written by the lane" : "Worked out from the question"}${src(a.labelSource)}</dd>
           ${a.since ? `<dt>Since</dt><dd>${paris(a.since, { weekday: "short", hour: "2-digit", minute: "2-digit" })} Paris</dd>` : ""}
@@ -126,8 +127,8 @@ const VIEWS = {
     const of = (g) => B.asks.filter((a) => a.group === g);
     return {
       title: "Needs you",
-      sub: `${of("yours").length} waiting on you · ${of("agents").length} the agents have not asked yet`,
-      body: section("You were asked", of("yours").map(askRow).join(""), of("yours").length)
+      sub: `${of("yours").length} put to you · ${of("agents").length} the agents have not asked yet`,
+      body: section("Put to you", of("yours").map(askRow).join(""), of("yours").length)
         + section("Agents have not asked yet", of("agents").map(askRow).join(""), of("agents").length)
         + section("Not due, or handled elsewhere", of("later").map(askRow).join(""), of("later").length),
     };
@@ -238,9 +239,11 @@ const TONE = { freeze: "amber", ci: "amber", conflict: "red", other: "red", queu
 const pill = (icon, n, tone, title) => `<span class="pill ${n ? tone : "zero"}" title="${title}">${ic(icon)}${n}</span>`;
 const pills = (l) => pill("review", l.pills.review, "", "In review") + pill("blocked", l.pills.blocked, "red", "Blocked") + pill("landed", l.pills.landed, "green", "Landed today");
 
+/** One question put to him: the row opens its details, the button goes straight to where he answers. */
 function askHTML(a) {
-  return `<button class="ask ${a.group === "yours" ? "" : "agent"}" data-open="ask:${esc(a.id)}"><span class="bar"></span><span class="l one">${esc(a.label)}</span>
-    <span class="m">${laneChip(a.lane)}${a.ageHours != null ? `<span>${age(a.ageHours)}</span>` : ""}${a.unblocks > 1 ? `<span class="free" title="Frees ${a.unblocks} items">${ic("free")}${a.unblocks}</span>` : ""}</span></button>`;
+  return `<div class="ask"><span class="bar"></span><div class="c"><button class="q" data-open="ask:${esc(a.id)}"><span class="l">${esc(a.label)}</span>
+    <span class="m">${laneChip(a.lane)}${a.ageHours != null ? `<span>${age(a.ageHours)}</span>` : ""}${a.unblocks > 1 ? `<span class="free" title="Frees ${a.unblocks} items">${ic("free")}${a.unblocks}</span>` : ""}</span></button>
+    ${answerLink(a, "go")}</div></div>`;
 }
 
 /**
@@ -291,7 +294,7 @@ function drawMap() {
 }
 
 function renderMain() {
-  const r = B.release, top = topAsks(5);
+  const r = B.release, yours = B.asks.filter((a) => a.group === "yours");
   const at = ["frozen", "qualifying", "waiting on go", "shipped"].indexOf(r.state);
   const feats = B.shipped.kinds.find((k) => k.id === "feat")?.count ?? 0;
   $("#app").innerHTML = `
@@ -317,10 +320,8 @@ function renderMain() {
       <span class="now one">${esc(l.now)}</span></button>`).join("")}</div>
     <section class="card needs">
       <div class="head"><h1>Needs you</h1><span class="count ${B.counts.needsYou ? "you" : "quiet"}">${B.counts.needsYou}</span></div>
-      ${top.yours.map(askHTML).join("") || `<p class="calm">Nothing is waiting on you.</p>`}
-      ${top.agents.length ? `<div class="split eyebrow">Agents have not asked yet · ${B.counts.notAsked}</div>` : ""}
-      ${top.agents.map(askHTML).join("")}
-      <button class="all" data-open="asks">See all ${top.total} ${ic("arrow")}</button>
+      ${yours.slice(0, 5).map(askHTML).join("") || `<p class="calm">Nothing is waiting on you.</p>`}
+      <button class="all" data-open="asks">${yours.length > 5 ? `${yours.length - 5} more put to you · ` : ""}${B.counts.notAsked} the agents have not asked yet ${ic("arrow")}</button>
     </section>
   </div>
   ${B.housekeeping ? `<button class="house" data-open="housekeeping">Housekeeping · ${B.housekeeping} records to tidy</button>` : ""}`;

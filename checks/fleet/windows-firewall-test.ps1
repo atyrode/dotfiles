@@ -34,6 +34,13 @@ function Get-NetFirewallInterfaceFilter { param($AssociatedNetFirewallRule) [psc
 function New-NetFirewallRule {
     param($Name, $DisplayName, $Group, $Direction, $Action, $Enabled, $Profile, $Program, $Protocol, $LocalPort, $LocalAddress = 'Any', $RemoteAddress, $EdgeTraversalPolicy)
     if (-not $global:Elevated) { throw 'Access is denied.' }
+    # The real cmdlet refuses an IPv6 loopback address in either scope, whatever its spelling.
+    foreach ($address in @($LocalAddress) + @($RemoteAddress)) {
+        $parsed = $null
+        if ([Net.IPAddress]::TryParse(("$address" -replace '/128$', ''), [ref]$parsed) -and $parsed.Equals([Net.IPAddress]::IPv6Loopback)) {
+            throw 'An unspecified, multicast, broadcast, or loopback IPv6 address was specified.'
+        }
+    }
     $global:Created++
     $global:Rules += [pscustomobject]@{
         Name = $Name; DisplayName = $DisplayName; Group = $Group; Direction = "$Direction"; Action = "$Action"; Enabled = "$Enabled"
@@ -125,12 +132,13 @@ foreach ($drift in @(
 }
 Assert ($global:Rules.Count -eq $untouched + 2) 'repairs never duplicate or drop rules'
 
-# Mirrored: the same rules are re-scoped to loopback on both ends, and the NAT scope is drift.
+# Mirrored: the same rules are re-scoped to IPv4 loopback on both ends, and the NAT scope is drift.
 Assert ((Invoke-Firewall 'Plan' 'mirrored').status -eq 'change') 'switching to mirrored is a change of the rule scope'
-Assert ((Invoke-Firewall 'Apply' 'mirrored').status -eq 'configured') 'mirrored apply converges'
+$mirrored = Invoke-Firewall 'Apply' 'mirrored'
+Assert ($mirrored.status -eq 'configured') "mirrored apply converges: $($mirrored.status) $($mirrored.detail)"
 foreach ($rule in @($global:Rules | Where-Object { $_.Group -eq 'atyrode' })) {
-    Assert (((@($rule.LocalAddress) | Sort-Object) -join ',') -eq ((@('127.0.0.1', '::1') | Sort-Object) -join ',')) "$($rule.Name) listens on loopback only"
-    Assert (((@($rule.RemoteAddress) | Sort-Object) -join ',') -eq ((@('127.0.0.1', '::1') | Sort-Object) -join ',')) "$($rule.Name) admits loopback only, not the subnet"
+    Assert ((@($rule.LocalAddress) -join ',') -eq '127.0.0.1') "$($rule.Name) listens on IPv4 loopback only"
+    Assert ((@($rule.RemoteAddress) -join ',') -eq '127.0.0.1') "$($rule.Name) admits IPv4 loopback only, not the subnet"
 }
 Assert ((Invoke-Firewall 'Plan' 'mirrored').status -eq 'configured') 'mirrored plan agrees'
 Assert ((Invoke-Firewall 'Plan' 'nat').status -eq 'change') 'the way back to NAT is a change too'

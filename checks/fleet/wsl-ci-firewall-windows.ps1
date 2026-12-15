@@ -16,8 +16,8 @@ function Remove-All {
     $all = @(Get-Rules ($names + $planted + $kept))
     if ($all.Count -gt 0) { $all | Remove-NetFirewallRule }
 }
-function Invoke-Firewall([string]$mode) {
-    $text = "`$mode='$mode'; `$port=$port;`n" + [IO.File]::ReadAllText($script)
+function Invoke-Firewall([string]$mode, [string]$network = 'nat') {
+    $text = "`$mode='$mode'; `$port=$port; `$networkingMode='$network';`n" + [IO.File]::ReadAllText($script)
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($text))
     $lines = @(& powershell.exe -NoProfile -NonInteractive -EncodedCommand $encoded 2>$null)
     Assert ($lines.Count -eq 1) "one result line, got: $lines"
@@ -27,7 +27,7 @@ function Add-Prompt([string]$name, [string]$action, [string]$protocol, [string]$
     New-NetFirewallRule -Name $name -DisplayName $prompt -Direction $direction -Action $action -Program $path `
         -Protocol $protocol -Profile Public | Out-Null
 }
-function Assert-Managed {
+function Assert-Managed([string]$local = 'Any', [string]$remote = 'LocalSubnet') {
     foreach ($definition in @(@('atyrode-wsl-ci-canary-tcp', 'TCP'), @('atyrode-wsl-ci-canary-udp', 'UDP'))) {
         $rule = @(Get-Rules $definition[0])
         Assert ($rule.Count -eq 1) "$($definition[0]) exists once"
@@ -41,7 +41,7 @@ function Assert-Managed {
         Assert ($rule.Group -eq 'atyrode' -and "$($rule.Profile)" -eq 'Any' -and "$($rule.EdgeTraversalPolicy)" -eq 'Block') "$($rule.Name) group, profile and edge traversal"
         Assert ($app.Program -ieq $program) "$($rule.Name) program is $program, got $($app.Program)"
         Assert ("$($ports.Protocol)" -eq $definition[1] -and "$($ports.LocalPort)" -eq "$port" -and "$($ports.RemotePort)" -eq 'Any') "$($rule.Name) protocol and ports"
-        Assert ("$($address.LocalAddress)" -eq 'Any' -and "$($address.RemoteAddress)" -eq 'LocalSubnet') "$($rule.Name) addresses"
+        Assert ("$($address.LocalAddress)" -eq $local -and "$($address.RemoteAddress)" -eq $remote) "$($rule.Name) addresses: $($address.LocalAddress) / $($address.RemoteAddress)"
         Assert ("$($adapter.InterfaceAlias)" -eq 'Any') "$($rule.Name) has no interface filter"
     }
 }
@@ -84,6 +84,16 @@ try {
     Assert ((Invoke-Firewall 'Apply').status -eq 'configured') 'drift is repaired'
     Assert-Managed
     Assert ((Get-Rules $kept).Count -eq 3) 'repair kept the other rules'
+
+    # Mirrored: the same rules move to IPv4 loopback on both ends. The real store rejects an
+    # IPv6 loopback scope, so this is where a ::1 in the declared scope fails.
+    Assert ((Invoke-Firewall 'Plan' 'mirrored').status -eq 'change') 'the mirrored scope is a change'
+    $mirrored = Invoke-Firewall 'Apply' 'mirrored'
+    Assert ($mirrored.status -eq 'configured') "mirrored apply converges: $($mirrored.status) $($mirrored.detail)"
+    Assert-Managed '127.0.0.1' '127.0.0.1'
+    Assert ((Invoke-Firewall 'Plan' 'mirrored').status -eq 'configured') 'mirrored plan agrees'
+    Assert ((Invoke-Firewall 'Apply' 'nat').status -eq 'configured') 'the way back to NAT converges'
+    Assert-Managed
     Write-Output 'PASS: the firewall script converges against the real NetSecurity cmdlets'
 } finally {
     Remove-All

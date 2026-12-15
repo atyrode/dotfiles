@@ -1504,7 +1504,7 @@ several seconds, as the guest's system shell init asks Windows for its PATH
 is not active yet. A timeout or `No route to host` means the overlay itself is
 down, and agent access cannot repair that. From the guest console, check
 `ip -6 route get <dev-01 overlay address>` and `wg show fleet`
-(`latest handshake`), and `journalctl -u wireguard-fleet`. The way back is the other networking mode:
+(`latest handshake`), and `journalctl -u wireguard-fleet -u wsl-fleet-pin`. The way back is the other networking mode:
 set `networkingMode = "nat"` in `fleet/machines/wsl/address.nix` (the
 declaration owns the mode; the "Networking mode" notes in
 [WSL CI: apply and attest](#wsl-ci-apply-and-attest) say what NAT costs), merge, then `atyrode apply wsl` again.
@@ -1515,8 +1515,8 @@ it at once from the guest console: `sudo rm /etc/ssh/authorized_keys.d/alex`
 
 **Activation.** Merging this does not change the PC. The operator's one-time
 `atyrode apply wsl` (answering its sudo prompt, if the running generation asks
-for one) activates it, and also carries any merged fix to the guest's fleet route
-(#1166). Nothing from `dev-01` works before it: until then sshd refuses
+for one) activates it, and also carries the guest's pinned fleet route and port
+reservation (#1166). Nothing from `dev-01` works before it: until then sshd refuses
 `alex@wsl.fleet` with `Permission denied (publickey)`.
 
 ## Adding a target

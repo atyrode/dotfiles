@@ -479,11 +479,10 @@ boundary. The operator's account has passwordless sudo
 author agent that deliberately sets out to approve its own pull request can
 still become the reviewer account. What it does give: a session that is not
 trying to cannot approve by accident, because the socket refuses its UID and an
-approval takes a deliberate call to the wrapper, which only reviewer procedures
-(myParcelle's `pr:review`) name; every approval is a GitHub review by
-`myparcelle-reviewer[bot]`, never the branch writer's identity, bound to the
-head examined; and the journal records each call with the pull request, head
-and event. The sudo log and the journal record the calling account, which is the
+approval takes a deliberate call to the wrapper; every approval is a GitHub
+review by `myparcelle-reviewer[bot]`, never the branch writer's identity, bound
+to the head examined; and the journal records each call with the pull request,
+head and event. The sudo log and the journal record the calling account, which is the
 operator's for every agent session: they attribute the account, not the session
 that asked.
 

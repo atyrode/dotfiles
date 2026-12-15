@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import urllib.error
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -33,6 +34,7 @@ CFG = {
 class Harness:
     def __init__(self, cfg=CFG):
         self.cfg, self.state, self.sent, self.results, self.owned = cfg, {}, [], {}, []
+        self.messages = []
         self.fail_send = None
         self.now = 1_000_000.0
         self.ran, self.asked, self.accounts = True, [], {"alex"}
@@ -41,15 +43,20 @@ class Harness:
         self.asked.append((key, since, deadline))
         return self.ran
 
-    def sender(self, text):
+    def sender(self, text, messages=()):
         if self.fail_send:
             raise self.fail_send
         self.sent.append(text)
+        self.messages.extend(messages)
 
     def tick(self, results, owned=(), minutes=5):
         self.now += minutes * 60
         with patch.object(oa, "account_missing", lambda name: name not in self.accounts):
             return oa.run(self.cfg, self.state, self.sender, lambda cfg: (results, list(owned)), self.now, self.recovered)
+
+
+def instant_of(seconds):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
 
 
 def expect(cond, what):
@@ -93,7 +100,7 @@ h = Harness()
 for _ in range(2):
     h.tick({"unit:system:a.service": "failed"}, ["unit:system:"])
 h.tick({"units:system": "cannot list failed system units (OSError)"}, [])
-expect(len(h.sent) == 1 and h.state["checks"]["unit:system:a.service"]["alerting"], "unknown is not recovery")
+expect(len(h.sent) == 1 and ("card" in h.state["checks"]["unit:system:a.service"]), "unknown is not recovery")
 
 # A failed state cleared without a run (reload, re-exec or reset-failed during an activation) is not a recovery:
 # the alert stays open, keeps its reminders, and closes on the first successful run after the last sighting.
@@ -104,7 +111,7 @@ for _ in range(2):
     h.tick({"unit:user:alex:s.service": oa.Failure("failed", seen), "units:user:alex": None}, ["unit:user:alex:"])
 h.tick({"units:user:alex": None}, ["unit:user:alex:"])
 h.tick({"units:user:alex": None}, ["unit:user:alex:"])
-expect(len(h.sent) == 1 and h.state["checks"]["unit:user:alex:s.service"]["alerting"], f"cleared state without a run is silent: {h.sent}")
+expect(len(h.sent) == 1 and ("card" in h.state["checks"]["unit:user:alex:s.service"]), f"cleared state without a run is silent: {h.sent}")
 expect([a[:2] for a in h.asked] == [("unit:user:alex:s.service", seen)] * 2, f"the window stays at the last real sighting: {h.asked}")
 expect(len({a[2] for a in h.asked[:1]}) == 1 and h.asked[0][2] != h.asked[1][2], "each scan has its own probe deadline")
 h.tick({"units:user:alex": None}, ["unit:user:alex:"], minutes=24 * 60)
@@ -145,7 +152,7 @@ h = Harness()
 h.state = user_alert()
 h.accounts.add("gone")
 h.tick({"units:user:alex": None}, ["unit:user:alex:"])
-expect(h.sent == [] and h.asked == [] and h.state["checks"]["unit:user:gone:s.service"]["alerting"], "no manager, account present: left as it was")
+expect(h.sent == [] and h.asked == [] and ("card" in h.state["checks"]["unit:user:gone:s.service"]), "no manager, account present: left as it was")
 h.accounts.discard("gone")
 h.tick({"units:user:alex": None}, ["unit:user:alex:"])
 expect(len(h.sent) == 1 and "`s.service` recovered" in h.sent[0] and h.asked == [], f"removed account ends its alerts: {h.sent}")
@@ -186,7 +193,7 @@ expect(all(len(scan) == 2 for scan in scans), f"45 s of 30 s probes is two per s
 expect(scans[0] == ["unit:system:a.service", "unit:system:b.service"], f"first scan: {scans}")
 expect(scans[1] == ["unit:system:b.service", "unit:system:c.service"], f"the probe that was cut short and the deferred one go first next scan: {scans}")
 expect(scans[2][0] == "unit:system:c.service" and set(sum(scans, [])) == set(alerts), f"and the rest take turns: {scans}")
-expect(all(e["alerting"] for e in h.state["checks"].values() if "fails" in e and e["fails"]), "units left unproven stay open")
+expect(all("card" in e for e in h.state["checks"].values() if "fails" in e and e["fails"]), "units left unproven stay open")
 
 # A probe that started first, with a full budget, and still overran it (20 s + 26 s) is slow itself: it must not go
 # first every scan and leave the fast unit behind it unprobed forever.
@@ -390,13 +397,13 @@ h = Harness()
 h.fail_send = urllib.error.HTTPError("u", 500, "e", {}, None)
 h.tick({"a": "x"})
 expect(h.tick({"a": "x"}) == 1 and h.sent == [], "send failure reported")
-expect(not h.state["checks"]["a"]["alerting"], "alert not committed without delivery")
+expect([q["phase"] for q in h.state["checks"]["a"]["queue"]] == ["opened"], "alert stays queued without delivery")
 h.fail_send = None
 h.tick({"a": "x"})
-expect(len(h.sent) == 1 and h.state["checks"]["a"]["alerting"], "deferred alert goes out later")
+expect(len(h.sent) == 1 and "queue" not in h.state["checks"]["a"] and "card" in h.state["checks"]["a"], "deferred alert goes out later")
 h.fail_send = OSError("down")
 h.tick({"a": None})
-expect(h.state["checks"]["a"]["alerting"], "recovery not committed without delivery")
+expect([q["phase"] for q in h.state["checks"]["a"]["queue"]] == ["resolved"], "recovery stays queued without delivery")
 h.fail_send = None
 h.tick({"a": None})
 expect(len(h.sent) == 2 and "a recovered" in h.sent[1], "deferred recovery goes out later")
@@ -545,33 +552,483 @@ many = {f"unit:system:{'x' * 120}{i}.service": "failed" for i in range(40)}
 for _ in range(2):
     h.tick(many, ["unit:system:"])
 expect(len(h.sent) == 1 and len(h.sent[0]) <= 2000 and "\u2026and " in h.sent[0], f"truncated: {len(h.sent[0])}")
-open_alerts = sum(e["alerting"] for e in h.state["checks"].values())
-expect(0 < open_alerts < 40, f"only the listed ones are marked alerting ({open_alerts})")
+delivered = lambda: sum(1 for e in h.state["checks"].values() if "card" in e and not e.get("queue"))
+open_alerts = delivered()
+expect(0 < open_alerts < 40, f"only the listed ones are delivered ({open_alerts})")
 h.tick(many, ["unit:system:"])
 expect(len(h.sent) == 2, "the pending rest goes out on the next scan")
-expect(sum(e["alerting"] for e in h.state["checks"].values()) > open_alerts, "pending alerts commit later")
+expect(delivered() > open_alerts, "pending alerts commit later")
 
-# Discord client: create (or fetch) the DM channel, then post to it.
-calls = []
+# The ingest client: signed schema 2, and the plain schema 1 form on a 422.
+import base64
+import re
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+key = Ed25519PrivateKey.generate()
+pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+ingest = oa.Ingest("https://admin.example.invalid/api/notify/ingest", "t-01-alerts", pem)
+posts = []
 
 
-class Fake(oa.Discord):
-    def call(self, path, body):
-        calls.append((path, body))
-        return {"id": "dm"} if path == "/users/@me/channels" else {}
+class Answer:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
 
 
-Fake({"bot_token": "t", "user_id": "42"}).send("m")
-expect(calls == [("/users/@me/channels", {"recipient_id": "42"}), ("/channels/dm/messages", {"content": "m", "allowed_mentions": {"parse": []}})], "DM created then posted, mentions off")
+def fake_urlopen(statuses):
+    def urlopen(request, timeout=0):
+        posts.append(request)
+        status = statuses.pop(0) if statuses else 200
+        if status != 200:
+            raise urllib.error.HTTPError(request.full_url, status, "refused", {}, io.BytesIO(b""))
+        return Answer()
 
-# A refused DM is logged clearly, not retried, and stays pending.
+    return urlopen
+
+
+card = {
+    "kind": "notify.host-check", "dedupeKey": "k", "class": "immediate", "severity": "critical", "title": "t", "lines": ["l"],
+    "alert": {"summary": "s", "source": {"system": "dotfiles", "host": "t-01"}, "links": [{"label": "Run", "url": "https://x.invalid/r", "kind": "run"}]},
+}
+with patch.object(oa.urllib.request, "urlopen", fake_urlopen([])):
+    ingest.send("text", [card])
+request = posts[0]
+sent = json.loads(request.data)
+expect(sent["schema"] == 2 and sent["messages"] == [card], "an alert goes out as schema 2")
+signed = f"socle.ingest/v1\n{ingest.endpoint}\nt-01-alerts\n{request.headers['X-socle-timestamp']}\n".encode() + request.data
+key.public_key().verify(base64.b64decode(request.headers["X-socle-signature"]), signed)
+expect(request.headers["X-socle-key"] == "t-01-alerts" and "Authorization" not in request.headers, "signed headers, no bearer")
+posts.clear()
+with patch.object(oa.urllib.request, "urlopen", fake_urlopen([422])):
+    ingest.send("text", [card])
+expect([json.loads(r.data)["schema"] for r in posts] == [2, 1], "a 422 is retried once as schema 1")
+expect("alert" not in json.loads(posts[1].data)["messages"][0] and json.loads(posts[1].data)["messages"][0]["link"]["url"] == "https://x.invalid/r", "schema 1 keeps the plain form and the first link")
+expect(int(posts[1].headers["X-socle-timestamp"]) > int(posts[0].headers["X-socle-timestamp"]), "timestamps strictly increase")
+posts.clear()
+with patch.object(oa.urllib.request, "urlopen", fake_urlopen([500])):
+    try:
+        ingest.send("text", [card])
+        expect(False, "a 500 must raise")
+    except urllib.error.HTTPError as error:
+        expect(error.code == 500 and len(posts) == 1, "any other failure raises, without a retry")
+try:
+    oa.Ingest("http://admin.example.invalid/x", "t-01-alerts", pem)
+    expect(False, "an insecure endpoint must be refused")
+except ValueError:
+    pass
+
+# One card per failing check: the opening, the reminder and the recovery share an episode, as structured messages.
 h = Harness()
-h.fail_send = urllib.error.HTTPError("u", 403, "forbidden", {}, None)
+h.tick({"unit:system:ovnfs.service": "failed"})
+h.tick({"unit:system:ovnfs.service": "failed"})
+opened = h.messages[-1]
+expect(opened["severity"] == "critical" and opened["kind"] == "notify.host-check", f"opened message: {opened}")
+expect(opened["alert"]["episode"]["phase"] == "opened" and re.fullmatch(r"[a-z0-9][a-z0-9:._-]{0,79}", opened["alert"]["episode"]["id"]), "an opened episode with a valid id")
+expect(opened["alert"]["next"] == {"text": "Read why it failed.", "command": "journalctl -u 'ovnfs.service' -n 50", "where": "on t-01"}, f"next step: {opened['alert']['next']}")
+expect(opened["alert"]["source"] == {"system": "dotfiles", "component": "System unit", "host": "t-01"}, f"source: {opened['alert']['source']}")
+h.tick({"unit:system:ovnfs.service": "failed"}, minutes=24 * 60)
+reminder = h.messages[-1]
+expect(reminder["alert"]["episode"]["phase"] == "ongoing" and reminder["alert"]["episode"]["since"] == opened["alert"]["episode"]["since"], "a reminder keeps the episode and its start")
+h.tick({"unit:system:ovnfs.service": None}, minutes=10)
+closed = h.messages[-1]
+expect(closed["severity"] == "info" and closed["alert"]["episode"]["phase"] == "resolved", "a recovery resolves it")
+expect(closed["alert"]["episode"]["id"] == opened["alert"]["episode"]["id"] and closed["alert"]["episode"]["since"] == opened["alert"]["episode"]["since"], "the same episode id and start")
+expect(len({m["dedupeKey"] for m in h.messages}) == len(h.messages) and all(len(m["dedupeKey"]) <= 120 for m in h.messages), "distinct keys within the ingest's 120")
+for m in h.messages:
+    expect(len(m["title"]) <= 80 and all(len(line) <= 200 for line in m["lines"]) and len(m["lines"]) <= 3, "the plain form fits the ingest's bounds")
+    expect(not re.search(r"[`<>]", json.dumps(m)), "no markup or angle brackets reach the ingest")
+
+# Quiet checks arrive as warnings, so only critical ones ring; a failing key with odd characters still gets a valid episode id.
+h = Harness()
+h.tick({"fleet-host:ci-02": "not enrolled", "http:PortalHub collector": "HTTP 503: collector silent"})
+h.tick({"fleet-host:ci-02": "not enrolled", "http:PortalHub collector": "HTTP 503: collector silent"})
+by_id = {m["alert"]["episode"]["id"]: m for m in h.messages}
+severity_of = lambda prefix: [m["severity"] for i, m in by_id.items() if i.startswith(prefix)]
+expect(severity_of("ops:t-01:fleet-host:ci-02-") == ["warning"] and severity_of("ops:t-01:http:portalhub-collector-") == ["critical"], f"severities {sorted(by_id)}")
+
+# Two checks that normalise or truncate alike are two episodes: the admin folds messages of one id and start into one card.
+def episode_id(key):
+    return oa.ingest_message("t-01", key, "failed", 1_000_000.0, 1_000_600.0, "opened")["alert"]["episode"]["id"]
+
+ids = [episode_id(k) for k in ("unit:system:foo@bar.service", "unit:system:foo-bar.service", "unit:system:" + "x" * 150 + "a", "unit:system:" + "x" * 150 + "b")]
+expect(len(set(ids)) == 4 and all(re.fullmatch(r"[a-z0-9][a-z0-9:._-]{0,79}", i) for i in ids), f"episode ids {ids}")
+
+# An opening the admin never received is not lost with the failure: it is retried unchanged, and the recovery follows once it
+# is accepted, on the same episode. A unit that only dropped out of the failed list (reset-failed) is no recovery before
+# a start of it is proven, pending opening or not.
+h = Harness()
+h.fail_send = urllib.error.HTTPError("u", 503, "down", {}, None)
+h.ran = False
+with contextlib.redirect_stderr(io.StringIO()):
+    h.tick({"unit:system:ovnfs.service": "failed"}, ("unit:system:",))
+    h.tick({"unit:system:ovnfs.service": "failed"}, ("unit:system:",))
+    expect(h.messages == [], "nothing delivered while the admin is down")
+    h.tick({}, ("unit:system:",))
+    expect(h.messages == [] and h.asked, "no proof of a start: still failing, and the proof was asked for")
+h.fail_send = None
+h.tick({}, ("unit:system:",))
+expect([m["alert"]["episode"]["phase"] for m in h.messages] == ["opened"], f"the opening goes first: {h.messages}")
+h.tick({}, ("unit:system:",))
+expect(len(h.messages) == 1, "still no recovery without a proven start")
+h.ran = True
+h.tick({}, ("unit:system:",))
+expect([m["alert"]["episode"]["phase"] for m in h.messages] == ["opened", "resolved"], "then the recovery")
+expect(h.messages[0]["alert"]["episode"]["id"] == h.messages[1]["alert"]["episode"]["id"] and h.messages[0]["alert"]["episode"]["since"] == h.messages[1]["alert"]["episode"]["since"], "of the same episode")
+h.tick({}, ("unit:system:",))
+expect(len(h.messages) == 2 and h.state["checks"] == {}, "delivered once, then forgotten")
+
+# A recovery the admin refused is retried as planned (the same card closes, `until` does not move); a failure seen meanwhile
+# is a new run of failures that starts counting again, and the refused recovery does not leave B's repeat count behind.
+h = Harness()
+h.tick({"a": "A"})
+h.tick({"a": "A"})
+opened = h.messages[-1]
+h.tick({"a": "B"})
+h.fail_send = urllib.error.HTTPError("u", 503, "down", {}, None)
+attempts = []
+with contextlib.redirect_stderr(io.StringIO()):
+    h.tick({"a": None})
+    h.tick({"a": "B"}, minutes=30)
+h.fail_send = None
+h.tick({"a": "B"})
+closed = h.messages[1]
+expect(closed["alert"]["episode"]["phase"] == "resolved" and closed["alert"]["episode"]["since"] == opened["alert"]["episode"]["since"], f"closure keeps the opened start: {closed['alert']['episode']}")
+expect([m["alert"]["episode"]["phase"] for m in h.messages] == ["opened", "resolved", "opened"], f"B's second sighting opens a new episode, no reminder: {[m['alert']['episode']['phase'] for m in h.messages]}")
+expect(h.messages[2]["alert"]["episode"]["since"] > closed["alert"]["episode"]["since"], "a new run of failures starts a new episode")
+h = Harness()
+h.tick({"a": "A"})
+h.tick({"a": "A"})
+h.tick({"a": "B"})
+h.fail_send = urllib.error.HTTPError("u", 503, "down", {}, None)
+with contextlib.redirect_stderr(io.StringIO()):
+    h.tick({"a": None})
+h.fail_send = None
+h.tick({"a": None})
+expect(h.messages[-1]["alert"]["episode"]["phase"] == "resolved" and h.messages[-1]["alert"]["episode"]["until"] == instant_of(h.now - 300), "a retried recovery keeps its `until`")
+
+# A lost acknowledgement with a changed detail: the retry is the very payload the admin may already hold; the changed detail
+# is judged after it, as its own transition.
+h = Harness()
+sent = []
+
+
+def accepted_but_lost(text, messages):
+    sent.append(json.dumps(messages, sort_keys=True))
+    raise OSError("lost")
+
+
+h.sender = accepted_but_lost
+with contextlib.redirect_stderr(io.StringIO()):
+    h.tick({"a": "A"})
+    h.tick({"a": "A"})
+    h.tick({"a": "B"}, minutes=10)
+expect(len(sent) == 2 and sent[0] == sent[1], "the retry is the same payload")
+h.sender = Harness.sender.__get__(h)
+h.tick({"a": "B"})
+opened_a, changed = h.messages
+expect(opened_a["alert"]["episode"]["phase"] == "opened" and opened_a["alert"]["summary"].endswith("A"), f"what was sent is what is delivered: {opened_a}")
+expect(changed["alert"]["episode"]["phase"] == "ongoing" and any("A" in f["value"] for f in changed["alert"]["facts"] if f["name"] == "Previously"), f"then the changed detail: {changed}")
+
+# Transitions overlap while the admin is out: each is queued whole with the time observed and the identity of its own episode,
+# and they go out in order, one a run. A pass while the opening waits, a new run of failures before it is acknowledged:
+h = Harness({**CFG, "maxMessagesPerHour": 50})
+phases = lambda: [(m["alert"]["episode"]["phase"], m["alert"]["episode"]["since"]) for m in h.messages]
+h.fail_send = urllib.error.HTTPError("u", 503, "down", {}, None)
+times = []
+with contextlib.redirect_stderr(io.StringIO()):
+    for result in ("A", "A", None, "A"):
+        h.tick({"a": result})
+        times.append(h.now)
+h.fail_send = None
+for result in ("A", "A", "A"):
+    h.tick({"a": result})
+first, second, third = h.messages
+expect([m["alert"]["episode"]["phase"] for m in h.messages] == ["opened", "resolved", "opened"], f"in order: {phases()}")
+expect(first["alert"]["episode"]["since"] == second["alert"]["episode"]["since"] == instant_of(times[1] - 300), "the closure keeps the card's start")
+expect(second["alert"]["episode"]["until"] == instant_of(times[2]), "and the time the pass was seen")
+expect(third["alert"]["episode"]["since"] == instant_of(times[3]), "the new run of failures is a new episode")
+
+# Fail, fail, pass while a closure is still undelivered: nothing is suppressed.
+h = Harness({**CFG, "maxMessagesPerHour": 50})
+h.fail_send = urllib.error.HTTPError("u", 503, "down", {}, None)
+with contextlib.redirect_stderr(io.StringIO()):
+    for result in ("A", "A", None, "A", "A", None):
+        h.tick({"a": result})
+h.fail_send = None
+for _ in range(5):
+    h.tick({"a": None})
+expect([m["alert"]["episode"]["phase"] for m in h.messages] == ["opened", "resolved", "opened", "resolved"], f"both runs are reported: {phases()}")
+expect(h.messages[0]["alert"]["episode"]["since"] != h.messages[2]["alert"]["episode"]["since"] and h.state["checks"] == {}, "as two episodes, then forgotten")
+
+# Messages go out whether or not this scan saw the check: a probe that is unavailable, or a manager that is stopped, does not
+# strand them once the admin is back.
+h = Harness()
+h.fail_send = urllib.error.HTTPError("u", 503, "down", {}, None)
+with contextlib.redirect_stderr(io.StringIO()):
+    h.tick({"a": "A"})
+    h.tick({"a": "A"})
+h.fail_send = None
+h.tick({})
+expect([m["alert"]["episode"]["phase"] for m in h.messages] == ["opened"], f"delivered without an observation: {h.messages}")
+
+# A long refusal by the admin (nothing of it is at the admin) does not pile up a reminder per change: the newest one waiting behind the head replaces the older,
+# keeping what the card showed before them.
+h = Harness({**CFG, "maxMessagesPerHour": 50})
+h.fail_send = urllib.error.HTTPError("u", 401, "unregistered", {}, None)
+with contextlib.redirect_stderr(io.StringIO()):
+    for detail in "AABBCCDD":
+        h.tick({"a": detail})
+expect([q["phase"] for q in h.state["checks"]["a"]["queue"]] == ["opened", "ongoing"], "one reminder waits behind the opening")
+h.fail_send = None
+h.tick({"a": "D"})
+h.tick({"a": "D"})
+last = h.messages[-1]
+expect([m["alert"]["episode"]["phase"] for m in h.messages] == ["opened", "ongoing"] and last["alert"]["summary"].endswith("D"), f"{h.messages}")
+expect(any("A" in f["value"] for f in last["alert"]["facts"] if f["name"] == "Previously"), f"it keeps what the admin last showed: {last['alert']['facts']}")
+
+# A change still says what the admin showed before it: an A reminder that went out with a lost answer stays, then B twice.
+h = Harness({**CFG, "maxMessagesPerHour": 50})
+h.fail_send = urllib.error.HTTPError("u", 503, "down", {}, None)
+with contextlib.redirect_stderr(io.StringIO()):
+    h.tick({"a": "A"})
+    h.tick({"a": "A"})
+    h.tick({"a": "A"}, minutes=24 * 60)
+    h.tick({"a": "B"})
+    h.tick({"a": "B"})
+h.fail_send = None
+h.tick({"a": "B"})
+last = h.messages[-1]
+expect([m["alert"]["episode"]["phase"] for m in h.messages] == ["opened", "ongoing", "ongoing"] and last["alert"]["summary"].endswith("B"), f"{[m['alert']['summary'] for m in h.messages]}")
+expect(any(f["name"] == "Previously" and "A" in f["value"] for f in last["alert"]["facts"]), f"previous detail kept: {last['alert']['facts']}")
+
+# State written before transitions were queued still owes what it owed: a failure that counted as an alert and never went
+# out is an opening (a pass on the first scan after the upgrade does not delete it), and an alert whose pass was seen and
+# never went out is a closure (a renewed failure does not suppress it).
+h = Harness({**CFG, "maxMessagesPerHour": 50})
+h.state = {"checks": {"a": {"fails": 2, "alerting": False, "notified": 0, "since": h.now - 600, "detail": "x"}}}
+h.tick({"a": None})
+expect([(m["alert"]["episode"]["phase"], m["alert"]["episode"]["since"]) for m in h.messages] == [("opened", instant_of(h.now - 300 - 600)), ("resolved", instant_of(h.now - 300 - 600))], f"{[m['alert']['episode'] for m in h.messages]}")
+h = Harness({**CFG, "maxMessagesPerHour": 50})
+h.state = {"checks": {"a": {"fails": 0, "alerting": True, "notified": h.now - 3600, "since": h.now - 7200, "detail": "x", "shown": "x"}}}
+h.tick({"a": "x"})
+expect([(m["alert"]["episode"]["phase"], m["alert"]["episode"]["since"]) for m in h.messages] == [("resolved", instant_of(h.now - 300 - 7200))], f"{[m['alert']['episode'] for m in h.messages]}")
+h.tick({"a": "x"})
+expect(h.messages[-1]["alert"]["episode"]["phase"] == "opened" and h.messages[-1]["alert"]["episode"]["since"] != h.messages[0]["alert"]["episode"]["since"], "and the renewed failure is its own episode")
+
+# Checks take turns in a batch: one with a long queue does not hold the others back, and each stays in order.
+h = Harness({**CFG, "maxMessagesPerHour": 50})
+batches = []
+real = Harness.sender.__get__(h)
+h.sender = lambda text, messages=(): (batches.append(list(messages)), real(text, messages))[1]
+names = [f"k{i}" for i in range(8)]
+h.fail_send = urllib.error.HTTPError("u", 503, "down", {}, None)
+with contextlib.redirect_stderr(io.StringIO()):
+    for result in ("A", "A", None, "A", "A"):
+        h.tick({n: result for n in names})
+attempted = len(batches)
+h.fail_send = None
+h.tick({n: "A" for n in names})
+first = batches[attempted]
+h.tick({n: "A" for n in names})
+expect(len(first) == 20 and {m["alert"]["episode"]["id"] for m in first} == {oa.ingest_message("t-01", n, "A", 0, 0, "opened")["alert"]["episode"]["id"] for n in names}, "every check is in the first batch")
+for n in names:
+    ident = oa.ingest_message("t-01", n, "A", 0, 0, "opened")["alert"]["episode"]["id"]
+    order = [m["alert"]["episode"]["phase"] for m in h.messages if m["alert"]["episode"]["id"] == ident]
+    expect(order == ["opened", "resolved", "opened"], f"{n}: {order}")
+
+# A check that flaps while the admin is out keeps a bounded queue: the head stays, whole episodes behind it are shed, and what
+# is left is still a consistent sequence. A healthy admin never lets it grow.
+h = Harness({**CFG, "maxMessagesPerHour": 50})
+h.fail_send = urllib.error.HTTPError("u", 503, "down", {}, None)
+with contextlib.redirect_stderr(io.StringIO()):
+    h.tick({"a": "A"})
+    h.tick({"a": "A"})
+    head = h.state["checks"]["a"]["queue"][0]["message"]
+    for _ in range(40):
+        for result in ("A", "A", None):
+            h.tick({"a": result})
+queue = h.state["checks"]["a"]["queue"]
+expect(len(queue) <= oa.MAX_QUEUE and queue[0]["message"] is head, f"bounded, head kept ({len(queue)})")
+expect([q["phase"] for q in queue][-1] == "resolved" and all(a["phase"] != b["phase"] for a, b in zip(queue, queue[1:])), f"still alternating: {[q['phase'] for q in queue]}")
+h.fail_send = None
+for _ in range(6):
+    h.tick({"a": None})
+expect(h.state["checks"] == {} and h.messages[0]["alert"]["episode"]["phase"] == "opened", "drains and is forgotten")
+h = Harness({**CFG, "maxMessagesPerHour": 1000})
+for _ in range(30):
+    for result in ("A", "A", None):
+        h.tick({"a": result}, minutes=5)
+        expect(len(h.state["checks"].get("a", {}).get("queue", [])) == 0, "a healthy admin keeps nothing waiting")
+expect(len(h.messages) == 60, f"{len(h.messages)}")
+
+# Every opening the admin accepted, or may have, gets its closure: what went into a request that got no answer is never shed,
+# whatever flaps behind it. A closure for an earlier card heads the queue, the next episode's opening is the last one marked and
+# its own closure falls just outside the marked front: it still goes out.
+h = Harness({**CFG, "maxMessagesPerHour": 1000})
+h.tick({"a": "A"})
+h.tick({"a": "A"})
+h.fail_send = OSError("no answer")
+with contextlib.redirect_stderr(io.StringIO()):
+    for result in (None, "A", "A", None, "A", "A", None):
+        h.tick({"a": result})
+    for _ in range(30):
+        for result in ("A", "A", None):
+            h.tick({"a": result})
+    queue = h.state["checks"]["a"]["queue"]
+    expect(len(queue) <= oa.MAX_QUEUE, f"bounded ({len(queue)})")
+    marked = [q for q in queue if q.get("attempted")]
+    expect(len(marked) <= oa.ATTEMPT_PREFIX and queue[: len(marked)] == marked, "what was in a request is the front of the queue")
+    owed = {q["since"] for q in marked if q["phase"] == "opened"}
+    expect(all(any(q["since"] == since and q["phase"] == "resolved" for q in queue) for since in owed), "each marked opening still has its closure queued")
+h.fail_send = None
+for _ in range(8):
+    h.tick({"a": None})
+by_episode = {}
+for m in h.messages:
+    by_episode.setdefault(m["alert"]["episode"]["since"], []).append(m["alert"]["episode"]["phase"])
+expect(all(phases == ["opened", "resolved"] for since, phases in by_episode.items() if len(phases) > 1) and all(len(p) == 2 for p in by_episode.values()), f"every opening that went out was closed once: {by_episode}")
+
+# A request the admin refused for certain (a 4xx) admitted nothing: it marks nothing, so a check that flaps under an
+# unregistered key does not pile up unsheddable messages.
+h = Harness({**CFG, "maxMessagesPerHour": 1000})
+h.fail_send = urllib.error.HTTPError("u", 401, "unregistered", {}, None)
+with contextlib.redirect_stderr(io.StringIO()):
+    for _ in range(40):
+        for result in ("A", "A", None):
+            h.tick({"a": result})
+queue = h.state["checks"]["a"]["queue"]
+expect(len(queue) <= oa.MAX_QUEUE and not any(q.get("attempted") for q in queue), f"bounded with nothing marked ({len(queue)})")
+
+# A refusal clears only the marks its own request added: an earlier request that got no answer may be at the admin, and its
+# opening keeps its closure while a check flaps under refusals.
+h = Harness({**CFG, "maxMessagesPerHour": 1000})
+h.fail_send = OSError("no answer")
+with contextlib.redirect_stderr(io.StringIO()):
+    h.tick({"a": "A"})
+    h.tick({"a": "A"})
+    first = h.state["checks"]["a"]["queue"][0]
+    h.fail_send = urllib.error.HTTPError("u", 401, "unregistered", {}, None)
+    for _ in range(40):
+        for result in (None, "A", "A"):
+            h.tick({"a": result})
+queue = h.state["checks"]["a"]["queue"]
+expect(queue[0] is first and first.get("attempted") and len(queue) <= oa.MAX_QUEUE, f"the earlier mark stays ({len(queue)})")
+expect(any(q["since"] == first["since"] and q["phase"] == "resolved" for q in queue), "and so does the closure it owes")
+
+# A reminder that was in a request is not replaced: opening A and change B went out with a lost answer, then change C is followed
+# after B, not after A.
+h = Harness({**CFG, "maxMessagesPerHour": 1000})
+h.fail_send = OSError("no answer")
+with contextlib.redirect_stderr(io.StringIO()):
+    for detail in "AABBCC":
+        h.tick({"a": detail})
+h.fail_send = None
+h.tick({"a": "C"})
+expect([m["alert"]["episode"]["phase"] for m in h.messages] == ["opened", "ongoing", "ongoing"], f"{[m['alert']['summary'] for m in h.messages]}")
+expect(any(f["name"] == "Previously" and f["value"].endswith("B") for f in h.messages[2]["alert"]["facts"]), f"{h.messages[2]['alert']['facts']}")
+
+# State from before the queue: a change of detail that qualified and was never delivered is owed before a pass can discard it.
+h = Harness({**CFG, "maxMessagesPerHour": 50})
+h.state = {"checks": {"a": {"fails": 9, "alerting": True, "notified": h.now - 3600, "since": h.now - 7200, "detail": "B", "shown": "A", "repeats": 2}}}
+h.tick({"a": None})
+expect([m["alert"]["episode"]["phase"] for m in h.messages] == ["ongoing", "resolved"], f"{[m['alert']['episode'] for m in h.messages]}")
+expect(h.messages[0]["alert"]["summary"].endswith("B") and any(f["name"] == "Previously" and f["value"].endswith("A") for f in h.messages[0]["alert"]["facts"]), "the owed change, after what the admin last showed")
+
+# One-shot notices (a PC wake wait has no closure) are bounded too, oldest first.
+h = Harness({**CFG, "maxMessagesPerHour": 1000})
+h.fail_send = OSError("no answer")
+with contextlib.redirect_stderr(io.StringIO()):
+    for _ in range(60):
+        h.tick({oa.WSL_PENDING_KEY: "x"})
+        h.tick({oa.WSL_PENDING_KEY: None})
+queue = h.state["checks"][oa.WSL_PENDING_KEY]["queue"]
+expect(len(queue) <= oa.MAX_QUEUE and all(q["phase"] == "opened" for q in queue), f"one-shot notices bounded ({len(queue)})")
+
+# The batch starts after the check served last: checks that sort first and keep refilling cannot hold a later one out of every
+# batch.
+h = Harness({**CFG, "failuresBeforeAlert": 1, "maxMessagesPerHour": 10_000})
+early = [f"k{i:02d}" for i in range(23)]
+for step in range(30):
+    h.tick({**{n: ("A" if step % 2 == 0 else None) for n in early}, **({"zlate": "A"} if step == 0 else {})})
+expect(any(m["alert"]["episode"]["id"].startswith("ops:t-01:zlate-") for m in h.messages), "the last check is served though twenty-three before it keep refilling")
+
+# State from before the queue: a cancellation that never went out must not become a green recovery.
+h = Harness({**CFG, "maxMessagesPerHour": 50})
+h.state = {"checks": {oa.WSL_RECEIPT_KEY: {"fails": 0, "alerting": True, "notified": h.now - 3600, "since": h.now - 7200, "detail": "blocked"}}}
+h.tick({oa.WSL_RECEIPT_KEY: None})
+expect([m["title"] for m in h.messages] == ["WSL CI receipt-blocked start or restore cancelled"] and h.messages[0]["severity"] == "info" and "alert" in h.messages[0], f"{h.messages}")
+expect("recovered" not in json.dumps(h.messages) and "no longer reports" not in json.dumps(h.messages), "no claim of a clear receipt")
+
+# A cancelled WSL receipt is queued like any other transition: refused, then another block, it is neither lost nor does it
+# hide the new opening.
+h = Harness({**CFG, "maxMessagesPerHour": 50})
+receipt = oa.WSL_RECEIPT_KEY
+h.tick({receipt: "x"})
+h.tick({receipt: "x"})
+h.fail_send = urllib.error.HTTPError("u", 503, "down", {}, None)
+with contextlib.redirect_stderr(io.StringIO()):
+    h.tick({receipt: oa.WSL_RECEIPT_CANCELLED})
+    h.tick({receipt: "x"})
+    h.tick({receipt: "x"})
+h.fail_send = None
+h.tick({receipt: "x"})
+h.tick({receipt: "x"})
+titles = [m["title"] for m in h.messages]
+expect(len(titles) == 3 and "cancelled" in titles[1] and "blocked" in titles[2], f"cancellation, then the new opening: {titles}")
+
+# A retry after a lost acknowledgement carries the transition's own dedupe key, not one made from the time of the retry.
+h = Harness()
+attempts = []
+
+
+def lost(text, messages):
+    attempts.extend(messages)
+    raise OSError("lost")
+
+
+h.sender = lost
+with contextlib.redirect_stderr(io.StringIO()):
+    for _ in range(3):
+        h.tick({"a": "x"})
+expect(len(attempts) == 2 and attempts[0]["dedupeKey"] == attempts[1]["dedupeKey"], f"retried opening keys {[a['dedupeKey'] for a in attempts]}")
+
+# The timestamp floor outlives a run: a restart, or a clock set back, must not repeat one, and it is stored before the request.
+import time
+
+events = []
+floor = int(time.time()) + 10_000
+resumed = oa.Ingest("https://admin.example.invalid/api/notify/ingest", "t-01-alerts", pem, floor, lambda stamp: events.append(("persist", stamp)))
+posts.clear()
+
+
+def watching(request, timeout=0):
+    events.append(("post", int(request.headers["X-socle-timestamp"])))
+    return Answer()
+
+
+with patch.object(oa.urllib.request, "urlopen", watching):
+    resumed.send("text", [card])
+expect(events == [("persist", floor + 1), ("post", floor + 1)], f"floor kept and stored first: {events}")
+
+# On a 422 the plain form keeps the host (there is no source header) and the next step, WSL wake instructions included.
+wsl = oa.ingest_message("t-01", oa.WSL_RECEIPT_KEY, "x", 1_000_000.0, 1_000_600.0, "opened", text=oa.block("t-01", oa.WSL_RECEIPT_KEY, "x", 600))
+expect(wsl["alert"]["next"]["command"] == "ci-burst status" and "WSL console" in wsl["alert"]["next"]["where"] and "t-01" in wsl["alert"]["next"]["where"], f"WSL next step {wsl['alert']['next']}")
+fallback = oa.schema1(wsl)
+expect(fallback["title"].startswith("t-01 \u00b7 ") and len(fallback["title"]) <= 80 and len(fallback["lines"]) <= 3 and "alert" not in fallback, f"schema 1 form {fallback}")
+expect("ci-burst attest" in fallback["lines"][-1] and "ci-burst status" in fallback["lines"][-1], f"schema 1 keeps the instructions: {fallback['lines']}")
+
+# A refused signature is logged clearly, not retried, and stays pending.
+h = Harness()
+h.fail_send = urllib.error.HTTPError("u", 401, "unauthorized", {}, None)
 err = io.StringIO()
 with contextlib.redirect_stderr(err):
     h.tick({"a": "x"})
     h.tick({"a": "x"})
-expect("send failed: HTTPError 403" in err.getvalue() and "refused the DM" in err.getvalue(), "403 is visible")
+expect("send failed: HTTPError 401" in err.getvalue() and "key is not registered" in err.getvalue(), "401 is visible")
 h.fail_send = http.client.IncompleteRead(b"")
 with contextlib.redirect_stderr(io.StringIO()):
     expect(h.tick({"a": "x"}) == 1, "HTTPException counts as a send failure")
@@ -676,7 +1133,7 @@ expect(len(h.sent) == 1, "alert uses the last slot")
 with contextlib.redirect_stderr(io.StringIO()):
     reason_tick(failing("off the island"), minutes=1)
     reason_tick(failing("off the island"), minutes=1)
-expect(len(h.sent) == 1 and h.state["checks"]["http:PortalHub collector"]["shown"] == "HTTP 503: collector silent", "change deferred by the rate limit")
+expect(len(h.sent) == 1 and [q["phase"] for q in h.state["checks"]["http:PortalHub collector"]["queue"]] == ["ongoing"], "change deferred by the rate limit")
 reason_tick(failing("off the island"), minutes=60)
 expect(len(h.sent) == 2 and "off the island" in h.sent[1] and "Previously: PortalHub collector: collector silent" in h.sent[1], f"deferred change sent: {h.sent}")
 
@@ -836,7 +1293,7 @@ expect(len(h.sent) == 1 and "ci-02 is not enrolled in Fleet" in h.sent[0]
 for _ in range(2):
     fleet_scan(h, listing(code=1))
 expect(len(h.sent) == 2 and "Cannot list Fleet hosts: exit 1" in h.sent[1], f"listing failure: {h.sent}")
-expect(h.state["checks"]["fleet-host:ci-02"]["alerting"], "an unknown listing is not a recovery")
+expect(("card" in h.state["checks"]["fleet-host:ci-02"]), "an unknown listing is not a recovery")
 fleet_scan(h, listing(error=subprocess.TimeoutExpired("fleetctl", 60)))
 fleet_scan(h, listing("dev-01.example", "ci-02.example"))
 expect(len(h.sent) == 3 and "ci-02 in Fleet recovered" in h.sent[2]

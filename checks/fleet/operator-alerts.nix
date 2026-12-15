@@ -18,9 +18,9 @@ let
   wired = lib.all (
     name:
     (generators name) ? operator-alerts
-    && (generators name).operator-alerts.share
+    && !(generators name).operator-alerts.share
     && (timer name).timerConfig.OnUnitInactiveSec == "5min"
-    && lib.hasPrefix "discord.json:/run/secrets/vars/operator-alerts/" (scan name)
+    && lib.hasPrefix "private-key:/run/secrets/vars/operator-alerts/" (scan name)
     .serviceConfig.LoadCredential
     && !(lib.hasInfix "secrets" (scan name).serviceConfig.ExecStart)
   ) hosts;
@@ -33,7 +33,7 @@ let
     );
 in
 assert lib.assertMsg wired
-  "operator-alerts must be a shared credential plus a 5-minute timer on dev-01 and the CI hosts";
+  "operator-alerts must be a per-machine signing key plus a 5-minute timer on dev-01 and the CI hosts";
 assert lib.assertMsg (lib.all (c: !(carries c)) (
   lib.attrValues others
 )) "operator-alerts runs on dev-01 and the CI hosts only";
@@ -69,8 +69,10 @@ assert lib.assertMsg (
     == map (name: "${name}.tyrode.dev") hosts
   && lib.all (name: !(config name ? fleetEnrollment)) ciHosts
 ) "dev-01 alone compares itself and every CI host with Fleet's host list";
-pkgs.runCommand "check-operator-alerts" { nativeBuildInputs = [ pkgs.python3 ]; } ''
-  python3 ${./operator-alerts-test.py} ${../../modules/nixos/operator-alerts.py} \
-    ${../../modules/nixos/myparcelle-ci-wsl-report.sh}
-  mkdir "$out"
-''
+pkgs.runCommand "check-operator-alerts"
+  { nativeBuildInputs = [ (pkgs.python3.withPackages (p: [ p.cryptography ])) ]; }
+  ''
+    python3 ${./operator-alerts-test.py} ${../../modules/nixos/operator-alerts.py} \
+      ${../../modules/nixos/myparcelle-ci-wsl-report.sh}
+    mkdir "$out"
+  ''

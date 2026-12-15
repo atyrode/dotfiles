@@ -72,6 +72,14 @@ pkgs.testers.runNixOSTest {
     systemd.services.sshd.enable = false;
     services.myparcelle-ci-wsl.maxSlots = 3;
     services.myparcelle-ci-wsl.networkingMode = "nat";
+    # NixOS-WSL's interop registration, which the module requires; harmless here (nothing runs an MZ binary).
+    boot.binfmt.registrations.WSLInterop = {
+      magicOrExtension = "MZ";
+      interpreter = "${pkgs.coreutils}/bin/false";
+      fixBinary = true;
+      wrapInterpreterInShell = false;
+      preserveArgvZero = true;
+    };
     # The guest's operator account, which the module gives dev-01's agent key (#1168).
     users.users.alex.isNormalUser = true;
     # See the same RFC1918 next-hop shape as WSL without any NAT backend.

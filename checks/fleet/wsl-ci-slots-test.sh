@@ -228,6 +228,8 @@ check_admission() {
     [[ $native_free != unavailable ]] || return 1
     printf '%s\n' "$native_free"
   }
+  # The interop entry is present here; checks/fleet/wsl-ci-stop-test.sh covers its loss.
+  restore_interop() { :; }
   cpu_memory_slots() { echo 3; }
   open_state() { :; }
   check_host() { :; }

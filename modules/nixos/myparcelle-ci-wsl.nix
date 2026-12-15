@@ -790,6 +790,8 @@ let
       export WSL_CI_LEGACY_SINGLE_DISK_GIB=${toString legacySingleSlotDiskGiB}
       export WSL_CI_SEED_HEADROOM_GIB=${toString storageBudget.seedHeadroomGiB}
       export WSL_CI_HOLD_LIB=${./myparcelle-ci-wsl-hold.sh}
+      # This generation's binfmt.d file, holding the WSLInterop line the probes re-register if it goes missing.
+      export WSL_CI_BINFMT_CONF=${config.environment.etc."binfmt.d/nixos.conf".source}
       export WSL_CI_PROCESSES=${./myparcelle-ci-wsl-processes.py}
       export WSL_CI_ENGINE_STOP=${./myparcelle-ci-wsl-engine-stop.py}
       export WSL_CI_SLOT_REPORT=${./myparcelle-ci-wsl-slot-report.sh}
@@ -928,6 +930,11 @@ in
     {
       assertion = reported == "/no-such-path" || reported == registrarKey;
       message = "WSL CI expects the PC registrar's SSH key at ${registrarKey}.";
+    }
+    {
+      # The Windows probes re-register this one line if another distribution removes it (WSL_CI_BINFMT_CONF).
+      assertion = config.boot.binfmt.registrations ? WSLInterop;
+      message = "WSL CI needs the WSLInterop binfmt registration (wsl.interop.register).";
     }
   ];
 

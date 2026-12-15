@@ -530,6 +530,25 @@ printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; 
   source <(sed -n '/^control_lock() {/,/^}/p;/^control_unlock() {/,/^}/p;/^exclude_activation() {/,/^}/p;/^slot_unlock() {/,/^}/p;/^turn_off() {/,/^}/p;/^turn_off_locked() {/,/^}/p;/^stop_slots_locally() {/,/^}/p;/^cut_for_stop() {/,/^}/p;/^drain_for_apply() {/,/^}/p' "$control")
   # shellcheck disable=SC1090
   source <(sed -n '/^turn_on() (/,/^)/p;/^start_cancelled() {/,/^}/p;/^guard_disk() (/,/^)/p' "$control")
+  # The interop guard and its restore. A fixture binfmt directory stands in for the kernel's: registering a line
+  # records it and, unless the fixture refuses, makes the entry appear.
+  # shellcheck disable=SC1090
+  source <(sed -n '/^interop_reason=/p;/^interop_ready() {/,/^}/p;/^restore_interop() {/,/^}/p' "$control")
+  interop_binfmt=$root/binfmt/WSLInterop
+  mkdir "$root/binfmt"
+  echo enabled >"$interop_binfmt"
+  WSL_CI_BINFMT_CONF=$root/binfmt.conf
+  printf '%s\n' ':Other:E::foo::/bin/foo:' ':WSLInterop:M::MZ::/run/binfmt/WSLInterop:PF' >"$WSL_CI_BINFMT_CONF"
+  # shellcheck disable=SC2329 # Invoked by the sourced restore_interop.
+  register_binfmt() {
+    printf '%s\n' "$1" >>"$root/binfmt/registered"
+    [[ ${binfmt_restorable:-1} == 1 ]] || return 1
+    # Like the kernel: a name it already has is refused (EEXIST). A writer outside the lock can win that race.
+    if [[ ${binfmt_outside_writer:-0} == 1 ]]; then echo enabled >"$interop_binfmt"; fi
+    [[ ! -e $interop_binfmt ]] || return 1
+    command sleep 0.2
+    echo enabled >"$interop_binfmt"
+  }
   # shellcheck disable=SC2034 # Read by the sourced turn_on: the console's `on`, as the script's own dispatch sets it.
   start_owner=manual
   # shellcheck disable=SC1090
@@ -938,6 +957,43 @@ PY
   ! -e $apply_marker && ! -e $runtime/apply-drain && ! -e $root/requests ]] ||
     die 'native reserve stop left a draining worker or pending restore'
   printf '%s\n' 'PASS: healthy drains keep jobs running; low native disk reserve still cuts and stops locally'
+
+  # Another distro removed the WSLInterop entry: the guard restores it from this generation and measures as usual.
+  prepare_job
+  touch "$state/draining"
+  rm -f "$interop_binfmt" "$root/binfmt/registered"
+  publish_grace_on_lock=1 guard_disk 2>"$root/guard.err"
+  [[ $(head -n 1 "$interop_binfmt") == enabled && ! -s $root/stops && $(cat "$root/nft-state") == lift ]] ||
+    die 'a restorable interop entry stopped a healthy drain'
+  grep -q 'WSLInterop binfmt missing); re-registering it' "$root/guard.err" || die 'the interop restore was not reported'
+  [[ $(cat "$root/binfmt/registered") == ':WSLInterop:M::MZ::/run/binfmt/WSLInterop:PF' ]] ||
+    die "the restore registered something else: $(cat "$root/binfmt/registered")"
+  # It cannot be restored: no probe runs (another handler could answer it), capacity is unavailable, the pool still
+  # stops, and the reason names interop, not the disk. The probe would have reported a healthy disk.
+  rm -f "$interop_binfmt"
+  probes=$(wc -l <"$root/native-capacity")
+  binfmt_restorable=0 publish_grace_on_lock=1 guard_disk 2>"$root/guard.err"
+  [[ $(wc -l <"$root/native-capacity") == "$probes" ]] || die 'the probe ran without interop'
+  [[ -s $root/stops && $(cat "$root/nft-state") == cut ]] || die 'missing interop did not fail closed'
+  grep -qF 'Windows interop unavailable (WSLInterop binfmt missing, and re-registering it failed); restart the WSL distribution (failing closed: the pool stops)' "$root/guard.err" ||
+    die "missing interop was reported as: $(cat "$root/guard.err")"
+  ! grep -q 'disk/network guard' "$root/guard.err" || die 'missing interop was blamed on the disk'
+  echo enabled >"$interop_binfmt"
+  # Two callers find it missing at once (a restarting slot and the disk guard): one registers, the other finds it
+  # restored under the lock; both succeed, and the entry is registered exactly once.
+  rm -f "$interop_binfmt" "$root/binfmt/registered"
+  restore_interop 2>/dev/null &
+  first=$!
+  restore_interop 2>/dev/null &
+  second=$!
+  wait "$first" || die 'the first concurrent restore failed'
+  wait "$second" || die 'the second concurrent restore failed'
+  [[ $(wc -l <"$root/binfmt/registered") == 1 && $(head -n 1 "$interop_binfmt") == enabled ]] ||
+    die "concurrent restores registered $(wc -l <"$root/binfmt/registered") times"
+  # A writer outside the lock won: the kernel refuses ours with EEXIST, and that is success, not a failure.
+  rm -f "$interop_binfmt"
+  binfmt_outside_writer=1 restore_interop 2>/dev/null || die 'EEXIST from a restored entry was taken as a failure'
+  printf '%s\n' 'PASS: a missing WSLInterop entry is restored, or stops the pool for that reason, never as a disk shortfall'
 
   prepare_job
   rm "$state/on"

@@ -17,7 +17,7 @@
   # How the WSL VM is networked, declared once: `atyrode apply` writes it to
   # `%UserProfile%\.wslconfig` and the CI guest only runs, and is only
   # attested, in this mode. "nat" is the former approved mode and the way back.
-  networkingMode = "mirrored";
+  networkingMode = "nat";
   # Synthetic cutover endpoints, never addresses of the host or its LAN.
   cutoverFixture = {
     lan4 = "10.254.254.254";

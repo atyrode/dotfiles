@@ -775,10 +775,10 @@ h.fail_send = None
 h.tick({})
 expect([m["alert"]["episode"]["phase"] for m in h.messages] == ["opened"], f"delivered without an observation: {h.messages}")
 
-# A long outage of the admin does not pile up a reminder per change: the newest one waiting behind the head replaces the older,
+# A long refusal by the admin (nothing of it is at the admin) does not pile up a reminder per change: the newest one waiting behind the head replaces the older,
 # keeping what the card showed before them.
 h = Harness({**CFG, "maxMessagesPerHour": 50})
-h.fail_send = urllib.error.HTTPError("u", 503, "down", {}, None)
+h.fail_send = urllib.error.HTTPError("u", 401, "unregistered", {}, None)
 with contextlib.redirect_stderr(io.StringIO()):
     for detail in "AABBCCDD":
         h.tick({"a": detail})
@@ -790,7 +790,7 @@ last = h.messages[-1]
 expect([m["alert"]["episode"]["phase"] for m in h.messages] == ["opened", "ongoing"] and last["alert"]["summary"].endswith("D"), f"{h.messages}")
 expect(any("A" in f["value"] for f in last["alert"]["facts"] if f["name"] == "Previously"), f"it keeps what the admin last showed: {last['alert']['facts']}")
 
-# A reminder replaced behind the head still says what the admin showed before it: A refused, an A reminder queued, then B twice.
+# A change still says what the admin showed before it: an A reminder that went out with a lost answer stays, then B twice.
 h = Harness({**CFG, "maxMessagesPerHour": 50})
 h.fail_send = urllib.error.HTTPError("u", 503, "down", {}, None)
 with contextlib.redirect_stderr(io.StringIO()):
@@ -802,7 +802,7 @@ with contextlib.redirect_stderr(io.StringIO()):
 h.fail_send = None
 h.tick({"a": "B"})
 last = h.messages[-1]
-expect([m["alert"]["episode"]["phase"] for m in h.messages] == ["opened", "ongoing"] and last["alert"]["summary"].endswith("B"), f"{[m['alert']['summary'] for m in h.messages]}")
+expect([m["alert"]["episode"]["phase"] for m in h.messages] == ["opened", "ongoing", "ongoing"] and last["alert"]["summary"].endswith("B"), f"{[m['alert']['summary'] for m in h.messages]}")
 expect(any(f["name"] == "Previously" and "A" in f["value"] for f in last["alert"]["facts"]), f"previous detail kept: {last['alert']['facts']}")
 
 # State written before transitions were queued still owes what it owed: a failure that counted as an alert and never went
@@ -902,6 +902,41 @@ with contextlib.redirect_stderr(io.StringIO()):
             h.tick({"a": result})
 queue = h.state["checks"]["a"]["queue"]
 expect(len(queue) <= oa.MAX_QUEUE and not any(q.get("attempted") for q in queue), f"bounded with nothing marked ({len(queue)})")
+
+# A refusal clears only the marks its own request added: an earlier request that got no answer may be at the admin, and its
+# opening keeps its closure while a check flaps under refusals.
+h = Harness({**CFG, "maxMessagesPerHour": 1000})
+h.fail_send = OSError("no answer")
+with contextlib.redirect_stderr(io.StringIO()):
+    h.tick({"a": "A"})
+    h.tick({"a": "A"})
+    first = h.state["checks"]["a"]["queue"][0]
+    h.fail_send = urllib.error.HTTPError("u", 401, "unregistered", {}, None)
+    for _ in range(40):
+        for result in (None, "A", "A"):
+            h.tick({"a": result})
+queue = h.state["checks"]["a"]["queue"]
+expect(queue[0] is first and first.get("attempted") and len(queue) <= oa.MAX_QUEUE, f"the earlier mark stays ({len(queue)})")
+expect(any(q["since"] == first["since"] and q["phase"] == "resolved" for q in queue), "and so does the closure it owes")
+
+# A reminder that was in a request is not replaced: opening A and change B went out with a lost answer, then change C is followed
+# after B, not after A.
+h = Harness({**CFG, "maxMessagesPerHour": 1000})
+h.fail_send = OSError("no answer")
+with contextlib.redirect_stderr(io.StringIO()):
+    for detail in "AABBCC":
+        h.tick({"a": detail})
+h.fail_send = None
+h.tick({"a": "C"})
+expect([m["alert"]["episode"]["phase"] for m in h.messages] == ["opened", "ongoing", "ongoing"], f"{[m['alert']['summary'] for m in h.messages]}")
+expect(any(f["name"] == "Previously" and f["value"].endswith("B") for f in h.messages[2]["alert"]["facts"]), f"{h.messages[2]['alert']['facts']}")
+
+# State from before the queue: a change of detail that qualified and was never delivered is owed before a pass can discard it.
+h = Harness({**CFG, "maxMessagesPerHour": 50})
+h.state = {"checks": {"a": {"fails": 9, "alerting": True, "notified": h.now - 3600, "since": h.now - 7200, "detail": "B", "shown": "A", "repeats": 2}}}
+h.tick({"a": None})
+expect([m["alert"]["episode"]["phase"] for m in h.messages] == ["ongoing", "resolved"], f"{[m['alert']['episode'] for m in h.messages]}")
+expect(h.messages[0]["alert"]["summary"].endswith("B") and any(f["name"] == "Previously" and f["value"].endswith("A") for f in h.messages[0]["alert"]["facts"]), "the owed change, after what the admin last showed")
 
 # One-shot notices (a PC wake wait has no closure) are bounded too, oldest first.
 h = Harness({**CFG, "maxMessagesPerHour": 1000})

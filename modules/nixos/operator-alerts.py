@@ -758,6 +758,12 @@ def migrate(key, entry, now, cfg):
             entry.pop(field, None)
     elif alerting:
         entry["card"] = {"since": since, "shown": detail if shown is None else shown, "notified": notified}
+        if shown is not None and detail != shown and entry.get("repeats", 0) >= cfg["failuresBeforeAlert"] and key not in (WSL_RECEIPT_KEY, WSL_PENDING_KEY):
+            # A change of detail that qualified and never went out is owed too, before a pass can discard it.
+            body = block(host, key, detail, now - since, reminder=True, previous=shown)
+            message = ingest_message(host, key, detail, since, now, "ongoing", shown, text=body, marker=now)
+            enqueue(entry, "ongoing", body, message, since, shown, shown)
+            entry["card"].update(shown=detail, notified=now)
     elif fails >= (1 if key == WSL_PENDING_KEY else cfg["failuresBeforeAlert"]):
         body = block(host, key, detail, now - since)
         entry["card"] = {"since": since, "shown": detail, "notified": now}
@@ -882,7 +888,8 @@ def advance(state, results, owned, now, cfg, recovered=unit_recovered):
         queue = entry.get("queue", [])
         # A newer reminder replaces one still waiting behind the head (the head may already be at the admin): a long
         # outage of the admin does not pile up one per change.
-        superseded = queue.pop() if len(queue) > 1 and queue[-1]["phase"] == "ongoing" else None
+        # (one that was in a request may already show at the admin, so it stays and is followed)
+        superseded = queue.pop() if len(queue) > 1 and queue[-1]["phase"] == "ongoing" and not queue[-1].get("attempted") else None
         # What the admin showed before the replaced reminders: the card as it stood when the first of them was planned.
         before = superseded["before"] if superseded else card["shown"]
         previous = before if detail != before else None
@@ -1031,13 +1038,15 @@ def run(cfg, state, sender, collector=collect, now=None, recovered=unit_recovere
             # Marked before the request goes out (and stored with the timestamp floor, before it): from here on these
             # may be at the admin, which no scan may shed or replace.
             names = {id(entry): name for name, entry in state.get("checks", {}).items()}
+            marked = []  # Only the marks this request adds are this request's to clear.
             for _, entry, queued, message in taken:
                 if queued is None:
                     continue
                 state["cursor"] = names[id(entry)]
                 for item in entry["queue"]:
-                    if item["message"] is message:
+                    if item["message"] is message and not item.get("attempted"):
                         item["attempted"] = True
+                        marked.append(item)
             try:
                 sender(text, [message for _, _, _, message in taken][:MAX_BATCH])
             except (OSError, ValueError, KeyError, http.client.HTTPException) as error:
@@ -1049,11 +1058,10 @@ def run(cfg, state, sender, collector=collect, now=None, recovered=unit_recovere
                     print("the admin refused the signature: this host's key is not registered, or its clock is off", file=sys.stderr)
                 status = 1
                 if isinstance(error, urllib.error.HTTPError) and 400 <= error.code < 500:
-                    # Refused before anything was admitted: nothing of this request is at the admin.
-                    for _, entry, queued, message in taken:
-                        for item in entry["queue"] if queued else ():
-                            if item["message"] is message:
-                                item.pop("attempted", None)
+                    # Refused before anything was admitted: nothing of this request is at the admin. An earlier request
+                    # that got no answer may be, and keeps its marks.
+                    for item in marked:
+                        item.pop("attempted", None)
             else:
                 sent.append(now)
                 for _, entry, queued, _ in taken:

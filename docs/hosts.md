@@ -328,15 +328,18 @@ The units are declared in the module with store paths from this repository, so a
 rebuilt host has them (`ConditionUser` keeps every other user manager from
 running them, and a unit of the same name in a user's `~/.config/systemd/user`
 still wins until it is removed). Each is skipped, not failed, until what it
-needs exists: the checkout, the identity file, the watcher's bot credential, the
-router's Caddyfile.
+needs exists: the checkout (the surface, `myparcelle-dev-follow`), the identity
+file, the router's Caddyfile. The watcher is the exception: it has no condition,
+because a skipped run is neither failed nor reported. Without its checkout or its
+`tyrode-notify.env` its run fails, so the account's `systemctl --user --failed`
+lists it and operator-alerts reports it.
 
 The account's secrets and state are not declared: they stay in its home at the
 paths myParcelle validates (owner-only files and 0700 directories, which its
 tooling checks against its own uid, so root-owned copies would be refused):
 `~/.config/atyrode/myparcelle-dev.env`, `myparcelle-google.env`,
 `myparcelle-dev-cellar.env`, `myparcelle-dev.mode`, `myparcelle-dev-vite/` and
-`dev-browser/`; `~/.config/myparcelle/discord-bot.env` and
+`dev-browser/`; `~/.config/myparcelle/tyrode-notify.env` and
 `posthog-application-reader.env`; the drop-ins `openai-key.conf`,
 `production-snapshot.conf`, `analytics-reader.conf` and `agent-alex.conf` in
 `~/.config/systemd/user/myparcelle-dev.service.d/`; and its GitHub credential,
@@ -541,8 +544,10 @@ back to its default) to return to the previous arrangement.
 `wsl` is a deliberate local-workstation exception: this flake exports its
 complete `nixosConfigurations` entry and owns that WSL guest, while native
 Windows packages and state retain their separate WinGet/application boundary.
-The guest has no general SSH login or remote deployment target. Its sole SSH
-key reaches only [the CI toggle](system-boundary.md#windows-and-nixos-wsl).
+The guest has no remote deployment target. Its SSH admits two keys, both only
+from `dev-01`'s overlay address: the forced-command
+[CI toggle](system-boundary.md#windows-and-nixos-wsl) and, for agents,
+[a login as `alex`](#wsl-agent-access).
 See [local convergence](day-to-day.md#converging-a-machine).
 
 ## Endpoint inventory
@@ -607,7 +612,22 @@ logic in [`operator-alerts.py`](../modules/nixos/operator-alerts.py)) scans
 the machine and sends the operator one Discord direct message from the
 operator's own bot when something changed. A check alerts after **two
 consecutive failures** (about ten minutes), is repeated once a day while it
-stays failed, and sends `recovered` when it passes. A failing check whose
+stays failed, and sends `recovered` when it passes. A failed unit that only
+drops out of `systemctl --failed` (a reload, re-exec or `reset-failed` during
+`atyrode apply` clears the failed state without running the unit) is not a pass:
+it recovers once the journal records an actual start of it (a finished start job
+with an invocation id whose text is a start's, `Finished …`, `Started …`, `Mounted …`,
+`Listening on …` and so on; a start skipped
+for an unmet `Condition*=` or a failed `ExecCondition=` does not count, even
+when it carries the invocation id of the unit's last run) after the moment the failed list
+last showed it failing, or once its unit file or its account is gone. Until then
+it stays open and is reminded daily. An alert kept from before this was recorded
+needs a start after the first scan that upgraded it, listed or not. The proofs
+share a 45 second budget per scan, least recently checked first (a check cut short
+by the budget after another ran earlier in the scan goes first next scan; the
+first check of a scan, which overran on its own, does not); units left over stay open until a later scan. A user unit whose manager is not running stays as
+it was, unless the name service says its account does not exist (a failed lookup
+is not that). A failing check whose
 failure detail changes (for example a new `reason`) is sent again once the new
 detail holds for two consecutive runs, with a `Previously:` line naming the
 last one sent; this restarts the daily reminder. One scan sends one message,
@@ -739,9 +759,22 @@ to keep it held). This is not a graceful drain: it cancels any pending
 restore, cuts the pool's traffic in one local nft transaction, then stops the
 slots, engines and slices. In-flight jobs are abandoned. There is no network
 call or registration-lock wait on this path. The engine, fetch and registrar
-UIDs and their existing connections are cut in both directions. The next
-attestation or start reconciles any remaining GitHub registrations under the
-bandwidth ceilings. The cutoff is the default while off; a start only lifts
+UIDs and their existing connections are cut in both directions, with two
+exceptions that head both the cutoff and the egress table: the fleet tunnel's
+own datagrams to dev-01's WireGuard port (the tunnel's `fwMark`, `0xca6c`) and
+the registrar's SSH to dev-01's PC registrar over the overlay. WireGuard
+builds each outer datagram on the inner packet's buffer, so it keeps the inner
+packet's socket and UID: without the first exception, any pool UID's tunnelled
+packet made the tunnel's own UDP flow a pool flow, which the deny list dropped
+and the cutoff then cut for everybody (15 December). Setting a mark
+(`SO_MARK`) takes `CAP_NET_ADMIN`, or `CAP_NET_RAW` since Linux 5.17, over the
+guest's network namespace; no pool UID holds either. Both exceptions come
+before the rule that gives the pool's flows their conntrack mark, so they are
+also outside the pool's bandwidth ceilings: acceptable, as the tunnel's own
+datagrams are not the pool's, and the registrar's SSH is a small control-plane
+flow to one address and one port. The next
+attestation or start reconciles any remaining GitHub registrations (over that
+same exempt SSH). The cutoff is the default while off; a start only lifts
 it if no stop intervened, and an attestation always restores it. Both stop
 and apply require local teardown to confirm zero main/control PIDs, no live
 processes in the engine's delegated cgroup, and no remaining Docker socket or
@@ -910,6 +943,16 @@ port holds an attestation. The guest therefore runs in WSL's *mirrored*
 networking mode, which has no NAT: it shares the host's interfaces and
 addresses, and the tunnel's UDP leaves through the host's own stack.
 
+**Declared now: nat (fallback).** The first mirrored run (15 December) could not
+reach dev-01 over the tunnel: dev-01 lost about half its pings to the guest,
+and the guest's TCP to dev-01 timed out, although handshakes continued. The
+guest is back on NAT, where the WinNAT drop above returns and only the
+watchdog's rotation and restart mitigate it. Mirrored mode with the fleet pin
+and port reservation below (#1166, covered by `checks.wsl-fleet-watchdog`) is
+the path to try again later. Neither runs under NAT: `wsl-fleet-pin.service`
+exists only when the declared mode is `mirrored`. Everything below about
+mirrored mode applies once `networkingMode` is set to `mirrored` again.
+
 The mode is declared once, `networkingMode` in
 [`fleet/machines/wsl/address.nix`](../fleet/machines/wsl/address.nix)
 (`services.myparcelle-ci-wsl.networkingMode`, default that value). Two things
@@ -1031,13 +1074,31 @@ What changes in the isolation argument, and what does not:
   control wherever the host has an IPv6 default route. The cutover fixture, `lan4`, `fleet` and
   `imds` canaries are unchanged.
 - **The attestation's firewall rules are re-scoped.** Under mirrored networking
-  the two inbound rules of the canary admit `127.0.0.1` and `::1` as local and
-  remote address only (NAT: the local subnet), so the LAN is not admitted at all.
+  the two inbound rules of the canary admit `127.0.0.1` as local and remote
+  address only (NAT: the local subnet), so the LAN is not admitted at all.
+  Never `::1`: Windows refuses an IPv6 loopback address in a firewall rule, and
+  mirrored mode has no IPv6 localhost between the guest and Windows.
   The first mirrored apply therefore reports the rules as `change`, and an
   elevated apply rewrites them.
 - **The watchdog's source-port rotation stays.** It is harmless without NAT (a
   new port on the same path) and still covers a different cause of silence; it
-  is no longer the expected cure.
+  is no longer the expected cure. After a rotation it offers the new port for
+  reservation (next item).
+- **The fleet tunnel is pinned, and its port offered for reservation.**
+  `wsl-fleet-pin.service` follows `wireguard-fleet.service`. It adds IPv6 rules
+  at priority 0 that send dev-01's `::1` and the Mac's address (single `/128`s)
+  to a table holding only their routes through `fleet`. A route WSL mirrors from
+  Windows, or a rule WSL adds for the guest's own traffic (priority 1 and
+  later), cannot take them away from the tunnel. The rest of the prefix is left
+  alone, so the attestation fixture's own routing of the `fleet6` canary still
+  wins. The unit then binds the tunnel's UDP port once from user space: mirrored
+  WSL reserves a guest port on the Windows host only when it sees a `bind()`,
+  and the kernel's WireGuard socket never makes one
+  ([microsoft/WSL#10842](https://github.com/microsoft/WSL/issues/10842)). It is
+  logged as an attempt: the bind fails with `EADDRINUSE` whether or not the host
+  reserved the port, so only dev-01 answering over the tunnel shows it worked.
+  The watchdog's `state:` lines name the device the guest uses to reach dev-01
+  (`controller_dev=`).
 
 Only a run on the PC can show: that `wslinfo --networking-mode` reads
 `mirrored` after the restart; that the guest's default route and gateway are
@@ -1084,6 +1145,19 @@ keeps the request. The [At-log-on task](system-boundary.md#windows-and-nixos-wsl
 next boot of the distribution. That task also keeps the distribution running
 while the attestation takes its few minutes; closing the last WSL terminal
 without it can stop the run, which then fails and leaves the pool held.
+
+Every Windows probe of the pool (the VHD disk guard, start, status) runs a
+Windows program through the `WSLInterop` binfmt entry that NixOS-WSL registers
+at boot. Starting another distribution in the same WSL VM can remove it (15
+December: the old `Ubuntu` distribution did, and the disk guard then stopped
+the pool as if the disk were short). The controller restores it once by
+registering this generation's own `WSLInterop` line (from its `binfmt.d` file)
+with binfmt_misc, and only that line: restarting `systemd-binfmt` would first
+unregister every handler, other distributions' included. It then measures as
+usual. If the entry is still missing, no Windows probe runs, the controller says
+`Windows interop unavailable (WSLInterop binfmt missing, and re-registering it
+failed)`, and the pool still fails closed; restart the WSL distribution, then
+`sudo ci-burst on`.
 
 Before it attests, the unit checks the runner registrations still on record with
 dev-01's PC registrar. If ssh cannot make or keep that connection (a timeout,
@@ -1409,6 +1483,110 @@ particular whether its nft supports the shared limits and counters).
 
 The full Home Manager, nix-darwin, NixOS-WSL, and Windows ownership model is
 documented in [Home Manager and system boundary](system-boundary.md).
+
+## WSL agent access
+
+Agents on `dev-01` can log in to the WSL guest as `alex` to diagnose and
+recover the CI pool, so the operator need not relay commands
+([#1160](https://github.com/atyrode/dotfiles/issues/1160)). This is separate
+from the toggle key, which stays a forced command for the autoscaler.
+
+- **Key.** `~/.ssh/wsl-agent-admin` on `dev-01`, owned by `alex`, mode `0600`,
+  no passphrase, generated there with
+  `ssh-keygen -t ed25519 -N '' -C dev-01-wsl-agent-admin -f ~/.ssh/wsl-agent-admin`.
+  Like the toggle key, the private half never leaves `~/.ssh` (hand-placed,
+  outside the repository); the public half is pinned in
+  `modules/nixos/myparcelle-ci-wsl.nix`. Rotate by generating a new key,
+  replacing that line and applying.
+- **Guest.** The key is authorized for `alex` as
+  `restrict,from="<dev-01 overlay address>/128",expiry-time="<YYYYMMDD>"`: no
+  forwarding, agent, X11 or terminal, only from `dev-01`, and only until the
+  expiry date (30 days from the change; the `windows` check requires the
+  option, so renewal is a reviewed PR that moves `agentKeyExpiry`). After it
+  sshd answers `Permission denied (publickey)`. sshd still listens only on the fleet
+  address behind the ingress guard that admits only that address, and admits
+  only `wsl-ci-toggle` and `alex` from it. The toggle's forced command applies
+  to the toggle account alone.
+- **`dev-01` side.** Hand-placed in `~/.ssh/config`, next to the toggle's
+  pinned host key (`~/.ssh/atyrode-wsl-ci-toggle.known_hosts`, the same
+  guest host key). The key exchange is pinned to `curve25519-sha256` because
+  the overlay path carries IPv6 packets of at most 1360 bytes, which the
+  larger default post-quantum exchange exceeds:
+
+  ```sshconfig
+  Host wsl-agent
+    HostName wsl.fleet
+    User alex
+    AddressFamily inet6
+    IdentityFile ~/.ssh/wsl-agent-admin
+    IdentitiesOnly yes
+    BatchMode yes
+    StrictHostKeyChecking yes
+    GlobalKnownHostsFile /dev/null
+    UserKnownHostsFile ~/.ssh/atyrode-wsl-ci-toggle.known_hosts
+    KexAlgorithms curve25519-sha256
+    ConnectTimeout 15
+    ServerAliveInterval 15
+    ServerAliveCountMax 3
+  ```
+
+  Then `ssh wsl-agent 'sudo ci-burst status'`, `ssh wsl-agent 'sudo ci-burst attest'`,
+  `ssh wsl-agent 'sudo journalctl -u wireguard-fleet -n 100 --no-pager'` and
+  `ssh wsl-agent 'sudo wg show fleet'` work without a password. Agents do not run
+  `atyrode apply wsl` from a session (see the rules below).
+
+**Authority.** `alex` is in `wheel`, and the guest's `wheel` has passwordless
+`sudo` (NixOS-WSL's default, which `modules/nixos/wsl.nix` keeps, and the
+`osquery` check asserts it because a supervised apply has no terminal). So this
+key is root on the guest. No narrower grant works for what agents need:
+`atyrode apply` activates an arbitrary closure as root, and the other tools in
+the recovery path escalate too: `ip netns exec` runs any command, `systemctl`
+starts or edits any unit, and `wg showconf` prints the tunnel's private key. A
+`sudoers` allowlist of them would only look narrower.
+
+Root on the guest is more than the guest. The guest registers Windows interop
+(`wsl.interop.register`, `wslConf.interop`), so root, and therefore this key,
+can run `cmd.exe` or `powershell.exe` as the operator's Windows user and read
+and write `/mnt/c`. Interop cannot be separated from this guest: the CI pool's
+native attestation, the Windows phase of apply and the Windows PATH recovery all
+use it. Treat the key as a login to the operator's Windows account.
+
+The declared bounds are the transport (one key, one address, the fleet overlay)
+and the expiry date. It is a standing grant until then, not the approval
+#1160's acceptance asks for; that remains open. Every login is in the guest's
+journal (`journalctl -u sshd`) and `sudo` commands in `journalctl _COMM=sudo`,
+but that is a convenience log, not a tamper-evident one: root can rewrite it.
+
+**Rules for agents.** Never run `wsl --shutdown` (it ends this session and the
+CI pool's jobs). Never change Windows state without asking the operator first.
+The Windows phase of `atyrode apply wsl` counts as a Windows change, so the
+operator runs the apply and agents do not.
+
+When the overlay is down the key is unreachable, and that is exactly when the
+guest needs fixing: use the local console. A session's first command may take
+several seconds, as the guest's system shell init asks Windows for its PATH
+(bounded at 5 s per call).
+
+**If the login times out after the apply.** `Permission denied` means the key
+is not active yet or has expired. A timeout or `No route to host` means the
+overlay itself is down, and agent access cannot repair that. From the guest
+console, check `ip -6 route get <dev-01 overlay address>`, `wg show fleet`
+(`latest handshake`) and `journalctl -u wireguard-fleet`. The declared mode is
+NAT (see "Networking mode" in [WSL CI: apply and attest](#wsl-ci-apply-and-attest)),
+where the watchdog's rotation and restart are the mitigation.
+
+**Revoke.** Remove the `agentPublicKey` entry from the module and apply. To cut
+it at once from the guest console: `sudo rm /etc/ssh/authorized_keys.d/alex`
+(the next activation recreates it from the declaration).
+
+**Activation.** Merging this does not change the PC. The operator's one-time
+`atyrode apply wsl` (answering its sudo prompt, if the running generation asks
+for one) activates it. The same apply carries the Windows firewall fix for the
+`::1` scope (#1166) and the declared NAT networking mode (#1167), which the apply writes to
+`.wslconfig` and then asks him to take effect with `wsl --shutdown` (the
+operator's step, never an agent's). Nothing from
+`dev-01` works before it: until then sshd refuses `alex@wsl.fleet` with
+`Permission denied (publickey)`.
 
 ## Adding a target
 

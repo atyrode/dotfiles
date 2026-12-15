@@ -755,6 +755,40 @@ check_host() {
   esac
 }
 
+# Every Windows probe runs a Windows program through the `WSLInterop` binfmt_misc entry, which NixOS-WSL registers
+# at boot from this generation (wsl.interop.register, written by systemd-binfmt). Another distro of the same VM can
+# remove it (15 December, 16:15Z: booting the old Ubuntu distro did); the probes then return nothing, which is not a
+# capacity problem. The entry is restored once by registering this generation's own `WSLInterop` line (from its
+# binfmt.d file) and nothing else: restarting systemd-binfmt would first unregister every handler, other distros'
+# included. If it is still missing, no probe runs, the probes fail with this reason, and the pool still fails closed.
+interop_binfmt=/proc/sys/fs/binfmt_misc/WSLInterop
+interop_reason='Windows interop unavailable (WSLInterop binfmt missing, and re-registering it failed); restart the WSL distribution'
+interop_ready() {
+  [[ $(head -n 1 "$interop_binfmt" 2>/dev/null) == enabled ]]
+}
+# The kernel's one interface for it: a registration line written to binfmt_misc's `register` file.
+register_binfmt() {
+  printf '%s\n' "$1" >"${interop_binfmt%/*}/register"
+}
+restore_interop() {
+  local line
+  interop_ready && return 0
+  printf 'ci-burst: %s\n' 'Windows interop unavailable (WSLInterop binfmt missing); re-registering it from this generation' >&2
+  line=$(grep -m 1 '^:WSLInterop:' "$WSL_CI_BINFMT_CONF") || return 1
+  # One restorer at a time: a restarting slot and the disk guard can both find it missing before either holds the
+  # control lock. Readiness is checked again under this short lock, so nobody removes or re-registers an entry
+  # another caller has just restored.
+  (
+    flock 8
+    interop_ready && exit 0
+    # A disabled entry is replaced, not left in the way of the registration.
+    if [[ -e $interop_binfmt ]]; then printf '%s' -1 >"$interop_binfmt" || exit 1; fi
+    # The kernel refuses a name it already has (EEXIST): a writer outside this lock may have won, which is success.
+    register_binfmt "$line" || interop_ready
+  ) 8>"$runtime/interop.lock" || return 1
+  interop_ready
+}
+
 windows_storage() {
   local powershell=/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe
   [[ -x $powershell ]] || fail 'cannot inspect native Windows network and VHD storage'
@@ -789,6 +823,7 @@ pool_slots() {
 
 check_disk_reserve() {
   local count=${1:-1} free
+  restore_interop || fail "$interop_reason"
   if ! free=$(windows_disk) || [[ ! $free =~ ^[0-9]+$ ]] || ((free < reserve_kib + count * slot_kib)); then
     fail "Windows VHD drive cannot cover $count full job slices above its native reserve"
   fi
@@ -816,13 +851,15 @@ verify_disk_reserve() {
 }
 
 guard_disk() (
-  local count seq free reason='' cut_status=0
+  local count seq free reason='' cut_status=0 interop=1
   mountpoint --quiet "$state" || return 0
   [[ -f $activation_inhibit || -f $state/draining ]] || return 0
   seq=$(cut_seq)
   # WSL interop can take seconds. Never hold control or hold admission while
   # measuring. Compare the raw free space with the *current* slot count.
-  free=$(windows_disk) || free=''
+  # Without interop no probe runs (another binfmt handler could answer for it): capacity is unavailable.
+  free=''
+  if restore_interop; then free=$(windows_disk) || free=''; else interop=0; fi
 
   control_lock
   hold_lock
@@ -851,6 +888,8 @@ guard_disk() (
     return 0
   fi
   hold_unlock
+  # The probe could not run at all: say why, rather than blame the disk.
+  if ((interop == 0)) && [[ $reason == *'Windows disk/network guard'* ]]; then reason="$interop_reason (failing closed: the pool stops)"; fi
   printf 'ci-burst: %s\n' "$reason" >&2
   cut_for_stop plain || cut_status=$?
   turn_off_locked
@@ -884,6 +923,7 @@ capacity_slots() {
   # Windows gets no credit: those guest blocks may not yet be backed in its VHD.
   available=$((available + job_credit_kib))
   count=$(cpu_memory_slots) || return 1
+  restore_interop || fail "$interop_reason"
   native=$(windows_disk) || fail 'Windows disk or network headroom is unverified'
   ((available <= native)) || available=$native
   disk_slots=$(((available - headroom) / slot_kib))
@@ -941,6 +981,7 @@ prepare_store() {
 
 storage_status() {
   local profile free vhdx
+  restore_interop || fail "$interop_reason"
   profile=$(windows_storage)
   read -r free vhdx <<<"$profile"
   printf 'windows_free_kib=%s vhdx_bytes=%s\n' "$free" "$vhdx"

@@ -13,9 +13,11 @@
 #    recreates at boot. The LAN is kept out by the canary itself, which binds
 #    only the WSL gateway and link-local addresses and aborts if a non-WSL
 #    interface has weak-host receive enabled (myparcelle-ci-wsl-attest-native.ps1);
-#    Under mirrored networking the canary listens on 127.0.0.1 and ::1 only and the
-#    guest reaches it over the loopback it shares with Windows, so the rules are
-#    scoped to those addresses on both ends and the LAN is not admitted at all;
+#    Under mirrored networking the canary listens on 127.0.0.1 only and the guest
+#    reaches it over the loopback it shares with Windows, so the rules are scoped
+#    to that address on both ends and the LAN is not admitted at all. Never ::1:
+#    the firewall rejects an IPv6 loopback address in a rule, and mirrored mode
+#    has no IPv6 localhost between the guest and Windows to admit anyway;
 #  - removal of the inbound "Windows PowerShell 5.1" rules for that program
 #    that the prompt created (its Allow, or the Block a Cancel leaves, which
 #    would override the managed rules).
@@ -23,10 +25,10 @@ $ErrorActionPreference = 'Stop'
 $program = [IO.Path]::Combine($env:SystemRoot, 'System32\WindowsPowerShell\v1.0\powershell.exe')
 $promptName = 'Windows PowerShell 5.1'
 $group = 'atyrode'
-# NAT: the guest arrives from the WSL subnet. Mirrored: from loopback, to loopback.
+# NAT: the guest arrives from the WSL subnet. Mirrored: from IPv4 loopback, to IPv4 loopback.
 $localScope = 'Any'
 $remoteScope = 'LocalSubnet'
-if ($networkingMode -eq 'mirrored') { $localScope = @('127.0.0.1', '::1'); $remoteScope = @('127.0.0.1', '::1') }
+if ($networkingMode -eq 'mirrored') { $localScope = '127.0.0.1'; $remoteScope = '127.0.0.1' }
 $managed = @(
     @{ Name = 'atyrode-wsl-ci-canary-tcp'; DisplayName = 'Atyrode WSL CI attestation canary (TCP)'; Protocol = 'TCP' },
     @{ Name = 'atyrode-wsl-ci-canary-udp'; DisplayName = 'Atyrode WSL CI attestation canary (UDP)'; Protocol = 'UDP' }
@@ -91,7 +93,7 @@ try {
         }
     }
     if ($state.Missing.Count -gt 0 -or $state.Prompt.Count -gt 0) { Write-Result 'change' (Format-Detail $state); return }
-    $scope = if ($networkingMode -eq 'mirrored') { 'loopback only' } else { 'the local subnet only' }
+    $scope = if ($networkingMode -eq 'mirrored') { 'IPv4 loopback only' } else { 'the local subnet only' }
     Write-Result 'configured' "inbound $port TCP and UDP for powershell.exe from $scope; no prompt-created rules"
 } catch {
     Write-Result 'blocked' ('Windows firewall reconciliation failed: ' + $_.Exception.Message)

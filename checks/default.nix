@@ -478,6 +478,10 @@ let
       inherit pkgs;
       wslConfig = canonicalNixosConfigs.wsl.config;
     };
+    wsl-ci-wg-outer = import ./fleet/wsl-ci-wg-outer.nix {
+      inherit pkgs;
+      wslConfig = canonicalNixosConfigs.wsl.config;
+    };
     wsl-ci-attest = import ./fleet/wsl-ci-attest.nix {
       inherit pkgs;
       wslConfig = canonicalNixosConfigs.wsl.config;
@@ -505,6 +509,10 @@ let
       nixosConfigs = canonicalNixosConfigs;
     };
     operator-alerts = import ./fleet/operator-alerts.nix {
+      inherit lib pkgs;
+      nixosConfigs = canonicalNixosConfigs;
+    };
+    myparcelle-watcher-unit = import ./fleet/myparcelle-watcher-unit.nix {
       inherit lib pkgs;
       nixosConfigs = canonicalNixosConfigs;
     };

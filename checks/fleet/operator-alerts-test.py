@@ -35,6 +35,11 @@ class Harness:
         self.cfg, self.state, self.sent, self.results, self.owned = cfg, {}, [], {}, []
         self.fail_send = None
         self.now = 1_000_000.0
+        self.ran, self.asked, self.accounts = True, [], {"alex"}
+
+    def recovered(self, key, since, deadline):
+        self.asked.append((key, since, deadline))
+        return self.ran
 
     def sender(self, text):
         if self.fail_send:
@@ -43,8 +48,8 @@ class Harness:
 
     def tick(self, results, owned=(), minutes=5):
         self.now += minutes * 60
-        status = oa.run(self.cfg, self.state, self.sender, lambda cfg: (results, list(owned)), self.now)
-        return status
+        with patch.object(oa, "account_missing", lambda name: name not in self.accounts):
+            return oa.run(self.cfg, self.state, self.sender, lambda cfg: (results, list(owned)), self.now, self.recovered)
 
 
 def expect(cond, what):
@@ -75,18 +80,304 @@ for _ in range(2):
 h.tick({"x": "down"}, minutes=24 * 60)
 expect(len(h.sent) == 2 and "Failing for 24 h 5 min" in h.sent[1], "reminder after a day")
 
-# A vanished unit under an owned prefix recovers; an unreported key from a failed probe does not.
+# A vanished unit under an owned prefix recovers once a run is proven; an unreported key from a failed probe does not.
+# The proof is asked for from the microsecond the failed list showed the failure, not from the scan's start.
 h = Harness()
 for _ in range(2):
-    h.tick({"unit:system:a.service": "failed", "units:system": None}, ["unit:system:"])
+    h.tick({"unit:system:a.service": oa.Failure("failed", 1_234_900_000), "units:system": None}, ["unit:system:"])
 expect(len(h.sent) == 1, "unit alert")
 h.tick({"units:system": None}, ["unit:system:"])
 expect(len(h.sent) == 2 and "`a.service` recovered" in h.sent[1], "vanished unit recovers")
+expect([a[:2] for a in h.asked] == [("unit:system:a.service", 1_234_900_000)], f"success asked since the sighting: {h.asked}")
 h = Harness()
 for _ in range(2):
     h.tick({"unit:system:a.service": "failed"}, ["unit:system:"])
 h.tick({"units:system": "cannot list failed system units (OSError)"}, [])
 expect(len(h.sent) == 1 and h.state["checks"]["unit:system:a.service"]["alerting"], "unknown is not recovery")
+
+# A failed state cleared without a run (reload, re-exec or reset-failed during an activation) is not a recovery:
+# the alert stays open, keeps its reminders, and closes on the first successful run after the last sighting.
+h = Harness()
+h.ran = False
+for _ in range(2):
+    seen = int(h.now * 1e6) + 300_000_007  # the listing came back 7 µs into the scan
+    h.tick({"unit:user:alex:s.service": oa.Failure("failed", seen), "units:user:alex": None}, ["unit:user:alex:"])
+h.tick({"units:user:alex": None}, ["unit:user:alex:"])
+h.tick({"units:user:alex": None}, ["unit:user:alex:"])
+expect(len(h.sent) == 1 and h.state["checks"]["unit:user:alex:s.service"]["alerting"], f"cleared state without a run is silent: {h.sent}")
+expect([a[:2] for a in h.asked] == [("unit:user:alex:s.service", seen)] * 2, f"the window stays at the last real sighting: {h.asked}")
+expect(len({a[2] for a in h.asked[:1]}) == 1 and h.asked[0][2] != h.asked[1][2], "each scan has its own probe deadline")
+h.tick({"units:user:alex": None}, ["unit:user:alex:"], minutes=24 * 60)
+expect(len(h.sent) == 2 and "`s.service` failed" in h.sent[1] and "Failing for" in h.sent[1], f"the unproven unit is still reminded: {h.sent}")
+h.ran = True
+h.tick({"units:user:alex": None}, ["unit:user:alex:"])
+expect(len(h.sent) == 3 and "`s.service` recovered" in h.sent[2], f"a successful run recovers it: {h.sent}")
+# All of one scan's probes share one deadline.
+h = Harness()
+h.ran = False
+for _ in range(2):
+    h.tick({"unit:system:a.service": "failed", "unit:system:b.service": "failed"}, ["unit:system:"])
+h.tick({}, ["unit:system:"])
+expect(len(h.asked) == 2 and h.asked[0][2] == h.asked[1][2], f"one probe budget per scan: {h.asked}")
+# A single unalerted failure that clears is a blip and needs no proof.
+h = Harness()
+h.ran = False
+h.tick({"unit:system:a.service": "failed"}, ["unit:system:"])
+h.tick({}, ["unit:system:"])
+expect(h.sent == [] and h.asked == [] and h.state["checks"] == {}, "an unalerted blip is dropped")
+
+# An alert from before `observed` was kept is closed only by a run after the upgrade scan, never by an older success.
+h = Harness()
+h.ran = False
+h.state["checks"] = {"unit:system:a.service": {"fails": 9, "alerting": True, "notified": 1_000_100.0, "since": 999_000.0, "detail": "failed", "shown": "failed"}}
+h.tick({}, ["unit:system:"])
+upgrade = int(h.now * 1e6)
+expect(h.sent == [] and [a[:2] for a in h.asked] == [("unit:system:a.service", upgrade)], f"migrated alert waits for a run after this scan: {h.asked}")
+h.tick({}, ["unit:system:"])
+expect([a[1] for a in h.asked] == [upgrade, upgrade], "the migration cutoff does not slide")
+h.ran = True
+h.tick({}, ["unit:system:"])
+expect(len(h.sent) == 1 and "`a.service` recovered" in h.sent[0], f"closed once a run is proven: {h.sent}")
+
+# A user unit whose manager is not running is unknown, unless its account is confirmed removed.
+user_alert = lambda: {"checks": {"unit:user:gone:s.service": {"fails": 9, "alerting": True, "notified": 1_000_100.0, "since": 999_000.0, "detail": "failed", "shown": "failed"}}}
+h = Harness()
+h.state = user_alert()
+h.accounts.add("gone")
+h.tick({"units:user:alex": None}, ["unit:user:alex:"])
+expect(h.sent == [] and h.asked == [] and h.state["checks"]["unit:user:gone:s.service"]["alerting"], "no manager, account present: left as it was")
+h.accounts.discard("gone")
+h.tick({"units:user:alex": None}, ["unit:user:alex:"])
+expect(len(h.sent) == 1 and "`s.service` recovered" in h.sent[0] and h.asked == [], f"removed account ends its alerts: {h.sent}")
+
+# A legacy alert gets its cutoff on the first scan even when its manager could not be listed.
+h = Harness()
+h.ran = False
+h.state["checks"] = {"unit:system:a.service": {"fails": 9, "alerting": True, "notified": 1_000_100.0, "since": 999_000.0, "detail": "failed", "shown": "failed"}}
+h.tick({"units:system": "cannot list failed system units (OSError)"}, [])
+upgrade = int(h.now * 1e6)
+expect(h.state["checks"]["unit:system:a.service"]["observed"] == upgrade and h.asked == [], "cutoff set on the upgrade scan, no probe without a listing")
+h.tick({"units:system": None}, ["unit:system:"])
+expect(h.asked[0][1] == upgrade, f"a success after the first scan but before the listing came back counts: {h.asked}")
+
+# Probes that always time out must not starve the others: the least recently probed unit goes first.
+class Clock:
+    now = 0.0
+clock = Clock()
+def slow(key, since, deadline):
+    h.asked.append(key)
+    left = deadline - clock.now
+    clock.now += min(30, left)  # The probe times out at 30 s, or when the shared deadline cuts it.
+    return None if left < 30 else False
+h = Harness()
+h.recovered = slow
+alerts = {f"unit:system:{n}.service": "failed" for n in "abc"}
+for _ in range(2):
+    h.tick({**alerts, "units:system": None}, ["unit:system:"])
+h.asked.clear()
+with patch.object(oa.time, "monotonic", lambda: clock.now):
+    scans = []
+    for _ in range(3):
+        clock.now = 0.0
+        h.tick({"units:system": None}, ["unit:system:"])
+        scans.append(list(h.asked))
+        h.asked.clear()
+expect(all(len(scan) == 2 for scan in scans), f"45 s of 30 s probes is two per scan: {scans}")
+expect(scans[0] == ["unit:system:a.service", "unit:system:b.service"], f"first scan: {scans}")
+expect(scans[1] == ["unit:system:b.service", "unit:system:c.service"], f"the probe that was cut short and the deferred one go first next scan: {scans}")
+expect(scans[2][0] == "unit:system:c.service" and set(sum(scans, [])) == set(alerts), f"and the rest take turns: {scans}")
+expect(all(e["alerting"] for e in h.state["checks"].values() if "fails" in e and e["fails"]), "units left unproven stay open")
+
+# A probe that started first, with a full budget, and still overran it (20 s + 26 s) is slow itself: it must not go
+# first every scan and leave the fast unit behind it unprobed forever.
+clock = Clock()
+def first_is_slow(key, since, deadline):
+    h.asked.append(key)
+    if key.endswith("a.service"):
+        clock.now += min(46, deadline - clock.now)
+        return None if clock.now >= deadline else False
+    clock.now += 1
+    return False
+h = Harness()
+h.recovered = first_is_slow
+two = {f"unit:system:{n}.service": "failed" for n in "ab"}
+for _ in range(2):
+    h.tick({**two, "units:system": None}, ["unit:system:"])
+h.asked.clear()
+with patch.object(oa.time, "monotonic", lambda: clock.now):
+    scans = []
+    for _ in range(2):
+        clock.now = 0.0
+        h.tick({"units:system": None}, ["unit:system:"])
+        scans.append(list(h.asked))
+        h.asked.clear()
+expect(scans[0] == ["unit:system:a.service"], f"the slow first probe spends the budget: {scans}")
+expect(scans[1][0] == "unit:system:b.service", f"the fast unit it starved goes first next scan, the slow one does not: {scans}")
+
+# 10 s + 20 s + 20 s: the second probe started with more than a probe's worth of budget but ran into the deadline
+# because the first one went before it, so it goes first next scan; the third was never reached.
+clock = Clock()
+def ten_twenty_twenty(key, since, deadline):
+    h.asked.append(key)
+    if key.endswith("a.service"):
+        clock.now += 10
+        return False
+    clock.now += min(40, deadline - clock.now)
+    return None if clock.now >= deadline else False
+h = Harness()
+h.recovered = ten_twenty_twenty
+three = {f"unit:system:{n}.service": "failed" for n in "abc"}
+for _ in range(2):
+    h.tick({**three, "units:system": None}, ["unit:system:"])
+h.asked.clear()
+with patch.object(oa.time, "monotonic", lambda: clock.now):
+    scans = []
+    for _ in range(2):
+        clock.now = 0.0
+        h.tick({"units:system": None}, ["unit:system:"])
+        scans.append(list(h.asked))
+        h.asked.clear()
+expect(scans[0] == ["unit:system:a.service", "unit:system:b.service"], f"a (10 s) then b (cut at the deadline): {scans}")
+expect(scans[1][0] == "unit:system:b.service", f"b, cut short by a's time, goes first next scan: {scans}")
+
+# account_missing tells a missing entry from a failed lookup; pwd.getpwnam cannot.
+expect(oa.account_missing("no-such-account-zz9") is True, "an unknown name is missing")
+expect(oa.account_missing("root") is False, "root exists")
+def lookup(code):
+    fake = SimpleNamespace(getpwnam_r=lambda *args: code)
+    return patch.object(oa.ctypes, "CDLL", lambda name: fake)
+import errno
+for code, want in [(0, True), (errno.ENOENT, False), (errno.ESRCH, False), (errno.EBADF, False), (errno.EPERM, False), (errno.EIO, False), (errno.ENOMEM, False), (errno.ERANGE, False)]:
+    with lookup(code):
+        # The fake leaves the result pointer NULL, as a missing entry does.
+        expect(oa.account_missing("x") is want, f"getpwnam_r status {code}: {oa.account_missing('x')} != {want}")
+# ERANGE is retried with a bigger buffer, up to a cap; a lookup that answers once the buffer is big enough is believed.
+sizes = []
+def needs_room(name, entry, buffer, size, result):
+    sizes.append(size)
+    return errno.ERANGE if size < 100_000 else 0
+with patch.object(oa.ctypes, "CDLL", lambda name: SimpleNamespace(getpwnam_r=needs_room)):
+    expect(oa.account_missing("x") is True and sizes == [16384, 32768, 65536, 131072], f"ERANGE grows the buffer: {sizes}")
+sizes.clear()
+with patch.object(oa.ctypes, "CDLL", lambda name: SimpleNamespace(getpwnam_r=lambda *a: (sizes.append(a[3]), errno.ERANGE)[1])):
+    expect(oa.account_missing("x") is False and sizes[-1] == oa.PASSWD_BUFFER_LIMIT, f"ERANGE past the cap is an error: {sizes}")
+
+# unit_recovered: a real start after the last sighting, or a unit that no longer exists; any probe failure is no.
+calls = []
+def fake_run(answers):
+    def run(command, **kwargs):
+        calls.append((command, kwargs))
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return SimpleNamespace(stdout=answer)
+    return run
+def jobs(*entries, field="USER_INVOCATION_ID"):
+    """Journal JSON lines: (timestamp, invocation id) is a finished start job; a third item "skip" makes it the
+    UNIT_SKIPPED notice systemd logs for a failed ExecCondition=, any other text is the job's message."""
+    return "".join(
+        json.dumps({
+            "__REALTIME_TIMESTAMP": str(e[0]), field: e[1],
+            "MESSAGE_ID": oa.UNIT_SKIPPED if e[2:] == ("skip",) else oa.JOB_FINISHED,
+            "MESSAGE": e[2] if e[2:] and e[2] != "skip" else "Finished s.",
+        }) + "\n"
+        for e in entries
+    )
+far = oa.time.monotonic() + 3600
+user = SimpleNamespace(pw_uid=1234, pw_gid=100)
+with patch.object(oa.pwd, "getpwnam", return_value=user):
+    with patch.object(oa.subprocess, "run", fake_run(["loaded\n", jobs((1_300_000_000, "abc"))])):
+        expect(oa.unit_recovered("unit:user:alex:s.service", 1_234_900_000, far), "a start with an invocation after the sighting recovers")
+    show, journal = calls
+    expect(show[0][:2] == ["systemctl", "--user"] and show[1]["user"] == 1234, f"user manager asked as the user: {show}")
+    expect(
+        all(t in journal[0] for t in ["@634", "_UID=1234", "USER_UNIT=s.service", f"MESSAGE_ID={oa.JOB_FINISHED}", "JOB_RESULT=done", "JOB_TYPE=start"]),
+        f"journal match: {journal}",
+    )
+    for what, lines in [
+        ("a skipped start (unmet condition: same job result, no invocation)", jobs((1_300_000_000, ""))),
+        ("a start finished before the sighting, in the same second", jobs((1_234_100_000, "abc"))),
+        ("a start at the very microsecond of the sighting", jobs((1_234_900_000, "abc"))),
+        ("a skipped start after a real one before the sighting", jobs((1_000_000_000, "abc"), (1_300_000_000, ""))),
+        # ExecCondition= fails after the invocation id was allocated: the same job result, and a skip notice for the invocation.
+        ("a skipped start that has an invocation id (ExecCondition=)", jobs((1_299_999_000, "cond", "skip"), (1_300_000_000, "cond"))),
+        ("a skip notice from just before the sighting still rules its job out", jobs((1_234_000_000, "cond", "skip"), (1_235_000_000, "cond"))),
+        ("no job at all", ""),
+    ]:
+        with patch.object(oa.subprocess, "run", fake_run(["loaded\n", lines])):
+            expect(not oa.unit_recovered("unit:user:alex:s.service", 1_234_900_000, far), f"{what} is no recovery")
+    with patch.object(oa.subprocess, "run", fake_run(["loaded\n", jobs((1_234_900_001, "abc"))])):
+        expect(oa.unit_recovered("unit:user:alex:s.service", 1_234_900_000, far), "one microsecond after the sighting counts")
+    calls.clear()
+    with patch.object(oa.subprocess, "run", fake_run(["loaded\n", jobs((1_300_000_000, "cond", "skip"), (1_300_000_001, "cond"), (1_400_000_000, "real"))])):
+        expect(oa.unit_recovered("unit:user:alex:s.service", 1_234_900_000, far), "a real start after a skipped one recovers")
+    expect(
+        all(t in calls[1][0] for t in ["+", f"MESSAGE_ID={oa.UNIT_SKIPPED}", "--output-fields=USER_INVOCATION_ID,MESSAGE_ID,MESSAGE"]) and "@634" in calls[1][0],
+        f"skip notices are fetched with the jobs, from before the sighting: {calls[1][0]}",
+    )
+    expect("--output-fields=USER_INVOCATION_ID,MESSAGE_ID,MESSAGE" in calls[1][0], f"the job text is fetched: {calls[1][0]}")
+    # A Condition*= that fails on a unit systemd still has loaded logs the skipped job under the retained invocation
+    # id of its last run, with no skip notice (checked on systemd 262.2 against a failed unit): only its text differs.
+    for what, text in [
+        ("a retained-id skip (unmet condition check)", "s.service skipped, unmet condition check ConditionPathExists=/x"),
+        ("a retained-id skip (no trigger condition)", "s.service skipped, no trigger condition checks were met"),
+        ("an ExecCondition= skip", "Condition check resulted in s.service being skipped."),
+        ("a job whose text is not a start's", "Reloaded s.service."),
+        ("a skip of a unit described as Finished", "Finished goods skipped, unmet condition check ConditionPathExists=/x"),
+    ]:
+        with patch.object(oa.subprocess, "run", fake_run(["loaded\n", jobs((1_300_000_000, "kept", text))])):
+            expect(not oa.unit_recovered("unit:user:alex:s.service", 1_234_900_000, far), f"{what} is no recovery")
+    with patch.object(oa.subprocess, "run", fake_run(["loaded\n", jobs((1_300_000_000, "kept", "s.service skipped, unmet condition check ConditionPathExists=/x"), (1_400_000_000, "new", "Started s."))])):
+        expect(oa.unit_recovered("unit:user:alex:s.service", 1_234_900_000, far), "a retained-id skip does not hide a later real start")
+    for what, text in [
+        ("a mount", "Mounted /var/lib/x."), ("a socket", "Listening on Foo Socket."), ("an automount", "Set up automount Arbitrary Executable File Formats File System Automount Point."),
+        ("a swap", "Activated swap /dev/disk/by-label/swap."), ("a target", "Reached target Multi-User System."),
+    ]:
+        with patch.object(oa.subprocess, "run", fake_run(["loaded\n", jobs((1_300_000_000, "abc", text))])):
+            expect(oa.unit_recovered("unit:user:alex:s.service", 1_234_900_000, far), f"{what} that started is a recovery")
+    for what, text in [
+        ("a mount", "x.mount skipped, unmet condition check ConditionPathExists=/x"),
+        ("a socket", "Listening on Foo Socket skipped, no trigger condition checks were met."),
+        ("a retained-id mount skip described as Mounted", "Mounted data skipped, unmet condition check ConditionPathExists=/x"),
+    ]:
+        with patch.object(oa.subprocess, "run", fake_run(["loaded\n", jobs((1_300_000_000, "abc", text))])):
+            expect(not oa.unit_recovered("unit:user:alex:s.service", 1_234_900_000, far), f"a skipped {what} is no recovery")
+    with patch.object(oa.subprocess, "run", fake_run(["loaded\n", jobs((1_300_000_000, "abc", "Started Description with the word skipped, in it."))])):
+        expect(oa.unit_recovered("unit:user:alex:s.service", 1_234_900_000, far), "a start of a unit described with 'skipped' still counts")
+    with patch.object(oa.subprocess, "run", fake_run(["loaded\n", "not json\n"])):
+        expect(not oa.unit_recovered("unit:user:alex:s.service", 1, far), "an unreadable journal answer does not recover")
+    with patch.object(oa.subprocess, "run", fake_run(["not-found\n"])):
+        expect(oa.unit_recovered("unit:user:alex:s.service", 1, far), "a unit file that is gone has nothing left to fail")
+    with patch.object(oa.subprocess, "run", fake_run(["loaded\n", subprocess.CalledProcessError(1, "journalctl")])):
+        expect(not oa.unit_recovered("unit:user:alex:s.service", 1, far), "a failing journalctl does not recover")
+    with patch.object(oa.subprocess, "run", fake_run([OSError("no systemctl")])):
+        expect(not oa.unit_recovered("unit:user:alex:s.service", 1, far), "a missing systemctl does not recover")
+    # The budget: nothing starts after the deadline, and a probe never gets more than what is left of it.
+    calls.clear()
+    with patch.object(oa.subprocess, "run", fake_run([])):
+        expect(oa.unit_recovered("unit:user:alex:s.service", 1, oa.time.monotonic() - 1) is None and calls == [], "a spent budget runs no probe and says it was cut short")
+    # Cut short is what happened, not what was planned: a command that timed out on the deadline's remainder, or no
+    # time left for the next one; a command that used its whole 30 s was refused.
+    tick = iter([0.0, 44.0])
+    with patch.object(oa.subprocess, "run", fake_run(["loaded\n", subprocess.TimeoutExpired("journalctl", 1)])), patch.object(oa.time, "monotonic", lambda: next(tick, 44.0)):
+        expect(oa.unit_recovered("unit:user:alex:s.service", 1, 45.0) is None, "the journal query timing out on the remainder is cut short")
+    with patch.object(oa.subprocess, "run", fake_run([subprocess.TimeoutExpired("systemctl", 5)])):
+        expect(oa.unit_recovered("unit:user:alex:s.service", 1, oa.time.monotonic() + 5) is None, "systemctl timing out on the remainder is cut short")
+    with patch.object(oa.subprocess, "run", fake_run([subprocess.TimeoutExpired("systemctl", 30)])):
+        expect(oa.unit_recovered("unit:user:alex:s.service", 1, far) is False, "a probe that used its whole 30 s is refused, not cut short")
+    clock2 = iter([0.0, 50.0])
+    with patch.object(oa.subprocess, "run", fake_run(["loaded\n"])), patch.object(oa.time, "monotonic", lambda: next(clock2, 50.0)):
+        expect(oa.unit_recovered("unit:user:alex:s.service", 1, 45.0) is None, "no time left for the journal query is cut short")
+    calls.clear()
+    with patch.object(oa.subprocess, "run", fake_run(["loaded\n", jobs((2_000_000_000, "abc"))])):
+        expect(oa.unit_recovered("unit:user:alex:s.service", 1, oa.time.monotonic() + 5), "within budget")
+    expect(all(0 < c[1]["timeout"] <= 5 for c in calls), f"probe timeouts capped by the budget: {[c[1]['timeout'] for c in calls]}")
+calls.clear()
+with patch.object(oa.subprocess, "run", fake_run(["loaded\n", jobs((5, "abc"), field="INVOCATION_ID")])):
+    expect(oa.unit_recovered("unit:system:a.service", 1, far), "system unit recovers on a start with an INVOCATION_ID")
+expect("UNIT=a.service" in calls[1][0] and "--output-fields=INVOCATION_ID,MESSAGE_ID,MESSAGE" in calls[1][0] and "user" not in calls[0][1], f"system units are matched by UNIT and asked as root: {calls}")
+with patch.object(oa.pwd, "getpwnam", side_effect=KeyError("gone")):
+    expect(not oa.unit_recovered("unit:user:gone:s.service", 1, far), "unit_recovered itself never takes a missing account as proof")
 
 # Several changes of one scan share one DM.
 h = Harness()

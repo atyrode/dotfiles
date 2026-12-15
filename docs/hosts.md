@@ -612,7 +612,22 @@ logic in [`operator-alerts.py`](../modules/nixos/operator-alerts.py)) scans
 the machine and sends the operator one Discord direct message from the
 operator's own bot when something changed. A check alerts after **two
 consecutive failures** (about ten minutes), is repeated once a day while it
-stays failed, and sends `recovered` when it passes. A failing check whose
+stays failed, and sends `recovered` when it passes. A failed unit that only
+drops out of `systemctl --failed` (a reload, re-exec or `reset-failed` during
+`atyrode apply` clears the failed state without running the unit) is not a pass:
+it recovers once the journal records an actual start of it (a finished start job
+with an invocation id whose text is a start's, `Finished …`, `Started …`, `Mounted …`,
+`Listening on …` and so on; a start skipped
+for an unmet `Condition*=` or a failed `ExecCondition=` does not count, even
+when it carries the invocation id of the unit's last run) after the moment the failed list
+last showed it failing, or once its unit file or its account is gone. Until then
+it stays open and is reminded daily. An alert kept from before this was recorded
+needs a start after the first scan that upgraded it, listed or not. The proofs
+share a 45 second budget per scan, least recently checked first (a check cut short
+by the budget after another ran earlier in the scan goes first next scan; the
+first check of a scan, which overran on its own, does not); units left over stay open until a later scan. A user unit whose manager is not running stays as
+it was, unless the name service says its account does not exist (a failed lookup
+is not that). A failing check whose
 failure detail changes (for example a new `reason`) is sent again once the new
 detail holds for two consecutive runs, with a `Previously:` line naming the
 last one sent; this restarts the daily reminder. One scan sends one message,

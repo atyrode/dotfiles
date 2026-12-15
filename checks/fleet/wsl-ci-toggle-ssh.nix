@@ -10,9 +10,9 @@ let
   # The module pins the dev-01 key and source address; the test swaps in its own
   # key and keeps `restrict` and the command (the `from=` list is checked by the
   # windows check).
-  toggleCommand = builtins.head (
-    builtins.match ''.*command="([^"]+)".*'' (builtins.head toggle.openssh.authorizedKeys.keys)
-  );
+  # The key reads `restrict,from="<dev-01>",command="<command>" <key>`. Split, unlike
+  # match, keeps the string context that puts the command in the VM's closure.
+  toggleCommand = builtins.elemAt (lib.splitString "\"" (builtins.head toggle.openssh.authorizedKeys.keys)) 3;
   restrictions = ''restrict,command="${toggleCommand}"'';
   fixtureKeyFor =
     name:

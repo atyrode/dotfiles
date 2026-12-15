@@ -20,6 +20,8 @@ Discord outage or the rate limit defers a message instead of losing it.
 Usage: operator-alerts CONFIG.json
 """
 
+import ctypes
+import errno
 import http.client
 import json
 import os
@@ -88,17 +90,37 @@ def systemctl_failed(ignore, user=None):
 
 
 JOB_FINISHED = "39f53479d3a045ac8e11786248231fbf"  # systemd's MESSAGE_ID for a finished job: "Finished X." / "Started X."
+UNIT_SKIPPED = "0e4284a0caca4bfc81c0bb6786972673"  # ... for "X: Skipped due to 'exec-condition'."
+SKIP_LOOKBACK = 600  # Seconds before the sighting that a skip notice is still looked for: the condition may take a while.
 PROBE_SECONDS = 30  # One probe; RECOVERY_SECONDS bounds all of a scan's, well under the unit's 3 minute start timeout.
 RECOVERY_SECONDS = 45
 
 
+class _Passwd(ctypes.Structure):
+    _fields_ = [
+        ("pw_name", ctypes.c_char_p), ("pw_passwd", ctypes.c_char_p), ("pw_uid", ctypes.c_uint32),
+        ("pw_gid", ctypes.c_uint32), ("pw_gecos", ctypes.c_char_p), ("pw_dir", ctypes.c_char_p),
+        ("pw_shell", ctypes.c_char_p),
+    ]
+
+
+def account_missing(name):
+    """True only when the name service says `name` has no account.
+
+    pwd.getpwnam raises KeyError for a missing account and for a lookup that
+    failed (an I/O error, a name service that is down), so it cannot confirm an
+    absence. getpwnam_r returns 0 with a NULL result, or one of the errno values
+    POSIX lists for "no such entry", when the entry is missing, and any other
+    code for a failed lookup, which proves nothing.
+    """
+    entry, result, buffer = _Passwd(), ctypes.POINTER(_Passwd)(), ctypes.create_string_buffer(16384)
+    status = ctypes.CDLL(None).getpwnam_r(name.encode(), ctypes.byref(entry), buffer, len(buffer), ctypes.byref(result))
+    return status in (0, errno.ENOENT, errno.ESRCH, errno.EBADF, errno.EPERM) and not result
+
+
 def account_removed(key):
     """Whether the account behind a `unit:user:NAME:UNIT` key is confirmed gone, not merely without a running manager."""
-    try:
-        pwd.getpwnam(key[len("unit:user:") :].partition(":")[0])
-    except KeyError:
-        return True
-    return False
+    return account_missing(key[len("unit:user:") :].partition(":")[0])
 
 
 def unit_recovered(key, since, deadline):
@@ -109,9 +131,11 @@ def unit_recovered(key, since, deadline):
     which no probe starts. systemd forgets a failed state on a reload, re-exec
     or reset-failed, and a unit that is clean again keeps no result, so its
     absence from the failed list proves nothing. The journal does: a start job
-    that finished with `done` after `since` and carries an invocation id. A
-    start skipped for an unmet condition is logged as the same job result, but
-    without one. A unit file that no longer exists has nothing left to fail.
+    that finished with `done` after `since`, carries an invocation id and was
+    not skipped. A start skipped for an unmet condition is logged as the same
+    job result, and with an `ExecCondition=` the invocation id exists already;
+    systemd logs a separate UNIT_SKIPPED message for the invocation, which
+    rules its job out. A unit file that no longer exists has nothing left to fail.
     When a probe cannot run or the budget is spent, the answer is no: the alert
     stays open.
     """
@@ -143,16 +167,19 @@ def unit_recovered(key, since, deadline):
         if budget() <= 0:
             return False
         journal = subprocess.run(
-            ["journalctl", "--no-pager", "--quiet", "--output=json", f"--output-fields={invocation}",
-             "--since", f"@{since // 1_000_000}", *match,
-             f"MESSAGE_ID={JOB_FINISHED}", "JOB_RESULT=done", "JOB_TYPE=start"],
+            ["journalctl", "--no-pager", "--quiet", "--output=json", f"--output-fields={invocation},MESSAGE_ID",
+             "--since", f"@{max(0, since // 1_000_000 - SKIP_LOOKBACK)}",
+             *match, f"MESSAGE_ID={JOB_FINISHED}", "JOB_RESULT=done", "JOB_TYPE=start",
+             "+", *match, f"MESSAGE_ID={UNIT_SKIPPED}"],
             capture_output=True, text=True, timeout=budget(), check=True,
         ).stdout
-        for line in journal.splitlines():
-            entry = json.loads(line)
-            # --since is inclusive and whole seconds; the run must end after the sighting.
-            if int(entry["__REALTIME_TIMESTAMP"]) > since and entry.get(invocation):
-                return True
+        entries = [json.loads(line) for line in journal.splitlines()]
+        skipped = {e.get(invocation) for e in entries if e.get("MESSAGE_ID") == UNIT_SKIPPED}
+        for entry in entries:
+            # The run must end strictly after the sighting.
+            if entry.get("MESSAGE_ID") == JOB_FINISHED and int(entry["__REALTIME_TIMESTAMP"]) > since:
+                if entry.get(invocation) and entry[invocation] not in skipped:
+                    return True
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
         return False
     return False
@@ -503,14 +530,17 @@ def advance(state, results, owned, now, cfg, recovered=unit_recovered):
     its failed state without running it, so it stays failing, with its last
     detail, until `recovered(key, observed, deadline)` finds a run after the
     failed list last showed it. All of a scan's probes share one `deadline`;
-    the units left over stay open. An alerting user unit whose manager is not
-    running is left as it was, unless its account is confirmed removed, which
-    ends it. Any other recorded key the run did not report (its probe could not
-    run) is left as it was. `since` is the first failure of the current run of
-    failures; entries from before it was kept fall back to when they alerted.
-    `observed` is when the failed list last showed the failure, in
-    microseconds; an alert from before it was kept takes this scan's start, so
-    only a run after the upgrade can close it.
+    the least recently probed units go first, so a few that always time out
+    cannot starve the rest, and the units left over stay open. An alerting
+    user unit whose manager is not running is left as it was, unless its
+    account is confirmed removed, which ends it. Any other recorded key the run
+    did not report (its probe could not run) is left as it was. `since` is the
+    first failure of the current run of failures; entries from before it was
+    kept fall back to when they alerted. `observed` is when the failed list
+    last showed the failure, in microseconds; an alert from before it was kept
+    takes this scan's start, whether or not the unit is listed, so only a run
+    after the upgrade can close it. `probed` is when its recovery was last
+    looked for.
     `shown` is the detail last delivered for an open alert and `repeats` the
     consecutive runs with the current detail: an open alert whose detail
     differs from `shown` for `failuresBeforeAlert` runs is sent again.
@@ -519,19 +549,36 @@ def advance(state, results, owned, now, cfg, recovered=unit_recovered):
     changes = []
     deadline = time.monotonic() + RECOVERY_SECONDS
     scan_start = int(now * 1_000_000)
+
+    def is_open_unit(key):
+        return key.startswith("unit:") and key in checks and checks[key]["alerting"]
+
+    def listed(key):
+        return any(key.startswith(prefix) for prefix in owned)
+
+    for key in checks:
+        if is_open_unit(key):
+            checks[key].setdefault("observed", scan_start)
+    removed, proven = set(), {}
+    waiting = [k for k in checks if k not in results and is_open_unit(k)]
+    for key in waiting:
+        if key.startswith("unit:user:") and account_removed(key):
+            removed.add(key)
+    for key in sorted((k for k in waiting if k not in removed and listed(k)), key=lambda k: (checks[k].get("probed", 0), k)):
+        if time.monotonic() >= deadline:
+            break
+        checks[key]["probed"] = now
+        proven[key] = recovered(key, checks[key]["observed"], deadline)
     for key in sorted(set(checks) | set(results)):
         reported = key in results
         entry = checks.get(key)
-        open_unit = not reported and key.startswith("unit:") and entry is not None and entry["alerting"]
-        listed = any(key.startswith(prefix) for prefix in owned)
         if reported:
             detail = results[key]
-        elif open_unit and key.startswith("unit:user:") and account_removed(key):
+        elif key in removed:
             detail = None
-        elif open_unit and listed:
-            observed = entry.setdefault("observed", scan_start)
-            detail = None if recovered(key, observed, deadline) else entry.get("detail", "failed")
-        elif listed:
+        elif is_open_unit(key) and listed(key):
+            detail = None if proven.get(key) else entry.get("detail", "failed")
+        elif listed(key) and not is_open_unit(key):
             detail = None
         else:
             continue
@@ -682,7 +729,7 @@ def run(cfg, state, sender, collector=collect, now=None, recovered=unit_recovere
                     if alerting:
                         entry["shown"] = entry["detail"]
                     else:
-                        for field in ("detail", "since", "observed", "shown", "repeats"):
+                        for field in ("detail", "since", "observed", "probed", "shown", "repeats"):
                             entry.pop(field, None)
     for key in [k for k, e in state.get("checks", {}).items() if not e["alerting"] and e["fails"] == 0]:
         del state["checks"][key]

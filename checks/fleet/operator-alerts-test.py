@@ -41,11 +41,6 @@ class Harness:
         self.asked.append((key, since, deadline))
         return self.ran
 
-    def account(self, name):
-        if name not in self.accounts:
-            raise KeyError(name)
-        return SimpleNamespace(pw_uid=1000, pw_gid=1000)
-
     def sender(self, text):
         if self.fail_send:
             raise self.fail_send
@@ -53,7 +48,7 @@ class Harness:
 
     def tick(self, results, owned=(), minutes=5):
         self.now += minutes * 60
-        with patch.object(oa.pwd, "getpwnam", self.account):
+        with patch.object(oa, "account_missing", lambda name: name not in self.accounts):
             return oa.run(self.cfg, self.state, self.sender, lambda cfg: (results, list(owned)), self.now, self.recovered)
 
 
@@ -155,6 +150,55 @@ h.accounts.discard("gone")
 h.tick({"units:user:alex": None}, ["unit:user:alex:"])
 expect(len(h.sent) == 1 and "`s.service` recovered" in h.sent[0] and h.asked == [], f"removed account ends its alerts: {h.sent}")
 
+# A legacy alert gets its cutoff on the first scan even when its manager could not be listed.
+h = Harness()
+h.ran = False
+h.state["checks"] = {"unit:system:a.service": {"fails": 9, "alerting": True, "notified": 1_000_100.0, "since": 999_000.0, "detail": "failed", "shown": "failed"}}
+h.tick({"units:system": "cannot list failed system units (OSError)"}, [])
+upgrade = int(h.now * 1e6)
+expect(h.state["checks"]["unit:system:a.service"]["observed"] == upgrade and h.asked == [], "cutoff set on the upgrade scan, no probe without a listing")
+h.tick({"units:system": None}, ["unit:system:"])
+expect(h.asked[0][1] == upgrade, f"a success after the first scan but before the listing came back counts: {h.asked}")
+
+# Probes that always time out must not starve the others: the least recently probed unit goes first.
+class Clock:
+    now = 0.0
+clock = Clock()
+def slow(key, since, deadline):
+    h.asked.append(key)
+    clock.now += 30
+    return False
+h = Harness()
+h.recovered = slow
+alerts = {f"unit:system:{n}.service": "failed" for n in "abc"}
+for _ in range(2):
+    h.tick({**alerts, "units:system": None}, ["unit:system:"])
+h.asked.clear()
+with patch.object(oa.time, "monotonic", lambda: clock.now):
+    scans = []
+    for _ in range(3):
+        clock.now = 0.0
+        h.tick({"units:system": None}, ["unit:system:"])
+        scans.append(list(h.asked))
+        h.asked.clear()
+expect(all(len(scan) == 2 for scan in scans), f"45 s of 30 s probes is two per scan: {scans}")
+expect(scans[0] == ["unit:system:a.service", "unit:system:b.service"], f"first scan: {scans}")
+expect(scans[1][0] == "unit:system:c.service" and set(scans[0] + scans[1]) == set(alerts), f"the deferred unit goes first next scan: {scans}")
+expect(set(sum(scans, [])) == set(alerts) and scans[2][0] == "unit:system:b.service", f"and the rest take turns: {scans}")
+expect(all(e["alerting"] for e in h.state["checks"].values() if "fails" in e and e["fails"]), "units left unproven stay open")
+
+# account_missing tells a missing entry from a failed lookup; pwd.getpwnam cannot.
+expect(oa.account_missing("no-such-account-zz9") is True, "an unknown name is missing")
+expect(oa.account_missing("root") is False, "root exists")
+def lookup(code):
+    fake = SimpleNamespace(getpwnam_r=lambda *args: code)
+    return patch.object(oa.ctypes, "CDLL", lambda name: fake)
+import errno
+for code, want in [(0, True), (errno.ENOENT, True), (errno.ESRCH, True), (errno.EIO, False), (errno.ERANGE, False), (errno.ENOMEM, False)]:
+    with lookup(code):
+        # The fake leaves the result pointer NULL, as a missing entry does.
+        expect(oa.account_missing("x") is want, f"getpwnam_r status {code}: {oa.account_missing('x')} != {want}")
+
 # unit_recovered: a real start after the last sighting, or a unit that no longer exists; any probe failure is no.
 calls = []
 def fake_run(answers):
@@ -166,7 +210,11 @@ def fake_run(answers):
         return SimpleNamespace(stdout=answer)
     return run
 def jobs(*entries, field="USER_INVOCATION_ID"):
-    return "".join(json.dumps({"__REALTIME_TIMESTAMP": str(ts), field: inv}) + "\n" for ts, inv in entries)
+    """Journal JSON lines: (timestamp, invocation id) are finished start jobs; (timestamp, invocation id, "skip") the notice systemd logs for a skipped one."""
+    return "".join(
+        json.dumps({"__REALTIME_TIMESTAMP": str(e[0]), field: e[1], "MESSAGE_ID": oa.UNIT_SKIPPED if len(e) > 2 else oa.JOB_FINISHED}) + "\n"
+        for e in entries
+    )
 far = oa.time.monotonic() + 3600
 user = SimpleNamespace(pw_uid=1234, pw_gid=100)
 with patch.object(oa.pwd, "getpwnam", return_value=user):
@@ -175,7 +223,7 @@ with patch.object(oa.pwd, "getpwnam", return_value=user):
     show, journal = calls
     expect(show[0][:2] == ["systemctl", "--user"] and show[1]["user"] == 1234, f"user manager asked as the user: {show}")
     expect(
-        all(t in journal[0] for t in ["@1234", "_UID=1234", "USER_UNIT=s.service", f"MESSAGE_ID={oa.JOB_FINISHED}", "JOB_RESULT=done", "JOB_TYPE=start"]),
+        all(t in journal[0] for t in ["@634", "_UID=1234", "USER_UNIT=s.service", f"MESSAGE_ID={oa.JOB_FINISHED}", "JOB_RESULT=done", "JOB_TYPE=start"]),
         f"journal match: {journal}",
     )
     for what, lines in [
@@ -183,12 +231,21 @@ with patch.object(oa.pwd, "getpwnam", return_value=user):
         ("a start finished before the sighting, in the same second", jobs((1_234_100_000, "abc"))),
         ("a start at the very microsecond of the sighting", jobs((1_234_900_000, "abc"))),
         ("a skipped start after a real one before the sighting", jobs((1_000_000_000, "abc"), (1_300_000_000, ""))),
+        # ExecCondition= fails after the invocation id was allocated: the same job result, and a skip notice for the invocation.
+        ("a skipped start that has an invocation id (ExecCondition=)", jobs((1_299_999_000, "cond", "skip"), (1_300_000_000, "cond"))),
+        ("a skip notice from just before the sighting still rules its job out", jobs((1_234_000_000, "cond", "skip"), (1_235_000_000, "cond"))),
         ("no job at all", ""),
     ]:
         with patch.object(oa.subprocess, "run", fake_run(["loaded\n", lines])):
             expect(not oa.unit_recovered("unit:user:alex:s.service", 1_234_900_000, far), f"{what} is no recovery")
     with patch.object(oa.subprocess, "run", fake_run(["loaded\n", jobs((1_234_900_001, "abc"))])):
         expect(oa.unit_recovered("unit:user:alex:s.service", 1_234_900_000, far), "one microsecond after the sighting counts")
+    with patch.object(oa.subprocess, "run", fake_run(["loaded\n", jobs((1_300_000_000, "cond", "skip"), (1_300_000_001, "cond"), (1_400_000_000, "real"))])):
+        expect(oa.unit_recovered("unit:user:alex:s.service", 1_234_900_000, far), "a real start after a skipped one recovers")
+    expect(
+        all(t in calls[-1][0] for t in ["+", f"MESSAGE_ID={oa.UNIT_SKIPPED}", "--output-fields=USER_INVOCATION_ID,MESSAGE_ID"]) and "@634" in calls[-1][0],
+        f"skip notices are fetched with the jobs, from before the sighting: {calls[-1][0]}",
+    )
     with patch.object(oa.subprocess, "run", fake_run(["loaded\n", "not json\n"])):
         expect(not oa.unit_recovered("unit:user:alex:s.service", 1, far), "an unreadable journal answer does not recover")
     with patch.object(oa.subprocess, "run", fake_run(["not-found\n"])):
@@ -207,7 +264,7 @@ with patch.object(oa.pwd, "getpwnam", return_value=user):
 calls.clear()
 with patch.object(oa.subprocess, "run", fake_run(["loaded\n", jobs((5, "abc"), field="INVOCATION_ID")])):
     expect(oa.unit_recovered("unit:system:a.service", 1, far), "system unit recovers on a start with an INVOCATION_ID")
-expect("UNIT=a.service" in calls[1][0] and "--output-fields=INVOCATION_ID" in calls[1][0] and "user" not in calls[0][1], f"system units are matched by UNIT and asked as root: {calls}")
+expect("UNIT=a.service" in calls[1][0] and "--output-fields=INVOCATION_ID,MESSAGE_ID" in calls[1][0] and "user" not in calls[0][1], f"system units are matched by UNIT and asked as root: {calls}")
 with patch.object(oa.pwd, "getpwnam", side_effect=KeyError("gone")):
     expect(not oa.unit_recovered("unit:user:gone:s.service", 1, far), "unit_recovered itself never takes a missing account as proof")
 

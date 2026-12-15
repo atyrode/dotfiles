@@ -766,8 +766,9 @@ the registrar's SSH to dev-01's PC registrar over the overlay. WireGuard
 builds each outer datagram on the inner packet's buffer, so it keeps the inner
 packet's socket and UID: without the first exception, any pool UID's tunnelled
 packet made the tunnel's own UDP flow a pool flow, which the deny list dropped
-and the cutoff then cut for everybody (15 December). Setting a mark takes
-`CAP_NET_ADMIN`, which no pool UID holds. The next
+and the cutoff then cut for everybody (15 December). Setting a mark
+(`SO_MARK`) takes `CAP_NET_ADMIN`, or `CAP_NET_RAW` since Linux 5.17, over the
+guest's network namespace; no pool UID holds either. The next
 attestation or start reconciles any remaining GitHub registrations under the
 bandwidth ceilings. The cutoff is the default while off; a start only lifts
 it if no stop intervened, and an attestation always restores it. Both stop

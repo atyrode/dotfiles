@@ -141,8 +141,9 @@ let
   # denied it (dev-01's public address is on the pool's IPv4 deny list, and IPv6 is denied whole), and the `ct mark
   # set` rule gave the tunnel's conntrack flow the pool's mark, so the cutoff dropped the tunnel's replies for
   # everybody (15 December: the registrar unreachable, and the tunnel silent whenever an attestation retried).
-  # WireGuard sets `fwMark` on every outer packet it sends (setting a mark takes CAP_NET_ADMIN, which no pool UID
-  # has; the mark changes no route, as the guest has no `ip rule fwmark`). `tunnelRules` head `output` and `cut_out`:
+  # WireGuard sets `fwMark` on every outer packet it sends (SO_MARK takes CAP_NET_ADMIN, or CAP_NET_RAW since Linux
+  # 5.17, over the guest's network namespace, and no pool UID holds either; the mark changes no route, as the guest has
+  # no `ip rule fwmark`). `tunnelRules` head `output` and `cut_out`:
   # the tunnel's own datagrams to dev-01's WireGuard port, then the registrar's SSH to dev-01 over the overlay, both
   # accepted before the pool's conntrack mark is set, so neither flow carries it and `cut_in` never drops their
   # replies. Every other packet of a pool UID, inside the tunnel or not, stays under the pool's rules.

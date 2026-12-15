@@ -139,6 +139,31 @@ pkgs.testers.runNixOSTest {
           define = "-D uplink=eth1 " if table else ""
           wsl.succeed(f"nft {define}-f {path}")
 
+      # (c) A pool UID cannot set the mark: SO_MARK fails for it, also from a user namespace it creates itself, while
+      # root can. The user namespace is the kernel check a rootless engine's own namespaces are subject to (the mark
+      # needs the capability over the guest's network namespace, which init's user namespace owns); this check runs
+      # no rootless dockerd. A pool UID's datagram to dev-01's WireGuard port is unmarked, hence the pool's: denied
+      # while lifted, cut while cut.
+      so_mark = (
+          "python3 -c 'import socket; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); "
+          "s.setsockopt(socket.SOL_SOCKET, socket.SO_MARK, ${toString (lib.fromHexString fwMark)})'"
+      )
+      to_wireguard = "python3 -c 'import socket; socket.socket(socket.AF_INET,socket.SOCK_DGRAM).sendto(b\"x\", (\"${devAddress.ipv4}\", 51820))'"
+
+      def check_mark(lifted):
+          for uid in (${toString engineUid}, ${toString fetchUid}, ${toString registrarUid}):
+              for command in (so_mark, f"unshare --user --map-root-user {so_mark}"):
+                  status, out = wsl.execute(as_uid(uid, command) + " 2>&1")
+                  assert status != 0 and "PermissionError" in out, (uid, command, out)
+          wsl.succeed(so_mark)
+          before = cut_dropped()
+          wsl.execute(as_uid(${toString engineUid}, to_wireguard))
+          if lifted:
+              assert "51820" in denied4(), denied4()
+              wsl.succeed("nft flush set inet myparcelle_ci_wsl denied4")
+          else:
+              assert cut_dropped() > before, "the unmarked datagram was not cut"
+
       def check_pool(lifted):
           # (b) The pool's own reach is what it always was. Lifted: the pool UIDs reach the internet over the uplink
           # and none of dev-01's addresses. Cut: nothing at all. Either way, (a) the registrar's SSH to dev-01 over the
@@ -158,31 +183,19 @@ pkgs.testers.runNixOSTest {
       # Lifted, as after `ci-burst on` or during an attestation: the egress table alone.
       load("${rules}", table=True)
       check_pool(lifted=True)
+      check_mark(lifted=True)
 
       # Cut, as after `ci-burst off`.
       load("${cutRules}")
       before = cut_dropped()
       check_pool(lifted=False)
+      check_mark(lifted=False)
       assert cut_dropped() > before, "the cut dropped nothing of the pool"
 
       # Lifted again (`ci-burst on`), and the same proof holds.
       load("${liftRules}")
       check_pool(lifted=True)
-
-      # (c) A pool UID cannot set the mark: SO_MARK fails for it, also from a user namespace of its own (rootless
-      # Docker's engine runs in one), while root can. Its datagram to dev-01's WireGuard port is unmarked, hence the
-      # pool's, hence denied.
-      so_mark = (
-          "python3 -c 'import socket; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); "
-          "s.setsockopt(socket.SOL_SOCKET, socket.SO_MARK, ${toString (lib.fromHexString fwMark)})'"
-      )
-      for uid in (${toString engineUid}, ${toString fetchUid}, ${toString registrarUid}):
-          for command in (so_mark, f"unshare --user --map-root-user {so_mark}"):
-              status, out = wsl.execute(as_uid(uid, command) + " 2>&1")
-              assert status != 0 and "PermissionError" in out, (uid, command, out)
-      wsl.succeed(so_mark)
-      wsl.execute(as_uid(${toString engineUid}, "python3 -c 'import socket; socket.socket(socket.AF_INET,socket.SOCK_DGRAM).sendto(b\"x\", (\"${devAddress.ipv4}\", 51820))'"))
-      assert "51820" in denied4(), denied4()
+      check_mark(lifted=True)
 
       # Mutation: without the tunnel's own accept, the registrar's SSH dies in the deny list again, the tunnel's flow
       # takes the pool's mark, and the cut then silences the tunnel for everybody.

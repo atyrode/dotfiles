@@ -259,9 +259,9 @@ in
     reviewer = {
       appId = lib.mkOption {
         type = lib.types.nullOr (lib.types.strMatching "[1-9][0-9]*");
-        # Placeholder until the operator creates `myparcelle-reviewer` (docs/secrets.md#reviewer-github-app): null
-        # keeps its route, socket and key off, and nothing falls back to the agents' App.
-        default = null;
+        # `myparcelle-reviewer`, created on tyrode-dev and installed on myParcelle alone (docs/secrets.md#reviewer-github-app).
+        # Null turns its route, socket and key off; nothing falls back to the agents' App.
+        default = "6225015";
         description = "The reviewer App's (`myparcelle-reviewer`) App ID, its JWT issuer (public). Null keeps the reviewer route off.";
       };
       callerUser = lib.mkOption {

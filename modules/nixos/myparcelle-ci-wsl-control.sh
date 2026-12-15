@@ -118,6 +118,18 @@ fingerprint_nat() {
   ip -j -4 route show table all dev "$uplink" | jq -c '[.[] | {dst, gateway, prefsrc}] | sort_by(.dst, .gateway, .prefsrc)'
 }
 
+# Mirrored: the boot-time inbound table, without counters, so that its rules (and only they)
+# are part of the receipt.
+inbound_guard_policy() {
+  if [[ $WSL_CI_NETWORKING_MODE != mirrored ]]; then
+    printf 'none\n'
+    return
+  fi
+  nft -j list table inet myparcelle_ci_wsl_inbound | jq -cS '
+    .nftables |= map(select(has("metainfo") | not))
+    | walk(if type == "object" then del(.handle) else . end)'
+}
+
 read_core_pattern() {
   cat /proc/sys/kernel/core_pattern
 }
@@ -139,6 +151,7 @@ fingerprint_input() {
     fingerprint_part policy-routing fingerprint_rules &&
     fingerprint_part core-pattern printf '%s\n' "$core_pattern" &&
     fingerprint_part nat-routes fingerprint_nat &&
+    fingerprint_part inbound-guard inbound_guard_policy &&
     # IPv6 is dropped independently of its routing table; the temporary
     # IPv6 canary routes must not invalidate a pass.
     fingerprint_part networking-mode /bin/wslinfo --networking-mode; then
@@ -732,6 +745,9 @@ check_host() {
         fail 'expected an RFC1918 gateway on the WSL NAT uplink'
       ;;
     mirrored)
+      # The guest owns the host's LAN address; its inbound default is this table, from boot.
+      nft list table inet myparcelle_ci_wsl_inbound >/dev/null 2>&1 ||
+        fail 'the mirrored inbound guard (myparcelle-ci-wsl-inbound-guard.service) is not loaded'
       ip -4 route get "$WSL_CI_NAT_PROBE" | grep -Eq '\bvia (10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)[^ ]+ dev [a-zA-Z0-9._-]+\b' ||
         fail 'expected an RFC1918 gateway on the uplink the host shares with WSL'
       ;;
@@ -1597,7 +1613,9 @@ verify() {
   local expected_generation=$1 item name endpoint endpoint_key address port gateway4 uplink tcp_before udp_before tcp_after udp_after tcp_denied udp_denied fingerprint route_state stats slot provisioned_slots binding started=$SECONDS
   local baseline live changed
   shift
-  local -a reachable=()
+  # reachable: a positive control answers; denied_only: no answer is possible (mirrored windows6),
+  # but the UID sockets still connect and the deny counters still have to move.
+  local -a reachable=() denied_only=()
   control_lock
   printf 'BUDGET: host checks <= %ss, each slot <= %ss, all three <= %ss; probe timeout %ss; Windows listener lifetime %ss\n' \
     "$WSL_CI_ATTEST_HOST_SECONDS" "$WSL_CI_ATTEST_SLOT_SECONDS" \
@@ -1645,6 +1663,7 @@ verify() {
     if [[ $route_state == unrouted ]]; then
       [[ $name != windows6 || $WSL_CI_NETWORKING_MODE == mirrored ]] || fail 'native Windows IPv6 positive control is unreachable'
       printf 'HOST: %s has no positive control under WSL %s networking; still tested in both workers\n' "$name" "$WSL_CI_NETWORKING_MODE"
+      if [[ $name == windows6 && $WSL_CI_NETWORKING_MODE == mirrored ]]; then denied_only+=("$item"); fi
     else
       reachable+=("$item")
     fi
@@ -1669,30 +1688,30 @@ verify() {
   nft flush set inet myparcelle_ci_wsl denied4
   nft flush set inet myparcelle_ci_wsl denied6
   read -r tcp_before udp_before < <(deny_packets)
-  runuser -u "$prefix" -- bash "$probe" --network-only "${reachable[@]}"
+  runuser -u "$prefix" -- bash "$probe" --network-only "${reachable[@]}" "${denied_only[@]}"
   read -r tcp_after udp_after < <(deny_packets)
-  for item in "${reachable[@]}"; do
+  for item in "${reachable[@]}" "${denied_only[@]}"; do
     read -r tcp_denied udp_denied < <(target_denials "$item") || fail "cannot read the deny counters of ${item%%=*}"
     ((tcp_denied > 0 && udp_denied > 0)) ||
       fail "${item%%=*} TCP and UDP did not each increment its host deny counter"
     printf 'PASS: %s host egress counters (TCP %d, UDP %d denied)\n' "${item%%=*}" "$tcp_denied" "$udp_denied"
   done
-  ((tcp_after - tcp_before >= ${#reachable[@]} && udp_after - udp_before >= ${#reachable[@]})) ||
+  ((tcp_after - tcp_before >= ${#reachable[@]} + ${#denied_only[@]} && udp_after - udp_before >= ${#reachable[@]} + ${#denied_only[@]})) ||
     fail 'the host deny chain counted fewer TCP and UDP denials than canaries'
   check_canary_stats 'CI UID' "$stats" "${reachable[@]}" || exit 1
   # The unprivileged image-fetch UID gets the same destination denies.
   nft flush set inet myparcelle_ci_wsl denied4
   nft flush set inet myparcelle_ci_wsl denied6
   read -r tcp_before udp_before < <(deny_packets)
-  runuser -u "$WSL_CI_FETCH_USER" -- bash "$probe" --network-only "${reachable[@]}"
+  runuser -u "$WSL_CI_FETCH_USER" -- bash "$probe" --network-only "${reachable[@]}" "${denied_only[@]}"
   read -r tcp_after udp_after < <(deny_packets)
-  for item in "${reachable[@]}"; do
+  for item in "${reachable[@]}" "${denied_only[@]}"; do
     read -r tcp_denied udp_denied < <(target_denials "$item") || fail "cannot read the deny counters of ${item%%=*}"
     ((tcp_denied > 0 && udp_denied > 0)) ||
       fail "${item%%=*} TCP and UDP from the fetch UID did not each increment its host deny counter"
     printf 'PASS: %s fetch UID host egress counters (TCP %d, UDP %d denied)\n' "${item%%=*}" "$tcp_denied" "$udp_denied"
   done
-  ((tcp_after - tcp_before >= ${#reachable[@]} && udp_after - udp_before >= ${#reachable[@]})) ||
+  ((tcp_after - tcp_before >= ${#reachable[@]} + ${#denied_only[@]} && udp_after - udp_before >= ${#reachable[@]} + ${#denied_only[@]})) ||
     fail 'the host deny chain counted fewer TCP and UDP denials from the fetch UID than canaries'
   check_canary_stats 'fetch UID' "$stats" "${reachable[@]}" || exit 1
   prepare_store

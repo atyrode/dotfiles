@@ -918,7 +918,10 @@ follow from it:
 - `atyrode apply wsl` (and `atyrode windows apply wsl`) writes it to the
   `[wsl2]` section of `%UserProfile%\.wslconfig` (`networkingMode`, and
   `firewall=true` so the Hyper-V firewall that filters the VM stays on) and
-  removes `[experimental] hostAddressLoopback=true`. It keeps every other line,
+  removes `[experimental] hostAddressLoopback=true`. WSL takes each of those two
+  keys from `[wsl2]` or its `[experimental]` alias (the first occurrence in the file
+  wins), so the alias is reconciled too, and values are read as WSL reads them
+  (quotes, trailing comments). It keeps every other line,
   section, comment and each line's own ending (no final newline is added), keeps
   the first original as `.wslconfig.atyrode-bak`, needs no elevation, and
   reports `WSL networking (.wslconfig)` in the Windows plan. WSL reads the file
@@ -957,7 +960,10 @@ attestation are re-scoped, see below):
    token cannot read it): `Get-NetFirewallHyperVVMSetting -PolicyStore ActiveStore
    -Name '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}'` reads `Enabled True` and
    `DefaultInboundAction Block`, `Get-NetFirewallHyperVRule -VMCreatorId
-   '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}'` lists no enabled inbound Allow, and
+   '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}'` lists no enabled inbound Allow but
+   WSL's own defaults (`WslCore Inbound ICMPv4/ICMPv6 Default Allow Rule` and the two
+   `mDNS Default Allow Rule`, which the apply accepts by exact name, protocol and
+   scope), and
    `.wslconfig` has no `[experimental] hostAddressLoopback=true`. The apply
    checks the first two and removes the third, and refuses to write `.wslconfig`
    (status `blocked`) while the Hyper-V firewall accepts inbound traffic.
@@ -994,11 +1000,16 @@ What changes in the isolation argument, and what does not:
   listeners and neither is the guest's default: the Hyper-V firewall that
   filters the VM (default block for inbound; the Windows phase pins
   `firewall=true`, reads the VM's setting, and refuses to write `.wslconfig`
-  while it allows inbound), and the attested egress table's `input` chain, which
-  under mirrored networking drops every new TCP or UDP flow from any interface
-  but loopback and the fleet overlay (dev-01's UDP is exempt so a tunnel whose
-  conntrack entry expired is not cut; replies to the guest's own flows are
-  established). The guest's own listeners (toggle sshd, Tern frontend) bind the
+  (and, in the plan, the whole apply before it activates anything) while it
+  allows inbound), and the table of the boot-time unit
+  `myparcelle-ci-wsl-inbound-guard.service`, which under mirrored networking drops
+  every new TCP or UDP flow from any interface but `lo`, `loopback0` (the device
+  WSL routes the mirrored IPv4 localhost through) and the fleet overlay (dev-01's
+  UDP is exempt so a tunnel whose conntrack entry expired is not cut; replies to
+  the guest's own flows are established). It is loaded at boot whether or not the
+  pool is on, held or disabled, reloads atomically on a switch, and is part of the
+  receipt's fingerprint; `ci-burst` refuses to start or attest while the table is
+  absent. The guest's own listeners (toggle sshd, Tern frontend) bind the
   overlay address only. NAT keeps no such rule: Windows reaches the guest over
   `eth0` there.
 - **Windows adapters may appear in the guest** (for example the Windows-side
@@ -1011,8 +1022,9 @@ What changes in the isolation argument, and what does not:
   adapter checks apply; nothing off the machine can connect), at port `45938`.
   The root-owned positive control must reach them and count both protocols; the
   slot UIDs must not. `windows6` is `::1` with **no** positive control (nothing
-  can answer there in mirrored mode); it is still tried by every worker and UID
-  and stands on the all-IPv6 deny, with `host6` and `fleet6` as the IPv6 controls.
+  can answer there in mirrored mode); it is still probed by the direct UID sockets
+  (its deny counters must move, like every canary) and by every worker, and stands
+  on the all-IPv6 deny, with `host6` and `fleet6` as the IPv6 controls.
   The guest-side loopback canaries `host4`/`host6` move to
   `mirroredHostCanaryPort` (45939), or the guest's own listener would answer in
   Windows' place. `lan6` is provisioned like `fleet6`, so it has a real positive
@@ -1036,7 +1048,8 @@ canary listeners (including whether the Windows firewall accepts the traffic
 under the loopback-scoped rules; if the attestation's positive control fails,
 the verifier says to run an elevated `atyrode apply wsl`); that the slot UIDs
 are denied on both loopback canaries; that no LAN host reaches a guest
-listener; that the `input` drop does not cut the fleet tunnel or the toggle;
+listener; that the inbound guard does not cut the fleet tunnel or the toggle and lets the
+guest's own `host4` loopback control through `loopback0`;
 the names `Get-NetFirewallHyperVVMSetting` and `Get-NetFirewallHyperVRule`
 expose on this Windows build; and that DNS, the warm-image fetch and a real job
 work with the host's DNS tunnelling.

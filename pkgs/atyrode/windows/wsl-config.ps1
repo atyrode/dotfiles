@@ -11,11 +11,15 @@
 #  - firewall=true: the Hyper-V firewall that filters the VM's traffic stays on
 #    (its default; pinned because the CI isolation argument leans on it);
 #  - [experimental] hostAddressLoopback=true is removed: it would let the guest
-#    reach Windows through the host's own address.
+#    reach Windows through the host's own address;
+#  - WSL reads each of the two keys from [wsl2] or from [experimental] (the first
+#    occurrence in the file wins), so the alias is reconciled too, and values are
+#    read as WSL reads them (quotes, trailing comments).
 # Under mirrored networking the guest shares the host's addresses, and what keeps
 # the LAN away from its listeners is the Hyper-V firewall that filters the VM. It
 # is read, never changed: enabled, inbound default Block, and no enabled inbound
-# Allow rule for the WSL VM creator. A violation is blocked and nothing is written;
+# Allow rule for the WSL VM creator but the platform defaults WSL itself installs
+# (ICMP error replies and mDNS, matched by exact name, display name, protocol and scope). A violation is blocked and nothing is written;
 # a setting this token cannot read is inspect (the guest's own input drop on its
 # uplink stays as the second barrier).
 # WSL reads the file only when the VM starts, so a change takes effect after
@@ -33,19 +37,43 @@ function Write-Result([string]$status, [string]$detail) {
     }
     Write-Output (ConvertTo-Json -Compress $result)
 }
+# The inbound Allow rules WSL installs itself with the Hyper-V firewall (WslCoreFirewallSupport.cpp):
+# ICMP error replies and mDNS to its multicast groups. Matched by exact identity and scope, never by
+# prefix alone: anything else that allows inbound traffic to the VM is a hole.
+# (The group address is spelled as octets: the repository holds no address literals.)
+$mdns4 = (224, 0, 0, 251) -join '.'
+$stockRules = @(
+    @{ Prefix = 'WslCore-Allow-Inbound-ICMPv6-1-'; Display = 'WslCore Inbound ICMPv6 Default Allow Rule'; Protocol = @('ICMPv6', '58'); Address = $null },
+    @{ Prefix = 'WslCore-Allow-Inbound-ICMPv4-1-'; Display = 'WslCore Inbound ICMPv4 Default Allow Rule'; Protocol = @('ICMPv4', '1'); Address = $null },
+    @{ Prefix = 'WslCore-Allow-Inbound-mDNS-IPv4-1-'; Display = 'WslCore Inbound IPv4 mDNS Default Allow Rule'; Protocol = @('UDP', '17'); Address = $mdns4 },
+    @{ Prefix = 'WslCore-Allow-Inbound-mDNS-IPv6-1-'; Display = 'WslCore Inbound IPv6 mDNS Default Allow Rule'; Protocol = @('UDP', '17'); Address = 'ff02::fb' }
+)
+function Test-StockRule($rule) {
+    foreach ($stock in $stockRules) {
+        if (("$($rule.Name)" -notmatch ('^' + [regex]::Escape($stock.Prefix) + '[0-9a-fA-F-]{36}$')) -or ("$($rule.DisplayName)" -cne $stock.Display)) { continue }
+        if ($stock.Protocol -notcontains "$($rule.Protocol)") { return $false }
+        if ($stock.Address) {
+            $local = @(@($rule.LocalAddresses) | ForEach-Object { "$_" } | Where-Object { $_ -ne '' })
+            if ($local.Count -ne 1 -or $local[0] -ine $stock.Address) { return $false }
+        }
+        return $true
+    }
+    return $false
+}
 # ok, bad (with the reasons) or unknown (the cmdlets are missing or refuse this token).
 function Get-HyperVFirewall {
     try {
         $setting = Get-NetFirewallHyperVVMSetting -Name $vmCreator -PolicyStore ActiveStore -ErrorAction Stop
         $allow = @(Get-NetFirewallHyperVRule -VMCreatorId $vmCreator -PolicyStore ActiveStore -ErrorAction Stop |
-            Where-Object { "$($_.Direction)" -eq 'Inbound' -and "$($_.Action)" -eq 'Allow' -and "$($_.Enabled)" -eq 'True' })
+            Where-Object { "$($_.Direction)" -eq 'Inbound' -and "$($_.Action)" -eq 'Allow' -and "$($_.Enabled)" -eq 'True' } |
+            Where-Object { -not (Test-StockRule $_) })
     } catch {
         return @{ State = 'unknown'; Reasons = @("the Hyper-V firewall of the WSL VM could not be read: $($_.Exception.Message)") }
     }
     $reasons = @()
     if ("$($setting.Enabled)" -ne 'True') { $reasons += "the Hyper-V firewall is not enabled for the WSL VM ($($setting.Enabled))" }
     if ("$($setting.DefaultInboundAction)" -ne 'Block') { $reasons += "the WSL VM's default inbound action is $($setting.DefaultInboundAction), not Block" }
-    if ($allow.Count -gt 0) { $reasons += "$($allow.Count) enabled inbound Allow Hyper-V rule(s) for the WSL VM: $((@($allow | ForEach-Object { $_.DisplayName })) -join ', ')" }
+    if ($allow.Count -gt 0) { $reasons += "$($allow.Count) enabled inbound Allow Hyper-V rule(s) for the WSL VM beyond WSL's own defaults: $((@($allow | ForEach-Object { $_.DisplayName })) -join ', ')" }
     if ($reasons.Count -gt 0) { return @{ State = 'bad'; Reasons = $reasons } }
     return @{ State = 'ok'; Reasons = @() }
 }
@@ -64,29 +92,55 @@ function Read-Config {
     if ($null -eq $newline) { $newline = "`r`n" }
     return @{ Lines = $lines; Newline = $newline }
 }
-# Where each declared key sits (line indexes, any [wsl2] section), the first [wsl2]
-# header, and any [experimental] hostAddressLoopback=true line.
+# The right side of `key = value` as WSL's own parser reads it (configfile.cpp): quotes toggle and
+# vanish, an unquoted # starts a comment, \\ \" \b \n \t are escapes, trailing blanks go. $null when
+# WSL would skip the line (an unknown escape, an unclosed quote) or the value continues on the next line.
+function ConvertFrom-WslValue([string]$raw) {
+    $value = New-Object System.Text.StringBuilder
+    $quoted = $false
+    $kept = 0
+    for ($i = 0; $i -lt $raw.Length; $i++) {
+        $ch = $raw[$i]
+        if ($ch -eq '"') { $quoted = -not $quoted }
+        elseif ($ch -eq '\') {
+            $i++
+            if ($i -ge $raw.Length) { return $null }
+            $next = $raw[$i]
+            if ($next -eq '\' -or $next -eq '"') { [void]$value.Append($next) }
+            elseif ($next -eq 'b') { [void]$value.Append([char]8) }
+            elseif ($next -eq 'n') { [void]$value.Append("`n") }
+            elseif ($next -eq 't') { [void]$value.Append("`t") }
+            else { return $null }
+        }
+        elseif ($ch -eq '#' -and -not $quoted) { break }
+        else { [void]$value.Append($ch) }
+        if ($ch -ne ' ' -and $ch -ne "`t") { $kept = $value.Length }
+    }
+    if ($quoted) { return $null }
+    return $value.ToString().Substring(0, $kept)
+}
+# Where each declared key sits in [wsl2] or its [experimental] alias (file order, parsed values),
+# the first [wsl2] header, and any [experimental] hostAddressLoopback that is not false.
 function Get-Layout($lines) {
     $found = @{}
     foreach ($key in $declared.Keys) { $found[$key] = @() }
     $header = -1
     $loop = @()
     $section = ''
-    $inWsl2 = $false
     for ($i = 0; $i -lt $lines.Count; $i++) {
         $text = $lines[$i].T
         if ($text -match '^\s*\[([^\]]*)\]\s*(?:[#;].*)?$') {
             $section = $Matches[1].Trim()
-            $inWsl2 = ($section -ieq 'wsl2')
-            if ($inWsl2 -and $header -lt 0) { $header = $i }
+            if ($section -ieq 'wsl2' -and $header -lt 0) { $header = $i }
             continue
         }
-        if ($section -ieq 'experimental' -and $text -match '^\s*hostAddressLoopback\s*=\s*(.*?)\s*$' -and $Matches[1] -ieq 'true') { $loop += $i; continue }
-        if (-not $inWsl2) { continue }
+        if ($section -ine 'wsl2' -and $section -ine 'experimental') { continue }
+        if ($text -notmatch '^\s*([A-Za-z0-9_.-]+)\s*=\s*(.*)$') { continue }
+        $name = $Matches[1]
+        $value = ConvertFrom-WslValue $Matches[2]
+        if ($section -ieq 'experimental' -and $name -ieq 'hostAddressLoopback' -and ($null -eq $value -or ($value -ine 'false' -and $value -ne '0'))) { $loop += $i; continue }
         foreach ($key in $declared.Keys) {
-            if ($text -match ('^\s*' + [regex]::Escape($key) + '\s*=\s*(.*?)\s*$')) {
-                $found[$key] += , @($i, $Matches[1])
-            }
+            if ($name -ieq $key) { $found[$key] += , @($i, $value, $section) }
         }
     }
     return @{ Found = $found; Header = $header; Loop = $loop }
@@ -96,9 +150,13 @@ function Get-Drift($lines) {
     $drift = @()
     foreach ($key in $declared.Keys) {
         $hits = @($layout.Found[$key])
-        if ($hits.Count -eq 0) { $drift += "$key is not set" }
-        elseif ($hits.Count -gt 1) { $drift += "$key is set $($hits.Count) times" }
-        elseif ($hits[0][1] -ine $declared[$key]) { $drift += "$key is $($hits[0][1])" }
+        $own = @($hits | Where-Object { $_[2] -ieq 'wsl2' })
+        $alias = @($hits | Where-Object { $_[2] -ieq 'experimental' })
+        if ($hits.Count -eq 0) { $drift += "$key is not set"; continue }
+        if ($alias.Count -gt 0) { $drift += "$key is also set in [experimental] (WSL reads the first of the two)" }
+        if ($own.Count -eq 0) { $drift += "$key is not set in [wsl2]" }
+        elseif ($own.Count -gt 1) { $drift += "$key is set $($own.Count) times in [wsl2]" }
+        elseif ($own[0][1] -ine $declared[$key]) { $drift += "$key is $($own[0][1])" }
     }
     if (@($layout.Loop).Count -gt 0) { $drift += '[experimental] hostAddressLoopback is true' }
     return $drift
@@ -112,9 +170,13 @@ function Build-Config($config) {
     $missing = @()
     foreach ($key in $declared.Keys) {
         $hits = @($layout.Found[$key])
-        if ($hits.Count -eq 0) { $missing += $key; continue }
-        $replace[[int]$hits[0][0]] = "$key=$($declared[$key])"
-        foreach ($extra in @($hits | Select-Object -Skip 1)) { $drop[[int]$extra[0]] = $true }
+        $own = @($hits | Where-Object { $_[2] -ieq 'wsl2' })
+        if ($own.Count -eq 0) { $missing += $key }
+        else {
+            # Keep the first [wsl2] line (its comment too, when its value is already right).
+            if ($own[0][1] -ine $declared[$key]) { $replace[[int]$own[0][0]] = "$key=$($declared[$key])" }
+        }
+        foreach ($hit in $hits) { if ($own.Count -eq 0 -or $hit[0] -ne $own[0][0]) { $drop[[int]$hit[0]] = $true } }
     }
     foreach ($index in @($layout.Loop)) { $drop[[int]$index] = $true }
     $out = New-Object System.Collections.Generic.List[object]
@@ -122,8 +184,16 @@ function Build-Config($config) {
         if ($drop.ContainsKey($i)) { continue }
         $text = $lines[$i].T
         if ($replace.ContainsKey($i)) { $text = $replace[$i] }
-        $out.Add(@{ T = $text; E = $lines[$i].E })
-        if ($i -eq $layout.Header) { foreach ($key in $missing) { $out.Add(@{ T = "$key=$($declared[$key])"; E = $newline }) } }
+        $entry = @{ T = $text; E = $lines[$i].E }
+        $out.Add($entry)
+        if ($i -eq $layout.Header -and $missing.Count -gt 0) {
+            # A header that ends the file without a newline gets one before its keys, and the file
+            # still ends without one.
+            $unterminated = ($entry.E -eq '')
+            if ($unterminated) { $entry.E = $newline }
+            foreach ($key in $missing) { $out.Add(@{ T = "$key=$($declared[$key])"; E = $newline }) }
+            if ($unterminated) { $out[$out.Count - 1].E = '' }
+        }
     }
     if ($layout.Header -lt 0 -and $missing.Count -gt 0) {
         $base = $out.Count

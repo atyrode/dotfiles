@@ -185,18 +185,25 @@ let
       )
     } } goto deny
     add rule inet myparcelle_ci_wsl output meta skuid ${toString uid} oifname != $uplink goto deny
-    ${lib.optionalString (networkingMode == "mirrored") ''
-      # Mirrored: the guest owns the host's LAN address, and WSL masks the guest's own
-      # firewall, so this table is the guest's inbound default. Nothing new may start a TCP
-      # or UDP flow towards the guest from the LAN or any other interface but loopback (what
-      # Windows services reach it by) and the fleet overlay; dev-01's own UDP is exempt so a
-      # tunnel whose conntrack entry expired is never cut. Replies to the guest's own flows
-      # are established, not new. The Hyper-V firewall that blocks inbound to the VM is the
-      # outer barrier; the Windows phase reads it.
-      add rule inet myparcelle_ci_wsl input iifname != { "lo", "${overlay.interface}" } meta l4proto udp ct state new ip saddr ${devAddress.ipv4} accept
-      add rule inet myparcelle_ci_wsl input iifname != { "lo", "${overlay.interface}" } meta l4proto udp ct state new ip6 saddr ${devAddress.ipv6} accept
-      add rule inet myparcelle_ci_wsl input iifname != { "lo", "${overlay.interface}" } meta l4proto { tcp, udp } ct state new counter drop
-    ''}
+  '';
+
+  # Mirrored: the guest owns the host's LAN IPv4 and global IPv6 addresses, and WSL masks the
+  # guest's own firewall, so this table is the guest's inbound default. It is its own table and
+  # unit, loaded at boot whether or not the pool is on, held or disabled (the egress table is
+  # replaced on demand). Nothing new may start a TCP or UDP flow towards the guest from the LAN
+  # or any interface but loopback (`lo`, and `loopback0`, the device WSL routes the mirrored
+  # IPv4 localhost through) and the fleet overlay (toggle sshd, Tern); dev-01's UDP is exempt
+  # so a tunnel whose conntrack entry expired is never cut. Replies to the guest's own flows
+  # are established, not new. The Hyper-V firewall that blocks inbound to the VM is the outer
+  # barrier; the Windows phase reads it. No counters: the receipt fingerprints these rules.
+  inboundRules = pkgs.writeText "myparcelle-ci-wsl-inbound.nft" ''
+    add table inet myparcelle_ci_wsl_inbound
+    delete table inet myparcelle_ci_wsl_inbound
+    add table inet myparcelle_ci_wsl_inbound
+    add chain inet myparcelle_ci_wsl_inbound input { type filter hook input priority filter; policy accept; }
+    add rule inet myparcelle_ci_wsl_inbound input iifname != { "lo", "loopback0", "${overlay.interface}" } meta l4proto udp ct state new ip saddr ${devAddress.ipv4} accept
+    add rule inet myparcelle_ci_wsl_inbound input iifname != { "lo", "loopback0", "${overlay.interface}" } meta l4proto udp ct state new ip6 saddr ${devAddress.ipv6} accept
+    add rule inet myparcelle_ci_wsl_inbound input iifname != { "lo", "loopback0", "${overlay.interface}" } meta l4proto { tcp, udp } ct state new drop
   '';
 
   # Cut: every packet of the pool (engine, fetch and registrar UIDs, and any
@@ -1001,6 +1008,21 @@ in
     bindsTo = remoteRequires;
     after = remoteRequires;
     wantedBy = remoteRequires;
+  };
+  # The mirrored inbound default (see inboundRules): at boot, independent of the pool. A switch
+  # reloads it in one nft transaction, never leaving a gap; stopping it leaves the table in place.
+  systemd.services."${prefix}-inbound-guard" = lib.mkIf (networkingMode == "mirrored") {
+    description = "Drop new inbound flows to the WSL guest that mirrored networking would expose";
+    wantedBy = [ "multi-user.target" ];
+    before = [ "network-pre.target" ];
+    wants = [ "network-pre.target" ];
+    reloadIfChanged = true;
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      ExecStart = "${lib.getExe pkgs.nftables} -f ${inboundRules}";
+      ExecReload = "${lib.getExe pkgs.nftables} -f ${inboundRules}";
+    };
   };
   systemd.services.${remoteIngress} = {
     description = "Admit the WSL CI toggle only from dev-01 over fleet WireGuard";

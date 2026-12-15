@@ -148,7 +148,8 @@ pkgs.runCommand "check-windows-control-plane"
     # The .wslconfig reconciler is run the same way: ASCII, one command line, and
     # exercised for real against temporary files (it needs nothing of Windows but a path).
     if LC_ALL=C grep -qP '[^\x00-\x7F]' ${../../pkgs/atyrode/windows/wsl-config.ps1}; then exit 1; fi
-    test "$(( $(wc -c < ${../../pkgs/atyrode/windows/wsl-config.ps1}) * 8 / 3 + 200 ))" -lt 30000
+    # (It travels without its whole-line comments and indentation, as the launcher strips them.)
+    test "$(( $(${pkgs.gawk}/bin/awk '/^[[:space:]]*(#|$)/ { next } { sub(/^[[:space:]]+/, ""); print }' ${../../pkgs/atyrode/windows/wsl-config.ps1} | wc -c) * 8 / 3 + 300 ))" -lt 30000
     WSL_CONFIG_SCRIPT=${../../pkgs/atyrode/windows/wsl-config.ps1} \
       pwsh -NoLogo -NoProfile -NonInteractive -File ${./windows-wsl-config-test.ps1}
     # The attestation's native canary travels the same way, in both networking modes.

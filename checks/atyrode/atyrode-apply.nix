@@ -2605,8 +2605,10 @@ pkgs.runCommand "check-atyrode-apply"
     test "$(wc -l < "$TMPDIR/wslconfig.log")" -eq 1
     wslconfig_status=0
     report="$(WSLCONFIG_STATUS=blocked atyrode windows apply wsl --json)" || wslconfig_status=$?
-    test "$wslconfig_status" = 70
-    jq -e '(.nativeConverged | not) and .wslConfig.status == "blocked"' <<<"$report" >/dev/null
+    # A blocked .wslconfig (a Hyper-V firewall open to the LAN) is known in the plan, so the apply
+    # refuses before it activates anything, like a blocked tunnel or osquery.
+    test "$wslconfig_status" = 69
+    jq -e '(.ready | not) and (.canApply | not) and (.nativeConverged | not) and .wslConfig.status == "blocked"' <<<"$report" >/dev/null
     test "$(wc -l < "$TMPDIR/wslconfig.log")" -eq 1
     printf '#!${pkgs.runtimeShell}\nprintf "%%s\\n" "$WSLINFO_MODE"\n' > "$TMPDIR/wslinfo-stub"
     chmod +x "$TMPDIR/wslinfo-stub"
@@ -2623,6 +2625,8 @@ pkgs.runCommand "check-atyrode-apply"
     jq -e '.restartRequired and (.converged | not) and (.wslConfig.detail | test("changed after the VM started"))' <<<"$report" >/dev/null
     report="$(ATYRODE_WSLINFO="$TMPDIR/wslinfo-stub" WSLINFO_MODE="$declared" ATYRODE_VM_BOOT=3000 WSLCONFIG_MODIFIED=2000 atyrode windows plan wsl --json)"
     jq -e '(.restartRequired | not)' <<<"$report" >/dev/null
+    report="$(ATYRODE_WSLINFO="$TMPDIR/wslinfo-stub" WSLINFO_MODE="$declared" ATYRODE_VM_BOOT=2000 WSLCONFIG_MODIFIED=2000 atyrode windows plan wsl --json)"
+    jq -e '.restartRequired' <<<"$report" >/dev/null
     # A Hyper-V firewall that could not be read is reported, not hidden, and is not converged.
     report="$(WSLCONFIG_STATUS=inspect atyrode windows apply wsl --json)"
     jq -e '.nativeConverged and (.converged | not) and .wslConfig.status == "inspect"' <<<"$report" >/dev/null

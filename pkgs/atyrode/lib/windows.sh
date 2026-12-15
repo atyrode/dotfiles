@@ -213,7 +213,9 @@ windows_wslconfig() { # Plan|Apply
     fi
     payload="$({
       printf "\$mode='%s'; \$networkingMode='%s';\n" "$mode" "$windows_networking_mode"
-      cat "$windows_wslconfig_script"
+      # Whole-line comments and indentation are dropped: the encoded command may not pass
+      # 32767 characters, and the script's comments are for readers of the source.
+      awk '/^[[:space:]]*(#|$)/ { next } { sub(/^[[:space:]]+/, ""); print }' "$windows_wslconfig_script"
     } | iconv -f UTF-8 -t UTF-16LE | base64 -w0)"
     command=(powershell.exe -NoProfile -NonInteractive -EncodedCommand "$payload")
   fi
@@ -235,7 +237,8 @@ windows_wslconfig() { # Plan|Apply
     | ($written and $runtime != "unknown" and $runtime != $declared) as $modeDiffers
     # WSL reads .wslconfig only when the VM starts: a file newer than the VM is a restart owed
     # even when the mode already matches (a corrected firewall=true, a removed experimental key).
-    | ($written and $boot != null and .modified != null and .modified > $boot) as $fileNewer
+    # Whole seconds: a file written in the second the VM started cannot be ordered, so it counts.
+    | ($written and $boot != null and .modified != null and .modified >= $boot) as $fileNewer
     | .restartRequired = ($modeDiffers or $fileNewer)
     | if $modeDiffers
       then .detail += "; the running VM is in \($runtime) mode: run \"wsl --shutdown\" in Windows, then reopen WSL"
@@ -291,7 +294,9 @@ windows_with_native() { # plan tunnel settings osquery [tunnel skipped] [applyin
       then .status = "deferred" else . end)
     | .changes = ([.packages[] | select(.status != "installed" and .status != "deferred")] | length)
     | .ready = (all(.packages[]; .status != "blocked") and ($tunnel.status != "blocked" and $tunnel.status != "unknown")
-      and (["blocked","permission","unknown"] | index($osquery.status) == null))
+      and (["blocked","permission","unknown"] | index($osquery.status) == null)
+      # Known to fail after activation (a Hyper-V firewall that accepts inbound traffic): refuse before it.
+      and ($wslconfig.status != "blocked"))
     | .canApply = (.ready and ((["missing","change","configured"] | index($tunnel.status) != null)
       or ($tunnel.status == "inspect" and any(.packages[]; .id == "WireGuard.WireGuard" and .status == "installed"))))
     | .nativeConverged = (all(.packages[]; .status == "installed" or .status == "deferred")

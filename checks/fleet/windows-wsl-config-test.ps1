@@ -111,6 +111,79 @@ try {
     if ($result.detail -notmatch 'Administrator') { throw "inspect detail: $($result.detail)" }
     $global:HvUnreadable = $false
 
+    # The values are read as WSL reads them: quotes and trailing comments do not hide
+    # hostAddressLoopback, and a correct value with a comment or quotes is left untouched.
+    $path = Join-Path $dir 'values.wslconfig'
+    $original = "[wsl2]`nnetworkingMode = `"mirrored`" # why`nfirewall=`"true`"`n[experimental]`nhostAddressLoopback = true # old`nsparseVhd=true`n"
+    [IO.File]::WriteAllText($path, $original, (New-Object System.Text.UTF8Encoding($false)))
+    $plan = Invoke-Config 'Plan' 'mirrored' $path
+    Assert-Equal $plan.status 'change' 'commented loopback is drift'
+    if ($plan.detail -notmatch 'hostAddressLoopback' -or $plan.detail -match 'networkingMode') { throw "values detail: $($plan.detail)" }
+    Assert-Equal (Invoke-Config 'Apply' 'mirrored' $path).status 'configured' 'values apply'
+    Assert-Equal (Read-Raw $path) "[wsl2]`nnetworkingMode = `"mirrored`" # why`nfirewall=`"true`"`n[experimental]`nsparseVhd=true`n" 'values content: only the loopback line goes'
+    $path = Join-Path $dir 'values2.wslconfig'
+    [IO.File]::WriteAllText($path, "[wsl2]`nnetworkingMode=mirrored`nfirewall=true`n[experimental]`nhostAddressLoopback=`"true`"`nhostAddressLoopback=false`n", (New-Object System.Text.UTF8Encoding($false)))
+    Assert-Equal (Invoke-Config 'Apply' 'mirrored' $path).status 'configured' 'quoted loopback apply'
+    Assert-Equal (Read-Raw $path) "[wsl2]`nnetworkingMode=mirrored`nfirewall=true`n[experimental]`nhostAddressLoopback=false`n" 'quoted loopback removed, false kept'
+
+    # The [experimental] alias of a managed key: WSL takes the first occurrence in the file, so a
+    # legacy networkingMode=nat before [wsl2] overrides it. The alias goes, [wsl2] keeps one line.
+    $path = Join-Path $dir 'alias.wslconfig'
+    [IO.File]::WriteAllText($path, "[experimental]`nnetworkingMode=nat`nsparseVhd=true`n[wsl2]`nnetworkingMode=mirrored`nfirewall=true`n", (New-Object System.Text.UTF8Encoding($false)))
+    $plan = Invoke-Config 'Plan' 'mirrored' $path
+    Assert-Equal $plan.status 'change' 'alias is drift'
+    if ($plan.detail -notmatch 'networkingMode is also set in \[experimental\]') { throw "alias detail: $($plan.detail)" }
+    Assert-Equal (Invoke-Config 'Apply' 'mirrored' $path).status 'configured' 'alias apply'
+    Assert-Equal (Read-Raw $path) "[experimental]`nsparseVhd=true`n[wsl2]`nnetworkingMode=mirrored`nfirewall=true`n" 'alias removed'
+    $path = Join-Path $dir 'alias-only.wslconfig'
+    [IO.File]::WriteAllText($path, "[experimental]`nnetworkingMode=mirrored`nfirewall=true`n", (New-Object System.Text.UTF8Encoding($false)))
+    $plan = Invoke-Config 'Plan' 'mirrored' $path
+    Assert-Equal $plan.status 'change' 'alias-only plan'
+    Assert-Equal (Invoke-Config 'Apply' 'mirrored' $path).status 'configured' 'alias-only apply'
+    Assert-Equal (Read-Raw $path) "[experimental]`n`n[wsl2]`nnetworkingMode=mirrored`nfirewall=true`n" 'alias-only moved to [wsl2]'
+
+    # A file that ends with the [wsl2] header and no newline: the keys go on their own lines
+    # and the file still ends without one.
+    $path = Join-Path $dir 'header-last.wslconfig'
+    [IO.File]::WriteAllText($path, "[wsl2]", (New-Object System.Text.UTF8Encoding($false)))
+    Assert-Equal (Invoke-Config 'Apply' 'mirrored' $path).status 'configured' 'header last apply'
+    Assert-Equal (Read-Raw $path) "[wsl2]`r`nnetworkingMode=mirrored`r`nfirewall=true" 'header last content'
+    [IO.File]::WriteAllText($path, "x=1`n[wsl2]`nmemory=1GB", (New-Object System.Text.UTF8Encoding($false)))
+    Assert-Equal (Invoke-Config 'Apply' 'mirrored' $path).status 'configured' 'header then key, no newline'
+    Assert-Equal (Read-Raw $path) "x=1`n[wsl2]`nnetworkingMode=mirrored`nfirewall=true`nmemory=1GB" 'header then key content'
+
+    # WSL's own inbound Allow rules (ICMP errors, mDNS) are not holes; the same names with another
+    # protocol or scope, and any other allow (a local-subnet rule, a TCP rule), are.
+    $path = Join-Path $dir 'stock.wslconfig'
+    function New-HvRule($name, $display, $protocol, $addresses) {
+        [pscustomobject]@{ Name = $name; DisplayName = $display; Direction = 'Inbound'; Action = 'Allow'; Enabled = 'True'; Protocol = $protocol; LocalAddresses = $addresses }
+    }
+    $mdns4 = (224, 0, 0, 251) -join '.'
+    $id = '0c4b7e1e-2f3a-4d3b-9c55-0a1b2c3d4e5f'
+    $stock = @(
+        (New-HvRule "WslCore-Allow-Inbound-ICMPv6-1-$id" 'WslCore Inbound ICMPv6 Default Allow Rule' 'ICMPv6' @()),
+        (New-HvRule "WslCore-Allow-Inbound-ICMPv4-1-$id" 'WslCore Inbound ICMPv4 Default Allow Rule' 'ICMPv4' @()),
+        (New-HvRule "WslCore-Allow-Inbound-mDNS-IPv4-1-$id" 'WslCore Inbound IPv4 mDNS Default Allow Rule' 'UDP' @($mdns4)),
+        (New-HvRule "WslCore-Allow-Inbound-mDNS-IPv6-1-$id" 'WslCore Inbound IPv6 mDNS Default Allow Rule' 'UDP' @('ff02::fb'))
+    )
+    $global:HvRules = $stock
+    $result = Invoke-Config 'Apply' 'mirrored' $path
+    Assert-Equal $result.status 'configured' "a stock WSL install is not blocked: $($result.detail)"
+    Remove-Item $path
+    foreach ($bad in @(
+            (New-HvRule "WslCore-Allow-Inbound-ICMPv4-1-$id" 'WslCore Inbound ICMPv4 Default Allow Rule' 'TCP' @()),
+            (New-HvRule "WslCore-Allow-Inbound-mDNS-IPv4-1-$id" 'WslCore Inbound IPv4 mDNS Default Allow Rule' 'UDP' @($mdns4, $mdns4 -replace '251$', '7')),
+            (New-HvRule "WslCore-Allow-Inbound-mDNS-IPv4-1-$id" 'WslCore Inbound IPv4 mDNS Default Allow Rule' 'UDP' @()),
+            (New-HvRule "WslCore-Allow-Inbound-ICMPv4-1-$id-extra" 'WslCore Inbound ICMPv4 Default Allow Rule' 'ICMPv4' @()),
+            (New-HvRule "WslCore-LocalSubnet-Allow-Rule-1-$id" 'WslCore LocalSubnet Allow Rule' $null @()),
+            (New-HvRule 'someone-elses-rule' 'WslCore Inbound ICMPv4 Default Allow Rule' 'ICMPv4' @()))) {
+        $global:HvRules = $stock + @($bad)
+        $result = Invoke-Config 'Plan' 'mirrored' $path
+        Assert-Equal $result.status 'blocked' "not a stock rule: $($bad.Name) $($bad.Protocol) $($bad.LocalAddresses -join ',')"
+        if ($result.detail -notmatch 'beyond WSL') { throw "stock detail: $($result.detail)" }
+    }
+    $global:HvRules = @()
+
     # An unwritable location is blocked, not silently ignored.
     $locked = Join-Path $dir 'missing-directory/.wslconfig'
     Assert-Equal (Invoke-Config 'Apply' 'mirrored' $locked).status 'blocked' 'blocked apply'

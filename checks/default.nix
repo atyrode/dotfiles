@@ -478,6 +478,10 @@ let
       inherit pkgs;
       wslConfig = canonicalNixosConfigs.wsl.config;
     };
+    wsl-ci-wg-outer = import ./fleet/wsl-ci-wg-outer.nix {
+      inherit pkgs;
+      wslConfig = canonicalNixosConfigs.wsl.config;
+    };
     wsl-ci-attest = import ./fleet/wsl-ci-attest.nix {
       inherit pkgs;
       wslConfig = canonicalNixosConfigs.wsl.config;

@@ -900,10 +900,14 @@ the tunnel's UDP flow after a few minutes although it is in use
 restart helps because the interface comes back on a new random source port,
 hence a new mapping. The `listenPort` stays unset (random) for that reason.
 
-`wsl-fleet-watchdog.timer` pings dev-01's overlay address (`::1` of the fleet
-prefix) every 15 seconds. After 60 seconds of unbroken silence it first
+`wsl-fleet-watchdog.timer` probes dev-01's overlay address (`::1` of the fleet
+prefix) every 5 seconds, start to start: two echoes half a second apart, and one
+answer is enough, so a single lost packet is not a miss. After three missed
+probes in a row (about 10 to 15 seconds of silence; under NAT, WinNAT was seen
+dropping the flow every minute or two) it first
 **rotates the source port** (`wg set fleet listen-port 0`): the socket rebinds
-to a new random port and nothing else restarts. If the controller still does
+to a new random port and nothing else restarts. A single missed probe followed
+by an answer only logs the silence. If the controller still does
 not answer 30 seconds later it runs `systemctl try-restart
 wireguard-fleet.service`, never twice within 120 seconds, and the cycle starts
 again while the silence lasts. Notices under `journalctl -t wsl-fleet-watchdog`

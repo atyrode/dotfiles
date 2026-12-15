@@ -16,9 +16,10 @@ let
   fixture = {
     inherit interface;
     controller = hubOverlay;
-    intervalSeconds = 2;
-    graceSeconds = 6;
-    settleSeconds = 6;
+    # The production probe interval and miss count, so the timing assertions below are the PC's.
+    intervalSeconds = 5;
+    missesToRotate = 3;
+    settleSeconds = 12;
     minRestartSeconds = 45;
     networkingMode = "mirrored";
     pinned = [ hubOverlay ];
@@ -80,6 +81,7 @@ pkgs.testers.runNixOSTest {
     { nodes, ... }:
     ''
       import json
+      import time
 
       HUB4 = "${nodes.hub.networking.primaryIPAddress}"
       UNIT = "wireguard-${interface}.service"
@@ -191,16 +193,33 @@ pkgs.testers.runNixOSTest {
               assert "controller_dev=${interface}" in line, line
           return lines
 
-      # A dead source-port mapping (what the Windows NAT behind WSL is suspected of): the controller stops hearing the
-      # tunnel's current source port. Rotating to a new random port heals it without restarting the unit, or anything
-      # bound to it.
+      # One missed probe is not an outage: the controller stops answering echoes for one probe only, and the watchdog
+      # logs the silence and its end but neither rotates nor restarts.
       base = len(journal())
       port = wsl.succeed("wg show ${interface} listen-port").strip()
+      drop_echo = "ip6tables -i ${interface} -p icmpv6 --icmpv6-type echo-request -j DROP"
+      hub.succeed(drop_echo.replace("ip6tables", "ip6tables -I INPUT", 1))
+      wait_count("does not answer over", 1, timeout=30)
+      hub.succeed(drop_echo.replace("ip6tables", "ip6tables -D INPUT", 1))
+      wait_count("answers again after", 1, timeout=30)
+      window = journal()[base:]
+      assert "rotated the WireGuard" not in window and "silent for" not in window and "restarted;" not in window, window
+      assert wsl.succeed("wg show ${interface} listen-port").strip() == port, "a single missed probe rotated the port"
+      assert invocation() == healthy
+      assert "(last remedy: none)" in window, window
+
+      # A dead source-port mapping (what the Windows NAT behind WSL is suspected of): the controller stops hearing the
+      # tunnel's current source port. Rotating to a new random port heals it within about 20 s of the cut, without
+      # restarting the unit or anything bound to it.
+      base = len(journal())
+      port = wsl.succeed("wg show ${interface} listen-port").strip()
+      cut = time.monotonic()
       hub.succeed(f"iptables -I INPUT -p udp --sport {port} -j DROP")
-      wsl.wait_until_fails("ping -6 -c1 -W2 ${hubOverlay}")
-      wait_count("rotated the WireGuard source port", 1)
+      wait_count("rotated the WireGuard source port", 1, timeout=60)
+      rotated_after = time.monotonic() - cut
+      assert rotated_after <= 25, f"rotation took {rotated_after:.1f} s after the cut"
       wsl.wait_until_succeeds("ping -6 -c1 -W2 ${hubOverlay}", timeout=60)
-      wait_count("answers again after", 1)
+      wait_count("answers again after", 2)
       window = journal()[base:]
       assert wsl.succeed("wg show ${interface} listen-port").strip() != port, "the source port did not change"
       assert invocation() == healthy, "a rotation restarted the tunnel unit"
@@ -221,7 +240,7 @@ pkgs.testers.runNixOSTest {
       wsl.wait_until_succeeds("ping -6 -c1 -W2 ${hubOverlay}", timeout=60)
       healed = invocation()
       assert healed != healthy
-      wait_count("answers again after", 2)
+      wait_count("answers again after", 3)
       window = journal()[base:]
       assert window.index("rotated the WireGuard source port") < window.index("restarted; the next restart"), window
       assert "(last remedy: restart)" in window, window

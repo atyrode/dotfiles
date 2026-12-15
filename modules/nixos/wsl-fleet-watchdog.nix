@@ -12,13 +12,17 @@
 # lines (peer endpoint, handshake age, byte counters, the tunnel's transmit drops, the route to the endpoint and the
 # packet-cutoff counter) so the journal can confirm or refute the hypothesis.
 #
-# Every `intervalSeconds` it pings the fleet controller over the tunnel. After `graceSeconds` of unbroken silence it
-# rotates the source port; after `settleSeconds` more it restarts the unit, never twice within `minRestartSeconds`, and
-# when that fails too the cycle starts again. While the controller answers, a tick changes nothing and says nothing:
-# the unit's own Starting/Finished lines are below `LogLevelMax`, and the watchdog's lines are notices. A tunnel unit
-# that is not active is left alone (a stop is somebody's decision, and the restart is a `try-restart`, so a stop that
-# lands during the check is not undone). The controller itself being down only costs a rotation and one harmless
-# restart per cycle.
+# Every `intervalSeconds` (5 s, start to start) it probes the fleet controller over the tunnel: two ICMPv6 echoes half a
+# second apart, each given 2 s to answer, and one answer is enough, so a single lost packet is not a miss. A probe
+# costs two 64-byte echoes and their replies (well under 100 B/s each way, also a keepalive for the NAT mapping). After
+# `missesToRotate` consecutive missed probes (3: about 10 to 15 s of silence, since WinNAT was seen dropping the flow
+# every minute or two) it rotates the source port; if the controller still does not answer `settleSeconds` later it
+# restarts the unit, never twice within `minRestartSeconds`, and when that fails too the cycle starts again, counting
+# misses from the restart. One missed probe followed by an answer only logs the silence. While the controller
+# answers, a tick changes nothing and says nothing: the unit's own Starting/Finished lines are below `LogLevelMax`, and
+# the watchdog's lines are notices. A tunnel unit that is not active is left alone (a stop is somebody's decision, and
+# the restart is a `try-restart`, so a stop that lands during the check is not undone). The controller itself being
+# down only costs a rotation and one harmless restart per cycle.
 #
 # Restarting the tunnel unit restarts what is bound to it: the toggle `sshd`, the Tern frontend `wsl-tern-native`
 # (its connections drop and reconnect) and the tunnel's own per-peer units; a rotation restarts nothing.
@@ -54,8 +58,8 @@ let
   controller =
     fixture.controller
       or "${lib.removeSuffix "\n" (builtins.readFile ../../vars/per-machine/dev-01/wireguard-network-fleet/prefix/value)}::1";
-  intervalSeconds = fixture.intervalSeconds or 15;
-  graceSeconds = fixture.graceSeconds or 60;
+  intervalSeconds = fixture.intervalSeconds or 5;
+  missesToRotate = fixture.missesToRotate or 3;
   settleSeconds = fixture.settleSeconds or 30;
   minRestartSeconds = fixture.minRestartSeconds or 120;
   unit = "wireguard-${interface}.service";
@@ -146,7 +150,7 @@ let
       unit=${unit}
       interface=${interface}
       mirrored=${lib.boolToString mirrored}
-      grace=${toString graceSeconds}
+      misses_to_rotate=${toString missesToRotate}
       settle=${toString settleSeconds}
       min_gap=${toString minRestartSeconds}
       state=''${RUNTIME_DIRECTORY:-/run/wsl-fleet-watchdog}
@@ -182,17 +186,17 @@ let
 
       # Somebody stopped the tunnel on purpose, or it never started: not this timer's to decide.
       if ! systemctl is-active --quiet "$unit"; then
-        rm -f -- "$state/silent-since"
+        rm -f -- "$state/silent-since" "$state/misses"
         exit 0
       fi
 
-      if ping -6 -n -q -c 2 -W 3 -- "$controller" >/dev/null 2>&1; then
+      if ping -6 -n -q -c 2 -i 0.5 -W 2 -- "$controller" >/dev/null 2>&1; then
         if since=$(number silent-since) && [[ -n $since ]]; then
           last=$(number last-action)
           remedy=none
           if [[ -n $last && $last -ge $since ]]; then remedy=$(number last-kind); fi
           say "$controller answers again after $((now - since)) s of silence (last remedy: $remedy)"
-          rm -f -- "$state/silent-since"
+          rm -f -- "$state/silent-since" "$state/misses"
         fi
         exit 0
       fi
@@ -201,21 +205,21 @@ let
       if [[ -z $since ]]; then
         since=$now
         printf '%s\n' "$now" >"$state/silent-since"
-        say "$controller does not answer over ${interface}; rotating its source port after $grace s of silence, restarting $unit $settle s later if that does not help"
+        say "$controller does not answer over ${interface}; rotating its source port after $misses_to_rotate missed probes in a row, restarting $unit $settle s later if that does not help"
         state_line
       fi
+      # Consecutive misses since the silence began or since the last remedy of this outage.
+      misses=$(($(number misses) + 1))
+      printf '%s\n' "$misses" >"$state/misses"
       last=$(number last-action)
       kind=
-      # The silence is counted again from the last remedy of this outage, not from the first miss: a rotation gets
-      # `settle` seconds to work, a restart (or the first remedy) `grace`.
-      from=$since
-      needed=$grace
-      if [[ -n $last && $last -ge $since ]]; then
-        from=$last
-        kind=$(number last-kind)
-        if [[ $kind == rotate ]]; then needed=$settle; fi
+      if [[ -n $last && $last -ge $since ]]; then kind=$(number last-kind); fi
+      # A rotation gets `settle` seconds to work; the first remedy, and the one after a restart, waits for the misses.
+      if [[ $kind == rotate ]]; then
+        ((now - last >= settle)) || exit 0
+      else
+        ((misses >= misses_to_rotate)) || exit 0
       fi
-      ((now - from >= needed)) || exit 0
 
       action=rotate
       if [[ $kind == rotate ]]; then action=restart; fi
@@ -229,6 +233,7 @@ let
         old=$(wg show "$interface" listen-port 2>/dev/null || :)
         if wg set "$interface" listen-port 0 2>/dev/null; then
           printf '%s\n' "$now" >"$state/last-action"
+          printf '%s\n' 0 >"$state/misses"
           printf '%s\n' rotate >"$state/last-kind"
           new=$(wg show "$interface" listen-port 2>/dev/null || :)
           # A port that did not change (the link is down, so the socket is not bound) is said so: it is not a rotation.
@@ -248,6 +253,7 @@ let
       fi
 
       printf '%s\n' "$now" >"$state/last-action"
+      printf '%s\n' 0 >"$state/misses"
       printf '%s\n' restart >"$state/last-kind"
       printf '%s\n' "$now" >"$state/last-restart"
       say "$controller silent for $((now - since)) s over ${interface}; restarting $unit"
@@ -267,10 +273,8 @@ in
   assertions = [
     {
       assertion =
-        graceSeconds >= 2 * intervalSeconds
-        && settleSeconds >= 2 * intervalSeconds
-        && minRestartSeconds >= graceSeconds;
-      message = "The fleet watchdog needs a grace and a settle time of at least two intervals and a restart gap of at least the grace.";
+        missesToRotate >= 2 && settleSeconds >= 2 * intervalSeconds && minRestartSeconds >= settleSeconds;
+      message = "The fleet watchdog needs at least two missed probes before a rotation, a settle time of at least two intervals and a restart gap of at least the settle time.";
     }
   ];
 
@@ -319,9 +323,10 @@ in
     description = "Check the WSL fleet tunnel";
     wantedBy = [ "timers.target" ];
     timerConfig = {
-      OnBootSec = "${toString (2 * graceSeconds)}s";
-      OnUnitInactiveSec = "${toString intervalSeconds}s";
-      AccuracySec = "5s";
+      OnBootSec = "${toString (2 * settleSeconds)}s";
+      # Start to start, so a slow failing probe does not stretch the interval; the accuracy keeps it near 5 s.
+      OnUnitActiveSec = "${toString intervalSeconds}s";
+      AccuracySec = "1s";
     };
   };
 }

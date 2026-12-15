@@ -759,7 +759,15 @@ to keep it held). This is not a graceful drain: it cancels any pending
 restore, cuts the pool's traffic in one local nft transaction, then stops the
 slots, engines and slices. In-flight jobs are abandoned. There is no network
 call or registration-lock wait on this path. The engine, fetch and registrar
-UIDs and their existing connections are cut in both directions. The next
+UIDs and their existing connections are cut in both directions, with two
+exceptions that head both the cutoff and the egress table: the fleet tunnel's
+own datagrams to dev-01's WireGuard port (the tunnel's `fwMark`, `0xca6c`) and
+the registrar's SSH to dev-01's PC registrar over the overlay. WireGuard
+builds each outer datagram on the inner packet's buffer, so it keeps the inner
+packet's socket and UID: without the first exception, any pool UID's tunnelled
+packet made the tunnel's own UDP flow a pool flow, which the deny list dropped
+and the cutoff then cut for everybody (15 December). Setting a mark takes
+`CAP_NET_ADMIN`, which no pool UID holds. The next
 attestation or start reconciles any remaining GitHub registrations under the
 bandwidth ceilings. The cutoff is the default while off; a start only lifts
 it if no stop intervened, and an attestation always restores it. Both stop

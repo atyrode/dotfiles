@@ -135,6 +135,28 @@ let
   uploadBytes = config.services.myparcelle-ci-wsl.uploadMbit * 125000;
   # Conntrack mark bit of every connection opened by a slot or the fetch.
   ciMark = "0x00100000";
+  # The fleet tunnel's own (outer, encrypted) packets. WireGuard builds the outer UDP datagram on the skb of the inner
+  # packet it encrypts, so the outer packet keeps the inner packet's socket: tunnelled traffic of a pool UID (the
+  # registrar's SSH to dev-01) leaves as a datagram to dev-01's WireGuard endpoint owned by that UID. `meta skuid` then
+  # denied it (dev-01's public address is on the pool's IPv4 deny list, and IPv6 is denied whole), and the `ct mark
+  # set` rule gave the tunnel's conntrack flow the pool's mark, so the cutoff dropped the tunnel's replies for
+  # everybody (15 December: the registrar unreachable, and the tunnel silent whenever an attestation retried).
+  # WireGuard sets `fwMark` on every outer packet it sends (setting a mark takes CAP_NET_ADMIN, which no pool UID
+  # has; the mark changes no route, as the guest has no `ip rule fwmark`). `tunnelRules` head `output` and `cut_out`:
+  # the tunnel's own datagrams to dev-01's WireGuard port, then the registrar's SSH to dev-01 over the overlay, both
+  # accepted before the pool's conntrack mark is set, so neither flow carries it and `cut_in` never drops their
+  # replies. Every other packet of a pool UID, inside the tunnel or not, stays under the pool's rules.
+  tunnelMark = "0xca6c";
+  tunnelPort = lib.toInt (
+    lib.last (
+      lib.splitString ":"
+        (builtins.head config.networking.wireguard.interfaces.${overlay.interface}.peers).endpoint
+    )
+  );
+  tunnelRules = chain: ''
+    add rule inet myparcelle_ci_wsl ${chain} meta mark ${tunnelMark} udp dport ${toString tunnelPort} accept
+    add rule inet myparcelle_ci_wsl ${chain} meta skuid ${toString registrarUid} oifname "${overlay.interface}" ip6 daddr ${controllerAddress} tcp dport 22 accept
+  '';
 
   # This is an independent nft table, not a change to WSL's iptables firewall.
   # Cover even IPv4-mapped connections at the packet layer and reject all IPv6
@@ -179,12 +201,13 @@ let
     add counter inet myparcelle_ci_wsl pool_down_dropped
     add counter inet myparcelle_ci_wsl pool_up
     add counter inet myparcelle_ci_wsl pool_up_dropped
+    # The tunnel's own datagrams and the registrar's SSH, first (see tunnelMark).
+    ${tunnelRules "output"}
     add rule inet myparcelle_ci_wsl output meta skuid { ${toString uid}, ${toString fetchUid}, ${toString registrarUid} } ct mark set ct mark or ${ciMark}
     add rule inet myparcelle_ci_wsl output ct mark and ${ciMark} == ${ciMark} limit name "bandwidth_up" counter name pool_up_dropped drop
     add rule inet myparcelle_ci_wsl output ct mark and ${ciMark} == ${ciMark} counter name pool_up
     add rule inet myparcelle_ci_wsl input ct mark and ${ciMark} == ${ciMark} limit name "bandwidth_down" counter name pool_down_dropped drop
     add rule inet myparcelle_ci_wsl input ct mark and ${ciMark} == ${ciMark} counter name pool_down
-    add rule inet myparcelle_ci_wsl output meta skuid ${toString registrarUid} oifname "${overlay.interface}" ip6 daddr ${controllerAddress} tcp dport 22 accept
     add rule inet myparcelle_ci_wsl output meta skuid { ${toString uid}, ${toString fetchUid}, ${toString registrarUid} } meta nfproto ipv6 goto deny
     add rule inet myparcelle_ci_wsl output meta skuid { ${toString uid}, ${toString fetchUid}, ${toString registrarUid} } ip daddr { ${
       lib.concatStringsSep ", " (
@@ -215,10 +238,12 @@ let
 
   # Cut: every packet of the pool (engine, fetch and registrar UIDs, and any
   # connection one of them opened) is dropped in both directions at the first
-  # hook. Every connection of the pool carries the mark from its first packet
-  # (set at the output hook, kept by conntrack), so its inbound packets are
-  # marked too; nothing else of the guest is touched.
+  # hook, but for the tunnel's own datagrams and the registrar's SSH to dev-01
+  # (tunnelRules, first). Every connection of the pool carries the mark from its
+  # first packet (set at the output hook, kept by conntrack), so its inbound
+  # packets are marked too; nothing else of the guest is touched.
   cutBodyText = ''
+    ${tunnelRules "cut_out"}
     add rule inet myparcelle_ci_wsl cut_out meta skuid { ${toString uid}, ${toString fetchUid}, ${toString registrarUid} } counter name cut_dropped drop
     add rule inet myparcelle_ci_wsl cut_out ct mark and ${ciMark} == ${ciMark} counter name cut_dropped drop
     add rule inet myparcelle_ci_wsl cut_in ct mark and ${ciMark} == ${ciMark} counter name cut_dropped drop
@@ -888,6 +913,12 @@ in
             default = 5;
           };
         };
+        # The egress table's rule files as the guest loads them, for the checks that run them on a VM.
+        egressRules = lib.mkOption {
+          internal = true;
+          readOnly = true;
+          type = lib.types.attrsOf lib.types.package;
+        };
       };
     }
   ];
@@ -898,6 +929,12 @@ in
       message = "WSL CI expects the PC registrar's SSH key at ${registrarKey}.";
     }
   ];
+
+  services.myparcelle-ci-wsl.egressRules = { inherit rules cutRules liftRules; };
+
+  # WireGuard marks the tunnel's outer packets with it, so the pool's egress table can tell them from the inner
+  # packets whose socket they keep (see tunnelMark).
+  networking.wireguard.interfaces.${overlay.interface}.fwMark = tunnelMark;
 
   # The registrar's SSH identity for dev-01's PC registrar (no GitHub credential): generated, never prompted. Its
   # public half is published with the vars and read by dev-01 (./github-agent-broker.nix).

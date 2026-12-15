@@ -19,8 +19,8 @@ a file read from the systemd credential directory, never from argv.
 Every check keeps its observations (the run of failures, its first time, the repeats of a detail) apart from
 what it owes the admin: the open `card` as the admin will show it once everything planned has arrived, and a
 `queue` of messages, each planned whole when its transition is seen (opening, change, recovery, cancellation) with
-the time observed and the episode it belongs to. The head of every queue goes out each run, in order, whether or
-not the check was seen this run, and leaves the queue only when the ingest accepted it, so an admin outage, an
+the time observed and the episode it belongs to. What is queued goes out each run, the checks taking turns and each
+in order, whether or not the check was seen this run, and leaves the queue only when the ingest accepted it, so an admin outage, an
 unregistered key or the rate limit defers messages instead of losing or reordering them.
 
 Usage: operator-alerts CONFIG.json
@@ -673,20 +673,67 @@ def standalone_message(host, title, line, severity, tag):
     }
 
 
-def migrate(entry, now):
-    """Entries from before transitions were queued: `alerting` was the delivered state, now the open `card`."""
+# What a check may have waiting for the admin. Past it, whole episodes that opened and closed behind the head (which
+# may already be at the admin) are shed, oldest first: an admin that stays out while a check flaps loses the short
+# episodes the operator could not have acted on, not the state of the card.
+MAX_QUEUE = 8
+FINAL_PHASES = ("resolved", "cancelled")
+
+
+def shed(queue):
+    for index in range(1, len(queue)):
+        if queue[index]["phase"] != "opened":
+            continue
+        since = queue[index]["since"]
+        closing = [i for i in range(index + 1, len(queue)) if queue[i]["since"] == since and queue[i]["phase"] in FINAL_PHASES]
+        if closing:
+            drop = {i for i in range(index, closing[0] + 1) if queue[i]["since"] == since}
+            queue[:] = [item for i, item in enumerate(queue) if i not in drop]
+            return True
+    return False
+
+
+def enqueue(entry, phase, body, message, since, previous=None, before=None):
+    """Queue one transition, planned whole: what is sent is this message, unchanged, until the ingest accepts it."""
+    queue = entry.setdefault("queue", [])
+    queue.append({"phase": phase, "body": body, "message": message, "since": since, "previous": previous, "before": before})
+    while len(queue) > MAX_QUEUE and shed(queue):
+        pass
+
+
+def migrate(key, entry, now, cfg):
+    """Entries from before transitions were queued: `alerting` was the delivered state, now the open `card`.
+
+    What they still owe is rebuilt first, before any new observation is judged: a failure that counted as an alert
+    and never went out (`alerting` false with the debounce count reached) is an opening, and an alert whose pass was
+    seen and never went out (`alerting` true with no failures counted) is a closure.
+    """
     if "alerting" not in entry:
         return
     alerting, notified, shown = entry.pop("alerting"), entry.pop("notified", 0), entry.pop("shown", None)
-    entry.setdefault("since", notified if alerting else now)
-    if alerting:
-        entry["card"] = {"since": entry["since"], "shown": entry.get("detail", "") if shown is None else shown, "notified": notified}
+    host = cfg["host"]
+    since = entry.setdefault("since", notified if alerting else now)
+    detail = entry.get("detail", "")
+    fails = entry.get("fails", 0)
+    if alerting and fails == 0:
+        if key != WSL_PENDING_KEY:
+            was = detail if shown is None else shown
+            body = block(host, key, was, now - since, recovered=True)
+            enqueue(entry, "resolved", body, ingest_message(host, key, was, since, now, "resolved", text=body), since)
+        for field in ("detail", "since", "observed", "probed", "repeats"):
+            entry.pop(field, None)
+    elif alerting:
+        entry["card"] = {"since": since, "shown": detail if shown is None else shown, "notified": notified}
+    elif fails >= (1 if key == WSL_PENDING_KEY else cfg["failuresBeforeAlert"]):
+        body = block(host, key, detail, now - since)
+        entry["card"] = {"since": since, "shown": detail, "notified": now}
+        enqueue(entry, "opened", body, ingest_message(host, key, detail, since, now, "opened", text=body), since)
 
 
 def advance(state, results, owned, now, cfg, recovered=unit_recovered):
     """Update the state in place; return [(block, entry, queued, message)]: the plain block and the ingest message.
 
-    The changes are the head of every check's queue; `run` removes one when it is accepted.
+    The changes are every check's queued messages, the checks taking turns; `run` removes each when it is accepted.
 
     A recorded key under an `owned` prefix that the run no longer reports has
     passed, except a unit with an open card: a reload, re-exec or reset-failed clears
@@ -713,8 +760,8 @@ def advance(state, results, owned, now, cfg, recovered=unit_recovered):
     waiting behind the head of a queue is replaced by a newer one.
     """
     checks = state.setdefault("checks", {})
-    for entry in checks.values():
-        migrate(entry, now)
+    for key in sorted(checks):
+        migrate(key, checks[key], now, cfg)
     changes = []
     deadline = time.monotonic() + RECOVERY_SECONDS
     scan_start = int(now * 1_000_000)
@@ -725,9 +772,6 @@ def advance(state, results, owned, now, cfg, recovered=unit_recovered):
 
     def listed(key):
         return any(key.startswith(prefix) for prefix in owned)
-
-    def enqueue(entry, phase, body, message, previous=None):
-        entry.setdefault("queue", []).append({"phase": phase, "body": body, "message": message, "previous": previous})
 
     for key in checks:
         if is_open_unit(key):
@@ -777,10 +821,10 @@ def advance(state, results, owned, now, cfg, recovered=unit_recovered):
                 text = "The WSL CI receipt-blocked start or restore was cancelled, not verified; a stop may still be in progress."
                 enqueue(entry, "cancelled", f"**{cfg['host']}** \u00b7 {text}", standalone_message(
                     cfg["host"], "WSL CI receipt-blocked start or restore cancelled", text,
-                    "info", f"wsl-receipt-cancelled:{int(card['since'])}"))
+                    "info", f"wsl-receipt-cancelled:{int(card['since'])}"), card["since"])
             elif key != WSL_PENDING_KEY:  # One message per outage: its end is not announced.
                 body = block(cfg["host"], key, card["shown"], now - card["since"], recovered=True)
-                enqueue(entry, "resolved", body, ingest_message(cfg["host"], key, card["shown"], card["since"], now, "resolved", text=body))
+                enqueue(entry, "resolved", body, ingest_message(cfg["host"], key, card["shown"], card["since"], now, "resolved", text=body), card["since"])
             continue
         if entry["fails"] == 0:
             entry["since"] = now
@@ -796,7 +840,7 @@ def advance(state, results, owned, now, cfg, recovered=unit_recovered):
             if entry["fails"] >= threshold:
                 body = block(cfg["host"], key, detail, now - entry["since"])
                 entry["card"] = {"since": entry["since"], "shown": detail, "notified": now}
-                enqueue(entry, "opened", body, ingest_message(cfg["host"], key, detail, entry["since"], now, "opened", text=body))
+                enqueue(entry, "opened", body, ingest_message(cfg["host"], key, detail, entry["since"], now, "opened", text=body), entry["since"])
             continue
         if key in (WSL_RECEIPT_KEY, WSL_PENDING_KEY):
             continue
@@ -807,17 +851,21 @@ def advance(state, results, owned, now, cfg, recovered=unit_recovered):
         # A newer reminder replaces one still waiting behind the head (the head may already be at the admin): a long
         # outage of the admin does not pile up one per change.
         superseded = queue.pop() if len(queue) > 1 and queue[-1]["phase"] == "ongoing" else None
-        previous = superseded["previous"] if superseded else card["shown"] if changed else None
+        # What the admin showed before the replaced reminders: the card as it stood when the first of them was planned.
+        before = superseded["before"] if superseded else card["shown"]
+        previous = before if detail != before else None
         elapsed = now - card["since"]
         body = block(cfg["host"], key, detail, elapsed, reminder=True, previous=previous)
         message = ingest_message(cfg["host"], key, detail, card["since"], now, "ongoing", previous, text=body, marker=now)
-        enqueue(entry, "ongoing", body, message, previous)
+        enqueue(entry, "ongoing", body, message, card["since"], previous, before)
         card["shown"], card["notified"] = detail, now
-    # Everything planned goes out in order, one message per check a run, whether or not this scan saw the check.
-    for key in sorted(checks):
-        if checks[key].get("queue"):
-            head = checks[key]["queue"][0]
-            changes.append((head["body"], checks[key], True, head["message"]))
+    # Everything planned goes out, in order within a check, whether or not this scan saw it: the checks take turns, so one
+    # with a long queue does not hold the others back from the batch, which the ingest admits in order.
+    lanes = [(checks[key], checks[key]["queue"]) for key in sorted(checks) if checks[key].get("queue")]
+    for depth in range(max((len(queue) for _, queue in lanes), default=0)):
+        for entry, queue in lanes:
+            if depth < len(queue):
+                changes.append((queue[depth]["body"], entry, True, queue[depth]["message"]))
     return changes
 
 

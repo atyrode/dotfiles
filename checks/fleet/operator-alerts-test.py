@@ -695,12 +695,10 @@ with contextlib.redirect_stderr(io.StringIO()):
     h.tick({"a": "B"}, minutes=30)
 h.fail_send = None
 h.tick({"a": "B"})
-closed = h.messages[-1]
+closed = h.messages[1]
 expect(closed["alert"]["episode"]["phase"] == "resolved" and closed["alert"]["episode"]["since"] == opened["alert"]["episode"]["since"], f"closure keeps the opened start: {closed['alert']['episode']}")
-expect(len(h.messages) == 2, f"B's second sighting did not fire a reminder: {[m['alert']['episode']['phase'] for m in h.messages]}")
-h.tick({"a": "B"})
-reopened = h.messages[-1]
-expect(reopened["alert"]["episode"]["phase"] == "opened" and reopened["alert"]["episode"]["since"] > closed["alert"]["episode"]["since"], f"a new episode: {reopened['alert']['episode']}")
+expect([m["alert"]["episode"]["phase"] for m in h.messages] == ["opened", "resolved", "opened"], f"B's second sighting opens a new episode, no reminder: {[m['alert']['episode']['phase'] for m in h.messages]}")
+expect(h.messages[2]["alert"]["episode"]["since"] > closed["alert"]["episode"]["since"], "a new run of failures starts a new episode")
 h = Harness()
 h.tick({"a": "A"})
 h.tick({"a": "A"})
@@ -731,9 +729,8 @@ with contextlib.redirect_stderr(io.StringIO()):
 expect(len(sent) == 2 and sent[0] == sent[1], "the retry is the same payload")
 h.sender = Harness.sender.__get__(h)
 h.tick({"a": "B"})
-expect(h.messages[-1]["alert"]["episode"]["phase"] == "opened" and h.messages[-1]["alert"]["summary"].endswith("A"), f"what was sent is what is delivered: {h.messages}")
-h.tick({"a": "B"})
-changed = h.messages[-1]
+opened_a, changed = h.messages
+expect(opened_a["alert"]["episode"]["phase"] == "opened" and opened_a["alert"]["summary"].endswith("A"), f"what was sent is what is delivered: {opened_a}")
 expect(changed["alert"]["episode"]["phase"] == "ongoing" and any("A" in f["value"] for f in changed["alert"]["facts"] if f["name"] == "Previously"), f"then the changed detail: {changed}")
 
 # Transitions overlap while the admin is out: each is queued whole with the time observed and the identity of its own episode,
@@ -792,6 +789,80 @@ h.tick({"a": "D"})
 last = h.messages[-1]
 expect([m["alert"]["episode"]["phase"] for m in h.messages] == ["opened", "ongoing"] and last["alert"]["summary"].endswith("D"), f"{h.messages}")
 expect(any("A" in f["value"] for f in last["alert"]["facts"] if f["name"] == "Previously"), f"it keeps what the admin last showed: {last['alert']['facts']}")
+
+# A reminder replaced behind the head still says what the admin showed before it: A refused, an A reminder queued, then B twice.
+h = Harness({**CFG, "maxMessagesPerHour": 50})
+h.fail_send = urllib.error.HTTPError("u", 503, "down", {}, None)
+with contextlib.redirect_stderr(io.StringIO()):
+    h.tick({"a": "A"})
+    h.tick({"a": "A"})
+    h.tick({"a": "A"}, minutes=24 * 60)
+    h.tick({"a": "B"})
+    h.tick({"a": "B"})
+h.fail_send = None
+h.tick({"a": "B"})
+last = h.messages[-1]
+expect([m["alert"]["episode"]["phase"] for m in h.messages] == ["opened", "ongoing"] and last["alert"]["summary"].endswith("B"), f"{[m['alert']['summary'] for m in h.messages]}")
+expect(any(f["name"] == "Previously" and "A" in f["value"] for f in last["alert"]["facts"]), f"previous detail kept: {last['alert']['facts']}")
+
+# State written before transitions were queued still owes what it owed: a failure that counted as an alert and never went
+# out is an opening (a pass on the first scan after the upgrade does not delete it), and an alert whose pass was seen and
+# never went out is a closure (a renewed failure does not suppress it).
+h = Harness({**CFG, "maxMessagesPerHour": 50})
+h.state = {"checks": {"a": {"fails": 2, "alerting": False, "notified": 0, "since": h.now - 600, "detail": "x"}}}
+h.tick({"a": None})
+expect([(m["alert"]["episode"]["phase"], m["alert"]["episode"]["since"]) for m in h.messages] == [("opened", instant_of(h.now - 300 - 600)), ("resolved", instant_of(h.now - 300 - 600))], f"{[m['alert']['episode'] for m in h.messages]}")
+h = Harness({**CFG, "maxMessagesPerHour": 50})
+h.state = {"checks": {"a": {"fails": 0, "alerting": True, "notified": h.now - 3600, "since": h.now - 7200, "detail": "x", "shown": "x"}}}
+h.tick({"a": "x"})
+expect([(m["alert"]["episode"]["phase"], m["alert"]["episode"]["since"]) for m in h.messages] == [("resolved", instant_of(h.now - 300 - 7200))], f"{[m['alert']['episode'] for m in h.messages]}")
+h.tick({"a": "x"})
+expect(h.messages[-1]["alert"]["episode"]["phase"] == "opened" and h.messages[-1]["alert"]["episode"]["since"] != h.messages[0]["alert"]["episode"]["since"], "and the renewed failure is its own episode")
+
+# Checks take turns in a batch: one with a long queue does not hold the others back, and each stays in order.
+h = Harness({**CFG, "maxMessagesPerHour": 50})
+batches = []
+real = Harness.sender.__get__(h)
+h.sender = lambda text, messages=(): (batches.append(list(messages)), real(text, messages))[1]
+names = [f"k{i}" for i in range(8)]
+h.fail_send = urllib.error.HTTPError("u", 503, "down", {}, None)
+with contextlib.redirect_stderr(io.StringIO()):
+    for result in ("A", "A", None, "A", "A"):
+        h.tick({n: result for n in names})
+attempted = len(batches)
+h.fail_send = None
+h.tick({n: "A" for n in names})
+first = batches[attempted]
+h.tick({n: "A" for n in names})
+expect(len(first) == 20 and {m["alert"]["episode"]["id"] for m in first} == {oa.ingest_message("t-01", n, "A", 0, 0, "opened")["alert"]["episode"]["id"] for n in names}, "every check is in the first batch")
+for n in names:
+    ident = oa.ingest_message("t-01", n, "A", 0, 0, "opened")["alert"]["episode"]["id"]
+    order = [m["alert"]["episode"]["phase"] for m in h.messages if m["alert"]["episode"]["id"] == ident]
+    expect(order == ["opened", "resolved", "opened"], f"{n}: {order}")
+
+# A check that flaps while the admin is out keeps a bounded queue: the head stays, whole episodes behind it are shed, and what
+# is left is still a consistent sequence. A healthy admin never lets it grow.
+h = Harness({**CFG, "maxMessagesPerHour": 50})
+h.fail_send = urllib.error.HTTPError("u", 503, "down", {}, None)
+with contextlib.redirect_stderr(io.StringIO()):
+    h.tick({"a": "A"})
+    h.tick({"a": "A"})
+    head = h.state["checks"]["a"]["queue"][0]["message"]
+    for _ in range(40):
+        for result in ("A", "A", None):
+            h.tick({"a": result})
+queue = h.state["checks"]["a"]["queue"]
+expect(len(queue) <= oa.MAX_QUEUE and queue[0]["message"] is head, f"bounded, head kept ({len(queue)})")
+expect([q["phase"] for q in queue][-1] == "resolved" and all(a["phase"] != b["phase"] for a, b in zip(queue, queue[1:])), f"still alternating: {[q['phase'] for q in queue]}")
+h.fail_send = None
+h.tick({"a": None})
+expect(h.state["checks"] == {} and h.messages[0]["alert"]["episode"]["phase"] == "opened", "drains and is forgotten")
+h = Harness({**CFG, "maxMessagesPerHour": 1000})
+for _ in range(30):
+    for result in ("A", "A", None):
+        h.tick({"a": result}, minutes=5)
+        expect(len(h.state["checks"].get("a", {}).get("queue", [])) == 0, "a healthy admin keeps nothing waiting")
+expect(len(h.messages) == 60, f"{len(h.messages)}")
 
 # A cancelled WSL receipt is queued like any other transition: refused, then another block, it is neither lost nor does it
 # hide the new opening.

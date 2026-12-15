@@ -1,9 +1,11 @@
-"""Operator alerts: one scan of this machine's health, one Discord DM at most.
+"""Operator alerts: one scan of this machine's health, one ingest request at most.
 
 Run by a systemd timer (modules/nixos/operator-alerts.nix); there is no
 daemon. Each run collects check results, advances the debounce state kept in
-the state directory, and sends the changes to the operator as a single direct
-message from the operator's own bot: create the DM channel (Discord returns the existing one), post the message.
+the state directory, and sends the changes to the operator through the admin's
+notification ingest (admin.tyrode.dev/api/notify/ingest, payload schema 2), signed
+with this machine's own Ed25519 key: one alert card per failing check, edited when
+it repeats and closed when it recovers (the admin owns the Discord side).
 
 A check alerts after two consecutive failures and sends one "recovered" when
 it passes again. A failed unit that merely disappears from the failed list
@@ -12,16 +14,18 @@ the failed list last showed it failing (or the unit or its account no longer
 exists): a reload, re-exec or reset-failed during an activation clears the
 failed state without running the unit. An alert that stays open is repeated
 daily, and sent again early when its failure detail changes and the new detail
-holds for as many consecutive runs as a new alert needs. The credential is
-a JSON file read from the systemd credential directory, never from argv.
-State only moves to "alerting" or "recovered" once the DM was accepted, so a
-Discord outage or the rate limit defers a message instead of losing it.
+holds for as many consecutive runs as a new alert needs. The signing key is
+a file read from the systemd credential directory, never from argv.
+State only moves to "alerting" or "recovered" once the ingest accepted the
+message, so an admin outage or the rate limit defers a message instead of losing it.
 
 Usage: operator-alerts CONFIG.json
 """
 
 import ctypes
+import base64
 import errno
+import hashlib
 import http.client
 import json
 import os
@@ -34,9 +38,9 @@ import time
 import urllib.error
 import urllib.request
 
-API = "https://discord.com/api/v10"
-USER_AGENT = "DiscordBot (https://github.com/atyrode/dotfiles, 1)"
-MESSAGE_LIMIT = 1900  # Discord refuses content over 2000 characters.
+USER_AGENT = "operator-alerts (https://github.com/atyrode/dotfiles, 1)"
+MESSAGE_LIMIT = 1900  # The plain form of a scan's changes, as logged and as the schema 1 text of a long scan.
+MAX_BATCH = 20  # The ingest takes at most twenty messages a request.
 
 
 # ---- collectors: each returns {key: failure detail or None for a pass} -----
@@ -355,7 +359,7 @@ def check_wsl_receipt(cfg):
             env={"HOME": user.pw_dir, "PATH": os.environ.get("PATH", "")},
         )
     except (KeyError, OSError, UnicodeError, subprocess.SubprocessError):
-        return {}, []  # Unreachable is not a recovery. No SSH or remote log goes to Discord.
+        return {}, []  # Unreachable is not a recovery. No SSH or remote log goes to the admin.
     prefix = "Receipt admission: "
     codes = [line.removeprefix(prefix) for line in result.stderr.splitlines() if line.startswith(prefix)]
     status = WSL_STATUS.fullmatch(result.stdout)
@@ -567,8 +571,76 @@ def block(host, key, detail, seconds, recovered=False, reminder=False, previous=
     return "\n".join(lines)
 
 
+def plain(text, limit):
+    """Plain text for the ingest: no markup, angle brackets or control characters, cut to `limit`."""
+    cleaned = re.sub(r"\s+", " ", re.sub(r"[`<>\x00-\x1f\x7f]", "", str(text))).strip()
+    return cleaned if len(cleaned) <= limit else cleaned[: limit - 1].rstrip() + "\u2026"
+
+
+def slug(text, limit=80):
+    return re.sub(r"[^a-z0-9:._-]+", "-", str(text).lower()).strip("-")[:limit]
+
+
+def instant(seconds):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
+
+
+# Checks that need the operator within the day but not at once: they arrive quietly (only critical rings).
+QUIET_KEYS = (WSL_RECEIPT_KEY, WSL_PENDING_KEY, FLEET_INVENTORY_KEY)
+
+
+def ingest_message(host, key, detail, since, now, phase, previous=None, text=""):
+    """One check's change as a payload schema 2 message; `text` is its plain form (the schema 1 body)."""
+    subject, title, state, hint = describe(key, detail)
+    resolved = phase == "resolved"
+    severity = "info" if resolved else "warning" if key in QUIET_KEYS or key.startswith("fleet-host:") else "critical"
+    headline = f"{subject} recovered" if resolved else title
+    if resolved and key == WSL_RECEIPT_KEY:
+        headline = "WSL CI no longer reports a receipt-blocked start or restore"
+    lines = [plain(line, 200) for line in text.split("\n")[1:4]] or [plain(headline, 200)]
+    episode = {"id": f"ops:{host}:{slug(key, 70)}"[:80], "phase": phase, "since": instant(since)}
+    if resolved:
+        episode["until"] = instant(now)
+    facts = []
+    if not resolved and previous is not None:
+        facts.append({"name": "Previously", "value": plain(describe(key, previous)[1], 120), "wide": True})
+    if not resolved and detail:
+        facts.append({"name": "Detail", "value": plain(detail, 120), "wide": True})
+    alert = {
+        "summary": plain(f"{subject} has recovered." if resolved else title, 200),
+        "source": {"system": "dotfiles", **({"component": plain(state, 32)} if state else {}), "host": plain(host, 32)},
+        "episode": episode,
+        **({"facts": facts} if facts else {}),
+    }
+    if hint and not resolved:
+        alert["next"] = {"text": "Read why it failed.", "command": plain(hint, 200), "where": plain(f"on {host}", 60)}
+    digest = hashlib.sha256(key.encode()).hexdigest()[:12]
+    return {
+        "kind": "notify.host-check",
+        "dedupeKey": f"operator-alerts:{plain(host, 32)}:{digest}:{phase}:{int(now)}",
+        "class": "immediate",
+        "severity": severity,
+        "title": plain(headline, 80),
+        "lines": lines,
+        "alert": alert,
+    }
+
+
+def standalone_message(host, title, line, severity, now, tag):
+    """A one-off message (no episode): a cancelled receipt, the Monday count of PC waits."""
+    return {
+        "kind": "notify.host-check",
+        "dedupeKey": f"operator-alerts:{plain(host, 32)}:{tag}:{int(now)}",
+        "class": "immediate",
+        "severity": severity,
+        "title": plain(title, 80),
+        "lines": [plain(line, 200)],
+        "alert": {"summary": plain(line, 200), "source": {"system": "dotfiles", "host": plain(host, 32)}},
+    }
+
+
 def advance(state, results, owned, now, cfg, recovered=unit_recovered):
-    """Update counters in place; return [(block, entry, alerting)] for the DM.
+    """Update counters in place; return [(block, entry, alerting, message)]: the plain block and the ingest message.
 
     A recorded key under an `owned` prefix that the run no longer reports has
     passed, except an alerting unit: a reload, re-exec or reset-failed clears
@@ -644,7 +716,10 @@ def advance(state, results, owned, now, cfg, recovered=unit_recovered):
                     f"**{cfg['host']}** · The WSL CI receipt-blocked start or restore "
                     "was cancelled, not verified; a stop may still be in progress."
                 )
-                changes.append((message, entry, False))
+                changes.append((message, entry, False, standalone_message(
+                    cfg["host"], "WSL CI receipt-blocked start or restore cancelled",
+                    "The WSL CI receipt-blocked start or restore was cancelled, not verified; a stop may still be in progress.",
+                    "info", now, "wsl-receipt-cancelled")))
             entry["fails"] = 0
             continue
         if detail is None:
@@ -653,7 +728,8 @@ def advance(state, results, owned, now, cfg, recovered=unit_recovered):
                 entry["alerting"] = False
             elif entry["alerting"]:
                 shown = entry.get("detail", "")
-                changes.append((block(cfg["host"], key, shown, now - entry["since"], recovered=True), entry, False))
+                body = block(cfg["host"], key, shown, now - entry["since"], recovered=True)
+                changes.append((body, entry, False, ingest_message(cfg["host"], key, shown, entry["since"], now, "resolved", text=body)))
             entry["fails"] = 0
             continue
         if entry["fails"] == 0:
@@ -671,42 +747,73 @@ def advance(state, results, owned, now, cfg, recovered=unit_recovered):
         # The autoscaler has already waited five minutes before it reports a PC wait.
         threshold = 1 if key == WSL_PENDING_KEY else cfg["failuresBeforeAlert"]
         if entry["fails"] >= threshold and not entry["alerting"]:
-            changes.append((block(cfg["host"], key, detail, elapsed), entry, True))
+            body = block(cfg["host"], key, detail, elapsed)
+            changes.append((body, entry, True, ingest_message(cfg["host"], key, detail, entry["since"], now, "opened", text=body)))
         elif not entry["alerting"] or key in (WSL_RECEIPT_KEY, WSL_PENDING_KEY):
             continue
         elif detail != entry["shown"] and entry["repeats"] >= cfg["failuresBeforeAlert"]:
-            changes.append((block(cfg["host"], key, detail, elapsed, reminder=True, previous=entry["shown"]), entry, True))
+            body = block(cfg["host"], key, detail, elapsed, reminder=True, previous=entry["shown"])
+            changes.append((body, entry, True, ingest_message(cfg["host"], key, detail, entry["since"], now, "ongoing", entry["shown"], text=body)))
         elif now - entry["notified"] >= cfg["reminderSeconds"]:
-            changes.append((block(cfg["host"], key, detail, elapsed, reminder=True), entry, True))
+            body = block(cfg["host"], key, detail, elapsed, reminder=True)
+            changes.append((body, entry, True, ingest_message(cfg["host"], key, detail, entry["since"], now, "ongoing", text=body)))
     return changes
 
 
 # ---- delivery ---------------------------------------------------------------
 
 
-class Discord:
-    def __init__(self, credentials):
-        self.token = credentials["bot_token"]
-        self.user = credentials["user_id"]
+class Ingest:
+    """Posts messages to the admin's notify ingest (`socle.ingest/v1`, payload schema 2), signed with this machine's key."""
 
-    def call(self, path, body):
+    def __init__(self, endpoint, key_id, key_pem):
+        from cryptography.hazmat.primitives.serialization import load_pem_private_key
+
+        if not re.fullmatch(r"[a-z0-9-]{1,32}", key_id) or not endpoint.startswith("https://"):
+            raise ValueError("unexpected endpoint or key id")
+        self.endpoint, self.key_id = endpoint, key_id
+        self.key = load_pem_private_key(key_pem, None)
+        self.stamp = 0
+
+    def post(self, schema, messages):
+        body = json.dumps({"schema": schema, "messages": messages}, separators=(",", ":")).encode()
+        # Strictly increasing: the admin refuses a repeated timestamp as a replay.
+        self.stamp = max(int(time.time()), self.stamp + 1)
+        signature = self.key.sign(f"socle.ingest/v1\n{self.endpoint}\n{self.key_id}\n{self.stamp}\n".encode() + body)
         request = urllib.request.Request(
-            API + path,
-            data=json.dumps(body).encode(),
+            self.endpoint,
+            data=body,
+            method="POST",
             headers={
-                "Authorization": f"Bot {self.token}",
-                "Content-Type": "application/json",
+                "content-type": "application/json",
+                "content-length": str(len(body)),
+                "x-socle-key": self.key_id,
+                "x-socle-timestamp": str(self.stamp),
+                "x-socle-signature": base64.b64encode(signature).decode(),
                 "User-Agent": USER_AGENT,
             },
-            method="POST",
         )
-        with urllib.request.urlopen(request, timeout=20) as response:
-            return json.load(response)
+        with urllib.request.urlopen(request, timeout=20):
+            pass
 
-    def send(self, text):
-        """Open the DM channel (Discord returns the existing one) and post."""
-        channel = self.call("/users/@me/channels", {"recipient_id": self.user})["id"]
-        self.call(f"/channels/{channel}/messages", {"content": text, "allowed_mentions": {"parse": []}})
+    def send(self, text, messages):
+        """Schema 2; an admin that answers 422 has not taken it yet: the same changes once as schema 1 (plain form)."""
+        try:
+            self.post(2, messages)
+        except urllib.error.HTTPError as error:
+            if error.code != 422:
+                raise
+            error.close()
+            self.post(1, [schema1(message) for message in messages])
+
+
+def schema1(message):
+    """The plain form of a message: title, lines and the alert's first link, no alert body."""
+    plain_message = {k: v for k, v in message.items() if k != "alert"}
+    links = message.get("alert", {}).get("links", [])
+    if links:
+        plain_message["link"] = {"label": links[0]["label"], "url": links[0]["url"]}
+    return plain_message
 
 
 def fit(changes):
@@ -715,14 +822,16 @@ def fit(changes):
     Those left out stay pending for a later scan; the message says how many.
     """
     taken, text = [], ""
-    for index, (body, entry, alerting) in enumerate(changes):
+    for index, (body, entry, alerting, message) in enumerate(changes):
+        if len(taken) >= MAX_BATCH:
+            break
         left = len(changes) - index - 1
         candidate = body if not text else text + "\n\n" + body
         reserve = len(f"\n\n\u2026and {left} more") if left else 0
         if len(candidate) + reserve > MESSAGE_LIMIT and taken:
             break
         text = candidate
-        taken.append((body, entry, alerting))
+        taken.append((body, entry, alerting, message))
     if len(text) > MESSAGE_LIMIT:
         text = text[: MESSAGE_LIMIT - 1] + "\u2026"
     more = len(changes) - len(taken)
@@ -733,7 +842,7 @@ def fit(changes):
 
 
 def run(cfg, state, sender, collector=collect, now=None, recovered=unit_recovered):
-    """Advance `state` by one scan. `sender(text)` raises when undelivered."""
+    """Advance `state` by one scan. `sender(text, messages)` raises when undelivered."""
     now = time.time() if now is None else now
     results, owned = collector(cfg)
     week = results.pop(WSL_PENDING_WEEK, None)
@@ -748,7 +857,11 @@ def run(cfg, state, sender, collector=collect, now=None, recovered=unit_recovere
             "so they come in this Monday line instead of one message each. Causes: "
             f"`journalctl --user -u {cfg['wslPending']['unit']} --grep '{cfg['wslPending']['line']}'`"
         )
-        changes.append((line, {"weekly": stamp}, None))
+        changes.append((line, {"weekly": stamp}, None, standalone_message(
+            cfg["host"], "WSL CI wake: more than two outages a day",
+            f"{week} outages in the last 7 days, so they come in this Monday line instead of one message each. "
+            f"Causes: journalctl --user -u {cfg['wslPending']['unit']} --grep '{cfg['wslPending']['line']}'",
+            "warning", now, "wsl-pending-week")))
     status = 0
     if changes:
         sent = [t for t in state.get("sent", []) if now - t < 3600]
@@ -758,22 +871,18 @@ def run(cfg, state, sender, collector=collect, now=None, recovered=unit_recovere
         else:
             taken, text = fit(changes)
             try:
-                sender(text)
+                sender(text, [message for _, _, _, message in taken][:MAX_BATCH])
             except (OSError, ValueError, KeyError, http.client.HTTPException) as error:
                 # HTTPError is an OSError; the body can echo request data, so
                 # only the class and status are logged.
                 code = getattr(error, "code", "")
                 print(f"send failed: {type(error).__name__} {code}", file=sys.stderr)
-                if code == 403:
-                    print(
-                        "Discord refused the DM (50007): the user has not installed the app or "
-                        "messaged it, shares no server with it, or blocks its DMs",
-                        file=sys.stderr,
-                    )
+                if code in (401, 403, 409):
+                    print("the admin refused the signature: this host's key is not registered, or its clock is off", file=sys.stderr)
                 status = 1
             else:
                 sent.append(now)
-                for _, entry, alerting in taken:
+                for _, entry, alerting, _ in taken:
                     if alerting is None:
                         state["wslWeekly"] = entry["weekly"]
                         continue
@@ -807,11 +916,11 @@ def save_state(path, state):
 def main(argv):
     with open(argv[1]) as handle:
         cfg = json.load(handle)
-    with open(os.path.join(os.environ["CREDENTIALS_DIRECTORY"], "discord.json")) as handle:
-        discord = Discord(json.load(handle))
+    with open(os.path.join(os.environ["CREDENTIALS_DIRECTORY"], "private-key"), "rb") as handle:
+        ingest = Ingest(cfg["endpoint"], cfg["keyId"], handle.read())
     path = os.path.join(os.environ["STATE_DIRECTORY"], "state.json")
     state = load_state(path)
-    status = run(cfg, state, discord.send)
+    status = run(cfg, state, ingest.send)
     save_state(path, state)
     return status
 

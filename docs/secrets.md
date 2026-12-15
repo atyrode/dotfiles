@@ -256,8 +256,8 @@ placed for root only.
 
 The CI hosts (`ci-01`, `ci-02`, `ci-03`) do not receive the operator's Git identity,
 archive or broker secrets, or an overlay key. Each has its own osquery
-enrollment secret and shares the [operator alerts](#operator-alerts)
-credential with `dev-01`. Each CI host has its own
+enrollment secret and has its own [operator alerts](#operator-alerts)
+signing key. Each CI host has its own
 `myparcelle-ci-github-token`, used to mint single-use runner registrations: a
 fine-grained token with access only to `tyrode-dev/myParcelle` and repository
 Administration: write, prompted per machine and placed root-only at
@@ -291,55 +291,46 @@ inventory. The Tern browser token is application state, not a Clan secret.
 
 ## Operator alerts
 
-[`operator-alerts`](../modules/nixos/operator-alerts.nix) is shared by `dev-01`
-and the CI hosts alone (clan derives the audience from the machines that declare it;
-`clan vars fix <host>` re-encrypts it for a newly added CI host)
-and prompted: the Discord bot token and the operator's Discord user ID, both at
-a hidden prompt, checked by shape without being echoed and stored as one JSON
-file, `/run/secrets/vars/operator-alerts/discord.json`, root-only. What the
-alerts check is in [hosts](hosts.md#operator-alerts).
+[`operator-alerts`](../modules/nixos/operator-alerts.nix) signs with a key of its own on each
+machine that runs it (`dev-01` and the CI hosts): the Clan var `operator-alerts`, generated, not
+prompted and not shared. The private half is
+`/run/secrets/vars/operator-alerts/private-key` (root-only, handed to the unit as a systemd
+credential); the public half is committed under
+`vars/per-machine/<host>/operator-alerts/public-key` and registered in the admin's
+`NOTIFY_INGEST_PUBLIC_KEYS` as `<host>-alerts:<host>:1:<public key>`. The key can send
+notifications as that host and nothing else; it cannot read the operator's messages, which the
+Discord bot token it replaces could. A key that leaks from a CI host is revoked by removing that
+host's entry from the admin; nothing else rotates. What the alerts check is in
+[hosts](hosts.md#operator-alerts).
 
-One-time setup, in order:
+One-time setup, in order (the admin side is the operator's, against the live admin):
 
-1. [Discord Developer Portal](https://discord.com/developers/applications) >
-   New Application (any name). Under **Bot**, **Reset Token** and keep the page
-   open. No privileged intents are needed.
-2. Install the bot to your own account only:
-   1. **Bot** > Public Bot **off**.
-   2. **Installation** > Installation Contexts: **User Install** only; Install
-      Link: **None**.
-   3. Open
-      `https://discord.com/oauth2/authorize?client_id=<Application ID>&integration_type=1&scope=applications.commands`
-      (the Application ID is on **General Information**) and choose **Add to
-      My Apps**. A private app can still be installed by its owner.
-
-   If the test DM below returns 403 (error 50007), the user install did not
-   suffice: enable **Guild Install** under Installation Contexts, open the same
-   URL with `integration_type=0&scope=bot` and add the bot (no permissions) to
-   a server where you have Manage Server, then allow direct messages from that
-   server's members (the server's **Privacy Settings**).
-3. In Discord, **Settings > Advanced > Developer Mode** on, then right-click
-   your own name > **Copy User ID**.
-4. In your own terminal, in a checkout, on an operator device (wrap with
+1. In your own terminal, in a checkout, on an operator device (wrap with
    `nix shell nixpkgs#age-plugin-se -c` on Linux, as for other clan writes):
 
    ```sh
-   clan vars generate dev-01 ci-01 --generator operator-alerts
+   clan vars generate dev-01 --generator operator-alerts
+   clan vars generate ci-01 --generator operator-alerts   # and every CI host
    ```
 
-   Paste the token and then the user ID at the hidden prompts. Publish the
-   encrypted output, merge, then `atyrode apply dev-01` and
+   Publish the encrypted output and the public keys, merge, then `atyrode apply dev-01` and
    `atyrode fleet apply ci-01 --repo PATH` from the reviewed checkout.
+2. Register each public key on the admin, keeping the existing entries (the value is a
+   comma-separated list; the admin is `tyrode-dev/website` `admin/RUNBOOK.md` §17):
+   `<host>-alerts:<host>:1:<public key>`. The admin must read payload schema 2 (tyrode-dev/socle
+   notify §8.1); an older admin answers 422 and the unit then sends the plain schema 1 form.
+3. Remove the retired shared var `operator-alerts/discord.json` (the bot token) once every host
+   sends through the ingest, and reset the bot token in the Discord Developer Portal.
 
 Verify after apply, on `dev-01` and then on `ci-01`. Each manual start is one
-scan, and the token is never handled (the unit reads its own credential):
+scan, and the key is never handled (the unit reads its own credential):
 
 ```sh
 sudo systemd-run --unit=alert-probe /bin/sh -c 'exit 1'  # a failed system unit
 sudo systemctl start operator-alerts.service       # scan 1: counted, silent
-sudo systemctl start operator-alerts.service       # scan 2: DM "🔴 dev-01 · alert-probe.service failed"
+sudo systemctl start operator-alerts.service       # scan 2: an alert card "alert-probe.service failed" on dev-01
 sudo systemctl reset-failed alert-probe.service
-sudo systemctl start operator-alerts.service       # DM "🟢 dev-01 · alert-probe.service recovered"
+sudo systemctl start operator-alerts.service       # the card turns green: "alert-probe.service recovered"
 journalctl -u operator-alerts -n 20 --no-pager     # on failure only "send failed: <class> <status>"
 ```
 

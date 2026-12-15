@@ -33,6 +33,7 @@ CFG = {
 class Harness:
     def __init__(self, cfg=CFG):
         self.cfg, self.state, self.sent, self.results, self.owned = cfg, {}, [], {}, []
+        self.messages = []
         self.fail_send = None
         self.now = 1_000_000.0
         self.ran, self.asked, self.accounts = True, [], {"alex"}
@@ -41,10 +42,11 @@ class Harness:
         self.asked.append((key, since, deadline))
         return self.ran
 
-    def sender(self, text):
+    def sender(self, text, messages=()):
         if self.fail_send:
             raise self.fail_send
         self.sent.append(text)
+        self.messages.extend(messages)
 
     def tick(self, results, owned=(), minutes=5):
         self.now += minutes * 60
@@ -551,27 +553,104 @@ h.tick(many, ["unit:system:"])
 expect(len(h.sent) == 2, "the pending rest goes out on the next scan")
 expect(sum(e["alerting"] for e in h.state["checks"].values()) > open_alerts, "pending alerts commit later")
 
-# Discord client: create (or fetch) the DM channel, then post to it.
-calls = []
+# The ingest client: signed schema 2, and the plain schema 1 form on a 422.
+import base64
+import re
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+key = Ed25519PrivateKey.generate()
+pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+ingest = oa.Ingest("https://admin.example.invalid/api/notify/ingest", "t-01-alerts", pem)
+posts = []
 
 
-class Fake(oa.Discord):
-    def call(self, path, body):
-        calls.append((path, body))
-        return {"id": "dm"} if path == "/users/@me/channels" else {}
+class Answer:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
 
 
-Fake({"bot_token": "t", "user_id": "42"}).send("m")
-expect(calls == [("/users/@me/channels", {"recipient_id": "42"}), ("/channels/dm/messages", {"content": "m", "allowed_mentions": {"parse": []}})], "DM created then posted, mentions off")
+def fake_urlopen(statuses):
+    def urlopen(request, timeout=0):
+        posts.append(request)
+        status = statuses.pop(0) if statuses else 200
+        if status != 200:
+            raise urllib.error.HTTPError(request.full_url, status, "refused", {}, io.BytesIO(b""))
+        return Answer()
 
-# A refused DM is logged clearly, not retried, and stays pending.
+    return urlopen
+
+
+card = {
+    "kind": "notify.host-check", "dedupeKey": "k", "class": "immediate", "severity": "critical", "title": "t", "lines": ["l"],
+    "alert": {"summary": "s", "source": {"system": "dotfiles", "host": "t-01"}, "links": [{"label": "Run", "url": "https://x.invalid/r", "kind": "run"}]},
+}
+with patch.object(oa.urllib.request, "urlopen", fake_urlopen([])):
+    ingest.send("text", [card])
+request = posts[0]
+sent = json.loads(request.data)
+expect(sent["schema"] == 2 and sent["messages"] == [card], "an alert goes out as schema 2")
+signed = f"socle.ingest/v1\n{ingest.endpoint}\nt-01-alerts\n{request.headers['X-socle-timestamp']}\n".encode() + request.data
+key.public_key().verify(base64.b64decode(request.headers["X-socle-signature"]), signed)
+expect(request.headers["X-socle-key"] == "t-01-alerts" and "Authorization" not in request.headers, "signed headers, no bearer")
+posts.clear()
+with patch.object(oa.urllib.request, "urlopen", fake_urlopen([422])):
+    ingest.send("text", [card])
+expect([json.loads(r.data)["schema"] for r in posts] == [2, 1], "a 422 is retried once as schema 1")
+expect("alert" not in json.loads(posts[1].data)["messages"][0] and json.loads(posts[1].data)["messages"][0]["link"]["url"] == "https://x.invalid/r", "schema 1 keeps the plain form and the first link")
+expect(int(posts[1].headers["X-socle-timestamp"]) > int(posts[0].headers["X-socle-timestamp"]), "timestamps strictly increase")
+posts.clear()
+with patch.object(oa.urllib.request, "urlopen", fake_urlopen([500])):
+    try:
+        ingest.send("text", [card])
+        expect(False, "a 500 must raise")
+    except urllib.error.HTTPError as error:
+        expect(error.code == 500 and len(posts) == 1, "any other failure raises, without a retry")
+try:
+    oa.Ingest("http://admin.example.invalid/x", "t-01-alerts", pem)
+    expect(False, "an insecure endpoint must be refused")
+except ValueError:
+    pass
+
+# One card per failing check: the opening, the reminder and the recovery share an episode, as structured messages.
 h = Harness()
-h.fail_send = urllib.error.HTTPError("u", 403, "forbidden", {}, None)
+h.tick({"unit:system:ovnfs.service": "failed"})
+h.tick({"unit:system:ovnfs.service": "failed"})
+opened = h.messages[-1]
+expect(opened["severity"] == "critical" and opened["kind"] == "notify.host-check", f"opened message: {opened}")
+expect(opened["alert"]["episode"]["phase"] == "opened" and re.fullmatch(r"[a-z0-9][a-z0-9:._-]{0,79}", opened["alert"]["episode"]["id"]), "an opened episode with a valid id")
+expect(opened["alert"]["next"] == {"text": "Read why it failed.", "command": "journalctl -u 'ovnfs.service' -n 50", "where": "on t-01"}, f"next step: {opened['alert']['next']}")
+expect(opened["alert"]["source"] == {"system": "dotfiles", "component": "System unit", "host": "t-01"}, f"source: {opened['alert']['source']}")
+h.tick({"unit:system:ovnfs.service": "failed"}, minutes=24 * 60)
+reminder = h.messages[-1]
+expect(reminder["alert"]["episode"]["phase"] == "ongoing" and reminder["alert"]["episode"]["since"] == opened["alert"]["episode"]["since"], "a reminder keeps the episode and its start")
+h.tick({"unit:system:ovnfs.service": None}, minutes=10)
+closed = h.messages[-1]
+expect(closed["severity"] == "info" and closed["alert"]["episode"]["phase"] == "resolved", "a recovery resolves it")
+expect(closed["alert"]["episode"]["id"] == opened["alert"]["episode"]["id"] and closed["alert"]["episode"]["since"] == opened["alert"]["episode"]["since"], "the same episode id and start")
+expect(len({m["dedupeKey"] for m in h.messages}) == len(h.messages) and all(len(m["dedupeKey"]) <= 120 for m in h.messages), "distinct keys within the ingest's 120")
+for m in h.messages:
+    expect(len(m["title"]) <= 80 and all(len(line) <= 200 for line in m["lines"]) and len(m["lines"]) <= 3, "the plain form fits the ingest's bounds")
+    expect(not re.search(r"[`<>]", json.dumps(m)), "no markup or angle brackets reach the ingest")
+
+# Quiet checks arrive as warnings, so only critical ones ring; a failing key with odd characters still gets a valid episode id.
+h = Harness()
+h.tick({"fleet-host:ci-02": "not enrolled", "http:PortalHub collector": "HTTP 503: collector silent"})
+h.tick({"fleet-host:ci-02": "not enrolled", "http:PortalHub collector": "HTTP 503: collector silent"})
+by_id = {m["alert"]["episode"]["id"]: m for m in h.messages}
+expect(by_id["ops:t-01:fleet-host:ci-02"]["severity"] == "warning" and by_id["ops:t-01:http:portalhub-collector"]["severity"] == "critical", f"severities {sorted(by_id)}")
+
+# A refused signature is logged clearly, not retried, and stays pending.
+h = Harness()
+h.fail_send = urllib.error.HTTPError("u", 401, "unauthorized", {}, None)
 err = io.StringIO()
 with contextlib.redirect_stderr(err):
     h.tick({"a": "x"})
     h.tick({"a": "x"})
-expect("send failed: HTTPError 403" in err.getvalue() and "refused the DM" in err.getvalue(), "403 is visible")
+expect("send failed: HTTPError 401" in err.getvalue() and "key is not registered" in err.getvalue(), "401 is visible")
 h.fail_send = http.client.IncompleteRead(b"")
 with contextlib.redirect_stderr(io.StringIO()):
     expect(h.tick({"a": "x"}) == 1, "HTTPException counts as a send failure")

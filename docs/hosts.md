@@ -398,7 +398,7 @@ listens on SSH alone (no Caddy, no web ports;
 carries `base`, `security` and `containers`. Each has its own machine key,
 runner registration token, and osquery enrollment credential (registered in
 Fleet with `atyrode fleet register-secrets`, which reads the list of CI hosts),
-and shares the [operator alerts](#operator-alerts) credential with `dev-01`.
+and has its own [operator alerts](#operator-alerts) signing key.
 None receives the operator's agent broker, archive, custody, Git
 identity or fleet overlay secrets. Each is reached at its public name over SSH.
 Every CI host imports [`modules/nixos/myparcelle-ci-host.nix`](../modules/nixos/myparcelle-ci-host.nix),
@@ -609,8 +609,11 @@ then 5 minutes after each run). There is no daemon: the oneshot
 `operator-alerts.service`
 ([`modules/nixos/operator-alerts.nix`](../modules/nixos/operator-alerts.nix),
 logic in [`operator-alerts.py`](../modules/nixos/operator-alerts.py)) scans
-the machine and sends the operator one Discord direct message from the
-operator's own bot when something changed. A check alerts after **two
+the machine and sends the operator its changes through the admin's notification
+ingest (`https://admin.tyrode.dev/api/notify/ingest`, payload schema 2, signed with
+the machine's own key) when something changed. The admin draws one Discord card per
+failing check: the card is edited in place by a reminder and closed (green) when
+the check recovers, and a critical one rings; everything else arrives quietly. A check alerts after **two
 consecutive failures** (about ten minutes), is repeated once a day while it
 stays failed, and sends `recovered` when it passes. A failed unit that only
 drops out of `systemctl --failed` (a reload, re-exec or `reset-failed` during
@@ -630,12 +633,17 @@ it was, unless the name service says its account does not exist (a failed lookup
 is not that). A failing check whose
 failure detail changes (for example a new `reason`) is sent again once the new
 detail holds for two consecutive runs, with a `Previously:` line naming the
-last one sent; this restarts the daily reminder. One scan sends one message,
-at most six messages per rolling hour; a change that could not be delivered
-(Discord down, rate limit) stays pending and goes out on a later run.
+last one sent; this restarts the daily reminder. One scan sends one request of at most twenty changes,
+at most six requests per rolling hour; a change that could not be delivered
+(the admin down, a refused signature) stays pending and goes out on a later run.
+Each change also keeps its plain text form (below), which is what the scan logs
+and what a schema 1 admin shows.
 
-Each change is one Discord block, separated by a blank line when several land
-in one message:
+Each change is one alert card (its text form, shown here, is a title and up to three
+lines). Failed units and unreachable peers or endpoints are `critical`; the WSL CI
+checks and Fleet enrolment are `warning`. A card carries the host, the check, how long
+it has been failing, the detail and, for units, the command to run on that host
+(`journalctl …`, read-only):
 
 ```text
 🔴 **dev-01** · `alert-probe.service` failed
@@ -711,18 +719,15 @@ failure count, the current failure (for example `HTTP 503: collector silent`),
 whether an alert is open and when it was last sent. Read it with
 `sudo cat`, and the last run with `journalctl -u operator-alerts`. A send that
 fails leaves the unit failed for that run and logs only the error class and
-HTTP status, never the token or the message body.
+HTTP status, never the key or the message body. A refused signature says so
+(the host's key is not registered on the admin, or its clock is off).
 
-The bot token and the operator's Discord user ID are one prompted, shared clan
-var, `operator-alerts/discord.json`, placed root-only (mode 0400) on those
-machines and handed to the unit as a systemd credential. The CI hosts run
-pull-request code and are otherwise secret-poor; this token is a deliberate
-exception. The token lets its holder act as the bot: read the bot's DM
-history with the operator, send the operator fake alerts, edit the bot's profile
-and see the servers and channels it is in. It grants nothing on the operator's
-own account or the fleet. Revoke it by
-resetting the token in the Discord Developer Portal. One-time operator steps
-and rotation are in [secrets](secrets.md#operator-alerts).
+Each machine signs with its own generated clan var, `operator-alerts/private-key`,
+placed root-only (mode 0400) and handed to the unit as a systemd credential. The CI hosts
+run pull-request code and are otherwise secret-poor; this key can send notifications
+as that host and nothing else, and is revoked by removing its entry from the admin.
+It replaces the shared Discord bot token, which could also read the operator's messages.
+One-time operator steps are in [secrets](secrets.md#operator-alerts).
 
 ## WSL CI: apply and attest
 

@@ -10,7 +10,7 @@
  * Usage: bun serve.ts [--port 8787] [--host 127.0.0.1] [--interval 300] [--out DIR]
  */
 import { pendingAsks, TERN } from "./collect.ts";
-import { applyMutes, page, readMutes, refresh, saveState, writeMutes } from "./refresh.ts";
+import { applyHeld, page, readHeld, refresh, saveState, writeHeld } from "./refresh.ts";
 import type { State } from "./refresh.ts";
 
 const arg = (name: string, fallback: string) => {
@@ -30,7 +30,7 @@ async function refreshOnce(): Promise<State> {
   if (inflight) return inflight;
   if (current && Date.now() - lastRun < MIN_GAP_MS) return current;
   inflight = refresh().then((s) => {
-    current = applyMutes(s);
+    current = applyHeld(s);
     saveState(current);
     lastRun = Date.now();
     console.log(`${s.generatedAt} refreshed: ${s.items.length} items`);
@@ -52,16 +52,18 @@ Bun.serve({
       try { return json(await refreshOnce()); } catch (e) { return new Response(String(e), { status: 502 }); }
     }
     if (!current) return new Response("starting", { status: 503 });
-    if (req.method === "POST" && (url.pathname === "/mute" || url.pathname === "/unmute")) {
+    if (req.method === "POST" && (url.pathname === "/hold" || url.pathname === "/unhold")) {
+      if (req.headers.get("origin") !== url.origin || req.headers.get("sec-fetch-site") !== "same-origin")
+        return new Response("same-origin page required", { status: 403 });
       const key = await req.text();
-      const mutes = readMutes();
+      const held = readHeld();
       const ask = current.liveAsks.find((a) => a.sessionFile === key);
-      if (url.pathname === "/mute" && !ask || url.pathname === "/unmute" && !mutes.some((m) => m.sessionFile === key))
+      if (url.pathname === "/hold" && !ask || url.pathname === "/unhold" && !held.some((h) => h.sessionFile === key))
         return new Response("unknown session", { status: 400 });
-      const next = mutes.filter((m) => m.sessionFile !== key);
-      if (url.pathname === "/mute" && ask) next.push({ sessionFile: key, label: `${ask.session} › ${ask.tab}`, mutedAt: new Date().toISOString() });
-      writeMutes(next);
-      current = applyMutes(current);
+      const next = held.filter((h) => h.sessionFile !== key);
+      if (url.pathname === "/hold" && ask) next.push({ sessionFile: key, label: `${ask.session} › ${ask.tab}`, heldAt: new Date().toISOString() });
+      writeHeld(next);
+      current = applyHeld(current);
       saveState(current);
       return json(current);
     }
@@ -74,7 +76,7 @@ Bun.serve({
     }
     if (url.pathname === "/state.json") {
       const liveAsks = await pendingAsks(current.lanes);
-      current = applyMutes({ ...current, liveAsks }, Date.now());
+      current = applyHeld({ ...current, liveAsks }, Date.now());
       saveState(current);
       return json(current);
     }

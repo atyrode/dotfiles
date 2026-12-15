@@ -81,14 +81,14 @@ export interface Release {
 export interface Promise_ { lane: string; text: string; done: boolean; items: number[] }
 export interface Stale { item: string; reason: string; lane: string | null; ageHours: number | null; source: "parsed" | "inferred" }
 export interface LiveAsk { id: string; paneId: number; sessionFile: string; lane: string | null; session: string; tab: string; title: string; since: string; question: string; tickets: number[] }
-export interface Mute { sessionFile: string; label: string; mutedAt: string }
+export interface HeldSession { sessionFile: string; label: string; heldAt: string }
 
 
 export interface Snapshot {
   generatedAt: string; repo: string;
   thresholds: { stalePrHours: number; staleIssueHours: number; staleManifestHours: number };
   lanes: Lane[]; items: Item[]; dependencies: Dependency[]; holds: Hold[];
-  operatorDecisions: Decision[]; liveAsks: LiveAsk[]; muted: Mute[]; promises: Promise_[]; stale: Stale[]; release: Release;
+  operatorDecisions: Decision[]; liveAsks: LiveAsk[]; held: HeldSession[]; promises: Promise_[]; stale: Stale[]; release: Release;
   notes: { sources: string; parsing: string; states: string };
 }
 
@@ -682,7 +682,7 @@ export async function collect(): Promise<Snapshot> {
     repo: REPO,
     thresholds: { stalePrHours: STALE_PR_HOURS, staleIssueHours: STALE_ISSUE_HOURS, staleManifestHours: STALE_MANIFEST_HOURS },
     lanes, items, dependencies: deps, holds,
-    operatorDecisions: decisions, liveAsks, muted: [],
+    operatorDecisions: decisions, liveAsks, held: [],
     promises, stale,
     release: parseRelease(manifests, allHolds, exempt, freezeActive, releases[0] ?? null),
     notes: {

@@ -4,28 +4,36 @@
  *
  * Usage: bun refresh.ts [--out DIR]   (default DIR: $ORCH_DIR/proto)
  */
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DEFAULT_OUT, ORCH, collect } from "./collect.ts";
 import { derive } from "./derive.ts";
-import type { Mute, Snapshot } from "./collect.ts";
+import type { HeldSession, Snapshot } from "./collect.ts";
 import type { Board } from "./derive.ts";
 
 export type State = Snapshot & { board: Board };
 
 const outArg = process.argv.indexOf("--out");
 export const OUT_DIR = outArg > 0 ? process.argv[outArg + 1] : DEFAULT_OUT;
-const MUTES = join(ORCH, "muted.json");
-export function readMutes(): Mute[] {
-  return existsSync(MUTES) ? JSON.parse(readFileSync(MUTES, "utf8")) as Mute[] : [];
+const HELD = join(ORCH, "held.json");
+const LEGACY = join(ORCH, "muted.json");
+export function readHeld(): HeldSession[] {
+  if (existsSync(LEGACY)) {
+    const old = JSON.parse(readFileSync(LEGACY, "utf8")) as { sessionFile: string; label: string; mutedAt: string }[];
+    const existing: HeldSession[] = existsSync(HELD) ? JSON.parse(readFileSync(HELD, "utf8")) : [];
+    const keys = new Set(existing.map((h) => h.sessionFile));
+    writeHeld([...existing, ...old.filter((h) => !keys.has(h.sessionFile)).map((h) => ({ sessionFile: h.sessionFile, label: h.label, heldAt: h.mutedAt }))]);
+    unlinkSync(LEGACY);
+  }
+  return existsSync(HELD) ? JSON.parse(readFileSync(HELD, "utf8")) as HeldSession[] : [];
 }
-export function writeMutes(mutes: Mute[]): void {
+export function writeHeld(held: HeldSession[]): void {
   mkdirSync(ORCH, { recursive: true });
-  writeFileSync(MUTES, JSON.stringify(mutes, null, 2) + "\n", { mode: 0o600 });
-  chmodSync(MUTES, 0o600);
+  writeFileSync(HELD, JSON.stringify(held, null, 2) + "\n", { mode: 0o600 });
+  chmodSync(HELD, 0o600);
 }
-export function applyMutes(snapshot: Snapshot, now?: number): State {
-  const updated = { ...snapshot, muted: readMutes() };
+export function applyHeld(snapshot: Snapshot, now?: number): State {
+  const updated = { ...snapshot, held: readHeld() };
   return { ...updated, board: derive(updated, now) };
 }
 export function saveState(state: State): void {
@@ -47,7 +55,7 @@ export function page(state: State): string {
 
 export async function refresh(): Promise<State> {
   const snapshot = await collect();
-  const state = applyMutes(snapshot);
+  const state = applyHeld(snapshot);
   saveState(state);
   return state;
 }

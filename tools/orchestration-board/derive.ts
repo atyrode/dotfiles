@@ -35,7 +35,7 @@ export interface LaneCard {
 /** `short` is the chip wording on a lane card; `on` is the lane waited on, when there is one. */
 export interface Cause { id: string; label: string; short: string; on: string | null; items: number[] }
 export interface Board {
-  counts: { needsYou: number; notAsked: number; stuck: number; shipped: number; muted: number };
+  counts: { needsYou: number; notAsked: number; stuck: number; shipped: number; held: number };
   release: {
     state: ReleaseState; stateSource: Source; light: Light;
     pin: string | null; pinNote: string | null; pinSource: Source; eta: string | null;
@@ -82,10 +82,6 @@ const KINDS: [RegExp, string, string][] = [
   [/^feat/i, "feat", "Features"], [/^fix/i, "fix", "Fixes"], [/^perf/i, "perf", "Speed"], [/^refactor/i, "refactor", "Cleanup"],
   [/^test/i, "test", "Tests"], [/^docs/i, "docs", "Docs"], [/^(ci|build|chore)/i, "ci", "CI and tooling"],
 ];
-/** A mute only hides asks already open at the instant the session was muted. */
-export function isMuted(since: string, mutedAt: string | undefined): boolean {
-  return mutedAt !== undefined && +new Date(since) <= +new Date(mutedAt);
-}
 
 
 export function derive(s: Snapshot, now = +new Date(s.generatedAt)): Board {
@@ -117,8 +113,8 @@ export function derive(s: Snapshot, now = +new Date(s.generatedAt)): Board {
 
   // ---- needs you
   const allLive = s.liveAsks ?? [];
-  const mutedAt = new Map((s.muted ?? []).map((m) => [m.sessionFile, m.mutedAt]));
-  const live = allLive.filter((a) => !isMuted(a.since, mutedAt.get(a.sessionFile)));
+  const heldFiles = new Set((s.held ?? []).map((h) => h.sessionFile));
+  const live = allLive.filter((a) => !heldFiles.has(a.sessionFile));
   const liveTickets = new Set(allLive.flatMap((a) => a.tickets));
   const reaskedTickets = new Set(s.operatorDecisions.filter((d) => d.status === "asked").flatMap((d) => d.tickets));
   const asks: Ask[] = live.map((a) => ({
@@ -245,7 +241,7 @@ export function derive(s: Snapshot, now = +new Date(s.generatedAt)): Board {
   for (const i of merged) { const [, id, label] = kindOf(i.title); (kinds.get(id) ?? kinds.set(id, { id, label, count: 0 }).get(id)!).count++; }
 
   return {
-    counts: { needsYou: asks.filter((a) => a.group === "yours").length, notAsked: asks.filter((a) => a.group === "agents").length, stuck: causeOf.size, shipped: merged.length, muted: allLive.length - live.length },
+    counts: { needsYou: asks.filter((a) => a.group === "yours").length, notAsked: asks.filter((a) => a.group === "agents").length, stuck: causeOf.size, shipped: merged.length, held: heldFiles.size },
     release, asks, lanes, stuck,
     shipped: { total: merged.length, kinds: [...kinds.values()].sort((a, b) => b.count - a.count), highlights: merged.filter((i) => /^feat/i.test(i.title)).map((i) => i.number) },
     edges: [...edgeTally.values()], labels,

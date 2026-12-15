@@ -48,7 +48,7 @@ function answerLink(a, cls) {
   const pane = a.answer.paneId;
   return pane ? `<button class="${cls}" data-focus="${pane}">Answer in Tern ${ic("arrow")}</button>` : "";
 }
-const muteButton = (a) => a.sessionFile ? `<button class="mute-control" data-mute="${esc(a.sessionFile)}">Mute</button>` : "";
+const holdButton = (a) => a.sessionFile ? `<button class="hold-control" data-hold="${esc(a.sessionFile)}">Put on hold</button>` : "";
 
 // ---------------------------------------------------------------- top bar
 function barHTML() {
@@ -116,7 +116,7 @@ const VIEWS = {
     return {
       title: esc(a.question),
       sub: `${esc(askLane(a))}${a.group === "yours" ? a.ageHours != null ? ` · waiting ${age(a.ageHours)}` : "" : ` · ${esc(STATUS[a.status](a))}`}`,
-      body: `<div class="actions">${answerLink(a, "btn primary")}${muteButton(a)}</div>`,
+      body: `<div class="actions">${answerLink(a, "btn primary")}${holdButton(a)}</div>`,
     };
   },
   asks() {
@@ -131,11 +131,14 @@ const VIEWS = {
         + section("Not due, or handled elsewhere", of("later").map(askRow).join(""), of("later").length),
     };
   },
-  muted() {
+  held() {
     return {
-      title: "Muted sessions",
-      sub: "New questions from these sessions will still appear.",
-      body: S.muted.map((m) => `<div class="row"><span class="dot"></span><span class="l">${esc(m.label)}</span><button class="btn" data-unmute="${esc(m.sessionFile)}">Unmute</button></div>`).join("") || `<p class="prose">No muted sessions.</p>`,
+      title: "Sessions on hold",
+      sub: "Held until you bring them back.",
+      body: S.held.map((h) => {
+        const n = S.liveAsks.filter((a) => a.sessionFile === h.sessionFile).length;
+        return `<div class="row"><span class="dot"></span><span class="l">${esc(h.label)}<span class="more">${n} open question${n === 1 ? "" : "s"}</span></span><button class="btn" data-unhold="${esc(h.sessionFile)}">Bring back</button></div>`;
+      }).join("") || `<p class="prose">No sessions on hold.</p>`,
     };
   },
   stuck(id) {
@@ -218,16 +221,16 @@ function setTheme(t) {
   if (t) document.documentElement.dataset.theme = t;
 }
 document.addEventListener("click", (e) => {
-  const t = e.target.closest("[data-open],[data-close],[data-focus],[data-mute],[data-unmute],#refresh,#theme,.scrim");
+  const t = e.target.closest("[data-open],[data-close],[data-focus],[data-hold],[data-unhold],#refresh,#theme,.scrim");
   if (!t) return;
   if (t.dataset.open) openDrawer(t.dataset.open);
   else if (t.dataset.focus) fetch("/focus", { method: "POST", body: t.dataset.focus });
-  else if (t.dataset.mute || t.dataset.unmute) {
-    const muting = !!t.dataset.mute;
-    fetch(muting ? "/mute" : "/unmute", { method: "POST", body: t.dataset.mute ?? t.dataset.unmute }).then(async (r) => {
+  else if (t.dataset.hold || t.dataset.unhold) {
+    const holding = !!t.dataset.hold;
+    fetch(holding ? "/hold" : "/unhold", { method: "POST", body: t.dataset.hold ?? t.dataset.unhold }).then(async (r) => {
       if (!r.ok) return;
       S = await r.json(); B = S.board;
-      if (muting && current?.startsWith("ask:")) closeDrawer();
+      if (holding && current?.startsWith("ask:")) closeDrawer();
       paint();
     });
   }
@@ -258,7 +261,7 @@ const pills = (l) => pill("review", l.pills.review, "", "In review") + pill("blo
 function askHTML(a) {
   return `<div class="ask"><span class="bar"></span><div class="c"><button class="q" data-open="ask:${esc(a.id)}"><span class="l" title="${esc(a.label)}">${esc(a.label)}</span>
     <span class="m">${esc(askLane(a))}${a.ageHours != null ? ` · ${age(a.ageHours)}` : ""}</span></button>
-    <span class="ask-actions">${answerLink(a, "go")}${muteButton(a)}</span></div></div>`;
+    <span class="ask-actions">${answerLink(a, "go")}${holdButton(a)}</span></div></div>`;
 }
 
 /**
@@ -316,8 +319,8 @@ function renderMain() {
   $("#app").innerHTML = `
   <div class="bar">${barHTML()}</div>
   <div class="tiles">
-    <button class="card tile ${B.counts.needsYou ? "you" : "quiet"}" data-open="asks"><span class="eyebrow">Needs you</span><span class="big">${laneAsks.length}</span>
-      ${otherAsks.length ? `<span class="sub">+${otherAsks.length} in other sessions</span>` : ""}</button>
+    <button class="card tile ${B.counts.needsYou ? "you" : "quiet"}" data-open="asks"><span class="eyebrow">Needs you</span><span class="big">${B.counts.needsYou}</span>
+      ${B.counts.held ? `<span class="sub">+${B.counts.held} on hold</span>` : ""}</button>
     <button class="card tile ${r.light}" data-open="release"><span class="eyebrow">Release</span><span class="big">${esc(cap(r.state))}</span>
       <span class="sub">${r.blocker ? `Blocked by ${esc(r.blocker.label.charAt(0).toLowerCase() + r.blocker.label.slice(1))}` : "No blocker known"}</span>
       <span class="viz">${[0, 1, 2, 3].map((i) => `<i style="flex:1" class="${i === at ? "" : i < at ? "dim" : "off"}"></i>`).join("")}</span>
@@ -337,7 +340,7 @@ function renderMain() {
     <section class="card needs">
       <div class="head"><h1>Needs you</h1><span class="count ${B.counts.needsYou ? "you" : "quiet"}">${B.counts.needsYou}</span></div>
       ${laneAsks.map(askHTML).join("")}${otherAsks.length ? `<div class="eyebrow">Other sessions</div>${otherAsks.map(askHTML).join("")}` : ""}${yours.length ? "" : `<p class="calm">Nothing is waiting on you.</p>`}
-      ${S.muted.length ? `<button class="muted-link" data-open="muted">${B.counts.muted} muted ›</button>` : ""}
+      ${S.held.length ? `<button class="held-link" data-open="held">${B.counts.held} on hold ›</button>` : ""}
       <button class="all" data-open="asks">${B.counts.notAsked} not asked yet ${ic("arrow")}</button>
     </section>
   </div>

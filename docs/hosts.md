@@ -773,8 +773,8 @@ before the rule that gives the pool's flows their conntrack mark, so they are
 also outside the pool's bandwidth ceilings: acceptable, as the tunnel's own
 datagrams are not the pool's, and the registrar's SSH is a small control-plane
 flow to one address and one port. The next
-attestation or start reconciles any remaining GitHub registrations under the
-bandwidth ceilings. The cutoff is the default while off; a start only lifts
+attestation or start reconciles any remaining GitHub registrations (over that
+same exempt SSH). The cutoff is the default while off; a start only lifts
 it if no stop intervened, and an attestation always restores it. Both stop
 and apply require local teardown to confirm zero main/control PIDs, no live
 processes in the engine's delegated cgroup, and no remaining Docker socket or

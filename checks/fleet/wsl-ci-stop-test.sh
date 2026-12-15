@@ -543,6 +543,10 @@ printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; 
   register_binfmt() {
     printf '%s\n' "$1" >>"$root/binfmt/registered"
     [[ ${binfmt_restorable:-1} == 1 ]] || return 1
+    # Like the kernel: a name it already has is refused (EEXIST). A writer outside the lock can win that race.
+    if [[ ${binfmt_outside_writer:-0} == 1 ]]; then echo enabled >"$interop_binfmt"; fi
+    [[ ! -e $interop_binfmt ]] || return 1
+    command sleep 0.2
     echo enabled >"$interop_binfmt"
   }
   # shellcheck disable=SC2034 # Read by the sourced turn_on: the console's `on`, as the script's own dispatch sets it.
@@ -975,6 +979,20 @@ PY
     die "missing interop was reported as: $(cat "$root/guard.err")"
   ! grep -q 'disk/network guard' "$root/guard.err" || die 'missing interop was blamed on the disk'
   echo enabled >"$interop_binfmt"
+  # Two callers find it missing at once (a restarting slot and the disk guard): one registers, the other finds it
+  # restored under the lock; both succeed, and the entry is registered exactly once.
+  rm -f "$interop_binfmt" "$root/binfmt/registered"
+  restore_interop 2>/dev/null &
+  first=$!
+  restore_interop 2>/dev/null &
+  second=$!
+  wait "$first" || die 'the first concurrent restore failed'
+  wait "$second" || die 'the second concurrent restore failed'
+  [[ $(wc -l <"$root/binfmt/registered") == 1 && $(head -n 1 "$interop_binfmt") == enabled ]] ||
+    die "concurrent restores registered $(wc -l <"$root/binfmt/registered") times"
+  # A writer outside the lock won: the kernel refuses ours with EEXIST, and that is success, not a failure.
+  rm -f "$interop_binfmt"
+  binfmt_outside_writer=1 restore_interop 2>/dev/null || die 'EEXIST from a restored entry was taken as a failure'
   printf '%s\n' 'PASS: a missing WSLInterop entry is restored, or stops the pool for that reason, never as a disk shortfall'
 
   prepare_job

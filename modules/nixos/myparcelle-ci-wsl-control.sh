@@ -775,9 +775,17 @@ restore_interop() {
   interop_ready && return 0
   printf 'ci-burst: %s\n' 'Windows interop unavailable (WSLInterop binfmt missing); re-registering it from this generation' >&2
   line=$(grep -m 1 '^:WSLInterop:' "$WSL_CI_BINFMT_CONF") || return 1
-  # A disabled entry is replaced, not left in the way of the registration.
-  if [[ -e $interop_binfmt ]]; then printf '%s' -1 >"$interop_binfmt" || return 1; fi
-  register_binfmt "$line" || return 1
+  # One restorer at a time: a restarting slot and the disk guard can both find it missing before either holds the
+  # control lock. Readiness is checked again under this short lock, so nobody removes or re-registers an entry
+  # another caller has just restored.
+  (
+    flock 8
+    interop_ready && exit 0
+    # A disabled entry is replaced, not left in the way of the registration.
+    if [[ -e $interop_binfmt ]]; then printf '%s' -1 >"$interop_binfmt" || exit 1; fi
+    # The kernel refuses a name it already has (EEXIST): a writer outside this lock may have won, which is success.
+    register_binfmt "$line" || interop_ready
+  ) 8>"$runtime/interop.lock" || return 1
   interop_ready
 }
 

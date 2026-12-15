@@ -4,10 +4,18 @@
 # before it exists in any history; the whole-tree lint in CI is the backstop
 # for a commit that skipped this hook. gitleaks is a store path rather than a
 # PATH lookup so the hook holds from any client, not only a shell that has the
-# profile on PATH.
+# profile on PATH. The private-term scan is a store path for the same reason.
 set -euo pipefail
 
 gitleaks=@gitleaks@
+private_term_guard=@private_term_guard@
+
+# Staged text naming anything on the operator's local deny-list is refused too;
+# the scan prints where it found a term, never the term (docs/secrets.md).
+"$private_term_guard" commit || {
+  printf >&2 'Commit refused by the private-term check (above).\n'
+  exit 1
+}
 
 status=0
 "$gitleaks" git --staged --redact --verbose --no-banner --log-level warn --exit-code 3 || status=$?

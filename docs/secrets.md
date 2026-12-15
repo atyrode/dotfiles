@@ -754,3 +754,36 @@ place that knows what clan's directories must look like: a file named
 `secret` under `sops/` or `vars/` that lacks a `sops` block or an `ENC[...]`
 value fails the build, and so does a `sops/**/key.json` holding anything but
 a public recipient and its type.
+
+### Private terms
+
+Some text is not a credential but must still never reach a public branch: a
+name, a place, anything the operator keeps private. A scanner cannot know what
+those are, and a list of them in a public repository would be the disclosure it
+exists to prevent, so the list lives on the machine and nowhere else.
+
+The same two hooks read it from `~/.config/atyrode/private-terms.txt` (under
+`$XDG_CONFIG_HOME` when that is set; `ATYRODE_PRIVATE_TERMS_FILE` overrides the
+path, which the hook test uses). One term per line; blank lines and lines
+starting with `#` are ignored; matching is case-insensitive and literal, not a
+regular expression. The file is **never committed** to any repository, and it
+must be mode `600`: a file that other accounts can read, or that cannot be
+read, makes the hook refuse rather than run unchecked. A machine with no such
+file is simply not set up for the check, and the hooks pass in silence.
+
+`pre-commit` scans the added lines of the staged diff and the staged file
+names. `pre-push` scans, for every ref pushed, the added lines, file names and
+commit messages of the commits that no remote ref already holds. A finding
+prints where it is and nothing more, so a log or a screenshot of the refusal
+carries no term:
+
+```text
+private term found in docs/notes.md:12
+private term found in commit message 3f9a2c1
+private term found in a file name (staged, entry 1)
+```
+
+The terms are read by `grep` through a file descriptor, never passed as
+arguments or in the environment, so they do not show in `ps`. The scan is
+[`modules/home/git/private-term-guard.sh`](../modules/home/git/private-term-guard.sh);
+like gitleaks it is a store path inside the hooks, and `--no-verify` skips it.

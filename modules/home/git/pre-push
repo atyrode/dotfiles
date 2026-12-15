@@ -3,12 +3,22 @@ set -euo pipefail
 
 remote_name=${1:-}
 remote_url=${2:-}
+private_term_guard=@private_term_guard@
 
 # The ref list arrives on stdin once; it is kept so the repository's own hook
 # can read it too. A global hooks path hides local hooks from git, so this
 # hook runs the local one itself, on every path out, when a project installs
 # one.
 refs="$(cat)"
+
+# Commits that name anything on the operator's local deny-list never leave the
+# machine, whatever the remote: the scan prints where it found a term, never
+# the term (docs/secrets.md).
+printf '%s\n' "$refs" | "$private_term_guard" push || {
+  printf >&2 'Push blocked by the private-term check (above).\n'
+  exit 1
+}
+
 chain_local_hook() {
   local local_hook
   local_hook="$(git rev-parse --git-dir)/hooks/pre-push"

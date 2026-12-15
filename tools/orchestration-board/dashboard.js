@@ -27,7 +27,7 @@ const item = (n) => S.items.find((i) => i.number === n);
 const label = (n) => B.labels[n]?.text ?? `#${n}`;
 const laneChip = (id) => `<span class="chip">${esc(lane(id)?.name ?? id.toUpperCase())}</span>`;
 const askLaneChip = (a) => a.laneLabel ? `<span class="chip">${esc(a.laneLabel)}</span>` : laneChip(a.lane);
-const src = (s) => `<span class="src" title="${s === "parsed" ? "Read from a lane manifest" : "Worked out by the dashboard"}">${s}</span>`;
+const askLane = (a) => a.laneLabel ?? lane(a.lane)?.name ?? a.lane.toUpperCase();
 const paris = (iso, opts) => new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Paris", ...opts }).format(new Date(iso));
 const day = (name) => (/^\d{4}-\d{2}-\d{2}$/.test(name) ? paris(name + "T12:00:00Z", { day: "numeric", month: "short" }) : name);
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
@@ -48,6 +48,7 @@ function answerLink(a, cls) {
   const pane = a.answer.paneId;
   return pane ? `<button class="${cls}" data-focus="${pane}">Answer in Tern ${ic("arrow")}</button>` : "";
 }
+const muteButton = (a) => a.sessionFile ? `<button class="mute-control" data-mute="${esc(a.sessionFile)}">Mute</button>` : "";
 
 // ---------------------------------------------------------------- top bar
 function barHTML() {
@@ -69,9 +70,9 @@ function itemRow(n) {
   const it = item(n);
   if (!it) return "";
   const [word, tone] = STATE[it.state];
-  const note = it.blocker ? `Blocked by: ${esc(it.blocker)}${it.blocker.startsWith("Merge conflict") ? "" : src("parsed")}`
-    : it.heldBy.length ? `Held by the landing freeze${src("inferred")}`
-    : it.next ? `Next: ${esc(it.next)}${src("parsed")}` : "";
+  const note = it.blocker ? `Blocked by: ${esc(it.blocker)}`
+    : it.heldBy.length ? "Held by the landing freeze"
+    : it.next ? `Next: ${esc(it.next)}` : "";
   return `<a class="row ${tone}" href="${esc(it.url)}" target="_blank" rel="noopener"><span class="dot"></span><span class="l one">${esc(label(n))}</span>
     <span class="meta">${word}${it.ci === "red" ? " · CI red" : ""} · #${n} ${ic("out")}</span>${note ? `<span class="more">${note}</span>` : ""}</a>`;
 }
@@ -94,7 +95,7 @@ const VIEWS = {
     const issues = S.items.filter((i) => i.lane === id && i.kind === "issue").length;
     return {
       title: `<span class="light ${l.light}"></span>${esc(l.name)}`,
-      sub: `${esc(l.now)}${src(l.nowSource)}<br><span class="muted">${esc(l.why)}</span>`,
+      sub: `${esc(l.now)}<br><span class="muted">${esc(l.why)}</span>`,
       body: `<div class="actions">${l.paneId ? `<button class="btn primary" data-focus="${l.paneId}">${ic("arrow")}Go to Tern tab</button>` : ""}
           ${raw.label ? `<a class="btn" target="_blank" rel="noopener" href="https://github.com/${S.repo}/pulls?q=${encodeURIComponent(`is:pr is:open label:${raw.label}`)}">Pull requests ${ic("out")}</a>
           <a class="btn" target="_blank" rel="noopener" href="https://github.com/${S.repo}/issues?q=${encodeURIComponent(`is:issue is:open label:${raw.label}`)}">${issues} issues ${ic("out")}</a>` : ""}</div>`
@@ -105,23 +106,17 @@ const VIEWS = {
         + section("In review", rows(of("changes", "ready", "approved")), of("changes", "ready", "approved").length)
         + section("Drafts", rows(of("draft")), of("draft").length)
         + section("Landed today", rows(of("merged")), of("merged").length)
-        + section("Owed to you", owed.map((p) => `<p class="prose">${esc(p.text)}${src("parsed")}</p>`).join(""), owed.length)
-        + section("Handoffs", raw.handoffs.map((h) => `<p class="prose">${esc(h)}${src("parsed")}</p>`).join(""))
+        + section("Owed to you", owed.map((p) => `<p class="prose">${esc(p.text)}</p>`).join(""), owed.length)
+        + section("Handoffs", raw.handoffs.map((h) => `<p class="prose">${esc(h)}</p>`).join(""))
         + section("Owns", `<p class="prose">${esc(raw.owns)}</p>`),
     };
   },
   ask(id) {
-    const a = B.asks.find((x) => x.id === id), l = lane(a.lane);
+    const a = B.asks.find((x) => x.id === id);
     return {
-      title: esc(a.label),
-      sub: `${askLaneChip(a)} ${esc(STATUS[a.status](a))}`,
-      body: `<div class="actions">${answerLink(a, "btn primary")}
-          ${a.refs.filter((r) => r.url !== a.answer?.url).map((r) => `<a class="btn" target="_blank" rel="noopener" href="${esc(r.url)}">${esc(r.text)} ${ic("out")}</a>`).join("")}
-          ${l ? `<button class="btn" data-open="lane:${esc(a.lane)}">${esc(l.name)} lane</button>` : ""}</div>`
-        + section("The question", `<p class="prose">${esc(a.question)}${src("parsed")}</p>`)
-        + `<dl class="kv"><dt>Short title</dt><dd>${a.labelSource === "parsed" ? "Written by the lane" : "Worked out from the question"}${src(a.labelSource)}</dd>
-          ${a.since ? `<dt>Since</dt><dd>${paris(a.since, { weekday: "short", hour: "2-digit", minute: "2-digit" })} Paris</dd>` : ""}
-          ${a.unblocks ? `<dt>Frees</dt><dd>${a.unblocks} open item${a.unblocks === 1 ? "" : "s"}${src("inferred")}</dd>` : ""}</dl>`,
+      title: esc(a.question),
+      sub: `${esc(askLane(a))}${a.group === "yours" ? a.ageHours != null ? ` · waiting ${age(a.ageHours)}` : "" : ` · ${esc(STATUS[a.status](a))}`}`,
+      body: `<div class="actions">${answerLink(a, "btn primary")}${muteButton(a)}</div>`,
     };
   },
   asks() {
@@ -134,6 +129,13 @@ const VIEWS = {
         + section("Other sessions", others.map(askRow).join(""), others.length)
         + section("Agents have not asked yet", of("agents").map(askRow).join(""), of("agents").length)
         + section("Not due, or handled elsewhere", of("later").map(askRow).join(""), of("later").length),
+    };
+  },
+  muted() {
+    return {
+      title: "Muted sessions",
+      sub: "New questions from these sessions will still appear.",
+      body: S.muted.map((m) => `<div class="row"><span class="dot"></span><span class="l">${esc(m.label)}</span><button class="btn" data-unmute="${esc(m.sessionFile)}">Unmute</button></div>`).join("") || `<p class="prose">No muted sessions.</p>`,
     };
   },
   stuck(id) {
@@ -159,11 +161,11 @@ const VIEWS = {
     return {
       title: `<span class="light ${r.light}"></span>Release: ${esc(r.state)}`,
       sub: r.blocker ? `Blocked by ${esc(r.blocker.label)}` : "No blocker known",
-      body: `<dl class="kv"><dt>State</dt><dd>${esc(cap(r.state))}${src(r.stateSource)}</dd>
-          <dt>Pin</dt><dd>${r.pin ? `<span class="mono">${esc(r.pin)}</span>${r.pinNote ? ` ${esc(r.pinNote)}` : ""}${src(r.pinSource)}` : "none"}</dd>
-          <dt>ETA</dt><dd>${r.eta ? `${esc(r.eta)}${src("parsed")}` : `<span class="muted">not given</span>`}</dd>
-          <dt>Blocker</dt><dd>${r.blocker ? `${esc(r.blocker.detail ?? r.blocker.label)}${src(r.blocker.source)}` : `<span class="muted">none known</span>`}</dd>
-          ${f.freezeUntil ? `<dt>Freeze until</dt><dd>${esc(f.freezeUntil)}${src("parsed")}</dd>` : ""}
+      body: `<dl class="kv"><dt>State</dt><dd>${esc(cap(r.state))}</dd>
+          <dt>Pin</dt><dd>${r.pin ? `<span class="mono">${esc(r.pin)}</span>${r.pinNote ? ` ${esc(r.pinNote)}` : ""}` : "none"}</dd>
+          <dt>ETA</dt><dd>${r.eta ? esc(r.eta) : `<span class="muted">not given</span>`}</dd>
+          <dt>Blocker</dt><dd>${r.blocker ? esc(r.blocker.detail ?? r.blocker.label) : `<span class="muted">none known</span>`}</dd>
+          ${f.freezeUntil ? `<dt>Freeze until</dt><dd>${esc(f.freezeUntil)}</dd>` : ""}
           ${r.lastShipped ? `<dt>Last shipped</dt><dd><a href="${esc(r.lastShipped.url)}" target="_blank" rel="noopener">${esc(day(r.lastShipped.name))}, ${age(r.lastShipped.ageHours)} ago ${ic("out")}</a></dd>` : ""}</dl>`
         + (r.blocker?.number ? section("The blocker", itemRow(r.blocker.number)) : "")
         + section("The next pin waits for", rows(waits), waits.length)
@@ -178,7 +180,7 @@ const VIEWS = {
     return {
       title: "Housekeeping",
       sub: "Stale items and records that disagree with GitHub",
-      body: S.stale.map((x) => `<p class="prose">${x.lane ? laneChip(x.lane) + " " : ""}${esc(x.reason)}${src(x.source)}</p>`).join(""),
+      body: S.stale.map((x) => `<p class="prose">${x.lane ? laneChip(x.lane) + " " : ""}${esc(x.reason)}</p>`).join(""),
     };
   },
 };
@@ -209,16 +211,26 @@ async function refresh(force) {
 function paint() {
   renderMain();
   freshness();
+  if (current?.startsWith("ask:") && !B.asks.some((a) => `ask:${a.id}` === current)) closeDrawer();
   if (current) openDrawer(current);
 }
 function setTheme(t) {
   if (t) document.documentElement.dataset.theme = t;
 }
 document.addEventListener("click", (e) => {
-  const t = e.target.closest("[data-open],[data-close],[data-focus],#refresh,#theme,.scrim");
+  const t = e.target.closest("[data-open],[data-close],[data-focus],[data-mute],[data-unmute],#refresh,#theme,.scrim");
   if (!t) return;
   if (t.dataset.open) openDrawer(t.dataset.open);
   else if (t.dataset.focus) fetch("/focus", { method: "POST", body: t.dataset.focus });
+  else if (t.dataset.mute || t.dataset.unmute) {
+    const muting = !!t.dataset.mute;
+    fetch(muting ? "/mute" : "/unmute", { method: "POST", body: t.dataset.mute ?? t.dataset.unmute }).then(async (r) => {
+      if (!r.ok) return;
+      S = await r.json(); B = S.board;
+      if (muting && current?.startsWith("ask:")) closeDrawer();
+      paint();
+    });
+  }
   else if (t.id === "refresh") refresh(true);
   else if (t.id === "theme") {
     const dark = (document.documentElement.dataset.theme ?? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")) === "dark";
@@ -233,7 +245,7 @@ function boot() {
   document.body.insertAdjacentHTML("beforeend", `<div class="scrim"></div><aside class="drawer" id="drawer" aria-label="Details"></aside>`);
   paint();
   setInterval(freshness, 30e3);
-  if (served) setInterval(() => refresh(false), 60e3);
+  if (served) setInterval(() => refresh(false), 15e3);
   else $("#refresh")?.remove();
 }
 
@@ -244,9 +256,9 @@ const pills = (l) => pill("review", l.pills.review, "", "In review") + pill("blo
 
 /** One question put to him: the row opens its details, the button goes straight to where he answers. */
 function askHTML(a) {
-  return `<div class="ask"><span class="bar"></span><div class="c"><button class="q" data-open="ask:${esc(a.id)}"><span class="l">${esc(a.label)}</span>
-    <span class="m">${askLaneChip(a)}${a.ageHours != null ? `<span>${age(a.ageHours)}</span>` : ""}${a.unblocks > 1 ? `<span class="free" title="Frees ${a.unblocks} items">${ic("free")}${a.unblocks}</span>` : ""}</span></button>
-    ${answerLink(a, "go")}</div></div>`;
+  return `<div class="ask"><span class="bar"></span><div class="c"><button class="q" data-open="ask:${esc(a.id)}"><span class="l" title="${esc(a.label)}">${esc(a.label)}</span>
+    <span class="m">${esc(askLane(a))}${a.ageHours != null ? ` · ${age(a.ageHours)}` : ""}</span></button>
+    <span class="ask-actions">${answerLink(a, "go")}${muteButton(a)}</span></div></div>`;
 }
 
 /**
@@ -305,7 +317,7 @@ function renderMain() {
   <div class="bar">${barHTML()}</div>
   <div class="tiles">
     <button class="card tile ${B.counts.needsYou ? "you" : "quiet"}" data-open="asks"><span class="eyebrow">Needs you</span><span class="big">${laneAsks.length}</span>
-      <span class="sub">${otherAsks.length ? `+${otherAsks.length} in other sessions · ` : ""}${B.counts.notAsked} more not asked yet</span></button>
+      ${otherAsks.length ? `<span class="sub">+${otherAsks.length} in other sessions</span>` : ""}</button>
     <button class="card tile ${r.light}" data-open="release"><span class="eyebrow">Release</span><span class="big">${esc(cap(r.state))}</span>
       <span class="sub">${r.blocker ? `Blocked by ${esc(r.blocker.label.charAt(0).toLowerCase() + r.blocker.label.slice(1))}` : "No blocker known"}</span>
       <span class="viz">${[0, 1, 2, 3].map((i) => `<i style="flex:1" class="${i === at ? "" : i < at ? "dim" : "off"}"></i>`).join("")}</span>
@@ -325,7 +337,8 @@ function renderMain() {
     <section class="card needs">
       <div class="head"><h1>Needs you</h1><span class="count ${B.counts.needsYou ? "you" : "quiet"}">${B.counts.needsYou}</span></div>
       ${laneAsks.map(askHTML).join("")}${otherAsks.length ? `<div class="eyebrow">Other sessions</div>${otherAsks.map(askHTML).join("")}` : ""}${yours.length ? "" : `<p class="calm">Nothing is waiting on you.</p>`}
-      <button class="all" data-open="asks">${B.counts.notAsked} the agents have not asked yet ${ic("arrow")}</button>
+      ${S.muted.length ? `<button class="muted-link" data-open="muted">${B.counts.muted} muted ›</button>` : ""}
+      <button class="all" data-open="asks">${B.counts.notAsked} not asked yet ${ic("arrow")}</button>
     </section>
   </div>
   ${B.housekeeping ? `<button class="house" data-open="housekeeping">Housekeeping · ${B.housekeeping} records to tidy</button>` : ""}`;

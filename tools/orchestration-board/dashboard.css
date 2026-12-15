@@ -120,11 +120,15 @@ button.card:hover, .node:hover, .lrow:hover { border-color: var(--muted); }
 .ask .bar { border-radius: 2px; background: var(--you); }
 .ask .c { display: grid; gap: 7px; justify-items: start; }
 .ask .q { display: grid; gap: 4px; width: 100%; }
-.ask .l { font-size: 14.5px; font-weight: 600; line-height: 1.3; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.ask .l { font-size: 14.5px; font-weight: 600; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ask .m { display: flex; gap: 8px; align-items: center; color: var(--muted); font-size: 12px; }
 .ask .m .free { display: inline-flex; gap: 2px; align-items: center; color: var(--you); font-weight: 700; }
 .go { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px; border-radius: 8px; background: var(--you-bg); color: var(--you); font-size: 12.5px; font-weight: 700; }
 .go:hover { background: var(--you); color: var(--surface); }
+.ask-actions { display: flex; align-items: center; gap: 10px; }
+.mute-control, .muted-link { color: var(--muted); font-size: 12.5px; }
+.mute-control:hover, .muted-link:hover { color: var(--ink); }
+.muted-link { margin: 8px 12px 0; align-self: flex-start; }
 .calm { margin: 6px 12px; color: var(--muted); }
 .all { margin: auto 12px 4px; padding-top: 10px; display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 12.5px; font-weight: 600; }
 .all:hover, .house:hover { color: var(--ink); }

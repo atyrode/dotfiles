@@ -4,17 +4,36 @@
  *
  * Usage: bun refresh.ts [--out DIR]   (default DIR: $ORCH_DIR/proto)
  */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { DEFAULT_OUT, collect } from "./collect.ts";
+import { DEFAULT_OUT, ORCH, collect } from "./collect.ts";
 import { derive } from "./derive.ts";
-import type { Snapshot } from "./collect.ts";
+import type { Mute, Snapshot } from "./collect.ts";
 import type { Board } from "./derive.ts";
 
 export type State = Snapshot & { board: Board };
 
 const outArg = process.argv.indexOf("--out");
 export const OUT_DIR = outArg > 0 ? process.argv[outArg + 1] : DEFAULT_OUT;
+const MUTES = join(ORCH, "muted.json");
+export function readMutes(): Mute[] {
+  return existsSync(MUTES) ? JSON.parse(readFileSync(MUTES, "utf8")) as Mute[] : [];
+}
+export function writeMutes(mutes: Mute[]): void {
+  mkdirSync(ORCH, { recursive: true });
+  writeFileSync(MUTES, JSON.stringify(mutes, null, 2) + "\n", { mode: 0o600 });
+  chmodSync(MUTES, 0o600);
+}
+export function applyMutes(snapshot: Snapshot, now?: number): State {
+  const updated = { ...snapshot, muted: readMutes() };
+  return { ...updated, board: derive(updated, now) };
+}
+export function saveState(state: State): void {
+  mkdirSync(OUT_DIR, { recursive: true });
+  writeFileSync(join(OUT_DIR, "state.json"), JSON.stringify(state, null, 2) + "\n");
+  writeFileSync(join(OUT_DIR, "dashboard.html"), page(state));
+}
+
 
 /** The dashboard as one self-contained page: the template with its style, its script and the state inlined. */
 export function page(state: State): string {
@@ -28,10 +47,8 @@ export function page(state: State): string {
 
 export async function refresh(): Promise<State> {
   const snapshot = await collect();
-  const state: State = { ...snapshot, board: derive(snapshot) };
-  mkdirSync(OUT_DIR, { recursive: true });
-  writeFileSync(join(OUT_DIR, "state.json"), JSON.stringify(state, null, 2) + "\n");
-  writeFileSync(join(OUT_DIR, "dashboard.html"), page(state));
+  const state = applyMutes(snapshot);
+  saveState(state);
   return state;
 }
 

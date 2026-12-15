@@ -15,7 +15,7 @@ export const RELEASE_STEPS: ReleaseState[] = ["frozen", "qualifying", "waiting o
 
 export interface Ref { text: string; url: string }
 export interface Ask {
-  id: string; lane: string; laneLabel?: string; label: string; labelSource: Source; question: string;
+  id: string; lane: string; laneLabel?: string; sessionFile?: string; label: string; labelSource: Source; question: string;
   /** yours: he was asked. agents: not put to him yet, or he replied and the lane owes the follow-up. later: not due, or delegated. */
   group: "yours" | "agents" | "later";
   status: Decision["status"]; since: string | null; ageHours: number | null;
@@ -35,7 +35,7 @@ export interface LaneCard {
 /** `short` is the chip wording on a lane card; `on` is the lane waited on, when there is one. */
 export interface Cause { id: string; label: string; short: string; on: string | null; items: number[] }
 export interface Board {
-  counts: { needsYou: number; notAsked: number; stuck: number; shipped: number };
+  counts: { needsYou: number; notAsked: number; stuck: number; shipped: number; muted: number };
   release: {
     state: ReleaseState; stateSource: Source; light: Light;
     pin: string | null; pinNote: string | null; pinSource: Source; eta: string | null;
@@ -82,9 +82,13 @@ const KINDS: [RegExp, string, string][] = [
   [/^feat/i, "feat", "Features"], [/^fix/i, "fix", "Fixes"], [/^perf/i, "perf", "Speed"], [/^refactor/i, "refactor", "Cleanup"],
   [/^test/i, "test", "Tests"], [/^docs/i, "docs", "Docs"], [/^(ci|build|chore)/i, "ci", "CI and tooling"],
 ];
+/** A mute only hides asks already open at the instant the session was muted. */
+export function isMuted(since: string, mutedAt: string | undefined): boolean {
+  return mutedAt !== undefined && +new Date(since) <= +new Date(mutedAt);
+}
 
-export function derive(s: Snapshot): Board {
-  const now = +new Date(s.generatedAt);
+
+export function derive(s: Snapshot, now = +new Date(s.generatedAt)): Board {
   const hours = (iso: string) => Math.max(0, Math.round(((now - +new Date(iso)) / 36e5) * 10) / 10);
   const byNumber = new Map(s.items.map((i) => [i.number, i]));
   const open = (n: number) => { const i = byNumber.get(n); return i && i.state !== "merged" ? i : undefined; };
@@ -112,11 +116,13 @@ export function derive(s: Snapshot): Board {
   };
 
   // ---- needs you
-  const live = s.liveAsks ?? [];
-  const liveTickets = new Set(live.flatMap((a) => a.tickets));
+  const allLive = s.liveAsks ?? [];
+  const mutedAt = new Map((s.muted ?? []).map((m) => [m.sessionFile, m.mutedAt]));
+  const live = allLive.filter((a) => !isMuted(a.since, mutedAt.get(a.sessionFile)));
+  const liveTickets = new Set(allLive.flatMap((a) => a.tickets));
   const reaskedTickets = new Set(s.operatorDecisions.filter((d) => d.status === "asked").flatMap((d) => d.tickets));
   const asks: Ask[] = live.map((a) => ({
-    id: `live:${a.paneId}:${a.id}`, lane: a.lane ?? "", laneLabel: a.lane ? undefined : `${a.session} › ${a.tab}`,
+    id: `live:${a.paneId}:${a.id}`, lane: a.lane ?? "", sessionFile: a.sessionFile, laneLabel: a.lane ? undefined : `${a.session} › ${a.tab}`,
     label: a.question, labelSource: "parsed", question: a.question, group: "yours", status: "asked",
     since: a.since, ageHours: hours(a.since), unblocks: 0, refs: [],
     answer: { where: "tern", url: null, paneId: a.paneId },
@@ -239,7 +245,7 @@ export function derive(s: Snapshot): Board {
   for (const i of merged) { const [, id, label] = kindOf(i.title); (kinds.get(id) ?? kinds.set(id, { id, label, count: 0 }).get(id)!).count++; }
 
   return {
-    counts: { needsYou: asks.filter((a) => a.group === "yours").length, notAsked: asks.filter((a) => a.group === "agents").length, stuck: causeOf.size, shipped: merged.length },
+    counts: { needsYou: asks.filter((a) => a.group === "yours").length, notAsked: asks.filter((a) => a.group === "agents").length, stuck: causeOf.size, shipped: merged.length, muted: allLive.length - live.length },
     release, asks, lanes, stuck,
     shipped: { total: merged.length, kinds: [...kinds.values()].sort((a, b) => b.count - a.count), highlights: merged.filter((i) => /^feat/i.test(i.title)).map((i) => i.number) },
     edges: [...edgeTally.values()], labels,

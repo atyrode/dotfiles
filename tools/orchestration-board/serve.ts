@@ -9,8 +9,8 @@
  *
  * Usage: bun serve.ts [--port 8787] [--host 127.0.0.1] [--interval 300] [--out DIR]
  */
-import { TERN } from "./collect.ts";
-import { page, refresh } from "./refresh.ts";
+import { pendingAsks, TERN } from "./collect.ts";
+import { applyMutes, page, readMutes, refresh, saveState, writeMutes } from "./refresh.ts";
 import type { State } from "./refresh.ts";
 
 const arg = (name: string, fallback: string) => {
@@ -30,10 +30,11 @@ async function refreshOnce(): Promise<State> {
   if (inflight) return inflight;
   if (current && Date.now() - lastRun < MIN_GAP_MS) return current;
   inflight = refresh().then((s) => {
-    current = s;
+    current = applyMutes(s);
+    saveState(current);
     lastRun = Date.now();
     console.log(`${s.generatedAt} refreshed: ${s.items.length} items`);
-    return s;
+    return current;
   }).finally(() => { inflight = null; });
   return inflight;
 }
@@ -51,14 +52,32 @@ Bun.serve({
       try { return json(await refreshOnce()); } catch (e) { return new Response(String(e), { status: 502 }); }
     }
     if (!current) return new Response("starting", { status: 503 });
+    if (req.method === "POST" && (url.pathname === "/mute" || url.pathname === "/unmute")) {
+      const key = await req.text();
+      const mutes = readMutes();
+      const ask = current.liveAsks.find((a) => a.sessionFile === key);
+      if (url.pathname === "/mute" && !ask || url.pathname === "/unmute" && !mutes.some((m) => m.sessionFile === key))
+        return new Response("unknown session", { status: 400 });
+      const next = mutes.filter((m) => m.sessionFile !== key);
+      if (url.pathname === "/mute" && ask) next.push({ sessionFile: key, label: `${ask.session} › ${ask.tab}`, mutedAt: new Date().toISOString() });
+      writeMutes(next);
+      current = applyMutes(current);
+      saveState(current);
+      return json(current);
+    }
     if (req.method === "POST" && url.pathname === "/focus") {
       // Only a pane the state itself lists is accepted: the body never reaches a shell.
       const pane = (await req.text()).trim();
-      if (!current.lanes.some((l) => String(l.session?.paneId) === pane)) return new Response("unknown pane", { status: 400 });
+      if (!current.lanes.some((l) => String(l.session?.paneId) === pane) && !current.liveAsks.some((a) => String(a.paneId) === pane)) return new Response("unknown pane", { status: 400 });
       const code = await Bun.spawn([TERN, "focus", pane], { stdout: "ignore", stderr: "ignore" }).exited;
       return new Response(null, { status: code === 0 ? 204 : 502 });
     }
-    if (url.pathname === "/state.json") return json(current);
+    if (url.pathname === "/state.json") {
+      const liveAsks = await pendingAsks(current.lanes);
+      current = applyMutes({ ...current, liveAsks }, Date.now());
+      saveState(current);
+      return json(current);
+    }
     if (url.pathname === "/") return new Response(page(current), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
     return new Response("not found", { status: 404 });
   },

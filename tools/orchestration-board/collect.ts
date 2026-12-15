@@ -80,14 +80,15 @@ export interface Release {
 }
 export interface Promise_ { lane: string; text: string; done: boolean; items: number[] }
 export interface Stale { item: string; reason: string; lane: string | null; ageHours: number | null; source: "parsed" | "inferred" }
-export interface LiveAsk { id: string; paneId: number; lane: string | null; session: string; tab: string; title: string; since: string; question: string; tickets: number[] }
+export interface LiveAsk { id: string; paneId: number; sessionFile: string; lane: string | null; session: string; tab: string; title: string; since: string; question: string; tickets: number[] }
+export interface Mute { sessionFile: string; label: string; mutedAt: string }
 
 
 export interface Snapshot {
   generatedAt: string; repo: string;
   thresholds: { stalePrHours: number; staleIssueHours: number; staleManifestHours: number };
   lanes: Lane[]; items: Item[]; dependencies: Dependency[]; holds: Hold[];
-  operatorDecisions: Decision[]; liveAsks: LiveAsk[]; promises: Promise_[]; stale: Stale[]; release: Release;
+  operatorDecisions: Decision[]; liveAsks: LiveAsk[]; muted: Mute[]; promises: Promise_[]; stale: Stale[]; release: Release;
   notes: { sources: string; parsing: string; states: string };
 }
 
@@ -258,7 +259,7 @@ async function questionText(html: string, inLane: boolean): Promise<string> {
   return "Question in Tern";
 }
 
-async function pendingAsks(lanes: Lane[]): Promise<LiveAsk[]> {
+export async function pendingAsks(lanes: Lane[]): Promise<LiveAsk[]> {
   if (!existsSync(TERN)) return [];
   let inspect: TernInspect;
   try {
@@ -287,7 +288,7 @@ async function pendingAsks(lanes: Lane[]): Promise<LiveAsk[]> {
     }
     const lane = lanes.find((l) => l.session?.paneId === pane.pane || (location.session.name === "myParcelle" && l.session?.tab === location.tab.name));
     for (const [id, call] of calls) if (!answered.has(id)) results.push({
-      id, paneId: pane.pane, lane: lane?.id ?? null,
+      id, paneId: pane.pane, sessionFile: pane.omp_session_file, lane: lane?.id ?? null,
       session: clean(location.session.name.replace(/\p{Co}/gu, "")),
       tab: clean(location.tab.name.replace(/\p{Co}/gu, "")),
       title: clean((pane.title ?? "").replace(/\p{Co}/gu, "")),
@@ -681,7 +682,7 @@ export async function collect(): Promise<Snapshot> {
     repo: REPO,
     thresholds: { stalePrHours: STALE_PR_HOURS, staleIssueHours: STALE_ISSUE_HOURS, staleManifestHours: STALE_MANIFEST_HOURS },
     lanes, items, dependencies: deps, holds,
-    operatorDecisions: decisions, liveAsks,
+    operatorDecisions: decisions, liveAsks, muted: [],
     promises, stale,
     release: parseRelease(manifests, allHolds, exempt, freezeActive, releases[0] ?? null),
     notes: {

@@ -118,11 +118,49 @@ async function gh<T>(args: string[]): Promise<T> {
 }
 
 interface WaitingRun { id: number; path: string; display_title: string; head_sha: string; created_at: string; updated_at: string; html_url: string }
+interface RelayRun { repo: string; id: number; path: string; title: string; sha: string; createdAt: string; updatedAt: string; url: string; event: string; status: string }
+interface RelaySnapshot { lastSuccessAt: string; repos: string[]; truncatedRuns?: string[]; runs: RelayRun[] }
 const changelogCache = new Map<string, string | null>();
-export async function pendingDeployments(): Promise<PendingDeploy[]> {
-  const runs = await gh<{ workflow_runs: WaitingRun[] }>(["api", `repos/${REPO}/actions/runs?status=waiting&per_page=100`]);
-  const deploys = await Promise.all(runs.workflow_runs.filter((r) => r.path.split("@")[0] === ".github/workflows/deploy.yml").map(async (run) => {
-    const pending = await gh<{ environment: { name: string }; wait_timer_started_at: string | null }[]>(["api", `repos/${REPO}/actions/runs/${run.id}/pending_deployments`]);
+const deploymentCache = new Map<number, { environment: { name: string }; wait_timer_started_at: string | null }[]>();
+let fallbackAt = 0, fallbackRuns: WaitingRun[] | null = null, fallbackError: unknown;
+let fallbackInflight: Promise<WaitingRun[]> | null = null;
+let deployInflight: Promise<PendingDeploy[]> | null = null;
+
+/** The relay tracks workflow_dispatch runs locally; deploy.yml uses only that event. */
+async function waitingRuns(): Promise<WaitingRun[]> {
+  const path = join(process.env.XDG_STATE_HOME ?? join(HOME, ".local/state"), "myparcelle/ci-status/status.json");
+  if (existsSync(path)) {
+    const relay = JSON.parse(readFileSync(path, "utf8")) as RelaySnapshot;
+    if (Date.now() - Date.parse(relay.lastSuccessAt) < 120_000 && relay.repos.includes(REPO) && !relay.truncatedRuns?.includes(`${REPO} workflow_dispatch`)) {
+      return relay.runs.filter((r) => r.repo === REPO && r.event === "workflow_dispatch" && r.status === "waiting" && r.path === ".github/workflows/deploy.yml")
+        .map((r) => ({ id: r.id, path: r.path, display_title: r.title, head_sha: r.sha, created_at: r.createdAt, updated_at: r.updatedAt, html_url: r.url }));
+    }
+  }
+  if (fallbackInflight) return fallbackInflight;
+  if (Date.now() - fallbackAt < 60_000) {
+    if (fallbackRuns) return fallbackRuns;
+    throw fallbackError;
+  }
+  fallbackAt = Date.now();
+  fallbackInflight = gh<{ workflow_runs: WaitingRun[] }>(["api", `repos/${REPO}/actions/runs?status=waiting&per_page=100`])
+    .then((r) => fallbackRuns = r.workflow_runs).catch((e) => { fallbackError = e; if (fallbackRuns) return fallbackRuns; throw e; })
+    .finally(() => { fallbackInflight = null; });
+  return fallbackInflight;
+}
+
+export function pendingDeployments(): Promise<PendingDeploy[]> {
+  if (!deployInflight) deployInflight = collectPendingDeployments().finally(() => { deployInflight = null; });
+  return deployInflight;
+}
+
+async function collectPendingDeployments(): Promise<PendingDeploy[]> {
+  const runs = await waitingRuns();
+  const deploys = await Promise.all(runs.filter((r) => r.path.split("@")[0] === ".github/workflows/deploy.yml").map(async (run) => {
+    let pending = deploymentCache.get(run.id);
+    if (!pending) {
+      pending = await gh<{ environment: { name: string }; wait_timer_started_at: string | null }[]>(["api", `repos/${REPO}/actions/runs/${run.id}/pending_deployments`]);
+      deploymentCache.set(run.id, pending);
+    }
     const production = pending.find((p) => p.environment.name === "production");
     if (!production) return null;
     const sha = /^deploy ([0-9a-f]{40})$/i.exec(run.display_title)?.[1] ?? run.head_sha;

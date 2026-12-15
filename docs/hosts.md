@@ -1133,6 +1133,16 @@ next boot of the distribution. That task also keeps the distribution running
 while the attestation takes its few minutes; closing the last WSL terminal
 without it can stop the run, which then fails and leaves the pool held.
 
+Every Windows probe of the pool (the VHD disk guard, start, status) runs a
+Windows program through the `WSLInterop` binfmt entry that NixOS-WSL registers
+at boot. Starting another distribution in the same WSL VM can remove it (15
+December: the old `Ubuntu` distribution did, and the disk guard then stopped
+the pool as if the disk were short). The controller now restores the entry once
+from this generation's own declaration (`systemctl restart
+systemd-binfmt.service`, as boot does) and measures as usual. If it is still
+missing, it says `Windows interop unavailable (WSLInterop binfmt missing)` and
+the pool still fails closed; run that restart, then `sudo ci-burst on`.
+
 Before it attests, the unit checks the runner registrations still on record with
 dev-01's PC registrar. If ssh cannot make or keep that connection (a timeout,
 a refused or reset connection, no route), the unit shows the `WAITING` line

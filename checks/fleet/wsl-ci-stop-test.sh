@@ -530,6 +530,11 @@ printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; 
   source <(sed -n '/^control_lock() {/,/^}/p;/^control_unlock() {/,/^}/p;/^exclude_activation() {/,/^}/p;/^slot_unlock() {/,/^}/p;/^turn_off() {/,/^}/p;/^turn_off_locked() {/,/^}/p;/^stop_slots_locally() {/,/^}/p;/^cut_for_stop() {/,/^}/p;/^drain_for_apply() {/,/^}/p' "$control")
   # shellcheck disable=SC1090
   source <(sed -n '/^turn_on() (/,/^)/p;/^start_cancelled() {/,/^}/p;/^guard_disk() (/,/^)/p' "$control")
+  # The interop guard and its restore, with a fixture binfmt entry that a restart of systemd-binfmt recreates.
+  # shellcheck disable=SC1090
+  source <(sed -n '/^interop_reason=/p;/^interop_ready() {/,/^}/p;/^restore_interop() {/,/^}/p' "$control")
+  interop_binfmt=$root/binfmt-WSLInterop
+  echo enabled >"$interop_binfmt"
   # shellcheck disable=SC2034 # Read by the sourced turn_on: the console's `on`, as the script's own dispatch sets it.
   start_owner=manual
   # shellcheck disable=SC1090
@@ -576,6 +581,8 @@ printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; 
   mountpoint() { :; }
   # shellcheck disable=SC2329
   windows_disk() {
+    # Like the real probe, it runs nothing without the interop entry.
+    interop_ready || return 1
     printf '%s\n' measured >>"$root/native-capacity"
     case ${during_probe:-} in
       stop)
@@ -671,6 +678,10 @@ printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; 
             grep -q 'ci-burst: isolation verification is stale' "$root/slot.log" || die "$(cat "$root/slot.log")"
           fi
         fi
+        ;;
+      restart)
+        [[ $2 == systemd-binfmt.service && ${binfmt_restorable:-1} == 1 ]] || return 1
+        echo enabled >"$interop_binfmt"
         ;;
       *) return 1 ;;
     esac
@@ -938,6 +949,24 @@ PY
   ! -e $apply_marker && ! -e $runtime/apply-drain && ! -e $root/requests ]] ||
     die 'native reserve stop left a draining worker or pending restore'
   printf '%s\n' 'PASS: healthy drains keep jobs running; low native disk reserve still cuts and stops locally'
+
+  # Another distro removed the WSLInterop entry: the guard restores it from this generation and measures as usual.
+  prepare_job
+  touch "$state/draining"
+  rm -f "$interop_binfmt"
+  publish_grace_on_lock=1 guard_disk 2>"$root/guard.err"
+  [[ $(head -n 1 "$interop_binfmt") == enabled && ! -s $root/stops && $(cat "$root/nft-state") == lift ]] ||
+    die 'a restorable interop entry stopped a healthy drain'
+  grep -q 'WSLInterop binfmt missing); re-registering it' "$root/guard.err" || die 'the interop restore was not reported'
+  # It cannot be restored: the probe cannot run, so the pool still stops, and the reason names interop, not the disk.
+  rm -f "$interop_binfmt"
+  binfmt_restorable=0 publish_grace_on_lock=1 guard_disk 2>"$root/guard.err"
+  [[ -s $root/stops && $(cat "$root/nft-state") == cut ]] || die 'missing interop did not fail closed'
+  grep -qF 'Windows interop unavailable (WSLInterop binfmt missing); run sudo systemctl restart systemd-binfmt.service (failing closed: the pool stops)' "$root/guard.err" ||
+    die "missing interop was reported as: $(cat "$root/guard.err")"
+  ! grep -q 'disk/network guard' "$root/guard.err" || die 'missing interop was blamed on the disk'
+  echo enabled >"$interop_binfmt"
+  printf '%s\n' 'PASS: a missing WSLInterop entry is restored, or stops the pool for that reason, never as a disk shortfall'
 
   prepare_job
   rm "$state/on"

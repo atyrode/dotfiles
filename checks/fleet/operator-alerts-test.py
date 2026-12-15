@@ -166,8 +166,9 @@ class Clock:
 clock = Clock()
 def slow(key, since, deadline):
     h.asked.append(key)
-    clock.now += 30
-    return False
+    left = deadline - clock.now
+    clock.now += min(30, left)  # The probe times out at 30 s, or when the shared deadline cuts it.
+    return None if left < 30 else False
 h = Harness()
 h.recovered = slow
 alerts = {f"unit:system:{n}.service": "failed" for n in "abc"}
@@ -276,6 +277,19 @@ with patch.object(oa.pwd, "getpwnam", return_value=user):
             expect(not oa.unit_recovered("unit:user:alex:s.service", 1_234_900_000, far), f"{what} is no recovery")
     with patch.object(oa.subprocess, "run", fake_run(["loaded\n", jobs((1_300_000_000, "kept", "s.service skipped, unmet condition check ConditionPathExists=/x"), (1_400_000_000, "new", "Started s."))])):
         expect(oa.unit_recovered("unit:user:alex:s.service", 1_234_900_000, far), "a retained-id skip does not hide a later real start")
+    for what, text in [
+        ("a mount", "Mounted /var/lib/x."), ("a socket", "Listening on Foo Socket."), ("an automount", "Set up automount Arbitrary Executable File Formats File System Automount Point."),
+        ("a swap", "Activated swap /dev/disk/by-label/swap."), ("a target", "Reached target Multi-User System."),
+    ]:
+        with patch.object(oa.subprocess, "run", fake_run(["loaded\n", jobs((1_300_000_000, "abc", text))])):
+            expect(oa.unit_recovered("unit:user:alex:s.service", 1_234_900_000, far), f"{what} that started is a recovery")
+    for what, text in [
+        ("a mount", "x.mount skipped, unmet condition check ConditionPathExists=/x"),
+        ("a socket", "Listening on Foo Socket skipped, no trigger condition checks were met."),
+        ("a retained-id mount skip described as Mounted", "Mounted data skipped, unmet condition check ConditionPathExists=/x"),
+    ]:
+        with patch.object(oa.subprocess, "run", fake_run(["loaded\n", jobs((1_300_000_000, "abc", text))])):
+            expect(not oa.unit_recovered("unit:user:alex:s.service", 1_234_900_000, far), f"a skipped {what} is no recovery")
     with patch.object(oa.subprocess, "run", fake_run(["loaded\n", jobs((1_300_000_000, "abc", "Started Description with the word skipped, in it."))])):
         expect(oa.unit_recovered("unit:user:alex:s.service", 1_234_900_000, far), "a start of a unit described with 'skipped' still counts")
     with patch.object(oa.subprocess, "run", fake_run(["loaded\n", "not json\n"])):
@@ -289,7 +303,20 @@ with patch.object(oa.pwd, "getpwnam", return_value=user):
     # The budget: nothing starts after the deadline, and a probe never gets more than what is left of it.
     calls.clear()
     with patch.object(oa.subprocess, "run", fake_run([])):
-        expect(not oa.unit_recovered("unit:user:alex:s.service", 1, oa.time.monotonic() - 1) and calls == [], "a spent budget runs no probe")
+        expect(oa.unit_recovered("unit:user:alex:s.service", 1, oa.time.monotonic() - 1) is None and calls == [], "a spent budget runs no probe and says it was cut short")
+    # Cut short is what happened, not what was planned: a command that timed out on the deadline's remainder, or no
+    # time left for the next one; a command that used its whole 30 s was refused.
+    tick = iter([0.0, 44.0])
+    with patch.object(oa.subprocess, "run", fake_run(["loaded\n", subprocess.TimeoutExpired("journalctl", 1)])), patch.object(oa.time, "monotonic", lambda: next(tick, 44.0)):
+        expect(oa.unit_recovered("unit:user:alex:s.service", 1, 45.0) is None, "the journal query timing out on the remainder is cut short")
+    with patch.object(oa.subprocess, "run", fake_run([subprocess.TimeoutExpired("systemctl", 5)])):
+        expect(oa.unit_recovered("unit:user:alex:s.service", 1, oa.time.monotonic() + 5) is None, "systemctl timing out on the remainder is cut short")
+    with patch.object(oa.subprocess, "run", fake_run([subprocess.TimeoutExpired("systemctl", 30)])):
+        expect(oa.unit_recovered("unit:user:alex:s.service", 1, far) is False, "a probe that used its whole 30 s is refused, not cut short")
+    clock2 = iter([0.0, 50.0])
+    with patch.object(oa.subprocess, "run", fake_run(["loaded\n"])), patch.object(oa.time, "monotonic", lambda: next(clock2, 50.0)):
+        expect(oa.unit_recovered("unit:user:alex:s.service", 1, 45.0) is None, "no time left for the journal query is cut short")
+    calls.clear()
     with patch.object(oa.subprocess, "run", fake_run(["loaded\n", jobs((2_000_000_000, "abc"))])):
         expect(oa.unit_recovered("unit:user:alex:s.service", 1, oa.time.monotonic() + 5), "within budget")
     expect(all(0 < c[1]["timeout"] <= 5 for c in calls), f"probe timeouts capped by the budget: {[c[1]['timeout'] for c in calls]}")

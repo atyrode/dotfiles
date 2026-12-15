@@ -134,11 +134,17 @@ def account_removed(key):
     return account_missing(key[len("unit:user:") :].partition(":")[0])
 
 
+# How systemd words a finished start by unit type: services and scopes, mounts, sockets, automounts, swaps, targets,
+# slices and devices.
+START_TEXTS = (
+    "Finished ", "Started ", "Mounted ", "Listening on ", "Set up automount ", "Activated swap ", "Reached target ",
+    "Created slice ", "Found device ",
+)
 SKIP_TEXTS = (" skipped, unmet condition check ", " skipped, no trigger condition checks were met")
 
 
 def real_start(message):
-    """Whether the text of a finished start job is that of a start that ran: "Finished X." or "Started X.".
+    """Whether the text of a finished start job is that of a start that ran ("Finished X.", "Mounted X." ...).
 
     A start skipped for a `Condition*=` that fails logs the same MESSAGE_ID,
     JOB_TYPE and JOB_RESULT, and on a unit systemd still has loaded (one that
@@ -149,7 +155,11 @@ def real_start(message):
     """
     if not isinstance(message, str) or message.startswith("Condition check resulted in "):
         return False
-    return message.startswith(("Finished ", "Started ")) and not any(text in message for text in SKIP_TEXTS)
+    return message.startswith(START_TEXTS) and not any(text in message for text in SKIP_TEXTS)
+
+
+class CutShort(Exception):
+    """The shared probe budget ran out before a command could start."""
 
 
 def unit_recovered(key, since, deadline):
@@ -167,7 +177,9 @@ def unit_recovered(key, since, deadline):
     under a fresh id, where systemd logs a separate UNIT_SKIPPED notice for the
     invocation. A unit file that no longer exists has nothing left to fail.
     When a probe cannot run or the budget is spent, the answer is no: the alert
-    stays open.
+    stays open. A probe that ran into `deadline` (a command timed out with only
+    what was left of the budget, or none was left for the next) answers None,
+    also false, so the caller knows it was cut short and not refused.
     """
     kwargs, scope = {}, ["systemctl"]
     if key.startswith("unit:user:"):
@@ -183,19 +195,18 @@ def unit_recovered(key, since, deadline):
         match, invocation = [f"UNIT={unit}"], "INVOCATION_ID"
 
     def budget():
-        return min(PROBE_SECONDS, deadline - time.monotonic())
+        remaining = min(PROBE_SECONDS, deadline - time.monotonic())
+        if remaining <= 0:
+            raise CutShort
+        return remaining
 
     try:
-        if budget() <= 0:
-            return False
         load = subprocess.run(
             scope + ["show", "--property=LoadState", "--value", unit],
             capture_output=True, text=True, timeout=budget(), check=True, **kwargs,
         ).stdout.strip()
         if load == "not-found":
             return True
-        if budget() <= 0:
-            return False
         journal = subprocess.run(
             ["journalctl", "--no-pager", "--quiet", "--output=json", f"--output-fields={invocation},MESSAGE_ID,MESSAGE",
              "--since", f"@{max(0, since // 1_000_000 - SKIP_LOOKBACK)}",
@@ -210,6 +221,10 @@ def unit_recovered(key, since, deadline):
             if e.get("MESSAGE_ID") == JOB_FINISHED and int(e["__REALTIME_TIMESTAMP"]) > since:
                 if e.get(invocation) and e[invocation] not in skipped and real_start(e.get("MESSAGE")):
                     return True
+    except CutShort:
+        return None
+    except subprocess.TimeoutExpired as error:
+        return None if error.timeout < PROBE_SECONDS else False
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
         return False
     return False
@@ -560,8 +575,8 @@ def advance(state, results, owned, now, cfg, recovered=unit_recovered):
     its failed state without running it, so it stays failing, with its last
     detail, until `recovered(key, observed, deadline)` finds a run after the
     failed list last showed it. All of a scan's probes share one `deadline`;
-    the least recently probed units go first, and one that only got what was
-    left of the budget and failed goes first of all next scan, so a few that
+    the least recently probed units go first, and one that ran into the deadline
+    (`recovered` answers None) goes first of all next scan, so a few that
     always time out cannot starve the rest; the units left over stay open. An alerting
     user unit whose manager is not running is left as it was, unless its
     account is confirmed removed, which ends it. Any other recorded key the run
@@ -598,10 +613,10 @@ def advance(state, results, owned, now, cfg, recovered=unit_recovered):
     for key in sorted((k for k in waiting if k not in removed and listed(k)), key=lambda k: (checks[k].get("probed", 0), k)):
         if time.monotonic() >= deadline:
             break
-        # A probe that only got what was left of the budget may have been cut short: it goes first next scan.
-        cut_short = deadline - time.monotonic() < PROBE_SECONDS
-        proven[key] = recovered(key, checks[key]["observed"], deadline)
-        checks[key]["probed"] = 0 if cut_short and not proven[key] else now
+        answer = recovered(key, checks[key]["observed"], deadline)
+        proven[key] = bool(answer)
+        # None: it ran into the shared deadline, so it goes first next scan.
+        checks[key]["probed"] = 0 if answer is None else now
     for key in sorted(set(checks) | set(results)):
         reported = key in results
         entry = checks.get(key)

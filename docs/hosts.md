@@ -614,7 +614,8 @@ stays failed, and sends `recovered` when it passes. A failed unit that only
 drops out of `systemctl --failed` (a reload, re-exec or `reset-failed` during
 `atyrode apply` clears the failed state without running the unit) is not a pass:
 it recovers once the journal records an actual start of it (a finished start job
-with an invocation id whose text is `Finished …` or `Started …`; a start skipped
+with an invocation id whose text is a start's, `Finished …`, `Started …`, `Mounted …`,
+`Listening on …` and so on; a start skipped
 for an unmet `Condition*=` or a failed `ExecCondition=` does not count, even
 when it carries the invocation id of the unit's last run) after the moment the failed list
 last showed it failing, or once its unit file or its account is gone. Until then

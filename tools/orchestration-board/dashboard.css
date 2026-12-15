@@ -85,6 +85,8 @@ button.card:hover, .node:hover, .lrow:hover { border-color: var(--muted); }
 .tile::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 4px; background: var(--c); }
 .tile .big { font-size: 38px; line-height: 1.05; font-weight: 750; letter-spacing: -.03em; color: var(--c); }
 .tile .sub { color: var(--ink2); font-size: 13px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.release-detail { display: grid; gap: 4px; min-width: 0; }
+.tile > .go { justify-self: start; }
 .tile .viz { display: flex; height: 6px; gap: 2px; margin-top: 6px; border-radius: 3px; overflow: hidden; }
 .tile .viz i { background: var(--c); min-width: 3px; border-radius: 1px; }
 .tile .viz i.dim { opacity: .5; } .tile .viz i.off { background: var(--sunk); }
@@ -125,7 +127,7 @@ button.card:hover, .node:hover, .lrow:hover { border-color: var(--muted); }
 .ask .m .free { display: inline-flex; gap: 2px; align-items: center; color: var(--you); font-weight: 700; }
 .go { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px; border-radius: 8px; background: var(--you-bg); color: var(--you); font-size: 12.5px; font-weight: 700; }
 .go:hover { background: var(--you); color: var(--surface); }
-.ask-actions { display: flex; align-items: center; gap: 10px; }
+.ask-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .hold-control, .held-link { color: var(--muted); font-size: 12.5px; }
 .hold-control:hover, .held-link:hover { color: var(--ink); }
 .held-link { margin: 8px 12px 0; align-self: flex-start; }

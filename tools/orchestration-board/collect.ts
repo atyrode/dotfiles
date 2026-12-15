@@ -80,7 +80,8 @@ export interface Release {
 }
 export interface Promise_ { lane: string; text: string; done: boolean; items: number[] }
 export interface Stale { item: string; reason: string; lane: string | null; ageHours: number | null; source: "parsed" | "inferred" }
-export interface LiveAsk { id: string; paneId: number; sessionFile: string; lane: string | null; session: string; tab: string; title: string; since: string; question: string; tickets: number[] }
+export interface LiveAsk { id: string; paneId: number; sessionFile: string; lane: string | null; session: string; tab: string; title: string; since: string; question: string; tickets: number[]; more: number; url: string | null }
+export interface PendingDeploy { id: number; sha: string; since: string; url: string; changelog: string | null }
 export interface HeldSession { sessionFile: string; label: string; heldAt: string }
 
 
@@ -88,7 +89,7 @@ export interface Snapshot {
   generatedAt: string; repo: string;
   thresholds: { stalePrHours: number; staleIssueHours: number; staleManifestHours: number };
   lanes: Lane[]; items: Item[]; dependencies: Dependency[]; holds: Hold[];
-  operatorDecisions: Decision[]; liveAsks: LiveAsk[]; held: HeldSession[]; promises: Promise_[]; stale: Stale[]; release: Release;
+  operatorDecisions: Decision[]; liveAsks: LiveAsk[]; pendingDeploys: PendingDeploy[]; held: HeldSession[]; promises: Promise_[]; stale: Stale[]; release: Release;
   notes: { sources: string; parsing: string; states: string };
 }
 
@@ -114,6 +115,27 @@ async function gh<T>(args: string[]): Promise<T> {
   const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
   if ((await p.exited) !== 0) throw new Error(`gh ${args.slice(0, 3).join(" ")} failed: ${err.trim()}`);
   return JSON.parse(out) as T; // output of our own `--json` field list
+}
+
+interface WaitingRun { id: number; path: string; name: string; head_sha: string; created_at: string; updated_at: string; html_url: string }
+const changelogCache = new Map<string, string | null>();
+export async function pendingDeployments(): Promise<PendingDeploy[]> {
+  const runs = await gh<{ workflow_runs: WaitingRun[] }>(["api", `repos/${REPO}/actions/runs?status=waiting&per_page=100`]);
+  const deploys = await Promise.all(runs.workflow_runs.filter((r) => r.path.split("@")[0] === ".github/workflows/deploy.yml").map(async (run) => {
+    const pending = await gh<{ environment: { name: string }; wait_timer_started_at: string | null }[]>(["api", `repos/${REPO}/actions/runs/${run.id}/pending_deployments`]);
+    const production = pending.find((p) => p.environment.name === "production");
+    if (!production) return null;
+    if (!changelogCache.has(run.head_sha)) {
+      let files: { name: string }[];
+      try { files = await gh<{ name: string }[]>(["api", `repos/${REPO}/contents/release-notes?ref=${run.head_sha}`]); }
+      catch (e) { if (!String(e).includes("HTTP 404")) throw e; files = []; }
+      const latest = files.map((f) => f.name).filter((n) => /^\d{4}-\d{2}-\d{2}\.md$/.test(n)).sort().at(-1);
+      changelogCache.set(run.head_sha, latest ? `https://github.com/${REPO}/blob/${run.head_sha}/release-notes/${latest}` : null);
+    }
+    const sha = /\b[0-9a-f]{40}\b/i.exec(run.name)?.[0] ?? run.head_sha;
+    return { id: run.id, sha, since: production.wait_timer_started_at ?? run.updated_at ?? run.created_at, url: run.html_url, changelog: changelogCache.get(run.head_sha) ?? null };
+  }));
+  return deploys.filter((d): d is PendingDeploy => d !== null);
 }
 
 interface GhLabel { name: string }
@@ -233,30 +255,52 @@ function sessionTail(path: string): string {
   } finally { closeSync(fd); }
 }
 
-/** Prefer a descriptive question legend, then a heading or first paragraph. */
-async function questionText(html: string, inLane: boolean): Promise<string> {
-  for (const selector of ["legend", "h1, h2, h3, h4", "p"]) {
-    let active = false, text = "";
-    const candidates: string[] = [];
+/** Extract a heading or the lead of the first paragraph, decoding HTML entities. */
+async function questionText(html: string): Promise<string> {
+  for (const selector of ["h1, h2, h3, h4", "p", "legend"]) {
+    let active = false, found = false, boldActive = false, boldFound = false, text = "", bold = "";
     const rewriter = new HTMLRewriter().on(selector, {
       element(element) {
-        active = true;
-        text = "";
-        element.onEndTag(() => { active = false; candidates.push(text); });
+        if (found) return;
+        found = active = true;
+        element.onEndTag(() => { active = false; });
       },
       text(chunk) { if (active) text += chunk.text; },
     });
+    if (selector === "p") rewriter.on("p strong, p b", {
+      element(element) {
+        if (!active || boldFound) return;
+        boldFound = boldActive = true;
+        element.onEndTag(() => { boldActive = false; });
+      },
+      text(chunk) { if (boldActive) bold += chunk.text; },
+    });
     await rewriter.transform(new Response(html)).text();
-    for (let candidate of candidates) {
-      candidate = clean(candidate).replace(/^\d+\.\s+/, "");
-      if (!candidate || (selector === "legend" && (/^(?:verdict|setting|result|output|decision)[\s:]*$/i.test(candidate) || (!candidate.endsWith("?") && candidate.split(/\s+/).length < 3)))) continue;
-      if (selector === "p") candidate = cap(candidate.split(/(?<=[.!?])\s/)[0], 90);
-      else candidate = cap(candidate, 200);
-      const ref = inLane ? /n°\s*\d{1,5}\b|(?<!&)#\d{2,5}\b/i.exec(html)?.[0] : undefined;
-      return ref && !candidate.toLowerCase().includes(ref.toLowerCase()) ? `${ref} · ${candidate}` : candidate;
-    }
+    let candidate = clean(selector === "p" && bold.trim() ? bold : text).replace(/^\d+\.\s+/, "").replace(/:\s*$/, "");
+    if (!candidate) continue;
+    if (selector === "p" && !bold.trim()) candidate = candidate.split(/(?<=[.!?])\s/)[0];
+    return cap(candidate, selector === "p" && !bold.trim() ? 90 : 200);
   }
   return "Question in Tern";
+}
+
+function questionMore(html: string): number {
+  const groups = (html.match(/<fieldset\b/gi) ?? []).length;
+  const outside = html.replace(/<fieldset\b[\s\S]*?<\/fieldset\s*>/gi, "");
+  const controls = (outside.match(/<input\b[^>]*type\s*=\s*["']?checkbox\b/gi) ?? []).length
+    + (outside.match(/<(?:select|textarea)\b/gi) ?? []).length;
+  return Math.max(0, groups + controls - 1);
+}
+
+async function questionUrl(html: string): Promise<string | null> {
+  const urls: string[] = [];
+  const rewriter = new HTMLRewriter().on("a[href]", { element(el) {
+    const href = el.getAttribute("href");
+    if (href?.startsWith("https://")) urls.push(href);
+  } });
+  await rewriter.transform(new Response(html)).text();
+  urls.push(...(html.match(/https:\/\/[^\s"'<>]+/g) ?? []).map((s) => s.replace(/&amp;/g, "&")));
+  return urls.find((u) => /^https:\/\/github\.com\/[^/]+\/[^/]+\/actions\/runs\/\d+/i.test(u)) ?? urls[0] ?? null;
 }
 
 export async function pendingAsks(lanes: Lane[]): Promise<LiveAsk[]> {
@@ -292,7 +336,7 @@ export async function pendingAsks(lanes: Lane[]): Promise<LiveAsk[]> {
       session: clean(location.session.name.replace(/\p{Co}/gu, "")),
       tab: clean(location.tab.name.replace(/\p{Co}/gu, "")),
       title: clean((pane.title ?? "").replace(/\p{Co}/gu, "")),
-      since: call.since, question: await questionText(call.html, !!lane), tickets: tickets(call.html),
+      since: call.since, question: await questionText(call.html), tickets: tickets(call.html), more: questionMore(call.html), url: await questionUrl(call.html),
     });
   }
   return results;
@@ -502,7 +546,7 @@ export async function collect(): Promise<Snapshot> {
   const lanes = parseCharters();
   const manifests = readManifests().filter((m) => lanes.some((l) => l.id === m.lane || l.name.toLowerCase() === m.lane));
   await ternSessions(lanes);
-  const liveAsks = await pendingAsks(lanes);
+  const [liveAsks, pendingDeploys] = await Promise.all([pendingAsks(lanes), pendingDeployments()]);
 
   const [prs, issues, mergedPrs, releases] = await Promise.all([
     gh<GhPr[]>(["pr", "list", "-R", REPO, "--state", "open", "--limit", "300", "--json", "number,title,labels,isDraft,reviewDecision,mergeStateStatus,updatedAt,url,headRefOid,statusCheckRollup"]),
@@ -682,7 +726,7 @@ export async function collect(): Promise<Snapshot> {
     repo: REPO,
     thresholds: { stalePrHours: STALE_PR_HOURS, staleIssueHours: STALE_ISSUE_HOURS, staleManifestHours: STALE_MANIFEST_HOURS },
     lanes, items, dependencies: deps, holds,
-    operatorDecisions: decisions, liveAsks, held: [],
+    operatorDecisions: decisions, liveAsks, pendingDeploys, held: [],
     promises, stale,
     release: parseRelease(manifests, allHolds, exempt, freezeActive, releases[0] ?? null),
     notes: {

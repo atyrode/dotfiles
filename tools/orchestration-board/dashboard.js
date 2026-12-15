@@ -45,10 +45,12 @@ const STATUS = {
 function answerLink(a, cls) {
   if (!a.answer) return "";
   if (a.answer.where === "suivi") return `<a class="${cls}" target="_blank" rel="noopener" href="${esc(a.answer.url)}">Decide in Suivi ${ic("out")}</a>`;
+  if (a.answer.where === "github") return `<a class="${cls}" target="_blank" rel="noopener" href="${esc(a.answer.url)}">Approve on GitHub ${ic("out")}</a>`;
   const pane = a.answer.paneId;
   return pane ? `<button class="${cls}" data-focus="${pane}">Answer in Tern ${ic("arrow")}</button>` : "";
 }
 const holdButton = (a) => a.sessionFile ? `<button class="hold-control" data-hold="${esc(a.sessionFile)}">Put on hold</button>` : "";
+const extraLinks = (a, cls) => `${a.openUrl ? `<a class="${cls}" target="_blank" rel="noopener" href="${esc(a.openUrl)}">Open link ${ic("out")}</a>` : ""}${a.changelog ? `<a class="${cls}" target="_blank" rel="noopener" href="${esc(a.changelog)}">Changelog ${ic("out")}</a>` : ""}`;
 
 // ---------------------------------------------------------------- top bar
 function barHTML() {
@@ -79,7 +81,7 @@ function itemRow(n) {
 function askRow(a) {
   return `<button class="row ${a.group === "yours" ? "you" : ""}" data-open="ask:${esc(a.id)}"><span class="dot"></span><span class="l one">${esc(a.label)}</span>
     <span class="meta">${a.unblocks > 1 ? `${ic("free")}${a.unblocks}` : ""} ${askLaneChip(a)} ${a.ageHours != null ? age(a.ageHours) : ""}</span>
-    ${a.answer ? `<span class="more">${a.answer.where === "suivi" ? "Decide in Suivi" : "Answer in Tern"}</span>` : ""}</button>`;
+    ${a.answer ? `<span class="more">${a.answer.where === "suivi" ? "Decide in Suivi" : a.answer.where === "github" ? "Approve on GitHub" : "Answer in Tern"}</span>` : ""}</button>`;
 }
 const section = (title, html, n) => (html ? `<section><div class="eyebrow">${esc(title)}${n != null ? ` · ${n}` : ""}</div>${html}</section>` : "");
 const rows = (nums) => nums.map(itemRow).join("");
@@ -115,8 +117,8 @@ const VIEWS = {
     const a = B.asks.find((x) => x.id === id);
     return {
       title: esc(a.question),
-      sub: `${esc(askLane(a))}${a.group === "yours" ? a.ageHours != null ? ` · waiting ${age(a.ageHours)}` : "" : ` · ${esc(STATUS[a.status](a))}`}`,
-      body: `<div class="actions">${answerLink(a, "btn primary")}${holdButton(a)}</div>`,
+      sub: `${esc(askLane(a))}${a.group === "yours" ? a.ageHours != null ? ` · waiting ${age(a.ageHours)}` : "" : ` · ${esc(STATUS[a.status](a))}`}${a.more ? ` · +${a.more} more` : ""}`,
+      body: `<div class="actions">${answerLink(a, "btn primary")}${extraLinks(a, "btn")}${holdButton(a)}</div>`,
     };
   },
   asks() {
@@ -260,8 +262,8 @@ const pills = (l) => pill("review", l.pills.review, "", "In review") + pill("blo
 /** One question put to him: the row opens its details, the button goes straight to where he answers. */
 function askHTML(a) {
   return `<div class="ask"><span class="bar"></span><div class="c"><button class="q" data-open="ask:${esc(a.id)}"><span class="l" title="${esc(a.label)}">${esc(a.label)}</span>
-    <span class="m">${esc(askLane(a))}${a.ageHours != null ? ` · ${age(a.ageHours)}` : ""}</span></button>
-    <span class="ask-actions">${answerLink(a, "go")}${holdButton(a)}</span></div></div>`;
+    <span class="m">${esc(askLane(a))}${a.ageHours != null ? ` · ${a.deploy ? "waiting " : ""}${age(a.ageHours)}` : ""}${a.more ? ` · +${a.more} more` : ""}</span></button>
+    <span class="ask-actions">${answerLink(a, "go")}${extraLinks(a, "go")}${holdButton(a)}</span></div></div>`;
 }
 
 /**
@@ -321,10 +323,11 @@ function renderMain() {
   <div class="tiles">
     <button class="card tile ${B.counts.needsYou ? "you" : "quiet"}" data-open="asks"><span class="eyebrow">Needs you</span><span class="big">${B.counts.needsYou}</span>
       ${B.counts.held ? `<span class="sub">+${B.counts.held} on hold</span>` : ""}</button>
-    <button class="card tile ${r.light}" data-open="release"><span class="eyebrow">Release</span><span class="big">${esc(cap(r.state))}</span>
+    <div class="card tile ${r.light}"><button class="release-detail" data-open="release"><span class="eyebrow">Release</span><span class="big">${esc(cap(r.state))}</span>
       <span class="sub">${r.blocker ? `Blocked by ${esc(r.blocker.label.charAt(0).toLowerCase() + r.blocker.label.slice(1))}` : "No blocker known"}</span>
       <span class="viz">${[0, 1, 2, 3].map((i) => `<i style="flex:1" class="${i === at ? "" : i < at ? "dim" : "off"}"></i>`).join("")}</span>
       <span class="sub muted">${r.pin ? `pin <span class="mono">${esc(r.pin)}</span>${r.pinNote ? " failed" : ""} · ` : ""}${r.eta ? `ETA ${esc(r.eta)}` : "no ETA"}</span></button>
+      ${yours.find((a) => a.deploy) ? answerLink(yours.find((a) => a.deploy), "go") : ""}</div>
     <button class="card tile ${B.counts.stuck ? "amber" : "quiet"}" data-open="stuck"><span class="eyebrow">Stuck</span><span class="big">${B.counts.stuck}</span>
       <span class="sub">${B.stuck.slice(0, 2).map((c) => `${c.items.length} ${esc(c.short === "freeze" ? "frozen" : c.on ? "on " + c.short : c.short)}`).join(" · ") || "Nothing is stuck"}</span>
       <span class="viz">${B.stuck.map((c) => `<i style="flex:${c.items.length}" class="${TONE[c.id] ?? "amber"}" title="${c.items.length} ${esc(c.label)}"></i>`).join("")}</span></button>

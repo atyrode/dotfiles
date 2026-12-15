@@ -614,13 +614,14 @@ stays failed, and sends `recovered` when it passes. A failed unit that only
 drops out of `systemctl --failed` (a reload, re-exec or `reset-failed` during
 `atyrode apply` clears the failed state without running the unit) is not a pass:
 it recovers once the journal records an actual start of it (a finished start job
-with an invocation id and no skip notice; a start skipped for an unmet condition
-or a failed `ExecCondition=` does not count) after the moment the failed list
+with an invocation id whose text is `Finished …` or `Started …`; a start skipped
+for an unmet `Condition*=` or a failed `ExecCondition=` does not count, even
+when it carries the invocation id of the unit's last run) after the moment the failed list
 last showed it failing, or once its unit file or its account is gone. Until then
 it stays open and is reminded daily. An alert kept from before this was recorded
 needs a start after the first scan that upgraded it, listed or not. The proofs
-share a 45 second budget per scan, least recently checked first; units left over
-stay open until a later scan. A user unit whose manager is not running stays as
+share a 45 second budget per scan, least recently checked first (a check cut short
+by the budget goes first next scan); units left over stay open until a later scan. A user unit whose manager is not running stays as
 it was, unless the name service says its account does not exist (a failed lookup
 is not that). A failing check whose
 failure detail changes (for example a new `reason`) is sent again once the new

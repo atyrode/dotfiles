@@ -96,6 +96,9 @@ PROBE_SECONDS = 30  # One probe; RECOVERY_SECONDS bounds all of a scan's, well u
 RECOVERY_SECONDS = 45
 
 
+PASSWD_BUFFER_LIMIT = 1 << 20
+
+
 class _Passwd(ctypes.Structure):
     _fields_ = [
         ("pw_name", ctypes.c_char_p), ("pw_passwd", ctypes.c_char_p), ("pw_uid", ctypes.c_uint32),
@@ -109,18 +112,44 @@ def account_missing(name):
 
     pwd.getpwnam raises KeyError for a missing account and for a lookup that
     failed (an I/O error, a name service that is down), so it cannot confirm an
-    absence. getpwnam_r returns 0 with a NULL result, or one of the errno values
-    POSIX lists for "no such entry", when the entry is missing, and any other
-    code for a failed lookup, which proves nothing.
+    absence. getpwnam_r returns 0 with a NULL result for a missing entry and a
+    non-zero errno for a failure, which proves nothing. ERANGE (the buffer was
+    too small) is retried with a larger one, up to PASSWD_BUFFER_LIMIT.
     """
-    entry, result, buffer = _Passwd(), ctypes.POINTER(_Passwd)(), ctypes.create_string_buffer(16384)
-    status = ctypes.CDLL(None).getpwnam_r(name.encode(), ctypes.byref(entry), buffer, len(buffer), ctypes.byref(result))
-    return status in (0, errno.ENOENT, errno.ESRCH, errno.EBADF, errno.EPERM) and not result
+    lookup = ctypes.CDLL(None).getpwnam_r
+    lookup.argtypes = [ctypes.c_char_p, ctypes.POINTER(_Passwd), ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(ctypes.POINTER(_Passwd))]
+    lookup.restype = ctypes.c_int
+    size = 16384
+    while size <= PASSWD_BUFFER_LIMIT:
+        entry, result, buffer = _Passwd(), ctypes.POINTER(_Passwd)(), ctypes.create_string_buffer(size)
+        status = lookup(name.encode(), ctypes.byref(entry), buffer, size, ctypes.byref(result))
+        if status != errno.ERANGE:
+            return status == 0 and not result
+        size *= 2
+    return False
 
 
 def account_removed(key):
     """Whether the account behind a `unit:user:NAME:UNIT` key is confirmed gone, not merely without a running manager."""
     return account_missing(key[len("unit:user:") :].partition(":")[0])
+
+
+SKIP_TEXTS = (" skipped, unmet condition check ", " skipped, no trigger condition checks were met")
+
+
+def real_start(message):
+    """Whether the text of a finished start job is that of a start that ran: "Finished X." or "Started X.".
+
+    A start skipped for a `Condition*=` that fails logs the same MESSAGE_ID,
+    JOB_TYPE and JOB_RESULT, and on a unit systemd still has loaded (one that
+    failed, say) the invocation id of its last run, with no skip notice and
+    nothing else structured to tell it from a start; the text is the only
+    difference. Both its fixed wordings are refused, and so is anything that
+    does not open with a start's.
+    """
+    if not isinstance(message, str) or message.startswith("Condition check resulted in "):
+        return False
+    return message.startswith(("Finished ", "Started ")) and not any(text in message for text in SKIP_TEXTS)
 
 
 def unit_recovered(key, since, deadline):
@@ -131,11 +160,12 @@ def unit_recovered(key, since, deadline):
     which no probe starts. systemd forgets a failed state on a reload, re-exec
     or reset-failed, and a unit that is clean again keeps no result, so its
     absence from the failed list proves nothing. The journal does: a start job
-    that finished with `done` after `since`, carries an invocation id and was
-    not skipped. A start skipped for an unmet condition is logged as the same
-    job result, and with an `ExecCondition=` the invocation id exists already;
-    systemd logs a separate UNIT_SKIPPED message for the invocation, which
-    rules its job out. A unit file that no longer exists has nothing left to fail.
+    that finished with `done` after `since`, carries an invocation id and is not
+    a skip. A start skipped for an unmet condition is logged as the same job
+    result: with no invocation id on an unloaded unit, with the retained id of
+    the last run on a loaded one (see real_start), and with an `ExecCondition=`
+    under a fresh id, where systemd logs a separate UNIT_SKIPPED notice for the
+    invocation. A unit file that no longer exists has nothing left to fail.
     When a probe cannot run or the budget is spent, the answer is no: the alert
     stays open.
     """
@@ -167,7 +197,7 @@ def unit_recovered(key, since, deadline):
         if budget() <= 0:
             return False
         journal = subprocess.run(
-            ["journalctl", "--no-pager", "--quiet", "--output=json", f"--output-fields={invocation},MESSAGE_ID",
+            ["journalctl", "--no-pager", "--quiet", "--output=json", f"--output-fields={invocation},MESSAGE_ID,MESSAGE",
              "--since", f"@{max(0, since // 1_000_000 - SKIP_LOOKBACK)}",
              *match, f"MESSAGE_ID={JOB_FINISHED}", "JOB_RESULT=done", "JOB_TYPE=start",
              "+", *match, f"MESSAGE_ID={UNIT_SKIPPED}"],
@@ -175,10 +205,10 @@ def unit_recovered(key, since, deadline):
         ).stdout
         entries = [json.loads(line) for line in journal.splitlines()]
         skipped = {e.get(invocation) for e in entries if e.get("MESSAGE_ID") == UNIT_SKIPPED}
-        for entry in entries:
+        for e in entries:
             # The run must end strictly after the sighting.
-            if entry.get("MESSAGE_ID") == JOB_FINISHED and int(entry["__REALTIME_TIMESTAMP"]) > since:
-                if entry.get(invocation) and entry[invocation] not in skipped:
+            if e.get("MESSAGE_ID") == JOB_FINISHED and int(e["__REALTIME_TIMESTAMP"]) > since:
+                if e.get(invocation) and e[invocation] not in skipped and real_start(e.get("MESSAGE")):
                     return True
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
         return False
@@ -530,8 +560,9 @@ def advance(state, results, owned, now, cfg, recovered=unit_recovered):
     its failed state without running it, so it stays failing, with its last
     detail, until `recovered(key, observed, deadline)` finds a run after the
     failed list last showed it. All of a scan's probes share one `deadline`;
-    the least recently probed units go first, so a few that always time out
-    cannot starve the rest, and the units left over stay open. An alerting
+    the least recently probed units go first, and one that only got what was
+    left of the budget and failed goes first of all next scan, so a few that
+    always time out cannot starve the rest; the units left over stay open. An alerting
     user unit whose manager is not running is left as it was, unless its
     account is confirmed removed, which ends it. Any other recorded key the run
     did not report (its probe could not run) is left as it was. `since` is the
@@ -567,8 +598,10 @@ def advance(state, results, owned, now, cfg, recovered=unit_recovered):
     for key in sorted((k for k in waiting if k not in removed and listed(k)), key=lambda k: (checks[k].get("probed", 0), k)):
         if time.monotonic() >= deadline:
             break
-        checks[key]["probed"] = now
+        # A probe that only got what was left of the budget may have been cut short: it goes first next scan.
+        cut_short = deadline - time.monotonic() < PROBE_SECONDS
         proven[key] = recovered(key, checks[key]["observed"], deadline)
+        checks[key]["probed"] = 0 if cut_short and not proven[key] else now
     for key in sorted(set(checks) | set(results)):
         reported = key in results
         entry = checks.get(key)

@@ -183,8 +183,8 @@ with patch.object(oa.time, "monotonic", lambda: clock.now):
         h.asked.clear()
 expect(all(len(scan) == 2 for scan in scans), f"45 s of 30 s probes is two per scan: {scans}")
 expect(scans[0] == ["unit:system:a.service", "unit:system:b.service"], f"first scan: {scans}")
-expect(scans[1][0] == "unit:system:c.service" and set(scans[0] + scans[1]) == set(alerts), f"the deferred unit goes first next scan: {scans}")
-expect(set(sum(scans, [])) == set(alerts) and scans[2][0] == "unit:system:b.service", f"and the rest take turns: {scans}")
+expect(scans[1] == ["unit:system:b.service", "unit:system:c.service"], f"the probe that was cut short and the deferred one go first next scan: {scans}")
+expect(scans[2][0] == "unit:system:c.service" and set(sum(scans, [])) == set(alerts), f"and the rest take turns: {scans}")
 expect(all(e["alerting"] for e in h.state["checks"].values() if "fails" in e and e["fails"]), "units left unproven stay open")
 
 # account_missing tells a missing entry from a failed lookup; pwd.getpwnam cannot.
@@ -194,10 +194,20 @@ def lookup(code):
     fake = SimpleNamespace(getpwnam_r=lambda *args: code)
     return patch.object(oa.ctypes, "CDLL", lambda name: fake)
 import errno
-for code, want in [(0, True), (errno.ENOENT, True), (errno.ESRCH, True), (errno.EIO, False), (errno.ERANGE, False), (errno.ENOMEM, False)]:
+for code, want in [(0, True), (errno.ENOENT, False), (errno.ESRCH, False), (errno.EBADF, False), (errno.EPERM, False), (errno.EIO, False), (errno.ENOMEM, False), (errno.ERANGE, False)]:
     with lookup(code):
         # The fake leaves the result pointer NULL, as a missing entry does.
         expect(oa.account_missing("x") is want, f"getpwnam_r status {code}: {oa.account_missing('x')} != {want}")
+# ERANGE is retried with a bigger buffer, up to a cap; a lookup that answers once the buffer is big enough is believed.
+sizes = []
+def needs_room(name, entry, buffer, size, result):
+    sizes.append(size)
+    return errno.ERANGE if size < 100_000 else 0
+with patch.object(oa.ctypes, "CDLL", lambda name: SimpleNamespace(getpwnam_r=needs_room)):
+    expect(oa.account_missing("x") is True and sizes == [16384, 32768, 65536, 131072], f"ERANGE grows the buffer: {sizes}")
+sizes.clear()
+with patch.object(oa.ctypes, "CDLL", lambda name: SimpleNamespace(getpwnam_r=lambda *a: (sizes.append(a[3]), errno.ERANGE)[1])):
+    expect(oa.account_missing("x") is False and sizes[-1] == oa.PASSWD_BUFFER_LIMIT, f"ERANGE past the cap is an error: {sizes}")
 
 # unit_recovered: a real start after the last sighting, or a unit that no longer exists; any probe failure is no.
 calls = []
@@ -210,9 +220,14 @@ def fake_run(answers):
         return SimpleNamespace(stdout=answer)
     return run
 def jobs(*entries, field="USER_INVOCATION_ID"):
-    """Journal JSON lines: (timestamp, invocation id) are finished start jobs; (timestamp, invocation id, "skip") the notice systemd logs for a skipped one."""
+    """Journal JSON lines: (timestamp, invocation id) is a finished start job; a third item "skip" makes it the
+    UNIT_SKIPPED notice systemd logs for a failed ExecCondition=, any other text is the job's message."""
     return "".join(
-        json.dumps({"__REALTIME_TIMESTAMP": str(e[0]), field: e[1], "MESSAGE_ID": oa.UNIT_SKIPPED if len(e) > 2 else oa.JOB_FINISHED}) + "\n"
+        json.dumps({
+            "__REALTIME_TIMESTAMP": str(e[0]), field: e[1],
+            "MESSAGE_ID": oa.UNIT_SKIPPED if e[2:] == ("skip",) else oa.JOB_FINISHED,
+            "MESSAGE": e[2] if e[2:] and e[2] != "skip" else "Finished s.",
+        }) + "\n"
         for e in entries
     )
 far = oa.time.monotonic() + 3600
@@ -240,12 +255,29 @@ with patch.object(oa.pwd, "getpwnam", return_value=user):
             expect(not oa.unit_recovered("unit:user:alex:s.service", 1_234_900_000, far), f"{what} is no recovery")
     with patch.object(oa.subprocess, "run", fake_run(["loaded\n", jobs((1_234_900_001, "abc"))])):
         expect(oa.unit_recovered("unit:user:alex:s.service", 1_234_900_000, far), "one microsecond after the sighting counts")
+    calls.clear()
     with patch.object(oa.subprocess, "run", fake_run(["loaded\n", jobs((1_300_000_000, "cond", "skip"), (1_300_000_001, "cond"), (1_400_000_000, "real"))])):
         expect(oa.unit_recovered("unit:user:alex:s.service", 1_234_900_000, far), "a real start after a skipped one recovers")
     expect(
-        all(t in calls[-1][0] for t in ["+", f"MESSAGE_ID={oa.UNIT_SKIPPED}", "--output-fields=USER_INVOCATION_ID,MESSAGE_ID"]) and "@634" in calls[-1][0],
-        f"skip notices are fetched with the jobs, from before the sighting: {calls[-1][0]}",
+        all(t in calls[1][0] for t in ["+", f"MESSAGE_ID={oa.UNIT_SKIPPED}", "--output-fields=USER_INVOCATION_ID,MESSAGE_ID,MESSAGE"]) and "@634" in calls[1][0],
+        f"skip notices are fetched with the jobs, from before the sighting: {calls[1][0]}",
     )
+    expect("--output-fields=USER_INVOCATION_ID,MESSAGE_ID,MESSAGE" in calls[1][0], f"the job text is fetched: {calls[1][0]}")
+    # A Condition*= that fails on a unit systemd still has loaded logs the skipped job under the retained invocation
+    # id of its last run, with no skip notice (checked on systemd 262.2 against a failed unit): only its text differs.
+    for what, text in [
+        ("a retained-id skip (unmet condition check)", "s.service skipped, unmet condition check ConditionPathExists=/x"),
+        ("a retained-id skip (no trigger condition)", "s.service skipped, no trigger condition checks were met"),
+        ("an ExecCondition= skip", "Condition check resulted in s.service being skipped."),
+        ("a job whose text is not a start's", "Reloaded s.service."),
+        ("a skip of a unit described as Finished", "Finished goods skipped, unmet condition check ConditionPathExists=/x"),
+    ]:
+        with patch.object(oa.subprocess, "run", fake_run(["loaded\n", jobs((1_300_000_000, "kept", text))])):
+            expect(not oa.unit_recovered("unit:user:alex:s.service", 1_234_900_000, far), f"{what} is no recovery")
+    with patch.object(oa.subprocess, "run", fake_run(["loaded\n", jobs((1_300_000_000, "kept", "s.service skipped, unmet condition check ConditionPathExists=/x"), (1_400_000_000, "new", "Started s."))])):
+        expect(oa.unit_recovered("unit:user:alex:s.service", 1_234_900_000, far), "a retained-id skip does not hide a later real start")
+    with patch.object(oa.subprocess, "run", fake_run(["loaded\n", jobs((1_300_000_000, "abc", "Started Description with the word skipped, in it."))])):
+        expect(oa.unit_recovered("unit:user:alex:s.service", 1_234_900_000, far), "a start of a unit described with 'skipped' still counts")
     with patch.object(oa.subprocess, "run", fake_run(["loaded\n", "not json\n"])):
         expect(not oa.unit_recovered("unit:user:alex:s.service", 1, far), "an unreadable journal answer does not recover")
     with patch.object(oa.subprocess, "run", fake_run(["not-found\n"])):
@@ -264,7 +296,7 @@ with patch.object(oa.pwd, "getpwnam", return_value=user):
 calls.clear()
 with patch.object(oa.subprocess, "run", fake_run(["loaded\n", jobs((5, "abc"), field="INVOCATION_ID")])):
     expect(oa.unit_recovered("unit:system:a.service", 1, far), "system unit recovers on a start with an INVOCATION_ID")
-expect("UNIT=a.service" in calls[1][0] and "--output-fields=INVOCATION_ID,MESSAGE_ID" in calls[1][0] and "user" not in calls[0][1], f"system units are matched by UNIT and asked as root: {calls}")
+expect("UNIT=a.service" in calls[1][0] and "--output-fields=INVOCATION_ID,MESSAGE_ID,MESSAGE" in calls[1][0] and "user" not in calls[0][1], f"system units are matched by UNIT and asked as root: {calls}")
 with patch.object(oa.pwd, "getpwnam", side_effect=KeyError("gone")):
     expect(not oa.unit_recovered("unit:user:gone:s.service", 1, far), "unit_recovered itself never takes a missing account as proof")
 

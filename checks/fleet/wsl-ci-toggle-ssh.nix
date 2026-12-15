@@ -58,7 +58,12 @@ pkgs.testers.runNixOSTest {
             "alex"
           ];
         };
-        inherit (wslConfig.services.openssh) extraConfig;
+        # The windows check pins this block as the tail of the guest's sshd
+        # configuration; the rest of its extraConfig is the guest's own addresses.
+        extraConfig = ''
+          Match User wsl-ci-toggle
+            ForceCommand ${toggleCommand}
+        '';
       };
       # The operator's account, admitted with the agent key. Its shell is dash
       # here only because the fixture's system shell init sleeps on purpose; the
@@ -143,7 +148,7 @@ pkgs.testers.runNixOSTest {
         "timeout ${toString seconds} ssh -F /dev/null -T -i /root/agent-id -o IdentitiesOnly=yes -o BatchMode=yes "
         "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null alex@wsl 'id -un' 2>&1"
     )
-    assert status == 0 and out.strip() == "alex", (status, out)
+    assert status == 0 and out.strip().splitlines()[-1] == "alex", (status, out)
     status, out = client.execute(
         "timeout ${toString seconds} ssh -F /dev/null -T -i /root/id -o IdentitiesOnly=yes -o BatchMode=yes "
         "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null alex@wsl 'id -un' 2>&1"

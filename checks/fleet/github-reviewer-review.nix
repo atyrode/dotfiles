@@ -1,8 +1,8 @@
 # The reviewer's one sudo-able command (../../modules/nixos/github-reviewer-review.bash)
 # against a fake broker socket, and the account wiring on dev-01: the reviewer's
 # socket and broker caller are a dedicated account that is never the operator's,
-# the operator's account may run that one command as it and nothing else, and
-# no other host carries any of it.
+# the operator's account may run that one command (a libexec helper at a fixed
+# /etc path, not on PATH) as it and nothing else, and no other host carries any of it.
 {
   lib,
   pkgs,
@@ -13,7 +13,6 @@ let
   operator = (import ../../fleet/hosts.nix).dev-01.username;
   socket = "/tmp/check-github-reviewer-review.sock";
   wrapper = import ../../modules/nixos/github-reviewer-review.nix { inherit pkgs socket; };
-  production = import ../../modules/nixos/github-reviewer-review.nix { inherit pkgs; };
   inherit (dev.config) users;
   reviewerSocket = dev.config.systemd.sockets.github-agent-broker-reviewer;
   brokerConfig =
@@ -66,23 +65,23 @@ assert lib.assertMsg
     &&
       (lib.head rules).commands == [
         {
-          command = "/run/current-system/sw/bin/github-reviewer-review";
+          command = "/etc/github-agent-broker/reviewer-review";
           options = [ "NOPASSWD" ];
         }
       ]
-    && lib.any (p: lib.getName p == "github-reviewer-review") dev.config.environment.systemPackages
-    && lib.hasInfix "/github-reviewer-review" "${production}/bin/github-reviewer-review"
+    && lib.hasSuffix "/libexec/atyrode/github-reviewer-review" (
+      toString dev.config.environment.etc."github-agent-broker/reviewer-review".source
+    )
+    && !(lib.any (p: lib.getName p == "github-reviewer-review") dev.config.environment.systemPackages)
   )
-  "the operator's account may run github-reviewer-review as the reviewer, that command alone, and it is on the system path";
+  "the operator's account may run github-reviewer-review as the reviewer, that command alone, at its fixed /etc path under libexec/atyrode and never on PATH";
 assert lib.assertMsg (
   !(withoutRoute.config.users.users ? myparcelle-reviewer)
   && !(withoutRoute.config.users.groups ? myparcelle-reviewer)
   && lib.all (
     r: (r.runAs or "root") != "myparcelle-reviewer"
   ) withoutRoute.config.security.sudo.extraRules
-  && !(lib.any (
-    p: lib.getName p == "github-reviewer-review"
-  ) withoutRoute.config.environment.systemPackages)
+  && !(withoutRoute.config.environment.etc ? "github-agent-broker/reviewer-review")
 ) "no reviewer account, rule or command without the reviewer route";
 assert lib.assertMsg (lib.any (
   a: !a.assertion && lib.hasInfix "must not be the operator's" a.message
@@ -95,6 +94,6 @@ pkgs.runCommand "check-github-reviewer-review"
     nativeBuildInputs = [ pkgs.python3 ];
   }
   ''
-    python3 ${./github-reviewer-review-test.py} ${wrapper}/bin/github-reviewer-review ${socket}
+    python3 ${./github-reviewer-review-test.py} ${wrapper}/libexec/atyrode/github-reviewer-review ${socket}
     mkdir "$out"
   ''

@@ -83,6 +83,9 @@ let
   reviewerReported = config.clan.core.vars.generators.${reviewer.generator}.files."private-key".path;
   reviewerSocket = "github-agent-broker-reviewer.socket";
   reviewerReview = import ./github-reviewer-review.nix { inherit pkgs; };
+  # Where the operator's account finds it (a helper under libexec/atyrode, never on PATH): a root-owned symlink, as for
+  # the credential resolver, named in the sudoers rule.
+  reviewerCommand = "/etc/github-agent-broker/reviewer-review";
 
   # A GitHub App's private key: per machine, prompted, never minted here (GitHub generates it). The operator feeds the
   # downloaded PEM on stdin (`clan vars set`), so it never crosses a screen, an argument or shell history; it is placed
@@ -323,13 +326,12 @@ in
       description = "myParcelle reviewer App caller";
       shell = "/run/current-system/sw/bin/nologin";
     };
-    environment.systemPackages = lib.optional reviewer.enable reviewerReview;
     security.sudo.extraRules = lib.optional reviewer.own {
       users = [ host.username ];
       runAs = reviewer.callerUser;
       commands = [
         {
-          command = "/run/current-system/sw/bin/github-reviewer-review";
+          command = reviewerCommand;
           options = [ "NOPASSWD" ];
         }
       ];
@@ -375,6 +377,10 @@ in
         # Run by myParcelle's quota guard launcher for each agent call
         # (./github-agent-credential.bash).
         "github-agent-broker/credential".source = "${credential}/libexec/atyrode/github-agent-credential";
+      }
+      // lib.optionalAttrs reviewer.enable {
+        "github-agent-broker/reviewer-review".source =
+          "${reviewerReview}/libexec/atyrode/github-reviewer-review";
       }
       # The gh configuration of an agent call for each account: its requests
       # go to the broker's socket. git stays on SSH, as for the operator.

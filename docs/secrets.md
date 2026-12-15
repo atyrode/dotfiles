@@ -462,7 +462,7 @@ connect to it directly. The operator's account may run exactly one command as
 the reviewer account, through a sudoers rule:
 
 ```sh
-sudo -n -u myparcelle-reviewer /run/current-system/sw/bin/github-reviewer-review \
+sudo -n -u myparcelle-reviewer /etc/github-agent-broker/reviewer-review \
   <PR> <full head SHA> APPROVE|REQUEST_CHANGES|COMMENT < body.txt
 ```
 
@@ -478,10 +478,14 @@ boundary. The operator's account has passwordless sudo
 ([#1148](https://github.com/atyrode/dotfiles/issues/1148), accepted risk), so an
 author agent that deliberately sets out to approve its own pull request can
 still become the reviewer account. What it does give: a session that is not
-trying to cannot approve by accident, because the socket refuses its UID and the
-one command is named only in the reviewer's instructions; every approval is a
-GitHub review by `myparcelle-reviewer[bot]`, never the branch writer's identity,
-bound to the head examined; and the sudo log and the journal record who asked.
+trying to cannot approve by accident, because the socket refuses its UID and an
+approval takes a deliberate call to the wrapper, which only reviewer procedures
+(myParcelle's `pr:review`) name; every approval is a GitHub review by
+`myparcelle-reviewer[bot]`, never the branch writer's identity, bound to the
+head examined; and the journal records each call with the pull request, head
+and event. The sudo log and the journal record the calling account, which is the
+operator's for every agent session: they attribute the account, not the session
+that asked.
 
 The route is off until the App exists:
 `atyrode.githubAgentBroker.reviewer.appId` is null, and nothing is declared

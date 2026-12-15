@@ -15,14 +15,14 @@ export const RELEASE_STEPS: ReleaseState[] = ["frozen", "qualifying", "waiting o
 
 export interface Ref { text: string; url: string }
 export interface Ask {
-  id: string; lane: string; label: string; labelSource: Source; question: string;
+  id: string; lane: string; laneLabel?: string; label: string; labelSource: Source; question: string;
   /** yours: he was asked. agents: not put to him yet, or he replied and the lane owes the follow-up. later: not due, or delegated. */
   group: "yours" | "agents" | "later";
   status: Decision["status"]; since: string | null; ageHours: number | null;
   /** Open items this answer frees: its subjects and everything queued behind them. */
   unblocks: number; refs: Ref[];
   /** Where he answers what was put to him: the Suivi ticket for a flag, the lane's Tern tab otherwise. */
-  answer: { where: "suivi" | "tern"; url: string | null } | null;
+  answer: { where: "suivi" | "tern"; url: string | null; paneId?: number } | null;
 }
 /** One thing a lane waits on: another lane (`lane`), or a cause such as its own queue. */
 export interface Waiting { on: string; label: string; lane: boolean; count: number }
@@ -112,19 +112,31 @@ export function derive(s: Snapshot): Board {
   };
 
   // ---- needs you
-  const group = (st: Decision["status"]): Ask["group"] => (st === "asked" || st === "flagged" ? "yours" : st === "not-due" || st === "delegated" ? "later" : "agents");
-  const asks: Ask[] = s.operatorDecisions.map((d) => ({
-    id: d.id, lane: d.lane, label: d.short ?? askLabel(d.question), labelSource: d.short ? "parsed" : "inferred", question: d.question,
-    group: group(d.status), status: d.status, since: d.since, ageHours: d.since ? hours(d.since) : null,
-    unblocks: reach(d.subjects.filter(open), waitedBy).size,
-    refs: [
-      ...d.subjects.map((n) => ({ text: `#${n}`, url: byNumber.get(n)?.url ?? `https://github.com/${REPO}/issues/${n}` })),
-      ...d.tickets.map((n) => ({ text: `n° ${n}`, url: d.link ?? SUIVI_URL })),
-    ],
-    answer: d.status === "flagged" ? { where: "suivi", url: d.link ?? SUIVI_URL } : d.status === "asked" ? { where: "tern", url: null } : null,
+  const live = s.liveAsks ?? [];
+  const liveTickets = new Set(live.flatMap((a) => a.tickets));
+  const reaskedTickets = new Set(s.operatorDecisions.filter((d) => d.status === "asked").flatMap((d) => d.tickets));
+  const asks: Ask[] = live.map((a) => ({
+    id: `live:${a.paneId}:${a.id}`, lane: a.lane ?? "", laneLabel: a.lane ? undefined : `${a.session} › ${a.tab}`,
+    label: a.question, labelSource: "parsed", question: a.question, group: "yours", status: "asked",
+    since: a.since, ageHours: hours(a.since), unblocks: 0, refs: [],
+    answer: { where: "tern", url: null, paneId: a.paneId },
   }));
+  for (const d of s.operatorDecisions) {
+    if (d.status === "flagged" && d.tickets.some((n) => liveTickets.has(n) || reaskedTickets.has(n))) continue;
+    asks.push({
+      id: d.id, lane: d.lane, label: d.short ?? askLabel(d.question), labelSource: d.short ? "parsed" : "inferred", question: d.question,
+      group: d.status === "flagged" ? "yours" : d.status === "not-due" || d.status === "delegated" ? "later" : "agents",
+      status: d.status === "asked" ? "not-asked" : d.status, since: d.since, ageHours: d.since ? hours(d.since) : null,
+      unblocks: reach(d.subjects.filter(open), waitedBy).size,
+      refs: [
+        ...d.subjects.map((n) => ({ text: `#${n}`, url: byNumber.get(n)?.url ?? `https://github.com/${REPO}/issues/${n}` })),
+        ...d.tickets.map((n) => ({ text: `n° ${n}`, url: d.link ?? SUIVI_URL })),
+      ],
+      answer: d.status === "flagged" ? { where: "suivi", url: d.link ?? SUIVI_URL } : null,
+    });
+  }
   const rank = { yours: 0, agents: 1, later: 2 };
-  asks.sort((a, b) => rank[a.group] - rank[b.group] || b.unblocks - a.unblocks || (b.ageHours ?? -1) - (a.ageHours ?? -1));
+  asks.sort((a, b) => rank[a.group] - rank[b.group] || (a.group === "yours" ? (b.ageHours ?? -1) - (a.ageHours ?? -1) : b.unblocks - a.unblocks || (b.ageHours ?? -1) - (a.ageHours ?? -1)));
 
   // ---- stuck: one cause per open PR that cannot move on its own
   const causes = new Map<string, Cause>();

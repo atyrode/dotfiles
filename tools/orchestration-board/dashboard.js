@@ -26,6 +26,7 @@ const lane = (id) => B.lanes.find((l) => l.id === id);
 const item = (n) => S.items.find((i) => i.number === n);
 const label = (n) => B.labels[n]?.text ?? `#${n}`;
 const laneChip = (id) => `<span class="chip">${esc(lane(id)?.name ?? id.toUpperCase())}</span>`;
+const askLaneChip = (a) => a.laneLabel ? `<span class="chip">${esc(a.laneLabel)}</span>` : laneChip(a.lane);
 const src = (s) => `<span class="src" title="${s === "parsed" ? "Read from a lane manifest" : "Worked out by the dashboard"}">${s}</span>`;
 const paris = (iso, opts) => new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Paris", ...opts }).format(new Date(iso));
 const day = (name) => (/^\d{4}-\d{2}-\d{2}$/.test(name) ? paris(name + "T12:00:00Z", { day: "numeric", month: "short" }) : name);
@@ -44,7 +45,7 @@ const STATUS = {
 function answerLink(a, cls) {
   if (!a.answer) return "";
   if (a.answer.where === "suivi") return `<a class="${cls}" target="_blank" rel="noopener" href="${esc(a.answer.url)}">Decide in Suivi ${ic("out")}</a>`;
-  const pane = lane(a.lane)?.paneId;
+  const pane = a.answer.paneId;
   return pane ? `<button class="${cls}" data-focus="${pane}">Answer in Tern ${ic("arrow")}</button>` : "";
 }
 
@@ -76,7 +77,7 @@ function itemRow(n) {
 }
 function askRow(a) {
   return `<button class="row ${a.group === "yours" ? "you" : ""}" data-open="ask:${esc(a.id)}"><span class="dot"></span><span class="l one">${esc(a.label)}</span>
-    <span class="meta">${a.unblocks > 1 ? `${ic("free")}${a.unblocks}` : ""} ${laneChip(a.lane)} ${a.ageHours != null ? age(a.ageHours) : ""}</span>
+    <span class="meta">${a.unblocks > 1 ? `${ic("free")}${a.unblocks}` : ""} ${askLaneChip(a)} ${a.ageHours != null ? age(a.ageHours) : ""}</span>
     ${a.answer ? `<span class="more">${a.answer.where === "suivi" ? "Decide in Suivi" : "Answer in Tern"}</span>` : ""}</button>`;
 }
 const section = (title, html, n) => (html ? `<section><div class="eyebrow">${esc(title)}${n != null ? ` · ${n}` : ""}</div>${html}</section>` : "");
@@ -113,10 +114,10 @@ const VIEWS = {
     const a = B.asks.find((x) => x.id === id), l = lane(a.lane);
     return {
       title: esc(a.label),
-      sub: `${laneChip(a.lane)} ${esc(STATUS[a.status](a))}`,
+      sub: `${askLaneChip(a)} ${esc(STATUS[a.status](a))}`,
       body: `<div class="actions">${answerLink(a, "btn primary")}
           ${a.refs.filter((r) => r.url !== a.answer?.url).map((r) => `<a class="btn" target="_blank" rel="noopener" href="${esc(r.url)}">${esc(r.text)} ${ic("out")}</a>`).join("")}
-          <button class="btn" data-open="lane:${esc(a.lane)}">${esc(l?.name ?? a.lane)} lane</button></div>`
+          ${l ? `<button class="btn" data-open="lane:${esc(a.lane)}">${esc(l.name)} lane</button>` : ""}</div>`
         + section("The question", `<p class="prose">${esc(a.question)}${src("parsed")}</p>`)
         + `<dl class="kv"><dt>Short title</dt><dd>${a.labelSource === "parsed" ? "Written by the lane" : "Worked out from the question"}${src(a.labelSource)}</dd>
           ${a.since ? `<dt>Since</dt><dd>${paris(a.since, { weekday: "short", hour: "2-digit", minute: "2-digit" })} Paris</dd>` : ""}
@@ -242,7 +243,7 @@ const pills = (l) => pill("review", l.pills.review, "", "In review") + pill("blo
 /** One question put to him: the row opens its details, the button goes straight to where he answers. */
 function askHTML(a) {
   return `<div class="ask"><span class="bar"></span><div class="c"><button class="q" data-open="ask:${esc(a.id)}"><span class="l">${esc(a.label)}</span>
-    <span class="m">${laneChip(a.lane)}${a.ageHours != null ? `<span>${age(a.ageHours)}</span>` : ""}${a.unblocks > 1 ? `<span class="free" title="Frees ${a.unblocks} items">${ic("free")}${a.unblocks}</span>` : ""}</span></button>
+    <span class="m">${askLaneChip(a)}${a.ageHours != null ? `<span>${age(a.ageHours)}</span>` : ""}${a.unblocks > 1 ? `<span class="free" title="Frees ${a.unblocks} items">${ic("free")}${a.unblocks}</span>` : ""}</span></button>
     ${answerLink(a, "go")}</div></div>`;
 }
 

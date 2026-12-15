@@ -19,7 +19,7 @@
  * Run through refresh.ts (once) or serve.ts (live).
  * Environment: ORCH_REPO (owner/name), ORCH_DIR (charters, manifests, redact.txt), ORCH_SUIVI_URL (the ticket list).
  */
-import { readFileSync, readdirSync, statSync, existsSync } from "node:fs";
+import { readFileSync, readdirSync, statSync, existsSync, openSync, readSync, closeSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -80,12 +80,14 @@ export interface Release {
 }
 export interface Promise_ { lane: string; text: string; done: boolean; items: number[] }
 export interface Stale { item: string; reason: string; lane: string | null; ageHours: number | null; source: "parsed" | "inferred" }
+export interface LiveAsk { id: string; paneId: number; lane: string | null; session: string; tab: string; title: string; since: string; question: string; tickets: number[] }
+
 
 export interface Snapshot {
   generatedAt: string; repo: string;
   thresholds: { stalePrHours: number; staleIssueHours: number; staleManifestHours: number };
   lanes: Lane[]; items: Item[]; dependencies: Dependency[]; holds: Hold[];
-  operatorDecisions: Decision[]; promises: Promise_[]; stale: Stale[]; release: Release;
+  operatorDecisions: Decision[]; liveAsks: LiveAsk[]; promises: Promise_[]; stale: Stale[]; release: Release;
   notes: { sources: string; parsing: string; states: string };
 }
 
@@ -212,6 +214,79 @@ async function ternSessions(lanes: Lane[]) {
       };
     }
   } catch { /* tern not running: sessions stay null */ }
+}
+
+interface TernInspect extends TernLs {
+  panes: { pane: number; title: string; omp_session_file?: string }[];
+}
+
+/** Read a bounded tail, discarding the potentially partial first JSONL record. */
+function sessionTail(path: string): string {
+  const fd = openSync(path, "r");
+  try {
+    const size = statSync(path).size, start = Math.max(0, size - 4 * 1024 * 1024);
+    const buffer = Buffer.alloc(size - start);
+    const length = readSync(fd, buffer, 0, buffer.length, start);
+    const text = buffer.toString("utf8", 0, length);
+    return start ? text.slice(text.indexOf("\n") + 1) : text;
+  } finally { closeSync(fd); }
+}
+
+/** HTMLRewriter decodes entities while collecting the first heading, legend or paragraph. */
+async function questionText(html: string): Promise<string> {
+  for (const selector of ["h1, h2, h3, h4, h5, h6", "legend", "p"]) {
+    let found = false, active = false, text = "";
+    const rewriter = new HTMLRewriter().on(selector, {
+      element(element) {
+        if (found) return;
+        found = active = true;
+        element.onEndTag(() => { active = false; });
+      },
+      text(chunk) { if (active) text += chunk.text; },
+    });
+    await rewriter.transform(new Response(html)).text();
+    if (clean(text)) return cap(clean(text), 200);
+  }
+  return "Question in Tern";
+}
+
+async function pendingAsks(lanes: Lane[]): Promise<LiveAsk[]> {
+  if (!existsSync(TERN)) return [];
+  let inspect: TernInspect;
+  try {
+    const p = Bun.spawn([TERN, "inspect", "--json"], { stdout: "pipe", stderr: "ignore" });
+    inspect = JSON.parse(await new Response(p.stdout).text()) as TernInspect;
+  } catch { return []; }
+  const results: LiveAsk[] = [];
+  for (const pane of inspect.panes ?? []) {
+    if (!pane.omp_session_file) continue;
+    const location = (inspect.sessions ?? []).flatMap((session) => (session.tabs ?? []).map((tab) => ({ session, tab })))
+      .find(({ tab }) => tab.blocks?.some((block) => block.id === pane.pane));
+    if (!location) continue;
+    let tail: string;
+    try { tail = sessionTail(pane.omp_session_file); } catch { continue; }
+    const calls = new Map<string, { html: string; since: string }>();
+    const answered = new Set<string>();
+    for (const line of tail.split("\n")) {
+      let entry: { type?: string; timestamp?: string; message?: { role?: string; toolCallId?: string; content?: { type?: string; name?: string; id?: string; arguments?: { html?: string } }[] } };
+      try { entry = JSON.parse(line); } catch { continue; }
+      if (entry.type !== "message" || !entry.message) continue;
+      if (entry.message.role === "toolResult" && entry.message.toolCallId) answered.add(entry.message.toolCallId);
+      if (entry.message.role === "assistant" && Array.isArray(entry.message.content)) {
+        for (const item of entry.message.content) if (item.type === "toolCall" && item.name === "ask" && item.id && entry.timestamp)
+          calls.set(item.id, { html: item.arguments?.html ?? "", since: entry.timestamp });
+      }
+    }
+    const lane = lanes.find((l) => l.session?.paneId === pane.pane || (location.session.name === "myParcelle" && l.session?.tab === location.tab.name));
+    for (const [id, call] of calls) if (!answered.has(id)) results.push({
+      id, paneId: pane.pane, lane: lane?.id ?? null,
+      session: clean(location.session.name.replace(/\p{Co}/gu, "")),
+      tab: clean(location.tab.name.replace(/\p{Co}/gu, "")),
+      title: clean((pane.title ?? "").replace(/\p{Co}/gu, "")),
+      since: call.since, question: await questionText(call.html), tickets: tickets(call.html),
+    });
+  }
+  return results;
 }
 
 // ---------------------------------------------------------------- manifests
@@ -418,6 +493,7 @@ export async function collect(): Promise<Snapshot> {
   const lanes = parseCharters();
   const manifests = readManifests().filter((m) => lanes.some((l) => l.id === m.lane || l.name.toLowerCase() === m.lane));
   await ternSessions(lanes);
+  const liveAsks = await pendingAsks(lanes);
 
   const [prs, issues, mergedPrs, releases] = await Promise.all([
     gh<GhPr[]>(["pr", "list", "-R", REPO, "--state", "open", "--limit", "300", "--json", "number,title,labels,isDraft,reviewDecision,mergeStateStatus,updatedAt,url,headRefOid,statusCheckRollup"]),
@@ -597,7 +673,7 @@ export async function collect(): Promise<Snapshot> {
     repo: REPO,
     thresholds: { stalePrHours: STALE_PR_HOURS, staleIssueHours: STALE_ISSUE_HOURS, staleManifestHours: STALE_MANIFEST_HOURS },
     lanes, items, dependencies: deps, holds,
-    operatorDecisions: decisions,
+    operatorDecisions: decisions, liveAsks,
     promises, stale,
     release: parseRelease(manifests, allHolds, exempt, freezeActive, releases[0] ?? null),
     notes: {

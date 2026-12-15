@@ -188,6 +188,32 @@ expect(scans[1] == ["unit:system:b.service", "unit:system:c.service"], f"the pro
 expect(scans[2][0] == "unit:system:c.service" and set(sum(scans, [])) == set(alerts), f"and the rest take turns: {scans}")
 expect(all(e["alerting"] for e in h.state["checks"].values() if "fails" in e and e["fails"]), "units left unproven stay open")
 
+# A probe that started first, with a full budget, and still overran it (20 s + 26 s) is slow itself: it must not go
+# first every scan and leave the fast unit behind it unprobed forever.
+clock = Clock()
+def first_is_slow(key, since, deadline):
+    h.asked.append(key)
+    if key.endswith("a.service"):
+        clock.now += min(46, deadline - clock.now)
+        return None if clock.now >= deadline else False
+    clock.now += 1
+    return False
+h = Harness()
+h.recovered = first_is_slow
+two = {f"unit:system:{n}.service": "failed" for n in "ab"}
+for _ in range(2):
+    h.tick({**two, "units:system": None}, ["unit:system:"])
+h.asked.clear()
+with patch.object(oa.time, "monotonic", lambda: clock.now):
+    scans = []
+    for _ in range(2):
+        clock.now = 0.0
+        h.tick({"units:system": None}, ["unit:system:"])
+        scans.append(list(h.asked))
+        h.asked.clear()
+expect(scans[0] == ["unit:system:a.service"], f"the slow first probe spends the budget: {scans}")
+expect(scans[1][0] == "unit:system:b.service", f"the fast unit it starved goes first next scan, the slow one does not: {scans}")
+
 # account_missing tells a missing entry from a failed lookup; pwd.getpwnam cannot.
 expect(oa.account_missing("no-such-account-zz9") is True, "an unknown name is missing")
 expect(oa.account_missing("root") is False, "root exists")

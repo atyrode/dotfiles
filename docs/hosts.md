@@ -622,7 +622,8 @@ last showed it failing, or once its unit file or its account is gone. Until then
 it stays open and is reminded daily. An alert kept from before this was recorded
 needs a start after the first scan that upgraded it, listed or not. The proofs
 share a 45 second budget per scan, least recently checked first (a check cut short
-by the budget goes first next scan); units left over stay open until a later scan. A user unit whose manager is not running stays as
+because earlier ones used the budget goes first next scan; one that overran a
+full budget on its own does not); units left over stay open until a later scan. A user unit whose manager is not running stays as
 it was, unless the name service says its account does not exist (a failed lookup
 is not that). A failing check whose
 failure detail changes (for example a new `reason`) is sent again once the new

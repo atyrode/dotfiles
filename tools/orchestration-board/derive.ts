@@ -5,10 +5,8 @@
  * Nothing here reads a file or the network. A `…Source` field says where a line came from:
  * "parsed" (a lane wrote it in its manifest) or "inferred" (worked out here).
  */
-import { REPO } from "./collect.ts";
+import { REPO, SUIVI_URL } from "./collect.ts";
 import type { Decision, Item, Snapshot } from "./collect.ts";
-
-const SUIVI_URL = process.env.ORCH_SUIVI_URL ?? "https://myparcelle.fr/admin/feedback";
 
 export type Light = "green" | "amber" | "red";
 export type Source = "parsed" | "inferred";

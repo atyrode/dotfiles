@@ -17,7 +17,7 @@
  * Private terms to hide are read at run time from DIR/redact.txt (one per line); none live here.
  *
  * Run through refresh.ts (once) or serve.ts (live).
- * Environment: ORCH_REPO (owner/name), ORCH_DIR (charters, manifests, redact.txt).
+ * Environment: ORCH_REPO (owner/name), ORCH_DIR (charters, manifests, redact.txt), ORCH_SUIVI_URL (the ticket list).
  */
 import { readFileSync, readdirSync, statSync, existsSync } from "node:fs";
 import { homedir } from "node:os";
@@ -28,6 +28,8 @@ const HOME = homedir();
 export const ORCH = process.env.ORCH_DIR ?? join(HOME, ".local/state/myparcelle/orchestration");
 export const DEFAULT_OUT = join(ORCH, "proto");
 export const TERN = join(HOME, ".local/share/tern/build/tern");
+/** The Suivi ticket list; a ticket's own page is this URL plus `#<id>`. */
+export const SUIVI_URL = process.env.ORCH_SUIVI_URL ?? "https://myparcelle.fr/admin/feedback";
 
 export const STALE_PR_HOURS = 24;
 export const STALE_ISSUE_HOURS = 24 * 7;
@@ -321,14 +323,25 @@ function parseDecisions(m: Manifest, now: Date): Decision[] {
         const q = clean(e.txt);
         const subjects = nums(q.split(":")[0]).length ? nums(q.split(":")[0]) : nums(q).slice(0, 1);
         const key = subjects.length ? `#${subjects[0]}` : tickets(q).length ? `n${tickets(q)[0]}` : q.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24);
+        const link = /https?:\/\/[^\s)>\]]+/.exec(q)?.[0].replace(/[.,;:!?]+$/, "") ?? null;
+        // A decision that waits on him and gives its Suivi ticket, with no other status word, is decided on that ticket.
+        const status = e.st === "unspecified" && section === "decisions-waiting" && link?.startsWith(SUIVI_URL) ? "flagged" : e.st;
         out.push({
           id: `${m.lane}:${key}`, lane: m.lane, question: cap(q.replace(/\bshort:\s*[^.\n|—]+[.|—]?\s*/i, ""), 420), short: pickShort(q),
-          since: parseSince(q, now), link: /https?:\/\/[^\s)>\]]+/.exec(q)?.[0].replace(/[.,;]+$/, "") ?? null, status: e.st, items: nums(q), subjects, tickets: tickets(q), section, source: "parsed",
+          since: parseSince(q, now), link, status, items: nums(q), subjects, tickets: tickets(q), section, source: "parsed",
         });
       }
     }
   }
-  return out;
+  // An entry that only points back ("n° 12 (see above)") is the earlier entry; any other repeat of a key gets its own id.
+  const seen = new Map<string, number>();
+  return out.filter((d) => {
+    const n = seen.get(d.id) ?? 0;
+    if (n && /\b(?:see|as|same as) above\b/i.test(d.question)) return false;
+    seen.set(d.id, n + 1);
+    if (n) d.id += `-${n + 1}`;
+    return true;
+  });
 }
 
 function parsePromises(m: Manifest): Promise_[] {

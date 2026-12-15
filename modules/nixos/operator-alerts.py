@@ -19,9 +19,22 @@ a file read from the systemd credential directory, never from argv.
 Every check keeps its observations (the run of failures, its first time, the repeats of a detail) apart from
 what it owes the admin: the open `card` as the admin will show it once everything planned has arrived, and a
 `queue` of messages, each planned whole when its transition is seen (opening, change, recovery, cancellation) with
-the time observed and the episode it belongs to. What is queued goes out each run, the checks taking turns and each
-in order, whether or not the check was seen this run, and leaves the queue only when the ingest accepted it, so an admin outage, an
-unregistered key or the rate limit defers messages instead of losing or reordering them.
+the time observed and the episode (`since`) it belongs to.
+
+Invariants (checks/fleet/operator-alerts-test.py holds each one):
+
+1. Observing and delivering are separate. A message is planned once, stored whole, and sent unchanged (same dedupe
+   key) until the ingest answers for it; what the ingest accepted is that message, not what a later scan saw. A
+   check is judged against its projected `card`, never against what happens to have been delivered.
+2. Every opening the admin accepted, or may have (it was in a request that got no answer), gets exactly one closure,
+   after it. Only whole episodes none of whose messages was ever in a request (`attempted`) are shed, and only an
+   opening that really can be closed owes one: a one-shot notice (a PC wake wait) has no closure and owes nothing.
+   A request the admin definitely refused (a 4xx) admitted nothing, so it clears the marks.
+3. Queues are bounded. A request carries at most ATTEMPT_PREFIX messages of a check, so what is marked stays within the
+   front of its queue; past MAX_QUEUE the unmarked complete episodes, then the oldest unmarked one-shot notices, are shed.
+4. No check starves another. The batch is filled in turns across checks, each in order, from a cursor kept in the
+   state, so a backlog of checks that sort first cannot hold a later critical one out of every batch.
+5. A message goes out whether or not the check was seen this run, and state from before the queue owes what it owed.
 
 Usage: operator-alerts CONFIG.json
 """
@@ -673,32 +686,48 @@ def standalone_message(host, title, line, severity, tag):
     }
 
 
-# What a check may have waiting for the admin. Past it, whole episodes that opened and closed behind the head (which
-# may already be at the admin) are shed, oldest first: an admin that stays out while a check flaps loses the short
-# episodes the operator could not have acted on, not the state of the card.
-MAX_QUEUE = 8
+ATTEMPT_PREFIX = 4  # Messages of one check in one request.
+MAX_QUEUE = 2 * ATTEMPT_PREFIX + 2  # The marked ones, the closures they owe, and the current episode's opening and reminder.
 FINAL_PHASES = ("resolved", "cancelled")
 
 
 def shed(queue):
-    for index in range(1, len(queue)):
-        if queue[index]["phase"] != "opened":
-            continue
-        since = queue[index]["since"]
-        closing = [i for i in range(index + 1, len(queue)) if queue[i]["since"] == since and queue[i]["phase"] in FINAL_PHASES]
-        if closing:
-            drop = {i for i in range(index, closing[0] + 1) if queue[i]["since"] == since}
-            queue[:] = [item for i, item in enumerate(queue) if i not in drop]
+    """Drop the oldest whole episode that never went into a request, else the oldest unmarked one-shot notice."""
+    episodes = {}
+    for index, item in enumerate(queue):
+        episodes.setdefault(item["since"], []).append(index)
+    for indexes in sorted(episodes.values()):
+        items = [queue[i] for i in indexes]
+        if (
+            not any(item.get("attempted") for item in items)
+            and any(item["phase"] == "opened" and not item.get("oneshot") for item in items)
+            and any(item["phase"] in FINAL_PHASES for item in items)
+        ):
+            queue[:] = [item for i, item in enumerate(queue) if i not in indexes]
+            return True
+    for index, item in enumerate(queue):
+        if item.get("oneshot") and not item.get("attempted"):
+            del queue[index]
             return True
     return False
 
 
-def enqueue(entry, phase, body, message, since, previous=None, before=None):
+def enqueue(entry, phase, body, message, since, previous=None, before=None, oneshot=False):
     """Queue one transition, planned whole: what is sent is this message, unchanged, until the ingest accepts it."""
     queue = entry.setdefault("queue", [])
-    queue.append({"phase": phase, "body": body, "message": message, "since": since, "previous": previous, "before": before})
+    item = {"phase": phase, "body": body, "message": message, "since": since, "previous": previous, "before": before}
+    if oneshot:
+        item["oneshot"] = True
+    queue.append(item)
     while len(queue) > MAX_QUEUE and shed(queue):
         pass
+
+
+def cancelled(host, since):
+    """A refused or unverified WSL receipt: the plain block and the standalone message (it claims no clear receipt)."""
+    text = "The WSL CI receipt-blocked start or restore was cancelled, not verified; a stop may still be in progress."
+    message = standalone_message(host, "WSL CI receipt-blocked start or restore cancelled", text, "info", f"wsl-receipt-cancelled:{int(since)}")
+    return f"**{host}** · {text}", message
 
 
 def migrate(key, entry, now, cfg):
@@ -706,7 +735,9 @@ def migrate(key, entry, now, cfg):
 
     What they still owe is rebuilt first, before any new observation is judged: a failure that counted as an alert
     and never went out (`alerting` false with the debounce count reached) is an opening, and an alert whose pass was
-    seen and never went out (`alerting` true with no failures counted) is a closure.
+    seen and never went out (`alerting` true with no failures counted) is a closure. For the WSL receipt that state
+    was also left by a cancellation, which cannot be told apart, so it is announced as the cancellation: no claim
+    that a clear receipt was seen.
     """
     if "alerting" not in entry:
         return
@@ -716,7 +747,10 @@ def migrate(key, entry, now, cfg):
     detail = entry.get("detail", "")
     fails = entry.get("fails", 0)
     if alerting and fails == 0:
-        if key != WSL_PENDING_KEY:
+        if key == WSL_RECEIPT_KEY:
+            body, message = cancelled(host, since)
+            enqueue(entry, "cancelled", body, message, since)
+        elif key != WSL_PENDING_KEY:
             was = detail if shown is None else shown
             body = block(host, key, was, now - since, recovered=True)
             enqueue(entry, "resolved", body, ingest_message(host, key, was, since, now, "resolved", text=body), since)
@@ -727,7 +761,7 @@ def migrate(key, entry, now, cfg):
     elif fails >= (1 if key == WSL_PENDING_KEY else cfg["failuresBeforeAlert"]):
         body = block(host, key, detail, now - since)
         entry["card"] = {"since": since, "shown": detail, "notified": now}
-        enqueue(entry, "opened", body, ingest_message(host, key, detail, since, now, "opened", text=body), since)
+        enqueue(entry, "opened", body, ingest_message(host, key, detail, since, now, "opened", text=body), since, oneshot=key == WSL_PENDING_KEY)
 
 
 def advance(state, results, owned, now, cfg, recovered=unit_recovered):
@@ -818,10 +852,8 @@ def advance(state, results, owned, now, cfg, recovered=unit_recovered):
             if card is None:
                 continue
             if detail is WSL_RECEIPT_CANCELLED:
-                text = "The WSL CI receipt-blocked start or restore was cancelled, not verified; a stop may still be in progress."
-                enqueue(entry, "cancelled", f"**{cfg['host']}** \u00b7 {text}", standalone_message(
-                    cfg["host"], "WSL CI receipt-blocked start or restore cancelled", text,
-                    "info", f"wsl-receipt-cancelled:{int(card['since'])}"), card["since"])
+                body, message = cancelled(cfg["host"], card["since"])
+                enqueue(entry, "cancelled", body, message, card["since"])
             elif key != WSL_PENDING_KEY:  # One message per outage: its end is not announced.
                 body = block(cfg["host"], key, card["shown"], now - card["since"], recovered=True)
                 enqueue(entry, "resolved", body, ingest_message(cfg["host"], key, card["shown"], card["since"], now, "resolved", text=body), card["since"])
@@ -840,7 +872,7 @@ def advance(state, results, owned, now, cfg, recovered=unit_recovered):
             if entry["fails"] >= threshold:
                 body = block(cfg["host"], key, detail, now - entry["since"])
                 entry["card"] = {"since": entry["since"], "shown": detail, "notified": now}
-                enqueue(entry, "opened", body, ingest_message(cfg["host"], key, detail, entry["since"], now, "opened", text=body), entry["since"])
+                enqueue(entry, "opened", body, ingest_message(cfg["host"], key, detail, entry["since"], now, "opened", text=body), entry["since"], oneshot=key == WSL_PENDING_KEY)
             continue
         if key in (WSL_RECEIPT_KEY, WSL_PENDING_KEY):
             continue
@@ -859,10 +891,12 @@ def advance(state, results, owned, now, cfg, recovered=unit_recovered):
         message = ingest_message(cfg["host"], key, detail, card["since"], now, "ongoing", previous, text=body, marker=now)
         enqueue(entry, "ongoing", body, message, card["since"], previous, before)
         card["shown"], card["notified"] = detail, now
-    # Everything planned goes out, in order within a check, whether or not this scan saw it: the checks take turns, so one
-    # with a long queue does not hold the others back from the batch, which the ingest admits in order.
-    lanes = [(checks[key], checks[key]["queue"]) for key in sorted(checks) if checks[key].get("queue")]
-    for depth in range(max((len(queue) for _, queue in lanes), default=0)):
+    # Everything planned goes out, in order within a check, whether or not this scan saw it: the checks take turns,
+    # starting after the one served last, so none holds the others back from a batch, which the ingest admits in order.
+    cursor = state.get("cursor", "")
+    queued = [key for key in sorted(checks) if checks[key].get("queue")]
+    lanes = [(checks[key], checks[key]["queue"]) for key in [k for k in queued if k > cursor] + [k for k in queued if k <= cursor]]
+    for depth in range(ATTEMPT_PREFIX):
         for entry, queue in lanes:
             if depth < len(queue):
                 changes.append((queue[depth]["body"], entry, True, queue[depth]["message"]))
@@ -994,6 +1028,16 @@ def run(cfg, state, sender, collector=collect, now=None, recovered=unit_recovere
             print(f"rate limit: {len(changes)} change(s) deferred", file=sys.stderr)
         else:
             taken, text = fit(changes)
+            # Marked before the request goes out (and stored with the timestamp floor, before it): from here on these
+            # may be at the admin, which no scan may shed or replace.
+            names = {id(entry): name for name, entry in state.get("checks", {}).items()}
+            for _, entry, queued, message in taken:
+                if queued is None:
+                    continue
+                state["cursor"] = names[id(entry)]
+                for item in entry["queue"]:
+                    if item["message"] is message:
+                        item["attempted"] = True
             try:
                 sender(text, [message for _, _, _, message in taken][:MAX_BATCH])
             except (OSError, ValueError, KeyError, http.client.HTTPException) as error:
@@ -1004,6 +1048,12 @@ def run(cfg, state, sender, collector=collect, now=None, recovered=unit_recovere
                 if code in (401, 403, 409):
                     print("the admin refused the signature: this host's key is not registered, or its clock is off", file=sys.stderr)
                 status = 1
+                if isinstance(error, urllib.error.HTTPError) and 400 <= error.code < 500:
+                    # Refused before anything was admitted: nothing of this request is at the admin.
+                    for _, entry, queued, message in taken:
+                        for item in entry["queue"] if queued else ():
+                            if item["message"] is message:
+                                item.pop("attempted", None)
             else:
                 sent.append(now)
                 for _, entry, queued, _ in taken:

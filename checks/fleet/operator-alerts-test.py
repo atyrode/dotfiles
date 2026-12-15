@@ -855,7 +855,8 @@ queue = h.state["checks"]["a"]["queue"]
 expect(len(queue) <= oa.MAX_QUEUE and queue[0]["message"] is head, f"bounded, head kept ({len(queue)})")
 expect([q["phase"] for q in queue][-1] == "resolved" and all(a["phase"] != b["phase"] for a, b in zip(queue, queue[1:])), f"still alternating: {[q['phase'] for q in queue]}")
 h.fail_send = None
-h.tick({"a": None})
+for _ in range(6):
+    h.tick({"a": None})
 expect(h.state["checks"] == {} and h.messages[0]["alert"]["episode"]["phase"] == "opened", "drains and is forgotten")
 h = Harness({**CFG, "maxMessagesPerHour": 1000})
 for _ in range(30):
@@ -863,6 +864,69 @@ for _ in range(30):
         h.tick({"a": result}, minutes=5)
         expect(len(h.state["checks"].get("a", {}).get("queue", [])) == 0, "a healthy admin keeps nothing waiting")
 expect(len(h.messages) == 60, f"{len(h.messages)}")
+
+# Every opening the admin accepted, or may have, gets its closure: what went into a request that got no answer is never shed,
+# whatever flaps behind it. A closure for an earlier card heads the queue, the next episode's opening is the last one marked and
+# its own closure falls just outside the marked front: it still goes out.
+h = Harness({**CFG, "maxMessagesPerHour": 1000})
+h.tick({"a": "A"})
+h.tick({"a": "A"})
+h.fail_send = OSError("no answer")
+with contextlib.redirect_stderr(io.StringIO()):
+    for result in (None, "A", "A", None, "A", "A", None):
+        h.tick({"a": result})
+    for _ in range(30):
+        for result in ("A", "A", None):
+            h.tick({"a": result})
+    queue = h.state["checks"]["a"]["queue"]
+    expect(len(queue) <= oa.MAX_QUEUE, f"bounded ({len(queue)})")
+    marked = [q for q in queue if q.get("attempted")]
+    expect(len(marked) <= oa.ATTEMPT_PREFIX and queue[: len(marked)] == marked, "what was in a request is the front of the queue")
+    owed = {q["since"] for q in marked if q["phase"] == "opened"}
+    expect(all(any(q["since"] == since and q["phase"] == "resolved" for q in queue) for since in owed), "each marked opening still has its closure queued")
+h.fail_send = None
+for _ in range(8):
+    h.tick({"a": None})
+by_episode = {}
+for m in h.messages:
+    by_episode.setdefault(m["alert"]["episode"]["since"], []).append(m["alert"]["episode"]["phase"])
+expect(all(phases == ["opened", "resolved"] for since, phases in by_episode.items() if len(phases) > 1) and all(len(p) == 2 for p in by_episode.values()), f"every opening that went out was closed once: {by_episode}")
+
+# A request the admin refused for certain (a 4xx) admitted nothing: it marks nothing, so a check that flaps under an
+# unregistered key does not pile up unsheddable messages.
+h = Harness({**CFG, "maxMessagesPerHour": 1000})
+h.fail_send = urllib.error.HTTPError("u", 401, "unregistered", {}, None)
+with contextlib.redirect_stderr(io.StringIO()):
+    for _ in range(40):
+        for result in ("A", "A", None):
+            h.tick({"a": result})
+queue = h.state["checks"]["a"]["queue"]
+expect(len(queue) <= oa.MAX_QUEUE and not any(q.get("attempted") for q in queue), f"bounded with nothing marked ({len(queue)})")
+
+# One-shot notices (a PC wake wait has no closure) are bounded too, oldest first.
+h = Harness({**CFG, "maxMessagesPerHour": 1000})
+h.fail_send = OSError("no answer")
+with contextlib.redirect_stderr(io.StringIO()):
+    for _ in range(60):
+        h.tick({oa.WSL_PENDING_KEY: "x"})
+        h.tick({oa.WSL_PENDING_KEY: None})
+queue = h.state["checks"][oa.WSL_PENDING_KEY]["queue"]
+expect(len(queue) <= oa.MAX_QUEUE and all(q["phase"] == "opened" for q in queue), f"one-shot notices bounded ({len(queue)})")
+
+# The batch starts after the check served last: checks that sort first and keep refilling cannot hold a later one out of every
+# batch.
+h = Harness({**CFG, "failuresBeforeAlert": 1, "maxMessagesPerHour": 10_000})
+early = [f"k{i:02d}" for i in range(23)]
+for step in range(30):
+    h.tick({**{n: ("A" if step % 2 == 0 else None) for n in early}, **({"zlate": "A"} if step == 0 else {})})
+expect(any(m["alert"]["episode"]["id"].startswith("ops:t-01:zlate-") for m in h.messages), "the last check is served though twenty-three before it keep refilling")
+
+# State from before the queue: a cancellation that never went out must not become a green recovery.
+h = Harness({**CFG, "maxMessagesPerHour": 50})
+h.state = {"checks": {oa.WSL_RECEIPT_KEY: {"fails": 0, "alerting": True, "notified": h.now - 3600, "since": h.now - 7200, "detail": "blocked"}}}
+h.tick({oa.WSL_RECEIPT_KEY: None})
+expect([m["title"] for m in h.messages] == ["WSL CI receipt-blocked start or restore cancelled"] and h.messages[0]["severity"] == "info" and "alert" in h.messages[0], f"{h.messages}")
+expect("recovered" not in json.dumps(h.messages) and "no longer reports" not in json.dumps(h.messages), "no claim of a clear receipt")
 
 # A cancelled WSL receipt is queued like any other transition: refused, then another block, it is neither lost nor does it
 # hide the new opening.

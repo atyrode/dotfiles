@@ -1448,8 +1448,11 @@ from the toggle key, which stays a forced command for the autoscaler.
   `modules/nixos/myparcelle-ci-wsl.nix`. Rotate by generating a new key,
   replacing that line and applying.
 - **Guest.** The key is authorized for `alex` as
-  `restrict,from="<dev-01 overlay address>/128"`: no forwarding, agent, X11 or
-  terminal, and only from `dev-01`. sshd still listens only on the fleet
+  `restrict,from="<dev-01 overlay address>/128",expiry-time="<YYYYMMDD>"`: no
+  forwarding, agent, X11 or terminal, only from `dev-01`, and only until the
+  expiry date (30 days from the change; the `windows` check requires the
+  option, so renewal is a reviewed PR that moves `agentKeyExpiry`). After it
+  sshd answers `Permission denied (publickey)`. sshd still listens only on the fleet
   address behind the ingress guard that admits only that address, and admits
   only `wsl-ci-toggle` and `alex` from it. The toggle's forced command applies
   to the toggle account alone.
@@ -1478,9 +1481,8 @@ from the toggle key, which stays a forced command for the autoscaler.
 
   Then `ssh wsl-agent 'sudo ci-burst status'`, `ssh wsl-agent 'sudo ci-burst attest'`,
   `ssh wsl-agent 'sudo journalctl -u wireguard-fleet -n 100 --no-pager'` and
-  `ssh wsl-agent 'sudo wg show fleet'` work without a password. A session has no
-  terminal, so `atyrode apply wsl` from it never drains: it refuses while the
-  pool is on (`sudo ci-burst off --hold` first) and applies otherwise.
+  `ssh wsl-agent 'sudo wg show fleet'` work without a password. Agents do not run
+  `atyrode apply wsl` from a session (see the rules below).
 
 **Authority.** `alex` is in `wheel`, and the guest's `wheel` has passwordless
 `sudo` (NixOS-WSL's default, which `modules/nixos/wsl.nix` keeps, and the
@@ -1489,11 +1491,25 @@ key is root on the guest. No narrower grant works for what agents need:
 `atyrode apply` activates an arbitrary closure as root, and the other tools in
 the recovery path escalate too: `ip netns exec` runs any command, `systemctl`
 starts or edits any unit, and `wg showconf` prints the tunnel's private key. A
-`sudoers` allowlist of them would only look narrower. The
-declared bound is the transport: one key, from one address, over the fleet
-overlay. It is a standing grant, not the time-limited approval that #1160's
-acceptance asks for; that remains open. Every login is in the guest's journal
-(`journalctl -u sshd`), and every `sudo` command in `journalctl _COMM=sudo`.
+`sudoers` allowlist of them would only look narrower.
+
+Root on the guest is more than the guest. The guest registers Windows interop
+(`wsl.interop.register`, `wslConf.interop`), so root, and therefore this key,
+can run `cmd.exe` or `powershell.exe` as the operator's Windows user and read
+and write `/mnt/c`. Interop cannot be separated from this guest: the CI pool's
+native attestation, the Windows phase of apply and the Windows PATH recovery all
+use it. Treat the key as a login to the operator's Windows account.
+
+The declared bounds are the transport (one key, one address, the fleet overlay)
+and the expiry date. It is a standing grant until then, not the approval
+#1160's acceptance asks for; that remains open. Every login is in the guest's
+journal (`journalctl -u sshd`) and `sudo` commands in `journalctl _COMM=sudo`,
+but that is a convenience log, not a tamper-evident one: root can rewrite it.
+
+**Rules for agents.** Never run `wsl --shutdown` (it ends this session and the
+CI pool's jobs). Never change Windows state without asking the operator first.
+The Windows phase of `atyrode apply wsl` counts as a Windows change, so the
+operator runs the apply and agents do not.
 
 When the overlay is down the key is unreachable, and that is exactly when the
 guest needs fixing: use the local console. A session's first command may take

@@ -24,6 +24,9 @@ let
   # leaves it). Unlike the toggle key it opens a normal login for the operator's own account, so what it may do is
   # everything that account may do, `sudo` included (see docs/hosts.md, "WSL agent access").
   agentPublicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOlYDUalnOspDlMYONkNUb5ah1LxPAGAeX7k/LaoPk5H dev-01-wsl-agent-admin";
+  # Renewal is a reviewed change: after this date sshd refuses the key (`Permission denied (publickey)`) until a
+  # PR moves it. Current value: 30 days from 2026-12-15.
+  agentKeyExpiry = "20270114";
   remoteCommand = lib.getExe remoteToggle;
   remoteIngress = "wsl-ci-toggle-ingress";
   remoteRequires = [
@@ -966,7 +969,7 @@ in
   users.users.${operator}.openssh.authorizedKeys.keys = [
     # `restrict` closes forwarding, agent, X11 and the PTY; the key is honoured only from dev-01's overlay address,
     # which the ingress guard below also enforces before sshd sees the connection.
-    ''restrict,from="${controllerAddress}/128" ${agentPublicKey}''
+    ''restrict,from="${controllerAddress}/128",expiry-time="${agentKeyExpiry}" ${agentPublicKey}''
   ];
   users.groups.${remoteOperator} = { };
   users.users.${remoteOperator} = {

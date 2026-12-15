@@ -89,12 +89,15 @@ assert lib.assertMsg (
 assert lib.assertMsg
   (
     builtins.length agentKeys == 1
-    && lib.hasPrefix ''restrict,from="${devPrefix}::1/128" ssh-ed25519 '' (builtins.head agentKeys)
+    &&
+      builtins.match ''restrict,from="${devPrefix}::1/128",expiry-time="[0-9]{8}" ssh-ed25519 .*'' (
+        builtins.head agentKeys
+      ) != null
     && !(lib.hasInfix "command=" (builtins.head agentKeys))
     && !config.security.sudo.wheelNeedsPassword
     && builtins.elem "wheel" config.users.users.alex.extraGroups
   )
-  "dev-01's agent key must be a single dev-01-only key for the operator's own account, which keeps passwordless sudo";
+  "dev-01's agent key must be a single dev-01-only key with an expiry date, for the operator's own account, which keeps passwordless sudo";
 assert lib.assertMsg (
   config.clan.core.networking.targetHost == null
 ) "the WSL guest must not advertise a remote deployment target";

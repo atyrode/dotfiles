@@ -163,6 +163,16 @@ pkgs.testers.runNixOSTest {
       restart_port = wsl.succeed("wg show ${interface} listen-port").strip()
       assert f"attempted a reservation of UDP port {restart_port} (" in pin_journal(), pin_journal()
 
+      # The stand-ins have served. The watchdog's timing below runs on a plain tunnel: a route that wins whenever the
+      # pin is being restarted with the tunnel would make a 5 s probe miss for reasons the PC does not have.
+      wsl.succeed(
+          "ip -6 rule del pref 1 ipproto tcp lookup 128 && "
+          "ip -6 rule del priority 1910 uidrange 0-0 to ${canary}/128 ipproto tcp dport 45938 lookup 1910 && "
+          "ip -6 rule del priority 1910 uidrange 0-0 to ${canary}/128 ipproto udp dport 45938 lookup 1910 && "
+          "ip link del mirror0"
+      )
+      wsl.wait_until_succeeds("ping -6 -c1 -W2 ${hubOverlay}")
+
       def invocation():
           return wsl.succeed(f"systemctl show -p InvocationID --value {UNIT}").strip()
 

@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import urllib.error
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -52,6 +53,10 @@ class Harness:
         self.now += minutes * 60
         with patch.object(oa, "account_missing", lambda name: name not in self.accounts):
             return oa.run(self.cfg, self.state, self.sender, lambda cfg: (results, list(owned)), self.now, self.recovered)
+
+
+def instant_of(seconds):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
 
 
 def expect(cond, what):
@@ -651,36 +656,81 @@ def episode_id(key):
 ids = [episode_id(k) for k in ("unit:system:foo@bar.service", "unit:system:foo-bar.service", "unit:system:" + "x" * 150 + "a", "unit:system:" + "x" * 150 + "b")]
 expect(len(set(ids)) == 4 and all(re.fullmatch(r"[a-z0-9][a-z0-9:._-]{0,79}", i) for i in ids), f"episode ids {ids}")
 
-# An opening the admin never received is not lost with the failure: its recovery is owed until accepted, and goes out as a
-# card of the same episode, once.
+# An opening the admin never received is not lost with the failure: it is retried unchanged, and the recovery follows once it
+# is accepted, on the same episode. A unit that only dropped out of the failed list (reset-failed) is no recovery before
+# a start of it is proven, pending opening or not.
 h = Harness()
 h.fail_send = urllib.error.HTTPError("u", 503, "down", {}, None)
+h.ran = False
 with contextlib.redirect_stderr(io.StringIO()):
-    h.tick({"unit:system:ovnfs.service": "failed"})
-    h.tick({"unit:system:ovnfs.service": "failed"})
+    h.tick({"unit:system:ovnfs.service": "failed"}, ("unit:system:",))
+    h.tick({"unit:system:ovnfs.service": "failed"}, ("unit:system:",))
     expect(h.messages == [], "nothing delivered while the admin is down")
-    h.tick({"unit:system:ovnfs.service": None}, ("unit:system:",))
-    expect(h.messages == [], "the owed recovery is retried, not dropped")
+    h.tick({}, ("unit:system:",))
+    expect(h.messages == [] and h.asked, "no proof of a start: still failing, and the proof was asked for")
 h.fail_send = None
 h.tick({}, ("unit:system:",))
-owed = h.messages[-1]
-expect(owed["alert"]["episode"]["phase"] == "resolved" and owed["alert"]["episode"]["id"] == episode_id("unit:system:ovnfs.service"), f"owed recovery {owed}")
+expect([m["alert"]["episode"]["phase"] for m in h.messages] == ["opened"], f"the opening goes first: {h.messages}")
 h.tick({}, ("unit:system:",))
-expect(len(h.messages) == 1 and h.state["checks"] == {}, "delivered once, then forgotten")
+expect(len(h.messages) == 1, "still no recovery without a proven start")
+h.ran = True
+h.tick({}, ("unit:system:",))
+expect([m["alert"]["episode"]["phase"] for m in h.messages] == ["opened", "resolved"], "then the recovery")
+expect(h.messages[0]["alert"]["episode"]["id"] == h.messages[1]["alert"]["episode"]["id"] and h.messages[0]["alert"]["episode"]["since"] == h.messages[1]["alert"]["episode"]["since"], "of the same episode")
+h.tick({}, ("unit:system:",))
+expect(len(h.messages) == 2 and h.state["checks"] == {}, "delivered once, then forgotten")
 
-# A recovery the admin refused, then a new failure, is still the episode the card was opened for: its start does not move.
+# A recovery the admin refused is retried as planned (the same card closes, `until` does not move); a failure seen meanwhile
+# is a new run of failures that starts counting again, and the refused recovery does not leave B's repeat count behind.
 h = Harness()
-h.tick({"unit:system:ovnfs.service": "failed"})
-h.tick({"unit:system:ovnfs.service": "failed"})
+h.tick({"a": "A"})
+h.tick({"a": "A"})
 opened = h.messages[-1]
+h.tick({"a": "B"})
+h.fail_send = urllib.error.HTTPError("u", 503, "down", {}, None)
+attempts = []
+with contextlib.redirect_stderr(io.StringIO()):
+    h.tick({"a": None})
+    h.tick({"a": "B"}, minutes=30)
+h.fail_send = None
+h.tick({"a": "B"})
+closed = h.messages[-1]
+expect(closed["alert"]["episode"]["phase"] == "resolved" and closed["alert"]["episode"]["since"] == opened["alert"]["episode"]["since"], f"closure keeps the opened start: {closed['alert']['episode']}")
+expect(len(h.messages) == 2, f"B's second sighting did not fire a reminder: {[m['alert']['episode']['phase'] for m in h.messages]}")
+h.tick({"a": "B"})
+reopened = h.messages[-1]
+expect(reopened["alert"]["episode"]["phase"] == "opened" and reopened["alert"]["episode"]["since"] > closed["alert"]["episode"]["since"], f"a new episode: {reopened['alert']['episode']}")
+h = Harness()
+h.tick({"a": "A"})
+h.tick({"a": "A"})
+h.tick({"a": "B"})
 h.fail_send = urllib.error.HTTPError("u", 503, "down", {}, None)
 with contextlib.redirect_stderr(io.StringIO()):
-    h.tick({"unit:system:ovnfs.service": None})
+    h.tick({"a": None})
 h.fail_send = None
-h.tick({"unit:system:ovnfs.service": "failed"})
-h.tick({"unit:system:ovnfs.service": None})
-closed = h.messages[-1]
-expect(closed["alert"]["episode"]["phase"] == "resolved" and closed["alert"]["episode"]["since"] == opened["alert"]["episode"]["since"], f"closure keeps the opened start: {closed['alert']['episode']} vs {opened['alert']['episode']}")
+h.tick({"a": None})
+expect(h.messages[-1]["alert"]["episode"]["phase"] == "resolved" and h.messages[-1]["alert"]["episode"]["until"] == instant_of(h.now - 300), "a retried recovery keeps its `until`")
+
+# A lost acknowledgement with a changed detail: the retry is the very payload the admin may already hold, and what is
+# committed is that payload's detail, not the one a later scan saw.
+h = Harness()
+sent = []
+
+
+def accepted_but_lost(text, messages):
+    sent.append(json.dumps(messages, sort_keys=True))
+    raise OSError("lost")
+
+
+h.sender = accepted_but_lost
+with contextlib.redirect_stderr(io.StringIO()):
+    h.tick({"a": "A"})
+    h.tick({"a": "A"})
+    h.tick({"a": "B"}, minutes=10)
+expect(len(sent) == 2 and sent[0] == sent[1], "the retry is the same payload")
+h.sender = Harness.sender.__get__(h)
+h.tick({"a": "B"})
+expect(h.state["checks"]["a"]["shown"] == "A" and h.messages[-1]["alert"]["summary"].endswith("A"), f"committed what was sent: {h.state['checks']['a']}")
 
 # A retry after a lost acknowledgement carries the transition's own dedupe key, not one made from the time of the retry.
 h = Harness()

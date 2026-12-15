@@ -700,7 +700,19 @@ def advance(state, results, owned, now, cfg, recovered=unit_recovered):
     scan_start = int(now * 1_000_000)
 
     def is_open_unit(key):
-        return key.startswith("unit:") and key in checks and checks[key]["alerting"]
+        # Open, or about to be: an opening still waiting for delivery needs the same proof of a start as a delivered one.
+        entry = checks.get(key)
+        return key.startswith("unit:") and entry is not None and (entry["alerting"] or entry.get("pending", {}).get("alerting", False))
+
+    def emit(entry, alerting, shown, body, message):
+        """Record a transition as the entry's pending one, and plan it.
+
+        The message is stored whole and sent unchanged until the ingest accepts it: a retry after a lost
+        acknowledgement is the same payload (the same dedupe key), and what is committed is what was sent, not what a
+        later scan saw.
+        """
+        entry["pending"] = {"alerting": alerting, "shown": shown, "body": body, "message": message}
+        changes.append((body, entry, alerting, message))
 
     def listed(key):
         return any(key.startswith(prefix) for prefix in owned)
@@ -741,7 +753,9 @@ def advance(state, results, owned, now, cfg, recovered=unit_recovered):
         if "since" not in entry:
             entry["since"] = entry["notified"] if entry["alerting"] else now
         if detail is WSL_RECEIPT_CANCELLED:
-            if entry["alerting"]:
+            if "pending" in entry:
+                changes.append((entry["pending"]["body"], entry, entry["pending"]["alerting"], entry["pending"]["message"]))
+            elif entry["alerting"]:
                 message = (
                     f"**{cfg['host']}** · The WSL CI receipt-blocked start or restore "
                     "was cancelled, not verified; a stop may still be in progress."
@@ -753,26 +767,20 @@ def advance(state, results, owned, now, cfg, recovered=unit_recovered):
             entry["fails"] = 0
             continue
         if detail is None:
-            if entry["alerting"] and key == WSL_PENDING_KEY:
+            # An observed pass ends the run of failures, whatever became of the messages about it.
+            entry["fails"] = 0
+            entry["repeats"] = 0
+            if "pending" in entry:
+                changes.append((entry["pending"]["body"], entry, entry["pending"]["alerting"], entry["pending"]["message"]))
+            elif entry["alerting"] and key == WSL_PENDING_KEY:
                 # One message per outage: its end is not announced.
                 entry["alerting"] = False
             elif entry["alerting"]:
                 shown = entry.get("detail", "")
                 body = block(cfg["host"], key, shown, now - entry["since"], recovered=True)
-                changes.append((body, entry, False, ingest_message(cfg["host"], key, shown, entry["since"], now, "resolved", text=body)))
-            elif entry["fails"] >= cfg["failuresBeforeAlert"] and key != WSL_PENDING_KEY:
-                # The failure counted as an alert, but its opening was never delivered (the admin was down, or this
-                # host's key was not registered yet): the recovery is owed all the same, and goes out as a card of
-                # its own. `fails` stays until it is accepted, so a later scan still owes it.
-                shown = entry.get("detail", "")
-                body = block(cfg["host"], key, shown, now - entry["since"], recovered=True)
-                changes.append((body, entry, False, ingest_message(cfg["host"], key, shown, entry["since"], now, "resolved", text=body)))
-                continue
-            entry["fails"] = 0
+                emit(entry, False, None, body, ingest_message(cfg["host"], key, shown, entry["since"], now, "resolved", text=body))
             continue
-        if entry["fails"] == 0 and not entry["alerting"]:
-            # An open alert keeps its start: a recovery the admin refused, then a new failure, is still the same
-            # episode, and the eventual closure must match the card it opened.
+        if entry["fails"] == 0:
             entry["since"] = now
             entry["repeats"] = 0
         entry["fails"] += 1
@@ -783,20 +791,24 @@ def advance(state, results, owned, now, cfg, recovered=unit_recovered):
             entry.setdefault("shown", entry.get("detail", detail))
         entry["repeats"] = entry.get("repeats", 0) + 1 if detail == entry.get("detail") else 1
         entry["detail"] = detail
+        if "pending" in entry:
+            # A transition not yet accepted goes first, unchanged; what this scan saw is judged after it.
+            changes.append((entry["pending"]["body"], entry, entry["pending"]["alerting"], entry["pending"]["message"]))
+            continue
         elapsed = now - entry["since"]
         # The autoscaler has already waited five minutes before it reports a PC wait.
         threshold = 1 if key == WSL_PENDING_KEY else cfg["failuresBeforeAlert"]
         if entry["fails"] >= threshold and not entry["alerting"]:
             body = block(cfg["host"], key, detail, elapsed)
-            changes.append((body, entry, True, ingest_message(cfg["host"], key, detail, entry["since"], now, "opened", text=body)))
+            emit(entry, True, detail, body, ingest_message(cfg["host"], key, detail, entry["since"], now, "opened", text=body))
         elif not entry["alerting"] or key in (WSL_RECEIPT_KEY, WSL_PENDING_KEY):
             continue
         elif detail != entry["shown"] and entry["repeats"] >= cfg["failuresBeforeAlert"]:
             body = block(cfg["host"], key, detail, elapsed, reminder=True, previous=entry["shown"])
-            changes.append((body, entry, True, ingest_message(cfg["host"], key, detail, entry["since"], now, "ongoing", entry["shown"], text=body, marker=entry["notified"])))
+            emit(entry, True, detail, body, ingest_message(cfg["host"], key, detail, entry["since"], now, "ongoing", entry["shown"], text=body, marker=entry["notified"]))
         elif now - entry["notified"] >= cfg["reminderSeconds"]:
             body = block(cfg["host"], key, detail, elapsed, reminder=True)
-            changes.append((body, entry, True, ingest_message(cfg["host"], key, detail, entry["since"], now, "ongoing", text=body, marker=entry["notified"])))
+            emit(entry, True, detail, body, ingest_message(cfg["host"], key, detail, entry["since"], now, "ongoing", text=body, marker=entry["notified"]))
     return changes
 
 
@@ -941,15 +953,17 @@ def run(cfg, state, sender, collector=collect, now=None, recovered=unit_recovere
                     if alerting is None:
                         state["wslWeekly"] = entry["weekly"]
                         continue
+                    # What was accepted is the pending message itself, whatever the scans since have seen.
+                    pending = entry.pop("pending", None)
                     entry["alerting"] = alerting
                     entry["notified"] = now
                     if alerting:
-                        entry["shown"] = entry["detail"]
+                        entry["shown"] = pending["shown"] if pending else entry["detail"]
                     else:
-                        entry["fails"] = 0
-                        for field in ("detail", "since", "observed", "probed", "shown", "repeats"):
+                        # A failure seen since the closure was planned is a new run of failures, which keeps its state.
+                        for field in ("shown", "probed") if entry["fails"] else ("detail", "since", "observed", "probed", "shown", "repeats"):
                             entry.pop(field, None)
-    for key in [k for k, e in state.get("checks", {}).items() if not e["alerting"] and e["fails"] == 0]:
+    for key in [k for k, e in state.get("checks", {}).items() if not e["alerting"] and e["fails"] == 0 and "pending" not in e]:
         del state["checks"][key]
     return status
 

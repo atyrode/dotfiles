@@ -508,6 +508,10 @@ let
       inherit lib pkgs;
       nixosConfigs = canonicalNixosConfigs;
     };
+    myparcelle-watcher-unit = import ./fleet/myparcelle-watcher-unit.nix {
+      inherit lib pkgs;
+      nixosConfigs = canonicalNixosConfigs;
+    };
     ci-host-slot-networks = import ./fleet/ci-host-slot-networks.nix {
       inherit lib pkgs;
       nixosConfigs = canonicalNixosConfigs;

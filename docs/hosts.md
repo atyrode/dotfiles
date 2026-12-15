@@ -327,16 +327,19 @@ so the watcher hears when the operator's proposal timer stops.
 The units are declared in the module with store paths from this repository, so a
 rebuilt host has them (`ConditionUser` keeps every other user manager from
 running them, and a unit of the same name in a user's `~/.config/systemd/user`
-still wins until it is removed). Each is skipped, not failed, until what it
-needs exists: the checkout, the identity file, the watcher's bot credential, the
-router's Caddyfile.
+still wins until it is removed). The surface and the router are skipped, not failed, until what each
+needs exists: the checkout, the identity file, the router's Caddyfile. The
+watcher is the exception: without its checkout or its `tyrode-notify.env` its
+run fails, so the account's `systemctl --user --failed` lists it and
+operator-alerts reports it (a skipped oneshot stays silent and its timer is not
+re-armed).
 
 The account's secrets and state are not declared: they stay in its home at the
 paths myParcelle validates (owner-only files and 0700 directories, which its
 tooling checks against its own uid, so root-owned copies would be refused):
 `~/.config/atyrode/myparcelle-dev.env`, `myparcelle-google.env`,
 `myparcelle-dev-cellar.env`, `myparcelle-dev.mode`, `myparcelle-dev-vite/` and
-`dev-browser/`; `~/.config/myparcelle/discord-bot.env` and
+`dev-browser/`; `~/.config/myparcelle/tyrode-notify.env` and
 `posthog-application-reader.env`; the drop-ins `openai-key.conf`,
 `production-snapshot.conf`, `analytics-reader.conf` and `agent-alex.conf` in
 `~/.config/systemd/user/myparcelle-dev.service.d/`; and its GitHub credential,

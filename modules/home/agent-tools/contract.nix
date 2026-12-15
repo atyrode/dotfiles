@@ -270,6 +270,8 @@ in
           Service = {
             Type = "oneshot";
             ExecStart = "${lib.getExe ghGuardSync} ${lib.escapeShellArg ghGuardRoot} ${lib.escapeShellArg myParcelleCanonicalUrl}";
+            # A hung fetch or gc ends here instead of holding the timer; the next run clears what it left.
+            TimeoutStartSec = "10min";
             Nice = 10;
           };
         };

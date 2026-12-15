@@ -1,7 +1,9 @@
 # Runs the real modules/nixos/wsl-fleet-watchdog.nix against a WireGuard `fleet` link to a stand-in controller. Keys
 # are generated in the guests and every address is a fixture. The tunnel unit mimics the real one in the way that
 # matters here: starting it applies its configured peer endpoint on a new random source port (`listenPort = null`),
-# so restarting it replaces a stale endpoint and a dead source-port mapping.
+# so restarting it replaces a stale endpoint and a dead source-port mapping. The fixture is mirrored, as the PC is:
+# stand-ins for what WSL puts in the guest (a more specific route to the controller on another device, and a TCP
+# rule of its own ahead of the main table) must not take the controller away from the tunnel.
 { pkgs }:
 let
   inherit (pkgs) lib;
@@ -16,6 +18,8 @@ let
     graceSeconds = 6;
     settleSeconds = 6;
     minRestartSeconds = 45;
+    networkingMode = "mirrored";
+    overlayRoutes = [ "fd42:944:0:100::/64" ];
   };
   keyFile = "/var/lib/fleet-fixture.key";
 in
@@ -32,7 +36,10 @@ pkgs.testers.runNixOSTest {
             wslFleetWatchdogFixture = fixture;
           })
         ];
-        environment.systemPackages = [ pkgs.wireguard-tools ];
+        environment.systemPackages = [
+          pkgs.wireguard-tools
+          pkgs.curl
+        ];
         networking.firewall.enable = false;
         # The unit's name is what the module restarts; its script is the real tunnel's shape: key, peer endpoint and
         # address are applied at every start from /var/lib/fleet-fixture.{hub,endpoint}.
@@ -62,6 +69,7 @@ pkgs.testers.runNixOSTest {
         pkgs.wireguard-tools
         pkgs.iproute2
         pkgs.iptables
+        pkgs.python3
       ];
       networking.firewall.enable = false;
     };
@@ -69,6 +77,8 @@ pkgs.testers.runNixOSTest {
   testScript =
     { nodes, ... }:
     ''
+      import json
+
       HUB4 = "${nodes.hub.networking.primaryIPAddress}"
       UNIT = "wireguard-${interface}.service"
       TIMER = "wsl-fleet-watchdog.timer"
@@ -92,6 +102,51 @@ pkgs.testers.runNixOSTest {
       wsl.succeed(f"echo {hub_pub} > /var/lib/fleet-fixture.hub; echo {HUB4}:${toString wgPort} > /var/lib/fleet-fixture.endpoint")
       wsl.succeed(f"systemctl start {UNIT}")
       wsl.wait_until_succeeds("ping -6 -c1 -W2 ${hubOverlay}")
+
+      def dev(destination, proto=""):
+          return json.loads(wsl.succeed(f"ip -6 -j route get {destination} {proto}"))[0]["dev"]
+
+      def pin_journal():
+          return wsl.succeed("journalctl -u wsl-fleet-pin.service --no-pager -o cat")
+
+      # The pin came up with the tunnel and reserved the tunnel's own port: the bind it made failed on that port.
+      wsl.wait_for_unit("wsl-fleet-pin.service")
+      start_port = wsl.succeed("wg show ${interface} listen-port").strip()
+      assert f"reserved UDP port {start_port} (IPv6, IPv4 held by the tunnel)" in pin_journal(), pin_journal()
+
+      # What mirrored WSL puts in the guest, as stand-ins: a Windows route to the controller on another device (more
+      # specific than the tunnel's), and a rule that sends the guest's TCP to a table of its own first.
+      wsl.succeed(
+          "ip link add mirror0 type dummy && ip link set mirror0 up && "
+          "ip -6 route add ${hubOverlay}/128 dev mirror0 && "
+          "ip -6 route add ${hubOverlay}/128 dev mirror0 table 128 && "
+          "ip -6 rule add pref 1 ipproto tcp lookup 128"
+      )
+      hub.succeed("python3 -m http.server --bind ${hubOverlay} 8000 >/dev/null 2>&1 &")
+      hub.wait_for_open_port(8000, addr="${hubOverlay}")
+      for proto in ("", "ipproto tcp", "ipproto udp"):
+          assert dev("${hubOverlay}", proto) == "${interface}", proto
+      assert dev("${wslOverlay}") == "lo", "the guest's own overlay address must stay local"
+      wsl.succeed("ping -6 -c1 -W2 ${hubOverlay}")
+      wsl.succeed("curl -g -sf --max-time 5 -o /dev/null 'http://[${hubOverlay}]:8000/'")
+
+      # Without the pin the stand-ins win, so the assertions above prove the pin; stopping it leaves nothing behind.
+      wsl.succeed("systemctl stop wsl-fleet-pin.service")
+      assert dev("${hubOverlay}") == "mirror0" and dev("${hubOverlay}", "ipproto tcp") == "mirror0"
+      wsl.fail("ip -6 rule show | grep -F 'lookup 51820'")
+      assert wsl.succeed("ip -6 route show table 51820").strip() == ""
+      wsl.succeed("systemctl start wsl-fleet-pin.service")
+      assert dev("${hubOverlay}", "ipproto tcp") == "${interface}"
+
+      # A restart of the tunnel recreates the device and its port: the pin follows, once, with the new port reserved.
+      wsl.succeed(f"systemctl restart {UNIT}")
+      wsl.wait_for_unit("wsl-fleet-pin.service")
+      wsl.wait_until_succeeds("ping -6 -c1 -W2 ${hubOverlay}")
+      assert wsl.succeed("ip -6 rule show | grep -cF 'lookup 51820'").strip() == "1"
+      assert dev("${hubOverlay}", "ipproto tcp") == "${interface}"
+      wsl.succeed("curl -g -sf --max-time 5 -o /dev/null 'http://[${hubOverlay}]:8000/'")
+      restart_port = wsl.succeed("wg show ${interface} listen-port").strip()
+      assert f"reserved UDP port {restart_port} (" in pin_journal(), pin_journal()
 
       def invocation():
           return wsl.succeed(f"systemctl show -p InvocationID --value {UNIT}").strip()
@@ -120,6 +175,7 @@ pkgs.testers.runNixOSTest {
           lines = [line for line in window.splitlines() if line.startswith("wsl-fleet-watchdog: state: ")]
           for line in lines:
               assert f"endpoint={endpoint}" in line and "cutoff_dropped=n/a" in line and "${interface}_tx_dropped=" in line, line
+              assert "controller_dev=${interface}" in line, line
           return lines
 
       # A dead source-port mapping (what the Windows NAT behind WSL is suspected of): the controller stops hearing the
@@ -138,6 +194,7 @@ pkgs.testers.runNixOSTest {
       assert "restarted; the next restart" not in window and "did not change" not in window, window
       assert "(last remedy: rotate)" in window, window
       assert len(states(window, f"{HUB4}:")) == 2, window
+      assert f"reserved UDP port {wsl.succeed('wg show ${interface} listen-port').strip()} (" in window, window
       hub.succeed("iptables -F INPUT")
 
       # The guest's tunnel state goes wrong in a way a new port cannot fix (here the peer is gone from the interface; on
@@ -171,5 +228,6 @@ pkgs.testers.runNixOSTest {
       wsl.sleep(15)
       assert wsl.succeed(f"systemctl is-active {UNIT} || true").strip() != "active"
       assert journal() == before
+      wsl.fail("ip -6 rule show | grep -F 'lookup 51820'")
     '';
 }

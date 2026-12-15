@@ -24,6 +24,19 @@
 # (its connections drop and reconnect) and the tunnel's own per-peer units; a rotation restarts nothing.
 #
 # Everything it says is a journal line of `wsl-fleet-watchdog.service` (identifier `wsl-fleet-watchdog`).
+#
+# Under mirrored networking (fleet/machines/wsl/address.nix) the module also owns two things the guest's tunnel needs
+# from WSL, in `wsl-fleet-pin.service`, which follows the tunnel unit:
+#  - The overlay is pinned to the tunnel by policy routing. WSL copies the Windows host's interfaces and routes into the
+#    guest and steers the guest's own TCP and UDP with policy rules of its own (IPv4 today, src/linux/init/
+#    NetworkManager.cpp in microsoft/WSL), so the main table is no longer the guest's to rely on. A rule ahead of any
+#    WSL rule (priority 0, after the kernel's `lookup local`, so the guest's own overlay address stays local) sends
+#    what the tunnel carries to a table holding only the tunnel's routes.
+#  - The tunnel's UDP port is reserved on the Windows host. Mirrored WSL learns which ports belong to the guest by
+#    trapping bind() (GnsPortTracker), and the kernel's WireGuard socket never calls it, so the host has no reason to
+#    deliver the controller's datagrams to the guest (microsoft/WSL#10842). A userspace bind() of the same port makes
+#    the tracker reserve it; the bind itself fails with EADDRINUSE, which proves it named the tunnel's own port, and
+#    the reservation lasts as long as the kernel socket. The watchdog repeats it after a rotation moves the port.
 {
   config,
   lib,
@@ -42,6 +55,73 @@ let
   settleSeconds = fixture.settleSeconds or 30;
   minRestartSeconds = fixture.minRestartSeconds or 120;
   unit = "wireguard-${interface}.service";
+  mirrored =
+    (fixture.networkingMode or (import ../../fleet/machines/wsl/address.nix).networkingMode)
+    == "mirrored";
+  # What the tunnel carries: the IPv6 allowed IPs of its peers (clan: the controller's /56).
+  overlayRoutes =
+    fixture.overlayRoutes or (lib.filter (lib.hasInfix ":") (
+      lib.concatMap (peer: peer.allowedIPs) config.networking.wireguard.interfaces.${interface}.peers
+    ));
+  # Not WSL's: it uses 127, 128 and 1000 + an interface index.
+  routeTable = 51820;
+  pinRules = map (route: "to ${route} lookup ${toString routeTable}") overlayRoutes;
+
+  # Reserves the tunnel's UDP port on the Windows host through WSL's bind() tracker. Exit 1 when the port is free on
+  # both families: then it is not the tunnel's, and nothing was proven.
+  reserve = pkgs.writers.writePython3 "wsl-fleet-reserve" { } ''
+    import errno
+    import socket
+    import sys
+
+    port = int(sys.argv[1])
+    held = []
+    for family, host, name in ((socket.AF_INET6, "::", "IPv6"),
+                               (socket.AF_INET, "0.0.0.0", "IPv4")):
+        with socket.socket(family, socket.SOCK_DGRAM) as probe:
+            if family == socket.AF_INET6:
+                probe.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            try:
+                probe.bind((host, port))
+            except OSError as error:
+                if error.errno != errno.EADDRINUSE:
+                    raise
+                held.append(name)
+    if not held:
+        print(f"UDP port {port} is not held by the tunnel")
+        sys.exit(1)
+    print(f"reserved UDP port {port} ({', '.join(held)} held by the tunnel)")
+  '';
+
+  pin = pkgs.writeShellApplication {
+    name = "wsl-fleet-pin";
+    runtimeInputs = [
+      pkgs.iproute2
+      pkgs.wireguard-tools
+    ];
+    text = ''
+      rules=(${lib.concatMapStringsSep " " lib.escapeShellArg pinRules})
+      unpin() {
+        local rule
+        for rule in "''${rules[@]}"; do
+          # shellcheck disable=SC2086 # a rule is its words
+          while ip -6 rule del pref 0 $rule 2>/dev/null; do :; done
+        done
+        ip -6 route flush table ${toString routeTable} 2>/dev/null || :
+      }
+      unpin
+      [[ ''${1:-} == stop ]] && exit 0
+      ${lib.concatMapStrings (route: ''
+        ip -6 route replace ${route} dev ${interface} table ${toString routeTable}
+      '') overlayRoutes}
+      for rule in "''${rules[@]}"; do
+        # shellcheck disable=SC2086
+        ip -6 rule add pref 0 $rule
+      done
+      port=$(wg show ${interface} listen-port)
+      ${reserve} "$port"
+    '';
+  };
 
   watchdog = pkgs.writeShellApplication {
     name = "wsl-fleet-watchdog";
@@ -59,6 +139,7 @@ let
       controller=${controller}
       unit=${unit}
       interface=${interface}
+      mirrored=${lib.boolToString mirrored}
       grace=${toString graceSeconds}
       settle=${toString settleSeconds}
       min_gap=${toString minRestartSeconds}
@@ -73,7 +154,7 @@ let
       # What the tunnel and the firewall look like now, on one line, for whoever reads the journal afterwards. Read-only,
       # and a failing probe prints a placeholder: it never decides anything.
       state_line() {
-        local peer endpoint handshake rx tx age dropped route cutoff
+        local peer endpoint handshake rx tx age dropped route overlay cutoff
         peer=$(wg show "$interface" dump 2>/dev/null | awk -F'\t' 'NR == 2') || peer=
         endpoint=$(cut -f3 <<<"$peer")
         handshake=$(cut -f5 <<<"$peer")
@@ -86,8 +167,10 @@ let
         if [[ -n $endpoint && $endpoint != '(none)' ]]; then
           route=$(ip -j route get "''${endpoint%:*}" 2>/dev/null | jq -r '.[0] | "\(.dev) via \(.gateway // "-")"') || route='?'
         fi
+        # The path the guest's own packets to the controller take: the tunnel, or something WSL put ahead of it.
+        overlay=$(ip -6 -j route get "$controller" 2>/dev/null | jq -r '.[0].dev // "?"') || overlay='?'
         cutoff=$(nft -j list counter inet myparcelle_ci_wsl cut_dropped 2>/dev/null | jq -r '[.nftables[] | select(.counter) | .counter.packets][0] // "n/a"') || cutoff=n/a
-        say "state: endpoint=''${endpoint:-none} handshake_age=$age rx=''${rx:-?}B tx=''${tx:-?}B ${interface}_tx_dropped=$dropped route=$route cutoff_dropped=$cutoff"
+        say "state: endpoint=''${endpoint:-none} handshake_age=$age rx=''${rx:-?}B tx=''${tx:-?}B ${interface}_tx_dropped=$dropped route=$route controller_dev=$overlay cutoff_dropped=$cutoff"
       }
       number() { cat "$state/$1" 2>/dev/null || :; }
 
@@ -145,6 +228,10 @@ let
           # A port that did not change (the link is down, so the socket is not bound) is said so: it is not a rotation.
           if [[ $new =~ ^[1-9][0-9]*$ && $new != "$old" ]]; then
             say "$controller silent for $((now - since)) s over ${interface}; rotated the WireGuard source port (was ''${old:-?}, now $new); restarting $unit in $settle s if that does not help"
+            # Mirrored WSL delivers the controller's datagrams only to a port reserved on the host.
+            if [[ $mirrored == true ]]; then
+              if reserved=$(${reserve} "$new" 2>&1); then say "$reserved"; else complain "could not reserve the new port: $reserved"; fi
+            fi
           else
             say "$controller silent for $((now - since)) s over ${interface}; the WireGuard source port did not change (was ''${old:-?}, now ''${new:-?}); restarting $unit in $settle s if that does not help"
           fi
@@ -178,6 +265,10 @@ in
         && minRestartSeconds >= graceSeconds;
       message = "The fleet watchdog needs a grace and a settle time of at least two intervals and a restart gap of at least the grace.";
     }
+    {
+      assertion = !mirrored || overlayRoutes != [ ];
+      message = "The fleet pin needs the IPv6 routes the ${interface} tunnel carries.";
+    }
   ];
 
   systemd.services.wsl-fleet-watchdog = {
@@ -200,6 +291,22 @@ in
       ProtectKernelModules = true;
       ProtectKernelTunables = true;
       ProtectControlGroups = true;
+    };
+  };
+
+  # Follows the tunnel unit: started with it, stopped with it and restarted with it (the device, and the routes that
+  # name it, are recreated then, and the source port is new).
+  systemd.services.wsl-fleet-pin = lib.mkIf mirrored {
+    description = "Pin the fleet overlay to its tunnel and reserve the tunnel's port on the Windows host";
+    wantedBy = [ unit ];
+    bindsTo = [ unit ];
+    partOf = [ unit ];
+    after = [ unit ];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      ExecStart = lib.getExe pin;
+      ExecStop = "${lib.getExe pin} stop";
     };
   };
 

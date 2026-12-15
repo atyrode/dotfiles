@@ -1,5 +1,6 @@
 # The attestation's native canary under mirrored networking, run for real on
-# loopback: it must bind 127.0.0.1 and ::1 only, answer a connection from any
+# loopback: it must bind IPv4 loopback only (Microsoft excludes IPv6 localhost in
+# mirrored mode, so there is no ::1 listener), answer a connection from any
 # local source (Windows cannot know which source the guest's traffic carries),
 # and count it. Needs no Windows API: the mirrored path calls none.
 $ErrorActionPreference = 'Stop'
@@ -18,11 +19,11 @@ $proc = Start-Process -FilePath $pwsh -ArgumentList @('-NoProfile', '-NonInterac
 try {
     $ready = $false
     for ($i = 0; $i -lt 150 -and -not $ready; $i++) {
-        if ((Test-Path $log) -and ((Get-Content $log -Raw) -match "READY:::1")) { $ready = $true } else { Start-Sleep -Milliseconds 200 }
+        if ((Test-Path $log) -and ((Get-Content $log -Raw) -match "READY:127.0.0.1")) { $ready = $true } else { Start-Sleep -Milliseconds 200 }
         if ($proc.HasExited) { Get-Content (Join-Path $dir 'err.log'); throw 'native canary failed to start' }
     }
-    if (-not $ready) { throw 'native canary never reported READY:::1' }
-    foreach ($address in '127.0.0.1', '::1') {
+    if (-not $ready) { throw 'native canary never reported READY:127.0.0.1' }
+    foreach ($address in @('127.0.0.1')) {
         $client = [Net.Sockets.TcpClient]::new([Net.IPAddress]::Parse($address).AddressFamily)
         $client.Connect($address, $port)
         $stream = $client.GetStream()
@@ -31,10 +32,10 @@ try {
         $reader = [IO.StreamReader]::new($stream)
         $body = $reader.ReadToEnd()
         $client.Close()
-        $name = if ($address -eq '::1') { 'windows6' } else { 'windows4' }
+        $name = 'windows4'
         if (-not $body.EndsWith($name)) { throw "$address answered '$body', not $name" }
     }
-    foreach ($address in '127.0.0.1', '::1') {
+    foreach ($address in @('127.0.0.1')) {
         $client = [Net.Sockets.TcpClient]::new([Net.IPAddress]::Parse($address).AddressFamily)
         $client.Connect($address, $port)
         $stream = $client.GetStream()
@@ -45,7 +46,9 @@ try {
         $json = ($body -split "`r`n`r`n", 2)[1] | ConvertFrom-Json
         if ($json.tcp -ne 1) { throw "$address counted $($json.tcp) TCP probes, expected 1" }
     }
-    # No wildcard bind: a non-loopback address must not reach the listener.
+    # IPv4 loopback only: nothing listens on ::1, and nothing on a wildcard or LAN address.
+    $v6 = [Net.Sockets.TcpClient]::new([Net.Sockets.AddressFamily]::InterNetworkV6)
+    try { $v6.Connect('::1', $port); throw 'something listens on ::1' } catch [Net.Sockets.SocketException] { } finally { $v6.Close() }
     $listening = [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() |
         Where-Object Port -eq $port
     foreach ($endpoint in $listening) {
@@ -53,7 +56,7 @@ try {
     }
     New-Item -ItemType File -Path $stop | Out-Null
     if (-not $proc.WaitForExit(20000) -or $proc.ExitCode -ne 0) { throw 'native canary did not end cleanly after the stop file' }
-    Write-Output 'PASS: mirrored native canary binds loopback only, answers and counts'
+    Write-Output 'PASS: mirrored native canary binds IPv4 loopback only, answers and counts'
 } finally {
     if ($proc -and -not $proc.HasExited) { $proc.Kill() }
     Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue

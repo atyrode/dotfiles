@@ -32,13 +32,13 @@ function Get-NetFirewallAddressFilter {
 }
 function Get-NetFirewallInterfaceFilter { param($AssociatedNetFirewallRule) [pscustomobject]@{ InterfaceAlias = $AssociatedNetFirewallRule.InterfaceAlias } }
 function New-NetFirewallRule {
-    param($Name, $DisplayName, $Group, $Direction, $Action, $Enabled, $Profile, $Program, $Protocol, $LocalPort, $RemoteAddress, $EdgeTraversalPolicy)
+    param($Name, $DisplayName, $Group, $Direction, $Action, $Enabled, $Profile, $Program, $Protocol, $LocalPort, $LocalAddress = 'Any', $RemoteAddress, $EdgeTraversalPolicy)
     if (-not $global:Elevated) { throw 'Access is denied.' }
     $global:Created++
     $global:Rules += [pscustomobject]@{
         Name = $Name; DisplayName = $DisplayName; Group = $Group; Direction = "$Direction"; Action = "$Action"; Enabled = "$Enabled"
-        Profile = "$Profile"; Program = $Program; Protocol = $Protocol; LocalPort = "$LocalPort"; RemotePort = 'Any'; LocalAddress = 'Any'
-        RemoteAddress = "$RemoteAddress"; InterfaceAlias = @('Any'); EdgeTraversalPolicy = "$EdgeTraversalPolicy"
+        Profile = "$Profile"; Program = $Program; Protocol = $Protocol; LocalPort = "$LocalPort"; RemotePort = 'Any'; LocalAddress = @($LocalAddress)
+        RemoteAddress = @($RemoteAddress); InterfaceAlias = @('Any'); EdgeTraversalPolicy = "$EdgeTraversalPolicy"
     }
 }
 function Remove-NetFirewallRule {
@@ -60,8 +60,9 @@ function Add-Prompt([string]$name, [string]$action, [string]$protocol, [string]$
         RemoteAddress = 'Any'; InterfaceAlias = @('Any'); EdgeTraversalPolicy = 'Block'
     }
 }
-function Invoke-Firewall([string]$m) {
+function Invoke-Firewall([string]$m, [string]$network = 'nat') {
     $mode = $m
+    $networkingMode = $network
     $port = 45938
     $output = @(. $script)
     if ($output.Count -ne 1) { throw "expected one result line, got: $output" }
@@ -99,6 +100,7 @@ Assert (@($global:Rules | Where-Object { $_.DisplayName -eq 'Windows PowerShell 
 $created = $global:Created
 Assert ((Invoke-Firewall 'Apply').status -eq 'configured' -and $global:Created -eq $created) 'a second apply changes nothing'
 Assert ((Invoke-Firewall 'Plan').status -eq 'configured') 'plan agrees'
+Assert (@($global:Rules | Where-Object { $_.Group -eq 'atyrode' } | Where-Object { ($_.LocalAddress -join ',') -ne 'Any' }).Count -eq 0) 'NAT rules name no local address'
 
 # Drift is fixed, and a Block left by a later Cancel is removed.
 ($global:Rules | Where-Object { $_.Name -eq 'atyrode-wsl-ci-canary-udp' }).LocalPort = 'Any'
@@ -122,4 +124,15 @@ foreach ($drift in @(
     Assert ($tcp.Count -eq 1 -and ($tcp[0].InterfaceAlias -join ',') -eq 'Any' -and $tcp[0].DisplayName -eq 'Atyrode WSL CI attestation canary (TCP)') "$($drift.Field) rule was replaced with the declared shape"
 }
 Assert ($global:Rules.Count -eq $untouched + 2) 'repairs never duplicate or drop rules'
+
+# Mirrored: the same rules are re-scoped to loopback on both ends, and the NAT scope is drift.
+Assert ((Invoke-Firewall 'Plan' 'mirrored').status -eq 'change') 'switching to mirrored is a change of the rule scope'
+Assert ((Invoke-Firewall 'Apply' 'mirrored').status -eq 'configured') 'mirrored apply converges'
+foreach ($rule in @($global:Rules | Where-Object { $_.Group -eq 'atyrode' })) {
+    Assert (((@($rule.LocalAddress) | Sort-Object) -join ',') -eq ((@('127.0.0.1', '::1') | Sort-Object) -join ',')) "$($rule.Name) listens on loopback only"
+    Assert (((@($rule.RemoteAddress) | Sort-Object) -join ',') -eq ((@('127.0.0.1', '::1') | Sort-Object) -join ',')) "$($rule.Name) admits loopback only, not the subnet"
+}
+Assert ((Invoke-Firewall 'Plan' 'mirrored').status -eq 'configured') 'mirrored plan agrees'
+Assert ((Invoke-Firewall 'Plan' 'nat').status -eq 'change') 'the way back to NAT is a change too'
+Assert ((Invoke-Firewall 'Apply' 'nat').status -eq 'configured' -and $global:Rules.Count -eq $untouched + 2) 'NAT scope restored'
 Write-Output 'PASS: the firewall script converges, is idempotent and touches only its own and the prompt-created rules'

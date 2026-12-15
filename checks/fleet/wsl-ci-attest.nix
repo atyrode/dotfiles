@@ -258,7 +258,15 @@ pkgs.runCommand "check-wsl-ci-attest"
     grep -Fx 'export WSL_CI_NETWORKING_MODE=${wslConfig.services.myparcelle-ci-wsl.networkingMode}' "$cli"
     grep -Fx 'add rule inet myparcelle_ci_wsl output meta skuid 941 oifname != $uplink goto deny' "$rules"
     grep -F 'nft -D "uplink=\"$uplink\"" -f' "$egress"
-    if [ ${wslConfig.services.myparcelle-ci-wsl.networkingMode} = nat ]; then grep -Fx '[[ $uplink == eth0 ]]' "$egress"; else if grep -F '== eth0' "$egress"; then exit 1; fi; fi
+    grep -F '== nat ]]; then [[ $uplink == eth0 ]]; fi' "$egress"
+    # Mirrored: the guest owns the host's LAN address and its own firewall is masked, so the
+    # attested table drops new TCP/UDP flows from every interface but loopback and the overlay
+    # (dev-01's UDP exempt); NAT keeps no such rule (Windows reaches the guest over eth0).
+    if [ ${wslConfig.services.myparcelle-ci-wsl.networkingMode} = mirrored ]; then
+      grep -F 'add rule inet myparcelle_ci_wsl input iifname != { "lo", "fleet" } meta l4proto { tcp, udp } ct state new counter drop' "$rules"
+    else
+      if grep -F 'ct state new counter drop' "$rules"; then exit 1; fi
+    fi
     echo 'PASS: one ${toString wslConfig.services.myparcelle-ci-wsl.bandwidthMbit} Mbit/s download and one ${toString wslConfig.services.myparcelle-ci-wsl.uploadMbit} Mbit/s upload ceiling cover every slot and the fetch'
     # The unprivileged fetch gets the same destination denies as a slot.
     grep -Fx 'add rule inet myparcelle_ci_wsl output meta skuid { 941, 942, 943 } meta nfproto ipv6 goto deny' "$rules"

@@ -33,10 +33,11 @@ if ($mode -eq 'nat') {
     $peer4 = $source4
     $peer6 = ($source6 + '%' + $index)
 } else {
-    # Mirrored: the guest shares the loopback of Windows. Bind loopback only, so
-    # no peer needs filtering by address: nothing off this machine can connect.
+    # Mirrored: the guest shares the loopback of Windows, over IPv4 only (Microsoft
+    # excludes IPv6 localhost in mirrored mode). Bind IPv4 loopback only, so no peer
+    # needs filtering by address: nothing off this machine can connect.
     $address4 = '127.0.0.1'
-    $address6 = '::1'
+    $address6 = ''
     $peer4 = ''
     $peer6 = ''
 }
@@ -52,25 +53,26 @@ public static class WslCiCanary {
     if (lifetimeSeconds <= 0) throw new ArgumentOutOfRangeException("lifetimeSeconds");
     var clock = System.Diagnostics.Stopwatch.StartNew();
     if (elapsed == null) elapsed = () => clock.ElapsedMilliseconds;
-    var addresses = new[] { IPAddress.Parse(gateway), IPAddress.Parse(link) };
+    var addresses = link.Length == 0 ? new[] { IPAddress.Parse(gateway) } : new[] { IPAddress.Parse(gateway), IPAddress.Parse(link) };
+    int count = addresses.Length;
     var peers = source.Length == 0 ? null : new[] { IPAddress.Parse(source), IPAddress.Parse(source6) };
     var names = new[] { "windows4", "windows6" };
-    var tcp = new TcpListener[2];
-    var udp = new UdpClient[2];
-    var tc = new long[2];
-    var uc = new long[2];
-    var events = new[] { "", "" };
+    var tcp = new TcpListener[count];
+    var udp = new UdpClient[count];
+    var tc = new long[count];
+    var uc = new long[count];
+    var events = count == 2 ? new[] { "", "" } : new[] { "" };
     try {
-      for (int i = 0; i < 2; i++) {
+      for (int i = 0; i < count; i++) {
         var endpoint = new IPEndPoint(addresses[i], port);
         tcp[i] = new TcpListener(endpoint);
         tcp[i].Start(8);
         udp[i] = new UdpClient(endpoint);
       }
-      Console.WriteLine("READY:" + addresses[1].ToString().Split('%')[0]);
+      Console.WriteLine("READY:" + addresses[count - 1].ToString().Split('%')[0]);
       long until = elapsed() + lifetimeSeconds * 1000L;
       while (elapsed() < until && !File.Exists(stop)) {
-        for (int i = 0; i < 2; i++) {
+        for (int i = 0; i < count; i++) {
           if (udp[i].Available > 0) {
             var from = new IPEndPoint(i == 0 ? IPAddress.Any : IPAddress.IPv6Any, 0);
             byte[] message = udp[i].Receive(ref from);

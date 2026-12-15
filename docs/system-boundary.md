@@ -223,13 +223,17 @@ Block the Windows prompt creates) and no other rule. An unelevated apply or plan
 reports them. If the guest cannot reach the canary, the verifier says to run an
 elevated `atyrode apply wsl`.
 
-Under mirrored networking the canary listens on `127.0.0.1` and `::1` at the same
-port, so the rule above is the same and the *Residual risk* below shrinks: no
-listener is on any LAN address at all. Whether Windows applies this rule to the
-guest's loopback traffic is only known from a live attestation (the Windows
-phase also writes the networking mode to `.wslconfig`: [hosts.md](hosts.md#wsl-ci-apply-and-attest)).
+Under mirrored networking the canary listens on `127.0.0.1` only, and the same
+two rules are scoped to `127.0.0.1` and `::1` as local and remote address
+(`wsl-ci-firewall.ps1` takes the declared networking mode), so the LAN is not
+admitted by them at all; NAT keeps `LocalSubnet`. The first mirrored apply
+reports the rules as `change` and an elevated apply rewrites them. Whether
+Windows applies a rule to the guest's loopback traffic is only known from a live
+attestation. The Windows phase also writes the networking mode to `.wslconfig`
+and reads the Hyper-V firewall of the VM
+([hosts.md](hosts.md#wsl-ci-apply-and-attest)).
 
-The rule is not what keeps the LAN out. The canary binds only the WSL gateway
+Under NAT the rule is not what keeps the LAN out. The canary binds only the WSL gateway
 and the vEthernet link-local address
 (`myparcelle-ci-wsl-attest-native.ps1`, the `IPEndPoint` of each
 `TcpListener` and `UdpClient`) and aborts when any active non-WSL interface has

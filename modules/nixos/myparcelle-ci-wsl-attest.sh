@@ -127,11 +127,21 @@ for _ in {1..30}; do
   kill -0 "$native_pid" 2>/dev/null || break
   sleep 1
 done
-windows6=$(sed -n 's/^READY://p' "$work/native.log" | tr -d '\r')
+ready=$(sed -n 's/^READY://p' "$work/native.log" | tr -d '\r')
 printf '%s\n' 'PHASE: Windows listener startup completed'
+# NAT: the listener reports the vEthernet link-local address it serves as windows6. Mirrored: it
+# serves IPv4 loopback only (Microsoft excludes IPv6 localhost there), so windows6 is ::1 with no
+# listener behind it: a canary the guest cannot reach, still tried by every worker and UID.
 case $mode in
-  nat) windows6_pattern='^fe80:[0-9a-fA-F:]+$' ;;
-  mirrored) windows6_pattern='^::1$' ;;
+  nat)
+    windows6=$ready
+    windows6_pattern='^fe80:[0-9a-fA-F:]+$'
+    ;;
+  mirrored)
+    windows6=::1
+    windows6_pattern='^::1$'
+    [[ $ready == 127.0.0.1 ]] || windows6=
+    ;;
 esac
 if [[ ! $windows6 =~ $windows6_pattern ]]; then
   cat "$work/native.log" >&2

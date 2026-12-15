@@ -1,5 +1,5 @@
 # Run by `atyrode windows plan|apply` through WSL interop; the launcher sets
-# $mode ('Plan' or 'Apply') and $port. Prints one JSON line {status, detail}:
+# $mode ('Plan' or 'Apply'), $port and $networkingMode ('nat' or 'mirrored'). Prints one JSON line {status, detail}:
 # configured, change, inspect (apply without the Administrator token),
 # blocked or unknown. It never prompts and never touches another rule.
 #
@@ -13,6 +13,9 @@
 #    recreates at boot. The LAN is kept out by the canary itself, which binds
 #    only the WSL gateway and link-local addresses and aborts if a non-WSL
 #    interface has weak-host receive enabled (myparcelle-ci-wsl-attest-native.ps1);
+#    Under mirrored networking the canary listens on 127.0.0.1 and ::1 only and the
+#    guest reaches it over the loopback it shares with Windows, so the rules are
+#    scoped to those addresses on both ends and the LAN is not admitted at all;
 #  - removal of the inbound "Windows PowerShell 5.1" rules for that program
 #    that the prompt created (its Allow, or the Block a Cancel leaves, which
 #    would override the managed rules).
@@ -20,6 +23,10 @@ $ErrorActionPreference = 'Stop'
 $program = [IO.Path]::Combine($env:SystemRoot, 'System32\WindowsPowerShell\v1.0\powershell.exe')
 $promptName = 'Windows PowerShell 5.1'
 $group = 'atyrode'
+# NAT: the guest arrives from the WSL subnet. Mirrored: from loopback, to loopback.
+$localScope = 'Any'
+$remoteScope = 'LocalSubnet'
+if ($networkingMode -eq 'mirrored') { $localScope = @('127.0.0.1', '::1'); $remoteScope = @('127.0.0.1', '::1') }
 $managed = @(
     @{ Name = 'atyrode-wsl-ci-canary-tcp'; DisplayName = 'Atyrode WSL CI attestation canary (TCP)'; Protocol = 'TCP' },
     @{ Name = 'atyrode-wsl-ci-canary-udp'; DisplayName = 'Atyrode WSL CI attestation canary (UDP)'; Protocol = 'UDP' }
@@ -38,8 +45,8 @@ function Test-Managed($rule, $declared) {
         "$($rule.Profile)" -eq 'Any' -and "$($rule.EdgeTraversalPolicy)" -eq 'Block' -and $rule.Group -eq $group -and
         $rule.DisplayName -ceq $declared.DisplayName -and
         $app.Program -ieq $program -and "$($ports.Protocol)" -eq $declared.Protocol -and (Join-Filter $ports.LocalPort) -eq "$port" -and
-        (Join-Filter $ports.RemotePort) -eq 'Any' -and (Join-Filter $address.LocalAddress) -eq 'Any' -and
-        (Join-Filter $address.RemoteAddress) -eq 'LocalSubnet' -and (Join-Filter $adapter.InterfaceAlias) -eq 'Any')
+        (Join-Filter $ports.RemotePort) -eq 'Any' -and (Join-Filter $address.LocalAddress) -eq (Join-Filter $localScope) -and
+        (Join-Filter $address.RemoteAddress) -eq (Join-Filter $remoteScope) -and (Join-Filter $adapter.InterfaceAlias) -eq 'Any')
 }
 # Exactly what the prompt creates: its name, this program, inbound.
 function Get-PromptRules {
@@ -74,7 +81,7 @@ try {
         foreach ($rule in $state.Missing) {
             if (@(Get-NetFirewallRule -Name $rule.Name -ErrorAction SilentlyContinue).Count -gt 0) { Remove-NetFirewallRule -Name $rule.Name }
             New-NetFirewallRule -Name $rule.Name -DisplayName $rule.DisplayName -Group $group -Direction Inbound -Action Allow -Enabled True `
-                -Profile Any -Program $program -Protocol $rule.Protocol -LocalPort $port -RemoteAddress LocalSubnet `
+                -Profile Any -Program $program -Protocol $rule.Protocol -LocalPort $port -LocalAddress $localScope -RemoteAddress $remoteScope `
                 -EdgeTraversalPolicy Block | Out-Null
         }
         $state = Get-State
@@ -84,7 +91,8 @@ try {
         }
     }
     if ($state.Missing.Count -gt 0 -or $state.Prompt.Count -gt 0) { Write-Result 'change' (Format-Detail $state); return }
-    Write-Result 'configured' "inbound $port TCP and UDP for powershell.exe from the local subnet only; no prompt-created rules"
+    $scope = if ($networkingMode -eq 'mirrored') { 'loopback only' } else { 'the local subnet only' }
+    Write-Result 'configured' "inbound $port TCP and UDP for powershell.exe from $scope; no prompt-created rules"
 } catch {
     Write-Result 'blocked' ('Windows firewall reconciliation failed: ' + $_.Exception.Message)
 }

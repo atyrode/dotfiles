@@ -158,7 +158,7 @@ windows_firewall() { # Plan|Apply
       return
     fi
     payload="$({
-      printf "\$mode='%s'; \$port=%d;\n" "$mode" "$windows_canary_port"
+      printf "\$mode='%s'; \$port=%d; \$networkingMode='%s';\n" "$mode" "$windows_canary_port" "$windows_networking_mode"
       cat "$windows_firewall_script"
     } | iconv -f UTF-8 -t UTF-16LE | base64 -w0)"
     command=(powershell.exe -NoProfile -NonInteractive -EncodedCommand "$payload")
@@ -172,6 +172,17 @@ windows_firewall() { # Plan|Apply
     | select(.detail | type == "string" and length > 0)
   ' <<<"$output" 2>/dev/null ||
     jq -nc --arg mode "$mode" '{status:"unknown",detail:("native firewall \($mode) returned no valid status; check WSL interop and Windows App Control")}'
+}
+
+# When the running VM started (Unix seconds; empty when unknown): WSL reads
+# .wslconfig at that moment and not again. Under WSL2 /proc/stat tracks the VM,
+# which `wsl --shutdown` restarts and `wsl --terminate` of one distro does not.
+windows_vm_boot_epoch() {
+  if [[ "$test_hooks" == 1 && -n "${ATYRODE_VM_BOOT:-}" ]]; then
+    printf '%s' "$ATYRODE_VM_BOOT"
+  else
+    awk '$1 == "btime" { print $2 }' /proc/stat 2>/dev/null || true
+  fi
 }
 
 # The networking mode the running VM has, which is not what .wslconfig says
@@ -191,7 +202,7 @@ windows_networking_runtime() {
 # needs no elevation). The script prints one {status, detail} line; WSL reads
 # the file only at VM start, so this adds whether a restart is still owed.
 windows_wslconfig() { # Plan|Apply
-  local mode="$1" output payload result runtime
+  local mode="$1" output payload result runtime boot
   local -a command
   if [[ "$test_hooks" == 1 && -n "${ATYRODE_TERN_TUNNEL:-}" ]]; then
     command=("$ATYRODE_TERN_TUNNEL" "$windows_wslconfig_script" "$mode")
@@ -210,17 +221,26 @@ windows_wslconfig() { # Plan|Apply
   output="$("${command[@]}" </dev/null 2>/dev/null)" || output=
   result="$(jq -cse '
     select(length == 1) | .[0]
-    | select(type == "object" and keys == ["detail","status"])
-    | select(.status as $status | ["configured","change","blocked"] | index($status) != null)
+    | select(type == "object" and (keys == ["detail","status"] or keys == ["detail","modified","status"]))
+    | select(.status as $status | ["configured","change","inspect","blocked"] | index($status) != null)
     | select(.detail | type == "string" and length > 0)
+    | select(.modified == null or (.modified | type == "number"))
   ' <<<"$output" 2>/dev/null)" ||
     result="$(jq -nc --arg mode "$mode" '{status:"unknown",detail:("native .wslconfig \($mode) returned no valid status; check WSL interop and Windows App Control")}')"
   runtime="$(windows_networking_runtime)"
-  jq -c --arg runtime "$runtime" --arg declared "$windows_networking_mode" '
+  boot="$(windows_vm_boot_epoch)"
+  jq -c --arg runtime "$runtime" --arg declared "$windows_networking_mode" --argjson boot "${boot:-null}" '
     .runtime = $runtime
-    | .restartRequired = (.status == "configured" and $runtime != "unknown" and $runtime != $declared)
-    | if .restartRequired
+    | (.status == "configured" or .status == "inspect") as $written
+    | ($written and $runtime != "unknown" and $runtime != $declared) as $modeDiffers
+    # WSL reads .wslconfig only when the VM starts: a file newer than the VM is a restart owed
+    # even when the mode already matches (a corrected firewall=true, a removed experimental key).
+    | ($written and $boot != null and .modified != null and .modified > $boot) as $fileNewer
+    | .restartRequired = ($modeDiffers or $fileNewer)
+    | if $modeDiffers
       then .detail += "; the running VM is in \($runtime) mode: run \"wsl --shutdown\" in Windows, then reopen WSL"
+      elif $fileNewer
+      then .detail += "; .wslconfig changed after the VM started: run \"wsl --shutdown\" in Windows, then reopen WSL"
       else . end
   ' <<<"$result"
 }
@@ -278,14 +298,14 @@ windows_with_native() { # plan tunnel settings osquery [tunnel skipped] [applyin
       and ($tunnel.status == "configured" or ($tunnelSkipped and $tunnel.status == "inspect"))
       and ($osquery.status == "configured" or ($applying and $osquerySkipped))
       and ($firewall.status == "configured" or ($applying and $firewall.status == "inspect"))
-      and $wslconfig.status == "configured")
+      and ($wslconfig.status == "configured" or ($applying and $wslconfig.status == "inspect")))
     | .settingsConverged = ($settings.status == "readable"
       and ($settings.mode == "apply" or ($settings.changes | length == 0)))
     | .enrollmentPending = ($tunnel.publicKey != null and
         ($tunnel.status == "configured" or $tunnel.status == "change") and ($tunnel.enrolled | not))
     | .restartRequired = ($wslconfig.restartRequired == true)
     | .converged = (.nativeConverged and $tunnel.enrolled and .settingsConverged and $osquery.status == "configured"
-      and $firewall.status == "configured" and (.restartRequired | not))
+      and $firewall.status == "configured" and $wslconfig.status == "configured" and (.restartRequired | not))
   ' <<<"$1"
 }
 

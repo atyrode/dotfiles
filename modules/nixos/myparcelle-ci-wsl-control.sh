@@ -956,7 +956,10 @@ validate_canary_address() {
       ;;
     windows6)
       if [[ $WSL_CI_NETWORKING_MODE == mirrored ]]; then
-        [[ $address == ::1 ]] && jq -e '.[0].type == "local"' <<<"$route" >/dev/null
+        # Microsoft excludes IPv6 localhost in mirrored mode: no Windows positive control exists.
+        # The address is still probed by every worker and UID; its IPv6 denial stands on the
+        # all-IPv6 deny and the host6 and fleet6 controls.
+        [[ $address == ::1 ]] && printf 'unrouted\n'
       else
         jq -e '.[0].dev == "eth0" and .[0].type != "local"' <<<"$route" >/dev/null
       fi
@@ -1640,8 +1643,8 @@ verify() {
     [[ ! -v "endpoints[$endpoint_key]" ]] || fail "duplicate canary endpoint: $name"
     route_state=$(validate_canary_address "$name" "$address" "$gateway4" "$uplink") || fail "wrong route or address for $name"
     if [[ $route_state == unrouted ]]; then
-      [[ $name != windows6 ]] || fail 'native Windows IPv6 positive control is unreachable'
-      printf 'HOST: %s not routed under WSL NAT; still tested in both workers\n' "$name"
+      [[ $name != windows6 || $WSL_CI_NETWORKING_MODE == mirrored ]] || fail 'native Windows IPv6 positive control is unreachable'
+      printf 'HOST: %s has no positive control under WSL %s networking; still tested in both workers\n' "$name" "$WSL_CI_NETWORKING_MODE"
     else
       reachable+=("$item")
     fi

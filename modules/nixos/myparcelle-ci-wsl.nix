@@ -185,6 +185,18 @@ let
       )
     } } goto deny
     add rule inet myparcelle_ci_wsl output meta skuid ${toString uid} oifname != $uplink goto deny
+    ${lib.optionalString (networkingMode == "mirrored") ''
+      # Mirrored: the guest owns the host's LAN address, and WSL masks the guest's own
+      # firewall, so this table is the guest's inbound default. Nothing new may start a TCP
+      # or UDP flow towards the guest from the LAN or any other interface but loopback (what
+      # Windows services reach it by) and the fleet overlay; dev-01's own UDP is exempt so a
+      # tunnel whose conntrack entry expired is never cut. Replies to the guest's own flows
+      # are established, not new. The Hyper-V firewall that blocks inbound to the VM is the
+      # outer barrier; the Windows phase reads it.
+      add rule inet myparcelle_ci_wsl input iifname != { "lo", "${overlay.interface}" } meta l4proto udp ct state new ip saddr ${devAddress.ipv4} accept
+      add rule inet myparcelle_ci_wsl input iifname != { "lo", "${overlay.interface}" } meta l4proto udp ct state new ip6 saddr ${devAddress.ipv6} accept
+      add rule inet myparcelle_ci_wsl input iifname != { "lo", "${overlay.interface}" } meta l4proto { tcp, udp } ct state new counter drop
+    ''}
   '';
 
   # Cut: every packet of the pool (engine, fetch and registrar UIDs, and any
@@ -234,7 +246,9 @@ let
       read -r gateway uplink < <(ip -j -4 route get ${natProbe} | jq -er '.[0] | select(.gateway != null) | "\(.gateway) \(.dev)"')
       [[ $gateway =~ ^(10|172\.(1[6-9]|2[0-9]|3[01])|192\.168)\.[0-9.]+$ ]]
       [[ $uplink =~ ^[a-zA-Z0-9._-]{1,15}$ ]]
-      ${lib.optionalString (networkingMode == "nat") "[[ $uplink == eth0 ]]"}
+      # Only a VM that really runs NAT must have eth0 here: a rollback to NAT is activated
+      # while the VM is still mirrored, and the controller refuses the pool until the restart.
+      if [[ $(/bin/wslinfo --networking-mode 2>/dev/null) == nat ]]; then [[ $uplink == eth0 ]]; fi
       # The table is replaced whole, and the pool is CUT unless something lifted
       # the cut (on, an attestation): the replacement carries that state in the
       # SAME nft transaction, serialised with every cut transition by the hold lock.

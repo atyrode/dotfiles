@@ -917,31 +917,52 @@ follow from it:
 
 - `atyrode apply wsl` (and `atyrode windows apply wsl`) writes it to the
   `[wsl2]` section of `%UserProfile%\.wslconfig` (`networkingMode`, and
-  `firewall=true` so the Hyper-V firewall that filters the VM stays on). It
-  keeps every other line, section, comment and the line ending, keeps the first
-  original as `.wslconfig.atyrode-bak`, needs no elevation, and reports
-  `WSL networking (.wslconfig): configured` in the Windows plan. WSL reads the
-  file only when the VM starts and the apply cannot restart the VM that is
-  running it, so the plan then says a restart is owed (`restartRequired`; the
-  plan is not `converged` until the running mode matches).
+  `firewall=true` so the Hyper-V firewall that filters the VM stays on) and
+  removes `[experimental] hostAddressLoopback=true`. It keeps every other line,
+  section, comment and each line's own ending (no final newline is added), keeps
+  the first original as `.wslconfig.atyrode-bak`, needs no elevation, and
+  reports `WSL networking (.wslconfig)` in the Windows plan. WSL reads the file
+  only when the VM starts and the apply cannot restart the VM that is running
+  it, so the plan then says a restart is owed (`restartRequired`; the plan is
+  not `converged` until then). That holds for any change of the file: the plan
+  compares its modification time with the VM's start, so a corrected
+  `firewall=true` while already mirrored asks for the restart too.
 - The pool runs, and is attested, only in the declared mode: `ci-burst`
-  (start, restore, attest) refuses another running mode, and the post-apply
+  (start, restore, attest) refuse another running mode, and the post-apply
   attestation does not fail on it but records
   `attest: WAITING: WSL runs in nat networking mode but this apply declares mirrored`
   and keeps its request, which the boot-time unit runs by itself after the
   restart. The mode is part of the receipt's fingerprint, so a switch always
-  needs a fresh attestation.
+  needs a fresh attestation. The egress unit only requires `eth0` while the VM
+  really runs NAT, so activating a rollback to NAT inside a mirrored VM does not
+  fail.
 
 Switching, from the Windows terminal of the operator (the apply runs as the
-managed user; elevation is only needed for the firewall rules, as before):
+managed user; open it as Administrator once, because the firewall rules of the
+attestation are re-scoped, see below):
 
 1. `wsl -d atyrode-nixos`, then `atyrode apply wsl`. It activates the
    generation, writes `.wslconfig` and ends with the restart notice; the
-   attestation request is pending (WAITING) and the pool stays off and held.
+   attestation request is pending (WAITING) and the pool stays off. The apply
+   drains the pool and records the pool state and any operator hold as for any
+   apply; do not turn the pool on or off, set a hold or touch dev-01's
+   controller around it.
 2. In PowerShell: `wsl --shutdown`, then `wsl -d atyrode-nixos` again.
 3. Boot runs the pending attestation by itself; read it with
-   `ci-burst status` (`attest: PASS ...`). Only then release the hold and arm
-   the controller as for any attestation.
+   `ci-burst status` (`attest: PASS ...`). It keeps an operator hold that existed
+   before the apply and restores the pool state it found (the PASS line says
+   which). Release a hold or re-arm the controller only if you intended the pool
+   to be on and the status shows it off for that reason.
+4. Check on the PC, in an elevated PowerShell (the plan reports `inspect` when the
+   token cannot read it): `Get-NetFirewallHyperVVMSetting -PolicyStore ActiveStore
+   -Name '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}'` reads `Enabled True` and
+   `DefaultInboundAction Block`, `Get-NetFirewallHyperVRule -VMCreatorId
+   '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}'` lists no enabled inbound Allow, and
+   `.wslconfig` has no `[experimental] hostAddressLoopback=true`. The apply
+   checks the first two and removes the third, and refuses to write `.wslconfig`
+   (status `blocked`) while the Hyper-V firewall accepts inbound traffic.
+5. In the live attestation output, both loopback canaries are denied for the slot
+   UIDs (`windows4` with its positive control, `windows6` without one).
 
 Rollback is the same path: set `networkingMode = "nat"`, apply, `wsl --shutdown`.
 The NAT canaries and policy stay in the verifier for that.
@@ -959,51 +980,66 @@ What changes in the isolation argument, and what does not:
   route fails closed. A change of the host's LAN gateway (another network)
   invalidates the pinned route and the receipt; it needs the egress unit to be
   restarted and a new attestation, like any change of the policy's inputs.
-- **The guest now shares the host's addresses and loopback.** `127.0.0.1` and
-  `::1` in the guest reach Windows services that listen on loopback when no
-  guest socket does; the host's LAN address is the guest's own. Slot UIDs
-  cannot reach either: the loopback range is in the deny list, and every
-  other address on the LAN is RFC1918. This is the same filter that kept
-  the NAT gateway and the LAN out, now also the only thing between a slot and
-  Windows' loopback services: it is the whole barrier, so treat a change to
-  `blockedAdditionalIPv4`'s `127.0.0.0/8` as a change to the isolation.
-- **Inbound.** Mirrored mode lets the LAN reach guest listeners only if the
-  Hyper-V firewall allows it; its default for the VM is to block inbound, and the
-  apply pins the firewall on. Behind that the guest's own NixOS firewall opens
-  nothing on the uplink, and its listeners (toggle sshd, Tern frontend) bind the
-  overlay address only. Verify the default on the PC
-  (`Get-NetFirewallHyperVVMSetting -PolicyStore ActiveStore -Name '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}'`:
-  `DefaultInboundAction` `Block`).
+- **The guest now shares the host's addresses and loopback.** The loopback of
+  the guest reaches Windows services that listen on it when no guest socket
+  does (over IPv4: Microsoft excludes IPv6 localhost in mirrored mode); the
+  host's LAN address is the guest's own. Slot UIDs cannot reach either: the
+  loopback range is in the deny list, and every other address on the LAN is
+  RFC1918. This is the same filter that kept the NAT gateway and the LAN out,
+  now also the only thing between a slot and Windows' loopback services: it is
+  the whole barrier, so treat a change to the loopback entry of
+  `blockedAdditionalIPv4` as a change to the isolation.
+- **Inbound.** The guest owns the host's LAN IPv4 and global IPv6 addresses, and
+  WSL masks the guest's own NixOS firewall, so two barriers stand in front of its
+  listeners and neither is the guest's default: the Hyper-V firewall that
+  filters the VM (default block for inbound; the Windows phase pins
+  `firewall=true`, reads the VM's setting, and refuses to write `.wslconfig`
+  while it allows inbound), and the attested egress table's `input` chain, which
+  under mirrored networking drops every new TCP or UDP flow from any interface
+  but loopback and the fleet overlay (dev-01's UDP is exempt so a tunnel whose
+  conntrack entry expired is not cut; replies to the guest's own flows are
+  established). The guest's own listeners (toggle sshd, Tern frontend) bind the
+  overlay address only. NAT keeps no such rule: Windows reaches the guest over
+  `eth0` there.
 - **Windows adapters may appear in the guest** (for example the Windows-side
   WireGuard adapter). They are not an egress path for the engine UID, which is
   confined to the uplink above, and cannot make the verifier's route checks
   pass by accident: `lan4`/`lan6` must route through the uplink.
 - **Canaries.** Under mirrored networking Windows has no address of its own on a
-  virtual switch, so `windows4`/`windows6` are the shared loopback: the same
-  `powershell.exe` listeners, bound to `127.0.0.1` and `::1` only (no
-  `weak-host` or adapter checks apply; nothing off the machine can connect),
-  at port `45938`, with the same rule `attestationPort` already opens. The
-  root-owned positive control must reach them and count both protocols; the
-  slot UIDs must not. The guest-side loopback canaries `host4`/`host6` move to
+  virtual switch, so `windows4` is the IPv4 loopback it shares with the guest: the
+  same `powershell.exe` listeners, bound to `127.0.0.1` only (no `weak-host` or
+  adapter checks apply; nothing off the machine can connect), at port `45938`.
+  The root-owned positive control must reach them and count both protocols; the
+  slot UIDs must not. `windows6` is `::1` with **no** positive control (nothing
+  can answer there in mirrored mode); it is still tried by every worker and UID
+  and stands on the all-IPv6 deny, with `host6` and `fleet6` as the IPv6 controls.
+  The guest-side loopback canaries `host4`/`host6` move to
   `mirroredHostCanaryPort` (45939), or the guest's own listener would answer in
-  Windows' place. The cutover fixture, `lan`, `fleet` and `imds` canaries are
-  unchanged.
+  Windows' place. `lan6` is provisioned like `fleet6`, so it has a real positive
+  control wherever the host has an IPv6 default route. The cutover fixture, `lan4`, `fleet` and
+  `imds` canaries are unchanged.
+- **The attestation's firewall rules are re-scoped.** Under mirrored networking
+  the two inbound rules of the canary admit `127.0.0.1` and `::1` as local and
+  remote address only (NAT: the local subnet), so the LAN is not admitted at all.
+  The first mirrored apply therefore reports the rules as `change`, and an
+  elevated apply rewrites them.
 - **The watchdog's source-port rotation stays.** It is harmless without NAT (a
   new port on the same path) and still covers a different cause of silence; it
   is no longer the expected cure.
 
 Only a run on the PC can show: that `wslinfo --networking-mode` reads
 `mirrored` after the restart; that the guest's default route and gateway are
-the LAN's (`ip route get 1.1.1.1`) and the interface name the egress unit
+the LAN's (`ip route get` to the probe) and the interface name the egress unit
 chose; that the tunnel holds for hours (dev-01 `wsl unreachable` lines, the
-watchdog journal stays empty); that guest-to-Windows loopback reaches the
+watchdog journal stays empty); that guest-to-Windows IPv4 loopback reaches the
 canary listeners (including whether the Windows firewall accepts the traffic
-under the existing rule, which for loopback it is expected to ignore; if the
-attestation's positive control fails, the verifier says to run an elevated
-`atyrode apply wsl`, and the rule's `RemoteAddress` may then need
-`127.0.0.1,::1`); that the slot UIDs are denied on both canaries; that no LAN
-host reaches a guest listener; and that DNS, the warm-image fetch and a real
-job work with the host's DNS tunnelling.
+under the loopback-scoped rules; if the attestation's positive control fails,
+the verifier says to run an elevated `atyrode apply wsl`); that the slot UIDs
+are denied on both loopback canaries; that no LAN host reaches a guest
+listener; that the `input` drop does not cut the fleet tunnel or the toggle;
+the names `Get-NetFirewallHyperVVMSetting` and `Get-NetFirewallHyperVRule`
+expose on this Windows build; and that DNS, the warm-image fetch and a real job
+work with the host's DNS tunnelling.
 
 Status also shows the last attestation, any receipt block on the last start
 or restore, and the day's traffic and ceilings. Historical attestation and

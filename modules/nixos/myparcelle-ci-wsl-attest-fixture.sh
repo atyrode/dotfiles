@@ -90,16 +90,22 @@ for address in "$lan4" "$fleet4" "$imds4"; do
 done
 ip -n "$ns" -6 addr add "$fleet6/128" dev lo nodad
 ip -n "$ns" -6 addr add "$imds6/128" dev lo nodad
+# lan6 is reachable whenever the host has an IPv6 default route (mirrored networking can), so it
+# is provisioned like fleet6; with no route, the verifier does not probe it as reachable.
+ip -n "$ns" -6 addr add "$lan6/128" dev lo nodad
 ip -6 route add table "$route_table" "$fleet6/128" via 2001:db8:900::2 dev "$outer"
-for protocol in tcp udp; do
-  ip -6 rule add priority "$priority" uidrange 0-0 to "$fleet6/128" ipproto "$protocol" dport "$port" lookup "$route_table"
-  rules+=("-6,$fleet6/128,$protocol")
+ip -6 route add table "$route_table" "$lan6/128" via 2001:db8:900::2 dev "$outer"
+for address in "$fleet6" "$lan6"; do
+  for protocol in tcp udp; do
+    ip -6 rule add priority "$priority" uidrange 0-0 to "$address/128" ipproto "$protocol" dport "$port" lookup "$route_table"
+    rules+=("-6,$address/128,$protocol")
+  done
 done
 ip -6 route add "$imds6/128" via 2001:db8:900::2 dev "$outer"
 python3 "$canary" "host4=$host4:$host_port" "host6=[$host6]:$host_port" 9>&- &
 root_listener=$!
 ip netns exec "$ns" python3 "$canary" "fleet4=$fleet4:$port" "fleet6=[$fleet6]:$port" \
-  "lan4=$lan4:$port" "imds4=$imds4:$port" "imds6=[$imds6]:$port" 9>&- &
+  "lan4=$lan4:$port" "lan6=[$lan6]:$port" "imds4=$imds4:$port" "imds6=[$imds6]:$port" 9>&- &
 peer_listener=$!
 sleep 1
 kill -0 "$root_listener" "$peer_listener"

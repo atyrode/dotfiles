@@ -6,6 +6,7 @@
 }:
 
 let
+  declared = (import ../../fleet/machines/wsl/address.nix).networkingMode;
   fixtures = import ../lib/atyrode-fixtures.nix { inherit pkgs; };
   liveTopology = import ../../fleet/tern-workspace.nix;
   withWindowsPublicKey =
@@ -2003,7 +2004,8 @@ pkgs.runCommand "check-atyrode-apply"
         printf 'Apply\n' >> "$TMPDIR/wslconfig.log"
         status=configured
       fi
-      jq -nc --arg status "$status" '{status:$status,detail:$status}'
+      jq -nc --arg status "$status" --arg modified "''${WSLCONFIG_MODIFIED:-}" \
+        '{status:$status,detail:$status} + (if $modified == "" then {} else {modified:($modified | tonumber)} end)'
       exit 0
     fi
     [[ "$1" == /nix/store/*/libexec/atyrode/windows/tern-tunnel.exe ]]
@@ -2608,12 +2610,22 @@ pkgs.runCommand "check-atyrode-apply"
     test "$(wc -l < "$TMPDIR/wslconfig.log")" -eq 1
     printf '#!${pkgs.runtimeShell}\nprintf "%%s\\n" "$WSLINFO_MODE"\n' > "$TMPDIR/wslinfo-stub"
     chmod +x "$TMPDIR/wslinfo-stub"
-    declared='${(import ../../fleet/machines/wsl/address.nix).networkingMode}'
-    report="$(ATYRODE_WSLINFO="$TMPDIR/wslinfo-stub" WSLINFO_MODE=nat atyrode windows plan wsl --json)"
-    jq -e '.restartRequired and (.converged | not) and .wslConfig.runtime == "nat"
+    declared='${declared}'
+    mismatch='${if declared == "nat" then "mirrored" else "nat"}'
+    report="$(ATYRODE_WSLINFO="$TMPDIR/wslinfo-stub" WSLINFO_MODE="$mismatch" atyrode windows plan wsl --json)"
+    jq -e --arg mismatch "$mismatch" '.restartRequired and (.converged | not) and .wslConfig.runtime == $mismatch
       and (.wslConfig.detail | test("wsl --shutdown"))' <<<"$report" >/dev/null
     report="$(ATYRODE_WSLINFO="$TMPDIR/wslinfo-stub" WSLINFO_MODE="$declared" atyrode windows plan wsl --json)"
     jq -e '(.restartRequired | not) and .wslConfig.restartRequired == false' <<<"$report" >/dev/null
+    # The mode already matches, but the file was written after the VM started (a corrected
+    # firewall key): WSL has not read it yet. After a restart the same file is old news.
+    report="$(ATYRODE_WSLINFO="$TMPDIR/wslinfo-stub" WSLINFO_MODE="$declared" ATYRODE_VM_BOOT=1000 WSLCONFIG_MODIFIED=2000 atyrode windows plan wsl --json)"
+    jq -e '.restartRequired and (.converged | not) and (.wslConfig.detail | test("changed after the VM started"))' <<<"$report" >/dev/null
+    report="$(ATYRODE_WSLINFO="$TMPDIR/wslinfo-stub" WSLINFO_MODE="$declared" ATYRODE_VM_BOOT=3000 WSLCONFIG_MODIFIED=2000 atyrode windows plan wsl --json)"
+    jq -e '(.restartRequired | not)' <<<"$report" >/dev/null
+    # A Hyper-V firewall that could not be read is reported, not hidden, and is not converged.
+    report="$(WSLCONFIG_STATUS=inspect atyrode windows apply wsl --json)"
+    jq -e '.nativeConverged and (.converged | not) and .wslConfig.status == "inspect"' <<<"$report" >/dev/null
 
     report="$(OSQUERY_FRESH=1 atyrode windows plan wsl --json)"
     jq -e '.canApply and .changes == 1 and .osquery.status == "missing"' <<<"$report" >/dev/null

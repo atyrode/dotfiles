@@ -23,6 +23,9 @@ let
           atyrode = [ "dotfiles" ];
         };
         atyrode.githubAgentBroker.pcPool.runnerGroupId = null;
+        # The agents' App alone: dev-01's real reviewer App ID is set, so this fixture clears it at default priority
+        # (`withReviewer` below sets its own).
+        atyrode.githubAgentBroker.reviewer.appId = lib.mkDefault null;
       }
     ];
   };

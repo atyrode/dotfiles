@@ -576,7 +576,7 @@ def advance(state, results, owned, now, cfg, recovered=unit_recovered):
     detail, until `recovered(key, observed, deadline)` finds a run after the
     failed list last showed it. All of a scan's probes share one `deadline`;
     the least recently probed units go first, and one that ran into the deadline
-    (`recovered` answers None) because earlier probes had used the budget goes
+    (`recovered` answers None) after another probe ran earlier in the scan goes
     first of all next scan, so a few that
     always time out cannot starve the rest; the units left over stay open. An alerting
     user unit whose manager is not running is left as it was, unless its
@@ -611,16 +611,17 @@ def advance(state, results, owned, now, cfg, recovered=unit_recovered):
     for key in waiting:
         if key.startswith("unit:user:") and account_removed(key):
             removed.add(key)
+    probes = 0
     for key in sorted((k for k in waiting if k not in removed and listed(k)), key=lambda k: (checks[k].get("probed", 0), k)):
         if time.monotonic() >= deadline:
             break
-        full_budget = deadline - time.monotonic() >= PROBE_SECONDS
         answer = recovered(key, checks[key]["observed"], deadline)
         proven[key] = bool(answer)
-        # None: it ran into the shared deadline. If earlier probes had used the budget up, that is their doing and it
-        # goes first next scan; one that started with a full probe's worth and still overran is slow itself, and would
-        # take every scan's budget if it went first each time.
-        checks[key]["probed"] = 0 if answer is None and not full_budget else now
+        # None: it ran into the shared deadline. If a probe ran before it in this scan, that one's time is part of why,
+        # so it goes first next scan; the first probe of a scan overran on its own, and going first every scan it
+        # would take the whole budget each time and starve the units behind it.
+        checks[key]["probed"] = 0 if answer is None and probes else now
+        probes += 1
     for key in sorted(set(checks) | set(results)):
         reported = key in results
         entry = checks.get(key)

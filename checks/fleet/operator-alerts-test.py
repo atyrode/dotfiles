@@ -214,6 +214,32 @@ with patch.object(oa.time, "monotonic", lambda: clock.now):
 expect(scans[0] == ["unit:system:a.service"], f"the slow first probe spends the budget: {scans}")
 expect(scans[1][0] == "unit:system:b.service", f"the fast unit it starved goes first next scan, the slow one does not: {scans}")
 
+# 10 s + 20 s + 20 s: the second probe started with more than a probe's worth of budget but ran into the deadline
+# because the first one went before it, so it goes first next scan; the third was never reached.
+clock = Clock()
+def ten_twenty_twenty(key, since, deadline):
+    h.asked.append(key)
+    if key.endswith("a.service"):
+        clock.now += 10
+        return False
+    clock.now += min(40, deadline - clock.now)
+    return None if clock.now >= deadline else False
+h = Harness()
+h.recovered = ten_twenty_twenty
+three = {f"unit:system:{n}.service": "failed" for n in "abc"}
+for _ in range(2):
+    h.tick({**three, "units:system": None}, ["unit:system:"])
+h.asked.clear()
+with patch.object(oa.time, "monotonic", lambda: clock.now):
+    scans = []
+    for _ in range(2):
+        clock.now = 0.0
+        h.tick({"units:system": None}, ["unit:system:"])
+        scans.append(list(h.asked))
+        h.asked.clear()
+expect(scans[0] == ["unit:system:a.service", "unit:system:b.service"], f"a (10 s) then b (cut at the deadline): {scans}")
+expect(scans[1][0] == "unit:system:b.service", f"b, cut short by a's time, goes first next scan: {scans}")
+
 # account_missing tells a missing entry from a failed lookup; pwd.getpwnam cannot.
 expect(oa.account_missing("no-such-account-zz9") is True, "an unknown name is missing")
 expect(oa.account_missing("root") is False, "root exists")

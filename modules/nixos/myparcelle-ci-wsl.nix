@@ -106,6 +106,7 @@ let
   inherit (ciAddress) blockedJobIPv4;
   address = import ../../fleet/machines/wsl/address.nix;
   natProbe = builtins.head address.publicResolvers;
+  networkingMode = config.services.myparcelle-ci-wsl.networkingMode;
   windowsOnLinkIPv4 = blockedJobIPv4 ++ address.windowsOnLinkAdditionalIPv4;
   storageBudget = import ./myparcelle-ci-wsl-storage-budget.nix;
   slotDiskGiB = storageBudget.slotGiB;
@@ -131,7 +132,7 @@ let
   # This is an independent nft table, not a change to WSL's iptables firewall.
   # Cover even IPv4-mapped connections at the packet layer and reject all IPv6
   # but one destination: the registrar UID's SSH to dev-01's PC registrar over
-  # the fleet overlay. Otherwise only the NAT uplink is eligible.
+  # the fleet overlay. Otherwise only the uplink is eligible.
   # The table is replaced whole, so a changed limit or set takes effect.
   rules = pkgs.writeText "myparcelle-ci-wsl-egress.nft" ''
     add table inet myparcelle_ci_wsl
@@ -183,7 +184,26 @@ let
         blockedJobIPv4 ++ ciHostIPv4 ++ [ devAddress.ipv4 ] ++ address.blockedAdditionalIPv4
       )
     } } goto deny
-    add rule inet myparcelle_ci_wsl output meta skuid ${toString uid} oifname != "eth0" goto deny
+    add rule inet myparcelle_ci_wsl output meta skuid ${toString uid} oifname != $uplink goto deny
+  '';
+
+  # Mirrored: the guest owns the host's LAN IPv4 and global IPv6 addresses, and WSL masks the
+  # guest's own firewall, so this table is the guest's inbound default. It is its own table and
+  # unit, loaded at boot whether or not the pool is on, held or disabled (the egress table is
+  # replaced on demand). Nothing new may start a TCP or UDP flow towards the guest from the LAN
+  # or any interface but loopback (`lo`, and `loopback0`, the device WSL routes the mirrored
+  # IPv4 localhost through) and the fleet overlay (toggle sshd, Tern); dev-01's UDP is exempt
+  # so a tunnel whose conntrack entry expired is never cut. Replies to the guest's own flows
+  # are established, not new. The Hyper-V firewall that blocks inbound to the VM is the outer
+  # barrier; the Windows phase reads it. No counters: the receipt fingerprints these rules.
+  inboundRules = pkgs.writeText "myparcelle-ci-wsl-inbound.nft" ''
+    add table inet myparcelle_ci_wsl_inbound
+    delete table inet myparcelle_ci_wsl_inbound
+    add table inet myparcelle_ci_wsl_inbound
+    add chain inet myparcelle_ci_wsl_inbound input { type filter hook input priority filter; policy accept; }
+    add rule inet myparcelle_ci_wsl_inbound input iifname != { "lo", "loopback0", "${overlay.interface}" } meta l4proto udp ct state new ip saddr ${devAddress.ipv4} accept
+    add rule inet myparcelle_ci_wsl_inbound input iifname != { "lo", "loopback0", "${overlay.interface}" } meta l4proto udp ct state new ip6 saddr ${devAddress.ipv6} accept
+    add rule inet myparcelle_ci_wsl_inbound input iifname != { "lo", "loopback0", "${overlay.interface}" } meta l4proto { tcp, udp } ct state new drop
   '';
 
   # Cut: every packet of the pool (engine, fetch and registrar UIDs, and any
@@ -227,14 +247,21 @@ let
       pkgs.nftables
     ];
     text = ''
-      gateway=$(ip -j -4 route get ${natProbe} | jq -er '.[0] | select(.dev == "eth0") | .gateway')
+      # The one uplink of the engine UID. NAT mode always names it eth0; under
+      # mirrored networking it is whatever interface carries the route to the
+      # probe, which the guest takes from the host and which may not be eth0.
+      read -r gateway uplink < <(ip -j -4 route get ${natProbe} | jq -er '.[0] | select(.gateway != null) | "\(.gateway) \(.dev)"')
       [[ $gateway =~ ^(10|172\.(1[6-9]|2[0-9]|3[01])|192\.168)\.[0-9.]+$ ]]
+      [[ $uplink =~ ^[a-zA-Z0-9._-]{1,15}$ ]]
+      # Only a VM that really runs NAT must have eth0 here: a rollback to NAT is activated
+      # while the VM is still mirrored, and the controller refuses the pool until the restart.
+      if [[ $(/bin/wslinfo --networking-mode 2>/dev/null) == nat ]]; then [[ $uplink == eth0 ]]; fi
       # The table is replaced whole, and the pool is CUT unless something lifted
       # the cut (on, an attestation): the replacement carries that state in the
       # SAME nft transaction, serialised with every cut transition by the hold lock.
       exec 5>/run/${prefix}/hold
       flock 5
-      if [[ -e /run/${prefix}/lifted ]]; then nft -f ${rules}; else nft -f ${rulesCut}; fi
+      if [[ -e /run/${prefix}/lifted ]]; then nft -D "uplink=\"$uplink\"" -f ${rules}; else nft -D "uplink=\"$uplink\"" -f ${rulesCut}; fi
       exec 5>&-
       # Use one pinned next hop for this UID. A new connected route in the
       # guest's main routing table never becomes a path for a live worker.
@@ -242,9 +269,9 @@ let
       table=${toString uid}
       existing=$(ip -4 -j route show table all | jq -ce --arg t "$table" '[.[] | select((.table | tostring) == $t)]')
       if [[ $existing == '[]' ]]; then
-        ip -4 route add table "$table" default via "$gateway" dev eth0 onlink
+        ip -4 route add table "$table" default via "$gateway" dev "$uplink" onlink
       else
-        jq -e --arg gateway "$gateway" 'length == 1 and .[0].dst == "default" and .[0].dev == "eth0" and .[0].gateway == $gateway' <<<"$existing" >/dev/null
+        jq -e --arg gateway "$gateway" --arg uplink "$uplink" 'length == 1 and .[0].dst == "default" and .[0].dev == $uplink and .[0].gateway == $gateway' <<<"$existing" >/dev/null
       fi
       for priority in 1942 1941; do
         if [[ $priority == 1942 ]]; then verdict=(unreachable); else verdict=(lookup "$table"); fi
@@ -645,6 +672,7 @@ let
   attest = import ./myparcelle-ci-wsl-attest.nix {
     inherit
       pkgs
+      networkingMode
       operator
       autoUnit
       budget
@@ -719,6 +747,7 @@ let
         exit
       fi
       export WSL_CI_NAT_PROBE=${lib.escapeShellArg natProbe}
+      export WSL_CI_NETWORKING_MODE=${lib.escapeShellArg networkingMode}
       export WSL_CI_METADATA_IPV4=${lib.escapeShellArg address.metadataIPv4}
       export WSL_CI_WINDOWS_ONLINK_IPV4=${lib.escapeShellArg (builtins.toJSON windowsOnLinkIPv4)}
       export WSL_CI_MEMORY_HIGH_GIB=${toString memoryHighGiB}
@@ -788,6 +817,19 @@ in
   imports = [
     {
       options.services.myparcelle-ci-wsl = {
+        networkingMode = lib.mkOption {
+          type = lib.types.enum [
+            "nat"
+            "mirrored"
+          ];
+          default = address.networkingMode;
+          description = ''
+            How WSL networks the VM. The Windows side is set to the same value by
+            `atyrode apply` (the [wsl2] section of .wslconfig) and takes effect
+            at the next WSL restart; the pool runs and is attested only while the
+            running mode is this one. Declared once, in fleet/machines/wsl/address.nix.
+          '';
+        };
         maxSlots = lib.mkOption {
           type = lib.types.ints.between 1 3;
           default = 3;
@@ -966,6 +1008,21 @@ in
     bindsTo = remoteRequires;
     after = remoteRequires;
     wantedBy = remoteRequires;
+  };
+  # The mirrored inbound default (see inboundRules): at boot, independent of the pool. A switch
+  # reloads it in one nft transaction, never leaving a gap; stopping it leaves the table in place.
+  systemd.services."${prefix}-inbound-guard" = lib.mkIf (networkingMode == "mirrored") {
+    description = "Drop new inbound flows to the WSL guest that mirrored networking would expose";
+    wantedBy = [ "multi-user.target" ];
+    before = [ "network-pre.target" ];
+    wants = [ "network-pre.target" ];
+    reloadIfChanged = true;
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      ExecStart = "${lib.getExe pkgs.nftables} -f ${inboundRules}";
+      ExecReload = "${lib.getExe pkgs.nftables} -f ${inboundRules}";
+    };
   };
   systemd.services.${remoteIngress} = {
     description = "Admit the WSL CI toggle only from dev-01 over fleet WireGuard";

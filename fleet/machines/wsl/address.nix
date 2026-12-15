@@ -9,6 +9,15 @@
   # The fixed port of the attestation's native canary. The elevated Windows
   # phase opens exactly this port to powershell.exe on the WSL switch.
   attestationPort = 45938;
+  # Mirrored mode shares one loopback between Windows and the guest, and the
+  # native canary answers on it at the port above. The guest-side loopback
+  # canaries therefore move to this port, or the guest's own listener would
+  # answer in Windows' place. Only the guest uses it: no firewall rule.
+  mirroredHostCanaryPort = 45939;
+  # How the WSL VM is networked, declared once: `atyrode apply` writes it to
+  # `%UserProfile%\.wslconfig` and the CI guest only runs, and is only
+  # attested, in this mode. "nat" is the former approved mode and the way back.
+  networkingMode = "mirrored";
   # Synthetic cutover endpoints, never addresses of the host or its LAN.
   cutoverFixture = {
     lan4 = "10.254.254.254";

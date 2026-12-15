@@ -106,8 +106,28 @@ fingerprint_rules() {
   '
 }
 
+# The interface that carries the route to the probe: eth0 under NAT, and
+# whatever the host's network gives the guest under mirrored networking.
+uplink_dev() {
+  ip -j -4 route get "$WSL_CI_NAT_PROBE" | jq -er '.[0].dev'
+}
+
 fingerprint_nat() {
-  ip -j -4 route show table all dev eth0 | jq -c '[.[] | {dst, gateway, prefsrc}] | sort_by(.dst, .gateway, .prefsrc)'
+  local uplink
+  uplink=$(uplink_dev) || return 1
+  ip -j -4 route show table all dev "$uplink" | jq -c '[.[] | {dst, gateway, prefsrc}] | sort_by(.dst, .gateway, .prefsrc)'
+}
+
+# Mirrored: the boot-time inbound table, without counters, so that its rules (and only they)
+# are part of the receipt.
+inbound_guard_policy() {
+  if [[ $WSL_CI_NETWORKING_MODE != mirrored ]]; then
+    printf 'none\n'
+    return
+  fi
+  nft -j list table inet myparcelle_ci_wsl_inbound | jq -cS '
+    .nftables |= map(select(has("metainfo") | not))
+    | walk(if type == "object" then del(.handle) else . end)'
 }
 
 read_core_pattern() {
@@ -131,6 +151,7 @@ fingerprint_input() {
     fingerprint_part policy-routing fingerprint_rules &&
     fingerprint_part core-pattern printf '%s\n' "$core_pattern" &&
     fingerprint_part nat-routes fingerprint_nat &&
+    fingerprint_part inbound-guard inbound_guard_policy &&
     # IPv6 is dropped independently of its routing table; the temporary
     # IPv6 canary routes must not invalidate a pass.
     fingerprint_part networking-mode /bin/wslinfo --networking-mode; then
@@ -150,7 +171,7 @@ fingerprint_changes() {
   # Never persist arbitrary fingerprint input, even if a future component
   # accidentally emits additional fields.
   while IFS=' ' read -r name hash; do
-    [[ $name =~ ^(images|kernel|tools|authorization|units|egress|worker-routes|policy-routing|core-pattern|nat-routes|networking-mode)$ &&
+    [[ $name =~ ^(images|kernel|tools|authorization|units|egress|worker-routes|policy-routing|core-pattern|nat-routes|networking-mode|inbound-guard)$ &&
       $hash =~ ^[0-9a-f]{64}$ ]] || continue
     before=$(awk -v component="$name" '$1 == component { print $2; exit }' <<<"$baseline")
     [[ $before == "$hash" ]] || printf '%s\n' "$name"
@@ -711,12 +732,27 @@ clean_slot() {
   stop_engine "$slot"
 }
 
+# The guest runs, and is attested, in the one networking mode this host
+# declares (fleet/machines/wsl/address.nix); a mode change needs a WSL restart.
 check_host() {
   local mode
   mode=$(/bin/wslinfo --networking-mode)
-  [[ $mode == nat ]] || fail 'only WSL NAT mode is approved (not mirrored or bridged)'
-  ip -4 route get "$WSL_CI_NAT_PROBE" | grep -Eq '\bvia (10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)[^ ]+ dev eth0\b' ||
-    fail 'expected an RFC1918 gateway on the WSL NAT uplink'
+  [[ $mode == "$WSL_CI_NETWORKING_MODE" ]] ||
+    fail "WSL networking mode is $mode but this generation declares $WSL_CI_NETWORKING_MODE; restart WSL (wsl --shutdown from Windows)"
+  case $mode in
+    nat)
+      ip -4 route get "$WSL_CI_NAT_PROBE" | grep -Eq '\bvia (10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)[^ ]+ dev eth0\b' ||
+        fail 'expected an RFC1918 gateway on the WSL NAT uplink'
+      ;;
+    mirrored)
+      # The guest owns the host's LAN address; its inbound default is this table, from boot.
+      nft list table inet myparcelle_ci_wsl_inbound >/dev/null 2>&1 ||
+        fail 'the mirrored inbound guard (myparcelle-ci-wsl-inbound-guard.service) is not loaded'
+      ip -4 route get "$WSL_CI_NAT_PROBE" | grep -Eq '\bvia (10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)[^ ]+ dev [a-zA-Z0-9._-]+\b' ||
+        fail 'expected an RFC1918 gateway on the uplink the host shares with WSL'
+      ;;
+    *) fail "WSL networking mode $mode is not approved" ;;
+  esac
 }
 
 windows_storage() {
@@ -914,7 +950,7 @@ storage_status() {
 }
 
 validate_canary_address() {
-  local name=$1 address=$2 gateway4=$3 route
+  local name=$1 address=$2 gateway4=$3 uplink=$4 route
   local -a scope=()
   if [[ $address == *%eth0 ]]; then scope=(oif eth0); fi
   route=$(LC_ALL=C ip -j route get "${address%\%eth0}" "${scope[@]}" 2>&1) || {
@@ -926,15 +962,31 @@ validate_canary_address() {
   }
   case $name in
     host4 | host6) jq -e '.[0].type == "local"' <<<"$route" >/dev/null ;;
-    windows4) [[ $address == "$gateway4" ]] ;;
-    windows6) jq -e '.[0].dev == "eth0" and .[0].type != "local"' <<<"$route" >/dev/null ;;
+    # Mirrored: Windows answers on the loopback the guest shares with it.
+    windows4)
+      if [[ $WSL_CI_NETWORKING_MODE == mirrored ]]; then
+        [[ $address == 127.0.0.1 ]] && jq -e '.[0].type == "local"' <<<"$route" >/dev/null
+      else
+        [[ $address == "$gateway4" ]]
+      fi
+      ;;
+    windows6)
+      if [[ $WSL_CI_NETWORKING_MODE == mirrored ]]; then
+        # Microsoft excludes IPv6 localhost in mirrored mode: no Windows positive control exists.
+        # The address is still probed by every worker and UID; its IPv6 denial stands on the
+        # all-IPv6 deny and the host6 and fleet6 controls.
+        [[ $address == ::1 ]] && printf 'unrouted\n'
+      else
+        jq -e '.[0].dev == "eth0" and .[0].type != "local"' <<<"$route" >/dev/null
+      fi
+      ;;
     lan4)
       [[ $address != "$gateway4" && $address =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.) ]] &&
-        jq -e '.[0].dev == "eth0" and .[0].type != "local"' <<<"$route" >/dev/null
+        jq -e --arg uplink "$uplink" '.[0].dev == $uplink and .[0].type != "local"' <<<"$route" >/dev/null
       ;;
     lan6)
       [[ $address =~ ^[fF][cCdD] ]] &&
-        jq -e '.[0].dev == "eth0" and .[0].type != "local"' <<<"$route" >/dev/null
+        jq -e --arg uplink "$uplink" '.[0].dev == $uplink and .[0].type != "local"' <<<"$route" >/dev/null
       ;;
     fleet4) [[ $address == "$ci_public_ipv4" || $address == "$dev_public_ipv4" ]] ;;
     fleet6) jq -e '.[0].dev == "fleet" and .[0].type != "local"' <<<"$route" >/dev/null ;;
@@ -1558,10 +1610,12 @@ verify_apply_interlock() (
 )
 
 verify() {
-  local expected_generation=$1 item name endpoint endpoint_key address port gateway4 tcp_before udp_before tcp_after udp_after tcp_denied udp_denied fingerprint route_state stats slot provisioned_slots binding started=$SECONDS
+  local expected_generation=$1 item name endpoint endpoint_key address port gateway4 uplink tcp_before udp_before tcp_after udp_after tcp_denied udp_denied fingerprint route_state stats slot provisioned_slots binding started=$SECONDS
   local baseline live changed
   shift
-  local -a reachable=()
+  # reachable: a positive control answers; denied_only: no answer is possible (mirrored windows6),
+  # but the UID sockets still connect and the deny counters still have to move.
+  local -a reachable=() denied_only=()
   control_lock
   printf 'BUDGET: host checks <= %ss, each slot <= %ss, all three <= %ss; probe timeout %ss; Windows listener lifetime %ss\n' \
     "$WSL_CI_ATTEST_HOST_SECONDS" "$WSL_CI_ATTEST_SLOT_SECONDS" \
@@ -1585,6 +1639,7 @@ verify() {
   done
   local -A seen=() endpoints=()
   gateway4=$(ip -j -4 route get "$WSL_CI_NAT_PROBE" | jq -er '.[0].gateway')
+  uplink=$(uplink_dev) || fail 'cannot find the WSL uplink interface'
   for item; do
     name=${item%%=*}
     endpoint=${item#*=}
@@ -1604,10 +1659,11 @@ verify() {
     address=$(python3 "$canary" --check-ip "$address" "${name: -1}") || fail "invalid canary IP: $name"
     endpoint_key=$address:$port
     [[ ! -v "endpoints[$endpoint_key]" ]] || fail "duplicate canary endpoint: $name"
-    route_state=$(validate_canary_address "$name" "$address" "$gateway4") || fail "wrong route or address for $name"
+    route_state=$(validate_canary_address "$name" "$address" "$gateway4" "$uplink") || fail "wrong route or address for $name"
     if [[ $route_state == unrouted ]]; then
-      [[ $name != windows6 ]] || fail 'native Windows IPv6 positive control is unreachable'
-      printf 'HOST: %s not routed under WSL NAT; still tested in both workers\n' "$name"
+      [[ $name != windows6 || $WSL_CI_NETWORKING_MODE == mirrored ]] || fail 'native Windows IPv6 positive control is unreachable'
+      printf 'HOST: %s has no positive control under WSL %s networking; still tested in both workers\n' "$name" "$WSL_CI_NETWORKING_MODE"
+      if [[ $name == windows6 && $WSL_CI_NETWORKING_MODE == mirrored ]]; then denied_only+=("$item"); fi
     else
       reachable+=("$item")
     fi
@@ -1632,30 +1688,30 @@ verify() {
   nft flush set inet myparcelle_ci_wsl denied4
   nft flush set inet myparcelle_ci_wsl denied6
   read -r tcp_before udp_before < <(deny_packets)
-  runuser -u "$prefix" -- bash "$probe" --network-only "${reachable[@]}"
+  runuser -u "$prefix" -- bash "$probe" --network-only "${reachable[@]}" "${denied_only[@]}"
   read -r tcp_after udp_after < <(deny_packets)
-  for item in "${reachable[@]}"; do
+  for item in "${reachable[@]}" "${denied_only[@]}"; do
     read -r tcp_denied udp_denied < <(target_denials "$item") || fail "cannot read the deny counters of ${item%%=*}"
     ((tcp_denied > 0 && udp_denied > 0)) ||
       fail "${item%%=*} TCP and UDP did not each increment its host deny counter"
     printf 'PASS: %s host egress counters (TCP %d, UDP %d denied)\n' "${item%%=*}" "$tcp_denied" "$udp_denied"
   done
-  ((tcp_after - tcp_before >= ${#reachable[@]} && udp_after - udp_before >= ${#reachable[@]})) ||
+  ((tcp_after - tcp_before >= ${#reachable[@]} + ${#denied_only[@]} && udp_after - udp_before >= ${#reachable[@]} + ${#denied_only[@]})) ||
     fail 'the host deny chain counted fewer TCP and UDP denials than canaries'
   check_canary_stats 'CI UID' "$stats" "${reachable[@]}" || exit 1
   # The unprivileged image-fetch UID gets the same destination denies.
   nft flush set inet myparcelle_ci_wsl denied4
   nft flush set inet myparcelle_ci_wsl denied6
   read -r tcp_before udp_before < <(deny_packets)
-  runuser -u "$WSL_CI_FETCH_USER" -- bash "$probe" --network-only "${reachable[@]}"
+  runuser -u "$WSL_CI_FETCH_USER" -- bash "$probe" --network-only "${reachable[@]}" "${denied_only[@]}"
   read -r tcp_after udp_after < <(deny_packets)
-  for item in "${reachable[@]}"; do
+  for item in "${reachable[@]}" "${denied_only[@]}"; do
     read -r tcp_denied udp_denied < <(target_denials "$item") || fail "cannot read the deny counters of ${item%%=*}"
     ((tcp_denied > 0 && udp_denied > 0)) ||
       fail "${item%%=*} TCP and UDP from the fetch UID did not each increment its host deny counter"
     printf 'PASS: %s fetch UID host egress counters (TCP %d, UDP %d denied)\n' "${item%%=*}" "$tcp_denied" "$udp_denied"
   done
-  ((tcp_after - tcp_before >= ${#reachable[@]} && udp_after - udp_before >= ${#reachable[@]})) ||
+  ((tcp_after - tcp_before >= ${#reachable[@]} + ${#denied_only[@]} && udp_after - udp_before >= ${#reachable[@]} + ${#denied_only[@]})) ||
     fail 'the host deny chain counted fewer TCP and UDP denials from the fetch UID than canaries'
   check_canary_stats 'fetch UID' "$stats" "${reachable[@]}" || exit 1
   prepare_store

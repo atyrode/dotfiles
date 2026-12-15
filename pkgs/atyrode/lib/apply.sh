@@ -1065,6 +1065,10 @@ apply_config_run() {
         step_skip 'native osquery was not verified; see the Windows plan above'
       elif jq -e '.firewall.status == "inspect"' <<<"$windows_result" >/dev/null; then
         step_skip 'the attestation firewall rules were not verified; see the Windows plan above'
+      elif jq -e '.restartRequired' <<<"$windows_result" >/dev/null; then
+        step_skip 'WSL networking settings change at the next VM start: run "wsl --shutdown" in Windows, then reopen WSL'
+      elif jq -e '.wslConfig.status == "inspect"' <<<"$windows_result" >/dev/null; then
+        step_skip 'the Hyper-V firewall setting of the WSL VM was not verified; see the Windows plan above'
       else
         step_ok
       fi

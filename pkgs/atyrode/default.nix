@@ -327,6 +327,7 @@ stdenvNoCC.mkDerivation {
       install -D -m0444 '${ternTunnelManifest}' "$out/libexec/atyrode/windows/tern-tunnel.json"
     ''}
     install -D -m0444 ${./windows/wsl-ci-firewall.ps1} "$out/libexec/atyrode/windows/wsl-ci-firewall.ps1"
+    install -D -m0444 ${./windows/wsl-config.ps1} "$out/libexec/atyrode/windows/wsl-config.ps1"
     substituteInPlace "$out/bin/atyrode" \
       --replace-fail '@agents_policy@' '${agentsPolicy}' \
       --replace-fail '@atyrode_preview_parser@' '${lib.getExe atyrode-preview}' \
@@ -359,6 +360,8 @@ stdenvNoCC.mkDerivation {
       }' \
       --replace-fail '@windows_canary_port@' '${toString (import ../../fleet/machines/wsl/address.nix).attestationPort}' \
       --replace-fail '@windows_firewall_script@' "$out/libexec/atyrode/windows/wsl-ci-firewall.ps1" \
+      --replace-fail '@windows_wslconfig_script@' "$out/libexec/atyrode/windows/wsl-config.ps1" \
+      --replace-fail '@windows_networking_mode@' '${(import ../../fleet/machines/wsl/address.nix).networkingMode}' \
       --replace-fail '@windows_tunnel_exe@' "$out/libexec/atyrode/windows/tern-tunnel.exe"
     wrapProgram "$out/bin/atyrode" \
       --prefix PATH : ${

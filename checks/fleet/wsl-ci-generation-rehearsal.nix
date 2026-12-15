@@ -71,6 +71,7 @@ pkgs.testers.runNixOSTest {
     services.openssh.enable = lib.mkForce false;
     systemd.services.sshd.enable = false;
     services.myparcelle-ci-wsl.maxSlots = 3;
+    services.myparcelle-ci-wsl.networkingMode = "nat";
     # See the same RFC1918 next-hop shape as WSL without any NAT backend.
     # The test harness assigns eth0 a private /24 on a VDE-only VLAN. Reserve
     # its last usable host as a next hop; no peer or forwarding is needed.

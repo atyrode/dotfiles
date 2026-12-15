@@ -6,6 +6,7 @@
 }:
 
 let
+  declared = (import ../../fleet/machines/wsl/address.nix).networkingMode;
   fixtures = import ../lib/atyrode-fixtures.nix { inherit pkgs; };
   liveTopology = import ../../fleet/tern-workspace.nix;
   withWindowsPublicKey =
@@ -1996,6 +1997,17 @@ pkgs.runCommand "check-atyrode-apply"
       jq -nc --arg status "$status" '{status:$status,detail:$status}'
       exit 0
     fi
+    if [[ "$1" == /nix/store/*/libexec/atyrode/windows/wsl-config.ps1 ]]; then
+      status="''${WSLCONFIG_STATUS:-configured}"
+      if [[ "$2" == Apply ]]; then
+        [[ "$status" == change ]]
+        printf 'Apply\n' >> "$TMPDIR/wslconfig.log"
+        status=configured
+      fi
+      jq -nc --arg status "$status" --arg modified "''${WSLCONFIG_MODIFIED:-}" \
+        '{status:$status,detail:$status} + (if $modified == "" then {} else {modified:($modified | tonumber)} end)'
+      exit 0
+    fi
     [[ "$1" == /nix/store/*/libexec/atyrode/windows/tern-tunnel.exe ]]
     expectedKey='${builtins.toJSON ternWorkspace.peers.windows.publicKey}'
     if [[ "$1" == '${mismatchedWslLauncher}/libexec/atyrode/windows/tern-tunnel.exe' ]]; then
@@ -2582,6 +2594,42 @@ pkgs.runCommand "check-atyrode-apply"
     test "$firewall_status" = 70
     jq -e '(.nativeConverged | not) and .firewall.status == "blocked"' <<<"$report" >/dev/null
     test "$(wc -l < "$TMPDIR/firewall.log")" -eq 1
+
+    # The declared networking mode is written to .wslconfig by any apply, with no
+    # elevation, and the VM only takes it at its next start: the plan says so, and
+    # nothing is converged while the running mode differs from the declared one.
+    WSLCONFIG_STATUS=change atyrode windows plan wsl | grep -F 'WSL networking (.wslconfig): change'
+    test ! -e "$TMPDIR/wslconfig.log"
+    report="$(WSLCONFIG_STATUS=change atyrode windows apply wsl --json)"
+    jq -e '.nativeConverged and .wslConfig.status == "configured"' <<<"$report" >/dev/null
+    test "$(wc -l < "$TMPDIR/wslconfig.log")" -eq 1
+    wslconfig_status=0
+    report="$(WSLCONFIG_STATUS=blocked atyrode windows apply wsl --json)" || wslconfig_status=$?
+    # A blocked .wslconfig (a Hyper-V firewall open to the LAN) is known in the plan, so the apply
+    # refuses before it activates anything, like a blocked tunnel or osquery.
+    test "$wslconfig_status" = 69
+    jq -e '(.ready | not) and (.canApply | not) and (.nativeConverged | not) and .wslConfig.status == "blocked"' <<<"$report" >/dev/null
+    test "$(wc -l < "$TMPDIR/wslconfig.log")" -eq 1
+    printf '#!${pkgs.runtimeShell}\nprintf "%%s\\n" "$WSLINFO_MODE"\n' > "$TMPDIR/wslinfo-stub"
+    chmod +x "$TMPDIR/wslinfo-stub"
+    declared='${declared}'
+    mismatch='${if declared == "nat" then "mirrored" else "nat"}'
+    report="$(ATYRODE_WSLINFO="$TMPDIR/wslinfo-stub" WSLINFO_MODE="$mismatch" atyrode windows plan wsl --json)"
+    jq -e --arg mismatch "$mismatch" '.restartRequired and (.converged | not) and .wslConfig.runtime == $mismatch
+      and (.wslConfig.detail | test("wsl --shutdown"))' <<<"$report" >/dev/null
+    report="$(ATYRODE_WSLINFO="$TMPDIR/wslinfo-stub" WSLINFO_MODE="$declared" atyrode windows plan wsl --json)"
+    jq -e '(.restartRequired | not) and .wslConfig.restartRequired == false' <<<"$report" >/dev/null
+    # The mode already matches, but the file was written after the VM started (a corrected
+    # firewall key): WSL has not read it yet. After a restart the same file is old news.
+    report="$(ATYRODE_WSLINFO="$TMPDIR/wslinfo-stub" WSLINFO_MODE="$declared" ATYRODE_VM_BOOT=1000 WSLCONFIG_MODIFIED=2000 atyrode windows plan wsl --json)"
+    jq -e '.restartRequired and (.converged | not) and (.wslConfig.detail | test("changed after the VM started"))' <<<"$report" >/dev/null
+    report="$(ATYRODE_WSLINFO="$TMPDIR/wslinfo-stub" WSLINFO_MODE="$declared" ATYRODE_VM_BOOT=3000 WSLCONFIG_MODIFIED=2000 atyrode windows plan wsl --json)"
+    jq -e '(.restartRequired | not)' <<<"$report" >/dev/null
+    report="$(ATYRODE_WSLINFO="$TMPDIR/wslinfo-stub" WSLINFO_MODE="$declared" ATYRODE_VM_BOOT=2000 WSLCONFIG_MODIFIED=2000 atyrode windows plan wsl --json)"
+    jq -e '.restartRequired' <<<"$report" >/dev/null
+    # A Hyper-V firewall that could not be read is reported, not hidden, and is not converged.
+    report="$(WSLCONFIG_STATUS=inspect atyrode windows apply wsl --json)"
+    jq -e '.nativeConverged and (.converged | not) and .wslConfig.status == "inspect"' <<<"$report" >/dev/null
 
     report="$(OSQUERY_FRESH=1 atyrode windows plan wsl --json)"
     jq -e '.canApply and .changes == 1 and .osquery.status == "missing"' <<<"$report" >/dev/null

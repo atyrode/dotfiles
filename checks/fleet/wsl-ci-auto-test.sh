@@ -73,6 +73,8 @@ run() {
         *) echo "systemctl $*" >>"$calls" ;;
       esac
     }
+    WSL_CI_NETWORKING_MODE=mirrored
+    networking_mode_running() { printf "%s\n" "${FAKE_MODE:-mirrored}"; }
     windows_interop() { [[ ${FAKE_INTEROP:-yes} == yes ]]; }
     open_state() { :; }
     verify_fingerprint() {
@@ -297,6 +299,11 @@ status=$(run waiting FAKE_INTEROP=no)
   ! called attest && ! called drain_for_apply && request && ! held && [[ ! -e $root/runtime/attest-wake ]]; } || die 'no interop'
 [[ $(notice) == *'waiting for a Windows session'* && $(stat -c %a "$root/store.notice") == 644 ]] || die 'no notice while waiting'
 echo 'PASS: without Windows interop it fails closed with WAITING, changes nothing and keeps the request'
+
+status=$(run mode FAKE_MODE=nat)
+{ [[ $status == 0 && $(result) == *'WAITING: WSL runs in nat networking mode but this apply declares mirrored; run "wsl --shutdown"'* ]] &&
+  ! called attest && ! called drain_for_apply && request && ! held && [[ ! -e $root/runtime/attest-wake ]]; } || die 'mode mismatch'
+echo 'PASS: a networking mode the VM has not yet taken waits for the WSL restart and keeps the request'
 
 attempts() { grep -c '^attest --auto' "$root/calls"; }
 status=$(run registrar-once FAKE_ATTEST=unreachable-once)

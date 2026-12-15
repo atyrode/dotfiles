@@ -198,6 +198,8 @@ pkgs.testers.runNixOSTest {
         # Three slots must fit a 3.5 GiB VM: (MemTotal - reserve) / max >= 3.
         services.myparcelle-ci-wsl = {
           maxSlots = 3;
+          # The rehearsal emulates the NAT topology of the former approved mode.
+          networkingMode = "nat";
           # TCG emulation: every derived attestation deadline must fit hours.
           attestBudget = {
             hostSeconds = 1800;

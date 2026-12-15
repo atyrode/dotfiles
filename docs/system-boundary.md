@@ -184,8 +184,9 @@ for a user manager, and its login shell is `dash`, which reads no system shell i
 (that init calls Windows interop and can block); `checks.<system>.wsl-ci-toggle-ssh` runs the real endpoint
 in a VM and requires an answer within 15 s. Follow the local
 [apply and attestation procedure](hosts.md#wsl-ci-apply-and-attest) after a verifier-policy change.
-Attestation binds native TCP/UDP canaries only on the WSL virtual switch
-and uses a disposable guest namespace for LAN/overlay/metadata controls; it
+Attestation binds native TCP/UDP canaries only on the WSL virtual switch (NAT mode)
+or on the loopback Windows shares with the guest (mirrored mode, see
+[Networking mode: mirrored](hosts.md#wsl-ci-apply-and-attest)) and uses a disposable guest namespace for LAN/overlay/metadata controls; it
 opens no listener on the physical LAN. It checks all three runner/DinD slots
 and publishes the new receipt only after both fixtures are cleaned up.
 Only the final `OK` confirms the attestation passed and burst remained off.
@@ -222,7 +223,17 @@ Block the Windows prompt creates) and no other rule. An unelevated apply or plan
 reports them. If the guest cannot reach the canary, the verifier says to run an
 elevated `atyrode apply wsl`.
 
-The rule is not what keeps the LAN out. The canary binds only the WSL gateway
+Under mirrored networking the canary listens on `127.0.0.1` only, and the same
+two rules are scoped to `127.0.0.1` and `::1` as local and remote address
+(`wsl-ci-firewall.ps1` takes the declared networking mode), so the LAN is not
+admitted by them at all; NAT keeps `LocalSubnet`. The first mirrored apply
+reports the rules as `change` and an elevated apply rewrites them. Whether
+Windows applies a rule to the guest's loopback traffic is only known from a live
+attestation. The Windows phase also writes the networking mode to `.wslconfig`
+and reads the Hyper-V firewall of the VM
+([hosts.md](hosts.md#wsl-ci-apply-and-attest)).
+
+Under NAT the rule is not what keeps the LAN out. The canary binds only the WSL gateway
 and the vEthernet link-local address
 (`myparcelle-ci-wsl-attest-native.ps1`, the `IPEndPoint` of each
 `TcpListener` and `UdpClient`) and aborts when any active non-WSL interface has

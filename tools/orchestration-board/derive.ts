@@ -31,6 +31,8 @@ export interface LaneCard {
   now: string; nowSource: Source; light: Light; why: string;
   pills: { review: number; blocked: number; landed: number };
   needsYou: number; notAsked: number; waitingOn: Waiting[];
+  state: "working" | "waiting on you" | "idle" | "no session"; quietMs: number | null;
+  goal: string; notTheirs: string; workingOn: Item[]; queued: string[]; landedToday: Item[];
 }
 /** `short` is the chip wording on a lane card; `on` is the lane waited on, when there is one. */
 export interface Cause { id: string; label: string; short: string; on: string | null; items: number[] }
@@ -214,6 +216,15 @@ export function derive(s: Snapshot, now = +new Date(s.generatedAt)): Board {
       w.count++;
     }
     const waitingOn = [...tally.values()].sort((a, b) => b.count - a.count);
+    const session = l.session;
+    const state: LaneCard["state"] = !session?.paneId || !session.live ? "no session"
+      : allLive.some((a) => a.paneId === session.paneId) ? "waiting on you"
+      : session.working || (session.quietMs != null && session.quietMs < 600_000) ? "working" : "idle";
+    const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Paris" }).format(now);
+    const mineItems = s.items.filter((i) => i.lane === l.id);
+    const workingOn = mineItems.filter((i) => i.state !== "merged").sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    const landedToday = mineItems.filter((i) => i.state === "merged" && new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Paris" }).format(new Date(i.updatedAt)) === today).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    const queued = s.operatorDecisions.filter((d) => d.lane === l.id && d.section === "needs-operator").map((d) => d.short ?? d.question.slice(0, 80));
     const title = l.session?.title?.replace(/^\s*[\w-]+:\s*/, "").replace(/\s*·\s*#\d+.*$/, "").trim();
     const silent = l.manifestAgeHours != null && l.manifestAgeHours >= s.thresholds.staleManifestHours;
     const [light, why]: [Light, string] =
@@ -226,7 +237,9 @@ export function derive(s: Snapshot, now = +new Date(s.generatedAt)): Board {
       : ["green", "Flowing"];
     return {
       id: l.id, name: l.name, tab: l.tab, paneId: l.session?.paneId ?? null, live: l.session?.live ?? null,
-      now: words(l.now ?? (title || l.owns.split(/[:,;(]/)[0]), 8), nowSource: l.now ? "parsed" : "inferred", light, why,
+      state, quietMs: session?.quietMs ?? null, goal: l.owns.length > 100 ? l.owns.split(/[;:]|\s[—–]\s/)[0] : l.owns,
+      notTheirs: l.doesNotOwn, workingOn, queued, landedToday,
+      now: l.now ?? title ?? l.owns.split(/[:,;(]/)[0], nowSource: l.now ? "parsed" : "inferred", light, why,
       pills: { review, blocked: prs.filter((i) => i.state === "blocked").length, landed: prs.filter((i) => i.state === "merged").length },
       needsYou, notAsked: mine.filter((a) => a.group === "agents").length, waitingOn,
     };

@@ -42,7 +42,7 @@ export interface Lane {
   /** The manifest's `now:` line, when the lane wrote one. */
   now: string | null;
   doesNotOwn: string;
-  session: { tab: string; paneId: number | null; title: string | null; live: boolean } | null;
+  session: { tab: string; paneId: number | null; title: string | null; live: boolean; working?: boolean; quietMs?: number } | null;
   manifestUpdatedAt: string | null; manifestAgeHours: number | null;
   handoffs: string[];
   counts: { prs: Record<string, number>; issues: Record<string, number>; prTotal: number; issueTotal: number };
@@ -316,7 +316,7 @@ async function ternSessions(lanes: Lane[]) {
 }
 
 interface TernInspect extends TernLs {
-  panes: { pane: number; title: string; omp_session_file?: string }[];
+  panes: { pane: number; title: string; omp_session_file?: string; working?: boolean; quiet_ms?: number }[];
 }
 
 /** Read a bounded tail, discarding the potentially partial first JSONL record. */
@@ -388,6 +388,8 @@ export async function pendingAsks(lanes: Lane[]): Promise<LiveAsk[]> {
   } catch { return []; }
   const results: LiveAsk[] = [];
   for (const pane of inspect.panes ?? []) {
+    const session = lanes.find((l) => l.session?.paneId === pane.pane)?.session;
+    if (session) { session.working = pane.working; session.quietMs = pane.quiet_ms; }
     if (!pane.omp_session_file) continue;
     const location = (inspect.sessions ?? []).flatMap((session) => (session.tabs ?? []).map((tab) => ({ session, tab })))
       .find(({ tab }) => tab.blocks?.some((block) => block.id === pane.pane));

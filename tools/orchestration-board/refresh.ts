@@ -4,19 +4,38 @@
  *
  * Usage: bun refresh.ts [--out DIR]   (default DIR: $ORCH_DIR/proto)
  */
-import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DEFAULT_OUT, ORCH, collect } from "./collect.ts";
 import { derive } from "./derive.ts";
 import type { HeldSession, Snapshot } from "./collect.ts";
 import type { Board } from "./derive.ts";
 
-export type State = Snapshot & { board: Board };
+export type Presence = { mode: "available" | "away"; since: string | null };
+export type State = Snapshot & { board: Board; presence: Presence };
 
 const outArg = process.argv.indexOf("--out");
 export const OUT_DIR = outArg > 0 ? process.argv[outArg + 1] : DEFAULT_OUT;
 const HELD = join(ORCH, "held.json");
 const LEGACY = join(ORCH, "muted.json");
+const PRESENCE = join(ORCH, "presence.json");
+export function readPresence(): Presence {
+  try {
+    const value = JSON.parse(readFileSync(PRESENCE, "utf8"));
+    if ((value.mode === "available" || value.mode === "away") && typeof value.since === "string" && Number.isFinite(Date.parse(value.since))) return value;
+  } catch { /* Missing or unreadable means available. */ }
+  return { mode: "available", since: null };
+}
+export function writePresence(mode: Presence["mode"]): void {
+  mkdirSync(ORCH, { recursive: true });
+  const tmp = join(ORCH, `.presence-${crypto.randomUUID()}.tmp`);
+  try {
+    writeFileSync(tmp, JSON.stringify({ mode, since: new Date().toISOString() }) + "\n", { mode: 0o600 });
+    renameSync(tmp, PRESENCE);
+  } finally {
+    if (existsSync(tmp)) unlinkSync(tmp);
+  }
+}
 export function readHeld(): HeldSession[] {
   if (existsSync(LEGACY)) {
     const old = JSON.parse(readFileSync(LEGACY, "utf8")) as { sessionFile: string; label: string; mutedAt: string }[];
@@ -34,7 +53,7 @@ export function writeHeld(held: HeldSession[]): void {
 }
 export function applyHeld(snapshot: Snapshot, now?: number): State {
   const updated = { ...snapshot, held: readHeld() };
-  return { ...updated, board: derive(updated, now) };
+  return { ...updated, presence: readPresence(), board: derive(updated, now) };
 }
 export function saveState(state: State): void {
   mkdirSync(OUT_DIR, { recursive: true });

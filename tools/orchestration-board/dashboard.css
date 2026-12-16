@@ -43,6 +43,18 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .iconbtn:hover { color: var(--ink); border-color: var(--muted); }
 .iconbtn.busy .ic { animation: spin .9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+.presence { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; font-size: 12.5px; font-weight: 600; }
+.presence:disabled { opacity: .6; cursor: default; }
+.switch { width: 28px; height: 16px; border-radius: 9px; background: var(--green); padding: 2px; }
+.switch::after { content: ""; display: block; width: 12px; height: 12px; border-radius: 50%; background: var(--surface); }
+.presence[aria-checked="true"] .switch { background: var(--muted); }
+.presence[aria-checked="true"] .switch::after { transform: translateX(12px); }
+.presence-since { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.away-banner { padding: 8px 12px; background: var(--you-bg); color: var(--ink2); border-radius: 8px; font-size: 12.5px; }
+.away-banner button { color: var(--you); text-decoration: underline; }
+.lane-item { display: flex; justify-content: space-between; gap: 10px; padding: 4px 0; font-size: 13px; }
+.lane-item:hover { color: var(--you); }
+.drawer section > p { margin: 0; }
 
 /* drawer */
 .scrim { position: fixed; inset: 0; background: light-dark(rgba(28, 26, 20, .28), rgba(0, 0, 0, .55)); opacity: 0; pointer-events: none; transition: opacity .18s; z-index: 20; }

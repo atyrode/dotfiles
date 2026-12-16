@@ -31,6 +31,10 @@ const askLane = (a) => a.laneLabel ?? lane(a.lane)?.name ?? a.lane.toUpperCase()
 const paris = (iso, opts) => new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Paris", ...opts }).format(new Date(iso));
 const day = (name) => (/^\d{4}-\d{2}-\d{2}$/.test(name) ? paris(name + "T12:00:00Z", { day: "numeric", month: "short" }) : name);
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+const clock = (iso) => paris(iso, { hour: "2-digit", minute: "2-digit" });
+const laneTone = (l) => l.state === "working" ? "green" : l.state === "waiting on you" ? "you" : "quiet";
+const laneState = (l) => l.state + (l.quietMs != null && l.state !== "no session" ? ` · ${age(l.quietMs / 36e5)} ago` : "");
+const laneItem = (i, status = false) => `<a class="lane-item" target="_blank" rel="noopener" href="${esc(i.url)}"><span>${esc(i.title)} <span class="muted">#${i.number}</span></span>${status ? `<span class="muted">${esc(({ draft: "draft", ready: "in review", changes: "in review", blocked: "blocked", approved: "approved", open: "open" })[i.state])}</span>` : ""}</a>`;
 const STATE = { blocked: ["Blocked", "red"], changes: ["Fixing review", "amber"], ready: ["In review", "amber"], approved: ["Approved", "green"], draft: ["Draft", ""], open: ["Open", ""], merged: ["Landed", "green"] };
 const STATUS = {
   asked: (a) => `You were asked${a.ageHours != null ? ` ${age(a.ageHours)} ago` : ""}`,
@@ -56,6 +60,7 @@ const extraLinks = (a, cls) => `${a.openUrl ? `<a class="${cls}" target="_blank"
 function barHTML() {
   return `<span class="brand">${esc(S.repo.split("/")[1])} <span>orchestration</span></span><span class="grow"></span>
     <span class="fresh" id="fresh"></span>
+    <button class="presence" id="presence" role="switch" aria-checked="${S.presence?.mode === "away"}" ${served ? "" : "disabled"}><span class="switch" aria-hidden="true"></span>${S.presence?.mode === "away" ? "Away" : "Available"}</button>${S.presence?.since ? `<span class="presence-since">since ${clock(S.presence.since)}</span>` : ""}
     <button class="iconbtn" id="refresh" title="Refresh now" aria-label="Refresh now">${ic("refresh")}</button>
     <button class="iconbtn" id="theme" title="Light or dark" aria-label="Light or dark">${ic("theme")}</button>`;
 }
@@ -89,28 +94,18 @@ const rows = (nums) => nums.map(itemRow).join("");
 // ---------------------------------------------------------------- drawer views
 const VIEWS = {
   lane(id) {
-    const l = lane(id), raw = S.lanes.find((x) => x.id === id);
-    const prs = S.items.filter((i) => i.lane === id && i.kind === "pr");
-    const of = (...st) => prs.filter((i) => st.includes(i.state)).map((i) => i.number);
-    const asks = B.asks.filter((a) => a.lane === id);
-    const owed = S.promises.filter((p) => p.lane === id && !p.done);
-    const issues = S.items.filter((i) => i.lane === id && i.kind === "issue").length;
+    const l = lane(id);
+    const goal = section("Goal", `<p class="prose">${esc(l.goal)}</p>${id !== "hist" && l.notTheirs ? `<p class="prose muted">Not theirs: ${esc(l.notTheirs)}</p>` : ""}`);
+    const now = section("Now", `<p class="prose">${esc(l.now)}</p>`);
+    const work = l.workingOn.slice(0, 6).map((i) => laneItem(i, true)).join("") + (l.workingOn.length > 6 ? `<p class="muted">+${l.workingOn.length - 6} more</p>` : "");
     return {
-      title: `<span class="light ${l.light}"></span>${esc(l.name)}`,
-      sub: `${esc(l.now)}<br><span class="muted">${esc(l.why)}</span>`,
-      body: `<div class="actions">${l.paneId ? `<button class="btn primary" data-focus="${l.paneId}">${ic("arrow")}Go to Tern tab</button>` : ""}
-          ${raw.label ? `<a class="btn" target="_blank" rel="noopener" href="https://github.com/${S.repo}/pulls?q=${encodeURIComponent(`is:pr is:open label:${raw.label}`)}">Pull requests ${ic("out")}</a>
-          <a class="btn" target="_blank" rel="noopener" href="https://github.com/${S.repo}/issues?q=${encodeURIComponent(`is:issue is:open label:${raw.label}`)}">${issues} issues ${ic("out")}</a>` : ""}</div>`
-        + section("Needs you", asks.filter((a) => a.group === "yours").map(askRow).join(""))
-        + section("Not asked yet", asks.filter((a) => a.group === "agents").map(askRow).join(""))
-        + section("Waiting on", l.waitingOn.length ? `<div class="actions">${l.waitingOn.map((w) => `<span class="chip tone amber">${esc(w.label)} · ${w.count}</span>`).join("")}</div>` : "")
-        + section("Blocked", rows(of("blocked")), of("blocked").length)
-        + section("In review", rows(of("changes", "ready", "approved")), of("changes", "ready", "approved").length)
-        + section("Drafts", rows(of("draft")), of("draft").length)
-        + section("Landed today", rows(of("merged")), of("merged").length)
-        + section("Owed to you", owed.map((p) => `<p class="prose">${esc(p.text)}</p>`).join(""), owed.length)
-        + section("Handoffs", raw.handoffs.map((h) => `<p class="prose">${esc(h)}</p>`).join(""))
-        + section("Owns", `<p class="prose">${esc(raw.owns)}</p>`),
+      title: esc(l.name),
+      sub: id === "hist" ? "" : esc(laneState(l)),
+      body: (id !== "hist" && l.paneId ? `<div class="actions"><button class="btn primary" data-focus="${l.paneId}">${ic("arrow")}Go to Tern tab</button></div>` : "")
+        + goal + now + (id === "hist" ? "" :
+          section("Working on", work || `<p class="muted">None</p>`)
+          + section("Queued for you", l.queued.map((q) => `<p class="prose">${esc(q)}</p>`).join(""), l.queued.length)
+          + section("Landed today", l.landedToday.slice(0, 5).map((i) => laneItem(i)).join("") || `<p class="muted">None</p>`, l.landedToday.length)),
     };
   },
   ask(id) {
@@ -223,7 +218,7 @@ function setTheme(t) {
   if (t) document.documentElement.dataset.theme = t;
 }
 document.addEventListener("click", (e) => {
-  const t = e.target.closest("[data-open],[data-close],[data-focus],[data-hold],[data-unhold],[data-expand-release],[data-scroll-release],#refresh,#theme,.scrim");
+  const t = e.target.closest("[data-open],[data-close],[data-focus],[data-hold],[data-unhold],[data-expand-release],[data-scroll-release],#refresh,#theme,#presence,.scrim");
   if (!t) return;
   if (t.dataset.open) openDrawer(t.dataset.open);
   else if (t.hasAttribute("data-scroll-release")) $("#release-section")?.scrollIntoView({ behavior: "smooth" });
@@ -237,6 +232,13 @@ document.addEventListener("click", (e) => {
       if (holding && current?.startsWith("ask:")) closeDrawer();
       paint();
     });
+  }
+  else if (t.id === "presence") {
+    t.disabled = true;
+    fetch("/presence", { method: "POST", body: S.presence?.mode === "away" ? "available" : "away" }).then(async (r) => {
+      if (r.ok) { S = await r.json(); B = S.board; paint(); }
+      else t.disabled = false;
+    }).catch(() => { t.disabled = false; });
   }
   else if (t.id === "refresh") refresh(true);
   else if (t.id === "theme") {
@@ -345,7 +347,7 @@ function drawMap() {
   const r = B.release;
   box.innerHTML = `<svg aria-hidden="true">${lines}</svg><span class="eyebrow title">Lanes</span>
     ${B.lanes.map((l) => `<button class="node ${l.light} ${l === hub ? "hub" : ""}" style="left:${pos.get(l.id)[0]}px;top:${pos.get(l.id)[1]}px;width:${size(l)[0]}px;height:${size(l)[1]}px" data-open="lane:${esc(l.id)}">
-      <span class="top"><span class="light"></span><span class="name">${esc(l.name)}</span>${l.needsYou ? `<span class="count you" title="Needs you">${l.needsYou}</span>` : l.id === "release" ? `<span class="chip tone ${r.light}">${esc(cap(r.state))}</span>` : ""}</span>
+      <span class="top"><span class="light ${laneTone(l)}" title="${esc(laneState(l))}"></span><span class="name">${esc(l.name)}</span>${l.needsYou ? `<span class="count you" title="Needs you">${l.needsYou}</span>` : l.id === "release" ? `<span class="chip tone ${r.light}">${esc(cap(r.state))}</span>` : ""}</span>
       <span class="now">${esc(l.now)}</span><span class="pills">${pills(l)}</span></button>`).join("")}
     <svg class="over" aria-hidden="true">${counts}</svg>
     <span class="legend"><span>${ic("arrow")} waits on, with how many</span><span class="pill">${ic("review")} in review</span><span class="pill red">${ic("blocked")} blocked</span><span class="pill green">${ic("landed")} landed today</span></span>`;
@@ -356,8 +358,11 @@ function renderMain() {
   const laneAsks = yours.filter((a) => !a.laneLabel), otherAsks = yours.filter((a) => a.laneLabel);
   const at = ["frozen", "qualifying", "waiting on go", "shipped"].indexOf(r.state);
   const feats = B.shipped.kinds.find((k) => k.id === "feat")?.count ?? 0;
+  const paused = S.liveAsks.filter((a) => a.lane);
+  const pausedSessions = new Set(paused.map((a) => a.sessionFile)).size;
   $("#app").innerHTML = `
   <div class="bar">${barHTML()}</div>
+  ${S.presence?.mode === "away" ? `<div class="away-banner">Away since ${clock(S.presence.since)}: sessions keep working and queue their questions.${pausedSessions ? ` ${pausedSessions} ${pausedSessions === 1 ? "session is" : "sessions are"} paused on a question: answer or cancel ${pausedSessions === 1 ? "it" : "them"}. ${paused.map((a) => `<button data-open="${B.asks.some((b) => b.id === `live:${a.paneId}:${a.id}`) ? `ask:live:${a.paneId}:${esc(a.id)}` : "held"}">${esc(lane(a.lane)?.name ?? a.lane)}</button>`).join(" · ")}` : ""}</div>` : ""}
   <div class="tiles">
     <button class="card tile ${B.counts.needsYou ? "you" : "quiet"}" data-open="asks"><span class="eyebrow">Needs you</span><span class="big">${B.counts.needsYou}</span>
       ${B.counts.held ? `<span class="sub">+${B.counts.held} on hold</span>` : ""}</button>
@@ -374,7 +379,7 @@ function renderMain() {
   </div>
   <div class="main">
     <div class="card map" id="map"></div>
-    <div class="rows">${B.lanes.map((l) => `<button class="card lrow ${l.light}" data-open="lane:${esc(l.id)}"><span class="light"></span><span class="name">${esc(l.name)}</span>
+    <div class="rows">${B.lanes.map((l) => `<button class="card lrow ${l.light}" data-open="lane:${esc(l.id)}"><span class="light ${laneTone(l)}" title="${esc(laneState(l))}"></span><span class="name">${esc(l.name)}</span>
       <span class="on">${l.waitingOn.slice(0, 1).map((w) => `<span class="chip">${w.lane ? ic("wait") : ""}${esc(w.label)} ${w.count}</span>`).join("")}${l.needsYou ? `<span class="count you">${l.needsYou}</span>` : ""}</span>
       <span class="now one">${esc(l.now)}</span></button>`).join("")}</div>
     <section class="card needs">

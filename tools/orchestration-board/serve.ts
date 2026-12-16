@@ -10,7 +10,7 @@
  * Usage: bun serve.ts [--port 8787] [--host 127.0.0.1] [--interval 300] [--out DIR]
  */
 import { pendingAsks, releaseStatus, TERN } from "./collect.ts";
-import { applyHeld, page, readHeld, refresh, saveState, writeHeld } from "./refresh.ts";
+import { applyHeld, page, readHeld, refresh, saveState, writeHeld, writePresence } from "./refresh.ts";
 import type { State } from "./refresh.ts";
 
 const arg = (name: string, fallback: string) => {
@@ -52,6 +52,16 @@ Bun.serve({
       try { return json(await refreshOnce()); } catch (e) { return new Response(String(e), { status: 502 }); }
     }
     if (!current) return new Response("starting", { status: 503 });
+    if (req.method === "POST" && url.pathname === "/presence") {
+      if (req.headers.get("origin") !== url.origin || req.headers.get("sec-fetch-site") !== "same-origin")
+        return new Response("same-origin page required", { status: 403 });
+      const mode = await req.text();
+      if (mode !== "available" && mode !== "away") return new Response("invalid presence", { status: 400 });
+      writePresence(mode);
+      current = applyHeld(current, Date.now());
+      saveState(current);
+      return json(current);
+    }
     if (req.method === "POST" && (url.pathname === "/hold" || url.pathname === "/unhold")) {
       if (req.headers.get("origin") !== url.origin || req.headers.get("sec-fetch-site") !== "same-origin")
         return new Response("same-origin page required", { status: 403 });

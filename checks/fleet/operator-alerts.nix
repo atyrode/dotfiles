@@ -63,6 +63,11 @@ assert lib.assertMsg (
   && lib.all (name: !(config name ? wslReceipt)) ciHosts
 ) "WSL receipt observations run only as the key owner on dev-01 and request only status";
 assert lib.assertMsg (
+  (config "dev-01").wslController.directory == builtins.dirOf (config "dev-01").wslPending.file
+  && lib.hasSuffix "/.local/state/myparcelle-wsl-autoscale" (config "dev-01").wslController.directory
+  && lib.all (name: !(config name ? wslController)) ciHosts
+) "the controller check reads the autoscaler's state directory on dev-01 only";
+assert lib.assertMsg (
   (config "dev-01").fleetEnrollment.user == (import ../../fleet/hosts.nix).dev-01.username
   &&
     map (h: h.hostname) (config "dev-01").fleetEnrollment.hosts

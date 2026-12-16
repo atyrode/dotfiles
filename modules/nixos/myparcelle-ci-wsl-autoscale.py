@@ -308,12 +308,75 @@ sighting = {}
 POOL_STATES = {"on", "off", "draining"}
 
 
+def planned_disarm(directory):
+    """Whether the `planned-disarm` marker exists beside `armed`. Existence only, never its content, and never a power to
+    act: a marker that cannot be told apart from absent counts as present, for it can only silence an alert."""
+    try:
+        os.lstat(directory / "planned-disarm")
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+    return True
+
+
+HEARTBEAT_FIELDS = {"stamp", "failed", "observed", "armed", "disarmedSince"}
+
+
+def heartbeat_seconds(value):
+    """Same bounds as the alert reader. The signing stamp may legitimately be ahead of the clock."""
+    return type(value) is int and 0 <= value <= 2**53
+
+
+def delivered(record):
+    """`(observed, disarmedSince)` of the last heartbeat delivered, from a record that still proves it: exactly a
+    delivered snapshot, or exactly the blank envelope of a later heartbeat not delivered with the `prior` kept for it.
+    Any other shape (a missing, extra or misplaced field, a value of the wrong type) proves nothing: None."""
+    fields = record.keys()
+    if fields == HEARTBEAT_FIELDS and record["observed"] is not None:
+        # A delivered snapshot: no failure on it, a real boolean, and a start only when disarmed.
+        if (record["failed"] is not None or type(record["armed"]) is not bool
+                or (record["armed"] and record["disarmedSince"] is not None)):
+            return None
+        source = record
+    elif fields == HEARTBEAT_FIELDS | {"prior"}:
+        # The blank envelope of a heartbeat not delivered: nothing current in it, and only the `prior` we wrote.
+        source = record["prior"]
+        if (record["armed"] is not None or record["disarmedSince"] is not None or record["observed"] is not None
+                or not (record["failed"] is None or type(record["failed"]) is str)
+                or not isinstance(source, dict) or set(source) != {"observed", "disarmedSince"}):
+            return None
+    else:
+        return None
+    seen, since = source["observed"], source["disarmedSince"]
+    if not heartbeat_seconds(seen) or not (since is None or (heartbeat_seconds(since) and since <= seen)):
+        return None
+    return seen, since
+
+
+def disarmed_since(last, observed, eligible):
+    """When the continuous episode this observation belongs to began: the delivered one's start while it is at most
+    MAX_GAP seconds before this observation (a longer gap, a clock gone backwards or an ended episode restart it here),
+    None when this observation is not eligible."""
+    if not eligible:
+        return None
+    if last is not None and last[1] is not None and last[0] <= observed <= last[0] + MAX_GAP:
+        return last[1]
+    return observed
+
+
 def heartbeat(directory, beat, armed):
     """Send the admin's live view of the pool (pages/pc-ci): this tick's sighting and whether the controller is armed
     (`armed` here and a claim transport: toggles may run and button requests are claimed). Never queued nor retried, a
     lost heartbeat is only one tick of staleness; never part of the notices, a decision or a request. Each attempt's
     timestamp is saved before it is sent, so a heartbeat whose answer was lost never makes the next one a replay. A
-    failure is logged when it starts and when it ends, not every tick (the route is absent until the admin deploys)."""
+    failure is logged when it starts and when it ends, not every tick (the route is absent until the admin deploys).
+
+    Only a delivered heartbeat records what it saw, as `observed` (whole Unix seconds of the sighting, not the
+    timestamp, which may run ahead of the clock), `armed` and `disarmedSince` (when the pool was first seen on, not held,
+    disarmed and not under a `planned-disarm` marker, without a gap of over MAX_GAP seconds since; null otherwise). The
+    record is blanked before the send, so an older observation never looks current while a heartbeat fails, never leaves
+    or dies unanswered; the delivered one is kept as `prior` only to tell whether the episode went on."""
     state = sighting.get("state", "unknown")
     counts = ((sighting["active"], sighting["configured"], sighting["held"]) if state in POOL_STATES
               else (None, None, None))
@@ -322,37 +385,61 @@ def heartbeat(directory, beat, armed):
     if beat is None:
         return
     path = directory / "heartbeat.json"
+    written = None
 
     def keep(record):
+        nonlocal written
+        text = json.dumps(record)
+        if text == written:
+            return
         temporary = path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(record))
+        temporary.write_text(text)
         temporary.replace(path)
+        written = text
 
     try:
         try:
             record = json.loads(path.read_text())
-            if not isinstance(record, dict) or type(record.get("stamp")) is not int:
+            if not isinstance(record, dict) or not heartbeat_seconds(record.get("stamp")):
                 raise ValueError("heartbeat record")
         except FileNotFoundError:
             record = {"stamp": 0, "failed": None}
-        except ValueError:
+        except (ValueError, RecursionError):
             # Only the last timestamp was lost: the wall clock has moved past it since the last tick.
             print("heartbeat: record unreadable, restarted", file=sys.stderr, flush=True)
             record = {"stamp": 0, "failed": None}
-        record["stamp"] = next_stamp(record["stamp"])
+        observed = sighting.get("at", int(time.time()))
+        # Not eligible when the controller was armed differently at the sighting than now (a tick that armed or
+        # disarmed in between): the earlier part of it cannot be told from the rest, so the episode is over.
+        eligible = (state == "on" and sighting["held"] is False and armed is not True
+                    and sighting.get("armed") is armed and not planned_disarm(directory))
+        last = delivered(record)
+        if last is not None and not eligible:
+            # Seen not eligible, whether or not this answer arrives: the episode is over.
+            last = (last[0], None)
+        # A clean record each time: only the signing floor and the last failure survive from what was read, never
+        # another field of it.
+        stamp = next_stamp(record["stamp"])
+        before = record.get("failed") if type(record.get("failed")) is str else None
+        record = {"stamp": stamp, "failed": before, "observed": None, "armed": None, "disarmedSince": None}
+        if last is not None:
+            record["prior"] = {"observed": last[0], "disarmedSince": last[1]}
         keep(record)
         try:
-            beat(payload, record["stamp"])
+            beat(payload, stamp)
             failed = None
+            record = {"stamp": stamp, "failed": None, "observed": observed, "armed": armed is True,
+                      "disarmedSince": disarmed_since(last, observed, eligible)}
         except (OSError, KeyError, ValueError, TypeError, ImportError, http.client.HTTPException) as error:
             # The type and an HTTP status only, as for notices.
             code = getattr(error, "code", None)
             failed = f"{type(error).__name__}{f' {code}' if isinstance(code, int) else ''}"
-        if failed != record.get("failed"):
+        if failed != before:
             print(f"heartbeat: not sent ({failed})" if failed else "heartbeat: sent again", file=sys.stderr,
                   flush=True)
-            record["failed"] = failed
-            keep(record)
+        # Always explicit: a delivered snapshot is complete, a record without `failed` proves nothing.
+        record["failed"] = failed
+        keep(record)
     except OSError as error:
         print(f"heartbeat: record not saved, not sent ({type(error).__name__})", file=sys.stderr, flush=True)
 
@@ -1022,6 +1109,10 @@ def observe(path, responses, boot, now, previous, news, button=False):
             status, reachable = "wsl unreachable", False
             shown = f"{status} ({_unreachable_reason(error)})"
             sighting["state"] = "unreachable"
+        # When the pool was actually seen: the heartbeat's `observed`, not the (possibly ahead) timestamp it is signed at.
+        sighting["at"] = int(time.time())
+        # Armed as the heartbeat will report it: a tick that ends differently saw the pool under another authorization.
+        sighting["armed"] = button and (path.parent / "armed").is_file()
         if reachable:
             match = STATUS.fullmatch(status)
             if not match:

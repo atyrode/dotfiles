@@ -42,6 +42,10 @@ let
   generator = "operator-alerts";
   credential = "/run/secrets/vars/${generator}/private-key";
   reported = config.clan.core.vars.generators.${generator}.files.private-key.path;
+  # The autoscaler's state directory: its pending record, and the controller heartbeat and planned-disarm marker
+  # beside it, are read from here and nowhere else.
+  operatorHome = config.users.users.${hosts.${hostId}.username}.home;
+  autoscaleState = "${operatorHome}/.local/state/myparcelle-wsl-autoscale";
 
   cfg = {
     host = hostId;
@@ -97,12 +101,16 @@ let
       ];
     };
     # The autoscaler's record of PC CI work waiting with no PC runner online, and the journal line that counts outages.
-    wslPending = rec {
+    wslPending = {
       user = hosts.${hostId}.username;
-      file = "${config.users.users.${user}.home}/.local/state/myparcelle-wsl-autoscale/pending.json";
+      file = "${autoscaleState}/pending.json";
       unit = "myparcelle-wsl-autoscale.service";
       line = "PC wait outage";
     };
+    # The controller left disarmed with the PC on, from the heartbeat record the autoscaler keeps in its state
+    # directory. Read-only: the check never arms the controller, and reads the planned-disarm marker for
+    # existence only; its alert travels with the same signed delivery as every other check.
+    wslController.directory = autoscaleState;
     # Every machine with a declared address must be enrolled in Fleet: the
     # listing runs as the operator account, whose ~/.fleet/config is Fleet's
     # read-only `agents` login, and only host names are compared.

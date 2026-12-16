@@ -697,6 +697,11 @@ It checks:
   attestation and is independent of the autoscaler timer. This alert sends
   once per open incident, without the daily reminder. See
   [WSL CI apply and attestation](#wsl-ci-apply-and-attest).
+- on `dev-01` only, an hour of confirmed status-only operation while the PC
+  pool is on and not held. A single warning stays open until a fresh signed
+  heartbeat confirms that the controller is armed again. Missing reports
+  never count as recovery. See [controller consent and planned
+  pauses](system-boundary.md#windows-and-nixos-wsl).
 - on `dev-01` only, CI work the PC can take that has waited five minutes
   with no PC runner online, from the autoscaler's
   `~/.local/state/myparcelle-wsl-autoscale/pending.json`. One message per

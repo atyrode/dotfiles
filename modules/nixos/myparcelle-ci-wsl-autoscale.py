@@ -320,25 +320,32 @@ def planned_disarm(directory):
     return True
 
 
+HEARTBEAT_FIELDS = {"stamp", "failed", "observed", "armed", "disarmedSince"}
+
+
 def delivered(record):
-    """`(observed, disarmedSince)` of the last heartbeat delivered, from a record that still proves it: the snapshot
-    itself, or the `prior` kept while a later heartbeat is unconfirmed. None when there is none or it is malformed
-    (only whole seconds, a real boolean, a start of episode no later than the observation)."""
+    """`(observed, disarmedSince)` of the last heartbeat delivered, from a record that still proves it: exactly a
+    delivered snapshot, or exactly the blank envelope of a later heartbeat not delivered with the `prior` kept for it.
+    Any other shape (a missing, extra or misplaced field, a value of the wrong type) proves nothing: None."""
     def seconds(value):
         return type(value) is int and value >= 0
-    if record.get("observed") is not None:
+    fields = set(record)
+    if fields == HEARTBEAT_FIELDS and record["observed"] is not None:
         # A delivered snapshot: no failure on it, a real boolean, and a start only when disarmed.
-        if (record.get("failed") is not None or "failed" not in record or type(record.get("armed")) is not bool
-                or (record["armed"] and record.get("disarmedSince") is not None)):
+        if (record["failed"] is not None or type(record["armed"]) is not bool
+                or (record["armed"] and record["disarmedSince"] is not None)):
             return None
         source = record
-    else:
+    elif fields == HEARTBEAT_FIELDS | {"prior"}:
         # The blank envelope of a heartbeat not delivered: nothing current in it, and only the `prior` we wrote.
-        source = record.get("prior")
-        if (record.get("armed") is not None or record.get("disarmedSince") is not None
+        source = record["prior"]
+        if (record["armed"] is not None or record["disarmedSince"] is not None or record["observed"] is not None
+                or not (record["failed"] is None or type(record["failed"]) is str)
                 or not isinstance(source, dict) or set(source) != {"observed", "disarmedSince"}):
             return None
-    seen, since = source.get("observed"), source.get("disarmedSince")
+    else:
+        return None
+    seen, since = source["observed"], source["disarmedSince"]
     if not seconds(seen) or not (since is None or (seconds(since) and since <= seen)):
         return None
     return seen, since
@@ -407,24 +414,24 @@ def heartbeat(directory, beat, armed):
         if last is not None and not eligible:
             # Seen not eligible, whether or not this answer arrives: the episode is over.
             last = (last[0], None)
-        record["stamp"] = next_stamp(record["stamp"])
-        record.update(observed=None, armed=None, disarmedSince=None)
-        if last is None:
-            record.pop("prior", None)
-        else:
+        # A clean record each time: only the signing floor and the last failure survive from what was read, never
+        # another field of it.
+        stamp = next_stamp(record["stamp"])
+        before = record.get("failed") if type(record.get("failed")) is str else None
+        record = {"stamp": stamp, "failed": before, "observed": None, "armed": None, "disarmedSince": None}
+        if last is not None:
             record["prior"] = {"observed": last[0], "disarmedSince": last[1]}
         keep(record)
         try:
-            beat(payload, record["stamp"])
+            beat(payload, stamp)
             failed = None
-            record.update(observed=observed, armed=armed is True,
-                          disarmedSince=disarmed_since(last, observed, eligible))
-            record.pop("prior", None)
+            record = {"stamp": stamp, "failed": None, "observed": observed, "armed": armed is True,
+                      "disarmedSince": disarmed_since(last, observed, eligible)}
         except (OSError, KeyError, ValueError, TypeError, ImportError, http.client.HTTPException) as error:
             # The type and an HTTP status only, as for notices.
             code = getattr(error, "code", None)
             failed = f"{type(error).__name__}{f' {code}' if isinstance(code, int) else ''}"
-        if failed != record.get("failed"):
+        if failed != before:
             print(f"heartbeat: not sent ({failed})" if failed else "heartbeat: sent again", file=sys.stderr,
                   flush=True)
         # Always explicit: a delivered snapshot is complete, a record without `failed` proves nothing.

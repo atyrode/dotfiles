@@ -1509,6 +1509,15 @@ class HeartbeatTest(unittest.TestCase):
             {**blank, "prior": prior, "disarmedSince": past - 600},
             {**blank, "prior": {**prior, "armed": False}},
             {**blank, "prior": {"observed": past}},
+            # Exactly the delivered or the blank schema: a field of the other, an unknown one or a stray `prior` is not.
+            {**good, "prior": prior},
+            {**good, "x": 1},
+            {"stamp": RESET + 6, "prior": prior},
+            {"stamp": RESET + 6, "failed": None, "prior": prior},
+            {**blank, "prior": prior, "x": 1},
+            {**blank, "prior": prior, "failed": 5},
+            {key: value for key, value in blank.items() if key != "armed"} | {"prior": prior},
+            {**blank, "x": 1},
         ):
             self.record.write_text(json.dumps(malformed))
             self.assertEqual(self.at(0), self.seen(0, 0), malformed)
@@ -1517,6 +1526,35 @@ class HeartbeatTest(unittest.TestCase):
         self.assertEqual(self.at(0), self.seen(0, -660))
         self.record.write_text(json.dumps({**blank, "failed": "OSError", "prior": prior}))
         self.assertEqual(self.at(0), self.seen(0, -660))
+
+    def test_a_fresh_heartbeat_keeps_only_the_signing_floor_and_the_last_failure_of_what_it_read(self):
+        self.on()
+        fields = {"stamp", "failed", "observed", "armed", "disarmedSince"}
+        past = RESET - 60
+        stray = {"x": 1, "prior": {"observed": past, "disarmedSince": past - 600, "y": 2}}
+        for stale in (
+            {"stamp": RESET + 5, "failed": None, **stray},
+            {"stamp": RESET + 5, "failed": None, "observed": past, "armed": False, "disarmedSince": None, **stray},
+        ):
+            self.record.write_text(json.dumps(stale))
+            self.assertEqual(self.at(0), self.seen(0, 0))
+            self.assertEqual(set(json.loads(self.record.read_text())), fields)
+        # A heartbeat that fails is just as clean, and remembers its failure.
+        self.record.write_text(json.dumps({"stamp": RESET + 5, "failed": "OSError 404", **stray}))
+        self.assertEqual(self.at(120, beat=self.down), {"observed": None, "armed": None, "disarmedSince": None})
+        record = json.loads(self.record.read_text())
+        self.assertEqual((set(record), record["failed"], record["stamp"]), (fields, "OSError", RESET + 120))
+        # Whatever valid history it keeps for the next one, it keeps in the one `prior` and nothing else.
+        self.record.write_text(json.dumps({"stamp": RESET + 5, "failed": None, "observed": past, "armed": False,
+                                          "disarmedSince": past - 600}))
+        self.assertEqual(self.at(180, beat=self.down), {"observed": None, "armed": None, "disarmedSince": None})
+        record = json.loads(self.record.read_text())
+        self.assertEqual(set(record), fields | {"prior"})
+        self.assertEqual(record["prior"], {"observed": past, "disarmedSince": past - 600})
+        # A failure that is not a type name is forgotten.
+        self.record.write_text(json.dumps({"stamp": RESET + 5, "failed": ["OSError"]}))
+        self.assertEqual(self.at(240), self.seen(240, 240))
+        self.assertIsNone(json.loads(self.record.read_text())["failed"])
 
     def test_a_tick_that_changed_whether_the_controller_was_armed_ends_the_episode(self):
         self.on()

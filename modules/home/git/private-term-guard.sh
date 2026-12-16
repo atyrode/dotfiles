@@ -177,11 +177,13 @@ check_diff() {
   ' <<<"$hits") || return 2
   # A path is printed only if no listed term occurs anywhere in it, as part of
   # a word or not: whole-word matching decides what is a finding, not what is
-  # safe to print, and a file named name_notes.txt is not a whole-word hit.
+  # safe to print, and a file named name_notes.txt is not a whole-word hit. A
+  # path git still quotes (it starts with a double quote, its odd bytes escaped
+  # as octal) could hide a term from the comparison, so it is never printed.
   red=$(LC_ALL=C awk '{ sub(/:[0-9]*$/, ""); print }' <<<"$locs" | hit_indices --substring) || return 2
   LC_ALL=C awk -v red="$red" -v total="$total" '
     BEGIN { n = split(red, r, "\n"); for (i = 1; i <= n; i++) hide[r[i]] = 1 }
-    NR in hide { ln = $0; sub(/^.*:/, "", ln); print "private term found in a file whose name holds a listed term, line " ln; next }
+    NR in hide || substr($0, 1, 1) == "\"" { ln = $0; sub(/^.*:/, "", ln); print "private term found in a file whose name holds a listed term, line " ln; next }
     { print "private term found in " $0 }
     END { if (total > 20) print "private term found in " total - 20 " more added lines" }
   ' <<<"$locs" >&2 || return 2
@@ -191,12 +193,13 @@ check_diff() {
 # scan <checker> <label> <git arguments...>: runs git and pipes what it prints
 # through the checker. 0 is clean and 1 a finding, which the checker has
 # already printed; 2 is a scan that did not complete, whether git or the checker
-# failed, and counts as a refusal just the same.
+# failed, and counts as a refusal just the same. Paths come out raw, never
+# escaped as octal, whatever the repository's core.quotePath says.
 scan() {
   local checker=$1 label=$2 st
   shift 2
   set +e
-  git "$@" | "$checker" "$label"
+  git -c core.quotePath=false "$@" | "$checker" "$label"
   st=("${PIPESTATUS[@]}")
   set -e
   if ((st[0] != 0 || st[1] > 1)); then

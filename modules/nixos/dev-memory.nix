@@ -36,17 +36,10 @@ in
 {
   imports = [
     {
-      options.atyrode.devMemory = {
-        verificationMemoryHigh = lib.mkOption {
-          type = lib.types.str;
-          default = "13G";
-          description = "MemoryHigh for the shared myParcelle local admission slice, or infinity to disable throttling.";
-        };
-        verificationMemoryMax = lib.mkOption {
-          type = lib.types.str;
-          default = "15G";
-          description = "MemoryMax for the shared myParcelle local admission slice, or infinity to disable the aggregate cap.";
-        };
+      options.atyrode.devMemory.verificationMemoryHigh = lib.mkOption {
+        type = lib.types.str;
+        default = "13G";
+        description = "MemoryHigh for the shared myParcelle local admission slice, or infinity to disable throttling.";
       };
     }
   ];
@@ -98,10 +91,9 @@ in
   home-manager.users.${host.username} = {
     atyrode.agentTools.resourceGuard = {
       earlyoom.enable = false;
-      # Tern shares its cgroup across OMP sessions. This is a ceiling on
-      # the app slice, not a per-session limit or a change to the Tern unit.
+      # Tern shares its cgroup across OMP sessions; throttle the app slice
+      # without imposing a hard limit on those sessions and their children.
       memoryHigh = lib.mkDefault "44G";
-      memoryMax = lib.mkDefault "50G";
     };
 
     # myParcelle starts transient scopes under this implicit slice. Each
@@ -109,7 +101,6 @@ in
     xdg.configFile."systemd/user/app-myparcelle.slice.d/50-atyrode-memory.conf".text = ''
       [Slice]
       MemoryHigh=${cfg.verificationMemoryHigh}
-      MemoryMax=${cfg.verificationMemoryMax}
     '';
   };
 }

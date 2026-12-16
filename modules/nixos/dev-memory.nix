@@ -30,9 +30,20 @@
   ...
 }:
 let
+  cfg = config.atyrode.devMemory;
   policy = import ../shared/earlyoom-policy.nix;
 in
 {
+  imports = [
+    {
+      options.atyrode.devMemory.verificationMemoryHigh = lib.mkOption {
+        type = lib.types.str;
+        default = "13G";
+        description = "MemoryHigh for the shared myParcelle local admission slice, or infinity to disable throttling.";
+      };
+    }
+  ];
+
   zramSwap = {
     enable = true;
     algorithm = "zstd"; # best ratio of the fast algorithms; also the NixOS default
@@ -77,5 +88,19 @@ in
     reportInterval = 0;
     extraArgs = policy.system.args;
   };
-  home-manager.users.${host.username}.atyrode.agentTools.resourceGuard.earlyoom.enable = false;
+  home-manager.users.${host.username} = {
+    atyrode.agentTools.resourceGuard = {
+      earlyoom.enable = false;
+      # Tern shares its cgroup across OMP sessions; throttle the app slice
+      # without imposing a hard limit on those sessions and their children.
+      memoryHigh = lib.mkDefault "44G";
+    };
+
+    # myParcelle starts transient scopes under this implicit slice. Each
+    # keeps its own admission-time cap and existing runtime CPU properties.
+    xdg.configFile."systemd/user/app-myparcelle.slice.d/50-atyrode-memory.conf".text = ''
+      [Slice]
+      MemoryHigh=${cfg.verificationMemoryHigh}
+    '';
+  };
 }

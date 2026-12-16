@@ -9,7 +9,8 @@
 let
   inherit (import (machineDirectory + "/address.nix")) ipv4 previewIPv4;
   inherit (previewIPv4) gateway guest;
-  owner = config.atyrode.myparcellePreview.owner;
+  cfg = config.atyrode.myparcellePreview;
+  inherit (cfg) owner;
   group = "myparcelle-preview-work";
   root = "/var/lib/myparcelle-preview";
   ingress = "/run/myparcelle-preview-ingress";
@@ -273,7 +274,9 @@ let
       );
       KillMode = "control-group";
       TimeoutStopSec = 20;
-      MemoryMax = if build then "8G" else "2G";
+      MemoryHigh = if build then cfg.buildMemoryHigh else cfg.runtimeMemoryHigh;
+      MemoryMax = if build then cfg.buildMemoryMax else cfg.runtimeMemoryMax;
+      OOMScoreAdjust = cfg.oomScoreAdjust;
     }
     // lib.optionalAttrs build {
       RuntimeMaxSec = 900;
@@ -283,7 +286,6 @@ let
       ];
     }
     // lib.optionalAttrs (!build) {
-      MemoryHigh = "1536M";
       RuntimeDirectory = "myparcelle-preview-app-%i";
       RuntimeDirectoryMode = "0700";
     };
@@ -295,9 +297,36 @@ in
   # sudo-able wrapper below; nothing else.
   imports = [
     {
-      options.atyrode.myparcellePreview.owner = lib.mkOption {
-        type = lib.types.str;
-        description = "Account that receives previews and starts their fixed units.";
+      options.atyrode.myparcellePreview = {
+        owner = lib.mkOption {
+          type = lib.types.str;
+          description = "Account that receives previews and starts their fixed units.";
+        };
+        buildMemoryHigh = lib.mkOption {
+          type = lib.types.str;
+          default = "7G";
+          description = "MemoryHigh per preview build, or infinity to disable throttling.";
+        };
+        buildMemoryMax = lib.mkOption {
+          type = lib.types.str;
+          default = "8G";
+          description = "MemoryMax per preview build.";
+        };
+        runtimeMemoryHigh = lib.mkOption {
+          type = lib.types.str;
+          default = "1536M";
+          description = "MemoryHigh per running preview, or infinity to disable throttling.";
+        };
+        runtimeMemoryMax = lib.mkOption {
+          type = lib.types.str;
+          default = "2G";
+          description = "MemoryMax per running preview.";
+        };
+        oomScoreAdjust = lib.mkOption {
+          type = lib.types.ints.between (-1000) 1000;
+          default = 200;
+          description = "Kernel OOM score adjustment for recreatable preview builds and runtimes.";
+        };
       };
     }
   ];

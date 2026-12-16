@@ -1,0 +1,83 @@
+{
+  "recordedAt": "2026-12-16T21:07:00Z",
+  "note": "Recorded gh outputs (technical fields only; no titles, bodies, branch names or authors). Key = gh arguments joined by a space.",
+  "repo": "tyrode-dev/myParcelle",
+  "calls": {
+    "api repos/tyrode-dev/myParcelle/branches/main --jq {sha: .commit.sha}": {
+      "sha": "b4ccfdfa79d3c2b2fa86a6467bf807f35c89c9f6"
+    },
+    "api repos/tyrode-dev/myParcelle/git/ref/heads/ci/main-full-green --jq {sha: .object.sha}": {
+      "sha": "e394fdb00482f8a3b66f87fb742ca62af0957105"
+    },
+    "api repos/tyrode-dev/myParcelle/commits/release-2026-12-15 --jq {sha}": {
+      "sha": "abfca83784339006a77b765eb55eb45065b47af8"
+    },
+    "api repos/tyrode-dev/myParcelle/compare/b4ccfdfa79d3c2b2fa86a6467bf807f35c89c9f6...e394fdb00482f8a3b66f87fb742ca62af0957105 --jq {status,ahead_by,behind_by}": {
+      "ahead_by": 0,
+      "behind_by": 91,
+      "status": "behind"
+    },
+    "run list -R tyrode-dev/myParcelle -w main-qualify --commit b4ccfdfa79d3c2b2fa86a6467bf807f35c89c9f6 --limit 5 --json databaseId,status,conclusion,createdAt,updatedAt,url,headSha": [
+      {
+        "conclusion": "success",
+        "createdAt": "2026-12-16T21:05:19Z",
+        "databaseId": 49904645493,
+        "headSha": "b4ccfdfa79d3c2b2fa86a6467bf807f35c89c9f6",
+        "status": "completed",
+        "updatedAt": "2026-12-16T21:06:21Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/actions/runs/49904645493"
+      }
+    ],
+    "pr list -R tyrode-dev/myParcelle --state all --label lane:release --limit 30 --json number,title,state,isDraft,mergedAt,createdAt,mergeCommit,url,mergeStateStatus,statusCheckRollup --jq [.[]|select(.title|startswith(\"docs(news)\"))|{number,state,isDraft,createdAt,mergedAt,url,mergeCommit:(.mergeCommit.oid),mergeState:.mergeStateStatus,checks:{failing:([.statusCheckRollup[]?|select((.conclusion==\"FAILURE\" or .conclusion==\"TIMED_OUT\" or .conclusion==\"STARTUP_FAILURE\" or .conclusion==\"ACTION_REQUIRED\" or .state==\"FAILURE\" or .state==\"ERROR\"))]|length),pending:([.statusCheckRollup[]?|select(((.status!=null and .status!=\"COMPLETED\") or .state==\"PENDING\" or .state==\"EXPECTED\"))]|length)}}]": [
+      {
+        "checks": {
+          "failing": 0,
+          "pending": 0
+        },
+        "createdAt": "2026-12-16T20:32:18Z",
+        "isDraft": true,
+        "mergeCommit": null,
+        "mergeState": "BLOCKED",
+        "mergedAt": null,
+        "number": 6167,
+        "state": "OPEN",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6167"
+      }
+    ],
+    "pr view 6047 -R tyrode-dev/myParcelle --json number,state,isDraft,mergedAt,mergeCommit,url --jq {number,state,isDraft,mergedAt,url,mergeCommit:(.mergeCommit.oid)}": {
+      "isDraft": false,
+      "mergeCommit": "5562eeaca092526e00d808995321a42938c517db",
+      "mergedAt": "2026-12-16T02:40:40Z",
+      "number": 6047,
+      "state": "MERGED",
+      "url": "https://github.com/tyrode-dev/myParcelle/pull/6047"
+    },
+    "api repos/tyrode-dev/myParcelle/compare/5562eeaca092526e00d808995321a42938c517db...e394fdb00482f8a3b66f87fb742ca62af0957105 --jq {status,ahead_by,behind_by}": {
+      "ahead_by": 10,
+      "behind_by": 0,
+      "status": "ahead"
+    },
+    "pr view 6154 -R tyrode-dev/myParcelle --json number,state,isDraft,mergedAt,mergeCommit,url --jq {number,state,isDraft,mergedAt,url,mergeCommit:(.mergeCommit.oid)}": {
+      "isDraft": false,
+      "mergeCommit": "3c9644a8f10c5208c920d622b4b4644413eeb2e7",
+      "mergedAt": "2026-12-16T19:43:07Z",
+      "number": 6154,
+      "state": "MERGED",
+      "url": "https://github.com/tyrode-dev/myParcelle/pull/6154"
+    },
+    "api repos/tyrode-dev/myParcelle/compare/3c9644a8f10c5208c920d622b4b4644413eeb2e7...e394fdb00482f8a3b66f87fb742ca62af0957105 --jq {status,ahead_by,behind_by}": {
+      "ahead_by": 0,
+      "behind_by": 81,
+      "status": "behind"
+    },
+    "pr view 6168 -R tyrode-dev/myParcelle --json number,state,isDraft,mergedAt,mergeCommit,url --jq {number,state,isDraft,mergedAt,url,mergeCommit:(.mergeCommit.oid)}": {
+      "isDraft": false,
+      "mergeCommit": null,
+      "mergedAt": null,
+      "number": 6168,
+      "state": "OPEN",
+      "url": "https://github.com/tyrode-dev/myParcelle/pull/6168"
+    },
+    "run list -R tyrode-dev/myParcelle -w deploy.yml --event workflow_dispatch --limit 10 --json databaseId,status,displayTitle,createdAt,url --jq [.[]|select(.status!=\"completed\")|{id:.databaseId,status,createdAt,url,pin:((.displayTitle|capture(\"^(?:deploy|rollback) (?<sha>[0-9a-f]{40})$\")|.sha)?)}]": []
+  }
+}

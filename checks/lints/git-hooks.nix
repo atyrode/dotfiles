@@ -224,9 +224,10 @@ pkgs.runCommand "check-git-hooks"
 
     # Terms match whole words only: the characters around a match must not be
     # letters (accented ones too), digits or underscores. A made-up list of a
-    # name, a two-word phrase and an accented name checks both directions.
+    # name, a two-word phrase whose words are not terms themselves, and an
+    # accented name checks both directions.
     mkdir -p "$TMPDIR/xdg-words/atyrode"
-    printf 'zorbin\nzorbin quax\nzélie\n' > "$TMPDIR/xdg-words/atyrode/private-terms.txt"
+    printf 'zorbin\nvexa plimm\nzélie\n' > "$TMPDIR/xdg-words/atyrode/private-terms.txt"
     chmod 600 "$TMPDIR/xdg-words/atyrode/private-terms.txt"
     wordcase() { # wordcase <refused|passes> <text>: the text staged as a new line
       printf '%s\n' "$2" > words.txt
@@ -241,7 +242,7 @@ pkgs.runCommand "check-git-hooks"
         cat "$TMPDIR/pt.out" >&2
         exit 1
       fi
-      if grep -qiE 'zorbin|zélie' "$TMPDIR/pt.out"; then
+      if grep -qiE 'zorbin|zélie|vexa|plimm' "$TMPDIR/pt.out"; then
         echo "whole-word match: the refusal must not echo the term" >&2
         exit 1
       fi
@@ -252,7 +253,11 @@ pkgs.runCommand "check-git-hooks"
     wordcase refused 'zorbin.'
     wordcase refused 'x zorbin y'
     wordcase refused 'x-zorbin-y'
-    wordcase refused 'a zorbin quax b'
+    wordcase refused 'a vexa plimm b'
+    wordcase passes 'a vexa b'
+    wordcase passes 'a plimm b'
+    wordcase passes 'vexaplimm'
+    wordcase passes 'vexa-plimm'
     wordcase refused 'Zélie,'
     wordcase refused 'ZÉLIE'
     wordcase passes 'zorbine'
@@ -260,9 +265,11 @@ pkgs.runCommand "check-git-hooks"
     wordcase passes 'zorbin_x'
     wordcase passes 'x_zorbin'
     wordcase passes 'zorbin2'
+    wordcase passes 'ézorbin'
+    wordcase passes 'zorbiné'
     wordcase passes 'azélie'
     wordcase passes 'zélies'
-    wordcase passes 'zorbinquax'
+    wordcase passes 'zélie2'
     # File names are scanned the same way, with NUL-separated records.
     for name in zorbin-notes.txt zorbin.txt 'a zorbin.txt'; do
       printf 'clean\n' > "$name"
@@ -282,6 +289,33 @@ pkgs.runCommand "check-git-hooks"
       git rm -q -f --cached -- "$name"
       rm -- "$name"
     done
+    # Content naming the whole word, in a file whose name only holds the term
+    # inside a longer word: the file name passes the whole-word scan, but a
+    # finding must not print it. The location says where, and no more.
+    for name in zorbin_notes.txt ZORBIN_notes.txt azorbin/notes.txt; do
+      mkdir -p "$(dirname "$name")"
+      printf 'clean\nsays zorbin here\n' > "$name"
+      git add -- "$name"
+      if XDG_CONFIG_HOME="$TMPDIR/xdg-words" "$guard" commit >"$TMPDIR/pt.out" 2>&1; then
+        echo "whole-word content in a file whose name holds a term must be refused: $name" >&2
+        exit 1
+      fi
+      if [ "$(cat "$TMPDIR/pt.out")" != 'private term found in a file whose name holds a listed term, line 2' ]; then
+        echo "a finding must not print a path that holds a term: $name" >&2
+        cat "$TMPDIR/pt.out" >&2
+        exit 1
+      fi
+      git rm -q -f --cached -- "$name"
+      rm -rf -- "$name" azorbin
+    done
+    # A path without a term is still printed.
+    printf 'says zorbin here\n' > notes.txt
+    git add notes.txt
+    XDG_CONFIG_HOME="$TMPDIR/xdg-words" "$guard" commit >"$TMPDIR/pt.out" 2>&1 && exit 1
+    grep -qxF 'private term found in notes.txt:1' "$TMPDIR/pt.out" \
+      || { echo "a path without a term must be printed with its line" >&2; cat "$TMPDIR/pt.out" >&2; exit 1; }
+    git rm -q -f --cached notes.txt
+    rm notes.txt
 
     # Content git would call binary is scanned as text: a NUL byte, and the
     # binary and -diff attributes.

@@ -812,6 +812,11 @@ with no such file is simply not set up for the check, and the hooks pass in
 silence. Once the file exists the check fails closed: a scan that cannot
 finish is a refusal, never a pass.
 
+A finding names its location and nothing else. A file whose path holds a
+listed term anywhere in it, inside a longer word included (`name_notes.txt`),
+is reported as `private term found in a file whose name holds a listed term,
+line 2` instead of by its path.
+
 `pre-commit` scans the added lines of the staged diff and the staged file
 names. `pre-push` scans, for every ref pushed, the added lines, file names and
 commit messages of the commits the destination remote does not hold yet (what

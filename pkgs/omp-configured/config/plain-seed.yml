@@ -155,9 +155,12 @@ retry:
   fallbackChains:
     default:
       - openai-codex/gpt-6.3-astra:xhigh
-      - openai-codex/gpt-6.2-sol:medium
       - openai-codex/gpt-6.1-terra:medium
-    # Planning shares review's recovery: Opus at High, then Sol.
+    # This exact selector takes precedence over default, plan and slow.
+    # Bare Opus inherits the active Astra thinking level, including xhigh.
+    openai-codex/gpt-6.3-astra:
+      - anthropic/claude-opus-5-5
+    # Keep planning and review's role-level chains identical.
     plan:
       - anthropic/claude-opus-5-5:high
       - openai-codex/gpt-6.2-sol:xhigh

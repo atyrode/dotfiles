@@ -13,8 +13,6 @@ const cleanTokens = (s) => String(s ?? "").replace(/\{\{\s*ticket\s*:\s*(\d+)\s*
 const PATHS = {
   find: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/>',
   capacity: '<path d="M3 18a10 10 0 1 1 18 0H3ZM12 14l5-6M5 12h1M12 6v1M18 12h1"/><circle cx="12" cy="14" r="1"/>',
-  review: '<circle cx="12" cy="12" r="3"/><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/>',
-  blocked: '<circle cx="12" cy="12" r="9"/><path d="M5.7 5.7l12.6 12.6"/>',
   landed: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
   pr: '<circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M6 8.5v7M18 15.5v-5a4 4 0 0 0-4-4h-2.5"/><path d="M13.5 4.5L11 6.5l2.5 2"/>',
   you: '<circle cx="12" cy="8.5" r="3.2"/><path d="M5.5 19.5c.7-3.4 3.2-5 6.5-5s5.8 1.6 6.5 5"/>',
@@ -60,6 +58,39 @@ const deployedSource = () => {
   return run?.status === "deployed" && run.deployedAt
     ? `Deployed ${runSource(run)} · ${paris(run.deployedAt, { day: "numeric", month: "short" })}`
     : "Deployment unknown";
+};
+const boardReport = () => S.boardReport ?? {
+  reported: false,
+  goals: { reported: false },
+  needsYou: { reported: false },
+  release: { reported: false },
+  lanes: { reported: false },
+  timeline: { reported: false },
+};
+const releaseChecklist = () => B.releaseChecklist ?? {
+  reported: false,
+  status: "not-reported",
+  label: "Not reported",
+  tone: "quiet",
+  doneCount: 0,
+  remainingCount: 0,
+  skipped: 0,
+  steps: [],
+  blockers: [],
+};
+const productionPin = () => {
+  const run = S.releaseRun;
+  if (run?.status === "deployed" && run.sha) return runSource(run);
+  if (B.release?.pin) return B.release.pin.slice(0, 8);
+  if (S.release?.lastShipped?.name) return S.release.lastShipped.name;
+  return "unknown";
+};
+const skippedTag = (n) => (n > 0 ? `<span class="skipped-note" title="${n} malformed line${n === 1 ? "" : "s"} skipped">${n} skipped</span>` : "");
+const releaseLaneChip = () => {
+  const rc = releaseChecklist();
+  if (rc.reported) return `<span class="chip tone ${rc.tone}">${esc(rc.label)}</span>`;
+  const r = B.release;
+  return `<span class="chip tone ${r.light === "green" ? "teal" : r.light}">${esc(cap(r.state))}</span>`;
 };
 
 function laneTabName(l) {
@@ -244,14 +275,6 @@ function holdButton({ sessionKey }, compact = false) {
 function extraLinks(a, cls) {
   const run = a.openUrl?.includes("/actions/runs/");
   return `${a.openUrl ? `<a class="${cls}" target="_blank" rel="noopener" href="${esc(a.openUrl)}">${run ? "Workflow run" : "View ticket"} ${ic("out", "ic-sm")}</a>` : ""}${a.changelog ? `<a class="${cls}" target="_blank" rel="noopener" href="${esc(a.changelog)}">Changelog ${ic("out", "ic-sm")}</a>` : ""}`;
-}
-function pill(icon, n, tone, title) {
-  return `<span class="pill ${n ? tone : "zero"}" title="${esc(title)}">${ic(icon, "ic-sm")}${n}</span>`;
-}
-function lanePills(l) {
-  return pill("review", l.pills.review, "", "In review")
-    + pill("blocked", l.pills.blocked, "red", "Blocked")
-    + pill("landed", recentMerges().filter((i) => i.lane === l.id).length, "teal", "Merged today");
 }
 function section(title, html, n) {
   return html ? `<section><div class="eyebrow">${esc(title)}${n != null ? ` · ${n}` : ""}</div>${html}</section>` : "";
@@ -476,6 +499,31 @@ function sidebarHTML() {
   </div>`;
 }
 
+// ---------------------------------------------------------------- goals strip (top of main view)
+function goalsHTML() {
+  const sec = boardReport().goals ?? { reported: false };
+  const head = `<div class="goals-head">
+    <h2 class="eyebrow">Goals</h2>
+    ${sec.reported && sec.entries.length ? `<span class="count soft quiet">${sec.entries.length}</span>` : ""}
+    ${sec.reported ? skippedTag(sec.skipped) : ""}
+  </div>`;
+  if (!sec.reported) return `${head}<p class="board-not-reported">Not reported</p>`;
+  if (!sec.entries.length) return `${head}<p class="board-empty">No active goals</p>`;
+  return `${head}<ul class="goals-list">${sec.entries.map((g) => {
+    const hasWait = Boolean(g.waitingOn || g.owner);
+    const waitHTML = hasWait
+      ? `<span class="goal-wait"><span class="muted">Waiting on</span> ${g.waitingOn ? esc(cleanTokens(g.waitingOn)) : ""}${g.owner ? `${g.waitingOn ? " " : ""}<span class="chip subtle">${esc(cleanTokens(g.owner))}</span>` : ""}</span>`
+      : "";
+    const sinceHTML = g.since
+      ? `<span class="goal-since mono" title="${esc(paris(g.since, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }))} Paris">since ${esc(clock(g.since))} Paris</span>`
+      : "";
+    return `<li class="goal-row">
+      <span class="goal-name">${esc(cleanTokens(g.goal))}</span>
+      ${(waitHTML || sinceHTML) ? `<span class="goal-meta">${waitHTML}${sinceHTML}</span>` : ""}
+    </li>`;
+  }).join("")}</ul>`;
+}
+
 // ---------------------------------------------------------------- summary strip (4 actionable tiles)
 function summaryHTML() {
   const asks = activeAsks();
@@ -483,15 +531,25 @@ function summaryHTML() {
   const prs = openPrsSummary();
   const merged = recentMerges();
   const r = B.release;
+  const rc = releaseChecklist();
   const run = S.releaseRun?.id === r.currentRunId && r.currentRunId != null ? S.releaseRun : null;
+  const prodPin = productionPin();
 
-  // Tile 1: Needs you
-  const deployCount = asks.filter((a) => a.deploy).length;
-  const qCount = asks.length - deployCount;
-  const needsSub = asks.length
-    ? [deployCount ? `${deployCount} deploy approval` : "", qCount ? `${qCount} question${qCount === 1 ? "" : "s"} waiting` : ""].filter(Boolean).join(" · ")
-    : "Nothing waiting on you";
-  const needsFoot = heldCount ? `${heldCount} on hold` : "View decision queue →";
+  // Tile 1: Needs you (from HIST.md ## Board ### Needs you)
+  const needsSec = boardReport().needsYou ?? { reported: false };
+  const needsEntries = needsSec.reported ? needsSec.entries : [];
+  const needsTone = !needsSec.reported ? "quiet" : needsEntries.length ? "you" : "teal";
+  const needsBody = !needsSec.reported
+    ? `<p class="board-not-reported">Not reported</p>`
+    : !needsEntries.length
+      ? `<p class="board-calm">${ic("checkCircle", "ic-sm")}Nothing waiting on you</p>`
+      : `<ul class="needs-list">${needsEntries.map((n) => `<li class="needs-item">
+          <span class="needs-q">${esc(cleanTokens(n.question))}</span>
+          ${(n.unblocks || n.asked) ? `<span class="needs-meta">
+            ${n.unblocks ? `<span><span class="muted">Unblocks:</span> ${esc(cleanTokens(n.unblocks))}</span>` : ""}
+            ${n.asked ? `<span class="mono" title="${esc(paris(n.asked, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }))} Paris">Asked ${esc(clock(n.asked))} Paris</span>` : ""}
+          </span>` : ""}
+        </li>`).join("")}</ul>`;
 
   // Tile 2: Actionable Open PRs derived from S.items
   const prTotal = prs.all.length;
@@ -513,27 +571,52 @@ function summaryHTML() {
     deployed: ["Deployed", "teal"],
     failed: ["Deploy failed", "red"],
   };
-  const [depTitle, depTone] = run
-    ? (deployMap[run.status] ?? [cap(run.status), "amber"])
-    : [cap(r.state), r.light === "green" ? "teal" : r.light];
-  const stepIdx = run
-    ? (run.recordedAt ? 3 : run.status === "deployed" ? 2 : run.status === "deploying" ? 1 : 0)
-    : ({ frozen: 0, qualifying: 0, "waiting on go": 1, deploying: 2, shipped: 3 }[r.state] ?? -1);
-  const depSub = run
-    ? `${runSource(run)}${run.status === "failed" && run.failedJob ? ` · ${run.failedJob}` : run.deployedAt ? ` · ${clock(run.deployedAt)}` : ""}`
-    : r.blocker ? `Blocked: ${cleanTokens(r.blocker.label)}` : "No release blocker";
-  const depFoot = run
-    ? "Release details ↓"
-    : `${r.pin ? `Pin ${r.pin.slice(0, 8)}${r.pinNote ? " (failed)" : ""} · ` : ""}${r.eta ? `ETA ${r.eta}` : "No ETA set"}`;
+  const hasRemaining = rc.reported && rc.remainingCount > 0;
+  let depTitle, depTone, depSub, depFoot, depViz;
+  if (hasRemaining) {
+    depTitle = rc.label;
+    depTone = rc.tone;
+    const blockerOwners = [...new Set(rc.blockers.map((b) => b.owner).filter(Boolean))];
+    depSub = rc.status === "blocked" && blockerOwners.length
+      ? `Waiting on ${blockerOwners.join(", ")}`
+      : `${rc.remainingCount} remaining · ${rc.doneCount} done`;
+    depFoot = `Production: ${prodPin}`;
+    depViz = `<span class="viz" aria-hidden="true">${rc.doneCount ? `<i class="teal" style="flex:${rc.doneCount}"></i>` : ""}<i class="${depTone}" style="flex:${rc.remainingCount}"></i></span>`;
+  } else if (rc.reported) {
+    const activeRun = run && (run.status === "waiting" || run.status === "deploying" || run.status === "failed") ? run : null;
+    [depTitle, depTone] = activeRun ? (deployMap[activeRun.status] ?? [rc.label, rc.tone]) : [rc.label, rc.tone];
+    depSub = rc.doneCount ? `${rc.doneCount}/${rc.steps.length} steps done` : "All checklist steps complete";
+    depFoot = `Production: ${prodPin}`;
+    depViz = `<span class="viz" aria-hidden="true"><i class="${depTone}" style="flex:1"></i></span>`;
+  } else {
+    [depTitle, depTone] = run
+      ? (deployMap[run.status] ?? [cap(run.status), "amber"])
+      : [cap(r.state), r.light === "green" ? "teal" : r.light];
+    const stepIdx = run
+      ? (run.recordedAt ? 3 : run.status === "deployed" ? 2 : run.status === "deploying" ? 1 : 0)
+      : ({ frozen: 0, qualifying: 0, "waiting on go": 1, deploying: 2, shipped: 3 }[r.state] ?? -1);
+    depSub = run
+      ? `${runSource(run)}${run.status === "failed" && run.failedJob ? ` · ${run.failedJob}` : run.deployedAt ? ` · ${clock(run.deployedAt)}` : ""}`
+      : r.blocker ? `Blocked: ${cleanTokens(r.blocker.label)}` : "No release blocker";
+    depFoot = `Production: ${prodPin}`;
+    depViz = `<span class="viz" aria-hidden="true">${[0, 1, 2, 3].map((i) => `<i style="flex:1" class="${i === stepIdx ? depTone : i < stepIdx ? "dim" : "off"}"></i>`).join("")}</span>`;
+  }
 
   return `
-    <div class="card tile ${asks.length ? "you" : "teal"}">
-      <button class="tile-main-btn" data-open="asks">
-        <span class="tile-head"><span class="eyebrow">Needs you</span>${ic("you")}</span>
-        <span class="tile-val">${asks.length}</span>
-        <span class="tile-sub" title="${esc(needsSub)}">${esc(needsSub)}</span>
-        <span class="tile-foot" title="${esc(needsFoot)}">${esc(needsFoot)}</span>
-      </button>
+    <div class="card tile tile-needs ${needsTone}">
+      <div class="tile-head">
+        <span class="eyebrow">Needs you</span>
+        <span class="tile-head-right">
+          ${needsSec.reported && needsEntries.length ? `<span class="count you">${needsEntries.length}</span>` : ""}
+          ${needsSec.reported ? skippedTag(needsSec.skipped) : ""}
+          ${ic("you")}
+        </span>
+      </div>
+      <div class="tile-needs-body">${needsBody}</div>
+      <div class="tile-needs-foot">
+        <button class="text-link muted" data-open="asks">${asks.length ? `${asks.length} live ask${asks.length === 1 ? "" : "s"}` : "Decision queue"} →</button>
+        ${heldCount ? `<span class="muted">${heldCount} on hold</span>` : ""}
+      </div>
     </div>
 
     <div class="card tile ${prs.blocked.length ? "amber" : prTotal ? "teal" : "quiet"}">
@@ -561,11 +644,11 @@ function summaryHTML() {
     </div>
 
     <div class="card tile ${depTone}">
-      <button class="tile-main-btn" ${run ? "data-scroll-release" : 'data-open="release"'}>
-        <span class="tile-head"><span class="eyebrow">Deployment</span>${ic("rocket")}</span>
+      <button class="tile-main-btn" data-scroll-release>
+        <span class="tile-head"><span class="eyebrow">Release</span>${ic("rocket")}</span>
         <span class="tile-val status-val">${esc(depTitle)}</span>
         <span class="tile-sub" title="${esc(depSub)}">${esc(depSub)}</span>
-        <span class="viz" aria-hidden="true">${[0, 1, 2, 3].map((i) => `<i style="flex:1" class="${i === stepIdx ? depTone : i < stepIdx ? "dim" : "off"}"></i>`).join("")}</span>
+        ${depViz}
         <span class="tile-foot" title="${esc(depFoot)}">${esc(depFoot)}</span>
       </button>
     </div>`;
@@ -657,9 +740,11 @@ function blockersHTML() {
 
 // ---------------------------------------------------------------- lanes panel + dependency map
 function lanesHeadHTML(mapAvailable = canMap()) {
+  const lanesSec = boardReport().lanes ?? { reported: false };
   return `<div class="panel-title-wrap">
       <h2 class="panel-title">Lanes &amp; dependencies</h2>
       <span class="panel-sub">${B.lanes.length} lanes</span>
+      ${lanesSec.reported ? skippedTag(lanesSec.skipped) : `<span class="panel-sub">· Board lanes: Not reported</span>`}
     </div>
     <div class="panel-controls">
       <div class="seg" role="group" aria-label="Lanes view mode">
@@ -671,10 +756,19 @@ function lanesHeadHTML(mapAvailable = canMap()) {
 function lanesLegendHTML() {
   const edges = (B.edges ?? []).filter((e) => e.from !== e.to && e.count > 0);
   const links = edges.length <= 3 ? edges.map((e) => `<button class="text-link" data-open="lane:${esc(e.from)}">${esc(lane(e.from)?.name)} ${ic("arrow", "ic-sm")} ${esc(lane(e.to)?.name)} · ${e.count}</button>`).join("") : "";
-  return `${edges.length ? `<span class="legend-edge">Waits on ${links || "· hover or focus a lane to trace"}</span>` : `<span>No cross-lane blockers</span>`}
-    <span class="pill">${ic("review", "ic-sm")}In review</span>
-    <span class="pill red">${ic("blocked", "ic-sm")}Blocked</span>
-    <span class="pill teal">${ic("landed", "ic-sm")}Merged today</span>`;
+  return `${edges.length ? `<span class="legend-edge">Waits on ${links || "· hover or focus a lane to trace"}</span>` : `<span>No cross-lane blockers</span>`}`;
+}
+function laneBoardFieldsHTML(l) {
+  const b = l.board ?? { reported: false, for: null, waitingOn: null, since: null };
+  const forVal = b.reported && b.for ? esc(cleanTokens(b.for)) : `<span class="muted">not reported</span>`;
+  const waitVal = b.reported && b.waitingOn ? esc(cleanTokens(b.waitingOn)) : `<span class="muted">not reported</span>`;
+  const sinceVal = b.reported && b.since
+    ? ` <span class="lcard-since mono" title="${esc(paris(b.since, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }))} Paris">since ${esc(clock(b.since))} Paris</span>`
+    : "";
+  return `<span class="lcard-board">
+    <span class="lcard-field"><span class="lcard-k">For</span><span class="lcard-v">${forVal}</span></span>
+    <span class="lcard-field"><span class="lcard-k">Waiting on</span><span class="lcard-v">${waitVal}${sinceVal}</span></span>
+  </span>`;
 }
 function lanesGridHTML() {
   return (B.lanes ?? []).map((l) => {
@@ -682,20 +776,19 @@ function lanesGridHTML() {
     const tab = laneTabName(l);
     const showTab = tab.toLowerCase() !== l.name.toLowerCase();
     const isSel = selectedLane === l.id;
-    return `<button class="lcard ${isSel ? "is-selected" : ""}" data-open="lane:${esc(l.id)}" data-lane-id="${esc(l.id)}">
+    return `<button class="lcard ${isSel ? "is-selected" : ""} ${l.stale ? "is-stale" : ""}" data-open="lane:${esc(l.id)}" data-lane-id="${esc(l.id)}">
       <span class="lcard-top">
         <span class="state-dot ${st.cls}" title="${esc(laneStateLine(l))}"></span>
         <span class="lcard-name one">${esc(l.name)}</span>
         ${showTab ? `<span class="lcard-tab mono">${esc(tab)}</span>` : ""}
         <span class="right">
-          ${l.needsYou ? `<span class="count you" title="${l.needsYou} waiting on you">${l.needsYou}</span>` : l.id === "release" ? `<span class="chip tone ${B.release.light === "green" ? "teal" : B.release.light}">${esc(cap(B.release.state))}</span>` : ""}
+          ${l.stale ? `<span class="chip tone amber stale-badge" title="Manifest not updated in the last 30 minutes">${ic("wait", "ic-sm")}STALE${l.manifestAgeHours != null ? ` · ${esc(age(l.manifestAgeHours))}` : ""}</span>` : ""}
+          ${l.needsYou ? `<span class="count you" title="${l.needsYou} waiting on you">${l.needsYou}</span>` : l.id === "release" ? releaseLaneChip() : ""}
         </span>
       </span>
       <span class="lcard-now">${esc(cleanTokens(l.now))}</span>
-      <span class="lcard-foot">
-        <span class="node-pills">${lanePills(l)}</span>
-        ${l.waitingOn?.length ? `<span class="chip tone amber">${ic("wait", "ic-sm")}${esc(l.waitingOn[0].label)} · ${l.waitingOn[0].count}</span>` : ""}
-      </span>
+      ${laneBoardFieldsHTML(l)}
+      ${l.waitingOn?.length ? `<span class="lcard-foot"><span class="chip tone amber">${ic("wait", "ic-sm")}${esc(l.waitingOn[0].label)} · ${l.waitingOn[0].count}</span></span>` : ""}
     </button>`;
   }).join("");
 }
@@ -756,7 +849,8 @@ function drawMap(force = false) {
 
   const lanes = B.lanes;
   const validEdges = (B.edges ?? []).filter((e) => e.from !== e.to && e.count > 0);
-  const sig = `${W}x${H}|${displayedDay}|${selectedLane}|${lanes.map((l) => `${l.id}:${l.state}:${l.needsYou}:${l.now}:${l.pills.review},${l.pills.blocked},${l.pills.landed}`).join(";")}|${validEdges.map((e) => `${e.from}>${e.to}:${e.count}`).join(";")}`;
+  const rc = releaseChecklist();
+  const sig = `${W}x${H}|${displayedDay}|${selectedLane}|${rc.status}|${lanes.map((l) => `${l.id}:${l.state}:${l.needsYou}:${l.stale}:${l.now}:${l.board?.reported}:${l.board?.for}:${l.board?.waitingOn}:${l.board?.since}`).join(";")}|${validEdges.map((e) => `${e.from}>${e.to}:${e.count}`).join(";")}`;
   if (!force && sig === lastMapSig && box.childElementCount > 0) return;
 
   const into = (id) => validEdges.filter((e) => e.to === id).reduce((n, e) => n + e.count, 0);
@@ -764,16 +858,16 @@ function drawMap(force = false) {
   const ring = lanes.filter((l) => l !== hub);
   const step = ring.length ? (2 * Math.PI) / ring.length : 0;
   const cx = W / 2, cy = H / 2;
-  const ry = Math.max(120, H / 2 - 74);
+  const ry = Math.max(126, H / 2 - 80);
 
-  const nodeW = ring.length < 2 || ry * (1 - Math.cos(step)) >= 104
-    ? Math.min(212, Math.floor(W * 0.25))
-    : Math.min(208, Math.floor(((W / 2 - 22) * Math.sin(step) - 12) / (1 + Math.sin(step) / 2)));
+  const nodeW = ring.length < 2 || ry * (1 - Math.cos(step)) >= 120
+    ? Math.min(220, Math.floor(W * 0.26))
+    : Math.min(212, Math.floor(((W / 2 - 22) * Math.sin(step) - 12) / (1 + Math.sin(step) / 2)));
 
   lastMapSig = sig;
 
-  const rx = Math.max(140, W / 2 - nodeW / 2 - 22);
-  const size = (l) => (l === hub ? [Math.min(234, nodeW + 24), 104] : [nodeW, 92]);
+  const rx = Math.max(146, W / 2 - nodeW / 2 - 22);
+  const size = (l) => (l === hub ? [Math.min(242, nodeW + 24), 124] : [nodeW, 114]);
   const pos = new Map([[hub.id, [cx, cy]]]);
   ring.forEach((l, i) => {
     const a = -Math.PI / 2 + i * step;
@@ -852,8 +946,6 @@ function drawMap(force = false) {
     </g>`;
   }
 
-  const r = B.release;
-  const rTone = r.light === "green" ? "teal" : r.light;
   const nodesHTML = lanes.map((l) => {
     const [x, y] = pos.get(l.id);
     const [w, h] = size(l);
@@ -861,14 +953,23 @@ function drawMap(force = false) {
     const isSel = selectedLane === l.id;
     const hubTone = l.light === "green" ? "teal" : l.light;
     const description = esc(cleanTokens(l.now));
-    return `<button class="node ${hubTone} ${l === hub ? "hub" : ""} ${isSel ? "is-selected" : ""}" style="left:${x.toFixed(1)}px;top:${y.toFixed(1)}px;width:${w}px;height:${h}px" data-open="lane:${esc(l.id)}" data-lane-id="${esc(l.id)}">
+    const b = l.board ?? { reported: false, for: null, waitingOn: null, since: null };
+    const forLine = b.reported && b.for ? esc(cleanTokens(b.for)) : "not reported";
+    const waitLine = b.reported && b.waitingOn
+      ? `${esc(cleanTokens(b.waitingOn))}${b.since ? ` · ${esc(clock(b.since))}` : ""}`
+      : "not reported";
+    return `<button class="node ${hubTone} ${l === hub ? "hub" : ""} ${isSel ? "is-selected" : ""} ${l.stale ? "is-stale" : ""}" style="left:${x.toFixed(1)}px;top:${y.toFixed(1)}px;width:${w}px;height:${h}px" data-open="lane:${esc(l.id)}" data-lane-id="${esc(l.id)}">
       <span class="node-top">
         <span class="state-dot ${st.cls}" title="${esc(laneStateLine(l))}"></span>
         <span class="node-name">${esc(l.name)}</span>
-        ${l.needsYou ? `<span class="count you" title="${l.needsYou} waiting on you">${l.needsYou}</span>` : l.id === "release" ? `<span class="chip tone ${rTone}">${esc(cap(r.state))}</span>` : ""}
+        ${l.stale ? `<span class="chip tone amber stale-badge">STALE</span>` : ""}
+        ${l.needsYou ? `<span class="count you" title="${l.needsYou} waiting on you">${l.needsYou}</span>` : l.id === "release" ? releaseLaneChip() : ""}
       </span>
       <span class="node-now" title="${description}">${description}</span>
-      <span class="node-pills">${lanePills(l)}</span>
+      <span class="node-board">
+        <span class="node-meta-line one ${b.reported && b.for ? "" : "muted"}" title="For: ${forLine}"><span class="muted">For:</span> ${forLine}</span>
+        <span class="node-meta-line one ${b.reported && b.waitingOn ? "" : "muted"}" title="Waiting on: ${waitLine}"><span class="muted">Wait:</span> ${waitLine}</span>
+      </span>
     </button>`;
   }).join("");
 
@@ -876,19 +977,90 @@ function drawMap(force = false) {
   if (hoveredLane) applyMapHighlight(hoveredLane);
 }
 
+// ---------------------------------------------------------------- today's timeline (Europe/Paris)
+function timelineHTML() {
+  const tl = B.timeline ?? { eventsReported: false, skipped: 0, entries: [] };
+  const head = `<div class="panel-head">
+    <div class="panel-title-wrap">
+      <h2 class="panel-title">Today’s timeline</h2>
+      <span class="panel-sub">Europe/Paris · newest first</span>
+      ${skippedTag(tl.skipped)}
+    </div>
+    <span class="panel-sub">${tl.entries.length} item${tl.entries.length === 1 ? "" : "s"}</span>
+  </div>`;
+  const notice = !tl.eventsReported
+    ? `<p class="board-not-reported timeline-notice">Board events: Not reported</p>`
+    : "";
+  const list = tl.entries.length
+    ? `<ol class="timeline-list">${tl.entries.map((e) => {
+        const timeStr = e.at ? clock(e.at) : "—";
+        const timeTitle = e.at
+          ? `${paris(e.at, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })} Paris`
+          : "Time not reported";
+        const kindBadge = e.kind === "pr-merged"
+          ? `<span class="chip tone teal">PR merged</span>`
+          : `<span class="chip tone amber">Event</span>`;
+        const main = e.kind === "pr-merged"
+          ? `${e.lane ? laneChip(e.lane) : ""}<a class="timeline-link" href="${esc(e.url)}" target="_blank" rel="noopener">${esc(cleanTokens(e.title))} <span class="muted">#${e.number}</span> ${ic("out", "ic-sm")}</a>`
+          : `<span class="timeline-event">${esc(cleanTokens(e.title))}</span>`;
+        return `<li class="timeline-row ${e.kind}">
+          <time class="timeline-time mono" title="${esc(timeTitle)}">${esc(timeStr)}</time>
+          ${kindBadge}
+          <span class="timeline-main">${main}</span>
+        </li>`;
+      }).join("")}</ol>`
+    : `<p class="board-empty timeline-empty">${tl.eventsReported ? "No merged PRs or events recorded today." : "No PRs merged today."}</p>`;
+  return `${head}<div class="timeline-body">${notice}${list}</div>`;
+}
+
 // ---------------------------------------------------------------- release section (under main)
+function releaseChecklistHTML(rc) {
+  if (!rc.reported) return `<p class="board-not-reported">Release checklist: Not reported</p>`;
+  if (!rc.steps.length) return `<p class="board-empty">No steps in release checklist.</p>`;
+  return `<ul class="release-checklist" aria-label="Release checklist">${rc.steps.map((step) => {
+    const isBlocker = !step.done && rc.blockers.some((b) => b.text === step.text && b.owner === step.owner);
+    const ownerCls = step.done ? "subtle" : isBlocker ? "tone red" : "tone you";
+    return `<li class="checklist-item ${step.done ? "is-done" : "is-remaining"}">
+      <span class="check-box" aria-hidden="true">${step.done ? "✓" : ""}</span>
+      <span class="sr-only">${step.done ? "Done:" : "Remaining:"}</span>
+      <span class="check-text">${esc(cleanTokens(step.text))}</span>
+      ${step.owner ? `<span class="chip ${ownerCls}">${esc(cleanTokens(step.owner))}</span>` : ""}
+    </li>`;
+  }).join("")}</ul>`;
+}
+
 function releaseSectionHTML() {
   const run = S.releaseRun;
-  const isCurrent = run && B.release.currentRunId != null && run.id === B.release.currentRunId;
-  if (run) {
-    const time = (s) => (s ? `${paris(s, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })} Paris` : "");
-    const statusMap = {
-      waiting: ["Waiting for approval", "you"],
-      deploying: ["Deploying", "teal"],
-      deployed: [`Deployed · ${time(run.deployedAt)}`, "teal"],
-      failed: [`Failed${run.failedJob ? ` · ${run.failedJob}` : ""}`, "red"],
-    };
+  const r = B.release;
+  const rc = releaseChecklist();
+  const hasRemaining = rc.reported && rc.remainingCount > 0;
+  const isCurrent = run && r.currentRunId != null && run.id === r.currentRunId;
+  const prodPin = productionPin();
+  const prodFact = `<span class="release-prod-fact"><span class="muted">Production:</span> <span class="mono">${esc(prodPin)}</span>${run?.status === "deployed" && run.deployedAt ? ` <span class="muted">· ${esc(paris(run.deployedAt, { day: "numeric", month: "short" }))}</span>` : ""}</span>`;
+
+  const rTone = r.light === "green" ? "teal" : r.light;
+  const time = (s) => (s ? `${paris(s, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })} Paris` : "");
+  const statusMap = {
+    waiting: ["Waiting for approval", "you"],
+    deploying: ["Deploying", "teal"],
+    deployed: [`Deployed · ${time(run?.deployedAt)}`, "teal"],
+    failed: [`Failed${run?.failedJob ? ` · ${run.failedJob}` : ""}`, "red"],
+  };
+
+  let statusChip = "";
+  if (rc.reported) {
+    statusChip = `<span class="chip tone ${rc.tone}">${esc(rc.label)}</span>`
+      + (rc.steps.length ? `<span class="muted release-progress">${rc.doneCount}/${rc.steps.length} done</span>` : "")
+      + skippedTag(rc.skipped);
+  } else if (run) {
     const [statusLabel, statusTone] = statusMap[run.status] ?? [cap(run.status), "amber"];
+    statusChip = `<span class="chip tone quiet">Checklist: Not reported</span><span class="chip tone ${statusTone}">${esc(statusLabel)}</span>`;
+  } else {
+    statusChip = `<span class="chip tone quiet">Checklist: Not reported</span><span class="chip tone ${rTone}">${esc(cap(r.state))}</span>`;
+  }
+
+  let runDetails = "";
+  if (run) {
     const stages = [
       `Dispatched · ${time(run.dispatchedAt)}`,
       run.approvedBy ? `Approved · ${run.approvedBy}${run.approvedAt ? ` · ${time(run.approvedAt)}` : ""}` : null,
@@ -899,39 +1071,39 @@ function releaseSectionHTML() {
     const parts = notesText.split(/(?=^(?:##\s|\*\*[^*\n]+\*\*\s*$))/m);
     const first = parts.slice(0, parts[0]?.trim() ? 2 : 1).join("");
     const hasMore = notesText && notesText !== first;
-
-    return `<section class="card release-section" id="release-section" aria-label="Release details">
-      <div class="release-head">
-        <div class="release-head-left">
-          <h2>${isCurrent ? "Release" : "Previous deployment"} ${esc(run.date ?? "")} <span class="mono muted">${esc(runSource(run))}</span></h2>
-          <span class="chip tone ${statusTone}">${esc(statusLabel)}</span>
-        </div>
-        <div class="release-actions">
-          ${isCurrent && run.status === "waiting" ? `<a class="btn primary sm" target="_blank" rel="noopener" href="${esc(run.url)}">Approve on GitHub ${ic("out", "ic-sm")}</a>` : ""}
-          <a class="btn sm" target="_blank" rel="noopener" href="${esc(run.url)}">Workflow run ${ic("out", "ic-sm")}</a>
-          ${run.changelog ? `<a class="btn sm" target="_blank" rel="noopener" href="${esc(run.changelog)}">Changelog ${ic("out", "ic-sm")}</a>` : ""}
-        </div>
-      </div>
+    const runHeading = hasRemaining && run.status === "deployed"
+      ? `<div class="eyebrow">Previous deployment · <span class="mono">${esc(runSource(run))}</span></div>`
+      : "";
+    runDetails = `${runHeading}
       <div class="release-timeline" aria-label="Release stages">
         ${stages.map((st, idx) => `${idx ? `<span class="stage-sep" aria-hidden="true"></span>` : ""}<span class="stage-step"><span class="stage-dot" aria-hidden="true"></span><span>${esc(st)}</span></span>`).join("")}
       </div>
       ${notesText ? `<div class="release-notes">${noteHTML(releaseExpanded ? notesText : first)}</div>
-        ${hasMore ? `<div><button class="text-link" data-expand-release>${releaseExpanded ? "Show less" : "Show full release notes"}</button></div>` : ""}` : ""}
-    </section>`;
-  }
-
-  const r = B.release;
-  if (!r) return "";
-  const rTone = r.light === "green" ? "teal" : r.light;
-  return `<section class="card release-compact" id="release-section" aria-label="Release status">
-    <div class="release-compact-info">
-      <span class="eyebrow">Release</span>
-      <span class="chip tone ${rTone}">${esc(cap(r.state))}</span>
+        ${hasMore ? `<div><button class="text-link" data-expand-release>${releaseExpanded ? "Show less" : "Show full release notes"}</button></div>` : ""}` : ""}`;
+  } else if (!rc.reported && r) {
+    runDetails = `<div class="release-compact-info">
       ${r.pin ? `<span class="mono">${esc(r.pin.slice(0, 10))}</span>` : ""}
       <span>${r.blocker ? `Blocked by ${esc(cleanTokens(r.blocker.label))}` : r.eta ? `ETA ${esc(r.eta)}` : "No release blocker known"}</span>
       <span class="muted">${esc(deployedSource())}</span>
+    </div>`;
+  }
+
+  return `<section class="card release-section" id="release-section" aria-label="Release details">
+    <div class="release-head">
+      <div class="release-head-left">
+        <h2>Release${run && isCurrent && !hasRemaining && run.date ? ` ${esc(run.date)}` : ""}</h2>
+        ${statusChip}
+        ${prodFact}
+      </div>
+      <div class="release-actions">
+        ${run && isCurrent && run.status === "waiting" ? `<a class="btn primary sm" target="_blank" rel="noopener" href="${esc(run.url)}">Approve on GitHub ${ic("out", "ic-sm")}</a>` : ""}
+        ${run ? `<a class="btn sm" target="_blank" rel="noopener" href="${esc(run.url)}">Workflow run ${ic("out", "ic-sm")}</a>` : ""}
+        ${run?.changelog ? `<a class="btn sm" target="_blank" rel="noopener" href="${esc(run.changelog)}">Changelog ${ic("out", "ic-sm")}</a>` : ""}
+        <button class="btn sm" data-open="release">Release details</button>
+      </div>
     </div>
-    <button class="btn sm" data-open="release">Release details</button>
+    ${releaseChecklistHTML(rc)}
+    ${runDetails}
   </section>`;
 }
 
@@ -956,8 +1128,15 @@ const VIEWS = {
         </div>`
       : "";
 
+    const b = l.board ?? { reported: false, for: null, waitingOn: null, since: null };
+    const boardMeta = `<dl class="kv" style="margin-top:6px">
+      <dt>For</dt><dd>${b.reported && b.for ? esc(cleanTokens(b.for)) : `<span class="muted">Not reported</span>`}</dd>
+      <dt>Waiting on</dt><dd>${b.reported && b.waitingOn ? esc(cleanTokens(b.waitingOn)) : `<span class="muted">Not reported</span>`}</dd>
+      ${b.reported && b.since ? `<dt>Since</dt><dd class="mono">${esc(clock(b.since))} Paris</dd>` : ""}
+    </dl>`;
     const mission = section("Mission", `<p class="prose">${esc(cleanTokens(l.goal || "No mission documented."))}</p>${l.notTheirs ? `<p class="prose muted">Out of scope: ${esc(cleanTokens(l.notTheirs))}</p>` : ""}`);
     const now = section("Now", `<p class="prose">${esc(cleanTokens(l.now || "No current summary."))}</p>`
+      + boardMeta
       + (l.waitingOn?.length ? `<div class="filter-tabs" style="margin-top:4px">${l.waitingOn.map((w) => w.lane
         ? `<button class="chip tone amber" data-open="lane:${esc(w.on)}">${ic("wait", "ic-sm")}Waiting on ${esc(w.label)} · ${w.count}</button>`
         : `<button class="chip tone amber" data-open="stuck:${esc(w.on)}">${ic("wait", "ic-sm")}${esc(w.label)} · ${w.count}</button>`).join("")}</div>` : ""));
@@ -986,7 +1165,7 @@ const VIEWS = {
     const landed = section("Landed today", landedList || `<p class="prose muted">Nothing merged today.</p>`, landedToday.length);
 
     return {
-      title: `${esc(l.name)} <span class="chip">${esc(tab)}</span>`,
+      title: `${esc(l.name)} <span class="chip">${esc(tab)}</span>${l.stale ? ` <span class="chip tone amber stale-badge">STALE${l.manifestAgeHours != null ? ` · ${esc(age(l.manifestAgeHours))}` : ""}</span>` : ""}`,
       sub: `<span class="state-dot ${st.cls}"></span><span>${esc(laneStateLine(l))}</span>${l.why ? `<span>· ${esc(l.why)}</span>` : ""}`,
       body: actions + mission + now + queue + work + inventory + landed,
     };
@@ -1109,17 +1288,27 @@ const VIEWS = {
   },
 
   release() {
-    const r = B.release, f = S.release;
+    const r = B.release, f = S.release, rc = releaseChecklist();
     const waits = (f.exempt ?? []).filter((n) => item(n) && item(n).state !== "merged");
     const rTone = r.light === "green" ? "teal" : r.light;
+    const hasRemaining = rc.reported && rc.remainingCount > 0;
+    const titleLabel = rc.reported ? rc.label : cap(r.state);
+    const titleTone = rc.reported ? rc.tone : rTone;
+    const subText = hasRemaining
+      ? `${rc.remainingCount} remaining · ${rc.doneCount} done`
+      : rc.reported
+        ? `${rc.doneCount}/${rc.steps.length} checklist steps done`
+        : r.blocker ? `Blocked by ${esc(cleanTokens(r.blocker.label))}` : "No release blocker known";
     return {
-      title: `<span class="light ${rTone}"></span>Release: ${esc(cap(r.state))}`,
-      sub: r.blocker ? `Blocked by ${esc(cleanTokens(r.blocker.label))}` : "No release blocker known",
-      body: `<dl class="kv">
-          <dt>State</dt><dd>${esc(cap(r.state))}</dd>
+      title: `<span class="light ${titleTone}"></span>Release: ${esc(titleLabel)}`,
+      sub: subText,
+      body: section("Checklist", releaseChecklistHTML(rc))
+        + `<dl class="kv">
+          <dt>Status</dt><dd>${esc(titleLabel)}</dd>
+          <dt>Production</dt><dd><span class="mono">${esc(productionPin())}</span></dd>
           <dt>Pin</dt><dd>${r.pin ? `<span class="mono">${esc(r.pin)}</span>${r.pinNote ? ` · ${esc(cleanTokens(r.pinNote))}` : ""}` : `<span class="muted">None</span>`}</dd>
           <dt>ETA</dt><dd>${r.eta ? esc(r.eta) : `<span class="muted">Not set</span>`}</dd>
-          <dt>Blocker</dt><dd>${r.blocker ? esc(cleanTokens(r.blocker.detail ?? r.blocker.label)) : `<span class="muted">None known</span>`}</dd>
+          ${!hasRemaining ? `<dt>Blocker</dt><dd>${r.blocker ? esc(cleanTokens(r.blocker.detail ?? r.blocker.label)) : `<span class="muted">None known</span>`}</dd>` : ""}
           ${f.freezeUntil ? `<dt>Freeze until</dt><dd>${esc(f.freezeUntil)}</dd>` : ""}
           <dt>Deployed source</dt><dd>${esc(deployedSource())}</dd>
         </dl>`
@@ -1245,6 +1434,7 @@ function ensureShell() {
       <div class="sidebar-scrim" data-close-sidebar></div>
       <aside class="sidebar" id="sidebar" aria-label="Sessions"></aside>
       <main class="stage" id="stage">
+        <section class="card goals-strip" id="goals-strip" aria-label="Goals"></section>
         <section class="summary-strip" id="summary-strip" aria-label="Overview"></section>
         <div class="main-grid" id="main-grid">
           <section class="card lanes-panel" id="lanes-panel" aria-label="Lanes and dependencies">
@@ -1258,6 +1448,7 @@ function ensureShell() {
             <section class="card blockers-panel" id="blockers-panel" aria-label="Blockers and queues"></section>
           </div>
         </div>
+        <section class="card timeline-panel" id="timeline-panel" aria-label="Today's timeline"></section>
         <div id="release-slot"></div>
         <div class="usage-host" id="usage-host" tabindex="-1"><div id="account-usage"></div></div>
         <div id="housekeeping-slot"></div>
@@ -1273,6 +1464,7 @@ function renderMain() {
   patchHTML($("#delivery-slot"), delivery);
   patchHTML($("#sidebar"), sidebarHTML());
   syncSidebar();
+  patchHTML($("#goals-strip"), goalsHTML());
   patchHTML($("#summary-strip"), summaryHTML());
 
   const mainGrid = $("#main-grid");
@@ -1282,6 +1474,7 @@ function renderMain() {
   patchHTML($("#lanes-grid"), lanesGridHTML());
   patchHTML($("#attention-panel"), attentionHTML());
   patchHTML($("#blockers-panel"), blockersHTML());
+  patchHTML($("#timeline-panel"), timelineHTML());
   patchHTML($("#release-slot"), releaseSectionHTML());
   patchHTML($("#housekeeping-slot"), B.housekeeping
     ? `<div class="housekeeping-bar"><button class="house" data-open="housekeeping">${ic("info", "ic-sm")}Sync &amp; stale checks · ${B.housekeeping} item${B.housekeeping === 1 ? "" : "s"}</button></div>`

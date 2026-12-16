@@ -35,6 +35,8 @@ export const SUIVI_URL = process.env.ORCH_SUIVI_URL ?? "https://myparcelle.fr/ad
 export const STALE_PR_HOURS = 24;
 export const STALE_ISSUE_HOURS = 24 * 7;
 export const STALE_MANIFEST_HOURS = 12;
+export const STALE_LANE_MINUTES = 30;
+export const STALE_LANE_HOURS = STALE_LANE_MINUTES / 60;
 
 // ---------------------------------------------------------------- types
 export type State = "draft" | "ready" | "approved" | "changes" | "blocked" | "merged" | "open";
@@ -87,12 +89,29 @@ export interface ReleaseRun { id: number; sha: string; date: string | null; stat
 export interface HeldSession { sessionKey: string; label: string; heldAt: string }
 export interface OtherSession { session: string; tab: string; paneId: number; working: boolean; quietMs: number | null; sessionKey: string }
 
+export type BoardSection<T> =
+  | { reported: false }
+  | { reported: true; entries: T[]; skipped: number };
+export interface BoardGoalEntry { goal: string; waitingOn: string | null; owner: string | null; since: string | null }
+export interface BoardNeedsYouEntry { question: string; unblocks: string | null; asked: string | null }
+export interface BoardReleaseStep { done: boolean; text: string; owner: string | null }
+export interface BoardLaneEntry { lane: string; for: string | null; waitingOn: string | null; since: string | null }
+export interface BoardTimelineEntry { at: string | null; event: string }
+export interface BoardReport {
+  reported: boolean;
+  goals: BoardSection<BoardGoalEntry>;
+  needsYou: BoardSection<BoardNeedsYouEntry>;
+  release: BoardSection<BoardReleaseStep>;
+  lanes: BoardSection<BoardLaneEntry>;
+  timeline: BoardSection<BoardTimelineEntry>;
+}
 
 export interface Snapshot {
   generatedAt: string; repo: string;
-  thresholds: { stalePrHours: number; staleIssueHours: number; staleManifestHours: number };
+  thresholds: { stalePrHours: number; staleIssueHours: number; staleManifestHours: number; staleLaneMinutes?: number };
   lanes: Lane[]; items: Item[]; dependencies: Dependency[]; holds: Hold[];
   operatorDecisions: Decision[]; liveAsks: LiveAsk[]; otherSessions: OtherSession[]; pendingDeploys: PendingDeploy[]; releaseRun: ReleaseRun | null; held: HeldSession[]; promises: Promise_[]; stale: Stale[]; release: Release;
+  boardReport: BoardReport;
   notes: { sources: string; parsing: string; states: string };
 }
 
@@ -166,6 +185,28 @@ export function parisDayBounds(now: Date | number): { dateKey: string; startMs: 
     startMs,
     endMs,
   };
+}
+
+/** Format an ISO timestamp as `HH:MM` in Europe/Paris (DST-safe). */
+export function formatParisClock(iso: string): string {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return "";
+  const p = parisParts(ms);
+  return `${String(p.hour).padStart(2, "0")}:${String(p.minute).padStart(2, "0")}`;
+}
+
+const BOARD_UTC_FUTURE_TOLERANCE_MS = 5 * 60_000;
+
+/** Convert `HH:MM UTC` to an ISO timestamp on `now`'s UTC day (or the previous UTC day if >5 min in the future). */
+export function parseBoardUtcTime(raw: string, now: Date): string | null {
+  const m = /^\s*(\d{1,2}):(\d{2})\s*UTC\s*$/i.exec(raw);
+  if (!m) return null;
+  const hour = Number(m[1]);
+  const minute = Number(m[2]);
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
+  let ms = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), hour, minute, 0, 0);
+  if (ms - now.getTime() > BOARD_UTC_FUTURE_TOLERANCE_MS) ms -= 24 * 60 * 60 * 1000;
+  return new Date(ms).toISOString();
 }
 
 async function gh<T>(args: string[]): Promise<T> {
@@ -920,6 +961,161 @@ function parseRelease(ms: Manifest[], holds: Hold[], exempt: number[], freeze: b
   };
 }
 
+// ---------------------------------------------------------------- HIST ## Board report
+function emptyBoardReport(): BoardReport {
+  return {
+    reported: false,
+    goals: { reported: false },
+    needsYou: { reported: false },
+    release: { reported: false },
+    lanes: { reported: false },
+    timeline: { reported: false },
+  };
+}
+
+function splitTrailingOwner(raw: string): { text: string; owner: string | null } {
+  const trimmed = clean(raw);
+  const m = /^(.*?)\s*\(([^()]+)\)\s*$/.exec(trimmed);
+  if (m) {
+    const text = m[1].trim();
+    const owner = m[2].trim();
+    if (text && owner) return { text, owner };
+  }
+  return { text: trimmed, owner: null };
+}
+
+function parsePipedFields(raw: string): { main: string; fields: Map<string, string> } {
+  const parts = raw.split(/\s*\|\s*/);
+  const main = clean(parts[0] ?? "");
+  const fields = new Map<string, string>();
+  for (const seg of parts.slice(1)) {
+    const m = /^([a-z][a-z\s]*?)\s*:\s*(.*)$/i.exec(seg.trim());
+    if (!m) continue;
+    const key = m[1].trim().toLowerCase().replace(/\s+/g, " ");
+    const val = clean(m[2]);
+    if (val) fields.set(key, val);
+  }
+  return { main, fields };
+}
+
+/** Pure parser for the `## Board` section of `HIST.md`. Tolerant of missing subsections and malformed lines. */
+export function parseBoardReport(text: string | null | undefined, now: Date = new Date()): BoardReport {
+  if (!text) return emptyBoardReport();
+  const normalized = text.replace(/\r\n?/g, "\n");
+  const boardSec = sections(normalized).find((s) => /^board$/i.test(s.title));
+  if (!boardSec) return emptyBoardReport();
+
+  const subs = new Map<string, string[]>();
+  let curKey: string | null = null;
+  for (const line of boardSec.lines) {
+    const m = /^###\s+(.*)$/.exec(line);
+    if (m) {
+      const title = m[1].trim().toLowerCase().replace(/\s+/g, " ");
+      curKey = title === "goals" ? "goals"
+        : title === "needs you" ? "needsYou"
+        : title === "release" ? "release"
+        : title === "lanes" ? "lanes"
+        : title === "timeline" ? "timeline"
+        : null;
+      if (curKey && !subs.has(curKey)) subs.set(curKey, []);
+    } else if (curKey) {
+      subs.get(curKey)!.push(line);
+    }
+  }
+
+  const candidateLines = (lines: string[]) => lines.filter((l) => {
+    const t = l.trim();
+    return Boolean(t) && !/^<!--[\s\S]*-->$/.test(t);
+  });
+
+  const goals: BoardSection<BoardGoalEntry> = subs.has("goals") ? { reported: true, entries: [], skipped: 0 } : { reported: false };
+  if (goals.reported) {
+    for (const line of candidateLines(subs.get("goals")!)) {
+      const b = /^\s*[-*]\s+(.*)$/.exec(line);
+      if (!b) { goals.skipped++; continue; }
+      const { main, fields } = parsePipedFields(b[1]);
+      if (!main || /^(?:waiting\s+on|since)\s*:/i.test(main)) { goals.skipped++; continue; }
+      const waitRaw = fields.get("waiting on") ?? null;
+      const wait = waitRaw ? splitTrailingOwner(waitRaw) : { text: null, owner: null };
+      const sinceRaw = fields.get("since") ?? null;
+      goals.entries.push({
+        goal: main,
+        waitingOn: wait.text || null,
+        owner: wait.owner,
+        since: sinceRaw ? parseBoardUtcTime(sinceRaw, now) : null,
+      });
+    }
+  }
+
+  const needsYou: BoardSection<BoardNeedsYouEntry> = subs.has("needsYou") ? { reported: true, entries: [], skipped: 0 } : { reported: false };
+  if (needsYou.reported) {
+    for (const line of candidateLines(subs.get("needsYou")!)) {
+      const b = /^\s*[-*]\s+(.*)$/.exec(line);
+      if (!b) { needsYou.skipped++; continue; }
+      const { main, fields } = parsePipedFields(b[1]);
+      if (!main || /^(?:unblocks|asked)\s*:/i.test(main)) { needsYou.skipped++; continue; }
+      const askedRaw = fields.get("asked") ?? null;
+      needsYou.entries.push({
+        question: main,
+        unblocks: fields.get("unblocks") ?? null,
+        asked: askedRaw ? parseBoardUtcTime(askedRaw, now) : null,
+      });
+    }
+  }
+
+  const release: BoardSection<BoardReleaseStep> = subs.has("release") ? { reported: true, entries: [], skipped: 0 } : { reported: false };
+  if (release.reported) {
+    for (const line of candidateLines(subs.get("release")!)) {
+      const b = /^\s*[-*]\s+\[([ xX])\]\s*(.*)$/.exec(line);
+      if (!b) { release.skipped++; continue; }
+      const body = clean(b[2]);
+      if (!body) { release.skipped++; continue; }
+      const { text: stepText, owner } = splitTrailingOwner(body);
+      release.entries.push({ done: b[1].toLowerCase() === "x", text: stepText, owner });
+    }
+  }
+
+  const lanes: BoardSection<BoardLaneEntry> = subs.has("lanes") ? { reported: true, entries: [], skipped: 0 } : { reported: false };
+  if (lanes.reported) {
+    for (const line of candidateLines(subs.get("lanes")!)) {
+      const b = /^\s*[-*]\s+(.*)$/.exec(line);
+      if (!b) { lanes.skipped++; continue; }
+      const { main, fields } = parsePipedFields(b[1]);
+      if (!main || /^(?:for|waiting\s+on|since)\s*:/i.test(main)) { lanes.skipped++; continue; }
+      const sinceRaw = fields.get("since") ?? null;
+      lanes.entries.push({
+        lane: main,
+        for: fields.get("for") ?? null,
+        waitingOn: fields.get("waiting on") ?? null,
+        since: sinceRaw ? parseBoardUtcTime(sinceRaw, now) : null,
+      });
+    }
+  }
+
+  const timeline: BoardSection<BoardTimelineEntry> = subs.has("timeline") ? { reported: true, entries: [], skipped: 0 } : { reported: false };
+  if (timeline.reported) {
+    for (const line of candidateLines(subs.get("timeline")!)) {
+      const b = /^\s*[-*]\s+(.*)$/.exec(line);
+      if (!b) { timeline.skipped++; continue; }
+      const body = b[1].trim();
+      const timePrefix = /^(\d{1,2}:\d{2}\s*UTC)(?:\s*[:—–-]\s*|\s+)(.*)$/i.exec(body);
+      if (timePrefix) {
+        const event = clean(timePrefix[2]);
+        if (!event) { timeline.skipped++; continue; }
+        timeline.entries.push({ at: parseBoardUtcTime(timePrefix[1], now), event });
+      } else if (/^\d{1,2}:\d{2}\s*UTC\s*$/i.test(body)) {
+        timeline.skipped++;
+      } else {
+        const event = clean(body);
+        if (!event) { timeline.skipped++; continue; }
+        timeline.entries.push({ at: null, event });
+      }
+    }
+  }
+
+  return { reported: true, goals, needsYou, release, lanes, timeline };
+}
+
 // ---------------------------------------------------------------- main collect
 export async function collect(): Promise<Snapshot> {
   const now = new Date();
@@ -927,7 +1123,10 @@ export async function collect(): Promise<Snapshot> {
   const { startMs: dayStartMs, endMs: dayEndMs } = parisDayBounds(now);
 
   const lanes = parseCharters();
-  const manifests = readManifests().filter((m) => lanes.some((l) => l.id === m.lane || l.name.toLowerCase() === m.lane));
+  const allManifests = readManifests();
+  const histManifest = allManifests.find((m) => m.lane === "hist");
+  const boardReport = parseBoardReport(histManifest?.text ?? null, now);
+  const manifests = allManifests.filter((m) => lanes.some((l) => l.id === m.lane || l.name.toLowerCase() === m.lane));
 
   const [inspect, { pendingDeploys, releaseRun }, prs, issues, mergedPrs, releases] = await Promise.all([
     inspectTern(),
@@ -1146,11 +1345,12 @@ export async function collect(): Promise<Snapshot> {
   return {
     generatedAt: now.toISOString(),
     repo: REPO,
-    thresholds: { stalePrHours: STALE_PR_HOURS, staleIssueHours: STALE_ISSUE_HOURS, staleManifestHours: STALE_MANIFEST_HOURS },
+    thresholds: { stalePrHours: STALE_PR_HOURS, staleIssueHours: STALE_ISSUE_HOURS, staleManifestHours: STALE_MANIFEST_HOURS, staleLaneMinutes: STALE_LANE_MINUTES },
     lanes, items, dependencies: deps, holds,
     operatorDecisions: decisions, liveAsks, otherSessions, pendingDeploys, releaseRun, held: [],
     promises, stale,
     release: parseRelease(manifests, holds, exempt, freezeActive, releases[0] ?? null),
+    boardReport,
     notes: {
       sources: "GitHub live (gh), CHARTERS.md, manifests/*.md, tern inspect --json",
       parsing: "Dependencies, holds, blockers, operator decisions and promises are parsed from manifest free text (source: parsed) or concluded by the collector (source: inferred). GitHub review decisions are mostly empty because lanes approve with PR comments, so approved/changes come from the manifests.",

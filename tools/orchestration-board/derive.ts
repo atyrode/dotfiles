@@ -5,14 +5,44 @@
  * Nothing here reads a file or the network. A `…Source` field says where a line came from:
  * "parsed" (a lane wrote it in its manifest) or "inferred" (worked out here).
  */
-import { REPO, SUIVI_URL, parisDayBounds } from "./collect.ts";
-import type { Decision, Dependency, Item, Snapshot } from "./collect.ts";
+import { REPO, STALE_LANE_HOURS, STALE_LANE_MINUTES, SUIVI_URL, parisDayBounds } from "./collect.ts";
+import type { BoardLaneEntry, BoardReleaseStep, BoardSection, BoardTimelineEntry, Decision, Dependency, Item, Snapshot } from "./collect.ts";
 import { focusPR } from "./focus-pr.ts";
 
 export type Light = "green" | "amber" | "red";
 export type Source = "parsed" | "inferred";
 export type ReleaseState = "frozen" | "qualifying" | "waiting on go" | "deploying" | "shipped";
 export const RELEASE_STEPS: ReleaseState[] = ["frozen", "qualifying", "waiting on go", "deploying", "shipped"];
+export const OPERATOR_OWNER_RE = /^(operator|you|alex)$/i;
+
+export type ReleaseChecklistState = "not-reported" | "blocked" | "ready-for-go" | "in-progress" | "done";
+export interface ReleaseChecklistStatus {
+  reported: boolean;
+  status: ReleaseChecklistState;
+  label: string;
+  tone: "quiet" | "red" | "you" | "amber" | "teal";
+  doneCount: number;
+  remainingCount: number;
+  skipped: number;
+  steps: BoardReleaseStep[];
+  blockers: BoardReleaseStep[];
+}
+
+export interface LaneBoardStatus {
+  reported: boolean;
+  for: string | null;
+  waitingOn: string | null;
+  since: string | null;
+}
+
+export interface TimelineEntry {
+  kind: "pr-merged" | "event";
+  at: string | null;
+  title: string;
+  lane: string | null;
+  number: number | null;
+  url: string | null;
+}
 
 export interface Ref { text: string; url: string }
 export interface Ask {
@@ -30,7 +60,8 @@ export interface Waiting { on: string; label: string; lane: boolean; count: numb
 export interface LaneCard {
   id: string; name: string; tab: string | null; paneId: number | null; live: boolean | null;
   now: string; nowSource: Source; light: Light; why: string;
-  pills: { review: number; blocked: number; landed: number };
+  manifestAgeHours: number | null; manifestUpdatedAt: string | null; stale: boolean;
+  board: LaneBoardStatus;
   needsYou: number; notAsked: number; waitingOn: Waiting[];
   state: "working" | "waiting on you" | "idle" | "no session"; quietMs: number | null;
   goal: string; notTheirs: string; workingOn: Item[]; queued: string[]; landedToday: Item[];
@@ -47,8 +78,10 @@ export interface Board {
     blocker: { label: string; detail: string | null; lane: string | null; number: number | null; url: string | null; source: Source } | null;
     held: number; lastShipped: { name: string; at: string; ageHours: number; url: string } | null;
   };
+  releaseChecklist: ReleaseChecklistStatus;
   asks: Ask[]; lanes: LaneCard[]; stuck: Cause[];
   shipped: { total: number; kinds: { id: string; label: string; count: number }[]; highlights: number[] };
+  timeline: { eventsReported: boolean; skipped: number; entries: TimelineEntry[] };
   /** Lane-to-lane waits: `count` items of `from` wait on `to`. */
   edges: { from: string; to: string; count: number }[];
   /** Plain short phrase per item number. */
@@ -86,6 +119,156 @@ const KINDS: [RegExp, string, string][] = [
   [/^feat/i, "feat", "Features"], [/^fix/i, "fix", "Fixes"], [/^perf/i, "perf", "Speed"], [/^refactor/i, "refactor", "Cleanup"],
   [/^test/i, "test", "Tests"], [/^docs/i, "docs", "Docs"], [/^(ci|build|chore)/i, "ci", "CI and tooling"],
 ];
+
+/** Derive release status from the `### Release` checklist in `HIST.md ## Board`. */
+export function deriveReleaseStatus(section: BoardSection<BoardReleaseStep> | undefined): ReleaseChecklistStatus {
+  if (!section || !section.reported) {
+    return {
+      reported: false,
+      status: "not-reported",
+      label: "Not reported",
+      tone: "quiet",
+      doneCount: 0,
+      remainingCount: 0,
+      skipped: 0,
+      steps: [],
+      blockers: [],
+    };
+  }
+  const steps = section.entries;
+  const remaining = steps.filter((step) => !step.done);
+  const doneCount = steps.length - remaining.length;
+  if (remaining.length === 0) {
+    return {
+      reported: true,
+      status: "done",
+      label: "Done",
+      tone: "teal",
+      doneCount,
+      remainingCount: 0,
+      skipped: section.skipped,
+      steps,
+      blockers: [],
+    };
+  }
+  const blockers = remaining.filter((step) => step.owner != null && !OPERATOR_OWNER_RE.test(step.owner.trim()));
+  if (blockers.length > 0) {
+    return {
+      reported: true,
+      status: "blocked",
+      label: "Blocked",
+      tone: "red",
+      doneCount,
+      remainingCount: remaining.length,
+      skipped: section.skipped,
+      steps,
+      blockers,
+    };
+  }
+  const allOperator = remaining.every((step) => step.owner != null && OPERATOR_OWNER_RE.test(step.owner.trim()));
+  if (allOperator) {
+    return {
+      reported: true,
+      status: "ready-for-go",
+      label: "Ready for your go",
+      tone: "you",
+      doneCount,
+      remainingCount: remaining.length,
+      skipped: section.skipped,
+      steps,
+      blockers: [],
+    };
+  }
+  return {
+    reported: true,
+    status: "in-progress",
+    label: "In progress",
+    tone: "amber",
+    doneCount,
+    remainingCount: remaining.length,
+    skipped: section.skipped,
+    steps,
+    blockers: [],
+  };
+}
+
+/** True when a lane's manifest has not been updated within the 30-minute staleness window. */
+export function isLaneManifestStale(
+  lane: { manifestAgeHours: number | null; manifestUpdatedAt?: string | null },
+  nowMs?: number,
+): boolean {
+  if (lane.manifestUpdatedAt && nowMs != null && Number.isFinite(nowMs)) {
+    const updatedMs = Date.parse(lane.manifestUpdatedAt);
+    if (Number.isFinite(updatedMs)) return nowMs - updatedMs >= STALE_LANE_MINUTES * 60_000;
+  }
+  return lane.manifestAgeHours != null && lane.manifestAgeHours >= STALE_LANE_HOURS;
+}
+
+/** Match a `### Lanes` Board entry to a lane by id or name, case-insensitively. */
+export function matchBoardLane(
+  lane: { id: string; name: string },
+  section: BoardSection<BoardLaneEntry> | undefined,
+): LaneBoardStatus {
+  if (!section || !section.reported) return { reported: false, for: null, waitingOn: null, since: null };
+  const idKey = lane.id.trim().toLowerCase();
+  const nameKey = lane.name.trim().toLowerCase();
+  const match = section.entries.find((e) => e.lane.trim().toLowerCase() === idKey)
+    ?? section.entries.find((e) => e.lane.trim().toLowerCase() === nameKey);
+  if (!match) return { reported: false, for: null, waitingOn: null, since: null };
+  return { reported: true, for: match.for, waitingOn: match.waitingOn, since: match.since };
+}
+
+/** Interleave today's merged PRs (Europe/Paris) with `### Timeline` events, newest first. */
+export function buildTimeline(
+  items: Item[],
+  boardTimeline: BoardSection<BoardTimelineEntry> | undefined,
+  now: number,
+): Board["timeline"] {
+  const { startMs: dayStartMs, endMs: dayEndMs } = parisDayBounds(now);
+  const isTodayParis = (iso: string) => {
+    const t = Date.parse(iso);
+    return Number.isFinite(t) && t >= dayStartMs && t < dayEndMs;
+  };
+  const entries: TimelineEntry[] = [];
+  for (const it of items) {
+    if (it.kind !== "pr" || it.state !== "merged" || !isTodayParis(it.updatedAt)) continue;
+    entries.push({
+      kind: "pr-merged",
+      at: it.updatedAt,
+      title: it.title,
+      lane: it.lane,
+      number: it.number,
+      url: it.url,
+    });
+  }
+  if (boardTimeline?.reported) {
+    for (const ev of boardTimeline.entries) {
+      entries.push({
+        kind: "event",
+        at: ev.at,
+        title: ev.event,
+        lane: null,
+        number: null,
+        url: null,
+      });
+    }
+  }
+  entries.sort((a, b) => {
+    const aMs = a.at ? Date.parse(a.at) : NaN;
+    const bMs = b.at ? Date.parse(b.at) : NaN;
+    const aValid = Number.isFinite(aMs);
+    const bValid = Number.isFinite(bMs);
+    if (aValid && bValid) return bMs - aMs;
+    if (aValid) return -1;
+    if (bValid) return 1;
+    return 0;
+  });
+  return {
+    eventsReported: Boolean(boardTimeline?.reported),
+    skipped: boardTimeline?.reported ? boardTimeline.skipped : 0,
+    entries,
+  };
+}
 
 
 export function derive(s: Snapshot, now = +new Date(s.generatedAt)): Board {
@@ -329,7 +512,8 @@ export function derive(s: Snapshot, now = +new Date(s.generatedAt)): Board {
       state, quietMs: state === "no session" ? null : session?.quietMs ?? null, goal: l.owns,
       notTheirs: l.doesNotOwn, workingOn, queued, landedToday,
       now: l.now ?? title ?? l.owns.split(/[:,;(]/)[0], nowSource: l.now ? "parsed" : "inferred", light, why,
-      pills: { review, blocked: prs.filter((i) => i.state === "blocked").length, landed: landedToday.length },
+      manifestAgeHours: l.manifestAgeHours, manifestUpdatedAt: l.manifestUpdatedAt, stale: isLaneManifestStale(l, now),
+      board: matchBoardLane(l, s.boardReport?.lanes),
       needsYou, notAsked: mine.filter((a) => a.group === "agents").length, waitingOn,
     };
   });
@@ -348,10 +532,14 @@ export function derive(s: Snapshot, now = +new Date(s.generatedAt)): Board {
   const kinds = new Map<string, { id: string; label: string; count: number }>();
   for (const i of merged) { const [, id, label] = kindOf(i.title); (kinds.get(id) ?? kinds.set(id, { id, label, count: 0 }).get(id)!).count++; }
 
+  const releaseChecklist = deriveReleaseStatus(s.boardReport?.release);
+  const timeline = buildTimeline(s.items, s.boardReport?.timeline, now);
+
   return {
     counts: { needsYou: asks.filter((a) => a.group === "yours").length, notAsked: asks.filter((a) => a.group === "agents").length, stuck: causeOf.size, shipped: merged.length, held: heldKeys.size },
-    release, asks, lanes, stuck, focus: focusPR(s.items, s.dependencies),
+    release, releaseChecklist, asks, lanes, stuck, focus: focusPR(s.items, s.dependencies),
     shipped: { total: merged.length, kinds: [...kinds.values()].sort((a, b) => b.count - a.count), highlights: merged.filter((i) => /^feat/i.test(i.title)).map((i) => i.number) },
+    timeline,
     edges: [...edgeTally.values()], labels,
     housekeeping: s.stale.length,
   };

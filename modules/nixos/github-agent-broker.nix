@@ -32,8 +32,9 @@
 # account (./github-reviewer-review.bash). That is attribution and a guard
 # against an author agent approving its own work by mistake, not a boundary:
 # the operator's account has passwordless sudo (accepted risk,
-# atyrode/dotfiles#1148). Nothing of it exists until its App ID is set
-# (docs/secrets.md#reviewer-github-app).
+# atyrode/dotfiles#1148). It is off by default: nothing of it exists until its
+# App ID is set, and setting it needs a writer separation that is verified
+# independently of the UID and sudo rule above (docs/secrets.md#reviewer-github-app).
 {
   config,
   host,
@@ -272,9 +273,10 @@ in
       appId = lib.mkOption {
         type = lib.types.nullOr (lib.types.strMatching "[1-9][0-9]*");
         # `myparcelle-reviewer`, created on tyrode-dev and installed on myParcelle alone (docs/secrets.md#reviewer-github-app).
-        # Null turns its route, socket and key off; nothing falls back to the agents' App.
-        default = "6225015";
-        description = "The reviewer App's (`myparcelle-reviewer`) App ID, its JWT issuer (public). Null keeps the reviewer route off.";
+        # Null, the default, keeps its route, socket, key, account and sudo rule undeclared; nothing falls back to the agents' App.
+        # Set it only once the writer separation is verified independently of the caller's UID and sudo (docs/secrets.md#reviewer-github-app).
+        default = null;
+        description = "The reviewer App's (`myparcelle-reviewer`) App ID, its JWT issuer (public). Null, the default, keeps the reviewer route off.";
       };
       callerUser = lib.mkOption {
         type = lib.types.str;

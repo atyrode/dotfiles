@@ -656,12 +656,12 @@ changed. Mappings are overlaid by key; lists are replaced as a whole.
 Undeclared keys are not removed, including keys dropped from a prior declaration.
 
 The primary agent uses Opus, with Astra at xhigh and then Terra at medium as
-its default alternatives. Review and planning use Astra at xhigh. When Astra
-is the active model, its own chain takes precedence: it falls back to Opus
-at the same thinking level, even after a manual switch to Astra. Workers use
-Sonnet 5.5 at High effort, falling back to Codex Terra. Each role can fall
-back to the other provider, including widget, memory and vision. The configured
-role values and fallback
+its default alternatives. Review and planning use Astra at xhigh. Recovery
+that starts on Astra, including after a manual switch, goes to Opus at the
+same thinking level. A recovery that started on Opus can continue from Astra
+to Terra if both are unavailable. Workers use Sonnet 5.5 at High effort,
+falling back to Codex Terra. Each role can fall back to the other provider,
+including widget, memory and vision. The configured role values and fallback
 targets name subscription models only, never Fable or an API-credit provider;
 this is configuration, not a runtime exclusion (see
 [Deliberate Fable use](#deliberate-fable-use)). Model-specific chains take

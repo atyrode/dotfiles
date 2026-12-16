@@ -1488,6 +1488,11 @@ class HeartbeatTest(unittest.TestCase):
         blank = {"stamp": RESET + 6, "failed": None, "observed": None, "armed": None, "disarmedSince": None}
         prior = {"observed": past, "disarmedSince": past - 600}
         for malformed in (
+            # A corrupt signing floor invalidates history, even when the previous observation is recent.
+            {**good, "stamp": -1, "disarmedSince": past - 3600},
+            {**good, "stamp": 2**53 + 1},
+            {**blank, "stamp": -1, "prior": prior},
+            {**blank, "stamp": 2**53 + 1, "prior": prior},
             {**good, "observed": float(past)},
             {**good, "observed": True, "disarmedSince": None},
             {**good, "observed": str(past)},

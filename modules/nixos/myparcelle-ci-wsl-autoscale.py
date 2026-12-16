@@ -323,13 +323,16 @@ def planned_disarm(directory):
 HEARTBEAT_FIELDS = {"stamp", "failed", "observed", "armed", "disarmedSince"}
 
 
+def heartbeat_seconds(value):
+    """Same bounds as the alert reader. The signing stamp may legitimately be ahead of the clock."""
+    return type(value) is int and 0 <= value <= 2**53
+
+
 def delivered(record):
     """`(observed, disarmedSince)` of the last heartbeat delivered, from a record that still proves it: exactly a
     delivered snapshot, or exactly the blank envelope of a later heartbeat not delivered with the `prior` kept for it.
     Any other shape (a missing, extra or misplaced field, a value of the wrong type) proves nothing: None."""
-    def seconds(value):
-        return type(value) is int and value >= 0
-    fields = set(record)
+    fields = record.keys()
     if fields == HEARTBEAT_FIELDS and record["observed"] is not None:
         # A delivered snapshot: no failure on it, a real boolean, and a start only when disarmed.
         if (record["failed"] is not None or type(record["armed"]) is not bool
@@ -346,7 +349,7 @@ def delivered(record):
     else:
         return None
     seen, since = source["observed"], source["disarmedSince"]
-    if not seconds(seen) or not (since is None or (seconds(since) and since <= seen)):
+    if not heartbeat_seconds(seen) or not (since is None or (heartbeat_seconds(since) and since <= seen)):
         return None
     return seen, since
 
@@ -397,11 +400,11 @@ def heartbeat(directory, beat, armed):
     try:
         try:
             record = json.loads(path.read_text())
-            if not isinstance(record, dict) or type(record.get("stamp")) is not int:
+            if not isinstance(record, dict) or not heartbeat_seconds(record.get("stamp")):
                 raise ValueError("heartbeat record")
         except FileNotFoundError:
             record = {"stamp": 0, "failed": None}
-        except ValueError:
+        except (ValueError, RecursionError):
             # Only the last timestamp was lost: the wall clock has moved past it since the last tick.
             print("heartbeat: record unreadable, restarted", file=sys.stderr, flush=True)
             record = {"stamp": 0, "failed": None}

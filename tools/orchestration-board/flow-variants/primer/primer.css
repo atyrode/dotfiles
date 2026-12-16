@@ -1,0 +1,702 @@
+/* ==========================================================================
+   Primer Direction — Self-Contained Design Tokens & Core Components
+   Spirit: GitHub Primer + Linear
+   Theme: color-scheme: light dark + light-dark(), overridable via [data-theme]
+   Floor: >= 13px everywhere; body 16px; 6px radii; crisp 1px borders; 1 accent.
+   ========================================================================== */
+
+:root {
+  color-scheme: light dark;
+  font-synthesis: none;
+
+  /* ---- Neutral Canvas & Surfaces (Light / GitHub Dark Dimmed) ---- */
+  --pr-bg-canvas: light-dark(#f6f8fa, #1c2128);
+  --pr-bg-default: light-dark(#ffffff, #22272e);
+  --pr-bg-subtle: light-dark(#f6f8fa, #2d333b);
+  --pr-bg-inset: light-dark(#eff2f5, #1c2128);
+  --pr-bg-hover: light-dark(#f3f4f6, #2d333b);
+  --pr-bg-active: light-dark(#eaeef2, #343b44);
+
+  /* ---- Calm Top Header Bar ---- */
+  --pr-header-bg: light-dark(#f6f8fa, #161b22);
+  --pr-header-border: light-dark(#d0d7de, #373e47);
+  --pr-header-fg: light-dark(#1f2328, #e6edf3);
+  --pr-header-muted: light-dark(#59636e, #96a3b1);
+
+  /* ---- Foreground / Text (WCAG AA >= 4.5:1 everywhere) ---- */
+  --pr-fg-default: light-dark(#1f2328, #e6edf3);
+  --pr-fg-secondary: light-dark(#424a53, #cdd9e5);
+  --pr-fg-muted: light-dark(#59636e, #96a3b1);
+  --pr-fg-on-emphasis: #ffffff;
+
+  /* ---- Borders (crisp 1px) ---- */
+  --pr-border-default: light-dark(#d0d7de, #3d444d);
+  --pr-border-muted: light-dark(#d8dee4, #323841);
+  --pr-border-strong: light-dark(#8c959f, #636e7b);
+
+  /* ---- Single Accent Colour (Primer Blue) ---- */
+  --pr-accent-fg: light-dark(#0969da, #6cb6ff);
+  --pr-accent-fg-subtle: light-dark(#0550ae, #6cb6ff);
+  --pr-accent-emphasis: light-dark(#0969da, #316dca);
+  --pr-accent-emphasis-hover: light-dark(#0757ba, #4184e4);
+  --pr-accent-subtle: light-dark(#ddf4ff, rgb(65 132 228 / 0.16));
+  --pr-accent-border: light-dark(rgb(9 105 218 / 0.4), rgb(83 155 245 / 0.45));
+  --pr-focus-ring: light-dark(#0969da, #539bf5);
+
+  /* ---- Button Surfaces ---- */
+  --pr-btn-bg: light-dark(#f6f8fa, #2d333b);
+  --pr-btn-hover-bg: light-dark(#f3f4f6, #373e47);
+  --pr-btn-active-bg: light-dark(#ebecf0, #3f4752);
+  --pr-btn-border: light-dark(#d0d7de, #444c56);
+  --pr-btn-hover-border: light-dark(#b1bac4, #636e7b);
+
+  /* ---- Semantic Status Palette (GitHub Checks & Issue Lists) ---- */
+  /* Done: green filled circle + white tick */
+  --pr-st-done-fg: light-dark(#1a7f37, #6bc46d);
+  --pr-st-done-solid: light-dark(#1a7f37, #2da44e);
+  --pr-st-done-bg: light-dark(#dafbe1, rgb(70 149 74 / 0.16));
+  --pr-st-done-border: light-dark(rgb(26 127 55 / 0.35), rgb(87 171 90 / 0.42));
+
+  /* Blocked / Failed: red filled circle + white cross */
+  --pr-st-blocked-fg: light-dark(#cf222e, #ff8e86);
+  --pr-st-blocked-solid: light-dark(#cf222e, #da3633);
+  --pr-st-blocked-bg: light-dark(#ffebe9, rgb(229 83 75 / 0.16));
+  --pr-st-blocked-border: light-dark(rgb(207 34 46 / 0.35), rgb(229 83 75 / 0.45));
+
+  /* Active / In-progress / Stale: amber dot/ring */
+  --pr-st-active-fg: light-dark(#9a6700, #e3b341);
+  --pr-st-active-solid: light-dark(#bf8700, #d29922);
+  --pr-st-active-bg: light-dark(#fff8c5, rgb(198 144 38 / 0.16));
+  --pr-st-active-border: light-dark(rgb(154 103 0 / 0.38), rgb(210 153 34 / 0.45));
+
+  /* Needs you: purple person icon */
+  --pr-st-needs-fg: light-dark(#8250df, #c297ff);
+  --pr-st-needs-solid: light-dark(#8250df, #986ee2);
+  --pr-st-needs-bg: light-dark(#fbefff, rgb(152 110 226 / 0.16));
+  --pr-st-needs-border: light-dark(rgb(130 80 223 / 0.4), rgb(152 110 226 / 0.48));
+
+  /* Waiting on session: blue-slate */
+  --pr-st-waiting-fg: light-dark(#0969da, #6cb6ff);
+  --pr-st-waiting-solid: light-dark(#0969da, #539bf5);
+  --pr-st-waiting-bg: light-dark(#ddf4ff, rgb(65 132 228 / 0.16));
+  --pr-st-waiting-border: light-dark(rgb(9 105 218 / 0.35), rgb(83 155 245 / 0.42));
+
+  /* Queued / Parked / Idle: neutral grey hollow circle */
+  --pr-st-queued-fg: light-dark(#59636e, #96a3b1);
+  --pr-st-queued-solid: light-dark(#656d76, #768390);
+  --pr-st-queued-bg: light-dark(#eff2f5, rgb(118 131 144 / 0.14));
+  --pr-st-queued-border: light-dark(#d0d7de, #444c56);
+
+  /* Unknown: neutral grey dashed circle with ? */
+  --pr-st-unknown-fg: light-dark(#59636e, #96a3b1);
+  --pr-st-unknown-solid: light-dark(#656d76, #768390);
+  --pr-st-unknown-bg: transparent;
+  --pr-st-unknown-border: light-dark(#8c959f, #636e7b);
+
+  /* Default channel bindings */
+  --st-fg: var(--pr-fg-muted);
+  --st-bg: var(--pr-bg-subtle);
+  --st-border: var(--pr-border-default);
+  --st-solid: var(--pr-fg-muted);
+
+  /* ---- Typography (System Stacks; 16px body; >= 13px absolute floor) ---- */
+  --pr-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, system-ui, sans-serif;
+  --pr-font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+
+  --pr-text-xs: 0.8125rem;   /* 13px — strict floor: counters, badges, kbd, avatars */
+  --pr-text-sm: 0.875rem;    /* 14px — secondary text, meta, buttons, timestamps */
+  --pr-text-base: 1rem;      /* 16px — body default, list titles, timeline titles */
+  --pr-text-md: 1.125rem;    /* 18px — section titles, drawer title */
+  --pr-text-lg: 1.25rem;     /* 20px — lead headline */
+
+  --pr-leading-tight: 1.25;
+  --pr-leading-snug: 1.38;
+  --pr-leading-base: 1.5;
+
+  /* ---- 4/8/16 Spacing Scale ---- */
+  --pr-space-1: 4px;
+  --pr-space-2: 8px;
+  --pr-space-3: 12px;
+  --pr-space-4: 16px;
+  --pr-space-5: 20px;
+  --pr-space-6: 24px;
+  --pr-space-8: 32px;
+
+  /* ---- Radii, Sizing & Elevation (borders first, subtle overlay shadow only) ---- */
+  --pr-radius: 6px;
+  --pr-radius-sm: 4px;
+  --pr-radius-pill: 999px;
+
+  --pr-ctrl-h: 32px;
+  --pr-hit-mobile: 36px;
+  --pr-container: 1012px;
+
+  --pr-shadow-overlay: light-dark(
+    0 8px 24px rgb(31 35 40 / 0.14),
+    0 8px 28px rgb(0 0 0 / 0.55)
+  );
+
+  --pr-dur-fast: 120ms;
+  --pr-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  --pr-z-header: 20;
+  --pr-z-popover: 30;
+  --pr-z-drawer: 40;
+  --pr-z-toast: 50;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --pr-dur-fast: 0ms;
+  }
+}
+
+/* ---- Status Channel Bindings ---- */
+[data-status="done"] {
+  --st-fg: var(--pr-st-done-fg);
+  --st-bg: var(--pr-st-done-bg);
+  --st-border: var(--pr-st-done-border);
+  --st-solid: var(--pr-st-done-solid);
+}
+
+[data-status="blocked"] {
+  --st-fg: var(--pr-st-blocked-fg);
+  --st-bg: var(--pr-st-blocked-bg);
+  --st-border: var(--pr-st-blocked-border);
+  --st-solid: var(--pr-st-blocked-solid);
+}
+
+[data-status="working"],
+[data-status="active"],
+[data-status="stale"] {
+  --st-fg: var(--pr-st-active-fg);
+  --st-bg: var(--pr-st-active-bg);
+  --st-border: var(--pr-st-active-border);
+  --st-solid: var(--pr-st-active-solid);
+}
+
+[data-status="waiting-you"],
+[data-status="needs-you"] {
+  --st-fg: var(--pr-st-needs-fg);
+  --st-bg: var(--pr-st-needs-bg);
+  --st-border: var(--pr-st-needs-border);
+  --st-solid: var(--pr-st-needs-solid);
+}
+
+[data-status="waiting-session"] {
+  --st-fg: var(--pr-st-waiting-fg);
+  --st-bg: var(--pr-st-waiting-bg);
+  --st-border: var(--pr-st-waiting-border);
+  --st-solid: var(--pr-st-waiting-solid);
+}
+
+[data-status="parked"],
+[data-status="queued"] {
+  --st-fg: var(--pr-st-queued-fg);
+  --st-bg: var(--pr-st-queued-bg);
+  --st-border: var(--pr-st-queued-border);
+  --st-solid: var(--pr-st-queued-solid);
+}
+
+[data-status="unknown"] {
+  --st-fg: var(--pr-st-unknown-fg);
+  --st-bg: var(--pr-st-unknown-bg);
+  --st-border: var(--pr-st-unknown-border);
+  --st-solid: var(--pr-st-unknown-solid);
+}
+
+/* ==========================================================================
+   Base Reset & Accessibility
+   ========================================================================== */
+[hidden] {
+  display: none !important;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  overflow-x: clip;
+  background-color: var(--pr-bg-canvas);
+  color: var(--pr-fg-default);
+}
+
+body {
+  margin: 0;
+  min-height: 100dvh;
+  font-family: var(--pr-font-sans);
+  font-size: var(--pr-text-base);
+  line-height: var(--pr-leading-base);
+  color: var(--pr-fg-default);
+  background-color: var(--pr-bg-canvas);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  overflow-x: clip;
+}
+
+:focus-visible {
+  outline: 2px solid var(--pr-focus-ring);
+  outline-offset: 2px;
+}
+
+a {
+  color: var(--pr-accent-fg);
+}
+
+code {
+  font-family: var(--pr-font-mono);
+  font-size: var(--pr-text-sm);
+  background: var(--pr-bg-inset);
+  border: 1px solid var(--pr-border-muted);
+  color: var(--pr-fg-default);
+  padding: 1px 6px;
+  border-radius: var(--pr-radius-sm);
+}
+
+.ob-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ==========================================================================
+   Icons (Primer 16x16 inline SVG sprite)
+   ========================================================================== */
+.ob-icon {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vertical-align: -0.18em;
+}
+
+.ob-icon--sm {
+  width: 16px;
+  height: 16px;
+}
+
+.ob-icon--lg {
+  width: 20px;
+  height: 20px;
+}
+
+/* Filled Primer status icons inherit colour via --st-solid / --st-fg */
+.pr-status-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex: none;
+  color: var(--st-solid);
+}
+
+.pr-status-icon .ob-icon {
+  width: 18px;
+  height: 18px;
+  vertical-align: 0;
+}
+
+/* ==========================================================================
+   Layout Utilities
+   ========================================================================== */
+.ob-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pr-space-3);
+  min-width: 0;
+}
+
+.ob-stack--xs { gap: var(--pr-space-1); }
+.ob-stack--sm { gap: var(--pr-space-2); }
+.ob-stack--md { gap: var(--pr-space-4); }
+
+.ob-cluster {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pr-space-2);
+  min-width: 0;
+}
+
+.ob-cluster--xs { gap: var(--pr-space-1); }
+
+.ob-h {
+  margin: 0;
+  color: var(--pr-fg-default);
+  font-weight: 600;
+  line-height: var(--pr-leading-tight);
+}
+
+.ob-h--eyebrow {
+  font-size: var(--pr-text-xs);
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--pr-fg-muted);
+}
+
+.ob-h--sm { font-size: var(--pr-text-base); }
+.ob-h--md { font-size: var(--pr-text-md); }
+.ob-h--lg { font-size: var(--pr-text-lg); }
+
+/* ==========================================================================
+   Primer Buttons (32px tall, 6px radius, 1px border; >=36px on mobile)
+   ========================================================================== */
+.ob-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: var(--pr-ctrl-h);
+  padding: 5px 12px;
+  border-radius: var(--pr-radius);
+  border: 1px solid var(--pr-btn-border);
+  background: var(--pr-btn-bg);
+  color: var(--pr-fg-default);
+  font-family: inherit;
+  font-size: var(--pr-text-sm);
+  font-weight: 500;
+  line-height: 20px;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color var(--pr-dur-fast) var(--pr-ease),
+    border-color var(--pr-dur-fast) var(--pr-ease),
+    color var(--pr-dur-fast) var(--pr-ease);
+}
+
+.ob-btn:hover:not(:disabled) {
+  background: var(--pr-btn-hover-bg);
+  border-color: var(--pr-btn-hover-border);
+}
+
+.ob-btn:active:not(:disabled) {
+  background: var(--pr-btn-active-bg);
+}
+
+.ob-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.ob-btn--sm {
+  min-height: var(--pr-ctrl-h);
+  padding: 4px 10px;
+  font-size: var(--pr-text-sm);
+}
+
+.ob-btn--primary {
+  background: var(--pr-accent-emphasis);
+  border-color: rgb(27 31 36 / 0.15);
+  color: var(--pr-fg-on-emphasis);
+}
+
+.ob-btn--primary:hover:not(:disabled) {
+  background: var(--pr-accent-emphasis-hover);
+  border-color: rgb(27 31 36 / 0.25);
+  color: var(--pr-fg-on-emphasis);
+}
+
+.ob-btn--secondary {
+  background: var(--pr-btn-bg);
+  border-color: var(--pr-btn-border);
+  color: var(--pr-fg-default);
+}
+
+.ob-btn--ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--pr-fg-secondary);
+}
+
+.ob-btn--ghost:hover:not(:disabled) {
+  background: var(--pr-bg-hover);
+  border-color: transparent;
+  color: var(--pr-fg-default);
+}
+
+/* ==========================================================================
+   Primer Counter Badge (pill with 1px border, tabular-nums, >= 13px)
+   ========================================================================== */
+.pr-counter {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 24px;
+  min-height: 22px;
+  padding: 1px 8px;
+  border-radius: var(--pr-radius-pill);
+  border: 1px solid var(--pr-border-default);
+  background: var(--pr-bg-subtle);
+  color: var(--pr-fg-secondary);
+  font-size: var(--pr-text-xs);
+  font-weight: 600;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex: none;
+}
+
+.pr-counter[data-status] {
+  background: var(--st-bg);
+  border-color: var(--st-border);
+  color: var(--st-fg);
+}
+
+/* ==========================================================================
+   Primer Status Label Pill (icon + text — colour is NEVER the only cue)
+   ========================================================================== */
+.ob-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 24px;
+  padding: 2px 8px;
+  border-radius: var(--pr-radius-pill);
+  border: 1px solid var(--st-border);
+  background: var(--st-bg);
+  color: var(--st-fg);
+  font-size: var(--pr-text-xs);
+  font-weight: 500;
+  line-height: 18px;
+  white-space: nowrap;
+  flex: none;
+}
+
+.ob-pill--sm {
+  min-height: 22px;
+  padding: 1px 8px;
+  font-size: var(--pr-text-xs);
+}
+
+.ob-pill[data-status="unknown"] {
+  border-style: dashed;
+}
+
+.ob-pill[data-status="stale"] {
+  border-style: dotted;
+}
+
+.ob-pill .ob-icon {
+  width: 14px;
+  height: 14px;
+  vertical-align: 0;
+  color: var(--st-solid);
+}
+
+/* ==========================================================================
+   Lane Avatar (deterministic hue, 1-2 initials >= 13px, paired with name)
+   ========================================================================== */
+.pr-owner {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+  font-size: var(--pr-text-sm);
+  color: var(--pr-fg-secondary);
+  white-space: nowrap;
+}
+
+.pr-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  color: #ffffff;
+  font-family: var(--pr-font-sans);
+  font-size: var(--pr-text-xs);
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  flex: none;
+  user-select: none;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.16);
+}
+
+.pr-avatar[data-hue="0"] { background: #0969da; }
+.pr-avatar[data-hue="1"] { background: #6e40c9; }
+.pr-avatar[data-hue="2"] { background: #1a7f37; }
+.pr-avatar[data-hue="3"] { background: #0e7490; }
+.pr-avatar[data-hue="4"] { background: #9a5b13; }
+.pr-avatar[data-hue="5"] { background: #be2638; }
+.pr-avatar[data-hue="6"] { background: #3b4cca; }
+.pr-avatar[data-hue="7"] { background: #4b5563; }
+
+.pr-owner__name {
+  font-family: var(--pr-font-mono);
+  font-size: var(--pr-text-xs);
+  font-weight: 600;
+  color: var(--pr-fg-default);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ==========================================================================
+   Lane Tag & Chips (monospace ids, PR links, metadata)
+   ========================================================================== */
+.ob-lane {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  padding: 1px 8px;
+  border-radius: var(--pr-radius);
+  border: 1px solid var(--pr-border-default);
+  background: var(--pr-bg-subtle);
+  color: var(--pr-fg-default);
+  font-family: var(--pr-font-mono);
+  font-size: var(--pr-text-xs);
+  font-weight: 600;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex: none;
+}
+
+.ob-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: var(--pr-radius);
+  border: 1px solid var(--pr-border-default);
+  background: var(--pr-bg-subtle);
+  color: var(--pr-fg-secondary);
+  font-size: var(--pr-text-xs);
+  font-weight: 500;
+  line-height: 18px;
+  text-decoration: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ob-chip[data-status] {
+  background: var(--st-bg);
+  border-color: var(--st-border);
+  color: var(--st-fg);
+}
+
+.ob-chip--mono {
+  font-family: var(--pr-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+a.ob-chip,
+button.ob-chip,
+.ob-chip--link {
+  cursor: pointer;
+  color: var(--pr-accent-fg-subtle);
+  background: var(--pr-accent-subtle);
+  border-color: var(--pr-accent-border);
+  font-family: var(--pr-font-mono);
+  font-variant-numeric: tabular-nums;
+  transition: background-color var(--pr-dur-fast) var(--pr-ease),
+    border-color var(--pr-dur-fast) var(--pr-ease);
+}
+
+a.ob-chip:hover,
+button.ob-chip:hover {
+  border-color: var(--pr-accent-fg);
+  text-decoration: underline;
+}
+
+/* ==========================================================================
+   Timestamps (tabular-nums, hover/focus tooltip with Paris absolute time)
+   ========================================================================== */
+.ob-time {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  font-size: var(--pr-text-sm);
+  color: var(--pr-fg-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ob-time--stale {
+  color: var(--pr-st-active-fg);
+  font-weight: 600;
+}
+
+/* ==========================================================================
+   Empty & Unreported States (Calm Primer boxes)
+   ========================================================================== */
+.ob-empty,
+.ob-unreported {
+  display: flex;
+  align-items: center;
+  gap: var(--pr-space-3);
+  padding: var(--pr-space-4);
+  border-radius: var(--pr-radius);
+  border: 1px solid var(--pr-border-default);
+  background: var(--pr-bg-default);
+  color: var(--pr-fg-secondary);
+}
+
+.ob-unreported {
+  border-style: dashed;
+}
+
+.ob-empty__icon {
+  color: var(--pr-st-done-fg);
+  flex: none;
+}
+
+.ob-unreported__icon {
+  color: var(--pr-fg-muted);
+  flex: none;
+}
+
+.ob-empty__body,
+.ob-unreported__body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ob-empty__title,
+.ob-unreported__title {
+  margin: 0;
+  font-size: var(--pr-text-base);
+  font-weight: 500;
+  color: var(--pr-fg-default);
+}
+
+.ob-empty__hint,
+.ob-unreported__hint {
+  margin: 0;
+  font-size: var(--pr-text-sm);
+  color: var(--pr-fg-muted);
+}

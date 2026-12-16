@@ -8,12 +8,14 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync,
 import { join } from "node:path";
 import { DEFAULT_OUT, ORCH, collect, sessionKey } from "./collect.ts";
 import { derive } from "./derive.ts";
+import { buildFlowView } from "./flow.ts";
 import type { HeldSession, Snapshot } from "./collect.ts";
 import type { Board } from "./derive.ts";
+import type { FlowView } from "./flow.ts";
 
 export type Presence = { mode: "available" | "away"; since: string | null };
 export type Delivery = { since: string; lanes: { id: string; status: "pending" | "sent" | "acknowledged" | "paused" | "unreachable" | "held" }[] };
-export type State = Snapshot & { board: Board; presence: Presence; delivery: Delivery | null };
+export type State = Snapshot & { board: Board; flow: FlowView; presence: Presence; delivery: Delivery | null };
 
 const outArg = process.argv.indexOf("--out");
 export const OUT_DIR = outArg > 0 ? process.argv[outArg + 1] : DEFAULT_OUT;
@@ -77,7 +79,9 @@ export function writeHeld(held: HeldSession[]): void {
 export function applyHeld(snapshot: Snapshot, now?: number): State {
   const updated = { ...snapshot, held: readHeld() };
   const presence = readPresence();
-  return { ...updated, presence, delivery: readDelivery(presence, updated.liveAsks), board: derive(updated, now) };
+  const board = derive(updated, now);
+  const flow = buildFlowView({ ...updated, board }, now ?? Date.parse(updated.generatedAt));
+  return { ...updated, presence, delivery: readDelivery(presence, updated.liveAsks), board, flow };
 }
 export function saveState(state: State): void {
   mkdirSync(OUT_DIR, { recursive: true });

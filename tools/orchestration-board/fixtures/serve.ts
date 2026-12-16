@@ -18,6 +18,7 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
+import { buildFlowView } from "../flow.ts";
 import { page } from "../refresh.ts";
 import type { State } from "../refresh.ts";
 import { rebase } from "./clock.ts";
@@ -43,11 +44,13 @@ let held = initial.held;
 
 /** The state as of now, with the presence and holds changed since the server started. */
 function view(): State {
-  const base = fixedClock ? structuredClone(source) : rebase(source, Date.now());
+  const now = fixedClock ? Date.parse(source.generatedAt) : Date.now();
+  const base = fixedClock ? structuredClone(source) : rebase(source, now);
   base.presence = presence;
   base.delivery = delivery;
   base.held = held;
   base.board.counts.held = held.length;
+  base.flow = buildFlowView(base, now);
   return base;
 }
 

@@ -556,6 +556,8 @@ test("accepts a full Snapshot as EventStateInput", () => {
       lanes: { reported: false },
       timeline: { reported: false },
     },
+    releasePath: null,
+    releasePathError: null,
     notes: { sources: "", parsing: "", states: "" },
   };
 

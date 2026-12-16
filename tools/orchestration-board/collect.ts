@@ -23,6 +23,9 @@ import { createHash } from "node:crypto";
 import { readFileSync, readdirSync, statSync, existsSync, openSync, readSync, closeSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { collectReleasePath } from "./release-path-collect.ts";
+import type { GhRunner } from "./release-path-collect.ts";
+import type { ReleasePath } from "./release-path.ts";
 
 export const REPO = process.env.ORCH_REPO ?? "tyrode-dev/myParcelle";
 const HOME = homedir();
@@ -92,7 +95,7 @@ export interface OtherSession { session: string; tab: string; paneId: number; wo
 export type BoardSection<T> =
   | { reported: false }
   | { reported: true; entries: T[]; skipped: number };
-export interface BoardGoalEntry { goal: string; waitingOn: string | null; owner: string | null; since: string | null }
+export interface BoardGoalEntry { goal: string; waitingOn: string | null; owner: string | null; since: string | null; steps?: string }
 export interface BoardNeedsYouEntry { question: string; unblocks: string | null; asked: string | null }
 export interface BoardReleaseStep { done: boolean; text: string; owner: string | null }
 export interface BoardLaneEntry { lane: string; for: string | null; waitingOn: string | null; since: string | null }
@@ -112,6 +115,8 @@ export interface Snapshot {
   lanes: Lane[]; items: Item[]; dependencies: Dependency[]; holds: Hold[];
   operatorDecisions: Decision[]; liveAsks: LiveAsk[]; otherSessions: OtherSession[]; pendingDeploys: PendingDeploy[]; releaseRun: ReleaseRun | null; held: HeldSession[]; promises: Promise_[]; stale: Stale[]; release: Release;
   boardReport: BoardReport;
+  releasePath: ReleasePath | null;
+  releasePathError: string | null;
   notes: { sources: string; parsing: string; states: string };
 }
 
@@ -214,6 +219,73 @@ async function gh<T>(args: string[]): Promise<T> {
   const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
   if ((await p.exited) !== 0) throw new Error(`gh ${args.slice(0, 3).join(" ")} failed: ${err.trim()}`);
   return JSON.parse(out) as T; // output of our own `--json` field list
+}
+
+function releasePathTimeoutMessage(timeoutMs: number): string {
+  return `timed out after ${Number((timeoutMs / 1000).toFixed(3))}s`;
+}
+
+function formatReleasePathError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  const firstLine = raw.split(/\r?\n/, 1)[0] ?? "";
+  const collapsed = firstLine.replace(/\s+/g, " ").trim();
+  return cap(collapsed || "unknown error", 200);
+}
+
+/** Local gh runner bound to one deadline so hung children are killed when the budget expires. */
+function makeDeadlineGhRunner(deadlineMs: number, timeoutMessage: string): GhRunner {
+  return async (args: string[]) => {
+    const remainingMs = deadlineMs - Date.now();
+    if (remainingMs <= 0) throw new Error(timeoutMessage);
+    const p = Bun.spawn(["gh", ...args], {
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: Math.max(1, remainingMs),
+    });
+    const [out, err, code] = await Promise.all([
+      new Response(p.stdout).text(),
+      new Response(p.stderr).text(),
+      p.exited,
+    ]);
+    if (p.killed || p.signalCode === "SIGTERM" || p.signalCode === "SIGKILL") {
+      throw new Error(timeoutMessage);
+    }
+    if (code !== 0) {
+      throw new Error(`gh ${args.slice(0, 3).join(" ")} failed: ${err.trim()}`);
+    }
+    return JSON.parse(out);
+  };
+}
+
+/** Collect the GitHub-verified release path with a hard timeout; never throws. */
+export async function releasePathFor(
+  boardRelease: BoardSection<BoardReleaseStep>,
+  lastShipped: Release["lastShipped"],
+  run?: GhRunner,
+  timeoutMs = 30_000,
+): Promise<{ releasePath: ReleasePath | null; releasePathError: string | null }> {
+  if (!boardRelease.reported) {
+    return { releasePath: null, releasePathError: "### Release is not reported" };
+  }
+  const timeoutMessage = releasePathTimeoutMessage(timeoutMs);
+  const runner = run ?? makeDeadlineGhRunner(Date.now() + timeoutMs, timeoutMessage);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(timeoutMessage)), timeoutMs);
+  });
+  try {
+    const work = collectReleasePath(
+      { repo: REPO, lastShipped, boardRelease: boardRelease.entries },
+      runner,
+    );
+    work.catch(() => {});
+    const releasePath = await Promise.race([work, timeoutPromise]);
+    return { releasePath, releasePathError: null };
+  } catch (err) {
+    return { releasePath: null, releasePathError: formatReleasePathError(err) };
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 interface WaitingRun { id: number; path: string; display_title: string; head_sha: string; created_at: string; updated_at: string; html_url: string; status: string; conclusion: string | null }
@@ -946,6 +1018,12 @@ function freezeExempt(ms: Manifest[], freezeActive: boolean): number[] {
   return [...s];
 }
 
+function releaseLastShipped(last: GhRelease | null): Release["lastShipped"] {
+  return last
+    ? { name: last.name || last.tagName, at: last.publishedAt, url: `https://github.com/${REPO}/releases/tag/${last.tagName}` }
+    : null;
+}
+
 function parseRelease(ms: Manifest[], holds: Hold[], exempt: number[], freeze: boolean, last: GhRelease | null): Release {
   const rel = ms.find((m) => m.lane === "release");
   const failedPins: Release["failedPins"] = [];
@@ -957,7 +1035,7 @@ function parseRelease(ms: Manifest[], holds: Hold[], exempt: number[], freeze: b
   return {
     declared: { state: rel ? headLine(rel, "release") : null, pin: rel ? headLine(rel, "pin") : null, eta: rel ? headLine(rel, "eta") : null, blocker: rel ? headLine(rel, "blocker") : null },
     failedPins, freeze, freezeUntil: freeze ? holds.find((h) => h.affects === "all landings")?.until ?? null : null, exempt,
-    lastShipped: last ? { name: last.name || last.tagName, at: last.publishedAt, url: `https://github.com/${REPO}/releases/tag/${last.tagName}` } : null,
+    lastShipped: releaseLastShipped(last),
   };
 }
 
@@ -1034,15 +1112,17 @@ export function parseBoardReport(text: string | null | undefined, now: Date = ne
       const b = /^\s*[-*]\s+(.*)$/.exec(line);
       if (!b) { goals.skipped++; continue; }
       const { main, fields } = parsePipedFields(b[1]);
-      if (!main || /^(?:waiting\s+on|since)\s*:/i.test(main)) { goals.skipped++; continue; }
+      if (!main || /^(?:waiting\s+on|since|steps)\s*:/i.test(main)) { goals.skipped++; continue; }
       const waitRaw = fields.get("waiting on") ?? null;
       const wait = waitRaw ? splitTrailingOwner(waitRaw) : { text: null, owner: null };
       const sinceRaw = fields.get("since") ?? null;
+      const stepsRaw = fields.get("steps");
       goals.entries.push({
         goal: main,
         waitingOn: wait.text || null,
         owner: wait.owner,
         since: sinceRaw ? parseBoardUtcTime(sinceRaw, now) : null,
+        ...(stepsRaw ? { steps: stepsRaw } : {}),
       });
     }
   }
@@ -1136,6 +1216,8 @@ export async function collect(): Promise<Snapshot> {
     fetchMergedPrsForDay(dayStartMs, dayEndMs),
     gh<GhRelease[]>(["release", "list", "-R", REPO, "--limit", "1", "--json", "name,tagName,publishedAt"]),
   ]);
+  const lastShipped = releaseLastShipped(releases[0] ?? null);
+  const releasePathPromise = releasePathFor(boardReport.release, lastShipped);
   const liveAsks = inspect ? await pendingAsksFromInspect(lanes, inspect) : [];
   const otherSessions = inspect ? collectOtherSessions(lanes, inspect) : [];
 
@@ -1342,6 +1424,9 @@ export async function collect(): Promise<Snapshot> {
 
   items.sort((a, b) => a.lane.localeCompare(b.lane) || (a.kind === b.kind ? b.number - a.number : a.kind === "pr" ? -1 : 1));
 
+  const release = parseRelease(manifests, holds, exempt, freezeActive, releases[0] ?? null);
+  const { releasePath, releasePathError } = await releasePathPromise;
+
   return {
     generatedAt: now.toISOString(),
     repo: REPO,
@@ -1349,8 +1434,10 @@ export async function collect(): Promise<Snapshot> {
     lanes, items, dependencies: deps, holds,
     operatorDecisions: decisions, liveAsks, otherSessions, pendingDeploys, releaseRun, held: [],
     promises, stale,
-    release: parseRelease(manifests, holds, exempt, freezeActive, releases[0] ?? null),
+    release,
     boardReport,
+    releasePath,
+    releasePathError,
     notes: {
       sources: "GitHub live (gh), CHARTERS.md, manifests/*.md, tern inspect --json",
       parsing: "Dependencies, holds, blockers, operator decisions and promises are parsed from manifest free text (source: parsed) or concluded by the collector (source: inferred). GitHub review decisions are mostly empty because lanes approve with PR comments, so approved/changes come from the manifests.",

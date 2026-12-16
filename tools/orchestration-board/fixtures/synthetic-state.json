@@ -9131,7 +9131,8 @@
           "goal": "Split the parcel search box before the freeze, bump the cache key (n°476)",
           "waitingOn": "the visual baseline update, then rework the 3D camera controls for French addresses",
           "owner": null,
-          "since": "2026-02-10T19:40:00.000Z"
+          "since": "2026-02-10T19:40:00.000Z",
+          "steps": "Split the search box [done] > Bump the cache key [active] (FIXES) > Freeze check"
         },
         {
           "goal": "Simplify the saved searches list when the network drops, tighten the type-check cache before the freeze, remove the filter chips with keyboard navigation",
@@ -9140,7 +9141,7 @@
           "since": "2026-02-09T21:00:00.000Z"
         },
         {
-          "goal": "Remove the date picker on Safari (pr-6101)",
+          "goal": "Motion tokens",
           "waitingOn": "FIXES to land the follow-up",
           "owner": "CICD",
           "since": "2026-02-10T19:55:00.000Z"
@@ -9152,10 +9153,11 @@
           "since": "2026-02-10T20:30:00.000Z"
         },
         {
-          "goal": "Rework the empty state for empty results",
+          "goal": "Crash alerts",
           "waitingOn": "FIXES to land the follow-up (#1183)",
           "owner": null,
-          "since": "2026-02-10T20:45:00.000Z"
+          "since": "2026-02-10T20:45:00.000Z",
+          "steps": "Audit the alerts [done] > Wire the new thresholds [active] (RELY) > Review the copy [needs-you] (OPERATOR) > Ship"
         }
       ],
       "skipped": 0
@@ -20473,5 +20475,4401 @@
       }
     },
     "housekeeping": 15
+  },
+  "releasePath": {
+    "status": "blocked",
+    "label": "Blocked",
+    "tone": "red",
+    "pin": null,
+    "lastShipped": {
+      "name": "2026-02-09",
+      "at": "2026-02-09T23:42:56Z",
+      "url": "https://github.com/tyrode-dev/myParcelle/releases/tag/release-2026-02-09",
+      "sha": "abfca83784339006a77b765eb55eb45065b47af8"
+    },
+    "steps": [
+      {
+        "id": "pr-6047",
+        "kind": "pr",
+        "title": "#6047 merged and in full-green",
+        "status": "done",
+        "owner": "FIXES",
+        "detail": "merged, in full-green",
+        "evidence": [
+          {
+            "label": "#6047",
+            "url": "https://github.com/tyrode-dev/myParcelle/pull/6047"
+          }
+        ]
+      },
+      {
+        "id": "pr-6154",
+        "kind": "pr",
+        "title": "#6154 merged and in full-green",
+        "status": "active",
+        "owner": "CICD",
+        "detail": "merged; full-green has not reached it yet (the Board says done)",
+        "evidence": [
+          {
+            "label": "#6154",
+            "url": "https://github.com/tyrode-dev/myParcelle/pull/6154"
+          },
+          {
+            "label": "3c9644a",
+            "url": "https://github.com/tyrode-dev/myParcelle/commit/3c9644a8f10c5208c920d622b4b4644413eeb2e7"
+          }
+        ]
+      },
+      {
+        "id": "pr-6168",
+        "kind": "pr",
+        "title": "#6168 merged and in full-green",
+        "status": "active",
+        "owner": null,
+        "detail": "open, waiting to merge",
+        "evidence": [
+          {
+            "label": "#6168",
+            "url": "https://github.com/tyrode-dev/myParcelle/pull/6168"
+          }
+        ]
+      },
+      {
+        "id": "qualify",
+        "kind": "qualify",
+        "title": "Main qualification",
+        "status": "done",
+        "owner": null,
+        "detail": "passed for b4ccfdf",
+        "evidence": [
+          {
+            "label": "run #49904645493",
+            "url": "https://github.com/tyrode-dev/myParcelle/actions/runs/49904645493"
+          },
+          {
+            "label": "b4ccfdf",
+            "url": "https://github.com/tyrode-dev/myParcelle/commit/b4ccfdfa79d3c2b2fa86a6467bf807f35c89c9f6"
+          }
+        ]
+      },
+      {
+        "id": "full-green",
+        "kind": "full-green",
+        "title": "Full-green reaches main",
+        "status": "active",
+        "owner": null,
+        "detail": "behind main, waiting for CI",
+        "evidence": [
+          {
+            "label": "ci/main-full-green",
+            "url": "https://github.com/tyrode-dev/myParcelle/tree/ci/main-full-green"
+          }
+        ]
+      },
+      {
+        "id": "note",
+        "kind": "note",
+        "title": "Release note merged",
+        "status": "blocked",
+        "owner": "RELEASE",
+        "detail": "draft, not ready to merge",
+        "evidence": [
+          {
+            "label": "#6167",
+            "url": "https://github.com/tyrode-dev/myParcelle/pull/6167"
+          }
+        ]
+      },
+      {
+        "id": "approval",
+        "kind": "approval",
+        "title": "Production approval",
+        "status": "blocked",
+        "owner": null,
+        "detail": "waits for the steps above",
+        "evidence": []
+      },
+      {
+        "id": "deploy",
+        "kind": "deploy",
+        "title": "Production deploy",
+        "status": "blocked",
+        "owner": "RELEASE",
+        "detail": "waits for approval",
+        "evidence": []
+      }
+    ],
+    "blockedBy": [
+      "pr-6154",
+      "pr-6168",
+      "full-green",
+      "note"
+    ],
+    "unparsed": [
+      "Geocoder fallback signed off"
+    ]
+  },
+  "releasePathError": null,
+  "flow": {
+    "generatedAt": "2026-02-10T20:47:26.541Z",
+    "headline": "2 things need you; release blocked on PR 6154 merged and in full-green (CICD), PR 6168 merged and in full-green and 2 more. 6 sessions working.",
+    "needsYou": [
+      {
+        "id": "board:0",
+        "question": "Do you approve the new wording for the empty state?",
+        "unblocks": "Align the filter chips after a refresh",
+        "askedAt": "2026-02-10T20:45:00.000Z",
+        "lane": null,
+        "paneId": null
+      },
+      {
+        "id": "board:1",
+        "question": "Do you approve the new wording for the staging deploy?",
+        "unblocks": "Rename the geocoder fallback with keyboard navigation",
+        "askedAt": "2026-02-10T20:45:00.000Z",
+        "lane": null,
+        "paneId": null
+      }
+    ],
+    "release": {
+      "status": "blocked",
+      "lastShipped": {
+        "pin": "abfca83784339006a77b765eb55eb45065b47af8",
+        "at": "2026-02-09T23:42:56Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/releases/tag/release-2026-02-09"
+      },
+      "eta": "after the release checks and the staging deploy is green",
+      "steps": [
+        {
+          "id": "pr-6047",
+          "label": "#6047 merged and in full-green",
+          "status": "done",
+          "owner": "FIXES",
+          "since": null,
+          "detail": "merged, in full-green",
+          "links": [
+            {
+              "label": "#6047",
+              "url": "https://github.com/tyrode-dev/myParcelle/pull/6047"
+            }
+          ]
+        },
+        {
+          "id": "pr-6154",
+          "label": "#6154 merged and in full-green",
+          "status": "active",
+          "owner": "CICD",
+          "since": null,
+          "detail": "merged; full-green has not reached it yet (the Board says done)",
+          "links": [
+            {
+              "label": "#6154",
+              "url": "https://github.com/tyrode-dev/myParcelle/pull/6154"
+            },
+            {
+              "label": "3c9644a",
+              "url": "https://github.com/tyrode-dev/myParcelle/commit/3c9644a8f10c5208c920d622b4b4644413eeb2e7"
+            }
+          ]
+        },
+        {
+          "id": "pr-6168",
+          "label": "#6168 merged and in full-green",
+          "status": "active",
+          "owner": null,
+          "since": null,
+          "detail": "open, waiting to merge",
+          "links": [
+            {
+              "label": "#6168",
+              "url": "https://github.com/tyrode-dev/myParcelle/pull/6168"
+            }
+          ]
+        },
+        {
+          "id": "qualify",
+          "label": "Main qualification",
+          "status": "done",
+          "owner": null,
+          "since": null,
+          "detail": "passed for b4ccfdf",
+          "links": [
+            {
+              "label": "run #49904645493",
+              "url": "https://github.com/tyrode-dev/myParcelle/actions/runs/49904645493"
+            },
+            {
+              "label": "b4ccfdf",
+              "url": "https://github.com/tyrode-dev/myParcelle/commit/b4ccfdfa79d3c2b2fa86a6467bf807f35c89c9f6"
+            }
+          ]
+        },
+        {
+          "id": "full-green",
+          "label": "Full-green reaches main",
+          "status": "active",
+          "owner": null,
+          "since": null,
+          "detail": "behind main, waiting for CI",
+          "links": [
+            {
+              "label": "ci/main-full-green",
+              "url": "https://github.com/tyrode-dev/myParcelle/tree/ci/main-full-green"
+            }
+          ]
+        },
+        {
+          "id": "note",
+          "label": "Release note merged",
+          "status": "blocked",
+          "owner": "RELEASE",
+          "since": null,
+          "detail": "draft, not ready to merge",
+          "links": [
+            {
+              "label": "#6167",
+              "url": "https://github.com/tyrode-dev/myParcelle/pull/6167"
+            }
+          ]
+        },
+        {
+          "id": "approval",
+          "label": "Production approval",
+          "status": "blocked",
+          "owner": null,
+          "since": null,
+          "detail": "waits for the steps above",
+          "links": []
+        },
+        {
+          "id": "deploy",
+          "label": "Production deploy",
+          "status": "blocked",
+          "owner": "RELEASE",
+          "since": null,
+          "detail": "waits for approval",
+          "links": []
+        }
+      ]
+    },
+    "goals": [
+      {
+        "id": "goal-1",
+        "title": "Split the parcel search box before the freeze, bump the cache key (n°476)",
+        "status": "active",
+        "since": "2026-02-10T19:40:00.000Z",
+        "stages": [
+          {
+            "label": "Split the search box",
+            "status": "done",
+            "owner": null,
+            "since": null
+          },
+          {
+            "label": "Bump the cache key",
+            "status": "active",
+            "owner": "FIXES",
+            "since": null
+          },
+          {
+            "label": "Freeze check",
+            "status": "queued",
+            "owner": null,
+            "since": null
+          }
+        ],
+        "lanes": []
+      },
+      {
+        "id": "goal-2",
+        "title": "Simplify the saved searches list when the network drops, tighten the type-check cache before the freeze, remove the filter chips with keyboard navigation",
+        "status": "blocked",
+        "since": "2026-02-09T21:00:00.000Z",
+        "stages": [
+          {
+            "label": "Started",
+            "status": "done",
+            "owner": null,
+            "since": "2026-02-09T21:00:00.000Z"
+          },
+          {
+            "label": "a green CI run",
+            "status": "blocked",
+            "owner": null,
+            "since": "2026-02-09T21:00:00.000Z"
+          },
+          {
+            "label": "Simplify the saved searches list when the network drops, tighten the type-check cache before the freeze, remove the filter chips with keyboard navigation",
+            "status": "queued",
+            "owner": null,
+            "since": null
+          }
+        ],
+        "lanes": []
+      },
+      {
+        "id": "goal-3",
+        "title": "Motion tokens",
+        "status": "blocked",
+        "since": "2026-02-10T19:55:00.000Z",
+        "stages": [
+          {
+            "label": "Started",
+            "status": "done",
+            "owner": null,
+            "since": "2026-02-10T19:55:00.000Z"
+          },
+          {
+            "label": "FIXES to land the follow-up",
+            "status": "blocked",
+            "owner": "CICD",
+            "since": "2026-02-10T19:55:00.000Z"
+          },
+          {
+            "label": "Motion tokens",
+            "status": "queued",
+            "owner": null,
+            "since": null
+          }
+        ],
+        "lanes": [
+          "cicd",
+          "suivi"
+        ]
+      },
+      {
+        "id": "goal-4",
+        "title": "Split the cache key",
+        "status": "blocked",
+        "since": "2026-02-10T20:30:00.000Z",
+        "stages": [
+          {
+            "label": "Started",
+            "status": "done",
+            "owner": null,
+            "since": "2026-02-10T20:30:00.000Z"
+          },
+          {
+            "label": "your call on the copy",
+            "status": "blocked",
+            "owner": null,
+            "since": "2026-02-10T20:30:00.000Z"
+          },
+          {
+            "label": "remove the date picker",
+            "status": "queued",
+            "owner": null,
+            "since": null
+          },
+          {
+            "label": "Split the cache key",
+            "status": "queued",
+            "owner": null,
+            "since": null
+          }
+        ],
+        "lanes": []
+      },
+      {
+        "id": "goal-5",
+        "title": "Crash alerts",
+        "status": "needs-you",
+        "since": "2026-02-10T20:45:00.000Z",
+        "stages": [
+          {
+            "label": "Audit the alerts",
+            "status": "done",
+            "owner": null,
+            "since": null
+          },
+          {
+            "label": "Wire the new thresholds",
+            "status": "active",
+            "owner": "RELY",
+            "since": null
+          },
+          {
+            "label": "Review the copy",
+            "status": "needs-you",
+            "owner": "OPERATOR",
+            "since": null
+          },
+          {
+            "label": "Ship",
+            "status": "queued",
+            "owner": null,
+            "since": null
+          }
+        ],
+        "lanes": [
+          "rely"
+        ]
+      }
+    ],
+    "lanes": [
+      {
+        "id": "hist",
+        "name": "HIST",
+        "label": null,
+        "health": "working",
+        "flags": [
+          "working"
+        ],
+        "reason": "Session is live and working (quiet for 0 s).",
+        "now": "Reviewing the notification badge until checks are green",
+        "goalId": null,
+        "waitingOn": "FIXES to land the follow-up, then rework the staging deploy after a refresh",
+        "since": "2026-02-10T20:40:00.000Z",
+        "paneId": 6876242640918,
+        "sessionKey": "session-001",
+        "held": false,
+        "working": true,
+        "quietMs": 19,
+        "counts": {
+          "openPrs": 0,
+          "openIssues": 0,
+          "mergedToday": 1
+        }
+      },
+      {
+        "id": "release",
+        "name": "RELEASE",
+        "label": "lane:release",
+        "health": "working",
+        "flags": [
+          "working"
+        ],
+        "reason": "Session is live and working (quiet for 32 s).",
+        "now": "Rebasing the dark theme tokens on the staging build",
+        "goalId": null,
+        "waitingOn": "FIXES to land the follow-up (#6160)",
+        "since": "2026-02-10T20:20:00.000Z",
+        "paneId": 5888400162839,
+        "sessionKey": "session-002",
+        "held": false,
+        "working": true,
+        "quietMs": 32436,
+        "counts": {
+          "openPrs": 1,
+          "openIssues": 11,
+          "mergedToday": 8
+        }
+      },
+      {
+        "id": "cicd",
+        "name": "CICD",
+        "label": "lane:cicd",
+        "health": "contradictory",
+        "flags": [
+          "contradictory",
+          "working"
+        ],
+        "reason": "10 contradictions, including manifest lists #5939 as open; GitHub says merged.",
+        "now": "Drafting the filter chips on the staging build",
+        "goalId": "goal-3",
+        "waitingOn": "you",
+        "since": "2026-02-10T20:04:00.000Z",
+        "paneId": 7090991005711,
+        "sessionKey": "session-003",
+        "held": false,
+        "working": true,
+        "quietMs": 1551,
+        "counts": {
+          "openPrs": 2,
+          "openIssues": 48,
+          "mergedToday": 16
+        }
+      },
+      {
+        "id": "design",
+        "name": "DESIGN",
+        "label": "lane:design",
+        "health": "contradictory",
+        "flags": [
+          "contradictory",
+          "working"
+        ],
+        "reason": "Manifest lists #5999 as open; GitHub says closed.",
+        "now": "Polishing the plot outline on the staging build",
+        "goalId": null,
+        "waitingOn": "you",
+        "since": "2026-02-10T20:15:00.000Z",
+        "paneId": 6876242640914,
+        "sessionKey": "session-004",
+        "held": false,
+        "working": true,
+        "quietMs": 275,
+        "counts": {
+          "openPrs": 4,
+          "openIssues": 25,
+          "mergedToday": 57
+        }
+      },
+      {
+        "id": "suivi",
+        "name": "TRIAGE",
+        "label": "lane:suivi",
+        "health": "waiting",
+        "flags": [
+          "waiting"
+        ],
+        "reason": "Waiting on FIXES to land the follow-up via board report: since 2026-02-10T20:10:00.000Z.",
+        "now": "Waiting on the runner pool to free up (n°461)",
+        "goalId": "goal-3",
+        "waitingOn": "FIXES to land the follow-up",
+        "since": "2026-02-10T20:10:00.000Z",
+        "paneId": 6876242640924,
+        "sessionKey": "session-005",
+        "held": false,
+        "working": false,
+        "quietMs": 134545,
+        "counts": {
+          "openPrs": 0,
+          "openIssues": 3,
+          "mergedToday": 3
+        }
+      },
+      {
+        "id": "ticket",
+        "name": "FIXES",
+        "label": "lane:ticket",
+        "health": "working",
+        "flags": [
+          "working"
+        ],
+        "reason": "Session is live and working (quiet for 0 s).",
+        "now": "Rerunning the release workflow before the next freeze",
+        "goalId": null,
+        "waitingOn": "a green CI run",
+        "since": "2026-02-10T20:05:00.000Z",
+        "paneId": 7494717931522,
+        "sessionKey": "session-006",
+        "held": false,
+        "working": true,
+        "quietMs": 133,
+        "counts": {
+          "openPrs": 4,
+          "openIssues": 36,
+          "mergedToday": 29
+        }
+      },
+      {
+        "id": "tabs",
+        "name": "TABS",
+        "label": "lane:tabs",
+        "health": "working",
+        "flags": [
+          "working"
+        ],
+        "reason": "Session is live and working (quiet for 41 s).",
+        "now": "#6101 Updating the admin user list after the review comments (n°168)",
+        "goalId": null,
+        "waitingOn": "you",
+        "since": "2026-02-10T17:16:00.000Z",
+        "paneId": 7477538062338,
+        "sessionKey": "session-007",
+        "held": false,
+        "working": true,
+        "quietMs": 40899,
+        "counts": {
+          "openPrs": 2,
+          "openIssues": 3,
+          "mergedToday": 7
+        }
+      },
+      {
+        "id": "roof",
+        "name": "ROOF",
+        "label": "lane:roof",
+        "health": "waiting",
+        "flags": [
+          "waiting"
+        ],
+        "reason": "Waiting on your call on the copy (n°473, #6161) via board report: since 2026-02-10T20:25:00.000Z.",
+        "now": "Bisecting the help centre links after the review comments",
+        "goalId": null,
+        "waitingOn": "your call on the copy (n°473, #6161)",
+        "since": "2026-02-10T20:25:00.000Z",
+        "paneId": 7468948127746,
+        "sessionKey": "session-008",
+        "held": false,
+        "working": false,
+        "quietMs": 79068,
+        "counts": {
+          "openPrs": 0,
+          "openIssues": 8,
+          "mergedToday": 2
+        }
+      },
+      {
+        "id": "rely",
+        "name": "RELY",
+        "label": "lane:rely",
+        "health": "waiting",
+        "flags": [
+          "waiting"
+        ],
+        "reason": "Waiting on operator via item: #5861 (4 wait targets total).",
+        "now": "Drafting the dark theme tokens until checks are green",
+        "goalId": "goal-5",
+        "waitingOn": "you",
+        "since": "2026-02-10T19:33:00.000Z",
+        "paneId": 7490422964226,
+        "sessionKey": "session-009",
+        "held": false,
+        "working": false,
+        "quietMs": 309049,
+        "counts": {
+          "openPrs": 1,
+          "openIssues": 14,
+          "mergedToday": 16
+        }
+      }
+    ],
+    "events": [
+      {
+        "type": "event",
+        "event": {
+          "id": "timeline:2026-02-10T20:45:00.000Z:9",
+          "kind": "release",
+          "at": "2026-02-10T20:45:00.000Z",
+          "lane": null,
+          "title": "Release candidate qualified on staging",
+          "link": null,
+          "source": "board-timeline",
+          "sources": [
+            "board-timeline"
+          ],
+          "number": null
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6158",
+          "kind": "merge",
+          "at": "2026-02-10T20:40:01Z",
+          "lane": "design",
+          "title": "ci(auth): document the address autocomplete with keyboard navigation",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6158",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6158
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "timeline:2026-02-10T20:40:00.000Z:8",
+          "kind": "release",
+          "at": "2026-02-10T20:40:00.000Z",
+          "lane": null,
+          "title": "Release candidate qualified on staging; cover the share dialog when the network drops (n°260, n°285, n°357)",
+          "link": null,
+          "source": "board-timeline",
+          "sources": [
+            "board-timeline"
+          ],
+          "number": 260
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6163",
+          "kind": "merge",
+          "at": "2026-02-10T20:38:26Z",
+          "lane": "ticket",
+          "title": "fix(perf): handle the dependency audit after a refresh",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6163",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6163
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6160",
+          "kind": "merge",
+          "at": "2026-02-10T20:27:14Z",
+          "lane": "release",
+          "title": "ci(upload): polish the dark theme tokens with the new tokens",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6160",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6160
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "timeline:2026-02-10T20:25:00.000Z:7",
+          "kind": "other",
+          "at": "2026-02-10T20:25:00.000Z",
+          "lane": null,
+          "title": "Runner pool resized to four workers",
+          "link": null,
+          "source": "board-timeline",
+          "sources": [
+            "board-timeline"
+          ],
+          "number": null
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6162",
+          "kind": "merge",
+          "at": "2026-02-10T20:17:44Z",
+          "lane": "suivi",
+          "title": "docs(upload): speed up the artifact upload for empty results",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6162",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6162
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6157",
+          "kind": "merge",
+          "at": "2026-02-10T20:10:05Z",
+          "lane": "hist",
+          "title": "fix(tabs): restore the 3D camera controls after a failed upload",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6157",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6157
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "timeline:2026-02-10T20:10:00.000Z:6",
+          "kind": "window",
+          "at": "2026-02-10T20:10:00.000Z",
+          "lane": null,
+          "title": "Freeze lifted after the benchmark run; align the dormer renderer in dark mode",
+          "link": null,
+          "source": "board-timeline",
+          "sources": [
+            "board-timeline"
+          ],
+          "number": null
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6140",
+          "kind": "merge",
+          "at": "2026-02-10T20:05:39Z",
+          "lane": "ticket",
+          "title": "test(e2e): remove the address autocomplete after a failed upload",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6140",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6140
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6156",
+          "kind": "merge",
+          "at": "2026-02-10T20:03:54Z",
+          "lane": "cicd",
+          "title": "fix(tabs): restore the parcel search box with the new tokens",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6156",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6156
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "timeline:2026-02-10T19:51:00.000Z:5",
+          "kind": "release",
+          "at": "2026-02-10T19:51:00.000Z",
+          "lane": null,
+          "title": "Release notes drafted for the next train",
+          "link": null,
+          "source": "board-timeline",
+          "sources": [
+            "board-timeline"
+          ],
+          "number": null
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6153",
+          "kind": "merge",
+          "at": "2026-02-10T19:44:04Z",
+          "lane": "release",
+          "title": "ci(auth): stabilise the e2e retry policy with keyboard navigation",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6153",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6153
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6154",
+          "kind": "merge",
+          "at": "2026-02-10T19:43:07Z",
+          "lane": "tabs",
+          "title": "test(tabs): remove the project summary card when the network drops",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6154",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6154
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:5925",
+          "kind": "merge",
+          "at": "2026-02-10T19:40:28Z",
+          "lane": "roof",
+          "title": "feat(auth): enable the lint step on slow connections, simplify the print stylesheet",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/5925",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 5925
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "timeline:2026-02-10T19:40:00.000Z:4",
+          "kind": "other",
+          "at": "2026-02-10T19:40:00.000Z",
+          "lane": null,
+          "title": "#5925 Search benchmark published",
+          "link": null,
+          "source": "board-timeline",
+          "sources": [
+            "board-timeline"
+          ],
+          "number": 5925
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "timeline:2026-02-10T19:33:00.000Z:3",
+          "kind": "release",
+          "at": "2026-02-10T19:33:00.000Z",
+          "lane": null,
+          "title": "Deploy preview rebuilt from the latest main (#172)",
+          "link": null,
+          "source": "board-timeline",
+          "sources": [
+            "board-timeline"
+          ],
+          "number": 172
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6150",
+          "kind": "merge",
+          "at": "2026-02-10T19:32:56Z",
+          "lane": "ticket",
+          "title": "test(deps): document the export queue for French addresses",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6150",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6150
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6149",
+          "kind": "merge",
+          "at": "2026-02-10T19:18:05Z",
+          "lane": "ticket",
+          "title": "fix(deps): guard the address autocomplete before the freeze",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6149",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6149
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6148",
+          "kind": "merge",
+          "at": "2026-02-10T19:13:05Z",
+          "lane": "cicd",
+          "title": "fix(auth): guard the visual baseline after a failed upload",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6148",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6148
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "timeline:2026-02-10T19:04:00.000Z:2",
+          "kind": "release",
+          "at": "2026-02-10T19:04:00.000Z",
+          "lane": null,
+          "title": "#5925 Staging database refreshed",
+          "link": null,
+          "source": "board-timeline",
+          "sources": [
+            "board-timeline"
+          ],
+          "number": 5925
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6146",
+          "kind": "merge",
+          "at": "2026-02-10T18:47:25Z",
+          "lane": "cicd",
+          "title": "perf(e2e): rework the chimney model in the admin list",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6146",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6146
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:5900",
+          "kind": "merge",
+          "at": "2026-02-10T18:46:02Z",
+          "lane": "ticket",
+          "title": "fix(docs): restore the settings drawer after a failed upload",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/5900",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 5900
+        }
+      },
+      {
+        "type": "group",
+        "group": {
+          "id": "group:merge:6144",
+          "kind": "merge",
+          "lane": "design",
+          "at": "2026-02-10T18:45:22Z",
+          "from": "2026-02-10T18:43:08Z",
+          "title": "3 merges by DESIGN",
+          "events": [
+            {
+              "id": "merge:6144",
+              "kind": "merge",
+              "at": "2026-02-10T18:45:22Z",
+              "lane": "design",
+              "title": "test(e2e): rename the help centre links with reduced motion",
+              "link": "https://github.com/tyrode-dev/myParcelle/pull/6144",
+              "source": "items",
+              "sources": [
+                "items",
+                "board"
+              ],
+              "number": 6144
+            },
+            {
+              "id": "merge:6129",
+              "kind": "merge",
+              "at": "2026-02-10T18:43:57Z",
+              "lane": "design",
+              "title": "fix(e2e): retry the type-check cache after a failed upload",
+              "link": "https://github.com/tyrode-dev/myParcelle/pull/6129",
+              "source": "items",
+              "sources": [
+                "items",
+                "board"
+              ],
+              "number": 6129
+            },
+            {
+              "id": "merge:6141",
+              "kind": "merge",
+              "at": "2026-02-10T18:43:08Z",
+              "lane": "design",
+              "title": "test(auth): rework the saved searches list on the first load",
+              "link": "https://github.com/tyrode-dev/myParcelle/pull/6141",
+              "source": "items",
+              "sources": [
+                "items",
+                "board"
+              ],
+              "number": 6141
+            }
+          ]
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6133",
+          "kind": "merge",
+          "at": "2026-02-10T18:43:29Z",
+          "lane": "rely",
+          "title": "feat(ui): expose the flaky checkout test after sign-out",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6133",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6133
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6137",
+          "kind": "merge",
+          "at": "2026-02-10T18:25:52Z",
+          "lane": "ticket",
+          "title": "test(map): document the migration dry run for French addresses",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6137",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6137
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "timeline:2026-02-10T18:25:00.000Z:1",
+          "kind": "other",
+          "at": "2026-02-10T18:25:00.000Z",
+          "lane": null,
+          "title": "Nightly build recovered after a cache reset (#5925)",
+          "link": null,
+          "source": "board-timeline",
+          "sources": [
+            "board-timeline"
+          ],
+          "number": 5925
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6143",
+          "kind": "merge",
+          "at": "2026-02-10T18:22:32Z",
+          "lane": "ticket",
+          "title": "test(tabs): bump the dependency audit with keyboard navigation",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6143",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6143
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6145",
+          "kind": "merge",
+          "at": "2026-02-10T18:10:57Z",
+          "lane": "cicd",
+          "title": "docs(ci): polish the help centre links for French addresses",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6145",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6145
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6136",
+          "kind": "merge",
+          "at": "2026-02-10T18:02:25Z",
+          "lane": "ticket",
+          "title": "feat(auth): add the deploy preview when the network drops",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6136",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6136
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6142",
+          "kind": "merge",
+          "at": "2026-02-10T17:54:24Z",
+          "lane": "cicd",
+          "title": "fix(docs): restore the dependency audit on slow connections",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6142",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6142
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6138",
+          "kind": "merge",
+          "at": "2026-02-10T17:53:05Z",
+          "lane": "release",
+          "title": "fix(upload): guard the map legend for French addresses, stabilise the type-check cache",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6138",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6138
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6135",
+          "kind": "merge",
+          "at": "2026-02-10T17:48:33Z",
+          "lane": "tabs",
+          "title": "test(admin): simplify the parcel search box on slow connections",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6135",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6135
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6127",
+          "kind": "merge",
+          "at": "2026-02-10T17:06:31Z",
+          "lane": "design",
+          "title": "docs: rework the address autocomplete when the network drops",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6127",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6127
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6125",
+          "kind": "merge",
+          "at": "2026-02-10T16:47:14Z",
+          "lane": "cicd",
+          "title": "fix(export): restore the notification badge for long street names",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6125",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6125
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6046",
+          "kind": "merge",
+          "at": "2026-02-10T16:41:05Z",
+          "lane": "rely",
+          "title": "feat(e2e): show the account menu with the new tokens",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6046",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6046
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6100",
+          "kind": "merge",
+          "at": "2026-02-10T16:29:18Z",
+          "lane": "design",
+          "title": "fix(map): guard the release workflow with the new tokens",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6100",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6100
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6003",
+          "kind": "merge",
+          "at": "2026-02-10T16:27:19Z",
+          "lane": "cicd",
+          "title": "feat(e2e): introduce the migration dry run",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6003",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6003
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6122",
+          "kind": "merge",
+          "at": "2026-02-10T16:05:30Z",
+          "lane": "design",
+          "title": "test(tabs): rename the onboarding checklist with keyboard navigation",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6122",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6122
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6117",
+          "kind": "merge",
+          "at": "2026-02-10T15:59:35Z",
+          "lane": "ticket",
+          "title": "fix(tabs): handle the image resizer job with keyboard navigation",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6117",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6117
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6089",
+          "kind": "merge",
+          "at": "2026-02-10T15:52:46Z",
+          "lane": "design",
+          "title": "fix(ci): guard the 3D camera controls after a failed upload",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6089",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6089
+        }
+      },
+      {
+        "type": "group",
+        "group": {
+          "id": "group:merge:6069",
+          "kind": "merge",
+          "lane": "design",
+          "at": "2026-02-10T15:40:57Z",
+          "from": "2026-02-10T15:30:57Z",
+          "title": "6 merges by DESIGN",
+          "events": [
+            {
+              "id": "merge:6069",
+              "kind": "merge",
+              "at": "2026-02-10T15:40:57Z",
+              "lane": "design",
+              "title": "fix(ci): restore the address autocomplete on the first load",
+              "link": "https://github.com/tyrode-dev/myParcelle/pull/6069",
+              "source": "items",
+              "sources": [
+                "items",
+                "board"
+              ],
+              "number": 6069
+            },
+            {
+              "id": "merge:6055",
+              "kind": "merge",
+              "at": "2026-02-10T15:40:11Z",
+              "lane": "design",
+              "title": "fix(auth): restore the onboarding checklist in the print view",
+              "link": "https://github.com/tyrode-dev/myParcelle/pull/6055",
+              "source": "items",
+              "sources": [
+                "items",
+                "board"
+              ],
+              "number": 6055
+            },
+            {
+              "id": "merge:6050",
+              "kind": "merge",
+              "at": "2026-02-10T15:39:29Z",
+              "lane": "design",
+              "title": "fix(e2e): fix the onboarding checklist when the network drops",
+              "link": "https://github.com/tyrode-dev/myParcelle/pull/6050",
+              "source": "items",
+              "sources": [
+                "items",
+                "board"
+              ],
+              "number": 6050
+            },
+            {
+              "id": "merge:6001",
+              "kind": "merge",
+              "at": "2026-02-10T15:37:26Z",
+              "lane": "design",
+              "title": "fix(release): handle the address autocomplete on slow connections",
+              "link": "https://github.com/tyrode-dev/myParcelle/pull/6001",
+              "source": "items",
+              "sources": [
+                "items",
+                "board"
+              ],
+              "number": 6001
+            },
+            {
+              "id": "merge:6037",
+              "kind": "merge",
+              "at": "2026-02-10T15:31:36Z",
+              "lane": "design",
+              "title": "fix(export): handle the building preview on the first load",
+              "link": "https://github.com/tyrode-dev/myParcelle/pull/6037",
+              "source": "items",
+              "sources": [
+                "items",
+                "board"
+              ],
+              "number": 6037
+            },
+            {
+              "id": "merge:6007",
+              "kind": "merge",
+              "at": "2026-02-10T15:30:57Z",
+              "lane": "design",
+              "title": "fix(map): handle the migration dry run when the network drops",
+              "link": "https://github.com/tyrode-dev/myParcelle/pull/6007",
+              "source": "items",
+              "sources": [
+                "items",
+                "board"
+              ],
+              "number": 6007
+            }
+          ]
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6106",
+          "kind": "merge",
+          "at": "2026-02-10T15:38:31Z",
+          "lane": "ticket",
+          "title": "fix(map): repair the sign-in form on the first load",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6106",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6106
+        }
+      },
+      {
+        "type": "group",
+        "group": {
+          "id": "group:merge:5958",
+          "kind": "merge",
+          "lane": "design",
+          "at": "2026-02-10T15:30:12Z",
+          "from": "2026-02-10T15:21:11Z",
+          "title": "3 merges by DESIGN",
+          "events": [
+            {
+              "id": "merge:5958",
+              "kind": "merge",
+              "at": "2026-02-10T15:30:12Z",
+              "lane": "design",
+              "title": "fix(ci): stop the share dialog in the print view",
+              "link": "https://github.com/tyrode-dev/myParcelle/pull/5958",
+              "source": "items",
+              "sources": [
+                "items",
+                "board"
+              ],
+              "number": 5958
+            },
+            {
+              "id": "merge:5959",
+              "kind": "merge",
+              "at": "2026-02-10T15:29:32Z",
+              "lane": "design",
+              "title": "fix(auth): stop the notification badge when the network drops",
+              "link": "https://github.com/tyrode-dev/myParcelle/pull/5959",
+              "source": "items",
+              "sources": [
+                "items",
+                "board"
+              ],
+              "number": 5959
+            },
+            {
+              "id": "merge:6120",
+              "kind": "merge",
+              "at": "2026-02-10T15:21:11Z",
+              "lane": "design",
+              "title": "fix(tabs): restore the Docker layer cache with reduced motion",
+              "link": "https://github.com/tyrode-dev/myParcelle/pull/6120",
+              "source": "items",
+              "sources": [
+                "items",
+                "board"
+              ],
+              "number": 6120
+            }
+          ]
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "timeline:2026-02-10T15:25:00.000Z:0",
+          "kind": "other",
+          "at": "2026-02-10T15:25:00.000Z",
+          "lane": null,
+          "title": "Visual baselines refreshed for the new tokens (#5925, n°476)",
+          "link": null,
+          "source": "board-timeline",
+          "sources": [
+            "board-timeline"
+          ],
+          "number": 5925
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6095",
+          "kind": "merge",
+          "at": "2026-02-10T15:13:01Z",
+          "lane": "ticket",
+          "title": "fix(map): repair the terrain tiles with keyboard navigation",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6095",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6095
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6119",
+          "kind": "merge",
+          "at": "2026-02-10T15:06:35Z",
+          "lane": "design",
+          "title": "fix(tabs): repair the flaky checkout test after a failed upload",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6119",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6119
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6118",
+          "kind": "merge",
+          "at": "2026-02-10T14:43:40Z",
+          "lane": "design",
+          "title": "test(ui): rename the saved searches list for empty results",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6118",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6118
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6115",
+          "kind": "merge",
+          "at": "2026-02-10T14:22:45Z",
+          "lane": "design",
+          "title": "fix(docs): guard the Docker layer cache with keyboard navigation",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6115",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6115
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6108",
+          "kind": "merge",
+          "at": "2026-02-10T13:43:43Z",
+          "lane": "ticket",
+          "title": "test(ui): tighten the 3D camera controls on slow connections, cover the lint step",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6108",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6108
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6111",
+          "kind": "merge",
+          "at": "2026-02-10T13:14:31Z",
+          "lane": "design",
+          "title": "test(upload): rename the email digest after a failed upload",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6111",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6111
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6110",
+          "kind": "merge",
+          "at": "2026-02-10T13:11:10Z",
+          "lane": "ticket",
+          "title": "test(a11y): simplify the loading skeleton for French addresses",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6110",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6110
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6105",
+          "kind": "merge",
+          "at": "2026-02-10T12:35:31Z",
+          "lane": "design",
+          "title": "refactor(ui): tighten the nightly build in the admin list",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6105",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6105
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6092",
+          "kind": "merge",
+          "at": "2026-02-10T12:30:34Z",
+          "lane": "ticket",
+          "title": "feat(release): enable the sign-in form, align the building preview after a failed upload",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6092",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6092
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6103",
+          "kind": "merge",
+          "at": "2026-02-10T12:16:39Z",
+          "lane": "design",
+          "title": "refactor(search): stabilise the type-check cache for French addresses",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6103",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6103
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6094",
+          "kind": "merge",
+          "at": "2026-02-10T12:10:04Z",
+          "lane": "ticket",
+          "title": "feat(upload): introduce the cold-start probe with keyboard navigation",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6094",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6094
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6102",
+          "kind": "merge",
+          "at": "2026-02-10T12:07:29Z",
+          "lane": "design",
+          "title": "refactor(deps): document the roof shading on Safari",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6102",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6102
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6099",
+          "kind": "merge",
+          "at": "2026-02-10T11:41:58Z",
+          "lane": "design",
+          "title": "refactor(ci): split the migration dry run after a refresh",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6099",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6099
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6098",
+          "kind": "merge",
+          "at": "2026-02-10T11:33:25Z",
+          "lane": "release",
+          "title": "fix(upload): retry the settings drawer with keyboard navigation",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6098",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6098
+        }
+      },
+      {
+        "type": "group",
+        "group": {
+          "id": "group:merge:6093",
+          "kind": "merge",
+          "lane": "design",
+          "at": "2026-02-10T11:23:43Z",
+          "from": "2026-02-10T11:16:29Z",
+          "title": "3 merges by DESIGN",
+          "events": [
+            {
+              "id": "merge:6093",
+              "kind": "merge",
+              "at": "2026-02-10T11:23:43Z",
+              "lane": "design",
+              "title": "fix(admin): retry the onboarding checklist on the first load",
+              "link": "https://github.com/tyrode-dev/myParcelle/pull/6093",
+              "source": "items",
+              "sources": [
+                "items",
+                "board"
+              ],
+              "number": 6093
+            },
+            {
+              "id": "merge:6096",
+              "kind": "merge",
+              "at": "2026-02-10T11:17:16Z",
+              "lane": "design",
+              "title": "refactor(release): tighten the project summary card after a refresh",
+              "link": "https://github.com/tyrode-dev/myParcelle/pull/6096",
+              "source": "items",
+              "sources": [
+                "items",
+                "board"
+              ],
+              "number": 6096
+            },
+            {
+              "id": "merge:6091",
+              "kind": "merge",
+              "at": "2026-02-10T11:16:29Z",
+              "lane": "design",
+              "title": "refactor(release): document the parcel search box when the network drops",
+              "link": "https://github.com/tyrode-dev/myParcelle/pull/6091",
+              "source": "items",
+              "sources": [
+                "items",
+                "board"
+              ],
+              "number": 6091
+            }
+          ]
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6082",
+          "kind": "merge",
+          "at": "2026-02-10T11:14:11Z",
+          "lane": "tabs",
+          "title": "feat(map): support the help centre links on the first load",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6082",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6082
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6090",
+          "kind": "merge",
+          "at": "2026-02-10T10:48:46Z",
+          "lane": "design",
+          "title": "refactor(deps): document the measurement tool on slow connections",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6090",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6090
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6088",
+          "kind": "merge",
+          "at": "2026-02-10T10:47:14Z",
+          "lane": "design",
+          "title": "fix(search): stop the parcel search box with keyboard navigation",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6088",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6088
+        }
+      },
+      {
+        "type": "group",
+        "group": {
+          "id": "group:merge:6073",
+          "kind": "merge",
+          "lane": "design",
+          "at": "2026-02-10T10:27:02Z",
+          "from": "2026-02-10T10:19:54Z",
+          "title": "3 merges by DESIGN",
+          "events": [
+            {
+              "id": "merge:6073",
+              "kind": "merge",
+              "at": "2026-02-10T10:27:02Z",
+              "lane": "design",
+              "title": "fix(a11y): handle the address autocomplete for French addresses",
+              "link": "https://github.com/tyrode-dev/myParcelle/pull/6073",
+              "source": "items",
+              "sources": [
+                "items",
+                "board"
+              ],
+              "number": 6073
+            },
+            {
+              "id": "merge:6086",
+              "kind": "merge",
+              "at": "2026-02-10T10:21:03Z",
+              "lane": "design",
+              "title": "test(docs): tighten the measurement tool before the freeze",
+              "link": "https://github.com/tyrode-dev/myParcelle/pull/6086",
+              "source": "items",
+              "sources": [
+                "items",
+                "board"
+              ],
+              "number": 6086
+            },
+            {
+              "id": "merge:6080",
+              "kind": "merge",
+              "at": "2026-02-10T10:19:54Z",
+              "lane": "design",
+              "title": "fix(a11y): repair the onboarding checklist when the network drops",
+              "link": "https://github.com/tyrode-dev/myParcelle/pull/6080",
+              "source": "items",
+              "sources": [
+                "items",
+                "board"
+              ],
+              "number": 6080
+            }
+          ]
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6087",
+          "kind": "merge",
+          "at": "2026-02-10T10:25:50Z",
+          "lane": "tabs",
+          "title": "test(tabs): stabilise the release workflow on slow connections",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6087",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6087
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6021",
+          "kind": "merge",
+          "at": "2026-02-10T10:17:49Z",
+          "lane": "ticket",
+          "title": "feat(docs): introduce the image resizer job with keyboard navigation",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6021",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6021
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6085",
+          "kind": "merge",
+          "at": "2026-02-10T10:15:00Z",
+          "lane": "design",
+          "title": "refactor(map): stabilise the image resizer job in the admin list",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6085",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6085
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6079",
+          "kind": "merge",
+          "at": "2026-02-10T10:03:33Z",
+          "lane": "tabs",
+          "title": "feat(admin): introduce the 3D camera controls for long street names",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6079",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6079
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6081",
+          "kind": "merge",
+          "at": "2026-02-10T09:45:56Z",
+          "lane": "ticket",
+          "title": "test(a11y): tighten the loading skeleton for French addresses",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6081",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6081
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:5979",
+          "kind": "merge",
+          "at": "2026-02-10T09:34:10Z",
+          "lane": "ticket",
+          "title": "fix(e2e): retry the migration dry run with keyboard navigation",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/5979",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 5979
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6077",
+          "kind": "merge",
+          "at": "2026-02-10T09:27:21Z",
+          "lane": "design",
+          "title": "fix(search): repair the settings drawer after a failed upload",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6077",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6077
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6074",
+          "kind": "merge",
+          "at": "2026-02-10T09:23:39Z",
+          "lane": "ticket",
+          "title": "test(release): cache the type-check cache with reduced motion, simplify the chimney model",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6074",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6074
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6070",
+          "kind": "merge",
+          "at": "2026-02-10T09:16:44Z",
+          "lane": "ticket",
+          "title": "feat(docs): expose the photo upload with keyboard navigation",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6070",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6070
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6041",
+          "kind": "merge",
+          "at": "2026-02-10T09:07:02Z",
+          "lane": "tabs",
+          "title": "fix(auth): stop the Docker layer cache for French addresses",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6041",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6041
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6067",
+          "kind": "merge",
+          "at": "2026-02-10T09:02:12Z",
+          "lane": "design",
+          "title": "fix(a11y): handle the flaky checkout test for long street names",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6067",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6067
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6034",
+          "kind": "merge",
+          "at": "2026-02-10T09:01:11Z",
+          "lane": "ticket",
+          "title": "feat(ci): support the loading skeleton on small tablets",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6034",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6034
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6030",
+          "kind": "merge",
+          "at": "2026-02-10T08:55:10Z",
+          "lane": "ticket",
+          "title": "feat(roof): expose the cadastre layer for French addresses",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6030",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6030
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6068",
+          "kind": "merge",
+          "at": "2026-02-10T08:44:52Z",
+          "lane": "release",
+          "title": "chore(upload): tighten the project summary card in the admin list",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6068",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6068
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6064",
+          "kind": "merge",
+          "at": "2026-02-10T08:20:35Z",
+          "lane": "design",
+          "title": "fix(ui): handle the cold-start probe after a failed upload",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6064",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6064
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6061",
+          "kind": "merge",
+          "at": "2026-02-10T08:08:19Z",
+          "lane": "design",
+          "title": "fix(ci): restore the building preview when the network drops",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6061",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6061
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:5941",
+          "kind": "merge",
+          "at": "2026-02-10T08:04:09Z",
+          "lane": "ticket",
+          "title": "feat(map): show the chimney model with keyboard navigation, align the street-view link",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/5941",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 5941
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:5991",
+          "kind": "merge",
+          "at": "2026-02-10T08:03:36Z",
+          "lane": "ticket",
+          "title": "feat(tabs): expose the help centre links with keyboard navigation",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/5991",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 5991
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6060",
+          "kind": "merge",
+          "at": "2026-02-10T07:16:30Z",
+          "lane": "design",
+          "title": "refactor(map): polish the flaky checkout test when the network drops",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6060",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6060
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6057",
+          "kind": "merge",
+          "at": "2026-02-10T06:55:43Z",
+          "lane": "design",
+          "title": "fix(docs): guard the migration dry run for French addresses",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6057",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6057
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6058",
+          "kind": "merge",
+          "at": "2026-02-10T06:54:44Z",
+          "lane": "design",
+          "title": "fix(e2e): restore the project summary card when the network drops",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6058",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6058
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6056",
+          "kind": "merge",
+          "at": "2026-02-10T06:32:40Z",
+          "lane": "design",
+          "title": "test(e2e): split the deploy preview when the network drops",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6056",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6056
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6054",
+          "kind": "merge",
+          "at": "2026-02-10T05:18:23Z",
+          "lane": "design",
+          "title": "fix(ui): guard the invoice page on slow connections",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6054",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6054
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6052",
+          "kind": "merge",
+          "at": "2026-02-10T05:03:14Z",
+          "lane": "design",
+          "title": "fix(a11y): guard the print stylesheet with keyboard navigation",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6052",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6052
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:5890",
+          "kind": "merge",
+          "at": "2026-02-10T04:39:27Z",
+          "lane": "suivi",
+          "title": "fix(auth): retry the geocoder fallback when the network drops",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/5890",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 5890
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6053",
+          "kind": "merge",
+          "at": "2026-02-10T04:35:42Z",
+          "lane": "design",
+          "title": "test(auth): split the address autocomplete in the admin list",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6053",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6053
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6051",
+          "kind": "merge",
+          "at": "2026-02-10T04:34:51Z",
+          "lane": "design",
+          "title": "fix(deps): retry the migration dry run with reduced motion",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6051",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6051
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6033",
+          "kind": "merge",
+          "at": "2026-02-10T03:19:44Z",
+          "lane": "design",
+          "title": "fix(e2e): repair the type-check cache with keyboard navigation",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6033",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6033
+        }
+      },
+      {
+        "type": "group",
+        "group": {
+          "id": "group:merge:6020",
+          "kind": "merge",
+          "lane": "design",
+          "at": "2026-02-10T02:46:45Z",
+          "from": "2026-02-10T02:42:11Z",
+          "title": "3 merges by DESIGN",
+          "events": [
+            {
+              "id": "merge:6020",
+              "kind": "merge",
+              "at": "2026-02-10T02:46:45Z",
+              "lane": "design",
+              "title": "test(search): split the settings drawer for empty results",
+              "link": "https://github.com/tyrode-dev/myParcelle/pull/6020",
+              "source": "items",
+              "sources": [
+                "items",
+                "board"
+              ],
+              "number": 6020
+            },
+            {
+              "id": "merge:6024",
+              "kind": "merge",
+              "at": "2026-02-10T02:44:17Z",
+              "lane": "design",
+              "title": "refactor(tabs): rework the cadastre layer for empty results",
+              "link": "https://github.com/tyrode-dev/myParcelle/pull/6024",
+              "source": "items",
+              "sources": [
+                "items",
+                "board"
+              ],
+              "number": 6024
+            },
+            {
+              "id": "merge:6004",
+              "kind": "merge",
+              "at": "2026-02-10T02:42:11Z",
+              "lane": "design",
+              "title": "fix(upload): handle the migration dry run on slow connections",
+              "link": "https://github.com/tyrode-dev/myParcelle/pull/6004",
+              "source": "items",
+              "sources": [
+                "items",
+                "board"
+              ],
+              "number": 6004
+            }
+          ]
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6045",
+          "kind": "merge",
+          "at": "2026-02-10T02:44:49Z",
+          "lane": "rely",
+          "title": "feat(a11y): expose the PDF export with keyboard navigation",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6045",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6045
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6047",
+          "kind": "merge",
+          "at": "2026-02-10T02:40:40Z",
+          "lane": "rely",
+          "title": "feat(roof): introduce the type-check cache in CI",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6047",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6047
+        }
+      },
+      {
+        "type": "group",
+        "group": {
+          "id": "group:merge:6012",
+          "kind": "merge",
+          "lane": "rely",
+          "at": "2026-02-10T02:15:41Z",
+          "from": "2026-02-10T02:06:20Z",
+          "title": "4 merges by RELY",
+          "events": [
+            {
+              "id": "merge:6012",
+              "kind": "merge",
+              "at": "2026-02-10T02:15:41Z",
+              "lane": "rely",
+              "title": "feat(export): add the staging deploy in dark mode",
+              "link": "https://github.com/tyrode-dev/myParcelle/pull/6012",
+              "source": "items",
+              "sources": [
+                "items",
+                "board"
+              ],
+              "number": 6012
+            },
+            {
+              "id": "merge:6031",
+              "kind": "merge",
+              "at": "2026-02-10T02:14:13Z",
+              "lane": "rely",
+              "title": "feat(map): show the onboarding checklist",
+              "link": "https://github.com/tyrode-dev/myParcelle/pull/6031",
+              "source": "items",
+              "sources": [
+                "items",
+                "board"
+              ],
+              "number": 6031
+            },
+            {
+              "id": "merge:6029",
+              "kind": "merge",
+              "at": "2026-02-10T02:12:50Z",
+              "lane": "rely",
+              "title": "feat(export): show the e2e retry policy",
+              "link": "https://github.com/tyrode-dev/myParcelle/pull/6029",
+              "source": "items",
+              "sources": [
+                "items",
+                "board"
+              ],
+              "number": 6029
+            },
+            {
+              "id": "merge:6026",
+              "kind": "merge",
+              "at": "2026-02-10T02:06:20Z",
+              "lane": "rely",
+              "title": "feat(upload): add the Playwright shards",
+              "link": "https://github.com/tyrode-dev/myParcelle/pull/6026",
+              "source": "items",
+              "sources": [
+                "items",
+                "board"
+              ],
+              "number": 6026
+            }
+          ]
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6025",
+          "kind": "merge",
+          "at": "2026-02-10T02:05:18Z",
+          "lane": "rely",
+          "title": "feat(deps): add the photo upload on slow connections",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6025",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6025
+        }
+      },
+      {
+        "type": "group",
+        "group": {
+          "id": "group:merge:5965",
+          "kind": "merge",
+          "lane": "cicd",
+          "at": "2026-02-10T02:02:05Z",
+          "from": "2026-02-10T01:54:33Z",
+          "title": "4 merges by CICD",
+          "events": [
+            {
+              "id": "merge:5965",
+              "kind": "merge",
+              "at": "2026-02-10T02:02:05Z",
+              "lane": "cicd",
+              "title": "feat(ci): introduce the settings drawer on slow connections",
+              "link": "https://github.com/tyrode-dev/myParcelle/pull/5965",
+              "source": "items",
+              "sources": [
+                "items",
+                "board"
+              ],
+              "number": 5965
+            },
+            {
+              "id": "merge:5791",
+              "kind": "merge",
+              "at": "2026-02-10T01:59:19Z",
+              "lane": "cicd",
+              "title": "feat(deps): show the 3D camera controls with keyboard navigation",
+              "link": "https://github.com/tyrode-dev/myParcelle/pull/5791",
+              "source": "items",
+              "sources": [
+                "items",
+                "board"
+              ],
+              "number": 5791
+            },
+            {
+              "id": "merge:5807",
+              "kind": "merge",
+              "at": "2026-02-10T01:58:04Z",
+              "lane": "cicd",
+              "title": "fix(auth): retry the share dialog with keyboard navigation",
+              "link": "https://github.com/tyrode-dev/myParcelle/pull/5807",
+              "source": "items",
+              "sources": [
+                "items",
+                "board"
+              ],
+              "number": 5807
+            },
+            {
+              "id": "merge:5719",
+              "kind": "merge",
+              "at": "2026-02-10T01:54:33Z",
+              "lane": "cicd",
+              "title": "ci(a11y): stabilise the image resizer job on slow connections",
+              "link": "https://github.com/tyrode-dev/myParcelle/pull/5719",
+              "source": "items",
+              "sources": [
+                "items",
+                "board"
+              ],
+              "number": 5719
+            }
+          ]
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6028",
+          "kind": "merge",
+          "at": "2026-02-10T01:52:03Z",
+          "lane": "design",
+          "title": "fix(roof): stop the address autocomplete with keyboard navigation",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6028",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6028
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:5859",
+          "kind": "merge",
+          "at": "2026-02-10T01:50:58Z",
+          "lane": "cicd",
+          "title": "ci(map): speed up the saved searches list on the first load",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/5859",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 5859
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6010",
+          "kind": "merge",
+          "at": "2026-02-10T01:50:20Z",
+          "lane": "cicd",
+          "title": "fix(ci): guard the photo upload on the first load",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6010",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6010
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6032",
+          "kind": "merge",
+          "at": "2026-02-10T01:44:47Z",
+          "lane": "design",
+          "title": "refactor(upload): split the saved searches list for long street names",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6032",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6032
+        }
+      },
+      {
+        "type": "group",
+        "group": {
+          "id": "group:merge:6016",
+          "kind": "merge",
+          "lane": "rely",
+          "at": "2026-02-10T01:37:21Z",
+          "from": "2026-02-10T01:31:30Z",
+          "title": "3 merges by RELY",
+          "events": [
+            {
+              "id": "merge:6016",
+              "kind": "merge",
+              "at": "2026-02-10T01:37:21Z",
+              "lane": "rely",
+              "title": "feat(search): show the invoice page after a failed upload",
+              "link": "https://github.com/tyrode-dev/myParcelle/pull/6016",
+              "source": "items",
+              "sources": [
+                "items",
+                "board"
+              ],
+              "number": 6016
+            },
+            {
+              "id": "merge:5889",
+              "kind": "merge",
+              "at": "2026-02-10T01:32:02Z",
+              "lane": "rely",
+              "title": "feat(tabs): expose the terrain tiles, remove the matrix build for French addresses",
+              "link": "https://github.com/tyrode-dev/myParcelle/pull/5889",
+              "source": "items",
+              "sources": [
+                "items",
+                "board"
+              ],
+              "number": 5889
+            },
+            {
+              "id": "merge:6018",
+              "kind": "merge",
+              "at": "2026-02-10T01:31:30Z",
+              "lane": "rely",
+              "title": "fix(search): retry the notification badge with keyboard navigation",
+              "link": "https://github.com/tyrode-dev/myParcelle/pull/6018",
+              "source": "items",
+              "sources": [
+                "items",
+                "board"
+              ],
+              "number": 6018
+            }
+          ]
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6023",
+          "kind": "merge",
+          "at": "2026-02-10T01:36:23Z",
+          "lane": "design",
+          "title": "test(docs): rename the onboarding checklist after a failed upload",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6023",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6023
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:5792",
+          "kind": "merge",
+          "at": "2026-02-10T01:35:09Z",
+          "lane": "cicd",
+          "title": "fix(auth): fix the type-check cache, rename the help centre links with keyboard navigation",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/5792",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 5792
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:5993",
+          "kind": "merge",
+          "at": "2026-02-10T01:32:58Z",
+          "lane": "cicd",
+          "title": "fix(ui): retry the plot outline on Safari",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/5993",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 5993
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6015",
+          "kind": "merge",
+          "at": "2026-02-10T01:09:25Z",
+          "lane": "rely",
+          "title": "fix(admin): retry the geocoder fallback after a failed upload",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6015",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6015
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:5990",
+          "kind": "merge",
+          "at": "2026-02-10T01:02:57Z",
+          "lane": "ticket",
+          "title": "feat(admin): add the migration dry run when the network drops",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/5990",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 5990
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:5911",
+          "kind": "merge",
+          "at": "2026-02-10T00:55:27Z",
+          "lane": "release",
+          "title": "feat(upload): enable the building preview with reduced motion",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/5911",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 5911
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:5953",
+          "kind": "merge",
+          "at": "2026-02-10T00:37:32Z",
+          "lane": "ticket",
+          "title": "feat(ui): support the Docker layer cache with reduced motion",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/5953",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 5953
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:5985",
+          "kind": "merge",
+          "at": "2026-02-10T00:33:07Z",
+          "lane": "ticket",
+          "title": "feat(admin): show the settings drawer with keyboard navigation",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/5985",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 5985
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:5982",
+          "kind": "merge",
+          "at": "2026-02-10T00:32:12Z",
+          "lane": "roof",
+          "title": "test(a11y): document the onboarding checklist when the network drops",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/5982",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 5982
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:5970",
+          "kind": "merge",
+          "at": "2026-02-10T00:26:33Z",
+          "lane": "tabs",
+          "title": "feat(auth): expose the cache key on small tablets",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/5970",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 5970
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:5998",
+          "kind": "merge",
+          "at": "2026-02-10T00:19:02Z",
+          "lane": "design",
+          "title": "test(roof): cache the e2e retry policy after a failed upload",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/5998",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 5998
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6006",
+          "kind": "merge",
+          "at": "2026-02-10T00:17:53Z",
+          "lane": "release",
+          "title": "Speed up the flaky checkout test",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6006",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6006
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:6005",
+          "kind": "merge",
+          "at": "2026-02-10T00:15:07Z",
+          "lane": "release",
+          "title": "Simplify the print stylesheet when the network drops",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/6005",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 6005
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:5920",
+          "kind": "merge",
+          "at": "2026-02-10T00:09:56Z",
+          "lane": "rely",
+          "title": "feat(ui): introduce the 3D camera controls with reduced motion",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/5920",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 5920
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:5995",
+          "kind": "merge",
+          "at": "2026-02-10T00:07:32Z",
+          "lane": "cicd",
+          "title": "docs(e2e): tighten the cookie banner on phones",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/5995",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 5995
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:5957",
+          "kind": "merge",
+          "at": "2026-02-10T00:02:34Z",
+          "lane": "design",
+          "title": "fix(map): repair the e2e retry policy with keyboard navigation",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/5957",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 5957
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "release:shipped:2026-02-09",
+          "kind": "release",
+          "at": "2026-02-10T00:02:30Z",
+          "lane": null,
+          "title": "Released 2026-02-09",
+          "link": "https://github.com/tyrode-dev/myParcelle/releases/tag/release-2026-02-09",
+          "source": "release",
+          "sources": [
+            "release"
+          ],
+          "number": null
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:5997",
+          "kind": "merge",
+          "at": "2026-02-09T23:52:03Z",
+          "lane": "rely",
+          "title": "feat(docs): show the address autocomplete when the network drops",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/5997",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 5997
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:5994",
+          "kind": "merge",
+          "at": "2026-02-09T23:51:00Z",
+          "lane": "unlabelled",
+          "title": "fix(tabs): handle the building preview with the new tokens",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/5994",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 5994
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:5996",
+          "kind": "merge",
+          "at": "2026-02-09T23:47:12Z",
+          "lane": "suivi",
+          "title": "fix(admin): restore the geocoder fallback when the network drops",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/5996",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 5996
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:5945",
+          "kind": "merge",
+          "at": "2026-02-09T23:45:56Z",
+          "lane": "ticket",
+          "title": "feat(roof): add the date picker in the print view",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/5945",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 5945
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:5948",
+          "kind": "merge",
+          "at": "2026-02-09T23:44:51Z",
+          "lane": "ticket",
+          "title": "feat(docs): add the staging deploy after a failed upload",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/5948",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 5948
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:5967",
+          "kind": "merge",
+          "at": "2026-02-09T23:42:26Z",
+          "lane": "rely",
+          "title": "fix(upload): retry the project summary card on slow connections",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/5967",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 5967
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:5992",
+          "kind": "merge",
+          "at": "2026-02-09T23:35:30Z",
+          "lane": "unlabelled",
+          "title": "test(a11y): bump the flaky checkout test in dark mode",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/5992",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 5992
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:5954",
+          "kind": "merge",
+          "at": "2026-02-09T23:31:05Z",
+          "lane": "design",
+          "title": "fix(deps): restore the loading skeleton after a failed upload",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/5954",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 5954
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "merge:5942",
+          "kind": "merge",
+          "at": "2026-02-09T23:27:45Z",
+          "lane": "design",
+          "title": "fix(admin): stop the 3D camera controls with keyboard navigation",
+          "link": "https://github.com/tyrode-dev/myParcelle/pull/5942",
+          "source": "items",
+          "sources": [
+            "items",
+            "board"
+          ],
+          "number": 5942
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "held:session-011:2026-02-09T23:01:37.536Z",
+          "kind": "window",
+          "at": "2026-02-09T23:01:37.536Z",
+          "lane": null,
+          "title": "Held: self › docs site",
+          "link": null,
+          "source": "held",
+          "sources": [
+            "held"
+          ],
+          "number": null
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "held:session-012:2026-02-09T23:01:26.293Z",
+          "kind": "window",
+          "at": "2026-02-09T23:01:26.293Z",
+          "lane": null,
+          "title": "Held: self › admin tools",
+          "link": null,
+          "source": "held",
+          "sources": [
+            "held"
+          ],
+          "number": null
+        }
+      },
+      {
+        "type": "event",
+        "event": {
+          "id": "held:session-010:2026-02-09T23:01:24.839Z",
+          "kind": "window",
+          "at": "2026-02-09T23:01:24.839Z",
+          "lane": null,
+          "title": "Held: infra-notes › mobile shell",
+          "link": null,
+          "source": "held",
+          "sources": [
+            "held"
+          ],
+          "number": null
+        }
+      }
+    ],
+    "sessions": [
+      {
+        "sessionKey": "session-010",
+        "session": "infra-notes",
+        "tab": "mobile shell",
+        "paneId": 2499670966283,
+        "health": "parked",
+        "reason": "Parked (infra-notes › mobile shell) since 2026-02-09T23:01:24.839Z.",
+        "working": true,
+        "quietMs": 47464860,
+        "held": true,
+        "waitingOn": "you"
+      },
+      {
+        "sessionKey": "session-013",
+        "session": "design-kit",
+        "tab": "image pipeline",
+        "paneId": 2890512990215,
+        "health": "idle",
+        "reason": "Session is live and idle (quiet for 166.5 min).",
+        "working": false,
+        "quietMs": 9990528,
+        "held": false,
+        "waitingOn": null
+      },
+      {
+        "sessionKey": "session-014",
+        "session": "design-kit",
+        "tab": "search tuning",
+        "paneId": 4428111282191,
+        "health": "idle",
+        "reason": "Session is live and idle (quiet for 791.1 min).",
+        "working": false,
+        "quietMs": 47464796,
+        "held": false,
+        "waitingOn": null
+      },
+      {
+        "sessionKey": "session-015",
+        "session": "ops-tools",
+        "tab": "perf budget",
+        "paneId": 4252017623054,
+        "health": "idle",
+        "reason": "Session is live and idle (quiet for 791.1 min).",
+        "working": false,
+        "quietMs": 47464596,
+        "held": false,
+        "waitingOn": null
+      },
+      {
+        "sessionKey": "session-016",
+        "session": "self",
+        "tab": "playground",
+        "paneId": 4969277161476,
+        "health": "idle",
+        "reason": "Session is live and idle (quiet for 791.1 min).",
+        "working": false,
+        "quietMs": 47464616,
+        "held": false,
+        "waitingOn": null
+      },
+      {
+        "sessionKey": "session-011",
+        "session": "self",
+        "tab": "docs site",
+        "paneId": 4969277161506,
+        "health": "parked",
+        "reason": "Parked (self › docs site) since 2026-02-09T23:01:37.536Z.",
+        "working": true,
+        "quietMs": 47464616,
+        "held": true,
+        "waitingOn": "you"
+      },
+      {
+        "sessionKey": "session-017",
+        "session": "self",
+        "tab": "notes",
+        "paneId": 4969277161480,
+        "health": "idle",
+        "reason": "Session is live and idle (quiet for 791.1 min).",
+        "working": false,
+        "quietMs": 47464616,
+        "held": false,
+        "waitingOn": null
+      },
+      {
+        "sessionKey": "session-012",
+        "session": "self",
+        "tab": "admin tools",
+        "paneId": 6262062317586,
+        "health": "parked",
+        "reason": "Parked (self › admin tools) since 2026-02-09T23:01:26.293Z.",
+        "working": true,
+        "quietMs": 47464586,
+        "held": true,
+        "waitingOn": "you"
+      }
+    ],
+    "dependencies": [
+      {
+        "fromNumber": 5806,
+        "fromLane": "cicd",
+        "toNumber": 6000,
+        "toLane": "cicd",
+        "reason": "held until #6000",
+        "source": "parsed",
+        "goalId": "goal-3"
+      }
+    ],
+    "merged": [
+      {
+        "number": 6158,
+        "title": "ci(auth): document the address autocomplete with keyboard navigation",
+        "lane": "design",
+        "at": "2026-02-10T20:40:01Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6158"
+      },
+      {
+        "number": 6163,
+        "title": "fix(perf): handle the dependency audit after a refresh",
+        "lane": "ticket",
+        "at": "2026-02-10T20:38:26Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6163"
+      },
+      {
+        "number": 6160,
+        "title": "ci(upload): polish the dark theme tokens with the new tokens",
+        "lane": "release",
+        "at": "2026-02-10T20:27:14Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6160"
+      },
+      {
+        "number": 6162,
+        "title": "docs(upload): speed up the artifact upload for empty results",
+        "lane": "suivi",
+        "at": "2026-02-10T20:17:44Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6162"
+      },
+      {
+        "number": 6157,
+        "title": "fix(tabs): restore the 3D camera controls after a failed upload",
+        "lane": "hist",
+        "at": "2026-02-10T20:10:05Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6157"
+      },
+      {
+        "number": 6140,
+        "title": "test(e2e): remove the address autocomplete after a failed upload",
+        "lane": "ticket",
+        "at": "2026-02-10T20:05:39Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6140"
+      },
+      {
+        "number": 6156,
+        "title": "fix(tabs): restore the parcel search box with the new tokens",
+        "lane": "cicd",
+        "at": "2026-02-10T20:03:54Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6156"
+      },
+      {
+        "number": 6153,
+        "title": "ci(auth): stabilise the e2e retry policy with keyboard navigation",
+        "lane": "release",
+        "at": "2026-02-10T19:44:04Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6153"
+      },
+      {
+        "number": 6154,
+        "title": "test(tabs): remove the project summary card when the network drops",
+        "lane": "tabs",
+        "at": "2026-02-10T19:43:07Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6154"
+      },
+      {
+        "number": 5925,
+        "title": "feat(auth): enable the lint step on slow connections, simplify the print stylesheet",
+        "lane": "roof",
+        "at": "2026-02-10T19:40:28Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/5925"
+      },
+      {
+        "number": 6150,
+        "title": "test(deps): document the export queue for French addresses",
+        "lane": "ticket",
+        "at": "2026-02-10T19:32:56Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6150"
+      },
+      {
+        "number": 6149,
+        "title": "fix(deps): guard the address autocomplete before the freeze",
+        "lane": "ticket",
+        "at": "2026-02-10T19:18:05Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6149"
+      },
+      {
+        "number": 6148,
+        "title": "fix(auth): guard the visual baseline after a failed upload",
+        "lane": "cicd",
+        "at": "2026-02-10T19:13:05Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6148"
+      },
+      {
+        "number": 6146,
+        "title": "perf(e2e): rework the chimney model in the admin list",
+        "lane": "cicd",
+        "at": "2026-02-10T18:47:25Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6146"
+      },
+      {
+        "number": 5900,
+        "title": "fix(docs): restore the settings drawer after a failed upload",
+        "lane": "ticket",
+        "at": "2026-02-10T18:46:02Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/5900"
+      },
+      {
+        "number": 6144,
+        "title": "test(e2e): rename the help centre links with reduced motion",
+        "lane": "design",
+        "at": "2026-02-10T18:45:22Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6144"
+      },
+      {
+        "number": 6129,
+        "title": "fix(e2e): retry the type-check cache after a failed upload",
+        "lane": "design",
+        "at": "2026-02-10T18:43:57Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6129"
+      },
+      {
+        "number": 6133,
+        "title": "feat(ui): expose the flaky checkout test after sign-out",
+        "lane": "rely",
+        "at": "2026-02-10T18:43:29Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6133"
+      },
+      {
+        "number": 6141,
+        "title": "test(auth): rework the saved searches list on the first load",
+        "lane": "design",
+        "at": "2026-02-10T18:43:08Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6141"
+      },
+      {
+        "number": 6137,
+        "title": "test(map): document the migration dry run for French addresses",
+        "lane": "ticket",
+        "at": "2026-02-10T18:25:52Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6137"
+      },
+      {
+        "number": 6143,
+        "title": "test(tabs): bump the dependency audit with keyboard navigation",
+        "lane": "ticket",
+        "at": "2026-02-10T18:22:32Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6143"
+      },
+      {
+        "number": 6145,
+        "title": "docs(ci): polish the help centre links for French addresses",
+        "lane": "cicd",
+        "at": "2026-02-10T18:10:57Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6145"
+      },
+      {
+        "number": 6136,
+        "title": "feat(auth): add the deploy preview when the network drops",
+        "lane": "ticket",
+        "at": "2026-02-10T18:02:25Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6136"
+      },
+      {
+        "number": 6142,
+        "title": "fix(docs): restore the dependency audit on slow connections",
+        "lane": "cicd",
+        "at": "2026-02-10T17:54:24Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6142"
+      },
+      {
+        "number": 6138,
+        "title": "fix(upload): guard the map legend for French addresses, stabilise the type-check cache",
+        "lane": "release",
+        "at": "2026-02-10T17:53:05Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6138"
+      },
+      {
+        "number": 6135,
+        "title": "test(admin): simplify the parcel search box on slow connections",
+        "lane": "tabs",
+        "at": "2026-02-10T17:48:33Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6135"
+      },
+      {
+        "number": 6127,
+        "title": "docs: rework the address autocomplete when the network drops",
+        "lane": "design",
+        "at": "2026-02-10T17:06:31Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6127"
+      },
+      {
+        "number": 6125,
+        "title": "fix(export): restore the notification badge for long street names",
+        "lane": "cicd",
+        "at": "2026-02-10T16:47:14Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6125"
+      },
+      {
+        "number": 6046,
+        "title": "feat(e2e): show the account menu with the new tokens",
+        "lane": "rely",
+        "at": "2026-02-10T16:41:05Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6046"
+      },
+      {
+        "number": 6100,
+        "title": "fix(map): guard the release workflow with the new tokens",
+        "lane": "design",
+        "at": "2026-02-10T16:29:18Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6100"
+      },
+      {
+        "number": 6003,
+        "title": "feat(e2e): introduce the migration dry run",
+        "lane": "cicd",
+        "at": "2026-02-10T16:27:19Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6003"
+      },
+      {
+        "number": 6122,
+        "title": "test(tabs): rename the onboarding checklist with keyboard navigation",
+        "lane": "design",
+        "at": "2026-02-10T16:05:30Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6122"
+      },
+      {
+        "number": 6117,
+        "title": "fix(tabs): handle the image resizer job with keyboard navigation",
+        "lane": "ticket",
+        "at": "2026-02-10T15:59:35Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6117"
+      },
+      {
+        "number": 6089,
+        "title": "fix(ci): guard the 3D camera controls after a failed upload",
+        "lane": "design",
+        "at": "2026-02-10T15:52:46Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6089"
+      },
+      {
+        "number": 6069,
+        "title": "fix(ci): restore the address autocomplete on the first load",
+        "lane": "design",
+        "at": "2026-02-10T15:40:57Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6069"
+      },
+      {
+        "number": 6055,
+        "title": "fix(auth): restore the onboarding checklist in the print view",
+        "lane": "design",
+        "at": "2026-02-10T15:40:11Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6055"
+      },
+      {
+        "number": 6050,
+        "title": "fix(e2e): fix the onboarding checklist when the network drops",
+        "lane": "design",
+        "at": "2026-02-10T15:39:29Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6050"
+      },
+      {
+        "number": 6106,
+        "title": "fix(map): repair the sign-in form on the first load",
+        "lane": "ticket",
+        "at": "2026-02-10T15:38:31Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6106"
+      },
+      {
+        "number": 6001,
+        "title": "fix(release): handle the address autocomplete on slow connections",
+        "lane": "design",
+        "at": "2026-02-10T15:37:26Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6001"
+      },
+      {
+        "number": 6037,
+        "title": "fix(export): handle the building preview on the first load",
+        "lane": "design",
+        "at": "2026-02-10T15:31:36Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6037"
+      },
+      {
+        "number": 6007,
+        "title": "fix(map): handle the migration dry run when the network drops",
+        "lane": "design",
+        "at": "2026-02-10T15:30:57Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6007"
+      },
+      {
+        "number": 5958,
+        "title": "fix(ci): stop the share dialog in the print view",
+        "lane": "design",
+        "at": "2026-02-10T15:30:12Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/5958"
+      },
+      {
+        "number": 5959,
+        "title": "fix(auth): stop the notification badge when the network drops",
+        "lane": "design",
+        "at": "2026-02-10T15:29:32Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/5959"
+      },
+      {
+        "number": 6120,
+        "title": "fix(tabs): restore the Docker layer cache with reduced motion",
+        "lane": "design",
+        "at": "2026-02-10T15:21:11Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6120"
+      },
+      {
+        "number": 6095,
+        "title": "fix(map): repair the terrain tiles with keyboard navigation",
+        "lane": "ticket",
+        "at": "2026-02-10T15:13:01Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6095"
+      },
+      {
+        "number": 6119,
+        "title": "fix(tabs): repair the flaky checkout test after a failed upload",
+        "lane": "design",
+        "at": "2026-02-10T15:06:35Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6119"
+      },
+      {
+        "number": 6118,
+        "title": "test(ui): rename the saved searches list for empty results",
+        "lane": "design",
+        "at": "2026-02-10T14:43:40Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6118"
+      },
+      {
+        "number": 6115,
+        "title": "fix(docs): guard the Docker layer cache with keyboard navigation",
+        "lane": "design",
+        "at": "2026-02-10T14:22:45Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6115"
+      },
+      {
+        "number": 6108,
+        "title": "test(ui): tighten the 3D camera controls on slow connections, cover the lint step",
+        "lane": "ticket",
+        "at": "2026-02-10T13:43:43Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6108"
+      },
+      {
+        "number": 6111,
+        "title": "test(upload): rename the email digest after a failed upload",
+        "lane": "design",
+        "at": "2026-02-10T13:14:31Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6111"
+      },
+      {
+        "number": 6110,
+        "title": "test(a11y): simplify the loading skeleton for French addresses",
+        "lane": "ticket",
+        "at": "2026-02-10T13:11:10Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6110"
+      },
+      {
+        "number": 6105,
+        "title": "refactor(ui): tighten the nightly build in the admin list",
+        "lane": "design",
+        "at": "2026-02-10T12:35:31Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6105"
+      },
+      {
+        "number": 6092,
+        "title": "feat(release): enable the sign-in form, align the building preview after a failed upload",
+        "lane": "ticket",
+        "at": "2026-02-10T12:30:34Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6092"
+      },
+      {
+        "number": 6103,
+        "title": "refactor(search): stabilise the type-check cache for French addresses",
+        "lane": "design",
+        "at": "2026-02-10T12:16:39Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6103"
+      },
+      {
+        "number": 6094,
+        "title": "feat(upload): introduce the cold-start probe with keyboard navigation",
+        "lane": "ticket",
+        "at": "2026-02-10T12:10:04Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6094"
+      },
+      {
+        "number": 6102,
+        "title": "refactor(deps): document the roof shading on Safari",
+        "lane": "design",
+        "at": "2026-02-10T12:07:29Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6102"
+      },
+      {
+        "number": 6099,
+        "title": "refactor(ci): split the migration dry run after a refresh",
+        "lane": "design",
+        "at": "2026-02-10T11:41:58Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6099"
+      },
+      {
+        "number": 6098,
+        "title": "fix(upload): retry the settings drawer with keyboard navigation",
+        "lane": "release",
+        "at": "2026-02-10T11:33:25Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6098"
+      },
+      {
+        "number": 6093,
+        "title": "fix(admin): retry the onboarding checklist on the first load",
+        "lane": "design",
+        "at": "2026-02-10T11:23:43Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6093"
+      },
+      {
+        "number": 6096,
+        "title": "refactor(release): tighten the project summary card after a refresh",
+        "lane": "design",
+        "at": "2026-02-10T11:17:16Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6096"
+      },
+      {
+        "number": 6091,
+        "title": "refactor(release): document the parcel search box when the network drops",
+        "lane": "design",
+        "at": "2026-02-10T11:16:29Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6091"
+      },
+      {
+        "number": 6082,
+        "title": "feat(map): support the help centre links on the first load",
+        "lane": "tabs",
+        "at": "2026-02-10T11:14:11Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6082"
+      },
+      {
+        "number": 6090,
+        "title": "refactor(deps): document the measurement tool on slow connections",
+        "lane": "design",
+        "at": "2026-02-10T10:48:46Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6090"
+      },
+      {
+        "number": 6088,
+        "title": "fix(search): stop the parcel search box with keyboard navigation",
+        "lane": "design",
+        "at": "2026-02-10T10:47:14Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6088"
+      },
+      {
+        "number": 6073,
+        "title": "fix(a11y): handle the address autocomplete for French addresses",
+        "lane": "design",
+        "at": "2026-02-10T10:27:02Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6073"
+      },
+      {
+        "number": 6087,
+        "title": "test(tabs): stabilise the release workflow on slow connections",
+        "lane": "tabs",
+        "at": "2026-02-10T10:25:50Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6087"
+      },
+      {
+        "number": 6086,
+        "title": "test(docs): tighten the measurement tool before the freeze",
+        "lane": "design",
+        "at": "2026-02-10T10:21:03Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6086"
+      },
+      {
+        "number": 6080,
+        "title": "fix(a11y): repair the onboarding checklist when the network drops",
+        "lane": "design",
+        "at": "2026-02-10T10:19:54Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6080"
+      },
+      {
+        "number": 6021,
+        "title": "feat(docs): introduce the image resizer job with keyboard navigation",
+        "lane": "ticket",
+        "at": "2026-02-10T10:17:49Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6021"
+      },
+      {
+        "number": 6085,
+        "title": "refactor(map): stabilise the image resizer job in the admin list",
+        "lane": "design",
+        "at": "2026-02-10T10:15:00Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6085"
+      },
+      {
+        "number": 6079,
+        "title": "feat(admin): introduce the 3D camera controls for long street names",
+        "lane": "tabs",
+        "at": "2026-02-10T10:03:33Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6079"
+      },
+      {
+        "number": 6081,
+        "title": "test(a11y): tighten the loading skeleton for French addresses",
+        "lane": "ticket",
+        "at": "2026-02-10T09:45:56Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6081"
+      },
+      {
+        "number": 5979,
+        "title": "fix(e2e): retry the migration dry run with keyboard navigation",
+        "lane": "ticket",
+        "at": "2026-02-10T09:34:10Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/5979"
+      },
+      {
+        "number": 6077,
+        "title": "fix(search): repair the settings drawer after a failed upload",
+        "lane": "design",
+        "at": "2026-02-10T09:27:21Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6077"
+      },
+      {
+        "number": 6074,
+        "title": "test(release): cache the type-check cache with reduced motion, simplify the chimney model",
+        "lane": "ticket",
+        "at": "2026-02-10T09:23:39Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6074"
+      },
+      {
+        "number": 6070,
+        "title": "feat(docs): expose the photo upload with keyboard navigation",
+        "lane": "ticket",
+        "at": "2026-02-10T09:16:44Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6070"
+      },
+      {
+        "number": 6041,
+        "title": "fix(auth): stop the Docker layer cache for French addresses",
+        "lane": "tabs",
+        "at": "2026-02-10T09:07:02Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6041"
+      },
+      {
+        "number": 6067,
+        "title": "fix(a11y): handle the flaky checkout test for long street names",
+        "lane": "design",
+        "at": "2026-02-10T09:02:12Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6067"
+      },
+      {
+        "number": 6034,
+        "title": "feat(ci): support the loading skeleton on small tablets",
+        "lane": "ticket",
+        "at": "2026-02-10T09:01:11Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6034"
+      },
+      {
+        "number": 6030,
+        "title": "feat(roof): expose the cadastre layer for French addresses",
+        "lane": "ticket",
+        "at": "2026-02-10T08:55:10Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6030"
+      },
+      {
+        "number": 6068,
+        "title": "chore(upload): tighten the project summary card in the admin list",
+        "lane": "release",
+        "at": "2026-02-10T08:44:52Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6068"
+      },
+      {
+        "number": 6064,
+        "title": "fix(ui): handle the cold-start probe after a failed upload",
+        "lane": "design",
+        "at": "2026-02-10T08:20:35Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6064"
+      },
+      {
+        "number": 6061,
+        "title": "fix(ci): restore the building preview when the network drops",
+        "lane": "design",
+        "at": "2026-02-10T08:08:19Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6061"
+      },
+      {
+        "number": 5941,
+        "title": "feat(map): show the chimney model with keyboard navigation, align the street-view link",
+        "lane": "ticket",
+        "at": "2026-02-10T08:04:09Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/5941"
+      },
+      {
+        "number": 5991,
+        "title": "feat(tabs): expose the help centre links with keyboard navigation",
+        "lane": "ticket",
+        "at": "2026-02-10T08:03:36Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/5991"
+      },
+      {
+        "number": 6060,
+        "title": "refactor(map): polish the flaky checkout test when the network drops",
+        "lane": "design",
+        "at": "2026-02-10T07:16:30Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6060"
+      },
+      {
+        "number": 6057,
+        "title": "fix(docs): guard the migration dry run for French addresses",
+        "lane": "design",
+        "at": "2026-02-10T06:55:43Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6057"
+      },
+      {
+        "number": 6058,
+        "title": "fix(e2e): restore the project summary card when the network drops",
+        "lane": "design",
+        "at": "2026-02-10T06:54:44Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6058"
+      },
+      {
+        "number": 6056,
+        "title": "test(e2e): split the deploy preview when the network drops",
+        "lane": "design",
+        "at": "2026-02-10T06:32:40Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6056"
+      },
+      {
+        "number": 6054,
+        "title": "fix(ui): guard the invoice page on slow connections",
+        "lane": "design",
+        "at": "2026-02-10T05:18:23Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6054"
+      },
+      {
+        "number": 6052,
+        "title": "fix(a11y): guard the print stylesheet with keyboard navigation",
+        "lane": "design",
+        "at": "2026-02-10T05:03:14Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6052"
+      },
+      {
+        "number": 5890,
+        "title": "fix(auth): retry the geocoder fallback when the network drops",
+        "lane": "suivi",
+        "at": "2026-02-10T04:39:27Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/5890"
+      },
+      {
+        "number": 6053,
+        "title": "test(auth): split the address autocomplete in the admin list",
+        "lane": "design",
+        "at": "2026-02-10T04:35:42Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6053"
+      },
+      {
+        "number": 6051,
+        "title": "fix(deps): retry the migration dry run with reduced motion",
+        "lane": "design",
+        "at": "2026-02-10T04:34:51Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6051"
+      },
+      {
+        "number": 6033,
+        "title": "fix(e2e): repair the type-check cache with keyboard navigation",
+        "lane": "design",
+        "at": "2026-02-10T03:19:44Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6033"
+      },
+      {
+        "number": 6020,
+        "title": "test(search): split the settings drawer for empty results",
+        "lane": "design",
+        "at": "2026-02-10T02:46:45Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6020"
+      },
+      {
+        "number": 6045,
+        "title": "feat(a11y): expose the PDF export with keyboard navigation",
+        "lane": "rely",
+        "at": "2026-02-10T02:44:49Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6045"
+      },
+      {
+        "number": 6024,
+        "title": "refactor(tabs): rework the cadastre layer for empty results",
+        "lane": "design",
+        "at": "2026-02-10T02:44:17Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6024"
+      },
+      {
+        "number": 6004,
+        "title": "fix(upload): handle the migration dry run on slow connections",
+        "lane": "design",
+        "at": "2026-02-10T02:42:11Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6004"
+      },
+      {
+        "number": 6047,
+        "title": "feat(roof): introduce the type-check cache in CI",
+        "lane": "rely",
+        "at": "2026-02-10T02:40:40Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6047"
+      },
+      {
+        "number": 6012,
+        "title": "feat(export): add the staging deploy in dark mode",
+        "lane": "rely",
+        "at": "2026-02-10T02:15:41Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6012"
+      },
+      {
+        "number": 6031,
+        "title": "feat(map): show the onboarding checklist",
+        "lane": "rely",
+        "at": "2026-02-10T02:14:13Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6031"
+      },
+      {
+        "number": 6029,
+        "title": "feat(export): show the e2e retry policy",
+        "lane": "rely",
+        "at": "2026-02-10T02:12:50Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6029"
+      },
+      {
+        "number": 6026,
+        "title": "feat(upload): add the Playwright shards",
+        "lane": "rely",
+        "at": "2026-02-10T02:06:20Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6026"
+      },
+      {
+        "number": 6025,
+        "title": "feat(deps): add the photo upload on slow connections",
+        "lane": "rely",
+        "at": "2026-02-10T02:05:18Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6025"
+      },
+      {
+        "number": 5965,
+        "title": "feat(ci): introduce the settings drawer on slow connections",
+        "lane": "cicd",
+        "at": "2026-02-10T02:02:05Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/5965"
+      },
+      {
+        "number": 5791,
+        "title": "feat(deps): show the 3D camera controls with keyboard navigation",
+        "lane": "cicd",
+        "at": "2026-02-10T01:59:19Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/5791"
+      },
+      {
+        "number": 5807,
+        "title": "fix(auth): retry the share dialog with keyboard navigation",
+        "lane": "cicd",
+        "at": "2026-02-10T01:58:04Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/5807"
+      },
+      {
+        "number": 5719,
+        "title": "ci(a11y): stabilise the image resizer job on slow connections",
+        "lane": "cicd",
+        "at": "2026-02-10T01:54:33Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/5719"
+      },
+      {
+        "number": 6028,
+        "title": "fix(roof): stop the address autocomplete with keyboard navigation",
+        "lane": "design",
+        "at": "2026-02-10T01:52:03Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6028"
+      },
+      {
+        "number": 5859,
+        "title": "ci(map): speed up the saved searches list on the first load",
+        "lane": "cicd",
+        "at": "2026-02-10T01:50:58Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/5859"
+      },
+      {
+        "number": 6010,
+        "title": "fix(ci): guard the photo upload on the first load",
+        "lane": "cicd",
+        "at": "2026-02-10T01:50:20Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6010"
+      },
+      {
+        "number": 6032,
+        "title": "refactor(upload): split the saved searches list for long street names",
+        "lane": "design",
+        "at": "2026-02-10T01:44:47Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6032"
+      },
+      {
+        "number": 6016,
+        "title": "feat(search): show the invoice page after a failed upload",
+        "lane": "rely",
+        "at": "2026-02-10T01:37:21Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6016"
+      },
+      {
+        "number": 6023,
+        "title": "test(docs): rename the onboarding checklist after a failed upload",
+        "lane": "design",
+        "at": "2026-02-10T01:36:23Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6023"
+      },
+      {
+        "number": 5792,
+        "title": "fix(auth): fix the type-check cache, rename the help centre links with keyboard navigation",
+        "lane": "cicd",
+        "at": "2026-02-10T01:35:09Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/5792"
+      },
+      {
+        "number": 5993,
+        "title": "fix(ui): retry the plot outline on Safari",
+        "lane": "cicd",
+        "at": "2026-02-10T01:32:58Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/5993"
+      },
+      {
+        "number": 5889,
+        "title": "feat(tabs): expose the terrain tiles, remove the matrix build for French addresses",
+        "lane": "rely",
+        "at": "2026-02-10T01:32:02Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/5889"
+      },
+      {
+        "number": 6018,
+        "title": "fix(search): retry the notification badge with keyboard navigation",
+        "lane": "rely",
+        "at": "2026-02-10T01:31:30Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6018"
+      },
+      {
+        "number": 6015,
+        "title": "fix(admin): retry the geocoder fallback after a failed upload",
+        "lane": "rely",
+        "at": "2026-02-10T01:09:25Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6015"
+      },
+      {
+        "number": 5990,
+        "title": "feat(admin): add the migration dry run when the network drops",
+        "lane": "ticket",
+        "at": "2026-02-10T01:02:57Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/5990"
+      },
+      {
+        "number": 5911,
+        "title": "feat(upload): enable the building preview with reduced motion",
+        "lane": "release",
+        "at": "2026-02-10T00:55:27Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/5911"
+      },
+      {
+        "number": 5953,
+        "title": "feat(ui): support the Docker layer cache with reduced motion",
+        "lane": "ticket",
+        "at": "2026-02-10T00:37:32Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/5953"
+      },
+      {
+        "number": 5985,
+        "title": "feat(admin): show the settings drawer with keyboard navigation",
+        "lane": "ticket",
+        "at": "2026-02-10T00:33:07Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/5985"
+      },
+      {
+        "number": 5982,
+        "title": "test(a11y): document the onboarding checklist when the network drops",
+        "lane": "roof",
+        "at": "2026-02-10T00:32:12Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/5982"
+      },
+      {
+        "number": 5970,
+        "title": "feat(auth): expose the cache key on small tablets",
+        "lane": "tabs",
+        "at": "2026-02-10T00:26:33Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/5970"
+      },
+      {
+        "number": 5998,
+        "title": "test(roof): cache the e2e retry policy after a failed upload",
+        "lane": "design",
+        "at": "2026-02-10T00:19:02Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/5998"
+      },
+      {
+        "number": 6006,
+        "title": "Speed up the flaky checkout test",
+        "lane": "release",
+        "at": "2026-02-10T00:17:53Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6006"
+      },
+      {
+        "number": 6005,
+        "title": "Simplify the print stylesheet when the network drops",
+        "lane": "release",
+        "at": "2026-02-10T00:15:07Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6005"
+      },
+      {
+        "number": 5920,
+        "title": "feat(ui): introduce the 3D camera controls with reduced motion",
+        "lane": "rely",
+        "at": "2026-02-10T00:09:56Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/5920"
+      },
+      {
+        "number": 5995,
+        "title": "docs(e2e): tighten the cookie banner on phones",
+        "lane": "cicd",
+        "at": "2026-02-10T00:07:32Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/5995"
+      },
+      {
+        "number": 5957,
+        "title": "fix(map): repair the e2e retry policy with keyboard navigation",
+        "lane": "design",
+        "at": "2026-02-10T00:02:34Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/5957"
+      },
+      {
+        "number": 5997,
+        "title": "feat(docs): show the address autocomplete when the network drops",
+        "lane": "rely",
+        "at": "2026-02-09T23:52:03Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/5997"
+      },
+      {
+        "number": 5994,
+        "title": "fix(tabs): handle the building preview with the new tokens",
+        "lane": "unlabelled",
+        "at": "2026-02-09T23:51:00Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/5994"
+      },
+      {
+        "number": 5996,
+        "title": "fix(admin): restore the geocoder fallback when the network drops",
+        "lane": "suivi",
+        "at": "2026-02-09T23:47:12Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/5996"
+      },
+      {
+        "number": 5945,
+        "title": "feat(roof): add the date picker in the print view",
+        "lane": "ticket",
+        "at": "2026-02-09T23:45:56Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/5945"
+      },
+      {
+        "number": 5948,
+        "title": "feat(docs): add the staging deploy after a failed upload",
+        "lane": "ticket",
+        "at": "2026-02-09T23:44:51Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/5948"
+      },
+      {
+        "number": 5967,
+        "title": "fix(upload): retry the project summary card on slow connections",
+        "lane": "rely",
+        "at": "2026-02-09T23:42:26Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/5967"
+      },
+      {
+        "number": 5992,
+        "title": "test(a11y): bump the flaky checkout test in dark mode",
+        "lane": "unlabelled",
+        "at": "2026-02-09T23:35:30Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/5992"
+      },
+      {
+        "number": 5954,
+        "title": "fix(deps): restore the loading skeleton after a failed upload",
+        "lane": "design",
+        "at": "2026-02-09T23:31:05Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/5954"
+      },
+      {
+        "number": 5942,
+        "title": "fix(admin): stop the 3D camera controls with keyboard navigation",
+        "lane": "design",
+        "at": "2026-02-09T23:27:45Z",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/5942"
+      }
+    ],
+    "dataGaps": [
+      "events: 32 undated entries left out"
+    ]
   }
 }

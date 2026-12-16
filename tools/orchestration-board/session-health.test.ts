@@ -103,6 +103,8 @@ function snapshot(overrides: Partial<Snapshot> = {}): Snapshot {
       lastShipped: null,
     },
     boardReport: EMPTY_BOARD_REPORT,
+    releasePath: null,
+    releasePathError: null,
     notes: { sources: "", parsing: "", states: "" },
     ...overrides,
   };

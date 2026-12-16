@@ -355,6 +355,8 @@ test("interleaves today's merged PRs with Board timeline events newest first and
     stale: [],
     release: { declared: { state: "shipped", pin: "abcdef12", eta: null, blocker: null }, failedPins: [], freeze: false, freezeUntil: null, exempt: [], lastShipped: null },
     boardReport,
+    releasePath: null,
+    releasePathError: null,
     notes: { sources: "", parsing: "", states: "" },
   };
   const board = derive(snapshot, WINTER_NOW.getTime());

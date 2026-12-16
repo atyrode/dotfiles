@@ -223,9 +223,11 @@ function setTheme(t) {
   if (t) document.documentElement.dataset.theme = t;
 }
 document.addEventListener("click", (e) => {
-  const t = e.target.closest("[data-open],[data-close],[data-focus],[data-hold],[data-unhold],#refresh,#theme,.scrim");
+  const t = e.target.closest("[data-open],[data-close],[data-focus],[data-hold],[data-unhold],[data-expand-release],[data-scroll-release],#refresh,#theme,.scrim");
   if (!t) return;
   if (t.dataset.open) openDrawer(t.dataset.open);
+  else if (t.hasAttribute("data-scroll-release")) $("#release-section")?.scrollIntoView({ behavior: "smooth" });
+  else if (t.hasAttribute("data-expand-release")) { releaseExpanded = !releaseExpanded; paint(); }
   else if (t.dataset.focus) fetch("/focus", { method: "POST", body: t.dataset.focus });
   else if (t.dataset.hold || t.dataset.unhold) {
     const holding = !!t.dataset.hold;
@@ -258,6 +260,42 @@ function boot() {
 const TONE = { freeze: "amber", ci: "amber", conflict: "red", other: "red", queue: "grey" };
 const pill = (icon, n, tone, title) => `<span class="pill ${n ? tone : "zero"}" title="${title}">${ic(icon)}${n}</span>`;
 const pills = (l) => pill("review", l.pills.review, "", "In review") + pill("blocked", l.pills.blocked, "red", "Blocked") + pill("landed", l.pills.landed, "green", "Landed today");
+let releaseExpanded = false;
+function noteInline(s) {
+  const re = /!\[[^\]]*\]\([^)]*\)|\[([^\]]+)\]\(([^)]+)\)|\*\*([^*]+)\*\*/g;
+  let out = "", start = 0;
+  for (const m of s.matchAll(re)) {
+    out += esc(s.slice(start, m.index));
+    if (m[1]) {
+      const url = /^(?:https:\/\/|\/|[^:]+$)/i.test(m[2]) && !/(?:^|\/)media\//i.test(m[2]) ? new URL(m[2], `https://github.com/${S.repo}/blob/${S.releaseRun.sha}/release-notes/`).href : null;
+      out += url ? `<a href="${esc(url)}" target="_blank" rel="noopener">${esc(m[1])}</a>` : esc(m[1]);
+    } else if (m[3]) out += `<strong>${esc(m[3])}</strong>`;
+    start = m.index + m[0].length;
+  }
+  return out + esc(s.slice(start));
+}
+function noteHTML(text) {
+  let list = false, out = "";
+  for (const line of text.split("\n")) {
+    const heading = /^(#{1,4})\s+(.+)$/.exec(line), bullet = /^\s*[-*]\s+(.+)$/.exec(line);
+    if (!bullet && list) { out += "</ul>"; list = false; }
+    if (heading) out += `<h${heading[1].length + 2}>${noteInline(heading[2])}</h${heading[1].length + 2}>`;
+    else if (bullet) { if (!list) { out += "<ul>"; list = true; } out += `<li>${noteInline(bullet[1])}</li>`; }
+    else if (line.trim() && !/^\s*!\[/.test(line)) out += `<p>${noteInline(line)}</p>`;
+  }
+  return out + (list ? "</ul>" : "");
+}
+function releaseSection(r) {
+  if (!r) return "";
+  const time = (s) => s ? paris(s, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) + " Paris" : "";
+  const status = r.status === "waiting" ? "Waiting for your approval" : r.status === "deploying" ? "Deploying" : r.status === "deployed" ? `Deployed ${time(r.deployedAt)}` : `Failed${r.failedJob ? ` · ${r.failedJob}` : ""}`;
+  const stages = [`Dispatched · ${time(r.dispatchedAt)}`, r.approvedBy ? `Approved · ${r.approvedBy}${r.approvedAt ? ` · ${time(r.approvedAt)}` : ""}` : null, r.deployedAt ? `Deployed · ${time(r.deployedAt)}` : null, r.recordedAt ? `Recorded · ${time(r.recordedAt)}` : null].filter(Boolean);
+  const parts = (r.notes ?? "").split(/(?=^(?:##\s|\*\*[^*\n]+\*\*\s*$))/m), first = parts.slice(0, parts[0]?.trim() ? 2 : 1).join("");
+  return `<section class="card release-section" id="release-section"><div class="release-head"><h2>Release ${esc(r.date ?? "")} · ${esc(r.sha.slice(0, 8))}</h2><strong>${esc(status)}</strong></div>
+    <div class="release-stages">${stages.map((s) => `<span>${esc(s)}</span>`).join("<span>→</span>")}</div>
+    <div class="actions">${r.status === "waiting" ? `<a class="btn primary" target="_blank" rel="noopener" href="${esc(r.url)}">Approve on GitHub ${ic("out")}</a>` : ""}<a class="btn" target="_blank" rel="noopener" href="${esc(r.url)}">Run on GitHub ${ic("out")}</a>${r.changelog ? `<a class="btn" target="_blank" rel="noopener" href="${esc(r.changelog)}">Changelog on GitHub ${ic("out")}</a>` : ""}</div>
+    ${r.notes ? `<div class="release-notes">${noteHTML(releaseExpanded ? r.notes : first)}</div>${r.notes !== first ? `<button class="held-link" data-expand-release>${releaseExpanded ? "Show less" : "Show all"}</button>` : ""}` : ""}</section>`;
+}
 
 /** One question put to him: the row opens its details, the button goes straight to where he answers. */
 function askHTML(a) {
@@ -323,11 +361,10 @@ function renderMain() {
   <div class="tiles">
     <button class="card tile ${B.counts.needsYou ? "you" : "quiet"}" data-open="asks"><span class="eyebrow">Needs you</span><span class="big">${B.counts.needsYou}</span>
       ${B.counts.held ? `<span class="sub">+${B.counts.held} on hold</span>` : ""}</button>
-    <div class="card tile ${r.light}"><button class="release-detail" data-open="release"><span class="eyebrow">Release</span><span class="big">${esc(cap(r.state))}</span>
-      <span class="sub">${r.blocker ? `Blocked by ${esc(r.blocker.label.charAt(0).toLowerCase() + r.blocker.label.slice(1))}` : "No blocker known"}</span>
+    <div class="card tile ${r.light}"><button class="release-detail" ${S.releaseRun ? "data-scroll-release" : `data-open="release"`}><span class="eyebrow">Release</span><span class="big">${esc(S.releaseRun ? ({ waiting: "Waiting for approval", deploying: "Deploying", deployed: "Deployed", failed: "Failed" })[S.releaseRun.status] : cap(r.state))}</span>
+      <span class="sub">${S.releaseRun ? `View release ${esc(S.releaseRun.sha.slice(0, 8))} ↓` : r.blocker ? `Blocked by ${esc(r.blocker.label.charAt(0).toLowerCase() + r.blocker.label.slice(1))}` : "No blocker known"}</span>
       <span class="viz">${[0, 1, 2, 3].map((i) => `<i style="flex:1" class="${i === at ? "" : i < at ? "dim" : "off"}"></i>`).join("")}</span>
-      <span class="sub muted">${r.pin ? `pin <span class="mono">${esc(r.pin)}</span>${r.pinNote ? " failed" : ""} · ` : ""}${r.eta ? `ETA ${esc(r.eta)}` : "no ETA"}</span></button>
-      ${yours.find((a) => a.deploy) ? answerLink(yours.find((a) => a.deploy), "go") : ""}</div>
+      <span class="sub muted">${r.pin ? `pin <span class="mono">${esc(r.pin)}</span>${r.pinNote ? " failed" : ""} · ` : ""}${r.eta ? `ETA ${esc(r.eta)}` : "no ETA"}</span></button></div>
     <button class="card tile ${B.counts.stuck ? "amber" : "quiet"}" data-open="stuck"><span class="eyebrow">Stuck</span><span class="big">${B.counts.stuck}</span>
       <span class="sub">${B.stuck.slice(0, 2).map((c) => `${c.items.length} ${esc(c.short === "freeze" ? "frozen" : c.on ? "on " + c.short : c.short)}`).join(" · ") || "Nothing is stuck"}</span>
       <span class="viz">${B.stuck.map((c) => `<i style="flex:${c.items.length}" class="${TONE[c.id] ?? "amber"}" title="${c.items.length} ${esc(c.label)}"></i>`).join("")}</span></button>
@@ -347,6 +384,7 @@ function renderMain() {
       <button class="all" data-open="asks">${B.counts.notAsked} not asked yet ${ic("arrow")}</button>
     </section>
   </div>
+  ${releaseSection(S.releaseRun)}
   ${B.housekeeping ? `<button class="house" data-open="housekeeping">Housekeeping · ${B.housekeeping} records to tidy</button>` : ""}`;
   drawMap();
 }

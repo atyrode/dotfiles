@@ -82,6 +82,7 @@ export interface Promise_ { lane: string; text: string; done: boolean; items: nu
 export interface Stale { item: string; reason: string; lane: string | null; ageHours: number | null; source: "parsed" | "inferred" }
 export interface LiveAsk { id: string; paneId: number; sessionFile: string; lane: string | null; session: string; tab: string; title: string; since: string; question: string; tickets: number[]; more: number; url: string | null }
 export interface PendingDeploy { id: number; sha: string; since: string; url: string; changelog: string | null }
+export interface ReleaseRun { id: number; sha: string; date: string | null; status: "waiting" | "deploying" | "deployed" | "failed"; url: string; changelog: string | null; notes: string | null; dispatchedAt: string; approvedBy: string | null; approvedAt: string | null; deployedAt: string | null; failedJob: string | null; recordedAt: string | null }
 export interface HeldSession { sessionFile: string; label: string; heldAt: string }
 
 
@@ -89,7 +90,7 @@ export interface Snapshot {
   generatedAt: string; repo: string;
   thresholds: { stalePrHours: number; staleIssueHours: number; staleManifestHours: number };
   lanes: Lane[]; items: Item[]; dependencies: Dependency[]; holds: Hold[];
-  operatorDecisions: Decision[]; liveAsks: LiveAsk[]; pendingDeploys: PendingDeploy[]; held: HeldSession[]; promises: Promise_[]; stale: Stale[]; release: Release;
+  operatorDecisions: Decision[]; liveAsks: LiveAsk[]; pendingDeploys: PendingDeploy[]; releaseRun: ReleaseRun | null; held: HeldSession[]; promises: Promise_[]; stale: Stale[]; release: Release;
   notes: { sources: string; parsing: string; states: string };
 }
 
@@ -117,23 +118,28 @@ async function gh<T>(args: string[]): Promise<T> {
   return JSON.parse(out) as T; // output of our own `--json` field list
 }
 
-interface WaitingRun { id: number; path: string; display_title: string; head_sha: string; created_at: string; updated_at: string; html_url: string }
-interface RelayRun { repo: string; id: number; path: string; title: string; sha: string; createdAt: string; updatedAt: string; url: string; event: string; status: string }
+interface WaitingRun { id: number; path: string; display_title: string; head_sha: string; created_at: string; updated_at: string; html_url: string; status: string; conclusion: string | null }
+interface RelayRun { repo: string; id: number; path: string; title: string; sha: string; createdAt: string; updatedAt: string; url: string; event: string; status: string; conclusion: string | null }
 interface RelaySnapshot { lastSuccessAt: string; repos: string[]; truncatedRuns?: string[]; runs: RelayRun[] }
-const changelogCache = new Map<string, string | null>();
+interface Approval { state: string; user: { login: string }; submitted_at?: string | null }
+interface RunJob { name: string; conclusion: string | null; started_at: string | null; completed_at: string | null }
+const noteCache = new Map<string, { date: string | null; url: string | null; text: string | null }>();
 const deploymentCache = new Map<number, { environment: { name: string }; wait_timer_started_at: string | null }[]>();
+const approvalCache = new Map<number, { at: number; completed: boolean; data: Approval[] }>();
+const jobsCache = new Map<number, RunJob[]>();
+let recordedCache: { at: number; data: Record<string, string> } | null = null;
 let fallbackAt = 0, fallbackRuns: WaitingRun[] | null = null, fallbackError: unknown;
 let fallbackInflight: Promise<WaitingRun[]> | null = null;
-let deployInflight: Promise<PendingDeploy[]> | null = null;
+let deployInflight: Promise<{ pendingDeploys: PendingDeploy[]; releaseRun: ReleaseRun | null }> | null = null;
 
 /** The relay tracks workflow_dispatch runs locally; deploy.yml uses only that event. */
-async function waitingRuns(): Promise<WaitingRun[]> {
+async function deployRuns(): Promise<WaitingRun[]> {
   const path = join(process.env.XDG_STATE_HOME ?? join(HOME, ".local/state"), "myparcelle/ci-status/status.json");
   if (existsSync(path)) {
     const relay = JSON.parse(readFileSync(path, "utf8")) as RelaySnapshot;
     if (Date.now() - Date.parse(relay.lastSuccessAt) < 120_000 && relay.repos.includes(REPO) && !relay.truncatedRuns?.includes(`${REPO} workflow_dispatch`)) {
-      return relay.runs.filter((r) => r.repo === REPO && r.event === "workflow_dispatch" && r.status === "waiting" && r.path === ".github/workflows/deploy.yml")
-        .map((r) => ({ id: r.id, path: r.path, display_title: r.title, head_sha: r.sha, created_at: r.createdAt, updated_at: r.updatedAt, html_url: r.url }));
+      return relay.runs.filter((r) => r.repo === REPO && r.event === "workflow_dispatch" && r.path === ".github/workflows/deploy.yml")
+        .map((r) => ({ id: r.id, path: r.path, display_title: r.title, head_sha: r.sha, created_at: r.createdAt, updated_at: r.updatedAt, html_url: r.url, status: r.status, conclusion: r.conclusion }));
     }
   }
   if (fallbackInflight) return fallbackInflight;
@@ -142,38 +148,70 @@ async function waitingRuns(): Promise<WaitingRun[]> {
     throw fallbackError;
   }
   fallbackAt = Date.now();
-  fallbackInflight = gh<{ workflow_runs: WaitingRun[] }>(["api", `repos/${REPO}/actions/runs?status=waiting&per_page=100`])
+  fallbackInflight = gh<{ workflow_runs: WaitingRun[] }>(["api", `repos/${REPO}/actions/workflows/deploy.yml/runs?per_page=100`])
     .then((r) => fallbackRuns = r.workflow_runs).catch((e) => { fallbackError = e; if (fallbackRuns) return fallbackRuns; throw e; })
     .finally(() => { fallbackInflight = null; });
   return fallbackInflight;
 }
 
-export function pendingDeployments(): Promise<PendingDeploy[]> {
-  if (!deployInflight) deployInflight = collectPendingDeployments().finally(() => { deployInflight = null; });
+async function contents(path: string, ref?: string): Promise<string | null> {
+  try {
+    const file = await gh<{ content: string }>(["api", `repos/${REPO}/contents/${path}${ref ? `?ref=${ref}` : ""}`]);
+    return Buffer.from(file.content, "base64").toString("utf8");
+  } catch (e) { if (String(e).includes("HTTP 404")) return null; throw e; }
+}
+
+export function releaseStatus(): Promise<{ pendingDeploys: PendingDeploy[]; releaseRun: ReleaseRun | null }> {
+  if (!deployInflight) deployInflight = collectReleaseStatus().finally(() => { deployInflight = null; });
   return deployInflight;
 }
 
-async function collectPendingDeployments(): Promise<PendingDeploy[]> {
-  const runs = await waitingRuns();
-  const deploys = await Promise.all(runs.filter((r) => r.path.split("@")[0] === ".github/workflows/deploy.yml").map(async (run) => {
-    let pending = deploymentCache.get(run.id);
-    if (!pending) {
-      pending = await gh<{ environment: { name: string }; wait_timer_started_at: string | null }[]>(["api", `repos/${REPO}/actions/runs/${run.id}/pending_deployments`]);
-      deploymentCache.set(run.id, pending);
-    }
-    const production = pending.find((p) => p.environment.name === "production");
-    if (!production) return null;
-    const sha = /^deploy ([0-9a-f]{40})$/i.exec(run.display_title)?.[1] ?? run.head_sha;
-    if (!changelogCache.has(sha)) {
-      let files: { name: string }[];
-      try { files = await gh<{ name: string }[]>(["api", `repos/${REPO}/contents/release-notes?ref=${sha}`]); }
-      catch (e) { if (!String(e).includes("HTTP 404")) throw e; files = []; }
-      const latest = files.map((f) => f.name).filter((n) => /^\d{4}-\d{2}-\d{2}\.md$/.test(n)).sort().at(-1);
-      changelogCache.set(sha, latest ? `https://github.com/${REPO}/blob/${sha}/release-notes/${latest}` : null);
-    }
-    return { id: run.id, sha, since: production.wait_timer_started_at ?? run.updated_at ?? run.created_at, url: run.html_url, changelog: changelogCache.get(sha) ?? null };
-  }));
-  return deploys.filter((d): d is PendingDeploy => d !== null);
+async function collectReleaseStatus(): Promise<{ pendingDeploys: PendingDeploy[]; releaseRun: ReleaseRun | null }> {
+  const runs = (await deployRuns()).filter((r) => r.path.split("@")[0] === ".github/workflows/deploy.yml"
+    && (r.status !== "completed" || Date.now() - Date.parse(r.updated_at) < 12 * 3600_000))
+    .sort((a, b) => Number(a.status === "completed") - Number(b.status === "completed") || b.created_at.localeCompare(a.created_at));
+  const run = runs[0];
+  if (!run) return { pendingDeploys: [], releaseRun: null };
+  const sha = /^deploy ([0-9a-f]{40})$/i.exec(run.display_title)?.[1] ?? run.head_sha;
+  if (!noteCache.has(sha)) {
+    let files: { name: string }[];
+    try { files = await gh<{ name: string }[]>(["api", `repos/${REPO}/contents/release-notes?ref=${sha}`]); }
+    catch (e) { if (!String(e).includes("HTTP 404")) throw e; files = []; }
+    const latest = files.map((f) => f.name).filter((n) => /^\d{4}-\d{2}-\d{2}\.md$/.test(n)).sort().at(-1);
+    const raw = latest ? await contents(`release-notes/${latest}`, sha) : null;
+    noteCache.set(sha, { date: latest?.slice(0, -3) ?? null, url: latest ? `https://github.com/${REPO}/blob/${sha}/release-notes/${latest}` : null, text: raw && REDACT ? raw.replace(REDACT, "[name]") : raw });
+  }
+  const note = noteCache.get(sha)!;
+  let pending = deploymentCache.get(run.id);
+  if (run.status === "waiting" && !pending) {
+    pending = await gh<{ environment: { name: string }; wait_timer_started_at: string | null }[]>(["api", `repos/${REPO}/actions/runs/${run.id}/pending_deployments`]);
+    deploymentCache.set(run.id, pending);
+  }
+  const production = run.status === "waiting" ? pending?.find((p) => p.environment.name === "production") : undefined;
+  const cachedApproval = approvalCache.get(run.id);
+  if (!cachedApproval || (!cachedApproval.data.some((a) => a.state === "approved") && (run.status === "completed" ? !cachedApproval.completed : Date.now() - cachedApproval.at >= 60_000))) {
+    approvalCache.set(run.id, { at: Date.now(), completed: run.status === "completed", data: await gh<Approval[]>(["api", `repos/${REPO}/actions/runs/${run.id}/approvals`]) });
+  }
+  const approval = approvalCache.get(run.id)!.data.find((a) => a.state === "approved");
+  if (run.status === "completed" && !jobsCache.has(run.id)) {
+    const jobs = await gh<{ jobs: RunJob[] }>(["api", `repos/${REPO}/actions/runs/${run.id}/jobs?per_page=100`]);
+    jobsCache.set(run.id, jobs.jobs);
+  }
+  if (!recordedCache || Date.now() - recordedCache.at >= 300_000) {
+    const raw = await contents("release-notes/released.json");
+    recordedCache = { at: Date.now(), data: raw ? JSON.parse(raw) as Record<string, string> : {} };
+  }
+  const jobs = jobsCache.get(run.id) ?? [];
+  const status: ReleaseRun["status"] = production ? "waiting" : run.status !== "completed" ? "deploying" : run.conclusion === "success" ? "deployed" : "failed";
+  const releaseRun: ReleaseRun = {
+    id: run.id, sha, date: note.date, status, url: run.html_url, changelog: note.url, notes: note.text,
+    dispatchedAt: run.created_at, approvedBy: approval ? clean(approval.user.login) : null, approvedAt: approval?.submitted_at ?? null,
+    deployedAt: status === "deployed" ? jobs.find((j) => j.name === "deploy")?.completed_at ?? run.updated_at : null,
+    failedJob: status === "failed" ? jobs.find((j) => j.conclusion === "failure")?.name ?? null : null,
+    recordedAt: note.date ? recordedCache.data[note.date] ?? null : null,
+  };
+  const pendingDeploys = production ? [{ id: run.id, sha, since: production.wait_timer_started_at ?? run.updated_at ?? run.created_at, url: run.html_url, changelog: note.url }] : [];
+  return { pendingDeploys, releaseRun };
 }
 
 interface GhLabel { name: string }
@@ -584,7 +622,7 @@ export async function collect(): Promise<Snapshot> {
   const lanes = parseCharters();
   const manifests = readManifests().filter((m) => lanes.some((l) => l.id === m.lane || l.name.toLowerCase() === m.lane));
   await ternSessions(lanes);
-  const [liveAsks, pendingDeploys] = await Promise.all([pendingAsks(lanes), pendingDeployments()]);
+  const [liveAsks, { pendingDeploys, releaseRun }] = await Promise.all([pendingAsks(lanes), releaseStatus()]);
 
   const [prs, issues, mergedPrs, releases] = await Promise.all([
     gh<GhPr[]>(["pr", "list", "-R", REPO, "--state", "open", "--limit", "300", "--json", "number,title,labels,isDraft,reviewDecision,mergeStateStatus,updatedAt,url,headRefOid,statusCheckRollup"]),
@@ -764,7 +802,7 @@ export async function collect(): Promise<Snapshot> {
     repo: REPO,
     thresholds: { stalePrHours: STALE_PR_HOURS, staleIssueHours: STALE_ISSUE_HOURS, staleManifestHours: STALE_MANIFEST_HOURS },
     lanes, items, dependencies: deps, holds,
-    operatorDecisions: decisions, liveAsks, pendingDeploys, held: [],
+    operatorDecisions: decisions, liveAsks, pendingDeploys, releaseRun, held: [],
     promises, stale,
     release: parseRelease(manifests, allHolds, exempt, freezeActive, releases[0] ?? null),
     notes: {

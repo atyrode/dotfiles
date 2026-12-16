@@ -131,6 +131,16 @@ button.card:hover, .node:hover, .lrow:hover { border-color: var(--muted); }
 .hold-control, .held-link { color: var(--muted); font-size: 12.5px; }
 .hold-control:hover, .held-link:hover { color: var(--ink); }
 .held-link { margin: 8px 12px 0; align-self: flex-start; }
+.release-section { padding: 18px 22px; display: grid; gap: 14px; }
+.release-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px; }
+.release-head h2 { margin: 0; font-size: 19px; }
+.release-head strong { color: var(--ink2); font-size: 13px; }
+.release-stages, .release-section .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.release-stages { color: var(--ink2); font-size: 13px; }
+.release-notes { color: var(--ink2); line-height: 1.55; }
+.release-notes h3, .release-notes h4, .release-notes h5, .release-notes h6 { color: var(--ink); margin: 12px 0 6px; }
+.release-notes p, .release-notes ul { margin: 6px 0; }
+.release-notes a { color: var(--you); text-decoration: underline; }
 .calm { margin: 6px 12px; color: var(--muted); }
 .all { margin: auto 12px 4px; padding-top: 10px; display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 12.5px; font-weight: 600; }
 .all:hover, .house:hover { color: var(--ink); }

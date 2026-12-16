@@ -9,7 +9,7 @@
  *
  * Usage: bun serve.ts [--port 8787] [--host 127.0.0.1] [--interval 300] [--out DIR]
  */
-import { pendingAsks, pendingDeployments, TERN } from "./collect.ts";
+import { pendingAsks, releaseStatus, TERN } from "./collect.ts";
 import { applyHeld, page, readHeld, refresh, saveState, writeHeld } from "./refresh.ts";
 import type { State } from "./refresh.ts";
 
@@ -75,8 +75,8 @@ Bun.serve({
       return new Response(null, { status: code === 0 ? 204 : 502 });
     }
     if (url.pathname === "/state.json") {
-      const [liveAsks, pendingDeploys] = await Promise.all([pendingAsks(current.lanes), pendingDeployments()]);
-      current = applyHeld({ ...current, liveAsks, pendingDeploys }, Date.now());
+      const [liveAsks, release] = await Promise.all([pendingAsks(current.lanes), releaseStatus()]);
+      current = applyHeld({ ...current, liveAsks, ...release }, Date.now());
       saveState(current);
       return json(current);
     }

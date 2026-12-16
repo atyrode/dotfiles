@@ -796,8 +796,13 @@ exists to prevent, so the list lives on the machine and nowhere else.
 The same two hooks read it from `~/.config/atyrode/private-terms.txt` (under
 `$XDG_CONFIG_HOME` when that is set; nothing else can point them at another
 file). One term per line; blank lines and lines starting with `#` are ignored;
-matching is case-insensitive and literal, not a regular expression. Case
-folding is that of a UTF-8 locale the hooks pin themselves, so an accented
+matching is case-insensitive, literal (not a regular expression) and on whole
+words only: a term matches when the characters around it are not letters,
+digits or underscores, so a short name is not found inside an ordinary word,
+while `Name,` and `a name here` are caught. The price is that a term glued to
+other word characters is not caught either, as in `name_suffix`, `name2` or
+`myname`; list each such identifier as a term of its own. A term of several
+words matches that phrase. Case folding is that of a UTF-8 locale the hooks pin themselves, so an accented
 capital matches its lowercase spelling; the composed and decomposed Unicode
 spellings of one accented letter do **not** match each other, so list a term
 in each spelling that is in use. The file is **never committed** to any
@@ -806,6 +811,11 @@ that cannot be read, makes the hook refuse rather than run unchecked. A machine
 with no such file is simply not set up for the check, and the hooks pass in
 silence. Once the file exists the check fails closed: a scan that cannot
 finish is a refusal, never a pass.
+
+A finding names its location and nothing else. A file whose path holds a
+listed term anywhere in it, inside a longer word included (`name_notes.txt`),
+is reported as `private term found in a file whose name holds a listed term,
+line 2` instead of by its path.
 
 `pre-commit` scans the added lines of the staged diff and the staged file
 names. `pre-push` scans, for every ref pushed, the added lines, file names and

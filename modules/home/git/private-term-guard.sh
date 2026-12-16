@@ -9,8 +9,14 @@
 #                                       the pre-push ref list arrives on stdin
 #
 # The deny-list is a file outside every repository, one term per line, `#`
-# comments and blank lines ignored, matched as case-insensitive fixed strings:
+# comments and blank lines ignored, matched as case-insensitive whole-word fixed
+# strings (grep -F -i -w):
 #   ${XDG_CONFIG_HOME:-$HOME/.config}/atyrode/private-terms.txt
+# A match counts only when the characters around it are not word characters,
+# which are letters (accented ones included, in the pinned UTF-8 locale),
+# digits and the underscore: a name on the list is caught in `Name,` and in
+# `a name here` but not inside a longer word, and `name_suffix` or `1name`
+# are not caught either. A term of several words matches that phrase.
 # An absent file means the check is not set up on this machine and passes. A
 # file that exists but is group- or world-accessible, or cannot be read, is
 # refused: a deny-list that others can read is itself a disclosure. Past that
@@ -75,12 +81,18 @@ LC_ALL=C sed -e 's/\r$//' -e '/^[[:space:]]*#/d' -e '/^[[:space:]]*$/d' "$terms"
 # separated until only numbers are left, since a record may hold a newline). A
 # grep status above 1 is an error, not "no match": the check could not run, so
 # it refuses. Reads all of stdin, so an upstream writer never dies of SIGPIPE.
+# --substring as the first argument drops whole-word matching: used to decide
+# whether a path is safe to print.
 # shellcheck disable=SC2329 # reached through the checkers
 hit_indices() {
-  local st cutz=()
+  local st cutz=() word=(-w)
+  if [[ "${1:-}" == --substring ]]; then
+    word=()
+    shift
+  fi
   [[ "${1:-}" != -z ]] || cutz=(-z)
   set +e
-  grep -n -a -F -i -f "$pat" "$@" | cut "${cutz[@]}" -d: -f1 | tr '\0' '\n' |
+  grep -n -a -F -i "${word[@]}" -f "$pat" "$@" | cut "${cutz[@]}" -d: -f1 | tr '\0' '\n' |
     awk '!/^[0-9]+$/ { bad = 1; next } { print } END { exit bad }'
   st=("${PIPESTATUS[@]}")
   set -e
@@ -155,26 +167,39 @@ diff_hits() {
 
 # shellcheck disable=SC2329 # reached through scan's "$checker"
 check_diff() {
-  local hits
+  local hits locs red total
   hits=$(diff_hits) || return 2
   [[ -n "$hits" ]] || return 0
-  LC_ALL=C awk -v meta="$meta" '
+  total=$(LC_ALL=C awk 'END { print NR }' <<<"$hits") || return 2
+  locs=$(LC_ALL=C awk -v meta="$meta" '
     BEGIN { while ((getline l < meta) > 0) where[++k] = l }
-    NR <= 20 { print "private term found in " where[$1] }
-    END { if (NR > 20) print "private term found in " NR - 20 " more added lines" }
-  ' <<<"$hits" >&2 || return 2
+    NR <= 20 { print where[$1] }
+  ' <<<"$hits") || return 2
+  # A path is printed only if no listed term occurs anywhere in it, as part of
+  # a word or not: whole-word matching decides what is a finding, not what is
+  # safe to print, and a file named name_notes.txt is not a whole-word hit. A
+  # path git still quotes (it starts with a double quote, its odd bytes escaped
+  # as octal) could hide a term from the comparison, so it is never printed.
+  red=$(LC_ALL=C awk '{ sub(/:[0-9]*$/, ""); print }' <<<"$locs" | hit_indices --substring) || return 2
+  LC_ALL=C awk -v red="$red" -v total="$total" '
+    BEGIN { n = split(red, r, "\n"); for (i = 1; i <= n; i++) hide[r[i]] = 1 }
+    NR in hide || substr($0, 1, 1) == "\"" { ln = $0; sub(/^.*:/, "", ln); print "private term found in a file whose name holds a listed term, line " ln; next }
+    { print "private term found in " $0 }
+    END { if (total > 20) print "private term found in " total - 20 " more added lines" }
+  ' <<<"$locs" >&2 || return 2
   return 1
 }
 
 # scan <checker> <label> <git arguments...>: runs git and pipes what it prints
 # through the checker. 0 is clean and 1 a finding, which the checker has
 # already printed; 2 is a scan that did not complete, whether git or the checker
-# failed, and counts as a refusal just the same.
+# failed, and counts as a refusal just the same. Paths come out raw, never
+# escaped as octal, whatever the repository's core.quotePath says.
 scan() {
   local checker=$1 label=$2 st
   shift 2
   set +e
-  git "$@" | "$checker" "$label"
+  git -c core.quotePath=false "$@" | "$checker" "$label"
   st=("${PIPESTATUS[@]}")
   set -e
   if ((st[0] != 0 || st[1] > 1)); then

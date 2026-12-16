@@ -1,15 +1,21 @@
 # The reviewer's one sudo-able command (../../modules/nixos/github-reviewer-review.bash)
-# against a fake broker socket, and the account wiring on dev-01: the reviewer's
-# socket and broker caller are a dedicated account that is never the operator's,
-# the operator's account may run that one command (a libexec helper at a fixed
-# /etc path, not on PATH) as it and nothing else, and no other host carries any of it.
+# against a fake broker socket, and the account wiring on dev-01 once the route
+# is enabled by an explicit fixture App ID (it is off as dev-01 is declared):
+# the reviewer's socket and broker caller are a dedicated account that is never
+# the operator's, the operator's account may run that one command (a libexec
+# helper at a fixed /etc path, not on PATH) as it and nothing else, and no other
+# host carries any of it. Declared as it is, dev-01 has none of it.
 {
   lib,
   pkgs,
   nixosConfigs,
 }:
 let
-  dev = nixosConfigs.dev-01;
+  declared = nixosConfigs.dev-01;
+  # Explicit and scoped to this check: dev-01's own App ID is null, so the enabled path is never inherited.
+  dev = declared.extendModules {
+    modules = [ { atyrode.githubAgentBroker.reviewer.appId = "123456"; } ];
+  };
   operator = (import ../../fleet/hosts.nix).dev-01.username;
   socket = "/tmp/check-github-reviewer-review.sock";
   wrapper = import ../../modules/nixos/github-reviewer-review.nix { inherit pkgs socket; };
@@ -28,10 +34,8 @@ let
   rules = lib.filter (
     r: lib.elem "myparcelle-reviewer" (lib.toList (r.runAs or "root"))
   ) dev.config.security.sudo.extraRules;
-  # Its App ID cleared, the account and the rule go with the route.
-  withoutRoute = dev.extendModules {
-    modules = [ { atyrode.githubAgentBroker.reviewer.appId = lib.mkForce null; } ];
-  };
+  # As dev-01 is declared, its App ID is null: the account and the rule go with the route.
+  withoutRoute = declared;
   # The operator's own account as its caller would put the socket in reach of every agent session.
   asOperator = dev.extendModules {
     modules = [ { atyrode.githubAgentBroker.reviewer.callerUser = operator; } ];
@@ -76,13 +80,20 @@ assert lib.assertMsg
   )
   "the operator's account may run github-reviewer-review as the reviewer, that command alone, at its fixed /etc path under libexec/atyrode and never on PATH";
 assert lib.assertMsg (
-  !(withoutRoute.config.users.users ? myparcelle-reviewer)
+  withoutRoute.config.atyrode.githubAgentBroker.reviewer.appId == null
+  && !(withoutRoute.config.users.users ? myparcelle-reviewer)
   && !(withoutRoute.config.users.groups ? myparcelle-reviewer)
   && lib.all (
-    r: (r.runAs or "root") != "myparcelle-reviewer"
+    r:
+    (r.runAs or "root") != "myparcelle-reviewer"
+    && lib.all (
+      c: (if builtins.isString c then c else c.command) != "/etc/github-agent-broker/reviewer-review"
+    ) (r.commands or [ ])
   ) withoutRoute.config.security.sudo.extraRules
   && !(withoutRoute.config.environment.etc ? "github-agent-broker/reviewer-review")
-) "no reviewer account, rule or command without the reviewer route";
+  && !(withoutRoute.config.systemd.sockets ? github-agent-broker-reviewer)
+  && !(withoutRoute.config.clan.core.vars.generators ? github-reviewer-app)
+) "no reviewer account, rule, command, socket or key as dev-01 is declared: the route is off by default";
 assert lib.assertMsg (lib.any (
   a: !a.assertion && lib.hasInfix "must not be the operator's" a.message
 ) asOperator.config.assertions) "the reviewer's caller account cannot be set to the operator's";

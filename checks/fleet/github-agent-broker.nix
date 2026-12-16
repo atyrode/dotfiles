@@ -2,8 +2,9 @@
 # (./github-agent-broker-test.py), and its wiring on dev-01: the App key is
 # readable by the broker's own user alone, the sockets by the operator alone,
 # the key never in a command line, nothing runs without the App's Client ID,
-# its repository allowlist and floors, the reviewer App's route nowhere before
-# its App ID is set, and no other host carries any of it.
+# its repository allowlist and floors, the reviewer App's route off by default
+# (dev-01 as declared) and nowhere before its App ID is set, and no other host
+# carries any of it.
 # ./github-agent-credential-test.bash runs the resolver myParcelle's guard
 # calls against a fake broker.
 {
@@ -23,9 +24,6 @@ let
           atyrode = [ "dotfiles" ];
         };
         atyrode.githubAgentBroker.pcPool.runnerGroupId = null;
-        # The agents' App alone: dev-01's real reviewer App ID is set, so this fixture clears it at default priority
-        # (`withReviewer` below sets its own).
-        atyrode.githubAgentBroker.reviewer.appId = lib.mkDefault null;
       }
     ];
   };
@@ -69,12 +67,20 @@ let
   key = dev.config.clan.core.vars.generators.github-agent-app;
   operator = (import ../../fleet/hosts.nix).dev-01.username;
   others = lib.filterAttrs (name: _: name != "dev-01") nixosConfigs;
+  brokerConfigOf =
+    c:
+    builtins.fromJSON (
+      builtins.unsafeDiscardStringContext (
+        builtins.readFile (lib.last (lib.splitString " " c.config.systemd.services.github-agent-broker.serviceConfig.ExecStart))
+      )
+    );
   config = builtins.fromJSON (
     builtins.unsafeDiscardStringContext (
       builtins.readFile (lib.last (lib.splitString " " service.serviceConfig.ExecStart))
     )
   );
-  # The reviewer App, once the operator has created it.
+  # The reviewer App's route is off by default; its enabled path is checked against this explicit fixture App ID alone
+  # (never an App ID of dev-01's), so no check turns the route on by inheriting it.
   withReviewer = withApp.extendModules {
     modules = [ { atyrode.githubAgentBroker.reviewer.appId = "123456"; } ];
   };
@@ -185,15 +191,22 @@ assert lib.assertMsg
   "the registrar's account: WSL's key alone, from WSL's fleet address, one forced command, no TTY or forwarding";
 assert lib.assertMsg (
   lib.all (c: !(c.config.clan.core.vars.generators ? github-reviewer-app)) [
+    dev
     withApp
     reviewerOnly
   ]
+  && dev.config.atyrode.githubAgentBroker.reviewer.appId == null
+  && !(dev.config.systemd.sockets ? github-agent-broker-reviewer)
+  && !(dev.config.environment.etc ? "github-agent-broker/reviewer-review")
+  && !(dev.config.environment.etc ? "github-agent-broker/gh/reviewer/config.yml")
+  && !(brokerConfigOf dev ? reviewer)
+  && !lib.elem "github-agent-broker-reviewer.socket" dev.config.systemd.services.github-agent-broker.serviceConfig.Sockets
   && !(withApp.config.systemd.sockets ? github-agent-broker-reviewer)
   && !(withApp.config.environment.etc ? "github-agent-broker/gh/reviewer/config.yml")
   && !(config ? reviewer)
   && !(reviewerOnly.config.systemd.services ? github-agent-broker)
   && !(reviewerOnly.config.systemd.sockets ? github-agent-broker-reviewer)
-) "no reviewer route, socket or key before its App ID is set (and the agents' App exists)";
+) "no reviewer route, socket or key by default, or before its App ID is set (and the agents' App exists)";
 assert lib.assertMsg (
   !reviewerKey.share
   && reviewerKey.prompts.private-key.type == "multiline-hidden"

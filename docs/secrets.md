@@ -481,9 +481,24 @@ head and event. The sudo log and the journal record the calling account, which i
 operator's for every agent session: they attribute the account, not the session
 that asked.
 
-The route is off until the App exists:
+The route is off by default:
 `atyrode.githubAgentBroker.reviewer.appId` is null, and nothing is declared
-for the reviewer, neither a socket nor a key. One-time setup, in order:
+for the reviewer, neither a socket, a key, an account nor a sudoers rule. Nothing
+falls back to the agents' App. Setting the App ID alone is not how it is turned
+on, and it is not safe to: the account and sudo rule above separate the reviewer
+from the branch writer by attribution only, since the operator's passwordless
+sudo defeats both the UID check and the rule (#1148). Enabling it is a
+separately reviewed change that first establishes and verifies a host boundary
+between the writer and the reviewer independent of the caller's UID and sudo,
+and then opts dev-01 in explicitly. That change also updates the contracts that
+describe dev-01 as declared, which fail otherwise: the expected dev-01 generator
+list in `checks/default.nix` (it gains `github-reviewer-app`) and the
+disabled-route assertions in `checks/fleet/github-agent-broker.nix` and
+`checks/fleet/github-reviewer-review.nix`. The checks' enabled-path coverage
+uses an explicit fixture App ID, never one of dev-01's. The key already stored
+for `github-reviewer-app` stays encrypted in the repository and is not placed
+while the route is off. Only once that change is approved, one-time setup, in
+order:
 
 1. Create the App at
    `https://github.com/organizations/tyrode-dev/settings/apps/new`, named
@@ -494,11 +509,11 @@ for the reviewer, neither a socket nor a key. One-time setup, in order:
 2. Note the **App ID** (public) and **Generate a private key** once.
 3. **Install App** on `tyrode-dev` with **Only select repositories**:
    `myParcelle`.
-4. On a branch, set the default of `atyrode.githubAgentBroker.reviewer.appId`
-   in [the module](../modules/nixos/github-agent-broker.nix) to the App ID as
-   a string. Then, in your own terminal, on an operator device, in a checkout
-   of that branch (prefix `clan` with `nix shell nixpkgs#age-plugin-se -c` on
-   Linux):
+4. In the reviewed enabling change, opt dev-01 in with the App ID as a string
+   for `atyrode.githubAgentBroker.reviewer.appId` (the module's default stays
+   null), together with the contract updates above. Then, in your own terminal,
+   on an operator device, in a checkout of that branch (prefix `clan` with
+   `nix shell nixpkgs#age-plugin-se -c` on Linux):
 
    ```sh
    pem=$(ls -t ~/Downloads/myparcelle-reviewer.*.private-key.pem | head -1)

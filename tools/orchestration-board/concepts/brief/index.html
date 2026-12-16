@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <title>Brief — Orchestration Briefing</title>
+    <link rel="stylesheet" href="style.css">
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <div class="page">
+      <header class="masthead" aria-label="Briefing masthead">
+        <div class="masthead-primary">
+          <h1 class="masthead-title">Brief</h1>
+          <span class="masthead-repo" id="masthead-repo"></span>
+        </div>
+        <div class="masthead-meta">
+          <time class="masthead-date" id="masthead-date" datetime=""></time>
+          <span class="masthead-sep" aria-hidden="true">&middot;</span>
+          <span class="masthead-updated" id="masthead-updated">loading&hellip;</span>
+          <span class="masthead-sep" aria-hidden="true">&middot;</span>
+          <span class="masthead-presence" id="masthead-presence">
+            <span class="status-dot status-dot--unknown" aria-hidden="true"></span>
+            <span class="masthead-presence-label">connecting</span>
+          </span>
+        </div>
+        <p class="connection-notice" id="connection-notice" role="status" aria-live="polite" hidden></p>
+      </header>
+
+      <div class="layout">
+        <main class="brief-main" id="main-content">
+          <section class="headline-section" id="section-headline" aria-labelledby="headline-heading">
+            <h2 id="headline-heading" class="sr-only">Current situation</h2>
+            <p class="headline-text" id="headline-text">Loading current briefing&hellip;</p>
+          </section>
+
+          <section class="since-strip" id="section-since" aria-labelledby="since-heading">
+            <h2 id="since-heading" class="eyebrow">Since you last looked</h2>
+            <div class="since-body" id="since-body"></div>
+          </section>
+
+          <section class="needs-you" id="section-needs-you" aria-labelledby="needs-you-heading">
+            <div class="section-head">
+              <h2 id="needs-you-heading" class="eyebrow">Needs you</h2>
+              <span class="section-count" id="needs-you-count"></span>
+            </div>
+            <div class="needs-you-body" id="needs-you-body"></div>
+          </section>
+
+          <section class="goals-section" id="section-goals" aria-labelledby="goals-heading">
+            <h2 id="goals-heading" class="eyebrow">Goals</h2>
+            <div class="goals-body" id="goals-body"></div>
+          </section>
+
+          <section class="release-section" id="section-release" aria-labelledby="release-heading">
+            <h2 id="release-heading" class="eyebrow">Release path</h2>
+            <div class="release-body" id="release-body"></div>
+          </section>
+        </main>
+
+        <aside class="brief-margin" aria-label="Sessions and recent activity">
+          <section class="sessions-section" id="section-sessions" aria-labelledby="sessions-heading">
+            <div class="section-head">
+              <h2 id="sessions-heading" class="eyebrow">Sessions</h2>
+              <span class="section-count" id="sessions-count"></span>
+            </div>
+            <div class="sessions-body" id="sessions-body"></div>
+          </section>
+
+          <section class="today-section" id="section-today" aria-labelledby="today-heading">
+            <h2 id="today-heading" class="eyebrow">Today</h2>
+            <div class="today-body" id="today-body"></div>
+          </section>
+        </aside>
+      </div>
+    </div>
+  </body>
+</html>

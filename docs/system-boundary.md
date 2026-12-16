@@ -362,6 +362,16 @@ On dev-01, after receiving that receipt, create `armed` with mode `0600`
 in `~/.local/state/myparcelle-wsl-autoscale/`. Removing it disarms the
 controller without changing the PC pool.
 
+If the PC stays on without a hold and dev-01 stays disarmed for an hour,
+operator alerts warn once. Jobs can still run, but automatic scaling and
+button requests are unavailable. Only a fresh heartbeat confirming the
+controller is armed clears the warning. A gap of more than five minutes in
+confirmed observations restarts the hour, not an already open warning.
+
+For intentional status-only operation, create `planned-disarm` beside `armed`
+before removing `armed`. Remove `planned-disarm` when maintenance ends.
+It only suppresses the warning; it cannot start, stop or arm anything.
+
 Before gaming, run `sudo ci-burst off --hold` in the local `atyrode-nixos`
 terminal. This stops the pool immediately and persists the hold across reboots. Run
 `sudo ci-burst release` locally when the PC may take work again; release does

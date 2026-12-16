@@ -1234,7 +1234,7 @@ class HeartbeatTest(unittest.TestCase):
                                           "seen": "off", "lost": 0}))
         self.enterContext(patch.object(module["time"], "monotonic", return_value=1200))
         # A frozen clock: only the saved timestamp keeps heartbeats strictly increasing.
-        self.enterContext(patch.object(module["time"], "time", return_value=RESET))
+        self.clock = self.enterContext(patch.object(module["time"], "time", return_value=RESET))
         self.status = subprocess.CompletedProcess("ssh", 0, stdout=STATUS_OFF)
         self.enterContext(patch.object(subprocess, "run", side_effect=lambda args, **_: (
             self.status(args) if callable(self.status) else self.status)))
@@ -1324,6 +1324,237 @@ class HeartbeatTest(unittest.TestCase):
                                         beat=cut), 0)
         self.assertEqual(notices, ["console-start"])
         self.assertEqual(self.stderr.getvalue(), "heartbeat: not sent (IncompleteRead)\n")
+
+    ON = "WSL burst on: 3 active slots; operator hold={}; configured slots=3"
+
+    def on(self, hold="no"):
+        self.status = subprocess.CompletedProcess("ssh", 0, stdout=self.ON.format(hold))
+
+    def at(self, seconds, beat=None, claim=None):
+        """One tick `seconds` after RESET and what its heartbeat record then proves."""
+        self.clock.return_value = RESET + seconds
+        self.tick(beat=beat, claim=claim)
+        return self.fields()
+
+    def fields(self):
+        record = json.loads(self.record.read_text())
+        return {name: record[name] for name in ("observed", "armed", "disarmedSince")}
+
+    def seen(self, seconds, since, armed=False):
+        return {"observed": RESET + seconds, "armed": armed, "disarmedSince": None if since is None else RESET + since}
+
+    def down(self, payload, stamp):
+        self.beat(payload, stamp)
+        raise OSError("down")
+
+    def arm_with_github_waiting(self):
+        self.state.with_name("armed").touch()
+        outage = {"since": RESET - 60, "until": RESET + 10 ** 6, "reason": "HTTP 502"}
+        self.state.write_text(json.dumps({**json.loads(self.state.read_text()), "github": outage}))
+
+    def test_a_delivered_heartbeat_records_when_the_pool_was_seen_not_the_timestamp_it_is_signed_at(self):
+        self.on()
+        self.assertEqual(self.at(0), self.seen(0, 0))
+        self.assertEqual(self.at(0), self.seen(0, 0))
+        record = json.loads(self.record.read_text())
+        # The clock stood still: the timestamp ran ahead of it, the observation did not.
+        self.assertEqual((record["stamp"], record["failed"]), (RESET + 1, None))
+        for name, kind in (("observed", int), ("armed", bool), ("disarmedSince", int)):
+            self.assertIs(type(record[name]), kind)
+        self.assertEqual(set(record), {"stamp", "failed", "observed", "armed", "disarmedSince"})
+
+    def test_an_hour_of_continuous_eligible_observations_keeps_its_start_and_a_long_gap_restarts_it(self):
+        self.on()
+        for seconds in range(0, 3601, 120):
+            self.assertEqual(self.at(seconds), self.seen(seconds, 0))
+        # A gap of exactly MAX_GAP seconds is not a gap; one more is.
+        self.assertEqual(self.at(3600 + 300), self.seen(3900, 0))
+        self.assertEqual(self.at(3900 + 301), self.seen(4201, 4201))
+        self.assertEqual(self.at(4201 + 120), self.seen(4321, 4201))
+
+    def test_a_pool_that_is_off_held_draining_unreachable_unreadable_or_planned_is_never_an_episode(self):
+        marker = self.state.with_name("planned-disarm")
+        self.on()
+        self.assertEqual(self.at(0), self.seen(0, 0))
+        self.on(hold="yes")
+        self.assertEqual(self.at(120), self.seen(120, None))
+        self.on()
+        # A hold ends the episode: the next one starts at its own observation.
+        self.assertEqual(self.at(240), self.seen(240, 240))
+        self.status = subprocess.CompletedProcess(
+            "ssh", 0, stdout="WSL burst draining: 2 active slots; operator hold=no; configured slots=3")
+        self.assertEqual(self.at(360), self.seen(360, None))
+        self.on()
+        self.assertEqual(self.at(480), self.seen(480, 480))
+        self.status = subprocess.CompletedProcess("ssh", 0, stdout=STATUS_OFF)
+        self.assertEqual(self.at(600), self.seen(600, None))
+        self.on()
+        self.assertEqual(self.at(720), self.seen(720, 720))
+        self.status = subprocess.CalledProcessError(
+            255, "ssh", stderr="ssh: connect to host wsl.fleet port 22: Connection timed out\n")
+        failure, self.status = self.status, lambda _args: (_ for _ in ()).throw(failure)
+        self.assertEqual(self.at(840), self.seen(840, None))
+        self.on()
+        self.assertEqual(self.at(960), self.seen(960, 960))
+        self.status = subprocess.CompletedProcess("ssh", 0, stdout="nonsense")
+        self.assertEqual(self.at(1080), self.seen(1080, None))
+        # The marker is only looked for: whatever it is, it silences, and nothing here touches it.
+        for make in (lambda: marker.write_text("anything"), marker.mkdir, lambda: marker.symlink_to("missing")):
+            self.on()
+            self.assertEqual(self.at(1200), self.seen(1200, 1200))
+            make()
+            self.assertEqual(self.at(1320), self.seen(1320, None))
+            self.assertTrue(os.path.lexists(marker))
+            self.assertFalse(self.state.with_name("armed").exists())
+            if marker.is_dir() and not marker.is_symlink():
+                marker.rmdir()
+            else:
+                marker.unlink()
+
+    def test_only_an_armed_heartbeat_is_the_recovery_and_the_armed_file_without_its_transport_is_still_disarmed(self):
+        self.on()
+        self.assertEqual(self.at(0), self.seen(0, 0))
+        self.arm_with_github_waiting()
+        unclaimed = lambda *_: self.fail("claimed with reports unsent")
+        self.assertEqual(self.at(120, claim=unclaimed), self.seen(120, None, armed=True))
+        # The armed file with no claim transport reports armed=false (status-only): an eligible observation, a new episode.
+        self.assertEqual(self.at(240), self.seen(240, 240))
+        self.state.with_name("armed").unlink()
+        self.assertEqual(self.at(360), self.seen(360, 240))
+
+    def test_a_clock_gone_backwards_restarts_the_episode_at_the_new_observation(self):
+        self.on()
+        self.assertEqual(self.at(0), self.seen(0, 0))
+        self.assertEqual(self.at(120), self.seen(120, 0))
+        self.assertEqual(self.at(-5000), self.seen(-5000, -5000))
+        self.assertEqual(self.at(-4880), self.seen(-4880, -5000))
+
+    def test_a_heartbeat_that_failed_or_never_left_blanks_the_record_and_the_next_one_goes_on_if_it_can(self):
+        blank = {"observed": None, "armed": None, "disarmedSince": None}
+        self.on()
+        self.assertEqual(self.at(0), self.seen(0, 0))
+        self.assertEqual(self.at(120, beat=self.down), blank)
+        self.assertEqual(json.loads(self.record.read_text())["failed"], "OSError")
+        self.assertEqual(self.at(240, beat=self.down), blank)
+        # Within the gap of the last delivered observation: the episode goes on.
+        self.assertEqual(self.at(300), self.seen(300, 0))
+        self.assertIsNone(json.loads(self.record.read_text())["failed"])
+        self.assertNotIn("prior", json.loads(self.record.read_text()))
+        # Past it: the failed ticks proved nothing.
+        self.assertEqual(self.at(420, beat=self.down), blank)
+        self.assertEqual(self.at(300 + 301), self.seen(601, 601))
+        # Not delivered, but seen held: the episode is over whatever the admin heard.
+        self.on(hold="yes")
+        self.assertEqual(self.at(660, beat=self.down), blank)
+        self.on()
+        self.assertEqual(self.at(720), self.seen(720, 720))
+
+    def test_a_tick_that_dies_between_the_saved_timestamp_and_the_answer_leaves_nothing_current(self):
+        class Died(BaseException):
+            pass
+
+        def die(payload, stamp):
+            self.beat(payload, stamp)
+            raise Died
+        self.on()
+        self.assertEqual(self.at(0), self.seen(0, 0))
+        self.clock.return_value = RESET + 120
+        with self.assertRaises(Died):
+            self.tick(beat=die)
+        record = json.loads(self.record.read_text())
+        self.assertEqual(self.fields(), {"observed": None, "armed": None, "disarmedSince": None})
+        self.assertEqual(record["stamp"], RESET + 120)
+        # The next one never repeats the reserved timestamp, and carries on from the last delivered observation.
+        self.assertEqual(self.at(180), self.seen(180, 0))
+        self.assertEqual(json.loads(self.record.read_text())["stamp"], RESET + 180)
+        # A death on a tick that saw the pool held ends the episode as well.
+        self.on(hold="yes")
+        self.clock.return_value = RESET + 240
+        with self.assertRaises(Died):
+            self.tick(beat=die)
+        self.on()
+        self.assertEqual(self.at(300), self.seen(300, 300))
+
+    def test_records_from_before_and_malformed_ones_prove_no_episode(self):
+        self.on()
+        # A record of an older unit has no `failed` either: a delivered one always says so, explicitly.
+        self.record.write_text(json.dumps({"stamp": RESET + 5}))
+        self.assertEqual(self.at(0), self.seen(0, 0))
+        record = json.loads(self.record.read_text())
+        self.assertEqual((record["stamp"], record["failed"]), (RESET + 6, None))
+        self.assertEqual(set(record), {"stamp", "failed", "observed", "armed", "disarmedSince"})
+        past = RESET - 60
+        good = {"stamp": RESET + 6, "failed": None, "observed": past, "armed": False, "disarmedSince": past - 600}
+        blank = {"stamp": RESET + 6, "failed": None, "observed": None, "armed": None, "disarmedSince": None}
+        prior = {"observed": past, "disarmedSince": past - 600}
+        for malformed in (
+            {**good, "observed": float(past)},
+            {**good, "observed": True, "disarmedSince": None},
+            {**good, "observed": str(past)},
+            {**good, "armed": "no"},
+            {**good, "armed": 0},
+            {**good, "disarmedSince": float(past - 600)},
+            {**good, "disarmedSince": True},
+            {**good, "disarmedSince": past + 1},
+            {**good, "armed": True},
+            {key: value for key, value in good.items() if key != "armed"},
+            # A snapshot of a heartbeat that failed is not a delivered one, nor one without a `failed` at all.
+            {**good, "failed": "OSError"},
+            {key: value for key, value in good.items() if key != "failed"},
+            {**blank, "prior": {**prior, "disarmedSince": -1}},
+            {**blank, "prior": [past, past - 600]},
+            # Only the blank envelope we wrote carries a `prior`: nothing current beside it, nothing else inside it.
+            {**blank, "prior": prior, "armed": False},
+            {**blank, "prior": prior, "armed": True},
+            {**blank, "prior": prior, "disarmedSince": past - 600},
+            {**blank, "prior": {**prior, "armed": False}},
+            {**blank, "prior": {"observed": past}},
+        ):
+            self.record.write_text(json.dumps(malformed))
+            self.assertEqual(self.at(0), self.seen(0, 0), malformed)
+        # The well-formed counterparts do carry their start, after a delivery and after a heartbeat that failed.
+        self.record.write_text(json.dumps(good))
+        self.assertEqual(self.at(0), self.seen(0, -660))
+        self.record.write_text(json.dumps({**blank, "failed": "OSError", "prior": prior}))
+        self.assertEqual(self.at(0), self.seen(0, -660))
+
+    def test_a_tick_that_changed_whether_the_controller_was_armed_ends_the_episode(self):
+        self.on()
+        self.assertEqual(self.at(0), self.seen(0, 0))
+        self.assertEqual(self.at(120), self.seen(120, 0))
+        armed = self.state.with_name("armed")
+
+        def disarm_during_the_github_reads(_path):
+            armed.unlink()
+            raise ValueError("boom")
+        # Armed at the sighting, disarmed by the time the heartbeat goes: the sighting is not an eligible one.
+        armed.touch()
+        unclaimed = lambda *_: self.fail("claimed with reports unsent")
+        with patch.dict(module["main"].__globals__, {"api": disarm_during_the_github_reads}):
+            self.assertEqual(self.at(240, claim=unclaimed), self.seen(240, None))
+        # The next sighting is a new episode, not the one that went on through the interrupted tick.
+        self.assertEqual(self.at(360), self.seen(360, 360))
+
+    def test_a_record_is_written_twice_for_a_delivery_and_once_for_a_failure_that_did_not_change(self):
+        writes = []
+        replace = Path.replace
+
+        def counting(source, target):
+            if Path(target).name == "heartbeat.json":
+                writes.append(Path(source).read_text())
+            return replace(source, target)
+        self.on()
+        with patch.object(Path, "replace", counting):
+            self.at(0)
+            self.assertEqual(len(writes), 2)
+            self.at(120, beat=self.down)
+            self.assertEqual(len(writes), 4)
+            self.at(240, beat=self.down)
+            self.assertEqual(len(writes), 5)
+            self.at(360)
+            self.assertEqual(len(writes), 7)
+        # Whatever is on disk between the two writes of a tick is blank.
+        self.assertEqual(json.loads(writes[0])["observed"], None)
 
     def test_the_heartbeat_is_signed_with_the_event_key_for_its_own_route(self):
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey

@@ -49,6 +49,7 @@ import os
 import pwd
 import re
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -442,6 +443,116 @@ def check_wsl_pending(cfg):
     return {**results, WSL_PENDING_KEY: action}, []
 
 
+WSL_CONTROLLER_KEY = "wsl-controller"
+WSL_CONTROLLER_DETAIL = "PC on for over an hour with the controller disarmed: button requests and autoscaling are off"
+# The controller's heartbeat record (written by the autoscaler in its state directory) says what it observed: a
+# snapshot older than this, or from the future (the same host wrote it: no skew is allowed), proves nothing.
+WSL_CONTROLLER_STALE = 5 * 60
+WSL_CONTROLLER_HOUR = 60 * 60
+WSL_CONTROLLER_LIMIT = 4096
+WSL_CONTROLLER_MAX = 2**53  # Far past any Unix second, still exact in every comparison; larger integers are not records.
+# Reported on the first scan that holds the proof (the controller has already waited the hour), and never repeated.
+IMMEDIATE_KEYS = (WSL_PENDING_KEY, WSL_CONTROLLER_KEY)
+NO_REPEAT_KEYS = (WSL_RECEIPT_KEY, WSL_PENDING_KEY, WSL_CONTROLLER_KEY)
+
+
+# What a delivered heartbeat record holds, exactly: a record with any other key (a reserved or unfinished one) is not one.
+WSL_CONTROLLER_FIELDS = frozenset(("stamp", "failed", "observed", "armed", "disarmedSince"))
+
+
+def wsl_controller_record(path):
+    """The heartbeat record: a JSON object in a small regular file, else None (anything else, even unreadable).
+
+    The file is looked at before it is opened (a directory, FIFO, device or symlink is never opened) and again once it
+    is: the descriptor is closed on every path, and no file's type can stop the scan.
+    """
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return None
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            return None
+        raw = b""
+        while len(raw) <= WSL_CONTROLLER_LIMIT:
+            chunk = os.read(descriptor, WSL_CONTROLLER_LIMIT + 1 - len(raw))
+            if not chunk:
+                break
+            raw += chunk
+        if len(raw) > WSL_CONTROLLER_LIMIT:
+            return None
+        record = json.loads(raw)
+    except (OSError, ValueError, RecursionError):
+        return None
+    finally:
+        os.close(descriptor)
+    return record if isinstance(record, dict) else None
+
+
+def counter(value):
+    """A whole, nonnegative number of seconds of a size the arithmetic below cannot overflow."""
+    return type(value) is int and 0 <= value <= WSL_CONTROLLER_MAX
+
+
+def wsl_controller_signal(record, now):
+    """Return "armed" or "disarmed" for a delivered, fresh record that proves it, else None.
+
+    Delivered means exactly WSL_CONTROLLER_FIELDS: `stamp` (which may run ahead of the clock) and `observed` whole
+    nonnegative seconds, `failed` null, `armed` a boolean, `disarmedSince` null or whole nonnegative seconds. Fresh
+    means `observed` is no later than `now` and at most WSL_CONTROLLER_STALE before it. Disarmed also needs an episode
+    that has lasted an hour by that observation; an armed record carries no episode.
+    """
+    if record is None or record.keys() != WSL_CONTROLLER_FIELDS:
+        return None
+    stamp, failed, observed = record["stamp"], record["failed"], record["observed"]
+    armed, since = record["armed"], record["disarmedSince"]
+    if not counter(stamp) or failed is not None or not counter(observed) or type(armed) is not bool:
+        return None
+    if since is not None and not counter(since):
+        return None
+    # Compared, not subtracted: the clock is a float, and the observation may not be later than the scan.
+    if not now - WSL_CONTROLLER_STALE <= observed <= now:
+        return None
+    if armed:
+        return "armed" if since is None else None
+    if since is None or since > observed or observed - since < WSL_CONTROLLER_HOUR:
+        return None
+    return "disarmed"
+
+
+def planned_disarm_marked(path):
+    """Whether the planned-disarm marker exists (its content is never read); a marker that cannot be told counts."""
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def check_wsl_controller(cfg, now=None):
+    """The PC pool's controller left disarmed for an hour with the PC on, from its heartbeat record.
+
+    Only a delivered, fresh armed heartbeat passes (the check's recovery); only a delivered, fresh disarmed one that
+    is an hour into an eligible episode fails, unless a planned disarm is marked next to it. A missing, failed, stale,
+    malformed, held, off, unreachable, unknown or draining observation, or one outside an episode, reports nothing:
+    unknown is neither an alert nor a recovery. Nothing here arms the controller or reads the marker.
+    """
+    probe = cfg.get("wslController")
+    if probe is None:
+        return {}, []
+    now = time.time() if now is None else now
+    signal = wsl_controller_signal(wsl_controller_record(os.path.join(probe["directory"], "heartbeat.json")), now)
+    if signal == "armed":
+        return {WSL_CONTROLLER_KEY: None}, []
+    if signal == "disarmed" and not planned_disarm_marked(os.path.join(probe["directory"], "planned-disarm")):
+        return {WSL_CONTROLLER_KEY: WSL_CONTROLLER_DETAIL}, []
+    return {}, []
+
+
 FLEET_INVENTORY_KEY = "fleet-inventory"
 
 
@@ -482,7 +593,7 @@ def check_fleet_enrollment(cfg):
 
 COLLECTORS = (
     check_system_units, check_user_units, check_http, check_peers, check_wsl_receipt, check_wsl_pending,
-    check_fleet_enrollment,
+    check_wsl_controller, check_fleet_enrollment,
 )
 
 
@@ -556,6 +667,8 @@ def describe(key, detail):
         )
     if key == WSL_PENDING_KEY:
         return ("WSL CI wake", f"PC CI work has waited 5 min with no PC runner online. {detail}", None, None)
+    if key == WSL_CONTROLLER_KEY:
+        return ("WSL CI controller", "WSL CI controller disarmed with the PC on", None, None)
     if key == FLEET_INVENTORY_KEY:
         return ("Fleet host listing", f"Cannot list Fleet hosts: {inner(detail)}", None, "fleetctl get hosts")
     if kind == "fleet-host":
@@ -573,11 +686,15 @@ def block(host, key, detail, seconds, recovered=False, reminder=False, previous=
     if recovered:
         if key == WSL_RECEIPT_KEY:
             return f"\U0001f7e2 **{host}** \u00b7 WSL CI no longer reports a receipt-blocked start or restore"
+        if key == WSL_CONTROLLER_KEY:
+            return f"\U0001f7e2 **{host}** \u00b7 WSL CI controller is armed again"
         return f"\U0001f7e2 **{host}** \u00b7 {subject} recovered\nWas failing for {duration(seconds)}"
     lines = [f"\U0001f534 **{host}** \u00b7 {title}"]
     if state:
         lines.append(state)
-    if reminder or state is None:
+    if key == WSL_CONTROLLER_KEY:
+        lines.append(detail)  # How long it has been disarmed is the controller's count, not this alert's.
+    elif reminder or state is None:
         lines.append(f"Failing for {duration(seconds)}")
     if previous is not None:
         lines.append(f"Previously: {describe(key, previous)[1]}")
@@ -603,7 +720,7 @@ def instant(seconds):
 
 
 # Checks that need the operator within the day but not at once: they arrive quietly (only critical rings).
-QUIET_KEYS = (WSL_RECEIPT_KEY, WSL_PENDING_KEY, FLEET_INVENTORY_KEY)
+QUIET_KEYS = (WSL_RECEIPT_KEY, WSL_PENDING_KEY, WSL_CONTROLLER_KEY, FLEET_INVENTORY_KEY)
 
 
 def next_step(host, key, detail, hint):
@@ -616,6 +733,8 @@ def next_step(host, key, detail, hint):
         }
     if key == WSL_PENDING_KEY:
         return {"text": plain(detail, 200)}
+    if key == WSL_CONTROLLER_KEY:
+        return {"text": "Check the WSL attestation first, then confirm dev-01 authorization and follow the controller enablement in docs/system-boundary.md. Keep intentional pauses; this alert never arms it."}
     if key.startswith("fleet-host:"):
         return {
             "text": "Register its enrollment secret, replacing PATH with a checkout of the fleet repository.",
@@ -639,6 +758,8 @@ def ingest_message(host, key, detail, since, now, phase, previous=None, text="",
     headline = f"{subject} recovered" if resolved else title
     if resolved and key == WSL_RECEIPT_KEY:
         headline = "WSL CI no longer reports a receipt-blocked start or restore"
+    if resolved and key == WSL_CONTROLLER_KEY:
+        headline = "WSL CI controller is armed again"
     lines = [plain(line, 200) for line in text.split("\n")[1:4]] or [plain(headline, 200)]
     # The hash of the whole key keeps two checks that normalise or truncate alike (`foo@bar.service`, `foo-bar.service`)
     # in two episodes; the admin folds messages of one id and start into one card.
@@ -758,13 +879,13 @@ def migrate(key, entry, now, cfg):
             entry.pop(field, None)
     elif alerting:
         entry["card"] = {"since": since, "shown": detail if shown is None else shown, "notified": notified}
-        if shown is not None and detail != shown and entry.get("repeats", 0) >= cfg["failuresBeforeAlert"] and key not in (WSL_RECEIPT_KEY, WSL_PENDING_KEY):
+        if shown is not None and detail != shown and entry.get("repeats", 0) >= cfg["failuresBeforeAlert"] and key not in NO_REPEAT_KEYS:
             # A change of detail that qualified and never went out is owed too, before a pass can discard it.
             body = block(host, key, detail, now - since, reminder=True, previous=shown)
             message = ingest_message(host, key, detail, since, now, "ongoing", shown, text=body, marker=now)
             enqueue(entry, "ongoing", body, message, since, shown, shown)
             entry["card"].update(shown=detail, notified=now)
-    elif fails >= (1 if key == WSL_PENDING_KEY else cfg["failuresBeforeAlert"]):
+    elif fails >= (1 if key in IMMEDIATE_KEYS else cfg["failuresBeforeAlert"]):
         body = block(host, key, detail, now - since)
         entry["card"] = {"since": since, "shown": detail, "notified": now}
         enqueue(entry, "opened", body, ingest_message(host, key, detail, since, now, "opened", text=body), since, oneshot=key == WSL_PENDING_KEY)
@@ -873,14 +994,14 @@ def advance(state, results, owned, now, cfg, recovered=unit_recovered):
         entry["repeats"] = entry.get("repeats", 0) + 1 if detail == entry.get("detail") else 1
         entry["detail"] = detail
         # The autoscaler has already waited five minutes before it reports a PC wait.
-        threshold = 1 if key == WSL_PENDING_KEY else cfg["failuresBeforeAlert"]
+        threshold = 1 if key in IMMEDIATE_KEYS else cfg["failuresBeforeAlert"]
         if card is None:
             if entry["fails"] >= threshold:
                 body = block(cfg["host"], key, detail, now - entry["since"])
                 entry["card"] = {"since": entry["since"], "shown": detail, "notified": now}
                 enqueue(entry, "opened", body, ingest_message(cfg["host"], key, detail, entry["since"], now, "opened", text=body), entry["since"], oneshot=key == WSL_PENDING_KEY)
             continue
-        if key in (WSL_RECEIPT_KEY, WSL_PENDING_KEY):
+        if key in NO_REPEAT_KEYS:
             continue
         changed = detail != card["shown"] and entry["repeats"] >= cfg["failuresBeforeAlert"]
         if not changed and now - card["notified"] < cfg["reminderSeconds"]:

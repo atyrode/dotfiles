@@ -6,6 +6,7 @@ import http.server
 import io
 import importlib.util
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -1298,4 +1299,177 @@ fleet_scan(h, listing(error=subprocess.TimeoutExpired("fleetctl", 60)))
 fleet_scan(h, listing("dev-01.example", "ci-02.example"))
 expect(len(h.sent) == 3 and "ci-02 in Fleet recovered" in h.sent[2]
        and "Fleet host listing recovered" in h.sent[2], f"enrollment and listing recover together: {h.sent}")
+# The PC controller left disarmed with the PC on: only the controller's own delivered, fresh heartbeat can open or close
+# the alert, the alert is one warning per incident, and everything unknown leaves things as they were.
+MISSING = object()
+controller_cfg = {**CFG, "wslController": {"directory": "/fixture"}}
+
+
+def controller_record(now, armed=False, held=None, age=0, **over):
+    observed = int(now) - age
+    record = {"stamp": int(now), "failed": None, "observed": observed, "armed": armed,
+              "disarmedSince": None if armed or held is None else observed - held}
+    record.update(over)
+    return {key: value for key, value in record.items() if value is not MISSING}
+
+
+def controller_scan(h, fields=None, *, raw=None, marker=None, kind=None, minutes=5):
+    """One scan over a heartbeat record built from `fields` (None: no file), or the bytes `raw`, or a `kind` of file."""
+    now = h.now + minutes * 60
+    with tempfile.TemporaryDirectory() as directory:
+        path = f"{directory}/heartbeat.json"
+        if kind == "directory":
+            os.mkdir(path)
+        elif kind == "fifo":
+            os.mkfifo(path)  # Opening it for reading would block a scan until someone writes.
+        elif kind == "symlink":
+            with open(f"{directory}/real.json", "w") as handle:
+                json.dump(controller_record(now, **fields), handle)
+            os.symlink(f"{directory}/real.json", path)
+        elif raw is not None:
+            with open(path, "wb") as handle:
+                handle.write(raw)
+        elif fields is not None:
+            with open(path, "w") as handle:
+                json.dump(controller_record(now, **fields), handle)
+        if marker == "file":
+            with open(f"{directory}/planned-disarm", "w") as handle:
+                handle.write("armed")  # What it says changes nothing: only that it exists.
+        elif marker == "dangling":
+            os.symlink(f"{directory}/nowhere", f"{directory}/planned-disarm")
+        results, owned = oa.check_wsl_controller({**controller_cfg, "wslController": {"directory": directory}}, now)
+        return h.tick(results, owned, minutes=minutes)
+
+
+ELIGIBLE = {"held": 3600}
+h = Harness(controller_cfg)
+controller_scan(h)
+controller_scan(h, {"armed": True})
+controller_scan(h, {"held": 3599})
+controller_scan(h, {"held": None})
+expect(h.sent == [] and h.state.get("checks", {}) == {}, f"no heartbeat, an armed pool, a short hour or no episode: nothing: {h.sent}")
+controller_scan(h, ELIGIBLE)
+expect(len(h.sent) == 1 and len(h.messages) == 1, f"the hour is the alert: {h.sent}")
+opened = h.messages[0]
+expect(opened["severity"] == "warning" and opened["class"] == "immediate" and opened["title"] == "WSL CI controller disarmed with the PC on"
+       and opened["alert"]["episode"]["phase"] == "opened" and "never arms it" in opened["alert"]["next"]["text"]
+       and "button requests and autoscaling are off" in " ".join(opened["lines"]), f"the warning says what is lost and what to do: {opened}")
+for minutes in (5, 5, 24 * 60, 5 * 24 * 60):
+    controller_scan(h, ELIGIBLE, minutes=minutes)
+expect(len(h.sent) == 1, f"one warning per incident, no repeat nor daily reminder: {h.sent}")
+
+# What is not a fresh, delivered observation changes nothing: no recovery, no second warning.
+unknowns = {
+    "no file": dict(fields=None),
+    "empty": dict(raw=b""),
+    "not json": dict(raw=b"{"),
+    "not an object": dict(raw=b"[]"),
+    "oversized": dict(raw=b'{"x": "' + b"a" * 5000 + b'"}'),
+    "deeply nested": dict(raw=b"[" * 4000),
+    "deeply nested, closed": dict(raw=b"[" * 2000 + b"]" * 2000),
+    "deeply nested objects, closed": dict(raw=b'{"a":' * 600 + b"1" + b"}" * 600),
+    "reserved extra key": dict(fields={"armed": True, "prior": None}),
+    "failed delivery": dict(fields={"armed": True, "failed": "OSError 404"}),
+    "failed disarmed delivery": dict(fields=dict(ELIGIBLE, failed="OSError")),
+    "stale armed": dict(fields={"armed": True, "age": 301}),
+    "stale disarmed": dict(fields=dict(ELIGIBLE, age=301)),
+    "from the future": dict(fields={"armed": True, "age": -1}),
+    "disarmed from the future": dict(fields=dict(ELIGIBLE, age=-1)),
+    "stamp missing": dict(fields={"armed": True, "stamp": MISSING}),
+    "observed missing": dict(fields={"armed": True, "observed": MISSING}),
+    "observed a float": dict(fields={"armed": True, "observed": 1_000_000.5}),
+    "observed a bool": dict(fields={"armed": True, "observed": True}),
+    "armed a string": dict(fields={"armed": "true"}),
+    "armed a number": dict(fields={"armed": 1}),
+    "armed missing": dict(fields={"armed": MISSING}),
+    "armed with an episode": dict(fields={"armed": True, "disarmedSince": 999_000}),
+    "since a string": dict(fields=dict(ELIGIBLE, disarmedSince="999000")),
+    "since after its observation": dict(fields=dict(ELIGIBLE, disarmedSince=2_000_000)),
+    "suppressed, not armed": dict(fields={"held": None}),
+    "restarted episode": dict(fields={"held": 60}),
+    "planned disarm": dict(fields=ELIGIBLE, marker="file"),
+    "dangling planned disarm": dict(fields=ELIGIBLE, marker="dangling"),
+    "directory": dict(kind="directory"),
+    "fifo": dict(kind="fifo"),
+    "symlink to a delivered record": dict(kind="symlink", fields={"armed": True}),
+    "nested array": dict(raw=b'{"stamp": 1, "x": [[]]}'),
+    "nested object": dict(raw=b'{"a":' * 700),
+    "nested value in a delivered record": dict(fields={"armed": True, "x": [1]}),
+    "stamp negative": dict(fields={"armed": True, "stamp": -1}),
+    "stamp a float": dict(fields={"armed": True, "stamp": 1.5}),
+    "stamp a bool": dict(fields={"armed": True, "stamp": True}),
+    "stamp huge": dict(fields={"armed": True, "stamp": 10**400}),
+    "failed missing": dict(fields={"armed": True, "failed": MISSING}),
+    "failed missing, disarmed": dict(fields=dict(ELIGIBLE, failed=MISSING)),
+    "since missing": dict(fields={"armed": True, "disarmedSince": MISSING}),
+    "observed negative": dict(fields={"armed": True, "observed": -1}),
+    "observed huge": dict(fields={"armed": True, "observed": 10**400}),
+    "disarmed observed huge": dict(fields=dict(ELIGIBLE, observed=10**400)),
+    "since negative": dict(fields={"disarmedSince": -100}),
+    "since hugely negative": dict(fields={"disarmedSince": -(10**400)}),
+    "since huge": dict(fields=dict(ELIGIBLE, disarmedSince=10**400)),
+}
+for name, scan in unknowns.items():
+    controller_scan(h, **scan)
+    expect(len(h.sent) == 1 and "card" in h.state["checks"]["wsl-controller"], f"{name}: neither a recovery nor a repeat: {h.sent}")
+    # What the open alert is, is unchanged: the same card and nothing queued.
+    expect(not h.state["checks"]["wsl-controller"].get("queue"), f"{name}: nothing new is queued")
+# The hour starts again after a gap; the warning already delivered does not come back, with or without the hour.
+controller_scan(h, {"held": 60})
+controller_scan(h, ELIGIBLE)
+expect(len(h.sent) == 1, f"a restarted hour does not repeat the delivered warning: {h.sent}")
+# A planned disarm has no say in the recovery: only a fresh armed heartbeat closes the incident.
+controller_scan(h, {"armed": True}, marker="file")
+expect(len(h.sent) == 2 and "WSL CI controller is armed again" in h.sent[1] and "wsl-controller" not in h.state["checks"],
+       f"armed again closes it once, a marked planned disarm notwithstanding: {h.sent}")
+expect(h.messages[1]["alert"]["episode"]["phase"] == "resolved" and h.messages[1]["alert"]["episode"]["id"] == opened["alert"]["episode"]["id"]
+       and h.messages[1]["severity"] == "info", f"the closure belongs to the opened incident: {h.messages[1]}")
+controller_scan(h, {"armed": True})
+expect(len(h.sent) == 2, "a second armed heartbeat closes nothing more")
+controller_scan(h, ELIGIBLE)
+expect(len(h.sent) == 3 and h.messages[2]["dedupeKey"] != opened["dedupeKey"]
+       and h.messages[2]["alert"]["episode"]["since"] != opened["alert"]["episode"]["since"], f"a new incident after a confirmed recovery: {h.sent}")
+
+# A planned disarm that is marked holds the warning back for as long as it stands; the hour, once its marker is gone, alerts.
+h = Harness(controller_cfg)
+for _ in range(3):
+    controller_scan(h, ELIGIBLE, marker="file")
+expect(h.sent == [] and h.state.get("checks", {}) == {}, "a planned disarm is no incident")
+controller_scan(h, ELIGIBLE)
+expect(len(h.sent) == 1, "without the marker, the same observation alerts")
+
+# Fresh means observed within 300 seconds, inclusive.
+h = Harness(controller_cfg)
+controller_scan(h, dict(ELIGIBLE, age=301))
+expect(h.sent == [], "301 seconds old is stale")
+controller_scan(h, dict(ELIGIBLE, age=300))
+expect(len(h.sent) == 1, f"300 seconds old is fresh: {h.sent}")
+
+# An undelivered warning is retried unchanged, once, however many scans see the incident meanwhile.
+h = Harness(controller_cfg)
+h.fail_send = OSError("down")
+with contextlib.redirect_stderr(io.StringIO()):
+    expect(controller_scan(h, ELIGIBLE) == 1, "the failed send is reported")
+    controller_scan(h, ELIGIBLE)
+    controller_scan(h, {"held": 60})
+h.fail_send = None
+controller_scan(h, {"armed": True, "stamp": MISSING})
+expect(len(h.messages) == 1 and h.messages[0]["alert"]["episode"]["phase"] == "opened", f"retried once, unchanged: {h.messages}")
+controller_scan(h, {"armed": True})
+expect([m["alert"]["episode"]["phase"] for m in h.messages] == ["opened", "resolved"], f"then closed once: {h.messages}")
+
+# The signing stamp may run ahead of the clock (it only ever increases); that is not a future observation.
+h = Harness(controller_cfg)
+controller_scan(h, ELIGIBLE)
+controller_scan(h, {"armed": True, "stamp": 2_000_000_000})
+expect([m["alert"]["episode"]["phase"] for m in h.messages] == ["opened", "resolved"], f"a stamp ahead of the clock still recovers: {h.messages}")
+
+# A host that does not run the check (the CI hosts) reports nothing, and the check never writes beside the record.
+expect(oa.check_wsl_controller(CFG) == ({}, []), "no controller configured: nothing")
+with tempfile.TemporaryDirectory() as directory:
+    with open(f"{directory}/heartbeat.json", "w") as handle:
+        json.dump(controller_record(1_000_000, **ELIGIBLE), handle)
+    before = sorted(os.listdir(directory))
+    oa.check_wsl_controller({"wslController": {"directory": directory}}, 1_000_000)
+    expect(sorted(os.listdir(directory)) == before, "the check leaves the state directory as it found it")
 print("operator-alerts: ok")

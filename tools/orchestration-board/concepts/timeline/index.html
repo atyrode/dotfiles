@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Timeline — Orchestration Board</title>
+  <script src="app.js"></script>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="hdr" aria-label="Mission summary">
+      <div class="hdr-brand">
+        <h1 class="brand-title">Timeline</h1>
+        <div class="clock-group" aria-label="Paris clock and data freshness">
+          <span id="paris-clock" class="paris-clock" title="Current time in Europe/Paris">--:--</span>
+          <span id="freshness" class="freshness" role="status" aria-live="polite">
+            <span class="fresh-dot" aria-hidden="true"></span>
+            <span id="freshness-text" class="fresh-text">loading…</span>
+          </span>
+        </div>
+      </div>
+
+      <section id="hdr-needs" class="hdr-group hdr-needs" aria-label="Needs you"></section>
+      <section id="hdr-release" class="hdr-group hdr-release" aria-label="Release path"></section>
+    </header>
+
+    <main class="timeline-main" aria-label="Today's session timeline">
+      <div id="timeline-scroll" class="timeline-scroll" tabindex="-1">
+        <div id="timeline-grid" class="timeline-grid" role="region" aria-label="Swimlanes for today in Europe/Paris"></div>
+      </div>
+    </main>
+
+    <footer id="legend" class="legend" aria-label="Timeline legend"></footer>
+  </div>
+
+  <div id="drawer-scrim" class="drawer-scrim" hidden></div>
+  <aside
+    id="drawer"
+    class="drawer"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="drawer-title"
+    tabindex="-1"
+    hidden
+  >
+    <div class="drawer-head">
+      <div id="drawer-head-content" class="drawer-head-content">
+        <h2 id="drawer-title" class="drawer-title">Details</h2>
+      </div>
+      <button
+        id="drawer-close"
+        type="button"
+        class="drawer-close"
+        aria-label="Close details"
+        title="Close (Escape)"
+      >
+        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+          <path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+        </svg>
+      </button>
+    </div>
+    <div id="drawer-body" class="drawer-body"></div>
+  </aside>
+</body>
+</html>

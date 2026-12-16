@@ -21,13 +21,13 @@
     --ob-hover: light-dark(#efede6, #262b28);
 
     --ob-ink: light-dark(#161816, #f0efe9);
-    --ob-ink-secondary: light-dark(#383d39, #c8cbc3);
-    --ob-ink-muted: light-dark(#525853, #9ea39b);
-    --ob-ink-faint: light-dark(#606661, #8f948c);
+    --ob-ink-secondary: light-dark(#383d39, #d0d3cb);
+    --ob-ink-muted: light-dark(#4e544f, #a6aba3);
+    --ob-ink-faint: light-dark(#59605a, #949991);
     --ob-ink-on-solid: light-dark(#ffffff, #111312);
 
-    --ob-line: light-dark(#dad7cd, #2d322e);
-    --ob-line-strong: light-dark(#848177, #6f7670);
+    --ob-line: light-dark(#dad7cd, #2f3531);
+    --ob-line-strong: light-dark(#848177, #727973);
 
     --ob-focus: light-dark(#25589c, #78aff5);
 
@@ -98,18 +98,18 @@
     --st-solid: var(--ob-ink-muted);
 
     /* ----------------------------------------------------------------------
-       3. Typography (system stacks only; 13px body default; floor 11px)
+       3. Typography (system stacks only; 16px body default; floor 13px)
        ---------------------------------------------------------------------- */
     --ob-font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
     --ob-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
 
-    --ob-text-2xs: 0.6875rem; /* 11px — minimum size, dense meta / lane tags */
-    --ob-text-xs: 0.75rem;    /* 12px — secondary meta, timestamps, pills */
-    --ob-text-sm: 0.8125rem;  /* 13px — body default for dense UI */
-    --ob-text-md: 0.875rem;   /* 14px — emphasized titles, card headings */
-    --ob-text-lg: 1rem;       /* 16px — section headings */
-    --ob-text-xl: 1.1875rem;  /* 19px — page / panel display titles */
-    --ob-text-2xl: 1.5rem;    /* 24px — large counter / specimen display */
+    --ob-text-2xs: 0.8125rem; /* 13px — absolute floor, compact tags / lane chips */
+    --ob-text-xs: 0.875rem;   /* 14px — secondary text minimum, meta, timestamps, pills */
+    --ob-text-sm: 1rem;       /* 16px — body default, labels, goal/step rows */
+    --ob-text-md: 1.125rem;   /* 18px — card titles, drawer headings */
+    --ob-text-lg: 1.25rem;    /* 20px — section headings */
+    --ob-text-xl: 1.5rem;     /* 24px — headline (narrow) / display titles */
+    --ob-text-2xl: 1.625rem;  /* 26px — headline (desktop) / large display */
 
     --ob-leading-tight: 1.2;
     --ob-leading-snug: 1.35;
@@ -166,13 +166,13 @@
     --ob-z-tooltip: 30;
     --ob-z-modal: 40;
 
-    --ob-icon-sm: 14px;
-    --ob-icon-md: 16px;
+    --ob-icon-sm: 16px;
+    --ob-icon-md: 18px;
     --ob-icon-lg: 20px;
 
-    --ob-row-height: 46px;
-    --ob-row-height-compact: 36px;
-    --ob-hit-min: 32px;
+    --ob-row-height: 52px;
+    --ob-row-height-compact: 42px;
+    --ob-hit-min: 36px;
 
     /* ----------------------------------------------------------------------
        6. Motion (liveness & state transitions only — never decorative)

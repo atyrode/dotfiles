@@ -85,15 +85,6 @@
     }
   }
 
-  @keyframes ob-stripe-drift {
-    from {
-      background-position: 0 0;
-    }
-    to {
-      background-position: 16px 0;
-    }
-  }
-
   /* ------------------------------------------------------------------------
      Icons (16px grid, 1.5px stroke, rounded caps)
      Markup:
@@ -183,7 +174,7 @@
   }
 
   .ob-h--eyebrow {
-    font-size: var(--ob-text-2xs);
+    font-size: var(--ob-text-xs);
     font-weight: var(--ob-weight-bold);
     letter-spacing: var(--ob-tracking-caps);
     text-transform: uppercase;
@@ -255,8 +246,8 @@
     align-items: center;
     justify-content: center;
     flex: none;
-    height: 22px;
-    padding: 0 var(--ob-space-2);
+    min-height: 26px;
+    padding: 2px var(--ob-space-2);
     border-radius: var(--ob-radius-xs);
     background: var(--ob-surface-sunk);
     border: var(--ob-border-1) solid var(--ob-line);
@@ -417,16 +408,16 @@
   .ob-pill {
     display: inline-flex;
     align-items: center;
-    gap: var(--ob-space-1);
-    height: 24px;
-    padding: 0 var(--ob-space-2);
+    gap: 6px;
+    min-height: 28px;
+    padding: 3px var(--ob-space-2);
     border-radius: var(--ob-radius-pill);
     background: var(--st-bg);
     color: var(--st-fg);
     border: var(--ob-border-1) solid var(--st-line);
     font-size: var(--ob-text-xs);
     font-weight: var(--ob-weight-medium);
-    line-height: 1;
+    line-height: 1.2;
     white-space: nowrap;
     flex: none;
     transition: background-color var(--ob-dur-base) var(--ob-ease-out),
@@ -435,14 +426,14 @@
   }
 
   .ob-pill--sm {
-    height: 20px;
-    padding: 0 6px;
+    min-height: 26px;
+    padding: 2px 8px;
     font-size: var(--ob-text-2xs);
   }
 
   .ob-pill--sm .ob-icon {
-    width: 12px;
-    height: 12px;
+    width: 14px;
+    height: 14px;
   }
 
   /* Distinct greyscale-safe silhouettes per status */
@@ -599,28 +590,15 @@
 
   .ob-session[data-status="blocked"]::before {
     width: var(--ob-border-bar-loud);
-    background: repeating-linear-gradient(
-      -45deg,
-      var(--st-solid) 0 4px,
-      var(--st-bg) 4px 7px
-    );
-    border-right: var(--ob-border-1) solid var(--st-solid);
+    background: var(--st-solid);
   }
 
   .ob-session[data-status="waiting-session"]::before {
-    background: repeating-linear-gradient(
-      180deg,
-      var(--st-solid) 0 8px,
-      transparent 8px 11px
-    );
+    background: var(--st-solid);
   }
 
   .ob-session[data-status="stale"]::before {
-    background: repeating-linear-gradient(
-      180deg,
-      var(--st-solid) 0 3px,
-      transparent 3px 6px
-    );
+    background: var(--st-solid);
   }
 
   .ob-session[data-status="parked"]::before {
@@ -812,22 +790,12 @@
 
   .ob-progress__seg[data-step="working"] {
     border-color: var(--ob-st-working-solid);
-    background: repeating-linear-gradient(
-      -45deg,
-      var(--ob-st-working-solid) 0 4px,
-      var(--ob-st-working-bg) 4px 8px
-    );
-    background-size: 16px 16px;
-    animation: ob-stripe-drift 1.8s linear infinite;
+    background: var(--ob-st-working-solid);
   }
 
   .ob-progress__seg[data-step="waiting-session"] {
     border-color: var(--ob-st-waiting-session-solid);
-    background: repeating-linear-gradient(
-      90deg,
-      var(--ob-st-waiting-session-solid) 0 3px,
-      var(--ob-st-waiting-session-bg) 3px 6px
-    );
+    background: var(--ob-st-waiting-session-solid);
   }
 
   .ob-progress__seg[data-step="waiting-you"] {
@@ -837,11 +805,7 @@
 
   .ob-progress__seg[data-step="blocked"] {
     border-color: var(--ob-st-blocked-solid);
-    background: repeating-linear-gradient(
-      45deg,
-      var(--ob-st-blocked-solid) 0 3px,
-      var(--ob-st-blocked-bg) 3px 6px
-    );
+    background: var(--ob-st-blocked-solid);
   }
 
   .ob-progress__seg[data-step="stale"] {
@@ -1010,7 +974,7 @@
   .ob-event-day {
     margin: 0;
     padding: var(--ob-space-1) 0;
-    font-size: var(--ob-text-2xs);
+    font-size: var(--ob-text-xs);
     font-weight: var(--ob-weight-bold);
     letter-spacing: var(--ob-tracking-caps);
     text-transform: uppercase;
@@ -1030,7 +994,7 @@
   .ob-event {
     position: relative;
     display: grid;
-    grid-template-columns: 44px 22px auto minmax(0, 1fr);
+    grid-template-columns: 52px 24px auto minmax(0, 1fr);
     align-items: start;
     gap: var(--ob-space-2);
     padding: var(--ob-space-2) 0;
@@ -1042,7 +1006,7 @@
     font-size: var(--ob-text-xs);
     font-variant-numeric: tabular-nums;
     color: var(--ob-ink-muted);
-    line-height: 22px;
+    line-height: 24px;
     white-space: nowrap;
   }
 
@@ -1108,14 +1072,14 @@
     gap: var(--ob-space-1) var(--ob-space-2);
     font-size: var(--ob-text-sm);
     color: var(--ob-ink);
-    line-height: 22px;
+    line-height: var(--ob-leading-base);
     min-width: 0;
     overflow-wrap: anywhere;
   }
 
   @media (max-width: 480px) {
     .ob-event {
-      grid-template-columns: 40px 22px minmax(0, 1fr);
+      grid-template-columns: 48px 24px minmax(0, 1fr);
     }
 
     .ob-event .ob-lane {
@@ -1157,13 +1121,13 @@
     position: relative;
     display: flex;
     flex-direction: column;
-    gap: var(--ob-space-3);
+    gap: var(--ob-space-2);
     padding: var(--ob-space-4);
-    padding-left: calc(var(--ob-space-4) + var(--ob-border-bar-loud));
+    padding-left: calc(var(--ob-space-4) + var(--ob-border-bar));
     background: var(--ob-surface);
-    border: var(--ob-border-2) solid var(--ob-st-waiting-you-line);
+    border: var(--ob-border-1) solid var(--ob-line);
     border-radius: var(--ob-radius-md);
-    box-shadow: var(--ob-shadow-sm);
+    box-shadow: var(--ob-shadow-xs);
     min-width: 0;
   }
 
@@ -1173,8 +1137,8 @@
     left: 0;
     top: 0;
     bottom: 0;
-    width: var(--ob-border-bar-loud);
-    border-radius: calc(var(--ob-radius-md) - var(--ob-border-2)) 0 0 calc(var(--ob-radius-md) - var(--ob-border-2));
+    width: var(--ob-border-bar);
+    border-radius: calc(var(--ob-radius-md) - var(--ob-border-1)) 0 0 calc(var(--ob-radius-md) - var(--ob-border-1));
     background: var(--ob-st-waiting-you-solid);
   }
 
@@ -1552,8 +1516,7 @@
      ------------------------------------------------------------------------ */
   @media (prefers-reduced-motion: reduce) {
     .ob-pill[data-status="working"] .ob-icon,
-    .ob-session[data-status="working"]::before,
-    .ob-progress__seg[data-step="working"] {
+    .ob-session[data-status="working"]::before {
       animation: none;
     }
 

@@ -520,31 +520,6 @@ function makeInlineUnreported() {
   return el("span", { className: "flow-muted", text: "not reported" });
 }
 
-function makeProgress(items, ariaLabel, extraClass) {
-  var segs = [];
-  for (var i = 0; i < items.length; i++) {
-    var item = isPlainObject(items[i]) ? items[i] : {};
-    var meta = getFlowStatusMeta(item.status);
-    var lbl = cleanStr(item.label);
-    segs.push(
-      el("span", {
-        className: "ob-progress__seg",
-        "data-step": meta.step,
-        title: lbl ? lbl + " — " + meta.label : meta.label
-      })
-    );
-  }
-  return el(
-    "div",
-    {
-      className: extraClass ? "ob-progress " + extraClass : "ob-progress",
-      role: "group",
-      "aria-label": ariaLabel
-    },
-    segs
-  );
-}
-
 /* --------------------------------------------------------------------------
    Flow & Legacy Selectors (prefer FlowView fields, fallback to legacy)
    -------------------------------------------------------------------------- */
@@ -1123,11 +1098,15 @@ function showToast(msg) {
 }
 
 function makeJumpButton(paneId, laneName, focusKey, primary, labelText) {
+  var cls =
+    primary === "ghost"
+      ? "ob-btn ob-btn--ghost ob-btn--sm flow-need__btn"
+      : primary
+        ? "ob-btn ob-btn--primary ob-btn--sm"
+        : "ob-btn ob-btn--secondary ob-btn--sm";
   var btn = el("button", {
     type: "button",
-    className: primary
-      ? "ob-btn ob-btn--primary ob-btn--sm"
-      : "ob-btn ob-btn--secondary ob-btn--sm",
+    className: cls,
     "data-focus-key": focusKey,
     disabled: !appState.served,
     text: labelText || "Jump to tab"
@@ -1181,7 +1160,9 @@ function makeHoldButton(sessionKey, labelName, focusKey, opts) {
   } else {
     btn = el("button", {
       type: "button",
-      className: "ob-btn ob-btn--secondary ob-btn--sm",
+      className: options.quiet
+        ? "ob-btn ob-btn--ghost ob-btn--sm flow-need__btn"
+        : "ob-btn ob-btn--secondary ob-btn--sm",
       "data-focus-key": focusKey,
       disabled: !appState.served,
       title: titleText,
@@ -1630,28 +1611,42 @@ function renderNeeds() {
     ? B.asks.filter(function (a) { return isPlainObject(a) && a.group !== "yours"; }).length
     : 0;
 
+  var moreItems = [];
   if (heldCount > 0) {
-    linksSlot.appendChild(
+    moreItems.push(
       el("button", {
         type: "button",
-        className: "flow-text-link",
+        className: "flow-more__item",
         "data-focus-key": "needs-open-held",
         title: "Open held sessions to restore",
-        text: heldCount + " on hold",
+        text: heldCount === 1 ? "1 session on hold" : heldCount + " sessions on hold",
         onClick: function () { openDrawer("held", null, "needs-open-held"); }
       })
     );
   }
   if (queuedCount > 0) {
-    linksSlot.appendChild(
+    moreItems.push(
       el("button", {
         type: "button",
-        className: "flow-text-link",
+        className: "flow-more__item",
         "data-focus-key": "needs-open-asks",
         title: "Open queued lane decisions",
-        text: queuedCount + " queued",
+        text: queuedCount === 1
+          ? "1 question that sessions settle among themselves"
+          : queuedCount + " questions that sessions settle among themselves",
         onClick: function () { openDrawer("asks", null, "needs-open-asks"); }
       })
+    );
+  }
+  if (moreItems.length > 0) {
+    linksSlot.appendChild(
+      el("details", { className: "flow-more", "data-details-id": "needs-more" }, [
+        el("summary", { className: "flow-more__summary", "data-focus-key": "needs-more" }, [
+          svgIcon("ob-ic-chevron", "ob-icon--sm flow-more__chev"),
+          el("span", { text: "More" })
+        ]),
+        el("div", { className: "flow-more__menu" }, moreItems)
+      ])
     );
   }
 
@@ -1670,7 +1665,7 @@ function renderNeeds() {
     for (var i = 0; i < flow.needsYou.length; i++) {
       var n = flow.needsYou[i];
       if (!isPlainObject(n)) continue;
-      var qText = cleanStr(n.question) || "Not reported";
+      var qText = cleanStr(n.question) || "Pending decision";
       var paneId = isValidPaneId(n.paneId) ? n.paneId : null;
       if (paneId !== null) represented.add(paneId + "|" + qText.toLowerCase());
       cards.push({
@@ -1719,8 +1714,12 @@ function renderNeeds() {
   }
 
   if (cards.length === 0) {
-    countSlot.appendChild(makeCount(0, "waiting"));
-    body.appendChild(makeEmpty("Nothing needs you", "All sessions can proceed without input."));
+    body.appendChild(
+      el("p", { className: "flow-needs-empty" }, [
+        svgIcon("ob-ic-check-calm", "ob-icon--sm flow-needs-empty__icon"),
+        el("span", { text: "Nothing needs you right now." })
+      ])
+    );
     return;
   }
 
@@ -1740,43 +1739,15 @@ function renderNeeds() {
 
   for (var c = 0; c < cards.length; c++) {
     var card = cards[c];
-    var timeNode = makeTimeEl(card.askedAt, {
-      align: "end",
-      staleAfterMs: 2 * 3600000
-    });
-
-    var ageWrap = timeNode
-      ? el("span", { className: "flow-need__age" }, [
-          svgIcon("ob-ic-clock", "ob-icon--sm"),
-          el("span", { className: "ob-sr-only", text: "waiting " }),
-          timeNode
-        ])
-      : el("span", { className: "flow-need__age" }, [makeInlineUnreported()]);
-
-    var headChildren = [
-      makeDotPill(FLOW_STATUS_META["needs-you"], true),
-      card.lane
-        ? el("span", {
-            className: card.lane.indexOf("›") !== -1 ? "ob-lane flow-lane--session" : "ob-lane",
-            text: card.lane,
-            title: card.lane
-          })
-        : null,
-      card.more > 0 ? el("span", { className: "ob-chip", text: "+" + card.more + " more" }) : null,
-      ageWrap
-    ];
-
     var cardChildren = [
-      el("header", { className: "ob-need__head" }, headChildren),
       el("h3", { className: "ob-need__title", text: card.question })
     ];
 
     if (card.unblocks) {
       cardChildren.push(
-        el("div", { className: "ob-need__unblocks flow-need__unblocks" }, [
-          svgIcon("ob-ic-arrow-right", "ob-icon--sm flow-need__unblocks-ic"),
-          el("span", { className: "ob-sr-only", text: "Unblocks: " }),
-          el("span", { className: "flow-need__unblocks-text", text: card.unblocks })
+        el("p", { className: "flow-need__unblocks" }, [
+          el("span", { className: "flow-need__unblocks-label", text: "Unblocks: " }),
+          card.unblocks
         ])
       );
     }
@@ -1785,7 +1756,7 @@ function renderNeeds() {
     if (card.answerWhere === "github" && card.answerUrl) {
       actionButtons.push(
         el("a", {
-          className: "ob-btn ob-btn--primary ob-btn--sm",
+          className: "ob-btn ob-btn--ghost ob-btn--sm flow-need__btn flow-need__btn--accent",
           href: card.answerUrl,
           target: "_blank",
           rel: "noopener noreferrer",
@@ -1798,7 +1769,7 @@ function renderNeeds() {
           card.paneId,
           card.lane,
           "jump-need-" + card.id,
-          true,
+          "ghost",
           card.fromLive ? "Answer in Tern" : "Jump to tab"
         )
       );
@@ -1808,7 +1779,7 @@ function renderNeeds() {
       var isRun = card.openUrl.indexOf("/actions/runs/") !== -1;
       actionButtons.push(
         el("a", {
-          className: "ob-btn ob-btn--secondary ob-btn--sm",
+          className: "ob-btn ob-btn--ghost ob-btn--sm flow-need__btn",
           href: card.openUrl,
           target: "_blank",
           rel: "noopener noreferrer",
@@ -1819,7 +1790,7 @@ function renderNeeds() {
     if (card.changelog) {
       actionButtons.push(
         el("a", {
-          className: "ob-btn ob-btn--secondary ob-btn--sm",
+          className: "ob-btn ob-btn--ghost ob-btn--sm flow-need__btn",
           href: card.changelog,
           target: "_blank",
           rel: "noopener noreferrer",
@@ -1828,12 +1799,46 @@ function renderNeeds() {
       );
     }
     if (card.sessionKey) {
-      actionButtons.push(makeHoldButton(card.sessionKey, card.lane, "hold-need-" + card.id, { iconOnly: true }));
+      actionButtons.push(makeHoldButton(card.sessionKey, card.lane, "hold-need-" + card.id, { quiet: true }));
     }
 
-    if (actionButtons.length > 0) {
+    var metaChildren = [];
+    if (card.lane) {
+      metaChildren.push(
+        el("span", {
+          className: card.lane.indexOf("›") !== -1 ? "ob-lane flow-lane--session" : "ob-lane",
+          text: card.lane,
+          title: card.lane
+        })
+      );
+    }
+    if (card.more > 0) {
+      metaChildren.push(el("span", { className: "ob-chip", text: "+" + card.more + " more" }));
+    }
+    var timeNode = makeTimeEl(card.askedAt, {
+      align: "end",
+      staleAfterMs: 2 * 3600000
+    });
+    if (timeNode) {
+      metaChildren.push(
+        el("span", { className: "flow-need__age" }, [
+          svgIcon("ob-ic-clock", "ob-icon--sm"),
+          el("span", { className: "ob-sr-only", text: "waiting " }),
+          timeNode
+        ])
+      );
+    }
+
+    if (actionButtons.length > 0 || metaChildren.length > 0) {
       cardChildren.push(
-        el("div", { className: "ob-need__actions flow-need__actions" }, actionButtons)
+        el("div", { className: "flow-need__foot" }, [
+          actionButtons.length > 0
+            ? el("div", { className: "flow-need__actions" }, actionButtons)
+            : null,
+          metaChildren.length > 0
+            ? el("div", { className: "flow-need__meta" }, metaChildren)
+            : null
+        ])
       );
     }
 
@@ -1865,10 +1870,9 @@ function getSafeLinks(rawLinks) {
 function renderFlowTrack(steps, opts) {
   var options = opts || {};
   var count = steps.length;
-  var wrapped = count > 10;
-  var cols = wrapped ? Math.ceil(count / 2) : Math.max(1, count);
+  var cols = count <= 4 ? Math.max(1, count) : count <= 6 || count === 9 ? 3 : 4;
+  var wrapped = count > cols;
   var trackClasses = ["flow-track"];
-  if (count >= 7) trackClasses.push("flow-track--dense");
   if (wrapped) trackClasses.push("flow-track--wrapped");
   if (options.compact) trackClasses.push("flow-track--sm");
 
@@ -1889,14 +1893,9 @@ function renderFlowTrack(steps, opts) {
     var stepId = cleanStr(step.id) || "step-" + i;
     var focusKey = "step-" + stepId;
 
-    // In release flow (terse mode), show status word ONLY for blocked and needs-you; icon + sr-only for others
-    var showWord = !options.terseStatus || rawStatus === "blocked" || rawStatus === "needs-you";
-
     var headChildren = [
       svgIcon(meta.icon, "flow-node__icon"),
-      showWord
-        ? el("span", { className: "flow-node__status", text: meta.label })
-        : el("span", { className: "ob-sr-only", text: meta.label })
+      el("span", { className: "flow-node__status", text: meta.label })
     ];
     if (interactive) {
       headChildren.push(svgIcon("ob-ic-chevron", "flow-node__afford"));
@@ -1999,11 +1998,14 @@ function renderRelease() {
 
   if (!flow || !isPlainObject(flow.release)) {
     section.appendChild(
-      el("div", { className: "ob-stack ob-stack--sm" }, [
-        el("h2", { className: "ob-h ob-h--eyebrow", id: "release-heading", text: "Next release" }),
-        makeUnreported("Release status unavailable")
+      el("div", { className: "flow-sec-head" }, [
+        el("h2", { className: "flow-sec-title", id: "release-heading" }, [
+          svgIcon("ob-ic-sec-release", "flow-sec-title__icon"),
+          el("span", { text: "Next release" })
+        ])
       ])
     );
+    section.appendChild(makeUnreported("Release status unavailable"));
     return;
   }
 
@@ -2022,27 +2024,44 @@ function renderRelease() {
       : doneCount + " of " + steps.length + " steps done"
     : "Steps not reported";
 
-  var headChildren = [
-    el("div", { className: "flow-release__top" }, [
-      el("div", { className: "ob-cluster" }, [
-        el("h2", { className: "ob-h ob-h--md", id: "release-heading", text: "Next release" }),
-        makePill(relMeta, true)
+  var headRow = el("div", { className: "flow-sec-head" }, [
+    el("div", { className: "ob-cluster" }, [
+      el("h2", { className: "flow-sec-title", id: "release-heading" }, [
+        svgIcon("ob-ic-sec-release", "flow-sec-title__icon"),
+        el("span", { text: "Next release" })
       ]),
-      el("div", { className: "ob-cluster" }, [
-        el("span", { className: "flow-release__progress-phrase", text: progressPhrase }),
-        el("button", {
-          type: "button",
-          className: "ob-btn ob-btn--ghost ob-btn--sm",
-          "data-focus-key": "release-details-btn",
-          text: "Release details",
-          onClick: function () { openDrawer("release", null, "release-details-btn"); }
-        })
-      ])
+      makePill(relMeta, false)
+    ]),
+    el("div", { className: "ob-cluster" }, [
+      el("span", { className: "flow-release__progress-phrase", text: progressPhrase }),
+      el("button", {
+        type: "button",
+        className: "ob-btn ob-btn--ghost ob-btn--sm",
+        "data-focus-key": "release-details-btn",
+        text: "Release details",
+        onClick: function () { openDrawer("release", null, "release-details-btn"); }
+      })
     ])
-  ];
+  ]);
+
+  section.appendChild(headRow);
 
   if (hasSteps && steps.length > 0) {
-    headChildren.push(makeProgress(steps, "Release progress: " + progressPhrase));
+    var pct = Math.round((doneCount / steps.length) * 100);
+    section.appendChild(
+      el(
+        "div",
+        {
+          className: "flow-release__bar",
+          role: "progressbar",
+          "aria-label": "Release progress: " + progressPhrase,
+          "aria-valuemin": "0",
+          "aria-valuemax": "100",
+          "aria-valuenow": String(pct)
+        },
+        [el("span", { className: "flow-release__bar-fill", style: { width: pct + "%" } })]
+      )
+    );
   }
 
   var bodyContent;
@@ -2053,10 +2072,10 @@ function renderRelease() {
   } else {
     bodyContent = renderFlowTrack(steps, {
       allowDrawer: true,
-      terseStatus: true,
       hideDoneAge: true
     });
   }
+  section.appendChild(bodyContent);
 
   var footItems = [buildLastShippedFooter(rel.lastShipped), buildEtaFooter(rel.eta)];
   var runLinks = getReleaseRunActionLinks();
@@ -2078,13 +2097,7 @@ function renderRelease() {
     );
   }
 
-  section.appendChild(
-    el("div", { className: "ob-panel" }, [
-      el("header", { className: "ob-panel__head flow-release__head" }, headChildren),
-      el("div", { className: "ob-panel__body" }, [bodyContent]),
-      el("footer", { className: "flow-release__foot" }, footItems)
-    ])
-  );
+  section.appendChild(el("footer", { className: "flow-release__foot" }, footItems));
 }
 
 function buildLastShippedFooter(ls) {
@@ -2221,44 +2234,31 @@ function renderGoals() {
 
     var meta = getFlowStatusMeta(g.status);
     var stages = Array.isArray(g.stages) ? g.stages : [];
-    var doneStages = 0;
-    for (var s = 0; s < stages.length; s++) {
-      if (isPlainObject(stages[s]) && stages[s].status === "done") doneStages++;
-    }
+    var sinceMs = parseIsoMs(g.since);
+    var sinceHHMM = sinceMs !== null ? fmtParisHHMM(sinceMs) : null;
+    var sinceEl = sinceHHMM
+      ? makeTimeEl(g.since, {
+          fixedText: "since " + sinceHHMM,
+          focusable: false,
+          align: "end",
+          extraClass: "flow-goal__since"
+        })
+      : null;
 
-    var progressNode =
-      stages.length > 0
-        ? makeProgress(
-            stages,
-            "Stages: " + doneStages + " of " + stages.length + " done",
-            "flow-goal__progress"
-          )
-        : el("span", { className: "flow-muted", text: "not reported" });
+    var rightParts = [makePill(meta, true)];
+    if (sinceEl) rightParts.push(sinceEl);
 
-    // Collapsed summary: chevron + icon-only dot pill + 1-line title + mini progress (no visible "since")
     var summary = el(
       "summary",
       { className: "flow-goal__summary", "data-focus-key": "goal-" + gid },
       [
         svgIcon("ob-ic-chevron", "ob-icon--sm flow-goal__chev"),
-        makeDotPill(meta, true),
         el("span", { className: "flow-goal__title", text: title, title: title }),
-        progressNode
+        el("span", { className: "flow-goal__meta" }, rightParts)
       ]
     );
 
-    var sinceEl = makeTimeEl(g.since, {
-      prefix: "since ",
-      align: "end",
-      extraClass: "flow-goal__since"
-    });
-
-    var expandedChildren = [
-      el("div", { className: "flow-goal__body-head" }, [
-        makePill(meta, true),
-        sinceEl || makeInlineUnreported()
-      ])
-    ];
+    var expandedChildren = [];
 
     if (title.length > 64) {
       expandedChildren.push(el("p", { className: "flow-goal__fulltitle", text: title }));
@@ -2324,12 +2324,15 @@ function buildFoldShell(id, title, metaText, bodyChildren, opts) {
   });
   if (!metaText) metaEl.hidden = true;
 
+  var summaryChildren = [
+    svgIcon("ob-ic-chevron", "ob-icon--sm fold__chev"),
+    options.icon ? svgIcon(options.icon, "ob-icon--sm fold__icon") : null,
+    el("span", { className: "fold__title", text: title }),
+    metaEl
+  ];
+
   var details = el("details", detailsAttrs, [
-    el("summary", { className: "fold__summary", "data-focus-key": id }, [
-      svgIcon("ob-ic-chevron", "ob-icon--sm fold__chev"),
-      el("span", { className: "fold__title", text: title }),
-      metaEl
-    ]),
+    el("summary", { className: "fold__summary", "data-focus-key": id }, summaryChildren),
     el(
       "div",
       { className: options.flush ? "fold__body fold__body--flush" : "fold__body", id: options.bodyId || null },
@@ -2375,7 +2378,7 @@ function buildSessionsFold() {
   if (!hasFlowLanes && otherSessions.length === 0 && getRawLanes().length === 0) {
     return buildFoldShell("fold-sessions", "Sessions", "Not reported", [
       makeUnreported("Session list unavailable")
-    ]);
+    ], { icon: "ob-ic-fold-sessions" });
   }
 
   // Fallback PR counts from S.items when lane.counts.openPrs is absent
@@ -2400,13 +2403,23 @@ function buildSessionsFold() {
     grouped[hKey].push(entry);
   }
 
-  // Primary summary only: "9 lanes · 8 other"
-  var summaryParts = [];
-  if (managed.length > 0) summaryParts.push(managed.length + (managed.length === 1 ? " lane" : " lanes"));
-  if (otherSessions.length > 0) summaryParts.push(otherSessions.length + " other");
-
-  // Health breakdown moves to first line inside fold
+  // Summary: "9 sessions · 4 working · 2 contradictory · 3 waiting"
   var order = HEALTH_ORDER.concat(["unknown"]);
+  var summaryOrder = ["working", "stale", "contradictory", "restless", "waiting", "parked", "idle", "unknown"];
+  var summaryParts = [];
+  if (managed.length > 0) {
+    summaryParts.push(managed.length + (managed.length === 1 ? " session" : " sessions"));
+    for (var sIdx = 0; sIdx < summaryOrder.length; sIdx++) {
+      var sk = summaryOrder[sIdx];
+      if (grouped[sk] && grouped[sk].length > 0) {
+        summaryParts.push(grouped[sk].length + " " + HEALTH_META[sk].word);
+      }
+    }
+  } else if (otherSessions.length > 0) {
+    summaryParts.push(otherSessions.length + " other");
+  }
+
+  // Health breakdown inside fold
   var breakdownParts = [];
   for (var o = 0; o < order.length; o++) {
     var hk = order[o];
@@ -2458,7 +2471,7 @@ function buildSessionsFold() {
     "Sessions",
     summaryParts.join(" · ") || "0 sessions",
     bodyChildren,
-    { flush: true }
+    { flush: true, icon: "ob-ic-fold-sessions" }
   );
 }
 
@@ -2676,14 +2689,14 @@ function buildDepsSvg(edges) {
     laneSet.add(edges[i].to);
   }
   var laneIds = Array.from(laneSet);
-  var W = 320;
-  var H = 220;
+  var W = 380;
+  var H = 260;
   var cx = W / 2;
   var cy = H / 2;
-  var rx = 112;
-  var ry = 76;
-  var nodeW = 68;
-  var nodeH = 26;
+  var rx = 132;
+  var ry = 88;
+  var nodeW = 86;
+  var nodeH = 32;
 
   var pos = new Map();
   for (var k = 0; k < laneIds.length; k++) {
@@ -2743,7 +2756,7 @@ function buildDepsSvg(edges) {
         svgEl("title", { text: getLaneName(e.from) + " waits on " + getLaneName(e.to) + " (" + e.count + ")" }),
         svgEl("path", { d: dPath }),
         svgEl("polygon", { points: tip }),
-        svgEl("circle", { cx: bx.toFixed(1), cy: by.toFixed(1), r: "9" }),
+        svgEl("circle", { cx: bx.toFixed(1), cy: by.toFixed(1), r: "12" }),
         svgEl("text", { x: bx.toFixed(1), y: by.toFixed(1), text: String(e.count) })
       ]
     );
@@ -2828,14 +2841,21 @@ function buildOpenPrsFold() {
   if (!S || !Array.isArray(S.items)) {
     return buildFoldShell("fold-open-prs", "Open pull requests", "Not reported", [
       makeUnreported("Pull request list unavailable")
-    ]);
+    ], { icon: "ob-ic-fold-prs" });
   }
 
   var prs = openPrsSummary();
   var bodyContainer = el("div", { id: "open-prs-content" });
   renderOpenPrsContent(bodyContainer, prs);
 
-  return buildFoldShell("fold-open-prs", "Open pull requests", prs.all.length + " open", [bodyContainer]);
+  var prParts = [prs.all.length + " open"];
+  if (prs.review.length > 0) prParts.push(prs.review.length + " ready");
+  if (prs.draft.length > 0) prParts.push(prs.draft.length + (prs.draft.length === 1 ? " draft" : " drafts"));
+  if (prs.blocked.length > 0) prParts.push(prs.blocked.length + " blocked");
+
+  return buildFoldShell("fold-open-prs", "Open pull requests", prParts.join(" · "), [bodyContainer], {
+    icon: "ob-ic-fold-prs"
+  });
 }
 
 function renderOpenPrsContent(container, prs) {
@@ -3075,7 +3095,7 @@ function buildTodayFold() {
   if (!hasEvents && mergedCount === 0) {
     return buildFoldShell("fold-today", "Today", "Not reported", [
       makeUnreported("Events unavailable")
-    ]);
+    ], { icon: "ob-ic-fold-today" });
   }
 
   var entries = [];
@@ -3086,10 +3106,10 @@ function buildTodayFold() {
     }
   }
 
-  // Primary count only on summary
-  var summaryText = hasEvents
-    ? entries.length + (entries.length === 1 ? " event" : " events")
-    : mergedCount + (mergedCount === 1 ? " pull request merged" : " pull requests merged");
+  var todayParts = [];
+  if (hasEvents) todayParts.push(entries.length + (entries.length === 1 ? " event" : " events"));
+  if (mergedCount > 0) todayParts.push(mergedCount + (mergedCount === 1 ? " merge" : " merges"));
+  var summaryText = todayParts.join(" · ") || "0 events";
 
   var bodyNodes = [];
   if (!hasEvents) {
@@ -3135,7 +3155,7 @@ function buildTodayFold() {
 
   return buildFoldShell("fold-today", "Today", summaryText, [
     el("div", { className: "ob-stack ob-stack--md" }, bodyNodes)
-  ]);
+  ], { icon: "ob-ic-fold-today" });
 }
 
 function buildMergedTodaySubfold(mergedBundle, mergedCount) {
@@ -3170,7 +3190,7 @@ function buildMergedTodaySubfold(mergedBundle, mergedCount) {
 
   var details = el(
     "details",
-    { className: "flow-subfold flow-subfold--boxed", "data-details-id": "fold-merged-today" },
+    { className: "flow-subfold", "data-details-id": "fold-merged-today" },
     [
       el("summary", { className: "flow-subfold__summary", "data-focus-key": "fold-merged-today" }, [
         svgIcon("ob-ic-chevron", "ob-icon--sm flow-subfold__chev"),
@@ -3349,12 +3369,38 @@ function buildEventGroupRow(grp, fallbackIdx) {
 function capacitySummaryText() {
   var u = appState.usage;
   if (u.data && Array.isArray(u.data.providers)) {
-    var n = u.data.providers.length;
+    var providers = u.data.providers.filter(isPlainObject);
+    var minPct = null;
+    var minProvider = null;
+    var anyStale = false;
+    for (var p = 0; p < providers.length; p++) {
+      var prov = providers[p];
+      var pName = cleanStr(prov.name);
+      var accounts = Array.isArray(prov.accounts) ? prov.accounts.filter(isPlainObject) : [];
+      for (var a = 0; a < accounts.length; a++) {
+        var acc = accounts[a];
+        var accTime = cleanStr(acc.asOf) || cleanStr(u.data.asOf);
+        var wins = Array.isArray(acc.windows) ? acc.windows.filter(isPlainObject) : [];
+        for (var w = 0; w < wins.length; w++) {
+          var info = usageWindowInfo(wins[w], accTime, Boolean(prov.unavailable));
+          if (info.stale) anyStale = true;
+          if (info.pct !== null && (minPct === null || info.pct < minPct)) {
+            minPct = info.pct;
+            minProvider = pName;
+          }
+        }
+      }
+    }
+    if (minPct !== null) {
+      return minPct + "% lowest" + (minProvider ? " (" + minProvider + ")" : "");
+    }
+    if (anyStale) return "Stale";
+    var n = providers.length;
     return n + (n === 1 ? " provider" : " providers");
   }
   if (u.inflight) return "Loading…";
   if (u.error) return "Unavailable";
-  return "";
+  return appState.served ? "" : "Offline";
 }
 
 function buildCapacityFold() {
@@ -3364,6 +3410,7 @@ function buildCapacityFold() {
   return buildFoldShell("fold-capacity", "Remaining capacity", capacitySummaryText(), [bodyEl], {
     domId: "capacity",
     metaId: "capacity-meta",
+    icon: "ob-ic-fold-capacity",
     onToggle: function (details) {
       if (details.open) {
         var age = Date.now() - appState.usage.lastAttempt;
@@ -3627,12 +3674,22 @@ function buildGapsFold() {
   }
   var staleList = hasStale ? S.stale.filter(isPlainObject) : [];
 
-  // Primary count only on summary
-  var summaryText = hasGaps
-    ? (gaps.length === 0 ? "No gaps reported" : gaps.length + (gaps.length === 1 ? " gap" : " gaps"))
-    : hasStale
-      ? (staleList.length === 0 ? "Everything in sync" : staleList.length + (staleList.length === 1 ? " sync check" : " sync checks"))
-      : "Not reported";
+  var gapParts = [];
+  if (hasGaps) {
+    if (gaps.length > 0) gapParts.push(gaps.length + (gaps.length === 1 ? " gap" : " gaps"));
+    if (hasStale && staleList.length > 0) {
+      gapParts.push(staleList.length + (staleList.length === 1 ? " sync check" : " sync checks"));
+    }
+  } else if (hasStale) {
+    if (staleList.length > 0) {
+      gapParts.push(staleList.length + (staleList.length === 1 ? " sync check" : " sync checks"));
+    }
+  }
+  var summaryText = !hasGaps && !hasStale
+    ? "Not reported"
+    : gapParts.length > 0
+      ? gapParts.join(" · ")
+      : "No gaps";
 
   var bodyNodes = [];
   if (!hasGaps && !hasStale) {
@@ -3680,7 +3737,7 @@ function buildGapsFold() {
 
   return buildFoldShell("fold-gaps", "Data gaps & sync", summaryText, [
     el("div", { className: "ob-stack ob-stack--md" }, bodyNodes)
-  ]);
+  ], { icon: "ob-ic-fold-gaps" });
 }
 
 /* --------------------------------------------------------------------------
@@ -5395,6 +5452,9 @@ function init() {
 
   load().finally(function () {
     handleHashCapacity();
+    if (appState.served && !appState.usage.data && !appState.usage.inflight) {
+      fetchUsage(false);
+    }
     if (!document.hidden) startTimers();
   });
 }

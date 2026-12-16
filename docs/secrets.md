@@ -760,8 +760,13 @@ exists to prevent, so the list lives on the machine and nowhere else.
 The same two hooks read it from `~/.config/atyrode/private-terms.txt` (under
 `$XDG_CONFIG_HOME` when that is set; nothing else can point them at another
 file). One term per line; blank lines and lines starting with `#` are ignored;
-matching is case-insensitive and literal, not a regular expression. Case
-folding is that of a UTF-8 locale the hooks pin themselves, so an accented
+matching is case-insensitive, literal (not a regular expression) and on whole
+words only: a term matches when the characters around it are not letters,
+digits or underscores, so a short name is not found inside an ordinary word,
+while `Name,` and `a name here` are caught. The price is that a term glued to
+other word characters is not caught either, as in `name_suffix`, `name2` or
+`myname`; list each such identifier as a term of its own. A term of several
+words matches that phrase. Case folding is that of a UTF-8 locale the hooks pin themselves, so an accented
 capital matches its lowercase spelling; the composed and decomposed Unicode
 spellings of one accented letter do **not** match each other, so list a term
 in each spelling that is in use. The file is **never committed** to any

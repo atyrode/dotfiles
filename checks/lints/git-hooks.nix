@@ -291,8 +291,11 @@ pkgs.runCommand "check-git-hooks"
     done
     # Content naming the whole word, in a file whose name only holds the term
     # inside a longer word: the file name passes the whole-word scan, but a
-    # finding must not print it. The location says where, and no more.
-    for name in zorbin_notes.txt ZORBIN_notes.txt azorbin/notes.txt; do
+    # finding must not print it. The location says where, and no more. The
+    # accented name would be escaped as octal by git's default quoting, and a
+    # name with a double quote is quoted whatever the setting: neither may leak.
+    git config core.quotePath true
+    for name in zorbin_notes.txt ZORBIN_notes.txt azorbin/notes.txt zélie_notes.txt 'q"uote.txt'; do
       mkdir -p "$(dirname "$name")"
       printf 'clean\nsays zorbin here\n' > "$name"
       git add -- "$name"

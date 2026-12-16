@@ -618,8 +618,45 @@ function sessionTail(path: string): string {
   } finally { closeSync(fd); }
 }
 
+const DISCLAIMER_RE = /^(?:this\s+(?:does\s+not|doesn['’]t|is\s+not|isn['’]t)\b|note(?:\s*:|$))/i;
+const GENERIC_WH_QUESTION_RE = /^(?:who|what|which|how)\b.{0,23}\?$/i;
+const DEPLOY_APPROVAL_RE = /\b(?:release|deploy(?:ment)?)\b.*\b(?:approval|approve)\b/i;
+
+function splitSentences(text: string): string[] {
+  return text.split(/(?<=[.!?])\s+/).map((s) => s.trim()).filter(Boolean);
+}
+
+function firstQuestion(sentences: string[]): string | undefined {
+  const q = sentences.find((s) => s.includes("?"));
+  return q ? q.slice(0, q.indexOf("?") + 1) : undefined;
+}
+
+/** Pick the best non-disclaimer question or sentence from extracted candidates. */
+export function pickQuestionText(candidates: string[]): string {
+  if (!candidates.length) return "Question in Tern";
+  const entries = candidates.map((raw) => {
+    const all = splitSentences(raw);
+    const nonDisclaimer = all.filter((s) => !DISCLAIMER_RE.test(s));
+    return { all, nonDisclaimer };
+  });
+  const usable = entries.filter((e) => e.nonDisclaimer.length > 0);
+  const pool = usable.length
+    ? usable.map((e) => e.nonDisclaimer)
+    : entries.map((e) => e.all).filter((a) => a.length > 0);
+  if (!pool.length) return "Question in Tern";
+
+  const picked = pool.map((sentences) => firstQuestion(sentences) ?? sentences[0]);
+  const directQuestions = picked.filter((s) => s.endsWith("?") && !GENERIC_WH_QUESTION_RE.test(s));
+  const chosen =
+    directQuestions.find((s) => DEPLOY_APPROVAL_RE.test(s))
+    ?? directQuestions[0]
+    ?? picked.find((s) => DEPLOY_APPROVAL_RE.test(s))
+    ?? picked[0];
+  return cap(chosen, 200);
+}
+
 /** Prefer a direct question over generic headings and numeric emphasis. */
-async function questionText(html: string): Promise<string> {
+export async function questionText(html: string): Promise<string> {
   const candidates: string[] = [];
   for (const selector of ["h1, h2, h3, h4", "legend", "p", "card"]) {
     let active = false, text = "";
@@ -638,11 +675,7 @@ async function questionText(html: string): Promise<string> {
     });
     await rewriter.transform(new Response(html)).text();
   }
-  const direct = candidates.find((candidate) => candidate.includes("?") && !/^(?:who|what|which|how)\b.{0,23}\?$/i.test(candidate));
-  const candidate = candidates.find((c) => /\b(?:release|deploy(?:ment)?)\b.*\b(?:approval|approve)\b/i.test(c)) ?? direct ?? candidates[0];
-  if (!candidate) return "Question in Tern";
-  const sentence = candidate.includes("?") ? candidate.slice(0, candidate.indexOf("?") + 1) : candidate.split(/(?<=[.!?])\s/)[0];
-  return cap(sentence, 200);
+  return pickQuestionText(candidates);
 }
 
 function questionMore(html: string): number {

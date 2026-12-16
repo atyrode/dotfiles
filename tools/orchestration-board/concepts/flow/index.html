@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Flow — Orchestration Board</title>
+  <script>
+    (function () {
+      try {
+        var p = new URLSearchParams(window.location.search).get("theme");
+        var t = (p === "light" || p === "dark") ? p : (p === "auto" ? null : null);
+        if (!t && p !== "auto") {
+          var s = window.localStorage.getItem("flow-theme");
+          if (s === "light" || s === "dark") t = s;
+        }
+        if (t) document.documentElement.dataset.theme = t;
+      } catch (_) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="./style.css">
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar" id="topbar">
+      <div class="topbar-inner">
+        <div class="topbar-primary" id="header-primary">
+          <div class="brand-block">
+            <h1 class="brand-name" id="product-name">Loading…</h1>
+            <span class="verdict-pill st-queued" id="release-verdict">Next release — loading</span>
+          </div>
+          <span class="last-shipped" id="last-shipped"></span>
+        </div>
+
+        <div class="topbar-controls">
+          <button
+            type="button"
+            class="ctrl-chip ctrl-needs"
+            id="needs-you-chip"
+            aria-label="Needs you count"
+          >
+            <span class="ctrl-label">Needs you</span>
+            <span class="ctrl-count" id="needs-you-count">—</span>
+          </button>
+
+          <button
+            type="button"
+            class="ctrl-btn"
+            id="today-btn"
+            aria-expanded="false"
+            aria-controls="today-drawer"
+          >
+            <svg class="ic" viewBox="0 0 16 16" aria-hidden="true">
+              <rect x="2" y="3" width="12" height="11" rx="2"></rect>
+              <path d="M5 1.75v2.5M11 1.75v2.5M2 6.5h12"></path>
+            </svg>
+            <span>Today</span>
+            <span class="ctrl-badge" id="today-btn-count" hidden>0</span>
+          </button>
+
+          <span class="freshness" id="freshness-text" title="Snapshot freshness">updated —</span>
+
+          <button
+            type="button"
+            class="ctrl-btn ctrl-theme"
+            id="theme-toggle"
+            aria-label="Theme: Auto"
+            title="Cycle theme: Auto, Light, Dark"
+          >
+            <span class="theme-icon" id="theme-icon" aria-hidden="true"></span>
+            <span class="theme-label" id="theme-label">Auto</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <div class="offline-banner" id="offline-banner" role="status" aria-live="polite" hidden>
+      <svg class="ic ic-sm" viewBox="0 0 16 16" aria-hidden="true">
+        <circle cx="8" cy="8" r="6"></circle>
+        <path d="M8 5v3.5M8 11h.01"></path>
+      </svg>
+      <span id="offline-text">Offline — showing cached data</span>
+    </div>
+
+    <main class="main-stage" id="main-stage">
+      <section class="needs-rail" id="needs-you-section" aria-label="Needs your input">
+        <p class="not-reported">Loading…</p>
+      </section>
+
+      <section class="pipelines-region" aria-label="Goal pipelines">
+        <div id="release-section"></div>
+        <div id="goals-section"></div>
+      </section>
+
+      <section class="tray-section" id="other-work-section" aria-label="Other work">
+        <p class="not-reported">Loading…</p>
+      </section>
+    </main>
+  </div>
+
+  <div class="drawer-backdrop" id="drawer-backdrop" hidden></div>
+
+  <aside
+    class="today-drawer"
+    id="today-drawer"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="today-drawer-title"
+    hidden
+  >
+    <div class="drawer-head">
+      <div class="drawer-title-wrap">
+        <h2 class="drawer-title" id="today-drawer-title" tabindex="-1">Today</h2>
+        <p class="drawer-totals" id="today-drawer-totals">not reported</p>
+      </div>
+      <button
+        type="button"
+        class="drawer-close"
+        id="today-close-btn"
+        aria-label="Close Today drawer"
+      >
+        <svg class="ic" viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M4 4l8 8M12 4l-8 8"></path>
+        </svg>
+      </button>
+    </div>
+    <div class="drawer-body" id="today-drawer-body">
+      <p class="not-reported">Loading…</p>
+    </div>
+  </aside>
+</body>
+</html>

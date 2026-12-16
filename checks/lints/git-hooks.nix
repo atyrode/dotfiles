@@ -222,6 +222,67 @@ pkgs.runCommand "check-git-hooks"
     git rm -q -f --cached accent.txt
     rm accent.txt
 
+    # Terms match whole words only: the characters around a match must not be
+    # letters (accented ones too), digits or underscores. A made-up list of a
+    # name, a two-word phrase and an accented name checks both directions.
+    mkdir -p "$TMPDIR/xdg-words/atyrode"
+    printf 'zorbin\nzorbin quax\nzélie\n' > "$TMPDIR/xdg-words/atyrode/private-terms.txt"
+    chmod 600 "$TMPDIR/xdg-words/atyrode/private-terms.txt"
+    wordcase() { # wordcase <refused|passes> <text>: the text staged as a new line
+      printf '%s\n' "$2" > words.txt
+      git add words.txt
+      if XDG_CONFIG_HOME="$TMPDIR/xdg-words" "$guard" commit >"$TMPDIR/pt.out" 2>&1; then
+        got=passes
+      else
+        got=refused
+      fi
+      if [ "$got" != "$1" ]; then
+        echo "whole-word match: '$2' must be $1, was $got" >&2
+        cat "$TMPDIR/pt.out" >&2
+        exit 1
+      fi
+      if grep -qiE 'zorbin|zélie' "$TMPDIR/pt.out"; then
+        echo "whole-word match: the refusal must not echo the term" >&2
+        exit 1
+      fi
+      git rm -q -f --cached words.txt
+      rm words.txt
+    }
+    wordcase refused 'Zorbin'
+    wordcase refused 'zorbin.'
+    wordcase refused 'x zorbin y'
+    wordcase refused 'x-zorbin-y'
+    wordcase refused 'a zorbin quax b'
+    wordcase refused 'Zélie,'
+    wordcase refused 'ZÉLIE'
+    wordcase passes 'zorbine'
+    wordcase passes 'azorbin'
+    wordcase passes 'zorbin_x'
+    wordcase passes 'x_zorbin'
+    wordcase passes 'zorbin2'
+    wordcase passes 'azélie'
+    wordcase passes 'zélies'
+    wordcase passes 'zorbinquax'
+    # File names are scanned the same way, with NUL-separated records.
+    for name in zorbin-notes.txt zorbin.txt 'a zorbin.txt'; do
+      printf 'clean\n' > "$name"
+      git add -- "$name"
+      if XDG_CONFIG_HOME="$TMPDIR/xdg-words" "$guard" commit >"$TMPDIR/pt.out" 2>&1; then
+        echo "a file name with the whole word zorbin must be refused: $name" >&2
+        exit 1
+      fi
+      git rm -q -f --cached -- "$name"
+      rm -- "$name"
+    done
+    for name in azorbin.txt zorbin_x.txt zorbine.txt; do
+      printf 'clean\n' > "$name"
+      git add -- "$name"
+      XDG_CONFIG_HOME="$TMPDIR/xdg-words" "$guard" commit >"$TMPDIR/pt.out" 2>&1 \
+        || { echo "a file name holding zorbin inside a longer word must pass: $name" >&2; cat "$TMPDIR/pt.out" >&2; exit 1; }
+      git rm -q -f --cached -- "$name"
+      rm -- "$name"
+    done
+
     # Content git would call binary is scanned as text: a NUL byte, and the
     # binary and -diff attributes.
     printf 'a\0says %s\n' "$term" > bin.dat

@@ -9,8 +9,14 @@
 #                                       the pre-push ref list arrives on stdin
 #
 # The deny-list is a file outside every repository, one term per line, `#`
-# comments and blank lines ignored, matched as case-insensitive fixed strings:
+# comments and blank lines ignored, matched as case-insensitive whole-word fixed
+# strings (grep -F -i -w):
 #   ${XDG_CONFIG_HOME:-$HOME/.config}/atyrode/private-terms.txt
+# A match counts only when the characters around it are not word characters,
+# which are letters (accented ones included, in the pinned UTF-8 locale),
+# digits and the underscore: a name on the list is caught in `Name,` and in
+# `a name here` but not inside a longer word, and `name_suffix` or `1name`
+# are not caught either. A term of several words matches that phrase.
 # An absent file means the check is not set up on this machine and passes. A
 # file that exists but is group- or world-accessible, or cannot be read, is
 # refused: a deny-list that others can read is itself a disclosure. Past that
@@ -80,7 +86,7 @@ hit_indices() {
   local st cutz=()
   [[ "${1:-}" != -z ]] || cutz=(-z)
   set +e
-  grep -n -a -F -i -f "$pat" "$@" | cut "${cutz[@]}" -d: -f1 | tr '\0' '\n' |
+  grep -n -a -F -i -w -f "$pat" "$@" | cut "${cutz[@]}" -d: -f1 | tr '\0' '\n' |
     awk '!/^[0-9]+$/ { bad = 1; next } { print } END { exit bad }'
   st=("${PIPESTATUS[@]}")
   set -e

@@ -1010,7 +1010,7 @@ function timelineHTML() {
         </li>`;
       }).join("")}</ol>`
     : `<p class="board-empty timeline-empty">${tl.eventsReported ? "No merged PRs or events recorded today." : "No PRs merged today."}</p>`;
-  return `${head}<div class="timeline-body">${notice}${list}</div>`;
+  return `${head}<div class="timeline-body" tabindex="0" role="region" aria-label="Today’s timeline entries">${notice}${list}</div>`;
 }
 
 // ---------------------------------------------------------------- release section (under main)

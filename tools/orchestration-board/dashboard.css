@@ -1150,6 +1150,7 @@ button.card:hover, a.card:hover {
 
 .lcard {
   display: grid;
+  align-content: start;
   gap: 7px;
   padding: 12px 13px;
   background: var(--surface);
@@ -1457,6 +1458,8 @@ button.card:hover, a.card:hover {
   padding: 12px 16px 14px;
   display: grid;
   gap: 8px;
+  max-height: 420px;
+  overflow-y: auto;
 }
 .timeline-list {
   list-style: none;

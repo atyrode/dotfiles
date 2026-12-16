@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sessions — Columns</title>
+  <script>
+    (function () {
+      var t = new URLSearchParams(location.search).get("theme");
+      if (t === "light" || t === "dark") {
+        document.documentElement.dataset.theme = t;
+      }
+    })();
+  </script>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="topbar-title-group">
+        <span id="live-dot" class="live-dot" aria-hidden="true"></span>
+        <h1 class="page-title">Sessions</h1>
+      </div>
+      <div class="topbar-meta">
+        <span id="updated-at" class="meta-item tabular">Updated --:--:--</span>
+        <span class="meta-sep" aria-hidden="true">·</span>
+        <span id="next-refresh" class="meta-item meta-muted tabular">next refresh in 15 s</span>
+        <button id="refresh-btn" type="button" class="btn btn-primary">Refresh</button>
+      </div>
+    </header>
+
+    <section id="release-bar" class="release-bar" aria-labelledby="release-heading">
+      <div class="release-row-top">
+        <div class="release-status-group">
+          <h2 id="release-heading" class="release-label">Next release</h2>
+          <span id="release-pill" class="status-pill" data-tone="gray">Loading</span>
+          <span id="release-progress" class="release-progress tabular"></span>
+        </div>
+        <div id="release-last-shipped" class="release-last-shipped"></div>
+      </div>
+      <div id="release-steps" class="release-steps" role="list" aria-label="Release checklist steps"></div>
+      <div id="release-next" class="release-next" hidden></div>
+    </section>
+
+    <div id="notice-strip" class="notice-strip" role="status" aria-live="polite" hidden></div>
+
+    <main id="board" class="board" aria-label="Session state columns">
+      <section class="column" data-col="working" data-tone="blue" aria-labelledby="col-title-working">
+        <div class="column-head">
+          <div class="column-title-row">
+            <span class="column-dot" aria-hidden="true"></span>
+            <h2 id="col-title-working" class="column-title">Working</h2>
+            <span class="column-count tabular" data-count-for="working" title="0 sessions in Working">0</span>
+          </div>
+          <p class="column-subtitle">producing output</p>
+        </div>
+        <div class="column-body" data-body-for="working">
+          <div class="card-list" data-list-for="working"></div>
+          <div class="empty-placeholder" data-empty-for="working" hidden>None</div>
+        </div>
+      </section>
+
+      <section class="column" data-col="waiting-session" data-tone="violet" aria-labelledby="col-title-waiting-session">
+        <div class="column-head">
+          <div class="column-title-row">
+            <span class="column-dot" aria-hidden="true"></span>
+            <h2 id="col-title-waiting-session" class="column-title">Waiting on a session</h2>
+            <span class="column-count tabular" data-count-for="waiting-session" title="0 sessions in Waiting on a session">0</span>
+          </div>
+          <p class="column-subtitle">needs another lane</p>
+        </div>
+        <div class="column-body" data-body-for="waiting-session">
+          <div class="card-list" data-list-for="waiting-session"></div>
+          <div class="empty-placeholder" data-empty-for="waiting-session" hidden>None</div>
+        </div>
+      </section>
+
+      <section class="column" data-col="waiting-you" data-tone="amber" aria-labelledby="col-title-waiting-you">
+        <div class="column-head">
+          <div class="column-title-row">
+            <span class="column-dot" aria-hidden="true"></span>
+            <h2 id="col-title-waiting-you" class="column-title">Waiting on you</h2>
+            <span class="column-count tabular" data-count-for="waiting-you" title="0 sessions in Waiting on you">0</span>
+          </div>
+          <p class="column-subtitle">needs your answer</p>
+        </div>
+        <div class="column-body" data-body-for="waiting-you">
+          <div class="card-list" data-list-for="waiting-you"></div>
+          <div class="column-extra" data-extra-for="waiting-you" hidden></div>
+          <div class="empty-placeholder" data-empty-for="waiting-you" hidden>None</div>
+        </div>
+      </section>
+
+      <section class="column" data-col="blocked" data-tone="red" aria-labelledby="col-title-blocked">
+        <div class="column-head">
+          <div class="column-title-row">
+            <span class="column-dot" aria-hidden="true"></span>
+            <h2 id="col-title-blocked" class="column-title">Blocked</h2>
+            <span class="column-count tabular" data-count-for="blocked" title="0 sessions in Blocked">0</span>
+          </div>
+          <p class="column-subtitle">stuck on something external</p>
+        </div>
+        <div class="column-body" data-body-for="blocked">
+          <div class="card-list" data-list-for="blocked"></div>
+          <div class="empty-placeholder" data-empty-for="blocked" hidden>None</div>
+        </div>
+      </section>
+
+      <section class="column" data-col="parked" data-tone="gray" aria-labelledby="col-title-parked">
+        <div class="column-head">
+          <div class="column-title-row">
+            <span class="column-dot" aria-hidden="true"></span>
+            <h2 id="col-title-parked" class="column-title">Parked</h2>
+            <span class="column-count tabular" data-count-for="parked" title="0 sessions in Parked">0</span>
+          </div>
+          <p class="column-subtitle">idle or held by you</p>
+        </div>
+        <div class="column-body" data-body-for="parked">
+          <div class="card-list" data-list-for="parked"></div>
+          <div class="column-extra" data-extra-for="parked" hidden></div>
+          <div class="empty-placeholder" data-empty-for="parked" hidden>None</div>
+        </div>
+      </section>
+
+      <section class="column" data-col="done" data-tone="green" aria-labelledby="col-title-done">
+        <div class="column-head">
+          <div class="column-title-row">
+            <span class="column-dot" aria-hidden="true"></span>
+            <h2 id="col-title-done" class="column-title">Done today</h2>
+            <span class="column-count tabular" data-count-for="done" title="0 sessions in Done today">0</span>
+          </div>
+          <p class="column-subtitle">landed today</p>
+        </div>
+        <div class="column-body" data-body-for="done">
+          <div class="card-list" data-list-for="done"></div>
+          <div class="column-extra" data-extra-for="done" hidden></div>
+          <div class="empty-placeholder" data-empty-for="done" hidden>None</div>
+        </div>
+      </section>
+    </main>
+
+    <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="false"></div>
+  </div>
+  <script src="./app.js" defer></script>
+</body>
+</html>

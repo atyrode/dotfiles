@@ -89,9 +89,9 @@ export function saveState(state: State): void {
 }
 
 
-/** The dashboard as one self-contained page: the template with its style, its script and the state inlined. */
-export function page(state: State): string {
-  const read = (f: string) => readFileSync(join(import.meta.dir, f), "utf8");
+/** The dashboard as one self-contained page: the template with its style, its script and the state inlined. `dir` holds the sources. */
+export function page(state: State, dir = import.meta.dir): string {
+  const read = (f: string) => readFileSync(join(dir, f), "utf8");
   // `<` is escaped so a title can never close the script element.
   const json = JSON.stringify(state).replace(/</g, "\\u003c").replace(/\u2028|\u2029/g, " ");
   return read("dashboard.html")

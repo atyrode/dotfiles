@@ -71,7 +71,9 @@ let
     c:
     builtins.fromJSON (
       builtins.unsafeDiscardStringContext (
-        builtins.readFile (lib.last (lib.splitString " " c.config.systemd.services.github-agent-broker.serviceConfig.ExecStart))
+        builtins.readFile (
+          lib.last (lib.splitString " " c.config.systemd.services.github-agent-broker.serviceConfig.ExecStart)
+        )
       )
     );
   config = builtins.fromJSON (
@@ -189,24 +191,26 @@ assert lib.assertMsg
     && lib.hasInfix "DisableForwarding yes\n  PermitTTY no\n" withPool.config.services.openssh.extraConfig
   )
   "the registrar's account: WSL's key alone, from WSL's fleet address, one forced command, no TTY or forwarding";
-assert lib.assertMsg (
-  lib.all (c: !(c.config.clan.core.vars.generators ? github-reviewer-app)) [
-    dev
-    withApp
-    reviewerOnly
-  ]
-  && dev.config.atyrode.githubAgentBroker.reviewer.appId == null
-  && !(dev.config.systemd.sockets ? github-agent-broker-reviewer)
-  && !(dev.config.environment.etc ? "github-agent-broker/reviewer-review")
-  && !(dev.config.environment.etc ? "github-agent-broker/gh/reviewer/config.yml")
-  && !(brokerConfigOf dev ? reviewer)
-  && !lib.elem "github-agent-broker-reviewer.socket" dev.config.systemd.services.github-agent-broker.serviceConfig.Sockets
-  && !(withApp.config.systemd.sockets ? github-agent-broker-reviewer)
-  && !(withApp.config.environment.etc ? "github-agent-broker/gh/reviewer/config.yml")
-  && !(config ? reviewer)
-  && !(reviewerOnly.config.systemd.services ? github-agent-broker)
-  && !(reviewerOnly.config.systemd.sockets ? github-agent-broker-reviewer)
-) "no reviewer route, socket or key by default, or before its App ID is set (and the agents' App exists)";
+assert lib.assertMsg
+  (
+    lib.all (c: !(c.config.clan.core.vars.generators ? github-reviewer-app)) [
+      dev
+      withApp
+      reviewerOnly
+    ]
+    && dev.config.atyrode.githubAgentBroker.reviewer.appId == null
+    && !(dev.config.systemd.sockets ? github-agent-broker-reviewer)
+    && !(dev.config.environment.etc ? "github-agent-broker/reviewer-review")
+    && !(dev.config.environment.etc ? "github-agent-broker/gh/reviewer/config.yml")
+    && !(brokerConfigOf dev ? reviewer)
+    && !lib.elem "github-agent-broker-reviewer.socket" dev.config.systemd.services.github-agent-broker.serviceConfig.Sockets
+    && !(withApp.config.systemd.sockets ? github-agent-broker-reviewer)
+    && !(withApp.config.environment.etc ? "github-agent-broker/gh/reviewer/config.yml")
+    && !(config ? reviewer)
+    && !(reviewerOnly.config.systemd.services ? github-agent-broker)
+    && !(reviewerOnly.config.systemd.sockets ? github-agent-broker-reviewer)
+  )
+  "no reviewer route, socket or key by default, or before its App ID is set (and the agents' App exists)";
 assert lib.assertMsg (
   !reviewerKey.share
   && reviewerKey.prompts.private-key.type == "multiline-hidden"

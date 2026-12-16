@@ -79,21 +79,23 @@ assert lib.assertMsg
     && !(lib.any (p: lib.getName p == "github-reviewer-review") dev.config.environment.systemPackages)
   )
   "the operator's account may run github-reviewer-review as the reviewer, that command alone, at its fixed /etc path under libexec/atyrode and never on PATH";
-assert lib.assertMsg (
-  withoutRoute.config.atyrode.githubAgentBroker.reviewer.appId == null
-  && !(withoutRoute.config.users.users ? myparcelle-reviewer)
-  && !(withoutRoute.config.users.groups ? myparcelle-reviewer)
-  && lib.all (
-    r:
-    (r.runAs or "root") != "myparcelle-reviewer"
+assert lib.assertMsg
+  (
+    withoutRoute.config.atyrode.githubAgentBroker.reviewer.appId == null
+    && !(withoutRoute.config.users.users ? myparcelle-reviewer)
+    && !(withoutRoute.config.users.groups ? myparcelle-reviewer)
     && lib.all (
-      c: (if builtins.isString c then c else c.command) != "/etc/github-agent-broker/reviewer-review"
-    ) (r.commands or [ ])
-  ) withoutRoute.config.security.sudo.extraRules
-  && !(withoutRoute.config.environment.etc ? "github-agent-broker/reviewer-review")
-  && !(withoutRoute.config.systemd.sockets ? github-agent-broker-reviewer)
-  && !(withoutRoute.config.clan.core.vars.generators ? github-reviewer-app)
-) "no reviewer account, rule, command, socket or key as dev-01 is declared: the route is off by default";
+      r:
+      (r.runAs or "root") != "myparcelle-reviewer"
+      && lib.all (
+        c: (if builtins.isString c then c else c.command) != "/etc/github-agent-broker/reviewer-review"
+      ) (r.commands or [ ])
+    ) withoutRoute.config.security.sudo.extraRules
+    && !(withoutRoute.config.environment.etc ? "github-agent-broker/reviewer-review")
+    && !(withoutRoute.config.systemd.sockets ? github-agent-broker-reviewer)
+    && !(withoutRoute.config.clan.core.vars.generators ? github-reviewer-app)
+  )
+  "no reviewer account, rule, command, socket or key as dev-01 is declared: the route is off by default";
 assert lib.assertMsg (lib.any (
   a: !a.assertion && lib.hasInfix "must not be the operator's" a.message
 ) asOperator.config.assertions) "the reviewer's caller account cannot be set to the operator's";

@@ -256,8 +256,8 @@ placed for root only.
 
 The CI hosts (`ci-01`, `ci-02`, `ci-03`) do not receive the operator's Git identity,
 archive or broker secrets, or an overlay key. Each has its own osquery
-enrollment secret and shares the [operator alerts](#operator-alerts)
-credential with `dev-01`. Each CI host has its own
+enrollment secret and has its own [operator alerts](#operator-alerts)
+signing key. Each CI host has its own
 `myparcelle-ci-github-token`, used to mint single-use runner registrations: a
 fine-grained token with access only to `tyrode-dev/myParcelle` and repository
 Administration: write, prompted per machine and placed root-only at
@@ -268,19 +268,19 @@ activation. Generate or rotate just this var with
 The optional WSL burst pool (the PC) holds no GitHub credential. Its runners
 sit in tyrode-dev's organisation runner group of
 [`myparcelle-ci-pc-pool.json`](../modules/nixos/myparcelle-ci-pc-pool.json),
-which GitHub opens to myParcelle's `pc-pool.yml` at `refs/heads/main` alone.
+which GitHub opens to myParcelle alone and to no public repository, with no
+workflow restriction: the PC is a plain runner of the shared pool, and the
+pull-request code it runs sees what its WSL distribution sees.
 dev-01 registers them through the [agents' GitHub App](#agents-github-app)
 broker's `pc-pool` socket, which only the `wsl-pc-registrar` account reaches:
 the PC's registrar UID logs in there over fleet WireGuard with the generated
 var `myparcelle-ci-pc-registrar` (an SSH key, placed for that UID alone; its
 public half is published with the vars) for one forced command. Before each
 registration the broker reads the group back from GitHub and registers nothing
-unless it still holds exactly that workflow, myParcelle alone and no public
-repository; it picks the group and the labels itself, and deletes or drains
+unless it still holds myParcelle alone and no public repository; it picks the group and the labels itself, and deletes or drains
 only a runner that group lists under a PC name. Only its token carries the
 organisation's Self-hosted runners write; an agents' token reads at most.
-dev-01's autoscaler fails while any PC runner is still registered at the
-repository. Rotate the key with
+Rotate the key with
 `clan vars generate wsl --generator myparcelle-ci-pc-registrar --regenerate`,
 publish it, then apply dev-01 before WSL.
 
@@ -291,64 +291,59 @@ inventory. The Tern browser token is application state, not a Clan secret.
 
 ## Operator alerts
 
-[`operator-alerts`](../modules/nixos/operator-alerts.nix) is shared by `dev-01`
-and the CI hosts alone (clan derives the audience from the machines that declare it;
-`clan vars fix <host>` re-encrypts it for a newly added CI host)
-and prompted: the Discord bot token and the operator's Discord user ID, both at
-a hidden prompt, checked by shape without being echoed and stored as one JSON
-file, `/run/secrets/vars/operator-alerts/discord.json`, root-only. What the
-alerts check is in [hosts](hosts.md#operator-alerts).
+[`operator-alerts`](../modules/nixos/operator-alerts.nix) signs with a key of its own on each
+machine that runs it (`dev-01` and the CI hosts): the Clan var `operator-alerts`, generated, not
+prompted and not shared. The private half is
+`/run/secrets/vars/operator-alerts/private-key` (root-only, handed to the unit as a systemd
+credential); the public half is committed under
+`vars/per-machine/<host>/operator-alerts/public-key` and registered in the admin's
+`NOTIFY_INGEST_PUBLIC_KEYS` as `<host>-alerts:<host>:1:<public key>`. The key can send
+notifications as that host and nothing else; it cannot read the operator's messages, which the
+Discord bot token it replaces could. A key that leaks from a CI host is revoked by removing that
+host's entry from the admin; nothing else rotates. What the alerts check is in
+[hosts](hosts.md#operator-alerts).
 
-One-time setup, in order:
+One-time setup, in order (the admin side is the operator's, against the live admin). Register the keys
+before any host applies this unit: a host whose key is unknown logs "key is not registered" and its
+alerts wait (none is lost), but no alert reaches the operator meanwhile.
 
-1. [Discord Developer Portal](https://discord.com/developers/applications) >
-   New Application (any name). Under **Bot**, **Reset Token** and keep the page
-   open. No privileged intents are needed.
-2. Install the bot to your own account only:
-   1. **Bot** > Public Bot **off**.
-   2. **Installation** > Installation Contexts: **User Install** only; Install
-      Link: **None**.
-   3. Open
-      `https://discord.com/oauth2/authorize?client_id=<Application ID>&integration_type=1&scope=applications.commands`
-      (the Application ID is on **General Information**) and choose **Add to
-      My Apps**. A private app can still be installed by its owner.
-
-   If the test DM below returns 403 (error 50007), the user install did not
-   suffice: enable **Guild Install** under Installation Contexts, open the same
-   URL with `integration_type=0&scope=bot` and add the bot (no permissions) to
-   a server where you have Manage Server, then allow direct messages from that
-   server's members (the server's **Privacy Settings**).
-3. In Discord, **Settings > Advanced > Developer Mode** on, then right-click
-   your own name > **Copy User ID**.
-4. In your own terminal, in a checkout, on an operator device (wrap with
-   `nix shell nixpkgs#age-plugin-se -c` on Linux, as for other clan writes):
+1. In your own terminal, in a checkout, on an operator device (wrap with
+   `nix shell nixpkgs#age-plugin-se -c` on Linux, as for other clan writes), generate the keys and
+   publish the encrypted output and the public keys (the change is not merged to `main` yet, where
+   fleet applies read it):
 
    ```sh
-   clan vars generate dev-01 ci-01 --generator operator-alerts
+   clan vars generate dev-01 --generator operator-alerts
+   clan vars generate ci-01 --generator operator-alerts   # and every CI host
    ```
 
-   Paste the token and then the user ID at the hidden prompts. Publish the
-   encrypted output, merge, then `atyrode apply dev-01` and
-   `atyrode fleet apply ci-01 --repo PATH` from the reviewed checkout.
+2. Register each public key on the admin, keeping the existing entries (the value is a
+   comma-separated list; the admin is `tyrode-dev/website` `admin/RUNBOOK.md` §17):
+   `<host>-alerts:<host>:1:<public key>`. The admin must read payload schema 2 (tyrode-dev/socle
+   notify §8.1); an older admin answers 422 and the unit then sends the plain schema 1 form.
+3. Merge, then `atyrode apply dev-01` and `atyrode fleet apply ci-01 --repo PATH` from the
+   reviewed checkout, host by host, running the verification below on each before the next.
+4. Remove the retired shared var `operator-alerts/discord.json` (the bot token) once every host
+   sends through the ingest, and reset the bot token in the Discord Developer Portal.
 
 Verify after apply, on `dev-01` and then on `ci-01`. Each manual start is one
-scan, and the token is never handled (the unit reads its own credential):
+scan, and the key is never handled (the unit reads its own credential):
 
 ```sh
 sudo systemd-run --unit=alert-probe /bin/sh -c 'exit 1'  # a failed system unit
 sudo systemctl start operator-alerts.service       # scan 1: counted, silent
-sudo systemctl start operator-alerts.service       # scan 2: DM "🔴 dev-01 · alert-probe.service failed"
+sudo systemctl start operator-alerts.service       # scan 2: an alert card "alert-probe.service failed" on dev-01
 sudo systemctl reset-failed alert-probe.service
-sudo systemctl start operator-alerts.service       # DM "🟢 dev-01 · alert-probe.service recovered"
+sudo systemctl start operator-alerts.service       # the card turns green: "alert-probe.service recovered"
 journalctl -u operator-alerts -n 20 --no-pager     # on failure only "send failed: <class> <status>"
 ```
 
-Other units that are already failing appear in the same DM. A 403 logs "Discord
-refused the DM (50007)"; the change stays pending and goes out on a later scan
-once the install is fixed.
+Other units that are already failing appear as cards of their own. A send that fails logs only
+`send failed: <class> <status>` (401, 403 or 409 add that the host's key is not registered or its
+clock is off); the change stays pending and goes out on a later scan.
 
-Rotate by resetting the token in the portal and running the same command with
-`--regenerate`, then apply both machines.
+To rotate the key, run the same `clan vars generate` with `--regenerate`, replace that host's
+entry on the admin, then apply the host.
 
 ## Agents' GitHub App
 
@@ -433,6 +428,102 @@ rather than 5,000, and `journalctl -u github-agent-broker` shows one
 Rotate by generating a new key on the App's page, storing it with the same
 command, applying, and then deleting the old key on GitHub.
 
+## Reviewer GitHub App
+
+A second App, `myparcelle-reviewer`, gives pull request reviews an identity
+other than the agents' App that writes the branches (myParcelle #5517). The
+same broker serves it on its own socket,
+`/run/github-agent-broker/reviewer.sock`, with its own key, the per-machine
+prompted var `github-reviewer-app/private-key` (0400 for `gh-broker`). Its
+installation holds Contents write, because GitHub counts an App's approval
+toward a required review only then. The broker never uses that permission. It
+mints every reviewer token with Pull requests write and Metadata read alone,
+for myParcelle alone. The socket allows only reads of a pull request and its
+reviews (`GET pulls/N`, `pulls/N/reviews`, `pulls/N/reviews/ID`,
+`pulls/N/reviews/ID/comments`) and one write,
+`POST /repos/tyrode-dev/myParcelle/pulls/N/reviews`. The review must name its
+`event` (`APPROVE`, `REQUEST_CHANGES` or `COMMENT`) and the full SHA of the
+head it examined (`commit_id`), so GitHub never binds it to a head pushed
+since. The broker refuses any other route before it reaches GitHub, including
+merges, pushes, dismissals, comments and GraphQL. Without its key the socket
+does not start, and the broker refuses its calls. The agents' App is never
+used instead.
+
+The socket belongs to a dedicated system account,
+`atyrode.githubAgentBroker.reviewer.callerUser` (`myparcelle-reviewer`: no
+login, no password, no home, no SSH key). The broker checks the caller's UID
+itself, so the operator's account, which every agent session runs as, cannot
+connect to it directly. The operator's account may run exactly one command as
+the reviewer account, through a sudoers rule:
+
+```sh
+sudo -n -u myparcelle-reviewer /etc/github-agent-broker/reviewer-review \
+  <PR> <full head SHA> APPROVE|REQUEST_CHANGES|COMMENT < body.txt
+```
+
+[The wrapper](../modules/nixos/github-reviewer-review.bash) takes the review
+text on standard input (required, at most 60000 bytes). Before any request it
+checks the three arguments. It then reads the pull request and refuses one that
+is not open or whose head is no longer the SHA given. Then it submits one review
+bound to that head and prints its URL. Each call is logged to the journal with
+the calling account (`journalctl -t github-reviewer-review`).
+
+This is attribution and a guard against approving by mistake, not a security
+boundary. The operator's account has passwordless sudo
+([#1148](https://github.com/atyrode/dotfiles/issues/1148), accepted risk), so an
+author agent that deliberately sets out to approve its own pull request can
+still become the reviewer account. What it does give: a session that is not
+trying to cannot approve by accident, because the socket refuses its UID and an
+approval takes a deliberate call to the wrapper; every approval is a GitHub
+review by `myparcelle-reviewer[bot]`, never the branch writer's identity, bound
+to the head examined; and the journal records each call with the pull request,
+head and event. The sudo log and the journal record the calling account, which is the
+operator's for every agent session: they attribute the account, not the session
+that asked.
+
+The route is off until the App exists:
+`atyrode.githubAgentBroker.reviewer.appId` is null, and nothing is declared
+for the reviewer, neither a socket nor a key. One-time setup, in order:
+
+1. Create the App at
+   `https://github.com/organizations/tyrode-dev/settings/apps/new`, named
+   `myparcelle-reviewer`: no user authorization, no device flow, webhook
+   inactive, no events, installable on this account only. Repository
+   permissions: Contents and Pull requests **Read and write**; Metadata is
+   implied; everything else, and every organization permission, **No access**.
+2. Note the **App ID** (public) and **Generate a private key** once.
+3. **Install App** on `tyrode-dev` with **Only select repositories**:
+   `myParcelle`.
+4. On a branch, set the default of `atyrode.githubAgentBroker.reviewer.appId`
+   in [the module](../modules/nixos/github-agent-broker.nix) to the App ID as
+   a string. Then, in your own terminal, on an operator device, in a checkout
+   of that branch (prefix `clan` with `nix shell nixpkgs#age-plugin-se -c` on
+   Linux):
+
+   ```sh
+   pem=$(ls -t ~/Downloads/myparcelle-reviewer.*.private-key.pem | head -1)
+   openssl pkey -in "$pem" -noout && clan vars set dev-01 github-reviewer-app/private-key < "$pem" && rm "$pem"
+   ```
+
+   The key travels on stdin only. Publish the encrypted output, merge, then
+   `atyrode apply dev-01`.
+
+Verify after apply: `systemctl status github-agent-broker-reviewer.socket` is
+listening. A review submitted as above appears on the pull request under
+`myparcelle-reviewer[bot]`. `journalctl -u github-agent-broker` shows "minted a
+reviewer token for tyrode-dev". `ls -l /run/github-agent-broker/reviewer.sock`
+shows `myparcelle-reviewer` as its owner, and the operator's own `curl
+--unix-socket` to it is refused (permission denied). A merge through the same
+socket (`sudo -n -u myparcelle-reviewer curl --unix-socket
+/run/github-agent-broker/reviewer.sock -H 'Host: api.github.com' -X PUT
+http://localhost/repos/tyrode-dev/myParcelle/pulls/N/merge`) is answered 403
+"not a reviewer route". That `sudo` form is for this check only: the sudoers
+rule names the wrapper, so run it from a root shell.
+
+Rotate as for the agents' App, with `github-reviewer-app/private-key`. To turn
+the route off, set the App ID back to null and apply; then delete the App's
+keys on GitHub, or uninstall the App.
+
 ## osquery enrollment
 
 Two generators, both random enrollment credentials rather than API tokens:
@@ -467,15 +558,25 @@ On Linux operator devices, wrap the commands with
 sops-nix places the credentials at `/run/secrets/vars/fleet-osquery/enroll-secret`
 (`/run/secrets/vars/fleet-osquery-<host>/enroll-secret` on a CI host), owned by
 root with mode `0600`; the osquery flagfile contains only that path.
-The Fleet administrator installs each value on the server as a separate
-enrollment secret. Never place one in a command argument or store-backed
-configuration. `atyrode doctor provisioning` probes the path of the machine it
-runs on.
+Fleet accepts an endpoint only once its value is among the server's enroll
+secrets. Once the vars are published, the operator registers them, in his own
+terminal on an operator device, from a checkout of published `main`:
+
+```sh
+atyrode fleet register-secrets --repo ~/nix-dotfiles
+```
+
+It covers the shared value and one per entry of
+[`fleet/ci-hosts.nix`](../fleet/ci-hosts.nix), so a new CI host needs no other
+step, and it never removes a value. Until Fleet lists a declared host,
+`dev-01`'s [operator alerts](hosts.md#operator-alerts) report it. Never place a
+value in a command argument or store-backed configuration.
+`atyrode doctor provisioning` probes the path of the machine it runs on.
 
 To revoke one CI host alone, remove only its secret from Fleet's enrollment
 secrets, then regenerate it with
 `clan vars generate <host> --generator fleet-osquery-<host> --regenerate`,
-publish, apply that host, and register the new value in Fleet. Hosts enrolled
+publish, apply that host, and run `atyrode fleet register-secrets`. Hosts enrolled
 with it keep their node keys until removed in Fleet.
 
 Before this split `ci-01` was a recipient of the shared secret, so that
@@ -510,10 +611,10 @@ To rotate or introduce credentials without a gap, in this order: generate
 once (`clan vars generate dev-01 wsl macbook --generator fleet-osquery
 --regenerate`, and `clan vars generate <host> --generator fleet-osquery-<host>
 --regenerate` for each CI host; skip a var that is already newly generated and
-published), publish, register the new values in the Fleet server (it accepts
-several), apply every recipient (`ci-01`, `ci-02`, `ci-03`, `dev-01`, `macbook`, and `wsl` from an
+published), publish, register the new values with `atyrode fleet
+register-secrets` (Fleet accepts several), apply every recipient (`ci-01`, `ci-02`, `ci-03`, `dev-01`, `macbook`, and `wsl` from an
 Administrator terminal so Windows receives its file), then retire the old shared
-value from the Fleet server. Never regenerate after registering: the registered
+value from the Fleet server, which that command never does. Never regenerate after registering: the registered
 value would no longer match what the machines receive.
 
 A WinGet upgrade of osquery replaces the installer-owned
@@ -669,3 +770,45 @@ place that knows what clan's directories must look like: a file named
 `secret` under `sops/` or `vars/` that lacks a `sops` block or an `ENC[...]`
 value fails the build, and so does a `sops/**/key.json` holding anything but
 a public recipient and its type.
+
+### Private terms
+
+Some text is not a credential but must still never reach a public branch: a
+name, a place, anything the operator keeps private. A scanner cannot know what
+those are, and a list of them in a public repository would be the disclosure it
+exists to prevent, so the list lives on the machine and nowhere else.
+
+The same two hooks read it from `~/.config/atyrode/private-terms.txt` (under
+`$XDG_CONFIG_HOME` when that is set; nothing else can point them at another
+file). One term per line; blank lines and lines starting with `#` are ignored;
+matching is case-insensitive and literal, not a regular expression. Case
+folding is that of a UTF-8 locale the hooks pin themselves, so an accented
+capital matches its lowercase spelling; the composed and decomposed Unicode
+spellings of one accented letter do **not** match each other, so list a term
+in each spelling that is in use. The file is **never committed** to any
+repository, and it must be mode `600`: a file that other accounts can read, or
+that cannot be read, makes the hook refuse rather than run unchecked. A machine
+with no such file is simply not set up for the check, and the hooks pass in
+silence. Once the file exists the check fails closed: a scan that cannot
+finish is a refusal, never a pass.
+
+`pre-commit` scans the added lines of the staged diff and the staged file
+names. `pre-push` scans, for every ref pushed, the added lines, file names and
+commit messages of the commits the destination remote does not hold yet (what
+a different remote holds does not count), a merge against its first parent,
+and the message of every annotated tag; a pushed ref that does not end at a
+commit is refused. Content git would treat as binary is scanned as text. A
+finding prints where it is and nothing more, so a log or a screenshot of the
+refusal carries no term:
+
+```text
+private term found in docs/notes.md:12
+private term found in commit message 3f9a2c1
+private term found in tag message 7be41d0
+private term found in a file name (staged, entry 1)
+```
+
+The terms are read by `grep` from a mode-`600` temporary copy, never passed as
+arguments or in the environment, so they do not show in `ps`. The scan is
+[`modules/home/git/private-term-guard.sh`](../modules/home/git/private-term-guard.sh);
+like gitleaks it is a store path inside the hooks, and `--no-verify` skips it.

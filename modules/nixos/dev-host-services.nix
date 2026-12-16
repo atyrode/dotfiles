@@ -18,7 +18,7 @@
   ...
 }:
 let
-  # The PC's organisation runner group (the runner wall): the autoscaler reads the PC's runners there.
+  # The PC's organisation runner group: the autoscaler reads the PC's runners there.
   pcPool = lib.importJSON ./myparcelle-ci-pc-pool.json;
   autoscaler = pkgs.writeShellApplication {
     name = "myparcelle-wsl-autoscale";
@@ -49,8 +49,8 @@ in
           "GH_NO_UPDATE_NOTIFIER=1"
           "MYPARCELLE_PC_RUNNER_GROUP_ID=${toString pcPool.runnerGroupId}"
           # The PC CI section's two keys (admin pages/pc-ci, notify:plug --admin-variable): the reporter of pool
-          # states and the claimer of the operator's button requests. Named here only, so a test or a run by hand
-          # never reports nor claims.
+          # states and of each tick's heartbeat, and the claimer of the operator's button requests. Named here only,
+          # so a test or a run by hand never reports nor claims.
           "PC_CI_EVENT_FILE=%h/.config/atyrode/pc-ci-event.env"
           "PC_CI_CLAIM_FILE=%h/.config/atyrode/pc-ci-claim.env"
         ];

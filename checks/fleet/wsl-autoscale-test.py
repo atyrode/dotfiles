@@ -16,9 +16,6 @@ import urllib.request
 os.environ["MYPARCELLE_PC_RUNNER_GROUP_ID"] = "7"
 module = runpy.run_path(sys.argv.pop())
 PC_RUNNERS = module["PC_RUNNERS"]
-REPOSITORY_RUNNERS = module["REPOSITORY_RUNNERS"]
-# The repository holds no PC runner (the move to the organisation group is complete).
-NO_LEGACY = {REPOSITORY_RUNNERS: {"total_count": 2, "runners": [{"name": "ci-01-1-1"}, {"name": "dev-01-ops-1-1"}]}}
 
 
 def no_network(*_args, **_kwargs):
@@ -183,77 +180,37 @@ class AutoscalerTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             occupancy(snapshot, 1)
 
-    def test_trusted_route_and_event_filter(self):
+    def test_a_workflow_with_a_shared_job_wakes_the_pc_for_its_wake_events(self):
         shared = {"runs-on": ["self-hosted", "ci-shared"], "permissions": {"contents": "read"}}
         host = {"runs-on": ["self-hosted", "ci-01-host"], "permissions": {"issues": "write"}}
         mixed = {"on": ["pull_request", "merge_group", "workflow_dispatch", "schedule", "pull_request_target", "push"],
                  "jobs": {"typecheck": shared, "report": host}}
         self.assertEqual(eligible_events(mixed), {"workflow_dispatch", "push", "pull_request"})
-        self.assertEqual(eligible_events({
-            "on": "workflow_dispatch", "jobs": {"capture": shared},
-        }), {"workflow_dispatch"})
-        for job in (host, {**shared, "environment": "protected"},
-                    {**shared, "env": {"BOT": "${{ secrets.CI_BOT }}"}},
-                    {**shared, "permissions": {"contents": "write"}}):
-            self.assertEqual(eligible_events({"on": "push", "jobs": {"job": job}}), set())
-            # One privileged job that may land on a shared runner keeps the whole workflow from waking the PC.
-            self.assertEqual(eligible_events({"on": "push", "jobs": {"safe": shared, "job": job}}),
-                             set() if job is not host else {"push"})
+        self.assertEqual(eligible_events({"on": "workflow_dispatch", "jobs": {"capture": shared}}), {"workflow_dispatch"})
+        # The PC is a plain shared runner: a job's permissions, secrets or environment keep it from waking the PC no more
+        # than they keep that job from ci-01, ci-02 and ci-03.
+        for job in ({**shared, "environment": "protected"}, {**shared, "env": {"BOT": "${{ secrets.CI_BOT }}"}},
+                    {**shared, "permissions": {"contents": "write"}}, {"runs-on": ["self-hosted", "ci-shared"]}):
+            self.assertEqual(eligible_events({"on": "push", "jobs": {"job": job}}), {"push"})
+        self.assertEqual(eligible_events({"on": "push", "permissions": "write-all", "jobs": {"job": shared}}), {"push"})
 
-    def test_only_the_pinned_pool_call_is_a_reusable_job_that_wakes_the_pc(self):
-        read = {"contents": "read"}
-        pool = {"on": {"workflow_call": {"inputs": {}}}, "permissions": {}, "jobs": {
-            "guard": {"runs-on": "ubuntu-24.04", "permissions": read, "steps": [{"run": "bun scripts/ci/pc-guard.ts"}]},
-            "suite-shard": {"needs": "guard", "runs-on": "${{ fromJSON(needs.guard.outputs.route) }}", "permissions": read},
-        }}
-        call = {"uses": "tyrode-dev/myParcelle/.github/workflows/pc-pool.yml@main", "permissions": read,
-                "with": {"route": "${{ needs.runners.outputs.shards }}"}}
-        host = {"runs-on": ["self-hosted", "ci-01-host"], "permissions": {"issues": "write"}}
-        check = {"on": ["pull_request", "workflow_dispatch", "push"], "jobs": {"suite-shard": call, "report": host}}
-        # A pull request is eligible here too (#1106); CI_PC_PR_WORK gates it in `eligible_runs`.
-        self.assertEqual(eligible_events(check, pool), {"pull_request", "workflow_dispatch", "push"})
-        # Without main's pool, or with an unsafe one, the call is unknown scope.
-        self.assertEqual(eligible_events(check), set())
-        for unsafe in ({**pool, "on": "push"},
-                       {**pool, "jobs": {**pool["jobs"], "guard": {**pool["jobs"]["guard"], "permissions": {"contents": "write"}}}},
-                       {**pool, "jobs": {**pool["jobs"], "x": {"permissions": read, "env": {"T": "${{ secrets.T }}"}}}},
-                       {**pool, "jobs": {**pool["jobs"], "x": {"permissions": read, "uses": "o/r/.github/workflows/x.yml@main"}}},
-                       # No stated permissions anywhere: the repository default.
-                       {"on": pool["on"], "jobs": {**pool["jobs"], "x": {"runs-on": "ubuntu-24.04"}}}):
-            self.assertEqual(eligible_events(check, unsafe), set())
-        # Any other call, a local copy, another ref or inherited secrets: refused.
-        for other in ({**call, "uses": "./.github/workflows/pc-pool.yml"},
-                      {**call, "uses": "tyrode-dev/myParcelle/.github/workflows/pc-pool.yml@feature"},
-                      {**call, "uses": "tyrode-dev/myParcelle/.github/workflows/other.yml@main"},
-                      {**call, "secrets": "inherit"}, {**call, "permissions": {"contents": "write"}}):
-            self.assertEqual(eligible_events({**check, "jobs": {"suite-shard": other, "report": host}}, pool), set(), other)
-
-    def test_every_job_the_pc_may_take_is_inspected(self):
-        shared = {"runs-on": ["self-hosted", "ci-shared"], "permissions": {"contents": "read"}}
-        write = {"permissions": {"contents": "write"}}
-        for route in ("self-hosted", ["self-hosted"], ["self-hosted", "linux", "ci-compare"],
-                      "${{ fromJSON(needs.plan.outputs.route) }}", "${{ fromJSON(vars.ROUTE || '[\"ubuntu-24.04\"]') }}",
-                      "${{ matrix.os }}", "${{ format('{0}', 'self-hosted') }}", "${{ fromJSON('[\"ubuntu-24.04\"]') || inputs.route }}",
-                      "${{ fromJSON(format('[\"{0}\"]', matrix.os)) }}",
-                      "${{ fromJSON((vars.A == '1') && '[\"self-hosted\",\"ci-01\"]' || 'self-hosted') }}",
-                      "${{ fromJSON(vars.A == '1' && '[\"ci-01\"]' || '[\"ci-01\"]') }}",
-                      "${{ fromJSON((vars.A == '1') && '[\"ci-01\"]' || '[\"ci-01\"]' || matrix['os']) }}",
-                      "${{ fromJSON((vars.A) && '[\"ci-01\"]' || '[\"self-hosted\",\"ci\\u002dshared\"]') }}",
-                      "${{ fromJSON((vars.A) && '[\"ci-01\"]' || '[]') }}", "${{ fromJSON((vars.A) && '[\"ci-01\"]' || '[1]') }}",
-                      "${{ fromJSON((vars['A']) && '[\"ci-01\"]' || '[\"self-hosted\"]') }}", ["Self-Hosted", "CI-Shared"], "Self-Hosted",
-                      "${{ fromJSON('[\"Self-Hosted\",\"CI-SHARED\"]') }}", {"group": "pool"}, None):
-            job = {**write, **({} if route is None else {"runs-on": route})}
-            self.assertEqual(eligible_events({"on": "push", "jobs": {"ok": shared, "bad": job}}), set(), route)
-        # Not the PC: another label, a condition that only reads a variable, a hosted runner.
-        for route in (["self-hosted", "ci-01-host"], "ubuntu-24.04",
-                      "${{ fromJSON((vars.HOSTED != '1' || (vars.X || '1') == '0') && '[\"self-hosted\",\"ci-01-light\"]' || '[\"ubuntu-24.04\"]') }}"):
-            self.assertEqual(eligible_events({"on": "push", "jobs": {"ok": shared, "other": {**write, "runs-on": route}}}), {"push"}, route)
-        for permissions in ({"contents": "admin"}, {"contents": "Write"}, "write-all", "none", {"contents": ""}):
-            self.assertEqual(eligible_events({"on": "push", "permissions": permissions, "jobs": {"ok": {**shared, "permissions": permissions}}}), set(), permissions)
-        # Permissions must be stated: an absent block inherits the repository default.
-        self.assertEqual(eligible_events({"on": "push", "jobs": {"ok": {"runs-on": ["self-hosted", "ci-shared"]}}}), set())
-        self.assertEqual(eligible_events({"on": "push", "permissions": {"contents": "read"},
-                                          "jobs": {"ok": {"runs-on": ["self-hosted", "ci-shared"]}}}), {"push"})
+    def test_only_a_shared_route_that_is_not_pinned_to_a_ci_host_wakes_the_pc(self):
+        shared = {"runs-on": ["self-hosted", "ci-shared"]}
+        # The planner's templates name their literal routes: one asking only the shared labels is a PC route.
+        template = {"runs-on": "${{ fromJSON(needs.runners.outputs.heavy || '[\"self-hosted\",\"ci-01\",\"ci-shared\"]') }}"}
+        for job in (template, {"runs-on": ["Self-Hosted", "CI-Shared"]}):
+            self.assertEqual(eligible_events({"on": "push", "jobs": {"job": job}}), {"push"})
+        for jobs in ({"host": {"runs-on": ["self-hosted", "ci-01-host"]}},
+                     {"hosted": {"runs-on": "ubuntu-24.04"}},
+                     {"light": {"runs-on": ["self-hosted", "ci-01-light"]}},
+                     {"missing": {}},
+                     # A reusable workflow's own routes are not read here: only the caller's own jobs count.
+                     {"call": {"uses": "tyrode-dev/myParcelle/.github/workflows/pc-pool.yml@main"}},
+                     # Every job asking `ci-shared` also pins a CI host: nothing is left for the PC.
+                     {"pinned": {"runs-on": ["self-hosted", "ci-shared", "ci-01-host"]}}):
+            self.assertEqual(eligible_events({"on": "push", "jobs": jobs}), set(), jobs)
+        self.assertEqual(eligible_events({"on": "push", "jobs": {"pinned": {"runs-on": ["self-hosted", "ci-shared", "ci-01-host"]},
+                                                                   "free": shared}}), {"push"})
 
     def test_a_release_check_wakes_the_pc_at_the_first_sighting_and_other_work_needs_two(self):
         pending = {"queued": True, "reachable": True}
@@ -302,12 +259,12 @@ class AutoscalerTest(unittest.TestCase):
 
         runs = {"workflow_runs": [
             pull(1, "b" * 40),
-            # A fork's run, and one whose own copy of the workflow is privileged.
+            # A fork's run, and one whose own copy of the workflow holds a write permission (no reason to refuse it).
             pull(2, "b" * 40, head_repository={"full_name": "someone/myParcelle"}),
             pull(3, "c" * 40),
         ]}
         with patch.dict(module["trusted"].__globals__, {"api": api}):
-            self.assertEqual(eligible_runs(runs, {check: {"pull_request", "workflow_dispatch"}}, module["trusted"]), [1])
+            self.assertEqual(eligible_runs(runs, {check: {"pull_request", "workflow_dispatch"}}, module["trusted"]), [1, 3])
             # Main's current copy no longer offers the event, or does not exist: no wake, whatever the branch's copy says.
             self.assertEqual(eligible_runs(runs, {check: {"workflow_dispatch"}}, module["trusted"]), [])
             self.assertEqual(eligible_runs(runs, {}, module["trusted"]), [])
@@ -385,8 +342,8 @@ class AutoscalerTest(unittest.TestCase):
             # A same-repository branch dispatch on main's commit, then on another main commit whose file differs harmlessly.
             run(4, head_branch="feature"),
             run(5, head_branch="feature", head_sha=other),
-            # A release-check run on main's commit whose revision of the workflow is privileged, one whose commit is not
-            # on main, and one whose workflow content is unreadable.
+            # A release-check run on main's commit whose workflow holds a secret in its env (no reason to refuse: the PC is a
+            # plain shared runner), one whose commit is not on main, and one whose workflow content is unreadable.
             run(6, head_sha=privileged, head_branch=f"release-check/{privileged}"),
             run(7, head_sha=branch_only, head_branch=f"release-check/{branch_only}"),
             run(12, head_sha=malformed, head_branch=f"release-check/{malformed}"),
@@ -398,7 +355,7 @@ class AutoscalerTest(unittest.TestCase):
             run(11, head_sha=unknown, head_branch=f"release-check/{unknown}"),
         ]}
         with patch.dict(module["trusted"].__globals__, {"api": api}):
-            self.assertEqual(eligible_runs(runs, catalog, module["trusted"]), [1, 2])
+            self.assertEqual(eligible_runs(runs, catalog, module["trusted"]), [1, 2, 6])
         # Only runs that pass every other condition cost a read; a commit off main costs no contents read.
         self.assertEqual(asked, [
             f"compare/{SHA}...main?per_page=1", f"contents/{check}?ref={SHA}",
@@ -416,51 +373,17 @@ class AutoscalerTest(unittest.TestCase):
             self.assertEqual(eligible_runs(runs, {check: {"push"}}, module["trusted"]), [2])
             self.assertEqual(eligible_runs(runs, {}, module["trusted"]), [])
 
-    def test_a_pool_call_is_judged_by_the_pool_revision_github_resolved_for_that_attempt(self):
-        check, pool_path = ".github/workflows/check.yml", ".github/workflows/pc-pool.yml"
-        resolved, unsafe, off_main = "1" * 40, "2" * 40, "3" * 40
+    def test_a_workflow_that_only_calls_a_reusable_workflow_wakes_nothing(self):
+        check = ".github/workflows/check.yml"
         caller = ("on: [workflow_dispatch, push]\npermissions: {contents: read}\njobs:\n  pool:\n"
-                  "    uses: tyrode-dev/myParcelle/.github/workflows/pc-pool.yml@main\n")
-        safe = ("on: workflow_call\njobs:\n  suite-shard:\n    permissions: {contents: read}\n"
-                "    runs-on: [self-hosted, ci-shared]\n")
-        encoded = {"type": "file", "encoding": "base64"}
-        files = {(check, SHA): caller, (pool_path, resolved): safe, (pool_path, off_main): safe,
-                 (pool_path, unsafe): safe.replace("contents: read", "contents: write")}
-        call = {"path": "tyrode-dev/myParcelle/.github/workflows/pc-pool.yml@main", "ref": "refs/heads/main", "sha": resolved}
+                  "    uses: tyrode-dev/myParcelle/.github/workflows/other.yml@main\n")
         responses = {
-            **{f"compare/{sha}...main?per_page=1": {"status": "ahead"} for sha in (SHA, resolved, unsafe)},
-            f"compare/{off_main}...main?per_page=1": {"status": "diverged"},
-            **{f"contents/{file}?ref={ref}": {**encoded, "content": base64.b64encode(text.encode()).decode()}
-               for (file, ref), text in files.items()},
+            f"compare/{SHA}...main?per_page=1": {"status": "ahead"},
+            f"contents/{check}?ref={SHA}": {"type": "file", "encoding": "base64", "content": base64.b64encode(caller.encode()).decode()},
         }
-        asked = []
-
-        def api(path, base):
-            asked.append(path)
-            return responses[path]
-
-        def judged(*referenced, attempt=2, **record):
-            responses[f"actions/runs/9/attempts/{attempt}"] = {
-                "id": 9, "run_attempt": attempt, "head_sha": SHA, **record, "referenced_workflows": list(referenced)}
-            run = {"id": 9, "run_attempt": attempt, **QUALIFICATION}
-            with patch.dict(module["trusted"].__globals__, {"api": api}):
-                return module["trusted"](check, run)
-
-        self.assertTrue(judged(call))
-        # The pool is read at the revision that attempt resolved, never main's copy today.
-        self.assertIn(f"contents/{pool_path}?ref={resolved}", asked)
-        self.assertNotIn(f"contents/{pool_path}?ref=main", asked)
-        self.assertFalse(judged({**call, "sha": unsafe}))
-        self.assertFalse(judged({**call, "sha": off_main}))
-        for refused in ({**call, "ref": "refs/heads/feature"}, {**call, "path": call["path"].replace("@main", "@feature")},
-                        {**call, "sha": "main"}):
-            self.assertFalse(judged(refused), refused)
-        self.assertFalse(judged())
-        self.assertFalse(judged(call, {**call, "path": "tyrode-dev/myParcelle/.github/workflows/other.yml@main"}))
-        self.assertFalse(judged(call, attempt=0))
-        # The record must be that run's, of that attempt, at that commit.
-        for other in ({"id": 10}, {"run_attempt": 1}, {"head_sha": "b" * 40}):
-            self.assertFalse(judged(call, **other), other)
+        with patch.dict(module["trusted"].__globals__, {"api": lambda path, base: responses[path]}):
+            # The callee's own routes are never read: the PC is woken only by a job the workflow itself asks of the shared labels.
+            self.assertFalse(module["trusted"](check, {"id": 9, "run_attempt": 1, **QUALIFICATION}))
 
     def test_a_queued_job_whose_runner_group_is_not_filled_is_not_seen_and_the_pass_goes_on(self):
         shared = {"status": "queued", "labels": ["self-hosted", "linux", "x64", "ci-shared"]}
@@ -549,7 +472,7 @@ class AutoscalerMainTest(unittest.TestCase):
         }[args[-1]])
         empty = {"total_count": 0, "workflow_runs": []}
         responses = {
-            **NO_LEGACY, PC_RUNNERS: {"total_count": 3, "runners": [
+            PC_RUNNERS: {"total_count": 3, "runners": [
                 {"name": f"wsl-merge-{i}-ab12", "status": "online", "labels": [{"name": "ci-shared"}], "busy": False}
                 for i in range(1, 4)
             ]},
@@ -589,7 +512,7 @@ class AutoscalerMainTest(unittest.TestCase):
         self.state.write_text(json.dumps({**state, "last": 1080, "idle_since": 0, "last_flip": 0, "seen": "on"}))
         empty = {"total_count": 0, "workflow_runs": []}
         with patch.dict(self.main.__globals__, {"api": {
-            **NO_LEGACY, PC_RUNNERS: {"total_count": 3, "runners": [
+            PC_RUNNERS: {"total_count": 3, "runners": [
                 {"name": f"wsl-merge-{i}-ab12", "status": "online", "labels": [{"name": "ci-shared"}], "busy": False}
                 for i in range(1, 4)
             ]},
@@ -604,12 +527,11 @@ class AutoscalerMainTest(unittest.TestCase):
         self.assertEqual(self.idle_tick("auto"), ["status", "idle-off"])
         self.assertIn("notify: queue unusable", self.stderr.getvalue())
 
-    def assert_status_waits(self, error):
+    def assert_status_waits(self, error, reason):
         original = json.loads(self.state.read_text())
         self.run.side_effect = error
         empty = {"total_count": 0, "workflow_runs": []}
         responses = {
-            **NO_LEGACY,
             PC_RUNNERS: {"total_count": 0, "runners": []},
             "runs?status=queued&per_page=100": empty, "runs?status=in_progress&per_page=100": empty,
         }
@@ -617,7 +539,7 @@ class AutoscalerMainTest(unittest.TestCase):
             "api": responses.__getitem__, "workflow_catalog": lambda _checkout: {},
         }):
             self.assertEqual(self.main(), 0)
-        self.assertEqual(self.stdout.getvalue(), "wsl unreachable; pc-online=0; sampled-run=7; queued-shared=False; "
+        self.assertEqual(self.stdout.getvalue(), f"wsl unreachable ({reason}); pc-online=0; sampled-run=7; queued-shared=False; "
                                                  "pressure-samples=0; idle-seconds=0; release-active=False; decision=wait; mode=-\n")
         self.assertEqual(self.stderr.getvalue(), "")
         self.assertEqual([call.args[0][-1] for call in self.run.call_args_list], ["status"])
@@ -628,7 +550,6 @@ class AutoscalerMainTest(unittest.TestCase):
     def test_pc_work_waiting_five_minutes_without_a_pc_runner_is_one_outage(self):
         workflow = ".github/workflows/shared.yml"
         responses = {
-            **NO_LEGACY,
             PC_RUNNERS: {"total_count": 0, "runners": []},
             "runs?status=queued&per_page=100": {"total_count": 1, "workflow_runs": [
                 {"id": 8, "status": "queued", "path": workflow, **QUALIFICATION},
@@ -681,7 +602,7 @@ class AutoscalerMainTest(unittest.TestCase):
     def test_status_tcp_connect_timeout_waits_and_resets_observations(self):
         self.assert_status_waits(subprocess.TimeoutExpired(
             "ssh", 25, stderr=b"debug1: Connecting to wsl.fleet [fd00::1] port 22.\r\n",
-        ))
+        ), "no answer within the deadline")
 
     def test_status_connect_error_waits_and_resets_observations(self):
         self.assert_status_waits(subprocess.CalledProcessError(
@@ -689,7 +610,22 @@ class AutoscalerMainTest(unittest.TestCase):
                 "debug1: Connecting to wsl.fleet [fd00::1] port 22.\n"
                 "ssh: connect to host wsl.fleet port 22: No route to host\n"
             ),
-        ))
+        ), "no route to host")
+
+    def test_each_connect_failure_is_named_apart_from_a_refusal_by_sshd(self):
+        # A refusal is an answer from the PC with sshd closed; a timeout says the overlay carried nothing.
+        for phrase in ("Connection timed out", "Connection refused", "Network is unreachable", "Host is down", "Network is down"):
+            with self.subTest(phrase=phrase):
+                self.stdout.truncate(0)
+                self.stdout.seek(0)
+                self.state.with_name("armed").unlink(missing_ok=True)
+                self.run.side_effect = subprocess.CalledProcessError(255, "ssh", stderr=(
+                    "debug1: Connecting to wsl.fleet [fd00::1] port 22.\n"
+                    f"ssh: connect to host wsl.fleet port 22: {phrase}\n"
+                ))
+                self.assertEqual(self.main(), 0)
+                self.assertEqual(self.stdout.getvalue(), f"wsl unreachable ({phrase.lower()}); decision=status-only (waiting for operator attestation)\n")
+                self.assertEqual(self.stderr.getvalue(), "")
 
     def test_status_timeout_after_tcp_connect_fails(self):
         self.run.side_effect = subprocess.TimeoutExpired(
@@ -701,19 +637,6 @@ class AutoscalerMainTest(unittest.TestCase):
         )
         self.assertEqual(self.main(), 1)
         self.assertNotIn("wsl unreachable", self.stdout.getvalue())
-
-    def test_a_pc_runner_left_at_the_repository_fails_the_tick_before_any_wake(self):
-        self.run.return_value = subprocess.CompletedProcess(
-            "ssh", 0, stdout="WSL burst off: 0 active slots; operator hold=no; configured slots=1",
-        )
-        legacy = {"total_count": 2, "runners": [{"name": "ci-01-1-1"}, {"name": "wsl-merge-1-" + "0" * 36}]}
-        responses = {REPOSITORY_RUNNERS: legacy, PC_RUNNERS: {"total_count": 0, "runners": []}}
-        with patch.dict(self.main.__globals__, {
-            "api": responses.__getitem__, "workflow_catalog": lambda _checkout: self.fail("read past the residue"),
-        }):
-            self.assertEqual(self.main(), 1)
-        self.assertIn("still registered at the repository", self.stderr.getvalue())
-        self.assertEqual([call.args[0][-1] for call in self.run.call_args_list], ["status"])
 
     def test_status_timeout_without_connect_evidence_fails(self):
         self.run.side_effect = subprocess.TimeoutExpired("ssh", 25)
@@ -741,7 +664,7 @@ class AutoscalerMainTest(unittest.TestCase):
         self.run.side_effect = lambda args, **_: (
             (answers or {}).get(args[-1]) or subprocess.CompletedProcess(args, 0, stdout=status))
         empty = {"total_count": 0, "workflow_runs": []}
-        responses = {**NO_LEGACY, PC_RUNNERS: {"total_count": 0, "runners": []},
+        responses = {PC_RUNNERS: {"total_count": 0, "runners": []},
                      "runs?status=queued&per_page=100": empty, "runs?status=in_progress&per_page=100": empty}
         sent = []
 
@@ -775,7 +698,7 @@ class AutoscalerMainTest(unittest.TestCase):
                     )
                     workflow = ".github/workflows/shared.yml"
                     responses = {
-                        **NO_LEGACY, PC_RUNNERS: {"total_count": 4, "runners": [
+                        PC_RUNNERS: {"total_count": 4, "runners": [
                             {"name": f"ci-01-{i}-1", "status": "online", "labels": [{"name": "ci-shared"}], "busy": True}
                             for i in range(1, 5)
                         ]},
@@ -818,7 +741,7 @@ class AutoscalerMainTest(unittest.TestCase):
             subprocess.CompletedProcess(args, 0, stdout="WSL burst on: 3 active slots; operator hold=no; configured slots=3")
             if args[-1] == "status" else (_ for _ in ()).throw(subprocess.TimeoutExpired("ssh", 900)))
         with patch.dict(self.main.__globals__, {"api": {
-            **NO_LEGACY, PC_RUNNERS: runners, "runs?status=queued&per_page=100": empty,
+            PC_RUNNERS: runners, "runs?status=queued&per_page=100": empty,
             "runs?status=in_progress&per_page=100": empty,
         }.__getitem__, "workflow_catalog": lambda _checkout: {}}):
             self.assertEqual(self.main(send=lambda item, stamp: self.fail(f"told before the outcome: {item}")), 1)
@@ -858,7 +781,6 @@ class AutoscalerMainTest(unittest.TestCase):
         workflow = ".github/workflows/shared.yml"
         queued = [{"id": 100 + i, "status": "queued", "path": workflow, **QUALIFICATION} for i in range(100)]
         responses = {
-            **NO_LEGACY,
             PC_RUNNERS: {"total_count": 4, "runners": [
                 {"name": f"ci-01-{i}-1", "status": "online", "labels": [{"name": "ci-shared"}], "busy": True}
                 for i in range(1, 5)
@@ -885,7 +807,6 @@ class AutoscalerMainTest(unittest.TestCase):
     def test_the_first_sighting_of_a_queued_release_check_starts_the_pc_and_a_push_to_main_needs_two(self):
         workflow = ".github/workflows/check.yml"
         responses = {
-            **NO_LEGACY,
             PC_RUNNERS: {"total_count": 0, "runners": []},
             "runs?status=queued&per_page=100": {"total_count": 1, "workflow_runs": [{"id": 100, "status": "queued", "path": workflow, "name": "check full qualification (suite shards: 4)", **QUALIFICATION}]},
             "runs?status=in_progress&per_page=100": {"total_count": 0, "workflow_runs": []},
@@ -1247,10 +1168,10 @@ class GitHubOutageTickTest(unittest.TestCase):
         self.wall.return_value = RESET + 1
         empty = gh(200, (), json.dumps({"total_count": 0, "workflow_runs": []}))
         no_runners = gh(200, (), json.dumps({"total_count": 0, "runners": []}))
-        self.answers = [no_runners, no_runners, empty, empty]
+        self.answers = [no_runners, empty, empty]
         with patch.dict(module["main"].__globals__, {"workflow_catalog": lambda _checkout: {}}):
             self.assertEqual(self.tick(), 0)
-        self.assertEqual(len(self.gh_calls()), 4)
+        self.assertEqual(len(self.gh_calls()), 3)
         self.assertIn("decision=wait", self.stdout.getvalue())
         self.assertNotIn("github", json.loads(self.state.read_text()))
 
@@ -1279,7 +1200,7 @@ class GitHubOutageTickTest(unittest.TestCase):
     def test_an_answer_from_github_ends_the_outage(self):
         outage = {"since": RESET - 3600, "until": None, "reason": "HTTP 502"}
         self.state.write_text(json.dumps({**self.burst, "github": outage}))
-        self.answers = [gh(200, (), json.dumps({"total_count": 0, "runners": []}))] * 2
+        self.answers = [gh(200, (), json.dumps({"total_count": 0, "runners": []}))]
 
         def checkout_unreadable(_checkout):
             raise subprocess.CalledProcessError(128, "git")
@@ -1297,6 +1218,141 @@ class GitHubOutageTickTest(unittest.TestCase):
         # The next outage starts its own grace instead of inheriting the first one's.
         self.wall.return_value += 2 * 60
         self.assertEqual(self.tick(), 0)
+
+
+class HeartbeatTest(unittest.TestCase):
+    """The admin's live view: one heartbeat per tick, whatever the tick decides, that changes nothing else."""
+
+    def setUp(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"STATE_DIRECTORY": directory}))
+        self.enterContext(redirect_stdout(StringIO()))
+        self.stderr = self.enterContext(redirect_stderr(StringIO()))
+        self.state = Path(directory, "decision.json")
+        self.record = self.state.with_name("heartbeat.json")
+        self.state.write_text(json.dumps({"boot": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+                                          "seen": "off", "lost": 0}))
+        self.enterContext(patch.object(module["time"], "monotonic", return_value=1200))
+        # A frozen clock: only the saved timestamp keeps heartbeats strictly increasing.
+        self.enterContext(patch.object(module["time"], "time", return_value=RESET))
+        self.status = subprocess.CompletedProcess("ssh", 0, stdout=STATUS_OFF)
+        self.enterContext(patch.object(subprocess, "run", side_effect=lambda args, **_: (
+            self.status(args) if callable(self.status) else self.status)))
+        self.beats = []
+
+    def beat(self, payload, stamp):
+        # Saved before it is sent: a lost answer never makes the next heartbeat a replay.
+        self.assertEqual(json.loads(self.record.read_text())["stamp"], stamp)
+        self.beats.append((payload, stamp))
+
+    def tick(self, beat=None, claim=None):
+        return module["main"](claim=claim, beat=beat or self.beat)
+
+    def test_a_status_only_tick_reports_the_pool_disarmed_and_touches_nothing_else(self):
+        before = self.state.read_text()
+        self.assertEqual(self.tick(), 0)
+        self.assertEqual(self.beats, [({"schema": 1, "armed": False, "state": "off", "active": 0, "configured": 0,
+                                        "held": False}, RESET)])
+        self.assertFalse(self.state.with_name("armed").exists())
+        self.assertFalse(self.state.with_name("notify.json").exists())
+        self.assertFalse(self.state.with_name("button.json").exists())
+        # The decision state is the one a tick without heartbeat saves.
+        after = self.state.read_text()
+        self.state.write_text(before)
+        self.assertEqual(module["main"](), 0)
+        self.assertEqual(self.state.read_text(), after)
+
+    def test_armed_needs_the_armed_file_and_the_claim_transport(self):
+        self.state.with_name("armed").touch()
+        self.status = subprocess.CompletedProcess(
+            "ssh", 0, stdout="WSL burst draining: 2 active slots; operator hold=yes; configured slots=3")
+        outage = {"since": RESET - 60, "until": RESET + 600, "reason": "HTTP 502"}
+        self.state.write_text(json.dumps({**json.loads(self.state.read_text()), "github": outage}))
+        self.assertEqual(self.tick(claim=lambda *_: self.fail("claimed with reports unsent")), 0)
+        self.assertEqual(self.tick(), 0)
+        self.assertEqual([payload for payload, _ in self.beats], [
+            {"schema": 1, "armed": armed, "state": "draining", "active": 2, "configured": 3, "held": True}
+            for armed in (True, False)])
+
+    def test_unreachable_and_unreadable_status_report_no_counts(self):
+        self.status = subprocess.CalledProcessError(
+            255, "ssh", stderr="ssh: connect to host wsl.fleet port 22: Connection timed out\n")
+
+        def fail(_args):
+            raise self.failure
+        self.failure, self.status = self.status, fail
+        self.assertEqual(self.tick(), 0)
+        self.failure = subprocess.CalledProcessError(255, "ssh", stderr="Host key verification failed.\n")
+        self.assertEqual(self.tick(), 1)
+        for stdout in ("WSL burst on: 3 active slots", "WSL burst on: 4 active slots; operator hold=no; configured slots=4"):
+            self.status = subprocess.CompletedProcess("ssh", 0, stdout=stdout)
+            self.assertEqual(self.tick(), 1)
+        self.state.write_text("{")
+        self.assertEqual(self.tick(), 1)
+        nothing = {"active": None, "configured": None, "held": None}
+        self.assertEqual([payload for payload, _ in self.beats], [
+            {"schema": 1, "armed": False, "state": state, **nothing}
+            for state in ("unreachable", "unknown", "unknown", "unknown", "unknown")])
+        self.assertEqual([stamp for _, stamp in self.beats], list(range(RESET, RESET + 5)))
+
+    def test_a_failing_route_is_logged_once_and_changes_nothing(self):
+        def absent(payload, stamp):
+            self.beat(payload, stamp)
+            # What urllib's HTTPError carries for this report: its type and status.
+            error = OSError("Not Found")
+            error.code = 404
+            raise error
+        self.assertEqual(self.tick(beat=absent), 0)
+        self.assertEqual(self.tick(beat=absent), 0)
+        self.assertEqual(self.tick(), 0)
+        self.assertEqual(self.stderr.getvalue(), "heartbeat: not sent (OSError 404)\nheartbeat: sent again\n")
+        self.assertEqual([stamp for _, stamp in self.beats], [RESET, RESET + 1, RESET + 2])
+        # An unreadable record only restarts the timestamps from the clock.
+        self.record.write_text("[")
+        self.assertEqual(self.tick(), 0)
+        self.assertEqual(self.beats[-1][1], RESET)
+
+    def test_a_broken_answer_still_lets_the_notices_go(self):
+        import http.client
+
+        def cut(_payload, _stamp):
+            raise http.client.IncompleteRead(b"")
+        notices = []
+        self.status = subprocess.CompletedProcess(
+            "ssh", 0, stdout="WSL burst on: 3 active slots; operator hold=no; configured slots=3")
+        self.assertEqual(module["main"](send=lambda item, stamp: notices.append(item["cause"]) or (stamp + 1, "1"),
+                                        beat=cut), 0)
+        self.assertEqual(notices, ["console-start"])
+        self.assertEqual(self.stderr.getvalue(), "heartbeat: not sent (IncompleteRead)\n")
+
+    def test_the_heartbeat_is_signed_with_the_event_key_for_its_own_route(self):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
+        key = Ed25519PrivateKey.generate()
+        der = key.private_bytes(Encoding.DER, PrivateFormat.PKCS8, NoEncryption())
+        credentials = self.state.with_name("event.env")
+        credentials.write_text("TYRODE_NOTIFY_URL=https://admin.invalid/api/pc-ci/event\nTYRODE_NOTIFY_KEY_ID=pc-ci\n"
+                               f"TYRODE_NOTIFY_PRIVATE_KEY={base64.b64encode(der).decode()}\n")
+        sent = []
+
+        class Answer(StringIO):
+            def __exit__(self, *_):
+                return False
+
+        def urlopen(request, timeout):
+            sent.append(request)
+            return Answer('{"recorded": true}')
+        payload = {"schema": 1, "armed": True, "state": "on", "active": 3, "configured": 3, "held": False}
+        with patch.object(urllib.request, "urlopen", urlopen):
+            module["signed_beater"](credentials)(payload, RESET + 7)
+        [request] = sent
+        url = "https://admin.invalid/api/pc-ci/heartbeat"
+        self.assertEqual((request.full_url, request.get_method(), json.loads(request.data)), (url, "POST", payload))
+        headers = {name.lower(): value for name, value in request.header_items()}
+        self.assertEqual((headers["x-socle-key"], headers["x-socle-timestamp"], headers["content-length"]),
+                         ("pc-ci", str(RESET + 7), str(len(request.data))))
+        key.public_key().verify(base64.b64decode(headers["x-socle-signature"]),
+                                f"socle.ingest/v1\n{url}\npc-ci\n{RESET + 7}\n".encode() + request.data)
 
 
 if __name__ == "__main__":

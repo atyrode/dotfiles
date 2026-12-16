@@ -52,10 +52,11 @@ mkdir -p "$root/modern/etc/atyrode" "$root/legacy" "$root/new"
 touch "$root/modern/etc/atyrode/wsl-ci-apply-drain-v1"
 
 run() {
-  local status=0
+  local status=0 baseline=${BASELINE:-}
   local -a settings=()
   while [[ $1 != -- ]]; do
     settings+=("$1")
+    case $1 in BASELINE=*) baseline=${1#BASELINE=} ;; esac
     shift
   done
   shift
@@ -66,7 +67,7 @@ run() {
     ln -sfn "$root/legacy" "$root/current"
   fi
   : >"$root/result"
-  [[ -z ${BASELINE:-} ]] || printf '%s\n' "$BASELINE" >"$root/result"
+  [[ -z $baseline ]] || printf '%s\n' "$baseline" >"$root/result"
   # shellcheck disable=SC2016 # The child shell expands its own script.
   env "${settings[@]}" ROOT="$root" APPLY_LIB="$apply_lib" ATYRODE_WSL_CI_LOCK="$root/lock" \
     ATYRODE_WSL_CI_CONSOLE_LOCK="$root/console-lock" \
@@ -78,7 +79,20 @@ run() {
       die() { shift; printf "FAIL: %s\n" "$*" >&2; exit 69; }
       interactive() { [[ ${FAKE_TTY:-yes} == yes ]]; }
       apply_systemctl_command() { printf "%s\n" "$ATYRODE_SYSTEMCTL"; }
-      sleep() { :; }
+      sleep() {
+        [[ ${FAKE_CLOCK:-0} == 1 ]] || return 0
+        SECONDS=$((SECONDS + $1))
+        if ((SECONDS >= 180)); then
+          printf "%s\n" "$FAKE_WAIT_LAST" >"$ROOT/result"
+        elif ((SECONDS >= 120)); then
+          printf "%s\n" "$FAKE_WAIT_SECOND" >"$ROOT/result"
+        elif ((SECONDS >= 60)); then
+          printf "%s\n" "$FAKE_WAIT_FIRST" >"$ROOT/result"
+        fi
+      }
+      # Use an ordinary variable so only the simulated sleep advances time.
+      unset SECONDS
+      SECONDS=0
       source "$APPLY_LIB"
       apply_config_run() {
         local wsl_ci_lease arg json=0
@@ -192,6 +206,46 @@ echo 'PASS: when no attestation ran it says so and puts the pool back'
 status=$(run FAKE_POLLS=1000000 ATYRODE_WSL_CI_ATTEST_WAIT=0 -- wsl)
 { [[ $status == 0 ]] && grep -q 'still attesting' "$root/out" && ! grep -q 'apply-abort' "$root/calls"; } || die 'an attestation that outlasts the wait'
 echo 'PASS: the wait is bounded and points to ci-burst status'
+
+# Advance the existing sleep in five-second ticks, with each registrar state
+# persisting for a minute and a final update arriving exactly at the deadline.
+first='attest: WAITING: dev-01 PC registrar unreachable at first; retry 5 of 6 in 15 min'
+second='attest: WAITING: dev-01 PC registrar unreachable at second; retry 6 of 6 in 15 min'
+late='attest: WAITING: dev-01 PC registrar unreachable at deadline; retry scheduled'
+status=$(run BASELINE="$fail" FAKE_CLOCK=1 FAKE_POLLS=1000000 \
+  FAKE_WAIT_FIRST="$first" FAKE_WAIT_SECOND="$second" FAKE_WAIT_LAST="$late" \
+  ATYRODE_WSL_CI_ATTEST_WAIT=180 -- wsl)
+{ [[ $status == 0 && $(grep -cF "$first" "$root/out" || :) == 1 &&
+$(grep -cF "$second" "$root/out" || :) == 1 &&
+$(grep -cF "$late" "$root/out" || :) == 1 &&
+$(grep -cF 'still attesting' "$root/out" || :) == 1 ]] &&
+  grep -q 'ci-burst status' "$root/out" &&
+  grep -qi 'foreground' "$root/out" && grep -qi 'background' "$root/out" &&
+  ! grep -qF "$fail" "$root/out" && ! grep -q 'apply-abort' "$root/calls"; } ||
+  die 'changed progress and deadline update on timeout'
+echo 'PASS: repeated registrar states appear once and the deadline update survives the foreground timeout'
+
+# The previous outcome remains at the first minute; the same new state is
+# sampled at the next two minutes and again when the foreground wait expires.
+status=$(run BASELINE="$fail" FAKE_CLOCK=1 FAKE_POLLS=1000000 \
+  FAKE_WAIT_FIRST="$fail" FAKE_WAIT_SECOND="$first" FAKE_WAIT_LAST="$first" \
+  ATYRODE_WSL_CI_ATTEST_WAIT=240 -- wsl)
+{ [[ $status == 0 && $(grep -cF "$first" "$root/out" || :) == 1 &&
+$(grep -cF 'still attesting' "$root/out" || :) == 1 &&
+$(grep -c '^systemctl ' "$root/calls" || :) -ge 49 ]] &&
+  ! grep -qF "$fail" "$root/out"; } ||
+  die 'unchanged registrar progress repeated across multiple minutes'
+echo 'PASS: repeated samples of one registrar state appear once and omit the stale outcome'
+
+status=$(run BASELINE="$fail" FAKE_CLOCK=1 FAKE_POLLS=25 FAKE_RESULT="$pass" \
+  FAKE_WAIT_FIRST="$first" FAKE_WAIT_SECOND="$second" FAKE_WAIT_LAST="$late" \
+  ATYRODE_WSL_CI_ATTEST_WAIT=180 -- wsl)
+{ [[ $status == 0 && $(last) == "$pass" &&
+$(grep -cF "$first" "$root/out" || :) == 1 &&
+$(grep -cF "$second" "$root/out" || :) == 1 ]] &&
+  ! grep -qF "$fail" "$root/out" && ! grep -q 'still attesting' "$root/out"; } ||
+  die 'changed progress before final attestation outcome'
+echo 'PASS: changed progress precedes the unprefixed final outcome, not the stale previous failure'
 
 for tty in yes no; do
   status=$(run FAKE_LEGACY=1 FAKE_TTY="$tty" BASELINE="$pass" -- wsl --ref abc123)

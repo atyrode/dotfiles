@@ -14,6 +14,7 @@
   runCommand,
   runtimeShell,
   typescript-language-server,
+  util-linux,
   writeShellApplication,
   # Where the NixOS Home Manager module installs each user's packages, the guard's
   # marker among them (modules/home/agent-tools/contract.nix). A fixed system path:
@@ -82,15 +83,27 @@ let
       git
       gnugrep
       gnutar
+      util-linux
     ];
     text = ''
       root=$1
       remote=$2
       mkdir -p "$root"
       cd "$root"
+      # One sync at a time, so that what is under objects.git belongs to this run alone.
+      exec 9>.sync.lock
+      flock --wait 300 9
       git init --bare --quiet objects.git
-      # A real ref, so the objects stay in the store and an unchanged main costs no download.
-      git --git-dir=objects.git fetch --quiet --depth 1 "$remote" +refs/heads/main:refs/heads/main
+      # Every git process this script starts ends before it does (below), so a lock or a half-written pack still here
+      # was left by a run that systemd cut short (a stop or a timeout). A stale gc.pid.lock fails every later run with
+      # exit 128 until someone removes it by hand.
+      rm -f objects.git/gc.pid.lock
+      find objects.git/objects/pack -name 'tmp_pack_*' -delete
+      # A real ref, so the objects stay in the store and an unchanged main costs no download. fetch must not start the
+      # detached maintenance it runs by default: systemd kills what a finished oneshot leaves in its cgroup, and a
+      # gc killed there leaves gc.pid.lock behind. Maintenance runs at the end, in the foreground.
+      git --git-dir=objects.git -c maintenance.auto=false -c gc.auto=0 \
+        fetch --quiet --depth 1 "$remote" +refs/heads/main:refs/heads/main
       revision="$(git --git-dir=objects.git rev-parse refs/heads/main)"
       if [[ -d "rev-$revision" ]]; then
         touch "rev-$revision"
@@ -106,7 +119,7 @@ let
       # Keep the newest few, and never the one `current` names: a long call may still be reading the one before.
       # shellcheck disable=SC2012 # the names are rev-<hex>
       ls -dt rev-* | { grep -vxF "$(readlink current)" || true; } | tail -n +3 | xargs -r rm -rf
-      git --git-dir=objects.git gc --auto --quiet
+      git --git-dir=objects.git -c gc.autoDetach=false gc --auto --quiet
     '';
   };
 

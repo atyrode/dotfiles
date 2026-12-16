@@ -29,12 +29,15 @@ readonly windows_package_inventory='@windows_packages@'
 readonly windows_osquery_exe='@windows_osquery_exe@'
 readonly windows_canary_port='@windows_canary_port@'
 readonly windows_firewall_script='@windows_firewall_script@'
+readonly windows_wslconfig_script='@windows_wslconfig_script@'
+readonly windows_networking_mode='@windows_networking_mode@'
 readonly windows_tunnel_exe='@windows_tunnel_exe@'
 readonly windows_tern_settings_exe='@windows_tern_settings_exe@'
 readonly managed_git_allowed_signers='@git_allowed_signers@'
 readonly sops_directory='@sops_directory@'
 readonly clan_var_names='@clan_var_names@'
 readonly auth_broker_inventory='@auth_broker_inventory@'
+readonly fleet_url='@fleet_url@'
 readonly flake_ref='@flakeRef@'
 readonly embedded_revision='@revision@'
 readonly flake_remote_url="https://github.com/${flake_ref#github:}"
@@ -112,6 +115,7 @@ Usage:
   atyrode runtime boot
   atyrode runtime shortcut [local-qwen]
   atyrode fleet plan|apply HOST --repo PATH [--json] [--yes] [--scope SCOPE:SERVICE]...
+  atyrode fleet register-secrets --repo PATH [--token-file PATH]
   atyrode auth broker status [--json]
   atyrode auth broker add-api-key PROVIDER
   atyrode provision machine-key --repo PATH
@@ -170,7 +174,11 @@ exact SSH-only blocked preview's sshRemovalFingerprint. At a terminal, apply
 instead offers to stop the protected services a blocked report names (and
 starts them again afterwards), to accept an
 SSH access removal, and, after a kernel change on NixOS, to reboot; unattended
-runs only refuse, naming the commands. --candidate activates a
+runs only refuse, naming the commands. A command an agent runs (an agent
+environment marker, or an agent process among its ancestors) is never at a
+terminal, even in a shell that has a pseudo-terminal: it is unattended for
+every question, including handing the terminal to the apply job.
+--candidate activates a
 closure already built and copied here (the fleet's path) after the same
 reading. apply validates everything before building. Mutating Linux Home
 Manager applies run as manager-owned jobs rather than as children of the
@@ -187,9 +195,12 @@ once before writing them (Enter or y to accept, n to leave them unchanged).
 Without a terminal, apply overwrites differing live OMP and Tern settings
 with declared values and lists what changed; --settings declared does this
 without asking even on a terminal, and --settings keep leaves all settings
-unchanged and lists the differences. If --preview-json shows non-empty
-settingsChanges unrelated to your work, pass --settings keep and report the
-differences to the operator.
+unchanged and lists the differences. An apply that an agent runs and that
+would activate must say which: without --settings declared or keep it refuses
+before building anything. Run apply --preview-json, read settingsChanges, then
+repeat the apply with --settings keep unless the operator wants the declared
+values; report unrelated differences to the operator. --plan, --dry-run and
+--preview-json write nothing and need no choice.
 On a terminal apply offers to run the provisioning command for each surface
 it finds unconfigured instead of only naming it.
 fleet deploys a machine of this clan that the operator is not sitting at:
@@ -209,6 +220,14 @@ machine-key each commit into or build from a checkout the
 operator selected, report its revision and whether its tree is dirty, and
 never substitute a conventional ~/nix-dotfiles for it. Plain apply resolves the
 selected published revision; doctor inspects the source packaged with its CLI.
+fleet register-secrets adds every osquery enrollment secret the checkout
+declares -- the shared fleet-osquery one and each CI host's own, one per entry
+of fleet/ci-hosts.nix -- to the Fleet server's enroll secrets. It reads them
+with clan vars get, authenticates with Fleet's API-only admin token (default
+~/.local/state/fleet-handoff/gitops-token, mode 600), keeps every secret
+Fleet already has, validates the merged list with Fleet before writing it, and
+reads it back. It runs only in the operator's own terminal, never from an
+agent, and prints secret names and ok/fail, never a value.
 doctor git is an offline audit of SSH authentication, signing, forge remotes,
 credential helpers, and GitHub CLI storage. --online additionally checks the
 selected authentication key's registration with the gh account on github.com.
@@ -258,6 +277,10 @@ unelevated terminal defers osquery work and plan reports it.
 An elevated run also places the two inbound firewall rules the WSL CI
 attestation needs and removes the prompt-created "Windows PowerShell 5.1"
 rules (a PowerShell script over interop); unelevated runs only report them.
+The WSL VM's networking mode is declared too: windows apply writes it (and the
+Hyper-V firewall switch) to the [wsl2] section of %UserProfile%\.wslconfig, keeping
+every other line. WSL reads it only at VM start, so plan and apply report a
+restart: run "wsl --shutdown" in Windows, then reopen WSL.
 It also reviews and applies declared Tern settings and the pinned plugin,
 retaining undeclared settings. A settings error or decline does not stop
 package or tunnel work.

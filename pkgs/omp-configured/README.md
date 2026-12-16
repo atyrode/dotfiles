@@ -24,7 +24,9 @@ shell. Every call, whatever the repository (all of them spend the one token's
 hourly quota), goes through myParcelle's quota-guarded launcher,
 `scripts/ci/bin/gh`, from the archived main revision under
 `~/.local/share/atyrode/gh-guard/current`. Home Manager configures the
-15-minute `atyrode-gh-guard-sync` user timer on dev-01 only, and puts a marker
+15-minute `atyrode-gh-guard-sync` user timer on dev-01 only (one run at a time,
+all its git work, maintenance included, finished inside the run; a lock or
+half-written pack that a run cut short left behind is cleared by the next), and puts a marker
 naming that root in the user's system profile
 (`/etc/profiles/per-user/<user>/libexec/atyrode/gh-guard-root`): the shim
 holds the policy where the marker is, keyed on the process's account, so a

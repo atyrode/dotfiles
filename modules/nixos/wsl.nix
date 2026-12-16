@@ -29,6 +29,7 @@ in
   imports = [
     ./wsl-tern-host.nix
     ./wsl-tern-network.nix
+    ./wsl-fleet-watchdog.nix
     ./myparcelle-ci-wsl.nix
     ./machine-metrics.nix
   ];
@@ -111,8 +112,9 @@ in
 
   programs.zsh.enable = true;
 
-  # System administration remains local; the CI module owns the separate
-  # forced-command SSH transport and never enables fleet deployment.
+  # No remote deployment target: the CI module owns the SSH transport (the
+  # forced-command toggle and dev-01's agent login as the operator) and never
+  # enables fleet deployment.
   clan.core.networking.targetHost = null;
 
   users.users.${username} = {

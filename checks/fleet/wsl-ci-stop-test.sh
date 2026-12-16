@@ -47,7 +47,9 @@ source "$hold_lib"
 sync() { :; }
 # The functions under test, taken from the controller itself.
 # shellcheck disable=SC1090
-source <(sed -n '/^registrar() {/,/^}/p;/^find_registration() {/,/^}/p;/^forget() {/,/^}/p;/^hold_lock() {/,/^}/p;/^hold_unlock() {/,/^}/p;/^publish_hold() {/,/^}/p;/^release_hold_if_unchanged() {/,/^}/p;/^egress_policy() {/,/^}/p;/^cut_seq() {/,/^}/p;/^epoch() {/,/^}/p;/^cut_pool() {/,/^}/p;/^lift_cut() {/,/^}/p;/^cut_locked() {/,/^}/p;/^cut_pool_if_owned() {/,/^}/p;/^attest_idle() {/,/^}/p;/^recut_if_idle() {/,/^}/p;/^cut_in_force() {/,/^}/p;/^cut_mismatch_report() {/,/^}/p;/^slot_lock() {/,/^}/p;/^reconcile_registrations() {/,/^}/p' "$control")
+source <(sed -n '/^registrar() {/,/^}/p;/^registrar_transport_lost() {/,/^}/p;/^registrar_unreached() {/,/^}/p;/^find_registration() {/,/^}/p;/^forget() {/,/^}/p;/^hold_lock() {/,/^}/p;/^hold_unlock() {/,/^}/p;/^publish_hold() {/,/^}/p;/^release_hold_if_unchanged() {/,/^}/p;/^egress_policy() {/,/^}/p;/^cut_seq() {/,/^}/p;/^epoch() {/,/^}/p;/^cut_pool() {/,/^}/p;/^lift_cut() {/,/^}/p;/^cut_locked() {/,/^}/p;/^cut_pool_if_owned() {/,/^}/p;/^attest_idle() {/,/^}/p;/^recut_if_idle() {/,/^}/p;/^cut_in_force() {/,/^}/p;/^cut_mismatch_report() {/,/^}/p;/^slot_lock() {/,/^}/p;/^reconcile_registrations() {/,/^}/p' "$control")
+# shellcheck disable=SC1090
+source <(sed -n '/^observe_registrar() {/,/^}/p' "$control")
 # shellcheck disable=SC1090
 source <(sed -n '/^prepare_registration() {/,/^}/p;/^github_capacity() {/,/^}/p' "$control")
 declare -F cut_locked cut_pool_if_owned cut_in_force cut_mismatch_report cut_seq cut_pool lift_cut reconcile_registrations egress_policy registrar find_registration forget hold_lock hold_unlock publish_hold release_hold_if_unchanged >/dev/null ||
@@ -74,6 +76,7 @@ export FAKE_NAME=$name
   printf '#!%s\n' "$bash_bin"
   cat <<'EOF'
 verb= argument=
+[[ -z ${FAKE_ARGS_LOG:-} ]] || printf '%s\n' "$*" >>"$FAKE_ARGS_LOG"
 args=("$@")
 for ((i = 0; i < ${#args[@]}; i++)); do
   [[ ${args[i]} != wsl-pc-registrar@* ]] || { verb=${args[i + 1]:-}; argument=${args[i + 2]:-}; }
@@ -86,6 +89,9 @@ case $verb in
   *) echo "unexpected registrar verb $verb" >&2; exit 99 ;;
 esac
 case "$verb:$FAKE_MODE" in
+  # ssh's own failures (exit 255): a connection it could not keep, and a host key refusal.
+  *:unreachable) echo "Connection timed out during banner exchange" >&2; echo "Connection to fd00::1 port 22 timed out" >&2; exit 255 ;;
+  *:hostkey) echo "Host key verification failed." >&2; exit 255 ;;
   GET:timeout_after_json) echo '{"total_count":0,"runners":[]}'; exit 28 ;;
   GET:http500) exit 22 ;;
   GET:malformed) echo '{"message":"Not Found"}'; exit 0 ;;
@@ -117,6 +123,53 @@ esac
 EOF
 } >"$root/bin/ssh"
 chmod +x "$root/bin/ssh"
+[[ $(type -P ssh) == "$root/bin/ssh" ]] || die 'offline registrar fixture unavailable'
+
+# A quiet fleet tunnel holds the first packet until WireGuard's handshake completes (an initiation every 5 s, retried
+# once on loss), so the registrar's connect must outlast that: a 5 s limit could never survive one lost initiation.
+FAKE_ARGS_LOG=$root/ssh-args FAKE_MODE=absent registrar find "$name" >/dev/null
+connect=$(grep -o -- '-o ConnectTimeout=[0-9]*' "$root/ssh-args" | head -n 1 | cut -d= -f2)
+if [[ ! $connect =~ ^[0-9]+$ ]] || ((connect < 20)); then
+  die "the registrar connect limit is '$connect' s, under one lost WireGuard initiation plus its retry"
+fi
+printf '%s\n' 'PASS: the registrar connect outlasts a cold tunnel handshake'
+
+# The only published fields are a fixed operation, its transport outcome and
+# the marker mtime. The fixture never contacts a registrar.
+observation=$state/registrar-status
+observed() {
+  local -a entries=("$observation"/*)
+  [[ ${#entries[@]} == 1 && ${entries[0]} == "$observation/$1" &&
+    -f ${entries[0]} && ! -L ${entries[0]} && $(stat -c '%a:%s' -- "${entries[0]}") == '600:0' &&
+    $(stat -c %a -- "$observation") == 700 ]] || die "expected a single empty, private $1 marker"
+}
+(
+  status=0
+  FAKE_MODE=unreachable registrar find "$name" >"$root/reply" 2>"$root/error" || status=$?
+  [[ $status == 75 && ! -s $root/reply ]] || die 'observer changed transport loss'
+  observed find-unreachable
+  status=0
+  FAKE_MODE=hostkey registrar list >"$root/reply" 2>"$root/error" || status=$?
+  [[ $status == 255 && ! -s $root/reply ]] || die 'observer changed registrar refusal'
+  observed list-failed
+  [[ $(FAKE_MODE=denied registrar delete 7) == 403 ]] || die 'observer changed a completed registrar reply'
+  observed delete-answered
+  # A locked or unwritable report must never block the real command or turn
+  # lost contact into a successful reply.
+  exec 9<"$observation"
+  flock -n 9 || die 'cannot hold observation lock'
+  [[ $(FAKE_MODE=absent registrar find "$name" 2>"$root/error") == '{"total_count":0,"runners":[]}' &&
+  ! -s $root/error ]] || die 'a busy observer changed the response'
+  observed delete-answered
+  exec 9<&-
+  mv "$observation" "$root/observations"
+  : >"$observation"
+  status=0
+  FAKE_MODE=http500 registrar list >"$root/reply" 2>"$root/error" || status=$?
+  [[ $status == 22 && ! -s $root/reply && ! -s $root/error ]] || die 'failed observer leaked or altered a failure'
+  rm "$observation"
+)
+printf '%s\n' 'PASS: registrar observation is private, bounded and independent of the command outcome'
 
 record() {
   printf '%s\n' "$name" >"$state/registration-1"
@@ -356,6 +409,27 @@ record id
 kept || die 'reconcile erased a record it could not remove'
 printf '%s\n' 'PASS: the attestation clears stale registrations under its own lock, or refuses with the record kept'
 
+# 6b. Why a registration could not be removed decides what the attestation says and whether it may be retried:
+# only an ssh connection that could not be made or kept is exit 75; a host key refusal, an assigned runner
+# and any other refusal are not.
+outcome() { # outcome MODE: reconcile's exit status and message with the fake GitHub
+  record id
+  result=0
+  (FAKE_MODE=$1 reconcile_registrations) >"$root/last" 2>&1 || result=$?
+  kept || die "reconcile erased a record on a $1 answer"
+}
+outcome unreachable
+[[ $result == 75 ]] || die "an unreachable registrar exited $result, not 75"
+grep -q 'Connection timed out during banner exchange' "$root/last" || die "ssh's own message was not passed on"
+grep -q 'unreachable while reading' "$root/last" || die 'the unreachable registrar was not named as the cause'
+outcome hostkey
+[[ $result == 1 ]] || die "a host key refusal exited $result, not 1"
+outcome busy
+{ [[ $result == 1 ]] && grep -q 'offline but assigned to a job' "$root/last"; } || die 'an assigned runner was not named as the cause'
+outcome denied
+{ [[ $result == 1 ]] && grep -q 'HTTP 403' "$root/last"; } || die 'a refused DELETE was not named as the cause'
+printf '%s\n' 'PASS: only a registrar connection that could not be made or kept is a retryable exit 75; host key refusals, assigned runners and refusals are not'
+
 # 7. attest-finish -> on -> the attestation's exit trap: the trap must not cut a pool that was started
 # meanwhile. Effective firewall state AND what status says are both checked.
 rm -f "$hold" "$runtime/lifted" "$runtime/cut-seq" "$root/nft-state" "$state/on"
@@ -456,6 +530,25 @@ printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; 
   source <(sed -n '/^control_lock() {/,/^}/p;/^control_unlock() {/,/^}/p;/^exclude_activation() {/,/^}/p;/^slot_unlock() {/,/^}/p;/^turn_off() {/,/^}/p;/^turn_off_locked() {/,/^}/p;/^stop_slots_locally() {/,/^}/p;/^cut_for_stop() {/,/^}/p;/^drain_for_apply() {/,/^}/p' "$control")
   # shellcheck disable=SC1090
   source <(sed -n '/^turn_on() (/,/^)/p;/^start_cancelled() {/,/^}/p;/^guard_disk() (/,/^)/p' "$control")
+  # The interop guard and its restore. A fixture binfmt directory stands in for the kernel's: registering a line
+  # records it and, unless the fixture refuses, makes the entry appear.
+  # shellcheck disable=SC1090
+  source <(sed -n '/^interop_reason=/p;/^interop_ready() {/,/^}/p;/^restore_interop() {/,/^}/p' "$control")
+  interop_binfmt=$root/binfmt/WSLInterop
+  mkdir "$root/binfmt"
+  echo enabled >"$interop_binfmt"
+  WSL_CI_BINFMT_CONF=$root/binfmt.conf
+  printf '%s\n' ':Other:E::foo::/bin/foo:' ':WSLInterop:M::MZ::/run/binfmt/WSLInterop:PF' >"$WSL_CI_BINFMT_CONF"
+  # shellcheck disable=SC2329 # Invoked by the sourced restore_interop.
+  register_binfmt() {
+    printf '%s\n' "$1" >>"$root/binfmt/registered"
+    [[ ${binfmt_restorable:-1} == 1 ]] || return 1
+    # Like the kernel: a name it already has is refused (EEXIST). A writer outside the lock can win that race.
+    if [[ ${binfmt_outside_writer:-0} == 1 ]]; then echo enabled >"$interop_binfmt"; fi
+    [[ ! -e $interop_binfmt ]] || return 1
+    command sleep 0.2
+    echo enabled >"$interop_binfmt"
+  }
   # shellcheck disable=SC2034 # Read by the sourced turn_on: the console's `on`, as the script's own dispatch sets it.
   start_owner=manual
   # shellcheck disable=SC1090
@@ -864,6 +957,43 @@ PY
   ! -e $apply_marker && ! -e $runtime/apply-drain && ! -e $root/requests ]] ||
     die 'native reserve stop left a draining worker or pending restore'
   printf '%s\n' 'PASS: healthy drains keep jobs running; low native disk reserve still cuts and stops locally'
+
+  # Another distro removed the WSLInterop entry: the guard restores it from this generation and measures as usual.
+  prepare_job
+  touch "$state/draining"
+  rm -f "$interop_binfmt" "$root/binfmt/registered"
+  publish_grace_on_lock=1 guard_disk 2>"$root/guard.err"
+  [[ $(head -n 1 "$interop_binfmt") == enabled && ! -s $root/stops && $(cat "$root/nft-state") == lift ]] ||
+    die 'a restorable interop entry stopped a healthy drain'
+  grep -q 'WSLInterop binfmt missing); re-registering it' "$root/guard.err" || die 'the interop restore was not reported'
+  [[ $(cat "$root/binfmt/registered") == ':WSLInterop:M::MZ::/run/binfmt/WSLInterop:PF' ]] ||
+    die "the restore registered something else: $(cat "$root/binfmt/registered")"
+  # It cannot be restored: no probe runs (another handler could answer it), capacity is unavailable, the pool still
+  # stops, and the reason names interop, not the disk. The probe would have reported a healthy disk.
+  rm -f "$interop_binfmt"
+  probes=$(wc -l <"$root/native-capacity")
+  binfmt_restorable=0 publish_grace_on_lock=1 guard_disk 2>"$root/guard.err"
+  [[ $(wc -l <"$root/native-capacity") == "$probes" ]] || die 'the probe ran without interop'
+  [[ -s $root/stops && $(cat "$root/nft-state") == cut ]] || die 'missing interop did not fail closed'
+  grep -qF 'Windows interop unavailable (WSLInterop binfmt missing, and re-registering it failed); restart the WSL distribution (failing closed: the pool stops)' "$root/guard.err" ||
+    die "missing interop was reported as: $(cat "$root/guard.err")"
+  ! grep -q 'disk/network guard' "$root/guard.err" || die 'missing interop was blamed on the disk'
+  echo enabled >"$interop_binfmt"
+  # Two callers find it missing at once (a restarting slot and the disk guard): one registers, the other finds it
+  # restored under the lock; both succeed, and the entry is registered exactly once.
+  rm -f "$interop_binfmt" "$root/binfmt/registered"
+  restore_interop 2>/dev/null &
+  first=$!
+  restore_interop 2>/dev/null &
+  second=$!
+  wait "$first" || die 'the first concurrent restore failed'
+  wait "$second" || die 'the second concurrent restore failed'
+  [[ $(wc -l <"$root/binfmt/registered") == 1 && $(head -n 1 "$interop_binfmt") == enabled ]] ||
+    die "concurrent restores registered $(wc -l <"$root/binfmt/registered") times"
+  # A writer outside the lock won: the kernel refuses ours with EEXIST, and that is success, not a failure.
+  rm -f "$interop_binfmt"
+  binfmt_outside_writer=1 restore_interop 2>/dev/null || die 'EEXIST from a restored entry was taken as a failure'
+  printf '%s\n' 'PASS: a missing WSLInterop entry is restored, or stops the pool for that reason, never as a disk shortfall'
 
   prepare_job
   rm "$state/on"

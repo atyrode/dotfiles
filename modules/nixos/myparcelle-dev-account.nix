@@ -25,7 +25,8 @@
 # home at the paths myParcelle's tooling validates (owner-only files under
 # `~/.config/atyrode` and `~/.config/myparcelle`, drop-ins in
 # `~/.config/systemd/user/myparcelle-dev.service.d`); the units that need one
-# are skipped until it exists. docs/hosts.md lists them.
+# are skipped until it exists, except the watcher, which fails instead (see its
+# unit). docs/hosts.md lists them.
 {
   config,
   host,
@@ -283,17 +284,20 @@ in
         };
       };
 
-      # Production and its login; alerts in Discord #alertes. Starts only once
-      # the account holds the bot credential.
+      # Production and its login; alerts through admin.tyrode.dev's notify
+      # ingest with the credential in `~/.config/myparcelle/tyrode-notify.env`.
+      # Unlike the units above it has no ConditionPathExists: a skipped run is
+      # neither failed nor reported, so a wrong condition is silent. That is how
+      # the watcher produced nothing from 2026-12-08 14:21Z, when its condition
+      # still named the retired Discord bot credential (tyrode-dev/myParcelle#4484
+      # moved it to tyrode-notify.env). Without the credential or the checkout
+      # the run now fails (the watcher exits 1 after saving its probe evidence;
+      # a missing checkout fails on WorkingDirectory): `failed` under the
+      # account's `systemctl --user --failed`, which operator-alerts reports.
       myparcelle-watcher = {
-        description = "myParcelle watcher: production and its login, alerts in Discord #alertes";
-        documentation = [ (docs "docs/workflows/DISCORD.md") ];
-        unitConfig = only account // {
-          ConditionPathExists = [
-            "${checkout}/package.json"
-            "${home}/.config/myparcelle/discord-bot.env"
-          ];
-        };
+        description = "myParcelle watcher: production and its login, alerts via admin.tyrode.dev";
+        documentation = [ (docs "deploy/dev-surface.md") ];
+        unitConfig = only account;
         path = tools;
         environment = {
           LD_LIBRARY_PATH = libraryPath;
@@ -374,7 +378,7 @@ in
       };
       myparcelle-watcher = {
         description = "Run the myParcelle watcher every five minutes";
-        documentation = [ (docs "docs/workflows/DISCORD.md") ];
+        documentation = [ (docs "deploy/dev-surface.md") ];
         wantedBy = [ "timers.target" ];
         unitConfig = only account;
         timerConfig = {

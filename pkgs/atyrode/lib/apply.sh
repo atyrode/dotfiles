@@ -256,7 +256,7 @@ wsl_ci_attest_active() {
 # outcome line. Returns 1 when no attestation ran for this apply, 2 when the
 # attestation it waited for reports FAIL.
 wsl_ci_attest_wait() { # previous outcome line
-  local baseline="$1" limit=2700 line started="$SECONDS" announced=0
+  local baseline="$1" limit=2700 line last_printed='' started="$SECONDS" announced=0
   interactive || limit=600
   [[ "$test_hooks" != 1 || -z "${ATYRODE_WSL_CI_ATTEST_WAIT:-}" ]] || limit="$ATYRODE_WSL_CI_ATTEST_WAIT"
   printf '\nWSL CI: waiting for the post-apply attestation (at most %d minutes)\n' "$((limit / 60 > 0 ? limit / 60 : 1))" >&2
@@ -264,13 +264,19 @@ wsl_ci_attest_wait() { # previous outcome line
   while wsl_ci_attest_active; do
     if ((SECONDS - started >= limit)); then
       line="$(wsl_ci_attest_line)"
-      printf 'WSL CI: still attesting after %d minutes; it keeps running by itself. Check: ci-burst status\n' "$((limit / 60))" >&2
-      [[ -z "$line" ]] || printf '%s\n' "$line" >&2
+      if [[ -n "$line" && "$line" != "$baseline" && "$line" != "$last_printed" ]]; then
+        printf 'WSL CI: %s\n' "$line" >&2
+      fi
+      printf 'WSL CI: still attesting after %d minutes; foreground monitoring stopped, but background attestation continues. Check: ci-burst status\n' "$((limit / 60))" >&2
       return 0
     fi
     if ((SECONDS - started >= 60 * (announced + 1))); then
       announced=$((announced + 1))
-      printf 'WSL CI: %s\n' "$(wsl_ci_attest_line)" >&2
+      line="$(wsl_ci_attest_line)"
+      if [[ -n "$line" && "$line" != "$baseline" && "$line" != "$last_printed" ]]; then
+        printf 'WSL CI: %s\n' "$line" >&2
+        last_printed="$line"
+      fi
     fi
     sleep 5
   done
@@ -348,7 +354,22 @@ wsl_ci_apply() { # apply arguments
   return "$status"
 }
 
+# An agent's shell cannot answer the settings question, and the answer without
+# one is to overwrite live settings with declared values. So a mutating apply
+# from an agent states its choice before anything is built. Previews and plans
+# write nothing and need no choice; unattended runs that no agent started
+# (timers, CI) keep the no-terminal default.
+apply_require_settings_choice() { # apply arguments
+  local reason argument
+  reason="$(agent_context_reason)" || return 0
+  for argument in "$@"; do
+    case "$argument" in --plan | --dry-run | --preview-json | --settings | -h | --help) return 0 ;; esac
+  done
+  die "$EX_USAGE" "apply from an agent ($reason) would overwrite differing live OMP and Tern settings with declared values without asking; nothing was applied"$'\n'"run atyrode apply --preview-json and read settingsChanges, then repeat the same apply with --settings keep (leave live settings unchanged) or --settings declared (overwrite them)"
+}
+
 apply_config() {
+  apply_require_settings_choice "$@"
   if wsl_ci_apply_wanted "$@"; then
     wsl_ci_apply "$@"
   else
@@ -1044,6 +1065,10 @@ apply_config_run() {
         step_skip 'native osquery was not verified; see the Windows plan above'
       elif jq -e '.firewall.status == "inspect"' <<<"$windows_result" >/dev/null; then
         step_skip 'the attestation firewall rules were not verified; see the Windows plan above'
+      elif jq -e '.restartRequired' <<<"$windows_result" >/dev/null; then
+        step_skip 'WSL networking settings change at the next VM start: run "wsl --shutdown" in Windows, then reopen WSL'
+      elif jq -e '.wslConfig.status == "inspect"' <<<"$windows_result" >/dev/null; then
+        step_skip 'the Hyper-V firewall setting of the WSL VM was not verified; see the Windows plan above'
       else
         step_ok
       fi

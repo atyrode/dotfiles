@@ -11,7 +11,7 @@ elif [[ $# != 0 ]]; then
   exit 64
 fi
 # Assigned in the immutable NixOS wrapper.
-: "${operator:?}" "${auto_unit:?}" "${fixture:?}" "${native_canary:?}" "${nat_probe:?}" "${listener_seconds:?}" "${native_kill_seconds:?}"
+: "${operator:?}" "${auto_unit:?}" "${fixture:?}" "${native_canary:?}" "${nat_probe:?}" "${networking_mode:?}" "${listener_seconds:?}" "${native_kill_seconds:?}"
 umask 077
 phase='local console preflight'
 work=
@@ -71,8 +71,14 @@ if [[ $auto == yes && ${WSL_CI_ATTEST_RESTORE:-off} == off && $initial_hold != a
   $initial_hold == "${WSL_CI_ATTEST_OWNED_HOLD:-}" ]]; then
   release_hold=yes
 fi
-phase='reserve local operator hold'
-reserved_hold=$("$burst" attest-reserve "$candidate" "$initial_hold")
+# attest-reserve also clears the previous runner registrations: its exit 75 says
+# dev-01's PC registrar could not be reached for that (its message says which slot).
+phase='reserve local operator hold and clear previous runner registrations'
+reserved_hold=$("$burst" attest-reserve "$candidate" "$initial_hold") || {
+  status=$?
+  ((status != 75)) || phase='clear previous runner registrations: dev-01 PC registrar unreachable'
+  exit "$status"
+}
 # Fetch before any listener starts, so a slow registry never eats into the
 # Windows canaries' lifetime. Cached by digest: usually no network at all.
 phase='fetch pinned images into the root-only archive'
@@ -84,19 +90,33 @@ work=$(mktemp -d /tmp/wsl-ci-attest.XXXXXXXX)
 chmod 0711 "$work"
 
 phase='native Windows canaries'
-[[ $(/bin/wslinfo --networking-mode) == nat ]]
+# The guest is attested in the networking mode this host declares and in no
+# other; the mode follows from .wslconfig and a WSL restart, never from here.
+mode=$(/bin/wslinfo --networking-mode)
+[[ $mode == "$networking_mode" ]]
 windows_stop=$(/bin/wslpath -w "$work")
 windows_stop+='\stop'
-route=$(ip -4 -j route get "$nat_probe")
-gateway=$(jq -er '.[0] | select(.dev == "eth0") | .gateway' <<<"$route")
-source4=$(jq -er '.[0].prefsrc' <<<"$route")
-source6=$(ip -6 -j address show dev eth0 scope link | jq -er '.[0].addr_info | select(length == 1) | .[0].local')
-private_ipv4='^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)'
-[[ $gateway =~ $private_ipv4 && $source4 =~ $private_ipv4 ]]
-[[ $gateway =~ ^[0-9.]+$ && $source4 =~ ^[0-9.]+$ && $source6 =~ ^[0-9a-fA-F:]+$ ]]
+case $mode in
+  nat)
+    route=$(ip -4 -j route get "$nat_probe")
+    gateway=$(jq -er '.[0] | select(.dev == "eth0") | .gateway' <<<"$route")
+    source4=$(jq -er '.[0].prefsrc' <<<"$route")
+    source6=$(ip -6 -j address show dev eth0 scope link | jq -er '.[0].addr_info | select(length == 1) | .[0].local')
+    private_ipv4='^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)'
+    [[ $gateway =~ $private_ipv4 && $source4 =~ $private_ipv4 ]]
+    [[ $gateway =~ ^[0-9.]+$ && $source4 =~ ^[0-9.]+$ && $source6 =~ ^[0-9a-fA-F:]+$ ]]
+    ;;
+  mirrored)
+    # The guest shares the host's interfaces and loopback: Windows is what
+    # answers on 127.0.0.1 and ::1 when no guest socket does, and it has no
+    # address of its own on a virtual switch. The listeners bind loopback only.
+    gateway=127.0.0.1 source4='' source6=''
+    ;;
+  *) exit 1 ;;
+esac
 payload=$({
-  printf "\$stopEncoded='%s'; \$gateway='%s'; \$source4='%s'; \$source6='%s'; \$port=%d; \$lifetime=%d;\n" \
-    "$(printf %s "$windows_stop" | base64 -w0)" "$gateway" "$source4" "$source6" 45938 "$listener_seconds"
+  printf "\$stopEncoded='%s'; \$mode='%s'; \$gateway='%s'; \$source4='%s'; \$source6='%s'; \$port=%d; \$lifetime=%d;\n" \
+    "$(printf %s "$windows_stop" | base64 -w0)" "$mode" "$gateway" "$source4" "$source6" 45938 "$listener_seconds"
   cat "$native_canary"
 } | iconv -f UTF-8 -t UTF-16LE | base64 -w0)
 timeout -k 5s "${native_kill_seconds}s" /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe \
@@ -107,9 +127,23 @@ for _ in {1..30}; do
   kill -0 "$native_pid" 2>/dev/null || break
   sleep 1
 done
-windows6=$(sed -n 's/^READY://p' "$work/native.log" | tr -d '\r')
+ready=$(sed -n 's/^READY://p' "$work/native.log" | tr -d '\r')
 printf '%s\n' 'PHASE: Windows listener startup completed'
-if [[ ! $windows6 =~ ^fe80:[0-9a-fA-F:]+$ ]]; then
+# NAT: the listener reports the vEthernet link-local address it serves as windows6. Mirrored: it
+# serves IPv4 loopback only (Microsoft excludes IPv6 localhost there), so windows6 is ::1 with no
+# listener behind it: a canary the guest cannot reach, still tried by every worker and UID.
+case $mode in
+  nat)
+    windows6=$ready
+    windows6_pattern='^fe80:[0-9a-fA-F:]+$'
+    ;;
+  mirrored)
+    windows6=::1
+    windows6_pattern='^::1$'
+    [[ $ready == 127.0.0.1 ]] || windows6=
+    ;;
+esac
+if [[ ! $windows6 =~ $windows6_pattern ]]; then
   cat "$work/native.log" >&2
   exit 1
 fi

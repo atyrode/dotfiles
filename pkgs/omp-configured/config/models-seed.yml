@@ -1,19 +1,18 @@
-# Pay-per-token Anthropic API access on the plan's monthly API credits, kept
-# apart from the `anthropic` subscription provider: plain-seed.yml routes the
-# plan role here first and reaches the subscription through
-# retry.fallbackChains, never by account rotation. Each provider id holds one
+# Pay-per-token Anthropic API access, kept apart from the `anthropic`
+# subscription provider and offered only for a deliberate choice: select it by
+# hand or per call, with the operator's prior approval. No role or fallback
+# chain in plain-seed.yml routes here automatically. Each provider id holds one
 # API key, stored in the shared OMP broker under that id
 # (`atyrode auth broker add-api-key anthropic-api`); no key is in this file.
 #
 # `auth: none` is what lets the stored key through: any `apiKey` here, even one
 # resolving to nothing, outranks stored credentials, so the stored key would
 # never be read. With a stored key OMP sends it as `x-api-key`; without one the
-# request is refused (401) and the fallback chain moves on.
+# request is refused (401).
 #
 # One id per key because OMP does not rotate between API keys of one provider
 # when a key runs out of credit: the "credit balance is too low" answer is a
-# hard error that walks the fallback chain, so the second key is the next
-# chain entry.
+# hard error, so the second key is a second, separately chosen provider.
 #
 # Omitted metadata (limits, cost, input) comes from the bundled entry of the
 # same id; the thinking ladder is declared because a custom provider otherwise

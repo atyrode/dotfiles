@@ -20,6 +20,13 @@ let
   );
   controllerAddress = "${controllerPrefix}::1";
   remotePublicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM9Pytwz9LinW9BH+T78GUFuQh+Ztx1mSOCu8aI3qvLj dev-01-wsl-ci-toggle";
+  # dev-01's agent administration key (`~/.ssh/wsl-agent-admin`, generated there as `alex`; the private half never
+  # leaves it). Unlike the toggle key it opens a normal login for the operator's own account, so what it may do is
+  # everything that account may do, `sudo` included (see docs/hosts.md, "WSL agent access").
+  agentPublicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOlYDUalnOspDlMYONkNUb5ah1LxPAGAeX7k/LaoPk5H dev-01-wsl-agent-admin";
+  # Renewal is a reviewed change: after this date sshd refuses the key (`Permission denied (publickey)`) until a
+  # PR moves it. Current value: 30 days from 2026-12-15.
+  agentKeyExpiry = "20270114";
   remoteCommand = lib.getExe remoteToggle;
   remoteIngress = "wsl-ci-toggle-ingress";
   remoteRequires = [
@@ -106,6 +113,7 @@ let
   inherit (ciAddress) blockedJobIPv4;
   address = import ../../fleet/machines/wsl/address.nix;
   natProbe = builtins.head address.publicResolvers;
+  networkingMode = config.services.myparcelle-ci-wsl.networkingMode;
   windowsOnLinkIPv4 = blockedJobIPv4 ++ address.windowsOnLinkAdditionalIPv4;
   storageBudget = import ./myparcelle-ci-wsl-storage-budget.nix;
   slotDiskGiB = storageBudget.slotGiB;
@@ -127,11 +135,34 @@ let
   uploadBytes = config.services.myparcelle-ci-wsl.uploadMbit * 125000;
   # Conntrack mark bit of every connection opened by a slot or the fetch.
   ciMark = "0x00100000";
+  # The fleet tunnel's own (outer, encrypted) packets. WireGuard builds the outer UDP datagram on the skb of the inner
+  # packet it encrypts, so the outer packet keeps the inner packet's socket: tunnelled traffic of a pool UID (the
+  # registrar's SSH to dev-01) leaves as a datagram to dev-01's WireGuard endpoint owned by that UID. `meta skuid` then
+  # denied it (dev-01's public address is on the pool's IPv4 deny list, and IPv6 is denied whole), and the `ct mark
+  # set` rule gave the tunnel's conntrack flow the pool's mark, so the cutoff dropped the tunnel's replies for
+  # everybody (15 December: the registrar unreachable, and the tunnel silent whenever an attestation retried).
+  # WireGuard sets `fwMark` on every outer packet it sends (SO_MARK takes CAP_NET_ADMIN, or CAP_NET_RAW since Linux
+  # 5.17, over the guest's network namespace, and no pool UID holds either; the mark changes no route, as the guest has
+  # no `ip rule fwmark`). `tunnelRules` head `output` and `cut_out`:
+  # the tunnel's own datagrams to dev-01's WireGuard port, then the registrar's SSH to dev-01 over the overlay, both
+  # accepted before the pool's conntrack mark is set, so neither flow carries it and `cut_in` never drops their
+  # replies. Every other packet of a pool UID, inside the tunnel or not, stays under the pool's rules.
+  tunnelMark = "0xca6c";
+  tunnelPort = lib.toInt (
+    lib.last (
+      lib.splitString ":"
+        (builtins.head config.networking.wireguard.interfaces.${overlay.interface}.peers).endpoint
+    )
+  );
+  tunnelRules = chain: ''
+    add rule inet myparcelle_ci_wsl ${chain} meta mark ${tunnelMark} udp dport ${toString tunnelPort} accept
+    add rule inet myparcelle_ci_wsl ${chain} meta skuid ${toString registrarUid} oifname "${overlay.interface}" ip6 daddr ${controllerAddress} tcp dport 22 accept
+  '';
 
   # This is an independent nft table, not a change to WSL's iptables firewall.
   # Cover even IPv4-mapped connections at the packet layer and reject all IPv6
   # but one destination: the registrar UID's SSH to dev-01's PC registrar over
-  # the fleet overlay. Otherwise only the NAT uplink is eligible.
+  # the fleet overlay. Otherwise only the uplink is eligible.
   # The table is replaced whole, so a changed limit or set takes effect.
   rules = pkgs.writeText "myparcelle-ci-wsl-egress.nft" ''
     add table inet myparcelle_ci_wsl
@@ -171,27 +202,49 @@ let
     add counter inet myparcelle_ci_wsl pool_down_dropped
     add counter inet myparcelle_ci_wsl pool_up
     add counter inet myparcelle_ci_wsl pool_up_dropped
+    # The tunnel's own datagrams and the registrar's SSH, first (see tunnelMark).
+    ${tunnelRules "output"}
     add rule inet myparcelle_ci_wsl output meta skuid { ${toString uid}, ${toString fetchUid}, ${toString registrarUid} } ct mark set ct mark or ${ciMark}
     add rule inet myparcelle_ci_wsl output ct mark and ${ciMark} == ${ciMark} limit name "bandwidth_up" counter name pool_up_dropped drop
     add rule inet myparcelle_ci_wsl output ct mark and ${ciMark} == ${ciMark} counter name pool_up
     add rule inet myparcelle_ci_wsl input ct mark and ${ciMark} == ${ciMark} limit name "bandwidth_down" counter name pool_down_dropped drop
     add rule inet myparcelle_ci_wsl input ct mark and ${ciMark} == ${ciMark} counter name pool_down
-    add rule inet myparcelle_ci_wsl output meta skuid ${toString registrarUid} oifname "${overlay.interface}" ip6 daddr ${controllerAddress} tcp dport 22 accept
     add rule inet myparcelle_ci_wsl output meta skuid { ${toString uid}, ${toString fetchUid}, ${toString registrarUid} } meta nfproto ipv6 goto deny
     add rule inet myparcelle_ci_wsl output meta skuid { ${toString uid}, ${toString fetchUid}, ${toString registrarUid} } ip daddr { ${
       lib.concatStringsSep ", " (
         blockedJobIPv4 ++ ciHostIPv4 ++ [ devAddress.ipv4 ] ++ address.blockedAdditionalIPv4
       )
     } } goto deny
-    add rule inet myparcelle_ci_wsl output meta skuid ${toString uid} oifname != "eth0" goto deny
+    add rule inet myparcelle_ci_wsl output meta skuid ${toString uid} oifname != $uplink goto deny
+  '';
+
+  # Mirrored: the guest owns the host's LAN IPv4 and global IPv6 addresses, and WSL masks the
+  # guest's own firewall, so this table is the guest's inbound default. It is its own table and
+  # unit, loaded at boot whether or not the pool is on, held or disabled (the egress table is
+  # replaced on demand). Nothing new may start a TCP or UDP flow towards the guest from the LAN
+  # or any interface but loopback (`lo`, and `loopback0`, the device WSL routes the mirrored
+  # IPv4 localhost through) and the fleet overlay (toggle sshd, Tern); dev-01's UDP is exempt
+  # so a tunnel whose conntrack entry expired is never cut. Replies to the guest's own flows
+  # are established, not new. The Hyper-V firewall that blocks inbound to the VM is the outer
+  # barrier; the Windows phase reads it. No counters: the receipt fingerprints these rules.
+  inboundRules = pkgs.writeText "myparcelle-ci-wsl-inbound.nft" ''
+    add table inet myparcelle_ci_wsl_inbound
+    delete table inet myparcelle_ci_wsl_inbound
+    add table inet myparcelle_ci_wsl_inbound
+    add chain inet myparcelle_ci_wsl_inbound input { type filter hook input priority filter; policy accept; }
+    add rule inet myparcelle_ci_wsl_inbound input iifname != { "lo", "loopback0", "${overlay.interface}" } meta l4proto udp ct state new ip saddr ${devAddress.ipv4} accept
+    add rule inet myparcelle_ci_wsl_inbound input iifname != { "lo", "loopback0", "${overlay.interface}" } meta l4proto udp ct state new ip6 saddr ${devAddress.ipv6} accept
+    add rule inet myparcelle_ci_wsl_inbound input iifname != { "lo", "loopback0", "${overlay.interface}" } meta l4proto { tcp, udp } ct state new drop
   '';
 
   # Cut: every packet of the pool (engine, fetch and registrar UIDs, and any
   # connection one of them opened) is dropped in both directions at the first
-  # hook. Every connection of the pool carries the mark from its first packet
-  # (set at the output hook, kept by conntrack), so its inbound packets are
-  # marked too; nothing else of the guest is touched.
+  # hook, but for the tunnel's own datagrams and the registrar's SSH to dev-01
+  # (tunnelRules, first). Every connection of the pool carries the mark from its
+  # first packet (set at the output hook, kept by conntrack), so its inbound
+  # packets are marked too; nothing else of the guest is touched.
   cutBodyText = ''
+    ${tunnelRules "cut_out"}
     add rule inet myparcelle_ci_wsl cut_out meta skuid { ${toString uid}, ${toString fetchUid}, ${toString registrarUid} } counter name cut_dropped drop
     add rule inet myparcelle_ci_wsl cut_out ct mark and ${ciMark} == ${ciMark} counter name cut_dropped drop
     add rule inet myparcelle_ci_wsl cut_in ct mark and ${ciMark} == ${ciMark} counter name cut_dropped drop
@@ -227,14 +280,21 @@ let
       pkgs.nftables
     ];
     text = ''
-      gateway=$(ip -j -4 route get ${natProbe} | jq -er '.[0] | select(.dev == "eth0") | .gateway')
+      # The one uplink of the engine UID. NAT mode always names it eth0; under
+      # mirrored networking it is whatever interface carries the route to the
+      # probe, which the guest takes from the host and which may not be eth0.
+      read -r gateway uplink < <(ip -j -4 route get ${natProbe} | jq -er '.[0] | select(.gateway != null) | "\(.gateway) \(.dev)"')
       [[ $gateway =~ ^(10|172\.(1[6-9]|2[0-9]|3[01])|192\.168)\.[0-9.]+$ ]]
+      [[ $uplink =~ ^[a-zA-Z0-9._-]{1,15}$ ]]
+      # Only a VM that really runs NAT must have eth0 here: a rollback to NAT is activated
+      # while the VM is still mirrored, and the controller refuses the pool until the restart.
+      if [[ $(/bin/wslinfo --networking-mode 2>/dev/null) == nat ]]; then [[ $uplink == eth0 ]]; fi
       # The table is replaced whole, and the pool is CUT unless something lifted
       # the cut (on, an attestation): the replacement carries that state in the
       # SAME nft transaction, serialised with every cut transition by the hold lock.
       exec 5>/run/${prefix}/hold
       flock 5
-      if [[ -e /run/${prefix}/lifted ]]; then nft -f ${rules}; else nft -f ${rulesCut}; fi
+      if [[ -e /run/${prefix}/lifted ]]; then nft -D "uplink=\"$uplink\"" -f ${rules}; else nft -D "uplink=\"$uplink\"" -f ${rulesCut}; fi
       exec 5>&-
       # Use one pinned next hop for this UID. A new connected route in the
       # guest's main routing table never becomes a path for a live worker.
@@ -242,9 +302,9 @@ let
       table=${toString uid}
       existing=$(ip -4 -j route show table all | jq -ce --arg t "$table" '[.[] | select((.table | tostring) == $t)]')
       if [[ $existing == '[]' ]]; then
-        ip -4 route add table "$table" default via "$gateway" dev eth0 onlink
+        ip -4 route add table "$table" default via "$gateway" dev "$uplink" onlink
       else
-        jq -e --arg gateway "$gateway" 'length == 1 and .[0].dst == "default" and .[0].dev == "eth0" and .[0].gateway == $gateway' <<<"$existing" >/dev/null
+        jq -e --arg gateway "$gateway" --arg uplink "$uplink" 'length == 1 and .[0].dst == "default" and .[0].dev == $uplink and .[0].gateway == $gateway' <<<"$existing" >/dev/null
       fi
       for priority in 1942 1941; do
         if [[ $priority == 1942 ]]; then verdict=(unreachable); else verdict=(lookup "$table"); fi
@@ -645,6 +705,7 @@ let
   attest = import ./myparcelle-ci-wsl-attest.nix {
     inherit
       pkgs
+      networkingMode
       operator
       autoUnit
       budget
@@ -719,6 +780,7 @@ let
         exit
       fi
       export WSL_CI_NAT_PROBE=${lib.escapeShellArg natProbe}
+      export WSL_CI_NETWORKING_MODE=${lib.escapeShellArg networkingMode}
       export WSL_CI_METADATA_IPV4=${lib.escapeShellArg address.metadataIPv4}
       export WSL_CI_WINDOWS_ONLINK_IPV4=${lib.escapeShellArg (builtins.toJSON windowsOnLinkIPv4)}
       export WSL_CI_MEMORY_HIGH_GIB=${toString memoryHighGiB}
@@ -728,6 +790,8 @@ let
       export WSL_CI_LEGACY_SINGLE_DISK_GIB=${toString legacySingleSlotDiskGiB}
       export WSL_CI_SEED_HEADROOM_GIB=${toString storageBudget.seedHeadroomGiB}
       export WSL_CI_HOLD_LIB=${./myparcelle-ci-wsl-hold.sh}
+      # This generation's binfmt.d file, holding the WSLInterop line the probes re-register if it goes missing.
+      export WSL_CI_BINFMT_CONF=${config.environment.etc."binfmt.d/nixos.conf".source}
       export WSL_CI_PROCESSES=${./myparcelle-ci-wsl-processes.py}
       export WSL_CI_ENGINE_STOP=${./myparcelle-ci-wsl-engine-stop.py}
       export WSL_CI_SLOT_REPORT=${./myparcelle-ci-wsl-slot-report.sh}
@@ -788,6 +852,19 @@ in
   imports = [
     {
       options.services.myparcelle-ci-wsl = {
+        networkingMode = lib.mkOption {
+          type = lib.types.enum [
+            "nat"
+            "mirrored"
+          ];
+          default = address.networkingMode;
+          description = ''
+            How WSL networks the VM. The Windows side is set to the same value by
+            `atyrode apply` (the [wsl2] section of .wslconfig) and takes effect
+            at the next WSL restart; the pool runs and is attested only while the
+            running mode is this one. Declared once, in fleet/machines/wsl/address.nix.
+          '';
+        };
         maxSlots = lib.mkOption {
           type = lib.types.ints.between 1 3;
           default = 3;
@@ -839,6 +916,12 @@ in
             default = 5;
           };
         };
+        # The egress table's rule files as the guest loads them, for the checks that run them on a VM.
+        egressRules = lib.mkOption {
+          internal = true;
+          readOnly = true;
+          type = lib.types.attrsOf lib.types.package;
+        };
       };
     }
   ];
@@ -848,7 +931,18 @@ in
       assertion = reported == "/no-such-path" || reported == registrarKey;
       message = "WSL CI expects the PC registrar's SSH key at ${registrarKey}.";
     }
+    {
+      # The Windows probes re-register this one line if another distribution removes it (WSL_CI_BINFMT_CONF).
+      assertion = config.boot.binfmt.registrations ? WSLInterop;
+      message = "WSL CI needs the WSLInterop binfmt registration (wsl.interop.register).";
+    }
   ];
+
+  services.myparcelle-ci-wsl.egressRules = { inherit rules cutRules liftRules; };
+
+  # WireGuard marks the tunnel's outer packets with it, so the pool's egress table can tell them from the inner
+  # packets whose socket they keep (see tunnelMark).
+  networking.wireguard.interfaces.${overlay.interface}.fwMark = tunnelMark;
 
   # The registrar's SSH identity for dev-01's PC registrar (no GitHub credential): generated, never prompted. Its
   # public half is published with the vars and read by dev-01 (./github-agent-broker.nix).
@@ -917,6 +1011,11 @@ in
     group = fetchUser;
     isSystemUser = true;
   };
+  users.users.${operator}.openssh.authorizedKeys.keys = [
+    # `restrict` closes forwarding, agent, X11 and the PTY; the key is honoured only from dev-01's overlay address,
+    # which the ingress guard below also enforces before sshd sees the connection.
+    ''restrict,from="${controllerAddress}/128",expiry-time="${agentKeyExpiry}" ${agentPublicKey}''
+  ];
   users.groups.${remoteOperator} = { };
   users.users.${remoteOperator} = {
     isSystemUser = true;
@@ -941,7 +1040,10 @@ in
     ];
     authorizedKeysFiles = lib.mkForce [ "/etc/ssh/authorized_keys.d/%u" ];
     settings = {
-      AllowUsers = [ "${remoteOperator}@${controllerAddress}/128" ];
+      AllowUsers = [
+        "${remoteOperator}@${controllerAddress}/128"
+        "${operator}@${controllerAddress}/128"
+      ];
       AuthenticationMethods = "publickey";
       PasswordAuthentication = false;
       KbdInteractiveAuthentication = false;
@@ -950,15 +1052,20 @@ in
       PermitUserRC = false;
       PermitUserEnvironment = false;
       DisableForwarding = true;
-      ForceCommand = remoteCommand;
     };
+    # The forced command belongs to the toggle account alone; the operator's
+    # account, admitted from the same address, keeps its shell.
+    extraConfig = ''
+      Match User ${remoteOperator}
+        ForceCommand ${remoteCommand}
+    '';
   };
-  # The toggle runs one forced command with no TTY: it needs no logind session.
-  # With pam_systemd, every request first waits for logind to start the
-  # non-lingering toggle account's user manager (user@UID.service), which the
-  # command never uses; the answer arrives only after the client gives up.
-  # sshd admits only the toggle account (AllowUsers), so no other login loses
-  # a session.
+  # Neither account needs a logind session: the toggle runs one forced command
+  # with no TTY, and the agent's commands need no user manager. With pam_systemd,
+  # every request first waits for logind to start the account's user manager
+  # (user@UID.service); for the non-lingering toggle account the answer arrives
+  # only after the client gives up. sshd admits only dev-01's two accounts
+  # (AllowUsers), so no other login loses a session.
   security.pam.services.sshd.startSession = lib.mkForce false;
   # WSL disables the standard firewall and udev-backed device units. Bind
   # sshd to the WireGuard service and a standalone ingress rule instead.
@@ -966,6 +1073,21 @@ in
     bindsTo = remoteRequires;
     after = remoteRequires;
     wantedBy = remoteRequires;
+  };
+  # The mirrored inbound default (see inboundRules): at boot, independent of the pool. A switch
+  # reloads it in one nft transaction, never leaving a gap; stopping it leaves the table in place.
+  systemd.services."${prefix}-inbound-guard" = lib.mkIf (networkingMode == "mirrored") {
+    description = "Drop new inbound flows to the WSL guest that mirrored networking would expose";
+    wantedBy = [ "multi-user.target" ];
+    before = [ "network-pre.target" ];
+    wants = [ "network-pre.target" ];
+    reloadIfChanged = true;
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      ExecStart = "${lib.getExe pkgs.nftables} -f ${inboundRules}";
+      ExecReload = "${lib.getExe pkgs.nftables} -f ${inboundRules}";
+    };
   };
   systemd.services.${remoteIngress} = {
     description = "Admit the WSL CI toggle only from dev-01 over fleet WireGuard";

@@ -205,6 +205,31 @@ pkgs.runCommand "check-omp-agent-gh"
       expect "$(current)" five
       test -d "$TMPDIR"/sync/current/
 
+      # A run that systemd cut short leaves gc.pid.lock (and a half-written pack) behind: the next sync clears them instead of
+      # failing with exit 128 until someone removes the lock by hand.
+      : > "$TMPDIR/sync/objects.git/gc.pid.lock"
+      : > "$TMPDIR/sync/objects.git/objects/pack/tmp_pack_stale"
+      commit six; sync
+      expect "$(current)" six
+      test ! -e "$TMPDIR/sync/objects.git/gc.pid.lock"
+      test ! -e "$TMPDIR/sync/objects.git/objects/pack/tmp_pack_stale"
+      # Maintenance finishes inside the run: with every fetch kept as a pack and one pack allowed, the fetched packs are
+      # merged before sync returns, not by a detached gc that the end of the unit would kill.
+      export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=fetch.unpackLimit GIT_CONFIG_VALUE_0=1 GIT_CONFIG_KEY_1=gc.autoPackLimit GIT_CONFIG_VALUE_1=1
+      commit seven; sync
+      commit eight; sync
+      commit nine; sync
+      unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 GIT_CONFIG_KEY_1 GIT_CONFIG_VALUE_1
+      expect "$(current)" nine
+      live=0
+      for pack in "$TMPDIR"/sync/objects.git/objects/pack/*.pack; do
+        # gc moves unreachable objects (the shallow history it replaced) into a cruft pack, recognisable by its .mtimes.
+        [[ -e "''${pack%.pack}.mtimes" ]] || live=$((live + 1))
+      done
+      expect "$live" 1
+      test ! -e "$TMPDIR/sync/objects.git/gc.pid"
+      test ! -e "$TMPDIR/sync/objects.git/gc.pid.lock"
+
       # Only omp's own process tree gets the launcher.
       GH_STUB_LOG="$TMPDIR/gh.path" PATH="$TMPDIR/real:${pkgs.coreutils}/bin" ${configuredStub}/bin/omp --version >/dev/null
       expect "$(cat "$TMPDIR/gh.path")" "${configuredStub.agentPath}/libexec/omp-configured/agent-path/gh"

@@ -21,6 +21,19 @@
 # (/etc/github-agent-broker/gh/<account>) and the placeholder (refused if the
 # broker does not answer), the operator's login otherwise. docs/secrets.md#agents-github-app
 # holds the operator's one-time setup.
+#
+# A second App, the reviewer (`myparcelle-reviewer`, myParcelle #5517), has its
+# own key and its own socket, /run/github-agent-broker/reviewer.sock: the broker
+# mints its tokens with pull request write and metadata read alone, for
+# myParcelle alone, and the socket only reads a pull request and its reviews
+# and submits a review bound to the head it examined. The socket belongs to a
+# dedicated system account, not the operator's, so an agent session does not
+# reach it by accident: the operator's account may run one wrapper as that
+# account (./github-reviewer-review.bash). That is attribution and a guard
+# against an author agent approving its own work by mistake, not a boundary:
+# the operator's account has passwordless sudo (accepted risk,
+# atyrode/dotfiles#1148). Nothing of it exists until its App ID is set
+# (docs/secrets.md#reviewer-github-app).
 {
   config,
   host,
@@ -43,9 +56,11 @@ let
   owners = lib.attrNames repositories;
   credential = import ./github-agent-credential.nix { inherit pkgs; };
   socketUnits =
-    map (owner: "github-agent-broker-${owner}.socket") owners ++ lib.optional pool.enable poolSocket;
+    map (owner: "github-agent-broker-${owner}.socket") owners
+    ++ lib.optional pool.enable poolSocket
+    ++ lib.optional reviewer.enable reviewerSocket;
 
-  # The PC registrar (the runner wall, myParcelle's pc-pool.yml): the WSL PC holds no GitHub credential. Its registrar
+  # The PC registrar: the WSL PC holds no GitHub credential. Its registrar
   # UID reaches `registrar`'s account here by SSH over fleet WireGuard, with its own key, for one forced command, which
   # asks the broker's `pc-pool` socket (that account's alone) to register, list, delete or drain the PC's runners in
   # their organisation group; the broker reads the group back from GitHub before every registration.
@@ -55,6 +70,49 @@ let
   poolSocket = "github-agent-broker-pc-pool.socket";
   registrar = "wsl-pc-registrar";
   wslAddress = (import ../../fleet/wsl-tern-host.nix).address;
+
+  # The reviewer App: its own prompted key, placed only once its App ID is set.
+  reviewer = cfg.reviewer // {
+    enable = clientId != null && cfg.reviewer.appId != null;
+    # Its account is declared and may be sudoed to only when it is not the operator's (an assertion refuses that).
+    own = clientId != null && cfg.reviewer.appId != null && cfg.reviewer.callerUser != host.username;
+    generator = "github-reviewer-app";
+    keyFile = "/run/secrets/vars/github-reviewer-app/private-key";
+    socket = "reviewer";
+  };
+  reviewerReported = config.clan.core.vars.generators.${reviewer.generator}.files."private-key".path;
+  reviewerSocket = "github-agent-broker-reviewer.socket";
+  reviewerReview = import ./github-reviewer-review.nix { inherit pkgs; };
+  # Where the operator's account finds it (a helper under libexec/atyrode, never on PATH): a root-owned symlink, as for
+  # the credential resolver, named in the sudoers rule.
+  reviewerCommand = "/etc/github-agent-broker/reviewer-review";
+
+  # A GitHub App's private key: per machine, prompted, never minted here (GitHub generates it). The operator feeds the
+  # downloaded PEM on stdin (`clan vars set`), so it never crosses a screen, an argument or shell history; it is placed
+  # for the broker's user alone.
+  appKey = name: description: {
+    prompts."private-key" = {
+      inherit description;
+      type = "multiline-hidden";
+    };
+
+    files."private-key" = {
+      secret = true;
+      owner = user;
+      group = user;
+      mode = "0400";
+    };
+
+    runtimeInputs = [ pkgs.openssl ];
+
+    # A bad paste fails on the operator's terminal, never at activation, and
+    # the diagnostic does not quote it.
+    script = ''
+      openssl pkey -in "$prompts/private-key" -noout 2>/dev/null ||
+        { echo "${name}: private-key is not a PEM private key" >&2; exit 1; }
+      cp "$prompts/private-key" "$out/private-key"
+    '';
+  };
   registrarCommand = pkgs.writeShellApplication {
     name = "wsl-pc-registrar";
     runtimeInputs = [
@@ -114,18 +172,24 @@ let
           owner = "tyrode-dev";
           group = pool.runnerGroupId;
           repositoryId = 1244832303;
-          workflow = "tyrode-dev/myParcelle/.github/workflows/pc-pool.yml@refs/heads/main";
           labels = [
             "self-hosted"
             "linux"
             "x64"
             "ci-shared"
             "ci-compare"
-            # The PC's own: a job asking it can only ever wait for the PC (the runner wall's refusal test).
+            # The PC's own: a job asking it can only ever wait for the PC.
             "wsl-pool"
           ];
           callerUser = registrar;
           inherit (pool) requestsPerHour;
+        };
+      }
+      // lib.optionalAttrs reviewer.enable {
+        reviewer = {
+          inherit (reviewer) appId keyFile callerUser;
+          owner = "tyrode-dev";
+          repository = "myparcelle";
         };
       }
     )
@@ -180,9 +244,9 @@ in
     pcPool = {
       runnerGroupId = lib.mkOption {
         type = lib.types.nullOr lib.types.ints.positive;
-        # Recorded by the operator's one-time setup (myParcelle's runner wall); null keeps the PC registrar off.
+        # Recorded by the operator's one-time setup (the PC's own group in tyrode-dev); null keeps the PC registrar off.
         default = (lib.importJSON ./myparcelle-ci-pc-pool.json).runnerGroupId;
-        description = "tyrode-dev's runner group of the PC's runners (workflow access: myParcelle's pc-pool.yml at main).";
+        description = "tyrode-dev's runner group of the PC's runners (open to myParcelle alone).";
       };
       registrarPublicKey = lib.mkOption {
         type = lib.types.str;
@@ -204,6 +268,21 @@ in
         description = "At most this many PC registrar requests an hour.";
       };
     };
+    reviewer = {
+      appId = lib.mkOption {
+        type = lib.types.nullOr (lib.types.strMatching "[1-9][0-9]*");
+        # `myparcelle-reviewer`, created on tyrode-dev and installed on myParcelle alone (docs/secrets.md#reviewer-github-app).
+        # Null turns its route, socket and key off; nothing falls back to the agents' App.
+        default = "6225015";
+        description = "The reviewer App's (`myparcelle-reviewer`) App ID, its JWT issuer (public). Null keeps the reviewer route off.";
+      };
+      callerUser = lib.mkOption {
+        type = lib.types.str;
+        # Its own account, never the operator's: whatever the operator's sessions run could reach the socket otherwise.
+        default = "myparcelle-reviewer";
+        description = "The only account whose processes the reviewer's socket serves; the operator's account reaches it through ./github-reviewer-review.bash.";
+      };
+    };
   };
 
   config = {
@@ -220,12 +299,42 @@ in
         assertion = !pool.enable || pool.runnerGroupId > 1;
         message = "the PC registrar needs its own runner group, not the default one";
       }
+      {
+        assertion =
+          !reviewer.enable || reviewerReported == "/no-such-path" || reviewerReported == reviewer.keyFile;
+        message = "the reviewer route expects ${reviewer.keyFile}, but sops-nix places it at ${reviewerReported}";
+      }
+      {
+        assertion = !reviewer.enable || reviewer.callerUser != host.username;
+        message = "the reviewer's caller account must not be the operator's (${host.username}): agent sessions run as the operator";
+      }
     ];
 
     users.groups.${user} = { };
     users.users.${user} = {
       isSystemUser = true;
       group = user;
+    };
+
+    # The reviewer's account: no password, no home, no login shell, no group but its own. It runs nothing by itself: the
+    # operator's account reaches it through one sudo rule for ./github-reviewer-review.bash, the only command that rule
+    # names, which submits a review through the reviewer's socket (that account's alone).
+    users.groups.${reviewer.callerUser} = lib.mkIf reviewer.own { };
+    users.users.${reviewer.callerUser} = lib.mkIf reviewer.own {
+      isSystemUser = true;
+      group = reviewer.callerUser;
+      description = "myParcelle reviewer App caller";
+      shell = "/run/current-system/sw/bin/nologin";
+    };
+    security.sudo.extraRules = lib.optional reviewer.own {
+      users = [ host.username ];
+      runAs = reviewer.callerUser;
+      commands = [
+        {
+          command = reviewerCommand;
+          options = [ "NOPASSWD" ];
+        }
+      ];
     };
 
     # The PC registrar's account: no password, no home, one forced command from WSL's fleet address alone (the key's
@@ -251,31 +360,12 @@ in
       '';
     };
 
-    # Per machine, prompted, never minted here: GitHub generates the key. The
-    # operator feeds the downloaded PEM on stdin (`clan vars set`), so it never
-    # crosses a screen, an argument or shell history.
-    clan.core.vars.generators.${generator} = {
-      prompts."private-key" = {
-        description = "the agents' GitHub App private key (App settings > Private keys > Generate a private key; the downloaded .pem)";
-        type = "multiline-hidden";
-      };
-
-      files."private-key" = {
-        secret = true;
-        owner = user;
-        group = user;
-        mode = "0400";
-      };
-
-      runtimeInputs = [ pkgs.openssl ];
-
-      # A bad paste fails on the operator's terminal, never at activation, and
-      # the diagnostic does not quote it.
-      script = ''
-        openssl pkey -in "$prompts/private-key" -noout 2>/dev/null ||
-          { echo "github-agent-app: private-key is not a PEM private key" >&2; exit 1; }
-        cp "$prompts/private-key" "$out/private-key"
-      '';
+    clan.core.vars.generators = {
+      ${generator} =
+        appKey generator "the agents' GitHub App private key (App settings > Private keys > Generate a private key; the downloaded .pem)";
+      ${reviewer.generator} = lib.mkIf reviewer.enable (
+        appKey reviewer.generator "the reviewer GitHub App (myparcelle-reviewer) private key (App settings > Private keys > Generate a private key; the downloaded .pem)"
+      );
     };
 
     # The resolver reads which accounts are enrolled here, not from the
@@ -287,6 +377,10 @@ in
         # Run by myParcelle's quota guard launcher for each agent call
         # (./github-agent-credential.bash).
         "github-agent-broker/credential".source = "${credential}/libexec/atyrode/github-agent-credential";
+      }
+      // lib.optionalAttrs reviewer.enable {
+        "github-agent-broker/reviewer-review".source =
+          "${reviewerReview}/libexec/atyrode/github-reviewer-review";
       }
       # The gh configuration of an agent call for each account: its requests
       # go to the broker's socket. git stays on SSH, as for the operator.
@@ -340,6 +434,24 @@ in
               Service = "github-agent-broker.service";
               # The registrar's account alone; the broker also checks the caller's UID itself.
               SocketUser = registrar;
+              SocketMode = "0600";
+              DirectoryMode = "0755";
+              RemoveOnStop = true;
+            };
+          };
+        }
+        // lib.optionalAttrs reviewer.enable {
+          github-agent-broker-reviewer = {
+            description = "The reviewer App's route: pull request reviews alone";
+            wantedBy = [ "sockets.target" ];
+            # The reviewer's own key: without it no socket, and the agents' App is never used instead.
+            unitConfig.ConditionPathExists = reviewer.keyFile;
+            socketConfig = {
+              ListenStream = "${runtime}/${reviewer.socket}.sock";
+              FileDescriptorName = reviewer.socket;
+              Service = "github-agent-broker.service";
+              # The reviewer's caller alone; the broker also checks the caller's UID itself.
+              SocketUser = reviewer.callerUser;
               SocketMode = "0600";
               DirectoryMode = "0755";
               RemoveOnStop = true;

@@ -10,13 +10,18 @@ let
   # The module pins the dev-01 key and source address; the test swaps in its own
   # key and keeps `restrict` and the command (the `from=` list is checked by the
   # windows check).
-  restrictions = ''restrict,command="${wslConfig.services.openssh.settings.ForceCommand}"'';
-  fixtureKey =
-    pkgs.runCommand "wsl-ci-toggle-fixture-key" { nativeBuildInputs = [ pkgs.openssh ]; }
-      ''
-        mkdir "$out"
-        ssh-keygen -q -t ed25519 -N "" -C fixture -f "$out/id"
-      '';
+  # The key reads `restrict,from="<dev-01>",command="<command>" <key>`. Split, unlike
+  # match, keeps the string context that puts the command in the VM's closure.
+  toggleCommand = builtins.elemAt (lib.splitString "\"" (builtins.head toggle.openssh.authorizedKeys.keys)) 3;
+  restrictions = ''restrict,command="${toggleCommand}"'';
+  fixtureKeyFor =
+    name:
+    pkgs.runCommand "wsl-ci-${name}-fixture-key" { nativeBuildInputs = [ pkgs.openssh ]; } ''
+      mkdir "$out"
+      ssh-keygen -q -t ed25519 -N "" -C fixture -f "$out/id"
+    '';
+  fixtureKey = fixtureKeyFor "toggle";
+  agentFixtureKey = fixtureKeyFor "agent";
   # The real unprivileged `ci-burst` hands its verb to pkexec, under the real
   # polkit rule and action policy. Only the privileged half is a fixture.
   policy =
@@ -48,8 +53,27 @@ pkgs.testers.runNixOSTest {
         enable = true;
         authorizedKeysFiles = lib.mkForce [ "/etc/ssh/authorized_keys.d/%u" ];
         settings = wslConfig.services.openssh.settings // {
-          AllowUsers = [ "wsl-ci-toggle" ];
+          AllowUsers = [
+            "wsl-ci-toggle"
+            "alex"
+          ];
         };
+        # The windows check pins this block as the tail of the guest's sshd
+        # configuration; the rest of its extraConfig is the guest's own addresses.
+        extraConfig = ''
+          Match User wsl-ci-toggle
+            ForceCommand ${toggleCommand}
+        '';
+      };
+      # The operator's account, admitted with the agent key. Its shell is dash
+      # here only because the fixture's system shell init sleeps on purpose; the
+      # test asks whether the toggle's forced command leaks onto this account.
+      users.users.alex = {
+        isNormalUser = true;
+        inherit (toggle) shell;
+        openssh.authorizedKeys.keys = [
+          "restrict ${builtins.readFile "${agentFixtureKey}/id.pub"}"
+        ];
       };
       users.groups.wsl-ci-toggle = { };
       users.users.wsl-ci-toggle = {
@@ -84,7 +108,8 @@ pkgs.testers.runNixOSTest {
     # polkitd is bus-activated; start it so the bound below measures the toggle path.
     wsl.succeed("systemctl start polkit.service")
     client.succeed("install -m 600 ${fixtureKey}/id /root/id")
-    wsl.succeed("test -x ${wslConfig.services.openssh.settings.ForceCommand}")
+    client.succeed("install -m 600 ${agentFixtureKey}/id /root/agent-id")
+    wsl.succeed("test -x ${toggleCommand}")
     wsl.fail("test -L /run/current-system/sw/bin/ci-burst-remote")
 
     def toggle(verb, request=None):
@@ -117,5 +142,17 @@ pkgs.testers.runNixOSTest {
     for verb in ("", "id", "status extra", "button-on 7 1796764710", "apply-drain"):
         status, out = toggle(verb)
         assert status == 64 and "Only on, off, status, auto-on, idle-off, epoch, button-on and button-off" in out, (status, out)
+    # The agent key opens the operator's own account, with the command it asks
+    # for and not the toggle's forced one; the toggle key still cannot do that.
+    status, out = client.execute(
+        "timeout ${toString seconds} ssh -F /dev/null -T -i /root/agent-id -o IdentitiesOnly=yes -o BatchMode=yes "
+        "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null alex@wsl 'id -un' 2>&1"
+    )
+    assert status == 0 and out.strip().splitlines()[-1] == "alex", (status, out)
+    status, out = client.execute(
+        "timeout ${toString seconds} ssh -F /dev/null -T -i /root/id -o IdentitiesOnly=yes -o BatchMode=yes "
+        "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null alex@wsl 'id -un' 2>&1"
+    )
+    assert status != 0 and "Permission denied" in out, (status, out)
   '';
 }

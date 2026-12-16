@@ -174,8 +174,9 @@ ssh -F /dev/null -6 -T -i ~/.ssh/atyrode-wsl-ci-toggle -o IdentitiesOnly=yes \
 Replace `status` with exactly `on`, `off`, `auto-on`, `idle-off`, `epoch`,
 `button-on` or `button-off` when authorized (all but the first two are the
 dev-01 controller's own; see below; the button verbs read `<epoch> <deadline>`
-on standard input). There is no shell,
-PTY, forwarding, or remote attestation verb. The command and any refusal are
+on standard input). The toggle key has no shell,
+PTY, forwarding, or remote attestation verb (agent administration is a separate
+[key and login](hosts.md#wsl-agent-access)). The command and any refusal are
 logged under `ci-burst-remote` in the WSL journal. SSH runs that helper directly
 from the system closure; it is not installed on the operator's PATH.
 The toggle's sshd session opens no logind session (`pam_systemd` is off for
@@ -184,8 +185,9 @@ for a user manager, and its login shell is `dash`, which reads no system shell i
 (that init calls Windows interop and can block); `checks.<system>.wsl-ci-toggle-ssh` runs the real endpoint
 in a VM and requires an answer within 15 s. Follow the local
 [apply and attestation procedure](hosts.md#wsl-ci-apply-and-attest) after a verifier-policy change.
-Attestation binds native TCP/UDP canaries only on the WSL virtual switch
-and uses a disposable guest namespace for LAN/overlay/metadata controls; it
+Attestation binds native TCP/UDP canaries only on the WSL virtual switch (NAT mode)
+or on the loopback Windows shares with the guest (mirrored mode, see
+[Networking mode: mirrored](hosts.md#wsl-ci-apply-and-attest)) and uses a disposable guest namespace for LAN/overlay/metadata controls; it
 opens no listener on the physical LAN. It checks all three runner/DinD slots
 and publishes the new receipt only after both fixtures are cleaned up.
 Only the final `OK` confirms the attestation passed and burst remained off.
@@ -222,7 +224,17 @@ Block the Windows prompt creates) and no other rule. An unelevated apply or plan
 reports them. If the guest cannot reach the canary, the verifier says to run an
 elevated `atyrode apply wsl`.
 
-The rule is not what keeps the LAN out. The canary binds only the WSL gateway
+Under mirrored networking the canary listens on `127.0.0.1` only, and the same
+two rules are scoped to `127.0.0.1` and `::1` as local and remote address
+(`wsl-ci-firewall.ps1` takes the declared networking mode), so the LAN is not
+admitted by them at all; NAT keeps `LocalSubnet`. The first mirrored apply
+reports the rules as `change` and an elevated apply rewrites them. Whether
+Windows applies a rule to the guest's loopback traffic is only known from a live
+attestation. The Windows phase also writes the networking mode to `.wslconfig`
+and reads the Hyper-V firewall of the VM
+([hosts.md](hosts.md#wsl-ci-apply-and-attest)).
+
+Under NAT the rule is not what keeps the LAN out. The canary binds only the WSL gateway
 and the vEthernet link-local address
 (`myparcelle-ci-wsl-attest-native.ps1`, the `IPEndPoint` of each
 `TcpListener` and `UdpClient`) and aborts when any active non-WSL interface has
@@ -255,15 +267,16 @@ is the only signal. A start that brought no
 slot up is retried after four minutes. Only protected refs wake the PC: a
 push to `main`, a dispatch on `release-check/<sha>` naming its own commit, or a
 pull request run, of the repository itself (never a fork). The workflow must, on `origin/main`
-in the canonical myParcelle checkout, have a job the PC can take and no write
-permission, secret or environment on any job that may land on a shared
-runner. A run executes its own commit's workflow, scripts and local actions,
+in the canonical myParcelle checkout, have a job asking the shared labels
+without pinning a CI host (the PC is a plain runner of the shared pool, taking
+what ci-01, ci-02 and ci-03 take, so a job's permissions or secrets do not
+keep it from waking the PC). A run executes its own commit's workflow, scripts and local actions,
 and only `main` has a ruleset, so a branch name proves nothing. GitHub must
 therefore place the run's commit on `main` (a comparison with `main` reads
 `ahead` or `identical`; a pull request's commit is not on it, so only its own
 workflow copy and main's are tested), and the workflow file at that commit must
 itself pass the same test for the run's event. On-request dispatches and every other
-branch never wake it, and a pull request only while the repository variable `CI_PC_PR_WORK` reads exactly `1` (the operator's rollout gate, read fail-closed on each decision: unset, refused or unreachable means closed) and only for a queued job asking nothing but PC labels (the wake filter is not runner admission: the runner group and the attestation still decide who may take a job); anything the controller cannot verify does not wake it either.
+branch never wake it, and a pull request only while the repository variable `CI_PC_PR_WORK` reads exactly `1` (the operator's rollout gate, read fail-closed on each decision: unset, refused or unreachable means closed) and only for a queued job asking nothing but PC labels (the wake filter is not runner admission: the attestation still decides whether the pool may start); anything the controller cannot verify does not wake it either.
 After twenty observed idle minutes the controller sends `idle-off`, at least
 15 minutes after the previous toggle, never while an eligible `release-check`
 run created in the last three hours is queued or in progress (the journal line
@@ -336,6 +349,13 @@ a lost permission or an unreadable answer. Read decisions
 on dev-01 with `journalctl --user -u myparcelle-wsl-autoscale.service`; an
 observation uses at most eight GitHub REST calls on the operator's quota, and
 an unchanged answer is a conditional read GitHub does not count against it.
+
+When the SSH `status` call cannot connect, the line reads `wsl unreachable (<reason>)`
+with OpenSSH's own final connect diagnostic: `connection refused` means the PC
+answered over the fleet overlay while its toggle `sshd` is closed, whereas
+`connection timed out`, `no route to host` or `no answer within the deadline`
+mean the overlay carried nothing to the PC. This is a journal detail only; the
+notices, `pending.json` and the decision still read `wsl unreachable`.
 
 The dev-01 service is status-only until the operator's WSL attestation passes.
 On dev-01, after receiving that receipt, create `armed` with mode `0600`

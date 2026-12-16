@@ -166,7 +166,9 @@ not an assumption that a harness loads nested guidance lazily.
   owns provider independence, recovery targets and client/fleet separation.
 - **Instruction or agent-tool changes:** read [Agent tools](docs/agent-tools.md)
   for personal versus repository policy, render/enrollment, template and loader
-  ownership. Never hand-edit generated context or the shared block.
+  ownership. Keep project-specific guidance and skills in the project that
+  uses them; this repository distributes personal and cross-project guidance.
+  Never hand-edit generated context or the shared block.
 - **Command surface:** operator-facing actions are subcommands of `atyrode`,
   and a new action extends it rather than adding a program, so there is one
   discoverable command. Repository-authored helpers are never linked into a PATH

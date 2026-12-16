@@ -28,6 +28,7 @@ let
     clan
     darwinHosts
     mkPortableHomeConfiguration
+    standaloneNixosConfigs
     ;
 
   isLinux = lib.hasSuffix "-linux" system;
@@ -164,7 +165,7 @@ let
   # to the admins group, and the declared generators are exactly the fleet's:
   # a new one is a reviewed change, not a side effect. Each CI host holds only
   # its runner registration token, its own osquery enrollment secret, the
-  # operator-alerts bot credential it shares with dev-01 and its own
+  # operator-alerts signing key and its own
   # machine-metrics signing key (it can sign that host's samples only).
   fleetGenerators = [
     "babel-custody"
@@ -200,6 +201,8 @@ let
           "dev-01-state-backup"
           "dev-01-state-backup-password"
           "github-agent-app"
+          # Operator-supplied (a prompt): the myparcelle-reviewer App's private key; only the broker reads it.
+          "github-reviewer-app"
           "operator-alerts"
           "tern-workspace-dns"
         ]
@@ -442,6 +445,9 @@ let
     wsl-tern-network = import ./fleet/wsl-tern-network.nix {
       inherit pkgs;
     };
+    wsl-fleet-watchdog = import ./fleet/wsl-fleet-watchdog.nix {
+      inherit pkgs;
+    };
     ci-job-weight =
       pkgs.runCommand "check-ci-job-weight"
         {
@@ -456,7 +462,14 @@ let
         '';
     wsl-ci-autoscale =
       pkgs.runCommand "check-wsl-ci-autoscale"
-        { nativeBuildInputs = [ (pkgs.python3.withPackages (p: [ p.pyyaml ])) ]; }
+        {
+          nativeBuildInputs = [
+            (pkgs.python3.withPackages (p: [
+              p.pyyaml
+              p.cryptography
+            ]))
+          ];
+        }
         ''
           python3 ${./fleet/wsl-autoscale-test.py} ${../modules/nixos/myparcelle-ci-wsl-autoscale.py}
           touch "$out"
@@ -465,9 +478,28 @@ let
       inherit pkgs;
       wslConfig = canonicalNixosConfigs.wsl.config;
     };
+    wsl-ci-wg-outer = import ./fleet/wsl-ci-wg-outer.nix {
+      inherit pkgs;
+      wslConfig = canonicalNixosConfigs.wsl.config;
+    };
     wsl-ci-attest = import ./fleet/wsl-ci-attest.nix {
       inherit pkgs;
       wslConfig = canonicalNixosConfigs.wsl.config;
+      # The documented rollback: the same system, declared NAT.
+      wslNatConfig =
+        (canonicalNixosConfigs.wsl.extendModules {
+          modules = [ { services.myparcelle-ci-wsl.networkingMode = "nat"; } ];
+        }).config;
+    };
+    atyrode-ci-wsl-bootstrap = import ./fleet/atyrode-ci-wsl-bootstrap.nix {
+      inherit
+        canonicalNixosConfigs
+        clan
+        hosts
+        lib
+        pkgs
+        ;
+      ciWslConfig = standaloneNixosConfigs.atyrode-ci;
     };
     mac-tern-fleet = import ./fleet/mac-tern-fleet.nix {
       inherit pkgs;
@@ -480,7 +512,19 @@ let
       inherit lib pkgs;
       nixosConfigs = canonicalNixosConfigs;
     };
+    myparcelle-watcher-unit = import ./fleet/myparcelle-watcher-unit.nix {
+      inherit lib pkgs;
+      nixosConfigs = canonicalNixosConfigs;
+    };
+    ci-host-slot-networks = import ./fleet/ci-host-slot-networks.nix {
+      inherit lib pkgs;
+      nixosConfigs = canonicalNixosConfigs;
+    };
     github-agent-broker = import ./fleet/github-agent-broker.nix {
+      inherit lib pkgs;
+      nixosConfigs = canonicalNixosConfigs;
+    };
+    github-reviewer-review = import ./fleet/github-reviewer-review.nix {
       inherit lib pkgs;
       nixosConfigs = canonicalNixosConfigs;
     };
@@ -502,6 +546,8 @@ let
     classify-ci-paths = import ./lints/classify-ci-paths.nix { inherit pkgs; };
     development-image-publish = import ./lints/development-image-publish.nix { inherit pkgs; };
     macos-bash = import ./lints/macos-bash.nix { inherit pkgs; };
+    update-check = import ./lints/update-check.nix { inherit pkgs; };
+    ask-images-check = import ./lints/ask-images-check.nix { inherit pkgs; };
     production-facts = import ./lints/production-facts.nix { inherit pkgs; };
     secret-shapes = import ./lints/secret-shapes.nix { inherit lib pkgs; };
     git-hooks = import ./lints/git-hooks.nix { inherit lib pkgs; };

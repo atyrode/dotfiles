@@ -333,6 +333,26 @@ let
   canonicalDarwinConfigs = clan.config.darwinConfigurations;
   canonicalNixosConfigs = clan.config.nixosConfigurations;
 
+  # Standalone, non-fleet NixOS configurations exported by the flake without
+  # joining fleet/hosts.nix, clan inventory, or operator/home modules.
+  atyrodeCiWslConfig = lib.nixosSystem {
+    modules = [
+      nixos-wsl.nixosModules.default
+      ../modules/nixos/atyrode-ci-wsl.nix
+    ];
+  };
+
+  standaloneNixosConfigs =
+    let
+      configs = {
+        atyrode-ci = atyrodeCiWslConfig;
+      };
+    in
+    assert lib.assertMsg (
+      lib.intersectAttrs canonicalNixosConfigs configs == { }
+    ) "standalone NixOS configurations must stay disjoint from fleet/clan hosts";
+    configs;
+
   # Every host closure a given system can realise, keyed by host id, as the
   # artifact `atyrode apply` activates on that host: the system toplevel,
   # whose Home Manager profile is embedded rather than activated on its own.
@@ -359,5 +379,6 @@ in
     dotfilesHomeNixosModule
     fleetClosuresFor
     mkPortableHomeConfiguration
+    standaloneNixosConfigs
     ;
 }

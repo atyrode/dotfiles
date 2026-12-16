@@ -14,8 +14,8 @@ const maxAgeMs = Number("@maxAgeSeconds@") * 1000;
 const observedRef = "refs/heads/main";
 const checkoutName = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
-const verifyUpstream = `Before working, verify canonical main with \`git ls-remote --exit-code ${canonicalUrl} refs/heads/main\`, then read \`GIT_NO_LAZY_FETCH=1 git --no-replace-objects show <verified-commit>:AGENTS.md\`. If objects are missing, fetch and read in an independent clone. Stop if you cannot verify the rules.`;
-const freshCheckout = "From a repository outside the ovnfs mount with the verified commit, use `ovnfs new --rev <verified-commit>` when ovnfs is available; otherwise use `git worktree add -b <branch> <new-path> <verified-commit>`. Leave the launch checkout alone.";
+const verifyUpstream = `Verify canonical main manually at the start of repository work and before a consequential action (merge, release or policy change), not before each command; a repeated notice is not a new verification request. Run \`git ls-remote --exit-code ${canonicalUrl} refs/heads/main\`, then read \`GIT_NO_LAZY_FETCH=1 git --no-replace-objects show <verified-commit>:AGENTS.md\`. If objects are missing, fetch and read in an independent clone. Stop if you cannot verify the rules.`;
+const freshCheckout = "Keep using an existing isolated checkout. For new work, from a repository outside the ovnfs mount with the verified commit, use `ovnfs new --rev <verified-commit>` when ovnfs is available; otherwise use `git worktree add -b <branch> <new-path> <verified-commit>`. Leave the launch checkout alone.";
 const customType = "myparcelle-freshness";
 const stateReasons = {
   "checkout-missing": "the launch checkout is missing or unreadable",
@@ -56,7 +56,7 @@ function observe(state) {
     || (head === revision && (behind !== 0 || rulesDiffer))) {
     return { problem: "timer state is malformed" };
   }
-  return { revision, rules, repository, head, behind, checked: state.checked };
+  return { revision, rules, repository, checked: state.checked };
 }
 
 const render = (text) => prompt.format(prompt.closeCodeFence(text));
@@ -107,6 +107,7 @@ async function loadedDocument(ctx, root) {
 export default function myParcelleRules(pi) {
   let verdict;
   let tokenizer;
+  let verifiedPrompt;
   let tokenizerModel;
 
   function unknown(problem) {
@@ -224,23 +225,48 @@ export default function myParcelleRules(pi) {
     if (loaded === undefined || !expected || boundary.test(expected)) {
       return unknown("the loaded repository rules cannot be identified unambiguously");
     }
-    if (isLaunch) {
-      const currentHead = await git("rev-parse", "--verify", "HEAD^{commit}");
-      if (currentHead.code !== 0 || currentHead.stdout !== `${observation.head}\n`) {
-        return unknown("the launch HEAD changed since the observation");
+    // Code drift is not policy drift: compare only committed AGENTS.md with the
+    // observed blob. HEAD and the checkout's own refs/remotes/origin/main, when
+    // present, are quiet while their policy is equal or provably older. Policy
+    // that is newer, divergent or unprovable must never be replaced by (or
+    // silently accepted as) the older cache. Ancestry is read only from the
+    // observer, so a commit it never fetched fails closed.
+    let knownLoaded = loaded === expected;
+    const policyOlder = async (rev) => {
+      const commit = await git("rev-parse", "--verify", "--quiet", `${rev}^{commit}`);
+      if (commit.code !== 0) {
+        if (rev !== "HEAD" && (await git("show-ref", "--exists", rev)).code === 2) return;
+        return `cannot read the checkout's ${rev}`;
       }
-    }
+      const hex = commit.stdout.slice(0, -1);
+      if (!oid.test(hex)) return "cannot read the checkout HEAD";
+      const entry = await git("ls-tree", "--full-tree", "--format=%(objectmode) %(objecttype) %(objectname)", hex, "AGENTS.md");
+      if (entry.code !== 0) return "cannot read the checkout's committed rules";
+      const blob = /^100(?:644|755) blob ([a-f0-9]+)\n$/.exec(entry.stdout)?.[1];
+      if (!blob) return `cannot identify the committed AGENTS.md at ${rev}`;
+      if (blob === observation.rules) return;
+      if ((await git(cache, "merge-base", "--is-ancestor", hex, observation.revision)).code !== 0) {
+        return `the checkout's committed AGENTS.md at ${rev} differs from the observed upstream rules and is not provably older`;
+      }
+      if (!knownLoaded) {
+        const previous = await git(cache, "cat-file", "blob", `${hex}:AGENTS.md`);
+        knownLoaded = previous.code === 0 && render(previous.stdout) === loaded;
+        if (knownLoaded) verifiedPrompt = { text: loaded, revision: hex };
+      }
+    };
+    const policyProblem = await policyOlder("HEAD") ?? await policyOlder("refs/remotes/origin/main");
+    if (policyProblem) return unknown(policyProblem);
     if (loaded !== expected) {
+      if (!knownLoaded && verifiedPrompt?.text === loaded) {
+        knownLoaded = (await git(cache, "merge-base", "--is-ancestor", verifiedPrompt.revision, observation.revision)).code === 0;
+      }
+      if (!knownLoaded) return unknown("the loaded rules are not a verified older policy");
       return {
         preamble: `The loaded myParcelle AGENTS.md is stale (loaded prompt blob ${hashBlob(loaded, algorithm)}). The verified upstream AGENTS.md at ${observation.revision} (observed ${observation.checked}) follows, governs this run and supersedes the loaded myParcelle copy. ${freshCheckout}\n\n`,
         rules: upstream.stdout,
       };
     }
-    if (!isLaunch) return;
-    const { behind } = observation;
-    if (behind > 0) {
-      return `myParcelle launch folder is ${behind} ${behind === 1 ? "commit" : "commits"} behind main; the rules match. Do not read or run files from this folder as current. ${verifyUpstream} ${freshCheckout}`;
-    }
+    verifiedPrompt = { text: loaded, revision: observation.revision };
   }
 
   async function replacementFits(ctx, messages, bytes) {
@@ -266,7 +292,7 @@ export default function myParcelleRules(pi) {
   // Recheck each run and keep the verdict out of persisted conversation history.
   const reset = () => { verdict = undefined; };
   pi.on("agent_start", reset);
-  pi.on("session_switch", reset);
+  pi.on("session_switch", () => { reset(); verifiedPrompt = undefined; });
   pi.on("context", async (event, ctx) => {
     const result = await (ctx.isIdle() ? check(ctx) : (verdict ??= check(ctx)));
     const messages = event.messages.filter((message) => message.role !== "custom" || message.customType !== customType);

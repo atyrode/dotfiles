@@ -60,6 +60,29 @@ bash:
     # Dropping or renaming [core] would also remove its hooksPath.
     - match: "*git *config*-section*core*"
       approval: deny
+    # Stop-by-name utilities signal every process with that name, including
+    # other sessions' jobs on a shared machine. A rule matches the whole
+    # command or one shell segment from its first word, so text that only
+    # mentions the name usually still runs. The path rules' `*` spans spaces:
+    # a command that itself starts with an absolute path and ends with or
+    # contains `/pkill ` or `/killall ` is refused even if it only names them.
+    # Stop your own job by its exact handle, never by name or process ID.
+    - match: "pkill"
+      approval: deny
+    - match: "pkill *"
+      approval: deny
+    - match: "killall"
+      approval: deny
+    - match: "killall *"
+      approval: deny
+    - match: "/*/pkill"
+      approval: deny
+    - match: "/*/pkill *"
+      approval: deny
+    - match: "/*/killall"
+      approval: deny
+    - match: "/*/killall *"
+      approval: deny
 secrets:
   enabled: "on"
 isolation:
@@ -70,8 +93,13 @@ task:
     merge: patch
   showResolvedModelBadge: true
   perCallModel: "on"
-  # Exact models routing names, including the models-seed.yml providers, so a
-  # subagent can run Fable on API credits; checked by omp-agent-references.
+  # Exact models routing names, plus the Fable selectors kept in the allowlist
+  # (models-seed.yml). Membership alone grants nothing: a per-call model also
+  # needs an independent grant, such as an active matching parent model, and
+  # the plan role no longer supplies one for the API Fable selectors. Fable and
+  # any route that spends separate API credits need the operator's prior
+  # approval (agent policy, not a runtime guard). Checked by
+  # omp-agent-references.
   perCallModelAllow:
     - anthropic-api-2/claude-fable-5-2
     - anthropic-api/claude-fable-5-2
@@ -81,23 +109,27 @@ task:
     - anthropic/claude-sonnet-5-5
     - openai-codex/gpt-6-luna
     - openai-codex/gpt-6.1-terra
-    - openai-codex/gpt-6.2-astra
     - openai-codex/gpt-6.2-sol
+    - openai-codex/gpt-6.3-astra
   # Native bundled agents choose shared roles. Retired per-agent overrides in
   # existing writable configurations remain local until explicitly removed.
   # Keep all bundled agents spawnable by declaring an empty disabled list.
   disabledAgents: []
 
-# Workers (task) and review (slow) run on a different provider than the
-# primary agent. Planning runs Fable on API credits (models-seed.yml) first,
-# because those lapse monthly, and reaches the subscription through its chain.
+# Review (slow) and planning (plan) run Astra at xhigh, a different provider
+# than the primary agent. Workers (task) run Sonnet 5.5 at High effort and
+# reach Codex through their chain. The configured role values and fallback
+# targets name subscription models only, never Fable or an API-credit
+# provider. That is configuration, not a runtime exclusion: if resolution
+# fails, OMP can use whatever model is available, and /plan keeps the current
+# model when Astra is unavailable.
 modelRoles:
   default: anthropic/claude-opus-5-5:medium
   advisor: openai-codex/gpt-6.1-terra:low
   smol: anthropic/claude-haiku-5-5:medium
-  slow: openai-codex/gpt-6.2-astra:xhigh
-  task: openai-codex/gpt-6.2-sol:medium
-  plan: anthropic-api/claude-fable-5-2:xhigh
+  slow: openai-codex/gpt-6.3-astra:xhigh
+  task: anthropic/claude-sonnet-5-5:high
+  plan: openai-codex/gpt-6.3-astra:xhigh
   tiny: anthropic/claude-haiku-5-5:low
   commit: anthropic/claude-haiku-5-5:low
   widget: anthropic/claude-haiku-5-5:low
@@ -106,30 +138,34 @@ modelRoles:
 
 # Every role's chain reaches the other provider, including the single-entry
 # widget, memory and vision chains. Routing can continue when either provider
-# or just the primary planning model is unavailable.
+# or just the primary model is unavailable.
 retry:
   enabled: true
   modelFallback: true
   fallbackRevertPolicy: cooldown-expiry
   # Fall through to available accounts and then these model chains before
-  # hard exhaustion. Unattended sessions can switch without a prompt.
+  # hard exhaustion. The reserve is a preference for when to switch models,
+  # not a spending gate: with the confirm policy OMP asks before switching
+  # only where it has a matching alternative and a way to ask, so with none
+  # the outcome can differ. It grants no access to another account and never
+  # changes what a route costs.
   usageAwareFallback: true
   usageReservePct: 5
-  usageReservePolicy: auto
+  usageReservePolicy: confirm
   fallbackChains:
     default:
+      - openai-codex/gpt-6.3-astra:xhigh
       - openai-codex/gpt-6.2-sol:medium
       - openai-codex/gpt-6.1-terra:medium
+    # Planning shares review's recovery: Opus at High, then Sol.
     plan:
-      - openai-codex/gpt-6.2-astra:xhigh
-      - anthropic/claude-opus-5-5:xhigh
+      - anthropic/claude-opus-5-5:high
       - openai-codex/gpt-6.2-sol:xhigh
     slow:
       - anthropic/claude-opus-5-5:high
       - openai-codex/gpt-6.2-sol:xhigh
     task:
       - openai-codex/gpt-6.1-terra:medium
-      - anthropic/claude-sonnet-5-5:medium
     smol:
       - openai-codex/gpt-6.1-terra:low
     advisor:
@@ -144,26 +180,23 @@ retry:
       - openai-codex/gpt-6-luna:medium
     vision:
       - openai-codex/gpt-6.2-sol:low
-    # Model-selector keys: apply wherever the model is active (plan mode or a
-    # session switched to it by hand) and win over the role chain. Bare entries
-    # inherit the failing model's thinking level. Fable runs on API credits
-    # first, one provider per account; a key out of credit fails at once and
-    # the chain moves on, ending on the subscription and then the same
-    # fallbacks as the subscription's own chain. The subscription's chain never
-    # names the API providers, so no walk returns to an exhausted key.
+    # Model-selector keys: apply wherever the model is active (a session
+    # switched to it by hand) and win over the role chain. They are recovery
+    # for a deliberate Fable selection, not routes to Fable: every configured
+    # entry is a subscription model outside Fable, so no chain walk returns to
+    # Fable or an API-credit provider, and a key out of credit fails at once
+    # and the chain moves on. Bare entries inherit the failing model's
+    # thinking level.
     anthropic-api/claude-fable-5-2:
-      - anthropic-api-2/claude-fable-5-2
-      - anthropic/claude-fable-5-2
-      - openai-codex/gpt-6.2-astra
+      - openai-codex/gpt-6.3-astra
       - anthropic/claude-opus-5-5
       - openai-codex/gpt-6.2-sol
     anthropic-api-2/claude-fable-5-2:
-      - anthropic/claude-fable-5-2
-      - openai-codex/gpt-6.2-astra
+      - openai-codex/gpt-6.3-astra
       - anthropic/claude-opus-5-5
       - openai-codex/gpt-6.2-sol
     anthropic/claude-fable-5-2:
-      - openai-codex/gpt-6.2-astra
+      - openai-codex/gpt-6.3-astra
       - anthropic/claude-opus-5-5
       - openai-codex/gpt-6.2-sol
 
@@ -262,7 +295,10 @@ theme:
 colorBlindMode: true
 display:
   shimmer: classic
-  showTokenUsage: false
+  # OMP 19.6 replaced showTokenUsage/showTurnTime with display.usage.*, and its
+  # default now draws a usage line under every answer; keep them off.
+  usage:
+    enabled: false
   cacheMissMarker: true
 statusLine:
   sessionAccent: true

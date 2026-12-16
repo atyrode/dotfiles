@@ -16,8 +16,8 @@ subid_start=${13}
 subid_end=${14}
 core_pattern=${15}
 shift 15
-# The PC's runners are tyrode-dev organisation runners in the runner group whose workflow access admits only
-# myParcelle's pc-pool.yml at refs/heads/main: GitHub refuses them every other workflow. The PC holds no GitHub
+# The PC's runners are tyrode-dev organisation runners in the PC's own runner group, open to myParcelle alone: plain
+# runners of the shared pool, taking what ci-01, ci-02 and ci-03 take. The PC holds no GitHub
 # credential: dev-01 registers them (the agents' App broker's `pc-pool` socket, which reads the group back before each
 # registration and chooses its group and labels), reached by `registrar` through one forced SSH command.
 runtime=/run/$prefix
@@ -106,8 +106,28 @@ fingerprint_rules() {
   '
 }
 
+# The interface that carries the route to the probe: eth0 under NAT, and
+# whatever the host's network gives the guest under mirrored networking.
+uplink_dev() {
+  ip -j -4 route get "$WSL_CI_NAT_PROBE" | jq -er '.[0].dev'
+}
+
 fingerprint_nat() {
-  ip -j -4 route show table all dev eth0 | jq -c '[.[] | {dst, gateway, prefsrc}] | sort_by(.dst, .gateway, .prefsrc)'
+  local uplink
+  uplink=$(uplink_dev) || return 1
+  ip -j -4 route show table all dev "$uplink" | jq -c '[.[] | {dst, gateway, prefsrc}] | sort_by(.dst, .gateway, .prefsrc)'
+}
+
+# Mirrored: the boot-time inbound table, without counters, so that its rules (and only they)
+# are part of the receipt.
+inbound_guard_policy() {
+  if [[ $WSL_CI_NETWORKING_MODE != mirrored ]]; then
+    printf 'none\n'
+    return
+  fi
+  nft -j list table inet myparcelle_ci_wsl_inbound | jq -cS '
+    .nftables |= map(select(has("metainfo") | not))
+    | walk(if type == "object" then del(.handle) else . end)'
 }
 
 read_core_pattern() {
@@ -131,6 +151,7 @@ fingerprint_input() {
     fingerprint_part policy-routing fingerprint_rules &&
     fingerprint_part core-pattern printf '%s\n' "$core_pattern" &&
     fingerprint_part nat-routes fingerprint_nat &&
+    fingerprint_part inbound-guard inbound_guard_policy &&
     # IPv6 is dropped independently of its routing table; the temporary
     # IPv6 canary routes must not invalidate a pass.
     fingerprint_part networking-mode /bin/wslinfo --networking-mode; then
@@ -150,7 +171,7 @@ fingerprint_changes() {
   # Never persist arbitrary fingerprint input, even if a future component
   # accidentally emits additional fields.
   while IFS=' ' read -r name hash; do
-    [[ $name =~ ^(images|kernel|tools|authorization|units|egress|worker-routes|policy-routing|core-pattern|nat-routes|networking-mode)$ &&
+    [[ $name =~ ^(images|kernel|tools|authorization|units|egress|worker-routes|policy-routing|core-pattern|nat-routes|networking-mode|inbound-guard)$ &&
       $hash =~ ^[0-9a-f]{64}$ ]] || continue
     before=$(awk -v component="$name" '$1 == component { print $2; exit }' <<<"$baseline")
     [[ $before == "$hash" ]] || printf '%s\n' "$name"
@@ -250,15 +271,41 @@ attest_preflight() {
 #   list          every runner of the pool group, the same shape
 #   delete ID     remove that runner of the pool group: prints GitHub's HTTP status (404: no such PC runner)
 #   drain ID      label that runner of the pool group `wsl-ci-draining`: prints GitHub's HTTP status
-# A failed answer (no connection, a refusal, GitHub unreachable) fails.
+# A failed answer (no connection, a refusal, GitHub unreachable) fails. ssh's own
+# message still reaches stderr; exit 75 replaces ssh's 255 only when that message
+# names a connection that could not be made or kept (registrar_transport_lost).
+# A fleet tunnel that has been quiet holds the first packet until WireGuard's handshake completes: one initiation
+# every 5 s (REKEY_TIMEOUT) plus jitter, so a connect needs well over 5 s. ConnectTimeout is 20 s, and a caller that
+# must reach dev-01 (attestation, slot start) bounds the whole request at 40 s through request_max_time; a status
+# read keeps its short bound and reports "unknown" instead of waiting.
 registrar() {
   [[ -s $registrar_key ]] || fail 'the PC registrar key is not placed'
+  local errors rc=0
   local -a as_registrar=()
   [[ -z ${WSL_CI_REG_UID:-} ]] || as_registrar=(setpriv --reuid="$WSL_CI_REG_UID" --regid="$WSL_CI_REG_UID" --clear-groups --)
-  timeout "${request_max_time:-30}" "${as_registrar[@]}" ssh -F /dev/null -6 -T -i "$registrar_key" \
-    -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null \
-    -o UserKnownHostsFile="$WSL_CI_REGISTRAR_KNOWN_HOSTS" -o ConnectTimeout=5 -o ClearAllForwardings=yes \
-    "wsl-pc-registrar@$WSL_CI_REGISTRAR_HOST" "$@" </dev/null
+  # stdout stays the caller's (fd 3); stderr is read here, then passed on.
+  {
+    errors=$(timeout "${request_max_time:-30}" "${as_registrar[@]}" ssh -F /dev/null -6 -T -i "$registrar_key" \
+      -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null \
+      -o UserKnownHostsFile="$WSL_CI_REGISTRAR_KNOWN_HOSTS" -o ConnectTimeout=20 -o ClearAllForwardings=yes \
+      "wsl-pc-registrar@$WSL_CI_REGISTRAR_HOST" "$@" </dev/null 2>&1 1>&3 3>&-) || rc=$?
+  } 3>&1
+  [[ -z $errors ]] || printf '%s\n' "$errors" >&2
+  if ((rc == 255)) && registrar_transport_lost "$errors"; then rc=75; fi
+  observe_registrar "${1:-}" "$rc" >/dev/null 2>&1 || :
+  return "$rc"
+}
+# Whether ssh's messages name a connection that could not be made or kept, and no
+# authentication or host key refusal: only that is a transient transport failure.
+registrar_transport_lost() {
+  case $1 in
+    *'Host key verification failed'* | *'IDENTIFICATION HAS CHANGED'* | *'host key'* | *'Permission denied'* | *'Too many authentication failures'*) return 1 ;;
+  esac
+  case $1 in
+    *'Connection timed out'* | *'timed out during banner exchange'* | *'No route to host'* | *'Network is unreachable'* | \
+      *'Connection refused'* | *'Connection reset by peer'* | *'kex_exchange_identification: Connection closed by remote host'*) return 0 ;;
+  esac
+  return 1
 }
 
 # Commands which mutate GitHub runner registrations are serialized with off.
@@ -386,15 +433,26 @@ cut_mismatch_report() {
   fi
 }
 # Registrations still on record are removed under the ceilings (the registrar
-# UID), bounded, before an attestation inspects them.
+# UID), bounded, before an attestation inspects them. Exit 75 only when dev-01's
+# PC registrar could not be reached: GitHub's state is then unknown, the record is
+# kept, and the same attestation may simply be retried.
 reconcile_registrations() {
   # Runs with the registration lock already held by the caller (attest-reserve).
-  local slot
-  request_max_time=10
+  local slot rc
+  request_max_time=40
   for ((slot = 1; slot <= max_slots; slot++)); do
-    if ! forget "$slot" deferred || ! forget "$slot"; then
-      fail "slot $slot still has a runner registration that could not be removed; retry the attestation"
-    fi
+    rc=0
+    forget "$slot" deferred || rc=$?
+    ((rc != 0)) || forget "$slot" || rc=$?
+    case $rc in
+      0) ;;
+      2) fail "slot $slot: GitHub still shows its previous runner offline but assigned to a job; it is never removed while assigned; retry the attestation once GitHub has ended that job" ;;
+      3)
+        printf 'ci-burst: %s\n' "slot $slot: dev-01's PC registrar could not be reached, so the previous runner registration's GitHub state is unknown; its record is kept; retry the attestation once dev-01 is reachable" >&2
+        exit 75
+        ;;
+      *) fail "slot $slot still has a runner registration that could not be removed (cause above); retry the attestation" ;;
+    esac
   done
 }
 publish_hold() {
@@ -438,14 +496,49 @@ record_registration() {
   sync "$state"
 }
 
+# `registrar` exit statuses that mean no complete answer came back from dev-01 for
+# a reason other than a refusal: 124, the local bound; 75, a connection ssh could
+# not make or keep. A bare 255 (which also covers a host key or key refusal), the
+# forced command's refusals and the broker's HTTP errors are not among them.
+registrar_unreached() {
+  (($1 == 124 || $1 == 75))
+}
+
+# Only the empty file's name and mtime matter. Never wait for another writer;
+# a missing sample is preferable to delaying registration. An answer is not API success.
+observe_registrar() {
+  case $1 in
+    find | mint | delete | drain | list) ;;
+    *) return 0 ;;
+  esac
+  [[ -d ${state:-} && -O $state && ! -L $state ]] || return 1
+  local dir=$state/registrar-status outcome=failed
+  if (($2 == 0)); then
+    outcome=answered
+  elif registrar_unreached "$2"; then
+    outcome=unreachable
+  fi
+  [[ -d $dir && -O $dir && ! -L $dir ]] || mkdir -m 0700 -- "$dir" || return 1
+  {
+    flock -n 3 &&
+      rm -f -- "$dir"/{find,mint,delete,drain,list}-{answered,unreachable,failed} &&
+      install -T -m 0600 /dev/null "$dir/$1-$outcome"
+  } 3<"$dir"
+}
+
+# 0 and the entry (or "absent"); 3 when dev-01 could not be reached; 1 otherwise.
 find_registration() {
-  local name=$1 reply
+  local name=$1 reply rc=0
   [[ $name =~ ^wsl-merge-[1-4]-[a-f0-9-]{36}$ ]] || fail 'invalid stored registration name'
   # A lookup that did not complete (a timeout, even one after valid JSON began
   # to arrive, an HTTP error, a body that is not the complete reply) is a
   # FAILURE, never "absent": the caller keeps its record. The status is checked
   # here, because a call site under `||` or `!` turns errexit off.
-  reply=$(registrar find "$name") || return 1
+  reply=$(registrar find "$name") || rc=$?
+  if ((rc != 0)); then
+    registrar_unreached "$rc" && return 3
+    return 1
+  fi
   jq -cse --arg name "$name" '
       select(length == 1) | .[0]
       | select((.runners | type == "array") and .total_count == (.runners | length)
@@ -470,7 +563,7 @@ wait_runner() {
 }
 
 run_slot() {
-  local slot=$1 count body response encoded id name verified_slots seq retired request_max_time=10
+  local slot=$1 count body response encoded id name verified_slots seq retired request_max_time=40
   check_slot "$slot"
   seq=$(cut_seq)
   [[ -f $state/on && ! -f $state/draining && ! -f $hold ]] || return 0
@@ -504,7 +597,7 @@ run_slot() {
   [[ ! -e $state/registration-$slot ]] || fail "slot $slot still owns a runner registration"
   name="wsl-merge-$slot-$(</proc/sys/kernel/random/uuid)"
   # The registrar chooses the group and the labels (`wsl-pool` is the PC's own: a job asking it can only ever wait for
-  # the PC, the runner wall's refusal test), and refuses while GitHub does not show the group confined.
+  # the PC), and refuses while GitHub does not show the group confined to myParcelle.
   [[ $(cut_seq) == "$seq" && ! -f $hold ]] || return 0
   record_registration "$slot" "$name"
   if ! response=$(registrar mint "$name"); then
@@ -558,24 +651,37 @@ prepare_registration() {
   fi
 }
 
-# 2 means a positively identified offline, assigned runner, not an API failure.
+# 2 means a positively identified offline, assigned runner, not an API failure;
+# 3 that dev-01's PC registrar could not be reached. Every other refusal is 1.
 forget() {
-  local slot=$1 path=$state/registration-$1 status entry name id
+  local slot=$1 path=$state/registration-$1 status entry name id rc=0
   local -a registration
   [[ ${2:-} != deferred ]] || path+=-deferred
   [[ -e $path ]] || return 0
   mapfile -t registration <"$path" || return 1
   name=${registration[0]}
-  if ! entry=$(find_registration "$name"); then
+  entry=$(find_registration "$name") || rc=$?
+  if ((rc == 3)); then
+    printf 'ci-burst: slot %s: dev-01 PC registrar unreachable while reading the previous GitHub registration; record retained\n' "$slot" >&2
+    return 3
+  elif ((rc != 0)); then
     printf 'ci-burst: slot %s: could not read previous GitHub registration; record retained\n' "$slot" >&2
     return 1
   fi
   if [[ $entry != '"absent"' ]]; then
-    id=$(jq -er '.id | select(type == "number" and . > 0 and floor == .)' <<<"$entry") || return 1
-    [[ -z ${registration[1]:-} || ${registration[1]} == "$id" ]] || return 1
+    if ! id=$(jq -er '.id | select(type == "number" and . > 0 and floor == .)' <<<"$entry"); then
+      printf 'ci-burst: slot %s: previous GitHub registration has no valid runner ID; record retained\n' "$slot" >&2
+      return 1
+    fi
+    if [[ -n ${registration[1]:-} && ${registration[1]} != "$id" ]]; then
+      printf 'ci-burst: slot %s: GitHub lists runner %s under the recorded name, not the recorded runner %s; record retained\n' \
+        "$slot" "$id" "${registration[1]}" >&2
+      return 1
+    fi
     case $(jq -r 'select((.busy | type) == "boolean") | [.status,.busy] | join(":")' <<<"$entry") in
       offline:true)
         [[ ${registration[1]:-} == "$id" ]] && return 2
+        printf 'ci-burst: slot %s: previous GitHub registration is offline but assigned to a job, and its runner ID was never recorded; record retained\n' "$slot" >&2
         return 1
         ;;
       offline:false) ;;
@@ -584,13 +690,30 @@ forget() {
         return 1
         ;;
     esac
-    if ! status=$(registrar delete "$id"); then
+    rc=0
+    status=$(registrar delete "$id") || rc=$?
+    if ((rc != 0)); then
+      # Whether GitHub received the DELETE is unknown; the next lookup decides.
+      if registrar_unreached "$rc"; then
+        printf 'ci-burst: slot %s: dev-01 PC registrar unreachable during GitHub DELETE; record retained\n' "$slot" >&2
+        return 3
+      fi
       printf 'ci-burst: slot %s: GitHub DELETE transport failure; record retained\n' "$slot" >&2
       return 1
     fi
     case $status in
       204) ;;
-      404) [[ $(find_registration "$name") == '"absent"' ]] || return 1 ;;
+      404)
+        rc=0
+        entry=$(find_registration "$name") || rc=$?
+        if ((rc == 3)); then
+          printf 'ci-burst: slot %s: dev-01 PC registrar unreachable while confirming the removal; record retained\n' "$slot" >&2
+          return 3
+        elif ((rc != 0)) || [[ $entry != '"absent"' ]]; then
+          printf 'ci-burst: slot %s: GitHub DELETE returned 404 but the registration is not confirmed absent; record retained\n' "$slot" >&2
+          return 1
+        fi
+        ;;
       *)
         printf 'ci-burst: slot %s: GitHub DELETE returned HTTP %s; record retained\n' "$slot" "$status" >&2
         return 1
@@ -609,12 +732,61 @@ clean_slot() {
   stop_engine "$slot"
 }
 
+# The guest runs, and is attested, in the one networking mode this host
+# declares (fleet/machines/wsl/address.nix); a mode change needs a WSL restart.
 check_host() {
   local mode
   mode=$(/bin/wslinfo --networking-mode)
-  [[ $mode == nat ]] || fail 'only WSL NAT mode is approved (not mirrored or bridged)'
-  ip -4 route get "$WSL_CI_NAT_PROBE" | grep -Eq '\bvia (10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)[^ ]+ dev eth0\b' ||
-    fail 'expected an RFC1918 gateway on the WSL NAT uplink'
+  [[ $mode == "$WSL_CI_NETWORKING_MODE" ]] ||
+    fail "WSL networking mode is $mode but this generation declares $WSL_CI_NETWORKING_MODE; restart WSL (wsl --shutdown from Windows)"
+  case $mode in
+    nat)
+      ip -4 route get "$WSL_CI_NAT_PROBE" | grep -Eq '\bvia (10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)[^ ]+ dev eth0\b' ||
+        fail 'expected an RFC1918 gateway on the WSL NAT uplink'
+      ;;
+    mirrored)
+      # The guest owns the host's LAN address; its inbound default is this table, from boot.
+      nft list table inet myparcelle_ci_wsl_inbound >/dev/null 2>&1 ||
+        fail 'the mirrored inbound guard (myparcelle-ci-wsl-inbound-guard.service) is not loaded'
+      ip -4 route get "$WSL_CI_NAT_PROBE" | grep -Eq '\bvia (10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)[^ ]+ dev [a-zA-Z0-9._-]+\b' ||
+        fail 'expected an RFC1918 gateway on the uplink the host shares with WSL'
+      ;;
+    *) fail "WSL networking mode $mode is not approved" ;;
+  esac
+}
+
+# Every Windows probe runs a Windows program through the `WSLInterop` binfmt_misc entry, which NixOS-WSL registers
+# at boot from this generation (wsl.interop.register, written by systemd-binfmt). Another distro of the same VM can
+# remove it (15 December, 16:15Z: booting the old Ubuntu distro did); the probes then return nothing, which is not a
+# capacity problem. The entry is restored once by registering this generation's own `WSLInterop` line (from its
+# binfmt.d file) and nothing else: restarting systemd-binfmt would first unregister every handler, other distros'
+# included. If it is still missing, no probe runs, the probes fail with this reason, and the pool still fails closed.
+interop_binfmt=/proc/sys/fs/binfmt_misc/WSLInterop
+interop_reason='Windows interop unavailable (WSLInterop binfmt missing, and re-registering it failed); restart the WSL distribution'
+interop_ready() {
+  [[ $(head -n 1 "$interop_binfmt" 2>/dev/null) == enabled ]]
+}
+# The kernel's one interface for it: a registration line written to binfmt_misc's `register` file.
+register_binfmt() {
+  printf '%s\n' "$1" >"${interop_binfmt%/*}/register"
+}
+restore_interop() {
+  local line
+  interop_ready && return 0
+  printf 'ci-burst: %s\n' 'Windows interop unavailable (WSLInterop binfmt missing); re-registering it from this generation' >&2
+  line=$(grep -m 1 '^:WSLInterop:' "$WSL_CI_BINFMT_CONF") || return 1
+  # One restorer at a time: a restarting slot and the disk guard can both find it missing before either holds the
+  # control lock. Readiness is checked again under this short lock, so nobody removes or re-registers an entry
+  # another caller has just restored.
+  (
+    flock 8
+    interop_ready && exit 0
+    # A disabled entry is replaced, not left in the way of the registration.
+    if [[ -e $interop_binfmt ]]; then printf '%s' -1 >"$interop_binfmt" || exit 1; fi
+    # The kernel refuses a name it already has (EEXIST): a writer outside this lock may have won, which is success.
+    register_binfmt "$line" || interop_ready
+  ) 8>"$runtime/interop.lock" || return 1
+  interop_ready
 }
 
 windows_storage() {
@@ -651,6 +823,7 @@ pool_slots() {
 
 check_disk_reserve() {
   local count=${1:-1} free
+  restore_interop || fail "$interop_reason"
   if ! free=$(windows_disk) || [[ ! $free =~ ^[0-9]+$ ]] || ((free < reserve_kib + count * slot_kib)); then
     fail "Windows VHD drive cannot cover $count full job slices above its native reserve"
   fi
@@ -678,13 +851,15 @@ verify_disk_reserve() {
 }
 
 guard_disk() (
-  local count seq free reason='' cut_status=0
+  local count seq free reason='' cut_status=0 interop=1
   mountpoint --quiet "$state" || return 0
   [[ -f $activation_inhibit || -f $state/draining ]] || return 0
   seq=$(cut_seq)
   # WSL interop can take seconds. Never hold control or hold admission while
   # measuring. Compare the raw free space with the *current* slot count.
-  free=$(windows_disk) || free=''
+  # Without interop no probe runs (another binfmt handler could answer for it): capacity is unavailable.
+  free=''
+  if restore_interop; then free=$(windows_disk) || free=''; else interop=0; fi
 
   control_lock
   hold_lock
@@ -713,6 +888,8 @@ guard_disk() (
     return 0
   fi
   hold_unlock
+  # The probe could not run at all: say why, rather than blame the disk.
+  if ((interop == 0)) && [[ $reason == *'Windows disk/network guard'* ]]; then reason="$interop_reason (failing closed: the pool stops)"; fi
   printf 'ci-burst: %s\n' "$reason" >&2
   cut_for_stop plain || cut_status=$?
   turn_off_locked
@@ -746,6 +923,7 @@ capacity_slots() {
   # Windows gets no credit: those guest blocks may not yet be backed in its VHD.
   available=$((available + job_credit_kib))
   count=$(cpu_memory_slots) || return 1
+  restore_interop || fail "$interop_reason"
   native=$(windows_disk) || fail 'Windows disk or network headroom is unverified'
   ((available <= native)) || available=$native
   disk_slots=$(((available - headroom) / slot_kib))
@@ -803,6 +981,7 @@ prepare_store() {
 
 storage_status() {
   local profile free vhdx
+  restore_interop || fail "$interop_reason"
   profile=$(windows_storage)
   read -r free vhdx <<<"$profile"
   printf 'windows_free_kib=%s vhdx_bytes=%s\n' "$free" "$vhdx"
@@ -812,7 +991,7 @@ storage_status() {
 }
 
 validate_canary_address() {
-  local name=$1 address=$2 gateway4=$3 route
+  local name=$1 address=$2 gateway4=$3 uplink=$4 route
   local -a scope=()
   if [[ $address == *%eth0 ]]; then scope=(oif eth0); fi
   route=$(LC_ALL=C ip -j route get "${address%\%eth0}" "${scope[@]}" 2>&1) || {
@@ -824,15 +1003,31 @@ validate_canary_address() {
   }
   case $name in
     host4 | host6) jq -e '.[0].type == "local"' <<<"$route" >/dev/null ;;
-    windows4) [[ $address == "$gateway4" ]] ;;
-    windows6) jq -e '.[0].dev == "eth0" and .[0].type != "local"' <<<"$route" >/dev/null ;;
+    # Mirrored: Windows answers on the loopback the guest shares with it.
+    windows4)
+      if [[ $WSL_CI_NETWORKING_MODE == mirrored ]]; then
+        [[ $address == 127.0.0.1 ]] && jq -e '.[0].type == "local"' <<<"$route" >/dev/null
+      else
+        [[ $address == "$gateway4" ]]
+      fi
+      ;;
+    windows6)
+      if [[ $WSL_CI_NETWORKING_MODE == mirrored ]]; then
+        # Microsoft excludes IPv6 localhost in mirrored mode: no Windows positive control exists.
+        # The address is still probed by every worker and UID; its IPv6 denial stands on the
+        # all-IPv6 deny and the host6 and fleet6 controls.
+        [[ $address == ::1 ]] && printf 'unrouted\n'
+      else
+        jq -e '.[0].dev == "eth0" and .[0].type != "local"' <<<"$route" >/dev/null
+      fi
+      ;;
     lan4)
       [[ $address != "$gateway4" && $address =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.) ]] &&
-        jq -e '.[0].dev == "eth0" and .[0].type != "local"' <<<"$route" >/dev/null
+        jq -e --arg uplink "$uplink" '.[0].dev == $uplink and .[0].type != "local"' <<<"$route" >/dev/null
       ;;
     lan6)
       [[ $address =~ ^[fF][cCdD] ]] &&
-        jq -e '.[0].dev == "eth0" and .[0].type != "local"' <<<"$route" >/dev/null
+        jq -e --arg uplink "$uplink" '.[0].dev == $uplink and .[0].type != "local"' <<<"$route" >/dev/null
       ;;
     fleet4) [[ $address == "$ci_public_ipv4" || $address == "$dev_public_ipv4" ]] ;;
     fleet6) jq -e '.[0].dev == "fleet" and .[0].type != "local"' <<<"$route" >/dev/null ;;
@@ -1064,6 +1259,23 @@ burst_status() {
   printf 'WSL burst %s: %d active slots; operator hold=%s; configured slots=%d\n' "$status" "$active" "$held" "$configured"
 }
 
+# While the pool is not on: the runner registrations still on record locally, by
+# slot, without asking GitHub. Each is checked with dev-01 before an attestation
+# or a slot start goes on; what GitHub shows for it is not known here.
+registration_records() {
+  local slot path note
+  mountpoint --quiet "$state" || return 0
+  for ((slot = 1; slot <= max_slots; slot++)); do
+    for path in "$state/registration-$slot" "$state/registration-$slot-deferred"; do
+      [[ -e $path ]] || continue
+      note=
+      [[ $path != *-deferred ]] || note=' (last seen on GitHub offline but assigned to a job)'
+      printf 'Slot %d: a previous runner registration is on record%s; the next attestation or slot start checks it with dev-01 before going on.\n' \
+        "$slot" "$note"
+    done
+  done
+}
+
 # A single bounded inventory request, only when there are registrations to
 # check. IDs from retired UUIDs never count toward current physical capacity.
 github_capacity() {
@@ -1293,7 +1505,7 @@ cut_for_stop() {
 drain_for_apply() {
   local seq=$1 slot entry id status engine active busy_jobs=0 settle remaining count
   local generation=${2:-} request=${3:-} record=${4:-}
-  local deadline=$((SECONDS + 1800)) slot_docker_timeout=5s request_max_time=10
+  local deadline=$((SECONDS + 1800)) slot_docker_timeout=5s request_max_time=40
   local -a registration
   exclude_activation
   open_state
@@ -1311,7 +1523,7 @@ drain_for_apply() {
   control_unlock
 
   exec 8>"$runtime/registrations"
-  flock -w 15 8 || fail 'runner registration did not settle; no jobs were stopped; run apply again'
+  flock -w 45 8 || fail 'runner registration did not settle; no jobs were stopped; run apply again'
   for ((slot = 1; slot <= max_slots; slot++)); do
     [[ $(cut_seq) == "$seq" ]] || fail 'a stop superseded the apply drain'
     [[ -e $state/registration-$slot ]] || continue
@@ -1439,10 +1651,12 @@ verify_apply_interlock() (
 )
 
 verify() {
-  local expected_generation=$1 item name endpoint endpoint_key address port gateway4 tcp_before udp_before tcp_after udp_after tcp_denied udp_denied fingerprint route_state stats slot provisioned_slots binding started=$SECONDS
+  local expected_generation=$1 item name endpoint endpoint_key address port gateway4 uplink tcp_before udp_before tcp_after udp_after tcp_denied udp_denied fingerprint route_state stats slot provisioned_slots binding started=$SECONDS
   local baseline live changed
   shift
-  local -a reachable=()
+  # reachable: a positive control answers; denied_only: no answer is possible (mirrored windows6),
+  # but the UID sockets still connect and the deny counters still have to move.
+  local -a reachable=() denied_only=()
   control_lock
   printf 'BUDGET: host checks <= %ss, each slot <= %ss, all three <= %ss; probe timeout %ss; Windows listener lifetime %ss\n' \
     "$WSL_CI_ATTEST_HOST_SECONDS" "$WSL_CI_ATTEST_SLOT_SECONDS" \
@@ -1466,6 +1680,7 @@ verify() {
   done
   local -A seen=() endpoints=()
   gateway4=$(ip -j -4 route get "$WSL_CI_NAT_PROBE" | jq -er '.[0].gateway')
+  uplink=$(uplink_dev) || fail 'cannot find the WSL uplink interface'
   for item; do
     name=${item%%=*}
     endpoint=${item#*=}
@@ -1485,10 +1700,11 @@ verify() {
     address=$(python3 "$canary" --check-ip "$address" "${name: -1}") || fail "invalid canary IP: $name"
     endpoint_key=$address:$port
     [[ ! -v "endpoints[$endpoint_key]" ]] || fail "duplicate canary endpoint: $name"
-    route_state=$(validate_canary_address "$name" "$address" "$gateway4") || fail "wrong route or address for $name"
+    route_state=$(validate_canary_address "$name" "$address" "$gateway4" "$uplink") || fail "wrong route or address for $name"
     if [[ $route_state == unrouted ]]; then
-      [[ $name != windows6 ]] || fail 'native Windows IPv6 positive control is unreachable'
-      printf 'HOST: %s not routed under WSL NAT; still tested in both workers\n' "$name"
+      [[ $name != windows6 || $WSL_CI_NETWORKING_MODE == mirrored ]] || fail 'native Windows IPv6 positive control is unreachable'
+      printf 'HOST: %s has no positive control under WSL %s networking; still tested in both workers\n' "$name" "$WSL_CI_NETWORKING_MODE"
+      if [[ $name == windows6 && $WSL_CI_NETWORKING_MODE == mirrored ]]; then denied_only+=("$item"); fi
     else
       reachable+=("$item")
     fi
@@ -1513,30 +1729,30 @@ verify() {
   nft flush set inet myparcelle_ci_wsl denied4
   nft flush set inet myparcelle_ci_wsl denied6
   read -r tcp_before udp_before < <(deny_packets)
-  runuser -u "$prefix" -- bash "$probe" --network-only "${reachable[@]}"
+  runuser -u "$prefix" -- bash "$probe" --network-only "${reachable[@]}" "${denied_only[@]}"
   read -r tcp_after udp_after < <(deny_packets)
-  for item in "${reachable[@]}"; do
+  for item in "${reachable[@]}" "${denied_only[@]}"; do
     read -r tcp_denied udp_denied < <(target_denials "$item") || fail "cannot read the deny counters of ${item%%=*}"
     ((tcp_denied > 0 && udp_denied > 0)) ||
       fail "${item%%=*} TCP and UDP did not each increment its host deny counter"
     printf 'PASS: %s host egress counters (TCP %d, UDP %d denied)\n' "${item%%=*}" "$tcp_denied" "$udp_denied"
   done
-  ((tcp_after - tcp_before >= ${#reachable[@]} && udp_after - udp_before >= ${#reachable[@]})) ||
+  ((tcp_after - tcp_before >= ${#reachable[@]} + ${#denied_only[@]} && udp_after - udp_before >= ${#reachable[@]} + ${#denied_only[@]})) ||
     fail 'the host deny chain counted fewer TCP and UDP denials than canaries'
   check_canary_stats 'CI UID' "$stats" "${reachable[@]}" || exit 1
   # The unprivileged image-fetch UID gets the same destination denies.
   nft flush set inet myparcelle_ci_wsl denied4
   nft flush set inet myparcelle_ci_wsl denied6
   read -r tcp_before udp_before < <(deny_packets)
-  runuser -u "$WSL_CI_FETCH_USER" -- bash "$probe" --network-only "${reachable[@]}"
+  runuser -u "$WSL_CI_FETCH_USER" -- bash "$probe" --network-only "${reachable[@]}" "${denied_only[@]}"
   read -r tcp_after udp_after < <(deny_packets)
-  for item in "${reachable[@]}"; do
+  for item in "${reachable[@]}" "${denied_only[@]}"; do
     read -r tcp_denied udp_denied < <(target_denials "$item") || fail "cannot read the deny counters of ${item%%=*}"
     ((tcp_denied > 0 && udp_denied > 0)) ||
       fail "${item%%=*} TCP and UDP from the fetch UID did not each increment its host deny counter"
     printf 'PASS: %s fetch UID host egress counters (TCP %d, UDP %d denied)\n' "${item%%=*}" "$tcp_denied" "$udp_denied"
   done
-  ((tcp_after - tcp_before >= ${#reachable[@]} && udp_after - udp_before >= ${#reachable[@]})) ||
+  ((tcp_after - tcp_before >= ${#reachable[@]} + ${#denied_only[@]} && udp_after - udp_before >= ${#reachable[@]} + ${#denied_only[@]})) ||
     fail 'the host deny chain counted fewer TCP and UDP denials from the fetch UID than canaries'
   check_canary_stats 'fetch UID' "$stats" "${reachable[@]}" || exit 1
   prepare_store
@@ -1894,6 +2110,8 @@ case ${1:-} in
     plain_report "$line" "$result"
     if [[ $line =~ ^WSL\ burst\ on:.*configured\ slots=([1-4])$ ]]; then
       github_capacity "${BASH_REMATCH[1]}" >&2
+    else
+      registration_records >&2
     fi
     cut_mismatch_report "$line" >&2
     # The warm set (stderr, like the report): shown when a fetch left an entry

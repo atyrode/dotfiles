@@ -104,6 +104,19 @@ let
       expectedPublicKey = ternWorkspace.peers.windows.publicKey;
     }
   );
+  # Fleet's public address is stated once, in the osquery flags; register-secrets
+  # writes the enrollment secrets to the server the endpoints enroll with.
+  fleetUrl = "https://${
+    lib.head (
+      lib.concatMap (
+        flag:
+        let
+          m = builtins.match "--tls_hostname=(.*)" flag;
+        in
+        lib.optionals (m != null) m
+      ) (import ../../fleet/osquery.nix { secretPath = "/unused"; })
+    )
+  }";
   authBrokerInventory = ../../fleet/auth-broker.json;
   systemPolicy = ../../fleet/system-boundary.json;
   provisioningPolicy = ../../fleet/provisioning.json;
@@ -314,6 +327,7 @@ stdenvNoCC.mkDerivation {
       install -D -m0444 '${ternTunnelManifest}' "$out/libexec/atyrode/windows/tern-tunnel.json"
     ''}
     install -D -m0444 ${./windows/wsl-ci-firewall.ps1} "$out/libexec/atyrode/windows/wsl-ci-firewall.ps1"
+    install -D -m0444 ${./windows/wsl-config.ps1} "$out/libexec/atyrode/windows/wsl-config.ps1"
     substituteInPlace "$out/bin/atyrode" \
       --replace-fail '@agents_policy@' '${agentsPolicy}' \
       --replace-fail '@atyrode_preview_parser@' '${lib.getExe atyrode-preview}' \
@@ -331,6 +345,7 @@ stdenvNoCC.mkDerivation {
       --replace-fail '@sops_directory@' '${sopsDirectory}' \
       --replace-fail '@clan_var_names@' '${clanVarNames}' \
       --replace-fail '@auth_broker_inventory@' '${authBrokerInventory}' \
+      --replace-fail '@fleet_url@' '${fleetUrl}' \
       --replace-fail '@system_policy@' '${systemPolicy}' \
       --replace-fail '@provisioning_policy@' '${provisioningPolicy}' \
       --replace-fail '@lib_dir@' "$out/libexec/atyrode/lib" \
@@ -345,6 +360,8 @@ stdenvNoCC.mkDerivation {
       }' \
       --replace-fail '@windows_canary_port@' '${toString (import ../../fleet/machines/wsl/address.nix).attestationPort}' \
       --replace-fail '@windows_firewall_script@' "$out/libexec/atyrode/windows/wsl-ci-firewall.ps1" \
+      --replace-fail '@windows_wslconfig_script@' "$out/libexec/atyrode/windows/wsl-config.ps1" \
+      --replace-fail '@windows_networking_mode@' '${(import ../../fleet/machines/wsl/address.nix).networkingMode}' \
       --replace-fail '@windows_tunnel_exe@' "$out/libexec/atyrode/windows/tern-tunnel.exe"
     wrapProgram "$out/bin/atyrode" \
       --prefix PATH : ${

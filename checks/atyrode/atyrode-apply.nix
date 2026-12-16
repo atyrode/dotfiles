@@ -6,6 +6,7 @@
 }:
 
 let
+  declared = (import ../../fleet/machines/wsl/address.nix).networkingMode;
   fixtures = import ../lib/atyrode-fixtures.nix { inherit pkgs; };
   liveTopology = import ../../fleet/tern-workspace.nix;
   withWindowsPublicKey =
@@ -461,7 +462,7 @@ pkgs.runCommand "check-atyrode-apply"
       mkfifo "$TMPDIR/provisioning-stdin"
       exec 8<>"$TMPDIR/provisioning-stdin"
       export provisioning_checks
-      export -f review_incomplete_surface interactive
+      export -f review_incomplete_surface interactive agent_context_reason
       timeout 5s bash -ec 'review_incomplete_surface 0 fixture-nixos ""' \
         <&8 >"$TMPDIR/noninteractive-offer.out" 2>"$TMPDIR/noninteractive-offer.err"
       test ! -s "$TMPDIR/noninteractive-offer.out"
@@ -473,6 +474,12 @@ pkgs.runCommand "check-atyrode-apply"
       _ATYRODE_TEST_TTY=1 apply_job_live=false timeout 5s bash -ec \
         'review_incomplete_surface 0 fixture-nixos ""' <&8 2>"$TMPDIR/detached-offer.err"
       cmp "$TMPDIR/noninteractive-offer.err" "$TMPDIR/detached-offer.err"
+
+      # An agent's shell often has a terminal nobody reads. Its marker, even
+      # with terminal input present, means the same: no dialogue, same text.
+      _ATYRODE_TEST_TTY=1 OMPCODE=1 timeout 5s bash -ec \
+        'review_incomplete_surface 0 fixture-nixos ""' <&8 2>"$TMPDIR/agent-offer.err"
+      cmp "$TMPDIR/noninteractive-offer.err" "$TMPDIR/agent-offer.err"
     )
     test ! -e "$operator_key"
     test ! -e "$XDG_STATE_HOME/atyrode/provisioning-declined/operator-identity"
@@ -1273,6 +1280,57 @@ pkgs.runCommand "check-atyrode-apply"
       "$XDG_STATE_HOME/atyrode/apply-jobs/$live_job/result.json" >/dev/null
     rm -rf "$XDG_STATE_HOME/atyrode/apply-jobs" "$TMPDIR/fake-systemd"
 
+    # A command an agent runs is not at a terminal even when its shell has a
+    # pseudo-terminal. Without a settings choice, apply would overwrite live
+    # settings unasked, so it refuses during validation: nothing is built and
+    # nothing is asked, and the remedy names the preview and both choices.
+    rm -f "$TMPDIR/nh-args" "$TMPDIR/nh-activations"
+    agent_pty=(timeout 60 ${pkgs.python3.interpreter} -c 'import os, pty, sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))')
+    refute_agent_prompt() { # transcript
+      if grep -qE '\[(Y/n|y/N)\]' "$1"; then
+        echo "an agent's apply asked a question: $1" >&2
+        exit 1
+      fi
+    }
+    agent_status=0
+    OMPCODE=1 "''${agent_pty[@]}" ${pkgs.runtimeShell} -c 'atyrode apply --repo "$HOME/nix-dotfiles"' \
+      </dev/null >"$TMPDIR/agent-refused.out" 2>&1 || agent_status=$?
+    test "$agent_status" = 64
+    grep -qF -- '--preview-json' "$TMPDIR/agent-refused.out"
+    grep -qF -- '--settings keep' "$TMPDIR/agent-refused.out"
+    grep -qF -- '--settings declared' "$TMPDIR/agent-refused.out"
+    grep -qF 'OMPCODE is set' "$TMPDIR/agent-refused.out"
+    refute_agent_prompt "$TMPDIR/agent-refused.out"
+    test ! -e "$TMPDIR/nh-args"
+    test ! -e "$TMPDIR/nh-activations"
+    # The previews it recommends, and an explicit choice, are not refused.
+    OMPCODE=1 "''${agent_pty[@]}" ${pkgs.runtimeShell} -c 'atyrode apply --repo "$HOME/nix-dotfiles" --preview-json --settings keep' \
+      </dev/null >"$TMPDIR/agent-preview.out" 2>&1
+    test -s "$TMPDIR/nh-args"
+    test ! -e "$TMPDIR/nh-activations"
+    rm -f "$TMPDIR/nh-args"
+    OMPCODE=1 "''${agent_pty[@]}" ${pkgs.runtimeShell} -c 'atyrode apply --repo "$HOME/nix-dotfiles" --settings keep' \
+      </dev/null >"$TMPDIR/agent-keep.out" 2>&1
+    test -s "$TMPDIR/nh-activations"
+    refute_agent_prompt "$TMPDIR/agent-keep.out"
+    # The supervised job is detached from the terminal an agent merely holds.
+    rm -rf "$XDG_STATE_HOME/atyrode/apply-jobs" "$TMPDIR/fake-systemd" "$TMPDIR/nh-activations"
+    _ATYRODE_TEST_SYSTEMD_AVAILABLE=1 \
+      ATYRODE_SYSTEMD_RUN="$TMPDIR/bin/fake-systemd-run" \
+      ATYRODE_SYSTEMCTL="$TMPDIR/bin/fake-systemctl" \
+      OMPCODE=1 "''${agent_pty[@]}" ${pkgs.runtimeShell} -c 'atyrode apply --repo "$HOME/nix-dotfiles" --settings keep' \
+      </dev/null >"$TMPDIR/agent-job.out" 2>&1
+    agent_job="$(cat "$XDG_STATE_HOME/atyrode/apply-jobs/latest")"
+    jq -e '(.live | not) and .originTty == ""' \
+      "$XDG_STATE_HOME/atyrode/apply-jobs/$agent_job/metadata.json" >/dev/null
+    for _ in $(seq 300); do
+      [[ -e "$XDG_STATE_HOME/atyrode/apply-jobs/$agent_job/result.json" ]] && break
+      sleep 0.1
+    done
+    jq -e '.phase == "succeeded" and .exitCode == 0 and .activationCompleted == true' \
+      "$XDG_STATE_HOME/atyrode/apply-jobs/$agent_job/result.json" >/dev/null
+    rm -rf "$XDG_STATE_HOME/atyrode/apply-jobs" "$TMPDIR/fake-systemd" "$TMPDIR/nh-activations" "$TMPDIR/nh-args"
+
     printf '%s\n' sentinel > "$XDG_STATE_HOME/atyrode/dotfiles-config"
     export ATYRODE_NH_FAIL=1
     rm -f "$TMPDIR/nh-activations"
@@ -1939,6 +1997,17 @@ pkgs.runCommand "check-atyrode-apply"
       jq -nc --arg status "$status" '{status:$status,detail:$status}'
       exit 0
     fi
+    if [[ "$1" == /nix/store/*/libexec/atyrode/windows/wsl-config.ps1 ]]; then
+      status="''${WSLCONFIG_STATUS:-configured}"
+      if [[ "$2" == Apply ]]; then
+        [[ "$status" == change ]]
+        printf 'Apply\n' >> "$TMPDIR/wslconfig.log"
+        status=configured
+      fi
+      jq -nc --arg status "$status" --arg modified "''${WSLCONFIG_MODIFIED:-}" \
+        '{status:$status,detail:$status} + (if $modified == "" then {} else {modified:($modified | tonumber)} end)'
+      exit 0
+    fi
     [[ "$1" == /nix/store/*/libexec/atyrode/windows/tern-tunnel.exe ]]
     expectedKey='${builtins.toJSON ternWorkspace.peers.windows.publicKey}'
     if [[ "$1" == '${mismatchedWslLauncher}/libexec/atyrode/windows/tern-tunnel.exe' ]]; then
@@ -2525,6 +2594,42 @@ pkgs.runCommand "check-atyrode-apply"
     test "$firewall_status" = 70
     jq -e '(.nativeConverged | not) and .firewall.status == "blocked"' <<<"$report" >/dev/null
     test "$(wc -l < "$TMPDIR/firewall.log")" -eq 1
+
+    # The declared networking mode is written to .wslconfig by any apply, with no
+    # elevation, and the VM only takes it at its next start: the plan says so, and
+    # nothing is converged while the running mode differs from the declared one.
+    WSLCONFIG_STATUS=change atyrode windows plan wsl | grep -F 'WSL networking (.wslconfig): change'
+    test ! -e "$TMPDIR/wslconfig.log"
+    report="$(WSLCONFIG_STATUS=change atyrode windows apply wsl --json)"
+    jq -e '.nativeConverged and .wslConfig.status == "configured"' <<<"$report" >/dev/null
+    test "$(wc -l < "$TMPDIR/wslconfig.log")" -eq 1
+    wslconfig_status=0
+    report="$(WSLCONFIG_STATUS=blocked atyrode windows apply wsl --json)" || wslconfig_status=$?
+    # A blocked .wslconfig (a Hyper-V firewall open to the LAN) is known in the plan, so the apply
+    # refuses before it activates anything, like a blocked tunnel or osquery.
+    test "$wslconfig_status" = 69
+    jq -e '(.ready | not) and (.canApply | not) and (.nativeConverged | not) and .wslConfig.status == "blocked"' <<<"$report" >/dev/null
+    test "$(wc -l < "$TMPDIR/wslconfig.log")" -eq 1
+    printf '#!${pkgs.runtimeShell}\nprintf "%%s\\n" "$WSLINFO_MODE"\n' > "$TMPDIR/wslinfo-stub"
+    chmod +x "$TMPDIR/wslinfo-stub"
+    declared='${declared}'
+    mismatch='${if declared == "nat" then "mirrored" else "nat"}'
+    report="$(ATYRODE_WSLINFO="$TMPDIR/wslinfo-stub" WSLINFO_MODE="$mismatch" atyrode windows plan wsl --json)"
+    jq -e --arg mismatch "$mismatch" '.restartRequired and (.converged | not) and .wslConfig.runtime == $mismatch
+      and (.wslConfig.detail | test("wsl --shutdown"))' <<<"$report" >/dev/null
+    report="$(ATYRODE_WSLINFO="$TMPDIR/wslinfo-stub" WSLINFO_MODE="$declared" atyrode windows plan wsl --json)"
+    jq -e '(.restartRequired | not) and .wslConfig.restartRequired == false' <<<"$report" >/dev/null
+    # The mode already matches, but the file was written after the VM started (a corrected
+    # firewall key): WSL has not read it yet. After a restart the same file is old news.
+    report="$(ATYRODE_WSLINFO="$TMPDIR/wslinfo-stub" WSLINFO_MODE="$declared" ATYRODE_VM_BOOT=1000 WSLCONFIG_MODIFIED=2000 atyrode windows plan wsl --json)"
+    jq -e '.restartRequired and (.converged | not) and (.wslConfig.detail | test("changed after the VM started"))' <<<"$report" >/dev/null
+    report="$(ATYRODE_WSLINFO="$TMPDIR/wslinfo-stub" WSLINFO_MODE="$declared" ATYRODE_VM_BOOT=3000 WSLCONFIG_MODIFIED=2000 atyrode windows plan wsl --json)"
+    jq -e '(.restartRequired | not)' <<<"$report" >/dev/null
+    report="$(ATYRODE_WSLINFO="$TMPDIR/wslinfo-stub" WSLINFO_MODE="$declared" ATYRODE_VM_BOOT=2000 WSLCONFIG_MODIFIED=2000 atyrode windows plan wsl --json)"
+    jq -e '.restartRequired' <<<"$report" >/dev/null
+    # A Hyper-V firewall that could not be read is reported, not hidden, and is not converged.
+    report="$(WSLCONFIG_STATUS=inspect atyrode windows apply wsl --json)"
+    jq -e '.nativeConverged and (.converged | not) and .wslConfig.status == "inspect"' <<<"$report" >/dev/null
 
     report="$(OSQUERY_FRESH=1 atyrode windows plan wsl --json)"
     jq -e '.canApply and .changes == 1 and .osquery.status == "missing"' <<<"$report" >/dev/null

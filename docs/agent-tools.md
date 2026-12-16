@@ -143,8 +143,9 @@ Home Manager supplies the OMP user-file link, and OMP loads that file plus the
 applicable repository instructions when a session starts. An agent does not
 prepare its instructions by running `context render`, and the operator does not
 need to paste them. Apply also performs a final render using the activated
-generation's CLI. Rendering and loading are separate operations; neither
-rendering nor diagnostics refreshes an already-running session's loaded policy.
+generation's CLI. Rendering and loading are separate operations. OMP keeps the
+personal policy it loaded at startup; Codex can reload the global file in an
+existing session.
 
 Personal guidance contains durable preferences and safety/authority boundaries,
 not a fleet handbook or a second copy of repository engineering. Machine state
@@ -298,26 +299,28 @@ check begins. OMP also requires a completed, successful run from the user
 service manager. A previous receipt is not authoritative if a failed or
 interrupted check left it readable.
 OMP checks the loaded prompt before the first model request of each run,
-including on typed or bare continuation of a saved session. When the loaded
-document differs from the verified upstream blob, OMP receives the upstream
-`AGENTS.md` text with its commit, observation time and the stale prompt's
-blob fingerprint. That text supersedes the loaded myParcelle copy for the
-run without manual re-verification or an operator notice. The extension
-still directs work to a fresh ovnfs checkout (or Git worktree when ovnfs is
-unavailable). Nothing is added to a healthy request or saved to the
-conversation history by this check.
+including on typed or bare continuation of a saved session. A code-only
+change or a launch checkout behind main does not invalidate matching rules.
+The timer reports checkout lag separately; use a fresh isolated checkout for
+work. Matching rules cause no prompt. Only a previously verified document or
+one matching a proven ancestor can be replaced; an unrecognized local edit
+requires manual verification. A replacement supplies the verified `AGENTS.md`
+with its revision, observation time and the loaded prompt's blob fingerprint.
+The replacement governs the run without an operator notice. Nothing is saved
+to conversation history.
 
-Missing, invalid, overdue or unmatched observations, and prompt layouts whose
-document boundaries cannot be verified, give an unknown verdict and require
-manual verification. A verified replacement that exceeds the safe input
-budget after accounting for outgoing messages, including pending input,
-also requires manual verification; the extension never supplies a partial
-document. Report only if the rules cannot be verified or a change materially
-affects the work in progress.
+Missing, invalid, overdue or unmatched observations, uncertain ordering of
+different rules, and ambiguous prompt boundaries require manual verification
+at the start of work and before consequential actions, not per command.
+An observed copy must never override demonstrably newer rules. A verified
+replacement that exceeds the safe input budget after accounting for outgoing
+messages, including pending input, also requires manual verification; the
+extension never supplies a partial document. Report only if the rules cannot
+be verified or a change materially affects the work in progress.
 
 Linked worktrees and ovnfs checkouts from the observed repository share the
-observation, not the launch folder’s behind notice. For ovnfs the extension
-verifies the source repository, not the checkout's private Git directory.
+observation. For ovnfs the extension verifies the source repository, not the
+checkout's private Git directory.
 Independent clones and their checkouts must verify upstream themselves.
 Personal policy still applies when OMP does not load the extension.
 
@@ -366,8 +369,8 @@ a checkout. Authoring operations require an explicit `--repo PATH`, never a
 particular machine or directory name. Rendering does not activate a generation.
 Neither a source merge nor a bot merge authorizes apply, fleet deployment,
 secret migration, provider/archive mutation or any other live operation.
-Historical checkouts and already-running sessions retain their loaded snapshot;
-publication and activation do not silently rewrite it.
+Publication alone does not affect a running session. After activation, loading
+depends on the harness as described in [Instruction architecture](#instruction-architecture).
 
 ## Standalone Linux development image
 
@@ -507,10 +510,35 @@ An existing explicit writable override can still take precedence; source
 publication and apply do not remove it. See [Declared plain-OMP settings](#declared-plain-omp-settings).
 
 Role-keyed fallback chains follow native shared-role identity rather than an
-agent-name alias policy. Usage-aware fallback retains the 5% reserve and can
-switch without a prompt; it does not grant access to a new account or spend
-either reset-credit window. A fallback entry is not evidence that a provider
-is currently served or above reserve.
+agent-name alias policy. Usage-aware fallback keeps a 5% reserve as a preference
+for when to switch models: the declared policy confirms switching, but
+with no matching alternative or no interactive confirmer the outcome can
+differ. It does not grant access to a new account or spend either reset-credit
+window. A fallback entry is not evidence that a provider is currently served or
+above reserve.
+
+The personal policy's **OMP delegation** section builds on this identity. The
+delegating agent picks the bundled agent by job and tools and lets it inherit
+the native role model and effort; an exact per-call model or effort is a
+justified exception. A per-call model needs `task.perCallModel` and a
+configured grant from the operator's routing, not interactive approval: a listed
+allowlist entry alone grants nothing. It never
+replaces an operator override, and it opts the worker out of the role's retry
+fallback, so it fails rather than moving to another model. The policy does not
+rely on a machine's live reserve setting and never changes it: the reserve is a
+switching preference, not a spending gate, and a paid route still needs the
+operator's approval.
+
+The same section makes supervised Antigravity (`agy`) a standing option for
+eligible independent tasks, unless the operator opts out; the
+[`antigravity-cli-subagent`](../modules/home/agents/skills/antigravity-cli-subagent/SKILL.md)
+skill's trigger matches. Each `agy` job still runs under one named OMP worker
+whose name states the inner model, and capacity is checked before a
+substantial batch. Private data, sensitive systems, operations and the final
+review stay on OMP workers, and OMP runway is conserved for supervision and
+verification. With no eligible OMP supervisor the work stops and is reported,
+without a shim. The route never changes logins or accounts, and a limit stops
+the worker rather than rotating anything.
 
 Historical OMP 18.1.14 role-identity failures cannot establish current
 behavior. When changing routing or the OMP pin, use disposable
@@ -627,13 +655,18 @@ Declared keys are set to the repository values, whether missing or locally
 changed. Mappings are overlaid by key; lists are replaced as a whole.
 Undeclared keys are not removed, including keys dropped from a prior declaration.
 
-The primary agent uses Opus; workers and review use Codex primaries. Each
-role can fall back to the other provider, including widget, memory and vision.
-Fable is the planning primary, billed first to the plan's monthly API credits
-(see [Fable on API credits](#fable-on-api-credits)). Model-specific chains take
+The primary agent uses Opus, falling back to Astra at xhigh, then Sol and Terra
+at medium; workers use Sonnet 5.5 at High effort, falling back to Codex Terra.
+Review and planning use Astra at xhigh and recover through Opus at High, then
+Sol. Each role can fall back to the other provider, including widget, memory and
+vision. The configured role values and fallback
+targets name subscription models only, never Fable or an API-credit provider;
+this is configuration, not a runtime exclusion (see
+[Deliberate Fable use](#deliberate-fable-use)). Model-specific chains take
 precedence over the role chain wherever the model is active and carry the
-active thinking level to the fallback model. The advisor uses a larger-context
-model at low effort and does not block the primary agent while catching up.
+active thinking level to the fallback model. The advisor uses a
+larger-context model at low effort and does not block the primary agent while
+catching up.
 
 The declaration also enables the Git guard to protect uncommitted work in
 shared main checkouts and automatic recall relevance filtering to keep
@@ -669,17 +702,34 @@ native-routing cutover clears only the retired override record with
 `~/.omp/agent/agents/` (or the corresponding profile root) and migrate their
 callers before retiring them; do not publish a private file inventory.
 
-### Fable on API credits
+### Deliberate Fable use
 
-API credits included with the plan lapse at the end of each billing cycle, so
-the `plan` role runs Fable on them first, as `anthropic-api/claude-fable-5-2`,
-and the subscription is reached only through fallback:
+Fable is chosen, not configured as a route. The `plan` role and every
+configured fallback target name subscription models only. This is not a
+runtime guarantee: when configured resolution fails, OMP can use another
+available model, which could be an API Fable if it is the only one, and `/plan`
+keeps the current model when Astra is unavailable. Before an implicit plan
+after a failed resolution, check the active model and route; do not proceed on
+Fable or a route that spends separate API credits without the operator's prior
+approval. A runtime exclusion would need its own enforcement mechanism. This
+is agent policy, not a runtime guard.
 
-| Active model | Fallback chain |
+A deliberate choice, by hand or per call, stays available through three
+selectors. Fable, subscription or API, and any route that spends separate API
+credits need the operator's prior approval:
+
+| Selector | If it fails |
 | --- | --- |
-| `anthropic-api/claude-fable-5-2` (plan role) | `anthropic-api-2`, subscription Fable, Astra, Opus, Sol |
-| `anthropic-api-2/claude-fable-5-2` | subscription Fable, Astra, Opus, Sol |
-| `anthropic/claude-fable-5-2` (picked by hand) | Astra, Opus, Sol |
+| `anthropic-api/claude-fable-5-2` | Astra, Opus, Sol |
+| `anthropic-api-2/claude-fable-5-2` | Astra, Opus, Sol |
+| `anthropic/claude-fable-5-2` (subscription) | Astra, Opus, Sol |
+
+No configured chain walk from a chosen Fable returns to Fable or to the other
+API key. The per-call allowlist still lists these selectors, but listing grants
+nothing: a per-call model also needs an independent grant, and the `plan` role
+no longer supplies one for the API Fable selectors, so a per-call Fable now
+needs an independently granted matching parent model. A per-call model opts the
+worker out of its role's fallback, so it fails instead of recovering.
 
 `anthropic-api` and `anthropic-api-2` hold one account's API key each. They are
 separate provider ids because OMP never uses an API key stored under
@@ -694,16 +744,13 @@ atyrode auth broker add-api-key anthropic-api-2  # the second account
 ```
 
 A key that is missing, rejected or out of credit fails at once, without a
-retry, and the chain moves to its next entry. The subscription's own chain
-never names the API providers, so a walk never returns to an exhausted key.
-The failed model is set aside for five minutes, OMP's cooldown for an error
-without a reset time; under `fallbackRevertPolicy: cooldown-expiry` the next
-turn after that tries the credits again, which costs one immediate refusal per
-exhausted key while they stay empty, and picks up refilled credits by itself.
-Choosing `anthropic/claude-fable-5-2` by hand uses the subscription as before.
+retry, and the model's chain takes over. The failed model is set aside for five
+minutes, OMP's cooldown for an error without a reset time; under
+`fallbackRevertPolicy: cooldown-expiry` the next turn after that tries it
+again, which costs one immediate refusal per exhausted key.
 
-Spend is bounded by each key's own Console limits, not by OMP: planning bills
-the credits whenever they have balance.
+Spend on these providers is bounded by each key's own Console limits, not by
+OMP or its usage reserve.
 
 ## Session archive
 
@@ -801,7 +848,9 @@ instead of leaving a stale list.
 
 | Skill | Tree | Origin |
 |---|---|---|
+| [`ask-images-check`](../modules/home/agents/skills/ask-images-check/SKILL.md) | generic | repository-authored |
 | [`antigravity-cli-subagent`](../modules/home/agents/skills/antigravity-cli-subagent/SKILL.md) | generic | repository-authored |
+| [`ci-cd-audit`](../modules/home/agents/skills/ci-cd-audit/SKILL.md) | generic | repository-authored |
 | [`ts-react-dead-code-sweep`](../modules/home/agents/skills/ts-react-dead-code-sweep/SKILL.md) | generic | repository-authored |
 | [`tui-visual-verification`](../modules/home/agents/skills/tui-visual-verification/SKILL.md) | generic | repository-authored |
 | [`tyrode-notify`](../modules/home/agents/skills/tyrode-notify/SKILL.md) | generic | repository-authored |
@@ -873,9 +922,30 @@ The generic [`update-check`](../modules/home/agents/skills/update-check/SKILL.md
 skill is the agent-side counterpart. Its single read-only command compares
 the OMP, Codex, and ovnfs pins with the latest releases, checks this machine's
 OMP and Codex versions, and reports a pending pin PR.
-The personal policy runs it at most once per session. When nothing is
-available it says nothing; otherwise it asks the operator before anything is
-bumped.
+The personal policy runs it at most once per session, in the session that
+talks to the operator. When nothing is new it says nothing; otherwise it asks
+the operator before anything is bumped, or reports a blocker once if no
+question can be put.
+
+The command claims and prints each candidate at most once per machine, not once
+per session: it claims what it prints in a private ledger under
+`${XDG_STATE_HOME:-~/.local/state}/atyrode/update-check/`, one atomically
+created entry per candidate set and per candidate, so a later or concurrent
+session stays silent about it. The claim is made before the lines are printed,
+so it does not prove the operator was asked: a session that ends after claiming
+leaves the candidates quiet until they change, and no delivery acknowledgement
+is kept. Entries are never rewritten; the history is trimmed to the newest
+entries, keeping every current one. A candidate is new again when its release,
+the pin it is measured against, the version on this machine, the pending pull
+request or that request's merge state changes. The ledger never records an
+answer and is neither approval nor activation authority: approval is the
+operator's answer in the conversation, and `atyrode apply` stays a separate
+grant. An approval that covers some candidates is carried out with
+`ci/update-pins.sh <names>`, never by dispatching `update-pins`, which refreshes
+every pin; the updater resolves the latest release again, so the versions it
+writes are compared with the approved ones before anything is published, and a
+different version needs fresh approval. `check.sh --all` lists every candidate
+without touching the ledger.
 
 Plain `omp` uses the built-in agents directly, without extension copies that
 would shadow native identity. `omp-agent-references` rejects source per-agent

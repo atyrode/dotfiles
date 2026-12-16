@@ -3,6 +3,7 @@
 import base64
 from datetime import datetime
 from email.utils import parsedate_to_datetime
+import http.client
 import json
 import os
 from pathlib import Path
@@ -28,17 +29,13 @@ ON_RETRY_SECONDS = 4 * 60
 ALERT_SECONDS = 5 * 60
 OUTAGE_LINE = "PC wait outage"
 STATUS = re.compile(r"WSL burst (on|off|draining): (\d+) active slots; operator hold=(yes|no); configured slots=(\d+)")
-# Only protected refs wake the PC (the operator's decision, 9 December): a push to main, or a qualification dispatched on
-# release-check/<sha>, or a pull request of this repository (never a fork's) whose own and main's workflow copies are eligible.
+# Only protected refs wake the PC: a push to main, a qualification dispatched on release-check/<sha>, or a pull request of
+# this repository (never a fork's) whose own and main's workflow copies ask the PC's labels.
 WAKE_EVENTS = {"push", "workflow_dispatch", "pull_request"}
 ACTIVE_RUNS = {"queued", "in_progress"}
 MAX_SLOTS = 3
 # The PC runners' labels: a queued job asking only these can start there (`wsl-pool` is the PC's own).
 SHARED_LABELS = {"self-hosted", "linux", "x64", "ci-shared", "ci-compare", "wsl-pool"}
-# The full check's PC jobs live in one workflow, called at main; the PC's organisation runner group admits that workflow at
-# refs/heads/main alone (myparcelle-ci-pc-pool.json). This exact call is the one reusable job a waking workflow may hold.
-POOL_PATH = ".github/workflows/pc-pool.yml"
-POOL_CALL = f"{REPOSITORY}/{POOL_PATH}@main"
 # The PC's runners are listed in that group (its ID comes from the unit's environment, set from myparcelle-ci-pc-pool.json),
 # read through the agents' App broker on dev-01 (github-agent-broker.nix): gh's configuration naming tyrode-dev's socket,
 # and the placeholder token the broker replaces.
@@ -46,8 +43,6 @@ PC_RUNNER_GROUP_ID = os.environ.get("MYPARCELLE_PC_RUNNER_GROUP_ID", "")
 PC_RUNNERS = f"/orgs/tyrode-dev/actions/runner-groups/{PC_RUNNER_GROUP_ID}/runners?per_page=100"
 # The placeholder the broker replaces (github-agent-credential.bash): never a token.
 BROKER_ENVIRONMENT = {"GH_CONFIG_DIR": "/etc/github-agent-broker/gh/tyrode-dev", "GH_TOKEN": "github-agent-broker"}
-# The repository's own runners (ci-01's): no PC runner may remain among them.
-REPOSITORY_RUNNERS = "runners?per_page=100"
 ORIGINS = {
     "git@github.com:tyrode-dev/myParcelle.git",
     "https://github.com/tyrode-dev/myParcelle.git",
@@ -251,14 +246,17 @@ def credential(path, route):
     return url, key_id, values["TYRODE_NOTIFY_PRIVATE_KEY"]
 
 
-def post(url, key_id, private, payload, last_stamp):
-    """POST `payload` signed (socle.ingest/v1) and return the timestamp used and the parsed answer. Raises on any
+def next_stamp(last_stamp):
+    """Strictly increasing per key and route: a retry with the same second is a replay to the server."""
+    return max(int(time.time()), last_stamp + 1)
+
+
+def post(url, key_id, private, payload, stamp):
+    """POST `payload` signed (socle.ingest/v1) at timestamp `stamp` and return the parsed answer. Raises on any
     failure."""
     from cryptography.hazmat.primitives.serialization import load_der_private_key
     import urllib.request
     body = json.dumps(payload, ensure_ascii=False).encode()
-    # Strictly increasing per key: a retry with the same second is a replay to the server.
-    stamp = max(int(time.time()), last_stamp + 1)
     signature = load_der_private_key(base64.b64decode(private), None).sign(
         f"socle.ingest/v1\n{url}\n{key_id}\n{stamp}\n".encode() + body)
     request = urllib.request.Request(url, data=body, method="POST", headers={
@@ -266,17 +264,18 @@ def post(url, key_id, private, payload, last_stamp):
         "x-socle-timestamp": str(stamp), "x-socle-signature": base64.b64encode(signature).decode(),
     })
     with urllib.request.urlopen(request, timeout=15) as answer:
-        return stamp, json.loads(answer.read())
+        return json.loads(answer.read())
 
 
 def signed_sender(path):
     """The production event transport: `send(item, last_stamp)` reports one notice and returns the timestamp used and
     the generation the admin numbered that state with."""
     def send(item, last_stamp):
-        stamp, answer = post(*credential(path, "event"), {
+        stamp = next_stamp(last_stamp)
+        answer = post(*credential(path, "event"), {
             "schema": 1, "change": item["id"], "state": cause_state(item["cause"]), "cause": item["cause"],
             "active": item["active"], "configured": item["configured"], "run": item["run"],
-        }, last_stamp)
+        }, stamp)
         generation = answer["generation"]
         if not isinstance(generation, str) or not ROW_ID.fullmatch(generation):
             raise ValueError("pc-ci: unexpected generation")
@@ -289,8 +288,73 @@ def signed_claimer(path):
     key and returns the timestamp used and the answer."""
     def claim(route, payload, last_stamp):
         url, key_id, private = credential(path, "claim")
-        return post(url.removesuffix("claim") + route, key_id, private, payload, last_stamp)
+        stamp = next_stamp(last_stamp)
+        return stamp, post(url.removesuffix("claim") + route, key_id, private, payload, stamp)
     return claim
+
+
+def signed_beater(path):
+    """The production heartbeat transport: `beat(payload, stamp)` posts the tick's observation to `heartbeat` with the
+    event key. The admin answers 200 with nothing this unit uses, and keeps the latest heartbeat only."""
+    def beat(payload, stamp):
+        url, key_id, private = credential(path, "event")
+        post(url.removesuffix("event") + "heartbeat", key_id, private, payload, stamp)
+    return beat
+
+
+# What this tick read of the pool, for the heartbeat: `state` is on, off or draining with the status's counts and hold,
+# `unreachable` when SSH could not connect, and stays `unknown` when the status could not be read or made no sense.
+sighting = {}
+POOL_STATES = {"on", "off", "draining"}
+
+
+def heartbeat(directory, beat, armed):
+    """Send the admin's live view of the pool (pages/pc-ci): this tick's sighting and whether the controller is armed
+    (`armed` here and a claim transport: toggles may run and button requests are claimed). Never queued nor retried, a
+    lost heartbeat is only one tick of staleness; never part of the notices, a decision or a request. Each attempt's
+    timestamp is saved before it is sent, so a heartbeat whose answer was lost never makes the next one a replay. A
+    failure is logged when it starts and when it ends, not every tick (the route is absent until the admin deploys)."""
+    state = sighting.get("state", "unknown")
+    counts = ((sighting["active"], sighting["configured"], sighting["held"]) if state in POOL_STATES
+              else (None, None, None))
+    payload = {"schema": 1, "armed": armed, "state": state,
+               **dict(zip(("active", "configured", "held"), counts))}
+    if beat is None:
+        return
+    path = directory / "heartbeat.json"
+
+    def keep(record):
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(record))
+        temporary.replace(path)
+
+    try:
+        try:
+            record = json.loads(path.read_text())
+            if not isinstance(record, dict) or type(record.get("stamp")) is not int:
+                raise ValueError("heartbeat record")
+        except FileNotFoundError:
+            record = {"stamp": 0, "failed": None}
+        except ValueError:
+            # Only the last timestamp was lost: the wall clock has moved past it since the last tick.
+            print("heartbeat: record unreadable, restarted", file=sys.stderr, flush=True)
+            record = {"stamp": 0, "failed": None}
+        record["stamp"] = next_stamp(record["stamp"])
+        keep(record)
+        try:
+            beat(payload, record["stamp"])
+            failed = None
+        except (OSError, KeyError, ValueError, TypeError, ImportError, http.client.HTTPException) as error:
+            # The type and an HTTP status only, as for notices.
+            code = getattr(error, "code", None)
+            failed = f"{type(error).__name__}{f' {code}' if isinstance(code, int) else ''}"
+        if failed != record.get("failed"):
+            print(f"heartbeat: not sent ({failed})" if failed else "heartbeat: sent again", file=sys.stderr,
+                  flush=True)
+            record["failed"] = failed
+            keep(record)
+    except OSError as error:
+        print(f"heartbeat: record not saved, not sent ({type(error).__name__})", file=sys.stderr, flush=True)
 
 
 def deliver(directory, new, send, told):
@@ -372,69 +436,10 @@ def capture(*args, deadline=25, env=None, stdin=None):
     return result.stdout.strip()
 
 
-def exclusive_choice(route):
-    """Whether `route` is exactly `${{ fromJSON((g1) && (g2) && '[A]' || '[B]') }}` (any number of parenthesised
-    conditions) with both literal label lists holding a label the PC lacks. Such an expression yields A or B whatever
-    the conditions are; any other template may yield something this cannot see."""
-    head, tail = "${{ fromJSON(", ") }}"
-    if not (route.startswith(head) and route.endswith(tail)):
-        return False
-    body, at, groups = route[len(head):-len(tail)], 0, 0
-    while body.startswith("(", at):
-        depth, quoted = 0, False
-        for index in range(at, len(body)):
-            char = body[index]
-            if char == "'":
-                quoted = not quoted
-            elif not quoted:
-                depth += (char == "(") - (char == ")")
-                if depth == 0:
-                    break
-        else:
-            return False
-        at, groups = index + 1, groups + 1
-        if not body.startswith(" && ", at):
-            return False
-        at += 4
-    final = re.fullmatch(r"'(\[[^'\[\]]*\])' \|\| '(\[[^'\[\]]*\])'", body[at:])
-    if not groups or not final:
-        return False
-    for array in final.groups():
-        try:
-            labels = json.loads(array)
-        except ValueError:
-            return False
-        # The labels GitHub's fromJSON yields: decoded, plain strings, never an empty list.
-        if not isinstance(labels, list) or not labels or not all(isinstance(label, str) for label in labels):
-            return False
-        if {label.lower() for label in labels} <= SHARED_LABELS:
-            return False
-    return True
-
-
-def pool_safe(pool):
-    """Whether main's pc-pool.yml, which the pinned call runs, is only called, and none of its jobs holds a write
-    permission, a secret, an environment or a reusable job of its own."""
-    if not isinstance(pool, dict) or not isinstance(pool.get("jobs"), dict):
-        return False
-    offered = pool.get("on")
-    if offered != "workflow_call" and not (isinstance(offered, dict) and set(offered) == {"workflow_call"}):
-        return False
-    secrets = r'\bsecrets(?:\.|\s*\[)|"secrets"\s*:'
-    if re.search(secrets, json.dumps([pool.get("env"), pool.get("defaults")])):
-        return False
-    for job in pool["jobs"].values():
-        permissions = job.get("permissions", pool.get("permissions"))
-        readonly = isinstance(permissions, dict) and set(permissions.values()) <= {"read", "none"}
-        if not readonly or "uses" in job or "environment" in job or re.search(secrets, json.dumps(job)):
-            return False
-    return True
-
-
-def eligible_events(document, pool=None):
-    """The events under which a run of this workflow may wake the PC: it has a job the PC can take, and none of its jobs
-    that may land on a shared runner holds a write permission, a secret or an environment. The one reusable job allowed
-    is the pinned call of pc-pool.yml at main, when main's `pool` is safe (`pool_safe`); it counts as a PC job."""
+def eligible_events(document):
+    """The events under which a run of this workflow may wake the PC: it has a job asking the shared labels. The PC is a
+    plain runner of the shared pool, so it takes what ci-01, ci-02 and ci-03 take: no job's permissions, secrets or
+    environment keep it from waking the PC, as they do not keep it from those runners."""
     def labels(job):
         route = job.get("runs-on", "")
         if isinstance(route, str):
@@ -443,40 +448,8 @@ def eligible_events(document, pool=None):
             return {str(label).lower() for label in route}
         return set()
 
-    def on_pc(job):
-        """Whether the job may be placed on the PC. It is assumed to, unless every label set it can resolve to holds a
-        label the PC lacks: a plain list or string, or the one audited template form (see `exclusive_choice`). A runner
-        group, a missing key, and every other template reach it. GitHub compares labels without case."""
-        route = job.get("runs-on")
-        if isinstance(route, list):
-            return not all(isinstance(label, str) and "${{" not in label for label in route) or {
-                label.lower() for label in route} <= SHARED_LABELS
-        if not isinstance(route, str):
-            return True
-        if "${{" not in route:
-            return route.lower() in SHARED_LABELS
-        return not exclusive_choice(route)
-
-    def privileged(job):
-        # The effective permissions must be stated and read-only: an absent block inherits the repository default.
-        permissions = job.get("permissions", document.get("permissions"))
-        readonly = permissions == "read-all" or (
-            isinstance(permissions, dict) and set(permissions.values()) <= {"read", "none"}
-        )
-        declarations = re.sub(r"\bsecrets\.GITHUB_TOKEN\b", "", json.dumps(job))
-        return not readonly or "environment" in job or re.search(r'\bsecrets(?:\.|\s*\[)|"secrets"\s*:', declarations)
-
-    jobs = list(document["jobs"].values())
-    # Unknown scope fails closed: a reusable job's own routes and secrets are not read here (but the pinned pool's,
-    # which `pool` holds), and a workflow-level `env` or `defaults` may hold a secret every job inherits.
-    calls = [job for job in jobs if "uses" in job]
-    if any(job["uses"] != POOL_CALL or "secrets" in job for job in calls) or (calls and not pool_safe(pool)) or re.search(
-        r'\bsecrets(?:\.|\s*\[)|"secrets"\s*:', json.dumps([document.get("env"), document.get("defaults")])
-    ):
-        return set()
-    shared = [job for job in jobs if "ci-shared" in labels(job)]
-    pc_jobs = [job for job in jobs if "uses" not in job and on_pc(job)] + calls
-    if any(privileged(job) for job in pc_jobs) or not (calls or any("ci-01-host" not in labels(job) for job in shared)):
+    shared = [job for job in document["jobs"].values() if "uses" not in job and "ci-shared" in labels(job)]
+    if not any("ci-01-host" not in labels(job) for job in shared):
         return set()
     offered = document["on"]
     return ({offered} if isinstance(offered, str) else set(offered)) & WAKE_EVENTS
@@ -493,14 +466,11 @@ def workflow_catalog(checkout):
     paths = git("ls-tree", "-r", "--name-only", revision, "--", ".github/workflows")
     catalog = {}
     listed = paths.splitlines()
-    pool = None
-    if POOL_PATH in listed:
-        pool = yaml.load(git("show", "--no-textconv", f"{revision}:{POOL_PATH}"), Loader=yaml.BaseLoader)
     for path in listed:
         if not re.fullmatch(r"\.github/workflows/[a-zA-Z0-9_.-]+\.ya?ml", path):
             continue
         document = yaml.load(git("show", "--no-textconv", f"{revision}:{path}"), Loader=yaml.BaseLoader)
-        events = eligible_events(document, pool)
+        events = eligible_events(document)
         if events:
             catalog[path] = events
     if not catalog:
@@ -564,9 +534,7 @@ def pull_request_gate_open():
 def trusted(path, run):
     """Whether the run's commit is on main (the one ruleset-protected branch; not required for a pull request's) and its
     own copy of `path` may wake the PC for its event, read from GitHub. Main's later edits to the file do not matter;
-    main's current disallowance does (the catalog). A run that calls the pool is judged by the pool revision GitHub
-    resolved for that exact attempt (its attempt record's `referenced_workflows`, a commit of main), never by main's copy
-    today."""
+    main's current disallowance does (the catalog)."""
     base = f"repos/{REPOSITORY}"
     sha, event = run["head_sha"], run["event"]
 
@@ -586,25 +554,7 @@ def trusted(path, run):
         return False
     try:
         workflow = workflow_at(path, sha)
-        pool = None
-        if any("uses" in job for job in workflow["jobs"].values()):
-            attempt = run["run_attempt"]
-            if type(attempt) is not int or attempt < 1:
-                return False
-            record = api(f"actions/runs/{run['id']}/attempts/{attempt}", base=base)
-            # The record of that run, that attempt, at that commit. Exactly one callee, the pinned pool at main, at a
-            # commit of main; the jobs run that revision of the pool.
-            bound = (record.get("id"), record.get("run_attempt"), record.get("head_sha")) == (run["id"], attempt, sha)
-            called = record.get("referenced_workflows") if bound else None
-            if not isinstance(called, list) or len(called) != 1 or not isinstance(called[0], dict):
-                return False
-            revision = called[0].get("sha")
-            if (called[0].get("path"), called[0].get("ref")) != (POOL_CALL, "refs/heads/main") or not (
-                isinstance(revision, str) and re.fullmatch(r"[0-9a-f]{40}", revision) and on_main(revision)
-            ):
-                return False
-            pool = workflow_at(POOL_PATH, revision)
-        return event in eligible_events(workflow, pool)
+        return event in eligible_events(workflow)
     except (KeyError, TypeError, ValueError, AttributeError, yaml.YAMLError):
         return False
 
@@ -811,6 +761,15 @@ def _status_unreachable(error):
     ) is not None
 
 
+def _unreachable_reason(error):
+    """What the unreachable verdict (`_status_unreachable`) saw, for the journal alone: a refusal means a host answered
+    with sshd closed, anything else that the overlay carried nothing. Never part of a notice, an alert or a decision."""
+    if isinstance(error, subprocess.TimeoutExpired):
+        return "no answer within the deadline"
+    final = (error.stderr or "").rstrip().rpartition(": ")[2]
+    return final.lower()
+
+
 def ssh(verb, *, deadline=25, stdin=None):
     return capture(*ssh_command(verb, diagnostics=True), deadline=deadline, env={**os.environ, "LC_ALL": "C"},
                    stdin=stdin)
@@ -987,13 +946,19 @@ def pressed(path, want, news, epoch, deadline):
     return outcome
 
 
-def main(send=None, claim=None):
+def main(send=None, claim=None, beat=None):
     path = Path(os.environ["STATE_DIRECTORY"]) / "decision.json"
     responses = path.with_name("responses.json")
     boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     now = time.monotonic()
     memory.clear()
+    sighting.clear()
     news = []
+
+    def armed():
+        """Armed as the admin shows it: this unit may toggle, and claims the operator's button requests (`press`)."""
+        return claim is not None and (path.parent / "armed").is_file()
+
     try:
         previous = json.loads(path.read_text())
         memory.update({key: previous[key] for key in MEMORY if key in previous})
@@ -1006,12 +971,15 @@ def main(send=None, claim=None):
     except (AttributeError, OSError, ValueError) as error:
         print(f"decision=wait; state unreadable: {error}", file=sys.stderr)
         save(path, boot, {"last_flip": now})
+        heartbeat(path.parent, beat, armed())
         return 1
     try:
         result = observe(path, responses, boot, now, previous, news, button=claim is not None)
     finally:
+        # Before this tick's notices: a change they report is newer than the pool the heartbeat saw.
+        heartbeat(path.parent, beat, armed())
         eligible = deliver(path.parent, news, send, memory.get("told", 0))
-    if claim is not None and (path.parent / "armed").is_file():
+    if armed():
         news = []
         try:
             press(path, claim, news, eligible)
@@ -1046,11 +1014,14 @@ def observe(path, responses, boot, now, previous, news, button=False):
         try:
             status = ssh("status")
             reachable = True
+            shown = status
         except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
             if not _status_unreachable(error):
                 raise
             # Windows asleep or WSL stopped: nothing can start it from here, but queued work still counts toward the alert.
             status, reachable = "wsl unreachable", False
+            shown = f"{status} ({_unreachable_reason(error)})"
+            sighting["state"] = "unreachable"
         if reachable:
             match = STATUS.fullmatch(status)
             if not match:
@@ -1058,6 +1029,7 @@ def observe(path, responses, boot, now, previous, news, button=False):
             pool_on, active, held, configured = match[1] == "on", int(match[2]), match[3] == "yes", int(match[4])
             if not 0 <= active <= MAX_SLOTS or not 0 <= configured <= MAX_SLOTS:
                 raise ValueError("WSL pool exceeds the three-slot authorization")
+            sighting.update(state=match[1], active=active, configured=configured, held=held)
         else:
             pool_on, active, held, configured = False, 0, False, 0
         kept, events = witness(memory, reachable=reachable, status=match[1] if reachable else None, held=held,
@@ -1072,7 +1044,7 @@ def observe(path, responses, boot, now, previous, news, button=False):
             # The shortage is over (or the pool is off): the next one is told again.
             memory.pop("healing", None)
         if not (path.parent / "armed").is_file():
-            print(f"{status}; decision=status-only (waiting for operator attestation)", flush=True)
+            print(f"{shown}; decision=status-only (waiting for operator attestation)", flush=True)
             save(path, boot, decide(previous, now, observed=False)[0])
             return 0
         outage = previous.get("github")
@@ -1084,13 +1056,6 @@ def observe(path, responses, boot, now, previous, news, button=False):
         runners = api(PC_RUNNERS)
         # GitHub answered: a failure later in this tick is a new outage, not part of the old one.
         previous.pop("github", None)
-        # A PC runner registered at the repository, outside the group, would take any of myParcelle's workflows: none
-        # may survive the move to the group (the PC's token can no longer register one there).
-        legacy = api(REPOSITORY_RUNNERS)
-        if legacy["total_count"] != len(legacy["runners"]):
-            raise ValueError("repository runner inventory exceeds one page")
-        if any(runner["name"].startswith("wsl-") for runner in legacy["runners"]):
-            raise ValueError("a PC runner is still registered at the repository, outside the runner wall: delete it")
         pc_online, idle = occupancy(runners, configured)
         idle = idle and active == configured
         queued = urgent = False
@@ -1114,7 +1079,7 @@ def observe(path, responses, boot, now, previous, news, button=False):
                                pc_online=pc_online > 0, idle=idle, reachable=reachable, urgent=urgent, release_active=release_active,
                                sticky=memory.get("mode") == "manual", configured=configured)
         idle_for = 0 if state["idle_since"] is None else int(now - state["idle_since"])
-        print(f"{status}; pc-online={pc_online}; sampled-run={sampled or '-'}; queued-shared={queued}; "
+        print(f"{shown}; pc-online={pc_online}; sampled-run={sampled or '-'}; queued-shared={queued}; "
               f"pressure-samples={state['pressure']}; idle-seconds={idle_for}; release-active={release_active}; decision={action or 'wait'}; "
               f"mode={memory.get('mode') or '-'}", flush=True)
         ongoing = previous.get("outage", False)
@@ -1181,4 +1146,5 @@ if __name__ == "__main__":
         # Operator alerts consume both streams, with their own timeout.
         os.execvp("ssh", ssh_command("status"))
     events, claims = os.environ.get("PC_CI_EVENT_FILE"), os.environ.get("PC_CI_CLAIM_FILE")
-    sys.exit(main(send=signed_sender(events) if events else None, claim=signed_claimer(claims) if claims else None))
+    sys.exit(main(send=signed_sender(events) if events else None, claim=signed_claimer(claims) if claims else None,
+                  beat=signed_beater(events) if events else None))

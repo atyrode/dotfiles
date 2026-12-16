@@ -24,13 +24,15 @@ credential disclosure, validation bypass or additional public actions.
 
 ### myParcelle repository instructions
 
-Rules supplied by the freshness extension at a verified revision satisfy the
-upstream read requirement and supersede the loaded project copy. If no verified
-rules are supplied or freshness is unknown, verify manually when starting
-repository work or before a consequential action (merge, release or policy
-change), not before each command.
+In a myParcelle session with the freshness extension active, a silent match
+or verified replacement satisfies the upstream read. The verified text
+supersedes the loaded project copy. If the extension is unavailable or
+freshness is unknown, verify manually at the start of repository work and
+before a consequential action (merge, release or policy change). Reuse that
+verification for ordinary work. A repeated notice or code-only HEAD change
+does not start a new task. Read any newly verified change to the rules.
 
-For `tyrode-dev/myParcelle`, verify `origin` points to the canonical
+For manual verification in `tyrode-dev/myParcelle`, check `origin` is the canonical
 `https://github.com/tyrode-dev/myParcelle.git` repository. Compare
 `git rev-parse origin/main` with `git ls-remote --exit-code origin refs/heads/main`
 and read `GIT_NO_LAZY_FETCH=1 git --no-replace-objects show <verified-commit>:AGENTS.md`
@@ -78,6 +80,17 @@ rule with the operator instead of publishing it.
 
 ## Instruction feedback
 
+When corrected, check the premise and explain the cause with evidence. For
+a recurring risk, propose the smallest prevention at the failure point and
+verify it when authorized. If it is a one-off or the existing control is
+right, explain why. An acknowledgement alone does not close the problem.
+
+Before proposing or editing instructions or skills, name their audience and
+owner. Personal defaults and reusable skills belong in `atyrode/dotfiles`;
+project procedures and checks belong in the repository that uses them.
+For a mixed problem, separate the common principle from local enforcement.
+Change the owning source, not a rendered copy or another project's policy.
+
 If an instruction appears to cause friction with the operator's expressed intent,
 identify the rule and its source, explain the practical effect, and propose a
 specific revision. The operator may not remember or intend that constraint.
@@ -97,13 +110,46 @@ Put each option's details in its own label or in a list immediately before the
 option group. Use lists for comparisons within a question, never tables (even
 plain-text ones), because the question tool may omit columns.
 
-When presenting visual results through the question tool (concepts, storyboards,
-animations or captures), show every concept and variant produced, not just the
-recommendation. Include each one's GIF inline and its board or frames, plus the
-gallery path, so the operator can watch and compare them in the app. Stage all
-the batch's MP4s under `share/<batch>/<NN-concept>/` and give one ready-to-copy
-Windows PowerShell command to download the whole batch in order, not one command
-per file (for example, `scp -r user@host:/path/to/share/batch "$HOME\Downloads"`).
+Every image in a question passes `bash ~/.agents/skills/ask-images-check/check.sh
+<image>...` right before the ask, and the ask is sent only if it exits 0. Tern
+drops an image with a side over 4096 px without a word, and drops images from a
+form over 6,000,000 bytes, so never trust a producing agent's reported size. Quality
+rules for what you send:
+
+- Show every concept and variant produced, not just the recommendation.
+- Crop to the content: no long empty margins, no blank or failed captures. Look
+  at every image yourself before sending it.
+- One comparison per image. Put before and after side by side in one image,
+  each labelled.
+- Legible at native resolution, each side at most 4096 px. Never downscale to
+  fit: split instead. Group a long page into a few meaningful crops, not one
+  full-page strip.
+- Keep the form under 6,000,000 bytes: save large PNG boards as JPEG, and inline
+  only small GIFs.
+- For motion, stage the batch's MP4s under `share/<batch>/<NN-concept>/`, give
+  the gallery path if there is one, and one ready-to-copy Windows PowerShell
+  command that downloads the whole batch, not one per file (for example,
+  `scp -r user@host:/path/to/share/batch "$HOME\Downloads"`). Still pictures
+  need no download command.
+
+Ask as soon as a decision is identified, never at the end of the work: work it
+blocks waits for nobody but the operator. Continue with everything it doesn't
+block in the meantime. A subagent that hits a decision sends it to its
+orchestrator at once, and the orchestrator turns it into an ask immediately. A
+decision noted only in a report, a PR comment or a draft counts as not asked.
+Each question gives simple context, before/after images when the choice is
+visual, links, and a recommendation.
+
+An agent's tool shell is not the operator's terminal, even when the tool
+allocates a PTY: the operator cannot see or answer a prompt raised there, and
+the command hangs on it. Never start a command that can stop for input without
+the flags that settle every decision up front. For `atyrode apply`, read
+`--preview-json` first, then pass `--settings declared` or `--settings keep`
+(and `--expected-disruption` where required). If a decision belongs to the
+operator, ask it with the question tool before running anything. If the
+operator must run the command, send it through the question tool as one
+copyable command. Never tell the operator to answer a prompt you have not seen
+waiting in their own terminal.
 
 ## Operator time
 
@@ -140,8 +186,108 @@ use an ovnfs checkout where available, otherwise a Git worktree. To start OMP
 from the current upstream default branch, run
 `atyrode session NAME --origin URL` from the repository. Keep long-running
 sessions for coordination and hand implementation to new sessions or subagents.
-Harnesses load instructions once at startup, so a long-running session's
-instructions can fall behind the repository's current rules.
+OMP loads personal guidance at startup. Codex can reload the global file
+during a session. Neither guarantees current repository instructions.
+
+Code an agent writes, pilots and diagnostics included, is written in a
+checkout on a branch and pushed; `/tmp` holds only disposable output. Why:
+approved pilot code that lived only in a `/tmp` directory was nearly lost.
+
+## Shared machines
+
+On a shared machine, stop only a job you started, by its exact owned handle (in
+OMP, `proc://<id>/kill`), never by a pattern or process name: shared queues run
+near-identical commands from unrelated sessions. If a client exits or is
+interrupted, establish whether a remote job was already dispatched before
+retrying.
+
+## OMP delegation
+
+This section's named-agent routing applies in OMP, whose `task` tool supports
+it; another harness delegates with its own supported mechanism and does not
+assume these agent names or routes.
+
+Choose the bundled agent by the job and the tools it needs first: `scout` for
+read-only reconnaissance, `sonic` for mechanical collection or edits, `reviewer` and
+`security-reviewer` for review, `task` for general implementation. Let it
+inherit its native role model and effort; they are the operator's declared
+routing. Pass an exact per-call model or effort only as a justified exception,
+for example when the inherited route cannot hold the task's context or tools,
+or the cost of a miss or retry clearly outweighs the premium, and state the
+reason in the batch rationale. An exact per-call model loses the role's
+automatic fallback: it fails instead of moving to another model when
+unavailable or limited, and it must be a model the operator's routing already
+grants (an allowlist entry alone grants nothing). Explicit operator choices,
+existing overrides and settings are never replaced or worked around.
+
+Before a substantial batch, check capacity for every route it may use:
+Anthropic and OpenAI through OMP, and Gemini through AGY when an AGY route is
+eligible. Project only decision fields:
+
+```sh
+omp usage --redact --json | jq -c '.reports[] | select(.provider=="anthropic" or .provider=="openai-codex") | {provider,fetchedAt,limits:[.limits[] | {label,status,scope:{shared:.scope.shared,tier:.scope.tier,windowId:.scope.windowId},remaining:.amount.remainingFraction,reset:.window.resetsAt}]}'
+agy usage --json | jq -c '.command.data.groups[] | select(.name=="Gemini Models") | .buckets[] | {window,remaining_fraction,reset_time}'
+```
+
+Reuse one reading across the batch and its tiny dispatches; refresh it when a
+provider reports a limit, a window resets or the reading is stale, not before
+each small dispatch. A provider whose usage cannot be read is unknown: treat it
+as neither scarce nor plentiful, do not guess, and do not pool percentages
+across providers or accounts. Compare the windows that apply to the route by
+their non-identifying scope (shared or model-specific) where the report gives
+it, with available eligible accounts and their resets, task fit and effective
+cost. Never log raw usage output or account identifiers, and do not persist
+quota numbers in files or memory.
+
+Consult the live OMP catalog only when an exception or an unfamiliar route needs
+it, projecting decision fields rather than logging the raw response:
+
+```sh
+omp models ls --json | jq -c '.models[] | {selector, contextWindow, input, thinking, cost, pricingStatus}'
+```
+
+Reuse one snapshot across a batch; do not rely on stale model or price sheets
+or inspect credentials. Catalog pricing is not proof of how a session will be
+billed. Use the session's `task` allowlist and supported options to determine
+what can actually run.
+
+Ask the operator before deliberately using Fable or a route that spends separate
+API credits, and never rely on automation to select one. This includes an
+implicit default role if it could resolve to such a route:
+if a separate charge cannot be ruled out, choose a known eligible
+alternative or ask before starting. OMP's usage reserve is a preference for
+when to switch models, not a guarantee against spending: do not claim it is a
+spending gate, and neither assume what a machine's live reserve setting does
+nor change it. This is agent guidance, not a runtime guard. Give a brief
+rationale per batch, not a routing report per task.
+
+### Supervised AGY routes
+
+Supervised AGY is a standing option in every session for eligible independent
+tasks unless the operator has opted out; it is neither all-or-nothing nor a
+last resort. The `antigravity-cli-subagent` skill owns the mechanics: read it
+before routing work through `agy`. A task is eligible when it is bounded and can
+be handed over as one self-contained prompt. Eligibility depends on what the
+`agy` run can reach, not on what the code is about. A code, test, docs or
+research task in any area (CI routing, release evidence and auth code included)
+is eligible when the run needs no credentials, private conversations or personal
+data, or live-system access, and its result gets an independent OMP review before
+landing. Reading or handling credentials, acting on live systems, machine, fleet
+and release operations, and the final review of what `agy` produced stay with
+ordinary OMP workers.
+
+When both AGY windows have capacity, send a meaningful share of eligible work
+there. Weigh the share by the relevant headroom against the time to its reset,
+outstanding workers, and the retry, review and CI cost of the work, not by a
+wish to use up quota. Shift work early, while OMP capacity remains: supervision,
+review and verification still run on OMP even when Gemini is available, so
+conserve that runway. If no eligible OMP supervisor can run, stop and report;
+never start `agy` as an unsupervised substitute.
+
+Carry any applicable AGY exclusion or opt-out into every delegated assignment
+and handoff, without forwarding private conversation text. A delegated worker
+does not choose AGY itself unless its assignment allows it; supervise `agy`
+with a shell-capable bundled agent, not a read-only or git-only one.
 
 ## Task tracking
 
@@ -238,7 +384,13 @@ diagnostic result.
 ## Update checks
 
 At the start of substantial work, at most once per session, run the
-`update-check` skill's command. If it reports nothing to do or cannot run,
-continue without mentioning it. Otherwise ask the operator with the available
-question tool which candidates to take, before bumping, merging or activating
-anything.
+`update-check` skill's command in the session that talks to the operator; a
+delegated worker does not. If it reports nothing to do or nothing new, or
+cannot run, continue without mentioning it. Otherwise ask the operator with the
+available question tool which candidates to take, before bumping, merging or
+activating anything; if no question can be put, report them once as a blocker.
+The command claims and prints each candidate at most once per machine, so do not
+run it again to retry; a claim does not prove anyone was asked. A ledger entry,
+silence or an earlier answer is not approval, approving a bump is not approving
+activation, and a bump that resolves to different versions than approved needs
+fresh approval.

@@ -56,7 +56,11 @@ run() {
     source "$AUTO_LIB"
     if [[ ${FAKE_EMPTY_WAKE:-no} == yes ]]; then rm "$auto_request"; fi
     fail() { printf "ci-burst: %s\n" "$*" >&2; exit 1; }
-    sleep() { :; }
+    sleep() {
+      echo "sleep $*" >>"$calls"
+      # An operator changes the hold while the worker waits for dev-01.
+      if [[ ${FAKE_SLEEP_HOLD:-no} == yes ]]; then printf "console\n" >"$hold"; fi
+    }
     readlink() {
       if [[ $1 == -e ]]; then printf "%s\n" "$2"
       elif [[ -s $ROOT/installed ]]; then cat "$ROOT/installed"
@@ -69,6 +73,8 @@ run() {
         *) echo "systemctl $*" >>"$calls" ;;
       esac
     }
+    WSL_CI_NETWORKING_MODE=mirrored
+    networking_mode_running() { printf "%s\n" "${FAKE_MODE:-mirrored}"; }
     windows_interop() { [[ ${FAKE_INTEROP:-yes} == yes ]]; }
     open_state() { :; }
     verify_fingerprint() {
@@ -171,12 +177,18 @@ run() {
 #!$(command -v bash)
 nonce=\$(cat "$hold" 2>/dev/null || echo absent)
 echo "attest \$* owned=\${WSL_CI_ATTEST_OWNED_HOLD:-} hold=\$nonce" >>"$calls"
+if [[ \${FAKE_ATTEST:-} == unreachable || ( \${FAKE_ATTEST:-} == unreachable-once && ! -e "$runtime/reached" ) ]]; then
+  touch "$runtime/reached"
+  echo "ci-burst: slot 1: the PC registrar on dev-01 could not be reached; its record is kept"
+  printf "\nFAIL: WSL CI attestation: clear previous runner registrations: dev-01 PC registrar unreachable (exit 75); do not enable burst.\n"
+  exit 75
+fi
 case \${FAKE_ATTEST:-pass} in
   stop) rm -f "$apply_marker" ;;
   keep-hold) echo replacement >"$hold"; nonce=replacement ;;
 esac
 case \${FAKE_ATTEST:-pass} in
-  pass | stop | keep-hold | next-apply)
+  pass | stop | keep-hold | next-apply | unreachable-once)
     if [[ \${WSL_CI_ATTEST_RESTORE:-off} == off && "\${WSL_CI_ATTEST_OWNED_HOLD:-}" == "\$nonce" ]]; then rm -f "$hold"; fi
     if [[ \${FAKE_ATTEST:-} == next-apply && "\$nonce" != next-apply ]]; then
       echo next-apply >"$hold"
@@ -287,6 +299,29 @@ status=$(run waiting FAKE_INTEROP=no)
   ! called attest && ! called drain_for_apply && request && ! held && [[ ! -e $root/runtime/attest-wake ]]; } || die 'no interop'
 [[ $(notice) == *'waiting for a Windows session'* && $(stat -c %a "$root/store.notice") == 644 ]] || die 'no notice while waiting'
 echo 'PASS: without Windows interop it fails closed with WAITING, changes nothing and keeps the request'
+
+status=$(run mode FAKE_MODE=nat)
+{ [[ $status == 0 && $(result) == *'WAITING: WSL runs in nat networking mode but this apply declares mirrored; run "wsl --shutdown"'* ]] &&
+  ! called attest && ! called drain_for_apply && request && ! held && [[ ! -e $root/runtime/attest-wake ]]; } || die 'mode mismatch'
+echo 'PASS: a networking mode the VM has not yet taken waits for the WSL restart and keeps the request'
+
+attempts() { grep -c '^attest --auto' "$root/calls"; }
+status=$(run registrar-once FAKE_ATTEST=unreachable-once)
+{ [[ $status == 0 ]] && result | grep -Eqx "attest: PASS at $stamp for $generation; 3 WSL slots attested; pool off, as before" &&
+  [[ $(attempts) == 2 ]] && called 'sleep 60' && ! request && ! held; } || die 'a transient registrar failure was not retried to a pass'
+status=$(run registrar-once-operator FAKE_ATTEST=unreachable-once FAKE_HOLD=yes)
+{ [[ $status == 0 && $(attempts) == 2 && $(cat "$root/store/operator-hold") == operator ]] &&
+  result | grep -q 'operator hold from before the apply is kept'; } || die 'a retry released an operator hold'
+status=$(run registrar-down FAKE_ATTEST=unreachable)
+{ [[ $status == 0 && $(attempts) == 7 ]] && result | grep -Eq "^attest: FAIL at $stamp: clear previous runner registrations: dev-01 PC registrar unreachable" &&
+  held && ! request; } || die 'retries against an unreachable registrar were not bounded, or did not fail closed'
+[[ $(notice) == *"could not reach dev-01's PC registrar"* ]] || die 'no notice after the registrar retries ran out'
+status=$(run registrar-hold-changed FAKE_ATTEST=unreachable FAKE_SLEEP_HOLD=yes)
+{ [[ $status == 0 && $(attempts) == 1 && $(cat "$root/store/operator-hold") == console ]] &&
+  result | grep -q 'retry stopped: the apply, the operator hold or the pool changed' &&
+  [[ $(notice) != *"could not reach dev-01"* ]]; } ||
+  die 'a retry went on after the operator changed the hold, or its stop was reported as an unreachable registrar'
+echo 'PASS: an unreachable PC registrar is retried with bounded backoff, never past a changed hold, and fails closed'
 
 status=$(run handoff FAKE_MANAGER=outgoing FAKE_HOLD=yes FAKE_MARKER=prior=3,hold=taken,holdid=operator)
 { [[ $status == 0 ]] && result | grep -Eqx "attest: PASS at $stamp for $generation; 3 WSL slots attested; pool restored on \(3 slots\)" &&

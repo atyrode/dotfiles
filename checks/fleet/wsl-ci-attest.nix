@@ -1,4 +1,8 @@
-{ pkgs, wslConfig }:
+{
+  pkgs,
+  wslConfig,
+  wslNatConfig,
+}:
 let
   privateFixture = wslAddress.cutoverFixture.lan4;
   wslAddress = import ../../fleet/machines/wsl/address.nix;
@@ -162,6 +166,7 @@ pkgs.runCommand "check-wsl-ci-attest"
       ${../../modules/nixos/myparcelle-ci-wsl-hold.sh} ${../../modules/nixos/myparcelle-ci-wsl-engine-stop.py} \
       ${../../modules/nixos/myparcelle-ci-wsl-slots.sh} ${../../modules/nixos/myparcelle-ci-wsl-slot-report.sh} \
       ${../../modules/nixos/myparcelle-ci-wsl-report.sh} ${../../modules/nixos/myparcelle-ci-wsl-auto.sh}
+    python3 ${./wsl-ci-observation-test.py} ${../../fleet/wsl-ci-observation.sql}
     bash ${./wsl-ci-idle-off-test.sh} ${../../modules/nixos/myparcelle-ci-wsl-control.sh} \
       ${../../modules/nixos/myparcelle-ci-wsl-hold.sh}
     bash ${./wsl-ci-button-test.sh} ${../../modules/nixos/myparcelle-ci-wsl-control.sh} \
@@ -252,6 +257,41 @@ pkgs.runCommand "check-wsl-ci-attest"
     test "$(grep -n 'limit name "bandwidth_down" counter name pool_down_dropped drop' "$rules" | cut -d: -f1)" -lt "$(grep -n 'counter name pool_down$' "$rules" | cut -d: -f1)"
     grep -Fx 'export WSL_CI_FETCH_UID=942' "$cli"
     grep -Fx 'export WSL_CI_REG_UID=943' "$cli"
+    # The policy follows the declared networking mode: the egress interface is the one the
+    # probe route uses (NAT always names eth0), and the controller refuses another running mode.
+    grep -Fx 'export WSL_CI_NETWORKING_MODE=${wslConfig.services.myparcelle-ci-wsl.networkingMode}' "$cli"
+    grep -Fx 'add rule inet myparcelle_ci_wsl output meta skuid 941 oifname != $uplink goto deny' "$rules"
+    grep -F 'nft -D "uplink=\"$uplink\"" -f' "$egress"
+    grep -F '== nat ]]; then [[ $uplink == eth0 ]]; fi' "$egress"
+    # Mirrored: the guest owns the host's LAN address and its own firewall is masked, so a boot-time
+    # unit, independent of the pool and of the on-demand egress table, drops new TCP/UDP flows from
+    # every interface but loopback (`lo`, WSL's `loopback0`) and the overlay (dev-01's UDP exempt).
+    # NAT keeps no such rule or unit (Windows reaches the guest over eth0): the declared mode is
+    # evaluated both ways below, and only the mirrored one has the unit to look at.
+    ${pkgs.lib.optionalString (wslConfig.services.myparcelle-ci-wsl.networkingMode == "mirrored") ''
+      guard='${wslConfig.systemd.services.myparcelle-ci-wsl-inbound-guard.serviceConfig.ExecStart}'
+      guard_rules=$(echo "$guard" | grep -o '/nix/store/[a-z0-9]*-myparcelle-ci-wsl-inbound.nft')
+      grep -Fx 'add rule inet myparcelle_ci_wsl_inbound input iifname != { "lo", "loopback0", "fleet" } meta l4proto { tcp, udp } ct state new drop' "$guard_rules"
+      grep -F 'meta l4proto udp ct state new ip saddr' "$guard_rules"
+      grep -F 'meta l4proto udp ct state new ip6 saddr' "$guard_rules"
+      test ${toString (builtins.elem "multi-user.target" wslConfig.systemd.services.myparcelle-ci-wsl-inbound-guard.wantedBy)} = 1
+      if grep -F 'counter' "$guard_rules"; then exit 1; fi
+      if grep -F 'inbound' "$rules"; then exit 1; fi
+    ''}
+    # The NAT rollback (the same system with the mode switched): no inbound guard unit at all, the
+    # controller told it is NAT, and the egress policy still evaluates.
+    test "${toString (builtins.hasAttr "myparcelle-ci-wsl-inbound-guard.service" wslNatConfig.systemd.units)}" = ""
+    grep -Fx 'export WSL_CI_NETWORKING_MODE=nat' ${
+      pkgs.lib.getExe (
+        pkgs.lib.findFirst (p: pkgs.lib.getName p == "ci-burst")
+          (throw "ci-burst is missing from the NAT rollback's packages")
+          wslNatConfig.environment.systemPackages
+      )
+    }
+    nat_egress='${wslNatConfig.systemd.services.myparcelle-ci-wsl-egress.serviceConfig.ExecStart}'
+    nat_rules=$(grep -o '/nix/store/[a-z0-9]*-myparcelle-ci-wsl-egress.nft' "$nat_egress")
+    grep -Fx 'add rule inet myparcelle_ci_wsl output meta skuid 941 oifname != $uplink goto deny' "$nat_rules"
+    if grep -F 'inbound' "$nat_rules"; then exit 1; fi
     echo 'PASS: one ${toString wslConfig.services.myparcelle-ci-wsl.bandwidthMbit} Mbit/s download and one ${toString wslConfig.services.myparcelle-ci-wsl.uploadMbit} Mbit/s upload ceiling cover every slot and the fetch'
     # The unprivileged fetch gets the same destination denies as a slot.
     grep -Fx 'add rule inet myparcelle_ci_wsl output meta skuid { 941, 942, 943 } meta nfproto ipv6 goto deny' "$rules"
@@ -314,6 +354,7 @@ pkgs.runCommand "check-wsl-ci-attest"
       Write-Output "PASS: both native listeners survive the full verifier budget without a counter read"
 
       $stopEncoded = "Y2ktY2FudXRvdmVyLXN0b3A="
+      $mode = "nat"
       $gateway = $env:PRIVATE_FIXTURE; $source4 = $env:PRIVATE_FIXTURE; $source6 = "fe80::2"
       function Get-NetIPAddress { [pscustomobject]@{ InterfaceAlias = "vEthernet (WSL fake)"; InterfaceIndex = 47 } }
       try {
@@ -334,5 +375,7 @@ pkgs.runCommand "check-wsl-ci-attest"
       }
       exit 0
     '
+    # Mirrored: loopback-only listeners that answer the guest and count any source.
+    NATIVE_SCRIPT=${../../modules/nixos/myparcelle-ci-wsl-attest-native.ps1} pwsh -NoProfile -NonInteractive -File ${./wsl-ci-native-mirrored-test.ps1}
     touch "$out"
   ''

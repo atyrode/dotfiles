@@ -16,6 +16,11 @@ let
   );
   ssh = config.services.openssh;
   toggle = config.users.users.wsl-ci-toggle;
+  agentKeys = config.users.users.alex.openssh.authorizedKeys.keys;
+  # The forced command, read back from the toggle's own key.
+  toggleCommand = builtins.head (
+    builtins.match ''.*command="([^"]+)".*'' (builtins.head toggle.openssh.authorizedKeys.keys)
+  );
 in
 assert lib.assertMsg config.wsl.enable "the managed Windows host must enable NixOS-WSL";
 assert lib.assertMsg (config.wsl.defaultUser == "alex") "NixOS-WSL must launch as the managed user";
@@ -46,7 +51,11 @@ assert lib.assertMsg (
 ) "WSL SSH must listen only on its fleet address, behind its independent ingress guard";
 assert lib.assertMsg (
   ssh.authorizedKeysFiles == [ "/etc/ssh/authorized_keys.d/%u" ]
-  && ssh.settings.AllowUsers == [ "wsl-ci-toggle@${devPrefix}::1/128" ]
+  &&
+    ssh.settings.AllowUsers == [
+      "wsl-ci-toggle@${devPrefix}::1/128"
+      "alex@${devPrefix}::1/128"
+    ]
   && ssh.settings.AuthenticationMethods == "publickey"
   && !ssh.settings.PasswordAuthentication
   && !ssh.settings.KbdInteractiveAuthentication
@@ -55,21 +64,40 @@ assert lib.assertMsg (
   && !ssh.settings.PermitUserRC
   && !ssh.settings.PermitUserEnvironment
   && ssh.settings.DisableForwarding
-  && lib.hasPrefix "${builtins.storeDir}/" ssh.settings.ForceCommand
-  && lib.hasSuffix "/bin/ci-burst-remote" ssh.settings.ForceCommand
-) "WSL SSH must allow only the forced CI command from the dev-01 overlay address";
+  && !(ssh.settings ? ForceCommand)
+  && lib.hasPrefix "${builtins.storeDir}/" toggleCommand
+  && lib.hasSuffix "/bin/ci-burst-remote" toggleCommand
+  && lib.hasSuffix "\nMatch User wsl-ci-toggle\n  ForceCommand ${toggleCommand}\n" ssh.extraConfig
+) "WSL SSH must admit only dev-01's two accounts, forcing the CI command on the toggle alone";
 assert lib.assertMsg (
   toggle.isSystemUser
   && toggle.extraGroups == [ ]
   && builtins.length toggle.openssh.authorizedKeys.keys == 1
-  && lib.hasPrefix ''restrict,from="${devPrefix}::1/128",command="${ssh.settings.ForceCommand}" ssh-ed25519 '' (
+  && lib.hasPrefix ''restrict,from="${devPrefix}::1/128",command="${toggleCommand}" ssh-ed25519 '' (
     builtins.head toggle.openssh.authorizedKeys.keys
   )
   && lib.all (user: user.openssh.authorizedKeys.keyFiles == [ ]) (lib.attrValues config.users.users)
   && lib.all (user: user.openssh.authorizedKeys.keys == [ ]) (
-    lib.attrValues (builtins.removeAttrs config.users.users [ "wsl-ci-toggle" ])
+    lib.attrValues (
+      builtins.removeAttrs config.users.users [
+        "wsl-ci-toggle"
+        "alex"
+      ]
+    )
   )
-) "the sole WSL SSH key must be a restricted dev-01 toggle key";
+) "the toggle key must be restricted to the forced CI command from dev-01";
+assert lib.assertMsg
+  (
+    builtins.length agentKeys == 1
+    &&
+      builtins.match ''restrict,from="${devPrefix}::1/128",expiry-time="[0-9]{8}" ssh-ed25519 .*'' (
+        builtins.head agentKeys
+      ) != null
+    && !(lib.hasInfix "command=" (builtins.head agentKeys))
+    && !config.security.sudo.wheelNeedsPassword
+    && builtins.elem "wheel" config.users.users.alex.extraGroups
+  )
+  "dev-01's agent key must be a single dev-01-only key with an expiry date, for the operator's own account, which keeps passwordless sudo";
 assert lib.assertMsg (
   config.clan.core.networking.targetHost == null
 ) "the WSL guest must not advertise a remote deployment target";
@@ -145,6 +173,16 @@ pkgs.runCommand "check-windows-control-plane"
       ${../../modules/nixos/myparcelle-ci-wsl-attest.sh}
     grep -Fx 'port=${toString (import ../../fleet/machines/wsl/address.nix).attestationPort}' \
       ${../../modules/nixos/myparcelle-ci-wsl-attest-fixture.sh}
+    # The .wslconfig reconciler is run the same way: ASCII, one command line, and
+    # exercised for real against temporary files (it needs nothing of Windows but a path).
+    if LC_ALL=C grep -qP '[^\x00-\x7F]' ${../../pkgs/atyrode/windows/wsl-config.ps1}; then exit 1; fi
+    # (It travels without its whole-line comments and indentation, as the launcher strips them.)
+    test "$(( $(${pkgs.gawk}/bin/awk '/^[[:space:]]*(#|$)/ { next } { sub(/^[[:space:]]+/, ""); print }' ${../../pkgs/atyrode/windows/wsl-config.ps1} | wc -c) * 8 / 3 + 300 ))" -lt 30000
+    WSL_CONFIG_SCRIPT=${../../pkgs/atyrode/windows/wsl-config.ps1} \
+      pwsh -NoLogo -NoProfile -NonInteractive -File ${./windows-wsl-config-test.ps1}
+    # The attestation's native canary travels the same way, in both networking modes.
+    if LC_ALL=C grep -qP '[^\x00-\x7F]' ${../../modules/nixos/myparcelle-ci-wsl-attest-native.ps1}; then exit 1; fi
+    test "$(( $(wc -c < ${../../modules/nixos/myparcelle-ci-wsl-attest-native.ps1}) * 8 / 3 + 200 ))" -lt 30000
 
     export BOOTSTRAP_PATH=${../../get.ps1}
     export WSL_STATE="$TMPDIR/wsl-state"

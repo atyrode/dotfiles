@@ -850,6 +850,7 @@ instead of leaving a stale list.
 | [`ask-images-check`](../modules/home/agents/skills/ask-images-check/SKILL.md) | generic | repository-authored |
 | [`antigravity-cli-subagent`](../modules/home/agents/skills/antigravity-cli-subagent/SKILL.md) | generic | repository-authored |
 | [`ci-cd-audit`](../modules/home/agents/skills/ci-cd-audit/SKILL.md) | generic | repository-authored |
+| [`session-orchestration`](../modules/home/agents/skills/session-orchestration/SKILL.md) | generic | repository-authored |
 | [`ts-react-dead-code-sweep`](../modules/home/agents/skills/ts-react-dead-code-sweep/SKILL.md) | generic | repository-authored |
 | [`tui-visual-verification`](../modules/home/agents/skills/tui-visual-verification/SKILL.md) | generic | repository-authored |
 | [`tyrode-notify`](../modules/home/agents/skills/tyrode-notify/SKILL.md) | generic | repository-authored |

@@ -1,0 +1,37 @@
+#finder {
+  width: min(540px, calc(100vw - 24px));
+  margin: min(12dvh, 96px) auto auto;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-lg);
+}
+#finder::backdrop { background: light-dark(rgba(20, 33, 31, .35), rgba(0, 0, 0, .65)); }
+.finder-bar, .finder-foot, #finder-list [role="option"] { display: flex; align-items: center; gap: 10px; }
+.finder-bar { padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.finder-bar input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 16px;
+}
+.finder-bar input::placeholder { color: var(--muted); }
+#finder-list { max-height: min(52dvh, 420px); overflow-y: auto; overscroll-behavior: contain; }
+#finder-list:not(:empty) { padding: 6px; }
+#finder-list [role="option"] { min-height: 44px; padding: 6px 10px; border-radius: var(--r-sm); cursor: pointer; }
+#finder-list .chip { max-width: 38%; overflow: hidden; }
+#finder-list .ic { margin-left: auto; color: var(--muted); }
+#finder-list [role="option"]:hover { background: var(--surface-hover); }
+#finder-list [aria-selected="true"] { background: var(--you-bg); outline: 1px solid var(--you); outline-offset: -1px; }
+.finder-foot { justify-content: space-between; padding: 10px 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+@media (max-width: 520px), (pointer: coarse) {
+  #finder { margin-top: 12px; }
+  .finder-foot span:last-child { display: none; }
+  #finder-list .one { white-space: normal; overflow-wrap: anywhere; }
+}

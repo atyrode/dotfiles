@@ -1,8 +1,8 @@
 /**
  * Collector for the orchestration dashboard.
  *
- * Reads GitHub (lane:* labels on open PRs and issues, PRs merged in the last 24 h, the latest
- * release), the charters, the per-lane manifests and `tern ls`, and returns one snapshot.
+ * Reads GitHub (lane:* labels on open PRs and issues, PRs merged today in Europe/Paris, the latest
+ * release), the charters, the per-lane manifests and `tern inspect`, and returns one snapshot.
  * derive.ts turns that snapshot into what the dashboard shows.
  *
  * Everything taken from GitHub is fact. Everything taken from the manifests is parsed from
@@ -19,6 +19,7 @@
  * Run through refresh.ts (once) or serve.ts (live).
  * Environment: ORCH_REPO (owner/name), ORCH_DIR (charters, manifests, redact.txt), ORCH_SUIVI_URL (the ticket list).
  */
+import { createHash } from "node:crypto";
 import { readFileSync, readdirSync, statSync, existsSync, openSync, readSync, closeSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -42,7 +43,7 @@ export interface Lane {
   /** The manifest's `now:` line, when the lane wrote one. */
   now: string | null;
   doesNotOwn: string;
-  session: { tab: string; paneId: number | null; title: string | null; live: boolean; working?: boolean; quietMs?: number } | null;
+  session: { tab: string; paneId: number | null; title: string | null; live: boolean; working?: boolean; quietMs?: number; sessionKey?: string } | null;
   manifestUpdatedAt: string | null; manifestAgeHours: number | null;
   handoffs: string[];
   counts: { prs: Record<string, number>; issues: Record<string, number>; prTotal: number; issueTotal: number };
@@ -80,17 +81,18 @@ export interface Release {
 }
 export interface Promise_ { lane: string; text: string; done: boolean; items: number[] }
 export interface Stale { item: string; reason: string; lane: string | null; ageHours: number | null; source: "parsed" | "inferred" }
-export interface LiveAsk { id: string; paneId: number; sessionFile: string; lane: string | null; session: string; tab: string; title: string; since: string; question: string; tickets: number[]; more: number; url: string | null }
+export interface LiveAsk { id: string; paneId: number; sessionKey: string; lane: string | null; session: string; tab: string; title: string; since: string; question: string; tickets: number[]; more: number; url: string | null }
 export interface PendingDeploy { id: number; sha: string; since: string; url: string; changelog: string | null }
 export interface ReleaseRun { id: number; sha: string; date: string | null; status: "waiting" | "deploying" | "deployed" | "failed"; url: string; changelog: string | null; notes: string | null; dispatchedAt: string; approvedBy: string | null; approvedAt: string | null; deployedAt: string | null; failedJob: string | null; recordedAt: string | null }
-export interface HeldSession { sessionFile: string; label: string; heldAt: string }
+export interface HeldSession { sessionKey: string; label: string; heldAt: string }
+export interface OtherSession { session: string; tab: string; paneId: number; working: boolean; quietMs: number | null; sessionKey: string }
 
 
 export interface Snapshot {
   generatedAt: string; repo: string;
   thresholds: { stalePrHours: number; staleIssueHours: number; staleManifestHours: number };
   lanes: Lane[]; items: Item[]; dependencies: Dependency[]; holds: Hold[];
-  operatorDecisions: Decision[]; liveAsks: LiveAsk[]; pendingDeploys: PendingDeploy[]; releaseRun: ReleaseRun | null; held: HeldSession[]; promises: Promise_[]; stale: Stale[]; release: Release;
+  operatorDecisions: Decision[]; liveAsks: LiveAsk[]; otherSessions: OtherSession[]; pendingDeploys: PendingDeploy[]; releaseRun: ReleaseRun | null; held: HeldSession[]; promises: Promise_[]; stale: Stale[]; release: Release;
   notes: { sources: string; parsing: string; states: string };
 }
 
@@ -104,12 +106,67 @@ function loadRedactions(): RegExp | null {
 }
 const REDACT = loadRedactions();
 const clean = (s: string) => (REDACT ? s.replace(REDACT, "[name]") : s).replace(/\*\*/g, "").replace(/`/g, "").replace(/\s+/g, " ").trim();
-/** Lane names as the charters spell them; set by parseCharters, used to spot a lane named in free text. */
-let laneNames: string[] = [];
-const namedLane = (s: string) => new RegExp(`\\b(${laneNames.join("|")})\\b`).exec(s)?.[1].toLowerCase() ?? null;
+const FS_PATH_RE = /(?:~\/|\/(?:home|Users|tmp|var|etc|nix|run|opt|srv|root|mnt|media)\/)[^\s"'<>|]*/g;
+const cleanTernLabel = (s: string) => clean(s.replace(/\p{Co}/gu, "").replace(FS_PATH_RE, "[path]"));
+/** Lane name -> id map as the charters spell them; set by parseCharters, used to spot a lane named in free text. */
+let laneNameToId = new Map<string, string>();
+function namedLane(s: string): string | null {
+  if (!laneNameToId.size) return null;
+  const pattern = [...laneNameToId.keys()].map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+  const m = new RegExp(`\\b(${pattern})\\b`).exec(s);
+  return m ? laneNameToId.get(m[1]) ?? null : null;
+}
 const cap = (s: string, n = 260) => (s.length > n ? s.slice(0, n - 1).trimEnd() + "…" : s);
 const nums = (s: string) => [...new Set([...s.matchAll(/#(\d{2,5})\b/g)].map((m) => +m[1]))];
 const tickets = (s: string) => [...new Set([...s.matchAll(/n°\s*(\d{1,4})/g)].map((m) => +m[1]))];
+
+// ---------------------------------------------------------------- Europe/Paris calendar helpers (DST-safe)
+const PARIS_TZ = "Europe/Paris";
+const PARIS_PARTS_FMT = new Intl.DateTimeFormat("en-US", {
+  timeZone: PARIS_TZ,
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hourCycle: "h23",
+});
+
+interface WallTime { year: number; month: number; day: number; hour: number; minute: number; second: number }
+
+function parisParts(date: Date | number): WallTime {
+  const parts = PARIS_PARTS_FMT.formatToParts(date);
+  const get = (t: Intl.DateTimeFormatPartTypes) => Number(parts.find((p) => p.type === t)?.value ?? 0);
+  let hour = get("hour");
+  if (hour === 24) hour = 0;
+  return { year: get("year"), month: get("month"), day: get("day"), hour, minute: get("minute"), second: get("second") };
+}
+
+function parisWallTimeToUtc(year: number, month: number, day: number, hour = 0, minute = 0, second = 0): Date {
+  const guess = Date.UTC(year, month - 1, day, hour, minute, second);
+  const offsetAt = (ms: number) => {
+    const p = parisParts(ms);
+    return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - ms;
+  };
+  let utc = guess - offsetAt(guess);
+  const refined = guess - offsetAt(utc);
+  if (refined !== utc) utc = refined;
+  return new Date(utc);
+}
+
+/** Exact UTC [startMs, endMs) bounds for the Europe/Paris calendar day containing `now`, handling DST midnights. */
+export function parisDayBounds(now: Date | number): { dateKey: string; startMs: number; endMs: number } {
+  const p = parisParts(now);
+  const startMs = parisWallTimeToUtc(p.year, p.month, p.day, 0, 0, 0).getTime();
+  const next = new Date(Date.UTC(p.year, p.month - 1, p.day + 1));
+  const endMs = parisWallTimeToUtc(next.getUTCFullYear(), next.getUTCMonth() + 1, next.getUTCDate(), 0, 0, 0).getTime();
+  return {
+    dateKey: `${p.year}-${String(p.month).padStart(2, "0")}-${String(p.day).padStart(2, "0")}`,
+    startMs,
+    endMs,
+  };
+}
 
 async function gh<T>(args: string[]): Promise<T> {
   const p = Bun.spawn(["gh", ...args], { stdout: "pipe", stderr: "pipe" });
@@ -124,7 +181,7 @@ interface RelaySnapshot { lastSuccessAt: string; repos: string[]; truncatedRuns?
 interface Approval { state: string; user: { login: string }; submitted_at?: string | null }
 interface RunJob { name: string; conclusion: string | null; started_at: string | null; completed_at: string | null }
 const noteCache = new Map<string, { date: string | null; url: string | null; text: string | null }>();
-const deploymentCache = new Map<number, { environment: { name: string }; wait_timer_started_at: string | null }[]>();
+const deploymentCache = new Map<number, { at: number; data: { environment: { name: string }; wait_timer_started_at: string | null }[] }>();
 const approvalCache = new Map<number, { at: number; completed: boolean; data: Approval[] }>();
 const jobsCache = new Map<number, RunJob[]>();
 let recordedCache: { at: number; data: Record<string, string> } | null = null;
@@ -167,13 +224,16 @@ export function releaseStatus(): Promise<{ pendingDeploys: PendingDeploy[]; rele
 }
 
 async function collectReleaseStatus(): Promise<{ pendingDeploys: PendingDeploy[]; releaseRun: ReleaseRun | null }> {
-  const runs = (await deployRuns()).filter((r) => r.path.split("@")[0] === ".github/workflows/deploy.yml"
-    && (r.status !== "completed" || Date.now() - Date.parse(r.updated_at) < 12 * 3600_000))
-    .sort((a, b) => Number(a.status === "completed") - Number(b.status === "completed") || b.created_at.localeCompare(a.created_at));
+  const isCompletedRun = (r: WaitingRun) => r.status === "completed" || r.conclusion != null;
+  const runs = (await deployRuns())
+    .filter((r) => r.path.split("@")[0] === ".github/workflows/deploy.yml"
+      && r.conclusion !== "cancelled" && r.conclusion !== "skipped")
+    .sort((a, b) => Number(isCompletedRun(a)) - Number(isCompletedRun(b)) || b.created_at.localeCompare(a.created_at));
   const run = runs[0];
   if (!run) return { pendingDeploys: [], releaseRun: null };
-  const sha = /^deploy ([0-9a-f]{40})$/i.exec(run.display_title)?.[1] ?? run.head_sha;
-  if (!noteCache.has(sha)) {
+  const completed = isCompletedRun(run);
+  const sha = /^(?:deploy|rollback) ([0-9a-f]{40})$/i.exec(run.display_title)?.[1] ?? "";
+  if (sha && !noteCache.has(sha)) {
     let files: { name: string }[];
     try { files = await gh<{ name: string }[]>(["api", `repos/${REPO}/contents/release-notes?ref=${sha}`]); }
     catch (e) { if (!String(e).includes("HTTP 404")) throw e; files = []; }
@@ -181,19 +241,25 @@ async function collectReleaseStatus(): Promise<{ pendingDeploys: PendingDeploy[]
     const raw = latest ? await contents(`release-notes/${latest}`, sha) : null;
     noteCache.set(sha, { date: latest?.slice(0, -3) ?? null, url: latest ? `https://github.com/${REPO}/blob/${sha}/release-notes/${latest}` : null, text: raw && REDACT ? raw.replace(REDACT, "[name]") : raw });
   }
-  const note = noteCache.get(sha)!;
-  let pending = deploymentCache.get(run.id);
-  if (run.status === "waiting" && !pending) {
-    pending = await gh<{ environment: { name: string }; wait_timer_started_at: string | null }[]>(["api", `repos/${REPO}/actions/runs/${run.id}/pending_deployments`]);
-    deploymentCache.set(run.id, pending);
+  const note = noteCache.get(sha) ?? { date: null, url: null, text: null };
+  let pending: { environment: { name: string }; wait_timer_started_at: string | null }[] | undefined;
+  if (!completed && run.status === "waiting") {
+    const cached = deploymentCache.get(run.id);
+    if (!cached || Date.now() - cached.at >= 15_000) {
+      const data = await gh<{ environment: { name: string }; wait_timer_started_at: string | null }[]>(["api", `repos/${REPO}/actions/runs/${run.id}/pending_deployments`]);
+      deploymentCache.set(run.id, { at: Date.now(), data });
+    }
+    pending = deploymentCache.get(run.id)!.data;
   }
-  const production = run.status === "waiting" ? pending?.find((p) => p.environment.name === "production") : undefined;
+  const production = !completed && run.status === "waiting"
+    ? pending?.find((p) => p.environment.name === "production")
+    : undefined;
   const cachedApproval = approvalCache.get(run.id);
-  if (!cachedApproval || (!cachedApproval.data.some((a) => a.state === "approved") && (run.status === "completed" ? !cachedApproval.completed : Date.now() - cachedApproval.at >= 60_000))) {
-    approvalCache.set(run.id, { at: Date.now(), completed: run.status === "completed", data: await gh<Approval[]>(["api", `repos/${REPO}/actions/runs/${run.id}/approvals`]) });
+  if (!cachedApproval || (!cachedApproval.data.some((a) => a.state === "approved") && (completed ? !cachedApproval.completed : Date.now() - cachedApproval.at >= 60_000))) {
+    approvalCache.set(run.id, { at: Date.now(), completed, data: await gh<Approval[]>(["api", `repos/${REPO}/actions/runs/${run.id}/approvals`]) });
   }
   const approval = approvalCache.get(run.id)!.data.find((a) => a.state === "approved");
-  if (run.status === "completed" && !jobsCache.has(run.id)) {
+  if (completed && !jobsCache.has(run.id)) {
     const jobs = await gh<{ jobs: RunJob[] }>(["api", `repos/${REPO}/actions/runs/${run.id}/jobs?per_page=100`]);
     jobsCache.set(run.id, jobs.jobs);
   }
@@ -202,7 +268,9 @@ async function collectReleaseStatus(): Promise<{ pendingDeploys: PendingDeploy[]
     recordedCache = { at: Date.now(), data: raw ? JSON.parse(raw) as Record<string, string> : {} };
   }
   const jobs = jobsCache.get(run.id) ?? [];
-  const status: ReleaseRun["status"] = production ? "waiting" : run.status !== "completed" ? "deploying" : run.conclusion === "success" ? "deployed" : "failed";
+  const status: ReleaseRun["status"] = completed
+    ? (run.conclusion === "success" ? "deployed" : "failed")
+    : production ? "waiting" : "deploying";
   const releaseRun: ReleaseRun = {
     id: run.id, sha, date: note.date, status, url: run.html_url, changelog: note.url, notes: note.text,
     dispatchedAt: run.created_at, approvedBy: approval ? clean(approval.user.login) : null, approvedAt: approval?.submitted_at ?? null,
@@ -210,7 +278,9 @@ async function collectReleaseStatus(): Promise<{ pendingDeploys: PendingDeploy[]
     failedJob: status === "failed" ? jobs.find((j) => j.conclusion === "failure")?.name ?? null : null,
     recordedAt: note.date ? recordedCache.data[note.date] ?? null : null,
   };
-  const pendingDeploys = production ? [{ id: run.id, sha, since: production.wait_timer_started_at ?? run.updated_at ?? run.created_at, url: run.html_url, changelog: note.url }] : [];
+  const pendingDeploys = !completed && production
+    ? [{ id: run.id, sha, since: production.wait_timer_started_at ?? run.updated_at ?? run.created_at, url: run.html_url, changelog: note.url }]
+    : [];
   return { pendingDeploys, releaseRun };
 }
 
@@ -222,9 +292,42 @@ interface GhPr {
 }
 interface GhIssue { number: number; title: string; labels: GhLabel[]; updatedAt: string; url: string }
 interface GhMerged { number: number; title: string; labels: GhLabel[]; mergedAt: string | null; url: string; headRefOid: string }
+interface GhRestPull { number: number; title: string; labels?: GhLabel[]; merged_at: string | null; updated_at: string; html_url: string; head?: { sha?: string | null } | null }
 interface GhRelease { name: string; tagName: string; publishedAt: string }
 interface TernBlock { id: number; title: string; browser: string; exited: unknown }
 interface TernLs { sessions?: { name: string; tabs?: { name: string; blocks?: TernBlock[] }[] }[] }
+
+const MERGED_PER_PAGE = 100;
+const MAX_MERGED_PAGES = 10;
+
+/** Bounded paginated list of PRs merged within [dayStartMs, dayEndMs), filtered strictly by mergedAt. */
+async function fetchMergedPrsForDay(dayStartMs: number, dayEndMs: number): Promise<GhMerged[]> {
+  const out: GhMerged[] = [];
+  const seen = new Set<number>();
+  for (let page = 1; page <= MAX_MERGED_PAGES; page++) {
+    const batch = await gh<GhRestPull[]>([
+      "api",
+      `repos/${REPO}/pulls?state=closed&sort=updated&direction=desc&per_page=${MERGED_PER_PAGE}&page=${page}`,
+    ]);
+    for (const p of batch) {
+      if (seen.has(p.number) || !p.merged_at) continue;
+      const mergedMs = Date.parse(p.merged_at);
+      if (!Number.isFinite(mergedMs) || mergedMs < dayStartMs || mergedMs >= dayEndMs) continue;
+      seen.add(p.number);
+      out.push({
+        number: p.number,
+        title: p.title,
+        labels: p.labels ?? [],
+        mergedAt: p.merged_at,
+        url: p.html_url,
+        headRefOid: p.head?.sha ?? "",
+      });
+    }
+    const oldestUpdated = batch.at(-1)?.updated_at;
+    if (batch.length < MERGED_PER_PAGE || (oldestUpdated && Date.parse(oldestUpdated) < dayStartMs)) break;
+  }
+  return out;
+}
 
 // ---------------------------------------------------------------- markdown parsing
 interface Bullet { text: string; children: Bullet[] }
@@ -291,32 +394,103 @@ function parseCharters(): Lane[] {
       counts: { prs: {}, issues: {}, prTotal: 0, issueTotal: 0 },
     });
   }
-  laneNames = lanes.map((l) => l.name);
+  laneNameToId = new Map(lanes.map((l) => [l.name, l.id]));
   return lanes;
 }
 
 // ---------------------------------------------------------------- tern
-async function ternSessions(lanes: Lane[]) {
-  if (!existsSync(TERN)) return;
-  try {
-    const p = Bun.spawn([TERN, "ls", "--json"], { stdout: "pipe", stderr: "ignore" });
-    const j = JSON.parse(await new Response(p.stdout).text()) as TernLs; // `tern ls --json`
-    const sess = (j.sessions ?? []).find((s) => s.name === "myParcelle") ?? j.sessions?.[0];
-    for (const tab of sess?.tabs ?? []) {
-      const lane = lanes.find((l) => l.tab && l.tab === tab.name);
-      if (!lane) continue;
-      const agent = (tab.blocks ?? []).find((b) => !b.browser && b.title);
-      lane.session = {
-        tab: tab.name, paneId: agent?.id ?? null,
-        title: agent ? String(agent.title).replace(/\p{Co}/gu, "").trim() : null,
-        live: !!agent && agent.exited == null,
-      };
-    }
-  } catch { /* tern not running: sessions stay null */ }
+interface TernPane { pane: number; title: string; omp_session_file?: string; working?: boolean; quiet_ms?: number }
+interface TernInspect extends TernLs {
+  panes: TernPane[];
 }
 
-interface TernInspect extends TernLs {
-  panes: { pane: number; title: string; omp_session_file?: string; working?: boolean; quiet_ms?: number }[];
+const TARGET_TERN_SESSION = REPO.split("/")[1] ?? REPO;
+const normalizeTernName = (s: string) => s.replace(/\p{Co}/gu, "").trim().toLowerCase();
+const isTargetSession = (name: string) => normalizeTernName(name) === normalizeTernName(TARGET_TERN_SESSION);
+const isOmpPane = (p: TernPane | undefined): p is TernPane & { omp_session_file: string } =>
+  typeof p?.omp_session_file === "string" && p.omp_session_file.trim().length > 0;
+
+function pickTabOmpPane(
+  tab: { blocks?: TernBlock[] },
+  paneById: Map<number, TernPane>,
+  liveOnly = false,
+): { block: TernBlock; pane: TernPane & { omp_session_file: string } } | null {
+  const candidates = (tab.blocks ?? [])
+    .filter((b) => !b.browser && (!liveOnly || b.exited == null))
+    .map((b) => ({ block: b, pane: paneById.get(b.id) }))
+    .filter((x): x is { block: TernBlock; pane: TernPane & { omp_session_file: string } } => isOmpPane(x.pane));
+  if (!candidates.length) return null;
+  return candidates.find((x) => x.block.exited == null && x.pane.working)
+    ?? candidates.find((x) => x.block.exited == null)
+    ?? candidates[0];
+}
+
+async function inspectTern(): Promise<TernInspect | null> {
+  if (!existsSync(TERN)) return null;
+  try {
+    const p = Bun.spawn([TERN, "inspect", "--json"], { stdout: "pipe", stderr: "ignore" });
+    const output = await new Response(p.stdout).text();
+    if (await p.exited !== 0) return null;
+    return JSON.parse(output) as TernInspect;
+  } catch { return null; }
+}
+
+/** Follow the conversation across pane changes without sending filesystem paths to the page. */
+export const sessionKey = (file: string) => createHash("sha256").update(file).digest("hex");
+
+/** Resolve each charter lane to its actual OMP pane in the target Tern session (no shell/browser or unrelated-session fallback). */
+function resolveLaneSessions(lanes: Lane[], inspect: TernInspect): void {
+  const paneById = new Map((inspect.panes ?? []).map((p) => [p.pane, p]));
+  const targetSess = (inspect.sessions ?? []).find((s) => isTargetSession(s.name));
+  for (const lane of lanes) {
+    if (!lane.tab || !targetSess) { lane.session = null; continue; }
+    const wantTab = normalizeTernName(lane.tab);
+    const tab = (targetSess.tabs ?? []).find((t) => normalizeTernName(t.name) === wantTab);
+    if (!tab) { lane.session = null; continue; }
+    const chosen = pickTabOmpPane(tab, paneById, false);
+    if (!chosen) {
+      lane.session = { tab: tab.name, paneId: null, title: null, live: false };
+      continue;
+    }
+    lane.session = {
+      tab: tab.name,
+      paneId: chosen.block.id,
+      title: cleanTernLabel(chosen.pane.title || chosen.block.title || "") || null,
+      live: chosen.block.exited == null,
+      sessionKey: chosen.block.exited == null ? sessionKey(chosen.pane.omp_session_file) : undefined,
+      working: chosen.pane.working,
+      quietMs: chosen.pane.quiet_ms,
+    };
+  }
+}
+
+/** List all live OMP Tern tabs NOT belonging to a charter lane (excluding shell/browser panes; no file paths). */
+function collectOtherSessions(lanes: Lane[], inspect: TernInspect): OtherSession[] {
+  const paneById = new Map((inspect.panes ?? []).map((p) => [p.pane, p]));
+  const charterTabs = new Set(
+    lanes.map((l) => l.tab).filter((t): t is string => Boolean(t)).map(normalizeTernName),
+  );
+  const out: OtherSession[] = [];
+  for (const sess of inspect.sessions ?? []) {
+    const inTarget = isTargetSession(sess.name);
+    for (const tab of sess.tabs ?? []) {
+      if (inTarget && charterTabs.has(normalizeTernName(tab.name))) continue;
+      const chosen = pickTabOmpPane(tab, paneById, true);
+      if (!chosen) continue;
+      const quietMs = typeof chosen.pane.quiet_ms === "number" && Number.isFinite(chosen.pane.quiet_ms)
+        ? chosen.pane.quiet_ms
+        : null;
+      out.push({
+        session: cleanTernLabel(sess.name),
+        tab: cleanTernLabel(tab.name),
+        paneId: chosen.block.id,
+        working: Boolean(chosen.pane.working),
+        quietMs,
+        sessionKey: sessionKey(chosen.pane.omp_session_file),
+      });
+    }
+  }
+  return out;
 }
 
 /** Read a bounded tail, discarding the potentially partial first JSONL record. */
@@ -331,37 +505,35 @@ function sessionTail(path: string): string {
   } finally { closeSync(fd); }
 }
 
-/** Extract a heading or the lead of the first paragraph, decoding HTML entities. */
+/** Prefer a direct question over generic headings and numeric emphasis. */
 async function questionText(html: string): Promise<string> {
-  for (const selector of ["h1, h2, h3, h4", "p", "legend"]) {
-    let active = false, found = false, boldActive = false, boldFound = false, text = "", bold = "";
+  const candidates: string[] = [];
+  for (const selector of ["h1, h2, h3, h4", "legend", "p", "card"]) {
+    let active = false, text = "";
     const rewriter = new HTMLRewriter().on(selector, {
       element(element) {
-        if (found) return;
-        found = active = true;
-        element.onEndTag(() => { active = false; });
+        if (active) return;
+        active = true;
+        text = "";
+        element.onEndTag(() => {
+          active = false;
+          const value = clean(text).replace(/^\s*\d+[.)]\s*/, "").replace(/:\s*$/, "").trim();
+          if (value && !/^[\d\W_]+$/.test(value) && !/^(?:question|questions|decision|approval|details?)$/i.test(value)) candidates.push(value);
+        });
       },
       text(chunk) { if (active) text += chunk.text; },
     });
-    if (selector === "p") rewriter.on("p strong, p b", {
-      element(element) {
-        if (!active || boldFound) return;
-        boldFound = boldActive = true;
-        element.onEndTag(() => { boldActive = false; });
-      },
-      text(chunk) { if (boldActive) bold += chunk.text; },
-    });
     await rewriter.transform(new Response(html)).text();
-    let candidate = clean(selector === "p" && bold.trim() ? bold : text).replace(/^\d+\.\s+/, "").replace(/:\s*$/, "");
-    if (!candidate) continue;
-    if (selector === "p" && !bold.trim()) candidate = candidate.split(/(?<=[.!?])\s/)[0];
-    return cap(candidate, selector === "p" && !bold.trim() ? 90 : 200);
   }
-  return "Question in Tern";
+  const direct = candidates.find((candidate) => candidate.includes("?") && !/^(?:who|what|which|how)\b.{0,23}\?$/i.test(candidate));
+  const candidate = candidates.find((c) => /\b(?:release|deploy(?:ment)?)\b.*\b(?:approval|approve)\b/i.test(c)) ?? direct ?? candidates[0];
+  if (!candidate) return "Question in Tern";
+  const sentence = candidate.includes("?") ? candidate.slice(0, candidate.indexOf("?") + 1) : candidate.split(/(?<=[.!?])\s/)[0];
+  return cap(sentence, 200);
 }
 
 function questionMore(html: string): number {
-  const groups = (html.match(/<fieldset\b/gi) ?? []).length;
+  const groups = (html.match(/<(?:fieldset|card)\b/gi) ?? []).length;
   const outside = html.replace(/<fieldset\b[\s\S]*?<\/fieldset\s*>/gi, "");
   const controls = (outside.match(/<input\b[^>]*type\s*=\s*["']?checkbox\b/gi) ?? []).length
     + (outside.match(/<(?:select|textarea)\b/gi) ?? []).length;
@@ -375,24 +547,17 @@ async function questionUrl(html: string): Promise<string | null> {
     if (href?.startsWith("https://")) urls.push(href);
   } });
   await rewriter.transform(new Response(html)).text();
-  urls.push(...(html.match(/https:\/\/[^\s"'<>]+/g) ?? []).map((s) => s.replace(/&amp;/g, "&")));
-  return urls.find((u) => /^https:\/\/github\.com\/[^/]+\/[^/]+\/actions\/runs\/\d+/i.test(u)) ?? urls[0] ?? null;
+  const run = urls.find((u) => /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/actions\/runs\/\d+\/?$/i.test(u));
+  return run ?? urls.find((u) => u.startsWith(`${SUIVI_URL}#`) && /^[\da-f-]+$/i.test(u.slice(SUIVI_URL.length + 1))) ?? null;
 }
 
-export async function pendingAsks(lanes: Lane[]): Promise<LiveAsk[]> {
-  if (!existsSync(TERN)) return [];
-  let inspect: TernInspect;
-  try {
-    const p = Bun.spawn([TERN, "inspect", "--json"], { stdout: "pipe", stderr: "ignore" });
-    inspect = JSON.parse(await new Response(p.stdout).text()) as TernInspect;
-  } catch { return []; }
+async function pendingAsksFromInspect(lanes: Lane[], inspect: TernInspect): Promise<LiveAsk[]> {
+  resolveLaneSessions(lanes, inspect);
   const results: LiveAsk[] = [];
   for (const pane of inspect.panes ?? []) {
-    const session = lanes.find((l) => l.session?.paneId === pane.pane)?.session;
-    if (session) { session.working = pane.working; session.quietMs = pane.quiet_ms; }
-    if (!pane.omp_session_file) continue;
+    if (!isOmpPane(pane)) continue;
     const location = (inspect.sessions ?? []).flatMap((session) => (session.tabs ?? []).map((tab) => ({ session, tab })))
-      .find(({ tab }) => tab.blocks?.some((block) => block.id === pane.pane));
+      .find(({ tab }) => tab.blocks?.some((block) => !block.browser && block.exited == null && block.id === pane.pane));
     if (!location) continue;
     let tail: string;
     try { tail = sessionTail(pane.omp_session_file); } catch { continue; }
@@ -408,9 +573,12 @@ export async function pendingAsks(lanes: Lane[]): Promise<LiveAsk[]> {
           calls.set(item.id, { html: item.arguments?.html ?? "", since: entry.timestamp });
       }
     }
-    const lane = lanes.find((l) => l.session?.paneId === pane.pane || (location.session.name === "myParcelle" && l.session?.tab === location.tab.name));
+    const lane = lanes.find(
+      (l) => l.session?.paneId === pane.pane
+        || (isTargetSession(location.session.name) && l.tab && normalizeTernName(l.tab) === normalizeTernName(location.tab.name)),
+    );
     for (const [id, call] of calls) if (!answered.has(id)) results.push({
-      id, paneId: pane.pane, sessionFile: pane.omp_session_file, lane: lane?.id ?? null,
+      id, paneId: pane.pane, sessionKey: sessionKey(pane.omp_session_file), lane: lane?.id ?? null,
       session: clean(location.session.name.replace(/\p{Co}/gu, "")),
       tab: clean(location.tab.name.replace(/\p{Co}/gu, "")),
       title: clean((pane.title ?? "").replace(/\p{Co}/gu, "")),
@@ -420,13 +588,37 @@ export async function pendingAsks(lanes: Lane[]): Promise<LiveAsk[]> {
   return results;
 }
 
+export async function pendingAsks(lanes: Lane[]): Promise<{ liveAsks: LiveAsk[]; otherSessions: OtherSession[] }> {
+  const inspect = await inspectTern();
+  if (!inspect) throw new Error("Tern inspection failed");
+  const liveAsks = await pendingAsksFromInspect(lanes, inspect);
+  return { liveAsks, otherSessions: collectOtherSessions(lanes, inspect) };
+}
+
 // ---------------------------------------------------------------- manifests
-interface Block { lane: string; number: number; text: string }
+interface Block { lane: string; number: number; kind: "pr" | "issue"; text: string }
 /** `head` is the text above the first `##`: where the structured lines live. */
 interface Manifest { lane: string; mtime: Date; secs: Section[]; text: string; head: string }
 
+const HISTORICAL_SECTION = /^(?:history|historical|past|previous|archive|completed|done|resolved|shipped|landed|merged|changelog|log|recent(?:ly)?\s+(?:merged|landed|shipped|closed|completed)|earlier|not mine)\b/i;
+const FREEZE_LIFTED = /\b(?:no\s+(?:active\s+)?(?:landing\s+)?freeze|freeze\s+(?:is\s+|was\s+|has\s+been\s+)?(?:lifted|ended|over|off|cleared|inactive|removed|finished|done)|lifted\s+(?:the\s+)?(?:landing\s+)?freeze|unfrozen|out\s+of\s+freeze|post-freeze)\b/i;
+const FREEZE_PAST = /\b(?:was|were|had|previous|prior|old|earlier|last|yesterday(?:'s)?|historical)\s+(?:a\s+)?(?:landing\s+)?freeze\b|\bfreeze\s+(?:was|had|ended|lifted)\b/i;
+const FREEZE_ACTIVE_LINE = /\b(?:landing\s+freeze\s+(?:is\s+)?(?:active|in\s+effect|on|holds|applies|remains)|(?:currently\s+)?(?:under|in)\s+(?:a\s+)?landing\s+freeze|freeze\s*(?::|—|-)\s*(?:active|on|yes|true|nothing\s+lands|in\s+effect)|nothing\s+lands\s+(?:until|except)|all\s+landings\s+(?:are\s+)?(?:frozen|held))\b/i;
+const PAST_OR_RESOLVED_CLAUSE = /\b(?:was|were|had\s+been|previously|formerly|used\s+to\s+be|no\s+longer|not|never)\s+(?:blocked|held|waiting|frozen|depending)\b|\b(?:unblocked|blockers?\s+(?:cleared|resolved|lifted|gone)|already\s+(?:landed|merged|closed|resolved|done|fixed|shipped))\b/i;
+const NON_BLOCKING_STATUS = /^(?:(?:still|currently|just|only)\s+)?(?:(?:waiting|awaiting)\s+(?:for|on|to)\s+)?(?:(?:(?:[a-z0-9_-]+\s+)?(?:re-?)?review|approval|reviewer|merge\s+queue|landing\s+queue|the\s+queue|queue|auto-?merge|merge|land|green\s+ci|ci(?:\s+(?:checks?|runs?|green|to\s+pass))?|checks?(?:\s+(?:to\s+pass|running|pending))?|tests?(?:\s+to\s+pass)?|build|rebase)|(?:in|under|ready\s+for|needs?|pending|addressing)\s+(?:(?:re-?)?review|approval|merge\s+queue|landing\s+queue|the\s+queue|queue|draft|ci|checks?)|(?:draft|wip|work\s+in\s+progress|not\s+ready(?:\s+for\s+review)?|changes\s+requested|approved|ready\s+to\s+(?:merge|land)|queued(?:\s+(?:for|to)\s+(?:merge|land))?|ci\s+(?:running|pending|in\s+progress)|checks?\s+(?:running|pending)))(?:[\s.,;()]*)$/i;
+const INCIDENTAL_REF = /\b(?:fixes|fixed|fix|closes|closed|close|resolves|resolved|for|refs?|references?|tracks?|tracking|see|from|per|re|via|implements?|implementing|addresses?|addressing|related(?:\s+to)?|follow-?up(?:\s+(?:to|from))?|part\s+of|replaces?|supersedes?|split\s+from|extracted\s+from|updates?|comment(?:\s+on)?|mentions?|linked(?:\s+to)?|was|were|formerly|previously)\s+(?:issue\s+|pr\s+|ticket\s+)?#\d{2,5}\b/gi;
+const PAST_REF = /#\d{2,5}\s+(?:is\s+)?(?:already\s+)?(?:landed|merged|closed|shipped|done|resolved|completed)\b/gi;
+const EXPLICIT_DEP_TRIGGER = /\b(?:blocked\s+(?:on|by|until)|held\s+(?:on|by|until)|waiting\s+(?:for|on)|depends?\s+on|lands?\s+after|merges?\s+after|rebase\s+(?:on|onto|after)|stacked\s+on|queued\s+behind|behind|requires?|needs?)\s+(?:pr\s+|issue\s+)?((?:#\d{2,5})(?:\s*(?:,|\/|&|\+|\band\b)\s*(?:pr\s+|issue\s+)?#\d{2,5})*)/gi;
+
 /** A structured `key: value` line of the head; a leading bullet or bold marks around the key are tolerated. */
 const headLine = (m: Manifest, key: string) => { const v = new RegExp(`^\\s*(?:[-*]\\s+)?\\**${key}\\**\\s*:\\**\\s*(.+)$`, "im").exec(m.head)?.[1]; return v ? clean(v) : null; };
+
+function activeManifestLines(m: Manifest): string[] {
+  return [
+    ...m.head.split("\n"),
+    ...m.secs.filter((s) => !HISTORICAL_SECTION.test(s.title)).flatMap((s) => s.lines),
+  ].filter((l) => l.trim() && !/^\s*[-*]?\s*~~.*~~\s*$/.test(l));
+}
 
 function readManifests(): Manifest[] {
   const dir = join(ORCH, "manifests");
@@ -440,40 +632,103 @@ function readManifests(): Manifest[] {
 function itemBlocks(m: Manifest): Block[] {
   const out: Block[] = [];
   for (const s of m.secs.filter((s) => /^open (prs|pull|issues)/i.test(s.title))) {
+    const kind: Block["kind"] = /^open issues/i.test(s.title) ? "issue" : "pr";
     for (const b of bullets(s.lines)) {
       const n = /^\**#(\d{2,5})\b/.exec(b.text);
-      if (n) out.push({ lane: m.lane, number: +n[1], text: flat(b) });
+      if (n) out.push({ lane: m.lane, number: +n[1], kind, text: flat(b) });
     }
     for (const r of tableRows(s.lines)) {
       const n = /^\**#(\d{2,5})\b/.exec(r);
-      if (n) out.push({ lane: m.lane, number: +n[1], text: r });
+      if (n) out.push({ lane: m.lane, number: +n[1], kind, text: r });
     }
   }
   return out;
 }
 
-function pickBlocker(text: string): string | null {
-  let raw = /\bblockers?:\s*([^\n—]+)/i.exec(text)?.[1];
-  if (!raw) raw = /\b(held until [^.\n;—]+|blocked (?:on|until|by) [^.\n;—]+|waiting (?:for|on) [^.\n;—]+)/i.exec(text)?.[1];
-  if (!raw) {
-    // "… blocked" without explanation: take the sentence after it.
-    const b = /\bBLOCKED\b[.,]?\s*([^\n]*)/.exec(text);
-    if (b?.[1]) raw = b[1].split(/\bNext:/)[0];
+function pickBlocker(text: string, freezeActive: boolean): string | null {
+  let raw: string | null = null;
+  const field = /\bblockers?:\s*([^\n|—]+)/i.exec(text)?.[1];
+  if (field) {
+    const trimmed = clean(field.split(/\b(?:Next(?: step)?|Short|State):/i)[0]).replace(/[.\s]+$/, "");
+    if (!trimmed || /^(?:none|n\/a|nil|[-—]|no\s+blockers?|not\s+blocked|unblocked|cleared|resolved|lifted)\b/i.test(trimmed)) return null;
+    const liveClauses = trimmed.split(/[;]|(?:\.\s+)/).map((c) => c.trim()).filter((c) => c && !PAST_OR_RESOLVED_CLAUSE.test(c));
+    if (!liveClauses.length) return null;
+    raw = liveClauses.join("; ");
+  } else {
+    const body = text.split(/\b(?:Next(?: step)?|Short):/i)[0];
+    for (const rawClause of body.split(/[;\n|]|(?:\.\s+)|(?:\s+[—–]\s+)/)) {
+      const clause = clean(rawClause).replace(/[.\s]+$/, "");
+      if (!clause || PAST_OR_RESOLVED_CLAUSE.test(clause)) continue;
+      let candidate: string | null = null;
+      const m = /\b(held\s+(?:on|by|until)\s+[^.\n;—|]+|blocked\s+(?:on|until|by)\s+[^.\n;—|]+|depends?\s+on\s+[^.\n;—|]+|waiting\s+(?:for|on)\s+[^.\n;—|]+)/i.exec(clause);
+      if (m) {
+        const prefix = clause.slice(Math.max(0, (m.index ?? 0) - 24), m.index ?? 0);
+        if (!/\b(?:not|no\s+longer|was|were|previously|formerly|un)\s*$/i.test(prefix)) candidate = m[1];
+      } else {
+        const b = /\bBLOCKED\b[.,:]?\s*([^\n]*)/.exec(clause);
+        if (b?.[1] && !/\b(?:NOT|NO\s+LONGER|WAS|WERE)\s+BLOCKED\b/i.test(clause)) candidate = b[1];
+      }
+      if (!candidate) continue;
+      candidate = clean(candidate).replace(/[.\s]+$/, "");
+      if (!candidate || /^(?:none|n\/a|nil|[-—]|no\s+blockers?|not\s+blocked|unblocked|cleared|resolved|lifted)\b/i.test(candidate)) continue;
+      const cKind = blockerKind(candidate);
+      if (cKind === "freeze" && !freezeActive) continue;
+      if (cKind !== "freeze" && cKind !== "ci-capacity" && NON_BLOCKING_STATUS.test(candidate)) continue;
+      raw = candidate;
+      break;
+    }
   }
   if (!raw) return null;
   raw = clean(raw).replace(/[.\s]+$/, "");
-  const rest = /^none\b[;,]\s*(.+)$/i.exec(raw);
-  if (rest) raw = rest[1];
-  else if (!raw || /^none\b/i.test(raw)) return null;
+  if (!raw || /^(?:none|n\/a|nil|[-—]|no\s+blockers?|not\s+blocked|unblocked|cleared|resolved|lifted)\b/i.test(raw)) return null;
+  const kind = blockerKind(raw);
+  if (kind === "freeze") return freezeActive ? cap(raw) : null;
+  if (kind === "ci-capacity") return cap(raw);
+  if (NON_BLOCKING_STATUS.test(raw)) return null;
   return cap(raw);
 }
 
 function blockerKind(b: string): Item["blockerKind"] {
-  if (/\bfreeze\b/i.test(b)) return "freeze";
-  if (/ci slot|slots? held|waiting for .*slot|release qualification|^CI$/i.test(b)) return "ci-capacity";
+  if (/\bfreeze\b/i.test(b) && !FREEZE_LIFTED.test(b) && !FREEZE_PAST.test(b)) return "freeze";
+  if (/ci slot|slots? held|waiting for .*slot|ci capacity|hosted overflow|release qualification/i.test(b)) return "ci-capacity";
   if (/#\d{2,5}/.test(b)) return "item";
   if (namedLane(b) || /\b(RO|dispatch|qualification)\b/.test(b)) return "lane";
   return "other";
+}
+
+function extractDepNumbers(text: string, viaBlocker: boolean, selfNumber: number): number[] {
+  const out = new Set<number>();
+  for (const rawClause of text.split(/[;\n]|(?:\.\s+)|(?:\s+[—–]\s+)/)) {
+    const clause = rawClause.trim();
+    if (!clause || PAST_OR_RESOLVED_CLAUSE.test(clause)) continue;
+    const cleaned = clause
+      .replace(/\((?:[^()]*\b(?:see|for|from|fixes|closes|refs?|re|per|formerly|was|merged|landed|already)\b[^()]*)\)/gi, " ")
+      .replace(INCIDENTAL_REF, " ")
+      .replace(PAST_REF, " ");
+    let matched = false;
+    for (const m of cleaned.matchAll(EXPLICIT_DEP_TRIGGER)) {
+      const prefix = cleaned.slice(Math.max(0, (m.index ?? 0) - 24), m.index ?? 0);
+      if (/\b(?:not|no\s+longer|was|were|previously|formerly|un)\s*$/i.test(prefix)) continue;
+      matched = true;
+      for (const n of nums(m[1])) if (n !== selfNumber) out.add(n);
+    }
+    if (viaBlocker && !matched) {
+      const lead = /^(?:pr\s+|issue\s+)?((?:#\d{2,5})(?:\s*(?:,|\/|&|\+|\band\b)\s*(?:pr\s+|issue\s+)?#\d{2,5})*)/i.exec(cleaned);
+      if (lead) for (const n of nums(lead[1])) if (n !== selfNumber) out.add(n);
+    }
+  }
+  return [...out];
+}
+
+function liveNamedLane(text: string, selfLane: string, skipNumberedClauses = false): string | null {
+  for (const rawClause of text.split(/[;\n]|(?:\.\s+)|(?:\s+[—–]\s+)/)) {
+    const clause = rawClause.trim();
+    if (!clause || PAST_OR_RESOLVED_CLAUSE.test(clause) || NON_BLOCKING_STATUS.test(clause)) continue;
+    if (skipNumberedClauses && /#\d{2,5}/.test(clause)) continue;
+    const lane = namedLane(clause) ?? (/\b(?:dispatch|qualification|RO)\b/.test(clause) ? "release" : null);
+    if (lane && lane !== selfLane) return lane;
+  }
+  return null;
 }
 
 function pickNext(text: string): string | null {
@@ -502,13 +757,20 @@ function manifestState(text: string, head: string | null): { state: Item["state"
 }
 
 // ---------------------------------------------------------------- operator decisions, promises, holds
-const PARIS_OFFSET = 1; // December: CET, UTC+1
+const MONTHS: Record<string, number> = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
 function parseSince(s: string, now: Date): string | null {
-  const m = /(?:(\d{1,2}) Dec[^0-9]{0,14})?~?(\d{1,2}):(\d{2})\s*Paris/.exec(s);
+  const m = /(?:(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[^0-9]{0,14})?~?(\d{1,2}):(\d{2})\s*Paris/i.exec(s);
   if (!m) return null;
-  const day = m[1] ? +m[1] : now.getUTCDate(); // "~20:50 Paris" without a date means today (or yesterday if that would be in the future)
-  let d = new Date(Date.UTC(now.getUTCFullYear(), 11, day, +m[2] - PARIS_OFFSET, +m[3]));
-  if (!m[1] && d > now) d = new Date(+d - 864e5);
+  const p = parisParts(now);
+  const month = m[2] ? MONTHS[m[2].toLowerCase().slice(0, 3)] : p.month;
+  const day = m[1] ? +m[1] : p.day;
+  let year = p.year;
+  if (m[2] && month > p.month + 6) year -= 1;
+  let d = parisWallTimeToUtc(year, month, day, +m[3], +m[4], 0);
+  if (!m[1] && d > now) {
+    const prev = new Date(Date.UTC(p.year, p.month - 1, p.day - 1));
+    d = parisWallTimeToUtc(prev.getUTCFullYear(), prev.getUTCMonth() + 1, prev.getUTCDate(), +m[3], +m[4], 0);
+  }
   return d.toISOString();
 }
 
@@ -530,7 +792,7 @@ function parseDecisions(m: Manifest, now: Date): Decision[] {
         const subjects = nums(q.split(":")[0]).length ? nums(q.split(":")[0]) : nums(q).slice(0, 1);
         const key = subjects.length ? `#${subjects[0]}` : tickets(q).length ? `n${tickets(q)[0]}` : q.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24);
         const link = /https?:\/\/[^\s)>\]]+/.exec(q)?.[0].replace(/[.,;:!?]+$/, "") ?? null;
-        // A decision that waits on him and gives its Suivi ticket, with no other status word, is decided on that ticket.
+        // A Suivi ticket is a reference; it does not establish a live question.
         const status = e.st === "unspecified" && section === "decisions-waiting" && link?.startsWith(SUIVI_URL) ? "flagged" : e.st;
         out.push({
           id: `${m.lane}:${key}`, lane: m.lane, question: cap(q.replace(/\bshort:\s*[^.\n|—]+[.|—]?\s*/i, ""), 420), short: pickShort(q),
@@ -562,28 +824,64 @@ function parsePromises(m: Manifest): Promise_[] {
   return out;
 }
 
-function parseHolds(ms: Manifest[]): Hold[] {
+function isFreezeActive(ms: Manifest[]): boolean {
+  const rel = ms.find((m) => m.lane === "release");
+  if (!rel) return false;
+  const declared = headLine(rel, "release")?.toLowerCase().replace(/[^a-z]+/g, " ").trim();
+  if (declared) {
+    if (declared.startsWith("frozen") || declared.startsWith("freeze")) return true;
+    if (/^(?:shipped|lifted|open|clear|unfrozen|none|normal)\b/.test(declared)) return false;
+  }
+  const freezeHead = headLine(rel, "freeze")?.toLowerCase().trim();
+  if (freezeHead) {
+    if (/^(?:no|none|off|false|lifted|ended|cleared|inactive)\b/.test(freezeHead)) return false;
+    if (/^(?:yes|on|true|active|frozen)\b/.test(freezeHead)) return true;
+  }
+  const activeLines = activeManifestLines(rel).map(clean).filter(Boolean);
+  if (activeLines.some((l) => FREEZE_LIFTED.test(l))) return false;
+  return activeLines.some((l) => FREEZE_ACTIVE_LINE.test(l) && !FREEZE_PAST.test(l));
+}
+
+function parseHolds(ms: Manifest[], freezeActive: boolean, exempt: number[], mergedNumbers: Set<number>): Hold[] {
   const holds: Hold[] = [];
-  // Landing freeze (owned by RELEASE, repeated by other lanes).
-  const freezeLines: { lane: string; line: string }[] = [];
-  for (const m of ms) for (const l of m.text.split("\n")) if (/\bfreeze\b/i.test(l)) freezeLines.push({ lane: m.lane, line: clean(l) });
-  if (freezeLines.length) {
+  if (freezeActive) {
+    // Landing freeze (owned by RELEASE, acknowledged by other lanes).
+    const freezeLines: { lane: string; line: string }[] = [];
+    for (const m of ms) {
+      for (const l of activeManifestLines(m)) {
+        const c = clean(l);
+        if (/\bfreeze\b/i.test(c) && !FREEZE_LIFTED.test(c) && !FREEZE_PAST.test(c)) freezeLines.push({ lane: m.lane, line: c });
+      }
+    }
     let until: string | null = null;
     for (const { line } of freezeLines) { const e = /ends with ([^;)]+)/i.exec(line); if (e) { until = clean(e[1]); break; } }
     if (!until) for (const { line } of freezeLines) { const e = /nothing lands until ([^.;]+)/i.exec(line); if (e) { until = clean(e[1]); break; } }
-    const exempt = freezeExempt(ms);
-    holds.push({ by: "release", what: "Landing freeze: nothing lands except the revert and fix set", until, source: "parsed", affects: "all landings", ref: `acknowledged by ${[...new Set(freezeLines.map((f) => f.lane))].join(", ")}; exempt: ${exempt.map((n) => "#" + n).join(", ")}` });
+    const ack = [...new Set(freezeLines.map((f) => f.lane))];
+    holds.push({
+      by: "release",
+      what: "Landing freeze: nothing lands except the revert and fix set",
+      until,
+      source: "parsed",
+      affects: "all landings",
+      ref: `acknowledged by ${(ack.length ? ack : ["release"]).join(", ")}; exempt: ${exempt.map((n) => "#" + n).join(", ")}`,
+    });
   }
+  const staleHold = /\b(?:lifted|ended|reopened|resolved|done|completed|merged|landed|shipped|no longer|was closed|previously|restored|re-enabled)\b/i;
   for (const m of ms) {
-    for (const l of m.text.split("\n")) {
+    for (const l of activeManifestLines(m)) {
       const t = clean(l);
+      if (staleHold.test(t)) continue;
       const n = /^[-*|]?\s*\|?\s*#(\d{2,5})\b/.exec(t);
       let e: RegExpExecArray | null;
       if (n && (e = /(?:closed until|CLOSED \(held[^)]*\)|temporarily CLOSED)[^.;]*?(?:until ([^.;|]+))?(?:\.|;|$)/i.exec(t)) && /closed/i.test(t)) {
+        const num = +n[1];
+        if (mergedNumbers.has(num)) continue;
         const until = /closed until ([^.;|]+)/i.exec(t)?.[1] ?? /Reopen after ([^.;|]+)/i.exec(t)?.[1] ?? null;
-        holds.push({ by: m.lane, what: `PR #${n[1]} closed on purpose`, until: until ? clean(until) : null, source: "parsed", affects: [+n[1]], ref: `#${n[1]}` });
+        holds.push({ by: m.lane, what: `PR #${num} closed on purpose`, until: until ? clean(until) : null, source: "parsed", affects: [num], ref: `#${num}` });
       } else if ((e = /#(\d{2,5})[^|]*\|?\s*trial running until ([^;|.]+)/i.exec(t))) {
-        holds.push({ by: m.lane, what: `#${e[1]} trial running`, until: clean(e[2]), source: "parsed", affects: [+e[1]], ref: `#${e[1]}` });
+        const num = +e[1];
+        if (mergedNumbers.has(num)) continue;
+        holds.push({ by: m.lane, what: `#${num} trial running`, until: clean(e[2]), source: "parsed", affects: [num], ref: `#${num}` });
       } else if ((e = /overflow stays off until ([^.;]+)/i.exec(t))) {
         holds.push({ by: m.lane, what: "Hosted CI overflow stays off", until: clean(e[1]), source: "parsed", affects: [], ref: null });
       }
@@ -593,11 +891,17 @@ function parseHolds(ms: Manifest[]): Hold[] {
   return holds.filter((h) => !seen.has(h.what) && seen.add(h.what));
 }
 
-function freezeExempt(ms: Manifest[]): number[] {
+function freezeExempt(ms: Manifest[], freezeActive: boolean): number[] {
+  if (!freezeActive) return [];
   const rel = ms.find((m) => m.lane === "release");
   if (!rel) return [];
   const s = new Set<number>();
-  for (const l of rel.text.split("\n")) if (/allowed in the freeze|Revert and fix PRs/i.test(l)) nums(l).forEach((n) => s.add(n));
+  for (const l of activeManifestLines(rel)) {
+    const c = clean(l);
+    if (!FREEZE_LIFTED.test(c) && !FREEZE_PAST.test(c) && /allowed in the freeze|exempt(?:\s+from\s+(?:the\s+)?freeze)?|Revert and fix PRs/i.test(c)) {
+      nums(c).forEach((n) => s.add(n));
+    }
+  }
   return [...s];
 }
 
@@ -605,13 +909,13 @@ function parseRelease(ms: Manifest[], holds: Hold[], exempt: number[], freeze: b
   const rel = ms.find((m) => m.lane === "release");
   const failedPins: Release["failedPins"] = [];
   // Prose such as "Pins 1a2b3c4d (refused at the gate) and 5e6f7a8b (red qualification) failed".
-  for (const l of rel?.text.split("\n") ?? []) {
+  for (const l of rel ? activeManifestLines(rel) : []) {
     if (!/\bpins?\b/i.test(l) || !/\bfailed\b/i.test(l)) continue;
     for (const m of l.matchAll(/\b(?=[0-9a-f]*[a-f])([0-9a-f]{7,12})\b\s*\(([^)]+)\)/g)) if (!failedPins.some((p) => p.pin === m[1])) failedPins.push({ pin: m[1], why: clean(m[2]) });
   }
   return {
     declared: { state: rel ? headLine(rel, "release") : null, pin: rel ? headLine(rel, "pin") : null, eta: rel ? headLine(rel, "eta") : null, blocker: rel ? headLine(rel, "blocker") : null },
-    failedPins, freeze, freezeUntil: holds.find((h) => h.affects === "all landings")?.until ?? null, exempt,
+    failedPins, freeze, freezeUntil: freeze ? holds.find((h) => h.affects === "all landings")?.until ?? null : null, exempt,
     lastShipped: last ? { name: last.name || last.tagName, at: last.publishedAt, url: `https://github.com/${REPO}/releases/tag/${last.tagName}` } : null,
   };
 }
@@ -620,18 +924,21 @@ function parseRelease(ms: Manifest[], holds: Hold[], exempt: number[], freeze: b
 export async function collect(): Promise<Snapshot> {
   const now = new Date();
   const hoursSince = (iso: string) => Math.max(0, Math.round(((+now - +new Date(iso)) / 36e5) * 10) / 10);
+  const { startMs: dayStartMs, endMs: dayEndMs } = parisDayBounds(now);
 
   const lanes = parseCharters();
   const manifests = readManifests().filter((m) => lanes.some((l) => l.id === m.lane || l.name.toLowerCase() === m.lane));
-  await ternSessions(lanes);
-  const [liveAsks, { pendingDeploys, releaseRun }] = await Promise.all([pendingAsks(lanes), releaseStatus()]);
 
-  const [prs, issues, mergedPrs, releases] = await Promise.all([
+  const [inspect, { pendingDeploys, releaseRun }, prs, issues, mergedPrs, releases] = await Promise.all([
+    inspectTern(),
+    releaseStatus(),
     gh<GhPr[]>(["pr", "list", "-R", REPO, "--state", "open", "--limit", "300", "--json", "number,title,labels,isDraft,reviewDecision,mergeStateStatus,updatedAt,url,headRefOid,statusCheckRollup"]),
     gh<GhIssue[]>(["issue", "list", "-R", REPO, "--state", "open", "--limit", "800", "--json", "number,title,labels,updatedAt,url"]),
-    gh<GhMerged[]>(["pr", "list", "-R", REPO, "--state", "merged", "--limit", "60", "--json", "number,title,labels,mergedAt,url,headRefOid"]),
+    fetchMergedPrsForDay(dayStartMs, dayEndMs),
     gh<GhRelease[]>(["release", "list", "-R", REPO, "--limit", "1", "--json", "name,tagName,publishedAt"]),
   ]);
+  const liveAsks = inspect ? await pendingAsksFromInspect(lanes, inspect) : [];
+  const otherSessions = inspect ? collectOtherSessions(lanes, inspect) : [];
 
   // Manifest blocks by number (merged across manifests); needed before lane resolution.
   const blocks = new Map<number, Block[]>();
@@ -642,43 +949,63 @@ export async function collect(): Promise<Snapshot> {
   for (const m of manifests) for (const s of m.secs) if (!/^not mine/i.test(s.title)) for (const n of nums(s.lines.join("\n"))) if (!mentions.has(n)) mentions.set(n, m.lane);
 
   /** Lane from the label; items without one fall back to the manifest that lists them, then to one that mentions them. */
-  const laneOf = (labels: GhLabel[], number: number, fallback: boolean): { lane: string; laneSource: "label" | "manifest" | "none" } => {
+  const laneOf = (labels: GhLabel[], number: number, fallback: boolean, kind?: Block["kind"]): { lane: string; laneSource: "label" | "manifest" | "none" } => {
     const l = labels.map((x) => x.name).find((n) => n.startsWith("lane:"));
     if (l) return { lane: l.slice(5), laneSource: "label" };
-    const m = fallback ? blocks.get(number)?.[0]?.lane ?? mentions.get(number) : undefined;
+    const bl = blocks.get(number) ?? [];
+    const kindBl = kind ? bl.find((b) => b.kind === kind) : undefined;
+    const m = fallback ? (kindBl ?? bl[0])?.lane ?? mentions.get(number) : undefined;
     return m ? { lane: m, laneSource: "manifest" } : { lane: "unlabelled", laneSource: "none" };
   };
 
-  const exempt = freezeExempt(manifests);
-  const freezeActive = manifests.some((m) => m.lane === "release" && /\bfreeze\b/i.test(m.text));
+  const freezeActive = isFreezeActive(manifests);
+  const exempt = freezeExempt(manifests, freezeActive);
 
   const decisions = manifests.flatMap((m) => parseDecisions(m, now));
   const operatorRefs = new Set<number>(decisions.filter((d) => d.status !== "not-due").flatMap((d) => d.subjects));
 
+  // Keep open PRs, open issues, and merged PRs strictly distinct.
+  const mergedPrNumbers = new Set(mergedPrs.map((p) => p.number));
+  const activePrs = prs.filter((p) => !mergedPrNumbers.has(p.number));
+  const activePrNumbers = new Set(activePrs.map((p) => p.number));
+  const activeIssues = issues.filter((i) => !activePrNumbers.has(i.number) && !mergedPrNumbers.has(i.number));
+  const openItemNumbers = new Set<number>([...activePrNumbers, ...activeIssues.map((i) => i.number)]);
+
   const items: Item[] = [];
-  for (const p of prs) {
-    const { lane, laneSource } = laneOf(p.labels, p.number, true);
+  for (const p of activePrs) {
+    const { lane, laneSource } = laneOf(p.labels, p.number, true, "pr");
     const bl = blocks.get(p.number) ?? [];
-    const own = bl.find((b) => b.lane === lane) ?? bl[0];
+    const prBl = bl.filter((b) => b.kind === "pr");
+    const pool = prBl.length ? prBl : bl;
+    const own = pool.find((b) => b.lane === lane) ?? pool[0];
     const text = own?.text ?? "";
     const head: string | null = p.headRefOid ?? null;
     const rollup = p.statusCheckRollup ?? [];
     const ci: Item["ci"] = !rollup.length ? "none"
       : rollup.some((c) => c.conclusion === "FAILURE" || c.conclusion === "TIMED_OUT" || c.state === "FAILURE" || c.state === "ERROR") ? "red"
       : rollup.some((c) => (c.status && c.status !== "COMPLETED") || c.state === "PENDING") ? "running" : "green";
-    const blocker = pickBlocker(text);
-    const bKind = blocker ? blockerKind(blocker) : null;
+    let blocker = pickBlocker(text, freezeActive);
+    let bKind = blocker ? blockerKind(blocker) : null;
+    if (blocker && bKind === "item") {
+      const liveNums = extractDepNumbers(blocker, true, p.number).filter((n) => openItemNumbers.has(n));
+      if (!liveNums.length) {
+        if (liveNamedLane(blocker, lane, true)) bKind = "lane";
+        else { blocker = null; bKind = null; }
+      }
+    }
     const ms = manifestState(text, head);
-    let state: Item["state"] = p.isDraft ? "draft" : "ready";
-    let stateSource = "github";
-    if (p.reviewDecision === "APPROVED") state = "approved";
-    else if (p.reviewDecision === "CHANGES_REQUESTED") state = "changes";
-    else if (ms.state) { state = ms.state; stateSource = "manifest"; }
-    // Only a real dependency blocks; a freeze or a CI-slot wait leaves the state alone (heldBy / blocker carry it).
-    if (bKind === "item" || bKind === "lane" || bKind === "other") { state = "blocked"; stateSource = "manifest"; }
-    else if (p.mergeStateStatus === "DIRTY") { state = "blocked"; stateSource = "github"; }
-    const b = blocker ?? (p.mergeStateStatus === "DIRTY" ? "Merge conflict with main" : null);
     const draft = !!p.isDraft;
+    let state: Item["state"] = draft ? "draft" : "ready";
+    let stateSource = "github";
+    if (!draft) {
+      if (p.reviewDecision === "APPROVED") state = "approved";
+      else if (p.reviewDecision === "CHANGES_REQUESTED") state = "changes";
+      else if (ms.state) { state = ms.state; stateSource = "manifest"; }
+    }
+    // Only a live named blocker or (for non-draft PRs) a merge conflict blocks; draft, review, queue, freeze and CI-slot waits stay distinct.
+    if (bKind === "item" || bKind === "lane" || bKind === "other") { state = "blocked"; stateSource = "manifest"; }
+    else if (!draft && p.mergeStateStatus === "DIRTY") { state = "blocked"; stateSource = "github"; }
+    const b = blocker ?? (!draft && p.mergeStateStatus === "DIRTY" ? "Merge conflict with main" : null);
     const landable = !draft && (state === "ready" || state === "approved");
     items.push({
       kind: "pr", repo: REPO, number: p.number, title: p.title, lane, laneSource, state, stateSource, draft,
@@ -690,22 +1017,35 @@ export async function collect(): Promise<Snapshot> {
       next: pickNext(text), manifestLane: own?.lane ?? null, short: pickShort(text),
     });
   }
-  for (const i of issues) {
-    const { lane, laneSource } = laneOf(i.labels, i.number, true);
+  for (const i of activeIssues) {
+    const { lane, laneSource } = laneOf(i.labels, i.number, true, "issue");
     const bl = blocks.get(i.number) ?? [];
-    const own = bl.find((b) => b.lane === lane) ?? bl[0];
+    const issueBl = bl.filter((b) => b.kind === "issue");
+    const pool = issueBl.length ? issueBl : bl;
+    const own = pool.find((b) => b.lane === lane) ?? pool[0];
     const text = own?.text ?? "";
-    const blocker = pickBlocker(text);
+    let blocker = pickBlocker(text, freezeActive);
+    let bKind = blocker ? blockerKind(blocker) : null;
+    if (bKind === "freeze" || bKind === "ci-capacity") { blocker = null; bKind = null; }
+    else if (blocker && bKind === "item") {
+      const liveNums = extractDepNumbers(blocker, true, i.number).filter((n) => openItemNumbers.has(n));
+      if (!liveNums.length) {
+        if (liveNamedLane(blocker, lane, true)) bKind = "lane";
+        else { blocker = null; bKind = null; }
+      }
+    }
     items.push({
       kind: "issue", repo: REPO, number: i.number, title: i.title, lane, laneSource, state: blocker ? "blocked" : "open", stateSource: blocker ? "manifest" : "github",
       draft: false, url: i.url, updatedAt: i.updatedAt, ageHours: hoursSince(i.updatedAt),
-      blocker, blockerKind: blocker ? blockerKind(blocker) : null, waitingOnOperator: operatorRefs.has(i.number),
+      blocker, blockerKind: bKind, waitingOnOperator: operatorRefs.has(i.number),
       heldBy: [], head: null, ci: null, mergeState: null, review: null, next: pickNext(text), manifestLane: own?.lane ?? null, short: pickShort(text),
     });
   }
   for (const p of mergedPrs) {
-    const { lane, laneSource } = laneOf(p.labels, p.number, true);
-    if (!p.mergedAt || hoursSince(p.mergedAt) > 24) continue;
+    if (!p.mergedAt) continue;
+    const mergedMs = Date.parse(p.mergedAt);
+    if (!Number.isFinite(mergedMs) || mergedMs < dayStartMs || mergedMs >= dayEndMs) continue;
+    const { lane, laneSource } = laneOf(p.labels, p.number, true, "pr");
     items.push({
       kind: "pr", repo: REPO, number: p.number, title: p.title, lane, laneSource, state: "merged", stateSource: "github", draft: false,
       url: p.url, updatedAt: p.mergedAt, ageHours: hoursSince(p.mergedAt), blocker: null, blockerKind: null, waitingOnOperator: false,
@@ -715,7 +1055,7 @@ export async function collect(): Promise<Snapshot> {
 
   const byNumber = new Map(items.map((i) => [i.number, i]));
 
-  // Dependencies: #N references in blocker and "next" texts, lane mentions, and the freeze.
+  // Dependencies: live #N references in blocker and "next" texts, named live lane blockers, and active freeze only.
   const deps: Dependency[] = [];
   const seenDep = new Set<string>();
   const addDep = (d: Dependency) => { const k = `${d.from}>${d.to}`; if (!seenDep.has(k)) { seenDep.add(k); deps.push(d); } };
@@ -726,29 +1066,33 @@ export async function collect(): Promise<Snapshot> {
     if (it.blocker) texts.push({ t: it.blocker, viaBlocker: true });
     if (it.next) texts.push({ t: it.next, viaBlocker: false });
     for (const { t, viaBlocker } of texts) {
-      const refs = viaBlocker
-        ? nums(t)
-        : [...t.matchAll(/\b(?:held until|land after|lands? after|after|waiting (?:for|on)|blocked on|once)\b[^#.;:]{0,60}#(\d{2,5})/gi)].map((m) => +m[1]);
+      const refs = extractDepNumbers(t, viaBlocker, it.number);
+      let addedItemDep = false;
       for (const n of refs) {
         if (n === it.number) continue;
         const tgt = byNumber.get(n);
         if (!tgt || tgt.state === "merged") continue; // only live dependencies: the target must still be open
+        addedItemDep = true;
         addDep({ from, to: `${tgt.lane}:#${n}`, reason: cap(t, 200), source: "parsed", fromNumber: it.number, toNumber: n, toLane: tgt.lane });
       }
-      if (viaBlocker && !nums(t).length) {
-        const lane = namedLane(t) ?? (/\b(?:dispatch|qualification|RO)\b/.test(t) ? "release" : null);
-        if (lane && lane !== it.lane) addDep({ from, to: `${lane}:${/dispatch/i.test(t) ? "dispatch" : /qualification/i.test(t) ? "qualification" : "(no PR yet)"}`, reason: cap(t, 200), source: "parsed", fromNumber: it.number, toNumber: null, toLane: lane });
+      if (viaBlocker && !addedItemDep) {
+        const lane = liveNamedLane(t, it.lane, refs.length > 0);
+        if (lane) addDep({ from, to: `${lane}:${/dispatch/i.test(t) ? "dispatch" : /qualification/i.test(t) ? "qualification" : "(no PR yet)"}`, reason: cap(t, 200), source: "parsed", fromNumber: it.number, toNumber: null, toLane: lane });
       }
-      if (viaBlocker && /\bfreeze\b/i.test(t)) addDep({ from, to: "release:landing freeze", reason: cap(t, 200), source: "parsed", fromNumber: it.number, toNumber: null, toLane: "release" });
+      if (freezeActive && viaBlocker && it.blockerKind === "freeze") {
+        addDep({ from, to: "release:landing freeze", reason: cap(t, 200), source: "parsed", fromNumber: it.number, toNumber: null, toLane: "release" });
+      }
     }
   }
   // Inferred: every landable PR is held by the freeze (stated by RELEASE, applied by us).
-  for (const it of items.filter((i) => i.heldBy.includes("release-freeze") && !i.blocker)) {
-    addDep({ from: `${it.lane}:#${it.number}`, to: "release:landing freeze", reason: "Landing freeze is active; not on the revert/fix exempt list", source: "inferred", fromNumber: it.number, toNumber: null, toLane: "release" });
+  if (freezeActive) {
+    for (const it of items.filter((i) => i.heldBy.includes("release-freeze") && !i.blocker)) {
+      addDep({ from: `${it.lane}:#${it.number}`, to: "release:landing freeze", reason: "Landing freeze is active; not on the revert/fix exempt list", source: "inferred", fromNumber: it.number, toNumber: null, toLane: "release" });
+    }
   }
 
   const openPrNumbers = new Set(items.filter((i) => i.kind === "pr" && i.state !== "merged").map((i) => i.number));
-  const allHolds = parseHolds(manifests);
+  const allHolds = parseHolds(manifests, freezeActive, exempt, mergedPrNumbers);
   // A "closed on purpose" PR that GitHub shows open again is no hold any more: report the contradiction instead.
   const reopened = allHolds.filter((h) => /closed on purpose/.test(h.what) && Array.isArray(h.affects) && h.affects.some((n) => openPrNumbers.has(n)));
   const holds = allHolds.filter((h) => !reopened.includes(h));
@@ -804,13 +1148,13 @@ export async function collect(): Promise<Snapshot> {
     repo: REPO,
     thresholds: { stalePrHours: STALE_PR_HOURS, staleIssueHours: STALE_ISSUE_HOURS, staleManifestHours: STALE_MANIFEST_HOURS },
     lanes, items, dependencies: deps, holds,
-    operatorDecisions: decisions, liveAsks, pendingDeploys, releaseRun, held: [],
+    operatorDecisions: decisions, liveAsks, otherSessions, pendingDeploys, releaseRun, held: [],
     promises, stale,
-    release: parseRelease(manifests, allHolds, exempt, freezeActive, releases[0] ?? null),
+    release: parseRelease(manifests, holds, exempt, freezeActive, releases[0] ?? null),
     notes: {
-      sources: "GitHub live (gh), CHARTERS.md, manifests/*.md, tern ls --json",
+      sources: "GitHub live (gh), CHARTERS.md, manifests/*.md, tern inspect --json",
       parsing: "Dependencies, holds, blockers, operator decisions and promises are parsed from manifest free text (source: parsed) or concluded by the collector (source: inferred). GitHub review decisions are mostly empty because lanes approve with PR comments, so approved/changes come from the manifests.",
-      states: "pr: draft|ready|approved|changes|blocked|merged (merged = last 24 h). issue: open|blocked.",
+      states: "pr: draft|ready|approved|changes|blocked|merged (merged = today, Europe/Paris). issue: open|blocked.",
     },
   };
 }

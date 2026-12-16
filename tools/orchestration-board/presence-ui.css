@@ -1,0 +1,47 @@
+.presence-dialog {
+  width: min(460px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  padding: 22px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow);
+}
+.presence-dialog::backdrop { background: light-dark(rgba(20, 33, 31, .35), rgba(0, 0, 0, .65)); }
+.presence-dialog h2 { margin: 0 0 12px; font-size: 19px; line-height: 1.25; }
+.presence-dialog p { margin: 0 0 10px; color: var(--ink2); line-height: 1.5; }
+.presence-dialog .presence-dialog-error { color: var(--red); }
+.presence-dialog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.presence-dialog-actions button { padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; font-weight: 600; }
+.presence-dialog-actions button:hover:not(:disabled) { border-color: var(--ink2); }
+.presence-dialog-actions button:disabled { opacity: .6; cursor: wait; }
+.presence-dialog-actions .presence-dialog-confirm { background: light-dark(#176c65, #73c9bc); border-color: transparent; color: light-dark(#fff, #102522); }
+.presence-delivery { color: var(--ink2); font-size: 13px; min-width: 0; overflow-wrap: anywhere; }
+.presence-delivery strong { color: var(--ink); font-weight: 600; }
+.presence-delivery summary { cursor: pointer; padding-block: 4px; }
+.presence-delivery summary::marker { color: var(--muted); }
+.presence-delivery ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 8px 16px;
+  margin: 6px 0 0;
+  padding: 10px 12px;
+  list-style: none;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+}
+.presence-delivery li strong { display: block; }
+.presence-delivery button { min-height: 28px; max-width: 100%; color: var(--you); text-decoration: underline; text-underline-offset: 3px; }
+.presence-delivery p { margin: 8px 0 0; }
+@media (max-width: 640px) {
+  .presence-dialog { padding: 18px; }
+  .presence-dialog-actions button { flex: 1 1 auto; min-height: 44px; text-align: center; }
+  .presence-delivery summary { padding-block: 12px; }
+  .presence-delivery button { min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .presence-dialog, .presence-dialog::backdrop { animation: none; transition: none; }
+}

@@ -1,0 +1,407 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Departures — Orchestration board</title>
+  <script>
+    (function () {
+      try {
+        var p = new URLSearchParams(window.location.search).get("theme");
+        var t = null;
+        if (p === "light" || p === "dark") {
+          t = p;
+        } else if (p !== "auto") {
+          var s = window.localStorage.getItem("orch-board-theme");
+          if (s === "light" || s === "dark") t = s;
+        }
+        if (t) document.documentElement.dataset.theme = t;
+      } catch (_) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="../../design/tokens.css">
+  <link rel="stylesheet" href="../../design/components.css">
+  <link rel="stylesheet" href="./style.css">
+  <script src="./app.js" defer></script>
+</head>
+<body class="ob-root dep-body">
+  <!-- Shared Inline SVG Sprite (design-system symbols + departure board icons) -->
+  <svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" style="position: absolute; width: 0; height: 0; overflow: hidden;">
+    <defs>
+      <symbol id="ob-ic-working" viewBox="0 0 16 16">
+        <path d="M13.5 8a5.5 5.5 0 1 1-1.61-3.89"/>
+        <circle cx="11.9" cy="4.1" r="1" fill="currentColor" stroke="none"/>
+      </symbol>
+
+      <symbol id="ob-ic-waiting-session" viewBox="0 0 16 16">
+        <circle cx="4.25" cy="8" r="2.25"/>
+        <circle cx="11.75" cy="8" r="2.25"/>
+        <line x1="6.5" y1="8" x2="9.5" y2="8"/>
+      </symbol>
+
+      <symbol id="ob-ic-waiting-you" viewBox="0 0 16 16">
+        <path d="M8 2.25a3.5 3.5 0 0 0-3.5 3.5v2.2L3.25 10.5h9.5L11.5 7.95v-2.2A3.5 3.5 0 0 0 8 2.25Z"/>
+        <path d="M6.4 12.25a1.65 1.65 0 0 0 3.2 0"/>
+      </symbol>
+
+      <symbol id="ob-ic-blocked" viewBox="0 0 16 16">
+        <polygon points="5.5,2 10.5,2 14,5.5 14,10.5 10.5,14 5.5,14 2,10.5 2,5.5"/>
+        <line x1="5.25" y1="8" x2="10.75" y2="8"/>
+      </symbol>
+
+      <symbol id="ob-ic-stale" viewBox="0 0 16 16">
+        <circle cx="8" cy="8" r="5.75" stroke-dasharray="2.5 2"/>
+        <line x1="8" y1="4.75" x2="8" y2="8.5"/>
+        <circle cx="8" cy="11" r="0.7" fill="currentColor" stroke="none"/>
+      </symbol>
+
+      <symbol id="ob-ic-parked" viewBox="0 0 16 16">
+        <line x1="5.75" y1="3.75" x2="5.75" y2="12.25"/>
+        <line x1="10.25" y1="3.75" x2="10.25" y2="12.25"/>
+      </symbol>
+
+      <symbol id="ob-ic-done" viewBox="0 0 16 16">
+        <polyline points="3.25,8.5 6.5,11.75 12.75,4.75"/>
+      </symbol>
+
+      <symbol id="ob-ic-unknown" viewBox="0 0 16 16">
+        <circle cx="8" cy="8" r="5.75" stroke-dasharray="2.4 2.2"/>
+        <path d="M6.35 6.25a1.75 1.75 0 0 1 3.3.8c0 1.05-1.65 1.25-1.65 2.2"/>
+        <circle cx="8" cy="11.4" r="0.65" fill="currentColor" stroke="none"/>
+      </symbol>
+
+      <symbol id="ob-ic-chevron" viewBox="0 0 16 16">
+        <polyline points="6,4 10,8 6,12"/>
+      </symbol>
+
+      <symbol id="ob-ic-check-calm" viewBox="0 0 16 16">
+        <circle cx="8" cy="8" r="5.75"/>
+        <polyline points="5.4,8.25 7.2,10.05 10.75,6.25"/>
+      </symbol>
+
+      <symbol id="ob-ic-arrow-right" viewBox="0 0 16 16">
+        <line x1="3.25" y1="8" x2="12.75" y2="8"/>
+        <polyline points="9,4.75 12.75,8 9,11.25"/>
+      </symbol>
+
+      <symbol id="ob-ic-clock" viewBox="0 0 16 16">
+        <circle cx="8" cy="8" r="5.75"/>
+        <polyline points="8,4.75 8,8 10.25,9.5"/>
+      </symbol>
+
+      <symbol id="ob-ic-link" viewBox="0 0 16 16">
+        <path d="M6.5 9.5 9.5 6.5"/>
+        <path d="M8.5 4.25 9.75 3a2.47 2.47 0 0 1 3.5 3.5L12 7.75"/>
+        <path d="M7.5 11.75 6.25 13a2.47 2.47 0 0 1-3.5-3.5L4 8.25"/>
+      </symbol>
+
+      <!-- Departure board icons -->
+      <symbol id="dep-ic-departure" viewBox="0 0 20 20">
+        <path d="M2.5 15.75h15"/>
+        <path d="M3.25 10.5 6.2 11.7l9.8-3.6c.9-.35 1.45-1.15 1.15-1.9-.3-.75-1.2-1.05-2.1-.7l-3.65 1.35L6.5 4.2 4.9 4.8l3.05 3.45-3.25 1.2-1.45-.9-1.0.35 1.0 1.6Z"/>
+      </symbol>
+
+      <symbol id="dep-ic-megaphone" viewBox="0 0 20 20">
+        <path d="M3.5 8.25v3.5a1 1 0 0 0 1 1h2.25l5.75 3.25V4L6.75 7.25H4.5a1 1 0 0 0-1 1Z"/>
+        <path d="M6.5 12.75 7.6 16.5"/>
+        <path d="M15 7.5a3.2 3.2 0 0 1 0 5"/>
+        <path d="M16.75 5.75a5.7 5.7 0 0 1 0 8.5"/>
+      </symbol>
+
+      <symbol id="dep-ic-board" viewBox="0 0 16 16">
+        <rect x="2" y="2.5" width="12" height="11" rx="1.5"/>
+        <line x1="2" y1="6.25" x2="14" y2="6.25"/>
+        <line x1="2" y1="9.75" x2="14" y2="9.75"/>
+        <line x1="6.25" y1="2.5" x2="6.25" y2="13.5"/>
+      </symbol>
+
+      <!-- Page control icons -->
+      <symbol id="ob-ic-close" viewBox="0 0 16 16">
+        <line x1="4" y1="4" x2="12" y2="12"/>
+        <line x1="12" y1="4" x2="4" y2="12"/>
+      </symbol>
+
+      <symbol id="ob-ic-back" viewBox="0 0 16 16">
+        <line x1="12.75" y1="8" x2="3.25" y2="8"/>
+        <polyline points="7,4.75 3.25,8 7,11.25"/>
+      </symbol>
+
+      <symbol id="ob-ic-search" viewBox="0 0 16 16">
+        <circle cx="7" cy="7" r="4.25"/>
+        <line x1="10.2" y1="10.2" x2="13.5" y2="13.5"/>
+      </symbol>
+
+      <symbol id="ob-ic-refresh" viewBox="0 0 16 16">
+        <path d="M13 8a5 5 0 1 1-1.5-3.55"/>
+        <polyline points="13,3 13,6 10,6"/>
+      </symbol>
+
+      <symbol id="ob-ic-relay" viewBox="0 0 16 16">
+        <path d="M2.5 8a5.5 5.5 0 0 1 11 0"/>
+        <path d="M5 8a3 3 0 0 1 6 0"/>
+        <circle cx="8" cy="11" r="1.25"/>
+      </symbol>
+
+      <symbol id="ob-ic-external" viewBox="0 0 16 16">
+        <polyline points="9.5,3 13,3 13,6.5"/>
+        <line x1="7" y1="9" x2="13" y2="3"/>
+        <path d="M12 9.5V12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h2.5"/>
+      </symbol>
+
+      <symbol id="ob-ic-theme-auto" viewBox="0 0 16 16">
+        <circle cx="8" cy="8" r="5.5"/>
+        <path d="M8 2.5v11A5.5 5.5 0 0 0 8 2.5Z" fill="currentColor" stroke="none"/>
+      </symbol>
+
+      <symbol id="ob-ic-theme-light" viewBox="0 0 16 16">
+        <circle cx="8" cy="8" r="2.75"/>
+        <line x1="8" y1="1.75" x2="8" y2="3.25"/>
+        <line x1="8" y1="12.75" x2="8" y2="14.25"/>
+        <line x1="1.75" y1="8" x2="3.25" y2="8"/>
+        <line x1="12.75" y1="8" x2="14.25" y2="8"/>
+        <line x1="3.58" y1="3.58" x2="4.64" y2="4.64"/>
+        <line x1="11.36" y1="11.36" x2="12.42" y2="12.42"/>
+        <line x1="12.42" y1="3.58" x2="11.36" y2="4.64"/>
+        <line x1="4.64" y1="11.36" x2="3.58" y2="12.42"/>
+      </symbol>
+
+      <symbol id="ob-ic-theme-dark" viewBox="0 0 16 16">
+        <path d="M12.5 9.8A5.2 5.2 0 0 1 6.2 3.5a5.5 5.5 0 1 0 6.3 6.3Z"/>
+      </symbol>
+
+      <symbol id="ob-ic-restore" viewBox="0 0 16 16">
+        <line x1="2.75" y1="8" x2="10.25" y2="8"/>
+        <polyline points="7.25,5 10.25,8 7.25,11"/>
+        <line x1="13" y1="3.5" x2="13" y2="12.5"/>
+      </symbol>
+
+      <!-- Section heading icons -->
+      <symbol id="ob-ic-sec-needs" viewBox="0 0 16 16">
+        <path d="M2.5 4a1.5 1.5 0 0 1 1.5-1.5h8A1.5 1.5 0 0 1 13.5 4v5.75a1.5 1.5 0 0 1-1.5 1.5H6.5L3.5 13.75v-2.5H4a1.5 1.5 0 0 1-1.5-1.5V4Z"/>
+        <path d="M6.75 5.6a1.35 1.35 0 0 1 2.55.6c0 .8-1.3 1-1.3 1.7"/>
+        <circle cx="8" cy="9.5" r="0.6" fill="currentColor" stroke="none"/>
+      </symbol>
+
+      <symbol id="ob-ic-sec-release" viewBox="0 0 16 16">
+        <path d="M8 2.25 13.25 5.25v5.5L8 13.75 2.75 10.75v-5.5L8 2.25Z"/>
+        <polyline points="2.75,5.25 8,8.25 13.25,5.25"/>
+        <line x1="8" y1="8.25" x2="8" y2="13.75"/>
+      </symbol>
+
+      <symbol id="ob-ic-sec-goals" viewBox="0 0 16 16">
+        <circle cx="8" cy="8" r="5.75"/>
+        <circle cx="8" cy="8" r="2.75"/>
+        <circle cx="8" cy="8" r="0.75" fill="currentColor" stroke="none"/>
+      </symbol>
+
+      <symbol id="ob-ic-sec-details" viewBox="0 0 16 16">
+        <polygon points="8,2.5 13.5,5.5 8,8.5 2.5,5.5"/>
+        <polyline points="2.5,8.5 8,11.5 13.5,8.5"/>
+        <polyline points="2.5,11.25 8,14.25 13.5,11.25"/>
+      </symbol>
+
+      <!-- Folded section row icons -->
+      <symbol id="ob-ic-fold-sessions" viewBox="0 0 16 16">
+        <rect x="2" y="3" width="12" height="10" rx="1.75"/>
+        <polyline points="4.75,6.5 6.75,8.25 4.75,10"/>
+        <line x1="8.25" y1="10" x2="11.25" y2="10"/>
+      </symbol>
+
+      <symbol id="ob-ic-fold-prs" viewBox="0 0 16 16">
+        <circle cx="4.5" cy="4" r="1.5"/>
+        <circle cx="4.5" cy="12" r="1.5"/>
+        <circle cx="11.5" cy="12" r="1.5"/>
+        <line x1="4.5" y1="5.5" x2="4.5" y2="10.5"/>
+        <path d="M11.5 10.5V6.5a2 2 0 0 0-2-2H8"/>
+        <polyline points="9.25,3.25 8,4.5 9.25,5.75"/>
+      </symbol>
+
+      <symbol id="ob-ic-fold-today" viewBox="0 0 16 16">
+        <rect x="2.25" y="3.5" width="11.5" height="10.25" rx="1.5"/>
+        <line x1="2.25" y1="6.75" x2="13.75" y2="6.75"/>
+        <line x1="5.25" y1="2" x2="5.25" y2="4.5"/>
+        <line x1="10.75" y1="2" x2="10.75" y2="4.5"/>
+      </symbol>
+
+      <symbol id="ob-ic-fold-capacity" viewBox="0 0 16 16">
+        <path d="M2.75 11.25a5.75 5.75 0 1 1 10.5 0"/>
+        <line x1="8" y1="9.75" x2="11" y2="6.25"/>
+        <circle cx="8" cy="10.25" r="1" fill="currentColor" stroke="none"/>
+      </symbol>
+
+      <symbol id="ob-ic-fold-gaps" viewBox="0 0 16 16">
+        <path d="M8 2.5 13.75 12.75H2.25L8 2.5Z"/>
+        <line x1="8" y1="6.5" x2="8" y2="9.25"/>
+        <circle cx="8" cy="11" r="0.65" fill="currentColor" stroke="none"/>
+      </symbol>
+    </defs>
+  </svg>
+
+  <header class="flow-header dep-header">
+    <div class="flow-wrap dep-header__inner">
+      <div class="dep-header__brand">
+        <span class="dep-brand-badge" aria-hidden="true">
+          <svg class="ob-icon dep-brand-badge__ic" viewBox="0 0 20 20"><use href="#dep-ic-departure"/></svg>
+        </span>
+        <div class="dep-brand-stack">
+          <div class="dep-brand-row">
+            <h1 class="ob-h dep-brand-title" id="product-name">Orchestration board</h1>
+            <span class="dep-board-tag">DEPARTURES</span>
+            <span class="ob-chip flow-sample-tag" id="sample-tag" hidden>SAMPLE</span>
+          </div>
+          <span class="flow-updated dep-updated" id="updated-slot"></span>
+        </div>
+      </div>
+
+      <div class="dep-clock" id="paris-clock" aria-label="Paris local time">
+        <span class="dep-clock__time" id="paris-clock-time">--:--:--</span>
+        <span class="dep-clock__meta">
+          <span class="dep-clock__tz">PARIS</span>
+          <span class="dep-clock__date" id="paris-clock-date">---</span>
+        </span>
+      </div>
+
+      <div class="flow-header__controls dep-header__controls">
+        <button type="button" class="ob-btn ob-btn--secondary ob-btn--sm" id="review-activity-btn" data-focus-key="review-activity-btn" hidden>Review activity</button>
+        <button type="button" class="ob-btn ob-btn--secondary ob-btn--sm flow-presence-btn" id="presence-btn" data-focus-key="presence-btn" role="switch" aria-checked="false" disabled>
+          <span class="flow-presence-dot" aria-hidden="true"></span>
+          <span id="presence-label">Available</span>
+          <span class="flow-presence-since" id="presence-since" hidden></span>
+        </button>
+        <button type="button" class="ob-btn ob-btn--ghost ob-btn--sm flow-icon-btn" id="relay-btn" data-focus-key="relay-btn" aria-label="Relay receipts" title="Relay receipts" hidden>
+          <svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-relay"/></svg>
+          <span class="flow-relay-text" id="relay-text" hidden></span>
+        </button>
+        <button type="button" class="ob-btn ob-btn--ghost ob-btn--sm flow-icon-btn" id="finder-btn" data-focus-key="finder-btn" aria-label="Find session, PR or item" title="Find (Ctrl/Cmd+K or /)" aria-haspopup="dialog" aria-keyshortcuts="Control+k Meta+k /">
+          <svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-search"/></svg>
+        </button>
+        <button type="button" class="ob-btn ob-btn--ghost ob-btn--sm flow-icon-btn" id="refresh-btn" data-focus-key="refresh-btn" aria-label="Refresh state now" title="Refresh state now">
+          <svg class="ob-icon ob-icon--sm flow-refresh-ic" aria-hidden="true"><use href="#ob-ic-refresh"/></svg>
+        </button>
+        <button type="button" class="ob-btn ob-btn--ghost ob-btn--sm flow-icon-btn flow-theme-btn" id="theme-btn" data-focus-key="theme-btn" aria-label="Theme: Auto" title="Theme: Auto">
+          <svg class="ob-icon ob-icon--sm" aria-hidden="true"><use id="theme-icon-use" href="#ob-ic-theme-auto"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="flow-offline" id="offline-banner" role="status" aria-live="polite" hidden>
+    <div class="flow-wrap flow-offline__inner">
+      <svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-stale"/></svg>
+      <span id="offline-text"></span>
+    </div>
+  </div>
+
+  <main class="flow-wrap flow-main dep-main" id="main-content">
+    <section class="dep-section dep-gatecall-sec" id="needs-section" aria-labelledby="needs-heading">
+      <h2 class="ob-sr-only" id="needs-heading">Gate calls needing your decision</h2>
+      <div id="needs-body"></div>
+      <div class="dep-sr-compat" hidden>
+        <span id="needs-count"></span>
+        <div id="needs-links"></div>
+      </div>
+    </section>
+
+    <div class="dep-ticker" id="headline-wrap" hidden>
+      <span class="dep-ticker__tag">DISPATCH</span>
+      <p class="dep-ticker__text" id="headline"></p>
+    </div>
+
+    <section class="dep-section dep-release-sec" id="release-section" aria-labelledby="release-heading"></section>
+
+    <section class="dep-section dep-goals-sec" id="goals-section" aria-labelledby="goals-heading">
+      <div class="dep-board-head">
+        <div class="dep-board-head__left">
+          <span class="dep-sec-badge" aria-hidden="true">
+            <svg class="ob-icon" viewBox="0 0 20 20"><use href="#dep-ic-departure"/></svg>
+          </span>
+          <h2 class="dep-sec-title" id="goals-heading">DEPARTURES · ACTIVE GOALS</h2>
+          <span id="goals-count"></span>
+        </div>
+        <span class="dep-board-head__note">ALL TIMES PARIS (CET/CEST)</span>
+      </div>
+      <div class="dep-table-frame" id="goals-body"></div>
+    </section>
+
+    <section class="dep-section dep-folds-sec" id="folds-section" aria-labelledby="folds-heading">
+      <div class="dep-board-head">
+        <div class="dep-board-head__left">
+          <span class="dep-sec-badge" aria-hidden="true">
+            <svg class="ob-icon"><use href="#dep-ic-board"/></svg>
+          </span>
+          <h2 class="dep-sec-title" id="folds-heading">OTHER BOARDS</h2>
+        </div>
+        <span class="dep-board-head__note">SELECT A BOARD TO EXPAND</span>
+      </div>
+      <div class="dep-folds-stack" id="folds-body"></div>
+    </section>
+  </main>
+
+  <footer class="flow-footer dep-footer">
+    <div class="flow-wrap flow-footer__inner">
+      <span class="dep-footer__info">DEPARTURES DISPLAY · AUTO-REFRESH 15S</span>
+      <a class="flow-text-link" href="/classic">Classic board</a>
+    </div>
+  </footer>
+
+  <div class="flow-toast" id="jump-toast" role="status" aria-live="polite" hidden></div>
+
+  <div class="flow-drawer-backdrop" id="drawer-backdrop" hidden></div>
+  <aside class="flow-drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" hidden>
+    <header class="flow-drawer__head">
+      <div class="flow-drawer__title-wrap">
+        <button type="button" class="ob-btn ob-btn--ghost ob-btn--sm flow-drawer__back" id="drawer-back" hidden>
+          <svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-back"/></svg>
+          <span>Back</span>
+        </button>
+        <h2 class="ob-h ob-h--md flow-drawer__title" id="drawer-title" tabindex="-1"></h2>
+        <p class="flow-drawer__sub" id="drawer-sub" hidden></p>
+        <div class="ob-cluster ob-cluster--xs" id="drawer-badges"></div>
+      </div>
+      <button type="button" class="ob-btn ob-btn--ghost ob-btn--sm flow-drawer__close" id="drawer-close" aria-label="Close details">
+        <svg class="ob-icon" aria-hidden="true"><use href="#ob-ic-close"/></svg>
+      </button>
+    </header>
+    <div class="flow-drawer__body" id="drawer-body"></div>
+  </aside>
+
+  <dialog class="flow-dialog flow-presence-dialog" id="presence-dialog" aria-labelledby="presence-dialog-title" aria-describedby="presence-dialog-desc">
+    <h2 class="ob-h ob-h--lg" id="presence-dialog-title"></h2>
+    <div class="flow-dialog__desc" id="presence-dialog-desc"></div>
+    <p class="flow-dialog__error" id="presence-dialog-error" role="alert" hidden></p>
+    <div class="flow-dialog__actions">
+      <button type="button" class="ob-btn ob-btn--secondary" id="presence-cancel">Cancel</button>
+      <button type="button" class="ob-btn ob-btn--primary" id="presence-confirm"></button>
+    </div>
+  </dialog>
+
+  <dialog class="flow-dialog flow-finder" id="finder-dialog" aria-label="Quick find">
+    <div class="flow-finder__bar">
+      <svg class="ob-icon ob-icon--sm flow-finder__ic" aria-hidden="true"><use href="#ob-ic-search"/></svg>
+      <input
+        type="text"
+        class="flow-finder__input"
+        id="finder-input"
+        role="combobox"
+        aria-label="Find a session, PR or item"
+        placeholder="Find flight, session, PR or item…"
+        aria-controls="finder-list"
+        aria-autocomplete="list"
+        aria-expanded="true"
+        autocomplete="off"
+        spellcheck="false"
+        enterkeyhint="go"
+      >
+      <button type="button" class="ob-btn ob-btn--ghost ob-btn--sm flow-icon-btn" id="finder-close" aria-label="Close finder">
+        <svg class="ob-icon" aria-hidden="true"><use href="#ob-ic-close"/></svg>
+      </button>
+    </div>
+    <div class="flow-finder__list" id="finder-list" role="listbox" aria-label="Search results"></div>
+    <div class="flow-finder__foot">
+      <span id="finder-status" role="status"></span>
+      <span class="flow-finder__hint">↑ ↓ Navigate · Enter Open · Esc Close</span>
+    </div>
+  </dialog>
+</body>
+</html>

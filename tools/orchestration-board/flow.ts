@@ -236,12 +236,15 @@ export function parseGoalSteps(raw: string): { stages: FlowStage[]; gaps: string
   return { stages, gaps };
 }
 
+/** A goal's `waiting on` that says nothing is pending (`nothing`, `none`, `—`) is no wait at all. */
+const NO_WAIT_RE = /^(?:(?:none|nothing|n\/a|tbd)\b|[-—?]\s*$)/i;
+
 function fallbackGoalStages(entry: BoardGoalEntry): FlowStage[] {
   const stages: FlowStage[] = [];
   if (entry.since !== null) {
     stages.push({ label: "Started", status: "done", owner: null, since: entry.since });
   }
-  if (entry.waitingOn) {
+  if (entry.waitingOn && !NO_WAIT_RE.test(entry.waitingOn.trim())) {
     const clauses = entry.waitingOn
       .split(/,\s*then\s+/i)
       .map((c) => c.trim())

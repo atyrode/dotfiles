@@ -1,7 +1,8 @@
 #!/usr/bin/env bun
 /**
  * The live dashboard.
- *   GET  /             the dashboard, rendered from the latest state
+ *   GET  /             the Flow board; it reads /state.json (state.flow) and takes its style and script from /flow and /design
+ *   GET  /classic      the previous dashboard, rendered from the latest state
  *   GET  /state.json   the latest state (snapshot plus board)
  *   POST /refresh      collect again and answer the new state
  *   POST /focus        body: a Tern pane id of a lane session; brings that tab forward
@@ -9,9 +10,11 @@
  *
  * Usage: bun serve.ts [--port 8787] [--host 127.0.0.1] [--interval 300] [--out DIR]
  */
-import { pendingAsks, releaseStatus, TERN } from "./collect.ts";
+import { pendingAsks, releasePathFor, releaseStatus, TERN } from "./collect.ts";
 import { applyHeld, page, readHeld, readPresence, refresh, saveState, writeHeld, writePresence } from "./refresh.ts";
 import { usage } from "./usage.ts";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { State } from "./refresh.ts";
 
 const arg = (name: string, fallback: string) => {
@@ -54,8 +57,16 @@ function refreshRelease(): Promise<void> {
   if (releaseInflight) return releaseInflight;
   if (!current || Date.now() - lastRelease < MIN_GAP_MS) return Promise.resolve();
   lastRelease = Date.now();
-  releaseInflight = releaseStatus().then((release) => {
-    if (current) current = applyHeld({ ...current, ...release }, Date.now());
+  const base = current;
+  releaseInflight = Promise.all([
+    releaseStatus(),
+    // Bounded by releasePathFor's own timeout; it never throws.
+    releasePathFor(base.boardReport.release, base.release.lastShipped),
+  ]).then(([status, path]) => {
+    if (!current) return;
+    // A failed check keeps the last verified path rather than blanking the release.
+    const releasePath = path.releasePath ?? current.releasePath;
+    current = applyHeld({ ...current, ...status, releasePath, releasePathError: path.releasePath ? null : path.releasePathError }, Date.now());
   }).finally(() => { releaseInflight = null; });
   return releaseInflight;
 }
@@ -70,6 +81,25 @@ async function refreshOnce(): Promise<State> {
     return current;
   }).finally(() => { inflight = null; });
   return inflight;
+}
+
+const CSS = "text/css; charset=utf-8";
+const JS = "text/javascript; charset=utf-8";
+/** The only files served besides the pages: the Flow board's own assets and its design tokens. */
+const STATIC: Record<string, [string, string]> = {
+  "/flow/style.css": ["flow/style.css", CSS],
+  "/flow/app.js": ["flow/app.js", JS],
+  "/design/tokens.css": ["design/tokens.css", CSS],
+  "/design/components.css": ["design/components.css", CSS],
+  "/fixture.json": ["flow/fixture.json", "application/json"], // only read for ?fixture=1; the page uses /state.json when it has a flow
+};
+/** The Flow page, with its relative asset links pointed at the routes above. */
+function flowPage(): string {
+  return readFileSync(join(import.meta.dir, "flow/index.html"), "utf8")
+    .replace('href="../design/tokens.css"', 'href="/design/tokens.css"')
+    .replace('href="../design/components.css"', 'href="/design/components.css"')
+    .replace('href="./style.css"', 'href="/flow/style.css"')
+    .replace('src="./app.js"', 'src="/flow/app.js"');
 }
 
 await refreshOnce();
@@ -149,6 +179,13 @@ Bun.serve({
       return json(current);
     }
     if (req.method === "GET" && url.pathname === "/") {
+      return new Response(flowPage(), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+    }
+    if (req.method === "GET" && url.pathname in STATIC) {
+      const [file, type] = STATIC[url.pathname]!;
+      return new Response(Bun.file(join(import.meta.dir, file)), { headers: { "content-type": type, "cache-control": "no-store" } });
+    }
+    if (req.method === "GET" && url.pathname === "/classic") {
       try { await refreshAsks(); } catch { return new Response("session status unavailable", { status: 502 }); }
       return new Response(page(applyHeld(current, Date.now())), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
     }

@@ -247,7 +247,7 @@ function makeDeadlineGhRunner(deadlineMs: number, timeoutMessage: string): GhRun
       new Response(p.stderr).text(),
       p.exited,
     ]);
-    if (p.killed || p.signalCode === "SIGTERM" || p.signalCode === "SIGKILL") {
+    if (p.signalCode === "SIGTERM" || p.signalCode === "SIGKILL") { // `p.killed` is also true after a normal exit when a timeout is set
       throw new Error(timeoutMessage);
     }
     if (code !== 0) {

@@ -375,6 +375,22 @@ describe("goals, parseGoalSteps, and parseBoardReport steps", () => {
     expect(quoted).toBeDefined();
     expect(quoted!.length).toBeLessThanOrEqual(60);
   });
+
+  test("a goal that waits on nothing is not blocked", () => {
+    const view = buildFlowView(makeSnapshot({
+      boardReport: reportedBoard({
+        goals: {
+          reported: true,
+          skipped: 0,
+          entries: [
+            { goal: "Finished clean-up", waitingOn: "nothing", owner: null, since: "2026-12-16T19:00:00Z" },
+          ],
+        },
+      }),
+    }), NOW_MS);
+    expect(view.goals[0].stages.map((s) => s.status)).toEqual(["done", "queued"]);
+    expect(view.goals[0].status).not.toBe("blocked");
+  });
 });
 
 describe("lane to goal mapping", () => {

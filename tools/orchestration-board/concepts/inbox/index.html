@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Inbox · Orchestration</title>
+<script>
+(function () {
+  try {
+    var t = new URLSearchParams(location.search).get("theme");
+    if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
+  } catch (e) {}
+})();
+</script>
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+  <div class="page">
+    <header id="header" class="page-header" aria-label="Overview"></header>
+    <main class="stack" id="main">
+      <section id="sec-needs" class="section section-needs" aria-labelledby="h-needs"></section>
+      <section id="sec-release" class="section section-release" aria-labelledby="h-release"></section>
+      <section id="sec-sessions" class="section section-sessions" aria-label="Other sessions"></section>
+      <section id="sec-today" class="section section-today" aria-labelledby="h-today"></section>
+    </main>
+    <noscript><p class="noscript">Enable JavaScript to load live orchestration state.</p></noscript>
+  </div>
+</body>
+</html>

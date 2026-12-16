@@ -1,0 +1,1890 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Orchestration board · design system</title>
+  <link rel="stylesheet" href="./tokens.css">
+  <link rel="stylesheet" href="./components.css">
+  <style>
+    /* Specimen-only layout chrome (kept separate from the reusable library) */
+    html {
+      overflow-x: clip;
+    }
+
+    body {
+      margin: 0;
+      font-family: var(--ob-font-sans);
+      font-size: var(--ob-text-sm);
+      line-height: var(--ob-leading-base);
+      background: var(--ob-bg);
+      color: var(--ob-ink);
+      overflow-x: clip;
+    }
+
+    .spec-header {
+      padding: var(--ob-space-4) var(--ob-space-5);
+      background: var(--ob-surface);
+      border-bottom: var(--ob-border-1) solid var(--ob-line);
+    }
+
+    .spec-header__inner {
+      max-width: 1600px;
+      margin: 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: var(--ob-space-2) var(--ob-space-5);
+    }
+
+    .spec-header__title {
+      margin: 0;
+      font-size: var(--ob-text-lg);
+      font-weight: var(--ob-weight-bold);
+      letter-spacing: var(--ob-tracking-tight);
+    }
+
+    .spec-header__notes {
+      margin: var(--ob-space-1) 0 0;
+      max-width: 78ch;
+      font-size: var(--ob-text-xs);
+      color: var(--ob-ink-muted);
+    }
+
+    .spec-split {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    @media (min-width: 1100px) {
+      .spec-split {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      }
+    }
+
+    .spec-col {
+      padding: var(--ob-space-5) var(--ob-space-4) var(--ob-space-8);
+      min-width: 0;
+    }
+
+    @media (min-width: 1100px) {
+      .spec-col {
+        padding: var(--ob-space-5) var(--ob-space-5) var(--ob-space-8);
+      }
+
+      .spec-col + .spec-col {
+        border-left: var(--ob-border-1) solid var(--ob-line);
+      }
+    }
+
+    .spec-col__banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--ob-space-2);
+      padding-bottom: var(--ob-space-3);
+      margin-bottom: var(--ob-space-4);
+      border-bottom: var(--ob-border-1) solid var(--ob-line);
+    }
+
+    .spec-caption {
+      margin: 0;
+      font-size: var(--ob-text-xs);
+      color: var(--ob-ink-muted);
+    }
+
+    .spec-swatch-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));
+      gap: var(--ob-space-2);
+    }
+
+    .spec-swatch-grid--status {
+      grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+    }
+
+    .spec-swatch,
+    .spec-st-swatch {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding: var(--ob-space-2);
+      border-radius: var(--ob-radius-sm);
+      background: var(--ob-surface);
+      border: var(--ob-border-1) solid var(--ob-line);
+      min-width: 0;
+    }
+
+    .spec-swatch__chip {
+      display: block;
+      height: 24px;
+      border-radius: var(--ob-radius-xs);
+      border: var(--ob-border-1) solid var(--ob-line);
+    }
+
+    .spec-st-swatch__chips {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 3px;
+      height: 22px;
+    }
+
+    .spec-st-swatch__chips > span {
+      border-radius: 3px;
+    }
+
+    .spec-swatch__name {
+      font-size: var(--ob-text-xs);
+      font-weight: var(--ob-weight-semibold);
+      color: var(--ob-ink);
+    }
+
+    .spec-swatch__tok {
+      font-size: var(--ob-text-2xs);
+      color: var(--ob-ink-muted);
+      background: transparent;
+      padding: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .spec-table-wrap {
+      overflow-x: auto;
+      max-width: 100%;
+    }
+
+    .spec-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: var(--ob-text-xs);
+    }
+
+    .spec-table th,
+    .spec-table td {
+      text-align: left;
+      padding: var(--ob-space-2) var(--ob-space-3);
+      border-bottom: var(--ob-border-1) solid var(--ob-line);
+      vertical-align: middle;
+    }
+
+    .spec-table tbody tr:last-child td {
+      border-bottom: 0;
+    }
+
+    .spec-table th {
+      font-size: var(--ob-text-2xs);
+      font-weight: var(--ob-weight-bold);
+      letter-spacing: var(--ob-tracking-caps);
+      text-transform: uppercase;
+      color: var(--ob-ink-muted);
+    }
+
+    .spec-note {
+      color: var(--ob-ink-muted);
+    }
+
+    .spec-bar-sample {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      height: 24px;
+      padding: 0 var(--ob-space-2) 0 var(--ob-space-3);
+      border-radius: var(--ob-radius-xs);
+      background: var(--ob-surface);
+      border: var(--ob-border-1) solid var(--ob-line);
+      overflow: hidden;
+    }
+
+    .spec-bar-sample::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      width: var(--ob-border-bar);
+      background: var(--st-solid);
+    }
+
+    .spec-bar-sample[data-status="waiting-you"]::before {
+      width: var(--ob-border-bar-loud);
+    }
+
+    .spec-bar-sample[data-status="blocked"]::before {
+      width: var(--ob-border-bar-loud);
+      background: repeating-linear-gradient(-45deg, var(--st-solid) 0 3px, var(--st-bg) 3px 6px);
+    }
+
+    .spec-bar-sample[data-status="waiting-session"]::before {
+      background: repeating-linear-gradient(180deg, var(--st-solid) 0 7px, transparent 7px 10px);
+    }
+
+    .spec-bar-sample[data-status="stale"]::before {
+      background: repeating-linear-gradient(180deg, var(--st-solid) 0 3px, transparent 3px 6px);
+    }
+
+    .spec-bar-sample[data-status="parked"]::before {
+      background: transparent;
+      border-right: var(--ob-border-1) solid var(--st-line);
+    }
+
+    .spec-bar-sample[data-status="done"]::before {
+      background: var(--st-line);
+    }
+
+    .spec-bar-sample[data-status="unknown"]::before {
+      background: transparent;
+      border-right: 2px dashed var(--st-line);
+    }
+
+    .spec-bar-sample__label {
+      font-family: var(--ob-font-mono);
+      font-size: var(--ob-text-2xs);
+      color: var(--ob-ink-muted);
+      white-space: nowrap;
+    }
+
+    .spec-greyscale {
+      filter: grayscale(1);
+    }
+
+    .spec-type-row {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      padding-bottom: var(--ob-space-2);
+      border-bottom: var(--ob-border-1) solid var(--ob-line);
+    }
+
+    .spec-type-row:last-child {
+      padding-bottom: 0;
+      border-bottom: 0;
+    }
+
+    .spec-type-row > code {
+      align-self: flex-start;
+      font-size: var(--ob-text-2xs);
+      color: var(--ob-ink-muted);
+    }
+
+    .spec-foundations-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: var(--ob-space-3);
+    }
+
+    @media (min-width: 560px) {
+      .spec-foundations-grid {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      }
+    }
+
+    .spec-space-row {
+      display: grid;
+      grid-template-columns: 102px 34px minmax(0, 1fr);
+      align-items: center;
+      gap: var(--ob-space-2);
+      font-size: var(--ob-text-2xs);
+    }
+
+    .spec-space-px {
+      font-family: var(--ob-font-mono);
+      font-variant-numeric: tabular-nums;
+      color: var(--ob-ink-muted);
+    }
+
+    .spec-space-bar {
+      display: block;
+      height: 10px;
+      border-radius: 2px;
+      background: var(--ob-accent);
+    }
+
+    .spec-radius-item {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .spec-radius-box {
+      display: block;
+      width: 34px;
+      height: 26px;
+      background: var(--ob-surface-sunk);
+      border: 1.5px solid var(--ob-line-strong);
+    }
+
+    .spec-motion-notes p {
+      margin: 0 0 var(--ob-space-1);
+      font-size: var(--ob-text-xs);
+      color: var(--ob-ink-muted);
+    }
+
+    .spec-motion-notes p:last-child {
+      margin-bottom: 0;
+    }
+
+    .spec-time-demo {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 2px;
+    }
+
+    .spec-time-demo__label {
+      font-size: var(--ob-text-2xs);
+      font-weight: var(--ob-weight-semibold);
+      color: var(--ob-ink-faint);
+      text-transform: uppercase;
+      letter-spacing: var(--ob-tracking-caps);
+    }
+
+    .spec-states-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: var(--ob-space-3);
+    }
+
+    @media (min-width: 560px) {
+      .spec-states-grid {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      }
+    }
+  </style>
+</head>
+<body>
+  <!-- ======================================================================
+       Shared Inline SVG Sprite (16x16 viewBox, 1.5px stroke, round caps)
+       Exact symbol IDs documented in components.css.
+       ====================================================================== -->
+  <svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" style="position: absolute; width: 0; height: 0; overflow: hidden;">
+    <defs>
+      <!-- 1. working: 270-degree spinner arc with directional leading dot -->
+      <symbol id="ob-ic-working" viewBox="0 0 16 16">
+        <path d="M13.5 8a5.5 5.5 0 1 1-1.61-3.89"/>
+        <circle cx="11.9" cy="4.1" r="1" fill="currentColor" stroke="none"/>
+      </symbol>
+
+      <!-- 2. waiting-session: two linked nodes -->
+      <symbol id="ob-ic-waiting-session" viewBox="0 0 16 16">
+        <circle cx="4.25" cy="8" r="2.25"/>
+        <circle cx="11.75" cy="8" r="2.25"/>
+        <line x1="6.5" y1="8" x2="9.5" y2="8"/>
+      </symbol>
+
+      <!-- 3. waiting-you: alert bell (operator attention) -->
+      <symbol id="ob-ic-waiting-you" viewBox="0 0 16 16">
+        <path d="M8 2.25a3.5 3.5 0 0 0-3.5 3.5v2.2L3.25 10.5h9.5L11.5 7.95v-2.2A3.5 3.5 0 0 0 8 2.25Z"/>
+        <path d="M6.4 12.25a1.65 1.65 0 0 0 3.2 0"/>
+      </symbol>
+
+      <!-- 4. blocked: octagon with horizontal stop bar -->
+      <symbol id="ob-ic-blocked" viewBox="0 0 16 16">
+        <polygon points="5.5,2 10.5,2 14,5.5 14,10.5 10.5,14 5.5,14 2,10.5 2,5.5"/>
+        <line x1="5.25" y1="8" x2="10.75" y2="8"/>
+      </symbol>
+
+      <!-- 5. stale: dashed clock outline with exclamation mark -->
+      <symbol id="ob-ic-stale" viewBox="0 0 16 16">
+        <circle cx="8" cy="8" r="5.75" stroke-dasharray="2.5 2"/>
+        <line x1="8" y1="4.75" x2="8" y2="8.5"/>
+        <circle cx="8" cy="11" r="0.7" fill="currentColor" stroke="none"/>
+      </symbol>
+
+      <!-- 6. parked: two vertical pause bars -->
+      <symbol id="ob-ic-parked" viewBox="0 0 16 16">
+        <line x1="5.75" y1="3.75" x2="5.75" y2="12.25"/>
+        <line x1="10.25" y1="3.75" x2="10.25" y2="12.25"/>
+      </symbol>
+
+      <!-- 7. done: crisp checkmark -->
+      <symbol id="ob-ic-done" viewBox="0 0 16 16">
+        <polyline points="3.25,8.5 6.5,11.75 12.75,4.75"/>
+      </symbol>
+
+      <!-- 8. unknown: question mark inside dashed circle -->
+      <symbol id="ob-ic-unknown" viewBox="0 0 16 16">
+        <circle cx="8" cy="8" r="5.75" stroke-dasharray="2.4 2.2"/>
+        <path d="M6.35 6.25a1.75 1.75 0 0 1 3.3.8c0 1.05-1.65 1.25-1.65 2.2"/>
+        <circle cx="8" cy="11.4" r="0.65" fill="currentColor" stroke="none"/>
+      </symbol>
+
+      <!-- Utility icons -->
+      <symbol id="ob-ic-chevron" viewBox="0 0 16 16">
+        <polyline points="6,4 10,8 6,12"/>
+      </symbol>
+
+      <symbol id="ob-ic-check-calm" viewBox="0 0 16 16">
+        <circle cx="8" cy="8" r="5.75"/>
+        <polyline points="5.4,8.25 7.2,10.05 10.75,6.25"/>
+      </symbol>
+
+      <symbol id="ob-ic-arrow-right" viewBox="0 0 16 16">
+        <line x1="3.25" y1="8" x2="12.75" y2="8"/>
+        <polyline points="9,4.75 12.75,8 9,11.25"/>
+      </symbol>
+
+      <symbol id="ob-ic-clock" viewBox="0 0 16 16">
+        <circle cx="8" cy="8" r="5.75"/>
+        <polyline points="8,4.75 8,8 10.25,9.5"/>
+      </symbol>
+
+      <symbol id="ob-ic-link" viewBox="0 0 16 16">
+        <path d="M6.5 9.5 9.5 6.5"/>
+        <path d="M8.5 4.25 9.75 3a2.47 2.47 0 0 1 3.5 3.5L12 7.75"/>
+        <path d="M7.5 11.75 6.25 13a2.47 2.47 0 0 1-3.5-3.5L4 8.25"/>
+      </symbol>
+    </defs>
+  </svg>
+
+  <header class="spec-header">
+    <div class="spec-header__inner">
+      <div>
+        <h1 class="spec-header__title">Orchestration board · design system</h1>
+        <p class="spec-header__notes">
+          Static, layout-independent CSS tokens (<code>tokens.css</code>) and components (<code>components.css</code>).
+          Link both files and include the inline SVG symbol sprite above. Set <code>data-theme="light|dark"</code> on any
+          container to force a theme, and <code>data-status="..."</code> on any component to bind status tokens. All times are
+          synthetic Europe/Paris examples; hover or Tab-focus any time label to reveal its absolute timestamp.
+        </p>
+      </div>
+      <div class="ob-cluster">
+        <span class="ob-count">
+          <span class="ob-count__num">8</span>
+          <span class="ob-count__label">statuses</span>
+        </span>
+        <span class="ob-count">
+          <span class="ob-count__num">2</span>
+          <span class="ob-count__label">themes side-by-side</span>
+        </span>
+      </div>
+    </div>
+  </header>
+
+  <main class="spec-split">
+    <section class="spec-col" data-theme="light" aria-label="Light theme specimen">
+      <header class="spec-col__banner">
+        <span class="ob-h ob-h--eyebrow">Light theme</span>
+        <code>data-theme="light"</code>
+      </header>
+
+      <div class="ob-stack ob-stack--lg">
+        <!-- ============================================================
+             SECTION 1: COLOUR ROLES
+             ============================================================ -->
+        <section class="ob-stack ob-stack--sm" aria-label="Colour roles (light)">
+          <h2 class="ob-h ob-h--md">1. Colour roles</h2>
+          <div class="spec-swatch-grid">
+          <div class="spec-swatch"><span class="spec-swatch__chip" style="background: var(--ob-bg);"></span><span class="spec-swatch__name">Canvas bg</span><code class="spec-swatch__tok">--ob-bg</code></div>
+          <div class="spec-swatch"><span class="spec-swatch__chip" style="background: var(--ob-surface);"></span><span class="spec-swatch__name">Surface</span><code class="spec-swatch__tok">--ob-surface</code></div>
+          <div class="spec-swatch"><span class="spec-swatch__chip" style="background: var(--ob-surface-sunk);"></span><span class="spec-swatch__name">Surface sunk</span><code class="spec-swatch__tok">--ob-surface-sunk</code></div>
+          <div class="spec-swatch"><span class="spec-swatch__chip" style="background: var(--ob-hover);"></span><span class="spec-swatch__name">Hover</span><code class="spec-swatch__tok">--ob-hover</code></div>
+          <div class="spec-swatch"><span class="spec-swatch__chip" style="background: var(--ob-ink);"></span><span class="spec-swatch__name">Ink primary</span><code class="spec-swatch__tok">--ob-ink</code></div>
+          <div class="spec-swatch"><span class="spec-swatch__chip" style="background: var(--ob-ink-secondary);"></span><span class="spec-swatch__name">Ink secondary</span><code class="spec-swatch__tok">--ob-ink-secondary</code></div>
+          <div class="spec-swatch"><span class="spec-swatch__chip" style="background: var(--ob-ink-muted);"></span><span class="spec-swatch__name">Ink muted</span><code class="spec-swatch__tok">--ob-ink-muted</code></div>
+          <div class="spec-swatch"><span class="spec-swatch__chip" style="background: var(--ob-ink-faint);"></span><span class="spec-swatch__name">Ink faint</span><code class="spec-swatch__tok">--ob-ink-faint</code></div>
+          <div class="spec-swatch"><span class="spec-swatch__chip" style="background: var(--ob-line);"></span><span class="spec-swatch__name">Line</span><code class="spec-swatch__tok">--ob-line</code></div>
+          <div class="spec-swatch"><span class="spec-swatch__chip" style="background: var(--ob-line-strong);"></span><span class="spec-swatch__name">Line strong</span><code class="spec-swatch__tok">--ob-line-strong</code></div>
+          <div class="spec-swatch"><span class="spec-swatch__chip" style="background: var(--ob-focus);"></span><span class="spec-swatch__name">Focus ring</span><code class="spec-swatch__tok">--ob-focus</code></div>
+          <div class="spec-swatch"><span class="spec-swatch__chip" style="background: var(--ob-accent);"></span><span class="spec-swatch__name">Accent</span><code class="spec-swatch__tok">--ob-accent</code></div>
+          </div>
+          <p class="spec-caption">Status quadruples (solid · fg · line · bg) — all text pairs verified &ge; 4.5:1 WCAG AA, non-text indicators &ge; 3.0:1.</p>
+          <div class="spec-swatch-grid spec-swatch-grid--status">
+          <div class="spec-st-swatch" data-status="working"><div class="spec-st-swatch__chips"><span title="--ob-st-working-solid" style="background: var(--st-solid);"></span><span title="--ob-st-working-fg" style="background: var(--st-fg);"></span><span title="--ob-st-working-line" style="background: var(--st-line);"></span><span title="--ob-st-working-bg" style="background: var(--st-bg); border: 1px solid var(--st-line);"></span></div><span class="spec-swatch__name">Working</span><code class="spec-swatch__tok">--ob-st-working-*</code></div>
+          <div class="spec-st-swatch" data-status="waiting-session"><div class="spec-st-swatch__chips"><span title="--ob-st-waiting-session-solid" style="background: var(--st-solid);"></span><span title="--ob-st-waiting-session-fg" style="background: var(--st-fg);"></span><span title="--ob-st-waiting-session-line" style="background: var(--st-line);"></span><span title="--ob-st-waiting-session-bg" style="background: var(--st-bg); border: 1px solid var(--st-line);"></span></div><span class="spec-swatch__name">Waiting on session</span><code class="spec-swatch__tok">--ob-st-waiting-session-*</code></div>
+          <div class="spec-st-swatch" data-status="waiting-you"><div class="spec-st-swatch__chips"><span title="--ob-st-waiting-you-solid" style="background: var(--st-solid);"></span><span title="--ob-st-waiting-you-fg" style="background: var(--st-fg);"></span><span title="--ob-st-waiting-you-line" style="background: var(--st-line);"></span><span title="--ob-st-waiting-you-bg" style="background: var(--st-bg); border: 1px solid var(--st-line);"></span></div><span class="spec-swatch__name">Needs you</span><code class="spec-swatch__tok">--ob-st-waiting-you-*</code></div>
+          <div class="spec-st-swatch" data-status="blocked"><div class="spec-st-swatch__chips"><span title="--ob-st-blocked-solid" style="background: var(--st-solid);"></span><span title="--ob-st-blocked-fg" style="background: var(--st-fg);"></span><span title="--ob-st-blocked-line" style="background: var(--st-line);"></span><span title="--ob-st-blocked-bg" style="background: var(--st-bg); border: 1px solid var(--st-line);"></span></div><span class="spec-swatch__name">Blocked</span><code class="spec-swatch__tok">--ob-st-blocked-*</code></div>
+          <div class="spec-st-swatch" data-status="stale"><div class="spec-st-swatch__chips"><span title="--ob-st-stale-solid" style="background: var(--st-solid);"></span><span title="--ob-st-stale-fg" style="background: var(--st-fg);"></span><span title="--ob-st-stale-line" style="background: var(--st-line);"></span><span title="--ob-st-stale-bg" style="background: var(--st-bg); border: 1px solid var(--st-line);"></span></div><span class="spec-swatch__name">Stale</span><code class="spec-swatch__tok">--ob-st-stale-*</code></div>
+          <div class="spec-st-swatch" data-status="parked"><div class="spec-st-swatch__chips"><span title="--ob-st-parked-solid" style="background: var(--st-solid);"></span><span title="--ob-st-parked-fg" style="background: var(--st-fg);"></span><span title="--ob-st-parked-line" style="background: var(--st-line);"></span><span title="--ob-st-parked-bg" style="background: var(--st-bg); border: 1px solid var(--st-line);"></span></div><span class="spec-swatch__name">Parked</span><code class="spec-swatch__tok">--ob-st-parked-*</code></div>
+          <div class="spec-st-swatch" data-status="done"><div class="spec-st-swatch__chips"><span title="--ob-st-done-solid" style="background: var(--st-solid);"></span><span title="--ob-st-done-fg" style="background: var(--st-fg);"></span><span title="--ob-st-done-line" style="background: var(--st-line);"></span><span title="--ob-st-done-bg" style="background: var(--st-bg); border: 1px solid var(--st-line);"></span></div><span class="spec-swatch__name">Done</span><code class="spec-swatch__tok">--ob-st-done-*</code></div>
+          <div class="spec-st-swatch" data-status="unknown"><div class="spec-st-swatch__chips"><span title="--ob-st-unknown-solid" style="background: var(--st-solid);"></span><span title="--ob-st-unknown-fg" style="background: var(--st-fg);"></span><span title="--ob-st-unknown-line" style="background: var(--st-line);"></span><span title="--ob-st-unknown-bg" style="background: var(--st-bg); border: 1px solid var(--st-line);"></span></div><span class="spec-swatch__name">Unknown</span><code class="spec-swatch__tok">--ob-st-unknown-*</code></div>
+          </div>
+        </section>
+
+        <!-- ============================================================
+             SECTION 2: STATUS SEMANTICS & GREYSCALE PROOF
+             ============================================================ -->
+        <section class="ob-stack ob-stack--sm" aria-label="Status semantics (light)">
+          <h2 class="ob-h ob-h--md">2. Status semantics (8 statuses)</h2>
+          <div class="ob-panel">
+            <div class="spec-table-wrap">
+              <table class="spec-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Pill</th>
+                    <th scope="col">Dot</th>
+                    <th scope="col">Row bar</th>
+                    <th scope="col">Silhouette &amp; role</th>
+                  </tr>
+                </thead>
+                <tbody>
+              <tr>
+                <td><span class="ob-pill" data-status="working"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-working"/></svg><span>Working</span></span></td>
+                <td><span class="ob-pill ob-pill--dot" data-status="working" title="Working"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-working"/></svg><span class="ob-sr-only">Working</span></span></td>
+                <td>
+                  <div class="spec-bar-sample" data-status="working">
+                    <span class="spec-bar-sample__label">working</span>
+                  </div>
+                </td>
+                <td class="spec-note">Teal · 1px solid capsule · live pulse</td>
+              </tr>
+
+              <tr>
+                <td><span class="ob-pill" data-status="waiting-session"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-waiting-session"/></svg><span>Waiting on session</span></span></td>
+                <td><span class="ob-pill ob-pill--dot" data-status="waiting-session" title="Waiting on session"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-waiting-session"/></svg><span class="ob-sr-only">Waiting on session</span></span></td>
+                <td>
+                  <div class="spec-bar-sample" data-status="waiting-session">
+                    <span class="spec-bar-sample__label">waiting-session</span>
+                  </div>
+                </td>
+                <td class="spec-note">Blue-indigo · 3px left tab · rounded tag</td>
+              </tr>
+
+              <tr>
+                <td><span class="ob-pill" data-status="waiting-you"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-waiting-you"/></svg><span>Needs you</span></span></td>
+                <td><span class="ob-pill ob-pill--dot" data-status="waiting-you" title="Needs you"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-waiting-you"/></svg><span class="ob-sr-only">Needs you</span></span></td>
+                <td>
+                  <div class="spec-bar-sample" data-status="waiting-you">
+                    <span class="spec-bar-sample__label">waiting-you</span>
+                  </div>
+                </td>
+                <td class="spec-note">Violet-magenta · SOLID inverted capsule (loudest)</td>
+              </tr>
+
+              <tr>
+                <td><span class="ob-pill" data-status="blocked"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-blocked"/></svg><span>Blocked</span></span></td>
+                <td><span class="ob-pill ob-pill--dot" data-status="blocked" title="Blocked"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-blocked"/></svg><span class="ob-sr-only">Blocked</span></span></td>
+                <td>
+                  <div class="spec-bar-sample" data-status="blocked">
+                    <span class="spec-bar-sample__label">blocked</span>
+                  </div>
+                </td>
+                <td class="spec-note">Crimson · 2px border · squared 4px badge</td>
+              </tr>
+
+              <tr>
+                <td><span class="ob-pill" data-status="stale"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-stale"/></svg><span>Stale</span></span></td>
+                <td><span class="ob-pill ob-pill--dot" data-status="stale" title="Stale"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-stale"/></svg><span class="ob-sr-only">Stale</span></span></td>
+                <td>
+                  <div class="spec-bar-sample" data-status="stale">
+                    <span class="spec-bar-sample__label">stale</span>
+                  </div>
+                </td>
+                <td class="spec-note">Amber · 1.5px dotted capsule</td>
+              </tr>
+
+              <tr>
+                <td><span class="ob-pill" data-status="parked"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-parked"/></svg><span>Parked</span></span></td>
+                <td><span class="ob-pill ob-pill--dot" data-status="parked" title="Parked"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-parked"/></svg><span class="ob-sr-only">Parked</span></span></td>
+                <td>
+                  <div class="spec-bar-sample" data-status="parked">
+                    <span class="spec-bar-sample__label">parked</span>
+                  </div>
+                </td>
+                <td class="spec-note">Slate · hollow transparent · 1px solid</td>
+              </tr>
+
+              <tr>
+                <td><span class="ob-pill" data-status="done"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-done"/></svg><span>Done</span></span></td>
+                <td><span class="ob-pill ob-pill--dot" data-status="done" title="Done"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-done"/></svg><span class="ob-sr-only">Done</span></span></td>
+                <td>
+                  <div class="spec-bar-sample" data-status="done">
+                    <span class="spec-bar-sample__label">done</span>
+                  </div>
+                </td>
+                <td class="spec-note">Sage green · borderless flat tint (calmest)</td>
+              </tr>
+
+              <tr>
+                <td><span class="ob-pill" data-status="unknown"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-unknown"/></svg><span>Unknown</span></span></td>
+                <td><span class="ob-pill ob-pill--dot" data-status="unknown" title="Unknown"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-unknown"/></svg><span class="ob-sr-only">Unknown</span></span></td>
+                <td>
+                  <div class="spec-bar-sample" data-status="unknown">
+                    <span class="spec-bar-sample__label">unknown</span>
+                  </div>
+                </td>
+                <td class="spec-note">Warm grey · hollow · 1.5px dashed outline</td>
+              </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="ob-panel">
+            <div class="ob-panel__head">
+              <span class="ob-h ob-h--eyebrow">Greyscale-safe proof</span>
+              <code>filter: grayscale(1)</code>
+            </div>
+            <div class="ob-panel__body ob-stack ob-stack--sm spec-greyscale">
+              <div class="ob-cluster">
+              <span class="ob-pill ob-pill--sm" data-status="working"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-working"/></svg><span>Working</span></span>
+              <span class="ob-pill ob-pill--sm" data-status="waiting-session"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-waiting-session"/></svg><span>Waiting on session</span></span>
+              <span class="ob-pill ob-pill--sm" data-status="waiting-you"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-waiting-you"/></svg><span>Needs you</span></span>
+              <span class="ob-pill ob-pill--sm" data-status="blocked"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-blocked"/></svg><span>Blocked</span></span>
+              <span class="ob-pill ob-pill--sm" data-status="stale"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-stale"/></svg><span>Stale</span></span>
+              <span class="ob-pill ob-pill--sm" data-status="parked"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-parked"/></svg><span>Parked</span></span>
+              <span class="ob-pill ob-pill--sm" data-status="done"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-done"/></svg><span>Done</span></span>
+              <span class="ob-pill ob-pill--sm" data-status="unknown"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-unknown"/></svg><span>Unknown</span></span>
+              </div>
+              <div class="ob-cluster">
+              <span class="ob-pill ob-pill--dot" data-status="working" title="Working"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-working"/></svg><span class="ob-sr-only">Working</span></span>
+              <span class="ob-pill ob-pill--dot" data-status="waiting-session" title="Waiting on session"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-waiting-session"/></svg><span class="ob-sr-only">Waiting on session</span></span>
+              <span class="ob-pill ob-pill--dot" data-status="waiting-you" title="Needs you"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-waiting-you"/></svg><span class="ob-sr-only">Needs you</span></span>
+              <span class="ob-pill ob-pill--dot" data-status="blocked" title="Blocked"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-blocked"/></svg><span class="ob-sr-only">Blocked</span></span>
+              <span class="ob-pill ob-pill--dot" data-status="stale" title="Stale"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-stale"/></svg><span class="ob-sr-only">Stale</span></span>
+              <span class="ob-pill ob-pill--dot" data-status="parked" title="Parked"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-parked"/></svg><span class="ob-sr-only">Parked</span></span>
+              <span class="ob-pill ob-pill--dot" data-status="done" title="Done"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-done"/></svg><span class="ob-sr-only">Done</span></span>
+              <span class="ob-pill ob-pill--dot" data-status="unknown" title="Unknown"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-unknown"/></svg><span class="ob-sr-only">Unknown</span></span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ============================================================
+             SECTION 3: TYPE SCALE, SPACING, RADII & MOTION
+             ============================================================ -->
+        <section class="ob-stack ob-stack--sm" aria-label="Typography and foundation tokens (light)">
+          <h2 class="ob-h ob-h--md">3. Type scale, spacing, radii &amp; motion</h2>
+          <div class="ob-panel">
+            <div class="ob-panel__body ob-stack ob-stack--sm">
+              <div class="spec-type-row">
+                <code>--ob-text-2xl · 24px</code>
+                <span style="font-size: var(--ob-text-2xl); font-weight: var(--ob-weight-semibold); line-height: var(--ob-leading-tight);">9 lanes active</span>
+              </div>
+              <div class="spec-type-row">
+                <code>--ob-text-xl · 19px</code>
+                <span style="font-size: var(--ob-text-xl); font-weight: var(--ob-weight-semibold); line-height: var(--ob-leading-tight);">Path to 2.14.1 release</span>
+              </div>
+              <div class="spec-type-row">
+                <code>--ob-text-lg · 16px</code>
+                <span style="font-size: var(--ob-text-lg); font-weight: var(--ob-weight-semibold); line-height: var(--ob-leading-snug);">Needs operator decision</span>
+              </div>
+              <div class="spec-type-row">
+                <code>--ob-text-md · 14px</code>
+                <span style="font-size: var(--ob-text-md); font-weight: var(--ob-weight-semibold); line-height: var(--ob-leading-snug);">Ship 2.14 patch release</span>
+              </div>
+              <div class="spec-type-row">
+                <code>--ob-text-sm · 13px (body)</code>
+                <span style="font-size: var(--ob-text-sm); line-height: var(--ob-leading-base);">Dense body copy with calm ink-on-paper contrast.</span>
+              </div>
+              <div class="spec-type-row">
+                <code>--ob-text-xs · 12px (meta)</code>
+                <span style="font-size: var(--ob-text-xs); color: var(--ob-ink-muted); font-family: var(--ob-font-mono); font-variant-numeric: tabular-nums;">16:42 Paris · waiting on RELEASE · 45 m ago</span>
+              </div>
+              <div class="spec-type-row">
+                <code>--ob-text-2xs · 11px (floor)</code>
+                <span class="ob-h ob-h--eyebrow">Section eyebrow · minimum text size 11px</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="spec-foundations-grid">
+            <div class="ob-panel">
+              <div class="ob-panel__head">
+                <span class="ob-h ob-h--eyebrow">Spacing (4px base)</span>
+              </div>
+              <div class="ob-panel__body ob-stack ob-stack--xs">
+                <div class="spec-space-row"><code>--ob-space-1</code><span class="spec-space-px">4px</span><span class="spec-space-bar" style="width: var(--ob-space-1);"></span></div>
+          <div class="spec-space-row"><code>--ob-space-2</code><span class="spec-space-px">8px</span><span class="spec-space-bar" style="width: var(--ob-space-2);"></span></div>
+          <div class="spec-space-row"><code>--ob-space-3</code><span class="spec-space-px">12px</span><span class="spec-space-bar" style="width: var(--ob-space-3);"></span></div>
+          <div class="spec-space-row"><code>--ob-space-4</code><span class="spec-space-px">16px</span><span class="spec-space-bar" style="width: var(--ob-space-4);"></span></div>
+          <div class="spec-space-row"><code>--ob-space-5</code><span class="spec-space-px">20px</span><span class="spec-space-bar" style="width: var(--ob-space-5);"></span></div>
+          <div class="spec-space-row"><code>--ob-space-6</code><span class="spec-space-px">24px</span><span class="spec-space-bar" style="width: var(--ob-space-6);"></span></div>
+          <div class="spec-space-row"><code>--ob-space-7</code><span class="spec-space-px">28px</span><span class="spec-space-bar" style="width: var(--ob-space-7);"></span></div>
+          <div class="spec-space-row"><code>--ob-space-8</code><span class="spec-space-px">32px</span><span class="spec-space-bar" style="width: var(--ob-space-8);"></span></div>
+              </div>
+            </div>
+
+            <div class="ob-panel">
+              <div class="ob-panel__head">
+                <span class="ob-h ob-h--eyebrow">Radii &amp; Motion</span>
+              </div>
+              <div class="ob-panel__body ob-stack ob-stack--sm">
+                <div class="ob-cluster">
+                  <div class="spec-radius-item"><span class="spec-radius-box" style="border-radius: var(--ob-radius-xs);"></span><code>xs</code></div>
+          <div class="spec-radius-item"><span class="spec-radius-box" style="border-radius: var(--ob-radius-sm);"></span><code>sm</code></div>
+          <div class="spec-radius-item"><span class="spec-radius-box" style="border-radius: var(--ob-radius-md);"></span><code>md</code></div>
+          <div class="spec-radius-item"><span class="spec-radius-box" style="border-radius: var(--ob-radius-lg);"></span><code>lg</code></div>
+          <div class="spec-radius-item"><span class="spec-radius-box" style="border-radius: var(--ob-radius-pill);"></span><code>pill</code></div>
+                </div>
+                <div class="spec-motion-notes">
+                  <p><code>--ob-dur-fast</code> 120ms · <code>base</code> 180ms · <code>slow</code> 280ms</p>
+                  <p><code>--ob-dur-pulse</code> 2400ms (working liveness only; zeroed under <code>prefers-reduced-motion: reduce</code>).</p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ============================================================
+             SECTION 4: COMPONENTS IN REALISTIC USE
+             ============================================================ -->
+        <section class="ob-stack ob-stack--md" aria-label="Components in realistic use (light)">
+          <h2 class="ob-h ob-h--md">4. Components in realistic use</h2>
+
+          <!-- 4a. Labelled Counters & Buttons -->
+          <div class="ob-panel">
+            <div class="ob-panel__head">
+              <h3 class="ob-h ob-h--eyebrow">Labelled counters &amp; buttons</h3>
+            </div>
+            <div class="ob-panel__body ob-stack ob-stack--md">
+              <div class="ob-cluster">
+                <span class="ob-count" data-status="waiting-you">
+                  <span class="ob-count__num">2</span>
+                  <span class="ob-count__label">need you</span>
+                </span>
+                <span class="ob-count" data-status="blocked">
+                  <span class="ob-count__num">1</span>
+                  <span class="ob-count__label">blocked</span>
+                </span>
+                <span class="ob-count" data-status="working">
+                  <span class="ob-count__num">4</span>
+                  <span class="ob-count__label">working</span>
+                </span>
+                <span class="ob-count" data-status="waiting-session">
+                  <span class="ob-count__num">1</span>
+                  <span class="ob-count__label">waiting on peer</span>
+                </span>
+                <span class="ob-count" data-status="stale">
+                  <span class="ob-count__num">1</span>
+                  <span class="ob-count__label">stale</span>
+                </span>
+              </div>
+              <div class="ob-cluster">
+                <span class="ob-count ob-count--tile" data-status="waiting-you">
+                  <span class="ob-count__num">2</span>
+                  <span class="ob-count__label">decisions pending</span>
+                </span>
+                <span class="ob-count ob-count--tile" data-status="done">
+                  <span class="ob-count__num">7</span>
+                  <span class="ob-count__label">landed today</span>
+                </span>
+                <span class="ob-count ob-count--tile">
+                  <span class="ob-count__num">9</span>
+                  <span class="ob-count__label">total lanes</span>
+                </span>
+              </div>
+              <div class="ob-cluster">
+                <button type="button" class="ob-btn ob-btn--primary">Primary action</button>
+                <button type="button" class="ob-btn ob-btn--secondary">Secondary</button>
+                <button type="button" class="ob-btn ob-btn--ghost">Ghost / subtle</button>
+                <button type="button" class="ob-btn ob-btn--secondary" disabled>Disabled</button>
+              </div>
+              <div class="ob-cluster">
+                <button type="button" class="ob-btn ob-btn--secondary ob-btn--sm">Small (32px hit)</button>
+                <button type="button" class="ob-btn ob-btn--secondary">Default (md)</button>
+                <button type="button" class="ob-btn ob-btn--primary ob-btn--lg">Large (lg)</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 4b. Needs-you cards (2 cards: one fresh, one stale-timed) -->
+          <div class="ob-stack ob-stack--sm">
+            <h3 class="ob-h ob-h--eyebrow">Needs-you cards (loudest hierarchy tier)</h3>
+
+            <article class="ob-need" data-status="waiting-you">
+              <header class="ob-need__head">
+                <span class="ob-pill ob-pill--sm" data-status="waiting-you"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-waiting-you"/></svg><span>Needs you</span></span>
+                <span class="ob-lane">DESIGN</span>
+                <time class="ob-time" datetime="2026-12-16T16:40:00+01:00" tabindex="0" data-abs="Tue 16 Dec, 16:40 (Paris)" title="Tue 16 Dec, 16:40 (Paris)">since 16:40</time>
+              </header>
+              <h4 class="ob-need__title">Confirm 11px minimum text size for collapsed lane rail tags?</h4>
+              <p class="ob-need__why">Prevents sub-11px glyphs in the narrow rail before token freeze locks typography across all board packages.</p>
+              <div class="ob-need__unblocks">
+                <span class="ob-need__unblocks-label">
+                  <svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-arrow-right"/></svg>
+                  Unblocks
+                </span>
+                <span class="ob-chip"><span class="ob-chip__lane">DESIGN</span> token freeze</span>
+                <span class="ob-chip"><span class="ob-chip__lane">TABS</span> rail keyboard nav</span>
+              </div>
+              <div class="ob-need__actions">
+                <button type="button" class="ob-btn ob-btn--primary">Confirm 11px floor</button>
+                <button type="button" class="ob-btn ob-btn--secondary">Keep 12px everywhere</button>
+                <button type="button" class="ob-btn ob-btn--subtle">Ask for preview</button>
+              </div>
+            </article>
+
+            <article class="ob-need" data-status="waiting-you">
+              <header class="ob-need__head">
+                <span class="ob-pill ob-pill--sm" data-status="waiting-you"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-waiting-you"/></svg><span>Needs you</span></span>
+                <span class="ob-lane">RELEASE</span>
+                <time class="ob-time ob-time--stale" datetime="2026-12-16T10:15:00+01:00" tabindex="0" data-abs="Tue 16 Dec, 10:15 (Paris)" title="Tue 16 Dec, 10:15 (Paris)">waiting 7 h · since 10:15</time>
+              </header>
+              <h4 class="ob-need__title">Approve 2.14.1 release note wording for export timeout cap?</h4>
+              <p class="ob-need__why">Public changelog publishes automatically when the signed tag lands; downstream smoke verification is waiting on this sign-off.</p>
+              <div class="ob-need__unblocks">
+                <span class="ob-need__unblocks-label">
+                  <svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-arrow-right"/></svg>
+                  Unblocks
+                </span>
+                <span class="ob-chip"><span class="ob-chip__lane">RELEASE</span> v2.14.1 tag</span>
+                <span class="ob-chip"><span class="ob-chip__lane">CICD</span> staging smoke</span>
+              </div>
+              <div class="ob-need__actions">
+                <button type="button" class="ob-btn ob-btn--primary">Approve wording</button>
+                <button type="button" class="ob-btn ob-btn--secondary">Edit draft</button>
+                <button type="button" class="ob-btn ob-btn--subtle">Defer to tomorrow</button>
+              </div>
+            </article>
+          </div>
+
+          <!-- 4c. Session rows (5 realistic lanes across statuses) -->
+          <div class="ob-panel">
+            <div class="ob-panel__head">
+              <h3 class="ob-h ob-h--eyebrow">Session rows (5 lanes)</h3>
+              <span class="ob-count">
+                <span class="ob-count__num">5</span>
+                <span class="ob-count__label">shown</span>
+              </span>
+            </div>
+            <div class="ob-panel__body ob-panel__body--flush">
+              <div class="ob-session" data-status="working" tabindex="0">
+                <span class="ob-lane">RELEASE</span>
+                <span class="ob-pill ob-pill--sm" data-status="working"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-working"/></svg><span>Working</span></span>
+                <div class="ob-session__main">
+                  <span class="ob-session__goal">Ship 2.14 patch release</span>
+                  <span class="ob-session__wait">assembling signed bundle · 3 of 5 steps</span>
+                </div>
+                <div class="ob-session__meta">
+                  <time class="ob-time" datetime="2026-12-16T17:03:00+01:00" tabindex="0" data-abs="Tue 16 Dec, 17:03 (Paris)" title="Tue 16 Dec, 17:03 (Paris)">3 m ago</time>
+                  <span class="ob-session__progress" aria-label="60% complete"><span class="ob-session__progress-fill" style="width: 60%;"></span></span>
+                </div>
+              </div>
+
+              <div class="ob-session" data-status="waiting-session" tabindex="0">
+                <span class="ob-lane">CICD</span>
+                <span class="ob-pill ob-pill--sm" data-status="waiting-session"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-waiting-session"/></svg><span>Waiting on session</span></span>
+                <div class="ob-session__main">
+                  <span class="ob-session__goal">Warm container cache and run staging smoke suite</span>
+                  <span class="ob-session__wait">waiting on RELEASE · since 15:40</span>
+                </div>
+                <div class="ob-session__meta">
+                  <time class="ob-time" datetime="2026-12-16T15:40:00+01:00" tabindex="0" data-abs="Tue 16 Dec, 15:40 (Paris)" title="Tue 16 Dec, 15:40 (Paris)">1 h 26 m ago</time>
+                  <span class="ob-session__progress" aria-label="40% complete"><span class="ob-session__progress-fill" style="width: 40%;"></span></span>
+                </div>
+              </div>
+
+              <div class="ob-session" data-status="waiting-you" tabindex="0">
+                <span class="ob-lane">DESIGN</span>
+                <span class="ob-pill ob-pill--sm" data-status="waiting-you"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-waiting-you"/></svg><span>Needs you</span></span>
+                <div class="ob-session__main">
+                  <span class="ob-session__goal">Migrate CSS packages to shared tokens</span>
+                  <span class="ob-session__wait">needs your sign-off on 11px tag floor · since 16:40</span>
+                </div>
+                <div class="ob-session__meta">
+                  <time class="ob-time" datetime="2026-12-16T16:40:00+01:00" tabindex="0" data-abs="Tue 16 Dec, 16:40 (Paris)" title="Tue 16 Dec, 16:40 (Paris)">26 m ago</time>
+                  <span class="ob-session__progress" aria-label="75% complete"><span class="ob-session__progress-fill" style="width: 75%;"></span></span>
+                </div>
+              </div>
+
+              <div class="ob-session" data-status="blocked" tabindex="0">
+                <span class="ob-lane">HIST</span>
+                <span class="ob-pill ob-pill--sm" data-status="blocked"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-blocked"/></svg><span>Blocked</span></span>
+                <div class="ob-session__main">
+                  <span class="ob-session__goal">Retire legacy export endpoint</span>
+                  <span class="ob-session__wait">blocked on schema fixture mismatch in PR #412 · since 15:50</span>
+                </div>
+                <div class="ob-session__meta">
+                  <time class="ob-time" datetime="2026-12-16T15:50:00+01:00" tabindex="0" data-abs="Tue 16 Dec, 15:50 (Paris)" title="Tue 16 Dec, 15:50 (Paris)">1 h 16 m ago</time>
+                  <span class="ob-session__progress" aria-label="50% complete"><span class="ob-session__progress-fill" style="width: 50%;"></span></span>
+                </div>
+              </div>
+
+              <div class="ob-session" data-status="stale" tabindex="0">
+                <span class="ob-lane">ROOF</span>
+                <span class="ob-pill ob-pill--sm" data-status="stale"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-stale"/></svg><span>Stale</span></span>
+                <div class="ob-session__main">
+                  <span class="ob-session__goal">Audit nightly snapshot retention window</span>
+                  <span class="ob-session__wait">no heartbeat for 4 h (threshold 2 h)</span>
+                </div>
+                <div class="ob-session__meta">
+                  <time class="ob-time ob-time--stale" datetime="2026-12-16T13:02:00+01:00" tabindex="0" data-abs="Tue 16 Dec, 13:02 (Paris)" title="Tue 16 Dec, 13:02 (Paris)">4 h ago</time>
+                  <span class="ob-session__progress" aria-label="20% complete"><span class="ob-session__progress-fill" style="width: 20%;"></span></span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 4d. Goals with segmented progress & expandable step lists -->
+          <div class="ob-stack ob-stack--sm">
+            <h3 class="ob-h ob-h--eyebrow">Goals &amp; step lists</h3>
+
+            <article class="ob-goal" data-status="blocked">
+              <div class="ob-goal__head">
+                <div class="ob-goal__top">
+                  <h4 class="ob-goal__title">Ship 2.14 patch release</h4>
+                  <span class="ob-pill ob-pill--sm" data-status="blocked"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-blocked"/></svg><span>Blocked</span></span>
+                </div>
+                <p class="ob-goal__why">Resolves batch export timeouts before the Friday release freeze.</p>
+                <div class="ob-progress" role="group" aria-label="Step progress: 2 done, 1 blocked, 1 needs you, 1 pending">
+                  <span class="ob-progress__seg" data-step="done" title="Step 1: Done"></span>
+                  <span class="ob-progress__seg" data-step="done" title="Step 2: Done"></span>
+                  <span class="ob-progress__seg" data-step="blocked" title="Step 3: Blocked"></span>
+                  <span class="ob-progress__seg" data-step="waiting-you" title="Step 4: Needs you"></span>
+                  <span class="ob-progress__seg" data-step="pending" title="Step 5: Pending"></span>
+                </div>
+              </div>
+              <details class="ob-goal__details" open>
+                <summary class="ob-goal__summary">
+                  <svg class="ob-icon ob-icon--sm ob-goal__chev" aria-hidden="true"><use href="#ob-ic-chevron"/></svg>
+                  <span>5 steps</span>
+                  <span class="ob-goal__summary-meta">2 done · 1 blocked · 1 needs you</span>
+                </summary>
+                <ol class="ob-steps">
+                  <li class="ob-step" data-status="done">
+                    <span class="ob-pill ob-pill--dot" data-status="done" title="Done"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-done"/></svg><span class="ob-sr-only">Done</span></span>
+                    <span class="ob-step__text">Backport streaming cursor fix to <code>release/2.14</code></span>
+                    <span class="ob-lane">FIXES</span>
+                    <time class="ob-time" datetime="2026-12-16T11:05:00+01:00" tabindex="0" data-abs="Tue 16 Dec, 11:05 (Paris)" title="Tue 16 Dec, 11:05 (Paris)">6 h ago</time>
+                  </li>
+                  <li class="ob-step" data-status="done">
+                    <span class="ob-pill ob-pill--dot" data-status="done" title="Done"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-done"/></svg><span class="ob-sr-only">Done</span></span>
+                    <span class="ob-step__text">Verify schema compatibility against 2.13 snapshot</span>
+                    <span class="ob-lane">RELY</span>
+                    <time class="ob-time" datetime="2026-12-16T13:22:00+01:00" tabindex="0" data-abs="Tue 16 Dec, 13:22 (Paris)" title="Tue 16 Dec, 13:22 (Paris)">3 h 40 m ago</time>
+                  </li>
+                  <li class="ob-step" data-status="blocked">
+                    <span class="ob-pill ob-pill--dot" data-status="blocked" title="Blocked"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-blocked"/></svg><span class="ob-sr-only">Blocked</span></span>
+                    <span class="ob-step__text">
+                      Retire legacy export endpoint fixture
+                      <span class="ob-step__note">Blocked · integration fixture assertion failed on PR #412</span>
+                    </span>
+                    <span class="ob-lane">HIST</span>
+                    <time class="ob-time" datetime="2026-12-16T15:50:00+01:00" tabindex="0" data-abs="Tue 16 Dec, 15:50 (Paris)" title="Tue 16 Dec, 15:50 (Paris)">since 15:50</time>
+                  </li>
+                  <li class="ob-step" data-status="waiting-you">
+                    <span class="ob-pill ob-pill--dot" data-status="waiting-you" title="Needs you"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-waiting-you"/></svg><span class="ob-sr-only">Needs you</span></span>
+                    <span class="ob-step__text">
+                      Approve 2.14.1 changelog wording for export rate limit
+                      <span class="ob-step__note">Needs you · sign-off required before tag push</span>
+                    </span>
+                    <span class="ob-lane">RELEASE</span>
+                    <time class="ob-time ob-time--stale" datetime="2026-12-16T10:15:00+01:00" tabindex="0" data-abs="Tue 16 Dec, 10:15 (Paris)" title="Tue 16 Dec, 10:15 (Paris)">since 10:15</time>
+                  </li>
+                  <li class="ob-step" data-status="parked">
+                    <span class="ob-pill ob-pill--dot" data-status="parked" title="Parked"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-parked"/></svg><span class="ob-sr-only">Parked</span></span>
+                    <span class="ob-step__text">Tag <code>v2.14.1</code> and run production smoke check</span>
+                    <span class="ob-lane">CICD</span>
+                    <time class="ob-time ob-time--future" datetime="2026-12-16T20:00:00+01:00" tabindex="0" data-abs="Tue 16 Dec, 20:00 (Paris)" title="Tue 16 Dec, 20:00 (Paris)">in 3 h</time>
+                  </li>
+                </ol>
+              </details>
+            </article>
+
+            <article class="ob-goal" data-status="working">
+              <div class="ob-goal__head">
+                <div class="ob-goal__top">
+                  <h4 class="ob-goal__title">Migrate CSS packages to shared tokens</h4>
+                  <span class="ob-pill ob-pill--sm" data-status="working"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-working"/></svg><span>Working</span></span>
+                </div>
+                <p class="ob-goal__why">Unifies light/dark theme contrast and removes conflicting panel overrides.</p>
+                <div class="ob-progress" role="group" aria-label="Step progress: 2 done, 1 working, 1 waiting on session">
+                  <span class="ob-progress__seg" data-step="done" title="Step 1: Done"></span>
+                  <span class="ob-progress__seg" data-step="done" title="Step 2: Done"></span>
+                  <span class="ob-progress__seg" data-step="working" title="Step 3: Working"></span>
+                  <span class="ob-progress__seg" data-step="waiting-session" title="Step 4: Waiting on session"></span>
+                </div>
+              </div>
+              <details class="ob-goal__details">
+                <summary class="ob-goal__summary">
+                  <svg class="ob-icon ob-icon--sm ob-goal__chev" aria-hidden="true"><use href="#ob-ic-chevron"/></svg>
+                  <span>4 steps</span>
+                  <span class="ob-goal__summary-meta">2 done · 1 working · 1 waiting on session</span>
+                </summary>
+                <ol class="ob-steps">
+                  <li class="ob-step" data-status="done">
+                    <span class="ob-pill ob-pill--dot" data-status="done" title="Done"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-done"/></svg><span class="ob-sr-only">Done</span></span>
+                    <span class="ob-step__text">Publish base colour, spacing, and typography tokens</span>
+                    <span class="ob-lane">DESIGN</span>
+                    <time class="ob-time" datetime="2026-12-16T09:30:00+01:00" tabindex="0" data-abs="Tue 16 Dec, 09:30 (Paris)" title="Tue 16 Dec, 09:30 (Paris)">7 h ago</time>
+                  </li>
+                  <li class="ob-step" data-status="done">
+                    <span class="ob-pill ob-pill--dot" data-status="done" title="Done"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-done"/></svg><span class="ob-sr-only">Done</span></span>
+                    <span class="ob-step__text">Audit greyscale contrast across all eight status pills</span>
+                    <span class="ob-lane">DESIGN</span>
+                    <time class="ob-time" datetime="2026-12-16T14:10:00+01:00" tabindex="0" data-abs="Tue 16 Dec, 14:10 (Paris)" title="Tue 16 Dec, 14:10 (Paris)">3 h ago</time>
+                  </li>
+                  <li class="ob-step" data-status="working">
+                    <span class="ob-pill ob-pill--dot" data-status="working" title="Working"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-working"/></svg><span class="ob-sr-only">Working</span></span>
+                    <span class="ob-step__text">Replace legacy sidebar status dots with <code>.ob-pill--dot</code></span>
+                    <span class="ob-lane">TABS</span>
+                    <time class="ob-time" datetime="2026-12-16T16:58:00+01:00" tabindex="0" data-abs="Tue 16 Dec, 16:58 (Paris)" title="Tue 16 Dec, 16:58 (Paris)">8 m ago</time>
+                  </li>
+                  <li class="ob-step" data-status="waiting-session">
+                    <span class="ob-pill ob-pill--dot" data-status="waiting-session" title="Waiting on session"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-waiting-session"/></svg><span class="ob-sr-only">Waiting on session</span></span>
+                    <span class="ob-step__text">Run visual snapshot check after token PR lands</span>
+                    <span class="ob-lane">CICD</span>
+                    <time class="ob-time" datetime="2026-12-16T16:45:00+01:00" tabindex="0" data-abs="Tue 16 Dec, 16:45 (Paris)" title="Tue 16 Dec, 16:45 (Paris)">since 16:45</time>
+                  </li>
+                </ol>
+              </details>
+            </article>
+          </div>
+
+          <!-- 4e. Day-grouped event stream (7 events) -->
+          <div class="ob-panel">
+            <div class="ob-panel__head">
+              <h3 class="ob-h ob-h--eyebrow">Event stream (7 events · Europe/Paris)</h3>
+            </div>
+            <div class="ob-panel__body ob-stack ob-stack--md">
+              <div class="ob-timeline">
+                <h4 class="ob-event-day">Today · Tue 16 Dec</h4>
+                <ol class="ob-events">
+                  <li class="ob-event" data-status="working">
+                    <time class="ob-event__ts" datetime="2026-12-16T17:02:00+01:00">17:02</time>
+                    <span class="ob-event__rail" aria-hidden="true">
+                      <span class="ob-event__glyph"><svg class="ob-icon ob-icon--sm"><use href="#ob-ic-working"/></svg></span>
+                    </span>
+                    <span class="ob-lane">RELEASE</span>
+                    <span class="ob-event__body">
+                      <span>Built signed candidate bundle for <code>v2.14.1-rc2</code></span>
+                      <a class="ob-chip ob-chip--link" href="#spec-light-pr-418">PR #418</a>
+                    </span>
+                  </li>
+                  <li class="ob-event" data-status="waiting-you">
+                    <time class="ob-event__ts" datetime="2026-12-16T16:40:00+01:00">16:40</time>
+                    <span class="ob-event__rail" aria-hidden="true">
+                      <span class="ob-event__glyph"><svg class="ob-icon ob-icon--sm"><use href="#ob-ic-waiting-you"/></svg></span>
+                    </span>
+                    <span class="ob-lane">DESIGN</span>
+                    <span class="ob-event__body">
+                      <span>Requested operator sign-off on 11px dense rail floor</span>
+                      <a class="ob-chip ob-chip--link" href="#spec-light-pr-415">PR #415</a>
+                    </span>
+                  </li>
+                  <li class="ob-event" data-status="blocked">
+                    <time class="ob-event__ts" datetime="2026-12-16T15:50:00+01:00">15:50</time>
+                    <span class="ob-event__rail" aria-hidden="true">
+                      <span class="ob-event__glyph"><svg class="ob-icon ob-icon--sm"><use href="#ob-ic-blocked"/></svg></span>
+                    </span>
+                    <span class="ob-lane">HIST</span>
+                    <span class="ob-event__body">
+                      <span>Blocked by legacy export fixture assertion failure</span>
+                      <a class="ob-chip ob-chip--link" href="#spec-light-pr-412">PR #412</a>
+                    </span>
+                  </li>
+                  <li class="ob-event" data-status="waiting-session">
+                    <time class="ob-event__ts" datetime="2026-12-16T15:40:00+01:00">15:40</time>
+                    <span class="ob-event__rail" aria-hidden="true">
+                      <span class="ob-event__glyph"><svg class="ob-icon ob-icon--sm"><use href="#ob-ic-waiting-session"/></svg></span>
+                    </span>
+                    <span class="ob-lane">CICD</span>
+                    <span class="ob-event__body">
+                      <span>Queued staging cache warm-up behind RELEASE tag</span>
+                    </span>
+                  </li>
+                  <li class="ob-event" data-status="done">
+                    <time class="ob-event__ts" datetime="2026-12-16T11:05:00+01:00">11:05</time>
+                    <span class="ob-event__rail" aria-hidden="true">
+                      <span class="ob-event__glyph"><svg class="ob-icon ob-icon--sm"><use href="#ob-ic-done"/></svg></span>
+                    </span>
+                    <span class="ob-lane">FIXES</span>
+                    <span class="ob-event__body">
+                      <span>Landed streaming cursor backport onto <code>release/2.14</code></span>
+                      <a class="ob-chip ob-chip--link" href="#spec-light-pr-409">PR #409</a>
+                    </span>
+                  </li>
+                </ol>
+              </div>
+
+              <div class="ob-timeline">
+                <h4 class="ob-event-day">Yesterday · Mon 15 Dec</h4>
+                <ol class="ob-events">
+                  <li class="ob-event" data-status="parked">
+                    <time class="ob-event__ts" datetime="2026-12-15T18:30:00+01:00">18:30</time>
+                    <span class="ob-event__rail" aria-hidden="true">
+                      <span class="ob-event__glyph"><svg class="ob-icon ob-icon--sm"><use href="#ob-ic-parked"/></svg></span>
+                    </span>
+                    <span class="ob-lane">TABS</span>
+                    <span class="ob-event__body">
+                      <span>Parked rail shortcut refactor until shared token freeze</span>
+                    </span>
+                  </li>
+                  <li class="ob-event" data-status="done">
+                    <time class="ob-event__ts" datetime="2026-12-15T16:12:00+01:00">16:12</time>
+                    <span class="ob-event__rail" aria-hidden="true">
+                      <span class="ob-event__glyph"><svg class="ob-icon ob-icon--sm"><use href="#ob-ic-done"/></svg></span>
+                    </span>
+                    <span class="ob-lane">RELY</span>
+                    <span class="ob-event__body">
+                      <span>Completed failover drill with zero dropped jobs</span>
+                      <a class="ob-chip ob-chip--link" href="#spec-light-pr-404">PR #404</a>
+                    </span>
+                  </li>
+                </ol>
+              </div>
+            </div>
+          </div>
+
+          <!-- 4f. Time label variants (hover or Tab-focus for Europe/Paris absolute time) -->
+          <div class="ob-panel">
+            <div class="ob-panel__head">
+              <h3 class="ob-h ob-h--eyebrow">Time labels (hover or focus for Europe/Paris)</h3>
+            </div>
+            <div class="ob-panel__body ob-stack ob-stack--sm">
+              <div class="ob-cluster ob-cluster--md">
+                <div class="spec-time-demo">
+                  <span class="spec-time-demo__label">Relative</span>
+                  <time class="ob-time ob-time--align-start" datetime="2026-12-16T15:06:00+01:00" tabindex="0" data-abs="Tue 16 Dec, 15:06 (Paris)" title="Tue 16 Dec, 15:06 (Paris)">2 h ago</time>
+                </div>
+                <div class="spec-time-demo">
+                  <span class="spec-time-demo__label">Since</span>
+                  <time class="ob-time" datetime="2026-12-16T14:05:00+01:00" tabindex="0" data-abs="Tue 16 Dec, 14:05 (Paris)" title="Tue 16 Dec, 14:05 (Paris)">since 14:05</time>
+                </div>
+                <div class="spec-time-demo">
+                  <span class="spec-time-demo__label">Stale</span>
+                  <time class="ob-time ob-time--stale" datetime="2026-12-16T09:10:00+01:00" tabindex="0" data-abs="Tue 16 Dec, 09:10 (Paris)" title="Tue 16 Dec, 09:10 (Paris)">8 h ago (stale)</time>
+                </div>
+                <div class="spec-time-demo">
+                  <span class="spec-time-demo__label">Future</span>
+                  <time class="ob-time ob-time--future ob-time--align-end" datetime="2026-12-16T20:00:00+01:00" tabindex="0" data-abs="Tue 16 Dec, 20:00 (Paris)" title="Tue 16 Dec, 20:00 (Paris)">in 3 h</time>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 4g. Empty state vs Not-reported state -->
+          <div class="ob-stack ob-stack--sm">
+            <h3 class="ob-h ob-h--eyebrow">Empty state vs. Not-reported state</h3>
+            <div class="spec-states-grid">
+              <div class="ob-empty">
+                <span class="ob-empty__icon" aria-hidden="true">
+                  <svg class="ob-icon ob-icon--lg"><use href="#ob-ic-check-calm"/></svg>
+                </span>
+                <div class="ob-empty__body">
+                  <p class="ob-empty__title">Nothing needs you</p>
+                  <p class="ob-empty__hint">Confirmed quiet · all 9 sessions are proceeding autonomously.</p>
+                </div>
+              </div>
+
+              <div class="ob-unreported" data-status="unknown">
+                <span class="ob-unreported__icon" aria-hidden="true">
+                  <svg class="ob-icon ob-icon--lg"><use href="#ob-ic-unknown"/></svg>
+                </span>
+                <div class="ob-unreported__body">
+                  <p class="ob-unreported__title">Not reported</p>
+                  <p class="ob-unreported__hint">No telemetry received · Last seen <time class="ob-time ob-time--align-end" datetime="2026-12-13T14:20:00+01:00" tabindex="0" data-abs="Sat 13 Dec, 14:20 (Paris)" title="Sat 13 Dec, 14:20 (Paris)">3 days ago</time></p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </section>
+    <section class="spec-col" data-theme="dark" aria-label="Dark theme specimen">
+      <header class="spec-col__banner">
+        <span class="ob-h ob-h--eyebrow">Dark theme</span>
+        <code>data-theme="dark"</code>
+      </header>
+
+      <div class="ob-stack ob-stack--lg">
+        <!-- ============================================================
+             SECTION 1: COLOUR ROLES
+             ============================================================ -->
+        <section class="ob-stack ob-stack--sm" aria-label="Colour roles (dark)">
+          <h2 class="ob-h ob-h--md">1. Colour roles</h2>
+          <div class="spec-swatch-grid">
+          <div class="spec-swatch"><span class="spec-swatch__chip" style="background: var(--ob-bg);"></span><span class="spec-swatch__name">Canvas bg</span><code class="spec-swatch__tok">--ob-bg</code></div>
+          <div class="spec-swatch"><span class="spec-swatch__chip" style="background: var(--ob-surface);"></span><span class="spec-swatch__name">Surface</span><code class="spec-swatch__tok">--ob-surface</code></div>
+          <div class="spec-swatch"><span class="spec-swatch__chip" style="background: var(--ob-surface-sunk);"></span><span class="spec-swatch__name">Surface sunk</span><code class="spec-swatch__tok">--ob-surface-sunk</code></div>
+          <div class="spec-swatch"><span class="spec-swatch__chip" style="background: var(--ob-hover);"></span><span class="spec-swatch__name">Hover</span><code class="spec-swatch__tok">--ob-hover</code></div>
+          <div class="spec-swatch"><span class="spec-swatch__chip" style="background: var(--ob-ink);"></span><span class="spec-swatch__name">Ink primary</span><code class="spec-swatch__tok">--ob-ink</code></div>
+          <div class="spec-swatch"><span class="spec-swatch__chip" style="background: var(--ob-ink-secondary);"></span><span class="spec-swatch__name">Ink secondary</span><code class="spec-swatch__tok">--ob-ink-secondary</code></div>
+          <div class="spec-swatch"><span class="spec-swatch__chip" style="background: var(--ob-ink-muted);"></span><span class="spec-swatch__name">Ink muted</span><code class="spec-swatch__tok">--ob-ink-muted</code></div>
+          <div class="spec-swatch"><span class="spec-swatch__chip" style="background: var(--ob-ink-faint);"></span><span class="spec-swatch__name">Ink faint</span><code class="spec-swatch__tok">--ob-ink-faint</code></div>
+          <div class="spec-swatch"><span class="spec-swatch__chip" style="background: var(--ob-line);"></span><span class="spec-swatch__name">Line</span><code class="spec-swatch__tok">--ob-line</code></div>
+          <div class="spec-swatch"><span class="spec-swatch__chip" style="background: var(--ob-line-strong);"></span><span class="spec-swatch__name">Line strong</span><code class="spec-swatch__tok">--ob-line-strong</code></div>
+          <div class="spec-swatch"><span class="spec-swatch__chip" style="background: var(--ob-focus);"></span><span class="spec-swatch__name">Focus ring</span><code class="spec-swatch__tok">--ob-focus</code></div>
+          <div class="spec-swatch"><span class="spec-swatch__chip" style="background: var(--ob-accent);"></span><span class="spec-swatch__name">Accent</span><code class="spec-swatch__tok">--ob-accent</code></div>
+          </div>
+          <p class="spec-caption">Status quadruples (solid · fg · line · bg) — all text pairs verified &ge; 4.5:1 WCAG AA, non-text indicators &ge; 3.0:1.</p>
+          <div class="spec-swatch-grid spec-swatch-grid--status">
+          <div class="spec-st-swatch" data-status="working"><div class="spec-st-swatch__chips"><span title="--ob-st-working-solid" style="background: var(--st-solid);"></span><span title="--ob-st-working-fg" style="background: var(--st-fg);"></span><span title="--ob-st-working-line" style="background: var(--st-line);"></span><span title="--ob-st-working-bg" style="background: var(--st-bg); border: 1px solid var(--st-line);"></span></div><span class="spec-swatch__name">Working</span><code class="spec-swatch__tok">--ob-st-working-*</code></div>
+          <div class="spec-st-swatch" data-status="waiting-session"><div class="spec-st-swatch__chips"><span title="--ob-st-waiting-session-solid" style="background: var(--st-solid);"></span><span title="--ob-st-waiting-session-fg" style="background: var(--st-fg);"></span><span title="--ob-st-waiting-session-line" style="background: var(--st-line);"></span><span title="--ob-st-waiting-session-bg" style="background: var(--st-bg); border: 1px solid var(--st-line);"></span></div><span class="spec-swatch__name">Waiting on session</span><code class="spec-swatch__tok">--ob-st-waiting-session-*</code></div>
+          <div class="spec-st-swatch" data-status="waiting-you"><div class="spec-st-swatch__chips"><span title="--ob-st-waiting-you-solid" style="background: var(--st-solid);"></span><span title="--ob-st-waiting-you-fg" style="background: var(--st-fg);"></span><span title="--ob-st-waiting-you-line" style="background: var(--st-line);"></span><span title="--ob-st-waiting-you-bg" style="background: var(--st-bg); border: 1px solid var(--st-line);"></span></div><span class="spec-swatch__name">Needs you</span><code class="spec-swatch__tok">--ob-st-waiting-you-*</code></div>
+          <div class="spec-st-swatch" data-status="blocked"><div class="spec-st-swatch__chips"><span title="--ob-st-blocked-solid" style="background: var(--st-solid);"></span><span title="--ob-st-blocked-fg" style="background: var(--st-fg);"></span><span title="--ob-st-blocked-line" style="background: var(--st-line);"></span><span title="--ob-st-blocked-bg" style="background: var(--st-bg); border: 1px solid var(--st-line);"></span></div><span class="spec-swatch__name">Blocked</span><code class="spec-swatch__tok">--ob-st-blocked-*</code></div>
+          <div class="spec-st-swatch" data-status="stale"><div class="spec-st-swatch__chips"><span title="--ob-st-stale-solid" style="background: var(--st-solid);"></span><span title="--ob-st-stale-fg" style="background: var(--st-fg);"></span><span title="--ob-st-stale-line" style="background: var(--st-line);"></span><span title="--ob-st-stale-bg" style="background: var(--st-bg); border: 1px solid var(--st-line);"></span></div><span class="spec-swatch__name">Stale</span><code class="spec-swatch__tok">--ob-st-stale-*</code></div>
+          <div class="spec-st-swatch" data-status="parked"><div class="spec-st-swatch__chips"><span title="--ob-st-parked-solid" style="background: var(--st-solid);"></span><span title="--ob-st-parked-fg" style="background: var(--st-fg);"></span><span title="--ob-st-parked-line" style="background: var(--st-line);"></span><span title="--ob-st-parked-bg" style="background: var(--st-bg); border: 1px solid var(--st-line);"></span></div><span class="spec-swatch__name">Parked</span><code class="spec-swatch__tok">--ob-st-parked-*</code></div>
+          <div class="spec-st-swatch" data-status="done"><div class="spec-st-swatch__chips"><span title="--ob-st-done-solid" style="background: var(--st-solid);"></span><span title="--ob-st-done-fg" style="background: var(--st-fg);"></span><span title="--ob-st-done-line" style="background: var(--st-line);"></span><span title="--ob-st-done-bg" style="background: var(--st-bg); border: 1px solid var(--st-line);"></span></div><span class="spec-swatch__name">Done</span><code class="spec-swatch__tok">--ob-st-done-*</code></div>
+          <div class="spec-st-swatch" data-status="unknown"><div class="spec-st-swatch__chips"><span title="--ob-st-unknown-solid" style="background: var(--st-solid);"></span><span title="--ob-st-unknown-fg" style="background: var(--st-fg);"></span><span title="--ob-st-unknown-line" style="background: var(--st-line);"></span><span title="--ob-st-unknown-bg" style="background: var(--st-bg); border: 1px solid var(--st-line);"></span></div><span class="spec-swatch__name">Unknown</span><code class="spec-swatch__tok">--ob-st-unknown-*</code></div>
+          </div>
+        </section>
+
+        <!-- ============================================================
+             SECTION 2: STATUS SEMANTICS & GREYSCALE PROOF
+             ============================================================ -->
+        <section class="ob-stack ob-stack--sm" aria-label="Status semantics (dark)">
+          <h2 class="ob-h ob-h--md">2. Status semantics (8 statuses)</h2>
+          <div class="ob-panel">
+            <div class="spec-table-wrap">
+              <table class="spec-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Pill</th>
+                    <th scope="col">Dot</th>
+                    <th scope="col">Row bar</th>
+                    <th scope="col">Silhouette &amp; role</th>
+                  </tr>
+                </thead>
+                <tbody>
+              <tr>
+                <td><span class="ob-pill" data-status="working"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-working"/></svg><span>Working</span></span></td>
+                <td><span class="ob-pill ob-pill--dot" data-status="working" title="Working"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-working"/></svg><span class="ob-sr-only">Working</span></span></td>
+                <td>
+                  <div class="spec-bar-sample" data-status="working">
+                    <span class="spec-bar-sample__label">working</span>
+                  </div>
+                </td>
+                <td class="spec-note">Teal · 1px solid capsule · live pulse</td>
+              </tr>
+
+              <tr>
+                <td><span class="ob-pill" data-status="waiting-session"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-waiting-session"/></svg><span>Waiting on session</span></span></td>
+                <td><span class="ob-pill ob-pill--dot" data-status="waiting-session" title="Waiting on session"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-waiting-session"/></svg><span class="ob-sr-only">Waiting on session</span></span></td>
+                <td>
+                  <div class="spec-bar-sample" data-status="waiting-session">
+                    <span class="spec-bar-sample__label">waiting-session</span>
+                  </div>
+                </td>
+                <td class="spec-note">Blue-indigo · 3px left tab · rounded tag</td>
+              </tr>
+
+              <tr>
+                <td><span class="ob-pill" data-status="waiting-you"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-waiting-you"/></svg><span>Needs you</span></span></td>
+                <td><span class="ob-pill ob-pill--dot" data-status="waiting-you" title="Needs you"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-waiting-you"/></svg><span class="ob-sr-only">Needs you</span></span></td>
+                <td>
+                  <div class="spec-bar-sample" data-status="waiting-you">
+                    <span class="spec-bar-sample__label">waiting-you</span>
+                  </div>
+                </td>
+                <td class="spec-note">Violet-magenta · SOLID inverted capsule (loudest)</td>
+              </tr>
+
+              <tr>
+                <td><span class="ob-pill" data-status="blocked"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-blocked"/></svg><span>Blocked</span></span></td>
+                <td><span class="ob-pill ob-pill--dot" data-status="blocked" title="Blocked"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-blocked"/></svg><span class="ob-sr-only">Blocked</span></span></td>
+                <td>
+                  <div class="spec-bar-sample" data-status="blocked">
+                    <span class="spec-bar-sample__label">blocked</span>
+                  </div>
+                </td>
+                <td class="spec-note">Crimson · 2px border · squared 4px badge</td>
+              </tr>
+
+              <tr>
+                <td><span class="ob-pill" data-status="stale"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-stale"/></svg><span>Stale</span></span></td>
+                <td><span class="ob-pill ob-pill--dot" data-status="stale" title="Stale"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-stale"/></svg><span class="ob-sr-only">Stale</span></span></td>
+                <td>
+                  <div class="spec-bar-sample" data-status="stale">
+                    <span class="spec-bar-sample__label">stale</span>
+                  </div>
+                </td>
+                <td class="spec-note">Amber · 1.5px dotted capsule</td>
+              </tr>
+
+              <tr>
+                <td><span class="ob-pill" data-status="parked"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-parked"/></svg><span>Parked</span></span></td>
+                <td><span class="ob-pill ob-pill--dot" data-status="parked" title="Parked"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-parked"/></svg><span class="ob-sr-only">Parked</span></span></td>
+                <td>
+                  <div class="spec-bar-sample" data-status="parked">
+                    <span class="spec-bar-sample__label">parked</span>
+                  </div>
+                </td>
+                <td class="spec-note">Slate · hollow transparent · 1px solid</td>
+              </tr>
+
+              <tr>
+                <td><span class="ob-pill" data-status="done"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-done"/></svg><span>Done</span></span></td>
+                <td><span class="ob-pill ob-pill--dot" data-status="done" title="Done"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-done"/></svg><span class="ob-sr-only">Done</span></span></td>
+                <td>
+                  <div class="spec-bar-sample" data-status="done">
+                    <span class="spec-bar-sample__label">done</span>
+                  </div>
+                </td>
+                <td class="spec-note">Sage green · borderless flat tint (calmest)</td>
+              </tr>
+
+              <tr>
+                <td><span class="ob-pill" data-status="unknown"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-unknown"/></svg><span>Unknown</span></span></td>
+                <td><span class="ob-pill ob-pill--dot" data-status="unknown" title="Unknown"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-unknown"/></svg><span class="ob-sr-only">Unknown</span></span></td>
+                <td>
+                  <div class="spec-bar-sample" data-status="unknown">
+                    <span class="spec-bar-sample__label">unknown</span>
+                  </div>
+                </td>
+                <td class="spec-note">Warm grey · hollow · 1.5px dashed outline</td>
+              </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="ob-panel">
+            <div class="ob-panel__head">
+              <span class="ob-h ob-h--eyebrow">Greyscale-safe proof</span>
+              <code>filter: grayscale(1)</code>
+            </div>
+            <div class="ob-panel__body ob-stack ob-stack--sm spec-greyscale">
+              <div class="ob-cluster">
+              <span class="ob-pill ob-pill--sm" data-status="working"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-working"/></svg><span>Working</span></span>
+              <span class="ob-pill ob-pill--sm" data-status="waiting-session"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-waiting-session"/></svg><span>Waiting on session</span></span>
+              <span class="ob-pill ob-pill--sm" data-status="waiting-you"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-waiting-you"/></svg><span>Needs you</span></span>
+              <span class="ob-pill ob-pill--sm" data-status="blocked"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-blocked"/></svg><span>Blocked</span></span>
+              <span class="ob-pill ob-pill--sm" data-status="stale"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-stale"/></svg><span>Stale</span></span>
+              <span class="ob-pill ob-pill--sm" data-status="parked"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-parked"/></svg><span>Parked</span></span>
+              <span class="ob-pill ob-pill--sm" data-status="done"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-done"/></svg><span>Done</span></span>
+              <span class="ob-pill ob-pill--sm" data-status="unknown"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-unknown"/></svg><span>Unknown</span></span>
+              </div>
+              <div class="ob-cluster">
+              <span class="ob-pill ob-pill--dot" data-status="working" title="Working"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-working"/></svg><span class="ob-sr-only">Working</span></span>
+              <span class="ob-pill ob-pill--dot" data-status="waiting-session" title="Waiting on session"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-waiting-session"/></svg><span class="ob-sr-only">Waiting on session</span></span>
+              <span class="ob-pill ob-pill--dot" data-status="waiting-you" title="Needs you"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-waiting-you"/></svg><span class="ob-sr-only">Needs you</span></span>
+              <span class="ob-pill ob-pill--dot" data-status="blocked" title="Blocked"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-blocked"/></svg><span class="ob-sr-only">Blocked</span></span>
+              <span class="ob-pill ob-pill--dot" data-status="stale" title="Stale"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-stale"/></svg><span class="ob-sr-only">Stale</span></span>
+              <span class="ob-pill ob-pill--dot" data-status="parked" title="Parked"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-parked"/></svg><span class="ob-sr-only">Parked</span></span>
+              <span class="ob-pill ob-pill--dot" data-status="done" title="Done"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-done"/></svg><span class="ob-sr-only">Done</span></span>
+              <span class="ob-pill ob-pill--dot" data-status="unknown" title="Unknown"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-unknown"/></svg><span class="ob-sr-only">Unknown</span></span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ============================================================
+             SECTION 3: TYPE SCALE, SPACING, RADII & MOTION
+             ============================================================ -->
+        <section class="ob-stack ob-stack--sm" aria-label="Typography and foundation tokens (dark)">
+          <h2 class="ob-h ob-h--md">3. Type scale, spacing, radii &amp; motion</h2>
+          <div class="ob-panel">
+            <div class="ob-panel__body ob-stack ob-stack--sm">
+              <div class="spec-type-row">
+                <code>--ob-text-2xl · 24px</code>
+                <span style="font-size: var(--ob-text-2xl); font-weight: var(--ob-weight-semibold); line-height: var(--ob-leading-tight);">9 lanes active</span>
+              </div>
+              <div class="spec-type-row">
+                <code>--ob-text-xl · 19px</code>
+                <span style="font-size: var(--ob-text-xl); font-weight: var(--ob-weight-semibold); line-height: var(--ob-leading-tight);">Path to 2.14.1 release</span>
+              </div>
+              <div class="spec-type-row">
+                <code>--ob-text-lg · 16px</code>
+                <span style="font-size: var(--ob-text-lg); font-weight: var(--ob-weight-semibold); line-height: var(--ob-leading-snug);">Needs operator decision</span>
+              </div>
+              <div class="spec-type-row">
+                <code>--ob-text-md · 14px</code>
+                <span style="font-size: var(--ob-text-md); font-weight: var(--ob-weight-semibold); line-height: var(--ob-leading-snug);">Ship 2.14 patch release</span>
+              </div>
+              <div class="spec-type-row">
+                <code>--ob-text-sm · 13px (body)</code>
+                <span style="font-size: var(--ob-text-sm); line-height: var(--ob-leading-base);">Dense body copy with calm ink-on-paper contrast.</span>
+              </div>
+              <div class="spec-type-row">
+                <code>--ob-text-xs · 12px (meta)</code>
+                <span style="font-size: var(--ob-text-xs); color: var(--ob-ink-muted); font-family: var(--ob-font-mono); font-variant-numeric: tabular-nums;">16:42 Paris · waiting on RELEASE · 45 m ago</span>
+              </div>
+              <div class="spec-type-row">
+                <code>--ob-text-2xs · 11px (floor)</code>
+                <span class="ob-h ob-h--eyebrow">Section eyebrow · minimum text size 11px</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="spec-foundations-grid">
+            <div class="ob-panel">
+              <div class="ob-panel__head">
+                <span class="ob-h ob-h--eyebrow">Spacing (4px base)</span>
+              </div>
+              <div class="ob-panel__body ob-stack ob-stack--xs">
+                <div class="spec-space-row"><code>--ob-space-1</code><span class="spec-space-px">4px</span><span class="spec-space-bar" style="width: var(--ob-space-1);"></span></div>
+          <div class="spec-space-row"><code>--ob-space-2</code><span class="spec-space-px">8px</span><span class="spec-space-bar" style="width: var(--ob-space-2);"></span></div>
+          <div class="spec-space-row"><code>--ob-space-3</code><span class="spec-space-px">12px</span><span class="spec-space-bar" style="width: var(--ob-space-3);"></span></div>
+          <div class="spec-space-row"><code>--ob-space-4</code><span class="spec-space-px">16px</span><span class="spec-space-bar" style="width: var(--ob-space-4);"></span></div>
+          <div class="spec-space-row"><code>--ob-space-5</code><span class="spec-space-px">20px</span><span class="spec-space-bar" style="width: var(--ob-space-5);"></span></div>
+          <div class="spec-space-row"><code>--ob-space-6</code><span class="spec-space-px">24px</span><span class="spec-space-bar" style="width: var(--ob-space-6);"></span></div>
+          <div class="spec-space-row"><code>--ob-space-7</code><span class="spec-space-px">28px</span><span class="spec-space-bar" style="width: var(--ob-space-7);"></span></div>
+          <div class="spec-space-row"><code>--ob-space-8</code><span class="spec-space-px">32px</span><span class="spec-space-bar" style="width: var(--ob-space-8);"></span></div>
+              </div>
+            </div>
+
+            <div class="ob-panel">
+              <div class="ob-panel__head">
+                <span class="ob-h ob-h--eyebrow">Radii &amp; Motion</span>
+              </div>
+              <div class="ob-panel__body ob-stack ob-stack--sm">
+                <div class="ob-cluster">
+                  <div class="spec-radius-item"><span class="spec-radius-box" style="border-radius: var(--ob-radius-xs);"></span><code>xs</code></div>
+          <div class="spec-radius-item"><span class="spec-radius-box" style="border-radius: var(--ob-radius-sm);"></span><code>sm</code></div>
+          <div class="spec-radius-item"><span class="spec-radius-box" style="border-radius: var(--ob-radius-md);"></span><code>md</code></div>
+          <div class="spec-radius-item"><span class="spec-radius-box" style="border-radius: var(--ob-radius-lg);"></span><code>lg</code></div>
+          <div class="spec-radius-item"><span class="spec-radius-box" style="border-radius: var(--ob-radius-pill);"></span><code>pill</code></div>
+                </div>
+                <div class="spec-motion-notes">
+                  <p><code>--ob-dur-fast</code> 120ms · <code>base</code> 180ms · <code>slow</code> 280ms</p>
+                  <p><code>--ob-dur-pulse</code> 2400ms (working liveness only; zeroed under <code>prefers-reduced-motion: reduce</code>).</p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ============================================================
+             SECTION 4: COMPONENTS IN REALISTIC USE
+             ============================================================ -->
+        <section class="ob-stack ob-stack--md" aria-label="Components in realistic use (dark)">
+          <h2 class="ob-h ob-h--md">4. Components in realistic use</h2>
+
+          <!-- 4a. Labelled Counters & Buttons -->
+          <div class="ob-panel">
+            <div class="ob-panel__head">
+              <h3 class="ob-h ob-h--eyebrow">Labelled counters &amp; buttons</h3>
+            </div>
+            <div class="ob-panel__body ob-stack ob-stack--md">
+              <div class="ob-cluster">
+                <span class="ob-count" data-status="waiting-you">
+                  <span class="ob-count__num">2</span>
+                  <span class="ob-count__label">need you</span>
+                </span>
+                <span class="ob-count" data-status="blocked">
+                  <span class="ob-count__num">1</span>
+                  <span class="ob-count__label">blocked</span>
+                </span>
+                <span class="ob-count" data-status="working">
+                  <span class="ob-count__num">4</span>
+                  <span class="ob-count__label">working</span>
+                </span>
+                <span class="ob-count" data-status="waiting-session">
+                  <span class="ob-count__num">1</span>
+                  <span class="ob-count__label">waiting on peer</span>
+                </span>
+                <span class="ob-count" data-status="stale">
+                  <span class="ob-count__num">1</span>
+                  <span class="ob-count__label">stale</span>
+                </span>
+              </div>
+              <div class="ob-cluster">
+                <span class="ob-count ob-count--tile" data-status="waiting-you">
+                  <span class="ob-count__num">2</span>
+                  <span class="ob-count__label">decisions pending</span>
+                </span>
+                <span class="ob-count ob-count--tile" data-status="done">
+                  <span class="ob-count__num">7</span>
+                  <span class="ob-count__label">landed today</span>
+                </span>
+                <span class="ob-count ob-count--tile">
+                  <span class="ob-count__num">9</span>
+                  <span class="ob-count__label">total lanes</span>
+                </span>
+              </div>
+              <div class="ob-cluster">
+                <button type="button" class="ob-btn ob-btn--primary">Primary action</button>
+                <button type="button" class="ob-btn ob-btn--secondary">Secondary</button>
+                <button type="button" class="ob-btn ob-btn--ghost">Ghost / subtle</button>
+                <button type="button" class="ob-btn ob-btn--secondary" disabled>Disabled</button>
+              </div>
+              <div class="ob-cluster">
+                <button type="button" class="ob-btn ob-btn--secondary ob-btn--sm">Small (32px hit)</button>
+                <button type="button" class="ob-btn ob-btn--secondary">Default (md)</button>
+                <button type="button" class="ob-btn ob-btn--primary ob-btn--lg">Large (lg)</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 4b. Needs-you cards (2 cards: one fresh, one stale-timed) -->
+          <div class="ob-stack ob-stack--sm">
+            <h3 class="ob-h ob-h--eyebrow">Needs-you cards (loudest hierarchy tier)</h3>
+
+            <article class="ob-need" data-status="waiting-you">
+              <header class="ob-need__head">
+                <span class="ob-pill ob-pill--sm" data-status="waiting-you"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-waiting-you"/></svg><span>Needs you</span></span>
+                <span class="ob-lane">DESIGN</span>
+                <time class="ob-time" datetime="2026-12-16T16:40:00+01:00" tabindex="0" data-abs="Tue 16 Dec, 16:40 (Paris)" title="Tue 16 Dec, 16:40 (Paris)">since 16:40</time>
+              </header>
+              <h4 class="ob-need__title">Confirm 11px minimum text size for collapsed lane rail tags?</h4>
+              <p class="ob-need__why">Prevents sub-11px glyphs in the narrow rail before token freeze locks typography across all board packages.</p>
+              <div class="ob-need__unblocks">
+                <span class="ob-need__unblocks-label">
+                  <svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-arrow-right"/></svg>
+                  Unblocks
+                </span>
+                <span class="ob-chip"><span class="ob-chip__lane">DESIGN</span> token freeze</span>
+                <span class="ob-chip"><span class="ob-chip__lane">TABS</span> rail keyboard nav</span>
+              </div>
+              <div class="ob-need__actions">
+                <button type="button" class="ob-btn ob-btn--primary">Confirm 11px floor</button>
+                <button type="button" class="ob-btn ob-btn--secondary">Keep 12px everywhere</button>
+                <button type="button" class="ob-btn ob-btn--subtle">Ask for preview</button>
+              </div>
+            </article>
+
+            <article class="ob-need" data-status="waiting-you">
+              <header class="ob-need__head">
+                <span class="ob-pill ob-pill--sm" data-status="waiting-you"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-waiting-you"/></svg><span>Needs you</span></span>
+                <span class="ob-lane">RELEASE</span>
+                <time class="ob-time ob-time--stale" datetime="2026-12-16T10:15:00+01:00" tabindex="0" data-abs="Tue 16 Dec, 10:15 (Paris)" title="Tue 16 Dec, 10:15 (Paris)">waiting 7 h · since 10:15</time>
+              </header>
+              <h4 class="ob-need__title">Approve 2.14.1 release note wording for export timeout cap?</h4>
+              <p class="ob-need__why">Public changelog publishes automatically when the signed tag lands; downstream smoke verification is waiting on this sign-off.</p>
+              <div class="ob-need__unblocks">
+                <span class="ob-need__unblocks-label">
+                  <svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-arrow-right"/></svg>
+                  Unblocks
+                </span>
+                <span class="ob-chip"><span class="ob-chip__lane">RELEASE</span> v2.14.1 tag</span>
+                <span class="ob-chip"><span class="ob-chip__lane">CICD</span> staging smoke</span>
+              </div>
+              <div class="ob-need__actions">
+                <button type="button" class="ob-btn ob-btn--primary">Approve wording</button>
+                <button type="button" class="ob-btn ob-btn--secondary">Edit draft</button>
+                <button type="button" class="ob-btn ob-btn--subtle">Defer to tomorrow</button>
+              </div>
+            </article>
+          </div>
+
+          <!-- 4c. Session rows (5 realistic lanes across statuses) -->
+          <div class="ob-panel">
+            <div class="ob-panel__head">
+              <h3 class="ob-h ob-h--eyebrow">Session rows (5 lanes)</h3>
+              <span class="ob-count">
+                <span class="ob-count__num">5</span>
+                <span class="ob-count__label">shown</span>
+              </span>
+            </div>
+            <div class="ob-panel__body ob-panel__body--flush">
+              <div class="ob-session" data-status="working" tabindex="0">
+                <span class="ob-lane">RELEASE</span>
+                <span class="ob-pill ob-pill--sm" data-status="working"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-working"/></svg><span>Working</span></span>
+                <div class="ob-session__main">
+                  <span class="ob-session__goal">Ship 2.14 patch release</span>
+                  <span class="ob-session__wait">assembling signed bundle · 3 of 5 steps</span>
+                </div>
+                <div class="ob-session__meta">
+                  <time class="ob-time" datetime="2026-12-16T17:03:00+01:00" tabindex="0" data-abs="Tue 16 Dec, 17:03 (Paris)" title="Tue 16 Dec, 17:03 (Paris)">3 m ago</time>
+                  <span class="ob-session__progress" aria-label="60% complete"><span class="ob-session__progress-fill" style="width: 60%;"></span></span>
+                </div>
+              </div>
+
+              <div class="ob-session" data-status="waiting-session" tabindex="0">
+                <span class="ob-lane">CICD</span>
+                <span class="ob-pill ob-pill--sm" data-status="waiting-session"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-waiting-session"/></svg><span>Waiting on session</span></span>
+                <div class="ob-session__main">
+                  <span class="ob-session__goal">Warm container cache and run staging smoke suite</span>
+                  <span class="ob-session__wait">waiting on RELEASE · since 15:40</span>
+                </div>
+                <div class="ob-session__meta">
+                  <time class="ob-time" datetime="2026-12-16T15:40:00+01:00" tabindex="0" data-abs="Tue 16 Dec, 15:40 (Paris)" title="Tue 16 Dec, 15:40 (Paris)">1 h 26 m ago</time>
+                  <span class="ob-session__progress" aria-label="40% complete"><span class="ob-session__progress-fill" style="width: 40%;"></span></span>
+                </div>
+              </div>
+
+              <div class="ob-session" data-status="waiting-you" tabindex="0">
+                <span class="ob-lane">DESIGN</span>
+                <span class="ob-pill ob-pill--sm" data-status="waiting-you"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-waiting-you"/></svg><span>Needs you</span></span>
+                <div class="ob-session__main">
+                  <span class="ob-session__goal">Migrate CSS packages to shared tokens</span>
+                  <span class="ob-session__wait">needs your sign-off on 11px tag floor · since 16:40</span>
+                </div>
+                <div class="ob-session__meta">
+                  <time class="ob-time" datetime="2026-12-16T16:40:00+01:00" tabindex="0" data-abs="Tue 16 Dec, 16:40 (Paris)" title="Tue 16 Dec, 16:40 (Paris)">26 m ago</time>
+                  <span class="ob-session__progress" aria-label="75% complete"><span class="ob-session__progress-fill" style="width: 75%;"></span></span>
+                </div>
+              </div>
+
+              <div class="ob-session" data-status="blocked" tabindex="0">
+                <span class="ob-lane">HIST</span>
+                <span class="ob-pill ob-pill--sm" data-status="blocked"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-blocked"/></svg><span>Blocked</span></span>
+                <div class="ob-session__main">
+                  <span class="ob-session__goal">Retire legacy export endpoint</span>
+                  <span class="ob-session__wait">blocked on schema fixture mismatch in PR #412 · since 15:50</span>
+                </div>
+                <div class="ob-session__meta">
+                  <time class="ob-time" datetime="2026-12-16T15:50:00+01:00" tabindex="0" data-abs="Tue 16 Dec, 15:50 (Paris)" title="Tue 16 Dec, 15:50 (Paris)">1 h 16 m ago</time>
+                  <span class="ob-session__progress" aria-label="50% complete"><span class="ob-session__progress-fill" style="width: 50%;"></span></span>
+                </div>
+              </div>
+
+              <div class="ob-session" data-status="stale" tabindex="0">
+                <span class="ob-lane">ROOF</span>
+                <span class="ob-pill ob-pill--sm" data-status="stale"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-stale"/></svg><span>Stale</span></span>
+                <div class="ob-session__main">
+                  <span class="ob-session__goal">Audit nightly snapshot retention window</span>
+                  <span class="ob-session__wait">no heartbeat for 4 h (threshold 2 h)</span>
+                </div>
+                <div class="ob-session__meta">
+                  <time class="ob-time ob-time--stale" datetime="2026-12-16T13:02:00+01:00" tabindex="0" data-abs="Tue 16 Dec, 13:02 (Paris)" title="Tue 16 Dec, 13:02 (Paris)">4 h ago</time>
+                  <span class="ob-session__progress" aria-label="20% complete"><span class="ob-session__progress-fill" style="width: 20%;"></span></span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 4d. Goals with segmented progress & expandable step lists -->
+          <div class="ob-stack ob-stack--sm">
+            <h3 class="ob-h ob-h--eyebrow">Goals &amp; step lists</h3>
+
+            <article class="ob-goal" data-status="blocked">
+              <div class="ob-goal__head">
+                <div class="ob-goal__top">
+                  <h4 class="ob-goal__title">Ship 2.14 patch release</h4>
+                  <span class="ob-pill ob-pill--sm" data-status="blocked"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-blocked"/></svg><span>Blocked</span></span>
+                </div>
+                <p class="ob-goal__why">Resolves batch export timeouts before the Friday release freeze.</p>
+                <div class="ob-progress" role="group" aria-label="Step progress: 2 done, 1 blocked, 1 needs you, 1 pending">
+                  <span class="ob-progress__seg" data-step="done" title="Step 1: Done"></span>
+                  <span class="ob-progress__seg" data-step="done" title="Step 2: Done"></span>
+                  <span class="ob-progress__seg" data-step="blocked" title="Step 3: Blocked"></span>
+                  <span class="ob-progress__seg" data-step="waiting-you" title="Step 4: Needs you"></span>
+                  <span class="ob-progress__seg" data-step="pending" title="Step 5: Pending"></span>
+                </div>
+              </div>
+              <details class="ob-goal__details" open>
+                <summary class="ob-goal__summary">
+                  <svg class="ob-icon ob-icon--sm ob-goal__chev" aria-hidden="true"><use href="#ob-ic-chevron"/></svg>
+                  <span>5 steps</span>
+                  <span class="ob-goal__summary-meta">2 done · 1 blocked · 1 needs you</span>
+                </summary>
+                <ol class="ob-steps">
+                  <li class="ob-step" data-status="done">
+                    <span class="ob-pill ob-pill--dot" data-status="done" title="Done"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-done"/></svg><span class="ob-sr-only">Done</span></span>
+                    <span class="ob-step__text">Backport streaming cursor fix to <code>release/2.14</code></span>
+                    <span class="ob-lane">FIXES</span>
+                    <time class="ob-time" datetime="2026-12-16T11:05:00+01:00" tabindex="0" data-abs="Tue 16 Dec, 11:05 (Paris)" title="Tue 16 Dec, 11:05 (Paris)">6 h ago</time>
+                  </li>
+                  <li class="ob-step" data-status="done">
+                    <span class="ob-pill ob-pill--dot" data-status="done" title="Done"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-done"/></svg><span class="ob-sr-only">Done</span></span>
+                    <span class="ob-step__text">Verify schema compatibility against 2.13 snapshot</span>
+                    <span class="ob-lane">RELY</span>
+                    <time class="ob-time" datetime="2026-12-16T13:22:00+01:00" tabindex="0" data-abs="Tue 16 Dec, 13:22 (Paris)" title="Tue 16 Dec, 13:22 (Paris)">3 h 40 m ago</time>
+                  </li>
+                  <li class="ob-step" data-status="blocked">
+                    <span class="ob-pill ob-pill--dot" data-status="blocked" title="Blocked"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-blocked"/></svg><span class="ob-sr-only">Blocked</span></span>
+                    <span class="ob-step__text">
+                      Retire legacy export endpoint fixture
+                      <span class="ob-step__note">Blocked · integration fixture assertion failed on PR #412</span>
+                    </span>
+                    <span class="ob-lane">HIST</span>
+                    <time class="ob-time" datetime="2026-12-16T15:50:00+01:00" tabindex="0" data-abs="Tue 16 Dec, 15:50 (Paris)" title="Tue 16 Dec, 15:50 (Paris)">since 15:50</time>
+                  </li>
+                  <li class="ob-step" data-status="waiting-you">
+                    <span class="ob-pill ob-pill--dot" data-status="waiting-you" title="Needs you"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-waiting-you"/></svg><span class="ob-sr-only">Needs you</span></span>
+                    <span class="ob-step__text">
+                      Approve 2.14.1 changelog wording for export rate limit
+                      <span class="ob-step__note">Needs you · sign-off required before tag push</span>
+                    </span>
+                    <span class="ob-lane">RELEASE</span>
+                    <time class="ob-time ob-time--stale" datetime="2026-12-16T10:15:00+01:00" tabindex="0" data-abs="Tue 16 Dec, 10:15 (Paris)" title="Tue 16 Dec, 10:15 (Paris)">since 10:15</time>
+                  </li>
+                  <li class="ob-step" data-status="parked">
+                    <span class="ob-pill ob-pill--dot" data-status="parked" title="Parked"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-parked"/></svg><span class="ob-sr-only">Parked</span></span>
+                    <span class="ob-step__text">Tag <code>v2.14.1</code> and run production smoke check</span>
+                    <span class="ob-lane">CICD</span>
+                    <time class="ob-time ob-time--future" datetime="2026-12-16T20:00:00+01:00" tabindex="0" data-abs="Tue 16 Dec, 20:00 (Paris)" title="Tue 16 Dec, 20:00 (Paris)">in 3 h</time>
+                  </li>
+                </ol>
+              </details>
+            </article>
+
+            <article class="ob-goal" data-status="working">
+              <div class="ob-goal__head">
+                <div class="ob-goal__top">
+                  <h4 class="ob-goal__title">Migrate CSS packages to shared tokens</h4>
+                  <span class="ob-pill ob-pill--sm" data-status="working"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-working"/></svg><span>Working</span></span>
+                </div>
+                <p class="ob-goal__why">Unifies light/dark theme contrast and removes conflicting panel overrides.</p>
+                <div class="ob-progress" role="group" aria-label="Step progress: 2 done, 1 working, 1 waiting on session">
+                  <span class="ob-progress__seg" data-step="done" title="Step 1: Done"></span>
+                  <span class="ob-progress__seg" data-step="done" title="Step 2: Done"></span>
+                  <span class="ob-progress__seg" data-step="working" title="Step 3: Working"></span>
+                  <span class="ob-progress__seg" data-step="waiting-session" title="Step 4: Waiting on session"></span>
+                </div>
+              </div>
+              <details class="ob-goal__details">
+                <summary class="ob-goal__summary">
+                  <svg class="ob-icon ob-icon--sm ob-goal__chev" aria-hidden="true"><use href="#ob-ic-chevron"/></svg>
+                  <span>4 steps</span>
+                  <span class="ob-goal__summary-meta">2 done · 1 working · 1 waiting on session</span>
+                </summary>
+                <ol class="ob-steps">
+                  <li class="ob-step" data-status="done">
+                    <span class="ob-pill ob-pill--dot" data-status="done" title="Done"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-done"/></svg><span class="ob-sr-only">Done</span></span>
+                    <span class="ob-step__text">Publish base colour, spacing, and typography tokens</span>
+                    <span class="ob-lane">DESIGN</span>
+                    <time class="ob-time" datetime="2026-12-16T09:30:00+01:00" tabindex="0" data-abs="Tue 16 Dec, 09:30 (Paris)" title="Tue 16 Dec, 09:30 (Paris)">7 h ago</time>
+                  </li>
+                  <li class="ob-step" data-status="done">
+                    <span class="ob-pill ob-pill--dot" data-status="done" title="Done"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-done"/></svg><span class="ob-sr-only">Done</span></span>
+                    <span class="ob-step__text">Audit greyscale contrast across all eight status pills</span>
+                    <span class="ob-lane">DESIGN</span>
+                    <time class="ob-time" datetime="2026-12-16T14:10:00+01:00" tabindex="0" data-abs="Tue 16 Dec, 14:10 (Paris)" title="Tue 16 Dec, 14:10 (Paris)">3 h ago</time>
+                  </li>
+                  <li class="ob-step" data-status="working">
+                    <span class="ob-pill ob-pill--dot" data-status="working" title="Working"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-working"/></svg><span class="ob-sr-only">Working</span></span>
+                    <span class="ob-step__text">Replace legacy sidebar status dots with <code>.ob-pill--dot</code></span>
+                    <span class="ob-lane">TABS</span>
+                    <time class="ob-time" datetime="2026-12-16T16:58:00+01:00" tabindex="0" data-abs="Tue 16 Dec, 16:58 (Paris)" title="Tue 16 Dec, 16:58 (Paris)">8 m ago</time>
+                  </li>
+                  <li class="ob-step" data-status="waiting-session">
+                    <span class="ob-pill ob-pill--dot" data-status="waiting-session" title="Waiting on session"><svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-waiting-session"/></svg><span class="ob-sr-only">Waiting on session</span></span>
+                    <span class="ob-step__text">Run visual snapshot check after token PR lands</span>
+                    <span class="ob-lane">CICD</span>
+                    <time class="ob-time" datetime="2026-12-16T16:45:00+01:00" tabindex="0" data-abs="Tue 16 Dec, 16:45 (Paris)" title="Tue 16 Dec, 16:45 (Paris)">since 16:45</time>
+                  </li>
+                </ol>
+              </details>
+            </article>
+          </div>
+
+          <!-- 4e. Day-grouped event stream (7 events) -->
+          <div class="ob-panel">
+            <div class="ob-panel__head">
+              <h3 class="ob-h ob-h--eyebrow">Event stream (7 events · Europe/Paris)</h3>
+            </div>
+            <div class="ob-panel__body ob-stack ob-stack--md">
+              <div class="ob-timeline">
+                <h4 class="ob-event-day">Today · Tue 16 Dec</h4>
+                <ol class="ob-events">
+                  <li class="ob-event" data-status="working">
+                    <time class="ob-event__ts" datetime="2026-12-16T17:02:00+01:00">17:02</time>
+                    <span class="ob-event__rail" aria-hidden="true">
+                      <span class="ob-event__glyph"><svg class="ob-icon ob-icon--sm"><use href="#ob-ic-working"/></svg></span>
+                    </span>
+                    <span class="ob-lane">RELEASE</span>
+                    <span class="ob-event__body">
+                      <span>Built signed candidate bundle for <code>v2.14.1-rc2</code></span>
+                      <a class="ob-chip ob-chip--link" href="#spec-dark-pr-418">PR #418</a>
+                    </span>
+                  </li>
+                  <li class="ob-event" data-status="waiting-you">
+                    <time class="ob-event__ts" datetime="2026-12-16T16:40:00+01:00">16:40</time>
+                    <span class="ob-event__rail" aria-hidden="true">
+                      <span class="ob-event__glyph"><svg class="ob-icon ob-icon--sm"><use href="#ob-ic-waiting-you"/></svg></span>
+                    </span>
+                    <span class="ob-lane">DESIGN</span>
+                    <span class="ob-event__body">
+                      <span>Requested operator sign-off on 11px dense rail floor</span>
+                      <a class="ob-chip ob-chip--link" href="#spec-dark-pr-415">PR #415</a>
+                    </span>
+                  </li>
+                  <li class="ob-event" data-status="blocked">
+                    <time class="ob-event__ts" datetime="2026-12-16T15:50:00+01:00">15:50</time>
+                    <span class="ob-event__rail" aria-hidden="true">
+                      <span class="ob-event__glyph"><svg class="ob-icon ob-icon--sm"><use href="#ob-ic-blocked"/></svg></span>
+                    </span>
+                    <span class="ob-lane">HIST</span>
+                    <span class="ob-event__body">
+                      <span>Blocked by legacy export fixture assertion failure</span>
+                      <a class="ob-chip ob-chip--link" href="#spec-dark-pr-412">PR #412</a>
+                    </span>
+                  </li>
+                  <li class="ob-event" data-status="waiting-session">
+                    <time class="ob-event__ts" datetime="2026-12-16T15:40:00+01:00">15:40</time>
+                    <span class="ob-event__rail" aria-hidden="true">
+                      <span class="ob-event__glyph"><svg class="ob-icon ob-icon--sm"><use href="#ob-ic-waiting-session"/></svg></span>
+                    </span>
+                    <span class="ob-lane">CICD</span>
+                    <span class="ob-event__body">
+                      <span>Queued staging cache warm-up behind RELEASE tag</span>
+                    </span>
+                  </li>
+                  <li class="ob-event" data-status="done">
+                    <time class="ob-event__ts" datetime="2026-12-16T11:05:00+01:00">11:05</time>
+                    <span class="ob-event__rail" aria-hidden="true">
+                      <span class="ob-event__glyph"><svg class="ob-icon ob-icon--sm"><use href="#ob-ic-done"/></svg></span>
+                    </span>
+                    <span class="ob-lane">FIXES</span>
+                    <span class="ob-event__body">
+                      <span>Landed streaming cursor backport onto <code>release/2.14</code></span>
+                      <a class="ob-chip ob-chip--link" href="#spec-dark-pr-409">PR #409</a>
+                    </span>
+                  </li>
+                </ol>
+              </div>
+
+              <div class="ob-timeline">
+                <h4 class="ob-event-day">Yesterday · Mon 15 Dec</h4>
+                <ol class="ob-events">
+                  <li class="ob-event" data-status="parked">
+                    <time class="ob-event__ts" datetime="2026-12-15T18:30:00+01:00">18:30</time>
+                    <span class="ob-event__rail" aria-hidden="true">
+                      <span class="ob-event__glyph"><svg class="ob-icon ob-icon--sm"><use href="#ob-ic-parked"/></svg></span>
+                    </span>
+                    <span class="ob-lane">TABS</span>
+                    <span class="ob-event__body">
+                      <span>Parked rail shortcut refactor until shared token freeze</span>
+                    </span>
+                  </li>
+                  <li class="ob-event" data-status="done">
+                    <time class="ob-event__ts" datetime="2026-12-15T16:12:00+01:00">16:12</time>
+                    <span class="ob-event__rail" aria-hidden="true">
+                      <span class="ob-event__glyph"><svg class="ob-icon ob-icon--sm"><use href="#ob-ic-done"/></svg></span>
+                    </span>
+                    <span class="ob-lane">RELY</span>
+                    <span class="ob-event__body">
+                      <span>Completed failover drill with zero dropped jobs</span>
+                      <a class="ob-chip ob-chip--link" href="#spec-dark-pr-404">PR #404</a>
+                    </span>
+                  </li>
+                </ol>
+              </div>
+            </div>
+          </div>
+
+          <!-- 4f. Time label variants (hover or Tab-focus for Europe/Paris absolute time) -->
+          <div class="ob-panel">
+            <div class="ob-panel__head">
+              <h3 class="ob-h ob-h--eyebrow">Time labels (hover or focus for Europe/Paris)</h3>
+            </div>
+            <div class="ob-panel__body ob-stack ob-stack--sm">
+              <div class="ob-cluster ob-cluster--md">
+                <div class="spec-time-demo">
+                  <span class="spec-time-demo__label">Relative</span>
+                  <time class="ob-time ob-time--align-start" datetime="2026-12-16T15:06:00+01:00" tabindex="0" data-abs="Tue 16 Dec, 15:06 (Paris)" title="Tue 16 Dec, 15:06 (Paris)">2 h ago</time>
+                </div>
+                <div class="spec-time-demo">
+                  <span class="spec-time-demo__label">Since</span>
+                  <time class="ob-time" datetime="2026-12-16T14:05:00+01:00" tabindex="0" data-abs="Tue 16 Dec, 14:05 (Paris)" title="Tue 16 Dec, 14:05 (Paris)">since 14:05</time>
+                </div>
+                <div class="spec-time-demo">
+                  <span class="spec-time-demo__label">Stale</span>
+                  <time class="ob-time ob-time--stale" datetime="2026-12-16T09:10:00+01:00" tabindex="0" data-abs="Tue 16 Dec, 09:10 (Paris)" title="Tue 16 Dec, 09:10 (Paris)">8 h ago (stale)</time>
+                </div>
+                <div class="spec-time-demo">
+                  <span class="spec-time-demo__label">Future</span>
+                  <time class="ob-time ob-time--future ob-time--align-end" datetime="2026-12-16T20:00:00+01:00" tabindex="0" data-abs="Tue 16 Dec, 20:00 (Paris)" title="Tue 16 Dec, 20:00 (Paris)">in 3 h</time>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 4g. Empty state vs Not-reported state -->
+          <div class="ob-stack ob-stack--sm">
+            <h3 class="ob-h ob-h--eyebrow">Empty state vs. Not-reported state</h3>
+            <div class="spec-states-grid">
+              <div class="ob-empty">
+                <span class="ob-empty__icon" aria-hidden="true">
+                  <svg class="ob-icon ob-icon--lg"><use href="#ob-ic-check-calm"/></svg>
+                </span>
+                <div class="ob-empty__body">
+                  <p class="ob-empty__title">Nothing needs you</p>
+                  <p class="ob-empty__hint">Confirmed quiet · all 9 sessions are proceeding autonomously.</p>
+                </div>
+              </div>
+
+              <div class="ob-unreported" data-status="unknown">
+                <span class="ob-unreported__icon" aria-hidden="true">
+                  <svg class="ob-icon ob-icon--lg"><use href="#ob-ic-unknown"/></svg>
+                </span>
+                <div class="ob-unreported__body">
+                  <p class="ob-unreported__title">Not reported</p>
+                  <p class="ob-unreported__hint">No telemetry received · Last seen <time class="ob-time ob-time--align-end" datetime="2026-12-13T14:20:00+01:00" tabindex="0" data-abs="Sat 13 Dec, 14:20 (Paris)" title="Sat 13 Dec, 14:20 (Paris)">3 days ago</time></p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

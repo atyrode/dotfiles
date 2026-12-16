@@ -1,0 +1,1602 @@
+/* ==========================================================================
+   Orchestration Board Design System — Components
+   Class prefix: .ob-
+   Requires tokens.css to be loaded alongside this file (not imported here).
+   No hard-coded hex values; every colour resolves through --ob-* / --st-*.
+
+   ==========================================================================
+   STATUS SEMANTICS MAPPING TABLE (8 statuses — never colour-only)
+   ==========================================================================
+   All status icons share a 16x16 viewBox, 1.5px stroke, round caps/joins.
+   Reference them via <svg class="ob-icon" aria-hidden="true"><use href="#..."/></svg>.
+
+   status          | colour role             | sprite icon ID         | fixed wording      | silhouette / border treatment                 | when it applies
+   ----------------|-------------------------|------------------------|--------------------|-----------------------------------------------|-------------------------------------------------
+   working         | Teal (calm active)      | #ob-ic-working         | Working            | Tinted capsule, 1px solid border, live pulse  | Session or step is actively making progress
+   waiting-session | Blue-indigo (linked)    | #ob-ic-waiting-session | Waiting on session | Tinted rounded tag, 1px border + 3px left tab | Blocked on output or merge from another session
+   waiting-you     | Violet-magenta (LOUDEST)| #ob-ic-waiting-you     | Needs you          | SOLID inverted capsule + outer halo ring      | Blocked on operator decision, review, or answer
+   blocked         | Crimson red (2nd loud)  | #ob-ic-blocked         | Blocked            | Tinted SQUARED badge (4px), 2px solid border  | Fault, broken check, or hard external blocker
+   stale           | Ochre amber (caution)   | #ob-ic-stale           | Stale              | Tinted capsule, 1.5px DOTTED border           | No heartbeat received past freshness threshold
+   parked          | Neutral slate (quiet)   | #ob-ic-parked          | Parked             | HOLLOW tag (no fill), 1px solid border        | Intentionally paused or deferred
+   done            | Muted sage (calmest)    | #ob-ic-done            | Done               | Quiet tinted capsule, borderless (flat)       | Work finished, merged, or landed
+   unknown         | Warm grey (missing)     | #ob-ic-unknown         | Unknown            | HOLLOW tag (no fill), 1.5px DASHED border     | Status not reported or telemetry unavailable
+
+   Utility sprite IDs used by components:
+   - #ob-ic-chevron     (details disclosure arrow)
+   - #ob-ic-check-calm  (empty state reassurance mark)
+   - #ob-ic-clock       (optional time cue)
+   - #ob-ic-arrow-right (unblocks directional cue)
+   - #ob-ic-link        (PR / object reference)
+   ========================================================================== */
+
+@layer ob-tokens, ob-base, ob-components;
+
+/* ==========================================================================
+   BASE LAYER
+   ========================================================================== */
+@layer ob-base {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
+  .ob-root,
+  [data-theme="light"],
+  [data-theme="dark"] {
+    font-family: var(--ob-font-sans);
+    font-size: var(--ob-text-sm);
+    line-height: var(--ob-leading-base);
+    color: var(--ob-ink);
+    background-color: var(--ob-bg);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  :where(.ob-root, [data-theme]) :focus-visible {
+    outline: var(--ob-border-2) solid var(--ob-focus);
+    outline-offset: 2px;
+  }
+
+  :where(.ob-root, [data-theme]) code {
+    font-family: var(--ob-font-mono);
+    font-size: var(--ob-text-xs);
+    background: var(--ob-surface-sunk);
+    color: var(--ob-ink);
+    padding: 1px var(--ob-space-1);
+    border-radius: var(--ob-radius-xs);
+  }
+}
+
+/* ==========================================================================
+   COMPONENTS LAYER
+   ========================================================================== */
+@layer ob-components {
+
+  /* ------------------------------------------------------------------------
+     Motion Keyframes (liveness only — disabled under prefers-reduced-motion)
+     ------------------------------------------------------------------------ */
+  @keyframes ob-pulse-ring {
+    0%, 100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.45;
+    }
+  }
+
+  @keyframes ob-stripe-drift {
+    from {
+      background-position: 0 0;
+    }
+    to {
+      background-position: 16px 0;
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     Icons (16px grid, 1.5px stroke, rounded caps)
+     Markup:
+       <svg class="ob-icon" aria-hidden="true"><use href="#ob-ic-working"/></svg>
+     ------------------------------------------------------------------------ */
+  .ob-icon {
+    display: inline-block;
+    width: var(--ob-icon-md);
+    height: var(--ob-icon-md);
+    flex: none;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    vertical-align: -0.2em;
+  }
+
+  .ob-icon--sm {
+    width: var(--ob-icon-sm);
+    height: var(--ob-icon-sm);
+  }
+
+  .ob-icon--lg {
+    width: var(--ob-icon-lg);
+    height: var(--ob-icon-lg);
+  }
+
+  /* ------------------------------------------------------------------------
+     Utilities & Helpers
+     - .ob-sr-only
+     - .ob-stack / .ob-cluster
+     - .ob-h (section headings)
+     - .ob-panel (surface with header)
+     - .ob-lane (mono uppercase lane tag)
+     - .ob-chip (item / PR / unblock chips)
+     - .ob-count (labelled counter — NEVER unlabelled)
+     ------------------------------------------------------------------------ */
+  .ob-sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  /* Vertical rhythm stack */
+  .ob-stack {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ob-space-3);
+    min-width: 0;
+  }
+
+  .ob-stack--xs { gap: var(--ob-space-1); }
+  .ob-stack--sm { gap: var(--ob-space-2); }
+  .ob-stack--md { gap: var(--ob-space-4); }
+  .ob-stack--lg { gap: var(--ob-space-6); }
+
+  /* Horizontal wrapping cluster */
+  .ob-cluster {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--ob-space-2);
+    min-width: 0;
+  }
+
+  .ob-cluster--xs { gap: var(--ob-space-1); }
+  .ob-cluster--md { gap: var(--ob-space-3); }
+  .ob-cluster--between { justify-content: space-between; }
+
+  /* Section headings
+     Markup:
+       <h2 class="ob-h ob-h--eyebrow">Active sessions</h2>
+  */
+  .ob-h {
+    margin: 0;
+    color: var(--ob-ink);
+    font-weight: var(--ob-weight-semibold);
+    line-height: var(--ob-leading-tight);
+    letter-spacing: var(--ob-tracking-tight);
+  }
+
+  .ob-h--eyebrow {
+    font-size: var(--ob-text-2xs);
+    font-weight: var(--ob-weight-bold);
+    letter-spacing: var(--ob-tracking-caps);
+    text-transform: uppercase;
+    color: var(--ob-ink-muted);
+  }
+
+  .ob-h--sm {
+    font-size: var(--ob-text-sm);
+  }
+
+  .ob-h--md {
+    font-size: var(--ob-text-md);
+  }
+
+  .ob-h--lg {
+    font-size: var(--ob-text-lg);
+  }
+
+  /* Surface panel with header
+     Markup:
+       <section class="ob-panel">
+         <header class="ob-panel__head">
+           <h2 class="ob-h ob-h--eyebrow">Sessions</h2>
+           <div class="ob-cluster">...</div>
+         </header>
+         <div class="ob-panel__body">...</div>
+       </section>
+  */
+  .ob-panel {
+    background: var(--ob-surface);
+    border: var(--ob-border-1) solid var(--ob-line);
+    border-radius: var(--ob-radius-md);
+    box-shadow: var(--ob-shadow-xs);
+    min-width: 0;
+  }
+
+  .ob-panel__head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--ob-space-2);
+    padding: var(--ob-space-3) var(--ob-space-4);
+    border-bottom: var(--ob-border-1) solid var(--ob-line);
+    border-radius: calc(var(--ob-radius-md) - 1px) calc(var(--ob-radius-md) - 1px) 0 0;
+    min-width: 0;
+  }
+
+  .ob-panel__body {
+    padding: var(--ob-space-3) var(--ob-space-4);
+    min-width: 0;
+  }
+
+  .ob-panel__body--flush {
+    padding: 0;
+  }
+
+  .ob-panel__body--flush > .ob-session:last-child {
+    border-bottom-left-radius: calc(var(--ob-radius-md) - 1px);
+    border-bottom-right-radius: calc(var(--ob-radius-md) - 1px);
+  }
+
+  /* Lane tag (mono uppercase identifier, e.g. ROOF, RELEASE)
+     Markup:
+       <span class="ob-lane">RELEASE</span>
+  */
+  .ob-lane {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    height: 22px;
+    padding: 0 var(--ob-space-2);
+    border-radius: var(--ob-radius-xs);
+    background: var(--ob-surface-sunk);
+    border: var(--ob-border-1) solid var(--ob-line);
+    color: var(--ob-ink);
+    font-family: var(--ob-font-mono);
+    font-size: var(--ob-text-2xs);
+    font-weight: var(--ob-weight-bold);
+    letter-spacing: var(--ob-tracking-wide);
+    text-transform: uppercase;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  /* Chip (PR link, unblocks item, metadata tag)
+     Markup:
+       <span class="ob-chip">
+         <span class="ob-chip__lane">RELEASE</span>
+         <span>2.14.1 tag</span>
+       </span>
+       <a class="ob-chip ob-chip--link" href="#pr-418">PR #418</a>
+  */
+  .ob-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--ob-space-1);
+    min-height: 24px;
+    max-width: 100%;
+    padding: 2px var(--ob-space-2);
+    border-radius: var(--ob-radius-xs);
+    background: var(--ob-surface-sunk);
+    border: var(--ob-border-1) solid var(--ob-line);
+    color: var(--ob-ink-secondary);
+    font-size: var(--ob-text-xs);
+    font-weight: var(--ob-weight-medium);
+    line-height: var(--ob-leading-tight);
+    text-decoration: none;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .ob-chip__lane {
+    font-family: var(--ob-font-mono);
+    font-size: var(--ob-text-2xs);
+    font-weight: var(--ob-weight-bold);
+    letter-spacing: var(--ob-tracking-wide);
+    text-transform: uppercase;
+    color: var(--ob-ink);
+  }
+
+  .ob-chip--mono {
+    font-family: var(--ob-font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  a.ob-chip,
+  button.ob-chip,
+  .ob-chip--link {
+    position: relative;
+    cursor: pointer;
+    color: var(--ob-accent);
+    background: var(--ob-accent-bg);
+    border-color: var(--ob-accent-line);
+    font-family: var(--ob-font-mono);
+    font-variant-numeric: tabular-nums;
+    transition: background-color var(--ob-dur-fast) var(--ob-ease-out),
+      border-color var(--ob-dur-fast) var(--ob-ease-out);
+  }
+
+  /* Ensure >= 32px vertical hit area on interactive inline chips without inflating row line-height */
+  a.ob-chip::before,
+  button.ob-chip::before {
+    content: "";
+    position: absolute;
+    inset: -4px 0;
+    min-height: var(--ob-hit-min);
+  }
+
+  a.ob-chip:hover,
+  button.ob-chip:hover {
+    background: var(--ob-hover);
+    border-color: var(--ob-accent);
+    color: var(--ob-ink);
+  }
+
+  /* Labelled Counter (MUST always pair .ob-count__num + .ob-count__label)
+     Markup:
+       <span class="ob-count" data-status="waiting-you">
+         <span class="ob-count__num">2</span>
+         <span class="ob-count__label">need you</span>
+       </span>
+  */
+  .ob-count {
+    display: inline-flex;
+    align-items: baseline;
+    gap: var(--ob-space-1);
+    padding: var(--ob-space-1) var(--ob-space-2);
+    border-radius: var(--ob-radius-sm);
+    background: var(--ob-surface-sunk);
+    border: var(--ob-border-1) solid var(--ob-line);
+    color: var(--ob-ink);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    flex: none;
+  }
+
+  .ob-count[data-status] {
+    background: var(--st-bg);
+    border-color: var(--st-line);
+    color: var(--st-fg);
+  }
+
+  .ob-count[data-status="waiting-you"] {
+    background: var(--st-solid);
+    border-color: var(--st-solid);
+    color: var(--ob-ink-on-solid);
+  }
+
+  .ob-count__num {
+    font-family: var(--ob-font-mono);
+    font-size: var(--ob-text-md);
+    font-weight: var(--ob-weight-bold);
+    line-height: 1;
+  }
+
+  .ob-count__label {
+    font-size: var(--ob-text-2xs);
+    font-weight: var(--ob-weight-semibold);
+    line-height: 1;
+    color: inherit;
+  }
+
+  .ob-count--tile {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--ob-space-1);
+    padding: var(--ob-space-2) var(--ob-space-3);
+    min-width: 84px;
+  }
+
+  .ob-count--tile .ob-count__num {
+    font-size: var(--ob-text-xl);
+  }
+
+  /* ------------------------------------------------------------------------
+     1. Status Pill (.ob-pill)
+     Markup:
+       <span class="ob-pill" data-status="working">
+         <svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-working"/></svg>
+         <span>Working</span>
+       </span>
+     Compact dot variant (dense rows — keeps accessible label via .ob-sr-only):
+       <span class="ob-pill ob-pill--dot" data-status="working" title="Working">
+         <svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-working"/></svg>
+         <span class="ob-sr-only">Working</span>
+       </span>
+     ------------------------------------------------------------------------ */
+  .ob-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--ob-space-1);
+    height: 24px;
+    padding: 0 var(--ob-space-2);
+    border-radius: var(--ob-radius-pill);
+    background: var(--st-bg);
+    color: var(--st-fg);
+    border: var(--ob-border-1) solid var(--st-line);
+    font-size: var(--ob-text-xs);
+    font-weight: var(--ob-weight-medium);
+    line-height: 1;
+    white-space: nowrap;
+    flex: none;
+    transition: background-color var(--ob-dur-base) var(--ob-ease-out),
+      border-color var(--ob-dur-base) var(--ob-ease-out),
+      color var(--ob-dur-base) var(--ob-ease-out);
+  }
+
+  .ob-pill--sm {
+    height: 20px;
+    padding: 0 6px;
+    font-size: var(--ob-text-2xs);
+  }
+
+  .ob-pill--sm .ob-icon {
+    width: 12px;
+    height: 12px;
+  }
+
+  /* Distinct greyscale-safe silhouettes per status */
+  .ob-pill[data-status="working"] {
+    border-radius: var(--ob-radius-pill);
+    border-style: solid;
+    border-width: var(--ob-border-1);
+  }
+
+  .ob-pill[data-status="working"] .ob-icon {
+    animation: ob-pulse-ring var(--ob-dur-pulse) var(--ob-ease-in-out) infinite;
+  }
+
+  .ob-pill[data-status="waiting-session"] {
+    border-radius: var(--ob-radius-sm);
+    border: var(--ob-border-1) solid var(--st-line);
+    border-left: var(--ob-border-bar) solid var(--st-solid);
+  }
+
+  .ob-pill[data-status="waiting-you"] {
+    border-radius: var(--ob-radius-pill);
+    background: var(--st-solid);
+    color: var(--ob-ink-on-solid);
+    border: var(--ob-border-1) solid var(--st-solid);
+    font-weight: var(--ob-weight-semibold);
+    box-shadow: 0 0 0 2px var(--st-bg);
+  }
+
+  .ob-pill[data-status="blocked"] {
+    border-radius: var(--ob-radius-xs);
+    border: var(--ob-border-2) solid var(--st-solid);
+    font-weight: var(--ob-weight-semibold);
+  }
+
+  .ob-pill[data-status="stale"] {
+    border-radius: var(--ob-radius-pill);
+    border: 1.5px dotted var(--st-solid);
+  }
+
+  .ob-pill[data-status="parked"] {
+    border-radius: var(--ob-radius-sm);
+    background: transparent;
+    border: var(--ob-border-1) solid var(--st-line);
+  }
+
+  .ob-pill[data-status="done"] {
+    border-radius: var(--ob-radius-pill);
+    border: var(--ob-border-1) solid transparent;
+  }
+
+  .ob-pill[data-status="unknown"] {
+    border-radius: var(--ob-radius-sm);
+    background: transparent;
+    border: 1.5px dashed var(--st-line);
+  }
+
+  /* Compact icon-only pill (.ob-pill--dot) preserves silhouette differences */
+  .ob-pill--dot {
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    justify-content: center;
+    gap: 0;
+  }
+
+  .ob-pill--dot.ob-pill--sm {
+    width: 20px;
+    height: 20px;
+  }
+
+  .ob-pill--dot[data-status="waiting-session"] {
+    border-left-width: var(--ob-border-1);
+    box-shadow: inset 2px 0 0 var(--st-solid);
+  }
+
+  /* ------------------------------------------------------------------------
+     2. Session Row (.ob-session)
+     Markup:
+       <div class="ob-session" data-status="working" tabindex="0">
+         <span class="ob-lane">RELEASE</span>
+         <span class="ob-pill ob-pill--sm" data-status="working">...</span>
+         <div class="ob-session__main">
+           <span class="ob-session__goal">Ship 2.14 patch release</span>
+           <span class="ob-session__wait">waiting on CICD · since 25 m</span>
+         </div>
+         <div class="ob-session__meta">
+           <time class="ob-time" ...>4 m ago</time>
+           <span class="ob-session__progress" aria-label="60% complete">
+             <span class="ob-session__progress-fill" style="width: 60%"></span>
+           </span>
+         </div>
+       </div>
+     ------------------------------------------------------------------------ */
+  .ob-session {
+    position: relative;
+    display: grid;
+    grid-template-columns: auto auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--ob-space-1) var(--ob-space-3);
+    min-height: var(--ob-row-height);
+    padding: var(--ob-space-2) var(--ob-space-3) var(--ob-space-2) calc(var(--ob-space-3) + var(--ob-border-bar-loud));
+    background: var(--ob-surface);
+    border-bottom: var(--ob-border-1) solid var(--ob-line);
+    color: var(--ob-ink);
+    text-decoration: none;
+    cursor: pointer;
+    min-width: 0;
+    transition: background-color var(--ob-dur-fast) var(--ob-ease-out);
+  }
+
+  .ob-session:last-child {
+    border-bottom: 0;
+  }
+
+  .ob-session:hover {
+    background: var(--ob-hover);
+  }
+
+  .ob-session:focus-visible {
+    outline-offset: -2px;
+    z-index: var(--ob-z-base);
+  }
+
+  /* Left status rail (distinct per status even in greyscale) */
+  .ob-session::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 4px;
+    bottom: 4px;
+    width: var(--ob-border-bar);
+    border-radius: 0 var(--ob-radius-xs) var(--ob-radius-xs) 0;
+    background: var(--st-solid);
+  }
+
+  .ob-session[data-status="working"]::before {
+    animation: ob-pulse-ring var(--ob-dur-pulse) var(--ob-ease-in-out) infinite;
+  }
+
+  .ob-session[data-status="waiting-you"] {
+    background: color-mix(in srgb, var(--st-bg) 55%, var(--ob-surface));
+  }
+
+  .ob-session[data-status="waiting-you"]:hover {
+    background: var(--st-bg);
+  }
+
+  .ob-session[data-status="waiting-you"]::before {
+    top: 0;
+    bottom: 0;
+    width: var(--ob-border-bar-loud);
+    border-radius: 0;
+  }
+
+  .ob-session[data-status="blocked"]::before {
+    width: var(--ob-border-bar-loud);
+    background: repeating-linear-gradient(
+      -45deg,
+      var(--st-solid) 0 4px,
+      var(--st-bg) 4px 7px
+    );
+    border-right: var(--ob-border-1) solid var(--st-solid);
+  }
+
+  .ob-session[data-status="waiting-session"]::before {
+    background: repeating-linear-gradient(
+      180deg,
+      var(--st-solid) 0 8px,
+      transparent 8px 11px
+    );
+  }
+
+  .ob-session[data-status="stale"]::before {
+    background: repeating-linear-gradient(
+      180deg,
+      var(--st-solid) 0 3px,
+      transparent 3px 6px
+    );
+  }
+
+  .ob-session[data-status="parked"]::before {
+    background: transparent;
+    border: var(--ob-border-1) solid var(--st-line);
+    border-left: 0;
+  }
+
+  .ob-session[data-status="done"]::before {
+    background: var(--st-line);
+  }
+
+  .ob-session[data-status="unknown"]::before {
+    background: transparent;
+    border-right: 2px dashed var(--st-line);
+    width: var(--ob-border-bar);
+  }
+
+  .ob-session__main {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .ob-session__goal {
+    font-size: var(--ob-text-sm);
+    font-weight: var(--ob-weight-medium);
+    color: var(--ob-ink);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+  }
+
+  .ob-session__wait {
+    font-size: var(--ob-text-xs);
+    color: var(--ob-ink-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+  }
+
+  .ob-session[data-status="waiting-you"] .ob-session__wait,
+  .ob-session[data-status="blocked"] .ob-session__wait {
+    color: var(--st-fg);
+    font-weight: var(--ob-weight-medium);
+  }
+
+  .ob-session__meta {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: var(--ob-space-1);
+    flex: none;
+  }
+
+  .ob-session__progress {
+    display: block;
+    width: 48px;
+    height: 4px;
+    border-radius: var(--ob-radius-pill);
+    background: var(--ob-surface-sunk);
+    border: var(--ob-border-1) solid var(--ob-line);
+    overflow: hidden;
+  }
+
+  .ob-session__progress-fill {
+    display: block;
+    height: 100%;
+    background: var(--st-solid);
+    border-radius: inherit;
+  }
+
+  /* Narrow container adaptation (works down to 360px with zero overflow) */
+  @media (max-width: 560px) {
+    .ob-session {
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      row-gap: var(--ob-space-1);
+    }
+
+    .ob-session__main {
+      grid-column: 1 / -1;
+      order: 4;
+    }
+
+    .ob-session__meta {
+      flex-direction: row;
+      align-items: center;
+      gap: var(--ob-space-2);
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     3. Goal Row with Segmented Progress & Expandable Step List (.ob-goal)
+     Markup:
+       <article class="ob-goal" data-status="blocked">
+         <div class="ob-goal__head">
+           <div class="ob-goal__top">
+             <h3 class="ob-goal__title">Ship 2.14 patch release</h3>
+             <span class="ob-pill ob-pill--sm" data-status="blocked">...</span>
+           </div>
+           <p class="ob-goal__why">Unblocks customer export timeouts before Friday freeze.</p>
+           <div class="ob-progress" role="group" aria-label="Progress: 2 of 5 steps done">
+             <span class="ob-progress__seg" data-step="done"></span>
+             <span class="ob-progress__seg" data-step="working"></span>
+             <span class="ob-progress__seg" data-step="blocked"></span>
+             <span class="ob-progress__seg" data-step="waiting-you"></span>
+             <span class="ob-progress__seg" data-step="pending"></span>
+           </div>
+         </div>
+         <details class="ob-goal__details">
+           <summary class="ob-goal__summary">
+             <svg class="ob-icon ob-icon--sm ob-goal__chev" aria-hidden="true"><use href="#ob-ic-chevron"/></svg>
+             <span>5 steps</span>
+             <span class="ob-goal__summary-meta">2 done · 1 blocked · 1 needs you</span>
+           </summary>
+           <ol class="ob-steps">
+             <li class="ob-step" data-status="done">...</li>
+           </ol>
+         </details>
+       </article>
+     ------------------------------------------------------------------------ */
+  .ob-goal {
+    background: var(--ob-surface);
+    border: var(--ob-border-1) solid var(--ob-line);
+    border-radius: var(--ob-radius-md);
+    box-shadow: var(--ob-shadow-xs);
+    min-width: 0;
+  }
+
+  .ob-goal__head {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ob-space-2);
+    padding: var(--ob-space-3) var(--ob-space-4);
+    min-width: 0;
+  }
+
+  .ob-goal__top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--ob-space-2);
+    min-width: 0;
+  }
+
+  .ob-goal__title {
+    margin: 0;
+    font-size: var(--ob-text-md);
+    font-weight: var(--ob-weight-semibold);
+    color: var(--ob-ink);
+    line-height: var(--ob-leading-snug);
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .ob-goal__why {
+    margin: 0;
+    font-size: var(--ob-text-xs);
+    color: var(--ob-ink-muted);
+    line-height: var(--ob-leading-base);
+  }
+
+  /* Segmented progress bar — pattern + fill + border (never colour-only) */
+  .ob-progress {
+    display: flex;
+    align-items: center;
+    gap: var(--ob-space-1);
+    width: 100%;
+    min-width: 0;
+  }
+
+  .ob-progress__seg {
+    flex: 1 1 0;
+    height: 8px;
+    min-width: 8px;
+    border-radius: 3px;
+    border: var(--ob-border-1) solid var(--ob-line-strong);
+    background: transparent;
+  }
+
+  .ob-progress__seg[data-step="done"] {
+    background: var(--ob-st-done-solid);
+    border-color: var(--ob-st-done-solid);
+  }
+
+  .ob-progress__seg[data-step="working"] {
+    border-color: var(--ob-st-working-solid);
+    background: repeating-linear-gradient(
+      -45deg,
+      var(--ob-st-working-solid) 0 4px,
+      var(--ob-st-working-bg) 4px 8px
+    );
+    background-size: 16px 16px;
+    animation: ob-stripe-drift 1.8s linear infinite;
+  }
+
+  .ob-progress__seg[data-step="waiting-session"] {
+    border-color: var(--ob-st-waiting-session-solid);
+    background: repeating-linear-gradient(
+      90deg,
+      var(--ob-st-waiting-session-solid) 0 3px,
+      var(--ob-st-waiting-session-bg) 3px 6px
+    );
+  }
+
+  .ob-progress__seg[data-step="waiting-you"] {
+    background: var(--ob-st-waiting-you-solid);
+    border: var(--ob-border-2) solid var(--ob-st-waiting-you-fg);
+  }
+
+  .ob-progress__seg[data-step="blocked"] {
+    border-color: var(--ob-st-blocked-solid);
+    background: repeating-linear-gradient(
+      45deg,
+      var(--ob-st-blocked-solid) 0 3px,
+      var(--ob-st-blocked-bg) 3px 6px
+    );
+  }
+
+  .ob-progress__seg[data-step="stale"] {
+    border: 1.5px dotted var(--ob-st-stale-solid);
+    background: var(--ob-st-stale-bg);
+  }
+
+  .ob-progress__seg[data-step="pending"],
+  .ob-progress__seg[data-step="parked"] {
+    background: transparent;
+    border: var(--ob-border-1) solid var(--ob-line-strong);
+  }
+
+  .ob-progress__seg[data-step="unknown"] {
+    background: transparent;
+    border: 1.5px dashed var(--ob-st-unknown-line);
+  }
+
+  /* Expandable step list */
+  .ob-goal__details {
+    border-top: var(--ob-border-1) solid var(--ob-line);
+  }
+
+  .ob-goal__summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--ob-space-2);
+    min-height: var(--ob-hit-min);
+    padding: var(--ob-space-2) var(--ob-space-4);
+    font-size: var(--ob-text-xs);
+    font-weight: var(--ob-weight-semibold);
+    color: var(--ob-ink-secondary);
+    cursor: pointer;
+    list-style: none;
+    user-select: none;
+    transition: background-color var(--ob-dur-fast) var(--ob-ease-out);
+  }
+
+  .ob-goal__summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .ob-goal__summary:hover {
+    background: var(--ob-hover);
+    color: var(--ob-ink);
+  }
+
+  .ob-goal__chev {
+    color: var(--ob-ink-muted);
+    transition: transform var(--ob-dur-fast) var(--ob-ease-out);
+  }
+
+  .ob-goal__details[open] .ob-goal__chev {
+    transform: rotate(90deg);
+  }
+
+  .ob-goal__summary-meta {
+    margin-left: auto;
+    font-weight: var(--ob-weight-regular);
+    color: var(--ob-ink-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ob-steps {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    border-top: var(--ob-border-1) solid var(--ob-line);
+    background: var(--ob-bg);
+    border-radius: 0 0 calc(var(--ob-radius-md) - 1px) calc(var(--ob-radius-md) - 1px);
+  }
+
+  .ob-step:last-child {
+    border-bottom-left-radius: calc(var(--ob-radius-md) - 1px);
+    border-bottom-right-radius: calc(var(--ob-radius-md) - 1px);
+  }
+
+  .ob-step {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    align-items: center;
+    gap: var(--ob-space-2) var(--ob-space-3);
+    min-height: var(--ob-row-height-compact);
+    padding: var(--ob-space-2) var(--ob-space-4);
+    border-bottom: var(--ob-border-1) solid var(--ob-line);
+    font-size: var(--ob-text-xs);
+    min-width: 0;
+  }
+
+  .ob-step:last-child {
+    border-bottom: 0;
+  }
+
+  .ob-step[data-status="waiting-you"] {
+    background: color-mix(in srgb, var(--st-bg) 55%, var(--ob-surface));
+  }
+
+  .ob-step[data-status="blocked"] {
+    background: color-mix(in srgb, var(--st-bg) 45%, var(--ob-surface));
+  }
+
+  .ob-step__text {
+    color: var(--ob-ink);
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .ob-step[data-status="done"] .ob-step__text {
+    color: var(--ob-ink-muted);
+  }
+
+  .ob-step__note {
+    display: block;
+    font-size: var(--ob-text-2xs);
+    color: var(--st-fg);
+    margin-top: 2px;
+  }
+
+  @media (max-width: 560px) {
+    .ob-step {
+      grid-template-columns: auto minmax(0, 1fr);
+    }
+
+    .ob-step .ob-lane,
+    .ob-step .ob-time {
+      grid-column: 2;
+      justify-self: start;
+    }
+
+    .ob-step .ob-time[data-abs]::after {
+      left: 0;
+      right: auto;
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     4. Event Stream Row (.ob-event) & Day Header (.ob-event-day)
+     Markup:
+       <div class="ob-timeline">
+         <h3 class="ob-event-day">Today · Tue 16 Dec (Paris)</h3>
+         <ol class="ob-events">
+           <li class="ob-event" data-status="done">
+             <time class="ob-event__ts" datetime="...">16:42</time>
+             <span class="ob-event__rail" aria-hidden="true">
+               <span class="ob-event__glyph">
+                 <svg class="ob-icon ob-icon--sm"><use href="#ob-ic-done"/></svg>
+               </span>
+             </span>
+             <span class="ob-lane">RELEASE</span>
+             <span class="ob-event__body">
+               Tagged <code>v2.14.1-rc2</code> after smoke checks passed
+               <a class="ob-chip ob-chip--link" href="#pr-418">PR #418</a>
+             </span>
+           </li>
+         </ol>
+       </div>
+     ------------------------------------------------------------------------ */
+  .ob-timeline {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ob-space-2);
+    min-width: 0;
+  }
+
+  .ob-event-day {
+    margin: 0;
+    padding: var(--ob-space-1) 0;
+    font-size: var(--ob-text-2xs);
+    font-weight: var(--ob-weight-bold);
+    letter-spacing: var(--ob-tracking-caps);
+    text-transform: uppercase;
+    color: var(--ob-ink-muted);
+    border-bottom: var(--ob-border-1) solid var(--ob-line);
+  }
+
+  .ob-events {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .ob-event {
+    position: relative;
+    display: grid;
+    grid-template-columns: 44px 22px auto minmax(0, 1fr);
+    align-items: start;
+    gap: var(--ob-space-2);
+    padding: var(--ob-space-2) 0;
+    min-width: 0;
+  }
+
+  .ob-event__ts {
+    font-family: var(--ob-font-mono);
+    font-size: var(--ob-text-xs);
+    font-variant-numeric: tabular-nums;
+    color: var(--ob-ink-muted);
+    line-height: 22px;
+    white-space: nowrap;
+  }
+
+  /* Continuous vertical timeline rail */
+  .ob-event__rail {
+    position: relative;
+    display: flex;
+    justify-content: center;
+    align-self: stretch;
+  }
+
+  .ob-event__rail::before {
+    content: "";
+    position: absolute;
+    top: 22px;
+    bottom: calc(var(--ob-space-2) * -1);
+    width: var(--ob-border-1);
+    background: var(--ob-line);
+  }
+
+  .ob-event:last-child .ob-event__rail::before {
+    display: none;
+  }
+
+  .ob-event__glyph {
+    position: relative;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border-radius: var(--ob-radius-pill);
+    background: var(--st-bg);
+    color: var(--st-fg);
+    border: var(--ob-border-1) solid var(--st-line);
+  }
+
+  .ob-event[data-status="waiting-you"] .ob-event__glyph {
+    background: var(--st-solid);
+    color: var(--ob-ink-on-solid);
+    border-color: var(--st-solid);
+  }
+
+  .ob-event[data-status="blocked"] .ob-event__glyph {
+    border-radius: var(--ob-radius-xs);
+    border: var(--ob-border-2) solid var(--st-solid);
+  }
+
+  .ob-event[data-status="unknown"] .ob-event__glyph {
+    background: transparent;
+    border: 1.5px dashed var(--st-line);
+  }
+
+  .ob-event[data-status="parked"] .ob-event__glyph {
+    background: transparent;
+  }
+
+  .ob-event__body {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--ob-space-1) var(--ob-space-2);
+    font-size: var(--ob-text-sm);
+    color: var(--ob-ink);
+    line-height: 22px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  @media (max-width: 480px) {
+    .ob-event {
+      grid-template-columns: 40px 22px minmax(0, 1fr);
+    }
+
+    .ob-event .ob-lane {
+      grid-column: 3;
+      justify-self: start;
+    }
+
+    .ob-event__body {
+      grid-column: 3;
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     5. Needs-You Card (.ob-need) & Button Family (.ob-btn)
+     The loudest component in the system — reserved exclusively for items
+     requiring operator action.
+     Markup:
+       <article class="ob-need" data-status="waiting-you">
+         <header class="ob-need__head">
+           <span class="ob-pill ob-pill--sm" data-status="waiting-you">...</span>
+           <span class="ob-lane">RELEASE</span>
+           <time class="ob-time ob-time--stale" ...>since 11:20</time>
+         </header>
+         <h3 class="ob-need__title">Approve 2.14.1 changelog wording for export limit?</h3>
+         <p class="ob-need__why">Customer notice goes out automatically when the tag is pushed.</p>
+         <div class="ob-need__unblocks">
+           <span class="ob-need__unblocks-label">Unblocks</span>
+           <span class="ob-chip"><span class="ob-chip__lane">RELEASE</span> 2.14.1 tag</span>
+           <span class="ob-chip"><span class="ob-chip__lane">CICD</span> prod smoke</span>
+         </div>
+         <div class="ob-need__actions">
+           <button type="button" class="ob-btn ob-btn--primary">Approve wording</button>
+           <button type="button" class="ob-btn ob-btn--secondary">Edit draft</button>
+           <button type="button" class="ob-btn ob-btn--ghost">Defer to tomorrow</button>
+         </div>
+       </article>
+     ------------------------------------------------------------------------ */
+  .ob-need {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: var(--ob-space-3);
+    padding: var(--ob-space-4);
+    padding-left: calc(var(--ob-space-4) + var(--ob-border-bar-loud));
+    background: var(--ob-surface);
+    border: var(--ob-border-2) solid var(--ob-st-waiting-you-line);
+    border-radius: var(--ob-radius-md);
+    box-shadow: var(--ob-shadow-sm);
+    min-width: 0;
+  }
+
+  .ob-need::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: var(--ob-border-bar-loud);
+    border-radius: calc(var(--ob-radius-md) - var(--ob-border-2)) 0 0 calc(var(--ob-radius-md) - var(--ob-border-2));
+    background: var(--ob-st-waiting-you-solid);
+  }
+
+  .ob-need__head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--ob-space-2);
+    min-width: 0;
+  }
+
+  .ob-need__head .ob-time {
+    margin-left: auto;
+  }
+
+  .ob-need__title {
+    margin: 0;
+    font-size: var(--ob-text-md);
+    font-weight: var(--ob-weight-semibold);
+    color: var(--ob-ink);
+    line-height: var(--ob-leading-snug);
+    overflow-wrap: anywhere;
+  }
+
+  .ob-need__why {
+    margin: 0;
+    font-size: var(--ob-text-sm);
+    color: var(--ob-ink-secondary);
+    line-height: var(--ob-leading-base);
+  }
+
+  .ob-need__unblocks {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--ob-space-2);
+    padding: var(--ob-space-2) var(--ob-space-3);
+    border-radius: var(--ob-radius-sm);
+    background: var(--ob-st-waiting-you-bg);
+    border: var(--ob-border-1) solid var(--ob-st-waiting-you-line);
+    min-width: 0;
+  }
+
+  .ob-need__unblocks-label {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--ob-space-1);
+    font-size: var(--ob-text-2xs);
+    font-weight: var(--ob-weight-bold);
+    letter-spacing: var(--ob-tracking-caps);
+    text-transform: uppercase;
+    color: var(--ob-st-waiting-you-fg);
+    white-space: nowrap;
+  }
+
+  .ob-need__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--ob-space-2);
+    padding-top: var(--ob-space-1);
+  }
+
+  /* Button family (.ob-btn) */
+  .ob-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--ob-space-2);
+    min-height: var(--ob-hit-min);
+    min-width: var(--ob-hit-min);
+    padding: 0 var(--ob-space-3);
+    border-radius: var(--ob-radius-sm);
+    border: var(--ob-border-1) solid transparent;
+    font-family: var(--ob-font-sans);
+    font-size: var(--ob-text-sm);
+    font-weight: var(--ob-weight-semibold);
+    line-height: 1;
+    text-decoration: none;
+    white-space: nowrap;
+    cursor: pointer;
+    user-select: none;
+    transition: background-color var(--ob-dur-fast) var(--ob-ease-out),
+      border-color var(--ob-dur-fast) var(--ob-ease-out),
+      color var(--ob-dur-fast) var(--ob-ease-out),
+      box-shadow var(--ob-dur-fast) var(--ob-ease-out);
+  }
+
+  .ob-btn--sm {
+    min-height: var(--ob-hit-min);
+    padding: 0 var(--ob-space-2);
+    font-size: var(--ob-text-xs);
+  }
+
+  .ob-btn--lg {
+    min-height: 40px;
+    padding: 0 var(--ob-space-4);
+    font-size: var(--ob-text-md);
+  }
+
+  .ob-btn--primary {
+    background: var(--ob-accent);
+    border-color: var(--ob-accent);
+    color: var(--ob-accent-fg);
+  }
+
+  .ob-btn--primary:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--ob-accent) 88%, var(--ob-ink));
+    border-color: color-mix(in srgb, var(--ob-accent) 88%, var(--ob-ink));
+  }
+
+  /* Inside a Needs-you card, primary CTA takes the loud waiting-you solid role */
+  .ob-need .ob-btn--primary {
+    background: var(--ob-st-waiting-you-solid);
+    border-color: var(--ob-st-waiting-you-solid);
+    color: var(--ob-ink-on-solid);
+  }
+
+  .ob-need .ob-btn--primary:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--ob-st-waiting-you-solid) 86%, var(--ob-ink));
+    border-color: color-mix(in srgb, var(--ob-st-waiting-you-solid) 86%, var(--ob-ink));
+  }
+
+  .ob-btn--secondary {
+    background: var(--ob-surface);
+    border-color: var(--ob-line-strong);
+    color: var(--ob-ink);
+  }
+
+  .ob-btn--secondary:hover:not(:disabled) {
+    background: var(--ob-hover);
+    border-color: var(--ob-ink-muted);
+  }
+
+  .ob-btn--ghost,
+  .ob-btn--subtle {
+    background: transparent;
+    border-color: transparent;
+    color: var(--ob-ink-secondary);
+  }
+
+  .ob-btn--ghost:hover:not(:disabled),
+  .ob-btn--subtle:hover:not(:disabled) {
+    background: var(--ob-hover);
+    color: var(--ob-ink);
+  }
+
+  .ob-btn:disabled,
+  .ob-btn[aria-disabled="true"] {
+    opacity: 0.48;
+    cursor: not-allowed;
+  }
+
+  /* ------------------------------------------------------------------------
+     6. Time Label (.ob-time)
+     Relative time in tabular numerals; absolute Europe/Paris timestamp shown
+     on hover AND keyboard focus via CSS-only tooltip using [data-abs].
+     Markup:
+       <time class="ob-time"
+             datetime="2026-12-16T14:05:00+01:00"
+             tabindex="0"
+             data-abs="Tue 16 Dec, 14:05 (Paris)"
+             title="Tue 16 Dec, 14:05 (Paris)">2 h ago</time>
+     Variants: .ob-time--stale (amber), .ob-time--future (upcoming),
+               .ob-time--align-end (anchor tooltip to right edge)
+     ------------------------------------------------------------------------ */
+  .ob-time {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--ob-space-1);
+    padding-block: 4px;
+    margin-block: -4px;
+    font-family: var(--ob-font-mono);
+    font-size: var(--ob-text-xs);
+    font-variant-numeric: tabular-nums;
+    color: var(--ob-ink-muted);
+    white-space: nowrap;
+    border-radius: var(--ob-radius-xs);
+    text-decoration: underline;
+    text-decoration-style: dotted;
+    text-decoration-color: var(--ob-line-strong);
+    text-underline-offset: 3px;
+    cursor: default;
+  }
+
+  .ob-time--stale {
+    color: var(--ob-st-stale-fg);
+    font-weight: var(--ob-weight-semibold);
+    text-decoration-color: var(--ob-st-stale-line);
+  }
+
+  .ob-time--future {
+    color: var(--ob-st-waiting-session-fg);
+    text-decoration-color: var(--ob-st-waiting-session-line);
+  }
+
+  .ob-time[data-abs]::after {
+    content: attr(data-abs);
+    position: absolute;
+    bottom: calc(100% + 6px);
+    left: 50%;
+    transform: translateX(-50%) translateY(2px);
+    z-index: var(--ob-z-tooltip);
+    padding: var(--ob-space-1) var(--ob-space-2);
+    border-radius: var(--ob-radius-xs);
+    background: var(--ob-ink);
+    color: var(--ob-bg);
+    border: var(--ob-border-1) solid var(--ob-line-strong);
+    box-shadow: var(--ob-shadow-md);
+    font-family: var(--ob-font-mono);
+    font-size: var(--ob-text-2xs);
+    font-weight: var(--ob-weight-medium);
+    line-height: var(--ob-leading-tight);
+    white-space: nowrap;
+    pointer-events: none;
+    opacity: 0;
+    visibility: hidden;
+    transition: opacity var(--ob-dur-fast) var(--ob-ease-out),
+      transform var(--ob-dur-fast) var(--ob-ease-out),
+      visibility var(--ob-dur-fast) var(--ob-ease-out);
+  }
+
+  .ob-time--align-start[data-abs]::after {
+    left: 0;
+    transform: translateX(0) translateY(2px);
+  }
+
+  .ob-time--align-end[data-abs]::after,
+  .ob-session__meta .ob-time[data-abs]::after,
+  .ob-need__head .ob-time[data-abs]::after,
+  .ob-step .ob-time[data-abs]::after {
+    left: auto;
+    right: 0;
+    transform: translateX(0) translateY(2px);
+  }
+
+  .ob-time[data-abs]:hover::after,
+  .ob-time[data-abs]:focus-visible::after {
+    opacity: 1;
+    visibility: visible;
+    transform: translateX(-50%) translateY(0);
+  }
+
+  .ob-time--align-start[data-abs]:hover::after,
+  .ob-time--align-start[data-abs]:focus-visible::after,
+  .ob-time--align-end[data-abs]:hover::after,
+  .ob-time--align-end[data-abs]:focus-visible::after,
+  .ob-session__meta .ob-time[data-abs]:hover::after,
+  .ob-session__meta .ob-time[data-abs]:focus-visible::after,
+  .ob-need__head .ob-time[data-abs]:hover::after,
+  .ob-need__head .ob-time[data-abs]:focus-visible::after,
+  .ob-step .ob-time[data-abs]:hover::after,
+  .ob-step .ob-time[data-abs]:focus-visible::after {
+    transform: translateX(0) translateY(0);
+  }
+
+  /* ------------------------------------------------------------------------
+     7. Empty State (.ob-empty) vs Not-Reported State (.ob-unreported)
+     Clearly distinct semantics:
+       - .ob-empty      = confirmed calm nothing (solid clean surface + sage check)
+       - .ob-unreported = missing telemetry gap  (dashed outline + unknown grey)
+     Markup:
+       <div class="ob-empty">
+         <span class="ob-empty__icon" aria-hidden="true">
+           <svg class="ob-icon ob-icon--lg"><use href="#ob-ic-check-calm"/></svg>
+         </span>
+         <div class="ob-empty__body">
+           <p class="ob-empty__title">Nothing needs you</p>
+           <p class="ob-empty__hint">All 9 sessions are progressing or waiting on peers.</p>
+         </div>
+       </div>
+
+       <div class="ob-unreported" data-status="unknown">
+         <span class="ob-unreported__icon" aria-hidden="true">
+           <svg class="ob-icon ob-icon--lg"><use href="#ob-ic-unknown"/></svg>
+         </span>
+         <div class="ob-unreported__body">
+           <p class="ob-unreported__title">Not reported</p>
+           <p class="ob-unreported__hint">Telemetry feed unavailable · Last seen 3 days ago</p>
+         </div>
+       </div>
+     ------------------------------------------------------------------------ */
+  .ob-empty {
+    display: flex;
+    align-items: center;
+    gap: var(--ob-space-3);
+    padding: var(--ob-space-4);
+    border-radius: var(--ob-radius-md);
+    background: var(--ob-surface);
+    border: var(--ob-border-1) solid var(--ob-line);
+    min-width: 0;
+  }
+
+  .ob-empty__icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    width: 36px;
+    height: 36px;
+    border-radius: var(--ob-radius-pill);
+    background: var(--ob-st-done-bg);
+    color: var(--ob-st-done-fg);
+  }
+
+  .ob-empty__body {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .ob-empty__title {
+    margin: 0;
+    font-size: var(--ob-text-sm);
+    font-weight: var(--ob-weight-semibold);
+    color: var(--ob-ink);
+  }
+
+  .ob-empty__hint {
+    margin: 0;
+    font-size: var(--ob-text-xs);
+    color: var(--ob-ink-muted);
+  }
+
+  .ob-unreported {
+    display: flex;
+    align-items: center;
+    gap: var(--ob-space-3);
+    padding: var(--ob-space-4);
+    border-radius: var(--ob-radius-md);
+    background: transparent;
+    border: 1.5px dashed var(--ob-st-unknown-line);
+    color: var(--ob-st-unknown-fg);
+    min-width: 0;
+  }
+
+  .ob-unreported__icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    width: 36px;
+    height: 36px;
+    border-radius: var(--ob-radius-sm);
+    background: var(--ob-st-unknown-bg);
+    border: 1.5px dashed var(--ob-st-unknown-line);
+    color: var(--ob-st-unknown-fg);
+  }
+
+  .ob-unreported__body {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .ob-unreported__title {
+    margin: 0;
+    font-size: var(--ob-text-sm);
+    font-weight: var(--ob-weight-semibold);
+    color: var(--ob-st-unknown-fg);
+  }
+
+  .ob-unreported__hint {
+    margin: 0;
+    font-size: var(--ob-text-xs);
+    color: var(--ob-ink-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* ------------------------------------------------------------------------
+     Reduced Motion & Forced Colors Support
+     ------------------------------------------------------------------------ */
+  @media (prefers-reduced-motion: reduce) {
+    .ob-pill[data-status="working"] .ob-icon,
+    .ob-session[data-status="working"]::before,
+    .ob-progress__seg[data-step="working"] {
+      animation: none;
+    }
+
+    *,
+    *::before,
+    *::after {
+      transition-duration: 0ms !important;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .ob-pill,
+    .ob-pill[data-status="done"],
+    .ob-btn,
+    .ob-chip,
+    .ob-lane,
+    .ob-count,
+    .ob-panel,
+    .ob-goal,
+    .ob-need,
+    .ob-empty,
+    .ob-unreported,
+    .ob-progress__seg {
+      border-color: CanvasText;
+    }
+
+    .ob-pill[data-status="waiting-you"],
+    .ob-need .ob-btn--primary,
+    .ob-btn--primary {
+      background: Highlight;
+      color: HighlightText;
+      border-color: Highlight;
+    }
+
+    .ob-session::before,
+    .ob-need::before {
+      background: CanvasText;
+      forced-color-adjust: none;
+    }
+
+    .ob-progress__seg[data-step="done"],
+    .ob-progress__seg[data-step="waiting-you"] {
+      background: Highlight;
+    }
+  }
+}

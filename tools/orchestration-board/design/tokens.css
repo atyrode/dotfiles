@@ -1,0 +1,270 @@
+/* ==========================================================================
+   Orchestration Board Design System — Tokens
+   Prefix: --ob-
+   Theme model: color-scheme: light dark + light-dark() at :root, overridable
+   on any subtree via [data-theme="light"] or [data-theme="dark"].
+   ========================================================================== */
+
+@layer ob-tokens, ob-base, ob-components;
+
+@layer ob-tokens {
+  :root {
+    color-scheme: light dark;
+    font-synthesis: none;
+
+    /* ----------------------------------------------------------------------
+       1. Surface & Neutral Colour Roles (warm ink-and-paper foundation)
+       ---------------------------------------------------------------------- */
+    --ob-bg: light-dark(#f5f4ef, #111312);
+    --ob-surface: light-dark(#ffffff, #181b19);
+    --ob-surface-sunk: light-dark(#ebe9e1, #212522);
+    --ob-hover: light-dark(#efede6, #262b28);
+
+    --ob-ink: light-dark(#161816, #f0efe9);
+    --ob-ink-secondary: light-dark(#383d39, #c8cbc3);
+    --ob-ink-muted: light-dark(#525853, #9ea39b);
+    --ob-ink-faint: light-dark(#606661, #8f948c);
+    --ob-ink-on-solid: light-dark(#ffffff, #111312);
+
+    --ob-line: light-dark(#dad7cd, #2d322e);
+    --ob-line-strong: light-dark(#848177, #6f7670);
+
+    --ob-focus: light-dark(#25589c, #78aff5);
+
+    /* Restrained steel-slate brand accent (used sparingly for neutral actions) */
+    --ob-accent: light-dark(#2b5280, #8bb8eb);
+    --ob-accent-fg: light-dark(#ffffff, #111312);
+    --ob-accent-bg: light-dark(#e9f0f8, #1a2636);
+    --ob-accent-line: light-dark(#597fb0, #577ca8);
+
+    /* ----------------------------------------------------------------------
+       2. Status Colour Roles (8 statuses, 6 restrained hues + 2 neutrals)
+       Every -fg meets >= 4.5:1 on -bg, --ob-surface, and --ob-bg in both themes.
+       Every -solid and -line meets >= 3.0:1 on --ob-surface and --ob-bg.
+       ---------------------------------------------------------------------- */
+
+    /* 1. working — calm teal (active progress) */
+    --ob-st-working-fg: light-dark(#0b665f, #5ad4c6);
+    --ob-st-working-bg: light-dark(#e4f4f2, #122b29);
+    --ob-st-working-line: light-dark(#459a92, #2f8c82);
+    --ob-st-working-solid: light-dark(#0e7a72, #33b8aa);
+
+    /* 2. waiting-session — slate-indigo blue (blocked on another agent) */
+    --ob-st-waiting-session-fg: light-dark(#2c4c96, #8db4ff);
+    --ob-st-waiting-session-bg: light-dark(#e9effb, #17233b);
+    --ob-st-waiting-session-line: light-dark(#6c8bcb, #4e78c4);
+    --ob-st-waiting-session-solid: light-dark(#365db5, #6b99f0);
+
+    /* 3. waiting-you — violet-magenta (LOUDEST role, reserved for operator) */
+    --ob-st-waiting-you-fg: light-dark(#7e1f78, #f099eb);
+    --ob-st-waiting-you-bg: light-dark(#f9e8f8, #331732);
+    --ob-st-waiting-you-line: light-dark(#b455ae, #b552af);
+    --ob-st-waiting-you-solid: light-dark(#9b2393, #d666d0);
+
+    /* 4. blocked — crimson red (fault or hard dependency, 2nd loudest) */
+    --ob-st-blocked-fg: light-dark(#a82420, #ff8d87);
+    --ob-st-blocked-bg: light-dark(#fdebea, #361817);
+    --ob-st-blocked-line: light-dark(#d46e69, #b84f4a);
+    --ob-st-blocked-solid: light-dark(#c42e29, #e0625c);
+
+    /* 5. stale — ochre amber (no report past freshness threshold) */
+    --ob-st-stale-fg: light-dark(#824d05, #efb856);
+    --ob-st-stale-bg: light-dark(#fbf0d9, #30230d);
+    --ob-st-stale-line: light-dark(#b37c24, #a67926);
+    --ob-st-stale-solid: light-dark(#9e5e07, #d99d30);
+
+    /* 6. parked — cool neutral slate (intentionally paused, hollow treatment) */
+    --ob-st-parked-fg: light-dark(#475159, #aeb8c2);
+    --ob-st-parked-bg: light-dark(#eef0f2, #21262b);
+    --ob-st-parked-line: light-dark(#7d8992, #6b7884);
+    --ob-st-parked-solid: light-dark(#58646e, #8694a1);
+
+    /* 7. done — muted sage green (finished/landed, calmer than working) */
+    --ob-st-done-fg: light-dark(#2e6143, #7ec79b);
+    --ob-st-done-bg: light-dark(#eaf3ed, #17291e);
+    --ob-st-done-line: light-dark(#5b9272, #46825e);
+    --ob-st-done-solid: light-dark(#3b7a55, #5ca679);
+
+    /* 8. unknown — warm neutral grey (not reported / indeterminate) */
+    --ob-st-unknown-fg: light-dark(#555753, #b0b3ac);
+    --ob-st-unknown-bg: light-dark(#f0f0ec, #232522);
+    --ob-st-unknown-line: light-dark(#848781, #72756f);
+    --ob-st-unknown-solid: light-dark(#696c66, #8b8e88);
+
+    /* Default fallback status channels */
+    --st-fg: var(--ob-ink-muted);
+    --st-bg: var(--ob-surface-sunk);
+    --st-line: var(--ob-line-strong);
+    --st-solid: var(--ob-ink-muted);
+
+    /* ----------------------------------------------------------------------
+       3. Typography (system stacks only; 13px body default; floor 11px)
+       ---------------------------------------------------------------------- */
+    --ob-font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    --ob-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+
+    --ob-text-2xs: 0.6875rem; /* 11px — minimum size, dense meta / lane tags */
+    --ob-text-xs: 0.75rem;    /* 12px — secondary meta, timestamps, pills */
+    --ob-text-sm: 0.8125rem;  /* 13px — body default for dense UI */
+    --ob-text-md: 0.875rem;   /* 14px — emphasized titles, card headings */
+    --ob-text-lg: 1rem;       /* 16px — section headings */
+    --ob-text-xl: 1.1875rem;  /* 19px — page / panel display titles */
+    --ob-text-2xl: 1.5rem;    /* 24px — large counter / specimen display */
+
+    --ob-leading-tight: 1.2;
+    --ob-leading-snug: 1.35;
+    --ob-leading-base: 1.45;
+    --ob-leading-relaxed: 1.55;
+
+    --ob-weight-regular: 400;
+    --ob-weight-medium: 500;
+    --ob-weight-semibold: 600;
+    --ob-weight-bold: 700;
+
+    --ob-tracking-tight: -0.015em;
+    --ob-tracking-normal: 0em;
+    --ob-tracking-wide: 0.04em;
+    --ob-tracking-caps: 0.07em;
+
+    /* ----------------------------------------------------------------------
+       4. Spacing Scale (4px base unit)
+       ---------------------------------------------------------------------- */
+    --ob-space-1: 0.25rem;  /* 4px */
+    --ob-space-2: 0.5rem;   /* 8px */
+    --ob-space-3: 0.75rem;  /* 12px */
+    --ob-space-4: 1rem;     /* 16px */
+    --ob-space-5: 1.25rem;  /* 20px */
+    --ob-space-6: 1.5rem;   /* 24px */
+    --ob-space-7: 2rem;     /* 32px */
+    --ob-space-8: 2.5rem;   /* 40px */
+
+    /* ----------------------------------------------------------------------
+       5. Radii, Borders, Shadows, Z-Index, Component Sizes
+       ---------------------------------------------------------------------- */
+    --ob-radius-xs: 4px;
+    --ob-radius-sm: 6px;
+    --ob-radius-md: 10px;
+    --ob-radius-lg: 14px;
+    --ob-radius-pill: 999px;
+
+    --ob-border-1: 1px;
+    --ob-border-2: 2px;
+    --ob-border-bar: 3px;
+    --ob-border-bar-loud: 4px;
+
+    --ob-shadow-xs: 0 1px 2px light-dark(rgb(22 24 22 / 0.05), rgb(0 0 0 / 0.35));
+    --ob-shadow-sm:
+      0 1px 2px light-dark(rgb(22 24 22 / 0.06), rgb(0 0 0 / 0.4)),
+      0 4px 12px -6px light-dark(rgb(22 24 22 / 0.12), rgb(0 0 0 / 0.55));
+    --ob-shadow-md:
+      0 2px 4px light-dark(rgb(22 24 22 / 0.06), rgb(0 0 0 / 0.45)),
+      0 10px 24px -10px light-dark(rgb(22 24 22 / 0.18), rgb(0 0 0 / 0.7));
+
+    --ob-z-base: 0;
+    --ob-z-sticky: 10;
+    --ob-z-popover: 20;
+    --ob-z-tooltip: 30;
+    --ob-z-modal: 40;
+
+    --ob-icon-sm: 14px;
+    --ob-icon-md: 16px;
+    --ob-icon-lg: 20px;
+
+    --ob-row-height: 46px;
+    --ob-row-height-compact: 36px;
+    --ob-hit-min: 32px;
+
+    /* ----------------------------------------------------------------------
+       6. Motion (liveness & state transitions only — never decorative)
+       ---------------------------------------------------------------------- */
+    --ob-dur-fast: 120ms;
+    --ob-dur-base: 180ms;
+    --ob-dur-slow: 280ms;
+    --ob-dur-pulse: 2400ms;
+
+    --ob-ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+    --ob-ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+  }
+
+  /* Subtree-scoped theme forcing (works on :root or any nested container) */
+  [data-theme="light"] {
+    color-scheme: light;
+    color: var(--ob-ink);
+    background-color: var(--ob-bg);
+  }
+
+  [data-theme="dark"] {
+    color-scheme: dark;
+    color: var(--ob-ink);
+    background-color: var(--ob-bg);
+  }
+
+  /* ------------------------------------------------------------------------
+     7. Data-attribute Status API
+     Place [data-status="..."] on any component to bind --st-* channels.
+     ------------------------------------------------------------------------ */
+  [data-status="working"] {
+    --st-fg: var(--ob-st-working-fg);
+    --st-bg: var(--ob-st-working-bg);
+    --st-line: var(--ob-st-working-line);
+    --st-solid: var(--ob-st-working-solid);
+  }
+
+  [data-status="waiting-session"] {
+    --st-fg: var(--ob-st-waiting-session-fg);
+    --st-bg: var(--ob-st-waiting-session-bg);
+    --st-line: var(--ob-st-waiting-session-line);
+    --st-solid: var(--ob-st-waiting-session-solid);
+  }
+
+  [data-status="waiting-you"] {
+    --st-fg: var(--ob-st-waiting-you-fg);
+    --st-bg: var(--ob-st-waiting-you-bg);
+    --st-line: var(--ob-st-waiting-you-line);
+    --st-solid: var(--ob-st-waiting-you-solid);
+  }
+
+  [data-status="blocked"] {
+    --st-fg: var(--ob-st-blocked-fg);
+    --st-bg: var(--ob-st-blocked-bg);
+    --st-line: var(--ob-st-blocked-line);
+    --st-solid: var(--ob-st-blocked-solid);
+  }
+
+  [data-status="stale"] {
+    --st-fg: var(--ob-st-stale-fg);
+    --st-bg: var(--ob-st-stale-bg);
+    --st-line: var(--ob-st-stale-line);
+    --st-solid: var(--ob-st-stale-solid);
+  }
+
+  [data-status="parked"] {
+    --st-fg: var(--ob-st-parked-fg);
+    --st-bg: var(--ob-st-parked-bg);
+    --st-line: var(--ob-st-parked-line);
+    --st-solid: var(--ob-st-parked-solid);
+  }
+
+  [data-status="done"] {
+    --st-fg: var(--ob-st-done-fg);
+    --st-bg: var(--ob-st-done-bg);
+    --st-line: var(--ob-st-done-line);
+    --st-solid: var(--ob-st-done-solid);
+  }
+
+  [data-status="unknown"] {
+    --st-fg: var(--ob-st-unknown-fg);
+    --st-bg: var(--ob-st-unknown-bg);
+    --st-line: var(--ob-st-unknown-line);
+    --st-solid: var(--ob-st-unknown-solid);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    :root {
+      --ob-dur-fast: 0ms;
+      --ob-dur-base: 0ms;
+      --ob-dur-slow: 0ms;
+      --ob-dur-pulse: 0ms;
+    }
+  }
+}

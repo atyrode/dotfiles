@@ -255,6 +255,7 @@ let
         ../modules/nixos/fleet-status.nix
         ../modules/nixos/operator-alerts.nix
         ../modules/nixos/github-agent-broker.nix
+        ../modules/nixos/github-registrar-broker.nix
         ../modules/nixos/machine-metrics.nix
       ]
       ++ lib.optionals (builtins.elem name ciHosts) [

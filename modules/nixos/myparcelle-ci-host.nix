@@ -26,6 +26,10 @@
 #              on the one repository, Administration: write), placed root-only
 #              by sops-nix. Only root's ExecStartPre reads it; the CI account
 #              receives the single-use runner configuration and nothing else.
+#              With `myparcelle.ciHost.registrar.enable` (./myparcelle-ci-registrar.nix;
+#              off on every host) there is no token: dev-01's registrar mints
+#              (and deletes) the registrations over SSH with the host's own
+#              generated key, the verbs `mint NAME`, `find NAME`, `list` and `delete ID`.
 #   labels     slots 1–4 of every CI host carry (a host whose registry entry sets
 #              `ciHeavySlots` runs slots 1 to that count instead; ci-03 runs 1–3)
 #              `self-hosted linux x64 ci-01 ci-01-heavy ci-01-small ci-shared ci-01-host`.
@@ -127,85 +131,12 @@ let
   docker = config.virtualisation.docker.rootless.package;
 
   repository = "tyrode-dev/myParcelle";
-  labels = [
-    "self-hosted"
-    "linux"
-    "x64"
-    "ci-01"
-    "ci-01-heavy"
-    "ci-01-small"
-    "ci-shared"
-    "ci-01-host"
-  ];
-  # Slots that also take the advisory compare (see the header).
-  compareSlots = [
-    1
-    2
-  ];
-  # Production Vite builds hit the ordinary engine's 2.5 GiB cgroup ceiling.
-  # One larger engine leaves the other slots and the account's 29 GiB cap unchanged.
-  productionImageSlot = 4;
-  slotLabels =
-    slot:
-    labels
-    ++ lib.optional (builtins.elem slot compareSlots) "ci-compare"
-    ++ lib.optional (slot == productionImageSlot) "ci-01-production-image";
+  # The slots and their labels: shared with dev-01's registrar broker.
+  slots = import ./myparcelle-ci-slots.nix { inherit lib host hostId; };
+  inherit (slots) productionImageSlot lightSlots slotNumbers;
   engineMemory = slot: if slot == productionImageSlot then "6g" else "2560m";
   gateCores = 3;
-  # Heavy (engine-backed) slots: 1..heavySlotCount. Every host runs four unless
-  # its registry entry (fleet/hosts.nix) sets `ciHeavySlots`. The count only
-  # drops the highest-numbered slots, so the slots that remain keep their
-  # number, network, lease, state directory and runner name. Dropping from the
-  # top removes `productionImageSlot` (slot 4) first; a host without it still
-  # serves every other label, and release image builds go to the hosts that
-  # keep it (checks/fleet/ci-host-slot-capacity.nix pins this fleet-wide).
-  heavySlotCount =
-    let
-      count = host.ciHeavySlots or 4;
-    in
-    # Slots 5 and 6 are the light runners, so heavy slots are 1..4 at most.
-    if builtins.isInt count && count >= 1 && count <= 4 then
-      count
-    else
-      throw "myparcelle-ci-host: ciHeavySlots for ${hostId} must be an integer from 1 to 4, not ${builtins.toJSON count}";
-  slotNumbers = lib.range 1 heavySlotCount ++ map lib.toInt (lib.attrNames lightSlots);
-
-  # Engine-less runners: one capped container each, with no engine and no
-  # Docker socket, since their jobs run no containers.
-  lightSlots = {
-    # The tiny jobs (typecheck aggregates, report jobs, push-scope, queue
-    # hygiene), so they never queue behind four heavy ones. Its labels exclude
-    # `ci-01`, so no gate or heavy route can reach it; a workflow opts in with
-    # `ci-01-light`.
-    "5" = {
-      labels = [
-        "self-hosted"
-        "linux"
-        "x64"
-        "ci-01-light"
-        "ci-01-host"
-      ];
-      memory = "1g";
-      cpus = "0.5";
-    };
-    # Short jobs whose workflow file a dispatch may take from any ref (the
-    # runner planners), so they neither starve slot 5's protected joins and
-    # reports nor bill hosted minutes. No `ci-01*` label: no pool, light or
-    # protected route reaches it; a workflow opts in with `ci-untrusted-light`.
-    # Seventeen planner jobs sampled on slot 5 peaked at 258 MiB of cgroup
-    # memory (page cache included; about 100 MiB anonymous), so 512 MiB leaves
-    # twice that.
-    "6" = {
-      labels = [
-        "self-hosted"
-        "linux"
-        "x64"
-        "ci-untrusted-light"
-      ];
-      memory = "512m";
-      cpus = "0.5";
-    };
-  };
+  registrar = config.myparcelle.ciHost.registrar;
 
   # Root-only, placed by sops-nix from the clan var below.
   tokenFile = "/run/secrets/vars/myparcelle-ci-github-token/token";
@@ -215,12 +146,20 @@ let
   # sits in a root-owned directory of its own: the CI account's home is
   # /var/lib/myparcelle-ci, and a job must not be able to lift the drain.
   drainFlag = "/var/lib/myparcelle-ci-drain/drain";
-  drain = import ./myparcelle-ci-drain.nix {
-    inherit pkgs repository tokenFile;
-    flag = drainFlag;
-    slots = slotNumbers;
-    runnerLog = lib.getExe runnerLog;
-  };
+  drain = import ./myparcelle-ci-drain.nix (
+    {
+      inherit pkgs repository;
+      flag = drainFlag;
+      slots = slotNumbers;
+      runnerLog = lib.getExe runnerLog;
+    }
+    // (
+      if registrar.enable then
+        { registrar = { inherit (registrar) command keyFile; }; }
+      else
+        { inherit tokenFile; }
+    )
+  );
 
   # A distinct user-defined bridge for each slot: a heavy slot's runner/engine
   # pair, or a light slot's one container. Traffic between containers on one
@@ -241,10 +180,25 @@ let
     "HOME=${home}"
   ];
 
+  # With the registrar (./myparcelle-ci-registrar.nix) the host holds no token: its slots mint and forget through
+  # dev-01 (./myparcelle-ci-registrar-mint.nix says how); the label list the unit passes is not sent.
+  registrarMint = import ./myparcelle-ci-registrar-mint.nix {
+    inherit hostId;
+    inherit (registrar) command;
+    flag = drainFlag;
+    sleep = lib.getExe' pkgs.coreutils "sleep";
+  };
+  registrarForget = ''
+    id_file="$RUNTIME_DIRECTORY/runner-id"
+    [[ -s $id_file ]] || exit 0
+    id=$(<"$id_file")
+    ${registrar.command} delete "$id" >/dev/null || true
+  '';
+
   # Root owns the slot's runtime directory. Only the single-use configuration
   # leaves it, on the downgraded job process's stdin. The token reaches curl
   # on stdin, never argv or the environment.
-  mintRunner = pkgs.writeShellApplication {
+  tokenMintRunner = pkgs.writeShellApplication {
     name = "myparcelle-ci-mint-runner";
     runtimeInputs = [
       pkgs.coreutils
@@ -275,7 +229,7 @@ let
   # Root, after the unit stops: a runner minted but never connected is removed
   # rather than left offline. A runner that ran its job is already gone, and
   # the 404 is expected.
-  forgetRunner = pkgs.writeShellApplication {
+  tokenForgetRunner = pkgs.writeShellApplication {
     name = "myparcelle-ci-forget-runner";
     runtimeInputs = [
       pkgs.coreutils
@@ -291,6 +245,22 @@ let
           "https://api.github.com/repos/${repository}/actions/runners/$id" || true
     '';
   };
+
+  registrarMintRunner = pkgs.writeShellApplication {
+    name = "myparcelle-ci-mint-runner";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.jq
+    ];
+    text = registrarMint;
+  };
+  registrarForgetRunner = pkgs.writeShellApplication {
+    name = "myparcelle-ci-forget-runner";
+    runtimeInputs = [ pkgs.coreutils ];
+    text = registrarForget;
+  };
+  mintRunner = if registrar.enable then registrarMintRunner else tokenMintRunner;
+  forgetRunner = if registrar.enable then registrarForgetRunner else tokenForgetRunner;
 
   removeJob = pkgs.writeShellApplication {
     name = "myparcelle-ci-remove-job";
@@ -528,7 +498,9 @@ let
   dockerUnit = "user@${toString uid}.service";
 in
 {
-  assertions = [
+  imports = [ ./myparcelle-ci-registrar.nix ];
+
+  assertions = lib.optionals (!registrar.enable) [
     {
       assertion = reported == "/no-such-path" || reported == tokenFile;
       message = "myparcelle-ci-host expects ${tokenFile}, but sops-nix places it at ${reported}";
@@ -536,7 +508,7 @@ in
   ];
 
   # Per machine and prompted, never shared or minted: GitHub issues the token.
-  clan.core.vars.generators.myparcelle-ci-github-token = {
+  clan.core.vars.generators.myparcelle-ci-github-token = lib.mkIf (!registrar.enable) {
     prompts."token" = {
       description = "the GitHub token that mints ${hostId}'s runner registrations (fine-grained, tyrode-dev/myParcelle only, Administration: write)";
       type = "hidden";
@@ -698,9 +670,7 @@ in
             ExecStartPre = [
               "${asCI} ${lib.getExe prepare} ${slotNetwork slot}"
               "${lib.getExe reserveSlot} ${toString slot}"
-              "${lib.getExe mintRunner} ${toString slot} ${
-                lib.escapeShellArg (builtins.toJSON (if light != null then light.labels else slotLabels slot))
-              }"
+              "${lib.getExe mintRunner} ${toString slot} ${lib.escapeShellArg (builtins.toJSON (slots.runnerLabels slot))}"
             ];
             ExecStart =
               if light != null then

@@ -121,6 +121,8 @@ let
   ciHostAddresses = map (ciHost: import (../../fleet/machines + "/${ciHost}/address.nix")) (
     import ../../fleet/ci-hosts.nix
   );
+  # dev-01's uplink: a job reaches its web hosts, never its sshd (egress table below).
+  devAddress = import ../../fleet/machines/dev-01/address.nix;
   user = "myparcelle-ci";
   uid = 940;
   home = "/var/lib/${user}";
@@ -535,10 +537,13 @@ in
   # hosting metadata endpoint included) and their IPv6 equivalents are
   # refused, and so are the public addresses of every CI host, this one
   # included (no route from a job to any CI host's sshd or to a sibling's
-  # jobs). dev-01's public address stays reachable: it serves public web
-  # hosts, and its sshd is key-only. Loopback is left alone: the engine's
-  # resolver may be there, and the rootless engine already hides the host's
-  # loopback from containers.
+  # jobs). dev-01's public address stays reachable on everything but its
+  # sshd: it serves public web hosts, and a job looping failed logins on port
+  # 22 would get this host's own address refused by sshd's per-source
+  # penalties, the address a host-side SSH client of dev-01 (a runner
+  # registrar, atyrode/dotfiles#1198) shares with the jobs. Loopback is left
+  # alone: the engine's resolver may be there, and the rootless engine already
+  # hides the host's loopback from containers.
   networking.nftables = {
     enable = true;
     tables.myparcelle-ci-egress = {
@@ -552,6 +557,8 @@ in
           meta skuid ${toString uid} ip6 daddr { ${
             lib.concatStringsSep ", " (machineAddress.blockedJobIPv6 ++ map (a: a.ipv6) ciHostAddresses)
           } } counter reject
+          meta skuid ${toString uid} ip daddr ${devAddress.ipv4} tcp dport 22 counter reject
+          meta skuid ${toString uid} ip6 daddr ${devAddress.ipv6} tcp dport 22 counter reject
         }
       '';
     };

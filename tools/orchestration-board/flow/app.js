@@ -1424,11 +1424,11 @@ function renderHeader() {
   var relBlocked = !!relObj && relObj.status === "blocked";
   if (hlNode) {
     if (!needs.reported && !sess.reported) {
-      hlNode.textContent = "All quiet";
+      hlNode.textContent = "No data yet";
     } else if (!needs.reported) {
       hlNode.textContent = sess.working > 0
         ? sess.working + (sess.working === 1 ? " session working" : " sessions working")
-        : "All quiet";
+        : "Needs you: not reported";
     } else if (needs.cards.length === 0) {
       hlNode.textContent = relBlocked ? "Nothing needs you" : "All quiet";
     } else if (needs.cards.length === 1) {
@@ -2798,7 +2798,7 @@ function buildCapacityInstrument() {
       ])
     );
   } else if (u.error && !u.data) {
-    tagMeta = { status: "blocked", icon: "ob-ic-blocked", label: "Error" };
+    tagMeta = { status: "unknown", icon: "ob-ic-unknown", label: "Unknown" };
     ariaSummary = "Capacity: unavailable";
     bodyNodes.push(
       el("div", { className: "cp-cap-empty" }, [

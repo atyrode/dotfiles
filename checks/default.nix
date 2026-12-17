@@ -568,6 +568,10 @@ let
   // lib.optionalAttrs isLinux {
     # The resource guard evaluates the Linux module branch (earlyoom is a
     # Linux-only package), so it exists on Linux systems only.
+    ci-host-drain = import ./fleet/ci-host-drain.nix {
+      inherit lib pkgs;
+      nixosConfigs = canonicalNixosConfigs;
+    };
     resource-guard = import ./atyrode/agent-resource-guard.nix {
       inherit lib pkgs;
       nixosConfigs = canonicalNixosConfigs;

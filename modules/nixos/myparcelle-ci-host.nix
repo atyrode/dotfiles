@@ -183,6 +183,16 @@ let
   tokenFile = "/run/secrets/vars/myparcelle-ci-github-token/token";
   reported = config.clan.core.vars.generators.myparcelle-ci-github-token.files."token".path;
 
+  # The admission drain (see the unit comment below and docs/hosts.md). Its flag
+  # sits in a root-owned directory of its own: the CI account's home is
+  # /var/lib/myparcelle-ci, and a job must not be able to lift the drain.
+  drainFlag = "/var/lib/myparcelle-ci-drain/drain";
+  drain = import ./myparcelle-ci-drain.nix {
+    inherit pkgs repository tokenFile;
+    flag = drainFlag;
+    slots = slotNumbers;
+  };
+
   # A distinct user-defined bridge for each slot: a heavy slot's runner/engine
   # pair, or a light slot's one container. Traffic between containers on one
   # bridge never meets the egress table, so no two slots may share one.
@@ -537,6 +547,11 @@ in
     };
   };
 
+  # Run as root (the operator reaches a CI host as root over SSH; no sudo or
+  # polkit rule grants it to anyone else). A helper under libexec/atyrode at a
+  # fixed root-owned path, never on PATH.
+  environment.etc."myparcelle-ci/drain".source = "${drain}/libexec/atyrode/myparcelle-ci-drain";
+
   users = {
     groups.${user}.gid = uid;
     users.${user} = {
@@ -606,11 +621,18 @@ in
           # systemd reloads the changed definition, and each slot mints its new labels, image and limits at its next
           # one-job restart (one job, de-register, restart). Cost: a change reaches a slot when its running job ends, and an
           # idle slot keeps its old registration until it takes a job. A change that must apply at once (a limit, a
-          # security fix) needs `systemctl restart myparcelle-ci-runner-<n>` on a drained slot, one at a time.
+          # security fix) needs `systemctl restart myparcelle-ci-runner-<n>` on a drained slot, one at a time;
+          # `/etc/myparcelle-ci/drain on` drains them without a check-then-stop race (docs/hosts.md).
           restartIfChanged = false;
           # An unverified teardown leaves the durable lease in place. The
           # operator checks job state before releasing the slot again.
-          unitConfig.ConditionPathExists = "!/var/lib/myparcelle-ci-slot-${toString slot}/lease";
+          # The drain flag is the second gate: with it set, a slot whose job ended restarts
+          # (Restart=always), fails this condition and stays inactive, so it never mints
+          # another registration. Only root (the drain command, via `etc`) sets it.
+          unitConfig.ConditionPathExists = [
+            "!/var/lib/myparcelle-ci-slot-${toString slot}/lease"
+            "!${drainFlag}"
+          ];
           # Waiting for the token, or for GitHub, retries forever.
           startLimitIntervalSec = 0;
           serviceConfig = {

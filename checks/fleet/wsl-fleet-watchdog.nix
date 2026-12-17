@@ -89,6 +89,10 @@ pkgs.testers.runNixOSTest {
       hub.wait_for_unit("multi-user.target")
       wsl.wait_for_unit("multi-user.target")
 
+      # The watchdog is under test from the healthy phase on. Until then the test itself moves the controller's route
+      # and restarts the tunnel, and a tick during that would be a true outage with a legitimate journal line.
+      wsl.succeed(f"systemctl stop {TIMER}")
+
       # The controller side, then the guest's tunnel with the controller's key and a good endpoint.
       hub.succeed("wg genkey > /tmp/hub.key")
       hub_pub = hub.succeed("wg pubkey < /tmp/hub.key").strip()
@@ -167,13 +171,31 @@ pkgs.testers.runNixOSTest {
       def journal():
           return wsl.succeed("journalctl -t wsl-fleet-watchdog --no-pager -o cat")
 
+      # The timer is enabled at boot, so it ticked through everything above, including the interval with the pin stopped
+      # in which the controller is unreachable over the tunnel by design: that tick is a real outage and the watchdog
+      # says so (`does not answer over fleet`), which the journal assertions below would then read as a healthy link
+      # acting. The timer was therefore stopped before the tunnel existed; this phase starts it only once the link is
+      # proven up: a handshake younger than a minute (WireGuard rekeys, hence refreshes it, every two minutes while
+      # traffic flows) and the controller answering a probe from the guest, each wait bounded.
+      def link_proven():
+          wsl.wait_until_succeeds("ping -6 -n -q -c1 -W3 ${hubOverlay}", timeout=120)
+          wsl.wait_until_succeeds(
+              "wg show ${interface} latest-handshakes | awk -v now=$(date +%s) '{ ok = ($2 > 0 && now - $2 < 60) } END { exit !ok }'",
+              timeout=150,
+          )
+          wsl.succeed("ping -6 -n -q -c1 -W3 ${hubOverlay}")
+
+      link_proven()
+      wsl.fail(f"systemctl is-active {TIMER}")
+      ran_before = wsl.succeed("systemctl show -p ExecMainStartTimestamp --value wsl-fleet-watchdog.service").strip()
+
       # Only the timer drives the check: it is active, and on a healthy link its ticks change nothing and the unit's journal
       # stays empty (the watchdog says nothing, and LogLevelMax keeps systemd's own Starting/Finished lines out).
       wsl.succeed(f"systemctl start {TIMER}")
       wsl.succeed(f"systemctl is-active {TIMER}")
       healthy = invocation()
       wsl.sleep(15)
-      assert wsl.succeed("systemctl show -p ExecMainStartTimestamp --value wsl-fleet-watchdog.service").strip() != "", "the timer never ran the check"
+      assert wsl.succeed("systemctl show -p ExecMainStartTimestamp --value wsl-fleet-watchdog.service").strip() not in ("", ran_before), "the timer never ran the check"
       assert invocation() == healthy
       assert wsl.succeed("journalctl -u wsl-fleet-watchdog.service --no-pager -q -o cat").strip() == ""
       assert journal().strip() == ""
@@ -237,6 +259,9 @@ pkgs.testers.runNixOSTest {
 
       # A tunnel that is stopped on purpose is left alone, whatever the controller does.
       wsl.succeed(f"systemctl stop {UNIT}")
+      # A check already running when the tunnel is stopped is not undone by the stop and may still say what it found (the
+      # controller has been silent for a while here): the quiet is counted from the end of that one.
+      wsl.wait_until_succeeds("test \"$(systemctl is-active wsl-fleet-watchdog.service)\" != activating", timeout=60)
       before = journal()
       wsl.sleep(15)
       assert wsl.succeed(f"systemctl is-active {UNIT} || true").strip() != "active"

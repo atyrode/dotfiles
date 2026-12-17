@@ -25,7 +25,8 @@
 #              on the one repository, Administration: write), placed root-only
 #              by sops-nix. Only root's ExecStartPre reads it; the CI account
 #              receives the single-use runner configuration and nothing else.
-#   labels     slots 1–4 of every CI host carry
+#   labels     slots 1–4 of every CI host carry (a host whose registry entry sets
+#              `ciHeavySlots` runs slots 1 to that count instead; ci-03 runs 1–3)
 #              `self-hosted linux x64 ci-01 ci-01-heavy ci-01-small ci-shared ci-01-host`.
 #              These name the dedicated CI pool, not a machine: ci-02 registers
 #              the same labels, so every route that names them takes either
@@ -49,7 +50,9 @@
 #              label), so at most two compares per host run at once while every
 #              slot still takes every other job: capped by placement, nothing idles.
 #   build     slot 4 also carries `ci-01-production-image` for the release image
-#              build, so either host can build a release image.
+#              build, so either host can build a release image. A host
+#              registered with fewer than four heavy slots has no slot 4 and so
+#              does not carry the label; the other hosts still do.
 #   image      the public image myParcelle publishes, pinned by digest like
 #              every other input of this repository (Chromium, Firefox and
 #              WebKit included). To follow a new image, bump `runnerImage` from
@@ -69,13 +72,18 @@
 # lane was OOM-killed (exit 137). The trade-off: no per-runner memory wall. A
 # runaway job can take memory from the other slots up to the account slice's
 # 29 GiB, never the host's 3 GiB reserve. Four browser runners at about 3.3 GiB
-# each, all four engine limits, the light slot's 1 GiB and the untrusted light
-# slot's 0.5 GiB total about 28.2 GiB.
+# each, all four engine limits (three at 2.5 GiB, slot 4 at 6 GiB), the light
+# slot's 1 GiB and the untrusted light slot's 0.5 GiB total about 28.2 GiB. A
+# host registered with three heavy slots (`ciHeavySlots = 3`, slot 4 dropped)
+# totals about 18.9 GiB: three runners, three 2.5 GiB engines and the two light
+# slots.
 # Slots are not CPU-pinned: cgroup weight shares the account's 12-core quota
 # (CPU weight 50 favours the host's own services under contention). Without an
 # affinity mask every job would see 12 CPUs and size its workers (myParcelle's
 # GATE_CORES, else availableParallelism) for all of them, so each runner gets
-# GATE_CORES=3 (`gateCores` below): four jobs then budget 12 cores together. Counts
+# GATE_CORES=3 (`gateCores` below): four jobs then budget 12 cores together. A
+# three-slot host keeps GATE_CORES=3, so its three jobs budget 9 of the 12
+# cores and leave the rest to the host and the light slots. Counts
 # and the budget remain a starting point to tune.
 #
 # Priority: when a heavy slot's runner receives its job, the slot sets the CPU
@@ -95,6 +103,7 @@
 # on-host registry cache or Bun generation.
 {
   config,
+  host,
   hostId,
   lib,
   machineDirectory,
@@ -104,7 +113,7 @@
 let
   machineAddress = import (machineDirectory + "/address.nix");
   # Every CI host's own uplink, this one included: a job reaches no CI host.
-  ciHostAddresses = map (host: import (../../fleet/machines + "/${host}/address.nix")) (
+  ciHostAddresses = map (ciHost: import (../../fleet/machines + "/${ciHost}/address.nix")) (
     import ../../fleet/ci-hosts.nix
   );
   user = "myparcelle-ci";
@@ -140,7 +149,15 @@ let
     ++ lib.optional (slot == productionImageSlot) "ci-01-production-image";
   engineMemory = slot: if slot == productionImageSlot then "6g" else "2560m";
   gateCores = 3;
-  slotNumbers = lib.range 1 4 ++ map lib.toInt (lib.attrNames lightSlots);
+  # Heavy (engine-backed) slots: 1..heavySlotCount. Every host runs four unless
+  # its registry entry (fleet/hosts.nix) sets `ciHeavySlots`. The count only
+  # drops the highest-numbered slots, so the slots that remain keep their
+  # number, network, lease, state directory and runner name. Dropping from the
+  # top removes `productionImageSlot` (slot 4) first; a host without it still
+  # serves every other label, and release image builds go to the hosts that
+  # keep it (checks/fleet/ci-host-slot-capacity.nix pins this fleet-wide).
+  heavySlotCount = host.ciHeavySlots or 4;
+  slotNumbers = lib.range 1 heavySlotCount ++ map lib.toInt (lib.attrNames lightSlots);
 
   # Engine-less runners: one capped container each, with no engine and no
   # Docker socket, since their jobs run no containers.
@@ -483,6 +500,11 @@ in
     {
       assertion = reported == "/no-such-path" || reported == tokenFile;
       message = "myparcelle-ci-host expects ${tokenFile}, but sops-nix places it at ${reported}";
+    }
+    {
+      # Slots 5 and 6 are the light runners, so heavy slots are 1..4 at most.
+      assertion = builtins.isInt heavySlotCount && heavySlotCount >= 1 && heavySlotCount <= 4;
+      message = "myparcelle-ci-host: ciHeavySlots for ${hostId} must be 1 to 4, not ${toString heavySlotCount}";
     }
   ];
 

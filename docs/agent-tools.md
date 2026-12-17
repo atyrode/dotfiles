@@ -82,8 +82,7 @@ first activation.
 
 The same wrapper keeps ovnfs from changing the operator's shared
 `/home/alex/myParcelle` checkout on dev-01 and WSL (the path exists only
-there; on the other hosts nothing is refused). With a private daemon (`--state`,
-`--mount`) too, it exits 77 for:
+there). With a private daemon (`--state`, `--mount`) too, it exits 77 for:
 
 - `ovnfs apply` and `ovnfs land` of a checkout opened on that folder, below it
   or above it, and their raw forms `ovnfs ctl apply|land`, whatever the flags;
@@ -93,9 +92,11 @@ there; on the other hosts nothing is refused). With a private daemon (`--state`,
   Daemon settings such as `git_hooks` go to `~/.o2/ovnfs.yml` and pass.
 
 It asks the daemon which folder a checkout was opened on, and refuses when it
-cannot tell, or when a flag it does not know comes before the command. Publish
-by pushing a branch from the checkout; the operator updates the folder with
-`git pull`. `pull`, `diff`, `snap` and the other commands pass.
+cannot tell. On every host, `apply`, `land`, `ctl` and `config` with a flag it
+does not know are refused before any lookup, including the `--flag=true`
+spelling of known boolean flags (use `--flag`). Publish by pushing a branch
+from the checkout; the operator updates the folder with `git pull`. `pull`,
+`diff`, `snap` and the other commands pass.
 
 It is a guard against accidents in the shell client, not a security boundary.
 Some ovnfs paths still write the folder's Git metadata: `new`, `rm` and `prune`

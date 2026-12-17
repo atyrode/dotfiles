@@ -1,0 +1,1 @@
+Fraunces (Undercase Type) and Nunito (Vernon Adams, Jacques Le Bailly, Manvel Shmavonyan): SIL Open Font License 1.1, https://openfontlicense.org. Vendored from nixpkgs.

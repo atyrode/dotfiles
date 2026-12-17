@@ -80,6 +80,20 @@ called by store path, or a shell that has not yet picked up the wrapper, can
 still start one; let any hand-started daemon on the default paths exit before
 first activation.
 
+The same wrapper never lets ovnfs write the operator's shared `~/myParcelle`
+checkout. On every host, with a private daemon (`--state`, `--mount`) too, it
+exits 77 for `ovnfs apply` and `ovnfs land` of a checkout opened on that folder
+(or on one below it or above it), for their raw forms `ovnfs ctl apply|land`,
+and for `ovnfs config set|unset|edit` without `--global` run inside the folder
+(they edit its `.o2/ovnfs.yml`), whatever the flags. It asks the daemon which
+folder a checkout was opened on and refuses when it cannot tell. Publish by
+pushing a branch from the checkout; the operator updates `~/myParcelle` with
+`git pull`. `pull`, `new`, `rm`, `diff` and the rest touch only the checkout or
+the daemon's state and are unchanged. This is a guard against accidents in the
+shell client, not a security boundary: the store binary, a raw call to the
+daemon's admin socket and any other process of the same user can still write
+the folder.
+
 The unit restarts always, not only on failure: earlyoom's SIGTERM makes the
 daemon unmount and exit 0, which `Restart=on-failure` treated as success
 (9 Dec 2026, dev-01: no agent had checkouts until someone noticed). Ten

@@ -3621,6 +3621,10 @@ button.flow-pr-row:last-child {
     width: 100%;
   }
 
+  .flow-review-more {
+    display: none;
+  }
+
   .syn-sep {
     display: none;
   }

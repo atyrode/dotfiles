@@ -1418,6 +1418,8 @@ function renderHeader() {
   var hlSub = document.getElementById("headline-sub");
   var needs = getNeedsCards();
   var sess = computeSessionsBreakdown();
+  var relObj = appState.flow && isPlainObject(appState.flow.release) ? appState.flow.release : null;
+  var relBlocked = !!relObj && relObj.status === "blocked";
   if (hlNode) {
     if (!needs.reported && !sess.reported) {
       hlNode.textContent = "All quiet";
@@ -1426,7 +1428,7 @@ function renderHeader() {
         ? sess.working + (sess.working === 1 ? " session working" : " sessions working")
         : "All quiet";
     } else if (needs.cards.length === 0) {
-      hlNode.textContent = "All quiet";
+      hlNode.textContent = relBlocked ? "Nothing needs you" : "All quiet";
     } else if (needs.cards.length === 1) {
       hlNode.textContent = "1 thing needs you";
     } else {
@@ -1448,6 +1450,8 @@ function renderHeader() {
     } else {
       subLine = "Needs-you queue not reported";
     }
+    if (relBlocked && sess.reported) subLine = "Release blocked · " + subLine;
+    else if (relBlocked) subLine = "Release blocked";
     hlSub.textContent = subLine;
     hlSub.hidden = !subLine;
   }
@@ -2979,6 +2983,7 @@ function renderLine(stations, opts) {
     var rawStatus = typeof step.status === "string" ? step.status : "unknown";
     var meta = getFlowStatusMeta(rawStatus);
     var label = cleanStr(step.label) || "Not reported";
+    if (kind === "goal" && count > 1 && i === count - 1 && label === cleanStr(options.lineLabel)) label = "Goal reached";
     var owner = cleanStr(step.owner);
     var isCurrent = i === firstNotDoneIdx;
 
@@ -3721,7 +3726,8 @@ function renderSessions() {
       var hMeta = getHealthMeta(lane.health);
       var waitingOn = cleanStr(lane.waitingOn);
       var isWaitingYou = Boolean(!held && ((laneId && activeAskLanes.has(laneId)) || (waitingOn && isWaitingOnOperatorText(waitingOn))));
-      var hasWait = Boolean(waitingOn || (waitsGraph.waitTargetsByLane[laneId] && waitsGraph.waitTargetsByLane[laneId].length > 0));
+      var waitsNothing = Boolean(waitingOn && /^(nothing|none|no one|nobody)\b/i.test(waitingOn));
+      var hasWait = Boolean((waitingOn && !waitsNothing) || (waitsGraph.waitTargetsByLane[laneId] && waitsGraph.waitTargetsByLane[laneId].length > 0));
 
       var tabMeta = held
         ? { status: "held", icon: "ob-ic-parked", label: "Held" }
@@ -3834,7 +3840,8 @@ function renderSessions() {
       var waitBodyNodes = [];
 
       if (!hasWait) {
-        waitBodyNodes.push(el("span", { className: "syn-lane__empty", text: "Nothing" }));
+        if (waitsNothing) waitBodyNodes.push(el("span", { className: "syn-lane__wait-text", text: cleanTokens(waitingOn) }));
+        else waitBodyNodes.push(el("span", { className: "syn-lane__empty", text: "Nothing" }));
       } else if (isWaitingYou) {
         waitBodyNodes.push(
           el(

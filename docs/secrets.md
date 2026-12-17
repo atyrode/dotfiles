@@ -271,7 +271,9 @@ a fine-grained token on `tyrode-dev/myParcelle` alone with `Actions: read` and n
 other permission, prompted per machine, placed root-only (0400) and read only by
 that helper. Store it with `atyrode fleet ci-release-token --repo PATH`, which
 reads it with echo off and gives it to `clan vars set` on stdin, then push the
-commit clan makes and apply the host; the token expires after 90 days, and the same
+commit clan makes and apply the host. Until the var exists, every ci-01 deploy is
+blocked at `clan vars check`, so run the command against the branch that declares
+it and the encrypted var merges with that PR; the token expires after 90 days, and the same
 command rotates it. A host without the var registers normally.
 
 The optional WSL burst pool (the PC) holds no GitHub credential. Its runners

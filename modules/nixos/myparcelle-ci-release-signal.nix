@@ -51,8 +51,9 @@
   # for the signal at most about this plus one call's timeout.
   callDeadlineSeconds ? 10,
   lockWaitSeconds ? 5,
-  # Abort at this many quota-charged calls an hour (600: one host's owner; set
-  # 1200 if the three hosts share one owner), and below this much quota left.
+  # Abort at this many quota-charged calls an hour, counted per host (600: ci-01
+  # alone on its owner; for one owner across three hosts set 400 on each, so the
+  # account stays at 1,200 an hour), and below this much quota left.
   budgetAbort ? 600,
   floorRemaining ? 1000,
 }:

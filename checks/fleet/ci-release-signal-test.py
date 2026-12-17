@@ -69,9 +69,25 @@ def scan_processes():
                     pass
 
 
+def probe_drain():
+    """What `drain on` meets while a refresh is in flight: its lock must be free, and a drain may begin."""
+    if data.get("probe_drain"):
+        with open(f"{DRAIN}/lock", "a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                data.setdefault("lock_free", []).append(True)
+                fcntl.flock(lock, fcntl.LOCK_UN)
+            except OSError:
+                data.setdefault("lock_free", []).append(False)
+    if data.get("drain_begins"):
+        open(f"{DRAIN}/drain", "w").close()
+
+
 class Handler(BaseHTTPRequestHandler):
     def handle_any(self):
         scan_processes()
+        if self.command == "GET" and "per_page" in self.path:
+            probe_drain()
         auth = self.headers.get("Authorization")
         kind = {f"Bearer {SIGNAL_TOKEN}": "signal", f"Bearer {REGISTRAR_TOKEN}": "registrar"}.get(auth, "unknown")
         requests.append((self.command, self.path, kind, self.headers.get("If-None-Match")))
@@ -368,14 +384,28 @@ age_cache(at=60)
 os.unlink(f"{RUN}/mints")
 answer, err = decide(variant, 2)
 assert answer == "normal" and "at the cap (2 of 2 on ci-01)" in err, (answer, err)
+clean()
 reset()
 add_run(workflow_run(1, EVEN), pool_jobs(6) + [job("typecheck-lanes 1", HOST_BOUND)])
 runner(701, "ci-01-1-rf-17000000", busy=True)
 answer, err = decide("queued", 2)
 assert answer == "normal" and "at the cap (1 of 1 on ci-01)" in err, (answer, err)
+clean()
 reset()
 add_run(workflow_run(1, EVEN), pool_jobs(6) + [job("typecheck-lanes 1", HOST_BOUND)])
 assert decide("queued", 2)[0] == "release"      # the first one per host is still allowed
+clean()
+
+case("the host-bound cap holds after a failed refresh: this host's mints count from the runner list's time")
+add_run(workflow_run(1, EVEN), pool_jobs(6) + [job("typecheck-lanes 1", HOST_BOUND)])
+assert decide("queued", 1)[0] == "release"      # the first one per host
+age_cache(at=40, ok_at=10)
+with open(f"{RUN}/mints", "w") as f:
+    f.write(f"{int(time.time()) - 5} 1\n")      # after the list, before the failed attempt
+data["fail"] = {"runs": 500}
+answer, err = decide("queued", 2)
+assert cache()["at"] > cache()["ok_at"] and "500" in cache()["error"], cache()
+assert answer == "normal" and "at the cap (1 of 1 on ci-01)" in err, (answer, err)
 clean()
 
 case("pre-arm: the jobs a qualification has not published yet, only after its e2e-build asks the pool")
@@ -387,18 +417,22 @@ assert decide("queued", 1)[0] == "normal"       # queued only: the build is 1, c
 age_cache(at=60)
 assert decide("prearm", 1)[0] == "release"
 assert cache()["demand"] == 1 and cache()["prearm"] == 9, cache()
+clean()
 reset()
 add_run(workflow_run(1, EVEN), [job("e2e-build", HOST_BOUND)])
 runner(601, "ci-02-1-rf-17000000")
 assert decide("prearm", 1)[0] == "normal" and cache()["prearm"] == 0, cache()
+clean()
 reset()
 add_run(workflow_run(1, EVEN), [job("e2e-build", POOL, "completed", "failure")])
 assert decide("prearm", 1)[0] == "normal" and cache()["prearm"] == 0, cache()
+clean()
 reset()
 add_run(workflow_run(1, EVEN, title="check (suite shards: 2)"), [build] + [job(f"suite-shard ordinary {i}", POOL, "in_progress") for i in (1, 2)] + [job("engines", POOL, "in_progress")])
 runner(601, "ci-02-1-rf-17000000")
 assert decide("prearm", 1)[0] == "release", "2 shards x 2 stages + engines = 5, 3 listed"
 assert cache()["prearm"] == 2, cache()
+clean()
 reset()
 add_run(workflow_run(1, EVEN), [build, job("typecheck-lanes 1", HOST_BOUND)])
 runner(601, "ci-02-1-rf-17000000")
@@ -548,17 +582,35 @@ helper("queued", "recheck", "1")
 assert data.get("deleted") == [501]
 clean()
 
-case("surplus: the drain flag, or the drain's lock, skips the check without a call")
+case("surplus: the drain flag skips the check without a call; the drain's lock stops only the removal")
 add_run(workflow_run(1, EVEN, "in_progress"), [])
 idle_release_runners(1)
 os.makedirs(DRAIN, exist_ok=True)
 open(f"{DRAIN}/drain", "w").close()
 helper("queued", "recheck", "1")
+assert requests == [] and data.get("deleted", []) == []
 os.unlink(f"{DRAIN}/drain")
 with open(f"{DRAIN}/lock", "w") as lock:
     fcntl.flock(lock, fcntl.LOCK_EX)
     helper("queued", "recheck", "1")
-assert requests == [] and data.get("deleted", []) == []
+assert data.get("deleted", []) == [] and not any(m == "DELETE" for m, _ in requested())
+clean()
+
+case("surplus: a drain that starts during the refresh is not refused, and a drain begun by then keeps the runner")
+add_run(workflow_run(1, EVEN, "in_progress"), [])
+idle_release_runners(1)
+data["probe_drain"] = True
+helper("queued", "recheck", "1")
+assert data.get("lock_free") and all(data["lock_free"]), data.get("lock_free")
+assert data.get("deleted") == [501], data.get("deleted")
+clean()
+reset()
+add_run(workflow_run(1, EVEN, "in_progress"), [])
+idle_release_runners(1)
+data["drain_begins"] = True
+helper("queued", "recheck", "1")
+assert data.get("deleted", []) == [] and not any(m == "DELETE" for m, _ in requested())
+assert not any(c[0] == "restart" for c in calls("systemctl"))
 clean()
 
 case("surplus: a job in the runner's log leaves it alone and disarms the timer; an unreadable log decides nothing")

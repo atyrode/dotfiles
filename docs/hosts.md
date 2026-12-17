@@ -655,10 +655,13 @@ inert (`off`, no token), which the `ci-release-signal` check runs.
   `myparcelle-ci-release-signal-token` (a fine-grained token, `Actions: read` on
   `tyrode-dev/myParcelle` only, root 0400, read only by the helper); the runner
   list and removal use the registrar token. At most 360 charged calls an hour; the
-  helper stops at 600 for the host (set `budgetAbort` to 1,200 if the three hosts
-  share one owner) and below 1,000 quota remaining. The operator stores the token
-  with `atyrode fleet ci-release-token --repo PATH` (hidden prompt, stdin to
-  `clan vars set`), pushes the commit clan makes, and applies the host.
+  helper stops at 600 for the host and below 1,000 quota remaining. The counter is
+  per host: for one owner across three hosts set `budgetAbort` to 400 on each (the
+  account at 1,200 an hour). Until the token var exists, every ci-01 deploy stops
+  at `clan vars check`, so the operator runs
+  `atyrode fleet ci-release-token --repo PATH` (hidden prompt, stdin to
+  `clan vars set`) against this branch, and the encrypted var merges with the PR;
+  the apply follows the merge.
 - **Emergency flag**: `touch /var/lib/myparcelle-ci-release-first/off` as root. No
   slot registers release-first; the idle release-first runners are removed within
   about 30 s and re-register normally; labels of a runner that already has a job

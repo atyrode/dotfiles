@@ -349,7 +349,7 @@ disarm_timer() {
 # The decision proper. Runs in its own process (see cmd_decide): any command
 # that fails ends it, and nothing but a complete decision prints `release`.
 decide_inner() {
-  local slot=$1 now ok_at at age demand prearm h covered rf_other mints_new idle_other want cap_eff
+  local slot=$1 now ok_at age demand prearm h covered rf_other mints_new idle_other want cap_eff
   local mints_file=$run_dir/mints
   is_switchable "$slot" || return 0
   [[ ! -e $emergency_flag ]] || return 0
@@ -370,14 +370,14 @@ decide_inner() {
     note_change "release-first signal $(cache_value '.error // "unavailable"'), last good ${age}s ago: registering normally"
     return 0
   fi
-  at=$(cache_value '.at')
   demand=$(cache_value '.demand')
   prearm=$(cache_value '.prearm')
   h=$(cache_value '.h')
-  # Mints of this host newer than the cache are not in its runner list yet.
+  # Mints of this host newer than the runner list (its last success, not the
+  # last attempt) are not in it yet.
   touch "$mints_file"
   awk -v since="$((now - 600))" '$1 > since' "$mints_file" >"$mints_file.tmp" && mv "$mints_file.tmp" "$mints_file"
-  mints_new=$(awk -v at="$at" -v slot="$slot" '$1 >= at && $2 != slot' "$mints_file" | wc -l)
+  mints_new=$(awk -v at="$ok_at" -v slot="$slot" '$1 >= at && $2 != slot' "$mints_file" | wc -l)
   idle_other=$(jq -r --arg prefix "$host-$slot-" '[.idle_rf[] | select(.name | startswith($prefix) | not)] | length' "$cache")
   covered=$((idle_other + mints_new))
   rf_other=$(jq -r --argjson slot "$slot" '[.rf_host[] | select(.slot != $slot)] | length' "$cache")
@@ -467,9 +467,6 @@ cmd_recheck() {
   id=$(<"$dir/runner-id")
   [[ $id =~ ^[1-9][0-9]*$ ]] || return 0
   [[ ! -e $drain_flag ]] || return 0
-  install -d -m 0755 "$drain_dir"
-  exec 9>"$drain_dir/lock"
-  flock -n 9 || return 0
   local rc=0
   job_started "$slot" || rc=$?
   case $rc in
@@ -484,6 +481,12 @@ cmd_recheck() {
   refresh_signal
   unlock_refresh
   why=$(surplus_reason "$slot" "$id") || return 0
+  # The drain's lock only covers the removal and the restart: holding it
+  # through the log read and the refresh would make `drain on` refuse.
+  install -d -m 0755 "$drain_dir"
+  exec 9>"$drain_dir/lock"
+  flock -n 9 || return 0
+  [[ ! -e $drain_flag ]] || return 0
   remove_runner "$slot" "$id" yes
   case $removal in
     removed)

@@ -28,7 +28,7 @@ let
       let
         service = units.${unit};
       in
-      service.unitConfig.ConditionPathExists == "!${lease unit}"
+      lib.elem "!${lease unit}" (lib.toList service.unitConfig.ConditionPathExists)
       && lib.any (condition: lib.hasSuffix "/bin/test ! -e ${lease unit}" condition) (
         lib.toList (service.serviceConfig.ExecCondition or [ ])
       )

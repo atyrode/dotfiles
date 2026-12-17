@@ -1815,6 +1815,11 @@ function isWaitingOnOperatorText(text) {
   return /\b(?:you|your|operator)\b/i.test(text);
 }
 
+/** True when the text only names the operator ("you", "on you", "the operator"), so it adds nothing next to a claim marker. */
+function isBareOperatorText(text) {
+  return /^\s*(?:on\s+)?(?:you|the\s+operator|operator)\s*[.!]?\s*$/i.test(text || "");
+}
+
 function extractItemPaneId(item) {
   if (!item) return null;
   if (isValidPaneId(item.paneId)) return item.paneId;
@@ -4102,7 +4107,7 @@ function renderSessions() {
             el("span", { text: "Says it waits on you · nothing asked" })
           ])
         );
-        if (waitingOn) {
+        if (waitingOn && !isBareOperatorText(waitingOn)) {
           waitBodyNodes.push(el("span", { className: "syn-lane__claim-raw", text: cleanTokens(waitingOn) }));
         }
       } else if (!hasWait) {
@@ -5898,7 +5903,7 @@ function buildLaneView(laneId) {
       makeDlRow(
         "Waiting on",
         isClaim
-          ? "Says it waits on you · nothing asked (" + cleanTokens(waitingOn) + ")"
+          ? "Says it waits on you · nothing asked" + (isBareOperatorText(waitingOn) ? "" : " (" + cleanTokens(waitingOn) + ")")
           : cleanTokens(waitingOn)
       )
     );
@@ -6030,7 +6035,7 @@ function buildOtherSessionView(sessionKey) {
       makeDlRow(
         "Waiting on",
         isClaim
-          ? "Says it waits on you · nothing asked (" + cleanTokens(s.waitingOn) + ")"
+          ? "Says it waits on you · nothing asked" + (isBareOperatorText(s.waitingOn) ? "" : " (" + cleanTokens(s.waitingOn) + ")")
           : s.waitingOn
       )
     );

@@ -530,6 +530,14 @@ let
       inherit lib pkgs;
       slot = canonicalNixosConfigs.ci-01.config.systemd.services.myparcelle-ci-runner-1;
     };
+    ci-host-drain = import ./fleet/ci-host-drain.nix {
+      inherit lib pkgs;
+      nixosConfigs = canonicalNixosConfigs;
+    };
+    ci-host-drain-systemd = import ./fleet/ci-host-drain-systemd.nix {
+      inherit pkgs;
+      nixosConfigs = canonicalNixosConfigs;
+    };
     github-agent-broker = import ./fleet/github-agent-broker.nix {
       inherit lib pkgs;
       nixosConfigs = canonicalNixosConfigs;

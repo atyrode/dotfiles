@@ -209,6 +209,17 @@ let
   tokenFile = "/run/secrets/vars/myparcelle-ci-github-token/token";
   reported = config.clan.core.vars.generators.myparcelle-ci-github-token.files."token".path;
 
+  # The admission drain (see the unit comment below and docs/hosts.md). Its flag
+  # sits in a root-owned directory of its own: the CI account's home is
+  # /var/lib/myparcelle-ci, and a job must not be able to lift the drain.
+  drainFlag = "/var/lib/myparcelle-ci-drain/drain";
+  drain = import ./myparcelle-ci-drain.nix {
+    inherit pkgs repository tokenFile;
+    flag = drainFlag;
+    slots = slotNumbers;
+    runnerLog = lib.getExe runnerLog;
+  };
+
   # A distinct user-defined bridge for each slot: a heavy slot's runner/engine
   # pair, or a light slot's one container. Traffic between containers on one
   # bridge never meets the egress table, so no two slots may share one.
@@ -416,6 +427,16 @@ let
     "${lib.getExe' pkgs.util-linux "setpriv"} --reuid=${user} --regid=${user} --clear-groups "
     + "${lib.getExe' pkgs.coreutils "env"} -i ${lib.escapeShellArgs dockerEnvironment}";
 
+  # Root's drain reads a slot's runner log through the CI account's engine, the
+  # only one that holds the container. Bounded like verifyCleanup: a hung engine
+  # makes the read fail (exit 124), which the drain treats as unreadable.
+  runnerLog = pkgs.writeShellApplication {
+    name = "myparcelle-ci-runner-log";
+    text = ''
+      exec ${lib.getExe' pkgs.coreutils "timeout"} --kill-after=5s 30s ${asCI} ${lib.getExe' docker "docker"} logs "myparcelle-ci-runner-$1" 2>&1
+    '';
+  };
+
   startJob = pkgs.writeShellApplication {
     name = "myparcelle-ci-start-job";
     text = ''
@@ -564,6 +585,11 @@ in
     };
   };
 
+  # Run as root (the operator reaches a CI host as root over SSH; no sudo or
+  # polkit rule grants it to anyone else). A helper under libexec/atyrode at a
+  # fixed root-owned path, never on PATH.
+  environment.etc."myparcelle-ci/drain".source = "${drain}/libexec/atyrode/myparcelle-ci-drain";
+
   users = {
     groups.${user}.gid = uid;
     users.${user} = {
@@ -633,15 +659,20 @@ in
           # systemd reloads the changed definition, and each slot mints its new labels, image and limits at its next
           # one-job restart (one job, de-register, restart). Cost: a change reaches a slot when its running job ends, and an
           # idle slot keeps its old registration until it takes a job. A change that must apply at once (a limit, a
-          # security fix) needs `systemctl restart myparcelle-ci-runner-<n>` on a drained slot, one at a time.
+          # security fix) uses `/etc/myparcelle-ci/drain on`, wait, apply, then `off` (docs/hosts.md); a manual
+          # restart while the drain flag is set is skipped and leaves the slot down.
           restartIfChanged = false;
           # An unverified teardown leaves the durable lease in place. The
-          # operator checks job state before releasing the slot again. The
-          # condition covers boot and manual starts; systemd does not
-          # re-evaluate it on an automatic restart, so the same gate is an
-          # ExecCondition, which runs on every start and whose skip
-          # Restart=always does not retry.
-          unitConfig.ConditionPathExists = "!${leaseFile slot}";
+          # operator checks job state before releasing the slot again.
+          # Both the lease and the drain flag are named here for boot and manual starts.
+          # systemd tests Condition*= only on a start from inactive, never on a Restart=
+          # restart (that start begins in auto-restart-queued, an activating state), so both
+          # gates are enforced again by the ExecCondition list below, which runs on every
+          # start and whose skip Restart=always does not retry.
+          unitConfig.ConditionPathExists = [
+            "!${leaseFile slot}"
+            "!${drainFlag}"
+          ];
           # Waiting for the token, or for GitHub, retries forever.
           startLimitIntervalSec = 0;
           serviceConfig = {
@@ -650,9 +681,12 @@ in
             RuntimeDirectoryMode = "0700";
             StateDirectory = "myparcelle-ci-slot-${toString slot}";
             StateDirectoryMode = "0700";
-            # A list, so another gate can add its own ExecCondition line.
+            # Every start, the restart after a job too: a leased slot (unverified teardown) or a
+            # drained host skips it before ExecStartPre can mint a registration. A skip is not a
+            # failure, and Restart=always does not restart a unit its ExecCondition skipped.
             ExecCondition = [
               "${lib.getExe' pkgs.coreutils "test"} ! -e ${leaseFile slot}"
+              "${lib.getExe' pkgs.coreutils "test"} ! -e ${drainFlag}"
             ];
             ExecStartPre = [
               "${asCI} ${lib.getExe prepare} ${slotNetwork slot}"

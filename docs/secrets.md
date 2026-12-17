@@ -265,6 +265,12 @@ activation. Generate or rotate just this var with
 `clan vars generate <host> --generator myparcelle-ci-github-token` (add
 `--regenerate` for rotation), publish the encrypted output, then apply.
 
+The token goes away host by host once the CI registrar below is on
+(`myparcelle.ciHost.registrar.enable`, off on every host today): the host then
+declares the generated var `myparcelle-ci-registrar` (an ed25519 key, root
+0400) instead of the token, and holds no GitHub credential. See
+[CI host registrar](hosts.md#ci-host-registrar).
+
 The optional WSL burst pool (the PC) holds no GitHub credential. Its runners
 sit in tyrode-dev's organisation runner group of
 [`myparcelle-ci-pc-pool.json`](../modules/nixos/myparcelle-ci-pc-pool.json),
@@ -599,12 +605,20 @@ registrar App's key var, `github-registrar-app/private-key` (prompted, 0400 for
 generates each host's key (`clan vars generate <host> --generator
 myparcelle-ci-registrar`) and sets `appKeyFile` and `clientId`. Without a
 published key for every host, or without the App's ID, the configuration does
-not evaluate. The checks cover it:
+not evaluate. Each host's side is `myparcelle.ciHost.registrar.enable`
+([CI host registrar](hosts.md#ci-host-registrar)): off by default, with it
+the host's slots mint and forget, and its drain reads and deletes, through
+these verbs over `ssh ci-reg-<host>@dev-01.tyrode.dev`, with dev-01's host key
+pinned and the generated key above (`vars/per-machine/<host>/myparcelle-ci-registrar/public-key`,
+where dev-01 reads it). The checks cover it:
 [`github-registrar-broker`](../checks/fleet/github-registrar-broker.nix) (the
 broker against a fake GitHub, and the wiring) and
 [`github-registrar-broker-vm`](../checks/fleet/github-registrar-broker-vm.nix),
 where two fake hosts reach the real service over SSH and cannot touch each
-other's runners.
+other's runners. On the host side,
+[`ci-host-registrar-vm`](../checks/fleet/ci-host-registrar-vm.nix) runs a host's
+real registrar command, mint and forget steps and drain against that real
+service.
 
 ## osquery enrollment
 

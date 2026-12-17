@@ -458,7 +458,7 @@ browser-build directory on the host. Fresh engines pull through the public
 registry mirror, not one shared on this host.
 Jobs reach the public internet only: private ranges, link-local and the host's
 own addresses are refused for the CI account. The registration token is the
-root-only Clan var `myparcelle-ci-github-token`. A slot persists a lease
+root-only Clan var `myparcelle-ci-github-token` (until the registrar below is on). A slot persists a lease
 before starting; it releases the lease only after verifying removal of all
 its job containers and volumes. Failed verification logs a critical journal
 entry and leaves the slot down: its start gate (an `ExecCondition`, which runs
@@ -468,6 +468,50 @@ verifies cleanup, removes `/var/lib/myparcelle-ci-slot-<n>/lease`, and runs
 `systemctl start myparcelle-ci-runner-<n>` again.
 myParcelle's workflow labels route CI jobs here. To follow a new runner image,
 bump its digest in the module.
+
+### CI host registrar
+
+`myparcelle.ciHost.registrar.enable` (default `false`, set on no host) moves
+runner registration off the host's own GitHub token and onto dev-01's
+[registrar](secrets.md#ci-registrar-github-app), for
+[#1198](https://github.com/atyrode/dotfiles/issues/1198). It changes only the
+host's side, in [`myparcelle-ci-registrar.nix`](../modules/nixos/myparcelle-ci-registrar.nix)
+and the three places of
+[`myparcelle-ci-host.nix`](../modules/nixos/myparcelle-ci-host.nix) that used
+the token. When it is on:
+
+- The host declares no `myparcelle-ci-github-token`. It declares the generated
+  var `myparcelle-ci-registrar` instead: an ed25519 key (`private-key`, root
+  0400; `public-key` is published with the vars and read by dev-01's
+  `ci-reg-<host>` account). The host holds no GitHub credential at all.
+- One command speaks to dev-01, `myparcelle-ci-registrar <verb>`, which runs
+  `ssh ci-reg-<host>@dev-01.<domain> <verb>` with that key, dev-01's host key
+  pinned (from [`fleet/machines/dev-01`](../fleet/machines/dev-01/ssh-host-ed25519.pub)),
+  and a 30-second bound. Its exit status is 75 when dev-01 or its broker cannot
+  be reached (the connection fails, or the forced command cannot reach the
+  broker's socket), 124 when the bound passed, 64 for a refused command.
+- A slot's start mints through `mint NAME`, with `NAME` =
+  `<host>-<slot>-<epoch>`; the broker picks the group and the labels itself, so
+  the host sends no label list. The runner's ID and JIT configuration land where
+  they always did. A mint that fails leaves the unit to its own restart
+  (`Restart=always`, 5 s, no start limit), as an unplaced token did. When the
+  failure is not an unreachable registrar, the name is looked up with `find`
+  and any runner found is deleted, so a lost answer leaves no half-registered
+  runner. The slot's stop deletes its runner with `delete ID` (404 ignored).
+- The admission drain reads runners with `list` and removes them with
+  `delete ID`; a runner the registrar does not list is never read as idle.
+  `drain on` first asks for `list`: an unreachable registrar makes it exit 75
+  with `registrar unreachable` before any change, as the PC does; a refusal
+  exits 2. `status`, `wait` and `off` degrade or ask nothing. (The registrar's
+  `drain ID`, which relabels a runner for the PC's pool, is not used.)
+- The `-rf` (release-first) names the registrar accepts are not used yet; they
+  belong to [#1196](https://github.com/atyrode/dotfiles/pull/1196).
+
+The checks `ci-host-drain` (the declared vars, the mint, forget and drain
+scripts, the drain against a fake registrar) and `ci-host-registrar-vm` (a host
+with the registrar on, over real SSH, against dev-01's real registrar and a
+fake GitHub: mint, find, list, forget, `drain on`, an unreachable sshd and an
+unreachable broker, and a unit retrying with the slot's restart settings) cover it.
 
 The follow-main rebuilds (`myparcelle-dev-follow`: two cores, weight 20) are
 capped in their unit
@@ -506,7 +550,9 @@ anyone else), run the helper at its fixed path, never on `PATH`:
 - `on` creates the root-owned flag `/var/lib/myparcelle-ci-drain/drain`, then,
   for each slot that holds a minted runner, reads that runner at GitHub with the
   root-only `myparcelle-ci-github-token` (read by root, sent to `curl` on stdin
-  only, as `forgetRunner` does). A runner GitHub reports `busy` is never deleted:
+  only, as `forgetRunner` does; with the [registrar](#ci-host-registrar) it
+  reads the runner from the registrar's `list` instead, and exits 75 without
+  changing anything if the registrar cannot be reached). A runner GitHub reports `busy` is never deleted:
   it is running a job and the slot is left to finish. Otherwise `on` deletes the
   registration. Only a 2xx answer counts as removed, and even then the slot is
   stopped only if its own runner log (the container's, read through the CI

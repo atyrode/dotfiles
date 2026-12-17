@@ -1,0 +1,532 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%230b504a' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='8' cy='8.5' r='5.5' stroke-dasharray='26 5'/%3E%3Cpath d='M8 2.5 L4.5 13 M8 2.5 L11.5 13 M5.8 9.2 H10.2'/%3E%3C/svg%3E">
+  <title>Orchestration board</title>
+  <script>
+    (function () {
+      try {
+        var p = new URLSearchParams(window.location.search).get("theme");
+        var t = null;
+        if (p === "light" || p === "dark") {
+          t = p;
+        } else if (p !== "auto") {
+          var s = window.localStorage.getItem("orch-board-theme");
+          if (s === "light" || s === "dark") t = s;
+        }
+        if (t) document.documentElement.dataset.theme = t;
+      } catch (_) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="../../design/tokens.css">
+  <link rel="stylesheet" href="../../design/components.css">
+  <link rel="stylesheet" href="./style.css">
+  <script src="./app.js" defer></script>
+</head>
+<body class="ob-root syn-body">
+  <!-- Unified Inline SVG Sprite & Shared Atelier Wobble Filters -->
+  <svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" style="position: absolute; width: 0; height: 0; overflow: hidden;">
+    <defs>
+      <!-- Shared Atelier Hand-Drawn Wobble Filters (applied to rings, arcs, frames, underlines) -->
+      <filter id="at-wobble" x="-12%" y="-12%" width="124%" height="124%" color-interpolation-filters="sRGB">
+        <feTurbulence type="fractalNoise" baseFrequency="0.024" numOctaves="2" seed="7" result="noise"/>
+        <feDisplacementMap in="SourceGraphic" in2="noise" scale="2.2" xChannelSelector="R" yChannelSelector="G"/>
+      </filter>
+      <filter id="at-wobble-fine" x="-10%" y="-10%" width="120%" height="120%" color-interpolation-filters="sRGB">
+        <feTurbulence type="fractalNoise" baseFrequency="0.036" numOctaves="2" seed="13" result="noise"/>
+        <feDisplacementMap in="SourceGraphic" in2="noise" scale="1.5" xChannelSelector="R" yChannelSelector="G"/>
+      </filter>
+      <filter id="at-wobble-b" x="-12%" y="-12%" width="124%" height="124%" color-interpolation-filters="sRGB">
+        <feTurbulence type="fractalNoise" baseFrequency="0.024" numOctaves="2" seed="19" result="noise"/>
+        <feDisplacementMap in="SourceGraphic" in2="noise" scale="2.4" xChannelSelector="R" yChannelSelector="G"/>
+      </filter>
+      <filter id="at-wobble-c" x="-12%" y="-12%" width="124%" height="124%" color-interpolation-filters="sRGB">
+        <feTurbulence type="fractalNoise" baseFrequency="0.024" numOctaves="2" seed="31" result="noise"/>
+        <feDisplacementMap in="SourceGraphic" in2="noise" scale="2.2" xChannelSelector="R" yChannelSelector="G"/>
+      </filter>
+
+      <!-- Unified Status Icons -->
+      <!-- Done: tick in a circle -->
+      <symbol id="ob-ic-done" viewBox="0 0 16 16">
+        <circle cx="8" cy="8" r="6"/>
+        <polyline points="5.25,8.25 7.2,10.15 10.9,6.25"/>
+      </symbol>
+
+      <!-- Blocked: cross in a circle -->
+      <symbol id="ob-ic-blocked" viewBox="0 0 16 16">
+        <circle cx="8" cy="8" r="6"/>
+        <line x1="5.75" y1="5.75" x2="10.25" y2="10.25"/>
+        <line x1="10.25" y1="5.75" x2="5.75" y2="10.25"/>
+      </symbol>
+
+      <!-- Active / Working: open ring with center dot -->
+      <symbol id="ob-ic-working" viewBox="0 0 16 16">
+        <circle cx="8" cy="8" r="6"/>
+        <circle cx="8" cy="8" r="2.25" fill="currentColor" stroke="none"/>
+      </symbol>
+
+      <!-- Needs you: person -->
+      <symbol id="ob-ic-waiting-you" viewBox="0 0 16 16">
+        <circle cx="8" cy="5.25" r="2.5"/>
+        <path d="M3 13.25a5 5 0 0 1 10 0"/>
+      </symbol>
+
+      <!-- Queued: clock -->
+      <symbol id="ob-ic-clock" viewBox="0 0 16 16">
+        <circle cx="8" cy="8" r="6"/>
+        <polyline points="8,4.75 8,8 10.4,9.5"/>
+      </symbol>
+
+      <!-- Waiting on session: linked nodes -->
+      <symbol id="ob-ic-waiting-session" viewBox="0 0 16 16">
+        <circle cx="4.25" cy="8" r="2.25"/>
+        <circle cx="11.75" cy="8" r="2.25"/>
+        <line x1="6.5" y1="8" x2="9.5" y2="8"/>
+      </symbol>
+
+      <!-- Parked / Held: pause bars in a circle -->
+      <symbol id="ob-ic-parked" viewBox="0 0 16 16">
+        <circle cx="8" cy="8" r="6"/>
+        <line x1="6.35" y1="5.6" x2="6.35" y2="10.4"/>
+        <line x1="9.65" y1="5.6" x2="9.65" y2="10.4"/>
+      </symbol>
+
+      <!-- Stale / Attention: dashed circle with exclamation -->
+      <symbol id="ob-ic-stale" viewBox="0 0 16 16">
+        <circle cx="8" cy="8" r="6" stroke-dasharray="2.5 2"/>
+        <line x1="8" y1="4.75" x2="8" y2="8.5"/>
+        <circle cx="8" cy="11.1" r="0.8" fill="currentColor" stroke="none"/>
+      </symbol>
+
+      <!-- Unknown: dashed circle with question mark -->
+      <symbol id="ob-ic-unknown" viewBox="0 0 16 16">
+        <circle cx="8" cy="8" r="6" stroke-dasharray="2.4 2.1"/>
+        <path d="M6.4 6.2a1.7 1.7 0 0 1 3.2.75c0 1-1.6 1.25-1.6 2.2"/>
+        <circle cx="8" cy="11.4" r="0.8" fill="currentColor" stroke="none"/>
+      </symbol>
+
+      <!-- Utility & Navigation Icons -->
+      <symbol id="ob-ic-chevron" viewBox="0 0 16 16">
+        <polyline points="6,4 10,8 6,12"/>
+      </symbol>
+
+      <symbol id="ob-ic-arrow-right" viewBox="0 0 16 16">
+        <line x1="3.25" y1="8" x2="12.75" y2="8"/>
+        <polyline points="9,4.75 12.75,8 9,11.25"/>
+      </symbol>
+
+      <symbol id="ob-ic-arrow-down" viewBox="0 0 16 16">
+        <line x1="8" y1="3.25" x2="8" y2="12.75"/>
+        <polyline points="4.75,9 8,12.75 11.25,9"/>
+      </symbol>
+
+      <symbol id="ob-ic-link" viewBox="0 0 16 16">
+        <path d="M6.5 9.5 9.5 6.5"/>
+        <path d="M8.5 4.25 9.75 3a2.47 2.47 0 0 1 3.5 3.5L12 7.75"/>
+        <path d="M7.5 11.75 6.25 13a2.47 2.47 0 0 1-3.5-3.5L4 8.25"/>
+      </symbol>
+
+      <symbol id="ob-ic-cockpit" viewBox="0 0 16 16">
+        <circle cx="8" cy="8" r="6"/>
+        <path d="M4.5 10.75A4.25 4.25 0 1 1 11.5 10.75"/>
+        <line x1="8" y1="8.25" x2="10.75" y2="5.5"/>
+        <circle cx="8" cy="8.25" r="1" fill="currentColor" stroke="none"/>
+      </symbol>
+
+      <symbol id="ob-ic-waits" viewBox="0 0 16 16">
+        <circle cx="4" cy="5" r="1.75"/>
+        <circle cx="12" cy="11" r="1.75"/>
+        <path d="M5.75 5h2.75a2 2 0 0 1 2 2v2.25"/>
+      </symbol>
+
+      <symbol id="ob-ic-owner" viewBox="0 0 16 16">
+        <circle cx="8" cy="5.25" r="2.5"/>
+        <path d="M3 13.25a5 5 0 0 1 10 0"/>
+      </symbol>
+
+      <!-- Page control icons -->
+      <symbol id="ob-ic-close" viewBox="0 0 16 16">
+        <line x1="4" y1="4" x2="12" y2="12"/>
+        <line x1="12" y1="4" x2="4" y2="12"/>
+      </symbol>
+
+      <symbol id="ob-ic-back" viewBox="0 0 16 16">
+        <line x1="12.75" y1="8" x2="3.25" y2="8"/>
+        <polyline points="7,4.75 3.25,8 7,11.25"/>
+      </symbol>
+
+      <symbol id="ob-ic-search" viewBox="0 0 16 16">
+        <circle cx="7" cy="7" r="4.25"/>
+        <line x1="10.2" y1="10.2" x2="13.5" y2="13.5"/>
+      </symbol>
+
+      <symbol id="ob-ic-refresh" viewBox="0 0 16 16">
+        <path d="M13 8a5 5 0 1 1-1.5-3.55"/>
+        <polyline points="13,3 13,6 10,6"/>
+      </symbol>
+
+      <symbol id="ob-ic-relay" viewBox="0 0 16 16">
+        <path d="M2.5 8a5.5 5.5 0 0 1 11 0"/>
+        <path d="M5 8a3 3 0 0 1 6 0"/>
+        <circle cx="8" cy="11" r="1.25"/>
+      </symbol>
+
+      <symbol id="ob-ic-external" viewBox="0 0 16 16">
+        <polyline points="9.5,3 13,3 13,6.5"/>
+        <line x1="7" y1="9" x2="13" y2="3"/>
+        <path d="M12 9.5V12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h2.5"/>
+      </symbol>
+
+      <symbol id="ob-ic-theme-auto" viewBox="0 0 16 16">
+        <circle cx="8" cy="8" r="5.5"/>
+        <path d="M8 2.5v11A5.5 5.5 0 0 0 8 2.5Z" fill="currentColor" stroke="none"/>
+      </symbol>
+
+      <symbol id="ob-ic-theme-light" viewBox="0 0 16 16">
+        <circle cx="8" cy="8" r="2.75"/>
+        <line x1="8" y1="1.75" x2="8" y2="3.25"/>
+        <line x1="8" y1="12.75" x2="8" y2="14.25"/>
+        <line x1="1.75" y1="8" x2="3.25" y2="8"/>
+        <line x1="12.75" y1="8" x2="14.25" y2="8"/>
+        <line x1="3.58" y1="3.58" x2="4.64" y2="4.64"/>
+        <line x1="11.36" y1="11.36" x2="12.42" y2="12.42"/>
+        <line x1="12.42" y1="3.58" x2="11.36" y2="4.64"/>
+        <line x1="4.64" y1="11.36" x2="3.58" y2="12.42"/>
+      </symbol>
+
+      <symbol id="ob-ic-theme-dark" viewBox="0 0 16 16">
+        <path d="M12.5 9.8A5.2 5.2 0 0 1 6.2 3.5a5.5 5.5 0 1 0 6.3 6.3Z"/>
+      </symbol>
+
+      <symbol id="ob-ic-restore" viewBox="0 0 16 16">
+        <line x1="2.75" y1="8" x2="10.25" y2="8"/>
+        <polyline points="7.25,5 10.25,8 7.25,11"/>
+        <line x1="13" y1="3.5" x2="13" y2="12.5"/>
+      </symbol>
+
+      <!-- Section heading icons -->
+      <symbol id="ob-ic-sec-release" viewBox="0 0 16 16">
+        <path d="M8 2.25 13.25 5.25v5.5L8 13.75 2.75 10.75v-5.5L8 2.25Z"/>
+        <polyline points="2.75,5.25 8,8.25 13.25,5.25"/>
+        <line x1="8" y1="8.25" x2="8" y2="13.75"/>
+      </symbol>
+
+      <symbol id="ob-ic-sec-goals" viewBox="0 0 16 16">
+        <circle cx="8" cy="8" r="5.75"/>
+        <circle cx="8" cy="8" r="2.75"/>
+        <circle cx="8" cy="8" r="0.75" fill="currentColor" stroke="none"/>
+      </symbol>
+
+      <symbol id="ob-ic-sec-details" viewBox="0 0 16 16">
+        <polygon points="8,2.5 13.5,5.5 8,8.5 2.5,5.5"/>
+        <polyline points="2.5,8.5 8,11.5 13.5,8.5"/>
+        <polyline points="2.5,11.25 8,14.25 13.5,11.25"/>
+      </symbol>
+
+      <!-- Folded section row icons -->
+      <symbol id="ob-ic-fold-sessions" viewBox="0 0 16 16">
+        <rect x="2" y="3" width="12" height="10" rx="1.75"/>
+        <polyline points="4.75,6.5 6.75,8.25 4.75,10"/>
+        <line x1="8.25" y1="10" x2="11.25" y2="10"/>
+      </symbol>
+
+      <symbol id="ob-ic-fold-prs" viewBox="0 0 16 16">
+        <circle cx="4.5" cy="4" r="1.5"/>
+        <circle cx="4.5" cy="12" r="1.5"/>
+        <circle cx="11.5" cy="12" r="1.5"/>
+        <line x1="4.5" y1="5.5" x2="4.5" y2="10.5"/>
+        <path d="M11.5 10.5V6.5a2 2 0 0 0-2-2H8"/>
+        <polyline points="9.25,3.25 8,4.5 9.25,5.75"/>
+      </symbol>
+
+      <symbol id="ob-ic-fold-deps" viewBox="0 0 16 16">
+        <circle cx="3.75" cy="4.25" r="1.75"/>
+        <circle cx="12.25" cy="4.25" r="1.75"/>
+        <circle cx="8" cy="12" r="1.75"/>
+        <line x1="5.5" y1="4.25" x2="10.5" y2="4.25"/>
+        <line x1="4.6" y1="5.8" x2="7.1" y2="10.4"/>
+        <line x1="11.4" y1="5.8" x2="8.9" y2="10.4"/>
+      </symbol>
+
+      <symbol id="ob-ic-fold-today" viewBox="0 0 16 16">
+        <rect x="2.25" y="3.5" width="11.5" height="10.25" rx="1.5"/>
+        <line x1="2.25" y1="6.75" x2="13.75" y2="6.75"/>
+        <line x1="5.25" y1="2" x2="5.25" y2="4.5"/>
+        <line x1="10.75" y1="2" x2="10.75" y2="4.5"/>
+      </symbol>
+
+      <symbol id="ob-ic-fold-capacity" viewBox="0 0 16 16">
+        <path d="M2.75 11.25a5.75 5.75 0 1 1 10.5 0"/>
+        <line x1="8" y1="9.75" x2="11" y2="6.25"/>
+        <circle cx="8" cy="10.25" r="1" fill="currentColor" stroke="none"/>
+      </symbol>
+
+      <symbol id="ob-ic-fold-gaps" viewBox="0 0 16 16">
+        <path d="M8 2.5 13.75 12.75H2.25L8 2.5Z"/>
+        <line x1="8" y1="6.5" x2="8" y2="9.25"/>
+        <circle cx="8" cy="11" r="0.65" fill="currentColor" stroke="none"/>
+      </symbol>
+    </defs>
+  </svg>
+
+  <header class="flow-header">
+    <div class="flow-wrap flow-header__inner">
+      <div class="flow-header__meta">
+        <span class="syn-brand-wrap">
+          <svg class="ob-icon syn-brand-icon" aria-hidden="true"><use href="#ob-ic-cockpit"/></svg>
+          <span class="flow-brand" id="product-name">Orchestration board</span>
+        </span>
+        <span class="syn-sep" aria-hidden="true"></span>
+        <span class="flow-updated" id="updated-slot"></span>
+        <span class="ob-chip flow-sample-tag" id="sample-tag" hidden>Sample data</span>
+      </div>
+      <div class="flow-header__controls">
+        <button type="button" class="ob-btn ob-btn--secondary ob-btn--sm" id="review-activity-btn" data-focus-key="review-activity-btn" aria-label="Review activity" hidden>Review<span class="flow-review-more"> activity</span></button>
+        <button type="button" class="ob-btn ob-btn--secondary ob-btn--sm flow-presence-btn" id="presence-btn" data-focus-key="presence-btn" role="switch" aria-checked="false" disabled>
+          <span class="at-toggle-track" aria-hidden="true">
+            <svg class="flow-presence-dot" viewBox="0 0 18 18" aria-hidden="true">
+              <circle class="at-toggle-knob__outer" cx="9" cy="9" r="6.8"/>
+              <circle class="at-toggle-knob__inner" cx="9" cy="9" r="2.8"/>
+            </svg>
+          </span>
+          <span class="ob-sr-only" id="presence-label">Available</span>
+          <span class="ob-sr-only flow-presence-since" id="presence-since" hidden></span>
+        </button>
+        <button type="button" class="ob-btn ob-btn--ghost ob-btn--sm flow-icon-btn" id="relay-btn" data-focus-key="relay-btn" aria-label="Relay receipts" title="Relay receipts" hidden>
+          <svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-relay"/></svg>
+          <span class="flow-relay-text" id="relay-text" hidden></span>
+        </button>
+        <button type="button" class="ob-btn ob-btn--secondary ob-btn--sm flow-icon-btn syn-finder-btn" id="finder-btn" data-focus-key="finder-btn" aria-label="Find session, PR or item" title="Find (Ctrl/Cmd+K or /)" aria-haspopup="dialog" aria-keyshortcuts="Control+k Meta+k /">
+          <svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-search"/></svg>
+          <span class="ob-sr-only">Find</span>
+          <kbd class="syn-kbd" aria-hidden="true">/</kbd>
+        </button>
+        <button type="button" class="ob-btn ob-btn--ghost ob-btn--sm flow-icon-btn" id="refresh-btn" data-focus-key="refresh-btn" aria-label="Refresh state now" title="Refresh state now">
+          <svg class="ob-icon ob-icon--sm flow-refresh-ic" aria-hidden="true"><use href="#ob-ic-refresh"/></svg>
+        </button>
+        <button type="button" class="ob-btn ob-btn--ghost ob-btn--sm flow-icon-btn flow-theme-btn" id="theme-btn" data-focus-key="theme-btn" aria-label="Theme: Auto" title="Theme: Auto">
+          <svg class="ob-icon ob-icon--sm" aria-hidden="true"><use id="theme-icon-use" href="#ob-ic-theme-auto"/></svg>
+        </button>
+      </div>
+    </div>
+    <svg class="at-header-rule" viewBox="0 0 1200 10" preserveAspectRatio="none" aria-hidden="true">
+      <path d="M 0 5 Q 150 2.5 300 5.4 T 600 4.6 T 900 5.5 T 1200 4.8" vector-effect="non-scaling-stroke"/>
+    </svg>
+  </header>
+
+  <div class="flow-offline" id="offline-banner" role="status" aria-live="polite" hidden>
+    <div class="flow-wrap flow-offline__inner">
+      <svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-stale"/></svg>
+      <span id="offline-text"></span>
+    </div>
+  </div>
+
+  <main class="flow-wrap flow-main" id="main-content">
+    <section class="syn-hero" aria-label="Status overview">
+      <div class="at-hero__row">
+        <h1 class="syn-hero__title" id="headline">Orchestration board</h1>
+      </div>
+      <svg class="at-hero__underline" viewBox="0 0 360 12" preserveAspectRatio="none" aria-hidden="true">
+        <path pathLength="100" d="M 2 7.5 Q 92 2.5 184 6.8 T 358 5.2" vector-effect="non-scaling-stroke"/>
+      </svg>
+      <p class="syn-hero__sub" id="headline-sub" hidden></p>
+      <div class="syn-hero__act" id="headline-action" hidden></div>
+    </section>
+
+    <section class="cockpit" id="instruments" aria-label="Instruments"></section>
+
+    <section class="flow-section" id="needs-section" aria-labelledby="needs-heading" data-sec-tone="needs">
+      <div class="flow-sec-head">
+        <div class="flow-sec-head__left">
+          <h2 class="flow-sec-title" id="needs-heading">
+            <svg class="ob-icon flow-sec-title__icon flow-sec-title__icon--needs" aria-hidden="true"><use href="#ob-ic-waiting-you"/></svg>
+            <span class="at-sec-title__text">Needs you<svg class="at-sec-underline" viewBox="0 0 180 10" preserveAspectRatio="none" aria-hidden="true"><path d="M 2 6.5 Q 52 2.2 104 6 T 178 4.8" vector-effect="non-scaling-stroke"/></svg></span>
+          </h2>
+          <span class="syn-sec-summary" id="needs-count"></span>
+        </div>
+        <div class="flow-sec-head__right" id="needs-links"></div>
+      </div>
+      <div id="needs-body"></div>
+    </section>
+
+    <section class="flow-section syn-panel" id="release-section" aria-labelledby="release-heading" data-sec-tone="release"></section>
+
+    <section class="flow-section" id="goals-section" aria-labelledby="goals-heading" data-sec-tone="goals">
+      <div class="flow-sec-head">
+        <div class="flow-sec-head__left">
+          <h2 class="flow-sec-title" id="goals-heading">
+            <svg class="ob-icon flow-sec-title__icon" aria-hidden="true"><use href="#ob-ic-sec-goals"/></svg>
+            <span class="at-sec-title__text">Active goals<svg class="at-sec-underline" viewBox="0 0 180 10" preserveAspectRatio="none" aria-hidden="true"><path d="M 2 5.8 Q 60 8.5 118 4.4 T 178 6.2" vector-effect="non-scaling-stroke"/></svg></span>
+          </h2>
+          <span class="syn-sec-summary" id="goals-count"></span>
+        </div>
+      </div>
+      <div class="flow-goals-list" id="goals-body"></div>
+    </section>
+
+    <section class="flow-section" id="sessions-section" aria-labelledby="sessions-heading" data-sec-tone="sessions">
+      <div class="flow-sec-head">
+        <div class="flow-sec-head__left">
+          <h2 class="flow-sec-title" id="sessions-heading" tabindex="-1">
+            <svg class="ob-icon flow-sec-title__icon" aria-hidden="true"><use href="#ob-ic-fold-sessions"/></svg>
+            <span class="at-sec-title__text">Sessions<svg class="at-sec-underline" viewBox="0 0 180 10" preserveAspectRatio="none" aria-hidden="true"><path d="M 2 6.2 Q 55 2.6 112 6.5 T 178 4.6" vector-effect="non-scaling-stroke"/></svg></span>
+          </h2>
+          <span class="syn-sec-summary" id="sessions-summary"></span>
+        </div>
+      </div>
+      <div id="sessions-body"></div>
+    </section>
+
+    <section class="flow-section" id="folds-section" aria-labelledby="folds-heading" data-sec-tone="details">
+      <div class="flow-sec-head">
+        <div class="flow-sec-head__left">
+          <h2 class="flow-sec-title" id="folds-heading">
+            <svg class="ob-icon flow-sec-title__icon" aria-hidden="true"><use href="#ob-ic-sec-details"/></svg>
+            <span class="at-sec-title__text">Board details<svg class="at-sec-underline" viewBox="0 0 180 10" preserveAspectRatio="none" aria-hidden="true"><path d="M 2 5.2 Q 62 8.2 122 4.5 T 178 6" vector-effect="non-scaling-stroke"/></svg></span>
+          </h2>
+          <span class="syn-sec-summary" id="folds-summary"></span>
+        </div>
+      </div>
+      <div class="syn-folds-box" id="folds-body"></div>
+    </section>
+  </main>
+
+  <footer class="flow-footer">
+    <!-- Quiet >=1200px sketchbook delights resting above the footer rule (never overlaps content) -->
+    <div class="at-footer-delight" aria-hidden="true">
+      <svg class="at-coffee-ring" viewBox="0 0 88 88" aria-hidden="true">
+        <path class="at-coffee-ring__outer" d="M 44 10 C 64 9 78 25 77 45 C 76 64 61 77 42 78 C 23 79 9 63 11 43 C 12 24 26 11 44 10"/>
+        <path class="at-coffee-ring__inner" d="M 45 14 C 62 15 73 28 72 45 C 71 61 58 73 41 73 C 26 73 14 60 15 44 C 16 29 29 14 45 14"/>
+        <path class="at-coffee-ring__drip" d="M 65 20 C 71 26 75 35 74 44"/>
+      </svg>
+      <svg class="at-desk-pencil" viewBox="0 0 260 32" aria-hidden="true">
+        <line class="at-desk-pencil__shadow" x1="20" y1="25" x2="246" y2="21"/>
+        <g transform="rotate(-1.8 130 16)">
+          <!-- Sharpened cedar cone & graphite lead -->
+          <polygon class="at-desk-pencil__wood" points="10,16 34,11 34,21"/>
+          <polygon class="at-desk-pencil__lead" points="10,16 18,14.2 18,17.8"/>
+          <!-- Hexagonal painted barrel -->
+          <rect class="at-desk-pencil__body" x="34" y="11" width="184" height="10" rx="1"/>
+          <line class="at-desk-pencil__facet" x1="34" y1="14.3" x2="218" y2="14.3"/>
+          <line class="at-desk-pencil__facet" x1="34" y1="17.7" x2="218" y2="17.7"/>
+          <!-- Brass ferrule with crimps -->
+          <rect class="at-desk-pencil__ferrule" x="218" y="11" width="16" height="10"/>
+          <line class="at-desk-pencil__crimp" x1="223" y1="11" x2="223" y2="21"/>
+          <line class="at-desk-pencil__crimp" x1="229" y1="11" x2="229" y2="21"/>
+          <!-- Soft rubber eraser -->
+          <path class="at-desk-pencil__eraser" d="M 234 11 H 244 Q 248 11 248 16 Q 248 21 244 21 H 234 Z"/>
+        </g>
+      </svg>
+    </div>
+    <svg class="at-footer-rule" viewBox="0 0 1200 10" preserveAspectRatio="none" aria-hidden="true">
+      <path d="M 0 5 Q 180 7.5 360 4.4 T 720 5.6 T 1080 4.5 T 1200 5.2" vector-effect="non-scaling-stroke"/>
+    </svg>
+    <div class="flow-wrap flow-footer__inner">
+      <a class="flow-text-link" href="/classic">
+        <svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-arrow-right"/></svg>
+        <span>Classic board</span>
+      </a>
+    </div>
+  </footer>
+
+  <div class="flow-toast" id="jump-toast" role="status" aria-live="polite" hidden></div>
+
+  <div class="flow-drawer-backdrop" id="drawer-backdrop" hidden></div>
+  <aside class="flow-drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" hidden>
+    <header class="flow-drawer__head">
+      <div class="flow-drawer__title-wrap">
+        <button type="button" class="ob-btn ob-btn--ghost ob-btn--sm flow-drawer__back" id="drawer-back" hidden>
+          <svg class="ob-icon ob-icon--sm" aria-hidden="true"><use href="#ob-ic-back"/></svg>
+          <span>Back</span>
+        </button>
+        <h2 class="ob-h ob-h--md flow-drawer__title" id="drawer-title" tabindex="-1"></h2>
+        <p class="flow-drawer__sub" id="drawer-sub" hidden></p>
+        <div class="ob-cluster ob-cluster--xs" id="drawer-badges"></div>
+      </div>
+      <button type="button" class="ob-btn ob-btn--ghost ob-btn--sm flow-drawer__close" id="drawer-close" aria-label="Close details">
+        <svg class="ob-icon" aria-hidden="true"><use href="#ob-ic-close"/></svg>
+      </button>
+    </header>
+    <div class="flow-drawer__body" id="drawer-body"></div>
+  </aside>
+
+  <dialog class="flow-dialog flow-presence-dialog" id="presence-dialog" aria-labelledby="presence-dialog-title" aria-describedby="presence-dialog-desc">
+    <h2 class="ob-h ob-h--lg" id="presence-dialog-title"></h2>
+    <div class="flow-dialog__desc" id="presence-dialog-desc"></div>
+    <p class="flow-dialog__error" id="presence-dialog-error" role="alert" hidden></p>
+    <div class="flow-dialog__actions">
+      <button type="button" class="ob-btn ob-btn--secondary" id="presence-cancel">Cancel</button>
+      <button type="button" class="ob-btn ob-btn--primary" id="presence-confirm"></button>
+    </div>
+  </dialog>
+
+  <dialog class="flow-dialog flow-finder" id="finder-dialog" aria-label="Quick find">
+    <div class="flow-finder__bar">
+      <svg class="ob-icon ob-icon--sm flow-finder__ic" aria-hidden="true"><use href="#ob-ic-search"/></svg>
+      <input
+        type="text"
+        class="flow-finder__input"
+        id="finder-input"
+        role="combobox"
+        aria-label="Find a session, PR or item"
+        placeholder="Session, PR or item"
+        aria-controls="finder-list"
+        aria-autocomplete="list"
+        aria-expanded="true"
+        autocomplete="off"
+        spellcheck="false"
+        enterkeyhint="go"
+      >
+      <button type="button" class="ob-btn ob-btn--ghost ob-btn--sm flow-icon-btn" id="finder-close" aria-label="Close finder">
+        <svg class="ob-icon" aria-hidden="true"><use href="#ob-ic-close"/></svg>
+      </button>
+    </div>
+    <div class="flow-finder__list" id="finder-list" role="listbox" aria-label="Search results"></div>
+    <div class="flow-finder__foot">
+      <span id="finder-status" role="status"></span>
+      <span class="flow-finder__hint">↑ ↓ Navigate · Enter Open · Esc Close</span>
+    </div>
+  </dialog>
+
+  <!-- Subtle >=1200px architectural desk margin delights: construction lines, compass rose, set square & title block -->
+  <svg class="at-desk-decor" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMin slice" aria-hidden="true">
+    <!-- Left margin faint vertical construction line & corner crop marks -->
+    <line class="at-desk-decor__line" x1="24" y1="64" x2="24" y2="860"/>
+    <line class="at-desk-decor__line" x1="12" y1="88" x2="36" y2="88"/>
+    <line class="at-desk-decor__line" x1="12" y1="774" x2="36" y2="774"/>
+    <!-- Delicate hand-drawn compass rose in upper-left desk margin -->
+    <g class="at-desk-decor__sketch" transform="translate(24 148)">
+      <circle cx="0" cy="0" r="14"/>
+      <path d="M 0 -20 L 3.4 -3.4 L 20 0 L 3.4 3.4 L 0 20 L -3.4 3.4 L -20 0 L -3.4 -3.4 Z"/>
+      <line x1="-9" y1="-9" x2="9" y2="9"/>
+      <line x1="9" y1="-9" x2="-9" y2="9"/>
+    </g>
+    <!-- Small architect's 45-degree set square in bottom-left desk corner -->
+    <g class="at-desk-decor__sketch" transform="translate(10 808)">
+      <path d="M 0 64 L 0 4 L 60 64 Z"/>
+      <path d="M 11 53 L 11 26 L 38 53 Z"/>
+      <line x1="16" y1="64" x2="16" y2="59"/>
+      <line x1="28" y1="64" x2="28" y2="59"/>
+      <line x1="40" y1="64" x2="40" y2="59"/>
+    </g>
+    <!-- Right margin faint construction line & diagonal arc -->
+    <line class="at-desk-decor__line" x1="1416" y1="64" x2="1416" y2="860"/>
+    <line class="at-desk-decor__line" x1="1404" y1="88" x2="1428" y2="88"/>
+    <path class="at-desk-decor__arc" d="M 1396 140 A 48 48 0 0 1 1416 224"/>
+    <!-- Small architectural drafting title block in bottom-right desk margin -->
+    <g class="at-desk-decor__block" transform="translate(1272 836)">
+      <rect x="0" y="0" width="146" height="46" rx="1"/>
+      <line x1="0" y1="23" x2="146" y2="23"/>
+      <line x1="100" y1="23" x2="100" y2="46"/>
+      <text x="8" y="16">MYPARCELLE</text>
+      <text x="8" y="39">ATELIER</text>
+      <text x="110" y="39">01</text>
+    </g>
+  </svg>
+
+  <svg class="at-tip-connector" id="at-tip-connector" aria-hidden="true"></svg>
+</body>
+</html>

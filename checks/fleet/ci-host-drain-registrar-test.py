@@ -177,4 +177,8 @@ before = len(verbs())
 assert run("wait", "--timeout", "1")[0] == 0
 assert run("off")[0] == 0 and len(verbs()) == before, verbs()
 
+# The help lists the exit status the registrar adds.
+code, out, err = run("--help")
+assert code == 0 and "75 `on` found the registrar unreachable" in out, (code, out, err)
+
 print("ci-host-drain-registrar: ok")

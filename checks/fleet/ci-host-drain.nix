@@ -133,6 +133,34 @@ let
   fakeRegistrar = pkgs.writeShellScript "fake-registrar" ''
     exec ${pkgs.python3}/bin/python3 ${./ci-host-drain-registrar-fake.py} "$@"
   '';
+  # A slot's mint step with the registrar on, against a fake registrar command and a fake sleep.
+  fakeRegistrarVerbs = pkgs.writeShellScript "fake-registrar-verbs" ''
+    echo "$*" >>"$T/calls"
+    case $1 in
+      mint)
+        rc=$(<"$T/mint-rc")
+        ((rc != 0)) || cat "$T/mint-answer"
+        exit "$rc"
+        ;;
+      find) cat "$T/find-answer" ;;
+      delete) echo 204 ;;
+    esac
+  '';
+  fakeSleep = pkgs.writeShellScript "fake-sleep" ''
+    echo "$1" >>"$T/sleeps"
+  '';
+  mintStep = pkgs.writeShellApplication {
+    name = "mint-under-test";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.jq
+    ];
+    text = import ../../modules/nixos/myparcelle-ci-registrar-mint.nix {
+      hostId = "ci-03";
+      command = "${fakeRegistrarVerbs}";
+      sleep = "${fakeSleep}";
+    };
+  };
   registrarDrain = import ../../modules/nixos/myparcelle-ci-drain.nix {
     inherit pkgs;
     runnerLog = "${fakeRunnerLog}";
@@ -234,6 +262,9 @@ pkgs.runCommand "check-ci-host-drain"
         exit 1
       fi
     '') ciHosts}
+    export T="$TMPDIR/mint"
+    mkdir -p "$T"
+    bash ${./ci-host-registrar-mint-test.bash} ${mintStep}/bin/mint-under-test
     mkdir -p ${root}
     python3 ${./ci-host-drain-registrar-test.py} ${registrarDrain}/libexec/atyrode/myparcelle-ci-drain ${root}
     touch "$out"

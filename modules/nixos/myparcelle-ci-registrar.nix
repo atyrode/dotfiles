@@ -14,10 +14,11 @@
 #
 # Exit status of the command, for the callers:
 #   0    the verb's answer is on stdout
-#   75   the registrar could not be reached: the connection could not be made or kept, or
-#        dev-01's broker behind it did not answer (curl's own transport failures, the last
-#        command of the forced command). A caller that must not guess waits and retries.
-#   124  the bound passed (the answer, if any, is not known)
+#   75   the registrar could not be reached: the connection could not be made, or dev-01's broker
+#        socket could not be connected to (curl's exit 7, the last command of the forced command):
+#        no request was made. A caller that must not guess waits and retries.
+#   124  the bound passed, or the broker was reached and did not answer whole (curl's 28, 52, 55, 56):
+#        the request may have been made, and a mint may have registered a runner
 #   else a refusal or an error: the message is on stderr.
 {
   config,
@@ -69,8 +70,11 @@ let
       [[ -z $errors ]] || printf '%s\n' "$errors" >&2
       case $rc in
         255) if transport_lost "$errors"; then rc=75; fi ;;
-        # curl's, from the forced command: dev-01's broker socket could not be reached or answered.
-        7 | 28 | 52 | 55 | 56) rc=75 ;;
+        # curl's, from the forced command: 7, dev-01's broker socket could not be connected to, so no request was
+        # made; the rest (timeout, empty reply, send or receive failure) may have reached the broker, and are
+        # answered like the bound passing.
+        7) rc=75 ;;
+        28 | 52 | 55 | 56) rc=124 ;;
       esac
       exit "$rc"
     '';

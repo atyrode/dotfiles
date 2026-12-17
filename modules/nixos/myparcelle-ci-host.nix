@@ -178,38 +178,13 @@ let
     "HOME=${home}"
   ];
 
-  # With the registrar (./myparcelle-ci-registrar.nix) the host holds no token: a slot asks dev-01 for a
-  # registration by name (`<host>-<slot>-<epoch>`; the broker takes the group and the labels from its own
-  # configuration, so the label list the unit passes is not sent) and removes it by ID. A mint whose answer was
-  # lost may have registered a runner: it is found by its name and deleted, unless the registrar was
-  # unreachable, where nothing is known to have been done. The retry is the slot's own restart.
-  registrarMint = ''
-    slot=$1
-    name="${hostId}-$slot-$(date +%s)"
-    umask 077
-    cleanup() {
-      local found id
-      found=$(${registrar.command} find "$name" 2>/dev/null) || return 0
-      while read -r id; do
-        ${registrar.command} delete "$id" >/dev/null 2>&1 || true
-      done < <(jq -r '.runners[]?.id | select(type == "number" and . > 0 and floor == .)' <<<"$found" 2>/dev/null)
-    }
-    rc=0
-    response=$(${registrar.command} mint "$name") || rc=$?
-    if ((rc != 0)); then
-      ((rc == 75)) || cleanup
-      echo "myparcelle-ci: the registrar did not register $name (exit $rc); the slot retries" >&2
-      exit 1
-    fi
-    if ! id=$(jq -er '.runner.id | select(type == "number" and . > 0 and floor == .)' <<<"$response") ||
-      ! config=$(jq -er '.encoded_jit_config | strings | select(test("^[A-Za-z0-9+/=]+$"))' <<<"$response"); then
-      cleanup
-      echo "myparcelle-ci: the registrar's answer for $name is not a registration; the slot retries" >&2
-      exit 1
-    fi
-    printf '%s\n' "$id" >"$RUNTIME_DIRECTORY/runner-id"
-    printf '%s\n' "$config" >"$RUNTIME_DIRECTORY/jitconfig"
-  '';
+  # With the registrar (./myparcelle-ci-registrar.nix) the host holds no token: its slots mint and forget through
+  # dev-01 (./myparcelle-ci-registrar-mint.nix says how); the label list the unit passes is not sent.
+  registrarMint = import ./myparcelle-ci-registrar-mint.nix {
+    inherit hostId;
+    inherit (registrar) command;
+    sleep = lib.getExe' pkgs.coreutils "sleep";
+  };
   registrarForget = ''
     id_file="$RUNTIME_DIRECTORY/runner-id"
     [[ -s $id_file ]] || exit 0

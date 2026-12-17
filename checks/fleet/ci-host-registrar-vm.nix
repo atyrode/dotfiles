@@ -84,6 +84,8 @@ let
   # One start of the slot's mint step, as its unit runs it: root, with the slot's runtime directory.
   mint = pkgs.writeShellScript "mint" ''
     export RUNTIME_DIRECTORY="$1"
+    export STATE_DIRECTORY="$1-state"
+    mkdir -p -m 0700 "$STATE_DIRECTORY"
     mkdir -p -m 0700 "$RUNTIME_DIRECTORY"
     exec ${mintStep}
   '';
@@ -99,6 +101,8 @@ let
         RestartSec
         RuntimeDirectory
         RuntimeDirectoryMode
+        StateDirectory
+        StateDirectoryMode
         ;
       ExecStartPre = mintStep;
       # The slot's stop forgets what it minted (its stop step does it after verifying cleanup, which needs the engine).
@@ -111,6 +115,22 @@ let
       '';
     };
   };
+
+  # A broker that takes a request and answers nothing: the forced command's curl sees an empty reply.
+  muteBroker = pkgs.writeText "mute-broker.py" ''
+    import os
+    import socket
+
+    path = "/run/github-registrar-broker/registrar-ci-03.sock"
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(path)
+    os.chmod(path, 0o666)
+    server.listen()
+    while True:
+        peer, _ = server.accept()
+        peer.recv(100)
+        peer.close()
+  '';
 
   seconds = 120;
   quiet = {
@@ -283,6 +303,25 @@ pkgs.testers.runNixOSTest (
             dev.succeed(up)
             dev.wait_for_unit("sshd.service")
             dev.wait_for_unit("github-registrar-broker-${host}.socket")
+        assert runners() == before, (before, runners())
+
+        # A broker that takes the request and answers nothing (the forced command's curl: empty reply) may have
+        # made it: the command says 124, not 75; a mint counts it as a failure, and waits (5 s the first time).
+        dev.succeed("systemctl stop github-registrar-broker-${host}.socket github-registrar-broker.service")
+        dev.succeed("mkdir -p /run/github-registrar-broker")
+        dev.succeed("systemd-run --unit=mute-broker ${python}/bin/python3 ${muteBroker}")
+        dev.wait_until_succeeds("test -S /run/github-registrar-broker/registrar-ci-03.sock")
+        status, out = ci.execute(f"{command} list 2>&1")
+        assert status == 124, (status, out)
+        status, out = ci.execute(f"{mint} /run/slot-mute 2>&1")
+        assert status == 1 and "(exit 124)" in out and "waits 5 s" in out, (status, out)
+        assert ci.succeed("cat /run/slot-mute-state/mint-failures").strip() == "1"
+        dev.succeed("systemctl stop mute-broker.service; rm -f /run/github-registrar-broker/registrar-ci-03.sock")
+        dev.succeed("systemctl start github-registrar-broker-${host}.socket")
+        ci.succeed(f"{mint} /run/slot-mute")
+        ci.fail("test -e /run/slot-mute-state/mint-failures")
+        ci.succeed("cat /run/slot-mute/runner-id")
+        ci.succeed(f"RUNTIME_DIRECTORY=/run/slot-mute {forget}")
         assert runners() == before, (before, runners())
 
         # The unit's own restart: while the registrar is down, the mint step fails every restart and the job

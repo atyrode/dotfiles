@@ -487,17 +487,23 @@ the token. When it is on:
 - One command speaks to dev-01, `myparcelle-ci-registrar <verb>`, which runs
   `ssh ci-reg-<host>@dev-01.<domain> <verb>` with that key, dev-01's host key
   pinned (from [`fleet/machines/dev-01`](../fleet/machines/dev-01/ssh-host-ed25519.pub)),
-  and a 30-second bound. Its exit status is 75 when dev-01 or its broker cannot
-  be reached (the connection fails, or the forced command cannot reach the
-  broker's socket), 124 when the bound passed, 64 for a refused command.
+  and a 30-second bound. Its exit status is 75 when no request was made: the
+  connection to dev-01 fails, or the forced command cannot connect to the
+  broker's socket. It is 124 when the bound passed or the broker was reached and
+  did not answer whole (the request may have been made), and 64 for a refused
+  command.
 - A slot's start mints through `mint NAME`, with `NAME` =
   `<host>-<slot>-<epoch>`; the broker picks the group and the labels itself, so
   the host sends no label list. The runner's ID and JIT configuration land where
   they always did. A mint that fails leaves the unit to its own restart
-  (`Restart=always`, 5 s, no start limit), as an unplaced token did. When the
-  failure is not an unreachable registrar, the name is looked up with `find`
-  and any runner found is deleted, so a lost answer leaves no half-registered
-  runner. The slot's stop deletes its runner with `delete ID` (404 ignored).
+  (`Restart=always`, 5 s, no start limit), as an unplaced token did. Except
+  when no request was made (exit 75, retried at once), a failure first looks
+  the name up with `find` and deletes any runner found, so a lost answer is
+  cleaned up on a best-effort basis (the lookup itself needs the registrar), and
+  then waits `min(5 * 2^n, 300)` seconds, `n` being the failures in a row, kept
+  in the slot's state directory (`mint-failures`, cleared by a mint that
+  registers): a looping slot would otherwise spend the socket's 600 requests an
+  hour. The slot's stop deletes its runner with `delete ID` (404 ignored).
 - The admission drain reads runners with `list` and removes them with
   `delete ID`; a runner the registrar does not list is never read as idle.
   `drain on` first asks for `list`: an unreachable registrar makes it exit 75

@@ -140,6 +140,14 @@ decision noted only in a report, a PR comment or a draft counts as not asked.
 Each question gives simple context, before/after images when the choice is
 visual, links, and a recommendation.
 
+While the operator is away (his availability switch reads Away, or he has said
+he is leaving), send no question through the question tool: it blocks the
+session until answered, so a question sent then stalls coordination and lets
+lane messages queue unanswered. Record each decision or approval link where he
+will see it on his return, the orchestration board's Needs-you or a
+non-blocking note, and keep working on everything it doesn't block. Ask once he
+is available again, grouping related questions into one form.
+
 An agent's tool shell is not the operator's terminal, even when the tool
 allocates a PTY: the operator cannot see or answer a prompt raised there, and
 the command hangs on it. Never start a command that can stop for input without

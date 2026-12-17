@@ -183,6 +183,7 @@ let
   registrarMint = import ./myparcelle-ci-registrar-mint.nix {
     inherit hostId;
     inherit (registrar) command;
+    flag = drainFlag;
     sleep = lib.getExe' pkgs.coreutils "sleep";
   };
   registrarForget = ''

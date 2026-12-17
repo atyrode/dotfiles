@@ -14,10 +14,15 @@
 # row (it survives the restart, and a mint that registers clears it), and the failing step waits
 # `min(5 * 2^n, 300)` seconds before it exits (design decision 7C). An unreachable registrar costs
 # no request and is not delayed: the slot comes back within 5 s of the registrar.
+#
+# The wait is taken in steps of 5 s, and the admission drain's flag ends it: a slot that finds the flag set
+# exits at once (no runner was registered, so there is nothing to remove), the unit's ExecCondition keeps it
+# from starting again, and `drain on` and `wait` are not held up behind a five-minute sleep.
 {
   hostId,
   command,
   sleep,
+  flag,
 }:
 ''
   slot=$1
@@ -33,14 +38,22 @@
   }
   # The count of failures in a row, then the wait it earns: 5, 10, 20 ... 300 seconds.
   failed() {
-    local n=0 delay=5 i
+    local n=0 delay=5 i waited=0 step
     [[ -s $state ]] && n=$(<"$state")
     [[ $n =~ ^[0-9]+$ ]] || n=0
     for ((i = 0; i < n && delay < 300; i++)); do delay=$((delay * 2)); done
     ((delay <= 300)) || delay=300
     printf '%s\n' "$((n + 1))" >"$state"
     echo "myparcelle-ci: failure $((n + 1)) in a row; the slot waits $delay s before it retries" >&2
-    ${sleep} "$delay"
+    while ((waited < delay)); do
+      [[ ! -e ${flag} ]] || {
+        echo "myparcelle-ci: the drain flag is set; the slot stops waiting" >&2
+        exit 1
+      }
+      step=$((delay - waited < 5 ? delay - waited : 5))
+      ${sleep} "$step"
+      waited=$((waited + step))
+    done
     exit 1
   }
   rc=0

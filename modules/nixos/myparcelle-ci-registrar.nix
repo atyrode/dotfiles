@@ -12,14 +12,8 @@
 # drain call it with a verb, and nothing else holds the key. dev-01's host key is pinned,
 # as the PC's registrar pins it (./myparcelle-ci-wsl.nix).
 #
-# Exit status of the command, for the callers:
-#   0    the verb's answer is on stdout
-#   75   the registrar could not be reached: the connection could not be made, or dev-01's broker
-#        socket could not be connected to (curl's exit 7, the last command of the forced command):
-#        no request was made. A caller that must not guess waits and retries.
-#   124  the bound passed, or the broker was reached and did not answer whole (curl's 28, 52, 55, 56):
-#        the request may have been made, and a mint may have registered a runner
-#   else a refusal or an error: the message is on stderr.
+# The command's exit statuses (0, 75 unreachable, 124 answer unknown, 255 ssh refused) are listed in
+# ./myparcelle-ci-registrar-command.nix.
 {
   config,
   hostId,
@@ -34,50 +28,15 @@ let
   reported = config.clan.core.vars.generators.myparcelle-ci-registrar.files.private-key.path;
   knownHosts = pkgs.writeText "myparcelle-ci-registrar-known-hosts" "${cfg.host} ${cfg.hostKey}\n";
 
-  # ssh's own message names a connection that could not be made or kept, and no
-  # authentication or host key refusal: only that is a transport failure (the PC's
-  # registrar helper reads it the same way, ./myparcelle-ci-wsl-control.sh).
-  command = pkgs.writeShellApplication {
-    name = "myparcelle-ci-registrar";
-    runtimeInputs = [
-      pkgs.coreutils
-      pkgs.openssh
-    ];
-    text = ''
-      [[ -s ${keyFile} ]] || {
-        echo "myparcelle-ci-registrar: ${keyFile} is not placed" >&2
-        exit 1
-      }
-      transport_lost() {
-        case $1 in
-          *'Host key verification failed'* | *'IDENTIFICATION HAS CHANGED'* | *'host key'* | *'Permission denied'* | *'Too many authentication failures'*) return 1 ;;
-        esac
-        case $1 in
-          *'Connection timed out'* | *'timed out during banner exchange'* | *'No route to host'* | *'Network is unreachable'* | \
-            *'Connection refused'* | *'Connection reset by peer'* | *'Could not resolve hostname'* | \
-            *'kex_exchange_identification: Connection closed by remote host'* | *'Connection closed by'*) return 0 ;;
-        esac
-        return 1
-      }
-      rc=0
-      # The answer stays on stdout (fd 3); stderr is read here, then passed on.
-      {
-        errors=$(timeout --kill-after=5s ${toString cfg.boundSeconds}s ssh -F /dev/null -T -i ${keyFile} \
-          -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null \
-          -o UserKnownHostsFile=${knownHosts} -o ConnectTimeout=10 -o ClearAllForwardings=yes \
-          ci-reg-${hostId}@${cfg.host} "$@" </dev/null 2>&1 1>&3 3>&-) || rc=$?
-      } 3>&1
-      [[ -z $errors ]] || printf '%s\n' "$errors" >&2
-      case $rc in
-        255) if transport_lost "$errors"; then rc=75; fi ;;
-        # curl's, from the forced command: 7, dev-01's broker socket could not be connected to, so no request was
-        # made; the rest (timeout, empty reply, send or receive failure) may have reached the broker, and are
-        # answered like the bound passing.
-        7) rc=75 ;;
-        28 | 52 | 55 | 56) rc=124 ;;
-      esac
-      exit "$rc"
-    '';
+  command = import ./myparcelle-ci-registrar-command.nix {
+    inherit
+      pkgs
+      lib
+      hostId
+      keyFile
+      knownHosts
+      ;
+    inherit (cfg) host boundSeconds;
   };
 in
 {

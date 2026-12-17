@@ -146,8 +146,13 @@ let
       delete) echo 204 ;;
     esac
   '';
+  # The drain flag of the mint step under test; the fake sleep sets it after `flag-after` steps, as `drain on` would.
+  mintDrainFlag = "/tmp/check-ci-host-registrar-mint/drain";
   fakeSleep = pkgs.writeShellScript "fake-sleep" ''
     echo "$1" >>"$T/sleeps"
+    if [[ -s $T/flag-after ]] && (($(wc -l <"$T/sleeps") >= $(<"$T/flag-after"))); then
+      : >${mintDrainFlag}
+    fi
   '';
   mintStep = pkgs.writeShellApplication {
     name = "mint-under-test";
@@ -159,7 +164,26 @@ let
       hostId = "ci-03";
       command = "${fakeRegistrarVerbs}";
       sleep = "${fakeSleep}";
+      flag = mintDrainFlag;
     };
+  };
+  # The registrar command with a fake ssh: it records its arguments and answers as `$T/ssh-*` say.
+  commandKey = "/tmp/check-ci-host-registrar-command/key";
+  fakeSsh = pkgs.writeShellScript "fake-ssh" ''
+    printf '%s\n' "$@" >"$T/ssh-argv"
+    if [[ -e $T/ssh-hang ]]; then exec sleep 30; fi
+    cat "$T/ssh-stdout"
+    cat "$T/ssh-stderr" >&2
+    exit "$(<"$T/ssh-rc")"
+  '';
+  commandUnderTest = import ../../modules/nixos/myparcelle-ci-registrar-command.nix {
+    inherit pkgs lib;
+    hostId = "ci-03";
+    host = "dev";
+    keyFile = commandKey;
+    knownHosts = "/dev/null";
+    boundSeconds = 2;
+    ssh = "${fakeSsh}";
   };
   registrarDrain = import ../../modules/nixos/myparcelle-ci-drain.nix {
     inherit pkgs;
@@ -262,8 +286,11 @@ pkgs.runCommand "check-ci-host-drain"
         exit 1
       fi
     '') ciHosts}
-    export T="$TMPDIR/mint"
+    export T="$TMPDIR/command" KEY=${commandKey}
     mkdir -p "$T"
+    bash ${./ci-host-registrar-command-test.bash} ${commandUnderTest}/bin/myparcelle-ci-registrar
+    export T="$TMPDIR/mint" DRAIN_FLAG=${mintDrainFlag}
+    mkdir -p "$T" "$(dirname "$DRAIN_FLAG")"
     bash ${./ci-host-registrar-mint-test.bash} ${mintStep}/bin/mint-under-test
     mkdir -p ${root}
     python3 ${./ci-host-drain-registrar-test.py} ${registrarDrain}/libexec/atyrode/myparcelle-ci-drain ${root}

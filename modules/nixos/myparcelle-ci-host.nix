@@ -1,7 +1,8 @@
-# ci-01 and ci-02: the dedicated GitHub Actions runner hosts for myParcelle's
-# CI (myParcelle's deploy/README.md § The CI host contract). Both machines are
-# the same size and import this one module; only the machine's name, in its
-# runner names and journal lines, tells them apart. The runners follow the
+# ci-01, ci-02 and ci-03: the dedicated GitHub Actions runner hosts for myParcelle's
+# CI (myParcelle's deploy/README.md § The CI host contract). The machines are
+# the same size and import this one module; the machine's name, in its
+# runner names and journal lines, and its heavy slot count (`ciHeavySlots` in
+# fleet/hosts.nix: four, three on ci-03) tell them apart. The runners follow the
 # same shape as dev-01's (myparcelle-ci-runners.nix), which this module does
 # not touch; what differs is stated here so a reader of one need not diff the
 # other.
@@ -25,7 +26,12 @@
 #              on the one repository, Administration: write), placed root-only
 #              by sops-nix. Only root's ExecStartPre reads it; the CI account
 #              receives the single-use runner configuration and nothing else.
-#   labels     slots 1–4 of every CI host carry
+#              With `myparcelle.ciHost.registrar.enable` (./myparcelle-ci-registrar.nix;
+#              off on every host) there is no token: dev-01's registrar mints
+#              (and deletes) the registrations over SSH with the host's own
+#              generated key, the verbs `mint NAME`, `find NAME`, `list` and `delete ID`.
+#   labels     slots 1–4 of every CI host carry (a host whose registry entry sets
+#              `ciHeavySlots` runs slots 1 to that count instead; ci-03 runs 1–3)
 #              `self-hosted linux x64 ci-01 ci-01-heavy ci-01-small ci-shared ci-01-host`.
 #              These name the dedicated CI pool, not a machine: ci-02 registers
 #              the same labels, so every route that names them takes either
@@ -49,7 +55,9 @@
 #              label), so at most two compares per host run at once while every
 #              slot still takes every other job: capped by placement, nothing idles.
 #   build     slot 4 also carries `ci-01-production-image` for the release image
-#              build, so either host can build a release image.
+#              build, so either host can build a release image. A host
+#              registered with fewer than four heavy slots has no slot 4 and so
+#              does not carry the label; the other hosts still do.
 #   release    a slot that may (1-3, never the production-image slot, at most the
 #   first      heavy slots less one per host) registers its next runner with
 #              `self-hosted linux x64 ci-shared ci-release-first` and the name
@@ -77,13 +85,18 @@
 # lane was OOM-killed (exit 137). The trade-off: no per-runner memory wall. A
 # runaway job can take memory from the other slots up to the account slice's
 # 29 GiB, never the host's 3 GiB reserve. Four browser runners at about 3.3 GiB
-# each, all four engine limits, the light slot's 1 GiB and the untrusted light
-# slot's 0.5 GiB total about 28.2 GiB.
+# each, all four engine limits (three at 2.5 GiB, slot 4 at 6 GiB), the light
+# slot's 1 GiB and the untrusted light slot's 0.5 GiB total about 28.2 GiB. A
+# host registered with three heavy slots (`ciHeavySlots = 3`, slot 4 dropped)
+# totals about 18.9 GiB: three runners, three 2.5 GiB engines and the two light
+# slots.
 # Slots are not CPU-pinned: cgroup weight shares the account's 12-core quota
 # (CPU weight 50 favours the host's own services under contention). Without an
 # affinity mask every job would see 12 CPUs and size its workers (myParcelle's
 # GATE_CORES, else availableParallelism) for all of them, so each runner gets
-# GATE_CORES=3 (`gateCores` below): four jobs then budget 12 cores together. Counts
+# GATE_CORES=3 (`gateCores` below): four jobs then budget 12 cores together. A
+# three-slot host keeps GATE_CORES=3, so its three jobs budget 9 of the 12
+# cores and leave the rest to the host and the light slots. Counts
 # and the budget remain a starting point to tune.
 #
 # Priority: when a heavy slot's runner receives its job, the slot sets the CPU
@@ -103,6 +116,7 @@
 # on-host registry cache or Bun generation.
 {
   config,
+  host,
   hostId,
   lib,
   machineDirectory,
@@ -112,9 +126,11 @@
 let
   machineAddress = import (machineDirectory + "/address.nix");
   # Every CI host's own uplink, this one included: a job reaches no CI host.
-  ciHostAddresses = map (host: import (../../fleet/machines + "/${host}/address.nix")) (
+  ciHostAddresses = map (ciHost: import (../../fleet/machines + "/${ciHost}/address.nix")) (
     import ../../fleet/ci-hosts.nix
   );
+  # dev-01's uplink: a job reaches its web hosts, never its sshd (egress table below).
+  devAddress = import ../../fleet/machines/dev-01/address.nix;
   user = "myparcelle-ci";
   uid = 940;
   home = "/var/lib/${user}";
@@ -123,87 +139,21 @@ let
   docker = config.virtualisation.docker.rootless.package;
 
   repository = "tyrode-dev/myParcelle";
-  labels = [
-    "self-hosted"
-    "linux"
-    "x64"
-    "ci-01"
-    "ci-01-heavy"
-    "ci-01-small"
-    "ci-shared"
-    "ci-01-host"
-  ];
-  # Slots that also take the advisory compare (see the header).
-  compareSlots = [
-    1
-    2
-  ];
-  # Production Vite builds hit the ordinary engine's 2.5 GiB cgroup ceiling.
-  # One larger engine leaves the other slots and the account's 29 GiB cap unchanged.
-  productionImageSlot = 4;
-  slotLabels =
-    slot:
-    labels
-    ++ lib.optional (builtins.elem slot compareSlots) "ci-compare"
-    ++ lib.optional (slot == productionImageSlot) "ci-01-production-image";
+  # The slots and their labels: shared with dev-01's registrar broker.
+  slots = import ./myparcelle-ci-slots.nix { inherit lib host hostId; };
+  inherit (slots) productionImageSlot lightSlots slotNumbers;
   engineMemory = slot: if slot == productionImageSlot then "6g" else "2560m";
   gateCores = 3;
-  heavySlotNumbers = lib.range 1 4;
-  slotNumbers = heavySlotNumbers ++ map lib.toInt (lib.attrNames lightSlots);
+  registrar = config.myparcelle.ciHost.registrar;
 
-  # Release-first registration (docs/hosts.md): the labels a release
-  # qualification's pool jobs fit, without any ci-01* label or ci-compare; the
-  # slots that may take them (never the production-image slot) and the per-host
-  # cap, one fewer than the heavy slots so a host always keeps a normal one.
+  # Release-first registration (docs/hosts.md): the labels and slots come from the
+  # shared slot lists, with the per-host cap one fewer than the heavy slots so a
+  # host always keeps a normal one.
   releaseFirst = config.myparcelle.ciHost.releaseFirst;
-  releaseQueueLabels = [
-    "self-hosted"
-    "linux"
-    "x64"
-    "ci-shared"
-    "ci-release-first"
-  ];
-  releaseFirstSlots = lib.filter (slot: slot != productionImageSlot) heavySlotNumbers;
+  inherit (slots) releaseFirstLabels releaseFirstSlots heavySlotNumbers;
   releaseFirstCap = lib.length heavySlotNumbers - 1;
   # What a normal heavy slot can take, over all slots: the labels a host-bound job of a qualification fits.
-  releaseNormalLabels = lib.unique (lib.concatMap slotLabels heavySlotNumbers);
-
-  # Engine-less runners: one capped container each, with no engine and no
-  # Docker socket, since their jobs run no containers.
-  lightSlots = {
-    # The tiny jobs (typecheck aggregates, report jobs, push-scope, queue
-    # hygiene), so they never queue behind four heavy ones. Its labels exclude
-    # `ci-01`, so no gate or heavy route can reach it; a workflow opts in with
-    # `ci-01-light`.
-    "5" = {
-      labels = [
-        "self-hosted"
-        "linux"
-        "x64"
-        "ci-01-light"
-        "ci-01-host"
-      ];
-      memory = "1g";
-      cpus = "0.5";
-    };
-    # Short jobs whose workflow file a dispatch may take from any ref (the
-    # runner planners), so they neither starve slot 5's protected joins and
-    # reports nor bill hosted minutes. No `ci-01*` label: no pool, light or
-    # protected route reaches it; a workflow opts in with `ci-untrusted-light`.
-    # Seventeen planner jobs sampled on slot 5 peaked at 258 MiB of cgroup
-    # memory (page cache included; about 100 MiB anonymous), so 512 MiB leaves
-    # twice that.
-    "6" = {
-      labels = [
-        "self-hosted"
-        "linux"
-        "x64"
-        "ci-untrusted-light"
-      ];
-      memory = "512m";
-      cpus = "0.5";
-    };
-  };
+  releaseNormalLabels = lib.unique (lib.concatMap slots.slotLabels heavySlotNumbers);
 
   # Root-only, placed by sops-nix from the clan var below.
   tokenFile = "/run/secrets/vars/myparcelle-ci-github-token/token";
@@ -222,12 +172,20 @@ let
   # sits in a root-owned directory of its own: the CI account's home is
   # /var/lib/myparcelle-ci, and a job must not be able to lift the drain.
   drainFlag = "/var/lib/myparcelle-ci-drain/drain";
-  drain = import ./myparcelle-ci-drain.nix {
-    inherit pkgs repository tokenFile;
-    flag = drainFlag;
-    slots = slotNumbers;
-    runnerLog = lib.getExe runnerLog;
-  };
+  drain = import ./myparcelle-ci-drain.nix (
+    {
+      inherit pkgs repository;
+      flag = drainFlag;
+      slots = slotNumbers;
+      runnerLog = lib.getExe runnerLog;
+    }
+    // (
+      if registrar.enable then
+        { registrar = { inherit (registrar) command keyFile; }; }
+      else
+        { inherit tokenFile; }
+    )
+  );
 
   # Release-first registration (see the header and docs/hosts.md): the helper
   # decides at mint time and removes a surplus idle release-first runner. Every
@@ -245,7 +203,7 @@ let
     inherit (releaseFirst) mode assignment;
     switchable = releaseFirstSlots;
     cap = releaseFirstCap;
-    queueLabels = releaseQueueLabels;
+    queueLabels = releaseFirstLabels;
     normalLabels = releaseNormalLabels;
     stateDirectory = releaseStateDirectory;
     runnerLog = lib.getExe runnerLog;
@@ -271,10 +229,26 @@ let
     "HOME=${home}"
   ];
 
+  # With the registrar (./myparcelle-ci-registrar.nix) the host holds no token: its slots mint and forget through
+  # dev-01 (./myparcelle-ci-registrar-mint.nix says how); the label list the unit passes is not sent.
+  registrarMint = import ./myparcelle-ci-registrar-mint.nix {
+    inherit hostId;
+    inherit (registrar) command;
+    releaseSignal = releaseSignalCommand;
+    flag = drainFlag;
+    sleep = lib.getExe' pkgs.coreutils "sleep";
+  };
+  registrarForget = ''
+    id_file="$RUNTIME_DIRECTORY/runner-id"
+    [[ -s $id_file ]] || exit 0
+    id=$(<"$id_file")
+    ${registrar.command} delete "$id" >/dev/null || true
+  '';
+
   # Root owns the slot's runtime directory. Only the single-use configuration
   # leaves it, on the downgraded job process's stdin. The token reaches curl
   # on stdin, never argv or the environment.
-  mintRunner = pkgs.writeShellApplication {
+  tokenMintRunner = pkgs.writeShellApplication {
     name = "myparcelle-ci-mint-runner";
     runtimeInputs = [
       pkgs.coreutils
@@ -314,7 +288,7 @@ let
   # Root, after the unit stops: a runner minted but never connected is removed
   # rather than left offline. A runner that ran its job is already gone, and
   # the 404 is expected.
-  forgetRunner = pkgs.writeShellApplication {
+  tokenForgetRunner = pkgs.writeShellApplication {
     name = "myparcelle-ci-forget-runner";
     runtimeInputs = [
       pkgs.coreutils
@@ -330,6 +304,22 @@ let
           "https://api.github.com/repos/${repository}/actions/runners/$id" || true
     '';
   };
+
+  registrarMintRunner = pkgs.writeShellApplication {
+    name = "myparcelle-ci-mint-runner";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.jq
+    ];
+    text = registrarMint;
+  };
+  registrarForgetRunner = pkgs.writeShellApplication {
+    name = "myparcelle-ci-forget-runner";
+    runtimeInputs = [ pkgs.coreutils ];
+    text = registrarForget;
+  };
+  mintRunner = if registrar.enable then registrarMintRunner else tokenMintRunner;
+  forgetRunner = if registrar.enable then registrarForgetRunner else tokenForgetRunner;
 
   removeJob = pkgs.writeShellApplication {
     name = "myparcelle-ci-remove-job";
@@ -567,38 +557,44 @@ let
   dockerUnit = "user@${toString uid}.service";
 in
 {
-  imports = [ ./myparcelle-ci-release-first-options.nix ];
-
-  assertions = [
-    {
-      assertion = reported == "/no-such-path" || reported == tokenFile;
-      message = "myparcelle-ci-host expects ${tokenFile}, but sops-nix places it at ${reported}";
-    }
-    {
-      assertion =
-        !releaseFirst.signalToken || signalReported == "/no-such-path" || signalReported == signalTokenFile;
-      message = "myparcelle-ci-host expects ${signalTokenFile}, but sops-nix places it at ${signalReported}";
-    }
-    {
-      assertion = releaseFirst.mode == "off" || releaseFirst.signalToken;
-      message = "myparcelle-ci-host: releaseFirst.mode ${releaseFirst.mode} needs releaseFirst.signalToken (the Actions: read token var)";
-    }
-    {
-      # Release-first runners must stay out of every route but the release pool's:
-      # no ci-01* label (host-bound, heavy, small, production image) and no compare.
-      assertion = lib.all (
-        label: !(lib.hasPrefix "ci-01" label) && label != "ci-compare"
-      ) releaseQueueLabels;
-      message = "myparcelle-ci-host: the release-first labels must carry no ci-01* label and no ci-compare";
-    }
-    {
-      assertion =
-        releaseFirstCap >= 1
-        && releaseFirstCap < lib.length heavySlotNumbers
-        && releaseFirstCap <= lib.length releaseFirstSlots;
-      message = "myparcelle-ci-host: the release-first cap must leave at least one normal heavy slot and fit the switchable slots";
-    }
+  imports = [
+    ./myparcelle-ci-registrar.nix
+    ./myparcelle-ci-release-first-options.nix
   ];
+
+  assertions =
+    lib.optionals (!registrar.enable) [
+      {
+        assertion = reported == "/no-such-path" || reported == tokenFile;
+        message = "myparcelle-ci-host expects ${tokenFile}, but sops-nix places it at ${reported}";
+      }
+    ]
+    ++ [
+      {
+        assertion =
+          !releaseFirst.signalToken || signalReported == "/no-such-path" || signalReported == signalTokenFile;
+        message = "myparcelle-ci-host expects ${signalTokenFile}, but sops-nix places it at ${signalReported}";
+      }
+      {
+        assertion = releaseFirst.mode == "off" || releaseFirst.signalToken;
+        message = "myparcelle-ci-host: releaseFirst.mode ${releaseFirst.mode} needs releaseFirst.signalToken (the Actions: read token var)";
+      }
+      {
+        # Release-first runners must stay out of every route but the release pool's:
+        # no ci-01* label (host-bound, heavy, small, production image) and no compare.
+        assertion = lib.all (
+          label: !(lib.hasPrefix "ci-01" label) && label != "ci-compare"
+        ) releaseFirstLabels;
+        message = "myparcelle-ci-host: the release-first labels must carry no ci-01* label and no ci-compare";
+      }
+      {
+        assertion =
+          releaseFirstCap >= 1
+          && releaseFirstCap < lib.length heavySlotNumbers
+          && releaseFirstCap <= lib.length releaseFirstSlots;
+        message = "myparcelle-ci-host: the release-first cap must leave at least one normal heavy slot and fit the switchable slots";
+      }
+    ];
 
   clan.core.vars.generators = lib.mkMerge [
     # The host's own Actions: read token (runs and jobs of the repository only),
@@ -629,8 +625,8 @@ in
       };
     })
 
-    {
-      # Per machine and prompted, never shared or minted: GitHub issues the token.
+    # Per machine and prompted, never shared or minted: GitHub issues the token.
+    (lib.mkIf (!registrar.enable) {
       myparcelle-ci-github-token = {
         prompts."token" = {
           description = "the GitHub token that mints ${hostId}'s runner registrations (fine-grained, tyrode-dev/myParcelle only, Administration: write)";
@@ -653,7 +649,7 @@ in
           printf '%s\n' "$token" >"$out/token"
         '';
       };
-    }
+    })
   ];
 
   # The emergency flag `off` (the helper's, docs/hosts.md) sits here, away from the CI account's home.
@@ -668,10 +664,13 @@ in
   # hosting metadata endpoint included) and their IPv6 equivalents are
   # refused, and so are the public addresses of every CI host, this one
   # included (no route from a job to any CI host's sshd or to a sibling's
-  # jobs). dev-01's public address stays reachable: it serves public web
-  # hosts, and its sshd is key-only. Loopback is left alone: the engine's
-  # resolver may be there, and the rootless engine already hides the host's
-  # loopback from containers.
+  # jobs). dev-01's public address stays reachable on everything but its
+  # sshd: it serves public web hosts, and a job looping failed logins on port
+  # 22 would get this host's own address refused by sshd's per-source
+  # penalties, the address a host-side SSH client of dev-01 (a runner
+  # registrar, atyrode/dotfiles#1198) shares with the jobs. Loopback is left
+  # alone: the engine's resolver may be there, and the rootless engine already
+  # hides the host's loopback from containers.
   networking.nftables = {
     enable = true;
     tables.myparcelle-ci-egress = {
@@ -685,6 +684,8 @@ in
           meta skuid ${toString uid} ip6 daddr { ${
             lib.concatStringsSep ", " (machineAddress.blockedJobIPv6 ++ map (a: a.ipv6) ciHostAddresses)
           } } counter reject
+          meta skuid ${toString uid} ip daddr ${devAddress.ipv4} tcp dport 22 counter reject
+          meta skuid ${toString uid} ip6 daddr ${devAddress.ipv6} tcp dport 22 counter reject
         }
       '';
     };
@@ -801,9 +802,9 @@ in
                   if light != null || !(lib.elem slot releaseFirstSlots) then
                     "-"
                   else
-                    builtins.toJSON releaseQueueLabels
+                    builtins.toJSON releaseFirstLabels
                 )
-              } ${lib.escapeShellArg (builtins.toJSON (if light != null then light.labels else slotLabels slot))}"
+              } ${lib.escapeShellArg (builtins.toJSON (slots.runnerLabels slot))}"
             ];
             ExecStart =
               if light != null then

@@ -20,9 +20,9 @@
 # What it calls, and nothing else: the runs list, the jobs list of a run and
 # the runner list (reads, below, from one fixed list of URL templates in
 # `fetch`), plus, for the removal protocol only, the single-runner read and
-# delete of the registrar token. It never calls a log, artifact or any other
+# delete of the host runner token. It never calls a log, artifact or any other
 # endpoint. The runs and jobs reads use the host's own Actions: read token
-# (signal_token_file); the runner list and the removal use the registrar token
+# (signal_token_file); the runner list and the removal use the host runner token
 # (token_file); each token reaches curl on stdin only, never argv, environment or
 # a file, and nothing here prints either or a GitHub response body.
 #

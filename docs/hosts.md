@@ -388,10 +388,21 @@ slice caps the pool at 4 CPUs and 6 GiB. The pair is deleted when the job ends;
 each start mints a single-use runner configuration from the same root-only token at
 `/var/lib/myparcelle-ci-runners/github-token` (a fine-grained token on that
 one repository, Administration: write). Until the file exists the runners
-wait and retry.
+wait and retry. A switch that changes only the slot units restarts neither
+slot (`restartIfChanged = false`): a running deploy or preview job finishes,
+and each slot picks up the new definition at its next one-job restart. Both
+slots `Require` `myparcelle-ci-prepare.service` (the runner image and the slot
+networks), which keeps the default restart on change: a switch that changes
+it, for example a runner image update, restarts it, and its stop stops both
+slots and kills a running deploy or preview. Apply such a change only in a
+window with no deploy and no preview. An idle slot that must change at once
+can be restarted by hand, but checking that it is idle does not close
+admission: previews start on pull-request events and on a daily schedule, and
+a deploy can be dispatched at any time, so pick a quiet window that covers
+deploys and previews, not just an idle-looking slot.
 
 `ci-01`, `ci-02` and `ci-03` are the dedicated CI hosts, listed in
-[`fleet/ci-hosts.nix`](../fleet/ci-hosts.nix): three identical NixOS machines
+[`fleet/ci-hosts.nix`](../fleet/ci-hosts.nix): three NixOS machines of one size
 like `dev-01` (12 vCPUs, 32 GiB) that serve nothing but myParcelle's CI. Each
 listens on SSH alone (no Caddy, no web ports;
 `modules/nixos/public-web-edge.nix` and the edge modules are `dev-01`'s) and
@@ -403,13 +414,14 @@ None receives the operator's agent broker, archive, custody, Git
 identity or fleet overlay secrets. Each is reached at its public name over SSH.
 Every CI host imports [`modules/nixos/myparcelle-ci-host.nix`](../modules/nixos/myparcelle-ci-host.nix),
 which declares six ephemeral runners (four engine-backed, two without an
-engine) under a local `myparcelle-ci` account with a
+engine; `ci-03` has three engine-backed and five in all) under a local `myparcelle-ci` account with a
 rootless Docker engine; only the runner names (`ci-01-<slot>-…`,
-`ci-02-<slot>-…`, `ci-03-<slot>-…`) and journal lines differ. The labels name the pool, not a
-machine: slots 1–4 of every host carry `ci-01`, `ci-01-heavy`,
+`ci-02-<slot>-…`, `ci-03-<slot>-…`) and journal lines differ, and `ci-03` has one heavy slot fewer. The labels name the pool, not a
+machine: the heavy slots of every host (1–4; 1–3 on `ci-03`, see
+[CI host capacity](#ci-host-capacity)) carry `ci-01`, `ci-01-heavy`,
 `ci-01-small`, `ci-shared`, and `ci-01-host`, so every route naming them takes
 any host. Slots 1 and 2 also carry
-`ci-compare`, as does WSL. Slot 4 carries `ci-01-production-image` and has a
+`ci-compare`, as does WSL. Slot 4 (absent on `ci-03`) carries `ci-01-production-image` and has a
 6 GiB engine for the release qualification's image build; engines on slots
 1–3 are capped at 2.5 GiB. These declarations do not establish online capacity
 or the application's merge policy. CPU is shared by cgroup weight under the
@@ -424,7 +436,9 @@ on-request dispatch), 100 for the rest. The journal line
 The class is a scheduling hint, never release authority: the ref's shape and
 commit are what the dispatch says, not proof of protected ancestry.
 Every slot's unit sets `restartIfChanged = false`: `atyrode apply ci-01` (or `ci-02`, `ci-03`)
-updates the unit files without restarting a running job, and each slot mints its new labels, runner image and limits at its
+updates the unit files without restarting a running job (the one exception is the first apply of the
+three-heavy-slot change on `ci-03`, which stops a still-active slot 4; see [CI host capacity](#ci-host-capacity)),
+and each slot mints its new labels, runner image and limits at its
 next one-job restart. Verify the fresh registration and labels in the runner
 list of `tyrode-dev/myParcelle`. An idle slot keeps its old registration until
 it takes a job; to force turnover, [drain the host](#ci-host-admission-drain),
@@ -432,7 +446,7 @@ wait for its running jobs, apply, then end the drain: each slot then starts from
 the applied definition. With the drain set a manual start or restart of a slot is
 skipped (it exits 0 and the slot stays down), so slots cannot be restarted one
 at a time under it.
-Each runner gets `GATE_CORES=3` so four concurrent jobs size their workers for the
+Each runner gets `GATE_CORES=3` so four concurrent jobs (three on `ci-03`) size their workers for the
 12 vCPUs together, not 12 each. Runner containers have no memory limit of their own
 (the application under test reads its cgroup limit and refuses heavy work near it);
 the account's 29 GiB slice bounds them together.
@@ -447,15 +461,16 @@ carries protected joins and reports, nor bill GitHub-hosted minutes. It
 carries no `ci-01*` label, so no pool, light or protected route reaches it.
 The labels distinguish capacity, not privilege. The count and budget are a
 starting point to tune. Each slot runs one job in a fresh runner (with a
-Docker-in-Docker engine on slots 1–4) on its own Docker network
+Docker-in-Docker engine on the heavy slots, 1–4 or 1–3 on `ci-03`) on its own Docker network
 (`myparcelle-ci-<slot>`), with no writable state that another job can mount.
 Traffic between containers on one network would not meet the egress rule
 below, so no two slots share one. Jobs use GitHub's ref-scoped cache, not a persistent
 browser-build directory on the host. Fresh engines pull through the public
 registry mirror, not one shared on this host.
-Jobs reach the public internet only: private ranges, link-local and the host's
-own addresses are refused for the CI account. The registration token is the
-root-only Clan var `myparcelle-ci-github-token`. A slot persists a lease
+Jobs reach the public internet only: private ranges, link-local, every CI
+host's addresses and dev-01's sshd (port 22) are refused for the CI
+account. The registration token is the
+root-only Clan var `myparcelle-ci-github-token` (until the registrar below is on). A slot persists a lease
 before starting; it releases the lease only after verifying removal of all
 its job containers and volumes. Failed verification logs a critical journal
 entry and leaves the slot down: its start gate (an `ExecCondition`, which runs
@@ -465,6 +480,62 @@ verifies cleanup, removes `/var/lib/myparcelle-ci-slot-<n>/lease`, and runs
 `systemctl start myparcelle-ci-runner-<n>` again.
 myParcelle's workflow labels route CI jobs here. To follow a new runner image,
 bump its digest in the module.
+
+### CI host registrar
+
+`myparcelle.ciHost.registrar.enable` (default `false`, set on no host) moves
+runner registration off the host's own GitHub token and onto dev-01's
+[registrar](secrets.md#ci-registrar-github-app), for
+[#1198](https://github.com/atyrode/dotfiles/issues/1198). It changes only the
+host's side, in [`myparcelle-ci-registrar.nix`](../modules/nixos/myparcelle-ci-registrar.nix)
+and the three places of
+[`myparcelle-ci-host.nix`](../modules/nixos/myparcelle-ci-host.nix) that used
+the token. When it is on:
+
+- The host declares no `myparcelle-ci-github-token`. It declares the generated
+  var `myparcelle-ci-registrar` instead: an ed25519 key (`private-key`, root
+  0400; `public-key` is published with the vars and read by dev-01's
+  `ci-reg-<host>` account). The host holds no GitHub credential at all.
+- One command speaks to dev-01, `myparcelle-ci-registrar <verb>`, which runs
+  `ssh ci-reg-<host>@dev-01.<domain> <verb>` with that key, dev-01's host key
+  pinned (from [`fleet/machines/dev-01`](../fleet/machines/dev-01/ssh-host-ed25519.pub)),
+  and a 30-second bound. Its exit status is 75 when no request was made: the
+  connection to dev-01 fails, or the forced command cannot connect to the
+  broker's socket. It is 124 when the bound passed or the broker was reached and
+  did not answer whole (the request may have been made), and 64 for a refused
+  command.
+- A slot's start mints through `mint NAME`, with `NAME` =
+  `<host>-<slot>-<epoch>`; the broker picks the group and the labels itself, so
+  the host sends no label list. The runner's ID and JIT configuration land where
+  they always did. A mint that fails leaves the unit to its own restart
+  (`Restart=always`, 5 s, no start limit), as an unplaced token did. Except
+  when no request was made (exit 75, retried at once), a failure first looks
+  the name up with `find` and deletes any runner found, so a lost answer is
+  cleaned up on a best-effort basis (the lookup itself needs the registrar), and
+  then waits `min(5 * 2^n, 300)` seconds, `n` being the failures in a row, kept
+  in the slot's state directory (`mint-failures`, cleared by a mint that
+  registers): a looping slot would otherwise spend the socket's 600 requests an
+  hour. The slot's stop deletes its runner with `delete ID` (404 ignored).
+- The admission drain reads runners with `list` and removes them with
+  `delete ID`; a runner the registrar does not list is never read as idle.
+  `drain on` first asks for `list`: an unreachable registrar makes it exit 75
+  with `registrar unreachable` before any change, as the PC does; a refusal
+  exits 2. `status`, `wait` and `off` degrade or ask nothing. (The registrar's
+  `drain ID`, which relabels a runner for the PC's pool, is not used.)
+- A slot that may register [release-first](#ci-host-release-first-runners) asks
+  the helper before it mints, and on `release` names the runner
+  `<host>-<slot>-rf-<epoch>`: the broker takes its labels and slots from
+  [`myparcelle-ci-slots.nix`](../modules/nixos/myparcelle-ci-slots.nix) by that
+  name, as the host's own labels do, and ignores the list the unit passes. The
+  helper reads the runner list with the host's runner token, which a host on the
+  registrar does not hold, so it answers `normal` there until the registrar
+  speaks for it.
+
+The checks `ci-host-drain` (the declared vars, the mint, forget and drain
+scripts, the drain against a fake registrar) and `ci-host-registrar-vm` (a host
+with the registrar on, over real SSH, against dev-01's real registrar and a
+fake GitHub: mint, find, list, forget, `drain on`, an unreachable sshd and an
+unreachable broker, and a unit retrying with the slot's restart settings) cover it.
 
 The follow-main rebuilds (`myparcelle-dev-follow`: two cores, weight 20) are
 capped in their unit
@@ -503,7 +574,9 @@ anyone else), run the helper at its fixed path, never on `PATH`:
 - `on` creates the root-owned flag `/var/lib/myparcelle-ci-drain/drain`, then,
   for each slot that holds a minted runner, reads that runner at GitHub with the
   root-only `myparcelle-ci-github-token` (read by root, sent to `curl` on stdin
-  only, as `forgetRunner` does). A runner GitHub reports `busy` is never deleted:
+  only, as `forgetRunner` does; with the [registrar](#ci-host-registrar) it
+  reads the runner from the registrar's `list` instead, and exits 75 without
+  changing anything if the registrar cannot be reached). A runner GitHub reports `busy` is never deleted:
   it is running a job and the slot is left to finish. Otherwise `on` deletes the
   registration. Only a 2xx answer counts as removed, and even then the slot is
   stopped only if its own runner log (the container's, read through the CI
@@ -654,7 +727,8 @@ inert (`off`, no token), which the `ci-release-signal` check runs.
   runs and jobs reads use the host's own token, the clan var
   `myparcelle-ci-release-signal-token` (a fine-grained token, `Actions: read` on
   `tyrode-dev/myParcelle` only, root 0400, read only by the helper); the runner
-  list and removal use the registrar token. At most 360 charged calls an hour; the
+  list and removal use the host's runner token (`myparcelle-ci-github-token`, which
+  a host on the [registrar](#ci-host-registrar) does not hold). At most 360 charged calls an hour; the
   helper stops at 600 for the host and below 1,000 quota remaining. The counter is
   per host: for one owner across three hosts set `budgetAbort` to 400 on each (the
   account at 1,200 an hour). Until the token var exists, every ci-01 deploy stops
@@ -724,6 +798,87 @@ ci-02/ci-03 code of every CI host. Not verified: how quickly GitHub assigns a
 queued job to an idle runner, that it never assigns one as the registration is
 deleted (the removal-race counter measures it), and everything about the real hosts,
 their units and the real token.
+
+### CI host capacity
+
+Heavy (engine-backed) slots per host: `ci-01` four, `ci-02` four, `ci-03`
+three. The count is `ciHeavySlots` on the host's entry in
+[`fleet/hosts.nix`](../fleet/hosts.nix) (default four, one to four), read by
+[`modules/nixos/myparcelle-ci-host.nix`](../modules/nixos/myparcelle-ci-host.nix);
+a lower count drops the highest-numbered heavy slots, so the slots that
+remain keep their number, network (`myparcelle-ci-<slot>`), lease and state
+directory (`/var/lib/myparcelle-ci-slot-<slot>`) and runner names. The two
+light slots (5, 6) are unchanged. `ci-03` therefore runs slots 1, 2, 3, 5 and
+6, and slot 4 is the one it drops: slot 4 is the only slot with the
+`ci-01-production-image` label and the 6 GiB engine, so dropping it removes
+the largest memory limit (about 18.9 GiB of declared limits remain, against
+about 28.2 GiB with four slots). Dropping a lower slot would leave a gap in
+the numbering for no benefit, and would keep the 6 GiB slot.
+
+What stays served, fleet-wide (pinned by `ci-host-slot-capacity`):
+
+- `ci-01`, `ci-01-heavy`, `ci-01-small`, `ci-shared`, `ci-01-host`: eleven
+  slots instead of twelve, three on `ci-03`.
+- `ci-compare`: unchanged, slots 1 and 2 of every host (six slots, plus WSL).
+- `ci-01-production-image`: slot 4 of `ci-01` and of `ci-02`, two slots
+  instead of three. `ci-03` can no longer build a release image; either of
+  the other hosts still can.
+- `ci-01-light` and `ci-untrusted-light`: slots 5 and 6, unchanged.
+- `GATE_CORES` stays 3, so `ci-03`'s three jobs budget 9 of its 12 vCPUs.
+
+**Prerequisites.** Apply `ci-03` only when both of these hold:
+
+- the myParcelle change that stops assuming four heavy slots per host
+  (tyrode-dev/myParcelle#6271) has
+  landed at the same time (its health check, runner planner and CI host
+  contract and delivery docs count slots per host); applying this change alone
+  leaves myParcelle expecting a slot 4 on `ci-03` that no longer exists;
+- atyrode/dotfiles#1187 (the drain) is merged (b802fe6b), and `ci-03` already
+  runs a generation that includes it: `/etc/myparcelle-ci/drain` exists only
+  there. Apply `ci-03` from a revision with the drain but without this change
+  first, then drain and apply this change.
+
+**Applying the reduction (slot 4 teardown).** Drain `ci-03` first with the
+[admission drain](#ci-host-admission-drain): `/etc/myparcelle-ci/drain on`,
+then `wait`; `status` must show slot 4 as `inactive-by-drain` (or `inactive`).
+After `wait` returns, every slot is already inactive: the drain stopped slot 4
+and, when it stopped, the unit's own `ExecStopPost` ran. It removed the slot's
+runner and engine containers and its volumes (`myparcelle-ci-runner-4*`) and
+verified they were gone, deleted `/var/lib/myparcelle-ci-slot-4/lease`, and
+deleted the slot's just-minted GitHub registration if it never ran a job (one
+that ran its job is already gone; the drain also deleted each idle registration
+at GitHub).
+Then `atyrode apply ci-03`, then `drain off`. The switch stops nothing for
+slot 4: NixOS stops a unit the new generation no longer has only if it is
+active or activating, and slot 4 is not. `drain off` starts the slots the
+drain left inactive; slot 4 no longer exists, so it is not among them.
+
+If the host was not drained, or `wait` timed out, slot 4 may still be active
+at the switch. The switch then stops `myparcelle-ci-runner-4` because the new
+generation has no such unit, even though `restartIfChanged = false` spares the
+units that remain. A job running there is killed after the 90 s stop timeout,
+and the same `ExecStopPost` cleanup then runs. Do not apply that way while
+slot 4 holds a job you care about.
+
+Either way the apply leaves behind the now empty
+`/var/lib/myparcelle-ci-slot-4/` and the Docker network `myparcelle-ci-4` in
+the CI account's engine; neither is used again, and an administrator may
+remove them (`rmdir /var/lib/myparcelle-ci-slot-4`, and `docker network rm
+myparcelle-ci-4` as the CI account). If cleanup verification failed, the
+lease is still there and the journal has the critical `quarantined` line:
+inspect before removing the directory. Afterwards the runner list of
+`tyrode-dev/myParcelle` must show no online `ci-03-4-…` runner and
+`systemctl list-units 'myparcelle-ci-runner-*'` on `ci-03` must list 1, 2, 3,
+5 and 6. Not yet rehearsed on a host: the drained path and the fallback stop
+are inferred from the drain's design (#1187), the switch's behaviour and the
+unit's source.
+
+**Rollback.** Set `ciHeavySlots` back to four (delete the line from the
+`ci-03` entry of `fleet/hosts.nix`), set `ci-03 = 4` in
+`checks/fleet/ci-host-slot-capacity.nix`, and `atyrode apply ci-03`. Nothing
+is stopped: slots 1, 2, 3, 5 and 6 have the same unit text, and slot 4 is
+created and started like a new slot, with a fresh state directory and lease,
+and registers `ci-03-4-…` with `ci-01-production-image`. No drain is needed.
 
 ### Memory pressure on dev-01
 

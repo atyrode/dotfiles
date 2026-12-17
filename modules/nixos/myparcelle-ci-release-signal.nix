@@ -26,7 +26,7 @@
   # labels a normal heavy slot carries (what a host-bound job of the same run asks).
   queueLabels,
   normalLabels,
-  # The registrar token (runner list, single-runner read and delete) and the
+  # The host runner token, myparcelle-ci-github-token (runner list, single-runner read and delete), and the
   # host's own Actions: read token (runs and jobs); both root-only, both reach curl
   # on stdin only.
   tokenFile,

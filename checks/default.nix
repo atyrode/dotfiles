@@ -215,6 +215,14 @@ let
           "macbook"
         ]) "tern-workspace-wireguard"
       );
+  # The CI hosts with their registrar on, as the slot checks below run them again: no host sets it, and the
+  # slots' shape (names, networks, leases, labels, capacity) must not depend on it.
+  registrarOnCiHosts = lib.genAttrs (import ../fleet/ci-hosts.nix) (
+    name:
+    canonicalNixosConfigs.${name}.extendModules {
+      modules = [ { myparcelle.ciHost.registrar.enable = true; } ];
+    }
+  );
   clanMachineSecretsAgree = lib.all (
     name:
     let
@@ -524,6 +532,22 @@ let
       inherit lib pkgs;
       nixosConfigs = canonicalNixosConfigs;
     };
+    ci-host-slot-capacity = import ./fleet/ci-host-slot-capacity.nix {
+      inherit lib pkgs;
+      nixosConfigs = canonicalNixosConfigs;
+    };
+    ci-host-slot-networks-registrar = import ./fleet/ci-host-slot-networks.nix {
+      inherit lib pkgs;
+      nixosConfigs = registrarOnCiHosts;
+    };
+    ci-host-slot-lease-registrar = import ./fleet/ci-host-slot-lease.nix {
+      inherit lib pkgs;
+      nixosConfigs = registrarOnCiHosts;
+    };
+    ci-host-slot-capacity-registrar = import ./fleet/ci-host-slot-capacity.nix {
+      inherit lib pkgs;
+      nixosConfigs = registrarOnCiHosts;
+    };
     ci-slot-lease-gate = import ./fleet/ci-slot-lease-gate.nix {
       inherit lib pkgs;
       slot = canonicalNixosConfigs.ci-01.config.systemd.services.myparcelle-ci-runner-1;
@@ -540,9 +564,20 @@ let
       inherit pkgs;
       nixosConfigs = canonicalNixosConfigs;
     };
+    ci-host-registrar-vm = import ./fleet/ci-host-registrar-vm.nix {
+      inherit lib pkgs;
+      nixosConfigs = canonicalNixosConfigs;
+    };
     github-agent-broker = import ./fleet/github-agent-broker.nix {
       inherit lib pkgs;
       nixosConfigs = canonicalNixosConfigs;
+    };
+    github-registrar-broker = import ./fleet/github-registrar-broker.nix {
+      inherit lib pkgs;
+      nixosConfigs = canonicalNixosConfigs;
+    };
+    github-registrar-broker-vm = import ./fleet/github-registrar-broker-vm.nix {
+      inherit lib pkgs;
     };
     github-reviewer-review = import ./fleet/github-reviewer-review.nix {
       inherit lib pkgs;

@@ -1031,8 +1031,15 @@ asks for sudo as usual.
    the apply's own hold is released on a pass. A failure leaves the pool
    off and held.
 
-For an **immediate stop**, use `ci-burst off` (or `sudo ci-burst off --hold`
-to keep it held). This is not a graceful drain: it cancels any pending
+For an **immediate stop**, use `ci-burst off` (or `sudo ci-burst off`).
+At the PC console, this sets `operator hold=yes`, even if the pool was
+already off. The controller cannot restart it for queued work. Run
+`ci-burst on` at the console to release the hold and start the pool with
+the usual attestation and cutoff checks. To allow automatic starts without
+starting it yourself, use `sudo ci-burst release`. Remote and unattended
+stops, including the controller's idle stop, do not set or clear a hold.
+
+An immediate stop is not a graceful drain: it cancels any pending
 restore, cuts the pool's traffic in one local nft transaction, then stops the
 slots, engines and slices. In-flight jobs are abandoned. There is no network
 call or registration-lock wait on this path. The engine, fetch and registrar
@@ -1078,8 +1085,9 @@ Automatic attestation preserves an existing operator hold even when no
 terminal is attached.
 
 For the first upgrade from the older controller, open the Administrator WSL
-console. If the pool is on, run `sudo ci-burst off --hold` once; if it is
-already held off, leave the hold in place. Run `atyrode apply wsl` (or
+console. If the pool is on, follow the stop instructions printed by apply:
+older versions need an explicit hold. If already held off, leave the hold
+in place. Run `atyrode apply wsl` (or
 `atyrode apply wsl --ref <merged commit SHA>`). The old launcher must release
 its lease before attestation can run, so apply returns **attestation pending**.
 Check `ci-burst status` for a new `attest: PASS` naming the activated
@@ -1480,8 +1488,8 @@ WSL console. If the policy cannot be read, resolve that problem first. If
 the current policy is the intended one but the receipt is missing, invalid or
 stale, run `sudo ci-burst attest` to verify it. Use `--release-hold` only if
 you intend to clear the existing hold; otherwise leave a deliberate hold in
-place. Run `ci-burst on` only if you intend to run jobs, the hold has been
-intentionally cleared, and the receipt now passes. Never edit the receipt or
+place. Run `ci-burst on` at the console only if you intend to release any
+hold and run jobs, and the receipt now passes. Never edit the receipt or
 assume a historical PASS overrides the next admission check. Attestation
 needs Linux root, not a separate Windows Administrator elevation; apply has
 its own [Windows elevation rules](system-boundary.md#windows-and-nixos-wsl).
@@ -1636,7 +1644,7 @@ network stays cut). Under it:
   run and released at its end, only if unchanged;
 - the cutoff is lifted for the fetch and restored on every exit path, before
   the result is printed; a start after it is never cut by it;
-- an explicit stop (`sudo ci-burst off`, `off --hold`) cuts the pool first, and
+- an explicit stop (`ci-burst off`) cuts the pool first, and
   the fetch ends within a second or two; the interrupted run records
   `INCOMPLETE interrupted` and claims nothing. A signal to the command does the
   same. A second preparation, or the timer, holding the warm lock makes it
@@ -1749,7 +1757,7 @@ upload-only runs. The mixed run checks both the whole transfer window and the
 highest complete ten-second sample per direction against 110% of the configured
 ceilings. This counts retransmissions, not gateway-local canaries, link-layer
 overhead or traffic on the operator's physical line. The fixture replaces
-GitHub registration, not the packet policy. During a loaded `off --hold`, the
+GitHub registration, not the packet policy. During a loaded console `off`, the
 guest samples delivered bytes, cutoff drops and uplink transmissions across the
 stop. The workflow runs only by manual dispatch, for all groups or one selected
 group, outside `ci-gate`. It cannot cover VSOCK,

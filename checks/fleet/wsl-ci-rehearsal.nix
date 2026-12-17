@@ -896,7 +896,7 @@ pkgs.testers.runNixOSTest {
           # First upgrade: an older launcher cannot leave a drain record.
           # Keep the exact console hold while the new generation attests.
           hold = f"{STORE}/operator-hold"
-          wsl.succeed("script -qec 'ci-burst off --hold' /dev/null")
+          wsl.succeed("runuser -u alex -- env -u SHELL script -qec 'ci-burst off' /dev/null")
           before = wsl.succeed(f"cat {hold}").strip()
           wsl.fail(f"test -e {STORE}/apply-restore")
           line, log = auto("auto-first-held", apply_wsl, r"attest: PASS at \S+ for /nix/store/\S+; 3 WSL slots attested; operator hold from before the apply is kept; pool stays off")
@@ -910,7 +910,7 @@ pkgs.testers.runNixOSTest {
           auto("auto-first-warm", apply_wsl, r"attest: PASS at \S+ for /nix/store/\S+; receipt unchanged, nothing to re-run")
           assert status_lines()[0] == OFF.replace("hold=no", "hold=yes")
           assert wsl.succeed(f"cat {hold}").strip() == before
-          wsl.fail("runuser -u alex -- env -u SHELL ci-burst on")
+          wsl.fail("runuser -u wsl-ci-toggle -- env -u SHELL ci-burst on")
           wsl.succeed("script -qec 'ci-burst release' /dev/null")
           print(f"STATUS AFTER FIRST APPLY:\n{err}")
           assert "Traffic today" in err and "Ceilings: " in err, err
@@ -984,7 +984,7 @@ pkgs.testers.runNixOSTest {
           # the apply, and after a passing attestation.
           wsl.succeed("ip -4 rule add priority 31003 fwmark 0x2d lookup main")
           wsl.succeed(
-              "runuser -l alex -c \"script -qec 'sudo ci-burst off --hold' /dev/null\" | tee /dev/stderr"
+              "runuser -l alex -c \"script -qec 'sudo ci-burst off' /dev/null\" | tee /dev/stderr"
               " | grep -F 'Operator hold set'"
           )
           drained = console_drain()
@@ -1226,7 +1226,7 @@ pkgs.testers.runNixOSTest {
       def scenario_stop():
           # Stopping is a packet cutoff first, then teardown. Three real slot engines download
           # at the ceiling, a slot is stuck in its stop (the registration lock held for 90 s, a
-          # registration on record); `ci-burst off --hold` must stop every packet of the pool
+          # registration on record); console `ci-burst off` must stop every packet of the pool
           # within 2 s of the command, and none may flow again until `on`.
           start_traffic_pool()
           wsl.succeed("wsl-ci-rehearsal plant-registration 1")
@@ -1328,12 +1328,12 @@ pkgs.testers.runNixOSTest {
                   fi
               done
               date +%s.%N >/tmp/off-start
-              runuser -l alex -c "script -qec 'sudo ci-burst off --hold' /dev/null" 2>&1
+              runuser -l alex -c "script -qec 'sudo ci-burst off' /dev/null" 2>&1
           """
           reply: list[tuple[int, str]] = []
           gateway_window("off-under-load", lambda: reply.append(wsl.execute(request, timeout=timedelta(seconds=90))))
           status, out = reply[0]
-          print(f"OFF --HOLD UNDER LOAD (exit {status}):\n{out}")
+          print(f"CONSOLE OFF UNDER LOAD (exit {status}):\n{out}")
           if status != 0:
               report_senders()
           time.sleep(6)
@@ -1356,7 +1356,7 @@ pkgs.testers.runNixOSTest {
           print(f"STOP: eth0 transmitted {sent / 1e3:.1f} kB in the {quiet[-1][0] - quiet[0][0]:.1f} s from +2 s (the loads sent {(quiet[0][3] - rows[0][3]) / 1e6:.1f} MB before)")
           assert quiet[-1][0] - quiet[0][0] >= 3, "too few samples after the stop"
           assert sent < 30e3, f"eth0 still transmitted {sent / 1e3:.0f} kB after the cutoff"
-          assert status == 0, f"off --hold failed (exit {status})"
+          assert status == 0, f"console off failed (exit {status})"
           assert "Operator hold set" in out and "Slots stopped." in out, out
           for slot in (1, 2, 3):
               wsl.fail(f"systemctl is-active --quiet myparcelle-ci-wsl-slot@{slot}.service")
@@ -1376,8 +1376,7 @@ pkgs.testers.runNixOSTest {
           wsl.succeed("systemctl stop wsl-rehearsal-lock.service")
           wsl.succeed("rm -f /var/lib/myparcelle-ci-wsl/control/registration-1")
           # The attested policy ignores the cutoff: releasing and starting is not stale.
-          wsl.succeed("runuser -l alex -c \"script -qec 'sudo ci-burst release' /dev/null\"")
-          wsl.succeed("ci-burst on >&2")
+          wsl.succeed("runuser -u alex -- env -u SHELL script -qec 'ci-burst on' /dev/null")
           assert status_lines()[0] == ON3
           wsl.succeed(fetch)
           wsl.succeed("ci-burst off >&2")

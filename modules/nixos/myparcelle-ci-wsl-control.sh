@@ -456,20 +456,19 @@ reconcile_registrations() {
   done
 }
 publish_hold() {
-  hold_lock
-  replace_hold "$hold"
-  sync "$store_dir"
+  local status=0
+  hold_lock || return 1
+  if ! replace_hold "$hold" || ! sync "$store_dir"; then status=1; fi
   hold_unlock
+  return "$status"
 }
 # Usage: release_hold_if_unchanged ID: remove the hold only if it still is ID.
 release_hold_if_unchanged() {
   local removed=no
-  hold_lock
-  if [[ $(hold_id "$hold") == "$1" ]]; then
-    rm -f -- "$hold"
+  hold_lock || return 1
+  if [[ $(hold_id "$hold") == "$1" ]] && rm -f -- "$hold" && sync "$store_dir"; then
     removed=yes
   fi
-  sync "$store_dir"
   hold_unlock
   [[ $removed == yes ]]
 }
@@ -1080,6 +1079,16 @@ turn_on() (
   control_lock
   exclude_activation
   seq=$(cut_seq)
+  # Only console `on` supplies a hold to release. Take control and exclude
+  # apply first; never release an in-flight drain's or verifier's reservation,
+  # or a stop that replaced the hold since the command was issued.
+  if [[ $mode == on && -n ${2:-} ]]; then
+    if [[ -e $apply_marker || -s $auto_request ]] || ! attest_idle; then
+      fail 'an apply or attestation holds the pool; wait for it to finish'
+    fi
+    release_hold_if_unchanged "$2" || fail 'operator hold changed or could not be released; not starting'
+    printf '%s\n' 'Operator hold released; automatic starts are allowed.'
+  fi
   if [[ $mode == restore ]]; then
     hold_lock
     if ! restore_authorized "${2:-}" "$restore_generation" "$restore_request" "$restore_record"; then
@@ -1349,7 +1358,7 @@ verify_toggle_authorization() {
     done
     got=0
     runuser -u "$username" -- "$WSL_CI_CLI" off --hold >/dev/null 2>&1 || got=$?
-    ((got == 64)) || fail "$username reached the privileged operator hold"
+    ((got == 64)) || fail "$username passed an argument to the fixed off helper"
     for command in "${verbs[@]}"; do
       got=0
       runuser -u "$username" -- "$WSL_CI_CLI" "$command" unexpected >/dev/null 2>&1 || got=$?
@@ -1486,7 +1495,6 @@ button_holds() {
 
 cut_for_stop() {
   local status=0
-  if [[ $1 == hold ]]; then publish_hold; fi
   hold_lock
   if [[ $1 == button ]]; then button_holds on; fi
   rm -f -- "$apply_marker" "$runtime/apply-drain"
@@ -1861,7 +1869,7 @@ attest_finish() {
 #     warm result printed only after that (cut_pool_if_owned never cuts a later start);
 #   - nothing is enabled or registered, and the isolation receipt and result are untouched:
 #     the warm result is its own line and `.status`, never an attestation PASS.
-# An explicit stop (`off`, `off --hold`) cuts the pool first; warm_run sees the cut counter
+# An explicit stop cuts the pool first; warm_run sees the cut counter
 # move and ends the fetch within a second.
 warm_contended=no
 warm_owner=
@@ -2050,9 +2058,23 @@ case ${1:-} in
   status | resume | release | traffic-sample) recut_if_idle ;;
 esac
 
+# The same console boundary as `release` and `apply-drain`: sshd and the
+# ci-burst-remote key forbid PTYs. With pkexec, also require the operator's
+# identity, never the toggle account. A sudo console has no PKEXEC_UID.
+operator_console() {
+  [[ -t 0 && (-z ${PKEXEC_UID:-} || $PKEXEC_UID == "$(id -u "$WSL_CI_OPERATOR")") ]]
+}
+
 start_owner=manual
 case ${1:-} in
-  on) turn_on ;;
+  on)
+    [[ $# == 1 ]] || fail 'usage: ci-burst on'
+    if [[ -f $hold ]] && operator_console; then
+      turn_on on "$(hold_id "$hold")"
+    else
+      turn_on
+    fi
+    ;;
   auto-on)
     start_owner=auto
     turn_on
@@ -2075,19 +2097,28 @@ case ${1:-} in
       fail 'the pool was stopped locally, but its packet cutoff could not be applied; check the nft table and run ci-burst off again'
     ;;
   off)
-    if [[ $# == 2 && $2 == --hold && -t 0 ]]; then
-      cut_for_stop hold || cut_failed=1
-      printf '%s\n' 'Operator hold set; automatic starts are disabled.'
-      turn_off wait
-    elif [[ $# == 1 ]]; then
-      cut_for_stop plain || cut_failed=1
-      turn_off
+    hold_status=0
+    wait_for_control=
+    if operator_console; then
+      # Older console scripts used `sudo ci-burst off --hold`.
+      [[ $# == 1 || ($# == 2 && $2 == --hold) ]] || fail 'usage: ci-burst off'
+      publish_hold || hold_status=1
+      wait_for_control='wait'
     else
-      fail 'use sudo ci-burst off --hold from the local console'
+      [[ $# == 1 ]] || fail 'usage: ci-burst off'
+    fi
+    cut_for_stop plain || cut_failed=1
+    if [[ -n $wait_for_control && $hold_status == 0 ]]; then
+      printf '%s\n' 'Operator hold set; automatic starts are disabled.'
+    fi
+    turn_off "$wait_for_control"
+    if ((hold_status)); then
+      printf '%s\n' 'ci-burst: could not save the operator hold; automatic starts may still be possible. Retry ci-burst off.' >&2
     fi
     # The stop above ran regardless; a cutoff that could not be applied is reported, loudly.
     [[ -z ${cut_failed:-} ]] ||
       fail 'the pool was stopped locally, but its packet cutoff could not be applied; check the nft table and run ci-burst off again'
+    exit "$hold_status"
     ;;
   release)
     [[ $# == 1 && -t 0 ]] || fail 'use sudo ci-burst release from the local console'
@@ -2198,5 +2229,5 @@ case ${1:-} in
   run-slot) run_slot "$2" ;;
   warm) warm_command "$@" ;;
   clean-slot) clean_slot "$2" ;;
-  *) fail 'usage: ci-burst on | off [--hold] | release | status | attest [--release-hold] | verification-status | storage-status; sudo-free from the operator console: apply-drain | apply-abort (run by atyrode apply)' ;;
+  *) fail 'usage: ci-burst on | off | release | status | attest [--release-hold] | verification-status | storage-status; at the console, off holds the pool and on releases it; sudo-free apply-drain | apply-abort (run by atyrode apply)' ;;
 esac

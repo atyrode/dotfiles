@@ -122,7 +122,7 @@ user session. Recovery is `wsl --shutdown` followed by starting
 launchers so the managed guest boots alone.
 
 Optional myParcelle CI capacity: as `alex`, run `ci-burst on`,
-`ci-burst status`, or `ci-burst off` (immediate stop) without sudo.
+`ci-burst status`, or `ci-burst off` (immediate stop and hold at the console) without sudo.
 `ci-shared` selects eligible work on WSL or the general-purpose slots of the
 CI hosts (four each on `ci-01` and `ci-02`, three on `ci-03`); WSL and two slots per host also
 carry `ci-compare`. The application workflows and planner decide what can use
@@ -296,9 +296,9 @@ record alone.
 Each change the operator should know of is one direct message through
 admin.tyrode.dev's PC CI section (`POST /api/pc-ci/event`): started by the
 controller (and why), started at the console, started or stopped by his
-button, stopped for idleness, stopped on the PC (with a hold, or without one:
-console `off`, the Windows disk or network guard, WSL stopping; dev-01 cannot
-tell these apart and says so), unreachable for two ticks while on and
+button, stopped for idleness, stopped on the PC (with or without a hold:
+dev-01 sees the hold but cannot identify which command or guard stopped
+the pool), unreachable for two ticks while on and
 reachable again, slots restarted, a start refused (stale attestation, hold,
 apply in progress, disk; never the PC's text). dev-01 sends only a cause from
 the admin's fixed list and slot counts; the admin writes every word, and each
@@ -315,8 +315,8 @@ not passed. The PC's `button-on`/`button-off` then read `<epoch> <deadline>`
 on standard input and check the epoch, the pool state and the deadline again
 under the hold lock every cut transition takes, at the transition itself: a
 console stop then start in between, or a reboot, leaves a new epoch even when
-the pool is in the same state, and the stale button does nothing. Its hold,
-attestation and cutoff decide as they do at its console. The outcome goes to
+the pool is in the same state, and the stale button does nothing. A button
+cannot release a hold or bypass attestation or cutoff checks. The outcome goes to
 `POST /api/pc-ci/result` (superseded, expired, refused with its cause, or
 done); a command whose answer was lost, or that a tick ended under, is
 reported unknown and never run again. A button stop returns the pool to
@@ -372,16 +372,17 @@ For intentional status-only operation, create `planned-disarm` beside `armed`
 before removing `armed`. Remove `planned-disarm` when maintenance ends.
 It only suppresses the warning; it cannot start, stop or arm anything.
 
-Before gaming, run `sudo ci-burst off --hold` in the local `atyrode-nixos`
-terminal. This stops the pool immediately and persists the hold across reboots. Run
-`sudo ci-burst release` locally when the PC may take work again; release does
-not start jobs. `ci-burst status` includes the operator hold on the same
-line. The dev-01 key cannot set or release it, and `on` refuses while held.
+Before gaming, run `ci-burst off` in the local `atyrode-nixos` terminal.
+This stops the pool immediately and persists the hold across reboots. Run
+`ci-burst on` locally when the PC may take work again; it releases the hold and
+starts the pool if the attestation and cutoff checks pass. To allow automatic
+starts without starting jobs now, use `sudo ci-burst release`. `ci-burst status`
+shows the hold. The dev-01 toggle key cannot set or release it.
 A hold you set before `atyrode apply` stays set through the apply and its
 [automatic attestation](hosts.md#wsl-ci-apply-and-attest), even without a
 terminal. Automatic attestation only releases a hold it or the apply took.
 A drain record is honoured only while the hold it names is unchanged;
-`ci-burst on`, `off` and `release` discard it.
+`ci-burst off` and `release` discard it.
 
 ## Installed is not operational
 

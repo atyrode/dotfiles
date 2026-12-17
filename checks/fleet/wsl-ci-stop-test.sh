@@ -372,11 +372,11 @@ seen=$(cut_seq)
 replace_hold "$hold"
 reserved=$(hold_id "$hold")
 lift_cut "$seen" absent && die 'a start lifted the cut although the operator hold is set'
-# The interleaving: `off --hold` publishes a different hold and cuts between admission and the lift.
+# The interleaving: a console off publishes a different hold and cuts between admission and the lift.
 publish_hold
 [[ $(hold_id "$hold") != "$reserved" ]] || replace_hold "$hold"
 cut_pool
-lift_cut "$seen" "$reserved" && die 'an attestation lifted a cut that a concurrent off --hold had requested'
+lift_cut "$seen" "$reserved" && die 'an attestation lifted a cut that a concurrent console off had requested'
 # Same sequence, hold replaced without a cut: still refused.
 seen=$(cut_seq)
 reserved=$(hold_id "$hold")
@@ -1089,14 +1089,15 @@ PY
   [[ $restore_note == '; pool stays off (restore cancelled)' &&
     $(start_report "$off") == 'Receipt admission: cancelled'* && ! -e $root/starts ]] ||
     die 'a superseded auto manager tried to restore under the new generation'
-  rm -f "$apply_marker"
+  rm -f "$apply_marker" "$auto_request"
 
   # A deliberate held stop supersedes a failure. A held retry does not
   # claim receipt failure or start slots.
   status=0
   turn_on >"$root/stale.log" 2>&1 || status=$?
   [[ $status == 1 && $(start_report "$off") == "$report" ]] || die 'start did not report receipt block'
-  cut_for_stop hold
+  publish_hold
+  cut_for_stop plain
   status=0
   turn_on >"$root/held.log" 2>&1 || status=$?
   [[ $status == 1 && -s $hold && ! -e $root/starts && $(start_report "$held") == 'Receipt admission: cancelled'* ]] ||
@@ -1207,6 +1208,64 @@ PY
   [[ $(<"$state/on") == 2 && $(<"$root/starts") == $'slot@1\nslot@2' && $(<"$root/again.log") == *'WSL burst on: 2 slots'* ]] ||
     die "on while ON did not restart the saved slots: $(cat "$root/again.log")"
   printf '%s\n' 'PASS: stale restore and both slot admissions fail closed; stop wins; only actual slot recovery clears a block'
+
+  # Run the real verb dispatch against the same slots and firewall. A PTY
+  # supplies terminal stdin as on WSL; SSH and unattended callers have none.
+  # shellcheck disable=SC1090
+  source <(sed -n '/^operator_console() {/,/^}/p;/^idle_off() {/,/^}/p;/^burst_status() {/,/^}/p' "$control")
+  toggle() (
+    # shellcheck disable=SC2034 # Read by the sourced controller and slot fixture.
+    start_race=0
+    # shellcheck disable=SC1090
+    source <(sed -n '/^start_owner=manual$/,$p' "$control") "$@"
+  )
+  export WSL_CI_OPERATOR
+  WSL_CI_OPERATOR=$(id -un)
+  unset PKEXEC_UID
+  PKEXEC_UID=$EUID toggle off </dev/ptmx
+  [[ $(burst_status) == "$held" && $(<"$root/nft-state") == cut ]] || die 'operator console off did not hold and cut'
+  before_hold=$(hold_id "$hold")
+  for verb in on auto-on; do
+    if toggle "$verb" </dev/null; then die "$verb remotely started a held pool"; fi
+  done
+  toggle off </dev/null
+  if PKEXEC_UID=$((EUID + 1)) toggle on </dev/ptmx; then die 'a toggle account with a PTY released the hold'; fi
+  write_marker off kept "$before_hold"
+  if toggle on </dev/ptmx; then die 'console on overrode an apply drain'; fi
+  rm "$apply_marker"
+  printf '%s\n' "$request" >"$auto_request"
+  if toggle on </dev/ptmx; then die 'console on overrode a pending post-apply attestation'; fi
+  rm "$auto_request"
+  (
+    flock 3
+    if toggle on </dev/ptmx; then die 'console on overrode a running attestation'; fi
+  ) 3>>"$WSL_CI_ATTEST_LOCK"
+  [[ $(hold_id "$hold") == "$before_hold" ]] || die 'a refused start or remote stop changed the operator hold'
+  PKEXEC_UID=$EUID toggle on </dev/ptmx
+  [[ ! -e $hold && -f $state/on && $(<"$root/nft-state") == lift ]] || die 'operator console on did not release and start'
+  toggle off </dev/null
+  [[ $(burst_status) == "$off" ]] || die 'remote off left a hold'
+  PKEXEC_UID=$((EUID + 1)) toggle off </dev/ptmx
+  [[ $(burst_status) == "$off" ]] || die 'a toggle account with a PTY set a hold'
+  toggle auto-on </dev/null
+  toggle idle-off </dev/null
+  [[ $(burst_status) == "$off" ]] || die 'idle stop left a hold or did not stop'
+  toggle off </dev/ptmx
+  [[ $(burst_status) == "$held" ]] || die 'sudo console off did not hold an already idle pool'
+  before_hold=$(hold_id "$hold")
+  toggle off --hold </dev/ptmx
+  [[ -f $hold && $(hold_id "$hold") != "$before_hold" ]] || die 'legacy console off did not reassert the hold'
+  toggle on </dev/ptmx
+  [[ ! -e $hold && -f $state/on ]] || die 'sudo console on did not release and start'
+  printf '%s\n' 'PASS: console off holds until console on; remote off and idle-off leave the pool unheld'
+
+  # A marker that cannot be created must not turn a stop into a false success.
+  if hold=$root/missing/operator-hold toggle off </dev/ptmx >"$root/hold-failure" 2>&1; then
+    die 'console off succeeded without saving the hold'
+  fi
+  [[ $(burst_status) == "$off" && $(<"$root/nft-state") == cut &&
+  $(<"$root/hold-failure") == *'could not save the operator hold'* &&
+  $(<"$root/hold-failure") != *'Operator hold set'* ]] || die 'a failed hold was hidden or prevented the stop'
 )
 
 # 9. Stop-command success is not a storage or cgroup receipt. Units in this

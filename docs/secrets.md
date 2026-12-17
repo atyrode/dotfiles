@@ -264,6 +264,14 @@ Administration: write, prompted per machine and placed root-only at
 activation. Generate or rotate just this var with
 `clan vars generate <host> --generator myparcelle-ci-github-token` (add
 `--regenerate` for rotation), publish the encrypted output, then apply.
+A host that [`fleet/ci-release-first.nix`](../fleet/ci-release-first.nix) names
+with `signalToken` (today `ci-01`) also has `myparcelle-ci-release-signal-token`,
+the Actions: read token of the [release-first helper](hosts.md#ci-host-release-first-runners):
+a fine-grained token on `tyrode-dev/myParcelle` alone with `Actions: read` and no
+other permission, prompted per machine, placed root-only (0400) and read only by
+that helper. Store it with `atyrode fleet ci-release-token --repo PATH`, which
+reads it with echo off and gives it to `clan vars set` on stdin, then push the
+commit clan makes and apply the host. A host without the var registers normally.
 
 The optional WSL burst pool (the PC) holds no GitHub credential. Its runners
 sit in tyrode-dev's organisation runner group of

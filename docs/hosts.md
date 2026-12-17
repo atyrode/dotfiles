@@ -596,6 +596,129 @@ work continues) and
 
 The WSL pool (`ci-burst`) has its own, unrelated drain.
 
+### CI host release-first runners
+
+A release qualification's jobs ask `[self-hosted, linux, x64, ci-shared]`; every
+other route asks a label of the normal slots (`ci-01`, `ci-01-host`,
+`ci-01-production-image`, `ci-compare`). A slot that registers with the
+**release-first labels** `self-hosted linux x64 ci-shared ci-release-first`
+(nothing requests `ci-release-first`; the other labels are the pool's) can take
+only those pool jobs, so it is capacity kept for the release rather than for PR work.
+The normal slots also carry every label those jobs ask, so with no
+release-first runner the same jobs run on the normal pool exactly as before and
+cannot deadlock. A slot decides when it mints its next runner, at a job end; no
+running job is touched. Design and decisions: tyrode-dev/myParcelle#6224,
+option (a).
+
+**Modes**, per host, in [`fleet/ci-release-first.nix`](../fleet/ci-release-first.nix)
+(a host not named there is `off`, without the token):
+
+| mode | what the slot does at mint |
+|---|---|
+| `off` | always registers normally; the helper answers without reading anything or creating a file |
+| `queued` | registers release-first when queued release-qualification pool jobs outnumber the idle release-first runners |
+| `prearm` | also counts the jobs the qualification has not published yet (2×shard width + 1 less those listed, once its `e2e-build` asks the pool); idles slots on purpose, so it needs its own approval |
+
+`assignment` is `parity` by default (the rehearsal's A/B: a qualification is
+release-first when the last hex digit of its head SHA is even, and the helper
+logs each run's assignment once) or `all`. ci-01 declares the token var and
+stays `off` until the rehearsal switches it; ci-02 and ci-03 carry the same code
+inert (`off`, no token), which the `ci-release-signal` check runs.
+
+- **Runner names** carry the mode: `ci-01-2-rf-<epoch>` is release-first,
+  `ci-01-2-<epoch>` normal, so the jobs API alone shows which runner took a job.
+  `ciSlot` in myParcelle still parses both.
+- **Cap**: slots 1-3 may switch, at most the host's heavy slots minus one
+  (derived from the module's own slot list), so each host keeps a normal slot. Slot
+  4 (the production-image build), the light slots and `ci-compare` never switch. While a
+  qualification's `ci-01-host` jobs wait, no pre-arm and at most one release-first
+  slot per host.
+- **Decision** (`/etc/myparcelle-ci/release-signal`, root, run by each slot's mint
+  step after the drain and lease gates): the runs list, the jobs of at most two
+  qualifying runs and the runner list, cached 30 s under one lock with ETags (a 304
+  is free). A run qualifies only on `release-check/<its own head sha>`, `check.yml`,
+  the suite title and its assignment. Any error, a missing token, a signal older
+  than 90 s, a spent budget or a failed timer arm registers normally.
+- **Surplus**: each release-first runner has a transient timer, armed before the
+  mint, that re-checks every 30 s through the same refresh. A runner is removed
+  (the drain's removal protocol: busy read, log check, delete, log check again;
+  the slot then registers normally) only when its rank by runner id among the idle
+  release-first runners is at least the queued demand plus the full pre-arm term
+  (`H`, the waiting host-bound jobs, never makes a runner surplus). No signal for five
+  minutes counts as surplus; a lagging refresh does not. It skips while the drain
+  is on or running, and stops at the first Worker line. A job that reaches a runner
+  as GitHub removes it is counted (`removal-race`) and the runner left to finish.
+- **Calls**: only the runs list, the jobs of a run and the runner list, plus the
+  single-runner read and delete of the removal protocol. Never a log or artifact
+  endpoint (one fixed list of URL templates; the check fails on any other). The
+  runs and jobs reads use the host's own token, the clan var
+  `myparcelle-ci-release-signal-token` (a fine-grained token, `Actions: read` on
+  `tyrode-dev/myParcelle` only, root 0400, read only by the helper); the runner
+  list and removal use the registrar token. At most 360 charged calls an hour; the
+  helper stops at 600 for the host (set `budgetAbort` to 1,200 if the three hosts
+  share one owner) and below 1,000 quota remaining. The operator stores the token
+  with `atyrode fleet ci-release-token --repo PATH` (hidden prompt, stdin to
+  `clan vars set`), pushes the commit clan makes, and applies the host.
+- **Emergency flag**: `touch /var/lib/myparcelle-ci-release-first/off` as root. No
+  slot registers release-first; the idle release-first runners are removed within
+  about 30 s and re-register normally; labels of a runner that already has a job
+  return at its job end. Remove the flag to resume.
+- **Commands**: `/etc/myparcelle-ci/release-signal status` shows the mode, the flag,
+  the last signal, the charged calls and the event counts (`surplus-removed`,
+  `removal-race`, ...). Journal lines: `myparcelle-ci-release-signal` (decisions,
+  assignments, one line per change of a fallback reason) and
+  `myparcelle-ci-release-first` (the timers).
+- **Abort without host access**: set `CI_RELEASE_RUNNERS_FORCE=ci-01` in myParcelle's
+  repository variables. The next qualification's jobs then ask `ci-01`, nothing fits
+  the release-first labels and the pre-arm route check fails; it costs the PC route
+  for that release. Rollback: set the flag now, revert later.
+
+`CI_PC_PR_WORK` stays unset while any host runs a mode other than `off`: the PR
+browser shards it routes to the pool would fit the release-first labels
+(myParcelle's route test marks it the known exception). Hotfix and `ci-01`-forced
+runs get no head start in phase 1.
+
+**Rehearsal (ci-01 only; hosts share one queue, so A/B is by head-SHA parity
+inside one host).** Each step is its own reviewed change and apply:
+
+1. Preconditions: token stored with `atyrode fleet ci-release-token` and pushed;
+   `CI_PC_PR_WORK` unset; myParcelle's route test merged; no `check.yml` change.
+   Deploy ci-01 in `off` (the state of this change). One turnover per slot gives
+   identical names and labels.
+2. Set ci-01 `queued` until at least three qualifications on each side of the
+   parity have finished. Idle p95 under 60 s.
+3. Drills: cancel a qualification while release-first runners idle; move the token
+   away; `drain on` / `off` with an idle release-first runner; stop the refresh.
+4. Set ci-01 `prearm` until at least three on and three off qualifications have
+   finished.
+
+Measure from the jobs API (`rf` names): the waits of `e2e-build`, the shards,
+`engines` and the `ci-01-host` jobs, qualification wall time, PR p50/p90 queue
+inside the windows (on against off runs), idle minutes per `rf` mint, the share of
+each window with waiting host-bound jobs and the slots actually switched,
+runner-lost failures and the helper's calls per owner account.
+
+**Abort** (flag on the host or `CI_RELEASE_RUNNERS_FORCE=ci-01`): any non-release
+job on an `rf` runner; any runner-lost release job; own-host job p90 wait above
+off + 3 minutes or median wall time above off + 5 over two pairs (a pair is two
+consecutive qualifications, one on and one off); PR p90 in the windows above off + 5
+minutes; the helper over its account abort; a mint delayed more than 30 s; a
+drain or lease regression.
+
+**Pass for ci-02 and ci-03 (safety only)**: every qualification of steps 2 and 4
+and the four drills without an abort condition, zero leaks, zero removal races,
+budget held. Afterwards, weekly: `rf` runners running non-release jobs = 0. Benefit
+is judged after the rollout against the acceptance target the operator sets.
+
+Verified by the checks, not on a host: `ci-release-signal` runs the helper against a
+fake GitHub (decisions and A/B, cap, covered demand, pre-arm, ETags, budget,
+fail-open, surplus rank, signal age, drain skip, log checks, the removal race,
+the endpoint and token allowlist) and asserts the labels, names, cap and inert
+ci-02/ci-03 code of every CI host. Not verified: how quickly GitHub assigns a
+queued job to an idle runner, that it never assigns one as the registration is
+deleted (the removal-race counter measures it), and everything about the real hosts,
+their units and the real token.
+
 ### Memory pressure on dev-01
 
 [`modules/nixos/dev-memory.nix`](../modules/nixos/dev-memory.nix) gives dev-01

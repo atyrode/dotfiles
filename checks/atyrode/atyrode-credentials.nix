@@ -803,5 +803,140 @@ pkgs.runCommand "check-atyrode-credentials"
       fi
     done
 
+    # --- fleet ci-release-token: the release-first signal token, hidden, on stdin only ---
+    # A fake clan that records its argv and environment, scans every process's
+    # argv and environment for the token while it runs, keeps only the hash of
+    # what arrives on stdin, and says whether stdin was a terminal. The command
+    # runs under a pseudo-terminal that types the token once the terminal's echo
+    # is off, as an operator would.
+    token_value="github_pat_$(printf 'A%.0s' {1..82})"
+    mkdir -p "$TMPDIR/driver-secret"
+    cp -a "$TMPDIR/repo" "$TMPDIR/other-repo"
+    mkdir -p "$TMPDIR/repo/fleet" "$TMPDIR/repo/modules/nixos"
+    printf '{ ci-01 = { mode = "off"; signalToken = true; }; }\n' > "$TMPDIR/repo/fleet/ci-release-first.nix"
+    : > "$TMPDIR/repo/modules/nixos/myparcelle-ci-release-signal.nix"
+    printf '%s' "$token_value" > "$TMPDIR/driver-secret/token"
+    printf 'github_pat_short' > "$TMPDIR/driver-secret/short"
+    cat > "$TMPDIR/bin/release-clan" <<'EOF'
+    #!${pkgs.runtimeShell}
+    printf '%s\n' "$*" >> "$TMPDIR/release-clan-args"
+    env > "$TMPDIR/release-clan-env"
+    [[ -t 0 ]] && echo tty >> "$TMPDIR/release-clan-stdin" || echo pipe >> "$TMPDIR/release-clan-stdin"
+    cat | sha256sum | cut -d' ' -f1 >> "$TMPDIR/release-clan-stdin"
+    for f in /proc/[0-9]*/cmdline /proc/[0-9]*/environ; do
+      ! grep -aqFf "$RELEASE_TOKEN_FILE" "$f" 2>/dev/null || echo "$f" >> "$TMPDIR/release-clan-leaks"
+    done
+    EOF
+    cat > "$TMPDIR/bin/release-nix" <<'EOF'
+    #!${pkgs.runtimeShell}
+    printf '%s\n' "$*" >> "$TMPDIR/release-nix-args"
+    [[ "$1 $2 $3" == "eval --json --file" && "$4" == "$REGISTER_REPO/fleet/ci-release-first.nix" ]] || exit 64
+    if [[ -n "''${RELEASE_TWO_HOSTS:-}" ]]; then printf '["ci-01","ci-02"]\n'; else printf '["ci-01"]\n'; fi
+    EOF
+    # Types the contents of a file into the child's terminal once its echo is off,
+    # records everything the terminal showed, and exits with the child's status.
+    cat > "$TMPDIR/bin/type-into-terminal" <<'EOF'
+    #!${pkgs.python3}/bin/python3
+    import os, pty, sys, termios, time
+    typed, transcript, *command = sys.argv[1:]
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execvp(command[0], command)
+    shown = b""
+    sent = typed == "-"
+    deadline = time.time() + 60
+    while time.time() < deadline:
+        if not sent and not termios.tcgetattr(fd)[3] & termios.ECHO and b"input is hidden" in shown:
+            os.write(fd, open(typed, "rb").read() + b"\n")
+            sent = True
+        try:
+            import select
+            ready, _, _ = select.select([fd], [], [], 0.05)
+            if ready:
+                chunk = os.read(fd, 4096)
+                if not chunk:
+                    break
+                shown += chunk
+        except OSError:
+            break
+    _, status = os.waitpid(pid, 0)
+    open(transcript, "wb").write(shown)
+    sys.exit(os.waitstatus_to_exitcode(status))
+    EOF
+    cp "$(command -v bash)" "$TMPDIR/bin/omp"
+    chmod +x "$TMPDIR/bin/omp" "$TMPDIR/bin/release-clan" "$TMPDIR/bin/release-nix" "$TMPDIR/bin/type-into-terminal"
+    release_env=(
+      env
+      ATYRODE_CLAN="$TMPDIR/bin/release-clan"
+      ATYRODE_NIX="$TMPDIR/bin/release-nix"
+      ATYRODE_GIT=${pkgs.gitMinimal}/bin/git
+      REGISTER_REPO="$TMPDIR/repo"
+      RELEASE_TOKEN_FILE="$TMPDIR/driver-secret/token"
+    )
+    release_token() { # typed-file transcript [env...] -- under a terminal
+      local typed="$1" log="$2"
+      shift 2
+      "$TMPDIR/bin/type-into-terminal" "$typed" "$TMPDIR/$log" "''${release_env[@]}" "$@" \
+        atyrode fleet ci-release-token --repo "$TMPDIR/repo"
+    }
+
+    # Not a terminal, launched by an agent (marker or ancestor), another checkout,
+    # no clan: each refuses before anything is read or stored.
+    set +e
+    "''${release_env[@]}" atyrode fleet ci-release-token --repo "$TMPDIR/repo" \
+      </dev/null >"$TMPDIR/release-pipe.out" 2>&1
+    pipe_status="$?"
+    release_token - release-agent.out OMPCODE=1
+    agent_status="$?"
+    "$TMPDIR/bin/type-into-terminal" - "$TMPDIR/release-ancestor.out" "$TMPDIR/bin/omp" -c \
+      "\"\$@\"; exit \$?" omp "''${release_env[@]}" atyrode fleet ci-release-token --repo "$TMPDIR/repo"
+    ancestor_status="$?"
+    "$TMPDIR/bin/type-into-terminal" - "$TMPDIR/release-other.out" "''${release_env[@]}" \
+      atyrode fleet ci-release-token --repo "$TMPDIR/other-repo"
+    other_status="$?"
+    release_token - release-noclan.out ATYRODE_CLAN="$TMPDIR/bin/no-such-clan"
+    noclan_status="$?"
+    release_token - release-two.out RELEASE_TWO_HOSTS=1
+    two_status="$?"
+    set -e
+    test "$pipe_status" = 64
+    grep -qF "runs only in the operator's own terminal" "$TMPDIR/release-pipe.out"
+    test "$agent_status" = 64
+    grep -qF 'refuses to run from an agent (OMPCODE is set)' "$TMPDIR/release-agent.out"
+    test "$ancestor_status" = 64
+    grep -qF 'refuses to run from an agent (agent process omp)' "$TMPDIR/release-ancestor.out"
+    test "$other_status" = 65
+    grep -qF 'does not declare the release-first signal token' "$TMPDIR/release-other.out"
+    test "$noclan_status" = 69
+    grep -qF 'clan is not on PATH' "$TMPDIR/release-noclan.out"
+    test "$two_status" = 64
+    grep -qF 'choose one with --host' "$TMPDIR/release-two.out"
+    test ! -e "$TMPDIR/release-clan-args"
+
+    # A paste that is not a fine-grained token stores nothing and is not echoed back.
+    set +e
+    release_token "$TMPDIR/driver-secret/short" release-short.out
+    short_status="$?"
+    set -e
+    test "$short_status" = 65
+    grep -qF 'is not a fine-grained GitHub token' "$TMPDIR/release-short.out"
+    ! grep -qF 'github_pat_short' "$TMPDIR/release-short.out"
+    test ! -e "$TMPDIR/release-clan-args"
+
+    # The token: typed with echo off, then given to clan on stdin alone.
+    release_token "$TMPDIR/driver-secret/token" release-ok.out
+    test "$(cat "$TMPDIR/release-clan-args")" = \
+      "vars set ci-01 myparcelle-ci-release-signal-token/token --flake $TMPDIR/repo"
+    test "$(sed -n 1p "$TMPDIR/release-clan-stdin")" = pipe
+    test "$(sed -n 2p "$TMPDIR/release-clan-stdin")" = "$(printf '%s' "$token_value" | sha256sum | cut -d' ' -f1)"
+    test ! -e "$TMPDIR/release-clan-leaks"
+    grep -qF 'stored myparcelle-ci-release-signal-token/token for ci-01' "$TMPDIR/release-ok.out"
+    # Not in clan's arguments or environment, the terminal (echo was off), any
+    # file the run left, or any other output.
+    ! grep -rqF "$token_value" "$TMPDIR" --exclude-dir=driver-secret
+    for kind in pipe agent ancestor other noclan two short; do
+      ! grep -qF "$token_value" "$TMPDIR/release-$kind.out"
+    done
+
     mkdir "$out"
   ''

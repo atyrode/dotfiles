@@ -49,6 +49,7 @@ let
       start_wait=${toString startWaitSeconds}
       slots=(${lib.escapeShellArgs (map toString slots)})
     ''
+    + builtins.readFile ./myparcelle-ci-runner-removal.bash
     + builtins.readFile ./myparcelle-ci-drain.bash;
   };
 in

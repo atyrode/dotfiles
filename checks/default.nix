@@ -184,8 +184,10 @@ let
         "fleet-osquery-${name}"
         "machine-metrics"
         "myparcelle-ci-github-token"
-        "operator-alerts"
       ]
+      ++ lib.optional ((import ../fleet/ci-release-first.nix).${name}.signalToken or false
+      ) "myparcelle-ci-release-signal-token"
+      ++ [ "operator-alerts" ]
     else
       lib.sort builtins.lessThan (
         fleetGenerators
@@ -527,6 +529,10 @@ let
       slot = canonicalNixosConfigs.ci-01.config.systemd.services.myparcelle-ci-runner-1;
     };
     ci-host-drain = import ./fleet/ci-host-drain.nix {
+      inherit lib pkgs;
+      nixosConfigs = canonicalNixosConfigs;
+    };
+    ci-release-signal = import ./fleet/ci-release-signal.nix {
       inherit lib pkgs;
       nixosConfigs = canonicalNixosConfigs;
     };

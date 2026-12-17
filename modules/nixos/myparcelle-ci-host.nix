@@ -50,6 +50,14 @@
 #              slot still takes every other job: capped by placement, nothing idles.
 #   build     slot 4 also carries `ci-01-production-image` for the release image
 #              build, so either host can build a release image.
+#   release    a slot that may (1-3, never the production-image slot, at most the
+#   first      heavy slots less one per host) registers its next runner with
+#              `self-hosted linux x64 ci-shared ci-release-first` and the name
+#              `<host>-<slot>-rf-<epoch>`, so only the release qualification's pool
+#              jobs fit it, when ./myparcelle-ci-release-signal.nix says queued
+#              release jobs have no idle runner; any doubt registers normally. The
+#              host's mode is `off` unless fleet/ci-release-first.nix says
+#              otherwise (docs/hosts.md § CI host release-first runners).
 #   image      the public image myParcelle publishes, pinned by digest like
 #              every other input of this repository (Chromium, Firefox and
 #              WebKit included). To follow a new image, bump `runnerImage` from
@@ -140,7 +148,25 @@ let
     ++ lib.optional (slot == productionImageSlot) "ci-01-production-image";
   engineMemory = slot: if slot == productionImageSlot then "6g" else "2560m";
   gateCores = 3;
-  slotNumbers = lib.range 1 4 ++ map lib.toInt (lib.attrNames lightSlots);
+  heavySlotNumbers = lib.range 1 4;
+  slotNumbers = heavySlotNumbers ++ map lib.toInt (lib.attrNames lightSlots);
+
+  # Release-first registration (docs/hosts.md): the labels a release
+  # qualification's pool jobs fit, without any ci-01* label or ci-compare; the
+  # slots that may take them (never the production-image slot) and the per-host
+  # cap, one fewer than the heavy slots so a host always keeps a normal one.
+  releaseFirst = config.myparcelle.ciHost.releaseFirst;
+  releaseQueueLabels = [
+    "self-hosted"
+    "linux"
+    "x64"
+    "ci-shared"
+    "ci-release-first"
+  ];
+  releaseFirstSlots = lib.filter (slot: slot != productionImageSlot) heavySlotNumbers;
+  releaseFirstCap = lib.length heavySlotNumbers - 1;
+  # What a normal heavy slot can take, over all slots: the labels a host-bound job of a qualification fits.
+  releaseNormalLabels = lib.unique (lib.concatMap slotLabels heavySlotNumbers);
 
   # Engine-less runners: one capped container each, with no engine and no
   # Docker socket, since their jobs run no containers.
@@ -183,6 +209,15 @@ let
   tokenFile = "/run/secrets/vars/myparcelle-ci-github-token/token";
   reported = config.clan.core.vars.generators.myparcelle-ci-github-token.files."token".path;
 
+  # The Actions: read token of the release-signal helper, declared where
+  # fleet/ci-release-first.nix says so.
+  signalTokenFile = "/run/secrets/vars/myparcelle-ci-release-signal-token/token";
+  signalReported =
+    if releaseFirst.signalToken then
+      config.clan.core.vars.generators.myparcelle-ci-release-signal-token.files."token".path
+    else
+      "/no-such-path";
+
   # The admission drain (see the unit comment below and docs/hosts.md). Its flag
   # sits in a root-owned directory of its own: the CI account's home is
   # /var/lib/myparcelle-ci, and a job must not be able to lift the drain.
@@ -193,6 +228,29 @@ let
     slots = slotNumbers;
     runnerLog = lib.getExe runnerLog;
   };
+
+  # Release-first registration (see the header and docs/hosts.md): the helper
+  # decides at mint time and removes a surplus idle release-first runner. Every
+  # host carries it; `off` (the default) answers without reading anything.
+  releaseStateDirectory = "/var/lib/myparcelle-ci-release-first";
+  releaseSignal = import ./myparcelle-ci-release-signal.nix {
+    inherit
+      pkgs
+      repository
+      tokenFile
+      drainFlag
+      signalTokenFile
+      ;
+    host = hostId;
+    inherit (releaseFirst) mode assignment;
+    switchable = releaseFirstSlots;
+    cap = releaseFirstCap;
+    queueLabels = releaseQueueLabels;
+    normalLabels = releaseNormalLabels;
+    stateDirectory = releaseStateDirectory;
+    runnerLog = lib.getExe runnerLog;
+  };
+  releaseSignalCommand = "${releaseSignal}/libexec/atyrode/myparcelle-ci-release-signal";
 
   # A distinct user-defined bridge for each slot: a heavy slot's runner/engine
   # pair, or a light slot's one container. Traffic between containers on one
@@ -225,12 +283,21 @@ let
     ];
     text = ''
       slot=$1
-      labels=$2
+      release_labels=$2
+      normal_labels=$3
       [[ -s ${tokenFile} ]] || {
         echo "myparcelle-ci: ${tokenFile} is not placed; the runner waits for it" >&2
         exit 1
       }
-      body=$(jq -cn --arg name "${hostId}-$slot-$(date +%s)" --argjson labels "$labels" \
+      labels=$normal_labels
+      suffix=
+      # A slot that may register release-first asks the helper, which answers
+      # `normal` on any doubt or error (and always, in mode off).
+      if [[ $release_labels != - && $(${releaseSignalCommand} decide "$slot") == release ]]; then
+        labels=$release_labels
+        suffix=-rf
+      fi
+      body=$(jq -cn --arg name "${hostId}-$slot$suffix-$(date +%s)" --argjson labels "$labels" \
         '{name: $name, runner_group_id: 1, labels: $labels, work_folder: "_work"}')
       umask 077
       response=$(printf 'Authorization: Bearer %s\n' "$(<${tokenFile})" |
@@ -500,36 +567,100 @@ let
   dockerUnit = "user@${toString uid}.service";
 in
 {
+  imports = [ ./myparcelle-ci-release-first-options.nix ];
+
   assertions = [
     {
       assertion = reported == "/no-such-path" || reported == tokenFile;
       message = "myparcelle-ci-host expects ${tokenFile}, but sops-nix places it at ${reported}";
     }
+    {
+      assertion =
+        !releaseFirst.signalToken || signalReported == "/no-such-path" || signalReported == signalTokenFile;
+      message = "myparcelle-ci-host expects ${signalTokenFile}, but sops-nix places it at ${signalReported}";
+    }
+    {
+      assertion = releaseFirst.mode == "off" || releaseFirst.signalToken;
+      message = "myparcelle-ci-host: releaseFirst.mode ${releaseFirst.mode} needs releaseFirst.signalToken (the Actions: read token var)";
+    }
+    {
+      # Release-first runners must stay out of every route but the release pool's:
+      # no ci-01* label (host-bound, heavy, small, production image) and no compare.
+      assertion = lib.all (
+        label: !(lib.hasPrefix "ci-01" label) && label != "ci-compare"
+      ) releaseQueueLabels;
+      message = "myparcelle-ci-host: the release-first labels must carry no ci-01* label and no ci-compare";
+    }
+    {
+      assertion =
+        releaseFirstCap >= 1
+        && releaseFirstCap < lib.length heavySlotNumbers
+        && releaseFirstCap <= lib.length releaseFirstSlots;
+      message = "myparcelle-ci-host: the release-first cap must leave at least one normal heavy slot and fit the switchable slots";
+    }
   ];
 
-  # Per machine and prompted, never shared or minted: GitHub issues the token.
-  clan.core.vars.generators.myparcelle-ci-github-token = {
-    prompts."token" = {
-      description = "the GitHub token that mints ${hostId}'s runner registrations (fine-grained, tyrode-dev/myParcelle only, Administration: write)";
-      type = "hidden";
-    };
+  clan.core.vars.generators = lib.mkMerge [
+    # The host's own Actions: read token (runs and jobs of the repository only),
+    # declared where the inventory says so (fleet/ci-release-first.nix), prompted,
+    # never shared or minted, and read only by the release-signal helper.
+    (lib.mkIf releaseFirst.signalToken {
+      myparcelle-ci-release-signal-token = {
+        prompts."token" = {
+          description = "the GitHub token that lets ${hostId} read release qualification runs and jobs (fine-grained PAT, tyrode-dev/myParcelle only, Actions: read, nothing else)";
+          type = "hidden";
+        };
 
-    files."token" = {
-      secret = true;
-      owner = "root";
-      group = "root";
-      mode = "0400";
-    };
+        files."token" = {
+          secret = true;
+          owner = "root";
+          group = "root";
+          mode = "0400";
+        };
 
-    # One line of the token alphabet; a header, a JSON envelope or an empty
-    # paste is refused without being quoted.
-    script = ''
-      token=$(tr -d '\n' <"$prompts/token")
-      [[ "$token" =~ ^[A-Za-z0-9_]{20,}$ ]] ||
-        { echo "myparcelle-ci-github-token: token is not a GitHub token" >&2; exit 1; }
-      printf '%s\n' "$token" >"$out/token"
-    '';
-  };
+        # One line, the shape of a fine-grained personal access token; a header, a
+        # JSON envelope or an empty paste is refused without being quoted.
+        script = ''
+          token=$(tr -d '\n' <"$prompts/token")
+          [[ "$token" =~ ^github_pat_[A-Za-z0-9_]{82}$ ]] ||
+            { echo "myparcelle-ci-release-signal-token: token is not a fine-grained GitHub token" >&2; exit 1; }
+          printf '%s\n' "$token" >"$out/token"
+        '';
+      };
+    })
+
+    {
+      # Per machine and prompted, never shared or minted: GitHub issues the token.
+      myparcelle-ci-github-token = {
+        prompts."token" = {
+          description = "the GitHub token that mints ${hostId}'s runner registrations (fine-grained, tyrode-dev/myParcelle only, Administration: write)";
+          type = "hidden";
+        };
+
+        files."token" = {
+          secret = true;
+          owner = "root";
+          group = "root";
+          mode = "0400";
+        };
+
+        # One line of the token alphabet; a header, a JSON envelope or an empty
+        # paste is refused without being quoted.
+        script = ''
+          token=$(tr -d '\n' <"$prompts/token")
+          [[ "$token" =~ ^[A-Za-z0-9_]{20,}$ ]] ||
+            { echo "myparcelle-ci-github-token: token is not a GitHub token" >&2; exit 1; }
+          printf '%s\n' "$token" >"$out/token"
+        '';
+      };
+    }
+  ];
+
+  # The emergency flag `off` (the helper's, docs/hosts.md) sits here, away from the CI account's home.
+  systemd.tmpfiles.rules = [ "d ${releaseStateDirectory} 0700 root root -" ];
+
+  # Run as root. The operator reads `status` at a fixed root-owned path, never on PATH.
+  environment.etc."myparcelle-ci/release-signal".source = releaseSignalCommand;
 
   # Egress of everything the CI account's engine does for a job (the rootless
   # engine's own userspace networking emits it as this uid) is public
@@ -666,15 +797,23 @@ in
               "${asCI} ${lib.getExe prepare} ${slotNetwork slot}"
               "${lib.getExe reserveSlot} ${toString slot}"
               "${lib.getExe mintRunner} ${toString slot} ${
-                lib.escapeShellArg (builtins.toJSON (if light != null then light.labels else slotLabels slot))
-              }"
+                lib.escapeShellArg (
+                  if light != null || !(lib.elem slot releaseFirstSlots) then
+                    "-"
+                  else
+                    builtins.toJSON releaseQueueLabels
+                )
+              } ${lib.escapeShellArg (builtins.toJSON (if light != null then light.labels else slotLabels slot))}"
             ];
             ExecStart =
               if light != null then
                 "${lib.getExe startLightJob} ${toString slot} ${light.memory} ${light.cpus} ${slotNetwork slot}"
               else
                 "${lib.getExe startJob} ${toString slot} ${engineMemory slot} ${slotNetwork slot}";
-            ExecStopPost = "${lib.getExe stopJob} ${toString slot}";
+            ExecStopPost = [
+              "${lib.getExe stopJob} ${toString slot}"
+              "${releaseSignalCommand} disarm ${toString slot}"
+            ];
             Restart = "always";
             RestartSec = 5;
             TimeoutStartSec = "20min";

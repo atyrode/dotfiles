@@ -2,7 +2,9 @@
 # Host-wide admission drain for a CI host's runner slots (see
 # ./myparcelle-ci-drain.nix, which prepends the variables used below: flag,
 # api, repository, token_file, systemctl_bin, runner_log, state_root,
-# runtime_root, poll, start_wait and the slots array).
+# runtime_root, poll, start_wait and the slots array), after the removal
+# protocol it shares with the release-first surplus check
+# (./myparcelle-ci-runner-removal.bash).
 #
 #   on      create the drain flag, then, for each slot holding a minted runner
 #           that GitHub does not report busy, ask GitHub to delete that
@@ -57,31 +59,6 @@ lock() {
   install -d -m 0755 "$flag_dir"
   exec 9>"$flag_dir/lock"
   flock -n 9 || die "another on or off is running"
-}
-
-# github METHOD RUNNER_ID: sets code (the HTTP status, 000 without an answer) and
-# body (never printed). The Authorization header is written to curl's stdin by
-# a shell builtin, so the token is in no argv or environment.
-github() {
-  local response
-  response=$(printf 'Authorization: Bearer %s\n' "$(<"$token_file")" |
-    curl -q --silent --show-error --max-time 30 -H @- -X "$1" \
-      -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' \
-      --write-out '\n%{http_code}' \
-      "$api/repos/$repository/actions/runners/$2") || response=$'\n000'
-  code=${response##*$'\n'}
-  body=${response%$'\n'*}
-}
-
-# runner_busy RUNNER_ID: sets busy to yes or no; fails unless GitHub says so.
-runner_busy() {
-  github GET "$1"
-  [[ $code == 200 ]] || return 1
-  case $(jq -r '.busy' <<<"$body" 2>/dev/null || true) in
-    true) busy=yes ;;
-    false) busy=no ;;
-    *) return 1 ;;
-  esac
 }
 
 # inspect SLOT: sets phase and detail, and rid when a runner is registered.
@@ -151,60 +128,42 @@ inspect() {
 
 errors=0
 
-# job_started SLOT: 0 when the slot's runner log shows a job reached it (the
-# Worker process starts only for a job, as myparcelle-ci-job-weight.sh relies
-# on), 1 when it does not, 2 when the log cannot be read.
-job_started() {
-  local log
-  log=$("$runner_log" "$1") || return 2
-  if grep -q -e '^\[WORKER ' -e 'Running job: ' <<<"$log"; then
-    return 0
-  fi
-  return 1
-}
-
-# drain_registered SLOT RUNNER_ID: the only place a slot is stopped. A runner
-# GitHub reports busy is never deleted. 2xx from GitHub to the deletion is the
-# only proof the registration was removed, and even then the slot is stopped
-# only if its own runner log shows no job reached it first: GitHub has been seen
+# drain_registered SLOT RUNNER_ID: the only place a slot is stopped. The removal
+# protocol itself (./myparcelle-ci-runner-removal.bash) never deletes a runner
+# GitHub reports busy and counts only a 2xx as removal; the slot is stopped only
+# if its own runner log shows no job reached it first: GitHub has been seen
 # accepting the removal of a runner that had just been given one. Anything else
 # leaves the unit alone. The removal is remembered in the flag directory, so
 # `on` can be repeated when the slot could not be stopped (GitHub then answers
 # 404 for the id).
 drain_registered() {
-  local slot=$1 id=$2 marker refused rc=0
+  local slot=$1 id=$2 marker
   marker=$flag_dir/removed-$slot
   if [[ -s $marker && $(<"$marker") == "$id" ]]; then
     say "slot $slot: runner $id was removed from GitHub by an earlier on"
+    job_after_removal "$slot"
   else
-    if ! runner_busy "$id"; then
-      warn "slot $slot: GitHub answered HTTP $code reading runner $id; left running"
-      errors=$((errors + 1))
-      return 0
-    fi
-    if [[ $busy == yes ]]; then
-      say "slot $slot: running a job (runner $id is busy); not removed, it does not start again once the job ends"
-      return 0
-    fi
-    github DELETE "$id"
-    if [[ $code != 2?? ]]; then
-      refused=$code
-      if runner_busy "$id" && [[ $busy == yes ]]; then
-        say "slot $slot: running a job (GitHub refused to remove runner $id, HTTP $refused); it does not start again once the job ends"
-      else
-        warn "slot $slot: GitHub answered HTTP $refused removing runner $id and does not report it busy; left running"
-        errors=$((errors + 1))
-      fi
-      return 0
-    fi
-    printf '%s\n' "$id" >"$marker"
+    remove_runner "$slot" "$id" no "$marker"
   fi
-  job_started "$slot" || rc=$?
-  case $rc in
-    0)
+  case $removal in
+    unreadable)
+      warn "slot $slot: GitHub answered HTTP $removal_code reading runner $id; left running"
+      errors=$((errors + 1))
+      ;;
+    busy)
+      say "slot $slot: running a job (runner $id is busy); not removed, it does not start again once the job ends"
+      ;;
+    busy_refused)
+      say "slot $slot: running a job (GitHub refused to remove runner $id, HTTP $removal_code); it does not start again once the job ends"
+      ;;
+    refused)
+      warn "slot $slot: GitHub answered HTTP $removal_code removing runner $id and does not report it busy; left running"
+      errors=$((errors + 1))
+      ;;
+    removed_job)
       warn "slot $slot: a job reached runner $id before GitHub removed it; left running to finish (it may fail)"
       ;;
-    1)
+    removed)
       if "$systemctl_bin" stop "$(slot_unit "$slot")"; then
         rm -f "$marker"
         say "slot $slot: runner $id removed from GitHub; slot stopped"

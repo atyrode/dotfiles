@@ -259,6 +259,8 @@ let
       ]
       ++ lib.optionals (builtins.elem name ciHosts) [
         ../modules/nixos/myparcelle-ci-host.nix
+        # Release-first runner registration per host (mode and token var); a host the file does not name keeps `off`.
+        { myparcelle.ciHost.releaseFirst = (import ../fleet/ci-release-first.nix).${name} or { }; }
         ../modules/nixos/operator-alerts.nix
         ../modules/nixos/machine-metrics.nix
       ]

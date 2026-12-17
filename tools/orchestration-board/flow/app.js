@@ -146,6 +146,7 @@ var appState = {
   drawerStack: [],
   prFilter: { status: "all", lane: "all" },
   releaseNotesExpanded: false,
+  lanesExpanded: false,
   laneWorkExpanded: new Set(),
   mergedTodayLoaded: false,
   mergedLimits: { feat: MERGED_CHUNK_SIZE, rest: MERGED_CHUNK_SIZE },
@@ -159,6 +160,11 @@ var appState = {
   motion: {
     prev: new Map(),
     running: new Set()
+  },
+  gauges: {
+    releaseSig: null,
+    sessionsSig: null,
+    capSig: null
   },
   presenceBusy: false,
   finder: {
@@ -249,6 +255,38 @@ function clearNode(node) {
 
 function isPlainObject(val) {
   return Boolean(val && typeof val === "object" && !Array.isArray(val));
+}
+
+function escapeRegex(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function flashElement(node) {
+  if (!node || isReducedMotion()) return;
+  node.classList.remove("syn-flash");
+  void node.offsetWidth;
+  node.classList.add("syn-flash");
+}
+
+function makeLaneArrow() {
+  return el("div", { className: "syn-lane__arrow", "aria-hidden": "true" }, [
+    svgEl(
+      "svg",
+      { class: "syn-lane__arrow-h", viewBox: "0 0 28 16" },
+      [
+        svgEl("line", { x1: "2", y1: "8", x2: "25", y2: "8" }),
+        svgEl("polyline", { points: "20,4 25,8 20,12" })
+      ]
+    ),
+    svgEl(
+      "svg",
+      { class: "syn-lane__arrow-v", viewBox: "0 0 16 24" },
+      [
+        svgEl("line", { x1: "8", y1: "2", x2: "8", y2: "21" }),
+        svgEl("polyline", { points: "4,16 8,21 12,16" })
+      ]
+    )
+  ]);
 }
 
 function cleanStr(val) {
@@ -466,54 +504,19 @@ function makePill(meta, small, extraIconClass) {
   );
 }
 
-function makeDotPill(meta, small) {
-  return el(
-    "span",
-    {
-      className: small ? "ob-pill ob-pill--dot ob-pill--sm" : "ob-pill ob-pill--dot",
-      "data-status": meta.status,
-      title: meta.label
-    },
-    [
-      svgIcon(meta.icon, "ob-icon--sm"),
-      el("span", { className: "ob-sr-only", text: meta.label })
-    ]
-  );
-}
-
-function makeCount(num, label, status) {
-  return el(
-    "span",
-    { className: "ob-count", "data-status": status || null },
-    [
-      el("span", { className: "ob-count__num", text: String(num) }),
-      el("span", { className: "ob-count__label", text: label })
-    ]
-  );
+function makeCalmNote(iconId, text, status) {
+  return el("p", { className: "syn-calm-note", "data-status": status || null }, [
+    svgIcon(iconId || "ob-ic-done", "ob-icon--sm syn-calm-note__ic"),
+    el("span", { text: text })
+  ]);
 }
 
 function makeEmpty(title, hint) {
-  return el("div", { className: "ob-empty" }, [
-    el("span", { className: "ob-empty__icon", "aria-hidden": "true" }, [
-      svgIcon("ob-ic-check-calm", "ob-icon--lg")
-    ]),
-    el("div", { className: "ob-empty__body" }, [
-      el("p", { className: "ob-empty__title", text: title }),
-      hint ? el("p", { className: "ob-empty__hint", text: hint }) : null
-    ])
-  ]);
+  return makeCalmNote("ob-ic-done", hint ? title + " — " + hint : title, "done");
 }
 
 function makeUnreported(hint) {
-  return el("div", { className: "ob-unreported", "data-status": "unknown" }, [
-    el("span", { className: "ob-unreported__icon", "aria-hidden": "true" }, [
-      svgIcon("ob-ic-unknown", "ob-icon--lg")
-    ]),
-    el("div", { className: "ob-unreported__body" }, [
-      el("p", { className: "ob-unreported__title", text: "Not reported" }),
-      hint ? el("p", { className: "ob-unreported__hint", text: hint }) : null
-    ])
-  ]);
+  return makeCalmNote("ob-ic-unknown", hint || "Not reported", "unknown");
 }
 
 function makeInlineUnreported() {
@@ -1097,21 +1100,28 @@ function showToast(msg) {
   }, 5000);
 }
 
-function makeJumpButton(paneId, laneName, focusKey, primary, labelText) {
+function makeJumpButton(paneId, laneName, focusKey, primary, labelText, opts) {
+  var options = opts || {};
   var cls =
     primary === "ghost"
       ? "ob-btn ob-btn--ghost ob-btn--sm flow-need__btn"
       : primary
         ? "ob-btn ob-btn--primary ob-btn--sm"
         : "ob-btn ob-btn--secondary ob-btn--sm";
-  var btn = el("button", {
+  var label = labelText || "Jump to tab";
+  var attrs = {
     type: "button",
     className: cls,
     "data-focus-key": focusKey,
-    disabled: !appState.served,
-    text: labelText || "Jump to tab"
-  });
-  btn.addEventListener("click", function () {
+    disabled: !appState.served
+  };
+  var children = options.withIcon
+    ? [svgIcon("ob-ic-arrow-right", "ob-icon--sm"), el("span", { text: label })]
+    : null;
+  if (!children) attrs.text = label;
+  var btn = el("button", attrs, children);
+  btn.addEventListener("click", function (ev) {
+    ev.stopPropagation();
     handleJump(btn, paneId, laneName);
   });
   return btn;
@@ -1139,10 +1149,11 @@ function handleJump(btn, paneId, laneName) {
 function makeHoldButton(sessionKey, labelName, focusKey, opts) {
   var options = opts || {};
   var held = isSessionHeld(sessionKey, options.held);
-  var ariaText = held ? "Restore session" : "Hold session";
+  var resumeWord = options.resumeLabel || "Restore";
+  var ariaText = held ? "Resume session" : "Hold session";
   var titleText = held
-    ? "Restore session to Needs you"
-    : "Hold session (hide from Needs you until restored)";
+    ? "Resume session (restore to Needs you)"
+    : "Hold session (hide from Needs you until resumed)";
   var btn;
   if (options.iconOnly) {
     btn = el(
@@ -1157,6 +1168,20 @@ function makeHoldButton(sessionKey, labelName, focusKey, opts) {
       },
       [svgIcon(held ? "ob-ic-restore" : "ob-ic-parked", "ob-icon--sm")]
     );
+  } else if (options.withIcon) {
+    btn = el(
+      "button",
+      {
+        type: "button",
+        className: options.quiet
+          ? "ob-btn ob-btn--ghost ob-btn--sm flow-need__btn"
+          : "ob-btn ob-btn--secondary ob-btn--sm",
+        "data-focus-key": focusKey,
+        disabled: !appState.served,
+        title: titleText
+      },
+      [svgIcon(held ? "ob-ic-restore" : "ob-ic-parked", "ob-icon--sm"), el("span", { text: held ? resumeWord : "Hold" })]
+    );
   } else {
     btn = el("button", {
       type: "button",
@@ -1166,10 +1191,11 @@ function makeHoldButton(sessionKey, labelName, focusKey, opts) {
       "data-focus-key": focusKey,
       disabled: !appState.served,
       title: titleText,
-      text: held ? "Restore" : "Hold"
+      text: held ? resumeWord : "Hold"
     });
   }
-  btn.addEventListener("click", function () {
+  btn.addEventListener("click", function (ev) {
+    ev.stopPropagation();
     handleHoldToggle(btn, sessionKey, !held, labelName);
   });
   return btn;
@@ -1389,15 +1415,41 @@ function renderHeader() {
   if (refreshBtn) refreshBtn.hidden = !appState.served;
 
   var hlNode = document.getElementById("headline");
+  var hlSub = document.getElementById("headline-sub");
+  var needs = getNeedsCards();
+  var sess = computeSessionsBreakdown();
   if (hlNode) {
-    var hl = flow ? cleanStr(flow.headline) : null;
-    if (hl) {
-      hlNode.textContent = hl;
-      hlNode.hidden = false;
+    if (!needs.reported && !sess.reported) {
+      hlNode.textContent = "All quiet";
+    } else if (!needs.reported) {
+      hlNode.textContent = sess.working > 0
+        ? sess.working + (sess.working === 1 ? " session working" : " sessions working")
+        : "All quiet";
+    } else if (needs.cards.length === 0) {
+      hlNode.textContent = "All quiet";
+    } else if (needs.cards.length === 1) {
+      hlNode.textContent = "1 thing needs you";
     } else {
-      hlNode.textContent = "";
-      hlNode.hidden = true;
+      hlNode.textContent = needs.cards.length + " things need you";
     }
+  }
+  if (hlSub) {
+    var subLine = "";
+    if (!needs.reported && !sess.reported) {
+      subLine = "Waiting for the first snapshot";
+    } else if (sess.reported) {
+      if (sess.working > 0) {
+        subLine = sess.working + (sess.working === 1 ? " session working" : " sessions working");
+      } else if (sess.total > 0) {
+        subLine = sess.total + (sess.total === 1 ? " session" : " sessions") + " · none working";
+      } else {
+        subLine = "No active sessions";
+      }
+    } else {
+      subLine = "Needs-you queue not reported";
+    }
+    hlSub.textContent = subLine;
+    hlSub.hidden = !subLine;
   }
 }
 
@@ -1592,70 +1644,85 @@ function initPresenceDialog() {
 }
 
 /* --------------------------------------------------------------------------
-   Section: Needs You (flow.needsYou + merged activeAsks)
+   Cockpit Helpers: Smooth Scroll, Pure SVG Gauge Geometry & Data Derivation
    -------------------------------------------------------------------------- */
 
-function renderNeeds() {
+function scrollToTarget(node, focusSelector) {
+  if (!node) return;
+  var behavior = isReducedMotion() ? "auto" : "smooth";
+  if (typeof node.scrollIntoView === "function") {
+    node.scrollIntoView({ behavior: behavior, block: "start" });
+  }
+  if (focusSelector) {
+    var focusEl = node.querySelector(focusSelector);
+    if (focusEl && typeof focusEl.focus === "function") {
+      focusEl.focus({ preventScroll: true });
+    }
+  } else if (typeof node.focus === "function" && node.hasAttribute("tabindex")) {
+    node.focus({ preventScroll: true });
+  }
+}
+
+function polarToCartesian(cx, cy, r, angleDeg) {
+  var rad = ((angleDeg - 90) * Math.PI) / 180;
+  return {
+    x: cx + r * Math.cos(rad),
+    y: cy + r * Math.sin(rad)
+  };
+}
+
+function describeArc(cx, cy, r, startAngle, endAngle) {
+  var start = polarToCartesian(cx, cy, r, startAngle);
+  var end = polarToCartesian(cx, cy, r, endAngle);
+  var sweep = endAngle - startAngle;
+  var largeArc = Math.abs(sweep) > 180 ? 1 : 0;
+  var sweepFlag = sweep >= 0 ? 1 : 0;
+  return (
+    "M " +
+    start.x.toFixed(2) +
+    " " +
+    start.y.toFixed(2) +
+    " A " +
+    r.toFixed(2) +
+    " " +
+    r.toFixed(2) +
+    " 0 " +
+    largeArc +
+    " " +
+    sweepFlag +
+    " " +
+    end.x.toFixed(2) +
+    " " +
+    end.y.toFixed(2)
+  );
+}
+
+function arcLength(r, sweepDeg) {
+  return 2 * Math.PI * r * (Math.abs(sweepDeg) / 360);
+}
+
+function animateSvgStroke(pathEl, len, shouldAnimate) {
+  if (!shouldAnimate || isReducedMotion() || !(len > 0)) return;
+  pathEl.setAttribute("stroke-dasharray", len.toFixed(2));
+  pathEl.setAttribute("stroke-dashoffset", len.toFixed(2));
+  if (typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(function () {
+      requestAnimationFrame(function () {
+        pathEl.setAttribute("stroke-dashoffset", "0");
+      });
+    });
+  } else {
+    pathEl.setAttribute("stroke-dashoffset", "0");
+  }
+}
+
+function getNeedsCards() {
   var flow = appState.flow;
-  var countSlot = document.getElementById("needs-count");
-  var linksSlot = document.getElementById("needs-links");
-  var body = document.getElementById("needs-body");
-  if (!countSlot || !linksSlot || !body) return;
-  clearNode(countSlot);
-  clearNode(linksSlot);
-  clearNode(body);
-
-  var heldCount = getHeld().length;
-  var B = getBoard();
-  var queuedCount = B && Array.isArray(B.asks)
-    ? B.asks.filter(function (a) { return isPlainObject(a) && a.group !== "yours"; }).length
-    : 0;
-
-  var moreItems = [];
-  if (heldCount > 0) {
-    moreItems.push(
-      el("button", {
-        type: "button",
-        className: "flow-more__item",
-        "data-focus-key": "needs-open-held",
-        title: "Open held sessions to restore",
-        text: heldCount === 1 ? "1 session on hold" : heldCount + " sessions on hold",
-        onClick: function () { openDrawer("held", null, "needs-open-held"); }
-      })
-    );
-  }
-  if (queuedCount > 0) {
-    moreItems.push(
-      el("button", {
-        type: "button",
-        className: "flow-more__item",
-        "data-focus-key": "needs-open-asks",
-        title: "Open queued lane decisions",
-        text: queuedCount === 1
-          ? "1 question that sessions settle among themselves"
-          : queuedCount + " questions that sessions settle among themselves",
-        onClick: function () { openDrawer("asks", null, "needs-open-asks"); }
-      })
-    );
-  }
-  if (moreItems.length > 0) {
-    linksSlot.appendChild(
-      el("details", { className: "flow-more", "data-details-id": "needs-more" }, [
-        el("summary", { className: "flow-more__summary", "data-focus-key": "needs-more" }, [
-          svgIcon("ob-ic-chevron", "ob-icon--sm flow-more__chev"),
-          el("span", { text: "More" })
-        ]),
-        el("div", { className: "flow-more__menu" }, moreItems)
-      ])
-    );
-  }
-
-  var hasFlowNeeds = flow && Array.isArray(flow.needsYou);
+  var hasFlowNeeds = Boolean(flow && Array.isArray(flow.needsYou));
   var liveAsks = computeActiveAsks();
 
   if (!hasFlowNeeds && liveAsks.length === 0) {
-    body.appendChild(makeUnreported("Needs-you queue unavailable"));
-    return;
+    return { reported: false, cards: [] };
   }
 
   var cards = [];
@@ -1713,16 +1780,6 @@ function renderNeeds() {
     });
   }
 
-  if (cards.length === 0) {
-    body.appendChild(
-      el("p", { className: "flow-needs-empty" }, [
-        svgIcon("ob-ic-check-calm", "ob-icon--sm flow-needs-empty__icon"),
-        el("span", { text: "Nothing needs you right now." })
-      ])
-    );
-    return;
-  }
-
   cards.sort(function (a, b) {
     if (a.ms !== null && b.ms !== null) return a.ms - b.ms || a.idx - b.idx;
     if (a.ms !== null) return -1;
@@ -1730,25 +1787,1062 @@ function renderNeeds() {
     return a.idx - b.idx;
   });
 
-  countSlot.appendChild(makeCount(cards.length, "waiting", "waiting-you"));
+  return { reported: true, cards: cards };
+}
 
-  var grid = el("div", {
-    className: "flow-needs-grid",
-    "data-count": cards.length > 3 ? "many" : String(cards.length)
-  });
+function isWaitingOnOperatorText(text) {
+  if (!text) return false;
+  return /\b(?:you|your|operator)\b/i.test(text);
+}
+
+function computeSessionsBreakdown() {
+  var flow = appState.flow;
+  var hasFlowLanes = Boolean(flow && Array.isArray(flow.lanes));
+  var managed = hasFlowLanes ? getFlowLanes() : [];
+  var other = getOtherSessions();
+
+  if (!hasFlowLanes && other.length === 0 && getRawLanes().length === 0) {
+    return {
+      reported: false,
+      total: 0,
+      working: 0,
+      waitingYou: 0,
+      waitingSession: 0,
+      held: 0,
+      other: 0
+    };
+  }
+
+  var activeAsks = computeActiveAsks();
+  var askLanes = new Set();
+  var askSessionKeys = new Set();
+  for (var a = 0; a < activeAsks.length; a++) {
+    if (activeAsks[a].lane) askLanes.add(activeAsks[a].lane);
+    if (activeAsks[a].sessionKey) askSessionKeys.add(activeAsks[a].sessionKey);
+  }
+
+  var counts = {
+    reported: true,
+    total: 0,
+    working: 0,
+    waitingYou: 0,
+    waitingSession: 0,
+    held: 0,
+    other: 0
+  };
+
+  for (var i = 0; i < managed.length; i++) {
+    var l = managed[i];
+    counts.total++;
+    var held = isSessionHeld(l.sessionKey, l.held);
+    if (held) {
+      counts.held++;
+      continue;
+    }
+    var hasAsk = Boolean((l.id && askLanes.has(l.id)) || (l.sessionKey && askSessionKeys.has(l.sessionKey)));
+    var h = typeof l.health === "string" ? l.health : "unknown";
+    var isWorkingLane = h === "working" || l.working === true || (Array.isArray(l.flags) && l.flags.indexOf("working") !== -1);
+    if (hasAsk || (h === "waiting" && isWaitingOnOperatorText(l.waitingOn))) {
+      counts.waitingYou++;
+    } else if (h === "waiting") {
+      counts.waitingSession++;
+    } else if (isWorkingLane) {
+      counts.working++;
+    } else {
+      counts.other++;
+    }
+  }
+
+  for (var j = 0; j < other.length; j++) {
+    var s = other[j];
+    counts.total++;
+    var sHeld = isSessionHeld(s.sessionKey, s.held);
+    if (sHeld) {
+      counts.held++;
+      continue;
+    }
+    var sAsk = Boolean(s.sessionKey && askSessionKeys.has(s.sessionKey));
+    var sh = typeof s.health === "string" ? s.health : null;
+    if (sAsk || (sh === "waiting" && isWaitingOnOperatorText(s.waitingOn))) {
+      counts.waitingYou++;
+    } else if (sh === "waiting") {
+      counts.waitingSession++;
+    } else if (sh === "working" || s.working === true) {
+      counts.working++;
+    } else {
+      counts.other++;
+    }
+  }
+
+  return counts;
+}
+
+function computeProviderCapacitySummaries() {
+  var u = appState.usage;
+  if (!u.data || !Array.isArray(u.data.providers)) return null;
+  var providers = u.data.providers.filter(isPlainObject);
+  var out = [];
+
+  for (var p = 0; p < providers.length; p++) {
+    var prov = providers[p];
+    var pName = cleanStr(prov.name) || "Provider";
+    var unavailable = Boolean(prov.unavailable);
+    var accounts = Array.isArray(prov.accounts) ? prov.accounts.filter(isPlainObject) : [];
+    var lowest = null;
+    var anyStale = false;
+    var anyUnknown = false;
+    var fallbackWin = null;
+
+    for (var a = 0; a < accounts.length; a++) {
+      var acc = accounts[a];
+      var accTime = cleanStr(acc.asOf) || cleanStr(u.data.asOf);
+      var wins = Array.isArray(acc.windows) ? acc.windows.filter(isPlainObject) : [];
+      for (var w = 0; w < wins.length; w++) {
+        var win = wins[w];
+        var rawStatus = cleanStr(win.status);
+        var info = usageWindowInfo(win, accTime, unavailable);
+        var wLabel = cleanStr(win.label) || "Window";
+        var resetMs = parseIsoMs(win.reset);
+        var resetStr = resetMs !== null ? fmtParisShortAbs(resetMs) : null;
+        if (!fallbackWin) {
+          fallbackWin = { label: wLabel, resetStr: resetStr, resetMs: resetMs, rawStatus: rawStatus };
+        }
+        if (info.stale) {
+          anyStale = true;
+          continue;
+        }
+        if (rawStatus === "unknown" || info.pct === null) {
+          anyUnknown = true;
+          continue;
+        }
+        if (!lowest || info.pct < lowest.pct) {
+          lowest = {
+            pct: info.pct,
+            status: rawStatus === "limited" && info.status === "done" ? "stale" : info.status,
+            limited: rawStatus === "limited",
+            label: wLabel,
+            resetStr: resetStr,
+            resetMs: resetMs
+          };
+        }
+      }
+    }
+
+    if (unavailable) {
+      out.push({
+        name: pName,
+        pct: null,
+        status: "unknown",
+        badgeText: "Unavailable",
+        badgeIcon: "ob-ic-unknown",
+        valText: "Unknown",
+        subText: "Telemetry unavailable"
+      });
+    } else if (lowest) {
+      var badgeText = lowest.limited
+        ? "Limited"
+        : lowest.pct <= 10
+          ? "Critical"
+          : lowest.pct <= 25
+            ? "Low"
+            : "OK";
+      var badgeIcon = lowest.limited
+        ? "ob-ic-stale"
+        : lowest.pct <= 10
+          ? "ob-ic-blocked"
+          : lowest.pct <= 25
+            ? "ob-ic-stale"
+            : "ob-ic-done";
+      var subParts = [lowest.label];
+      if (lowest.resetStr) subParts.push("resets " + lowest.resetStr);
+      out.push({
+        name: pName,
+        pct: lowest.pct,
+        status: lowest.status,
+        badgeText: badgeText,
+        badgeIcon: badgeIcon,
+        valText: lowest.pct + "% left",
+        subText: subParts.join(" · ")
+      });
+    } else if (anyStale) {
+      out.push({
+        name: pName,
+        pct: null,
+        status: "stale",
+        badgeText: "Stale",
+        badgeIcon: "ob-ic-stale",
+        valText: "Stale",
+        subText: fallbackWin ? fallbackWin.label + " · snapshot stale" : "Snapshot stale"
+      });
+    } else {
+      out.push({
+        name: pName,
+        pct: null,
+        status: "unknown",
+        badgeText: "Unknown",
+        badgeIcon: "ob-ic-unknown",
+        valText: "Unknown",
+        subText: fallbackWin ? fallbackWin.label + " · not reported" : (anyUnknown ? "Status unknown" : "Not reported")
+      });
+    }
+  }
+
+  return out;
+}
+
+/* --------------------------------------------------------------------------
+   Section: Cockpit Instrument Row (4 Instruments)
+   -------------------------------------------------------------------------- */
+
+function buildNeedsInstrument() {
+  var needs = getNeedsCards();
+  var heldCount = getHeld().length;
+  var count = needs.cards.length;
+  var isLit = needs.reported && count > 0;
+  var tagMeta = !needs.reported
+    ? { status: "unknown", icon: "ob-ic-unknown", label: "Unknown" }
+    : isLit
+      ? { status: "waiting-you", icon: "ob-ic-waiting-you", label: "Action" }
+      : { status: "done", icon: "ob-ic-done", label: "Clear" };
+
+  var lampChildren = [];
+  var lampClass = "cp-lamp";
+
+  if (!needs.reported) {
+    lampClass += " cp-lamp--unknown";
+    lampChildren.push(
+      el("div", { className: "cp-lamp__readout" }, [
+        svgIcon("ob-ic-unknown", "ob-icon--lg"),
+        el("span", { className: "cp-lamp__num", text: "—" })
+      ]),
+      el("span", { className: "cp-lamp__word", text: "Not reported" })
+    );
+  } else if (count === 0) {
+    lampClass += " cp-lamp--clear";
+    lampChildren.push(
+      el("div", { className: "cp-lamp__readout" }, [
+        svgIcon("ob-ic-done", "cp-lamp__check"),
+        el("span", { className: "cp-lamp__num", text: "0" })
+      ]),
+      el("span", { className: "cp-lamp__word", text: "All clear" })
+    );
+  } else {
+    lampClass += " cp-lamp--lit";
+    var pipCount = Math.min(12, count);
+    var pips = [];
+    for (var i = 0; i < pipCount; i++) {
+      pips.push(el("span", { className: "cp-pip", "aria-hidden": "true" }));
+    }
+    if (count > 12) {
+      pips.push(el("span", { className: "cp-pip-more", text: "+" + (count - 12) }));
+    }
+    lampChildren.push(
+      el("div", { className: "cp-lamp__readout" }, [
+        el("span", { className: "cp-lamp__num", text: String(count) })
+      ]),
+      el("span", { className: "cp-lamp__word", text: count === 1 ? "Decision waiting" : "Decisions waiting" }),
+      el("div", { className: "cp-pips", "aria-hidden": "true" }, pips)
+    );
+  }
+
+  var footLeft = heldCount > 0
+    ? el("span", { className: "cp-inst__foot-text" }, [
+        svgIcon("ob-ic-parked", "ob-icon--sm"),
+        el("span", { text: heldCount + " on hold" })
+      ])
+    : el("span", { className: "cp-inst__foot-text" }, [
+        svgIcon("ob-ic-waiting-you", "ob-icon--sm"),
+        el("span", { text: isLit ? "Review queue below" : "Nothing held" })
+      ]);
+
+  var ariaSummary = !needs.reported
+    ? "Needs you: not reported"
+    : count === 0
+      ? "Needs you: 0, all clear" + (heldCount > 0 ? ", " + heldCount + " on hold" : "")
+      : "Needs you: " + count + (count === 1 ? " item waiting" : " items waiting") + (heldCount > 0 ? ", " + heldCount + " on hold" : "") + ". Jump to Needs you section";
+
+  var bodyNodes = [
+    el(
+      "div",
+      {
+        className: lampClass,
+        role: "img",
+        "aria-label": ariaSummary
+      },
+      lampChildren
+    )
+  ];
+
+  if (isLit && needs.cards[0] && cleanStr(needs.cards[0].question)) {
+    bodyNodes.push(
+      el("div", { className: "cp-need-preview" }, [
+        el("p", { className: "cp-need-preview__quote", text: needs.cards[0].question })
+      ])
+    );
+  } else if (needs.reported && count === 0) {
+    bodyNodes.push(
+      el("p", { className: "cp-need-calm", text: "No operator decisions waiting." })
+    );
+  }
+
+  return el(
+    "button",
+    {
+      type: "button",
+      id: "inst-needs",
+      className: "cp-inst cp-inst--needs",
+      "data-focus-key": "inst-needs",
+      "data-lit": isLit ? "true" : "false",
+      "aria-label": ariaSummary,
+      onClick: function () {
+        scrollToTarget(document.getElementById("needs-section"));
+      }
+    },
+    [
+      el("div", { className: "cp-inst__head" }, [
+        el("span", { className: "cp-inst__label" }, [
+          svgIcon("ob-ic-waiting-you", "cp-inst__label-ic"),
+          el("span", { text: "Needs you" })
+        ]),
+        el("span", { className: "cp-inst__tag", "data-status": tagMeta.status }, [
+          svgIcon(tagMeta.icon, "ob-icon--sm"),
+          el("span", { text: tagMeta.label })
+        ])
+      ]),
+      el("div", { className: "cp-inst__body" }, bodyNodes),
+      el("div", { className: "cp-inst__foot" }, [
+        footLeft,
+        el("span", { className: "cp-inst__jump", "aria-hidden": "true" }, [
+          el("span", { text: "View" }),
+          svgIcon("ob-ic-arrow-down", "ob-icon--sm")
+        ])
+      ])
+    ]
+  );
+}
+
+function buildReleaseInstrument() {
+  var flow = appState.flow;
+  var rel = flow && isPlainObject(flow.release) ? flow.release : null;
+  var steps = rel && Array.isArray(rel.steps) ? rel.steps.filter(isPlainObject) : [];
+  var relStatusKey = rel && typeof rel.status === "string" ? rel.status : "unknown";
+  var relMeta = getReleaseStatusMeta(relStatusKey);
+  var shortStatusWord =
+    relStatusKey === "ready"
+      ? "Ready"
+      : relStatusKey === "blocked"
+        ? "Blocked"
+        : relStatusKey === "shipping"
+          ? "Shipping"
+          : "Unknown";
+
+  var doneCount = 0;
+  var currentStep = null;
+  var priority = { "needs-you": 0, blocked: 1, active: 2, queued: 3, unknown: 4 };
+  var bestRank = 99;
+  var sigParts = [relStatusKey];
+
+  for (var i = 0; i < steps.length; i++) {
+    var st = typeof steps[i].status === "string" ? steps[i].status : "unknown";
+    sigParts.push(st);
+    if (st === "done") {
+      doneCount++;
+    } else {
+      var r = Object.prototype.hasOwnProperty.call(priority, st) ? priority[st] : 4;
+      if (r < bestRank) {
+        bestRank = r;
+        currentStep = steps[i];
+      }
+    }
+  }
+
+  var sig = sigParts.join(",");
+  var shouldAnimate = appState.gauges.releaseSig !== sig;
+  appState.gauges.releaseSig = sig;
+
+  // Build Radial SVG Gauge (viewBox 160x160, ring r=62; no decorative bezel ticks)
+  var cx = 80;
+  var cy = 80;
+  var r = 62;
+  var svgChildren = [];
+
+  if (steps.length === 0) {
+    svgChildren.push(svgEl("circle", { class: "cp-arc-track--dashed", cx: cx, cy: cy, r: r }));
+  } else {
+    var n = steps.length;
+    var gap = n === 1 ? 0 : Math.min(9, Math.max(4, Math.round(64 / n)));
+    var stepSpan = 360 / n;
+    var segSweep = Math.max(4, stepSpan - gap);
+
+    for (var s = 0; s < n; s++) {
+      var stepObj = steps[s];
+      var status = typeof stepObj.status === "string" ? stepObj.status : "unknown";
+      var startA = s * stepSpan + gap / 2;
+      var endA = startA + segSweep;
+      var effectiveEnd = n === 1 ? 359.5 : endA;
+
+      if (status === "blocked" && segSweep > 14) {
+        // Blocked: split arc with crisp central notch/gap marker so unmistakable without colour
+        var midA = (startA + effectiveEnd) / 2;
+        var notchHalf = Math.min(5, segSweep * 0.16);
+        var pLeft = svgEl("path", {
+          class: "cp-arc-seg cp-arc-seg--blocked",
+          d: describeArc(cx, cy, r, startA, midA - notchHalf)
+        });
+        var pRight = svgEl("path", {
+          class: "cp-arc-seg cp-arc-seg--blocked",
+          d: describeArc(cx, cy, r, midA + notchHalf, effectiveEnd)
+        });
+        animateSvgStroke(pLeft, arcLength(r, midA - notchHalf - startA), shouldAnimate);
+        animateSvgStroke(pRight, arcLength(r, effectiveEnd - (midA + notchHalf)), shouldAnimate);
+        svgChildren.push(pLeft, pRight);
+
+        // Radial notch marker across the gap
+        var nIn = polarToCartesian(cx, cy, r - 6, midA);
+        var nOut = polarToCartesian(cx, cy, r + 6, midA);
+        svgChildren.push(
+          svgEl("line", {
+            class: "cp-arc-notch",
+            x1: nIn.x.toFixed(1),
+            y1: nIn.y.toFixed(1),
+            x2: nOut.x.toFixed(1),
+            y2: nOut.y.toFixed(1)
+          })
+        );
+      } else {
+        var segClass =
+          status === "done"
+            ? "cp-arc-seg cp-arc-seg--done"
+            : status === "active"
+              ? "cp-arc-seg cp-arc-seg--active"
+              : status === "needs-you"
+                ? "cp-arc-seg cp-arc-seg--needs-you"
+                : status === "blocked"
+                  ? "cp-arc-seg cp-arc-seg--blocked"
+                  : status === "queued"
+                    ? "cp-arc-seg cp-arc-seg--queued"
+                    : "cp-arc-seg cp-arc-seg--unknown";
+
+        var segPath = svgEl("path", {
+          class: segClass,
+          d: describeArc(cx, cy, r, startA, effectiveEnd)
+        });
+        if (status !== "unknown") {
+          animateSvgStroke(segPath, arcLength(r, effectiveEnd - startA), shouldAnimate);
+        }
+        svgChildren.push(segPath);
+
+        if (status === "active") {
+          var tip = polarToCartesian(cx, cy, r, effectiveEnd);
+          svgChildren.push(
+            svgEl("circle", { class: "cp-arc-needle-halo", cx: tip.x.toFixed(1), cy: tip.y.toFixed(1), r: "7" }),
+            svgEl("circle", { class: "cp-arc-needle", cx: tip.x.toFixed(1), cy: tip.y.toFixed(1), r: "3.75" })
+          );
+        }
+      }
+    }
+  }
+
+  var dialAria = steps.length === 0
+    ? "Release progress: not reported"
+    : "Release progress, " + doneCount + " of " + steps.length + " steps done, status " + shortStatusWord;
+
+  var dialSvg = svgEl(
+    "svg",
+    { class: "cp-dial__svg", viewBox: "0 0 160 160", "aria-hidden": "true" },
+    svgChildren
+  );
+
+  var isUnreportedDial = steps.length === 0 && !rel;
+  var centerEl = el("div", { className: "cp-dial__center" }, [
+    steps.length === 0
+      ? el("span", { className: "cp-dial__ratio" }, [
+          el("span", { className: "cp-dial__done cp-dial__done--empty", text: "—" })
+        ])
+      : el("span", { className: "cp-dial__ratio" }, [
+          el("span", { className: "cp-dial__done", text: String(doneCount) }),
+          el("span", { className: "cp-dial__total", text: "/" + steps.length })
+        ]),
+    isUnreportedDial
+      ? el("span", { className: "cp-dial__status cp-dial__status--wrapped", "data-status": "unknown" }, [
+          el("span", { text: "Not" }),
+          el("span", { text: "reported" })
+        ])
+      : el("span", {
+          className: "cp-dial__status",
+          "data-status": relMeta.status,
+          text: shortStatusWord
+        })
+  ]);
+
+  var dialBox = el("div", { className: "cp-dial", role: "img", "aria-label": dialAria }, [dialSvg, centerEl]);
+
+  // Current step, owner & ETA lines (never clipped with ellipsis)
+  var metaChildren = [];
+  if (steps.length === 0) {
+    metaChildren.push(
+      el("div", { className: "cp-release-current" }, [
+        el("span", { className: "cp-release-current__kicker", text: "Pipeline" }),
+        el("span", { className: "cp-release-current__step", text: rel ? "No release steps" : "Not reported" })
+      ])
+    );
+  } else if (currentStep) {
+    var curOwner = cleanStr(currentStep.owner);
+    var curSt = typeof currentStep.status === "string" ? currentStep.status : "unknown";
+    var stepKicker =
+      curSt === "blocked"
+        ? "Blocked at"
+        : curSt === "needs-you"
+          ? "Needs you at"
+          : curSt === "active"
+            ? "Now at"
+            : curSt === "queued"
+              ? "Next up"
+              : "Current step";
+    metaChildren.push(
+      el("div", { className: "cp-release-current" }, [
+        el("span", { className: "cp-release-current__kicker", text: stepKicker }),
+        el("span", {
+          className: "cp-release-current__step",
+          text: cleanStr(currentStep.label) || "Step in progress"
+        }),
+        curOwner
+          ? el("div", { className: "cp-release-owner" }, [
+              svgIcon("ob-ic-owner", "ob-icon--sm cp-release-owner__ic"),
+              el("span", { className: "cp-release-owner__label", text: "Owner:" }),
+              el("span", { className: "ob-lane", text: curOwner })
+            ])
+          : null
+      ])
+    );
+  } else {
+    metaChildren.push(
+      el("div", { className: "cp-release-current" }, [
+        el("span", { className: "cp-release-current__kicker", text: "Complete" }),
+        el("span", { className: "cp-release-current__step", text: "All " + steps.length + " steps done" })
+      ])
+    );
+  }
+
+  var etaText = rel ? cleanStr(rel.eta) : null;
+  if (etaText) {
+    metaChildren.push(
+      el("span", { className: "cp-release-eta" }, [
+        svgIcon("ob-ic-clock", "ob-icon--sm cp-release-eta__ic"),
+        el("span", { className: "cp-release-eta__text", text: "ETA: " + etaText })
+      ])
+    );
+  }
+
+  return el(
+    "button",
+    {
+      type: "button",
+      id: "inst-release",
+      className: "cp-inst cp-inst--release",
+      "data-focus-key": "inst-release",
+      "aria-label": dialAria + ". Jump to Next release flow",
+      onClick: function () {
+        scrollToTarget(document.getElementById("release-section"));
+      }
+    },
+    [
+      el("div", { className: "cp-inst__head" }, [
+        el("span", { className: "cp-inst__label" }, [
+          svgIcon("ob-ic-sec-release", "cp-inst__label-ic"),
+          el("span", { text: "Next release" })
+        ]),
+        el("span", { className: "cp-inst__tag", "data-status": relMeta.status }, [
+          svgIcon(relMeta.icon, "ob-icon--sm"),
+          el("span", { text: shortStatusWord })
+        ])
+      ]),
+      el("div", { className: "cp-inst__body" }, [
+        el("div", { className: "cp-radial-wrap" }, [
+          dialBox,
+          el("div", { className: "cp-release-meta" }, metaChildren)
+        ])
+      ]),
+      el("div", { className: "cp-inst__foot" }, [
+        el("span", { className: "cp-inst__foot-text" }, [
+          svgIcon("ob-ic-arrow-right", "ob-icon--sm"),
+          el("span", { text: steps.length > 0 ? steps.length + " pipeline steps" : "Release status" })
+        ]),
+        el("span", { className: "cp-inst__jump", "aria-hidden": "true" }, [
+          el("span", { text: "Flow" }),
+          svgIcon("ob-ic-arrow-down", "ob-icon--sm")
+        ])
+      ])
+    ]
+  );
+}
+
+function buildSessionsInstrument() {
+  var s = computeSessionsBreakdown();
+  var categories = [
+    { key: "working", label: "Working", count: s.working, status: "working", icon: "ob-ic-working", segCls: "cp-sess-seg--working" },
+    { key: "waitingYou", label: "On you", count: s.waitingYou, status: "waiting-you", icon: "ob-ic-waiting-you", segCls: "cp-sess-seg--waiting-you" },
+    { key: "waitingSession", label: "On peer", count: s.waitingSession, status: "waiting-session", icon: "ob-ic-waiting-session", segCls: "cp-sess-seg--waiting-session" },
+    { key: "held", label: "Held", count: s.held, status: "parked", icon: "ob-ic-parked", segCls: "cp-sess-seg--held" },
+    { key: "other", label: "Idle / stale", count: s.other, status: "stale", icon: "ob-ic-stale", segCls: "cp-sess-seg--stale" }
+  ];
+
+  var sig = [s.reported, s.working, s.waitingYou, s.waitingSession, s.held, s.other].join(",");
+  var shouldAnimate = appState.gauges.sessionsSig !== sig;
+  appState.gauges.sessionsSig = sig;
+
+  // Semicircular gauge: viewBox 200x112, center (100, 100), r = 76, angles -90° (left) to +90° (right)
+  var cx = 100;
+  var cy = 100;
+  var r = 76;
+  var svgChildren = [];
+
+  if (!s.reported || s.total === 0) {
+    svgChildren.push(
+      svgEl("path", {
+        class: "cp-arc-track--dashed",
+        d: describeArc(cx, cy, r, -90, 90)
+      })
+    );
+  } else {
+    // Background track
+    svgChildren.push(
+      svgEl("path", {
+        class: "cp-arc-track",
+        d: describeArc(cx, cy, r, -90, 90)
+      })
+    );
+
+    var activeCats = categories.filter(function (c) { return c.count > 0; });
+    var gapDeg = activeCats.length > 1 ? 3.5 : 0;
+    var usableDeg = 180 - gapDeg * (activeCats.length - 1);
+    var cursor = -90;
+
+    for (var i = 0; i < activeCats.length; i++) {
+      var cat = activeCats[i];
+      var sweep = Math.max(2, (cat.count / s.total) * usableDeg);
+      var segStart = cursor;
+      var segEnd = Math.min(90, cursor + sweep);
+      var path = svgEl("path", {
+        class: "cp-sess-seg " + cat.segCls,
+        d: describeArc(cx, cy, r, segStart, segEnd)
+      });
+      animateSvgStroke(path, arcLength(r, segEnd - segStart), shouldAnimate);
+      svgChildren.push(path);
+      cursor = segEnd + gapDeg;
+    }
+  }
+
+  var legendItems = [];
+  var ariaParts = [];
+  for (var k = 0; k < categories.length; k++) {
+    var c = categories[k];
+    if (c.count <= 0) continue;
+    ariaParts.push(c.count + " " + c.label.toLowerCase());
+    legendItems.push(
+      el("li", { className: "cp-sess-legend__item", "data-status": c.status }, [
+        svgIcon(c.icon, "cp-sess-legend__ic"),
+        el("span", { className: "cp-sess-legend__name", text: c.label }),
+        el("span", { className: "cp-sess-legend__val", text: String(c.count) })
+      ])
+    );
+  }
+
+  var semiAria = !s.reported
+    ? "Sessions: not reported"
+    : s.total === 0
+      ? "Sessions: 0 active"
+      : "Sessions: " + s.total + " total, " + ariaParts.join(", ");
+
+  var tagMeta = !s.reported
+    ? { status: "unknown", icon: "ob-ic-unknown", label: "Unknown" }
+    : s.working > 0
+      ? { status: "working", icon: "ob-ic-working", label: s.working + " live" }
+      : { status: "parked", icon: "ob-ic-parked", label: "Quiet" };
+
+  var semiEl = el("div", { className: "cp-semi", role: "img", "aria-label": semiAria }, [
+    svgEl("svg", { class: "cp-semi__svg", viewBox: "0 0 200 112", "aria-hidden": "true" }, svgChildren),
+    el("div", { className: "cp-semi__center" }, [
+      el("span", { className: "cp-semi__num", text: s.reported ? String(s.working) : "—" }),
+      el("span", { className: "cp-semi__sub", text: s.reported ? "working / " + s.total : "Not reported" })
+    ])
+  ]);
+
+  return el(
+    "button",
+    {
+      type: "button",
+      id: "inst-sessions",
+      className: "cp-inst cp-inst--sessions",
+      "data-focus-key": "inst-sessions",
+      "aria-label": semiAria + ". Jump to Sessions lanes",
+      onClick: function () {
+        var sec = document.getElementById("sessions-section");
+        if (sec) {
+          scrollToTarget(sec, ".syn-lane__name-btn");
+          if (!sec.querySelector(".syn-lane__name-btn")) {
+            var h = document.getElementById("sessions-heading");
+            if (h) h.focus({ preventScroll: true });
+          }
+        }
+      }
+    },
+    [
+      el("div", { className: "cp-inst__head" }, [
+        el("span", { className: "cp-inst__label" }, [
+          svgIcon("ob-ic-fold-sessions", "cp-inst__label-ic"),
+          el("span", { text: "Sessions" })
+        ]),
+        el("span", { className: "cp-inst__tag", "data-status": tagMeta.status }, [
+          svgIcon(tagMeta.icon, "ob-icon--sm"),
+          el("span", { text: tagMeta.label })
+        ])
+      ]),
+      el("div", { className: "cp-inst__body" }, [
+        semiEl,
+        legendItems.length > 0 ? el("ul", { className: "cp-sess-legend" }, legendItems) : null
+      ]),
+      el("div", { className: "cp-inst__foot" }, [
+        el("span", { className: "cp-inst__foot-text" }, [
+          svgIcon("ob-ic-fold-sessions", "ob-icon--sm"),
+          el("span", { text: s.reported ? s.total + " total sessions" : "Sessions unavailable" })
+        ]),
+        el("span", { className: "cp-inst__jump", "aria-hidden": "true" }, [
+          el("span", { text: "Open" }),
+          svgIcon("ob-ic-arrow-down", "ob-icon--sm")
+        ])
+      ])
+    ]
+  );
+}
+
+function buildCapacityMeterSvg(item) {
+  // Clean horizontal quarter-marked SVG meter (viewBox 200x12)
+  var children = [];
+  if (item.pct === null) {
+    children.push(
+      svgEl("rect", { class: "cp-cap-meter__hollow", x: "1", y: "1", width: "198", height: "10", rx: "3" })
+    );
+  } else {
+    var clamped = Math.max(0, Math.min(100, item.pct));
+    var fillW = Math.max(clamped > 0 ? 4 : 0, (clamped / 100) * 198);
+    children.push(
+      svgEl("rect", { class: "cp-cap-meter__track", x: "1", y: "1", width: "198", height: "10", rx: "3" }),
+      svgEl("rect", { class: "cp-cap-meter__fill", x: "1", y: "1", width: fillW.toFixed(1), height: "10", rx: "3" })
+    );
+  }
+  // Quarter markers (25%, 50%, 75%) carry scale data
+  var ticks = [25, 50, 75];
+  for (var i = 0; i < ticks.length; i++) {
+    var x = 1 + (ticks[i] / 100) * 198;
+    children.push(
+      svgEl("line", { class: "cp-cap-meter__tick", x1: x.toFixed(1), y1: "1", x2: x.toFixed(1), y2: "11" })
+    );
+  }
+  return svgEl("svg", {
+    class: "cp-cap-meter",
+    viewBox: "0 0 200 12",
+    preserveAspectRatio: "none",
+    "aria-hidden": "true"
+  }, children);
+}
+
+function buildCapacityInstrument() {
+  var u = appState.usage;
+  var summaries = computeProviderCapacitySummaries();
+  var bodyNodes = [];
+  var tagMeta = { status: "unknown", icon: "ob-ic-unknown", label: "Unknown" };
+  var ariaSummary = "Capacity: loading";
+  var footLabel = "Lowest remaining window";
+
+  if (!appState.served && !u.data) {
+    tagMeta = { status: "unknown", icon: "ob-ic-unknown", label: "Offline" };
+    ariaSummary = "Capacity: unavailable offline";
+    bodyNodes.push(
+      el("div", { className: "cp-cap-empty" }, [
+        svgIcon("ob-ic-unknown", "ob-icon--lg"),
+        el("span", { text: "Unavailable offline" })
+      ])
+    );
+  } else if (u.inflight && !u.data) {
+    tagMeta = { status: "working", icon: "ob-ic-working", label: "Loading" };
+    ariaSummary = "Capacity: loading";
+    bodyNodes.push(
+      el("div", { className: "cp-cap-list", "aria-busy": "true" }, [
+        el("div", { className: "cp-skel-row" }, [
+          el("div", { className: "cp-skel-bar cp-skel-bar--short" }),
+          el("div", { className: "cp-skel-bar" })
+        ]),
+        el("div", { className: "cp-skel-row" }, [
+          el("div", { className: "cp-skel-bar cp-skel-bar--short" }),
+          el("div", { className: "cp-skel-bar" })
+        ]),
+        el("div", { className: "cp-skel-row" }, [
+          el("div", { className: "cp-skel-bar cp-skel-bar--short" }),
+          el("div", { className: "cp-skel-bar" })
+        ])
+      ])
+    );
+  } else if (u.error && !u.data) {
+    tagMeta = { status: "blocked", icon: "ob-ic-blocked", label: "Error" };
+    ariaSummary = "Capacity: unavailable";
+    bodyNodes.push(
+      el("div", { className: "cp-cap-empty" }, [
+        svgIcon("ob-ic-unknown", "ob-icon--lg"),
+        el("span", { text: "Unavailable" })
+      ])
+    );
+  } else if (!summaries || summaries.length === 0) {
+    tagMeta = { status: "unknown", icon: "ob-ic-unknown", label: "Unknown" };
+    ariaSummary = "Capacity: not reported";
+    bodyNodes.push(
+      el("div", { className: "cp-cap-empty" }, [
+        svgIcon("ob-ic-unknown", "ob-icon--lg"),
+        el("span", { text: "Not reported" })
+      ])
+    );
+  } else {
+    var lowestPct = null;
+    var worstStatus = "done";
+    var rankMap = { blocked: 3, stale: 2, unknown: 1, done: 0 };
+    var rows = [];
+    var parts = [];
+
+    for (var i = 0; i < summaries.length; i++) {
+      var item = summaries[i];
+      if (item.pct !== null && (lowestPct === null || item.pct < lowestPct)) {
+        lowestPct = item.pct;
+      }
+      if ((rankMap[item.status] || 0) > (rankMap[worstStatus] || 0)) {
+        worstStatus = item.status;
+      }
+      parts.push(item.name + " " + item.valText + " (" + item.badgeText + ")");
+
+      var meterWrapAttrs = {
+        className: "cp-cap-row",
+        "data-status": item.status
+      };
+      if (item.pct !== null) {
+        meterWrapAttrs.role = "meter";
+        meterWrapAttrs["aria-label"] = item.name + " capacity, " + item.valText + ", " + item.badgeText;
+        meterWrapAttrs["aria-valuemin"] = "0";
+        meterWrapAttrs["aria-valuemax"] = "100";
+        meterWrapAttrs["aria-valuenow"] = String(item.pct);
+      } else {
+        meterWrapAttrs.role = "img";
+        meterWrapAttrs["aria-label"] = item.name + " capacity, " + item.badgeText;
+      }
+
+      rows.push(
+        el("div", meterWrapAttrs, [
+          el("div", { className: "cp-cap-row__top" }, [
+            el("span", { className: "cp-cap-row__name-wrap" }, [
+              el("span", { className: "cp-cap-row__name", text: item.name }),
+              el("span", { className: "cp-cap-row__badge", "data-status": item.status }, [
+                svgIcon(item.badgeIcon, "ob-icon--sm"),
+                el("span", { text: item.badgeText })
+              ])
+            ]),
+            el("span", { className: "cp-cap-row__val", text: item.valText })
+          ]),
+          buildCapacityMeterSvg(item),
+          el("span", { className: "cp-cap-row__sub", text: item.subText, title: item.subText })
+        ])
+      );
+    }
+
+    if (lowestPct !== null) {
+      tagMeta =
+        worstStatus === "blocked"
+          ? { status: "blocked", icon: "ob-ic-blocked", label: lowestPct + "% min" }
+          : worstStatus === "stale"
+            ? { status: "stale", icon: "ob-ic-stale", label: lowestPct + "% min" }
+            : { status: "done", icon: "ob-ic-done", label: lowestPct + "% min" };
+    } else if (worstStatus === "stale") {
+      tagMeta = { status: "stale", icon: "ob-ic-stale", label: "Stale" };
+    }
+    ariaSummary = "Capacity: " + parts.join(", ");
+    bodyNodes.push(el("div", { className: "cp-cap-list" }, rows));
+    if (u.data && cleanStr(u.data.asOf)) {
+      var asMs = parseIsoMs(u.data.asOf);
+      if (asMs !== null) footLabel = "As of " + fmtParisHHMM(asMs) + " Paris";
+    }
+  }
+
+  return el(
+    "button",
+    {
+      type: "button",
+      id: "inst-capacity",
+      className: "cp-inst cp-inst--capacity",
+      "data-focus-key": "inst-capacity",
+      "aria-label": ariaSummary + ". Open Remaining capacity details",
+      onClick: function () {
+        openCapacitySection();
+      }
+    },
+    [
+      el("div", { className: "cp-inst__head" }, [
+        el("span", { className: "cp-inst__label" }, [
+          svgIcon("ob-ic-fold-capacity", "cp-inst__label-ic"),
+          el("span", { text: "Capacity" })
+        ]),
+        el("span", { className: "cp-inst__tag", "data-status": tagMeta.status }, [
+          svgIcon(tagMeta.icon, "ob-icon--sm"),
+          el("span", { text: tagMeta.label })
+        ])
+      ]),
+      el("div", { className: "cp-inst__body" }, bodyNodes),
+      el("div", { className: "cp-inst__foot" }, [
+        el("span", { className: "cp-inst__foot-text" }, [
+          svgIcon("ob-ic-fold-capacity", "ob-icon--sm"),
+          el("span", { text: footLabel })
+        ]),
+        el("span", { className: "cp-inst__jump", "aria-hidden": "true" }, [
+          el("span", { text: "All" }),
+          svgIcon("ob-ic-arrow-down", "ob-icon--sm")
+        ])
+      ])
+    ]
+  );
+}
+
+function renderInstruments() {
+  var host = document.getElementById("instruments");
+  if (!host) return;
+  clearNode(host);
+  host.appendChild(buildNeedsInstrument());
+  host.appendChild(buildReleaseInstrument());
+  host.appendChild(buildSessionsInstrument());
+  host.appendChild(buildCapacityInstrument());
+}
+
+function renderCapacityInstrument() {
+  var host = document.getElementById("instruments");
+  if (!host) return;
+  var existing = document.getElementById("inst-capacity");
+  var hadFocus = existing && document.activeElement === existing;
+  var nextCard = buildCapacityInstrument();
+  if (existing && existing.parentNode === host) {
+    host.replaceChild(nextCard, existing);
+  } else {
+    host.appendChild(nextCard);
+  }
+  if (hadFocus && typeof nextCard.focus === "function") {
+    nextCard.focus({ preventScroll: true });
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Section: Needs You (flow.needsYou + merged activeAsks)
+   -------------------------------------------------------------------------- */
+
+function renderNeeds() {
+  var section = document.getElementById("needs-section");
+  var countSlot = document.getElementById("needs-count");
+  var linksSlot = document.getElementById("needs-links");
+  var body = document.getElementById("needs-body");
+  if (!countSlot || !linksSlot || !body) return;
+  clearNode(countSlot);
+  clearNode(linksSlot);
+  clearNode(body);
+
+  var heldCount = getHeld().length;
+  var B = getBoard();
+  var queuedCount = B && Array.isArray(B.asks)
+    ? B.asks.filter(function (a) { return isPlainObject(a) && a.group !== "yours"; }).length
+    : 0;
+
+  var moreItems = [];
+  if (heldCount > 0) {
+    moreItems.push(
+      el("button", {
+        type: "button",
+        className: "flow-more__item",
+        "data-focus-key": "needs-open-held",
+        title: "Open held sessions to restore",
+        text: heldCount === 1 ? "1 session on hold" : heldCount + " sessions on hold",
+        onClick: function () { openDrawer("held", null, "needs-open-held"); }
+      })
+    );
+  }
+  if (queuedCount > 0) {
+    moreItems.push(
+      el("button", {
+        type: "button",
+        className: "flow-more__item",
+        "data-focus-key": "needs-open-asks",
+        title: "Open queued lane decisions",
+        text: queuedCount === 1
+          ? "1 question that sessions settle among themselves"
+          : queuedCount + " questions that sessions settle among themselves",
+        onClick: function () { openDrawer("asks", null, "needs-open-asks"); }
+      })
+    );
+  }
+  if (moreItems.length > 0) {
+    linksSlot.appendChild(
+      el("details", { className: "flow-more", "data-details-id": "needs-more" }, [
+        el("summary", { className: "flow-more__summary", "data-focus-key": "needs-more" }, [
+          svgIcon("ob-ic-chevron", "ob-icon--sm flow-more__chev"),
+          el("span", { text: "More" })
+        ]),
+        el("div", { className: "flow-more__menu" }, moreItems)
+      ])
+    );
+  }
+
+  var needs = getNeedsCards();
+  if (!needs.reported) {
+    if (section) section.setAttribute("data-active", "false");
+    countSlot.textContent = "Not reported";
+    body.appendChild(makeUnreported("Needs-you queue not reported."));
+    return;
+  }
+
+  var cards = needs.cards;
+  if (section) section.setAttribute("data-active", cards.length > 0 ? "true" : "false");
+
+  if (cards.length === 0) {
+    countSlot.textContent = "All clear";
+    body.appendChild(makeCalmNote("ob-ic-done", "Nothing needs you right now.", "done"));
+    return;
+  }
+
+  countSlot.textContent = cards.length + " waiting";
+
+  var list = el("ul", { className: "syn-needs-list" });
 
   for (var c = 0; c < cards.length; c++) {
     var card = cards[c];
-    var cardChildren = [
-      el("h3", { className: "ob-need__title", text: card.question })
-    ];
 
+    var titleRow = [
+      svgIcon("ob-ic-waiting-you", "ob-icon--sm syn-need-row__icon"),
+      el("h3", { className: "syn-need-row__q", text: card.question })
+    ];
+    if (card.more > 0) {
+      titleRow.push(el("span", { className: "ob-chip", text: "+" + card.more + " more" }));
+    }
+
+    var detailParts = [];
     if (card.unblocks) {
-      cardChildren.push(
-        el("p", { className: "flow-need__unblocks" }, [
-          el("span", { className: "flow-need__unblocks-label", text: "Unblocks: " }),
-          card.unblocks
+      detailParts.push(
+        el("span", { className: "syn-need-row__unblocks" }, [
+          svgIcon("ob-ic-arrow-right", "ob-icon--sm syn-need-row__unblocks-ic"),
+          el("span", null, [
+            el("span", { className: "syn-need-row__unblocks-label", text: "Unblocks: " }),
+            card.unblocks
+          ])
         ])
+      );
+    }
+    if (card.lane) {
+      detailParts.push(
+        el("span", {
+          className: card.lane.indexOf("›") !== -1 ? "ob-lane flow-lane--session" : "ob-lane",
+          text: card.lane,
+          title: card.lane
+        })
       );
     }
 
@@ -1756,7 +2850,7 @@ function renderNeeds() {
     if (card.answerWhere === "github" && card.answerUrl) {
       actionButtons.push(
         el("a", {
-          className: "ob-btn ob-btn--ghost ob-btn--sm flow-need__btn flow-need__btn--accent",
+          className: "ob-btn ob-btn--primary ob-btn--sm flow-need__btn",
           href: card.answerUrl,
           target: "_blank",
           rel: "noopener noreferrer",
@@ -1769,7 +2863,7 @@ function renderNeeds() {
           card.paneId,
           card.lane,
           "jump-need-" + card.id,
-          "ghost",
+          true,
           card.fromLive ? "Answer in Tern" : "Jump to tab"
         )
       );
@@ -1779,7 +2873,7 @@ function renderNeeds() {
       var isRun = card.openUrl.indexOf("/actions/runs/") !== -1;
       actionButtons.push(
         el("a", {
-          className: "ob-btn ob-btn--ghost ob-btn--sm flow-need__btn",
+          className: "ob-btn ob-btn--secondary ob-btn--sm flow-need__btn",
           href: card.openUrl,
           target: "_blank",
           rel: "noopener noreferrer",
@@ -1790,7 +2884,7 @@ function renderNeeds() {
     if (card.changelog) {
       actionButtons.push(
         el("a", {
-          className: "ob-btn ob-btn--ghost ob-btn--sm flow-need__btn",
+          className: "ob-btn ob-btn--secondary ob-btn--sm flow-need__btn",
           href: card.changelog,
           target: "_blank",
           rel: "noopener noreferrer",
@@ -1799,28 +2893,17 @@ function renderNeeds() {
       );
     }
     if (card.sessionKey) {
-      actionButtons.push(makeHoldButton(card.sessionKey, card.lane, "hold-need-" + card.id, { quiet: true }));
+      actionButtons.push(makeHoldButton(card.sessionKey, card.lane, "hold-need-" + card.id));
     }
 
-    var metaChildren = [];
-    if (card.lane) {
-      metaChildren.push(
-        el("span", {
-          className: card.lane.indexOf("›") !== -1 ? "ob-lane flow-lane--session" : "ob-lane",
-          text: card.lane,
-          title: card.lane
-        })
-      );
-    }
-    if (card.more > 0) {
-      metaChildren.push(el("span", { className: "ob-chip", text: "+" + card.more + " more" }));
-    }
     var timeNode = makeTimeEl(card.askedAt, {
       align: "end",
       staleAfterMs: 2 * 3600000
     });
+
+    var sideParts = [];
     if (timeNode) {
-      metaChildren.push(
+      sideParts.push(
         el("span", { className: "flow-need__age" }, [
           svgIcon("ob-ic-clock", "ob-icon--sm"),
           el("span", { className: "ob-sr-only", text: "waiting " }),
@@ -1828,144 +2911,187 @@ function renderNeeds() {
         ])
       );
     }
-
-    if (actionButtons.length > 0 || metaChildren.length > 0) {
-      cardChildren.push(
-        el("div", { className: "flow-need__foot" }, [
-          actionButtons.length > 0
-            ? el("div", { className: "flow-need__actions" }, actionButtons)
-            : null,
-          metaChildren.length > 0
-            ? el("div", { className: "flow-need__meta" }, metaChildren)
-            : null
-        ])
-      );
+    if (actionButtons.length > 0) {
+      sideParts.push(el("div", { className: "flow-need__actions" }, actionButtons));
     }
 
-    grid.appendChild(
-      el("article", { className: "ob-need", "data-status": "waiting-you" }, cardChildren)
-    );
-  }
-
-  body.appendChild(grid);
-}
-
-/* --------------------------------------------------------------------------
-   Shared Flow Track (Release Steps & Goal Stages)
-   -------------------------------------------------------------------------- */
-
-function getSafeLinks(rawLinks) {
-  if (!Array.isArray(rawLinks)) return [];
-  var out = [];
-  for (var i = 0; i < rawLinks.length; i++) {
-    var l = rawLinks[i];
-    if (!isPlainObject(l)) continue;
-    var url = safeHttpUrl(l.url);
-    if (!url) continue;
-    out.push({ label: cleanStr(l.label) || url, url: url });
-  }
-  return out;
-}
-
-function renderFlowTrack(steps, opts) {
-  var options = opts || {};
-  var count = steps.length;
-  var cols = count <= 4 ? Math.max(1, count) : count <= 6 || count === 9 ? 3 : 4;
-  var wrapped = count > cols;
-  var trackClasses = ["flow-track"];
-  if (wrapped) trackClasses.push("flow-track--wrapped");
-  if (options.compact) trackClasses.push("flow-track--sm");
-
-  var list = el("ol", {
-    className: trackClasses.join(" "),
-    style: { "--flow-cols": String(cols) }
-  });
-
-  for (var i = 0; i < count; i++) {
-    var step = isPlainObject(steps[i]) ? steps[i] : {};
-    var rawStatus = typeof step.status === "string" ? step.status : "unknown";
-    var meta = getFlowStatusMeta(rawStatus);
-    var label = cleanStr(step.label) || "Not reported";
-    var owner = cleanStr(step.owner);
-    var detail = cleanStr(step.detail);
-    var links = getSafeLinks(step.links);
-    var interactive = Boolean(options.allowDrawer && (detail || links.length > 0));
-    var stepId = cleanStr(step.id) || "step-" + i;
-    var focusKey = "step-" + stepId;
-
-    var headChildren = [
-      svgIcon(meta.icon, "flow-node__icon"),
-      el("span", { className: "flow-node__status", text: meta.label })
-    ];
-    if (interactive) {
-      headChildren.push(svgIcon("ob-ic-chevron", "flow-node__afford"));
-    }
-
-    var sinceMs = parseIsoMs(step.since);
-    var nodeTitle = label + " — " + meta.label;
-    if (sinceMs !== null) {
-      nodeTitle += " (" + fmtParisAbs(sinceMs) + ", " + fmtAgePhrase(Math.max(0, getClockNowMs() - sinceMs), "", " ago") + ")";
-    }
-
-    var metaParts = [];
-    if (owner) metaParts.push(owner);
-    var showAge = !(options.hideDoneAge && rawStatus === "done");
-    if (showAge) {
-      var sinceNode = makeTimeEl(step.since, {
-        focusable: !interactive,
-        align: i === count - 1 ? "end" : i === 0 ? "start" : null
-      });
-      if (sinceNode) {
-        if (metaParts.length > 0) metaParts.push(" · ");
-        metaParts.push(sinceNode);
-      }
-    }
-
-    var nodeChildren = [
-      el("div", { className: "flow-node__head", title: meta.label }, headChildren),
-      el("span", { className: "flow-node__label", text: label }),
-      metaParts.length > 0 ? el("div", { className: "flow-node__meta" }, metaParts) : null
-    ];
-
-    var nodeEl;
-    if (interactive) {
-      nodeEl = el(
-        "button",
-        {
-          type: "button",
-          className: "flow-node flow-node--interactive",
-          "data-status": meta.status,
-          "data-focus-key": focusKey,
-          title: nodeTitle,
-          onClick: (function (sid, fk) {
-            return function () { openDrawer("step", sid, fk); };
-          })(stepId, focusKey)
-        },
-        nodeChildren
-      );
-    } else {
-      nodeEl = el(
-        "div",
-        { className: "flow-node", "data-status": meta.status, title: nodeTitle },
-        nodeChildren
-      );
-    }
-
-    var isRowEnd = wrapped && ((i + 1) % cols === 0);
     list.appendChild(
       el(
         "li",
         {
-          className: "flow-item",
-          "data-status": meta.status,
-          "data-row-end": isRowEnd ? "true" : null
+          className: "syn-need-row",
+          id: "need-row-" + c,
+          tabindex: "-1",
+          "data-status": "waiting-you",
+          "data-need-lane": card.lane ? card.lane.toLowerCase() : null
         },
-        [nodeEl]
+        [
+          el("div", { className: "syn-need-row__main" }, [
+            el("div", { className: "syn-need-row__top" }, titleRow),
+            detailParts.length > 0 ? el("div", { className: "syn-need-row__meta" }, detailParts) : null
+          ]),
+          sideParts.length > 0 ? el("div", { className: "syn-need-row__side" }, sideParts) : null
+        ]
       )
     );
   }
 
-  return list;
+  body.appendChild(list);
+}
+
+/* --------------------------------------------------------------------------
+   Shared Metro Line Renderer (Next Release & Active Goals)
+   -------------------------------------------------------------------------- */
+
+function renderLine(stations, opts) {
+  var options = opts || {};
+  var rawList = Array.isArray(stations) ? stations.filter(isPlainObject) : [];
+  var count = rawList.length;
+  var kind = options.kind === "goal" ? "goal" : "release";
+
+  var firstNotDoneIdx = -1;
+  for (var f = 0; f < count; f++) {
+    if (rawList[f].status !== "done") {
+      firstNotDoneIdx = f;
+      break;
+    }
+  }
+
+  var lineStatus = firstNotDoneIdx === -1
+    ? "done"
+    : getFlowStatusMeta(rawList[firstNotDoneIdx].status).status;
+
+  var colsLg = count <= 8 ? Math.max(1, count) : Math.ceil(count / 2);
+  var colsMd = count <= 4 ? Math.max(1, count) : Math.ceil(count / 2);
+  var wrapLg = count > colsLg;
+  var wrapMd = count > colsMd;
+
+  var list = el("ol", {
+    className: "syn-line__list",
+    style: {
+      "--line-cols-lg": String(colsLg),
+      "--line-cols-md": String(colsMd)
+    }
+  });
+
+  for (var i = 0; i < count; i++) {
+    var step = rawList[i];
+    var rawStatus = typeof step.status === "string" ? step.status : "unknown";
+    var meta = getFlowStatusMeta(rawStatus);
+    var label = cleanStr(step.label) || "Not reported";
+    var owner = cleanStr(step.owner);
+    var isCurrent = i === firstNotDoneIdx;
+
+    var leftSeg = i === 0
+      ? "none"
+      : (firstNotDoneIdx === -1 || i <= firstNotDoneIdx)
+        ? "travelled"
+        : "ahead";
+    var rightSeg = i === count - 1
+      ? "none"
+      : (firstNotDoneIdx === -1 || i < firstNotDoneIdx)
+        ? "travelled"
+        : "ahead";
+
+    var stepId = kind === "release"
+      ? (cleanStr(step.id) || "step-" + i)
+      : (options.goalId || "goal") + "::" + i;
+    var focusKey = kind === "release"
+      ? "step-" + stepId
+      : "stage-" + (options.goalId || "goal") + "-" + i;
+
+    var sinceMs = parseIsoMs(step.since);
+    var ariaParts = [label, meta.label];
+    if (owner) ariaParts.push("owner " + owner);
+    var ariaLabel = ariaParts.join(", ");
+
+    var nodeTitle = label + " — " + meta.label + (owner ? " (" + owner + ")" : "");
+    if (sinceMs !== null) {
+      nodeTitle += " (" + fmtParisAbs(sinceMs) + ", " + fmtAgePhrase(Math.max(0, getClockNowMs() - sinceMs), "", " ago") + ")";
+    }
+
+    var bodyParts = [
+      el("span", { className: "syn-station__label", text: label }),
+      makePill(meta, true)
+    ];
+    if (owner) {
+      bodyParts.push(el("span", { className: "ob-lane", text: owner }));
+    }
+    var showAge = !(options.hideDoneAge && rawStatus === "done");
+    if (showAge) {
+      var sinceNode = makeTimeEl(step.since, {
+        focusable: false,
+        align: i === count - 1 ? "end" : i === 0 ? "start" : null
+      });
+      if (sinceNode) bodyParts.push(sinceNode);
+    }
+
+    var btn = el(
+      "button",
+      {
+        type: "button",
+        className: "syn-station__btn",
+        "data-status": meta.status,
+        "data-focus-key": focusKey,
+        "aria-label": ariaLabel,
+        title: nodeTitle,
+        onClick: (function (drawerView, argId, fk) {
+          return function () { openDrawer(drawerView, argId, fk); };
+        })(kind === "release" ? "step" : "stage", stepId, focusKey)
+      },
+      [
+        el(
+          "span",
+          {
+            className: "syn-station__node",
+            "data-status": meta.status,
+            "data-current": isCurrent ? "true" : null,
+            "aria-hidden": "true"
+          },
+          [svgIcon(meta.icon, "syn-station__glyph")]
+        ),
+        el("span", { className: "syn-station__body" }, bodyParts)
+      ]
+    );
+
+    var isMdRowEnd = wrapMd && i === colsMd - 1;
+    var isMdRowStart = wrapMd && i === colsMd;
+    var isLgRowEnd = wrapLg && i === colsLg - 1;
+    var isLgRowStart = wrapLg && i === colsLg;
+
+    var liChildren = [btn];
+    if (isMdRowStart || isLgRowStart) {
+      liChildren.push(el("span", { className: "syn-station__bridge", "aria-hidden": "true" }));
+    }
+
+    list.appendChild(
+      el(
+        "li",
+        {
+          className: "syn-station",
+          "data-status": meta.status,
+          "data-left-seg": leftSeg,
+          "data-right-seg": rightSeg,
+          "data-md-row-end": isMdRowEnd ? "true" : null,
+          "data-md-row-start": isMdRowStart ? "true" : null,
+          "data-lg-row-end": isLgRowEnd ? "true" : null,
+          "data-lg-row-start": isLgRowStart ? "true" : null
+        },
+        liChildren
+      )
+    );
+  }
+
+  return el(
+    "div",
+    {
+      className: "syn-line",
+      "data-line-status": lineStatus,
+      role: "group",
+      "aria-label": options.lineLabel ? options.lineLabel + " stations" : "Stations"
+    },
+    [list]
+  );
 }
 
 /* --------------------------------------------------------------------------
@@ -1999,23 +3125,26 @@ function renderRelease() {
   if (!flow || !isPlainObject(flow.release)) {
     section.appendChild(
       el("div", { className: "flow-sec-head" }, [
-        el("h2", { className: "flow-sec-title", id: "release-heading" }, [
-          svgIcon("ob-ic-sec-release", "flow-sec-title__icon"),
-          el("span", { text: "Next release" })
+        el("div", { className: "flow-sec-head__left" }, [
+          el("h2", { className: "flow-sec-title", id: "release-heading" }, [
+            svgIcon("ob-ic-sec-release", "flow-sec-title__icon"),
+            el("span", { text: "Next release" })
+          ]),
+          el("span", { className: "syn-sec-summary", text: "Not reported" })
         ])
       ])
     );
-    section.appendChild(makeUnreported("Release status unavailable"));
+    section.appendChild(makeUnreported("Release status not reported."));
     return;
   }
 
   var rel = flow.release;
   var relMeta = getReleaseStatusMeta(rel.status);
   var hasSteps = Array.isArray(rel.steps);
-  var steps = hasSteps ? rel.steps : [];
+  var steps = hasSteps ? rel.steps.filter(isPlainObject) : [];
   var doneCount = 0;
   for (var i = 0; i < steps.length; i++) {
-    if (isPlainObject(steps[i]) && steps[i].status === "done") doneCount++;
+    if (steps[i].status === "done") doneCount++;
   }
 
   var progressPhrase = hasSteps
@@ -2025,18 +3154,18 @@ function renderRelease() {
     : "Steps not reported";
 
   var headRow = el("div", { className: "flow-sec-head" }, [
-    el("div", { className: "ob-cluster" }, [
+    el("div", { className: "flow-sec-head__left" }, [
       el("h2", { className: "flow-sec-title", id: "release-heading" }, [
         svgIcon("ob-ic-sec-release", "flow-sec-title__icon"),
         el("span", { text: "Next release" })
       ]),
-      makePill(relMeta, false)
+      makePill(relMeta, false),
+      el("span", { className: "syn-sec-summary", text: progressPhrase })
     ]),
-    el("div", { className: "ob-cluster" }, [
-      el("span", { className: "flow-release__progress-phrase", text: progressPhrase }),
+    el("div", { className: "flow-sec-head__right" }, [
       el("button", {
         type: "button",
-        className: "ob-btn ob-btn--ghost ob-btn--sm",
+        className: "ob-btn ob-btn--secondary ob-btn--sm",
         "data-focus-key": "release-details-btn",
         text: "Release details",
         onClick: function () { openDrawer("release", null, "release-details-btn"); }
@@ -2046,33 +3175,16 @@ function renderRelease() {
 
   section.appendChild(headRow);
 
-  if (hasSteps && steps.length > 0) {
-    var pct = Math.round((doneCount / steps.length) * 100);
-    section.appendChild(
-      el(
-        "div",
-        {
-          className: "flow-release__bar",
-          role: "progressbar",
-          "aria-label": "Release progress: " + progressPhrase,
-          "aria-valuemin": "0",
-          "aria-valuemax": "100",
-          "aria-valuenow": String(pct)
-        },
-        [el("span", { className: "flow-release__bar-fill", style: { width: pct + "%" } })]
-      )
-    );
-  }
-
   var bodyContent;
   if (!hasSteps) {
     bodyContent = makeUnreported("Release steps unavailable");
   } else if (steps.length === 0) {
     bodyContent = makeEmpty("No release steps");
   } else {
-    bodyContent = renderFlowTrack(steps, {
-      allowDrawer: true,
-      hideDoneAge: true
+    bodyContent = renderLine(steps, {
+      kind: "release",
+      hideDoneAge: true,
+      lineLabel: "Next release"
     });
   }
   section.appendChild(bodyContent);
@@ -2201,6 +3313,39 @@ function buildDependencyRow(dep) {
   return el("li", { className: "flow-deps-row" }, children);
 }
 
+function getSafeLinks(rawLinks) {
+  if (!Array.isArray(rawLinks)) return [];
+  var out = [];
+  for (var i = 0; i < rawLinks.length; i++) {
+    var l = rawLinks[i];
+    if (!isPlainObject(l)) continue;
+    var url = safeHttpUrl(l.url);
+    if (!url) continue;
+    out.push({ label: cleanStr(l.label) || url, url: url });
+  }
+  return out;
+}
+
+function findLaneIdByOwner(owner) {
+  var key = cleanStr(owner);
+  if (!key) return null;
+  var low = key.toLowerCase();
+  var lists = [getFlowLanes(), getRawLanes(), getBoardLanes()];
+  for (var li = 0; li < lists.length; li++) {
+    var list = lists[li];
+    for (var i = 0; i < list.length; i++) {
+      var l = list[i];
+      if (!l) continue;
+      var id = cleanStr(l.id);
+      var name = cleanStr(l.name);
+      if ((id && id.toLowerCase() === low) || (name && name.toLowerCase() === low)) {
+        return id || name;
+      }
+    }
+  }
+  return null;
+}
+
 function renderGoals() {
   var flow = appState.flow;
   var countSlot = document.getElementById("goals-count");
@@ -2212,15 +3357,16 @@ function renderGoals() {
   appState.goalTitlesById = Object.create(null);
 
   if (!flow || !Array.isArray(flow.goals)) {
-    body.appendChild(makeUnreported("Goals unavailable"));
+    countSlot.textContent = "Not reported";
+    body.appendChild(makeUnreported("Goals not reported."));
     return;
   }
 
   var goals = flow.goals.filter(isPlainObject);
-  countSlot.appendChild(makeCount(goals.length, goals.length === 1 ? "goal" : "goals"));
+  countSlot.textContent = goals.length + (goals.length === 1 ? " goal" : " goals");
 
   if (goals.length === 0) {
-    body.appendChild(makeEmpty("No active goals"));
+    body.appendChild(makeEmpty("No active goals."));
     return;
   }
 
@@ -2233,77 +3379,607 @@ function renderGoals() {
     appState.goalTitlesById[gid] = title;
 
     var meta = getFlowStatusMeta(g.status);
-    var stages = Array.isArray(g.stages) ? g.stages : [];
+    var stages = Array.isArray(g.stages) ? g.stages.filter(isPlainObject) : [];
+    var doneStages = 0;
+    for (var sIdx = 0; sIdx < stages.length; sIdx++) {
+      if (stages[sIdx].status === "done") doneStages++;
+    }
+
     var sinceMs = parseIsoMs(g.since);
     var sinceHHMM = sinceMs !== null ? fmtParisHHMM(sinceMs) : null;
     var sinceEl = sinceHHMM
       ? makeTimeEl(g.since, {
           fixedText: "since " + sinceHHMM,
-          focusable: false,
+          focusable: true,
           align: "end",
-          extraClass: "flow-goal__since"
+          extraClass: "syn-goal__since"
         })
       : null;
 
-    var rightParts = [makePill(meta, true)];
-    if (sinceEl) rightParts.push(sinceEl);
+    var stageRatioText = stages.length > 0
+      ? doneStages + "/" + stages.length + (stages.length === 1 ? " stage" : " stages")
+      : "No stages";
 
-    var summary = el(
-      "summary",
-      { className: "flow-goal__summary", "data-focus-key": "goal-" + gid },
-      [
-        svgIcon("ob-ic-chevron", "ob-icon--sm flow-goal__chev"),
-        el("span", { className: "flow-goal__title", text: title, title: title }),
-        el("span", { className: "flow-goal__meta" }, rightParts)
-      ]
-    );
+    var metaCluster = [makePill(meta, true)];
+    if (sinceEl) metaCluster.push(sinceEl);
+    metaCluster.push(el("span", { className: "syn-goal__ratio", text: stageRatioText }));
 
-    var expandedChildren = [];
+    var cardChildren = [
+      el("div", { className: "syn-goal__head" }, [
+        el("h3", { className: "syn-goal__title", text: title }),
+        el("div", { className: "syn-goal__meta" }, metaCluster)
+      ])
+    ];
 
-    if (title.length > 64) {
-      expandedChildren.push(el("p", { className: "flow-goal__fulltitle", text: title }));
-    }
     if (stages.length > 0) {
-      expandedChildren.push(renderFlowTrack(stages, { compact: true, allowDrawer: false }));
+      cardChildren.push(
+        renderLine(stages, {
+          kind: "goal",
+          goalId: gid,
+          lineLabel: title
+        })
+      );
     } else {
-      expandedChildren.push(makeUnreported("Goal stages unavailable"));
+      cardChildren.push(el("p", { className: "syn-goal__empty", text: "No stages reported yet." }));
     }
 
     var goalDeps = allDeps.filter(function (d) { return d.goalId === gid; });
-    if (goalDeps.length > 0) {
-      expandedChildren.push(
-        el("div", { className: "ob-stack ob-stack--xs" }, [
-          el("h4", { className: "ob-h ob-h--eyebrow", text: "Waits" }),
-          el("ul", { className: "flow-deps-list" }, goalDeps.map(buildDependencyRow))
-        ])
-      );
-    }
-
     var lanes = Array.isArray(g.lanes) ? g.lanes : [];
     var laneChips = [];
     for (var k = 0; k < lanes.length; k++) {
       var ln = cleanStr(lanes[k]);
       if (!ln) continue;
-      laneChips.push(
-        el("span", { className: "ob-chip" }, [
-          el("span", { className: "ob-chip__lane", text: ln })
-        ])
-      );
+      var matchedLaneId = findLaneIdByOwner(ln);
+      if (matchedLaneId) {
+        var fk = "goal-" + gid + "-lane-" + k;
+        laneChips.push(
+          el("button", {
+            type: "button",
+            className: "ob-chip ob-chip--link",
+            "data-focus-key": fk,
+            title: "Open " + ln.toUpperCase() + " lane details",
+            onClick: (function (lid, key) {
+              return function () { openDrawer("lane", lid, key); };
+            })(matchedLaneId, fk)
+          }, [el("span", { className: "ob-chip__lane", text: ln })])
+        );
+      } else {
+        laneChips.push(
+          el("span", { className: "ob-chip" }, [
+            el("span", { className: "ob-chip__lane", text: ln })
+          ])
+        );
+      }
     }
-    if (laneChips.length > 0) {
-      expandedChildren.push(el("div", { className: "ob-cluster ob-cluster--xs" }, laneChips));
+
+    if (goalDeps.length > 0 || laneChips.length > 0) {
+      var footParts = [];
+      if (goalDeps.length > 0) {
+        footParts.push(
+          el("div", { className: "syn-goal__waits" }, [
+            el("h4", { className: "syn-goal__waits-head" }, [
+              svgIcon("ob-ic-waits", "ob-icon--sm"),
+              el("span", { text: "Waits" })
+            ]),
+            el("ul", { className: "flow-deps-list" }, goalDeps.map(buildDependencyRow))
+          ])
+        );
+      }
+      if (laneChips.length > 0) {
+        footParts.push(el("div", { className: "ob-cluster ob-cluster--xs" }, laneChips));
+      }
+      cardChildren.push(el("div", { className: "syn-goal__foot" }, footParts));
     }
 
     body.appendChild(
       el(
-        "details",
+        "article",
         {
-          className: "ob-goal flow-goal",
-          "data-details-id": "goal-" + gid,
+          className: "syn-goal",
+          id: "goal-card-" + gid,
+          tabindex: "-1",
           "data-status": meta.status
         },
-        [summary, el("div", { className: "flow-goal__body" }, expandedChildren)]
+        cardChildren
       )
+    );
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Section: Sessions (Swimlanes — Tab | Now -> Waits on -> Goal)
+   -------------------------------------------------------------------------- */
+
+function isReasonRedundant(reason, waitingOn) {
+  if (!reason || !waitingOn) return false;
+  var rLow = reason.toLowerCase();
+  var wLow = waitingOn.toLowerCase();
+  if (rLow.indexOf("waiting on") === 0) return true;
+  if (rLow.indexOf("while waiting on") !== -1) return true;
+  if (rLow.indexOf(wLow) !== -1) return true;
+  return false;
+}
+
+function isUsefulLaneReason(lane, waitingOn) {
+  var reason = cleanStr(lane.reason);
+  if (!reason) return false;
+  if (isReasonRedundant(reason, waitingOn)) return false;
+  var rLow = reason.toLowerCase();
+  if (lane.health === "working" && rLow.indexOf("session is live and working") === 0) return false;
+  if ((lane.health === "idle" || lane.health === "parked") && rLow.indexOf("session is live and idle") === 0) return false;
+  return true;
+}
+
+function computeLaneWaits(lanes) {
+  var laneByKey = Object.create(null);
+  var waitTargetsByLane = Object.create(null);
+  var waitersByLane = Object.create(null);
+
+  for (var i = 0; i < lanes.length; i++) {
+    var l = lanes[i];
+    var id = cleanStr(l.id);
+    var name = cleanStr(l.name) || id;
+    if (!id) continue;
+    var info = { id: id, name: name || id.toUpperCase() };
+    laneByKey[id.toLowerCase()] = info;
+    if (name) laneByKey[name.toLowerCase()] = info;
+  }
+
+  function addEdge(fromId, toId) {
+    if (!fromId || !toId || fromId === toId) return;
+    var dst = laneByKey[toId.toLowerCase()];
+    var src = laneByKey[fromId.toLowerCase()];
+    if (!src || !dst) return;
+    if (!waitTargetsByLane[src.id]) waitTargetsByLane[src.id] = [];
+    var exists = false;
+    for (var k = 0; k < waitTargetsByLane[src.id].length; k++) {
+      if (waitTargetsByLane[src.id][k].id === dst.id) { exists = true; break; }
+    }
+    if (!exists) waitTargetsByLane[src.id].push(dst);
+    if (!waitersByLane[dst.id]) waitersByLane[dst.id] = new Set();
+    waitersByLane[dst.id].add(src.id);
+  }
+
+  var deps = getFlowDependencies();
+  for (var d = 0; d < deps.length; d++) {
+    if (deps[d].fromLane && deps[d].toLane) {
+      addEdge(deps[d].fromLane, deps[d].toLane);
+    }
+  }
+
+  var B = getBoard();
+  var edges = B && Array.isArray(B.edges) ? B.edges : [];
+  for (var e = 0; e < edges.length; e++) {
+    if (isPlainObject(edges[e]) && edges[e].from && edges[e].to && edges[e].count > 0) {
+      addEdge(edges[e].from, edges[e].to);
+    }
+  }
+
+  for (var j = 0; j < lanes.length; j++) {
+    var lane = lanes[j];
+    var srcId = cleanStr(lane.id);
+    var waitText = cleanStr(lane.waitingOn);
+    if (!srcId || !waitText || waitText.toLowerCase() === "you") continue;
+    for (var m = 0; m < lanes.length; m++) {
+      if (j === m) continue;
+      var other = lanes[m];
+      var otherId = cleanStr(other.id);
+      var otherName = cleanStr(other.name);
+      if (!otherId || !otherName) continue;
+      var re = new RegExp("(^|[^A-Za-z0-9_])" + escapeRegex(otherName) + "($|[^A-Za-z0-9_])", "i");
+      if (re.test(waitText)) {
+        addEdge(srcId, otherId);
+      }
+    }
+  }
+
+  var waitersCountByLane = Object.create(null);
+  var wKeys = Object.keys(waitersByLane);
+  for (var w = 0; w < wKeys.length; w++) {
+    waitersCountByLane[wKeys[w]] = waitersByLane[wKeys[w]].size;
+  }
+
+  return {
+    waitTargetsByLane: waitTargetsByLane,
+    waitersCountByLane: waitersCountByLane
+  };
+}
+
+function jumpToLaneCard(targetLaneId) {
+  if (!targetLaneId) return;
+  var card = document.getElementById("lane-card-" + targetLaneId);
+  if (!card && !appState.lanesExpanded) {
+    appState.lanesExpanded = true;
+    renderSessions();
+    card = document.getElementById("lane-card-" + targetLaneId);
+  }
+  if (card) {
+    scrollToTarget(card, ".syn-lane__name-btn");
+    flashElement(card);
+  }
+}
+
+function jumpToNeedForLane(laneName) {
+  var low = cleanStr(laneName) ? laneName.toLowerCase() : null;
+  var target = low ? document.querySelector('.syn-need-row[data-need-lane="' + low + '"]') : null;
+  if (!target) target = document.getElementById("needs-section");
+  if (target) {
+    scrollToTarget(target);
+    flashElement(target);
+  }
+}
+
+function jumpToGoalLine(goalId) {
+  if (!goalId) return;
+  var target = goalId === "release"
+    ? document.getElementById("release-section")
+    : document.getElementById("goal-card-" + goalId);
+  if (target) {
+    scrollToTarget(target);
+    flashElement(target);
+  }
+}
+
+function renderSessions() {
+  var flow = appState.flow;
+  var summarySlot = document.getElementById("sessions-summary");
+  var body = document.getElementById("sessions-body");
+  if (!summarySlot || !body) return;
+  clearNode(body);
+
+  var hasFlowLanes = Boolean(flow && Array.isArray(flow.lanes));
+  var managed = hasFlowLanes ? getFlowLanes() : [];
+
+  if (!hasFlowLanes) {
+    summarySlot.textContent = "Not reported";
+    body.appendChild(makeUnreported("Sessions not reported."));
+    return;
+  }
+
+  if (managed.length === 0) {
+    summarySlot.textContent = "0 lanes";
+    body.appendChild(makeEmpty("No active sessions."));
+    return;
+  }
+
+  // Order by health priority (contradictory -> restless -> stale -> waiting -> working -> parked -> idle -> unknown)
+  var order = HEALTH_ORDER.concat(["unknown"]);
+  var grouped = Object.create(null);
+  for (var i = 0; i < managed.length; i++) {
+    var rawH = typeof managed[i].health === "string" ? managed[i].health : "unknown";
+    var hKey = Object.prototype.hasOwnProperty.call(HEALTH_META, rawH) ? rawH : "unknown";
+    if (!grouped[hKey]) grouped[hKey] = [];
+    grouped[hKey].push(managed[i]);
+  }
+  var orderedLanes = [];
+  for (var o = 0; o < order.length; o++) {
+    var bucket = grouped[order[o]];
+    if (bucket) {
+      for (var b = 0; b < bucket.length; b++) orderedLanes.push(bucket[b]);
+    }
+  }
+
+  // Build goals lookup by id
+  var goalsById = Object.create(null);
+  var flowGoals = Array.isArray(flow.goals) ? flow.goals.filter(isPlainObject) : [];
+  for (var gi = 0; gi < flowGoals.length; gi++) {
+    var gId = cleanStr(flowGoals[gi].id) || "goal-" + gi;
+    goalsById[gId] = flowGoals[gi];
+  }
+
+  // Fallback open PR counts & live ask counts
+  var fallbackPrCounts = Object.create(null);
+  var openPrs = openPrsSummary().all;
+  for (var p = 0; p < openPrs.length; p++) {
+    if (openPrs[p].lane) fallbackPrCounts[openPrs[p].lane] = (fallbackPrCounts[openPrs[p].lane] || 0) + 1;
+  }
+  var activeAskLanes = new Set();
+  var activeAsks = computeActiveAsks();
+  for (var a = 0; a < activeAsks.length; a++) {
+    if (activeAsks[a].lane) activeAskLanes.add(activeAsks[a].lane);
+  }
+
+  // Compute summary metrics across all ordered lanes
+  var workingCount = 0;
+  var waitingYouCount = 0;
+  var heldCount = 0;
+  for (var c = 0; c < orderedLanes.length; c++) {
+    var cl = orderedLanes[c];
+    var cHeld = isSessionHeld(cl.sessionKey, cl.held);
+    if (cHeld) {
+      heldCount++;
+      continue;
+    }
+    if (cl.working === true || cl.health === "working" || (Array.isArray(cl.flags) && cl.flags.indexOf("working") !== -1)) {
+      workingCount++;
+    }
+    var cWait = cleanStr(cl.waitingOn);
+    if ((cl.id && activeAskLanes.has(cl.id)) || (cWait && isWaitingOnOperatorText(cWait))) {
+      waitingYouCount++;
+    }
+  }
+
+  var summaryParts = [orderedLanes.length + (orderedLanes.length === 1 ? " lane" : " lanes")];
+  if (workingCount > 0) summaryParts.push(workingCount + " working");
+  if (waitingYouCount > 0) summaryParts.push(waitingYouCount + " waiting on you");
+  if (heldCount > 0) summaryParts.push(heldCount + " held");
+  summarySlot.textContent = summaryParts.join(" · ");
+
+  var waitsGraph = computeLaneWaits(orderedLanes);
+
+  var LANE_LIMIT = 6;
+  var hasOverflow = orderedLanes.length > LANE_LIMIT;
+  var visibleCount = hasOverflow && !appState.lanesExpanded ? LANE_LIMIT : orderedLanes.length;
+
+  var list = el("div", { className: "syn-lanes-list" });
+
+  for (var idx = 0; idx < visibleCount; idx++) {
+    (function (lane, laneIdx) {
+      var laneId = cleanStr(lane.id) || "lane-" + laneIdx;
+      var laneName = cleanStr(lane.name) || laneId.toUpperCase();
+      var held = isSessionHeld(lane.sessionKey, lane.held);
+      var hMeta = getHealthMeta(lane.health);
+      var waitingOn = cleanStr(lane.waitingOn);
+      var isWaitingYou = Boolean(!held && ((laneId && activeAskLanes.has(laneId)) || (waitingOn && isWaitingOnOperatorText(waitingOn))));
+      var hasWait = Boolean(waitingOn || (waitsGraph.waitTargetsByLane[laneId] && waitsGraph.waitTargetsByLane[laneId].length > 0));
+
+      var tabMeta = held
+        ? { status: "held", icon: "ob-ic-parked", label: "Held" }
+        : lane.health === "waiting" && isWaitingYou
+          ? { status: "waiting-you", icon: "ob-ic-waiting-you", label: "Waiting on you" }
+          : lane.health === "waiting"
+            ? { status: "waiting-session", icon: "ob-ic-waiting-session", label: "Waiting on a session" }
+            : hMeta;
+
+      var laneStatus = tabMeta.status;
+      var focusKey = "lane-" + laneId;
+
+      // Secondary counts preserved from old Sessions fold (PRs, issues, merged, activity)
+      var openPrsCount = isPlainObject(lane.counts) && typeof lane.counts.openPrs === "number"
+        ? lane.counts.openPrs
+        : (fallbackPrCounts[laneId] || 0);
+      var openIssuesCount = isPlainObject(lane.counts) && typeof lane.counts.openIssues === "number"
+        ? lane.counts.openIssues
+        : 0;
+      var mergedCount = isPlainObject(lane.counts) && typeof lane.counts.mergedToday === "number"
+        ? lane.counts.mergedToday
+        : 0;
+      var statParts = [];
+      if (openPrsCount > 0) statParts.push(openPrsCount + (openPrsCount === 1 ? " PR" : " PRs"));
+      if (openIssuesCount > 0) statParts.push(openIssuesCount + (openIssuesCount === 1 ? " issue" : " issues"));
+      if (mergedCount > 0) statParts.push(mergedCount + " merged");
+
+      var waitersCount = waitsGraph.waitersCountByLane[laneId] || 0;
+
+      var tabActions = [];
+      if (isValidPaneId(lane.paneId)) {
+        tabActions.push(makeJumpButton(lane.paneId, laneName, "lane-jump-" + laneId, false, "Jump to tab", { withIcon: true }));
+      }
+      if (cleanStr(lane.sessionKey)) {
+        tabActions.push(makeHoldButton(lane.sessionKey, laneName, "lane-hold-" + laneId, {
+          held: held,
+          withIcon: true,
+          resumeLabel: "Resume"
+        }));
+      }
+
+      var tabCol = el("div", { className: "syn-lane__tab" }, [
+        el("div", { className: "syn-lane__tab-head" }, [
+          el(
+            "button",
+            {
+              type: "button",
+              className: "syn-lane__name-btn",
+              "data-focus-key": focusKey,
+              title: "Open " + laneName + " lane details",
+              onClick: function () { openDrawer("lane", laneId, focusKey); }
+            },
+            [el("span", { className: "syn-lane__name", text: laneName })]
+          ),
+          makePill(tabMeta, true)
+        ]),
+        waitersCount > 0
+          ? el("span", { className: "syn-lane__waiters" }, [
+              svgIcon("ob-ic-waits", "ob-icon--sm"),
+              el("span", { text: waitersCount + " waiting on this" })
+            ])
+          : null,
+        statParts.length > 0
+          ? el("span", { className: "syn-lane__stats", text: statParts.join(" · ") })
+          : null,
+        tabActions.length > 0 ? el("div", { className: "syn-lane__actions" }, tabActions) : null
+      ]);
+
+      // 2. NOW column (click opens lane drawer)
+      var nowText = cleanStr(lane.now);
+      var showReason = isUsefulLaneReason(lane, waitingOn);
+      var nowBtnChildren = [
+        el("span", {
+          className: nowText ? "syn-lane__now-text" : "syn-lane__empty",
+          text: nowText ? cleanTokens(nowText) : "No active task reported"
+        })
+      ];
+      if (showReason) {
+        nowBtnChildren.push(
+          el("span", { className: "syn-lane__note", text: cleanTokens(lane.reason) })
+        );
+      }
+
+      var nowCol = el("div", { className: "syn-lane__now" }, [
+        el("div", { className: "syn-lane__col-head" }, [
+          el("span", { className: "syn-lane__kicker", text: "Now" }),
+          lane.quietMs != null && !held && lane.health === "working"
+            ? el("span", { className: "syn-lane__quiet", text: "quiet " + fmtAge(lane.quietMs) })
+            : null
+        ]),
+        el(
+          "button",
+          {
+            type: "button",
+            className: "syn-lane__now-btn",
+            "data-focus-key": "lane-now-" + laneId,
+            title: "Open " + laneName + " details",
+            onClick: function () { openDrawer("lane", laneId, "lane-now-" + laneId); }
+          },
+          nowBtnChildren
+        )
+      ]);
+
+      // 3. Arrow 1 (only when waiting)
+      var arrow1 = hasWait ? makeLaneArrow() : el("div", { className: "syn-lane__spacer", "aria-hidden": "true" });
+
+      // 4. WAITS ON column
+      var waitTargets = waitsGraph.waitTargetsByLane[laneId] || [];
+      var waitAge = hasWait ? makeTimeEl(lane.since, { focusable: false }) : null;
+      var waitBodyNodes = [];
+
+      if (!hasWait) {
+        waitBodyNodes.push(el("span", { className: "syn-lane__empty", text: "Nothing" }));
+      } else if (isWaitingYou) {
+        waitBodyNodes.push(
+          el(
+            "button",
+            {
+              type: "button",
+              className: "syn-lane__target syn-lane__target--you",
+              "data-status": "waiting-you",
+              "data-focus-key": "lane-wait-you-" + laneId,
+              title: "Scroll to Needs you item",
+              onClick: function () { jumpToNeedForLane(laneName); }
+            },
+            [
+              svgIcon("ob-ic-waiting-you", "ob-icon--sm"),
+              el("span", { text: "You" })
+            ]
+          )
+        );
+        if (waitingOn && waitingOn.toLowerCase() !== "you") {
+          waitBodyNodes.push(el("span", { className: "syn-lane__wait-text", text: cleanTokens(waitingOn) }));
+        }
+      } else if (waitTargets.length > 0) {
+        var peerEls = [];
+        for (var pt = 0; pt < waitTargets.length; pt++) {
+          (function (tgt, pIdx) {
+            peerEls.push(
+              el(
+                "button",
+                {
+                  type: "button",
+                  className: "ob-chip ob-chip--link syn-lane__peer",
+                  "data-focus-key": "lane-peer-" + laneId + "-" + pIdx,
+                  title: "Jump to " + tgt.name + " lane",
+                  onClick: function () { jumpToLaneCard(tgt.id); }
+                },
+                [
+                  svgIcon("ob-ic-link", "ob-icon--sm"),
+                  el("span", { text: tgt.name })
+                ]
+              )
+            );
+          })(waitTargets[pt], pt);
+        }
+        waitBodyNodes.push(el("div", { className: "ob-cluster ob-cluster--xs" }, peerEls));
+        if (waitingOn) {
+          waitBodyNodes.push(el("span", { className: "syn-lane__wait-text", text: cleanTokens(waitingOn) }));
+        }
+      } else {
+        waitBodyNodes.push(el("span", { className: "syn-lane__wait-text", text: cleanTokens(waitingOn) }));
+      }
+
+      var waitCol = el("div", { className: "syn-lane__wait" }, [
+        el("div", { className: "syn-lane__col-head" }, [
+          el("span", { className: "syn-lane__kicker", text: "Waits on" }),
+          waitAge
+        ]),
+        el("div", { className: "syn-lane__wait-body" }, waitBodyNodes)
+      ]);
+
+      // 5. Goal lookup + Arrow 2
+      var goalId = cleanStr(lane.goalId);
+      var goalTitle = null;
+      var goalMeta = null;
+      if (goalId === "release" && isPlainObject(flow.release)) {
+        goalTitle = "Next release";
+        goalMeta = getReleaseStatusMeta(flow.release.status);
+      } else if (goalId && goalsById[goalId]) {
+        goalTitle = cleanStr(goalsById[goalId].title) || goalId;
+        goalMeta = getFlowStatusMeta(goalsById[goalId].status);
+      } else if (goalId) {
+        goalTitle = appState.goalTitlesById[goalId] || goalId;
+        goalMeta = getFlowStatusMeta("unknown");
+      }
+
+      var arrow2 = goalTitle ? makeLaneArrow() : el("div", { className: "syn-lane__spacer", "aria-hidden": "true" });
+
+      // 6. GOAL column
+      var goalColBody = goalTitle
+        ? el(
+            "button",
+            {
+              type: "button",
+              className: "syn-lane__goal-btn",
+              "data-focus-key": "lane-goal-" + laneId,
+              title: "Scroll to goal: " + goalTitle,
+              onClick: function () { jumpToGoalLine(goalId); }
+            },
+            [
+              el("span", { className: "syn-lane__goal-title", text: goalTitle }),
+              goalMeta ? makePill(goalMeta, true) : null
+            ]
+          )
+        : el("span", { className: "syn-lane__empty", text: "No goal" });
+
+      var goalCol = el("div", { className: "syn-lane__goal" }, [
+        el("div", { className: "syn-lane__col-head" }, [
+          el("span", { className: "syn-lane__kicker", text: "Goal" })
+        ]),
+        goalColBody
+      ]);
+
+      list.appendChild(
+        el(
+          "article",
+          {
+            className: "syn-lane",
+            id: "lane-card-" + laneId,
+            "data-status": laneStatus
+          },
+          [
+            el("div", { className: "syn-lane__grid" }, [
+              tabCol,
+              nowCol,
+              arrow1,
+              waitCol,
+              arrow2,
+              goalCol
+            ])
+          ]
+        )
+      );
+    })(orderedLanes[idx], idx);
+  }
+
+  body.appendChild(list);
+
+  if (hasOverflow) {
+    body.appendChild(
+      el("div", { className: "syn-lanes-more" }, [
+        el("button", {
+          type: "button",
+          className: "ob-btn ob-btn--secondary ob-btn--sm",
+          "data-focus-key": "lanes-show-more",
+          "aria-expanded": appState.lanesExpanded ? "true" : "false",
+          text: appState.lanesExpanded
+            ? "Show fewer lanes"
+            : "Show " + (orderedLanes.length - LANE_LIMIT) + " more",
+          onClick: function () {
+            appState.lanesExpanded = !appState.lanesExpanded;
+            renderSessions();
+            var btn = findByFocusKey("lanes-show-more");
+            if (btn && typeof btn.focus === "function") btn.focus({ preventScroll: true });
+          }
+        })
+      ])
     );
   }
 }
@@ -2314,21 +3990,36 @@ function renderGoals() {
 
 function buildFoldShell(id, title, metaText, bodyChildren, opts) {
   var options = opts || {};
-  var detailsAttrs = { className: "ob-panel fold", "data-details-id": id };
+  var isAttention = Boolean(options.attention);
+  var detailsAttrs = {
+    className: isAttention ? "fold fold--attention" : "fold",
+    "data-details-id": id
+  };
   if (options.domId) detailsAttrs.id = options.domId;
 
-  var metaEl = el("span", {
-    className: "fold__meta",
-    id: options.metaId || null,
-    text: metaText || ""
-  });
-  if (!metaText) metaEl.hidden = true;
+  var metaEl;
+  if (isAttention && metaText) {
+    metaEl = el("span", {
+      className: "fold__meta fold__meta--attention",
+      id: options.metaId || null
+    }, [
+      svgIcon("ob-ic-stale", "ob-icon--sm"),
+      el("span", { text: metaText })
+    ]);
+  } else {
+    metaEl = el("span", {
+      className: "fold__meta",
+      id: options.metaId || null,
+      text: metaText || ""
+    });
+    if (!metaText) metaEl.hidden = true;
+  }
 
   var summaryChildren = [
-    svgIcon("ob-ic-chevron", "ob-icon--sm fold__chev"),
     options.icon ? svgIcon(options.icon, "ob-icon--sm fold__icon") : null,
     el("span", { className: "fold__title", text: title }),
-    metaEl
+    metaEl,
+    svgIcon("ob-ic-chevron", "ob-icon--sm fold__chev")
   ];
 
   var details = el("details", detailsAttrs, [
@@ -2347,214 +4038,42 @@ function buildFoldShell(id, title, metaText, bodyChildren, opts) {
 
 function renderFolds() {
   var body = document.getElementById("folds-body");
+  var summaryEl = document.getElementById("folds-summary");
   if (!body) return;
   clearNode(body);
 
-  body.appendChild(buildSessionsFold());
-  body.appendChild(buildOpenPrsFold());
-  body.appendChild(buildTodayFold());
-  body.appendChild(buildCapacityFold());
-  body.appendChild(buildGapsFold());
+  var folds = [];
+  var otherFold = buildOtherSessionsFold();
+  if (otherFold) folds.push(otherFold);
+  folds.push(buildOpenPrsFold());
+  folds.push(buildDependenciesFold());
+  folds.push(buildTodayFold());
+  folds.push(buildCapacityFold());
+  folds.push(buildGapsFold());
+
+  for (var i = 0; i < folds.length; i++) {
+    body.appendChild(folds[i]);
+  }
+  if (summaryEl) {
+    summaryEl.textContent = folds.length + " sections";
+  }
 }
 
-/* ---- Fold 1: Sessions (managed lanes + Other sessions + Dependencies) ---- */
-
-function isReasonRedundant(reason, waitingOn) {
-  if (!reason || !waitingOn) return false;
-  var rLow = reason.toLowerCase();
-  var wLow = waitingOn.toLowerCase();
-  if (rLow.indexOf("waiting on") === 0) return true;
-  if (rLow.indexOf("while waiting on") !== -1) return true;
-  if (rLow.indexOf(wLow) !== -1) return true;
-  return false;
-}
-
-function buildSessionsFold() {
-  var flow = appState.flow;
-  var hasFlowLanes = flow && Array.isArray(flow.lanes);
-  var managed = hasFlowLanes ? getFlowLanes() : [];
+function buildOtherSessionsFold() {
   var otherSessions = getOtherSessions();
+  if (otherSessions.length === 0) return null;
 
-  if (!hasFlowLanes && otherSessions.length === 0 && getRawLanes().length === 0) {
-    return buildFoldShell("fold-sessions", "Sessions", "Not reported", [
-      makeUnreported("Session list unavailable")
-    ], { icon: "ob-ic-fold-sessions" });
-  }
-
-  // Fallback PR counts from S.items when lane.counts.openPrs is absent
-  var fallbackPrCounts = Object.create(null);
-  var openPrs = openPrsSummary().all;
-  for (var p = 0; p < openPrs.length; p++) {
-    var ln = openPrs[p].lane;
-    if (ln) fallbackPrCounts[ln] = (fallbackPrCounts[ln] || 0) + 1;
-  }
-  var activeAskCounts = Object.create(null);
-  var activeAsks = computeActiveAsks();
-  for (var a = 0; a < activeAsks.length; a++) {
-    if (activeAsks[a].lane) activeAskCounts[activeAsks[a].lane] = (activeAskCounts[activeAsks[a].lane] || 0) + 1;
-  }
-
-  var grouped = Object.create(null);
-  for (var j = 0; j < managed.length; j++) {
-    var entry = managed[j];
-    var rawH = typeof entry.health === "string" ? entry.health : "unknown";
-    var hKey = Object.prototype.hasOwnProperty.call(HEALTH_META, rawH) ? rawH : "unknown";
-    if (!grouped[hKey]) grouped[hKey] = [];
-    grouped[hKey].push(entry);
-  }
-
-  // Summary: "9 sessions · 4 working · 2 contradictory · 3 waiting"
-  var order = HEALTH_ORDER.concat(["unknown"]);
-  var summaryOrder = ["working", "stale", "contradictory", "restless", "waiting", "parked", "idle", "unknown"];
-  var summaryParts = [];
-  if (managed.length > 0) {
-    summaryParts.push(managed.length + (managed.length === 1 ? " session" : " sessions"));
-    for (var sIdx = 0; sIdx < summaryOrder.length; sIdx++) {
-      var sk = summaryOrder[sIdx];
-      if (grouped[sk] && grouped[sk].length > 0) {
-        summaryParts.push(grouped[sk].length + " " + HEALTH_META[sk].word);
-      }
-    }
-  } else if (otherSessions.length > 0) {
-    summaryParts.push(otherSessions.length + " other");
-  }
-
-  // Health breakdown inside fold
-  var breakdownParts = [];
-  for (var o = 0; o < order.length; o++) {
-    var hk = order[o];
-    if (grouped[hk] && grouped[hk].length > 0) {
-      breakdownParts.push(grouped[hk].length + " " + HEALTH_META[hk].word);
-    }
-  }
-
-  var bodyChildren = [];
-  if (breakdownParts.length > 0) {
-    bodyChildren.push(el("p", { className: "flow-fold-breakdown", text: breakdownParts.join(" · ") }));
-  }
-
-  if (managed.length === 0 && otherSessions.length === 0) {
-    bodyChildren.push(el("div", { className: "fold__body" }, [makeEmpty("No active sessions")]));
-  } else {
-    for (var g = 0; g < order.length; g++) {
-      var gKey = order[g];
-      var rows = grouped[gKey];
-      if (!rows || rows.length === 0) continue;
-      var hMeta = HEALTH_META[gKey];
-      var rowEls = [];
-      for (var r = 0; r < rows.length; r++) {
-        var laneObj = rows[r];
-        var prCount = isPlainObject(laneObj.counts) && typeof laneObj.counts.openPrs === "number"
-          ? laneObj.counts.openPrs
-          : (fallbackPrCounts[laneObj.id] || 0);
-        rowEls.push(buildSessionRow(laneObj, hMeta, gKey + "-" + r, prCount, activeAskCounts[laneObj.id] || 0));
-      }
-      bodyChildren.push(
-        el("div", { className: "flow-session-group" }, [
-          el("h3", {
-            className: "flow-session-group__head",
-            text: hMeta.label + " · " + rows.length + (rows.length === 1 ? " session" : " sessions")
-          }),
-          el("div", null, rowEls)
-        ])
-      );
-    }
-  }
-
-  if (otherSessions.length > 0) {
-    bodyChildren.push(buildOtherSessionsSubfold(otherSessions));
-  }
-  bodyChildren.push(buildDependenciesSubfold());
-
-  return buildFoldShell(
-    "fold-sessions",
-    "Sessions",
-    summaryParts.join(" · ") || "0 sessions",
-    bodyChildren,
-    { flush: true, icon: "ob-ic-fold-sessions" }
-  );
-}
-
-function buildSessionRow(lane, hMeta, fallbackIdx, openPrCount, askCount) {
-  var laneId = cleanStr(lane.id) || "lane-" + fallbackIdx;
-  var name = cleanStr(lane.name) || "Not reported";
-  var nowText = cleanStr(lane.now);
-  var waitingOn = cleanStr(lane.waitingOn);
-  var reason = cleanStr(lane.reason);
-  var focusKey = "lane-" + laneId;
-
-  var mainChildren = [];
-  if (nowText) {
-    mainChildren.push(el("span", { className: "ob-session__goal", text: cleanTokens(nowText) }));
-  }
-  if (waitingOn) {
-    var waitParts = ["waiting on " + cleanTokens(waitingOn)];
-    var waitAge = makeTimeEl(lane.since, { focusable: false });
-    if (waitAge) {
-      waitParts.push(" · ");
-      waitParts.push(waitAge);
-    }
-    mainChildren.push(el("span", { className: "ob-session__wait" }, waitParts));
-  }
-  if (reason && !isReasonRedundant(reason, waitingOn)) {
-    mainChildren.push(
-      el("span", {
-        className: nowText || waitingOn ? "flow-session__reason" : "ob-session__goal",
-        text: cleanTokens(reason)
-      })
-    );
-  }
-  if (mainChildren.length === 0) {
-    mainChildren.push(el("span", { className: "flow-muted", text: "not reported" }));
-  }
-
-  var metaBadges = [];
-  if (askCount > 0) {
-    metaBadges.push(
-      el("span", { className: "ob-pill ob-pill--sm", "data-status": "waiting-you" }, [
-        svgIcon("ob-ic-waiting-you", "ob-icon--sm"),
-        el("span", { text: "waiting on you" })
-      ])
-    );
-  }
-  if (openPrCount > 0) {
-    metaBadges.push(
-      el("span", {
-        className: "ob-chip ob-chip--mono",
-        text: openPrCount + (openPrCount === 1 ? " open PR" : " open PRs")
-      })
-    );
-  }
-  metaBadges.push(svgIcon("ob-ic-chevron", "ob-icon--sm flow-session__chev"));
-
-  return el(
-    "button",
-    {
-      type: "button",
-      className: "ob-session flow-session-row",
-      "data-status": hMeta.status,
-      "data-lane-id": laneId,
-      "data-focus-key": focusKey,
-      onClick: function () { openDrawer("lane", laneId, focusKey); }
-    },
-    [
-      el("span", { className: "ob-lane", text: name, title: name }),
-      makePill(hMeta, true, "flow-lane-dot"),
-      el("span", { className: "ob-session__main" }, mainChildren),
-      el("span", { className: "ob-session__meta flow-session__badges" }, metaBadges)
-    ]
-  );
-}
-
-function buildOtherSessionsSubfold(otherSessions) {
   var liveAsks = getLiveAsks();
   var rows = [];
+  var workingCount = 0;
+  var heldCount = 0;
+  var idleCount = 0;
   for (var i = 0; i < otherSessions.length; i++) {
     (function (o) {
       var held = isSessionHeld(o.sessionKey, o.held);
       var waiting = !held && o.sessionKey && liveAsks.some(function (a) { return a.sessionKey === o.sessionKey; });
       var hMeta = held
-        ? { status: "parked", icon: "ob-ic-parked", label: "Held" }
+        ? { status: "held", icon: "ob-ic-parked", label: "Held" }
         : waiting
           ? { status: "waiting-you", icon: "ob-ic-waiting-you", label: "Waiting" }
           : o.health
@@ -2562,6 +4081,10 @@ function buildOtherSessionsSubfold(otherSessions) {
             : o.working
               ? HEALTH_META.working
               : HEALTH_META.idle;
+
+      if (held) heldCount++;
+      else if (hMeta.status === "working") workingCount++;
+      else idleCount++;
 
       var subText = o.reason || (o.waitingOn ? "Waiting on " + o.waitingOn : o.quietMs != null ? "Quiet for " + fmtAge(o.quietMs) : null);
       var actions = [];
@@ -2592,20 +4115,24 @@ function buildOtherSessionsSubfold(otherSessions) {
     })(otherSessions[i]);
   }
 
-  return el("details", { className: "flow-subfold", "data-details-id": "fold-other-sessions" }, [
-    el("summary", { className: "flow-subfold__summary", "data-focus-key": "fold-other-sessions" }, [
-      svgIcon("ob-ic-chevron", "ob-icon--sm flow-subfold__chev"),
-      el("span", { text: "Other sessions (not managed)" }),
-      el("span", {
-        className: "flow-subfold__meta",
-        text: otherSessions.length + (otherSessions.length === 1 ? " session" : " sessions")
-      })
-    ]),
-    el("div", { className: "flow-subfold__body flow-subfold__body--flush" }, rows)
-  ]);
+  var otherParts = [];
+  if (workingCount > 0) otherParts.push(workingCount + " working");
+  if (heldCount > 0) otherParts.push(heldCount + " held");
+  if (idleCount > 0) otherParts.push(idleCount + " idle");
+  var summaryText = otherParts.length > 0
+    ? otherParts.join(" · ")
+    : otherSessions.length + (otherSessions.length === 1 ? " session" : " sessions");
+
+  return buildFoldShell(
+    "fold-other-sessions",
+    "Other sessions",
+    summaryText,
+    rows,
+    { flush: true, icon: "ob-ic-fold-sessions" }
+  );
 }
 
-function buildDependenciesSubfold() {
+function buildDependenciesFold() {
   var B = getBoard();
   var edges = B && Array.isArray(B.edges)
     ? B.edges.filter(function (e) { return isPlainObject(e) && e.from && e.to && e.from !== e.to && e.count > 0; })
@@ -2614,10 +4141,10 @@ function buildDependenciesSubfold() {
 
   var metaParts = [];
   if (edges.length > 0) metaParts.push(edges.length + " cross-lane");
-  else metaParts.push("0 cross-lane blockers");
   if (itemDeps.length > 0) {
     metaParts.push(itemDeps.length + (itemDeps.length === 1 ? " open wait" : " open waits"));
   }
+  var summaryText = metaParts.length > 0 ? metaParts.join(" · ") : "No blockers";
 
   var bodyNodes = [];
   if (edges.length === 0) {
@@ -2672,14 +4199,13 @@ function buildDependenciesSubfold() {
     );
   }
 
-  return el("details", { className: "flow-subfold", "data-details-id": "fold-deps" }, [
-    el("summary", { className: "flow-subfold__summary", "data-focus-key": "fold-deps" }, [
-      svgIcon("ob-ic-chevron", "ob-icon--sm flow-subfold__chev"),
-      el("span", { text: "Dependencies" }),
-      el("span", { className: "flow-subfold__meta", text: metaParts.join(" · ") })
-    ]),
-    el("div", { className: "flow-subfold__body ob-stack ob-stack--sm" }, bodyNodes)
-  ]);
+  return buildFoldShell(
+    "fold-deps",
+    "Dependency map",
+    summaryText,
+    [el("div", { className: "ob-stack ob-stack--sm" }, bodyNodes)],
+    { icon: "ob-ic-fold-deps" }
+  );
 }
 
 function buildDepsSvg(edges) {
@@ -2695,8 +4221,8 @@ function buildDepsSvg(edges) {
   var cy = H / 2;
   var rx = 132;
   var ry = 88;
-  var nodeW = 86;
-  var nodeH = 32;
+  var nodeW = 94;
+  var nodeH = 34;
 
   var pos = new Map();
   for (var k = 0; k < laneIds.length; k++) {
@@ -2756,7 +4282,7 @@ function buildDepsSvg(edges) {
         svgEl("title", { text: getLaneName(e.from) + " waits on " + getLaneName(e.to) + " (" + e.count + ")" }),
         svgEl("path", { d: dPath }),
         svgEl("polygon", { points: tip }),
-        svgEl("circle", { cx: bx.toFixed(1), cy: by.toFixed(1), r: "12" }),
+        svgEl("circle", { cx: bx.toFixed(1), cy: by.toFixed(1), r: "13" }),
         svgEl("text", { x: bx.toFixed(1), y: by.toFixed(1), text: String(e.count) })
       ]
     );
@@ -3194,6 +4720,7 @@ function buildMergedTodaySubfold(mergedBundle, mergedCount) {
     [
       el("summary", { className: "flow-subfold__summary", "data-focus-key": "fold-merged-today" }, [
         svgIcon("ob-ic-chevron", "ob-icon--sm flow-subfold__chev"),
+        svgIcon("ob-ic-done", "ob-icon--sm"),
         el("span", { text: "Merged today" }),
         el("span", {
           className: "flow-subfold__meta",
@@ -3392,7 +4919,7 @@ function capacitySummaryText() {
       }
     }
     if (minPct !== null) {
-      return minPct + "% lowest" + (minProvider ? " (" + minProvider + ")" : "");
+      return "lowest " + minPct + "% left" + (minProvider ? " (" + minProvider + ")" : "");
     }
     if (anyStale) return "Stale";
     var n = providers.length;
@@ -3429,9 +4956,11 @@ function isUsageStale(isoStr) {
 
 function usageWindowInfo(win, accountTime, unavailable) {
   var stale = isUsageStale(accountTime) || win.status === "stale";
+  var unknown = win.status === "unknown";
   var known =
     !unavailable &&
     !stale &&
+    !unknown &&
     typeof win.remaining === "number" &&
     Number.isFinite(win.remaining) &&
     win.remaining >= 0 &&
@@ -3450,6 +4979,9 @@ function renderCapacityContent(container) {
     var metaTxt = capacitySummaryText();
     metaEl.textContent = metaTxt;
     metaEl.hidden = !metaTxt;
+  }
+  if (!container) {
+    renderCapacityInstrument();
   }
   if (!host) return;
   clearNode(host);
@@ -3650,11 +5182,7 @@ function openCapacitySection() {
   if (!capFold) return;
   capFold.open = true;
   fetchUsage(false);
-  if (typeof capFold.scrollIntoView === "function") {
-    capFold.scrollIntoView({ behavior: "auto", block: "start" });
-  }
-  var sum = capFold.querySelector("summary");
-  if (sum && typeof sum.focus === "function") sum.focus({ preventScroll: true });
+  scrollToTarget(capFold, "summary");
 }
 
 /* ---- Fold 5: Data Gaps & Sync (E51/E60) ---- */
@@ -3689,7 +5217,8 @@ function buildGapsFold() {
     ? "Not reported"
     : gapParts.length > 0
       ? gapParts.join(" · ")
-      : "No gaps";
+      : "All in sync";
+  var hasAttention = gapParts.length > 0;
 
   var bodyNodes = [];
   if (!hasGaps && !hasStale) {
@@ -3737,7 +5266,7 @@ function buildGapsFold() {
 
   return buildFoldShell("fold-gaps", "Data gaps & sync", summaryText, [
     el("div", { className: "ob-stack ob-stack--md" }, bodyNodes)
-  ], { icon: "ob-ic-fold-gaps" });
+  ], { icon: "ob-ic-fold-gaps", attention: hasAttention });
 }
 
 /* --------------------------------------------------------------------------
@@ -3853,6 +5382,19 @@ function buildStepView(stepId) {
   rows.push(makeDlRow("Since", sinceEl || makeInlineUnreported()));
 
   var body = [el("dl", { className: "flow-dl" }, rows)];
+  var ownerLaneId = findLaneIdByOwner(owner);
+  if (ownerLaneId) {
+    body.push(
+      el("div", { className: "flow-drawer__actions" }, [
+        el("button", {
+          type: "button",
+          className: "ob-btn ob-btn--secondary ob-btn--sm",
+          text: "Open " + owner + " lane",
+          onClick: function () { openDrawer("lane", ownerLaneId, null, { pushBack: true }); }
+        })
+      ])
+    );
+  }
   if (links.length > 0) {
     body.push(
       makeDrawerSection(
@@ -3872,6 +5414,118 @@ function buildStepView(stepId) {
     );
   }
   return { title: title, sub: null, badges: badges, body: body };
+}
+
+function buildStageView(stageKey) {
+  var flow = appState.flow;
+  if (!flow || !Array.isArray(flow.goals) || typeof stageKey !== "string") return null;
+  var sep = stageKey.lastIndexOf("::");
+  if (sep <= 0) return null;
+  var goalId = stageKey.slice(0, sep);
+  var idx = Number(stageKey.slice(sep + 2));
+  if (!Number.isInteger(idx) || idx < 0) return null;
+
+  var goal = null;
+  for (var i = 0; i < flow.goals.length; i++) {
+    var candidate = flow.goals[i];
+    if (!isPlainObject(candidate)) continue;
+    var cid = cleanStr(candidate.id) || "goal-" + i;
+    if (cid === goalId) {
+      goal = candidate;
+      break;
+    }
+  }
+  if (!goal || !Array.isArray(goal.stages)) return null;
+  var stages = goal.stages.filter(isPlainObject);
+  var st = stages[idx];
+  if (!st) return null;
+
+  var goalTitle = cleanStr(goal.title) || "Goal";
+  var meta = getFlowStatusMeta(st.status);
+  var title = cleanStr(st.label) || "Goal stage";
+  var owner = cleanStr(st.owner);
+  var detail = cleanStr(st.detail);
+  var links = getSafeLinks(st.links);
+  var sinceEl = makeTimeEl(st.since, { align: "start", suffix: " ago" });
+
+  var badges = [makePill(meta, true)];
+  if (owner) badges.push(el("span", { className: "ob-lane", text: owner }));
+
+  var rows = [
+    makeDlRow("Goal", goalTitle),
+    makeDlRow("Stage", (idx + 1) + " of " + stages.length)
+  ];
+  if (detail) rows.push(makeDlRow("Detail", detail));
+  rows.push(makeDlRow("Owner", owner || makeInlineUnreported()));
+  rows.push(makeDlRow("Since", sinceEl || makeInlineUnreported()));
+
+  var body = [el("dl", { className: "flow-dl" }, rows)];
+
+  var laneIdsToOpen = [];
+  var seenLaneIds = new Set();
+  var ownerLaneId = findLaneIdByOwner(owner);
+  if (ownerLaneId) {
+    seenLaneIds.add(ownerLaneId);
+    laneIdsToOpen.push({ id: ownerLaneId, label: "Open " + owner + " lane" });
+  }
+  if (Array.isArray(goal.lanes)) {
+    for (var k = 0; k < goal.lanes.length; k++) {
+      var gl = cleanStr(goal.lanes[k]);
+      var lid = findLaneIdByOwner(gl);
+      if (lid && !seenLaneIds.has(lid)) {
+        seenLaneIds.add(lid);
+        laneIdsToOpen.push({ id: lid, label: "Open " + gl.toUpperCase() + " lane" });
+      }
+    }
+  }
+  if (laneIdsToOpen.length > 0) {
+    body.push(
+      el(
+        "div",
+        { className: "flow-drawer__actions" },
+        laneIdsToOpen.map(function (entry) {
+          return el("button", {
+            type: "button",
+            className: "ob-btn ob-btn--secondary ob-btn--sm",
+            text: entry.label,
+            onClick: function () { openDrawer("lane", entry.id, null, { pushBack: true }); }
+          });
+        })
+      )
+    );
+  }
+
+  var goalDeps = getFlowDependencies().filter(function (d) { return d.goalId === goalId; });
+  if (goalDeps.length > 0) {
+    body.push(
+      makeDrawerSection(
+        "Goal waits",
+        el("ul", { className: "flow-deps-list" }, goalDeps.map(buildDependencyRow)),
+        goalDeps.length
+      )
+    );
+  }
+
+  if (links.length > 0) {
+    body.push(
+      makeDrawerSection(
+        "Links",
+        el(
+          "div",
+          { className: "ob-cluster" },
+          links.map(function (l) {
+            return el(
+              "a",
+              { className: "ob-chip ob-chip--link", href: l.url, target: "_blank", rel: "noopener noreferrer" },
+              [svgIcon("ob-ic-link", "ob-icon--sm"), el("span", { text: l.label })]
+            );
+          })
+        )
+      )
+    );
+  }
+
+  return { title: title, sub: goalTitle, badges: badges, body: body };
 }
 
 function buildLaneView(laneId) {
@@ -4057,7 +5711,7 @@ function buildOtherSessionView(sessionKey) {
   if (!s) return null;
   var held = isSessionHeld(s.sessionKey, s.held);
   var hMeta = held
-    ? { status: "parked", icon: "ob-ic-parked", label: "Held" }
+    ? { status: "held", icon: "ob-ic-parked", label: "Held" }
     : s.health
       ? getHealthMeta(s.health)
       : s.working
@@ -4669,6 +6323,7 @@ function buildStuckView(causeId) {
 
 var DRAWER_VIEWS = {
   step: buildStepView,
+  stage: buildStageView,
   lane: buildLaneView,
   session: buildOtherSessionView,
   relay: buildRelayView,
@@ -4849,6 +6504,7 @@ function buildFinderCatalog() {
       target: { type: "lane", id: fl.id },
       tag: tab && tab.toLowerCase() !== (fl.name || "").toLowerCase() ? fl.name : "Lane",
       title: tab || fl.name || fl.id,
+      statusMeta: getHealthMeta(fl.health),
       key: fl.id
     });
   }
@@ -4863,16 +6519,25 @@ function buildFinderCatalog() {
       target: { type: "lane", id: l.id },
       tag: l.name || "Lane",
       title: ltab || l.name || l.id,
+      statusMeta: null,
       key: l.id
     });
   }
 
   var others = getOtherSessions();
   for (var o = 0; o < others.length; o++) {
+    var oHeld = isSessionHeld(others[o].sessionKey, others[o].held);
     entries.push({
       target: { type: "session", id: others[o].id },
       tag: "Session",
       title: others[o].name,
+      statusMeta: oHeld
+        ? { status: "held", icon: "ob-ic-parked", label: "Held" }
+        : others[o].health
+          ? getHealthMeta(others[o].health)
+          : others[o].working
+            ? HEALTH_META.working
+            : HEALTH_META.idle,
       key: others[o].id
     });
   }
@@ -4881,10 +6546,12 @@ function buildFinderCatalog() {
   for (var itIdx = 0; itIdx < items.length; itIdx++) {
     var it = items[itIdx];
     if (it.kind === "pr" && it.state !== "merged") {
+      var pBucket = prBucket(it);
       entries.push({
         target: { type: "item", number: it.number, kind: "pr" },
         tag: "#" + it.number,
         title: cleanTokens(it.title || "PR #" + it.number),
+        statusMeta: PR_STATE_META[pBucket] || PR_STATE_META.open,
         key: String(it.number)
       });
     } else if (it.kind === "issue" && it.state !== "closed" && it.state !== "merged") {
@@ -4892,6 +6559,7 @@ function buildFinderCatalog() {
         target: { type: "item", number: it.number, kind: "issue" },
         tag: "Issue #" + it.number,
         title: cleanTokens(it.title || "Issue #" + it.number),
+        statusMeta: null,
         key: String(it.number)
       });
     }
@@ -4947,7 +6615,7 @@ function renderFinderList(staleMsg) {
             : fields.some(function (s) { return s.indexOf(q) !== -1; })
               ? 3
               : -1;
-    if (rank >= 0) ranked.push({ target: entry.target, tag: entry.tag, title: entry.title, rank: rank });
+    if (rank >= 0) ranked.push({ target: entry.target, tag: entry.tag, title: entry.title, statusMeta: entry.statusMeta || null, rank: rank });
   }
 
   ranked.sort(function (a, b) { return a.rank - b.rank; });
@@ -4970,6 +6638,7 @@ function renderFinderList(staleMsg) {
         [
           el("span", { className: "ob-chip ob-chip--mono", text: item.tag }),
           el("span", { className: "flow-finder__opt-title", text: item.title }),
+          item.statusMeta ? makePill(item.statusMeta, true) : null,
           svgIcon(isExternal ? "ob-ic-external" : "ob-ic-arrow-right", "ob-icon--sm flow-finder__opt-ic"),
           isExternal ? el("span", { className: "ob-sr-only", text: "Opens in a new tab" }) : null
         ]
@@ -5252,9 +6921,11 @@ function renderAll() {
   var saved = captureUiState();
   appState.displayedDay = fmtParisIsoDay(getClockNowMs());
   renderHeader();
+  renderInstruments();
   renderNeeds();
   renderRelease();
   renderGoals();
+  renderSessions();
   renderFolds();
   restoreUiState(saved);
   highlightChanges();

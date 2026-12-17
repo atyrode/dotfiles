@@ -296,6 +296,11 @@ in
           wants = [ "network-online.target" ];
           requires = [ "myparcelle-ci-prepare.service" ];
           wantedBy = [ "multi-user.target" ];
+          # No slot restarts on a switch: these slots run the production deploy and the preview jobs, and a restart
+          # would kill the job a slot is running. systemd reloads the changed definition, and each slot mints its new
+          # registration at its next one-job restart. Cost: an idle slot keeps its old registration until it takes a
+          # job. A change that must reach the slots at once restarts each idle slot by hand, outside a deploy.
+          restartIfChanged = false;
           # Waiting for the token file, or for GitHub, retries forever.
           startLimitIntervalSec = 0;
           serviceConfig = {

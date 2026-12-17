@@ -522,6 +522,10 @@ let
       inherit lib pkgs;
       nixosConfigs = canonicalNixosConfigs;
     };
+    ci-host-slot-capacity = import ./fleet/ci-host-slot-capacity.nix {
+      inherit lib pkgs;
+      nixosConfigs = canonicalNixosConfigs;
+    };
     ci-slot-lease-gate = import ./fleet/ci-slot-lease-gate.nix {
       inherit lib pkgs;
       slot = canonicalNixosConfigs.ci-01.config.systemd.services.myparcelle-ci-runner-1;

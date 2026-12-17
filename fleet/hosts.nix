@@ -97,13 +97,17 @@
   };
 
   "ci-03" = {
-    description = "Third dedicated, rebuildable GitHub Actions runner host for myParcelle's CI, identical to ci-01";
+    description = "Third dedicated, rebuildable GitHub Actions runner host for myParcelle's CI, as ci-01 but with three heavy slots";
     system = "x86_64-linux";
     platform = "linux";
     activation = "nixos";
     username = "alex";
     homeDirectory = "/home/alex";
     hostname = "ci-03";
+    # Heavy runner slots (default four). Three until ci-03's capacity is
+    # settled: slot 4 is dropped; slots 1-3 and the two light slots are
+    # unchanged. Set it back to 4 to restore (docs/hosts.md § CI host capacity).
+    ciHeavySlots = 3;
     nixTrustedUsers = [
       "root"
       "alex"

@@ -203,16 +203,27 @@ export async function collectReleasePathInput(
 
   const mainHead = mainHeadRes.sha;
   const compareCache = new Map<string, Promise<boolean>>();
-  const inFullGreen = (sha: string | null): Promise<boolean | null> => {
-    if (!fullGreenSha || !sha) return Promise.resolve(null);
-    if (sha === fullGreenSha) return Promise.resolve(true);
-    const cached = compareCache.get(sha);
+  /** Is `sha` an ancestor of (or equal to) `head`? */
+  const reaches = (sha: string, head: string): Promise<boolean> => {
+    if (sha === head) return Promise.resolve(true);
+    const key = `${sha}...${head}`;
+    const cached = compareCache.get(key);
     if (cached) return cached;
-    const promise = (run(ghCalls.compare(ctx.repo, sha, fullGreenSha)) as Promise<GhCompare>).then(
+    const promise = (run(ghCalls.compare(ctx.repo, sha, head)) as Promise<GhCompare>).then(
       (c) => c.status === "identical" || c.status === "ahead",
     );
-    compareCache.set(sha, promise);
+    compareCache.set(key, promise);
     return promise;
+  };
+  const inFullGreen = (sha: string | null): Promise<boolean | null> =>
+    !fullGreenSha || !sha ? Promise.resolve(null) : reaches(sha, fullGreenSha);
+  /** Is the merge part of the last recorded release? Falls back to the merge time when the tag's commit is unknown. */
+  const inLastShipped = async (sha: string | null, mergedAt: string | null): Promise<boolean | null> => {
+    if (!lastShipped) return null;
+    if (sha && lastShipped.sha) return reaches(sha, lastShipped.sha);
+    const shippedMs = Date.parse(lastShipped.at);
+    const mergedMs = mergedAt ? Date.parse(mergedAt) : NaN;
+    return Number.isFinite(shippedMs) && Number.isFinite(mergedMs) ? mergedMs <= shippedMs : null;
   };
 
   const chosenNote = pickNotePr(rawNotePrs, ctx.lastShipped?.at ?? null);
@@ -236,6 +247,7 @@ export async function collectReleasePathInput(
             inFullGreen: null,
             owner: item.owner,
             boardDone: item.boardDone,
+            inLastShipped: null,
           };
         }
         const state = raw.state.toLowerCase() as "open" | "merged" | "closed";
@@ -249,6 +261,7 @@ export async function collectReleasePathInput(
           inFullGreen: state === "merged" ? await inFullGreen(mergeCommit) : null,
           owner: item.owner,
           boardDone: item.boardDone,
+          inLastShipped: state === "merged" ? await inLastShipped(mergeCommit, raw.mergedAt) : null,
         };
       }),
     ),

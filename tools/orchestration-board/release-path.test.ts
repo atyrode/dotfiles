@@ -111,6 +111,7 @@ function greenInput(overrides: Partial<ReleasePathInput> = {}): ReleasePathInput
         inFullGreen: true,
         owner: "FIXES",
         boardDone: true,
+        inLastShipped: null,
       },
     ],
     approvals: [
@@ -163,6 +164,7 @@ test("collectReleasePathInput builds full input from recorded gh responses", asy
       inFullGreen: true,
       owner: "FIXES",
       boardDone: true,
+      inLastShipped: false,
     },
     {
       number: 6154,
@@ -173,6 +175,7 @@ test("collectReleasePathInput builds full input from recorded gh responses", asy
       inFullGreen: false,
       owner: "CICD",
       boardDone: true,
+      inLastShipped: false,
     },
     {
       number: 6168,
@@ -183,6 +186,7 @@ test("collectReleasePathInput builds full input from recorded gh responses", asy
       inFullGreen: null,
       owner: null,
       boardDone: false,
+      inLastShipped: null,
     },
   ]);
   expect(input.unparsed).toEqual(["Geocoder fallback signed off"]);
@@ -196,7 +200,7 @@ test("collectReleasePathInput builds full input from recorded gh responses", asy
 
 test("missing ci/main-full-green ref sets fullGreen and inFullGreen to null without issuing compare calls", async () => {
   const withoutCompares = Object.fromEntries(
-    Object.entries(recorded.calls).filter(([k]) => !k.includes(`/compare/`)),
+    Object.entries(recorded.calls).filter(([k]) => !k.includes(`/compare/`) || k.includes(`...${LAST_SHIPPED_SHA} `)),
   );
   const overrides = new Map<string, unknown>([
     [keyOf(ghCalls.fullGreen(REPO)), { error: "HTTP 404 Not Found" }],
@@ -373,6 +377,7 @@ test("unresolvable PR becomes state missing", async () => {
     inFullGreen: null,
     owner: null,
     boardDone: false,
+    inLastShipped: null,
   });
 });
 
@@ -391,12 +396,14 @@ test("blocked on required PR not merged: draft is blocked, non-draft open is act
           inFullGreen: null,
           owner: "TABS",
           boardDone: false,
+          inLastShipped: null,
         },
       ],
     }),
   );
   expect(draftPath.status).toBe("blocked");
-  expect(draftPath.blockedBy).toEqual(["pr-6200"]);
+  expect(draftPath.blockedBy).toEqual(["pr-6200", "qualify", "full-green"]);
+  expect(draftPath.steps.find((s) => s.id === "qualify")!.status).toBe("queued");
   const draftStep = draftPath.steps.find((s) => s.id === "pr-6200")!;
   expect(draftStep.status).toBe("blocked");
   expect(draftStep.detail).toBe("draft, not ready to merge");
@@ -413,12 +420,13 @@ test("blocked on required PR not merged: draft is blocked, non-draft open is act
           inFullGreen: null,
           owner: "ROOF",
           boardDone: true,
+          inLastShipped: null,
         },
       ],
     }),
   );
-  expect(openPath.status).toBe("blocked");
-  expect(openPath.blockedBy).toEqual(["pr-6201"]);
+  expect(openPath.status).toBe("preparing");
+  expect(openPath.blockedBy).toEqual(["pr-6201", "qualify", "full-green"]);
   const openStep = openPath.steps.find((s) => s.id === "pr-6201")!;
   expect(openStep.status).toBe("active");
   expect(openStep.detail).toBe("open, waiting to merge (the Board says done)");
@@ -438,12 +446,13 @@ test("required PR merged but not in full-green is active with merge commit evide
           inFullGreen: false,
           owner: "CICD",
           boardDone: false,
+          inLastShipped: null,
         },
       ],
     }),
   );
 
-  expect(path.status).toBe("blocked");
+  expect(path.status).toBe("preparing");
   expect(path.blockedBy).toEqual(["pr-6154"]);
   const step = path.steps.find((s) => s.id === "pr-6154")!;
   expect(step.status).toBe("active");
@@ -490,7 +499,7 @@ test("red qualification blocks qualify and full-green; running qualification kee
       },
     }),
   );
-  expect(runningPath.status).toBe("blocked");
+  expect(runningPath.status).toBe("preparing");
   expect(runningPath.steps.find((s) => s.id === "qualify")!.status).toBe("active");
   expect(runningPath.steps.find((s) => s.id === "full-green")!.status).toBe("active");
 });
@@ -507,7 +516,7 @@ test("release-note PR states cover draft, open, failing checks, merged containme
   const open = deriveReleasePath(
     greenInput({ notePr: { ...baseNote, state: "open", isDraft: false, mergedAt: null, mergeCommit: null, inFullGreen: null } }),
   );
-  expect(open.status).toBe("blocked");
+  expect(open.status).toBe("preparing");
   expect(open.steps.find((s) => s.id === "note")!.status).toBe("active");
 
   const failing = deriveReleasePath(
@@ -530,7 +539,7 @@ test("release-note PR states cover draft, open, failing checks, merged containme
   const mergedNotContained = deriveReleasePath(
     greenInput({ notePr: { ...baseNote, state: "merged", inFullGreen: false } }),
   );
-  expect(mergedNotContained.status).toBe("blocked");
+  expect(mergedNotContained.status).toBe("preparing");
   expect(mergedNotContained.steps.find((s) => s.id === "note")!.status).toBe("active");
 
   const mergedContained = deriveReleasePath(
@@ -539,7 +548,7 @@ test("release-note PR states cover draft, open, failing checks, merged containme
   expect(mergedContained.steps.find((s) => s.id === "note")!.status).toBe("done");
 
   const none = deriveReleasePath(greenInput({ notePr: null }));
-  expect(none.status).toBe("blocked");
+  expect(none.status).toBe("preparing");
   expect(none.steps.find((s) => s.id === "note")!.status).toBe("active");
 });
 
@@ -554,10 +563,11 @@ test("ready for your go handles matching approval, no approval, and mismatched-p
   expect(approval.status).toBe("needs-you");
   expect(approval.owner).toBe("you");
   expect(approval.evidence).toEqual([{ label: "run #9100", url: base.approvals[0].url }]);
-  expect(ready.steps.find((s) => s.id === "deploy")!.status).toBe("blocked");
+  expect(ready.steps.find((s) => s.id === "deploy")!.status).toBe("queued");
 
   const noApproval = deriveReleasePath(greenInput({ approvals: [] }));
-  expect(noApproval.status).toBe("ready");
+  expect(noApproval.status).toBe("preparing");
+  expect(noApproval.label).toBe("Preparing");
   expect(noApproval.blockedBy).toEqual([]);
   const noApprovalStep = noApproval.steps.find((s) => s.id === "approval")!;
   expect(noApprovalStep.status).toBe("active");
@@ -577,7 +587,7 @@ test("ready for your go handles matching approval, no approval, and mismatched-p
       ],
     }),
   );
-  expect(mismatched.status).toBe("ready");
+  expect(mismatched.status).toBe("preparing");
   const mismatchedStep = mismatched.steps.find((s) => s.id === "approval")!;
   expect(mismatchedStep.status).toBe("active");
   expect(mismatchedStep.owner).toBe("RELEASE");
@@ -613,7 +623,7 @@ test("shipping status takes precedence even when prerequisites are unfinished", 
     }),
   );
   expect(dirtyShipping.status).toBe("shipping");
-  expect(dirtyShipping.blockedBy).toEqual(["full-green", "note"]);
+  expect(dirtyShipping.blockedBy).toEqual(["note", "qualify", "full-green"]);
   expect(dirtyShipping.steps.find((s) => s.id === "approval")!.status).toBe("done");
   expect(dirtyShipping.steps.find((s) => s.id === "deploy")!.status).toBe("active");
 });
@@ -648,7 +658,7 @@ test("collectReleasePath derives the expected blocked checklist over the recorde
   expect(path.label).toBe("Blocked");
   expect(path.tone).toBe("red");
   expect(path.pin).toBeNull();
-  expect(path.blockedBy).toEqual(["pr-6154", "pr-6168", "full-green", "note"]);
+  expect(path.blockedBy).toEqual(["pr-6154", "pr-6168", "note", "qualify", "full-green"]);
   expect(path.unparsed).toEqual(["Geocoder fallback signed off"]);
 
   const statuses = Object.fromEntries(path.steps.map((s) => [s.id, s.status]));
@@ -656,10 +666,77 @@ test("collectReleasePath derives the expected blocked checklist over the recorde
     "pr-6047": "done",
     "pr-6154": "active",
     "pr-6168": "active",
-    "qualify": "done",
-    "full-green": "active",
     "note": "blocked",
-    "approval": "blocked",
-    "deploy": "blocked",
+    "qualify": "queued",
+    "full-green": "queued",
+    "approval": "queued",
+    "deploy": "queued",
   });
+});
+
+// ---------------------------------------------------------------- release truth
+
+const approvalOf = (path: ReturnType<typeof deriveReleasePath>) => path.steps.find((s) => s.id === "approval")!;
+
+test("steps behind an unfinished one are queued, never blocked; blocked keeps its reason", () => {
+  const baseNote = greenInput().notePr!;
+  const waiting = deriveReleasePath(
+    greenInput({ notePr: { ...baseNote, state: "open", isDraft: false, mergedAt: null, mergeCommit: null, inFullGreen: null } }),
+  );
+  expect(waiting.steps.map((s) => [s.id, s.status])).toEqual([
+    ["pr-6047", "done"],
+    ["note", "active"],
+    ["qualify", "queued"],
+    ["full-green", "queued"],
+    ["approval", "queued"],
+    ["deploy", "queued"],
+  ]);
+  expect(waiting.status).toBe("preparing");
+  expect(waiting.steps.some((s) => s.status === "blocked")).toBe(false);
+
+  const stuck = deriveReleasePath(
+    greenInput({ notePr: { ...baseNote, state: "open", isDraft: true, mergedAt: null, mergeCommit: null, inFullGreen: null } }),
+  );
+  expect(stuck.status).toBe("blocked");
+  const blocked = stuck.steps.filter((s) => s.status === "blocked");
+  expect(blocked.map((s) => [s.id, s.detail])).toEqual([["note", "draft, not ready to merge"]]);
+});
+
+test("the release note comes before qualification, and the note PR is not listed twice", () => {
+  const baseNote = greenInput().notePr!;
+  const path = deriveReleasePath(
+    greenInput({
+      required: [
+        { number: baseNote.number, url: baseNote.url, state: "merged", isDraft: false, mergeCommit: null, inFullGreen: true, owner: "RELEASE", boardDone: false, inLastShipped: false },
+        { number: 6300, url: `https://github.com/${REPO}/pull/6300`, state: "merged", isDraft: false, mergeCommit: null, inFullGreen: true, owner: null, boardDone: true, inLastShipped: false },
+      ],
+    }),
+  );
+  expect(path.steps.map((s) => s.id)).toEqual(["pr-6300", "note", "qualify", "full-green", "approval", "deploy"]);
+});
+
+test("a PR already in the last shipped release is no step of the next one", () => {
+  const shipped = { number: 6123, url: `https://github.com/${REPO}/pull/6123`, state: "merged" as const, isDraft: false, mergeCommit: "f".repeat(40), inFullGreen: true, owner: "CICD", boardDone: true, inLastShipped: true };
+  const path = deriveReleasePath(greenInput({ required: [shipped, { ...shipped, number: 6124, inLastShipped: false }] }));
+  expect(path.steps.map((s) => s.id)).toEqual(["pr-6124", "note", "qualify", "full-green", "approval", "deploy"]);
+});
+
+test("the approval waits for the operator only while a production deployment is pending approval", () => {
+  const pin = greenInput().fullGreen!.sha;
+  const pending = { runId: 9300, pin, since: "2026-12-16T21:05:00Z", url: `https://github.com/${REPO}/actions/runs/9300` };
+
+  const waiting = approvalOf(deriveReleasePath(greenInput({ approvals: [pending] })));
+  expect(waiting.status).toBe("needs-you");
+  expect(waiting.since).toBe(pending.since);
+  expect(waiting.evidence).toEqual([{ label: "run #9300", url: pending.url }]);
+
+  const none = deriveReleasePath(greenInput({ approvals: [] }));
+  expect(approvalOf(none).status).toBe("active");
+  expect(approvalOf(none).owner).toBe("RELEASE");
+  expect(none.steps.some((s) => s.status === "needs-you")).toBe(false);
+  expect(none.status).toBe("preparing");
+
+  const early = deriveReleasePath(greenInput({ approvals: [pending], fullGreen: { sha: pin, containsHead: false } }));
+  expect(approvalOf(early).status).toBe("queued");
+  expect(early.steps.some((s) => s.status === "needs-you")).toBe(false);
 });

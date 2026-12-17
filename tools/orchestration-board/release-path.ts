@@ -5,7 +5,8 @@
  * every step status and the overall path status come from GitHub state.
  */
 
-export type StepStatus = "done" | "active" | "blocked" | "needs-you";
+/** `queued`: not blocked itself, it only waits for the steps before it. */
+export type StepStatus = "done" | "active" | "blocked" | "needs-you" | "queued";
 export type StepKind = "pr" | "qualify" | "full-green" | "note" | "approval" | "deploy";
 export interface Evidence { label: string; url: string }
 export interface ReleaseStep {
@@ -14,13 +15,16 @@ export interface ReleaseStep {
   title: string;
   status: StepStatus;
   owner: string | null;
+  /** When the step began waiting, when the facts say so (a production approval waiting since). */
+  since: string | null;
   detail: string;
   evidence: Evidence[];
 }
-export type PathStatus = "blocked" | "ready" | "shipping";
+/** blocked: a step is stuck; preparing: nothing is stuck, nothing waits for you; ready: a production deployment waits for you. */
+export type PathStatus = "blocked" | "preparing" | "ready" | "shipping";
 export interface ReleasePath {
   status: PathStatus;
-  label: "Blocked" | "Ready for your go" | "Shipping";
+  label: "Blocked" | "Preparing" | "Ready for your go" | "Shipping";
   tone: "red" | "you" | "teal";
   /** The commit the release would ship: full-green's tip when it contains main's head, else null. */
   pin: string | null;
@@ -42,6 +46,8 @@ export interface RequiredPr {
   inFullGreen: boolean | null;
   owner: string | null;
   boardDone: boolean;
+  /** true: merged into the last shipped release, so it is no step of the next one. null: unknown. */
+  inLastShipped: boolean | null;
 }
 export interface NotePr {
   number: number;
@@ -147,6 +153,7 @@ function prStep(repo: string, pr: RequiredPr): ReleaseStep {
     title: `#${pr.number} merged and in full-green`,
     status,
     owner: pr.owner,
+    since: null,
     detail,
     evidence,
   };
@@ -163,6 +170,7 @@ function qualifyStep(input: ReleasePathInput): ReleaseStep {
       title: "Main qualification",
       status: "active",
       owner: null,
+      since: null,
       detail: `no main-qualify run for ${head7} yet`,
       evidence: [headEvidence],
     };
@@ -194,6 +202,7 @@ function qualifyStep(input: ReleasePathInput): ReleaseStep {
     title: "Main qualification",
     status,
     owner: null,
+    since: null,
     detail,
     evidence,
   };
@@ -209,6 +218,7 @@ function fullGreenStep(input: ReleasePathInput, qualifyBlocked: boolean): Releas
       title: "Full-green reaches main",
       status: "blocked",
       owner: null,
+      since: null,
       detail: "ref ci/main-full-green not found",
       evidence: [],
     };
@@ -221,6 +231,7 @@ function fullGreenStep(input: ReleasePathInput, qualifyBlocked: boolean): Releas
       title: "Full-green reaches main",
       status: "done",
       owner: null,
+      since: null,
       detail: `at ${shortSha(input.fullGreen.sha)}`,
       evidence: [branchEvidence],
     };
@@ -232,6 +243,7 @@ function fullGreenStep(input: ReleasePathInput, qualifyBlocked: boolean): Releas
     title: "Full-green reaches main",
     status: qualifyBlocked ? "blocked" : "active",
     owner: null,
+    since: null,
     detail: qualifyBlocked ? "waits for a green qualification" : "behind main, waiting for CI",
     evidence: [branchEvidence],
   };
@@ -245,6 +257,7 @@ function noteStep(notePr: NotePr | null): ReleaseStep {
       title: "Release note merged",
       status: "active",
       owner: "RELEASE",
+      since: null,
       detail: "no release-note PR yet",
       evidence: [],
     };
@@ -282,6 +295,7 @@ function noteStep(notePr: NotePr | null): ReleaseStep {
     title: "Release note merged",
     status,
     owner: "RELEASE",
+    since: null,
     detail,
     evidence,
   };
@@ -295,6 +309,7 @@ function approvalStep(input: ReleasePathInput, prereqsDone: boolean, pin: string
       title: "Production approval",
       status: "done",
       owner: null,
+      since: null,
       detail: "approved, deploy running",
       evidence: [{ label: `run #${input.deploy.runId}`, url: input.deploy.url }],
     };
@@ -309,7 +324,8 @@ function approvalStep(input: ReleasePathInput, prereqsDone: boolean, pin: string
         title: "Production approval",
         status: "needs-you",
         owner: "you",
-        detail: `waiting for your approval since ${matching.since ?? "now"}`,
+        since: matching.since,
+        detail: "a production deployment is waiting for your approval",
         evidence: [{ label: `run #${matching.runId}`, url: matching.url }],
       };
     }
@@ -323,6 +339,7 @@ function approvalStep(input: ReleasePathInput, prereqsDone: boolean, pin: string
         title: "Production approval",
         status: "active",
         owner: "RELEASE",
+        since: null,
         detail: `a pending approval targets ${otherPin} instead of ${shortSha(pin)}`,
         evidence: [{ label: `run #${other.runId}`, url: other.url }],
       };
@@ -334,6 +351,7 @@ function approvalStep(input: ReleasePathInput, prereqsDone: boolean, pin: string
       title: "Production approval",
       status: "active",
       owner: "RELEASE",
+      since: null,
       detail: "ready to dispatch; no deploy waiting for approval",
       evidence: [],
     };
@@ -343,8 +361,9 @@ function approvalStep(input: ReleasePathInput, prereqsDone: boolean, pin: string
     id: "approval",
     kind: "approval",
     title: "Production approval",
-    status: "blocked",
+    status: "queued",
     owner: null,
+    since: null,
     detail: "waits for the steps above",
     evidence: [],
   };
@@ -358,6 +377,7 @@ function deployStep(input: ReleasePathInput): ReleaseStep {
       title: "Production deploy",
       status: "active",
       owner: "RELEASE",
+      since: null,
       detail: "running",
       evidence: [{ label: `run #${input.deploy.runId}`, url: input.deploy.url }],
     };
@@ -367,22 +387,42 @@ function deployStep(input: ReleasePathInput): ReleaseStep {
     id: "deploy",
     kind: "deploy",
     title: "Production deploy",
-    status: "blocked",
+    status: "queued",
     owner: "RELEASE",
+    since: null,
     detail: "waits for approval",
     evidence: [],
   };
 }
 
-/** Derive the full release checklist and overall release-path state from GitHub facts. */
+/** A step that only waits for the ones before it: never "blocked", which is reserved for a step that is stuck. */
+function queued(step: ReleaseStep): ReleaseStep {
+  return { ...step, status: "queued", since: null, detail: "waits for the steps above" };
+}
+
+/**
+ * Derive the full release checklist and overall release-path state from GitHub facts.
+ *
+ * Order: the required PRs (in any order) and the release note first, because the note changes main;
+ * then qualification and full-green of the resulting head, the production approval, the deploy.
+ * Everything after the note describes the head the note produces, so it stays queued until the note
+ * and the PRs have landed.
+ */
 export function deriveReleasePath(input: ReleasePathInput): ReleasePath {
   const pin = input.fullGreen && input.fullGreen.containsHead ? input.fullGreen.sha : null;
 
-  const prSteps = input.required.map((pr) => prStep(input.repo, pr));
-  const qualify = qualifyStep(input);
-  const fullGreen = fullGreenStep(input, qualify.status === "blocked");
+  // A PR already in the last shipped release belongs to that release: after it is recorded, the ring starts over.
+  // The note PR is the "Release note merged" step, not a second one.
+  const required = input.required.filter((pr) => pr.inLastShipped !== true && pr.number !== input.notePr?.number);
+  const prSteps = required.map((pr) => prStep(input.repo, pr));
   const note = noteStep(input.notePr);
-  const prereqs: ReleaseStep[] = [...prSteps, qualify, fullGreen, note];
+  // Merged is enough to move on: a merge reaches full-green only through the steps below.
+  const landed = required.every((pr) => pr.state === "merged") && input.notePr?.state === "merged";
+  const rawQualify = qualifyStep(input);
+  const qualify = landed ? rawQualify : queued(rawQualify);
+  const fullGreenRaw = fullGreenStep(input, rawQualify.status === "blocked");
+  const fullGreen = landed ? fullGreenRaw : queued(fullGreenRaw);
+  const prereqs: ReleaseStep[] = [...prSteps, note, qualify, fullGreen];
   const blockedBy = prereqs.filter((s) => s.status !== "done").map((s) => s.id);
   const prereqsDone = blockedBy.length === 0;
 
@@ -398,14 +438,18 @@ export function deriveReleasePath(input: ReleasePathInput): ReleasePath {
     status = "shipping";
     label = "Shipping";
     tone = "teal";
-  } else if (prereqsDone) {
+  } else if (steps.some((s) => s.status === "blocked")) {
+    status = "blocked";
+    label = "Blocked";
+    tone = "red";
+  } else if (steps.some((s) => s.status === "needs-you")) {
     status = "ready";
     label = "Ready for your go";
     tone = "you";
   } else {
-    status = "blocked";
-    label = "Blocked";
-    tone = "red";
+    status = "preparing";
+    label = "Preparing";
+    tone = "teal";
   }
 
   return {

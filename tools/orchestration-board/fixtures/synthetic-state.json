@@ -20494,6 +20494,7 @@
         "title": "#6047 merged and in full-green",
         "status": "done",
         "owner": "FIXES",
+        "since": null,
         "detail": "merged, in full-green",
         "evidence": [
           {
@@ -20508,6 +20509,7 @@
         "title": "#6154 merged and in full-green",
         "status": "active",
         "owner": "CICD",
+        "since": null,
         "detail": "merged; full-green has not reached it yet (the Board says done)",
         "evidence": [
           {
@@ -20526,6 +20528,7 @@
         "title": "#6168 merged and in full-green",
         "status": "active",
         "owner": null,
+        "since": null,
         "detail": "open, waiting to merge",
         "evidence": [
           {
@@ -20535,12 +20538,28 @@
         ]
       },
       {
+        "id": "note",
+        "kind": "note",
+        "title": "Release note merged",
+        "status": "blocked",
+        "owner": "RELEASE",
+        "since": null,
+        "detail": "draft, not ready to merge",
+        "evidence": [
+          {
+            "label": "#6167",
+            "url": "https://github.com/tyrode-dev/myParcelle/pull/6167"
+          }
+        ]
+      },
+      {
         "id": "qualify",
         "kind": "qualify",
         "title": "Main qualification",
-        "status": "done",
+        "status": "queued",
         "owner": null,
-        "detail": "passed for b4ccfdf",
+        "since": null,
+        "detail": "waits for the steps above",
         "evidence": [
           {
             "label": "run #49904645493",
@@ -20556,9 +20575,10 @@
         "id": "full-green",
         "kind": "full-green",
         "title": "Full-green reaches main",
-        "status": "active",
+        "status": "queued",
         "owner": null,
-        "detail": "behind main, waiting for CI",
+        "since": null,
+        "detail": "waits for the steps above",
         "evidence": [
           {
             "label": "ci/main-full-green",
@@ -20567,25 +20587,12 @@
         ]
       },
       {
-        "id": "note",
-        "kind": "note",
-        "title": "Release note merged",
-        "status": "blocked",
-        "owner": "RELEASE",
-        "detail": "draft, not ready to merge",
-        "evidence": [
-          {
-            "label": "#6167",
-            "url": "https://github.com/tyrode-dev/myParcelle/pull/6167"
-          }
-        ]
-      },
-      {
         "id": "approval",
         "kind": "approval",
         "title": "Production approval",
-        "status": "blocked",
+        "status": "queued",
         "owner": null,
+        "since": null,
         "detail": "waits for the steps above",
         "evidence": []
       },
@@ -20593,8 +20600,9 @@
         "id": "deploy",
         "kind": "deploy",
         "title": "Production deploy",
-        "status": "blocked",
+        "status": "queued",
         "owner": "RELEASE",
+        "since": null,
         "detail": "waits for approval",
         "evidence": []
       }
@@ -20602,8 +20610,9 @@
     "blockedBy": [
       "pr-6154",
       "pr-6168",
-      "full-green",
-      "note"
+      "note",
+      "qualify",
+      "full-green"
     ],
     "unparsed": [
       "Geocoder fallback signed off"
@@ -20612,7 +20621,7 @@
   "releasePathError": null,
   "flow": {
     "generatedAt": "2026-02-10T20:47:26.541Z",
-    "headline": "2 things need you; release blocked on PR 6154 merged and in full-green (CICD), PR 6168 merged and in full-green and 2 more. 6 sessions working.",
+    "headline": "2 things need you; release blocked on release note merged (RELEASE). 6 sessions working.",
     "needsYou": [
       {
         "id": "board:0",
@@ -20620,7 +20629,12 @@
         "unblocks": "Align the filter chips after a refresh",
         "askedAt": "2026-02-10T20:45:00.000Z",
         "lane": null,
-        "paneId": null
+        "paneId": null,
+        "action": {
+          "label": "Answer the orchestrator",
+          "url": null,
+          "paneId": null
+        }
       },
       {
         "id": "board:1",
@@ -20628,7 +20642,12 @@
         "unblocks": "Rename the geocoder fallback with keyboard navigation",
         "askedAt": "2026-02-10T20:45:00.000Z",
         "lane": null,
-        "paneId": null
+        "paneId": null,
+        "action": {
+          "label": "Answer the orchestrator",
+          "url": null,
+          "paneId": null
+        }
       }
     ],
     "release": {
@@ -20687,38 +20706,6 @@
           ]
         },
         {
-          "id": "qualify",
-          "label": "Main qualification",
-          "status": "done",
-          "owner": null,
-          "since": null,
-          "detail": "passed for b4ccfdf",
-          "links": [
-            {
-              "label": "run #49904645493",
-              "url": "https://github.com/tyrode-dev/myParcelle/actions/runs/49904645493"
-            },
-            {
-              "label": "b4ccfdf",
-              "url": "https://github.com/tyrode-dev/myParcelle/commit/b4ccfdfa79d3c2b2fa86a6467bf807f35c89c9f6"
-            }
-          ]
-        },
-        {
-          "id": "full-green",
-          "label": "Full-green reaches main",
-          "status": "active",
-          "owner": null,
-          "since": null,
-          "detail": "behind main, waiting for CI",
-          "links": [
-            {
-              "label": "ci/main-full-green",
-              "url": "https://github.com/tyrode-dev/myParcelle/tree/ci/main-full-green"
-            }
-          ]
-        },
-        {
           "id": "note",
           "label": "Release note merged",
           "status": "blocked",
@@ -20733,9 +20720,41 @@
           ]
         },
         {
+          "id": "qualify",
+          "label": "Main qualification",
+          "status": "queued",
+          "owner": null,
+          "since": null,
+          "detail": "waits for the steps above",
+          "links": [
+            {
+              "label": "run #49904645493",
+              "url": "https://github.com/tyrode-dev/myParcelle/actions/runs/49904645493"
+            },
+            {
+              "label": "b4ccfdf",
+              "url": "https://github.com/tyrode-dev/myParcelle/commit/b4ccfdfa79d3c2b2fa86a6467bf807f35c89c9f6"
+            }
+          ]
+        },
+        {
+          "id": "full-green",
+          "label": "Full-green reaches main",
+          "status": "queued",
+          "owner": null,
+          "since": null,
+          "detail": "waits for the steps above",
+          "links": [
+            {
+              "label": "ci/main-full-green",
+              "url": "https://github.com/tyrode-dev/myParcelle/tree/ci/main-full-green"
+            }
+          ]
+        },
+        {
           "id": "approval",
           "label": "Production approval",
-          "status": "blocked",
+          "status": "queued",
           "owner": null,
           "since": null,
           "detail": "waits for the steps above",
@@ -20744,13 +20763,22 @@
         {
           "id": "deploy",
           "label": "Production deploy",
-          "status": "blocked",
+          "status": "queued",
           "owner": "RELEASE",
           "since": null,
           "detail": "waits for approval",
           "links": []
         }
-      ]
+      ],
+      "now": {
+        "stepId": "pr-6154",
+        "step": "#6154 merged and in full-green",
+        "since": null,
+        "detail": "merged; full-green has not reached it yet (the Board says done)",
+        "waitingOn": "lane",
+        "who": "CICD",
+        "action": null
+      }
     },
     "goals": [
       {
@@ -24868,6 +24896,7 @@
         "url": "https://github.com/tyrode-dev/myParcelle/pull/5942"
       }
     ],
+    "backlog": null,
     "dataGaps": [
       "events: 32 undated entries left out"
     ]

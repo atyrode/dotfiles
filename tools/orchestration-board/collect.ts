@@ -23,6 +23,8 @@ import { createHash } from "node:crypto";
 import { readFileSync, readdirSync, statSync, existsSync, openSync, readSync, closeSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { collectBacklogDrain } from "./backlog-drain.ts";
+import type { BacklogDrainFact } from "./backlog-drain.ts";
 import { collectReleasePath } from "./release-path-collect.ts";
 import type { GhRunner } from "./release-path-collect.ts";
 import type { ReleasePath } from "./release-path.ts";
@@ -117,6 +119,8 @@ export interface Snapshot {
   boardReport: BoardReport;
   releasePath: ReleasePath | null;
   releasePathError: string | null;
+  /** The temporary backlog-drain tracker; absent once its time is over. */
+  backlogDrain?: BacklogDrainFact | null;
   notes: { sources: string; parsing: string; states: string };
 }
 
@@ -1241,13 +1245,14 @@ export async function collect(): Promise<Snapshot> {
   const boardReport = parseBoardReport(histManifest?.text ?? null, now);
   const manifests = allManifests.filter((m) => lanes.some((l) => l.id === m.lane || l.name.toLowerCase() === m.lane));
 
-  const [inspect, { pendingDeploys, releaseRun }, prs, issues, mergedPrs, releases] = await Promise.all([
+  const [inspect, { pendingDeploys, releaseRun }, prs, issues, mergedPrs, releases, backlogDrain] = await Promise.all([
     inspectTern(),
     releaseStatus(),
     gh<GhPr[]>(["pr", "list", "-R", REPO, "--state", "open", "--limit", "300", "--json", "number,title,labels,isDraft,reviewDecision,mergeStateStatus,updatedAt,url,headRefOid,statusCheckRollup"]),
     gh<GhIssue[]>(["issue", "list", "-R", REPO, "--state", "open", "--limit", "800", "--json", "number,title,labels,updatedAt,url"]),
     fetchMergedPrsForDay(dayStartMs, dayEndMs),
     gh<GhRelease[]>(["release", "list", "-R", REPO, "--limit", "1", "--json", "name,tagName,publishedAt"]),
+    collectBacklogDrain(REPO, now.getTime(), gh),
   ]);
   const lastShipped = releaseLastShipped(releases[0] ?? null);
   const releasePathPromise = releasePathFor(boardReport.release, lastShipped);
@@ -1471,6 +1476,7 @@ export async function collect(): Promise<Snapshot> {
     boardReport,
     releasePath,
     releasePathError,
+    backlogDrain,
     notes: {
       sources: "GitHub live (gh), CHARTERS.md, manifests/*.md, tern inspect --json",
       parsing: "Dependencies, holds, blockers, operator decisions and promises are parsed from manifest free text (source: parsed) or concluded by the collector (source: inferred). GitHub review decisions are mostly empty because lanes approve with PR comments, so approved/changes come from the manifests.",

@@ -78,6 +78,16 @@
       "state": "OPEN",
       "url": "https://github.com/tyrode-dev/myParcelle/pull/6168"
     },
-    "run list -R tyrode-dev/myParcelle -w deploy.yml --event workflow_dispatch --limit 10 --json databaseId,status,displayTitle,createdAt,url --jq [.[]|select(.status!=\"completed\")|{id:.databaseId,status,createdAt,url,pin:((.displayTitle|capture(\"^(?:deploy|rollback) (?<sha>[0-9a-f]{40})$\")|.sha)?)}]": []
+    "run list -R tyrode-dev/myParcelle -w deploy.yml --event workflow_dispatch --limit 10 --json databaseId,status,displayTitle,createdAt,url --jq [.[]|select(.status!=\"completed\")|{id:.databaseId,status,createdAt,url,pin:((.displayTitle|capture(\"^(?:deploy|rollback) (?<sha>[0-9a-f]{40})$\")|.sha)?)}]": [],
+    "api repos/tyrode-dev/myParcelle/compare/5562eeaca092526e00d808995321a42938c517db...abfca83784339006a77b765eb55eb45065b47af8 --jq {status,ahead_by,behind_by}": {
+      "ahead_by": 0,
+      "behind_by": 40,
+      "status": "behind"
+    },
+    "api repos/tyrode-dev/myParcelle/compare/3c9644a8f10c5208c920d622b4b4644413eeb2e7...abfca83784339006a77b765eb55eb45065b47af8 --jq {status,ahead_by,behind_by}": {
+      "ahead_by": 0,
+      "behind_by": 40,
+      "status": "behind"
+    }
   }
 }

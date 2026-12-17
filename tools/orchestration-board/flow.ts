@@ -5,6 +5,8 @@
  * optional explicit steps, session health, and the Paris-day event stream without
  * mutating inputs, reading the clock, or performing I/O.
  */
+import { backlogView } from "./backlog-drain.ts";
+import type { FlowBacklog } from "./backlog-drain.ts";
 import { parisDayBounds } from "./collect.ts";
 import type { BoardGoalEntry, BoardReport, Lane, Snapshot } from "./collect.ts";
 import { OPERATOR_OWNER_RE, matchBoardLane } from "./derive.ts";
@@ -18,6 +20,13 @@ import type { SummaryBoard } from "./summary.ts";
 
 export type FlowStatus = "done" | "active" | "blocked" | "needs-you" | "queued" | "unknown";
 
+/** What the operator does about a need or a release step: open `url`, or jump to the tab `paneId`; both null: do it in plain words. */
+export interface FlowAction {
+  label: string;
+  url: string | null;
+  paneId: number | null;
+}
+
 export interface FlowNeed {
   id: string;
   question: string;
@@ -25,6 +34,8 @@ export interface FlowNeed {
   askedAt: string | null;
   lane: string | null;
   paneId: number | null;
+  /** The concrete thing to do about it; never absent. */
+  action: FlowAction;
 }
 
 export interface FlowReleaseLink {
@@ -42,11 +53,27 @@ export interface FlowReleaseStep {
   links: FlowReleaseLink[];
 }
 
+/** Who the release waits on right now, and what (if anything) the operator does about it. */
+export interface FlowReleaseNow {
+  stepId: string;
+  step: string;
+  /** you: the operator's move; lane: another lane's, nothing for the operator; stuck: a step cannot move without help. */
+  waitingOn: "you" | "lane" | "stuck";
+  /** The lane or owner the step waits on; "you" when it waits on the operator. */
+  who: string | null;
+  since: string | null;
+  detail: string | null;
+  /** Set only when `waitingOn` is "you". */
+  action: FlowAction | null;
+}
+
 export interface FlowRelease {
-  status: "blocked" | "ready" | "shipping" | "unknown";
+  status: "blocked" | "preparing" | "ready" | "shipping" | "unknown";
   lastShipped: { pin: string; at: string | null; url: string | null } | null;
   eta: string | null;
   steps: FlowReleaseStep[];
+  /** The first unfinished step; null when every step is done or the release is not reported. */
+  now: FlowReleaseNow | null;
 }
 
 export interface FlowStage {
@@ -130,6 +157,8 @@ export interface FlowView {
   sessions: FlowSession[];
   dependencies: FlowDependency[];
   merged: FlowMerge[];
+  /** The temporary backlog-drain goal; null when there is none or its time is over. */
+  backlog: FlowBacklog | null;
   dataGaps: string[];
 }
 
@@ -281,6 +310,44 @@ function deriveGoalStatus(
   return "unknown";
 }
 
+const URL_RE = /https?:\/\/[^\s)>\]]+/i;
+const firstUrl = (...texts: (string | null | undefined)[]): string | null => {
+  for (const text of texts) {
+    const match = text ? URL_RE.exec(text) : null;
+    if (match) return match[0].replace(/[.,;:!?]+$/, "");
+  }
+  return null;
+};
+const GENERIC_STEP_LANE: Record<string, string> = { qualify: "CI", "full-green": "CI", note: "RELEASE", approval: "RELEASE", deploy: "RELEASE" };
+
+/** The first unfinished step in order (a queued one only when nothing else is open), who it waits on and what the operator does. */
+export function releaseNow(steps: FlowReleaseStep[], pendingDeployUrl: string | null): FlowReleaseNow | null {
+  const open = steps.filter((s) => s.status !== "done");
+  const step = open.find((s) => s.status === "needs-you")
+    ?? open.find((s) => s.status === "blocked" || s.status === "active" || s.status === "unknown")
+    ?? open[0];
+  if (!step) return null;
+  const owner = step.owner?.split(",")[0]?.trim() || null;
+  const common = { stepId: step.id, step: step.label, since: step.since, detail: step.detail };
+  const operatorOwned = step.status === "needs-you" || (owner !== null && OPERATOR_OWNER_RE.test(owner));
+  if (operatorOwned) {
+    const url = step.links[0]?.url ?? firstUrl(step.detail, step.label) ?? (step.id === "approval" ? pendingDeployUrl : null);
+    const approval = step.id === "approval";
+    return {
+      ...common,
+      waitingOn: "you",
+      who: "you",
+      action: {
+        label: approval ? "Approve on GitHub" : url ? "Open on GitHub" : "Do this step",
+        url,
+        paneId: null,
+      },
+    };
+  }
+  const who = owner ?? GENERIC_STEP_LANE[step.id] ?? null;
+  return { ...common, waitingOn: step.status === "blocked" ? "stuck" : "lane", who, action: null };
+}
+
 function buildSummaryReleaseChecklist(
   path: ReleasePath | null,
 ): SummaryBoard["releaseChecklist"] {
@@ -289,7 +356,7 @@ function buildSummaryReleaseChecklist(
   if (path.status === "blocked") {
     const blockedSet = new Set(path.blockedBy);
     const blockers = path.steps
-      .filter((s) => blockedSet.has(s.id) && s.status !== "done")
+      .filter((s) => blockedSet.has(s.id) && s.status === "blocked")
       .map((s) => ({ done: false, text: s.title.replace(/#(\d+)/g, "PR $1"), owner: s.owner })); // summary.ts strips #N, which would leave a bare status phrase
     if (blockers.length === 0) return undefined;
     return { reported: true, status: "blocked", remainingCount, blockers };
@@ -332,11 +399,13 @@ export function buildFlowView(state: FlowInput, now: number): FlowView {
         label: s.title,
         status: s.status,
         owner: s.owner,
-        since: null,
+        since: s.since,
         detail: s.detail || null,
         links: s.evidence.map((e) => ({ label: e.label, url: e.url })),
       })),
+      now: null,
     };
+    release.now = releaseNow(release.steps, state.pendingDeploys?.[0]?.url ?? null);
   } else {
     const errText = state.releasePathError?.trim();
     addGap(errText ? `release path: ${errText}` : "release path: not collected");
@@ -359,6 +428,7 @@ export function buildFlowView(state: FlowInput, now: number): FlowView {
         : null,
       eta: state.release?.declared?.eta ?? null,
       steps: boardSteps,
+      now: null,
     };
   }
 
@@ -399,6 +469,7 @@ export function buildFlowView(state: FlowInput, now: number): FlowView {
       askedAt: deploy.since ?? null,
       lane: "release",
       paneId: null,
+      action: { label: "Approve on GitHub", url: deploy.url, paneId: null },
     });
   }
 
@@ -414,6 +485,7 @@ export function buildFlowView(state: FlowInput, now: number): FlowView {
       askedAt: ask.since ?? null,
       lane: ask.lane ?? null,
       paneId: ask.paneId,
+      action: { label: "Answer in Tern", url: null, paneId: ask.paneId },
     });
   }
 
@@ -429,6 +501,9 @@ export function buildFlowView(state: FlowInput, now: number): FlowView {
         askedAt: entry.asked ?? null,
         lane: null,
         paneId: null,
+        action: firstUrl(entry.question, entry.unblocks)
+          ? { label: "Open the link", url: firstUrl(entry.question, entry.unblocks), paneId: null }
+          : { label: "Answer the orchestrator", url: null, paneId: null },
       });
     }
   }
@@ -642,6 +717,7 @@ export function buildFlowView(state: FlowInput, now: number): FlowView {
     sessions,
     dependencies,
     merged,
+    backlog: backlogView(state.backlogDrain, now),
     dataGaps,
   };
 }

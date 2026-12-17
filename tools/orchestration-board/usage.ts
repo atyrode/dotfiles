@@ -108,7 +108,17 @@ function ompProvider(name: Provider["name"], reports: unknown[], key: string): P
   return { name, accounts, unavailable: !hasLimits };
 }
 
-function googleProvider(data: unknown): Provider {
+/** The same vocabulary `omp usage` reports, derived from the remaining fraction because `agy usage` states none. */
+export function statusFromRemaining(remaining: number | null): string {
+  if (remaining === null) return "unknown";
+  if (remaining === 0) return "exhausted";
+  if (remaining <= 0.1) return "limited";
+  if (remaining <= 0.25) return "warning";
+  return "ok";
+}
+
+/** Gemini's windows from `agy usage --json`; the "Claude and GPT models" group is not Gemini capacity. */
+export function googleProvider(data: unknown, asOf: string | null = null): Provider {
   const groups = array(object(object(object(data).command).data).groups).map(object)
     .filter((group) => group.name === "Gemini Models");
   let hasBuckets = false;
@@ -117,15 +127,16 @@ function googleProvider(data: unknown): Provider {
     if (buckets.length) hasBuckets = true;
     const windows = buckets.map((item, windowIndex): Window => {
       const bucket = object(item);
+      const remaining = fraction(bucket.remaining_fraction);
       return {
         label: windowLabel(bucket.window, {}, windowIndex, true),
-        remaining: fraction(bucket.remaining_fraction),
+        remaining,
         reset: iso(bucket.reset_time),
-        status: "unknown",
+        status: statusFromRemaining(remaining),
       };
     });
     if (!windows.length) windows.push({ label: "Unknown window", remaining: null, reset: null, status: "unknown" });
-    return { label: `Account ${index + 1}`, asOf: null, windows };
+    return { label: `Account ${index + 1}`, asOf, windows };
   });
   return { name: "Google", accounts, unavailable: !hasBuckets };
 }
@@ -145,7 +156,7 @@ export async function usage(): Promise<Usage> {
     const reports = array(object(omp).reports);
     const result: Usage = {
       asOf: new Date().toISOString(),
-      providers: [ompProvider("Anthropic", reports, "anthropic"), ompProvider("OpenAI", reports, "openai-codex"), googleProvider(agy)],
+      providers: [ompProvider("Anthropic", reports, "anthropic"), ompProvider("OpenAI", reports, "openai-codex"), googleProvider(agy, new Date().toISOString())],
     };
     cached = result;
     cachedAt = Date.now();

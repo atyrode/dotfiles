@@ -5,8 +5,8 @@ import { parisDayBounds, parseBoardReport, releasePathFor } from "./collect.ts";
 import type { BoardReport, Lane, Snapshot } from "./collect.ts";
 import type { StreamEntry } from "./events.ts";
 import { rebase } from "./fixtures/clock.ts";
-import { buildFlowView, parseGoalSteps } from "./flow.ts";
-import type { FlowInput } from "./flow.ts";
+import { buildFlowView, parseGoalSteps, releaseNow } from "./flow.ts";
+import type { FlowInput, FlowReleaseStep } from "./flow.ts";
 import type { State } from "./refresh.ts";
 import { collectReleasePath } from "./release-path-collect.ts";
 import type { GhRunner, ReleasePathContext } from "./release-path-collect.ts";
@@ -90,6 +90,7 @@ function greenReleaseInput(overrides: Partial<ReleasePathInput> = {}): ReleasePa
         inFullGreen: true,
         owner: "FIXES",
         boardDone: true,
+        inLastShipped: null,
       },
     ],
     approvals: [
@@ -552,6 +553,7 @@ describe("needsYou ordering, held filtering, and deduplication", () => {
         askedAt: "2026-12-16T20:30:00Z",
         lane: "release",
         paneId: null,
+        action: { label: "Approve on GitHub", url: `https://github.com/${REPO}/actions/runs/201`, paneId: null },
       },
       {
         id: "deploy:202",
@@ -560,6 +562,7 @@ describe("needsYou ordering, held filtering, and deduplication", () => {
         askedAt: "2026-12-16T20:31:00Z",
         lane: "release",
         paneId: null,
+        action: { label: "Approve on GitHub", url: `https://github.com/${REPO}/actions/runs/202`, paneId: null },
       },
       {
         id: "live:1:early",
@@ -568,6 +571,7 @@ describe("needsYou ordering, held filtering, and deduplication", () => {
         askedAt: "2026-12-16T19:50:00Z",
         lane: "cicd",
         paneId: 1,
+        action: { label: "Answer in Tern", url: null, paneId: 1 },
       },
       {
         id: "live:2:late",
@@ -576,6 +580,7 @@ describe("needsYou ordering, held filtering, and deduplication", () => {
         askedAt: "2026-12-16T20:20:00Z",
         lane: "fixes",
         paneId: 2,
+        action: { label: "Answer in Tern", url: null, paneId: 2 },
       },
       {
         id: "board:2",
@@ -584,6 +589,7 @@ describe("needsYou ordering, held filtering, and deduplication", () => {
         askedAt: "2026-12-16T19:00:00Z",
         lane: null,
         paneId: null,
+        action: { label: "Answer the orchestrator", url: null, paneId: null },
       },
       {
         id: "board:1",
@@ -592,6 +598,7 @@ describe("needsYou ordering, held filtering, and deduplication", () => {
         askedAt: null,
         lane: null,
         paneId: null,
+        action: { label: "Answer the orchestrator", url: null, paneId: null },
       },
     ]);
   });
@@ -705,7 +712,7 @@ describe("releasePathFor (collect.ts)", () => {
     expect(res.releasePathError).toBeNull();
     expect(res.releasePath).not.toBeNull();
     expect(res.releasePath!.status).toBe("blocked");
-    expect(res.releasePath!.blockedBy).toEqual(["pr-6154", "pr-6168", "full-green", "note"]);
+    expect(res.releasePath!.blockedBy).toEqual(["pr-6154", "pr-6168", "note", "qualify", "full-green"]);
   });
 });
 
@@ -807,5 +814,40 @@ describe("additive fields that carry the existing board's features", () => {
     // Once its waiting PR has merged, the wait is gone.
     const merged = buildFlowView({ ...base, items: base.items.map((i) => (i.number === dep.fromNumber ? { ...i, state: "merged" as const } : i)) }, at);
     expect(merged.dependencies.some((d) => d.fromNumber === dep.fromNumber)).toBe(false);
+  });
+});
+
+describe("releaseNow", () => {
+  const step = (id: string, status: FlowReleaseStep["status"], over: Partial<FlowReleaseStep> = {}): FlowReleaseStep => ({
+    id, label: id, status, owner: null, since: null, detail: null, links: [], ...over,
+  });
+
+  test("a pending production approval is the operator's move and carries the run link", () => {
+    const run = "https://github.com/x/y/actions/runs/9";
+    const now = releaseNow(
+      [step("note", "done"), step("approval", "needs-you", { owner: "you", since: "2026-12-17T10:00:00Z", links: [{ label: "run #9", url: run }] }), step("deploy", "queued")],
+      null,
+    );
+    expect(now).toMatchObject({ stepId: "approval", waitingOn: "you", since: "2026-12-17T10:00:00Z", action: { label: "Approve on GitHub", url: run } });
+  });
+
+  test("an unfinished step owned by a lane is nothing for the operator, and queued steps never win", () => {
+    const now = releaseNow(
+      [step("note", "active", { owner: "RELEASE, af706426, 22:35 UTC", detail: "open, waiting to merge" }), step("approval", "queued"), step("deploy", "queued")],
+      null,
+    );
+    expect(now).toMatchObject({ stepId: "note", waitingOn: "lane", who: "RELEASE", action: null });
+  });
+
+  test("a stuck step is reported as stuck with its reason, and a finished release has no next step", () => {
+    expect(releaseNow([step("pr-1", "blocked", { owner: "FIXES", detail: "closed without merging" })], null))
+      .toMatchObject({ waitingOn: "stuck", who: "FIXES", detail: "closed without merging", action: null });
+    expect(releaseNow([step("note", "done"), step("deploy", "done")], null)).toBeNull();
+  });
+
+  test("an approval without a link falls back to the pending deployment the collector sees, else to plain words", () => {
+    const steps = [step("approval", "needs-you", { owner: "you" })];
+    expect(releaseNow(steps, "https://github.com/x/y/actions/runs/7")!.action).toEqual({ label: "Approve on GitHub", url: "https://github.com/x/y/actions/runs/7", paneId: null });
+    expect(releaseNow(steps, null)!.action!.url).toBeNull();
   });
 });

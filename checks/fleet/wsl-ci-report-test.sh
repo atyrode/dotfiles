@@ -86,7 +86,7 @@ out=$(report 'WSL burst off: 0 active slots; operator hold=yes; configured slots
 expect "$out" 'an attestation is running now'
 
 out=$(report 'WSL burst off: 0 active slots; operator hold=yes; configured slots=0')
-expect "$out" 'ci-burst off --hold'
+expect "$out" 'ci-burst on at the PC console'
 expect "$out" 'Last attestation: none recorded'
 
 out=$(report 'WSL burst off: 0 active slots; operator hold=no; configured slots=0' 'attest: WAITING: no Windows session/WSL interop; will retry at next Windows logon')

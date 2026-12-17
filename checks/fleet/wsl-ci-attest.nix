@@ -120,7 +120,7 @@ pkgs.runCommand "check-wsl-ci-attest"
       python3 ${./wsl-ci-processes-test.py} ${../../modules/nixos/myparcelle-ci-wsl-processes.py}
       python3 ${./wsl-ci-canary-stats-test.py} ${../../modules/nixos/myparcelle-ci-wsl-counts.sh} ${canary}
 
-      # A manual off --hold calls this same marker writer under the admission
+      # A console off calls this same marker writer under the admission
       # lock. No sleep: two assertions on an already-held pool must differ.
       source ${../../modules/nixos/myparcelle-ci-wsl-hold.sh}
       hold=$PWD/operator-hold

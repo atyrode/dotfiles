@@ -372,11 +372,11 @@ seen=$(cut_seq)
 replace_hold "$hold"
 reserved=$(hold_id "$hold")
 lift_cut "$seen" absent && die 'a start lifted the cut although the operator hold is set'
-# The interleaving: `off --hold` publishes a different hold and cuts between admission and the lift.
+# The interleaving: a console off publishes a different hold and cuts between admission and the lift.
 publish_hold
 [[ $(hold_id "$hold") != "$reserved" ]] || replace_hold "$hold"
 cut_pool
-lift_cut "$seen" "$reserved" && die 'an attestation lifted a cut that a concurrent off --hold had requested'
+lift_cut "$seen" "$reserved" && die 'an attestation lifted a cut that a concurrent console off had requested'
 # Same sequence, hold replaced without a cut: still refused.
 seen=$(cut_seq)
 reserved=$(hold_id "$hold")
@@ -529,6 +529,8 @@ printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; 
   # shellcheck disable=SC1090
   source <(sed -n '/^control_lock() {/,/^}/p;/^control_unlock() {/,/^}/p;/^exclude_activation() {/,/^}/p;/^slot_unlock() {/,/^}/p;/^turn_off() {/,/^}/p;/^turn_off_locked() {/,/^}/p;/^stop_slots_locally() {/,/^}/p;/^cut_for_stop() {/,/^}/p;/^drain_for_apply() {/,/^}/p' "$control")
   # shellcheck disable=SC1090
+  source <(sed -n '/^exclude_console_stop() {/,/^}/p;/^attest_finish() {/,/^}/p' "$control")
+  # shellcheck disable=SC1090
   source <(sed -n '/^turn_on() (/,/^)/p;/^start_cancelled() {/,/^}/p;/^guard_disk() (/,/^)/p' "$control")
   # The interop guard and its restore. A fixture binfmt directory stands in for the kernel's: registering a line
   # records it and, unless the fixture refuses, makes the entry appear.
@@ -577,6 +579,11 @@ printf '%s\n' 'PASS: the idle recut holds the attestation lock through the cut; 
   reserve_kib=100 slot_kib=20 registrar_key=$root/registrar-key
   # shellcheck disable=SC2329
   flock() {
+    if [[ ${pause_stop:-0} == 1 && $* == 9 ]]; then
+      # The console stop already published and cut, but has not taken control.
+      printf 'cut\n' >&"$stop_ready"
+      read -r -t 15 _ <&"$stop_resume" || die 'stop was not resumed'
+    fi
     if [[ ${publish_grace_on_lock:-0} == 1 && $* == '-n 9' ]]; then
       # The other controller published ownership just before guard admission.
       printf '%s %s\n' "$(cut_seq)" 1 >"$runtime/apply-drain"
@@ -1089,14 +1096,15 @@ PY
   [[ $restore_note == '; pool stays off (restore cancelled)' &&
     $(start_report "$off") == 'Receipt admission: cancelled'* && ! -e $root/starts ]] ||
     die 'a superseded auto manager tried to restore under the new generation'
-  rm -f "$apply_marker"
+  rm -f "$apply_marker" "$auto_request"
 
   # A deliberate held stop supersedes a failure. A held retry does not
   # claim receipt failure or start slots.
   status=0
   turn_on >"$root/stale.log" 2>&1 || status=$?
   [[ $status == 1 && $(start_report "$off") == "$report" ]] || die 'start did not report receipt block'
-  cut_for_stop hold
+  publish_hold
+  cut_for_stop plain
   status=0
   turn_on >"$root/held.log" 2>&1 || status=$?
   [[ $status == 1 && -s $hold && ! -e $root/starts && $(start_report "$held") == 'Receipt admission: cancelled'* ]] ||
@@ -1207,6 +1215,117 @@ PY
   [[ $(<"$state/on") == 2 && $(<"$root/starts") == $'slot@1\nslot@2' && $(<"$root/again.log") == *'WSL burst on: 2 slots'* ]] ||
     die "on while ON did not restart the saved slots: $(cat "$root/again.log")"
   printf '%s\n' 'PASS: stale restore and both slot admissions fail closed; stop wins; only actual slot recovery clears a block'
+
+  # Run the real verb dispatch against the same slots and firewall. A PTY
+  # supplies terminal stdin as on WSL; SSH and unattended callers have none.
+  # shellcheck disable=SC1090
+  source <(sed -n '/^operator_console() {/,/^}/p;/^idle_off() {/,/^}/p;/^burst_status() {/,/^}/p' "$control")
+  toggle() (
+    # shellcheck disable=SC2034 # Read by the sourced controller and slot fixture.
+    start_race=0
+    # shellcheck disable=SC1090
+    source <(sed -n '/^start_owner=manual$/,$p' "$control") "$@"
+  )
+  export WSL_CI_OPERATOR
+  WSL_CI_OPERATOR=$(id -un)
+  unset PKEXEC_UID
+  PKEXEC_UID=$EUID toggle off </dev/ptmx
+  [[ $(burst_status) == "$held" && $(<"$root/nft-state") == cut ]] || die 'operator console off did not hold and cut'
+  before_hold=$(hold_id "$hold")
+  for verb in on auto-on; do
+    if toggle "$verb" </dev/null; then die "$verb remotely started a held pool"; fi
+  done
+  toggle off </dev/null
+  if PKEXEC_UID=$((EUID + 1)) toggle on </dev/ptmx; then die 'a toggle account with a PTY released the hold'; fi
+  write_marker off kept "$before_hold"
+  if toggle on </dev/ptmx; then die 'console on overrode an apply drain'; fi
+  rm "$apply_marker"
+  printf '%s\n' "$request" >"$auto_request"
+  if toggle on </dev/ptmx; then die 'console on overrode a pending post-apply attestation'; fi
+  rm "$auto_request"
+  (
+    flock 3
+    if toggle on </dev/ptmx; then die 'console on overrode a running attestation'; fi
+  ) 3>>"$WSL_CI_ATTEST_LOCK"
+  [[ $(hold_id "$hold") == "$before_hold" ]] || die 'a refused start or remote stop changed the operator hold'
+
+  # Manual verification can satisfy a WAITING apply without --release-hold.
+  # Publish a receipt using the real completion path, retaining the exact hold.
+  manual_pass() (
+    # shellcheck disable=SC2034 # Read by the sourced controller.
+    local max_slots=2 WSL_CI_ATTEST_REQUEST=$1
+    unset INVOCATION_ID
+    cp "$state/verified" "$state/verified.pending"
+    attest_finish "$generation" "$2" no
+  )
+  old_request=$generation$'\nfirst\nfirst-record'
+  next_request=$generation$'\nsecond\nsecond-record'
+  replace_hold "$hold"
+  next_hold=$(hold_id "$hold")
+  write_marker off kept "$next_hold" second-record
+  printf '%s\n' "$next_request" >"$auto_request"
+  touch "$auto_wake"
+  manual_pass "$old_request" "$before_hold"
+  [[ $(<"$auto_request") == "$next_request" && -e $auto_wake && $(auto_record_id) == second-record &&
+  $(hold_id "$hold") == "$next_hold" ]] || die 'a manual pass consumed a successor request, record or hold'
+  # A successor drain can precede its activation and keep the same hold.
+  write_marker off kept "$next_hold" third-record
+  manual_pass "$next_request" "$next_hold"
+  [[ $(auto_record_id) == third-record && $(hold_id "$hold") == "$next_hold" ]] ||
+    die 'manual completion retired a successor drain'
+  waiting=$generation$'\nthird\nthird-record'
+  printf '%s\n' "$waiting" >"$auto_request"
+  record_result "$auto_waiting" >/dev/null
+  manual_pass "$waiting" "$next_hold"
+  [[ ! -e $auto_request && ! -e $apply_marker && $(hold_id "$hold") == "$next_hold" && $(burst_status) == "$held" ]] ||
+    die 'manual pass left a waiting restore intent or released the operator hold'
+  PKEXEC_UID=$EUID toggle on </dev/ptmx
+  [[ ! -e $hold && -f $state/on && $(<"$root/nft-state") == lift ]] || die 'operator console on did not release and start'
+  toggle off </dev/null
+  [[ $(burst_status) == "$off" ]] || die 'remote off left a hold'
+  PKEXEC_UID=$((EUID + 1)) toggle off </dev/ptmx
+  [[ $(burst_status) == "$off" ]] || die 'a toggle account with a PTY set a hold'
+  toggle auto-on </dev/null
+  toggle idle-off </dev/null
+  [[ $(burst_status) == "$off" ]] || die 'idle stop left a hold or did not stop'
+  toggle off </dev/ptmx
+  [[ $(burst_status) == "$held" ]] || die 'sudo console off did not hold an already idle pool'
+  before_hold=$(hold_id "$hold")
+  toggle off --hold </dev/ptmx
+  [[ -f $hold && $(hold_id "$hold") != "$before_hold" ]] || die 'legacy console off did not reassert the hold'
+  toggle on </dev/ptmx
+  [[ ! -e $hold && -f $state/on ]] || die 'sudo console on did not release and start'
+
+  # Freeze a console stop after the cut and give the competing start the
+  # uncontended control lock. The new cut sequence alone cannot reject it.
+  mkfifo "$root/stop-ready" "$root/stop-resume"
+  exec {stop_ready}<>"$root/stop-ready" {stop_resume}<>"$root/stop-resume"
+  pause_stop=1 toggle off </dev/ptmx >"$root/paused-stop" &
+  stopper=$!
+  read -r -t 15 _ <&"$stop_ready" || die 'stop did not reach control admission'
+  [[ -f $state/on && -s $hold && $(<"$root/nft-state") == cut ]] || die 'stop waited for control before cutting'
+  before_hold=$(hold_id "$hold")
+  if toggle on </dev/ptmx; then die 'console on lifted the cut of an unfinished stop'; fi
+  if toggle release </dev/ptmx; then die 'release erased the hold of an unfinished stop'; fi
+  printf 'resume\n' >&"$stop_resume"
+  wait "$stopper"
+  exec {stop_ready}>&- {stop_resume}>&-
+  [[ $(burst_status) == "$held" && $(hold_id "$hold") == "$before_hold" && $(<"$root/nft-state") == cut ]] ||
+    die 'overlapping start left the stopped pool unheld or lifted'
+  toggle on </dev/ptmx
+  [[ ! -e $hold && -f $state/on && $(<"$root/nft-state") == lift ]] || die 'completed stop still blocked console on'
+  printf '%s\n' 'PASS: an unfinished console stop fences release until teardown; a manual pass retires only its own waiting restore'
+  printf '%s\n' 'PASS: console off holds until console on; remote off and idle-off leave the pool unheld'
+
+  # A marker that cannot be created must not turn a stop into a false success.
+  if hold=$root/missing/operator-hold toggle off </dev/ptmx >"$root/hold-failure" 2>&1; then
+    die 'console off succeeded without saving the hold'
+  fi
+  [[ $(burst_status) == "$off" && $(<"$root/nft-state") == cut &&
+  $(<"$root/hold-failure") == *'could not save the operator hold'* &&
+  $(<"$root/hold-failure") != *'Operator hold set'* ]] || die 'a failed hold was hidden or prevented the stop'
+  toggle on </dev/ptmx
+  [[ -f $state/on ]] || die 'a failed hold write left a stale stop fence'
 )
 
 # 9. Stop-command success is not a storage or cgroup receipt. Units in this

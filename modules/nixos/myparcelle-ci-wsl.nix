@@ -770,6 +770,7 @@ let
           esac
         fi
         echo 'ci-burst: unprivileged usage: ci-burst on | off | status | auto-on | idle-off | epoch | button-on | button-off' >&2
+        echo 'At the console, off holds the pool and on releases it.' >&2
         exit 64
       fi
       export WSL_CI_ATTEST=${lib.getExe attest}

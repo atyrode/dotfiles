@@ -290,8 +290,16 @@ attest_result() {
 # Acknowledge only the exact activation, including when a second apply
 # selects the same generation. The producer uses the very same hold lock.
 clear_request() {
+  local completed_hold=${2:-} record=${1##*$'\n'}
   hold_lock
   if [[ -f $auto_request && $(<"$auto_request") == "$1" ]]; then
+    # A manual PASS supplies its reserved hold. Unlike the auto worker, it
+    # leaves the pool off: retire only this request's matching restore intent,
+    # not a newer drain (which can even have kept the same operator hold).
+    if [[ -n $completed_hold && $record != - && $(auto_record_id) == "$record" &&
+    $(marker_field holdid) == "$completed_hold" ]] && marker_valid; then
+      rm -f -- "$apply_marker"
+    fi
     rm -f -- "$auto_request" "$auto_wake"
     sync "$store_dir"
   fi

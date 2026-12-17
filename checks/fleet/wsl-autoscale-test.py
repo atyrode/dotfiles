@@ -51,6 +51,7 @@ class AutoscalerTest(unittest.TestCase):
         self.assertEqual(decide(state, 240, queued=True)[0]["waiting_since"], 120)
         self.assertIsNone(decide(state, 240, queued=False)[1])
         self.assertIsNone(decide(state, 240, held=True, queued=True)[1])
+        self.assertIsNone(decide({}, 120, held=True, queued=True, urgent=True)[1])
         self.assertIsNone(decide(state, 240, pool_on=True, slots=1, queued=True)[1])
         # On, but no slot came up: start it again.
         self.assertEqual(decide(state, 240, pool_on=True, slots=0, queued=True)[1], "on")

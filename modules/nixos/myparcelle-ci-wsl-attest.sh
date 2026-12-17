@@ -66,6 +66,14 @@ fi
 [[ $candidate =~ ^/nix/store/[a-z0-9]+-nixos-system-wsl-[a-zA-Z0-9._+-]+$ ]]
 burst=$candidate/sw/bin/ci-burst
 [[ $("$burst" status 2>/dev/null) == 'WSL burst off: 0 active slots'* ]]
+if [[ $auto == no ]]; then
+  # A console PASS can satisfy a waiting apply. Bind the exact request
+  # before reserving its hold, never a later switch to the same generation.
+  export WSL_CI_ATTEST_REQUEST=
+  if [[ -s /var/lib/myparcelle-ci-wsl/attest-pending ]]; then
+    WSL_CI_ATTEST_REQUEST=$(</var/lib/myparcelle-ci-wsl/attest-pending)
+  fi
+fi
 initial_hold=$(hold_id /var/lib/myparcelle-ci-wsl/operator-hold)
 if [[ $auto == yes && ${WSL_CI_ATTEST_RESTORE:-off} == off && $initial_hold != absent &&
   $initial_hold == "${WSL_CI_ATTEST_OWNED_HOLD:-}" ]]; then

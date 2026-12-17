@@ -206,7 +206,7 @@ plain_report() {
             why='the attestation after your last apply could not reach dev-01'\''s PC registrar; it retries by itself, a bounded number of times, while that apply is pending'
             ;;
           'attest: WAITING'*) why='the attestation is waiting for a Windows session; it retries at the next Windows sign-in' ;;
-          *) why='an operator hold is set (ci-burst off --hold); sudo ci-burst release lifts it' ;;
+          *) why='an operator hold is set; ci-burst on at the PC console releases it and starts the pool' ;;
         esac
       else
         headline='OFF: no job runs on this PC'

@@ -512,7 +512,8 @@ What stays served, fleet-wide (pinned by `ci-host-slot-capacity`):
 
 **Prerequisites.** Apply `ci-03` only when both of these hold:
 
-- the myParcelle change that stops assuming four heavy slots per host has
+- the myParcelle change that stops assuming four heavy slots per host
+  (tyrode-dev/myParcelle#6271) has
   landed at the same time (its health check, runner planner and CI host
   contract and delivery docs count slots per host); applying this change alone
   leaves myParcelle expecting a slot 4 on `ci-03` that no longer exists;

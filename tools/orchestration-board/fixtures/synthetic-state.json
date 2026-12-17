@@ -20811,7 +20811,7 @@
       {
         "id": "goal-2",
         "title": "Simplify the saved searches list when the network drops, tighten the type-check cache before the freeze, remove the filter chips with keyboard navigation",
-        "status": "blocked",
+        "status": "queued",
         "since": "2026-02-09T21:00:00.000Z",
         "stages": [
           {
@@ -20822,7 +20822,7 @@
           },
           {
             "label": "a green CI run",
-            "status": "blocked",
+            "status": "queued",
             "owner": null,
             "since": "2026-02-09T21:00:00.000Z"
           },
@@ -20838,7 +20838,7 @@
       {
         "id": "goal-3",
         "title": "Motion tokens",
-        "status": "blocked",
+        "status": "active",
         "since": "2026-02-10T19:55:00.000Z",
         "stages": [
           {
@@ -20849,7 +20849,7 @@
           },
           {
             "label": "FIXES to land the follow-up",
-            "status": "blocked",
+            "status": "active",
             "owner": "CICD",
             "since": "2026-02-10T19:55:00.000Z"
           },
@@ -20868,7 +20868,7 @@
       {
         "id": "goal-4",
         "title": "Split the cache key",
-        "status": "blocked",
+        "status": "needs-you",
         "since": "2026-02-10T20:30:00.000Z",
         "stages": [
           {
@@ -20879,7 +20879,7 @@
           },
           {
             "label": "your call on the copy",
-            "status": "blocked",
+            "status": "needs-you",
             "owner": null,
             "since": "2026-02-10T20:30:00.000Z"
           },

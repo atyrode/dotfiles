@@ -394,6 +394,52 @@ describe("goals, parseGoalSteps, and parseBoardReport steps", () => {
   });
 });
 
+describe("goal waiting stages", () => {
+  const view = buildFlowView(makeSnapshot({
+    lanes: [
+      makeLane({ id: "cicd", name: "CICD" }), // working
+      makeLane({
+        id: "rely",
+        name: "RELY",
+        session: { tab: "rely", paneId: 102, title: "RELY", live: true, working: false, quietMs: 60_000, sessionKey: "key-rely" },
+      }),
+    ],
+    boardReport: reportedBoard({
+      goals: {
+        reported: true,
+        skipped: 0,
+        entries: [
+          { goal: "Plain wait", waitingOn: "CICD's build and its token privacy check, then one token step from you", owner: "CICD", since: "2026-12-16T19:00:00Z" },
+          { goal: "Idle lane", waitingOn: "the visual baseline update", owner: "RELY", since: "2026-12-16T19:00:00Z" },
+          { goal: "Stuck", waitingOn: "the runner is blocked on a full disk", owner: "CICD", since: "2026-12-16T19:00:00Z" },
+          { goal: "Your call", waitingOn: "your decision on the copy", owner: "CICD", since: "2026-12-16T19:00:00Z" },
+        ],
+      },
+    }),
+  }), NOW_MS);
+  const stage = (goal: string, i: number) => view.goals.find((g) => g.title === goal)!.stages[i];
+
+  test("a wait on a working lane is in progress and a later clause is queued, not blocked", () => {
+    expect(stage("Plain wait", 1)).toMatchObject({ status: "active", owner: "CICD" });
+    expect(stage("Plain wait", 2)).toMatchObject({ label: "one token step from you", status: "queued" });
+    expect(view.goals.find((g) => g.title === "Plain wait")!.status).toBe("active");
+  });
+
+  test("a wait on a lane nobody is working in is queued", () => {
+    expect(stage("Idle lane", 1).status).toBe("queued");
+  });
+
+  test("only text that says stuck makes a stage blocked, and the text is the reason", () => {
+    expect(stage("Stuck", 1)).toMatchObject({ status: "blocked", label: "the runner is blocked on a full disk" });
+    expect(view.goals.find((g) => g.title === "Stuck")!.status).toBe("blocked");
+  });
+
+  test("a wait that names the operator is the operator's, whoever the owner is", () => {
+    expect(stage("Your call", 1).status).toBe("needs-you");
+    expect(view.goals.find((g) => g.title === "Your call")!.status).toBe("needs-you");
+  });
+});
+
 describe("lane to goal mapping", () => {
   test("matches only exact normalized titles, refuses fuzzy/PR guesses, and flags ambiguity", () => {
     const state = makeSnapshot({

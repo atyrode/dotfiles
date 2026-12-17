@@ -37,9 +37,9 @@ var HEALTH_META = {
 
 var FLOW_STATUS_META = {
   done: { status: "done", step: "done", icon: "ob-ic-done", label: "Done" },
-  active: { status: "working", step: "working", icon: "ob-ic-working", label: "Active" },
+  active: { status: "working", step: "working", icon: "ob-ic-working", label: "In progress" },
   blocked: { status: "blocked", step: "blocked", icon: "ob-ic-blocked", label: "Blocked" },
-  "needs-you": { status: "waiting-you", step: "waiting-you", icon: "ob-ic-waiting-you", label: "Needs you" },
+  "needs-you": { status: "waiting-you", step: "waiting-you", icon: "ob-ic-waiting-you", label: "Waiting for you" },
   queued: { status: "parked", step: "pending", icon: "ob-ic-clock", label: "Queued" },
   unknown: { status: "unknown", step: "unknown", icon: "ob-ic-unknown", label: "Unknown" }
 };
@@ -3976,8 +3976,20 @@ function buildBacklogGoalCard() {
   var url = safeHttpUrl(b.url);
   var known = typeof b.done === "number" && typeof b.total === "number" && b.total >= 0;
   var pct = known && b.total > 0 ? Math.round((b.done / b.total) * 100) : 0;
-  var days = typeof b.daysLeft === "number" ? b.daysLeft : null;
-  var daysText = days === null ? "" : days <= 0 ? "past the 22 Dec deadline" : days === 1 ? "1 day left, today is the last (22 Dec, Paris)" : days + " days left until the end of 22 Dec (Paris)";
+  var endMs = parseIsoMs(b.endsAt);
+  var daysText = "";
+  if (endMs !== null) {
+    var leftMs = endMs - getClockNowMs();
+    if (leftMs <= 0) {
+      daysText = "past the deadline (" + fmtParisShortAbs(endMs - 60000) + " Paris)";
+    } else {
+      var dd = Math.floor(leftMs / 86400000);
+      var hh = Math.floor((leftMs % 86400000) / 3600000);
+      var mm = Math.floor((leftMs % 3600000) / 60000);
+      var span = dd > 0 ? dd + (dd === 1 ? " day " : " days ") + hh + " h" : hh > 0 ? hh + " h " + mm + " min" : mm + " min";
+      daysText = span + " left, until " + fmtParisShortAbs(endMs - 60000) + " Paris";
+    }
+  }
   var number = typeof b.number === "number" ? b.number : null;
   var facts = [];
   if (known) facts.push(b.done + " of " + b.total + " done");
@@ -4006,7 +4018,7 @@ function buildBacklogGoalCard() {
       }, [el("div", { className: "flow-meter__fill", style: { width: pct + "%" } })])
     );
   }
-  kids.push(el("p", { className: "cp-backlog__facts", text: facts.length > 0 ? facts.join(" · ") : "The tracker could not be read; open it for the list." }));
+  kids.push(el("p", { className: "cp-backlog__facts", text: facts.length > 0 ? facts.join(" · ") : "No checkbox count is available for the tracker; open it for the list." }));
   if (url) {
     kids.push(
       el("div", { className: "flow-drawer__actions" }, [

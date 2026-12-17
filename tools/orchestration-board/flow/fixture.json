@@ -1898,8 +1898,7 @@
     "done": 11,
     "total": 33,
     "left": 22,
-    "daysLeft": 6,
-    "endsOn": "2026-12-22"
+    "endsAt": "2026-02-15T23:00:00.000Z"
   },
   "cases": {
     "approval": {

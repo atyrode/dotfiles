@@ -268,8 +268,18 @@ export function parseGoalSteps(raw: string): { stages: FlowStage[]; gaps: string
 /** A goal's `waiting on` that says nothing is pending (`nothing`, `none`, `—`) is no wait at all. */
 const NO_WAIT_RE = /^(?:(?:none|nothing|n\/a|tbd)\b|[-—?]\s*$)/i;
 
-function fallbackGoalStages(entry: BoardGoalEntry): FlowStage[] {
+const MENTIONS_YOU_RE = /\b(?:you|your|yours|operator)\b/i;
+/** Text that says the stage is stuck, not merely pending. */
+const STUCK_RE = /\b(?:blocked|stuck|stalled|broken|can(?:no|')t|fail(?:s|ed|ing)?)\b/i;
+
+/**
+ * Stages from a goal's free-text `waiting on`. The first clause is the stage being waited on: it is the operator's when the
+ * text or the owner says so, stuck only when the text says so, and otherwise in progress (`ordinary`; the caller turns it into
+ * queued when nothing is working on it). Later clauses are queued.
+ */
+function fallbackGoalStages(entry: BoardGoalEntry): { stages: FlowStage[]; ordinary: FlowStage | null } {
   const stages: FlowStage[] = [];
+  let ordinary: FlowStage | null = null;
   if (entry.since !== null) {
     stages.push({ label: "Started", status: "done", owner: null, since: entry.since });
   }
@@ -280,20 +290,22 @@ function fallbackGoalStages(entry: BoardGoalEntry): FlowStage[] {
       .filter(Boolean);
     clauses.forEach((clause, idx) => {
       if (idx === 0) {
-        const isOperator = entry.owner !== null && OPERATOR_OWNER_RE.test(entry.owner.trim());
-        stages.push({
+        const isOperator = (entry.owner !== null && OPERATOR_OWNER_RE.test(entry.owner.trim())) || MENTIONS_YOU_RE.test(clause);
+        const stage: FlowStage = {
           label: clause,
-          status: isOperator ? "needs-you" : "blocked",
+          status: isOperator ? "needs-you" : STUCK_RE.test(clause) ? "blocked" : "active",
           owner: entry.owner,
           since: entry.since,
-        });
+        };
+        if (stage.status === "active") ordinary = stage;
+        stages.push(stage);
       } else {
         stages.push({ label: clause, status: "queued", owner: null, since: null });
       }
     });
   }
   stages.push({ label: entry.goal, status: "queued", owner: null, since: null });
-  return stages;
+  return { stages, ordinary };
 }
 
 function deriveGoalStatus(
@@ -306,6 +318,8 @@ function deriveGoalStatus(
   if (stages.some((s) => s.status === "active")) return "active";
   if (stages.length > 0 && stages.every((s) => s.status === "done")) return "done";
   if (hasWorkingLane) return "active";
+  // Started and now waiting in line for pickup: queued, not unknown.
+  if (stages.some((s) => s.status === "done") && stages.some((s) => s.status === "queued")) return "queued";
   if (hasExplicitSteps) return "queued";
   return "unknown";
 }
@@ -517,6 +531,8 @@ export function buildFlowView(state: FlowInput, now: number): FlowView {
     hasExplicitSteps: boolean;
     lanes: string[];
     hasWorkingLane: boolean;
+    /** The ordinary wait stage (not the operator's, not stuck): in progress while a lane works on it, else queued. */
+    ordinary: FlowStage | null;
   }
 
   const goalDrafts: GoalDraft[] = [];
@@ -531,6 +547,7 @@ export function buildFlowView(state: FlowInput, now: number): FlowView {
       }
 
       let stages: FlowStage[];
+      let ordinary: FlowStage | null = null;
       let hasExplicitSteps = false;
       if (entry.steps !== undefined) {
         const parsed = parseGoalSteps(entry.steps);
@@ -541,10 +558,10 @@ export function buildFlowView(state: FlowInput, now: number): FlowView {
           stages = parsed.stages;
           hasExplicitSteps = true;
         } else {
-          stages = fallbackGoalStages(entry);
+          ({ stages, ordinary } = fallbackGoalStages(entry));
         }
       } else {
-        stages = fallbackGoalStages(entry);
+        ({ stages, ordinary } = fallbackGoalStages(entry));
       }
 
       goalDrafts.push({
@@ -555,6 +572,7 @@ export function buildFlowView(state: FlowInput, now: number): FlowView {
         hasExplicitSteps,
         lanes: [],
         hasWorkingLane: false,
+        ordinary,
       });
     });
   }
@@ -626,6 +644,21 @@ export function buildFlowView(state: FlowInput, now: number): FlowView {
         addGap(`board report: lane "${entry.lane}" is not a charter lane`);
       }
     }
+  }
+
+  // A plain wait is in progress only while the lane it waits on (or the goal's lane) is working.
+  const workingLanes = new Set<string>();
+  for (const lh of health.lanes) {
+    if (lh.flags.includes("working")) {
+      workingLanes.add(lh.id.toLowerCase());
+      workingLanes.add(lh.name.toLowerCase());
+    }
+  }
+  for (const draft of goalDrafts) {
+    const stage = draft.ordinary;
+    if (!stage) continue;
+    const ownerWorks = stage.owner !== null && workingLanes.has(stage.owner.trim().toLowerCase());
+    if (!draft.hasWorkingLane && !ownerWorks) stage.status = "queued";
   }
 
   const goals: FlowGoal[] = goalDrafts.map((draft) => ({

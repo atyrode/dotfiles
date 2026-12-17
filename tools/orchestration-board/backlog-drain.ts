@@ -3,12 +3,12 @@
  * It ends by itself: no collection and no view after HIDE_AFTER (Europe/Paris), so nothing permanent is left behind.
  */
 export const BACKLOG_ISSUE = 6279;
-/** The drain's last day (the "days left" countdown ends at the end of it). */
-export const BACKLOG_LAST_DAY = "2026-12-22";
+/** The end of that day in Paris (CET, UTC+1): 23 Dec 00:00 Paris. The page counts down to it. */
+export const BACKLOG_ENDS_AT = "2026-12-22T23:00:00.000Z";
 /** The widget is shown through this Paris day and gone the day after. */
 export const BACKLOG_HIDE_AFTER = "2026-12-23";
 
-/** `done`/`total` are null when the issue could not be read: the goal row then shows the link only. */
+/** `done`/`total` are null when the issue could not be read or has no checkbox: the goal row then shows the link only. */
 export interface BacklogDrainFact {
   number: number;
   url: string;
@@ -24,9 +24,8 @@ export interface FlowBacklog {
   done: number | null;
   total: number | null;
   left: number | null;
-  /** Paris days left through the end of the last day, today included; 0 once it is over. */
-  daysLeft: number;
-  endsOn: string;
+  /** The instant the drain ends (the end of the last day, Paris); the page shows the time left to it. */
+  endsAt: string;
 }
 
 const parisDay = (ms: number): string =>
@@ -62,19 +61,16 @@ export async function collectBacklogDrain(repo: string, now: number, run: Backlo
   try {
     const issue = (await run(["issue", "view", String(BACKLOG_ISSUE), "-R", repo, "--json", "title,body,url"])) as { title?: string; body?: string; url?: string };
     const { done, total } = countCheckboxes(issue.body ?? "");
-    return { number: BACKLOG_ISSUE, url: issue.url ?? url, title: issue.title ?? null, done, total };
+    // No checkbox at all (the list is a table, say) is no count, not "0 of 0".
+    return { number: BACKLOG_ISSUE, url: issue.url ?? url, title: issue.title ?? null, done: total > 0 ? done : null, total: total > 0 ? total : null };
   } catch {
     return { number: BACKLOG_ISSUE, url, title: null, done: null, total: null };
   }
 }
 
-/** The goal row for the page: counts, what is left and the days to the end of 22 Dec; null once it is over. */
+/** The goal row for the page: counts, what is left and when it ends; null once its time is over. */
 export function backlogView(fact: BacklogDrainFact | null | undefined, now: number): FlowBacklog | null {
   if (!fact || parisDay(now) > BACKLOG_HIDE_AFTER) return null;
-  const today = parisDay(now);
-  const daysLeft = today > BACKLOG_LAST_DAY
-    ? 0
-    : Math.round((Date.parse(`${BACKLOG_LAST_DAY}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86_400_000) + 1;
   const known = fact.done !== null && fact.total !== null;
   return {
     number: fact.number,
@@ -83,7 +79,6 @@ export function backlogView(fact: BacklogDrainFact | null | undefined, now: numb
     done: fact.done,
     total: fact.total,
     left: known ? fact.total! - fact.done! : null,
-    daysLeft,
-    endsOn: BACKLOG_LAST_DAY,
+    endsAt: BACKLOG_ENDS_AT,
   };
 }

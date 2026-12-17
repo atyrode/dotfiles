@@ -125,85 +125,11 @@ let
   docker = config.virtualisation.docker.rootless.package;
 
   repository = "tyrode-dev/myParcelle";
-  labels = [
-    "self-hosted"
-    "linux"
-    "x64"
-    "ci-01"
-    "ci-01-heavy"
-    "ci-01-small"
-    "ci-shared"
-    "ci-01-host"
-  ];
-  # Slots that also take the advisory compare (see the header).
-  compareSlots = [
-    1
-    2
-  ];
-  # Production Vite builds hit the ordinary engine's 2.5 GiB cgroup ceiling.
-  # One larger engine leaves the other slots and the account's 29 GiB cap unchanged.
-  productionImageSlot = 4;
-  slotLabels =
-    slot:
-    labels
-    ++ lib.optional (builtins.elem slot compareSlots) "ci-compare"
-    ++ lib.optional (slot == productionImageSlot) "ci-01-production-image";
+  # The slots and their labels: shared with dev-01's registrar broker.
+  slots = import ./myparcelle-ci-slots.nix { inherit lib host hostId; };
+  inherit (slots) productionImageSlot lightSlots slotNumbers;
   engineMemory = slot: if slot == productionImageSlot then "6g" else "2560m";
   gateCores = 3;
-  # Heavy (engine-backed) slots: 1..heavySlotCount. Every host runs four unless
-  # its registry entry (fleet/hosts.nix) sets `ciHeavySlots`. The count only
-  # drops the highest-numbered slots, so the slots that remain keep their
-  # number, network, lease, state directory and runner name. Dropping from the
-  # top removes `productionImageSlot` (slot 4) first; a host without it still
-  # serves every other label, and release image builds go to the hosts that
-  # keep it (checks/fleet/ci-host-slot-capacity.nix pins this fleet-wide).
-  heavySlotCount =
-    let
-      count = host.ciHeavySlots or 4;
-    in
-    # Slots 5 and 6 are the light runners, so heavy slots are 1..4 at most.
-    if builtins.isInt count && count >= 1 && count <= 4 then
-      count
-    else
-      throw "myparcelle-ci-host: ciHeavySlots for ${hostId} must be an integer from 1 to 4, not ${builtins.toJSON count}";
-  slotNumbers = lib.range 1 heavySlotCount ++ map lib.toInt (lib.attrNames lightSlots);
-
-  # Engine-less runners: one capped container each, with no engine and no
-  # Docker socket, since their jobs run no containers.
-  lightSlots = {
-    # The tiny jobs (typecheck aggregates, report jobs, push-scope, queue
-    # hygiene), so they never queue behind four heavy ones. Its labels exclude
-    # `ci-01`, so no gate or heavy route can reach it; a workflow opts in with
-    # `ci-01-light`.
-    "5" = {
-      labels = [
-        "self-hosted"
-        "linux"
-        "x64"
-        "ci-01-light"
-        "ci-01-host"
-      ];
-      memory = "1g";
-      cpus = "0.5";
-    };
-    # Short jobs whose workflow file a dispatch may take from any ref (the
-    # runner planners), so they neither starve slot 5's protected joins and
-    # reports nor bill hosted minutes. No `ci-01*` label: no pool, light or
-    # protected route reaches it; a workflow opts in with `ci-untrusted-light`.
-    # Seventeen planner jobs sampled on slot 5 peaked at 258 MiB of cgroup
-    # memory (page cache included; about 100 MiB anonymous), so 512 MiB leaves
-    # twice that.
-    "6" = {
-      labels = [
-        "self-hosted"
-        "linux"
-        "x64"
-        "ci-untrusted-light"
-      ];
-      memory = "512m";
-      cpus = "0.5";
-    };
-  };
 
   # Root-only, placed by sops-nix from the clan var below.
   tokenFile = "/run/secrets/vars/myparcelle-ci-github-token/token";
@@ -691,9 +617,7 @@ in
             ExecStartPre = [
               "${asCI} ${lib.getExe prepare} ${slotNetwork slot}"
               "${lib.getExe reserveSlot} ${toString slot}"
-              "${lib.getExe mintRunner} ${toString slot} ${
-                lib.escapeShellArg (builtins.toJSON (if light != null then light.labels else slotLabels slot))
-              }"
+              "${lib.getExe mintRunner} ${toString slot} ${lib.escapeShellArg (builtins.toJSON (slots.runnerLabels slot))}"
             ];
             ExecStart =
               if light != null then

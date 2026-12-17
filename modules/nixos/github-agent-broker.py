@@ -41,10 +41,14 @@ Neither the key, the JWT nor a token is ever logged or answered. Every token is
 minted with explicit permissions: an agents' token never carries the
 organisation's self-hosted runner write, its runner administration.
 With a `pcPool` configuration, one more socket, `pc-pool`, serves the PC
-registrar alone (`Pool`): the PC's runner registrations, minted here so the PC
+registrar alone (`Registrar`): the PC's runner registrations, minted here so the PC
 holds no GitHub credential. With a `reviewer` configuration, one more,
 `reviewer`, serves a second App, the reviewer (`Reviewer`): pull request
 reviews alone, with that App's own key and tokens.
+A second instance of this program, with `"agentSockets": false` and a `registrars`
+configuration (github-registrar-broker.nix), serves no agent: one socket,
+`registrar-<host>`, per CI host, each a `Registrar` pinned to that host's runner
+names, with the registrar App's own key. It sends nothing but the registrar's calls.
 
     github-agent-broker CONFIG.json            sockets from systemd (LISTEN_FDS)
     github-agent-broker CONFIG.json OWNER=PATH ...   binds the sockets itself (tests)
@@ -130,10 +134,12 @@ MUTATIONS = {
 }
 EMERGENCY_MUTATIONS = {"mergePullRequest", "markPullRequestReadyForReview", "enablePullRequestAutoMerge", "enqueuePullRequest"}
 # The installation permission that manages the organisation's self-hosted runners and runner groups: its runner
-# administration. Only the PC registrar's token (`Pool`) carries its write; an agents' token reads at most.
+# administration. Only a registrar's token (`Registrar`) carries its write; an agents' token reads at most.
 RUNNERS = "organization_self_hosted_runners"
-# The PC registrar's socket name (see `Pool`); never an account's.
+# The PC registrar's socket name (see `Registrar`); never an account's.
 POOL_SOCKET = "pc-pool"
+# A CI host's registrar socket is this prefix and the host's name; never an account's.
+REGISTRAR_SOCKET = "registrar-"
 # The reviewer App's socket name (see `Reviewer`); never an account's.
 REVIEWER_SOCKET = "reviewer"
 # Every reviewer token carries these and nothing else, whatever its installation holds (Contents write included).
@@ -188,9 +194,21 @@ class Broker:
         self.lock = threading.Lock()
         # Account -> (installation ID, the permissions GitHub lists the installation holding).
         self.installations: dict[str, tuple[int, dict]] = {}
-        # (account, scope) -> (token, expiry): `agents` for the agents' sockets, `pool` for the PC registrar's.
+        # (account, scope) -> (token, expiry): `agents` for the agents' sockets, `pool` for a registrar's.
         self.tokens: dict[tuple[str, str], tuple[str, int]] = {}
-        self.pool = Pool(self, config["pcPool"]) if config.get("pcPool") else None
+        # An instance with no agent socket (the CI registrars') asks GitHub's free /rate_limit with its registrar token,
+        # never minting an agents' one.
+        self.agent_sockets = config.get("agentSockets", True)
+        self.rate_scope = "agents" if self.agent_sockets else "pool"
+        # Socket name -> the registrar it serves.
+        self.registrars: dict[str, Registrar] = {}
+        if config.get("pcPool"):
+            self.registrars[POOL_SOCKET] = Registrar.pc_pool(self, config["pcPool"])
+        for entry in config.get("registrars") or []:
+            registrar = Registrar.ci_host(self, entry)
+            if registrar.socket in self.registrars:
+                raise SystemExit(f"github-agent-broker: two registrars share the socket {registrar.socket}")
+            self.registrars[registrar.socket] = registrar
 
     def jwt(self) -> str:
         # Read at each mint: a rotated key is used without a restart.
@@ -271,7 +289,7 @@ class Broker:
                     for entry in minted.get("repositories", [])
                     if isinstance(entry, dict) and str(entry.get("name", "")).lower() in self.repositories[owner]
                 }
-            label = {"pool": " PC registrar", "reviewer": " reviewer"}.get(scope, "")
+            label = {"pool": " PC registrar" if self.agent_sockets else " CI registrar", "reviewer": " reviewer"}.get(scope, "")
             print(f"minted a{label} token for {owner}, expiring {minted['expires_at']}", flush=True)
             return minted["token"], expires
 
@@ -388,7 +406,7 @@ class Broker:
     def _rate(self, owner: str, resource: str):
         """Asks GitHub (free of quota) for the installation's remaining calls; None if it cannot be read. Called under quota_lock."""
         try:
-            response, connection = self.send(owner, "GET", "api.github.com", "/rate_limit", {}, b"")
+            response, connection = self.send(owner, "GET", "api.github.com", "/rate_limit", {}, b"", self.rate_scope)
             try:
                 if response.status != 200:
                     return None
@@ -442,47 +460,101 @@ class Broker:
         return self._open(f"{url.scheme}://{url.netloc}", "GET", target, {}, b"")
 
 
-class Pool:
-    """The PC registrar's four operations on the `pc-pool` socket, which only the registrar's account reaches (systemd
-    makes it its own, 0600, and the broker checks the caller's UID itself). The PC holds no GitHub credential: dev-01's
-    forced SSH command (wsl-pc-registrar) turns its verbs into these requests, and the broker does the rest with a
-    token that carries the organisation's self-hosted runner write and nothing else:
-      - POST /mint {"name": NAME}: a JIT configuration of a runner named NAME (`wsl-merge-<slot>-<uuid>`) in the PC's
-        group with the PC's labels, both from this configuration, only once GitHub has just shown that group still
-        confined to myParcelle (`confined`); the answer is the runner's ID and its configuration, nothing else;
-      - GET /runners[?name=NAME]: the group's runners, read whole (every page, or refused), optionally one name's;
-      - DELETE /runners/ID and PUT /runners/ID/drain: only a runner that group's inventory lists under a PC name; any
-        other ID is answered 404, untouched.
+class Registrar:
+    """A runner registrar's four operations on its own socket, which only its caller's account reaches (systemd makes it
+    that account's own, 0600, and the broker checks the caller's UID itself). The caller holds no GitHub credential: a
+    forced SSH command on dev-01 (wsl-pc-registrar for the PC, ci-registrar-<host> for a CI host) turns its verbs into
+    these requests, and the broker does the rest with a token that carries the organisation's self-hosted runner write
+    and nothing else:
+      - POST /mint {"name": NAME}: a JIT configuration of a runner named NAME (a name of the caller's own, whose pattern
+        is this registrar's `name`) in the caller's group with the labels this configuration gives that name, only once
+        GitHub has just shown that group still confined to myParcelle (`confined`, kept for `confinedFor` seconds if
+        that is set); the answer is the runner's ID and its configuration, nothing else;
+      - GET /runners[?name=NAME]: the group's runners, read whole (every page, or refused), optionally one name's; a
+        registrar that serves one host of several in a group lists that host's names alone (`own_only`);
+      - DELETE /runners/ID and PUT /runners/ID/drain: only a runner that group's inventory lists under one of the
+        caller's names; any other ID is answered 404, untouched.
     At most `requestsPerHour` requests an hour. Calls are kept like an emergency's (served past the quota floors): a
-    release's proof needs the PC's shards. Nothing logged names a body, a JIT configuration or a token."""
+    release's proof needs the PC's shards, and a CI host's slots must keep registering. Nothing logged names a body, a JIT
+    configuration or a token.
+    `Registrar.pc_pool` is the PC's (`pcPool`, the `pc-pool` socket, a group by ID); `Registrar.ci_host` is one CI host's
+    (an entry of `registrars`, the socket `registrar-<host>`, the group by name)."""
 
-    NAME = r"wsl-merge-[1-4]-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
     PAGES = 10
+    PC_NAME = r"wsl-merge-[1-4]-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 
-    def __init__(self, broker: "Broker", config: dict):
+    def __init__(self, broker: "Broker", config: dict, *, socket_name: str, group: int | str, name: str, labels,
+                 who: str, noun: str, where: str, own_only: bool, confined_for: float):
         self.broker = broker
+        self.socket = socket_name
         self.owner = config["owner"].lower()
-        self.group = int(config["group"])
+        # An ID, or the name of a group in the organisation, resolved to its ID at the first need (`group_id`).
+        self.group = group
+        self.resolved: int | None = group if isinstance(group, int) else None
         self.repository_id = int(config["repositoryId"])
-        self.labels = list(config["labels"])
-        # The registrar's account, as the system knows it now: its UID is not fixed.
+        self.name = re.compile(name)
+        # NAME -> the labels it registers with; raises Refused for a name this registrar does not register.
+        self.labels = labels
+        self.who, self.noun, self.where = who, noun, where
+        self.own_only = own_only
+        self.confined_for = confined_for
+        self.confirmed_until = 0.0
+        # The caller's account, as the system knows it now: its UID is not fixed.
         self.caller = pwd.getpwnam(config["callerUser"]).pw_uid
         self.per_hour = int(config["requestsPerHour"])
         self.recent: list[float] = []
         self.recent_lock = threading.Lock()
-        if self.group <= 1:
+        if isinstance(group, int) and group <= 1:
             raise SystemExit("github-agent-broker: the PC pool needs its own runner group (not the default one)")
+
+    @classmethod
+    def pc_pool(cls, broker: "Broker", config: dict) -> "Registrar":
+        labels = list(config["labels"])
+        return cls(broker, config, socket_name=POOL_SOCKET, group=int(config["group"]), name=cls.PC_NAME,
+                   labels=lambda _: list(labels), who="PC registrar", noun="PC runner", where="the pool's group",
+                   own_only=False, confined_for=0)
+
+    @classmethod
+    def ci_host(cls, broker: "Broker", config: dict) -> "Registrar":
+        host = str(config["host"])
+        if not re.fullmatch(r"[a-z][a-z0-9-]*[a-z0-9]", host) or config["socket"] != f"{REGISTRAR_SOCKET}{host}":
+            raise SystemExit(f"github-agent-broker: the registrar for {host!r} is misnamed")
+        if not isinstance(config["group"], str) or not config["group"]:
+            raise SystemExit("github-agent-broker: a CI registrar names its runner group")
+        name = rf"{re.escape(host)}-([1-6])(-rf)?-[0-9]{{10}}"
+        slots = {str(slot): list(labels) for slot, labels in config["slots"].items()}
+        first = config["releaseFirst"]
+        first_slots, first_labels = {str(slot) for slot in first["slots"]}, list(first["labels"])
+        pattern = re.compile(name)
+
+        def labels(runner: str) -> list[str]:
+            # The label set follows the name's slot and `-rf` marker, from this configuration alone.
+            found = pattern.fullmatch(runner)
+            if not found:
+                raise Refused(400, f"{runner} is not a {host} runner name")
+            slot = found.group(1)
+            if found.group(2):
+                if slot not in first_slots:
+                    raise Refused(400, f"{host} slot {slot} does not register release-first")
+                return list(first_labels)
+            if slot not in slots:
+                raise Refused(400, f"{host} has no slot {slot}")
+            return list(slots[slot])
+
+        return cls(broker, config, socket_name=config["socket"], group=config["group"], name=name, labels=labels,
+                   who=f"{host} registrar", noun=f"{host} runner", where=f"the {config['group']} group", own_only=True,
+                   confined_for=float(config.get("confinedFor", 60)))
 
     def admit(self) -> None:
         with self.recent_lock:
             now = self.broker.now()
             self.recent = [at for at in self.recent if now - at < 3600]
             if len(self.recent) >= self.per_hour:
-                raise Refused(429, f"the PC registrar made {self.per_hour} requests in the last hour")
+                raise Refused(429, f"the {self.who} made {self.per_hour} requests in the last hour")
             self.recent.append(now)
 
     def call(self, method: str, path: str, body: dict | None = None):
-        """(status, parsed answer or None) of one request to GitHub with the pool's token."""
+        """(status, parsed answer or None) of one request to GitHub with the registrar's token."""
         cost = self.broker.admit(self.owner, "emergency", "core")
         data = b"" if body is None else json.dumps(body).encode()
         headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
@@ -511,11 +583,33 @@ class Pool:
             raise BrokerError(f"GitHub answered {status} to GET {path.split('?', 1)[0]}")
         return answer
 
+    def group_id(self) -> int:
+        """The group's ID: given, or read once from the organisation's groups by name and kept."""
+        if self.resolved is None:
+            found: list[dict] = []
+            for page in range(1, self.PAGES + 1):
+                answer = self.read(f"/orgs/{self.owner}/actions/runner-groups?per_page=100&page={page}")
+                listed, total = answer.get("runner_groups"), answer.get("total_count")
+                if not isinstance(listed, list) or type(total) is not int or not all(isinstance(entry, dict) for entry in listed):
+                    raise BrokerError("the organisation's runner group list is malformed")
+                found += [entry for entry in listed if entry.get("name") == self.group]
+                if len(found) > 1:
+                    raise BrokerError(f"more than one runner group is named {self.group}")
+                if page * 100 >= total or not listed:
+                    break
+            else:
+                raise BrokerError("the organisation's runner groups exceed their page limit")
+            if len(found) != 1 or type(found[0].get("id")) is not int or found[0]["id"] <= 1:
+                raise BrokerError(f"no runner group of its own is named {self.group}")
+            self.resolved = found[0]["id"]
+        return self.resolved
+
     def inventory(self) -> list[dict]:
         """The group's runners, every page of them, or BrokerError."""
         runners: list[dict] = []
+        group = self.group_id()
         for page in range(1, self.PAGES + 1):
-            answer = self.read(f"/orgs/{self.owner}/actions/runner-groups/{self.group}/runners?per_page=100&page={page}")
+            answer = self.read(f"/orgs/{self.owner}/actions/runner-groups/{group}/runners?per_page=100&page={page}")
             listed, total = answer.get("runners"), answer.get("total_count")
             if not isinstance(listed, list) or type(total) is not int or not all(isinstance(entry, dict) for entry in listed):
                 raise BrokerError("the group's runner inventory is malformed")
@@ -527,22 +621,37 @@ class Pool:
         raise BrokerError("the group's runner inventory exceeds its page limit")
 
     def confined(self) -> bool:
-        """Whether GitHub shows the group, now, as the PC needs it: not the default group, open to myParcelle alone and to
-        no public repository. Any workflow of myParcelle may use it: the PC is a plain runner of the shared pool."""
-        group = self.read(f"/orgs/{self.owner}/actions/runner-groups/{self.group}")
-        repositories = self.read(f"/orgs/{self.owner}/actions/runner-groups/{self.group}/repositories?per_page=100")
+        """Whether GitHub shows the group, now (or within `confined_for` seconds, once it has), as the caller needs it:
+        not the default group, open to myParcelle alone and to no public repository. Any workflow of myParcelle may use
+        it: its runners are plain runners of the shared pool."""
+        if self.confined_for and self.broker.now() < self.confirmed_until:
+            return True
+        try:
+            group_id = self.group_id()
+            group = self.read(f"/orgs/{self.owner}/actions/runner-groups/{group_id}")
+            repositories = self.read(f"/orgs/{self.owner}/actions/runner-groups/{group_id}/repositories?per_page=100")
+        except BrokerError:
+            if isinstance(self.group, str):
+                self.resolved = None  # a group deleted and made again has another ID
+            raise
         listed = repositories.get("repositories")
-        return (
-            group.get("id") == self.group and group.get("default") is False and group.get("visibility") == "selected"
+        shown = (
+            group.get("id") == group_id and (not isinstance(self.group, str) or group.get("name") == self.group)
+            and group.get("default") is False and group.get("visibility") == "selected"
             and group.get("allows_public_repositories") is False
             and repositories.get("total_count") == 1 and isinstance(listed, list) and len(listed) == 1
             and isinstance(listed[0], dict) and listed[0].get("id") == self.repository_id
         )
+        if shown and self.confined_for:
+            self.confirmed_until = self.broker.now() + self.confined_for
+        return shown
+
+    def mine(self, entry: dict) -> bool:
+        return self.name.fullmatch(str(entry.get("name", ""))) is not None
 
     def member(self, runner_id: int) -> dict | None:
-        """The group's runner with this ID under a PC name, from the group's own inventory; None otherwise."""
-        return next((entry for entry in self.inventory()
-                     if entry.get("id") == runner_id and re.fullmatch(self.NAME, str(entry.get("name", "")))), None)
+        """The group's runner with this ID under one of the caller's names, from the group's own inventory; None otherwise."""
+        return next((entry for entry in self.inventory() if entry.get("id") == runner_id and self.mine(entry)), None)
 
     def handle(self, method: str, target: str, body: bytes) -> tuple[int, dict]:
         """(status, answer) of one registrar request. Raises Refused or BrokerError."""
@@ -553,39 +662,41 @@ class Pool:
                 request = json.loads(body)
             except ValueError:
                 raise Refused(400, "the mint request is not JSON") from None
-            if not isinstance(request, dict) or set(request) != {"name"} or not re.fullmatch(self.NAME, str(request["name"])):
-                raise Refused(400, "a mint names exactly one PC runner name and nothing else")
+            if not isinstance(request, dict) or set(request) != {"name"} or not self.name.fullmatch(str(request["name"])):
+                raise Refused(400, f"a mint names exactly one {self.noun} name and nothing else")
+            labels = self.labels(request["name"])
             if not self.confined():
                 raise Refused(409, f"GitHub does not show group {self.group} confined to myParcelle; no registration")
             status, answer = self.call("POST", f"/orgs/{self.owner}/actions/runners/generate-jitconfig", {
-                "name": request["name"], "runner_group_id": self.group, "labels": self.labels, "work_folder": "_work"})
+                "name": request["name"], "runner_group_id": self.group_id(), "labels": labels, "work_folder": "_work"})
             runner = (answer or {}).get("runner") if isinstance(answer, dict) else None
             config = answer.get("encoded_jit_config") if isinstance(answer, dict) else None
             if status != 201 or not isinstance(runner, dict) or type(runner.get("id")) is not int or not isinstance(config, str):
                 raise BrokerError(f"GitHub answered {status} to the JIT registration")
-            print(f"pc-pool: registered {request['name']} as runner {runner['id']}", flush=True)
+            print(f"{self.socket}: registered {request['name']} as runner {runner['id']}", flush=True)
             return 201, {"runner": {"id": runner["id"]}, "encoded_jit_config": config}
         if method == "GET" and path == "/runners":
             wanted = urllib.parse.parse_qs(query, keep_blank_values=True)
-            if set(wanted) - {"name"} or len(wanted.get("name", [])) > 1 or not all(re.fullmatch(self.NAME, n) for n in wanted.get("name", [])):
-                raise Refused(400, "the runner list takes at most one PC runner name")
+            if set(wanted) - {"name"} or len(wanted.get("name", [])) > 1 or not all(self.name.fullmatch(n) for n in wanted.get("name", [])):
+                raise Refused(400, f"the runner list takes at most one {self.noun} name")
             runners = [
                 {key: entry.get(key) for key in ("id", "name", "status", "busy", "labels")}
-                for entry in self.inventory() if not wanted or entry.get("name") == wanted["name"][0]
+                for entry in self.inventory()
+                if (not self.own_only or self.mine(entry)) and (not wanted or entry.get("name") == wanted["name"][0])
             ]
             return 200, {"total_count": len(runners), "runners": runners}
         found = re.fullmatch(r"/runners/([1-9][0-9]{0,15})(/drain)?", path)
         if found and not query and ((method == "DELETE" and not found[2]) or (method == "PUT" and found[2])):
             runner_id = int(found[1])
             if self.member(runner_id) is None:
-                return 404, {"message": "no PC runner with this ID in the pool's group"}
+                return 404, {"message": f"no {self.noun} with this ID in {self.where}"}
             if method == "DELETE":
                 status, _ = self.call("DELETE", f"/orgs/{self.owner}/actions/runners/{runner_id}")
             else:
                 status, _ = self.call("PUT", f"/orgs/{self.owner}/actions/runners/{runner_id}/labels", {"labels": ["wsl-ci-draining"]})
-            print(f"pc-pool: {'deleted' if method == 'DELETE' else 'drained'} runner {runner_id}: HTTP {status}", flush=True)
+            print(f"{self.socket}: {'deleted' if method == 'DELETE' else 'drained'} runner {runner_id}: HTTP {status}", flush=True)
             return status, {"status": status}
-        raise Refused(403, f"{method} {path} is not a PC registrar operation")
+        raise Refused(403, f"{method} {path} is not a {self.who} operation")
 
 
 class Reviewer(Broker):
@@ -603,7 +714,7 @@ class Reviewer(Broker):
             raise SystemExit("github-agent-broker: the reviewer App's ID is not set")
         self.account = reviewer["owner"].lower()
         super().__init__({**config, "clientId": str(reviewer["appId"]), "keyFile": reviewer["keyFile"],
-                          "owners": {self.account: [reviewer["repository"]]}, "pcPool": None}, now)
+                          "owners": {self.account: [reviewer["repository"]]}, "pcPool": None, "registrars": None, "agentSockets": True}, now)
         self.caller = pwd.getpwnam(reviewer["callerUser"]).pw_uid
 
     def send(self, owner: str, method: str, host: str, target: str, headers: dict, body: bytes, scope: str = "reviewer"):
@@ -767,19 +878,19 @@ class Handler(BaseHTTPRequestHandler):
         """The caller's UID, from the kernel."""
         return struct.unpack("3i", self.request.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))[1]
 
-    def _pool(self, pool: "Pool", body: bytes) -> None:
-        """A PC registrar request (see `Pool`), from the registrar's UID alone, whatever the socket's mode says."""
+    def _registrar(self, registrar: "Registrar", body: bytes) -> None:
+        """A registrar request (see `Registrar`), from its caller's UID alone, whatever the socket's mode says."""
         uid = self._peer()
         try:
-            if uid != pool.caller:
-                raise Refused(403, f"UID {uid} is not the PC registrar's")
-            status, answer = pool.handle(self.command, self.path, body)
+            if uid != registrar.caller:
+                raise Refused(403, f"UID {uid} is not the {registrar.who}'s")
+            status, answer = registrar.handle(self.command, self.path, body)
         except Refused as refused:
             self._refuse(refused)
             return
         except (BrokerError, OSError, http.client.HTTPException) as error:
             reason = str(error) if isinstance(error, BrokerError) else f"GitHub unreachable: {type(error).__name__}"
-            print(f"{POOL_SOCKET}: {reason}", file=sys.stderr, flush=True)
+            print(f"{registrar.socket}: {reason}", file=sys.stderr, flush=True)
             self._send(502, json.dumps({"message": f"github-agent-broker: {reason}"}) + "\n")
             return
         self._send(status, json.dumps(answer) + "\n")
@@ -792,8 +903,8 @@ class Handler(BaseHTTPRequestHandler):
         except Refused as refused:
             self._refuse(refused)
             return
-        if self.server.name == POOL_SOCKET:
-            self._pool(broker.pool, body)
+        if self.server.name in broker.registrars:
+            self._registrar(broker.registrars[self.server.name], body)
             return
         if isinstance(broker, Reviewer) and (uid := self._peer()) != broker.caller:
             self._refuse(Refused(403, f"UID {uid} is not the reviewer's caller"))
@@ -873,7 +984,8 @@ def main() -> None:
     broker = Broker(config)
     reviewer = Reviewer(config) if config.get("reviewer") else None
     sockets = listeners(sys.argv[2:])
-    unknown = set(sockets) - set(config["owners"]) - ({POOL_SOCKET} if broker.pool else set()) - ({REVIEWER_SOCKET} if reviewer else set())
+    unknown = (set(sockets) - (set(config["owners"]) if broker.agent_sockets else set()) - set(broker.registrars)
+               - ({REVIEWER_SOCKET} if reviewer else set()))
     if unknown:
         raise SystemExit(f"github-agent-broker: sockets for unconfigured accounts: {sorted(unknown)}")
     servers = [Server(listener, reviewer, name, reviewer.account) if reviewer and name == REVIEWER_SOCKET else Server(listener, broker, name)

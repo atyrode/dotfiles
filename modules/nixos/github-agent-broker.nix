@@ -195,14 +195,7 @@ let
       }
     )
   );
-  broker = pkgs.writeTextFile {
-    name = "atyrode-github-agent-broker";
-    destination = "/libexec/atyrode/github-agent-broker";
-    executable = true;
-    text =
-      "#!${pkgs.python3.withPackages (p: [ p.cryptography ])}/bin/python3\n"
-      + builtins.readFile ./github-agent-broker.py;
-  };
+  broker = import ./github-agent-broker-program.nix { inherit pkgs; };
 in
 {
   options.atyrode.githubAgentBroker = {

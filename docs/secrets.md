@@ -539,6 +539,73 @@ Rotate as for the agents' App, with `github-reviewer-app/private-key`. To turn
 the route off, set the App ID back to null and apply; then delete the App's
 keys on GitHub, or uninstall the App.
 
+## CI registrar GitHub App
+
+The CI hosts (`ci-01`, `ci-02`, `ci-03`) run pull-request code, so none of them
+may hold a credential that registers runners. Dev-01's registrar does it for
+them: a second instance of the agents' broker,
+[`github-registrar-broker`](../modules/nixos/github-registrar-broker.nix), with
+its own user (`gh-registrar`), service (`github-registrar-broker.service`) and
+runtime directory (`/run/github-registrar-broker/`), so a parser bug in the
+agents' routes never reaches its key. The key is a registrar App's, whose only
+permission is the organization's self-hosted runners (write), with no
+repository permission. It serves no agent. Each CI host holds only an SSH key
+(the generated var `myparcelle-ci-registrar`, root 0400).
+
+Each host reaches its own account, `ci-reg-<host>`, from its own two addresses
+(`fleet/machines/<host>/address.nix`). The account's key is
+`restrict,from="<ipv4>,<ipv6>"` with the forced command `ci-registrar-<host>`,
+sshd's `AllowUsers` lists `ci-reg-<host>@<ipv4>` and `ci-reg-<host>@<ipv6>`, and
+there is no TTY and no forwarding. The command takes five verbs, checked there
+and again in the broker; anything else exits 64 with the refusal line:
+
+| Verb | Answer |
+| --- | --- |
+| `mint NAME` | the runner's ID and its JIT configuration, as JSON |
+| `find NAME` | the caller's runner of that name, read whole |
+| `list` | the caller's runners in the group, read whole |
+| `delete ID`, `drain ID` | the HTTP status code only |
+
+`NAME` is `<host>-<slot>-<epoch>`, or `<host>-<slot>-rf-<epoch>` for a
+release-first registration, pinned to the caller's host: the slot is 1 to 6 and
+the epoch ten digits (`ci-03-2-1797521133`, `ci-01-1-rf-1797521133`). `ID` is a
+number of 1 to 16 digits, never starting with 0. Each host has its own socket,
+`registrar-<host>.sock` (0600, owned by its account; the broker also checks the
+caller's UID), and the broker pins everything on it to that host:
+
+- **Labels** come from the broker's configuration, never from the caller. Nix
+  renders them from the host's slot lists
+  ([`myparcelle-ci-slots.nix`](../modules/nixos/myparcelle-ci-slots.nix), the
+  same source the CI host's runner units mint with) by slot number, and from
+  one release-first list for a release-first name. A name whose slot or set the host
+  does not have is refused (400).
+- **Group.** Runners register in the organization's `ci-hosts` runner group,
+  found by name. Before each mint the broker reads the group back from GitHub
+  and refuses (409) unless it is still open to myParcelle alone and allows no
+  public repository. A confined answer is kept for 60 seconds.
+- **Names and IDs.** A foreign name is refused (400, before GitHub). `find`
+  and `list` show only the caller's names. A runner ID that is not one of the
+  caller's names in the group is answered 404 and left untouched, whoever asks.
+- **Cap.** At most `requestsPerHour` (600 by default) requests an hour on each
+  socket; one host's loop exhausts its own cap, not the installation's.
+
+Nothing is logged that names a request body, a JIT configuration or a token.
+
+It is off by default: `atyrode.githubRegistrarBroker.appKeyFile` is null, and
+then dev-01 has no service, socket, account, group or sshd rule for it. The
+registrar App's key var, `github-registrar-app/private-key` (prompted, 0400 for
+`gh-registrar`), and the hosts' key var are not declared yet. Phase 1 of
+[#1198](https://github.com/atyrode/dotfiles/issues/1198) creates the App,
+generates each host's key (`clan vars generate <host> --generator
+myparcelle-ci-registrar`) and sets `appKeyFile` and `clientId`. Without a
+published key for every host, or without the App's ID, the configuration does
+not evaluate. The checks cover it:
+[`github-registrar-broker`](../checks/fleet/github-registrar-broker.nix) (the
+broker against a fake GitHub, and the wiring) and
+[`github-registrar-broker-vm`](../checks/fleet/github-registrar-broker-vm.nix),
+where two fake hosts reach the real service over SSH and cannot touch each
+other's runners.
+
 ## osquery enrollment
 
 Two generators, both random enrollment credentials rather than API tokens:

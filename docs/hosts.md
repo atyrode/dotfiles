@@ -495,7 +495,9 @@ the token. When it is on:
 - The host declares no `myparcelle-ci-github-token`. It declares the generated
   var `myparcelle-ci-registrar` instead: an ed25519 key (`private-key`, root
   0400; `public-key` is published with the vars and read by dev-01's
-  `ci-reg-<host>` account). The host holds no GitHub credential at all.
+  `ci-reg-<host>` account). The host holds no runner-registration credential;
+  ci-01 still holds the release signal's `Actions: read` token until phase 4
+  of atyrode/dotfiles#1198.
 - One command speaks to dev-01, `myparcelle-ci-registrar <verb>`, which runs
   `ssh ci-reg-<host>@dev-01.<domain> <verb>` with that key, dev-01's host key
   pinned (from [`fleet/machines/dev-01`](../fleet/machines/dev-01/ssh-host-ed25519.pub)),

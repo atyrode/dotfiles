@@ -669,9 +669,10 @@ inert (`off`, no token), which the `ci-release-signal` check runs.
   assignments, one line per change of a fallback reason) and
   `myparcelle-ci-release-first` (the timers).
 - **Abort without host access**: set `CI_RELEASE_RUNNERS_FORCE=ci-01` in myParcelle's
-  repository variables. The next qualification's jobs then ask `ci-01`, nothing fits
-  the release-first labels and the pre-arm route check fails; it costs the PC route
-  for that release. Rollback: set the flag now, revert later.
+  repository variables (CICD or RELEASE may). The next qualification's jobs then ask
+  `ci-01`, nothing fits the release-first labels and the pre-arm route check fails;
+  it costs the PC route for that release. Rollback: set the flag now, revert later.
+  CICD runs the rehearsal and owns the emergency flag.
 
 `CI_PC_PR_WORK` stays unset while any host runs a mode other than `off`: the PR
 browser shards it routes to the pool would fit the release-first labels
@@ -708,7 +709,8 @@ drain or lease regression.
 **Pass for ci-02 and ci-03 (safety only)**: every qualification of steps 2 and 4
 and the four drills without an abort condition, zero leaks, zero removal races,
 budget held. Afterwards, weekly: `rf` runners running non-release jobs = 0. Benefit
-is judged after the rollout against the acceptance target the operator sets.
+is judged after the rollout against the operator's target: release-shard queue
+wait p90 under 5 minutes.
 
 Verified by the checks, not on a host: `ci-release-signal` runs the helper against a
 fake GitHub (decisions and A/B, cap, covered demand, pre-arm, ETags, budget,

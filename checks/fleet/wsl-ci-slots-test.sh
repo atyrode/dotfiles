@@ -200,7 +200,7 @@ check_admission() {
   # shellcheck source=modules/nixos/myparcelle-ci-wsl-slots.sh
   source "$slots_lib"
   # shellcheck disable=SC1090
-  source <(awk '/^(fail|prepare_store|store_capacity|capacity_reserve_kib|capacity_slots|check_disk_reserve|verify_disk_reserve|control_lock|exclude_activation|cut_seq|slot_lock|slot_unlock|control_unlock|hold_lock|hold_unlock|start_cancelled|fingerprint_hash|fingerprint_changes|verification_refused|check_verification|attest_finish)\(\) \{/,/^}/;/^turn_on\(\) \(/,/^\)/' "$control")
+  source <(awk '/^(fail|prepare_store|store_capacity|capacity_reserve_kib|capacity_slots|check_disk_reserve|verify_disk_reserve|control_lock|exclude_activation|exclude_console_stop|cut_seq|slot_lock|slot_unlock|control_unlock|hold_lock|hold_unlock|start_cancelled|fingerprint_hash|fingerprint_changes|verification_refused|check_verification|attest_finish)\(\) \{/,/^}/;/^turn_on\(\) \(/,/^\)/' "$control")
   store_dir=$root/admission/store runtime=$root/admission/run
   state=$store_dir/control store=$store_dir/jobs.img hold=$store_dir/operator-hold
   activation_inhibit=$runtime/inhibit activation_lease=$runtime/lease registrar_key=$runtime/registrar-key

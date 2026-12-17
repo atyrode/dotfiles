@@ -1072,6 +1072,12 @@ exclude_activation() {
   flock -x -n 7 || fail 'atyrode apply is in progress; wait before changing or verifying WSL CI'
 }
 
+# Probe while holding control, never wait on a stop that still needs control.
+# Do not keep this lock across startup: a later stop must cut immediately.
+exclude_console_stop() {
+  flock -n "$runtime/console-stop" true || fail 'a console stop is still in progress'
+}
+
 turn_on() (
   local count store_slots slot verified_slots
   local mode=${1:-on} seq
@@ -1079,6 +1085,7 @@ turn_on() (
   control_lock
   exclude_activation
   seq=$(cut_seq)
+  exclude_console_stop
   # Only console `on` supplies a hold to release. Take control and exclude
   # apply first; never release an in-flight drain's or verifier's reservation,
   # or a stop that replaced the hold since the command was issued.
@@ -1791,7 +1798,8 @@ verify() {
 }
 
 attest_finish() {
-  local generation=$1 reserved_hold=$2 release_hold=$3 saved slots live baseline changed request
+  local generation=$1 reserved_hold=$2 release_hold=$3 saved slots live baseline changed
+  local request=${WSL_CI_ATTEST_REQUEST:-}
   local fingerprint_status=0 free headroom missing extra_gib slot_label=slots
   control_lock
   exclude_activation
@@ -1837,9 +1845,8 @@ attest_finish() {
   if ((slots == 1)); then slot_label=slot; fi
   if ! from_auto_unit; then
     record_result "attest: PASS at $(utc_now) for $generation (local console); $slots WSL $slot_label attested" >/dev/null
-    if [[ -f $auto_request ]]; then
-      request=$(<"$auto_request")
-      if [[ ${request%%$'\n'*} == "$generation" ]]; then clear_request "$request"; fi
+    if [[ ${request%%$'\n'*} == "$generation" ]]; then
+      clear_request "$request" "$reserved_hold"
     fi
   fi
   if [[ $release_hold == yes ]] && release_hold_if_unchanged "$reserved_hold"; then
@@ -2102,6 +2109,11 @@ case ${1:-} in
     if operator_console; then
       # Older console scripts used `sudo ci-burst off --hold`.
       [[ $# == 1 || ($# == 2 && $2 == --hold) ]] || fail 'usage: ci-burst off'
+      # Cover publication, the cut and local teardown, including the gap
+      # before control admission. Stops can overlap; process exit (even on
+      # failure) drops each shared lock without leaving a stale busy flag.
+      exec {stop_fd}>"$runtime/console-stop"
+      flock -s "$stop_fd"
       publish_hold || hold_status=1
       wait_for_control='wait'
     else
@@ -2124,6 +2136,7 @@ case ${1:-} in
     [[ $# == 1 && -t 0 ]] || fail 'use sudo ci-burst release from the local console'
     control_lock
     hold_lock
+    exclude_console_stop
     rm -f -- "$hold" "$apply_marker"
     sync "$store_dir"
     hold_unlock

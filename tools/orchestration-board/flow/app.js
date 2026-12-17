@@ -1719,7 +1719,7 @@ function wireTipGlobals() {
     if (rect.bottom < 0 || rect.top > window.innerHeight) hideTip();
     else positionTip(tipState.target);
   }, true);
-  window.addEventListener("resize", function () { if (tipState.target) hideTip(); });
+  window.addEventListener("resize", function () { if (tipState.target) positionTip(tipState.target); });
 }
 
 /** spec: { title, status: {word, status}, rows: [[term, value]], lines: [text], list: [text], listLabel, hint } */
@@ -4039,8 +4039,12 @@ function renderGoals() {
     return;
   }
 
-  var goals = flow.goals.filter(isPlainObject);
   var backlogCard = buildBacklogGoalCard();
+  var backlogRef = backlogCard && typeof flow.backlog.number === "number" ? "#" + flow.backlog.number : null;
+  // The widget is the live view of the tracker goal the Board already lists in words: show it once.
+  var goals = flow.goals.filter(function (g) {
+    return isPlainObject(g) && !(backlogRef && (cleanStr(g.title) || "").indexOf(backlogRef) !== -1);
+  });
   var goalTotal = goals.length + (backlogCard ? 1 : 0);
   countSlot.textContent = goalTotal + (goalTotal === 1 ? " goal" : " goals");
 

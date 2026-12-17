@@ -660,7 +660,7 @@ inert (`off`, no token), which the `ci-release-signal` check runs.
   account at 1,200 an hour). Until the token var exists, every ci-01 deploy stops
   at `clan vars check`, so the operator runs
   `atyrode fleet ci-release-token --repo PATH` (hidden prompt, stdin to
-  `clan vars set`) against this branch, and the encrypted var merges with the PR;
+  `clan vars set`) against the branch that declares it, and the encrypted var merges with the PR;
   the apply follows the merge.
 - **Emergency flag**: `touch /var/lib/myparcelle-ci-release-first/off` as root. No
   slot registers release-first; the idle release-first runners are removed within
@@ -677,7 +677,8 @@ inert (`off`, no token), which the `ci-release-signal` check runs.
   it costs the PC route for that release. Rollback: set the flag now, revert later.
   CICD runs the rehearsal and owns the emergency flag.
 
-`CI_PC_PR_WORK` stays unset while any host runs a mode other than `off`: the PR
+`CI_PC_PR_WORK` stays unset while phase 1 is deployed on any host, even in mode
+`off`: the PR
 browser shards it routes to the pool would fit the release-first labels
 (myParcelle's route test marks it the known exception). Hotfix and `ci-01`-forced
 runs get no head start in phase 1.

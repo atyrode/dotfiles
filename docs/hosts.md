@@ -505,7 +505,7 @@ anyone else), run the helper at its fixed path, never on `PATH`:
   registration. Only a 2xx answer counts as removed, and even then the slot is
   stopped only if its own runner log (the container's, read through the CI
   account's engine) shows no job reached it first (no `[WORKER ` line, the signal
-  `myparcelle-ci-job-weight.sh` uses); if one did, the slot is left to finish and
+  `myparcelle-ci-job-weight.sh` uses, and no `Running job: ` line); if one did, the slot is left to finish and
   reported, because that job may fail. Any other answer leaves the slot
   running: if a second read shows the runner busy it is running a job, otherwise
   `on` reports the slot, keeps the flag and exits 1. A 404 or a refusal is never

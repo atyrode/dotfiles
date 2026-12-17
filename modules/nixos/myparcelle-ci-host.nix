@@ -401,11 +401,12 @@ let
     + "${lib.getExe' pkgs.coreutils "env"} -i ${lib.escapeShellArgs dockerEnvironment}";
 
   # Root's drain reads a slot's runner log through the CI account's engine, the
-  # only one that holds the container.
+  # only one that holds the container. Bounded like verifyCleanup: a hung engine
+  # makes the read fail (exit 124), which the drain treats as unreadable.
   runnerLog = pkgs.writeShellApplication {
     name = "myparcelle-ci-runner-log";
     text = ''
-      exec ${asCI} ${lib.getExe' docker "docker"} logs "myparcelle-ci-runner-$1" 2>&1
+      exec ${lib.getExe' pkgs.coreutils "timeout"} --kill-after=5s 30s ${asCI} ${lib.getExe' docker "docker"} logs "myparcelle-ci-runner-$1" 2>&1
     '';
   };
 
@@ -631,9 +632,8 @@ in
           # systemd reloads the changed definition, and each slot mints its new labels, image and limits at its next
           # one-job restart (one job, de-register, restart). Cost: a change reaches a slot when its running job ends, and an
           # idle slot keeps its old registration until it takes a job. A change that must apply at once (a limit, a
-          # security fix) needs `systemctl restart myparcelle-ci-runner-<n>` on a drained slot, one at a time;
-          # with the drain flag set a manual restart is skipped, so use `/etc/myparcelle-ci/drain on`, wait,
-          # apply, then `off` (docs/hosts.md).
+          # security fix) uses `/etc/myparcelle-ci/drain on`, wait, apply, then `off` (docs/hosts.md); a manual
+          # restart while the drain flag is set is skipped and leaves the slot down.
           restartIfChanged = false;
           # An unverified teardown leaves the durable lease in place. The
           # operator checks job state before releasing the slot again.

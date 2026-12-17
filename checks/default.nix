@@ -542,6 +542,13 @@ let
       inherit lib pkgs;
       nixosConfigs = canonicalNixosConfigs;
     };
+    github-registrar-broker = import ./fleet/github-registrar-broker.nix {
+      inherit lib pkgs;
+      nixosConfigs = canonicalNixosConfigs;
+    };
+    github-registrar-broker-vm = import ./fleet/github-registrar-broker-vm.nix {
+      inherit lib pkgs;
+    };
     github-reviewer-review = import ./fleet/github-reviewer-review.nix {
       inherit lib pkgs;
       nixosConfigs = canonicalNixosConfigs;

@@ -19,7 +19,7 @@ let
     "ci-shared"
     "ci-01-host"
   ];
-  # Slots that also take the advisory compare (see the header).
+  # Slots that also take the advisory compare (see the header of ./myparcelle-ci-host.nix).
   compareSlots = [
     1
     2

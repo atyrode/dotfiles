@@ -5,8 +5,9 @@
 # lists, finds, deletes and drains its own names only, the other's runner IDs are
 # answered 404 and left in place, a foreign name is refused by the forced command, each
 # key works from its own address alone, and neither account reaches the other's socket
-# (nor does root, whom the broker refuses by UID). Only the addresses, the keys, the
-# App key and GitHub's URL are fixtures.
+# (nor does root, whom the broker refuses by UID). IPv4 here: the IPv6 half of `from=`
+# and `AllowUsers` is pinned by the eval asserts of ./github-registrar-broker.nix. Only
+# the addresses, the keys, the App key and GitHub's URL are fixtures.
 { lib, pkgs }:
 let
   fixtureKeyFor =
@@ -36,14 +37,8 @@ let
       );
     in
     {
-      ci-01 = {
-        ipv4 = nodes.ci.networking.primaryIPAddress;
-        ipv6 = "fd00:1::11";
-      };
-      ci-02 = {
-        ipv4 = second;
-        ipv6 = "fd00:1::12";
-      };
+      ci-01.ipv4 = nodes.ci.networking.primaryIPAddress;
+      ci-02.ipv4 = second;
     };
   client =
     { nodes, ... }:
@@ -57,10 +52,6 @@ let
             prefixLength = 24;
           }
         ];
-        ipv6.addresses = lib.mapAttrsToList (_: address: {
-          address = address.ipv6;
-          prefixLength = 64;
-        }) (addressesOf nodes);
       };
       environment.systemPackages = [ pkgs.openssh ];
     };

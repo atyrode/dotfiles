@@ -269,6 +269,26 @@ def not_confined(work: str, base: str, key_file: str) -> None:
     assert mint(EPOCH + 3) == 201
 
 
+def group_made_again(work: str, base: str, key_file: str) -> None:
+    """A group deleted and made again has another ID: a read of its runners that fails forgets the ID, so the next
+    `list` resolves the name anew, with no mint in between."""
+    seed()
+    process, socks, log = start(work, base, key_file, [registrar("ci-01")], "again")
+    sock = socks["registrar-ci-01"]
+    try:
+        status, answer = call(sock, "GET", "/runners")
+        assert status == 200 and {entry["id"] for entry in answer["runners"]} == {701, 702}, (status, answer)
+        state.group = {**fake.CONFINED, "id": 13}
+        for entry in state.runners:
+            if entry["group"] == fake.CONFINED["id"]:
+                entry["group"] = 13
+        assert call(sock, "GET", "/runners")[0] == 502  # the old ID is gone from GitHub
+        status, answer = call(sock, "GET", "/runners")
+        assert status == 200 and {entry["id"] for entry in answer["runners"]} == {701, 702}, (status, answer)
+    finally:
+        stop(process)
+
+
 def capped_and_pinned_to_the_caller(work: str, base: str, key_file: str) -> None:
     seed()
     process, socks, log = start(work, base, key_file, [registrar("ci-01", per_hour=3)], "cap")
@@ -323,6 +343,7 @@ def main() -> None:
             handle.write(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption()))
         per_caller(work, base, key_file)
         not_confined(work, base, key_file)
+        group_made_again(work, base, key_file)
         capped_and_pinned_to_the_caller(work, base, key_file)
         configuration(work, base, key_file)
     print("github-registrar-broker: ok")

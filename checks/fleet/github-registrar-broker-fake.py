@@ -128,7 +128,7 @@ class Fake(BaseHTTPRequestHandler):
             limits = {"remaining": 5000, "reset": int(time.time()) + 3600}
             self._answer(200, {"resources": {"core": limits, "graphql": limits}})
         elif path.startswith(f"{org}/runner-groups?per_page=100&page="):
-            self._answer(200, {"total_count": len(GROUPS), "runner_groups": [state.group if g["id"] == group else g for g in GROUPS]})
+            self._answer(200, {"total_count": len(GROUPS), "runner_groups": [state.group if g["name"] == "ci-hosts" else g for g in GROUPS]})
         elif path == f"{org}/runner-groups/{group}":
             self._answer(200, state.group)
         elif path == f"{org}/runner-groups/{group}/repositories?per_page=100":

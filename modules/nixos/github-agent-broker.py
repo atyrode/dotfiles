@@ -609,7 +609,12 @@ class Registrar:
         runners: list[dict] = []
         group = self.group_id()
         for page in range(1, self.PAGES + 1):
-            answer = self.read(f"/orgs/{self.owner}/actions/runner-groups/{group}/runners?per_page=100&page={page}")
+            try:
+                answer = self.read(f"/orgs/{self.owner}/actions/runner-groups/{group}/runners?per_page=100&page={page}")
+            except BrokerError:
+                if isinstance(self.group, str):
+                    self.resolved = None  # a group deleted and made again has another ID
+                raise
             listed, total = answer.get("runners"), answer.get("total_count")
             if not isinstance(listed, list) or type(total) is not int or not all(isinstance(entry, dict) for entry in listed):
                 raise BrokerError("the group's runner inventory is malformed")

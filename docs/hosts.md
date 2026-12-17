@@ -388,10 +388,18 @@ slice caps the pool at 4 CPUs and 6 GiB. The pair is deleted when the job ends;
 each start mints a single-use runner configuration from the same root-only token at
 `/var/lib/myparcelle-ci-runners/github-token` (a fine-grained token on that
 one repository, Administration: write). Until the file exists the runners
-wait and retry. A switch restarts neither slot (`restartIfChanged = false`):
-a running deploy or preview job finishes, and each slot picks up the new
-definition at its next one-job restart; an idle slot that must change at once
-is restarted by hand, outside a deploy.
+wait and retry. A switch that changes only the slot units restarts neither
+slot (`restartIfChanged = false`): a running deploy or preview job finishes,
+and each slot picks up the new definition at its next one-job restart. Both
+slots `Require` `myparcelle-ci-prepare.service` (the runner image and the slot
+networks), which keeps the default restart on change: a switch that changes
+it, for example a runner image update, restarts it, and its stop stops both
+slots and kills a running deploy or preview. Apply such a change only in a
+window with no deploy and no preview. An idle slot that must change at once
+can be restarted by hand, but checking that it is idle does not close
+admission: previews start on pull-request events and on a daily schedule, and
+a deploy can be dispatched at any time, so pick a quiet window that covers
+deploys and previews, not just an idle-looking slot.
 
 `ci-01`, `ci-02` and `ci-03` are the dedicated CI hosts, listed in
 [`fleet/ci-hosts.nix`](../fleet/ci-hosts.nix): three NixOS machines of one size

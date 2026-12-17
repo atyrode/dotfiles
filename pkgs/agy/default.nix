@@ -6,24 +6,24 @@
 }:
 
 let
-  version = "1.5.32";
-  build = "6473668667244544";
+  version = "1.6.0";
+  build = "6289397793030144";
   sources = {
     "x86_64-linux" = {
       asset = "linux-x64/cli_linux_x64";
-      hash = "sha256-4n6+UEng3THV1zQKwCN14VysyJLoeQUDQ60kRv+zWls=";
+      hash = "sha256-+of5ctKExpzC2tLtPwgMej7yKTq0l5isbzOKzX24tMY=";
     };
     "aarch64-linux" = {
       asset = "linux-arm/cli_linux_arm64";
-      hash = "sha256-gWRdN3O1jkehcrcUEQzIasmP81M9YL1habc2I0gX+jI=";
+      hash = "sha256-tjjKR+TWrM9IFFUGHNgQja6ouJrJL3ZZSqBt7Wo7Sug=";
     };
     "x86_64-darwin" = {
       asset = "darwin-x64/cli_mac_x64";
-      hash = "sha256-eI/+HQBE0rkno3ZNUau8YNKgPLRYgkidTxSd/Uc9uZI=";
+      hash = "sha256-SOxYie4z7d9D2px810tgdlpow2fRw4+SGbMRG6UXeRU=";
     };
     "aarch64-darwin" = {
       asset = "darwin-arm/cli_mac_arm64";
-      hash = "sha256-Y11joO9AiQqfXtIHkniSXj3laK5UPndzCerSOzNpnII=";
+      hash = "sha256-WDBnOoCnA1SsQThhBTbJmZSXPeei91RaCa2XUQG96rA=";
     };
   };
   source =

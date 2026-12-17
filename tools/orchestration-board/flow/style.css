@@ -3984,3 +3984,418 @@ button.flow-pr-row:last-child {
     background: Highlight;
   }
 }
+
+/* --------------------------------------------------------------------------
+   13. Interactive gauges: segments, tooltips, the actionable release line
+   -------------------------------------------------------------------------- */
+
+/* Instruments are groups now; each has its own jump button */
+.cp-inst:focus-within {
+  border-color: var(--ob-line-strong);
+}
+
+button.cp-inst__jump {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  border-radius: var(--ob-radius-xs);
+  font: inherit;
+  font-size: var(--ob-text-2xs); /* 13px */
+  padding: 4px 6px;
+  margin: -4px -6px;
+  min-height: 28px;
+  cursor: pointer;
+}
+
+button.cp-inst__jump:hover {
+  background: var(--ob-hover);
+}
+
+/* A focusable segment: a generous invisible hit area over the arc */
+.cp-seg {
+  cursor: pointer;
+  outline: none;
+  transition: opacity var(--ob-dur-fast) var(--ob-ease-out);
+}
+
+.cp-seg__hit {
+  fill: none;
+  stroke: rgb(0 0 0 / 0);
+  stroke-linecap: butt;
+  pointer-events: stroke;
+}
+
+.cp-seg:focus-visible {
+  outline: 2px solid var(--ob-focus);
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+
+/* Hovered or focused: the segment stands out and its siblings dim a little */
+[data-tip-root][data-hover] [data-seg]:not([data-hl]) {
+  opacity: 0.5;
+}
+
+[data-seg] {
+  transition: opacity var(--ob-dur-fast) var(--ob-ease-out);
+}
+
+.cp-seg[data-hl] .cp-arc-seg,
+.cp-seg[data-hl] .cp-sess-seg {
+  stroke-width: 14;
+}
+
+.cp-seg[data-hl] .cp-arc-seg--queued {
+  stroke-width: 6;
+}
+
+.cp-seg--current .cp-arc-seg--queued {
+  stroke: var(--ob-ink-muted);
+}
+
+.cp-seg--selected .cp-sess-seg {
+  stroke-width: 16;
+}
+
+.cp-lamp__readout[data-seg],
+.cp-pip[data-seg],
+.cp-pip-more[data-seg],
+.cp-cap-meter[data-seg] {
+  cursor: pointer;
+  border-radius: var(--ob-radius-xs);
+}
+
+.cp-lamp__readout:focus-visible,
+.cp-pip:focus-visible,
+.cp-pip-more:focus-visible,
+.cp-cap-meter:focus-visible,
+.cp-cap-win:focus-visible,
+.cp-sess-legend__btn:focus-visible,
+.flow-cap-win:focus-visible {
+  outline: 2px solid var(--ob-focus);
+  outline-offset: 2px;
+}
+
+.cp-pip {
+  position: relative;
+  cursor: pointer;
+}
+
+.cp-pip::before {
+  content: "";
+  position: absolute;
+  inset: -9px -3px;
+}
+
+.cp-pip[data-hl] {
+  height: 12px;
+  margin-block: -2px;
+}
+
+.cp-lamp__readout {
+  padding: 2px 8px;
+}
+
+/* Sessions legend: each entry is a real button that filters the lanes */
+.cp-sess-legend__item {
+  padding: 0;
+}
+
+.cp-sess-legend__btn {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--ob-radius-xs);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cp-sess-legend__item[data-selected="true"] {
+  border-color: var(--ob-accent);
+  background: var(--ob-accent-bg);
+}
+
+.cp-sess-legend__item[data-selected="true"] .cp-sess-legend__name {
+  font-weight: var(--ob-weight-semibold);
+  color: var(--ob-ink);
+}
+
+.cp-sess-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ob-space-2);
+  margin-bottom: var(--ob-space-3);
+  padding: 8px 12px;
+  border-radius: var(--ob-radius-sm);
+  background: var(--ob-surface-sunk);
+  border: 1px solid var(--ob-line);
+  border-left: 3px solid var(--st-solid, var(--ob-accent));
+  font-size: var(--ob-text-xs); /* 14px */
+  color: var(--ob-ink-secondary);
+}
+
+.cp-sess-filter > span {
+  flex: 1 1 14rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.cp-sess-filter .ob-icon {
+  color: var(--st-fg);
+}
+
+/* Capacity: each window of the best account is its own segment */
+.cp-cap-wins {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cp-cap-win {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 2px 9px;
+  border-radius: var(--ob-radius-pill);
+  border: 1px solid var(--st-line, var(--ob-line));
+  background: var(--ob-surface);
+  color: var(--ob-ink-secondary);
+  font: inherit;
+  font-size: var(--ob-text-2xs); /* 13px */
+  line-height: 1.25;
+  cursor: pointer;
+}
+
+.cp-cap-win__val {
+  font-family: var(--ob-font-mono);
+  font-weight: var(--ob-weight-semibold);
+  font-variant-numeric: tabular-nums;
+  color: var(--st-fg, var(--ob-ink));
+}
+
+.flow-cap-win[tabindex] {
+  border-radius: var(--ob-radius-xs);
+}
+
+/* The tooltip: one shared popover, 13px floor, always inside the viewport */
+.cp-tip {
+  position: fixed;
+  z-index: var(--ob-z-tooltip);
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(320px, calc(100vw - 16px));
+  padding: 10px 12px;
+  border-radius: var(--ob-radius-md);
+  background: var(--ob-surface);
+  color: var(--ob-ink);
+  border: 1px solid var(--ob-line-strong);
+  border-left: 4px solid var(--st-solid, var(--ob-line-strong));
+  box-shadow: var(--ob-shadow-md);
+  font-size: var(--ob-text-xs); /* 14px */
+  line-height: var(--ob-leading-snug);
+  animation: cp-tip-in var(--ob-dur-fast) var(--ob-ease-out);
+  overflow-wrap: anywhere;
+  /* Never in the way of the next segment; Escape or moving away dismisses it */
+  pointer-events: none;
+}
+
+.cp-tip :where(p, ul, dl) {
+  margin: 0;
+}
+
+.cp-tip > * + * {
+  margin-top: 6px;
+}
+
+.cp-tip__title {
+  font-size: var(--ob-text-xs); /* 14px */
+  font-weight: var(--ob-weight-semibold);
+  color: var(--ob-ink);
+}
+
+.cp-tip__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 8px;
+  border-radius: var(--ob-radius-pill);
+  background: var(--st-bg, var(--ob-surface-sunk));
+  border: 1px solid var(--st-line, var(--ob-line));
+  color: var(--st-fg, var(--ob-ink-secondary));
+  font-size: var(--ob-text-2xs); /* 13px */
+  font-weight: var(--ob-weight-semibold);
+}
+
+.cp-tip__rows {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 2px 10px;
+  font-size: var(--ob-text-2xs); /* 13px */
+}
+
+.cp-tip__rows dt {
+  color: var(--ob-ink-muted);
+}
+
+.cp-tip__rows dd {
+  margin: 0;
+  color: var(--ob-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.cp-tip__line {
+  font-size: var(--ob-text-2xs); /* 13px */
+  color: var(--ob-ink-secondary);
+}
+
+.cp-tip__list {
+  padding-left: 18px;
+  font-size: var(--ob-text-2xs); /* 13px */
+  color: var(--ob-ink);
+}
+
+.cp-tip__hint {
+  padding-top: 6px;
+  border-top: 1px solid var(--ob-line);
+  font-size: var(--ob-text-2xs); /* 13px */
+  color: var(--ob-ink-muted);
+}
+
+@keyframes cp-tip-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* The release line says who it waits on, and what the operator does about it */
+.cp-now {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.cp-now__kicker--you {
+  color: var(--ob-st-waiting-you-fg);
+}
+
+.cp-now__detail {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 5px;
+  font-size: var(--ob-text-2xs); /* 13px */
+  line-height: var(--ob-leading-snug);
+  color: var(--ob-ink-secondary);
+  overflow-wrap: anywhere;
+}
+
+.cp-now__detail--stuck {
+  color: var(--ob-st-blocked-fg);
+  font-weight: var(--ob-weight-medium);
+}
+
+.cp-now__meta {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: var(--ob-text-2xs); /* 13px */
+  line-height: var(--ob-leading-snug);
+  color: var(--ob-ink-muted);
+}
+
+.cp-now__meta .ob-icon {
+  flex: none;
+  margin-top: 2px;
+}
+
+.cp-act {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ob-space-2);
+  margin-top: 6px;
+}
+
+.cp-act__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  text-decoration: none;
+}
+
+.cp-act__plain {
+  margin: 0;
+  font-size: var(--ob-text-xs); /* 14px */
+  line-height: var(--ob-leading-snug);
+  color: var(--ob-ink-secondary);
+  overflow-wrap: anywhere;
+}
+
+.cp-need-preview .cp-act {
+  margin-top: 4px;
+}
+
+.syn-hero__act {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ob-space-2) var(--ob-space-3);
+  margin-top: var(--ob-space-2);
+}
+
+.syn-hero__act-q {
+  font-size: var(--ob-text-xs); /* 14px */
+  color: var(--ob-ink-secondary);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.cp-backlog {
+  gap: var(--ob-space-2);
+}
+
+.cp-backlog__facts {
+  margin: 0;
+  font-size: var(--ob-text-xs); /* 14px */
+  color: var(--ob-ink-secondary);
+}
+
+.cp-backlog__meter {
+  margin-block: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cp-seg,
+  [data-seg],
+  .cp-tip {
+    transition: none;
+    animation: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .cp-tip {
+    border-color: CanvasText;
+  }
+
+  .cp-seg:focus-visible,
+  .cp-pip:focus-visible,
+  .cp-cap-win:focus-visible {
+    outline-color: Highlight;
+  }
+}

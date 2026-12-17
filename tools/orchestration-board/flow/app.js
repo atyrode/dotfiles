@@ -46,7 +46,8 @@ var FLOW_STATUS_META = {
 
 var RELEASE_STATUS_META = {
   blocked: { status: "blocked", icon: "ob-ic-blocked", label: "Blocked" },
-  ready: { status: "done", icon: "ob-ic-done", label: "Ready to ship" },
+  preparing: { status: "working", icon: "ob-ic-working", label: "Preparing" },
+  ready: { status: "waiting-you", icon: "ob-ic-waiting-you", label: "Needs you" },
   shipping: { status: "working", icon: "ob-ic-working", label: "Shipping" },
   unknown: { status: "unknown", icon: "ob-ic-unknown", label: "Not reported" }
 };
@@ -130,6 +131,7 @@ var appState = {
   flow: null,
   legacy: null,
   shiftedFixture: null,
+  fixtureUsage: null,
   lastRenderKey: null,
   lastGoodAtMs: null,
   isFixture: false,
@@ -145,6 +147,7 @@ var appState = {
   drawer: null,
   drawerStack: [],
   prFilter: { status: "all", lane: "all" },
+  sessionFilter: null,
   releaseNotesExpanded: false,
   lanesExpanded: false,
   laneWorkExpanded: new Set(),
@@ -817,6 +820,7 @@ function computeActiveAsks() {
       changelog: null,
       deploy: false,
       refs: refs,
+      action: isValidPaneId(a.paneId) ? { label: "Answer in Tern", url: null, paneId: a.paneId } : null,
       answer: isValidPaneId(a.paneId) ? { where: "tern", paneId: a.paneId, url: null } : null
     });
   }
@@ -844,6 +848,7 @@ function computeActiveAsks() {
       changelog: safeHttpUrl(dep.changelog),
       deploy: true,
       refs: [],
+      action: safeHttpUrl(dep.url) ? { label: "Approve on GitHub", url: safeHttpUrl(dep.url), paneId: null } : null,
       answer: safeHttpUrl(dep.url) ? { where: "github", url: safeHttpUrl(dep.url), paneId: null } : null
     });
   }
@@ -1421,7 +1426,16 @@ function renderHeader() {
   var needs = getNeedsCards();
   var sess = computeSessionsBreakdown();
   var relObj = appState.flow && isPlainObject(appState.flow.release) ? appState.flow.release : null;
-  var relBlocked = !!relObj && relObj.status === "blocked";
+  var relNow = relObj ? (relObj.now === undefined ? deriveReleaseNow(Array.isArray(relObj.steps) ? relObj.steps.filter(isPlainObject) : []) : isPlainObject(relObj.now) ? relObj.now : null) : null;
+  // Release is open and waits on someone other than the operator: the headline stays honest about it.
+  var relBlocked = !!relNow && relNow.waitingOn !== "you";
+  var relPhrase = !relNow
+    ? ""
+    : relNow.waitingOn === "you"
+      ? "Release needs you"
+      : relNow.waitingOn === "stuck"
+        ? "Release stuck at " + (cleanStr(relNow.step) || "a step")
+        : "Release waits on " + (cleanStr(relNow.who) || "its owner");
   if (hlNode) {
     if (!needs.reported && !sess.reported) {
       hlNode.textContent = "No data yet";
@@ -1452,10 +1466,20 @@ function renderHeader() {
     } else {
       subLine = "Needs-you queue not reported";
     }
-    if (relBlocked && sess.reported) subLine = "Release blocked · " + subLine;
-    else if (relBlocked) subLine = "Release blocked";
+    if (relPhrase && sess.reported) subLine = relPhrase + " · " + subLine;
+    else if (relPhrase) subLine = relPhrase;
     hlSub.textContent = subLine;
     hlSub.hidden = !subLine;
+  }
+  var hlAct = document.getElementById("headline-action");
+  if (hlAct) {
+    clearNode(hlAct);
+    var firstNeed = needs.reported && needs.cards.length > 0 ? needs.cards[0] : null;
+    if (firstNeed) {
+      hlAct.appendChild(el("span", { className: "syn-hero__act-q", text: firstNeed.question }));
+      hlAct.appendChild(makeNeedAction(firstNeed, "headline-need-action"));
+    }
+    hlAct.hidden = !firstNeed;
   }
 }
 
@@ -1662,6 +1686,200 @@ function initPresenceDialog() {
 }
 
 /* --------------------------------------------------------------------------
+   Gauge Tooltips: every segment answers hover, keyboard focus and a phone tap
+   -------------------------------------------------------------------------- */
+
+var TIP_ID = "cp-tip";
+var tipState = { node: null, target: null, root: null, pinned: false, timer: 0, pointerType: "mouse", wired: false };
+
+function getTipNode() {
+  if (tipState.node && document.body.contains(tipState.node)) return tipState.node;
+  var node = el("div", { id: TIP_ID, className: "cp-tip", role: "tooltip", hidden: true });
+  document.body.appendChild(node);
+  tipState.node = node;
+  return node;
+}
+
+function wireTipGlobals() {
+  if (tipState.wired) return;
+  tipState.wired = true;
+  document.addEventListener("pointerdown", function (ev) {
+    tipState.pointerType = ev.pointerType || "mouse";
+    if (tipState.target && tipState.pinned) {
+      var inside = tipState.target.contains(ev.target) || (tipState.node && tipState.node.contains(ev.target));
+      if (!inside) hideTip();
+    }
+  }, true);
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key === "Escape" && tipState.target) hideTip();
+  });
+  window.addEventListener("scroll", function () {
+    if (!tipState.target) return;
+    var rect = tipState.target.getBoundingClientRect();
+    if (rect.bottom < 0 || rect.top > window.innerHeight) hideTip();
+    else positionTip(tipState.target);
+  }, true);
+  window.addEventListener("resize", function () { if (tipState.target) hideTip(); });
+}
+
+/** spec: { title, status: {word, status}, rows: [[term, value]], lines: [text], list: [text], listLabel, hint } */
+function fillTip(node, spec) {
+  clearNode(node);
+  node.setAttribute("data-status", spec.status ? spec.status.status : "");
+  node.appendChild(el("p", { className: "cp-tip__title", text: spec.title }));
+  if (spec.status) {
+    node.appendChild(el("p", { className: "cp-tip__status" }, [
+      spec.status.icon ? svgIcon(spec.status.icon, "ob-icon--sm") : null,
+      el("span", { text: spec.status.word })
+    ]));
+  }
+  if (spec.rows && spec.rows.length > 0) {
+    var dl = el("dl", { className: "cp-tip__rows" });
+    for (var i = 0; i < spec.rows.length; i++) {
+      dl.appendChild(el("dt", { text: spec.rows[i][0] }));
+      dl.appendChild(el("dd", { text: spec.rows[i][1] }));
+    }
+    node.appendChild(dl);
+  }
+  if (spec.lines) {
+    for (var j = 0; j < spec.lines.length; j++) {
+      if (spec.lines[j]) node.appendChild(el("p", { className: "cp-tip__line", text: spec.lines[j] }));
+    }
+  }
+  if (spec.list && spec.list.length > 0) {
+    var ul = el("ul", { className: "cp-tip__list" });
+    for (var k = 0; k < spec.list.length; k++) ul.appendChild(el("li", { text: spec.list[k] }));
+    node.appendChild(ul);
+  }
+  if (spec.hint) node.appendChild(el("p", { className: "cp-tip__hint", text: spec.hint }));
+}
+
+function positionTip(target) {
+  var node = tipState.node;
+  if (!node || !target) return;
+  node.style.left = "0px";
+  node.style.top = "0px";
+  var r = target.getBoundingClientRect();
+  var tw = node.offsetWidth;
+  var th = node.offsetHeight;
+  var vw = document.documentElement.clientWidth;
+  var vh = window.innerHeight;
+  var gap = 10;
+  var edge = 8;
+  var left = Math.min(Math.max(edge, r.left + r.width / 2 - tw / 2), Math.max(edge, vw - tw - edge));
+  var top = r.top - th - gap;
+  if (top < edge) top = r.bottom + gap;
+  if (top + th > vh - edge) top = Math.max(edge, vh - th - edge);
+  node.style.left = Math.round(left) + "px";
+  node.style.top = Math.round(top) + "px";
+}
+
+function releaseTipTarget() {
+  if (tipState.target) {
+    tipState.target.removeAttribute("aria-describedby");
+    tipState.target.removeAttribute("data-hl");
+  }
+  if (tipState.root) tipState.root.removeAttribute("data-hover");
+  tipState.target = null;
+  tipState.root = null;
+}
+
+function showTip(target, spec, pinned) {
+  wireTipGlobals();
+  clearTimeout(tipState.timer);
+  if (tipState.target && tipState.target !== target) releaseTipTarget();
+  var node = getTipNode();
+  fillTip(node, spec);
+  node.hidden = false;
+  tipState.target = target;
+  tipState.pinned = Boolean(pinned);
+  target.setAttribute("aria-describedby", TIP_ID);
+  target.setAttribute("data-hl", "true");
+  var root = target.closest ? target.closest("[data-tip-root]") : null;
+  if (root) {
+    root.setAttribute("data-hover", "true");
+    tipState.root = root;
+  }
+  positionTip(target);
+}
+
+function hideTip() {
+  clearTimeout(tipState.timer);
+  releaseTipTarget();
+  tipState.pinned = false;
+  if (tipState.node) tipState.node.hidden = true;
+}
+
+function scheduleTipHide() {
+  clearTimeout(tipState.timer);
+  tipState.timer = setTimeout(hideTip, 140);
+}
+
+/**
+ * Make `node` a focusable segment with a tooltip. `getSpec` runs when the tip opens, so it always reads live data.
+ * `activate` is the click-through; on a phone the first tap opens the tip and the second activates.
+ */
+function attachTip(node, getSpec, activate) {
+  var native = node.tagName === "BUTTON" || node.tagName === "A";
+  if (!node.hasAttribute("tabindex") && !native) node.setAttribute("tabindex", "0");
+  if (!node.hasAttribute("data-seg")) node.setAttribute("data-seg", "true");
+  node.addEventListener("pointerenter", function (ev) {
+    if (ev.pointerType === "mouse") showTip(node, getSpec(), false);
+  });
+  node.addEventListener("pointerleave", function (ev) {
+    if (ev.pointerType === "mouse" && tipState.target === node && !tipState.pinned) scheduleTipHide();
+  });
+  node.addEventListener("focus", function () {
+    if (tipState.target !== node) showTip(node, getSpec(), false);
+  });
+  node.addEventListener("blur", function () {
+    if (tipState.target === node) hideTip();
+  });
+  node.addEventListener("click", function (ev) {
+    var touchLike = ev.detail !== 0 && (tipState.pointerType === "touch" || tipState.pointerType === "pen");
+    if (touchLike && activate && !(tipState.target === node && tipState.pinned)) {
+      showTip(node, getSpec(), true);
+      ev.preventDefault();
+      ev.stopPropagation();
+      return;
+    }
+    if (!activate) return;
+    hideTip();
+    activate(ev);
+  });
+  if (!native) {
+    node.addEventListener("keydown", function (ev) {
+      if ((ev.key === "Enter" || ev.key === " ") && activate) {
+        ev.preventDefault();
+        hideTip();
+        activate(ev);
+      }
+    });
+  }
+  return node;
+}
+
+/** An SVG segment: a focusable group with a generous invisible hit area over its arc(s). */
+function makeSegment(arcPaths, hitD, hitWidth, label, focusKey, extraClass) {
+  var hit = svgEl("path", { class: "cp-seg__hit", d: hitD, "stroke-width": String(hitWidth) });
+  return svgEl(
+    "g",
+    {
+      class: "cp-seg" + (extraClass ? " " + extraClass : ""),
+      role: "button",
+      "aria-label": label,
+      "data-seg": "true",
+      "data-focus-key": focusKey
+    },
+    [hit].concat(arcPaths)
+  );
+}
+
+function tipWhen(ms) {
+  return ms !== null ? fmtParisShortAbs(ms) + " Paris" : null;
+}
+
+/* --------------------------------------------------------------------------
    Cockpit Helpers: Smooth Scroll, Pure SVG Gauge Geometry & Data Derivation
    -------------------------------------------------------------------------- */
 
@@ -1734,6 +1952,16 @@ function animateSvgStroke(pathEl, len, shouldAnimate) {
   }
 }
 
+/** A flow need's `action`, checked: a safe link, a valid tab, or just the words. */
+function readNeedAction(raw) {
+  if (!isPlainObject(raw)) return null;
+  var label = cleanStr(raw.label);
+  var url = safeHttpUrl(raw.url);
+  var pane = isValidPaneId(raw.paneId) ? raw.paneId : null;
+  if (!label && !url && pane === null) return null;
+  return { label: label || (url ? "Open the link" : "Answer in Tern"), url: url, paneId: pane };
+}
+
 function getNeedsCards() {
   var flow = appState.flow;
   var hasFlowNeeds = Boolean(flow && Array.isArray(flow.needsYou));
@@ -1745,6 +1973,7 @@ function getNeedsCards() {
 
   var cards = [];
   var represented = new Set();
+  var representedIds = new Set();
 
   if (hasFlowNeeds) {
     for (var i = 0; i < flow.needsYou.length; i++) {
@@ -1753,6 +1982,8 @@ function getNeedsCards() {
       var qText = cleanStr(n.question) || "Pending decision";
       var paneId = isValidPaneId(n.paneId) ? n.paneId : null;
       if (paneId !== null) represented.add(paneId + "|" + qText.toLowerCase());
+      var nAction = readNeedAction(n.action);
+      if (cleanStr(n.id)) representedIds.add(cleanStr(n.id));
       cards.push({
         id: cleanStr(n.id) || "need-" + i,
         question: qText,
@@ -1766,9 +1997,10 @@ function getNeedsCards() {
         more: 0,
         openUrl: null,
         changelog: null,
-        deploy: false,
-        answerWhere: paneId !== null ? "tern" : null,
-        answerUrl: null,
+        deploy: Boolean(cleanStr(n.id) && cleanStr(n.id).indexOf("deploy:") === 0),
+        action: nAction,
+        answerWhere: nAction && nAction.url ? "link" : paneId !== null ? "tern" : null,
+        answerUrl: nAction ? nAction.url : null,
         fromLive: false,
         idx: cards.length
       });
@@ -1779,6 +2011,7 @@ function getNeedsCards() {
     var a = liveAsks[j];
     var key = a.paneId !== null ? a.paneId + "|" + a.question.toLowerCase() : null;
     if (key && represented.has(key)) continue;
+    if (representedIds.has(a.id)) continue;
     cards.push({
       id: a.id,
       question: a.question,
@@ -1793,6 +2026,7 @@ function getNeedsCards() {
       openUrl: a.openUrl,
       changelog: a.changelog,
       deploy: a.deploy,
+      action: a.action,
       answerWhere: a.answer ? a.answer.where : null,
       answerUrl: a.answer ? a.answer.url : null,
       fromLive: true,
@@ -1946,11 +2180,15 @@ function getLaneStatusMeta(lane, held, hasAsk, isClaim) {
   return getHealthMeta(lane ? lane.health : "unknown");
 }
 
+var SESSION_CATEGORY_KEYS = ["working", "waitingYou", "waitingSession", "held", "other"];
+
 function computeSessionsBreakdown() {
   var flow = appState.flow;
   var hasFlowLanes = Boolean(flow && Array.isArray(flow.lanes));
   var managed = hasFlowLanes ? getFlowLanes() : [];
   var other = getOtherSessions();
+
+  var members = { working: [], waitingYou: [], waitingSession: [], held: [], other: [] };
 
   if (!hasFlowLanes && other.length === 0 && getRawLanes().length === 0) {
     return {
@@ -1962,7 +2200,8 @@ function computeSessionsBreakdown() {
       otherWaitingYou: 0,
       waitingSession: 0,
       held: 0,
-      other: 0
+      other: 0,
+      members: members
     };
   }
 
@@ -1977,15 +2216,23 @@ function computeSessionsBreakdown() {
     otherWaitingYou: 0,
     waitingSession: 0,
     held: 0,
-    other: 0
+    other: 0,
+    members: members
   };
+
+  function place(key, item, kind) {
+    counts[key]++;
+    var id = kind === "lane" ? cleanStr(item.id) || null : item.id || null;
+    var name = kind === "lane" ? cleanStr(item.name) || (id ? id.toUpperCase() : "Lane") : item.name;
+    members[key].push({ kind: kind, id: id, name: name });
+  }
 
   for (var i = 0; i < managed.length; i++) {
     var l = managed[i];
     counts.total++;
     var held = isSessionHeld(extractItemSessionKey(l), l.held);
     if (held) {
-      counts.held++;
+      place("held", l, "lane");
       continue;
     }
     var hasAsk = sessionHasAsk(l, askIdx, true);
@@ -1993,16 +2240,16 @@ function computeSessionsBreakdown() {
     var h = typeof l.health === "string" ? l.health : "unknown";
     var isWorkingLane = h === "working" || l.working === true || (Array.isArray(l.flags) && l.flags.indexOf("working") !== -1);
     if (hasAsk) {
-      counts.waitingYou++;
+      place("waitingYou", l, "lane");
       counts.laneWaitingYou++;
     } else if (h === "waiting" && isClaim) {
-      counts.other++;
+      place("other", l, "lane");
     } else if (h === "waiting") {
-      counts.waitingSession++;
+      place("waitingSession", l, "lane");
     } else if (isWorkingLane) {
-      counts.working++;
+      place("working", l, "lane");
     } else {
-      counts.other++;
+      place("other", l, "lane");
     }
   }
 
@@ -2011,23 +2258,23 @@ function computeSessionsBreakdown() {
     counts.total++;
     var sHeld = isSessionHeld(extractItemSessionKey(s), s.held);
     if (sHeld) {
-      counts.held++;
+      place("held", s, "session");
       continue;
     }
     var sAsk = sessionHasAsk(s, askIdx, false);
     var sClaim = isUnconfirmedOperatorClaim(s, false, sAsk);
     var sh = typeof s.health === "string" ? s.health : null;
     if (sAsk) {
-      counts.waitingYou++;
+      place("waitingYou", s, "session");
       counts.otherWaitingYou++;
     } else if (sh === "waiting" && sClaim) {
-      counts.other++;
+      place("other", s, "session");
     } else if (sh === "waiting") {
-      counts.waitingSession++;
+      place("waitingSession", s, "session");
     } else if (sh === "working" || s.working === true) {
-      counts.working++;
+      place("working", s, "session");
     } else {
-      counts.other++;
+      place("other", s, "session");
     }
   }
 
@@ -2052,9 +2299,12 @@ function computeProviderCapacitySummaries() {
     var anyStale = false;
     var anyUnknown = false;
     var fallbackWin = null;
+    var accountDetails = [];
 
     for (var a = 0; a < accounts.length; a++) {
       var acc = accounts[a];
+      var accDetail = { label: cleanStr(acc.label) || "Account " + (a + 1), windows: [] };
+      accountDetails.push(accDetail);
       var accTime = cleanStr(acc.asOf) || cleanStr(u.data.asOf);
       var wins = Array.isArray(acc.windows) ? acc.windows.filter(isPlainObject) : [];
       var accLowest = null;
@@ -2071,6 +2321,14 @@ function computeProviderCapacitySummaries() {
         if (!fallbackWin) {
           fallbackWin = { label: wLabel, resetStr: resetStr, resetMs: resetMs, rawStatus: rawStatus };
         }
+        accDetail.windows.push({
+          label: wLabel,
+          pct: info.pct,
+          text: info.text,
+          status: info.status,
+          rawStatus: rawLow,
+          resetMs: resetMs
+        });
         if (info.stale) {
           anyStale = true;
           continue;
@@ -2105,6 +2363,7 @@ function computeProviderCapacitySummaries() {
           (accLowest.pct === bestAccount.pct && bestAccount.isLimited && !isAccLimited)
         ) {
           bestAccount = {
+            accIdx: a,
             pct: accLowest.pct,
             rawLow: accLowest.rawLow,
             label: accLowest.label,
@@ -2125,6 +2384,8 @@ function computeProviderCapacitySummaries() {
         badgeIcon: "ob-ic-unknown",
         valText: "Unknown",
         subText: "Telemetry unavailable",
+        accounts: accountDetails,
+        bestIdx: bestAccount ? bestAccount.accIdx : 0,
         accountCount: totalAccounts,
         limitedCount: 0,
         lowestAccountPct: null,
@@ -2164,6 +2425,8 @@ function computeProviderCapacitySummaries() {
         badgeIcon: badgeIcon,
         valText: bestAccount.pct + "% left",
         subText: subParts.join(" · "),
+        accounts: accountDetails,
+        bestIdx: bestAccount ? bestAccount.accIdx : 0,
         accountCount: totalAccounts,
         limitedCount: limitedAccounts,
         lowestAccountPct: lowestAccountPct,
@@ -2178,6 +2441,8 @@ function computeProviderCapacitySummaries() {
         badgeIcon: "ob-ic-stale",
         valText: "Stale",
         subText: fallbackWin ? fallbackWin.label + " · snapshot stale" : "Snapshot stale",
+        accounts: accountDetails,
+        bestIdx: bestAccount ? bestAccount.accIdx : 0,
         accountCount: totalAccounts,
         limitedCount: 0,
         lowestAccountPct: null,
@@ -2192,6 +2457,8 @@ function computeProviderCapacitySummaries() {
         badgeIcon: "ob-ic-unknown",
         valText: "Unknown",
         subText: fallbackWin ? fallbackWin.label + " · not reported" : (anyUnknown ? "Status unknown" : "Not reported"),
+        accounts: accountDetails,
+        bestIdx: bestAccount ? bestAccount.accIdx : 0,
         accountCount: totalAccounts,
         limitedCount: 0,
         lowestAccountPct: null,
@@ -2207,6 +2474,133 @@ function computeProviderCapacitySummaries() {
    Section: Cockpit Instrument Row (4 Instruments)
    -------------------------------------------------------------------------- */
 
+var SESSION_CATEGORIES = [
+  { key: "working", label: "Working", count: "working", status: "working", icon: "ob-ic-working", segCls: "cp-sess-seg--working", means: "An agent is running in the session right now." },
+  { key: "waitingYou", label: "On you", count: "waitingYou", status: "waiting-you", icon: "ob-ic-waiting-you", segCls: "cp-sess-seg--waiting-you", means: "The session asked you something and waits for your answer." },
+  { key: "waitingSession", label: "On peer", count: "waitingSession", status: "waiting-session", icon: "ob-ic-waiting-session", segCls: "cp-sess-seg--waiting-session", means: "The session waits on another session. Nothing for you." },
+  { key: "held", label: "Held", count: "held", status: "parked", icon: "ob-ic-parked", segCls: "cp-sess-seg--held", means: "You put the session on hold. It stays out of your queue." },
+  { key: "other", label: "Idle / stale", count: "other", status: "stale", icon: "ob-ic-stale", segCls: "cp-sess-seg--stale", means: "Idle, parked or quiet for long. Nothing asked of you." }
+];
+
+function findSessionCategory(key) {
+  for (var i = 0; i < SESSION_CATEGORIES.length; i++) {
+    if (SESSION_CATEGORIES[i].key === key) return SESSION_CATEGORIES[i];
+  }
+  return null;
+}
+
+function tapWord() {
+  return tipState.pointerType === "touch" || tipState.pointerType === "pen" ? "Tap again" : "Click";
+}
+
+function jumpToSessions() {
+  var sec = document.getElementById("sessions-section");
+  if (!sec) return;
+  scrollToTarget(sec, ".syn-lane__name-btn");
+  if (!sec.querySelector(".syn-lane__name-btn")) {
+    var h = document.getElementById("sessions-heading");
+    if (h) h.focus({ preventScroll: true });
+  }
+}
+
+function setSessionFilter(key, scroll) {
+  appState.sessionFilter = key;
+  hideTip();
+  renderSessions();
+  renderInstruments();
+  if (scroll) jumpToSessions();
+  else {
+    var back = findByFocusKey("sessions-filter-open") || document.getElementById("inst-sessions");
+    if (back && back.querySelector) {
+      var f = back.querySelector("[data-seg]");
+      if (f) f.focus({ preventScroll: true });
+    }
+  }
+}
+
+/** One card of the cockpit: a group with its own jump button, so every gauge segment inside can be focused and clicked on its own. */
+function makeInstrumentCard(id, cls, ariaLabel, jumpKey, jumpText, jumpAria, onJump, headChildren, bodyChildren, footChildren) {
+  var card = el(
+    "div",
+    {
+      id: id,
+      className: "cp-inst " + cls,
+      role: "group",
+      "aria-label": ariaLabel,
+      "data-tip-root": "true",
+      onClick: function (ev) {
+        var t = ev.target;
+        if (t && t.closest && t.closest("[data-seg],[data-tip],a,button,[tabindex],.cp-tip")) return;
+        onJump();
+      }
+    },
+    [
+      el("div", { className: "cp-inst__head" }, headChildren),
+      el("div", { className: "cp-inst__body" }, bodyChildren),
+      el("div", { className: "cp-inst__foot" }, [
+        footChildren,
+        el("button", {
+          type: "button",
+          className: "cp-inst__jump",
+          "data-focus-key": jumpKey,
+          "aria-label": jumpAria,
+          onClick: function (ev) { ev.stopPropagation(); onJump(); }
+        }, [el("span", { text: jumpText }), svgIcon("ob-ic-arrow-down", "ob-icon--sm")])
+      ])
+    ]
+  );
+  return card;
+}
+
+function instTag(meta, text) {
+  return el("span", { className: "cp-inst__tag", "data-status": meta.status }, [
+    svgIcon(meta.icon, "ob-icon--sm"),
+    el("span", { text: text })
+  ]);
+}
+
+function instLabel(icon, text) {
+  return el("span", { className: "cp-inst__label" }, [svgIcon(icon, "cp-inst__label-ic"), el("span", { text: text })]);
+}
+
+/** The concrete thing to do about a need: a real link, a jump to the tab, or plain words. */
+function makeNeedAction(card, focusKey) {
+  var act = card && card.action;
+  if (act && act.url) {
+    return el("a", {
+      className: "ob-btn ob-btn--primary ob-btn--sm cp-act__btn",
+      href: act.url,
+      target: "_blank",
+      rel: "noopener noreferrer",
+      "data-focus-key": focusKey
+    }, [el("span", { text: act.label }), svgIcon("ob-ic-link", "ob-icon--sm")]);
+  }
+  if (act && isValidPaneId(act.paneId)) {
+    return makeJumpButton(act.paneId, card.lane, focusKey, true, act.label);
+  }
+  if (card && card.paneId !== null && card.paneId !== undefined && isValidPaneId(card.paneId)) {
+    return makeJumpButton(card.paneId, card.lane, focusKey, true, "Answer in Tern");
+  }
+  return el("p", { className: "cp-act__plain", text: act && act.label ? act.label + " (in the orchestrator session)" : "Answer in the session that asked" });
+}
+
+function needTipSpec(card, i, total) {
+  var act = card.action;
+  var doText = act && act.url ? act.label + " (opens GitHub)" : act && isValidPaneId(act.paneId) ? act.label + " (jumps to the tab)" : act && act.label ? act.label : "Answer in the session that asked";
+  var askedMs = parseIsoMs(card.askedAt);
+  var rows = [];
+  if (card.lane) rows.push(["Lane", card.lane]);
+  rows.push(["Waiting since", tipWhen(askedMs) || "not reported"]);
+  rows.push(["To do", doText]);
+  if (card.unblocks) rows.push(["Unblocks", card.unblocks]);
+  return {
+    title: card.question,
+    status: { word: "Needs you · " + (i + 1) + " of " + total, status: "waiting-you", icon: "ob-ic-waiting-you" },
+    rows: rows,
+    hint: tapWord() + " to jump to this decision"
+  };
+}
+
 function buildNeedsInstrument() {
   var needs = getNeedsCards();
   var heldCount = getHeld().length;
@@ -2218,43 +2612,85 @@ function buildNeedsInstrument() {
       ? { status: "waiting-you", icon: "ob-ic-waiting-you", label: "Action" }
       : { status: "done", icon: "ob-ic-done", label: "Clear" };
 
+  var jump = function () { scrollToTarget(document.getElementById("needs-section")); };
+  var jumpToNeed = function (idx) {
+    return function () {
+      var row = document.getElementById("need-row-" + idx);
+      if (row) scrollToTarget(row);
+      else jump();
+    };
+  };
+
   var lampChildren = [];
   var lampClass = "cp-lamp";
+  var readout;
 
   if (!needs.reported) {
     lampClass += " cp-lamp--unknown";
-    lampChildren.push(
-      el("div", { className: "cp-lamp__readout" }, [
-        svgIcon("ob-ic-unknown", "ob-icon--lg"),
-        el("span", { className: "cp-lamp__num", text: "—" })
-      ]),
-      el("span", { className: "cp-lamp__word", text: "Not reported" })
-    );
+    readout = el("div", { className: "cp-lamp__readout", "aria-label": "Needs you: not reported", role: "button" }, [
+      svgIcon("ob-ic-unknown", "ob-icon--lg"),
+      el("span", { className: "cp-lamp__num", text: "—" })
+    ]);
+    attachTip(readout, function () {
+      return { title: "Needs you", status: { word: "Not reported", status: "unknown", icon: "ob-ic-unknown" }, lines: ["The needs-you queue was not reported, so the board cannot say whether anything waits on you."], hint: tapWord() + " to open the section" };
+    }, jump);
+    lampChildren.push(readout, el("span", { className: "cp-lamp__word", text: "Not reported" }));
   } else if (count === 0) {
     lampClass += " cp-lamp--clear";
-    lampChildren.push(
-      el("div", { className: "cp-lamp__readout" }, [
-        svgIcon("ob-ic-done", "cp-lamp__check"),
-        el("span", { className: "cp-lamp__num", text: "0" })
-      ]),
-      el("span", { className: "cp-lamp__word", text: "All clear" })
-    );
+    readout = el("div", { className: "cp-lamp__readout", "aria-label": "Needs you: 0, all clear", role: "button" }, [
+      svgIcon("ob-ic-done", "cp-lamp__check"),
+      el("span", { className: "cp-lamp__num", text: "0" })
+    ]);
+    attachTip(readout, function () {
+      return { title: "Nothing needs you", status: { word: "All clear", status: "done", icon: "ob-ic-done" }, lines: ["No decision, approval or answer is waiting on you right now."], hint: tapWord() + " to open the section" };
+    }, jump);
+    lampChildren.push(readout, el("span", { className: "cp-lamp__word", text: "All clear" }));
   } else {
     lampClass += " cp-lamp--lit";
+    readout = el("div", { className: "cp-lamp__readout", role: "button", "aria-label": "Needs you: " + count + (count === 1 ? " decision waiting" : " decisions waiting") + ". Open the queue" }, [
+      el("span", { className: "cp-lamp__num", text: String(count) })
+    ]);
+    attachTip(readout, function () {
+      var names = needs.cards.slice(0, 6).map(function (c) { return c.question; });
+      if (needs.cards.length > 6) names.push("+" + (needs.cards.length - 6) + " more");
+      return {
+        title: count + (count === 1 ? " decision waits on you" : " decisions wait on you"),
+        status: { word: "Needs you", status: "waiting-you", icon: "ob-ic-waiting-you" },
+        list: names,
+        hint: tapWord() + " to open the queue"
+      };
+    }, jump);
     var pipCount = Math.min(12, count);
     var pips = [];
     for (var i = 0; i < pipCount; i++) {
-      pips.push(el("span", { className: "cp-pip", "aria-hidden": "true" }));
+      (function (idx) {
+        var c = needs.cards[idx];
+        var pip = el("span", {
+          className: "cp-pip",
+          role: "button",
+          "data-focus-key": "pip-need-" + idx,
+          "aria-label": "Decision " + (idx + 1) + " of " + count + ": " + c.question + ". Jump to it"
+        });
+        attachTip(pip, function () { return needTipSpec(c, idx, count); }, jumpToNeed(idx));
+        pips.push(pip);
+      })(i);
     }
     if (count > 12) {
-      pips.push(el("span", { className: "cp-pip-more", text: "+" + (count - 12) }));
+      var more = el("span", { className: "cp-pip-more", role: "button", "aria-label": "Plus " + (count - 12) + " more decisions. Open the queue", text: "+" + (count - 12) });
+      attachTip(more, function () {
+        return {
+          title: (count - 12) + " more decisions",
+          status: { word: "Needs you", status: "waiting-you", icon: "ob-ic-waiting-you" },
+          list: needs.cards.slice(12, 18).map(function (c) { return c.question; }),
+          hint: tapWord() + " to open the queue"
+        };
+      }, jump);
+      pips.push(more);
     }
     lampChildren.push(
-      el("div", { className: "cp-lamp__readout" }, [
-        el("span", { className: "cp-lamp__num", text: String(count) })
-      ]),
+      readout,
       el("span", { className: "cp-lamp__word", text: count === 1 ? "Decision waiting" : "Decisions waiting" }),
-      el("div", { className: "cp-pips", "aria-hidden": "true" }, pips)
+      el("div", { className: "cp-pips" }, pips)
     );
   }
 
@@ -2272,66 +2708,122 @@ function buildNeedsInstrument() {
     ? "Needs you: not reported"
     : count === 0
       ? "Needs you: 0, all clear" + (heldCount > 0 ? ", " + heldCount + " on hold" : "")
-      : "Needs you: " + count + (count === 1 ? " item waiting" : " items waiting") + (heldCount > 0 ? ", " + heldCount + " on hold" : "") + ". Jump to Needs you section";
+      : "Needs you: " + count + (count === 1 ? " item waiting" : " items waiting") + (heldCount > 0 ? ", " + heldCount + " on hold" : "");
 
-  var bodyNodes = [
-    el(
-      "div",
-      {
-        className: lampClass,
-        role: "img",
-        "aria-label": ariaSummary
-      },
-      lampChildren
-    )
-  ];
+  var bodyNodes = [el("div", { className: lampClass, role: "group", "aria-label": ariaSummary }, lampChildren)];
 
   if (isLit && needs.cards[0] && cleanStr(needs.cards[0].question)) {
+    var first = needs.cards[0];
     bodyNodes.push(
       el("div", { className: "cp-need-preview" }, [
-        el("p", { className: "cp-need-preview__quote", text: needs.cards[0].question })
+        el("p", { className: "cp-need-preview__quote", text: first.question }),
+        el("div", { className: "cp-act" }, [makeNeedAction(first, "inst-need-action")])
       ])
     );
   } else if (needs.reported && count === 0) {
-    bodyNodes.push(
-      el("p", { className: "cp-need-calm", text: "No operator decisions waiting." })
-    );
+    bodyNodes.push(el("p", { className: "cp-need-calm", text: "No operator decisions waiting." }));
   }
 
-  return el(
-    "button",
-    {
-      type: "button",
-      id: "inst-needs",
-      className: "cp-inst cp-inst--needs",
-      "data-focus-key": "inst-needs",
-      "data-lit": isLit ? "true" : "false",
-      "aria-label": ariaSummary,
-      onClick: function () {
-        scrollToTarget(document.getElementById("needs-section"));
-      }
-    },
-    [
-      el("div", { className: "cp-inst__head" }, [
-        el("span", { className: "cp-inst__label" }, [
-          svgIcon("ob-ic-waiting-you", "cp-inst__label-ic"),
-          el("span", { text: "Needs you" })
-        ]),
-        el("span", { className: "cp-inst__tag", "data-status": tagMeta.status }, [
-          svgIcon(tagMeta.icon, "ob-icon--sm"),
-          el("span", { text: tagMeta.label })
-        ])
-      ]),
-      el("div", { className: "cp-inst__body" }, bodyNodes),
-      el("div", { className: "cp-inst__foot" }, [
-        footLeft,
-        el("span", { className: "cp-inst__jump", "aria-hidden": "true" }, [
-          el("span", { text: "View" }),
-          svgIcon("ob-ic-arrow-down", "ob-icon--sm")
-        ])
-      ])
-    ]
+  return makeInstrumentCard(
+    "inst-needs",
+    "cp-inst--needs",
+    ariaSummary,
+    "inst-needs",
+    "View",
+    "Jump to the Needs you section",
+    jump,
+    [instLabel("ob-ic-waiting-you", "Needs you"), instTag(tagMeta, tagMeta.label)],
+    bodyNodes,
+    footLeft
   );
+}
+
+/** First unfinished step and who it waits on, for a payload that predates `release.now`. */
+function deriveReleaseNow(steps) {
+  var open = steps.filter(function (s) { return s.status !== "done"; });
+  var pick = null;
+  for (var i = 0; i < open.length && !pick; i++) if (open[i].status === "needs-you") pick = open[i];
+  for (var j = 0; j < open.length && !pick; j++) if (open[j].status === "blocked" || open[j].status === "active" || open[j].status === "unknown") pick = open[j];
+  if (!pick) pick = open[0] || null;
+  if (!pick) return null;
+  var owner = cleanStr(pick.owner);
+  var mine = pick.status === "needs-you";
+  return {
+    stepId: cleanStr(pick.id),
+    step: cleanStr(pick.label) || "Step in progress",
+    waitingOn: mine ? "you" : pick.status === "blocked" ? "stuck" : "lane",
+    who: mine ? "you" : owner ? owner.split(",")[0].trim() : null,
+    since: cleanStr(pick.since),
+    detail: cleanStr(pick.detail),
+    action: mine ? { label: "Open on GitHub", url: pick.links && pick.links[0] ? safeHttpUrl(pick.links[0].url) : null, paneId: null } : null
+  };
+}
+
+function releaseStepSpec(step, idx, n, rel) {
+  var meta = getFlowStatusMeta(step.status);
+  var label = cleanStr(step.label) || "Release step";
+  var owner = cleanStr(step.owner);
+  var sinceMs = parseIsoMs(step.since);
+  var rows = [["Owner", owner || "Nobody assigned"], ["Since", tipWhen(sinceMs) || "Not reported"]];
+  if (step.status !== "done") rows.push(["ETA", (rel && cleanStr(rel.eta)) || "Not reported"]);
+  return {
+    title: "Step " + (idx + 1) + " of " + n + ": " + label,
+    status: { word: meta.label, status: meta.status, icon: meta.icon },
+    rows: rows,
+    lines: [cleanStr(step.detail)],
+    hint: tapWord() + " to open the step"
+  };
+}
+
+function buildReleaseNowBlock(now, rel, steps) {
+  if (!now) {
+    return el("div", { className: "cp-now", "data-who": "done" }, [
+      el("span", { className: "cp-release-current__kicker", text: "Complete" }),
+      el("span", { className: "cp-release-current__step", text: "All " + steps.length + " steps done" })
+    ]);
+  }
+  var kids = [];
+  var who = cleanStr(now.who);
+  var sinceMs = parseIsoMs(now.since);
+  var etaText = rel ? cleanStr(rel.eta) : null;
+  if (now.waitingOn === "you") {
+    kids.push(el("span", { className: "cp-release-current__kicker cp-now__kicker--you", text: "Needs you now" }));
+    kids.push(el("span", { className: "cp-release-current__step", text: now.step }));
+    if (cleanStr(now.detail)) kids.push(el("span", { className: "cp-now__detail", text: now.detail }));
+    var act = isPlainObject(now.action) ? now.action : null;
+    var url = act ? safeHttpUrl(act.url) : null;
+    if (url) {
+      kids.push(el("div", { className: "cp-act" }, [
+        el("a", {
+          className: "ob-btn ob-btn--primary ob-btn--sm cp-act__btn",
+          href: url,
+          target: "_blank",
+          rel: "noopener noreferrer",
+          "data-focus-key": "release-now-action"
+        }, [el("span", { text: (act && cleanStr(act.label)) || "Open on GitHub" }), svgIcon("ob-ic-link", "ob-icon--sm")])
+      ]));
+    } else {
+      kids.push(el("p", { className: "cp-act__plain", text: now.stepId === "approval"
+        ? "Open the production deployment run in GitHub Actions and approve it. The link was not found; look for the run waiting for review."
+        : "Do this step yourself: " + now.step + (cleanStr(now.detail) ? ". " + now.detail : "") }));
+    }
+    if (sinceMs !== null) kids.push(el("span", { className: "cp-now__meta", text: "Waiting since " + fmtParisShortAbs(sinceMs) + " Paris" }));
+  } else {
+    var stuck = now.waitingOn === "stuck";
+    kids.push(el("span", { className: "cp-release-current__kicker", text: "Waiting on " + (who || "no named owner") + " · nothing for you" }));
+    kids.push(el("span", { className: "cp-release-current__step", text: now.step }));
+    if (cleanStr(now.detail)) {
+      kids.push(el("span", { className: "cp-now__detail" + (stuck ? " cp-now__detail--stuck" : "") }, [
+        stuck ? svgIcon("ob-ic-blocked", "ob-icon--sm") : null,
+        el("span", { text: (stuck ? "Stuck: " : "") + now.detail })
+      ]));
+    }
+    var meta = [];
+    if (sinceMs !== null) meta.push("since " + fmtParisShortAbs(sinceMs));
+    meta.push("ETA: " + (etaText || "not reported"));
+    kids.push(el("span", { className: "cp-now__meta" }, [svgIcon("ob-ic-clock", "ob-icon--sm"), el("span", { text: meta.join(" · ") })]));
+  }
+  return el("div", { className: "cp-now", "data-who": now.waitingOn }, kids);
 }
 
 function buildReleaseInstrument() {
@@ -2342,38 +2834,30 @@ function buildReleaseInstrument() {
   var relMeta = getReleaseStatusMeta(relStatusKey);
   var shortStatusWord =
     relStatusKey === "ready"
-      ? "Ready"
+      ? "Needs you"
       : relStatusKey === "blocked"
         ? "Blocked"
-        : relStatusKey === "shipping"
-          ? "Shipping"
-          : "Unknown";
+        : relStatusKey === "preparing"
+          ? "Preparing"
+          : relStatusKey === "shipping"
+            ? "Shipping"
+            : "Unknown";
 
   var doneCount = 0;
-  var currentStep = null;
-  var priority = { "needs-you": 0, blocked: 1, active: 2, queued: 3, unknown: 4 };
-  var bestRank = 99;
   var sigParts = [relStatusKey];
-
   for (var i = 0; i < steps.length; i++) {
     var st = typeof steps[i].status === "string" ? steps[i].status : "unknown";
     sigParts.push(st);
-    if (st === "done") {
-      doneCount++;
-    } else {
-      var r = Object.prototype.hasOwnProperty.call(priority, st) ? priority[st] : 4;
-      if (r < bestRank) {
-        bestRank = r;
-        currentStep = steps[i];
-      }
-    }
+    if (st === "done") doneCount++;
   }
+  var now = rel ? (rel.now === undefined ? deriveReleaseNow(steps) : isPlainObject(rel.now) ? rel.now : null) : null;
+  var currentId = now ? cleanStr(now.stepId) : null;
 
   var sig = sigParts.join(",");
   var shouldAnimate = appState.gauges.releaseSig !== sig;
   appState.gauges.releaseSig = sig;
 
-  // Build Radial SVG Gauge (viewBox 160x160, ring r=62; no decorative bezel ticks)
+  // Radial gauge (viewBox 160x160, ring r=62). Each step is its own focusable segment with a tooltip.
   var cx = 80;
   var cy = 80;
   var r = 62;
@@ -2388,71 +2872,68 @@ function buildReleaseInstrument() {
     var segSweep = Math.max(4, stepSpan - gap);
 
     for (var s = 0; s < n; s++) {
-      var stepObj = steps[s];
-      var status = typeof stepObj.status === "string" ? stepObj.status : "unknown";
-      var startA = s * stepSpan + gap / 2;
-      var endA = startA + segSweep;
-      var effectiveEnd = n === 1 ? 359.5 : endA;
+      (function (stepObj, s) {
+        var status = typeof stepObj.status === "string" ? stepObj.status : "unknown";
+        var startA = s * stepSpan + gap / 2;
+        var endA = startA + segSweep;
+        var effectiveEnd = n === 1 ? 359.5 : endA;
+        var arcs = [];
+        var extras = [];
 
-      if (status === "blocked" && segSweep > 14) {
-        // Blocked: split arc with crisp central notch/gap marker so unmistakable without colour
-        var midA = (startA + effectiveEnd) / 2;
-        var notchHalf = Math.min(5, segSweep * 0.16);
-        var pLeft = svgEl("path", {
-          class: "cp-arc-seg cp-arc-seg--blocked",
-          d: describeArc(cx, cy, r, startA, midA - notchHalf)
-        });
-        var pRight = svgEl("path", {
-          class: "cp-arc-seg cp-arc-seg--blocked",
-          d: describeArc(cx, cy, r, midA + notchHalf, effectiveEnd)
-        });
-        animateSvgStroke(pLeft, arcLength(r, midA - notchHalf - startA), shouldAnimate);
-        animateSvgStroke(pRight, arcLength(r, effectiveEnd - (midA + notchHalf)), shouldAnimate);
-        svgChildren.push(pLeft, pRight);
+        if (status === "blocked" && segSweep > 14) {
+          // Blocked: split arc with a crisp central notch so it is unmistakable without colour
+          var midA = (startA + effectiveEnd) / 2;
+          var notchHalf = Math.min(5, segSweep * 0.16);
+          var pLeft = svgEl("path", { class: "cp-arc-seg cp-arc-seg--blocked", d: describeArc(cx, cy, r, startA, midA - notchHalf) });
+          var pRight = svgEl("path", { class: "cp-arc-seg cp-arc-seg--blocked", d: describeArc(cx, cy, r, midA + notchHalf, effectiveEnd) });
+          animateSvgStroke(pLeft, arcLength(r, midA - notchHalf - startA), shouldAnimate);
+          animateSvgStroke(pRight, arcLength(r, effectiveEnd - (midA + notchHalf)), shouldAnimate);
+          arcs.push(pLeft, pRight);
+          var nIn = polarToCartesian(cx, cy, r - 6, midA);
+          var nOut = polarToCartesian(cx, cy, r + 6, midA);
+          arcs.push(svgEl("line", { class: "cp-arc-notch", x1: nIn.x.toFixed(1), y1: nIn.y.toFixed(1), x2: nOut.x.toFixed(1), y2: nOut.y.toFixed(1) }));
+        } else {
+          var segClass =
+            status === "done"
+              ? "cp-arc-seg cp-arc-seg--done"
+              : status === "active"
+                ? "cp-arc-seg cp-arc-seg--active"
+                : status === "needs-you"
+                  ? "cp-arc-seg cp-arc-seg--needs-you"
+                  : status === "blocked"
+                    ? "cp-arc-seg cp-arc-seg--blocked"
+                    : status === "queued"
+                      ? "cp-arc-seg cp-arc-seg--queued"
+                      : "cp-arc-seg cp-arc-seg--unknown";
+          var segPath = svgEl("path", { class: segClass, d: describeArc(cx, cy, r, startA, effectiveEnd) });
+          if (status !== "unknown") animateSvgStroke(segPath, arcLength(r, effectiveEnd - startA), shouldAnimate);
+          arcs.push(segPath);
+          if (status === "active") {
+            var tip = polarToCartesian(cx, cy, r, effectiveEnd);
+            extras.push(
+              svgEl("circle", { class: "cp-arc-needle-halo", cx: tip.x.toFixed(1), cy: tip.y.toFixed(1), r: "7" }),
+              svgEl("circle", { class: "cp-arc-needle", cx: tip.x.toFixed(1), cy: tip.y.toFixed(1), r: "3.75" })
+            );
+          }
+        }
 
-        // Radial notch marker across the gap
-        var nIn = polarToCartesian(cx, cy, r - 6, midA);
-        var nOut = polarToCartesian(cx, cy, r + 6, midA);
-        svgChildren.push(
-          svgEl("line", {
-            class: "cp-arc-notch",
-            x1: nIn.x.toFixed(1),
-            y1: nIn.y.toFixed(1),
-            x2: nOut.x.toFixed(1),
-            y2: nOut.y.toFixed(1)
-          })
+        var meta = getFlowStatusMeta(status);
+        var stepLabel = cleanStr(stepObj.label) || "Release step";
+        var stepId = cleanStr(stepObj.id) || "step-" + s;
+        var ownerWord = cleanStr(stepObj.owner);
+        var seg = makeSegment(
+          arcs.concat(extras),
+          describeArc(cx, cy, r, startA, effectiveEnd),
+          22,
+          "Step " + (s + 1) + " of " + n + ": " + stepLabel + ", " + meta.label + (ownerWord ? ", owner " + ownerWord : "") + ". Open step details",
+          "seg-release-" + stepId,
+          stepId === currentId ? "cp-seg--current" : ""
         );
-      } else {
-        var segClass =
-          status === "done"
-            ? "cp-arc-seg cp-arc-seg--done"
-            : status === "active"
-              ? "cp-arc-seg cp-arc-seg--active"
-              : status === "needs-you"
-                ? "cp-arc-seg cp-arc-seg--needs-you"
-                : status === "blocked"
-                  ? "cp-arc-seg cp-arc-seg--blocked"
-                  : status === "queued"
-                    ? "cp-arc-seg cp-arc-seg--queued"
-                    : "cp-arc-seg cp-arc-seg--unknown";
-
-        var segPath = svgEl("path", {
-          class: segClass,
-          d: describeArc(cx, cy, r, startA, effectiveEnd)
+        attachTip(seg, function () { return releaseStepSpec(stepObj, s, n, rel); }, function () {
+          openDrawer("step", stepId, "seg-release-" + stepId);
         });
-        if (status !== "unknown") {
-          animateSvgStroke(segPath, arcLength(r, effectiveEnd - startA), shouldAnimate);
-        }
-        svgChildren.push(segPath);
-
-        if (status === "active") {
-          var tip = polarToCartesian(cx, cy, r, effectiveEnd);
-          svgChildren.push(
-            svgEl("circle", { class: "cp-arc-needle-halo", cx: tip.x.toFixed(1), cy: tip.y.toFixed(1), r: "7" }),
-            svgEl("circle", { class: "cp-arc-needle", cx: tip.x.toFixed(1), cy: tip.y.toFixed(1), r: "3.75" })
-          );
-        }
-      }
+        svgChildren.push(seg);
+      })(steps[s], s);
     }
   }
 
@@ -2460,18 +2941,12 @@ function buildReleaseInstrument() {
     ? "Release progress: not reported"
     : "Release progress, " + doneCount + " of " + steps.length + " steps done, status " + shortStatusWord;
 
-  var dialSvg = svgEl(
-    "svg",
-    { class: "cp-dial__svg", viewBox: "0 0 160 160", "aria-hidden": "true" },
-    svgChildren
-  );
+  var dialSvg = svgEl("svg", { class: "cp-dial__svg", viewBox: "0 0 160 160" }, svgChildren);
 
   var isUnreportedDial = steps.length === 0 && !rel;
   var centerEl = el("div", { className: "cp-dial__center" }, [
     steps.length === 0
-      ? el("span", { className: "cp-dial__ratio" }, [
-          el("span", { className: "cp-dial__done cp-dial__done--empty", text: "—" })
-        ])
+      ? el("span", { className: "cp-dial__ratio" }, [el("span", { className: "cp-dial__done cp-dial__done--empty", text: "—" })])
       : el("span", { className: "cp-dial__ratio" }, [
           el("span", { className: "cp-dial__done", text: String(doneCount) }),
           el("span", { className: "cp-dial__total", text: "/" + steps.length })
@@ -2481,16 +2956,11 @@ function buildReleaseInstrument() {
           el("span", { text: "Not" }),
           el("span", { text: "reported" })
         ])
-      : el("span", {
-          className: "cp-dial__status",
-          "data-status": relMeta.status,
-          text: shortStatusWord
-        })
+      : el("span", { className: "cp-dial__status", "data-status": relMeta.status, text: shortStatusWord })
   ]);
 
-  var dialBox = el("div", { className: "cp-dial", role: "img", "aria-label": dialAria }, [dialSvg, centerEl]);
+  var dialBox = el("div", { className: "cp-dial", role: "group", "aria-label": dialAria }, [dialSvg, centerEl]);
 
-  // Current step, owner & ETA lines (never clipped with ellipsis)
   var metaChildren = [];
   if (steps.length === 0) {
     metaChildren.push(
@@ -2499,106 +2969,46 @@ function buildReleaseInstrument() {
         el("span", { className: "cp-release-current__step", text: rel ? "No release steps" : "Not reported" })
       ])
     );
-  } else if (currentStep) {
-    var curOwner = cleanStr(currentStep.owner);
-    var curSt = typeof currentStep.status === "string" ? currentStep.status : "unknown";
-    var stepKicker =
-      curSt === "blocked"
-        ? "Blocked at"
-        : curSt === "needs-you"
-          ? "Needs you at"
-          : curSt === "active"
-            ? "Now at"
-            : curSt === "queued"
-              ? "Next up"
-              : "Current step";
-    metaChildren.push(
-      el("div", { className: "cp-release-current" }, [
-        el("span", { className: "cp-release-current__kicker", text: stepKicker }),
-        el("span", {
-          className: "cp-release-current__step",
-          text: cleanStr(currentStep.label) || "Step in progress"
-        }),
-        curOwner
-          ? el("div", { className: "cp-release-owner" }, [
-              svgIcon("ob-ic-owner", "ob-icon--sm cp-release-owner__ic"),
-              el("span", { className: "cp-release-owner__label", text: "Owner:" }),
-              el("span", { className: "ob-lane", text: curOwner })
-            ])
-          : null
-      ])
-    );
   } else {
-    metaChildren.push(
-      el("div", { className: "cp-release-current" }, [
-        el("span", { className: "cp-release-current__kicker", text: "Complete" }),
-        el("span", { className: "cp-release-current__step", text: "All " + steps.length + " steps done" })
-      ])
-    );
+    metaChildren.push(buildReleaseNowBlock(now, rel, steps));
   }
 
-  var etaText = rel ? cleanStr(rel.eta) : null;
-  if (etaText) {
-    metaChildren.push(
-      el("span", { className: "cp-release-eta" }, [
-        svgIcon("ob-ic-clock", "ob-icon--sm cp-release-eta__ic"),
-        el("span", { className: "cp-release-eta__text", text: "ETA: " + etaText })
-      ])
-    );
-  }
-
-  return el(
-    "button",
-    {
-      type: "button",
-      id: "inst-release",
-      className: "cp-inst cp-inst--release",
-      "data-focus-key": "inst-release",
-      "aria-label": dialAria + ". Jump to Next release flow",
-      onClick: function () {
-        scrollToTarget(document.getElementById("release-section"));
-      }
-    },
-    [
-      el("div", { className: "cp-inst__head" }, [
-        el("span", { className: "cp-inst__label" }, [
-          svgIcon("ob-ic-sec-release", "cp-inst__label-ic"),
-          el("span", { text: "Next release" })
-        ]),
-        el("span", { className: "cp-inst__tag", "data-status": relMeta.status }, [
-          svgIcon(relMeta.icon, "ob-icon--sm"),
-          el("span", { text: shortStatusWord })
-        ])
-      ]),
-      el("div", { className: "cp-inst__body" }, [
-        el("div", { className: "cp-radial-wrap" }, [
-          dialBox,
-          el("div", { className: "cp-release-meta" }, metaChildren)
-        ])
-      ]),
-      el("div", { className: "cp-inst__foot" }, [
-        el("span", { className: "cp-inst__foot-text" }, [
-          svgIcon("ob-ic-arrow-right", "ob-icon--sm"),
-          el("span", { text: steps.length > 0 ? steps.length + " pipeline steps" : "Release status" })
-        ]),
-        el("span", { className: "cp-inst__jump", "aria-hidden": "true" }, [
-          el("span", { text: "Flow" }),
-          svgIcon("ob-ic-arrow-down", "ob-icon--sm")
-        ])
-      ])
-    ]
+  var jump = function () { scrollToTarget(document.getElementById("release-section")); };
+  return makeInstrumentCard(
+    "inst-release",
+    "cp-inst--release",
+    dialAria,
+    "inst-release",
+    "Flow",
+    "Jump to the Next release flow",
+    jump,
+    [instLabel("ob-ic-sec-release", "Next release"), instTag(relMeta, shortStatusWord)],
+    [el("div", { className: "cp-radial-wrap" }, [dialBox, el("div", { className: "cp-release-meta" }, metaChildren)])],
+    el("span", { className: "cp-inst__foot-text" }, [
+      svgIcon("ob-ic-arrow-right", "ob-icon--sm"),
+      el("span", { text: steps.length > 0 ? steps.length + " pipeline steps" : "Release status" })
+    ])
   );
+}
+
+function sessionTipSpec(cat, s) {
+  var members = s.members[cat.key] || [];
+  var names = members.slice(0, 12).map(function (m) { return m.name; });
+  if (members.length > 12) names.push("+" + (members.length - 12) + " more");
+  return {
+    title: cat.label + " · " + members.length + (members.length === 1 ? " session" : " sessions"),
+    status: { word: cat.label, status: cat.status, icon: cat.icon },
+    lines: [cat.means],
+    list: names,
+    hint: tapWord() + " to filter the lanes below"
+  };
 }
 
 function buildSessionsInstrument() {
   var s = computeSessionsBreakdown();
-  var categories = [
-    { key: "working", label: "Working", count: s.working, status: "working", icon: "ob-ic-working", segCls: "cp-sess-seg--working" },
-    { key: "waitingYou", label: "On you", count: s.waitingYou, status: "waiting-you", icon: "ob-ic-waiting-you", segCls: "cp-sess-seg--waiting-you" },
-    { key: "waitingSession", label: "On peer", count: s.waitingSession, status: "waiting-session", icon: "ob-ic-waiting-session", segCls: "cp-sess-seg--waiting-session" },
-    { key: "held", label: "Held", count: s.held, status: "parked", icon: "ob-ic-parked", segCls: "cp-sess-seg--held" },
-    { key: "other", label: "Idle / stale", count: s.other, status: "stale", icon: "ob-ic-stale", segCls: "cp-sess-seg--stale" }
-  ];
+  var categories = SESSION_CATEGORIES.map(function (c) {
+    return { key: c.key, label: c.label, count: s[c.count], status: c.status, icon: c.icon, segCls: c.segCls, cat: c };
+  });
 
   var sig = [s.reported, s.working, s.waitingYou, s.waitingSession, s.held, s.other].join(",");
   var shouldAnimate = appState.gauges.sessionsSig !== sig;
@@ -2609,22 +3019,12 @@ function buildSessionsInstrument() {
   var cy = 100;
   var r = 76;
   var svgChildren = [];
+  var filter = appState.sessionFilter;
 
   if (!s.reported || s.total === 0) {
-    svgChildren.push(
-      svgEl("path", {
-        class: "cp-arc-track--dashed",
-        d: describeArc(cx, cy, r, -90, 90)
-      })
-    );
+    svgChildren.push(svgEl("path", { class: "cp-arc-track--dashed", d: describeArc(cx, cy, r, -90, 90) }));
   } else {
-    // Background track
-    svgChildren.push(
-      svgEl("path", {
-        class: "cp-arc-track",
-        d: describeArc(cx, cy, r, -90, 90)
-      })
-    );
+    svgChildren.push(svgEl("path", { class: "cp-arc-track", d: describeArc(cx, cy, r, -90, 90) }));
 
     var activeCats = categories.filter(function (c) { return c.count > 0; });
     var gapDeg = activeCats.length > 1 ? 3.5 : 0;
@@ -2636,12 +3036,21 @@ function buildSessionsInstrument() {
       var sweep = Math.max(2, (cat.count / s.total) * usableDeg);
       var segStart = cursor;
       var segEnd = Math.min(90, cursor + sweep);
-      var path = svgEl("path", {
-        class: "cp-sess-seg " + cat.segCls,
-        d: describeArc(cx, cy, r, segStart, segEnd)
-      });
+      var path = svgEl("path", { class: "cp-sess-seg " + cat.segCls, d: describeArc(cx, cy, r, segStart, segEnd) });
       animateSvgStroke(path, arcLength(r, segEnd - segStart), shouldAnimate);
-      svgChildren.push(path);
+      var seg = makeSegment(
+        [path],
+        describeArc(cx, cy, r, segStart, segEnd),
+        26,
+        cat.label + ": " + cat.count + (cat.count === 1 ? " session" : " sessions") + ". Filter the lanes to this category",
+        "seg-sessions-" + cat.key,
+        filter === cat.key ? "cp-seg--selected" : ""
+      );
+      seg.setAttribute("aria-pressed", filter === cat.key ? "true" : "false");
+      (function (c) {
+        attachTip(seg, function () { return sessionTipSpec(c.cat, s); }, function () { setSessionFilter(c.key, true); });
+      })(cat);
+      svgChildren.push(seg);
       cursor = segEnd + gapDeg;
     }
   }
@@ -2652,13 +3061,22 @@ function buildSessionsInstrument() {
     var c = categories[k];
     if (c.count <= 0) continue;
     ariaParts.push(c.count + " " + c.label.toLowerCase());
-    legendItems.push(
-      el("li", { className: "cp-sess-legend__item", "data-status": c.status }, [
-        svgIcon(c.icon, "cp-sess-legend__ic"),
-        el("span", { className: "cp-sess-legend__name", text: c.label }),
-        el("span", { className: "cp-sess-legend__val", text: String(c.count) })
-      ])
-    );
+    var btn = el("button", {
+      type: "button",
+      className: "cp-sess-legend__btn",
+      "aria-pressed": filter === c.key ? "true" : "false",
+      "aria-label": c.label + ": " + c.count + ". Filter the lanes to this category",
+      "data-focus-key": "legend-sessions-" + c.key,
+      "data-seg": "legend"
+    }, [
+      svgIcon(c.icon, "cp-sess-legend__ic"),
+      el("span", { className: "cp-sess-legend__name", text: c.label }),
+      el("span", { className: "cp-sess-legend__val", text: String(c.count) })
+    ]);
+    (function (cc) {
+      attachTip(btn, function () { return sessionTipSpec(cc.cat, s); }, function () { setSessionFilter(cc.key, true); });
+    })(c);
+    legendItems.push(el("li", { className: "cp-sess-legend__item", "data-status": c.status, "data-selected": filter === c.key ? "true" : null }, [btn]));
   }
 
   var semiAria = !s.reported
@@ -2673,69 +3091,36 @@ function buildSessionsInstrument() {
       ? { status: "working", icon: "ob-ic-working", label: s.working + " live" }
       : { status: "parked", icon: "ob-ic-parked", label: "Quiet" };
 
-  var semiEl = el("div", { className: "cp-semi", role: "img", "aria-label": semiAria }, [
-    svgEl("svg", { class: "cp-semi__svg", viewBox: "0 0 200 112", "aria-hidden": "true" }, svgChildren),
+  var semiEl = el("div", { className: "cp-semi", role: "group", "aria-label": semiAria }, [
+    svgEl("svg", { class: "cp-semi__svg", viewBox: "0 0 200 112" }, svgChildren),
     el("div", { className: "cp-semi__center" }, [
       el("span", { className: "cp-semi__num", text: s.reported ? String(s.working) : "—" }),
       el("span", { className: "cp-semi__sub", text: s.reported ? "working / " + s.total : "Not reported" })
     ])
   ]);
 
-  return el(
-    "button",
-    {
-      type: "button",
-      id: "inst-sessions",
-      className: "cp-inst cp-inst--sessions",
-      "data-focus-key": "inst-sessions",
-      "aria-label": semiAria + ". Jump to Sessions lanes",
-      onClick: function () {
-        var sec = document.getElementById("sessions-section");
-        if (sec) {
-          scrollToTarget(sec, ".syn-lane__name-btn");
-          if (!sec.querySelector(".syn-lane__name-btn")) {
-            var h = document.getElementById("sessions-heading");
-            if (h) h.focus({ preventScroll: true });
-          }
-        }
-      }
-    },
-    [
-      el("div", { className: "cp-inst__head" }, [
-        el("span", { className: "cp-inst__label" }, [
-          svgIcon("ob-ic-fold-sessions", "cp-inst__label-ic"),
-          el("span", { text: "Sessions" })
-        ]),
-        el("span", { className: "cp-inst__tag", "data-status": tagMeta.status }, [
-          svgIcon(tagMeta.icon, "ob-icon--sm"),
-          el("span", { text: tagMeta.label })
-        ])
-      ]),
-      el("div", { className: "cp-inst__body" }, [
-        semiEl,
-        legendItems.length > 0 ? el("ul", { className: "cp-sess-legend" }, legendItems) : null
-      ]),
-      el("div", { className: "cp-inst__foot" }, [
-        el("span", { className: "cp-inst__foot-text" }, [
-          svgIcon("ob-ic-fold-sessions", "ob-icon--sm"),
-          el("span", { text: s.reported ? s.total + " total sessions" : "Sessions unavailable" })
-        ]),
-        el("span", { className: "cp-inst__jump", "aria-hidden": "true" }, [
-          el("span", { text: "Open" }),
-          svgIcon("ob-ic-arrow-down", "ob-icon--sm")
-        ])
-      ])
-    ]
+  return makeInstrumentCard(
+    "inst-sessions",
+    "cp-inst--sessions",
+    semiAria,
+    "inst-sessions",
+    "Open",
+    "Jump to the Sessions lanes",
+    function () { setSessionFilter(null, true); },
+    [instLabel("ob-ic-fold-sessions", "Sessions"), instTag(tagMeta, tagMeta.label)],
+    [semiEl, legendItems.length > 0 ? el("ul", { className: "cp-sess-legend" }, legendItems) : null],
+    el("span", { className: "cp-inst__foot-text" }, [
+      svgIcon("ob-ic-fold-sessions", "ob-icon--sm"),
+      el("span", { text: s.reported ? s.total + " total sessions" : "Sessions unavailable" })
+    ])
   );
 }
 
-function buildCapacityMeterSvg(item) {
+function buildCapacityMeterSvg(item, meterAttrs) {
   // Clean horizontal quarter-marked SVG meter (viewBox 200x12)
   var children = [];
   if (item.pct === null) {
-    children.push(
-      svgEl("rect", { class: "cp-cap-meter__hollow", x: "1", y: "1", width: "198", height: "10", rx: "3" })
-    );
+    children.push(svgEl("rect", { class: "cp-cap-meter__hollow", x: "1", y: "1", width: "198", height: "10", rx: "3" }));
   } else {
     var clamped = Math.max(0, Math.min(100, item.pct));
     var fillW = Math.max(clamped > 0 ? 4 : 0, (clamped / 100) * 198);
@@ -2744,20 +3129,59 @@ function buildCapacityMeterSvg(item) {
       svgEl("rect", { class: "cp-cap-meter__fill", x: "1", y: "1", width: fillW.toFixed(1), height: "10", rx: "3" })
     );
   }
-  // Quarter markers (25%, 50%, 75%) carry scale data
   var ticks = [25, 50, 75];
   for (var i = 0; i < ticks.length; i++) {
     var x = 1 + (ticks[i] / 100) * 198;
-    children.push(
-      svgEl("line", { class: "cp-cap-meter__tick", x1: x.toFixed(1), y1: "1", x2: x.toFixed(1), y2: "11" })
-    );
+    children.push(svgEl("line", { class: "cp-cap-meter__tick", x1: x.toFixed(1), y1: "1", x2: x.toFixed(1), y2: "11" }));
   }
-  return svgEl("svg", {
-    class: "cp-cap-meter",
-    viewBox: "0 0 200 12",
-    preserveAspectRatio: "none",
-    "aria-hidden": "true"
-  }, children);
+  var attrs = { class: "cp-cap-meter", viewBox: "0 0 200 12", preserveAspectRatio: "none" };
+  var keys = Object.keys(meterAttrs || {});
+  for (var j = 0; j < keys.length; j++) attrs[keys[j]] = meterAttrs[keys[j]];
+  return svgEl("svg", attrs, children);
+}
+
+function capWindowSpec(provName, accLabel, win) {
+  var status = win.status === "blocked"
+    ? { word: "Critical", status: "blocked", icon: "ob-ic-blocked" }
+    : win.status === "stale"
+      ? { word: win.pct === null ? "Stale" : "Low", status: "stale", icon: "ob-ic-stale" }
+      : win.status === "done"
+        ? { word: "OK", status: "done", icon: "ob-ic-done" }
+        : { word: "Unknown", status: "unknown", icon: "ob-ic-unknown" };
+  return {
+    title: provName + " · " + win.label,
+    status: status,
+    rows: [
+      ["Provider", provName],
+      ["Account", accLabel],
+      ["Window", win.label],
+      ["Remaining", win.pct !== null ? win.pct + "%" : win.text],
+      ["Resets", win.resetMs !== null && win.resetMs !== undefined ? tipWhen(win.resetMs) : "Unknown"]
+    ],
+    hint: tapWord() + " to open all capacity details"
+  };
+}
+
+function capProviderSpec(item) {
+  var best = item.accounts && item.accounts[item.bestIdx] ? item.accounts[item.bestIdx] : null;
+  var list = [];
+  if (best) {
+    for (var i = 0; i < best.windows.length; i++) {
+      var w = best.windows[i];
+      list.push(w.label + ": " + (w.pct !== null ? w.pct + "% left" : w.text) + (w.resetMs !== null && w.resetMs !== undefined ? ", resets " + fmtParisShortAbs(w.resetMs) + " Paris" : ""));
+    }
+  }
+  return {
+    title: item.name + " · " + item.valText,
+    status: { word: item.badgeText, status: item.status, icon: item.badgeIcon },
+    rows: [
+      ["Provider", item.name],
+      ["Account", best ? best.label : "Not reported"]
+    ],
+    lines: [item.accountsNote],
+    list: list,
+    hint: tapWord() + " to open all capacity details"
+  };
 }
 
 function buildCapacityInstrument() {
@@ -2772,49 +3196,22 @@ function buildCapacityInstrument() {
   if (!appState.served && !u.data) {
     tagMeta = { status: "unknown", icon: "ob-ic-unknown", label: "Offline" };
     ariaSummary = "Capacity: unavailable offline";
-    bodyNodes.push(
-      el("div", { className: "cp-cap-empty" }, [
-        svgIcon("ob-ic-unknown", "ob-icon--lg"),
-        el("span", { text: "Unavailable offline" })
-      ])
-    );
+    bodyNodes.push(el("div", { className: "cp-cap-empty" }, [svgIcon("ob-ic-unknown", "ob-icon--lg"), el("span", { text: "Unavailable offline" })]));
   } else if (u.inflight && !u.data) {
     tagMeta = { status: "working", icon: "ob-ic-working", label: "Loading" };
     ariaSummary = "Capacity: loading";
-    bodyNodes.push(
-      el("div", { className: "cp-cap-list", "aria-busy": "true" }, [
-        el("div", { className: "cp-skel-row" }, [
-          el("div", { className: "cp-skel-bar cp-skel-bar--short" }),
-          el("div", { className: "cp-skel-bar" })
-        ]),
-        el("div", { className: "cp-skel-row" }, [
-          el("div", { className: "cp-skel-bar cp-skel-bar--short" }),
-          el("div", { className: "cp-skel-bar" })
-        ]),
-        el("div", { className: "cp-skel-row" }, [
-          el("div", { className: "cp-skel-bar cp-skel-bar--short" }),
-          el("div", { className: "cp-skel-bar" })
-        ])
-      ])
-    );
+    var skel = function () {
+      return el("div", { className: "cp-skel-row" }, [el("div", { className: "cp-skel-bar cp-skel-bar--short" }), el("div", { className: "cp-skel-bar" })]);
+    };
+    bodyNodes.push(el("div", { className: "cp-cap-list", "aria-busy": "true" }, [skel(), skel(), skel()]));
   } else if (u.error && !u.data) {
     tagMeta = { status: "unknown", icon: "ob-ic-unknown", label: "Unknown" };
     ariaSummary = "Capacity: unavailable";
-    bodyNodes.push(
-      el("div", { className: "cp-cap-empty" }, [
-        svgIcon("ob-ic-unknown", "ob-icon--lg"),
-        el("span", { text: "Unavailable" })
-      ])
-    );
+    bodyNodes.push(el("div", { className: "cp-cap-empty" }, [svgIcon("ob-ic-unknown", "ob-icon--lg"), el("span", { text: "Unavailable" })]));
   } else if (!summaries || summaries.length === 0) {
     tagMeta = { status: "unknown", icon: "ob-ic-unknown", label: "Unknown" };
     ariaSummary = "Capacity: not reported";
-    bodyNodes.push(
-      el("div", { className: "cp-cap-empty" }, [
-        svgIcon("ob-ic-unknown", "ob-icon--lg"),
-        el("span", { text: "Not reported" })
-      ])
-    );
+    bodyNodes.push(el("div", { className: "cp-cap-empty" }, [svgIcon("ob-ic-unknown", "ob-icon--lg"), el("span", { text: "Not reported" })]));
   } else {
     var lowestPct = null;
     var worstStatus = "done";
@@ -2826,60 +3223,66 @@ function buildCapacityInstrument() {
       var item = summaries[i];
       if (item.pct !== null) {
         if (lowestPct === null || item.pct < lowestPct) lowestPct = item.pct;
-        if ((rankMap[item.status] || 0) > (rankMap[worstStatus] || 0)) {
-          worstStatus = item.status;
-        }
+        if ((rankMap[item.status] || 0) > (rankMap[worstStatus] || 0)) worstStatus = item.status;
       }
-      parts.push(
-        item.name +
-          " " +
-          item.valText +
-          " (" +
-          item.badgeText +
-          ")" +
-          (item.accountsNote ? ", " + item.accountsNote : "")
-      );
+      parts.push(item.name + " " + item.valText + " (" + item.badgeText + ")" + (item.accountsNote ? ", " + item.accountsNote : ""));
 
-      var meterWrapAttrs = {
-        className: "cp-cap-row",
-        "data-status": item.status
-      };
+      var meterAttrs = { role: "meter" };
+      meterAttrs["aria-label"] = item.name + " capacity, " + item.valText + ", " + item.badgeText + (item.accountsNote ? ", " + item.accountsNote : "");
       if (item.pct !== null) {
-        meterWrapAttrs.role = "meter";
-        meterWrapAttrs["aria-label"] =
-          item.name +
-          " capacity, " +
-          item.valText +
-          ", " +
-          item.badgeText +
-          (item.accountsNote ? ", " + item.accountsNote : "");
-        meterWrapAttrs["aria-valuemin"] = "0";
-        meterWrapAttrs["aria-valuemax"] = "100";
-        meterWrapAttrs["aria-valuenow"] = String(item.pct);
+        meterAttrs["aria-valuemin"] = "0";
+        meterAttrs["aria-valuemax"] = "100";
+        meterAttrs["aria-valuenow"] = String(item.pct);
+        meterAttrs["aria-valuetext"] = item.valText;
       } else {
-        meterWrapAttrs.role = "img";
-        meterWrapAttrs["aria-label"] = item.name + " capacity, " + item.badgeText;
+        meterAttrs["aria-valuetext"] = item.badgeText;
+        meterAttrs["aria-valuemin"] = "0";
+        meterAttrs["aria-valuemax"] = "100";
+      }
+      meterAttrs.tabindex = "0";
+      meterAttrs["data-seg"] = "true";
+      meterAttrs["data-focus-key"] = "cap-bar-" + i;
+      var meterSvg = buildCapacityMeterSvg(item, meterAttrs);
+      (function (it) {
+        attachTip(meterSvg, function () { return capProviderSpec(it); }, function () { openCapacitySection(); });
+      })(item);
+
+      var winChips = [];
+      var best = item.accounts && item.accounts[item.bestIdx] ? item.accounts[item.bestIdx] : null;
+      if (best) {
+        for (var w = 0; w < best.windows.length; w++) {
+          (function (win, accLabel, it) {
+            var chip = el("button", {
+              type: "button",
+              className: "cp-cap-win",
+              "data-status": win.status,
+              "data-seg": "true",
+              "data-focus-key": "cap-win-" + it.name + "-" + win.label,
+              "aria-label": it.name + " " + accLabel + ", " + win.label + ": " + (win.pct !== null ? win.pct + "% remaining" : win.text) + (win.resetMs !== null && win.resetMs !== undefined ? ", resets " + fmtParisShortAbs(win.resetMs) + " Paris" : "")
+            }, [
+              el("span", { className: "cp-cap-win__name", text: win.label.replace(/^(Shared|Model-specific|Gemini|Fable|Unknown scope) · /, "") }),
+              el("span", { className: "cp-cap-win__val", text: win.pct !== null ? win.pct + "%" : win.text })
+            ]);
+            attachTip(chip, function () { return capWindowSpec(it.name, accLabel, win); }, function () { openCapacitySection(); });
+            winChips.push(chip);
+          })(best.windows[w], best.label, item);
+        }
       }
 
       var rowChildren = [
         el("div", { className: "cp-cap-row__top" }, [
           el("span", { className: "cp-cap-row__name-wrap" }, [
             el("span", { className: "cp-cap-row__name", text: item.name }),
-            el("span", { className: "cp-cap-row__badge", "data-status": item.status }, [
-              svgIcon(item.badgeIcon, "ob-icon--sm"),
-              el("span", { text: item.badgeText })
-            ])
+            el("span", { className: "cp-cap-row__badge", "data-status": item.status }, [svgIcon(item.badgeIcon, "ob-icon--sm"), el("span", { text: item.badgeText })])
           ]),
           el("span", { className: "cp-cap-row__val", text: item.valText })
         ]),
-        buildCapacityMeterSvg(item),
+        meterSvg,
+        winChips.length > 0 ? el("div", { className: "cp-cap-wins" }, winChips) : null,
         el("span", { className: "cp-cap-row__sub", text: item.subText, title: item.subText })
       ];
-      if (item.accountsNote) {
-        rowChildren.push(el("span", { className: "cp-cap-row__accounts", text: item.accountsNote }));
-      }
-
-      rows.push(el("div", meterWrapAttrs, rowChildren));
+      if (item.accountsNote) rowChildren.push(el("span", { className: "cp-cap-row__accounts", text: item.accountsNote }));
+      rows.push(el("div", { className: "cp-cap-row", role: "group", "aria-label": item.name, "data-status": item.status }, rowChildren));
     }
 
     if (lowestPct !== null) {
@@ -2892,13 +3295,9 @@ function buildCapacityInstrument() {
             : { status: "done", icon: "ob-ic-done", label: minLabel };
     } else {
       for (var j = 0; j < summaries.length; j++) {
-        if ((rankMap[summaries[j].status] || 0) > (rankMap[worstStatus] || 0)) {
-          worstStatus = summaries[j].status;
-        }
+        if ((rankMap[summaries[j].status] || 0) > (rankMap[worstStatus] || 0)) worstStatus = summaries[j].status;
       }
-      if (worstStatus === "stale") {
-        tagMeta = { status: "stale", icon: "ob-ic-stale", label: "Stale" };
-      }
+      if (worstStatus === "stale") tagMeta = { status: "stale", icon: "ob-ic-stale", label: "Stale" };
     }
     ariaSummary = "Capacity: " + parts.join(", ");
     bodyNodes.push(el("div", { className: "cp-cap-list" }, rows));
@@ -2908,47 +3307,24 @@ function buildCapacityInstrument() {
     }
   }
 
-  return el(
-    "button",
-    {
-      type: "button",
-      id: "inst-capacity",
-      className: "cp-inst cp-inst--capacity",
-      "data-focus-key": "inst-capacity",
-      "aria-label": ariaSummary + ". Open Remaining capacity details",
-      onClick: function () {
-        openCapacitySection();
-      }
-    },
-    [
-      el("div", { className: "cp-inst__head" }, [
-        el("span", { className: "cp-inst__label" }, [
-          svgIcon("ob-ic-fold-capacity", "cp-inst__label-ic"),
-          el("span", { text: "Capacity" })
-        ]),
-        el("span", { className: "cp-inst__tag", "data-status": tagMeta.status }, [
-          svgIcon(tagMeta.icon, "ob-icon--sm"),
-          el("span", { text: tagMeta.label })
-        ])
-      ]),
-      el("div", { className: "cp-inst__body" }, bodyNodes),
-      el("div", { className: "cp-inst__foot" }, [
-        el("span", { className: "cp-inst__foot-text", title: footTitle }, [
-          svgIcon("ob-ic-fold-capacity", "ob-icon--sm"),
-          el("span", { text: footLabel })
-        ]),
-        el("span", { className: "cp-inst__jump", "aria-hidden": "true" }, [
-          el("span", { text: "All" }),
-          svgIcon("ob-ic-arrow-down", "ob-icon--sm")
-        ])
-      ])
-    ]
+  return makeInstrumentCard(
+    "inst-capacity",
+    "cp-inst--capacity",
+    ariaSummary,
+    "inst-capacity",
+    "All",
+    "Open Remaining capacity details",
+    function () { openCapacitySection(); },
+    [instLabel("ob-ic-fold-capacity", "Capacity"), instTag(tagMeta, tagMeta.label)],
+    bodyNodes,
+    el("span", { className: "cp-inst__foot-text", title: footTitle }, [svgIcon("ob-ic-fold-capacity", "ob-icon--sm"), el("span", { text: footLabel })])
   );
 }
 
 function renderInstruments() {
   var host = document.getElementById("instruments");
   if (!host) return;
+  hideTip();
   clearNode(host);
   host.appendChild(buildNeedsInstrument());
   host.appendChild(buildReleaseInstrument());
@@ -2960,15 +3336,18 @@ function renderCapacityInstrument() {
   var host = document.getElementById("instruments");
   if (!host) return;
   var existing = document.getElementById("inst-capacity");
-  var hadFocus = existing && document.activeElement === existing;
+  var active = document.activeElement;
+  var focusKey = existing && active && existing.contains(active) && active.getAttribute ? active.getAttribute("data-focus-key") : null;
+  if (existing && existing.contains(tipState.target)) hideTip();
   var nextCard = buildCapacityInstrument();
   if (existing && existing.parentNode === host) {
     host.replaceChild(nextCard, existing);
   } else {
     host.appendChild(nextCard);
   }
-  if (hadFocus && typeof nextCard.focus === "function") {
-    nextCard.focus({ preventScroll: true });
+  if (focusKey) {
+    var again = findByFocusKey(focusKey);
+    if (again && typeof again.focus === "function") again.focus({ preventScroll: true });
   }
 }
 
@@ -3086,14 +3465,14 @@ function renderNeeds() {
     }
 
     var actionButtons = [];
-    if (card.answerWhere === "github" && card.answerUrl) {
+    if (card.answerUrl) {
       actionButtons.push(
         el("a", {
           className: "ob-btn ob-btn--primary ob-btn--sm flow-need__btn",
           href: card.answerUrl,
           target: "_blank",
           rel: "noopener noreferrer",
-          text: "Approve on GitHub"
+          text: (card.action && card.action.label) || "Approve on GitHub"
         })
       );
     } else if (card.paneId !== null) {
@@ -3106,6 +3485,10 @@ function renderNeeds() {
           card.fromLive ? "Answer in Tern" : "Jump to tab"
         )
       );
+    }
+
+    if (actionButtons.length === 0 && card.action && card.action.label) {
+      actionButtons.push(el("span", { className: "cp-act__plain", text: card.action.label + " (in the orchestrator session)" }));
     }
 
     if (card.openUrl && card.openUrl !== card.answerUrl) {
@@ -3586,6 +3969,60 @@ function findLaneIdByOwner(owner) {
   return null;
 }
 
+/** The temporary "Backlog drain" goal row: progress on the tracker issue, the count left and the days to the end of 22 Dec. */
+function buildBacklogGoalCard() {
+  var b = appState.flow && isPlainObject(appState.flow.backlog) ? appState.flow.backlog : null;
+  if (!b) return null;
+  var url = safeHttpUrl(b.url);
+  var known = typeof b.done === "number" && typeof b.total === "number" && b.total >= 0;
+  var pct = known && b.total > 0 ? Math.round((b.done / b.total) * 100) : 0;
+  var days = typeof b.daysLeft === "number" ? b.daysLeft : null;
+  var daysText = days === null ? "" : days <= 0 ? "past the 22 Dec deadline" : days === 1 ? "1 day left, today is the last (22 Dec, Paris)" : days + " days left until the end of 22 Dec (Paris)";
+  var number = typeof b.number === "number" ? b.number : null;
+  var facts = [];
+  if (known) facts.push(b.done + " of " + b.total + " done");
+  if (known) facts.push((b.total - b.done) + " left");
+  if (daysText) facts.push(daysText);
+  var kids = [
+    el("div", { className: "syn-goal__head" }, [
+      el("h3", { className: "syn-goal__title", text: "Backlog drain" }),
+      el("div", { className: "syn-goal__meta" }, [
+        makePill({ status: "working", icon: "ob-ic-working", label: "Temporary" }, true),
+        el("span", { className: "syn-goal__ratio", text: known ? b.done + "/" + b.total : "count unavailable" })
+      ])
+    ])
+  ];
+  if (known) {
+    kids.push(
+      el("div", {
+        className: "flow-meter cp-backlog__meter",
+        "data-status": "done",
+        role: "progressbar",
+        "aria-label": "Backlog drain progress",
+        "aria-valuemin": "0",
+        "aria-valuemax": String(b.total),
+        "aria-valuenow": String(b.done),
+        "aria-valuetext": b.done + " of " + b.total + " done"
+      }, [el("div", { className: "flow-meter__fill", style: { width: pct + "%" } })])
+    );
+  }
+  kids.push(el("p", { className: "cp-backlog__facts", text: facts.length > 0 ? facts.join(" · ") : "The tracker could not be read; open it for the list." }));
+  if (url) {
+    kids.push(
+      el("div", { className: "flow-drawer__actions" }, [
+        el("a", {
+          className: "ob-btn ob-btn--secondary ob-btn--sm",
+          href: url,
+          target: "_blank",
+          rel: "noopener noreferrer",
+          "data-focus-key": "backlog-tracker"
+        }, [el("span", { text: number !== null ? "Open tracker #" + number : "Open tracker" }), svgIcon("ob-ic-link", "ob-icon--sm")])
+      ])
+    );
+  }
+  return el("article", { className: "syn-goal cp-backlog", id: "goal-card-backlog", tabindex: "-1", "data-status": "working" }, kids);
+}
+
 function renderGoals() {
   var flow = appState.flow;
   var countSlot = document.getElementById("goals-count");
@@ -3603,12 +4040,15 @@ function renderGoals() {
   }
 
   var goals = flow.goals.filter(isPlainObject);
-  countSlot.textContent = goals.length + (goals.length === 1 ? " goal" : " goals");
+  var backlogCard = buildBacklogGoalCard();
+  var goalTotal = goals.length + (backlogCard ? 1 : 0);
+  countSlot.textContent = goalTotal + (goalTotal === 1 ? " goal" : " goals");
 
-  if (goals.length === 0) {
+  if (goals.length === 0 && !backlogCard) {
     body.appendChild(makeEmpty("No active goals."));
     return;
   }
+  if (backlogCard) body.appendChild(backlogCard);
 
   var allDeps = getFlowDependencies();
 
@@ -3957,9 +4397,42 @@ function renderSessions() {
 
   var waitsGraph = computeLaneWaits(orderedLanes);
 
+  // A click on a Sessions gauge arc narrows the lanes to that category.
+  var shownLanes = orderedLanes;
+  var activeCat = appState.sessionFilter ? findSessionCategory(appState.sessionFilter) : null;
+  if (activeCat) {
+    var catMembers = sessBreakdown.members[activeCat.key] || [];
+    var catLaneIds = Object.create(null);
+    var catOthers = 0;
+    for (var cm = 0; cm < catMembers.length; cm++) {
+      if (catMembers[cm].kind === "lane" && catMembers[cm].id) catLaneIds[catMembers[cm].id] = true;
+      else catOthers++;
+    }
+    shownLanes = orderedLanes.filter(function (ln, li) {
+      return catLaneIds[cleanStr(ln.id) || "lane-" + li];
+    });
+    var chipText = "Filter: " + activeCat.label + " · " + shownLanes.length + (shownLanes.length === 1 ? " lane" : " lanes") +
+      (catOthers > 0 ? " and " + catOthers + (catOthers === 1 ? " other session" : " other sessions") + " (see Other sessions)" : "");
+    body.appendChild(
+      el("div", { className: "cp-sess-filter", role: "status", "data-status": activeCat.status }, [
+        svgIcon(activeCat.icon, "ob-icon--sm"),
+        el("span", { text: chipText }),
+        el("button", {
+          type: "button",
+          className: "ob-btn ob-btn--secondary ob-btn--sm",
+          "data-focus-key": "sessions-filter-clear",
+          text: "Show all lanes",
+          onClick: function () { setSessionFilter(null, false); }
+        })
+      ])
+    );
+  } else if (appState.sessionFilter) {
+    appState.sessionFilter = null;
+  }
+
   var LANE_LIMIT = 6;
-  var hasOverflow = orderedLanes.length > LANE_LIMIT;
-  var visibleCount = hasOverflow && !appState.lanesExpanded ? LANE_LIMIT : orderedLanes.length;
+  var hasOverflow = shownLanes.length > LANE_LIMIT;
+  var visibleCount = hasOverflow && !appState.lanesExpanded ? LANE_LIMIT : shownLanes.length;
 
   var list = el("div", { className: "syn-lanes-list" });
 
@@ -4213,7 +4686,7 @@ function renderSessions() {
           ]
         )
       );
-    })(orderedLanes[idx], idx);
+    })(shownLanes[idx], idx);
   }
 
   body.appendChild(list);
@@ -4228,7 +4701,7 @@ function renderSessions() {
           "aria-expanded": appState.lanesExpanded ? "true" : "false",
           text: appState.lanesExpanded
             ? "Show fewer lanes"
-            : "Show " + (orderedLanes.length - LANE_LIMIT) + " more",
+            : "Show " + (shownLanes.length - LANE_LIMIT) + " more",
           onClick: function () {
             appState.lanesExpanded = !appState.lanesExpanded;
             renderSessions();
@@ -5284,7 +5757,7 @@ function renderCapacityContent(container) {
     ])
   );
 
-  var notice = !appState.served
+  var notice = !appState.served && !u.data
     ? "Usage unavailable in offline static export."
     : u.error
       ? u.data
@@ -5338,8 +5811,12 @@ function renderCapacityContent(container) {
           meterAttrs["aria-valuenow"] = String(info.pct);
         }
 
-        winEls.push(
-          el("div", { className: "flow-cap-win", "data-status": info.status }, [
+        var capWinNode = el("div", {
+          className: "flow-cap-win",
+          "data-status": info.status,
+          role: "group",
+          "aria-label": pName + " " + (cleanStr(acc.label) || "Account") + ", " + wLabel + ": " + (info.pct !== null ? info.pct + "% remaining" : info.text) + (resetMs !== null ? ", resets " + resetStr + " Paris" : "")
+        }, [
             el("div", { className: "flow-cap-win__top" }, [
               el("span", { text: wLabel }),
               el("span", { className: "ob-cluster ob-cluster--xs" }, [
@@ -5364,8 +5841,13 @@ function renderCapacityContent(container) {
                 ? [el("div", { className: "flow-meter__fill", style: { width: info.pct + "%" } })]
                 : null
             )
-          ])
-        );
+        ]);
+        (function (node, accLabel, label, inf, rMs) {
+          attachTip(node, function () {
+            return capWindowSpec(pName, accLabel, { label: label, pct: inf.pct, text: inf.text, status: inf.status, resetMs: rMs });
+          }, null);
+        })(capWinNode, cleanStr(acc.label) || "Account", wLabel, info, resetMs);
+        winEls.push(capWinNode);
       }
 
       if (winEls.length === 0) {
@@ -5417,6 +5899,14 @@ function renderCapacityContent(container) {
 }
 
 function fetchUsage(force) {
+  if (appState.isFixture && appState.fixtureUsage) {
+    // A fixture page never reads the live capacity.
+    appState.usage.data = appState.fixtureUsage;
+    appState.usage.error = false;
+    appState.usage.lastAttempt = Date.now();
+    renderCapacityContent();
+    return;
+  }
   if (!appState.served || appState.usage.inflight) return;
   if (!force && appState.usage.lastAttempt > 0 && Date.now() - appState.usage.lastAttempt < USAGE_REOPEN_TTL_MS && appState.usage.data) {
     return;
@@ -5655,6 +6145,22 @@ function buildStepView(stepId) {
   rows.push(makeDlRow("Since", sinceEl || makeInlineUnreported()));
 
   var body = [el("dl", { className: "flow-dl" }, rows)];
+  if (step.status === "needs-you") {
+    var stepAct = links.length > 0 ? links[0].url : null;
+    body.unshift(
+      el("div", { className: "flow-drawer__actions" }, [
+        stepAct
+          ? el("a", {
+              className: "ob-btn ob-btn--primary ob-btn--sm",
+              href: stepAct,
+              target: "_blank",
+              rel: "noopener noreferrer",
+              text: cleanStr(step.id) === "approval" ? "Approve on GitHub" : "Open on GitHub"
+            })
+          : el("p", { className: "cp-act__plain", text: "This step waits for you. No link was found; do it yourself: " + title })
+      ])
+    );
+  }
   var ownerLaneId = findLaneIdByOwner(owner);
   if (ownerLaneId) {
     body.push(
@@ -7292,8 +7798,19 @@ function loadShiftedFixture() {
   return fetchJson("./fixture.json").then(function (data) {
     var rawFlow = isPlainObject(data) && isPlainObject(data.flow) ? data.flow : data;
     if (!isPlainObject(rawFlow)) throw new Error("Invalid fixture");
+    // `usage` (capacity) and `cases` (named release/needs scenarios, picked with ?case=name) ride along in the fixture.
+    var fixtureUsage = isPlainObject(rawFlow.usage) ? rawFlow.usage : null;
+    var cases = isPlainObject(rawFlow.cases) ? rawFlow.cases : null;
+    var flowOnly = Object.assign({}, rawFlow);
+    delete flowOnly.usage;
+    delete flowOnly.cases;
+    var caseName = null;
+    try { caseName = new URLSearchParams(window.location.search).get("case"); } catch (_) {}
+    if (caseName && cases && isPlainObject(cases[caseName])) Object.assign(flowOnly, cases[caseName]);
     var baseMs = parseIsoMs(rawFlow.generatedAt);
-    var shifted = baseMs !== null ? shiftIsoStrings(rawFlow, PAGE_LOAD_TIME - baseMs) : rawFlow;
+    var delta = baseMs !== null ? PAGE_LOAD_TIME - baseMs : 0;
+    var shifted = baseMs !== null ? shiftIsoStrings(flowOnly, delta) : flowOnly;
+    appState.fixtureUsage = fixtureUsage ? shiftIsoStrings(fixtureUsage, delta) : null;
     appState.shiftedFixture = shifted;
     return shifted;
   });
@@ -7429,6 +7946,7 @@ function init() {
   } catch (_) {}
 
   window.addEventListener("hashchange", handleHashCapacity);
+  wireTipGlobals();
 
   document.addEventListener("visibilitychange", function () {
     stopHighlightAnimations();
@@ -7443,7 +7961,7 @@ function init() {
 
   load().finally(function () {
     handleHashCapacity();
-    if (appState.served && !appState.usage.data && !appState.usage.inflight) {
+    if ((appState.served || appState.fixtureUsage) && !appState.usage.data && !appState.usage.inflight) {
       fetchUsage(false);
     }
     if (!document.hidden) startTimers();

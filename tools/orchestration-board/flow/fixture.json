@@ -8,7 +8,12 @@
       "unblocks": "Align the filter chips after a refresh",
       "askedAt": "2026-02-10T20:45:00.000Z",
       "lane": "DESIGN",
-      "paneId": null
+      "paneId": null,
+      "action": {
+        "label": "Answer the orchestrator",
+        "url": null,
+        "paneId": null
+      }
     },
     {
       "id": "need-staging-deploy",
@@ -16,7 +21,12 @@
       "unblocks": "Rename the geocoder fallback with keyboard navigation",
       "askedAt": "2026-02-10T20:45:00.000Z",
       "lane": "RELEASE",
-      "paneId": 5888400162839
+      "paneId": 5888400162839,
+      "action": {
+        "label": "Answer in Tern",
+        "url": null,
+        "paneId": 5888400162839
+      }
     },
     {
       "id": "need-tabs-copy",
@@ -24,7 +34,12 @@
       "unblocks": "n°168 and pr-6101 (TABS)",
       "askedAt": "2026-02-10T17:16:00.000Z",
       "lane": "TABS",
-      "paneId": 7477538062338
+      "paneId": 7477538062338,
+      "action": {
+        "label": "Answer in Tern",
+        "url": null,
+        "paneId": 7477538062338
+      }
     }
   ],
   "release": {
@@ -132,7 +147,20 @@
         "detail": null,
         "links": []
       }
-    ]
+    ],
+    "now": {
+      "stepId": "signoff/badge",
+      "step": "Notification badge signed off (#6097)",
+      "waitingOn": "you",
+      "who": "you",
+      "since": "2026-02-10T20:04:00.000Z",
+      "detail": "Waits for your review of the badge copy",
+      "action": {
+        "label": "Open on GitHub",
+        "url": "https://github.com/tyrode-dev/myParcelle/pull/6097",
+        "paneId": null
+      }
+    }
   },
   "goals": [
     {
@@ -1862,5 +1890,433 @@
     "release path: ci/main-full-green unreadable",
     "events: 3 items had no timestamp",
     "lanes: ROOF last report is 2 h 54 m old"
-  ]
+  ],
+  "backlog": {
+    "number": 6279,
+    "url": "https://github.com/tyrode-dev/myParcelle/issues/6279",
+    "title": "Drain small Suivi tickets and issues through 22 Dec",
+    "done": 11,
+    "total": 33,
+    "left": 22,
+    "daysLeft": 6,
+    "endsOn": "2026-12-22"
+  },
+  "cases": {
+    "approval": {
+      "headline": "One production deployment waits for your approval.",
+      "needsYou": [
+        {
+          "id": "deploy:9100",
+          "question": "Approve release 85ad67e1",
+          "unblocks": "the production deploy",
+          "askedAt": "2026-02-10T20:31:00.000Z",
+          "lane": "release",
+          "paneId": null,
+          "action": {
+            "label": "Approve on GitHub",
+            "url": "https://github.com/tyrode-dev/myParcelle/actions/runs/9100",
+            "paneId": null
+          }
+        }
+      ],
+      "release": {
+        "status": "ready",
+        "lastShipped": {
+          "pin": "c3c48457",
+          "at": "2026-02-10T00:02:30Z",
+          "url": "https://github.com/tyrode-dev/myParcelle/releases/tag/release-2026-02-09"
+        },
+        "eta": "as soon as you approve",
+        "steps": [
+          {
+            "id": "pr-612",
+            "label": "#612 merged and in full-green",
+            "status": "done",
+            "owner": "FIXES",
+            "since": "2026-02-10T12:00:00.000Z",
+            "detail": "merged, in full-green",
+            "links": [
+              {
+                "label": "#612",
+                "url": "https://github.com/tyrode-dev/myParcelle/pull/612"
+              }
+            ]
+          },
+          {
+            "id": "pr-613",
+            "label": "#613 merged and in full-green",
+            "status": "done",
+            "owner": "FIXES",
+            "since": "2026-02-10T13:00:00.000Z",
+            "detail": "merged, in full-green",
+            "links": [
+              {
+                "label": "#613",
+                "url": "https://github.com/tyrode-dev/myParcelle/pull/613"
+              }
+            ]
+          },
+          {
+            "id": "pr-614",
+            "label": "#614 merged and in full-green",
+            "status": "done",
+            "owner": "FIXES",
+            "since": "2026-02-10T14:00:00.000Z",
+            "detail": "merged, in full-green",
+            "links": [
+              {
+                "label": "#614",
+                "url": "https://github.com/tyrode-dev/myParcelle/pull/614"
+              }
+            ]
+          },
+          {
+            "id": "pr-615",
+            "label": "#615 merged and in full-green",
+            "status": "done",
+            "owner": "FIXES",
+            "since": "2026-02-10T15:00:00.000Z",
+            "detail": "merged, in full-green",
+            "links": [
+              {
+                "label": "#615",
+                "url": "https://github.com/tyrode-dev/myParcelle/pull/615"
+              }
+            ]
+          },
+          {
+            "id": "pr-616",
+            "label": "#616 merged and in full-green",
+            "status": "done",
+            "owner": "FIXES",
+            "since": "2026-02-10T16:00:00.000Z",
+            "detail": "merged, in full-green",
+            "links": [
+              {
+                "label": "#616",
+                "url": "https://github.com/tyrode-dev/myParcelle/pull/616"
+              }
+            ]
+          },
+          {
+            "id": "note",
+            "label": "Release note merged",
+            "status": "done",
+            "owner": "RELEASE",
+            "since": "2026-02-10T19:12:00.000Z",
+            "detail": "merged, in full-green",
+            "links": [
+              {
+                "label": "#6200",
+                "url": "https://github.com/tyrode-dev/myParcelle/pull/6200"
+              }
+            ]
+          },
+          {
+            "id": "qualify",
+            "label": "Main qualification",
+            "status": "done",
+            "owner": null,
+            "since": "2026-02-10T19:40:00.000Z",
+            "detail": "passed for 85ad67e",
+            "links": [
+              {
+                "label": "run #9001",
+                "url": "https://github.com/tyrode-dev/myParcelle/actions/runs/9001"
+              }
+            ]
+          },
+          {
+            "id": "full-green",
+            "label": "Full-green reaches main",
+            "status": "done",
+            "owner": null,
+            "since": "2026-02-10T20:02:00.000Z",
+            "detail": "at 85ad67e",
+            "links": []
+          },
+          {
+            "id": "approval",
+            "label": "Production approval",
+            "status": "needs-you",
+            "owner": "you",
+            "since": "2026-02-10T20:31:00.000Z",
+            "detail": "a production deployment is waiting for your approval",
+            "links": [
+              {
+                "label": "run #9100",
+                "url": "https://github.com/tyrode-dev/myParcelle/actions/runs/9100"
+              }
+            ]
+          },
+          {
+            "id": "deploy",
+            "label": "Production deploy",
+            "status": "queued",
+            "owner": "RELEASE",
+            "since": null,
+            "detail": "waits for approval",
+            "links": []
+          }
+        ],
+        "now": {
+          "stepId": "approval",
+          "step": "Production approval",
+          "waitingOn": "you",
+          "who": "you",
+          "since": "2026-02-10T20:31:00.000Z",
+          "detail": "a production deployment is waiting for your approval",
+          "action": {
+            "label": "Approve on GitHub",
+            "url": "https://github.com/tyrode-dev/myParcelle/actions/runs/9100",
+            "paneId": null
+          }
+        }
+      }
+    },
+    "waiting": {
+      "headline": "Nothing needs you. The release is preparing.",
+      "needsYou": [],
+      "release": {
+        "status": "preparing",
+        "lastShipped": {
+          "pin": "c3c48457",
+          "at": "2026-02-10T00:02:30Z",
+          "url": "https://github.com/tyrode-dev/myParcelle/releases/tag/release-2026-02-09"
+        },
+        "eta": "after the release note lands",
+        "steps": [
+          {
+            "id": "note",
+            "label": "Release note merged",
+            "status": "active",
+            "owner": "RELEASE",
+            "since": "2026-02-10T20:20:00.000Z",
+            "detail": "open, waiting to merge",
+            "links": [
+              {
+                "label": "#6265",
+                "url": "https://github.com/tyrode-dev/myParcelle/pull/6265"
+              }
+            ]
+          },
+          {
+            "id": "qualify",
+            "label": "Main qualification",
+            "status": "queued",
+            "owner": null,
+            "since": null,
+            "detail": "waits for the steps above",
+            "links": []
+          },
+          {
+            "id": "full-green",
+            "label": "Full-green reaches main",
+            "status": "queued",
+            "owner": null,
+            "since": null,
+            "detail": "waits for the steps above",
+            "links": []
+          },
+          {
+            "id": "approval",
+            "label": "Production approval",
+            "status": "queued",
+            "owner": null,
+            "since": null,
+            "detail": "waits for the steps above",
+            "links": []
+          },
+          {
+            "id": "deploy",
+            "label": "Production deploy",
+            "status": "queued",
+            "owner": "RELEASE",
+            "since": null,
+            "detail": "waits for approval",
+            "links": []
+          }
+        ],
+        "now": {
+          "stepId": "note",
+          "step": "Release note merged",
+          "waitingOn": "lane",
+          "who": "RELEASE",
+          "since": "2026-02-10T20:20:00.000Z",
+          "detail": "open, waiting to merge",
+          "action": null
+        }
+      }
+    },
+    "stuck": {
+      "release": {
+        "status": "blocked",
+        "lastShipped": {
+          "pin": "c3c48457",
+          "at": "2026-02-10T00:02:30Z",
+          "url": "https://github.com/tyrode-dev/myParcelle/releases/tag/release-2026-02-09"
+        },
+        "eta": null,
+        "steps": [
+          {
+            "id": "pr-6190",
+            "label": "#6190 merged and in full-green",
+            "status": "blocked",
+            "owner": "FIXES",
+            "since": "2026-02-10T18:00:00.000Z",
+            "detail": "closed without merging",
+            "links": [
+              {
+                "label": "#6190",
+                "url": "https://github.com/tyrode-dev/myParcelle/pull/6190"
+              }
+            ]
+          },
+          {
+            "id": "note",
+            "label": "Release note merged",
+            "status": "queued",
+            "owner": "RELEASE",
+            "since": null,
+            "detail": "waits for the steps above",
+            "links": []
+          },
+          {
+            "id": "qualify",
+            "label": "Main qualification",
+            "status": "queued",
+            "owner": null,
+            "since": null,
+            "detail": "waits for the steps above",
+            "links": []
+          },
+          {
+            "id": "full-green",
+            "label": "Full-green reaches main",
+            "status": "queued",
+            "owner": null,
+            "since": null,
+            "detail": "waits for the steps above",
+            "links": []
+          },
+          {
+            "id": "approval",
+            "label": "Production approval",
+            "status": "queued",
+            "owner": null,
+            "since": null,
+            "detail": "waits for the steps above",
+            "links": []
+          },
+          {
+            "id": "deploy",
+            "label": "Production deploy",
+            "status": "queued",
+            "owner": "RELEASE",
+            "since": null,
+            "detail": "waits for approval",
+            "links": []
+          }
+        ],
+        "now": {
+          "stepId": "pr-6190",
+          "step": "#6190 merged and in full-green",
+          "waitingOn": "stuck",
+          "who": "FIXES",
+          "since": "2026-02-10T18:00:00.000Z",
+          "detail": "closed without merging",
+          "action": null
+        }
+      }
+    }
+  },
+  "usage": {
+    "asOf": "2026-02-10T20:47:00.000Z",
+    "providers": [
+      {
+        "name": "Anthropic",
+        "unavailable": false,
+        "accounts": [
+          {
+            "label": "Account 1",
+            "asOf": "2026-02-10T20:46:00.000Z",
+            "windows": [
+              {
+                "label": "Shared · 7 days",
+                "remaining": 0.64,
+                "reset": "2026-02-13T09:00:00.000Z",
+                "status": "ok"
+              },
+              {
+                "label": "Shared · 5 h",
+                "remaining": 0.88,
+                "reset": "2026-02-11T00:30:00.000Z",
+                "status": "ok"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "OpenAI",
+        "unavailable": false,
+        "accounts": [
+          {
+            "label": "Account 1",
+            "asOf": "2026-02-10T20:46:00.000Z",
+            "windows": [
+              {
+                "label": "Shared · 7 days",
+                "remaining": 0.31,
+                "reset": "2026-02-14T08:00:00.000Z",
+                "status": "warning"
+              },
+              {
+                "label": "Shared · 1 h",
+                "remaining": 0.8,
+                "reset": "2026-02-10T21:20:00.000Z",
+                "status": "ok"
+              }
+            ]
+          },
+          {
+            "label": "Account 2",
+            "asOf": "2026-02-10T20:46:00.000Z",
+            "windows": [
+              {
+                "label": "Shared · 30 days",
+                "remaining": 0.0,
+                "reset": "2026-03-01T00:00:00.000Z",
+                "status": "exhausted"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "Google",
+        "unavailable": false,
+        "accounts": [
+          {
+            "label": "Account 1",
+            "asOf": "2026-02-10T20:47:00.000Z",
+            "windows": [
+              {
+                "label": "Gemini · 7 days",
+                "remaining": 0.62,
+                "reset": "2026-02-15T09:00:00.000Z",
+                "status": "ok"
+              },
+              {
+                "label": "Gemini · 5 h",
+                "remaining": 0.07,
+                "reset": "2026-02-11T01:30:00.000Z",
+                "status": "limited"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
 }

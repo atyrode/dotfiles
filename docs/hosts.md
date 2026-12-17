@@ -425,7 +425,9 @@ on-request dispatch), 100 for the rest. The journal line
 The class is a scheduling hint, never release authority: the ref's shape and
 commit are what the dispatch says, not proof of protected ancestry.
 Every slot's unit sets `restartIfChanged = false`: `atyrode apply ci-01` (or `ci-02`, `ci-03`)
-updates the unit files without restarting a running job, and each slot mints its new labels, runner image and limits at its
+updates the unit files without restarting a running job (the one exception is the first apply of the
+three-heavy-slot change on `ci-03`, which stops a still-active slot 4; see [CI host capacity](#ci-host-capacity)),
+and each slot mints its new labels, runner image and limits at its
 next one-job restart. Verify the fresh registration and labels in the runner
 list of `tyrode-dev/myParcelle`. An idle slot keeps its old registration until
 it takes a job; to force turnover, restart one slot at a time in a drained
@@ -508,18 +510,36 @@ What stays served, fleet-wide (pinned by `ci-host-slot-capacity`):
 - `ci-01-light` and `ci-untrusted-light`: slots 5 and 6, unchanged.
 - `GATE_CORES` stays 3, so `ci-03`'s three jobs budget 9 of its 12 vCPUs.
 
+**Prerequisites.** Apply `ci-03` only when both of these hold:
+
+- the myParcelle change that stops assuming four heavy slots per host has
+  landed at the same time (its health check, runner planner and CI host
+  contract and delivery docs count slots per host); applying this change alone
+  leaves myParcelle expecting a slot 4 on `ci-03` that no longer exists;
+- atyrode/dotfiles#1187 has merged first or merges together with this change,
+  because `/etc/myparcelle-ci/drain` exists only after it.
+
 **Applying the reduction (slot 4 teardown).** Drain `ci-03` first with the
-procedure of atyrode/dotfiles#1187 (`/etc/myparcelle-ci/drain on`, then
-`wait`), so no job is assigned to slot 4 and none is running when it stops;
-then `atyrode apply ci-03`, then `drain off`. On the switch, the activation
-stops `myparcelle-ci-runner-4` because the new generation no longer has the
-unit, even though `restartIfChanged = false` spares the units that remain; a
-job still running there would be killed after the 90 s stop timeout. The
-stopped unit's own `ExecStopPost` runs: it removes the slot's runner and
-engine containers and its volumes (`myparcelle-ci-runner-4*`) and verifies
-they are gone, deletes `/var/lib/myparcelle-ci-slot-4/lease`, and deletes the
-slot's just-minted GitHub registration if it never ran a job (one that ran
-its job is already gone). The apply leaves behind the now empty
+procedure of #1187: `/etc/myparcelle-ci/drain on`, then `wait`. After `wait`
+returns, every slot is already inactive: the drain stopped slot 4 and, when it
+stopped, the unit's own `ExecStopPost` ran. It removed the slot's runner and
+engine containers and its volumes (`myparcelle-ci-runner-4*`) and verified
+they were gone, deleted `/var/lib/myparcelle-ci-slot-4/lease`, and deleted the
+slot's just-minted GitHub registration if it never ran a job (one that ran its
+job is already gone; the drain also asks GitHub to delete each registration).
+Then `atyrode apply ci-03`, then `drain off`. The switch stops nothing for
+slot 4: NixOS stops a unit the new generation no longer has only if it is
+active or activating, and slot 4 is not. `drain off` starts the slots the
+drain left inactive; slot 4 no longer exists, so it is not among them.
+
+If the host was not drained, or `wait` timed out, slot 4 may still be active
+at the switch. The switch then stops `myparcelle-ci-runner-4` because the new
+generation has no such unit, even though `restartIfChanged = false` spares the
+units that remain. A job running there is killed after the 90 s stop timeout,
+and the same `ExecStopPost` cleanup then runs. Do not apply that way while
+slot 4 holds a job you care about.
+
+Either way the apply leaves behind the now empty
 `/var/lib/myparcelle-ci-slot-4/` and the Docker network `myparcelle-ci-4` in
 the CI account's engine; neither is used again, and an administrator may
 remove them (`rmdir /var/lib/myparcelle-ci-slot-4`, and `docker network rm
@@ -528,9 +548,9 @@ lease is still there and the journal has the critical `quarantined` line:
 inspect before removing the directory. Afterwards the runner list of
 `tyrode-dev/myParcelle` must show no online `ci-03-4-…` runner and
 `systemctl list-units 'myparcelle-ci-runner-*'` on `ci-03` must list 1, 2, 3,
-5 and 6. Not yet rehearsed on a host: the stop of a removed unit and its
-`ExecStopPost` are inferred from the switch's behaviour and the unit's
-source.
+5 and 6. Not yet rehearsed on a host: the drained path and the fallback stop
+are inferred from the drain's design (#1187), the switch's behaviour and the
+unit's source.
 
 **Rollback.** Set `ciHeavySlots` back to four (delete the line from the
 `ci-03` entry of `fleet/hosts.nix`), set `ci-03 = 4` in

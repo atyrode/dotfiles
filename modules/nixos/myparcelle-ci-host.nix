@@ -1,7 +1,8 @@
-# ci-01 and ci-02: the dedicated GitHub Actions runner hosts for myParcelle's
-# CI (myParcelle's deploy/README.md § The CI host contract). Both machines are
-# the same size and import this one module; only the machine's name, in its
-# runner names and journal lines, tells them apart. The runners follow the
+# ci-01, ci-02 and ci-03: the dedicated GitHub Actions runner hosts for myParcelle's
+# CI (myParcelle's deploy/README.md § The CI host contract). The machines are
+# the same size and import this one module; the machine's name, in its
+# runner names and journal lines, and its heavy slot count (`ciHeavySlots` in
+# fleet/hosts.nix: four, three on ci-03) tell them apart. The runners follow the
 # same shape as dev-01's (myparcelle-ci-runners.nix), which this module does
 # not touch; what differs is stated here so a reader of one need not diff the
 # other.
@@ -156,7 +157,15 @@ let
   # top removes `productionImageSlot` (slot 4) first; a host without it still
   # serves every other label, and release image builds go to the hosts that
   # keep it (checks/fleet/ci-host-slot-capacity.nix pins this fleet-wide).
-  heavySlotCount = host.ciHeavySlots or 4;
+  heavySlotCount =
+    let
+      count = host.ciHeavySlots or 4;
+    in
+    # Slots 5 and 6 are the light runners, so heavy slots are 1..4 at most.
+    if builtins.isInt count && count >= 1 && count <= 4 then
+      count
+    else
+      throw "myparcelle-ci-host: ciHeavySlots for ${hostId} must be an integer from 1 to 4, not ${builtins.toJSON count}";
   slotNumbers = lib.range 1 heavySlotCount ++ map lib.toInt (lib.attrNames lightSlots);
 
   # Engine-less runners: one capped container each, with no engine and no
@@ -500,11 +509,6 @@ in
     {
       assertion = reported == "/no-such-path" || reported == tokenFile;
       message = "myparcelle-ci-host expects ${tokenFile}, but sops-nix places it at ${reported}";
-    }
-    {
-      # Slots 5 and 6 are the light runners, so heavy slots are 1..4 at most.
-      assertion = builtins.isInt heavySlotCount && heavySlotCount >= 1 && heavySlotCount <= 4;
-      message = "myparcelle-ci-host: ciHeavySlots for ${hostId} must be 1 to 4, not ${toString heavySlotCount}";
     }
   ];
 

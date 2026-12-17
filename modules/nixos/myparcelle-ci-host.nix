@@ -26,6 +26,10 @@
 #              on the one repository, Administration: write), placed root-only
 #              by sops-nix. Only root's ExecStartPre reads it; the CI account
 #              receives the single-use runner configuration and nothing else.
+#              With `myparcelle.ciHost.registrar.enable` (./myparcelle-ci-registrar.nix;
+#              off on every host) there is no token: dev-01's registrar mints
+#              (and deletes) the registrations over SSH with the host's own
+#              generated key, the verbs `mint NAME`, `find NAME`, `list` and `delete ID`.
 #   labels     slots 1–4 of every CI host carry (a host whose registry entry sets
 #              `ciHeavySlots` runs slots 1 to that count instead; ci-03 runs 1–3)
 #              `self-hosted linux x64 ci-01 ci-01-heavy ci-01-small ci-shared ci-01-host`.
@@ -130,6 +134,7 @@ let
   inherit (slots) productionImageSlot lightSlots slotNumbers;
   engineMemory = slot: if slot == productionImageSlot then "6g" else "2560m";
   gateCores = 3;
+  registrar = config.myparcelle.ciHost.registrar;
 
   # Root-only, placed by sops-nix from the clan var below.
   tokenFile = "/run/secrets/vars/myparcelle-ci-github-token/token";
@@ -139,12 +144,20 @@ let
   # sits in a root-owned directory of its own: the CI account's home is
   # /var/lib/myparcelle-ci, and a job must not be able to lift the drain.
   drainFlag = "/var/lib/myparcelle-ci-drain/drain";
-  drain = import ./myparcelle-ci-drain.nix {
-    inherit pkgs repository tokenFile;
-    flag = drainFlag;
-    slots = slotNumbers;
-    runnerLog = lib.getExe runnerLog;
-  };
+  drain = import ./myparcelle-ci-drain.nix (
+    {
+      inherit pkgs repository;
+      flag = drainFlag;
+      slots = slotNumbers;
+      runnerLog = lib.getExe runnerLog;
+    }
+    // (
+      if registrar.enable then
+        { registrar = { inherit (registrar) command keyFile; }; }
+      else
+        { inherit tokenFile; }
+    )
+  );
 
   # A distinct user-defined bridge for each slot: a heavy slot's runner/engine
   # pair, or a light slot's one container. Traffic between containers on one
@@ -165,10 +178,25 @@ let
     "HOME=${home}"
   ];
 
+  # With the registrar (./myparcelle-ci-registrar.nix) the host holds no token: its slots mint and forget through
+  # dev-01 (./myparcelle-ci-registrar-mint.nix says how); the label list the unit passes is not sent.
+  registrarMint = import ./myparcelle-ci-registrar-mint.nix {
+    inherit hostId;
+    inherit (registrar) command;
+    flag = drainFlag;
+    sleep = lib.getExe' pkgs.coreutils "sleep";
+  };
+  registrarForget = ''
+    id_file="$RUNTIME_DIRECTORY/runner-id"
+    [[ -s $id_file ]] || exit 0
+    id=$(<"$id_file")
+    ${registrar.command} delete "$id" >/dev/null || true
+  '';
+
   # Root owns the slot's runtime directory. Only the single-use configuration
   # leaves it, on the downgraded job process's stdin. The token reaches curl
   # on stdin, never argv or the environment.
-  mintRunner = pkgs.writeShellApplication {
+  tokenMintRunner = pkgs.writeShellApplication {
     name = "myparcelle-ci-mint-runner";
     runtimeInputs = [
       pkgs.coreutils
@@ -199,7 +227,7 @@ let
   # Root, after the unit stops: a runner minted but never connected is removed
   # rather than left offline. A runner that ran its job is already gone, and
   # the 404 is expected.
-  forgetRunner = pkgs.writeShellApplication {
+  tokenForgetRunner = pkgs.writeShellApplication {
     name = "myparcelle-ci-forget-runner";
     runtimeInputs = [
       pkgs.coreutils
@@ -215,6 +243,22 @@ let
           "https://api.github.com/repos/${repository}/actions/runners/$id" || true
     '';
   };
+
+  registrarMintRunner = pkgs.writeShellApplication {
+    name = "myparcelle-ci-mint-runner";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.jq
+    ];
+    text = registrarMint;
+  };
+  registrarForgetRunner = pkgs.writeShellApplication {
+    name = "myparcelle-ci-forget-runner";
+    runtimeInputs = [ pkgs.coreutils ];
+    text = registrarForget;
+  };
+  mintRunner = if registrar.enable then registrarMintRunner else tokenMintRunner;
+  forgetRunner = if registrar.enable then registrarForgetRunner else tokenForgetRunner;
 
   removeJob = pkgs.writeShellApplication {
     name = "myparcelle-ci-remove-job";
@@ -452,7 +496,9 @@ let
   dockerUnit = "user@${toString uid}.service";
 in
 {
-  assertions = [
+  imports = [ ./myparcelle-ci-registrar.nix ];
+
+  assertions = lib.optionals (!registrar.enable) [
     {
       assertion = reported == "/no-such-path" || reported == tokenFile;
       message = "myparcelle-ci-host expects ${tokenFile}, but sops-nix places it at ${reported}";
@@ -460,7 +506,7 @@ in
   ];
 
   # Per machine and prompted, never shared or minted: GitHub issues the token.
-  clan.core.vars.generators.myparcelle-ci-github-token = {
+  clan.core.vars.generators.myparcelle-ci-github-token = lib.mkIf (!registrar.enable) {
     prompts."token" = {
       description = "the GitHub token that mints ${hostId}'s runner registrations (fine-grained, tyrode-dev/myParcelle only, Administration: write)";
       type = "hidden";

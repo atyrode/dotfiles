@@ -11,7 +11,13 @@
   slots,
   repository,
   # Root-only; the token reaches curl on stdin, never argv or the environment.
-  tokenFile,
+  # Null when the host registers through dev-01's registrar instead (`registrar`).
+  tokenFile ? null,
+  # The host's registrar (./myparcelle-ci-registrar.nix): `{ command, keyFile }`, the command that speaks
+  # its verbs and the SSH key it uses. Instead of the token, the drain then reads and deletes runners
+  # through `list` and `delete`, and `on` exits 75 when the registrar is unreachable
+  # (./myparcelle-ci-drain-registrar.bash). Null: the host's own token, as before.
+  registrar ? null,
   # Present while the drain is on; the slot units' ConditionPathExists names it.
   flag,
   apiBase ? "https://api.github.com",
@@ -28,8 +34,26 @@
 }:
 let
   inherit (pkgs) lib;
+  # The functions of the drain, then, with the registrar, what it replaces, then the dispatch.
+  base = builtins.readFile ./myparcelle-ci-drain.bash;
+  dispatch = "(($#)) || {\n  usage >&2\n";
+  split = lib.splitString dispatch base;
+  program =
+    if registrar == null then
+      base
+    else
+      assert lib.assertMsg (
+        lib.length split == 2
+      ) "myparcelle-ci-drain.bash: the dispatch moved, the registrar's part has no place to go";
+      lib.head split + builtins.readFile ./myparcelle-ci-drain-registrar.bash + dispatch + lib.last split;
   script = pkgs.writeShellApplication {
     name = "myparcelle-ci-drain";
+    # With the registrar, its part redefines two of the script's functions and reads variables of the other
+    # mode that nothing assigns: shellcheck sees the originals as unused and `api` and `repository` as unset.
+    excludeShellChecks = lib.optionals (registrar != null) [
+      "SC2154"
+      "SC2329"
+    ];
     runtimeInputs = [
       pkgs.coreutils
       pkgs.curl
@@ -38,9 +62,22 @@ let
     ];
     text = ''
       flag=${lib.escapeShellArg flag}
-      api=${lib.escapeShellArg apiBase}
-      repository=${lib.escapeShellArg repository}
-      token_file=${lib.escapeShellArg tokenFile}
+    ''
+    + (
+      if registrar == null then
+        assert lib.assertMsg (tokenFile != null) "myparcelle-ci-drain: a token file or a registrar";
+        ''
+          api=${lib.escapeShellArg apiBase}
+          repository=${lib.escapeShellArg repository}
+          token_file=${lib.escapeShellArg tokenFile}
+        ''
+      else
+        ''
+          registrar=${lib.escapeShellArg registrar.command}
+          token_file=${lib.escapeShellArg registrar.keyFile}
+        ''
+    )
+    + ''
       systemctl_bin=${lib.escapeShellArg systemctl}
       runner_log=${lib.escapeShellArg runnerLog}
       state_root=${lib.escapeShellArg stateRoot}
@@ -49,7 +86,7 @@ let
       start_wait=${toString startWaitSeconds}
       slots=(${lib.escapeShellArgs (map toString slots)})
     ''
-    + builtins.readFile ./myparcelle-ci-drain.bash;
+    + program;
   };
 in
 pkgs.runCommand "myparcelle-ci-drain" { } ''

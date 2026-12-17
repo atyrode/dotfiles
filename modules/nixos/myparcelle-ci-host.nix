@@ -589,10 +589,10 @@ in
       }
       {
         assertion =
-          releaseFirstCap >= 1
+          releaseFirstCap >= 0
           && releaseFirstCap < lib.length heavySlotNumbers
           && releaseFirstCap <= lib.length releaseFirstSlots;
-        message = "myparcelle-ci-host: the release-first cap must leave at least one normal heavy slot and fit the switchable slots";
+        message = "myparcelle-ci-host: the release-first cap must leave at least one normal heavy slot and fit the switchable slots (0 for a host with one heavy slot: it never switches)";
       }
     ];
 

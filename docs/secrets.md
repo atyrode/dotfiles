@@ -276,11 +276,13 @@ blocked at `clan vars check`, so run the command against the branch that declare
 it and the encrypted var merges with that PR; the token expires after 90 days, and the same
 command rotates it. A host without the var registers normally.
 
-The token goes away host by host once the CI registrar below is on
-(`myparcelle.ciHost.registrar.enable`, off on every host today): the host then
-declares the generated var `myparcelle-ci-registrar` (an ed25519 key, root
-0400) instead of the token, and holds no GitHub credential. See
-[CI host registrar](hosts.md#ci-host-registrar).
+The runner-registration token goes away host by host once the CI registrar
+below is on (`myparcelle.ciHost.registrar.enable`, off on every host today): the
+host then declares the generated var `myparcelle-ci-registrar` (an ed25519 key,
+root 0400) instead of it. Only that token disappears: a host with `signalToken`
+(ci-01) still holds the release-signal token (`Actions: read`) until phase 4, and
+its helper has no runner token to read the runner list with, so it registers
+normally. See [CI host registrar](hosts.md#ci-host-registrar).
 
 The optional WSL burst pool (the PC) holds no GitHub credential. Its runners
 sit in tyrode-dev's organisation runner group of

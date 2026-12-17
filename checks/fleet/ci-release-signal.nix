@@ -45,19 +45,27 @@ let
     "ci-release-first"
   ];
   releaseArgument = name: unit: lib.elemAt (mintWords name unit) 2;
-  # Slots 1-3 may register release-first; the production-image slot, 4, and the light slots never.
-  mayRelease =
-    unit:
-    lib.elem (lib.toInt (slotOf unit)) [
-      1
-      2
-      3
-    ];
+  # The heavy slots but the production-image slot (4) may register release-first; the light slots never.
+  switchableOf =
+    name: lib.filter (slot: slot != 4) (map (unit: lib.toInt (slotOf unit)) (heavy name));
   routed =
     name:
-    lib.all (unit: releaseArgument name unit == (if mayRelease unit then quoted queueLabels else "-")) (
-      lib.attrNames (slots name)
-    );
+    lib.all (
+      unit:
+      releaseArgument name unit
+      == (if lib.elem (lib.toInt (slotOf unit)) (switchableOf name) then quoted queueLabels else "-")
+    ) (lib.attrNames (slots name));
+  # ci-03 with one heavy slot (`ciHeavySlots = 1` is allowed): it evaluates, its cap is 0 and no slot switches.
+  oneHeavy = nixosConfigs.ci-03.extendModules {
+    modules = [
+      {
+        _module.args.host = lib.mkForce ((import ../../fleet/hosts.nix).ci-03 // { ciHeavySlots = 1; });
+      }
+    ];
+  };
+  oneHeavyUnits = lib.filterAttrs (
+    unit: _: lib.hasPrefix "myparcelle-ci-runner-" unit
+  ) oneHeavy.config.systemd.services;
   disarms =
     name:
     lib.all (
@@ -153,7 +161,18 @@ assert lib.assertMsg (lib.all
   ciHosts
 ) "every CI host's release-first mode must be what fleet/ci-release-first.nix says (default off)";
 assert lib.assertMsg (lib.all routed ciHosts)
-  "only slots 1-3 of a CI host may be minted with the release-first labels; slot 4 (production image) and the light slots never";
+  "only the heavy slots but the production-image slot may be minted with the release-first labels; the light slots never";
+assert lib.assertMsg
+  (
+    lib.all (a: a.assertion) oneHeavy.config.assertions
+    &&
+      lib.attrNames oneHeavyUnits == [
+        "myparcelle-ci-runner-1"
+        "myparcelle-ci-runner-5"
+        "myparcelle-ci-runner-6"
+      ]
+  )
+  "a CI host with one heavy slot must evaluate: slots 1, 5 and 6, every assertion true (release-first cap 0)";
 assert lib.assertMsg (lib.all disarms ciHosts)
   "every CI slot's ExecStopPost must disarm its release-first timer";
 assert lib.assertMsg
@@ -186,12 +205,17 @@ pkgs.runCommand "check-ci-release-signal"
       grep -Fx 'mode=${modeOf name}' "$script"
       grep -Fx 'host=${name}' "$script"
       grep -Fx 'cap=${toString (lib.length (heavy name) - 1)}' "$script"
-      grep -Fx 'switchable=(1 2 3)' "$script"
+      grep -Fx 'switchable=(${lib.concatMapStringsSep " " toString (switchableOf name)})' "$script"
       grep -Fx 'signal_token_file=/run/secrets/vars/myparcelle-ci-release-signal-token/token' "$script"
       grep -Fx 'token_file=/run/secrets/vars/myparcelle-ci-github-token/token' "$script"
       grep -F 'suffix=-rf' ${mintScript name "myparcelle-ci-runner-1"}
       grep -F '$slot$suffix-$(date +%s)' ${mintScript name "myparcelle-ci-runner-1"}
     '') ciHosts}
+
+    # One heavy slot: the helper's cap is 0, which its decision treats as never switching.
+    one=${oneHeavy.config.environment.etc."myparcelle-ci/release-signal".source}
+    grep -Fx 'cap=0' "$one"
+    grep -Fx 'switchable=(1)' "$one"
 
     # ci-02 and ci-03 (every host the inventory leaves at off) carry the code and
     # it does nothing: no token var, and the shipped script, run with no network and

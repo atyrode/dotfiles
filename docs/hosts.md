@@ -458,8 +458,11 @@ own addresses are refused for the CI account. The registration token is the
 root-only Clan var `myparcelle-ci-github-token`. A slot persists a lease
 before starting; it releases the lease only after verifying removal of all
 its job containers and volumes. Failed verification logs a critical journal
-entry. An administrator verifies cleanup, clears
-`/var/lib/myparcelle-ci-slot-<n>/lease`, and starts the unit again.
+entry and leaves the slot down: its start gate (an `ExecCondition`, which runs
+on every start, plus a boot-time condition) skips while the lease exists, so
+even the unit's automatic restart does not bring it back. An administrator
+verifies cleanup, removes `/var/lib/myparcelle-ci-slot-<n>/lease`, and runs
+`systemctl start myparcelle-ci-runner-<n>` again.
 myParcelle's workflow labels route CI jobs here. To follow a new runner image,
 bump its digest in the module.
 
@@ -532,11 +535,11 @@ How the flag stops a slot. systemd tests `Condition*=` only on a start from
 inactive, never on the `Restart=always` restart after a job (that start begins in
 `auto-restart-queued`, an activating state), so `ConditionPathExists` alone would
 let every slot register again five seconds after its job. Each slot therefore
-also carries `ExecCondition = test ! -e <flag>`, which runs on every start and
-before `ExecStartPre` can mint; a unit its `ExecCondition` skips is not
-restarted by `Restart=always`. The `ConditionPathExists` entry stays for boot
-and manual starts. The lease condition is unchanged and has the same restart
-gap; that is tracked separately.
+also carries `test ! -e <flag>` in its `ExecCondition` list, beside the same
+test for its lease (#1189), which runs on every start and before
+`ExecStartPre` can mint; a unit its `ExecCondition` skips is not restarted by
+`Restart=always`. The `ConditionPathExists` entries stay for boot and manual
+starts.
 
 Why this is race-free: a job is assigned only to a registered runner. Once the
 flag exists, a start whose `ExecCondition` runs afterwards is skipped, and one

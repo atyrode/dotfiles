@@ -518,6 +518,14 @@ let
       inherit lib pkgs;
       nixosConfigs = canonicalNixosConfigs;
     };
+    ci-host-slot-lease = import ./fleet/ci-host-slot-lease.nix {
+      inherit lib pkgs;
+      nixosConfigs = canonicalNixosConfigs;
+    };
+    ci-slot-lease-gate = import ./fleet/ci-slot-lease-gate.nix {
+      inherit lib pkgs;
+      slot = canonicalNixosConfigs.ci-01.config.systemd.services.myparcelle-ci-runner-1;
+    };
     github-agent-broker = import ./fleet/github-agent-broker.nix {
       inherit lib pkgs;
       nixosConfigs = canonicalNixosConfigs;

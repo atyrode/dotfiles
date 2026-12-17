@@ -80,6 +80,32 @@ called by store path, or a shell that has not yet picked up the wrapper, can
 still start one; let any hand-started daemon on the default paths exit before
 first activation.
 
+The same wrapper keeps ovnfs from changing the operator's shared
+`/home/alex/myParcelle` checkout on dev-01 and WSL (the path exists only
+there). With a private daemon (`--state`, `--mount`) too, it exits 77 for:
+
+- `ovnfs apply` and `ovnfs land` of a checkout opened on that folder, below it
+  or above it, and their raw forms `ovnfs ctl apply|land`, whatever the flags;
+- `ovnfs config set|unset` of a key that is not a daemon setting (`rules`,
+  `cache.*`, `env.*`, or any key under `--local`) and `ovnfs config edit`,
+  without `--global`, run inside the folder: they edit its `.o2/ovnfs.yml`.
+  Daemon settings such as `git_hooks` go to `~/.o2/ovnfs.yml` and pass.
+
+It asks the daemon which folder a checkout was opened on, and refuses when it
+cannot tell. On every host, `apply`, `land`, `ctl` and `config` with a flag it
+does not know are refused before any lookup, including the `--flag=true`
+spelling of known boolean flags (use `--flag`). Publish by pushing a branch
+from the checkout; the operator updates the folder with `git pull`. `pull`,
+`diff`, `snap` and the other commands pass.
+
+It is a guard against accidents in the shell client, not a security boundary.
+Some ovnfs paths still write the folder's Git metadata: `new`, `rm` and `prune`
+register and unregister the checkout's Git remote (`.git/ovnfs-remotes`, an
+include in `.git/config`, tracking refs), and a hook installer run inside a
+checkout (`pre-commit install`, with `git_hooks: true`) writes the folder's
+`.git/hooks`. The store binary, a raw call to the daemon's admin socket and any
+other process of the same user can write the folder too.
+
 The unit restarts always, not only on failure: earlyoom's SIGTERM makes the
 daemon unmount and exit 0, which `Restart=on-failure` treated as success
 (9 Dec 2026, dev-01: no agent had checkouts until someone noticed). Ten

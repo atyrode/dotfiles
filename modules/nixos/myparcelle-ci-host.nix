@@ -198,6 +198,7 @@ let
   # pair, or a light slot's one container. Traffic between containers on one
   # bridge never meets the egress table, so no two slots may share one.
   slotNetwork = slot: "myparcelle-ci-${toString slot}";
+  leaseFile = slot: "/var/lib/myparcelle-ci-slot-${toString slot}/lease";
 
   inherit (import ./myparcelle-ci-images.nix) runnerImage dindImage;
   innerDaemonConfig = builtins.toJSON {
@@ -637,12 +638,13 @@ in
           restartIfChanged = false;
           # An unverified teardown leaves the durable lease in place. The
           # operator checks job state before releasing the slot again.
-          # The drain flag is also named here for boot and manual starts. systemd tests
-          # Condition*= only on a start from inactive, never on a Restart= restart (that start
-          # begins in auto-restart-queued, an activating state), so the flag is enforced again by
-          # ExecCondition below, which runs on every start.
+          # Both the lease and the drain flag are named here for boot and manual starts.
+          # systemd tests Condition*= only on a start from inactive, never on a Restart=
+          # restart (that start begins in auto-restart-queued, an activating state), so both
+          # gates are enforced again by the ExecCondition list below, which runs on every
+          # start and whose skip Restart=always does not retry.
           unitConfig.ConditionPathExists = [
-            "!/var/lib/myparcelle-ci-slot-${toString slot}/lease"
+            "!${leaseFile slot}"
             "!${drainFlag}"
           ];
           # Waiting for the token, or for GitHub, retries forever.
@@ -653,6 +655,13 @@ in
             RuntimeDirectoryMode = "0700";
             StateDirectory = "myparcelle-ci-slot-${toString slot}";
             StateDirectoryMode = "0700";
+            # Every start, the restart after a job too: a leased slot (unverified teardown) or a
+            # drained host skips it before ExecStartPre can mint a registration. A skip is not a
+            # failure, and Restart=always does not restart a unit its ExecCondition skipped.
+            ExecCondition = [
+              "${lib.getExe' pkgs.coreutils "test"} ! -e ${leaseFile slot}"
+              "${lib.getExe' pkgs.coreutils "test"} ! -e ${drainFlag}"
+            ];
             ExecStartPre = [
               "${asCI} ${lib.getExe prepare} ${slotNetwork slot}"
               "${lib.getExe reserveSlot} ${toString slot}"
@@ -666,10 +675,6 @@ in
               else
                 "${lib.getExe startJob} ${toString slot} ${engineMemory slot} ${slotNetwork slot}";
             ExecStopPost = "${lib.getExe stopJob} ${toString slot}";
-            # Drain: with the flag set, every start (the restart after a job too) is skipped
-            # before ExecStartPre can mint a registration. A skip is not a failure, and
-            # Restart=always does not restart a unit its ExecCondition skipped.
-            ExecCondition = "${lib.getExe' pkgs.coreutils "test"} ! -e ${drainFlag}";
             Restart = "always";
             RestartSec = 5;
             TimeoutStartSec = "20min";

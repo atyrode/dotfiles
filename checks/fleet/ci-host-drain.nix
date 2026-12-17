@@ -41,9 +41,12 @@ let
     let
       units = slotUnits name;
     in
-    lib.all (unit: lib.hasSuffix "/bin/test ! -e ${flag}" units.${unit}.serviceConfig.ExecCondition) (
-      lib.attrNames units
-    );
+    lib.all (
+      unit:
+      lib.any (condition: lib.hasSuffix "/bin/test ! -e ${flag}" condition) (
+        lib.toList units.${unit}.serviceConfig.ExecCondition
+      )
+    ) (lib.attrNames units);
   commandOf = name: nixosConfigs.${name}.config.environment.etc."myparcelle-ci/drain".source;
   offPath =
     name:

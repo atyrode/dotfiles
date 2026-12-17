@@ -35,8 +35,8 @@ let
           all=$*
           while [ "$#" -gt 0 ]; do
             case $1 in
-              --json | --json=* | --state=* | --mount=* | --color=*) ;;
-              --state | --mount | --color) shift ;;
+              --json | -json | --json=* | -json=* | --state=* | -state=* | --mount=* | -mount=* | --color=* | -color=*) ;;
+              --state | -state | --mount | -mount | --color | -color) shift ;;
               *) break ;;
             esac
             shift
@@ -76,10 +76,10 @@ let
 in
 assert lib.all (
   home:
-  # The guard that refuses to write into the operator's shared myParcelle
-  # checkout, in every home that installs ovnfs.
+  # The guard for the operator's shared myParcelle checkout (a Linux path: the
+  # macbook's home is elsewhere), and no other folder.
   builtins.elem (pkgs.ovnfs-guard.override {
-    protectedSources = [ "${home.home.homeDirectory}/myParcelle" ];
+    protectedSources = [ "/home/alex/myParcelle" ];
   }) home.home.packages
   && !builtins.elem pkgs.ovnfs home.home.packages
 ) (builtins.attrValues homeConfigs);
@@ -271,10 +271,24 @@ pkgs.runCommand "check-ovnfs" { nativeBuildInputs = [ pkgs.jq ]; } ''
     # A private daemon resolves the same folders, and is asked with the same flags.
     : > "$FAKE_SOURCE_LOG"
     refused --state "$T/state" apply "$co"
-    grep -Fxq -- "--state $T/state --json source -- $co" "$FAKE_SOURCE_LOG"
+    grep -Fxq -- "--state=$T/state --json source -- $co" "$FAKE_SOURCE_LOG"
     : > "$FAKE_SOURCE_LOG"
     refused apply --mount="$T/mount" "$co"
     grep -Fxq -- "--mount=$T/mount --json source -- $co" "$FAKE_SOURCE_LOG"
+    # Single-dash globals, and a global whose value looks like help: ovnfs reads
+    # the value, then runs the command.
+    : > "$FAKE_SOURCE_LOG"
+    refused -mount -h apply "$co"
+    grep -Fxq -- "--mount=-h --json source -- $co" "$FAKE_SOURCE_LOG"
+    refused -state -h land "$co"
+    refused --state --help apply "$co"
+    refused -mount --help ctl apply "{\"checkout\":\"$co\"}"
+    refused -color -h apply --dry-run "$co"
+    refused -json apply "$co"
+    refused -json=true land "$co"
+    refused -state="$T/state" apply "$co"
+    refused apply -mount -h "$co"
+    (cd "$PROT" && refused -mount -h config set rules x)
     OVNFS_STATE="$T/state" refused land "$co"
     OVNFS_MOUNT="$T/mount" refused ctl apply "{\"checkout\":\"$co\"}"
     guard="$T/plain" refused apply "$co"
@@ -287,8 +301,16 @@ pkgs.runCommand "check-ovnfs" { nativeBuildInputs = [ pkgs.jq ]; } ''
   refused land nosuch
   refused apply -- --dry-run
   refused apply --unknown-flag other-co
+  refused apply --unknown-flag -h other-co
   refused --unknown-flag apply other-co
+  refused --unknown-flag -h land other-co
+  refused -h --unknown-flag apply other-co
   refused --unknown-flag ctl apply '{"checkout":"other-co"}'
+  refused -dry-run apply other-co
+  # ...whose value might be the word that looks like the verb.
+  refused --unknown-flag value apply root-co
+  refused -unknown-flag -h land root-co
+  refused apply -dry-run other-co
   refused ctl apply
   refused ctl apply '{}'
   refused ctl apply 'not json'
@@ -324,28 +346,52 @@ pkgs.runCommand "check-ovnfs" { nativeBuildInputs = [ pkgs.jq ]; } ''
   done
   reaches "new --name x $PROT" new --name x "$PROT"
   reaches "ls" ls
+  # A word that is only an argument of another command, or after --, is not the
+  # verb, whatever flags come before it.
+  reaches "run --rev HEAD -- git apply x.patch" run --rev HEAD -- git apply x.patch
+  reaches "run --keep -- git config user.email" run --keep -- git config user.email
+  reaches "--weird run -- git land" --weird run -- git land
+  reaches "grep -i apply root-co" grep -i apply root-co
+  reaches "new --name config" new --name config
+  reaches "new --name land" -mount "$T/mount" new --name land
+  reaches "ctl ls" -json ctl ls
+  reaches "ctl ls" ctl ls
+  reaches "ctl diff {}" -color never ctl diff "{}"
+  reaches "ls" -state "$T/state" ls
+  reaches "apply other-co" -mount -h apply other-co
+  reaches "land other-co" -json land other-co
   # Help for the guarded commands is not a write.
   reaches "apply --help" apply --help
   reaches "land -h root-co" land -h root-co
   reaches "ctl --help" ctl --help
   reaches "config set --help" config set --help
-  # Editing the folder's own .o2/ovnfs.yml from inside it, whichever way in.
+  reaches "apply root-co --help" apply root-co --help
+  reaches "apply --help" -mount x apply --help
+  # Editing the folder's own .o2/ovnfs.yml from inside it, whichever way in:
+  # `config set|unset` of a key that is not a daemon setting (rules, cache.*,
+  # env.*), any key under --local, and `edit`.
   for dir in "$PROT" "$PROT/sub" "$T/home/alias"; do
-    for sub in "set git_hooks true" "set git_hooks true --local" "set --append rules x" "unset git_hooks" "edit" "--json set git_hooks true" "set git_hooks true --global --local"; do
+    for sub in "set rules x" "set --append rules x" "set rules x --global --local" "set env.setup x" "unset cache.web.key" "set git_hooks true --local" "unset git_hooks --local" "edit" "edit --local" "--json set rules x" "-json set rules x"; do
       # shellcheck disable=SC2086
       (cd "$dir" && refused config $sub)
     done
-    (cd "$dir" && refused --state "$T/state" config set git_hooks true)
-    # The dotfiles-managed ~/.o2/ovnfs.yml is not the folder's.
-    (cd "$dir" && reaches "config set --global git_hooks true" config set --global git_hooks true)
-    (cd "$dir" && reaches "config set git_hooks true --global" config set git_hooks true --global)
+    (cd "$dir" && refused --state "$T/state" config set rules x)
+    (cd "$dir" && refused -state "$T/state" config unset rules)
+    # A daemon setting goes to the dotfiles-managed ~/.o2/ovnfs.yml, as does
+    # anything under --global, whichever folder it runs in.
+    (cd "$dir" && reaches "config set git_hooks true" config set git_hooks true)
+    (cd "$dir" && reaches "config unset stale_purge" config unset stale_purge)
+    (cd "$dir" && reaches "config set --global rules x" config set --global rules x)
+    (cd "$dir" && reaches "config set rules x --global" config set rules x --global)
+    (cd "$dir" && reaches "config edit --global" config edit --global)
     (cd "$dir" && reaches "config list" config list)
-    (cd "$dir" && reaches "config get git_hooks" config get git_hooks)
+    (cd "$dir" && reaches "config get rules" config get rules)
     (cd "$dir" && reaches "ls" ls)
   done
   for dir in "$T/home" "$T/home/other" "$T/home/myParcelle-preview"; do
-    (cd "$dir" && reaches "config set git_hooks true" config set git_hooks true)
+    (cd "$dir" && reaches "config set rules x" config set rules x)
     (cd "$dir" && reaches "config set --local git_hooks true" config set --local git_hooks true)
+    (cd "$dir" && reaches "config edit" config edit)
   done
   # `--` ends the flags: a later --global is a value, not the scope.
   (cd "$PROT" && refused config set rules -- --global)
@@ -367,6 +413,6 @@ pkgs.runCommand "check-ovnfs" { nativeBuildInputs = [ pkgs.jq ]; } ''
   "$guard" apply baked-co 2>"$T/err"
   test "$?" = 77
   set -e
-  grep -Fq '/nonexistent/protected/myParcelle is never written through ovnfs' "$T/err"
+  grep -Fq '/nonexistent/protected/myParcelle is not changed through ovnfs' "$T/err"
   touch "$out"
 ''

@@ -7,8 +7,9 @@
 # (macbook, portable profiles) it is the plain client. On every host, and for a
 # private daemon too, it also refuses (exit 77) each command that would write
 # into a protected source folder: `apply` and `land` of a checkout opened on
-# it, `ctl apply|land`, and `config set|unset|edit` run inside it. The
-# parameters are baked in at build time so the check can aim them at fixtures.
+# it, `ctl apply|land`, and `config` edits of the folder's own file run
+# inside it. The parameters are baked in at build time so the check can aim
+# them at fixtures.
 {
   bash,
   coreutils,

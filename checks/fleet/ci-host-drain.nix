@@ -1,5 +1,7 @@
 # The CI hosts' admission drain: every runner slot of every CI host is gated by
-# the drain flag (beside its lease), the root command that sets the flag is
+# the drain flag (beside its lease; ConditionPathExists for boot and manual starts
+# and ExecCondition for the Restart= restart, where systemd tests no condition;
+# ci-host-drain-systemd runs that restart), the root command that sets the flag is
 # built from the host's own slot list, flag and token paths, and is at a fixed
 # /etc path, never on PATH. The script itself runs against a fake GitHub and a
 # fake systemctl, and the units' shipped conditions are evaluated by systemd.
@@ -32,6 +34,16 @@ let
         "!${flag}"
       ]
     ) (lib.attrNames units);
+  # systemd tests Condition*= only on a start from inactive, never on the
+  # restart after a job, so each slot's ExecCondition must name the flag too.
+  skipsOnFlag =
+    name:
+    let
+      units = slotUnits name;
+    in
+    lib.all (unit: lib.hasSuffix "/bin/test ! -e ${flag}" units.${unit}.serviceConfig.ExecCondition) (
+      lib.attrNames units
+    );
   commandOf = name: nixosConfigs.${name}.config.environment.etc."myparcelle-ci/drain".source;
   offPath =
     name:
@@ -50,8 +62,12 @@ let
   fakeSystemctl = pkgs.writeShellScript "fake-systemctl" ''
     exec ${pkgs.python3}/bin/python3 ${./ci-host-drain-systemctl.py} "$@"
   '';
+  fakeRunnerLog = pkgs.writeShellScript "fake-runner-log" ''
+    exec cat ${root}/logs/"$1"
+  '';
   drain = import ../../modules/nixos/myparcelle-ci-drain.nix {
     inherit pkgs;
+    runnerLog = "${fakeRunnerLog}";
     slots = lib.range 1 6;
     repository = "tyrode-dev/myParcelle";
     tokenFile = "${root}/token";
@@ -66,6 +82,8 @@ let
 in
 assert lib.assertMsg (lib.all gated ciHosts)
   "every CI runner slot must carry both !<its lease> and !${flag} in ConditionPathExists";
+assert lib.assertMsg (lib.all skipsOnFlag ciHosts)
+  "every CI runner slot must carry ExecCondition = test ! -e ${flag}: Restart=always does not re-check ConditionPathExists";
 assert lib.assertMsg (lib.all offPath ciHosts)
   "the drain command is a libexec helper at a fixed /etc path, never on PATH";
 pkgs.runCommand "check-ci-host-drain"

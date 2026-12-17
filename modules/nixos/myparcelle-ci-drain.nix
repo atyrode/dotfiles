@@ -16,6 +16,9 @@
   flag,
   apiBase ? "https://api.github.com",
   systemctl ? "${pkgs.systemd}/bin/systemctl",
+  # `<runnerLog> <slot>` prints the slot's runner container log (the CI
+  # account's Docker, so root cannot reach it directly) and fails if it cannot.
+  runnerLog,
   stateRoot ? "/var/lib",
   runtimeRoot ? "/run",
   pollSeconds ? 5,
@@ -39,6 +42,7 @@ let
       repository=${lib.escapeShellArg repository}
       token_file=${lib.escapeShellArg tokenFile}
       systemctl_bin=${lib.escapeShellArg systemctl}
+      runner_log=${lib.escapeShellArg runnerLog}
       state_root=${lib.escapeShellArg stateRoot}
       runtime_root=${lib.escapeShellArg runtimeRoot}
       poll=${lib.escapeShellArg (toString pollSeconds)}

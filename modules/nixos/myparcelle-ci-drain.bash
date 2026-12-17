@@ -1,13 +1,16 @@
 # shellcheck shell=bash
 # Host-wide admission drain for a CI host's runner slots (see
 # ./myparcelle-ci-drain.nix, which prepends the variables used below: flag,
-# api, repository, token_file, systemctl_bin, state_root, runtime_root,
-# poll, start_wait and the slots array).
+# api, repository, token_file, systemctl_bin, runner_log, state_root,
+# runtime_root, poll, start_wait and the slots array).
 #
-#   on      create the drain flag, then, for each slot holding a minted runner,
-#           ask GitHub to delete that registration; a deletion GitHub accepts
-#           means the runner can take no job, so the slot is stopped. A slot
-#           running a job is left to finish.
+#   on      create the drain flag, then, for each slot holding a minted runner
+#           that GitHub does not report busy, ask GitHub to delete that
+#           registration. Once GitHub accepts, and the slot's own runner log
+#           shows no job reached it first, the slot is stopped. A slot running
+#           a job is left to finish. The flag stops later starts: each slot's
+#           ExecCondition (./myparcelle-ci-host.nix) refuses to start while it
+#           exists, including the automatic restart after a job.
 #   off     remove the flag and start the slots the drain left inactive.
 #   status  the flag and one line per slot.
 #   wait    block until every slot is inactive, or the timeout passes.
@@ -32,7 +35,8 @@ Usage: myparcelle-ci-drain on | off | status | wait [--timeout SECONDS]
 
   on      Stop admitting jobs: set the drain flag, delete the idle slots'
           runner registrations at GitHub and stop those slots. A slot running
-          a job is left to finish; its restart is then blocked by the flag.
+          a job is left to finish; once it ends, the slot does not start again
+          while the flag is set (a manual start or restart is skipped too).
   off     Remove the flag and start the slots the drain left inactive.
   status  Whether the drain is set, and each slot's state.
   wait    Block until every slot is inactive (default timeout 3600 seconds).
@@ -147,26 +151,73 @@ inspect() {
 
 errors=0
 
-# drain_registered SLOT RUNNER_ID: the only place a slot is stopped. 2xx from
-# GitHub is the one proof the runner was removed; anything else leaves the unit
-# alone, and only the runner's own busy flag turns that into "finishing a job".
-drain_registered() {
-  local slot=$1 id=$2 refused
-  github DELETE "$id"
-  refused=$code
-  if [[ $refused == 2?? ]]; then
-    if "$systemctl_bin" stop "$(slot_unit "$slot")"; then
-      say "slot $slot: runner $id removed from GitHub; slot stopped"
-    else
-      warn "slot $slot: runner $id removed from GitHub but stopping the unit failed"
-      errors=$((errors + 1))
-    fi
-  elif runner_busy "$id" && [[ $busy == yes ]]; then
-    say "slot $slot: running a job (GitHub did not remove runner $id, HTTP $refused); it stops when the job ends"
-  else
-    warn "slot $slot: GitHub answered HTTP $refused removing runner $id and does not report it busy; left running"
-    errors=$((errors + 1))
+# job_started SLOT: 0 when the slot's runner log shows a job reached it (the
+# Worker process starts only for a job, as myparcelle-ci-job-weight.sh relies
+# on), 1 when it does not, 2 when the log cannot be read.
+job_started() {
+  local log
+  log=$("$runner_log" "$1") || return 2
+  if grep -q -e '^\[WORKER ' -e 'Running job: ' <<<"$log"; then
+    return 0
   fi
+  return 1
+}
+
+# drain_registered SLOT RUNNER_ID: the only place a slot is stopped. A runner
+# GitHub reports busy is never deleted. 2xx from GitHub to the deletion is the
+# only proof the registration was removed, and even then the slot is stopped
+# only if its own runner log shows no job reached it first: GitHub has been seen
+# accepting the removal of a runner that had just been given one. Anything else
+# leaves the unit alone. The removal is remembered in the flag directory, so
+# `on` can be repeated when the slot could not be stopped (GitHub then answers
+# 404 for the id).
+drain_registered() {
+  local slot=$1 id=$2 marker refused rc=0
+  marker=$flag_dir/removed-$slot
+  if [[ -s $marker && $(<"$marker") == "$id" ]]; then
+    say "slot $slot: runner $id was removed from GitHub by an earlier on"
+  else
+    if ! runner_busy "$id"; then
+      warn "slot $slot: GitHub answered HTTP $code reading runner $id; left running"
+      errors=$((errors + 1))
+      return 0
+    fi
+    if [[ $busy == yes ]]; then
+      say "slot $slot: running a job (runner $id is busy); not removed, it does not start again once the job ends"
+      return 0
+    fi
+    github DELETE "$id"
+    if [[ $code != 2?? ]]; then
+      refused=$code
+      if runner_busy "$id" && [[ $busy == yes ]]; then
+        say "slot $slot: running a job (GitHub refused to remove runner $id, HTTP $refused); it does not start again once the job ends"
+      else
+        warn "slot $slot: GitHub answered HTTP $refused removing runner $id and does not report it busy; left running"
+        errors=$((errors + 1))
+      fi
+      return 0
+    fi
+    printf '%s\n' "$id" >"$marker"
+  fi
+  job_started "$slot" || rc=$?
+  case $rc in
+    0)
+      warn "slot $slot: a job reached runner $id before GitHub removed it; left running to finish (it may fail)"
+      ;;
+    1)
+      if "$systemctl_bin" stop "$(slot_unit "$slot")"; then
+        rm -f "$marker"
+        say "slot $slot: runner $id removed from GitHub; slot stopped"
+      else
+        warn "slot $slot: runner $id removed from GitHub but stopping the unit failed"
+        errors=$((errors + 1))
+      fi
+      ;;
+    *)
+      warn "slot $slot: runner $id removed from GitHub but its log cannot be read to rule out a job; left running, run on again"
+      errors=$((errors + 1))
+      ;;
+  esac
 }
 
 cmd_on() {
@@ -184,7 +235,7 @@ cmd_on() {
       inspect "$slot"
       case $phase in
         down) say "slot $slot: already inactive" ;;
-        restarting) say "slot $slot: between jobs; the flag blocks its next start" ;;
+        restarting) say "slot $slot: between jobs; its next start is refused while the flag is set" ;;
         starting) next+=("$slot") ;;
         registered) drain_registered "$slot" "$rid" ;;
         *)
@@ -214,7 +265,7 @@ cmd_on() {
 cmd_off() {
   local slot
   lock
-  rm -f "$flag"
+  rm -f "$flag" "$flag_dir"/removed-*
   say "drain flag removed"
   for slot in "${slots[@]}"; do
     inspect "$slot"

@@ -52,7 +52,10 @@ class Handler(BaseHTTPRequestHandler):
         assert self.path.startswith(prefix), self.path
         rid = int(self.path[len(prefix):])
         requests.append((self.command, rid, self.headers.get("Authorization")))
-        status, payload = runners.get(rid, {}).get(self.command, (404, {"message": "Not Found"}))
+        answer = runners.get(rid, {}).get(self.command, (404, {"message": "Not Found"}))
+        if isinstance(answer, list):  # successive answers, the last one stays
+            answer = answer.pop(0) if len(answer) > 1 else answer[0]
+        status, payload = answer
         body = json.dumps(payload).encode() if payload is not None else b""
         self.send_response(status)
         self.send_header("Content-Length", str(len(body)))
@@ -78,6 +81,8 @@ def reset():
     shutil.rmtree(ROOT + "/var", ignore_errors=True)
     shutil.rmtree(ROOT + "/run", ignore_errors=True)
     shutil.rmtree(FAKE, ignore_errors=True)
+    shutil.rmtree(ROOT + "/logs", ignore_errors=True)
+    os.makedirs(ROOT + "/logs")
     os.makedirs(ROOT + "/var/lib")
     os.makedirs(ROOT + "/run")
     os.makedirs(FAKE)
@@ -103,12 +108,32 @@ def unit(slot, active, sub, runner=None, **extra):
         os.unlink(f"{directory}/runner-id")
 
 
-def registered(slot, runner, delete, busy=None, **extra):
-    """An active slot holding a runner; GitHub's answers for deleting and reading it."""
+IDLE_LOG = "[RUNNER 2026-12-09 22:35:19Z INFO Runner] Listening for Jobs\n"
+JOB_LOG = IDLE_LOG + "[WORKER 2026-12-09 22:35:20Z INFO Worker] Version: 2.338.2\n"
+
+
+def runner_log(slot, text):
+    """What the slot's runner container has logged; None: the log cannot be read."""
+    path = f"{ROOT}/logs/{slot}"
+    if text is None:
+        if os.path.exists(path):
+            os.unlink(path)
+    else:
+        with open(path, "w") as f:
+            f.write(text)
+
+
+def registered(slot, runner, delete, busy=None, log=IDLE_LOG, get=None, **extra):
+    """An active slot holding a runner: GitHub's answers for deleting and reading it
+    (busy: one answer for every read, or a list of successive ones) and its log."""
     unit(slot, "active", "running", runner=runner, **extra)
     runners[runner] = {"DELETE": delete}
     if busy is not None:
-        runners[runner]["GET"] = (200, {"id": runner, "busy": busy})
+        reads = busy if isinstance(busy, list) else [busy]
+        runners[runner]["GET"] = [(200, {"id": runner, "busy": b}) for b in reads]
+    if get is not None:
+        runners[runner]["GET"] = get
+    runner_log(slot, log)
 
 
 def lease(slot):
@@ -155,7 +180,8 @@ def requested():
 
 reset()
 
-# --- on: an accepted deletion stops an idle slot; a busy slot is left to finish.
+# --- on: an idle slot's runner is read, deleted and, once GitHub accepts, stopped;
+# a busy one is never deleted and left to finish.
 registered(1, 101, (204, None), busy=False)
 registered(2, 102, (422, {"message": "Bad request - Runner is running a job"}), busy=True)
 unit(4, "inactive", "dead")
@@ -165,7 +191,7 @@ code, out, err = run("on")
 assert code == 0, (code, out, err)
 assert flag_set()
 assert touched("stop") == [1, 6], calls()
-assert sorted(requested()) == [("DELETE", 101), ("DELETE", 102), ("DELETE", 106), ("GET", 102)], requests
+assert sorted(requested()) == [("DELETE", 101), ("DELETE", 106), ("GET", 101), ("GET", 102), ("GET", 106)], requests
 assert all(auth == f"Bearer {TOKEN}" for _, _, auth in requests), requests
 assert "slot 1: runner 101 removed from GitHub; slot stopped" in out, out
 assert "slot 2: running a job" in out, out
@@ -178,24 +204,52 @@ assert not leaks, f"the token reached a process argv or environment: {leaks}"
 assert TOKEN not in out + err
 assert TOKEN not in json.dumps(calls())
 
-# --- on: a refusal that is not a job is never guessed: left running, reported, nonzero.
+# --- on: what GitHub will not confirm is never guessed: left running, reported, nonzero.
 reset()
 registered(1, 101, (204, None), busy=False)
-registered(2, 102, (500, {"message": "boom"}), busy=False)
-registered(3, 103, (403, {"message": "Resource not accessible"}))  # GitHub will not say it is busy either
-registered(4, 104, (404, {"message": "Not Found"}), busy=False)  # 404 is not "already gone": it also means no access
+registered(2, 102, (500, {"message": "boom"}), busy=[False, False])
+registered(3, 103, (204, None), get=(403, {"message": "Resource not accessible"}))
+registered(4, 104, (404, {"message": "Not Found"}), busy=[False, False])  # 404 is not "already gone": it also means no access
+registered(5, 105, (422, {"message": "Runner is running a job"}), busy=[False, True])  # a job arrived meanwhile
 code, out, err = run("on")
 assert code == 1, (code, out, err)
 assert touched("stop") == [1], calls()
-for slot, runner, status in ((2, 102, 500), (3, 103, 403), (4, 104, 404)):
-    assert f"slot {slot}: GitHub answered HTTP {status} removing runner {runner}" in err, err
+assert "slot 2: GitHub answered HTTP 500 removing runner 102" in err, err
+assert "slot 3: GitHub answered HTTP 403 reading runner 103" in err, err
+assert ("DELETE", 103) not in requested(), requests
+assert "slot 4: GitHub answered HTTP 404 removing runner 104" in err, err
+assert "slot 5: running a job (GitHub refused to remove runner 105, HTTP 422)" in out, out
 assert "not drained: 3 slot(s)" in err and flag_set(), err
 
-# A stop that fails after an accepted deletion is an error too.
+# A job that reached the runner before its removal was accepted is not stopped.
 reset()
-registered(1, 101, (204, None), stop_fails=True)
+registered(1, 101, (204, None), busy=False, log=JOB_LOG)
+code, out, err = run("on")
+assert code == 0 and touched("stop") == [], (code, out, err)
+assert "slot 1: a job reached runner 101 before GitHub removed it; left running to finish" in err, err
+
+# A log that cannot be read rules nothing out: the slot is left, and a second `on`
+# (GitHub now answers 404 for the removed runner) finishes without asking again.
+reset()
+registered(1, 101, (204, None), busy=False, log=None)
+code, out, err = run("on")
+assert code == 1 and touched("stop") == [] and "its log cannot be read" in err, (code, out, err)
+assert os.path.exists(f"{os.path.dirname(FLAG)}/removed-1")
+runners[101] = {}
+runner_log(1, IDLE_LOG)
+del requests[:]
+code, out, err = run("on")
+assert code == 0 and touched("stop") == [1] and requests == [], (code, out, err, requests)
+assert "was removed from GitHub by an earlier on" in out, out
+assert not os.path.exists(f"{os.path.dirname(FLAG)}/removed-1")
+
+# A stop that fails after an accepted deletion is an error too, and is remembered.
+reset()
+registered(1, 101, (204, None), busy=False, stop_fails=True)
 code, out, err = run("on")
 assert code == 1 and "stopping the unit failed" in err, (code, out, err)
+assert run("off")[0] == 0  # the remembered removal goes with the flag
+assert not os.path.exists(f"{os.path.dirname(FLAG)}/removed-1")
 
 # A GitHub that does not answer is no acceptance.
 reset()
@@ -203,7 +257,7 @@ registered(1, 101, (204, None), busy=False)
 server.shutdown()
 server.server_close()
 code, out, err = run("on")
-assert code == 1 and touched("stop") == [] and "HTTP 000" in err, (code, out, err)
+assert code == 1 and touched("stop") == [] and "HTTP 000 reading runner 101" in err, (code, out, err)
 server = serve()
 
 # --- on: a slot still starting has no registration yet; it is handled once it mints one.
@@ -216,10 +270,11 @@ unit(
         {"ActiveState": "active", "SubState": "running", "write": {f"{ROOT}/run/myparcelle-ci-runner-3/runner-id": "303\n"}},
     ],
 )
-runners[303] = {"DELETE": (204, None)}
+runners[303] = {"GET": (200, {"busy": False}), "DELETE": (204, None)}
+runner_log(3, IDLE_LOG)
 code, out, err = run("on")
 assert code == 0, (code, out, err)
-assert touched("stop") == [3] and requested() == [("DELETE", 303)], (calls(), requests)
+assert touched("stop") == [3] and requested() == [("GET", 303), ("DELETE", 303)], (calls(), requests)
 
 # ... or, if it never does, `on` refuses to call the host drained, and stops nothing.
 reset()

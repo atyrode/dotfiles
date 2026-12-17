@@ -191,6 +191,7 @@ let
     inherit pkgs repository tokenFile;
     flag = drainFlag;
     slots = slotNumbers;
+    runnerLog = lib.getExe runnerLog;
   };
 
   # A distinct user-defined bridge for each slot: a heavy slot's runner/engine
@@ -398,6 +399,15 @@ let
   asCI =
     "${lib.getExe' pkgs.util-linux "setpriv"} --reuid=${user} --regid=${user} --clear-groups "
     + "${lib.getExe' pkgs.coreutils "env"} -i ${lib.escapeShellArgs dockerEnvironment}";
+
+  # Root's drain reads a slot's runner log through the CI account's engine, the
+  # only one that holds the container.
+  runnerLog = pkgs.writeShellApplication {
+    name = "myparcelle-ci-runner-log";
+    text = ''
+      exec ${asCI} ${lib.getExe' docker "docker"} logs "myparcelle-ci-runner-$1" 2>&1
+    '';
+  };
 
   startJob = pkgs.writeShellApplication {
     name = "myparcelle-ci-start-job";
@@ -622,13 +632,15 @@ in
           # one-job restart (one job, de-register, restart). Cost: a change reaches a slot when its running job ends, and an
           # idle slot keeps its old registration until it takes a job. A change that must apply at once (a limit, a
           # security fix) needs `systemctl restart myparcelle-ci-runner-<n>` on a drained slot, one at a time;
-          # `/etc/myparcelle-ci/drain on` drains them without a check-then-stop race (docs/hosts.md).
+          # with the drain flag set a manual restart is skipped, so use `/etc/myparcelle-ci/drain on`, wait,
+          # apply, then `off` (docs/hosts.md).
           restartIfChanged = false;
           # An unverified teardown leaves the durable lease in place. The
           # operator checks job state before releasing the slot again.
-          # The drain flag is the second gate: with it set, a slot whose job ended restarts
-          # (Restart=always), fails this condition and stays inactive, so it never mints
-          # another registration. Only root (the drain command, via `etc`) sets it.
+          # The drain flag is also named here for boot and manual starts. systemd tests
+          # Condition*= only on a start from inactive, never on a Restart= restart (that start
+          # begins in auto-restart-queued, an activating state), so the flag is enforced again by
+          # ExecCondition below, which runs on every start.
           unitConfig.ConditionPathExists = [
             "!/var/lib/myparcelle-ci-slot-${toString slot}/lease"
             "!${drainFlag}"
@@ -654,6 +666,10 @@ in
               else
                 "${lib.getExe startJob} ${toString slot} ${engineMemory slot} ${slotNetwork slot}";
             ExecStopPost = "${lib.getExe stopJob} ${toString slot}";
+            # Drain: with the flag set, every start (the restart after a job too) is skipped
+            # before ExecStartPre can mint a registration. A skip is not a failure, and
+            # Restart=always does not restart a unit its ExecCondition skipped.
+            ExecCondition = "${lib.getExe' pkgs.coreutils "test"} ! -e ${drainFlag}";
             Restart = "always";
             RestartSec = 5;
             TimeoutStartSec = "20min";

@@ -572,6 +572,10 @@ let
       inherit lib pkgs;
       nixosConfigs = canonicalNixosConfigs;
     };
+    ci-host-drain-systemd = import ./fleet/ci-host-drain-systemd.nix {
+      inherit pkgs;
+      nixosConfigs = canonicalNixosConfigs;
+    };
     resource-guard = import ./atyrode/agent-resource-guard.nix {
       inherit lib pkgs;
       nixosConfigs = canonicalNixosConfigs;

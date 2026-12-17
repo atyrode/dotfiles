@@ -427,8 +427,11 @@ Every slot's unit sets `restartIfChanged = false`: `atyrode apply ci-01` (or `ci
 updates the unit files without restarting a running job, and each slot mints its new labels, runner image and limits at its
 next one-job restart. Verify the fresh registration and labels in the runner
 list of `tyrode-dev/myParcelle`. An idle slot keeps its old registration until
-it takes a job; to force turnover, restart one slot at a time in a drained
-window after confirming it is online and idle with no eligible work queued.
+it takes a job; to force turnover, [drain the host](#ci-host-admission-drain),
+wait for its running jobs, apply, then end the drain: each slot then starts from
+the applied definition. With the drain set a manual start or restart of a slot is
+skipped (it exits 0 and the slot stays down), so slots cannot be restarted one
+at a time under it.
 Each runner gets `GATE_CORES=3` so four concurrent jobs size their workers for the
 12 vCPUs together, not 12 each. Runner containers have no memory limit of their own
 (the application under test reads its cgroup limit and refuses heavy work near it);
@@ -479,6 +482,119 @@ default of the agent-tools contract on other hosts), systemd-resolved's global
 LLMNR and mDNS responders (their sockets listen on every address even with the
 per-link switches off) and systemd-oomd, because earlyoom (the host-wide
 system service in `dev-memory.nix`) is the host memory guard.
+
+### CI host admission drain
+
+Checking that a CI slot is idle and then stopping it races an assignment: the
+six slots mint one-job registrations independently and restart after teardown,
+and a job can be assigned between the check and the stop. `restartIfChanged =
+false` protects a running job, and the lease is a teardown safeguard; neither
+stops new assignments. The drain does, on one host at a time. As root on the
+CI host (the operator's own SSH access; no sudo or polkit rule grants it to
+anyone else), run the helper at its fixed path, never on `PATH`:
+
+```sh
+/etc/myparcelle-ci/drain on        # stop admitting jobs
+/etc/myparcelle-ci/drain status    # drain: on|off, then one line per slot
+/etc/myparcelle-ci/drain wait --timeout 3600
+/etc/myparcelle-ci/drain off       # resume
+```
+
+- `on` creates the root-owned flag `/var/lib/myparcelle-ci-drain/drain`, then,
+  for each slot that holds a minted runner, reads that runner at GitHub with the
+  root-only `myparcelle-ci-github-token` (read by root, sent to `curl` on stdin
+  only, as `forgetRunner` does). A runner GitHub reports `busy` is never deleted:
+  it is running a job and the slot is left to finish. Otherwise `on` deletes the
+  registration. Only a 2xx answer counts as removed, and even then the slot is
+  stopped only if its own runner log (the container's, read through the CI
+  account's engine) shows no job reached it first (no `[WORKER ` line, the signal
+  `myparcelle-ci-job-weight.sh` uses, and no `Running job: ` line); if one did, the slot is left to finish and
+  reported, because that job may fail. Any other answer leaves the slot
+  running: if a second read shows the runner busy it is running a job, otherwise
+  `on` reports the slot, keeps the flag and exits 1. A 404 or a refusal is never
+  taken as "gone", and a log that cannot be read rules nothing out. A removal
+  `on` made but could not finish (the stop or the log read failed) is remembered in
+  `/var/lib/myparcelle-ci-drain/removed-<slot>`, so repeating `on` finishes it
+  although GitHub now answers 404. A slot still starting, with no registration
+  yet, is waited for up to two minutes. `on` is safe to repeat.
+- `status` prints `drain: on|off` and, per slot, `inactive-by-drain`,
+  `inactive`, `quarantined` (its lease is present), `running-job`,
+  `idle-registered`, `starting`, `restarting` or `other (why)`. Run as root,
+  since the registrations are root-readable.
+- `wait [--timeout SECONDS]` (default 3600) blocks until every slot is inactive;
+  it exits 1 on timeout, naming the slots, and 2 if the flag is not set.
+- `off` removes the flag and starts, without waiting, every slot that is
+  inactive and has no lease. It also starts a slot an operator stopped for
+  another reason, so check `status` first. The flag survives a reboot: slots stay
+  down until `off`.
+
+Turnover for a host change is: `on`, `wait`, apply, `off`. There is no per-slot
+mode and no way to restart one slot under the drain.
+
+How the flag stops a slot. systemd tests `Condition*=` only on a start from
+inactive, never on the `Restart=always` restart after a job (that start begins in
+`auto-restart-queued`, an activating state), so `ConditionPathExists` alone would
+let every slot register again five seconds after its job. Each slot therefore
+also carries `test ! -e <flag>` in its `ExecCondition` list, beside the same
+test for its lease (#1189), which runs on every start and before
+`ExecStartPre` can mint; a unit its `ExecCondition` skips is not restarted by
+`Restart=always`. The `ConditionPathExists` entries stay for boot and manual
+starts.
+
+Why this is race-free: a job is assigned only to a registered runner. Once the
+flag exists, a start whose `ExecCondition` runs afterwards is skipped, and one
+that ran before is already in start-up, where `on` waits for its registration
+and removes it. A registration that exists is removed in one call at GitHub,
+which is expected to refuse a runner that already holds a job. The remaining
+risk is GitHub's side: removals of runners that had just been given a job have
+been reported as accepted
+([actions-runner-controller#4736](https://github.com/actions/actions-runner-controller/issues/4736),
+[#4756](https://github.com/actions/actions-runner-controller/issues/4756)), and a
+job could still arrive between the log check and the stop. `on` narrows that
+window (busy read first, log check after the deletion) but cannot close it; a job
+lost that way fails with the runner's shutdown signal and needs a re-run.
+
+Verified by the checks, not on a host: `ci-host-drain` runs the helper against a
+fake GitHub and `systemctl` (busy, refused, unreadable, job-in-log, repeat,
+status, wait, off, lock, token never in argv or environment) and asserts every
+slot of every CI host carries both gates. `ci-host-drain-systemd` boots a VM
+with a slot-shaped unit under the shipped gates and the shipped helper: a job
+ends with the flag set and the slot stays down without minting again, a manual
+restart and a reboot leave it down, `off` starts it. It does not run Docker, the
+runner, the real token or live GitHub.
+
+Not verified: that GitHub refuses to delete a runner that is running a job (HTTP
+422 is expected, but the code relies only on "2xx means removed, anything else
+means not removed"); that the runner read reports `busy` as soon as a job is
+assigned; that the Worker log line appears before the removal can be accepted;
+and everything about the real hosts' units, Docker and token. `on` has no
+per-slot mode, so rehearse at host level before relying on it for the #1174
+rollout: pick one host in a quiet window (the others carry the same labels, so
+work continues) and
+
+1. confirm `systemctl cat myparcelle-ci-runner-{1..6}` shows the `ExecCondition`
+   and both conditions, `status` reports `drain: off`, and note each slot's
+   runner id;
+2. get one slot to `running-job` (a disposable long job) and one to
+   `idle-registered`;
+3. run `on`: expect exit 0; record the HTTP codes and `busy` reads: the idle
+   runner deleted (2xx) and its slot stopped, the busy runner not deleted and its
+   job still running (if GitHub removed a busy runner, stop: that is a blocker);
+4. when the job ends, within 30 s `systemctl show -p
+   ActiveState,SubState,Result,ConditionResult,NRestarts` shows the slot inactive
+   (record `Result` and `ConditionResult`), the journal shows the skip, no new runner
+   `<host>-<slot>-<epoch>` appears for 10 minutes or more while jobs are queued,
+   and `wait --timeout 900` exits 0;
+5. after `off`, restart one slot and run `on` while it is still starting:
+   expect `on` to wait, then delete and stop it or leave it busy;
+6. if a reboot is permitted, reboot with the flag set: every slot returns
+   `inactive-by-drain`;
+7. run `off`: the flag and any `removed-<slot>` markers go, slots without a lease
+   start and register with the expected labels;
+8. check that the drain's output and the runner journals over the window do not
+   contain the token.
+
+The WSL pool (`ci-burst`) has its own, unrelated drain.
 
 ### Memory pressure on dev-01
 

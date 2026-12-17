@@ -526,6 +526,14 @@ let
       inherit lib pkgs;
       slot = canonicalNixosConfigs.ci-01.config.systemd.services.myparcelle-ci-runner-1;
     };
+    ci-host-drain = import ./fleet/ci-host-drain.nix {
+      inherit lib pkgs;
+      nixosConfigs = canonicalNixosConfigs;
+    };
+    ci-host-drain-systemd = import ./fleet/ci-host-drain-systemd.nix {
+      inherit pkgs;
+      nixosConfigs = canonicalNixosConfigs;
+    };
     github-agent-broker = import ./fleet/github-agent-broker.nix {
       inherit lib pkgs;
       nixosConfigs = canonicalNixosConfigs;
@@ -576,14 +584,6 @@ let
   // lib.optionalAttrs isLinux {
     # The resource guard evaluates the Linux module branch (earlyoom is a
     # Linux-only package), so it exists on Linux systems only.
-    ci-host-drain = import ./fleet/ci-host-drain.nix {
-      inherit lib pkgs;
-      nixosConfigs = canonicalNixosConfigs;
-    };
-    ci-host-drain-systemd = import ./fleet/ci-host-drain-systemd.nix {
-      inherit pkgs;
-      nixosConfigs = canonicalNixosConfigs;
-    };
     resource-guard = import ./atyrode/agent-resource-guard.nix {
       inherit lib pkgs;
       nixosConfigs = canonicalNixosConfigs;

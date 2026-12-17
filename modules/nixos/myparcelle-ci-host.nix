@@ -187,6 +187,7 @@ let
   # pair, or a light slot's one container. Traffic between containers on one
   # bridge never meets the egress table, so no two slots may share one.
   slotNetwork = slot: "myparcelle-ci-${toString slot}";
+  leaseFile = slot: "/var/lib/myparcelle-ci-slot-${toString slot}/lease";
 
   inherit (import ./myparcelle-ci-images.nix) runnerImage dindImage;
   innerDaemonConfig = builtins.toJSON {
@@ -609,8 +610,12 @@ in
           # security fix) needs `systemctl restart myparcelle-ci-runner-<n>` on a drained slot, one at a time.
           restartIfChanged = false;
           # An unverified teardown leaves the durable lease in place. The
-          # operator checks job state before releasing the slot again.
-          unitConfig.ConditionPathExists = "!/var/lib/myparcelle-ci-slot-${toString slot}/lease";
+          # operator checks job state before releasing the slot again. The
+          # condition covers boot and manual starts; systemd does not
+          # re-evaluate it on an automatic restart, so the same gate is an
+          # ExecCondition, which runs on every start and whose skip
+          # Restart=always does not retry.
+          unitConfig.ConditionPathExists = "!${leaseFile slot}";
           # Waiting for the token, or for GitHub, retries forever.
           startLimitIntervalSec = 0;
           serviceConfig = {
@@ -619,6 +624,10 @@ in
             RuntimeDirectoryMode = "0700";
             StateDirectory = "myparcelle-ci-slot-${toString slot}";
             StateDirectoryMode = "0700";
+            # A list, so another gate can add its own ExecCondition line.
+            ExecCondition = [
+              "${lib.getExe' pkgs.coreutils "test"} ! -e ${leaseFile slot}"
+            ];
             ExecStartPre = [
               "${asCI} ${lib.getExe prepare} ${slotNetwork slot}"
               "${lib.getExe reserveSlot} ${toString slot}"

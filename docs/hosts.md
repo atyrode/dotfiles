@@ -455,8 +455,11 @@ own addresses are refused for the CI account. The registration token is the
 root-only Clan var `myparcelle-ci-github-token`. A slot persists a lease
 before starting; it releases the lease only after verifying removal of all
 its job containers and volumes. Failed verification logs a critical journal
-entry. An administrator verifies cleanup, clears
-`/var/lib/myparcelle-ci-slot-<n>/lease`, and starts the unit again.
+entry and leaves the slot down: its start gate (an `ExecCondition`, which runs
+on every start, plus a boot-time condition) skips while the lease exists, so
+even the unit's automatic restart does not bring it back. An administrator
+verifies cleanup, removes `/var/lib/myparcelle-ci-slot-<n>/lease`, and runs
+`systemctl start myparcelle-ci-runner-<n>` again.
 myParcelle's workflow labels route CI jobs here. To follow a new runner image,
 bump its digest in the module.
 

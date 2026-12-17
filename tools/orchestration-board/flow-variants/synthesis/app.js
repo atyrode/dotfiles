@@ -491,10 +491,12 @@ function getReleaseStatusMeta(raw) {
 }
 
 function makePill(meta, small, extraIconClass) {
+  var cls = small ? "ob-pill ob-pill--sm" : "ob-pill";
+  if (meta.pillClass) cls += " " + meta.pillClass;
   return el(
     "span",
     {
-      className: small ? "ob-pill ob-pill--sm" : "ob-pill",
+      className: cls,
       "data-status": meta.status
     },
     [
@@ -1528,14 +1530,26 @@ function openPresenceDialog() {
 
   var away = S.presence.mode !== "away";
   var agents = getRecipients();
+  var askIdx = getAskIndex();
   var active = 0;
   var waiting = 0;
-  var bLanes = getBoardLanes();
-  for (var i = 0; i < bLanes.length; i++) {
-    if (!agents.has(bLanes[i].id)) continue;
-    if (bLanes[i].state === "working") active++;
-    if (bLanes[i].state === "waiting on you") waiting++;
-  }
+  agents.forEach(function (id) {
+    var fl = findFlowLane(id);
+    var rl = findRawLane(id);
+    var bl = findBoardLane(id);
+    var candidate = fl || rl || { id: id };
+    var sk = extractItemSessionKey(candidate);
+    var held = isSessionHeld(sk, fl ? fl.held : undefined);
+    if (held) return;
+    if (sessionHasAsk(candidate, askIdx, true)) {
+      waiting++;
+    } else if (
+      (fl && (fl.working === true || fl.health === "working" || (Array.isArray(fl.flags) && fl.flags.indexOf("working") !== -1))) ||
+      (bl && bl.state === "working")
+    ) {
+      active++;
+    }
+  });
   var other = Math.max(0, agents.size - active - waiting);
   var impact = agents.size
     ? active + " working · " + waiting + " waiting · " + other + " idle or offline."
@@ -1746,6 +1760,7 @@ function getNeedsCards() {
         askedAt: cleanStr(n.askedAt),
         ms: parseIsoMs(n.askedAt),
         lane: cleanStr(n.lane),
+        laneId: cleanStr(n.lane),
         paneId: paneId,
         sessionKey: sessionKeyForPane(paneId),
         more: 0,
@@ -1771,6 +1786,7 @@ function getNeedsCards() {
       askedAt: a.since,
       ms: parseIsoMs(a.since),
       lane: a.laneLabel || (a.lane ? getLaneName(a.lane) : null),
+      laneId: cleanStr(a.lane),
       paneId: a.paneId,
       sessionKey: a.sessionKey || sessionKeyForPane(a.paneId),
       more: a.more,
@@ -1799,6 +1815,132 @@ function isWaitingOnOperatorText(text) {
   return /\b(?:you|your|operator)\b/i.test(text);
 }
 
+function extractItemPaneId(item) {
+  if (!item) return null;
+  if (isValidPaneId(item.paneId)) return item.paneId;
+  if (isPlainObject(item.session) && isValidPaneId(item.session.paneId)) return item.session.paneId;
+  if (cleanStr(item.id)) {
+    var rl = findRawLane(item.id);
+    if (rl && isPlainObject(rl.session) && isValidPaneId(rl.session.paneId)) return rl.session.paneId;
+  }
+  return null;
+}
+
+function extractItemSessionKey(item) {
+  if (!item) return null;
+  var direct = cleanStr(item.sessionKey);
+  if (direct) return direct;
+  if (isPlainObject(item.session) && cleanStr(item.session.sessionKey)) return cleanStr(item.session.sessionKey);
+  if (cleanStr(item.id)) {
+    var rl = findRawLane(item.id);
+    if (rl && isPlainObject(rl.session) && cleanStr(rl.session.sessionKey)) return cleanStr(rl.session.sessionKey);
+  }
+  return null;
+}
+
+function getAskIndex() {
+  var idx = {
+    lanes: new Set(),
+    sessionKeys: new Set(),
+    paneIds: new Set()
+  };
+
+  function addLaneRef(val) {
+    var s = cleanStr(val);
+    if (!s) return;
+    idx.lanes.add(s.toLowerCase());
+    var mapped = getLaneName(s);
+    if (cleanStr(mapped)) idx.lanes.add(cleanStr(mapped).toLowerCase());
+  }
+
+  var needs = getNeedsCards().cards;
+  for (var i = 0; i < needs.length; i++) {
+    var c = needs[i];
+    if (c.sessionKey && isSessionHeld(c.sessionKey)) continue;
+    if (cleanStr(c.laneId)) addLaneRef(c.laneId);
+    else if (!c.fromLive && cleanStr(c.lane)) addLaneRef(c.lane);
+    if (cleanStr(c.sessionKey)) idx.sessionKeys.add(cleanStr(c.sessionKey));
+    if (isValidPaneId(c.paneId)) idx.paneIds.add(c.paneId);
+  }
+
+  var activeAsks = computeActiveAsks();
+  for (var j = 0; j < activeAsks.length; j++) {
+    var a = activeAsks[j];
+    if (a.sessionKey && isSessionHeld(a.sessionKey)) continue;
+    if (cleanStr(a.lane)) addLaneRef(a.lane);
+    if (cleanStr(a.sessionKey)) idx.sessionKeys.add(cleanStr(a.sessionKey));
+    if (isValidPaneId(a.paneId)) idx.paneIds.add(a.paneId);
+  }
+
+  return idx;
+}
+
+function sessionHasAsk(item, askIdx, isLane) {
+  if (!item) return false;
+  var idx = askIdx || getAskIndex();
+  var pid = extractItemPaneId(item);
+  if (isValidPaneId(pid) && idx.paneIds.has(pid)) return true;
+  var sk = extractItemSessionKey(item);
+  if (sk && idx.sessionKeys.has(sk)) return true;
+  if (isLane !== false) {
+    var idStr = cleanStr(item.id);
+    if (idStr && idx.lanes.has(idStr.toLowerCase())) return true;
+    var nameStr = cleanStr(item.name);
+    if (nameStr && idx.lanes.has(nameStr.toLowerCase())) return true;
+  }
+  return false;
+}
+
+function isUnconfirmedOperatorClaim(item, held, hasAsk) {
+  return Boolean(!held && !hasAsk && item && isWaitingOnOperatorText(cleanStr(item.waitingOn)));
+}
+
+function getUnconfirmedOperatorClaims(askIdx) {
+  var idx = askIdx || getAskIndex();
+  var out = [];
+  var lanes = getFlowLanes();
+  for (var i = 0; i < lanes.length; i++) {
+    var l = lanes[i];
+    var held = isSessionHeld(extractItemSessionKey(l), l.held);
+    var hasAsk = !held && sessionHasAsk(l, idx, true);
+    if (isUnconfirmedOperatorClaim(l, held, hasAsk)) {
+      out.push({
+        kind: "lane",
+        id: cleanStr(l.id) || "lane-" + i,
+        name: cleanStr(l.name) || (cleanStr(l.id) || "lane-" + i).toUpperCase(),
+        waitingOn: cleanStr(l.waitingOn)
+      });
+    }
+  }
+  var others = getOtherSessions();
+  for (var j = 0; j < others.length; j++) {
+    var o = others[j];
+    var oHeld = isSessionHeld(extractItemSessionKey(o), o.held);
+    var oAsk = !oHeld && sessionHasAsk(o, idx, false);
+    if (isUnconfirmedOperatorClaim(o, oHeld, oAsk)) {
+      out.push({
+        kind: "session",
+        id: o.id,
+        name: o.name,
+        waitingOn: cleanStr(o.waitingOn)
+      });
+    }
+  }
+  return out;
+}
+
+function getLaneStatusMeta(lane, held, hasAsk, isClaim) {
+  if (held) return { status: "held", icon: "ob-ic-parked", label: "Held" };
+  if (hasAsk) return { status: "waiting-you", icon: "ob-ic-waiting-you", label: "Waiting on you" };
+  if (lane && lane.health === "waiting" && isClaim) {
+    return { status: "unknown", icon: "ob-ic-unknown", label: "Waiting · unconfirmed", pillClass: "ob-pill--unconfirmed" };
+  }
+  if (lane && lane.health === "waiting") {
+    return { status: "waiting-session", icon: "ob-ic-waiting-session", label: "Waiting on a session" };
+  }
+  return getHealthMeta(lane ? lane.health : "unknown");
+}
+
 function computeSessionsBreakdown() {
   var flow = appState.flow;
   var hasFlowLanes = Boolean(flow && Array.isArray(flow.lanes));
@@ -1811,25 +1953,23 @@ function computeSessionsBreakdown() {
       total: 0,
       working: 0,
       waitingYou: 0,
+      laneWaitingYou: 0,
+      otherWaitingYou: 0,
       waitingSession: 0,
       held: 0,
       other: 0
     };
   }
 
-  var activeAsks = computeActiveAsks();
-  var askLanes = new Set();
-  var askSessionKeys = new Set();
-  for (var a = 0; a < activeAsks.length; a++) {
-    if (activeAsks[a].lane) askLanes.add(activeAsks[a].lane);
-    if (activeAsks[a].sessionKey) askSessionKeys.add(activeAsks[a].sessionKey);
-  }
+  var askIdx = getAskIndex();
 
   var counts = {
     reported: true,
     total: 0,
     working: 0,
     waitingYou: 0,
+    laneWaitingYou: 0,
+    otherWaitingYou: 0,
     waitingSession: 0,
     held: 0,
     other: 0
@@ -1838,16 +1978,20 @@ function computeSessionsBreakdown() {
   for (var i = 0; i < managed.length; i++) {
     var l = managed[i];
     counts.total++;
-    var held = isSessionHeld(l.sessionKey, l.held);
+    var held = isSessionHeld(extractItemSessionKey(l), l.held);
     if (held) {
       counts.held++;
       continue;
     }
-    var hasAsk = Boolean((l.id && askLanes.has(l.id)) || (l.sessionKey && askSessionKeys.has(l.sessionKey)));
+    var hasAsk = sessionHasAsk(l, askIdx, true);
+    var isClaim = isUnconfirmedOperatorClaim(l, false, hasAsk);
     var h = typeof l.health === "string" ? l.health : "unknown";
     var isWorkingLane = h === "working" || l.working === true || (Array.isArray(l.flags) && l.flags.indexOf("working") !== -1);
-    if (hasAsk || (h === "waiting" && isWaitingOnOperatorText(l.waitingOn))) {
+    if (hasAsk) {
       counts.waitingYou++;
+      counts.laneWaitingYou++;
+    } else if (h === "waiting" && isClaim) {
+      counts.other++;
     } else if (h === "waiting") {
       counts.waitingSession++;
     } else if (isWorkingLane) {
@@ -1860,15 +2004,19 @@ function computeSessionsBreakdown() {
   for (var j = 0; j < other.length; j++) {
     var s = other[j];
     counts.total++;
-    var sHeld = isSessionHeld(s.sessionKey, s.held);
+    var sHeld = isSessionHeld(extractItemSessionKey(s), s.held);
     if (sHeld) {
       counts.held++;
       continue;
     }
-    var sAsk = Boolean(s.sessionKey && askSessionKeys.has(s.sessionKey));
+    var sAsk = sessionHasAsk(s, askIdx, false);
+    var sClaim = isUnconfirmedOperatorClaim(s, false, sAsk);
     var sh = typeof s.health === "string" ? s.health : null;
-    if (sAsk || (sh === "waiting" && isWaitingOnOperatorText(s.waitingOn))) {
+    if (sAsk) {
       counts.waitingYou++;
+      counts.otherWaitingYou++;
+    } else if (sh === "waiting" && sClaim) {
+      counts.other++;
     } else if (sh === "waiting") {
       counts.waitingSession++;
     } else if (sh === "working" || s.working === true) {
@@ -1892,7 +2040,10 @@ function computeProviderCapacitySummaries() {
     var pName = cleanStr(prov.name) || "Provider";
     var unavailable = Boolean(prov.unavailable);
     var accounts = Array.isArray(prov.accounts) ? prov.accounts.filter(isPlainObject) : [];
-    var lowest = null;
+    var totalAccounts = accounts.length;
+    var limitedAccounts = 0;
+    var bestAccount = null;
+    var lowestAccountPct = null;
     var anyStale = false;
     var anyUnknown = false;
     var fallbackWin = null;
@@ -1901,9 +2052,13 @@ function computeProviderCapacitySummaries() {
       var acc = accounts[a];
       var accTime = cleanStr(acc.asOf) || cleanStr(u.data.asOf);
       var wins = Array.isArray(acc.windows) ? acc.windows.filter(isPlainObject) : [];
+      var accLowest = null;
+      var accHasLimitedRaw = false;
+
       for (var w = 0; w < wins.length; w++) {
         var win = wins[w];
         var rawStatus = cleanStr(win.status);
+        var rawLow = rawStatus ? rawStatus.toLowerCase() : null;
         var info = usageWindowInfo(win, accTime, unavailable);
         var wLabel = cleanStr(win.label) || "Window";
         var resetMs = parseIsoMs(win.reset);
@@ -1915,18 +2070,42 @@ function computeProviderCapacitySummaries() {
           anyStale = true;
           continue;
         }
-        if (rawStatus === "unknown" || info.pct === null) {
+        if (rawLow === "unknown" || info.pct === null) {
           anyUnknown = true;
           continue;
         }
-        if (!lowest || info.pct < lowest.pct) {
-          lowest = {
+        if (rawLow === "limited" || rawLow === "warning" || rawLow === "exhausted") {
+          accHasLimitedRaw = true;
+        }
+        if (!accLowest || info.pct < accLowest.pct) {
+          accLowest = {
             pct: info.pct,
-            status: rawStatus === "limited" && info.status === "done" ? "stale" : info.status,
-            limited: rawStatus === "limited",
+            rawLow: rawLow,
             label: wLabel,
             resetStr: resetStr,
             resetMs: resetMs
+          };
+        }
+      }
+
+      if (accLowest !== null) {
+        var isAccLimited = accLowest.pct <= 25 || accHasLimitedRaw;
+        if (isAccLimited) limitedAccounts++;
+        if (lowestAccountPct === null || accLowest.pct < lowestAccountPct) {
+          lowestAccountPct = accLowest.pct;
+        }
+        if (
+          !bestAccount ||
+          accLowest.pct > bestAccount.pct ||
+          (accLowest.pct === bestAccount.pct && bestAccount.isLimited && !isAccLimited)
+        ) {
+          bestAccount = {
+            pct: accLowest.pct,
+            rawLow: accLowest.rawLow,
+            label: accLowest.label,
+            resetStr: accLowest.resetStr,
+            resetMs: accLowest.resetMs,
+            isLimited: isAccLimited
           };
         }
       }
@@ -1940,33 +2119,50 @@ function computeProviderCapacitySummaries() {
         badgeText: "Unavailable",
         badgeIcon: "ob-ic-unknown",
         valText: "Unknown",
-        subText: "Telemetry unavailable"
+        subText: "Telemetry unavailable",
+        accountCount: totalAccounts,
+        limitedCount: 0,
+        lowestAccountPct: null,
+        accountsNote: null
       });
-    } else if (lowest) {
-      var badgeText = lowest.limited
-        ? "Limited"
-        : lowest.pct <= 10
-          ? "Critical"
-          : lowest.pct <= 25
-            ? "Low"
-            : "OK";
-      var badgeIcon = lowest.limited
-        ? "ob-ic-stale"
-        : lowest.pct <= 10
-          ? "ob-ic-blocked"
-          : lowest.pct <= 25
-            ? "ob-ic-stale"
-            : "ob-ic-done";
-      var subParts = [lowest.label];
-      if (lowest.resetStr) subParts.push("resets " + lowest.resetStr);
+    } else if (bestAccount !== null) {
+      var badgeStatus;
+      var badgeText;
+      var badgeIcon;
+      if (bestAccount.pct <= 10 || bestAccount.rawLow === "exhausted") {
+        badgeStatus = "blocked";
+        badgeText = "Critical";
+        badgeIcon = "ob-ic-blocked";
+      } else if (bestAccount.rawLow === "limited") {
+        badgeStatus = "stale";
+        badgeText = "Limited";
+        badgeIcon = "ob-ic-stale";
+      } else if (bestAccount.pct <= 25 || bestAccount.rawLow === "warning") {
+        badgeStatus = "stale";
+        badgeText = "Low";
+        badgeIcon = "ob-ic-stale";
+      } else {
+        badgeStatus = "done";
+        badgeText = "OK";
+        badgeIcon = "ob-ic-done";
+      }
+      var subParts = [bestAccount.label];
+      if (bestAccount.resetStr) subParts.push("resets " + bestAccount.resetStr);
+      var accountsNote = totalAccounts > 1 && limitedAccounts > 0
+        ? limitedAccounts + " of " + totalAccounts + " accounts limited · lowest " + lowestAccountPct + "%"
+        : null;
       out.push({
         name: pName,
-        pct: lowest.pct,
-        status: lowest.status,
+        pct: bestAccount.pct,
+        status: badgeStatus,
         badgeText: badgeText,
         badgeIcon: badgeIcon,
-        valText: lowest.pct + "% left",
-        subText: subParts.join(" · ")
+        valText: bestAccount.pct + "% left",
+        subText: subParts.join(" · "),
+        accountCount: totalAccounts,
+        limitedCount: limitedAccounts,
+        lowestAccountPct: lowestAccountPct,
+        accountsNote: accountsNote
       });
     } else if (anyStale) {
       out.push({
@@ -1976,7 +2172,11 @@ function computeProviderCapacitySummaries() {
         badgeText: "Stale",
         badgeIcon: "ob-ic-stale",
         valText: "Stale",
-        subText: fallbackWin ? fallbackWin.label + " · snapshot stale" : "Snapshot stale"
+        subText: fallbackWin ? fallbackWin.label + " · snapshot stale" : "Snapshot stale",
+        accountCount: totalAccounts,
+        limitedCount: 0,
+        lowestAccountPct: null,
+        accountsNote: null
       });
     } else {
       out.push({
@@ -1986,7 +2186,11 @@ function computeProviderCapacitySummaries() {
         badgeText: "Unknown",
         badgeIcon: "ob-ic-unknown",
         valText: "Unknown",
-        subText: fallbackWin ? fallbackWin.label + " · not reported" : (anyUnknown ? "Status unknown" : "Not reported")
+        subText: fallbackWin ? fallbackWin.label + " · not reported" : (anyUnknown ? "Status unknown" : "Not reported"),
+        accountCount: totalAccounts,
+        limitedCount: 0,
+        lowestAccountPct: null,
+        accountsNote: null
       });
     }
   }
@@ -2557,7 +2761,8 @@ function buildCapacityInstrument() {
   var bodyNodes = [];
   var tagMeta = { status: "unknown", icon: "ob-ic-unknown", label: "Unknown" };
   var ariaSummary = "Capacity: loading";
-  var footLabel = "Lowest remaining window";
+  var footLabel = "Best account per provider";
+  var footTitle = null;
 
   if (!appState.served && !u.data) {
     tagMeta = { status: "unknown", icon: "ob-ic-unknown", label: "Offline" };
@@ -2614,13 +2819,21 @@ function buildCapacityInstrument() {
 
     for (var i = 0; i < summaries.length; i++) {
       var item = summaries[i];
-      if (item.pct !== null && (lowestPct === null || item.pct < lowestPct)) {
-        lowestPct = item.pct;
+      if (item.pct !== null) {
+        if (lowestPct === null || item.pct < lowestPct) lowestPct = item.pct;
+        if ((rankMap[item.status] || 0) > (rankMap[worstStatus] || 0)) {
+          worstStatus = item.status;
+        }
       }
-      if ((rankMap[item.status] || 0) > (rankMap[worstStatus] || 0)) {
-        worstStatus = item.status;
-      }
-      parts.push(item.name + " " + item.valText + " (" + item.badgeText + ")");
+      parts.push(
+        item.name +
+          " " +
+          item.valText +
+          " (" +
+          item.badgeText +
+          ")" +
+          (item.accountsNote ? ", " + item.accountsNote : "")
+      );
 
       var meterWrapAttrs = {
         className: "cp-cap-row",
@@ -2628,7 +2841,13 @@ function buildCapacityInstrument() {
       };
       if (item.pct !== null) {
         meterWrapAttrs.role = "meter";
-        meterWrapAttrs["aria-label"] = item.name + " capacity, " + item.valText + ", " + item.badgeText;
+        meterWrapAttrs["aria-label"] =
+          item.name +
+          " capacity, " +
+          item.valText +
+          ", " +
+          item.badgeText +
+          (item.accountsNote ? ", " + item.accountsNote : "");
         meterWrapAttrs["aria-valuemin"] = "0";
         meterWrapAttrs["aria-valuemax"] = "100";
         meterWrapAttrs["aria-valuenow"] = String(item.pct);
@@ -2637,39 +2856,50 @@ function buildCapacityInstrument() {
         meterWrapAttrs["aria-label"] = item.name + " capacity, " + item.badgeText;
       }
 
-      rows.push(
-        el("div", meterWrapAttrs, [
-          el("div", { className: "cp-cap-row__top" }, [
-            el("span", { className: "cp-cap-row__name-wrap" }, [
-              el("span", { className: "cp-cap-row__name", text: item.name }),
-              el("span", { className: "cp-cap-row__badge", "data-status": item.status }, [
-                svgIcon(item.badgeIcon, "ob-icon--sm"),
-                el("span", { text: item.badgeText })
-              ])
-            ]),
-            el("span", { className: "cp-cap-row__val", text: item.valText })
+      var rowChildren = [
+        el("div", { className: "cp-cap-row__top" }, [
+          el("span", { className: "cp-cap-row__name-wrap" }, [
+            el("span", { className: "cp-cap-row__name", text: item.name }),
+            el("span", { className: "cp-cap-row__badge", "data-status": item.status }, [
+              svgIcon(item.badgeIcon, "ob-icon--sm"),
+              el("span", { text: item.badgeText })
+            ])
           ]),
-          buildCapacityMeterSvg(item),
-          el("span", { className: "cp-cap-row__sub", text: item.subText, title: item.subText })
-        ])
-      );
+          el("span", { className: "cp-cap-row__val", text: item.valText })
+        ]),
+        buildCapacityMeterSvg(item),
+        el("span", { className: "cp-cap-row__sub", text: item.subText, title: item.subText })
+      ];
+      if (item.accountsNote) {
+        rowChildren.push(el("span", { className: "cp-cap-row__accounts", text: item.accountsNote }));
+      }
+
+      rows.push(el("div", meterWrapAttrs, rowChildren));
     }
 
     if (lowestPct !== null) {
+      var minLabel = "Lowest " + lowestPct + "%";
       tagMeta =
         worstStatus === "blocked"
-          ? { status: "blocked", icon: "ob-ic-blocked", label: lowestPct + "% min" }
+          ? { status: "blocked", icon: "ob-ic-blocked", label: minLabel }
           : worstStatus === "stale"
-            ? { status: "stale", icon: "ob-ic-stale", label: lowestPct + "% min" }
-            : { status: "done", icon: "ob-ic-done", label: lowestPct + "% min" };
-    } else if (worstStatus === "stale") {
-      tagMeta = { status: "stale", icon: "ob-ic-stale", label: "Stale" };
+            ? { status: "stale", icon: "ob-ic-stale", label: minLabel }
+            : { status: "done", icon: "ob-ic-done", label: minLabel };
+    } else {
+      for (var j = 0; j < summaries.length; j++) {
+        if ((rankMap[summaries[j].status] || 0) > (rankMap[worstStatus] || 0)) {
+          worstStatus = summaries[j].status;
+        }
+      }
+      if (worstStatus === "stale") {
+        tagMeta = { status: "stale", icon: "ob-ic-stale", label: "Stale" };
+      }
     }
     ariaSummary = "Capacity: " + parts.join(", ");
     bodyNodes.push(el("div", { className: "cp-cap-list" }, rows));
     if (u.data && cleanStr(u.data.asOf)) {
       var asMs = parseIsoMs(u.data.asOf);
-      if (asMs !== null) footLabel = "As of " + fmtParisHHMM(asMs) + " Paris";
+      if (asMs !== null) footTitle = "As of " + fmtParisHHMM(asMs) + " Paris";
     }
   }
 
@@ -2698,7 +2928,7 @@ function buildCapacityInstrument() {
       ]),
       el("div", { className: "cp-inst__body" }, bodyNodes),
       el("div", { className: "cp-inst__foot" }, [
-        el("span", { className: "cp-inst__foot-text" }, [
+        el("span", { className: "cp-inst__foot-text", title: footTitle }, [
           svgIcon("ob-ic-fold-capacity", "ob-icon--sm"),
           el("span", { text: footLabel })
         ]),
@@ -3672,41 +3902,51 @@ function renderSessions() {
     goalsById[gId] = flowGoals[gi];
   }
 
-  // Fallback open PR counts & live ask counts
+  // Fallback open PR counts & single ask index
   var fallbackPrCounts = Object.create(null);
   var openPrs = openPrsSummary().all;
   for (var p = 0; p < openPrs.length; p++) {
     if (openPrs[p].lane) fallbackPrCounts[openPrs[p].lane] = (fallbackPrCounts[openPrs[p].lane] || 0) + 1;
   }
-  var activeAskLanes = new Set();
-  var activeAsks = computeActiveAsks();
-  for (var a = 0; a < activeAsks.length; a++) {
-    if (activeAsks[a].lane) activeAskLanes.add(activeAsks[a].lane);
-  }
+  var askIdx = getAskIndex();
+  var sessBreakdown = computeSessionsBreakdown();
 
-  // Compute summary metrics across all ordered lanes
+  // Compute summary metrics across all ordered lanes (counts match Sessions gauge)
   var workingCount = 0;
   var waitingYouCount = 0;
+  var claimCount = 0;
   var heldCount = 0;
   for (var c = 0; c < orderedLanes.length; c++) {
     var cl = orderedLanes[c];
-    var cHeld = isSessionHeld(cl.sessionKey, cl.held);
+    var cHeld = isSessionHeld(extractItemSessionKey(cl), cl.held);
     if (cHeld) {
       heldCount++;
       continue;
     }
-    if (cl.working === true || cl.health === "working" || (Array.isArray(cl.flags) && cl.flags.indexOf("working") !== -1)) {
+    var cHasAsk = sessionHasAsk(cl, askIdx, true);
+    var cClaim = isUnconfirmedOperatorClaim(cl, false, cHasAsk);
+    if (cHasAsk) {
+      waitingYouCount++;
+    } else if (cl.working === true || cl.health === "working" || (Array.isArray(cl.flags) && cl.flags.indexOf("working") !== -1)) {
       workingCount++;
     }
-    var cWait = cleanStr(cl.waitingOn);
-    if ((cl.id && activeAskLanes.has(cl.id)) || (cWait && isWaitingOnOperatorText(cWait))) {
-      waitingYouCount++;
-    }
+    if (cClaim) claimCount++;
   }
 
   var summaryParts = [orderedLanes.length + (orderedLanes.length === 1 ? " lane" : " lanes")];
   if (workingCount > 0) summaryParts.push(workingCount + " working");
   if (waitingYouCount > 0) summaryParts.push(waitingYouCount + " waiting on you");
+  if (sessBreakdown.otherWaitingYou > 0) {
+    summaryParts.push(
+      sessBreakdown.otherWaitingYou +
+        (sessBreakdown.otherWaitingYou === 1 ? " other session asking" : " other sessions asking")
+    );
+  }
+  if (claimCount > 0) {
+    summaryParts.push(
+      claimCount + (claimCount === 1 ? " says it waits on you, nothing asked" : " say they wait on you, nothing asked")
+    );
+  }
   if (heldCount > 0) summaryParts.push(heldCount + " held");
   summarySlot.textContent = summaryParts.join(" · ");
 
@@ -3722,20 +3962,15 @@ function renderSessions() {
     (function (lane, laneIdx) {
       var laneId = cleanStr(lane.id) || "lane-" + laneIdx;
       var laneName = cleanStr(lane.name) || laneId.toUpperCase();
-      var held = isSessionHeld(lane.sessionKey, lane.held);
-      var hMeta = getHealthMeta(lane.health);
+      var held = isSessionHeld(extractItemSessionKey(lane), lane.held);
       var waitingOn = cleanStr(lane.waitingOn);
-      var isWaitingYou = Boolean(!held && ((laneId && activeAskLanes.has(laneId)) || (waitingOn && isWaitingOnOperatorText(waitingOn))));
+      var isWaitingYou = Boolean(!held && sessionHasAsk(lane, askIdx, true));
+      var isClaim = isUnconfirmedOperatorClaim(lane, held, isWaitingYou);
       var waitsNothing = Boolean(waitingOn && /^(nothing|none|no one|nobody)\b/i.test(waitingOn));
       var hasWait = Boolean((waitingOn && !waitsNothing) || (waitsGraph.waitTargetsByLane[laneId] && waitsGraph.waitTargetsByLane[laneId].length > 0));
+      var showWaitArrow = Boolean(isWaitingYou || (hasWait && !isClaim));
 
-      var tabMeta = held
-        ? { status: "held", icon: "ob-ic-parked", label: "Held" }
-        : lane.health === "waiting" && isWaitingYou
-          ? { status: "waiting-you", icon: "ob-ic-waiting-you", label: "Waiting on you" }
-          : lane.health === "waiting"
-            ? { status: "waiting-session", icon: "ob-ic-waiting-session", label: "Waiting on a session" }
-            : hMeta;
+      var tabMeta = getLaneStatusMeta(lane, held, isWaitingYou, isClaim);
 
       var laneStatus = tabMeta.status;
       var focusKey = "lane-" + laneId;
@@ -3831,18 +4066,15 @@ function renderSessions() {
         )
       ]);
 
-      // 3. Arrow 1 (only when waiting)
-      var arrow1 = hasWait ? makeLaneArrow() : el("div", { className: "syn-lane__spacer", "aria-hidden": "true" });
+      // 3. Arrow 1 (when actively waiting with a confirmed target)
+      var arrow1 = showWaitArrow ? makeLaneArrow() : el("div", { className: "syn-lane__spacer", "aria-hidden": "true" });
 
       // 4. WAITS ON column
       var waitTargets = waitsGraph.waitTargetsByLane[laneId] || [];
-      var waitAge = hasWait ? makeTimeEl(lane.since, { focusable: false }) : null;
+      var waitAge = isWaitingYou || (hasWait && !waitsNothing) ? makeTimeEl(lane.since, { focusable: false }) : null;
       var waitBodyNodes = [];
 
-      if (!hasWait) {
-        if (waitsNothing) waitBodyNodes.push(el("span", { className: "syn-lane__wait-text", text: cleanTokens(waitingOn) }));
-        else waitBodyNodes.push(el("span", { className: "syn-lane__empty", text: "Nothing" }));
-      } else if (isWaitingYou) {
+      if (isWaitingYou) {
         waitBodyNodes.push(
           el(
             "button",
@@ -3863,6 +4095,19 @@ function renderSessions() {
         if (waitingOn && waitingOn.toLowerCase() !== "you") {
           waitBodyNodes.push(el("span", { className: "syn-lane__wait-text", text: cleanTokens(waitingOn) }));
         }
+      } else if (isClaim) {
+        waitBodyNodes.push(
+          el("span", { className: "syn-lane__claim" }, [
+            svgIcon("ob-ic-unknown", "ob-icon--sm"),
+            el("span", { text: "Says it waits on you · nothing asked" })
+          ])
+        );
+        if (waitingOn) {
+          waitBodyNodes.push(el("span", { className: "syn-lane__claim-raw", text: cleanTokens(waitingOn) }));
+        }
+      } else if (!hasWait) {
+        if (waitsNothing) waitBodyNodes.push(el("span", { className: "syn-lane__wait-text", text: cleanTokens(waitingOn) }));
+        else waitBodyNodes.push(el("span", { className: "syn-lane__empty", text: "Nothing" }));
       } else if (waitTargets.length > 0) {
         var peerEls = [];
         for (var pt = 0; pt < waitTargets.length; pt++) {
@@ -4070,30 +4315,37 @@ function buildOtherSessionsFold() {
   var otherSessions = getOtherSessions();
   if (otherSessions.length === 0) return null;
 
-  var liveAsks = getLiveAsks();
+  var askIdx = getAskIndex();
   var rows = [];
   var workingCount = 0;
+  var waitingYouCount = 0;
   var heldCount = 0;
   var idleCount = 0;
   for (var i = 0; i < otherSessions.length; i++) {
     (function (o) {
-      var held = isSessionHeld(o.sessionKey, o.held);
-      var waiting = !held && o.sessionKey && liveAsks.some(function (a) { return a.sessionKey === o.sessionKey; });
+      var held = isSessionHeld(extractItemSessionKey(o), o.held);
+      var waiting = !held && sessionHasAsk(o, askIdx, false);
+      var isClaim = isUnconfirmedOperatorClaim(o, held, waiting);
       var hMeta = held
         ? { status: "held", icon: "ob-ic-parked", label: "Held" }
         : waiting
-          ? { status: "waiting-you", icon: "ob-ic-waiting-you", label: "Waiting" }
-          : o.health
-            ? getHealthMeta(o.health)
-            : o.working
-              ? HEALTH_META.working
-              : HEALTH_META.idle;
+          ? { status: "waiting-you", icon: "ob-ic-waiting-you", label: "Waiting on you" }
+          : o.health === "waiting" && isClaim
+            ? { status: "unknown", icon: "ob-ic-unknown", label: "Waiting · unconfirmed", pillClass: "ob-pill--unconfirmed" }
+            : o.health
+              ? getHealthMeta(o.health)
+              : o.working
+                ? HEALTH_META.working
+                : HEALTH_META.idle;
 
       if (held) heldCount++;
+      else if (waiting) waitingYouCount++;
       else if (hMeta.status === "working") workingCount++;
       else idleCount++;
 
-      var subText = o.reason || (o.waitingOn ? "Waiting on " + o.waitingOn : o.quietMs != null ? "Quiet for " + fmtAge(o.quietMs) : null);
+      var subText = isClaim
+        ? "Says it waits on you · nothing asked"
+        : o.reason || (o.waitingOn ? "Waiting on " + o.waitingOn : o.quietMs != null ? "Quiet for " + fmtAge(o.quietMs) : null);
       var actions = [];
       if (o.paneId !== null) {
         actions.push(makeJumpButton(o.paneId, o.name, "other-jump-" + o.id, false));
@@ -4124,6 +4376,7 @@ function buildOtherSessionsFold() {
 
   var otherParts = [];
   if (workingCount > 0) otherParts.push(workingCount + " working");
+  if (waitingYouCount > 0) otherParts.push(waitingYouCount + " waiting on you");
   if (heldCount > 0) otherParts.push(heldCount + " held");
   if (idleCount > 0) otherParts.push(idleCount + " idle");
   var summaryText = otherParts.length > 0
@@ -4902,34 +5155,34 @@ function buildEventGroupRow(grp, fallbackIdx) {
 
 function capacitySummaryText() {
   var u = appState.usage;
-  if (u.data && Array.isArray(u.data.providers)) {
-    var providers = u.data.providers.filter(isPlainObject);
+  var summaries = computeProviderCapacitySummaries();
+  if (summaries) {
     var minPct = null;
     var minProvider = null;
+    var totalLimited = 0;
     var anyStale = false;
-    for (var p = 0; p < providers.length; p++) {
-      var prov = providers[p];
-      var pName = cleanStr(prov.name);
-      var accounts = Array.isArray(prov.accounts) ? prov.accounts.filter(isPlainObject) : [];
-      for (var a = 0; a < accounts.length; a++) {
-        var acc = accounts[a];
-        var accTime = cleanStr(acc.asOf) || cleanStr(u.data.asOf);
-        var wins = Array.isArray(acc.windows) ? acc.windows.filter(isPlainObject) : [];
-        for (var w = 0; w < wins.length; w++) {
-          var info = usageWindowInfo(wins[w], accTime, Boolean(prov.unavailable));
-          if (info.stale) anyStale = true;
-          if (info.pct !== null && (minPct === null || info.pct < minPct)) {
-            minPct = info.pct;
-            minProvider = pName;
-          }
-        }
+    for (var i = 0; i < summaries.length; i++) {
+      var item = summaries[i];
+      if (item.status === "stale") anyStale = true;
+      totalLimited += item.limitedCount || 0;
+      if (item.pct !== null && (minPct === null || item.pct < minPct)) {
+        minPct = item.pct;
+        minProvider = item.name;
       }
     }
     if (minPct !== null) {
-      return "lowest " + minPct + "% left" + (minProvider ? " (" + minProvider + ")" : "");
+      return (
+        "lowest " +
+        minPct +
+        "% left" +
+        (minProvider ? " (" + minProvider + ")" : "") +
+        (totalLimited > 0
+          ? " · " + totalLimited + (totalLimited === 1 ? " account limited" : " accounts limited")
+          : "")
+      );
     }
     if (anyStale) return "Stale";
-    var n = providers.length;
+    var n = summaries.length;
     return n + (n === 1 ? " provider" : " providers");
   }
   if (u.inflight) return "Loading…";
@@ -5207,38 +5460,46 @@ function buildGapsFold() {
       if (s) gaps.push(s);
     }
   }
+  var claimGaps = getUnconfirmedOperatorClaims(getAskIndex());
+  var totalGaps = gaps.length + claimGaps.length;
+  var hasDataGapSection = hasGaps || claimGaps.length > 0;
   var staleList = hasStale ? S.stale.filter(isPlainObject) : [];
 
   var gapParts = [];
-  if (hasGaps) {
-    if (gaps.length > 0) gapParts.push(gaps.length + (gaps.length === 1 ? " gap" : " gaps"));
-    if (hasStale && staleList.length > 0) {
-      gapParts.push(staleList.length + (staleList.length === 1 ? " sync check" : " sync checks"));
-    }
-  } else if (hasStale) {
-    if (staleList.length > 0) {
-      gapParts.push(staleList.length + (staleList.length === 1 ? " sync check" : " sync checks"));
-    }
+  if (totalGaps > 0) {
+    gapParts.push(totalGaps + (totalGaps === 1 ? " gap" : " gaps"));
   }
-  var summaryText = !hasGaps && !hasStale
+  if (hasStale && staleList.length > 0) {
+    gapParts.push(staleList.length + (staleList.length === 1 ? " sync check" : " sync checks"));
+  }
+  var summaryText = !hasDataGapSection && !hasStale
     ? "Not reported"
     : gapParts.length > 0
       ? gapParts.join(" · ")
       : "All in sync";
-  var hasAttention = gapParts.length > 0;
+  var hasAttention = totalGaps > 0 || staleList.length > 0;
 
   var bodyNodes = [];
-  if (!hasGaps && !hasStale) {
+  if (!hasDataGapSection && !hasStale) {
     bodyNodes.push(makeUnreported("Data gap report unavailable"));
   } else {
-    if (hasGaps) {
-      if (gaps.length === 0) {
+    if (hasDataGapSection) {
+      if (totalGaps === 0) {
         bodyNodes.push(makeEmpty("No gaps reported"));
       } else {
+        var gapItems = gaps.map(function (g) { return el("li", { text: g }); });
+        for (var cg = 0; cg < claimGaps.length; cg++) {
+          gapItems.push(
+            el("li", { className: "flow-gap-claim" }, [
+              el("span", { className: "ob-lane flow-gap-lane", text: claimGaps[cg].name }),
+              el("span", { text: "says it waits on you, but nothing is asked" })
+            ])
+          );
+        }
         bodyNodes.push(
           el("div", { className: "ob-stack ob-stack--xs" }, [
-            el("h3", { className: "ob-h ob-h--eyebrow", text: "Data gaps · " + gaps.length }),
-            el("ul", { className: "flow-gaps" }, gaps.map(function (g) { return el("li", { text: g }); }))
+            el("h3", { className: "ob-h ob-h--eyebrow", text: "Data gaps · " + totalGaps }),
+            el("ul", { className: "flow-gaps" }, gapItems)
           ])
         );
       }
@@ -5543,13 +5804,6 @@ function buildLaneView(laneId) {
 
   var name = (fl && cleanStr(fl.name)) || (bl && cleanStr(bl.name)) || (rl && cleanStr(rl.name)) || laneId;
   var tab = (rl && isPlainObject(rl.session) && cleanStr(rl.session.tab)) || (bl && cleanStr(bl.tab)) || null;
-  var hMeta = fl
-    ? getHealthMeta(fl.health)
-    : bl && bl.state === "working"
-      ? HEALTH_META.working
-      : bl && bl.state === "waiting on you"
-        ? { status: "waiting-you", icon: "ob-ic-waiting-you", label: "Waiting on you" }
-        : HEALTH_META.idle;
 
   var paneId =
     (fl && isValidPaneId(fl.paneId) ? fl.paneId : null) ||
@@ -5562,6 +5816,23 @@ function buildLaneView(laneId) {
     (rl && isPlainObject(rl.session) && cleanStr(rl.session.sessionKey)) ||
     sessionKeyForPane(paneId);
   var heldFallback = fl && typeof fl.held === "boolean" ? fl.held : undefined;
+  var held = isSessionHeld(sessionKey, heldFallback);
+
+  var nowText = (fl && cleanStr(fl.now)) || (bl && cleanStr(bl.now)) || (rl && cleanStr(rl.now));
+  var bMeta = bl && isPlainObject(bl.board) ? bl.board : null;
+  var forText = bMeta && bMeta.reported !== false ? cleanStr(bMeta.for) : null;
+  var waitingOn = (fl && cleanStr(fl.waitingOn)) || (bMeta && bMeta.reported !== false ? cleanStr(bMeta.waitingOn) : null);
+
+  var askIdx = getAskIndex();
+  var candidate = fl || rl || { id: laneId, name: name, sessionKey: sessionKey, paneId: paneId, waitingOn: waitingOn };
+  var hasAsk = !held && sessionHasAsk(candidate, askIdx, true);
+  var isClaim = isUnconfirmedOperatorClaim({ waitingOn: waitingOn }, held, hasAsk);
+  var hMeta = getLaneStatusMeta(
+    fl || { health: bl && bl.state === "working" ? "working" : "idle" },
+    held,
+    hasAsk,
+    isClaim
+  );
 
   var badges = [makePill(hMeta, true)];
 
@@ -5614,10 +5885,6 @@ function buildLaneView(laneId) {
     );
   }
 
-  var nowText = (fl && cleanStr(fl.now)) || (bl && cleanStr(bl.now)) || (rl && cleanStr(rl.now));
-  var bMeta = bl && isPlainObject(bl.board) ? bl.board : null;
-  var forText = bMeta && bMeta.reported !== false ? cleanStr(bMeta.for) : null;
-  var waitingOn = (fl && cleanStr(fl.waitingOn)) || (bMeta && bMeta.reported !== false ? cleanStr(bMeta.waitingOn) : null);
   var sinceIso = (fl && cleanStr(fl.since)) || (bMeta && bMeta.reported !== false ? cleanStr(bMeta.since) : null);
   var reason = fl && cleanStr(fl.reason);
   var goalId = fl && cleanStr(fl.goalId);
@@ -5626,7 +5893,16 @@ function buildLaneView(laneId) {
   var dlRows = [];
   if (nowText) dlRows.push(makeDlRow("Now", cleanTokens(nowText)));
   if (forText) dlRows.push(makeDlRow("For", cleanTokens(forText)));
-  if (waitingOn) dlRows.push(makeDlRow("Waiting on", cleanTokens(waitingOn)));
+  if (waitingOn) {
+    dlRows.push(
+      makeDlRow(
+        "Waiting on",
+        isClaim
+          ? "Says it waits on you · nothing asked (" + cleanTokens(waitingOn) + ")"
+          : cleanTokens(waitingOn)
+      )
+    );
+  }
   if (sinceIso) {
     var sEl = makeTimeEl(sinceIso, { align: "start", suffix: " ago" });
     if (sEl) dlRows.push(makeDlRow("Since", sEl));
@@ -5657,7 +5933,13 @@ function buildLaneView(laneId) {
     body.push(makeDrawerSection("Current work", el("div", { className: "ob-stack ob-stack--sm" }, nowChildren)));
   }
 
-  var laneAsks = computeActiveAsks().filter(function (a) { return a.lane === laneId; });
+  var laneAsks = computeActiveAsks().filter(function (a) {
+    return (
+      a.lane === laneId ||
+      (sessionKey && a.sessionKey === sessionKey) ||
+      (paneId !== null && a.paneId === paneId)
+    );
+  });
   var queuedStrings = bl && Array.isArray(bl.queued) ? bl.queued.map(cleanStr).filter(Boolean) : [];
   if (laneAsks.length > 0 || queuedStrings.length > 0) {
     var qNodes = [];
@@ -5716,14 +5998,21 @@ function buildLaneView(laneId) {
 function buildOtherSessionView(sessionKey) {
   var s = findOtherSession(sessionKey);
   if (!s) return null;
-  var held = isSessionHeld(s.sessionKey, s.held);
+  var askIdx = getAskIndex();
+  var held = isSessionHeld(extractItemSessionKey(s), s.held);
+  var hasAsk = !held && sessionHasAsk(s, askIdx, false);
+  var isClaim = isUnconfirmedOperatorClaim(s, held, hasAsk);
   var hMeta = held
     ? { status: "held", icon: "ob-ic-parked", label: "Held" }
-    : s.health
-      ? getHealthMeta(s.health)
-      : s.working
-        ? HEALTH_META.working
-        : HEALTH_META.idle;
+    : hasAsk
+      ? { status: "waiting-you", icon: "ob-ic-waiting-you", label: "Waiting on you" }
+      : s.health === "waiting" && isClaim
+        ? { status: "unknown", icon: "ob-ic-unknown", label: "Waiting · unconfirmed", pillClass: "ob-pill--unconfirmed" }
+        : s.health
+          ? getHealthMeta(s.health)
+          : s.working
+            ? HEALTH_META.working
+            : HEALTH_META.idle;
 
   var badges = [makePill(hMeta, true)];
   if (s.session) badges.push(el("span", { className: "ob-chip", text: s.session }));
@@ -5736,7 +6025,16 @@ function buildOtherSessionView(sessionKey) {
 
   var rows = [];
   if (s.reason) rows.push(makeDlRow("Status", s.reason));
-  if (s.waitingOn) rows.push(makeDlRow("Waiting on", s.waitingOn));
+  if (s.waitingOn) {
+    rows.push(
+      makeDlRow(
+        "Waiting on",
+        isClaim
+          ? "Says it waits on you · nothing asked (" + cleanTokens(s.waitingOn) + ")"
+          : s.waitingOn
+      )
+    );
+  }
   if (s.quietMs != null) rows.push(makeDlRow("Quiet", fmtAgePhrase(s.quietMs, "", " ago")));
   rows.push(makeDlRow("Managed", "Not managed"));
   body.push(el("dl", { className: "flow-dl" }, rows));
@@ -6499,6 +6797,7 @@ function isAnyNativeDialogOpen() {
 function buildFinderCatalog() {
   var entries = [];
   var seenLanes = new Set();
+  var askIdx = getAskIndex();
 
   var flowLanes = getFlowLanes();
   for (var i = 0; i < flowLanes.length; i++) {
@@ -6507,11 +6806,14 @@ function buildFinderCatalog() {
     seenLanes.add(fl.id);
     var rl = findRawLane(fl.id);
     var tab = rl && isPlainObject(rl.session) && cleanStr(rl.session.tab);
+    var fHeld = isSessionHeld(extractItemSessionKey(fl), fl.held);
+    var fAsk = !fHeld && sessionHasAsk(fl, askIdx, true);
+    var fClaim = isUnconfirmedOperatorClaim(fl, fHeld, fAsk);
     entries.push({
       target: { type: "lane", id: fl.id },
       tag: tab && tab.toLowerCase() !== (fl.name || "").toLowerCase() ? fl.name : "Lane",
       title: tab || fl.name || fl.id,
-      statusMeta: getHealthMeta(fl.health),
+      statusMeta: getLaneStatusMeta(fl, fHeld, fAsk, fClaim),
       key: fl.id
     });
   }
@@ -6533,18 +6835,24 @@ function buildFinderCatalog() {
 
   var others = getOtherSessions();
   for (var o = 0; o < others.length; o++) {
-    var oHeld = isSessionHeld(others[o].sessionKey, others[o].held);
+    var oHeld = isSessionHeld(extractItemSessionKey(others[o]), others[o].held);
+    var oAsk = !oHeld && sessionHasAsk(others[o], askIdx, false);
+    var oClaim = isUnconfirmedOperatorClaim(others[o], oHeld, oAsk);
     entries.push({
       target: { type: "session", id: others[o].id },
       tag: "Session",
       title: others[o].name,
       statusMeta: oHeld
         ? { status: "held", icon: "ob-ic-parked", label: "Held" }
-        : others[o].health
-          ? getHealthMeta(others[o].health)
-          : others[o].working
-            ? HEALTH_META.working
-            : HEALTH_META.idle,
+        : oAsk
+          ? { status: "waiting-you", icon: "ob-ic-waiting-you", label: "Waiting on you" }
+          : others[o].health === "waiting" && oClaim
+            ? { status: "unknown", icon: "ob-ic-unknown", label: "Waiting · unconfirmed", pillClass: "ob-pill--unconfirmed" }
+            : others[o].health
+              ? getHealthMeta(others[o].health)
+              : others[o].working
+                ? HEALTH_META.working
+                : HEALTH_META.idle,
       key: others[o].id
     });
   }

@@ -317,6 +317,15 @@ body.syn-body {
   color: var(--ob-ink-muted);
 }
 
+/* Neutral dashed badge for waiting claims without a pending ask */
+.ob-pill--unconfirmed {
+  background: var(--ob-surface-sunk) !important;
+  border: 1px dashed var(--ob-st-unknown-line) !important;
+  border-radius: var(--ob-radius-pill);
+  padding-inline: 8px !important;
+  color: var(--ob-ink-muted);
+}
+
 /* --------------------------------------------------------------------------
    3. Slim Flat Header Strip & Offline Banner
    -------------------------------------------------------------------------- */
@@ -1422,6 +1431,14 @@ body.syn-body {
 .cp-cap-row__sub {
   font-size: var(--ob-text-2xs); /* 13px */
   color: var(--ob-ink-muted);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--ob-leading-snug);
+  overflow-wrap: anywhere;
+}
+
+.cp-cap-row__accounts {
+  font-size: var(--ob-text-2xs); /* 13px */
+  color: var(--ob-ink-secondary);
   font-variant-numeric: tabular-nums;
   line-height: var(--ob-leading-snug);
   overflow-wrap: anywhere;
@@ -2643,6 +2660,35 @@ body.syn-body {
   border-color: var(--ob-st-waiting-you-solid);
 }
 
+.syn-lane__claim {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 5px 10px;
+  border-radius: var(--ob-radius-sm);
+  border: 1px dashed var(--ob-st-unknown-line);
+  background: var(--ob-surface-sunk);
+  color: var(--ob-ink-secondary);
+  font-size: var(--ob-text-2xs); /* 13px */
+  font-weight: var(--ob-weight-medium);
+  line-height: var(--ob-leading-snug);
+  overflow-wrap: anywhere;
+}
+
+.syn-lane__claim .ob-icon {
+  color: var(--ob-st-unknown-fg);
+  flex: none;
+}
+
+.syn-lane__claim-raw {
+  font-size: var(--ob-text-2xs); /* 13px */
+  line-height: var(--ob-leading-snug);
+  color: var(--ob-ink-muted);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
 .syn-lane__peer {
   min-height: 36px;
   max-width: 100%;
@@ -3176,6 +3222,14 @@ button.flow-pr-row:last-child {
 
 .flow-gaps li {
   overflow-wrap: anywhere;
+}
+
+.flow-gap-claim {
+  line-height: var(--ob-leading-snug);
+}
+
+.flow-gap-lane {
+  margin-right: 6px;
 }
 
 .flow-sync-list {
@@ -3914,6 +3968,8 @@ button.flow-pr-row:last-child {
   .syn-panel,
   .syn-goal,
   .syn-lane,
+  .syn-lane__claim,
+  .ob-pill--unconfirmed,
   .syn-calm-note,
   .cp-lamp,
   .cp-cap-row,

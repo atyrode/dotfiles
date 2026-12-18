@@ -1,15 +1,15 @@
 """The release-first helper (modules/nixos/myparcelle-ci-release-signal.bash)
-against a fake GitHub (a local HTTP server), a fake systemctl, a fake
+against a fake reader, runner API (a local HTTP server), a fake systemctl, a fake
 systemd-run and a fake runner log: the decision at mint time (modes, A/B by
 head-SHA parity, covered demand, the cap, the host-bound rule), the surplus
 check (rank, signal age, drain, log checks, the removal race), ETags and the
-call budget, fail-open, and that the only endpoints it ever reaches are the
-runs list, the jobs list of a run, the runner list and the single-runner read
-and delete of the removal protocol, each with its own token.
+call budget, fail-open, and the separation between reader commands and the
+authenticated runner inventory, single-runner read and delete.
 
     python3 ci-release-signal-test.py ROOT PORT NAME=HELPER...
 """
 
+import base64
 import fcntl
 import glob
 import hashlib
@@ -27,14 +27,13 @@ from urllib.parse import urlsplit
 ROOT, PORT = sys.argv[1], int(sys.argv[2])
 HELPERS = dict(arg.split("=", 1) for arg in sys.argv[3:])
 REPO = "tyrode-dev/myParcelle"
-SIGNAL_TOKEN = "github_pat_" + os.urandom(41).hex()[:82]
-REGISTRAR_TOKEN = "ghp_" + os.urandom(16).hex()
+PRIVATE = os.urandom(24).hex()
+RUNNER_TOKEN = os.urandom(32).hex()
 STATE = f"{ROOT}/var/lib/myparcelle-ci-release-first"
 RUN = f"{ROOT}/release-run"
 DRAIN = f"{ROOT}/var/lib/myparcelle-ci-drain"
 FAKE = f"{ROOT}/fake"
-SIGNAL_TOKEN_FILE = f"{ROOT}/signal-token"
-REGISTRAR_TOKEN_FILE = f"{ROOT}/registrar-token"
+RUNNER_TOKEN_FILE = f"{ROOT}/runner-token"
 
 POOL = ["self-hosted", "linux", "x64", "ci-shared"]
 HOST_BOUND = ["self-hosted", "linux", "x64", "ci-shared", "ci-01", "ci-01-host"]
@@ -48,17 +47,15 @@ violations = []
 leaks = []
 
 ALLOWED = [
-    ("GET", re.compile(rf"^/repos/{REPO}/actions/runs\?event=workflow_dispatch&status=(queued|in_progress)&per_page=100$"), "signal"),
-    ("GET", re.compile(rf"^/repos/{REPO}/actions/runs/[1-9][0-9]*/jobs\?filter=latest&per_page=100$"), "signal"),
-    ("GET", re.compile(rf"^/repos/{REPO}/actions/runners\?per_page=100$"), "registrar"),
-    ("GET", re.compile(rf"^/repos/{REPO}/actions/runners/[1-9][0-9]*$"), "registrar"),
-    ("DELETE", re.compile(rf"^/repos/{REPO}/actions/runners/[1-9][0-9]*$"), "registrar"),
+    ("GET", re.compile(rf"^/repos/{REPO}/actions/runners\?per_page=100$")),
+    ("GET", re.compile(rf"^/repos/{REPO}/actions/runners/[1-9][0-9]*$")),
+    ("DELETE", re.compile(rf"^/repos/{REPO}/actions/runners/[1-9][0-9]*$")),
 ]
 
 
 def scan_processes():
-    """Where neither token may be: any process's argv or environment."""
-    for needle in (SIGNAL_TOKEN.encode(), REGISTRAR_TOKEN.encode()):
+    """Neither runner credential nor private reader diagnostic belongs in argv or the environment."""
+    for needle in (PRIVATE.encode(), RUNNER_TOKEN.encode()):
         for kind in ("cmdline", "environ"):
             for path in glob.glob(f"/proc/[0-9]*/{kind}"):
                 try:
@@ -84,30 +81,76 @@ def probe_drain():
 
 
 class Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        scan_processes()
+        probe_drain()
+        encoded = self.rfile.read(int(self.headers["Content-Length"]))
+        try:
+            assert self.path == "/read" and "Authorization" not in self.headers
+            kind, arg, tag, end = encoded.decode("ascii").split("\0")
+            assert not end
+            assert (kind == "runs" and arg in ("queued", "in_progress")) or (
+                kind == "jobs" and re.fullmatch(r"[1-9][0-9]{0,15}", arg)
+            )
+            previous = None
+            if tag != "-":
+                assert len(tag) <= 512
+                previous = base64.b64decode(tag, validate=True).decode("ascii")
+                assert base64.b64encode(previous.encode()).decode() == tag
+                assert re.fullmatch(r'(?:W/)?"[!#-~]*"', previous)
+        except (ValueError, AssertionError):
+            violations.append("invalid reader invocation")
+            return self.answer(400, None)
+        requests.append(("READ", f"{kind}/{arg}", "reader", tag))
+        if kind == "runs":
+            payload = {"workflow_runs": data["runs"].get(arg, [])}
+        else:
+            payload = {"jobs": data["jobs"].get(int(arg), [])}
+        etag = ""
+        if data.get("etags", True):
+            digest = hashlib.sha256(json.dumps(payload).encode()).hexdigest()
+            etag = data.get("read_etag", f'W/"{digest}"')
+        unchanged = previous == etag
+        remaining, reset = data["reader_quota"]
+        reply = {
+            "status": 304 if unchanged else 200,
+            "body": None if unchanged else payload,
+            "etag": "" if unchanged and data.get("omit_tag") else etag,
+            "remaining": remaining,
+            "reset": reset,
+        }
+        reply.update(data.get("override", {}).get(kind, {}))
+        if data.get("omit"):
+            del reply[data["omit"]]
+        failure = data.get("fail", {}).get(kind)
+        if failure == "garbage":
+            return self.answer(200, None, raw=PRIVATE.encode())
+        if failure == "partial":
+            return self.answer(200, None, raw=json.dumps(reply).encode()[:-1])
+        if failure == "multiple":
+            return self.answer(200, None, raw=(json.dumps(reply) + "\n{}").encode())
+        # A nonzero transport can still have emitted an otherwise good object.
+        return self.answer(failure or 200, reply)
+
     def handle_any(self):
         scan_processes()
         if self.command == "GET" and "per_page" in self.path:
             probe_drain()
         auth = self.headers.get("Authorization")
-        kind = {f"Bearer {SIGNAL_TOKEN}": "signal", f"Bearer {REGISTRAR_TOKEN}": "registrar"}.get(auth, "unknown")
+        kind = "runner" if auth == f"Bearer {RUNNER_TOKEN}" else "unknown"
         requests.append((self.command, self.path, kind, self.headers.get("If-None-Match")))
-        wanted = [k for m, rx, k in ALLOWED if m == self.command and rx.match(self.path)]
-        if not wanted:
+        if not any(m == self.command and rx.fullmatch(self.path) for m, rx in ALLOWED):
             violations.append(f"{self.command} {self.path}: not an allowed endpoint")
             return self.answer(404, {"message": "Not Found"})
-        if wanted[0] != kind:
-            violations.append(f"{self.command} {self.path}: sent with the {kind} token, belongs to {wanted[0]}")
+        if kind != "runner":
+            violations.append("wrong credential on runner API")
             return self.answer(401, {"message": "Bad credentials"})
         url = urlsplit(self.path)
         path = url.path[len(f"/repos/{REPO}/actions/"):]
-        if path == "runs":
-            status = re.search(r"status=([a-z_]+)", url.query).group(1)
-            return self.listing(f"runs:{status}", {"total_count": 0, "workflow_runs": data.get("runs", {}).get(status, [])})
-        if path.startswith("runs/"):
-            rid = int(path.split("/")[1])
-            return self.listing(f"jobs:{rid}", {"total_count": 0, "jobs": data.get("jobs", {}).get(rid, [])})
         if path == "runners":
-            return self.listing("runners", {"total_count": 0, "runners": data.get("runners", [])})
+            return self.listing("runners", data.get("runner_body", {
+                "total_count": len(data["runners"]), "runners": data["runners"],
+            }))
         rid = int(path.split("/")[1])
         runner = next((r for r in data.get("runners", []) if r["id"] == rid), None)
         if self.command == "DELETE":
@@ -125,11 +168,11 @@ class Handler(BaseHTTPRequestHandler):
         return self.answer(200, {"id": rid, "busy": runner["busy"]})
 
     def listing(self, key, payload):
-        override = data.get("fail", {}).get(key.split(":")[0]) or data.get("fail", {}).get(key)
+        override = data.get("fail", {}).get(key)
         if override:
             if override == "garbage":
-                return self.answer(200, None, raw=b"<html>not json</html>")
-            return self.answer(override, {"message": "failure"})
+                return self.answer(200, None, raw=PRIVATE.encode())
+            return self.answer(override, {"message": PRIVATE})
         body = json.dumps(payload).encode()
         etag = '"' + hashlib.md5(body).hexdigest() + '"' if data.get("etags", True) else None
         if etag and self.headers.get("If-None-Match") == etag:
@@ -141,9 +184,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         if etag:
             self.send_header("ETag", etag)
-        if data.get("ratelimit"):
-            self.send_header("X-RateLimit-Remaining", str(data["ratelimit"][0]))
-            self.send_header("X-RateLimit-Reset", str(data["ratelimit"][1]))
+        quota = data["runner_quota"]
+        if quota is not None:
+            if quota[0] is not None:
+                self.send_header("X-RateLimit-Remaining", str(quota[0]))
+            if quota[1] is not None:
+                self.send_header("X-RateLimit-Reset", str(quota[1]))
         self.send_header("Content-Length", str(0 if code == 304 else len(body)))
         self.end_headers()
         if code != 304:
@@ -163,11 +209,13 @@ def reset():
     for directory in (STATE, RUN, DRAIN, FAKE, f"{ROOT}/logs", f"{ROOT}/run"):
         shutil.rmtree(directory, ignore_errors=True)
         os.makedirs(directory)
-    for path, token in ((SIGNAL_TOKEN_FILE, SIGNAL_TOKEN), (REGISTRAR_TOKEN_FILE, REGISTRAR_TOKEN)):
-        with open(path, "w") as f:
-            f.write(token + "\n")
+    with open(RUNNER_TOKEN_FILE, "w") as f:
+        f.write(RUNNER_TOKEN + "\n")
+    with open(f"{FAKE}/reader-diagnostic", "w") as f:
+        f.write(PRIVATE)
     data.clear()
-    data.update({"runs": {}, "jobs": {}, "runners": []})
+    quota = (4500, int(time.time()) + 600)
+    data.update(runs={}, jobs={}, runners=[], reader_quota=quota, runner_quota=quota)
     del requests[:], violations[:], leaks[:]
 
 
@@ -186,7 +234,7 @@ def job(name, labels, status="queued", conclusion=None):
 
 
 def add_run(run, jobs=()):
-    data["runs"].setdefault(run["status"], []).append(run)
+    data["runs"].setdefault(run.pop("status"), []).append(run)
     data["jobs"][run["id"]] = list(jobs)
 
 
@@ -206,8 +254,8 @@ def helper(variant, *args):
         env={"PATH": os.environ["PATH"], "FAKE": FAKE, "HOME": ROOT},
     )
     for text in (done.stdout, done.stderr):
-        for token in (SIGNAL_TOKEN, REGISTRAR_TOKEN):
-            assert token not in text, "a token reached the helper's output"
+        for token in (PRIVATE, RUNNER_TOKEN):
+            assert token not in text, "private data reached the helper's output"
     return done.returncode, done.stdout, done.stderr
 
 
@@ -284,6 +332,11 @@ def events():
 def clean():
     assert violations == [], violations
     assert leaks == [], leaks
+    for directory in (STATE, RUN):
+        for path in glob.glob(f"{directory}/*"):
+            with open(path, "rb") as f:
+                contents = f.read()
+                assert PRIVATE.encode() not in contents and RUNNER_TOKEN.encode() not in contents, path
 
 
 def case(text):
@@ -295,6 +348,8 @@ def case(text):
 case("off answers normal without reading anything or leaving a file")
 add_run(workflow_run(1, EVEN), pool_jobs(3))
 assert decide("off", 1) == ("normal", "")
+idle_release_runners(1)
+assert helper("off", "recheck", "1")[0] == 0
 assert requests == [] and os.listdir(RUN) == [], requests
 assert helper("off", "disarm", "1")[0] == 0 and calls("systemctl") == []
 clean()
@@ -306,10 +361,12 @@ answer, err = decide("queued", 1)
 assert answer == "release", (answer, err)
 assert "slot 1: release-first (queued 3, pre-arm 0, host-bound waiting 0, covered 0" in err, err
 assert "run 1 (aaaaaaaaaaaa" in err and "ON (head-SHA parity)" in err, err
-assert [(m, p.split("?")[0].replace(f"/repos/{REPO}/actions/", "")) for m, p in requested()] == [
-    ("GET", "runs"), ("GET", "runs"), ("GET", "runs/1/jobs"), ("GET", "runners"),
+assert requests == [
+    ("READ", "runs/queued", "reader", "-"),
+    ("READ", "runs/in_progress", "reader", "-"),
+    ("READ", "jobs/1", "reader", "-"),
+    ("GET", f"/repos/{REPO}/actions/runners?per_page=100", "runner", None),
 ], requests
-assert [k for _, _, k, _ in requests] == ["signal", "signal", "signal", "registrar"], requests
 timer = calls("systemd-run")
 assert len(timer) == 1 and "--unit=myparcelle-ci-release-first-1" in timer[0] and timer[0][-2:] == ["recheck", "1"], timer
 assert "--on-active=30s" in timer[0] and "--on-unit-active=30s" in timer[0], timer
@@ -320,7 +377,7 @@ case("the B side of the parity: normal, the assignment logged, no jobs read")
 add_run(workflow_run(2, ODD), pool_jobs(3))
 answer, err = decide("queued", 1)
 assert answer == "normal" and "run 2 (bbbbbbbbbbbb" in err and "OFF (head-SHA parity)" in err, (answer, err)
-assert not any("/jobs" in p for _, p in requested()), requests
+assert not any(p.startswith("jobs/") for _, p in requested()), requests
 assert calls("systemd-run") == []
 clean()
 
@@ -335,7 +392,7 @@ add_run(workflow_run(4, EVEN, branch="hotfix/1.2.3"), pool_jobs(2))
 add_run(workflow_run(5, EVEN, path=".github/workflows/review-remote.yml"), pool_jobs(2))
 add_run(workflow_run(6, EVEN, title="check daily"), pool_jobs(2))
 assert decide("queued", 1)[0] == "normal"
-assert not any("/jobs" in p for _, p in requested()), requests
+assert not any(p.startswith("jobs/") for _, p in requested()), requests
 clean()
 
 case("jobs that fit no release-first label are not demand: the host-bound ones only gate")
@@ -359,7 +416,7 @@ runner(602, "ci-01-2-rf-17000000")
 assert decide("queued", 2)[0] == "release"
 clean()
 
-case("slot 4, the emergency flag and a missing token never register release-first, and ask nothing")
+case("slot 4, the emergency flag and missing access register normally without reading anything")
 add_run(workflow_run(1, EVEN), pool_jobs(3))
 assert decide("queued", 4)[0] == "normal"
 os.makedirs(STATE, exist_ok=True)
@@ -367,11 +424,19 @@ open(f"{STATE}/off", "w").close()
 assert decide("queued", 1)[0] == "normal"
 os.unlink(f"{STATE}/off")
 assert requests == [], requests
-os.unlink(SIGNAL_TOKEN_FILE)
-for _ in range(2):
-    answer, err = decide("queued", 1)
-    assert answer == "normal"
-assert requests == [] and open(f"{RUN}/last-reason").read().startswith("no release-first signal token"), requests
+for variant in ("queued-no-reader", "queued-missing", "queued-registrar"):
+    assert decide(variant, 1)[0] == "normal"
+assert open(f"{RUN}/last-reason").read().startswith("no release-first reader")
+os.unlink(RUNNER_TOKEN_FILE)
+assert decide("queued", 1)[0] == "normal"
+assert requests == [] and calls("systemd-run") == [], requests
+clean()
+
+case("a leftover runner credential cannot be used for emergency removal on the registrar path")
+idle_release_runners(1)
+open(f"{STATE}/off", "w").close()
+assert helper("queued-registrar", "recheck", "1")[0] == 0
+assert requests == [] and calls("systemctl") == []
 clean()
 
 case("the cap, and the host-bound rule that lowers it to one slot")
@@ -404,8 +469,9 @@ with open(f"{RUN}/mints", "w") as f:
     f.write(f"{int(time.time()) - 5} 1\n")      # after the list, before the failed attempt
 data["fail"] = {"runs": 500}
 answer, err = decide("queued", 2)
-assert cache()["at"] > cache()["ok_at"] and "500" in cache()["error"], cache()
-assert answer == "normal" and "at the cap (1 of 1 on ci-01)" in err, (answer, err)
+assert cache()["at"] > cache()["ok_at"] and "read failed" in cache()["error"], cache()
+assert answer == "normal" and "read failed" in err, (answer, err)
+assert len(calls("systemd-run")) == 1
 clean()
 
 case("pre-arm: the jobs a qualification has not published yet, only after its e2e-build asks the pool")
@@ -442,15 +508,168 @@ assert cache()["h"] == 1 and cache()["prearm"] == 9, cache()
 clean()
 
 # --- signal, budget, fail-open --------------------------------------------------
+case("two qualifying runs share the five calls and both contribute to demand")
+add_run(workflow_run(1, EVEN), pool_jobs(1))
+add_run(workflow_run(2, EVEN, "in_progress"), pool_jobs(1))
+runner(501, "ci-02-1-rf-17000000")
+assert decide("queued", 1)[0] == "release"
+assert cache()["demand"] == 2 and len(requests) == 5
+assert requested("reader")[-2:] == [("READ", "jobs/1"), ("READ", "jobs/2")]
+clean()
+
+case("the two-run bound never turns a partial view into demand")
+for rid in (1, 2, 3):
+    add_run(workflow_run(rid, EVEN), pool_jobs(2))
+assert decide("queued", 1)[0] == "normal" and "too many" in cache()["error"]
+assert requested() == [("READ", "runs/queued"), ("READ", "runs/in_progress")]
+clean()
+
 case("ETags: an unchanged list answers 304, which is not charged, and the same decision stands")
 add_run(workflow_run(1, EVEN), pool_jobs(3))
+data["read_etag"] = 'W/"~~?~~~"'
+data["omit_tag"] = True
 assert decide("queued", 1)[0] == "release"
 assert open(f"{RUN}/budget").read().split()[1] == "4"
 age_cache(at=40)
+data["runner_quota"] = None  # The runner API may omit both on 304.
 assert decide("queued", 2)[0] == "release"
 sent = [e for _, _, _, e in requests[4:]]
-assert len(sent) == 4 and all(sent), requests
+expected = base64.b64encode(data["read_etag"].encode()).decode()
+assert "+" in expected and "/" in expected
+assert sent[:3] == [expected] * 3 and sent[3].startswith('"'), requests
 assert open(f"{RUN}/budget").read().split()[1] == "4", "a 304 answer is free"
+clean()
+
+case("a 16-digit run id and a 512-character base64 strong validator cross the command intact")
+add_run(workflow_run(1234567890123456, EVEN, "in_progress"), pool_jobs(3))
+data["read_etag"] = '"' + "a" * 382 + '"'
+assert decide("queued", 1)[0] == "release"
+age_cache(at=40)
+assert decide("queued", 2)[0] == "release"
+tag = base64.b64encode(data["read_etag"].encode()).decode()
+assert ("READ", "jobs/1234567890123456", "reader", tag) in requests
+clean()
+
+case("an absent validator makes the next request unconditional")
+data["etags"] = False
+add_run(workflow_run(1, EVEN), pool_jobs(3))
+assert decide("queued", 1)[0] == "release"
+age_cache(at=40)
+assert decide("queued", 2)[0] == "release"
+assert [entry[3] for entry in requests[4:]] == ["-", "-", "-", None]
+assert "8 of 600 (reader 6, runner 2)" in helper("queued", "status")[1]
+clean()
+
+for source, expected_calls in (("reader", 1), ("runner", 4)):
+    case(f"low {source} quota on 304 stops the refresh, costs nothing and blocks further calls")
+    add_run(workflow_run(1, EVEN), pool_jobs(4))
+    assert decide("queued", 1)[0] == "release"
+    age_cache(at=40)
+    data[f"{source}_quota"] = (999, int(time.time()) + 600)
+    assert decide("queued", 2)[0] == "normal"
+    assert "quota" in cache()["error"] and len(requests) == 4 + expected_calls
+    assert "4 of 600 (reader 3, runner 1)" in helper("queued", "status")[1]
+    age_cache(at=40)
+    assert decide("queued", 3)[0] == "normal" and len(requests) == 4 + expected_calls
+    clean()
+
+case("the final inventory call cannot slip below the runner floor or overwrite the reader floor")
+data["reader_quota"] = (1000, int(time.time()) + 600)
+data["runner_quota"] = (999, int(time.time()) + 600)
+add_run(workflow_run(1, EVEN), pool_jobs(4))
+assert decide("queued", 1)[0] == "normal" and len(requests) == 4
+assert "runner" in cache()["error"] and "quota" in cache()["error"]
+assert "4 of 600 (reader 3, runner 1)" in helper("queued", "status")[1]
+clean()
+
+for description, patch in (
+    ("HTTP status in place of success", {"status": 403}),
+    ("string status", {"status": "200"}),
+    ("no cached body for 304", {"status": 304, "body": None}),
+    ("missing list", {"body": {}}),
+    ("truncated source list", {"body": {"workflow_runs": [], "total_count": 1}}),
+    ("negative quota", {"remaining": -1}),
+    ("boolean quota", {"remaining": True}),
+    ("fractional quota", {"remaining": 3000.5}),
+    ("string reset", {"reset": "9999999999"}),
+    ("expired observation", {"reset": 1}),
+    ("unquoted tag", {"etag": "bad"}),
+    ("multiline tag", {"etag": f'"tag"\n{PRIVATE}'}),
+    ("embedded control", {"etag": '"abc\u0000def"'}),
+    ("oversized tag", {"etag": '"' + "a" * 383 + '"'}),
+    ("unexpected field", {"message": PRIVATE}),
+):
+    case(f"refuse an invalid reader response: {description}")
+    add_run(workflow_run(1, EVEN), pool_jobs(3))
+    data["override"] = {"runs": patch}
+    assert decide("queued", 1)[0] == "normal" and len(requests) == 1
+    assert cache()["error"] and not minted() and not calls("systemd-run")
+    clean()
+
+for field in ("etag", "remaining", "reset", "body"):
+    case(f"a conditional response without {field} cannot reuse a young cache")
+    add_run(workflow_run(1, EVEN), pool_jobs(4))
+    assert decide("queued", 1)[0] == "release"
+    age_cache(at=40)
+    data["omit"] = field
+    assert decide("queued", 2)[0] == "normal" and len(requests) == 5
+    assert cache()["error"] and len(calls("systemd-run")) == 1
+    clean()
+
+for bad in ({"etag": '"other"'}, {"body": {"workflow_runs": []}}):
+    case("a 304 must match its validator and carry no body")
+    add_run(workflow_run(1, EVEN), pool_jobs(3))
+    assert decide("queued", 1)[0] == "release"
+    data["override"] = {"runs": bad}
+    age_cache(at=40)
+    assert decide("queued", 2)[0] == "normal" and len(requests) == 5
+    clean()
+
+for rid in (0, -1, 10**16, "1; id", 1.5):
+    case("a malformed run id beside a good run cannot trigger a jobs read")
+    add_run(workflow_run(1, EVEN), pool_jobs(3))
+    add_run(workflow_run(rid, EVEN), pool_jobs(1))
+    assert decide("queued", 1)[0] == "normal"
+    assert requested() == [("READ", "runs/queued")]
+    clean()
+
+for jobs in (
+    pool_jobs(101),
+    pool_jobs(3) + [job("next", None)],
+    pool_jobs(3) + [job("next", POOL, "unknown")],
+    pool_jobs(3) + [{"name": "next", "labels": HOST_BOUND, "status": "queued"}],
+):
+    case("a partial or malformed jobs page makes all its demand unusable")
+    add_run(workflow_run(1, EVEN), jobs)
+    assert decide("queued", 1)[0] == "normal" and len(requests) == 3
+    assert not calls("systemd-run") and cache()["error"]
+    clean()
+
+for listing in (
+    {"total_count": 1, "runners": []},
+    {"total_count": 0},
+    {"total_count": 1, "runners": [{"id": 501, "name": "runner", "labels": []}]},
+):
+    case("a missing or incomplete runner list is not an empty pool")
+    add_run(workflow_run(1, EVEN), pool_jobs(3))
+    data["runner_body"] = listing
+    assert decide("queued", 1)[0] == "normal" and len(requests) == 4
+    assert cache()["error"] and not minted()
+    clean()
+
+for quota in (None, (5000, None), ("bad", 2000000000), (5000, 1)):
+    case("a 200 inventory requires both valid quota headers")
+    add_run(workflow_run(1, EVEN), pool_jobs(3))
+    data["runner_quota"] = quota
+    assert decide("queued", 1)[0] == "normal" and cache()["error"]
+    clean()
+
+case("a 304 inventory with only one quota field cannot reuse the previous observation")
+add_run(workflow_run(1, EVEN), pool_jobs(3))
+assert decide("queued", 1)[0] == "release"
+age_cache(at=40)
+data["runner_quota"] = (5000, None)
+assert decide("queued", 2)[0] == "normal" and cache()["error"]
 clean()
 
 case("the call budget: no call once the hour's allowance is spent")
@@ -459,19 +678,51 @@ add_run(workflow_run(1, EVEN), pool_jobs(3))
 assert decide("queued-budget", 1)[0] == "release"       # 4 calls of 4
 before = len(requests)
 age_cache(at=40)
-assert decide("queued-budget", 2)[0] == "release"       # the signal is still fresh
+assert decide("queued-budget", 2)[0] == "normal"       # a young signal cannot override the budget
 assert len(requests) == before, "a refresh was attempted over budget"
 assert "budget" in cache()["error"]
 age_cache(at=100, ok_at=100)
 answer, err = decide("queued-budget", 3)
-assert answer == "normal" and len(requests) == before and "budget" in err, (answer, err)
+assert answer == "normal" and len(requests) == before and "budget" in cache()["error"], (answer, err)
 clean()
+
+case("the host bounds a reader that never replies and charges the failed attempt")
+add_run(workflow_run(1, EVEN), pool_jobs(3))
+open(f"{FAKE}/hang", "w").close()
+started = time.monotonic()
+assert decide("queued-timeout", 1)[0] == "normal" and cache()["error"]
+assert time.monotonic() - started < 5
+assert "1 of 600 (reader 1, runner 0)" in helper("queued", "status")[1]
+clean()
+
+case("no second call starts once the refresh deadline has passed")
+add_run(workflow_run(1, EVEN), pool_jobs(3))
+open(f"{FAKE}/delay", "w").close()
+assert decide("queued-deadline", 1)[0] == "normal" and "deadline" in cache()["error"]
+assert requested() == [("READ", "runs/queued")]
+clean()
+
+for endpoint, failure in (("runs", "partial"), ("jobs", "multiple"), ("jobs", 500), ("runners", 500)):
+    case(f"{endpoint} {failure} revokes the last good signal immediately, even during the retry window")
+    add_run(workflow_run(1, EVEN), pool_jobs(5))
+    assert decide("queued", 1)[0] == "release"
+    data["fail"] = {endpoint: failure}
+    age_cache(at=40, ok_at=10)
+    assert decide("queued", 2)[0] == "normal" and cache()["error"]
+    assert "calls charged this hour: 5 of" in helper("queued", "status")[1]
+    before = len(requests)
+    del data["fail"]
+    assert decide("queued", 3)[0] == "normal" and len(requests) == before
+    assert len(calls("systemd-run")) == 1 and len(minted().splitlines()) == 1
+    age_cache(at=40)
+    assert decide("queued", 2)[0] == "release" and cache()["error"] is None
+    clean()
 
 case("GitHub's own remaining quota below the floor stops the calls")
 data["etags"] = False
 add_run(workflow_run(1, EVEN), pool_jobs(3))
 assert decide("queued", 1)[0] == "release"
-data["ratelimit"] = (500, int(time.time()) + 600)
+data["reader_quota"] = (500, int(time.time()) + 600)
 age_cache(at=40, ok_at=100)
 before = len(requests)
 answer, err = decide("queued", 2)         # the first call answers with the low count, the rest are not made
@@ -525,8 +776,44 @@ assert [c[0] for c in calls("systemctl") if c[0] == "restart"] == ["restart", "r
 assert ("restart", "--no-block", "myparcelle-ci-runner-2.service") in [tuple(c) for c in calls("systemctl")]
 assert "surplus-removed" in events()
 assert not any(c[0] == "stop" and c[1].endswith(".service") for c in calls("systemctl")), "a recheck must not stop itself"
-assert ("DELETE", f"/repos/{REPO}/actions/runners/502") in requested("registrar")
-assert all(k == "registrar" for _, p, k, _ in requests if "/actions/runners" in p)
+assert ("DELETE", f"/repos/{REPO}/actions/runners/502") in requested("runner")
+assert all(k == "runner" for _, p, k, _ in requests if "/actions/runners" in p)
+clean()
+
+for endpoint in ("runs", "jobs", "runners"):
+    case(f"lost {endpoint} revokes a young rank decision but does not block emergency removal")
+    add_run(workflow_run(1, EVEN), [])
+    idle_release_runners(1)
+    assert decide("queued", 2)[0] == "normal"
+    assert cache()["demand"] == 0 and cache()["idle_rf"][0]["id"] == 501
+    age_cache(at=40, ok_at=10)
+    data["jobs"][1] = pool_jobs(1)
+    data["fail"] = {endpoint: 500}
+    assert helper("queued", "recheck", "1")[0] == 0 and cache()["error"]
+    assert helper("queued", "recheck", "1")[0] == 0
+    assert not data.get("deleted") and not calls("systemctl")
+    open(f"{STATE}/off", "w").close()
+    assert helper("queued", "recheck", "1")[0] == 0
+    assert data.get("deleted") == [501]
+    clean()
+
+case("a failed first observation is not evidence of five minutes without a signal")
+idle_release_runners(1)
+data["fail"] = {"runs": "partial"}
+assert helper("queued", "recheck", "1")[0] == 0 and cache()["error"]
+assert not data.get("deleted") and not calls("systemctl")
+clean()
+
+case("loss of the reader itself blocks use of cached demand and cached rank")
+add_run(workflow_run(1, EVEN), pool_jobs(4))
+assert decide("queued", 1)[0] == "release"
+assert decide("queued-missing", 2)[0] == "normal" and len(requests) == 4
+idle_release_runners(1)
+data["jobs"][1] = []
+age_cache(at=40)
+assert decide("queued", 2)[0] == "normal" and cache()["demand"] == 0
+assert helper("queued-missing", "recheck", "1")[0] == 0
+assert not data.get("deleted")
 clean()
 
 case("surplus: no queued job and no pre-arm term, every idle release-first runner goes")
@@ -654,7 +941,7 @@ case("status names the mode, the flag and the budget, and no token")
 add_run(workflow_run(1, EVEN), pool_jobs(2))
 decide("queued", 1)
 code, out, err = helper("queued", "status")
-assert code == 0 and "mode: queued" in out and "calls charged this hour: 4 of" in out, out
+assert code == 0 and "calls charged this hour: 4 of 600 (reader 3, runner 1)" in out, out
 clean()
 
 print("ok")

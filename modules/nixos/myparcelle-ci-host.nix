@@ -159,14 +159,20 @@ let
   tokenFile = "/run/secrets/vars/myparcelle-ci-github-token/token";
   reported = config.clan.core.vars.generators.myparcelle-ci-github-token.files."token".path;
 
-  # The Actions: read token of the release-signal helper, declared where
-  # fleet/ci-release-first.nix says so.
-  signalTokenFile = "/run/secrets/vars/myparcelle-ci-release-signal-token/token";
-  signalReported =
-    if releaseFirst.signalToken then
-      config.clan.core.vars.generators.myparcelle-ci-release-signal-token.files."token".path
-    else
-      "/no-such-path";
+  # ci-01's release reads use their own SSH identity and a pinned dev-01,
+  # independently of where the slots register their runners.
+  releaseRead = hostId == "ci-01" && releaseFirst.readAccess;
+  readKeyFile = "/run/secrets/vars/myparcelle-ci-release-read/private-key";
+  readKeyReported = config.clan.core.vars.generators.myparcelle-ci-release-read.files.private-key.path;
+  readHost = "dev-01.${devAddress.domain}";
+  readClient = import ./myparcelle-ci-release-read-command.nix {
+    inherit pkgs lib;
+    host = readHost;
+    keyFile = readKeyFile;
+    knownHosts = pkgs.writeText "myparcelle-ci-release-read-known-hosts" (
+      "${readHost} " + builtins.readFile ../../fleet/machines/dev-01/ssh-host-ed25519.pub
+    );
+  };
 
   # The admission drain (see the unit comment below and docs/hosts.md). Its flag
   # sits in a root-owned directory of its own: the CI account's home is
@@ -192,15 +198,11 @@ let
   # host carries it; `off` (the default) answers without reading anything.
   releaseStateDirectory = "/var/lib/myparcelle-ci-release-first";
   releaseSignal = import ./myparcelle-ci-release-signal.nix {
-    inherit
-      pkgs
-      repository
-      tokenFile
-      drainFlag
-      signalTokenFile
-      ;
+    inherit pkgs repository drainFlag;
+    # Never consult a leftover registration token after a switch to the registrar.
+    tokenFile = if registrar.enable then null else tokenFile;
     host = hostId;
-    inherit (releaseFirst) mode assignment;
+    inherit (releaseFirst) mode assignment readCommand;
     switchable = releaseFirstSlots;
     cap = releaseFirstCap;
     queueLabels = releaseFirstLabels;
@@ -562,6 +564,9 @@ in
     ./myparcelle-ci-release-first-options.nix
   ];
 
+  myparcelle.ciHost.releaseFirst.readCommand =
+    if releaseRead then "${readClient}/libexec/atyrode/myparcelle-ci-release-read" else null;
+
   assertions =
     lib.optionals (!registrar.enable) [
       {
@@ -569,15 +574,24 @@ in
         message = "myparcelle-ci-host expects ${tokenFile}, but sops-nix places it at ${reported}";
       }
     ]
+    ++ lib.optionals releaseRead [
+      {
+        assertion = readKeyReported == "/no-such-path" || readKeyReported == readKeyFile;
+        message = "myparcelle-ci-host expects ${readKeyFile}, but sops-nix places it at ${readKeyReported}";
+      }
+    ]
     ++ [
       {
-        assertion =
-          !releaseFirst.signalToken || signalReported == "/no-such-path" || signalReported == signalTokenFile;
-        message = "myparcelle-ci-host expects ${signalTokenFile}, but sops-nix places it at ${signalReported}";
+        assertion = !releaseFirst.readAccess || hostId == "ci-01";
+        message = "myparcelle-ci-host: releaseFirst.readAccess is restricted to ci-01";
       }
       {
-        assertion = releaseFirst.mode == "off" || releaseFirst.signalToken;
-        message = "myparcelle-ci-host: releaseFirst.mode ${releaseFirst.mode} needs releaseFirst.signalToken (the Actions: read token var)";
+        assertion = releaseFirst.mode == "off" || releaseRead;
+        message = "myparcelle-ci-host: releaseFirst.mode ${releaseFirst.mode} needs releaseFirst.readAccess";
+      }
+      {
+        assertion = releaseFirst.mode == "off" || !registrar.enable;
+        message = "myparcelle-ci-host: active release-first needs repository-level registration; the registrar does not provide fleet-wide runner inventory and removal to the helper";
       }
       {
         # Release-first runners must stay out of every route but the release pool's:
@@ -597,30 +611,20 @@ in
     ];
 
   clan.core.vars.generators = lib.mkMerge [
-    # The host's own Actions: read token (runs and jobs of the repository only),
-    # declared where the inventory says so (fleet/ci-release-first.nix), prompted,
-    # never shared or minted, and read only by the release-signal helper.
-    (lib.mkIf releaseFirst.signalToken {
-      myparcelle-ci-release-signal-token = {
-        prompts."token" = {
-          description = "the GitHub token that lets ${hostId} read release qualification runs and jobs (fine-grained PAT, tyrode-dev/myParcelle only, Actions: read, nothing else)";
-          type = "hidden";
-        };
-
-        files."token" = {
+    # Only the published half goes to dev-01's forced-command account.
+    (lib.mkIf releaseRead {
+      myparcelle-ci-release-read = {
+        files.private-key = {
           secret = true;
           owner = "root";
           group = "root";
           mode = "0400";
         };
-
-        # One line, the shape of a fine-grained personal access token; a header, a
-        # JSON envelope or an empty paste is refused without being quoted.
+        files.public-key.secret = false;
+        runtimeInputs = [ pkgs.openssh ];
         script = ''
-          token=$(tr -d '\n' <"$prompts/token")
-          [[ "$token" =~ ^github_pat_[A-Za-z0-9_]{82}$ ]] ||
-            { echo "myparcelle-ci-release-signal-token: token is not a fine-grained GitHub token" >&2; exit 1; }
-          printf '%s\n' "$token" >"$out/token"
+          ssh-keygen -q -t ed25519 -N "" -C ci-read-${hostId} -f "$out/private-key"
+          mv "$out/private-key.pub" "$out/public-key"
         '';
       };
     })
@@ -667,8 +671,8 @@ in
   # jobs). dev-01's public address stays reachable on everything but its
   # sshd: it serves public web hosts, and a job looping failed logins on port
   # 22 would get this host's own address refused by sshd's per-source
-  # penalties, the address a host-side SSH client of dev-01 (a runner
-  # registrar, atyrode/dotfiles#1198) shares with the jobs. Loopback is left
+  # penalties, the address a host-side SSH client of dev-01 (runner
+  # registrar or release reads) shares with the jobs. Loopback is left
   # alone: the engine's resolver may be there, and the rootless engine already
   # hides the host's loopback from containers.
   networking.nftables = {

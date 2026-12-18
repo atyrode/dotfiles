@@ -17,14 +17,9 @@
 #   disarm SLOT   stops the slot's timer (the slot's ExecStopPost).
 #   status        mode, flag, the last signal, the budget and the event counts.
 #
-# What it calls, and nothing else: the runs list, the jobs list of a run and
-# the runner list (reads, below, from one fixed list of URL templates in
-# `fetch`), plus, for the removal protocol only, the single-runner read and
-# delete of the host runner token. It never calls a log, artifact or any other
-# endpoint. The runs and jobs reads use the host's own Actions: read token
-# (signal_token_file); the runner list and the removal use the host runner token
-# (token_file); each token reaches curl on stdin only, never argv, environment or
-# a file, and nothing here prints either or a GitHub response body.
+# Runs and jobs go only through the dedicated read command. Only the runner
+# list and the shared single-runner read/delete use the host's runner token,
+# passed to curl on stdin. No response body or transport diagnostics are logged.
 #
 # shellcheck disable=SC2154
 prog=myparcelle-ci-release-signal
@@ -81,111 +76,173 @@ event() { # NAME SLOT [ID]: counted in the state directory
 
 # --- reads -------------------------------------------------------------------
 
-# charge: one quota-charged request. A 304 answer is free and is not counted.
+# One host budget, but separate quota observations: the runner account cannot
+# replenish the reader's allowance (or vice versa).
+load_budget() {
+  local stamp
+  hour=$(($(date +%s) / 3600))
+  if [[ -s $run_dir/budget ]]; then
+    read -r stamp charged app_calls runner_calls <"$run_dir/budget" || return 1
+    [[ $stamp != "$hour" ]] || return 0
+  fi
+  charged=0
+  app_calls=0
+  runner_calls=0
+}
+
 charge() {
-  local hour count=0 stamp=0
-  hour=$(($(date +%s) / 3600))
-  if [[ -s $run_dir/budget ]]; then
-    read -r stamp count <"$run_dir/budget" || true
+  load_budget || return 1
+  if [[ $1 == app ]]; then
+    app_calls=$((app_calls + 1))
+  else
+    runner_calls=$((runner_calls + 1))
   fi
-  [[ $stamp == "$hour" ]] || count=0
-  printf '%s %s\n' "$hour" $((count + 1)) >"$run_dir/budget"
+  printf '%s %s %s %s\n' "$hour" "$((charged + 1))" "$app_calls" "$runner_calls" >"$run_dir/budget"
 }
 
-charged_this_hour() {
-  local hour count=0 stamp=0
-  hour=$(($(date +%s) / 3600))
-  if [[ -s $run_dir/budget ]]; then
-    read -r stamp count <"$run_dir/budget" || true
-  fi
-  [[ $stamp == "$hour" ]] && printf '%s' "$count" || printf '0'
-}
-
-# budget_allows: the per-host abort and GitHub's own remaining quota.
 budget_allows() {
-  local remaining reset now
-  if (($(charged_this_hour) >= budget_abort)); then
+  local source remaining reset
+  load_budget || return 1
+  if ((charged >= budget_abort)); then
     refresh_error="budget: $budget_abort calls this hour"
     return 1
   fi
-  if [[ -s $run_dir/ratelimit ]]; then
-    read -r remaining reset <"$run_dir/ratelimit" || true
-    now=$(date +%s)
-    if [[ ${remaining:-} =~ ^[0-9]+$ && ${reset:-} =~ ^[0-9]+$ ]] && ((remaining < floor_remaining && now < reset)); then
-      refresh_error="quota: $remaining calls remain until the reset"
+  for source in app runner; do
+    [[ -s $run_dir/ratelimit-$source ]] || continue
+    read -r remaining reset <"$run_dir/ratelimit-$source" || return 1
+    if ((remaining < floor_remaining && refresh_started < reset)); then
+      refresh_error="quota: $source below the floor until the reset"
       return 1
     fi
-  fi
-  return 0
+  done
 }
 
-# fetch KIND [ARG]: the only function that calls a list endpoint. On success
-# (200, or 304 with the stored body) it sets fetch_body to the body file. The
-# templates are fixed: a run id is digits, a status one of two words.
-fetch() {
-  local kind=$1 arg=${2:-} url token key etag="" hdr tmp status started rate
+# request KIND ARG TAG: only the runner inventory goes to GitHub from here.
+# Normalize its HTTP response to the same envelope as the reader. Curl appends
+# the status and JSON headers to the body (no body on 304).
+request() {
+  local kind=$1 arg=$2 tag=$3
   local -a conditional=()
+  if [[ $kind != runners ]]; then
+    timeout --kill-after=1 "$call_seconds" "$read_command" "$kind" "$arg" "$tag" </dev/null 8>&-
+    return
+  fi
+  [[ $tag == - ]] || conditional=(-H "If-None-Match: $tag")
+  printf 'Authorization: Bearer %s\n' "$(<"$token_file")" |
+    curl -q --silent --max-time "$call_seconds" -H @- \
+      -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' \
+      "${conditional[@]}" --write-out '\n%{http_code}\n%{header_json}' \
+      "$api/repos/$repository/actions/runners?per_page=100" |
+    jq -sce '
+      def header: if . == null then null else select(length == 1) | .[0] end;
+      def quota: header | if . == null then null else select(test("\\A[0-9]{1,10}\\z")) | tonumber end;
+      select((length == 3 and .[-2] == 200) or (length == 2 and .[-2] == 304))
+      | .[-1] as $headers
+      | {status: .[-2], etag: ($headers.etag | header | if . == null then "" else . end),
+         remaining: ($headers["x-ratelimit-remaining"] | quota),
+         reset: ($headers["x-ratelimit-reset"] | quota),
+         body: (if .[-2] == 200 then .[0] else null end)}'
+}
+
+# Apply the same checks to a cached body before sending its validator. The
+# shell sees only a validated ASCII tag (base64 for the reader), never an
+# arbitrary response field. A 384-byte tag encodes to at most 512 characters.
+# $kind is bound by jq.
+# shellcheck disable=SC2016
+list_rules='
+  def valid_tag: type == "string" and length <= 384
+    and (. == "" or test("\\A(W/)?\"[!#-~]*\"\\z"));
+  def wire_tag: if . == "" then "-" elif $kind == "runners" then . else @base64 end;
+  def text: type == "string" and length > 0 and (test("\\p{Cc}") | not);
+  def id: type == "number" and (tostring | test("\\A[1-9][0-9]{0,15}\\z"));
+  def count: type == "number" and (tostring | test("\\A(0|[1-9][0-9]{0,9})\\z"));
+  def page: type == "array" and length <= 100;
+  def distinct_ids: length == (unique_by(.id) | length);
+  def valid_body:
+    if $kind == "runs" then
+      keys == ["workflow_runs"] and (.workflow_runs | page and distinct_ids and all(
+        keys == ["display_title","event","head_branch","head_sha","id","path"]
+        and (.id | id) and (.head_sha | test("\\A[0-9a-f]{40}\\z"))
+        and ([.event,.path,.head_branch,.display_title] | all(text))))
+    elif $kind == "jobs" then
+      keys == ["jobs"] and (.jobs | page and all(
+        keys == ["conclusion","labels","name","status"] and (.name | text)
+        and (.status | IN("queued","in_progress","completed","waiting","requested","pending"))
+        and (.labels | type == "array" and all(text))
+        and (.conclusion == null or (.conclusion | text))))
+    else
+      .total_count == (.runners | length) and (.runners | page and distinct_ids and all(
+        (.id | id) and (.name | text) and (.busy | type == "boolean")
+        and (.labels | type == "array" and all(.name | text))))
+    end;
+'
+
+# fetch KIND [ARG]: a conditional request is usable only with its own complete
+# body. Keep body and validator together, replacing them atomically on a 200.
+fetch() {
+  local kind=$1 arg=${2:-} source=app tag=- key tmp=$run_dir/reply.$$ status remaining reset
   case $kind in
-    runs)
-      [[ $arg == queued || $arg == in_progress ]] || return 1
-      url="$api/repos/$repository/actions/runs?event=workflow_dispatch&status=$arg&per_page=100"
-      token=$signal_token_file
-      ;;
-    jobs)
-      [[ $arg =~ ^[1-9][0-9]*$ ]] || return 1
-      url="$api/repos/$repository/actions/runs/$arg/jobs?filter=latest&per_page=100"
-      token=$signal_token_file
-      ;;
-    runners)
-      url="$api/repos/$repository/actions/runners?per_page=100"
-      token=$token_file
-      ;;
+    runs) [[ $arg == queued || $arg == in_progress ]] || return 1 ;;
+    jobs) [[ $arg =~ ^[1-9][0-9]{0,15}$ ]] || return 1 ;;
+    runners) source=runner ;;
     *) return 1 ;;
   esac
-  started=$(date +%s)
-  if ((started - refresh_started >= call_deadline)); then
+  if (($(date +%s) - refresh_started >= call_deadline)); then
     refresh_error="deadline: the refresh took too long"
     return 1
   fi
   budget_allows || return 1
-  [[ -s $token ]] || {
-    refresh_error="token: $token is not placed"
+  if [[ $source == app && ! -x $read_command ]] || [[ $source == runner && ! -s $token_file ]]; then
+    refresh_error="$kind: access unavailable"
     return 1
-  }
-  key=$(printf '%s' "$url" | sha256sum | cut -c1-16)
-  used+=("$key")
-  [[ ! -s $run_dir/etag-$key || ! -s $run_dir/body-$key ]] || etag=$(<"$run_dir/etag-$key")
-  [[ -z $etag ]] || conditional=(-H "If-None-Match: $etag")
-  hdr=$run_dir/hdr.$$
-  tmp=$run_dir/tmp.$$
-  status=$(printf 'Authorization: Bearer %s\n' "$(<"$token")" |
-    curl -q --silent --show-error --max-time "$call_seconds" -H @- \
-      -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' \
-      "${conditional[@]}" \
-      --dump-header "$hdr" --output "$tmp" --write-out '%{http_code}' "$url" 2>/dev/null) || status=000
-  if [[ $status != 304 ]]; then
-    charge
   fi
-  case $status in
-    200)
-      mv "$tmp" "$run_dir/body-$key"
-      tr -d '\r' <"$hdr" | sed -n 's/^[Ee][Tt][Aa][Gg]: *//p' | tail -n 1 >"$run_dir/etag-$key"
-      rate=$(tr -d '\r' <"$hdr" | awk 'tolower($1) == "x-ratelimit-remaining:" {r = $2} tolower($1) == "x-ratelimit-reset:" {t = $2} END {if (r != "" && t != "") print r, t}')
-      [[ -z $rate ]] || printf '%s\n' "$rate" >"$run_dir/ratelimit"
-      rm -f "$hdr"
-      fetch_body=$run_dir/body-$key
-      ;;
-    304)
-      rm -f "$hdr" "$tmp"
-      [[ -s $run_dir/body-$key ]] || return 1
-      fetch_body=$run_dir/body-$key
-      ;;
-    *)
-      rm -f "$hdr" "$tmp"
-      refresh_error="$kind: HTTP $status"
+  key=$kind${arg:+_}$arg
+  used+=("$key")
+  fetch_body=$run_dir/body-$key
+  if [[ -s $fetch_body ]]; then
+    tag=$(jq -ser --arg kind "$kind" "$list_rules"'
+      select(length == 1) | .[0]
+      | select(.status == 200 and (.etag | valid_tag) and (.body | valid_body))
+      | .etag | wire_tag' "$fetch_body" 2>/dev/null) || {
+      rm -f "$fetch_body"
+      refresh_error="$kind: invalid cached response"
       return 1
-      ;;
-  esac
+    }
+  fi
+  if ! request "$kind" "$arg" "$tag" 2>/dev/null |
+    jq -sce --arg kind "$kind" --arg tag "$tag" "$list_rules"'
+      select(length == 1) | .[0]
+      | select(keys == ["body","etag","remaining","reset","status"] and (.status | count) and (.etag | valid_tag))
+      | select(((.remaining | count) and (.reset | count and . > 0))
+          or ($kind == "runners" and .status == 304 and .remaining == null and .reset == null))
+      | select((.status == 200 and (.body | valid_body))
+          or (.status == 304 and .body == null and $tag != "-"
+              and (.etag == "" or (.etag | wire_tag) == $tag)))
+      | if $kind == "runners" and .status == 200 then
+          .body |= {total_count, runners: [.runners[] | {id,name,busy,labels:[.labels[] | {name}]}]}
+        else . end' >"$tmp" 2>/dev/null; then
+    rm -f "$tmp"
+    refresh_error="$kind: read failed"
+    charge "$source"
+    return 1
+  fi
+  read -r status remaining reset < <(jq -r '[.status,.remaining,.reset] | @tsv' "$tmp") || return 1
+  if [[ $status == 304 ]]; then
+    rm -f "$tmp"
+    if [[ -z $remaining ]]; then
+      # Only the runner API can omit both; the reader handles this upstream.
+      [[ -s $run_dir/ratelimit-runner ]] || return 1
+      read -r remaining reset <"$run_dir/ratelimit-runner" || return 1
+    fi
+  else
+    charge "$source" || return 1
+    mv "$tmp" "$fetch_body" || return 1
+  fi
+  printf '%s %s\n' "$remaining" "$reset" >"$run_dir/ratelimit-$source" || return 1
+  if ((remaining < floor_remaining || reset <= $(date +%s))); then
+    refresh_error="quota: $source below the floor or observation expired"
+    return 1
+  fi
 }
 
 # --- the signal ----------------------------------------------------------------
@@ -226,7 +283,7 @@ attempt_refresh() {
     record_failure "$now" "${refresh_error:-runs: unreadable}"
     return 0
   fi
-  if ! runs_json=$(jq -sc '[.[].workflow_runs[]?] | unique_by(.id)' "$queued" "$running" 2>/dev/null); then
+  if ! runs_json=$(jq -sc '[.[].body.workflow_runs[]] | unique_by(.id)' "$queued" "$running" 2>/dev/null); then
     record_failure "$now" "runs: not JSON"
     return 0
   fi
@@ -238,7 +295,7 @@ attempt_refresh() {
               and ((.path // "") | endswith("/check.yml"))
               and .head_branch == ("release-check/" + (.head_sha // "-"))
               and ((.display_title // "") | test("^check( full qualification)? \\(suite shards: [234]\\)$")))
-     | . + {on: ($assignment == "all" or ((.head_sha[-1:]) | test("[02468ace]")))}]
+     | {id, head_sha, display_title, on: ($assignment == "all" or ((.head_sha[-1:]) | test("[02468ace]")))}]
     | sort_by(.id)' <<<"$runs_json") || {
     record_failure "$now" "runs: unexpected shape"
     return 0
@@ -250,10 +307,14 @@ attempt_refresh() {
     say "run $id (${sha:0:12}, \"$title\"): release-first $([[ $on == true ]] && echo ON || echo OFF) ($([[ $assignment == all ]] && echo 'every qualification' || echo 'head-SHA parity'))"
   done < <(jq -r '.[] | [.id, .head_sha, .on, .display_title] | @tsv' <<<"$qualifying")
   tail -n 200 "$run_dir/assigned" >"$run_dir/assigned.tmp" && mv "$run_dir/assigned.tmp" "$run_dir/assigned"
-  # At most two runs' jobs are read, so a refresh stays within five calls.
+  # Stay within five calls without treating a partial view as all demand.
+  if ! jq -e '[.[] | select(.on)] | length <= 2' <<<"$qualifying" >/dev/null; then
+    record_failure "$now" "jobs: too many qualifying runs"
+    return 0
+  fi
   while IFS=$'\t' read -r id sha title; do
     on_runs+=("$id"$'\t'"$title")
-  done < <(jq -r '[.[] | select(.on)] | .[:2] | .[] | [.id, .head_sha, .display_title] | @tsv' <<<"$qualifying")
+  done < <(jq -r '.[] | select(.on) | [.id, .head_sha, .display_title] | @tsv' <<<"$qualifying")
   for run in "${on_runs[@]}"; do
     id=${run%%$'\t'*}
     title=${run#*$'\t'}
@@ -263,9 +324,9 @@ attempt_refresh() {
       return 0
     fi
     if ! summary=$(jq -c --argjson q "$q_json" --argjson n "$n_json" --argjson width "$width" --arg mode "$mode" '
-      def labs: [(.labels // [])[] | ascii_downcase];
+      def labs: [.labels[] | ascii_downcase];
       def fits($set): (labs | index("self-hosted") != null) and ((labs - $set) | length == 0);
-      (.jobs // []) as $jobs
+      .body.jobs as $jobs
       | ([$jobs[] | select(.status == "queued" and fits($q))] | length) as $demand
       | ([$jobs[] | select(.status == "queued" and fits($n) and (fits($q) | not))] | length) as $h
       | ([$jobs[] | select((.name // "") | test("^(suite-shard( (ordinary|visual))? [1-4]|engines)$"))] | length) as $listed
@@ -281,8 +342,8 @@ attempt_refresh() {
     summaries+=("$summary")
   done
   if ! fetch runners || ! runners_json=$(jq -c --arg host "$host" '
-      [(.runners // [])[]
-       | {id, name, busy, labels: [(.labels // [])[] | .name | ascii_downcase]}
+      [.body.runners[]
+       | {id, name, busy, labels: [.labels[] | .name | ascii_downcase]}
        | select(.labels | index("ci-release-first") != null)] as $rf
       | {idle_rf: ([$rf[] | select(.busy | not) | {id, name}] | sort_by(.id)),
          rf_host: [$rf[] | select(.name | test("^" + $host + "-[1-4]-rf-[0-9]+$"))
@@ -301,7 +362,7 @@ attempt_refresh() {
          runs: [$qualifying[] | {id, on}]}' <<<"$runners_json" >"$cache.tmp" &&
     mv "$cache.tmp" "$cache"
   # Bodies of reads this refresh no longer makes.
-  for f in "$run_dir"/body-* "$run_dir"/etag-*; do
+  for f in "$run_dir"/body-*; do
     [[ -e $f ]] || continue
     key=${f##*-}
     [[ " ${used[*]} " == *" $key "* ]] || rm -f "$f"
@@ -309,8 +370,13 @@ attempt_refresh() {
   return 0
 }
 
-# refresh_signal: under the shared lock, a fresh cache is reused; otherwise one
-# refresh. The caller then judges the age of the last success itself.
+# A failure suppresses retries for the cache window but immediately revokes the
+# last signal as evidence for either a mint or a rank-based removal.
+fresh_signal() {
+  (($1 >= 0 && $1 <= fresh_seconds)) &&
+    jq -e 'has("error") and .error == null and .at == .ok_at' "$cache" >/dev/null
+}
+
 refresh_signal() {
   local now at=0
   install -d -m 0700 "$run_dir"
@@ -351,10 +417,11 @@ disarm_timer() {
 decide_inner() {
   local slot=$1 now ok_at age demand prearm h covered rf_other mints_new idle_other want cap_eff
   local mints_file=$run_dir/mints
+  [[ $mode != off ]] || return 0
   is_switchable "$slot" || return 0
-  [[ ! -e $emergency_flag ]] || return 0
-  [[ -s $signal_token_file ]] || {
-    note_change "no release-first signal token placed: registering normally"
+  [[ ! -e $emergency_flag && ! -e $drain_flag ]] || return 0
+  [[ -x $read_command ]] || {
+    note_change "no release-first reader available: registering normally"
     return 0
   }
   [[ -s $token_file ]] || return 0
@@ -366,7 +433,7 @@ decide_inner() {
   now=$(date +%s)
   ok_at=$(cache_value '.ok_at // 0')
   age=$((now - ok_at))
-  if ((age > fresh_seconds)); then
+  if ! fresh_signal "$age"; then
     note_change "release-first signal $(cache_value '.error // "unavailable"'), last good ${age}s ago: registering normally"
     return 0
   fi
@@ -398,6 +465,7 @@ decide_inner() {
     note_change "release-first slots at the cap ($rf_other of $cap_eff on $host): registering normally"
     return 0
   fi
+  [[ ! -e $emergency_flag && ! -e $drain_flag ]] || return 0
   arm_timer "$slot" || {
     note_change "could not arm the surplus timer: registering normally"
     return 0
@@ -424,7 +492,7 @@ cmd_decide() {
 # --- recheck -------------------------------------------------------------------
 
 # surplus_reason SLOT ID: prints why the idle release-first runner is surplus and
-# returns 0, or returns 1. Hold the shared lock around the refresh only.
+# returns 0, or returns 1. Read the same locked snapshot as the refresh.
 surplus_reason() {
   local slot=$1 id=$2 now ok_at armed=0 base rank want demand prearm
   now=$(date +%s)
@@ -436,12 +504,12 @@ surplus_reason() {
   fi
   base=$ok_at
   ((armed > base)) && base=$armed
-  if ((now - base > stale_seconds)); then
+  if ((base > 0 && now - base > stale_seconds)); then
     printf 'no signal for %ss' $((now - base))
     return 0
   fi
-  # A refresh that merely lags is not evidence: only a fresh signal decides.
-  ((now - ok_at <= fresh_seconds)) || return 1
+  [[ -x $read_command ]] || return 1
+  fresh_signal "$((now - ok_at))" || return 1
   rank=$(jq -r --argjson id "$id" '[.idle_rf[].id] | index($id) // empty' "$cache")
   # Not in the list (not listed yet, or busy): never surplus.
   [[ -n $rank ]] || return 1
@@ -458,6 +526,7 @@ surplus_reason() {
 cmd_recheck() {
   local slot=${1:-} dir id why
   [[ $slot =~ ^[1-9][0-9]*$ ]] || die "recheck needs a slot number"
+  [[ $mode != off && -s $token_file ]] || return 0
   dir=$runtime_root/myparcelle-ci-runner-$slot
   if [[ ! -d $dir ]]; then
     disarm_timer "$slot"
@@ -479,8 +548,8 @@ cmd_recheck() {
   esac
   lock_refresh || return 0
   refresh_signal
-  unlock_refresh
   why=$(surplus_reason "$slot" "$id") || return 0
+  unlock_refresh
   # The drain's lock only covers the removal and the restart: holding it
   # through the log read and the refresh would make `drain on` refuse.
   install -d -m 0755 "$drain_dir"
@@ -540,7 +609,8 @@ cmd_status() {
   else
     echo "signal: none yet"
   fi
-  echo "calls charged this hour: $(charged_this_hour) of $budget_abort"
+  load_budget
+  echo "calls charged this hour: $charged of $budget_abort (reader $app_calls, runner $runner_calls)"
   if [[ -s $state_dir/events ]]; then
     for name in surplus-removed removal-race removal-unverified removal-refused-busy; do
       echo "$name: $(awk -v n="$name" '$2 == n' "$state_dir/events" | wc -l)"

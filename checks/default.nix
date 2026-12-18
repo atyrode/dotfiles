@@ -184,10 +184,8 @@ let
         "fleet-osquery-${name}"
         "machine-metrics"
         "myparcelle-ci-github-token"
+        "operator-alerts"
       ]
-      ++ lib.optional ((import ../fleet/ci-release-first.nix).${name}.signalToken or false
-      ) "myparcelle-ci-release-signal-token"
-      ++ [ "operator-alerts" ]
     else
       lib.sort builtins.lessThan (
         fleetGenerators
@@ -579,6 +577,11 @@ let
     github-registrar-broker-vm = import ./fleet/github-registrar-broker-vm.nix {
       inherit lib pkgs;
     };
+    github-release-read = import ./fleet/github-release-read.nix {
+      inherit lib pkgs;
+      nixosConfigs = canonicalNixosConfigs;
+    };
+    github-release-read-vm = import ./fleet/github-release-read-vm.nix { inherit pkgs; };
     github-reviewer-review = import ./fleet/github-reviewer-review.nix {
       inherit lib pkgs;
       nixosConfigs = canonicalNixosConfigs;

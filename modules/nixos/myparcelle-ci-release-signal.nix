@@ -4,9 +4,8 @@
 # that removes such a runner again when it is surplus. A helper, not a command: it
 # sits under libexec/atyrode and is reached by store path from the mint step and
 # its transient timers, and at a fixed root-owned path in /etc for the
-# operator's `status`, never on PATH. Every path and endpoint is an argument so
-# the check can run the same script against a fake GitHub, a fake systemctl and
-# a fake systemd-run; the host passes the real ones.
+# operator's `status`, never on PATH. The check uses the same script with
+# a synthetic reader, runner API, systemctl and systemd-run.
 {
   pkgs,
   host,
@@ -26,11 +25,11 @@
   # labels a normal heavy slot carries (what a host-bound job of the same run asks).
   queueLabels,
   normalLabels,
-  # The host runner token, myparcelle-ci-github-token (runner list, single-runner read and delete), and the
-  # host's own Actions: read token (runs and jobs); both root-only, both reach curl
-  # on stdin only.
+  # Only for runner inventory and the shared removal protocol. Null when
+  # the registrar owns registration instead.
   tokenFile,
-  signalTokenFile,
+  # Absolute path of the dedicated runs/jobs reader; no access by default.
+  readCommand ? null,
   # The emergency flag `off` lives here; root-owned, outside the CI account's home.
   stateDirectory ? "/var/lib/myparcelle-ci-release-first",
   # Cache, ETags, call budget and mint log; tmpfs, so a reboot starts clean.
@@ -51,12 +50,11 @@
   # for the signal at most about this plus one call's timeout.
   callDeadlineSeconds ? 10,
   lockWaitSeconds ? 5,
-  # Abort at this many quota-charged calls an hour, counted per host (600: ci-01
-  # alone on its owner; for one owner across three hosts set 400 on each, so the
-  # account stays at 1,200 an hour), and below this much quota left.
+  # Aggregate charged calls per host per hour, and the floor for each source.
   budgetAbort ? 600,
   floorRemaining ? 1000,
 }:
+assert readCommand == null || (builtins.isString readCommand && pkgs.lib.hasPrefix "/" readCommand);
 let
   inherit (pkgs) lib;
   script = pkgs.writeShellApplication {
@@ -76,8 +74,8 @@ let
       host=${lib.escapeShellArg host}
       repository=${lib.escapeShellArg repository}
       api=${lib.escapeShellArg apiBase}
-      token_file=${lib.escapeShellArg tokenFile}
-      signal_token_file=${lib.escapeShellArg signalTokenFile}
+      token_file=${lib.escapeShellArg (toString tokenFile)}
+      read_command=${lib.escapeShellArg (toString readCommand)}
       state_dir=${lib.escapeShellArg stateDirectory}
       run_dir=${lib.escapeShellArg runDirectory}
       drain_flag=${lib.escapeShellArg drainFlag}

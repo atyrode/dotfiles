@@ -109,12 +109,7 @@ cmd_fleet() {
       fleet_register_secrets "$@"
       return
       ;;
-    ci-release-token)
-      shift
-      fleet_ci_release_token "$@"
-      return
-      ;;
-    *) die "$EX_USAGE" "fleet expects plan, apply, register-secrets or ci-release-token" ;;
+    *) die "$EX_USAGE" "fleet expects plan, apply or register-secrets" ;;
   esac
 
   local requested="" repo="" json=0 assume_yes=0
@@ -503,109 +498,4 @@ fleet_register_secrets() {
   [[ "$failed" == 0 ]] ||
     die "$EX_SOFTWARE" "a declared secret is not registered; clear the cause named above and run this again"
   say "Endpoints holding these secrets enroll at their next attempt; check with fleetctl get hosts."
-}
-
-# --- the release-first signal token ------------------------------------------
-# A CI host that fleet/ci-release-first.nix names with signalToken reads
-# release qualification runs through its own fine-grained token (Actions: read on
-# the one repository, nothing else; docs/hosts.md, "CI host release-first
-# runners"). Only the operator can mint it at GitHub; this reads it with echo off
-# and hands it to `clan vars set` on stdin, so it is in no argument, environment
-# variable, file or output of this command. Agents author and test this; they
-# never run it.
-ci_release_token_generator=myparcelle-ci-release-signal-token
-ci_release_token_file=token
-# A fine-grained personal access token: the prefix and 82 characters.
-ci_release_token_shape='^github_pat_[A-Za-z0-9_]{82}$'
-
-# Clan stages plaintext in /dev/shm before encryption, but can fall back to
-# the system temp directory if it cannot create its file there. Prove actual
-# staging with a non-secret write, not just the directory's permission bits.
-fleet_clan_staging_ready() {
-  local dir=$1 fs probe status=0
-  [[ -d "$dir" && -w "$dir" && -x "$dir" ]] || return 1
-  fs=$(LC_ALL=C stat -f -c %T -- "$dir") || return 1
-  [[ "$fs" == tmpfs ]] || return 1
-  probe=$(mktemp -- "$dir/.atyrode-clan.XXXXXXXX") || return 1
-  printf '%128s' '' >"$probe" || status=1
-  rm -f -- "$probe" || return 1
-  return "$status"
-}
-
-fleet_ci_release_token() {
-  local repo="" host="" hosts entered
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --repo)
-        shift
-        repo="${1:-}"
-        [[ -n "$repo" ]] || die "$EX_USAGE" "--repo expects a path"
-        ;;
-      --host)
-        shift
-        host="${1:-}"
-        [[ -n "$host" ]] || die "$EX_USAGE" "--host expects a CI host name"
-        ;;
-      *) die "$EX_USAGE" "unknown fleet ci-release-token option: $1" ;;
-    esac
-    shift
-  done
-  repo="$(fleet_repository "$repo")"
-  guard_production_mutation "fleet ci-release-token"
-  fleet_require_operator_terminal "fleet ci-release-token"
-
-  # The checkout must be the one that declares this var: a different checkout
-  # would commit the encrypted token where no host reads it.
-  [[ -f "$repo/fleet/ci-release-first.nix" && -f "$repo/modules/nixos/myparcelle-ci-release-signal.nix" ]] ||
-    die "$EX_DATAERR" "$repo does not declare the release-first signal token (no fleet/ci-release-first.nix); name the checkout that does with --repo PATH"
-  hosts="$(fleet_nix eval --json --file "$repo/fleet/ci-release-first.nix" \
-    --apply 'inventory: builtins.filter (name: inventory.${name}.signalToken or false) (builtins.attrNames inventory)')" &&
-    jq -e 'type == "array" and length > 0 and all(.[]; type == "string")' <<<"$hosts" >/dev/null ||
-    die "$EX_DATAERR" "$repo/fleet/ci-release-first.nix names no host with signalToken"
-  if [[ -z "$host" ]]; then
-    [[ "$(jq 'length' <<<"$hosts")" == 1 ]] ||
-      die "$EX_USAGE" "several hosts declare the token ($(jq -r 'join(", ")' <<<"$hosts")); choose one with --host"
-    host="$(jq -r '.[0]' <<<"$hosts")"
-  else
-    jq -e --arg host "$host" 'index($host) != null' <<<"$hosts" >/dev/null ||
-      die "$EX_USAGE" "$host does not declare the token in $repo/fleet/ci-release-first.nix"
-  fi
-  # A missing clan refuses here, in this shell, before anything is asked.
-  clan_program >/dev/null
-  local -a clan_write
-  mapfile -t clan_write < <(clan_write_command "$repo")
-  [[ ${#clan_write[@]} -gt 0 ]] || die "$EX_UNAVAILABLE" "clan is not available to write $ci_release_token_generator"
-  local staging_error="clan needs a writable tmpfs at /dev/shm; run this command on dev-01 with working shared memory"
-  fleet_clan_staging_ready /dev/shm || die "$EX_UNAVAILABLE" "$staging_error"
-  say "source: $(fleet_repository_describe "$repo" "$(fleet_repository_state "$repo")")"
-  say "destination: $host $ci_release_token_generator/$ci_release_token_file"
-
-  # No token is read until every refusal above has passed.
-  # A local can inherit the caller's export flag. Keep the paste private
-  # even if the invoking shell exported `entered`, allexport or xtrace.
-  set +ax
-  export -n entered
-  printf 'Paste the fine-grained token for %s (Actions: read, tyrode-dev/myParcelle only); input is hidden: ' "$host"
-  IFS= read -r -s entered || {
-    printf '\n'
-    die "$EX_NOINPUT" "no token was entered; nothing was stored"
-  }
-  printf '\n'
-  [[ "$entered" =~ $ci_release_token_shape ]] || {
-    entered=""
-    die "$EX_DATAERR" "that is not a fine-grained GitHub token (github_pat_ and 82 letters, digits or underscores); nothing was stored"
-  }
-  # The operator may have spent time at the prompt. Recheck before handoff.
-  if ! fleet_clan_staging_ready /dev/shm; then
-    entered=""
-    die "$EX_UNAVAILABLE" "$staging_error"
-  fi
-  # Builtin printf into a pipe: the token is in no argument or environment.
-  printf '%s' "$entered" | "${clan_write[@]}" vars set "$host" "$ci_release_token_generator/$ci_release_token_file" --flake "$repo" ||
-    {
-      entered=""
-      die "$EX_SOFTWARE" "clan did not store the token; nothing was changed in $repo"
-    }
-  entered=""
-  say "stored $ci_release_token_generator/$ci_release_token_file for $host; review the commit clan made in $repo and push it. The token reaches $host at its next apply."
 }

@@ -2,10 +2,9 @@
 # host ships, and the helper's behavior. The units' shipped facts are asserted
 # from the evaluated configurations: the labels a slot may register with, the cap
 # from the heavy slots, the `-rf-` runner name, the disarm in ExecStopPost, the
-# token var declared only where the inventory says so, and ci-02/ci-03 carrying
-# the helper inert (mode off, no token). The script itself runs against a fake
-# GitHub (a local HTTP server that fails the test on any endpoint outside its
-# allowlist), a fake systemctl, a fake systemd-run and a fake runner log.
+# disabled defaults and ci-01's gated reader. The script runs against a fake
+# reader, runner API (refusing any other endpoint), systemctl, systemd-run
+# and runner log.
 {
   lib,
   pkgs,
@@ -74,12 +73,73 @@ let
         lib.toList (slots name).${unit}.serviceConfig.ExecStopPost
       )
     ) (lib.attrNames (slots name));
-  generators = name: nixosConfigs.${name}.config.clan.core.vars.generators;
-  tokenDeclared = name: generators name ? myparcelle-ci-release-signal-token;
-  token = name: (generators name).myparcelle-ci-release-signal-token.files."token";
+  inert =
+    name:
+    let
+      inherit (nixosConfigs.${name}) config;
+      cfg = config.myparcelle.ciHost.releaseFirst;
+    in
+    cfg.mode == "off"
+    && !cfg.readAccess
+    && cfg.readCommand == null
+    && !(config.clan.core.vars.generators ? myparcelle-ci-release-read);
+  hostConfig =
+    name:
+    {
+      access ? true,
+      mode ? "queued",
+      registrar ? false,
+    }:
+    (nixosConfigs.${name}.extendModules {
+      modules = [
+        {
+          myparcelle.ciHost = {
+            releaseFirst.readAccess = lib.mkForce access;
+            releaseFirst.mode = lib.mkForce mode;
+            registrar.enable = lib.mkForce registrar;
+          };
+        }
+      ];
+    }).config;
+  valid = config: lib.all (a: a.assertion) config.assertions;
+  withRead =
+    config:
+    let
+      declared = config.clan.core.vars.generators;
+      keys = declared.myparcelle-ci-release-read.files;
+      runner = declared.myparcelle-ci-github-token.files.token;
+      command = config.myparcelle.ciHost.releaseFirst.readCommand;
+    in
+    valid config
+    && command != null
+    && lib.hasPrefix "/" command
+    && keys.private-key.secret
+    && keys.private-key.owner == "root"
+    && keys.private-key.group == "root"
+    && keys.private-key.mode == "0400"
+    && !keys.public-key.secret
+    && runner.secret
+    && runner.owner == "root"
+    && runner.mode == "0400"
+    && !(declared ? myparcelle-ci-registrar);
+  staged = hostConfig "ci-01" { mode = "off"; };
+  active = hostConfig "ci-01" { };
+  registrarOnly = hostConfig "ci-01" {
+    mode = "off";
+    access = false;
+    registrar = true;
+  };
 
   root = "/tmp/check-ci-release-signal";
   port = 18432;
+  # Relay the exact argument vector, including empty arguments, to the test.
+  fakeRead = pkgs.writeShellScript "fake-read" ''
+    cat "$FAKE/reader-diagnostic" >&2
+    if [[ -e "$FAKE/hang" ]]; then exec sleep 15; fi
+    if [[ -e "$FAKE/delay" ]]; then sleep 2; fi
+    printf '%s\0' "$@" |
+      ${pkgs.curl}/bin/curl -q --silent --fail-with-body --data-binary @- http://127.0.0.1:${toString port}/read
+  '';
   fakeSystemctl = pkgs.writeShellScript "fake-systemctl" ''
     echo "$*" >>"$FAKE/systemctl.log"
   '';
@@ -123,8 +183,8 @@ let
           "ci-compare"
           "ci-01-production-image"
         ];
-        tokenFile = "${root}/registrar-token";
-        signalTokenFile = "${root}/signal-token";
+        tokenFile = "${root}/runner-token";
+        readCommand = "${fakeRead}";
         stateDirectory = "${root}/var/lib/myparcelle-ci-release-first";
         runDirectory = "${root}/release-run";
         drainFlag = "${root}/var/lib/myparcelle-ci-drain/drain";
@@ -145,6 +205,11 @@ let
     queued-all = helper { assignment = "all"; };
     queued-cap2 = helper { cap = 2; };
     queued-budget = helper { budgetAbort = 4; };
+    queued-no-reader = helper { readCommand = null; };
+    queued-missing = helper { readCommand = "${root}/missing-reader"; };
+    queued-registrar = helper { tokenFile = null; };
+    queued-timeout = helper { callSeconds = 1; };
+    queued-deadline = helper { callDeadlineSeconds = 2; };
     queued-unreachable = helper { apiBase = "http://127.0.0.1:1"; };
     prearm = helper { mode = "prearm"; };
   };
@@ -175,19 +240,21 @@ assert lib.assertMsg
   "a CI host with one heavy slot must evaluate: slots 1, 5 and 6, every assertion true (release-first cap 0)";
 assert lib.assertMsg (lib.all disarms ciHosts)
   "every CI slot's ExecStopPost must disarm its release-first timer";
+assert lib.assertMsg (lib.all inert ciHosts)
+  "no CI host should activate the release reader or declare its key by default";
+assert lib.assertMsg (withRead staged && withRead active)
+  "ci-01 read access must add just the private root reader identity alongside the existing runner credential";
 assert lib.assertMsg
-  (lib.all (name: tokenDeclared name == ((settings name).signalToken or false)) ciHosts)
-  "the Actions: read token var must be declared on exactly the CI hosts fleet/ci-release-first.nix names";
-assert lib.assertMsg (lib.all (
-  name:
-  !(tokenDeclared name)
-  || (
-    (token name).secret
-    && (token name).owner == "root"
-    && (token name).group == "root"
-    && (token name).mode == "0400"
+  (
+    valid registrarOnly
+    && registrarOnly.myparcelle.ciHost.releaseFirst.readCommand == null
+    && !(registrarOnly.clan.core.vars.generators ? myparcelle-ci-release-read)
+    && !(registrarOnly.clan.core.vars.generators ? myparcelle-ci-github-token)
+    && !valid (hostConfig "ci-01" { registrar = true; })
+    && !valid (hostConfig "ci-01" { access = false; })
+    && lib.all (name: !valid (hostConfig name { mode = "off"; })) (lib.remove "ci-01" ciHosts)
   )
-) ciHosts) "the release-first token var must be a secret, root-owned, mode 0400";
+  "only ci-01 may have read access, and active mode needs both read access and repository runner administration";
 pkgs.runCommand "check-ci-release-signal"
   {
     nativeBuildInputs = [
@@ -206,20 +273,25 @@ pkgs.runCommand "check-ci-release-signal"
       grep -Fx 'host=${name}' "$script"
       grep -Fx 'cap=${toString (lib.length (heavy name) - 1)}' "$script"
       grep -Fx 'switchable=(${lib.concatMapStringsSep " " toString (switchableOf name)})' "$script"
-      grep -Fx 'signal_token_file=/run/secrets/vars/myparcelle-ci-release-signal-token/token' "$script"
+      grep -Fx "read_command=${lib.escapeShellArg ""}" "$script"
       grep -Fx 'token_file=/run/secrets/vars/myparcelle-ci-github-token/token' "$script"
       grep -F 'suffix=-rf' ${mintScript name "myparcelle-ci-runner-1"}
       grep -F '$slot$suffix-$(date +%s)' ${mintScript name "myparcelle-ci-runner-1"}
     '') ciHosts}
+
+    # The enabled helper receives the command, not the identity or a token
+    # for the read side. The registrar path cannot use a leftover runner token.
+    grep -Fx 'read_command=${active.myparcelle.ciHost.releaseFirst.readCommand}' \
+      ${active.environment.etc."myparcelle-ci/release-signal".source}
+    grep -Fx "token_file=${lib.escapeShellArg ""}" ${registrarOnly.environment.etc."myparcelle-ci/release-signal".source}
 
     # One heavy slot: the helper's cap is 0, which its decision treats as never switching.
     one=${oneHeavy.config.environment.etc."myparcelle-ci/release-signal".source}
     grep -Fx 'cap=0' "$one"
     grep -Fx 'switchable=(1)' "$one"
 
-    # ci-02 and ci-03 (every host the inventory leaves at off) carry the code and
-    # it does nothing: no token var, and the shipped script, run with no network and
-    # no state, answers normal for every slot and touches nothing.
+    # Off: the shipped script, run with no network or state, answers normal
+    # for every slot and touches nothing.
     ${lib.concatMapStringsSep "\n" (name: ''
       inert=$(mktemp -d)
       (
@@ -228,12 +300,13 @@ pkgs.runCommand "check-ci-release-signal"
           test "$(${etcPath name} decide $slot)" = normal
         done
         ${etcPath name} disarm 1
+        ${etcPath name} recheck 1
       )
       test -z "$(ls -A "$inert")"
       test ! -e /run/myparcelle-ci-release-first
     '') (lib.filter (name: modeOf name == "off") ciHosts)}
 
-    # One place makes each kind of call: the list reads in `fetch`, the removal
+    # One place makes each kind of call: inventory in `request`, the removal
     # protocol's single-runner read and delete in the shared library. A new curl
     # call anywhere else is a new endpoint and needs this check to learn it.
     test "$(grep -c '^ *curl -q ' ${source})" = 1

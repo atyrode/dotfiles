@@ -30,14 +30,20 @@
         head SHA is even (the rehearsal's A/B); `all`: every qualification.
       '';
     };
-    signalToken = lib.mkOption {
+    readAccess = lib.mkOption {
       type = lib.types.bool;
       default = false;
       description = ''
-        Declare the host's Actions: read token var (prompted, root 0400, read only
-        by the helper). Required for any mode other than `off`; the token is
-        placed before the rehearsal switches the mode.
+        Generate ci-01's own SSH key for reading release runs and jobs through
+        dev-01. It can be staged in `off`; active modes require this access and
+        repository-level runner registration.
       '';
+    };
+    readCommand = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      readOnly = true;
+      internal = true;
+      description = "Absolute path of the release-read SSH client, null without read access.";
     };
   };
 }

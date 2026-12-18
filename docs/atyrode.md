@@ -392,20 +392,6 @@ administrator token (`~/.local/state/fleet-handoff/gitops-token`, mode 600, or
 and refuses to run without a terminal or from an agent. A second run changes
 nothing. See [osquery enrollment](secrets.md#osquery-enrollment).
 
-`fleet ci-release-token --repo PATH [--host HOST]` stores the fine-grained
-Actions: read token of a CI host's [release-first
-helper](hosts.md#ci-host-release-first-runners). It refuses unless stdin and
-stdout are a terminal and no agent context is present (the detection above),
-unless the checkout declares the var (`fleet/ci-release-first.nix`, one host, or
-the `--host` named) and unless Clan is present. Before prompting and again
-before handing over the token, it checks that `/dev/shm` is a writable tmpfs
-by creating, writing and removing a non-secret probe. Use a Linux operator
-terminal on `dev-01` if the current machine cannot meet that requirement.
-The command reads the token with echo off, checks its fine-grained token
-format without showing it and passes it only on stdin to `clan vars set
-<host> myparcelle-ci-release-signal-token/token`. Clan stages the value in
-`/dev/shm` during encryption and removes it. Only ciphertext is committed.
-
 ## Agent context
 
 `context render` writes the static personal policy embedded from

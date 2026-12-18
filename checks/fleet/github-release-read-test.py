@@ -21,6 +21,9 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 INSTALLATIONS = "/app/installations?per_page=100"
 MINT = "/app/installations/1/access_tokens"
+INVENTORY = "/installation/repositories?per_page=2"
+PROOF_MINT = "metadata mint"
+PROOF_RATE = "metadata quota"
 RATE = "/rate_limit"
 RUNS = "/repos/tyrode-dev/myParcelle/actions/runs"
 QUEUED = RUNS + "?event=workflow_dispatch&status=queued&per_page=100"
@@ -29,7 +32,13 @@ JOBS = RUNS + "/41/jobs?filter=latest&per_page=100"
 READ = "/runs/queued?etag="
 ETAG = 'W/"aa~"'  # Contains + when encoded; not form-encoded.
 PERMISSIONS = {"actions": "read", "metadata": "read"}
-INSTALLATION = {"id": 1, "account": {"login": "tyrode-dev"}, "permissions": PERMISSIONS, "repository_selection": "selected"}
+PROOF_REQUEST = {"permissions": {"metadata": "read"}}
+SCOPED_REQUEST = {"permissions": PERMISSIONS, "repository_ids": [1244832303]}
+ACCOUNT = {"id": 11, "login": "tyrode-dev", "type": "Organization"}
+INSTALLATION = {"id": 1, "account": ACCOUNT, "target_type": "Organization", "target_id": 11,
+                "permissions": PERMISSIONS, "repository_selection": "selected"}
+REPO = {"id": 1244832303, "name": "myParcelle", "full_name": "tyrode-dev/myParcelle", "owner": ACCOUNT}
+AUDIENCE = {"total_count": 1, "repositories": [REPO]}
 SHA = "a" * 40
 RUN = {"id": 41, "event": "workflow_dispatch", "path": ".github/workflows/check.yml", "head_branch": "release-check/" + SHA,
        "head_sha": SHA, "display_title": "check (suite shards: 2)"}
@@ -54,8 +63,11 @@ class GitHub(ThreadingHTTPServer):
         self.token = secrets.token_hex(24)
         self.private = secrets.token_hex(24)
         self.reset = int(time.time()) + 3600
-        self.mint = {"token": self.token, "expires_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.reset)),
-                     "permissions": PERMISSIONS, "repositories": [{"name": "myParcelle"}]}
+        expires = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.reset))
+        # Unlike the installation itself, a mint need not echo repository_selection.
+        self.proof = {"token": secrets.token_hex(24), "expires_at": expires, "permissions": {"metadata": "read"}}
+        self.mint = {"token": self.token, "expires_at": expires, "permissions": PERMISSIONS, "repositories": [REPO]}
+        self.mints = []
         self.calls = []
         self.overrides = {}
 
@@ -66,7 +78,7 @@ class GitHub(ThreadingHTTPServer):
         return {"resources": {"core": {"remaining": remaining, "reset": self.reset}}}
 
     def clean(self, data: bytes):
-        for forbidden in (self.token.encode(), self.private.encode(), b"eyJ", b"PRIVATE KEY", b"Traceback"):
+        for forbidden in (self.token.encode(), self.proof["token"].encode(), self.private.encode(), b"eyJ", b"PRIVATE KEY", b"Traceback"):
             assert forbidden not in data, "credential, upstream-only data or traceback escaped the reader"
 
 
@@ -93,6 +105,7 @@ class Fake(BaseHTTPRequestHandler):
         assert self.headers["Accept"] == "application/vnd.github+json"
         assert self.headers["X-GitHub-Api-Version"] == "2022-11-28"
         assert self.command == ("POST" if self.path == MINT else "GET")
+        route = self.path
         if self.path in (INSTALLATIONS, MINT):
             assert auth.startswith("Bearer ") and etag is None
             header, claims, signature = auth.split()[1].split(".")
@@ -102,11 +115,25 @@ class Fake(BaseHTTPRequestHandler):
             assert payload["iss"] == gh.issuer and payload["iat"] <= time.time() < payload["exp"] <= time.time() + 600
             if self.path == MINT:
                 request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                assert request == {"repositories": ["myParcelle"], "permissions": PERMISSIONS}
+                gh.mints.append(request)
+                if request == PROOF_REQUEST:
+                    route = PROOF_MINT
+                else:
+                    assert request == SCOPED_REQUEST
+        elif auth == f"token {gh.proof['token']}":
+            assert etag is None and self.path in (RATE, INVENTORY)
+            if self.path == RATE:
+                route = PROOF_RATE
         else:
             assert auth == f"token {gh.token}" and self.path in (RATE, QUEUED, IN_PROGRESS, JOBS)
-        if self.path in gh.overrides:
-            return self.reply(*gh.overrides[self.path])
+        if route in gh.overrides:
+            return self.reply(*gh.overrides[route])
+        if route == PROOF_MINT:
+            return self.reply(201, gh.proof)
+        if route == PROOF_RATE:
+            return self.reply(200, gh.rate(5001))
+        if route == INVENTORY:
+            return self.reply(200, AUDIENCE)
         if self.path == INSTALLATIONS:
             return self.reply(200, [INSTALLATION])
         if self.path == MINT:
@@ -126,6 +153,7 @@ class Fake(BaseHTTPRequestHandler):
 @contextmanager
 def running(gh, work, cfg, *, caller=None, cap=None, **changes):
     gh.calls.clear()
+    gh.mints.clear()
     gh.overrides.clear()
     read = dict(cfg["releaseRead"])
     if caller is not None:
@@ -192,7 +220,7 @@ def isolation(gh, work, cfg):
         for headers in ({"Host": "api.github.com"}, {"Authorization": gh.private}, {"Content-Length": "1"},
                         {"Transfer-Encoding": "chunked"}, {"If-None-Match": ETAG}, {"X-Forwarded-Host": "api.github.com"}):
             call(expected=403, **headers)
-        for target in ("/health", "/runners", "/mint", "/rate_limit", "/graphql", QUEUED, "/runs/queued", "/runs/other?etag=-",
+        for target in ("/health", "/runners", "/mint", RATE, INVENTORY, "/graphql", QUEUED, "/runs/queued", "/runs/other?etag=-",
                        "//runs/queued?etag=-", "/jobs/0?etag=-", "/jobs/01?etag=-", "/jobs/12345678901234567?etag=-",
                        "/jobs/41/logs?etag=-", "/jobs/41/artifacts?etag=-", "/jobs/41%2Flogs?etag=-", READ + "-&page=2",
                        READ + "-&etag=-", READ + "x" * 513, READ + "%22", "/" + gh.private):
@@ -212,7 +240,9 @@ def success(gh, work, cfg):
         assert call("/jobs/41?etag=-") == {**expected, "body": {"jobs": [{**JOB, "conclusion": None}]}}
         assert call(READ + encoded(ETAG)) == {**expected, "status": 304, "body": None}
         assert gh.calls == [("GET", INSTALLATIONS, None), ("POST", MINT, None), ("GET", RATE, None),
+                            ("GET", INVENTORY, None), ("POST", MINT, None), ("GET", RATE, None),
                             ("GET", QUEUED, None), ("GET", IN_PROGRESS, None), ("GET", JOBS, None), ("GET", QUEUED, ETAG)]
+        assert gh.mints == [PROOF_REQUEST, SCOPED_REQUEST]
         gh.overrides[JOBS] = (304, None, gh.headers(4200))
         assert call('/jobs/41?etag=' + encoded('"strong"')) == {**expected, "etag": "", "remaining": 4200, "status": 304, "body": None}
         assert call(READ + encoded(ETAG))["remaining"] == 4200
@@ -229,27 +259,85 @@ def credentials(gh, work, cfg):
         call(expected=502)
         assert not gh.calls
     with running(gh, work, cfg) as call:
-        for path, code in ((INSTALLATIONS, 200), (MINT, 201), (RATE, 200)):
+        for path, code in ((INSTALLATIONS, 200), (PROOF_MINT, 201), (PROOF_RATE, 200), (INVENTORY, 200), (MINT, 201), (RATE, 200)):
             gh.overrides[path] = (302, {"message": gh.private}, {"Location": gh.base + "/" + gh.private})
             call(expected=502)
             gh.overrides[path] = (code, b"bad json")
             call(expected=502)
             del gh.overrides[path]
         assert not any(path.endswith(gh.private) for _, path, _ in gh.calls)
+
+
+def audience(gh, work, cfg):
+    # A narrowed Actions mint would hide an installation that also reaches another repository.
+    # Check every refusal at its own boundary, including the absence of any later mint or data request.
     with running(gh, work, cfg) as call:
-        for answer in ([], [INSTALLATION, INSTALLATION], [{**INSTALLATION, "account": {"login": "other"}}],
-                       [{**INSTALLATION, "permissions": {"actions": "write"}}], [{**INSTALLATION, "repository_selection": "all"}]):
-            gh.overrides[INSTALLATIONS] = (200, answer)
-            call(expected=502)
-        assert all(path == INSTALLATIONS for _, path, _ in gh.calls)
-        gh.overrides[INSTALLATIONS] = (200, [{**INSTALLATION, "permissions": {"actions": "read"}}])
-        for change in ({"repositories": []}, {"repositories": [{"name": "another"}]}, {"token": ""}, {"token": "x\r\ny"},
-                       {"repositories": [{"name": "myParcelle", "full_name": "other/myParcelle"}]}, {"repository_selection": "all"},
+        def reject(route, value, headers=None, status=502):
+            gh.calls.clear()
+            gh.mints.clear()
+            gh.overrides[route] = (201 if route in (PROOF_MINT, MINT) else 200, value, headers)
+            call(expected=status)
+            del gh.overrides[route]
+            steps = [INSTALLATIONS, PROOF_MINT, PROOF_RATE, INVENTORY, MINT]
+            expected = steps[:steps.index(route) + 1]
+            paths = [MINT if step == PROOF_MINT else RATE if step == PROOF_RATE else step for step in expected]
+            assert [path for _, path, _ in gh.calls] == paths, "read continued past invalid proof"
+            assert gh.mints == [PROOF_REQUEST, SCOPED_REQUEST][:paths.count(MINT)]
+
+        def missing(record, *keys):
+            for key in keys:
+                yield {name: value for name, value in record.items() if name != key}
+
+        reject(INSTALLATIONS, [])
+        reject(INSTALLATIONS, [INSTALLATION, INSTALLATION])
+        for installation in missing(INSTALLATION, "account", "target_id", "target_type", "repository_selection", "permissions"):
+            reject(INSTALLATIONS, [installation])
+        for change in ({"account": {**ACCOUNT, "login": "other"}}, {"account": {**ACCOUNT, "type": "User"}},
+                       {"account": {"login": "tyrode-dev", "id": 11}}, {"target_type": "User"}, {"target_id": 12},
+                       {"permissions": {"metadata": "read"}}, {"permissions": {**PERMISSIONS, "actions": "write"}},
+                       {"permissions": {**PERMISSIONS, "contents": "read"}}, {"repository_selection": "all"}):
+            reject(INSTALLATIONS, [{**INSTALLATION, **change}])
+        for minted in missing(gh.proof, "permissions", "token"):
+            reject(PROOF_MINT, minted)
+        for change in ({"permissions": PERMISSIONS}, {"permissions": {"metadata": "write"}}, {"repository_selection": "all"},
+                       {"permissions": {}}, {"repository_selection": None},
+                       {"repositories": [REPO, REPO]}, {"token": ""}, {"expires_at": "2000-01-01T00:00:00Z"}):
+            reject(PROOF_MINT, {**gh.proof, **change})
+        reject(PROOF_RATE, {})
+        reject(INVENTORY, AUDIENCE, {"Link": '<' + gh.private + '>; rel="next"'})
+        for inventory in missing(AUDIENCE, "total_count", "repositories"):
+            reject(INVENTORY, inventory)
+        extra = {**REPO, "id": 42, "name": "another", "full_name": "tyrode-dev/another"}
+        for change in ({"total_count": 2, "repositories": [REPO, extra]}, {"total_count": 2}, {"total_count": True},
+                       {"repositories": [REPO, extra]}, {"repositories": []}, {"repository_selection": "all"}):
+            reject(INVENTORY, {**AUDIENCE, **change})
+        wrong = [{**REPO, **change} for change in (
+            {"id": 42}, {"id": float(REPO["id"])}, {"name": "renamed"}, {"full_name": "other/myParcelle"},
+            {"owner": {**ACCOUNT, "id": 42}}, {"owner": {**ACCOUNT, "login": "other"}}, {"owner": {**ACCOUNT, "type": "User"}},
+            {"owner": None}, {"owner": {"login": "tyrode-dev", "type": None}},
+        )]
+        for repo in (*missing(REPO, "id", "name", "full_name"), *wrong):
+            reject(INVENTORY, {**AUDIENCE, "repositories": [repo]})
+            reject(MINT, {**gh.mint, "repositories": [repo]})
+        for minted in missing(gh.mint, "permissions", "repositories", "token"):
+            reject(MINT, minted)
+        for change in ({"repositories": []}, {"repositories": [REPO, extra]}, {"token": ""}, {"token": "x\r\ny"},
+                       {"token": gh.proof["token"]}, {"repository_selection": "all"}, {"repository_selection": None},
+                       {"permissions": {"metadata": "read"}}, {"permissions": {**PERMISSIONS, "metadata": "write"}},
                        {"expires_at": "2000-01-01T00:00:00Z"}, {"permissions": {**PERMISSIONS, "contents": "read"}}):
-            gh.overrides[MINT] = (201, {**gh.mint, **change})
-            call(expected=502)
-        assert all(path in (INSTALLATIONS, MINT) for _, path, _ in gh.calls)
-        gh.overrides[MINT] = (201, {**gh.mint, "permissions": {"actions": "read"}})
+            reject(MINT, {**gh.mint, **change})
+        reject(PROOF_RATE, gh.rate(1000), status=429)
+
+    with running(gh, work, cfg) as call:
+        # The installation target and the repo's ID and full name are positive evidence even if the
+        # response omits the redundant owner object. Metadata read can be implicit alongside Actions.
+        implicit = {"actions": "read"}
+        repositories = [{key: value for key, value in REPO.items() if key != "owner"}]
+        gh.overrides[INSTALLATIONS] = (200, [{**INSTALLATION, "permissions": implicit}])
+        gh.overrides[PROOF_MINT] = (201, {**gh.proof, "repository_selection": "selected"})
+        gh.overrides[INVENTORY] = (200, {**AUDIENCE, "repositories": repositories})
+        gh.overrides[MINT] = (201, {**gh.mint, "repository_selection": "selected", "repositories": repositories,
+                                   "permissions": implicit})
         assert call()["body"] == {"workflow_runs": [RUN]}
 
 
@@ -296,7 +384,7 @@ def budgets(gh, work, cfg):
             call(expected=502)
         gh.overrides[RATE] = (200, gh.rate(1000))
         call(expected=429)
-        assert all(path in (INSTALLATIONS, MINT, RATE) for _, path, _ in gh.calls)
+        assert all(path in (INSTALLATIONS, MINT, INVENTORY, RATE) for _, path, _ in gh.calls)
     with running(gh, work, cfg) as call:
         gh.overrides[RATE] = (200, gh.rate(1001))
         for _ in range(2):
@@ -333,7 +421,7 @@ def main():
                "releaseRead": {"callerUser": pwd.getpwuid(os.getuid()).pw_name}}
         threading.Thread(target=gh.serve_forever, daemon=True).start()
         try:
-            for exercise in (isolation, success, credentials, malformed, budgets):
+            for exercise in (isolation, success, credentials, audience, malformed, budgets):
                 exercise(gh, work, cfg)
         finally:
             gh.shutdown()

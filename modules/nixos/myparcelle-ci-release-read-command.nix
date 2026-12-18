@@ -14,6 +14,16 @@ let
     runtimeInputs = [ pkgs.coreutils ];
     text = ''
       export LC_ALL=C
+      key=${lib.escapeShellArg keyFile}
+      check_key() {
+        [[ -f $key && -r $key && -s $key ]] || exit 1
+      }
+      # A cached decision still needs the key in place. Never send this probe.
+      if [[ $# == 1 && $1 == --check-key ]]; then
+        check_key
+        exit 0
+      fi
+
       (($# == 3)) || exit 64
       case $1 in
         runs) [[ $2 == queued || $2 == in_progress ]] || exit 64 ;;
@@ -29,8 +39,7 @@ let
         [[ $raw =~ $etag && $(printf '%s' "$raw" | base64 -w0) == "$3" ]] || exit 64
       fi
 
-      key=${lib.escapeShellArg keyFile}
-      [[ -s $key ]] || exit 1
+      check_key
       # No interactive or alternate identity, trust store, or shared connection.
       # Only the response and exit status go back to the helper, not SSH banners.
       exec timeout --foreground --signal=KILL 10s ${lib.getExe' pkgs.openssh "ssh"} \

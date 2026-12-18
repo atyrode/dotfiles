@@ -134,6 +134,9 @@ let
   port = 18432;
   # Relay the exact argument vector, including empty arguments, to the test.
   fakeRead = pkgs.writeShellScript "fake-read" ''
+    key=$FAKE/reader-key
+    [[ -f $key && -r $key && -s $key ]] || exit 1
+    if [[ $# == 1 && $1 == --check-key ]]; then exit 0; fi
     cat "$FAKE/reader-diagnostic" >&2
     if [[ -e "$FAKE/hang" ]]; then exec sleep 15; fi
     if [[ -e "$FAKE/delay" ]]; then sleep 2; fi

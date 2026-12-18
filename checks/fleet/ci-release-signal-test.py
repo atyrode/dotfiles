@@ -184,7 +184,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         if etag:
             self.send_header("ETag", etag)
-        quota = data["runner_quota"]
+        quota = None if code == 304 and data.get("omit_runner_304_quota") else data["runner_quota"]
         if quota is not None:
             if quota[0] is not None:
                 self.send_header("X-RateLimit-Remaining", str(quota[0]))
@@ -205,6 +205,11 @@ server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 
 
+def place_reader_key():
+    with open(f"{FAKE}/reader-key", "w") as f:
+        f.write("present")
+
+
 def reset():
     for directory in (STATE, RUN, DRAIN, FAKE, f"{ROOT}/logs", f"{ROOT}/run"):
         shutil.rmtree(directory, ignore_errors=True)
@@ -213,6 +218,7 @@ def reset():
         f.write(RUNNER_TOKEN + "\n")
     with open(f"{FAKE}/reader-diagnostic", "w") as f:
         f.write(PRIVATE)
+    place_reader_key()
     data.clear()
     quota = (4500, int(time.time()) + 600)
     data.update(runs={}, jobs={}, runners=[], reader_quota=quota, runner_quota=quota)
@@ -531,7 +537,7 @@ data["omit_tag"] = True
 assert decide("queued", 1)[0] == "release"
 assert open(f"{RUN}/budget").read().split()[1] == "4"
 age_cache(at=40)
-data["runner_quota"] = None  # The runner API may omit both on 304.
+data["omit_runner_304_quota"] = True
 assert decide("queued", 2)[0] == "release"
 sent = [e for _, _, _, e in requests[4:]]
 expected = base64.b64encode(data["read_etag"].encode()).decode()
@@ -539,6 +545,26 @@ assert "+" in expected and "/" in expected
 assert sent[:3] == [expected] * 3 and sent[3].startswith('"'), requests
 assert open(f"{RUN}/budget").read().split()[1] == "4", "a 304 answer is free"
 clean()
+
+for observation in ("expired", "missing"):
+    case(f"an {observation} runner quota forces one unconditional inventory, then free 304s resume")
+    add_run(workflow_run(1, EVEN), pool_jobs(3))
+    data["omit_runner_304_quota"] = True
+    assert decide("queued", 1)[0] == "release"
+    if observation == "missing":
+        os.unlink(f"{RUN}/ratelimit-runner")
+    else:
+        with open(f"{RUN}/ratelimit-runner", "w") as f:
+            f.write("4500 1\n")
+    age_cache(at=40)
+    assert decide("queued", 2)[0] == "release"
+    assert len(requests) == 8 and requests[-1][3] is None
+    assert "5 of 600 (reader 3, runner 2)" in helper("queued", "status")[1]
+    age_cache(at=40)
+    assert decide("queued", 3)[0] == "release"
+    assert len(requests) == 12 and requests[-1][3] is not None
+    assert "5 of 600 (reader 3, runner 2)" in helper("queued", "status")[1]
+    clean()
 
 case("a 16-digit run id and a 512-character base64 strong validator cross the command intact")
 add_run(workflow_run(1234567890123456, EVEN, "in_progress"), pool_jobs(3))
@@ -815,6 +841,34 @@ assert decide("queued", 2)[0] == "normal" and cache()["demand"] == 0
 assert helper("queued-missing", "recheck", "1")[0] == 0
 assert not data.get("deleted")
 clean()
+
+case("a cached mint requires a placed reader key; restoring it needs no network round trip")
+add_run(workflow_run(1, EVEN), pool_jobs(4))
+assert decide("queued", 1)[0] == "release"
+os.unlink(f"{FAKE}/reader-key")
+assert decide("queued", 2)[0] == "normal" and len(calls("systemd-run")) == 1
+place_reader_key()
+assert decide("queued", 2)[0] == "release"
+assert len(requests) == 4 and len(calls("systemd-run")) == 2
+clean()
+
+for recovery in ("restored", "emergency", "expired"):
+    case(f"no cached rank removal without the reader key; cleanup when {recovery}")
+    add_run(workflow_run(1, EVEN), [])
+    idle_release_runners(1)
+    assert decide("queued", 2)[0] == "normal" and cache()["demand"] == 0
+    os.unlink(f"{FAKE}/reader-key")
+    assert helper("queued", "recheck", "1")[0] == 0
+    assert not data.get("deleted") and not calls("systemctl") and len(requests) == 4
+    if recovery == "restored":
+        place_reader_key()
+    elif recovery == "emergency":
+        open(f"{STATE}/off", "w").close()
+    else:
+        age_cache(at=40, ok_at=400)
+    assert helper("queued", "recheck", "1")[0] == 0
+    assert data.get("deleted") == [501] and len(requested("reader")) == 3
+    clean()
 
 case("surplus: no queued job and no pre-arm term, every idle release-first runner goes")
 add_run(workflow_run(1, EVEN, "in_progress"), [])

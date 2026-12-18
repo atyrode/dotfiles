@@ -556,6 +556,11 @@ mandatory **Metadata: read**. It needs no webhook, runner permissions or
 access to repository contents. This is not the agents' or registrar App.
 Only the broker on `dev-01` can use its key (`github-release-read-app/private-key`,
 0400 for `gh-release-read`) and its short-lived installation tokens.
+At each token renewal the broker checks for a single organisation
+installation. A short-lived, metadata-only token checks its actual repository
+list: only the pinned myParcelle repository ID and name may be present.
+The broker discards that token and requests a separate Actions token scoped
+to that ID. A broad, missing or ambiguous grant stops reads.
 
 Actions read also permits downloading logs and artifacts. To keep that
 authority off the CI host, the broker accepts only the two run statuses

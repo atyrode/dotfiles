@@ -101,18 +101,24 @@ charge() {
 }
 
 budget_allows() {
-  local source remaining reset
+  local now=$1 source remaining reset
   load_budget || return 1
   if ((charged >= budget_abort)); then
     refresh_error="budget: $budget_abort calls this hour"
     return 1
   fi
+  runner_remaining=0
+  runner_reset=0
   for source in app runner; do
     [[ -s $run_dir/ratelimit-$source ]] || continue
     read -r remaining reset <"$run_dir/ratelimit-$source" || return 1
-    if ((remaining < floor_remaining && refresh_started < reset)); then
+    if ((remaining < floor_remaining && now < reset)); then
       refresh_error="quota: $source below the floor until the reset"
       return 1
+    fi
+    if [[ $source == runner ]]; then
+      runner_remaining=$remaining
+      runner_reset=$reset
     fi
   done
 }
@@ -180,18 +186,19 @@ list_rules='
 # fetch KIND [ARG]: a conditional request is usable only with its own complete
 # body. Keep body and validator together, replacing them atomically on a 200.
 fetch() {
-  local kind=$1 arg=${2:-} source=app tag=- key tmp=$run_dir/reply.$$ status remaining reset
+  local kind=$1 arg=${2:-} source=app tag=- key tmp=$run_dir/reply.$$ status remaining reset now
   case $kind in
     runs) [[ $arg == queued || $arg == in_progress ]] || return 1 ;;
     jobs) [[ $arg =~ ^[1-9][0-9]{0,15}$ ]] || return 1 ;;
     runners) source=runner ;;
     *) return 1 ;;
   esac
-  if (($(date +%s) - refresh_started >= call_deadline)); then
+  now=$(date +%s)
+  if ((now - refresh_started >= call_deadline)); then
     refresh_error="deadline: the refresh took too long"
     return 1
   fi
-  budget_allows || return 1
+  budget_allows "$now" || return 1
   if [[ $source == app && ! -x $read_command ]] || [[ $source == runner && ! -s $token_file ]]; then
     refresh_error="$kind: access unavailable"
     return 1
@@ -199,7 +206,10 @@ fetch() {
   key=$kind${arg:+_}$arg
   used+=("$key")
   fetch_body=$run_dir/body-$key
-  if [[ -s $fetch_body ]]; then
+  # GitHub can omit both quota headers on an inventory 304. Without a
+  # current observation, spend this call on an unconditional inventory
+  # instead of getting stuck with a validator that cannot refresh quota.
+  if [[ -s $fetch_body && ($source == app || $runner_reset -gt $now) ]]; then
     tag=$(jq -ser --arg kind "$kind" "$list_rules"'
       select(length == 1) | .[0]
       | select(.status == 200 and (.etag | valid_tag) and (.body | valid_body))
@@ -231,8 +241,8 @@ fetch() {
     rm -f "$tmp"
     if [[ -z $remaining ]]; then
       # Only the runner API can omit both; the reader handles this upstream.
-      [[ -s $run_dir/ratelimit-runner ]] || return 1
-      read -r remaining reset <"$run_dir/ratelimit-runner" || return 1
+      remaining=$runner_remaining
+      reset=$runner_reset
     fi
   else
     charge "$source" || return 1
@@ -372,9 +382,13 @@ attempt_refresh() {
 
 # A failure suppresses retries for the cache window but immediately revokes the
 # last signal as evidence for either a mint or a rank-based removal.
+# Cache hits skip SSH, not the reader's local key gate. Emergency and expiry
+# cleanup do not rely on this evidence and remain possible without the key.
 fresh_signal() {
   (($1 >= 0 && $1 <= fresh_seconds)) &&
-    jq -e 'has("error") and .error == null and .at == .ok_at' "$cache" >/dev/null
+    jq -e 'has("error") and .error == null and .at == .ok_at' "$cache" >/dev/null &&
+    [[ -x $read_command ]] &&
+    timeout --kill-after=1 "$call_seconds" "$read_command" --check-key </dev/null >/dev/null 2>&1 8>&-
 }
 
 refresh_signal() {
@@ -508,7 +522,6 @@ surplus_reason() {
     printf 'no signal for %ss' $((now - base))
     return 0
   fi
-  [[ -x $read_command ]] || return 1
   fresh_signal "$((now - ok_at))" || return 1
   rank=$(jq -r --argjson id "$id" '[.idle_rf[].id] | index($id) // empty' "$cache")
   # Not in the list (not listed yet, or busy): never surplus.

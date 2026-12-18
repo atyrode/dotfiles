@@ -760,7 +760,11 @@ class ReleaseRead(Broker):
     SOCKET = "read-ci-01"
     OWNER = "tyrode-dev"
     REPO = "myParcelle"
+    REPO_ID = 1244832303
+    METADATA = {"metadata": "read"}
     PERMISSIONS = {"actions": "read", "metadata": "read"}
+    # Metadata read can be implicit alongside Actions, never in the metadata-only proof.
+    GRANTS = (PERMISSIONS, {"actions": "read"})
     ETAG = re.compile(r'(?:W/)?"[!#-~]*"')
     TARGET = re.compile(r"/(?:runs/(queued|in_progress)|jobs/([1-9][0-9]{0,15}))\?etag=(-|[A-Za-z0-9+/=]{1,512})")
 
@@ -809,9 +813,9 @@ class ReleaseRead(Broker):
             headers["If-None-Match"] = etag
         if data is not None:
             headers["Content-Type"] = "application/json"
-        # Even a cold read (installation, mint, quota, list) has short timeouts. Never follow a redirect.
+        # A cold read has seven exchanges inside the caller's ten seconds. Never follow a redirect.
         response, connection = self._open(self.api, "GET" if data is None else "POST", path, headers,
-                                          b"" if data is None else json.dumps(data).encode(), timeout=2)
+                                          b"" if data is None else json.dumps(data).encode(), timeout=1)
         try:
             yield response
         finally:
@@ -826,10 +830,33 @@ class ReleaseRead(Broker):
             raise BrokerError("oversized or incomplete answer")
         return json.loads(raw)
 
+    def _repository_proof(self, repositories, account_id: int) -> None:
+        if not isinstance(repositories, list) or len(repositories) != 1:
+            raise BrokerError("expected one repository")
+        repo = repositories[0]
+        if (type(repo["id"]) is not int or repo["id"] != self.REPO_ID
+                or repo["name"] != self.REPO or repo["full_name"] != f"{self.OWNER}/{self.REPO}"):
+            raise BrokerError("wrong release read repository")
+        if "owner" in repo:
+            owner = repo["owner"]
+            if (owner["login"] != self.OWNER or ("type" in owner and owner["type"] != "Organization")
+                    or ("id" in owner and (type(owner["id"]) is not int or owner["id"] != account_id))):
+                raise BrokerError("wrong release read repository owner")
+
+    def _validate_mint(self, minted: dict, grants: tuple[dict, ...]) -> int:
+        expires = calendar.timegm(time.strptime(minted["expires_at"], "%Y-%m-%dT%H:%M:%SZ"))
+        if (minted["permissions"] not in grants
+                or ("repository_selection" in minted and minted["repository_selection"] != "selected")
+                or not isinstance(minted["token"], str) or not re.fullmatch(r"[A-Za-z0-9._~+/=-]+", minted["token"])
+                or expires - self.now() <= REFRESH_BEFORE):
+            raise BrokerError("invalid release read token")
+        return expires
+
     def token(self, owner: str, scope: str) -> tuple[str, int]:
         if (owner, scope) != (self.OWNER, "release-read"):
             raise BrokerError("not a release read")
-        with self.lock:
+        # Serialize the installation inventory's debit with the same core holds as the Actions reads.
+        with self.quota_lock:
             cached = self.tokens.get((owner, scope))
             if cached and cached[1] - self.now() > REFRESH_BEFORE:
                 return cached
@@ -839,38 +866,59 @@ class ReleaseRead(Broker):
             if not isinstance(installations, list) or len(installations) != 1:
                 raise BrokerError("expected one installation")
             installation = installations[0]
-            # Metadata read is implicit for all repository installations. No other grant is acceptable.
-            grants = (self.PERMISSIONS, {"actions": "read"})
-            if (installation["account"]["login"].lower() != owner or type(installation["id"]) is not int
-                    or installation["id"] <= 0 or installation["permissions"] not in grants
-                    or installation.get("repository_selection", "selected") != "selected"):
+            account = installation["account"]
+            if (account["login"] != owner or account["type"] != "Organization" or installation["target_type"] != "Organization"
+                    or type(account["id"]) is not int or account["id"] <= 0
+                    or type(installation["target_id"]) is not int or installation["target_id"] != account["id"]
+                    or type(installation["id"]) is not int or installation["id"] <= 0
+                    or installation["permissions"] not in self.GRANTS or installation["repository_selection"] != "selected"):
                 raise BrokerError("wrong release read installation")
-            body = {"repositories": [self.REPO], "permissions": self.PERMISSIONS}
-            with self._request(f"/app/installations/{installation['id']}/access_tokens", bearer, body) as response:
+            path = f"/app/installations/{installation['id']}/access_tokens"
+
+            # A repository-filtered token cannot prove the installation's audience. Inspect the entire
+            # selection with metadata alone, without caching this credential or ever using it for Actions.
+            with self._request(path, bearer, {"permissions": self.METADATA}) as response:
+                proof = self._json(response, 201)
+            self._validate_mint(proof, (self.METADATA,))
+            if "repositories" in proof:
+                self._repository_proof(proof["repositories"], account["id"])
+            self._record(owner, "core", *self._remaining(proof["token"]))
+            state = self.quota[(owner, "core")]
+            if state[0] - state[2] <= self.reserve:
+                raise Refused(429, "release read quota unavailable")
+            state[0] -= 1  # Even an unreadable inventory may have spent this point.
+            with self._request("/installation/repositories?per_page=2", f"token {proof['token']}") as response:
+                inventory = self._json(response)
+            if (type(inventory["total_count"]) is not int or inventory["total_count"] != 1
+                    or ("repository_selection" in inventory and inventory["repository_selection"] != "selected")):
+                raise BrokerError("wrong installation audience")
+            self._repository_proof(inventory["repositories"], account["id"])
+
+            body = {"repository_ids": [self.REPO_ID], "permissions": self.PERMISSIONS}
+            with self._request(path, bearer, body) as response:
                 minted = self._json(response, 201)
-            repositories = minted["repositories"]
+            expires = self._validate_mint(minted, self.GRANTS)
+            self._repository_proof(minted["repositories"], account["id"])
             token = minted["token"]
-            expires = calendar.timegm(time.strptime(minted["expires_at"], "%Y-%m-%dT%H:%M:%SZ"))
-            full_name = f"{owner}/{self.REPO}".lower()
-            if (minted["permissions"] not in grants or not isinstance(repositories, list) or len(repositories) != 1
-                    or minted.get("repository_selection", "selected") != "selected"
-                    or repositories[0]["name"].lower() != self.REPO.lower()
-                    or repositories[0].get("full_name", full_name).lower() != full_name
-                    or not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9._~+/=-]+", token)
-                    or expires - self.now() <= REFRESH_BEFORE):
-                raise BrokerError("invalid release read token")
+            if token == proof["token"]:
+                raise BrokerError("release read needs a separate credential")
+            self._record(owner, "core", *self._remaining(token))
             self.tokens[(owner, scope)] = (token, expires)
             return token, expires
 
-    def _rate(self, owner: str, resource: str):
-        # Called by admit with quota_lock held. Only core exists for this capability.
-        token, _ = self.token(owner, self.rate_scope)
+    def _remaining(self, token: str) -> tuple[int, int]:
         with self._request("/rate_limit", f"token {token}") as response:
             core = self._json(response)["resources"]["core"]
         remaining, reset = core["remaining"], core["reset"]
         if (type(remaining) is not int or not 0 <= remaining < 10**10
                 or type(reset) is not int or not self.now() < reset < 10**10):
             raise BrokerError("unknown quota")
+        return remaining, reset
+
+    def _rate(self, owner: str, resource: str):
+        # Only a reset on a cached token reaches this path, under admit's quota_lock.
+        token, _ = self.tokens[(owner, self.rate_scope)]
+        remaining, reset = self._remaining(token)
         self._record(owner, resource, remaining, reset)
         return self.quota[(owner, resource)]
 
@@ -938,10 +986,10 @@ class ReleaseRead(Broker):
                 raise Refused(400, "invalid ETag")
         path = f"/repos/{self.OWNER}/{self.REPO}/actions/runs"
         path += f"?event=workflow_dispatch&status={status}&per_page=100" if status else f"/{run}/jobs?filter=latest&per_page=100"
+        token, _ = self.token(self.OWNER, self.rate_scope)
         cost = self.admit(self.OWNER, "read", "core")
         counted = False
         try:
-            token, _ = self.token(self.OWNER, self.rate_scope)
             with self._request(path, f"token {token}", etag=etag) as response:
                 counted = response.status == 304
                 remaining, reset = self._quota(response)

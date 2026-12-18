@@ -71,7 +71,7 @@ pkgs.testers.runNixOSTest (
         ;
     };
     readCommand = "${client}/libexec/atyrode/myparcelle-ci-release-read";
-    signal = import ../../modules/nixos/myparcelle-ci-release-signal.nix {
+    signalArgs = {
       inherit pkgs readCommand tokenFile;
       host = "ci-01";
       repository = "tyrode-dev/myParcelle";
@@ -83,12 +83,16 @@ pkgs.testers.runNixOSTest (
       drainFlag = "/var/lib/myparcelle-ci-drain/drain";
       runnerLog = lib.getExe' pkgs.coreutils "false";
       apiBase = "http://127.0.0.1:8080";
-      # Exercise a new refresh on each decision. Allow for software emulation
-      # across multiple real SSH sessions, without changing the SSH timeout.
-      cacheSeconds = 0;
+      # Allow for software emulation across multiple real SSH sessions,
+      # without changing the SSH timeout.
       callDeadlineSeconds = 75;
       timerSeconds = 600;
     };
+    signal =
+      cacheSeconds:
+      import ../../modules/nixos/myparcelle-ci-release-signal.nix (
+        signalArgs // { inherit cacheSeconds; }
+      );
     generator = nodes.dev.clan.core.vars.generators.github-release-read-app;
     generate = pkgs.writeShellScript "generate-fixture-app-key" ''
       set -euo pipefail
@@ -164,7 +168,8 @@ pkgs.testers.runNixOSTest (
       import shlex
 
       reader = "${readCommand}"
-      helper = "${signal}/libexec/atyrode/myparcelle-ci-release-signal"
+      helper = "${signal 90}/libexec/atyrode/myparcelle-ci-release-signal"
+      refresh = "${signal 0}/libexec/atyrode/myparcelle-ci-release-signal"
       timer = "myparcelle-ci-release-first-1.timer"
       socket = "/run/github-release-read/read-ci-01.sock"
       probe = (f"curl -q -s --max-time 60 --unix-socket {socket} -o /dev/null -w '%{{http_code}}' "
@@ -239,13 +244,24 @@ pkgs.testers.runNixOSTest (
           assert status == 64, (command, status, out)
 
       # The release helper sees the projected job and a separate empty runner
-      # inventory and actually arms its surplus timer. A failed refresh must
-      # not re-arm it or switch a new registration to release-first.
+      # inventory and actually arms its surplus timer.
       assert ci.succeed(f"{helper} decide 1 2>/run/decision-log").strip() == "release"
       ci.succeed(f"test -e /run/inventory-read && systemctl is-active --quiet {timer} && {helper} disarm 1")
+
+      # The same slot's previous mint does not count as covering its demand.
+      # Losing the key must block a cached release; restoring it must re-arm
+      # the slot from that same signal, without another inventory read.
+      ci.succeed("rm /run/inventory-read && mv ${keyFile} ${keyFile}.away")
+      assert ci.succeed(f"{helper} decide 1 2>>/run/decision-log").strip() == "normal"
+      ci.fail(f"systemctl is-active --quiet {timer}")
+      ci.succeed("mv ${keyFile}.away ${keyFile}")
+      assert ci.succeed(f"{helper} decide 1 2>>/run/decision-log").strip() == "release"
+      ci.succeed(f"test ! -e /run/inventory-read && systemctl is-active --quiet {timer} && {helper} disarm 1")
+
+      # Force a refresh against the unavailable broker despite the young cache.
       dev.succeed("systemctl stop github-release-read.socket github-release-read.service")
       ci.fail(f"{reader} runs queued -")
-      assert ci.succeed(f"{helper} decide 1 2>>/run/decision-log").strip() == "normal"
+      assert ci.succeed(f"{refresh} decide 1 2>>/run/decision-log").strip() == "normal"
       ci.fail(f"systemctl is-active --quiet {timer}")
       ci.succeed("test ! -e /run/unexpected-runner-request")
 

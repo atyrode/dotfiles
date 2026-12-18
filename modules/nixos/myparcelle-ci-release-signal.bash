@@ -149,7 +149,13 @@ budget_allows() {
 # This estimate can restrict further calls but cannot authorize a mint or
 # stand in for fresh quota evidence. A valid 304 refunds the reservation.
 reserve_runner_point() {
-  ((runner_reset > 0)) || return 0
+  if ((runner_reset == 0)); then
+    # Cold start or expired observation: admit a single discovery request.
+    # Without a new observation, wait one full GitHub core quota window
+    # from that attempt, not just until the next wall-clock hour.
+    printf '0 %s pending\n' "$(($(date +%s) + 3600))" >"$run_dir/ratelimit-runner"
+    return
+  fi
   printf '%s %s pending\n' "$((runner_remaining - 1))" "$runner_reset" >"$run_dir/ratelimit-runner"
 }
 

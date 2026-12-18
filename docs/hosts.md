@@ -740,7 +740,10 @@ can opt into the [release queue reader](secrets.md#release-queue-reader);
   each surplus check's busy read, delete and any read after refusal before
   sending it. Each response can stop the next call. Missing or unusable
   headers keep the debit against the last known reset window, not a fresh
-  allowance. The independent admission drain does not use this budget.
+  allowance. Without a known reset, the first runner request must establish
+  the quota. If it cannot, the signal waits one full hour from that attempt
+  before trying again, even for emergency cleanup. The independent
+  admission drain does not use this budget.
 - **Emergency flag**: `touch /var/lib/myparcelle-ci-release-first/off` as root.
   New mints immediately use normal labels. Timers normally retire idle
   release-first runners within about 30 s; a busy runner keeps its job.

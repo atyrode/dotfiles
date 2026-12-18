@@ -1111,6 +1111,53 @@ for failure in (None, 403, 429):
     check_charges(0, 1)
     clean()
 
+
+def expire_runner_window():
+    """Backdate only the reset, retaining the original allowance and any pending debit."""
+    path = f"{RUN}/ratelimit-runner"
+    with open(path) as f:
+        fields = f.read().split()
+    reset = int(fields[1])
+    fields[1] = "1"
+    with open(path, "w") as f:
+        f.write(" ".join(fields) + "\n")
+    return reset
+
+
+for first in ("disconnected busy GET", "cold inventory", "inventory after reset"):
+    case(f"no live runner quota: {first} without usable headers blocks a second probe for a full hour")
+    idle_release_runners(1, 2)
+    if first == "inventory after reset":
+        assert decide("queued", 3)[0] == "normal" and cache()["error"] is None
+        expire_runner_window()
+        age_cache(at=40)
+    before = len(requested("runner"))
+    started = int(time.time())
+    if first == "disconnected busy GET":
+        open(f"{STATE}/off", "w").close()
+        data["fail"] = {"busy": "disconnect"}
+        check_removal("GET")
+        reader = 0
+    else:
+        data["runner_quota"] = None
+        data["fail"] = {"runners": 500}
+        assert decide("queued", 3)[0] == "normal" and cache()["error"]
+        assert requests[-1] == ("GET", f"{RUNNERS}?per_page=100", "runner", None), requests
+        open(f"{STATE}/off", "w").close()
+        reader = 2       # the second refresh's unchanged reader lists are free
+    assert len(requested("runner")) == before + 1
+    del data["fail"]
+    data["runner_quota"] = (4500, int(time.time()) + 600)
+    attempts = len(requests)
+    assert helper("queued", "recheck", "2")[0] == 0
+    assert len(requests) == attempts and not data.get("deleted"), requests
+    assert not any(c[0] == "restart" for c in calls("systemctl"))
+    check_charges(reader, before + 1)
+    assert started + 3600 <= expire_runner_window() <= int(time.time()) + 3600
+    check_removal("GET", "DELETE", removed=True)
+    check_charges(reader, before + 3)
+    clean()
+
 until = int(time.time()) + 600
 case("a busy GET disconnected before any reply spends the last runner call")
 idle_release_runners(1)

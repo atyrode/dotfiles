@@ -21,6 +21,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
@@ -39,6 +40,7 @@ POOL = ["self-hosted", "linux", "x64", "ci-shared"]
 HOST_BOUND = ["self-hosted", "linux", "x64", "ci-shared", "ci-01", "ci-01-host"]
 PROD_IMAGE = ["self-hosted", "linux", "x64", "ci-shared", "ci-01-host", "ci-01-production-image"]
 EVEN, ODD = "a" * 39 + "2", "b" * 39 + "3"
+RUNNERS = f"/repos/{REPO}/actions/runners"
 
 # What the fake GitHub holds, what it was asked, and where it was asked wrongly.
 data = {}
@@ -162,7 +164,9 @@ class Handler(BaseHTTPRequestHandler):
                 if after:
                     with open(after[0], "w") as f:
                         f.write(after[1])
-            return self.answer(code, None if code == 204 else {"message": "refused"})
+            return self.answer(code, None if code // 100 == 2 else {"message": "refused"})
+        if failure := data.get("fail", {}).get("busy"):
+            return self.answer(failure, {"message": PRIVATE})
         if runner is None:
             return self.answer(404, {"message": "Not Found"})
         return self.answer(200, {"id": rid, "busy": runner["busy"]})
@@ -184,7 +188,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         if etag:
             self.send_header("ETag", etag)
-        quota = None if code == 304 and data.get("omit_runner_304_quota") else data["runner_quota"]
+        quota = data["runner_quota"]
+        if self.command == "DELETE":
+            quota = data.get("delete_quota", quota)
+        elif code == 304 and data.get("omit_runner_304_quota"):
+            quota = None
         if quota is not None:
             if quota[0] is not None:
                 self.send_header("X-RateLimit-Remaining", str(quota[0]))
@@ -333,6 +341,27 @@ def events():
         return []
     with open(path) as f:
         return [line.split()[1] for line in f]
+
+
+def check_charges(reader, runner, variant="queued"):
+    limit = {"queued-budget": 4, "queued-budget6": 6}.get(variant, 600)
+    code, out, err = helper(variant, "status")
+    assert code == 0, (out, err)
+    assert f"calls charged this hour: {reader + runner} of {limit} (reader {reader}, runner {runner})" in out, out
+
+
+def check_removal(*methods, variant="queued", removed=False):
+    """Recheck slot 1 without a refresh: assert the entire exchange and the local outcome."""
+    before = len(requests)
+    code, out, err = helper(variant, "recheck", "1")
+    assert code == 0, (out, err)
+    assert requested()[before:] == [(method, f"{RUNNERS}/501") for method in methods], requests
+    restarts = [c for c in calls("systemctl") if c[0] == "restart"]
+    if removed:
+        assert data.get("deleted") == [501] and "surplus-removed" in events(), (events(), err)
+        assert restarts == [["restart", "--no-block", "myparcelle-ci-runner-1.service"]], restarts
+    else:
+        assert not data.get("deleted") and not restarts, (data.get("deleted"), restarts)
 
 
 def clean():
@@ -600,7 +629,7 @@ for source, expected_calls in (("reader", 1), ("runner", 4)):
     clean()
 
 case("the final inventory call cannot slip below the runner floor or overwrite the reader floor")
-data["reader_quota"] = (1000, int(time.time()) + 600)
+data["reader_quota"] = (1001, int(time.time()) + 600)
 data["runner_quota"] = (999, int(time.time()) + 600)
 add_run(workflow_run(1, EVEN), pool_jobs(4))
 assert decide("queued", 1)[0] == "normal" and len(requests) == 4
@@ -701,7 +730,11 @@ clean()
 case("the call budget: no call once the hour's allowance is spent")
 data["etags"] = False
 add_run(workflow_run(1, EVEN), pool_jobs(3))
-assert decide("queued-budget", 1)[0] == "release"       # 4 calls of 4
+assert decide("queued-budget", 1)[0] == "normal"       # the final inventory spent call 4 of 4
+assert len(requests) == 4 and requested("runner") == [("GET", f"{RUNNERS}?per_page=100")]
+check_charges(3, 1, "queued-budget")
+assert decide("queued-budget", 2)[0] == "normal" and len(requests) == 4
+assert not minted() and not calls("systemd-run")
 before = len(requests)
 age_cache(at=40)
 assert decide("queued-budget", 2)[0] == "normal"       # a young signal cannot override the budget
@@ -710,6 +743,14 @@ assert "budget" in cache()["error"]
 age_cache(at=100, ok_at=100)
 answer, err = decide("queued-budget", 3)
 assert answer == "normal" and len(requests) == before and "budget" in cache()["error"], (answer, err)
+clean()
+
+case("two jobs pages exhaust the allowance before the final inventory")
+for rid in (1, 2):
+    add_run(workflow_run(rid, EVEN), pool_jobs(2))
+assert decide("queued-budget", 1)[0] == "normal"
+assert requested() == [("READ", "runs/queued"), ("READ", "runs/in_progress"), ("READ", "jobs/1"), ("READ", "jobs/2")]
+check_charges(4, 0, "queued-budget")
 clean()
 
 case("the host bounds a reader that never replies and charges the failed attempt")
@@ -804,6 +845,7 @@ assert "surplus-removed" in events()
 assert not any(c[0] == "stop" and c[1].endswith(".service") for c in calls("systemctl")), "a recheck must not stop itself"
 assert ("DELETE", f"/repos/{REPO}/actions/runners/502") in requested("runner")
 assert all(k == "runner" for _, p, k, _ in requests if "/actions/runners" in p)
+check_charges(3, 5)       # one inventory and two busy GET / DELETE pairs
 clean()
 
 for endpoint in ("runs", "jobs", "runners"):
@@ -840,6 +882,8 @@ age_cache(at=40)
 assert decide("queued", 2)[0] == "normal" and cache()["demand"] == 0
 assert helper("queued-missing", "recheck", "1")[0] == 0
 assert not data.get("deleted")
+open(f"{STATE}/off", "w").close()
+check_removal("GET", "DELETE", variant="queued-missing", removed=True)
 clean()
 
 case("a cached mint requires a placed reader key; restoring it needs no network round trip")
@@ -919,8 +963,10 @@ add_run(workflow_run(1, EVEN), pool_jobs(5))
 idle_release_runners(1)
 os.makedirs(STATE, exist_ok=True)
 open(f"{STATE}/off", "w").close()
-helper("queued", "recheck", "1")
-assert data.get("deleted") == [501]
+data["runner_quota"] = (1001, int(time.time()) + 600)
+check_removal("GET", "DELETE", removed=True)
+assert not calls("reader"), "emergency cleanup must not invoke even the reader's key check"
+check_charges(0, 2)
 clean()
 
 case("surplus: the drain flag skips the check without a call; the drain's lock stops only the removal")
@@ -982,7 +1028,145 @@ idle_release_runners(1)
 data["delete"] = {501: 422}
 helper("queued", "recheck", "1")
 assert data.get("deleted", []) == [] and not any(c[0] == "restart" for c in calls("systemctl"))
+assert requested("runner")[1:] == [(method, f"{RUNNERS}/501") for method in ("GET", "DELETE", "GET")]
+check_charges(3, 4)
 clean()
+
+# --- the removal protocol shares the signal's budget --------------------------
+case("the last inventory exhausts the budget before a surplus runner's busy GET")
+add_run(workflow_run(1, EVEN), [])
+idle_release_runners(1)
+assert helper("queued-budget", "recheck", "1")[0] == 0
+assert requested("runner") == [("GET", f"{RUNNERS}?per_page=100")]
+assert not data.get("deleted") and not any(c[0] == "restart" for c in calls("systemctl"))
+check_charges(3, 1, "queued-budget")
+clean()
+
+case("a refused DELETE can spend the final call, but its diagnostic GET cannot follow")
+add_run(workflow_run(1, EVEN), [])
+idle_release_runners(1)
+assert decide("queued-budget6", 2)[0] == "normal" and cache()["error"] is None
+data["delete"] = {501: 422}
+check_removal("GET", "DELETE", variant="queued-budget6")
+check_charges(3, 3, "queued-budget6")
+clean()
+
+case("a post-refusal GET spends the last call, leaving none for the next timer")
+idle_release_runners(1)
+assert decide("queued-budget6", 2)[0] == "normal" and cache()["error"] is None
+data["delete"] = {501: 422}
+check_removal("GET", "DELETE", "GET", variant="queued-budget6")
+open(f"{STATE}/off", "w").close()
+check_removal(variant="queued-budget6")
+check_charges(2, 4, "queued-budget6")
+clean()
+
+case("three concurrent emergency timers share one remaining call: one busy GET, no DELETE")
+idle_release_runners(1, 2, 3)
+assert decide("queued-budget", 1)[0] == "normal" and cache()["error"] is None
+check_charges(2, 1, "queued-budget")
+open(f"{STATE}/off", "w").close()
+start = threading.Barrier(3)
+
+
+def timer(slot):
+    start.wait(timeout=5)
+    return helper("queued-budget", "recheck", str(slot))
+
+
+with ThreadPoolExecutor(max_workers=3) as timers:
+    for code, out, err in timers.map(timer, (1, 2, 3)):
+        assert code == 0, (out, err)
+assert requested()[3:] in [[("GET", f"{RUNNERS}/{rid}")] for rid in (501, 502, 503)], requests
+assert not data.get("deleted") and not any(c[0] == "restart" for c in calls("systemctl"))
+check_charges(2, 2, "queued-budget")
+clean()
+
+for variant, status, quota in (("queued-budget6", 202, None), ("queued", 204, (1000, int(time.time()) + 600))):
+    case(f"DELETE {status} stands even with no further allowance; cached demand cannot mint")
+    add_run(workflow_run(1, EVEN), pool_jobs(4))
+    idle_release_runners(1)
+    assert decide(variant, 2)[0] == "release"
+    open(f"{STATE}/off", "w").close()
+    data["delete"] = {501: status}
+    data["delete_quota"] = quota
+    check_removal("GET", "DELETE", variant=variant, removed=True)
+    os.unlink(f"{STATE}/off")
+    assert decide(variant, 3)[0] == "normal" and len(requests) == 6
+    assert len(calls("systemd-run")) == 1 and len(minted().splitlines()) == 1
+    check_charges(3, 3, variant)
+    clean()
+
+for failure in (None, 403, 429):
+    case(f"a busy GET answering {failure or 'busy'} is charged even without quota")
+    idle_release_runners(1)
+    open(f"{STATE}/off", "w").close()
+    data["runners"][0]["busy"] = True
+    data["fail"] = {"busy": failure}
+    data["runner_quota"] = None
+    check_removal("GET")
+    check_charges(0, 1)
+    clean()
+
+until = int(time.time()) + 600
+for quota in ((1000, until), (999, until), None, (4500, None), ("bad", until), (4500, 1)):
+    case(f"busy GET quota {quota} cannot authorize DELETE, even after a healthy inventory")
+    idle_release_runners(1)
+    assert decide("queued", 2)[0] == "normal" and cache()["error"] is None
+    data["runner_quota"] = quota
+    check_removal("GET")
+    check_charges(2, 2)
+    clean()
+
+for refusal, quota in ((403, (1000, until)), (429, (0, until)), (422, None), (422, ("bad", until)), (422, (4500, 1))):
+    case(f"DELETE {refusal} with quota {quota} cannot authorize a diagnostic GET")
+    idle_release_runners(1)
+    open(f"{STATE}/off", "w").close()
+    data["delete"] = {501: refusal}
+    data["delete_quota"] = quota
+    check_removal("GET", "DELETE")
+    if refusal in (403, 429):
+        check_removal()       # the live floor still applies on the next timer
+    check_charges(0, 2)
+    clean()
+
+for variant in ("queued-budget", "queued"):
+    case(f"{variant}: a failed refresh reaches the cap or runner floor; neither stale nor emergency may spend")
+    idle_release_runners(1)
+    assert decide(variant, 2)[0] == "normal" and cache()["error"] is None
+    age_cache(at=40, ok_at=400)
+    if variant == "queued-budget":
+        data["fail"] = {"runs": 500}       # fourth charge
+        refresh = [("READ", "runs/queued")]
+    else:
+        data["fail"] = {"runners": 429}    # two free reader 304s, then the runner floor
+        data["runner_quota"] = (1000, until)
+        refresh = [("READ", "runs/queued"), ("READ", "runs/in_progress"), ("GET", f"{RUNNERS}?per_page=100")]
+    assert helper(variant, "recheck", "1")[0] == 0 and cache()["error"]
+    assert requested()[3:] == refresh, requests
+    check_removal(variant=variant)
+    open(f"{STATE}/off", "w").close()
+    check_removal(variant=variant)
+    if variant == "queued-budget":
+        check_charges(3, 1, variant)
+    else:
+        check_charges(2, 2, variant)
+    clean()
+
+for remaining in (999, 1000):
+    case(f"App quota {remaining} revokes a young rank decision but does not block emergency cleanup")
+    idle_release_runners(1)
+    assert decide("queued", 2)[0] == "normal" and cache()["error"] is None
+    age_cache(at=40, ok_at=40)
+    data["reader_quota"] = (remaining, until)
+    data["etags"] = False
+    assert decide("queued", 2)[0] == "normal" and "quota" in cache()["error"]
+    assert requested()[3:] == [("READ", "runs/queued")]
+    check_removal()
+    open(f"{STATE}/off", "w").close()
+    check_removal("GET", "DELETE", removed=True)
+    check_charges(3, 3)
+    clean()
 
 case("disarm stops the timer; a slot without a runner directory disarms itself")
 armed = helper("queued", "disarm", "3")

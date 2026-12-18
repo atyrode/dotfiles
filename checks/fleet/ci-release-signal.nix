@@ -134,6 +134,7 @@ let
   port = 18432;
   # Relay the exact argument vector, including empty arguments, to the test.
   fakeRead = pkgs.writeShellScript "fake-read" ''
+    echo called >>"$FAKE/reader.log"
     key=$FAKE/reader-key
     [[ -f $key && -r $key && -s $key ]] || exit 1
     if [[ $# == 1 && $1 == --check-key ]]; then exit 0; fi
@@ -208,6 +209,7 @@ let
     queued-all = helper { assignment = "all"; };
     queued-cap2 = helper { cap = 2; };
     queued-budget = helper { budgetAbort = 4; };
+    queued-budget6 = helper { budgetAbort = 6; };
     queued-no-reader = helper { readCommand = null; };
     queued-missing = helper { readCommand = "${root}/missing-reader"; };
     queued-registrar = helper { tokenFile = null; };

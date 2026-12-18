@@ -731,15 +731,22 @@ can opt into the [release queue reader](secrets.md#release-queue-reader);
   and handles the removal protocol's single-runner read and delete. Neither
   path fetches GitHub logs or artifacts. A refresh starts no more than five
   list reads, each bounded to ten seconds. Target at most 360 quota-charged
-  calls per hour; abort at 600 for ci-01. Stop below 1,000 remaining on
+  calls per hour; abort at 600 for ci-01. Stop at 1,000 remaining on
   either quota. An unchanged list (304) reuses the cached body without a
   quota charge, but still counts against the reader's 400 requests. With
   two qualifying runs on every refresh the reader can reach that limit
   first. New mints then use normal labels.
-- **Emergency flag**: `touch /var/lib/myparcelle-ci-release-first/off` as root. No
-  slot registers release-first; the idle release-first runners are removed within
-  about 30 s and re-register normally; labels of a runner that already has a job
-  return at its job end. Remove the flag to resume.
+  The helper shares the budget across all timers and mints. It charges
+  each surplus check's busy read, delete and any read after refusal before
+  sending it. Each response can stop the next call. The independent
+  admission drain does not use this budget.
+- **Emergency flag**: `touch /var/lib/myparcelle-ci-release-first/off` as root.
+  New mints immediately use normal labels. Timers normally retire idle
+  release-first runners within about 30 s; a busy runner keeps its job.
+  Emergency and five-minute stale cleanup need no reader quota, but neither
+  may exceed the host budget or spend the runner reserve. If blocked,
+  cleanup waits for allowance to return and for a confirmed idle runner.
+  Remove the flag to resume.
 - **Commands**: `/etc/myparcelle-ci/release-signal status` shows the mode, the flag,
   the last signal, the charged calls by source and the event counts (`surplus-removed`,
   `removal-race`, ...). Journal lines: `myparcelle-ci-release-signal` (decisions,

@@ -100,8 +100,10 @@ charge() {
   printf '%s %s %s %s\n' "$hour" "$((charged + 1))" "$app_calls" "$runner_calls" >"$run_dir/budget"
 }
 
+# A mint requires current observations for both sources. A list can establish
+# a missing observation; surplus cleanup never spends the reader's quota.
 budget_allows() {
-  local now=$1 source remaining reset
+  local now=$1 purpose=${2:-list} source remaining reset
   load_budget || return 1
   if ((charged >= budget_abort)); then
     refresh_error="budget: $budget_abort calls this hour"
@@ -110,10 +112,21 @@ budget_allows() {
   runner_remaining=0
   runner_reset=0
   for source in app runner; do
-    [[ -s $run_dir/ratelimit-$source ]] || continue
-    read -r remaining reset <"$run_dir/ratelimit-$source" || return 1
-    if ((remaining < floor_remaining && now < reset)); then
-      refresh_error="quota: $source below the floor until the reset"
+    [[ $purpose != removal || $source != app ]] || continue
+    remaining=0
+    reset=0
+    if [[ -s $run_dir/ratelimit-$source ]]; then
+      read -r remaining reset <"$run_dir/ratelimit-$source" || return 1
+    fi
+    if ((now >= reset)); then
+      if [[ $purpose == mint ]]; then
+        refresh_error="quota: $source observation unavailable"
+        return 1
+      fi
+      continue
+    fi
+    if ((remaining <= floor_remaining)); then
+      refresh_error="quota: $source at or below the floor until the reset"
       return 1
     fi
     if [[ $source == runner ]]; then
@@ -123,9 +136,16 @@ budget_allows() {
   done
 }
 
+runner_header_rules='
+  def header: if . == null then null else select(length == 1) | .[0] end;
+  def quota: header | if . == null then null else select(test("\\A[0-9]{1,10}\\z")) | tonumber end;
+  def limits: {remaining: (.["x-ratelimit-remaining"] | quota), reset: (.["x-ratelimit-reset"] | quota)};
+'
+
 # request KIND ARG TAG: only the runner inventory goes to GitHub from here.
-# Normalize its HTTP response to the same envelope as the reader. Curl appends
-# the status and JSON headers to the body (no body on 304).
+# Record its quota even on refusal or malformed body: stale cleanup must
+# observe a low quota reported by the failed refresh. Curl appends status
+# and headers after record separators, independently of the response body.
 request() {
   local kind=$1 arg=$2 tag=$3
   local -a conditional=()
@@ -137,17 +157,25 @@ request() {
   printf 'Authorization: Bearer %s\n' "$(<"$token_file")" |
     curl -q --silent --max-time "$call_seconds" -H @- \
       -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' \
-      "${conditional[@]}" --write-out '\n%{http_code}\n%{header_json}' \
+      "${conditional[@]}" --write-out $'\036%{http_code}\036%{header_json}' \
       "$api/repos/$repository/actions/runners?per_page=100" |
-    jq -sce '
-      def header: if . == null then null else select(length == 1) | .[0] end;
-      def quota: header | if . == null then null else select(test("\\A[0-9]{1,10}\\z")) | tonumber end;
-      select((length == 3 and .[-2] == 200) or (length == 2 and .[-2] == 304))
-      | .[-1] as $headers
-      | {status: .[-2], etag: ($headers.etag | header | if . == null then "" else . end),
-         remaining: ($headers["x-ratelimit-remaining"] | quota),
-         reset: ($headers["x-ratelimit-reset"] | quota),
-         body: (if .[-2] == 200 then .[0] else null end)}'
+    jq -Rsrc "$runner_header_rules"'
+      split("\u001e")
+      | (.[-1] | fromjson) as $headers
+      | ($headers | limits) as $rate
+      | (if $rate.remaining != null and $rate.reset != null then "\($rate.remaining) \($rate.reset)" else "" end),
+        (select(length == 3 and (.[1] == "200" or (.[1] == "304" and .[0] == "")))
+         | $rate + {status: (.[1] | tonumber),
+             etag: ($headers.etag | header | if . == null then "" else . end),
+             body: (if .[1] == "200" then (.[0] | fromjson) else null end)})' |
+    {
+      local observation
+      IFS= read -r observation || return 1
+      if [[ -n $observation ]]; then
+        printf '%s\n' "$observation" >"$run_dir/ratelimit-runner" || return 1
+      fi
+      cat
+    }
 }
 
 # Apply the same checks to a cached body before sending its validator. The
@@ -248,9 +276,11 @@ fetch() {
     charge "$source" || return 1
     mv "$tmp" "$fetch_body" || return 1
   fi
-  printf '%s %s\n' "$remaining" "$reset" >"$run_dir/ratelimit-$source" || return 1
-  if ((remaining < floor_remaining || reset <= $(date +%s))); then
-    refresh_error="quota: $source below the floor or observation expired"
+  if [[ $source == app ]]; then
+    printf '%s %s\n' "$remaining" "$reset" >"$run_dir/ratelimit-app" || return 1
+  fi
+  if ((remaining <= floor_remaining || reset <= $(date +%s))); then
+    refresh_error="quota: $source at or below the floor or observation expired"
     return 1
   fi
 }
@@ -451,6 +481,12 @@ decide_inner() {
     note_change "release-first signal $(cache_value '.error // "unavailable"'), last good ${age}s ago: registering normally"
     return 0
   fi
+  # The final inventory read, or another slot's removal since the snapshot,
+  # may have spent the last available call.
+  if ! budget_allows "$now" mint; then
+    note_change "release-first ${refresh_error:-budget unavailable}: registering normally"
+    return 0
+  fi
   demand=$(cache_value '.demand')
   prearm=$(cache_value '.prearm')
   h=$(cache_value '.h')
@@ -505,17 +541,44 @@ cmd_decide() {
 
 # --- recheck -------------------------------------------------------------------
 
+# The shared removal protocol calls github for each leg, including the busy
+# re-read after a refusal. Only the initial busy GET may establish an unknown
+# quota. Every later leg requires usable headers from the previous request.
+# Never change an observed DELETE status: even with no headers, a 2xx means
+# the registration is gone and the post-delete log check must still run.
+github() {
+  local step=$removal_step now remaining reset
+  removal_step=blocked
+  [[ $step != blocked ]] || return 1
+  now=$(date +%s)
+  budget_allows "$now" removal || return 1
+  if [[ $step != initial || $1 != GET ]] && ((runner_reset <= now)); then
+    return 1
+  fi
+  # A failed or interrupted request cannot leave a previous healthy quota
+  # available for reuse. Every attempt is charged before the network call.
+  rm -f "$run_dir/ratelimit-runner" || return 1
+  charge runner || return 1
+  runner_http "$@" 2>/dev/null
+  read -r remaining reset < <(jq -er "$runner_header_rules"'
+    limits | select(.remaining != null and .reset != null) | [.remaining,.reset] | @tsv
+  ' <<<"$runner_headers" 2>/dev/null) || return 0
+  printf '%s %s\n' "$remaining" "$reset" >"$run_dir/ratelimit-runner" || return 0
+  removal_step=next
+}
+
 # surplus_reason SLOT ID: prints why the idle release-first runner is surplus and
 # returns 0, or returns 1. Read the same locked snapshot as the refresh.
 surplus_reason() {
   local slot=$1 id=$2 now ok_at armed=0 base rank want demand prearm
-  now=$(date +%s)
-  ok_at=$(cache_value '.ok_at // 0')
-  [[ ! -s $run_dir/armed-$slot ]] || armed=$(<"$run_dir/armed-$slot")
   if [[ -e $emergency_flag ]]; then
     printf 'the emergency flag is set'
     return 0
   fi
+  [[ -s $cache ]] || return 1
+  now=$(date +%s)
+  ok_at=$(cache_value '.ok_at // 0')
+  [[ ! -s $run_dir/armed-$slot ]] || armed=$(<"$run_dir/armed-$slot")
   base=$ok_at
   ((armed > base)) && base=$armed
   if ((base > 0 && now - base > stale_seconds)); then
@@ -560,16 +623,21 @@ cmd_recheck() {
     *) return 0 ;;
   esac
   lock_refresh || return 0
-  refresh_signal
+  if [[ ! -e $emergency_flag ]]; then
+    refresh_signal
+  fi
   why=$(surplus_reason "$slot" "$id") || return 0
-  unlock_refresh
   # The drain's lock only covers the removal and the restart: holding it
   # through the log read and the refresh would make `drain on` refuse.
   install -d -m 0755 "$drain_dir"
   exec 9>"$drain_dir/lock"
   flock -n 9 || return 0
   [[ ! -e $drain_flag ]] || return 0
+  # Keep the refresh lock across admission, charging and the full removal.
+  # Systemd must not inherit it when the runner starts again.
+  removal_step=initial
   remove_runner "$slot" "$id" yes
+  unlock_refresh
   case $removal in
     removed)
       event surplus-removed "$slot" "$id"

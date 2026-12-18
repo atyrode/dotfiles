@@ -54,6 +54,9 @@ has_lease() { [[ -e $state_root/myparcelle-ci-slot-$1/lease ]]; }
 
 token_readable() { [[ -r $token_file && -s $token_file ]]; }
 
+# The admission drain is independent of the release-first call budget.
+github() { runner_http "$@"; }
+
 # One on/off at a time: off during an on would restart slots the on is stopping.
 lock() {
   install -d -m 0755 "$flag_dir"

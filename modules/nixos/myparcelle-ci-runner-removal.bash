@@ -3,30 +3,32 @@
 # (./myparcelle-ci-drain.bash) and the release-first surplus check
 # (./myparcelle-ci-release-signal.bash). Each script's Nix file prepends the
 # variables used below (api, repository, token_file, runner_log) and defines
-# say and warn.
+# github: the drain calls the transport directly, the signal accounts each call.
 #
 # The token reaches curl on stdin only (never argv, environment or a file);
 # nothing here prints it or a GitHub response body.
 #
 # shellcheck disable=SC2154,SC2034
 
-# github METHOD RUNNER_ID: sets code (the HTTP status, 000 without an answer) and
-# body (never printed). The Authorization header is written to curl's stdin by
-# a shell builtin, so the token is in no argv or environment.
-github() {
+# runner_http METHOD RUNNER_ID: sets code (000 without an answer), body and
+# runner_headers (curl's JSON header object). Separate the headers from the
+# body with a record separator: header JSON itself may span multiple lines.
+runner_http() {
   local response
   response=$(printf 'Authorization: Bearer %s\n' "$(<"$token_file")" |
     curl -q --silent --show-error --max-time 30 -H @- -X "$1" \
       -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' \
-      --write-out '\n%{http_code}' \
-      "$api/repos/$repository/actions/runners/$2") || response=$'\n000'
+      --write-out $'\036%{header_json}\n%{http_code}' \
+      "$api/repos/$repository/actions/runners/$2") || response=$'\036{}\n000'
   code=${response##*$'\n'}
-  body=${response%$'\n'*}
+  response=${response%$'\n'*}
+  runner_headers=${response##*$'\036'}
+  body=${response%$'\036'*}
 }
 
 # runner_busy RUNNER_ID: sets busy to yes or no; fails unless GitHub says so.
 runner_busy() {
-  github GET "$1"
+  github GET "$1" || code=000
   [[ $code == 200 ]] || return 1
   case $(jq -r '.busy' <<<"$body" 2>/dev/null || true) in
     true) busy=yes ;;
@@ -100,7 +102,7 @@ remove_runner() {
         ;;
     esac
   fi
-  github DELETE "$id"
+  github DELETE "$id" || code=000
   if [[ $code != 2?? ]]; then
     refused=$code
     removal_code=$refused

@@ -30,6 +30,27 @@ let
       jq -nc --arg key "$AUTH_PUBLIC" '[{key:$key}]'
     fi
   '';
+  # Redirect only the staging directory, never change the builder's /dev/shm.
+  # Load the packaged command with --help, then restore its real probe inside
+  # each isolated call. The build directory itself may or may not be tmpfs.
+  stagingCli = pkgs.writeShellScript "fixture-clan-staging" ''
+    source ${atyrode}/bin/.atyrode-wrapped --help >/dev/null
+    fleet_clan_staging_ready() (
+      source "$lib_dir/fleet.sh"
+      if [[ "$1" == /dev/shm ]]; then
+        set -- "$TMPDIR/release-stage"
+        stat() { echo tmpfs; }
+        case "''${STAGING_FAILURE:-}" in
+          disk) stat() { echo ext4; } ;;
+          create) mktemp() { return 1; } ;;
+          write) trap "" XFSZ; ulimit -Sf 0 ;;
+          remove) rm() { command rm "$@"; return 1; } ;;
+        esac
+      fi
+      fleet_clan_staging_ready "$@"
+    )
+    main "$@"
+  '';
 in
 pkgs.runCommand "check-atyrode-credentials"
   {
@@ -833,34 +854,53 @@ pkgs.runCommand "check-atyrode-credentials"
     [[ "$1 $2 $3" == "eval --json --file" && "$4" == "$REGISTER_REPO/fleet/ci-release-first.nix" ]] || exit 64
     if [[ -n "''${RELEASE_TWO_HOSTS:-}" ]]; then printf '["ci-01","ci-02"]\n'; else printf '["ci-01"]\n'; fi
     EOF
-    # Types the contents of a file into the child's terminal once its echo is off,
-    # records everything the terminal showed, and exits with the child's status.
+    # Type the contents of a file into the child's terminal only once echo is off.
+    # A "-" instead forbids the prompt. Bound the whole exchange, including waitpid.
     cat > "$TMPDIR/bin/type-into-terminal" <<'EOF'
     #!${pkgs.python3}/bin/python3
-    import os, pty, sys, termios, time
+    import errno, os, pty, select, signal, sys, termios
     typed, transcript, *command = sys.argv[1:]
+    drop_staging = os.environ.pop("RELEASE_DROP_STAGING", None)
     pid, fd = pty.fork()
     if pid == 0:
         os.execvp(command[0], command)
     shown = b""
-    sent = typed == "-"
-    deadline = time.time() + 60
-    while time.time() < deadline:
-        if not sent and not termios.tcgetattr(fd)[3] & termios.ECHO and b"input is hidden" in shown:
-            os.write(fd, open(typed, "rb").read() + b"\n")
-            sent = True
-        try:
-            import select
-            ready, _, _ = select.select([fd], [], [], 0.05)
-            if ready:
+    sent = False
+    status = None
+    def timeout(*_):
+        sys.exit(f"{transcript}: timed out waiting for the CLI")
+    signal.signal(signal.SIGALRM, timeout)
+    signal.alarm(10)
+    try:
+        while True:
+            if not sent and b"input is hidden" in shown:
+                if typed == "-":
+                    sys.exit(f"{transcript}: unexpected token prompt")
+                if not termios.tcgetattr(fd)[3] & termios.ECHO:
+                    if drop_staging:
+                        os.rmdir(drop_staging)
+                    os.write(fd, open(typed, "rb").read() + b"\n")
+                    sent = True
+            if not select.select([fd], [], [], 0.05)[0]:
+                continue
+            try:
                 chunk = os.read(fd, 4096)
-                if not chunk:
-                    break
-                shown += chunk
-        except OSError:
-            break
-    _, status = os.waitpid(pid, 0)
-    open(transcript, "wb").write(shown)
+            except OSError as error:
+                if error.errno != errno.EIO:  # Linux PTY hangup
+                    raise
+                break
+            if not chunk:
+                break
+            shown += chunk
+        _, status = os.waitpid(pid, 0)
+    finally:
+        signal.alarm(0)
+        if status is None:
+            os.killpg(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+        open(transcript, "wb").write(shown)
+    if typed != "-" and not sent:
+        sys.exit(f"{transcript}: no echo-off token prompt")
     sys.exit(os.waitstatus_to_exitcode(status))
     EOF
     cp "$(command -v bash)" "$TMPDIR/bin/omp"
@@ -873,11 +913,12 @@ pkgs.runCommand "check-atyrode-credentials"
       REGISTER_REPO="$TMPDIR/repo"
       RELEASE_TOKEN_FILE="$TMPDIR/driver-secret/token"
     )
+    release_cli=atyrode
     release_token() { # typed-file transcript [env...] -- under a terminal
       local typed="$1" log="$2"
       shift 2
       "$TMPDIR/bin/type-into-terminal" "$typed" "$TMPDIR/$log" "''${release_env[@]}" "$@" \
-        atyrode fleet ci-release-token --repo "$TMPDIR/repo"
+        "$release_cli" fleet ci-release-token --repo "$TMPDIR/repo"
     }
 
     # Not a terminal, launched by an agent (marker or ancestor), another checkout,
@@ -913,30 +954,66 @@ pkgs.runCommand "check-atyrode-credentials"
     grep -qF 'choose one with --host' "$TMPDIR/release-two.out"
     test ! -e "$TMPDIR/release-clan-args"
 
-    # A paste that is not a fine-grained token stores nothing and is not echoed back.
-    set +e
-    release_token "$TMPDIR/driver-secret/short" release-short.out
-    short_status="$?"
-    set -e
-    test "$short_status" = 65
-    grep -qF 'is not a fine-grained GitHub token' "$TMPDIR/release-short.out"
-    ! grep -qF 'github_pat_short' "$TMPDIR/release-short.out"
-    test ! -e "$TMPDIR/release-clan-args"
+    staging_refusal() {
+      local log="$2" status=0
+      release_token "$@" || status="$?"
+      test "$status" = 69
+      grep -qF 'writable tmpfs at /dev/shm' "$TMPDIR/$log"
+      test ! -e "$TMPDIR/release-clan-args"
+    }
 
-    # The token: typed with echo off, then given to clan on stdin alone.
-    release_token "$TMPDIR/driver-secret/token" release-ok.out
-    test "$(cat "$TMPDIR/release-clan-args")" = \
-      "vars set ci-01 myparcelle-ci-release-signal-token/token --flake $TMPDIR/repo"
-    test "$(sed -n 1p "$TMPDIR/release-clan-stdin")" = pipe
-    test "$(sed -n 2p "$TMPDIR/release-clan-stdin")" = "$(printf '%s' "$token_value" | sha256sum | cut -d' ' -f1)"
-    test ! -e "$TMPDIR/release-clan-leaks"
-    grep -qF 'stored myparcelle-ci-release-signal-token/token for ci-01' "$TMPDIR/release-ok.out"
-    # Not in clan's arguments or environment, the terminal (echo was off), any
-    # file the run left, or any other output.
-    ! grep -rqF "$token_value" "$TMPDIR" --exclude-dir=driver-secret
-    for kind in pipe agent ancestor other noclan two short; do
-      ! grep -qF "$token_value" "$TMPDIR/release-$kind.out"
-    done
+    if [[ "$(uname -s)" == Darwin ]]; then
+      # The real CLI cannot stage on this platform, even with a valid checkout and clan.
+      staging_refusal - release-darwin.out
+    else
+      short_refusal() {
+        local log="$1" status=0
+        release_token "$TMPDIR/driver-secret/short" "$log" || status="$?"
+        test "$status" = 65
+        grep -qF 'is not a fine-grained GitHub token' "$TMPDIR/$log"
+        if grep -qF 'github_pat_short' "$TMPDIR/$log"; then
+          echo 'fleet ci-release-token echoed an invalid paste' >&2
+          exit 1
+        fi
+        test ! -e "$TMPDIR/release-clan-args"
+      }
+
+      (
+        release_cli=${stagingCli}
+        stage="$TMPDIR/release-stage"
+        staging_refusal - release-missing.out
+        mkdir -m 700 "$stage"
+        for failure in disk create write remove; do
+          staging_refusal - "release-$failure.out" STAGING_FAILURE="$failure"
+        done
+
+        # Remove the empty directory only once echo is off, before the paste.
+        # Invalid input still fails validation first. Valid input requires a new
+        # check: two probes before the prompt would send the token to clan.
+        RELEASE_DROP_STAGING="$stage" short_refusal release-short-lost.out
+        mkdir -m 700 "$stage"
+        RELEASE_DROP_STAGING="$stage" staging_refusal "$TMPDIR/driver-secret/token" release-lost.out
+        test ! -e "$stage"
+      )
+
+      # Exercise the unmodified CLI and the real Linux /dev/shm for both pastes.
+      short_refusal release-short.out
+
+      # The token: typed with echo off, then given to clan on stdin alone.
+      release_token "$TMPDIR/driver-secret/token" release-ok.out
+      test "$(cat "$TMPDIR/release-clan-args")" = \
+        "vars set ci-01 myparcelle-ci-release-signal-token/token --flake $TMPDIR/repo"
+      test "$(sed -n 1p "$TMPDIR/release-clan-stdin")" = pipe
+      test "$(sed -n 2p "$TMPDIR/release-clan-stdin")" = "$(printf '%s' "$token_value" | sha256sum | cut -d' ' -f1)"
+      test ! -e "$TMPDIR/release-clan-leaks"
+      grep -qF 'stored myparcelle-ci-release-signal-token/token for ci-01' "$TMPDIR/release-ok.out"
+    fi
+    # Not in clan's arguments or environment, any terminal transcript (including
+    # a refusal after the paste), any file the run left, or any other output.
+    if grep -rqF "$token_value" "$TMPDIR" --exclude-dir=driver-secret; then
+      echo 'fleet ci-release-token exposed the token' >&2
+      exit 1
+    fi
 
     mkdir "$out"
   ''

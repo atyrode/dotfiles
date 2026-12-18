@@ -518,6 +518,20 @@ ci_release_token_file=token
 # A fine-grained personal access token: the prefix and 82 characters.
 ci_release_token_shape='^github_pat_[A-Za-z0-9_]{82}$'
 
+# Clan stages plaintext in /dev/shm before encryption, but can fall back to
+# the system temp directory if it cannot create its file there. Prove actual
+# staging with a non-secret write, not just the directory's permission bits.
+fleet_clan_staging_ready() {
+  local dir=$1 fs probe status=0
+  [[ -d "$dir" && -w "$dir" && -x "$dir" ]] || return 1
+  fs=$(LC_ALL=C stat -f -c %T -- "$dir") || return 1
+  [[ "$fs" == tmpfs ]] || return 1
+  probe=$(mktemp -- "$dir/.atyrode-clan.XXXXXXXX") || return 1
+  printf '%128s' '' >"$probe" || status=1
+  rm -f -- "$probe" || return 1
+  return "$status"
+}
+
 fleet_ci_release_token() {
   local repo="" host="" hosts entered
   while [[ $# -gt 0 ]]; do
@@ -561,6 +575,8 @@ fleet_ci_release_token() {
   local -a clan_write
   mapfile -t clan_write < <(clan_write_command "$repo")
   [[ ${#clan_write[@]} -gt 0 ]] || die "$EX_UNAVAILABLE" "clan is not available to write $ci_release_token_generator"
+  local staging_error="clan needs a writable tmpfs at /dev/shm; run this command on dev-01 with working shared memory"
+  fleet_clan_staging_ready /dev/shm || die "$EX_UNAVAILABLE" "$staging_error"
   say "source: $(fleet_repository_describe "$repo" "$(fleet_repository_state "$repo")")"
   say "destination: $host $ci_release_token_generator/$ci_release_token_file"
 
@@ -575,6 +591,11 @@ fleet_ci_release_token() {
     entered=""
     die "$EX_DATAERR" "that is not a fine-grained GitHub token (github_pat_ and 82 letters, digits or underscores); nothing was stored"
   }
+  # The operator may have spent time at the prompt. Recheck before handoff.
+  if ! fleet_clan_staging_ready /dev/shm; then
+    entered=""
+    die "$EX_UNAVAILABLE" "$staging_error"
+  fi
   # Builtin printf into a pipe: the token is in no argument or environment.
   printf '%s' "$entered" | "${clan_write[@]}" vars set "$host" "$ci_release_token_generator/$ci_release_token_file" --flake "$repo" ||
     {

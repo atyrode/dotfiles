@@ -7,19 +7,19 @@
 }:
 
 let
-  version = "19.7.1";
+  version = "19.8.1";
   sources = {
     "x86_64-linux" = {
       asset = "omp-linux-x64";
-      hash = "sha256-EImvJwNh3b0pnhoHINxcQozyN1KcyZGvlo6zyD+TDx0=";
+      hash = "sha256-tumah8sfdy8Bo0DCSy5n13ihCSjTuigZG0LtGhEwqwA=";
     };
     "aarch64-linux" = {
       asset = "omp-linux-arm64";
-      hash = "sha256-sKSP47GLYSSfBj1aU8L9gsFIAoov1oElDJzvfvqsuUI=";
+      hash = "sha256-8tdZ+Isncsn2w7av8El/c4XelqsG5W9xPalDajGlz9k=";
     };
     "aarch64-darwin" = {
       asset = "omp-darwin-arm64";
-      hash = "sha256-dvNN3Ejv5OEaIJpk+rXugedOcwf+M5HaBpRjf6nX1Qc=";
+      hash = "sha256-eqibYQBTpYXotXcd2MffAwoX+xwSHSZQsP12Yo8D8BE=";
     };
   };
   source =

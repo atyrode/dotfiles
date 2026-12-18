@@ -103,7 +103,7 @@ charge() {
 # A mint requires current observations for both sources. A list can establish
 # a missing observation; surplus cleanup never spends the reader's quota.
 budget_allows() {
-  local now=$1 purpose=${2:-list} source remaining reset
+  local now=$1 purpose=${2:-list} source remaining reset pending
   load_budget || return 1
   if ((charged >= budget_abort)); then
     refresh_error="budget: $budget_abort calls this hour"
@@ -111,12 +111,14 @@ budget_allows() {
   fi
   runner_remaining=0
   runner_reset=0
+  runner_observed=no
   for source in app runner; do
     [[ $purpose != removal || $source != app ]] || continue
     remaining=0
     reset=0
+    pending=
     if [[ -s $run_dir/ratelimit-$source ]]; then
-      read -r remaining reset <"$run_dir/ratelimit-$source" || return 1
+      read -r remaining reset pending <"$run_dir/ratelimit-$source" || return 1
     fi
     if ((now >= reset)); then
       if [[ $purpose == mint ]]; then
@@ -132,8 +134,23 @@ budget_allows() {
     if [[ $source == runner ]]; then
       runner_remaining=$remaining
       runner_reset=$reset
+      if [[ -z $pending ]]; then
+        runner_observed=yes
+      elif [[ $purpose == mint ]]; then
+        refresh_error="quota: runner observation unavailable"
+        return 1
+      fi
     fi
   done
+}
+
+# The next response may be lost, malformed or lack rate headers. Keep the
+# last known reset and reserve one point before I/O, even across timer runs.
+# This estimate can restrict further calls but cannot authorize a mint or
+# stand in for fresh quota evidence. A valid 304 refunds the reservation.
+reserve_runner_point() {
+  ((runner_reset > 0)) || return 0
+  printf '%s %s pending\n' "$((runner_remaining - 1))" "$runner_reset" >"$run_dir/ratelimit-runner"
 }
 
 runner_header_rules='
@@ -169,10 +186,10 @@ request() {
              etag: ($headers.etag | header | if . == null then "" else . end),
              body: (if .[1] == "200" then (.[0] | fromjson) else null end)})' |
     {
-      local observation
-      IFS= read -r observation || return 1
-      if [[ -n $observation ]]; then
-        printf '%s\n' "$observation" >"$run_dir/ratelimit-runner" || return 1
+      local left reset_at
+      read -r left reset_at || return 1
+      if [[ -n $left ]] && ((reset_at > $(date +%s))); then
+        printf '%s %s\n' "$left" "$reset_at" >"$run_dir/ratelimit-runner" || return 1
       fi
       cat
     }
@@ -237,7 +254,7 @@ fetch() {
   # GitHub can omit both quota headers on an inventory 304. Without a
   # current observation, spend this call on an unconditional inventory
   # instead of getting stuck with a validator that cannot refresh quota.
-  if [[ -s $fetch_body && ($source == app || $runner_reset -gt $now) ]]; then
+  if [[ -s $fetch_body && ($source == app || $runner_observed == yes) ]]; then
     tag=$(jq -ser --arg kind "$kind" "$list_rules"'
       select(length == 1) | .[0]
       | select(.status == 200 and (.etag | valid_tag) and (.body | valid_body))
@@ -246,6 +263,9 @@ fetch() {
       refresh_error="$kind: invalid cached response"
       return 1
     }
+  fi
+  if [[ $source == runner ]]; then
+    reserve_runner_point || return 1
   fi
   if ! request "$kind" "$arg" "$tag" 2>/dev/null |
     jq -sce --arg kind "$kind" --arg tag "$tag" "$list_rules"'
@@ -271,6 +291,7 @@ fetch() {
       # Only the runner API can omit both; the reader handles this upstream.
       remaining=$runner_remaining
       reset=$runner_reset
+      printf '%s %s\n' "$remaining" "$reset" >"$run_dir/ratelimit-runner" || return 1
     fi
   else
     charge "$source" || return 1
@@ -552,17 +573,16 @@ github() {
   [[ $step != blocked ]] || return 1
   now=$(date +%s)
   budget_allows "$now" removal || return 1
-  if [[ $step != initial || $1 != GET ]] && ((runner_reset <= now)); then
+  if [[ ($step != initial || $1 != GET) && $runner_observed != yes ]]; then
     return 1
   fi
-  # A failed or interrupted request cannot leave a previous healthy quota
-  # available for reuse. Every attempt is charged before the network call.
-  rm -f "$run_dir/ratelimit-runner" || return 1
+  reserve_runner_point || return 1
   charge runner || return 1
   runner_http "$@" 2>/dev/null
   read -r remaining reset < <(jq -er "$runner_header_rules"'
     limits | select(.remaining != null and .reset != null) | [.remaining,.reset] | @tsv
   ' <<<"$runner_headers" 2>/dev/null) || return 0
+  ((reset > $(date +%s))) || return 0
   printf '%s %s\n' "$remaining" "$reset" >"$run_dir/ratelimit-runner" || return 0
   removal_step=next
 }

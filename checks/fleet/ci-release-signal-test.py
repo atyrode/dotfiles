@@ -166,6 +166,9 @@ class Handler(BaseHTTPRequestHandler):
                         f.write(after[1])
             return self.answer(code, None if code // 100 == 2 else {"message": "refused"})
         if failure := data.get("fail", {}).get("busy"):
+            if failure == "disconnect":
+                self.close_connection = True
+                return
             return self.answer(failure, {"message": PRIVATE})
         if runner is None:
             return self.answer(404, {"message": "Not Found"})
@@ -1109,6 +1112,64 @@ for failure in (None, 403, 429):
     clean()
 
 until = int(time.time()) + 600
+case("a busy GET disconnected before any reply spends the last runner call")
+idle_release_runners(1)
+data["runner_quota"] = (1001, until)
+assert decide("queued", 2)[0] == "normal" and cache()["error"] is None
+data["fail"] = {"busy": "disconnect"}
+check_removal("GET")
+del data["fail"]
+open(f"{STATE}/off", "w").close()
+check_removal()
+check_charges(2, 2)
+clean()
+
+for status, quota in ((204, None), (204, (4500, 1)), (422, None)):
+    case(f"DELETE {status} with quota {quota} spends the last runner call; a second emergency timer must wait for reset")
+    idle_release_runners(1, 2)
+    open(f"{STATE}/off", "w").close()
+    data["runner_quota"] = (1001, until)
+    data["delete"] = {501: status}
+    data["delete_quota"] = quota
+    check_removal("GET", "DELETE", removed=status == 204)
+    assert helper("queued", "recheck", "2")[0] == 0
+    assert len(requests) == 2, requests
+    restarts = [c[-1] for c in calls("systemctl") if c[0] == "restart"]
+    assert restarts == (["myparcelle-ci-runner-1.service"] if status == 204 else []), restarts
+    check_charges(0, 2)
+    clean()
+
+case("a headerless busy GET leaves room for a fresh inventory, not a cached mint or conditional inventory")
+idle_release_runners(1)
+add_run(workflow_run(1, EVEN), pool_jobs(4))
+data["runner_quota"] = (1003, until)
+assert decide("queued", 2)[0] == "release"
+open(f"{STATE}/off", "w").close()
+data["runner_quota"] = None
+check_removal("GET")
+os.unlink(f"{STATE}/off")
+assert decide("queued", 3)[0] == "normal" and len(requests) == 5
+assert len(calls("systemd-run")) == 1 and len(minted().splitlines()) == 1
+age_cache(at=40)
+data["runner_quota"] = (1001, until)
+assert decide("queued", 3)[0] == "release"
+assert requests[-1] == ("GET", f"{RUNNERS}?per_page=100", "runner", None), requests
+check_charges(3, 3)
+clean()
+
+case("a valid inventory 304 without headers leaves the last runner call available for a busy GET")
+idle_release_runners(1)
+data["runner_quota"] = (1001, until)
+assert decide("queued", 2)[0] == "normal" and cache()["error"] is None
+age_cache(at=40)
+data["omit_runner_304_quota"] = True
+data["runner_quota"] = (1000, until)
+assert helper("queued", "recheck", "1")[0] == 0
+assert requests[-2][3] and requested()[-2:] == [("GET", f"{RUNNERS}?per_page=100"), ("GET", f"{RUNNERS}/501")], requests
+assert not data.get("deleted") and not any(c[0] == "restart" for c in calls("systemctl"))
+check_charges(2, 2)
+clean()
+
 for quota in ((1000, until), (999, until), None, (4500, None), ("bad", until), (4500, 1)):
     case(f"busy GET quota {quota} cannot authorize DELETE, even after a healthy inventory")
     idle_release_runners(1)
@@ -1130,17 +1191,22 @@ for refusal, quota in ((403, (1000, until)), (429, (0, until)), (422, None), (42
     check_charges(0, 2)
     clean()
 
-for variant in ("queued-budget", "queued"):
-    case(f"{variant}: a failed refresh reaches the cap or runner floor; neither stale nor emergency may spend")
+for variant, initial, failure, quota in (
+    ("queued-budget", 4500, {"runs": 500}, None),
+    ("queued", 4500, {"runners": 429}, (1000, until)),
+    ("queued", 1001, {"runners": 500}, None),
+):
+    case(f"{variant}: {failure} reaches the cap or runner floor; neither stale nor emergency may spend")
+    data["runner_quota"] = (initial, until)
     idle_release_runners(1)
     assert decide(variant, 2)[0] == "normal" and cache()["error"] is None
     age_cache(at=40, ok_at=400)
+    data["fail"] = failure
+    data["runner_quota"] = quota
     if variant == "queued-budget":
-        data["fail"] = {"runs": 500}       # fourth charge
         refresh = [("READ", "runs/queued")]
     else:
-        data["fail"] = {"runners": 429}    # two free reader 304s, then the runner floor
-        data["runner_quota"] = (1000, until)
+        # Two free reader 304s, then the last runner call (even if it returned no headers).
         refresh = [("READ", "runs/queued"), ("READ", "runs/in_progress"), ("GET", f"{RUNNERS}?per_page=100")]
     assert helper(variant, "recheck", "1")[0] == 0 and cache()["error"]
     assert requested()[3:] == refresh, requests

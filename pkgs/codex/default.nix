@@ -9,19 +9,19 @@
 # platform tracks the official release binaries, mirroring the omp repackage.
 # The Linux assets are static musl builds and need no loader fixup.
 let
-  version = "0.178.0";
+  version = "0.179.0";
   sources = {
     "aarch64-darwin" = {
       asset = "codex-aarch64-apple-darwin";
-      hash = "sha256-oo2epitW/ToUdp8EX0MwIPZU68ciVcuZjYK1muC8u/c=";
+      hash = "sha256-KE8rycVwNcIVAsy+xk/+4POxD4afhMY5ss+vY2yb+2A=";
     };
     "x86_64-linux" = {
       asset = "codex-x86_64-unknown-linux-musl";
-      hash = "sha256-BQljD9KmXG3Zazu2/dfjkix4iZsyS+hnSPb8NTW4cF8=";
+      hash = "sha256-i0ZdIchVR5g+K0x4n1wFB1t0b8/3zWdFW2VIHHjJPnQ=";
     };
     "aarch64-linux" = {
       asset = "codex-aarch64-unknown-linux-musl";
-      hash = "sha256-uxLCtwz73d+aMCZ5mYCgJlfpG/KVqUoUkLVPdguGneo=";
+      hash = "sha256-gi163cjBlsthpuNKb1+Vu9imCTLDSHhOcNZTVYIJegQ=";
     };
   };
   source =

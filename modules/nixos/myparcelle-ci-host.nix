@@ -163,7 +163,8 @@ let
   # independently of where the slots register their runners.
   releaseRead = hostId == "ci-01" && releaseFirst.readAccess;
   readKeyFile = "/run/secrets/vars/myparcelle-ci-release-read/private-key";
-  readKeyReported = config.clan.core.vars.generators.myparcelle-ci-release-read.files.private-key.path;
+  readKeyReported =
+    config.clan.core.vars.generators.myparcelle-ci-release-read.files.private-key.path;
   readHost = "dev-01.${devAddress.domain}";
   readClient = import ./myparcelle-ci-release-read-command.nix {
     inherit pkgs lib;

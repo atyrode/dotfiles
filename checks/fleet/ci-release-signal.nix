@@ -283,7 +283,9 @@ pkgs.runCommand "check-ci-release-signal"
     # for the read side. The registrar path cannot use a leftover runner token.
     grep -Fx 'read_command=${active.myparcelle.ciHost.releaseFirst.readCommand}' \
       ${active.environment.etc."myparcelle-ci/release-signal".source}
-    grep -Fx "token_file=${lib.escapeShellArg ""}" ${registrarOnly.environment.etc."myparcelle-ci/release-signal".source}
+    grep -Fx "token_file=${lib.escapeShellArg ""}" ${
+      registrarOnly.environment.etc."myparcelle-ci/release-signal".source
+    }
 
     # One heavy slot: the helper's cap is 0, which its decision treats as never switching.
     one=${oneHeavy.config.environment.etc."myparcelle-ci/release-signal".source}

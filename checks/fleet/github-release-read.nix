@@ -53,7 +53,9 @@ let
   keyType = dev.options.atyrode.githubReleaseRead.publicKey.type;
   start = lib.splitString " " service.ExecStart;
   broker = lib.head start;
-  config = builtins.fromJSON (builtins.unsafeDiscardStringContext (builtins.readFile (lib.last start)));
+  config = builtins.fromJSON (
+    builtins.unsafeDiscardStringContext (builtins.readFile (lib.last start))
+  );
   python = pkgs.python3.withPackages (p: [ p.cryptography ]);
 in
 assert lib.assertMsg (
@@ -103,8 +105,9 @@ assert lib.assertMsg (
   && !config.agentSockets
   && !(config ? reviewer || config ? pcPool || config ? registrars)
   && !(enabled.systemd.services ? github-registrar-broker)
-  && enabled.systemd.services.github-agent-broker.serviceConfig.ExecStart
-  == dev.config.systemd.services.github-agent-broker.serviceConfig.ExecStart
+  &&
+    enabled.systemd.services.github-agent-broker.serviceConfig.ExecStart
+    == dev.config.systemd.services.github-agent-broker.serviceConfig.ExecStart
 ) "only the reader process gets the App key; the agents and registrars are independent";
 assert lib.assertMsg (
   service.Sockets == [ "github-release-read.socket" ]

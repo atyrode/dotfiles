@@ -36,6 +36,11 @@ let
   stagingCli = pkgs.writeShellScript "fixture-clan-staging" ''
     source ${atyrode}/bin/.atyrode-wrapped --help >/dev/null
     fleet_clan_staging_ready() (
+      # Sample a child's environment even when the directory disappeared and
+      # the real probe will fail before spawning stat. Never log the match.
+      if env | grep -Ff "$RELEASE_TOKEN_FILE" >/dev/null; then
+        : > "$TMPDIR/release-staging-leak"
+      fi
       source "$lib_dir/fleet.sh"
       if [[ "$1" == /dev/shm ]]; then
         set -- "$TMPDIR/release-stage"
@@ -903,10 +908,12 @@ pkgs.runCommand "check-atyrode-credentials"
         sys.exit(f"{transcript}: no echo-off token prompt")
     sys.exit(os.waitstatus_to_exitcode(status))
     EOF
-    cp "$(command -v bash)" "$TMPDIR/bin/omp"
-    chmod +x "$TMPDIR/bin/omp" "$TMPDIR/bin/release-clan" "$TMPDIR/bin/release-nix" "$TMPDIR/bin/type-into-terminal"
+    chmod +x "$TMPDIR/bin/release-clan" "$TMPDIR/bin/release-nix" "$TMPDIR/bin/type-into-terminal"
+    # A caller's exported name must not make the pasted value inheritable by
+    # either the second staging probe or clan.
     release_env=(
       env
+      entered=benign-caller-value
       ATYRODE_CLAN="$TMPDIR/bin/release-clan"
       ATYRODE_NIX="$TMPDIR/bin/release-nix"
       ATYRODE_GIT=${pkgs.gitMinimal}/bin/git
@@ -929,9 +936,6 @@ pkgs.runCommand "check-atyrode-credentials"
     pipe_status="$?"
     release_token - release-agent.out OMPCODE=1
     agent_status="$?"
-    "$TMPDIR/bin/type-into-terminal" - "$TMPDIR/release-ancestor.out" "$TMPDIR/bin/omp" -c \
-      "\"\$@\"; exit \$?" omp "''${release_env[@]}" atyrode fleet ci-release-token --repo "$TMPDIR/repo"
-    ancestor_status="$?"
     "$TMPDIR/bin/type-into-terminal" - "$TMPDIR/release-other.out" "''${release_env[@]}" \
       atyrode fleet ci-release-token --repo "$TMPDIR/other-repo"
     other_status="$?"
@@ -944,8 +948,6 @@ pkgs.runCommand "check-atyrode-credentials"
     grep -qF "runs only in the operator's own terminal" "$TMPDIR/release-pipe.out"
     test "$agent_status" = 64
     grep -qF 'refuses to run from an agent (OMPCODE is set)' "$TMPDIR/release-agent.out"
-    test "$ancestor_status" = 64
-    grep -qF 'refuses to run from an agent (agent process omp)' "$TMPDIR/release-ancestor.out"
     test "$other_status" = 65
     grep -qF 'does not declare the release-first signal token' "$TMPDIR/release-other.out"
     test "$noclan_status" = 69
@@ -966,6 +968,17 @@ pkgs.runCommand "check-atyrode-credentials"
       # The real CLI cannot stage on this platform, even with a valid checkout and clan.
       staging_refusal - release-darwin.out
     else
+      # Only Linux exposes /proc/PID/comm and stat for the ancestor walk.
+      cp "$(command -v bash)" "$TMPDIR/bin/omp"
+      chmod +x "$TMPDIR/bin/omp"
+      ancestor_status=0
+      "$TMPDIR/bin/type-into-terminal" - "$TMPDIR/release-ancestor.out" "$TMPDIR/bin/omp" -c \
+        "\"\$@\"; exit \$?" omp "''${release_env[@]}" atyrode fleet ci-release-token --repo "$TMPDIR/repo" \
+        || ancestor_status="$?"
+      test "$ancestor_status" = 64
+      grep -qF 'refuses to run from an agent (agent process omp)' "$TMPDIR/release-ancestor.out"
+      test ! -e "$TMPDIR/release-clan-args"
+
       short_refusal() {
         local log="$1" status=0
         release_token "$TMPDIR/driver-secret/short" "$log" || status="$?"
@@ -994,6 +1007,7 @@ pkgs.runCommand "check-atyrode-credentials"
         mkdir -m 700 "$stage"
         RELEASE_DROP_STAGING="$stage" staging_refusal "$TMPDIR/driver-secret/token" release-lost.out
         test ! -e "$stage"
+        test ! -e "$TMPDIR/release-staging-leak"
       )
 
       # Exercise the unmodified CLI and the real Linux /dev/shm for both pastes.

@@ -581,6 +581,10 @@ fleet_ci_release_token() {
   say "destination: $host $ci_release_token_generator/$ci_release_token_file"
 
   # No token is read until every refusal above has passed.
+  # A local can inherit the caller's export flag. Keep the paste private
+  # even if the invoking shell exported `entered`, allexport or xtrace.
+  set +ax
+  export -n entered
   printf 'Paste the fine-grained token for %s (Actions: read, tyrode-dev/myParcelle only); input is hidden: ' "$host"
   IFS= read -r -s entered || {
     printf '\n'

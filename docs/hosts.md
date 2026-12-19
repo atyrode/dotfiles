@@ -495,7 +495,7 @@ the token. When it is on:
 - The host declares no `myparcelle-ci-github-token`. It declares the generated
   var `myparcelle-ci-registrar` instead: an ed25519 key (`private-key`, root
   0400; `public-key` is published with the vars and read by dev-01's
-  `ci-reg-<host>` account). The host holds no GitHub credential at all.
+  `ci-reg-<host>` account). The host holds no GitHub runner-registration credential.
 - One command speaks to dev-01, `myparcelle-ci-registrar <verb>`, which runs
   `ssh ci-reg-<host>@dev-01.<domain> <verb>` with that key, dev-01's host key
   pinned (from [`fleet/machines/dev-01`](../fleet/machines/dev-01/ssh-host-ed25519.pub)),
@@ -522,8 +522,13 @@ the token. When it is on:
   with `registrar unreachable` before any change, as the PC does; a refusal
   exits 2. `status`, `wait` and `off` degrade or ask nothing. (The registrar's
   `drain ID`, which relabels a runner for the PC's pool, is not used.)
-- The `-rf` (release-first) names the registrar accepts are not used yet; they
-  belong to [#1196](https://github.com/atyrode/dotfiles/pull/1196).
+- A [release-first](#ci-host-release-first-runners) name carries the `-rf-`
+  marker. Its labels and eligible slots still come from
+  [`myparcelle-ci-slots.nix`](../modules/nixos/myparcelle-ci-slots.nix).
+  Keep release-first mode off on a registrar host. Its `list` is deliberately
+  caller-only, not the fleet-wide inventory needed to calculate idle coverage
+  and surplus. Switching that inventory and the guarded removal protocol to
+  organisation runners requires a separate change before combining the two.
 
 The checks `ci-host-drain` (the declared vars, the mint, forget and drain
 scripts, the drain against a fake registrar) and `ci-host-registrar-vm` (a host
@@ -662,6 +667,152 @@ work continues) and
    contain the token.
 
 The WSL pool (`ci-burst`) has its own, unrelated drain.
+
+### CI host release-first runners
+
+A release qualification's jobs ask `[self-hosted, linux, x64, ci-shared]`; every
+other route asks a label of the normal slots (`ci-01`, `ci-01-host`,
+`ci-01-production-image`, `ci-compare`). A slot that registers with the
+**release-first labels** `self-hosted linux x64 ci-shared ci-release-first`
+(nothing requests `ci-release-first`; the other labels are the pool's) can take
+only those pool jobs, so it is capacity kept for the release rather than for PR work.
+The normal slots also carry every label those jobs ask, so with no
+release-first runner the same jobs run on the normal pool exactly as before and
+cannot deadlock. A slot decides when it mints its next runner, at a job end; no
+running job is touched. Design and decisions: tyrode-dev/myParcelle#6224,
+option (a).
+
+**Modes**, per host, in [`fleet/ci-release-first.nix`](../fleet/ci-release-first.nix)
+(an unlisted host has neither release-first registration nor read access):
+
+| mode | what the slot does at mint |
+|---|---|
+| `off` | always registers normally; the helper answers without reading anything or creating a file |
+| `queued` | registers release-first when queued release-qualification pool jobs outnumber the idle release-first runners |
+| `prearm` | also counts the jobs the qualification has not published yet (2×shard width + 1 less those listed, once its `e2e-build` asks the pool); idles slots on purpose, so it needs its own approval |
+
+`assignment` is `parity` by default (the rehearsal's A/B: a qualification is
+release-first when the last hex digit of its head SHA is even, and the helper
+logs each run's assignment once) or `all`. All hosts start `off`. Only ci-01
+can opt into the [release queue reader](secrets.md#release-queue-reader);
+`readAccess` provisions its SSH identity independently of the mode.
+
+- **Runner names** carry the mode: `ci-01-2-rf-<epoch>` is release-first,
+  `ci-01-2-<epoch>` normal, so the jobs API alone shows which runner took a job.
+  `ciSlot` in myParcelle still parses both.
+- **Cap**: slots 1-3 may switch, at most the host's heavy slots minus one
+  (derived from the module's own slot list), so each host keeps a normal slot. Slot
+  4 (the production-image build), the light slots and `ci-compare` never switch. While a
+  qualification's `ci-01-host` jobs wait, no pre-arm and at most one release-first
+  slot per host.
+- **Decision** (`/etc/myparcelle-ci/release-signal`, root, run by each slot's mint
+  step after the drain and lease gates): the runs list, the jobs of at most two
+  qualifying runs and the runner list, cached 30 s under one lock with ETags (a 304
+  is free). A run qualifies only on `release-check/<its own head sha>`, `check.yml`,
+  the suite title and its assignment. Coverage includes idle release-first
+  runners (even offline) plus local mints newer than the cache. With more
+  than two qualifying runs assigned on, the helper rejects the refresh:
+  partial demand cannot justify removing an idle runner. A failed refresh,
+  signal at least 90 s old, spent budget or failed timer arm means normal
+  registration.
+- **Surplus**: each release-first runner has a transient timer, armed before the
+  mint, that re-checks every 30 s through the same refresh. A runner is removed
+  (the drain's removal protocol: busy read, log check, delete, log check again;
+  the slot then registers normally) only when its rank by runner id among the idle
+  release-first runners is at least the queued demand plus the full pre-arm term
+  (`H`, the waiting host-bound jobs, never makes a runner surplus). No signal for five
+  minutes counts as surplus; a lagging refresh does not. It skips while the drain
+  is on or running, and stops at the first Worker line. A job that reaches a runner
+  as GitHub removes it is counted (`removal-race`) and the runner left to finish.
+- **Calls**: `dev-01` uses a dedicated read-only GitHub App to list queued
+  and in-progress workflow dispatches and read the latest jobs of at most
+  two qualifying runs. It limits the caller to 400 requests an hour.
+  The host's existing runner credential reads the repository runner list
+  and handles the removal protocol's single-runner read and delete. Neither
+  path fetches GitHub logs or artifacts. A refresh starts no more than five
+  list reads, each bounded to ten seconds. Target at most 360 quota-charged
+  calls per hour; abort at 600 for ci-01. Stop at 1,000 remaining on
+  either quota. An unchanged list (304) reuses the cached body without a
+  quota charge, but still counts against the reader's 400 requests. With
+  two qualifying runs on every refresh the reader can reach that limit
+  first. New mints then use normal labels.
+  The helper shares the budget across all timers and mints. It charges
+  each surplus check's busy read, delete and any read after refusal before
+  sending it. Each response can stop the next call. Missing or unusable
+  headers keep the debit against the last known reset window, not a fresh
+  allowance. Without a known reset, the first runner request must establish
+  the quota. If it cannot, the signal waits one full hour from that attempt
+  before trying again, even for emergency cleanup. The independent
+  admission drain does not use this budget.
+- **Emergency flag**: `touch /var/lib/myparcelle-ci-release-first/off` as root.
+  New mints immediately use normal labels. Timers normally retire idle
+  release-first runners within about 30 s; a busy runner keeps its job.
+  Emergency and five-minute stale cleanup need no reader quota, but neither
+  may exceed the host budget or spend the runner reserve. If blocked,
+  cleanup waits for allowance to return and for a confirmed idle runner.
+  Remove the flag to resume.
+- **Commands**: `/etc/myparcelle-ci/release-signal status` shows the mode, the flag,
+  the last signal, the charged calls by source and the event counts (`surplus-removed`,
+  `removal-race`, ...). Journal lines: `myparcelle-ci-release-signal` (decisions,
+  assignments, one line per change of a fallback reason) and
+  `myparcelle-ci-release-first` (the timers).
+- **Abort without host access**: set `CI_RELEASE_RUNNERS_FORCE=ci-01` in myParcelle's
+  repository variables (CICD or RELEASE may). The next qualification's jobs then ask
+  `ci-01`, nothing fits the release-first labels and the pre-arm route check fails;
+  it costs the PC route for that release. Rollback: set the flag now, revert later.
+  CICD runs the rehearsal and owns the emergency flag.
+
+`CI_PC_PR_WORK` stays unset while phase 1 is deployed on any host, even in mode
+`off`: the PR
+browser shards it routes to the pool would fit the release-first labels
+(myParcelle's route test marks it the known exception). Hotfix and `ci-01`-forced
+runs get no head start in phase 1.
+
+**Rehearsal (ci-01 only; hosts share one queue, so A/B is by head-SHA parity
+inside one host).** Each step is its own reviewed change and apply:
+
+1. Preconditions: myParcelle's route test merged, `CI_PC_PR_WORK` unset,
+   no `check.yml` change. After separate provisioning approval, verify the
+   [reader](secrets.md#release-queue-reader) on `dev-01` before a drained
+   ci-01 apply with `readAccess` on, repository-level runners and mode `off`.
+   Check the job account cannot reach `dev-01` on port 22 and one turnover per
+   slot gives identical names and labels. Do not enable the registrar to do this.
+2. Set ci-01 `queued` until at least three qualifications on each side of the
+   parity have finished. Idle p95 under 60 s.
+3. Drills: cancel a qualification while release-first runners idle; interrupt
+   the reader and verify normal registration; `drain on` / `off` with an idle
+   release-first runner; stop the refresh.
+4. Only after separate approval, set ci-01 `prearm` until at least three
+   on and three off qualifications have finished.
+
+Measure from the jobs API (`rf` names): the waits of `e2e-build`, the shards,
+`engines` and the `ci-01-host` jobs, qualification wall time, PR p50/p90 queue
+inside the windows (on against off runs), idle minutes per `rf` mint, the share of
+each window with waiting host-bound jobs and the slots actually switched,
+runner-lost failures and the helper's calls by quota source.
+
+**Abort** (flag on the host or `CI_RELEASE_RUNNERS_FORCE=ci-01`): any non-release
+job on an `rf` runner; any runner-lost release job; own-host job p90 wait above
+off + 3 minutes or median wall time above off + 5 over two pairs (a pair is two
+consecutive qualifications, one on and one off); PR p90 in the windows above off + 5
+minutes; exhausted reader or helper budget; a mint delayed more than 30 s;
+a drain or lease regression.
+
+**Pass for ci-02 and ci-03 (safety only)**: every qualification of steps 2 and 4
+and the four drills without an abort condition, zero leaks, zero removal races,
+budget held. Afterwards, weekly: `rf` runners running non-release jobs = 0. Benefit
+is judged after the rollout against the operator's target: release-shard queue
+wait p90 under 5 minutes.
+
+`ci-release-signal` exercises the helper's decisions, parity, caps, cache,
+budget, fail-open behavior, surplus ranking, drain, log and removal-race
+checks with synthetic inputs. `github-release-read` checks the broker's
+identity, narrow permissions and read-only routes; `github-release-read-vm`
+exercises the SSH boundary. These checks do not prove live GitHub assignment
+or removal timing, host reachability or App installation. Wider use still
+needs separate review of the caller identities, shared quota (1,200 charged
+calls per hour if all three hosts share an owner) and runner inventory,
+in addition to the rehearsal criteria.
 
 ### CI host capacity
 

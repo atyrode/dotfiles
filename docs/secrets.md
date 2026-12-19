@@ -265,11 +265,13 @@ activation. Generate or rotate just this var with
 `clan vars generate <host> --generator myparcelle-ci-github-token` (add
 `--regenerate` for rotation), publish the encrypted output, then apply.
 
-The token goes away host by host once the CI registrar below is on
-(`myparcelle.ciHost.registrar.enable`, off on every host today): the host then
-declares the generated var `myparcelle-ci-registrar` (an ed25519 key, root
-0400) instead of the token, and holds no GitHub credential. See
-[CI host registrar](hosts.md#ci-host-registrar).
+The runner-registration token goes away host by host once the CI registrar
+below is on (`myparcelle.ciHost.registrar.enable`, off on every host today): the
+host then declares the generated var `myparcelle-ci-registrar` (an ed25519 key,
+root 0400) instead of it. The [release-first helper](hosts.md#ci-host-release-first-runners)
+uses a separate [read channel](#release-queue-reader). Its current runner
+inventory and removal checks require repository-level runners, so keep the
+helper off when moving a host to the [CI registrar](hosts.md#ci-host-registrar).
 
 The optional WSL burst pool (the PC) holds no GitHub credential. Its runners
 sit in tyrode-dev's organisation runner group of
@@ -544,6 +546,43 @@ rule names the wrapper, so run it from a root shell.
 Rotate as for the agents' App, with `github-reviewer-app/private-key`. To turn
 the route off, set the App ID back to null and apply; then delete the App's
 keys on GitHub, or uninstall the App.
+
+## Release queue reader
+
+The [release-first rehearsal](hosts.md#ci-host-release-first-runners) needs
+workflow runs and jobs, not permission to change them. A dedicated GitHub App
+installed only on `tyrode-dev/myParcelle` has **Actions: read** and the
+mandatory **Metadata: read**. It needs no webhook, runner permissions or
+access to repository contents. This is not the agents' or registrar App.
+Only the broker on `dev-01` can use its key (`github-release-read-app/private-key`,
+0400 for `gh-release-read`) and its short-lived installation tokens.
+At each token renewal the broker checks for a single organisation
+installation. A short-lived, metadata-only token checks its actual repository
+list: only the pinned myParcelle repository ID and name may be present.
+The broker discards that token and requests a separate Actions token scoped
+to that ID. A broad, missing or ambiguous grant stops reads.
+
+Actions read also permits downloading logs and artifacts. To keep that
+authority off the CI host, the broker accepts only the two run statuses
+(`queued`, `in_progress`) for workflow dispatches and the latest jobs of
+a numeric run ID. It chooses the repository and endpoints and returns only
+the scheduling fields, cache validator and quota information. No API token,
+general-purpose request, runner operation, log or artifact crosses this channel.
+
+`ci-01` authenticates with `myparcelle-ci-release-read`, its own generated
+SSH key (private half root-only, 0400). The client pins the host key. On
+`dev-01`, `ci-read-ci-01` accepts the published public half only from that
+host's addresses, with a forced command, no TTY and no forwarding. The
+broker checks the socket caller's UID as well. The CI job account's egress
+block to `dev-01` port 22 must be in place before use.
+
+The shipped configuration declares neither key: `atyrode.githubReleaseRead.clientId`
+is null on `dev-01` and `myparcelle.ciHost.releaseFirst.readAccess` is false
+on the hosts. Enabling either is a separate reviewed provisioning change,
+including the host registry's expected generators. The App installation,
+protected key placement, publication of the encrypted material and host
+activations each need their own approval. The registrar canary and its
+planner permissions are independent of this channel.
 
 ## CI registrar GitHub App
 

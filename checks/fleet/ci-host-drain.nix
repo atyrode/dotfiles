@@ -154,6 +154,11 @@ let
       : >${mintDrainFlag}
     fi
   '';
+  # The release-first helper's `decide SLOT`: what `$T/decide-answer` says (normal when it says nothing), recorded.
+  fakeReleaseSignal = pkgs.writeShellScript "fake-release-signal" ''
+    echo "$*" >>"$T/decides"
+    cat "$T/decide-answer" 2>/dev/null || echo normal
+  '';
   mintStep = pkgs.writeShellApplication {
     name = "mint-under-test";
     runtimeInputs = [
@@ -164,6 +169,7 @@ let
       hostId = "ci-03";
       command = "${fakeRegistrarVerbs}";
       sleep = "${fakeSleep}";
+      releaseSignal = "${fakeReleaseSignal}";
       flag = mintDrainFlag;
     };
   };
@@ -267,7 +273,8 @@ pkgs.runCommand "check-ci-host-drain"
       mint=${stepOf name "myparcelle-ci-runner-2" "ExecStartPre" 2}
       stop=${stepOf name "myparcelle-ci-runner-2" "ExecStopPost" 0}
       forget=$(grep -o '/nix/store/[^ ]*myparcelle-ci-forget-runner/bin/myparcelle-ci-forget-runner' "$stop")
-      grep -F "name=\"${name}-\$slot-\$(date +%s)\"" "$mint"
+      grep -F "name=\"${name}-\$slot\$suffix-\$(date +%s)\"" "$mint"
+      grep -F "decide \"\$slot\"" "$mint"
       grep -F "$command mint \"\$name\"" "$mint"
       grep -F "$command find \"\$name\"" "$mint"
       grep -F "$command delete \"\$id\"" "$mint"

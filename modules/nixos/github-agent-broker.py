@@ -49,6 +49,8 @@ A second instance of this program, with `"agentSockets": false` and a `registrar
 configuration (github-registrar-broker.nix), serves no agent: one socket,
 `registrar-<host>`, per CI host, each a `Registrar` pinned to that host's runner
 names, with the registrar App's own key. It sends nothing but the registrar's calls.
+A `releaseRead` instance has only `read-ci-01`: two run lists and the jobs of
+one run, projected here with a separate, read-only App. It never proxies HTTP.
 
     github-agent-broker CONFIG.json            sockets from systemd (LISTEN_FDS)
     github-agent-broker CONFIG.json OWNER=PATH ...   binds the sockets itself (tests)
@@ -69,9 +71,12 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import deque
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler
 from socketserver import ThreadingMixIn, UnixStreamServer
 
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding
 
@@ -441,10 +446,10 @@ class Broker:
         token, _ = self.token(owner, scope)
         return self._open(self.upstreams[host], method, target, {**headers, "Authorization": f"token {token}"}, body)
 
-    def _open(self, base: str, method: str, target: str, headers: dict, body: bytes):
+    def _open(self, base: str, method: str, target: str, headers: dict, body: bytes, *, timeout=120):
         url = urllib.parse.urlsplit(base)
         kind = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
-        connection = kind(url.netloc, timeout=120)
+        connection = kind(url.netloc, timeout=timeout)
         connection.request(method, target, body=body or None, headers={**headers, "Host": url.netloc, "User-Agent": headers.get("User-Agent", USER_AGENT)})
         return connection.getresponse(), connection
 
@@ -749,6 +754,267 @@ class Reviewer(Broker):
         return "write", "core"
 
 
+class ReleaseRead(Broker):
+    """A separate installation and listener. Neither the caller's HTTP request nor GitHub's response is relayed."""
+
+    SOCKET = "read-ci-01"
+    OWNER = "tyrode-dev"
+    REPO = "myParcelle"
+    REPO_ID = 1244832303
+    METADATA = {"metadata": "read"}
+    PERMISSIONS = {"actions": "read", "metadata": "read"}
+    # Metadata read can be implicit alongside Actions, never in the metadata-only proof.
+    GRANTS = (PERMISSIONS, {"actions": "read"})
+    ETAG = re.compile(r'(?:W/)?"[!#-~]*"')
+    TARGET = re.compile(r"/(?:runs/(queued|in_progress)|jobs/([1-9][0-9]{0,15}))\?etag=(-|[A-Za-z0-9+/=]{1,512})")
+
+    def __init__(self, config: dict):
+        read = config["releaseRead"]
+        if (not isinstance(read, dict) or config.get("agentSockets") is not False
+                or any(config.get(role) for role in ("pcPool", "registrars", "reviewer"))
+                or config.get("owners") != {self.OWNER: [self.REPO]}
+                or not isinstance(config.get("clientId"), str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", config["clientId"])
+                or not isinstance(config.get("keyFile"), str) or not os.path.isabs(config["keyFile"])
+                or not isinstance(config.get("api"), str) or config.get("upstreams") != {"api.github.com": config["api"]}
+                or not re.fullmatch(r"https://api\.github\.com|http://127\.0\.0\.1:[0-9]{1,5}", config["api"])
+                or not isinstance(config.get("floor"), dict) or type(config["floor"].get("reserve")) is not int
+                or type(config["floor"].get("emergency")) is not int):
+            raise SystemExit("github-agent-broker: release reads need a dedicated App and service")
+        self.per_hour = read.get("requestsPerHour", 400)
+        if type(self.per_hour) is not int or not 1 <= self.per_hour <= 400:
+            raise SystemExit("github-agent-broker: invalid release read cap")
+        try:
+            self.caller = pwd.getpwnam(read["callerUser"]).pw_uid
+        except (KeyError, TypeError, ValueError):
+            raise SystemExit("github-agent-broker: missing release read caller") from None
+        super().__init__(config)
+        self.reserve = max(1000, self.reserve)
+        self.rate_scope = "release-read"
+        self.recent = deque()
+        self.recent_lock = threading.Lock()
+
+    def check_caller(self, uid: int) -> None:
+        if uid != self.caller:
+            raise Refused(403, "wrong caller")
+        # The socket cap counts requests, including a conditional hit. The GitHub floor counts spend instead.
+        with self.recent_lock:
+            now = time.monotonic()
+            while self.recent and self.recent[0] <= now - 3600:
+                self.recent.popleft()
+            if len(self.recent) >= self.per_hour:
+                raise Refused(429, "release read cap reached")
+            self.recent.append(now)
+
+    @contextmanager
+    def _request(self, path: str, authorization: str, data: dict | None = None, etag: str = ""):
+        headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
+                   "Authorization": authorization}
+        if etag:
+            headers["If-None-Match"] = etag
+        if data is not None:
+            headers["Content-Type"] = "application/json"
+        # A cold read has seven exchanges inside the caller's ten seconds. Never follow a redirect.
+        response, connection = self._open(self.api, "GET" if data is None else "POST", path, headers,
+                                          b"" if data is None else json.dumps(data).encode(), timeout=1)
+        try:
+            yield response
+        finally:
+            connection.close()
+
+    @staticmethod
+    def _json(response, expected=200):
+        if response.status != expected or "Link" in response.headers:
+            raise BrokerError("unexpected status or paginated answer")
+        raw = response.read(CHUNKED_MAX + 1)
+        if len(raw) > CHUNKED_MAX or response.length:
+            raise BrokerError("oversized or incomplete answer")
+        return json.loads(raw)
+
+    def _repository_proof(self, repositories, account_id: int) -> None:
+        if not isinstance(repositories, list) or len(repositories) != 1:
+            raise BrokerError("expected one repository")
+        repo = repositories[0]
+        if (type(repo["id"]) is not int or repo["id"] != self.REPO_ID
+                or repo["name"] != self.REPO or repo["full_name"] != f"{self.OWNER}/{self.REPO}"):
+            raise BrokerError("wrong release read repository")
+        if "owner" in repo:
+            owner = repo["owner"]
+            if (owner["login"] != self.OWNER or ("type" in owner and owner["type"] != "Organization")
+                    or ("id" in owner and (type(owner["id"]) is not int or owner["id"] != account_id))):
+                raise BrokerError("wrong release read repository owner")
+
+    def _validate_mint(self, minted: dict, grants: tuple[dict, ...]) -> int:
+        expires = calendar.timegm(time.strptime(minted["expires_at"], "%Y-%m-%dT%H:%M:%SZ"))
+        if (minted["permissions"] not in grants
+                or ("repository_selection" in minted and minted["repository_selection"] != "selected")
+                or not isinstance(minted["token"], str) or not re.fullmatch(r"[A-Za-z0-9._~+/=-]+", minted["token"])
+                or expires - self.now() <= REFRESH_BEFORE):
+            raise BrokerError("invalid release read token")
+        return expires
+
+    def token(self, owner: str, scope: str) -> tuple[str, int]:
+        if (owner, scope) != (self.OWNER, "release-read"):
+            raise BrokerError("not a release read")
+        # Serialize the installation inventory's debit with the same core holds as the Actions reads.
+        with self.quota_lock:
+            cached = self.tokens.get((owner, scope))
+            if cached and cached[1] - self.now() > REFRESH_BEFORE:
+                return cached
+            bearer = f"Bearer {self.jwt()}"
+            with self._request("/app/installations?per_page=100", bearer) as response:
+                installations = self._json(response)
+            if not isinstance(installations, list) or len(installations) != 1:
+                raise BrokerError("expected one installation")
+            installation = installations[0]
+            account = installation["account"]
+            if (account["login"] != owner or account["type"] != "Organization" or installation["target_type"] != "Organization"
+                    or type(account["id"]) is not int or account["id"] <= 0
+                    or type(installation["target_id"]) is not int or installation["target_id"] != account["id"]
+                    or type(installation["id"]) is not int or installation["id"] <= 0
+                    or installation["permissions"] not in self.GRANTS or installation["repository_selection"] != "selected"):
+                raise BrokerError("wrong release read installation")
+            path = f"/app/installations/{installation['id']}/access_tokens"
+
+            # A repository-filtered token cannot prove the installation's audience. Inspect the entire
+            # selection with metadata alone, without caching this credential or ever using it for Actions.
+            with self._request(path, bearer, {"permissions": self.METADATA}) as response:
+                proof = self._json(response, 201)
+            self._validate_mint(proof, (self.METADATA,))
+            if "repositories" in proof:
+                self._repository_proof(proof["repositories"], account["id"])
+            self._record(owner, "core", *self._remaining(proof["token"]))
+            state = self.quota[(owner, "core")]
+            if state[0] - state[2] <= self.reserve:
+                raise Refused(429, "release read quota unavailable")
+            state[0] -= 1  # Even an unreadable inventory may have spent this point.
+            with self._request("/installation/repositories?per_page=2", f"token {proof['token']}") as response:
+                inventory = self._json(response)
+            if (type(inventory["total_count"]) is not int or inventory["total_count"] != 1
+                    or ("repository_selection" in inventory and inventory["repository_selection"] != "selected")):
+                raise BrokerError("wrong installation audience")
+            self._repository_proof(inventory["repositories"], account["id"])
+
+            body = {"repository_ids": [self.REPO_ID], "permissions": self.PERMISSIONS}
+            with self._request(path, bearer, body) as response:
+                minted = self._json(response, 201)
+            expires = self._validate_mint(minted, self.GRANTS)
+            self._repository_proof(minted["repositories"], account["id"])
+            token = minted["token"]
+            if token == proof["token"]:
+                raise BrokerError("release read needs a separate credential")
+            self._record(owner, "core", *self._remaining(token))
+            self.tokens[(owner, scope)] = (token, expires)
+            return token, expires
+
+    def _remaining(self, token: str) -> tuple[int, int]:
+        with self._request("/rate_limit", f"token {token}") as response:
+            core = self._json(response)["resources"]["core"]
+        remaining, reset = core["remaining"], core["reset"]
+        if (type(remaining) is not int or not 0 <= remaining < 10**10
+                or type(reset) is not int or not self.now() < reset < 10**10):
+            raise BrokerError("unknown quota")
+        return remaining, reset
+
+    def _rate(self, owner: str, resource: str):
+        # Only a reset on a cached token reaches this path, under admit's quota_lock.
+        token, _ = self.tokens[(owner, self.rate_scope)]
+        remaining, reset = self._remaining(token)
+        self._record(owner, resource, remaining, reset)
+        return self.quota[(owner, resource)]
+
+    def _quota(self, response) -> tuple[int, int]:
+        headers = response.headers
+        remaining, reset = (headers.get_all("X-RateLimit-" + key) for key in ("Remaining", "Reset"))
+        with self.quota_lock:
+            if headers.get_all("X-RateLimit-Resource") not in (None, ["core"]):
+                raise BrokerError("wrong quota resource")
+            if not (response.status == 304 and remaining is None and reset is None):
+                if not all(values and len(values) == 1 and re.fullmatch("[0-9]{1,10}", values[0]) for values in (remaining, reset)):
+                    raise BrokerError("invalid quota headers")
+                if int(reset[0]) <= self.now():
+                    raise BrokerError("expired quota")
+                self._record(self.OWNER, "core", int(remaining[0]), int(reset[0]))
+            # A headerless 304 is free, but only useful with a still-live observation.
+            left, until, _ = self.quota[(self.OWNER, "core")]
+            if until <= self.now():
+                raise BrokerError("expired quota")
+            return left, until
+
+    @staticmethod
+    def _project(answer, key: str) -> dict:
+        rows = answer[key]
+        if (not isinstance(rows, list) or type(answer["total_count"]) is not int
+                or len(rows) != answer["total_count"] or len(rows) > 100):
+            raise BrokerError("incomplete list")
+
+        def text(value):
+            if not isinstance(value, str) or not value or not value.isprintable():
+                raise BrokerError("invalid field")
+            return value
+
+        result = []
+        for row in rows:
+            if key == "workflow_runs":
+                run = {field: text(row[field]) for field in ("event", "path", "head_branch", "head_sha", "display_title")}
+                if (type(row["id"]) is not int or not 1 <= row["id"] < 10**16
+                        or not re.fullmatch("[0-9a-f]{40}", run["head_sha"])):
+                    raise BrokerError("invalid run")
+                result.append({"id": row["id"], **run})
+            else:
+                status = row["status"]
+                if (status not in ("queued", "in_progress", "completed", "waiting", "requested", "pending")
+                        or not isinstance(row["labels"], list)):
+                    raise BrokerError("invalid job")
+                conclusion = row["conclusion"] if status == "completed" else row.get("conclusion")
+                result.append({"name": text(row["name"]), "status": status, "labels": [text(label) for label in row["labels"]],
+                               "conclusion": None if conclusion is None else text(conclusion)})
+        return {key: result}
+
+    def read(self, target: str) -> str:
+        found = self.TARGET.fullmatch(target)
+        if not found:
+            raise Refused(403, "not a release read")
+        status, run, tag = found.groups()
+        etag = ""
+        if tag != "-":
+            try:
+                raw = base64.b64decode(tag, validate=True)
+                etag = raw.decode("ascii")
+            except ValueError:
+                raise Refused(400, "invalid ETag") from None
+            if base64.b64encode(raw).decode() != tag or not self.ETAG.fullmatch(etag):
+                raise Refused(400, "invalid ETag")
+        path = f"/repos/{self.OWNER}/{self.REPO}/actions/runs"
+        path += f"?event=workflow_dispatch&status={status}&per_page=100" if status else f"/{run}/jobs?filter=latest&per_page=100"
+        token, _ = self.token(self.OWNER, self.rate_scope)
+        cost = self.admit(self.OWNER, "read", "core")
+        counted = False
+        try:
+            with self._request(path, f"token {token}", etag=etag) as response:
+                counted = response.status == 304
+                remaining, reset = self._quota(response)
+                counted = True
+                if remaining < self.reserve:
+                    raise Refused(429, "release read quota unavailable")
+                tags = response.headers.get_all("ETag") or []
+                if tags and (len(tags) != 1 or len(tags[0]) > 384 or not self.ETAG.fullmatch(tags[0])):
+                    raise BrokerError("invalid response ETag")
+                if response.status == 304:
+                    if not etag or (tags and tags[0] != etag):
+                        raise BrokerError("unexpected conditional response")
+                    body = None
+                else:
+                    body = self._project(self._json(response), "workflow_runs" if status else "jobs")
+                answer = json.dumps({"status": response.status, "etag": tags[0] if tags else "", "remaining": remaining,
+                                     "reset": reset, "body": body})
+                # Even an echoed credential inside a permitted field (including an ETag) cannot leave dev-01.
+                if token in answer:
+                    raise BrokerError("unsafe response")
+                return answer
+        finally:
+            self.release(self.OWNER, "core", cost, counted)
+
+
 def mutations(body: bytes):
     """The top-level fields of a GraphQL request's mutation, or None for a query. Refuses what it cannot read."""
     try:
@@ -799,7 +1065,8 @@ class Server(ThreadingMixIn, UnixStreamServer):
     daemon_threads = True
 
     def __init__(self, listener: socket.socket, broker: Broker, name: str, owner: str | None = None):
-        super().__init__("", Handler, bind_and_activate=False)
+        handler = ReleaseReadHandler if isinstance(broker, ReleaseRead) else Handler
+        super().__init__("", handler, bind_and_activate=False)
         self.socket.close()
         self.socket = listener
         self.broker = broker
@@ -808,7 +1075,7 @@ class Server(ThreadingMixIn, UnixStreamServer):
         self.owner = owner or name
 
 
-class Handler(BaseHTTPRequestHandler):
+class SocketHandler(BaseHTTPRequestHandler):
     server: Server
     protocol_version = "HTTP/1.1"
 
@@ -823,6 +1090,44 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _peer(self) -> int:
+        """The caller's UID, from the kernel."""
+        return struct.unpack("3i", self.request.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))[1]
+
+    def log_message(self, format: str, *args) -> None:  # noqa: A002 (http.server's name)
+        pass  # mints and refusals are logged by the broker; allowed requests are not
+
+
+class ReleaseReadHandler(SocketHandler):
+    # No proxy verbs, caller-supplied headers, request bodies, redirects or reflected errors on this listener.
+    protocol_version = "HTTP/1.0"
+    timeout = 8
+
+    def send_error(self, code, message=None, explain=None):
+        self.close_connection = True
+        self._send(code, '{"message":"release read refused"}\n')
+
+    def do_GET(self):
+        broker = self.server.broker
+        try:
+            broker.check_caller(self._peer())
+            if (self.requestline != f"GET {self.path} {self.request_version}" or self.headers.defects
+                    or self.headers.get_all("Host") != [PLACEHOLDER]
+                    or self.headers.get_all("Accept-Encoding") not in (None, ["identity"])
+                    or any(name.lower() not in ("host", "accept-encoding") for name in self.headers)):
+                raise Refused(403, "invalid read request")
+            answer = broker.read(self.path)
+        except Refused as refused:
+            self.send_error(refused.status)
+            return
+        except (BrokerError, OSError, http.client.HTTPException, UnsupportedAlgorithm, ValueError, TypeError,
+                KeyError, AttributeError, OverflowError, RecursionError):
+            self.send_error(502)
+            return
+        self._send(200, answer + "\n")
+
+
+class Handler(SocketHandler):
     def _refuse(self, refused: Refused) -> None:
         print(f"{self.server.name}: refused {self.command} {self.path.split('?', 1)[0]}: {refused.reason}", file=sys.stderr, flush=True)
         body = json.dumps({"message": f"github-agent-broker: refused: {refused.reason}"}) + "\n"
@@ -878,10 +1183,6 @@ class Handler(BaseHTTPRequestHandler):
             if not re.fullmatch(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+:[\t\x20-\x7e\x80-\xff]*", trailer):
                 raise Refused(400, "malformed chunked request body (trailer)")
         raise Refused(400, "more than 64 trailers in a chunked request body")
-
-    def _peer(self) -> int:
-        """The caller's UID, from the kernel."""
-        return struct.unpack("3i", self.request.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))[1]
 
     def _registrar(self, registrar: "Registrar", body: bytes) -> None:
         """A registrar request (see `Registrar`), from its caller's UID alone, whatever the socket's mode says."""
@@ -963,9 +1264,6 @@ class Handler(BaseHTTPRequestHandler):
 
     do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = _proxy
 
-    def log_message(self, format: str, *args) -> None:  # noqa: A002 (http.server's name)
-        pass  # mints and refusals are logged by the broker; allowed requests are not
-
 
 def listeners(arguments: list[str]) -> dict[str, socket.socket]:
     if arguments:
@@ -986,6 +1284,13 @@ def listeners(arguments: list[str]) -> dict[str, socket.socket]:
 def main() -> None:
     with open(sys.argv[1]) as handle:
         config = json.load(handle)
+    if "releaseRead" in config:
+        broker = ReleaseRead(config)
+        sockets = listeners(sys.argv[2:])
+        if set(sockets) != {ReleaseRead.SOCKET}:
+            raise SystemExit("github-agent-broker: release reads require their own socket")
+        Server(sockets[ReleaseRead.SOCKET], broker, ReleaseRead.SOCKET).serve_forever()
+        return
     broker = Broker(config)
     reviewer = Reviewer(config) if config.get("reviewer") else None
     sockets = listeners(sys.argv[2:])

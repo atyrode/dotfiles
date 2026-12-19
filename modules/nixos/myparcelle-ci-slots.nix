@@ -52,7 +52,8 @@ let
   # What the runner of any slot registers with.
   runnerLabels =
     slot: if lightSlots ? ${toString slot} then lightSlots.${toString slot}.labels else slotLabels slot;
-  slotNumbers = lib.range 1 heavySlotCount ++ map lib.toInt (lib.attrNames lightSlots);
+  heavySlotNumbers = lib.range 1 heavySlotCount;
+  slotNumbers = heavySlotNumbers ++ map lib.toInt (lib.attrNames lightSlots);
 
   # Engine-less runners: one capped container each, with no engine and no
   # Docker socket, since their jobs run no containers.
@@ -94,7 +95,8 @@ let
   # What a release-first runner (`<host>-<slot>-rf-<epoch>`, tyrode-dev/myParcelle#6224)
   # registers with: only the release qualification's pool jobs fit it, no ci-01*
   # label and no compare. The slots that may register so are the heavy ones but
-  # the production-image slot. Only the registrar reads these today.
+  # the production-image slot. The registrar and the host's own release-first
+  # helper (./myparcelle-ci-release-signal.nix) read these.
   releaseFirstLabels = [
     "self-hosted"
     "linux"
@@ -102,10 +104,11 @@ let
     "ci-shared"
     "ci-release-first"
   ];
-  releaseFirstSlots = lib.filter (slot: slot != productionImageSlot) (lib.range 1 heavySlotCount);
+  releaseFirstSlots = lib.filter (slot: slot != productionImageSlot) heavySlotNumbers;
 in
 {
   inherit
+    heavySlotNumbers
     labels
     lightSlots
     productionImageSlot

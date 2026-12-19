@@ -34,8 +34,11 @@
 }:
 let
   inherit (pkgs) lib;
-  # The functions of the drain, then, with the registrar, what it replaces, then the dispatch.
-  base = builtins.readFile ./myparcelle-ci-drain.bash;
+  # The removal protocol it shares with the release-first surplus check, the functions of the drain, then,
+  # with the registrar, what it replaces, then the dispatch.
+  base =
+    builtins.readFile ./myparcelle-ci-runner-removal.bash
+    + builtins.readFile ./myparcelle-ci-drain.bash;
   dispatch = "(($#)) || {\n  usage >&2\n";
   split = lib.splitString dispatch base;
   program =

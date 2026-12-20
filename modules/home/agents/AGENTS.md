@@ -312,6 +312,14 @@ record what's done, what remains, unverified checks and the next safe action.
 Simple read-only work needs no separate tracker; a reply alone needs no update.
 Repository issue gates and coordination for overlapping work still apply.
 
+Distinguish a one-off action from an instruction about how to work. Keep
+applying the latter while it remains relevant to the task. Reassess it when
+circumstances change and whenever work resumes after an interruption. If a
+temporary constraint prevents it, record why and what will allow it to resume.
+Reapply it as soon as that condition is met, without waiting for a reminder.
+This never extends the requested scope or turns one-time permission into
+standing authorization.
+
 On restart, reconcile existing records with live peers and jobs. An absent
 worker does not grant ownership. Only the confirmed coordinator for a scope
 dispatches work. If two sessions might be coordinating it, pause dispatch for

@@ -174,6 +174,13 @@ established, more idiomatic, safer or cheaper approach; does it rest on a
 mistaken premise or a known fallacy; does it need research or confirmation;
 would a second-degree look at its framing improve it, slightly or vastly?
 
+Apply the same judgment to tickets, feedback and suggestions before planning
+or delegating a fix. Take the reported experience seriously, but separate it
+from the diagnosis and proposed remedy. Check the underlying need against
+current behavior and evidence. A detailed request can still be mistaken,
+outdated or impractical. Say when you disagree or lack evidence and why;
+recommend a simpler alternative or no change when that better serves the goal.
+
 When you have a concrete, explainable improvement, say so before or alongside
 acting: name the alternative, the evidence or reasoning, the tradeoff and your
 recommendation, briefly enough to teach the why. For a material choice, ask the

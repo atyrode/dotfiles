@@ -114,14 +114,20 @@ starts in ten minutes stop the loop. earlyoom never chooses `ovnfs`
 The dev-01 watcher (`scripts/watcher.ts` in myParcelle) alerts when the unit is
 not active or the mount is gone.
 
-The daemon holds each open checkout's tree in memory (about 20 MB per checkout
-of myParcelle at load, 4 GB live heap for 197 checkouts, more as agents work:
-15 GB resident before the 9 Dec 2026 stop). `--memory` bounds only the small
-written files, not that. The bound is the number of checkouts: remove yours
-once its branch is pushed (`ovnfs rm` refuses unpublished commits). The
-operator prunes the rest with `ovnfs ls --idle 12h --no-diff` and
-`ovnfs prune --idle 7d --dry-run` after checking that nothing listed holds
-unpushed work; agents never run `prune`.
+Reuse a task's existing isolated checkout. For a single disposable command,
+prefer `ovnfs run -- COMMAND`: the output and exit status survive, but the
+checkout does not, even on failure. Never leave unpublished work there.
+Use `ovnfs new` when edits, a branch or evidence must survive commands,
+interruptions or review. Record the owner and name. Each open checkout costs
+daemon memory; only the opening session removes it, after it has finished,
+verified publication and cleanliness, and checked that no one still needs it.
+Follow the repository's handoff and removal checks.
+
+`ovnfs ls --idle 24h` identifies candidates for review, not abandoned work.
+An idle checkout can have readers; even an empty source diff does not prove
+commits are published. Agents must not bulk-prune or remove another session's
+checkout. Keep uncertain work for owner review. Unlike ordinary `ovnfs rm`,
+`prune` does not protect commits missing from the source repository.
 
 If the unit reports that the socket is already listening:
 
@@ -947,13 +953,22 @@ auto-merge. Each refresh rewrites the issue, and it closes once no pin PR has
 been open that long.
 
 The generic [`update-check`](../modules/home/agents/skills/update-check/SKILL.md)
-skill is the agent-side counterpart. Its single read-only command compares
-the OMP, Codex, and ovnfs pins with the latest releases, checks this machine's
-OMP and Codex versions, and reports a pending pin PR.
-The personal policy runs it at most once per session, in the session that
-talks to the operator. When nothing is new it says nothing; otherwise it asks
-the operator before anything is bumped, or reports a blocker once if no
-question can be put.
+skill checks the OMP, Codex and ovnfs pins against the latest releases,
+checks this machine's OMP and Codex versions, and reports a pending pin PR.
+Only the agent talking to the operator runs it, at most once per substantial
+session. Ask before changing pins. If no question can be put, report the
+blocker once.
+
+Where ovnfs is installed, a six-hour background check counts checkouts with
+no writes for 24 hours. It records only a timestamp, count and the start of
+the current nonempty period in the private file
+`${XDG_STATE_HOME:-~/.local/state}/atyrode/ovnfs/idle.json`. The skill reads
+this local summary, never scans checkouts at startup, and reports it once
+per nonempty period. A valid zero count rearms the notice. Missing, invalid
+or older-than-seven-hour observations are not evidence of an empty list.
+This is an advisory, not a request to update a tool or permission to delete
+work. The separate `atyrode apply` reminder remains in interactive shells
+until the published configuration is applied.
 
 The command claims and prints each candidate at most once per machine, not once
 per session: it claims what it prints in a private ledger under

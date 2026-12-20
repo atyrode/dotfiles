@@ -417,9 +417,13 @@ diagnostic result.
 At the start of substantial work, at most once per session, run the
 `update-check` skill's command in the session that talks to the operator; a
 delegated worker does not. If it reports nothing to do or nothing new, or
-cannot run, continue without mentioning it. Otherwise ask the operator with the
-available question tool which candidates to take, before bumping, merging or
-activating anything; if no question can be put, report them once as a blocker.
+cannot run, continue without mentioning it. Relay a `checkouts:` line once as
+information alongside any updates, without names, paths or a question. It is
+not a blocker or permission to remove anything. Never run `ovnfs prune`.
+
+For update lines only, ask once with the available question tool which updates
+to take, before bumping, merging or activating anything; if no question can be
+put, report the updates once as a blocker.
 The command claims and prints each candidate at most once per machine, so do not
 run it again to retry; a claim does not prove anyone was asked. A ledger entry,
 silence or an earlier answer is not approval, approving a bump is not approving

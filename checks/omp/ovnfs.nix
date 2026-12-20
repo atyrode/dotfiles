@@ -8,6 +8,38 @@
 let
   cli = lib.getExe pkgs.ovnfs;
   policy = import ../../modules/shared/earlyoom-policy.nix;
+  observer = [
+    pkgs.python3.interpreter
+    "-I"
+    "${../../modules/home/ovnfs/observe-idle.py}"
+    cli
+  ];
+  idleSchedule =
+    home:
+    if pkgs.stdenv.hostPlatform.isDarwin then
+      let
+        agent = home.launchd.agents.atyrode-ovnfs-idle;
+      in
+      agent.enable
+      && agent.config.ProgramArguments == observer
+      && agent.config.RunAtLoad
+      && agent.config.StartInterval == 21600
+    else
+      let
+        service = home.systemd.user.services.atyrode-ovnfs-idle.Service;
+        timer = home.systemd.user.timers.atyrode-ovnfs-idle;
+      in
+      service.ExecStart == [ (lib.concatStringsSep " " observer) ]
+      && service.TimeoutStartSec == 15
+      && builtins.elem "timers.target" timer.Install.WantedBy
+      && timer.Timer.OnCalendar == "*-*-* 00/6:00:00"
+      && timer.Timer.Persistent;
+  listFixture = pkgs.writeShellScript "ovnfs-list" ''
+    printf '%s\n' "$OVNFS_NO_AUTOSTART" "$@" >> "$HOME/calls"
+    echo "private diagnostic" >&2
+    ${lib.getExe' pkgs.coreutils "cat"} "$HOME/reply"
+    test ! -e "$HOME/unavailable"
+  '';
   # The client homes install, aimed at fixtures: a unit file that exists, and a
   # systemctl that reports whatever the check says the unit is doing.
   guardedBy =
@@ -82,6 +114,7 @@ assert lib.all (
     protectedSources = [ "/home/alex/myParcelle" ];
   }) home.home.packages
   && !builtins.elem pkgs.ovnfs home.home.packages
+  && idleSchedule home
 ) (builtins.attrValues homeConfigs);
 assert lib.all (
   { name, machine }:
@@ -151,6 +184,7 @@ assert lib.all (
 pkgs.runCommand "check-ovnfs" { nativeBuildInputs = [ pkgs.jq ]; } ''
   ${cli} --json version | jq -e --arg version 'v${lib.getVersion pkgs.ovnfs}' '.version == $version'
   ${lib.concatStrings (lib.mapAttrsToList checkHome homeConfigs)}
+  ${pkgs.python3.interpreter} -I ${./ovnfs-idle-test.py} ${listFixture} ${lib.escapeShellArgs observer}
 
   # Where the unit owns the daemon, a client that finds it stopped says so and
   # exits 69 instead of starting a private `ovnfs serve`; it never leaves a

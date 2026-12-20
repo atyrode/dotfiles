@@ -46,7 +46,7 @@ let
 in
 pkgs.runCommand "check-update-check" { } ''
   mkdir "$TMPDIR/fixtures"
-  PATH=${stubs}/bin:$PATH bash ${./update-check-test.bash} \
+  PATH=${stubs}/bin:${pkgs.jq}/bin:$PATH bash ${./update-check-test.bash} \
     ${../../modules/home/agents/skills/update-check/check.sh} "$TMPDIR/fixtures"
   mkdir "$out"
 ''

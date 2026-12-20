@@ -10,6 +10,7 @@ export FIXTURES=$2
 export HOME="$FIXTURES/home"
 export XDG_STATE_HOME="$FIXTURES/state"
 ledger="$XDG_STATE_HOME/atyrode/update-check/offered"
+receipt="$XDG_STATE_HOME/atyrode/ovnfs/idle.json"
 
 expect() { # got want label
   [[ "$1" == "$2" ]] || {
@@ -38,6 +39,14 @@ pr() {
   printf '%s\n' "$1" >"$FIXTURES/prs.json"
 }
 run() { bash "$check" "$@"; }
+observe() { # observedAt idleCount episode
+  (
+    umask 077
+    mkdir -p "${receipt%/*}"
+    printf '{"observedAt":%s,"idleCount":%s,"episode":%s}\n' "$1" "$2" "$3" >"$receipt"
+  )
+}
+advisory() { printf 'checkouts: %s with no writes for at least 24h; review with ovnfs ls --idle 24h' "$1"; }
 
 mkdir -p "$HOME"
 pins codex 2.0.0
@@ -81,16 +90,73 @@ pins omp 1.1.0
 release omp 1.2.0
 expect "$(run)" "$(OMP_LINE 1.1.0 1.2.0)" "new pin"
 
+# Only the observer's episode matters, not the count or the observation time.
+reset
+now=$(date +%s)
+first=$((now - 90000))
+observe "$((now - 3600))" 1 "$first"
+expect "$(run --all)" "$(advisory 1)" "idle-only preview"
+test ! -e "$ledger"
+expect "$(run)" "$(advisory 1)" "idle-only notice"
+observe "$((now - 120))" 3 "$first"
+expect "$(run)" "$quiet" "more checkouts in the same episode"
+expect "$(run --all)" "$(advisory 3)" "preview reports current count"
+release ovnfs 3.1.0
+expect "$(run)" "ovnfs 3.0.0 -> 3.1.0: atyrode/dotfiles pkgs/ovnfs/default.nix" "an ovnfs update is distinct"
+observe "$((now - 60))" 0 null
+expect "$(run --all)" "ovnfs 3.0.0 -> 3.1.0: atyrode/dotfiles pkgs/ovnfs/default.nix" "zero clears the advisory"
+observe "$now" 3 "$now"
+expect "$(run)" "$(advisory 3)" "new episode with the same count"
+
+# Optional observations never hold up real updates or leak receipt contents.
+reset
+observe "$((now - 25201))" 1 "$first"
+expect "$(run 2>&1)" "updates: nothing to do" "expired observation"
+observe "$((now + 3600))" 1 "$first"
+expect "$(run 2>&1)" "updates: nothing to do" "future observation"
+observe "$now" 1 "$((now + 1))"
+expect "$(run 2>&1)" "updates: nothing to do" "episode after observation"
+observe "$now" 1.5 "$first"
+expect "$(run 2>&1)" "updates: nothing to do" "fractional count"
+observe "$now" '"untrusted text"' "$first"
+expect "$(run 2>&1)" "updates: nothing to do" "non-numeric count"
+observe "$now" 1 null
+expect "$(run 2>&1)" "updates: nothing to do" "missing episode"
+printf '{"observedAt":%s,"idleCount":1,"episode":%s,"extra":2}\n' "$now" "$first" >"$receipt"
+expect "$(run 2>&1)" "updates: nothing to do" "unexpected receipt field"
+printf '{"observedAt":%s,"idleCount":0,"episode":%s,"idleCount":1}\n' "$now" "$first" >"$receipt"
+expect "$(run 2>&1)" "updates: nothing to do" "duplicate receipt field with valid last value"
+observe "$now" 1 "$first"
+printf '{}\n' >>"$receipt"
+expect "$(run 2>&1)" "updates: nothing to do" "multiple receipts"
+printf 'not JSON\n' >"$receipt"
+release omp 1.1.0
+expect "$(run 2>&1)" "$(OMP_LINE 1.0.0 1.1.0)" "broken receipt with a new update"
+observe "$now" 1 "$first"
+chmod 644 "$receipt"
+expect "$(run 2>&1)" "$quiet" "public receipt"
+chmod 600 "$receipt"
+chmod 777 "${receipt%/*}"
+expect "$(run 2>&1)" "$quiet" "untrusted directory"
+chmod 700 "${receipt%/*}"
+mv "$receipt" "$FIXTURES/redirect"
+ln -s "$FIXTURES/redirect" "$receipt"
+expect "$(run 2>&1)" "$quiet" "redirected receipt"
+mv -f "$FIXTURES/redirect" "$receipt"
+expect "$(run)" "$(advisory 1)" "invalid observations never consumed the notice"
+
 # A failed query records nothing, so the question is still owed afterwards.
 reset
 release omp 1.1.0
+observe "$now" 2 "$first"
 touch "$FIXTURES/offline"
 status=0
 run >/dev/null 2>&1 || status=$?
 test "$status" -ne 0
 test ! -e "$ledger" || test -z "$(ls -A "$ledger")"
 rm "$FIXTURES/offline"
-expect "$(run)" "$(OMP_LINE 1.0.0 1.1.0)" "after an outage"
+expect "$(run)" "$(OMP_LINE 1.0.0 1.1.0)
+$(advisory 2)" "after an outage"
 
 # This machine behind the pin is its own candidate, per local version, and an
 # unrelated release does not make it be told again.
@@ -124,6 +190,7 @@ expect "$(run)" "updates: nothing to do" "unknown merge state"
 reset
 release omp 1.1.0
 release codex 2.1.0
+observe "$now" 5 "$first"
 pids=()
 for i in 1 2 3 4 5 6 7 8; do
   (run >"$FIXTURES/out-$i" 2>&1) &
@@ -134,19 +201,20 @@ for i in "${!pids[@]}"; do
   wait "${pids[$i]}" || status=$?
   expect "$status" "0" "concurrent session $((i + 1)) status"
 done
-both="$(OMP_LINE 1.0.0 1.1.0)
-codex 2.0.0 -> 2.1.0: atyrode/dotfiles pkgs/codex/default.nix"
+all="$(OMP_LINE 1.0.0 1.1.0)
+codex 2.0.0 -> 2.1.0: atyrode/dotfiles pkgs/codex/default.nix
+$(advisory 5)"
 told=0
 for i in 1 2 3 4 5 6 7 8; do
   out=$(cat "$FIXTURES/out-$i")
   if [[ "$out" == "$quiet" ]]; then
     continue
   fi
-  expect "$out" "$both" "the one session that tells says all of it"
+  expect "$out" "$all" "the one session that tells says all of it"
   told=$((told + 1))
 done
 expect "$told" "1" "sessions that told"
-expect "$(entries)" "3" "one round and two candidates recorded"
+expect "$(entries)" "4" "one round and three candidates recorded"
 
 # Bounded, and never at the cost of what is current: an unresolved candidate
 # that is the oldest entry survives 250 newer ones.
@@ -167,6 +235,20 @@ test -L "$(entry 'machine omp 0.9.0 1.0.0')"
 test ! -L "$(entry 'bump omp 1.0.0 1.1.0')"
 release omp 1.0.0 # only the unchanged machine line is current, in a new set
 expect "$(run)" "$quiet" "unchanged machine line told again"
+
+# A gap in observations does not let unrelated history eviction rearm a notice.
+reset
+observe "$now" 1 "$first"
+expect "$(run)" "$(advisory 1)" "before an observation gap"
+touch -h -d '2001-01-01 00:00:00' "$ledger"/*
+observe "$((now - 30000))" 1 "$first"
+for i in $(seq 1 210); do
+  ln -s "old-$i" "$ledger/key-junk-$i"
+done
+release omp 1.1.0
+expect "$(run)" "$(OMP_LINE 1.0.0 1.1.0)" "update during an observation gap"
+observe "$now" 2 "$first"
+expect "$(run)" "$quiet" "same episode after an observation gap"
 
 # State that is not a private directory of this user is refused untouched.
 reset

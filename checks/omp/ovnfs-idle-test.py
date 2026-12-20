@@ -48,6 +48,7 @@ with tempfile.TemporaryDirectory() as temporary:
     state = home / "custom state"
     env["XDG_STATE_HOME"] = str(state)
     receipt = state / relative_receipt
+    marker = receipt.with_name("episode")
 
     def expect(count, episode=None):
         data = json.loads(receipt.read_bytes())
@@ -56,12 +57,16 @@ with tempfile.TemporaryDirectory() as temporary:
         assert data == {"observedAt": now, "idleCount": count, "episode": episode or (now if count else None)}
         assert stat.S_ISREG(receipt.lstat().st_mode) and stat.S_IMODE(receipt.stat().st_mode) == 0o600
         assert stat.S_IMODE(receipt.parent.stat().st_mode) == 0o700
-        assert list(receipt.parent.iterdir()) == [receipt]
+        assert stat.S_ISREG(marker.lstat().st_mode) and stat.S_IMODE(marker.stat().st_mode) == 0o600
+        assert marker.read_bytes() == str(data["episode"] or 0).encode()
+        assert set(receipt.parent.iterdir()) == {receipt, marker}
 
     started = int(time.time())
     observe({"checkouts": [first, second], "snapshots": [orphan, dict(orphan, id="s2", orphan=False, checkout=first["name"])]})
     expect(2)
-    # Model a missed observation without sleeping or depending on clock ticks.
+    # A previous version left only a receipt. Preserve its episode even
+    # after a missed observation, without sleeping or depending on clock ticks.
+    marker.unlink()
     old = {"observedAt": started - 86400, "episode": started - 172800, "idleCount": 2}
     receipt.write_text(json.dumps(old))
     before = receipt.read_bytes()
@@ -89,11 +94,35 @@ with tempfile.TemporaryDirectory() as temporary:
         observe(dict(empty, checkouts=[dict(first, id="reopened", source="")]))
         assert reader.read() == before
     expect(1, old["episode"])
+
+    # A lost receipt, even across unknown observations, cannot re-arm a notice.
+    receipt.unlink()
+    observe({"checkouts": []})
+    assert not receipt.exists()
+    observe(dict(empty, checkouts=[first, second]))
+    expect(2, old["episode"])
+
+    # An interruption after committing a transition can leave an older
+    # receipt from either side of the zero/nonzero boundary.
+    stale = receipt.read_bytes()
+    receipt.write_bytes(default_receipt.read_bytes())
+    observe(dict(empty, checkouts=[first]))
+    expect(1, old["episode"])
     observe(dict(empty, snapshots=[orphan]))
     expect(0)
+    receipt.write_bytes(stale)
     observe(dict(empty, checkouts=[first]))
     expect(1)
     assert json.loads(default_receipt.read_bytes())["idleCount"] == 0
+
+    before = receipt.read_bytes()
+    marker.unlink()
+    marker.symlink_to(default_receipt.with_name("episode"))
+    observe(empty)
+    observe(dict(empty, checkouts=[first]))
+    assert marker.is_symlink() and receipt.read_bytes() == before
+    assert default_receipt.with_name("episode").read_bytes() == b"0"
+    marker.unlink()
 
     # Neither a foreign receipt nor an entire redirected directory is a place
     # for the observer to read or publish data.

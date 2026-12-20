@@ -68,20 +68,21 @@ def idle_count(raw, now):
     return len(ids)
 
 
-def next_episode(receipt, now, idle):
+def private_file(path):
     try:
-        info = receipt.lstat()
+        info = path.lstat()
     except FileNotFoundError:
-        return now if idle else None
+        return False
     if (
         not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-        or info.st_mode & 0o077 or info.st_nlink != 1
+        or info.st_mode & 0o077 or info.st_nlink != 1 or info.st_size > 1024
     ):
         raise ValueError
-    if not idle:
-        return None
-    if info.st_size > 1024:
-        raise ValueError
+    return True
+
+
+def receipt_episode(receipt, now):
+    # Migrate an existing observation when there is no separate marker yet.
     data = json.loads(receipt.read_bytes(), object_pairs_hook=unique_fields)
     if not isinstance(data, dict) or data.keys() != {"observedAt", "idleCount", "episode"}:
         raise ValueError
@@ -89,10 +90,20 @@ def next_episode(receipt, now, idle):
     if type(observed) is not int or not 0 < observed <= now or type(count) is not int or count < 0:
         raise ValueError
     if count == 0 and episode is None:
-        return now
+        return 0
     if count > 0 and type(episode) is int and 0 < episode <= observed:
         return episode
     raise ValueError
+
+
+def atomic_json(path, data):
+    temporary = tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False)
+    try:
+        with temporary:
+            json.dump(data, temporary)
+        os.replace(temporary.name, path)
+    finally:
+        Path(temporary.name).unlink(missing_ok=True)
 
 
 def publish(state, now, count):
@@ -105,17 +116,24 @@ def publish(state, now, count):
     if stat.S_IMODE(info.st_mode) != 0o700:
         directory.chmod(0o700)
     receipt = directory / "idle.json"
-    # Freshness limits display, not continuity. Even after an outage, only a
-    # successful empty observation ends an episode.
-    episode = next_episode(receipt, now, count > 0)
-    data = {"observedAt": now, "idleCount": count, "episode": episode}
-    temporary = tempfile.NamedTemporaryFile(mode="w", dir=directory, delete=False)
-    try:
-        with temporary:
-            json.dump(data, temporary)
-        os.replace(temporary.name, receipt)
-    finally:
-        Path(temporary.name).unlink(missing_ok=True)
+    marker = directory / "episode"
+    has_receipt = private_file(receipt)
+    saved = None
+    if private_file(marker):
+        saved = json.loads(marker.read_bytes())
+        if type(saved) is not int or not 0 <= saved <= now:
+            raise ValueError
+    previous = saved
+    if count and saved is None and has_receipt:
+        previous = receipt_episode(receipt, now)
+
+    # Commit the transition before the disposable receipt. If interrupted
+    # between writes, the marker still records the start (or a real zero),
+    # even with a missing or stale receipt. Unknown observations never publish.
+    start = (previous or now) if count else 0
+    if start != saved:
+        atomic_json(marker, start)
+    atomic_json(receipt, {"observedAt": now, "idleCount": count, "episode": start or None})
 
 
 def main():

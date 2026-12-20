@@ -113,11 +113,16 @@ idle_checkouts() {
     \( -perm 600 -o -perm 400 \) -print) || return 0
   [ -n "$trusted" ] || return 0
 
-  record=$(jq -ers '
+  # Require three distinct top-level leaves and one object end. An ordinary
+  # object parse would silently keep only the last value of a duplicate key.
+  record=$(jq --stream -ers '
     def positive: type == "number" and . > 0 and . == floor;
     (now | floor) as $now |
-    select(length == 1) | .[0] |
-    select(type == "object" and (.observedAt | positive) and
+    select(length == 4 and (.[3] | length == 1)) |
+    .[:3] |
+    select((map(.[0]) | sort) == [["episode"], ["idleCount"], ["observedAt"]]) |
+    map({key: .[0][0], value: .[1]}) | from_entries |
+    select((.observedAt | positive) and
       .observedAt <= $now and .observedAt >= ($now - 7 * 3600) and
       (.episode | positive) and .episode <= .observedAt and
       (.idleCount | positive)) |

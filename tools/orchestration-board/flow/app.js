@@ -1485,23 +1485,6 @@ function renderHeader() {
     }
     hlAct.hidden = !firstNeed;
   }
-  var fast = appState.flow && appState.flow.fastProgress;
-  var progress = document.getElementById("fast-progress");
-  if (progress) {
-    progress.hidden = !fast;
-    if (fast) {
-      var known = fast.merged !== null;
-      var label = known ? fast.merged + " / " + fast.total + " merged into main" : "Merge count unavailable · " + fast.total + " issues";
-      progress.querySelector(".fast-progress__count").textContent = label;
-      var meter = progress.querySelector(".flow-meter");
-      meter.classList.toggle("flow-meter--unknown", !known);
-      meter.setAttribute("aria-valuemax", String(fast.total));
-      meter.setAttribute("aria-valuetext", label);
-      if (known) meter.setAttribute("aria-valuenow", String(fast.merged));
-      else meter.removeAttribute("aria-valuenow");
-      meter.firstElementChild.style.width = known ? 100 * fast.merged / fast.total + "%" : "0%";
-    }
-  }
 }
 
 function updateFreshness() {
@@ -4080,14 +4063,11 @@ function findLaneIdByOwner(owner) {
   return null;
 }
 
-/** The temporary "Backlog drain" goal row: progress on the tracker issue, the count left and the days to the end of 22 Dec. */
-function buildBacklogGoalCard() {
-  var b = appState.flow && isPlainObject(appState.flow.backlog) ? appState.flow.backlog : null;
-  if (!b) return null;
+function buildProgressGoalCard(id, title, b, resultLabel, unavailable) {
   var url = safeHttpUrl(b.url);
   var known = typeof b.done === "number" && typeof b.total === "number" && b.total >= 0;
   var pct = known && b.total > 0 ? Math.round((b.done / b.total) * 100) : 0;
-  var endMs = parseIsoMs(b.endsAt);
+  var endMs = b.endsAt ? parseIsoMs(b.endsAt) : null;
   var daysText = "";
   if (endMs !== null) {
     var leftMs = endMs - getClockNowMs();
@@ -4103,12 +4083,12 @@ function buildBacklogGoalCard() {
   }
   var number = typeof b.number === "number" ? b.number : null;
   var facts = [];
-  if (known) facts.push(b.done + " of " + b.total + " done");
+  if (known) facts.push(b.done + " of " + b.total + " " + resultLabel);
   if (known) facts.push((b.total - b.done) + " left");
   if (daysText) facts.push(daysText);
   var kids = [
     el("div", { className: "syn-goal__head" }, [
-      el("h3", { className: "syn-goal__title", text: "Backlog drain" }),
+      el("h3", { className: "syn-goal__title", text: title }),
       el("div", { className: "syn-goal__meta" }, [
         makePill({ status: "working", icon: "ob-ic-working", label: "Temporary" }, true),
         el("span", { className: "syn-goal__ratio", text: known ? b.done + "/" + b.total : "count unavailable" })
@@ -4121,15 +4101,15 @@ function buildBacklogGoalCard() {
         className: "flow-meter cp-backlog__meter",
         "data-status": "done",
         role: "progressbar",
-        "aria-label": "Backlog drain progress",
+        "aria-label": title + " progress",
         "aria-valuemin": "0",
         "aria-valuemax": String(b.total),
         "aria-valuenow": String(b.done),
-        "aria-valuetext": b.done + " of " + b.total + " done"
+        "aria-valuetext": facts[0]
       }, [el("div", { className: "flow-meter__fill", style: { width: pct + "%" } })])
     );
   }
-  kids.push(el("p", { className: "cp-backlog__facts", text: facts.length > 0 ? facts.join(" · ") : "No checkbox count is available for the tracker; open it for the list." }));
+  kids.push(el("p", { className: "cp-backlog__facts", text: facts.length > 0 ? facts.join(" · ") : unavailable }));
   if (url) {
     kids.push(
       el("div", { className: "flow-drawer__actions" }, [
@@ -4143,7 +4123,7 @@ function buildBacklogGoalCard() {
       ])
     );
   }
-  return el("article", { className: "syn-goal cp-backlog", id: "goal-card-backlog", tabindex: "-1", "data-status": "working" }, kids);
+  return el("article", { className: "syn-goal cp-backlog", id: "goal-card-" + id, tabindex: "-1", "data-status": "working" }, kids);
 }
 
 function renderGoals() {
@@ -4162,20 +4142,28 @@ function renderGoals() {
     return;
   }
 
-  var backlogCard = buildBacklogGoalCard();
+  var backlogCard = isPlainObject(flow.backlog) && buildProgressGoalCard(
+    "backlog", "Backlog drain", flow.backlog, "done", "No checkbox count is available for the tracker; open it for the list."
+  );
+  var fast = flow.fastProgress;
+  var fastCard = isPlainObject(fast) && buildProgressGoalCard(
+    "fast-anything", "Fast Anything", { done: fast.merged, total: fast.total }, "merged into main",
+    "Merge count unavailable · " + fast.total + " issues"
+  );
   var backlogRef = backlogCard && typeof flow.backlog.number === "number" ? "#" + flow.backlog.number : null;
   // The widget is the live view of the tracker goal the Board already lists in words: show it once.
   var goals = flow.goals.filter(function (g) {
     return isPlainObject(g) && !(backlogRef && (cleanStr(g.title) || "").indexOf(backlogRef) !== -1);
   });
-  var goalTotal = goals.length + (backlogCard ? 1 : 0);
+  var goalTotal = goals.length + (backlogCard ? 1 : 0) + (fastCard ? 1 : 0);
   countSlot.textContent = goalTotal + (goalTotal === 1 ? " goal" : " goals");
 
-  if (goals.length === 0 && !backlogCard) {
+  if (goalTotal === 0) {
     body.appendChild(makeEmpty("No active goals."));
     return;
   }
   if (backlogCard) body.appendChild(backlogCard);
+  if (fastCard) body.appendChild(fastCard);
 
   var allDeps = getFlowDependencies();
 

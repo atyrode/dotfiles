@@ -554,26 +554,6 @@ body.syn-body {
   color: var(--ob-ink-muted);
 }
 
-.fast-progress:not([hidden]) {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  align-items: baseline;
-  gap: var(--ob-space-2) var(--ob-space-3);
-  width: min(100%, 30rem);
-  margin-top: var(--ob-space-3);
-  font-size: var(--ob-text-xs);
-}
-
-.fast-progress__count {
-  text-align: end;
-  color: var(--ob-ink-secondary);
-  font-variant-numeric: tabular-nums;
-}
-
-.fast-progress .flow-meter {
-  grid-column: 1 / -1;
-}
-
 .flow-section {
   display: flex;
   flex-direction: column;

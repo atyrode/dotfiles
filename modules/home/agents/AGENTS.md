@@ -299,13 +299,21 @@ with a shell-capable bundled agent, not a read-only or git-only one.
 
 ## Task tracking
 
-Keep tracking proportional to multi-step work and continuity across interruptions.
-Use an available tracker when useful, and keep its scope, status and blockers
-accurate as work changes; do not leave completed work marked open. At a handoff,
-record what is done, what remains, unverified checks and the next safe action.
-Simple read-only work needs no separate tracker, and a response does not itself
-require a tracker update. Repository-required implementation issue gates and
-coordination for overlapping ownership still apply.
+Track multi-step work proportionally. When useful, keep scope, status and
+blockers current in an existing tracker and close completed work. At handoff,
+record what's done, what remains, unverified checks and the next safe action.
+Simple read-only work needs no separate tracker; a reply alone needs no update.
+Repository issue gates and coordination for overlapping work still apply.
+
+On restart, reconcile existing records with live peers and jobs. An absent
+worker does not grant ownership. Only the confirmed coordinator for a scope
+dispatches work. If two sessions might be coordinating it, pause dispatch for
+that scope and surface the conflict. Reuse active jobs. Show owners, waits and
+next actions in the operator's session.
+
+Carry each ongoing authorized assignment through delivery or name the blocker,
+who owns it and what event resumes work. Then continue with the next unblocked
+priority within the same authorization without asking again.
 
 ## Standing merge authorization
 

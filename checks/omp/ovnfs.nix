@@ -29,7 +29,7 @@ let
         service = home.systemd.user.services.atyrode-ovnfs-idle.Service;
         timer = home.systemd.user.timers.atyrode-ovnfs-idle;
       in
-      service.ExecStart == lib.concatStringsSep " " observer
+      service.ExecStart == [ (lib.concatStringsSep " " observer) ]
       && service.TimeoutStartSec == 15
       && builtins.elem "timers.target" timer.Install.WantedBy
       && timer.Timer.OnCalendar == "*-*-* 00/6:00:00"

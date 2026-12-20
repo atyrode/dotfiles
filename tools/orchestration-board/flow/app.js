@@ -1485,6 +1485,23 @@ function renderHeader() {
     }
     hlAct.hidden = !firstNeed;
   }
+  var fast = appState.flow && appState.flow.fastProgress;
+  var progress = document.getElementById("fast-progress");
+  if (progress) {
+    progress.hidden = !fast;
+    if (fast) {
+      var known = fast.merged !== null;
+      var label = known ? fast.merged + " / " + fast.total + " merged into main" : "Merge count unavailable · " + fast.total + " issues";
+      progress.querySelector(".fast-progress__count").textContent = label;
+      var meter = progress.querySelector(".flow-meter");
+      meter.classList.toggle("flow-meter--unknown", !known);
+      meter.setAttribute("aria-valuemax", String(fast.total));
+      meter.setAttribute("aria-valuetext", label);
+      if (known) meter.setAttribute("aria-valuenow", String(fast.merged));
+      else meter.removeAttribute("aria-valuenow");
+      meter.firstElementChild.style.width = known ? 100 * fast.merged / fast.total + "%" : "0%";
+    }
+  }
 }
 
 function updateFreshness() {

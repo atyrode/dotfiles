@@ -25,6 +25,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { collectBacklogDrain } from "./backlog-drain.ts";
 import type { BacklogDrainFact } from "./backlog-drain.ts";
+import { collectFastProgress, type FastProgress } from "./fast-progress.ts";
 import { collectReleasePath } from "./release-path-collect.ts";
 import type { GhRunner } from "./release-path-collect.ts";
 import type { ReleasePath } from "./release-path.ts";
@@ -121,6 +122,7 @@ export interface Snapshot {
   releasePathError: string | null;
   /** The temporary backlog-drain tracker; absent once its time is over. */
   backlogDrain?: BacklogDrainFact | null;
+  fastProgress?: FastProgress | null;
   notes: { sources: string; parsing: string; states: string };
 }
 
@@ -219,7 +221,8 @@ export function parseBoardUtcTime(raw: string, now: Date): string | null {
 }
 
 async function gh<T>(args: string[]): Promise<T> {
-  const p = Bun.spawn(["gh", ...args], { stdout: "pipe", stderr: "pipe" });
+  // GraphQL has no repository in its URL. Route gh to the board's project, not the dashboard checkout.
+  const p = Bun.spawn(["gh", ...args], { stdout: "pipe", stderr: "pipe", env: { ...process.env, GH_REPO: REPO } });
   const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
   if ((await p.exited) !== 0) throw new Error(`gh ${args.slice(0, 3).join(" ")} failed: ${err.trim()}`);
   return JSON.parse(out) as T; // output of our own `--json` field list
@@ -1251,7 +1254,7 @@ export async function collect(): Promise<Snapshot> {
   const boardReport = parseBoardReport(histManifest?.text ?? null, now);
   const manifests = allManifests.filter((m) => lanes.some((l) => l.id === m.lane || l.name.toLowerCase() === m.lane));
 
-  const [inspect, { pendingDeploys, releaseRun }, prs, issues, mergedPrs, releases, backlogDrain] = await Promise.all([
+  const [inspect, { pendingDeploys, releaseRun }, prs, issues, mergedPrs, releases, backlogDrain, fastProgress] = await Promise.all([
     inspectTern(),
     releaseStatus(),
     gh<GhPr[]>(["pr", "list", "-R", REPO, "--state", "open", "--limit", "300", "--json", "number,title,labels,isDraft,reviewDecision,mergeStateStatus,updatedAt,url,headRefOid,statusCheckRollup"]),
@@ -1259,6 +1262,7 @@ export async function collect(): Promise<Snapshot> {
     fetchMergedPrsForDay(dayStartMs, dayEndMs),
     gh<GhRelease[]>(["release", "list", "-R", REPO, "--limit", "1", "--json", "name,tagName,publishedAt"]),
     collectBacklogDrain(REPO, now.getTime(), gh),
+    collectFastProgress(REPO, histManifest?.head ?? "", gh),
   ]);
   const lastShipped = releaseLastShipped(releases[0] ?? null);
   const releasePathPromise = releasePathFor(boardReport.release, lastShipped);
@@ -1483,6 +1487,7 @@ export async function collect(): Promise<Snapshot> {
     releasePath,
     releasePathError,
     backlogDrain,
+    fastProgress,
     notes: {
       sources: "GitHub live (gh), CHARTERS.md, manifests/*.md, tern inspect --json",
       parsing: "Dependencies, holds, blockers, operator decisions and promises are parsed from manifest free text (source: parsed) or concluded by the collector (source: inferred). GitHub review decisions are mostly empty because lanes approve with PR comments, so approved/changes come from the manifests.",

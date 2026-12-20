@@ -162,6 +162,7 @@ export interface FlowView {
   merged: FlowMerge[];
   /** The temporary backlog-drain goal; null when there is none or its time is over. */
   backlog: FlowBacklog | null;
+  fastProgress?: Snapshot["fastProgress"];
   dataGaps: string[];
 }
 
@@ -768,6 +769,7 @@ export function buildFlowView(state: FlowInput, now: number): FlowView {
     dependencies,
     merged,
     backlog: backlogView(state.backlogDrain, now),
+    ...(state.fastProgress && { fastProgress: state.fastProgress }),
     dataGaps,
   };
 }

@@ -92,7 +92,9 @@ export interface FlowGoal {
   lanes: string[];
 }
 
-export interface FlowLane {
+type FlowSubagents = Pick<NonNullable<Lane["session"]>, "activeSubagents" | "subagents">;
+
+export interface FlowLane extends FlowSubagents {
   id: string;
   name: string;
   label: string | null;
@@ -106,6 +108,7 @@ export interface FlowLane {
   /** Additive, for the features the board already had: every health flag (`health` is the first), the hold key, live activity and the lane's PR/issue counts. */
   flags: string[];
   sessionKey: string | null;
+  live: boolean;
   held: boolean;
   working: boolean | null;
   quietMs: number | null;
@@ -113,7 +116,7 @@ export interface FlowLane {
 }
 
 /** A live OMP tab that is not a charter lane. */
-export interface FlowSession {
+export interface FlowSession extends FlowSubagents {
   sessionKey: string;
   session: string;
   tab: string;
@@ -381,6 +384,17 @@ function buildSummaryReleaseChecklist(
   return { reported: true, status: "in-progress", remainingCount, blockers: [] };
 }
 
+/** The count is authoritative even when only some active workers have displayable labels. */
+function projectSubagents(session: FlowSubagents | undefined): FlowSubagents | undefined {
+  if (session?.activeSubagents == null) return;
+  const { activeSubagents, subagents } = session;
+  if (!activeSubagents || !subagents?.length) return { activeSubagents };
+  return {
+    activeSubagents,
+    subagents: subagents.map(({ name, model }) => model ? { name, model } : { name }),
+  };
+}
+
 /** Build the pure Flow view model from a dashboard Snapshot (and optional Board for timeline). */
 export function buildFlowView(state: FlowInput, now: number): FlowView {
   const dataGaps: string[] = [];
@@ -625,8 +639,10 @@ export function buildFlowView(state: FlowInput, now: number): FlowView {
       since: boardLane.reported ? boardLane.since : null,
       paneId: lane.session?.paneId ?? null,
       sessionKey: lane.session?.sessionKey ?? null,
+      live: lane.session?.live === true,
       held: lh.evidence.held === true,
-      working: lane.session?.working ?? null,
+      working: lane.session?.live ? lane.session.working ?? null : null,
+      ...projectSubagents(lane.session?.live ? lane.session : undefined),
       quietMs: lane.session?.quietMs ?? null,
       counts: { openPrs: counts?.prTotal ?? 0, openIssues: counts?.issueTotal ?? 0, mergedToday: counts?.prs?.merged ?? 0 },
     };
@@ -682,6 +698,7 @@ export function buildFlowView(state: FlowInput, now: number): FlowView {
       health: sh.status,
       reason: sh.reason,
       working: other?.working ?? null,
+      ...projectSubagents(other),
       quietMs: other?.quietMs ?? null,
       held: sh.evidence.held === true,
       waitingOn: firstWait ? (firstWait.on === "operator" ? "you" : firstWait.on) : null,

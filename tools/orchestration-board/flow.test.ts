@@ -847,6 +847,46 @@ describe("additive fields that carry the existing board's features", () => {
     expect(lane.health).toBe("parked");
   });
 
+  test("distinguishes known zero from missing worker data and keeps a partial roster separate from its total", () => {
+    const lane = makeLane({ id: "build", name: "Build" });
+    const workers = [{ name: "Review", model: "small", id: "not-for-display" }, { name: "Check" }];
+    lane.session!.activeSubagents = 3;
+    lane.session!.subagents = workers;
+    const view = buildFlowView(makeSnapshot({
+      lanes: [lane],
+      otherSessions: [
+        { session: "work", tab: "One", paneId: 201, sessionKey: "one", working: true, quietMs: 0, activeSubagents: 0 },
+        { session: "work", tab: "Two", paneId: 202, sessionKey: "two", working: true, quietMs: 0 },
+      ],
+    }), NOW_MS);
+
+    expect(view.lanes[0].activeSubagents).toBe(3);
+    expect(view.lanes[0].subagents).toEqual([{ name: "Review", model: "small" }, { name: "Check" }]);
+    expect(view.sessions[0].activeSubagents).toBe(0);
+    expect(view.sessions[1]).not.toHaveProperty("activeSubagents");
+    expect(view.sessions[1]).not.toHaveProperty("subagents");
+  });
+
+  test("an exited lane cannot report obsolete workers alongside the same session reconnected in another pane", () => {
+    const lane = makeLane({ id: "build", name: "Build" });
+    lane.session = { ...lane.session!, live: false, activeSubagents: 4, subagents: [{ name: "Previous" }] };
+    const view = buildFlowView(makeSnapshot({
+      lanes: [lane],
+      otherSessions: [{
+        session: "work", tab: "Reconnected", paneId: 202, sessionKey: "key-build", working: true, quietMs: 0,
+        activeSubagents: 1, subagents: [{ name: "Current" }],
+      }],
+    }), NOW_MS);
+
+    expect(view.lanes[0].live).toBe(false);
+    expect(view.lanes[0].working).not.toBe(true);
+    expect(view.lanes[0]).not.toHaveProperty("activeSubagents");
+    expect(view.lanes[0]).not.toHaveProperty("subagents");
+    expect(view.sessions[0]).toMatchObject({
+      sessionKey: view.lanes[0].sessionKey, paneId: 202, activeSubagents: 1, subagents: [{ name: "Current" }],
+    });
+  });
+
   test("dependencies list only open waits and attach to a goal only through an explicit lane mapping", () => {
     const base = synthetic;
     const [dep] = base.dependencies;

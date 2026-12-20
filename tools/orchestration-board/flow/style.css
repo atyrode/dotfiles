@@ -672,6 +672,15 @@ body.syn-body {
   min-width: 0;
 }
 
+/* Let the session roster grow without stretching the other instruments. */
+@media (min-width: 1120px) {
+  .cockpit { align-items: start; }
+}
+
+@media (min-width: 640px) and (max-width: 1119px) {
+  .cp-inst--capacity { align-self: start; }
+}
+
 @media (max-width: 1119px) {
   .cockpit {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1261,13 +1270,24 @@ body.syn-body {
   stroke: var(--ob-st-stale-solid);
 }
 
+.cp-inst--sessions .cp-inst__body {
+  justify-content: flex-start;
+}
+
+.cp-sess-total {
+  text-align: center;
+  font-size: var(--ob-text-xs);
+  font-weight: var(--ob-weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+
 .cp-sess-legend {
   list-style: none;
   margin: 0;
   padding: 0;
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px var(--ob-space-2);
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
   width: 100%;
 }
 
@@ -1276,7 +1296,6 @@ body.syn-body {
   align-items: center;
   gap: 6px;
   min-width: 0;
-  padding: 5px 8px;
   border-radius: var(--ob-radius-xs);
   background: var(--ob-surface-sunk);
   border: 1px solid var(--ob-line);
@@ -1284,8 +1303,79 @@ body.syn-body {
   color: var(--ob-ink-secondary);
 }
 
-.cp-sess-legend__item:last-child:nth-child(odd) {
-  grid-column: 1 / -1;
+.cp-sess-legend .flow-subfold {
+  border: 0;
+}
+
+summary.cp-sess-legend__item {
+  min-height: 36px;
+  padding: 4px 8px;
+  cursor: pointer;
+  list-style: none;
+}
+
+summary.cp-sess-legend__item::-webkit-details-marker {
+  display: none;
+}
+
+.flow-subfold[open] > .cp-sess-legend__item .flow-subfold__chev {
+  transform: rotate(90deg);
+}
+
+.cp-sess-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  cursor: default;
+}
+
+.cp-sess-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  min-height: 44px;
+  padding: 5px 4px;
+  overflow-wrap: anywhere;
+}
+
+.cp-sess-row + .cp-sess-row {
+  border-top: 1px solid var(--ob-line);
+}
+
+.cp-sess-name {
+  flex: 1 1 8rem;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-weight: var(--ob-weight-semibold);
+  line-height: var(--ob-leading-snug);
+  text-align: left;
+  color: var(--ob-ink);
+  cursor: pointer;
+}
+
+.cp-sess-name:hover, summary.cp-sess-count {
+  color: var(--ob-accent);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.cp-sess-count, .cp-sess-workers {
+  font-size: var(--ob-text-2xs);
+  color: var(--ob-ink-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.cp-sess-workers[open] {
+  flex-basis: 100%;
+}
+
+.cp-sess-workers ul {
+  margin: 4px 0;
+  padding-left: 18px;
 }
 
 .cp-sess-legend__ic {
@@ -3772,17 +3862,6 @@ button.flow-pr-row:last-child {
     font-size: 1.625rem; /* 26px */
   }
 
-  .cp-sess-legend {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-
-  .cp-sess-legend__item {
-    flex: 0 1 auto;
-    padding: 4px 8px;
-  }
-
   .cp-cap-list {
     gap: 6px;
   }
@@ -4070,6 +4149,8 @@ button.cp-inst__jump:hover {
 .cp-pip-more:focus-visible,
 .cp-cap-meter:focus-visible,
 .cp-cap-win:focus-visible,
+.cp-sess-legend summary:focus-visible,
+.cp-sess-name:focus-visible,
 .cp-sess-legend__btn:focus-visible,
 .flow-cap-win:focus-visible {
   outline: 2px solid var(--ob-focus);
@@ -4097,10 +4178,6 @@ button.cp-inst__jump:hover {
 }
 
 /* Sessions legend: each entry is a real button that filters the lanes */
-.cp-sess-legend__item {
-  padding: 0;
-}
-
 .cp-sess-legend__btn {
   appearance: none;
   display: flex;

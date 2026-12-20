@@ -19,7 +19,7 @@
  * Run through refresh.ts (once) or serve.ts (live).
  * Environment: ORCH_REPO (owner/name), ORCH_DIR (charters, manifests, redact.txt), ORCH_SUIVI_URL (the ticket list).
  */
-import { createHash } from "node:crypto";
+import { readWorkers, sessionKey, type Workers } from "./worker-roster.ts";
 import { readFileSync, readdirSync, statSync, existsSync, openSync, readSync, closeSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -50,7 +50,7 @@ export interface Lane {
   /** The manifest's `now:` line, when the lane wrote one. */
   now: string | null;
   doesNotOwn: string;
-  session: { tab: string; paneId: number | null; title: string | null; live: boolean; working?: boolean; quietMs?: number; sessionKey?: string } | null;
+  session: ({ tab: string; paneId: number | null; title: string | null; live: boolean; working?: boolean; quietMs?: number; sessionKey?: string } & Workers) | null;
   manifestUpdatedAt: string | null; manifestAgeHours: number | null;
   handoffs: string[];
   counts: { prs: Record<string, number>; issues: Record<string, number>; prTotal: number; issueTotal: number };
@@ -92,7 +92,7 @@ export interface LiveAsk { id: string; paneId: number; sessionKey: string; lane:
 export interface PendingDeploy { id: number; sha: string; since: string; url: string; changelog: string | null }
 export interface ReleaseRun { id: number; sha: string; date: string | null; status: "waiting" | "deploying" | "deployed" | "failed"; url: string; changelog: string | null; notes: string | null; dispatchedAt: string; approvedBy: string | null; approvedAt: string | null; deployedAt: string | null; failedJob: string | null; recordedAt: string | null }
 export interface HeldSession { sessionKey: string; label: string; heldAt: string }
-export interface OtherSession { session: string; tab: string; paneId: number; working: boolean; quietMs: number | null; sessionKey: string }
+export interface OtherSession extends Workers { session: string; tab: string; paneId: number; working: boolean; quietMs: number | null; sessionKey: string }
 
 export type BoardSection<T> =
   | { reported: false }
@@ -516,7 +516,7 @@ function parseCharters(): Lane[] {
 }
 
 // ---------------------------------------------------------------- tern
-interface TernPane { pane: number; title: string; omp_session_file?: string; working?: boolean; quiet_ms?: number }
+interface TernPane { pane: number; title: string; omp_session_file?: string; working?: boolean; quiet_ms?: number; workers?: Workers; key?: string }
 interface TernInspect extends TernLs {
   panes: TernPane[];
 }
@@ -548,12 +548,16 @@ async function inspectTern(): Promise<TernInspect | null> {
     const p = Bun.spawn([TERN, "inspect", "--json"], { stdout: "pipe", stderr: "ignore" });
     const output = await new Response(p.stdout).text();
     if (await p.exited !== 0) return null;
-    return JSON.parse(output) as TernInspect;
+    const inspect = JSON.parse(output) as TernInspect;
+    const workers = readWorkers();
+    for (const pane of inspect.panes ?? []) {
+      if (!isOmpPane(pane)) continue;
+      pane.key = sessionKey(pane.omp_session_file);
+      pane.workers = workers[pane.key];
+    }
+    return inspect;
   } catch { return null; }
 }
-
-/** Follow the conversation across pane changes without sending filesystem paths to the page. */
-export const sessionKey = (file: string) => createHash("sha256").update(file).digest("hex");
 
 /** Resolve each charter lane to its actual OMP pane in the target Tern session (no shell/browser or unrelated-session fallback). */
 function resolveLaneSessions(lanes: Lane[], inspect: TernInspect): void {
@@ -574,7 +578,8 @@ function resolveLaneSessions(lanes: Lane[], inspect: TernInspect): void {
       paneId: chosen.block.id,
       title: cleanTernLabel(chosen.pane.title || chosen.block.title || "") || null,
       live: chosen.block.exited == null,
-      sessionKey: chosen.block.exited == null ? sessionKey(chosen.pane.omp_session_file) : undefined,
+      sessionKey: chosen.block.exited == null ? chosen.pane.key : undefined,
+      ...(chosen.block.exited == null ? chosen.pane.workers : undefined),
       working: chosen.pane.working,
       quietMs: chosen.pane.quiet_ms,
     };
@@ -603,7 +608,8 @@ function collectOtherSessions(lanes: Lane[], inspect: TernInspect): OtherSession
         paneId: chosen.block.id,
         working: Boolean(chosen.pane.working),
         quietMs,
-        sessionKey: sessionKey(chosen.pane.omp_session_file),
+        sessionKey: chosen.pane.key!,
+        ...chosen.pane.workers,
       });
     }
   }

@@ -6,7 +6,8 @@
  */
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { DEFAULT_OUT, ORCH, collect, sessionKey } from "./collect.ts";
+import { DEFAULT_OUT, ORCH, collect } from "./collect.ts";
+import { sessionKey } from "./worker-roster.ts";
 import { derive } from "./derive.ts";
 import { buildFlowView } from "./flow.ts";
 import type { HeldSession, Snapshot } from "./collect.ts";

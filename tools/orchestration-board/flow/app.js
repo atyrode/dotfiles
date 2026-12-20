@@ -693,7 +693,7 @@ function getOtherSessions() {
   if (appState.flow && Array.isArray(appState.flow.sessions)) {
     return appState.flow.sessions.filter(isPlainObject).map(function (s, idx) {
       var sk = cleanStr(s.sessionKey);
-      var name = [cleanStr(s.session), cleanStr(s.tab)].filter(Boolean).join(" › ") || sk || "Session";
+      var name = [cleanStr(s.session), cleanStr(s.tab)].filter(Boolean).join(" › ") || "Session";
       return {
         id: sk || "session-" + idx,
         sessionKey: sk,
@@ -704,6 +704,8 @@ function getOtherSessions() {
         health: cleanStr(s.health),
         reason: cleanStr(s.reason),
         working: typeof s.working === "boolean" ? s.working : null,
+        activeSubagents: s.activeSubagents,
+        subagents: s.subagents,
         quietMs: typeof s.quietMs === "number" && Number.isFinite(s.quietMs) ? s.quietMs : null,
         held: Boolean(s.held),
         waitingOn: cleanStr(s.waitingOn)
@@ -715,7 +717,7 @@ function getOtherSessions() {
   if (!S || !Array.isArray(S.otherSessions)) return [];
   return S.otherSessions.filter(isPlainObject).map(function (o, idx) {
     var sk = cleanStr(o.sessionKey);
-    var name = [cleanStr(o.session), cleanStr(o.tab)].filter(Boolean).join(" › ") || sk || "Session";
+    var name = [cleanStr(o.session), cleanStr(o.tab)].filter(Boolean).join(" › ") || "Session";
     return {
       id: sk || "other-" + idx,
       sessionKey: sk,
@@ -726,6 +728,8 @@ function getOtherSessions() {
       health: o.working ? "working" : "idle",
       reason: null,
       working: Boolean(o.working),
+      activeSubagents: o.activeSubagents,
+      subagents: o.subagents,
       quietMs: typeof o.quietMs === "number" && Number.isFinite(o.quietMs) ? o.quietMs : null,
       held: isSessionHeld(sk, false),
       waitingOn: null
@@ -1785,6 +1789,7 @@ function releaseTipTarget() {
 }
 
 function showTip(target, spec, pinned) {
+  if (!spec) return;
   wireTipGlobals();
   clearTimeout(tipState.timer);
   if (tipState.target && tipState.target !== target) releaseTipTarget();
@@ -2182,6 +2187,11 @@ function getLaneStatusMeta(lane, held, hasAsk, isClaim) {
 
 var SESSION_CATEGORY_KEYS = ["working", "waitingYou", "waitingSession", "held", "other"];
 
+function activeSubagentCount(item) {
+  var n = item.activeSubagents;
+  return item.live !== false && Number.isSafeInteger(n) && n >= 0 ? n : null;
+}
+
 function computeSessionsBreakdown() {
   var flow = appState.flow;
   var hasFlowLanes = Boolean(flow && Array.isArray(flow.lanes));
@@ -2224,11 +2234,26 @@ function computeSessionsBreakdown() {
     counts[key]++;
     var id = kind === "lane" ? cleanStr(item.id) || null : item.id || null;
     var name = kind === "lane" ? cleanStr(item.name) || (id ? id.toUpperCase() : "Lane") : item.name;
-    members[key].push({ kind: kind, id: id, name: name });
+    members[key].push({ kind: kind, id: id, name: name, item: item });
   }
+
+  // A reconnect can leave two tabs for one session. Prefer live telemetry, never sum both.
+  var preferred = new Map();
+  function remember(item) {
+    var key = cleanStr(item.sessionKey);
+    if (!key) return;
+    var previous = preferred.get(key);
+    if (!previous || (previous.live === false && item.live !== false) ||
+        (activeSubagentCount(previous) === null && activeSubagentCount(item) !== null)) {
+      preferred.set(key, item);
+    }
+  }
+  managed.forEach(remember);
+  other.forEach(remember);
 
   for (var i = 0; i < managed.length; i++) {
     var l = managed[i];
+    if (l.sessionKey && preferred.get(cleanStr(l.sessionKey)) !== l) continue;
     counts.total++;
     var held = isSessionHeld(extractItemSessionKey(l), l.held);
     if (held) {
@@ -2255,6 +2280,7 @@ function computeSessionsBreakdown() {
 
   for (var j = 0; j < other.length; j++) {
     var s = other[j];
+    if (s.sessionKey && preferred.get(s.sessionKey) !== s) continue;
     counts.total++;
     var sHeld = isSessionHeld(extractItemSessionKey(s), s.held);
     if (sHeld) {
@@ -2530,7 +2556,7 @@ function makeInstrumentCard(id, cls, ariaLabel, jumpKey, jumpText, jumpAria, onJ
       "data-tip-root": "true",
       onClick: function (ev) {
         var t = ev.target;
-        if (t && t.closest && t.closest("[data-seg],[data-tip],a,button,[tabindex],.cp-tip")) return;
+        if (t && t.closest && t.closest("[data-seg],[data-tip],a,button,details,[tabindex],.cp-tip")) return;
         onJump();
       }
     },
@@ -3004,6 +3030,60 @@ function sessionTipSpec(cat, s) {
   };
 }
 
+function subagentTotal(s) {
+  var total = 0;
+  var known = 0;
+  var missing = false;
+  SESSION_CATEGORY_KEYS.forEach(function (key) {
+    s.members[key].forEach(function (member) {
+      if (member.item.live === false) return;
+      var n = activeSubagentCount(member.item);
+      if (n === null) missing = true;
+      else {
+        known++;
+        total += n;
+      }
+    });
+  });
+  if (!known) return "Active subagents unavailable";
+  return total + (total === 1 ? " active subagent" : " active subagents") + (missing ? " · partial" : "");
+}
+
+function subagentLabel(n) {
+  return n === null ? "Subagents —" : n + (n === 1 ? " subagent" : " subagents");
+}
+
+function sessionMemberRow(member) {
+  var key = "session-row-" + member.kind + "-" + member.id;
+  var name = el("button", {
+    type: "button", className: "cp-sess-name", text: member.name, "data-focus-key": key,
+    onClick: function () { openDrawer(member.kind, member.id, key); }
+  });
+  var n = activeSubagentCount(member.item);
+  var label = subagentLabel(n);
+  var count;
+  var workers = member.item.subagents;
+  if (n > 0 && Array.isArray(workers) && workers.length) {
+    var names = workers.map(function (worker) {
+      return worker.name + (worker.model ? " · " + worker.model : "");
+    });
+    if (names.length < n) names.push("+" + (n - names.length) + " without details");
+    var summary = el("summary", {
+      className: "cp-sess-count", text: label, "data-focus-key": key + "-workers", onClick: hideTip
+    });
+    count = el("details", { className: "cp-sess-workers", "data-details-id": key }, [
+      summary, el("ul", null, names.map(function (text) { return el("li", { text: text }); }))
+    ]);
+    attachTip(summary, function () {
+      return count.open ? null : { title: label + " active", list: names };
+    });
+  } else {
+    count = el("span", { className: "cp-sess-count", text: label,
+      title: n === null ? "Active subagent count unavailable" : "Active subagents" });
+  }
+  return el("li", { className: "cp-sess-row" }, [name, count]);
+}
+
 function buildSessionsInstrument() {
   var s = computeSessionsBreakdown();
   var categories = SESSION_CATEGORIES.map(function (c) {
@@ -3061,6 +3141,11 @@ function buildSessionsInstrument() {
     var c = categories[k];
     if (c.count <= 0) continue;
     ariaParts.push(c.count + " " + c.label.toLowerCase());
+    var heading = [
+      svgIcon(c.icon, "cp-sess-legend__ic"),
+      el("span", { className: "cp-sess-legend__name", text: c.label }),
+      el("span", { className: "cp-sess-legend__val", text: String(c.count) })
+    ];
     var btn = el("button", {
       type: "button",
       className: "cp-sess-legend__btn",
@@ -3068,15 +3153,23 @@ function buildSessionsInstrument() {
       "aria-label": c.label + ": " + c.count + ". Filter the lanes to this category",
       "data-focus-key": "legend-sessions-" + c.key,
       "data-seg": "legend"
-    }, [
-      svgIcon(c.icon, "cp-sess-legend__ic"),
-      el("span", { className: "cp-sess-legend__name", text: c.label }),
-      el("span", { className: "cp-sess-legend__val", text: String(c.count) })
-    ]);
+    }, c.key === "working" ? heading : "Filter lanes");
     (function (cc) {
       attachTip(btn, function () { return sessionTipSpec(cc.cat, s); }, function () { setSessionFilter(cc.key, true); });
     })(c);
-    legendItems.push(el("li", { className: "cp-sess-legend__item", "data-status": c.status, "data-selected": filter === c.key ? "true" : null }, [btn]));
+    var header = { className: "cp-sess-legend__item", "data-status": c.status, "data-selected": filter === c.key ? "true" : null };
+    var rows = el("ul", { className: "cp-sess-rows", "aria-label": c.label }, s.members[c.key].map(sessionMemberRow));
+    if (c.key === "working") {
+      legendItems.push(el("li", null, [el("div", header, [btn]), rows]));
+    } else {
+      var groupKey = "session-group-" + c.key;
+      header["data-focus-key"] = groupKey;
+      heading.unshift(svgIcon("ob-ic-chevron", "ob-icon--sm flow-subfold__chev"));
+      var summary = el("summary", header, heading);
+      legendItems.push(el("li", null, [
+        el("details", { className: "flow-subfold", "data-details-id": groupKey }, [summary, rows, btn])
+      ]));
+    }
   }
 
   var semiAria = !s.reported
@@ -3108,7 +3201,8 @@ function buildSessionsInstrument() {
     "Jump to the Sessions lanes",
     function () { setSessionFilter(null, true); },
     [instLabel("ob-ic-fold-sessions", "Sessions"), instTag(tagMeta, tagMeta.label)],
-    [semiEl, legendItems.length > 0 ? el("ul", { className: "cp-sess-legend" }, legendItems) : null],
+    [semiEl, el("div", { className: "cp-sess-total", text: subagentTotal(s) }),
+      legendItems.length > 0 ? el("ul", { className: "cp-sess-legend" }, legendItems) : null],
     el("span", { className: "cp-inst__foot-text" }, [
       svgIcon("ob-ic-fold-sessions", "ob-icon--sm"),
       el("span", { text: s.reported ? s.total + " total sessions" : "Sessions unavailable" })
@@ -4480,6 +4574,8 @@ function renderSessions() {
         ? lane.counts.mergedToday
         : 0;
       var statParts = [];
+      var activeCount = activeSubagentCount(lane);
+      if (activeCount !== null) statParts.push(subagentLabel(activeCount));
       if (openPrsCount > 0) statParts.push(openPrsCount + (openPrsCount === 1 ? " PR" : " PRs"));
       if (openIssuesCount > 0) statParts.push(openIssuesCount + (openIssuesCount === 1 ? " issue" : " issues"));
       if (mergedCount > 0) statParts.push(mergedCount + " merged");

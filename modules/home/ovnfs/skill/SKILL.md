@@ -9,10 +9,32 @@ Local changes: publish by branch and PR; require explicit authorization for sour
 writes and prohibit them into protected, shared, or served checkouts; replace the
 landing recipes with a short command reference; clarify virtual local files,
 managed user configuration, Git metadata writes, and daemon startup; gate
-the branch setup on checkout creation; use a non-secret rules example.
+the branch setup on checkout creation; use a non-secret rules example; lead
+with checkout reuse, disposable runs, ownership and safe cleanup; replace
+bulk pruning instructions with read-only idle review.
 -->
 
 # ovnfs
+
+When you need a second copy, use ovnfs instead of `git worktree add`,
+`git clone` or `cp -r` unless the user asks for one of those.
+
+1. **Reuse** the isolated checkout assigned to this task if its source,
+   revision and local changes suit the work. Don't open another by default.
+2. **Prefer `ovnfs run`** when one disposable command suffices and only its
+   output and exit status need to survive. For example, check the committed
+   revision with `ovnfs run --rev HEAD -- make test`. Assume checkout files
+   may be lost even on failure or interruption. Never use a disposable run
+   for work that needs to survive as unsaved edits or unpublished commits.
+3. **Use `ovnfs new --name NAME`** for work spanning commands, a branch,
+   review or later resumption. Record the owner, task and checkout name so
+   interrupted work can be resumed. Keep it while anyone still needs it.
+4. **Release your own checkout** with `ovnfs rm NAME` when the task ends,
+   after confirming all intended work is published or otherwise preserved
+   and nothing needed remains. If interrupted or unsure, leave it intact and
+   report what remains. Never remove another owner's checkout.
+
+## What isolation covers
 
 An ovnfs checkout is a copy-on-write view of a folder, served from one mount
 (`~/checkouts/<name>` on macOS and Linux, drive `O:` on Windows). Opening one
@@ -22,16 +44,15 @@ its [checkout remote](https://github.com/stencil-hq/ovnfs/blob/v0.13.1/docs/chec
 in the source repository's Git metadata. With `git_hooks: true`, the
 [hooks link](https://github.com/stencil-hq/ovnfs/blob/v0.13.1/docs/checkouts.md#git-hooks)
 points into the source repository: **do not run hook installers inside a
-checkout**. They can change the source hooks. Publish checkout commits by
-pushing a named branch and opening a pull request. In a jj repository the
-checkout is also a jj workspace of that repository, named after the checkout:
+checkout**. They can change the source hooks. In a jj repository the checkout
+is also a jj workspace of that repository, named after the checkout:
 use `jj` inside it directly, never `jj git init`.
 
-When you need a second copy of a folder, open an ovnfs checkout instead of
-`git worktree add`, `git clone` or `cp -r`, unless the user asks for one of
-those.
+`ovnfs run` starts the command in the checkout's matching subdirectory with
+`OVNFS_CHECKOUT` set. By default it attempts cleanup when the command ends;
+`--keep` requests retention and prints the name and path to stderr.
 
-## Core loop
+## Working in a named checkout
 
 ```sh
 cd ~/src/app &&
@@ -58,10 +79,10 @@ git push -u origin fix-auth         # publish the branch for review
 - `ovnfs source [NAME]` prints the folder a checkout (default: the one you
   are in) was opened on, for scripts and hooks; `--json` gives
   `{checkout, source}`; a checkout attached from another machine has none.
-- `ovnfs prune [DIR] [--idle 7d] [--no-diff] [--dry-run]` removes the
-  checkouts matching every criterion given; `ovnfs ls` takes the same flags
-  to preview. `rm` and `prune` remove unused snapshots; add
-  `--sticky-snapshots` to keep them.
+- `ovnfs ls --idle 24h` lists checkouts with no writes for a day, for manual
+  review only. Neither inactivity nor an empty diff (`--no-diff`) proves
+  abandonment or authorizes deletion. Never run `ovnfs prune`: it does not
+  check for unpublished commits.
 - `ovnfs status` reports on a running daemon; it does not start one and
   exits 1 if none is running. On dev-01 and WSL, diagnose the system-managed
   daemon with `systemctl status ovnfs.service`; do not start, stop, or
@@ -75,10 +96,6 @@ git push -u origin fix-auth         # publish the branch for review
   loading and otherwise exits 69 with `ovnfs.service is <state>`: the managed
   daemon is down. Do not run `ovnfs serve` or `start`, and do not retry in a
   loop; tell the operator and keep working outside ovnfs meanwhile.
-- The daemon keeps every open checkout's tree in memory (about 20 MB each),
-  so a checkout you no longer need is a cost to every agent. When your branch
-  is pushed and nothing in the checkout is still needed, `ovnfs rm` it. Never
-  `rm` or `prune` one you did not open; the operator prunes idle ones.
 
 ## Choosing what the checkout starts from
 
@@ -99,18 +116,6 @@ git push -u origin fix-auth         # publish the branch for review
   `apply` never treat it as your change.
 - `--rev` and `--take` cannot be combined with `--from`.
 
-## Disposable runs
-
-```sh
-ovnfs run -- make test                 # open, run, remove; keeps the command's output and exit status
-ovnfs run --rev HEAD -- go test ./...  # check the clean commit without touching the folder
-ovnfs run --keep -- ./migrate.sh       # keep the checkout; its name and path go to stderr
-```
-
-The command runs in the checkout's subdirectory that matches your current
-directory, with `OVNFS_CHECKOUT` set. The checkout is removed even when the
-command fails or is interrupted.
-
 ## Publishing and bringing work back
 
 Push the checkout's branch and open a PR through the repository's normal
@@ -130,9 +135,10 @@ folder and the repository permits it. Confirm the destination with
   writes the commits to a source repository branch and may change its index.
 - `ovnfs pull NAME` merges newer source files into the ovnfs checkout, not into
   the source folder. It refuses checkouts opened with `--rev` or `--take`.
-- Remove your checkout only when it has no work you still need. If `ovnfs rm`
-  refuses because of unpublished commits, preserve them by publishing the
-  branch for review; do not land or discard work to make cleanup succeed.
+- `ovnfs rm` also removes unused snapshots; use `--sticky-snapshots` to
+  retain them. If removal fails, report it. If unpublished commits block
+  removal, preserve them for normal review; never land or discard work to
+  make cleanup succeed.
 
 ## Snapshots, forks and rollback
 
@@ -207,11 +213,10 @@ Omit `--type` to find both directories and gitfiles.
 
 - Give each agent or job a unique name, such as a role prefix plus a random
   suffix (`agent-auth-3f9c1a`). Opening an existing name with `--name` fails
-  with `exists: checkout NAME already exists`. Never `rm` a checkout you
-  didn't open, nor `prune` unless the user asks, because that deletes
-  another run's work.
+  with `exists: checkout NAME already exists`. Choose a different name;
+  never remove the conflicting checkout.
 - `rm` on a missing checkout fails with `not_found`; treat that as already
-  removed. Record the names you open so a crashed run can still clean up.
+  removed.
 - `--json` (before the verb or among its arguments) prints the raw reply. For
   example, `ovnfs --json new` returns `{"checkout":{"name","path","base","git",...},"capture":{...},"warnings":[]}`.
   `ovnfs start --json` makes sure the daemon runs and prints its admin socket,

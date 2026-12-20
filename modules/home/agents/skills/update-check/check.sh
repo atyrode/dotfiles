@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Prints one line per update of the fast-moving tools the operator relies on
-# that this machine has not yet claimed, or says there is nothing to do.
+# Prints unclaimed tool updates and an optional idle-checkout advisory, or
+# says there is nothing to do. It never contacts the checkout daemon.
 # It asks GitHub through the authenticated `gh` and changes no pin, package or
 # machine. Pins are read from each owner's default branch, not a checkout.
 #
@@ -12,7 +12,7 @@
 # candidate inside it as one key; whoever creates the entry prints, so later and
 # concurrent sessions stay silent about it until it changes: a new release, a
 # different pin, a different version on this machine, another pending pull
-# request or another merge state. A claim is made before the lines are printed,
+# request, another merge state or a new idle episode. A claim precedes output,
 # so the guarantee is at most one claim and one emission per machine, not that
 # an agent relayed them: if the claiming session ends first, nobody asks until
 # the set changes. The ledger never records an answer and is never approval.
@@ -92,6 +92,44 @@ done <<EOF_PENDING
 $pending
 EOF_PENDING
 
+case "${XDG_STATE_HOME:-}" in
+  /*) state_base="$XDG_STATE_HOME" ;;
+  *) state_base="$HOME/.local/state" ;;
+esac
+
+# The observer, not this command, decides when a zero ends an episode. Unknown
+# or stale observations must neither block updates nor rearm a previous notice.
+idle_key=""
+idle_checkouts() {
+  local dir="$state_base/atyrode/ovnfs" file unsafe trusted record episode count
+  file="$dir/idle.json"
+  [ -f "$file" ] || return 0
+
+  # Inspect just these paths, without following links or descending into state.
+  unsafe=$(find "$state_base" "$state_base/atyrode" "$dir" -prune \
+    \( ! -type d -o ! -uid "$EUID" -o -perm -020 -o -perm -002 \) -print) || return 0
+  [ -z "$unsafe" ] || return 0
+  trusted=$(find "$file" -prune -type f -uid "$EUID" -links 1 -size -4097c \
+    \( -perm 600 -o -perm 400 \) -print) || return 0
+  [ -n "$trusted" ] || return 0
+
+  record=$(jq -ers '
+    def positive: type == "number" and . > 0 and . == floor;
+    (now | floor) as $now |
+    select(length == 1) | .[0] |
+    select(type == "object" and (.observedAt | positive) and
+      .observedAt <= $now and .observedAt >= ($now - 7 * 3600) and
+      (.episode | positive) and .episode <= .observedAt and
+      (.idleCount | positive)) |
+    [.episode, .idleCount] | map(floor) | @tsv
+  ' "$file") || return 0
+  IFS="$tab" read -r episode count <<<"$record"
+  idle_key="checkouts idle $episode"
+  candidate "$idle_key" \
+    "checkouts: $count with no writes for at least 24h; review with ovnfs ls --idle 24h"
+}
+idle_checkouts 2>/dev/null
+
 if [ -z "$candidates" ]; then
   echo "updates: nothing to do"
   exit 0
@@ -104,10 +142,6 @@ fi
 
 # Ledger. Private to the user; refuse anything that is not a directory this
 # user owns, so the state cannot be redirected or read by someone else.
-case "${XDG_STATE_HOME:-}" in
-  /*) state_base="$XDG_STATE_HOME" ;;
-  *) state_base="$HOME/.local/state" ;;
-esac
 state_dir="$state_base/atyrode/update-check"
 ledger="$state_dir/offered"
 private_dir() { # path: create it private, refuse one this user does not own
@@ -163,6 +197,9 @@ fresh=""
 while IFS="$tab" read -r key text; do
   [ -n "$key" ] || continue
   name="key-$(digest "$key")"
+  if [ "$key" = "$idle_key" ]; then
+    name="idle-$name"
+  fi
   active="$active $name"
   if claim "$name" "$key"; then
     fresh="$fresh$text
@@ -184,6 +221,11 @@ fi
 prune() {
   # shellcheck disable=SC2012 # mtime order; the names are fixed prefixes and hex
   ls -t "$ledger" | tail -n +"$((keep + 1))" | while read -r name; do
+    # Keep the last idle claim across gaps in observation, even if a long
+    # outage lets unrelated updates push it beyond the history limit.
+    case "$name" in
+      idle-*) [ -n "$idle_key" ] || continue ;;
+    esac
     case " $active " in
       *" $name "*) ;;
       *) rm -f "$ledger/$name" ;;

@@ -83,8 +83,35 @@ func TestParseRecognizesNoChanges(t *testing.T) {
 	}
 }
 
+func TestParseIgnoresPreDiffBracketLines(t *testing.T) {
+	input := "[0/1 built, 0.0 MiB DL]\n" +
+		"[INFO] evaluating flake\n" +
+		"<<< /nix/store/old\n" +
+		">>> /nix/store/new\n" +
+		"CHANGED\n" +
+		"[U.] alpha 1.0 -> 2.0, +1.00 KiB\n"
+	doc, err := Parse(input, Metadata{Host: "host", System: "system", ResolvedRevision: "revision"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Packages.Updated) != 1 || doc.Packages.Updated[0].Name != "alpha" {
+		t.Fatalf("unexpected updated packages: %#v", doc.Packages.Updated)
+	}
+	technical := strings.Join(doc.Technical, "\n")
+	if strings.Contains(technical, "[INFO]") || strings.Contains(technical, "[0/1 built") {
+		t.Fatalf("pre-diff bracket lines leaked into technical output: %q", technical)
+	}
+}
+
 func TestParseFailsClosedOnUnknownPackageStatus(t *testing.T) {
 	_, err := Parse("<<< old\n>>> new\n[X.] mystery 1 -> 2\n", Metadata{Host: "host", System: "system", ResolvedRevision: "revision"})
+	if err == nil || !strings.Contains(err.Error(), "unsupported nh package change") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestParseFailsClosedOnArbitraryInDiffBracketLine(t *testing.T) {
+	_, err := Parse("<<< old\n>>> new\n[?] unexpected\n", Metadata{Host: "host", System: "system", ResolvedRevision: "revision"})
 	if err == nil || !strings.Contains(err.Error(), "unsupported nh package change") {
 		t.Fatalf("unexpected error: %v", err)
 	}

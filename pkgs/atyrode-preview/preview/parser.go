@@ -35,6 +35,7 @@ func Parse(input string, metadata Metadata) (Document, error) {
 	}
 
 	recognized := false
+	inDiff := false
 	var previousSize, resultingSize, sizeDelta string
 	for _, line := range lines {
 		switch {
@@ -44,12 +45,14 @@ func Parse(input string, metadata Metadata) (Document, error) {
 			}
 			doc.Generations.Previous = strings.TrimSpace(strings.TrimPrefix(line, "<<< "))
 			recognized = true
+			inDiff = true
 		case strings.HasPrefix(line, ">>> "):
 			if doc.Generations == nil {
 				doc.Generations = &GenerationPaths{}
 			}
 			doc.Generations.New = strings.TrimSpace(strings.TrimPrefix(line, ">>> "))
 			recognized = true
+			inDiff = true
 		case packageLinePattern.MatchString(line):
 			change, group, err := parsePackageLine(line)
 			if err != nil {
@@ -64,7 +67,7 @@ func Parse(input string, metadata Metadata) (Document, error) {
 				doc.Packages.Removed = append(doc.Packages.Removed, change)
 			}
 			recognized = true
-		case strings.HasPrefix(line, "["):
+		case inDiff && strings.HasPrefix(line, "["):
 			return Document{}, fmt.Errorf("unsupported nh package change line: %q", line)
 		case pathsPattern.MatchString(line):
 			matches := pathsPattern.FindStringSubmatch(line)

@@ -521,6 +521,15 @@ pkgs.runCommand "check-atyrode-credentials"
     grep -qF 'atyrode doctor host --json' "$TMPDIR/fleet-ssh-args"
     test "$(cat "$TMPDIR/fleet-order")" = "$(printf 'build\ncopy\npreview\nupload\nactivate')"
 
+    # --settings is forwarded to the remote activation command.
+    : > "$TMPDIR/fleet-ssh-args"
+    : > "$TMPDIR/fleet-order"
+    "''${fleet_test_env[@]}" atyrode fleet apply fixture-nixos --repo "$TMPDIR/repo" \
+      --yes --settings keep --json >/dev/null 2>"$TMPDIR/fleet-settings.err"
+    grep -qF -- '--expected-disruption aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --settings keep' \
+      "$TMPDIR/fleet-ssh-args"
+    test "$(cat "$TMPDIR/fleet-order")" = "$(printf 'build\ncopy\npreview\nupload\nactivate')"
+
     # --yes skips confirmation, never a missing or unsafe target report.
     for remote_state in blocked unknown legacy; do
       : > "$TMPDIR/fleet-order"

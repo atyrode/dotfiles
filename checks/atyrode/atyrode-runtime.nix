@@ -9,6 +9,7 @@ pkgs.runCommand "check-atyrode-runtime"
       atyrode
       pkgs.jq
       pkgs.nix
+      pkgs.util-linux
       pkgs.yq-go
     ];
   }
@@ -103,6 +104,17 @@ pkgs.runCommand "check-atyrode-runtime"
     ' >/dev/null
     test "$(stat -c %a "$models_profile")" = 600
     test "$(stat -c %a "$local_only_profile")" = 600
+
+    # Lifecycle locking uses flock and /proc/<pid>/stat parsing handles spaces
+    # and parentheses in comm.
+    lifecycle_lock_acquire
+    lifecycle_lock_release
+    ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+      ticks_self="$(process_start_ticks "$$")"
+      [[ "$ticks_self" =~ ^[0-9]+$ ]]
+    ''}
+    test "$(parse_stat_start_ticks <<<'42 (we (rd) name) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 98765 0')" = 98765
+
     mkdir "$TMPDIR/coder-home" "$TMPDIR/developer-home"
     export _ATYRODE_TEST_USER="coder"
     export _ATYRODE_TEST_HOME="$TMPDIR/coder-home"

@@ -235,7 +235,7 @@ doctor_git_authentication() { # online (0|1)
   fi
   if [[ -n "$auth_path" && -f "$auth_path" && -r "$auth_path" ]]; then
     auth_readable=true
-    auth_mode="$(stat -c '%a' -- "$auth_path" 2>/dev/null || true)"
+    auth_mode="$(stat -L -c '%a' -- "$auth_path" 2>/dev/null || true)"
     if [[ "$auth_mode" =~ ^[0-7]{3,4}$ ]] && (((8#$auth_mode & 8#077) == 0)); then
       auth_permissions=true
     fi

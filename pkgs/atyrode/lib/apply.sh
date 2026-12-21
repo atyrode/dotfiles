@@ -502,8 +502,20 @@ apply_config_run() {
     ref="${ref:-main}"
     if [[ ! "$ref" =~ ^[0-9a-f]{40}$ ]]; then
       local rev
-      show_command "$git_command" ls-remote "$flake_remote_url" "refs/heads/$ref" "refs/tags/$ref"
-      rev="$("$git_command" ls-remote "$flake_remote_url" "refs/heads/$ref" "refs/tags/$ref" | head -n 1 | cut -f 1)" || true
+      show_command "$git_command" ls-remote "$flake_remote_url" "refs/heads/$ref" "refs/tags/$ref" "refs/tags/$ref^{}"
+      rev="$(
+        "$git_command" ls-remote "$flake_remote_url" "refs/heads/$ref" "refs/tags/$ref" "refs/tags/$ref^{}" |
+          awk -v head="refs/heads/$ref" -v tag="refs/tags/$ref" -v peeled="refs/tags/$ref^{}" '
+            $2 == peeled { peeled_sha = $1 }
+            $2 == tag { tag_sha = $1 }
+            $2 == head { head_sha = $1 }
+            END {
+              if (head_sha != "") print head_sha
+              else if (peeled_sha != "") print peeled_sha
+              else if (tag_sha != "") print tag_sha
+            }
+          '
+      )" || true
       [[ "$rev" =~ ^[0-9a-f]{40}$ ]] ||
         die "$EX_UNAVAILABLE" "cannot resolve $ref on $flake_remote_url; check the ref name and network"
       ref="$rev"

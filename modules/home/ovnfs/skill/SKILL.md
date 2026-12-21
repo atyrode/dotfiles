@@ -3,15 +3,18 @@ name: ovnfs
 description: Isolated copy-on-write checkouts of any folder or git repository with the ovnfs CLI. Use when you need a second copy of a folder, for example a risky experiment, another branch or commit, checking a patch against a clean HEAD, reviewing a PR beside the user's work, or one workspace per parallel agent. Use it instead of `git worktree add`, `git clone` or `cp -r`. Covers `ovnfs new`, `run`, `diff`, `land`, `apply`, `pull`, `snap`, `fork`, `rm`, daemon-side `grep`/`glob`, and path classes and rules.
 ---
 <!--
-Upstream: https://github.com/stencil-hq/ovnfs/blob/517c65fc54d20715df2a8a5e1644ccf2b307705c/skills/ovnfs/SKILL.md (v0.13.1)
+Upstream: https://github.com/stencil-hq/ovnfs/blob/9b0366c3140936cf89c3404055ea0909c37e9f9e/skills/ovnfs/SKILL.md (v0.13.2)
 License: MIT; see LICENSE.
 Local changes: publish by branch and PR; require explicit authorization for source
 writes and prohibit them into protected, shared, or served checkouts; replace the
 landing recipes with a short command reference; clarify virtual local files,
 managed user configuration, Git metadata writes, and daemon startup; gate
 the branch setup on checkout creation; use a non-secret rules example; lead
-with checkout reuse, disposable runs, ownership and safe cleanup; replace
-bulk pruning instructions with read-only idle review.
+with checkout reuse, disposable runs, ownership and safe cleanup; note why
+`ovnfs run` and `ovnfs rm` matter when PR flows bypass `stale_purge` and
+`--rev` allocates a fresh base per checkout; replace bulk pruning instructions
+with read-only idle review; track the v0.13.2 upstream reference (unchanged
+from v0.13.1).
 -->
 
 # ovnfs
@@ -26,13 +29,17 @@ When you need a second copy, use ovnfs instead of `git worktree add`,
    revision with `ovnfs run --rev HEAD -- make test`. Assume checkout files
    may be lost even on failure or interruption. Never use a disposable run
    for work that needs to survive as unsaved edits or unpublished commits.
+   Because each `--rev` checkout allocates a fresh base, disposable runs avoid
+   leaving persistent bases behind in the daemon.
 3. **Use `ovnfs new --name NAME`** for work spanning commands, a branch,
    review or later resumption. Record the owner, task and checkout name so
    interrupted work can be resumed. Keep it while anyone still needs it.
 4. **Release your own checkout** with `ovnfs rm NAME` when the task ends,
    after confirming all intended work is published or otherwise preserved
-   and nothing needed remains. If interrupted or unsure, leave it intact and
-   report what remains. Never remove another owner's checkout.
+   and nothing needed remains. Upstream `stale_purge` only fires after
+   `ovnfs apply` or `ovnfs land`, not after GitHub PR flows, so finished
+   checkouts otherwise linger indefinitely. If interrupted or unsure, leave it
+   intact and report what remains. Never remove another owner's checkout.
 
 ## What isolation covers
 
@@ -40,9 +47,9 @@ An ovnfs checkout is a copy-on-write view of a folder, served from one mount
 (`~/checkouts/<name>` on macOS and Linux, drive `O:` on Windows). Opening one
 takes about a second at any size and copies nothing. Ordinary file edits stay
 in the checkout. The checkout has a private Git directory, but ovnfs registers
-its [checkout remote](https://github.com/stencil-hq/ovnfs/blob/v0.13.1/docs/checkouts.md#git-remotes)
+its [checkout remote](https://github.com/stencil-hq/ovnfs/blob/v0.13.2/docs/checkouts.md#git-remotes)
 in the source repository's Git metadata. With `git_hooks: true`, the
-[hooks link](https://github.com/stencil-hq/ovnfs/blob/v0.13.1/docs/checkouts.md#git-hooks)
+[hooks link](https://github.com/stencil-hq/ovnfs/blob/v0.13.2/docs/checkouts.md#git-hooks)
 points into the source repository: **do not run hook installers inside a
 checkout**. They can change the source hooks. In a jj repository the checkout
 is also a jj workspace of that repository, named after the checkout:

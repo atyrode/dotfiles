@@ -656,6 +656,12 @@ let
       inherit lib pkgs system;
       budgets = hostBudgets;
       hostConfigs = systemHomeConfigs;
+      # Check CI hosts against their full NixOS system closure (not standalone
+      # Home Manager) because myparcelle-ci-host.nix strips agent runtime and
+      # clever-tools at the NixOS overlay layer.
+      ciHostToplevels = lib.optionalAttrs (systemNixosConfigs ? ci-01) {
+        ci-01 = systemNixosConfigs.ci-01.config.system.build.toplevel;
+      };
     };
   }
   // lib.optionalAttrs (lib.hasSuffix "-darwin" system) (

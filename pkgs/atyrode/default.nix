@@ -28,6 +28,8 @@
   homebrewCasks,
   hostname,
   hostRegistry,
+  includeAgentRuntime ? true,
+  includeClever ? true,
   jq,
   lib,
   makeWrapper,
@@ -151,136 +153,142 @@ let
   # closure is reviewed with is the policy that guards its activation.
   serviceProtection = ../../fleet/service-protection.json;
   tools = builtins.toFile "atyrode-tool-inventory.json" (
-    builtins.toJSON [
-      {
-        name = "Nix";
-        command = "nix";
-        capability = "base";
-        version = lib.getVersion nix;
-        versionOwner = "pinned nixpkgs/system installer";
-        mutableState = "shared Nix store and user evaluation caches";
-        launchModes = [
-          "build"
-          "develop"
-          "shell"
-        ];
-      }
-      {
-        name = "nh";
-        command = "nh";
-        capability = "base";
-        version = lib.getVersion nh;
-        versionOwner = "pinned nixpkgs";
-        mutableState = "none beyond Nix state";
-        launchModes = [
-          "home"
-          "darwin"
-          "os"
-        ];
-      }
-      {
-        name = "Antigravity CLI";
-        command = "agy";
-        capability = "agent-tools";
-        version = lib.getVersion agy;
-        versionOwner = "repository package derivation";
-        mutableState = "~/.gemini/antigravity-cli";
-        launchModes = [
-          "interactive"
-          "print"
-          "acp"
-        ];
-      }
-      {
-        name = "Claude Code";
-        command = "claude";
-        capability = "agent-tools";
-        version = lib.getVersion claude-code;
-        versionOwner = "pinned nixpkgs";
-        mutableState = "~/.claude and ~/.claude.json";
-        launchModes = [
-          "interactive"
-          "print"
-        ];
-      }
-      {
-        name = "Codex";
-        command = "codex";
-        capability = "agent-tools";
-        version = lib.getVersion codex;
-        versionOwner = "repository package derivation";
-        mutableState = "~/.codex";
-        launchModes = [
-          "interactive"
-          "exec"
-        ];
-      }
-      {
-        name = "OMP";
-        command = "omp";
-        capability = "agent-tools";
-        version = lib.getVersion omp-configured;
-        versionOwner = "repository package derivation";
-        mutableState = "profile-scoped auth, sessions, MCP state, and caches";
-        launchModes = [
-          "normal"
-          "generated"
-          "untrusted"
-          "acp"
-        ];
-      }
-      {
-        name = "tmux adapter";
-        command = "tmux";
-        capability = "agent-tools";
-        version = lib.getVersion tmux;
-        versionOwner = "pinned nixpkgs";
-        mutableState = "tmux server sockets and sessions";
-        launchModes = [
-          "interactive"
-        ];
-      }
-      {
-        name = "bubblewrap isolation backend";
-        command = "bwrap";
-        capability = "agent-tools";
-        platform = "linux";
-        version = lib.getVersion bubblewrap;
-        versionOwner = "pinned nixpkgs";
-        mutableState = "none";
-        launchModes = [ "OMP task isolation" ];
-      }
-      {
-        name = "comma";
-        command = ",";
-        capability = "base";
-        version = "nix-index-database input";
-        versionOwner = "pinned flake input";
-        mutableState = "shared Nix store";
-        launchModes = [ "on-demand command" ];
-      }
-      {
-        name = "nix-index";
-        command = "nix-locate";
-        capability = "base";
-        version = "nix-index-database input";
-        versionOwner = "pinned flake input";
-        mutableState = "immutable packaged index";
-        launchModes = [ "lookup" ];
-      }
-      {
-        name = "Zsh";
-        command = "zsh";
-        capability = "base";
-        version = lib.getVersion zsh;
-        versionOwner = "pinned nixpkgs";
-        mutableState = "history and completion cache";
-        launchModes = [
-          "interactive"
-          "login"
-        ];
-      }
-    ]
+    builtins.toJSON (
+      [
+        {
+          name = "Nix";
+          command = "nix";
+          capability = "base";
+          version = lib.getVersion nix;
+          versionOwner = "pinned nixpkgs/system installer";
+          mutableState = "shared Nix store and user evaluation caches";
+          launchModes = [
+            "build"
+            "develop"
+            "shell"
+          ];
+        }
+        {
+          name = "nh";
+          command = "nh";
+          capability = "base";
+          version = lib.getVersion nh;
+          versionOwner = "pinned nixpkgs";
+          mutableState = "none beyond Nix state";
+          launchModes = [
+            "home"
+            "darwin"
+            "os"
+          ];
+        }
+        {
+          name = "Antigravity CLI";
+          command = "agy";
+          capability = "agent-tools";
+          version = lib.getVersion agy;
+          versionOwner = "repository package derivation";
+          mutableState = "~/.gemini/antigravity-cli";
+          launchModes = [
+            "interactive"
+            "print"
+            "acp"
+          ];
+        }
+        {
+          name = "Claude Code";
+          command = "claude";
+          capability = "agent-tools";
+          version = lib.getVersion claude-code;
+          versionOwner = "pinned nixpkgs";
+          mutableState = "~/.claude and ~/.claude.json";
+          launchModes = [
+            "interactive"
+            "print"
+          ];
+        }
+        {
+          name = "Codex";
+          command = "codex";
+          capability = "agent-tools";
+          version = lib.getVersion codex;
+          versionOwner = "repository package derivation";
+          mutableState = "~/.codex";
+          launchModes = [
+            "interactive"
+            "exec"
+          ];
+        }
+      ]
+      ++ lib.optionals includeAgentRuntime [
+        {
+          name = "OMP";
+          command = "omp";
+          capability = "agent-tools";
+          version = lib.getVersion omp-configured;
+          versionOwner = "repository package derivation";
+          mutableState = "profile-scoped auth, sessions, MCP state, and caches";
+          launchModes = [
+            "normal"
+            "generated"
+            "untrusted"
+            "acp"
+          ];
+        }
+      ]
+      ++ [
+        {
+          name = "tmux adapter";
+          command = "tmux";
+          capability = "agent-tools";
+          version = lib.getVersion tmux;
+          versionOwner = "pinned nixpkgs";
+          mutableState = "tmux server sockets and sessions";
+          launchModes = [
+            "interactive"
+          ];
+        }
+        {
+          name = "bubblewrap isolation backend";
+          command = "bwrap";
+          capability = "agent-tools";
+          platform = "linux";
+          version = lib.getVersion bubblewrap;
+          versionOwner = "pinned nixpkgs";
+          mutableState = "none";
+          launchModes = [ "OMP task isolation" ];
+        }
+        {
+          name = "comma";
+          command = ",";
+          capability = "base";
+          version = "nix-index-database input";
+          versionOwner = "pinned flake input";
+          mutableState = "shared Nix store";
+          launchModes = [ "on-demand command" ];
+        }
+        {
+          name = "nix-index";
+          command = "nix-locate";
+          capability = "base";
+          version = "nix-index-database input";
+          versionOwner = "pinned flake input";
+          mutableState = "immutable packaged index";
+          launchModes = [ "lookup" ];
+        }
+        {
+          name = "Zsh";
+          command = "zsh";
+          capability = "base";
+          version = lib.getVersion zsh;
+          versionOwner = "pinned nixpkgs";
+          mutableState = "history and completion cache";
+          launchModes = [
+            "interactive"
+            "login"
+          ];
+        }
+      ]
+    )
   );
 in
 stdenvNoCC.mkDerivation {
@@ -312,7 +320,7 @@ stdenvNoCC.mkDerivation {
     install -D -m755 "$runtimeSrc" "$out/libexec/atyrode-runtime"
     substituteInPlace "$out/libexec/atyrode-runtime" \
       --replace-fail '@shell@' '${runtimeShell}' \
-      --replace-fail '@omp@' '${lib.getExe omp-configured}'
+      --replace-fail '@omp@' '${if includeAgentRuntime then lib.getExe omp-configured else ""}'
     install -D -m755 "$disruptionSrc" "$out/libexec/atyrode-disruption"
     substituteInPlace "$out/libexec/atyrode-disruption" \
       --replace-fail '@python3@' '${python3.interpreter}' \
@@ -332,7 +340,7 @@ stdenvNoCC.mkDerivation {
       --replace-fail '@agents_policy@' '${agentsPolicy}' \
       --replace-fail '@atyrode_preview_parser@' '${lib.getExe atyrode-preview}' \
       --replace-fail '@atyrode_disruption@' "$out/libexec/atyrode-disruption" \
-      --replace-fail '@clever_tool@' '${lib.getExe cleverTool}' \
+      --replace-fail '@clever_tool@' '${if includeClever then lib.getExe cleverTool else ""}' \
       --replace-fail '@atyrode_runtime@' "$out/libexec/atyrode-runtime" \
       --replace-fail '@capabilities@' '${capabilityDescriptions}' \
       --replace-fail '@flakeRef@' '${flakeRef}' \

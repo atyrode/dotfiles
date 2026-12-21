@@ -272,8 +272,17 @@ let
         ../modules/nixos/machine-metrics.nix
       ]
       ++ lib.optional (name == "ci-03") {
-        # Phase 1 canary for atyrode/dotfiles#1198: register ci-03 through dev-01's registrar (no GitHub token).
-        myparcelle.ciHost.registrar.enable = true;
+        myparcelle.ciHost = {
+          # Phase 1 canary for atyrode/dotfiles#1198: register ci-03 through dev-01's registrar (no GitHub token).
+          registrar.enable = true;
+          # Phase 1 canary for tyrode-dev/myParcelle#6267 (BP-17b): pilot bounded
+          # 4 GiB runner /tmp tmpfs (requires zramSwap; never on DinD) and the
+          # localhost-only read-only Docker Hub pull-through mirror. ci-01 and
+          # ci-02 stay controls with zramSwap alone until ci-03 measurements
+          # validate both.
+          runnerTmpfsSize = "4g";
+          registryMirror.enable = true;
+        };
       }
       ++ fleetMachineModules
       ++ lib.optionals (!(builtins.elem name ciHosts)) operatorMachineModules;

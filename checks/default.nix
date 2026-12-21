@@ -544,6 +544,13 @@ let
       inherit lib pkgs;
       nixosConfigs = canonicalNixosConfigs;
     };
+    ci-host-runtime = import ./fleet/ci-host-runtime.nix {
+      inherit lib pkgs;
+      nixosConfigs = canonicalNixosConfigs;
+    };
+    ci-host-registry-mirror-vm = import ./fleet/ci-host-registry-mirror-vm.nix {
+      inherit lib pkgs;
+    };
     ci-host-slot-networks-registrar = import ./fleet/ci-host-slot-networks.nix {
       inherit lib pkgs;
       nixosConfigs = registrarOnCiHosts;

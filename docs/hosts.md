@@ -403,7 +403,7 @@ deploys and previews, not just an idle-looking slot.
 
 `ci-01`, `ci-02` and `ci-03` are the dedicated CI hosts, listed in
 [`fleet/ci-hosts.nix`](../fleet/ci-hosts.nix): three NixOS machines of one size
-like `dev-01` (12 vCPUs, 32 GiB) that serve nothing but myParcelle's CI. Each
+(12 vCPUs, 32 GiB) that serve nothing but myParcelle's CI. Each
 listens on SSH alone (no Caddy, no web ports;
 `modules/nixos/public-web-edge.nix` and the edge modules are `dev-01`'s) and
 carries `base`, `security` and `containers`. Each has its own machine key,
@@ -451,7 +451,16 @@ Each heavy runner gets `GATE_CORES=3` on `ci-01` and `ci-02` (`4 × 3 = 12`) and
 so concurrent jobs size their workers for the 12 vCPUs together, not 12 each.
 Runner containers have no memory limit of their own
 (the application under test reads its cgroup limit and refuses heavy work near it);
-the account's 29 GiB slice bounds them together.
+the account's 29 GiB slice bounds them together. Every CI host enables compressed
+swap in RAM (`zramSwap`, zstd, 25% of 32 GiB = 8 GiB uncompressed, plus the same
+four zram `vm.*` sysctls used on `dev-01`) to absorb concurrent burst allocations
+without disk swap. Heavy runner containers can opt into a bounded `/tmp` tmpfs
+(`myparcelle.ciHost.runnerTmpfsSize`, capped at `4g`, requiring `zramSwap`, never
+applied to the DinD engine or light slots; enabled on `ci-03` as the Phase 1
+canary). Each heavy runner also mounts only the parent account slice's
+`cpu.max` and `cpu.stat` read-only at `/run/myparcelle-ci/cgroup-parent/` so
+runner telemetry reads real throttling counters from `user-940.slice` without
+opening `--cgroupns=host` or revealing sibling slots.
 The fifth runner (slot 5) registers with `ci-01-light` and `ci-01-host`.
 It has no engine and is capped at 0.5 CPU and 1 GiB. Workflows select it
 with `ci-01-light` so small jobs need not wait for the other slots.
@@ -467,8 +476,19 @@ Docker-in-Docker engine on the heavy slots, 1–4 or 1–3 on `ci-03`) on its ow
 (`myparcelle-ci-<slot>`), with no writable state that another job can mount.
 Traffic between containers on one network would not meet the egress rule
 below, so no two slots share one. Jobs use GitHub's ref-scoped cache, not a persistent
-browser-build directory on the host. Fresh engines pull through the public
-registry mirror, not one shared on this host.
+browser-build directory on the host. Fresh engines pull Docker Hub images
+through the public registry mirror (`https://mirror.gcr.io`), or through the
+host-local read-only pull-through cache ahead of it when
+`myparcelle.ciHost.registryMirror.enable`
+([`modules/nixos/myparcelle-ci-registry-mirror.nix`](../modules/nixos/myparcelle-ci-registry-mirror.nix),
+enabled on `ci-03` as the Phase 1 canary) is set. The mirror binds `127.0.0.1`
+only with no firewall port opened, rejects HTTP writes and deletes with 405,
+and is reached from DinD engines solely through a root-owned Unix socket relay
+(`systemd-socket-proxyd` restricted to `127.0.0.1/32`) and a static bridge under
+`libexec/atyrode/` so rootless Docker keeps the host's loopback hidden.
+Docker Engine's `registry-mirrors` caches `docker.io` pulls only (`postgres`,
+`mailpit`, `buildkit`, `oven/bun`, `node`), falling back to `mirror.gcr.io`
+automatically; `ghcr.io` and `quay.io` pulls remain direct.
 Jobs reach the public internet only: private ranges, link-local, every CI
 host's addresses and dev-01's sshd (port 22) are refused for the CI
 account. The registration token is the
@@ -763,8 +783,8 @@ back `GATE_CORES=4` alone while keeping three heavy slots, delete only
 ### Memory pressure on dev-01
 
 [`modules/nixos/dev-memory.nix`](../modules/nixos/dev-memory.nix) gives dev-01
-compressed swap in RAM (zram, zstd, 8 GiB uncompressed, which is 25% of its
-RAM) plus the four `vm.*` values commonly used with it; each carries its reason
+compressed swap in RAM (zram, zstd, 25% of its 62 GiB RAM — about 15.7 GiB
+uncompressed) plus the four `vm.*` values commonly used with it; each carries its reason
 in the module. Idle harness heaps compress instead of pinning RAM, so a burst is
 absorbed as slower work rather than a stopped process. Activation needs no
 reboot; changing the size or algorithm later does. `zramctl` shows the real

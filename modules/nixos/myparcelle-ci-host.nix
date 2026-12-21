@@ -106,8 +106,17 @@
 # Network: jobs reach the public internet only (nftables table below); the CI
 # hosts are not on the fleet overlay at all.
 #
-# Each fresh engine uses a public Docker Hub mirror. There is no shared
-# on-host registry cache or Bun generation.
+# Memory: every CI host enables compressed swap in RAM (`zramSwap`, zstd, 25% of
+# 32 GiB = 8 GiB uncompressed, matching dev-01's proven setup) plus the four
+# zram-tuned `vm.*` sysctls, keeping the account's `MemoryMax=29G` slice safe
+# under bursts. Heavy runner containers may additionally opt into a bounded
+# `/tmp` tmpfs (`myparcelle.ciHost.runnerTmpfsSize`, at most 4 GiB, never on the
+# DinD engine or light slots; requires `zramSwap.enable`).
+#
+# Each fresh engine uses `https://mirror.gcr.io`, or a host-local read-only
+# Docker Hub pull-through mirror ahead of it when
+# `myparcelle.ciHost.registryMirror.enable` (./myparcelle-ci-registry-mirror.nix)
+# is set. There is no shared Bun generation.
 {
   config,
   host,
@@ -155,6 +164,8 @@ let
     else
       throw "myparcelle-ci-host: ciGateCores for ${hostId} must be a positive integer with ciGateCores * heavySlotCount <= ${toString sliceCores}, not ${builtins.toJSON cores} (${toString heavySlotCount} heavy slots)";
   registrar = config.myparcelle.ciHost.registrar;
+  registryMirror = config.myparcelle.ciHost.registryMirror;
+  runnerTmpfsSize = config.myparcelle.ciHost.runnerTmpfsSize;
 
   # Root-only, placed by sops-nix from the clan var below.
   tokenFile = "/run/secrets/vars/myparcelle-ci-github-token/token";
@@ -189,8 +200,16 @@ let
   innerDaemonConfig = builtins.toJSON {
     ipv6 = false;
     ip6tables = false;
-    registry-mirrors = [ "https://mirror.gcr.io" ];
+    registry-mirrors =
+      lib.optional registryMirror.enable "http://127.0.0.1:${toString registryMirror.port}"
+      ++ [ "https://mirror.gcr.io" ];
   };
+  engineEntrypoint = ''
+    mkdir -p /etc/docker && printf "%s\n" "$1" >/etc/docker/daemon.json && chown 1001:1001 /home/runner/_work || exit 1
+    ${lib.optionalString registryMirror.enable ''
+      /usr/local/bin/myparcelle-ci-registry-bridge 127.0.0.1:${toString registryMirror.port} /var/run/registry-mirror/mirror.sock &
+    ''}exec dockerd-entrypoint.sh dockerd --config-file /etc/docker/daemon.json --host unix:///var/run/engine/docker.sock --group 123
+  '';
 
   dockerEnvironment = [
     "DOCKER_HOST=${dockerHost}"
@@ -339,16 +358,25 @@ let
       # shares this IPv4-only namespace, and RootlessKit has no IPv6. The
       # inner daemon defaults to IPv4-only; a job may still create its own
       # private IPv6 network inside its disposable engine.
-      engine=$(docker run --detach --rm --privileged --name "$name-engine" --network "$network" \
-        --memory="$engine_memory" --memory-swap="$engine_memory" \
-        --sysctl net.ipv6.conf.all.disable_ipv6=1 \
-        --sysctl net.ipv6.conf.default.disable_ipv6=1 \
-        --env DOCKER_TLS_CERTDIR= \
-        --volume "$name-socket:/var/run/engine" --volume "$name-work:/home/runner/_work" \
-        --volume "$name-data:/var/lib/docker" \
+      engine_args=(
+        --detach --rm --privileged --name "$name-engine" --network "$network"
+        --memory="$engine_memory" --memory-swap="$engine_memory"
+        --sysctl net.ipv6.conf.all.disable_ipv6=1
+        --sysctl net.ipv6.conf.default.disable_ipv6=1
+        --env DOCKER_TLS_CERTDIR=
+        --volume "$name-socket:/var/run/engine"
+        --volume "$name-work:/home/runner/_work"
+        --volume "$name-data:/var/lib/docker"
+      )
+      ${lib.optionalString registryMirror.enable ''
+        engine_args+=(
+          --volume ${lib.escapeShellArg "${registryMirror.socketDirectory}:/var/run/registry-mirror"}
+          --volume ${lib.escapeShellArg "${registryMirror.bridge}/libexec/atyrode/myparcelle-ci-registry-bridge:/usr/local/bin/myparcelle-ci-registry-bridge:ro"}
+        )
+      ''}
+      engine=$(docker run "''${engine_args[@]}" \
         --entrypoint sh ${dindImage} -c \
-        'mkdir -p /etc/docker && printf "%s\n" "$1" >/etc/docker/daemon.json && chown 1001:1001 /home/runner/_work &&
-         exec dockerd-entrypoint.sh dockerd --config-file /etc/docker/daemon.json --host unix:///var/run/engine/docker.sock --group 123' \
+        ${lib.escapeShellArg engineEntrypoint} \
         sh ${lib.escapeShellArg innerDaemonConfig})
 
       # The job's CPU weight, beside it: once the runner logs the job message,
@@ -382,10 +410,28 @@ let
 
       # As root: the image's own entry gives the `runner` account its home and
       # waits up to 60 s for the engine, then drops to `runner`.
-      docker run --rm --name "$name" --cidfile "$cidfile" --network "container:$name-engine" --user 0 \
-        --env GATE_CORES=${toString gateCores} \
-        --env ACTIONS_RUNNER_INPUT_JITCONFIG --env DOCKER_HOST=unix:///var/run/engine/docker.sock \
-        --volume "$name-socket:/var/run/engine" --volume "$name-work:/home/runner/_work" \
+      runner_args=(
+        --rm --name "$name" --cidfile "$cidfile" --network "container:$name-engine" --user 0
+        --env GATE_CORES=${toString gateCores}
+        --env ACTIONS_RUNNER_INPUT_JITCONFIG
+        --env DOCKER_HOST=unix:///var/run/engine/docker.sock
+        --volume "$name-socket:/var/run/engine"
+        --volume "$name-work:/home/runner/_work"
+      )
+      # Expose only the parent account slice's cpu.max and cpu.stat (read-only)
+      # so runner receipts read real throttling counters from user-940.slice
+      # (tyrode-dev/myParcelle#6267 / #6906) without opening --cgroupns=host or
+      # revealing sibling slot cgroups.
+      if [[ -r /sys/fs/cgroup/user.slice/user-${toString uid}.slice/cpu.max ]]; then
+        runner_args+=(--volume "/sys/fs/cgroup/user.slice/user-${toString uid}.slice/cpu.max:/run/myparcelle-ci/cgroup-parent/cpu.max:ro")
+      fi
+      if [[ -r /sys/fs/cgroup/user.slice/user-${toString uid}.slice/cpu.stat ]]; then
+        runner_args+=(--volume "/sys/fs/cgroup/user.slice/user-${toString uid}.slice/cpu.stat:/run/myparcelle-ci/cgroup-parent/cpu.stat:ro")
+      fi
+      ${lib.optionalString (runnerTmpfsSize != null) ''
+        runner_args+=(--tmpfs '/tmp:rw,exec,nosuid,nodev,size=${runnerTmpfsSize},mode=1777')
+      ''}
+      docker run "''${runner_args[@]}" \
         --entrypoint /usr/local/bin/myparcelle-ci-entry ${runnerImage} job
     '';
   };
@@ -516,197 +562,244 @@ let
   dockerUnit = "user@${toString uid}.service";
 in
 {
-  imports = [ ./myparcelle-ci-registrar.nix ];
-
-  assertions = lib.optionals (!registrar.enable) [
-    {
-      assertion = reported == "/no-such-path" || reported == tokenFile;
-      message = "myparcelle-ci-host expects ${tokenFile}, but sops-nix places it at ${reported}";
-    }
+  imports = [
+    ./myparcelle-ci-registrar.nix
+    ./myparcelle-ci-registry-mirror.nix
   ];
 
-  # Per machine and prompted, never shared or minted: GitHub issues the token.
-  clan.core.vars.generators.myparcelle-ci-github-token = lib.mkIf (!registrar.enable) {
-    prompts."token" = {
-      description = "the GitHub token that mints ${hostId}'s runner registrations (fine-grained, tyrode-dev/myParcelle only, Administration: write)";
-      type = "hidden";
-    };
-
-    files."token" = {
-      secret = true;
-      owner = "root";
-      group = "root";
-      mode = "0400";
-    };
-
-    # One line of the token alphabet; a header, a JSON envelope or an empty
-    # paste is refused without being quoted.
-    script = ''
-      token=$(tr -d '\n' <"$prompts/token")
-      [[ "$token" =~ ^[A-Za-z0-9_]{20,}$ ]] ||
-        { echo "myparcelle-ci-github-token: token is not a GitHub token" >&2; exit 1; }
-      printf '%s\n' "$token" >"$out/token"
+  options.myparcelle.ciHost.runnerTmpfsSize = lib.mkOption {
+    type = lib.types.nullOr (
+      lib.types.enum [
+        "1g"
+        "2g"
+        "4g"
+      ]
+    );
+    default = null;
+    description = ''
+      Mount a bounded tmpfs at `/tmp` inside heavy CI runner job containers
+      (never on the DinD engine or light slots). Requires `zramSwap.enable`
+      and is capped at 4 GiB per runner to keep worst-case bursts within the
+      29 GiB account slice plus zram headroom. Set to `null` to keep `/tmp` on
+      the container overlay filesystem.
     '';
   };
 
-  # Egress of everything the CI account's engine does for a job (the rootless
-  # engine's own userspace networking emits it as this uid) is public
-  # internet only: private ranges, carrier-grade NAT, link-local (the
-  # hosting metadata endpoint included) and their IPv6 equivalents are
-  # refused, and so are the public addresses of every CI host, this one
-  # included (no route from a job to any CI host's sshd or to a sibling's
-  # jobs). dev-01's public address stays reachable on everything but its
-  # sshd: it serves public web hosts, and a job looping failed logins on port
-  # 22 would get this host's own address refused by sshd's per-source
-  # penalties, the address a host-side SSH client of dev-01 (a runner
-  # registrar, atyrode/dotfiles#1198) shares with the jobs. Loopback is left
-  # alone: the engine's resolver may be there, and the rootless engine already
-  # hides the host's loopback from containers.
-  networking.nftables = {
-    enable = true;
-    tables.myparcelle-ci-egress = {
-      family = "inet";
-      content = ''
-        chain output {
-          type filter hook output priority filter; policy accept;
-          meta skuid ${toString uid} ip daddr { ${
-            lib.concatStringsSep ", " (machineAddress.blockedJobIPv4 ++ map (a: a.ipv4) ciHostAddresses)
-          } } counter reject
-          meta skuid ${toString uid} ip6 daddr { ${
-            lib.concatStringsSep ", " (machineAddress.blockedJobIPv6 ++ map (a: a.ipv6) ciHostAddresses)
-          } } counter reject
-          meta skuid ${toString uid} ip daddr ${devAddress.ipv4} tcp dport 22 counter reject
-          meta skuid ${toString uid} ip6 daddr ${devAddress.ipv6} tcp dport 22 counter reject
-        }
+  config = {
+    assertions = [
+      {
+        assertion = runnerTmpfsSize == null || config.zramSwap.enable;
+        message = "myparcelle-ci-host: runnerTmpfsSize requires zramSwap.enable = true";
+      }
+    ]
+    ++ lib.optionals (!registrar.enable) [
+      {
+        assertion = reported == "/no-such-path" || reported == tokenFile;
+        message = "myparcelle-ci-host expects ${tokenFile}, but sops-nix places it at ${reported}";
+      }
+    ];
+
+    # Compressed swap in RAM (matching modules/nixos/dev-memory.nix, proven on
+    # dev-01): 25% of 32 GiB = 8 GiB uncompressed swap. At ~2.5-3x zstd
+    # compression, cold anonymous and tmpfs pages fit in ~3 GiB of RAM,
+    # unlocking ~5 GiB of burst headroom under concurrent heavy slots without
+    # disk swap. Activation needs no reboot; rollback is `zramSwap.enable = false`.
+    zramSwap = {
+      enable = true;
+      algorithm = "zstd";
+      memoryPercent = 25;
+    };
+
+    boot.kernel.sysctl = lib.mkIf config.zramSwap.enable {
+      "vm.swappiness" = 180;
+      "vm.page-cluster" = 0;
+      "vm.watermark_boost_factor" = 0;
+      "vm.watermark_scale_factor" = 125;
+    };
+
+    # Per machine and prompted, never shared or minted: GitHub issues the token.
+    clan.core.vars.generators.myparcelle-ci-github-token = lib.mkIf (!registrar.enable) {
+      prompts."token" = {
+        description = "the GitHub token that mints ${hostId}'s runner registrations (fine-grained, tyrode-dev/myParcelle only, Administration: write)";
+        type = "hidden";
+      };
+
+      files."token" = {
+        secret = true;
+        owner = "root";
+        group = "root";
+        mode = "0400";
+      };
+
+      # One line of the token alphabet; a header, a JSON envelope or an empty
+      # paste is refused without being quoted.
+      script = ''
+        token=$(tr -d '\n' <"$prompts/token")
+        [[ "$token" =~ ^[A-Za-z0-9_]{20,}$ ]] ||
+          { echo "myparcelle-ci-github-token: token is not a GitHub token" >&2; exit 1; }
+        printf '%s\n' "$token" >"$out/token"
       '';
     };
-  };
 
-  # Run as root (the operator reaches a CI host as root over SSH; no sudo or
-  # polkit rule grants it to anyone else). A helper under libexec/atyrode at a
-  # fixed root-owned path, never on PATH.
-  environment.etc."myparcelle-ci/drain".source = "${drain}/libexec/atyrode/myparcelle-ci-drain";
-
-  users = {
-    groups.${user}.gid = uid;
-    users.${user} = {
-      inherit uid home;
-      group = user;
-      isSystemUser = true;
-      createHome = true;
-      homeMode = "700";
-      # A user manager for the account's rootless Docker engine, with no login.
-      linger = true;
-      subUidRanges = [
-        {
-          startUid = 200000;
-          count = 65536;
-        }
-      ];
-      subGidRanges = [
-        {
-          startGid = 200000;
-          count = 65536;
-        }
-      ];
-    };
-  };
-
-  systemd = {
-    # The whole CI account (its engine and every job in it) is held under
-    # this, whatever the per-job limits add up to.
-    slices."user-${toString uid}" = {
-      overrideStrategy = "asDropin";
-      sliceConfig = {
-        MemoryHigh = "28G";
-        MemoryMax = "29G";
-        CPUQuota = "${toString (sliceCores * 100)}%";
-        CPUWeight = 50;
+    # Egress of everything the CI account's engine does for a job (the rootless
+    # engine's own userspace networking emits it as this uid) is public
+    # internet only: private ranges, carrier-grade NAT, link-local (the
+    # hosting metadata endpoint included) and their IPv6 equivalents are
+    # refused, and so are the public addresses of every CI host, this one
+    # included (no route from a job to any CI host's sshd or to a sibling's
+    # jobs). dev-01's public address stays reachable on everything but its
+    # sshd: it serves public web hosts, and a job looping failed logins on port
+    # 22 would get this host's own address refused by sshd's per-source
+    # penalties, the address a host-side SSH client of dev-01 (a runner
+    # registrar, atyrode/dotfiles#1198) shares with the jobs. Loopback is left
+    # alone: the engine's resolver may be there, and the rootless engine already
+    # hides the host's loopback from containers.
+    networking.nftables = {
+      enable = true;
+      tables.myparcelle-ci-egress = {
+        family = "inet";
+        content = ''
+          chain output {
+            type filter hook output priority filter; policy accept;
+            meta skuid ${toString uid} ip daddr { ${
+              lib.concatStringsSep ", " (machineAddress.blockedJobIPv4 ++ map (a: a.ipv4) ciHostAddresses)
+            } } counter reject
+            meta skuid ${toString uid} ip6 daddr { ${
+              lib.concatStringsSep ", " (machineAddress.blockedJobIPv6 ++ map (a: a.ipv6) ciHostAddresses)
+            } } counter reject
+            meta skuid ${toString uid} ip daddr ${devAddress.ipv4} tcp dport 22 counter reject
+            meta skuid ${toString uid} ip6 daddr ${devAddress.ipv6} tcp dport 22 counter reject
+          }
+        '';
       };
     };
 
-    services = {
-      # Rootless Docker applies --memory only to controllers its user
-      # manager was delegated.
-      "user@${toString uid}" = {
+    # Run as root (the operator reaches a CI host as root over SSH; no sudo or
+    # polkit rule grants it to anyone else). A helper under libexec/atyrode at a
+    # fixed root-owned path, never on PATH.
+    environment.etc."myparcelle-ci/drain".source = "${drain}/libexec/atyrode/myparcelle-ci-drain";
+
+    users = {
+      groups.${user}.gid = uid;
+      users.${user} = {
+        inherit uid home;
+        group = user;
+        isSystemUser = true;
+        createHome = true;
+        homeMode = "700";
+        # A user manager for the account's rootless Docker engine, with no login.
+        linger = true;
+        subUidRanges = [
+          {
+            startUid = 200000;
+            count = 65536;
+          }
+        ];
+        subGidRanges = [
+          {
+            startGid = 200000;
+            count = 65536;
+          }
+        ];
+      };
+    };
+
+    systemd = {
+      # The whole CI account (its engine and every job in it) is held under
+      # this, whatever the per-job limits add up to.
+      slices."user-${toString uid}" = {
         overrideStrategy = "asDropin";
-        serviceConfig.Delegate = "cpu io memory pids";
+        sliceConfig = {
+          MemoryHigh = "28G";
+          MemoryMax = "29G";
+          CPUQuota = "${toString (sliceCores * 100)}%";
+          CPUWeight = 50;
+        };
       };
-    }
-    // lib.listToAttrs (
-      map (
-        slot:
-        let
-          light = lightSlots.${toString slot} or null;
-        in
-        lib.nameValuePair "myparcelle-ci-runner-${toString slot}" {
-          description = "myParcelle CI runner ${hostId}-${toString slot} (one job, then re-registers)";
-          after = [
-            "network-online.target"
-            "nftables.service"
-            dockerUnit
-          ];
-          wants = [ "network-online.target" ];
-          requires = [
-            dockerUnit
-            "nftables.service"
-          ];
-          wantedBy = [ "multi-user.target" ];
-          # No slot restarts on a switch. A restart would kill the job the unit is running, and every slot is ephemeral:
-          # systemd reloads the changed definition, and each slot mints its new labels, image and limits at its next
-          # one-job restart (one job, de-register, restart). Cost: a change reaches a slot when its running job ends, and an
-          # idle slot keeps its old registration until it takes a job. A change that must apply at once (a limit, a
-          # security fix) uses `/etc/myparcelle-ci/drain on`, wait, apply, then `off` (docs/hosts.md); a manual
-          # restart while the drain flag is set is skipped and leaves the slot down.
-          restartIfChanged = false;
-          # An unverified teardown leaves the durable lease in place. The
-          # operator checks job state before releasing the slot again.
-          # Both the lease and the drain flag are named here for boot and manual starts.
-          # systemd tests Condition*= only on a start from inactive, never on a Restart=
-          # restart (that start begins in auto-restart-queued, an activating state), so both
-          # gates are enforced again by the ExecCondition list below, which runs on every
-          # start and whose skip Restart=always does not retry.
-          unitConfig.ConditionPathExists = [
-            "!${leaseFile slot}"
-            "!${drainFlag}"
-          ];
-          # Waiting for the token, or for GitHub, retries forever.
-          startLimitIntervalSec = 0;
-          serviceConfig = {
-            Environment = [ "HOME=/root" ];
-            RuntimeDirectory = "myparcelle-ci-runner-${toString slot}";
-            RuntimeDirectoryMode = "0700";
-            StateDirectory = "myparcelle-ci-slot-${toString slot}";
-            StateDirectoryMode = "0700";
-            # Every start, the restart after a job too: a leased slot (unverified teardown) or a
-            # drained host skips it before ExecStartPre can mint a registration. A skip is not a
-            # failure, and Restart=always does not restart a unit its ExecCondition skipped.
-            ExecCondition = [
-              "${lib.getExe' pkgs.coreutils "test"} ! -e ${leaseFile slot}"
-              "${lib.getExe' pkgs.coreutils "test"} ! -e ${drainFlag}"
+
+      services = {
+        # Rootless Docker applies --memory only to controllers its user
+        # manager was delegated.
+        "user@${toString uid}" = {
+          overrideStrategy = "asDropin";
+          serviceConfig.Delegate = "cpu io memory pids";
+        };
+      }
+      // lib.listToAttrs (
+        map (
+          slot:
+          let
+            light = lightSlots.${toString slot} or null;
+          in
+          lib.nameValuePair "myparcelle-ci-runner-${toString slot}" {
+            description = "myParcelle CI runner ${hostId}-${toString slot} (one job, then re-registers)";
+            after = [
+              "network-online.target"
+              "nftables.service"
+              dockerUnit
             ];
-            ExecStartPre = [
-              "${asCI} ${lib.getExe prepare} ${slotNetwork slot}"
-              "${lib.getExe reserveSlot} ${toString slot}"
-              "${lib.getExe mintRunner} ${toString slot} ${lib.escapeShellArg (builtins.toJSON (slots.runnerLabels slot))}"
+            wants = [ "network-online.target" ];
+            requires = [
+              dockerUnit
+              "nftables.service"
             ];
-            ExecStart =
-              if light != null then
-                "${lib.getExe startLightJob} ${toString slot} ${light.memory} ${light.cpus} ${slotNetwork slot}"
-              else
-                "${lib.getExe startJob} ${toString slot} ${engineMemory slot} ${slotNetwork slot}";
-            ExecStopPost = "${lib.getExe stopJob} ${toString slot}";
-            Restart = "always";
-            RestartSec = 5;
-            TimeoutStartSec = "20min";
-            # A job's own ceiling is the workflow's timeout-minutes.
-            TimeoutStopSec = 90;
-            # Not ProtectHome: it would hide /run/user, the engine's socket.
-            PrivateTmp = true;
-            NoNewPrivileges = true;
-          };
-        }
-      ) slotNumbers
-    );
+            wantedBy = [ "multi-user.target" ];
+            # No slot restarts on a switch. A restart would kill the job the unit is running, and every slot is ephemeral:
+            # systemd reloads the changed definition, and each slot mints its new labels, image and limits at its next
+            # one-job restart (one job, de-register, restart). Cost: a change reaches a slot when its running job ends, and an
+            # idle slot keeps its old registration until it takes a job. A change that must apply at once (a limit, a
+            # security fix) uses `/etc/myparcelle-ci/drain on`, wait, apply, then `off` (docs/hosts.md); a manual
+            # restart while the drain flag is set is skipped and leaves the slot down.
+            restartIfChanged = false;
+            # An unverified teardown leaves the durable lease in place. The
+            # operator checks job state before releasing the slot again.
+            # Both the lease and the drain flag are named here for boot and manual starts.
+            # systemd tests Condition*= only on a start from inactive, never on a Restart=
+            # restart (that start begins in auto-restart-queued, an activating state), so both
+            # gates are enforced again by the ExecCondition list below, which runs on every
+            # start and whose skip Restart=always does not retry.
+            unitConfig.ConditionPathExists = [
+              "!${leaseFile slot}"
+              "!${drainFlag}"
+            ];
+            # Waiting for the token, or for GitHub, retries forever.
+            startLimitIntervalSec = 0;
+            serviceConfig = {
+              Environment = [ "HOME=/root" ];
+              RuntimeDirectory = "myparcelle-ci-runner-${toString slot}";
+              RuntimeDirectoryMode = "0700";
+              StateDirectory = "myparcelle-ci-slot-${toString slot}";
+              StateDirectoryMode = "0700";
+              # Every start, the restart after a job too: a leased slot (unverified teardown) or a
+              # drained host skips it before ExecStartPre can mint a registration. A skip is not a
+              # failure, and Restart=always does not restart a unit its ExecCondition skipped.
+              ExecCondition = [
+                "${lib.getExe' pkgs.coreutils "test"} ! -e ${leaseFile slot}"
+                "${lib.getExe' pkgs.coreutils "test"} ! -e ${drainFlag}"
+              ];
+              ExecStartPre = [
+                "${asCI} ${lib.getExe prepare} ${slotNetwork slot}"
+                "${lib.getExe reserveSlot} ${toString slot}"
+                "${lib.getExe mintRunner} ${toString slot} ${lib.escapeShellArg (builtins.toJSON (slots.runnerLabels slot))}"
+              ];
+              ExecStart =
+                if light != null then
+                  "${lib.getExe startLightJob} ${toString slot} ${light.memory} ${light.cpus} ${slotNetwork slot}"
+                else
+                  "${lib.getExe startJob} ${toString slot} ${engineMemory slot} ${slotNetwork slot}";
+              ExecStopPost = "${lib.getExe stopJob} ${toString slot}";
+              Restart = "always";
+              RestartSec = 5;
+              TimeoutStartSec = "20min";
+              # A job's own ceiling is the workflow's timeout-minutes.
+              TimeoutStopSec = 90;
+              # Not ProtectHome: it would hide /run/user, the engine's socket.
+              PrivateTmp = true;
+              NoNewPrivileges = true;
+            };
+          }
+        ) slotNumbers
+      );
+    };
   };
 }

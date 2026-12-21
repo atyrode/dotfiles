@@ -2,7 +2,8 @@
 # main and the one line every new shell says while an update is waiting (ADR
 # 0008, "The flow", step 5). Nothing here activates anything: an update is a
 # prompt, and `atyrode apply` is the operator's answer to it. A portable
-# profile is not a fleet member, has no ATYRODE_HOST, and gets none of this.
+# profile sets ATYRODE_HOST to a bootstrap profile ID (not a fleet host in
+# fleet/hosts.nix), is not a fleet member, and gets none of this.
 {
   config,
   lib,
@@ -11,7 +12,11 @@
 }:
 let
   managedHostId = config.home.sessionVariables.ATYRODE_HOST or null;
-  fleetMember = managedHostId != null;
+  # Compare against fleet/hosts.nix directly rather than reading host.json:
+  # systemd.user.services feeds into xdg.configFile, so inspecting host.json
+  # here would cause infinite recursion.
+  fleetHosts = import ../../../fleet/hosts.nix;
+  fleetMember = managedHostId != null && builtins.hasAttr managedHostId fleetHosts;
   atyrode = lib.getExe pkgs.atyrode;
 in
 {

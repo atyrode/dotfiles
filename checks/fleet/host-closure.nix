@@ -1,5 +1,6 @@
 {
   budgets,
+  ciHostToplevels ? { },
   hostConfigs,
   lib,
   pkgs,
@@ -27,6 +28,22 @@ let
     };
 
   measured = lib.mapAttrsToList measure budgeted;
+
+  measuredCiHosts = lib.mapAttrsToList (name: toplevel: {
+    inherit name;
+    closure = pkgs.closureInfo { rootPaths = [ toplevel ]; };
+  }) ciHostToplevels;
+
+  enforceCiHost = m: ''
+    ci_nar_bytes="$(cat ${m.closure}/total-nar-size)"
+    ci_store_paths="$(wc -l < ${m.closure}/store-paths)"
+    printf 'ci %s: %s NAR bytes, %s store paths\n' \
+      ${lib.escapeShellArg m.name} "$ci_nar_bytes" "$ci_store_paths"
+    if grep -iE 'omp-configured|clever-tools|atyrode-clever' ${m.closure}/store-paths >&2; then
+      echo "CI host ${m.name} closure must not reference omp-configured or clever-tools" >&2
+      failed=1
+    fi
+  '';
 
   enforce = m: ''
     nar_bytes="$(cat ${m.closure}/total-nar-size)"
@@ -66,6 +83,7 @@ pkgs.runCommand "check-host-closure-${system}"
     failed=0
     report='[]'
     ${lib.concatMapStrings enforce measured}
+    ${lib.concatMapStrings enforceCiHost measuredCiHosts}
     [ "$failed" -eq 0 ] || exit 1
     mkdir -p "$out"
     printf '%s' "$report" | jq . > "$out/host-closure.json"

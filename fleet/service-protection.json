@@ -25,6 +25,13 @@
       "owner": "modules/nixos/vps.nix (virtualisation.docker.rootless)",
       "reason": "the development hub's containers run under the rootless engine and stop with it",
       "impact": "it runs the development hub's containers, and stopping it interrupts every one of them"
+    },
+    {
+      "scope": "system",
+      "service": "ovnfs.service",
+      "owner": "modules/nixos/ovnfs.nix",
+      "reason": "every active ~/checkouts/* working tree is a FUSE mount served by this daemon; restarting or stopping it unmounts every checkout and disrupts live sessions",
+      "impact": "it serves every active ~/checkouts/* working tree, and restarting or stopping it unmounts all of them"
     }
   ]
 }

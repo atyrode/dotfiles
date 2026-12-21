@@ -599,6 +599,18 @@ in
       }
     ];
 
+    # CI hosts carry no agent tools or Clever Cloud credentials, so omit the
+    # OMP runtime and clever-tools wrapper from `atyrode` (keeping both out of
+    # the host closure while preserving `atyrode` itself).
+    nixpkgs.overlays = lib.mkAfter [
+      (_: prev: {
+        atyrode = prev.atyrode.override {
+          includeAgentRuntime = false;
+          includeClever = false;
+        };
+      })
+    ];
+
     # Compressed swap in RAM (matching modules/nixos/dev-memory.nix, proven on
     # dev-01): 25% of 32 GiB = 8 GiB uncompressed swap. At ~2.5-3x zstd
     # compression, cold anonymous and tmpfs pages fit in ~3 GiB of RAM,

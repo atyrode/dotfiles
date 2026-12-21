@@ -270,7 +270,7 @@ The token goes away host by host once the CI registrar below is on
 `ci-01` and `ci-02` stay on the token until Phase 2): the host then
 declares the generated var `myparcelle-ci-registrar` (an ed25519 key, root
 0400) instead of the token, and holds no GitHub credential. See
-[CI host registrar](hosts.md#ci-host-registrar).
+[CI host registrar](ci-hosts.md#ci-host-registrar).
 
 The optional WSL burst pool (the PC) holds no GitHub credential. Its runners
 sit in tyrode-dev's organisation runner group of
@@ -611,7 +611,7 @@ App's downloaded `.pem` with `clan vars set dev-01 github-registrar-app/private-
 (prefix `clan` with `nix shell nixpkgs#age-plugin-se -c` on Linux). Without a
 published key for every configured host, or without the App's ID, the configuration does
 not evaluate cleanly (the assertion fails). Each host's side is `myparcelle.ciHost.registrar.enable`
-([CI host registrar](hosts.md#ci-host-registrar)): off by default, with it
+([CI host registrar](ci-hosts.md#ci-host-registrar)): off by default, with it
 the host's slots mint and forget, and its drain reads and deletes, through
 these verbs over `ssh ci-reg-<host>@dev-01.tyrode.dev`, with dev-01's host key
 pinned and the generated key above (`vars/per-machine/<host>/myparcelle-ci-registrar/public-key`,
@@ -859,8 +859,8 @@ The first is a `pre-commit` hook that Home Manager installs on every machine
 ([`modules/home/git/pre-commit`](../modules/home/git/pre-commit)). Git's hooks path is global
 here, so it runs in **every repository you commit to**, not only this one: a
 credential-shaped stage is refused before it exists in any history, with the
-file, the line, and the rule named and the value redacted. A deliberate
-exception is `git commit --no-verify`. The hook then hands over to the
+file, the line, and the rule named and the value redacted. For a confirmed
+false positive, add its fingerprint to `.gitleaksignore`. The hook then hands over to the
 repository's own `pre-commit`, which a global hooks path would otherwise hide
 from git; the `pre-push` hook does the same for a repository's own `pre-push`.
 

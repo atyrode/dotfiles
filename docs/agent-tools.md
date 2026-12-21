@@ -925,7 +925,7 @@ pair merges itself. Pass package names to narrow a manual refresh; for
 example, `ci/update-pins.sh omp` changes only OMP. The scheduled job does not
 refresh WSL CI service-image digests. The explicit `ci/update-pins.sh warm`
 target refreshes the Docker Hub digests in `modules/nixos/myparcelle-ci-images.nix`
-without changing their tags (see docs/hosts.md § Warm set).
+without changing their tags (see docs/wsl-ci.md § Warm set).
 A red run remains open for curation when upstream bundled content changes.
 Commits pushed onto that open PR survive later refreshes that compute the same
 pins; a newer upstream release replaces the branch with a fresh bump.
@@ -940,11 +940,11 @@ and Go dependency hashes. It does not update the installed skill. Review
 changes to the upstream skill separately, and keep the local branch-and-PR
 workflow and source-write restrictions when adopting them.
 
-Claude Code uses the locked nixpkgs installer and wrapper with a
-[repository-owned release manifest](../lib/packages.nix). For a targeted bump,
-update its version and the three supported platform checksums from the vendor's
-uncompressed `manifest.json`. Nix still owns binary updates; a Claude release
-does not require changing the shared nixpkgs input.
+Claude Code comes directly from the locked `nixpkgs` input (allowed in
+`allowedUnfreePackages` in [`lib/packages.nix`](../lib/packages.nix) and
+installed by [`modules/home/profiles/agent-tools.nix`](../modules/home/profiles/agent-tools.nix)),
+with no separate repository-owned release manifest; it updates when
+`flake.lock` advances `nixpkgs`.
 
 When the pin PR has been open for more than a day, the workflow's
 `report-stalled` job opens the issue "Pin refresh PR is not landing". The issue

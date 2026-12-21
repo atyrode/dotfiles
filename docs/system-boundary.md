@@ -147,7 +147,7 @@ only the consumer's other configured runner routes are available.
 abandons in-flight jobs. Shutting down the PC also fails those jobs.
 While the pool is enabled or draining, `atyrode apply` on WSL refuses to
 switch generations. From a terminal it drains the pool first and restores it
-after the attestation ([procedure](hosts.md#wsl-ci-apply-and-attest)); without
+after the attestation ([procedure](wsl-ci.md#wsl-ci-apply-and-attest)); without
 a terminal, run `ci-burst off` and wait for it to finish before applying.
 Non-mutating previews still work.
 To resume an enabled toggle at Windows sign-in without a terminal, configure
@@ -176,7 +176,7 @@ Replace `status` with exactly `on`, `off`, `auto-on`, `idle-off`, `epoch`,
 dev-01 controller's own; see below; the button verbs read `<epoch> <deadline>`
 on standard input). The toggle key has no shell,
 PTY, forwarding, or remote attestation verb (agent administration is a separate
-[key and login](hosts.md#wsl-agent-access)). The command and any refusal are
+[key and login](wsl-ci.md#wsl-agent-access)). The command and any refusal are
 logged under `ci-burst-remote` in the WSL journal. SSH runs that helper directly
 from the system closure; it is not installed on the operator's PATH.
 The toggle's sshd session opens no logind session (`pam_systemd` is off for
@@ -184,10 +184,10 @@ The toggle's sshd session opens no logind session (`pam_systemd` is off for
 for a user manager, and its login shell is `dash`, which reads no system shell init
 (that init calls Windows interop and can block); `checks.<system>.wsl-ci-toggle-ssh` runs the real endpoint
 in a VM and requires an answer within 15 s. Follow the local
-[apply and attestation procedure](hosts.md#wsl-ci-apply-and-attest) after a verifier-policy change.
+[apply and attestation procedure](wsl-ci.md#wsl-ci-apply-and-attest) after a verifier-policy change.
 Attestation binds native TCP/UDP canaries only on the WSL virtual switch (NAT mode)
 or on the loopback Windows shares with the guest (mirrored mode, see
-[Networking mode: mirrored](hosts.md#wsl-ci-apply-and-attest)) and uses a disposable guest namespace for LAN/overlay/metadata controls; it
+[Networking mode: mirrored](wsl-ci.md#wsl-ci-apply-and-attest)) and uses a disposable guest namespace for LAN/overlay/metadata controls; it
 opens no listener on the physical LAN. It checks all three runner/DinD slots
 and publishes the new receipt only after both fixtures are cleaned up.
 Only the final `OK` confirms the attestation passed and burst remained off.
@@ -225,14 +225,16 @@ reports them. If the guest cannot reach the canary, the verifier says to run an
 elevated `atyrode apply wsl`.
 
 Under mirrored networking the canary listens on `127.0.0.1` only, and the same
-two rules are scoped to `127.0.0.1` and `::1` as local and remote address
-(`wsl-ci-firewall.ps1` takes the declared networking mode), so the LAN is not
+two rules are scoped to `127.0.0.1` as local and remote address only (never
+`::1`, which Windows rejects in a firewall rule and mirrored mode does not bridge
+for IPv6 loopback between guest and host; `wsl-ci-firewall.ps1` takes the
+declared networking mode), so the LAN is not
 admitted by them at all; NAT keeps `LocalSubnet`. The first mirrored apply
 reports the rules as `change` and an elevated apply rewrites them. Whether
 Windows applies a rule to the guest's loopback traffic is only known from a live
 attestation. The Windows phase also writes the networking mode to `.wslconfig`
 and reads the Hyper-V firewall of the VM
-([hosts.md](hosts.md#wsl-ci-apply-and-attest)).
+([wsl-ci.md](wsl-ci.md#wsl-ci-apply-and-attest)).
 
 Under NAT the rule is not what keeps the LAN out. The canary binds only the WSL gateway
 and the vEthernet link-local address
@@ -379,7 +381,7 @@ starts the pool if the attestation and cutoff checks pass. To allow automatic
 starts without starting jobs now, use `sudo ci-burst release`. `ci-burst status`
 shows the hold. The dev-01 toggle key cannot set or release it.
 A hold you set before `atyrode apply` stays set through the apply and its
-[automatic attestation](hosts.md#wsl-ci-apply-and-attest), even without a
+[automatic attestation](wsl-ci.md#wsl-ci-apply-and-attest), even without a
 terminal. Automatic attestation only releases a hold it or the apply took.
 A drain record is honoured only while the hold it names is unchanged;
 `ci-burst off` and `release` discard it.

@@ -701,7 +701,7 @@ alternative. Review and planning prefer Astra at xhigh and use Opus at High
 effort where Astra is not served; their chain is Opus, then Luna at xhigh. The
 advisor prefers Terra at low effort and uses Haiku at low effort otherwise,
 with Luna as its chain; it does not block the primary agent while catching up.
-Workers use Sonnet 5.5 at High effort, falling back to Luna. Each role can fall
+Workers use Sonnet 5.6 at High effort, falling back to Luna. Each role can fall
 back to the other provider, including widget, memory and vision. The configured
 role values and fallback targets name subscription models only, never Fable or
 an API-credit provider; this is configuration, not a runtime exclusion (see

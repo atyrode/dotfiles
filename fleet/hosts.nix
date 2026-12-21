@@ -108,6 +108,11 @@
     # settled: slot 4 is dropped; slots 1-3 and the two light slots are
     # unchanged. Set it back to 4 to restore (docs/hosts.md § CI host capacity).
     ciHeavySlots = 3;
+    # Per-heavy-slot GATE_CORES budget (default three). With three heavy slots
+    # on 12 vCPUs, four budgets all 12 cores (3 * 4 = 12, matching ci-01 and
+    # ci-02's 4 * 3 = 12) while keeping myParcelle's playwrightWorkers() at
+    # floor(4 / 3) = 1. Delete together with ciHeavySlots to restore 4 * 3.
+    ciGateCores = 4;
     nixTrustedUsers = [
       "root"
       "alex"

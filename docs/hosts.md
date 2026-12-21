@@ -446,8 +446,10 @@ wait for its running jobs, apply, then end the drain: each slot then starts from
 the applied definition. With the drain set a manual start or restart of a slot is
 skipped (it exits 0 and the slot stays down), so slots cannot be restarted one
 at a time under it.
-Each runner gets `GATE_CORES=3` so four concurrent jobs (three on `ci-03`) size their workers for the
-12 vCPUs together, not 12 each. Runner containers have no memory limit of their own
+Each heavy runner gets `GATE_CORES=3` on `ci-01` and `ci-02` (`4 × 3 = 12`) and
+`GATE_CORES=4` on `ci-03` (`3 × 4 = 12`, via `ciGateCores` in `fleet/hosts.nix`)
+so concurrent jobs size their workers for the 12 vCPUs together, not 12 each.
+Runner containers have no memory limit of their own
 (the application under test reads its cgroup limit and refuses heavy work near it);
 the account's 29 GiB slice bounds them together.
 The fifth runner (slot 5) registers with `ci-01-light` and `ci-01-host`.
@@ -689,7 +691,13 @@ What stays served, fleet-wide (pinned by `ci-host-slot-capacity`):
   instead of three. `ci-03` can no longer build a release image; either of
   the other hosts still can.
 - `ci-01-light` and `ci-untrusted-light`: slots 5 and 6, unchanged.
-- `GATE_CORES` stays 3, so `ci-03`'s three jobs budget 9 of its 12 vCPUs.
+- `GATE_CORES` is 4 on `ci-03` (`ciGateCores = 4` in
+  [`fleet/hosts.nix`](../fleet/hosts.nix), default 3 on four-slot hosts), so
+  `ci-03`'s three heavy jobs budget all 12 vCPUs (`3 × 4 = 12`, matching
+  `ci-01` and `ci-02`'s `4 × 3 = 12`) within the unchanged `1200%` account
+  slice quota while keeping myParcelle's `playwrightWorkers()` at
+  `floor(4 / 3) = 1`. Evaluation rejects any host whose
+  `ciGateCores × ciHeavySlots` exceeds 12.
 
 **Prerequisites.** Apply `ci-03` only when both of these hold:
 
@@ -738,12 +746,19 @@ inspect before removing the directory. Afterwards the runner list of
 are inferred from the drain's design (#1187), the switch's behaviour and the
 unit's source.
 
-**Rollback.** Set `ciHeavySlots` back to four (delete the line from the
-`ci-03` entry of `fleet/hosts.nix`), set `ci-03 = 4` in
-`checks/fleet/ci-host-slot-capacity.nix`, and `atyrode apply ci-03`. Nothing
-is stopped: slots 1, 2, 3, 5 and 6 have the same unit text, and slot 4 is
-created and started like a new slot, with a fresh state directory and lease,
-and registers `ci-03-4-…` with `ci-01-production-image`. No drain is needed.
+**Rollback.** To restore `ci-03` to four heavy slots at `GATE_CORES=3`, delete
+both `ciHeavySlots` and `ciGateCores` from the `ci-03` entry of
+`fleet/hosts.nix`, set `ci-03 = 4` in `expectedHeavy` and `ci-03 = 3` in
+`expectedGateCores` in `checks/fleet/ci-host-slot-capacity.nix`, and run
+`atyrode apply ci-03`. Because every slot sets `restartIfChanged = false`,
+running jobs on slots 1–3 are not stopped: slots 1–3 pick up `GATE_CORES=3` at
+their next one-job restart, slots 5 and 6 are unchanged, and slot 4 is created
+and started like a new slot, with a fresh state directory and lease, and
+registers `ci-03-4-…` with `ci-01-production-image`. No drain is needed (drain
+first only if you want slots 1–3 to switch `GATE_CORES` immediately). To roll
+back `GATE_CORES=4` alone while keeping three heavy slots, delete only
+`ciGateCores = 4` from `fleet/hosts.nix`, set `ci-03 = 3` in
+`expectedGateCores`, and `atyrode apply ci-03`.
 
 ### Memory pressure on dev-01
 

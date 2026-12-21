@@ -41,13 +41,12 @@ in
 
     environment = {
       HOME = host.homeDirectory;
-      # Its live heap is mostly one record per cache snapshot, loaded at start
-      # (4.3 GB for 224 checkouts, 9 Dec 2026), and its checkouts keep it busy
-      # enough that it never returns idle heap. Go's default GOGC=100 let it hold
-      # twice that, 9-18 GB, before earlyoom killed it. Collect at half the live
-      # heap and at 8 GiB whatever the live heap, at some CPU cost past that.
-      GOGC = "50";
-      GOMEMLIMIT = "8GiB";
+      # Leave GOGC and GOMEMLIMIT at Go's defaults. A low GOMEMLIMIT (previously
+      # 8 GiB with GOGC=50) causes GC thrashing (500-1387% CPU observed) when
+      # fragmented ovnfs spans exceed the limit even after live heap drops
+      # (e.g. 2.9-4.3 GiB live / 10.1-11.5 GiB in use on a 62 GiB RAM host).
+      # earlyoom ignore and OOMScoreAdjust = -500 stay unchanged; checkout
+      # hygiene and upstream stencil-hq/ovnfs#169 bound real memory growth.
     };
     path = [
       # NixOS appends /bin to each entry when constructing the service PATH.

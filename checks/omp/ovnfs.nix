@@ -138,6 +138,10 @@ assert lib.all (
   )
   && unit.User == username
   && daemon.environment.HOME == homeDirectory
+  # Keep Go's GC defaults unclamped; a low GOMEMLIMIT thrashes CPU when
+  # fragmented spans exceed the limit (stencil-hq/ovnfs#169).
+  && (daemon.environment.GOMEMLIMIT or null) == null
+  && (daemon.environment.GOGC or null) == null
   && builtins.head path == security.wrapperDir
   && builtins.elem "${lib.getBin pkgs.git}/bin" path
   && builtins.elem "${lib.getBin pkgs.jujutsu}/bin" path

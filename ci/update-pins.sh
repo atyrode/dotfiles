@@ -228,7 +228,6 @@ bump_agy() {
   for pair in \
     "linux_amd64:linux-x64/cli_linux_x64" \
     "linux_arm64:linux-arm/cli_linux_arm64" \
-    "darwin_amd64:darwin-x64/cli_mac_x64" \
     "darwin_arm64:darwin-arm/cli_mac_arm64"; do
     manifest_platform="${pair%%:*}"
     asset="${pair#*:}"

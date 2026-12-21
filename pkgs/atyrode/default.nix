@@ -11,6 +11,7 @@
   codex,
   coreutils,
   curl,
+  diffutils,
   enableTestHooks ? false,
   findutils,
   # Published flake activated by `atyrode apply` without --repo. Must stay a
@@ -25,6 +26,7 @@
   gitMinimal,
   glibc,
   gnugrep,
+  gnused,
   homebrewCasks,
   hostname,
   hostRegistry,
@@ -291,6 +293,7 @@ stdenvNoCC.mkDerivation {
   runtimeSrc = ./runtime;
   disruptionSrc = ./disruption;
   inputsSrc = ./inputs;
+  ovnfsProcsSrc = ./libexec/ovnfs-procs;
   wslPathSrc = ./wsl-path;
   nativeBuildInputs = [ makeWrapper ];
   stripExclude = lib.optionals buildsWindowsHelpers [
@@ -320,6 +323,9 @@ stdenvNoCC.mkDerivation {
     install -D -m755 "$inputsSrc" "$out/libexec/atyrode-inputs"
     substituteInPlace "$out/libexec/atyrode-inputs" \
       --replace-fail '@python3@' '${python3.interpreter}'
+    install -D -m755 "$ovnfsProcsSrc" "$out/libexec/atyrode/ovnfs-procs"
+    substituteInPlace "$out/libexec/atyrode/ovnfs-procs" \
+      --replace-fail '@python3@' '${python3.interpreter}'
     install -D -m755 "$wslPathSrc" "$out/libexec/atyrode-wsl-path"
     substituteInPlace "$out/libexec/atyrode-wsl-path" \
       --replace-fail '@python3@' '${python3.interpreter}'
@@ -333,6 +339,7 @@ stdenvNoCC.mkDerivation {
       --replace-fail '@atyrode_preview_parser@' '${lib.getExe atyrode-preview}' \
       --replace-fail '@atyrode_disruption@' "$out/libexec/atyrode-disruption" \
       --replace-fail '@clever_tool@' '${lib.getExe cleverTool}' \
+      --replace-fail '@ovnfsProcs@' "$out/libexec/atyrode/ovnfs-procs" \
       --replace-fail '@atyrode_runtime@' "$out/libexec/atyrode-runtime" \
       --replace-fail '@capabilities@' '${capabilityDescriptions}' \
       --replace-fail '@flakeRef@' '${flakeRef}' \
@@ -364,16 +371,19 @@ stdenvNoCC.mkDerivation {
       --replace-fail '@windows_networking_mode@' '${(import ../../fleet/machines/wsl/address.nix).networkingMode}' \
       --replace-fail '@windows_tunnel_exe@' "$out/libexec/atyrode/windows/tern-tunnel.exe"
     wrapProgram "$out/bin/atyrode" \
+      --run 'export ATYRODE_ORIG_PATH="''${ATYRODE_ORIG_PATH:-$PATH}"' \
       --prefix PATH : ${
         lib.makeBinPath (
           [
             coreutils
             age
             curl
+            diffutils
             findutils
             gawk
             gitMinimal
             gnugrep
+            gnused
             hostname
             jq
             nh

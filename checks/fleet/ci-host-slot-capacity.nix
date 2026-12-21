@@ -1,12 +1,14 @@
-# How many heavy (engine-backed) runner slots each CI host declares, and that
-# every label myParcelle's workflows route to is still served by enough slots
-# fleet-wide. ci-01 and ci-02 run four heavy slots; ci-03 runs three
-# (`ciHeavySlots` in fleet/hosts.nix), which drops slot 4 and with it
-# `ci-01-production-image` and the 6 GiB engine from that host only. Slots 1-3
-# keep their number, network, lease, state directory and runner names, so their
-# registrations stay stable (the networks and lease gate are ci-host-slot-networks
-# and ci-host-slot-lease). Restoring ci-03 to four slots edits `expectedHeavy`
-# here together with `ciHeavySlots`.
+# How many heavy (engine-backed) runner slots and per-slot GATE_CORES each CI
+# host declares, and that every label myParcelle's workflows route to is still
+# served by enough slots fleet-wide. ci-01 and ci-02 run four heavy slots at
+# GATE_CORES=3 (4 * 3 = 12); ci-03 runs three heavy slots (`ciHeavySlots` in
+# fleet/hosts.nix) at GATE_CORES=4 (`ciGateCores` in fleet/hosts.nix, 3 * 4 =
+# 12), which drops slot 4 and with it `ci-01-production-image` and the 6 GiB
+# engine from that host only. Slots 1-3 keep their number, network, lease,
+# state directory and runner names, so their registrations stay stable (the
+# networks and lease gate are ci-host-slot-networks and ci-host-slot-lease).
+# Restoring ci-03 to four slots edits `expectedHeavy` and `expectedGateCores`
+# here together with `ciHeavySlots` and `ciGateCores`.
 {
   lib,
   pkgs,
@@ -19,6 +21,12 @@ let
     ci-02 = 4;
     ci-03 = 3;
   };
+  expectedGateCores = {
+    ci-01 = 3;
+    ci-02 = 3;
+    ci-03 = 4;
+  };
+  expectedSliceCores = 12;
   lightSlotNumbers = [
     5
     6
@@ -51,6 +59,7 @@ let
         );
         state = service.serviceConfig.StateDirectory;
         runtime = service.serviceConfig.RuntimeDirectory;
+        start = lib.head start;
         # `start-job <slot> <engine memory> <network>`; the light start has more arguments.
         engine = builtins.elemAt start 2;
       }
@@ -113,10 +122,40 @@ let
   ) ciHosts;
   # Either of ci-01 and ci-02 can build a release image without ci-03.
   productionHosts = hostsWith "ci-01-production-image";
+  # Each CI host budgets heavy slots within its 12-core account slice quota.
+  sliceBudget = lib.all (
+    name:
+    nixosConfigs.${name}.config.systemd.slices."user-940".sliceConfig.CPUQuota
+    == "${toString (expectedSliceCores * 100)}%"
+    && expectedHeavy.${name} * expectedGateCores.${name} <= expectedSliceCores
+  ) ciHosts;
+  heavyGateCoresCheck = lib.concatMapStringsSep "\n" (
+    name:
+    lib.concatMapStringsSep "\n" (n: ''
+      start=${lib.escapeShellArg slots.${name}.${toString n}.start}
+      run=$(grep -o '/nix/store/[^ ]*/bin/myparcelle-ci-run-job' "$start" | head -n 1)
+      if [[ -z $run || ! -r $run ]]; then
+        echo "${name} slot ${toString n}: could not locate myparcelle-ci-run-job from $start" >&2
+        exit 1
+      fi
+      actual=$(grep -Eo -- '--env GATE_CORES=[^ ]+' "$run")
+      if [[ $actual != "--env GATE_CORES=${toString expectedGateCores.${name}}" ]]; then
+        echo "${name} slot ${toString n}: expected --env GATE_CORES=${
+          toString expectedGateCores.${name}
+        }, got '$actual' in $run" >&2
+        exit 1
+      fi
+    '') (heavyNumbers name)
+  ) ciHosts;
 in
 assert lib.assertMsg (
   lib.attrNames expectedHeavy == lib.sort lib.lessThan ciHosts
 ) "ci-host-slot-capacity must state the heavy slot count of every CI host";
+assert lib.assertMsg (
+  lib.attrNames expectedGateCores == lib.sort lib.lessThan ciHosts
+) "ci-host-slot-capacity must state GATE_CORES of every CI host";
+assert lib.assertMsg sliceBudget
+  "every CI host must keep a 1200% account CPUQuota with heavySlotCount * GATE_CORES <= 12";
 assert lib.assertMsg declared
   "each CI host must declare heavy slots 1..N (ci-01 and ci-02 four, ci-03 three) plus light slots 5 and 6, and no other slot";
 assert lib.assertMsg identity
@@ -132,5 +171,6 @@ assert lib.assertMsg (
   lib.elem "ci-01" productionHosts && lib.elem "ci-02" productionHosts
 ) "ci-01 and ci-02 must keep a ci-01-production-image slot while ci-03 lacks one";
 pkgs.runCommand "check-ci-host-slot-capacity" { } ''
+  ${heavyGateCoresCheck}
   touch "$out"
 ''

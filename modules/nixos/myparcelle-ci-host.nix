@@ -1,8 +1,9 @@
 # ci-01, ci-02 and ci-03: the dedicated GitHub Actions runner hosts for myParcelle's
 # CI (myParcelle's deploy/README.md § The CI host contract). The machines are
 # the same size and import this one module; the machine's name, in its
-# runner names and journal lines, and its heavy slot count (`ciHeavySlots` in
-# fleet/hosts.nix: four, three on ci-03) tell them apart. The runners follow the
+# runner names and journal lines, its heavy slot count (`ciHeavySlots` in
+# fleet/hosts.nix: four, three on ci-03) and its per-slot core budget
+# (`ciGateCores`: three, four on ci-03) tell them apart. The runners follow the
 # same shape as dev-01's (myparcelle-ci-runners.nix), which this module does
 # not touch; what differs is stated here so a reader of one need not diff the
 # other.
@@ -85,11 +86,12 @@
 # Slots are not CPU-pinned: cgroup weight shares the account's 12-core quota
 # (CPU weight 50 favours the host's own services under contention). Without an
 # affinity mask every job would see 12 CPUs and size its workers (myParcelle's
-# GATE_CORES, else availableParallelism) for all of them, so each runner gets
-# GATE_CORES=3 (`gateCores` below): four jobs then budget 12 cores together. A
-# three-slot host keeps GATE_CORES=3, so its three jobs budget 9 of the 12
-# cores and leave the rest to the host and the light slots. Counts
-# and the budget remain a starting point to tune.
+# GATE_CORES, else availableParallelism) for all of them, so each heavy runner
+# gets GATE_CORES (`gateCores` below, default 3, overridden via `ciGateCores`
+# in fleet/hosts.nix): four jobs at 3 (`ci-01`, `ci-02`) or three jobs at 4
+# (`ci-03`) each budget 12 cores together within the 12-core slice quota, while
+# myParcelle's playwrightWorkers() stays at floor(4 / 3) = 1. Counts and the
+# budget remain a starting point to tune.
 #
 # Priority: when a heavy slot's runner receives its job, the slot sets the CPU
 # weight of the job's two containers from the job message the runner logs
@@ -133,9 +135,25 @@ let
   repository = "tyrode-dev/myParcelle";
   # The slots and their labels: shared with dev-01's registrar broker.
   slots = import ./myparcelle-ci-slots.nix { inherit lib host hostId; };
-  inherit (slots) productionImageSlot lightSlots slotNumbers;
+  inherit (slots)
+    heavySlotCount
+    lightSlots
+    productionImageSlot
+    slotNumbers
+    ;
   engineMemory = slot: if slot == productionImageSlot then "6g" else "2560m";
-  gateCores = 3;
+  sliceCores = 12;
+  # Each heavy slot receives GATE_CORES (default 3; `ciGateCores` in
+  # fleet/hosts.nix) so concurrent heavy jobs never budget past the account's
+  # 12-core slice quota.
+  gateCores =
+    let
+      cores = host.ciGateCores or 3;
+    in
+    if builtins.isInt cores && cores >= 1 && cores * heavySlotCount <= sliceCores then
+      cores
+    else
+      throw "myparcelle-ci-host: ciGateCores for ${hostId} must be a positive integer with ciGateCores * heavySlotCount <= ${toString sliceCores}, not ${builtins.toJSON cores} (${toString heavySlotCount} heavy slots)";
   registrar = config.myparcelle.ciHost.registrar;
 
   # Root-only, placed by sops-nix from the clan var below.
@@ -602,7 +620,7 @@ in
       sliceConfig = {
         MemoryHigh = "28G";
         MemoryMax = "29G";
-        CPUQuota = "1200%";
+        CPUQuota = "${toString (sliceCores * 100)}%";
         CPUWeight = 50;
       };
     };

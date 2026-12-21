@@ -106,6 +106,7 @@ let
 in
 {
   inherit
+    heavySlotCount
     labels
     lightSlots
     productionImageSlot

@@ -54,7 +54,9 @@ let
   configuredStub = pkgs.callPackage ../../pkgs/omp-configured {
     omp = stubOmp;
   };
-  brokerTokenFile = "/tmp/check-agent-auth-broker/auth-broker.token";
+  # Placeholder root replaced with a per-run mktemp directory in omp-auth-broker.nix.
+  brokerFixtureRoot = "/@CHECK_AGENT_AUTH_BROKER_ROOT@";
+  brokerTokenFile = "${brokerFixtureRoot}/auth-broker.token";
   evalAgentTools =
     platformPkgs: extraAgentTools:
     (lib.evalModules {
@@ -111,10 +113,10 @@ let
             };
 
             config = {
-              xdg.configHome = "/tmp/check-agent-auth-broker/xdg-config";
-              xdg.dataHome = "/tmp/check-agent-auth-broker/xdg-data";
-              xdg.stateHome = "/tmp/check-agent-auth-broker/xdg-state";
-              xdg.cacheHome = "/tmp/check-agent-auth-broker/xdg-cache";
+              xdg.configHome = "${brokerFixtureRoot}/xdg-config";
+              xdg.dataHome = "${brokerFixtureRoot}/xdg-data";
+              xdg.stateHome = "${brokerFixtureRoot}/xdg-state";
+              xdg.cacheHome = "${brokerFixtureRoot}/xdg-cache";
               services.ollama.enable = false;
               # A fixture is not a clan machine, so nothing sets the broker
               # role for it; the serve fixtures name a token path under the
@@ -179,6 +181,7 @@ let
 in
 {
   inherit
+    brokerFixtureRoot
     brokerTokenFile
     configuredStub
     darwinAgentTools

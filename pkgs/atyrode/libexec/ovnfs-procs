@@ -1,0 +1,129 @@
+#!@python3@
+"""List active processes holding a cwd or open file descriptor under a checkout path."""
+
+import os
+import subprocess
+import sys
+
+
+def _normalize_prefixes(checkout_path):
+    """Return deduplicated absolute path prefixes (raw abspath and realpath)."""
+    prefixes = []
+    for candidate in (os.path.abspath(checkout_path), os.path.realpath(checkout_path)):
+        cleaned = candidate.rstrip("/") or "/"
+        if cleaned not in prefixes:
+            prefixes.append(cleaned)
+    return prefixes
+
+
+def _matches_checkout(target, prefixes):
+    if not target or not target.startswith("/"):
+        return False
+    if target.endswith(" (deleted)"):
+        target = target[: -len(" (deleted)")]
+    for prefix in prefixes:
+        if prefix == "/":
+            return True
+        if target == prefix or target.startswith(prefix + "/"):
+            return True
+    return False
+
+
+def _scan_linux_proc(prefixes, self_pid, proc_root="/proc"):
+    matches = {}
+    entries = os.listdir(proc_root)
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        pid = int(entry)
+        if pid == self_pid:
+            continue
+        pid_dir = os.path.join(proc_root, entry)
+        cwd_path = os.path.join(pid_dir, "cwd")
+        try:
+            target = os.readlink(cwd_path)
+            if _matches_checkout(target, prefixes):
+                matches.setdefault(pid, target)
+                continue
+        except OSError:
+            pass
+        fd_dir = os.path.join(pid_dir, "fd")
+        try:
+            fds = os.listdir(fd_dir)
+        except OSError:
+            continue
+        for fd_name in fds:
+            try:
+                target = os.readlink(os.path.join(fd_dir, fd_name))
+            except OSError:
+                continue
+            if _matches_checkout(target, prefixes):
+                matches.setdefault(pid, target)
+                break
+    return sorted(matches.items())
+
+
+def parse_lsof_fpn(output, prefixes, self_pid):
+    """Parse `lsof -u <uid> -F pn` output without invoking `lsof +D`."""
+    matches = {}
+    current_pid = None
+    for line in output.splitlines():
+        if not line:
+            continue
+        tag, value = line[0], line[1:]
+        if tag == "p":
+            current_pid = int(value) if value.isdigit() else None
+        elif tag == "n" and current_pid is not None and current_pid != self_pid:
+            if _matches_checkout(value, prefixes):
+                matches.setdefault(current_pid, value)
+    return sorted(matches.items())
+
+
+def _scan_darwin_lsof(prefixes, self_pid):
+    uid = str(os.getuid())
+    proc = subprocess.run(
+        ["/usr/sbin/lsof", "-n", "-P", "-w", "-u", uid, "-F", "pn"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    if proc.returncode != 0:
+        detail = proc.stderr.strip() or f"exit {proc.returncode}"
+        raise RuntimeError(f"lsof failed: {detail}")
+    return parse_lsof_fpn(proc.stdout, prefixes, self_pid)
+
+
+def main(argv=None):
+    args = sys.argv[1:] if argv is None else argv
+    if len(args) == 1 and args[0] in ("-h", "--help"):
+        print("Usage: ovnfs-procs CHECKOUT_PATH")
+        return 0
+    if len(args) != 1:
+        print("Usage: ovnfs-procs CHECKOUT_PATH", file=sys.stderr)
+        return 64
+    checkout_path = args[0]
+    if not checkout_path:
+        print("ovnfs-procs: checkout path must not be empty", file=sys.stderr)
+        return 64
+    prefixes = _normalize_prefixes(checkout_path)
+    self_pid = os.getpid()
+    try:
+        if sys.platform.startswith("linux"):
+            matches = _scan_linux_proc(prefixes, self_pid)
+        elif sys.platform == "darwin":
+            matches = _scan_darwin_lsof(prefixes, self_pid)
+        else:
+            print(f"ovnfs-procs: unsupported platform: {sys.platform}", file=sys.stderr)
+            return 69
+    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        print(f"ovnfs-procs: {exc}", file=sys.stderr)
+        return 69
+    for pid, target in matches:
+        print(f"{pid}\t{target}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

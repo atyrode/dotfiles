@@ -378,6 +378,10 @@ let
       inherit pkgs;
       atyrode = systemDoctorAtyrode;
     };
+    atyrode-ovnfs = import ./atyrode/atyrode-ovnfs.nix {
+      inherit pkgs;
+      inherit (pkgs) atyrode;
+    };
     atyrode-store-notice = import ./atyrode/atyrode-store-notice.nix {
       inherit pkgs;
       atyrode = systemDoctorAtyrode;

@@ -16,6 +16,7 @@ readonly registry='@registry@'
 readonly atyrode_preview_parser='@atyrode_preview_parser@'
 readonly atyrode_disruption='@atyrode_disruption@'
 readonly clever_tool='@clever_tool@'
+readonly ovnfs_procs='@ovnfsProcs@'
 readonly atyrode_runtime='@atyrode_runtime@'
 readonly capability_inventory='@capabilities@'
 readonly homebrew_brewfile='@homebrew_brewfile@'
@@ -93,6 +94,8 @@ apply_job_worker=0
 . "$lib_dir/fleet.sh"
 # shellcheck source=lib/context.sh
 . "$lib_dir/context.sh"
+# shellcheck source=lib/ovnfs.sh
+. "$lib_dir/ovnfs.sh"
 # shellcheck source=lib/session.sh
 . "$lib_dir/session.sh"
 # shellcheck source=lib/operator.sh
@@ -121,6 +124,7 @@ Usage:
   atyrode provision machine-key --repo PATH
   atyrode context [show] [--json]
   atyrode context render
+  atyrode ovnfs clean [--dry-run] [--min-age-hours N]
   atyrode session NAME --origin URL [--repo PATH] [-- OMP_ARGS...]
   atyrode operator show
   atyrode operator init
@@ -245,6 +249,14 @@ never secret values. Auth checks may contact providers (gh: up to 10s; Clever:
 up to two 15s calls). Undeclared clone/checkout paths remain null.
 session verifies the expected fetch URL, fetches the remote's default branch,
 and starts OMP in a fresh ovnfs checkout without switching the source tree.
+When OMP exits, it removes that checkout only if it is idle, clean, and pushed;
+dirty, unpushed, stashed, or busy checkouts are kept.
+ovnfs clean scans idle checkouts and removes only those that are at least
+--min-age-hours old (default 24), have no active processes holding a cwd or open
+file descriptor inside them, have a clean working tree and no stash, and have
+HEAD reachable from a remote-tracking branch. It checks daemon liveness without
+autostarting, passes GIT_OPTIONAL_LOCKS=0 to git reads, and removes via
+ovnfs rm --if-id --if-touched (never --force or ovnfs prune).
 operator is this device's own age identity, the one that edits secrets: every
 fixed host holds one, minted where it is used and never copied. On a Mac it is
 minted inside the Secure Enclave by age-plugin-se and asks for Touch ID on every
@@ -306,7 +318,7 @@ main() {
   # value is never help (`rollback --to -h`), an unknown verb still fails, and
   # runtime has its own help.
   case "$subcommand" in
-    apply | settings-bootstrap | changelog | apply-status | archive | clean | rollback | fleet | auth | provision | context | operator | capabilities | doctor | host | windows)
+    apply | settings-bootstrap | changelog | apply-status | archive | clean | rollback | fleet | auth | provision | context | ovnfs | operator | capabilities | doctor | host | windows)
       case "${1:-}" in
         -h | --help)
           usage
@@ -356,6 +368,7 @@ main() {
     auth) cmd_auth "$@" ;;
     provision) cmd_provision "$@" ;;
     context) cmd_context "$@" ;;
+    ovnfs) cmd_ovnfs "$@" ;;
     session) cmd_session "$@" ;;
     operator) [[ "${1:-}" != init ]] || guard_production_mutation "operator init"; cmd_operator "$@" ;;
     capabilities) capabilities "$@" ;;

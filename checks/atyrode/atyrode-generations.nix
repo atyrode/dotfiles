@@ -118,7 +118,7 @@ pkgs.runCommand "check-atyrode-generations"
       || { echo "non-root NixOS rollback must be unavailable (exit $nixos_rollback_status)" >&2; exit 1; }
 
     # Every verb answers --help, including doctor and its families.
-    for help_verb in apply clean rollback doctor "doctor host" "doctor system" "doctor git" "doctor tools" "doctor provisioning" fleet provision windows context changelog; do
+    for help_verb in apply clean rollback doctor "doctor host" "doctor system" "doctor git" "doctor tools" "doctor provisioning" fleet provision windows context changelog ovnfs "ovnfs clean" session; do
       # shellcheck disable=SC2086
       atyrode $help_verb --help >/dev/null 2>&1 \
         || { echo "atyrode $help_verb --help must exit 0" >&2; exit 1; }

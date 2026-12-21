@@ -24,10 +24,23 @@ contacting the remote. It fetches the remote's current default branch and
 starts OMP in a fresh [ovnfs checkout](agent-tools.md#isolated-checkouts),
 without switching or editing the source tree. Put OMP options and prompts
 after `--`; `--cwd` is not allowed because the checkout is the session's cwd.
-Choose a new name for each checkout. The checkout stays available after OMP
-exits; run `ovnfs rm NAME` when you no longer need it.
+Choose a new name for each checkout. When OMP exits, `atyrode session` removes
+the checkout automatically only if it is idle, clean (no tracked edits,
+untracked files, or stash), and its `HEAD` is pushed to a remote; otherwise it
+leaves the checkout in place and prints why. Run `ovnfs rm NAME` once you no
+longer need a kept checkout, or sweep stale eligible checkouts with:
 
-Run `atyrode session --help` for the syntax.
+```sh
+atyrode ovnfs clean --dry-run            # preview eligible checkouts (default age: 24h)
+atyrode ovnfs clean --min-age-hours 0    # remove idle, clean, pushed checkouts immediately
+```
+
+`atyrode ovnfs clean` checks daemon liveness without autostarting, reads Git
+state with `GIT_OPTIONAL_LOCKS=0`, verifies no active process holds a cwd or
+open file descriptor inside the checkout, and removes only via
+`ovnfs rm --if-id --if-touched` (never `--force` or `ovnfs prune`).
+
+Run `atyrode session --help` or `atyrode ovnfs --help` for the syntax.
 
 ## Converging a machine
 

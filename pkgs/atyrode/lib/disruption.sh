@@ -95,46 +95,72 @@ candidate_link_path() { # host
   mktemp -u "$directory/candidate-$1.XXXXXXXX"
 }
 
-# One machine, one activation at a time. apply and
-# rollback take this before they read the current generation and hold it
-# past the switch, so the generation a report was computed against is the one
-# still running when the switch starts, and a concurrent rollback cannot
-# overtake it. The lock is an flock on a descriptor
-# this shell keeps open: taken by the analyzer, it lives with the open file
-# description, which the child leaves behind when it exits. /tmp because
-# root's rollback and the user's apply must contend for the same file, and
-# because a lock a user cannot see is not a lock.
-#
-# apply hands work to a child atyrode (a provisioning offer runs `context
-# render`) while it holds the lock, so the child must not
-# contend with its parent. It inherits the descriptor's number, and takes it
-# on proof rather than trust: the analyzer checks by fstat that the number
-# names the lock file and then flocks it, which a descriptor sharing the
-# parent's open file description reacquires and any other descriptor either
-# takes for real or is refused on. A number that proves nothing is ignored
-# and the lock is opened afresh.
+# One machine, one activation at a time. apply and rollback take this before
+# they read the current generation and hold it past the switch, so the
+# generation a report was computed against is the one still running when the
+# switch starts, and a concurrent rollback cannot overtake it. The lock lives
+# in a private 0700 directory (never world-writable /tmp) and is an flock on a
+# descriptor this shell keeps open: taken by the analyzer, it lives with the
+# open file description, which the child leaves behind when it exits. Child
+# commands spawned while holding the lock close that descriptor via
+# without_activation_lock_fd so restarted daemons and child tools never inherit
+# or hold the lock past the parent's exit.
 # A test-hooks build takes it from the build's own TMPDIR instead, so checks
 # running at once on a host without a sandbox (Darwin) never share one lock.
-if [[ "$test_hooks" == 1 ]]; then
-  readonly activation_lock_file="${TMPDIR:-/tmp}/atyrode-activation.lock"
-else
-  readonly activation_lock_file=/tmp/atyrode-activation.lock
-fi
+activation_lock_dir() {
+  if [[ "$test_hooks" == 1 ]]; then
+    printf '%s/atyrode-activation\n' "${TMPDIR:-/tmp}"
+  elif [[ "$(id -u)" -eq 0 ]]; then
+    printf '/run/atyrode\n'
+  else
+    printf '%s/atyrode\n' "${XDG_RUNTIME_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}}"
+  fi
+}
 activation_lock_fd=""
+without_activation_lock_fd() {
+  if [[ -n "${activation_lock_fd:-}" ]]; then
+    (
+      exec {activation_lock_fd}<&-
+      unset ATYRODE_ACTIVATION_LOCK_FD
+      "$@"
+    )
+  else
+    "$@"
+  fi
+}
 activation_lock() {
   [[ -z "$activation_lock_fd" ]] || return 0
-  { : >>"$activation_lock_file"; } 2>/dev/null || true
-  local inherited="${ATYRODE_ACTIVATION_LOCK_FD:-}"
-  if [[ "$inherited" =~ ^[0-9]+$ && -e "/dev/fd/$inherited" ]] &&
-    "$atyrode_disruption" --hold-lock-fd "$inherited" --lock-file "$activation_lock_file" 2>/dev/null; then
-    activation_lock_fd="$inherited"
-  else
-    exec {activation_lock_fd}<"$activation_lock_file" ||
-      die "$EX_UNAVAILABLE" "cannot open the activation lock $activation_lock_file"
-    "$atyrode_disruption" --hold-lock-fd "$activation_lock_fd" --lock-file "$activation_lock_file" ||
-      die "$EX_UNAVAILABLE" "another activation holds $activation_lock_file (an apply or rollback is in progress); let it finish, or inspect it with: atyrode apply-status"
+  local lock_dir lock_file dir_owner file_owner self_uid
+  lock_dir="$(activation_lock_dir)"
+  lock_file="$lock_dir/activation.lock"
+  self_uid="$(id -u)"
+  [[ ! -L "$lock_dir" ]] ||
+    die "$EX_UNAVAILABLE" "activation lock directory must not be a symlink: $lock_dir"
+  (umask 077 && mkdir -p "$lock_dir") ||
+    die "$EX_UNAVAILABLE" "cannot create the activation lock directory $lock_dir"
+  [[ -d "$lock_dir" && ! -L "$lock_dir" ]] ||
+    die "$EX_UNAVAILABLE" "activation lock directory is invalid: $lock_dir"
+  dir_owner="$(stat -c '%u' -- "$lock_dir" 2>/dev/null || true)"
+  [[ "$dir_owner" == "$self_uid" ]] ||
+    die "$EX_UNAVAILABLE" "activation lock directory $lock_dir is not owned by uid $self_uid"
+  chmod 700 "$lock_dir" ||
+    die "$EX_UNAVAILABLE" "cannot set mode 0700 on activation lock directory $lock_dir"
+  [[ ! -L "$lock_file" ]] ||
+    die "$EX_UNAVAILABLE" "activation lock file must not be a symlink: $lock_file"
+  (umask 077 && : >>"$lock_file") ||
+    die "$EX_UNAVAILABLE" "cannot create the activation lock $lock_file"
+  [[ -f "$lock_file" && ! -L "$lock_file" ]] ||
+    die "$EX_UNAVAILABLE" "activation lock path is not a regular file: $lock_file"
+  file_owner="$(stat -c '%u' -- "$lock_file" 2>/dev/null || true)"
+  [[ "$file_owner" == "$self_uid" ]] ||
+    die "$EX_UNAVAILABLE" "activation lock file $lock_file is not owned by uid $self_uid"
+  exec {activation_lock_fd}<"$lock_file" ||
+    die "$EX_UNAVAILABLE" "cannot open the activation lock $lock_file"
+  if ! "$atyrode_disruption" --hold-lock-fd "$activation_lock_fd" --lock-file "$lock_file"; then
+    exec {activation_lock_fd}<&-
+    activation_lock_fd=""
+    die "$EX_UNAVAILABLE" "another activation holds $lock_file (an apply or rollback is in progress); let it finish, or inspect it with: atyrode apply-status"
   fi
-  export ATYRODE_ACTIVATION_LOCK_FD="$activation_lock_fd"
 }
 
 # The manager commands the analyzer may ask, through the seams every other
@@ -183,7 +209,7 @@ disruption_analyze() { # host activation current candidate user scope...
   done
   [[ -x "$atyrode_disruption" ]] ||
     die "$EX_UNAVAILABLE" "the disruption analyzer is unavailable, so no activation can be shown safe"
-  "$atyrode_disruption" "${args[@]}"
+  without_activation_lock_fd "$atyrode_disruption" "${args[@]}"
 }
 
 # `--scope scope:service` is checked here rather than trusted to reach the
@@ -198,7 +224,8 @@ validate_scope() { # scope
 # it is. Painted by severity so a blocked report cannot be skimmed as fine.
 disruption_render() { # report
   local report="$1" status line
-  status="$(jq -r '.status' <<<"$report")"
+  status="$(jq -er '.status | select(type == "string")' <<<"$report" 2>/dev/null)" ||
+    status="unknown"
   case "$status" in
     safe) say "$(paint '1;32' 'disruption: safe') $(paint 2 "fingerprint $(jq -r '.fingerprint' <<<"$report")")" ;;
     blocked) say "$(paint '1;31' 'disruption: blocked')" ;;
@@ -227,11 +254,14 @@ disruption_render() { # report
 # operator looked at something other than what is about to happen.
 disruption_enforce() { # report expected candidate [acknowledged SSH removal] [protected hint] [ssh hint]
   local report="$1" expected="$2" candidate="$3" ssh_ack="${4:-}" protected_hint="${5:-}" ssh_hint="${6:-}" status fingerprint ssh_removal
-  status="$(jq -r '.status' <<<"$report")"
-  fingerprint="$(jq -r '.fingerprint' <<<"$report")"
+  status="$(jq -er '.status | select(type == "string")' <<<"$report" 2>/dev/null)" ||
+    die "$EX_UNAVAILABLE" "activation refused: the disruption report for $candidate is missing or malformed"
+  fingerprint="$(jq -r 'if (.fingerprint | type) == "string" then .fingerprint else "" end' <<<"$report" 2>/dev/null)" ||
+    die "$EX_UNAVAILABLE" "activation refused: the disruption report for $candidate is missing or malformed"
   if [[ -n "$ssh_ack" ]]; then
-    ssh_removal="$(jq -r '.sshRemovalFingerprint // empty' <<<"$report")"
-    [[ "$status" == blocked && "$ssh_ack" == "$ssh_removal" ]] ||
+    ssh_removal="$(jq -r 'if (.sshRemovalFingerprint | type) == "string" then .sshRemovalFingerprint else "" end' <<<"$report" 2>/dev/null)" ||
+      die "$EX_UNAVAILABLE" "activation refused: the disruption report for $candidate is malformed"
+    [[ "$status" == blocked && "$ssh_removal" =~ ^[0-9a-f]{64}$ && "$ssh_ack" == "$ssh_removal" ]] ||
       die "$EX_DATAERR" "activation refused: --acknowledge-ssh-removal must match the exact SSH-only blocked report; preview this transition again"
     log_event "accepted exact SSH access removal: $ssh_ack"
     log_event "disruption report: $(jq -c . <<<"$report")"
@@ -241,7 +271,7 @@ disruption_enforce() { # report expected candidate [acknowledged SSH removal] [p
   case "$status" in
     safe) ;;
     blocked)
-      if jq -e 'has("sshRemovalFingerprint")' <<<"$report" >/dev/null; then
+      if jq -e '(.sshRemovalFingerprint | type) == "string" and (.sshRemovalFingerprint | length) > 0' <<<"$report" >/dev/null; then
         die "$EX_UNAVAILABLE" "activation refused: this removes declared SSH access; if intentional, preview exactly this transition and use --acknowledge-ssh-removal with its sshRemovalFingerprint at the local console$ssh_hint"
       fi
       die "$EX_UNAVAILABLE" "activation refused: it would disrupt a protected service (see the report above); the inspected closure is $candidate and switching it is a deliberate operator maintenance -- drain its sessions first -- not an unattended apply$protected_hint"
@@ -250,6 +280,8 @@ disruption_enforce() { # report expected candidate [acknowledged SSH removal] [p
       die "$EX_UNAVAILABLE" "activation refused: the service impact of $candidate could not be established (see the report above); an unknown impact cannot be shown safe, so make the generation readable or fix what the report names, then preview again"
       ;;
   esac
+  [[ "$fingerprint" =~ ^[0-9a-f]{64}$ ]] ||
+    die "$EX_UNAVAILABLE" "activation refused: the safe disruption report for $candidate carries no valid fingerprint"
   if [[ -n "$expected" && "$expected" != "$fingerprint" ]]; then
     die "$EX_DATAERR" "activation refused: --expected-disruption names report $expected but the report for this candidate is $fingerprint; the candidate, the running generation or its effects changed since that preview, so preview again and acknowledge the report you read"
   fi
@@ -272,11 +304,11 @@ activate_closure() { # activation candidate nh_locale nh_command
       [[ "$test_hooks" != 1 || -z "${ATYRODE_NIX:-}" ]] || nix_program="$ATYRODE_NIX"
       local -a elevate=()
       [[ "$(id -u)" -eq 0 ]] || elevate=(sudo --)
-      run_visible "${elevate[@]+"${elevate[@]}"}" "$nix_program" build --no-link --profile /nix/var/nix/profiles/system "$candidate" || return 1
-      run_visible "${elevate[@]+"${elevate[@]}"}" "$candidate/sw/bin/darwin-rebuild" activate
+      without_activation_lock_fd run_visible "${elevate[@]+"${elevate[@]}"}" "$nix_program" build --no-link --profile /nix/var/nix/profiles/system "$candidate" || return 1
+      without_activation_lock_fd run_visible "${elevate[@]+"${elevate[@]}"}" "$candidate/sw/bin/darwin-rebuild" activate
       return
       ;;
   esac
   show_command env "LC_ALL=$nh_locale" "${nh_args[@]}"
-  LC_ALL="$nh_locale" "${nh_args[@]}"
+  without_activation_lock_fd env "LC_ALL=$nh_locale" "${nh_args[@]}"
 }

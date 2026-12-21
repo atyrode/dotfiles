@@ -1,0 +1,366 @@
+{ atyrode, pkgs }:
+
+pkgs.runCommand "check-atyrode-ovnfs"
+  {
+    nativeBuildInputs = [
+      atyrode
+      pkgs.git
+      pkgs.jq
+      pkgs.python3
+    ];
+  }
+  ''
+    set -euo pipefail
+    export HOME="$TMPDIR/home"
+    export XDG_CONFIG_HOME="$HOME/.config"
+    export XDG_STATE_HOME="$HOME/.local/state"
+    mkdir -p "$HOME" "$XDG_CONFIG_HOME/atyrode" "$TMPDIR/bin" "$TMPDIR/user-bin"
+
+    # Helper layout contract: ovnfs-procs lives in libexec/atyrode, never bin/.
+    test -x "${atyrode}/libexec/atyrode/ovnfs-procs" \
+      || { echo "FAIL: ovnfs-procs missing from libexec/atyrode" >&2; exit 1; }
+    test ! -e "${atyrode}/bin/ovnfs-procs" \
+      || { echo "FAIL: ovnfs-procs must not be installed in bin/" >&2; exit 1; }
+
+    # Wrapper contract: ATYRODE_ORIG_PATH is captured before prefixing gitMinimal,
+    # and cmp (diffutils) + sed (gnused) are available on the wrapped PATH.
+    grep -qF 'ATYRODE_ORIG_PATH=' "${atyrode}/bin/atyrode" \
+      || { echo "FAIL: wrapper must capture ATYRODE_ORIG_PATH" >&2; exit 1; }
+    grep -qF 'diffutils' "${atyrode}/bin/atyrode" \
+      || { echo "FAIL: wrapper must include diffutils" >&2; exit 1; }
+    grep -qF 'gnused' "${atyrode}/bin/atyrode" \
+      || { echo "FAIL: wrapper must include gnused" >&2; exit 1; }
+
+    # Verify ovnfs-procs unit behavior (macOS lsof -F pn parsing and Linux deleted FDs).
+    python3 - "${atyrode}/libexec/atyrode/ovnfs-procs" "$TMPDIR" <<'PY'
+    import importlib.machinery
+    import importlib.util
+    import os
+    import sys
+
+    helper_path, tmpdir = sys.argv[1], sys.argv[2]
+    loader = importlib.machinery.SourceFileLoader("ovnfs_procs", helper_path)
+    spec = importlib.util.spec_from_loader("ovnfs_procs", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+
+    prefixes = mod._normalize_prefixes("/tmp/checkouts/foo/")
+    lsof_output = "\n".join([
+        "p101",
+        "n/tmp/checkouts/foo-bar/file",
+        "nlocalhost:8080",
+        "p202",
+        "n/tmp/checkouts/foo",
+        "n/tmp/checkouts/foo/nested/file",
+        "p303",
+        "n/tmp/checkouts/foo/sub (deleted)",
+        "p999",
+        "n/tmp/checkouts/foo/self",
+    ])
+    parsed = mod.parse_lsof_fpn(lsof_output, prefixes, self_pid=999)
+    assert [pid for pid, _ in parsed] == [202, 303], f"unexpected lsof parse: {parsed}"
+
+    # Synthetic Linux /proc tree with a deleted file descriptor inside checkout.
+    proc_root = os.path.join(tmpdir, "fake-proc")
+    os.makedirs(os.path.join(proc_root, "404", "fd"))
+    os.symlink("/tmp/checkouts/other", os.path.join(proc_root, "404", "cwd"))
+    os.symlink("/tmp/checkouts/foo/gone (deleted)", os.path.join(proc_root, "404", "fd", "3"))
+    os.makedirs(os.path.join(proc_root, "505", "fd"))
+    os.symlink("/tmp/checkouts/foo-bar", os.path.join(proc_root, "505", "cwd"))
+    linux_matches = mod._scan_linux_proc(prefixes, self_pid=999, proc_root=proc_root)
+    assert [pid for pid, _ in linux_matches] == [404], f"unexpected proc scan: {linux_matches}"
+    PY
+
+    ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+      # Real Linux /proc check: cwd and open FD detection + sibling prefix isolation.
+      mkdir -p "$TMPDIR/proc-check/target" "$TMPDIR/proc-check/target-sibling"
+      : > "$TMPDIR/proc-check/target/open.txt"
+      test -z "$("${atyrode}/libexec/atyrode/ovnfs-procs" "$TMPDIR/proc-check/target")" \
+        || { echo "FAIL: idle directory reported busy" >&2; exit 1; }
+
+      (cd "$TMPDIR/proc-check/target-sibling" && exec sleep 30) &
+      sibling_pid=$!
+      sleep 0.1
+      sibling_out="$("${atyrode}/libexec/atyrode/ovnfs-procs" "$TMPDIR/proc-check/target")"
+      kill "$sibling_pid" 2>/dev/null || true
+      wait "$sibling_pid" 2>/dev/null || true
+      test -z "$sibling_out" \
+        || { echo "FAIL: sibling prefix falsely reported busy: $sibling_out" >&2; exit 1; }
+
+      (cd "$TMPDIR/proc-check/target" && exec sleep 30) &
+      cwd_pid=$!
+      sleep 0.1
+      cwd_out="$("${atyrode}/libexec/atyrode/ovnfs-procs" "$TMPDIR/proc-check/target")"
+      kill "$cwd_pid" 2>/dev/null || true
+      wait "$cwd_pid" 2>/dev/null || true
+      grep -q "^$cwd_pid	" <<<"$cwd_out" \
+        || { echo "FAIL: cwd holder not detected: $cwd_out" >&2; exit 1; }
+
+      sleep 30 < "$TMPDIR/proc-check/target/open.txt" &
+      fd_pid=$!
+      sleep 0.1
+      fd_out="$("${atyrode}/libexec/atyrode/ovnfs-procs" "$TMPDIR/proc-check/target")"
+      kill "$fd_pid" 2>/dev/null || true
+      wait "$fd_pid" 2>/dev/null || true
+      grep -q "^$fd_pid	" <<<"$fd_out" \
+        || { echo "FAIL: open FD holder not detected: $fd_out" >&2; exit 1; }
+    ''}
+
+    # Helper to construct real git repos backed by a bare origin remote.
+    git config --global user.name "Test"
+    git config --global user.email "test@example.invalid"
+    git config --global init.defaultBranch main
+
+    origin_repo="$TMPDIR/origin.git"
+    git init --bare "$origin_repo" >/dev/null
+    seed_repo="$TMPDIR/seed"
+    git clone "$origin_repo" "$seed_repo" >/dev/null 2>&1
+    echo "hello" > "$seed_repo/README.md"
+    git -C "$seed_repo" add README.md
+    git -C "$seed_repo" commit -m "init" >/dev/null
+    git -C "$seed_repo" push -u origin main >/dev/null 2>&1
+    origin_url="file://$origin_repo"
+    git -C "$seed_repo" remote set-url origin "$origin_url"
+
+    make_checkout() {
+      local dest="$1"
+      git clone "$origin_repo" "$dest" >/dev/null 2>&1
+      git -C "$dest" remote set-url origin "$origin_url"
+    }
+
+    mkdir -p "$TMPDIR/checkouts"
+    old_ts="2020-01-01T00:00:00.123456789Z"
+    new_ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+    make_checkout "$TMPDIR/checkouts/clean-old"
+    make_checkout "$TMPDIR/checkouts/clean-recent"
+    make_checkout "$TMPDIR/checkouts/dirty-tracked"
+    echo "edit" >> "$TMPDIR/checkouts/dirty-tracked/README.md"
+    make_checkout "$TMPDIR/checkouts/dirty-untracked"
+    echo "new" > "$TMPDIR/checkouts/dirty-untracked/untracked.txt"
+    make_checkout "$TMPDIR/checkouts/stashed"
+    echo "wip" >> "$TMPDIR/checkouts/stashed/README.md"
+    git -C "$TMPDIR/checkouts/stashed" stash push -m "wip" >/dev/null
+    make_checkout "$TMPDIR/checkouts/unpushed"
+    echo "local" >> "$TMPDIR/checkouts/unpushed/README.md"
+    git -C "$TMPDIR/checkouts/unpushed" commit -am "local only" >/dev/null
+    make_checkout "$TMPDIR/checkouts/only-origin-head"
+    echo "only-head" >> "$TMPDIR/checkouts/only-origin-head/README.md"
+    git -C "$TMPDIR/checkouts/only-origin-head" commit -am "local" >/dev/null
+    git -C "$TMPDIR/checkouts/only-origin-head" update-ref --no-deref refs/remotes/origin/HEAD HEAD
+    git -C "$TMPDIR/checkouts/only-origin-head" update-ref -d refs/remotes/origin/main
+    make_checkout "$TMPDIR/checkouts/busy-cwd"
+    make_checkout "$TMPDIR/checkouts/refused"
+    mkdir -p "$TMPDIR/checkouts/non-git"
+
+    # Build listing JSON consumed by our stub ovnfs binary.
+    jq -n \
+      --arg root "$TMPDIR/checkouts" \
+      --arg old_ts "$old_ts" \
+      --arg new_ts "$new_ts" \
+      '{
+        checkouts: [
+          {name:"clean-old",        id:"ID-OLD",      path:($root+"/clean-old"),        git:true,  touched:$old_ts},
+          {name:"clean-recent",     id:"ID-RECENT",   path:($root+"/clean-recent"),     git:true,  touched:$new_ts},
+          {name:"dirty-tracked",    id:"ID-TRACKED",  path:($root+"/dirty-tracked"),    git:true,  touched:$old_ts},
+          {name:"dirty-untracked",  id:"ID-UNTRACK",  path:($root+"/dirty-untracked"),  git:true,  touched:$old_ts},
+          {name:"stashed",          id:"ID-STASH",    path:($root+"/stashed"),          git:true,  touched:$old_ts},
+          {name:"unpushed",         id:"ID-UNPUSHED", path:($root+"/unpushed"),         git:true,  touched:$old_ts},
+          {name:"only-origin-head", id:"ID-SYMREF",   path:($root+"/only-origin-head"), git:true,  touched:$old_ts},
+          {name:"busy-cwd",         id:"ID-BUSY",     path:($root+"/busy-cwd"),         git:true,  touched:$old_ts},
+          {name:"refused",          id:"ID-REFUSED",  path:($root+"/refused"),          git:true,  touched:$old_ts},
+          {name:"non-git",          id:"ID-NONGIT",   path:($root+"/non-git"),          git:false, touched:$old_ts}
+        ],
+        snapshots: []
+      }' > "$TMPDIR/ovnfs-list.json"
+
+    cat > "$TMPDIR/bin/ovnfs" <<EOF
+    #!${pkgs.runtimeShell}
+    set -euo pipefail
+    printf 'OVNFS_NO_AUTOSTART=%s argv=%s\n' "\''${OVNFS_NO_AUTOSTART:-}" "\$*" >> "$TMPDIR/ovnfs-calls.log"
+    case "\''${1:-}" in
+      status)
+        if [[ "\''${OVNFS_STUB_DOWN:-0}" == 1 ]]; then exit 1; fi
+        echo "daemon stub"
+        ;;
+      ls)
+        cat "$TMPDIR/ovnfs-list.json"
+        ;;
+      rm)
+        for arg in "\$@"; do
+          if [[ "\$arg" == --force || "\$arg" == -f ]]; then
+            echo "FAIL: --force must never be passed to ovnfs rm" >&2
+            exit 99
+          fi
+        done
+        printf '%s\n' "\$*" >> "$TMPDIR/ovnfs-rm.log"
+        if [[ "\$*" == *"refused"* ]]; then
+          echo "refused by stub" >&2
+          exit 1
+        fi
+        ;;
+      prune)
+        echo "FAIL: ovnfs prune must never be invoked" >&2
+        exit 99
+        ;;
+      new)
+        name=""
+        prev=""
+        for arg in "\$@"; do
+          if [[ "\$prev" == --name ]]; then name="\$arg"; fi
+          prev="\$arg"
+        done
+        dest="$TMPDIR/session-checkout-\$name"
+        printf '%s\n' "\$dest"
+        ;;
+      *)
+        echo "unexpected ovnfs subcommand: \$*" >&2
+        exit 64
+        ;;
+    esac
+    EOF
+    chmod +x "$TMPDIR/bin/ovnfs"
+
+    # Validation errors.
+    for bad in "--min-age-hours -1" "--min-age-hours abc" "--unknown-flag"; do
+      set +e
+      # shellcheck disable=SC2086
+      PATH="$TMPDIR/bin:$PATH" atyrode ovnfs clean $bad >/dev/null 2>&1
+      rc=$?
+      set -e
+      test "$rc" = 64 || { echo "FAIL: expected exit 64 for '$bad', got $rc" >&2; exit 1; }
+    done
+
+    # Daemon-down path: must check OVNFS_NO_AUTOSTART=1 status and exit 0 without calling ls/rm.
+    : > "$TMPDIR/ovnfs-calls.log"
+    OVNFS_STUB_DOWN=1 PATH="$TMPDIR/bin:$PATH" atyrode ovnfs clean >/dev/null 2>"$TMPDIR/down.err"
+    grep -qxF 'OVNFS_NO_AUTOSTART=1 argv=status' "$TMPDIR/ovnfs-calls.log" \
+      || { echo "FAIL: daemon-down must only probe OVNFS_NO_AUTOSTART=1 status: $(cat "$TMPDIR/ovnfs-calls.log")" >&2; exit 1; }
+
+    # Record .git/index mtime before dry-run to prove GIT_OPTIONAL_LOCKS=0 leaves it untouched.
+    python3 -c 'import os,sys; os.utime(sys.argv[1], (1609459200, 1609459200))' "$TMPDIR/checkouts/clean-old/.git/index"
+    index_mtime_before="$(python3 -c 'import os,sys; print(int(os.stat(sys.argv[1]).st_mtime))' "$TMPDIR/checkouts/clean-old/.git/index")"
+
+    # Keep a live process inside busy-cwd.
+    (cd "$TMPDIR/checkouts/busy-cwd" && exec sleep 30) &
+    busy_pid=$!
+    sleep 0.1
+
+    # Dry-run: never invokes ovnfs rm.
+    : > "$TMPDIR/ovnfs-rm.log"
+    PATH="$TMPDIR/bin:$PATH" atyrode ovnfs clean --dry-run >"$TMPDIR/dry.out" 2>"$TMPDIR/dry.err"
+    test ! -s "$TMPDIR/ovnfs-rm.log" \
+      || { echo "FAIL: dry-run must not call ovnfs rm: $(cat "$TMPDIR/ovnfs-rm.log")" >&2; exit 1; }
+    grep -qxF 'would remove clean-old (id=ID-OLD touched='"$old_ts"')' "$TMPDIR/dry.out" \
+      || { echo "FAIL: clean-old missing from dry-run: $(cat "$TMPDIR/dry.out")" >&2; exit 1; }
+    grep -qxF 'skip clean-recent: recent' "$TMPDIR/dry.out"
+    grep -qxF 'skip dirty-tracked: dirty' "$TMPDIR/dry.out"
+    grep -qxF 'skip dirty-untracked: dirty' "$TMPDIR/dry.out"
+    grep -qxF 'skip stashed: stash' "$TMPDIR/dry.out"
+    grep -qxF 'skip unpushed: unpushed' "$TMPDIR/dry.out"
+    grep -qxF 'skip only-origin-head: unpushed' "$TMPDIR/dry.out"
+    grep -qxF 'skip busy-cwd: busy' "$TMPDIR/dry.out"
+    grep -qxF 'skip non-git: non-git' "$TMPDIR/dry.out"
+
+    index_mtime_after="$(python3 -c 'import os,sys; print(int(os.stat(sys.argv[1]).st_mtime))' "$TMPDIR/checkouts/clean-old/.git/index")"
+    test "$index_mtime_before" = "$index_mtime_after" \
+      || { echo "FAIL: git index mtime changed ($index_mtime_before -> $index_mtime_after)" >&2; exit 1; }
+
+    # Real run: removes only clean-old with --if-id and --if-touched, refuses `refused` without --force.
+    : > "$TMPDIR/ovnfs-rm.log"
+    PATH="$TMPDIR/bin:$PATH" atyrode ovnfs clean >"$TMPDIR/run.out" 2>"$TMPDIR/run.err"
+    grep -qxF 'removed clean-old' "$TMPDIR/run.out" \
+      || { echo "FAIL: expected clean-old removed: $(cat "$TMPDIR/run.out")" >&2; exit 1; }
+    grep -qxF 'skip refused: rm-refused' "$TMPDIR/run.out" \
+      || { echo "FAIL: expected refused skipped as rm-refused: $(cat "$TMPDIR/run.out")" >&2; exit 1; }
+    grep -qxF 'rm --if-id ID-OLD --if-touched '"$old_ts"' -- clean-old' "$TMPDIR/ovnfs-rm.log" \
+      || { echo "FAIL: unexpected rm argv: $(cat "$TMPDIR/ovnfs-rm.log")" >&2; exit 1; }
+    test "$(wc -l < "$TMPDIR/ovnfs-rm.log")" = 2 \
+      || { echo "FAIL: unexpected number of rm calls: $(cat "$TMPDIR/ovnfs-rm.log")" >&2; exit 1; }
+
+    kill "$busy_pid" 2>/dev/null || true
+    wait "$busy_pid" 2>/dev/null || true
+
+    # Session lifecycle tests: PATH restoration, exit-code propagation, and safe exit cleanup.
+    # Place a fake `git` in user-bin that delegates to real git so session's git calls work
+    # AND omp can verify its PATH starts with user-bin (not gitMinimal).
+    cat > "$TMPDIR/user-bin/git" <<EOF
+    #!${pkgs.runtimeShell}
+    exec ${pkgs.git}/bin/git "\$@"
+    EOF
+    chmod +x "$TMPDIR/user-bin/git"
+
+    cat > "$TMPDIR/bin/omp" <<EOF
+    #!${pkgs.runtimeShell}
+    printf '%s\n' "\$PATH" > "$TMPDIR/omp-path.txt"
+    printf '%s\n' "\$PWD" > "$TMPDIR/omp-pwd.txt"
+    case "\''${TEST_OMP_MODE:-clean}" in
+      dirty) echo "wip" > dirty.txt ;;
+      unpushed)
+        echo "commit" > c.txt
+        git add c.txt
+        git commit -m "unpushed" >/dev/null
+        ;;
+      busy)
+        sleep 30 &
+        echo "\$!" > "$TMPDIR/omp-bg.pid"
+        ;;
+      fail) exit 42 ;;
+    esac
+    exit 0
+    EOF
+    chmod +x "$TMPDIR/bin/omp"
+
+    run_session_case() {
+      local name="$1" mode="$2" expected_rc="$3"
+      local dest="$TMPDIR/session-checkout-$name"
+      make_checkout "$dest"
+      jq -n --arg name "$name" --arg id "ID-$name" --arg path "$dest" --arg ts "$new_ts" \
+        '{checkouts:[{name:$name, id:$id, path:$path, git:true, touched:$ts}], snapshots:[]}' \
+        > "$TMPDIR/ovnfs-list.json"
+      : > "$TMPDIR/ovnfs-rm.log"
+      set +e
+      TEST_OMP_MODE="$mode" PATH="$TMPDIR/user-bin:$TMPDIR/bin:$PATH" \
+        atyrode session "$name" --origin "$origin_url" --repo "$seed_repo" >"$TMPDIR/sess-$name.out" 2>"$TMPDIR/sess-$name.err"
+      local rc=$?
+      set -e
+      test "$rc" = "$expected_rc" \
+        || { echo "FAIL: session $name exited $rc, expected $expected_rc: $(cat "$TMPDIR/sess-$name.err")" >&2; exit 1; }
+    }
+
+    # Clean session: removes checkout with --if-id / --if-touched and restores PATH.
+    run_session_case sess-clean clean 0
+    grep -qxF 'rm --if-id ID-sess-clean --if-touched '"$new_ts"' -- sess-clean' "$TMPDIR/ovnfs-rm.log" \
+      || { echo "FAIL: clean session did not remove checkout: $(cat "$TMPDIR/ovnfs-rm.log")" >&2; exit 1; }
+    case "$(cat "$TMPDIR/omp-path.txt")" in
+      "$TMPDIR/user-bin:"*) ;;
+      *) echo "FAIL: omp did not inherit original PATH: $(cat "$TMPDIR/omp-path.txt")" >&2; exit 1 ;;
+    esac
+    ! grep -q 'git-minimal' "$TMPDIR/omp-path.txt" \
+      || { echo "FAIL: omp inherited gitMinimal in PATH: $(cat "$TMPDIR/omp-path.txt")" >&2; exit 1; }
+
+    # Nonzero OMP exit code is preserved while still cleaning the clean checkout.
+    run_session_case sess-fail fail 42
+    grep -qxF 'rm --if-id ID-sess-fail --if-touched '"$new_ts"' -- sess-fail' "$TMPDIR/ovnfs-rm.log" \
+      || { echo "FAIL: failed-but-clean session did not remove checkout" >&2; exit 1; }
+
+    # Dirty session: kept.
+    run_session_case sess-dirty dirty 0
+    test ! -s "$TMPDIR/ovnfs-rm.log" \
+      || { echo "FAIL: dirty session checkout was removed: $(cat "$TMPDIR/ovnfs-rm.log")" >&2; exit 1; }
+
+    # Unpushed session: kept.
+    run_session_case sess-unpushed unpushed 0
+    test ! -s "$TMPDIR/ovnfs-rm.log" \
+      || { echo "FAIL: unpushed session checkout was removed: $(cat "$TMPDIR/ovnfs-rm.log")" >&2; exit 1; }
+
+    # Busy session: kept.
+    run_session_case sess-busy busy 0
+    bg_pid="$(cat "$TMPDIR/omp-bg.pid")"
+    kill "$bg_pid" 2>/dev/null || true
+    wait "$bg_pid" 2>/dev/null || true
+    test ! -s "$TMPDIR/ovnfs-rm.log" \
+      || { echo "FAIL: busy session checkout was removed: $(cat "$TMPDIR/ovnfs-rm.log")" >&2; exit 1; }
+
+    mkdir "$out"
+  ''

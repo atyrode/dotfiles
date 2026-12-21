@@ -106,7 +106,10 @@ auth_broker_add_api_key() {
     die "$EX_NOINPUT" "OMP auth broker token is not placed at $(auth_broker_token_file); generate it on an operator device (clan vars generate $(resolve_host)), then atyrode apply"
   scratch="$(secure_temp_dir atyrode-omp-api-key)"
   auth_broker_api_cleanup() { rm -rf -- "${scratch:-}"; }
-  trap auth_broker_api_cleanup EXIT HUP INT TERM
+  trap auth_broker_api_cleanup EXIT
+  trap 'auth_broker_api_cleanup; trap - EXIT HUP; exit 129' HUP
+  trap 'auth_broker_api_cleanup; trap - EXIT INT; exit 130' INT
+  trap 'auth_broker_api_cleanup; trap - EXIT TERM; exit 143' TERM
   secret="$scratch/key"
   if [[ -t 0 ]]; then
     local value

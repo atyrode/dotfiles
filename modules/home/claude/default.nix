@@ -14,11 +14,12 @@ let
   settingsPath = "${settingsDirectory}/settings.json";
 in
 {
-  # Nix owns Claude Code's durable operator policy: the instructions come from
-  # the generated agent context (modules/home/agents) and the permission rules
-  # from here. The live settings file remains a regular writable file so
-  # tooling may extend it between activations; every activation restores the
-  # reviewed template, which is also kept in place for evaluation checks.
+  # Nix owns Claude Code's durable operator policy: instructions come from the
+  # generated agent context (modules/home/agents) and declared permission rules
+  # from here. Activation merges only these declared keys into
+  # ~/.claude/settings.json via the shared JSON applicator, preserving
+  # user- and CLI-owned keys. A reference copy stays in ~/.local/share for
+  # inspection and checks.
   home.file.".local/share/atyrode/claude-settings.json".text = settingsText;
 
   home.activation.installClaudeSettings =
@@ -29,13 +30,17 @@ in
       ]
       ''
         if [[ -v DRY_RUN ]]; then
-          echo "Would install writable Claude settings at ${settingsPath}"
+          if [[ -e ${lib.escapeShellArg settingsPath} || -L ${lib.escapeShellArg settingsPath} ]]; then
+            ${pkgs.python3}/bin/python3 ${../../../pkgs/apply-settings/apply_settings.py} \
+              --target ${lib.escapeShellArg settingsPath} --settings ${settingsTemplate} plan || true
+          else
+            echo "Would install declared Claude settings at ${settingsPath}"
+          fi
         else
-          ${pkgs.coreutils}/bin/mkdir -p ${lib.escapeShellArg settingsDirectory}
-          ${pkgs.coreutils}/bin/rm -f ${lib.escapeShellArg "${settingsPath}.bak"}
-          temporary=${lib.escapeShellArg "${settingsPath}.tmp"}.$$
-          ${pkgs.coreutils}/bin/install -m 0600 ${settingsTemplate} "$temporary"
-          ${pkgs.coreutils}/bin/mv -f "$temporary" ${lib.escapeShellArg settingsPath}
+          if ! ${pkgs.python3}/bin/python3 ${../../../pkgs/apply-settings/apply_settings.py} \
+            --target ${lib.escapeShellArg settingsPath} --settings ${settingsTemplate} apply; then
+            echo "warning: Claude settings reconciliation failed at ${settingsPath}" >&2
+          fi
         fi
       '';
 }

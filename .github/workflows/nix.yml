@@ -26,6 +26,7 @@ jobs:
       code: ${{ steps.classify.outputs.code }}
       darwin: ${{ steps.classify.outputs.darwin }}
       matrix: ${{ steps.classify.outputs.matrix }}
+      closures-matrix: ${{ steps.classify.outputs.closures-matrix }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -55,12 +56,16 @@ jobs:
           fi
           # The system set is centralized in ci/ci.json; keep this
           # static matrix in sync with it.
+          # closures omits aarch64-linux because fleet/hosts.nix has no
+          # aarch64-linux host yet; re-add it here when one joins.
           if "$darwin"; then
             matrix='{"include":[{"system":"x86_64-linux","runner":"ubuntu-24.04"},{"system":"aarch64-linux","runner":"ubuntu-24.04-arm"},{"system":"aarch64-darwin","runner":"macos-15"}]}'
+            closures_matrix='{"include":[{"system":"x86_64-linux","runner":"ubuntu-24.04"},{"system":"aarch64-darwin","runner":"macos-15"}]}'
           else
             matrix='{"include":[{"system":"x86_64-linux","runner":"ubuntu-24.04"},{"system":"aarch64-linux","runner":"ubuntu-24.04-arm"}]}'
+            closures_matrix='{"include":[{"system":"x86_64-linux","runner":"ubuntu-24.04"}]}'
           fi
-          printf 'code=%s\ndarwin=%s\nmatrix=%s\n' "$code" "$darwin" "$matrix" >> "$GITHUB_OUTPUT"
+          printf 'code=%s\ndarwin=%s\nmatrix=%s\nclosures-matrix=%s\n' "$code" "$darwin" "$matrix" "$closures_matrix" >> "$GITHUB_OUTPUT"
           echo "classified: code=$code darwin=$darwin"
 
   check:
@@ -111,9 +116,11 @@ jobs:
       contents: read
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
+    # fleet/hosts.nix currently has no aarch64-linux host, so closures-matrix
+    # omits it; re-add aarch64-linux in the classify job when one joins.
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.changes.outputs.matrix) }}
+      matrix: ${{ fromJSON(needs.changes.outputs.closures-matrix) }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -222,12 +229,12 @@ jobs:
           compression-level: 0
 
   # Docs-only fast path: Markdown is not fully inert — links are linted and
-  # docs can leak production facts — so build the two intentional whole-tree
-  # lints when the matrix is skipped, then guard the fast-path invariant
-  # itself: instantiate every check on every platform at base and head
-  # (evaluation-only, no builds) and fail if the docs change altered any
-  # other derivation. No store cache: the lints only need python3 from the
-  # binary cache, and the guard never builds.
+  # docs can leak production facts or secret shapes — so build the three
+  # intentional whole-tree lints when the matrix is skipped, then guard the
+  # fast-path invariant itself: instantiate every check on every platform at
+  # base and head (evaluation-only, no builds) and fail if the docs change
+  # altered any other derivation. No store cache: the lints only need python3
+  # from the binary cache, and the guard never builds.
   docs-links:
     name: docs-links
     needs: changes
@@ -253,7 +260,7 @@ jobs:
             cores = 0
             sandbox = ${{ runner.os == 'Linux' && 'true' || 'false' }}
 
-      - name: Check documentation links and production facts
+      - name: Check documentation links, production facts, and secret shapes
         run: nix build .#checks.x86_64-linux.docs-links .#checks.x86_64-linux.production-facts .#checks.x86_64-linux.secret-shapes --show-trace
 
       # The checkout is the pull request merged onto the current base branch,

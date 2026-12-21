@@ -3,6 +3,7 @@
 let
   fixtures = import ../lib/omp-fixtures.nix { inherit lib pkgs; };
   inherit (fixtures)
+    brokerFixtureRoot
     brokerTokenFile
     darwinAgentTools
     linuxAgentTools
@@ -42,21 +43,34 @@ let
 in
 assert roleGate;
 pkgs.runCommand "check-agent-auth-broker" { } ''
-    supervisor=${lib.escapeShellArg linuxBrokerSupervisor}
+    raw_supervisor=${lib.escapeShellArg linuxBrokerSupervisor}
     test ${lib.escapeShellArg (toString darwinBrokerAgent.enable)} = 1
-    test ${lib.escapeShellArg (builtins.head darwinBrokerAgent.config.ProgramArguments)} = "$supervisor"
+    test ${lib.escapeShellArg (builtins.head darwinBrokerAgent.config.ProgramArguments)} = "$raw_supervisor"
     # The token is a shared clan var, never minted here: the supervisor may
     # not call `auth-broker token`.
-    grep -Fq 'auth-broker token' "$supervisor" && false
+    grep -Fq 'auth-broker token' "$raw_supervisor" && false
 
-    rm -rf /tmp/check-agent-auth-broker
-    mkdir -p /tmp/check-agent-auth-broker
+    broker_root="$(mktemp -d "$TMPDIR/check-agent-auth-broker.XXXXXX")"
+    supervisor_pid=""
+    client_pid=""
+    cleanup() {
+      if [[ -n "$client_pid" ]]; then kill "$client_pid" 2>/dev/null || true; fi
+      if [[ -n "$supervisor_pid" ]]; then kill "$supervisor_pid" 2>/dev/null || true; fi
+      chmod -R u+rwx "$broker_root" 2>/dev/null || true
+      rm -rf "$broker_root"
+    }
+    trap cleanup EXIT
+
+    supervisor="$broker_root/omp-auth-broker"
+    supervisor_text="$(<"$raw_supervisor")"
+    printf '%s\n' "''${supervisor_text//${brokerFixtureRoot}/$broker_root}" > "$supervisor"
+    chmod +x "$supervisor"
     export BROKER_STUB_LOG="$TMPDIR/broker-starts"
     : > "$BROKER_STUB_LOG"
 
     # Without the placed token the broker refuses to serve, names the path it
     # looked at, and never starts OMP.
-    token_file=${lib.escapeShellArg brokerTokenFile}
+    token_file="$broker_root/auth-broker.token"
     if "$supervisor" > "$TMPDIR/broker-refuse.out" 2> "$TMPDIR/broker-refuse.err"; then
       echo "the broker supervisor must exit non-zero without a placed token" >&2
       exit 1
@@ -70,7 +84,6 @@ pkgs.runCommand "check-agent-auth-broker" { } ''
     chmod 600 "$token_file"
     "$supervisor" > "$TMPDIR/broker-serve.out" 2> "$TMPDIR/broker-serve.err" &
     supervisor_pid=$!
-    trap 'kill "$supervisor_pid" 2>/dev/null || true' EXIT
 
     for _ in $(seq 1 50); do
       test "$(wc -l < "$BROKER_STUB_LOG")" -ge 5 && break
@@ -85,7 +98,7 @@ pkgs.runCommand "check-agent-auth-broker" { } ''
   --bind=127.0.0.1:46171
   EOF
     cmp "$TMPDIR/expected-broker-start" "$BROKER_STUB_LOG"
-    test ! -e /tmp/check-agent-auth-broker/xdg-state/atyrode/omp-auth-broker
+    test ! -e "$broker_root/xdg-state/atyrode/omp-auth-broker"
     test "$(cat "$token_file")" = BROKER-TOKEN-TEST
 
     kill "$supervisor_pid"
@@ -98,7 +111,6 @@ pkgs.runCommand "check-agent-auth-broker" { } ''
         client_supervisor=${lib.escapeShellArg linuxClientService.Service.ExecStart}
         "$client_supervisor" > "$TMPDIR/client.out" 2> "$TMPDIR/client.err" &
         client_pid=$!
-        trap 'kill "$client_pid" 2>/dev/null || true' EXIT
         for _ in $(seq 1 50); do
           test -s "$SSH_STUB_LOG" && break
           sleep 0.1
@@ -119,9 +131,9 @@ pkgs.runCommand "check-agent-auth-broker" { } ''
         grep -qF BROKER-TOKEN-TEST "$SSH_STUB_LOG" && false
         kill "$client_pid"
         wait "$client_pid"
-        trap - EXIT
+        client_pid=""
     ''}
     wait "$supervisor_pid"
-    trap - EXIT
+    supervisor_pid=""
     touch "$out"
 ''

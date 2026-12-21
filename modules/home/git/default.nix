@@ -65,6 +65,9 @@ in
           fetch.prune = true;
           commit.gpgsign = hasIdentity;
 
+          # Unmanaged local override (unreferenced elsewhere in this repo);
+          # safe no-op if absent, kept pending operator confirmation of whether
+          # gitlab.alouette.dev is still used locally.
           includeIf."gitdir/i:**/gitlab.alouette.dev/**".path = "~/.gitconfigs/.alouette.config";
 
           # Better diff/merge tools
@@ -78,7 +81,6 @@ in
           alias.ci = "commit";
           alias.unstage = "reset HEAD --";
           alias.last = "log -1 HEAD";
-          alias.visual = "!gitk";
         }
         (lib.mkIf hasIdentity { user.signingKey = identity.signingKey; })
         # Git alone reaches the forges with the placed auth key, and with that key

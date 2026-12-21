@@ -6,9 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  pull-requests: write
-  actions: write
+  contents: read
 
 concurrency:
   group: flake-update
@@ -16,6 +14,10 @@ concurrency:
 
 jobs:
   update:
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -61,8 +63,9 @@ jobs:
 
       # Policy (#13: "Avoid automatic merges for environment-wide dependency
       # updates"): flake.lock affects the whole managed environment, so this
-      # workflow stops after opening a review-only PR and dispatching CI. It
-      # intentionally does not watch the run, merge the PR, or delete the branch.
+      # workflow stops after opening a review-only PR and approving its parked
+      # pull_request CI runs. It intentionally does not watch the runs, merge
+      # the PR, or delete the branch.
       - name: Open review-only update
         if: steps.update.outputs.changed == 'true'
         env:
@@ -82,12 +85,34 @@ jobs:
           gh auth setup-git --hostname github.com
           git push -f origin "$branch"
           # An existing open PR for the branch makes `gh pr create` fail on
-          # re-runs; anything else must fail the job rather than dispatch CI
+          # re-runs; anything else must fail the job rather than approve CI
           # with no pull request open for review.
           if ! gh pr create --base main --head "$branch" \
             --title "chore(deps): update flake inputs" \
             --body-file "$summary_file"; then
             gh pr view "$branch" --json url --jq .url
+            gh pr edit "$branch" --body-file "$summary_file"
           fi
-          # GitHub does not trigger workflows for pushes made by this token.
-          gh workflow run nix.yml --ref "$branch"
+          head_sha="$(git rev-parse HEAD)"
+          # GitHub does not trigger workflows for pushes made by this token, so
+          # the pull_request runs that report the required `ci-gate` and
+          # `agent-policy` contexts stay parked in `action_required` until
+          # approved. Approve each run without watching, merging, or deleting
+          # the branch.
+          parked() { [ "$(gh run view "$1" --json conclusion --jq '.conclusion // ""')" = action_required ]; }
+          for workflow in nix.yml agent-policy.yml; do
+            run_id=""
+            for _ in $(seq 1 30); do
+              run_id="$(gh run list --workflow "$workflow" --commit "$head_sha" \
+                --event pull_request --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+              if [ -n "$run_id" ]; then break; fi
+              sleep 10
+            done
+            if [ -z "$run_id" ]; then
+              echo "no $workflow pull_request run appeared for $head_sha; its required context cannot report" >&2
+              exit 1
+            fi
+            if parked "$run_id"; then
+              gh api --silent -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/approve"
+            fi
+          done

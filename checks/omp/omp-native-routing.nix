@@ -196,13 +196,13 @@ pkgs.runCommand "check-omp-native-routing"
     }
     seed_get modelRoles | jq -e '
       .value
-      | .task == "anthropic/claude-sonnet-5-5:high"
-        and .default == "anthropic/claude-opus-5-5:medium"
-        and .plan == "openai-codex/gpt-6.3-astra:xhigh, anthropic/claude-opus-5-5:high"
+      | .task == "anthropic/claude-sonnet-5-6:high"
+        and .default == "anthropic/claude-opus-5-6:medium"
+        and .plan == "openai-codex/gpt-6.3-astra:xhigh, anthropic/claude-opus-5-6:high"
         and .plan == .slow
         and .advisor == "openai-codex/gpt-6.1-terra:low, anthropic/claude-haiku-5-5:low"
         and all(.[]; test("fable|anthropic-api") | not)
-    ' >/dev/null || { echo 'seed modelRoles: plan and slow must prefer Astra xhigh then Opus High, the advisor Terra low then Haiku low, task Sonnet 5.5 High, default unchanged, and no configured role may name Fable or an API-credit provider' >&2; exit 1; }
+    ' >/dev/null || { echo 'seed modelRoles: plan and slow must prefer Astra xhigh then Opus High, the advisor Terra low then Haiku low, task Sonnet 5.6 High, default unchanged, and no configured role may name Fable or an API-credit provider' >&2; exit 1; }
     seed_get retry.fallbackChains | jq -e '
       .value as $chains
       | $chains.default == ["openai-codex/gpt-6-luna:high"]
@@ -210,20 +210,20 @@ pkgs.runCommand "check-omp-native-routing"
         and $chains.smol == ["openai-codex/gpt-6-luna:low"]
         and $chains.vision == ["openai-codex/gpt-6-luna:low"]
         and $chains.advisor == ["openai-codex/gpt-6-luna:low"]
-        and $chains.plan == ["anthropic/claude-opus-5-5:high", "openai-codex/gpt-6-luna:xhigh"]
+        and $chains.plan == ["anthropic/claude-opus-5-6:high", "openai-codex/gpt-6-luna:xhigh"]
         and $chains.plan == $chains.slow
         and ([$chains | keys[], $chains[][]] | all(test("gpt-6\\.[0-9]") | not))
         and ([$chains[][]] | all(test("fable|anthropic-api") | not))
         and all($chains["anthropic-api/claude-fable-5-2", "anthropic-api-2/claude-fable-5-2", "anthropic/claude-fable-5-2"];
-          . == ["anthropic/claude-opus-5-5", "openai-codex/gpt-6-luna"])
+          . == ["anthropic/claude-opus-5-6", "openai-codex/gpt-6-luna"])
     ' >/dev/null || { echo 'seed fallbacks: chain keys and entries name only baseline models (Anthropic and Codex Luna), never a plan-dependent Codex model; every role keeps a cross-provider target; plan matches slow; no Fable or API-credit targets; a hand-selected Fable keeps its subscription recovery chain' >&2; exit 1; }
     seed_get retry.usageReservePct | jq -e '.value == 5' >/dev/null \
       || { echo 'seed usage reserve must stay 5' >&2; exit 1; }
     seed_get retry.usageReservePolicy | jq -e '.value == "confirm"' >/dev/null \
       || { echo 'seed usage reserve policy must stay confirm' >&2; exit 1; }
     seed_get task.perCallModelAllow | jq -e '
-      .value | index("anthropic/claude-sonnet-5-5") != null
-        and index("anthropic/claude-opus-5-5") != null
+      .value | index("anthropic/claude-sonnet-5-6") != null
+        and index("anthropic/claude-opus-5-6") != null
         and index("anthropic-api/claude-fable-5-2") != null
         and index("anthropic-api-2/claude-fable-5-2") != null
         and index("anthropic/claude-fable-5-2") != null

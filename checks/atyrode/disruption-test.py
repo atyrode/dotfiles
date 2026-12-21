@@ -377,4 +377,47 @@ with tempfile.TemporaryDirectory(prefix="disruption-contract-") as directory:
     second = report(current, next_candidate)
     assert first["fingerprint"] != second["fingerprint"], (first, second)
 
+    # Malformed or missing fingerprint/status reports must fail closed.
+    assert enforce({"status": "safe"}) == 69
+    assert enforce({"status": "safe", "fingerprint": None}) == 69
+    assert enforce({"status": "safe", "fingerprint": "not-hex"}) == 69
+    assert enforce({"fingerprint": "0" * 64}) == 69
+    assert enforce({"status": "blocked", "sshRemovalFingerprint": None}, "0" * 64) == 65
+
+    # Activation lock uses a private 0700 directory and does not leak its FD to child commands.
+    with tempfile.TemporaryDirectory(prefix="disruption-lock-") as lock_tmp:
+        lock_check = subprocess.run(
+            ["bash", "-ec", '''
+              die() { printf '%s\\n' "$2" >&2; exit "$1"; }
+              EX_UNAVAILABLE=69
+              test_hooks=1
+              TMPDIR="$1"
+              atyrode_disruption="$2"
+              source "$3"
+              activation_lock
+              lock_dir="$(activation_lock_dir)"
+              python3 -c '
+import os, stat, sys
+mode = stat.S_IMODE(os.stat(sys.argv[1]).st_mode)
+assert mode == 0o700, oct(mode)
+' "$lock_dir"
+              test -z "${ATYRODE_ACTIVATION_LOCK_FD:-}"
+              fd_num="$activation_lock_fd"
+              # Confirm the probe sees an inherited FD (Linux and macOS, no /proc).
+              python3 -c 'import os, sys; os.fstat(int(sys.argv[1]))' "$fd_num"
+              without_activation_lock_fd python3 -c '
+import errno, os, sys
+try:
+    os.fstat(int(sys.argv[1]))
+except OSError as error:
+    if error.errno == errno.EBADF:
+        raise SystemExit(0)
+    raise
+raise SystemExit("lock fd leaked to child process")
+' "$fd_num"
+            ''', "fixture", lock_tmp, analyzer, enforcer],
+            capture_output=True, text=True, check=False,
+        )
+        assert lock_check.returncode == 0, lock_check.stderr
+
 print("disruption contract: same-version restart, ownership boundary, embedded units, scope, unknown state, and fingerprint passed")

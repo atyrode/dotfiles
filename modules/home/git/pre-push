@@ -22,11 +22,14 @@ printf '%s\n' "$refs" | "$private_term_guard" push "$remote_name" || {
 }
 
 chain_local_hook() {
-  local local_hook
-  local_hook="$(git rev-parse --git-dir)/hooks/pre-push"
-  if [[ -x "$local_hook" ]]; then
-    printf '%s\n' "$refs" | "$local_hook" "$@"
-  fi
+  local dir
+  # A linked worktree's own pre-push hook if it has one, otherwise the repository's common one.
+  for dir in "$(git rev-parse --git-dir)" "$(git rev-parse --git-common-dir)"; do
+    if [[ -x "$dir/hooks/pre-push" ]]; then
+      printf '%s\n' "$refs" | "$dir/hooks/pre-push" "$@"
+      return
+    fi
+  done
 }
 
 # Other hosts may intentionally use a different identity (for example, the
@@ -62,13 +65,14 @@ while read -r local_ref local_oid remote_ref remote_oid; do
 
   if [[ ! "$remote_oid" =~ [^0] ]]; then
     # For a newly created ref, check commits that are not already present on a
-    # tracked remote ref. This avoids rejecting reviewed history that this push
-    # merely uses as its base.
-    mapfile -t commits < <(git rev-list "$local_oid" --not --remotes)
+    # tracked ref of this remote. This avoids rejecting reviewed history that
+    # this push merely uses as its base, while still checking commits only
+    # another remote holds.
+    mapfile -t commits < <(git rev-list "$local_oid" --not --remotes="$remote_name")
   else
     # Same exclusion for existing refs: a rebase onto a reviewed remote branch
     # must not re-flag that branch's GitHub-committed merge history.
-    mapfile -t commits < <(git rev-list "$remote_oid..$local_oid" --not --remotes)
+    mapfile -t commits < <(git rev-list "$remote_oid..$local_oid" --not --remotes="$remote_name")
   fi
 
   for commit in "${commits[@]}"; do

@@ -3,7 +3,7 @@
 - Status: Accepted
 - Date: 2026-09-01, accepted 2026-09-02, amended 2026-09-02 (clan, layout,
   one operator key per device), 2026-09-05 (flow), 2026-09-06 (front door),
-  2026-12-02 (as-built status)
+  2026-12-02 (as-built status), 2026-12-21 (WSL agent SSH `#1160`, decision 10 status)
 - Supersedes: [0005](0005-no-declarative-secret-manager.md) — its stated
   trigger ("a concrete secret must be delivered declaratively") has fired.
 
@@ -23,18 +23,19 @@ is history.
 | --- | --- | --- |
 | Machines: `dev-01`, the Mac, WSL; the original VPS left; `tyrode-ci-01` deleted | Built, plus three CI machines (`ci-01`, amendment 2026-11-27; `ci-02`, amendment 2026-12-09; `ci-03`, amendment 2026-12-10) | `fleet/hosts.nix` registers `macbook`, `wsl`, `dev-01`, `ci-01`, `ci-02`, `ci-03`; `sops/machines/` and `sops/users/` name no other machine. Step 0's inventory manifest and its 90-day snapshot are not recorded in the repository |
 | One box with two slices (`services.slice` floor, `workshop.slice` ceiling; decision 1) | Not built | dev-01 instead caps its CI account slice ([runner module](../../modules/nixos/myparcelle-ci-runners.nix)) and follow-main rebuilds ([development account](../../modules/nixos/myparcelle-dev-account.nix)), guards memory host-wide ([memory policy](../../modules/nixos/dev-memory.nix)), and floors `system.slice` and sshd memory ([resource shares](../../modules/nixos/resource-shares.nix)) |
-| Clan as the fleet layer; secrets as clan vars over sops-nix; one operator key per device | Built | `lib/configurations.nix:270-282` (clan inventory); `sops/users/` holds `alex-dev-01`, `alex-macbook`, `alex-wsl` and `alex-recovery` |
-| Plain WireGuard overlay through clan, workshop as controller | Built | `lib/configurations.nix:252-260`; `ci-01` is deliberately off the overlay |
+| Clan as the fleet layer; secrets as clan vars over sops-nix; one operator key per device | Built | `lib/configurations.nix` (`inventory.machines`); `sops/users/` holds `alex-dev-01`, `alex-macbook`, `alex-wsl` and `alex-recovery` |
+| Plain WireGuard overlay through clan, workshop as controller | Built | `lib/configurations.nix` (`inventory.instances.fleet`); `ci-01`, `ci-02`, and `ci-03` are deliberately off the overlay |
+| WSL remote SSH administration (`#1160`) | Partly built (standing expiring key) | `modules/nixos/myparcelle-ci-wsl.nix` binds `sshd` to the fleet overlay only, admitting `wsl-ci-toggle` (forced control verbs) and `alex` (`#1160` / `#1168`, 30-day expiring key from `dev-01`, passwordless `sudo` / Windows interop reach). Clan deployment remains disabled; `#1160`'s per-action approval acceptance remains open |
 | Built artifacts: CI pushes every host closure to a Cellar bucket; roadmap step 1 | Not built; the opposite is documented | CI names only `https://cache.nixos.org` (`.github/workflows/nix.yml:93,132,184`) and publishes no custom binary cache ([system-boundary.md](../system-boundary.md#binary-cache-policy)) |
 | Agent context generated from `doctor` at activation; roadmap step 2 | Built differently | `atyrode context render` writes the static personal policy plus provenance, with no host or authentication inventory ([atyrode.md](../atyrode.md#agent-context)) |
-| Data: restic to Cellar | Partly built | Hourly restic backup of dev-01's irreplaceable state to a no-delete bucket (`modules/nixos/dev-01-state-backup.nix`, imported for `dev-01` only at `lib/configurations.nix:229`) and an hourly archive of agent session history (`modules/shared/omp-session-archive.nix`). `ci-01`, the Mac and WSL declare no host-state backup |
+| Data: restic to Cellar | Partly built | Hourly restic backup of dev-01's irreplaceable state to a no-delete bucket (`modules/nixos/dev-01-state-backup.nix`, imported for `dev-01` only in `lib/configurations.nix`) and an hourly archive of agent session history (`modules/shared/omp-session-archive.nix`). `ci-01`, `ci-02`, `ci-03`, the Mac and WSL declare no host-state backup |
 | Data: clan `localbackup`, the disk at home, and the enforced nag | Not built | `localbackup` appears nowhere outside this record; no stamp, udev or launchd watcher, or `doctor` nag exists. The second backup target is open |
 | The exit test and the fifteen-minute test, "checked by `doctor`" | Not built | No `doctor` probe or check implements either; they remain goals |
 | The flow: dispatch on release, push-on-green converge to every machine; roadmap step 4 | Reversed | No workflow pushes a converge. `update-pins` runs on a six-hourly schedule (`.github/workflows/update-pins.yml:10-11`). The converge floor is a prompt, not a switch: an hourly update check (`modules/home/atyrode/default.nix:41-51`), `atyrode changelog` (`pkgs/atyrode/lib/changelog.sh`) and the `convergence` doctor surface; `atyrode fleet apply` (`pkgs/atyrode/lib/fleet.sh:103`) is the manual "now" |
-| Naming: `tyrode-<role>-NN` and `alex-<form>` (decision 2) | Not followed | Registry keys are `macbook`, `wsl`, `dev-01`, `ci-01`; `AGENTS.md` says registry IDs govern names, not a naming scheme |
+| Naming: `tyrode-<role>-NN` and `alex-<form>` (decision 2) | Not followed | Registry keys are `macbook`, `wsl`, `dev-01`, `ci-01`, `ci-02`, `ci-03`; `AGENTS.md` says registry IDs govern names, not a naming scheme |
 | Repository layout, `secrets/` directory | Built under other names | Ciphertext lives in `sops/` and `vars/`; there is no `secrets/` directory |
 | Plaintext never reaches a remote | Guardrails built | [`modules/home/git/pre-commit`](../../modules/home/git/pre-commit) runs gitleaks on staged changes and [`checks/lints/secret-shapes.nix`](../../checks/lints/secret-shapes.nix) scans the repository and rejects unencrypted secret files; neither establishes that a credential can never leak |
-| Decision 10: the runner platform's fate, "by 2026-10-01" | Overdue and unrecorded | No decision record exists. CI runners now run from this repository on `dev-01`, `ci-01`, `ci-02` and `ci-03` (`modules/nixos/myparcelle-ci-runners.nix`, `modules/nixos/myparcelle-ci-host.nix`) |
+| Decision 10: the runner platform's fate, "by 2026-10-01" | Superseded in practice; formal disposition unrecorded | The original ARC/Kubernetes/Clever runner platform is not in this repository and no archive or spin-out record exists. CI runners now run directly from this repository on `dev-01`, `ci-01`, `ci-02` and `ci-03` (`modules/nixos/myparcelle-ci-runners.nix`, `modules/nixos/myparcelle-ci-host.nix`), and the GitHub App registrar broker landed at `modules/nixos/github-registrar-broker.nix` (`#1198`, Phase 1 canary on `ci-03`) |
 
 ## Context
 
@@ -279,8 +280,23 @@ keys, and advertises no Clan deployment target. Its overlay address and
 separately authorized private Tern endpoint remain.
 
 The later CI-only exception allows a single, dev-01-bound forced SSH command
-for burst `on`, `off`, and `status`. It does not restore SSH login, Windows
-administration, or Clan deployment.
+for burst control (`wsl-ci-toggle`: `on`, `off`, `status`, `auto-on`,
+`idle-off`, `epoch`, `button-on`, `button-off`, `apply-drain`, and
+`apply-abort`). It does not restore Windows administration or Clan deployment.
+
+*(amended 2026-12-15; recorded 2026-12-21;
+[#1160](https://github.com/atyrode/dotfiles/issues/1160),
+[#1168](https://github.com/atyrode/dotfiles/pull/1168))* A second, separate SSH
+key admits `alex` from `dev-01`'s overlay address alone
+(`restrict,from="<dev-01 overlay>/128",expiry-time="<YYYYMMDD>"`, expiring
+2027-01-14 and renewed by reviewed PR via `agentKeyExpiry` in
+`modules/nixos/myparcelle-ci-wsl.nix`) for CI-pool diagnosis and recovery
+([WSL agent access](../wsl-ci.md#wsl-agent-access)). Because `alex` has
+passwordless `sudo` and WSL interop is registered, that key carries root and
+Windows-user reach; it is a standing expiring grant, not the per-action
+approval `#1160`'s acceptance asks for (which remains open). `sshd` still binds
+the fleet overlay address only behind the ingress guard with
+`pam_systemd` session start disabled, and Clan deployment remains disabled.
 
 ### Presentation
 
@@ -487,4 +503,9 @@ is evaluated then.
    fold, so the fold lands on a clean layout instead of adding to the mess.
 10. The runner platform's fate — **open**, decided after the server has moved,
     by 2026-10-01, because only the deleted qualification VM consumed it and
-    the fleet has no other claim on it yet.
+    the fleet has no other claim on it yet. *(Status, 2026-12-21: no formal
+    archive or spin-out record exists for the original ARC/Kubernetes/Clever
+    runner platform, and it is absent from this repository. In practice, CI
+    runners now live directly in this repository on `dev-01`, `ci-01`, `ci-02`
+    and `ci-03`, and the GitHub App registrar broker landed at
+    `modules/nixos/github-registrar-broker.nix` under `#1198`.)*

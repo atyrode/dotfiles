@@ -93,6 +93,18 @@ assert lib.assertMsg (
   developerIdentity.homeDirectory == "/srv/developer"
 ) "portable bootstrap must keep identities isolated";
 assert lib.assertMsg (
+  !(coder.config.systemd.user.services ? atyrode-update-check)
+  && !(coder.config.systemd.user.timers ? atyrode-update-check)
+  && !(coder.config.systemd.user.services ? atyrode-store-check)
+  && !(coder.config.systemd.user.timers ? atyrode-store-check)
+  && !(lib.hasInfix "__update-notice" coder.config.programs.zsh.initContent)
+) "portable profiles must not install fleet update/store checks or shell update notices";
+assert lib.assertMsg (
+  fixedHomeConfig.config.systemd.user.timers ? atyrode-update-check
+  && fixedHomeConfig.config.systemd.user.timers ? atyrode-store-check
+  && lib.hasInfix "__update-notice" fixedHomeConfig.config.programs.zsh.initContent
+) "fixed fleet hosts must keep update/store timers and shell update notices";
+assert lib.assertMsg (
   !(selectionSucceeds [ "development" ])
 ) "a composition without base unexpectedly validated";
 assert lib.assertMsg (

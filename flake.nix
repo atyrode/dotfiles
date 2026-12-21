@@ -147,9 +147,10 @@
             || file.hasExt "yaml"
             || file.hasExt "yml"
           ) ./.)
-          # The atyrode CLI is a first-class shell program without an .sh
-          # extension; ShellCheck gates it via an explicit include.
+          # The atyrode CLI and runtime helper are first-class shell programs
+          # without an .sh extension; ShellCheck and shfmt gate them explicitly.
           ./pkgs/atyrode/atyrode
+          ./pkgs/atyrode/runtime
         ];
       };
 

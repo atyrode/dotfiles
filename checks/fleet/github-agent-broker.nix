@@ -54,6 +54,11 @@ let
     )).pcPool;
   poolSocket = withPool.config.systemd.sockets.github-agent-broker-pc-pool;
   registrarUser = withPool.config.users.users.wsl-pc-registrar;
+  registrarPam =
+    withPool.config.security.pam.services.sshd.rules.session.skip-wsl-pc-registrar-systemd;
+  withPoolNoPam = withPool.extendModules {
+    modules = [ { security.pam.services.sshd.startSession = lib.mkForce false; } ];
+  };
   wslAddress = (import ../../fleet/wsl-tern-host.nix).address;
   brokers = "/tmp/check-github-agent-credential";
   credential = import ../../modules/nixos/github-agent-credential.nix {
@@ -189,8 +194,21 @@ assert lib.assertMsg
     && lib.elem "wsl-pc-registrar@${wslAddress}" withPool.config.services.openssh.settings.AllowUsers
     && lib.hasInfix "Match User wsl-pc-registrar\n  ForceCommand /nix/store/" withPool.config.services.openssh.extraConfig
     && lib.hasInfix "DisableForwarding yes\n  PermitTTY no\n" withPool.config.services.openssh.extraConfig
+    && registrarPam.enable
+    && registrarPam.order == withPool.config.security.pam.services.sshd.rules.session.systemd.order - 1
+    && registrarPam.control == "[success=1 default=ignore]"
+    && lib.hasSuffix "/lib/security/pam_succeed_if.so" registrarPam.modulePath
+    &&
+      registrarPam.args == [
+        "quiet"
+        "user"
+        "="
+        "wsl-pc-registrar"
+      ]
+    && !(withApp.config.security.pam.services.sshd.rules.session ? skip-wsl-pc-registrar-systemd)
+    && !(withPoolNoPam.config.security.pam.services.sshd.rules.session ? skip-wsl-pc-registrar-systemd)
   )
-  "the registrar's account: WSL's key alone, from WSL's fleet address, one forced command, no TTY or forwarding";
+  "the registrar's account: WSL's key alone, from WSL's fleet address, one forced command, no TTY, forwarding, or logind session";
 assert lib.assertMsg
   (
     lib.all (c: !(c.config.clan.core.vars.generators ? github-reviewer-app)) [
@@ -209,6 +227,7 @@ assert lib.assertMsg
     && !(config ? reviewer)
     && !(reviewerOnly.config.systemd.services ? github-agent-broker)
     && !(reviewerOnly.config.systemd.sockets ? github-agent-broker-reviewer)
+    && lib.all (a: a.assertion) dev.config.assertions
   )
   "no reviewer route, socket or key by default, or before its App ID is set (and the agents' App exists)";
 assert lib.assertMsg (

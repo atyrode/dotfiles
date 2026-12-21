@@ -42,3 +42,8 @@ to this repository.
 | [0008](0008-fleet-shape-and-substrate.md) | Fleet shape, substrate, and the road there (supersedes 0005; see its "As built" status table) |
 | [0009](0009-plain-omp-only.md) | Ship only the plain OMP launcher (supersedes 0004 and the OMP launch layer of 0006) |
 | [0010](0010-reconcile-settings-at-apply.md) | Reconcile declared desktop settings at apply time (supersedes the OMP settings policy in 0006 and 0009) |
+| [0011](0011-retire-redundant-atyrode-subcommands.md) | Retire redundant `atyrode` subcommands and wrappers (Proposed) |
+| [0012](0012-slim-doctor-and-ceremonies.md) | Slim `doctor` to runtime checks and replace ceremony wrappers with standard Clan/sops workflows (Proposed) |
+| [0013](0013-atyrode-apply-and-fleet-redesign.md) | Redesign `atyrode apply` and fleet activation (Proposed) |
+| [0014](0014-harden-dev-and-wsl-trust-boundary.md) | Harden the `dev-01` and `wsl` trust boundary (Proposed) |
+| [0015](0015-evaluate-standard-ci-runners.md) | Evaluate standard CI runner stacks against the custom runner fleet (Proposed) |

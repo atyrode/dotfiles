@@ -150,6 +150,7 @@ lifecycle_lock_acquire() {
     lifecycle_lock_fd=""
     return 1
   fi
+  printf '%s %s\n' "$$" "$(process_start_ticks "$$" || true)" >"$lifecycle_lock_file"
 }
 
 lifecycle_lock_release() {

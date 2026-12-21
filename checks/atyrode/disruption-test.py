@@ -396,11 +396,25 @@ with tempfile.TemporaryDirectory(prefix="disruption-contract-") as directory:
               source "$3"
               activation_lock
               lock_dir="$(activation_lock_dir)"
-              test "$(stat -c %a "$lock_dir")" = 700
+              python3 -c '
+import os, stat, sys
+mode = stat.S_IMODE(os.stat(sys.argv[1]).st_mode)
+assert mode == 0o700, oct(mode)
+' "$lock_dir"
               test -z "${ATYRODE_ACTIVATION_LOCK_FD:-}"
               fd_num="$activation_lock_fd"
-              test -e "/proc/$$/fd/$fd_num"
-              without_activation_lock_fd sh -c 'test ! -e "/proc/self/fd/$1"' _ "$fd_num"
+              # Confirm the probe sees an inherited FD (Linux and macOS, no /proc).
+              python3 -c 'import os, sys; os.fstat(int(sys.argv[1]))' "$fd_num"
+              without_activation_lock_fd python3 -c '
+import errno, os, sys
+try:
+    os.fstat(int(sys.argv[1]))
+except OSError as error:
+    if error.errno == errno.EBADF:
+        raise SystemExit(0)
+    raise
+raise SystemExit("lock fd leaked to child process")
+' "$fd_num"
             ''', "fixture", lock_tmp, analyzer, enforcer],
             capture_output=True, text=True, check=False,
         )

@@ -8,7 +8,8 @@ pkgs.runCommand "check-atyrode-generations"
     nativeBuildInputs = [
       atyrode
       pkgs.jq
-    ];
+    ]
+    ++ pkgs.lib.optional pkgs.stdenv.hostPlatform.isLinux pkgs.util-linux;
   }
   ''
     ${fixtures.base}

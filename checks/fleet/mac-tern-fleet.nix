@@ -157,9 +157,10 @@ pkgs.testers.runNixOSTest {
         # WireGuard module renders a netdev, not a `wireguard-fleet` unit. The
         # Mac, Windows and the existing peer stay scripted guests.
         networking.useNetworkd = true;
+        networking.nftables.enable = true;
         networking.firewall = {
           enable = true;
-          backend = "iptables";
+          backend = "nftables";
           # dev-01's public SSH, open on every interface.
           allowedTCPPorts = [ 22 ];
           allowedUDPPorts = [ wgPort ];
@@ -347,15 +348,14 @@ pkgs.testers.runNixOSTest {
       matrix()
       existing_fleet()
 
-      # Stop removes the peer first, then the guard: the device reaches nothing.
+      # Stop removes the peer while the declarative nftables guard stays loaded (fail closed).
       hub.succeed("systemctl stop mac-tern-fleet-peer.service")
       assert WIN_KEY not in hub.succeed(f"wg show {IFACE} peers")
-      hub.fail("ip6tables -w -t raw -S mac-tern-in")
-      hub.fail("ip6tables -w -t raw -S mac-tern-out")
+      hub.succeed("nft list table ip6 mac_tern")
       windows.fail(f"{probe} udp {MAC} ${toString port} {WIN} | grep -x reply")
       existing_fleet()
 
-      # Start restores the guard and the peer.
+      # Start restores the peer.
       hub.succeed("systemctl start mac-tern-fleet-peer.service")
       enrolled()
       matrix()
@@ -370,7 +370,7 @@ pkgs.testers.runNixOSTest {
       hub.succeed("systemctl restart systemd-networkd.service")
       hub.wait_until_succeeds(f"ip link show {IFACE}")
       hub.wait_for_unit("mac-tern-fleet-peer.service")
-      hub.succeed("ip6tables -w -t raw -S mac-tern-in")
+      hub.succeed("nft list table ip6 mac_tern")
       fleet_peers()
       enrolled()
       matrix()

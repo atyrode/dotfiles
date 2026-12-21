@@ -1183,7 +1183,8 @@ in
       serviceConfig = {
         Type = "oneshot";
         ExecStart = "${lib.getExe manager} check-disk";
-        TimeoutStartSec = "infinity";
+        # Covers the 15s Windows interop probe, locks, and a 90s parallel slot teardown.
+        TimeoutStartSec = "5min";
       };
     };
     "${prefix}-egress" = {

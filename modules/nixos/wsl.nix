@@ -11,6 +11,7 @@
 let
   inherit (host) username;
   binaryCaches = import ../shared/binary-caches.nix;
+  earlyoomPolicy = import ../shared/earlyoom-policy.nix;
   # Windows-started sessions already carry this PATH. Systemd-started shells
   # do not; ask Windows for it instead of retaining another session's socket
   # or guessing the Windows user's App Execution Alias directory.
@@ -72,6 +73,18 @@ in
 
   networking.hostName = host.hostname;
 
+  # One host-wide memory guard using the shared policy (modules/shared/earlyoom-policy.nix),
+  # replacing the unprivileged per-user guard that cannot stop build/CI UIDs.
+  # WSL2 supplies a Windows-managed swap file by default; keep systemd-oomd off.
+  services.earlyoom = {
+    enable = true;
+    freeMemThreshold = earlyoomPolicy.memoryPercent;
+    freeSwapThreshold = earlyoomPolicy.swapPercent;
+    reportInterval = 0;
+    extraArgs = earlyoomPolicy.system.args;
+  };
+  systemd.oomd.enable = false;
+
   nix.settings = {
     # Hard-link identical files at write time; the store otherwise keeps every
     # copy of what packages share.
@@ -130,6 +143,7 @@ in
         inherit username;
         inherit (host) homeDirectory;
       };
+      atyrode.agentTools.resourceGuard.earlyoom.enable = false;
       systemd.user.services.atyrode-local-qwen-idle-reaper = {
         Unit.Description = "Stop an unused local Qwen runtime after its session grace period";
         Service = {

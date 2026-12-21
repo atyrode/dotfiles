@@ -12,6 +12,8 @@ let
   cfg = config.atyrode.myparcellePreview;
   inherit (cfg) owner;
   group = "myparcelle-preview-work";
+  proxyUser = "myparcelle-preview-proxy";
+  proxyGroup = "myparcelle-preview-proxy";
   root = "/var/lib/myparcelle-preview";
   ingress = "/run/myparcelle-preview-ingress";
   slice = "myparcellepreview.slice";
@@ -106,38 +108,6 @@ let
       exec ${pkgs.coreutils}/bin/env -i ${pkgs.systemd}/bin/systemctl --system --no-ask-password "$1" "$unit"
     '';
   };
-  # Forward only this namespace; the host otherwise has IPv4 forwarding off.
-  # Install the boundary before enabling forwarding or attaching the veth.
-  rules = pkgs.writeText "myparcelle-preview.nft" ''
-    destroy table ip myparcelle_preview
-    table ip myparcelle_preview {
-      chain input {
-        type filter hook input priority filter; policy accept;
-        iifname "${hostLink}" ip saddr ${guest} ip daddr ${ipv4} tcp dport 443 accept
-        iifname "${hostLink}" counter drop
-      }
-      chain output {
-        type filter hook output priority filter; policy accept;
-        oifname "${hostLink}" ct state { established, related } accept
-        oifname "${hostLink}" counter drop
-      }
-      chain forward {
-        type filter hook forward priority filter; policy drop;
-        oifname "${hostLink}" ip daddr ${guest} ct state { established, related } accept
-        iifname "${hostLink}" ip saddr ${guest} jump public
-      }
-      chain public {
-        oifname "${hostLink}" counter drop
-        fib daddr type { local, broadcast, anycast, multicast } counter drop
-        ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4 } counter drop
-        accept
-      }
-      chain postrouting {
-        type nat hook postrouting priority srcnat; policy accept;
-        iifname "${hostLink}" ip saddr ${guest} masquerade
-      }
-    }
-  '';
   network = pkgs.writeShellApplication {
     name = "myparcelle-preview-network";
     runtimeInputs = [
@@ -149,22 +119,19 @@ let
       ownership="''${RUNTIME_DIRECTORY:?}/owns-network"
       cleanup() {
         [[ -f $ownership ]] || return 0
-        # Leave the nft boundary in place until the link is known to be gone.
-        sysctl -qw net.ipv4.ip_forward=0
+        # Remove the veth and namespace while the declarative nft boundary remains active.
         if ip link show dev ${hostLink} >/dev/null 2>&1; then ip link delete ${hostLink}; fi
         if [[ -e /run/netns/${namespace} ]]; then ip netns delete ${namespace}; fi
-        nft destroy table ip myparcelle_preview
         rm -f "$ownership"
       }
       case "$1" in
         start)
-          # Refuse to take over foreign links or an already routed host.
-          [[ ! -e /run/netns/${namespace} && $(sysctl -n net.ipv4.ip_forward) == 0 ]]
+          # Refuse to take over foreign links or run without the declarative nft boundary.
+          [[ ! -e /run/netns/${namespace} ]]
           if ip link show dev ${hostLink} >/dev/null 2>&1; then exit 1; fi
           if [[ "$(ip -4 route show exact ${previewIPv4.subnet})" ]]; then exit 1; fi
-          if nft list table ip myparcelle_preview >/dev/null 2>&1; then exit 1; fi
+          nft list table ip myparcelle_preview >/dev/null 2>&1
           touch "$ownership"
-          nft --file ${rules}
           ip netns add ${namespace}
           ip netns exec ${namespace} sysctl -qw net.ipv6.conf.all.disable_ipv6=1 net.ipv6.conf.default.disable_ipv6=1
           ip link add ${hostLink} type veth peer name ${peerLink} netns ${namespace}
@@ -173,7 +140,6 @@ let
           ip -n ${namespace} link set lo up
           ip -n ${namespace} link set ${peerLink} up
           ip -n ${namespace} route add default via ${gateway}
-          sysctl -qw net.ipv4.ip_forward=1
           ip link set ${hostLink} up
           ;;
         stop) cleanup ;;
@@ -287,8 +253,9 @@ let
       ];
     }
     // lib.optionalAttrs (!build) {
+      Group = proxyGroup;
       RuntimeDirectory = "myparcelle-preview-app-%i";
-      RuntimeDirectoryMode = "0700";
+      RuntimeDirectoryMode = "0750";
     };
   };
 in
@@ -333,6 +300,51 @@ in
   ];
 
   users.groups.${group} = { };
+  users.groups.${proxyGroup} = { };
+  users.users.${proxyUser} = {
+    isSystemUser = true;
+    group = proxyGroup;
+  };
+  networking.nftables = {
+    enable = true;
+    tables.myparcelle_preview = {
+      family = "ip";
+      content = ''
+        chain input {
+          type filter hook input priority filter; policy accept;
+          iifname "${hostLink}" ip saddr ${guest} ip daddr ${ipv4} tcp dport 443 accept
+          iifname "${hostLink}" counter drop
+        }
+        chain output {
+          type filter hook output priority filter; policy accept;
+          oifname "${hostLink}" ct state { established, related } accept
+          oifname "${hostLink}" counter drop
+        }
+        # Scope forwarding drops strictly to the preview veth so other host
+        # forwarding paths are never blocked by a global FORWARD DROP policy.
+        chain forward {
+          type filter hook forward priority filter; policy accept;
+          oifname "${hostLink}" ip daddr ${guest} ct state { established, related } accept
+          oifname "${hostLink}" counter drop
+          iifname "${hostLink}" ip saddr ${guest} jump public
+          iifname "${hostLink}" counter drop
+        }
+        chain public {
+          oifname "${hostLink}" counter drop
+          fib daddr type { local, broadcast, anycast, multicast } counter drop
+          ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4 } counter drop
+          accept
+        }
+        chain postrouting {
+          type nat hook postrouting priority srcnat; policy accept;
+          iifname "${hostLink}" ip saddr ${guest} masquerade
+        }
+      '';
+    };
+  };
+  # Enable IPv4 forwarding declaratively instead of toggling it imperatively
+  # when the preview namespace starts or stops.
+  boot.kernel.sysctl."net.ipv4.ip_forward" = lib.mkDefault 1;
   environment.systemPackages = [ control ];
   security.sudo.extraRules = [
     {
@@ -359,8 +371,15 @@ in
   systemd.services = {
     myparcelle-preview-fence = {
       description = "Set up the fenced dev-only preview network namespace";
-      requires = [ slice ];
-      after = [ slice ];
+      requires = [
+        slice
+        "nftables.service"
+      ];
+      bindsTo = [ "nftables.service" ];
+      after = [
+        slice
+        "nftables.service"
+      ];
       restartTriggers = [ network ];
       serviceConfig = {
         Type = "oneshot";
@@ -391,6 +410,8 @@ in
         # as a backend socket that is not bound yet. Log to stderr (captured by
         # systemd over its stream socket via writev) so sendmsg stays blocked.
         Environment = [ "SYSTEMD_LOG_TARGET=console" ];
+        User = proxyUser;
+        Group = proxyGroup;
         PrivateNetwork = true;
         ProtectSystem = "strict";
         PrivateDevices = true;
@@ -401,7 +422,7 @@ in
           "@system-service"
           "~io_uring_setup sendmsg sendmmsg recvmsg recvmmsg"
         ];
-        CapabilityBoundingSet = "CAP_DAC_OVERRIDE";
+        CapabilityBoundingSet = "";
         NoNewPrivileges = true;
       };
     };

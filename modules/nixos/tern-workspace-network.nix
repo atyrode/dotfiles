@@ -104,8 +104,11 @@ in
       boot.kernel.sysctl."net.ipv4.ip_unprivileged_port_start" = lib.mkDefault 1024;
       assertions = [
         {
-          assertion = config.networking.firewall.enable && config.networking.firewall.backend == "iptables";
-          message = "Tern workspace ingress requires the VPS's iptables firewall backend.";
+          assertion =
+            config.networking.firewall.enable
+            && config.networking.nftables.enable
+            && config.networking.firewall.backend == "nftables";
+          message = "Tern workspace ingress requires the VPS's nftables firewall backend.";
         }
         {
           assertion =
@@ -166,62 +169,55 @@ in
         preStop = "ip link delete dev ${interface}";
       };
 
-      # Own these hooks outside the VPS firewall's non-atomic reload lifecycle.
-      # Install before WireGuard gets its IP, and remove only after it stops.
-      # The raw guard precedes NAT and checks the actual ingress interface. A
-      # packet sent to the private address on any other interface must not reach
-      # the public wildcard listener, even if the main firewall is reloading.
+      # Own these hooks in a dedicated declarative nftables table so reloads
+      # are atomic and never race with the firewall or fail with duplicate
+      # chains. The raw prerouting guard precedes NAT and checks the actual
+      # ingress interface, so packets sent to the private address on any other
+      # interface never reach the public wildcard listener.
+      networking.nftables.tables.${ingressChain} = {
+        family = "ip";
+        content = ''
+          chain prerouting_raw {
+            type filter hook prerouting priority raw; policy accept;
+            ${lib.concatMapStringsSep "\n" (peer: ''
+              iifname "${interface}" ip saddr ${peer.address} ip daddr ${serverAddress} tcp dport 443 accept
+            '') peers}
+            ${lib.concatMapStringsSep "\n" (peer: ''
+              iifname "${interface}" ip saddr ${peer.address} ip daddr ${serverAddress} udp dport ${toString nativePort} accept
+            '') nativePeers}
+            iifname "${interface}" drop
+            ip daddr ${serverAddress} drop
+          }
+
+          chain prerouting_nat {
+            type nat hook prerouting priority dstnat; policy accept;
+            iifname "${interface}" ip daddr ${serverAddress} tcp dport 443 dnat to ${serverAddress}:${toString proxyPort}
+          }
+
+          # This interface is never a way to route packets between hosts.
+          chain forward {
+            type filter hook forward priority filter; policy accept;
+            iifname "${interface}" drop
+            oifname "${interface}" drop
+          }
+        '';
+      };
+
+      # Lifecycle anchor for wireguardService: ensure the declarative table is
+      # present before WireGuard gets its IP, and stop WireGuard if the anchor
+      # or nftables.service stops (leaving the table loaded when only this unit
+      # stops, failing closed).
       systemd.services.${ingressService} = {
-        description = "Restrict and translate IPv4 Tern workspace ingress";
-        bindsTo = [ "firewall.service" ];
-        partOf = [ "firewall.service" ];
-        after = [ "firewall.service" ];
-        path = [ config.networking.firewall.package ];
+        description = "Verify IPv4 Tern workspace nftables ingress guard";
+        bindsTo = [ "nftables.service" ];
+        partOf = [ "nftables.service" ];
+        after = [ "nftables.service" ];
+        path = [ pkgs.nftables ];
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
+          ExecStart = "${pkgs.nftables}/bin/nft list table ip ${ingressChain}";
         };
-        script = ''
-          iptables -w -t raw -N ${ingressChain}
-          ${lib.concatMapStringsSep "\n" (peer: ''
-            iptables -w -t raw -A ${ingressChain} -i ${interface} -s ${peer.address}/32 \
-              -d ${serverAddress}/32 -p tcp --dport 443 -j RETURN
-          '') peers}
-          ${
-            lib.concatMapStrings (peer: ''
-              iptables -w -t raw -A ${ingressChain} -i ${interface} -s ${peer.address}/32 \
-                -d ${serverAddress}/32 -p udp --dport ${toString nativePort} -j RETURN
-            '') nativePeers
-          }iptables -w -t raw -A ${ingressChain} -i ${interface} -j DROP
-          iptables -w -t raw -A ${ingressChain} -d ${serverAddress}/32 -j DROP
-          iptables -w -t raw -I PREROUTING -j ${ingressChain}
-
-          iptables -w -t nat -N ${ingressChain}
-          iptables -w -t nat -A ${ingressChain} -i ${interface} -d ${serverAddress}/32 \
-            -p tcp --dport 443 -j DNAT --to-destination ${serverAddress}:${toString proxyPort}
-          iptables -w -t nat -I PREROUTING -j ${ingressChain}
-
-          # This interface is never a way to route packets between hosts.
-          for direction in -i -o; do
-            iptables -w -I FORWARD "$direction" ${interface} -m comment --comment ${ingressChain} -j DROP
-          done
-        '';
-        postStop = ''
-          for direction in -i -o; do
-            if iptables -w -C FORWARD "$direction" ${interface} -m comment --comment ${ingressChain} -j DROP 2>/dev/null; then
-              iptables -w -D FORWARD "$direction" ${interface} -m comment --comment ${ingressChain} -j DROP
-            fi
-          done
-          for table in nat raw; do
-            if iptables -w -t "$table" -S ${ingressChain} >/dev/null 2>&1; then
-              if iptables -w -t "$table" -C PREROUTING -j ${ingressChain} 2>/dev/null; then
-                iptables -w -t "$table" -D PREROUTING -j ${ingressChain}
-              fi
-              iptables -w -t "$table" -F ${ingressChain}
-              iptables -w -t "$table" -X ${ingressChain}
-            fi
-          done
-        '';
       };
     })
 

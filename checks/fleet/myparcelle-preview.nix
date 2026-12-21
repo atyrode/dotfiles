@@ -199,6 +199,13 @@ pkgs.testers.runNixOSTest {
     assert int(machine.succeed(counter)) > before
     machine.succeed(f"su - receiver -c 'sudo -n {wrapper} start ingress ${instance}'")
     machine.succeed(f"su - receiver -c '${python} ${ingressClient} {ingress}'")
+    # Verify the proxy relay runs unprivileged with zero capabilities (no root / CAP_DAC_OVERRIDE).
+    proxy_unit = "myparcelle-preview-proxy@${instance}.service"
+    proxy_pid = machine.succeed(f"systemctl show -p MainPID --value {proxy_unit}").strip()
+    assert proxy_pid.isdigit() and int(proxy_pid) > 0, proxy_pid
+    machine.succeed(f"test \"$(awk '/^Uid:/ {{print $2}}' /proc/{proxy_pid}/status)\" != 0")
+    machine.succeed(f"test \"$(awk '/^CapEff:/ {{print $2}}' /proc/{proxy_pid}/status)\" = 0000000000000000")
+    machine.succeed(f"test \"$(awk '/^CapBnd:/ {{print $2}}' /proc/{proxy_pid}/status)\" = 0000000000000000")
     machine.succeed(f"su - receiver -c 'sudo -n {wrapper} stop ingress ${instance}'")
     machine.succeed(f"su - receiver -c 'sudo -n {wrapper} stop runtime ${instance}'")
     machine.succeed(f"su - receiver -c 'sudo -n {wrapper} start ingress ${instance}'")
@@ -243,8 +250,11 @@ pkgs.testers.runNixOSTest {
     machine.fail(f"systemctl is-failed {failed_unit}")
     machine.succeed(f"test \"$(systemctl show -p ActiveState --value {failed_unit})\" = inactive")
     machine.succeed(f"su - receiver -c 'sudo -n {wrapper} retire stage {failed}'")
-    machine.succeed("systemctl stop myparcelle-preview-fence.service; test $(sysctl -n net.ipv4.ip_forward) = 0; test ! -e /run/netns/myparcelle-preview")
+    # Confirm the preview forward chain uses policy accept so unrelated forwarding is unaffected.
+    machine.succeed("nft -j list chain ip myparcelle_preview forward | jq -e '.nftables[] | select(.chain?) | .chain.policy == \"accept\"'")
+    # Stopping the fence removes the veth and namespace while keeping the declarative table and sysctl intact.
+    machine.succeed("systemctl stop myparcelle-preview-fence.service; test $(sysctl -n net.ipv4.ip_forward) = 1; test ! -e /run/netns/myparcelle-preview")
     machine.fail("ip link show dev mpreview-host")
-    machine.fail("nft list table ip myparcelle_preview")
+    machine.succeed("nft list table ip myparcelle_preview")
   '';
 }

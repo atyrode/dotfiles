@@ -11,8 +11,9 @@ let
   wgPort = 51820;
   hubOverlay = "fd42:944:0:100::1";
   wslOverlay = "fd42:944:0:100::10";
-  # Stands for the attestation's fleet6 canary: another address of the overlay prefix.
-  canary = "fd42:944:0:100:0:ffff:0:2";
+  # Stands for the attestation's fleet6 canary: another address of the overlay prefix
+  # (disjoint from fleet/mac-tern-host.nix's reserved Windows address 0000:ffff:0000:0002).
+  canary = "fd42:944:0:100:0:ffff:0:3";
   fixture = {
     inherit interface;
     controller = hubOverlay;

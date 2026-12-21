@@ -28,7 +28,7 @@ MAX_DISKS = 8
 # Real filesystems only: no overlay, tmpfs, proc, cgroup, 9p (WSL's Windows drives) or network mounts.
 DISK_TYPES = {"ext4", "ext3", "xfs", "btrfs", "zfs", "f2fs", "bcachefs"}
 # Traffic of the machine's own links: bridges, veths, WireGuard and the like would count the same bytes twice.
-SKIP_LINKS = re.compile(r"^(lo|veth|docker|br-|virbr|cni|flannel|wg|tun|tap|tailscale|vnet|kube)")
+SKIP_LINKS = re.compile(r"^(lo|veth|docker|br-|virbr|cni|flannel|wg|tun|tap|tailscale|vnet|kube|fleet|mpreview-)")
 UNIT_STATES = {"active", "activating", "deactivating", "reloading", "inactive", "failed"}
 SLOT = re.compile(r"[-@]([0-9]{1,2})\.service$")
 RELAY_MAX_BYTES = 8 * 2**20

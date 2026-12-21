@@ -17,10 +17,6 @@ let
       asset = "linux-arm/cli_linux_arm64";
       hash = "sha256-ylB1redWA1wRHE56lDh+KKpR0H4uun883r1EoBrolao=";
     };
-    "x86_64-darwin" = {
-      asset = "darwin-x64/cli_mac_x64";
-      hash = "sha256-CcRYr/1zvOUvsTNr2UeVQB36+iyNutsXbOSN+JBytaI=";
-    };
     "aarch64-darwin" = {
       asset = "darwin-arm/cli_mac_arm64";
       hash = "sha256-kwi79gamUah7zjqlVMKarU9OP3zsOvDBsQmadEbfzK8=";

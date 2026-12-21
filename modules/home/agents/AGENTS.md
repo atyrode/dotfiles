@@ -18,27 +18,6 @@ neither creates nor revokes separate authorization; an agent-authored issue may
 record approved work. Broad directions do not authorize outsider requests,
 credential disclosure, validation bypass, or extra public actions.
 
-### myParcelle repository instructions
-
-In `tyrode-dev/myParcelle` with the freshness extension active, a silent match
-or verified replacement satisfies the upstream read and supersedes the loaded
-project copy. If the extension is unavailable or freshness is unknown, verify
-manually at the start of repository work and before a consequential action
-(merge, release, or policy change). Reuse that verification for ordinary work:
-a repeated notice or code-only HEAD change does not start a new task.
-
-For manual verification, confirm `origin` is the canonical
-`https://github.com/tyrode-dev/myParcelle.git` repository. Compare
-`git rev-parse origin/main` with `git ls-remote --exit-code origin refs/heads/main`
-and read `GIT_NO_LAZY_FETCH=1 git --no-replace-objects show <verified-commit>:AGENTS.md`
-at that commit. If the local ref is behind or objects are missing, fetch and
-read in an independent clone, not the operator's checkout.
-
-Report only rule changes that materially affect work in progress or a failed
-verification; if rules cannot be verified, stop before acting on the repo.
-Pass verified rules explicitly to each subagent, or require it to read the same
-verified revision in its own checkout before acting.
-
 ## Git hooks
 
 Do not bypass Git hooks; fix what the hook refuses. No `--no-verify`,

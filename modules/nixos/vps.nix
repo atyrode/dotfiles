@@ -62,6 +62,24 @@ let
       entry:
       ''command="${entry.command}",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty ${entry.keytype} ${entry.key} ${entry.name}''
     ) (lib.filter (entry: entry.user == user) hostDeployKeys);
+
+  ternWorkspace = import ../../fleet/tern-workspace.nix;
+  expectedPublicTCPPorts = [
+    22
+  ]
+  ++ lib.optionals config.services.caddy.enable [
+    80
+    443
+  ];
+  expectedPublicUDPPorts = lib.sort builtins.lessThan (
+    lib.unique (
+      lib.mapAttrsToList (_name: interface: interface.listenPort) config.networking.wireguard.interfaces
+      ++ lib.optional (
+        config.systemd.services ? "wireguard-${ternWorkspace.interface}"
+        && ternWorkspace.serverPublicKey != null
+      ) ternWorkspace.port
+    )
+  );
 in
 {
   assertions = [
@@ -109,6 +127,24 @@ in
         ];
       message = "${hostId} accepts only root-owned declarative SSH key files";
     }
+    {
+      assertion = !(builtins.elem 5353 config.networking.firewall.allowedUDPPorts);
+      message = "${hostId} must never open mDNS (UDP 5353) on its public uplink";
+    }
+    {
+      assertion =
+        lib.sort builtins.lessThan config.networking.firewall.allowedTCPPorts == expectedPublicTCPPorts;
+      message = "${hostId} must expose only the reviewed public TCP ports (${
+        lib.concatMapStringsSep ", " toString expectedPublicTCPPorts
+      })";
+    }
+    {
+      assertion =
+        lib.sort builtins.lessThan config.networking.firewall.allowedUDPPorts == expectedPublicUDPPorts;
+      message = "${hostId} must expose only the reviewed public UDP WireGuard listener ports (${
+        lib.concatMapStringsSep ", " toString expectedPublicUDPPorts
+      })";
+    }
   ];
 
   nixpkgs.hostPlatform = host.system;
@@ -129,19 +165,22 @@ in
     inherit (machineAddress) domain;
     # The reviewed public-VPS exposure is TCP 22 (a machine serving the web
     # adds 80 + 443 in modules/nixos/public-web-edge.nix, docs/hosts.md lists
-    # the vhosts). Also allow the UDP listeners of Clan's
-    # declared WireGuard interfaces. The separate Tern overlay module adds its
-    # own listener at the same priority. mkForce keeps the combined list
-    # authoritative over clan-core's recommended-defaults mDNS port (UDP 5353),
-    # which must never be open on a public uplink.
+    # the vhosts). Also allow the UDP listeners of Clan's declared WireGuard
+    # interfaces; modules/nixos/tern-workspace-network.nix adds its own listener
+    # at normal priority. clan-core's recommended-defaults (including mDNS UDP
+    # 5353) are disabled in modules/shared/clan-machine.nix, and the assertions
+    # above guard the exact merged allowlists without mkForce.
     firewall = {
       enable = true;
-      allowedTCPPorts = lib.mkForce [ 22 ];
-      allowedUDPPorts = lib.mkForce (
-        lib.mapAttrsToList (_name: interface: interface.listenPort) config.networking.wireguard.interfaces
-      );
+      allowedTCPPorts = [ 22 ];
+      allowedUDPPorts = lib.mapAttrsToList (
+        _name: interface: interface.listenPort
+      ) config.networking.wireguard.interfaces;
     };
   };
+
+  # Keep Avahi's firewall rule off even if a module ever enables Avahi.
+  services.avahi.openFirewall = false;
 
   services.openssh = {
     enable = true;

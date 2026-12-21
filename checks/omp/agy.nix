@@ -1,25 +1,30 @@
 {
   homeConfigs,
+  nixosHomeConfigs ? { },
   lib,
   pkgs,
 }:
 
 let
   agyVersion = lib.getVersion pkgs.agy;
-  homes = lib.mapAttrsToList (
-    name: home:
+  isLinux = pkgs.stdenv.hostPlatform.isLinux;
+  mkHomeEntry =
+    expectNixosSystemPath: name: home:
     let
       inherit (home) config;
     in
     {
-      inherit name;
+      inherit name expectNixosSystemPath;
       homeDirectory = config.home.homeDirectory;
       hasAgyPackage = builtins.any (pkg: lib.getName pkg == "agy") config.home.packages;
       settingsText = config.home.file.".local/share/atyrode/agy-settings.json".text;
       activation = pkgs.writeText "${name}-install-agy-settings" config.home.activation.installAgySettings.data;
-    }
-  ) homeConfigs;
+    };
+  homes =
+    lib.mapAttrsToList (mkHomeEntry false) homeConfigs
+    ++ lib.mapAttrsToList (name: mkHomeEntry true "nixos-${name}") nixosHomeConfigs;
   manifest = pkgs.writeText "agy-homes-manifest.json" (builtins.toJSON homes);
+  inherit (builtins) storeDir;
 in
 pkgs.runCommand "check-agy"
   {
@@ -37,10 +42,14 @@ pkgs.runCommand "check-agy"
     test "$actual_version" = ${lib.escapeShellArg agyVersion}
     "$agy_bin" --help >/dev/null
 
+    is_linux=${if isLinux then "true" else "false"}
+    store_dir=${lib.escapeShellArg storeDir}
+
     jq -e 'length > 0' ${manifest} >/dev/null
     while IFS= read -r item; do
       name="$(jq -r '.name' <<<"$item")"
       old_home="$(jq -r '.homeDirectory' <<<"$item")"
+      expect_nixos="$(jq -r '.expectNixosSystemPath' <<<"$item")"
       has_pkg="$(jq -r '.hasAgyPackage' <<<"$item")"
       activation="$(jq -r '.activation' <<<"$item")"
 
@@ -49,13 +58,34 @@ pkgs.runCommand "check-agy"
         exit 1
       }
 
-      jq -e --arg home "$old_home" '
+      jq -e \
+        --arg home "$old_home" \
+        --arg store "$store_dir" \
+        --argjson is_linux "$is_linux" \
+        --argjson expect_nixos "$expect_nixos" '
+        def expected_allow:
+          [
+            "read_file(" + $store + ")",
+            "read_file(/nix/var/nix/profiles)",
+            "read_file(" + $home + "/.nix-profile)",
+            "read_file(" + $home + "/.local/state/nix/profiles)"
+          ] + (if $expect_nixos then [ "read_file(/run/current-system)" ] else [] end);
         .agentMode == "auto"
         and .toolPermission == "always-proceed"
-        and .enableTerminalSandbox == false
+        and .enableTerminalSandbox == $is_linux
         and .artifactReviewPolicy == "asks-for-review"
         and .notifications == true
-        and ((.permissions | has("allow")) | not)
+        and (
+          if $is_linux then
+            (.permissions.allow | type == "array")
+            and .permissions.allow == expected_allow
+            and (.permissions.allow | index("read_file(/nix)") == null)
+            and (.permissions.allow | index("read_file(/nix/)") == null)
+            and (.permissions.allow | all(test("daemon-socket|/nix/var/nix/db|gcroots") | not))
+          else
+            (.permissions | has("allow")) | not
+          end
+        )
         and (.permissions.ask | type == "array" and length > 0)
         and (.permissions.deny | type == "array" and length > 0)
         and (.permissions.ask | index("command(atyrode apply)") != null)
@@ -84,21 +114,45 @@ pkgs.runCommand "check-agy"
       settings="$home/.gemini/antigravity-cli/settings.json"
       test -f "$settings"
       test "$(stat -c '%a' "$settings")" = "600"
-      jq -e '.agentMode == "auto" and .toolPermission == "always-proceed" and .enableTerminalSandbox == false' "$settings" >/dev/null
+      jq -e \
+        --arg home "$old_home" \
+        --arg store "$store_dir" \
+        --argjson is_linux "$is_linux" \
+        --argjson expect_nixos "$expect_nixos" '
+        .agentMode == "auto"
+        and .toolPermission == "always-proceed"
+        and .enableTerminalSandbox == $is_linux
+        and (
+          if $is_linux then
+            (.permissions.allow | index("read_file(" + $store + ")") != null)
+            and ((.permissions.allow | index("read_file(/run/current-system)") != null) == $expect_nixos)
+            and (.permissions.allow | index("read_file(/nix)") == null)
+          else
+            (.permissions | has("allow")) | not
+          end
+        )
+      ' "$settings" >/dev/null
 
       # Existing CLI-owned state survives reconciliation while drifted declared keys reset.
-      jq '. + {agentMode: "", model: "custom-model", trustedWorkspaces: ["/tmp/repo"]}' "$settings" > "$settings.edit"
+      jq --argjson is_linux "$is_linux" '
+        . + {agentMode: "", model: "custom-model", trustedWorkspaces: ["/tmp/repo"]}
+        | if $is_linux then .permissions.allow += ["read_file(/nix)"] else . end
+      ' "$settings" > "$settings.edit"
       mv "$settings.edit" "$settings"
       chmod 600 "$settings"
       HOME="$home" DRY_RUN=1 bash -euc "source $fragment" >"$TMPDIR/plan-$name.log" 2>&1
       grep -q 'agentMode' "$TMPDIR/plan-$name.log"
+      if [ "$is_linux" = "true" ]; then
+        grep -q 'permissions.allow' "$TMPDIR/plan-$name.log"
+      fi
       jq -e '.agentMode == ""' "$settings" >/dev/null
 
       HOME="$home" bash -euc "source $fragment"
-      jq -e '
+      jq -e --argjson is_linux "$is_linux" '
         .agentMode == "auto"
         and .model == "custom-model"
         and .trustedWorkspaces == ["/tmp/repo"]
+        and (if $is_linux then (.permissions.allow | index("read_file(/nix)") == null) else ((.permissions | has("allow")) | not) end)
       ' "$settings" >/dev/null
 
       # Re-running is idempotent.

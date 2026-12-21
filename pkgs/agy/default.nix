@@ -54,8 +54,10 @@ stdenv.mkDerivation {
     ${lib.optionalString stdenv.hostPlatform.isLinux ''
       # Patch PT_INTERP to the Nix dynamic linker so agy runs on NixOS without
       # nix-ld. Note that this only resolves ELF loading: upstream agy's internal
-      # exebox pivot_root sandbox must separately mount /nix inside
-      # exebox.buildConfigFileTree for sandboxed commands to resolve /nix/store paths.
+      # exebox pivot_root sandbox omits /nix by default, so sandboxed commands
+      # need read_file(...) allow rules for the Nix store and profile paths
+      # (declared in modules/home/agy/default.nix) to bind-mount them read-only
+      # before pivot_root.
       patchelf --set-interpreter ${stdenv.cc.bintools.dynamicLinker} "$out/bin/agy"
     ''}
 

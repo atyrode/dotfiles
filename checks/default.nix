@@ -295,6 +295,14 @@ let
             homeDirectory = "/home/agy-check";
           };
         };
+      nixosHomeConfigs =
+        lib.mapAttrs
+          (name: machine: {
+            config = machine.config.home-manager.users.${hosts.${name}.username};
+          })
+          (
+            lib.filterAttrs (name: _: builtins.elem "agent-tools" hosts.${name}.capabilities) systemNixosConfigs
+          );
     };
     bun-fd-ownership = import ./atyrode/bun.nix { inherit pkgs; };
     omp-auth-broker = import ./omp/omp-auth-broker.nix { inherit lib pkgs; };

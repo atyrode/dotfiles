@@ -24,19 +24,26 @@
 # `delete ID` and `drain ID` (as wsl-pc-registrar does for the PC, ./github-agent-broker.nix),
 # checked there and again in the broker. Nothing else runs: no shell, no TTY, no forwarding.
 #
-# Off by default: nothing of it exists on dev-01 (no service, socket, account or sshd
-# rule) until `appKeyFile` is set, which phase 1 does together with the registrar
-# App's key var (`github-registrar-app/private-key`, not declared yet) and each host's
-# public key. docs/secrets.md#ci-registrar-github-app holds the setup.
+# Off by default: nothing of it exists on a machine (no service, socket, account or sshd
+# rule) until `appKeyFile` is set. When `appKeyFile` is the Clan var path
+# (`/run/secrets/vars/github-registrar-app/private-key`) and Clan is imported, this
+# module declares the prompted `github-registrar-app` generator (0400 for `gh-registrar`).
+# Phase 1 of atyrode/dotfiles#1198 enables dev-01 for ci-03 only (lib/configurations.nix);
+# ci-01 and ci-02 move in Phase 2. docs/secrets.md#ci-registrar-github-app holds the setup.
 {
   config,
   lib,
+  options,
   pkgs,
   ...
 }:
 let
   cfg = config.atyrode.githubRegistrarBroker;
   enable = cfg.appKeyFile != null;
+  generator = "github-registrar-app";
+  keyFile = "/run/secrets/vars/${generator}/private-key";
+  useVar = enable && cfg.appKeyFile == keyFile;
+  reported = config.clan.core.vars.generators.${generator}.files."private-key".path;
   user = "gh-registrar";
   runtime = "/run/github-registrar-broker";
   program = import ./github-agent-broker-program.nix { inherit pkgs; };
@@ -246,113 +253,153 @@ in
     };
   };
 
-  config = lib.mkIf enable {
-    assertions = [
-      {
-        assertion = cfg.clientId != null;
-        message = "githubRegistrarBroker.appKeyFile is set, but not the registrar App's clientId";
-      }
-      {
-        assertion = hostNames != [ ] && lib.all (name: cfg.hosts.${name}.publicKey != null) hostNames;
-        message = "the CI registrar needs each host's key: run `clan vars generate <host> --generator myparcelle-ci-registrar` (or set githubRegistrarBroker.hosts.<host>.publicKey)";
-      }
-    ];
-
-    users.groups = {
-      ${user} = { };
-    }
-    // lib.genAttrs (map account hostNames) (_: { });
-    users.users = {
-      ${user} = {
-        isSystemUser = true;
-        group = user;
-      };
-    }
-    // lib.listToAttrs (
-      map (
-        name:
-        lib.nameValuePair (account name) {
-          isSystemUser = true;
-          group = account name;
-          # sshd runs the forced command as `$SHELL -c`; dash reads no rc file for it.
-          shell = pkgs.dash;
-          openssh.authorizedKeys.keys = [
-            ''restrict,from="${cfg.hosts.${name}.ipv4},${cfg.hosts.${name}.ipv6}",command="${lib.getExe (command name)}" ${cfg.hosts.${name}.publicKey}''
-          ];
+  config = lib.mkMerge [
+    (lib.mkIf enable {
+      assertions = [
+        {
+          assertion = cfg.clientId != null;
+          message = "githubRegistrarBroker.appKeyFile is set, but not the registrar App's clientId";
         }
-      ) hostNames
-    );
+        {
+          assertion = hostNames != [ ] && lib.all (name: cfg.hosts.${name}.publicKey != null) hostNames;
+          message = "the CI registrar needs each host's key: run `clan vars generate <host> --generator myparcelle-ci-registrar` (or set githubRegistrarBroker.hosts.<host>.publicKey)";
+        }
+      ];
 
-    # Each account is admitted from its host's two addresses alone, one forced command, no TTY, no forwarding.
-    # No sshd penalty exemption: the CI hosts' egress rule protects each registrar.
-    services.openssh = {
-      settings.AllowUsers = lib.concatMap (name: [
-        "${account name}@${cfg.hosts.${name}.ipv4}"
-        "${account name}@${cfg.hosts.${name}.ipv6}"
-      ]) hostNames;
-      extraConfig = lib.concatMapStrings (name: ''
-        Match User ${account name}
-          ForceCommand ${lib.getExe (command name)}
-          DisableForwarding yes
-          PermitTTY no
-          PermitUserRC no
-      '') hostNames;
-    };
-
-    systemd = {
-      sockets = lib.listToAttrs (
+      users.groups = {
+        ${user} = { };
+      }
+      // lib.genAttrs (map account hostNames) (_: { });
+      users.users = {
+        ${user} = {
+          isSystemUser = true;
+          group = user;
+        };
+      }
+      // lib.listToAttrs (
         map (
           name:
-          lib.nameValuePair (socketUnit name) {
-            description = "The CI registrar's socket for ${name}";
-            wantedBy = [ "sockets.target" ];
-            # No key, no socket: nothing starts a broker that cannot mint.
-            unitConfig.ConditionPathExists = cfg.appKeyFile;
-            socketConfig = {
-              ListenStream = "${runtime}/${socketName name}.sock";
-              FileDescriptorName = socketName name;
-              Service = "github-registrar-broker.service";
-              # The host's account alone; the broker also checks the caller's UID itself.
-              SocketUser = account name;
-              SocketMode = "0600";
-              DirectoryMode = "0755";
-              RemoveOnStop = true;
-            };
+          lib.nameValuePair (account name) {
+            isSystemUser = true;
+            group = account name;
+            # sshd runs the forced command as `$SHELL -c`; dash reads no rc file for it.
+            shell = pkgs.dash;
+            openssh.authorizedKeys.keys =
+              lib.optional (cfg.hosts.${name}.publicKey != null)
+                ''restrict,from="${cfg.hosts.${name}.ipv4},${cfg.hosts.${name}.ipv6}",command="${lib.getExe (command name)}" ${cfg.hosts.${name}.publicKey}'';
           }
         ) hostNames
       );
 
-      services.github-registrar-broker = {
-        description = "The CI hosts' runner registrar";
-        requires = socketUnits;
-        after = socketUnits;
-        serviceConfig = {
-          User = user;
-          Group = user;
-          Sockets = socketUnits;
-          ExecStart = "${program}/libexec/atyrode/github-agent-broker ${configFile}";
-          Restart = "on-failure";
-          RestartSec = "5s";
-          NoNewPrivileges = true;
-          PrivateTmp = true;
-          PrivateDevices = true;
-          ProtectSystem = "strict";
-          ProtectHome = true;
-          ProtectKernelTunables = true;
-          ProtectKernelModules = true;
-          ProtectControlGroups = true;
-          RestrictAddressFamilies = [
-            "AF_UNIX"
-            "AF_INET"
-            "AF_INET6"
-          ];
-          RestrictNamespaces = true;
-          LockPersonality = true;
-          MemoryDenyWriteExecute = true;
-          SystemCallArchitectures = "native";
-          CapabilityBoundingSet = "";
+      # Each account is admitted from its host's two addresses alone, one forced command, no TTY, no forwarding.
+      # No sshd penalty exemption: the CI hosts' egress rule protects each registrar.
+      services.openssh = {
+        settings.AllowUsers = lib.concatMap (name: [
+          "${account name}@${cfg.hosts.${name}.ipv4}"
+          "${account name}@${cfg.hosts.${name}.ipv6}"
+        ]) hostNames;
+        extraConfig = lib.concatMapStrings (name: ''
+          Match User ${account name}
+            ForceCommand ${lib.getExe (command name)}
+            DisableForwarding yes
+            PermitTTY no
+            PermitUserRC no
+        '') hostNames;
+      };
+
+      systemd = {
+        sockets = lib.listToAttrs (
+          map (
+            name:
+            lib.nameValuePair (socketUnit name) {
+              description = "The CI registrar's socket for ${name}";
+              wantedBy = [ "sockets.target" ];
+              # No key, no socket: nothing starts a broker that cannot mint.
+              unitConfig.ConditionPathExists = cfg.appKeyFile;
+              socketConfig = {
+                ListenStream = "${runtime}/${socketName name}.sock";
+                FileDescriptorName = socketName name;
+                Service = "github-registrar-broker.service";
+                # The host's account alone; the broker also checks the caller's UID itself.
+                SocketUser = account name;
+                SocketMode = "0600";
+                DirectoryMode = "0755";
+                RemoveOnStop = true;
+              };
+            }
+          ) hostNames
+        );
+
+        services.github-registrar-broker = {
+          description = "The CI hosts' runner registrar";
+          requires = socketUnits;
+          after = socketUnits;
+          serviceConfig = {
+            User = user;
+            Group = user;
+            Sockets = socketUnits;
+            ExecStart = "${program}/libexec/atyrode/github-agent-broker ${configFile}";
+            Restart = "on-failure";
+            RestartSec = "5s";
+            NoNewPrivileges = true;
+            PrivateTmp = true;
+            PrivateDevices = true;
+            ProtectSystem = "strict";
+            ProtectHome = true;
+            ProtectKernelTunables = true;
+            ProtectKernelModules = true;
+            ProtectControlGroups = true;
+            RestrictAddressFamilies = [
+              "AF_UNIX"
+              "AF_INET"
+              "AF_INET6"
+            ];
+            RestrictNamespaces = true;
+            LockPersonality = true;
+            MemoryDenyWriteExecute = true;
+            SystemCallArchitectures = "native";
+            CapabilityBoundingSet = "";
+          };
         };
       };
-    };
-  };
+    })
+    # Standalone VM checks import this module without clan-core and pass a fixture key file.
+    (lib.optionalAttrs (options ? clan) (
+      lib.mkIf useVar {
+        assertions = [
+          {
+            assertion = reported == "/no-such-path" || reported == keyFile;
+            message = "github-registrar-broker expects ${keyFile}, but sops-nix places it at ${reported}";
+          }
+        ];
+
+        # Per machine, prompted, never minted here: GitHub generates the key. The
+        # operator feeds the downloaded PEM on stdin (`clan vars set`), so it never
+        # crosses a screen, an argument or shell history.
+        clan.core.vars.generators.${generator} = {
+          prompts."private-key" = {
+            description = "the CI registrar GitHub App (myparcelle-ci-registrar) private key (App settings > Private keys > Generate a private key; the downloaded .pem)";
+            type = "multiline-hidden";
+          };
+
+          files."private-key" = {
+            secret = true;
+            owner = user;
+            group = user;
+            mode = "0400";
+          };
+
+          runtimeInputs = [ pkgs.openssl ];
+
+          # A bad paste fails on the operator's terminal, never at activation, and
+          # the diagnostic does not quote it.
+          script = ''
+            openssl pkey -in "$prompts/private-key" -noout 2>/dev/null ||
+              { echo "${generator}: private-key is not a PEM private key" >&2; exit 1; }
+            cp "$prompts/private-key" "$out/private-key"
+          '';
+        };
+      }
+    ))
+  ];
 }

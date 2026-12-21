@@ -109,6 +109,9 @@ class Fake(BaseHTTPRequestHandler):
             self._answer(200, [{"id": INSTALLATION, "account": {"login": "Tyrode-Dev"},
                                 "permissions": {"organization_self_hosted_runners": "write"}}])
         elif path == f"/app/installations/{INSTALLATION}/access_tokens" and self.command == "POST":
+            if isinstance(data, dict) and ("repositories" in data or "repository_ids" in data):
+                self._answer(422, {"message": "The repositories listed in the request are not accessible by the app"})
+                return
             state.serial += 1
             token = f"ghs_{state.serial}"
             state.minted[token] = data

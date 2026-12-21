@@ -34,7 +34,8 @@ cmd_session() {
   done
 
   command -v ovnfs >/dev/null || die "$EX_UNAVAILABLE" 'session: ovnfs is not installed or not on PATH'
-  command -v omp >/dev/null || die "$EX_UNAVAILABLE" 'session: omp is not installed or not on PATH'
+  local omp_bin rc=0
+  omp_bin="$(command -v omp)" || die "$EX_UNAVAILABLE" 'session: omp is not installed or not on PATH'
   local root origin remote_head head_ref branch checkout
   root="$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null)" || die "$EX_NOINPUT" "session: not a Git worktree: $repo"
   cd -- "$root"
@@ -75,5 +76,16 @@ cmd_session() {
   cd -- "$checkout"
   # OMP arguments can include prompts or API keys; announce only the handoff.
   say "Starting OMP in $checkout"
-  exec omp "$@"
+  # Restore the caller's pre-wrapper PATH so OMP does not inherit gitMinimal
+  # ahead of the user's git.
+  if [[ -n "${ATYRODE_ORIG_PATH:-}" ]]; then
+    env PATH="$ATYRODE_ORIG_PATH" "$omp_bin" "$@" || rc=$?
+  else
+    "$omp_bin" "$@" || rc=$?
+  fi
+  # Leave the checkout before inspecting or removing it so this shell does not
+  # show up as a busy process holding cwd inside the mount.
+  cd -- "$root" 2>/dev/null || cd -- /
+  ovnfs_cleanup_checkout_on_exit "$checkout" || true
+  return "$rc"
 }

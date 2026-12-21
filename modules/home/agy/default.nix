@@ -12,13 +12,14 @@ let
   # module is embedded in a nixos or nix-darwin configuration; a module
   # argument with a default would still be looked up and fail, so it is read
   # from the argument set instead. Combined with `isLinux`, that identifies
-  # NixOS hosts (where `/run/current-system` exists).
+  # NixOS hosts (where `/run/current-system` and `/etc/profiles/per-user` exist).
   isNixos = isLinux && args ? osConfig;
   # Upstream agy's internal Linux exebox pivot_root sandbox omits /nix by
   # default, so execve("/proc/self/exe") fails with ENOENT resolving PT_INTERP.
   # Granular read_file(...) allow rules instruct exebox to bind-mount the Nix
-  # store and profile paths read-only before pivot_root, preserving write and
-  # network isolation without exposing /nix wholesale (keeping
+  # store and profile paths (including Home Manager's per-user profile on
+  # NixOS with useUserPackages = true) read-only before pivot_root, preserving
+  # write and network isolation without exposing /nix wholesale (keeping
   # /nix/var/nix/daemon-socket, /nix/var/nix/db, and gcroots hidden).
   nixReadAllowRules = lib.optionals isLinux (
     [
@@ -27,7 +28,10 @@ let
       "read_file(${homeDir}/.nix-profile)"
       "read_file(${homeDir}/.local/state/nix/profiles)"
     ]
-    ++ lib.optionals isNixos [ "read_file(/run/current-system)" ]
+    ++ lib.optionals isNixos [
+      "read_file(/run/current-system)"
+      "read_file(/etc/profiles/per-user/${config.home.username})"
+    ]
   );
   settingsDirectory = "${homeDir}/.gemini/antigravity-cli";
   settingsPath = "${settingsDirectory}/settings.json";

@@ -466,6 +466,33 @@ stamp; and `incomplete` when the file is absent. An old timestamp alone is not d
 Development builds without a published revision still compare the complete policy
 and provenance layout, but cannot establish whether a recorded revision is current.
 
+## Sessions and `ovnfs` checkout cleanup
+
+`atyrode session NAME --origin URL` launches OMP inside a fresh `ovnfs`
+checkout with `ATYRODE_ORIG_PATH` restored so the child session keeps the
+caller's `PATH` (rather than the CLI wrapper's `gitMinimal` prefix). When OMP
+exits, `atyrode session` leaves the checkout directory and runs the same safe
+cleanup helper as `atyrode ovnfs clean`, preserving OMP's exit status.
+
+`atyrode ovnfs clean [--dry-run] [--min-age-hours N]` (default minimum age: 24
+hours) removes eligible checkouts only when every safety guard passes:
+
+- The daemon responds to `OVNFS_NO_AUTOSTART=1 ovnfs status` (preventing
+  autostart stalls).
+- The checkout is a Git checkout with an existing mount path and valid `id` and
+  `touched` metadata, and is at least `--min-age-hours` old.
+- No active process holds a cwd or open file descriptor inside the checkout
+  (`libexec/atyrode/ovnfs-procs`, using `/proc` on Linux and
+  `/usr/sbin/lsof -u <uid> -F pn` on macOS, never `lsof +D`).
+- Every Git read passes `GIT_OPTIONAL_LOCKS=0` so `.git/index` is never
+  touched; the working tree has no tracked or untracked changes, no stash exists,
+  and `HEAD` is reachable from a concrete remote-tracking branch (excluding
+  `*/HEAD`).
+- Removal runs `ovnfs rm --if-id <id> --if-touched <ts> -- <name>`, never
+  `--force` and never `ovnfs prune`.
+
+Any failed or unreadable probe fails closed and keeps the checkout.
+
 ## Identities
 
 Two age keys pass through the CLI and neither is ever printed, placed in argv,

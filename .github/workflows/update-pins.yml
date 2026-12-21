@@ -1,8 +1,11 @@
 name: Update pins
 
 # Dependency-update policy (#13):
-# - Narrow, repository-owned package pins are validated by their approved
-#   pull-request CI and retain this workflow's existing auto-merge behavior.
+# - Open-source repository-owned package pins (e.g. ovnfs) are validated by
+#   their approved pull-request CI and auto-merge once green.
+# - Closed-binary package pins (`pkgs/omp/`, `pkgs/codex/`, `pkgs/agy/`) still
+#   open/update a pull request and approve/watch required CI, but are never
+#   auto-merged and remain open for operator review and merge.
 # - Environment-wide flake.lock updates are opened for operator review by
 #   flake-update.yml and are never auto-merged, as required by #13.
 
@@ -25,7 +28,7 @@ jobs:
       pull-requests: write
       actions: write
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -50,13 +53,23 @@ jobs:
       # pull-request runs that carry the required `ci-gate` and `agent-policy`
       # contexts are parked in `action_required` and must be approved before
       # the merge can proceed.
-      - name: Open and land the bump
+      - name: Open, check, and land eligible bumps
         if: steps.refresh.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           SUMMARY: ${{ steps.refresh.outputs.summary }}
         run: |
           branch="bot/update-pins"
+          find_closed_binaries() {
+            local path
+            for path in "$@"; do
+              case "$path" in
+                pkgs/omp/* | pkgs/codex/* | pkgs/agy/*)
+                  printf '%s\n' "$path"
+                  ;;
+              esac
+            done | sort -u
+          }
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           # Configure Git's ephemeral credential helper from this step's
@@ -67,24 +80,63 @@ jobs:
           # erased them, so keep an open PR's head while its pinned files
           # already match this refresh, and only check and land it below.
           mapfile -t pinned < <(git diff --name-only -- pkgs)
+          mapfile -t closed_binary_files < <(find_closed_binaries "${pinned[@]}")
           if [ "$(gh pr view "$branch" --json state --jq .state 2>/dev/null)" = OPEN ] &&
             git fetch --quiet --depth=1 origin "$branch" &&
             git diff --quiet FETCH_HEAD -- "${pinned[@]}"; then
             head_sha="$(git rev-parse FETCH_HEAD)"
           else
+            # Guard against wiping human curation commits on an unrelated bump:
+            # inspect every commit ahead of main on the remote branch before
+            # force-pushing, and pin the push with --force-with-lease.
+            remote_status=0
+            remote_ref="$(git ls-remote --exit-code --heads origin "refs/heads/$branch")" || remote_status=$?
+            remote_sha=""
+            if [ "$remote_status" -eq 0 ]; then
+              remote_sha="${remote_ref%%[[:space:]]*}"
+              non_bot="$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$branch" \
+                --jq '
+                  if (.total_commits // 0) > (.commits | length) then
+                    "truncated-commit-history"
+                  else
+                    .commits[]
+                    | select(
+                        (.author.login // "") != "github-actions[bot]"
+                        or .commit.author.email != "41898282+github-actions[bot]@users.noreply.github.com"
+                      )
+                    | "\(.sha[:12]) \(.commit.author.name) <\(.commit.author.email)>"
+                  end
+                ')"
+              if [ -n "$non_bot" ]; then
+                echo "refusing to force-push $branch: remote branch contains non-bot commits:" >&2
+                printf '%s\n' "$non_bot" >&2
+                exit 1
+              fi
+            elif [ "$remote_status" -ne 2 ]; then
+              echo "failed to inspect remote branch $branch (git ls-remote exit $remote_status)" >&2
+              exit "$remote_status"
+            fi
+            pr_body="$SUMMARY"
+            if [ "${#closed_binary_files[@]}" -gt 0 ]; then
+              pr_body+=$'\n\nManual review required: auto-merge is skipped because this refresh touches closed-binary package(s):\n'
+              for path in "${closed_binary_files[@]}"; do
+                pr_body+="- \`$path\`"$'\n'
+              done
+              pr_body="${pr_body%$'\n'}"
+            fi
             git checkout -B "$branch"
             git add pkgs
             git commit -m "chore(pins): refresh repository-owned packages" -m "$SUMMARY"
-            git push -f origin "$branch"
+            git push --force-with-lease="refs/heads/$branch:$remote_sha" origin "$branch"
             # An existing open PR for the branch makes `gh pr create` fail on
             # re-runs; anything else must fail the job here instead of
             # surfacing later as a confusing `gh pr merge` error with no PR
             # open. A re-run rewrites the bump, so it also replaces the body.
             if ! gh pr create --base main --head "$branch" \
               --title "chore(pins): refresh repository-owned packages" \
-              --body "$SUMMARY"; then
+              --body "$pr_body"; then
               gh pr view "$branch" --json url --jq .url
-              gh pr edit "$branch" --body "$SUMMARY"
+              gh pr edit "$branch" --body "$pr_body"
             fi
             head_sha="$(git rev-parse HEAD)"
           fi
@@ -126,7 +178,34 @@ jobs:
           for run_id in "${run_ids[@]}"; do
             gh run watch "$run_id" --exit-status
           done
-          gh pr merge "$branch" --squash --delete-branch --auto
+          # Inspect the live PR file list as well as this refresh's diff so a
+          # closed-binary change (including one on an existing open PR head)
+          # always skips auto-merge and fails closed if the file list is empty.
+          pr_number="$(gh pr view "$branch" --json number --jq .number)"
+          pr_files_raw="$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$pr_number/files" --jq '.[].filename')"
+          if [ -z "$pr_files_raw" ]; then
+            echo "refusing to auto-merge $branch: could not determine changed files for PR #$pr_number" >&2
+            exit 1
+          fi
+          mapfile -t pr_files <<<"$pr_files_raw"
+          mapfile -t closed_binary_files < <(find_closed_binaries "${pinned[@]}" "${pr_files[@]}")
+          if [ "${#closed_binary_files[@]}" -gt 0 ]; then
+            echo "skipping auto-merge for $branch (PR #$pr_number): manual review required for closed-binary package(s):"
+            printf '  - %s\n' "${closed_binary_files[@]}"
+            exit 0
+          fi
+          before_main="$(git ls-remote --exit-code origin refs/heads/main | cut -f1)"
+          gh pr merge "$branch" --squash --delete-branch
+          after_main=""
+          for _ in $(seq 1 12); do
+            after_main="$(git ls-remote --exit-code origin refs/heads/main | cut -f1)"
+            if [ "$after_main" != "$before_main" ]; then break; fi
+            sleep 5
+          done
+          if [ "$after_main" = "$before_main" ]; then
+            echo "main did not advance from $before_main after merging $branch" >&2
+            exit 1
+          fi
           gh workflow run nix.yml --ref main
 
   # A bump that cannot land must not wait unseen: #630 sat blocked for three
@@ -153,19 +232,46 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          title="Pin refresh PR is not landing"
-          issue="$(gh api "repos/$GH_REPO/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" \
-            --jq "map(select(.pull_request == null and .title == \"$title\"))[0].number // empty")"
+          stalled_title="Pin refresh PR is not landing"
+          review_title="Pin refresh PR awaiting manual review"
+          close_issue() {
+            local number="$1" comment="$2"
+            if [ -n "$number" ]; then
+              gh issue close "$number" --comment "$comment"
+            fi
+          }
+          upsert_issue() {
+            local number="$1" title="$2" body="$3"
+            if [ -n "$number" ]; then
+              gh issue edit "$number" --body "$body"
+            else
+              gh issue create --title "$title" --body "$body"
+            fi
+          }
+          issues_json="$(gh api "repos/$GH_REPO/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100")"
+          stalled_issue="$(jq -r --arg title "$stalled_title" \
+            'map(select(.pull_request == null and .title == $title))[0].number // empty' <<<"$issues_json")"
+          review_issue="$(jq -r --arg title "$review_title" \
+            'map(select(.pull_request == null and .title == $title))[0].number // empty' <<<"$issues_json")"
           pr="$(gh pr list --head bot/update-pins --state open --limit 1 \
-            --json url,createdAt,headRefOid,mergeStateStatus,autoMergeRequest,statusCheckRollup \
+            --json number,url,createdAt,headRefOid,mergeStateStatus,statusCheckRollup \
             --jq '.[0] // empty')"
           if [ -z "$pr" ] ||
             [ $(($(date +%s) - $(date -d "$(jq -r .createdAt <<<"$pr")" +%s))) -lt 86400 ]; then
-            if [ -n "$issue" ]; then
-              gh issue close "$issue" --comment "No pin refresh PR has been open for more than a day as of $RUN_URL."
-            fi
+            close_issue "$stalled_issue" "No pin refresh PR has been open for more than a day as of $RUN_URL."
+            close_issue "$review_issue" "No pin refresh PR has been open for more than a day as of $RUN_URL."
             exit 0
           fi
+          pr_number="$(jq -r .number <<<"$pr")"
+          pr_files_raw="$(gh api --paginate "repos/$GH_REPO/pulls/$pr_number/files" --jq '.[].filename')"
+          closed_binary_files=()
+          while IFS= read -r path; do
+            case "$path" in
+              pkgs/omp/* | pkgs/codex/* | pkgs/agy/*)
+                closed_binary_files+=("$path")
+                ;;
+            esac
+          done <<<"$pr_files_raw"
           blockers="$RUNNER_TEMP/blockers"
           # Classic protection and rulesets can each require contexts.
           {
@@ -185,17 +291,30 @@ jobs:
               --json workflowName,url |
               jq -r '.[] | "- the \(.workflowName) run is parked in `action_required` until approved: \(.url)"'
             jq -r 'select(.mergeStateStatus == "DIRTY") | "- the branch conflicts with `main`"' <<<"$pr"
-            jq -r 'select(.autoMergeRequest == null) | "- auto-merge is not enabled"' <<<"$pr"
           } >>"$blockers"
-          if [ ! -s "$blockers" ]; then
-            echo "- no missing, failing or parked required check was found" >"$blockers"
+          if [ "${#closed_binary_files[@]}" -gt 0 ]; then
+            closed_list="$RUNNER_TEMP/closed-binaries"
+            printf -- "- \`%s\`\n" "${closed_binary_files[@]}" | sort -u >"$closed_list"
+            if [ ! -s "$blockers" ]; then
+              close_issue "$stalled_issue" "The open pin refresh PR passes required checks and is intentionally waiting for manual review of closed-binary package(s) as of $RUN_URL."
+              body="$(jq -r --rawfile closed "$closed_list" --arg run "$RUN_URL" '
+                "\(.url) has been open since \(.createdAt), at head `\(.headRefOid[:12])` with merge state `\(.mergeStateStatus)`.\n\n"
+                + "All required checks are green and no conflicts were found. Auto-merge was skipped because this PR touches closed-binary package(s):\n\n\($closed)\n"
+                + "Review and merge this PR manually when ready. Checked by \($run). This issue is rewritten on every pin refresh and closed once no pin refresh PR has been open for more than a day."' <<<"$pr")"
+              upsert_issue "$review_issue" "$review_title" "$body"
+              exit 0
+            fi
+            close_issue "$review_issue" "The open pin refresh PR now has blockers; tracking in the stalled-bump issue as of $RUN_URL."
+            printf '%s\n' "- auto-merge is skipped because this PR touches closed-binary package(s); manual review and merge are required once checks are green:" >>"$blockers"
+            sed 's/^/  /' "$closed_list" >>"$blockers"
+          else
+            close_issue "$review_issue" "The open pin refresh PR no longer touches closed-binary packages as of $RUN_URL."
+            if [ ! -s "$blockers" ]; then
+              echo "- no missing, failing or parked required check was found" >"$blockers"
+            fi
           fi
           body="$(jq -r --rawfile blockers "$blockers" --arg run "$RUN_URL" '
             "\(.url) has been open since \(.createdAt), at head `\(.headRefOid[:12])` with merge state `\(.mergeStateStatus)`.\n\n"
             + "Blockers:\n\n\($blockers)\n"
             + "Checked by \($run). This issue is rewritten on every pin refresh and closed once no pin refresh PR has been open for more than a day."' <<<"$pr")"
-          if [ -n "$issue" ]; then
-            gh issue edit "$issue" --body "$body"
-          else
-            gh issue create --title "$title" --body "$body"
-          fi
+          upsert_issue "$stalled_issue" "$stalled_title" "$body"

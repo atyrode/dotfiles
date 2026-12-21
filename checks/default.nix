@@ -307,6 +307,28 @@ let
           );
     };
     bun-fd-ownership = import ./atyrode/bun.nix { inherit pkgs; };
+    claude = import ./omp/claude.nix {
+      inherit lib pkgs;
+      homeConfigs =
+        lib.filterAttrs (
+          name: _config: builtins.elem "agent-tools" hosts.${name}.capabilities
+        ) systemHomeConfigs
+        // lib.optionalAttrs isLinux {
+          portable = mkPortableHomeConfiguration {
+            profileName = "development-${system}";
+            username = "claude-check";
+            homeDirectory = "/home/claude-check";
+          };
+        };
+      nixosHomeConfigs =
+        lib.mapAttrs
+          (name: machine: {
+            config = machine.config.home-manager.users.${hosts.${name}.username};
+          })
+          (
+            lib.filterAttrs (name: _: builtins.elem "agent-tools" hosts.${name}.capabilities) systemNixosConfigs
+          );
+    };
     omp-auth-broker = import ./omp/omp-auth-broker.nix { inherit lib pkgs; };
     omp-stack = import ./omp/omp-stack.nix { inherit lib pkgs; };
     omp-context = import ./omp/omp-context.nix {
@@ -377,6 +399,10 @@ let
     atyrode-generations = import ./atyrode/atyrode-generations.nix {
       inherit pkgs;
       atyrode = systemDoctorAtyrode;
+    };
+    atyrode-ovnfs = import ./atyrode/atyrode-ovnfs.nix {
+      inherit pkgs;
+      inherit (pkgs) atyrode;
     };
     atyrode-store-notice = import ./atyrode/atyrode-store-notice.nix {
       inherit pkgs;
@@ -656,6 +682,12 @@ let
       inherit lib pkgs system;
       budgets = hostBudgets;
       hostConfigs = systemHomeConfigs;
+      # Check CI hosts against their full NixOS system closure (not standalone
+      # Home Manager) because myparcelle-ci-host.nix strips agent runtime and
+      # clever-tools at the NixOS overlay layer.
+      ciHostToplevels = lib.optionalAttrs (systemNixosConfigs ? ci-01) {
+        ci-01 = systemNixosConfigs.ci-01.config.system.build.toplevel;
+      };
     };
   }
   // lib.optionalAttrs (lib.hasSuffix "-darwin" system) (

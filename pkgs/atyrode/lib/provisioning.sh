@@ -76,7 +76,10 @@ provisioning_clear_decline() { # id
   ledger="$(provisioning_ledger)"
   [[ -f "$ledger" ]] || return 0
   temporary="$(mktemp "$(dirname "$ledger")/.provisioning-declined.XXXXXX")"
-  grep -v "^$1	" <"$ledger" >"$temporary" || true
+  if ! awk -F'\t' -v id="$1" '$1 != id' "$ledger" >"$temporary"; then
+    rm -f -- "$temporary"
+    return 1
+  fi
   mv -f "$temporary" "$ledger"
 }
 
@@ -196,7 +199,7 @@ run_self_visible() { # argv...
   self="$(atyrode_self)" || return "$EX_UNAVAILABLE"
   show_command atyrode "$@"
   log_event "atyrode resolved to $self"
-  "$self" "$@"
+  without_activation_lock_fd "$self" "$@"
 }
 
 provision_now() { # target argv...

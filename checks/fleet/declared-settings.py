@@ -116,9 +116,51 @@ def apply_tool(root):
             old = live.stat()
             result = command(*run, "apply")
             assert result.returncode == 1 and str(live) in result.stderr, result
+            assert f"{live}: {live}:" not in result.stderr, result.stderr
             assert stat.S_IMODE(live.stat().st_mode) == mode and live.stat().st_ino == old.st_ino
             live.chmod(0o640)
             assert live.read_text() == text
+
+        # Empty, whitespace-only, and comment-only YAML targets load as {}.
+        if suffix == "yml":
+            for empty_text in ("", "  \n  \n", "# comment only\n"):
+                live.write_text(empty_text)
+                assert_success(command(*run, "apply"))
+                assert YAML(typ="safe").load(live.read_text())["flag"] is True
+
+    # Ensure atomic write calls os.fsync before os.replace and read_target passes O_NOFOLLOW.
+    sync_target, sync_declared = root / "sync.json", root / "sync-declared.json"
+    sync_target.write_text('{"a": 1}\n')
+    sync_declared.write_text('{"a": 2}\n')
+    events = []
+    real_fsync, real_replace = os.fsync, os.replace
+    with (
+        patch.object(os, "fsync", lambda fd: (events.append("fsync"), real_fsync(fd))[1]),
+        patch.object(os, "replace", lambda src, dst: (events.append("replace"), real_replace(src, dst))[1]),
+    ):
+        apply_settings.Settings(sync_target, sync_declared).apply()
+    assert events == ["fsync", "replace"], events
+
+    link_target = root / "link.json"
+    link_target.symlink_to(sync_target)
+    try:
+        apply_settings.read_target(link_target)
+    except ValueError as error:
+        assert "expected a real regular file" in str(error)
+    else:
+        raise AssertionError("read_target accepted a symlink")
+
+    open_calls = []
+    real_open = os.open
+
+    def spy_open(path, flags, *args, **kwargs):
+        open_calls.append(flags)
+        return real_open(path, flags, *args, **kwargs)
+
+    with patch.object(os, "open", spy_open):
+        apply_settings.read_target(sync_target)
+    if hasattr(os, "O_NOFOLLOW"):
+        assert open_calls and (open_calls[0] & os.O_NOFOLLOW) != 0, open_calls
 
     live, defaults = root / "layout.yml", root / "layout-declared.yml"
     live.write_text("task:\n  showResolvedModelBadge: true\nlocal:\n  list:\n    - a: b\n      c: d\n")
@@ -360,7 +402,8 @@ fi'''
     config.write_text('{"theme":"fixture","local":"keep"}')
     failed = command(*invocation, "apply")
     assert failed.returncode == 1 and "follow-up continued" in failed.stdout
-    assert f"warning: {omp}" in failed.stderr and "(no terminal)" in failed.stderr
+    assert f"warning: {omp}: malformed" in failed.stderr and f"{omp}: {omp}:" not in failed.stderr
+    assert "(no terminal)" in failed.stderr
     assert 'theme: "fixture" -> ' in failed.stderr and "Apply these declared settings?" not in failed.stderr
     assert omp.read_text() == "{broken" and json.loads(config.read_text())["theme"] != "fixture"
 

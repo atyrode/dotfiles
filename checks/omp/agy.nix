@@ -15,6 +15,7 @@ let
     in
     {
       inherit name expectNixosSystemPath;
+      username = config.home.username;
       homeDirectory = config.home.homeDirectory;
       hasAgyPackage = builtins.any (pkg: lib.getName pkg == "agy") config.home.packages;
       settingsText = config.home.file.".local/share/atyrode/agy-settings.json".text;
@@ -48,6 +49,7 @@ pkgs.runCommand "check-agy"
     jq -e 'length > 0' ${manifest} >/dev/null
     while IFS= read -r item; do
       name="$(jq -r '.name' <<<"$item")"
+      user="$(jq -r '.username' <<<"$item")"
       old_home="$(jq -r '.homeDirectory' <<<"$item")"
       expect_nixos="$(jq -r '.expectNixosSystemPath' <<<"$item")"
       has_pkg="$(jq -r '.hasAgyPackage' <<<"$item")"
@@ -60,6 +62,7 @@ pkgs.runCommand "check-agy"
 
       jq -e \
         --arg home "$old_home" \
+        --arg user "$user" \
         --arg store "$store_dir" \
         --argjson is_linux "$is_linux" \
         --argjson expect_nixos "$expect_nixos" '
@@ -69,7 +72,10 @@ pkgs.runCommand "check-agy"
             "read_file(/nix/var/nix/profiles)",
             "read_file(" + $home + "/.nix-profile)",
             "read_file(" + $home + "/.local/state/nix/profiles)"
-          ] + (if $expect_nixos then [ "read_file(/run/current-system)" ] else [] end);
+          ] + (if $expect_nixos then [
+            "read_file(/run/current-system)",
+            "read_file(/etc/profiles/per-user/" + $user + ")"
+          ] else [] end);
         .agentMode == "auto"
         and .toolPermission == "always-proceed"
         and .enableTerminalSandbox == $is_linux
@@ -116,6 +122,7 @@ pkgs.runCommand "check-agy"
       test "$(stat -c '%a' "$settings")" = "600"
       jq -e \
         --arg home "$old_home" \
+        --arg user "$user" \
         --arg store "$store_dir" \
         --argjson is_linux "$is_linux" \
         --argjson expect_nixos "$expect_nixos" '
@@ -126,6 +133,7 @@ pkgs.runCommand "check-agy"
           if $is_linux then
             (.permissions.allow | index("read_file(" + $store + ")") != null)
             and ((.permissions.allow | index("read_file(/run/current-system)") != null) == $expect_nixos)
+            and ((.permissions.allow | index("read_file(/etc/profiles/per-user/" + $user + ")") != null) == $expect_nixos)
             and (.permissions.allow | index("read_file(/nix)") == null)
           else
             (.permissions | has("allow")) | not

@@ -10,6 +10,8 @@
 let
   boundary = builtins.fromJSON (builtins.readFile ../../fleet/system-boundary.json);
   darwinCasks = import ../../modules/darwin/casks.nix;
+  fleetHosts = import ../../fleet/hosts.nix;
+  ternWorkspace = import ../../fleet/tern-workspace.nix;
 
   sort = lib.sort builtins.lessThan;
   normaliseHome = value: value.config or value;
@@ -138,6 +140,68 @@ let
     && lib.hasInfix "brew\" outdated --cask --greedy --quiet\n" postActivation
     && lib.hasInfix "brew\" upgrade --cask --greedy zen@twilight" postActivation
     && lib.hasInfix "refusing to create" postActivation;
+
+  # Fleet NixOS host boundaries. VPS/CI hosts enforce rootless Docker, no
+  # docker-group membership, declarative root-owned SSH keys, and exact
+  # reviewed firewall allowlists; WSL preserves its intentional rootful Docker
+  # setup for Windows/NVIDIA CDI while keeping SSH and firewall guards.
+  # ADR 0008 intentional wheelNeedsPassword = false and host.nixTrustedUsers
+  # choices are preserved here rather than forbidden.
+  nixosPolicyMatches =
+    name: machine:
+    let
+      inherit (machine) config;
+      host = fleetHosts.${name} or null;
+      isWsl = config.wsl.enable or false;
+      dockerGroupMembers = config.users.groups.docker.members or [ ];
+      noDockerGroupUsers =
+        dockerGroupMembers == [ ]
+        && lib.all (user: !(builtins.elem "docker" (user.extraGroups or [ ]))) (
+          builtins.attrValues config.users.users
+        );
+      expectedTCP = [
+        22
+      ]
+      ++ lib.optionals config.services.caddy.enable [
+        80
+        443
+      ];
+      expectedUDP = sort (
+        lib.unique (
+          lib.mapAttrsToList (_name: interface: interface.listenPort) config.networking.wireguard.interfaces
+          ++ lib.optional (
+            config.systemd.services ? "wireguard-${ternWorkspace.interface}"
+            && ternWorkspace.serverPublicKey != null
+          ) ternWorkspace.port
+        )
+      );
+      trustedUsersMatch =
+        host == null
+        || !(host ? nixTrustedUsers)
+        || config.nix.settings.trusted-users == host.nixTrustedUsers;
+      commonMatches =
+        config.networking.firewall.enable
+        && !(builtins.elem 5353 config.networking.firewall.allowedUDPPorts)
+        && !(builtins.elem 25565 config.networking.firewall.allowedTCPPorts)
+        && config.services.openssh.openFirewall == false
+        && config.services.openssh.settings.PasswordAuthentication == false
+        && config.services.openssh.settings.PermitRootLogin == "no"
+        && trustedUsersMatch
+        && lib.all (entry: entry.assertion) config.assertions;
+      vpsMatches =
+        !config.virtualisation.docker.enable
+        && config.virtualisation.docker.rootless.enable
+        && config.virtualisation.docker.rootless.setSocketVariable
+        && noDockerGroupUsers
+        && config.services.openssh.authorizedKeysFiles == [ "/etc/ssh/authorized_keys.d/%u" ]
+        && config.services.openssh.authorizedKeysInHomedir == false
+        && config.services.openssh.authorizedKeysCommand == "none"
+        && config.users.mutableUsers == false
+        && config.services.avahi.openFirewall == false
+        && sort config.networking.firewall.allowedTCPPorts == expectedTCP
+        && sort config.networking.firewall.allowedUDPPorts == expectedUDP;
+    in
+    commonMatches && (isWsl || vpsMatches);
 in
 assert lib.assertMsg (boundary.schemaVersion == 1) "unknown system-boundary policy schema";
 assert lib.assertMsg (
@@ -212,6 +276,9 @@ assert lib.assertMsg (lib.all (
 ) portableHomes) "a Home Manager configuration renders git without user.name or user.email";
 assert lib.assertMsg (lib.all darwinPolicyMatches configuredDarwin)
   "nix-darwin shell, Nix daemon, or Homebrew policy differs from the reviewed boundary";
+assert lib.assertMsg (lib.all (name: nixosPolicyMatches name nixosConfigs.${name}) (
+  builtins.attrNames nixosConfigs
+)) "NixOS host container, SSH, Nix trust, or firewall policy differs from the reviewed boundary";
 pkgs.runCommand "check-system-boundary-${system}" { } ''
   mkdir "$out"
 ''

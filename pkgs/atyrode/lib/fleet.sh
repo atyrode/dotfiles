@@ -90,12 +90,13 @@ fleet_target_host() { # requested
 # NixOS generation carries; only if that closure has no CLI does the target's
 # installed one answer instead.
 fleet_remote_cli() { # target closure user
-  local candidate="$2/etc/profiles/per-user/$3/bin/atyrode"
-  if fleet_ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "$1" test -x "$(printf '%q' "$candidate")"; then
-    printf '%s' "$candidate"
-  else
-    printf 'atyrode'
-  fi
+  local candidate="$2/etc/profiles/per-user/$3/bin/atyrode" status=0
+  fleet_ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "$1" -- "$(render_argv test -x "$candidate")" || status=$?
+  case "$status" in
+    0) printf '%s' "$candidate" ;;
+    1) printf 'atyrode' ;;
+    *) die "$EX_UNAVAILABLE" "could not probe $candidate on $1 (ssh exit $status)" ;;
+  esac
 }
 
 fleet_ssh() { tool_exec quiet ATYRODE_SSH ssh "$@"; }
@@ -112,39 +113,55 @@ cmd_fleet() {
     *) die "$EX_USAGE" "fleet expects plan, apply or register-secrets" ;;
   esac
 
-  local requested="" repo="" json=0 assume_yes=0
+  local requested="" repo="" json=0 assume_yes=0 settings_mode=""
   local -a scopes=()
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --repo)
-        shift
-        repo="${1:-}"
-        [[ -n "$repo" ]] || die "$EX_USAGE" "--repo expects a path"
+        [[ $# -ge 2 ]] || die "$EX_USAGE" "--repo expects a path"
+        repo="$2"
+        shift 2
         ;;
       --scope)
-        shift
-        [[ -n "${1:-}" ]] || die "$EX_USAGE" "--scope requires scope:service"
-        validate_scope "$1"
-        scopes+=("$1")
+        [[ $# -ge 2 ]] || die "$EX_USAGE" "--scope requires scope:service"
+        validate_scope "$2"
+        scopes+=("$2")
+        shift 2
         ;;
-      --json) json=1 ;;
-      -y | --yes) assume_yes=1 ;;
+      --settings)
+        [[ $# -ge 2 ]] || die "$EX_USAGE" "--settings requires declared or keep"
+        case "$2" in
+          declared | keep) settings_mode="$2" ;;
+          *) die "$EX_USAGE" "--settings requires declared or keep" ;;
+        esac
+        shift 2
+        ;;
+      --json)
+        json=1
+        shift
+        ;;
+      -y | --yes)
+        assume_yes=1
+        shift
+        ;;
       --*) die "$EX_USAGE" "unknown fleet $action option: $1" ;;
       *)
         [[ -z "$requested" ]] || die "$EX_USAGE" "fleet $action accepts at most one host"
         requested="$1"
+        shift
         ;;
     esac
-    shift || true
   done
-  [[ "$action" == apply || ("$assume_yes" == 0 && "${#scopes[@]}" == 0) ]] ||
-    die "$EX_USAGE" "--yes and --scope are valid only for fleet apply"
+  [[ "$action" == apply || ("$assume_yes" == 0 && "${#scopes[@]}" == 0 && -z "$settings_mode") ]] ||
+    die "$EX_USAGE" "--yes, --scope and --settings are valid only for fleet apply"
   [[ -n "$requested" ]] ||
     die "$EX_USAGE" "fleet $action names the machine to deploy; this machine converges with atyrode apply"
 
-  local host clan target user source_state
+  local host local_host clan target user source_state
   host="$(fleet_target_host "$requested")"
-  [[ "$host" != "$(resolve_host "")" ]] ||
+  local_host="$(resolve_host "")" ||
+    die "$EX_DATAERR" "cannot identify this machine to confirm $host is a remote target; pass ATYRODE_HOST or fix host identity"
+  [[ "$host" != "$local_host" ]] ||
     die "$EX_USAGE" "$host is this machine; converge it with atyrode apply"
   user="$(jq -r '.username' <<<"$(host_json "$host")")"
   repo="$(fleet_repository "$repo")"
@@ -289,8 +306,10 @@ cmd_fleet() {
   # what was previewed, the target refuses rather than trusting this side.
   step_begin "Activate the inspected closure on $host"
   step_why "the target reads the closure again under its activation lock and switches only the report it was shown"
+  local -a settings_args=()
+  [[ -z "$settings_mode" ]] || settings_args=(--settings "$settings_mode")
   if ! fleet_ssh_visible -o BatchMode=yes -o StrictHostKeyChecking=yes "$target" -- \
-    "$(render_argv "$remote_cli" apply "$host" --candidate "$closure" --expected-disruption "$fingerprint" "${scope_args[@]+"${scope_args[@]}"}")"; then
+    "$(render_argv "$remote_cli" apply "$host" --candidate "$closure" --expected-disruption "$fingerprint" "${settings_args[@]+"${settings_args[@]}"}" "${scope_args[@]+"${scope_args[@]}"}")"; then
     step_fail "the activation did not complete"
     die "$EX_SOFTWARE" "clear what $host reported above, then: atyrode fleet apply $host"
   fi
@@ -341,18 +360,17 @@ fleet_register_secrets() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --repo)
-        shift
-        repo="${1:-}"
-        [[ -n "$repo" ]] || die "$EX_USAGE" "--repo expects a path"
+        [[ $# -ge 2 ]] || die "$EX_USAGE" "--repo expects a path"
+        repo="$2"
+        shift 2
         ;;
       --token-file)
-        shift
-        token_file="${1:-}"
-        [[ -n "$token_file" ]] || die "$EX_USAGE" "--token-file expects a path"
+        [[ $# -ge 2 ]] || die "$EX_USAGE" "--token-file expects a path"
+        token_file="$2"
+        shift 2
         ;;
       *) die "$EX_USAGE" "unknown fleet register-secrets option: $1" ;;
     esac
-    shift
   done
   repo="$(fleet_repository "$repo")"
   guard_production_mutation "fleet register-secrets"
@@ -393,7 +411,10 @@ fleet_register_secrets() {
     "Read the list back"
   scratch="$(secure_temp_dir atyrode-fleet-secrets)"
   fleet_register_cleanup() { rm -rf -- "${scratch:-}"; }
-  trap fleet_register_cleanup EXIT HUP INT TERM
+  trap fleet_register_cleanup EXIT
+  trap 'fleet_register_cleanup; trap - EXIT HUP; exit 129' HUP
+  trap 'fleet_register_cleanup; trap - EXIT INT; exit 130' INT
+  trap 'fleet_register_cleanup; trap - EXIT TERM; exit 143' TERM
   # secure_temp_dir's umask stays in its subshell; every file below holds a
   # secret, the token, or Fleet's list of them, so each is created mode 600.
   umask 077

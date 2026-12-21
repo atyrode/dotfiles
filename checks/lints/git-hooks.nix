@@ -57,25 +57,34 @@ pkgs.runCommand "check-git-hooks"
       echo "the refusal must not echo the value" >&2
       exit 1
     fi
+    if grep -q -- '--no-verify' "$TMPDIR/refused.err"; then
+      echo "the refusal must not suggest --no-verify" >&2
+      cat "$TMPDIR/refused.err" >&2
+      exit 1
+    fi
+    grep -q '\.gitleaksignore' "$TMPDIR/refused.err" \
+      || { echo "the refusal must mention .gitleaksignore" >&2; cat "$TMPDIR/refused.err" >&2; exit 1; }
     git rm -q --cached leak.txt
     rm leak.txt
 
-    # A repository's own pre-commit hook still runs after the scan.
+    # A repository's own pre-commit hook still runs once after the scan.
     mkdir -p .git/hooks
-    printf '#!/bin/sh\ntouch "$TMPDIR/local-pre-commit-ran"\n' > .git/hooks/pre-commit
+    printf '#!/bin/sh\necho ran >> "$TMPDIR/local-pre-commit-ran"\n' > .git/hooks/pre-commit
     chmod +x .git/hooks/pre-commit
     printf 'more\n' >> clean.txt
     git add clean.txt
     git commit -q -m chained
-    test -e "$TMPDIR/local-pre-commit-ran" \
-      || { echo "the repository's own pre-commit hook must be chained" >&2; exit 1; }
+    test "$(wc -l < "$TMPDIR/local-pre-commit-ran")" -eq 1 \
+      || { echo "the repository's own pre-commit hook must run exactly once" >&2; exit 1; }
 
-    # The pre-push hook passes non-GitHub pushes through to the local hook
+    # The pre-push hook passes non-GitHub pushes through to the local hook once
     # with the ref list intact.
-    printf '#!/bin/sh\ncat > "$TMPDIR/local-pre-push-stdin"\n' > .git/hooks/pre-push
+    printf '#!/bin/sh\necho ran >> "$TMPDIR/local-pre-push-count"\ncat > "$TMPDIR/local-pre-push-stdin"\n' > .git/hooks/pre-push
     chmod +x .git/hooks/pre-push
     printf 'refs/heads/main %s refs/heads/main %s\n' "$(git rev-parse HEAD)" "$(printf '0%.0s' $(seq 1 40))" \
       | "$HOME/hooks/pre-push" origin https://example.invalid/repo.git
+    test "$(wc -l < "$TMPDIR/local-pre-push-count")" -eq 1 \
+      || { echo "the repository's own pre-push hook must run exactly once" >&2; exit 1; }
     grep -q '^refs/heads/main ' "$TMPDIR/local-pre-push-stdin" \
       || { echo "the repository's own pre-push hook must receive the ref list" >&2; exit 1; }
 
@@ -100,14 +109,27 @@ pkgs.runCommand "check-git-hooks"
       exit 1
     fi
 
-    # In a linked worktree, the repository's common commit-msg hook still runs.
+    # In a linked worktree, the repository's common commit-msg, pre-commit, and
+    # pre-push hooks still run.
     printf '#!/bin/sh\ntouch "$TMPDIR/common-commit-msg-ran"\n' > .git/hooks/commit-msg
     chmod +x .git/hooks/commit-msg
+    rm -f "$TMPDIR/local-pre-commit-ran" "$TMPDIR/local-pre-push-count" "$TMPDIR/local-pre-push-stdin"
     git worktree add -q "$TMPDIR/wt"
     (cd "$TMPDIR/wt" && agent git commit -q --allow-empty -m in-worktree)
     test -e "$TMPDIR/common-commit-msg-ran" \
       || { echo "the common commit-msg hook must be chained from a linked worktree" >&2; exit 1; }
+    test "$(wc -l < "$TMPDIR/local-pre-commit-ran")" -eq 1 \
+      || { echo "the common pre-commit hook must be chained from a linked worktree" >&2; exit 1; }
     git -C "$TMPDIR/wt" show -s --format=%B HEAD | grep -qxF "Co-authored-by: $coauthor"
+    (
+      cd "$TMPDIR/wt"
+      printf 'refs/heads/wt %s refs/heads/wt %s\n' "$(git rev-parse HEAD)" "$(printf '0%.0s' $(seq 1 40))" \
+        | "$HOME/hooks/pre-push" origin https://example.invalid/repo.git
+    )
+    test "$(wc -l < "$TMPDIR/local-pre-push-count")" -eq 1 \
+      || { echo "the common pre-push hook must be chained from a linked worktree" >&2; exit 1; }
+    grep -q '^refs/heads/wt ' "$TMPDIR/local-pre-push-stdin" \
+      || { echo "the common pre-push hook must receive the ref list from a linked worktree" >&2; exit 1; }
 
     # pre-push to GitHub: only in an agent session, an unsigned commit that is
     # exactly the bot's and credits the operator passes; the operator's
@@ -139,10 +161,33 @@ pkgs.runCommand "check-git-hooks"
     done
     git checkout -q --orphan human-only
     git -c user.name='Alex TYRODE' -c user.email=alex@tyrode.dev commit -q --allow-empty -m unsigned
-    if ATYRODE_GIT_COAUTHOR="$coauthor" push "$(git rev-parse HEAD)" 2>/dev/null; then
+    unsigned_head=$(git rev-parse HEAD)
+    if ATYRODE_GIT_COAUTHOR="$coauthor" push "$unsigned_head" 2>/dev/null; then
       echo "the operator's unsigned commit must be refused, even in an agent session" >&2
       exit 1
     fi
+    # A commit tracked only by another remote is still new to origin and must
+    # still be checked (both for a new ref and for an existing-ref update).
+    git update-ref refs/remotes/other/main "$unsigned_head"
+    if ATYRODE_GIT_COAUTHOR="$coauthor" push "$unsigned_head" 2>/dev/null; then
+      echo "an unsigned commit tracked only by another remote must be refused for origin (new ref)" >&2
+      exit 1
+    fi
+    git checkout -q --orphan other-base
+    git -c user.name='Alex TYRODE' -c user.email=alex@tyrode.dev commit -q --allow-empty -m base
+    other_base=$(git rev-parse HEAD)
+    git merge -q --allow-unrelated-histories -m merge-unsigned "$unsigned_head"
+    if printf 'refs/heads/x %s refs/heads/x %s\n' "$(git rev-parse HEAD)" "$other_base" \
+      | ATYRODE_GIT_COAUTHOR="$coauthor" "$HOME/hooks/pre-push" origin git@github.com:o/r.git 2>/dev/null; then
+      echo "an unsigned commit tracked only by another remote must be refused for origin (existing ref)" >&2
+      exit 1
+    fi
+    # Once origin itself tracks that commit, a valid agent commit on top passes.
+    git update-ref refs/remotes/origin/main "$unsigned_head"
+    git checkout -q --detach "$unsigned_head"
+    agent git commit -q --allow-empty -m agent-on-origin
+    ATYRODE_GIT_COAUTHOR="$coauthor" push "$(git rev-parse HEAD)" \
+      || { echo "a valid agent commit atop origin's tracked history must pass" >&2; exit 1; }
 
     # Private-term guard. A throwaway deny-list holds made-up terms, in a
     # different case from the text that names them (one has an accented

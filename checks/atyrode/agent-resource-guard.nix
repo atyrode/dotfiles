@@ -24,6 +24,16 @@ let
   sysctlOf = name: nixosConfigs.${name}.config.boot.kernel.sysctl;
   devConfig = nixosConfigs.dev-01.config;
   wslConfig = nixosConfigs.wsl.config;
+  serviceProtection = lib.importJSON ../../fleet/service-protection.json;
+  ovnfsProtected = lib.any (
+    entry:
+    entry.scope == "system"
+    && entry.service == "ovnfs.service"
+    && entry.owner == "modules/nixos/ovnfs.nix"
+    && (entry.reason or "") != ""
+    && (entry.impact or "") != ""
+    && !(entry ? sessionsSurvive)
+  ) serviceProtection.protected;
   userGuardOn =
     name:
     (lib.head (lib.attrValues nixosConfigs.${name}.config.home-manager.users)).systemd.user.services
@@ -142,6 +152,9 @@ pkgs.runCommand "check-agent-resource-guard" { } ''
   } = 0
   if grep -Fq earlyoom ${../../fleet/service-protection.json}; then exit 1; fi
   cmp -s ${devArgs} ${wslArgs}
+  # ovnfs.service serves every active ~/checkouts/* working tree; restarting or
+  # stopping it unmounts them, so it stays protected without sessionsSurvive.
+  test ${if ovnfsProtected then "1" else "0"} = 1
   devArgs=${devArgs}
   grep -Fq -- '-m15' "$devArgs"
   grep -Fq -- '-s20' "$devArgs"

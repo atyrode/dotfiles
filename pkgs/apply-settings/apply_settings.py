@@ -2,6 +2,7 @@
 
 import argparse
 from decimal import Decimal
+import errno
 from functools import cache
 import hashlib
 import json
@@ -29,8 +30,19 @@ def read_target(path):
         raise ValueError(f"{path}: unreadable")
     if not info.st_mode & 0o222 or not os.access(path, os.W_OK):
         raise ValueError(f"{path}: read-only")
-    with path.open("rb") as stream:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise ValueError(f"{path}: expected a real regular file") from None
+        if error.errno == errno.ENOENT:
+            raise ValueError(f"{path}: changed while being read") from None
+        raise
+    with os.fdopen(fd, "rb") as stream:
         actual = os.fstat(stream.fileno())
+        if not stat.S_ISREG(actual.st_mode) or is_link(actual):
+            raise ValueError(f"{path}: expected a real regular file")
         if identity(info) != identity(actual):
             raise ValueError(f"{path}: changed while being read")
         data = stream.read()
@@ -105,6 +117,8 @@ def document(path, raw):
                 raise ValueError from None
     except (ValueError, RecursionError):
         raise ValueError(f"{path}: malformed {format_name}") from None
+    if format_name == "YAML" and value is None:
+        return {}
     if not isinstance(value, dict):
         raise ValueError(f"{path}: expected a {format_name} object")
     return value
@@ -188,6 +202,8 @@ def write(path, data, raw, info):
     try:
         with os.fdopen(fd, "wb") as stream:
             stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
         if info is not None:
             os.chmod(tmp, stat.S_IMODE(info.st_mode))
         current, current_info = read_target(path)
@@ -269,7 +285,11 @@ def main():
             current = args.target[0]
         report(current, changes, token, apply, args.json)
     except (OSError, ValueError) as error:
-        parser.exit(1, f"warning: {current}: {error}\n")
+        message = str(error)
+        prefix = f"{current}: "
+        if message.startswith(prefix):
+            parser.exit(1, f"warning: {message}\n")
+        parser.exit(1, f"warning: {current}: {message}\n")
 
 
 if __name__ == "__main__":

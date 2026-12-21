@@ -23,7 +23,7 @@ case "$status" in
   0) ;;
   3)
     printf >&2 'Commit refused: the staged changes contain credential-shaped text (above).\n'
-    printf >&2 'Move the value to the secret store it belongs to. A deliberate exception is: git commit --no-verify\n'
+    printf >&2 'Move the value to the secret store it belongs to, or fix the finding. For a confirmed false positive, add its fingerprint to .gitleaksignore.\n'
     exit 1
     ;;
   *)
@@ -34,7 +34,9 @@ esac
 
 # A global hooks path hides the repository's own hooks from git, so this hook
 # runs the local one itself when a project installs one.
-local_hook="$(git rev-parse --git-dir)/hooks/pre-commit"
-if [[ -x "$local_hook" ]]; then
-  exec "$local_hook" "$@"
-fi
+# A linked worktree's own pre-commit hook if it has one, otherwise the repository's common one.
+for dir in "$(git rev-parse --git-dir)" "$(git rev-parse --git-common-dir)"; do
+  if [[ -x "$dir/hooks/pre-commit" ]]; then
+    exec "$dir/hooks/pre-commit" "$@"
+  fi
+done

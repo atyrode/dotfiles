@@ -11,7 +11,9 @@ not in a checklist.
 | --- | --- |
 | [day-to-day.md](day-to-day.md) | Running the fleet: converging a machine, adding one, adding a device, and what `doctor` is for |
 | [system-boundary.md](system-boundary.md) | Home Manager, nix-darwin, NixOS and native Windows ownership; Homebrew convergence and Windows bootstrap |
-| [hosts.md](hosts.md) | The host registry (`fleet/hosts.nix`), capabilities, headless NixOS installation, and host services |
+| [hosts.md](hosts.md) | The host registry (`fleet/hosts.nix`), capabilities, headless NixOS installation, `dev-01` services, endpoint inventory, and operator alerts |
+| [ci-hosts.md](ci-hosts.md) | Dedicated CI hosts (`ci-01`, `ci-02`, `ci-03`): runner pool, registrar, admission drain, and slot capacity |
+| [wsl-ci.md](wsl-ci.md) | WSL CI burst pool apply, attestation, warm set, networking mode, and `dev-01` agent SSH access |
 | [bootstrap.md](bootstrap.md) | Mac and portable Linux bootstrap: the handoff to `atyrode apply`, repairs, failure codes and recovery |
 | [atyrode.md](atyrode.md) | What the `atyrode` CLI promises: the mutation boundary, what reaches the terminal, and where its identities and surfaces come from (`atyrode --help` is the syntax) |
 | [secrets.md](secrets.md) | Secrets and their audience: sops-nix, the operator and machine identities, enrolment and revocation |

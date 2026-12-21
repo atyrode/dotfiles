@@ -121,7 +121,7 @@ in
 
       networking.firewall = {
         # Merge at the priority of the reviewed VPS UDP allowlist.
-        allowedUDPPorts = lib.mkForce [ workspace.port ];
+        allowedUDPPorts = [ workspace.port ];
         interfaces.${interface} = {
           allowedTCPPorts = [ proxyPort ];
           allowedUDPPorts = lib.mkIf nativeEnabled [ nativePort ];

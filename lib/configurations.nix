@@ -227,9 +227,6 @@ let
             (_: prev: { omp-configured = prev.omp-configured.override { ghGuardRequired = true; }; })
           ];
         }
-        # The operator's Minecraft build/test server (an unmanaged user
-        # process); mkForce merges with the SSH and web ports.
-        { networking.firewall.allowedTCPPorts = lib.mkForce [ 25565 ]; }
         ../modules/nixos/ovnfs.nix
         ../modules/nixos/tern-workspace-runtime.nix
         ../modules/nixos/tern-workspace-network.nix

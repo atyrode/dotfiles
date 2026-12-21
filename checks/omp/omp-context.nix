@@ -74,6 +74,15 @@ let
     except (ValueError, zoneinfo.ZoneInfoNotFoundError):
         raise AssertionError("operator timezone is not an IANA zone: " + zones[0])
 
+    # Keep personal policy well below agy's 24 KB truncation point and inside
+    # Codex's 32 KiB combined instruction cap.
+    max_personal_bytes = 16384
+    personal_bytes = len(source.encode("utf-8"))
+    check.require(
+        personal_bytes <= max_personal_bytes,
+        f"personal policy is {personal_bytes} bytes, exceeding the {max_personal_bytes}-byte ceiling",
+    )
+
     def run(argv, home, config_home=None):
         process = subprocess.Popen(argv, env=check.clean_environment(home, config_home), cwd=home,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,

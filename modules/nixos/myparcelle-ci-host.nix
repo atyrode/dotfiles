@@ -27,7 +27,7 @@
 #              by sops-nix. Only root's ExecStartPre reads it; the CI account
 #              receives the single-use runner configuration and nothing else.
 #              With `myparcelle.ciHost.registrar.enable` (./myparcelle-ci-registrar.nix;
-#              off on every host) there is no token: dev-01's registrar mints
+#              on for ci-03 in Phase 1, off on ci-01 and ci-02 until Phase 2) there is no token: dev-01's registrar mints
 #              (and deletes) the registrations over SSH with the host's own
 #              generated key, the verbs `mint NAME`, `find NAME`, `list` and `delete ID`.
 #   labels     slots 1–4 of every CI host carry (a host whose registry entry sets

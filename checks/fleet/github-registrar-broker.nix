@@ -2,10 +2,11 @@
 # its behaviour against a fake GitHub (./github-registrar-broker-test.py: names pinned
 # to the caller's host, labels from the broker's configuration, a foreign name or
 # runner ID refused, the group's confinement read back, the hourly cap), and its
-# wiring: nothing at all on dev-01 as declared (no service, socket, account, sshd
-# rule or key) nor on any other host, and once an App key is named, one account,
-# one socket and one forced command per CI host, from that host's own addresses,
-# registering with the labels the CI host's own runner units mint with.
+# wiring: dev-01 as declared enables the Phase 1 canary for ci-03 alone (with the
+# prompted `github-registrar-app` generator, 0400 for `gh-registrar`), nothing at all
+# when `appKeyFile` is null nor on any other host, and once all CI hosts are listed,
+# one account, one socket and one forced command per CI host, from that host's own
+# addresses, registering with the labels the CI host's own runner units mint with.
 # ./github-registrar-broker-vm.nix runs the real service and sshd on a VM.
 {
   lib,
@@ -18,15 +19,27 @@ let
   addressOf = name: import (../../fleet/machines + "/${name}/address.nix");
   key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICheckCheckCheckCheckCheckCheckCheckCheckChe registrar-fixture";
   keyFile = "/run/secrets/vars/github-registrar-app/private-key";
+  off = dev.extendModules {
+    modules = [
+      {
+        atyrode.githubRegistrarBroker = {
+          appKeyFile = lib.mkForce null;
+          clientId = lib.mkForce null;
+        };
+      }
+    ];
+  };
   enabled = dev.extendModules {
     modules = [
       {
         atyrode.githubRegistrarBroker = {
-          appKeyFile = keyFile;
-          clientId = "123456";
-          hosts = lib.genAttrs ciHosts (_: {
-            publicKey = key;
-          });
+          appKeyFile = lib.mkForce keyFile;
+          clientId = lib.mkForce "123456";
+          hosts = lib.mkForce (
+            lib.genAttrs ciHosts (_: {
+              publicKey = key;
+            })
+          );
         };
       }
     ];
@@ -35,10 +48,13 @@ let
     modules = [
       {
         atyrode.githubRegistrarBroker = {
-          appKeyFile = keyFile;
-          hosts = lib.genAttrs ciHosts (_: {
-            publicKey = key;
-          });
+          appKeyFile = lib.mkForce keyFile;
+          clientId = lib.mkForce null;
+          hosts = lib.mkForce (
+            lib.genAttrs ciHosts (_: {
+              publicKey = key;
+            })
+          );
         };
       }
     ];
@@ -47,12 +63,18 @@ let
     modules = [
       {
         atyrode.githubRegistrarBroker = {
-          appKeyFile = keyFile;
-          clientId = "123456";
+          appKeyFile = lib.mkForce keyFile;
+          clientId = lib.mkForce "123456";
+          hosts = lib.mkForce (
+            lib.genAttrs ciHosts (_: {
+              publicKey = null;
+            })
+          );
         };
       }
     ];
   };
+  appGenerator = dev.config.clan.core.vars.generators.github-registrar-app;
   failing = c: map (a: a.message) (lib.filter (a: !a.assertion) c.config.assertions);
 
   configOf =
@@ -105,21 +127,47 @@ let
   others = lib.filterAttrs (name: _: name != "dev-01") nixosConfigs;
   python = pkgs.python3.withPackages (p: [ p.cryptography ]);
 in
-assert lib.assertMsg (
-  !(dev.config.systemd.services ? github-registrar-broker)
-  && !(lib.any (name: dev.config.systemd.sockets ? "github-registrar-broker-${name}") ciHosts)
-  && !(dev.config.users.users ? gh-registrar)
-  && !(lib.any (
-    name: dev.config.users.users ? "ci-reg-${name}" || dev.config.users.groups ? "ci-reg-${name}"
-  ) ciHosts)
-  && !(lib.any (u: lib.hasPrefix "ci-reg-" u) (
-    map (entry: lib.head (lib.splitString "@" entry)) dev.config.services.openssh.settings.AllowUsers
-  ))
-  && !(lib.hasInfix "ci-reg-" dev.config.services.openssh.extraConfig)
-  && dev.config.atyrode.githubRegistrarBroker.appKeyFile == null
-) "no CI registrar on dev-01 as declared: no service, socket, account, group or sshd rule";
+assert lib.assertMsg
+  (
+    !(off.config.systemd.services ? github-registrar-broker)
+    && !(lib.any (name: off.config.systemd.sockets ? "github-registrar-broker-${name}") ciHosts)
+    && !(off.config.users.users ? gh-registrar)
+    && !(lib.any (
+      name: off.config.users.users ? "ci-reg-${name}" || off.config.users.groups ? "ci-reg-${name}"
+    ) ciHosts)
+    && !(lib.any (u: lib.hasPrefix "ci-reg-" u) (
+      map (entry: lib.head (lib.splitString "@" entry)) off.config.services.openssh.settings.AllowUsers
+    ))
+    && !(lib.hasInfix "ci-reg-" off.config.services.openssh.extraConfig)
+    && !(off.config.clan.core.vars.generators ? github-registrar-app)
+    && off.config.atyrode.githubRegistrarBroker.appKeyFile == null
+  )
+  "no CI registrar when appKeyFile is null: no service, socket, account, group, sshd rule or generator";
+assert lib.assertMsg
+  (
+    dev.config.atyrode.githubRegistrarBroker.appKeyFile == keyFile
+    && dev.config.atyrode.githubRegistrarBroker.clientId == "Iv23liGkGCoubQ1MuT2S"
+    && lib.attrNames dev.config.atyrode.githubRegistrarBroker.hosts == [ "ci-03" ]
+    && !appGenerator.share
+    && appGenerator.prompts.private-key.type == "multiline-hidden"
+    && appGenerator.files.private-key.secret
+    && appGenerator.files.private-key.owner == "gh-registrar"
+    && appGenerator.files.private-key.group == "gh-registrar"
+    && appGenerator.files.private-key.mode == "0400"
+    && dev.config.users.users ? ci-reg-ci-03
+    && !(dev.config.users.users ? ci-reg-ci-01)
+    && !(dev.config.users.users ? ci-reg-ci-02)
+    && dev.config.systemd.sockets ? github-registrar-broker-ci-03
+    && !(dev.config.systemd.sockets ? github-registrar-broker-ci-01)
+    && !(dev.config.systemd.sockets ? github-registrar-broker-ci-02)
+    && failing dev == [ ]
+  )
+  "dev-01 as declared enables the Phase 1 canary for ci-03 alone with the prompted github-registrar-app key";
 assert lib.assertMsg (lib.all (
-  c: !(c.config.systemd.services ? github-registrar-broker) && !(c.config.users.users ? gh-registrar)
+  c:
+  !(c.config.systemd.services ? github-registrar-broker)
+  && !(c.config.users.users ? gh-registrar)
+  && !(c.config.clan.core.vars.generators ? github-registrar-app)
 ) (lib.attrValues others)) "no other host carries the registrar";
 assert lib.assertMsg (
   failing withoutId

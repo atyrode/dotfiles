@@ -258,8 +258,9 @@ class Broker:
 
     def token(self, owner: str, scope: str = "agents") -> tuple[str, int]:
         """(token, expiry as epoch seconds) for `owner`. Each token is minted with explicit permissions: an agents' one
-        never carries the organisation's self-hosted runner write (read at most), which only the PC registrar's `pool`
-        token carries, alone and with no repository; a `reviewer` token carries REVIEWER_PERMISSIONS alone."""
+        never carries the organisation's self-hosted runner write (read at most), which only a registrar's `pool`
+        token carries, alone and with no repository permission (and, on the standalone CI registrar, no `repositories`
+        field); a `reviewer` token carries REVIEWER_PERMISSIONS alone."""
         with self.lock:
             cached = self.tokens.get((owner, scope))
             if cached and cached[1] - self.now() > REFRESH_BEFORE:
@@ -275,9 +276,13 @@ class Broker:
                     permissions[RUNNERS] = "read"
                 if not permissions:
                     raise BrokerError(f"GitHub listed no permission for the installation on {owner}")
-            # Bound to the allowed repositories: the installation may reach more (the pool's token reads their metadata
-            # at most: it holds no repository permission).
-            body = {"repositories": sorted(self.repositories[owner]), "permissions": permissions}
+            if scope == "pool" and not self.agent_sockets:
+                # The standalone CI registrar App has no repository access; passing "repositories" makes GitHub answer 422.
+                body = {"permissions": permissions}
+            else:
+                # Bound to the allowed repositories: the installation may reach more (the PC pool's token reads their
+                # metadata at most: it holds no repository permission).
+                body = {"repositories": sorted(self.repositories[owner]), "permissions": permissions}
             minted = self._app_call("POST", f"/app/installations/{installation}/access_tokens", body)
             expires = calendar.timegm(time.strptime(minted["expires_at"], "%Y-%m-%dT%H:%M:%SZ"))
             self.tokens[(owner, scope)] = (minted["token"], expires)

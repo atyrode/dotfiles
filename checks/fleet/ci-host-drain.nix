@@ -57,7 +57,14 @@ let
     !(lib.any (
       p: lib.hasInfix "myparcelle-ci-drain" (toString p)
     ) nixosConfigs.${name}.config.environment.systemPackages);
-  # The same host with the registrar on, as a check (no host sets it).
+  # ci-03 enables the registrar in Phase 1; ci-01 and ci-02 keep their GitHub tokens until Phase 2.
+  registrarHosts = lib.filter (
+    name: nixosConfigs.${name}.config.myparcelle.ciHost.registrar.enable
+  ) ciHosts;
+  tokenHosts = lib.filter (
+    name: !nixosConfigs.${name}.config.myparcelle.ciHost.registrar.enable
+  ) ciHosts;
+  # The same host with the registrar on, as a check.
   withRegistrar =
     name:
     nixosConfigs.${name}.extendModules {
@@ -74,14 +81,14 @@ let
     && (generators name) ? myparcelle-ci-github-token
     && !((generators name) ? myparcelle-ci-registrar);
   # On: no GitHub token anywhere, one generated SSH key (root only) with a published public half.
-  registrarOn =
-    name:
+  registrarOnFor =
+    config:
     let
-      inherit ((withRegistrar name)) config;
       declared = config.clan.core.vars.generators;
       key = declared.myparcelle-ci-registrar.files;
     in
-    !(declared ? myparcelle-ci-github-token)
+    config.myparcelle.ciHost.registrar.enable
+    && !(declared ? myparcelle-ci-github-token)
     && key.private-key.secret
     && key.private-key.owner == "root"
     && key.private-key.group == "root"
@@ -91,6 +98,7 @@ let
       config.myparcelle.ciHost.registrar.keyFile
       == "/run/secrets/vars/myparcelle-ci-registrar/private-key"
     && lib.all (a: a.assertion) config.assertions;
+  registrarOn = name: registrarOnFor (withRegistrar name).config;
   # The shipped steps of slot 2 and its drain command, registrar on: the paths of the scripts the units run.
   stepOf =
     name: unit: key: index:
@@ -206,8 +214,17 @@ assert lib.assertMsg (lib.all gated ciHosts)
   "every CI runner slot must carry both !<its lease> and !${flag} in ConditionPathExists";
 assert lib.assertMsg (lib.all skipsOnFlag ciHosts)
   "every CI runner slot must carry ExecCondition = test ! -e ${flag}: Restart=always does not re-check ConditionPathExists";
-assert lib.assertMsg (lib.all registrarOff ciHosts)
-  "no CI host sets myparcelle.ciHost.registrar.enable: it declares its GitHub token var and no registrar key var";
+assert lib.assertMsg
+  (
+    tokenHosts == [
+      "ci-01"
+      "ci-02"
+    ]
+    && registrarHosts == [ "ci-03" ]
+    && lib.all registrarOff tokenHosts
+    && lib.all (name: registrarOnFor nixosConfigs.${name}.config) registrarHosts
+  )
+  "ci-03 enables myparcelle.ciHost.registrar (Phase 1 canary); ci-01 and ci-02 keep their GitHub token var";
 assert lib.assertMsg (lib.all registrarOn ciHosts)
   "with the registrar on, a CI host declares no GitHub token var, and a root-only generated registrar key with a published public half";
 assert lib.assertMsg (lib.all offPath ciHosts)
@@ -221,14 +238,26 @@ pkgs.runCommand "check-ci-host-drain"
   }
   ''
     # The script that ships on each host names the flag the units are gated on,
-    # the slots the host declares and the token the host places.
+    # the slots the host declares and the credential the host places.
     ${lib.concatMapStringsSep "\n" (name: ''
       script=${commandOf name}
       case "$script" in */libexec/atyrode/myparcelle-ci-drain) ;; *) echo "${name}: unexpected drain command $script" >&2; exit 1 ;; esac
       grep -Fx 'flag=${flag}' "$script"
       grep -Fx 'token_file=${token}' "$script"
       grep -Fx 'slots=(${slotList name})' "$script"
-    '') ciHosts}
+    '') tokenHosts}
+    ${lib.concatMapStringsSep "\n" (name: ''
+      script=${commandOf name}
+      case "$script" in */libexec/atyrode/myparcelle-ci-drain) ;; *) echo "${name}: unexpected drain command $script" >&2; exit 1 ;; esac
+      grep -Fx 'flag=${flag}' "$script"
+      grep -Fx 'registrar=${nixosConfigs.${name}.config.myparcelle.ciHost.registrar.command}' "$script"
+      grep -Fx 'token_file=/run/secrets/vars/myparcelle-ci-registrar/private-key' "$script"
+      grep -Fx 'slots=(${slotList name})' "$script"
+      if grep -q -e '^api=' -e '^repository=' "$script"; then
+        echo "${name}: the drain with the registrar still names GitHub" >&2
+        exit 1
+      fi
+    '') registrarHosts}
 
     # What systemd makes of the shipped conditions: met without the flag or
     # the lease, unmet with either. The met case first: a probe that cannot run

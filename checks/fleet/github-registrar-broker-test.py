@@ -136,8 +136,9 @@ def per_caller(work: str, base: str, key_file: str) -> None:
         ], sent()
         jit = [entry for entry in state.requests if entry["path"].endswith("generate-jitconfig")][-1]
         assert jit["body"] == {"name": name, "runner_group_id": group, "labels": LABELS["2"], "work_folder": "_work"}, jit
-        # Every token it minted holds the organisation's runner write and nothing else: no agents' token exists.
-        assert list(state.minted.values()) == [{"repositories": ["myparcelle"], "permissions": {"organization_self_hosted_runners": "write"}}], state.minted
+        # Every token it minted holds the organisation's runner write and nothing else: no agents' token exists,
+        # and no repository is requested (the standalone CI registrar App has no repository access).
+        assert list(state.minted.values()) == [{"permissions": {"organization_self_hosted_runners": "write"}}], state.minted
 
         # The same set by slot, `-rf` on its own list, a light slot; a slot or set the host does not have is refused.
         for runner_name, labels in ((f"ci-01-3-{EPOCH}", LABELS["3"]), (f"ci-01-5-{EPOCH}", LABELS["5"]), (f"ci-01-6-{EPOCH}", LABELS["6"]),

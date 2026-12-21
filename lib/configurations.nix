@@ -256,6 +256,14 @@ let
         ../modules/nixos/operator-alerts.nix
         ../modules/nixos/github-agent-broker.nix
         ../modules/nixos/github-registrar-broker.nix
+        # Phase 1 canary for atyrode/dotfiles#1198: myparcelle-ci-registrar on ci-03 only (ci-01 and ci-02 move in Phase 2).
+        {
+          atyrode.githubRegistrarBroker = {
+            appKeyFile = "/run/secrets/vars/github-registrar-app/private-key";
+            clientId = "Iv23liGkGCoubQ1MuT2S";
+            hosts.ci-03 = { };
+          };
+        }
         ../modules/nixos/machine-metrics.nix
       ]
       ++ lib.optionals (builtins.elem name ciHosts) [
@@ -263,6 +271,10 @@ let
         ../modules/nixos/operator-alerts.nix
         ../modules/nixos/machine-metrics.nix
       ]
+      ++ lib.optional (name == "ci-03") {
+        # Phase 1 canary for atyrode/dotfiles#1198: register ci-03 through dev-01's registrar (no GitHub token).
+        myparcelle.ciHost.registrar.enable = true;
+      }
       ++ fleetMachineModules
       ++ lib.optionals (!(builtins.elem name ciHosts)) operatorMachineModules;
     };

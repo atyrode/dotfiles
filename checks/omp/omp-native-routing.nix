@@ -323,7 +323,6 @@ pkgs.runCommand "check-omp-native-routing"
       and any(.[]; .agent == "reviewer" and .job.structured.status == "valid")
     ' "$trace.retry-results.json"
 
-
     # Role values are preference lists. The first entry names a model this
     # provider does not serve; resolution must move on to the next entry, and
     # its effort must be that entry's, for the spawned reviewer (slow) and the

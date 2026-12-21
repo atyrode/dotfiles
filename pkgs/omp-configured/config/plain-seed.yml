@@ -94,12 +94,12 @@ task:
   showResolvedModelBadge: true
   perCallModel: "on"
   # Exact models routing names (each comma-separated role entry separately),
-  # plus the Fable selectors kept in the allowlist (models-seed.yml). Membership alone grants nothing: a per-call model also
-  # needs an independent grant, such as an active matching parent model, and
-  # the plan role no longer supplies one for the API Fable selectors. Fable and
-  # any route that spends separate API credits need the operator's prior
-  # approval (agent policy, not a runtime guard). Checked by
-  # omp-agent-references.
+  # plus the Fable selectors kept in the allowlist (models-seed.yml).
+  # Membership alone grants nothing: a per-call model also needs an
+  # independent grant, such as an active matching parent model, and the plan
+  # role no longer supplies one for the API Fable selectors. Fable and any
+  # route that spends separate API credits need the operator's prior approval
+  # (agent policy, not a runtime guard). Checked by omp-agent-references.
   perCallModelAllow:
     - anthropic-api-2/claude-fable-5-2
     - anthropic-api/claude-fable-5-2
@@ -115,9 +115,9 @@ task:
   # Keep all bundled agents spawnable by declaring an empty disabled list.
   disabledAgents: []
 
-# A role value is an ordered preference list: OMP resolves it to the first
-# model the signed-in accounts serve and re-resolves when discovery changes,
-# so a plan change on an account needs no edit here. Review (slow) and planning
+# A role value is an ordered preference list: OMP resolves it when the role is
+# used, to the first listed model the signed-in accounts serve, so a plan
+# change on an account needs no edit here. Review (slow) and planning
 # (plan) prefer Astra at xhigh, a different provider than the primary agent,
 # and use Opus at High effort where Astra is not served. The advisor prefers
 # Terra, then Haiku, at low effort. Workers (task) run Sonnet 5.5 at High
@@ -200,8 +200,8 @@ retry:
       - anthropic/claude-opus-5-5
       - openai-codex/gpt-6-luna
 
-# A mid-tier, larger-context advisor runs at low effort. It never holds the
-# primary agent's progress while catching up.
+# The advisor runs at low effort. It never holds the primary agent's progress
+# while catching up.
 advisor:
   enabled: true
   syncBacklog: "off"

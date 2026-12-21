@@ -688,9 +688,9 @@ Declared keys are set to the repository values, whether missing or locally
 changed. Mappings are overlaid by key; lists are replaced as a whole.
 Undeclared keys are not removed, including keys dropped from a prior declaration.
 
-A role value is an ordered preference list. OMP resolves it to the first
-listed model the signed-in accounts can use and resolves again when model
-discovery changes, so a plan change on an account needs no edit here.
+A role value is an ordered preference list. OMP resolves it when the role is
+used, to the first listed model the signed-in accounts can use, so a plan
+change on an account needs no edit here.
 Fallback chains are the opposite: OMP warns at startup about every chain key or
 entry that names a model the account's plan does not include, so chains name
 only baseline models every login can serve, Anthropic subscription models and
@@ -749,11 +749,11 @@ Fable is chosen, not configured as a route. The `plan` role and every
 configured fallback target name subscription models only. This is not a
 runtime guarantee: when configured resolution fails, OMP can use another
 available model, which could be an API Fable if it is the only one, and `/plan`
-keeps the current model when no listed planning model is available. Before an implicit plan
-after a failed resolution, check the active model and route; do not proceed on
-Fable or a route that spends separate API credits without the operator's prior
-approval. A runtime exclusion would need its own enforcement mechanism. This
-is agent policy, not a runtime guard.
+keeps the current model when no listed planning model is available. Before an
+implicit plan after a failed resolution, check the active model and route; do
+not proceed on Fable or a route that spends separate API credits without the
+operator's prior approval. A runtime exclusion would need its own enforcement
+mechanism. This is agent policy, not a runtime guard.
 
 A deliberate choice, by hand or per call, stays available through three
 selectors. Fable, subscription or API, and any route that spends separate API

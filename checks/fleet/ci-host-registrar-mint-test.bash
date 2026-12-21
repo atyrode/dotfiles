@@ -41,6 +41,26 @@ attempt 0
 called 'mint ci-03-2-' || die "the mint was not named for the host and slot: $(cat "$T/calls")"
 rm -f "$RUNTIME_DIRECTORY"/runner-id "$RUNTIME_DIRECTORY"/jitconfig
 
+# A slot that may register release-first (a label list as its second argument) asks the helper: `release` makes the
+# name `<host>-<slot>-rf-<epoch>`, `normal` (or any other answer) the plain one; a slot that may not (`-`) never asks.
+rm -f "$T/decides"
+echo release >"$T/decide-answer"
+attempt 0
+called 'mint ci-03-2-rf-[0-9]\{10\}$' || die "a release-first mint was not named -rf-: $(cat "$T/calls")"
+[[ $(<"$T/decides") == 'decide 2' ]] || die "the helper was not asked for the slot: $(cat "$T/decides")"
+rm -f "$RUNTIME_DIRECTORY"/runner-id "$RUNTIME_DIRECTORY"/jitconfig
+echo normal >"$T/decide-answer"
+attempt 0
+called 'mint ci-03-2-[0-9]\{10\}$' || die "a mint the helper kept normal was not named plainly: $(cat "$T/calls")"
+rm -f "$RUNTIME_DIRECTORY"/runner-id "$RUNTIME_DIRECTORY"/jitconfig
+echo release >"$T/decide-answer"
+rm -f "$T/decides" "$T/calls"
+echo 0 >"$T/mint-rc"
+printf '%s\n' "$answer" >"$T/mint-answer"
+"$mint" 2 - 2>"$T/err" || die "a mint of a slot that may not release-first failed"
+called 'mint ci-03-2-[0-9]\{10\}$' && [[ ! -e $T/decides ]] || die "a slot that may not register release-first asked the helper or was named -rf-"
+rm -f "$RUNTIME_DIRECTORY"/runner-id "$RUNTIME_DIRECTORY"/jitconfig "$T/decide-answer"
+
 # An unreachable registrar (75: no request made) retries at once: no wait, no count, no lookup.
 for _ in 1 2 3; do
   attempt 75

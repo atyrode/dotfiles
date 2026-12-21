@@ -15,6 +15,11 @@
 # `min(5 * 2^n, 300)` seconds before it exits (design decision 7C). An unreachable registrar costs
 # no request and is not delayed: the slot comes back within 5 s of the registrar.
 #
+# A slot that may register release-first (its unit passes a label list as the second argument, `-` when it
+# may not) asks the release-first helper first; on `release` the name is `<host>-<slot>-rf-<epoch>`, which is
+# all the broker needs to register it with the release-first labels (it never reads the unit's label list).
+# The helper answers `normal` on any doubt.
+#
 # The wait is taken in steps of 5 s, and the admission drain's flag ends it: a slot that finds the flag set
 # exits at once (no runner was registered, so there is nothing to remove), the unit's ExecCondition keeps it
 # from starting again, and `drain on` and `wait` are not held up behind a five-minute sleep.
@@ -23,10 +28,17 @@
   command,
   sleep,
   flag,
+  # The release-first helper (./myparcelle-ci-release-signal.nix): `<releaseSignal> decide SLOT`.
+  releaseSignal,
 }:
 ''
   slot=$1
-  name="${hostId}-$slot-$(date +%s)"
+  release_labels=''${2:--}
+  suffix=
+  if [[ $release_labels != - && $(${releaseSignal} decide "$slot") == release ]]; then
+    suffix=-rf
+  fi
+  name="${hostId}-$slot$suffix-$(date +%s)"
   state="$STATE_DIRECTORY/mint-failures"
   umask 077
   cleanup() {

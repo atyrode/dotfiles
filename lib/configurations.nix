@@ -256,10 +256,13 @@ let
         ../modules/nixos/operator-alerts.nix
         ../modules/nixos/github-agent-broker.nix
         ../modules/nixos/github-registrar-broker.nix
+        ../modules/nixos/github-release-read.nix
         ../modules/nixos/machine-metrics.nix
       ]
       ++ lib.optionals (builtins.elem name ciHosts) [
         ../modules/nixos/myparcelle-ci-host.nix
+        # Release-first mode and the independent metadata channel, both off by default.
+        { myparcelle.ciHost.releaseFirst = (import ../fleet/ci-release-first.nix).${name} or { }; }
         ../modules/nixos/operator-alerts.nix
         ../modules/nixos/machine-metrics.nix
       ]

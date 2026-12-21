@@ -562,6 +562,10 @@ let
       inherit lib pkgs;
       nixosConfigs = canonicalNixosConfigs;
     };
+    ci-release-signal = import ./fleet/ci-release-signal.nix {
+      inherit lib pkgs;
+      nixosConfigs = canonicalNixosConfigs;
+    };
     ci-host-drain-systemd = import ./fleet/ci-host-drain-systemd.nix {
       inherit pkgs;
       nixosConfigs = canonicalNixosConfigs;
@@ -581,6 +585,11 @@ let
     github-registrar-broker-vm = import ./fleet/github-registrar-broker-vm.nix {
       inherit lib pkgs;
     };
+    github-release-read = import ./fleet/github-release-read.nix {
+      inherit lib pkgs;
+      nixosConfigs = canonicalNixosConfigs;
+    };
+    github-release-read-vm = import ./fleet/github-release-read-vm.nix { inherit pkgs; };
     github-reviewer-review = import ./fleet/github-reviewer-review.nix {
       inherit lib pkgs;
       nixosConfigs = canonicalNixosConfigs;

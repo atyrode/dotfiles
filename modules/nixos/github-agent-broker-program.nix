@@ -1,6 +1,5 @@
-# The broker's program (./github-agent-broker.py), shared by the agents' broker
-# (./github-agent-broker.nix) and the CI registrar's second instance
-# (./github-registrar-broker.nix): one codebase, two services.
+# The same program runs in separate services for agents, CI registration
+# and release reads, each with its own configuration, listeners and keys.
 { pkgs }:
 pkgs.writeTextFile {
   name = "atyrode-github-agent-broker";

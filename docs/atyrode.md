@@ -412,7 +412,7 @@ Home Manager activation renders it through `modules/home/agents/default.nix`;
 `atyrode apply` also renders as its last step using the inspected generation's CLI
 when available, otherwise the invoking CLI. Home Manager owns the out-of-store
 links from the default OMP user file `~/.omp/agent/AGENTS.md` and the optional
-Claude/Codex adapters to that snapshot. On the next OMP startup, its instruction
+Claude/Codex/Antigravity adapters to that snapshot. On the next OMP startup, its instruction
 loader reads the personal document through the default user link and discovers
 the current repository's instructions separately. Thus normal apply/activation
 deploys startup guidance automatically; no separate manual render is required.

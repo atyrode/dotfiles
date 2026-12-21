@@ -5,8 +5,9 @@
 #
 # Sourced by bin/atyrode; every @substitution@ lives in that entry point.
 
-# The default OMP user file and Claude/Codex adapters are Home Manager symlinks
-# to this path, so a render need not discover tools or named profiles.
+# The default OMP user file and Claude/Codex/Antigravity adapters are Home
+# Manager symlinks to this path, so a render need not discover tools or named
+# profiles.
 context_target() {
   printf '%s/agents/AGENTS.md\n' "${XDG_CONFIG_HOME:-$HOME/.config}"
 }

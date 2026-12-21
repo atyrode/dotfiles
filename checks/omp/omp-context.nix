@@ -18,6 +18,7 @@ let
     ".omp/agent/AGENTS.md"
     ".claude/CLAUDE.md"
     ".codex/AGENTS.md"
+    ".gemini/AGENTS.md"
   ];
   homes = lib.mapAttrsToList (
     name: home:

@@ -105,8 +105,8 @@ task:
     - anthropic-api/claude-fable-5-2
     - anthropic/claude-fable-5-2
     - anthropic/claude-haiku-5-5
-    - anthropic/claude-opus-5-5
-    - anthropic/claude-sonnet-5-5
+    - anthropic/claude-opus-5-6
+    - anthropic/claude-sonnet-5-6
     - openai-codex/gpt-6-luna
     - openai-codex/gpt-6.1-terra
     - openai-codex/gpt-6.3-astra
@@ -120,23 +120,23 @@ task:
 # change on an account needs no edit here. Review (slow) and planning
 # (plan) prefer Astra at xhigh, a different provider than the primary agent,
 # and use Opus at High effort where Astra is not served. The advisor prefers
-# Terra, then Haiku, at low effort. Workers (task) run Sonnet 5.5 at High
+# Terra, then Haiku, at low effort. Workers (task) run Sonnet 5.6 at High
 # effort and reach Codex through their chain. Role values name subscription
 # models only, never Fable or an API-credit provider. That is configuration,
 # not a runtime exclusion: if resolution fails, OMP can use whatever model is
 # available, and /plan keeps the current model when no listed model resolves.
 modelRoles:
-  default: anthropic/claude-opus-5-5:medium
+  default: anthropic/claude-opus-5-6:medium
   advisor: openai-codex/gpt-6.1-terra:low, anthropic/claude-haiku-5-5:low
   smol: anthropic/claude-haiku-5-5:medium
-  slow: openai-codex/gpt-6.3-astra:xhigh, anthropic/claude-opus-5-5:high
-  task: anthropic/claude-sonnet-5-5:high
-  plan: openai-codex/gpt-6.3-astra:xhigh, anthropic/claude-opus-5-5:high
+  slow: openai-codex/gpt-6.3-astra:xhigh, anthropic/claude-opus-5-6:high
+  task: anthropic/claude-sonnet-5-6:high
+  plan: openai-codex/gpt-6.3-astra:xhigh, anthropic/claude-opus-5-6:high
   tiny: anthropic/claude-haiku-5-5:low
   commit: anthropic/claude-haiku-5-5:low
   widget: anthropic/claude-haiku-5-5:low
   memory: anthropic/claude-haiku-5-5:medium
-  vision: anthropic/claude-sonnet-5-5:low
+  vision: anthropic/claude-sonnet-5-6:low
 
 # Chain keys and entries name only baseline models every login can serve
 # (Anthropic subscription models and Codex Luna): OMP warns at startup about a
@@ -162,10 +162,10 @@ retry:
       - openai-codex/gpt-6-luna:high
     # Keep planning and review's role-level chains identical.
     plan:
-      - anthropic/claude-opus-5-5:high
+      - anthropic/claude-opus-5-6:high
       - openai-codex/gpt-6-luna:xhigh
     slow:
-      - anthropic/claude-opus-5-5:high
+      - anthropic/claude-opus-5-6:high
       - openai-codex/gpt-6-luna:xhigh
     task:
       - openai-codex/gpt-6-luna:high
@@ -191,13 +191,13 @@ retry:
     # and the chain moves on. Bare entries inherit the failing model's
     # thinking level.
     anthropic-api/claude-fable-5-2:
-      - anthropic/claude-opus-5-5
+      - anthropic/claude-opus-5-6
       - openai-codex/gpt-6-luna
     anthropic-api-2/claude-fable-5-2:
-      - anthropic/claude-opus-5-5
+      - anthropic/claude-opus-5-6
       - openai-codex/gpt-6-luna
     anthropic/claude-fable-5-2:
-      - anthropic/claude-opus-5-5
+      - anthropic/claude-opus-5-6
       - openai-codex/gpt-6-luna
 
 # The advisor runs at low effort. It never holds the primary agent's progress

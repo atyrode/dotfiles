@@ -202,8 +202,16 @@ pkgs.testers.runNixOSTest {
     machine.succeed(f"su - receiver -c 'sudo -n {wrapper} stop ingress ${instance}'")
     machine.succeed(f"su - receiver -c 'sudo -n {wrapper} stop runtime ${instance}'")
     machine.succeed(f"su - receiver -c 'sudo -n {wrapper} start ingress ${instance}'")
+    # Connecting while /backend/app.sock is absent triggers systemd-socket-proxyd's
+    # error logger; with SYSTEMD_LOG_TARGET=console and BindLogSockets=false it must
+    # log over stderr instead of hitting SIGSYS in write_to_journal -> sendmsg.
+    machine.succeed(f"su - receiver -c '${python} -c \"import socket, sys; s = socket.socket(socket.AF_UNIX); s.settimeout(5); s.connect(sys.argv[1]); s.sendall(b\\\"GET / HTTP/1.1\\\\r\\\\nHost: preview\\\\r\\\\n\\\\r\\\\n\\\"); s.recv(16)\" {ingress}' || true")
+    machine.wait_until_succeeds("journalctl -u myparcelle-preview-proxy@${instance}.service --no-pager | grep -q 'Failed to connect to remote host'", timeout=15)
+    machine.succeed("test \"$(systemctl show -p Result --value myparcelle-preview-proxy@${instance}.service)\" != core-dump")
+    machine.succeed("test \"$(systemctl show -p ExecMainStatus --value myparcelle-preview-proxy@${instance}.service)\" != 31")
     machine.fail(f"su - receiver -c 'sudo -n {wrapper} retire stage ${instance}'")
     machine.succeed(f"su - receiver -c 'sudo -n {wrapper} stop ingress ${instance}'")
+    machine.succeed(f"su - receiver -c 'sudo -n {wrapper} stop runtime ${instance}'")
     machine.fail(f"su - receiver -c 'ls {stage}/var/nontraversable'")
     machine.succeed(f"su - receiver -c 'sudo -n {wrapper} retire stage ${instance}'")
     machine.succeed(f"test ! -e {stage}; test -f /home/receiver/host-control")

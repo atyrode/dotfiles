@@ -6,8 +6,6 @@ let
     enabledModels:
       - native-routing-fixture/*
     defaultThinkingLevel: low
-    advisor:
-      enabled: false
     autolearn:
       enabled: false
     branchSummary:
@@ -38,6 +36,8 @@ let
   gridConfig = pkgs.writeText "omp-native-routing-grid.yml" (
     commonConfig
     + ''
+      advisor:
+        enabled: false
       retry:
         enabled: false
         usageAwareFallback: false
@@ -62,6 +62,8 @@ let
   retryConfig = pkgs.writeText "omp-native-routing-retry.yml" (
     commonConfig
     + ''
+      advisor:
+        enabled: false
       modelRoles:
         default: native-routing-fixture/lead:medium
         task: native-routing-fixture/lead:medium
@@ -99,6 +101,23 @@ let
           vision: []
           widget: []
           memory: []
+    ''
+  );
+  # Each first entry names a model the fixture provider does not register,
+  # as an account whose plan lacks it would see; the second entry is served.
+  adaptiveConfig = pkgs.writeText "omp-native-routing-adaptive.yml" (
+    commonConfig
+    + ''
+      advisor:
+        enabled: true
+        syncBacklog: "off"
+      retry:
+        enabled: false
+        usageAwareFallback: false
+      modelRoles:
+        default: native-routing-fixture/default:medium
+        slow: native-routing-fixture/unserved:xhigh, native-routing-fixture/slow:medium
+        advisor: native-routing-fixture/unserved:xhigh, native-routing-fixture/smol:minimal
     ''
   );
 in
@@ -179,20 +198,25 @@ pkgs.runCommand "check-omp-native-routing"
       .value
       | .task == "anthropic/claude-sonnet-5-5:high"
         and .default == "anthropic/claude-opus-5-5:medium"
-        and .plan == "openai-codex/gpt-6.3-astra:xhigh"
-        and .slow == "openai-codex/gpt-6.3-astra:xhigh"
+        and .plan == "openai-codex/gpt-6.3-astra:xhigh, anthropic/claude-opus-5-5:high"
+        and .plan == .slow
+        and .advisor == "openai-codex/gpt-6.1-terra:low, anthropic/claude-haiku-5-5:low"
         and all(.[]; test("fable|anthropic-api") | not)
-    ' >/dev/null || { echo 'seed modelRoles: plan and slow must be Astra xhigh, task Sonnet 5.5 High, default unchanged, and no configured role may name Fable or an API-credit provider' >&2; exit 1; }
+    ' >/dev/null || { echo 'seed modelRoles: plan and slow must prefer Astra xhigh then Opus High, the advisor Terra low then Haiku low, task Sonnet 5.5 High, default unchanged, and no configured role may name Fable or an API-credit provider' >&2; exit 1; }
     seed_get retry.fallbackChains | jq -e '
       .value as $chains
-      | $chains.default == ["openai-codex/gpt-6.3-astra:xhigh", "openai-codex/gpt-6.1-terra:medium"]
-        and $chains["openai-codex/gpt-6.3-astra"] == ["anthropic/claude-opus-5-5"]
-        and $chains.task == ["openai-codex/gpt-6.1-terra:medium"]
-        and $chains.plan == ["anthropic/claude-opus-5-5:high", "openai-codex/gpt-6.2-sol:xhigh"]
+      | $chains.default == ["openai-codex/gpt-6-luna:high"]
+        and $chains.task == ["openai-codex/gpt-6-luna:high"]
+        and $chains.smol == ["openai-codex/gpt-6-luna:low"]
+        and $chains.vision == ["openai-codex/gpt-6-luna:low"]
+        and $chains.advisor == ["openai-codex/gpt-6-luna:low"]
+        and $chains.plan == ["anthropic/claude-opus-5-5:high", "openai-codex/gpt-6-luna:xhigh"]
         and $chains.plan == $chains.slow
+        and ([$chains | keys[], $chains[][]] | all(test("gpt-6\\.[0-9]") | not))
         and ([$chains[][]] | all(test("fable|anthropic-api") | not))
-        and ($chains["anthropic-api/claude-fable-5-2"] | length > 0)
-    ' >/dev/null || { echo 'seed fallbacks: default Astra xhigh then Terra medium; Astra to Opus at inherited effort; task Terra only; plan matches slow; no Fable or API-credit targets; a hand-selected Fable keeps its subscription recovery chain' >&2; exit 1; }
+        and all($chains["anthropic-api/claude-fable-5-2", "anthropic-api-2/claude-fable-5-2", "anthropic/claude-fable-5-2"];
+          . == ["anthropic/claude-opus-5-5", "openai-codex/gpt-6-luna"])
+    ' >/dev/null || { echo 'seed fallbacks: chain keys and entries name only baseline models (Anthropic and Codex Luna), never a plan-dependent Codex model; every role keeps a cross-provider target; plan matches slow; no Fable or API-credit targets; a hand-selected Fable keeps its subscription recovery chain' >&2; exit 1; }
     seed_get retry.usageReservePct | jq -e '.value == 5' >/dev/null \
       || { echo 'seed usage reserve must stay 5' >&2; exit 1; }
     seed_get retry.usageReservePolicy | jq -e '.value == "confirm"' >/dev/null \
@@ -298,4 +322,29 @@ pkgs.runCommand "check-omp-native-routing"
       and any(.[]; .agent == "scout" and .status == "failed" and .job.status == "failed")
       and any(.[]; .agent == "reviewer" and .job.structured.status == "valid")
     ' "$trace.retry-results.json"
+
+    # Role values are preference lists. The first entry names a model this
+    # provider does not serve; resolution must move on to the next entry, and
+    # its effort must be that entry's, for the spawned reviewer (slow) and the
+    # advisor alike. Neither may reach the unserved model or fail.
+    install -m600 ${adaptiveConfig} "$project/.omp/config.yml"
+    run_omp adaptive \
+      --model native-routing-fixture/main --thinking max --no-session \
+      'OMP_NATIVE_ROUTING:adaptive:parent'
+    assert_json 'reviewer resolves a comma-separated role past an unserved first entry' -s '
+      [.[] | select(.scenario == "adaptive" and .kind == "child" and .agent == "reviewer")] as $calls
+      | ($calls | length > 0)
+        and all($calls[]; .provider == "native-routing-fixture"
+          and [.model, .thinking] == ["slow", "medium"])
+    ' "$trace"
+    assert_json 'advisor resolves a comma-separated role past an unserved first entry' -s '
+      [.[] | select(.scenario == "adaptive" and .kind == "advisor")] as $calls
+      | ($calls | length > 0)
+        and all($calls[]; .provider == "native-routing-fixture"
+          and [.model, .thinking] == ["smol", "minimal"])
+    ' "$trace"
+    assert_json 'adaptive reviewer completes' '
+      length == 1 and .[0].agent == "reviewer" and .[0].status == "completed"
+      and .[0].job.structured.status == "valid"
+    ' "$trace.adaptive-results.json"
   ''

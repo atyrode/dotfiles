@@ -93,13 +93,13 @@ task:
     merge: patch
   showResolvedModelBadge: true
   perCallModel: "on"
-  # Exact models routing names, plus the Fable selectors kept in the allowlist
-  # (models-seed.yml). Membership alone grants nothing: a per-call model also
-  # needs an independent grant, such as an active matching parent model, and
-  # the plan role no longer supplies one for the API Fable selectors. Fable and
-  # any route that spends separate API credits need the operator's prior
-  # approval (agent policy, not a runtime guard). Checked by
-  # omp-agent-references.
+  # Exact models routing names (each comma-separated role entry separately),
+  # plus the Fable selectors kept in the allowlist (models-seed.yml).
+  # Membership alone grants nothing: a per-call model also needs an
+  # independent grant, such as an active matching parent model, and the plan
+  # role no longer supplies one for the API Fable selectors. Fable and any
+  # route that spends separate API credits need the operator's prior approval
+  # (agent policy, not a runtime guard). Checked by omp-agent-references.
   perCallModelAllow:
     - anthropic-api-2/claude-fable-5-2
     - anthropic-api/claude-fable-5-2
@@ -109,36 +109,41 @@ task:
     - anthropic/claude-sonnet-5-5
     - openai-codex/gpt-6-luna
     - openai-codex/gpt-6.1-terra
-    - openai-codex/gpt-6.2-sol
     - openai-codex/gpt-6.3-astra
   # Native bundled agents choose shared roles. Retired per-agent overrides in
   # existing writable configurations remain local until explicitly removed.
   # Keep all bundled agents spawnable by declaring an empty disabled list.
   disabledAgents: []
 
-# Review (slow) and planning (plan) run Astra at xhigh, a different provider
-# than the primary agent. Workers (task) run Sonnet 5.5 at High effort and
-# reach Codex through their chain. The configured role values and fallback
-# targets name subscription models only, never Fable or an API-credit
-# provider. That is configuration, not a runtime exclusion: if resolution
-# fails, OMP can use whatever model is available, and /plan keeps the current
-# model when Astra is unavailable.
+# A role value is an ordered preference list: OMP resolves it when the role is
+# used, to the first listed model the signed-in accounts serve, so a plan
+# change on an account needs no edit here. Review (slow) and planning
+# (plan) prefer Astra at xhigh, a different provider than the primary agent,
+# and use Opus at High effort where Astra is not served. The advisor prefers
+# Terra, then Haiku, at low effort. Workers (task) run Sonnet 5.5 at High
+# effort and reach Codex through their chain. Role values name subscription
+# models only, never Fable or an API-credit provider. That is configuration,
+# not a runtime exclusion: if resolution fails, OMP can use whatever model is
+# available, and /plan keeps the current model when no listed model resolves.
 modelRoles:
   default: anthropic/claude-opus-5-5:medium
-  advisor: openai-codex/gpt-6.1-terra:low
+  advisor: openai-codex/gpt-6.1-terra:low, anthropic/claude-haiku-5-5:low
   smol: anthropic/claude-haiku-5-5:medium
-  slow: openai-codex/gpt-6.3-astra:xhigh
+  slow: openai-codex/gpt-6.3-astra:xhigh, anthropic/claude-opus-5-5:high
   task: anthropic/claude-sonnet-5-5:high
-  plan: openai-codex/gpt-6.3-astra:xhigh
+  plan: openai-codex/gpt-6.3-astra:xhigh, anthropic/claude-opus-5-5:high
   tiny: anthropic/claude-haiku-5-5:low
   commit: anthropic/claude-haiku-5-5:low
   widget: anthropic/claude-haiku-5-5:low
   memory: anthropic/claude-haiku-5-5:medium
   vision: anthropic/claude-sonnet-5-5:low
 
-# Every role's chain reaches the other provider, including the single-entry
-# widget, memory and vision chains. Routing can continue when either provider
-# or just the primary model is unavailable.
+# Chain keys and entries name only baseline models every login can serve
+# (Anthropic subscription models and Codex Luna): OMP warns at startup about a
+# key or entry the signed-in account's plan does not include. Every role's chain
+# reaches the other provider, including the single-entry widget, memory and
+# vision chains, so routing can continue when either provider or just the
+# primary model is unavailable.
 retry:
   enabled: true
   modelFallback: true
@@ -154,25 +159,20 @@ retry:
   usageReservePolicy: confirm
   fallbackChains:
     default:
-      - openai-codex/gpt-6.3-astra:xhigh
-      - openai-codex/gpt-6.1-terra:medium
-    # This exact selector takes precedence over default, plan and slow.
-    # Bare Opus inherits the active Astra thinking level, including xhigh.
-    openai-codex/gpt-6.3-astra:
-      - anthropic/claude-opus-5-5
+      - openai-codex/gpt-6-luna:high
     # Keep planning and review's role-level chains identical.
     plan:
       - anthropic/claude-opus-5-5:high
-      - openai-codex/gpt-6.2-sol:xhigh
+      - openai-codex/gpt-6-luna:xhigh
     slow:
       - anthropic/claude-opus-5-5:high
-      - openai-codex/gpt-6.2-sol:xhigh
+      - openai-codex/gpt-6-luna:xhigh
     task:
-      - openai-codex/gpt-6.1-terra:medium
+      - openai-codex/gpt-6-luna:high
     smol:
-      - openai-codex/gpt-6.1-terra:low
+      - openai-codex/gpt-6-luna:low
     advisor:
-      - anthropic/claude-haiku-5-5:low
+      - openai-codex/gpt-6-luna:low
     tiny:
       - openai-codex/gpt-6-luna:low
     commit:
@@ -182,7 +182,7 @@ retry:
     memory:
       - openai-codex/gpt-6-luna:medium
     vision:
-      - openai-codex/gpt-6.2-sol:low
+      - openai-codex/gpt-6-luna:low
     # Model-selector keys: apply wherever the model is active (a session
     # switched to it by hand) and win over the role chain. They are recovery
     # for a deliberate Fable selection, not routes to Fable: every configured
@@ -191,20 +191,17 @@ retry:
     # and the chain moves on. Bare entries inherit the failing model's
     # thinking level.
     anthropic-api/claude-fable-5-2:
-      - openai-codex/gpt-6.3-astra
       - anthropic/claude-opus-5-5
-      - openai-codex/gpt-6.2-sol
+      - openai-codex/gpt-6-luna
     anthropic-api-2/claude-fable-5-2:
-      - openai-codex/gpt-6.3-astra
       - anthropic/claude-opus-5-5
-      - openai-codex/gpt-6.2-sol
+      - openai-codex/gpt-6-luna
     anthropic/claude-fable-5-2:
-      - openai-codex/gpt-6.3-astra
       - anthropic/claude-opus-5-5
-      - openai-codex/gpt-6.2-sol
+      - openai-codex/gpt-6-luna
 
-# A mid-tier, larger-context advisor runs at low effort. It never holds the
-# primary agent's progress while catching up.
+# The advisor runs at low effort. It never holds the primary agent's progress
+# while catching up.
 advisor:
   enabled: true
   syncBacklog: "off"

@@ -688,20 +688,26 @@ Declared keys are set to the repository values, whether missing or locally
 changed. Mappings are overlaid by key; lists are replaced as a whole.
 Undeclared keys are not removed, including keys dropped from a prior declaration.
 
-The primary agent uses Opus, with Astra at xhigh and then Terra at medium as
-its default alternatives. Review and planning use Astra at xhigh. Recovery
-that starts on Astra, including after a manual switch, goes to Opus at the
-same thinking level. A recovery that started on Opus can continue from Astra
-to Terra if both are unavailable. Workers use Sonnet 5.5 at High effort,
-falling back to Codex Terra. Each role can fall back to the other provider,
-including widget, memory and vision. The configured role values and fallback
-targets name subscription models only, never Fable or an API-credit provider;
-this is configuration, not a runtime exclusion (see
+A role value is an ordered preference list. OMP resolves it when the role is
+used, to the first listed model the signed-in accounts can use, so a plan
+change on an account needs no edit here.
+Fallback chains are the opposite: OMP warns at startup about every chain key or
+entry that names a model the account's plan does not include, so chains name
+only baseline models every login can serve, Anthropic subscription models and
+Codex Luna.
+
+The primary agent uses Opus at medium effort, with Luna at high as its
+alternative. Review and planning prefer Astra at xhigh and use Opus at High
+effort where Astra is not served; their chain is Opus, then Luna at xhigh. The
+advisor prefers Terra at low effort and uses Haiku at low effort otherwise,
+with Luna as its chain; it does not block the primary agent while catching up.
+Workers use Sonnet 5.5 at High effort, falling back to Luna. Each role can fall
+back to the other provider, including widget, memory and vision. The configured
+role values and fallback targets name subscription models only, never Fable or
+an API-credit provider; this is configuration, not a runtime exclusion (see
 [Deliberate Fable use](#deliberate-fable-use)). Model-specific chains take
 precedence over the role chain wherever the model is active and carry the
-active thinking level to the fallback model. The advisor uses a
-larger-context model at low effort and does not block the primary agent while
-catching up.
+active thinking level to the fallback model.
 
 The declaration also enables the Git guard to protect uncommitted work in
 shared main checkouts and automatic recall relevance filtering to keep
@@ -743,11 +749,11 @@ Fable is chosen, not configured as a route. The `plan` role and every
 configured fallback target name subscription models only. This is not a
 runtime guarantee: when configured resolution fails, OMP can use another
 available model, which could be an API Fable if it is the only one, and `/plan`
-keeps the current model when Astra is unavailable. Before an implicit plan
-after a failed resolution, check the active model and route; do not proceed on
-Fable or a route that spends separate API credits without the operator's prior
-approval. A runtime exclusion would need its own enforcement mechanism. This
-is agent policy, not a runtime guard.
+keeps the current model when no listed planning model is available. Before an
+implicit plan after a failed resolution, check the active model and route; do
+not proceed on Fable or a route that spends separate API credits without the
+operator's prior approval. A runtime exclusion would need its own enforcement
+mechanism. This is agent policy, not a runtime guard.
 
 A deliberate choice, by hand or per call, stays available through three
 selectors. Fable, subscription or API, and any route that spends separate API
@@ -755,9 +761,9 @@ credits need the operator's prior approval:
 
 | Selector | If it fails |
 | --- | --- |
-| `anthropic-api/claude-fable-5-2` | Astra, Opus, Sol |
-| `anthropic-api-2/claude-fable-5-2` | Astra, Opus, Sol |
-| `anthropic/claude-fable-5-2` (subscription) | Astra, Opus, Sol |
+| `anthropic-api/claude-fable-5-2` | Opus, Luna |
+| `anthropic-api-2/claude-fable-5-2` | Opus, Luna |
+| `anthropic/claude-fable-5-2` (subscription) | Opus, Luna |
 
 No configured chain walk from a chosen Fable returns to Fable or to the other
 API key. The per-call allowlist still lists these selectors, but listing grants

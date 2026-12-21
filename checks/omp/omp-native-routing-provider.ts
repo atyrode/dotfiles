@@ -23,6 +23,7 @@ const zeroUsage: Usage = {
 };
 const gridAgents = ["task", "scout", "sonic", "reviewer", "security-reviewer"];
 const retryAgents = ["task", "reviewer", "scout"];
+const adaptiveAgents = ["reviewer"];
 type Block = TextContent | ToolCall;
 
 function requiredEnvironment(name: string): string {
@@ -71,7 +72,7 @@ function invocation(context: Context): { scenario: string; agent: string } {
       ? message.content
       : message.content.filter(block => block.type === "text").map(block => block.text).join("\n"))
     .join("\n");
-  const matches = [...userText.matchAll(/OMP_NATIVE_ROUTING:(grid|retry):([a-z-]+)/g)];
+  const matches = [...userText.matchAll(/OMP_NATIVE_ROUTING:(grid|retry|adaptive):([a-z-]+)/g)];
   const match = matches.at(-1);
   if (!match) throw new Error("Unexpected model request without a native routing assignment");
   return { scenario: match[1], agent: match[2] };
@@ -147,9 +148,13 @@ export default function nativeRoutingProvider(pi: ExtensionAPI): void {
         maxTokens: 2048,
       })),
     streamSimple(model, context, options) {
-      const { scenario, agent } = invocation(context);
       const tools = context.tools?.map(tool => tool.name).sort() ?? [];
-      const kind = tools.length === 0 ? "auxiliary" : agent === "parent" ? "parent" : "child";
+      // The advisor is the only request that carries the advise tool. It
+      // reviews the parent's transcript, so it answers in plain text and
+      // never takes part in the task flow.
+      const advisor = tools.includes("advise");
+      const { scenario, agent } = advisor ? { scenario: "adaptive", agent: "advisor" } : invocation(context);
+      const kind = advisor ? "advisor" : tools.length === 0 ? "auxiliary" : agent === "parent" ? "parent" : "child";
       if (kind === "child" && ["reviewer", "scout", "security-reviewer"].includes(agent) && !tools.includes("yield")) {
         throw new Error(`Unexpected ${agent} child request without its native yield tool`);
       }
@@ -169,11 +174,12 @@ export default function nativeRoutingProvider(pi: ExtensionAPI): void {
       // Task labels use the tiny role and have no tool slate. They are real
       // utility inference, not a child turn, and require a plain-text answer.
       if (kind === "auxiliary") return emit(model, [{ type: "text", text: "Observe native routing fixture" }]);
+      if (kind === "advisor") return emit(model, [{ type: "text", text: "No advice." }]);
       if (agent !== "parent") {
         if (scenario === "retry" && model.id === "lead") return emit(model, [], true);
         return childResponse(model, context, scenario, agent);
       }
-      const agents = scenario === "grid" ? gridAgents : retryAgents;
+      const agents = scenario === "grid" ? gridAgents : scenario === "retry" ? retryAgents : adaptiveAgents;
       const launched = context.messages.filter((message): message is ToolResultMessage =>
         message.role === "toolResult" && message.toolName === "task" &&
         message.toolCallId.startsWith(`native-routing-${scenario}-`));

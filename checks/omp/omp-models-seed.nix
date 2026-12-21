@@ -26,7 +26,7 @@ pkgs.runCommand "check-omp-models-seed"
       XDG_DATA_HOME="$home/data" XDG_STATE_HOME="$home/state" \
       timeout 120 ${pkgs.omp}/bin/omp models --json > "$TMPDIR/models.json"
     {
-      yq eval '.modelRoles[]' ${plainSeed}
+      yq eval '.modelRoles[] | split(",") | .[] | sub("^ +"; "") | sub(" +$"; "")' ${plainSeed}
       yq eval '.retry.fallbackChains | keys | .[]' ${plainSeed}
       yq eval '.retry.fallbackChains[][]' ${plainSeed}
     } > "$TMPDIR/entries"

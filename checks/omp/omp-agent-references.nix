@@ -22,9 +22,11 @@ pkgs.runCommand "check-omp-agent-references"
     # Built-in Claude and Codex selectors, plus every custom provider the
     # models seed declares (Fable on API credits), as routing names them.
     # Chain keys name models selected by hand, so they stay in the allowlist.
+    # A role value is a comma-separated preference list; each entry counts.
     custom=$(yq eval '.providers | keys | map(sub("\.", "\\.")) | join("|")' ${modelsSeed})
     expected=$(PATTERN="^(anthropic/claude-|openai-codex/''${custom:+|(''${custom})/})" yq eval '
-      [.modelRoles[], (.retry.fallbackChains | keys | .[]), .retry.fallbackChains[][]]
+      [(.modelRoles[] | split(",") | .[] | sub("^ +"; "") | sub(" +$"; "")),
+       (.retry.fallbackChains | keys | .[]), .retry.fallbackChains[][]]
       | map(select(test(strenv(PATTERN))) | split(":")[0])
       | unique | sort | .[]
     ' "$config")
@@ -37,7 +39,8 @@ pkgs.runCommand "check-omp-agent-references"
     # Configured routes (role values and chain targets) never name Fable or a
     # models-seed provider. This checks configuration, not runtime resolution.
     auto=$(PATTERN="claude-fable''${custom:+|^(''${custom})/}" yq eval '
-      [.modelRoles[], .retry.fallbackChains[][]]
+      [(.modelRoles[] | split(",") | .[] | sub("^ +"; "") | sub(" +$"; "")),
+       .retry.fallbackChains[][]]
       | map(select(test(strenv(PATTERN)))) | .[]
     ' "$config")
     if [ -n "$auto" ]; then

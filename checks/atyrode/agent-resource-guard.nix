@@ -14,13 +14,14 @@ let
     darwinAgentTools.xdg.configFile ? "systemd/user/app.slice.d/50-atyrode-memory.conf";
   darwinHasEarlyoomService = darwinAgentTools.systemd.user.services ? atyrode-earlyoom;
 
-  # The guard as dev-01 really gets it, and what the host does about swap.
+  # The guard as dev-01 really gets it, and what NixOS hosts do about swap.
   # zramSwap has a removed option, so it is read field by field, never as a
-  # whole. Other hosts must stay as they were (#955 scopes zram to dev-01).
+  # whole. dev-01 and the CI hosts (fleet/ci-hosts.nix) enable zstd zram at
+  # 25% of RAM with swap-on-zram sysctls; other NixOS hosts (wsl) stay without.
+  ciHosts = import ../../fleet/ci-hosts.nix;
+  zramHosts = [ "dev-01" ] ++ ciHosts;
   zramOf = name: nixosConfigs.${name}.config.zramSwap;
   sysctlOf = name: nixosConfigs.${name}.config.boot.kernel.sysctl;
-  devZram = zramOf "dev-01";
-  devSysctl = sysctlOf "dev-01";
   devConfig = nixosConfigs.dev-01.config;
   userGuardOn =
     name:
@@ -29,14 +30,22 @@ let
   # The host-wide guard's argv, rendered by the standard NixOS module; a pure
   # string, so an aarch64-linux evaluation never builds dev-01's x86_64 closure.
   devArgs = pkgs.writeText "dev-01-earlyoom-args" devConfig.systemd.services.earlyoom.environment.EARLYOOM_ARGS;
-  zramFields = {
-    inherit (devZram) enable;
-    inherit (devZram) algorithm;
-    inherit (devZram) memoryPercent;
-    inherit (devZram) priority;
-  };
+  zramFieldsOf =
+    name:
+    let
+      zram = zramOf name;
+    in
+    {
+      inherit (zram)
+        enable
+        algorithm
+        memoryPercent
+        priority
+        ;
+    };
   swapOf = name: (zramOf name).enable || nixosConfigs.${name}.config.swapDevices != [ ];
   otherHosts = lib.filter (name: name != "dev-01") (lib.attrNames nixosConfigs);
+  nonZramHosts = lib.filter (name: !(builtins.elem name zramHosts)) (lib.attrNames nixosConfigs);
   # The one value the sysctl evaluation must agree on, rendered for the shell.
   expectedSysctl = {
     "vm.swappiness" = 180;
@@ -148,17 +157,25 @@ pkgs.runCommand "check-agent-resource-guard" { } ''
   if grep -Eq -- "$sysPrefer" <<<"nix-daemon"; then exit 1; fi
   if grep -Eq -- "$sysIgnore" <<<"node"; then exit 1; fi
 
-  # zram-generator supplies the setup unit and config that create dev-01's
-  # swap device at activation.
-  test ${lib.escapeShellArg (builtins.toJSON zramFields)} = '{"algorithm":"zstd","enable":true,"memoryPercent":25,"priority":5}'
-  test ${lib.escapeShellArg (builtins.toJSON (lib.getAttrs (lib.attrNames expectedSysctl) devSysctl))} = ${lib.escapeShellArg (builtins.toJSON expectedSysctl)}
-  test ${lib.escapeShellArg (builtins.toJSON devConfig.services.zram-generator.settings)} = '{"zram0":{"compression-algorithm":"zstd","swap-priority":5,"zram-size":"25 / 100 * ram"}}'
-  test ${if devConfig.systemd.services ? "systemd-zram-setup@" then "1" else "0"} = 1
-  test ${if devConfig.environment.etc ? "systemd/zram-generator.conf" then "1" else "0"} = 1
-  # Other hosts are unchanged: whether ci-01 or wsl follow is a separate
-  # decision with its own evidence, and this pins that nothing leaked.
-  test ${if lib.any swapOf otherHosts then "1" else "0"} = 0
-  test ${if lib.any (name: sysctlOf name ? "vm.swappiness") otherHosts then "1" else "0"} = 0
+  # zram-generator supplies the setup unit and config that create swap devices
+  # at activation on dev-01 and the CI hosts.
+  ${lib.concatMapStringsSep "\n" (name: ''
+    test ${lib.escapeShellArg (builtins.toJSON (zramFieldsOf name))} = '{"algorithm":"zstd","enable":true,"memoryPercent":25,"priority":5}'
+    test ${lib.escapeShellArg (builtins.toJSON (lib.getAttrs (lib.attrNames expectedSysctl) (sysctlOf name)))} = ${lib.escapeShellArg (builtins.toJSON expectedSysctl)}
+    test ${
+      lib.escapeShellArg (builtins.toJSON nixosConfigs.${name}.config.services.zram-generator.settings)
+    } = '{"zram0":{"compression-algorithm":"zstd","swap-priority":5,"zram-size":"25 / 100 * ram"}}'
+    test ${
+      if nixosConfigs.${name}.config.systemd.services ? "systemd-zram-setup@" then "1" else "0"
+    } = 1
+    test ${
+      if nixosConfigs.${name}.config.environment.etc ? "systemd/zram-generator.conf" then "1" else "0"
+    } = 1
+  '') zramHosts}
+  # Non-zram NixOS hosts (wsl) stay unchanged: pin that nothing leaked.
+  test ${if nonZramHosts != [ ] then "1" else "0"} = 1
+  test ${if lib.any swapOf nonZramHosts then "1" else "0"} = 0
+  test ${if lib.any (name: sysctlOf name ? "vm.swappiness") nonZramHosts then "1" else "0"} = 0
 
   # Both mechanisms are cgroup/systemd features with no macOS analogue.
   test ${if darwinHasSliceDropIn then "1" else "0"} = 0

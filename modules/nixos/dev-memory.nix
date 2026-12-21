@@ -1,6 +1,6 @@
 # Memory for dev-01 (#955): compressed swap in RAM and one host-wide guard.
 #
-# dev-01 (12 CPUs, 32 GiB, no disk swap) holds about half of its RAM in idle
+# dev-01 (16 vCPUs, 62 GiB, no disk swap) holds a large share of its RAM in idle
 # harness heaps. Without swap those anonymous pages can never be reclaimed, so
 # the only relief for a burst is ending a process: the user-level earlyoom
 # guard in modules/home/agent-tools/contract.nix fired 2,357 times in two days.
@@ -47,10 +47,10 @@ in
   zramSwap = {
     enable = true;
     algorithm = "zstd"; # best ratio of the fast algorithms; also the NixOS default
-    # Uncompressed capacity: 8 GiB of 32 GiB. At the usual 2-3x ratio for
-    # program heaps a full device costs about 3 GiB of RAM; fully incompressible
-    # data would cost the whole 8 GiB, which is the ceiling. `zramctl` shows the
-    # real ratio once it runs.
+    # Uncompressed capacity: ~15.7 GiB of 62 GiB (25% of RAM). At the usual
+    # 2-3x ratio for program heaps a full device costs about 5-8 GiB of RAM;
+    # fully incompressible data would cost the whole ~15.7 GiB ceiling.
+    # `zramctl` shows the real ratio once it runs.
     memoryPercent = 25;
   };
 

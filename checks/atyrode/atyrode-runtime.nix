@@ -109,8 +109,10 @@ pkgs.runCommand "check-atyrode-runtime"
     # and parentheses in comm.
     lifecycle_lock_acquire
     lifecycle_lock_release
-    ticks_self="$(process_start_ticks "$$")"
-    [[ "$ticks_self" =~ ^[0-9]+$ ]]
+    ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+      ticks_self="$(process_start_ticks "$$")"
+      [[ "$ticks_self" =~ ^[0-9]+$ ]]
+    ''}
     test "$(parse_stat_start_ticks <<<'42 (we (rd) name) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 98765 0')" = 98765
 
     mkdir "$TMPDIR/coder-home" "$TMPDIR/developer-home"

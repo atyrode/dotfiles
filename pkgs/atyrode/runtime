@@ -136,7 +136,8 @@ parse_stat_start_ticks() {
 
 process_start_ticks() {
   local pid="$1"
-  parse_stat_start_ticks <"/proc/$pid/stat" 2>/dev/null || true
+  [[ -r "/proc/$pid/stat" ]] || return 0
+  parse_stat_start_ticks 2>/dev/null <"/proc/$pid/stat" || true
 }
 
 lifecycle_lock_fd=""

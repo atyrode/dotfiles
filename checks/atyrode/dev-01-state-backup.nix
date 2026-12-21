@@ -16,7 +16,21 @@ let
   commands = lib.concatStringsSep "\n" (
     lib.toList service.serviceConfig.ExecStart ++ lib.toList checkService.serviceConfig.ExecStart
   );
+  productionDumpSuffix = "/.local/state/myparcelle-production-backups";
+  backupKeySuffix = "/.local/share/myparcelle-backup-keys";
 in
+assert lib.assertMsg (lib.any (lib.hasSuffix productionDumpSuffix) backup.exclude)
+  "dev-01-state backup must exclude ${productionDumpSuffix}";
+assert lib.assertMsg (
+  backup.paths == null || !(lib.any (lib.hasSuffix productionDumpSuffix) backup.paths)
+) "dev-01-state backup paths must not include ${productionDumpSuffix}";
+assert lib.assertMsg (
+  !(lib.hasInfix "myparcelle-production-backups" backup.dynamicFilesFrom)
+) "dev-01-state dynamicFilesFrom must not reference myparcelle-production-backups";
+assert lib.assertMsg (
+  lib.hasInfix "/var/lib/systemd/credential.secret" backup.dynamicFilesFrom
+  && lib.hasInfix backupKeySuffix backup.dynamicFilesFrom
+) "dev-01-state dynamicFilesFrom must retain decryption key paths";
 pkgs.runCommand "check-dev-01-state-backup"
   {
     nativeBuildInputs = [

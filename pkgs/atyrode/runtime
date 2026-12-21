@@ -58,8 +58,8 @@ require_capability() {
 
 applicable() {
   [[ "$(uname -s)" == Linux && "$(uname -m)" == x86_64 &&
-    -n "${WSL_DISTRO_NAME:-}" && -e /dev/dxg &&
-    -e /usr/lib/wsl/lib/libcuda.so.1 ]]
+  -n "${WSL_DISTRO_NAME:-}" && -e /dev/dxg &&
+  -e /usr/lib/wsl/lib/libcuda.so.1 ]]
 }
 
 require_applicable() {
@@ -117,44 +117,45 @@ compose() {
     -f "$DATA_DIR/docker-compose.yml" -f "$compose_override" "$@"
 }
 
-process_start_ticks() {
-  local pid="$1"
-  awk '{ print $22 }' "/proc/$pid/stat" 2>/dev/null || true
+parse_stat_start_ticks() {
+  awk '{
+    idx = 0
+    for (i = length($0); i >= 1; i--) {
+      if (substr($0, i, 1) == ")") {
+        idx = i
+        break
+      }
+    }
+    if (idx == 0) exit 1
+    rest = substr($0, idx + 1)
+    sub(/^[[:space:]]+/, "", rest)
+    n = split(rest, fields, /[[:space:]]+/)
+    if (n >= 20) print fields[20]
+  }'
 }
 
+process_start_ticks() {
+  local pid="$1"
+  parse_stat_start_ticks <"/proc/$pid/stat" 2>/dev/null || true
+}
+
+lifecycle_lock_fd=""
+
 lifecycle_lock_acquire() {
-  local attempt owner_pid owner_ticks live_ticks self_ticks tmp
   mkdir -p "$state_root"
-  self_ticks="$(process_start_ticks "$$")"
-  [[ -n "$self_ticks" ]] || return 1
-  tmp="${lifecycle_lock_file}.$$"
-  printf '%s %s\n' "$$" "$self_ticks" >"$tmp"
-  for ((attempt = 0; attempt < 1200; attempt++)); do
-    if ln "$tmp" "$lifecycle_lock_file" 2>/dev/null; then
-      rm -f "$tmp"
-      return 0
-    fi
-    if read -r owner_pid owner_ticks <"$lifecycle_lock_file" 2>/dev/null; then
-      live_ticks="$(process_start_ticks "$owner_pid")"
-      if [[ -z "$live_ticks" || "$live_ticks" != "$owner_ticks" ]]; then
-        rm -f "$lifecycle_lock_file"
-        continue
-      fi
-    fi
-    sleep 0.05
-  done
-  rm -f "$tmp"
-  return 1
+  [[ -n "$lifecycle_lock_fd" ]] && return 0
+  exec {lifecycle_lock_fd}>>"$lifecycle_lock_file" || return 1
+  if ! flock -w 60 "$lifecycle_lock_fd"; then
+    exec {lifecycle_lock_fd}>&-
+    lifecycle_lock_fd=""
+    return 1
+  fi
 }
 
 lifecycle_lock_release() {
-  local owner_pid owner_ticks self_ticks
-  if read -r owner_pid owner_ticks <"$lifecycle_lock_file" 2>/dev/null; then
-    self_ticks="$(process_start_ticks "$$")"
-    if [[ "$owner_pid" == "$$" && "$owner_ticks" == "$self_ticks" ]]; then
-      rm -f "$lifecycle_lock_file"
-    fi
-  fi
+  [[ -n "$lifecycle_lock_fd" ]] || return 0
+  exec {lifecycle_lock_fd}>&-
+  lifecycle_lock_fd=""
 }
 
 prune_session_leases_unlocked() {
@@ -327,7 +328,8 @@ status_json() {
     port="${port:-18020}"
     provisioned_state=true
     if [[ "$applicable_state" == true ]]; then phase=provisioned; fi
-    disk_bytes="$(du -sb "$data_dir" 2>/dev/null | awk '{print $1}' || printf 0)"
+    disk_bytes="$(du -sb "$data_dir" 2>/dev/null | awk 'NR == 1 { print $1; exit }')" || true
+    [[ "$disk_bytes" =~ ^[0-9]+$ ]] || disk_bytes=0
     if healthy "$port"; then
       running=true
       healthy_state=true
@@ -368,12 +370,19 @@ render_status() {
 
 cmd_provision() {
   local requested="$capability_name" data_dir="" yes=0
-  if [[ $# -gt 0 && "$1" != --* ]]; then requested="$1"; shift; fi
+  if [[ $# -gt 0 && "$1" != --* ]]; then
+    requested="$1"
+    shift
+  fi
   require_capability "$requested"
   require_applicable
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --data-dir) shift; [[ -n "${1:-}" ]] || die "$EX_USAGE" "--data-dir expects a path"; data_dir="$1" ;;
+      --data-dir)
+        shift
+        [[ -n "${1:-}" ]] || die "$EX_USAGE" "--data-dir expects a path"
+        data_dir="$1"
+        ;;
       --yes) yes=1 ;;
       *) die "$EX_USAGE" "unknown runtime provision option: $1" ;;
     esac
@@ -447,7 +456,7 @@ wait_healthy() {
   port="${port:-18020}"
   deadline=$((SECONDS + 900))
   until healthy "$port"; do
-    if (( SECONDS >= deadline )); then
+    if ((SECONDS >= deadline)); then
       compose logs --tail 80 single >&2 || true
       die "$EX_UNAVAILABLE" "local-qwen did not become healthy within 15 minutes"
     fi
@@ -536,9 +545,15 @@ cmd_run() {
   export OMP_SKIP_SETUP=1
   unset OMP_AUTH_BROKER_URL OMP_AUTH_BROKER_TOKEN OMP_AUTH_BROKER_SNAPSHOT_CACHE
   unset PI_AUTH_BROKER_URL PI_AUTH_BROKER_TOKEN PI_AUTH_BROKER_SNAPSHOT_CACHE
-  "$omp" --profile local-qwen \
-    --config "$HOME/.omp/profiles/local-qwen/agent/local-only.yml" \
-    --model "local-qwen/$model_id" "$@"
+  if [[ -n "${ATYRODE_ORIG_PATH:-}" ]]; then
+    PATH="$ATYRODE_ORIG_PATH" "$omp" --profile local-qwen \
+      --config "$HOME/.omp/profiles/local-qwen/agent/local-only.yml" \
+      --model "local-qwen/$model_id" "$@"
+  else
+    "$omp" --profile local-qwen \
+      --config "$HOME/.omp/profiles/local-qwen/agent/local-only.yml" \
+      --model "local-qwen/$model_id" "$@"
+  fi
 }
 
 cmd_stop() {
@@ -593,7 +608,10 @@ cmd_reap() {
 
 cmd_autostart() {
   local requested="$capability_name" mode="${2:-}"
-  if [[ $# -gt 0 && "$1" != on && "$1" != off ]]; then requested="$1"; shift; fi
+  if [[ $# -gt 0 && "$1" != on && "$1" != off ]]; then
+    requested="$1"
+    shift
+  fi
   mode="${1:-}"
   require_capability "$requested"
   [[ "$mode" == on || "$mode" == off ]] || die "$EX_USAGE" "autostart expects on or off"
@@ -653,20 +671,35 @@ main() {
       ;;
     status)
       local requested="$capability_name" json=0
-      if [[ $# -gt 0 && "$1" != --json ]]; then requested="$1"; shift; fi
+      if [[ $# -gt 0 && "$1" != --json ]]; then
+        requested="$1"
+        shift
+      fi
       require_capability "$requested"
       [[ "${1:-}" != --json ]] || json=1
       if [[ "$json" == 1 ]]; then status_json; else render_status; fi
       ;;
     provision) cmd_provision "$@" ;;
-    start) require_capability "${1:-}"; cmd_start ;;
-    stop) require_capability "${1:-}"; cmd_stop ;;
-    run) if [[ "${1:-}" == "$capability_name" ]]; then shift; fi; cmd_run "$@" ;;
-    reap) require_capability "${1:-}"; cmd_reap ;;
+    start)
+      require_capability "${1:-}"
+      cmd_start
+      ;;
+    stop)
+      require_capability "${1:-}"
+      cmd_stop
+      ;;
+    run)
+      if [[ "${1:-}" == "$capability_name" ]]; then shift; fi
+      cmd_run "$@"
+      ;;
+    reap)
+      require_capability "${1:-}"
+      cmd_reap
+      ;;
     autostart) cmd_autostart "$@" ;;
     boot) cmd_boot ;;
     shortcut) cmd_shortcut "$@" ;;
-    help|-h|--help) usage ;;
+    help | -h | --help) usage ;;
     *) die "$EX_USAGE" "runtime expects list, status, provision, start, stop, run, autostart, boot, or shortcut" ;;
   esac
 }

@@ -1021,6 +1021,8 @@ pkgs.runCommand "check-atyrode-apply"
     date -u -d '3 days ago' +%FT%TZ > "$XDG_STATE_HOME/omp-session-archive/last-success"
     archive_probe fixture-nixos degraded archive-stale 'journalctl --user -u omp-session-archive.service'
     archive_probe macbook degraded archive-stale 'atyrode archive push'
+    printf 'not-a-timestamp\n' > "$XDG_STATE_HOME/omp-session-archive/last-success"
+    archive_probe fixture-nixos degraded archive-timestamp-invalid
     date -u +%FT%TZ > "$XDG_STATE_HOME/omp-session-archive/last-success"
     archive_probe fixture-nixos ok ""
     # A recent success must not hide a lost or unreadable input.

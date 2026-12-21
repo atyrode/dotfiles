@@ -144,12 +144,12 @@ doctor_git() {
   fi
   if [[ -n "$signing_path" && -f "$signing_path" && -r "$signing_path" ]]; then
     signing_readable=true
-    signing_mode="$(stat -c '%a' -- "$signing_path" 2>/dev/null || true)"
+    signing_mode="$(stat -L -c '%a' -- "$signing_path" 2>/dev/null || true)"
     if [[ "$signing_mode" =~ ^[0-7]{3,4}$ ]] &&
       (((8#$signing_mode & 8#077) == 0)); then
       signing_permissions=true
     fi
-    if signing_public_line="$(ssh-keygen -y -f "$signing_path" 2>/dev/null)"; then
+    if signing_public_line="$(ssh-keygen -y -P "" -f "$signing_path" 2>/dev/null)"; then
       signing_valid=true
       IFS=' ' read -r key_type key_blob _ <<<"$signing_public_line"
     fi
@@ -390,7 +390,7 @@ doctor_git() {
   fi
   local gh_mode="" gh_private=false
   if [[ "$gh_hosts_present" == true ]]; then
-    gh_mode="$(stat -c '%a' -- "$gh_hosts_file" 2>/dev/null || true)"
+    gh_mode="$(stat -L -c '%a' -- "$gh_hosts_file" 2>/dev/null || true)"
     [[ "$gh_mode" =~ ^[0-7]*[0-7]00$ ]] && gh_private=true
   fi
   [[ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}${GH_ENTERPRISE_TOKEN:-}${GITHUB_ENTERPRISE_TOKEN:-}" ]] ||
@@ -1296,13 +1296,16 @@ probe_omp_session_archive() {
       "$push_hint"
     return 0
   fi
-  if last_epoch="$(date -u -d "$last" +%s 2>/dev/null)"; then
-    now="$(date -u +%s)"
-    if ((now - last_epoch > 48 * 3600)); then
-      provisioning_check_add omp-session-archive degraded archive-stale \
-        "the last successful session archive was $last" "$stale_hint"
-      return 0
-    fi
+  if ! last_epoch="$(date -u -d "$last" +%s 2>/dev/null)"; then
+    provisioning_check_add omp-session-archive degraded archive-timestamp-invalid \
+      "the last successful session archive timestamp could not be parsed: $last" "$stale_hint"
+    return 0
+  fi
+  now="$(date -u +%s)"
+  if ((now - last_epoch > 48 * 3600)); then
+    provisioning_check_add omp-session-archive degraded archive-stale \
+      "the last successful session archive was $last" "$stale_hint"
+    return 0
   fi
   provisioning_check_add omp-session-archive ok "" "session history archived successfully at $last" ""
 }
@@ -1426,8 +1429,9 @@ osquery_enrollment_secret_state() { # path
 }
 
 doctor_osquery_surface() {
-  local data activation unit secret_path daemon="" secret="" status code summary detail remediation=""
-  data="$(host_json "$(resolve_host)")"
+  local host data activation unit secret_path daemon="" secret="" status code summary detail remediation=""
+  host="$(resolve_host)"
+  data="$(host_json "$host")"
   activation="$(jq -r '.activation' <<<"$data")"
   if [[ "$(jq -r '.identityMode // "fixed"' <<<"$data")" == runtime ]]; then
     status=not-applicable code=portable-profile
@@ -1438,11 +1442,12 @@ doctor_osquery_surface() {
   else
     unit=osqueryd.service
     [[ "$activation" != nix-darwin ]] || unit=system/org.nixos.osqueryd
-    # A CI host (fleet/ci-hosts.nix) enrolls with its own credential, not the one the other machines share.
+    # A CI host (fleet/ci-hosts.nix) enrolls with its own fleet-osquery-<host>
+    # credential declared in vars/, rather than the shared secret.
     secret_path=/run/secrets/vars/fleet-osquery/enroll-secret
-    case "$(resolve_host)" in
-      ci-01 | ci-02 | ci-03) secret_path="/run/secrets/vars/fleet-osquery-$(resolve_host)/enroll-secret" ;;
-    esac
+    if jq -e --arg var "fleet-osquery-$host/enroll-secret" 'index($var) != null' "$clan_var_names" >/dev/null; then
+      secret_path="/run/secrets/vars/fleet-osquery-$host/enroll-secret"
+    fi
     daemon="$(osquery_daemon_state "$activation")"
     secret="$(osquery_enrollment_secret_state "$(machine_key_system_root)$secret_path")"
     case "$daemon" in

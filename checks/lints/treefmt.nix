@@ -32,13 +32,17 @@
       priority = 1;
       # The repository's existing two-space style indents case branches.
       options = lib.mkAfter [ "-ci" ];
+      includes = [ "pkgs/atyrode/runtime" ];
     };
     shellcheck = {
       priority = 2;
-      # The atyrode CLI is a first-class operational program without an .sh
-      # extension; its `# shellcheck shell=bash` directive supplies the dialect
-      # that its @shell@ substitution shebang cannot.
-      includes = [ "pkgs/atyrode/atyrode" ];
+      # The atyrode CLI and runtime helper are first-class operational programs
+      # without an .sh extension; their `# shellcheck shell=bash` directives
+      # supply the dialect that @shell@ substitution shebangs cannot.
+      includes = [
+        "pkgs/atyrode/atyrode"
+        "pkgs/atyrode/runtime"
+      ];
       # Its modules are sourced, never run, so linting them one at a time asks
       # each file to justify functions its callers live outside of. `-x` follows
       # the sources from the entry point instead, which checks the same lines

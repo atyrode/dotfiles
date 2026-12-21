@@ -15,7 +15,9 @@ Dotfiles owns deployment and the operator's authored configuration:
   `~/.config/agents/AGENTS.md`) with minimal generation provenance, not a
   machine inventory; Home Manager links the default OMP user path and optional
   Claude/Codex/Antigravity adapters to it (see [Instruction architecture](#instruction-architecture));
-- Claude Code's user-scope `~/.claude/settings.json` permission rules;
+- Claude Code's declared permission rules in `~/.claude/settings.json` (merged
+  by key during activation via `pkgs/apply-settings/apply_settings.py`,
+  preserving user- and CLI-owned keys);
 - the pinned Antigravity CLI (`agy`) package and its declared baseline in
   `~/.gemini/antigravity-cli/settings.json` (merged by key during activation,
   preserving CLI-owned keys such as `trustedWorkspaces`, `model`, and `gcp`);
@@ -218,7 +220,10 @@ link covers its default agent directory; named profiles or custom
 exists. Codex configuration/authentication seeding remains separate and
 optional; see [Codex state](codex-state.md).
 Durable Claude permission rules belong in the Nix-managed user settings
-[`modules/home/claude/default.nix`](../modules/home/claude/default.nix).
+[`modules/home/claude/default.nix`](../modules/home/claude/default.nix), merged
+by key into `~/.claude/settings.json` during activation via
+`pkgs/apply-settings/apply_settings.py` (with a reference copy at
+`~/.local/share/atyrode/claude-settings.json`).
 Project-local exceptions belong in that project's appropriate local settings,
 not in a generated global file or committed as machine-specific policy.
 
@@ -925,22 +930,27 @@ leaving `/skill:<name>` as its explicit entry point.
 ## Updating
 
 The `update-pins` workflow refreshes repository-owned package pins every six
-hours. `ci/update-pins.sh` updates versions and hashes, the workflow approves
-the bot pull request's parked `ci-gate` and `agent-policy` runs, and a green
-pair merges itself. Pass package names to narrow a manual refresh; for
-example, `ci/update-pins.sh omp` changes only OMP. The scheduled job does not
-refresh WSL CI service-image digests. The explicit `ci/update-pins.sh warm`
-target refreshes the Docker Hub digests in `modules/nixos/myparcelle-ci-images.nix`
-without changing their tags (see docs/wsl-ci.md § Warm set).
-A red run remains open for curation when upstream bundled content changes.
-Commits pushed onto that open PR survive later refreshes that compute the same
-pins; a newer upstream release replaces the branch with a fresh bump.
+hours. `ci/update-pins.sh` updates versions and hashes, and the workflow
+approves the bot pull request's parked `ci-gate` and `agent-policy` runs.
+Open-source repository-owned pins (such as `ovnfs`) auto-merge once those
+required checks are green. Closed-binary package pins (`pkgs/omp/`,
+`pkgs/codex/`, `pkgs/agy/`) still open or update a pull request and wait on
+required CI, but are never auto-merged and remain open for manual review and
+merge. Pass package names to narrow a manual refresh; for example,
+`ci/update-pins.sh omp` changes only OMP. The scheduled job does not refresh
+WSL CI service-image digests. The explicit `ci/update-pins.sh warm` target
+refreshes the Docker Hub digests in `modules/nixos/myparcelle-ci-images.nix`
+without changing their tags (see docs/wsl-ci.md § Warm set). A red run remains
+open for curation when upstream bundled content changes. Commits pushed onto
+that open PR survive later refreshes that compute the same pins; a newer
+upstream release replaces the branch with a fresh bump.
 
 A manual OMP bump is `ci/update-pins.sh omp`, or the same file edited by hand
 to a specific release: the four asset hashes and the version are the whole
 pin. Bumps consume upstream `can1357/oh-my-pi` releases directly; there is no
 fork. `ci/update-pins.sh agy` refreshes `pkgs/agy/default.nix` from the
-official Antigravity CLI release manifests.
+official Antigravity CLI release manifests for `x86_64-linux`, `aarch64-linux`,
+and `aarch64-darwin` (`x86_64-darwin` was dropped in `#1240`).
 `ci/update-pins.sh ovnfs` refreshes its release and both the source archive
 and Go dependency hashes. It does not update the installed skill. Review
 changes to the upstream skill separately, and keep the local branch-and-PR

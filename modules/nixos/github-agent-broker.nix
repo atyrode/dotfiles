@@ -81,7 +81,11 @@ let
     keyFile = "/run/secrets/vars/github-reviewer-app/private-key";
     socket = "reviewer";
   };
-  reviewerReported = config.clan.core.vars.generators.${reviewer.generator}.files."private-key".path;
+  reviewerReported =
+    if reviewer.enable then
+      config.clan.core.vars.generators.${reviewer.generator}.files."private-key".path
+    else
+      "/no-such-path";
   reviewerSocket = "github-agent-broker-reviewer.socket";
   reviewerReview = import ./github-reviewer-review.nix { inherit pkgs; };
   # Where the operator's account finds it (a helper under libexec/atyrode, never on PATH): a root-owned symlink, as for
@@ -354,6 +358,24 @@ in
           PermitUserRC no
       '';
     };
+    # The registrar runs one forced command with no TTY and needs no logind
+    # session or user manager. Without this, pam_systemd spawns user@UID.service
+    # on every SSH call (pulling in unrelated global user units such as rootless
+    # docker.service), and tearing it down races switch-to-configuration-ng into
+    # exit 4 while /run/user/UID still exists but its bus is already closing.
+    security.pam.services.sshd.rules.session."skip-${registrar}-systemd" =
+      lib.mkIf (pool.enable && config.security.pam.services.sshd.startSession)
+        {
+          order = config.security.pam.services.sshd.rules.session.systemd.order - 1;
+          control = "[success=1 default=ignore]";
+          modulePath = "${pkgs.pam}/lib/security/pam_succeed_if.so";
+          args = [
+            "quiet"
+            "user"
+            "="
+            registrar
+          ];
+        };
 
     clan.core.vars.generators = {
       ${generator} =

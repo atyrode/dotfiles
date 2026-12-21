@@ -195,7 +195,8 @@ let
       # Output stays null on purpose (#914): candidate stdio is the only channel
       # it could write host-side log lines, forged "trusted" text or harvested
       # secrets into the journal, and an unbounded writer could flood it. Failure
-      # reasons come from a narrow validated file the receiver reads, not a log.
+      # reasons come from a narrow validated file and bounded private stage tails
+      # written by launcher.sh that the receiver reads, not the host journal.
       StandardInput = "null";
       StandardOutput = "null";
       StandardError = "null";
@@ -384,6 +385,12 @@ in
           "/nix/store"
           "${backend}:/backend"
         ];
+        BindLogSockets = false;
+        # systemd-socket-proxyd logs via libsystemd's journal socket (sendmsg)
+        # by default, which seccomp kills with SIGSYS on connection errors such
+        # as a backend socket that is not bound yet. Log to stderr (captured by
+        # systemd over its stream socket via writev) so sendmsg stays blocked.
+        Environment = [ "SYSTEMD_LOG_TARGET=console" ];
         PrivateNetwork = true;
         ProtectSystem = "strict";
         PrivateDevices = true;

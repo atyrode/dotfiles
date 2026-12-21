@@ -58,16 +58,89 @@ current_version() {
   sed -nE 's/^[[:space:]]*version = "([^"]+)";$/\1/p' "$1" | head -n 1
 }
 
+TMP_DIRS=()
+LAST_TMP_DIR=""
+
+cleanup_tmp_dirs() {
+  local dir
+  if [[ "${#TMP_DIRS[@]}" -gt 0 ]]; then
+    for dir in "${TMP_DIRS[@]}"; do
+      rm -rf "$dir"
+    done
+  fi
+}
+trap cleanup_tmp_dirs EXIT
+
+make_tmp_dir() {
+  LAST_TMP_DIR="$(mktemp -d)"
+  TMP_DIRS+=("$LAST_TMP_DIR")
+}
+
+replace_once() { # file old new
+  local file="$1" old="$2" new="$3" tmpdir out
+  make_tmp_dir
+  tmpdir="$LAST_TMP_DIR"
+  out="$tmpdir/out"
+  if ! REPLACE_OLD="$old" REPLACE_NEW="$new" awk '
+    BEGIN {
+      old = ENVIRON["REPLACE_OLD"]
+      new = ENVIRON["REPLACE_NEW"]
+      replaced = 0
+      if (length(old) == 0) exit 3
+    }
+    {
+      line = $0
+      res = ""
+      while ((pos = index(line, old)) > 0) {
+        res = res substr(line, 1, pos - 1) new
+        line = substr(line, pos + length(old))
+        replaced++
+      }
+      print res line
+    }
+    END {
+      if (replaced != 1) exit 2
+    }
+  ' "$file" >"$out"; then
+    refuse "$NARRATE_NAME" "expected exactly one literal match for $old in ${file#"$repo_root"/}"
+    exit 1
+  fi
+  cat "$out" >"$file"
+}
+
 replace_hash() { # file asset new_hash
   # The rewrite is an awk program, not a command anyone would paste back, so
   # the write reports itself in prose and the temp file it swaps through stays
   # out of the transcript.
-  say "pinning $2 to $3"
-  awk -v asset="$2" -v hash="$3" '
-    index($0, "\"" asset "\"") { pending = 1 }
-    pending && $1 == "hash" { sub(/sha256-[A-Za-z0-9+\/=]+/, hash); pending = 0 }
+  local file="$1" asset="$2" hash="$3" tmpdir out
+  say "pinning $asset to $hash"
+  make_tmp_dir
+  tmpdir="$LAST_TMP_DIR"
+  out="$tmpdir/out"
+  if ! REPLACE_ASSET="\"$asset\"" REPLACE_HASH="$hash" awk '
+    BEGIN {
+      asset = ENVIRON["REPLACE_ASSET"]
+      hash = ENVIRON["REPLACE_HASH"]
+      pending = 0
+      replaced = 0
+    }
+    index($0, asset) { pending = 1 }
+    pending && $1 == "hash" {
+      if (match($0, /sha256-[A-Za-z0-9+\/=]+/)) {
+        $0 = substr($0, 1, RSTART - 1) hash substr($0, RSTART + RLENGTH)
+        replaced++
+      }
+      pending = 0
+    }
     { print }
-  ' "$1" >"$1.bump" && mv "$1.bump" "$1"
+    END {
+      if (replaced != 1) exit 2
+    }
+  ' "$file" >"$out"; then
+    refuse "$NARRATE_NAME" "expected exactly one hash entry for $asset in ${file#"$repo_root"/}"
+    exit 1
+  fi
+  cat "$out" >"$file"
 }
 
 bump() { # name file repo tag_prefix url_template assets...
@@ -81,10 +154,10 @@ bump() { # name file repo tag_prefix url_template assets...
     say "$name is current at $current"
     return 0
   fi
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+  make_tmp_dir
+  tmp="$LAST_TMP_DIR"
   say "rewriting ${file#"$repo_root"/} from $current to $version"
-  run_visible sed -i "s/version = \"$current\"/version = \"$version\"/" "$file"
+  replace_once "$file" "version = \"$current\";" "version = \"$version\";"
   for asset in "$@"; do
     url="${url_template//@tag@/$tag}"
     url="${url//@asset@/$asset}"
@@ -126,7 +199,7 @@ fi
 bump_agy() {
   local file="$repo_root/pkgs/agy/default.nix"
   local base_url="https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests"
-  local current_ver current_build probe_json version build tmp pair manifest_platform asset manifest_json url hash
+  local current_ver current_build probe_json version build tmp pair manifest_platform asset manifest_json manifest_version url expected_url hash
   current_ver="$(current_version "$file")"
   current_build="$(sed -nE 's/^[[:space:]]*build = "([^"]+)";$/\1/p' "$file" | head -n 1)"
   show_command curl -fsSL "$base_url/linux_amd64.json"
@@ -138,15 +211,20 @@ bump_agy() {
     refuse "$NARRATE_NAME" "could not parse Antigravity CLI build ID from $url"
     exit 1
   fi
+  expected_url="https://storage.googleapis.com/antigravity-public/antigravity-cli/${version}-${build}/linux-x64/cli_linux_x64.tar.gz"
+  if [[ "$url" != "$expected_url" ]]; then
+    refuse "$NARRATE_NAME" "Antigravity CLI probe URL $url does not match expected $expected_url"
+    exit 1
+  fi
   if [[ "$version" == "$current_ver" && "$build" == "$current_build" ]]; then
     say "agy is current at $current_ver ($current_build)"
     return 0
   fi
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+  make_tmp_dir
+  tmp="$LAST_TMP_DIR"
   say "rewriting ${file#"$repo_root"/} from $current_ver ($current_build) to $version ($build)"
-  run_visible sed -i "s/version = \"$current_ver\"/version = \"$version\"/" "$file"
-  run_visible sed -i "s/build = \"$current_build\"/build = \"$build\"/" "$file"
+  replace_once "$file" "version = \"$current_ver\";" "version = \"$version\";"
+  replace_once "$file" "build = \"$current_build\";" "build = \"$build\";"
   for pair in \
     "linux_amd64:linux-x64/cli_linux_x64" \
     "linux_arm64:linux-arm/cli_linux_arm64" \
@@ -156,7 +234,17 @@ bump_agy() {
     asset="${pair#*:}"
     show_command curl -fsSL "$base_url/$manifest_platform.json"
     manifest_json="$(curl -fsSL "$base_url/$manifest_platform.json")"
+    manifest_version="$(jq -er '.version' <<<"$manifest_json")"
     url="$(jq -er '.url' <<<"$manifest_json")"
+    expected_url="https://storage.googleapis.com/antigravity-public/antigravity-cli/${version}-${build}/${asset}.tar.gz"
+    if [[ "$manifest_version" != "$version" ]]; then
+      refuse "$NARRATE_NAME" "Antigravity CLI manifest $manifest_platform version $manifest_version does not match expected $version"
+      exit 1
+    fi
+    if [[ "$url" != "$expected_url" ]]; then
+      refuse "$NARRATE_NAME" "Antigravity CLI manifest $manifest_platform URL $url does not match expected $expected_url"
+      exit 1
+    fi
     run_visible curl -fsSL "$url" -o "$tmp/${asset//\//-}.tar.gz"
     hash="$(nix hash file --sri "$tmp/${asset//\//-}.tar.gz")"
     replace_hash "$file" "$asset" "$hash"
@@ -181,13 +269,13 @@ refresh_warm() {
     name="${reference%@*}"
     current="${reference#*@}"
     show_command skopeo inspect --raw --no-creds "docker://$name"
-    latest="sha256:$(nix shell nixpkgs#skopeo --command skopeo inspect --raw --no-creds "docker://$name" | sha256sum | cut -d ' ' -f 1)"
+    latest="sha256:$(nix shell --inputs-from "$repo_root" nixpkgs#skopeo --command skopeo inspect --raw --no-creds "docker://$name" | sha256sum | cut -d ' ' -f 1)"
     if [[ "$latest" == "$current" ]]; then
       say "$name is current"
       continue
     fi
     say "pinning $name to $latest"
-    sed -i "s|$current|$latest|" "$file"
+    replace_once "$file" "$name@$current" "$name@$latest"
     printf 'warm %s %s -> %s\n' "$name" "${current:0:19}" "${latest:0:19}"
   done
 }

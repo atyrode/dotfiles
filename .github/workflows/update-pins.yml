@@ -25,7 +25,7 @@ jobs:
       pull-requests: write
       actions: write
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -72,10 +72,40 @@ jobs:
             git diff --quiet FETCH_HEAD -- "${pinned[@]}"; then
             head_sha="$(git rev-parse FETCH_HEAD)"
           else
+            # Guard against wiping human curation commits on an unrelated bump:
+            # inspect every commit ahead of main on the remote branch before
+            # force-pushing, and pin the push with --force-with-lease.
+            remote_status=0
+            remote_ref="$(git ls-remote --exit-code --heads origin "refs/heads/$branch")" || remote_status=$?
+            remote_sha=""
+            if [ "$remote_status" -eq 0 ]; then
+              remote_sha="${remote_ref%%[[:space:]]*}"
+              non_bot="$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$branch" \
+                --jq '
+                  if (.total_commits // 0) > (.commits | length) then
+                    "truncated-commit-history"
+                  else
+                    .commits[]
+                    | select(
+                        (.author.login // "") != "github-actions[bot]"
+                        or .commit.author.email != "41898282+github-actions[bot]@users.noreply.github.com"
+                      )
+                    | "\(.sha[:12]) \(.commit.author.name) <\(.commit.author.email)>"
+                  end
+                ')"
+              if [ -n "$non_bot" ]; then
+                echo "refusing to force-push $branch: remote branch contains non-bot commits:" >&2
+                printf '%s\n' "$non_bot" >&2
+                exit 1
+              fi
+            elif [ "$remote_status" -ne 2 ]; then
+              echo "failed to inspect remote branch $branch (git ls-remote exit $remote_status)" >&2
+              exit "$remote_status"
+            fi
             git checkout -B "$branch"
             git add pkgs
             git commit -m "chore(pins): refresh repository-owned packages" -m "$SUMMARY"
-            git push -f origin "$branch"
+            git push --force-with-lease="refs/heads/$branch:$remote_sha" origin "$branch"
             # An existing open PR for the branch makes `gh pr create` fail on
             # re-runs; anything else must fail the job here instead of
             # surfacing later as a confusing `gh pr merge` error with no PR
@@ -126,7 +156,18 @@ jobs:
           for run_id in "${run_ids[@]}"; do
             gh run watch "$run_id" --exit-status
           done
-          gh pr merge "$branch" --squash --delete-branch --auto
+          before_main="$(git ls-remote --exit-code origin refs/heads/main | cut -f1)"
+          gh pr merge "$branch" --squash --delete-branch
+          after_main=""
+          for _ in $(seq 1 12); do
+            after_main="$(git ls-remote --exit-code origin refs/heads/main | cut -f1)"
+            if [ "$after_main" != "$before_main" ]; then break; fi
+            sleep 5
+          done
+          if [ "$after_main" = "$before_main" ]; then
+            echo "main did not advance from $before_main after merging $branch" >&2
+            exit 1
+          fi
           gh workflow run nix.yml --ref main
 
   # A bump that cannot land must not wait unseen: #630 sat blocked for three
@@ -157,7 +198,7 @@ jobs:
           issue="$(gh api "repos/$GH_REPO/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" \
             --jq "map(select(.pull_request == null and .title == \"$title\"))[0].number // empty")"
           pr="$(gh pr list --head bot/update-pins --state open --limit 1 \
-            --json url,createdAt,headRefOid,mergeStateStatus,autoMergeRequest,statusCheckRollup \
+            --json url,createdAt,headRefOid,mergeStateStatus,statusCheckRollup \
             --jq '.[0] // empty')"
           if [ -z "$pr" ] ||
             [ $(($(date +%s) - $(date -d "$(jq -r .createdAt <<<"$pr")" +%s))) -lt 86400 ]; then
@@ -185,7 +226,6 @@ jobs:
               --json workflowName,url |
               jq -r '.[] | "- the \(.workflowName) run is parked in `action_required` until approved: \(.url)"'
             jq -r 'select(.mergeStateStatus == "DIRTY") | "- the branch conflicts with `main`"' <<<"$pr"
-            jq -r 'select(.autoMergeRequest == null) | "- auto-merge is not enabled"' <<<"$pr"
           } >>"$blockers"
           if [ ! -s "$blockers" ]; then
             echo "- no missing, failing or parked required check was found" >"$blockers"

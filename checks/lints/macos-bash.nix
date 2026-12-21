@@ -32,6 +32,11 @@ pkgs.runCommand "check-macos-bash"
         echo "$script uses a Bash 4 construct that macOS does not have" >&2
         fail=1
       fi
+      if sed 's/#.*//' "$script" |
+        grep -Eq '(^|[^[:alnum:]_.-])sed[[:space:]]+([^;|&]*[[:space:]])?(-i([^[:alnum:]]|$)|--in-place([=[:space:]]|$))'; then
+        echo "$script uses non-portable sed -i (GNU and BSD sed disagree on its argument)" >&2
+        fail=1
+      fi
     done
     test "$fail" -eq 0
     mkdir "$out"

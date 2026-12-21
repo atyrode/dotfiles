@@ -17,9 +17,10 @@ in
   xdg.configFile."agents/templates/repo-AGENTS.md".source = ./templates/repo-AGENTS.md;
 
   home.file = {
-    # Cross-tool adapters; their presence does not require using either tool.
+    # Cross-tool adapters; their presence does not require using any of these tools.
     ".claude/CLAUDE.md".source = contextLink;
     ".codex/AGENTS.md".source = contextLink;
+    ".gemini/AGENTS.md".source = contextLink;
     # Native user context for OMP's default agent directory. Custom profiles
     # and discovery overrides may use different files.
     ".omp/agent/AGENTS.md".source = contextLink;

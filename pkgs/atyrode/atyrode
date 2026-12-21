@@ -236,8 +236,8 @@ tokens, helper arguments, or remotes.
 context render writes the static personal policy from modules/home/agents/AGENTS.md
 plus generation provenance to ${XDG_CONFIG_HOME:-~/.config}/agents/AGENTS.md.
 It performs no host, authentication, or network inventory probes. Home Manager
-links the default OMP user file and Claude/Codex adapters to it; activation and
-apply render through their existing CLI owner.
+links the default OMP user file and Claude/Codex/Antigravity adapters to it;
+activation and apply render through their existing CLI owner.
 context [show] prints the policy followed by on-demand machine diagnostics;
 --json emits the diagnostic inventory, not the startup file. These read-only
 diagnostics include host/fleet, auth accounts and readable-secret names/paths,

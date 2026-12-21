@@ -26,7 +26,7 @@ import time
 TIMEOUT = 45
 MAX_FRAME = 1024 * 1024
 MAX_MESSAGE = 64 * 1024 * 1024
-ADAPTERS = (".omp/agent/AGENTS.md", ".claude/CLAUDE.md", ".codex/AGENTS.md")
+ADAPTERS = (".omp/agent/AGENTS.md", ".claude/CLAUDE.md", ".codex/AGENTS.md", ".gemini/AGENTS.md")
 # ECMAScript trim whitespace, as used by OMP's prompt formatter. Python's
 # default strip also removes control characters that OMP preserves.
 PROMPT_WHITESPACE = "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
@@ -45,6 +45,7 @@ PROFILE = "Context acceptance: named profile body 3c985bf8.\n"
 OVERRIDE = "Context acceptance: explicit agent directory body 5c9ca737.\n"
 CLAUDE = "Context acceptance: foreign Claude user body a52f178a.\n"
 CODEX = "Context acceptance: foreign Codex user body 716ca833.\n"
+GEMINI = "Context acceptance: foreign Antigravity user body 9c4e2b1d.\n"
 PROJECT_CLAUDE = "Context acceptance: project Claude body e772842d.\n"
 CHANGED = "Context acceptance: new process revision 9e8107c5.\n"
 
@@ -425,10 +426,14 @@ def exercise(executable, root, personal, common):
         # Distinct adapter bodies cannot be hidden by whole-file deduplication.
         # The legacy opt-in no longer enables foreign user guidance, even when
         # OMP has no native user document.
-        for adapter, body in ((ADAPTERS[1], CLAUDE), (ADAPTERS[2], CODEX)):
+        for adapter, body in ((ADAPTERS[1], CLAUDE), (ADAPTERS[2], CODEX), (ADAPTERS[3], GEMINI)):
             (home / adapter).unlink()
             put(home / adapter, body)
-        foreign_user = [("Claude user adapter", CLAUDE), ("Codex user adapter", CODEX)]
+        foreign_user = [
+            ("Claude user adapter", CLAUDE),
+            ("Codex user adapter", CODEX),
+            ("Antigravity user adapter", GEMINI),
+        ]
         inspect("native user guidance with foreign adapters present",
                 absent=foreign_user, legacy_user_adapters=True)
         (home / ADAPTERS[0]).unlink()

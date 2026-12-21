@@ -14,7 +14,7 @@ Dotfiles owns deployment and the operator's authored configuration:
   `atyrode context render` into `$XDG_CONFIG_HOME/agents/AGENTS.md` (default
   `~/.config/agents/AGENTS.md`) with minimal generation provenance, not a
   machine inventory; Home Manager links the default OMP user path and optional
-  Claude/Codex adapters to it (see [Instruction architecture](#instruction-architecture));
+  Claude/Codex/Antigravity adapters to it (see [Instruction architecture](#instruction-architecture));
 - Claude Code's user-scope `~/.claude/settings.json` permission rules;
 - the pinned Antigravity CLI (`agy`) package and its declared baseline in
   `~/.gemini/antigravity-cli/settings.json` (merged by key during activation,
@@ -210,12 +210,13 @@ in stay UTC on the fleet's Linux machines, including WSL. Shells deliberately
 get no `TZ` override, so command output and stored timestamps never mix zones;
 agents convert when they talk to the operator.
 
-Home Manager links `~/.omp/agent/AGENTS.md`, `~/.claude/CLAUDE.md` and
-`~/.codex/AGENTS.md` to the rendered file. These are cross-tool adapters, not
-three independently injected OMP copies. The OMP link covers its default agent
-directory; named profiles or custom `PI_CODING_AGENT_DIR` roots are not covered
-merely because the default link exists. Codex configuration/authentication
-seeding remains separate and optional; see [Codex state](codex-state.md).
+Home Manager links `~/.omp/agent/AGENTS.md`, `~/.claude/CLAUDE.md`,
+`~/.codex/AGENTS.md` and `~/.gemini/AGENTS.md` to the rendered file. These are
+cross-tool adapters, not separate independently injected OMP copies. The OMP
+link covers its default agent directory; named profiles or custom
+`PI_CODING_AGENT_DIR` roots are not covered merely because the default link
+exists. Codex configuration/authentication seeding remains separate and
+optional; see [Codex state](codex-state.md).
 Durable Claude permission rules belong in the Nix-managed user settings
 [`modules/home/claude/default.nix`](../modules/home/claude/default.nix).
 Project-local exceptions belong in that project's appropriate local settings,
@@ -240,8 +241,8 @@ current pin. Recheck upstream source when changing discovery behavior:
 
 - Native user `AGENTS.md` follows the active profile or explicit agent directory.
   Starting in OMP 19.3, other tools' user configurations are no longer loaded.
-  OMP offers a one-time migration for previously inherited settings. The Claude
-  and Codex user adapters still serve those tools directly.
+  OMP offers a one-time migration for previously inherited settings. The Claude,
+  Codex and Antigravity user adapters still serve those tools directly.
 - Context deduplication can omit a farther file whose entire normalized paragraph
   sequence occurs contiguously in a closer file. It does not remove arbitrary
   overlapping spans or paraphrases from retained documents. Keep personal and

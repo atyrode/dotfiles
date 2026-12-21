@@ -63,12 +63,13 @@ let
   myParcelleFetchTimeoutSeconds = 120;
   myParcelleObservationDir = "atyrode-myparcelle";
   myParcelleObserverGit = "${config.xdg.stateHome}/atyrode/myparcelle-freshness.git";
-  myParcelleRules = pkgs.replaceVars ./myparcelle-rules.js {
+  rulesSync = pkgs.replaceVars ./rules-sync.js {
+    myParcelleEnabled = lib.boolToString ghGuardEnabled;
     canonicalUrl = myParcelleCanonicalUrl;
     observerGit = myParcelleObserverGit;
     observationDir = myParcelleObservationDir;
     maxAgeSeconds = toString (myParcelleSyncMinutes * 60 + myParcelleFetchTimeoutSeconds);
-    ovnfs = lib.getExe pkgs.ovnfs;
+    ovnfs = if ghGuardEnabled then lib.getExe pkgs.ovnfs else "";
   };
   myParcelleFetch = pkgs.writeShellApplication {
     name = "myparcelle-fetch";
@@ -306,9 +307,7 @@ in
           Install.WantedBy = [ "timers.target" ];
         };
 
-        home.file.".omp/agent/extensions/myparcelle-rules.js" = lib.mkIf ghGuardEnabled {
-          source = myParcelleRules;
-        };
+        home.file.".omp/agent/extensions/rules-sync.js".source = rulesSync;
 
         # Refuses tool calls that would put a secret in argv, the session
         # trace or tool output, and masks credential shapes in results; the

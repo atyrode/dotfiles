@@ -232,6 +232,7 @@ let
         ../modules/nixos/tern-workspace-runtime.nix
         ../modules/nixos/tern-workspace-network.nix
         ../modules/nixos/mac-tern-fleet.nix
+        ../modules/nixos/ssh-private.nix
         ../modules/nixos/myparcelle-ci-runners.nix
         ../modules/nixos/myparcelle-dev-account.nix
         ../modules/nixos/resource-shares.nix

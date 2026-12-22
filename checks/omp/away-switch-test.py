@@ -20,13 +20,18 @@ AWAY, HERE, FAST = "Operator away.", "Operator available.", "Operator fast."
 UNKNOWN = "Operator state unknown."
 
 # Records what each model request contains. While the "hold" file exists the
-# answer waits, which keeps the session working.
+# answer waits, which keeps the session working. While "prepare" exists a prompt
+# waits before it reaches the model. While "full" exists an answer reports a full
+# context, which OMP compacts after the run; "hold-summary" makes that wait.
 PROVIDER = '''
 import { appendFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { AssistantMessageEventStream } from "@oh-my-pi/pi-ai";
 export default (pi) => {
   globalThis.fetch = () => { throw new Error("Network is forbidden in the away-switch fixture"); };
+  pi.on("before_agent_start", async () => {
+    while (existsSync(join(process.env.HOME, "prepare"))) await new Promise((resolve) => setTimeout(resolve, 20));
+  });
   pi.registerProvider("away-fixture", {
     baseUrl: "fixture://away", apiKey: "public-fixture-key", api: "away-fixture",
     models: [{ id: "test", name: "Away fixture", reasoning: false, input: ["text"],
@@ -34,14 +39,17 @@ export default (pi) => {
     streamSimple(model, context) {
       const texts = context.messages.filter(({ role }) => role !== "assistant").map(({ content }) =>
         typeof content === "string" ? content : content.map((block) => block.text ?? "").join("\\n"));
-      appendFileSync(join(process.env.HOME, "requests.jsonl"), JSON.stringify(texts) + "\\n");
       const stream = new AssistantMessageEventStream();
+      const summary = String(context.systemPrompt).includes("context summarization assistant")
+        || /<conversation>|The messages above are a conversation to summarize/.test(texts.join("\\n"));
+      appendFileSync(join(process.env.HOME, summary ? "summaries.jsonl" : "requests.jsonl"), JSON.stringify(texts) + "\\n");
+      const input = !summary && existsSync(join(process.env.HOME, "full")) ? 128000 : 1;
       const finish = () => {
-        if (existsSync(join(process.env.HOME, "hold"))) return setTimeout(finish, 20);
+        if (existsSync(join(process.env.HOME, summary ? "hold-summary" : "hold"))) return setTimeout(finish, 20);
         stream.push({ type: "done", reason: "stop", message: {
           role: "assistant", content: [{ type: "text", text: "Fixture answer" }],
           api: model.api, provider: model.provider, model: model.id, stopReason: "stop", timestamp: Date.now(),
-          usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2,
+          usage: { input, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: input + 1,
             cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } } });
       };
       queueMicrotask(finish);
@@ -53,13 +61,13 @@ export default (pi) => {
 
 
 class Session:
-    def __init__(self, home):
+    def __init__(self, home, persist=False):
         self.home = home
         self.log = home / "requests.jsonl"
         self.log.unlink(missing_ok=True)
         self.statuses = []
         self.notes = []
-        self.rpc = context.Rpc(omp, home, home / "work", extensions=True, model="away-fixture/test")
+        self.rpc = context.Rpc(omp, home, home / "work", extensions=True, persist=persist, model="away-fixture/test")
 
     def __enter__(self):
         self.rpc.__enter__()
@@ -124,6 +132,14 @@ class Session:
         require(len(self.requests()) == before, "an idle session started a turn")
 
 
+def wait_for(done, what):
+    """Waits for something the fixture writes; a held request sends no frames."""
+    deadline = time.monotonic() + context.TIMEOUT
+    while not done():
+        require(time.monotonic() < deadline, f"timed out waiting for {what}")
+        time.sleep(0.02)
+
+
 def notices(request):
     return [text for text in request if text.startswith("Operator ")]
 
@@ -178,7 +194,7 @@ with tempfile.TemporaryDirectory(prefix="away-switch-") as temporary:
         # A working agent hears it at its next step, without waiting for a prompt.
         hold.touch()
         session.send("long work")
-        session.until(lambda _: len(session.requests()) == 4, "the long turn")
+        wait_for(lambda: len(session.requests()) == 4, "the long turn")
         session.send("/away")
         hold.unlink()
         starts(session.settled(5), AWAY, HERE, AWAY)
@@ -186,7 +202,7 @@ with tempfile.TemporaryDirectory(prefix="away-switch-") as temporary:
         # Two flips before that step: the agent must end up with the last one.
         hold.touch()
         session.send("more work")
-        session.until(lambda _: len(session.requests()) == 6, "the second long turn")
+        wait_for(lambda: len(session.requests()) == 6, "the second long turn")
         session.send("/here")
         session.send("/away")
         hold.unlink()
@@ -194,9 +210,9 @@ with tempfile.TemporaryDirectory(prefix="away-switch-") as temporary:
         require(notices(session.ask("still there?"))[-1].startswith(AWAY), "the last flip did not win")
 
         # Fast wakes the agent too. The release timer must still read "available".
+        count = len(session.requests()) + 1
         session.send("/here")
-        session.settled(len(session.requests()) + 1)
-        count = len(session.requests())
+        session.settled(count)
         session.send("/Quick")
         require(notices(session.settled(count + 1))[-1].startswith(FAST), "the agent was not told about the pace")
         require(saved() == {"mode": "available", "pace": "fast"} and session.statuses[-1] == "operator fast", "not fast")
@@ -240,6 +256,57 @@ with tempfile.TemporaryDirectory(prefix="away-switch-") as temporary:
         # The commands repair it.
         session.send("/away")
         require(saved() == {"mode": "away"}, "/away did not repair the file")
+
+    # A prompt cancelled while it is prepared must not lose the notice.
+    prepare = home / "prepare"
+    with Session(home) as session:
+        prepare.touch()
+        session.send("cancelled")
+        time.sleep(0.5)
+        session.rpc.request("abort", allow_inference=True)
+        prepare.unlink()
+        session.quiet(1)
+        starts(session.ask("hello"), AWAY)
+
+    # After /clear the agent knows nothing of the state, also in the resumed session.
+    with Session(home, persist=True) as session:
+        starts(session.ask("hello"), AWAY)
+        conversation = session.rpc.request("get_state")["sessionFile"]
+        session.rpc.request("clear_context")
+    with Session(home, persist=True) as session:
+        session.rpc.request("switch_session", sessionPath=conversation)
+        starts(session.ask("resumed"), AWAY)
+        starts(session.ask("again"), AWAY)
+        session.send("/here")
+        starts(session.settled(3), AWAY, HERE)
+
+        # A summary may repeat an older state: say the current one again, once.
+        for _ in range(2):
+            session.ask("filler " + "word " * 18000)
+        session.rpc.request("compact", allow_inference=True)
+        require(notices(session.ask("after the summary"))[-1].startswith(HERE), "nothing was said after compaction")
+        told = len(notices(session.requests()[-1]))
+        require(len(notices(session.ask("again"))) == told, "the state was repeated after compaction")
+        session.send("/away")
+
+    # A flip while OMP compacts after a finished run must not start a turn.
+    full, hold_summary, summaries = home / "full", home / "hold-summary", home / "summaries.jsonl"
+    summaries.unlink()
+    with Session(home, persist=True) as session:
+        for _ in range(2):
+            starts(session.ask("filler " + "word " * 18000), AWAY)
+        full.touch()
+        hold_summary.touch()
+        session.send("last one")
+        wait_for(lambda: summaries.exists(), "the summary request")
+        full.unlink()
+        put(switch, '{"mode":"available","since":"2026-01-01T00:00:00.000Z"}')
+        time.sleep(4)
+        hold_summary.unlink()
+        session.quiet(5)
+        require(len(notices(session.ask("next"))) == 1 and notices(session.requests()[-1])[0].startswith(HERE),
+                f"wrong notices after compaction: {notices(session.requests()[-1])}")
+        session.send("/away")
 
     # A new session with a damaged file is not told anything: it acts as if he is available.
     put(switch, "")

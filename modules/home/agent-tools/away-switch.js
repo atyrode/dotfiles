@@ -54,19 +54,32 @@ const behaviour = (state) => (state === "unknown" ? "available" : state);
 /** The behaviour the conversation last heard; one that never heard any acts as if he is available. */
 function heardInBranch(ctx) {
   let heard = "available";
+  let noticed = false;
   for (const entry of ctx.sessionManager.getBranch()) {
-    if (entry.type === "custom_message" && entry.customType === NOTICE_TYPE) heard = entry.details?.behaviour;
-    // The summary may repeat an older state, so the next check says the current one again.
-    else if (entry.type === "compaction" && heard !== "available") heard = undefined;
+    if (entry.type === "custom_message" && entry.customType === NOTICE_TYPE) {
+      heard = entry.details?.behaviour;
+      noticed = true;
+    } else if (entry.type === "compaction" && noticed) {
+      // The summary may repeat an older state, so the next check says the current one again.
+      heard = undefined;
+    } else if (entry.type === "reset_boundary") {
+      // After /clear the agent no longer has the notices above.
+      heard = "available";
+      noticed = false;
+    }
   }
   return heard;
 }
 
-export default function awaySwitch(pi) {
-  let seen; // the state this session last acted on; undefined forces a check
-  let heard; // the behaviour last sent to the agent; undefined is read back from the conversation
+const answered = (ctx) => ctx.sessionManager.getBranch()
+  .some((entry) => entry.type === "message" && entry.message?.role === "assistant");
 
-  const heardBehaviour = (ctx) => (heard ??= heardInBranch(ctx));
+export default function awaySwitch(pi) {
+  let shown; // the state in the status line
+  let heard; // the behaviour last sent to the agent; undefined is read back from the conversation
+  let typed; // a command typed here whose notice is still to be sent: { wake }
+  let working = false; // whether a step is running that will read the queue
+
   const notice = (state) => ({
     customType: NOTICE_TYPE,
     content: notices[state],
@@ -75,15 +88,32 @@ export default function awaySwitch(pi) {
   });
 
   function show(ctx, state) {
-    seen = state;
+    shown = state;
     ctx.ui.setStatus(NOTICE_TYPE, `operator ${state}`);
   }
 
-  function tell(ctx, state, { wake = false } = {}) {
+  /** Tells the agent the state if it has not heard it. When it cannot be told now, the next poll tries again. */
+  function deliver(ctx, state) {
+    if (!typed) {
+      heard ??= heardInBranch(ctx);
+      if (heard === behaviour(state)) return;
+    }
+    let options = {};
+    if (working) {
+      // Read at the next step, without cutting a tool call short.
+      options = { deliverAs: "aside" };
+    } else if (!ctx.isIdle()) {
+      // Compaction after a finished run: a queued notice would start a turn.
+      return;
+    } else if (!typed && !answered(ctx)) {
+      return; // The first prompt brings it.
+    } else if (typed?.wake && state !== "away" && answered(ctx)) {
+      // He is there: present what is ready. In an idle session this starts a turn.
+      options = { deliverAs: "aside" };
+    }
     heard = behaviour(state);
-    // "aside" reaches a working agent at its next step without cutting a tool
-    // call short, and would start a turn in an idle one.
-    pi.sendMessage(notice(state), ctx.isIdle() && !wake ? {} : { deliverAs: "aside" });
+    typed = undefined;
+    pi.sendMessage(notice(state), options);
   }
 
   function flip(state) {
@@ -98,14 +128,12 @@ export default function awaySwitch(pi) {
         }
       }
       show(ctx, state);
-      if (!changed && heardBehaviour(ctx) === state) {
+      if (!changed && (heard ?? heardInBranch(ctx)) === state) {
         ctx.ui.notify(`Already ${state}`, "info");
         return;
       }
-      // He is there: present what is ready. An empty conversation has nothing.
-      const wake = state !== "away"
-        && ctx.sessionManager.getBranch().some((entry) => entry.type === "message" && entry.message?.role === "assistant");
-      tell(ctx, state, { wake });
+      typed = { wake: state !== "away" };
+      deliver(ctx, state);
     };
   }
 
@@ -120,33 +148,38 @@ export default function awaySwitch(pi) {
 
   function reset(_event, ctx) {
     if (ctx.agent.kind !== "main") return;
-    heard = undefined;
+    heard = typed = undefined;
     show(ctx, readState());
   }
 
   pi.on("session_start", (event, ctx) => {
     if (ctx.agent.kind !== "main") return;
     reset(event, ctx);
-    // A flip made in another session reaches this one without starting a turn.
+    // A flip made elsewhere reaches this session without starting a turn.
     ctx.setInterval(() => {
       const state = readState();
-      if (state === seen) return;
-      show(ctx, state);
-      if (heardBehaviour(ctx) !== behaviour(state)) tell(ctx, state);
+      if (state !== shown) show(ctx, state);
+      deliver(ctx, state);
     }, POLL_MS);
   });
   for (const event of ["session_switch", "session_branch", "session_tree"]) pi.on(event, reset);
-  pi.on("session_clear", () => { heard = "available"; });
-  pi.on("session_compact", () => { heard = seen = undefined; });
+  for (const event of ["session_clear", "session_compact"]) pi.on(event, () => { heard = undefined; });
+  pi.on("turn_start", () => { working = true; });
+  pi.on("turn_end", () => { working = false; });
   // An interrupted run can drop a queued notice: trust the conversation again.
-  pi.on("agent_end", () => { heard = undefined; });
+  pi.on("agent_end", () => {
+    working = false;
+    heard = undefined;
+  });
 
   pi.on("before_agent_start", (_event, ctx) => {
     if (ctx.agent.kind !== "main") return;
     const state = readState();
     show(ctx, state);
-    if (heardBehaviour(ctx) === behaviour(state)) return;
-    heard = behaviour(state);
+    if ((heard ?? heardInBranch(ctx)) === behaviour(state)) return;
+    // A prompt cancelled while it is prepared drops this notice, so do not
+    // record it as heard: the conversation shows whether it arrived.
+    heard = typed = undefined;
     return { message: notice(state) };
   });
 }

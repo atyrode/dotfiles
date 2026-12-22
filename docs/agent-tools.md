@@ -396,6 +396,15 @@ every OMP session. What agents do in each state is personal policy
 - Other open sessions show the new state and the same line within seconds. An
   idle one starts no turn and reads the line at its next one. Subagents are not
   told: they ask their orchestrator.
+- In Tern, the `away-switch/switch` widget
+  ([source](../modules/home/tern/away-switch/host.luau)) shows the state and
+  sets it: click the widget, then **Set** beside a choice. It is a plugin of
+  `dev-01`'s session daemon, so every desktop window attached to `dev-01` can
+  show it, on Windows and macOS too. Place it with **Edit widgets…** in the
+  command palette, or accept the declared Tern settings on that machine. Tern's
+  phone layout has no widget bar: type the commands there. A change made with
+  the widget reaches open sessions like one made in another session, so it
+  starts no turn in an idle conversation.
 - A missing or damaged file is `unknown`: agents act as if he is available, and
   the next command repairs the file. The release timer keeps its own rule and
   proposes nothing until the file is readable.

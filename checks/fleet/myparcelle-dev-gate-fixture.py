@@ -51,6 +51,8 @@ class Google(Site):
     """Signs in whoever the test names in X-Test-Person; Google's own pages otherwise."""
 
     def serve(self, _port, url, body):
+        if url.path.endswith("/tokeninfo"):
+            return self.answer(200, "{}")
         if url.path.endswith("/token"):
             form = {name: values[0] for name, values in parse_qs(body).items()}
             if (form["client_id"], form["client_secret"]) != (CLIENT, EXPECTED):
@@ -62,7 +64,7 @@ class Google(Site):
             token = {
                 "access_token": "google-token-fixture",
                 "token_type": "Bearer",
-                "expires_in": 3600,
+                "expires_in": 1,
                 "id_token": f"{part({'alg': 'none'})}.{part(claims)}.x",
             }
             return self.answer(200, json.dumps(token), **{"Content-Type": "application/json"})

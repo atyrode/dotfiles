@@ -175,6 +175,9 @@ pkgs.testers.runNixOSTest {
         for site in (DEV + "/", AUTH + "/realms/myparcelle/account/"):
             assert curl(f"-b /tmp/ana@example.test {site}")[0] == 200, site
         assert sign_in("bo@example.test", DEV + "/") == (200, DEV + "/")
+        # Google's own token lasts a second here: the gate's session does not depend on it.
+        machine.succeed("sleep 2")
+        assert curl(f"-b /tmp/ana@example.test {DEV}/")[0] == 200
 
     with subtest("a pass opens the gate until it is withdrawn, and others cannot list it"):
         machine.succeed(f"su - receiver -c 'touch /run/dev-gate-passes/{PASS}'")

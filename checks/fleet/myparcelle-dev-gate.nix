@@ -80,7 +80,8 @@ pkgs.testers.runNixOSTest {
     def sign_in(person, url):
         """Follows the redirects as that person's browser would; its cookies stay in /tmp/PERSON."""
         for _ in range(8):
-            status, location = curl(f"{PAGE} -H 'X-Test-Person: {person}' -b /tmp/{person} -c /tmp/{person} '{url}'")
+            who = f"-H 'X-Test-Person: {person}'" if url.startswith("https://accounts.google.com/") else ""
+            status, location = curl(f"{PAGE} {who} -b /tmp/{person} -c /tmp/{person} '{url}'")
             if status != 302:
                 return status, url
             url = location
@@ -233,7 +234,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed("systemctl start dev-gate-off")
         assert curl(f"{PAGE} {DEV}/")[0] == 200
         machine.succeed("systemctl start --no-block dev-gate-on")
-        machine.wait_until_succeeds("test -e /run/dev-gate.starting")
+        machine.succeed("timeout 60 sh -c 'until test -e /run/dev-gate.starting; do sleep 0.05; done'")
         machine.succeed("systemctl start dev-gate-off")
         machine.succeed("test ! -e /var/lib/dev-gate/on -a ! -e /run/dev-gate.starting")
         machine.fail("systemctl is-active dev-gate")

@@ -2,6 +2,7 @@
 """The operator's settings command, driven through a terminal as he would, with
 stand-ins for sudo, curl, ip and systemctl that record their arguments."""
 
+import base64
 import os
 import pty
 import re
@@ -16,12 +17,14 @@ STUBS = {
     "sudo": '#!/bin/bash\necho "sudo $*" >> /argv.log; [ "$1" = -v ] && exit 0; exec "$@"\n',
     "ip": '#!/bin/bash\necho "2: ens3 inet ADDRESS/22"\n',
     "systemctl": '#!/bin/bash\necho "systemctl $*" >> /argv.log; [ -e /running ]\n',
-    "curl": '#!/bin/bash\necho "curl $*" >> /argv.log; env >> /env.log; cat >/dev/null\ncase "$*" in *oauth2.googleapis*) [ -e /refusing ] && echo \'{"error":"invalid_client"}\' || echo \'{"error":"invalid_grant"}\';; *) echo "302 https://accounts.google.com/v3/signin/identifier";; esac\n',
+    "curl": '#!/bin/bash\necho "curl $*" >> /argv.log; env >> /env.log; cat >/dev/null\ncase "$*" in *oauth2.googleapis*) [ -e /refusing ] && echo \'{"error":"invalid_client"}\' || echo \'{"error":"invalid_grant"}\';; *) [ -e /elsewhere ] && echo "302 https://accounts.google.com/signin/oauth/error?authError=MISMATCH" || echo "302 https://accounts.google.com/v3/signin/identifier";; esac\n',
 }
+# How Google names the error in the address of its error page.
+MISMATCH = base64.urlsafe_b64encode(b"\n\x15redirect_uri_mismatch").decode()
 stubs = Path("/tmp/setup-stubs")
 stubs.mkdir()
 for name, text in STUBS.items():
-    (stubs / name).write_text(text.replace("#!/bin/bash", "#!/usr/bin/env bash").replace("ADDRESS", sys.argv[1]))
+    (stubs / name).write_text(text.replace("#!/bin/bash", "#!/usr/bin/env bash").replace("ADDRESS", sys.argv[1]).replace("MISMATCH", MISMATCH))
     (stubs / name).chmod(0o755)
 PATH = f"{stubs}:{os.environ['PATH']}"
 
@@ -52,10 +55,11 @@ def ck(name, passed, detail=""):
     print("ok   " + name)
 
 
-ID = "321535103600-abcdef.apps.googleusercontent.com"
+ID = "1003412414171-abcdef.apps.googleusercontent.com"
 P = "GOC" + "SPX-" + "Zz9_" * 7
 c, o = run(["setup"], ["bad", ID, "nope", P, "Ana@Example.test", "notmail", "ana@example.test", "bo@example.test", ""])
 ck("setup", c == 0, o)
+ck("test users are mentioned", "test users" in o)
 ck("no secret shown", P not in o)
 ls = sh("cd /var/lib/dev-gate; stat -c '%n %U:%G %a' . *")
 ck("ownership", ls == ". root:root 711\nclient.env root:root 600\npeople root:dev-gate 640\n", ls)
@@ -88,6 +92,12 @@ open("/refusing", "w")
 c, o = run([], ["", "GOC" + "SPX-" + "Bad0_" * 7])
 ck("settings Google refuses replace nothing", c == 1 and "nothing was changed" in o and sh("cat /var/lib/dev-gate/client.env") == keep, o)
 os.remove("/refusing")
+open("/elsewhere", "w")
+c, o = run([], ["321535103600-abcother.apps.googleusercontent.com", ""])
+ck("a client without the return address is not stored", c == 1 and "Tyrode auth" in o and sh("cat /var/lib/dev-gate/client.env") == keep, o)
+os.remove("/elsewhere")
+c, o = run([], ["321535103600-gqtl67emx.apps.googleusercontent.com"])
+ck("dev's own client is refused", c == 1 and "dev's own sign-in" in o and sh("cat /var/lib/dev-gate/client.env") == keep, o)
 c, o = run([], ["", ""], {"SHELLOPTS": "allexport"})
 ck("nothing exported to other programs", c == 0 and P not in sh("cat /env.log") and cookie not in sh("cat /env.log"), o)
 c, o = run([], [], {"CLAUDECODE": "1"})

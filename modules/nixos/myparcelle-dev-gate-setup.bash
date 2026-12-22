@@ -50,6 +50,12 @@ put_people() {
 new_key() { head -c 32 /dev/urandom | base64 -w0 | tr '+/' '-_' | tr -d '='; }
 # In bash, not grep: an argument is visible to every account.
 listed() { [[ $'\n'"$people"$'\n' == *$'\n'"$1"$'\n'* ]]; }
+# Google does not tell this command whether a project is in test mode.
+audience() {
+  say
+  say "One thing only you can see: at Google, open the page \"Audience\" of this client's project."
+  say "If it says \"Testing\" (« Test »), add every allowed address to its test users, or Google turns them away."
+}
 count() { grep -c . <<<"$1" || true; }
 running() { systemctl is-active --quiet dev-gate.service; }
 
@@ -111,7 +117,11 @@ check_google() {
     *) say "Google: no clear answer about the secret; it is checked again when the gate is switched on." ;;
   esac
   case "$page$verdict" in
-    *"/signin/oauth/error"* | *invalid_client | *unauthorized_client | *redirect_uri_mismatch)
+    # Google's words for "redirect_uri_mismatch" in its error page, and in its answer.
+    *"authError=ChVyZWRpcmVjdF91cmlfbWlzbWF0"* | *redirect_uri_mismatch)
+      refused=other
+      ;;
+    *"/signin/oauth/error"* | *invalid_client | *unauthorized_client)
       refused=1
       say "Check the client at Google, wait five minutes (a new client takes time), then run this command again."
       ;;
@@ -144,9 +154,17 @@ case "$step" in
       done < <(sudo cat "$DIR/client.env")
       say "A Google client is already stored. Press Enter to keep a value."
     fi
-    # The number is dev's own Google project; every sign-in address shows it.
-    ask client_id '^321535103600-[a-z0-9]+\.apps\.googleusercontent\.com$' "Google client ID" "it starts with 321535103600- (dev's Google project) and ends with .apps.googleusercontent.com"
+    ask client_id '^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$' "Google client ID" "it ends with .apps.googleusercontent.com"
+    # Public: every sign-in to dev shows it.
+    case "$client_id" in
+      321535103600-gqtl67em*) stop "that is the client of dev's own sign-in. Create a new one for the gate. Nothing was changed" ;;
+    esac
     ask client_pass '^GOCSPX-[A-Za-z0-9_-]{20,}$' "Google client secret (stays invisible)" "it starts with GOCSPX-" hidden
+    check_google
+    # Another application's client, such as « Tyrode auth », exists but lacks the gate's return address.
+    if [ "$refused" = other ]; then stop "nothing was stored. If this is the new client, add that return address at Google and wait five minutes. If it is « Tyrode auth » or another one already in use, create a new one"; fi
+    # A working gate is never moved to settings Google refuses.
+    if [ -n "$refused" ] && has client.env; then stop "nothing was changed, the stored settings stay"; fi
     if ! has people; then
       say "Addresses allowed in: the main address of each Google account, yours included. Empty line to finish."
       while :; do
@@ -164,15 +182,13 @@ case "$step" in
       done
     fi
     [ -n "$cookie_key" ] || cookie_key="$(new_key)"
-    check_google
-    # A working gate is never moved to settings Google refuses.
-    if [ -n "$refused" ] && has client.env; then stop "nothing was changed, the stored settings stay"; fi
     printf 'OAUTH2_PROXY_CLIENT_ID=%s\nOAUTH2_PROXY_CLIENT_SECRET=%s\nOAUTH2_PROXY_COOKIE_SECRET=%s\n' "$client_id" "$client_pass" "$cookie_key" |
       put client.env root 0600
     [ -z "$people" ] || printf '%s\n' "$people" | put_people
     say
     say "Stored on dev-01:"
     show
+    audience
     if running; then
       sudo systemctl restart dev-gate.service
       say "The gate restarted with these settings."
@@ -198,5 +214,6 @@ case "$step" in
     fi
     printf '%s\n' "$people" | put_people
     say "Done. People allowed: $(count "$people"). It applies at once, no restart."
+    if [ "$step" = add ]; then audience; fi
     ;;
 esac

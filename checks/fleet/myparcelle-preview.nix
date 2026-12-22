@@ -60,6 +60,7 @@ let
         assert client.makefile("rb").read().endswith(b"\r\n\r\nOK")
   '';
   probe = pkgs.writeText "preview-network-probe.py" ''
+    import errno
     import os
     import signal
     import socket
@@ -105,10 +106,25 @@ let
                 raise AssertionError("socketpair admitted an external Unix datagram")
     assert "CREDENTIALS_DIRECTORY" not in os.environ
     assert not os.path.exists("/control/runtime.env")
+    # Denied system calls fail with EPERM rather than killing the caller. Unfiltered,
+    # fanotify_init(FAN_REPORT_FID) would succeed and io_uring_setup would be EFAULT.
+    # Imported here: libffi keeps a descriptor open, which the check above refuses.
+    import ctypes
+    libc = ctypes.CDLL(None, use_errno=True)
+    for number, arguments in ((300, (0x200, 0)), (425, (1, None))):
+        assert libc.syscall(number, *arguments) == -1, f"system call {number} admitted"
+        assert ctypes.get_errno() == errno.EPERM, f"system call {number}: {ctypes.get_errno()}"
     if sys.argv[1] == "build":
         with open("/work/src/built", "w") as artifact:
             artifact.write("from build")
         os.chmod("/work/src/built", 0o644)
+        with socket.socket() as listener:
+            try:
+                listener.listen()
+            except PermissionError:
+                pass
+            else:
+                raise AssertionError("a build may listen")
     else:
         assert open("/work/src/built").read() == "from build"
         os.mkdir("/work/var/nontraversable", 0o700)

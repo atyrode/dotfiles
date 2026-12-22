@@ -92,9 +92,9 @@ pkgs.testers.runNixOSTest {
         return [json.loads(line) for line in machine.succeed("cat /tmp/seen").splitlines()]
 
 
-    def people(*names):
+    def people(*names, group="dev-gate"):
         lines = "".join(f"{name}\\n" for name in names)
-        machine.succeed(f"printf '{lines}' >/var/lib/dev-gate/people.new && mv -f /var/lib/dev-gate/people.new /var/lib/dev-gate/people")
+        machine.succeed(f"printf '{lines}' >/var/lib/dev-gate/people.new && chown root:{group} /var/lib/dev-gate/people.new && chmod 640 /var/lib/dev-gate/people.new && mv -f /var/lib/dev-gate/people.new /var/lib/dev-gate/people")
 
 
     def settings(client="321535103600-fixture.apps.googleusercontent.com", password="GOCSPX-" + "fixture_" * 4):
@@ -135,7 +135,8 @@ pkgs.testers.runNixOSTest {
         refused("client.env is missing")
         settings(password="GOCSPX-" + "wrong" * 5)
         refused("people is missing")
-        people("ana@example.test", "bo@example.test")
+        # As the setup command leaves it when it runs before this module is installed.
+        people("ana@example.test", "bo@example.test", group="root")
         refused("Google does not accept")
         settings()
 
@@ -198,8 +199,10 @@ pkgs.testers.runNixOSTest {
         for private in ("google-token-fixture", PASS, "__Secure-dev_gate"):
             assert private not in everything, private
         assert "example.test" not in everything
+        # The sites' own logs: the stand-in for Google is behind this Caddy too, and is sent its token back.
+        machine.succeed("cat /var/log/caddy/*myparcelle* | grep -q '\"REDACTED\"'")
         for private in (PASS, "google-token-fixture"):
-            machine.fail(f"grep -rqF {private} /var/log/caddy")
+            machine.fail(f"cat /var/log/caddy/*myparcelle* | grep -qF {private}")
             machine.fail(f"journalctl --no-pager | grep -v 'printf' | grep -qF {private}")
 
         machine.succeed(f"touch -d '116 minutes ago' /run/dev-gate-passes/{PASS}; systemctl start dev-gate-passes")
@@ -226,6 +229,7 @@ pkgs.testers.runNixOSTest {
         machine.shutdown()
         machine.start()
         machine.wait_for_unit("dev-gate.service")
+        machine.wait_for_unit("caddy.service")
         machine.wait_for_open_port(4173)
         machine.succeed("systemctl start myparcelle-preview-fence")
         assert curl(f"{DEV}/")[0] == 401

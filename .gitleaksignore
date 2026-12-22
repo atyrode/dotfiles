@@ -1,0 +1,2 @@
+# Not a secret: the base64 of Google's words "redirect_uri_mismatch", in the address of its error page.
+modules/nixos/myparcelle-dev-gate-setup.bash:generic-api-key:121

@@ -213,6 +213,7 @@ let
         ../modules/nixos/cloudflare-dns.nix
         ../modules/nixos/caddy-on-demand-ask.nix
         ../modules/nixos/myparcelle-dev.nix
+        ../modules/nixos/myparcelle-dev-gate.nix
         ../modules/nixos/myparcelle-preview.nix
         # Tern's SSH installer replaces its generic Linux binary on each retry.
         { programs.nix-ld.enable = true; }

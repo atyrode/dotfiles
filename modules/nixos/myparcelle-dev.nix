@@ -8,6 +8,8 @@
 # /storybook/, exactly as on production. A path block or a cache header here
 # made the development surface answer differently from production for no
 # reason a reviewer could see (2026-09-07: a 404 on the interface catalog).
+# The `dev_gate` imports are the optional sign-in in front of all three sites
+# (modules/nixos/myparcelle-dev-gate.nix); switched off, they change nothing.
 #
 # Pull-request previews (myParcelle's deploy/README.md § Pull-request
 # previews) are `pr-<n>.preview.myparcelle.tyrode.dev`, forwarded whole to the
@@ -34,14 +36,21 @@ _: {
         }
         reverse_proxy 127.0.0.1:4310
       }
+      import dev_gate_door
       handle {
+        import dev_gate
         encode zstd gzip
         reverse_proxy 127.0.0.1:4173
       }
     '';
     "auth.myparcelle.tyrode.dev".extraConfig = ''
+      import dev_gate_previews
+      handle @previewServer {
+        reverse_proxy 127.0.0.1:8082
+      }
       @public path /realms/myparcelle/* /resources/* /robots.txt
       handle @public {
+        import dev_gate
         reverse_proxy 127.0.0.1:8082
       }
       respond 404
@@ -50,6 +59,7 @@ _: {
       tls {
         on_demand
       }
+      import dev_gate
       encode zstd gzip
       reverse_proxy 127.0.0.1:4300
     '';

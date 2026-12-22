@@ -477,6 +477,9 @@ let
     myparcelle-preview = import ./fleet/myparcelle-preview.nix {
       inherit pkgs;
     };
+    myparcelle-dev-gate = import ./fleet/myparcelle-dev-gate.nix {
+      inherit pkgs;
+    };
     tern-workspace-ingress = import ./fleet/tern-workspace-ingress.nix {
       inherit pkgs;
     };

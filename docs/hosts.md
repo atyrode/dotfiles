@@ -280,6 +280,37 @@ dispatcher through real Caddy. The extra `preview.` label keeps the wildcard
 off `auth.myparcelle.tyrode.dev`, whose managed certificate a covering
 wildcard site would suppress.
 
+One optional sign-in stands in front of these three sites:
+[`modules/nixos/myparcelle-dev-gate.nix`](../modules/nixos/myparcelle-dev-gate.nix).
+People sign in with Google once a week and are admitted by name; nobody else
+reaches dev, its sign-in site or a preview. An apply installs it switched off.
+
+```sh
+bash /etc/dev-gate/setup              # operator's terminal: Google client, first people; later add, remove, status
+sudo systemctl start dev-gate-on      # checks, switches, tries itself; back to off if an essential line fails
+journalctl -u dev-gate-on -o cat      # what it saw
+sudo systemctl start dev-gate-off     # off at once, no rebuild
+```
+
+- `/var/lib/dev-gate/on` is the switch. Caddy looks for it on each request, so
+  the state survives a Caddy restart, a reboot and an apply. If the gate stops
+  while on, visitors get an error, never the site.
+- Requests from the host's own addresses pass: agents, dev calling its own
+  Keycloak, the preview receiver's public check. They can reach the loopback
+  upstreams anyway. `ssh -N -D 1080 dev-01` with a browser on that proxy is
+  therefore the way in when Google or the gate is down.
+- The preview namespace is a stranger, apart from the four Keycloak addresses a
+  preview's server calls.
+- A capture from CI carries a pass, a random file name in
+  `/run/dev-gate-passes` that myParcelle's `review:remote` creates and that is
+  withdrawn within two hours.
+- oauth2-proxy writes the address of each person who signs in to this host's
+  journal (`dev-gate.service`), which only administrators read.
+- The settings are private files in `/var/lib/dev-gate`, outside this repository
+  and the state backup: after a rebuild, run the setup command again.
+- `nix build .#checks.x86_64-linux.myparcelle-dev-gate` runs the deployed sites
+  and switches in a VM, with a stand-in for Google.
+
 PID 1 owns the development preview build/runtime templates, the isolated
 slice, and a per-generation Unix ingress relay (`systemd-socket-proxyd`).
 The receiver (the `myparcelle-dev` account below, through the preview deploy key's
@@ -295,7 +326,9 @@ Start and stop through the wrapper; do not change generation mounts during retir
 One root-managed IPv4 network namespace serves all preview generations. Its
 veth and nftables rules deny unsolicited IP ingress and local/private egress;
 the only local exception is TCP port 443 on the public edge for OIDC. No
-Caddy site may grant trust based on source address. Preview-to-preview IP
+Caddy site may grant trust based on source address, with one reviewed
+exception: the development gate above lets the host's own addresses pass,
+never this namespace's. Preview-to-preview IP
 and abstract socket isolation is not a goal. The mount view hides host
 pathname sockets and other generations' backend sockets, and the relay
 cannot transfer file descriptors between peers.

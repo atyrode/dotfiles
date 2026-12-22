@@ -60,7 +60,6 @@ let
         assert client.makefile("rb").read().endswith(b"\r\n\r\nOK")
   '';
   probe = pkgs.writeText "preview-network-probe.py" ''
-    import ctypes
     import errno
     import os
     import signal
@@ -109,6 +108,8 @@ let
     assert not os.path.exists("/control/runtime.env")
     # Denied system calls fail with EPERM rather than killing the caller. Unfiltered,
     # fanotify_init(FAN_REPORT_FID) would succeed and io_uring_setup would be EFAULT.
+    # Imported here: libffi keeps a descriptor open, which the check above refuses.
+    import ctypes
     libc = ctypes.CDLL(None, use_errno=True)
     for number, arguments in ((300, (0x200, 0)), (425, (1, None))):
         assert libc.syscall(number, *arguments) == -1, f"system call {number} admitted"

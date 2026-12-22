@@ -318,10 +318,42 @@ layout or model's compliance with the instructions. The command regressions in
 `atyrode-apply` separately prove that text/JSON diagnostics work with absent,
 stale or corrupt startup files without changing them.
 
-### myParcelle startup freshness on dev-01
+### Session rules synchronization (rules-sync)
 
-The operator's user timer `atyrode-myparcelle-fetch.timer` uses the same
-15-minute interval as the quota-guard sync. It checks the configured origin
+Home Manager installs `~/.omp/agent/extensions/rules-sync.js` for all
+`agent-tools` homes (including `dev-01`, `wsl`, `macbook`, and portable
+profiles). It runs only in `"main"` sessions and tracks SHA-256 fingerprints of
+both the personal policy (`<agentDir>/AGENTS.md`) and the project policy
+(`<repoRoot>/AGENTS.md`, or the verified upstream copy in `myParcelle` on
+`dev-01`) in session history via `pi.appendEntry("rules-sync-state", ...)`.
+It never inspects `AgentRegistry`, `getSystemPrompt()`, or internal prompt
+source ranges.
+
+- **Initial snapshot and delta delivery:** On a new session, local on-disk
+  personal and project `AGENTS.md` files establish the baseline hashes. If
+  either file changes mid-session (or if `myParcelle` upstream `AGENTS.md`
+  already differs from a stale launch checkout), `before_agent_start` returns a
+  persisted, hidden (`display: false`) `rules-sync-update` tail message once
+  with the factual hash transition and full text, keeping the prompt prefix
+  cache intact and emitting zero follow-up messages on subsequent turns.
+  Bare `agent.continue()` continuations that skip `before_agent_start` receive
+  the same update through `context` without double-delivery.
+- **Legacy resume and compaction survival:** Existing sessions without a
+  `rules-sync-state` entry migrate cleanly by delivering current rules once and
+  recording their hashes. After compaction (`session_compact`, or a newer
+  compaction entry on the branch), any rule whose hash still differs from the
+  session's initial snapshot is reset for one-shot re-delivery on the next turn;
+  unchanged rules remain silent.
+- **Size ceiling and UI-only warnings:** Updates exceeding 48 KiB are skipped
+  and reported via `ctx.ui.setStatus("rules-sync", ...)` instead of breaking a
+  turn. Missing, invalid, overdue, failed, or mismatched `myParcelle` observer
+  states—and branches whose committed `HEAD:AGENTS.md` is not an ancestor of
+  observed upstream `revision`—never inject `"unknown"` notices into the model
+  prompt; they surface strictly in the operator status bar and clear once
+  healthy.
+
+On `dev-01`, the operator's user timer `atyrode-myparcelle-fetch.timer` uses the
+same 15-minute interval as the quota-guard sync. It checks the configured origin
 and fetches canonical main into its own bare repository at
 `${XDG_STATE_HOME:-$HOME/.local/state}/atyrode/myparcelle-freshness.git`.
 The observer refuses storage inside a worktree or Git directory, including
@@ -333,34 +365,12 @@ against another process deliberately modifying it as the same user.
 count and whether committed `AGENTS.md` differs, or why the check was unable
 to run. The current-boot receipt at
 `$XDG_RUNTIME_DIR/atyrode-myparcelle/freshness.json` is invalidated as each
-check begins. OMP also requires a completed, successful run from the user
-service manager. A previous receipt is not authoritative if a failed or
-interrupted check left it readable.
-OMP checks the loaded prompt before the first model request of each run,
-including on typed or bare continuation of a saved session. A code-only
-change or a launch checkout behind main does not invalidate matching rules.
-The timer reports checkout lag separately; use a fresh isolated checkout for
-work. Matching rules cause no prompt. Only a previously verified document or
-one matching a proven ancestor can be replaced; an unrecognized local edit
-requires manual verification. A replacement supplies the verified `AGENTS.md`
-with its revision, observation time and the loaded prompt's blob fingerprint.
-The replacement governs the run without an operator notice. Nothing is saved
-to conversation history.
-
-Missing, invalid, overdue or unmatched observations, uncertain ordering of
-different rules, and ambiguous prompt boundaries require manual verification
-at the start of work and before consequential actions, not per command.
-An observed copy must never override demonstrably newer rules. A verified
-replacement that exceeds the safe input budget after accounting for outgoing
-messages, including pending input, also requires manual verification; the
-extension never supplies a partial document. Report only if the rules cannot
-be verified or a change materially affects the work in progress.
-
-Linked worktrees and ovnfs checkouts from the observed repository share the
-observation. For ovnfs the extension verifies the source repository, not the
-checkout's private Git directory.
-Independent clones and their checkouts must verify upstream themselves.
-Personal policy still applies when OMP does not load the extension.
+check begins. `rules-sync.js` also requires a completed, successful run from
+the user service manager so a previous receipt left readable after a failed or
+interrupted check is never treated as authoritative. Linked worktrees and ovnfs
+checkouts from the observed repository share the observation (verifying the
+source repository for ovnfs rather than the checkout's private Git directory);
+independent clones and non-`dev-01` homes read `<repoRoot>/AGENTS.md` directly.
 
 ## Instruction authoring and distribution
 
@@ -671,7 +681,7 @@ only. It lowers accidents; it does not replace the written rule.
 
 | State | Owner |
 | --- | --- |
-| `~/.omp/agent/` and named profile roots | OMP/operator mutable configuration, authentication, sessions, and UI state. Home Manager supplies the default profile's `AGENTS.md` link, the [secret guard](#secret-guard) extension and `secrets.yml`, and, on dev-01, the [myParcelle freshness extension](#myparcelle-startup-freshness-on-dev-01). |
+| `~/.omp/agent/` and named profile roots | OMP/operator mutable configuration, authentication, sessions, and UI state. Home Manager supplies the default profile's `AGENTS.md` link, the [secret guard](#secret-guard) extension and `secrets.yml`, and the [rules synchronization extension](#session-rules-synchronization-rules-sync). |
 | `~/.omp/auth-broker.token` | Home Manager link to the `omp-auth-broker` clan var sops-nix places; the shared bearer token the broker checks and every client sends, mode `0600` |
 | `$XDG_CACHE_HOME/atyrode/omp-auth-broker/` | Broker client snapshot cache |
 | `~/.omp/agent/managed-skills` | OMP; project-specific auto-learned mutable skills |

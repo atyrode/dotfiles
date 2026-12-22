@@ -200,9 +200,9 @@ pkgs.runCommand "check-omp-context"
   }
   ''
     PYTHONTZPATH=${pkgs.tzdata}/share/zoneinfo python3 ${deploymentCheck}
-    python3 ${./myparcelle-freshness-test.py} \
+    python3 ${./rules-sync-test.py} \
       ${../../ci/check-agent-context.py} ${lib.getExe pkgs.omp} \
       ${../../modules/home/agent-tools/myparcelle-fetch.sh} \
-      ${../../modules/home/agent-tools/myparcelle-rules.js} ${lib.getExe pkgs.ovnfs}
+      ${../../modules/home/agent-tools/rules-sync.js} ${lib.getExe pkgs.ovnfs}
     mkdir "$out"
   ''

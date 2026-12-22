@@ -408,9 +408,9 @@ every OMP session. What agents do in each state is personal policy
 - A missing or damaged file is `unknown`: agents act as if he is available, and
   the next command repairs the file. The release timer keeps its own rule and
   proposes nothing until the file is readable.
-- OMP loads extensions when a session starts. A session opened before the
-  extension was installed has neither the commands nor the notices until it is
-  closed and resumed.
+- New sessions load the extension by themselves. Sessions already open when it
+  is first installed load it at the next change of the `extensions`,
+  `disabledExtensions` or `enabledExtensions` setting, without a restart.
 
 ## Instruction authoring and distribution
 

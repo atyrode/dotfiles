@@ -16,7 +16,8 @@ context = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(context)
 require, put = context.require, context.put
 
-AWAY, HERE, UNKNOWN = "Operator away.", "Operator available.", "Operator state unknown."
+AWAY, HERE, FAST = "Operator away.", "Operator available.", "Operator fast."
+UNKNOWN = "Operator state unknown."
 
 # Records what each model request contains. While the "hold" file exists the
 # answer waits, which keeps the session working.
@@ -144,12 +145,12 @@ with tempfile.TemporaryDirectory(prefix="away-switch-") as temporary:
 
     def saved():
         value = json.loads(switch.read_text())
-        require(value.keys() == {"mode", "since"}, f"unexpected switch content: {value}")
         require(time.time() - time.mktime(time.strptime(value["since"][:19], "%Y-%m-%dT%H:%M:%S")) + time.timezone < 120,
                 f"since is not the time of the flip: {value}")
         require(stat.S_IMODE(switch.stat().st_mode) == 0o600, "the switch file is not private")
         require([entry.name for entry in switch.parent.iterdir()] == ["presence.json"], "a temporary file was left behind")
-        return value["mode"]
+        del value["since"]
+        return value
 
     # Missing file: unknown in the status line, nothing said to the agent, nothing written.
     with Session(home) as session:
@@ -159,7 +160,7 @@ with tempfile.TemporaryDirectory(prefix="away-switch-") as temporary:
 
         # The first flip creates the file. An idle agent is told without a turn.
         session.send("/away")
-        require(saved() == "away" and session.statuses[-1] == "operator away", f"not away: {session.statuses}")
+        require(saved() == {"mode": "away"} and session.statuses[-1] == "operator away", f"not away: {session.statuses}")
         session.quiet(1)
         starts(session.ask("go on"), AWAY)
 
@@ -172,7 +173,7 @@ with tempfile.TemporaryDirectory(prefix="away-switch-") as temporary:
         # A phone keyboard capitalizes the command and adds a space.
         session.send("/Here ")
         starts(session.settled(3), AWAY, HERE)
-        require(saved() == "available" and session.statuses[-1] == "operator available", "not available")
+        require(saved() == {"mode": "available"} and session.statuses[-1] == "operator available", "not available")
 
         # A working agent hears it at its next step, without waiting for a prompt.
         hold.touch()
@@ -192,6 +193,20 @@ with tempfile.TemporaryDirectory(prefix="away-switch-") as temporary:
         session.until(lambda frame: frame.get("type") == "agent_end", "the end of the second long turn")
         require(notices(session.ask("still there?"))[-1].startswith(AWAY), "the last flip did not win")
 
+        # Fast wakes the agent too. The release timer must still read "available".
+        session.send("/here")
+        session.settled(len(session.requests()) + 1)
+        count = len(session.requests())
+        session.send("/Quick")
+        require(notices(session.settled(count + 1))[-1].startswith(FAST), "the agent was not told about the pace")
+        require(saved() == {"mode": "available", "pace": "fast"} and session.statuses[-1] == "operator fast", "not fast")
+
+        # Leaving fast for available clears the pace.
+        session.send("/here")
+        require(notices(session.settled(count + 2))[-1].startswith(HERE) and saved() == {"mode": "available"}, "still fast")
+        session.send("/away")
+        require(saved() == {"mode": "away"}, "not away again")
+
     # A new session hears that he is away with its first prompt, once.
     with Session(home) as session:
         starts(session.ask("hello"), AWAY)
@@ -203,9 +218,13 @@ with tempfile.TemporaryDirectory(prefix="away-switch-") as temporary:
         require(session.statuses[-1] == "operator available", f"another session's flip is not shown: {session.statuses}")
         starts(session.ask("and now?"), AWAY, HERE)
 
+        # The switch in Tern writes the pace the same way.
+        put(switch, '{"mode":"available","pace":"fast","since":"2026-01-01T00:00:00.000Z"}')
+        starts(session.ask("faster"), AWAY, HERE, FAST)
+
         # So does one made right before a prompt.
         put(switch, '{"mode":"away","since":"2026-01-01T00:00:00.000Z"}')
-        starts(session.ask("quick"), AWAY, HERE, AWAY)
+        starts(session.ask("quick"), AWAY, HERE, FAST, AWAY)
 
         # A new conversation in the same process hears it again.
         session.rpc.request("new_session")
@@ -220,7 +239,7 @@ with tempfile.TemporaryDirectory(prefix="away-switch-") as temporary:
 
         # The commands repair it.
         session.send("/away")
-        require(saved() == "away", "/away did not repair the file")
+        require(saved() == {"mode": "away"}, "/away did not repair the file")
 
     # A new session with a damaged file is not told anything: it acts as if he is available.
     put(switch, "")

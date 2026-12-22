@@ -374,28 +374,34 @@ independent clones and non-`dev-01` homes read `<repoRoot>/AGENTS.md` directly.
 
 ### Away switch
 
-The operator is either available or away. On `dev-01`, Home Manager installs
-`~/.omp/agent/extensions/away-switch.js`
-([source](../modules/home/agent-tools/away-switch.js)), which adds two commands
-to every OMP session: `/away` and `/here`. What agents do in each state is
-personal policy ([Questions to the operator](../modules/home/agents/AGENTS.md)).
+The operator sets how much autonomy agents have: away, available or fast. On
+`dev-01`, Home Manager installs `~/.omp/agent/extensions/away-switch.js`
+([source](../modules/home/agent-tools/away-switch.js)), which adds `/away`,
+`/here` and `/quick` (fast; OMP's own `/fast` changes the model's speed) to
+every OMP session. What agents do in each state is personal policy
+([Questions to the operator](../modules/home/agents/AGENTS.md)).
 
 - The state is one file,
   `${XDG_STATE_HOME:-~/.local/state}/myparcelle/orchestration/presence.json`,
-  holding `{"mode":"available"|"away","since":"<ISO time>"}`. It is replaced
-  atomically. myParcelle's release timer reads the same file. The extension is
-  not installed on other machines, where the file would be a second state.
-- The status line always shows `operator available`, `operator away` or
-  `operator unknown`.
+  holding `{"mode":"available"|"away","since":"<ISO time>"}`, plus
+  `"pace":"fast"` while available and fast. It is replaced atomically.
+  myParcelle's release timer reads `mode` from the same file and ignores the
+  pace. The extension is not installed on other machines, where the file would
+  be a second state.
+- The status line always shows `operator away`, `operator available`,
+  `operator fast` or `operator unknown`.
 - The session where the command is typed gets one line in its chat. A working
-  agent reads it at its next step. `/here` also starts a turn in an idle
-  conversation, so that the agent presents what it prepared.
+  agent reads it at its next step. `/here` and `/quick` also start a turn in an
+  idle conversation, so that the agent presents what is ready.
 - Other open sessions show the new state and the same line within seconds. An
   idle one starts no turn and reads the line at its next one. Subagents are not
   told: they ask their orchestrator.
 - A missing or damaged file is `unknown`: agents act as if he is available, and
   the next command repairs the file. The release timer keeps its own rule and
   proposes nothing until the file is readable.
+- OMP loads extensions when a session starts. A session opened before the
+  extension was installed has neither the commands nor the notices until it is
+  closed and resumed.
 
 ## Instruction authoring and distribution
 

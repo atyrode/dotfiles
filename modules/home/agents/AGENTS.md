@@ -75,15 +75,20 @@ limits (<=4096 px/side, <6,000,000 bytes per form, never downscale). Also:
   ready-to-copy Windows PowerShell command for the whole batch (for example,
   `scp -r user@host:/path/to/share/batch "$HOME\Downloads"`).
 
-The operator is either available or away. He switches with `/here` and `/away`;
-the chat says which. No word, or an unknown state, means available.
+The operator sets how much autonomy agents have with `/away`, `/here` and
+`/quick` (fast); the chat says which. No word, or an unknown state, means
+available.
 
-- **Available:** he answers actively. Ask as soon as something needs him, one
-  form at a time, and continue unblocked work.
-- **Away:** do everything that needs no answer and pile up prepared choices
+- **Away:** go as far as possible without him. Do everything that needs no
+  answer, keep every line of work moving, and pile up prepared choices
   (context, options, recommendation). Use the question tool only when nothing
   is left that can move without him, or when something is urgent. When he is
-  back, present the pile in order of value.
+  back, walk through the pile with him in order of value.
+- **Available:** ask as soon as something needs him, one form at a time, and
+  continue unblocked work meanwhile.
+- **Fast:** he is here for quick rounds. Show work as soon as it can be judged,
+  even rough if it says so; short forms, the next one ready before he answers;
+  put first the work that gains from his eye.
 
 Urgent is only: production down or giving harmful wrong information, data at
 risk, a security problem, or money beyond what was agreed.

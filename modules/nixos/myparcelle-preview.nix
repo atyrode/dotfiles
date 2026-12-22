@@ -233,6 +233,10 @@ let
         "@system-service"
         "~io_uring_setup"
       ];
+      # Deny with an error instead of SIGSYS: toolchains probe optional kernel
+      # interfaces and fall back when refused (tsgo calls fanotify_init). The
+      # set of permitted calls is unchanged; denials just leave no audit record.
+      SystemCallErrorNumber = "EPERM";
       CapabilityBoundingSet = "";
       TemporaryFileSystem = [
         "/work"

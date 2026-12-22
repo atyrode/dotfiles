@@ -302,6 +302,26 @@ cannot transfer file descriptors between peers.
 The VM check is `nix build .#checks.x86_64-linux.myparcelle-preview`; the
 deployed receiver's credential-free proof remains required before admitting
 normal previews.
+System calls outside the units' filter fail with `EPERM`; they are never
+permitted.
+
+Previews stay enabled only while the wrapper and the five preview units keep
+the store paths the receiver was activated for. An apply that moves any of them,
+a nixpkgs update included, makes every preview deploy refuse until the host owner
+repeats the proof and the activation. Compare a published revision with the
+activated policy before applying it to `dev-01` (read-only, about 20 seconds):
+
+```sh
+ref=main
+paths=$(nix eval --refresh --raw "github:atyrode/dotfiles/$ref#nixosConfigurations.dev-01.config" --apply 'c: with builtins; concatStringsSep "\n" (
+  map (p: "${p}/bin/myparcelle-preview-unit") (filter (p: (p.name or "") == "myparcelle-preview-unit") c.environment.systemPackages)
+  ++ map (u: "${c.systemd.units.${u}.unit}/${u}") [ "myparcelle-preview-fence.service" "myparcelle-preview-build@.service" "myparcelle-preview-runtime@.service" "myparcelle-preview@.socket" "myparcelle-preview-proxy@.service" ])')
+candidate=$(printf '%s\n' "$paths" | sha256sum | cut -d' ' -f1)
+activated=$(sudo cat /home/myparcelle-dev/myparcelle-previews/signin-v2/activated | cut -d' ' -f2)
+if [[ -z $paths || -z $activated ]]; then echo "UNKNOWN: could not read both policies; do not apply"
+elif [[ $candidate == "$activated" ]]; then echo "SAME: previews stay enabled"
+else echo "DIFFERENT: applying $ref disables previews (candidate $candidate, activated $activated)"; fi
+```
 
 Source delivery does not authorize activation: any future activation needs
 an independently reviewed service-disruption plan.

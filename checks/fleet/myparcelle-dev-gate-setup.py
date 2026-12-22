@@ -7,20 +7,21 @@ import pty
 import re
 import select
 import subprocess
+import sys
 import time
 from pathlib import Path
 
 SETUP = "/etc/dev-gate/setup"
 STUBS = {
     "sudo": '#!/bin/bash\necho "sudo $*" >> /argv.log; [ "$1" = -v ] && exit 0; exec "$@"\n',
-    "ip": '#!/bin/bash\necho "2: ens3 inet 152.53.112.19/22"\n',
+    "ip": '#!/bin/bash\necho "2: ens3 inet ADDRESS/22"\n',
     "systemctl": '#!/bin/bash\necho "systemctl $*" >> /argv.log; [ -e /running ]\n',
     "curl": '#!/bin/bash\necho "curl $*" >> /argv.log; env >> /env.log; cat >/dev/null\ncase "$*" in *oauth2.googleapis*) [ -e /refusing ] && echo \'{"error":"invalid_client"}\' || echo \'{"error":"invalid_grant"}\';; *) echo "302 https://accounts.google.com/v3/signin/identifier";; esac\n',
 }
 stubs = Path("/tmp/setup-stubs")
 stubs.mkdir()
 for name, text in STUBS.items():
-    (stubs / name).write_text(text.replace("#!/bin/bash", "#!/usr/bin/env bash"))
+    (stubs / name).write_text(text.replace("#!/bin/bash", "#!/usr/bin/env bash").replace("ADDRESS", sys.argv[1]))
     (stubs / name).chmod(0o755)
 PATH = f"{stubs}:{os.environ['PATH']}"
 

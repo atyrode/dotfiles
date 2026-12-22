@@ -303,7 +303,9 @@ sudo systemctl start dev-gate-off     # off at once, no rebuild
   preview's server calls.
 - A capture from CI carries a pass, a random file name in
   `/run/dev-gate-passes` that myParcelle's `review:remote` creates and that is
-  withdrawn within the hour.
+  withdrawn within two hours.
+- oauth2-proxy writes the address of each person who signs in to this host's
+  journal (`dev-gate.service`), which only administrators read.
 - The settings are private files in `/var/lib/dev-gate`, outside this repository
   and the state backup: after a rebuild, run the setup command again.
 - `nix build .#checks.x86_64-linux.myparcelle-dev-gate` runs the deployed sites
@@ -325,7 +327,7 @@ One root-managed IPv4 network namespace serves all preview generations. Its
 veth and nftables rules deny unsolicited IP ingress and local/private egress;
 the only local exception is TCP port 443 on the public edge for OIDC. No
 Caddy site may grant trust based on source address, with one reviewed
-exception: the development gate below lets the host's own addresses pass,
+exception: the development gate above lets the host's own addresses pass,
 never this namespace's. Preview-to-preview IP
 and abstract socket isolation is not a goal. The mount view hides host
 pathname sockets and other generations' backend sockets, and the relay

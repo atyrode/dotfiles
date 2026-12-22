@@ -101,11 +101,15 @@ pkgs.testers.runNixOSTest {
         machine.succeed(f"umask 077; printf '{pre}CLIENT_ID={client}\\n{pre}CLIENT_SECRET={password}\\n{pre}COOKIE_SECRET={'c' * 43}\\n' >/var/lib/dev-gate/client.env")
 
 
-    def refused(reason):
+    def refused(reason, still="OFF"):
         since = machine.succeed("date +%s").strip()
         machine.fail("systemctl start dev-gate-on")
         journal = machine.succeed(f"journalctl -u dev-gate-on -o cat --since @{since}")
-        assert reason in journal and "The gate is OFF" in journal, journal
+        assert reason in journal and f"Nothing was changed: the gate is still {still}" in journal, journal
+        if still == "ON":
+            machine.succeed("test -e /var/lib/dev-gate/on; systemctl is-active dev-gate")
+            assert curl(f"{DEV}/")[0] == 401
+            return
         machine.succeed("test ! -e /var/lib/dev-gate/on -a ! -e /run/dev-gate.starting")
         machine.fail("systemctl is-active dev-gate")
         assert curl(f"{PAGE} {DEV}/")[0] == 200
@@ -146,6 +150,11 @@ pkgs.testers.runNixOSTest {
         print(machine.succeed("journalctl -u dev-gate-on -o cat | tail -30"))
         machine.succeed("test -e /var/lib/dev-gate/on; systemctl is-active dev-gate")
 
+    with subtest("a refused second run leaves it on"):
+        settings(password="GOCSPX-" + "wrong" * 5)
+        refused("Google does not accept", still="ON")
+        settings()
+
     with subtest("a stranger never reaches a site"):
         before = len(seen())
         for site in (DEV, AUTH + "/realms/myparcelle/account/", PREVIEW):
@@ -176,7 +185,7 @@ pkgs.testers.runNixOSTest {
         session = "; ".join(f"{line.split()[5]}={line.split()[6]}" for line in machine.succeed("cat /tmp/ana@example.test").splitlines() if "dev_gate" in line)
         assert "__Secure-dev_gate=" in session, session
         for cookies, kept in ((f"{session}; __Host-app=keep; a=1", "__Host-app=keep; a=1"), (f"a=1; {session}; __Host-app=keep", "a=1; __Host-app=keep"),
-                              (f"a=1; {session}", "a=1"), (session, ""), (f"__Secure-dev_gate_pass={PASS}; a=1", "a=1")):
+                              (f"a=1; {session}", "a=1"), (session, ""), (f"__Secure-dev_gate_pass={PASS}; a=1", "a=1"), (f"a=1; __SECURE-DEV_GATE_PASS={PASS}", "a=1")):
             assert curl(f"-H 'Cookie: {cookies}' {DEV}/")[0] == 200, cookies
             got = {name.lower(): value for name, value in seen()[-1]["headers"]}
             assert got.get("cookie", "") == kept, (got["cookie"], kept)
@@ -189,7 +198,7 @@ pkgs.testers.runNixOSTest {
             machine.fail(f"grep -rqF {private} /var/log/caddy")
             machine.fail(f"journalctl --no-pager | grep -v 'printf' | grep -qF {private}")
 
-        machine.succeed(f"touch -d '56 minutes ago' /run/dev-gate-passes/{PASS}; systemctl start dev-gate-passes")
+        machine.succeed(f"touch -d '116 minutes ago' /run/dev-gate-passes/{PASS}; systemctl start dev-gate-passes")
         assert curl(f"-b __Secure-dev_gate_pass={PASS} {DEV}/")[0] == 401
 
     with subtest("someone Google knows but nobody admitted"):
@@ -229,6 +238,6 @@ pkgs.testers.runNixOSTest {
 
     with subtest("the operator's settings command"):
         machine.succeed("rm -r /var/lib/dev-gate")
-        print(machine.succeed("python3 ${./myparcelle-dev-gate-setup.py} 2>&1"))
+        print(machine.succeed("python3 ${./myparcelle-dev-gate-setup.py} ${address.ipv4} 2>&1"))
   '';
 }

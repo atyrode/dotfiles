@@ -34,7 +34,7 @@ if env | cut -d= -f1 | grep -qE '^(CLAUDECODE|CLAUDE_|CODEX_|OMP_|OPENCODE_|ANTI
 fi
 [ -t 0 ] && [ -t 1 ] || stop "run this in your own terminal"
 for tool in sudo curl ip jq install; do command -v "$tool" >/dev/null || stop "missing tool: $tool"; done
-ip -4 -o addr | grep -qF ' 152.53.112.19/' || stop "this machine is not dev-01"
+ip -4 -o addr | grep -qF ' @ipv4@/' || stop "this machine is not dev-01"
 sudo -v || stop "administrator rights are needed"
 
 # ---- root's private files -------------------------------------------------------------------------------------------

@@ -33,8 +33,8 @@ let
   starting = "/run/dev-gate.starting";
   # One empty file per capture taken from CI, named by 43 random characters. The
   # operator's account makes them (myParcelle's `review:remote`), the browser in
-  # CI shows the name as a cookie, and the file is gone within the hour. A pass
-  # opens the gate only: dev's own sign-in still applies.
+  # CI shows the name as a cookie, and the file is gone within two hours (a run may
+  # queue for over one). A pass opens the gate only: dev's own sign-in still applies.
   passes = "/run/dev-gate-passes";
   # Below 1024, so no other account can take the port while the gate restarts.
   port = 978;
@@ -84,16 +84,20 @@ let
     ];
     text = ''
       ${common}
-      pass=""
+      pass="" changed=""
       finish() {
         local result=$?
         trap - EXIT
         rm -f ${starting}
         [[ -z $pass ]] || rm -f "${passes}/$pass"
-        if [[ $result != 0 ]]; then
+        if [[ $result != 0 && -n $changed ]]; then
           rm -f ${state}/on
           systemctl stop dev-gate.service || true
           echo "The gate is OFF. Development answers as before."
+        elif [[ $result != 0 && -e ${state}/on ]]; then
+          echo "Nothing was changed: the gate is still ON."
+        elif [[ $result != 0 ]]; then
+          echo "Nothing was changed: the gate is still OFF."
         fi
         exit "$result"
       }
@@ -124,6 +128,7 @@ let
       [[ $verdict == invalid_grant ]] || refuse "Google does not accept the client, its secret or its return address (''${verdict:-no answer})"
 
       # 2. The gate itself, while nobody passes through it yet.
+      changed=1
       touch ${starting}
       systemctl restart dev-gate.service
       for _ in {1..40}; do
@@ -222,7 +227,9 @@ in
     "d ${state} 0711 root root -"
     "d ${passes} 0710 ${host.username} caddy -"
   ];
-  environment.etc."dev-gate/setup".source = ./myparcelle-dev-gate-setup.bash;
+  environment.etc."dev-gate/setup".source = pkgs.replaceVars ./myparcelle-dev-gate-setup.bash {
+    inherit ipv4;
+  };
 
   services.caddy.extraConfig = ''
     # Stops whoever has not signed in; used by every development site
@@ -253,7 +260,7 @@ in
         }
       }
       # The gate's session and a capture's pass end here, on or off.
-      request_header Cookie "(^|;\s*)${cookie}[^=;]*=[^;]*" ""
+      request_header Cookie "(?i)(^|;\s*)${cookie}[^=;]*=[^;]*" ""
       request_header Cookie "^;\s*" ""
     }
     # The gate's own pages, on one site: Google knows a single return address.
@@ -343,10 +350,10 @@ in
       };
     };
     dev-gate-passes = {
-      description = "Withdraw the hour-old passes of CI captures";
+      description = "Withdraw the lapsed passes of CI captures";
       serviceConfig = {
         Type = "oneshot";
-        ExecStart = "${pkgs.findutils}/bin/find ${passes} -type f -mmin +55 -delete";
+        ExecStart = "${pkgs.findutils}/bin/find ${passes} -type f -mmin +115 -delete";
       };
     };
     dev-gate-on = {

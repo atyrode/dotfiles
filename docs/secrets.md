@@ -266,8 +266,8 @@ activation. Generate or rotate just this var with
 `--regenerate` for rotation), publish the encrypted output, then apply.
 
 The token goes away host by host once the CI registrar below is on
-(`myparcelle.ciHost.registrar.enable`, on `ci-03` for the Phase 1 canary;
-`ci-01` and `ci-02` stay on the token until Phase 2): the host then
+(`myparcelle.ciHost.registrar.enable`, on `ci-02` and `ci-03`; `ci-01` stays on
+the token until it moves): the host then
 declares the generated var `myparcelle-ci-registrar` (an ed25519 key, root
 0400) instead of the token, and holds no GitHub credential. See
 [CI host registrar](ci-hosts.md#ci-host-registrar).
@@ -599,14 +599,14 @@ caller's UID), and the broker pins everything on it to that host:
 Nothing is logged that names a request body, a JIT configuration or a token.
 
 It is off by default: `atyrode.githubRegistrarBroker.appKeyFile` is null, and
-then no service, socket, account, group or sshd rule exists for it. Phase 1 of
+then no service, socket, account, group or sshd rule exists for it.
 [#1198](https://github.com/atyrode/dotfiles/issues/1198) enables it on `dev-01`
-for the `ci-03` canary (`ci-01` and `ci-02` move in Phase 2), declaring the
+for `ci-02` and `ci-03` (`ci-01` moves later), declaring the
 prompted registrar App key var `github-registrar-app/private-key` (0400 for
 `gh-registrar`). Because the App has no repository access, the broker omits
 `repositories` when minting the standalone CI registrar's installation token
 (passing it makes GitHub answer HTTP 422). Generate the host key with
-`clan vars generate ci-03 --generator myparcelle-ci-registrar` and store the
+`clan vars generate <host> --generator myparcelle-ci-registrar` and store the
 App's downloaded `.pem` with `clan vars set dev-01 github-registrar-app/private-key`
 (prefix `clan` with `nix shell nixpkgs#age-plugin-se -c` on Linux). Without a
 published key for every configured host, or without the App's ID, the configuration does

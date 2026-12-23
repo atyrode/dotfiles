@@ -163,6 +163,17 @@ Native access on Android is optional and separate from both WireGuard and browse
 2. Obtain the native host's `SHA256:` fingerprint independently, with the command under [Enroll a native desktop](#enroll-a-native-desktop).
 3. With the Android WireGuard tunnel up, in Tern choose **Add host by address** with host `tern.tyrode.dev:944` and username `tern-workspace`, then connect directly. Do **not** use setup over SSH or a QR code. Compare the host-key prompt with the fingerprint from the server and stop if it differs.
 
+### The operator's own Tern from the phone
+
+`operatorHost` in the [peer inventory](../fleet/tern-workspace.nix) admits the listed peers, and no other, to the operator's own Tern on `dev-01`: the user service `tern remote install --user` sets up, a different host from this workspace. `tern-operator-host.service` adds that one rule, so changing the list does not restart the tunnel. The phone must already be paired with that Tern.
+
+1. In the Android WireGuard app, set the peer's keepalive to `25`, save and turn the tunnel on. A recent **Latest handshake** must appear, on Wi-Fi off as well.
+2. In Tern, choose **Add host by address** with host `10.219.83.1:8376` and username `alex`. Keep the existing host: it is the way in without the tunnel.
+3. Compare the fingerprint with the one the existing host shows. It is the same Tern, so it must be identical; stop if it differs.
+4. With the tunnel on, open the new entry. It stops answering when the tunnel is off, which is how to tell which way is in use.
+
+To withdraw it, empty `operatorHost.peers`, publish and apply on `dev-01`.
+
 Revoke Android native access with `peers.android.nativePublicKey = null`; revoke everything by also nulling its `publicKey`.
 
 Android native acceptance is recorded as verified: a direct attach from the Android app to the `dev-01` workspace showed the browser's **same running pane**, with input visible from both clients.

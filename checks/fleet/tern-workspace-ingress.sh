@@ -2,7 +2,7 @@
 set -euo pipefail
 umask 077
 fixture=$1 hostname=$2 interface=$3 private=$4 peer=$5 wireguard_only=$6 wg_port=$7 web_port=$8 proxy_port=$9
-server_public_key=${10} native_port=${11}
+server_public_key=${10} native_port=${11} operator_port=${12}
 marker=workspace-upstream
 url=https://$hostname
 
@@ -102,7 +102,8 @@ children+=("$!")
 # Bind deliberately wider than the real native service: the fixture will
 # detect a firewall leak even if production's overlay-only bind would hide it.
 touch udp-received
-python3 - "$native_port" <<'PY' &
+for port in "$native_port" "$operator_port"; do
+  python3 - "$port" <<'PY' &
 import socket
 import sys
 
@@ -113,7 +114,8 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as listener, open("udp-rec
         received.write(payload + b"\n")
         listener.sendto(payload, sender)
 PY
-children+=("$!")
+  children+=("$!")
+done
 
 cat >udp-probe.py <<'PY'
 from pathlib import Path
@@ -143,6 +145,7 @@ else:
 PY
 
 udp_sequence=0
+udp_port=$native_port
 udp_probe() {
   local expected=$1 scope=$2 target=$3
   shift 3
@@ -151,9 +154,9 @@ udp_probe() {
     runner=(client)
   fi
   ((udp_sequence += 1))
-  if ! "${runner[@]}" python3 udp-probe.py "$expected" "$target" "$native_port" "$udp_sequence" "$@"; then
+  if ! "${runner[@]}" python3 udp-probe.py "$expected" "$target" "$udp_port" "$udp_sequence" "$@"; then
     printf >&2 '%s: expected UDP %s from %s to %s:%s (source: %s)\n' \
-      "$phase" "$expected" "$scope" "$target" "$native_port" "${1:-automatic}"
+      "$phase" "$expected" "$scope" "$target" "$udp_port" "${1:-automatic}"
     return 1
   fi
 }
@@ -169,6 +172,7 @@ wait_listener() {
 wait_listener "127.0.0.1:$web_port"
 wait_listener "0.0.0.0:443"
 wait_listener "0.0.0.0:$native_port" u
+wait_listener "0.0.0.0:$operator_port" u
 
 tunnel() {
   local address=$1 key=$2
@@ -203,6 +207,10 @@ check_traffic() {
   udp_probe denied client "$private" "$peer"
   udp_probe denied host "$private"
   udp_probe denied host "$private" "$peer"
+  udp_port=$operator_port udp_probe allowed host 127.0.0.1
+  udp_port=$operator_port udp_probe denied client "$transport"
+  udp_port=$operator_port udp_probe denied client "$private"
+  udp_port=$operator_port udp_probe denied client "$private" "$wireguard_only"
 
   phase='enrolled tunnel'
   tunnel "$peer" "$fixture/client.key"
@@ -210,6 +218,8 @@ check_traffic() {
   expect "$marker" https --retry 5 --retry-connrefused --fail "$url/"
   udp_probe allowed client "$private"
   udp_probe denied client "$other"
+  udp_port=$operator_port udp_probe denied client "$private"
+  udp_port=$operator_port udp_probe denied client "$private" "$wireguard_only"
   expect "$marker" https --fail -H "Origin: $url" "$url/wire"
   expect 403 https -o /dev/null -w '%{http_code}' -H 'Origin: https://foreign.invalid' "$url/"
   expect 403 https -o /dev/null -w '%{http_code}' -H 'Origin: https://foreign.invalid' "$url/wire"
@@ -231,9 +241,12 @@ check_traffic() {
   phase='WireGuard-only tunnel'
   tunnel "$wireguard_only" "$fixture/wireguard-only.key"
   # This peer has a working WireGuard connection and retains browser access.
+  # It is also the one peer of the operator's own Tern.
   expect "$marker" https --retry 5 --retry-connrefused --fail "$url/"
   udp_probe denied client "$private"
   udp_probe denied client "$private" "$peer"
+  udp_port=$operator_port udp_probe allowed client "$private"
+  udp_port=$operator_port udp_probe denied client "$other"
   client ip link del probe-wg
 
   phase='unenrolled tunnel'
@@ -264,6 +277,19 @@ expect_stopped() {
 
 printf 'Checking private ingress at boot\n'
 check_traffic
+
+phase='operator host stop'
+printf 'Checking %s\n' "$phase"
+since=$(systemctl show -P ActiveEnterTimestampMonotonic "wireguard-$interface.service")
+tunnel "$wireguard_only" "$fixture/wireguard-only.key"
+expect "$marker" https --retry 5 --retry-connrefused --fail "$url/"
+systemctl stop tern-operator-host.service
+udp_port=$operator_port udp_probe denied client "$private"
+systemctl start tern-operator-host.service
+udp_port=$operator_port udp_probe allowed client "$private"
+# The tunnel itself was never touched.
+[[ $(systemctl show -P ActiveEnterTimestampMonotonic "wireguard-$interface.service") == "$since" ]]
+client ip link del probe-wg
 
 # Keep the fixtures and client path alive across production unit stops so
 # UDP denial can't be explained by stopping the echo server or client.

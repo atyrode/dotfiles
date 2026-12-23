@@ -257,6 +257,8 @@ in
     inherit ipv4;
   };
 
+  # Caddy's automatic redirect to HTTPS carries its name; the `http://` site below replaces it.
+  services.caddy.globalConfig = "auto_https disable_redirects\n";
   services.caddy.extraConfig = ''
     # Stops whoever has not signed in; used by every development site
     # (modules/nixos/myparcelle-dev-gate.nix).
@@ -294,6 +296,14 @@ in
     (dev_gate_traces) {
       header -Server
       header -Via
+      # What Caddy answers itself: a body too large, a site or the gate that is down.
+      handle_errors {
+        header -Server
+        header Cache-Control no-store
+        @hook path /_hooks/github
+        respond @hook 401
+        respond "" {err.status_code}
+      }
     }
     # Sign-in itself, on one site: Google knows a single return address. Every
     # other address, oauth2-proxy's own pages included, is an ordinary one.
@@ -379,7 +389,6 @@ in
         }
       }
     }
-    # Caddy's own redirect to HTTPS would carry its name.
     http:// {
       import dev_gate_traces
       redir https://{host}{uri} 308

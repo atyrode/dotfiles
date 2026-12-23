@@ -4,6 +4,7 @@ router, the webhook receiver, and Google. The first four record what reached the
 
 import base64
 import json
+import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -37,7 +38,9 @@ class Site(BaseHTTPRequestHandler):
     def serve(self, port, url, _body):
         with SEEN.open("a") as seen:
             seen.write(json.dumps({"port": port, "path": self.path, "headers": self.headers.items()}) + "\n")
-        if port == 4310:
+        if self.headers.get("X-Test-Down"):
+            self.connection.shutdown(socket.SHUT_RDWR)
+        elif port == 4310:
             self.answer(401, "bad signature")
         elif port == 8082 and Path("/tmp/keycloak-down").exists():
             self.answer(503)

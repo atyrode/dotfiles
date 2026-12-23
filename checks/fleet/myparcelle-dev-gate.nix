@@ -117,10 +117,11 @@ pkgs.testers.runNixOSTest {
 
     def heard(address, arguments=""):
         """All a stranger receives, headers included, without the address asked for and what changes each time."""
-        said = machine.succeed(f"ip netns exec myparcelle-preview curl -q -sk -m 20 --resolve '*:443:${address.ipv4}' -D - {arguments} '{address}'")
+        said = machine.succeed(f"ip netns exec myparcelle-preview curl -q -sk -m 20 --connect-to '::${address.ipv4}:' -D - {arguments} '{address}'")
         said = said.replace("\r", "")
         said = re.sub(r"(?im)^(date|content-length):.*$", "", said)
         said = re.sub(r"[a-z0-9.-]*myparcelle\.tyrode\.dev", "ADDRESS", said).replace("ADDRESS" + quote(urlsplit(address).path, safe=""), "ADDRESS")
+        said = re.sub(rf"ADDRESS{re.escape(urlsplit(address).path)}(?=\n)", "ADDRESS", said)
         said = re.sub(r"(state|code_challenge)=[^&\"\s]*|_[\w-]+_csrf=[^;]*", "", said)
         assert not re.search(TELLING, said, re.I), said
         return said
@@ -273,9 +274,12 @@ pkgs.testers.runNixOSTest {
         absent = "https://pr-99999.preview.myparcelle.tyrode.dev"
         everywhere = [DEV + "/", AUTH + "/", PREVIEW + "/", absent + "/", DEV + "/storybook/", AUTH + "/admin/", AUTH + "/realms/myparcelle/account/", DEV + "/robots.txt",
                       DEV + "/favicon.ico", DEV + "/_hooks/github", DEV + "/oauth2/sign_in", DEV + "/oauth2/userinfo", DEV + "/oauth2/static/css/bulma.min.css"]
-        for request in (PAGE, "", "-d x", "-I", "-X OPTIONS -H 'Origin: https://a.example'"):
+        machine.succeed("head -c 1500000 /dev/zero >/tmp/large")
+        for request in (PAGE, "", "-d x", "-d x -H 'X-Test-Down: 1'", "-H 'Expect:' --data-binary @/tmp/large", "-I", "-X OPTIONS -H 'Origin: https://a.example'"):
             answers = {heard(address, request) for address in everywhere}
             assert len(answers) == 1, (request, answers)
+        plain = {heard(address.replace("https://", "http://"), PAGE) for address in everywhere}
+        assert len(plain) == 1 and "308" in next(iter(plain)), plain
         for address in ("start", "start?rd=%2F%2Fevil.example", "callback", "callback?state=x&code=y", "again"):
             heard(f"{DEV}/oauth2/{address}", PAGE)
         assert "bad signature" in machine.succeed("curl -sk --resolve '*:443:${address.ipv4}' -d x https://myparcelle.tyrode.dev/_hooks/github")
@@ -336,6 +340,7 @@ pkgs.testers.runNixOSTest {
         assert curl(f"{DEV}/")[0] == 401
         machine.succeed("systemctl stop dev-gate")
         assert curl(f"-b /tmp/bo@example.test {DEV}/")[0] == 502
+        assert " 502" in heard(f"{DEV}/", PAGE)
         assert curl(f"{DEV}/", "itself")[0] == 200
         machine.shutdown()
         machine.start()

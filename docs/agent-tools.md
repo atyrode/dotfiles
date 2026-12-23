@@ -667,7 +667,10 @@ sops-nix ([secrets.md](secrets.md)) since ADR 0008 superseded
 Trusted authentication uses the canonical OMP broker backed by the `default`
 profile on the machine [`fleet/auth-broker.json`](../fleet/auth-broker.json)
 names. [`modules/shared/omp-auth-broker.nix`](../modules/shared/omp-auth-broker.nix)
-owns the loopback service and other machines' SSH forwarding target.
+owns the loopback service and other machines' SSH forwarding target. On those
+machines `omp-settings` also declares `auth.broker.url` in
+`~/.omp/agent/config.yml`, so terminal OMP and Tern both use the broker; other
+homes get no broker URL.
 [Secrets](secrets.md#declaring-a-secret) owns bearer-token generation, placement,
 audiences and rotation. Until the token is placed the service does not start;
 `atyrode doctor provisioning` reports the owed generation.

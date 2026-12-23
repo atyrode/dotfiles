@@ -1,8 +1,28 @@
-{ python3, writeShellApplication }:
+{
+  python3,
+  writeShellApplication,
+  writeText,
+  authBrokerUrl ? null,
+}:
 
 let
   python = python3.withPackages (ps: [ ps.ruamel-yaml ]);
   name = "omp-settings";
+  # A file, not a shell variable, so that Tern, started outside a shell, finds
+  # the broker too. The bearer token stays in ~/.omp/auth-broker.token.
+  plainSeed =
+    if authBrokerUrl == null then
+      ./config/plain-seed.yml
+    else
+      writeText "plain-seed.yml" (
+        builtins.readFile ./config/plain-seed.yml
+        + ''
+
+          auth:
+            broker:
+              url: ${authBrokerUrl}
+        ''
+      );
 in
 (writeShellApplication {
   inherit name;
@@ -19,7 +39,7 @@ in
     config="$(profile_file config)"
     models="$(profile_file models)"
     exec ${python}/bin/python3 ${../apply-settings/apply_settings.py} \
-      --target "$config" --settings ${./config/plain-seed.yml} \
+      --target "$config" --settings ${plainSeed} \
       --target "$models" --settings ${./config/models-seed.yml} "$@"
   '';
 }).overrideAttrs

@@ -31,6 +31,9 @@ class Site(BaseHTTPRequestHandler):
     def do_POST(self):
         self.do_GET()
 
+    def do_DELETE(self):
+        self.do_GET()
+
     def do_GET(self):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
         self.serve(self.server.server_port, urlsplit(self.path), body)
@@ -46,6 +49,10 @@ class Site(BaseHTTPRequestHandler):
             self.answer(503)
         elif url.path.endswith("/openid-connect/token"):
             self.answer(400, '{"error":"unsupported_grant_type"}')
+        elif port == 4173 and url.path == "/api/v1/auth/guard":
+            # As the application: the raw address decides, and a user is enough outside /admin/.
+            allowed = ("role=admin",) if self.headers.get("X-Forwarded-Uri", "").startswith("/admin/") else ("role=admin", "role=user")
+            self.answer(204 if any(role in self.headers.get("Cookie", "") for role in allowed) else 401)
         else:
             self.answer(200, f"site {port}")
 
@@ -80,6 +87,6 @@ class Google(Site):
         self.answer(302, Location=f"{RETURN}?code={person}&state={quote(query['state'], safe=':')}")
 
 
-for port, handler in ((4173, Site), (4300, Site), (4310, Site), (8082, Site), (5000, Google)):
+for port, handler in ((4173, Site), (4300, Site), (4310, Site), (8026, Site), (8082, Site), (5000, Google)):
     server = ThreadingHTTPServer(("127.0.0.1", port), handler)
     threading.Thread(target=server.serve_forever).start()

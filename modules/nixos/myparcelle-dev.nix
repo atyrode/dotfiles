@@ -65,6 +65,32 @@ in
         }
       }
       import dev_gate_door
+      # The mailbox that keeps every mail dev sends (myParcelle's
+      # deploy/dev-surface.md § A made-up person). Those mails hold sign-in links:
+      # the gate first, then the application, which asks for an administrator.
+      @mailbox path /admin/courrier /admin/courrier/*
+      handle @mailbox {
+        route {
+          import dev_gate
+          forward_auth 127.0.0.1:4173 {
+            uri /api/v1/auth/guard
+            # Always this address, never the one asked for: Caddy matches the
+            # decoded path, the application reads the raw one, and for
+            # /%61dmin/courrier/ it would accept any user.
+            header_up X-Forwarded-Uri /admin/courrier/
+            # A person's session only, no agent's token.
+            header_up -Authorization
+            # The question is never itself a WebSocket.
+            header_up -Connection
+            header_up -Upgrade
+          }
+          header >Cache-Control no-store
+          reverse_proxy 127.0.0.1:8026 {
+            header_up -Cookie
+            header_up -Authorization
+          }
+        }
+      }
       handle {
         import dev_gate
         encode zstd gzip

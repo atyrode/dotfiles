@@ -301,6 +301,9 @@ sudo systemctl start dev-gate-off     # off at once, no rebuild
   therefore the way in when Google or the gate is down.
 - The preview namespace is a stranger, apart from the four Keycloak addresses a
   preview's server calls.
+- `/admin/courrier` on dev is the mailbox that keeps every mail dev sends, on
+  loopback port 8026. Behind the gate, the application must also recognise an
+  administrator's session; without the mailbox service it answers an error.
 - A capture from CI carries a pass, a random file name in
   `/run/dev-gate-passes` that myParcelle's `review:remote` creates and that is
   withdrawn within two hours.

@@ -317,6 +317,45 @@ pkgs.testers.runNixOSTest {
         machine.succeed(f"touch -d '116 minutes ago' /run/dev-gate-passes/{PASS}; systemctl start dev-gate-passes")
         assert curl(f"-b __Secure-dev_gate_pass={PASS} {DEV}/")[0] == 401
 
+    with subtest("dev's mailbox opens for an administrator past the gate, and for nobody else"):
+        addresses = ["/admin/courrier", "/admin/courrier/", "/admin/courrier/api/v1/messages", "/%61dmin/courrier/", "/admin/%63ourrier/view/latest.html", "/admin//courrier/",
+                     "/x/../admin/courrier/", "/ADMIN/courrier/", "/admin/courrier/%2e%2e/courrier/", "/admin/courrier/?returnTo=/"]
+        requests = [PAGE, "", "-X DELETE", "-d x", "-H 'X-Forwarded-Uri: /'", "-H 'Authorization: Bearer role=admin'",
+                    "--http1.1 -H 'Connection: Upgrade' -H 'Upgrade: websocket'"]
+
+
+        def mailbox(who):
+            before = len(seen())
+            answers = {}
+            for address in addresses:
+                for request in requests:
+                    answers[address, request] = curl(f"--path-as-is {request} {who} '{DEV}{address}'")[0]
+            return answers, [entry for entry in seen()[before:] if entry["port"] == 8026]
+
+
+        past = "-b '" + "; ".join(f"{line.split()[5]}={line.split()[6]}" for line in machine.succeed("cat /tmp/bo@example.test").splitlines() if "__Secure-" in line)
+        # Addresses that only look like it are the application's, never the mailbox's.
+        for address in ("/admin/courriers", "/admin", "/admin/courrier.html"):
+            before = len(seen())
+            curl(f"--path-as-is {past}; role=admin' '{DEV}{address}'")
+            assert all(entry["port"] != 8026 for entry in seen()[before:]), address
+        for who in ("", "-b role=admin", f"{past}'", f"{past}; role=user'"):
+            answers, reached = mailbox(who)
+            assert reached == [] and 200 not in answers.values(), (who[-12:], reached, answers)
+        answers, reached = mailbox(f"{past}; role=admin'")
+        assert len(reached) == len(answers) and set(answers.values()) == {200}, {key: value for key, value in answers.items() if value != 200}
+        for entry in reached:
+            names = {name.lower() for name, _ in entry["headers"]}
+            assert not names & {"cookie", "authorization"}, entry
+        assert "no-store" in machine.succeed(f"ip netns exec myparcelle-preview curl -q -sk --resolve '*:443:${address.ipv4}' -D - -o /dev/null {past}; role=admin' {DEV}/admin/courrier/")
+        # Another site, a preview included, has its own address: nothing there leads to the mailbox.
+        for site in (AUTH, PREVIEW):
+            before = len(seen())
+            curl(f"{past}; role=admin' {site}/admin/courrier/")
+            assert all(entry["port"] != 8026 for entry in seen()[before:])
+        guard = [entry for entry in seen() if entry["path"] == "/api/v1/auth/guard"]
+        assert guard and not [entry for entry in guard if "upgrade" in {name.lower() for name, _ in entry["headers"]}]
+
     with subtest("someone Google knows but nobody admitted"):
         assert sign_in("eve@example.test", DEV + "/")[0] == 403
         body = machine.succeed("cat /tmp/body")

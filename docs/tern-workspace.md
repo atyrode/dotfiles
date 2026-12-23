@@ -69,6 +69,22 @@ needs `omp` on its own daemon host for quota data; the widget's display
 without `omp` and Windows rendering of `material`, `opacity`, `blur` and
 `system_traffic_lights` have not been verified on hardware.
 
+### Lighter on battery
+
+On the Mac, the `power-saver` plugin
+([source](../modules/home/tern/power-saver/window.luau)) asks macOS every 15
+seconds how strong the charger is.
+
+| Power | `material` | `frame_rate` |
+|---|---|---|
+| Charger of 30 W or more | Glass | display |
+| Battery, or a charger under 30 W | Solid | 30 |
+
+It sets these two when Tern starts, when plugins are reloaded and when the
+power changes. A look chosen by hand in between stays until then. A charger that
+does not report its power changes nothing. `atyrode apply` leaves `material` to
+the plugin on the Mac; the value in the shared JSON is for the other machines.
+
 ### Windows browser blocks: WebGL
 
 Tern 0.9.39 with ABKit 0.2.6 cannot render WebGL maps in Windows browser

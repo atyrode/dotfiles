@@ -18,4 +18,10 @@
   xdg.configFile."tern/plugins/away-switch.path" = lib.mkIf (
     (config.home.sessionVariables.ATYRODE_HOST or null) == "dev-01"
   ) { text = "${./away-switch}\n"; };
+
+  # Lightens the window on battery or a weak charger. It asks macOS, so it is
+  # for Macs only. docs/tern-workspace.md#lighter-on-battery
+  home.file."Library/Application Support/Tern/plugins/power-saver.path" =
+    lib.mkIf pkgs.stdenv.hostPlatform.isDarwin
+      { text = "${./power-saver}\n"; };
 }

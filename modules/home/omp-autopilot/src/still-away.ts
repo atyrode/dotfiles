@@ -5,7 +5,7 @@ import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { readDial } from "./dial.ts";
 
 const STILL_AWAY = "He is still away: writing to you does not end it. Answer and act on what he says. "
-  + "If he offers to decide or help, send what frees the most work, one form at a time, for as long as he keeps answering; then go on as away.";
+  + "If he says that he is available, send one form, once, with what frees the most work. Then go on as away, without another form until he offers again.";
 
 export default function stillAway(pi: ExtensionAPI): void {
   let wrote = false; // he sent a message that the agent has not got yet

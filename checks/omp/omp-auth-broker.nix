@@ -14,6 +14,43 @@ let
   linuxClientService = linuxClientAgentTools.systemd.user.services.atyrode-omp-auth-brokers;
   darwinBrokerAgent = darwinAgentTools.launchd.agents.atyrode-omp-auth-brokers;
   clientTarget = "alex@broker.example";
+  portableAgentTools =
+    fixtures.evalAgentTools
+      (
+        pkgs
+        // {
+          stdenv = pkgs.stdenv // {
+            hostPlatform = pkgs.stdenv.hostPlatform // {
+              isLinux = true;
+              isDarwin = false;
+            };
+          };
+        }
+      )
+      {
+        authBroker = { };
+      };
+  darwinArmAgentTools = fixtures.evalAgentTools (
+    pkgs
+    // {
+      stdenv = pkgs.stdenv // {
+        hostPlatform = pkgs.stdenv.hostPlatform // {
+          isLinux = false;
+          isDarwin = true;
+          isAarch64 = true;
+        };
+      };
+    }
+  ) { };
+  findOmpSettings =
+    cfg:
+    lib.findFirst (
+      pkg: lib.getName pkg == "omp-settings"
+    ) (throw "missing omp-settings") cfg.home.packages;
+  serveOmpSettings = findOmpSettings linuxAgentTools;
+  tunnelOmpSettings = findOmpSettings linuxClientAgentTools;
+  portableOmpSettings = findOmpSettings portableAgentTools;
+  darwinArmOmpSettings = findOmpSettings darwinArmAgentTools;
 
   # The role is decided in Nix and the service exists only with one: a home
   # that is not a clan machine runs neither a broker nor a tunnel. Evaluated
@@ -135,5 +172,42 @@ pkgs.runCommand "check-agent-auth-broker" { } ''
     ''}
     wait "$supervisor_pid"
     supervisor_pid=""
+
+    # Clan hosts (both serve and tunnel) declare auth.broker.url through
+    # omp-settings so both terminal omp and GUI Tern reach the loopback broker;
+    # portable homes (role = null) must not declare a broker URL. Apple Silicon
+    # macOS also declares the static local oMLX model catalog.
+    for pair in \
+      "serve:${serveOmpSettings}" \
+      "tunnel:${tunnelOmpSettings}" \
+      "darwin-arm:${darwinArmOmpSettings}" \
+      "portable:${portableOmpSettings}"; do
+      label="''${pair%%:*}"
+      pkg="''${pair#*:}"
+      home_dir="$TMPDIR/settings-$label"
+      mkdir -p "$home_dir"
+      HOME="$home_dir" "$pkg/libexec/atyrode/omp-settings" apply >/dev/null
+      if [[ "$label" == portable ]]; then
+        ${pkgs.yq-go}/bin/yq -o=json '.' "$home_dir/.omp/agent/config.yml" | ${pkgs.jq}/bin/jq -e '
+          (.auth.broker.url // null) == null
+        ' >/dev/null
+      else
+        ${pkgs.yq-go}/bin/yq -o=json '.' "$home_dir/.omp/agent/config.yml" | ${pkgs.jq}/bin/jq -e '
+          .auth.broker.url == "http://127.0.0.1:46171"
+        ' >/dev/null
+      fi
+      if [[ "$label" == darwin-arm ]]; then
+        ${pkgs.yq-go}/bin/yq -o=json '.' "$home_dir/.omp/agent/models.yml" | ${pkgs.jq}/bin/jq -e '
+          .providers.omlx.baseUrl == "http://127.0.0.1:8000/v1" and
+          .providers.omlx.auth == "none" and
+          ([.providers.omlx.models[].id] == ["Qwen3.5-9B-4bit", "gemma-4-e4b-it-4bit"])
+        ' >/dev/null
+      else
+        ${pkgs.yq-go}/bin/yq -o=json '.' "$home_dir/.omp/agent/models.yml" | ${pkgs.jq}/bin/jq -e '
+          (.providers | has("omlx")) | not
+        ' >/dev/null
+      fi
+    done
+
     touch "$out"
 ''

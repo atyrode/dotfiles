@@ -18,11 +18,11 @@ pkgs.runCommand "check-atyrode-runtime"
     ${fixtures.gitNh}
     ${fixtures.identity}
     # Runtime discovery is read-only and versioned. `runtime list` enumerates
-    # launchable model runtimes. A generic Nix build host has no
-    # WSL GPU passthrough, so the one model runtime advertises as unsupported
-    # without allocating machine state or attempting a download.
-    runtime_list="$(env -u WSL_DISTRO_NAME atyrode runtime list --json)"
-    jq -e 'length == 1
+    # launchable model runtimes without allocating machine state or downloading.
+    runtime_list="$(env -u WSL_DISTRO_NAME OMLX_PORT=0 atyrode runtime list --json)"
+    jq -e --argjson isDarwinArm ${
+      if pkgs.stdenv.hostPlatform.isDarwin && pkgs.stdenv.hostPlatform.isAarch64 then "true" else "false"
+    } 'length == 2
       and .[0].schemaVersion == 1
       and .[0].name == "local-qwen"
       and .[0].label == "Local Qwen 3.8 27B"
@@ -30,6 +30,12 @@ pkgs.runCommand "check-atyrode-runtime"
       and .[0].applicable == false
       and .[0].estimatedDiskBytes == 40000000000
       and (.[0].reason | contains("WSL2"))
+      and .[1].schemaVersion == 1
+      and .[1].name == "local-mlx"
+      and .[1].model == "Qwen3.5-9B-4bit"
+      and .[1].applicable == $isDarwinArm
+      and (if $isDarwinArm then .[1].phase == "available" else (.[1].phase == "unsupported" and (.[1].reason | contains("Apple Silicon"))) end)
+      and .[1].estimatedDiskBytes == 12000000000
       and all(.[]; has("estimatedDiskBytes"))' <<<"$runtime_list" >/dev/null
     test ! -e "$XDG_CONFIG_HOME/atyrode/runtime"
     test ! -e "$XDG_STATE_HOME/atyrode/runtime"
@@ -104,6 +110,42 @@ pkgs.runCommand "check-atyrode-runtime"
     ' >/dev/null
     test "$(stat -c %a "$models_profile")" = 600
     test "$(stat -c %a "$local_only_profile")" = 600
+
+    # Verify the Apple Silicon local-mlx isolated offline OMP profile contract.
+    mlx_write_omp_profile
+    mlx_models_profile="$HOME/.omp/profiles/local-mlx/agent/models.yml"
+    mlx_local_only_profile="$HOME/.omp/profiles/local-mlx/agent/local-only.yml"
+    ${pkgs.yq-go}/bin/yq -o=json '.' "$mlx_models_profile" | jq -e '
+      (.providers | keys) == ["omlx"] and
+      .providers.omlx.api == "openai-completions" and
+      .providers.omlx.baseUrl == "http://127.0.0.1:8000/v1" and
+      .providers.omlx.auth == "none" and
+      ([.providers.omlx.models[].id] == ["Qwen3.5-9B-4bit", "gemma-4-e4b-it-4bit"]) and
+      (.providers.omlx.models | all(.reasoning == true and .contextWindow == 65536 and .maxTokens == 16384))
+    ' >/dev/null
+    ${pkgs.yq-go}/bin/yq -o=json '.' "$mlx_local_only_profile" | jq -e '
+      . as $profile
+      | .models.offline == true
+      and (.modelRoles | keys) ==
+        ["advisor", "commit", "default", "memory", "plan", "slow", "smol", "task", "tiny", "vision", "widget"]
+      and (.modelRoles | all(split(":")[0] == "omlx/Qwen3.5-9B-4bit"))
+      and (["smol", "memory"] | all(
+        . as $role | $profile.modelRoles[$role] | split(":")[1] == "medium"
+      ))
+      and (["tiny", "commit", "vision", "widget"] | all(
+        . as $role | $profile.modelRoles[$role] | split(":")[1] == "low"
+      ))
+      and (.task // {} | has("agentModelOverrides") | not)
+      and .retry.enabled == true
+      and .retry.modelFallback == false
+      and .retry.fallbackChains == {widget: [], memory: [], vision: []}
+      and .advisor.enabled == false
+      and .compaction.methodOrder == ["soft"]
+      and .compaction.reserveTokens >= 20480
+      and .compaction.autoContinue == true
+    ' >/dev/null
+    test "$(stat -c %a "$mlx_models_profile")" = 600
+    test "$(stat -c %a "$mlx_local_only_profile")" = 600
 
     # Lifecycle locking uses flock and /proc/<pid>/stat parsing handles spaces
     # and parentheses in comm.

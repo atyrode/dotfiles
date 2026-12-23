@@ -23,6 +23,10 @@ let
   # placed refuses to serve rather than inventing a token no client holds.
   bcfg = cfg.authBroker;
   brokerBind = "127.0.0.1:46171";
+  ompSettingsPackage = pkgs.omp-settings.override {
+    authBrokerUrl = if bcfg.role != null then "http://${brokerBind}" else null;
+    includeOmlxModels = pkgs.stdenv.hostPlatform.isDarwin && pkgs.stdenv.hostPlatform.isAarch64;
+  };
   rawOmpPackage = cfg.ompPackage.rawOmp or pkgs.omp;
   rawOmp = lib.getExe rawOmpPackage;
   brokerSupervisor = pkgs.writeShellScript "omp-auth-broker" (
@@ -253,7 +257,7 @@ in
       {
         home.packages = [
           cfg.ompPackage
-          pkgs.omp-settings
+          ompSettingsPackage
         ]
         # The agents' gh (pkgs/omp-configured/agent-gh.bash) holds the quota
         # policy where this marker is in the user's profile (libexec/atyrode is

@@ -534,6 +534,12 @@ has no active or queued requests and no new token activity, then stops the
 container and releases its GPU memory. A new session or direct API activity
 resets the deadline; stale leases from crashed processes are discarded.
 
+On Apple Silicon macOS, `atyrode runtime run local-mlx` starts the local oMLX
+server on `http://127.0.0.1:8000/v1` (serving `Qwen3.5-9B-4bit` and
+`gemma-4-e4b-it-4bit` with SSD-backed KV prefix caching) and opens OMP in an
+isolated offline profile (`--profile local-mlx --offline`) without cloud broker
+credentials. `atyrode runtime stop local-mlx` stops the managed server.
+
 Diagnostics use stable non-zero exits for invalid input, missing files or
 tools, identity mismatches, and activation failure, and never expose
 credentials. `doctor system` audits the boundary that package installation

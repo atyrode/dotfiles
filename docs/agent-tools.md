@@ -634,13 +634,14 @@ removing undeclared keys; it does not clean up retired routing overrides.
 `omp-native-routing` runs the offline experiment against the pinned bundle,
 including strict native specialist output schemas.
 
-`atyrode runtime run local-qwen` emits only native shared `modelRoles`, all
-pointing to the selected local Qwen model, including advisor if later enabled.
+`atyrode runtime run local-qwen` (WSL2 + CUDA) and `atyrode runtime run
+local-mlx` (Apple Silicon macOS + oMLX) emit only native shared `modelRoles`,
+all pointing to the selected local model, including advisor if later enabled.
 Widget and vision declare that local selector at low and memory at medium,
 each with its own empty fallback chain; global model fallback remains disabled.
-Its isolated profile disables model fallback and advisor by default, retains
-the local compaction reserve, and does not forward cloud broker credentials.
-It never needs named-agent roles or per-agent overrides to select local work.
+Their isolated profiles disable model fallback and advisor by default, retain
+the local compaction reserve, and do not forward cloud broker credentials.
+They never need named-agent roles or per-agent overrides to select local work.
 
 ### Speech models
 
@@ -663,7 +664,10 @@ sops-nix ([secrets.md](secrets.md)) since ADR 0008 superseded
 Trusted authentication uses the canonical OMP broker backed by the `default`
 profile on the machine [`fleet/auth-broker.json`](../fleet/auth-broker.json)
 names. [`modules/shared/omp-auth-broker.nix`](../modules/shared/omp-auth-broker.nix)
-owns the loopback service and other machines' SSH forwarding target.
+owns the loopback service and other machines' SSH forwarding target, and
+`omp-settings` reconciles `auth.broker.url: http://127.0.0.1:46171` into
+`~/.omp/agent/config.yml` on clan machines (leaving portable profiles unset) so
+both terminal `omp` and GUI Tern use the shared broker automatically.
 [Secrets](secrets.md#declaring-a-secret) owns bearer-token generation, placement,
 audiences and rotation. Until the token is placed the service does not start;
 `atyrode doctor provisioning` reports the owed generation.

@@ -169,8 +169,8 @@ Native access on Android is optional and separate from both WireGuard and browse
 
 1. **Phone only:** in the Android WireGuard app, set the peer's keepalive to `25`, save and turn the tunnel on. A recent **Latest handshake** must appear, with Wi-Fi off as well. The Mac's tunnel is already on.
 2. In Tern, add a host by address: `10.219.83.1:8376`, username `alex`. Keep the existing host: it is the way in without the tunnel.
-3. Compare the fingerprint with the one the existing host shows. It is the same Tern, so it must be identical; stop if it differs.
-4. Open the new entry. It stops answering when the tunnel is off, which is how to tell which way is in use.
+3. Open the new entry with the tunnel on. Tern may ask nothing, because it already knows this host key; if it asks, the fingerprint must be the one of the existing host.
+4. To see that the tunnel carries it, look at the WireGuard app while typing: the handshake is recent and the transfer counters rise. The entry's name proves nothing, since Tern tries every address it knows for the same host from either entry.
 
 To withdraw it, empty `operatorHost.peers`, publish and apply on `dev-01`.
 

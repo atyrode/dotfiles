@@ -35,6 +35,26 @@ pkgs.runCommand "check-atyrode-generations"
     touch "$XDG_STATE_HOME/nix/profiles/home-manager"
     export ATYRODE_GEN_PROFILE="$XDG_STATE_HOME/nix/profiles/home-manager"
     ln -s "$ATYRODE_TEST_CANDIDATE" "$ATYRODE_GEN_PROFILE-2-link"
+
+    # A system profile without /run/current-system: the boot job did not run.
+    # Refused before anything is resolved or downloaded, with the way back.
+    lost_link() {
+      ATYRODE_GEN_PROFILE="$ATYRODE_TEST_CURRENT" _ATYRODE_TEST_CURRENT_SYSTEM="$TMPDIR/lost-link" "$@" 2>&1
+    }
+    set +e
+    lost="$(lost_link atyrode apply)"
+    lost_status="$?"
+    set -e
+    test "$lost_status" = 69 || { echo "a lost system link must refuse apply: $lost_status $lost" >&2; exit 1; }
+    grep -qF "sudo ln -sfn \"\$(readlink -f $ATYRODE_TEST_CURRENT)\" $TMPDIR/lost-link" <<<"$lost" \
+      || { echo "the refusal must say how to put the link back: $lost" >&2; exit 1; }
+    if grep -qE 'ls-remote|nix build' <<<"$lost"; then
+      echo "a lost system link must refuse before any download: $lost" >&2
+      exit 1
+    fi
+    # A plan compares nothing, so it still works.
+    lost_link atyrode apply --repo "$HOME/nix-dotfiles" --plan > /dev/null
+
     # Exercise the packaged local-qwen lease/reaper lifecycle state machine.
     ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
       ${pkgs.runtimeShell} ${../fixtures/local-qwen-lifecycle.sh} ${atyrode}/libexec/atyrode-runtime

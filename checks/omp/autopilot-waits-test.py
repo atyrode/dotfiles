@@ -133,7 +133,25 @@ with tempfile.TemporaryDirectory(prefix="autopilot-waits-") as temporary:
         time.sleep(20)
         session.drain()
         require(session.shown == [], f"spoke after it was switched off: {session.shown}")
-    install(f"{{ away: {short}, available: {short}, fast: {short} }}")
+        require(session.statuses[-1] is None, f"the status stayed: {session.statuses[-3:]}")
+        dial("available")
+        install(f"{{ away: {short}, available: {short}, fast: {short} }}")
+        time.sleep(8)
+        session.drain()
+        require(session.statuses[-1] == "available · 0 working · 1 waiting", f"the status did not return: {session.statuses[-3:]}")
+    dial("away")
+
+    # In plan mode the check starts no turn, but coming back does.
+    with Session(home, tools=TOOLS, settings=SETTINGS) as session:
+        session.send(run(spawn(Alpha=WAITS)))
+        shows(session, "away · 0 working · 1 waiting")
+        session.send("/plan on")
+        session.drain()
+        require(session.rpc.request("get_state", allow_inference=True)["planModeEnabled"], "not in plan mode")
+        session.quiet(12)
+        steps = len(session.requests())
+        session.send("/here")
+        wait_for(lambda: len(session.requests()) > steps, "the turn after coming back")
 
     # An agent that works longer than the limit does not wait: nothing is said.
     dial("available")

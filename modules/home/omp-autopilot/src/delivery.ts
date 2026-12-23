@@ -8,11 +8,12 @@ export interface Delivery {
   working(): boolean;
   /**
    * Adds a message at the next step of a running turn, or to an idle session.
-   * `wake` starts a turn in an idle one. Returns false when it cannot be sent
+   * `wake` starts a turn in an idle one, for the regular check or for a command
+   * the operator typed. Returns false when it cannot be sent
    * now: while OMP compacts after a finished run, a queued message would start
    * a turn nobody asked for.
    */
-  send(ctx: ExtensionContext, message: Message, wake: boolean): boolean;
+  send(ctx: ExtensionContext, message: Message, wake?: "check" | "operator"): boolean;
 }
 
 export function trackDelivery(pi: ExtensionAPI): Delivery {
@@ -24,8 +25,9 @@ export function trackDelivery(pi: ExtensionAPI): Delivery {
     working: () => working,
     send(ctx, message, wake) {
       if (!working && !ctx.isIdle()) return false;
-      // An aside would not wake a session whose last run was interrupted.
-      pi.sendMessage(message, working ? { deliverAs: "aside" } : { triggerTurn: wake });
+      // OMP keeps an aside from starting a turn after an interrupt and in plan
+      // mode. That is right for the check, not for a command he typed.
+      pi.sendMessage(message, working || wake === "check" ? { deliverAs: "aside" } : { triggerTurn: wake === "operator" });
       return true;
     },
   };

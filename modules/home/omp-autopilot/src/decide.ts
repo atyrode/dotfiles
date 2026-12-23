@@ -19,7 +19,7 @@ export const DAILY_MESSAGES = 30;
 const NAMED_AT_MOST = 10;
 
 /** Tried with real models: as open questions this led to another `wait`, not to work. */
-const ASK = "Do not wait again yet: results arrive on their own. Look at the list of open work (tracker, roadmap or todo) and start the next piece that does not need these results, yourself or with an agent. "
+const ASK = "Do not wait again yet: results arrive on their own. Answer any agent that waits for you first. Look at the list of open work (tracker, roadmap or todo) and start the next piece that does not need these results, yourself or with an agent. "
   + "Split or prepare a piece that needs them only in part, and stop what is no longer needed. Wait again only when every open piece needs a result, and then say in one line which.";
 
 export interface Situation {

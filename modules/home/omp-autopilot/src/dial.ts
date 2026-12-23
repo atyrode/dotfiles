@@ -107,7 +107,7 @@ export function registerDial(pi: ExtensionAPI, delivery: Delivery, changed: (ctx
     }
     // He is there: present what is ready. An empty conversation has nothing.
     const wake = typed?.wake === true && state !== "away" && answered(ctx);
-    if (!delivery.send(ctx, notice(state), wake)) return;
+    if (!delivery.send(ctx, notice(state), wake ? "operator" : undefined)) return;
     heard = modeOf(state);
     typed = undefined;
   }

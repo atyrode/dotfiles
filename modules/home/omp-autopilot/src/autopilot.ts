@@ -13,9 +13,10 @@ export function autopilot(pi: ExtensionAPI, limits: Record<Mode, Limits> = LIMIT
   let main: ExtensionContext | undefined; // set in the main session only
   let dial: DialState = "unknown";
   let status: string | undefined;
+  let off = false; // switched off in the settings while the session is open
 
   function showStatus() {
-    if (!main) return;
+    if (!main || off) return;
     let working = 0;
     let waiting = 0;
     for (const agent of agents.values()) {
@@ -57,7 +58,7 @@ export function autopilot(pi: ExtensionAPI, limits: Record<Mode, Limits> = LIMIT
       agents: agents.values(), named, lastMessage, messagesToday,
     });
     if (!message) return;
-    if (!delivery.send(ctx, { customType: "autopilot", content: message.text, display: true }, mode === "away")) return;
+    if (!delivery.send(ctx, { customType: "autopilot", content: message.text, display: true }, mode === "away" ? "check" : undefined)) return;
     lastMessage = now;
     messagesToday += 1;
     // Forget waits that are over, so that the set stays as small as the agents.
@@ -69,10 +70,18 @@ export function autopilot(pi: ExtensionAPI, limits: Record<Mode, Limits> = LIMIT
     if (ctx.agent.kind !== "main") return;
     ctx.setInterval(() => {
       // Switched off in the settings: OMP takes the commands away, but not the timer.
-      if (!pi.getCommands().some((command) => command.name === "waits")) return;
+      const wasOff = off;
+      off = !pi.getCommands().some((command) => command.name === "waits");
+      if (off !== wasOff) {
+        status = undefined;
+        if (off) ctx.ui.setStatus("autopilot", undefined);
+      }
+      if (off) return;
       // One pass covers the commands of all agents: worker threads share the process.
       lowerCommands();
-      check(ctx, pollDial(ctx));
+      const state = pollDial(ctx);
+      showStatus();
+      check(ctx, state);
     }, POLL_MS);
   });
 

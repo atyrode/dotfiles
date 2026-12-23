@@ -103,7 +103,7 @@ export function collect(entries: readonly SessionEntry[], checked?: Checked): It
   if (through === entries.length - 1) return [];
   const forms = new Map<string, unknown>();
   let items: Item[] = [];
-  let checking = false; // from a list to its end: the agent's report about the check itself
+  let checking = false; // from a list to its end, where the agent reports the check itself
   let turn = entries.slice(0, start).filter((entry) => entry.type === "message" && entry.message.role === "user").length;
   const his = (entry: SessionEntry, text: string) => {
     if (!text) return;
@@ -149,7 +149,8 @@ export function collect(entries: readonly SessionEntry[], checked?: Checked): It
       const text = entry.message.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n").trim();
       const latest = items.findLast((item) => item.answer !== undefined);
       const repeated = latest !== undefined && latest === items[0] && latest.id === checked?.through;
-      if (text && latest && !(repeated && (index <= seen || checking))) latest.answer += `${latest.answer ? "\n" : ""}${text}`;
+      const report = checking && /\bChecked \d+ items?\b/.test(text);
+      if (text && latest && !(repeated && (index <= seen || report))) latest.answer += `${latest.answer ? "\n" : ""}${text}`;
       for (const block of entry.message.content) {
         if (block.type === "toolCall" && block.name === "ask") forms.set(block.id, block.arguments.html);
       }

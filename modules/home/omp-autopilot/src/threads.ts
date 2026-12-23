@@ -1,6 +1,7 @@
 // The check that no request of the operator was lost: when he goes away, after a
 // compaction, and on /threads. An extension of its own, so that sessions that
 // are open when it is installed can load it.
+import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { type Checked, collect, DONE_TYPE, LIST_TYPE, type List, list } from "./collect.ts";
 import { trackDelivery } from "./delivery.ts";
@@ -24,7 +25,7 @@ function instruction({ text, count, left, cut }: List): string {
   const items = count === 1 ? "1 item" : `${count} items`;
   return `Check that no request of the operator was lost. If he has just asked for something, do that first. Below: ${items}, oldest first: what he wrote or answered, what you then really wrote to him, and lines from agents that may leave a point for him.
 ${missing.length > 0 ? `${missing.join(" ")} Until then the check is not complete: do not say that it is.` : "The list is complete for this chat."}
-For each request, remark or question of his, each promise you made him and each point left for him: where is it tracked, what is its state, who holds it? Compare with what you wrote below, not with what you remember: a question is answered only if the answer is there. Give a place to what has none. Answer what was not answered. Add subjects that you know only from messages between agents.
+For each request, remark or question of his, each promise you made him and each point left for him: where is it tracked, what is its state, who holds it? Compare with what you wrote below, not with what you remember: a question is answered only if the answer is there. Give a place to what has none. Answer what was not answered. A promise that you make in this answer counts too. Add subjects that you know only from messages between agents.
 Then tell him only what was lost and what waits for him. If nothing was lost, say so in one line. When that is done, end with this line: Checked ${items}.
 This list is private: a tracker gets the technical fact, never his words.
 
@@ -36,8 +37,8 @@ export function threads(pi: ExtensionAPI, checkedEvery = AT_MOST_EVERY): void {
   let dial: DialState | undefined; // as last seen
   let typedAway = false;
   let due: Due | undefined;
-  let everything = false; // /threads all: from the start of the conversation, until its first list is handled
-  let sent: (List & { due: Due }) | undefined; // a list the agent has not handled yet
+  let everything = false; // /threads all: the list that is due begins at the start of the conversation
+  let sent: (List & { id: string; due: Due; everything: boolean }) | undefined; // a list the agent has not handled yet
   let attempts = 0; // runs that ended without handling it
   let lastCheck = 0;
 
@@ -60,20 +61,29 @@ export function threads(pi: ExtensionAPI, checkedEvery = AT_MOST_EVERY): void {
       everything = false;
       return;
     }
-    return { found, message: { customType: LIST_TYPE, content: instruction(found), display: false, details: { through: found.through } } };
+    const id = randomUUID();
+    return { found, id, message: { customType: LIST_TYPE, content: instruction(found), display: false, details: { id } } };
   }
 
   /** Whether the list the agent has not handled yet is in the conversation. */
   function arrived(ctx: ExtensionContext): boolean {
     return ctx.sessionManager.getBranch().some((entry) => entry.type === "custom_message"
-      && entry.customType === LIST_TYPE && (entry.details as { through: string }).through === sent?.through);
+      && entry.customType === LIST_TYPE && (entry.details as { id: string }).id === sent?.id);
   }
 
-  function started(ctx: ExtensionContext, found: List) {
-    sent = { ...found, due: due ?? "later" };
+  function started(ctx: ExtensionContext, { found, id }: { found: List; id: string }) {
+    sent = { ...found, id, due: due ?? "later", everything };
     due = undefined;
+    everything = false;
     lastCheck = Date.now();
     ctx.ui.notify(`Checking that nothing was lost: ${found.count === 1 ? "1 item" : `${found.count} items`}${found.left > 0 ? `, ${found.left} more after these` : ""}`, "info");
+  }
+
+  /** The list was not handled: it comes again with the next turn. */
+  function again() {
+    everything ||= sent?.everything ?? false;
+    due ??= "rest";
+    sent = undefined;
   }
 
   function poll(ctx: ExtensionContext) {
@@ -81,19 +91,18 @@ export function threads(pi: ExtensionAPI, checkedEvery = AT_MOST_EVERY): void {
     if (sent && !delivery.working() && ctx.isIdle()) {
       // In plan mode it is in the conversation and waits for the next prompt. Otherwise it got lost on the way.
       if (arrived(ctx)) return;
-      sent = undefined;
-      due = "rest";
+      again();
     }
     if (!due || sent || (!delivery.working() && due !== "typed" && due !== "away")) return; // The next prompt brings it.
     const taken = take(ctx);
-    if (taken && delivery.send(ctx, taken.message, due === "typed" ? "operator" : "check")) started(ctx, taken.found);
+    if (taken && delivery.send(ctx, taken.message, due === "typed" ? "operator" : "check")) started(ctx, taken);
   }
 
   pi.on("before_agent_start", (_event, ctx) => {
     if (ctx.agent.kind !== "main") return;
     const taken = take(ctx);
     if (!taken) return;
-    started(ctx, taken.found);
+    started(ctx, taken);
     return { message: taken.message };
   });
 
@@ -104,30 +113,29 @@ export function threads(pi: ExtensionAPI, checkedEvery = AT_MOST_EVERY): void {
     const done = new RegExp(`\\bChecked ${sent.count} items?\\b`);
     if (!message.content.some((block) => block.type === "text" && done.test(block.text)) || !arrived(ctx)) return;
     pi.appendEntry(DONE_TYPE, { through: sent.through, seen: sent.seen } satisfies Checked);
-    if (sent.left > 0) due = sent.due === "typed" || (sent.due === "away" && dial === "away") ? sent.due : "rest";
+    if (sent.left > 0) due ??= sent.due === "typed" || (sent.due === "away" && dial === "away") ? sent.due : "rest";
     sent = undefined;
-    everything = false;
     attempts = 0;
   });
   // After an interrupt or an error, or when the agent did not finish it, it comes again with the next turn.
   pi.on("agent_end", (event, ctx) => {
-    if (!sent || ctx.agent.kind !== "main" || event.willContinue) return;
+    // A run that only waits for agents has ended for this purpose.
+    if (!sent || ctx.agent.kind !== "main" || (event.willContinue && !event.awaitingAsyncWork)) return;
     const last = event.messages.findLast((message) => message.role === "assistant");
     const stopped = last?.role === "assistant" && (last.stopReason === "aborted" || last.stopReason === "error");
     if (!stopped && !arrived(ctx)) return; // Still queued: the next run has it.
-    sent = undefined;
     if (!stopped) attempts += 1;
     if (attempts < ATTEMPTS) {
-      due = "rest";
+      again();
       return;
     }
+    sent = undefined;
     attempts = 0;
-    everything = false;
     ctx.ui.notify("The check for lost requests was not finished. /threads starts it again", "warning");
   });
   pi.on("session_compact", () => {
-    due = sent ? "rest" : due ?? "later";
-    sent = undefined;
+    if (sent) again();
+    else due ??= "later";
   });
   function reset() {
     due = sent = undefined;
@@ -142,6 +150,12 @@ export function threads(pi: ExtensionAPI, checkedEvery = AT_MOST_EVERY): void {
   pi.registerCommand("threads", {
     description: "Check that none of my requests was lost (\"all\": since the start)",
     handler: async (args, ctx) => {
+      if (sent && !delivery.working() && ctx.isIdle()) {
+        sent = undefined; // The agent stopped without handling it. He asks again.
+        attempts = 0;
+      } else if (sent) {
+        ctx.ui.notify("A check is running. The next one follows it", "info");
+      }
       everything = args.trim().toLowerCase() === "all";
       due = "typed";
       poll(ctx);

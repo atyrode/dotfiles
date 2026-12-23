@@ -87,7 +87,8 @@ test("his last item comes again with what the agent wrote after the list was mad
   expect(list(collect([asked]), asked.id)?.text).toContain("(nothing yet)");
   const late = [asked, said("Yes. I will send you a picture."), listed, said("Checked 1 items."), done];
   expect(list(collect(late, upTo(asked)), "")?.text).toBe("1. (again, for what you wrote since) He wrote: Is it safe?\n   You then wrote to him: Yes. I will send you a picture.");
-  // The report about the check itself is nothing new, a later message to him is.
+  // An answer to him after the list arrived is new, the report about the check itself is not, a later message to him is.
+  expect(collect([asked, listed, said("The picture comes tomorrow."), said("Checked 1 item."), done], upTo(asked))[0].answer).toBe("The picture comes tomorrow.");
   expect(collect([asked, listed, said("Checked 1 items."), done], upTo(asked))).toEqual([]);
   expect(collect([...late, said("The picture is ready.")], upTo(asked, late[1]))[0].answer).toBe("The picture is ready.");
 });

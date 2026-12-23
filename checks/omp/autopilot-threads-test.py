@@ -136,6 +136,26 @@ with tempfile.TemporaryDirectory(prefix="autopilot-threads-") as temporary:
         session.settled(4)
         has(checks(session)[-1], "Move the bench.", "Hello?")
 
+    # The same while an agent runs: the main agent only pauses, and he can ask again.
+    settings = {"tools": {"approvalMode": "yolo"}, "task": {"crossInstance": False, "isolation": {"enabled": False}},
+                "modelRoles": dict.fromkeys(("default", "task", "smol"), "autopilot-fixture/test")}
+    with Session(home, tools="bash,task,wait", settings=settings) as session:
+        steps = json.dumps([["bash", {"command": f"while [ ! -e {home / 'release'} ]; do sleep 0.2; done"}]])
+        session.send("RUN " + json.dumps([["task", {"context": "Fixture.", "tasks": [{"name": "Long", "task": f"DO {steps}", "solutionSpace": "None."}]}]]))
+        wait_for(lambda: len(session.requests()) == 2, "the agent")
+        time.sleep(1)
+        unfinished.touch()
+        session.send("/threads")
+        wait_for(lambda: len(checks(session)) == 1, "the check")
+        time.sleep(1)
+        unfinished.unlink()
+        session.send("/threads")
+        wait_for(lambda: len(checks(session)) == 2, "the second check")
+        time.sleep(1)
+        session.send("/threads")
+        session.drain()
+        require(session.notes[-1] == "Nothing new since the last check", f"not handled: {session.notes}")
+
     # /threads all survives an interrupt.
     with Session(home) as session:
         session.ask("Water the lawn.")

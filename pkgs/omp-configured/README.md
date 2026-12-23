@@ -40,9 +40,8 @@ those of sessions already open included, so that file is where a call becomes
 an agent's before the guard sees it: it carries the marker on which the guard
 asks for the agents' GitHub App credential, and a `gh` configuration with no
 stored login (see [Agents' GitHub App](../../docs/secrets.md#agents-github-app)).
-On dev-01 `omp` sets that configuration for its whole process tree too. `gh
-auth git-credential` still reaches the real `gh` with the stored login, for git
-over HTTPS; `gh auth token`, `--show-token` and every other `gh auth` command
+On dev-01 `omp` sets that configuration for its whole process tree too. git
+transport is unchanged; `gh auth token`, `--show-token` and every other `gh auth` command
 are refused. Without a usable launcher or pinned `bun` the shim refuses the
 call (exit 75) rather than run the real `gh` unguarded. The guard keeps a floor
 for merges, releases, production deploys and the WSL autoscaler and caps each

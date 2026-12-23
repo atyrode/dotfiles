@@ -77,12 +77,18 @@ repo_owner() {
 }
 
 # The account a call is for, as gh resolves its destination: a `gh api` path
-# naming one, then --repo, then GH_REPO, then the github.com remotes of the
-# checkout (a path's `{owner}` or `:owner` placeholder is filled from the same
-# repository context). Another host has none; remotes of several accounts, one of them
+# naming one; a pull request or issue URL as the selector of a `pr` or `issue`
+# command, or the repository a `repo` command takes (both over --repo, as in
+# gh); then --repo, then GH_REPO, then the github.com remotes of the checkout (a
+# path's `{owner}` or `:owner` placeholder is filled from the same repository
+# context). Another host has none; remotes of several accounts, one of them
 # enrolled, are ambiguous and refused.
 owner=''
-command='' subcommand='' endpoint='' selected='' seen='' hostname=${GH_HOST:-github.com} repo=${GH_REPO:-} expect=''
+command='' subcommand='' endpoint='' selector='' seen='' hostname=${GH_HOST:-github.com} repo=${GH_REPO:-} expect=''
+# The options of the command at hand that take a value, as gh declares them, so
+# that no value is taken for an endpoint or a selector and no flag without one
+# swallows the argument after it: long names between spaces, then short letters.
+long=' ' short=R
 for arg in "$@"; do
   if [[ -n $expect ]]; then
     case $expect in repo) repo=$arg ;; hostname) hostname=$arg ;; esac
@@ -90,49 +96,100 @@ for arg in "$@"; do
     continue
   fi
   case $arg in
-    -R | --repo) expect=repo ;;
+    --repo) expect=repo ;;
     --repo=*) repo=${arg#--repo=} ;;
-    -R?*) repo=${arg#-R} ;;
     --hostname) expect=hostname ;;
     --hostname=*) hostname=${arg#--hostname=} ;;
-    # gh api's other options with a value: the value is no endpoint.
-    --cache | --field | --header | --input | --jq | --method | --preview | --raw-field | --template | -[FHqXpft])
-      if [[ $command == api ]]; then
-        expect=skip
-      elif [[ $arg == @(--jq|--template|-[FHqpt]) ]]; then
-        expect=skip # pr/issue: --body-file, --head, --jq, --project, --title
-      fi
+    --*) [[ $long == *" ${arg#--} "* ]] && expect=skip ;;
+    -?*)
+      # A command with no option list may get a text that starts with a dash (`release create --notes "- ..."`):
+      # only `-R` itself is read there.
+      [[ $command == @(api|pr|issue|repo) || $arg == -R* ]] || continue
+      # pflag's clusters: the first letter that takes a value ends one (`-sd`, `-cbtext`, `-Rowner/repo`).
+      cluster=${arg#-}
+      while [[ -n $cluster ]]; do
+        flag=${cluster:0:1}
+        cluster=${cluster:1}
+        [[ $short == *"$flag"* ]] || continue
+        if [[ -z $cluster ]]; then
+          expect=skip
+          [[ $flag == R ]] && expect=repo
+        elif [[ $flag == R ]]; then
+          repo=${cluster#=}
+        fi
+        break
+      done
       ;;
-    # pr/issue options with a value: the value is no selector.
-    --body | --body-file | --title | --base | --head | --label | --add-label | --remove-label | --assignee | --add-assignee | --remove-assignee | --milestone | --reviewer | --add-reviewer | --remove-reviewer | --project | --add-project | --remove-project | --json | --subject | --match-head-commit | --author-email | --reason | --comment | -[bBlamrcT])
-      [[ $command != api ]] && expect=skip
-      ;;
-    -*) ;;
     *)
       if [[ -z $command ]]; then
         command=$arg
+        [[ $command == api ]] && long=' cache field header input jq method preview raw-field template ' short=FHqXpftR
       elif [[ $command == api && -z $endpoint ]]; then
         endpoint=${arg#/}
-      elif [[ ($command == pr || $command == issue) && -z $subcommand ]]; then
-        subcommand=$arg
-      elif [[ $subcommand == comment && -z $seen ]]; then
-        # `gh pr comment` / `gh issue comment`: a pull request or issue URL as the selector names its repository,
-        # over --repo, as in gh. Only that first argument; other commands keep the checkout's or --repo's account.
+      elif [[ ($command == pr || $command == issue || $command == repo) && -z $subcommand ]]; then
+        case $arg in ls) subcommand=list ;; new) subcommand=create ;; co) subcommand=checkout ;; *) subcommand=$arg ;; esac
+        long=' add-assignee add-blocked-by add-blocking add-label add-project add-reviewer add-sub-issue add-topic app assignee attach author author-email base blocked-by blocking body body-file branch branch-repo color comment default-branch description duplicate-of exclude fork-name gitignore head homepage interval jq json label language license limit match-head-commit mention milestone name org output parent project reason recover ref remote remote-name remove-assignee remove-blocked-by remove-blocking remove-label remove-project remove-reviewer remove-sub-issue remove-topic reviewer search source squash-merge-commit-message state subject team template title topic type upstream-remote-name visibility worktree '
+        # Four names are a plain flag on one command and take a value on others.
+        case "$command $subcommand" in
+          'pr review') long=${long/ comment / } ;;
+          'repo list') long=${long/ source / } ;;
+          'repo fork') long=${long/ remote / } ;;
+          'repo edit') long=${long/ template / } ;;
+        esac
+        case "$command $subcommand" in
+          'pr view' | 'issue view' | 'issue status' | 'pr status') short=qtR ;;
+          'pr checks') short=iqtR ;;
+          'pr checkout') short=bR ;;
+          'pr close' | 'pr reopen' | 'issue reopen') short=cR ;;
+          'pr comment' | 'pr review' | 'issue comment') short=bFR ;;
+          'pr diff') short=eR ;;
+          'pr edit') short=BbFmtR ;;
+          'pr lock' | 'issue lock') short=rR ;;
+          'pr merge') short=AbFtR ;;
+          'pr revert') short=bFtR ;;
+          'pr list') short=aABHqlLSstR ;;
+          'pr create') short=aBbFHlmprTtR ;;
+          'issue close') short=crR ;;
+          'issue develop') short=bnR ;;
+          'issue edit') short=bFmtR ;;
+          'issue list') short=aAqlLmSstR ;;
+          'issue create') short=abFlmpTtR ;;
+          'repo view') short=bqt ;;
+          'repo clone') short=u ;;
+          'repo create') short=dghlprst ;;
+          'repo edit') short=dh ;;
+          'repo sync') short=bs ;;
+          'repo list') short=qlLt ;;
+          'repo read-dir') short=qtR ;;
+          'repo read-file') short=oqtR ;;
+        esac
+      elif [[ -n $subcommand && -z $seen ]]; then
         seen=1
-        if [[ ($command == pr && ${arg,,} =~ ^https://github\.com/[^/]+/[^/]+/pull/[0-9]+([/?#]|$)) || ($command == issue && ${arg,,} =~ ^https://github\.com/[^/]+/[^/]+/issues/[0-9]+([/?#]|$)) ]]; then
-          selected=$arg
-        fi
+        selector=$arg
       fi
       ;;
   esac
 done
 [[ $(lower "$hostname") == github.com ]] ||
   refuse "the agents' GitHub App is on github.com alone, and agents never use the operator's login on $hostname."
-if [[ -n $selected ]]; then
-  repo=${selected#*://}
-  repo=${repo#*/}
-  repo=${repo%%/*}/$(cut -d/ -f2 <<<"$repo")
-fi
+case $command in
+  pr | issue)
+    # A `list` or `create` takes no selector; a number or a branch names no account.
+    if [[ $subcommand != @(list|create|status) && ${selector,,} =~ ^https://github\.com/([^/]+/[^/]+)/(pull|issues)/[0-9]+([/?#]|$) ]]; then
+      repo=${BASH_REMATCH[1]}
+    fi
+    ;;
+  repo)
+    case $subcommand in
+      # The owner itself, when `repo list` names one.
+      list) [[ -n $selector ]] && owner=$selector ;;
+      # `rename` takes a new name, `read-file` and `read-dir` a path in the repository; a bare name (`repo create x`)
+      # names no account.
+      rename | read-file | read-dir) ;;
+      *) [[ $selector == */* ]] && repo=$selector ;;
+    esac
+    ;;
+esac
 endpoint=${endpoint#https://api.github.com/}
 case $(lower "$endpoint") in
   repos/*/* | orgs/*/* | orgs/*)
@@ -162,11 +219,15 @@ if [[ -z $owner || $owner == '{owner}' || $owner == ':owner' ]]; then
 fi
 owner=$(lower "$owner")
 if ! is_enrolled "$owner"; then
-  [[ -z $owner ]] ||
-    printf "gh: the agents' GitHub App is not installed on %s: only public reads work there, and the operator's login is never used.\n" "$owner" >&2
+  other=$owner
   owner=
   [[ -r $enrolled ]] && read -r owner <"$enrolled"
   [[ -n $owner ]] || refuse "no account of the agents' GitHub App is listed, and agents never use the operator's login."
+  if [[ -n $other ]]; then
+    printf "gh: the agents' GitHub App is not installed on %s: only public reads work there, and the operator's login is never used.\n" "$other" >&2
+  else
+    printf "gh: this call names no account: using the agents' GitHub App on %s (name a repository with --repo to use another).\n" "$owner" >&2
+  fi
 fi
 
 socket=$brokers/$owner.sock

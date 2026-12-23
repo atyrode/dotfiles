@@ -78,6 +78,9 @@ expect "$(resolve run list)" "$org"
 expect "$(resolve -R atyrode/dotfiles run list)" "$user"
 expect "$(resolve -R stencil-hq/ovnfs run list)" "$fallback"
 grep -q 'not installed on stencil-hq: only public reads' "$TMPDIR/err"
+# A call that names no account gets the first one listed, and says so.
+expect "$(cd "$TMPDIR/elsewhere" && resolve search prs x)" "$fallback"
+grep -q 'names no account: using .* on tyrode-dev' "$TMPDIR/err"
 expect "$(resolve api repos/atyrode/dotfiles/pulls)" "$user"
 expect "$(resolve api https://api.github.com/repos/atyrode/dotfiles/pulls)" "$user"
 # gh fills `{owner}` from the repository context.
@@ -106,20 +109,60 @@ expect "$(GH_REPO=tyrode-dev/website resolve pr list)" "$org"
 cd "$TMPDIR/elsewhere"
 expect "$(resolve api /repos/tyrode-dev/myParcelle/actions/runs)" "$org"
 expect "$(resolve -R https://github.com/tyrode-dev/myParcelle pr view 1)" "$org"
-# A `pr comment` or `issue comment` URL selector names its repository, over the checkout's remotes and --repo, as in gh.
+# A pull request or issue URL as the selector of a `pr` or `issue` command names its repository, over the checkout's
+# remotes and --repo, as in gh.
 cd "$TMPDIR/parcel"
 expect "$(resolve pr comment https://github.com/atyrode/dotfiles/pull/1085 --body x)" "$user"
 expect "$(resolve -R tyrode-dev/myParcelle issue comment https://GitHub.com/ATyrode/dotfiles/issues/3 -b x)" "$user"
-# Only pr/issue comment, only its first argument.
+expect "$(resolve pr view https://github.com/atyrode/dotfiles/pull/1)" "$user"
+expect "$(resolve pr merge --squash https://github.com/atyrode/dotfiles/pull/1)" "$user"
+expect "$(resolve issue close https://github.com/atyrode/dotfiles/issues/3)" "$user"
+# Only the selector: the first argument, never an option's value.
 expect "$(resolve issue edit 12 --parent https://github.com/atyrode/dotfiles/issues/3)" "$org"
+expect "$(resolve issue edit --parent https://github.com/atyrode/dotfiles/issues/3 12)" "$org"
 expect "$(resolve issue comment 12 https://github.com/atyrode/dotfiles/issues/3)" "$org"
-expect "$(resolve pr view https://github.com/atyrode/dotfiles/pull/1)" "$org"
 expect "$(resolve pr comment https://github.com/atyrode/dotfiles/pull/1x -b x)" "$org"
 expect "$(resolve pr comment https://github.com/atyrode/dotfiles/pull/1/files -b x)" "$user"
-# Only pr/issue selectors: a run or release argument is an ID or a tag, a search term no selector.
+# `repo` commands name their repository as OWNER/REPO or a URL, over the checkout's remotes.
+expect "$(resolve repo view atyrode/dotfiles)" "$user"
+expect "$(resolve repo view -b feature/x atyrode/dotfiles)" "$user"
+expect "$(resolve repo clone -u upstream https://github.com/atyrode/dotfiles.git out/dir -- --depth 1)" "$user"
+expect "$(resolve repo sync --source stencil-hq/x atyrode/dotfiles)" "$user"
+expect "$(resolve repo list atyrode --source)" "$user"
+expect "$(resolve repo list --source atyrode)" "$user"
+expect "$(resolve repo view)" "$org"
+expect "$(resolve repo view --json name)" "$org"
+expect "$(resolve repo rename new/name)" "$org"
+expect "$(cd "$TMPDIR/elsewhere" && resolve repo clone tyrode-dev/myParcelle)" "$org"
+# A text that starts with a dash is no `-R`, on a command with no option list either.
+expect "$(resolve release create v1 -R atyrode/dotfiles --notes '- Refresh the docs')" "$user"
+expect "$(resolve workflow run x.yml -fREF=main)" "$org"
+expect "$(resolve release view -Ratyrode/dotfiles v1)" "$user"
+# Only those selectors: a run or release argument is an ID or a tag, a search term no selector.
 expect "$(resolve run view https://github.com/atyrode/dotfiles/actions/runs/9)" "$org"
 expect "$(resolve search prs https://github.com/atyrode/dotfiles/pull/1)" "$org"
 expect "$(resolve pr list https://github.com/atyrode/dotfiles/pull/1)" "$org"
+# `read-file` and `read-dir` take a path in the repository, not a repository.
+expect "$(resolve repo read-file docs/secrets.md -R atyrode/dotfiles)" "$user"
+expect "$(resolve repo read-dir atyrode/notes)" "$org"
+# A flag without a value on the command at hand takes nothing after it: a review text is never the selector.
+expect "$(resolve pr review --comment -b 'https://github.com/atyrode/dotfiles/pull/1/files looks right')" "$org"
+expect "$(resolve pr review -c -R atyrode/dotfiles 12)" "$user"
+expect "$(resolve pr merge -r https://github.com/atyrode/dotfiles/pull/1)" "$user"
+expect "$(resolve pr merge -sd https://github.com/atyrode/dotfiles/pull/1)" "$user"
+expect "$(resolve pr view -c https://github.com/atyrode/dotfiles/pull/1)" "$user"
+expect "$(resolve pr review --comment https://github.com/atyrode/dotfiles/pull/1 --body x)" "$user"
+expect "$(resolve pr review 12 --comment -R atyrode/dotfiles --body x)" "$user"
+expect "$(resolve pr review -a https://github.com/atyrode/dotfiles/pull/1)" "$user"
+expect "$(resolve issue view -c https://github.com/atyrode/dotfiles/issues/3)" "$user"
+# An option's value hides no selector, whichever the option.
+expect "$(resolve repo list --limit 100 atyrode)" "$user"
+expect "$(resolve repo list -L 100 --visibility public atyrode)" "$user"
+expect "$(resolve repo ls --source atyrode)" "$user"
+expect "$(resolve pr checks --interval 10 https://github.com/atyrode/dotfiles/pull/1)" "$user"
+expect "$(resolve issue edit --type Bug https://github.com/atyrode/dotfiles/issues/3)" "$user"
+# A branch is no repository.
+expect "$(resolve pr view atyrode/dotfiles)" "$org"
 # Option values are no selector, before or after it.
 expect "$(resolve pr comment 12 --body https://github.com/atyrode/dotfiles/pull/1)" "$org"
 expect "$(resolve pr comment -F https://github.com/atyrode/dotfiles/pull/1 12)" "$org"
@@ -129,7 +172,7 @@ expect "$(resolve pr edit -t https://github.com/atyrode/dotfiles/pull/1 12)" "$o
 cd "$TMPDIR/elsewhere"
 expect "$(resolve api orgs/tyrode-dev)" "$org"
 expect "$(resolve api user)" "$fallback"
-test ! -s "$TMPDIR/err"
+grep -q 'names no account' "$TMPDIR/err"
 expect "$(resolve api 'repos/{owner}/{repo}/pulls')" "$fallback"
 
 # Remotes of several accounts, one enrolled: which one gh would use is not guessed.

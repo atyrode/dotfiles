@@ -290,6 +290,13 @@ stt:
 speechgen:
   enabled: true
 
+# Pass gh's configuration folder to the Python kernel, as the shell and
+# JavaScript kernels already receive it.
+eval:
+  envPassthrough:
+    names:
+      - GH_CONFIG_DIR
+
 # Obsidian integration is deferred work; keep it out of the system prompt.
 vault:
   enabled: false

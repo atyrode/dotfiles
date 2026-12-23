@@ -747,7 +747,7 @@ def main() -> None:
             assert call(org, "DELETE", "/repos/tyrode-dev/myparcelle/actions/artifacts/123")[0] == 200
             assert github.api[-1][:2] == ("DELETE", "/repos/tyrode-dev/myparcelle/actions/artifacts/123"), github.api[-1]
 
-            # GitHub's pagination links by repository ID read the same allowed repository; any other ID is refused.
+            # GitHub's pagination links by repository ID read the same allowed repository.
             assert call(org, "GET", "/repositories/4242/pulls/1/files?per_page=100&page=2")[0] == 200
             assert github.api[-1][1] == "/repositories/4242/pulls/1/files?per_page=100&page=2", github.api[-1]
             assert call(org, "GET", "/repositories/4242/pulls/2/files?page=3")[0] == 200
@@ -757,6 +757,8 @@ def main() -> None:
             # public ones alone; nothing is written there.
             assert call(org, "GET", "/repos/stencil-hq/ovnfs/releases")[0] == 200
             assert github.api[-1][:2] == ("GET", "/repos/stencil-hq/ovnfs/releases") and github.api[-1][2].startswith("token ghs_11_"), github.api[-1]
+            # So is its next page, which GitHub links by ID.
+            assert call(org, "GET", "/repositories/9999/releases?page=2")[0] == 200
             # Anything else is refused by the broker and never reaches GitHub.
             sent = len(github.api)
             refused = [
@@ -785,7 +787,10 @@ def main() -> None:
                 (org, "DELETE", "/orgs/tyrode-dev/actions/runners/1", b"", "api.github.com"),
                 (org, "POST", "/repos/tyrode-dev/myparcelle/actions/runners/registration-token", b"", "api.github.com"),
                 (org, "GET", "/user", b"", "api.github.com"),
-                (org, "GET", "/repositories/9999/pulls", b"", "api.github.com"),  # not an allowed repository
+                (org, "PATCH", "/repositories/9999/issues/1", b"{}", "api.github.com"),
+                (org, "GET", "/repositories/9999/hooks", b"", "api.github.com"),
+                (org, "GET", "/repositories/9999/%68ooks", b"", "api.github.com"),
+                (org, "GET", "/repos/tyrode-dev/myparcelle/%68ooks", b"", "api.github.com"),
                 (org, "GET", "/repositories/4242/hooks", b"", "api.github.com"),  # administration, by ID too
                 (org, "POST", "/repositories/4242/issues/1/comments", b"{}", "api.github.com"),
                 (org, "GET", "/repos/tyrode-dev/myparcelle", b"", "evil.example"),

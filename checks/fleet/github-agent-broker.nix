@@ -127,6 +127,10 @@ assert lib.assertMsg (
     toString withApp.config.environment.etc."github-agent-broker/credential".source
   )
 ) "the guard learns the enrolled accounts and the resolver from /etc, once the App exists";
+# dev-01 lists first the account a call naming none most likely means: the one with the most repositories.
+assert lib.assertMsg (
+  dev.config.environment.etc."github-agent-broker/owners".text == "tyrode-dev\natyrode\n"
+) "the resolver's guess is the organisation";
 assert lib.assertMsg (
   !(withoutApp.config.systemd.services ? github-agent-broker)
   && !(withoutApp.config.systemd.sockets ? github-agent-broker-tyrode-dev)

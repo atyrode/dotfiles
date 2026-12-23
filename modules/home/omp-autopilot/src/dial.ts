@@ -43,15 +43,20 @@ const CONTENTS: Record<Mode, object> = {
 const stateFile = () => join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"),
   "myparcelle", "orchestration", "presence.json");
 
-/** The state of the machine, which every chat has that chose nothing since it was set. */
+/**
+ * The state of the machine, which every chat has that chose nothing since it was set.
+ * Without a file nobody set it on this machine yet, and he is available. A
+ * damaged file is unknown, because it may have said something else.
+ */
 export function readMachine(): { state: DialState; since: string | null } {
   try {
     const { mode, pace, since } = JSON.parse(readFileSync(stateFile(), "utf8"));
     const state = mode === "available" && pace === "fast" ? "fast"
       : mode === "away" || mode === "available" ? mode : "unknown";
     return { state, since: typeof since === "string" ? since : null };
-  } catch {
-    return { state: "unknown", since: null };
+  } catch (error) {
+    const unset = (error as NodeJS.ErrnoException).code === "ENOENT";
+    return { state: unset ? "available" : "unknown", since: null };
   }
 }
 

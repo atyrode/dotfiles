@@ -32,10 +32,10 @@ with tempfile.TemporaryDirectory(prefix="autopilot-dial-") as temporary:
         del value["since"]
         return value
 
-    # Missing file: unknown in the status line, nothing said to the agent, nothing written.
+    # Missing file, never set on this machine: available, nothing said to the agent, nothing written.
     with Session(home) as session:
         session.drain()
-        require(session.statuses == ["dial unknown"], f"wrong status before the first prompt: {session.statuses}")
+        require(session.statuses == ["available"], f"wrong status before the first prompt: {session.statuses}")
         starts(session.ask("hello"))
         require(not switch.exists(), "reading the state created the file")
 

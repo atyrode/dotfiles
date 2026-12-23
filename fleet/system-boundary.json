@@ -8,7 +8,8 @@
     "antivirus-data",
     "device-permissions",
     "homebrew-drift",
-    "bootstrap-residue"
+    "bootstrap-residue",
+    "background-jobs"
   ],
   "loginShell": {
     "program": "zsh",

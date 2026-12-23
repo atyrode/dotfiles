@@ -80,6 +80,27 @@ let
     mkdir -p "$out/home-files/.config/systemd/user"
     ln -s ${targetAtyrode} "$out/home-path"
   '';
+  # The interface of Home Manager's collision check, which an activation names
+  # by its store path: the generation's files, then each file in them.
+  collisionCheck = pkgs.writeText "check-link-targets.sh" ''
+    files="$1"
+    shift
+    for source in "$@"; do
+      target="$HOME/''${source#"$files"/}"
+      backup="$target.$HOME_MANAGER_BACKUP_EXT"
+      if [[ -e "$target" && -e "$backup" ]]; then
+        echo "Existing file '$backup' would be clobbered by backing up '$target'" >&2
+        failed=1
+      fi
+    done
+    exit "''${failed:-0}"
+  '';
+  blockedCandidate = pkgs.runCommand "blocked-home-manager-generation" { } ''
+    mkdir -p "$out/home-files/.config/systemd/user"
+    printf 'managed\n' > "$out/home-files/.fixturerc"
+    printf '#!%s\n# bash %s\nexit 0\n' ${pkgs.runtimeShell} ${collisionCheck} > "$out/activate"
+    chmod +x "$out/activate"
+  '';
   mismatchedWindowsKey = builtins.concatStringsSep "" (builtins.genList (_: "1") 42) + "0=";
   mismatchedWslLauncher = developmentAtyrode.override {
     ternWorkspace = withWindowsPublicKey mismatchedWindowsKey;
@@ -1343,6 +1364,32 @@ pkgs.runCommand "check-atyrode-apply"
     test "$(cat "$XDG_STATE_HOME/atyrode/dotfiles-config")" = sentinel
     test ! -e "$TMPDIR/nh-activations"
     unset ATYRODE_NH_FAIL
+
+    # A file that Home Manager can neither replace nor back up stops apply
+    # before anything is activated, and is named. A dry run says so as well.
+    (
+      export ATYRODE_TEST_CANDIDATE=${blockedCandidate}
+      in_the_way="$HOME/.fixturerc ($HOME/.fixturerc.backup exists)"
+      printf 'rewritten by an app\n' > "$HOME/.fixturerc"
+      printf 'older\n' > "$HOME/.fixturerc.backup"
+      set +e
+      atyrode apply --repo "$HOME/nix-dotfiles" >/dev/null 2>"$TMPDIR/blocked-home.err"
+      blocked_status="$?"
+      set -e
+      test "$blocked_status" = 69
+      test ! -e "$TMPDIR/nh-activations"
+      grep -qF "$in_the_way" "$TMPDIR/blocked-home.err"
+      atyrode apply --repo "$HOME/nix-dotfiles" --dry-run >/dev/null 2>"$TMPDIR/blocked-home-dry.err"
+      grep -qF "$in_the_way" "$TMPDIR/blocked-home-dry.err"
+      # With the name free, Home Manager backs the file up itself.
+      rm "$HOME/.fixturerc.backup"
+      atyrode apply --repo "$HOME/nix-dotfiles" --dry-run >/dev/null 2>"$TMPDIR/free-home.err"
+      if grep -qF .fixturerc "$TMPDIR/free-home.err"; then
+        echo 'a file that can be backed up must not be reported' >&2
+        exit 1
+      fi
+      rm "$HOME/.fixturerc"
+    )
 
     atyrode apply --repo "$HOME/nix-dotfiles" --dry-run >/dev/null
     grep -F -- "home switch path:$(cat "$TMPDIR/runtime-adapter-path") --configuration development-x86_64-linux" \
@@ -3055,7 +3102,8 @@ pkgs.runCommand "check-atyrode-apply"
         "antivirus-data",
         "device-permissions",
         "homebrew-drift",
-        "bootstrap-residue"
+        "bootstrap-residue",
+        "background-jobs"
       ]
       and (.checks[] | select(.id == "container-engine") | .actual.mode) == "rootless"
       and (.checks[] | select(.id == "antivirus-data") | .code) == "not-configured"
@@ -3251,7 +3299,11 @@ pkgs.runCommand "check-atyrode-apply"
       },
       container: {dockerGroup:false, mode:"orbstack"},
       device: {adbAvailable:true, policy:"macos-user-authorization"},
-      homebrew: {available:true, drift:false}
+      homebrew: {available:true, drift:false},
+      backgroundJobs: [
+        {label:"org.nixos.activate-system", state:"loaded"},
+        {label:"org.nixos.nix-daemon", state:"loaded"}
+      ]
     }' > "$darwin_ready"
     export _ATYRODE_TEST_SYSTEM="aarch64-darwin"
     export _ATYRODE_TEST_USER=alex
@@ -3277,6 +3329,20 @@ pkgs.runCommand "check-atyrode-apply"
     ' <<< "$darwin_result" >/dev/null
     jq -e '(.checks[] | select(.id == "bootstrap-residue")
       | .status == "ok" and .owner == "bootstrap")' <<<"$darwin_result" >/dev/null
+    jq -e '(.checks[] | select(.id == "background-jobs") | .status) == "ok"' <<<"$darwin_result" >/dev/null
+
+    # A job that macOS blocks is named, in the summary and in the list.
+    darwin_blocked_job="$TMPDIR/darwin-blocked-job.json"
+    jq '.backgroundJobs[0].state = "missing"' "$darwin_ready" > "$darwin_blocked_job"
+    if _ATYRODE_TEST_SYSTEM_FIXTURE="$darwin_blocked_job" atyrode doctor system macbook > "$TMPDIR/darwin-blocked-job.out"; then
+      echo 'a blocked background job unexpectedly passed diagnostics' >&2
+      exit 1
+    else
+      test "$?" -eq 69
+    fi
+    grep -qF 'macOS does not run org.nixos.activate-system;' "$TMPDIR/darwin-blocked-job.out"
+    grep -qxF '  org.nixos.activate-system: missing' "$TMPDIR/darwin-blocked-job.out"
+    grep -qxF '  org.nixos.nix-daemon: loaded' "$TMPDIR/darwin-blocked-job.out"
 
     # Each state install.sh repairs before Nix exists, seen once Nix does.
     dirty_etc="$TMPDIR/etc-dirty"

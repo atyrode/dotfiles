@@ -100,6 +100,44 @@ home_manager_gcroot() { # user
   fi
 }
 
+# The Home Manager generation inside a candidate, or nothing when it has none.
+candidate_home() { # activation candidate user
+  local carrier found
+  case "$1" in
+    home-manager)
+      printf '%s\n' "$2"
+      return
+      ;;
+    nix-darwin)
+      carrier="$(grep -ohE "/nix/store/[a-z0-9]{32}-activation-$3" "$2/activate" 2>/dev/null)" || return 0
+      ;;
+    *) carrier="$2/etc/systemd/system/home-manager-$3.service" ;;
+  esac
+  found="$(grep -ohE '/nix/store/[a-z0-9]{32}-home-manager-generation' "${carrier%%$'\n'*}" 2>/dev/null)" || return 0
+  printf '%s\n' "${found%%$'\n'*}"
+}
+
+# Home Manager does not replace a file it does not own when the name for its
+# backup is taken as well. It finds out in the middle of an activation, after
+# the system half has switched. Its check only reads, so the candidate's own
+# copy of it runs here first. Fails with the files that are in the way.
+require_free_home_files() { # activation candidate user home
+  local home check files found blocked
+  home="$(candidate_home "$1" "$2" "$3")"
+  [[ -n "$home" && -d "$home/home-files" ]] || return 0
+  check="$(grep -ohE '/nix/store/[a-z0-9]{32}-check-link-targets\.sh' "$home/activate" 2>/dev/null)" || return 0
+  files="$(readlink -f "$home/home-files")"
+  found="$(find "$files" \( -type f -o -type l \) -exec \
+    env HOME="$4" HOME_MANAGER_BACKUP_EXT=backup "$BASH" "${check%%$'\n'*}" "$files" {} + 2>&1)" && return 0
+  blocked="$(sed -nE \
+    -e "s/.*Existing file '(.*)' would be clobbered by backing up '(.*)'.*/  \2 (\1 exists)/p" \
+    -e "s/.*Existing file '(.*)' would be clobbered.*/  \1/p" <<<"$found")"
+  # Anything else it says is not about a file here; the activation decides.
+  [[ -n "$blocked" ]] || return 0
+  printf 'atyrode: these files are in the way of the managed ones, and Home Manager cannot back them up:\n%s\nAn app may have rewritten them. Rename each file, then apply again.\n' "$blocked" >&2
+  return 1
+}
+
 # The GC-rooted link a candidate is built to: one per invocation, so a preview
 # or dry run for the same host -- which holds no lock -- can never rewrite
 # the link a locked apply is about to read and activate. The link is removed

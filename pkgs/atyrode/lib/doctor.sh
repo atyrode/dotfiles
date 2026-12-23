@@ -1135,6 +1135,61 @@ probe_bootstrap_residue() { # platform host
     "$expected_json" "$actual_json"
 }
 
+# macOS lists every job Nix installs as "sh", because each one starts through
+# /bin/sh to wait for the store volume. One is easily switched off there by
+# mistake, and nothing says so until what it does is missed. launchd knows the
+# jobs by name, and does not load one that macOS blocks.
+probe_background_jobs() { # platform
+  local jobs status code summary remediation blocked
+  local expected_json='{"state":"loaded"}'
+  if [[ "$1" != darwin ]]; then
+    system_check_add background-jobs nix-darwin false not-applicable platform-not-darwin \
+      "launchd is not part of the Linux ownership boundary" "" "$expected_json" '{"jobs":null}'
+    return
+  fi
+  if has_system_fixture; then
+    jobs="$(jq -c '.backgroundJobs // []' <<<"$system_fixture")"
+  else
+    local link gcroot file label domain state
+    link="$(current_system_link)"
+    gcroot="$(home_manager_gcroot "")"
+    jobs="$(
+      for file in "$link"/Library/LaunchDaemons/*.plist "$link"/user/Library/LaunchAgents/*.plist \
+        "$gcroot"/LaunchAgents/*.plist; do
+        [[ -e "$file" ]] || continue
+        label="${file##*/}"
+        label="${label%.plist}"
+        state=missing
+        for domain in system "gui/$UID" "user/$UID"; do
+          launchctl print "$domain/$label" >/dev/null 2>&1 || continue
+          state=loaded
+          break
+        done
+        jq -nc --arg label "$label" --arg state "$state" '{label:$label,state:$state}'
+      done | jq -sc 'sort_by(.label)'
+    )"
+  fi
+  blocked="$(jq -r 'map(select(.state != "loaded").label) | join(", ")' <<<"$jobs")"
+  if [[ "$jobs" == '[]' ]]; then
+    status=incomplete
+    code="background-jobs-unknown"
+    summary="the running generation names no background jobs"
+    remediation="run atyrode apply, then rerun this check"
+  elif [[ -z "$blocked" ]]; then
+    status=ok
+    code=""
+    summary="macOS runs all $(jq length <<<"$jobs") background jobs of this machine"
+    remediation=""
+  else
+    status=incomplete
+    code="background-jobs-missing"
+    remediation='turn on every "sh" in System Settings > General > Login Items & Extensions > Allow in the Background, then restart the Mac'
+    summary="macOS does not run $blocked; $remediation"
+  fi
+  system_check_add background-jobs nix-darwin true "$status" "$code" "$summary" "$remediation" \
+    "$expected_json" "$(jq -nc --argjson jobs "$jobs" '{jobs:$jobs}')"
+}
+
 doctor_system() {
   local requested="" json=0 host data platform user system capabilities ok result
 
@@ -1172,6 +1227,7 @@ doctor_system() {
   probe_device_permissions "$data" "$platform" "$user"
   probe_homebrew_drift "$platform"
   probe_bootstrap_residue "$platform" "$host"
+  probe_background_jobs "$platform"
   jq -e --argjson expected "$(jq -c '.checkOrder' "$system_policy")" \
     'map(.id) == $expected' <<<"$system_checks" >/dev/null ||
     die "$EX_SOFTWARE" "system diagnostics do not match the policy order"
@@ -1186,7 +1242,8 @@ doctor_system() {
   if [[ "$json" == 1 ]]; then
     printf '%s\n' "$result"
   else
-    jq -r '.checks[] | "\(.id): \(.status) — \(.summary)"' <<<"$result"
+    jq -r '.checks[] | "\(.id): \(.status) — \(.summary)",
+      (select(.id == "background-jobs") | .actual.jobs // [] | .[] | "  \(.label): \(.state)")' <<<"$result"
     jq -r '"status: \(if .ok then "ready" else "incomplete" end)"' <<<"$result"
   fi
   [[ "$ok" == true ]] || return "$EX_UNAVAILABLE"

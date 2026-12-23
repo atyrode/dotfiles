@@ -117,7 +117,9 @@ pkgs.testers.runNixOSTest {
 
     def heard(address, arguments=""):
         """All a stranger receives, headers included, without the address asked for and what changes each time."""
-        said = machine.succeed(f"ip netns exec myparcelle-preview curl -q -sk -m 20 --connect-to '::${address.ipv4}:' -D - {arguments} '{address}'")
+        # The preview network, the stranger here, reaches port 443 only; on port 80 everyone gets the same answer.
+        stranger = "ip netns exec myparcelle-preview " if address.startswith("https:") else ""
+        said = machine.succeed(f"{stranger}curl -q -sk -m 20 --connect-to '::${address.ipv4}:' -D - {arguments} '{address}'")
         said = said.replace("\r", "")
         said = re.sub(r"(?im)^(date|content-length):.*$", "", said)
         said = re.sub(r"[a-z0-9.-]*myparcelle\.tyrode\.dev", "ADDRESS", said).replace("ADDRESS" + quote(urlsplit(address).path, safe=""), "ADDRESS")

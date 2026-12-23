@@ -7,7 +7,7 @@ import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 CLIENT = "321535103600-fixture.apps.googleusercontent.com"
 EXPECTED = "GOCSPX-" + "fixture_" * 4
@@ -74,7 +74,7 @@ class Google(Site):
         person = self.headers.get("X-Test-Person")
         if not person:
             return self.answer(302, Location="https://accounts.google.com/v3/signin/identifier")
-        self.answer(302, Location=f"{RETURN}?code={person}&state={query['state']}")
+        self.answer(302, Location=f"{RETURN}?code={person}&state={quote(query['state'], safe=':')}")
 
 
 for port, handler in ((4173, Site), (4300, Site), (4310, Site), (8082, Site), (5000, Google)):

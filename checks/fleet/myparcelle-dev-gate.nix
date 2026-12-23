@@ -64,6 +64,7 @@ pkgs.testers.runNixOSTest {
   testScript = ''
     import json
     import re
+    from urllib.parse import quote, urlsplit
 
     DEV, AUTH, PREVIEW = "https://myparcelle.tyrode.dev", "https://auth.myparcelle.tyrode.dev", "https://pr-7.preview.myparcelle.tyrode.dev"
     PAGE = "-H 'Accept: text/html'"
@@ -77,15 +78,52 @@ pkgs.testers.runNixOSTest {
         return int(status), location.strip()
 
 
-    def sign_in(person, url):
-        """Follows the redirects as that person's browser would; its cookies stay in /tmp/PERSON."""
-        for _ in range(8):
-            who = f"-H 'X-Test-Person: {person}'" if url.startswith("https://accounts.google.com/") else ""
-            status, location = curl(f"{PAGE} {who} -b /tmp/{person} -c /tmp/{person} '{url}'")
+    GOOGLE = "https://accounts.google.com/o/oauth2/"
+
+
+    def walk(jar, url, person=None):
+        """Follows redirects as the browser holding `jar` would. At Google, `person` picks an account; without
+        one the browser stays there. Returns the last status, where it ended, and every address on the way."""
+        trail = []
+        while len(trail) < 14:
+            trail.append(url)
+            if url.startswith(GOOGLE) and not person:
+                return 302, url, trail
+            who = f"-H 'X-Test-Person: {person}'" if url.startswith(GOOGLE) else ""
+            status, location = curl(f"{PAGE} {who} -b {jar} -c {jar} '{url}'")
             if status != 302:
-                return status, url
+                return status, url, trail
             url = location
-        raise AssertionError(f"{person} is sent round in circles")
+        raise AssertionError(f"sent round in circles: {trail}")
+
+
+    def found(pattern, text):
+        match = re.search(pattern, text)
+        assert match, (pattern, text)
+        return match[1]
+
+
+    def visits(trail):
+        return len([url for url in trail if url.startswith(GOOGLE)])
+
+
+    def sign_in(person, url):
+        return walk(f"/tmp/{person}", url, person)[:2]
+
+
+    # What a stranger must never read, in any form.
+    TELLING = r"parcelle|équipe|equipe|team|\bdev(?!ice)|développ|alex|réserv|reserv|proxy|caddy|keycloak|preview|aperçu|gate|signature"
+
+
+    def heard(address, arguments=""):
+        """All a stranger receives, headers included, without the address asked for and what changes each time."""
+        said = machine.succeed(f"ip netns exec myparcelle-preview curl -q -sk -m 20 --resolve '*:443:${address.ipv4}' -D - {arguments} '{address}'")
+        said = said.replace("\r", "")
+        said = re.sub(r"(?im)^(date|content-length):.*$", "", said)
+        said = re.sub(r"[a-z0-9.-]*myparcelle\.tyrode\.dev", "ADDRESS", said).replace("ADDRESS" + quote(urlsplit(address).path, safe=""), "ADDRESS")
+        said = re.sub(r"(state|code_challenge)=[^&\"\s]*|_[\w-]+_csrf=[^;]*", "", said)
+        assert not re.search(TELLING, said, re.I), said
+        return said
 
 
     def seen():
@@ -168,6 +206,7 @@ pkgs.testers.runNixOSTest {
             assert curl(f"{request} {DEV}/api")[0] == 401, request
         assert curl(f"{DEV}/_hooks/github")[0] == 401
         assert curl(f"-d x {DEV}/_hooks/github/")[0] == 401
+        assert curl(f"{PAGE} {AUTH}/admin/")[0] == 302 and curl(f"{AUTH}/admin/")[0] == 401
         assert curl(f"-d x {AUTH}/realms/myparcelle/login-actions/authenticate")[0] == 401
         assert len(seen()) == before, seen()[before:]
 
@@ -181,22 +220,83 @@ pkgs.testers.runNixOSTest {
         machine.succeed("sleep 2")
         assert curl(f"-b /tmp/ana@example.test {DEV}/")[0] == 200
 
+    tabs = [DEV + "/admin/users?filter=a%20b&c=%26", DEV + "/", PREVIEW + "/plan?a=1&b=2", AUTH + "/realms/myparcelle/account/"]
+
+    with subtest("tabs reopened together, each left at Google for the night"):
+        waiting = [walk("/tmp/tabs", tab)[1] for tab in tabs]
+        kept = machine.succeed("cat /tmp/tabs")
+        assert kept.count("_csrf") == len(tabs)
+        assert min(int(line.split()[4]) for line in kept.splitlines() if "_csrf" in line) > int(machine.succeed("date +%s")) + 20 * 3600
+        for tab, google in zip(tabs, waiting):
+            status, end, trail = walk("/tmp/tabs", google, "ana@example.test")
+            assert (status, end, visits(trail)) == (200, tab, 1), trail
+
+    with subtest("tabs left at Google for days: one starts again, the others are signed in by then"):
+        machine.succeed("rm /tmp/tabs")
+        waiting = [walk("/tmp/tabs", tab)[1] for tab in tabs]
+        machine.succeed("sed -i /_csrf/d /tmp/tabs")
+        for number, (tab, google) in enumerate(zip(tabs, waiting)):
+            status, end, trail = walk("/tmp/tabs", google, "ana@example.test")
+            assert (status, end, visits(trail)) == (200, tab, 2 if number == 0 else 1), trail
+
+    with subtest("an address of the sign-in itself, refreshed or opened again"):
+        google = walk("/tmp/again", tabs[0])[1]
+        status, end, trail = walk("/tmp/again", google, "ana@example.test")
+        callback = next(url for url in trail if "/oauth2/callback" in url)
+        assert walk("/tmp/again", callback)[:2] == (200, tabs[0])
+        machine.succeed("rm /tmp/again")
+        status, end, trail = walk("/tmp/again", callback, "ana@example.test")
+        assert (status, end, visits(trail)) == (200, tabs[0], 1), trail
+        assert walk("/tmp/none", DEV + "/oauth2/callback")[1].startswith(GOOGLE)
+
+    with subtest("a browser that keeps no cookie is stopped, not sent round"):
+        status, end, trail = walk("/dev/null", tabs[0], "ana@example.test")
+        body = machine.succeed("cat /tmp/body")
+        assert status == 403 and visits(trail) == 2 and "Connexion interrompue" in body and "Accès refusé" not in body, (trail, body)
+        assert not re.search(TELLING, body.replace("myparcelle.tyrode.dev", ""), re.I), body
+
+    with subtest("someone who gives up at Google is not sent back there"):
+        state = found(r"state=([^&]+)", walk("/tmp/none", tabs[0])[1])
+        status, end, trail = walk("/tmp/none", f"{DEV}/oauth2/callback?error=access_denied&state={state}")
+        assert status == 403 and len(trail) == 1 and "Connexion interrompue" in machine.succeed("cat /tmp/body")
+
+    with subtest("nobody is sent anywhere else"):
+        for elsewhere in ("https://evil.example/", "https://myparcelle.tyrode.dev.evil.example/", "https://evil.example/myparcelle.tyrode.dev/", "//evil.example",
+                          "https://myparcelle.tyrode.dev@evil.example/", "https://x.preview.myparcelle.tyrode.dev/", "javascript:alert(1)"):
+            escaped = quote(elsewhere, safe="")
+            for jar in ("/tmp/tabs", "/tmp/none"):
+                for start in (f"again?to={escaped}", f"again?{elsewhere}", f"callback?state=x%3A{quote(escaped, safe="")}&rd={escaped}", f"start?rd={escaped}"):
+                    end = walk(jar, f"{DEV}/oauth2/{start}")[2]
+                    assert all(url.startswith((DEV + "/", GOOGLE)) for url in end), (jar, start, end)
+
+    with subtest("a stranger reads nothing, and the same everywhere"):
+        absent = "https://pr-99999.preview.myparcelle.tyrode.dev"
+        everywhere = [DEV + "/", AUTH + "/", PREVIEW + "/", absent + "/", DEV + "/storybook/", AUTH + "/admin/", AUTH + "/realms/myparcelle/account/", DEV + "/robots.txt",
+                      DEV + "/favicon.ico", DEV + "/_hooks/github", DEV + "/oauth2/sign_in", DEV + "/oauth2/userinfo", DEV + "/oauth2/static/css/bulma.min.css"]
+        for request in (PAGE, "", "-d x", "-I", "-X OPTIONS -H 'Origin: https://a.example'"):
+            answers = {heard(address, request) for address in everywhere}
+            assert len(answers) == 1, (request, answers)
+        for address in ("start", "start?rd=%2F%2Fevil.example", "callback", "callback?state=x&code=y", "again"):
+            heard(f"{DEV}/oauth2/{address}", PAGE)
+        assert "bad signature" in machine.succeed("curl -sk --resolve '*:443:${address.ipv4}' -d x https://myparcelle.tyrode.dev/_hooks/github")
+
     with subtest("a pass opens the gate until it is withdrawn, and others cannot list it"):
         machine.succeed(f"su - receiver -c 'touch /run/dev-gate-passes/{PASS}'")
         assert curl(f"-b __Secure-dev_gate_pass={PASS} {DEV}/")[0] == 200
         machine.fail("su -s /bin/sh nobody -c 'ls /run/dev-gate-passes'")
 
     with subtest("the application learns nothing"):
-        session = "; ".join(f"{line.split()[5]}={line.split()[6]}" for line in machine.succeed("cat /tmp/ana@example.test").splitlines() if "dev_gate" in line)
-        assert "__Secure-dev_gate=" in session, session
+        session = "; ".join(f"{line.split()[5]}={line.split()[6]}" for line in machine.succeed("cat /tmp/ana@example.test").splitlines() if "__Secure-" in line)
+        assert "__Secure-id=" in session, session
         for cookies, kept in ((f"{session}; __Host-app=keep; a=1", "__Host-app=keep; a=1"), (f"a=1; {session}; __Host-app=keep", "a=1; __Host-app=keep"),
-                              (f"a=1; {session}", "a=1"), (session, ""), (f"__Secure-dev_gate_pass={PASS}; a=1", "a=1"), (f"a=1; __SECURE-DEV_GATE_PASS={PASS}", "a=1")):
+                              (f"a=1; {session}", "a=1"), (session, ""), (f"__Secure-dev_gate_pass={PASS}; a=1", "a=1"), (f"a=1; __SECURE-DEV_GATE_PASS={PASS}", "a=1"),
+                              (f"__Secure-dev_gate=former; {session}; a=1", "a=1")):
             assert curl(f"-H 'Cookie: {cookies}' {DEV}/")[0] == 200, cookies
             got = {name.lower(): value for name, value in seen()[-1]["headers"]}
             assert got.get("cookie", "") == kept, (got["cookie"], kept)
             assert not [name for name in got if re.search("auth|email|user$|token|groups", name)], got
         everything = machine.succeed("cat /tmp/seen")
-        for private in ("google-token-fixture", PASS, "__Secure-dev_gate"):
+        for private in ("google-token-fixture", PASS, "__Secure-"):
             assert private not in everything, private
         assert "example.test" not in everything
         # The sites' own logs: the stand-in for Google is behind this Caddy too, and is sent its token back.
@@ -212,7 +312,16 @@ pkgs.testers.runNixOSTest {
 
     with subtest("someone Google knows but nobody admitted"):
         assert sign_in("eve@example.test", DEV + "/")[0] == 403
-        machine.succeed("grep -q 'demandez l’accès à Alex' /tmp/body; grep -q 'ask Alex for access' /tmp/body")
+        body = machine.succeed("cat /tmp/body")
+        assert body.count("Accès refusé") == 2 and "Utiliser un autre compte" in body and "eve" not in body, body
+        assert not re.search(TELLING, body.replace("myparcelle.tyrode.dev", ""), re.I), body
+        # Another account, from that very page, and on to the page first asked for.
+        assert sign_in("eve@example.test", PREVIEW + "/plan?a=1&b=2")[0] == 403
+        link = found(r'<a href="([^"]+)"', machine.succeed("cat /tmp/body"))
+        status, end, trail = walk("/tmp/eve@example.test", DEV + link, "bo@example.test")
+        assert (status, end, visits(trail)) == (200, PREVIEW + "/plan?a=1&b=2", 1), trail
+        machine.succeed("rm /tmp/eve@example.test")
+        assert sign_in("eve@example.test", DEV + "/")[0] == 403
         assert curl(f"-b /tmp/eve@example.test {DEV}/")[0] == 401
 
     with subtest("a removed person is refused, the others stay"):

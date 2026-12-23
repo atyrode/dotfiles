@@ -295,6 +295,11 @@ sudo systemctl start dev-gate-off     # off at once, no rebuild
 - `/var/lib/dev-gate/on` is the switch. Caddy looks for it on each request, so
   the state survives a Caddy restart, a reboot and an apply. If the gate stops
   while on, visitors get an error, never the site.
+- A started sign-in stays valid for a day. One that is lost (older, used twice,
+  without its cookie) starts again by itself, once, towards the page first asked
+  for; whoever is signed in by then goes straight there.
+- A stranger reads « Accès refusé », or an empty answer, on every address, and
+  nothing about what is behind. Keep it so: no name, no contact, no server header.
 - Requests from the host's own addresses pass: agents, dev calling its own
   Keycloak, the preview receiver's public check. They can reach the loopback
   upstreams anyway. `ssh -N -D 1080 dev-01` with a browser on that proxy is

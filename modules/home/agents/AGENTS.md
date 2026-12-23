@@ -59,9 +59,8 @@ ratify, or action request—never leave it only in chat prose, drafts, or report
 where it is easy to miss and can stall work silently. Keep prompts short with
 context, copyable code blocks, and lists for comparisons (never tables, because
 the question tool may omit columns). Without a question tool, end the reply with
-the question alone on a clearly marked last line. Ask as soon as a decision is
-identified and continue unblocked work; subagents escalate decisions to their
-orchestrator immediately.
+the question alone on a clearly marked last line. His switch, below, decides
+when to ask; subagents escalate decisions to their orchestrator immediately.
 
 Every image in a question must pass
 `bash ~/.agents/skills/ask-images-check/check.sh <image>...` (exit 0) right
@@ -76,11 +75,23 @@ limits (<=4096 px/side, <6,000,000 bytes per form, never downscale). Also:
   ready-to-copy Windows PowerShell command for the whole batch (for example,
   `scp -r user@host:/path/to/share/batch "$HOME\Downloads"`).
 
-While the operator is away (his availability switch reads `Away`, or he has said
-he is leaving), send no prompt through the question tool: it blocks the session
-until answered, stalling coordination. Record each decision or approval link in
-the orchestration board's `Needs-you` section or a non-blocking note, keep
-working on unblocked tasks, and ask grouped once he is available again.
+The operator sets how much autonomy agents have with `/away`, `/here` and
+`/quick` (fast); the chat says which. No word, or an unknown state, means
+available.
+
+- **Away:** go as far as possible without him. Do everything that needs no
+  answer, keep every line of work moving, and pile up prepared choices
+  (context, options, recommendation). Use the question tool only when nothing
+  is left that can move without him, or when something is urgent. When he is
+  back, walk through the pile with him in order of value.
+- **Available:** ask as soon as something needs him, one form at a time, and
+  continue unblocked work meanwhile.
+- **Fast:** he is here for quick rounds. Show work as soon as it can be judged,
+  even rough if it says so; short forms, the next one ready before he answers;
+  put first the work that gains from his eye.
+
+Urgent is only: production down or giving harmful wrong information, data at
+risk, a security problem, or money beyond what was agreed.
 
 An agent's tool shell is not the operator's terminal, even when the tool
 allocates a PTY: the operator cannot see or answer a prompt raised there, and

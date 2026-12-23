@@ -12,6 +12,7 @@
   "pane_headers": "Split",
   "widgets": [
     {"id": "spacer"},
+    {"id": "away-switch/switch"},
     {"id": "omp-quota/usage"},
     {"id": "load", "style": "graph"},
     {"id": "cpu", "style": "graph"},

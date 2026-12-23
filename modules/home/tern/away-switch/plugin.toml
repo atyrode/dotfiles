@@ -1,0 +1,6 @@
+schema = 1
+id = "away-switch"
+name = "Away switch"
+version = "1.0.0"
+description = "Shows and sets how much autonomy the operator gives agents."
+host = "host.luau"

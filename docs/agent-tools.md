@@ -372,6 +372,46 @@ checkouts from the observed repository share the observation (verifying the
 source repository for ovnfs rather than the checkout's private Git directory);
 independent clones and non-`dev-01` homes read `<repoRoot>/AGENTS.md` directly.
 
+### Away switch
+
+The operator sets how much autonomy agents have: away, available or fast. On
+`dev-01`, Home Manager installs `~/.omp/agent/extensions/away-switch.js`
+([source](../modules/home/agent-tools/away-switch.js)), which adds `/away`,
+`/here` and `/quick` (fast; OMP's own `/fast` changes the model's speed) to
+every OMP session. What agents do in each state is personal policy
+([Questions to the operator](../modules/home/agents/AGENTS.md)).
+
+- The state is one file,
+  `${XDG_STATE_HOME:-~/.local/state}/myparcelle/orchestration/presence.json`,
+  holding `{"mode":"available"|"away","since":"<ISO time>"}`, plus
+  `"pace":"fast"` while available and fast. It is replaced atomically.
+  myParcelle's release timer reads `mode` from the same file and ignores the
+  pace. The extension is not installed on other machines, where the file would
+  be a second state.
+- The status line always shows `operator away`, `operator available`,
+  `operator fast` or `operator unknown`.
+- The session where the command is typed gets one line in its chat. A working
+  agent reads it at its next step. `/here` and `/quick` also start a turn in an
+  idle conversation, so that the agent presents what is ready.
+- Other open sessions show the new state and the same line within seconds. An
+  idle one starts no turn and reads the line at its next one. Subagents are not
+  told: they ask their orchestrator.
+- In Tern, the `away-switch/switch` widget
+  ([source](../modules/home/tern/away-switch/host.luau)) shows the state and
+  sets it: click the widget, then **Set** beside a choice. It is a plugin of
+  `dev-01`'s session daemon, so every desktop window attached to `dev-01` can
+  show it, on Windows and macOS too. Place it with **Edit widgets…** in the
+  command palette, or accept the declared Tern settings on that machine. Tern's
+  phone layout has no widget bar: type the commands there. A change made with
+  the widget reaches open sessions like one made in another session, so it
+  starts no turn in an idle conversation.
+- A missing or damaged file is `unknown`: agents act as if he is available, and
+  the next command repairs the file. The release timer keeps its own rule and
+  proposes nothing until the file is readable.
+- New sessions load the extension by themselves. Sessions already open when it
+  is first installed load it at the next change of the `extensions`,
+  `disabledExtensions` or `enabledExtensions` setting, without a restart.
+
 ## Instruction authoring and distribution
 
 Edit local repository guidance outside the marked common envelope. For a shared
@@ -681,7 +721,7 @@ only. It lowers accidents; it does not replace the written rule.
 
 | State | Owner |
 | --- | --- |
-| `~/.omp/agent/` and named profile roots | OMP/operator mutable configuration, authentication, sessions, and UI state. Home Manager supplies the default profile's `AGENTS.md` link, the [secret guard](#secret-guard) extension and `secrets.yml`, and the [rules synchronization extension](#session-rules-synchronization-rules-sync). |
+| `~/.omp/agent/` and named profile roots | OMP/operator mutable configuration, authentication, sessions, and UI state. Home Manager supplies the default profile's `AGENTS.md` link, the [secret guard](#secret-guard) extension and `secrets.yml`, the [rules synchronization extension](#session-rules-synchronization-rules-sync) and, on `dev-01`, the [away switch](#away-switch). |
 | `~/.omp/auth-broker.token` | Home Manager link to the `omp-auth-broker` clan var sops-nix places; the shared bearer token the broker checks and every client sends, mode `0600` |
 | `$XDG_CACHE_HOME/atyrode/omp-auth-broker/` | Broker client snapshot cache |
 | `~/.omp/agent/managed-skills` | OMP; project-specific auto-learned mutable skills |

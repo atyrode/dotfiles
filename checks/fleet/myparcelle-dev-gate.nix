@@ -143,7 +143,7 @@ pkgs.testers.runNixOSTest {
     with subtest("one failing line switches it back off"):
         machine.succeed("touch /tmp/keycloak-down")
         machine.fail("systemctl start dev-gate-on")
-        machine.succeed("test ! -e /var/lib/dev-gate/on; journalctl -u dev-gate-on -o cat | grep -q '^FAIL  previews, sign-in keys'")
+        machine.succeed("test ! -e /var/lib/dev-gate/on; journalctl -u dev-gate-on -o cat | grep -c '^FAIL  previews, sign-in keys'")
         assert curl(f"{PAGE} {DEV}/")[0] == 200
         machine.succeed("rm /tmp/keycloak-down")
 
@@ -200,10 +200,12 @@ pkgs.testers.runNixOSTest {
             assert private not in everything, private
         assert "example.test" not in everything
         # The sites' own logs: the stand-in for Google is behind this Caddy too, and is sent its token back.
-        machine.succeed("cat /var/log/caddy/*myparcelle* | grep -q '\"REDACTED\"'")
+        # Searched here, not with `| grep -q`: under pipefail its early exit fails the pipe, and hides a find.
+        logs = machine.succeed("cat /var/log/caddy/*myparcelle*")
+        assert '"REDACTED"' in logs
+        journal = machine.succeed("journalctl --no-pager | grep -v printf")
         for private in (PASS, "google-token-fixture"):
-            machine.fail(f"cat /var/log/caddy/*myparcelle* | grep -qF {private}")
-            machine.fail(f"journalctl --no-pager | grep -v 'printf' | grep -qF {private}")
+            assert private not in logs and private not in journal, private
 
         machine.succeed(f"touch -d '116 minutes ago' /run/dev-gate-passes/{PASS}; systemctl start dev-gate-passes")
         assert curl(f"-b __Secure-dev_gate_pass={PASS} {DEV}/")[0] == 401

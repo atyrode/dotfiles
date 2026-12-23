@@ -315,6 +315,12 @@ in
         home.file.".omp/agent/extensions/secret-guard.js".source = ./secret-guard.js;
         home.file.".omp/agent/secrets.yml".source = ./secrets.yml;
 
+        # Only where the switch file is read: a copy on another machine would
+        # be a second, unrelated state. docs/agent-tools.md#away-switch
+        home.file.".omp/agent/extensions/away-switch.js" = lib.mkIf ghGuardEnabled {
+          source = ./away-switch.js;
+        };
+
         home.file.".agents/skills" = {
           source = managedSkills;
           recursive = true;

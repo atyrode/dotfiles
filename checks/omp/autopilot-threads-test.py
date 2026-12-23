@@ -20,18 +20,24 @@ def has(text, *parts, without=()):
     require(not missing and not extra, f"missing {missing}, unexpected {extra} in: {text[:3000]}")
 
 
-def nothing_new(session):
-    """The last list was handled: another check has nothing to list."""
-    session.send("/threads")
+def hears(session, command, note):
+    """Sends a command and waits for its line to him, however slow the machine is. Other lines may follow it."""
+    seen = len(session.notes)
+    session.send(command)
 
     def told():
         time.sleep(0.5)  # OMP runs a command only between requests.
         session.drain()
-        return session.notes[-1] == "Nothing new since the last check"
+        return any(note in text for text in session.notes[seen:])
     try:
-        wait_for(told, "nothing new")
+        wait_for(told, note)
     except AssertionError as error:
-        raise AssertionError(f"{error}; shown: {session.notes}") from None
+        raise AssertionError(f"{error}; shown: {session.notes[seen:]}") from None
+
+
+def nothing_new(session):
+    """The last list was handled: another check has nothing to list."""
+    hears(session, "/threads", "Nothing new since the last check")
 
 
 with tempfile.TemporaryDirectory(prefix="autopilot-threads-") as temporary:
@@ -330,11 +336,7 @@ with tempfile.TemporaryDirectory(prefix="autopilot-threads-") as temporary:
         nothing_new(session)
         session.send("/threads since 2026-01-01T00:00Z")
         wait_for(lambda: "The oldest." in checks(session)[-1], "the check from a time on")
-        session.send("/threads since yesterday")
-        session.drain()
-        time.sleep(1)
-        session.drain()
-        require("such as 2026-12-23T06:14Z" in session.notes[-1], f"no help shown: {session.notes[-1]}")
+        hears(session, "/threads since yesterday", "such as 2026-12-23T06:14Z")
 
         # Everything is older than the first check goes back: it says so, and does not claim a check.
         old = home / "old.jsonl"
@@ -344,10 +346,7 @@ with tempfile.TemporaryDirectory(prefix="autopilot-threads-") as temporary:
                     "message": {"role": "user", "attribution": "user", "content": [{"type": "text", "text": "An old request."}], "timestamp": 1767225600000}}]
         put(old, "".join(json.dumps(entry) + "\n" for entry in entries))
         session.rpc.request("switch_session", sessionPath=str(old))
-        session.send("/threads")
-        time.sleep(1)
-        session.drain()
-        require("/threads all goes back to the start" in session.notes[-1], f"wrong note: {session.notes[-1]}")
+        hears(session, "/threads", "/threads all goes back to the start")
 
         # What /clear dropped stays dropped.
         session.rpc.request("clear_context")

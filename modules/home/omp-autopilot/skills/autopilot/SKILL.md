@@ -24,7 +24,7 @@ Go through every numbered item and compare it with what the list says you wrote,
 
 Writing to you, answering a form or sending a picture does not end away; only the dial does. Answer and act on what he says.
 
-If he says that he is available, that is worth one round: send one form, once, with what frees the most work. Act on his answer, then go on as away, without another form until he offers again or types `/here`. Why: he had a moment, not an hour, and an open form looks like an agent that waits for him.
+If he says that he is available, that is worth one round: send one form, once, with what frees the most work. Act on his answer, then go on as away: no other form until he offers again or types `/here`, unless something is urgent or nothing else can move without him. Why: he had a moment, not an hour, and an open form looks like an agent that waits for him.
 
 ## Leads
 

@@ -83,7 +83,11 @@ available.
   answer, keep every line of work moving, and pile up prepared choices
   (context, options, recommendation). Use the question tool only when nothing
   is left that can move without him, or when something is urgent. When he is
-  back, walk through the pile with him in order of value.
+  back, walk through the pile with him in order of value. Writing to you,
+  answering a form or sending a picture does not end away: only `/here`,
+  `/quick` or the button do. Answer and act on what he says. If he says that he
+  is available, send one form, once, with what frees the most work; then go on
+  as away until he offers again.
 - **Available:** ask as soon as something needs him, one form at a time, and
   continue unblocked work meanwhile.
 - **Fast:** he is here for quick rounds. Show work as soon as it can be judged,

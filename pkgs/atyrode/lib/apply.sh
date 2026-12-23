@@ -884,6 +884,10 @@ apply_config_run() {
   fi
 
   [[ "$preview_json" == 1 ]] || step_begin 'Analyse what activating the candidate does to services'
+  if ! require_free_home_files "$activation" "$candidate" "$expected_user" "$expected_home" && [[ "$dry" == 0 ]]; then
+    step_fail 'files are in the way of the managed ones; nothing was activated and this machine is unchanged'
+    die "$EX_UNAVAILABLE" "nothing was activated"
+  fi
   report="$(disruption_analyze "$host" "$activation" "$current" "$candidate" "$expected_user" "${scopes[@]+"${scopes[@]}"}")" ||
     die "$EX_UNAVAILABLE" "the disruption analyzer did not produce a report, and an activation without one cannot be shown safe"
   if [[ "$dry" == 1 ]]; then

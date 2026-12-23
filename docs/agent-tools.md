@@ -395,8 +395,9 @@ What agents do in each state is personal policy
   holding `{"mode":"available"|"away","since":"<ISO time>"}`, plus
   `"pace":"fast"` while available and fast. It is replaced atomically.
   myParcelle's release timer on `dev-01` reads `mode` and ignores the pace. A
-  missing or damaged file is `unknown`: agents act as if he is available, and
-  the next change for every chat repairs it. A chat can have a state of its own
+  machine where nobody set the dial yet has no file and is available. A damaged
+  file is `unknown`: agents act as if he is available, and the next change for
+  every chat repairs it. A chat can have a state of its own
   until that next change; the release timer does not see it
   ([how](../modules/home/omp-autopilot/README.md#one-state-for-the-machine-one-for-a-chat)).
 - **In Tern,** the `away-switch/switch` widget

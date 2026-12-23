@@ -2,7 +2,7 @@
 import type { DialState, Mode } from "./dial.ts";
 import type { Activity } from "./roster.ts";
 
-const NAMES: Record<DialState, string> = { away: "Away", available: "Available", fast: "Fast", unknown: "Not set" };
+const NAMES: Record<DialState, string> = { away: "Away", available: "Available", fast: "Fast", unknown: "Unknown" };
 const MODES: Mode[] = ["away", "available", "fast"];
 // What a menu item says after the name, where the name does not.
 const MEANINGS: Partial<Record<Mode, string>> = { fast: "quick rounds together" };

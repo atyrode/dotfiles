@@ -52,7 +52,8 @@ while the file is the one it was made against. Any change for every chat, also
 to the state the file already had, writes the file again and ends every chat's
 own choice.
 
-Each machine keeps its own file. To share one state between machines, a change
+Each machine keeps its own file, and is available until the dial is first set
+there. To share one state between machines, a change
 would have to be written on each of them, with its time, and a machine that was
 off would have to take the newest one when it returns: a small service that
 every machine can reach, or a file passed over the tunnel Tern already uses.

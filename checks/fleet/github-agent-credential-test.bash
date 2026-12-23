@@ -138,6 +138,25 @@ expect "$(cd "$TMPDIR/elsewhere" && resolve repo clone tyrode-dev/myParcelle)" "
 expect "$(resolve run view https://github.com/atyrode/dotfiles/actions/runs/9)" "$org"
 expect "$(resolve search prs https://github.com/atyrode/dotfiles/pull/1)" "$org"
 expect "$(resolve pr list https://github.com/atyrode/dotfiles/pull/1)" "$org"
+# `read-file` and `read-dir` take a path in the repository, not a repository.
+expect "$(resolve repo read-file docs/secrets.md -R atyrode/dotfiles)" "$user"
+expect "$(resolve repo read-dir atyrode/notes)" "$org"
+# A flag without a value on the command at hand takes nothing after it: a review text is never the selector.
+expect "$(resolve pr review --comment -b 'https://github.com/atyrode/dotfiles/pull/1/files looks right')" "$org"
+expect "$(resolve pr review -c -R atyrode/dotfiles 12)" "$user"
+expect "$(resolve pr merge -r https://github.com/atyrode/dotfiles/pull/1)" "$user"
+expect "$(resolve pr merge -sd https://github.com/atyrode/dotfiles/pull/1)" "$user"
+expect "$(resolve pr view -c https://github.com/atyrode/dotfiles/pull/1)" "$user"
+expect "$(resolve pr review --comment https://github.com/atyrode/dotfiles/pull/1 --body x)" "$user"
+expect "$(resolve pr review 12 --comment -R atyrode/dotfiles --body x)" "$user"
+expect "$(resolve pr review -a https://github.com/atyrode/dotfiles/pull/1)" "$user"
+expect "$(resolve issue view -c https://github.com/atyrode/dotfiles/issues/3)" "$user"
+# An option's value hides no selector, whichever the option.
+expect "$(resolve repo list --limit 100 atyrode)" "$user"
+expect "$(resolve repo list -L 100 --visibility public atyrode)" "$user"
+expect "$(resolve repo ls --source atyrode)" "$user"
+expect "$(resolve pr checks --interval 10 https://github.com/atyrode/dotfiles/pull/1)" "$user"
+expect "$(resolve issue edit --type Bug https://github.com/atyrode/dotfiles/issues/3)" "$user"
 # A branch is no repository.
 expect "$(resolve pr view atyrode/dotfiles)" "$org"
 # Option values are no selector, before or after it.

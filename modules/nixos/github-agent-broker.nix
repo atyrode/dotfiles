@@ -17,10 +17,10 @@
 #
 # myParcelle's quota guard launcher asks ./github-agent-credential.bash, at
 # /etc/github-agent-broker/credential, which credential an agent's call uses:
-# for an enrolled account the gh configuration naming its socket
-# (/etc/github-agent-broker/gh/<account>) and the placeholder (refused if the
-# broker does not answer), the operator's login otherwise. docs/secrets.md#agents-github-app
-# holds the operator's one-time setup.
+# the gh configuration naming an enrolled account's socket
+# (/etc/github-agent-broker/gh/<account>) and the placeholder, or a refusal:
+# never the operator's login. docs/secrets.md#agents-github-app holds the
+# operator's one-time setup.
 #
 # A second App, the reviewer (`myparcelle-reviewer`, myParcelle #5517), has its
 # own key and its own socket, /run/github-agent-broker/reviewer.sock: the broker
@@ -387,7 +387,7 @@ in
 
     # The resolver reads which accounts are enrolled here, not from the
     # sockets: an enrolled account whose broker is down is refused, never sent
-    # with the operator's login.
+    # with anyone's login.
     environment.etc = lib.mkIf (clientId != null) (
       {
         # The first is the resolver's guess for a call that names no account: the one with the most repositories.

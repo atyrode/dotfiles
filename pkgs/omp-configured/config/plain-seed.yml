@@ -290,9 +290,8 @@ stt:
 speechgen:
   enabled: true
 
-# The Python kernel passes on a fixed list of variables: without this one a gh
-# that is not the agents' (another one fetched with nix) finds the login in gh's
-# default folder instead of the login-less one the launcher names.
+# Pass gh's configuration folder to the Python kernel, as the shell and
+# JavaScript kernels already receive it.
 eval:
   envPassthrough:
     names:

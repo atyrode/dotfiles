@@ -327,8 +327,8 @@ class Broker:
             if method != "GET":
                 raise Refused(403, f"{method} /repositories/... is not a route agents use")
             name = self._repository_name(owner, int(found.group(1)))
-            # An ID the token was not minted for is another account's repository (page 2 of a public one's list): the
-            # token reads public ones alone there.
+            # Any repository outside the token's list (page 2 of another account's public one): the token reads public
+            # ones alone there.
             if name is None:
                 return self._repository_read((found.group(2) or "")[1:])
             path = f"/repos/{owner}/{name}{found.group(2) or ''}"
@@ -355,7 +355,8 @@ class Broker:
         raise Refused(403, f"{method} {path} is not a route agents use")
 
     def _repository_read(self, rest: str) -> tuple[str, str]:
-        if re.fullmatch(REPO_ADMIN_READS, rest):
+        # Compared decoded: an encoded letter names the same path.
+        if re.fullmatch(REPO_ADMIN_READS, urllib.parse.unquote(rest)):
             raise Refused(403, f"{rest} is repository administration, not for agents")
         return "read", "core"
 

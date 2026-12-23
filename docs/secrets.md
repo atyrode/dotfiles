@@ -401,8 +401,8 @@ names, a pull request or issue URL, the repository a `gh repo` command takes,
 goes to the first listed account's socket (the one with the most
 repositories): the broker reads public repositories with that token and
 refuses writes. A call that names none goes there too, and says so. No agent `gh` call is left to
-the operator's login. git is not behind the App: it keeps the operator's key
-and login, while agents' commits carry the App's bot, unsigned. This is
+the operator's login. git transport is unchanged, while agents' commits
+carry the App's bot, unsigned. This is
 attribution for tools used as intended, not a boundary. Nothing
 runs until the App's Client ID is set
 (`atyrode.githubAgentBroker.clientId`) and the key is placed.

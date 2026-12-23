@@ -51,8 +51,7 @@ if [[ ${1:-} == auth ]]; then
     fi
   done
   if [[ ${2:-} == git-credential ]]; then
-    # git is not behind the App: over HTTPS it still reads the operator's stored login.
-    # A store folder holds no login: the agents' own, of this build or an older session's.
+    # git transport is unchanged: it does not get the agents' gh folder, of this build or an older session's.
     [[ ${GH_CONFIG_DIR:-} == /nix/store/* ]] && unset GH_CONFIG_DIR
     exec "$real" "$@"
   fi

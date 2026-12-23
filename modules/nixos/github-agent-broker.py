@@ -10,7 +10,8 @@ plain HTTP on the socket, `Host: api.github.com`) with a placeholder token.
 For each request the broker:
   - allows only the routes agents use: reads of the account's allowed
     repositories (but not their administration: hooks, keys, collaborators,
-    secrets) and organization, the writes listed in REPO_WRITES (and, on its
+    secrets) and organization, reads of repositories of accounts the App is
+    not installed on (the token reaches public ones alone), the writes listed in REPO_WRITES (and, on its
     account's socket alone, ACCOUNT_WRITES), GraphQL
     queries and the mutations in MUTATIONS, `/rate_limit` and search;
   - keeps the quota floors of the installation: below `reserve` left only
@@ -328,8 +329,10 @@ class Broker:
             path = f"/repos/{owner}/{self._repository_name(owner, int(found.group(1)))}{found.group(2) or ''}"
         found = re.fullmatch(r"/repos/([^/]+)/([^/]+)(?:/(.*))?", path)
         if found:
-            self._repository(owner, found.group(1), found.group(2))
             rest = found.group(3) or ""
+            # An account the App is not installed on: the installation's token reads its public repositories alone.
+            if not (method == "GET" and found.group(1).lower() not in self.repositories):
+                self._repository(owner, found.group(1), found.group(2))
             if method == "GET":
                 if re.fullmatch(REPO_ADMIN_READS, rest):
                     raise Refused(403, f"{rest} is repository administration, not for agents")
@@ -362,7 +365,7 @@ class Broker:
 
     def _repository(self, owner: str, account: str, name: str) -> None:
         if account.lower() != owner:
-            raise Refused(403, f"{account} is not this socket's account ({owner})")
+            raise Refused(403, f"{account} is not this socket's account ({owner}): agents cannot write to {account}/{name}, and the operator's login is never used instead")
         if name.lower() not in self.repositories[owner]:
             raise Refused(403, f"{account}/{name} is not among the agents' repositories")
 

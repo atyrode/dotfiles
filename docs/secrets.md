@@ -365,9 +365,15 @@ for the `gh-broker` user alone (0400).
 that user, signs the App's JWT, mints and caches the tokens, and listens on
 `/run/github-agent-broker/<account>.sock`, one socket per account the App is
 installed on, owned by the operator (mode 0600). It is a proxy: no agent ever
-holds a token. Before each agent `gh` call, myParcelle's quota guard launcher
+holds a token. Whatever reaches the `gh` on omp's `PATH` is an agent's call,
+whatever its environment says (omp's eval kernels keep none of its shell
+markers): the profile's guard marker names a dotfiles tree
+([`agent-guard.bash`](../pkgs/omp-configured/agent-guard.bash)) that marks the
+call and points `gh` at a configuration with no stored login, then hands it to
+myParcelle's quota guard launcher. That launcher
 runs `/etc/github-agent-broker/credential`
-([the resolver](../modules/nixos/github-agent-credential.bash)): a call whose
+([the resolver](../modules/nixos/github-agent-credential.bash)) before each
+call: a call whose
 destination is an account listed in `/etc/github-agent-broker/owners` gets
 the gh configuration `/etc/github-agent-broker/gh/<account>`, whose
 `http_unix_socket` sends it to that account's socket, and a placeholder
@@ -389,8 +395,12 @@ query admitted there (plus any already in flight when the count entered that
 band), by what it really costs beyond its 10 points. Without a readable count
 only a merge, a release or a production deploy goes on. The resolver
 tells the guard so (`MYPARCELLE_GH_BROKER=proxy-v1`), and the guard then
-leaves that pool's floors to the broker. Any other account keeps
-the operator's login, and so does git (which spends no API quota). Nothing
+leaves that pool's floors to the broker. A call for any other account, or for
+none, goes to the first listed account's socket: the broker reads public
+repositories with that token and refuses writes. No agent `gh` call is left to
+the operator's login. git is not behind the App: it keeps the operator's key
+and login, while agents' commits carry the App's bot, unsigned. This is
+attribution for tools used as intended, not a boundary. Nothing
 runs until the App's Client ID is set
 (`atyrode.githubAgentBroker.clientId`) and the key is placed.
 
@@ -399,8 +409,8 @@ production deployments (an environment's required reviewer is a person),
 repository and organization administration (webhooks, rulesets, environments,
 secrets, ci-01's runner registration), approving a pull request the App opened, and
 user endpoints (`/user`, notifications, `@me`). Do those from your own shell
-or the browser: there `gh` is the real one with your login, and agents never
-reach it through the App.
+or the browser: there `gh` is the real one with your login. A `gh` typed inside
+omp (`!gh …`) is an agent's call like any other.
 
 One-time setup, in order:
 

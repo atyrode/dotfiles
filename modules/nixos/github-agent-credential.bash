@@ -13,10 +13,12 @@
 #   GH_TOKEN=github-agent-broker   (a placeholder the broker replaces)
 #   MYPARCELLE_GH_CREDENTIAL=app:<account>   (the quota pool the guard admits it against)
 #   MYPARCELLE_GH_BROKER=proxy-v1   (the broker keeps that pool's floors; the guard may leave them to it)
-# and exits 0. For any other destination it prints nothing and exits 1 (the
-# operator's login). An enrolled destination whose broker does not answer, or
-# one that cannot be told apart from an enrolled one, exits 75 with a reason on
-# stderr: the call is refused, never sent with the operator's login.
+# and exits 0. A call for no enrolled account (another account's repository, or
+# none) goes to the first enrolled account's socket, where the broker reads
+# public repositories and refuses writes. A broker that does not answer, a host
+# other than github.com, or an account that cannot be told apart from an
+# enrolled one exits 75 with a reason on stderr. There is no answer that leaves
+# the call to the operator's login.
 set -u
 brokers=@brokers@
 configs=@configs@
@@ -124,7 +126,8 @@ for arg in "$@"; do
       ;;
   esac
 done
-[[ $(lower "$hostname") == github.com ]] || exit 1
+[[ $(lower "$hostname") == github.com ]] ||
+  refuse "the agents' GitHub App is on github.com alone, and agents never use the operator's login on $hostname."
 if [[ -n $selected ]]; then
   repo=${selected#*://}
   repo=${repo#*/}
@@ -152,13 +155,19 @@ if [[ -z $owner || $owner == '{owner}' || $owner == ':owner' ]]; then
       for url in "${owners[@]}"; do
         is_enrolled "$url" && refuse "this checkout has GitHub remotes of several accounts (${owners[*]}); name the repository with --repo."
       done
-      exit 1
+      owners=()
     fi
     owner=${owners[0]:-}
   fi
 fi
 owner=$(lower "$owner")
-is_enrolled "$owner" || exit 1
+if ! is_enrolled "$owner"; then
+  [[ -z $owner ]] ||
+    printf "gh: the agents' GitHub App is not installed on %s: only public reads work there, and the operator's login is never used.\n" "$owner" >&2
+  owner=
+  [[ -r $enrolled ]] && read -r owner <"$enrolled"
+  [[ -n $owner ]] || refuse "no account of the agents' GitHub App is listed, and agents never use the operator's login."
+fi
 
 socket=$brokers/$owner.sock
 # The broker answers /health itself, nothing goes to GitHub; --disable first: the user's curlrc must not redirect it.

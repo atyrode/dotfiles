@@ -753,9 +753,16 @@ def main() -> None:
             assert call(org, "GET", "/repositories/4242/pulls/2/files?page=3")[0] == 200
             # The IDs come with the minted token: no lookup spends the installation's quota.
             assert not [entry for entry in github.api if entry[1].lower() == "/repos/tyrode-dev/myparcelle"], github.api
+            # A repository of an account the App is not installed on is read with the installation's token, which reaches
+            # public ones alone; nothing is written there.
+            assert call(org, "GET", "/repos/stencil-hq/ovnfs/releases")[0] == 200
+            assert github.api[-1][:2] == ("GET", "/repos/stencil-hq/ovnfs/releases") and github.api[-1][2].startswith("token ghs_11_"), github.api[-1]
             # Anything else is refused by the broker and never reaches GitHub.
             sent = len(github.api)
             refused = [
+                (org, "POST", "/repos/stencil-hq/ovnfs/issues/1/comments", b'{"body":"x"}', "api.github.com"),
+                (org, "PATCH", "/repos/stencil-hq/ovnfs/issues/1", b"{}", "api.github.com"),
+                (org, "GET", "/repos/stencil-hq/ovnfs/hooks", b"", "api.github.com"),
                 (org, "GET", "/repos/atyrode/dotfiles", b"", "api.github.com"),  # another account's socket
                 (org, "GET", "/repos/tyrode-dev/secrets", b"", "api.github.com"),  # not an agents' repository
                 (org, "DELETE", "/repos/tyrode-dev/myparcelle", b"", "api.github.com"),

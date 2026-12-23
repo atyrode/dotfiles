@@ -1,12 +1,15 @@
 #!@bash@
 # shellcheck shell=bash
-# git for omp's agent shells. The operator's own checkout, $HOME/myParcelle, is not
+# git for omp's agents. The operator's own checkout, $HOME/myParcelle, is not
 # an agent's to change: a command that mutates it is refused with one line, and
 # agents work in worktrees (`git worktree add ~/myParcelle-wt/<name>`). Everywhere,
 # a commit or push that skips the hooks is refused too. Everything else, including
 # every read-only command, runs the real git unchanged. Like the gh shim this is a
-# guard against accidents on the agent's PATH, not a sandbox.
+# guard against accidents on the agent's PATH, not a sandbox. Whatever reaches
+# this file is an agent's call, so it commits under the agents' identity.
 set -u
+# shellcheck source=/dev/null
+. @identity@
 
 real=
 while IFS= read -r candidate; do

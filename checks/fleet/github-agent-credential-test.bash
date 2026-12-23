@@ -60,7 +60,8 @@ o=tyrode-dev
 # The broker's socket through a gh configuration, and a placeholder: never a token.
 org="0 GH_CONFIG_DIR=$brokers-gh/${o} GH_TOKEN=github-agent-broker MYPARCELLE_GH_CREDENTIAL=app:${o} MYPARCELLE_GH_BROKER=proxy-v1"
 user="0 GH_CONFIG_DIR=$brokers-gh/atyrode GH_TOKEN=github-agent-broker MYPARCELLE_GH_CREDENTIAL=app:atyrode MYPARCELLE_GH_BROKER=proxy-v1"
-human="1 "
+# No enrolled account to name: the first one listed, whose broker reads public repositories and refuses writes.
+fallback=$org
 refused="75 "
 
 export GIT_CONFIG_GLOBAL=/dev/null HOME=$TMPDIR
@@ -75,7 +76,8 @@ git -C "$TMPDIR/ghe" remote add origin https://ghe.example/tyrode-dev/x.git
 cd "$TMPDIR/parcel"
 expect "$(resolve run list)" "$org"
 expect "$(resolve -R atyrode/dotfiles run list)" "$user"
-expect "$(resolve -R stencil-hq/ovnfs run list)" "$human"
+expect "$(resolve -R stencil-hq/ovnfs run list)" "$fallback"
+grep -q 'not installed on stencil-hq: only public reads' "$TMPDIR/err"
 expect "$(resolve api repos/atyrode/dotfiles/pulls)" "$user"
 expect "$(resolve api https://api.github.com/repos/atyrode/dotfiles/pulls)" "$user"
 # gh fills `{owner}` from the repository context.
@@ -89,14 +91,16 @@ expect "$(resolve -R Tyrode-Dev/myParcelle pr list)" "$org"
 # Repository-shaped data is not a destination; only the API path or --repo is.
 expect "$(resolve pr create --title repos/stencil-hq/x --body x)" "$org"
 expect "$(resolve api -f q=repos/stencil-hq/x graphql)" "$org"
-# Another host is never given the App's token.
-expect "$(resolve api --hostname ghe.example repos/tyrode-dev/x)" "$human"
-expect "$(GH_HOST=ghe.example resolve run list)" "$human"
-expect "$(resolve -R ghe.example/tyrode-dev/x run list)" "$human"
+# Another host is refused; a repository named on one is no GitHub account's, and the App's token goes to GitHub alone
+# (the broker refuses any other host).
+expect "$(resolve api --hostname ghe.example repos/tyrode-dev/x)" "$refused"
+grep -q 'on github.com alone' "$TMPDIR/err"
+expect "$(GH_HOST=ghe.example resolve run list)" "$refused"
+expect "$(resolve -R ghe.example/tyrode-dev/x run list)" "$fallback"
 cd "$TMPDIR/ghe"
-expect "$(resolve run list)" "$human"
+expect "$(resolve run list)" "$fallback"
 cd "$TMPDIR/other"
-expect "$(resolve run list)" "$human"
+expect "$(resolve run list)" "$fallback"
 expect "$(resolve --repo=tyrode-dev/myParcelle run list)" "$org"
 expect "$(GH_REPO=tyrode-dev/website resolve pr list)" "$org"
 cd "$TMPDIR/elsewhere"
@@ -124,8 +128,9 @@ expect "$(resolve pr edit -t https://github.com/atyrode/dotfiles/pull/1 12)" "$o
 
 cd "$TMPDIR/elsewhere"
 expect "$(resolve api orgs/tyrode-dev)" "$org"
-expect "$(resolve api user)" "$human"
-expect "$(resolve api 'repos/{owner}/{repo}/pulls')" "$human"
+expect "$(resolve api user)" "$fallback"
+test ! -s "$TMPDIR/err"
+expect "$(resolve api 'repos/{owner}/{repo}/pulls')" "$fallback"
 
 # Remotes of several accounts, one enrolled: which one gh would use is not guessed.
 cd "$TMPDIR/parcel"

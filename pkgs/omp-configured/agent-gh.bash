@@ -1,12 +1,13 @@
 #!@bash@
 # shellcheck shell=bash
-# gh for omp's agent processes. Every call, whatever the repository (they all
-# spend the one token's hourly quota), goes through myParcelle's quota-guarded
+# gh for omp's agent processes: whatever arrives here is an agent's call. Every
+# call, whatever the repository, goes through myParcelle's quota-guarded
 # launcher (scripts/ci/bin/gh, kept at main by the atyrode-gh-guard-sync
 # timer): it keeps the floor the WSL autoscaler, merges and releases rely on
 # and refuses an agent session's bulk reads past its hourly cap. Without the
 # guard (no guard copy, no bun) a call is refused, never run unguarded; only
-# git's credential helper always reaches the real gh.
+# git's credential helper always reaches the real gh. Where the marker is, it
+# names ./agent-guard.bash, which signs for the agents and never the operator.
 set -u
 
 # The real gh is pinned, never looked up on PATH: there it could be the user's
@@ -49,7 +50,13 @@ if [[ ${1:-} == auth ]]; then
       exit 1
     fi
   done
-  exec "$real" "$@"
+  if [[ ${2:-} == git-credential ]]; then
+    # git is not behind the App: over HTTPS it still reads the operator's stored login.
+    [[ ${GH_CONFIG_DIR:-} == @agentGhConfig@ ]] && unset GH_CONFIG_DIR
+    exec "$real" "$@"
+  fi
+  printf '%s\n' "gh: refused: agents have no gh login: each call is signed by the agents' GitHub App, and the operator's login is not theirs." >&2
+  exit 1
 fi
 
 # One revision for the whole call: resolve the symlink the sync swaps once. The

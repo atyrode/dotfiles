@@ -12,7 +12,6 @@ pkgs.testers.runNixOSTest {
   nodes.machine = { lib, ... }: {
     imports = [
       ../../modules/nixos/public-web-edge.nix
-      ../../modules/nixos/caddy-on-demand-ask.nix
       ../../modules/nixos/myparcelle-dev.nix
       ../../modules/nixos/myparcelle-dev-gate.nix
       ../../modules/nixos/myparcelle-preview.nix
@@ -162,6 +161,8 @@ pkgs.testers.runNixOSTest {
     machine.wait_for_unit("caddy.service")
     machine.wait_for_open_port(5000)
     machine.wait_until_succeeds(f"install -m 644 {root} ${ca}")
+    # The previews' certificate: here the self-signed one NixOS puts in place until the real one arrives.
+    machine.succeed("cat /var/lib/acme/preview.myparcelle.tyrode.dev/{chain,fullchain}.pem >>${ca}")
     machine.succeed("systemctl start myparcelle-preview-fence")
 
     with subtest("installed, it is off and changes nothing"):

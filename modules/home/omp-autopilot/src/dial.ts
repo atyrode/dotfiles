@@ -1,5 +1,10 @@
-// How much autonomy the operator gives agents on this machine: /away, /here and
-// /quick. OMP's own /fast is a model speed setting.
+// How much autonomy the operator gives agents: /away, /here and /quick. OMP's
+// own /fast is a model speed setting.
+//
+// The machine has one state, in a file. A chat can have its own: what was last
+// chosen in it, kept in the conversation, so that a resumed chat still has it.
+// The latest choice wins: a chat's own holds only while the file is the one it
+// was made against.
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
@@ -9,6 +14,15 @@ import type { Delivery } from "./delivery.ts";
 
 export type Mode = "away" | "available" | "fast";
 export type DialState = Mode | "unknown";
+
+/** The entry that keeps what was chosen in a chat. */
+export const CHOICE_TYPE = "autopilot-dial";
+
+export interface Choice {
+  mode: Mode;
+  /** The `since` of the machine's file when this was chosen; null without one. */
+  over: string | null;
+}
 
 const NOTICE_TYPE = "away-switch";
 const NOTICES: Record<DialState, string> = {
@@ -29,15 +43,34 @@ const CONTENTS: Record<Mode, object> = {
 const stateFile = () => join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"),
   "myparcelle", "orchestration", "presence.json");
 
-export function readDial(): DialState {
+/** The state of the machine, which every chat has that chose nothing since it was set. */
+export function readMachine(): { state: DialState; since: string | null } {
   try {
-    const { mode, pace } = JSON.parse(readFileSync(stateFile(), "utf8"));
-    if (mode === "available" && pace === "fast") return "fast";
-    return mode === "away" || mode === "available" ? mode : "unknown";
+    const { mode, pace, since } = JSON.parse(readFileSync(stateFile(), "utf8"));
+    const state = mode === "available" && pace === "fast" ? "fast"
+      : mode === "away" || mode === "available" ? mode : "unknown";
+    return { state, since: typeof since === "string" ? since : null };
   } catch {
-    return "unknown";
+    return { state: "unknown", since: null };
   }
 }
+
+/** What was last chosen in this chat, with the id of the entry that says so. */
+export function lastChoice(ctx: ExtensionContext): (Choice & { id: string }) | undefined {
+  // Every entry, not only the branch: a rewound conversation does not change what he chose.
+  const entry = ctx.sessionManager.getEntries()
+    .findLast((entry) => entry.type === "custom" && entry.customType === CHOICE_TYPE);
+  return entry?.type === "custom" ? { ...(entry.data as Choice), id: entry.id } : undefined;
+}
+
+/** The state of this chat, and the machine's. */
+export function readDials(ctx: ExtensionContext): { state: DialState; machine: DialState } {
+  const { state: machine, since } = readMachine();
+  const choice = lastChoice(ctx);
+  return { state: choice && choice.over === since ? choice.mode : machine, machine };
+}
+
+export const readDial = (ctx: ExtensionContext): DialState => readDials(ctx).state;
 
 // Readers see the old file or the new one, never a partial write.
 function writeDial(mode: Mode): void {
@@ -79,11 +112,15 @@ function heardInBranch(ctx: ExtensionContext): Mode | undefined {
 const answered = (ctx: ExtensionContext) => ctx.sessionManager.getBranch()
   .some((entry) => entry.type === "message" && entry.message.role === "assistant");
 
-/** Registers the commands and notices. `changed` runs whenever this session sees a new state. */
-export function registerDial(pi: ExtensionAPI, delivery: Delivery, changed: (ctx: ExtensionContext, state: DialState) => void) {
-  let shown: DialState | undefined;
+/**
+ * Registers the commands and notices. `changed` runs whenever this session sees
+ * a new state of its own or of the machine.
+ */
+export function registerDial(pi: ExtensionAPI, delivery: Delivery,
+  changed: (ctx: ExtensionContext, state: DialState, machine: DialState) => void) {
+  let shown: string | undefined;
   let heard: Mode | undefined; // the mode last sent to the agent; undefined is read back from the conversation
-  let typed: { wake: boolean } | undefined; // a command typed here whose notice is still to be sent
+  let typed: { wake: boolean } | undefined; // a choice made here whose notice is still to be sent
 
   const notice = (state: DialState) => ({
     customType: NOTICE_TYPE,
@@ -92,10 +129,13 @@ export function registerDial(pi: ExtensionAPI, delivery: Delivery, changed: (ctx
     details: { behaviour: modeOf(state) },
   });
 
-  function show(ctx: ExtensionContext, state: DialState) {
-    if (state === shown) return;
-    shown = state;
-    changed(ctx, state);
+  function show(ctx: ExtensionContext): DialState {
+    const { state, machine } = readDials(ctx);
+    if (`${state} ${machine}` !== shown) {
+      shown = `${state} ${machine}`;
+      changed(ctx, state, machine);
+    }
+    return state;
   }
 
   /** Tells the agent the state if it has not heard it. When it cannot be told now, the next poll tries again. */
@@ -112,38 +152,49 @@ export function registerDial(pi: ExtensionAPI, delivery: Delivery, changed: (ctx
     typed = undefined;
   }
 
-  const flip = (mode: Mode) => async (_args: string, ctx: ExtensionContext) => {
-    const changes = readDial() !== mode;
-    if (changes) {
-      try {
-        writeDial(mode);
-      } catch (error) {
-        ctx.ui.notify(`Still ${readDial()}: the switch could not be saved (${(error as Error).message})`, "error");
-        return;
-      }
+  /** He chose `mode` here: for this chat, or for every chat of the machine. */
+  function choose(ctx: ExtensionContext, mode: Mode, all: boolean) {
+    const before = readDial(ctx);
+    try {
+      // Written even when the machine already has this state: it takes over every chat's own.
+      if (all) writeDial(mode);
+      if (all || before !== mode) pi.appendEntry(CHOICE_TYPE, { mode, over: readMachine().since } satisfies Choice);
+    } catch (error) {
+      ctx.ui.notify(`Still ${readDial(ctx)}: the switch could not be saved (${(error as Error).message})`, "error");
+      return;
     }
-    show(ctx, mode);
-    if (!changes && (heard ?? heardInBranch(ctx)) === mode) {
-      ctx.ui.notify(`Already ${mode}`, "info");
+    show(ctx);
+    if (all) ctx.ui.notify(`${mode}: every chat on this machine`, "info");
+    if (before === mode && (heard ?? heardInBranch(ctx)) === mode) {
+      if (!all) ctx.ui.notify(`Already ${mode}`, "info");
       return;
     }
     typed = { wake: mode !== "away" };
     deliver(ctx, mode);
+  }
+
+  const flip = (mode: Mode) => async (args: string, ctx: ExtensionContext) => {
+    const scope = args.trim().toLowerCase();
+    if (scope !== "" && scope !== "all") {
+      ctx.ui.notify("Use the command alone for this chat, or with `all` for every chat on this machine", "error");
+      return;
+    }
+    choose(ctx, mode, scope === "all");
   };
 
-  pi.registerCommand("away", { description: "I am away: go on without me, ask only if stuck or urgent", handler: flip("away") });
-  pi.registerCommand("here", { description: "I am available: ask me what needs an answer", handler: flip("available") });
-  pi.registerCommand("quick", { description: "I am here for quick rounds: show me work early", handler: flip("fast") });
+  pi.registerCommand("away", { description: "I am away: go on without me, ask only if stuck or urgent (all: every chat)", handler: flip("away") });
+  pi.registerCommand("here", { description: "I am available: ask me what needs an answer (all: every chat)", handler: flip("available") });
+  pi.registerCommand("quick", { description: "I am here for quick rounds: show me work early (all: every chat)", handler: flip("fast") });
 
   // Phone keyboards capitalize the first letter; command names are case-sensitive.
   pi.on("input", (event) => {
-    if (/^\s*\/(?:away|here|quick|waiting)\s*$/i.test(event.text)) return { text: event.text.trim().toLowerCase() };
+    if (/^\s*\/(?:(?:away|here|quick)(?:\s+all)?|waiting)\s*$/i.test(event.text)) return { text: event.text.trim().toLowerCase() };
   });
 
   function reset(_event: unknown, ctx: ExtensionContext) {
     if (ctx.agent.kind !== "main") return;
     heard = typed = shown = undefined;
-    show(ctx, readDial());
+    show(ctx);
   }
   pi.on("session_start", reset);
   pi.on("session_switch", reset);
@@ -156,8 +207,7 @@ export function registerDial(pi: ExtensionAPI, delivery: Delivery, changed: (ctx
 
   pi.on("before_agent_start", (_event, ctx) => {
     if (ctx.agent.kind !== "main") return;
-    const state = readDial();
-    show(ctx, state);
+    const state = show(ctx);
     if ((heard ?? heardInBranch(ctx)) === modeOf(state)) return;
     // A prompt cancelled while it is prepared drops this notice, so do not
     // record it as heard: the conversation shows whether it arrived.
@@ -166,10 +216,10 @@ export function registerDial(pi: ExtensionAPI, delivery: Delivery, changed: (ctx
   });
 
   /** A change made in another session or in Tern reaches this one here. Returns the current state. */
-  return function poll(ctx: ExtensionContext): DialState {
-    const state = readDial();
-    show(ctx, state);
+  function poll(ctx: ExtensionContext): DialState {
+    const state = show(ctx);
     deliver(ctx, state);
     return state;
-  };
+  }
+  return { poll, choose };
 }

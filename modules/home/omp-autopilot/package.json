@@ -1,0 +1,10 @@
+{
+  "name": "autopilot",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Notices waiting agents and acts on the operator's autonomy dial",
+  "omp": {
+    "extensions": ["./src/autopilot.ts"]
+  }
+}

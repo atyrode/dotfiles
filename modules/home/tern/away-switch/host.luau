@@ -1,7 +1,7 @@
 --!strict
--- The button for the operator's away switch (docs/agent-tools.md#away-switch).
+-- The button for the operator's away switch (docs/agent-tools.md#autopilot).
 -- It runs where the session daemon runs, beside the file that OMP's
--- away-switch.js and myParcelle's release timer read.
+-- autopilot plugin and myParcelle's release timer read.
 
 local POLL_MS = 2000
 
@@ -94,7 +94,8 @@ tern.on("widget_action", function(event, cx)
 end)
 
 local function poll()
-	update()
+	-- First the next round: a failed update must not end them.
 	tern.timer(POLL_MS, poll)
+	update()
 end
 tern.timer(POLL_MS, poll)

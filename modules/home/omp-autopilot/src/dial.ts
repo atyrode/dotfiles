@@ -1,13 +1,17 @@
-// How much autonomy the operator gives agents: /away, /here and /quick in OMP
-// (docs/agent-tools.md#away-switch). OMP's own /fast is a model speed setting.
+// How much autonomy the operator gives agents on this machine: /away, /here and
+// /quick. OMP's own /fast is a model speed setting.
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import type { Delivery } from "./delivery.ts";
+
+export type Mode = "away" | "available" | "fast";
+export type DialState = Mode | "unknown";
 
 const NOTICE_TYPE = "away-switch";
-const POLL_MS = 3000;
-const notices = {
+const NOTICES: Record<DialState, string> = {
   away: "Operator away. Go as far as possible without him and pile up prepared choices. Use the question tool only when nothing is left that can move without him, or when something is urgent.",
   available: "Operator available. Walk through any choices prepared while he was away, most valuable first. Ask as soon as something needs him, one form at a time, and continue unblocked work meanwhile.",
   fast: "Operator fast. He is here for quick rounds: show work as soon as it can be judged, keep forms short with the next one ready, and put first what gains from his eye.",
@@ -16,15 +20,16 @@ const notices = {
 
 // myParcelle's release timer reads the same file (scripts/release-proposal.ts)
 // and knows only the modes "away" and "available": fast is available with a pace.
-const contents = {
+const CONTENTS: Record<Mode, object> = {
   away: { mode: "away" },
   available: { mode: "available" },
   fast: { mode: "available", pace: "fast" },
 };
+
 const stateFile = () => join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"),
   "myparcelle", "orchestration", "presence.json");
 
-function readState() {
+export function readDial(): DialState {
   try {
     const { mode, pace } = JSON.parse(readFileSync(stateFile(), "utf8"));
     if (mode === "available" && pace === "fast") return "fast";
@@ -35,12 +40,12 @@ function readState() {
 }
 
 // Readers see the old file or the new one, never a partial write.
-function writeState(state) {
+function writeDial(mode: Mode): void {
   const file = stateFile();
   const temporary = join(dirname(file), `.presence-${randomUUID()}.tmp`);
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   try {
-    writeFileSync(temporary, `${JSON.stringify({ ...contents[state], since: new Date().toISOString() })}\n`, { flag: "wx", mode: 0o600 });
+    writeFileSync(temporary, `${JSON.stringify({ ...CONTENTS[mode], since: new Date().toISOString() })}\n`, { flag: "wx", mode: 0o600 });
     chmodSync(temporary, 0o600);
     renameSync(temporary, file);
   } finally {
@@ -48,16 +53,16 @@ function writeState(state) {
   }
 }
 
-/** What a state asks of the agent: an unknown one asks the same as available. */
-const behaviour = (state) => (state === "unknown" ? "available" : state);
+/** What a state asks of agents: an unknown one asks the same as available. */
+export const modeOf = (state: DialState): Mode => (state === "unknown" ? "available" : state);
 
-/** The behaviour the conversation last heard; one that never heard any acts as if he is available. */
-function heardInBranch(ctx) {
-  let heard = "available";
+/** The mode the conversation last heard; one that never heard any acts as if he is available. */
+function heardInBranch(ctx: ExtensionContext): Mode | undefined {
+  let heard: Mode | undefined = "available";
   let noticed = false;
   for (const entry of ctx.sessionManager.getBranch()) {
     if (entry.type === "custom_message" && entry.customType === NOTICE_TYPE) {
-      heard = entry.details?.behaviour;
+      heard = (entry.details as { behaviour?: Mode } | undefined)?.behaviour;
       noticed = true;
     } else if (entry.type === "compaction" && noticed) {
       // The summary may repeat an older state, so the next check says the current one again.
@@ -71,71 +76,60 @@ function heardInBranch(ctx) {
   return heard;
 }
 
-const answered = (ctx) => ctx.sessionManager.getBranch()
-  .some((entry) => entry.type === "message" && entry.message?.role === "assistant");
+const answered = (ctx: ExtensionContext) => ctx.sessionManager.getBranch()
+  .some((entry) => entry.type === "message" && entry.message.role === "assistant");
 
-export default function awaySwitch(pi) {
-  let shown; // the state in the status line
-  let heard; // the behaviour last sent to the agent; undefined is read back from the conversation
-  let typed; // a command typed here whose notice is still to be sent: { wake }
-  let working = false; // whether a step is running that will read the queue
+/** Registers the commands and notices. `changed` runs whenever this session sees a new state. */
+export function registerDial(pi: ExtensionAPI, delivery: Delivery, changed: (ctx: ExtensionContext, state: DialState) => void) {
+  let shown: DialState | undefined;
+  let heard: Mode | undefined; // the mode last sent to the agent; undefined is read back from the conversation
+  let typed: { wake: boolean } | undefined; // a command typed here whose notice is still to be sent
 
-  const notice = (state) => ({
+  const notice = (state: DialState) => ({
     customType: NOTICE_TYPE,
-    content: notices[state],
+    content: NOTICES[state],
     display: true,
-    details: { behaviour: behaviour(state) },
+    details: { behaviour: modeOf(state) },
   });
 
-  function show(ctx, state) {
+  function show(ctx: ExtensionContext, state: DialState) {
+    if (state === shown) return;
     shown = state;
-    ctx.ui.setStatus(NOTICE_TYPE, `operator ${state}`);
+    changed(ctx, state);
   }
 
   /** Tells the agent the state if it has not heard it. When it cannot be told now, the next poll tries again. */
-  function deliver(ctx, state) {
+  function deliver(ctx: ExtensionContext, state: DialState) {
     if (!typed) {
       heard ??= heardInBranch(ctx);
-      if (heard === behaviour(state)) return;
+      if (heard === modeOf(state)) return;
+      if (!delivery.working() && !answered(ctx)) return; // The first prompt brings it.
     }
-    let options = {};
-    if (working) {
-      // Read at the next step, without cutting a tool call short.
-      options = { deliverAs: "aside" };
-    } else if (!ctx.isIdle()) {
-      // Compaction after a finished run: a queued notice would start a turn.
-      return;
-    } else if (!typed && !answered(ctx)) {
-      return; // The first prompt brings it.
-    } else if (typed?.wake && state !== "away" && answered(ctx)) {
-      // He is there: present what is ready. In an idle session this starts a turn.
-      options = { deliverAs: "aside" };
-    }
-    heard = behaviour(state);
+    // He is there: present what is ready. An empty conversation has nothing.
+    const wake = typed?.wake === true && state !== "away" && answered(ctx);
+    if (!delivery.send(ctx, notice(state), wake ? "operator" : undefined)) return;
+    heard = modeOf(state);
     typed = undefined;
-    pi.sendMessage(notice(state), options);
   }
 
-  function flip(state) {
-    return async (_args, ctx) => {
-      const changed = readState() !== state;
-      if (changed) {
-        try {
-          writeState(state);
-        } catch (error) {
-          ctx.ui.notify(`Still ${readState()}: the switch could not be saved (${error.message})`, "error");
-          return;
-        }
-      }
-      show(ctx, state);
-      if (!changed && (heard ?? heardInBranch(ctx)) === state) {
-        ctx.ui.notify(`Already ${state}`, "info");
+  const flip = (mode: Mode) => async (_args: string, ctx: ExtensionContext) => {
+    const changes = readDial() !== mode;
+    if (changes) {
+      try {
+        writeDial(mode);
+      } catch (error) {
+        ctx.ui.notify(`Still ${readDial()}: the switch could not be saved (${(error as Error).message})`, "error");
         return;
       }
-      typed = { wake: state !== "away" };
-      deliver(ctx, state);
-    };
-  }
+    }
+    show(ctx, mode);
+    if (!changes && (heard ?? heardInBranch(ctx)) === mode) {
+      ctx.ui.notify(`Already ${mode}`, "info");
+      return;
+    }
+    typed = { wake: mode !== "away" };
+    deliver(ctx, mode);
+  };
 
   pi.registerCommand("away", { description: "I am away: go on without me, ask only if stuck or urgent", handler: flip("away") });
   pi.registerCommand("here", { description: "I am available: ask me what needs an answer", handler: flip("available") });
@@ -146,40 +140,36 @@ export default function awaySwitch(pi) {
     if (/^\s*\/(?:away|here|quick)\s*$/i.test(event.text)) return { text: event.text.trim().toLowerCase() };
   });
 
-  function reset(_event, ctx) {
+  function reset(_event: unknown, ctx: ExtensionContext) {
     if (ctx.agent.kind !== "main") return;
-    heard = typed = undefined;
-    show(ctx, readState());
+    heard = typed = shown = undefined;
+    show(ctx, readDial());
   }
-
-  pi.on("session_start", (event, ctx) => {
-    if (ctx.agent.kind !== "main") return;
-    reset(event, ctx);
-    // A flip made elsewhere reaches this session without starting a turn.
-    ctx.setInterval(() => {
-      const state = readState();
-      if (state !== shown) show(ctx, state);
-      deliver(ctx, state);
-    }, POLL_MS);
-  });
-  for (const event of ["session_switch", "session_branch", "session_tree"]) pi.on(event, reset);
-  for (const event of ["session_clear", "session_compact"]) pi.on(event, () => { heard = undefined; });
-  pi.on("turn_start", () => { working = true; });
-  pi.on("turn_end", () => { working = false; });
+  pi.on("session_start", reset);
+  pi.on("session_switch", reset);
+  pi.on("session_branch", reset);
+  pi.on("session_tree", reset);
+  pi.on("session_clear", () => { heard = undefined; });
+  pi.on("session_compact", () => { heard = undefined; });
   // An interrupted run can drop a queued notice: trust the conversation again.
-  pi.on("agent_end", () => {
-    working = false;
-    heard = undefined;
-  });
+  pi.on("agent_end", () => { heard = undefined; });
 
   pi.on("before_agent_start", (_event, ctx) => {
     if (ctx.agent.kind !== "main") return;
-    const state = readState();
+    const state = readDial();
     show(ctx, state);
-    if ((heard ?? heardInBranch(ctx)) === behaviour(state)) return;
+    if ((heard ?? heardInBranch(ctx)) === modeOf(state)) return;
     // A prompt cancelled while it is prepared drops this notice, so do not
     // record it as heard: the conversation shows whether it arrived.
     heard = typed = undefined;
     return { message: notice(state) };
   });
+
+  /** A change made in another session or in Tern reaches this one here. Returns the current state. */
+  return function poll(ctx: ExtensionContext): DialState {
+    const state = readDial();
+    show(ctx, state);
+    deliver(ctx, state);
+    return state;
+  };
 }

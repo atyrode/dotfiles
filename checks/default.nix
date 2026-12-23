@@ -351,7 +351,7 @@ let
     omp-interactive = import ./omp/omp-interactive.nix { inherit lib pkgs; };
     omp-agent-references = import ./omp/omp-agent-references.nix { inherit pkgs; };
     omp-secret-guard = import ./omp/secret-guard.nix { inherit pkgs; };
-    omp-away-switch = import ./omp/away-switch.nix { inherit lib pkgs; };
+    omp-autopilot = import ./omp/autopilot.nix { inherit lib pkgs; };
     omp-models-seed = import ./omp/omp-models-seed.nix { inherit pkgs; };
     omp-native-routing = import ./omp/omp-native-routing.nix { inherit pkgs; };
     omp-git-hooks = import ./omp/omp-git-hooks.nix { inherit pkgs; };

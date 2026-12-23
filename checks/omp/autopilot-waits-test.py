@@ -1,0 +1,216 @@
+"""Exercise the autopilot check in a real OMP: who waits, what is said, and which agents may start agents."""
+
+import json
+from pathlib import Path
+import sys
+import tempfile
+import time
+
+from autopilot_fixture import PROVIDER, Session, package, put, require, wait_for
+
+
+TOOLS = "bash,task,wait,write"
+SETTINGS = {
+    "tools": {"approvalMode": "yolo"},
+    "task": {"crossInstance": False, "isolation": {"enabled": False}, "maxRecursionDepth": 2},
+    "modelRoles": dict.fromkeys(("default", "task", "smol"), "autopilot-fixture/test"),
+}
+# Longer than a case takes; OMP ends it with the session.
+LONG = ["bash", {"command": "sleep 90 &"}]
+WAIT = ["wait", {}]
+# OMP ends a wait without news after a few seconds, and an agent waits again.
+WAITS = [LONG, *[WAIT] * 12]
+
+
+def do(steps):
+    return "DO " + json.dumps(steps)
+
+
+def spawn(**agents):
+    """A task call that starts agents by name, each with its steps or with (type, steps)."""
+    items = []
+    for name, steps in agents.items():
+        kind, steps = steps if isinstance(steps, tuple) else ("task", steps)
+        items.append({"name": name, "agent": kind, "task": do(steps), "solutionSpace": "None."})
+    return ["task", {"context": "Fixture.", "tasks": items}]
+
+
+def run(*steps):
+    return "RUN " + json.dumps(steps)
+
+
+def said(session):
+    """The check's messages in the latest request of the main agent."""
+    return [text for text in (session.requests() or [[]])[-1] if text.startswith("Waiting:")]
+
+
+def shows(session, status):
+    """Waits until the status line has shown this state."""
+    def seen():
+        session.drain()
+        return status in session.statuses
+    try:
+        wait_for(seen, status)
+    except AssertionError as error:
+        raise AssertionError(f"{error}; seen: {session.statuses}") from None
+
+
+def until_released(home):
+    """A command that runs until the case releases it, however slow the machine is."""
+    return ["bash", {"command": f"while [ ! -e {home / 'release'} ]; do sleep 0.2; done"}]
+
+
+def waits(session):
+    session.send("/waits")
+    session.drain()
+    return session.notes[-1]
+
+
+with tempfile.TemporaryDirectory(prefix="autopilot-waits-") as temporary:
+    home = Path(temporary).resolve() / "home"
+    (home / "work").mkdir(parents=True)
+    put(home / ".omp/agent/extensions/zz-fixture-provider.js", PROVIDER)
+    switch = home / ".local/state/myparcelle/orchestration/presence.json"
+    source = json.dumps(str(package.resolve() / "src/autopilot.ts"))
+
+    def install(limits):
+        """Loads the package with other limits, through its own exported function."""
+        put(home / "short/index.ts", f"import {{ autopilot }} from {source};\nexport default (pi) => autopilot(pi, {limits});\n")
+        put(home / ".omp/agent/config.yml", json.dumps({"extensions": [str(home / "short")]}))
+
+    def dial(mode):
+        put(switch, json.dumps({"mode": mode, "since": "2026-01-01T00:00:00.000Z"}))
+
+    short = "{ interval: 5000, wait: 4000 }"
+    install(f"{{ away: {short}, available: {short}, fast: {short} }}")
+
+    # Available: a running turn hears about the wait once, an idle session is left alone.
+    dial("available")
+    with Session(home, tools=TOOLS, settings=SETTINGS) as session:
+        session.send(run(spawn(Alpha=WAITS), until_released(home)))
+        shows(session, "available · 0 working · 1 waiting")
+        time.sleep(9)  # The limit, and a round of the check.
+        put(home / "release", "")
+        wait_for(lambda: len(session.requests()) >= 3, "the step after the wait was named")
+        require(len(said(session)) == 1 and "- Alpha (task), for " in said(session)[0] and "sleep-" in said(session)[0],
+                f"wrong message: {said(session)}")
+        time.sleep(3)
+        session.quiet(12)
+        require(len(said(session)) == 1, f"the wait was named again: {said(session)}")
+        require(waits(session).startswith("Alpha (task), for "), f"wrong list: {session.notes}")
+    (home / "release").unlink()
+
+    # Away: an idle session is woken, once for each wait.
+    dial("away")
+    with Session(home, tools=TOOLS, settings=SETTINGS) as session:
+        session.send(run(spawn(Alpha=WAITS)))
+        wait_for(lambda: any("- Alpha (task), for " in text for text in said(session)), "the turn started by the check")
+        # The main agent waits too, for Alpha. That may take a message of its own.
+        time.sleep(12)
+        session.quiet(8)
+        told = "\n".join(said(session))
+        require(told.count("- Alpha (task)") == 1 and told.count("- you, for ") == 1, f"not named once each: {told}")
+
+        # Nothing after an interrupt, until the operator writes.
+        steps = len(session.requests()) + 2
+        session.send(run(spawn(Beta=WAITS), until_released(home)))
+        wait_for(lambda: len(session.requests()) == steps, "the second run")
+        session.rpc.request("abort", allow_inference=True)
+        shows(session, "away · 0 working · 2 waiting")
+        before = len(session.shown)
+        require(before > 0, "the first message was not shown in the chat")
+        session.quiet(12)
+        require(len(session.shown) == before, f"spoke after an interrupt: {session.shown}")
+        session.send("go on")
+        wait_for(lambda: any("- Beta (task)" in text for text in said(session)), "the message after the operator wrote")
+
+    # Switched off in the settings, it is silent in open sessions too.
+    install(f"{{ away: {{ interval: 5000, wait: 12000 }} }}")
+    with Session(home, tools=TOOLS, settings=SETTINGS) as session:
+        session.send(run(spawn(Alpha=WAITS)))
+        shows(session, "away · 0 working · 1 waiting")
+        put(home / ".omp/agent/config.yml", "{}")
+        time.sleep(20)
+        session.drain()
+        require(session.shown == [], f"spoke after it was switched off: {session.shown}")
+        require(session.statuses[-1] is None, f"the status stayed: {session.statuses[-3:]}")
+        dial("available")
+        install(f"{{ away: {short}, available: {short}, fast: {short} }}")
+        time.sleep(8)
+        session.drain()
+        require(session.statuses[-1] == "available · 0 working · 1 waiting", f"the status did not return: {session.statuses[-3:]}")
+    dial("away")
+
+    # In plan mode the check starts no turn, but coming back does.
+    with Session(home, tools=TOOLS, settings=SETTINGS) as session:
+        session.send(run(spawn(Alpha=WAITS)))
+        shows(session, "away · 0 working · 1 waiting")
+        session.send("/plan on")
+        session.drain()
+        require(session.rpc.request("get_state", allow_inference=True)["planModeEnabled"], "not in plan mode")
+        session.quiet(12)
+        steps = len(session.requests())
+        session.send("/here")
+        wait_for(lambda: len(session.requests()) > steps, "the turn after coming back")
+
+    # An agent that works longer than the limit does not wait: nothing is said.
+    dial("available")
+    with Session(home, tools=TOOLS, settings=SETTINGS) as session:
+        session.send(run(spawn(Alpha=[["bash", {"command": "sleep 8"}]]), ["bash", {"command": "sleep 14"}]))
+        wait_for(lambda: len(session.requests()) >= 3, "the step after the work")
+        session.drain()
+        require(said(session) == [] and "available · 1 working · 0 waiting" in session.statuses,
+                f"spoke without a wait: {said(session)} {session.statuses}")
+
+    # On Linux commands run behind OMP: every thread, and what a thread starts later.
+    if sys.platform == "linux":
+        put(home / "threads.py", """
+import os, subprocess, sys, threading, time
+def work():
+    time.sleep(10)
+    print("thread", os.getpriority(os.PRIO_PROCESS, 0), flush=True)
+    subprocess.run([sys.executable, "-c", "import os; print('child', os.getpriority(os.PRIO_PROCESS, 0))"])
+threading.Thread(target=work).start()
+""")
+        with Session(home, tools=TOOLS, settings=SETTINGS) as session:
+            session.send(run(["bash", {"command": f"{sys.executable} {home / 'threads.py'}"}]))
+            wait_for(lambda: len(session.requests()) == 2, "the command")
+            result = session.requests()[-1][-1]
+            require("thread 10" in result and "child 10" in result, f"not lowered: {result}")
+
+    # Twelve agents: some run on a worker thread, all are seen. One asked another.
+    with Session(home, tools=TOOLS, settings=SETTINGS) as session:
+        agents = {f"W{index}": WAITS for index in range(11)}
+        agents["Asker"] = [["write", {"path": "agent://W0", "content": "Which one?"}], *[WAIT] * 12]
+        session.send(run(spawn(**agents), until_released(home)))
+        wait_for(lambda: len(session.requests("sessions")) == 13, "twelve agents")
+        require(any(entry["worker"] for entry in session.requests("sessions")), "no agent ran on a worker thread")
+        wait_for(lambda: all(f"{name} (task)" in waits(session) for name in agents), "all twelve in the list")
+        require("Asker (task)" in session.notes[-1] and "on an answer from W0" in session.notes[-1],
+                f"the question is not shown: {session.notes[-1]}")
+
+    # Only a lead starts agents, four at once.
+    with Session(home, tools=TOOLS, settings=SETTINGS) as session:
+        put(home / ".omp/agent/config.yml", json.dumps({"extensions": [str(package.resolve())]}))
+    with Session(home, tools=TOOLS, settings=SETTINGS) as session:
+        helpers = {f"Help{index}": WAITS for index in range(6)}
+        session.send(run(spawn(Boss=("lead", [spawn(**helpers), *[WAIT] * 12]), Plain=[spawn(Child=WAITS)]), WAIT))
+        # The lead and four helpers, also at the second level.
+        shows(session, "available · 0 working · 5 waiting")
+        started = sorted(entry["id"] for entry in session.requests("sessions"))
+        require(started == ["Boss", *[f"Boss.Help{index}" for index in range(4)], "Main", "Plain"], f"wrong agents: {started}")
+        results = "\n".join(text for request in session.requests("agents") for text in request)
+        require("Only the main agent and a lead start agents" in results, "an ordinary agent was not told why")
+        require("A lead has at most 4 helpers" in results, "the lead was not told its limit")
+
+    # A failure in the check is reported and leaves the session usable.
+    install('new Proxy({}, { get() { throw new Error("broken limits"); } })')
+    with Session(home) as session:
+        time.sleep(4)
+        session.ask("hello")
+        require(any("broken limits" in json.dumps(failure) for failure in session.failures), "the failure was not reported")
+        session.failures.clear()
+        session.ask("still there?")
+        session.failures.clear()
+
+print("ok: autopilot check in a real OMP", flush=True)

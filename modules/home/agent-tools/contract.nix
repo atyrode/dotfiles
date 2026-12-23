@@ -315,10 +315,17 @@ in
         home.file.".omp/agent/extensions/secret-guard.js".source = ./secret-guard.js;
         home.file.".omp/agent/secrets.yml".source = ./secrets.yml;
 
-        # Only where the switch file is read: a copy on another machine would
-        # be a second, unrelated state. docs/agent-tools.md#away-switch
-        home.file.".omp/agent/extensions/away-switch.js" = lib.mkIf ghGuardEnabled {
-          source = ./away-switch.js;
+        # The autopilot plugin. The declared `extensions` setting names this
+        # path: in OMP's own extensions directory its agent type and skill would
+        # not be found. docs/agent-tools.md#autopilot
+        home.file.".local/share/atyrode/omp-autopilot".source = lib.fileset.toSource {
+          root = ../omp-autopilot;
+          fileset = lib.fileset.unions [
+            ../omp-autopilot/package.json
+            ../omp-autopilot/src
+            ../omp-autopilot/agents
+            ../omp-autopilot/skills
+          ];
         };
 
         home.file.".agents/skills" = {

@@ -50,6 +50,15 @@ in
   webPort = 977;
   proxyPort = 943;
   nativePort = 944;
+  # The operator's own Tern on the same machine (`tern remote install --user`,
+  # not part of this workspace), reached through this tunnel by these peers only.
+  operatorHost = {
+    port = 8376;
+    peers = [
+      "android"
+      "macbook"
+    ];
+  };
   inherit selectNativePeers;
   serverPublicKey = generatedKey "dev-01";
   peers = {

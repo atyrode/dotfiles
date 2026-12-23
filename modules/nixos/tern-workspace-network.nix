@@ -10,6 +10,7 @@ let
     hostname
     interface
     nativePort
+    operatorHost
     proxyPort
     serverAddress
     webPort
@@ -17,6 +18,18 @@ let
   peers = lib.attrValues (lib.filterAttrs (_: peer: peer.publicKey != null) workspace.peers);
   nativePeers = lib.attrValues (workspace.selectNativePeers workspace.peers);
   nativeEnabled = nativePeers != [ ];
+  operatorPeers = lib.filter (peer: peer.publicKey != null) (
+    map (name: workspace.peers.${name}) operatorHost.peers
+  );
+  # Before the drops of the ingress chain, which goes away with its own unit.
+  operatorRules =
+    action:
+    lib.concatMapStrings (peer: ''
+      iptables -w -t raw ${action} ${ingressChain} -i ${interface} -s ${peer.address}/32 \
+        -d ${serverAddress}/32 -p udp --dport ${toString operatorHost.port} -j RETURN${
+          lib.optionalString (action == "-D") " 2>/dev/null || true"
+        }
+    '') operatorPeers;
   peerArgs = lib.concatMap (peer: [
     "peer"
     peer.publicKey
@@ -33,6 +46,7 @@ let
 
   wireguardService = "wireguard-${interface}";
   ingressService = "tern-workspace-ingress";
+  operatorService = "tern-operator-host";
   caddyService = "tern-workspace-caddy";
   tlsGroup = "tern-workspace-tls";
   certDir = "/var/lib/acme/${hostname}";
@@ -124,7 +138,9 @@ in
         allowedUDPPorts = [ workspace.port ];
         interfaces.${interface} = {
           allowedTCPPorts = [ proxyPort ];
-          allowedUDPPorts = lib.mkIf nativeEnabled [ nativePort ];
+          # Which peer reaches which of these is decided in the raw table below.
+          allowedUDPPorts =
+            lib.optional nativeEnabled nativePort ++ lib.optional (operatorPeers != [ ]) operatorHost.port;
         };
       };
 
@@ -222,6 +238,28 @@ in
             fi
           done
         '';
+      };
+    })
+
+    # A unit of its own, so changing these peers never restarts the ingress unit
+    # and with it the tunnel. Without it the ingress rules drop this traffic.
+    (lib.mkIf (wireguardReady && operatorPeers != [ ]) {
+      systemd.services.${operatorService} = {
+        description = "Admit chosen tunnel peers to the operator's own Tern";
+        wantedBy = [
+          "multi-user.target"
+          "${ingressService}.service"
+        ];
+        bindsTo = [ "${ingressService}.service" ];
+        partOf = [ "${ingressService}.service" ];
+        after = [ "${ingressService}.service" ];
+        path = [ config.networking.firewall.package ];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+        };
+        script = operatorRules "-I";
+        postStop = operatorRules "-D";
       };
     })
 

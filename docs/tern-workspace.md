@@ -163,6 +163,17 @@ Native access on Android is optional and separate from both WireGuard and browse
 2. Obtain the native host's `SHA256:` fingerprint independently, with the command under [Enroll a native desktop](#enroll-a-native-desktop).
 3. With the Android WireGuard tunnel up, in Tern choose **Add host by address** with host `tern.tyrode.dev:944` and username `tern-workspace`, then connect directly. Do **not** use setup over SSH or a QR code. Compare the host-key prompt with the fingerprint from the server and stop if it differs.
 
+### The operator's own Tern through the tunnel
+
+`operatorHost` in the [peer inventory](../fleet/tern-workspace.nix) admits the listed peers, the phone and the Mac, and no other, to the operator's own Tern on `dev-01`: the user service `tern remote install --user` sets up, a different host from this workspace. This way in needs no relay. `tern-operator-host.service` adds only those rules, so changing the list does not restart the tunnel. The device must already be paired with that Tern.
+
+1. **Phone only:** in the Android WireGuard app, set the peer's keepalive to `25`, save and turn the tunnel on. A recent **Latest handshake** must appear, with Wi-Fi off as well. The Mac's tunnel is already on.
+2. In Tern, choose **Add a host by address** on the phone or **Add remote host…** on the Mac. Enter the workspace address with port `8376` (`jq -r '.serverAddress' fleet/machines/dev-01/tern-network.json` prints the address) and act as `alex`. Keep the existing host: it is the way in without the tunnel.
+3. Open the new entry with the tunnel on. Tern may ask nothing, because it already knows this host key; if it asks, the fingerprint must be the one of the existing host.
+4. To see that the tunnel carries it, look at the WireGuard app while typing: the handshake is recent and the transfer counters rise. The entry's name proves nothing, since Tern tries every address it knows for the same host from either entry.
+
+To withdraw it, empty `operatorHost.peers`, publish and apply on `dev-01`.
+
 Revoke Android native access with `peers.android.nativePublicKey = null`; revoke everything by also nulling its `publicKey`.
 
 Android native acceptance is recorded as verified: a direct attach from the Android app to the `dev-01` workspace showed the browser's **same running pane**, with input visible from both clients.

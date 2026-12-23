@@ -3,15 +3,20 @@ let
   inherit (pkgs) lib;
   liveTopology = import ../../fleet/tern-workspace.nix;
   # All identities are fixtures. The WireGuard private keys are derived in
-  # the guest; only the Mac-shaped fixture peer also has a native key.
+  # the guest; only the Mac-shaped fixture peer also has a native key, and only
+  # the phone-shaped one is a peer of the operator's own Tern, so the Mac-shaped
+  # one stands for a peer that is not on that list.
   workspace = liveTopology // {
+    operatorHost = liveTopology.operatorHost // {
+      peers = [ "android" ];
+    };
     serverPublicKey = "kPcQmX1l3oIKbhXN/8h4pky+9fs++kEaF20k/IqevyU=";
     peers = {
       macbook = liveTopology.peers.macbook // {
         publicKey = "sGz/CCMqGffKXmAilP6rcOSQmfwtaE20xwXUG/w4Gh0=";
         nativePublicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMmn5xo5Mm9FhaLV2ZeTQnYYQmzPqxvXZNOxrw7+k9d/";
       };
-      windows = liveTopology.peers.windows // {
+      android = liveTopology.peers.android // {
         publicKey = "BUsa+bdXg4ICvWNmi3mryRKiYWoD74/ghD2OqBNXmBU=";
         nativePublicKey = null;
       };
@@ -41,12 +46,13 @@ let
           interface
           workspace.serverAddress
           workspace.peers.macbook.address
-          workspace.peers.windows.address
+          workspace.peers.android.address
           (toString workspace.port)
           (toString workspace.webPort)
           (toString workspace.proxyPort)
           workspace.serverPublicKey
           (toString workspace.nativePort)
+          (toString workspace.operatorHost.port)
         ]
       }
     '';

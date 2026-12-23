@@ -21,6 +21,8 @@ require, put = context.require, context.put
 # waits before it reaches the model. While "full" exists an answer reports a full
 # context, which OMP compacts after the run; "hold-summary" makes that wait.
 #
+# While "hold-agents" exists, only the answers to subagents wait.
+#
 # The answer reports the check for lost requests as done, unless "unfinished" exists.
 # "RUN [[tool, arguments], ...]" in a prompt makes the main agent call these
 # tools one after another, "DO [...]" in an assignment does so for a subagent.
@@ -67,7 +69,8 @@ export default (pi) => {
       const answer = asked && !existsSync(join(process.env.HOME, "unfinished")) ? `Fixture answer\\n${asked[1]}` : "Fixture answer";
       const input = !summary && existsSync(join(process.env.HOME, "full")) ? 128000 : 1;
       const finish = () => {
-        if (existsSync(join(process.env.HOME, summary ? "hold-summary" : "hold"))) return setTimeout(finish, 20);
+        if (existsSync(join(process.env.HOME, summary ? "hold-summary" : "hold"))
+          || (agent && existsSync(join(process.env.HOME, "hold-agents")))) return setTimeout(finish, 20);
         const reason = toolCall ? "toolUse" : "stop";
         const message = {
           role: "assistant", content: [toolCall || { type: "text", text: answer }],
@@ -100,7 +103,8 @@ class Session:
         self.statuses = []
         self.notes = []
         self.failures = []
-        self.form = {}  # his answer to every form
+        self.form = {}  # his answer to every form; None leaves it open until answer()
+        self.open_form = None
         self.shown = []  # the plugin's messages, as the chat shows them
         self.rpc = context.Rpc(omp, home, home / "work", extensions=True, persist=persist, model="autopilot-fixture/test",
                                tools=tools, settings=settings, mode="rpc-ui" if "ask" in tools else "rpc")
@@ -131,12 +135,17 @@ class Session:
         if frame.get("type") == "message_start" and message.get("customType") == "autopilot":
             self.shown.append(message.get("content"))
         if frame.get("method") == "form":
-            answer = {"type": "extension_ui_response", "id": frame["id"], "data": self.form}
-            self.rpc.process.stdin.write((json.dumps(answer) + "\n").encode())
-            self.rpc.process.stdin.flush()
+            self.open_form = frame["id"]
+            if self.form is not None:
+                self.answer(self.form)
         if frame.get("type") == "extension_error":
             self.failures.append(frame)
         return frame
+
+    def answer(self, data):
+        response = {"type": "extension_ui_response", "id": self.open_form, "data": data}
+        self.rpc.process.stdin.write((json.dumps(response) + "\n").encode())
+        self.rpc.process.stdin.flush()
 
     def until(self, done, what):
         deadline = time.monotonic() + context.TIMEOUT

@@ -1,5 +1,6 @@
 --!strict
 -- The button for the operator's away switch (docs/agent-tools.md#autopilot).
+-- It sets the machine's state, which also ends every chat's own.
 -- It runs where the session daemon runs, beside the file that OMP's
 -- autopilot plugin and myParcelle's release timer read.
 
@@ -57,7 +58,7 @@ exit 1
 
 tern.chrome.widget("switch", {
 	name = "Away switch",
-	description = "How much autonomy agents have: away, available or fast",
+	description = "How much autonomy agents have in every chat: away, available or fast",
 	render = function()
 		local state = STATES[current]
 		local card = {}
@@ -68,7 +69,8 @@ tern.chrome.widget("switch", {
 				label = choice.text,
 				text = choice.detail .. (if id == current then " · now" else ""),
 				tone = if id == current then choice.tone else nil,
-				actions = if id == current then nil else { { id = "set", label = "Set" } },
+				-- Also on the current one: it brings back a chat that has its own.
+				actions = { { id = "set", label = "Set all" } },
 			})
 		end
 		return { text = state.text, tone = state.tone, card = card }
@@ -77,7 +79,7 @@ tern.chrome.widget("switch", {
 
 tern.on("widget_action", function(event, cx)
 	local state = STATES[event.row]
-	if event.widget ~= "switch" or not state or event.row == read() then
+	if event.widget ~= "switch" or not state then
 		return
 	end
 	local content = tern.json.encode({

@@ -1,5 +1,6 @@
 """Exercise the check that no request was lost in a real OMP: when it comes, what it lists, and when it comes again."""
 
+import itertools
 import json
 from pathlib import Path
 import tempfile
@@ -45,11 +46,13 @@ with tempfile.TemporaryDirectory(prefix="autopilot-threads-") as temporary:
     (home / "work").mkdir(parents=True)
     put(home / ".omp/agent/extensions/zz-fixture-provider.js", PROVIDER)
     switch = home / ".local/state/myparcelle/orchestration/presence.json"
+    flips = itertools.count()
     source = json.dumps(str(package.resolve() / "src"))
     hold = home / "hold"
 
     def dial(mode):
-        put(switch, json.dumps({"mode": mode, "since": "2026-01-01T00:00:00.000Z"}))
+        """A change for every chat: a new time, as the commands and the Tern button write it."""
+        put(switch, json.dumps({"mode": mode, "since": f"2026-01-01T00:00:{next(flips):02}.000Z"}))
 
     def install(every):
         """The package with another shortest time between two checks."""

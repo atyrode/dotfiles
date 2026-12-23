@@ -19,9 +19,9 @@ export default function stillAway(pi: ExtensionAPI): void {
   pi.on("before_agent_start", (_event, ctx) => {
     if (!wrote || ctx.agent.kind !== "main") return;
     wrote = false;
-    if (readDial() === "away") return { message: { customType: "autopilot-still-away", content: STILL_AWAY, display: false } };
+    if (readDial(ctx) === "away") return { message: { customType: "autopilot-still-away", content: STILL_AWAY, display: false } };
   });
   pi.on("tool_result", (event, ctx) => {
-    if (event.toolName === "ask" && !event.isError && ctx.agent.kind === "main" && readDial() === "away") return { additionalContext: STILL_AWAY };
+    if (event.toolName === "ask" && !event.isError && ctx.agent.kind === "main" && readDial(ctx) === "away") return { additionalContext: STILL_AWAY };
   });
 }

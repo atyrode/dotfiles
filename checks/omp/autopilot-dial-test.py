@@ -39,8 +39,8 @@ with tempfile.TemporaryDirectory(prefix="autopilot-dial-") as temporary:
         starts(session.ask("hello"))
         require(not switch.exists(), "reading the state created the file")
 
-        # The first flip creates the file. An idle agent is told without a turn.
-        session.send("/away")
+        # The first flip for every chat creates the file. An idle agent is told without a turn.
+        session.send("/away all")
         require(saved() == {"mode": "away"} and session.statuses[-1] == "away", f"not away: {session.statuses}")
         session.quiet(1)
         starts(session.ask("go on"), AWAY)
@@ -52,7 +52,7 @@ with tempfile.TemporaryDirectory(prefix="autopilot-dial-") as temporary:
 
         # Coming back wakes the agent, so that it presents what it prepared.
         # A phone keyboard capitalizes the command and adds a space.
-        session.send("/Here ")
+        session.send("/Here All ")
         starts(session.settled(3), AWAY, HERE)
         require(saved() == {"mode": "available"} and session.statuses[-1] == "available", "not available")
 
@@ -80,12 +80,15 @@ with tempfile.TemporaryDirectory(prefix="autopilot-dial-") as temporary:
         session.settled(count)
         session.send("/Quick")
         require(notices(session.settled(count + 1))[-1].startswith(FAST), "the agent was not told about the pace")
-        require(saved() == {"mode": "available", "pace": "fast"} and session.statuses[-1] == "fast", "not fast")
+        require(saved() == {"mode": "available"} and session.statuses[-1] == "fast · only this chat", "not fast here alone")
 
         # Leaving fast for available clears the pace.
         session.send("/here")
-        require(notices(session.settled(count + 2))[-1].startswith(HERE) and saved() == {"mode": "available"}, "still fast")
-        session.send("/away")
+        require(notices(session.settled(count + 2))[-1].startswith(HERE) and session.statuses[-1] == "available", "still fast")
+        session.send("/quick all")
+        session.settled(count + 3)
+        require(saved() == {"mode": "available", "pace": "fast"} and session.statuses[-1] == "fast", "not fast everywhere")
+        session.send("/away all")
         require(saved() == {"mode": "away"}, "not away again")
 
     # A new session hears that he is away with its first prompt, once.
@@ -121,7 +124,7 @@ with tempfile.TemporaryDirectory(prefix="autopilot-dial-") as temporary:
             require(session.statuses[-1] == "dial unknown", f"damage is not shown: {session.statuses}")
 
         # The commands repair it.
-        session.send("/away")
+        session.send("/away all")
         require(saved() == {"mode": "away"}, "/away did not repair the file")
 
     # A prompt cancelled while it is prepared must not lose the notice.
@@ -195,9 +198,87 @@ with tempfile.TemporaryDirectory(prefix="autopilot-dial-") as temporary:
         # A switch that cannot be saved says so and does not mislead the agent.
         switch.unlink()
         switch.mkdir()
-        session.send("/away")
+        session.send("/away all")
         require("could not be saved" in session.notes[-1], f"no error shown: {session.notes}")
         starts(session.ask("go on"))
         require([entry.name for entry in switch.parent.iterdir()] == ["presence.json"], "a temporary file was left behind")
+
+    # A chat has its own state until the next change for every chat.
+    switch.rmdir()
+
+    def everywhere(mode, minute):
+        """A change for every chat, written the way the Tern button writes it."""
+        put(switch, json.dumps({"mode": mode, "since": f"2026-01-01T00:{minute:02}:00.000Z"}))
+
+    def open_chat(session, path, status):
+        session.statuses.clear()
+        session.rpc.request("switch_session", sessionPath=path)
+        session.drain()
+        require(session.statuses[-1:] == [status], f"wrong status: {session.statuses}, not {status}")
+
+    everywhere("available", 0)
+    with Session(home, persist=True) as session:
+        starts(session.ask("hello"))
+        first = session.rpc.request("get_state")["sessionFile"]
+        before = switch.read_bytes()
+        session.send("/away")
+        session.drain()
+        require(switch.read_bytes() == before, "a choice for one chat changed the machine's state")
+        require(session.statuses[-1] == "away · only this chat", f"the difference is not shown: {session.statuses}")
+        starts(session.ask("go on"), AWAY)
+
+        # A new chat starts with the machine's state.
+        session.statuses.clear()
+        session.rpc.request("new_session")
+        starts(session.ask("another chat"))
+        require(session.statuses[-1:] == ["available"], f"the new chat took another chat's state: {session.statuses}")
+        second = session.rpc.request("get_state")["sessionFile"]
+
+    # Resumed after a restart, a chat still has its own state.
+    with Session(home, persist=True) as session:
+        open_chat(session, first, "away · only this chat")
+        starts(session.ask("resumed"), AWAY)
+
+        # The Tern button changes it, also to the state the machine already had.
+        everywhere("available", 1)
+        session.quiet(4)
+        require(session.statuses[-1] == "available", f"the change for every chat did not reach it: {session.statuses}")
+        starts(session.ask("and now?"), AWAY, HERE)
+
+        # So does the command, typed in another chat.
+        count = len(session.requests()) + 1
+        session.send("/quick")
+        session.settled(count)
+        require(session.statuses[-1] == "fast · only this chat", f"not fast here: {session.statuses}")
+        open_chat(session, second, "available")
+        session.send("/away all")
+        session.drain()
+        require(saved() == {"mode": "away"}, "/away all did not write the machine's state")
+        open_chat(session, first, "away")
+        require(notices(session.ask("back"))[-1].startswith(AWAY), "the first chat was not told")
+
+        # For every chat while the machine already has that state, and only another chat differs.
+        count = len(session.requests()) + 1
+        session.send("/here")
+        session.settled(count)
+        open_chat(session, second, "away")
+        since = switch.read_bytes()
+        session.send("/away all")
+        session.drain()
+        require(switch.read_bytes() != since, "the change for every chat was not written")
+        open_chat(session, first, "away")
+
+        # A chat that chose for every chat follows the file, whoever wrote it last: two
+        # chats that choose at the same moment must not disagree.
+        since = json.loads(switch.read_text())["since"]
+        put(switch, json.dumps({"mode": "available", "since": since}))
+        session.quiet(4)
+        require(session.statuses[-1] == "available", f"the chat kept a state of its own: {session.statuses}")
+        everywhere("away", 2)
+
+        before = switch.read_bytes()
+        session.send("/away everyone")
+        session.drain()
+        require("all" in session.notes[-1] and switch.read_bytes() == before, f"wrong word accepted: {session.notes}")
 
 print("ok: autopilot dial in a real OMP", flush=True)

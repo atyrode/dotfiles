@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { type Checked, collect, DONE_TYPE, LIST_TYPE, type List, list } from "./collect.ts";
 import { trackDelivery } from "./delivery.ts";
-import { type DialState, readDial } from "./dial.ts";
+import { type DialState, lastChoice, readDial } from "./dial.ts";
 
 const AT_MOST_EVERY = 60 * 60_000;
 const POLL_MS = 3000;
@@ -38,7 +38,7 @@ ${text}`;
 export function threads(pi: ExtensionAPI, checkedEvery = AT_MOST_EVERY): void {
   const delivery = trackDelivery(pi);
   let dial: DialState | undefined; // as last seen
-  let typedAway = false;
+  let chosen: string | undefined; // the chat's latest choice, as last seen
   let due: Due | undefined;
   let since: string | undefined; // /threads all or since: the list that is due begins there, not at the last check
   let sent: (List & { id: string; due: Due; since: string | undefined }) | undefined; // a list the agent has not handled yet
@@ -164,8 +164,15 @@ export function threads(pi: ExtensionAPI, checkedEvery = AT_MOST_EVERY): void {
     attempts = 0;
     since = undefined;
   }
-  pi.on("session_switch", reset);
-  pi.on("session_branch", reset);
+  // Another conversation: what was chosen in it is not news.
+  function moved(_event: unknown, ctx: ExtensionContext) {
+    reset();
+    if (ctx.agent.kind !== "main") return;
+    dial = readDial(ctx);
+    chosen = lastChoice(ctx)?.id;
+  }
+  pi.on("session_switch", moved);
+  pi.on("session_branch", moved);
   pi.on("session_tree", reset);
   pi.on("session_clear", reset);
 
@@ -192,20 +199,24 @@ export function threads(pi: ExtensionAPI, checkedEvery = AT_MOST_EVERY): void {
 
   pi.on("input", (event) => {
     const text = event.text.trim().toLowerCase();
-    if (text === "/away") typedAway = true;
     if (/^\/threads(?:\s|$)/.test(text)) return { text }; // Phone keyboards capitalize the first letter.
   });
 
   pi.on("session_start", (_event, ctx) => {
     if (ctx.agent.kind !== "main") return;
-    dial = readDial();
+    dial = readDial(ctx);
+    chosen = lastChoice(ctx)?.id;
     ctx.setInterval(() => {
       // Switched off in the settings: OMP takes the command away, but not the timer.
       if (!pi.getCommands().some((command) => command.name === "threads")) return;
       const before = dial;
-      dial = readDial();
-      if (dial === "away" && before !== "away" && due !== "typed") due = typedAway ? "away" : due ?? "later";
-      if (dial === "away") typedAway = false;
+      const choice = lastChoice(ctx);
+      dial = readDial(ctx);
+      // Chosen in this chat, by command or button: the check starts at once. Else it joins the next turn.
+      if (dial === "away" && before !== "away" && due !== "typed") {
+        due = choice?.id !== chosen && choice?.mode === "away" ? "away" : due ?? "later";
+      }
+      chosen = choice?.id;
       poll(ctx);
     }, POLL_MS);
   });

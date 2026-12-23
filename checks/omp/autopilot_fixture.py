@@ -100,7 +100,8 @@ class Session:
         self.statuses = []
         self.notes = []
         self.failures = []
-        self.form = {}  # his answer to every form
+        self.form = {}  # his answer to every form; None leaves it open until answer()
+        self.open_form = None
         self.shown = []  # the plugin's messages, as the chat shows them
         self.rpc = context.Rpc(omp, home, home / "work", extensions=True, persist=persist, model="autopilot-fixture/test",
                                tools=tools, settings=settings, mode="rpc-ui" if "ask" in tools else "rpc")
@@ -131,12 +132,17 @@ class Session:
         if frame.get("type") == "message_start" and message.get("customType") == "autopilot":
             self.shown.append(message.get("content"))
         if frame.get("method") == "form":
-            answer = {"type": "extension_ui_response", "id": frame["id"], "data": self.form}
-            self.rpc.process.stdin.write((json.dumps(answer) + "\n").encode())
-            self.rpc.process.stdin.flush()
+            self.open_form = frame["id"]
+            if self.form is not None:
+                self.answer(self.form)
         if frame.get("type") == "extension_error":
             self.failures.append(frame)
         return frame
+
+    def answer(self, data):
+        response = {"type": "extension_ui_response", "id": self.open_form, "data": data}
+        self.rpc.process.stdin.write((json.dumps(response) + "\n").encode())
+        self.rpc.process.stdin.flush()
 
     def until(self, done, what):
         deadline = time.monotonic() + context.TIMEOUT

@@ -1,5 +1,6 @@
 """Exercise the autopilot check in a real OMP: who waits, what is said, and which agents may start agents."""
 
+import itertools
 import json
 from pathlib import Path
 import sys
@@ -69,6 +70,7 @@ with tempfile.TemporaryDirectory(prefix="autopilot-waits-") as temporary:
     (home / "work").mkdir(parents=True)
     put(home / ".omp/agent/extensions/zz-fixture-provider.js", PROVIDER)
     switch = home / ".local/state/myparcelle/orchestration/presence.json"
+    flips = itertools.count()
     source = json.dumps(str(package.resolve() / "src/autopilot.ts"))
 
     def install(limits):
@@ -77,7 +79,8 @@ with tempfile.TemporaryDirectory(prefix="autopilot-waits-") as temporary:
         put(home / ".omp/agent/config.yml", json.dumps({"extensions": [str(home / "short")]}))
 
     def dial(mode):
-        put(switch, json.dumps({"mode": mode, "since": "2026-01-01T00:00:00.000Z"}))
+        """A change for every chat: a new time, as the commands and the Tern button write it."""
+        put(switch, json.dumps({"mode": mode, "since": f"2026-01-01T00:00:{next(flips):02}.000Z"}))
 
     short = "{ interval: 5000, wait: 4000 }"
     install(f"{{ away: {short}, available: {short}, fast: {short} }}")
@@ -86,8 +89,8 @@ with tempfile.TemporaryDirectory(prefix="autopilot-waits-") as temporary:
     dial("available")
     with Session(home, tools=TOOLS, settings=SETTINGS) as session:
         session.send(run(spawn(Alpha=WAITS), until_released(home)))
-        lists(session, "1 agent: 0 working, 1 waiting", "Alpha (task), for ", "sleep-")
-        require(session.statuses[-1] == "available · 1 agent", f"wrong status: {session.statuses[-3:]}")
+        lists(session, "0 working · 1 waiting", "Alpha (task), for ", "sleep-")
+        require(session.statuses[-1] == "available · 0 working · 1 waiting", f"wrong status: {session.statuses[-3:]}")
         time.sleep(9)  # The limit, and a round of the check.
         put(home / "release", "")
         wait_for(lambda: len(session.requests()) >= 3, "the step after the wait was named")
@@ -136,7 +139,7 @@ with tempfile.TemporaryDirectory(prefix="autopilot-waits-") as temporary:
         install(f"{{ away: {short}, available: {short}, fast: {short} }}")
         time.sleep(8)
         session.drain()
-        require(session.statuses[-1] == "available · 1 agent", f"the status did not return: {session.statuses[-3:]}")
+        require(session.statuses[-1] == "available · 0 working · 1 waiting", f"the status did not return: {session.statuses[-3:]}")
     dial("away")
 
     # In plan mode the check starts no turn, but coming back does.
@@ -151,7 +154,7 @@ with tempfile.TemporaryDirectory(prefix="autopilot-waits-") as temporary:
         session.send("/here")
         wait_for(lambda: len(session.requests()) > steps, "the turn after coming back")
 
-    # Agents that started before the plugin are counted, and named as not reporting.
+    # Agents that started before the plugin are told apart like the others: OMP knows them all.
     dial("available")
     put(home / ".omp/agent/config.yml", "{}")
     with Session(home, tools=TOOLS, settings=SETTINGS) as session:
@@ -161,18 +164,38 @@ with tempfile.TemporaryDirectory(prefix="autopilot-waits-") as temporary:
         install(f"{{ away: {short}, available: {short}, fast: {short} }}")
         time.sleep(8)
         session.drain()
-        require(session.statuses[-1:] == ["available · 2 agents"], f"earlier agents are not counted: {session.statuses}")
-        lists(session, "2 agents: 0 working, 0 waiting, 2 not reporting", "started before this version of the plugin: Early, Older")
-        session.send(run(spawn(Late=WAITS)))
-        lists(session, "3 agents: 0 working, 1 waiting, 2 not reporting", "Late (task)")
+        require(session.statuses[-1:] == ["available · 0 working · 2 waiting"], f"earlier agents are not told apart: {session.statuses}")
+        lists(session, "0 working · 2 waiting", "Early, last active ", "Older, last active ")
+        session.send(run(spawn(Late=WAITS, Busy=[["bash", {"command": "sleep 60"}]])))
+        lists(session, "1 working · 3 waiting", "Late (task), for ")
         running = session.rpc.request("get_subagents", allow_inference=True)["subagents"]
-        require(session.statuses[-1] == f"available · {len(running)} agents", f"not OMP's number: {session.statuses[-1]}, {running}")
+        require(len(running) == 4 and session.statuses[-1] == "available · 1 working · 3 waiting",
+                f"not OMP's agents: {session.statuses[-1]}, {running}")
+
+    # An open form is his to answer. Away, the line says that the others go on.
+    dial("away")
+    with Session(home, tools="bash,task,wait,ask", settings=SETTINGS) as session:
+        session.form = None
+        question = {"questions": [{"id": "roof", "question": "Which one?", "options": [{"label": "A"}, {"label": "B"}]}]}
+        session.send(run(spawn(Alpha=[until_released(home)]), ["ask", question]))
+        session.until(lambda frame: frame.get("method") == "form", "the form")
+
+        def shows(status):
+            try:
+                wait_for(lambda: session.drain() or session.statuses[-1] == status, status)
+            except AssertionError as error:
+                raise AssertionError(f"{error}; shown: {session.statuses[-4:]}") from None
+        shows("away · 1 still working · 0 waiting · 1 question for you")
+        session.answer({})
+        shows("away · 1 working · 0 waiting")
+        put(home / "release", "")
+    (home / "release").unlink()
 
     # An agent that works longer than the limit does not wait: nothing is said.
     dial("available")
     with Session(home, tools=TOOLS, settings=SETTINGS) as session:
         session.send(run(spawn(Alpha=[["bash", {"command": "sleep 8"}]]), ["bash", {"command": "sleep 14"}]))
-        lists(session, "1 agent: 1 working, 0 waiting")
+        lists(session, "1 working · 0 waiting")
         wait_for(lambda: len(session.requests()) >= 3, "the step after the work")
         require(said(session) == [], f"spoke without a wait: {said(session)}")
 
@@ -199,7 +222,7 @@ threading.Thread(target=work).start()
         session.send(run(spawn(**agents), until_released(home)))
         wait_for(lambda: len(session.requests("sessions")) == 13, "twelve agents")
         require(any(entry["worker"] for entry in session.requests("sessions")), "no agent ran on a worker thread")
-        lists(session, "12 agents", *(f"{name} (task)" for name in agents))
+        lists(session, "0 working · 12 waiting", *(f"{name} (task)" for name in agents))
         require("Asker (task)" in session.notes[-1] and "on an answer from W0" in session.notes[-1],
                 f"the question is not shown: {session.notes[-1]}")
 
@@ -210,10 +233,10 @@ threading.Thread(target=work).start()
         helpers = {f"Help{index}": WAITS for index in range(6)}
         session.send(run(spawn(Boss=("lead", [spawn(**helpers), *[WAIT] * 12]), Plain=[spawn(Child=WAITS)]), WAIT))
         # The lead and four helpers, also at the second level.
-        lists(session, "5 agents: 0 working, 5 waiting")
+        lists(session, "0 working · 5 waiting")
         time.sleep(4)  # The refused agent hears of it and ends.
         session.drain()
-        require(session.statuses[-1] == "available · 5 agents", f"helpers are not counted: {session.statuses[-3:]}")
+        require(session.statuses[-1] == "available · 0 working · 5 waiting", f"helpers are not counted: {session.statuses[-3:]}")
         started = sorted(entry["id"] for entry in session.requests("sessions"))
         require(started == ["Boss", *[f"Boss.Help{index}" for index in range(4)], "Main", "Plain"], f"wrong agents: {started}")
         results = "\n".join(text for request in session.requests("agents") for text in request)

@@ -24,6 +24,7 @@ _: {
 
   services.caddy.virtualHosts = {
     "myparcelle.tyrode.dev".extraConfig = ''
+      import dev_gate_traces
       # The CI webhook: exactly this method and path, a 1 MB body at most, case-sensitive on the raw request URI, to the loopback receiver
       # (myParcelle scripts/ci/status-hook.ts, the operator's user unit myparcelle-ci-hook). The receiver
       # authenticates every delivery by GitHub's HMAC signature; nothing else of the host reaches it.
@@ -34,7 +35,9 @@ _: {
         request_body {
           max_size 1MB
         }
-        reverse_proxy 127.0.0.1:4310
+        reverse_proxy 127.0.0.1:4310 {
+          import dev_gate_hook_refused
+        }
       }
       import dev_gate_door
       handle {
@@ -44,21 +47,25 @@ _: {
       }
     '';
     "auth.myparcelle.tyrode.dev".extraConfig = ''
+      import dev_gate_traces
       import dev_gate_previews
       handle @previewServer {
         reverse_proxy 127.0.0.1:8082
       }
-      @public path /realms/myparcelle/* /resources/* /robots.txt
-      handle @public {
+      handle {
         import dev_gate
-        reverse_proxy 127.0.0.1:8082
+        @public path /realms/myparcelle/* /resources/* /robots.txt
+        handle @public {
+          reverse_proxy 127.0.0.1:8082
+        }
+        respond 404
       }
-      respond 404
     '';
     "*.preview.myparcelle.tyrode.dev".extraConfig = ''
       tls {
         on_demand
       }
+      import dev_gate_traces
       import dev_gate
       encode zstd gzip
       reverse_proxy 127.0.0.1:4300

@@ -81,7 +81,7 @@ pkgs.testers.runNixOSTest {
       PUBLIC6 = "${nodes.server.networking.primaryIPv6Address}"
       PRIVATE = "${server}"
       CI4, CI6 = "${ci.ipv4}", "${ci.ipv6}"
-      SSH = "ssh -i /etc/fixture-key -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+      SSH = "timeout 300 ssh -F /dev/null -i /etc/fixture-key -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
 
 
       def link():
@@ -142,7 +142,7 @@ pkgs.testers.runNixOSTest {
           server.succeed("systemctl cat ssh-private-reopen.timer | grep -x 'OnActiveSec=10min'")
 
       with subtest("a trial closes the public side alone"):
-          laptop.succeed(f"{SSH} -f alex@{PUBLIC4} 'while sleep 1; do date +%s >/tmp/alive; done' >/dev/null 2>&1")
+          laptop.succeed(f"{SSH} -f alex@{PUBLIC4} 'while sleep 1; do date +%s >/tmp/alive; done' >/tmp/session 2>&1 || {{ cat /tmp/session; false; }}")
           server.wait_for_file("/tmp/alive")
           switch("try", "SSH is private for 10 minutes")
           server.succeed("systemctl is-active ssh-private-reopen.timer")

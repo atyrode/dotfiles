@@ -11,6 +11,10 @@ dial. Design and reasons: [#1248](https://github.com/atyrode/dotfiles/issues/124
 | `/here` | Agents ask as soon as something needs an answer. |
 | `/quick` | Fast: short rounds, work shown early. |
 | `/waiting` | Lists the agents that wait, for how long and on what. |
+| `/threads` | Checks that no request was lost since the last check; `/threads all` from the start of the chat; `/threads since 2026-12-23T06:14Z` from then. |
+
+Only these commands and the Tern button change the dial. A message, a form answer
+or a picture sent while away leaves it at away, and the agent is told so.
 
 The status line shows the dial and how many agents run in this chat, for example
 `away · 18 agents`. `/waiting` says what they do. Agents started before the
@@ -34,6 +38,26 @@ Each wait is named once, and there are at most 30 messages a day. After an
 interrupt the check stays silent until the operator writes a message; OMP's own
 ways to resume do not count. In Away a message starts a model turn over the
 whole conversation, which has a cost.
+
+## The check that no request was lost
+
+The main agent gets a list of what the operator wrote or answered since the last
+check, each with what it then really wrote to him, and lines from agents'
+reports that may leave a point for him. It names where each is tracked, its
+state and who holds it, and tells him only what was lost and what waits for him.
+
+- It comes when he types `/away`, after a compaction, and on `/threads`. The
+  first two come at most once an hour; one that has to wait comes later.
+- After `/away` it starts at once in the chat where he typed it. In other chats,
+  and after a compaction, it joins the next turn.
+- The first check of a chat is a single list with the newest items of the last
+  two days. It says how many older ones it leaves out; `/threads all` has them.
+- His words are given whole. What does not fit comes in a next list, and the
+  list says what is missing. A check counts as done when the agent ends it with
+  "Checked 12 items"; one that was interrupted or not finished comes again.
+- The list stays in the chat, hidden. Trackers get the technical fact only.
+- The points in agents' reports are found by wording, so some can be missed.
+  Requests made in another chat are not included.
 
 ## Agents that start agents
 
@@ -59,7 +83,10 @@ I/O scheduler that reads it.
 | `src/decide.ts` | The check itself, a pure function |
 | `src/agents.ts` | Who works and who waits, also on worker threads |
 | `src/dial.ts` | The dial: its file, commands and notices |
+| `src/still-away.ts` | Tells the agent that a message does not end away |
 | `src/delivery.ts` | How a message reaches the main agent |
+| `src/threads.ts` | The check that no request was lost: when it comes and when it is done |
+| `src/collect.ts` | What that check lists, pure functions |
 | `src/priority.ts` | Lower priority for commands |
 | `src/spawns.ts` | Limits on agents that start agents |
 
@@ -88,6 +115,6 @@ they loaded until they are closed and resumed.
 ## Test
 
 ```sh
-bun test modules/home/omp-autopilot                     # the decision
+bun test modules/home/omp-autopilot                     # the pure functions
 nix build .#checks.x86_64-linux.omp-autopilot           # in a real OMP
 ```

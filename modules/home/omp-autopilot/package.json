@@ -5,6 +5,6 @@
   "type": "module",
   "description": "Notices waiting agents and acts on the operator's autonomy dial",
   "omp": {
-    "extensions": ["./src/autopilot.ts"]
+    "extensions": ["./src/autopilot.ts", "./src/threads.ts", "./src/still-away.ts"]
   }
 }

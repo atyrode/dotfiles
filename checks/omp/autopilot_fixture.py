@@ -21,6 +21,7 @@ require, put = context.require, context.put
 # waits before it reaches the model. While "full" exists an answer reports a full
 # context, which OMP compacts after the run; "hold-summary" makes that wait.
 #
+# The answer reports the check for lost requests as done, unless "unfinished" exists.
 # "RUN [[tool, arguments], ...]" in a prompt makes the main agent call these
 # tools one after another, "DO [...]" in an assignment does so for a subagent.
 PROVIDER = '''
@@ -39,7 +40,7 @@ export default (pi) => {
   });
   pi.registerProvider("autopilot-fixture", {
     baseUrl: "fixture://autopilot", apiKey: "public-fixture-key", api: "autopilot-fixture",
-    models: [{ id: "test", name: "Autopilot fixture", reasoning: false, input: ["text"],
+    models: [{ id: "test", name: "Autopilot fixture", reasoning: false, input: ["text", "image"],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 131072, maxTokens: 2048 }],
     streamSimple(model, context) {
       const texts = context.messages.filter(({ role }) => role !== "assistant").map(({ content }) =>
@@ -62,12 +63,14 @@ export default (pi) => {
       const toolCall = name && { type: "toolCall", id: `fixture-${randomUUID()}`, name, arguments: args };
       const log = summary ? "summaries.jsonl" : agent ? "agents.jsonl" : "requests.jsonl";
       appendFileSync(join(process.env.HOME, log), JSON.stringify(texts) + "\\n");
+      const asked = [...texts.join("\\n").matchAll(/end with this line: (Checked \\d+ items?\\.)/g)].at(-1);
+      const answer = asked && !existsSync(join(process.env.HOME, "unfinished")) ? `Fixture answer\\n${asked[1]}` : "Fixture answer";
       const input = !summary && existsSync(join(process.env.HOME, "full")) ? 128000 : 1;
       const finish = () => {
         if (existsSync(join(process.env.HOME, summary ? "hold-summary" : "hold"))) return setTimeout(finish, 20);
         const reason = toolCall ? "toolUse" : "stop";
         const message = {
-          role: "assistant", content: [toolCall || { type: "text", text: "Fixture answer" }],
+          role: "assistant", content: [toolCall || { type: "text", text: answer }],
           api: model.api, provider: model.provider, model: model.id, stopReason: reason, timestamp: Date.now(),
           usage: { input, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: input + 1,
             cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
@@ -97,9 +100,10 @@ class Session:
         self.statuses = []
         self.notes = []
         self.failures = []
+        self.form = {}  # his answer to every form
         self.shown = []  # the plugin's messages, as the chat shows them
         self.rpc = context.Rpc(omp, home, home / "work", extensions=True, persist=persist, model="autopilot-fixture/test",
-                               tools=tools, settings=settings)
+                               tools=tools, settings=settings, mode="rpc-ui" if "ask" in tools else "rpc")
         receive = self.rpc.receive
         self.rpc.receive = lambda deadline: self.observe(receive(deadline))
 
@@ -126,6 +130,10 @@ class Session:
         message = frame.get("message") or {}
         if frame.get("type") == "message_start" and message.get("customType") == "autopilot":
             self.shown.append(message.get("content"))
+        if frame.get("method") == "form":
+            answer = {"type": "extension_ui_response", "id": frame["id"], "data": self.form}
+            self.rpc.process.stdin.write((json.dumps(answer) + "\n").encode())
+            self.rpc.process.stdin.flush()
         if frame.get("type") == "extension_error":
             self.failures.append(frame)
         return frame
@@ -135,11 +143,11 @@ class Session:
         while not done(self.rpc.receive(deadline)):
             require(time.monotonic() < deadline, f"timed out waiting for {what}")
 
-    def send(self, text):
+    def send(self, text, **fields):
         """Submits text as the operator does and returns once it is accepted."""
         self.rpc.counter += 1
         request = f"away-{self.rpc.counter}"
-        self.rpc.process.stdin.write((json.dumps({"id": request, "type": "prompt", "message": text}) + "\n").encode())
+        self.rpc.process.stdin.write((json.dumps({"id": request, "type": "prompt", "message": text, **fields}) + "\n").encode())
         self.rpc.process.stdin.flush()
 
         def accepted(frame):

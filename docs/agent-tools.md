@@ -376,20 +376,20 @@ independent clones and non-`dev-01` homes read `<repoRoot>/AGENTS.md` directly.
 
 [`modules/home/omp-autopilot/`](../modules/home/omp-autopilot/README.md) is an
 OMP plugin. It adds the operator's autonomy dial (`/away`, `/here`, `/quick`),
-names agents that wait too long, shows both in the status line, and provides
+names agents that wait too long, checks that no request was lost, and provides
 the `lead` agent type. Its README has the behaviour, limits, files and tests.
 What agents do in each state is personal policy
 ([Questions to the operator](../modules/home/agents/AGENTS.md)).
 
 - **Installation.** Home Manager links the package to
-  `~/.local/share/atyrode/omp-plugins/autopilot`, and the declared `extensions` setting
-  names that path. A package in `~/.omp/agent/extensions/` would load its
+  `~/.local/share/atyrode/omp-plugins/autopilot`, and the declared `extensions`
+  setting names that path. A package in `~/.omp/agent/extensions/` would load its
   extension, but not its `agents/` and `skills/`. Without the setting, for
   example after `--settings keep`, the plugin is not loaded.
-- **Open sessions.** OMP loads a newly named extension into sessions that are
-  already open when the `extensions`, `disabledExtensions` or
-  `enabledExtensions` setting changes. It never replaces a module a session has
-  loaded: a new version needs the session closed and resumed.
+- **Open sessions.** OMP loads a new extension file into sessions that are
+  already open when the `extensions` or `disabledExtensions` setting changes. It
+  never replaces a module a session has loaded: a new version of a loaded file
+  needs the session closed and resumed.
 - **The dial** is one file per machine,
   `${XDG_STATE_HOME:-~/.local/state}/myparcelle/orchestration/presence.json`,
   holding `{"mode":"available"|"away","since":"<ISO time>"}`, plus

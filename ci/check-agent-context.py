@@ -109,7 +109,7 @@ def clean_environment(home, config_home=None):
 class Rpc:
     def __init__(self, executable, home, cwd, *, profile=None, agent_dir=None,
                  legacy_user_adapters=False, config_home=None, extensions=False, persist=False,
-                 model="openai/gpt-4.1", tools=",", settings=None):
+                 model="openai/gpt-4.1", tools=",", settings=None, mode="rpc"):
         self.executable = executable
         self.home = Path(home)
         self.cwd = Path(cwd)
@@ -121,6 +121,7 @@ class Rpc:
         self.persist = persist
         self.model = model
         self.tools = tools
+        self.mode = mode
         self.settings = settings or {}
         self.process = None
         self.selector = selectors.DefaultSelector()
@@ -155,7 +156,7 @@ class Rpc:
                 **({"enabledProviders": ["claude", "codex"]} if self.legacy_user_adapters else {}),
                 **self.settings,
             }))
-            args = [str(self.executable), "--mode", "rpc",
+            args = [str(self.executable), "--mode", self.mode,
                     "--no-lsp", "--no-title", "--no-skills", "--no-rules",
                     "--model", self.model, "--config", str(config), "--cwd", str(self.cwd)]
             if not self.persist:

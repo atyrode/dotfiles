@@ -31,8 +31,10 @@ export function autopilot(pi: ExtensionAPI, limits: Record<Mode, Limits> = LIMIT
   limitSpawns(pi);
   const agents = trackAgents(pi, showStatus);
   const delivery = trackDelivery(pi);
-  const pollDial = registerDial(pi, delivery, (_ctx, state) => {
+  const pollDial = registerDial(pi, delivery, (ctx, state) => {
+    main = ctx;
     dial = state;
+    status = undefined; // Another conversation in the same process starts without one.
     showStatus();
   });
 
@@ -65,7 +67,6 @@ export function autopilot(pi: ExtensionAPI, limits: Record<Mode, Limits> = LIMIT
 
   pi.on("session_start", (_event, ctx) => {
     if (ctx.agent.kind !== "main") return;
-    main = ctx;
     ctx.setInterval(() => check(ctx, pollDial(ctx)), POLL_MS);
     // One pass covers the commands of all agents: worker threads share the process.
     ctx.setInterval(() => lowerCommands(), POLL_MS);

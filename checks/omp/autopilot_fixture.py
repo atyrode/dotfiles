@@ -100,6 +100,8 @@ class Session:
         self.shown = []  # the plugin's messages, as the chat shows them
         self.rpc = context.Rpc(omp, home, home / "work", extensions=True, persist=persist, model="autopilot-fixture/test",
                                tools=tools, settings=settings)
+        receive = self.rpc.receive
+        self.rpc.receive = lambda deadline: self.observe(receive(deadline))
 
     def __enter__(self):
         self.rpc.__enter__()
@@ -114,8 +116,8 @@ class Session:
         self.rpc.__exit__(kind, *failure)
         require(kind is not None or not self.failures, f"extension failed: {self.failures}")
 
-    def frame(self, deadline):
-        frame = self.rpc.receive(deadline)
+    def observe(self, frame):
+        """Records what the plugin shows, also while OMP starts."""
         if frame.get("type") == "extension_ui_request":
             if frame.get("method") == "setStatus" and frame.get("statusKey") == "autopilot":
                 self.statuses.append(frame.get("statusText"))
@@ -130,7 +132,7 @@ class Session:
 
     def until(self, done, what):
         deadline = time.monotonic() + context.TIMEOUT
-        while not done(self.frame(deadline)):
+        while not done(self.rpc.receive(deadline)):
             require(time.monotonic() < deadline, f"timed out waiting for {what}")
 
     def send(self, text):

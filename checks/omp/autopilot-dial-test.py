@@ -34,8 +34,9 @@ with tempfile.TemporaryDirectory(prefix="autopilot-dial-") as temporary:
 
     # Missing file: unknown in the status line, nothing said to the agent, nothing written.
     with Session(home) as session:
+        session.drain()
+        require(session.statuses == ["dial unknown"], f"wrong status before the first prompt: {session.statuses}")
         starts(session.ask("hello"))
-        require(session.statuses[-1] == "dial unknown", f"wrong status: {session.statuses}")
         require(not switch.exists(), "reading the state created the file")
 
         # The first flip creates the file. An idle agent is told without a turn.
@@ -107,8 +108,10 @@ with tempfile.TemporaryDirectory(prefix="autopilot-dial-") as temporary:
         starts(session.ask("quick"), AWAY, HERE, FAST, AWAY)
 
         # A new conversation in the same process hears it again.
+        session.statuses.clear()
         session.rpc.request("new_session")
         starts(session.ask("fresh"), AWAY)
+        require("away" in session.statuses, f"the new conversation shows no status: {session.statuses}")
 
         # A damaged file while away: act as if he is available.
         for damaged in ('{"mode":"awa', "null", "[]", '{"mode":"holiday"}'):

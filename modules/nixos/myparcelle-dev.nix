@@ -19,7 +19,38 @@
 # `auth.myparcelle.tyrode.dev`: Caddy 2.10+ skips issuing a managed name a
 # wildcard site covers, which would leave development sign-in without a
 # certificate. DNS: one `*.preview.myparcelle.tyrode.dev` A record.
-_: {
+{ lib, ... }:
+let
+  # The account that manages the zone's records from this machine
+  # (modules/nixos/cloudflare-dns.nix).
+  dnsToken = "/run/secrets/vars/cloudflare-dns/api-token";
+in
+{
+  # One certificate for every preview, so that neither the public certificate
+  # logs nor the TLS connection tell which previews exist. Obtained here first;
+  # Caddy keeps issuing by name until a later change makes it use this one.
+  security.acme = {
+    acceptTerms = true;
+    certs."preview.myparcelle.tyrode.dev" = {
+      domain = "*.preview.myparcelle.tyrode.dev";
+      email = null;
+      dnsProvider = "cloudflare";
+      credentialFiles.CLOUDFLARE_DNS_API_TOKEN_FILE = dnsToken;
+      group = "caddy";
+      reloadServices = [ "caddy.service" ];
+    };
+  };
+  systemd.services."acme-order-renew-preview.myparcelle.tyrode.dev" = {
+    after = [ "sops-install-secrets.service" ];
+    unitConfig.ConditionFileNotEmpty = dnsToken;
+    # Cloudflare accepts this token from the machine's IPv4 address only.
+    serviceConfig.RestrictAddressFamilies = lib.mkForce [
+      "AF_INET"
+      "AF_UNIX"
+      "AF_NETLINK"
+    ];
+  };
+
   atyrode.caddy.onDemandAsk."preview.myparcelle.tyrode.dev" = "127.0.0.1:4300";
 
   services.caddy.virtualHosts = {

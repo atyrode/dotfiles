@@ -282,6 +282,9 @@ with tempfile.TemporaryDirectory(prefix="autopilot-threads-") as temporary:
     # A compaction hides nothing, and brings the check with the next prompt.
     dial("available")
     with Session(home, persist=True) as session:
+        session.ask("Hello.")
+        session.send("/threads")
+        session.settled(2)
         session.ask("Remember the fence.")
         for _ in range(2):
             session.ask("filler " + "word " * 18000)
@@ -292,6 +295,23 @@ with tempfile.TemporaryDirectory(prefix="autopilot-threads-") as temporary:
         # What did not fit joins the next prompt.
         session.ask("Another one.")
         has(checks(session)[-1], "filler word", without=["Remember the fence."])
+
+        # A long chat that was never checked gets one list, of the newest, and hears what is left out.
+        session.rpc.request("new_session")
+        session.ask("The oldest.")
+        for _ in range(2):
+            session.ask("filler " + "word " * 18000)
+        session.send("/threads")
+        wait_for(lambda: checks(session), "the first check")
+        has(checks(session)[-1], "Below: 1 item,", "2 older items are left out", "do not say that it is", without=["The oldest."])
+        nothing_new(session)
+        session.send("/threads since 2026-01-01T00:00Z")
+        wait_for(lambda: "The oldest." in checks(session)[-1], "the check from a time on")
+        session.send("/threads since yesterday")
+        session.drain()
+        time.sleep(1)
+        session.drain()
+        require("such as 2026-12-23T06:14Z" in session.notes[-1], f"no help shown: {session.notes[-1]}")
 
         # What /clear dropped stays dropped.
         session.rpc.request("clear_context")

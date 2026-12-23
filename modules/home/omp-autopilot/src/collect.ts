@@ -15,8 +15,9 @@ export const LIST_TYPE = "autopilot-threads";
 export const DONE_TYPE = "autopilot-threads-done";
 
 export interface Item {
-  /** The session entry it comes from. */
+  /** The session entry it comes from, and when that was written. */
   id: string;
+  time: string;
   text: string;
   /** What the agent wrote to him after it and before he wrote again. Absent for agents' reports. */
   answer?: string;
@@ -39,8 +40,10 @@ export interface Checked {
 export interface List extends Checked {
   text: string;
   count: number;
-  /** Items that did not fit. */
+  /** Later items that did not fit. They come in the next list. */
   left: number;
+  /** Older items that no list brings by itself. */
+  omitted: number;
   /** Numbers of the items that are not given whole. */
   cut: number[];
 }
@@ -110,7 +113,7 @@ export function collect(entries: readonly SessionEntry[], checked?: Checked): It
     const missing = text.length - HIS_CHARACTERS;
     const where = `history://Main?turns=${turn}`;
     const note = missing > 0 ? ` [cut: ${missing} more characters; read them in ${where}]` : "";
-    items.push({ id: entry.id, text: `He wrote: ${text.slice(0, HIS_CHARACTERS)}${note}`, answer: "", cut: missing > 0, where });
+    items.push({ id: entry.id, time: entry.timestamp, text: `He wrote: ${text.slice(0, HIS_CHARACTERS)}${note}`, answer: "", cut: missing > 0, where });
   };
   const report = (entry: SessionEntry, text: string) => {
     const from = [...text.matchAll(/<task-result id="([^"]+)"|agent `([^`]+)`/g)].map((match) => match[1] ?? match[2]);
@@ -121,7 +124,7 @@ export function collect(entries: readonly SessionEntry[], checked?: Checked): It
     const where = [...new Set(from)].map((id) => `agent://${id}`).join(", ") || `history://Main?turns=${turn}`;
     const note = missing > 0 ? ` [cut: ${missing} more characters]` : "";
     items.push({
-      id: entry.id, cut: missing > 0, where,
+      id: entry.id, time: entry.timestamp, cut: missing > 0, where,
       text: `Agents reported, possibly for him (whole text: ${where}):\n${joined.slice(0, REPORT_CHARACTERS)}${note}`,
     });
   };
@@ -171,25 +174,44 @@ export function collect(entries: readonly SessionEntry[], checked?: Checked): It
   return items;
 }
 
-/** As many of the oldest items as fit, numbered. */
-export function list(items: readonly Item[], seen: string): List | undefined {
-  const lines: string[] = [];
-  const cut: number[] = [];
-  let size = 0;
-  for (const [index, item] of items.entries()) {
-    // The end of a long answer has the questions and promises.
-    const missing = (item.answer?.length ?? 0) - ANSWER_CHARACTERS;
-    let line = `${index + 1}. ${item.text}`;
-    if (item.answer !== undefined) {
-      const before = missing > 0 ? `[cut: ${missing} characters before this; read them in ${item.where}] ` : "";
-      const nothing = item.latest ? "(nothing yet)" : "(nothing before he wrote again)";
-      line += `\n   You then wrote to him: ${before}${item.answer.slice(-ANSWER_CHARACTERS) || nothing}`;
+/** One item as the list shows it, and whether part of it is missing. */
+function show(item: Item): { text: string; cut: boolean } {
+  if (item.answer === undefined) return { text: item.text, cut: item.cut };
+  // The end of a long answer has the questions and promises.
+  const missing = item.answer.length - ANSWER_CHARACTERS;
+  const before = missing > 0 ? `[cut: ${missing} characters before this; read them in ${item.where}] ` : "";
+  const nothing = item.latest ? "(nothing yet)" : "(nothing before he wrote again)";
+  return {
+    text: `${item.text}\n   You then wrote to him: ${before}${item.answer.slice(-ANSWER_CHARACTERS) || nothing}`,
+    cut: item.cut || missing > 0,
+  };
+}
+
+/**
+ * The next list, numbered: as many of the oldest items as fit. The first check
+ * of a chat is a single list, of the newest items since `newestSince`, so that
+ * a long chat is not flooded.
+ */
+export function list(items: readonly Item[], seen: string, newestSince?: string): List | undefined {
+  const shown = items.map(show);
+  let first = 0;
+  if (newestSince !== undefined) {
+    first = items.length;
+    for (let size = 0; first > 0 && items[first - 1].time >= newestSince; first -= 1) {
+      size += shown[first - 1].text.length;
+      if (size > LIST_CHARACTERS && first < items.length) break;
     }
-    if (index > 0 && size + line.length > LIST_CHARACTERS) break;
-    lines.push(line);
-    size += line.length;
-    if (item.cut || missing > 0) cut.push(index + 1);
   }
-  if (lines.length === 0) return;
-  return { text: lines.join("\n\n"), count: lines.length, through: items[lines.length - 1].id, seen, left: items.length - lines.length, cut };
+  let end = first;
+  for (let size = 0; end < items.length; end += 1) {
+    size += shown[end].text.length;
+    if (size > LIST_CHARACTERS && end > first) break;
+  }
+  if (end === first) return;
+  const fits = shown.slice(first, end);
+  return {
+    text: fits.map(({ text }, index) => `${index + 1}. ${text}`).join("\n\n"),
+    count: fits.length, through: items[end - 1].id, seen, left: items.length - end, omitted: first,
+    cut: fits.flatMap(({ cut }, index) => (cut ? [index + 1] : [])),
+  };
 }

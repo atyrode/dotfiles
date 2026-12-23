@@ -103,3 +103,15 @@ test("takes the lines below a heading for him, and leaves job lists out", () => 
   expect(texts([relayed("async-result", "For the operator:\n- colour\n- width\n\nOther work is done.\n- `Map` [task] needs his yes")])[0])
     .toEndWith("- For the operator:\n- - colour\n- - width\n- Other work is done.");
 });
+
+test("the first check of a long chat is one list of the newest items, and says what it leaves out", () => {
+  const at = (timestamp: string, text: string) => ({ ...wrote(text), timestamp }) as SessionEntry;
+  const entries = [at("2026-12-01T00:00:00.000Z", "too old"), ...Array.from({ length: 20 }, (_, index) => at("2026-12-23T00:00:00.000Z", `${index} ${"x".repeat(5_000)}`))];
+  const first = list(collect(entries), "", "2026-12-21T00:00:00.000Z");
+  expect(first!.count + first!.omitted).toBe(21);
+  expect(first?.left).toBe(0);
+  expect(first?.through).toBe(entries[20].id);
+  expect(first?.text).toContain("He wrote: 19 ");
+  expect(list(collect(entries.slice(0, 3)), "", "2026-12-21T00:00:00.000Z")).toMatchObject({ count: 2, omitted: 1, left: 0 });
+  expect(list(collect(entries.slice(0, 1)), "", "2026-12-21T00:00:00.000Z")).toBeUndefined();
+});

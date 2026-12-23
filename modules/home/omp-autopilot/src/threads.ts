@@ -10,6 +10,8 @@ import { type DialState, readDial } from "./dial.ts";
 const AT_MOST_EVERY = 60 * 60_000;
 const POLL_MS = 3000;
 const ATTEMPTS = 2;
+/** How far back the first check of a chat goes. */
+const FIRST_CHECK = 2 * 24 * 60 * 60_000;
 
 /**
  * Why a check is due. "typed": he asked for it here. "away": he went away with a
@@ -17,8 +19,9 @@ const ATTEMPTS = 2;
  */
 type Due = "typed" | "away" | "later" | "rest";
 
-function instruction({ text, count, left, cut }: List): string {
+function instruction({ text, count, left, cut, omitted }: List): string {
   const missing = [
+    ...(omitted > 0 ? [`${omitted} older item${omitted === 1 ? " is" : "s are"} left out, because this is the first check of a long chat. Tell him so; \`/threads all\` lists them.`] : []),
     ...(cut.length > 0 ? [`Not given whole: ${cut.join(", ")}. Read them where the item says.`] : []),
     ...(left > 0 ? [`${left} later item${left === 1 ? "" : "s"} did not fit and come${left === 1 ? "s" : ""} in the next list.`] : []),
   ];
@@ -37,8 +40,8 @@ export function threads(pi: ExtensionAPI, checkedEvery = AT_MOST_EVERY): void {
   let dial: DialState | undefined; // as last seen
   let typedAway = false;
   let due: Due | undefined;
-  let everything = false; // /threads all: the list that is due begins at the start of the conversation
-  let sent: (List & { id: string; due: Due; everything: boolean }) | undefined; // a list the agent has not handled yet
+  let since: string | undefined; // /threads all or since: the list that is due begins there, not at the last check
+  let sent: (List & { id: string; due: Due; since: string | undefined }) | undefined; // a list the agent has not handled yet
   let attempts = 0; // runs that ended without handling it
   let lastCheck = 0;
 
@@ -46,8 +49,13 @@ export function threads(pi: ExtensionAPI, checkedEvery = AT_MOST_EVERY): void {
   function next(ctx: ExtensionContext): List | undefined {
     const entries = ctx.sessionManager.getBranch();
     const done = entries.findLast((entry) => entry.type === "custom" && entry.customType === DONE_TYPE);
-    const checked = done?.type === "custom" && !everything ? (done.data as Checked) : undefined;
-    return list(collect(entries, checked), entries.at(-1)?.id ?? "");
+    const seen = entries.at(-1)?.id ?? "";
+    if (since !== undefined) {
+      const from = since;
+      return list(collect(entries).filter((item) => item.time >= from), seen);
+    }
+    if (done?.type === "custom") return list(collect(entries, done.data as Checked), seen);
+    return list(collect(entries), seen, new Date(Date.now() - FIRST_CHECK).toISOString());
   }
 
   /** Takes the list that is due now. Within the hour a check waits, unless he asked for it. */
@@ -58,7 +66,7 @@ export function threads(pi: ExtensionAPI, checkedEvery = AT_MOST_EVERY): void {
     if (!found) {
       if (due === "typed") ctx.ui.notify("Nothing new since the last check", "info");
       due = undefined;
-      everything = false;
+      since = undefined;
       return;
     }
     const id = randomUUID();
@@ -72,16 +80,16 @@ export function threads(pi: ExtensionAPI, checkedEvery = AT_MOST_EVERY): void {
   }
 
   function started(ctx: ExtensionContext, { found, id }: { found: List; id: string }) {
-    sent = { ...found, id, due: due ?? "later", everything };
+    sent = { ...found, id, due: due ?? "later", since };
     due = undefined;
-    everything = false;
+    since = undefined;
     lastCheck = Date.now();
     ctx.ui.notify(`Checking that nothing was lost: ${found.count === 1 ? "1 item" : `${found.count} items`}${found.left > 0 ? `, ${found.left} more after these` : ""}`, "info");
   }
 
   /** The list was not handled: it comes again with the next turn. */
   function again() {
-    everything ||= sent?.everything ?? false;
+    since ??= sent?.since;
     due ??= "rest";
     sent = undefined;
   }
@@ -140,7 +148,7 @@ export function threads(pi: ExtensionAPI, checkedEvery = AT_MOST_EVERY): void {
   function reset() {
     due = sent = undefined;
     attempts = 0;
-    everything = false;
+    since = undefined;
   }
   pi.on("session_switch", reset);
   pi.on("session_branch", reset);
@@ -148,15 +156,21 @@ export function threads(pi: ExtensionAPI, checkedEvery = AT_MOST_EVERY): void {
   pi.on("session_clear", reset);
 
   pi.registerCommand("threads", {
-    description: "Check that none of my requests was lost (\"all\": since the start)",
+    description: "Check that none of my requests was lost (all: from the start; since 2026-12-23T06:14Z: from then)",
     handler: async (args, ctx) => {
+      const [, word, time] = /^(all|since)?\s*(.*)$/i.exec(args.trim()) ?? [];
+      const from = Date.parse(time.toUpperCase());
+      if (word?.toLowerCase() === "since" ? Number.isNaN(from) : time !== "") {
+        ctx.ui.notify("Use /threads, /threads all, or /threads since with a time such as 2026-12-23T06:14Z", "error");
+        return;
+      }
       if (sent && !delivery.working() && ctx.isIdle()) {
         sent = undefined; // The agent stopped without handling it. He asks again.
         attempts = 0;
       } else if (sent) {
         ctx.ui.notify("A check is running. The next one follows it", "info");
       }
-      everything = args.trim().toLowerCase() === "all";
+      since = word === undefined ? undefined : word.toLowerCase() === "all" ? "" : new Date(from).toISOString();
       due = "typed";
       poll(ctx);
     },
@@ -165,7 +179,7 @@ export function threads(pi: ExtensionAPI, checkedEvery = AT_MOST_EVERY): void {
   pi.on("input", (event) => {
     const text = event.text.trim().toLowerCase();
     if (text === "/away") typedAway = true;
-    if (/^\/threads(?:\s+all)?$/.test(text)) return { text }; // Phone keyboards capitalize the first letter.
+    if (/^\/threads(?:\s|$)/.test(text)) return { text }; // Phone keyboards capitalize the first letter.
   });
 
   pi.on("session_start", (_event, ctx) => {

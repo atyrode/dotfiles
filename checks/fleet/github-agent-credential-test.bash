@@ -134,6 +134,10 @@ expect "$(resolve repo view)" "$org"
 expect "$(resolve repo view --json name)" "$org"
 expect "$(resolve repo rename new/name)" "$org"
 expect "$(cd "$TMPDIR/elsewhere" && resolve repo clone tyrode-dev/myParcelle)" "$org"
+# A text that starts with a dash is no `-R`, on a command with no option list either.
+expect "$(resolve release create v1 -R atyrode/dotfiles --notes '- Refresh the docs')" "$user"
+expect "$(resolve workflow run x.yml -fREF=main)" "$org"
+expect "$(resolve release view -Ratyrode/dotfiles v1)" "$user"
 # Only those selectors: a run or release argument is an ID or a tag, a search term no selector.
 expect "$(resolve run view https://github.com/atyrode/dotfiles/actions/runs/9)" "$org"
 expect "$(resolve search prs https://github.com/atyrode/dotfiles/pull/1)" "$org"

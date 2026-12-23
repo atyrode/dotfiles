@@ -102,6 +102,9 @@ for arg in "$@"; do
     --hostname=*) hostname=${arg#--hostname=} ;;
     --*) [[ $long == *" ${arg#--} "* ]] && expect=skip ;;
     -?*)
+      # A command with no option list may get a text that starts with a dash (`release create --notes "- ..."`):
+      # only `-R` itself is read there.
+      [[ $command == @(api|pr|issue|repo) || $arg == -R* ]] || continue
       # pflag's clusters: the first letter that takes a value ends one (`-sd`, `-cbtext`, `-Rowner/repo`).
       cluster=${arg#-}
       while [[ -n $cluster ]]; do

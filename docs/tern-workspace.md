@@ -168,7 +168,7 @@ Native access on Android is optional and separate from both WireGuard and browse
 `operatorHost` in the [peer inventory](../fleet/tern-workspace.nix) admits the listed peers, the phone and the Mac, and no other, to the operator's own Tern on `dev-01`: the user service `tern remote install --user` sets up, a different host from this workspace. This way in needs no relay. `tern-operator-host.service` adds only those rules, so changing the list does not restart the tunnel. The device must already be paired with that Tern.
 
 1. **Phone only:** in the Android WireGuard app, set the peer's keepalive to `25`, save and turn the tunnel on. A recent **Latest handshake** must appear, with Wi-Fi off as well. The Mac's tunnel is already on.
-2. In Tern, add a host by address: `10.219.83.1:8376`, username `alex`. Keep the existing host: it is the way in without the tunnel.
+2. In Tern, choose **Add a host by address** on the phone or **Add remote host…** on the Mac. Enter the workspace address with port `8376` (`jq -r '.serverAddress' fleet/machines/dev-01/tern-network.json` prints the address) and act as `alex`. Keep the existing host: it is the way in without the tunnel.
 3. Open the new entry with the tunnel on. Tern may ask nothing, because it already knows this host key; if it asks, the fingerprint must be the one of the existing host.
 4. To see that the tunnel carries it, look at the WireGuard app while typing: the handshake is recent and the transfer counters rise. The entry's name proves nothing, since Tern tries every address it knows for the same host from either entry.
 

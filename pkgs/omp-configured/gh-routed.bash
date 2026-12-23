@@ -16,7 +16,8 @@ while [[ -z $agent && $pid -gt 1 ]]; do
   [[ -n $stat ]] || break
   # "pid (comm) state ppid ...", where comm may hold spaces and parentheses.
   comm=${stat#*\(}
-  [[ ${comm%\)*} == omp ]] && agent=1
+  # omp names its helpers "omp daemon", "omp tiny ...".
+  [[ ${comm%\)*} == omp?( *) ]] && agent=1
   stat=${stat##*) }
   stat=${stat#* }
   pid=${stat%% *}

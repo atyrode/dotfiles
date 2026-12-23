@@ -204,6 +204,10 @@ pkgs.runCommand "check-omp-agent-gh"
       ln -sfn rev-a "$XDG_DATA_HOME/atyrode/gh-guard/current"
       # (the fixture's own variables are all the rebuilt environment keeps).
       expect "$("$TMPDIR/omp" -c "${pkgs.coreutils}/bin/env -i CHECK_OMP_AGENT_GH_PROFILES=$CHECK_OMP_AGENT_GH_PROFILES XDG_DATA_HOME=$XDG_DATA_HOME PATH=${pkgs.coreutils}/bin ${pkgs.runtimeShell} -c '$routed run list; :'; :")" "$guarded run list"
+      # The same under omp's shared background process, which has its own name.
+      cp ${pkgs.runtimeShell} "$TMPDIR/omp daemon"
+      ln -sfn rev-a "$XDG_DATA_HOME/atyrode/gh-guard/current"
+      expect "$("$TMPDIR/omp daemon" -c "${pkgs.coreutils}/bin/env -i CHECK_OMP_AGENT_GH_PROFILES=$CHECK_OMP_AGENT_GH_PROFILES XDG_DATA_HOME=$XDG_DATA_HOME PATH=${pkgs.coreutils}/bin ${pkgs.runtimeShell} -c '$routed run list; :'; :")" "$guarded run list"
     ''
     + ''
       # No marker, but omp's launcher directory on PATH: omp's JavaScript kernel.

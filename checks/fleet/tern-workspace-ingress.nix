@@ -4,8 +4,12 @@ let
   liveTopology = import ../../fleet/tern-workspace.nix;
   # All identities are fixtures. The WireGuard private keys are derived in
   # the guest; only the Mac-shaped fixture peer also has a native key, and only
-  # the phone-shaped one is a peer of the operator's own Tern.
+  # the phone-shaped one is a peer of the operator's own Tern, so the Mac-shaped
+  # one stands for a peer that is not on that list.
   workspace = liveTopology // {
+    operatorHost = liveTopology.operatorHost // {
+      peers = [ "android" ];
+    };
     serverPublicKey = "kPcQmX1l3oIKbhXN/8h4pky+9fs++kEaF20k/IqevyU=";
     peers = {
       macbook = liveTopology.peers.macbook // {

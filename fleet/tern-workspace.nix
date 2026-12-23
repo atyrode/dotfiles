@@ -54,7 +54,10 @@ in
   # not part of this workspace), reached through this tunnel by these peers only.
   operatorHost = {
     port = 8376;
-    peers = [ "android" ];
+    peers = [
+      "android"
+      "macbook"
+    ];
   };
   inherit selectNativePeers;
   serverPublicKey = generatedKey "dev-01";

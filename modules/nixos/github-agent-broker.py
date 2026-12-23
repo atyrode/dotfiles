@@ -326,7 +326,12 @@ class Broker:
             # GitHub's pagination links name a repository by its ID: a read of the same routes as /repos/OWNER/NAME.
             if method != "GET":
                 raise Refused(403, f"{method} /repositories/... is not a route agents use")
-            path = f"/repos/{owner}/{self._repository_name(owner, int(found.group(1)))}{found.group(2) or ''}"
+            name = self._repository_name(owner, int(found.group(1)))
+            # An ID the token was not minted for is another account's repository (page 2 of a public one's list): the
+            # token reads public ones alone there.
+            if name is None:
+                return self._repository_read((found.group(2) or "")[1:])
+            path = f"/repos/{owner}/{name}{found.group(2) or ''}"
         found = re.fullmatch(r"/repos/([^/]+)/([^/]+)(?:/(.*))?", path)
         if found:
             rest = found.group(3) or ""
@@ -334,9 +339,7 @@ class Broker:
             if not (method == "GET" and found.group(1).lower() not in self.repositories):
                 self._repository(owner, found.group(1), found.group(2))
             if method == "GET":
-                if re.fullmatch(REPO_ADMIN_READS, rest):
-                    raise Refused(403, f"{rest} is repository administration, not for agents")
-                return "read", "core"
+                return self._repository_read(rest)
             allowed = REPO_WRITES.get(method, []) + ACCOUNT_WRITES.get(owner, {}).get(method, [])
             if not any(re.fullmatch(pattern, rest) for pattern in allowed):
                 raise Refused(403, f"{method} {rest or '(repository)'} is not a write agents make")
@@ -351,17 +354,19 @@ class Broker:
             return "read", "search"
         raise Refused(403, f"{method} {path} is not a route agents use")
 
-    def _repository_name(self, owner: str, repository_id: int) -> str:
-        """The allowed repository of `owner` with this ID; Refused for any other. The IDs come with the installation
+    def _repository_read(self, rest: str) -> tuple[str, str]:
+        if re.fullmatch(REPO_ADMIN_READS, rest):
+            raise Refused(403, f"{rest} is repository administration, not for agents")
+        return "read", "core"
+
+    def _repository_name(self, owner: str, repository_id: int) -> str | None:
+        """The allowed repository of `owner` with this ID; None for any other. The IDs come with the installation
         token GitHub mints for the allowed repositories (a JWT call, no installation quota spent)."""
         self.token(owner)
         ids = self.repository_ids.get(owner)
         if not ids:
             raise Refused(503, "GitHub listed no repository with the installation token; retry after the next one")
-        name = ids.get(repository_id)
-        if name is None:
-            raise Refused(403, f"repository {repository_id} is not among the agents' repositories")
-        return name
+        return ids.get(repository_id)
 
     def _repository(self, owner: str, account: str, name: str) -> None:
         if account.lower() != owner:

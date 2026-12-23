@@ -390,7 +390,10 @@ in
     # with the operator's login.
     environment.etc = lib.mkIf (clientId != null) (
       {
-        "github-agent-broker/owners".text = lib.concatMapStrings (owner: "${owner}\n") owners;
+        # The first is the resolver's guess for a call that names no account: the one with the most repositories.
+        "github-agent-broker/owners".text = lib.concatMapStrings (owner: "${owner}\n") (
+          lib.sort (a: b: lib.length repositories.${a} > lib.length repositories.${b}) owners
+        );
         # Run by myParcelle's quota guard launcher for each agent call
         # (./github-agent-credential.bash).
         "github-agent-broker/credential".source = "${credential}/libexec/atyrode/github-agent-credential";

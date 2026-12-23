@@ -395,9 +395,12 @@ query admitted there (plus any already in flight when the count entered that
 band), by what it really costs beyond its 10 points. Without a readable count
 only a merge, a release or a production deploy goes on. The resolver
 tells the guard so (`MYPARCELLE_GH_BROKER=proxy-v1`), and the guard then
-leaves that pool's floors to the broker. A call for any other account, or for
-none, goes to the first listed account's socket: the broker reads public
-repositories with that token and refuses writes. No agent `gh` call is left to
+leaves that pool's floors to the broker. The account is the one an API path
+names, a pull request or issue URL, the repository a `gh repo` command takes,
+`--repo`, `GH_REPO` or the checkout's remotes. A call for any other account
+goes to the first listed account's socket (the one with the most
+repositories): the broker reads public repositories with that token and
+refuses writes. A call that names none goes there too, and says so. No agent `gh` call is left to
 the operator's login. git is not behind the App: it keeps the operator's key
 and login, while agents' commits carry the App's bot, unsigned. This is
 attribution for tools used as intended, not a boundary. Nothing

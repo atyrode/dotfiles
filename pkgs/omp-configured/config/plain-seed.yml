@@ -290,6 +290,14 @@ stt:
 speechgen:
   enabled: true
 
+# The Python kernel passes on a fixed list of variables: without this one a gh
+# that is not the agents' (another one fetched with nix) finds the login in gh's
+# default folder instead of the login-less one the launcher names.
+eval:
+  envPassthrough:
+    names:
+      - GH_CONFIG_DIR
+
 # Obsidian integration is deferred work; keep it out of the system prompt.
 vault:
   enabled: false

@@ -1,6 +1,6 @@
 // Notices waiting agents and acts on the operator's autonomy dial. See ../README.md.
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import { trackAgents } from "./agents.ts";
+import { type Report, trackAgents } from "./agents.ts";
 import { decide, duration, LIMITS, type Limits, waitKey, waitsFor } from "./decide.ts";
 import { trackDelivery } from "./delivery.ts";
 import { type DialState, type Mode, modeOf, registerDial } from "./dial.ts";
@@ -8,6 +8,12 @@ import { lowerCommands } from "./priority.ts";
 import { limitSpawns } from "./spawns.ts";
 
 const POLL_MS = 3000;
+// OMP keeps the timer of a replaced version running in an open session. The first
+// version stops when no command is called "waits", and clears the "autopilot" status.
+const LIST_COMMAND = "waiting";
+const STATUS_KEY = "dial";
+
+const agentCount = (count: number) => (count === 1 ? "1 agent" : `${count} agents`);
 
 export function autopilot(pi: ExtensionAPI, limits: Record<Mode, Limits> = LIMITS): void {
   let main: ExtensionContext | undefined; // set in the main session only
@@ -15,22 +21,29 @@ export function autopilot(pi: ExtensionAPI, limits: Record<Mode, Limits> = LIMIT
   let status: string | undefined;
   let off = false; // switched off in the settings while the session is open
 
+  /**
+   * The agents of this chat. Those that report here are not all: one started
+   * before the plugin does not. OMP's own list has those, but not a lead's helpers.
+   */
+  function liveAgents(ctx: ExtensionContext): { reporting: Report[]; silent: string[] } {
+    const reporting = [...agents.values()].filter((agent) => agent.type !== "main");
+    const silent = new Set<string>();
+    for (const { type, agentId } of ctx.getAsyncJobSnapshot()?.running ?? []) {
+      if (type === "task" && agentId && !agents.has(agentId) && !ended.has(agentId)) silent.add(agentId);
+    }
+    return { reporting, silent: [...silent] };
+  }
+
   function showStatus() {
     if (!main || off) return;
-    let working = 0;
-    let waiting = 0;
-    for (const agent of agents.values()) {
-      if (agent.type === "main") continue;
-      if (agent.state === "waiting") waiting += 1;
-      else working += 1;
-    }
-    const counts = working + waiting > 0 ? ` · ${working} working · ${waiting} waiting` : "";
-    const next = (dial === "unknown" ? "dial unknown" : dial) + counts;
-    if (next !== status) main.ui.setStatus("autopilot", status = next);
+    const { reporting, silent } = liveAgents(main);
+    const count = reporting.length + silent.length;
+    const next = (dial === "unknown" ? "dial unknown" : dial) + (count === 0 ? "" : ` · ${agentCount(count)}`);
+    if (next !== status) main.ui.setStatus(STATUS_KEY, status = next);
   }
 
   limitSpawns(pi);
-  const agents = trackAgents(pi, showStatus);
+  const { agents, ended } = trackAgents(pi, showStatus);
   const delivery = trackDelivery(pi);
   const pollDial = registerDial(pi, delivery, (ctx, state) => {
     main = ctx;
@@ -71,10 +84,10 @@ export function autopilot(pi: ExtensionAPI, limits: Record<Mode, Limits> = LIMIT
     ctx.setInterval(() => {
       // Switched off in the settings: OMP takes the commands away, but not the timer.
       const wasOff = off;
-      off = !pi.getCommands().some((command) => command.name === "waits");
+      off = !pi.getCommands().some((command) => command.name === LIST_COMMAND);
       if (off !== wasOff) {
         status = undefined;
-        if (off) ctx.ui.setStatus("autopilot", undefined);
+        if (off) ctx.ui.setStatus(STATUS_KEY, undefined);
       }
       if (off) return;
       // One pass covers the commands of all agents: worker threads share the process.
@@ -90,16 +103,23 @@ export function autopilot(pi: ExtensionAPI, limits: Record<Mode, Limits> = LIMIT
     const last = event.messages.findLast((message) => message.role === "assistant");
     if (last?.role === "assistant" && last.stopReason === "aborted") interrupted = true;
   });
-  pi.on("input", () => { interrupted = false; });
+  pi.on("input", (event) => {
+    if (event.text.trim() !== `/${LIST_COMMAND}`) interrupted = false; // A look is not an instruction.
+  });
 
-  pi.registerCommand("waits", {
+  pi.registerCommand(LIST_COMMAND, {
     description: "List the agents that wait, for how long and on what",
     handler: async (_args, ctx) => {
       const now = Date.now();
-      const waiting = [...agents.values()].filter((agent) => agent.state === "waiting" && agent.type !== "main")
-        .sort((a, b) => a.since - b.since);
-      ctx.ui.notify(waiting.length === 0 ? "No agent waits"
-        : waiting.map((agent) => `${agent.id} (${agent.type}), for ${duration(now - agent.since)}, on ${waitsFor(agent)}`).join("\n"), "info");
+      const { reporting, silent } = liveAgents(ctx);
+      const waiting = reporting.filter((agent) => agent.state === "waiting").sort((a, b) => a.since - b.since);
+      const lines = [
+        `${agentCount(reporting.length + silent.length)}: ${reporting.length - waiting.length} working, ${waiting.length} waiting`
+          + (silent.length > 0 ? `, ${silent.length} not reporting` : ""),
+        ...waiting.map((agent) => `${agent.id} (${agent.type}), for ${duration(now - agent.since)}, on ${waitsFor(agent)}`),
+      ];
+      if (silent.length > 0) lines.push(`Not reporting, because they started before this version of the plugin: ${silent.join(", ")}`);
+      ctx.ui.notify(reporting.length + silent.length === 0 ? "No agent runs" : lines.join("\n"), "info");
     },
   });
 }

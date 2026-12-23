@@ -119,7 +119,7 @@ class Session:
     def observe(self, frame):
         """Records what the plugin shows, also while OMP starts."""
         if frame.get("type") == "extension_ui_request":
-            if frame.get("method") == "setStatus" and frame.get("statusKey") == "autopilot":
+            if frame.get("method") == "setStatus" and frame.get("statusKey") == "dial":
                 self.statuses.append(frame.get("statusText"))
             elif frame.get("method") == "notify":
                 self.notes.append(frame.get("message"))

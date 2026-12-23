@@ -318,7 +318,7 @@ in
         # The autopilot plugin. The declared `extensions` setting names this
         # path: in OMP's own extensions directory its agent type and skill would
         # not be found. docs/agent-tools.md#autopilot
-        home.file.".local/share/atyrode/omp-autopilot".source = lib.fileset.toSource {
+        home.file.".local/share/atyrode/omp-plugins/autopilot".source = lib.fileset.toSource {
           root = ../omp-autopilot;
           fileset = lib.fileset.unions [
             ../omp-autopilot/package.json
@@ -327,6 +327,12 @@ in
             ../omp-autopilot/skills
           ];
         };
+        # The first version was loaded from here on 23 December 2026. In a session
+        # that still has it, OMP suspends it for the path above only while this
+        # link exists; without the link both run. Remove it once no such session
+        # is open.
+        home.file.".local/share/atyrode/omp-autopilot".source =
+          config.home.file.".local/share/atyrode/omp-plugins/autopilot".source;
 
         home.file.".agents/skills" = {
           source = managedSkills;

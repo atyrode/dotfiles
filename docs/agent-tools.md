@@ -382,7 +382,7 @@ What agents do in each state is personal policy
 ([Questions to the operator](../modules/home/agents/AGENTS.md)).
 
 - **Installation.** Home Manager links the package to
-  `~/.local/share/atyrode/omp-autopilot`, and the declared `extensions` setting
+  `~/.local/share/atyrode/omp-plugins/autopilot`, and the declared `extensions` setting
   names that path. A package in `~/.omp/agent/extensions/` would load its
   extension, but not its `agents/` and `skills/`. Without the setting, for
   example after `--settings keep`, the plugin is not loaded.

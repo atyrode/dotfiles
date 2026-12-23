@@ -54,14 +54,24 @@ function followSession(pi: ExtensionAPI, report: (own: Report) => void): void {
   pi.on("session_shutdown", (_event, ctx) => set(ctx, "ended"));
 }
 
-/** In the main session returns the live view of all agents, itself included; in a subagent only reports. */
-export function trackAgents(pi: ExtensionAPI, changed: () => void): ReadonlyMap<string, Report> {
+/**
+ * In the main session returns the live view of the agents that report, itself
+ * included, and the ids of those that ended: OMP lists one a moment longer. In a
+ * subagent it only reports.
+ */
+export function trackAgents(pi: ExtensionAPI, changed: () => void): { agents: ReadonlyMap<string, Report>; ended: ReadonlySet<string> } {
   const agents = new Map<string, Report>();
+  const ended = new Set<string>();
   let channel: BroadcastChannel | undefined;
 
   function keep(report: Report) {
-    if (report.state === "ended") agents.delete(report.id);
-    else agents.set(report.id, report);
+    if (report.state === "ended") {
+      agents.delete(report.id);
+      ended.add(report.id);
+    } else {
+      agents.set(report.id, report);
+      ended.delete(report.id);
+    }
     changed();
   }
 
@@ -76,7 +86,10 @@ export function trackAgents(pi: ExtensionAPI, changed: () => void): ReadonlyMap<
     if (own.type === "main") keep(own);
     else channel?.postMessage(own);
   });
-  pi.on("session_switch", () => agents.clear());
+  pi.on("session_switch", () => {
+    agents.clear();
+    ended.clear();
+  });
   pi.on("session_shutdown", () => {
     channel?.close();
     channel = undefined;
@@ -85,9 +98,13 @@ export function trackAgents(pi: ExtensionAPI, changed: () => void): ReadonlyMap<
   // An agent that was killed, or whose worker died, reports nothing more.
   pi.events.on("task:subagent:lifecycle", (data) => {
     const { id, status } = data as { id: string; status: string };
-    if (status === "started") return;
+    if (status === "started") {
+      ended.delete(id);
+      return;
+    }
+    ended.add(id);
     for (const known of agents.keys()) if (known === id || known.startsWith(`${id}.`)) agents.delete(known);
     changed();
   });
-  return agents;
+  return { agents, ended };
 }

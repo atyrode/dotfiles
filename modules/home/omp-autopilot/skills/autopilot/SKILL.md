@@ -14,7 +14,7 @@ It states facts: who has waited, for how long, and on what. Each wait is named o
 3. **You wait:** start the next piece that needs nobody. Prepare what will follow the result: the review, the next change, the question to ask.
 4. **What it waits for is no longer needed:** stop it.
 
-Do not invent work to look busy. `/waits` shows the operator the current list, and the Agent Hub shows each agent.
+Do not invent work to look busy. `/waiting` shows the operator the current list, and the Agent Hub shows each agent.
 
 ## Leads
 

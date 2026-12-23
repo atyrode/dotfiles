@@ -13,7 +13,8 @@ export default function stillAway(pi: ExtensionAPI): void {
   // Only what he submits comes here, not notices, results or messages of agents.
   pi.on("input", (event) => {
     const text = event.text.trim();
-    if (text.startsWith("/skill:") || !/^[/!]/.test(text)) wrote = true; // Other commands do not reach the agent.
+    // Other commands do not reach the agent. A path at the start is not a command.
+    if (text.startsWith("/skill:") || !/^(?:!|\/[^\s/]+(?:\s|$))/.test(text)) wrote = true;
   });
   pi.on("before_agent_start", (_event, ctx) => {
     if (!wrote || ctx.agent.kind !== "main") return;

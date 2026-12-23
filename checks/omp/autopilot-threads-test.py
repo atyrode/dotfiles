@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 import time
+import uuid
 
 from autopilot_fixture import PROVIDER, Session, package, put, require, wait_for
 
@@ -167,6 +168,25 @@ with tempfile.TemporaryDirectory(prefix="autopilot-threads-") as temporary:
         time.sleep(1)
         nothing_new(session)
 
+    # If he writes instead, the list comes once more, and then he hears that it was not finished.
+    with Session(home, tools="bash,task,wait", settings=settings) as session:
+        session.send("RUN " + json.dumps([["task", {"context": "Fixture.", "tasks": [{"name": "Long", "task": f"DO {steps}", "solutionSpace": "None."}]}]]))
+        wait_for(lambda: len(session.requests()) == 2, "the agent")
+        time.sleep(1)
+        unfinished.touch()
+        session.send("/threads")
+        for text, lists in (("", 1), ("One.", 2), ("Two.", 2)):
+            count = len(session.requests())
+            if text:
+                session.send(text)
+                wait_for(lambda: len(session.requests()) > count, text)
+            wait_for(lambda: len(checks(session)) >= lists, f"list {lists}")
+            time.sleep(1)
+            session.drain()
+            require(len(checks(session)) == lists, f"{len(checks(session))} lists after {text!r}")
+        require("was not finished" in session.notes[-1], f"he was not told: {session.notes}")
+        unfinished.unlink()
+
     # When the agent reports, the main agent goes on and finishes the list it had: it does not come twice.
     (home / "release").unlink(missing_ok=True)
     with Session(home, tools="bash,task,wait", settings=settings) as session:
@@ -233,19 +253,22 @@ with tempfile.TemporaryDirectory(prefix="autopilot-threads-") as temporary:
         session.send("Look.", images=[{"type": "image", "data": pixel, "mimeType": "image/png"}])
         session.settled(count)
         require(still(session) == 2, "not told with a picture")
+        # A path at the start is not a command.
+        session.ask("/home/alex/plan.png is the picture, take it.")
+        require(still(session) == 3, "not told with a path")
         # A command does not reach the agent, and what agents report is not his.
         session.send("/waiting")
         session.send("RUN " + json.dumps([["task", {"context": "Fixture.", "tasks": [{"name": "Short", "task": "DO []", "solutionSpace": "None."}]}]]))
         wait_for(lambda: any("Short" in text and "completed" in text for text in session.requests()[-1]), "the agent's report")
         session.drain()
-        require(still(session) == 3, f"told {still(session)} times, for three messages")
+        require(still(session) == 4, f"told {still(session)} times, for four messages")
         session.form = {"colour": "blue"}
         form = "<form><p>Which colour?</p><input type='radio' name='colour' value='red'>Red<input type='radio' name='colour' value='blue'>Blue</form>"
         count = len(session.requests()) + 2
         session.send("RUN " + json.dumps([["ask", {"html": form}]]))
         session.settled(count)
         require(any("blue" in text for text in session.requests()[-1]), "the form was not answered")
-        require(still(session) == 5, f"told {still(session)} times, for four messages and an answer")
+        require(still(session) == 6, f"told {still(session)} times, for five messages and an answer")
         require(switch.read_bytes() == kept and all(status.startswith("away") for status in session.statuses), f"no longer away: {session.statuses}")
         # The form is in the check for lost requests.
         session.send("/threads")
@@ -312,6 +335,19 @@ with tempfile.TemporaryDirectory(prefix="autopilot-threads-") as temporary:
         time.sleep(1)
         session.drain()
         require("such as 2026-12-23T06:14Z" in session.notes[-1], f"no help shown: {session.notes[-1]}")
+
+        # Everything is older than the first check goes back: it says so, and does not claim a check.
+        old = home / "old.jsonl"
+        stamp = "2026-01-01T00:00:00.000Z"
+        entries = [{"type": "session", "version": 3, "id": str(uuid.uuid4()), "timestamp": stamp, "cwd": str(home / "work")},
+                   {"type": "message", "id": "1234abcd", "parentId": None, "timestamp": stamp,
+                    "message": {"role": "user", "attribution": "user", "content": [{"type": "text", "text": "An old request."}], "timestamp": 1767225600000}}]
+        put(old, "".join(json.dumps(entry) + "\n" for entry in entries))
+        session.rpc.request("switch_session", sessionPath=str(old))
+        session.send("/threads")
+        time.sleep(1)
+        session.drain()
+        require("/threads all goes back to the start" in session.notes[-1], f"wrong note: {session.notes[-1]}")
 
         # What /clear dropped stays dropped.
         session.rpc.request("clear_context")

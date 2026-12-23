@@ -43,6 +43,7 @@ export function threads(pi: ExtensionAPI, checkedEvery = AT_MOST_EVERY): void {
   let since: string | undefined; // /threads all or since: the list that is due begins there, not at the last check
   let sent: (List & { id: string; due: Due; since: string | undefined }) | undefined; // a list the agent has not handled yet
   let attempts = 0; // runs that ended without handling it
+  let paused = false; // the run that got the list waits for agents, and may still finish it
   let lastCheck = 0;
 
   /** The next list, or undefined when there is nothing new. */
@@ -64,7 +65,10 @@ export function threads(pi: ExtensionAPI, checkedEvery = AT_MOST_EVERY): void {
     if (due !== "typed" && due !== "rest" && Date.now() - lastCheck < checkedEvery) return;
     const found = next(ctx);
     if (!found) {
-      if (due === "typed") ctx.ui.notify("Nothing new since the last check", "info");
+      if (due === "typed") {
+        const checked = ctx.sessionManager.getBranch().some((entry) => entry.type === "custom" && entry.customType === DONE_TYPE);
+        ctx.ui.notify(checked ? "Nothing new since the last check" : "Nothing from the last two days. /threads all goes back to the start", "info");
+      }
       due = undefined;
       since = undefined;
       return;
@@ -81,6 +85,7 @@ export function threads(pi: ExtensionAPI, checkedEvery = AT_MOST_EVERY): void {
 
   function started(ctx: ExtensionContext, { found, id }: { found: List; id: string }) {
     sent = { ...found, id, due: due ?? "later", since };
+    paused = false;
     due = undefined;
     since = undefined;
     lastCheck = Date.now();
@@ -92,6 +97,15 @@ export function threads(pi: ExtensionAPI, checkedEvery = AT_MOST_EVERY): void {
     since ??= sent?.since;
     due ??= "rest";
     sent = undefined;
+  }
+
+  /** A run ended without handling the list. It comes once more, then he hears of it. */
+  function unfinished(ctx: ExtensionContext) {
+    attempts += 1;
+    if (attempts < ATTEMPTS) return again();
+    sent = undefined;
+    attempts = 0;
+    ctx.ui.notify("The check for lost requests was not finished. /threads starts it again", "warning");
   }
 
   function poll(ctx: ExtensionContext) {
@@ -108,6 +122,7 @@ export function threads(pi: ExtensionAPI, checkedEvery = AT_MOST_EVERY): void {
 
   pi.on("before_agent_start", (_event, ctx) => {
     if (ctx.agent.kind !== "main") return;
+    if (sent && paused) unfinished(ctx); // He writes again, and the list is still open.
     const taken = take(ctx);
     if (!taken) return;
     started(ctx, taken);
@@ -125,21 +140,20 @@ export function threads(pi: ExtensionAPI, checkedEvery = AT_MOST_EVERY): void {
     sent = undefined;
     attempts = 0;
   });
+  pi.on("turn_start", () => { paused = false; });
   // After an interrupt or an error, or when the agent did not finish it, it comes again with the next turn.
   pi.on("agent_end", (event, ctx) => {
     // A run that pauses for its agents goes on when they report, and may finish the list then.
-    if (!sent || ctx.agent.kind !== "main" || event.willContinue) return;
+    if (!sent || ctx.agent.kind !== "main") return;
+    if (event.willContinue) {
+      paused = event.awaitingAsyncWork === true && arrived(ctx);
+      return;
+    }
     const last = event.messages.findLast((message) => message.role === "assistant");
     const stopped = last?.role === "assistant" && (last.stopReason === "aborted" || last.stopReason === "error");
     if (!stopped && !arrived(ctx)) return; // Still queued: the next run has it.
-    if (!stopped) attempts += 1;
-    if (attempts < ATTEMPTS) {
-      again();
-      return;
-    }
-    sent = undefined;
-    attempts = 0;
-    ctx.ui.notify("The check for lost requests was not finished. /threads starts it again", "warning");
+    if (stopped) again();
+    else unfinished(ctx);
   });
   pi.on("session_compact", () => {
     if (sent) again();

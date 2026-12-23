@@ -124,6 +124,17 @@ with tempfile.TemporaryDirectory(prefix="autopilot-waits-") as temporary:
         session.send("go on")
         wait_for(lambda: any("- Beta (task)" in text for text in said(session)), "the message after the operator wrote")
 
+    # Switched off in the settings, it is silent in open sessions too.
+    install(f"{{ away: {{ interval: 5000, wait: 12000 }} }}")
+    with Session(home, tools=TOOLS, settings=SETTINGS) as session:
+        session.send(run(spawn(Alpha=WAITS)))
+        shows(session, "away · 0 working · 1 waiting")
+        put(home / ".omp/agent/config.yml", "{}")
+        time.sleep(20)
+        session.drain()
+        require(session.shown == [], f"spoke after it was switched off: {session.shown}")
+    install(f"{{ away: {short}, available: {short}, fast: {short} }}")
+
     # An agent that works longer than the limit does not wait: nothing is said.
     dial("available")
     with Session(home, tools=TOOLS, settings=SETTINGS) as session:

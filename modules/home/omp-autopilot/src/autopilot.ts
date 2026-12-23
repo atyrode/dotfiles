@@ -67,9 +67,13 @@ export function autopilot(pi: ExtensionAPI, limits: Record<Mode, Limits> = LIMIT
 
   pi.on("session_start", (_event, ctx) => {
     if (ctx.agent.kind !== "main") return;
-    ctx.setInterval(() => check(ctx, pollDial(ctx)), POLL_MS);
-    // One pass covers the commands of all agents: worker threads share the process.
-    ctx.setInterval(() => lowerCommands(), POLL_MS);
+    ctx.setInterval(() => {
+      // Switched off in the settings: OMP takes the commands away, but not the timer.
+      if (!pi.getCommands().some((command) => command.name === "waits")) return;
+      // One pass covers the commands of all agents: worker threads share the process.
+      lowerCommands();
+      check(ctx, pollDial(ctx));
+    }, POLL_MS);
   });
 
   // An interrupt means stop: say nothing more until he writes.

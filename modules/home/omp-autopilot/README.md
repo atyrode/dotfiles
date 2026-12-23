@@ -73,7 +73,12 @@ would see each other's agents.
 Home Manager links this directory to `~/.local/share/atyrode/omp-autopilot`, and
 the `extensions` entry in the
 [declared settings](../../../pkgs/omp-configured/config/plain-seed.yml) loads
-it. Remove that entry, and `maxRecursionDepth` with it, to remove the plugin.
+it. Remove that entry, and `maxRecursionDepth` with it, to remove the plugin. To
+switch it off on one machine, also in open sessions:
+
+```sh
+omp config reset task.maxRecursionDepth && omp config reset extensions
+```
 
 Open sessions load the plugin when the setting changes. They keep the version
 they loaded until they are closed and resumed.

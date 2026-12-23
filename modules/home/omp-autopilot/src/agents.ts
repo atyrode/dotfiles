@@ -45,7 +45,7 @@ function followSession(pi: ExtensionAPI, report: (own: Report) => void): void {
   });
   pi.on("tool_execution_start", (event, ctx) => {
     if (event.toolName === "write") {
-      const peer = /^agent:\/\/([^/?]+)$/.exec(String(event.args?.path ?? ""))?.[1];
+      const peer = /^agent:\/\/([^/?]+)$/.exec((event.args as { path?: string } | undefined)?.path ?? "")?.[1];
       if (peer && peer !== "all") asked = peer;
     }
     set(ctx, event.toolName === "wait" ? "waiting" : "working");

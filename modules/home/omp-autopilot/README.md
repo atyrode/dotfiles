@@ -38,6 +38,15 @@ starts a model turn over the whole conversation, which has a cost.
 only to a [`lead`](agents/lead.md), with four helpers at once. Never apply that
 setting without the plugin.
 
+## Commands run behind the chat
+
+Within three seconds, every command that OMP or its agents started gets a lower
+processor priority (`nice` 10), with everything it starts. Linux only. Measured
+on two cores with seven busy commands and a busy OMP: a key press took 90 to
+96 ms to show at equal priority, 8 to 13 ms with this, and 13 to 15 ms without
+the commands. Disk priority does not change: `nice` has no effect there without
+an I/O scheduler that reads it.
+
 ## Parts
 
 | File | Task |
@@ -47,6 +56,7 @@ setting without the plugin.
 | `src/agents.ts` | Who works and who waits, also on worker threads |
 | `src/dial.ts` | The dial: its file, commands and notices |
 | `src/delivery.ts` | How a message reaches the main agent |
+| `src/priority.ts` | Lower priority for commands |
 | `src/spawns.ts` | Limits on agents that start agents |
 
 The dial is one file per machine,

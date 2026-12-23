@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import sys
 import tempfile
 import time
 
@@ -102,6 +103,13 @@ with tempfile.TemporaryDirectory(prefix="autopilot-waits-") as temporary:
         session.drain()
         require(said(session) == [] and "available · 1 working · 0 waiting" in session.statuses,
                 f"spoke without a wait: {said(session)} {session.statuses}")
+
+    # Commands run behind OMP, also what they started before they were lowered.
+    with Session(home, tools=TOOLS, settings=SETTINGS) as session:
+        inner = "import os, time; time.sleep(7); print('priority', os.getpriority(os.PRIO_PROCESS, 0))"
+        session.send(run(["bash", {"command": f'{sys.executable} -c "import subprocess, sys; subprocess.run([sys.executable, \'-c\', sys.argv[1]])" "{inner}"'}]))
+        wait_for(lambda: len(session.requests()) == 2, "the command")
+        require("priority 10" in session.requests()[-1][-1], f"not lowered: {session.requests()[-1][-1]}")
 
     # Twelve agents: some run on a worker thread, all are seen. One asked another.
     with Session(home, tools=TOOLS, settings=SETTINGS) as session:

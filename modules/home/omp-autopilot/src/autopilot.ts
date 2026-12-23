@@ -4,6 +4,7 @@ import { trackAgents } from "./agents.ts";
 import { decide, duration, LIMITS, type Limits, waitKey, waitsFor } from "./decide.ts";
 import { trackDelivery } from "./delivery.ts";
 import { type DialState, type Mode, modeOf, registerDial } from "./dial.ts";
+import { lowerCommands } from "./priority.ts";
 import { limitSpawns } from "./spawns.ts";
 
 const POLL_MS = 3000;
@@ -66,6 +67,8 @@ export function autopilot(pi: ExtensionAPI, limits: Record<Mode, Limits> = LIMIT
     if (ctx.agent.kind !== "main") return;
     main = ctx;
     ctx.setInterval(() => check(ctx, pollDial(ctx)), POLL_MS);
+    // One pass covers the commands of all agents: worker threads share the process.
+    ctx.setInterval(() => lowerCommands(), POLL_MS);
   });
 
   // An interrupt means stop: say nothing more until he writes.

@@ -12,7 +12,7 @@ let
   hooks = import ../../modules/home/git/hook-text.nix { inherit lib pkgs; };
   preCommit = pkgs.writeScript "pre-commit" hooks.preCommit;
   prePush = pkgs.writeScript "pre-push" hooks.prePush;
-  commitMsg = pkgs.writeScript "commit-msg" (builtins.readFile ../../modules/home/git/commit-msg);
+  commitMsg = pkgs.writeScript "commit-msg" hooks.commitMsg;
   privateTermGuard = lib.getExe (
     import ../../modules/home/git/private-term-guard.nix { inherit pkgs; }
   );
@@ -32,7 +32,12 @@ pkgs.runCommand "check-git-hooks"
     cp ${prePush} "$HOME/hooks/pre-push"
     cp ${commitMsg} "$HOME/hooks/commit-msg"
     chmod +x "$HOME/hooks/"*
-    patchShebangs "$HOME/hooks"
+    # Not patched here: each hook must name its own interpreter, since a Mac's
+    # `env bash` may be Bash 3.2.
+    for hook in "$HOME/hooks/"*; do
+      head -n 1 "$hook" | grep -qxF '#!${lib.getExe pkgs.bash}' \
+        || { echo "$hook must run on Nix's Bash" >&2; exit 1; }
+    done
     cd "$TMPDIR/repo"
     git init -q
     git config user.name fixture

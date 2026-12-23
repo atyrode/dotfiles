@@ -116,7 +116,7 @@ let
     # machine to itself proves nothing.
     journalctl --sync
     journalctl _UID=0 -t sshd-session --since "@$(stat -c %Y ${trial})" -o cat --no-pager |
-      awk -v user=${lib.escapeShellArg host.username} -v own=${own} -v net=${lib.removeSuffix ":1" own}: '
+      awk -v user=${lib.escapeShellArg host.username} -v own=${own} -v net=${lib.removeSuffix ":1" own} '
         $1 == "Accepted" && $4 == user && index($6, net) == 1 && $6 != own { seen = 1 }
         END { exit !seen }
       ' || refuse "no login of ${host.username} over the private network since the trial began. It still reopens by itself."

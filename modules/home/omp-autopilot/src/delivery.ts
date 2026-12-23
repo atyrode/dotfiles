@@ -24,7 +24,8 @@ export function trackDelivery(pi: ExtensionAPI): Delivery {
     working: () => working,
     send(ctx, message, wake) {
       if (!working && !ctx.isIdle()) return false;
-      pi.sendMessage(message, working || wake ? { deliverAs: "aside" } : {});
+      // An aside would not wake a session whose last run was interrupted.
+      pi.sendMessage(message, working ? { deliverAs: "aside" } : { triggerTurn: wake });
       return true;
     },
   };

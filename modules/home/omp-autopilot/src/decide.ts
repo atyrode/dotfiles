@@ -18,6 +18,10 @@ export const LIMITS: Record<Mode, Limits> = {
 export const DAILY_MESSAGES = 30;
 const NAMED_AT_MOST = 10;
 
+/** Tried with real models: as open questions this led to another `wait`, not to work. */
+const ASK = "Do not wait again yet: results arrive on their own. Look at the list of open work (tracker, roadmap or todo) and start the next piece that does not need these results, yourself or with an agent. "
+  + "Split or prepare a piece that needs them only in part, and stop what is no longer needed. Wait again only when every open piece needs a result, and then say in one line which.";
+
 export interface Situation {
   now: number;
   mode: Mode;
@@ -85,7 +89,7 @@ export function decide(situation: Situation): Message | undefined {
       "Waiting:",
       ...lines.map((line) => `- ${line}`),
       ...(more > 0 ? [`- and ${more} more`] : []),
-      "What can start now without these results? What can be split or prepared? What should stop?",
+      ASK,
     ].join("\n"),
     named: names,
   };

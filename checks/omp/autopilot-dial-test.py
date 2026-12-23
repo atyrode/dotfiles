@@ -135,6 +135,19 @@ with tempfile.TemporaryDirectory(prefix="autopilot-dial-") as temporary:
         session.quiet(1)
         starts(session.ask("hello"), AWAY)
 
+    # Coming back starts a turn also after an interrupt.
+    with Session(home) as session:
+        starts(session.ask("hello"), AWAY)
+        hold.touch()
+        session.send("long work")
+        wait_for(lambda: len(session.requests()) == 2, "the long turn")
+        session.rpc.request("abort", allow_inference=True)
+        hold.unlink()
+        session.quiet(1)
+        session.send("/here")
+        starts(session.settled(3), AWAY, HERE)
+        session.send("/away")
+
     # After /clear the agent knows nothing of the state, also in the resumed session.
     with Session(home, persist=True) as session:
         starts(session.ask("hello"), AWAY)

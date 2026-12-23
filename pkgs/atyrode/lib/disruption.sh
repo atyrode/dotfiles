@@ -25,6 +25,22 @@ current_system_link() {
   printf '%s\n' "$link"
 }
 
+# Every boot empties /run, and a boot job puts the link back. A system profile
+# without the link is therefore a machine where that job did not run, not one
+# that never had a system. Fails with the way back.
+require_system_link() {
+  local link profile
+  link="$(current_system_link)"
+  profile="$(gen_profile nixos)"
+  [[ ! -e "$link" && -e "$profile" ]] || return 0
+  # shellcheck disable=SC2016 # The reader's shell expands it.
+  printf 'atyrode: %s is missing, so the running system cannot be compared with a new one. The boot job that creates it did not run. Put it back:\n  sudo ln -sfn "$(readlink -f %s)" %s\n' \
+    "$link" "$profile" "$link" >&2
+  [[ "$(uname -s)" != Darwin ]] ||
+    printf '%s\n' 'If it is missing again after a reboot, macOS blocks the job org.nixos.activate-system. Turn on every "sh" in System Settings > General > Login Items & Extensions > Allow in the Background.' >&2
+  return 1
+}
+
 # Where the generation this machine runs lives, per activation owner. The
 # system owners publish /run/current-system; standalone Home Manager compares
 # against the gcroot its own activation reads. A first activation has nothing
@@ -46,6 +62,7 @@ current_generation() { # activation user
         readlink -f "$link"
         return 0
       fi
+      require_system_link || return 1
       [[ ! -e "$gcroot" ]] || {
         printf 'atyrode: %s does not exist but %s does: this machine ran standalone Home Manager, and the generation its agents would be switched from cannot be named\n' \
           "$link" "$gcroot" >&2

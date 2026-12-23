@@ -489,6 +489,11 @@ apply_config_run() {
     maintenance_eligible=1
   fi
 
+  # Asked again under the lock. Here it spares the download of a revision that
+  # could not be activated anyway.
+  [[ "$plan" == 1 ]] || require_system_link ||
+    die "$EX_UNAVAILABLE" "nothing was downloaded or changed"
+
   local wsl_ci_lease
   if [[ "$dry" == 0 && "$plan" == 0 ]]; then
     wsl_ci_endpoints

@@ -1,0 +1,6 @@
+schema = 1
+id = "power-saver"
+name = "Power saver"
+version = "1.0.0"
+description = "Lightens Tern on battery or on a weak charger."
+window = "window.luau"

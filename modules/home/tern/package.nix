@@ -15,6 +15,14 @@ let
     rev = "f73d7ed688dc832b116a629974dee855e0a89f9f";
     hash = "sha256-Y64ZwANdc2XJlISkZ7i02KZCtZv3cUsHoOehZlNy1mo=";
   };
+  # On a Mac the power-saver plugin chooses the material by the charger.
+  settings =
+    if platform == "darwin" then
+      builtins.toFile "tern-settings.json" (
+        builtins.toJSON (removeAttrs (lib.importJSON ./settings.json) [ "material" ])
+      )
+    else
+      ./settings.json;
   sources = runCommand "tern-settings-tool" { } ''
     mkdir "$out"
     cp ${./tern.py} "$out/tern.py"
@@ -23,7 +31,7 @@ let
   bundle = runCommand "tern-settings-bundle" { } ''
     mkdir "$out"
     cp ${sources}/*.py "$out/"
-    cp ${./settings.json} "$out/settings.json"
+    cp ${settings} "$out/settings.json"
     cp -R ${plugin} "$out/omp-quota"
   '';
 in
@@ -31,7 +39,7 @@ in
   inherit name;
   text = ''
     exec ${python3.interpreter} ${sources}/tern.py --platform ${platform} \
-      --settings ${./settings.json} --plugin ${plugin} "$@"
+      --settings ${settings} --plugin ${plugin} "$@"
   '';
 }).overrideAttrs
   (previous: {

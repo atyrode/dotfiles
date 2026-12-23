@@ -41,7 +41,23 @@ def run(*steps):
 
 def said(session):
     """The check's messages in the latest request of the main agent."""
-    return [text for text in session.requests()[-1] if text.startswith("Waiting:")]
+    return [text for text in (session.requests() or [[]])[-1] if text.startswith("Waiting:")]
+
+
+def shows(session, status):
+    """Waits until the status line has shown this state."""
+    def seen():
+        session.drain()
+        return status in session.statuses
+    try:
+        wait_for(seen, status)
+    except AssertionError as error:
+        raise AssertionError(f"{error}; seen: {session.statuses}") from None
+
+
+def until_released(home):
+    """A command that runs until the case releases it, however slow the machine is."""
+    return ["bash", {"command": f"while [ ! -e {home / 'release'} ]; do sleep 0.2; done"}]
 
 
 def waits(session):
@@ -71,29 +87,39 @@ with tempfile.TemporaryDirectory(prefix="autopilot-waits-") as temporary:
     # Available: a running turn hears about the wait once, an idle session is left alone.
     dial("available")
     with Session(home, tools=TOOLS, settings=SETTINGS) as session:
-        session.send(run(spawn(Alpha=WAITS), ["bash", {"command": "sleep 16"}]))
-        wait_for(lambda: len(session.requests()) == 3, "the step after the wait was named")
+        session.send(run(spawn(Alpha=WAITS), until_released(home)))
+        shows(session, "available · 0 working · 1 waiting")
+        time.sleep(9)  # The limit, and a round of the check.
+        put(home / "release", "")
+        wait_for(lambda: len(session.requests()) >= 3, "the step after the wait was named")
         require(len(said(session)) == 1 and "- Alpha (task), for " in said(session)[0] and "sleep-" in said(session)[0],
                 f"wrong message: {said(session)}")
+        time.sleep(3)
         session.quiet(12)
-        require(session.statuses[-1] == "available · 0 working · 1 waiting", f"wrong status: {session.statuses[-3:]}")
+        require(len(said(session)) == 1, f"the wait was named again: {said(session)}")
         require(waits(session).startswith("Alpha (task), for "), f"wrong list: {session.notes}")
+    (home / "release").unlink()
 
-    # Away: an idle session is woken, once for this wait.
+    # Away: an idle session is woken, once for each wait.
     dial("away")
     with Session(home, tools=TOOLS, settings=SETTINGS) as session:
         session.send(run(spawn(Alpha=WAITS)))
-        wait_for(lambda: len(session.requests()) == 3, "the turn started by the check")
-        require(len(said(session)) == 1 and "Alpha" in said(session)[0], f"wrong message: {session.requests()[-1]}")
-        session.quiet(12)
+        wait_for(lambda: any("- Alpha (task), for " in text for text in said(session)), "the turn started by the check")
+        # The main agent waits too, for Alpha. That may take a message of its own.
+        time.sleep(12)
+        session.quiet(8)
+        told = "\n".join(said(session))
+        require(told.count("- Alpha (task)") == 1 and told.count("- you, for ") == 1, f"not named once each: {told}")
 
         # Nothing after an interrupt, until the operator writes.
-        session.send(run(spawn(Beta=WAITS), ["bash", {"command": "sleep 30"}]))
-        wait_for(lambda: len(session.requests()) == 5, "the second run")
+        steps = len(session.requests()) + 2
+        session.send(run(spawn(Beta=WAITS), until_released(home)))
+        wait_for(lambda: len(session.requests()) == steps, "the second run")
         session.rpc.request("abort", allow_inference=True)
-        session.quiet(14)
+        shows(session, "away · 0 working · 2 waiting")
+        session.quiet(12)
         session.send("go on")
-        wait_for(lambda: any("Beta" in text for text in said(session)), "the message after the operator wrote")
+        wait_for(lambda: any("- Beta (task)" in text for text in said(session)), "the message after the operator wrote")
 
     # An agent that works longer than the limit does not wait: nothing is said.
     dial("available")
@@ -106,7 +132,7 @@ with tempfile.TemporaryDirectory(prefix="autopilot-waits-") as temporary:
 
     # Commands run behind OMP, also what they started before they were lowered.
     with Session(home, tools=TOOLS, settings=SETTINGS) as session:
-        inner = "import os, time; time.sleep(7); print('priority', os.getpriority(os.PRIO_PROCESS, 0))"
+        inner = "import os, time; time.sleep(10); print('priority', os.getpriority(os.PRIO_PROCESS, 0))"
         session.send(run(["bash", {"command": f'{sys.executable} -c "import subprocess, sys; subprocess.run([sys.executable, \'-c\', sys.argv[1]])" "{inner}"'}]))
         wait_for(lambda: len(session.requests()) == 2, "the command")
         require("priority 10" in session.requests()[-1][-1], f"not lowered: {session.requests()[-1][-1]}")
@@ -115,14 +141,12 @@ with tempfile.TemporaryDirectory(prefix="autopilot-waits-") as temporary:
     with Session(home, tools=TOOLS, settings=SETTINGS) as session:
         agents = {f"W{index}": WAITS for index in range(11)}
         agents["Asker"] = [["write", {"path": "agent://W0", "content": "Which one?"}], *[WAIT] * 12]
-        session.send(run(spawn(**agents), ["bash", {"command": "sleep 60"}]))
+        session.send(run(spawn(**agents), until_released(home)))
         wait_for(lambda: len(session.requests("sessions")) == 13, "twelve agents")
         require(any(entry["worker"] for entry in session.requests("sessions")), "no agent ran on a worker thread")
-        time.sleep(8)
-        listed = waits(session)
-        missing = [name for name in agents if f"{name} (task)" not in listed]
-        require(not missing, f"not seen: {missing} in {listed}")
-        require("on an answer from W0" in listed, f"the question is not shown: {listed}")
+        wait_for(lambda: all(f"{name} (task)" in waits(session) for name in agents), "all twelve in the list")
+        require("Asker (task)" in session.notes[-1] and "on an answer from W0" in session.notes[-1],
+                f"the question is not shown: {session.notes[-1]}")
 
     # Only a lead starts agents, four at once.
     with Session(home, tools=TOOLS, settings=SETTINGS) as session:
@@ -130,15 +154,13 @@ with tempfile.TemporaryDirectory(prefix="autopilot-waits-") as temporary:
     with Session(home, tools=TOOLS, settings=SETTINGS) as session:
         helpers = {f"Help{index}": WAITS for index in range(6)}
         session.send(run(spawn(Boss=("lead", [spawn(**helpers), *[WAIT] * 12]), Plain=[spawn(Child=WAITS)]), WAIT))
-        wait_for(lambda: len(session.requests("sessions")) >= 7, "the lead's helpers")
-        time.sleep(6)
+        # The lead and four helpers, also at the second level.
+        shows(session, "available · 0 working · 5 waiting")
         started = sorted(entry["id"] for entry in session.requests("sessions"))
         require(started == ["Boss", *[f"Boss.Help{index}" for index in range(4)], "Main", "Plain"], f"wrong agents: {started}")
         results = "\n".join(text for request in session.requests("agents") for text in request)
         require("Only the main agent and a lead start agents" in results, "an ordinary agent was not told why")
         require("A lead has at most 4 helpers" in results, "the lead was not told its limit")
-        session.drain()
-        require(session.statuses[-1] == "available · 0 working · 5 waiting", f"helpers are not counted: {session.statuses[-3:]}")
 
     # A failure in the check is reported and leaves the session usable.
     install('new Proxy({}, { get() { throw new Error("broken limits"); } })')

@@ -117,7 +117,10 @@ with tempfile.TemporaryDirectory(prefix="autopilot-waits-") as temporary:
         wait_for(lambda: len(session.requests()) == steps, "the second run")
         session.rpc.request("abort", allow_inference=True)
         shows(session, "away · 0 working · 2 waiting")
+        before = len(session.shown)
+        require(before > 0, "the first message was not shown in the chat")
         session.quiet(12)
+        require(len(session.shown) == before, f"spoke after an interrupt: {session.shown}")
         session.send("go on")
         wait_for(lambda: any("- Beta (task)" in text for text in said(session)), "the message after the operator wrote")
 

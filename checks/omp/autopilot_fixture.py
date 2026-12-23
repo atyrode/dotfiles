@@ -97,6 +97,7 @@ class Session:
         self.statuses = []
         self.notes = []
         self.failures = []
+        self.shown = []  # the plugin's messages, as the chat shows them
         self.rpc = context.Rpc(omp, home, home / "work", extensions=True, persist=persist, model="autopilot-fixture/test",
                                tools=tools, settings=settings)
 
@@ -120,6 +121,9 @@ class Session:
                 self.statuses.append(frame.get("statusText"))
             elif frame.get("method") == "notify":
                 self.notes.append(frame.get("message"))
+        message = frame.get("message") or {}
+        if frame.get("type") == "message_start" and message.get("customType") == "autopilot":
+            self.shown.append(message.get("content"))
         if frame.get("type") == "extension_error":
             self.failures.append(frame)
         return frame

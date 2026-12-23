@@ -226,6 +226,21 @@ threading.Thread(target=work).start()
         require("Asker (task)" in session.notes[-1] and "on an answer from W0" in session.notes[-1],
                 f"the question is not shown: {session.notes[-1]}")
 
+    # A wait that nothing ends: no job and no open question. An answered question is no longer open.
+    with Session(home, tools=TOOLS, settings=SETTINGS) as session:
+        asker = [["write", {"path": "agent://Answerer", "content": "Which one?"}], *[WAIT] * 12]
+        answerer = [WAIT, ["write", {"path": "agent://Asker", "content": "The first."}], *WAITS]
+        session.send(run(spawn(Idle=[WAIT] * 12, Asker=asker, Answerer=answerer), until_released(home)))
+
+        def for_nothing(name):
+            return any(line.startswith(f"{name} (task), for ") and line.endswith(": waits for nothing: wake it")
+                       for line in listed(session).splitlines())
+        wait_for(lambda: for_nothing("Idle"), "the agent that waits for nothing")
+        wait_for(lambda: for_nothing("Asker"), "the agent whose question was answered")
+        require(not for_nothing("Answerer"), f"an agent with a job does not wait for nothing: {session.notes[-1]}")
+        put(home / "release", "")
+    (home / "release").unlink()
+
     # Only a lead starts agents, four at once.
     with Session(home, tools=TOOLS, settings=SETTINGS) as session:
         put(home / ".omp/agent/config.yml", json.dumps({"extensions": [str(package.resolve())]}))

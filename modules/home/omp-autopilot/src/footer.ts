@@ -33,6 +33,7 @@ export function footer(pressed: (id: string) => void) {
       ctx.ui.setWidget(WIDGET_KEY, () => jsx("row", {
         gap: "sm",
         align: "center",
+        wrap: true, // On a phone, what does not fit goes to a second line.
         children: [
           jsx("menu", {
             text: () => { const now = shown(); return now ? buttonText(now) : ""; },

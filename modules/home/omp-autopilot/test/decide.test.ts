@@ -25,6 +25,14 @@ test("names an agent past the limit once, with how long and on what", () => {
   expect(decide(situation(agents, { named: new Set(message?.named) }))).toBeUndefined();
 });
 
+test("an agent with no job and no open question waits for nothing, the main agent does not", () => {
+  const agents = [waiting("A", 20, {}), waiting("B", 20, { asked: "A" }), waiting("Main", 20, {})];
+  const text = decide(situation(agents))?.text;
+  expect(text).toContain("- A (task), for 20 min: waits for nothing: wake it");
+  expect(text).toContain("- B (task), for 20 min, on an answer from A");
+  expect(text).not.toContain("you, for");
+});
+
 test("an agent that resumes the same wait is not named again, a new wait is", () => {
   const named = new Set(decide(situation([waiting("A", 20)]))?.named);
   expect(decide(situation([waiting("A", 12)], { named }))).toBeUndefined();

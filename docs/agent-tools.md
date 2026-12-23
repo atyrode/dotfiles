@@ -375,8 +375,8 @@ independent clones and non-`dev-01` homes read `<repoRoot>/AGENTS.md` directly.
 ### Autopilot
 
 [`modules/home/omp-autopilot/`](../modules/home/omp-autopilot/README.md) is an
-OMP plugin. It adds the operator's autonomy dial (`/away`, `/here`, `/quick`),
-names agents that wait too long, checks that no request was lost, and provides
+OMP plugin. It adds the operator's autonomy dial (`/away`, `/here`, `/quick`,
+a button under the input box), says how many agents work and wait, names agents that wait too long, checks that no request was lost, and provides
 the `lead` agent type. Its README has the behaviour, limits, files and tests.
 What agents do in each state is personal policy
 ([Questions to the operator](../modules/home/agents/AGENTS.md)).
@@ -390,21 +390,24 @@ What agents do in each state is personal policy
   already open when the `extensions` or `disabledExtensions` setting changes. It
   never replaces a module a session has loaded: a new version of a loaded file
   needs the session closed and resumed.
-- **The dial** is one file per machine,
+- **The dial** of the machine is one file,
   `${XDG_STATE_HOME:-~/.local/state}/myparcelle/orchestration/presence.json`,
   holding `{"mode":"available"|"away","since":"<ISO time>"}`, plus
   `"pace":"fast"` while available and fast. It is replaced atomically.
   myParcelle's release timer on `dev-01` reads `mode` and ignores the pace. A
   missing or damaged file is `unknown`: agents act as if he is available, and
-  the next command repairs it.
+  the next change for every chat repairs it. A chat can have a state of its own
+  until that next change; the release timer does not see it
+  ([how](../modules/home/omp-autopilot/README.md#one-state-for-the-machine-one-for-a-chat)).
 - **In Tern,** the `away-switch/switch` widget
   ([source](../modules/home/tern/away-switch/host.luau)) shows the dial and
-  sets it: click the widget, then **Set** beside a choice. It is a plugin of
+  sets it for every chat: click the widget, then **Set all** beside a
+  choice. It is a plugin of
   `dev-01`'s session daemon, so every desktop window attached to `dev-01` can
   show it, on Windows and macOS too. Place it with **Edit widgets…** in the
   command palette, or accept the declared Tern settings on that machine. Tern's
-  phone layout has no widget bar: type the commands there. A change made with
-  the widget starts no turn in an idle conversation.
+  phone layout has no widget bar: the plugin's button in the chat works there. A
+  change made with the widget starts no turn in an idle conversation.
 
 ## Instruction authoring and distribution
 

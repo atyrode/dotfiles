@@ -70,7 +70,7 @@ tern.chrome.widget("switch", {
 				text = choice.detail .. (if id == current then " · now" else ""),
 				tone = if id == current then choice.tone else nil,
 				-- Also on the current one: it brings back a chat that has its own.
-				actions = { { id = "set", label = "Set for all chats" } },
+				actions = { { id = "set", label = "Set all" } },
 			})
 		end
 		return { text = state.text, tone = state.tone, card = card }

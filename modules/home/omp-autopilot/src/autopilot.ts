@@ -1,7 +1,7 @@
 // Notices waiting agents and acts on the operator's autonomy dial. See ../README.md.
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { trackAgents } from "./agents.ts";
-import { decide, duration, LIMITS, type Limits, waitKey, waitsFor } from "./decide.ts";
+import { decide, duration, LIMITS, type Limits, waitKey, waitLine } from "./decide.ts";
 import { trackDelivery } from "./delivery.ts";
 import { type DialState, type Mode, modeOf, registerDial } from "./dial.ts";
 import { footer, nativeRendering } from "./footer.ts";
@@ -140,7 +140,7 @@ export function autopilot(pi: ExtensionAPI, limits: Record<Mode, Limits> = LIMIT
         const report = agents.get(ref.id);
         const since = report?.state === "waiting" ? report.since : ref.lastActivity;
         const text = report?.state === "waiting"
-          ? `${ref.id} (${report.type}), for ${duration(now - since)}, on ${waitsFor(report)}`
+          ? waitLine(report, `${ref.id} (${report.type})`, now)
           : `${ref.id}, last active ${duration(now - since)} ago`;
         return { since, text };
       }).sort((a, b) => a.since - b.since);

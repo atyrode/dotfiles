@@ -5,6 +5,8 @@
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 
 const CHANNEL = "omp-autopilot";
+// A job can start just after the `wait` for it, or end without ending the wait.
+const LOOK_AGAIN_MS = 10_000;
 
 export interface Report {
   id: string;
@@ -27,18 +29,31 @@ function followSession(pi: ExtensionAPI, report: (own: Report) => void): void {
   function set(ctx: ExtensionContext, state: Report["state"]) {
     if (own?.state === state && state !== "waiting") return;
     const running = state === "waiting" ? ctx.getAsyncJobSnapshot()?.running ?? [] : [];
+    const jobs = running.map((job) => ({ id: job.id, label: job.label, agent: job.agentId }));
+    const question = state === "waiting" && running.length === 0 ? asked : undefined;
+    if (own?.state === state && own.asked === question && own.jobs.map((job) => job.id).join() === jobs.map((job) => job.id).join()) return;
     own = {
       id: ctx.agent.id,
       type: ctx.agent.kind === "main" ? "main" : ctx.agent.name,
       state,
       // An agent calls `wait` again and again for one result: that is one wait.
       since: own?.state === state ? own.since : Date.now(),
-      jobs: running.map((job) => ({ id: job.id, label: job.label, agent: job.agentId })),
-      asked: state === "waiting" && running.length === 0 ? asked : undefined,
+      jobs,
+      asked: question,
     };
     report(own);
   }
 
+  pi.on("session_start", (_event, ctx) => {
+    ctx.setInterval(() => {
+      if (own?.state === "waiting") set(ctx, "waiting");
+    }, LOOK_AGAIN_MS);
+  });
+  // The agent it asked has answered: the next wait is not for that answer.
+  pi.on("message_end", ({ message }) => {
+    if (message.role === "custom" && message.customType === "irc:incoming"
+      && (message.details as { from?: string } | undefined)?.from === asked) asked = undefined;
+  });
   pi.on("agent_start", (_event, ctx) => {
     asked = undefined;
     set(ctx, "working");

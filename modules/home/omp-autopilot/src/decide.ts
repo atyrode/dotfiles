@@ -57,6 +57,13 @@ export function waitsFor({ jobs, asked }: Report): string {
   return names.join(", ") + (jobs.length > 3 ? ` and ${jobs.length - 3} more` : "");
 }
 
+/** One waiting agent, as the check and `/waiting` name it. */
+export function waitLine(agent: Report, who: string, now: number): string {
+  // No job of its own and no question open: nothing will end this wait, as after a `wait` begun beside its command.
+  const nothing = agent.type !== "main" && !agent.asked && agent.jobs.length === 0;
+  return `${who}, for ${duration(now - agent.since)}${nothing ? ": waits for nothing: wake it" : `, on ${waitsFor(agent)}`}`;
+}
+
 export function decide(situation: Situation): Message | undefined {
   const { now, mode, limits, working, interrupted, named, lastMessage, messagesToday } = situation;
   if (interrupted || messagesToday >= DAILY_MESSAGES) return;
@@ -79,7 +86,7 @@ export function decide(situation: Situation): Message | undefined {
       continue;
     }
     const who = agent.type === "main" ? "you" : `${agent.id} (${agent.type})`;
-    lines.push(`${who}, for ${duration(now - agent.since)}, on ${waitsFor(agent)}`);
+    lines.push(waitLine(agent, who, now));
     names.push(key);
   }
   if (lines.length === 0) return;

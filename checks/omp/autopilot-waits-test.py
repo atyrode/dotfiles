@@ -211,6 +211,8 @@ threading.Thread(target=work).start()
         session.send(run(spawn(Boss=("lead", [spawn(**helpers), *[WAIT] * 12]), Plain=[spawn(Child=WAITS)]), WAIT))
         # The lead and four helpers, also at the second level.
         lists(session, "5 agents: 0 working, 5 waiting")
+        time.sleep(4)  # The refused agent hears of it and ends.
+        session.drain()
         require(session.statuses[-1] == "available · 5 agents", f"helpers are not counted: {session.statuses[-3:]}")
         started = sorted(entry["id"] for entry in session.requests("sessions"))
         require(started == ["Boss", *[f"Boss.Help{index}" for index in range(4)], "Main", "Plain"], f"wrong agents: {started}")

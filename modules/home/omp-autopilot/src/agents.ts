@@ -56,8 +56,8 @@ function followSession(pi: ExtensionAPI, report: (own: Report) => void): void {
 
 /**
  * In the main session returns the live view of the agents that report, itself
- * included, and the ids of those that reported their end while OMP still closes
- * them. In a subagent it only reports.
+ * included, and the ids of those that ended: OMP lists one a moment longer. In a
+ * subagent it only reports.
  */
 export function trackAgents(pi: ExtensionAPI, changed: () => void): { agents: ReadonlyMap<string, Report>; ended: ReadonlySet<string> } {
   const agents = new Map<string, Report>();
@@ -98,8 +98,11 @@ export function trackAgents(pi: ExtensionAPI, changed: () => void): { agents: Re
   // An agent that was killed, or whose worker died, reports nothing more.
   pi.events.on("task:subagent:lifecycle", (data) => {
     const { id, status } = data as { id: string; status: string };
-    if (status === "started") return;
-    ended.delete(id);
+    if (status === "started") {
+      ended.delete(id);
+      return;
+    }
+    ended.add(id);
     for (const known of agents.keys()) if (known === id || known.startsWith(`${id}.`)) agents.delete(known);
     changed();
   });

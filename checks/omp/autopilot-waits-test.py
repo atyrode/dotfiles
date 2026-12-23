@@ -133,12 +133,21 @@ with tempfile.TemporaryDirectory(prefix="autopilot-waits-") as temporary:
         require(said(session) == [] and "available · 1 working · 0 waiting" in session.statuses,
                 f"spoke without a wait: {said(session)} {session.statuses}")
 
-    # Commands run behind OMP, also what they started before they were lowered.
-    with Session(home, tools=TOOLS, settings=SETTINGS) as session:
-        inner = "import os, time; time.sleep(10); print('priority', os.getpriority(os.PRIO_PROCESS, 0))"
-        session.send(run(["bash", {"command": f'{sys.executable} -c "import subprocess, sys; subprocess.run([sys.executable, \'-c\', sys.argv[1]])" "{inner}"'}]))
-        wait_for(lambda: len(session.requests()) == 2, "the command")
-        require("priority 10" in session.requests()[-1][-1], f"not lowered: {session.requests()[-1][-1]}")
+    # On Linux commands run behind OMP: every thread, and what a thread starts later.
+    if sys.platform == "linux":
+        put(home / "threads.py", """
+import os, subprocess, sys, threading, time
+def work():
+    time.sleep(10)
+    print("thread", os.getpriority(os.PRIO_PROCESS, 0), flush=True)
+    subprocess.run([sys.executable, "-c", "import os; print('child', os.getpriority(os.PRIO_PROCESS, 0))"])
+threading.Thread(target=work).start()
+""")
+        with Session(home, tools=TOOLS, settings=SETTINGS) as session:
+            session.send(run(["bash", {"command": f"{sys.executable} {home / 'threads.py'}"}]))
+            wait_for(lambda: len(session.requests()) == 2, "the command")
+            result = session.requests()[-1][-1]
+            require("thread 10" in result and "child 10" in result, f"not lowered: {result}")
 
     # Twelve agents: some run on a worker thread, all are seen. One asked another.
     with Session(home, tools=TOOLS, settings=SETTINGS) as session:

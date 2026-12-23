@@ -6,33 +6,26 @@ import { getPriority, setPriority } from "node:os";
 
 const BEHIND = 10;
 
-/** The processes that the threads of `pid` started, on Linux. */
-function children(pid: number): number[] {
-  const found: number[] = [];
+/**
+ * Lowers every command below `pid` on Linux; elsewhere there is no /proc and it
+ * does nothing. `nice` belongs to a thread there, and a thread passes it on to
+ * what it starts, so each pass visits every thread of every command.
+ */
+export function lowerCommands(pid = process.pid, isCommand = false): void {
+  let threads: string[];
   try {
-    for (const thread of readdirSync(`/proc/${pid}/task`)) {
-      try {
-        const listed = readFileSync(`/proc/${pid}/task/${thread}/children`, "utf8");
-        for (const child of listed.split(" ")) if (child) found.push(Number(child));
-      } catch {
-        // The thread ended.
-      }
-    }
+    threads = readdirSync(`/proc/${pid}/task`);
   } catch {
-    // The process ended, or this is not Linux.
+    return; // The process ended.
   }
-  return found;
-}
-
-/** Lowers every command that is not yet behind `pid`. What such a command starts later inherits it. */
-export function lowerCommands(pid = process.pid): void {
-  for (const child of children(pid)) {
+  for (const thread of threads) {
+    let started: string;
     try {
-      if (getPriority(child) >= BEHIND) continue;
-      setPriority(child, BEHIND);
+      if (isCommand && getPriority(Number(thread)) < BEHIND) setPriority(Number(thread), BEHIND);
+      started = readFileSync(`/proc/${pid}/task/${thread}/children`, "utf8");
     } catch {
-      continue; // It ended, or it belongs to another user.
+      continue; // The thread ended, or it belongs to another user.
     }
-    lowerCommands(child);
+    for (const child of started.split(" ")) if (child) lowerCommands(Number(child), true);
   }
 }

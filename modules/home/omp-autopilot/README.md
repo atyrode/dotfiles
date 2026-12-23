@@ -29,8 +29,9 @@ other need no check: OMP ends such a wait itself and says so.
 | Idle main session | starts a turn | silent | silent |
 
 Each wait is named once, and there are at most 30 messages a day. After an
-interrupt the check stays silent until the operator writes. In Away a message
-starts a model turn over the whole conversation, which has a cost.
+interrupt the check stays silent until the operator writes a message; OMP's own
+ways to resume do not count. In Away a message starts a model turn over the
+whole conversation, which has a cost.
 
 ## Agents that start agents
 
@@ -44,8 +45,9 @@ Within three seconds, every command that OMP or its agents started gets a lower
 processor priority (`nice` 10), with everything it starts. Linux only. Measured
 on two cores with seven busy commands and a busy OMP: a key press took 90 to
 96 ms to show at equal priority, 8 to 13 ms with this, and 13 to 15 ms without
-the commands. Disk priority does not change: `nice` has no effect there without
-an I/O scheduler that reads it.
+the commands. Processes that OMP keeps running, such as language servers, stay
+lowered. Disk priority does not change: `nice` has no effect there without an
+I/O scheduler that reads it.
 
 ## Parts
 
@@ -62,6 +64,9 @@ an I/O scheduler that reads it.
 The dial is one file per machine,
 `${XDG_STATE_HOME:-~/.local/state}/myparcelle/orchestration/presence.json`. The
 Tern widget and myParcelle's release timer read it too.
+
+One process with several main sessions, as in `omp acp`, is not supported: they
+would see each other's agents.
 
 ## Install and remove
 

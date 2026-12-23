@@ -1,0 +1,146 @@
+"""Exercise the check that no request was lost in a real OMP: when it comes, what it lists, and when it comes again."""
+
+import json
+from pathlib import Path
+import tempfile
+import time
+
+from autopilot_fixture import PROVIDER, Session, package, put, require, wait_for
+
+
+def checks(session):
+    """The lists in the latest request of the main agent."""
+    return [text for text in (session.requests() or [[]])[-1] if text.startswith("Check that no request")]
+
+
+def has(text, *parts, without=()):
+    missing = [part for part in parts if part not in text]
+    extra = [part for part in without if part in text]
+    require(not missing and not extra, f"missing {missing}, unexpected {extra} in: {text[:3000]}")
+
+
+with tempfile.TemporaryDirectory(prefix="autopilot-threads-") as temporary:
+    home = Path(temporary).resolve() / "home"
+    (home / "work").mkdir(parents=True)
+    put(home / ".omp/agent/extensions/zz-fixture-provider.js", PROVIDER)
+    switch = home / ".local/state/myparcelle/orchestration/presence.json"
+    source = json.dumps(str(package.resolve() / "src"))
+    hold = home / "hold"
+
+    def dial(mode):
+        put(switch, json.dumps({"mode": mode, "since": "2026-01-01T00:00:00.000Z"}))
+
+    def install(every):
+        """The package with another shortest time between two checks."""
+        put(home / "package/index.ts", f"import {{ autopilot }} from {source[:-1]}/autopilot.ts\";\nimport {{ threads }} from {source[:-1]}/threads.ts\";\n"
+            f"export default (pi) => {{ autopilot(pi); threads(pi, {every}); }};\n")
+        put(home / ".omp/agent/config.yml", json.dumps({"extensions": [str(home / "package")]}))
+
+    # As installed: the package itself, on demand.
+    dial("available")
+    put(home / ".omp/agent/config.yml", json.dumps({"extensions": [str(package.resolve())]}))
+    with Session(home) as session:
+        session.ask("Why is the roof red?")
+        session.ask("Make it blue.")
+        session.send("/Threads")
+        session.settled(3)
+        has(checks(session)[0], "Below are 2 items", "1. He wrote: Why is the roof red?\n   You then wrote to him: Fixture answer",
+            "2. He wrote: Make it blue.", "The list is complete for this chat.")
+        # Nothing new: no turn, only a line for him.
+        session.send("/threads")
+        session.quiet(1)
+        require(session.notes[-1] == "Nothing new since the last check", f"wrong note: {session.notes}")
+        # Only what is new, and everything on request.
+        session.ask("And the door?")
+        session.send("/threads")
+        session.settled(5)
+        has(checks(session)[-1], "Below are 1 items", "And the door?", without=["roof"])
+        session.send("/threads all")
+        session.settled(6)
+        has(checks(session)[-1], "Below are 3 items", "roof", "blue", "door")
+
+        # /away here starts the check, but not within the hour.
+        session.ask("One more thing.")
+        session.send("/away")
+        session.quiet(5)
+        # It waited, and he can still ask for it.
+        session.send("/threads")
+        session.settled(8)
+        has(checks(session)[-1], "Below are 1 items", "One more thing.")
+
+    install(0)
+    # Going away starts it in the session where he typed it. Elsewhere it joins the next prompt.
+    dial("available")
+    with Session(home) as session:
+        session.ask("Fix the map.")
+        session.send("/away")
+        session.settled(2)
+        has(checks(session)[0], "Fix the map.")
+        session.send("/here")
+        session.settled(3)
+        session.ask("And the legend.")
+        time.sleep(4)  # The plugin looks every three seconds.
+        dial("away")
+        session.quiet(7)
+        session.ask("Go on.")
+        has(checks(session)[-1], "And the legend.", without=["Fix the map."])
+
+    # Cancelled before the agent handled it: it comes again, with what he wrote meanwhile.
+    dial("available")
+    with Session(home) as session:
+        session.ask("Count the trees.")
+        hold.touch()
+        session.send("/threads")
+        wait_for(lambda: len(session.requests()) == 2, "the check")
+        session.rpc.request("abort", allow_inference=True)
+        hold.unlink()
+        session.quiet(5)
+        session.ask("Are you there?")
+        has(checks(session)[-1], "Count the trees.")
+        # The prompt it came with is in the next one.
+        session.send("/threads")
+        session.settled(4)
+        has(checks(session)[-1], "Are you there?", without=["Count the trees."])
+
+    # Written while the check waits for the agent's next step: in the next list.
+    with Session(home) as session:
+        session.ask("First.")
+        hold.touch()
+        session.send("Second.")
+        wait_for(lambda: len(session.requests()) == 2, "the long turn")
+        session.send("/threads")
+        session.rpc.request("steer", message="Third.", allow_inference=True)
+        hold.unlink()
+        wait_for(lambda: len(checks(session)) == 1, "the check in the running turn")
+        time.sleep(2)
+        session.drain()
+        steps = len(session.requests())
+        listed = checks(session)[0]
+        if "Third." not in listed:
+            session.send("/threads")
+            session.settled(steps + 1)
+            listed += checks(session)[-1]
+        require(listed.count("He wrote: Third.") == 1, f"lost or doubled: {listed}")
+
+    # A compaction hides nothing, and brings the check with the next prompt.
+    dial("available")
+    with Session(home, persist=True) as session:
+        session.ask("Remember the fence.")
+        for _ in range(2):
+            session.ask("filler " + "word " * 18000)
+        session.rpc.request("compact", allow_inference=True)
+        session.quiet(5)
+        session.ask("Next subject.")
+        has(checks(session)[-1], "Remember the fence.", "comes in the next list", "do not say that it is")
+        # What did not fit joins the next prompt.
+        session.ask("Another one.")
+        has(checks(session)[-1], "filler word", without=["Remember the fence."])
+
+        # What /clear dropped stays dropped.
+        session.rpc.request("clear_context")
+        session.ask("A new start.")
+        session.send("/threads all")
+        wait_for(lambda: checks(session) and "A new start." in checks(session)[-1], "the check after /clear")
+        has(checks(session)[-1], "Below are 1 items", without=["fence", "filler"])
+
+print("ok: the check that no request was lost, in a real OMP", flush=True)

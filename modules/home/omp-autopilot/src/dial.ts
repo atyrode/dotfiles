@@ -137,7 +137,7 @@ export function registerDial(pi: ExtensionAPI, delivery: Delivery, changed: (ctx
 
   // Phone keyboards capitalize the first letter; command names are case-sensitive.
   pi.on("input", (event) => {
-    if (/^\s*\/(?:away|here|quick)\s*$/i.test(event.text)) return { text: event.text.trim().toLowerCase() };
+    if (/^\s*\/(?:away|here|quick|waiting)\s*$/i.test(event.text)) return { text: event.text.trim().toLowerCase() };
   });
 
   function reset(_event: unknown, ctx: ExtensionContext) {

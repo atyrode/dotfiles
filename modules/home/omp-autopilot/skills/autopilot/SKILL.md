@@ -1,6 +1,6 @@
 ---
 name: autopilot
-description: How to act on an autopilot "Waiting:" message and when to hand a project to a `lead` agent. Use when such a message arrives, or when coordinating several lines of work.
+description: How to act on an autopilot "Waiting:" message or a check for lost requests, and when to hand a project to a `lead` agent. Use when one of these arrives, or when coordinating several lines of work.
 ---
 
 # Autopilot
@@ -15,6 +15,10 @@ It states facts: who has waited, for how long, and on what. Each wait is named o
 4. **What it waits for is no longer needed:** stop it.
 
 Do not invent work to look busy. `/waiting` shows the operator the current list, and the Agent Hub shows each agent.
+
+## A check that no request was lost
+
+Go through every numbered item and compare it with what the list says you wrote, not with your memory. Do not call the check complete while the list says that something is missing.
 
 ## Leads
 

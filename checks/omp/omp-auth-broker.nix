@@ -14,6 +14,12 @@ let
   linuxClientService = linuxClientAgentTools.systemd.user.services.atyrode-omp-auth-brokers;
   darwinBrokerAgent = darwinAgentTools.launchd.agents.atyrode-omp-auth-brokers;
   clientTarget = "alex@broker.example";
+  ompSettings =
+    home:
+    lib.findFirst (
+      package: lib.getName package == "omp-settings"
+    ) (throw "the home has no omp-settings") home.home.packages;
+  portableAgentTools = fixtures.evalAgentTools pkgs { authBroker = { }; };
 
   # The role is decided in Nix and the service exists only with one: a home
   # that is not a clan machine runs neither a broker nor a tunnel. Evaluated
@@ -135,5 +141,16 @@ pkgs.runCommand "check-agent-auth-broker" { } ''
     ''}
     wait "$supervisor_pid"
     supervisor_pid=""
+
+    # Fleet machines, broker host and tunnel alike, declare the broker's URL in
+    # OMP's own settings; a home without a role declares none.
+    declared_url() { # label package
+      mkdir -p "$TMPDIR/settings-$1"
+      HOME="$TMPDIR/settings-$1" "$2/libexec/atyrode/omp-settings" apply >/dev/null
+      ${lib.getExe pkgs.yq-go} '.auth.broker.url' "$TMPDIR/settings-$1/.omp/agent/config.yml"
+    }
+    test "$(declared_url serve ${ompSettings linuxAgentTools})" = http://127.0.0.1:46171
+    test "$(declared_url tunnel ${ompSettings linuxClientAgentTools})" = http://127.0.0.1:46171
+    test "$(declared_url portable ${ompSettings portableAgentTools})" = null
     touch "$out"
 ''

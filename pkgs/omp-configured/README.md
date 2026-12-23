@@ -20,39 +20,48 @@ Use `omp --help` and `omp <command> --help` for the pinned upstream command surf
 ## `gh` for agents
 
 The launcher prepends a `gh` shim to OMP's PATH, not the operator's login
-shell. Every call, whatever the repository (all of them spend the one token's
-hourly quota), goes through myParcelle's quota-guarded launcher,
-`scripts/ci/bin/gh`, from the archived main revision under
-`~/.local/share/atyrode/gh-guard/current`. Home Manager configures the
+shell, so whatever reaches it is an agent's call. Every call, whatever the
+repository (all of them spend one hourly quota), goes through myParcelle's
+quota-guarded launcher, `scripts/ci/bin/gh`, from the archived main revision
+under `~/.local/share/atyrode/gh-guard/current`. Home Manager configures the
 15-minute `atyrode-gh-guard-sync` user timer on dev-01 only (one run at a time,
 all its git work, maintenance included, finished inside the run; a lock or
-half-written pack that a run cut short left behind is cleared by the next), and puts a marker
-naming that root in the user's system profile
+half-written pack that a run cut short left behind is cleared by the next), and
+puts a marker in the user's system profile
 (`/etc/profiles/per-user/<user>/libexec/atyrode/gh-guard-root`): the shim
 holds the policy where the marker is, keyed on the process's account, so a
 sandbox that moves `HOME` or `XDG_*` is still guarded. dev-01 builds the shim
 with `ghGuardRequired`, so there a missing marker refuses too, and anywhere a
-marker it cannot see (broken link, unenterable directory) refuses. This is
-quota tooling, not isolation: the guard tree is the user's to write, and a
-process that runs the real `gh` itself is not stopped. The guard keeps a
-floor for merges, releases, production deploys and the WSL autoscaler and caps
-each agent session's reads (myParcelle `docs/workflows/DELIVERY.md` § CI status
-relay). Without a usable launcher or pinned `bun` the shim refuses the call
-(exit 75) rather than run the real `gh` unguarded. `gh auth git-credential`
-always reaches the real `gh`; `gh auth token` and `--show-token` are refused.
+marker it cannot see (broken link, unenterable directory) refuses.
+
+The marker names a tree holding [`agent-guard.bash`](agent-guard.bash), not the
+synced guard itself. Every build of the shim reads the marker at each call,
+those of sessions already open included, so that file is where a call becomes
+an agent's before the guard sees it: it carries the marker on which the guard
+asks for the agents' GitHub App credential, and a `gh` configuration with no
+stored login (see [Agents' GitHub App](../../docs/secrets.md#agents-github-app)).
+On dev-01 `omp` sets that configuration for its whole process tree too. `gh
+auth git-credential` still reaches the real `gh` with the stored login, for git
+over HTTPS; `gh auth token`, `--show-token` and every other `gh auth` command
+are refused. Without a usable launcher or pinned `bun` the shim refuses the
+call (exit 75) rather than run the real `gh` unguarded. The guard keeps a floor
+for merges, releases, production deploys and the WSL autoscaler and caps each
+agent session's reads (myParcelle `docs/workflows/DELIVERY.md` § CI status
+relay).
 
 On dev-01 the user's own `gh` (`programs.gh.package`) is the routed `gh`: a
-process carrying one of OMP's agent markers (`OMP_BASH_SESSION`, `OMPCODE`,
-`PI_SESSION_ID`, `PI_SESSION_FILE`) goes through the same shim whatever PATH
-its session started with, so an older session or a script resolving `gh`
-itself is guarded too; the operator's shells get the real `gh`. The shim lives
-under `libexec/`, not in a profile `bin`. It provides quota routing, not
-myParcelle's merge policy, and it is not a sandbox: the token stays readable to
-the user account.
+process with one of OMP's markers (`OMP_BASH_SESSION`, `OMPCODE`,
+`PI_SESSION_ID`, `PI_SESSION_FILE`), with OMP's launcher directory on `PATH`,
+or with `omp` among its ancestors goes through the same shim; the operator's
+own shells get the real `gh`. The shim lives under `libexec/`, not in a profile
+`bin`. It decides who a call is signed by for tools used as intended; it is not
+a sandbox: the operator's login stays readable to the user account.
 
 ## `git` for agents
 
-The same PATH directory provides a `git` shim. In OMP tool shells (where
+The same PATH directory provides a `git` shim. Whatever reaches it commits
+under the agents' App's bot identity, unsigned, also from a process that kept
+no `GIT_*` variable (OMP's Python kernel). In OMP tool shells (where
 `OMP_BASH_SESSION` or `OMPCODE` is set), it refuses recognized mutating commands
 when Git resolves the target as the operator's `$HOME/myParcelle` checkout.
 Linked worktrees elsewhere are not protected by that checkout check. In OMP

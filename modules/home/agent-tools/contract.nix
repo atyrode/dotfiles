@@ -57,6 +57,9 @@ let
     pkgs.stdenv.hostPlatform.isLinux && (config.home.sessionVariables.ATYRODE_HOST or null) == "dev-01";
   ghGuardSync = cfg.ompPackage.ghGuardSync or pkgs.omp-configured.ghGuardSync;
   ghRouted = cfg.ompPackage.ghRouted or pkgs.omp-configured.ghRouted;
+  ghAgentGuard = (cfg.ompPackage.ghAgentGuard or pkgs.omp-configured.ghAgentGuard) (
+    lib.escapeShellArg ghGuardRoot
+  );
   myParcelleCanonicalUrl = "https://github.com/tyrode-dev/myParcelle.git";
   myParcelleSyncMinutes = 15;
   myParcelleSyncInterval = "${toString myParcelleSyncMinutes}m";
@@ -257,9 +260,14 @@ in
         ]
         # The agents' gh (pkgs/omp-configured/agent-gh.bash) holds the quota
         # policy where this marker is in the user's profile (libexec/atyrode is
-        # linked there), and finds the guard at the root it names: both fixed,
-        # whatever HOME or XDG_* a sandbox sets.
-        ++ lib.optional ghGuardEnabled (pkgs.writeTextDir "libexec/atyrode/gh-guard-root" ghGuardRoot);
+        # linked there), and runs the guard at the root it names: both fixed,
+        # whatever HOME or XDG_* a sandbox sets. That root is the dotfiles tree
+        # that makes every call an agent's before the synced guard sees it
+        # (pkgs/omp-configured/agent-guard.bash); gh shims of chats opened
+        # before an activation read the marker too.
+        ++ lib.optional ghGuardEnabled (
+          pkgs.writeTextDir "libexec/atyrode/gh-guard-root" "${ghAgentGuard}"
+        );
 
         # The user's own gh hands omp's agent processes to the guard too, so a
         # session whose PATH predates the agent launcher, or a script resolving

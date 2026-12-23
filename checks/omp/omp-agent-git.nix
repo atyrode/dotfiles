@@ -93,5 +93,20 @@ pkgs.runCommand "check-omp-agent-git"
     env -u OMP_BASH_SESSION -u OMPCODE PATH="$shimdir:${pkgs.git}/bin:${pkgs.coreutils}/bin" ${agentGit} commit -q --allow-empty -m "operator"
     [[ "$(git log -1 --format=%s)" == operator ]]
 
+    # Whatever reaches this git commits as the agents' App, unsigned and crediting the operator, also from a process
+    # that kept no GIT_* variable (omp's Python kernel); what is set stays.
+    export GIT_CONFIG_GLOBAL="$TMPDIR/operator.gitconfig"
+    printf '[user]\n\tname = Operator\n\temail = operator@example.invalid\n[commit]\n\tgpgsign = true\n' >"$GIT_CONFIG_GLOBAL"
+    bare() { env -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL -u GIT_COMMITTER_NAME -u GIT_COMMITTER_EMAIL -u GIT_CONFIG_COUNT -u OMP_BASH_SESSION -u OMPCODE PATH="$shimdir:${pkgs.git}/bin:${pkgs.coreutils}/bin" "$@"; }
+    cd "$TMPDIR/other"
+    bot='tyrode-dev-agents[bot]'
+    [[ "$(bare ${agentGit} var GIT_AUTHOR_IDENT)" == "$bot <366742266+$bot@users.noreply.github.com> "* ]]
+    [[ "$(bare ${agentGit} var GIT_COMMITTER_IDENT)" == "$bot <"* ]]
+    [[ "$(bare ${agentGit} config --bool commit.gpgsign)" == false ]]
+    [[ "$(bare env GIT_AUTHOR_NAME=named ${agentGit} var GIT_AUTHOR_IDENT)" == "named <"* ]]
+    # A caller's own GIT_CONFIG_* entries are kept beside it.
+    [[ "$(bare env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.pager GIT_CONFIG_VALUE_0=cat ${agentGit} config --get core.pager)" == cat ]]
+    [[ "$(bare env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.pager GIT_CONFIG_VALUE_0=cat ${agentGit} config --bool commit.gpgsign)" == false ]]
+
     mkdir "$out"
   ''

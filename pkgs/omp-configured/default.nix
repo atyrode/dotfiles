@@ -16,6 +16,7 @@
   typescript-language-server,
   util-linux,
   writeShellApplication,
+  writeTextDir,
   # Where the NixOS Home Manager module installs each user's packages, the guard's
   # marker among them (modules/home/agent-tools/contract.nix). A fixed system path:
   # no environment variable moves it. Checks point it at their own fixture.
@@ -26,6 +27,30 @@
 }:
 
 let
+  # A gh configuration with no stored login: what an agent's gh gets where the
+  # agents' App signs for them (dev-01).
+  agentGhConfig = writeTextDir "config.yml" ''
+    version: "1"
+    git_protocol: ssh
+    prompt: disabled
+  '';
+
+  # What the profile's marker names on such a host: the launchers of every omp
+  # build, chats opened before this one included, hand their calls to it
+  # (./agent-guard.bash). `guardRootWord` is the synced myParcelle guard's root,
+  # as the script's shell reads it.
+  ghAgentGuard =
+    guardRootWord:
+    runCommand "gh-agent-guard" { } ''
+      mkdir -p "$out/current/scripts/ci/bin"
+      substitute ${./agent-guard.bash} "$out/current/scripts/ci/bin/gh" \
+        --subst-var-by agentGhConfig ${agentGhConfig} \
+        --subst-var-by guardRoot ${lib.escapeShellArg guardRootWord} \
+        --subst-var-by readlink ${coreutils}/bin/readlink \
+        --subst-var-by bash ${runtimeShell}
+      chmod +x "$out/current/scripts/ci/bin/gh"
+    '';
+
   # Agent shells only: omp (and so every shell its tools start) gets this
   # directory first on PATH, the operator's own login shell never does. The
   # `gh` in it hands every call to myParcelle's quota-guarded launcher (see
@@ -39,25 +64,26 @@ let
       --subst-var-by id ${coreutils}/bin/id \
       --subst-var-by userProfiles ${userProfiles} \
       --subst-var-by ghGuardRequired ${lib.boolToString ghGuardRequired} \
+      --subst-var-by agentGhConfig ${agentGhConfig} \
       --subst-var-by bash ${runtimeShell}
     chmod +x "$out/libexec/omp-configured/agent-path/gh"
     substitute ${./agent-git.bash} "$out/libexec/omp-configured/agent-path/git" \
+      --subst-var-by identity ${./agent-identity.bash} \
       --subst-var-by readlink ${coreutils}/bin/readlink \
       --subst-var-by bash ${runtimeShell}
     chmod +x "$out/libexec/omp-configured/agent-path/git"
   '';
 
   # The user's own `gh` (programs.gh.package where the guard is enabled): an
-  # omp agent process goes through the agent launcher above whatever PATH its
-  # session started with (a session older than this omp build, a Python
-  # script's subprocess); the operator's shells get the real gh.
+  # agent's call goes through the agent launcher above whatever PATH its session
+  # started with (a session older than this omp build, a script that resets
+  # PATH); the operator's shells get the real gh.
   ghRouted = runCommand "gh-routed-${lib.getVersion gh}" { meta.mainProgram = "gh"; } ''
     mkdir -p "$out/bin"
     ln -s ${gh}/share "$out/share"
     substitute ${./gh-routed.bash} "$out/bin/gh" \
       --subst-var-by gh ${lib.getExe gh} \
       --subst-var-by agentGh ${agentPath}/libexec/omp-configured/agent-path/gh \
-      --subst-var-by readlink ${coreutils}/bin/readlink \
       --subst-var-by bash ${runtimeShell}
     chmod +x "$out/bin/gh"
   '';
@@ -134,15 +160,13 @@ let
       # PATH for the agents this omp runs; the real gh stays behind it.
       export PATH="${agentPath}/libexec/omp-configured/agent-path:$PATH"
 
-      # The agents commit under their own identity, the agents' GitHub App's bot,
-      # unsigned (the operator's signing key is his), and credit the operator: the
-      # global commit-msg hook (modules/home/git/commit-msg) adds this trailer.
-      export GIT_AUTHOR_NAME='tyrode-dev-agents[bot]' GIT_COMMITTER_NAME='tyrode-dev-agents[bot]'
-      export GIT_AUTHOR_EMAIL='366742266+tyrode-dev-agents[bot]@users.noreply.github.com'
-      export GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
-      export ATYRODE_GIT_COAUTHOR='Alex Tyrode <20166883+atyrode@users.noreply.github.com>'
-      export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=commit.gpgsign GIT_CONFIG_VALUE_0=false
-
+      # The agents commit under their own identity, whatever omp was started with.
+      unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL ATYRODE_GIT_COAUTHOR
+      ${builtins.readFile ./agent-identity.bash}
+      ${lib.optionalString ghGuardRequired ''
+        # Where the agents' App signs, no agent process finds the operator's gh login by default.
+        export GH_CONFIG_DIR=${agentGhConfig}
+      ''}
       if [[ "''${1:-}" == update ]]; then
         printf '%s\n' "OMP is managed by Nix. Update the pinned derivation, then run 'atyrode apply'." >&2
         exit 2
@@ -162,6 +186,7 @@ runCommand "omp-configured-${lib.getVersion omp}"
       inherit
         goplsCommand
         agentPath
+        ghAgentGuard
         ghGuardSync
         ghRouted
         ;

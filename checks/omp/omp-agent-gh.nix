@@ -3,14 +3,19 @@
 # The `gh` that omp puts first on its agents' PATH: every call, whatever the
 # repository, goes through myParcelle's guard launcher (with the pinned bun and
 # the real gh handed over); a missing guard refuses the call instead of running
-# the real gh, agents never get the token, and git's credential helper always
-# works. The user's routed gh sends omp's agent processes the same way, whatever
-# their PATH, and leaves the operator's shells on the real gh.
+# the real gh, agents never get the token or a gh login, and git's credential
+# helper always works. What the profile's marker names makes every call an
+# agent's, marker or not, with no login in reach. The user's routed gh sends
+# agent processes the same way, whatever their PATH or environment, and leaves
+# the operator's shells on the real gh.
 let
   fixtures = import ../lib/omp-fixtures.nix { inherit lib pkgs; };
   inherit (fixtures) configuredStub;
   # The pinned real gh, replaced by one that says so.
-  fakeGh = pkgs.writeShellScriptBin "gh" ''echo "real $*"'';
+  fakeGh = pkgs.writeShellScriptBin "gh" ''
+    echo "real $*"
+    if [[ -n ''${PRINT_GH_CONFIG:-} ]]; then echo "config=''${GH_CONFIG_DIR-default}"; fi
+  '';
   # The system's per-user profiles, as a fixture: where Home Manager puts the guard's marker on dev-01.
   # Resolved at check runtime from a mktemp directory under $TMPDIR so concurrent unsandboxed builds stay isolated.
   profiles = lib.escapeShellArg "$CHECK_OMP_AGENT_GH_PROFILES";
@@ -19,6 +24,8 @@ let
     userProfiles = profiles;
   };
   agentGh = "${stub.agentPath}/libexec/omp-configured/agent-path/gh";
+  # What the marker names on dev-01, its synced guard's root read at check runtime.
+  agentGuard = stub.ghAgentGuard "\"$CHECK_OMP_AGENT_GH_ROOT\"";
   # The same package with a bun that is not there.
   noBunGh = "${
     (stub.override { bun = pkgs.emptyDirectory; }).agentPath
@@ -91,14 +98,20 @@ pkgs.runCommand "check-omp-agent-gh"
       cd "$TMPDIR/elsewhere"
       expect "$(agent api repos/stencil-hq/ovnfs/releases)" "$guarded api repos/stencil-hq/ovnfs/releases"
 
-      # git authenticates through the real gh; the token itself never reaches an agent.
+      # git authenticates through the real gh; the token itself never reaches an agent, and no other auth command does
+      # anything: agents have no login, and the operator's is not theirs to read, change or remove.
       expect "$(agent auth git-credential get)" "real auth git-credential get"
-      expect "$(agent auth status)" "real auth status"
-      for read in "auth token" "auth status -t" "auth status --show-token"; do
+      for command in "auth token" "auth status -t" "auth status --show-token"; do
         # shellcheck disable=SC2086 # the words are the arguments
-        agent $read >"$TMPDIR/out" 2>"$TMPDIR/err" && { echo "token read allowed: $read" >&2; exit 1; }
+        agent $command >"$TMPDIR/out" 2>"$TMPDIR/err" && { echo "token read allowed: $command" >&2; exit 1; }
         expect "$(cat "$TMPDIR/out")" ""
         grep -q 'agents never read the GitHub token' "$TMPDIR/err"
+      done
+      for command in "auth status" "auth login --with-token" "auth logout" "auth setup-git"; do
+        # shellcheck disable=SC2086
+        agent $command >"$TMPDIR/out" 2>"$TMPDIR/err" && { echo "allowed: $command" >&2; exit 1; }
+        expect "$(cat "$TMPDIR/out")" ""
+        grep -q 'agents have no gh login' "$TMPDIR/err"
       done
 
       # A sandbox that moves HOME and every XDG_* directory still goes through the guard the marker names.
@@ -148,6 +161,32 @@ pkgs.runCommand "check-omp-agent-gh"
       cp ${agentGh} "$TMPDIR/other-generation/libexec/omp-configured/agent-path/gh"
       expect "$(PATH="$TMPDIR/other-generation/libexec/omp-configured/agent-path:$shimdir:$TMPDIR/real:${pkgs.coreutils}/bin" ${agentGh} run list)" "$guarded run list"
 
+      # What the marker names on dev-01: a call with no marker at all (omp's JavaScript kernel, an older chat's shim)
+      # reaches the synced guard marked, with a gh configuration that holds no login, whatever the caller had set.
+      export CHECK_OMP_AGENT_GH_ROOT="$XDG_DATA_HOME/atyrode/gh-guard"
+      mkdir -p "$CHECK_OMP_AGENT_GH_ROOT/rev-env/scripts/ci/bin"
+      cat > "$CHECK_OMP_AGENT_GH_ROOT/rev-env/scripts/ci/bin/gh" <<'EOF'
+      #!${pkgs.runtimeShell}
+      echo "agent=''${OMPCODE:-no} config=''${GH_CONFIG_DIR-default}"
+      EOF
+      chmod +x "$CHECK_OMP_AGENT_GH_ROOT/rev-env/scripts/ci/bin/gh"
+      unmarked() { ln -sfn rev-env "$CHECK_OMP_AGENT_GH_ROOT/current"; env -u OMPCODE -u OMP_BASH_SESSION -u PI_SESSION_ID -u PI_SESSION_FILE PATH="$shimdir:${pkgs.coreutils}/bin" "$@" ${agentGh} run list; }
+      echo "${agentGuard}" > "$marker"
+      seen=$(unmarked GH_CONFIG_DIR="$HOME/.config/gh")
+      config=''${seen#agent=1 config=}
+      [[ $seen == "agent=1 config=$config" && -f $config/config.yml && ! -e $config/hosts.yml ]] || { echo "not an agent's call without a login: $seen" >&2; exit 1; }
+      # A launcher nested in a guarded call keeps the broker's configuration.
+      expect "$(unmarked GH_CONFIG_DIR=/etc/github-agent-broker/gh/tyrode-dev)" "agent=1 config=/etc/github-agent-broker/gh/tyrode-dev"
+      # git over HTTPS alone still reads the operator's stored login: the agents' configuration is lifted for it.
+      expect "$(PRINT_GH_CONFIG=1 GH_CONFIG_DIR="$config" agent auth git-credential get)" "real auth git-credential get
+      config=default"
+      ln -sfn rev-gone "$CHECK_OMP_AGENT_GH_ROOT/current"
+      status=0
+      got=$(PATH="$shimdir:${pkgs.coreutils}/bin" ${agentGh} run list 2>"$TMPDIR/err") || status=$?
+      expect "$status $got" "75 "
+      grep -q 'quota guard is not installed' "$TMPDIR/err"
+      echo "$XDG_DATA_HOME/atyrode/gh-guard" > "$marker"
+
       # The routed user gh: an agent process (any of omp's markers, or omp itself running its GitHub tool) is guarded even
       # with no launcher on its PATH; the operator's shell runs the real gh.
       routed=${stub.ghRouted}/bin/gh
@@ -156,14 +195,25 @@ pkgs.runCommand "check-omp-agent-gh"
         expect "$(env "$marker=x" PATH="${pkgs.coreutils}/bin" "$routed" run list)" "$guarded run list"
       done
     ''
-    # omp as the caller is read from /proc, which only Linux has (the routed gh is installed only on dev-01).
+    # omp among the ancestors is read from /proc, which only Linux has (the routed gh is installed only on dev-01).
     + lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-      mkdir -p "$TMPDIR/omp/libexec"
-      cp ${pkgs.runtimeShell} "$TMPDIR/omp/libexec/omp"
+      cp ${pkgs.runtimeShell} "$TMPDIR/omp"
       ln -sfn rev-a "$XDG_DATA_HOME/atyrode/gh-guard/current"
-      expect "$(PATH="${pkgs.coreutils}/bin" "$TMPDIR/omp/libexec/omp" -c "$routed run list; :")" "$guarded run list"
+      expect "$(PATH="${pkgs.coreutils}/bin" "$TMPDIR/omp" -c "$routed run list; :")" "$guarded run list"
+      # A grandchild with a rebuilt environment (omp, then a shell, then gh).
+      ln -sfn rev-a "$XDG_DATA_HOME/atyrode/gh-guard/current"
+      # (the fixture's own variables are all the rebuilt environment keeps).
+      expect "$("$TMPDIR/omp" -c "${pkgs.coreutils}/bin/env -i CHECK_OMP_AGENT_GH_PROFILES=$CHECK_OMP_AGENT_GH_PROFILES XDG_DATA_HOME=$XDG_DATA_HOME PATH=${pkgs.coreutils}/bin ${pkgs.runtimeShell} -c '$routed run list; :'; :")" "$guarded run list"
+      # The same under omp's shared background process, which has its own name.
+      cp ${pkgs.runtimeShell} "$TMPDIR/omp daemon"
+      ln -sfn rev-a "$XDG_DATA_HOME/atyrode/gh-guard/current"
+      expect "$("$TMPDIR/omp daemon" -c "${pkgs.coreutils}/bin/env -i CHECK_OMP_AGENT_GH_PROFILES=$CHECK_OMP_AGENT_GH_PROFILES XDG_DATA_HOME=$XDG_DATA_HOME PATH=${pkgs.coreutils}/bin ${pkgs.runtimeShell} -c '$routed run list; :'; :")" "$guarded run list"
     ''
     + ''
+      # No marker, but omp's launcher directory on PATH: omp's JavaScript kernel.
+      ln -sfn rev-a "$XDG_DATA_HOME/atyrode/gh-guard/current"
+      expect "$(PATH="$shimdir:${pkgs.coreutils}/bin" "$routed" run list)" "$guarded run list"
+      # The operator's own terminal: none of the three.
       expect "$(PATH="${pkgs.coreutils}/bin" "$routed" run list)" "real run list"
       PATH="${pkgs.coreutils}/bin" ${configuredStub.ghRouted}/bin/gh --version | grep -q '^gh version'
       test -d ${configuredStub.ghRouted}/share/man

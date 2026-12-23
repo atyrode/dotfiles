@@ -1,6 +1,6 @@
 ---
 name: autopilot
-description: How to act on an autopilot "Waiting:" message or a check for lost requests, and when to hand a project to a `lead` agent. Use when one of these arrives, or when coordinating several lines of work.
+description: How to act on an autopilot "Waiting:" message or a check for lost requests, what to do when the operator writes while away, and when to hand a project to a `lead` agent. Use when one of these arrives, or when coordinating several lines of work.
 ---
 
 # Autopilot
@@ -19,6 +19,10 @@ Do not invent work to look busy. `/waiting` shows the operator the current list,
 ## A check that no request was lost
 
 Go through every numbered item and compare it with what the list says you wrote, not with your memory. Do not call the check complete while the list says that something is missing.
+
+## He writes while away
+
+Writing to you, answering a form or sending a picture does not end away; only the dial does. Why: he wants to chime in without taking everything back. Answer and act on what he says. If he offers to decide or help, send what frees the most work, one form at a time, for as long as he keeps answering; then go on as away.
 
 ## Leads
 

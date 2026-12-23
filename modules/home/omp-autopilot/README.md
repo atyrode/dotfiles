@@ -13,6 +13,9 @@ dial. Design and reasons: [#1248](https://github.com/atyrode/dotfiles/issues/124
 | `/waiting` | Lists the agents that wait, for how long and on what. |
 | `/threads` | Checks that no request was lost since the last check; `/threads all` since the start of the chat. |
 
+Only these commands and the Tern button change the dial. A message, a form answer
+or a picture sent while away leaves it at away, and the agent is told so.
+
 The status line shows the dial and how many agents run in this chat, for example
 `away · 18 agents`. `/waiting` says what they do. Agents started before the
 plugin was loaded are counted, but do not report what they do; `/waiting` names
@@ -78,6 +81,7 @@ I/O scheduler that reads it.
 | `src/decide.ts` | The check itself, a pure function |
 | `src/agents.ts` | Who works and who waits, also on worker threads |
 | `src/dial.ts` | The dial: its file, commands and notices |
+| `src/still-away.ts` | Tells the agent that a message does not end away |
 | `src/delivery.ts` | How a message reaches the main agent |
 | `src/threads.ts` | The check that no request was lost: when it comes and when it is done |
 | `src/collect.ts` | What that check lists, pure functions |

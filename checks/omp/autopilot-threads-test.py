@@ -19,6 +19,20 @@ def has(text, *parts, without=()):
     require(not missing and not extra, f"missing {missing}, unexpected {extra} in: {text[:3000]}")
 
 
+def nothing_new(session):
+    """The last list was handled: another check has nothing to list."""
+    session.send("/threads")
+
+    def told():
+        time.sleep(0.5)  # OMP runs a command only between requests.
+        session.drain()
+        return session.notes[-1] == "Nothing new since the last check"
+    try:
+        wait_for(told, "nothing new")
+    except AssertionError as error:
+        raise AssertionError(f"{error}; shown: {session.notes}") from None
+
+
 with tempfile.TemporaryDirectory(prefix="autopilot-threads-") as temporary:
     home = Path(temporary).resolve() / "home"
     (home / "work").mkdir(parents=True)
@@ -33,7 +47,7 @@ with tempfile.TemporaryDirectory(prefix="autopilot-threads-") as temporary:
     def install(every):
         """The package with another shortest time between two checks."""
         put(home / "package/index.ts", f"import {{ autopilot }} from {source[:-1]}/autopilot.ts\";\nimport {{ threads }} from {source[:-1]}/threads.ts\";\n"
-            f"export default (pi) => {{ autopilot(pi); threads(pi, {every}); }};\n")
+            f"import stillAway from {source[:-1]}/still-away.ts\";\nexport default (pi) => {{ autopilot(pi); threads(pi, {every}); stillAway(pi); }};\n")
         put(home / ".omp/agent/config.yml", json.dumps({"extensions": [str(home / "package")]}))
 
     # As installed: the package itself, on demand.
@@ -47,9 +61,8 @@ with tempfile.TemporaryDirectory(prefix="autopilot-threads-") as temporary:
         has(checks(session)[0], "Below: 2 items", "1. He wrote: Why is the roof red?\n   You then wrote to him: Fixture answer",
             "2. He wrote: Make it blue.", "The list is complete for this chat.")
         # Nothing new: no turn, only a line for him.
-        session.send("/threads")
+        nothing_new(session)
         session.quiet(1)
-        require(session.notes[-1] == "Nothing new since the last check", f"wrong note: {session.notes}")
         # Only what is new, and everything on request.
         session.ask("And the door?")
         session.send("/threads")
@@ -152,9 +165,29 @@ with tempfile.TemporaryDirectory(prefix="autopilot-threads-") as temporary:
         session.send("/threads")
         wait_for(lambda: len(checks(session)) == 2, "the second check")
         time.sleep(1)
+        nothing_new(session)
+
+    # When the agent reports, the main agent goes on and finishes the list it had: it does not come twice.
+    (home / "release").unlink(missing_ok=True)
+    with Session(home, tools="bash,task,wait", settings=settings) as session:
+        session.send("RUN " + json.dumps([["task", {"context": "Fixture.", "tasks": [{"name": "Long", "task": f"DO {steps}", "solutionSpace": "None."}]}]]))
+        wait_for(lambda: len(session.requests()) == 2, "the agent")
+        time.sleep(1)
+        unfinished.touch()
         session.send("/threads")
+        wait_for(lambda: len(checks(session)) == 1, "the check")
+        time.sleep(4)
+        unfinished.unlink()
+        turns = len(session.requests())
+        put(home / "release", "")
+        wait_for(lambda: len(session.requests()) > turns, "the turn after the agent's report")
+        time.sleep(4)
         session.drain()
-        require(session.notes[-1] == "Nothing new since the last check", f"not handled: {session.notes}")
+        require(len(checks(session)) == 1, "the list came twice")
+        # It is handled: only what the agent wrote before it paused is left.
+        session.send("/threads")
+        wait_for(lambda: len(checks(session)) == 2, "the next check")
+        has(checks(session)[-1], "Below: 1 item,", "1. (again, for what you wrote since)")
 
     # /threads all survives an interrupt.
     with Session(home) as session:
@@ -184,6 +217,47 @@ with tempfile.TemporaryDirectory(prefix="autopilot-threads-") as temporary:
         session.send("/threads")
         session.settled(4)
         has(checks(session)[-1], "Below: 1 item,", "(again, for what you wrote since) He wrote: Is it safe?\n   You then wrote to him: Fixture answer")
+
+    # Writing while away: a message, a picture and a form answer leave the dial, and the agent is told so each time.
+    dial("away")
+    kept = switch.read_bytes()
+
+    def still(session):
+        return sum(text.count("He is still away") for text in session.requests()[-1])
+
+    with Session(home, tools="bash,task,wait,ask", settings=settings) as session:
+        session.ask("How is it going?")
+        require(still(session) == 1, "the agent was not told")
+        pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+        count = len(session.requests()) + 1
+        session.send("Look.", images=[{"type": "image", "data": pixel, "mimeType": "image/png"}])
+        session.settled(count)
+        require(still(session) == 2, "not told with a picture")
+        # A command does not reach the agent, and what agents report is not his.
+        session.send("/waiting")
+        session.send("RUN " + json.dumps([["task", {"context": "Fixture.", "tasks": [{"name": "Short", "task": "DO []", "solutionSpace": "None."}]}]]))
+        wait_for(lambda: any("Short" in text and "completed" in text for text in session.requests()[-1]), "the agent's report")
+        session.drain()
+        require(still(session) == 3, f"told {still(session)} times, for three messages")
+        session.form = {"colour": "blue"}
+        form = "<form><p>Which colour?</p><input type='radio' name='colour' value='red'>Red<input type='radio' name='colour' value='blue'>Blue</form>"
+        count = len(session.requests()) + 2
+        session.send("RUN " + json.dumps([["ask", {"html": form}]]))
+        session.settled(count)
+        require(any("blue" in text for text in session.requests()[-1]), "the form was not answered")
+        require(still(session) == 5, f"told {still(session)} times, for four messages and an answer")
+        require(switch.read_bytes() == kept and all(status.startswith("away") for status in session.statuses), f"no longer away: {session.statuses}")
+        # The form is in the check for lost requests.
+        session.send("/threads")
+        wait_for(lambda: checks(session) and "Which colour?" in checks(session)[-1], "the form in the check")
+        has(checks(session)[-1], "He wrote: [form]", "blue", "He wrote: Look.\n[1 image]", without=["He is still away"])
+
+        session.send("/here")
+        wait_for(lambda: any("Operator available." in text for text in session.requests()[-1]), "the return")
+        session.drain()
+        before = still(session)
+        session.ask("And now?")
+        require(still(session) == before, "told that he is away although he is back")
 
     # Written while the check waits for the agent's next step: in the next list.
     with Session(home) as session:

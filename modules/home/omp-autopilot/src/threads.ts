@@ -119,8 +119,8 @@ export function threads(pi: ExtensionAPI, checkedEvery = AT_MOST_EVERY): void {
   });
   // After an interrupt or an error, or when the agent did not finish it, it comes again with the next turn.
   pi.on("agent_end", (event, ctx) => {
-    // A run that only waits for agents has ended for this purpose.
-    if (!sent || ctx.agent.kind !== "main" || (event.willContinue && !event.awaitingAsyncWork)) return;
+    // A run that pauses for its agents goes on when they report, and may finish the list then.
+    if (!sent || ctx.agent.kind !== "main" || event.willContinue) return;
     const last = event.messages.findLast((message) => message.role === "assistant");
     const stopped = last?.role === "assistant" && (last.stopReason === "aborted" || last.stopReason === "error");
     if (!stopped && !arrived(ctx)) return; // Still queued: the next run has it.

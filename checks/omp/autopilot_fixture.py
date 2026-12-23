@@ -40,7 +40,7 @@ export default (pi) => {
   });
   pi.registerProvider("autopilot-fixture", {
     baseUrl: "fixture://autopilot", apiKey: "public-fixture-key", api: "autopilot-fixture",
-    models: [{ id: "test", name: "Autopilot fixture", reasoning: false, input: ["text"],
+    models: [{ id: "test", name: "Autopilot fixture", reasoning: false, input: ["text", "image"],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 131072, maxTokens: 2048 }],
     streamSimple(model, context) {
       const texts = context.messages.filter(({ role }) => role !== "assistant").map(({ content }) =>
@@ -100,9 +100,10 @@ class Session:
         self.statuses = []
         self.notes = []
         self.failures = []
+        self.form = {}  # his answer to every form
         self.shown = []  # the plugin's messages, as the chat shows them
         self.rpc = context.Rpc(omp, home, home / "work", extensions=True, persist=persist, model="autopilot-fixture/test",
-                               tools=tools, settings=settings)
+                               tools=tools, settings=settings, mode="rpc-ui" if "ask" in tools else "rpc")
         receive = self.rpc.receive
         self.rpc.receive = lambda deadline: self.observe(receive(deadline))
 
@@ -129,6 +130,10 @@ class Session:
         message = frame.get("message") or {}
         if frame.get("type") == "message_start" and message.get("customType") == "autopilot":
             self.shown.append(message.get("content"))
+        if frame.get("method") == "form":
+            answer = {"type": "extension_ui_response", "id": frame["id"], "data": self.form}
+            self.rpc.process.stdin.write((json.dumps(answer) + "\n").encode())
+            self.rpc.process.stdin.flush()
         if frame.get("type") == "extension_error":
             self.failures.append(frame)
         return frame
@@ -138,11 +143,11 @@ class Session:
         while not done(self.rpc.receive(deadline)):
             require(time.monotonic() < deadline, f"timed out waiting for {what}")
 
-    def send(self, text):
+    def send(self, text, **fields):
         """Submits text as the operator does and returns once it is accepted."""
         self.rpc.counter += 1
         request = f"away-{self.rpc.counter}"
-        self.rpc.process.stdin.write((json.dumps({"id": request, "type": "prompt", "message": text}) + "\n").encode())
+        self.rpc.process.stdin.write((json.dumps({"id": request, "type": "prompt", "message": text, **fields}) + "\n").encode())
         self.rpc.process.stdin.flush()
 
         def accepted(frame):

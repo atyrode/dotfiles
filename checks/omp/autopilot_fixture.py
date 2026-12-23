@@ -169,7 +169,8 @@ class Session:
 
     def requests(self, log="requests"):
         path = self.home / f"{log}.jsonl"
-        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+        # Only whole lines: OMP may be writing the last one.
+        return [json.loads(line) for line in path.read_text().split("\n")[:-1]] if path.exists() else []
 
     def settled(self, count):
         """Waits for the run that makes model request number `count` to end, and returns that request."""

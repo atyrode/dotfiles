@@ -109,7 +109,7 @@ def clean_environment(home, config_home=None):
 class Rpc:
     def __init__(self, executable, home, cwd, *, profile=None, agent_dir=None,
                  legacy_user_adapters=False, config_home=None, extensions=False, persist=False,
-                 model="openai/gpt-4.1"):
+                 model="openai/gpt-4.1", tools=",", settings=None):
         self.executable = executable
         self.home = Path(home)
         self.cwd = Path(cwd)
@@ -120,6 +120,8 @@ class Rpc:
         self.extensions = extensions
         self.persist = persist
         self.model = model
+        self.tools = tools
+        self.settings = settings or {}
         self.process = None
         self.selector = selectors.DefaultSelector()
         self.buffer = bytearray()
@@ -151,15 +153,16 @@ class Rpc:
                 # The default RPC agent mesh starts a detached per-user daemon.
                 "task": {"crossInstance": False},
                 **({"enabledProviders": ["claude", "codex"]} if self.legacy_user_adapters else {}),
+                **self.settings,
             }))
             args = [str(self.executable), "--mode", "rpc",
                     "--no-lsp", "--no-title", "--no-skills", "--no-rules",
                     "--model", self.model, "--config", str(config), "--cwd", str(self.cwd)]
             if not self.persist:
                 args.append("--no-session")
-            # --no-tools also disables extensions. Request no optional tools
-            # while retaining native extension discovery.
-            args.extend(["--tools=,"] if self.extensions else ["--no-tools", "--no-extensions"])
+            # --no-tools also disables extensions. Request no optional tools by
+            # default while retaining native extension discovery.
+            args.extend([f"--tools={self.tools}"] if self.extensions else ["--no-tools", "--no-extensions"])
             if self.profile:
                 args.extend(["--profile", self.profile])
             self.process = subprocess.Popen(args, cwd=self.cwd, env=environment,

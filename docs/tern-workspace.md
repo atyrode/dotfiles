@@ -53,7 +53,7 @@ restart Tern; a running daemon may continue using what it already loaded.
 The `away-switch` plugin is not part of this operation: Home Manager declares
 it on `dev-01` only, and the declared `widgets` place it on every desktop. It
 draws nothing in a window without a `dev-01` host. See
-[the away switch](agent-tools.md#away-switch).
+[the dial](agent-tools.md#autopilot).
 
 The Windows runner tests the native profile files and package publication,
 not the deployed WSL-to-DrvFS path. The Linux CLI fixture substitutes the

@@ -1,0 +1,71 @@
+# autopilot
+
+An OMP plugin that notices waiting agents and acts on the operator's autonomy
+dial. Design and reasons: [#1248](https://github.com/atyrode/dotfiles/issues/1248).
+
+## Use
+
+| Command | Effect |
+| --- | --- |
+| `/away` | Agents go on alone and ask only if stuck or for something urgent. |
+| `/here` | Agents ask as soon as something needs an answer. |
+| `/quick` | Fast: short rounds, work shown early. |
+| `/waits` | Lists the agents that wait, for how long and on what. |
+
+The status line shows the dial and the agents, for example
+`away · 8 working · 21 waiting`. What agents do in each state is personal
+policy ([Questions to the operator](../agents/AGENTS.md)).
+
+## The regular check
+
+When an agent has waited too long, the main agent gets one message with the
+facts and the question of what can start now. Two agents that wait for each
+other need no check: OMP ends such a wait itself and says so.
+
+| | Away | Available | Fast |
+| --- | --- | --- | --- |
+| At most one message every | 15 min | 15 min | 5 min |
+| A wait is named after | 10 min | 10 min | 5 min |
+| Idle main session | starts a turn | silent | silent |
+
+Each wait is named once, and there are at most 30 messages a day. After an
+interrupt the check stays silent until the operator writes. In Away a message
+starts a model turn over the whole conversation, which has a cost.
+
+## Agents that start agents
+
+`task.maxRecursionDepth: 2` lets subagents start agents. The plugin allows it
+only to a [`lead`](agents/lead.md), with four helpers at once. Never apply that
+setting without the plugin.
+
+## Parts
+
+| File | Task |
+| --- | --- |
+| `src/autopilot.ts` | Entry point: status, `/waits` and the regular check |
+| `src/decide.ts` | The check itself, a pure function |
+| `src/agents.ts` | Who works and who waits, also on worker threads |
+| `src/dial.ts` | The dial: its file, commands and notices |
+| `src/delivery.ts` | How a message reaches the main agent |
+| `src/spawns.ts` | Limits on agents that start agents |
+
+The dial is one file per machine,
+`${XDG_STATE_HOME:-~/.local/state}/myparcelle/orchestration/presence.json`. The
+Tern widget and myParcelle's release timer read it too.
+
+## Install and remove
+
+Home Manager links this directory to `~/.local/share/atyrode/omp-autopilot`, and
+the `extensions` entry in the
+[declared settings](../../../pkgs/omp-configured/config/plain-seed.yml) loads
+it. Remove that entry, and `maxRecursionDepth` with it, to remove the plugin.
+
+Open sessions load the plugin when the setting changes. They keep the version
+they loaded until they are closed and resumed.
+
+## Test
+
+```sh
+bun test modules/home/omp-autopilot                     # the decision
+nix build .#checks.x86_64-linux.omp-autopilot           # in a real OMP
+```

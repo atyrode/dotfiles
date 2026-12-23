@@ -87,7 +87,12 @@ secrets:
   enabled: "on"
 isolation:
   backend: auto
+# The autopilot plugin, linked by Home Manager. It also limits which subagents
+# may start agents, so never keep task.maxRecursionDepth without it.
+extensions:
+  - ~/.local/share/atyrode/omp-autopilot
 task:
+  maxRecursionDepth: 2
   isolation:
     enabled: true
     merge: patch

@@ -44,7 +44,7 @@ with tempfile.TemporaryDirectory(prefix="autopilot-threads-") as temporary:
         session.ask("Make it blue.")
         session.send("/Threads")
         session.settled(3)
-        has(checks(session)[0], "Below are 2 items", "1. He wrote: Why is the roof red?\n   You then wrote to him: Fixture answer",
+        has(checks(session)[0], "Below: 2 items", "1. He wrote: Why is the roof red?\n   You then wrote to him: Fixture answer",
             "2. He wrote: Make it blue.", "The list is complete for this chat.")
         # Nothing new: no turn, only a line for him.
         session.send("/threads")
@@ -54,10 +54,10 @@ with tempfile.TemporaryDirectory(prefix="autopilot-threads-") as temporary:
         session.ask("And the door?")
         session.send("/threads")
         session.settled(5)
-        has(checks(session)[-1], "Below are 1 items", "And the door?", without=["roof"])
+        has(checks(session)[-1], "Below: 1 item,", "And the door?", without=["roof"])
         session.send("/threads all")
         session.settled(6)
-        has(checks(session)[-1], "Below are 3 items", "roof", "blue", "door")
+        has(checks(session)[-1], "Below: 3 items", "roof", "blue", "door")
 
         # /away here starts the check, but not within the hour.
         session.ask("One more thing.")
@@ -66,7 +66,23 @@ with tempfile.TemporaryDirectory(prefix="autopilot-threads-") as temporary:
         # It waited, and he can still ask for it.
         session.send("/threads")
         session.settled(8)
-        has(checks(session)[-1], "Below are 1 items", "One more thing.")
+        has(checks(session)[-1], "Below: 1 item,", "One more thing.")
+
+    # Away within the hour, and back before it ends: no turn on its own.
+    install(12000)
+    dial("available")
+    with Session(home) as session:
+        session.ask("Paint the gate.")
+        session.send("/threads")
+        session.settled(2)
+        session.ask("And the wall.")
+        session.send("/away")
+        time.sleep(4)
+        session.send("/here")
+        session.settled(4)
+        session.quiet(14)
+        session.ask("Go on.")
+        has(checks(session)[-1], "And the wall.")
 
     install(0)
     # Going away starts it in the session where he typed it. Elsewhere it joins the next prompt.
@@ -83,7 +99,8 @@ with tempfile.TemporaryDirectory(prefix="autopilot-threads-") as temporary:
         dial("away")
         session.quiet(7)
         session.ask("Go on.")
-        has(checks(session)[-1], "And the legend.", without=["Fix the map."])
+        # The agent also wrote to him when he came back, so his request before that comes again.
+        has(checks(session)[-1], "1. (again, for what you wrote since) He wrote: Fix the map.", "2. He wrote: And the legend.")
 
     # Cancelled before the agent handled it: it comes again, with what he wrote meanwhile.
     dial("available")
@@ -101,6 +118,52 @@ with tempfile.TemporaryDirectory(prefix="autopilot-threads-") as temporary:
         session.send("/threads")
         session.settled(4)
         has(checks(session)[-1], "Are you there?", without=["Count the trees."])
+
+    # An agent that does not report it as done gets it once more, then the operator hears of it.
+    unfinished = home / "unfinished"
+    with Session(home) as session:
+        session.ask("Move the bench.")
+        unfinished.touch()
+        session.send("/threads all")
+        session.settled(2)
+        session.ask("Hello?")
+        require(len(checks(session)) == 2, "the check did not come again")
+        has(checks(session)[-1], "Move the bench.")
+        session.quiet(4)
+        require("was not finished" in session.notes[-1], f"he was not told: {session.notes}")
+        unfinished.unlink()
+        session.send("/threads")
+        session.settled(4)
+        has(checks(session)[-1], "Move the bench.", "Hello?")
+
+    # /threads all survives an interrupt.
+    with Session(home) as session:
+        session.ask("Water the lawn.")
+        session.send("/threads")
+        session.settled(2)
+        hold.touch()
+        session.send("/threads all")
+        wait_for(lambda: len(session.requests()) == 3, "the whole check")
+        session.rpc.request("abort", allow_inference=True)
+        hold.unlink()
+        session.quiet(4)
+        session.ask("Go on.")
+        has(checks(session)[-1], "Water the lawn.")
+
+    # An answer still being written when the list is made is in the next list.
+    with Session(home) as session:
+        session.ask("First.")
+        hold.touch()
+        session.send("Is it safe?")
+        wait_for(lambda: len(session.requests()) == 2, "the long turn")
+        session.send("/threads")
+        time.sleep(4)
+        hold.unlink()
+        session.settled(3)
+        has(checks(session)[-1], "He wrote: Is it safe?\n   You then wrote to him: (nothing yet)")
+        session.send("/threads")
+        session.settled(4)
+        has(checks(session)[-1], "Below: 1 item,", "(again, for what you wrote since) He wrote: Is it safe?\n   You then wrote to him: Fixture answer")
 
     # Written while the check waits for the agent's next step: in the next list.
     with Session(home) as session:
@@ -141,6 +204,6 @@ with tempfile.TemporaryDirectory(prefix="autopilot-threads-") as temporary:
         session.ask("A new start.")
         session.send("/threads all")
         wait_for(lambda: checks(session) and "A new start." in checks(session)[-1], "the check after /clear")
-        has(checks(session)[-1], "Below are 1 items", without=["fence", "filler"])
+        has(checks(session)[-1], "Below: 1 item,", without=["fence", "filler"])
 
 print("ok: the check that no request was lost, in a real OMP", flush=True)

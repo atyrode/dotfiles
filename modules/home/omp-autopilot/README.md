@@ -48,7 +48,8 @@ state and who holds it, and tells him only what was lost and what waits for him.
 - After `/away` it starts at once in the chat where he typed it. In other chats,
   and after a compaction, it joins the next turn.
 - His words are given whole. What does not fit comes in a next list, and the
-  list says what is missing. A check that was interrupted comes again.
+  list says what is missing. A check counts as done when the agent ends it with
+  "Checked 12 items"; one that was interrupted or not finished comes again.
 - The list stays in the chat, hidden. Trackers get the technical fact only.
 - The points in agents' reports are found by wording, so some can be missed.
   Requests made in another chat are not included.

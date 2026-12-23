@@ -8,6 +8,11 @@ const LIST_CHARACTERS = 32_000;
 const HIS_CHARACTERS = 24_000;
 const ANSWER_CHARACTERS = 3_000;
 const REPORT_CHARACTERS = 1_500;
+const LINES_BELOW_HEADING = 4;
+
+/** The message that carries a list to the agent, and the entry written once it has handled it. */
+export const LIST_TYPE = "autopilot-threads";
+export const DONE_TYPE = "autopilot-threads-done";
 
 export interface Item {
   /** The session entry it comes from. */
@@ -17,13 +22,23 @@ export interface Item {
   answer?: string;
   /** Whether part of it is missing here. */
   cut: boolean;
+  /** Where to read it whole. */
+  where: string;
+  /** Set for his latest item: the agent may still be writing its answer. */
+  latest?: boolean;
 }
 
-export interface List {
+/** Where the last check ended. */
+export interface Checked {
+  /** The last entry that was listed. */
+  through: string;
+  /** The last entry of the conversation when the list was made: what the agent wrote later was not in it. */
+  seen: string;
+}
+
+export interface List extends Checked {
   text: string;
   count: number;
-  /** The last entry included. The next list starts after it. */
-  through: string;
   /** Items that did not fit. */
   left: number;
   /** Numbers of the items that are not given whole. */
@@ -32,6 +47,7 @@ export interface List {
 
 type Content = string | readonly { type: string; text?: string }[];
 interface FormDetails {
+  timedOut?: boolean;
   answers?: { question: string; answer: string }[];
   notes?: { question: string; option: string; text: string }[];
 }
@@ -49,7 +65,7 @@ function form(details: FormDetails | undefined, html: unknown): string {
     return `[form without an answer] ${asked}`;
   }
   return [
-    "[form]",
+    details.timedOut ? "[form sent by its time limit, not by him]" : "[form]",
     ...details.answers.map(({ question, answer }) => `${question}: ${answer || "(empty)"}`),
     ...(details.notes ?? []).map(({ question, option, text }) => `Note on "${option}" (${question}): ${text}`),
   ].join("\n");
@@ -63,37 +79,65 @@ const FOR_HIM = [
   /\b(?:operator|him|his|he)\b.*\?\s*$/i,
 ];
 
-/** All items after the entry `after`, oldest first. What /clear dropped stays dropped. */
-export function collect(entries: readonly SessionEntry[], after?: string): Item[] {
-  const start = Math.max(
-    entries.findLastIndex((entry) => entry.type === "reset_boundary"),
-    entries.findIndex((entry) => entry.id === after),
-  ) + 1;
+/** The lines that may be for him. A heading brings the lines below it. Job lists of `wait` repeat what is known. */
+function pointsForHim(text: string): string[] {
+  const lines = text.split("\n").map((line) => line.trim()).filter((line) => line !== "" && !/^- `[^`]+` \[\w+\]/.test(line));
+  const points = new Set<string>();
+  for (const [index, line] of lines.entries()) {
+    if (!FOR_HIM.some((pattern) => pattern.test(line))) continue;
+    const heading = /^#|:$|^\*\*[^*]+\*\*:?$/.test(line);
+    for (const point of lines.slice(index, index + (heading ? 1 + LINES_BELOW_HEADING : 1))) points.add(point);
+  }
+  return [...points];
+}
+
+/**
+ * All items after the last check, oldest first. His last item before it comes
+ * again when the agent wrote more after that check. What /clear dropped stays
+ * dropped.
+ */
+export function collect(entries: readonly SessionEntry[], checked?: Checked): Item[] {
+  const start = entries.findLastIndex((entry) => entry.type === "reset_boundary") + 1;
+  const through = Math.max(entries.findIndex((entry) => entry.id === checked?.through), start - 1);
+  const seen = Math.max(entries.findIndex((entry) => entry.id === checked?.seen), start - 1);
+  if (through === entries.length - 1) return [];
   const forms = new Map<string, unknown>();
-  const items: Item[] = [];
+  let items: Item[] = [];
+  let checking = false; // from a list to its end: the agent's report about the check itself
+  let turn = entries.slice(0, start).filter((entry) => entry.type === "message" && entry.message.role === "user").length;
   const his = (entry: SessionEntry, text: string) => {
     if (!text) return;
     const missing = text.length - HIS_CHARACTERS;
-    const note = missing > 0 ? ` [cut: ${missing} more characters; read them in history://Main, ${entry.timestamp}]` : "";
-    items.push({ id: entry.id, text: `He wrote: ${text.slice(0, HIS_CHARACTERS)}${note}`, answer: "", cut: missing > 0 });
+    const where = `history://Main?turns=${turn}`;
+    const note = missing > 0 ? ` [cut: ${missing} more characters; read them in ${where}]` : "";
+    items.push({ id: entry.id, text: `He wrote: ${text.slice(0, HIS_CHARACTERS)}${note}`, answer: "", cut: missing > 0, where });
   };
   const report = (entry: SessionEntry, text: string) => {
     const from = [...text.matchAll(/<task-result id="([^"]+)"|agent `([^`]+)`/g)].map((match) => match[1] ?? match[2]);
-    const points = text.split("\n").map((line) => line.trim()).filter((line) => FOR_HIM.some((pattern) => pattern.test(line)));
+    const points = pointsForHim(text);
     if (points.length === 0) return;
     const joined = points.map((line) => `- ${line}`).join("\n");
     const missing = joined.length - REPORT_CHARACTERS;
-    const where = [...new Set(from)].map((id) => `agent://${id}`).join(", ") || `history://Main, ${entry.timestamp}`;
+    const where = [...new Set(from)].map((id) => `agent://${id}`).join(", ") || `history://Main?turns=${turn}`;
     const note = missing > 0 ? ` [cut: ${missing} more characters]` : "";
     items.push({
-      id: entry.id, cut: missing > 0,
+      id: entry.id, cut: missing > 0, where,
       text: `Agents reported, possibly for him (whole text: ${where}):\n${joined.slice(0, REPORT_CHARACTERS)}${note}`,
     });
   };
 
-  for (const entry of entries.slice(start)) {
-    if (entry.type === "custom_message") {
-      if (entry.customType === "skill-prompt") {
+  for (let index = start; index < entries.length; index += 1) {
+    const entry = entries[index];
+    if (index === through + 1) {
+      // Everything so far was listed. His last item stays, for what the agent writes to him from here on.
+      const latest = items.findLast((item) => item.answer !== undefined);
+      items = latest ? [{ ...latest, id: entries[through].id, text: `(again, for what you wrote since) ${latest.text}`, answer: "" }] : [];
+    }
+    if (entry.type === "custom") {
+      if (entry.customType === DONE_TYPE) checking = false;
+    } else if (entry.type === "custom_message") {
+      if (entry.customType === LIST_TYPE) checking = true;
+      else if (entry.customType === "skill-prompt") {
         const { name, args } = (entry.details ?? {}) as { name?: string; args?: string };
         if (args) his(entry, `/skill:${name} ${args}`);
       } else if (entry.customType === "async-result" || entry.customType === "irc:incoming") {
@@ -104,12 +148,15 @@ export function collect(entries: readonly SessionEntry[], after?: string): Item[
     } else if (entry.message.role === "assistant") {
       const text = entry.message.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n").trim();
       const latest = items.findLast((item) => item.answer !== undefined);
-      if (text && latest) latest.answer += `${latest.answer ? "\n" : ""}${text}`;
+      const repeated = latest !== undefined && latest === items[0] && latest.id === checked?.through;
+      if (text && latest && !(repeated && (index <= seen || checking))) latest.answer += `${latest.answer ? "\n" : ""}${text}`;
       for (const block of entry.message.content) {
         if (block.type === "toolCall" && block.name === "ask") forms.set(block.id, block.arguments.html);
       }
     } else if (entry.message.role === "user") {
       // Messages from other agents, results and notices are other entry types.
+      turn += 1;
+      checking = false;
       if (entry.message.attribution === "user" && !entry.message.synthetic) his(entry, plain(entry.message.content as Content));
     } else if (entry.message.role === "toolResult" && entry.message.toolName === "ask") {
       his(entry, form(entry.message.details as FormDetails | undefined, forms.get(entry.message.toolCallId)));
@@ -117,11 +164,14 @@ export function collect(entries: readonly SessionEntry[], after?: string): Item[
       report(entry, plain(entry.message.content as Content));
     }
   }
+  if (items[0]?.id === checked?.through && !items[0]?.answer) items = items.slice(1);
+  const latest = items.findLast((item) => item.answer !== undefined);
+  if (latest) latest.latest = true;
   return items;
 }
 
 /** As many of the oldest items as fit, numbered. */
-export function list(items: readonly Item[]): List | undefined {
+export function list(items: readonly Item[], seen: string): List | undefined {
   const lines: string[] = [];
   const cut: number[] = [];
   let size = 0;
@@ -130,8 +180,9 @@ export function list(items: readonly Item[]): List | undefined {
     const missing = (item.answer?.length ?? 0) - ANSWER_CHARACTERS;
     let line = `${index + 1}. ${item.text}`;
     if (item.answer !== undefined) {
-      const before = missing > 0 ? `[cut: ${missing} characters before this; read them in history://Main] ` : "";
-      line += `\n   You then wrote to him: ${before}${item.answer.slice(-ANSWER_CHARACTERS) || "(nothing before he wrote again)"}`;
+      const before = missing > 0 ? `[cut: ${missing} characters before this; read them in ${item.where}] ` : "";
+      const nothing = item.latest ? "(nothing yet)" : "(nothing before he wrote again)";
+      line += `\n   You then wrote to him: ${before}${item.answer.slice(-ANSWER_CHARACTERS) || nothing}`;
     }
     if (index > 0 && size + line.length > LIST_CHARACTERS) break;
     lines.push(line);
@@ -139,5 +190,5 @@ export function list(items: readonly Item[]): List | undefined {
     if (item.cut || missing > 0) cut.push(index + 1);
   }
   if (lines.length === 0) return;
-  return { text: lines.join("\n\n"), count: lines.length, through: items[lines.length - 1].id, left: items.length - lines.length, cut };
+  return { text: lines.join("\n\n"), count: lines.length, through: items[lines.length - 1].id, seen, left: items.length - lines.length, cut };
 }

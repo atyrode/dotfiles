@@ -1,13 +1,14 @@
 import { expect, test } from "bun:test";
 import type { SessionEntry } from "@oh-my-pi/pi-coding-agent";
-import { collect, list } from "../src/collect.ts";
+import { type Checked, collect, list } from "../src/collect.ts";
 
 let next = 0;
 const entry = (fields: object) => ({ id: `e${next++}`, parentId: null, timestamp: "", ...fields }) as unknown as SessionEntry;
 const wrote = (text: string, attribution = "user") => entry({ type: "message", message: { role: "user", attribution, content: [{ type: "text", text }] } });
 const said = (text: string) => entry({ type: "message", message: { role: "assistant", content: [{ type: "text", text }] } });
 const relayed = (customType: string, content: string, attribution = "agent") => entry({ type: "custom_message", customType, content, attribution });
-const texts = (entries: SessionEntry[], after?: string) => collect(entries, after).map((item) => item.text.replace(/^He wrote: /, ""));
+const upTo = (through: SessionEntry, seen = through) => ({ through: through.id, seen: seen.id });
+const texts = (entries: SessionEntry[], checked?: Checked) => collect(entries, checked).map((item) => item.text.replace(/^He wrote: /, ""));
 
 test("takes what he wrote and leaves relayed messages out", () => {
   expect(texts([
@@ -31,16 +32,16 @@ test("a compaction hides nothing, /clear does", () => {
   const old = wrote("before");
   expect(texts([old, entry({ type: "compaction", summary: "s" }), wrote("after")])).toEqual(["before", "after"]);
   expect(texts([old, entry({ type: "reset_boundary" }), wrote("after")])).toEqual(["after"]);
-  expect(texts([old, entry({ type: "reset_boundary" }), wrote("after")], old.id)).toEqual(["after"]);
+  expect(texts([old, entry({ type: "reset_boundary" }), wrote("after")], upTo(old))).toEqual(["after"]);
 });
 
 test("starts after the last entry of the previous list, not after the list itself", () => {
   const first = wrote("first");
-  expect(texts([first, wrote("while it was queued"), relayed("autopilot-threads", "the list")], first.id)).toEqual(["while it was queued"]);
+  expect(texts([first, wrote("while it was queued"), relayed("autopilot-threads", "the list")], upTo(first))).toEqual(["while it was queued"]);
 });
 
 test("gives what the agent really wrote after each item", () => {
-  const found = list(collect([said("Hello"), wrote("Why is it red?"), wrote("and make it bigger"), said("Bigger now."), said("Anything else?")]));
+  const found = list(collect([said("Hello"), wrote("Why is it red?"), wrote("and make it bigger"), said("Bigger now."), said("Anything else?")]), "");
   expect(found?.text).toBe("1. He wrote: Why is it red?\n   You then wrote to him: (nothing before he wrote again)\n\n"
     + "2. He wrote: and make it bigger\n   You then wrote to him: Bigger now.\nAnything else?");
 });
@@ -56,25 +57,48 @@ test("finds points for him in reports and messages of agents, and leaves the res
 });
 
 test("an answer belongs to his question, also when a report comes in between", () => {
-  const found = list(collect([wrote("Is it safe?"), relayed("async-result", "Needs his approval."), said("Yes, it is.")]));
+  const found = list(collect([wrote("Is it safe?"), relayed("async-result", "Needs his approval."), said("Yes, it is.")]), "");
   expect(found?.text).toBe("1. He wrote: Is it safe?\n   You then wrote to him: Yes, it is.\n\n"
-    + `2. Agents reported, possibly for him (whole text: history://Main, ):\n- Needs his approval.`);
+    + `2. Agents reported, possibly for him (whole text: history://Main?turns=1):\n- Needs his approval.`);
 });
 
 test("gives his words whole, keeps the oldest first and says what is left", () => {
   const entries = Array.from({ length: 20 }, (_, index) => wrote(`${index} ${"x".repeat(5_000)}`));
-  const first = list(collect(entries));
+  const first = list(collect(entries), entries[19].id);
   expect(first?.text).toContain("x".repeat(5_000));
   expect(first?.cut).toEqual([]);
   expect(first!.text.length).toBeLessThan(33_000);
   expect(first!.count + first!.left).toBe(20);
-  expect(list(collect(entries, first?.through))?.text).toStartWith(`1. He wrote: ${first?.count} `);
-  expect(list(collect(entries, entries[19].id))).toBeUndefined();
+  expect(list(collect(entries, first), "")?.text).toStartWith(`1. He wrote: ${first?.count} `);
+  expect(list(collect(entries, upTo(entries[19])), "")).toBeUndefined();
 });
 
 test("names every item that is not whole", () => {
-  const found = list(collect([wrote("short"), said("x".repeat(3_100)), wrote("y".repeat(24_010))]));
+  const found = list(collect([wrote("short"), said("x".repeat(3_100)), wrote("y".repeat(24_010))]), "");
   expect(found?.cut).toEqual([1, 2]);
   expect(found?.text).toContain("[cut: 100 characters before this");
-  expect(found?.text).toContain("[cut: 10 more characters; read them in history://Main");
+  expect(found?.text).toContain("[cut: 10 more characters; read them in history://Main?turns=2]");
+});
+
+test("his last item comes again with what the agent wrote after the list was made", () => {
+  const asked = wrote("Is it safe?");
+  const listed = relayed("autopilot-threads", "the list");
+  const done = entry({ type: "custom", customType: "autopilot-threads-done", data: {} });
+  expect(list(collect([asked]), asked.id)?.text).toContain("(nothing yet)");
+  const late = [asked, said("Yes. I will send you a picture."), listed, said("Checked 1 items."), done];
+  expect(list(collect(late, upTo(asked)), "")?.text).toBe("1. (again, for what you wrote since) He wrote: Is it safe?\n   You then wrote to him: Yes. I will send you a picture.");
+  // The report about the check itself is nothing new, a later message to him is.
+  expect(collect([asked, listed, said("Checked 1 items."), done], upTo(asked))).toEqual([]);
+  expect(collect([...late, said("The picture is ready.")], upTo(asked, late[1]))[0].answer).toBe("The picture is ready.");
+});
+
+test("a list never moves the mark back", () => {
+  const asked = wrote("Is it safe?");
+  const report = relayed("irc:incoming", "Needs his yes.");
+  expect(list(collect([asked, report, said("Yes.")], upTo(report)), "")?.through).toBe(report.id);
+});
+
+test("takes the lines below a heading for him, and leaves job lists out", () => {
+  expect(texts([relayed("async-result", "For the operator:\n- colour\n- width\n\nOther work is done.\n- `Map` [task] needs his yes")])[0])
+    .toEndWith("- For the operator:\n- - colour\n- - width\n- Other work is done.");
 });

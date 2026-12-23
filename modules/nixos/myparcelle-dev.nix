@@ -14,9 +14,8 @@
 # Pull-request previews (myParcelle's deploy/README.md § Pull-request
 # previews) are `pr-<n>.preview.myparcelle.tyrode.dev`, forwarded whole to the
 # loopback router myParcelle's `scripts/preview/` tooling generates on 4300 as
-# previews come and go. Certificates are issued on demand, only for names that
-# router vouches for. The extra `preview.` label keeps the wildcard off
-# `auth.myparcelle.tyrode.dev`: Caddy 2.10+ skips issuing a managed name a
+# previews come and go, under one wildcard certificate. The extra `preview.`
+# label keeps the wildcard off `auth.myparcelle.tyrode.dev`: Caddy 2.10+ skips issuing a managed name a
 # wildcard site covers, which would leave development sign-in without a
 # certificate. DNS: one `*.preview.myparcelle.tyrode.dev` A record.
 { lib, ... }:
@@ -27,8 +26,7 @@ let
 in
 {
   # One certificate for every preview, so that neither the public certificate
-  # logs nor the TLS connection tell which previews exist. Obtained here first;
-  # Caddy keeps issuing by name until a later change makes it use this one.
+  # logs nor the TLS connection tell which previews exist.
   security.acme = {
     acceptTerms = true;
     certs."preview.myparcelle.tyrode.dev" = {
@@ -36,8 +34,6 @@ in
       email = null;
       dnsProvider = "cloudflare";
       credentialFiles.CLOUDFLARE_DNS_API_TOKEN_FILE = dnsToken;
-      group = "caddy";
-      reloadServices = [ "caddy.service" ];
     };
   };
   systemd.services."acme-order-renew-preview.myparcelle.tyrode.dev" = {
@@ -50,8 +46,6 @@ in
       "AF_NETLINK"
     ];
   };
-
-  atyrode.caddy.onDemandAsk."preview.myparcelle.tyrode.dev" = "127.0.0.1:4300";
 
   services.caddy.virtualHosts = {
     "myparcelle.tyrode.dev".extraConfig = ''
@@ -92,14 +86,14 @@ in
         respond 404
       }
     '';
-    "*.preview.myparcelle.tyrode.dev".extraConfig = ''
-      tls {
-        on_demand
-      }
-      import dev_gate_traces
-      import dev_gate
-      encode zstd gzip
-      reverse_proxy 127.0.0.1:4300
-    '';
+    "*.preview.myparcelle.tyrode.dev" = {
+      useACMEHost = "preview.myparcelle.tyrode.dev";
+      extraConfig = ''
+        import dev_gate_traces
+        import dev_gate
+        encode zstd gzip
+        reverse_proxy 127.0.0.1:4300
+      '';
+    };
   };
 }

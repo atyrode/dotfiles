@@ -236,7 +236,8 @@ the shared var followed by an apply on every machine.
 The VPS alone also carries [`cloudflare-dns`](../modules/nixos/cloudflare-dns.nix):
 the Cloudflare API token, scoped to `Zone.DNS: Edit` on `tyrode.dev` and
 filtered by client address to that machine's IPv4 address. The operator's
-agents use it to manage the zone's records. Requests must use IPv4: Cloudflare
+agents use it to manage the zone's records, and the certificate of myParcelle's
+previews is renewed with it, so withdrawing it ends that renewal. Requests must use IPv4: Cloudflare
 refuses requests sent over IPv6 with an access-from-location error. The token
 is per machine and prompted, never shared or minted; Home Manager links
 `~/.config/cloudflare/api-token` to the placed file. Use the Cloudflare HTTP

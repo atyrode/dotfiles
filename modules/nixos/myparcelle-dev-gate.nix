@@ -209,9 +209,8 @@ let
       line "captures from CI, pass withdrawn" 401 "$(code stranger -b "${passCookie}=$pass" https://${dev}/api/v1/health)"
       # Strangers get the gate's empty answer there too; the machine sees the receiver's own.
       reached "GitHub webhook" itself -d '{}' https://${dev}/_hooks/github
-      asked=$(code ${curl} 'http://127.0.0.1:7899/__preview/ask?domain=pr-0.preview.${dev}')
-      case $asked in 302 | 401 | 000) ;; *) asked=answers ;; esac
-      line "certificates of previews, permission" answers "$asked"
+      # Any name, so also a proof that the certificate covers every preview.
+      gated "stranger, a preview that does not exist" https://pr-0.preview.${dev}/
       router=/home/myparcelle-dev/myparcelle-previews/router/Caddyfile
       preview=$(grep -oE 'pr-[1-9][0-9]*\.preview\.myparcelle\.tyrode\.dev' "$router" 2>/dev/null | sort -u | head -n 1) || true
       if [[ -n $preview ]]; then

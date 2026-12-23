@@ -10,10 +10,12 @@ dial. Design and reasons: [#1248](https://github.com/atyrode/dotfiles/issues/124
 | `/away` | Agents go on alone and ask only if stuck or for something urgent. |
 | `/here` | Agents ask as soon as something needs an answer. |
 | `/quick` | Fast: short rounds, work shown early. |
-| `/waits` | Lists the agents that wait, for how long and on what. |
+| `/waiting` | Lists the agents that wait, for how long and on what. |
 
-The status line shows the dial and the agents, for example
-`away · 8 working · 21 waiting`. What agents do in each state is personal
+The status line shows the dial and how many agents run in this chat, for example
+`away · 18 agents`. `/waiting` says what they do. Agents started before the
+plugin was loaded are counted, but do not report what they do; `/waiting` names
+them. What agents do in each state is personal
 policy ([Questions to the operator](../agents/AGENTS.md)).
 
 ## The regular check
@@ -53,7 +55,7 @@ I/O scheduler that reads it.
 
 | File | Task |
 | --- | --- |
-| `src/autopilot.ts` | Entry point: status, `/waits` and the regular check |
+| `src/autopilot.ts` | Entry point: status, `/waiting` and the regular check |
 | `src/decide.ts` | The check itself, a pure function |
 | `src/agents.ts` | Who works and who waits, also on worker threads |
 | `src/dial.ts` | The dial: its file, commands and notices |
@@ -70,7 +72,7 @@ would see each other's agents.
 
 ## Install and remove
 
-Home Manager links this directory to `~/.local/share/atyrode/omp-autopilot`, and
+Home Manager links this directory to `~/.local/share/atyrode/omp-plugins/autopilot`, and
 the `extensions` entry in the
 [declared settings](../../../pkgs/omp-configured/config/plain-seed.yml) loads
 it. Remove that entry, and `maxRecursionDepth` with it, to remove the plugin. To

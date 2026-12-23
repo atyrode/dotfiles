@@ -241,6 +241,25 @@ threading.Thread(target=work).start()
         put(home / "release", "")
     (home / "release").unlink()
 
+    # Waits that something ends: a question asked through the shell, a service of its own, and
+    # a job that just ended, on which the agent is still thinking.
+    with Session(home, tools=TOOLS, settings=SETTINGS) as session:
+        shell = [["bash", {"command": "echo 'Which one?' > agent://Answerer"}], *[WAIT] * 12]
+        service = [["bash", {"command": "sleep 40", "name": "fixture-service"}], *[WAIT] * 12]
+        thinker = [["bash", {"command": f"while [ ! -e {home / 'done'} ]; do sleep 0.2; done &"}], WAIT]
+        session.send(run(spawn(Answerer=[until_released(home)], Shell=shell, Served=service, Thinker=thinker),
+                         until_released(home)))
+        lists(session, "Shell (task), for ", "on an answer from Answerer", "on its service fixture-service", "Thinker (task)")
+        put(home / "hold-agents", "")
+        put(home / "done", "")
+        time.sleep(13)  # Longer than between two looks for jobs.
+        text = listed(session)
+        require(not any("waits for nothing" in line for line in text.splitlines()), f"they all wait for something: {text}")
+        put(home / "release", "")
+        (home / "hold-agents").unlink()
+    (home / "release").unlink()
+    (home / "done").unlink()
+
     # Only a lead starts agents, four at once.
     with Session(home, tools=TOOLS, settings=SETTINGS) as session:
         put(home / ".omp/agent/config.yml", json.dumps({"extensions": [str(package.resolve())]}))

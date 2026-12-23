@@ -20,7 +20,7 @@ export const CHOICE_TYPE = "autopilot-dial";
 
 export interface Choice {
   mode: Mode;
-  /** The `since` of the machine's file when this was chosen; null without one. */
+  /** The `since` of the machine's file when this was chosen; null without one. "all": chosen for every chat, so this one has no state of its own. */
   over: string | null;
 }
 
@@ -157,8 +157,9 @@ export function registerDial(pi: ExtensionAPI, delivery: Delivery,
     const before = readDial(ctx);
     try {
       // Written even when the machine already has this state: it takes over every chat's own.
+      // For every chat, this one follows the file too: another chat may write it at the same moment.
       if (all) writeDial(mode);
-      if (all || before !== mode) pi.appendEntry(CHOICE_TYPE, { mode, over: readMachine().since } satisfies Choice);
+      if (all || before !== mode) pi.appendEntry(CHOICE_TYPE, { mode, over: all ? "all" : readMachine().since } satisfies Choice);
     } catch (error) {
       ctx.ui.notify(`Still ${readDial(ctx)}: the switch could not be saved (${(error as Error).message})`, "error");
       return;

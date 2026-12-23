@@ -268,8 +268,17 @@ with tempfile.TemporaryDirectory(prefix="autopilot-dial-") as temporary:
         require(switch.read_bytes() != since, "the change for every chat was not written")
         open_chat(session, first, "away")
 
+        # A chat that chose for every chat follows the file, whoever wrote it last: two
+        # chats that choose at the same moment must not disagree.
+        since = json.loads(switch.read_text())["since"]
+        put(switch, json.dumps({"mode": "available", "since": since}))
+        session.quiet(4)
+        require(session.statuses[-1] == "available", f"the chat kept a state of its own: {session.statuses}")
+        everywhere("away", 2)
+
+        before = switch.read_bytes()
         session.send("/away everyone")
         session.drain()
-        require("all" in session.notes[-1] and saved() == {"mode": "away"}, f"wrong word accepted: {session.notes}")
+        require("all" in session.notes[-1] and switch.read_bytes() == before, f"wrong word accepted: {session.notes}")
 
 print("ok: autopilot dial in a real OMP", flush=True)

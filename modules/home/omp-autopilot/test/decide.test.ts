@@ -26,10 +26,11 @@ test("names an agent past the limit once, with how long and on what", () => {
 });
 
 test("an agent with no job and no open question waits for nothing, the main agent does not", () => {
-  const agents = [waiting("A", 20, {}), waiting("B", 20, { asked: "A" }), waiting("Main", 20, {})];
+  const agents = [waiting("A", 20, {}), waiting("B", 20, { asked: "A" }), waiting("C", 20, { service: "server" }), waiting("Main", 20, {})];
   const text = decide(situation(agents))?.text;
   expect(text).toContain("- A (task), for 20 min: waits for nothing: wake it");
   expect(text).toContain("- B (task), for 20 min, on an answer from A");
+  expect(text).toContain("- C (task), for 20 min, on its service server");
   expect(text).not.toContain("you, for");
 });
 

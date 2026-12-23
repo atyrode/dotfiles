@@ -19,12 +19,16 @@ export interface Report {
   jobs: { id: string; label: string; agent?: string }[];
   /** While waiting without a job: the agent it asked last. */
   asked?: string;
+  /** While waiting without either: the service it started last, which may still report. */
+  service?: string;
 }
 
 /** Follows this session and calls `report` when it starts to work, to wait, or ends. */
 function followSession(pi: ExtensionAPI, report: (own: Report) => void): void {
   let own: Report | undefined;
   let asked: string | undefined;
+  let service: string | undefined;
+  let blocked = false; // in a `wait`, or paused for background work: not while it thinks about a result
 
   function set(ctx: ExtensionContext, state: Report["state"]) {
     if (own?.state === state && state !== "waiting") return;
@@ -40,13 +44,14 @@ function followSession(pi: ExtensionAPI, report: (own: Report) => void): void {
       since: own?.state === state ? own.since : Date.now(),
       jobs,
       asked: question,
+      service: state === "waiting" && running.length === 0 && !question ? service : undefined,
     };
     report(own);
   }
 
   pi.on("session_start", (_event, ctx) => {
     ctx.setInterval(() => {
-      if (own?.state === "waiting") set(ctx, "waiting");
+      if (blocked && own?.state === "waiting") set(ctx, "waiting");
     }, LOOK_AGAIN_MS);
   });
   // The agent it asked has answered: the next wait is not for that answer.
@@ -56,6 +61,7 @@ function followSession(pi: ExtensionAPI, report: (own: Report) => void): void {
   });
   pi.on("agent_start", (_event, ctx) => {
     asked = undefined;
+    blocked = false;
     set(ctx, "working");
   });
   pi.on("tool_execution_start", (event, ctx) => {
@@ -63,9 +69,22 @@ function followSession(pi: ExtensionAPI, report: (own: Report) => void): void {
       const peer = /^agent:\/\/([^/?]+)$/.exec((event.args as { path?: string } | undefined)?.path ?? "")?.[1];
       if (peer && peer !== "all") asked = peer;
     }
+    if (event.toolName === "bash") service = (event.args as { name?: string } | undefined)?.name || service;
+    blocked = event.toolName === "wait";
     set(ctx, event.toolName === "wait" ? "waiting" : "working");
   });
-  pi.on("agent_end", (event, ctx) => set(ctx, event.awaitingAsyncWork ? "waiting" : "ended"));
+  pi.on("tool_execution_end", (event) => {
+    if (event.toolName === "wait") blocked = false;
+    // A shell redirect to agent://… asks too. OMP adds this line to the command's result.
+    if (event.toolName !== "bash") return;
+    const text = JSON.stringify((event.result as { content?: unknown } | undefined)?.content ?? "");
+    const peer = [...text.matchAll(/\[agent:\/\/([^\s/?\]:]+): Delivered to /g)].at(-1)?.[1];
+    if (peer && peer !== "all") asked = peer;
+  });
+  pi.on("agent_end", (event, ctx) => {
+    blocked = event.awaitingAsyncWork === true;
+    set(ctx, blocked ? "waiting" : "ended");
+  });
   pi.on("session_shutdown", (_event, ctx) => set(ctx, "ended"));
 }
 

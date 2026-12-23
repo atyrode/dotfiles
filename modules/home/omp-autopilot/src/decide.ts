@@ -50,8 +50,9 @@ export function duration(milliseconds: number): string {
   return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
 }
 
-export function waitsFor({ jobs, asked }: Report): string {
+export function waitsFor({ jobs, asked, service }: Report): string {
   if (asked) return `an answer from ${asked}`;
+  if (service) return `its service ${service}`;
   if (jobs.length === 0) return "a message";
   const names = jobs.slice(0, 3).map((job) => job.agent ?? `${job.id} (${job.label.slice(0, 40)})`);
   return names.join(", ") + (jobs.length > 3 ? ` and ${jobs.length - 3} more` : "");
@@ -60,7 +61,7 @@ export function waitsFor({ jobs, asked }: Report): string {
 /** One waiting agent, as the check and `/waiting` name it. */
 export function waitLine(agent: Report, who: string, now: number): string {
   // No job of its own and no question open: nothing will end this wait, as after a `wait` begun beside its command.
-  const nothing = agent.type !== "main" && !agent.asked && agent.jobs.length === 0;
+  const nothing = agent.type !== "main" && !agent.asked && !agent.service && agent.jobs.length === 0;
   return `${who}, for ${duration(now - agent.since)}${nothing ? ": waits for nothing: wake it" : `, on ${waitsFor(agent)}`}`;
 }
 

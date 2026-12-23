@@ -9,12 +9,17 @@ description: How to act on an autopilot "Waiting:" message or a check for lost r
 
 It states facts: who has waited, for how long, and on what. Each wait is named once. Act on it, then go on. If every open piece needs a result, say in one line which, and wait.
 
-1. **An agent waits for an answer:** give it, or tell the agent how to go on without it.
-2. **An agent waits for a result:** give it a piece that does not need that result, or let it end and start again when the result is there.
-3. **You wait:** start the next piece that needs nobody. Prepare what will follow the result: the review, the next change, the question to ask.
-4. **What it waits for is no longer needed:** stop it.
+1. **An agent waits for nothing:** it has no job and no open question, so nothing ends its wait. Wake it with a message.
+2. **An agent waits for an answer:** give it, or tell the agent how to go on without it.
+3. **An agent waits for a result:** give it a piece that does not need that result, or let it end and start again when the result is there.
+4. **You wait:** start the next piece that needs nobody. Prepare what will follow the result: the review, the next change, the question to ask.
+5. **What it waits for is no longer needed:** stop it.
 
 Do not invent work to look busy. `/waiting` shows the operator the current list, and the Agent Hub shows each agent.
+
+## Before you wait
+
+First the command or the agent, then `wait` in the next step. A `wait` begun in the same step starts before the job exists: it finds nothing and blocks on a message, although the command may be long done.
 
 ## A check that no request was lost
 

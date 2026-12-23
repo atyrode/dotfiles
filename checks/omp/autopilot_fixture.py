@@ -21,6 +21,8 @@ require, put = context.require, context.put
 # waits before it reaches the model. While "full" exists an answer reports a full
 # context, which OMP compacts after the run; "hold-summary" makes that wait.
 #
+# While "hold-agents" exists, only the answers to subagents wait.
+#
 # The answer reports the check for lost requests as done, unless "unfinished" exists.
 # "RUN [[tool, arguments], ...]" in a prompt makes the main agent call these
 # tools one after another, "DO [...]" in an assignment does so for a subagent.
@@ -67,7 +69,8 @@ export default (pi) => {
       const answer = asked && !existsSync(join(process.env.HOME, "unfinished")) ? `Fixture answer\\n${asked[1]}` : "Fixture answer";
       const input = !summary && existsSync(join(process.env.HOME, "full")) ? 128000 : 1;
       const finish = () => {
-        if (existsSync(join(process.env.HOME, summary ? "hold-summary" : "hold"))) return setTimeout(finish, 20);
+        if (existsSync(join(process.env.HOME, summary ? "hold-summary" : "hold"))
+          || (agent && existsSync(join(process.env.HOME, "hold-agents")))) return setTimeout(finish, 20);
         const reason = toolCall ? "toolUse" : "stop";
         const message = {
           role: "assistant", content: [toolCall || { type: "text", text: answer }],

@@ -25,7 +25,9 @@ policy ([Questions to the operator](../agents/AGENTS.md)).
 ## The regular check
 
 When an agent has waited too long, the main agent gets one message with the
-facts and the question of what can start now. Two agents that wait for each
+facts and the question of what can start now. An agent with no job and no open
+question is named as waiting for nothing: nothing would end its wait, as after
+a `wait` begun in the same step as its command. Two agents that wait for each
 other need no check: OMP ends such a wait itself and says so.
 
 | | Away | Available | Fast |

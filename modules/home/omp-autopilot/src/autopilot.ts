@@ -1,7 +1,7 @@
 // Notices waiting agents and acts on the operator's autonomy dial. See ../README.md.
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { type Report, trackAgents } from "./agents.ts";
-import { decide, duration, LIMITS, type Limits, waitKey, waitsFor } from "./decide.ts";
+import { decide, LIMITS, type Limits, waitKey, waitLine } from "./decide.ts";
 import { trackDelivery } from "./delivery.ts";
 import { type DialState, type Mode, modeOf, registerDial } from "./dial.ts";
 import { lowerCommands } from "./priority.ts";
@@ -116,7 +116,7 @@ export function autopilot(pi: ExtensionAPI, limits: Record<Mode, Limits> = LIMIT
       const lines = [
         `${agentCount(reporting.length + silent.length)}: ${reporting.length - waiting.length} working, ${waiting.length} waiting`
           + (silent.length > 0 ? `, ${silent.length} not reporting` : ""),
-        ...waiting.map((agent) => `${agent.id} (${agent.type}), for ${duration(now - agent.since)}, on ${waitsFor(agent)}`),
+        ...waiting.map((agent) => waitLine(agent, `${agent.id} (${agent.type})`, now)),
       ];
       if (silent.length > 0) lines.push(`Not reporting, because they started before this version of the plugin: ${silent.join(", ")}`);
       ctx.ui.notify(reporting.length + silent.length === 0 ? "No agent runs" : lines.join("\n"), "info");

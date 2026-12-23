@@ -203,6 +203,40 @@ threading.Thread(target=work).start()
         require("Asker (task)" in session.notes[-1] and "on an answer from W0" in session.notes[-1],
                 f"the question is not shown: {session.notes[-1]}")
 
+    # A wait that nothing ends: no job and no open question. An answered question is no longer open.
+    with Session(home, tools=TOOLS, settings=SETTINGS) as session:
+        asker = [["write", {"path": "agent://Answerer", "content": "Which one?"}], *[WAIT] * 12]
+        answerer = [WAIT, ["write", {"path": "agent://Asker", "content": "The first."}], *WAITS]
+        session.send(run(spawn(Idle=[WAIT] * 12, Asker=asker, Answerer=answerer), until_released(home)))
+
+        def for_nothing(name):
+            return any(line.startswith(f"{name} (task), for ") and line.endswith(": waits for nothing: wake it")
+                       for line in listed(session).splitlines())
+        wait_for(lambda: for_nothing("Idle"), "the agent that waits for nothing")
+        wait_for(lambda: for_nothing("Asker"), "the agent whose question was answered")
+        require(not for_nothing("Answerer"), f"an agent with a job does not wait for nothing: {session.notes[-1]}")
+        put(home / "release", "")
+    (home / "release").unlink()
+
+    # Waits that something ends: a question asked through the shell, a service of its own, and
+    # a job that just ended, on which the agent is still thinking.
+    with Session(home, tools=TOOLS, settings=SETTINGS) as session:
+        shell = [["bash", {"command": "echo 'Which one?' > agent://Answerer"}], *[WAIT] * 12]
+        service = [["bash", {"command": "sleep 40", "name": "fixture-service"}], *[WAIT] * 12]
+        thinker = [["bash", {"command": f"while [ ! -e {home / 'done'} ]; do sleep 0.2; done &"}], WAIT]
+        session.send(run(spawn(Answerer=[until_released(home)], Shell=shell, Served=service, Thinker=thinker),
+                         until_released(home)))
+        lists(session, "Shell (task), for ", "on an answer from Answerer", "on its service fixture-service", "Thinker (task)")
+        put(home / "hold-agents", "")
+        put(home / "done", "")
+        time.sleep(13)  # Longer than between two looks for jobs.
+        text = listed(session)
+        require(not any("waits for nothing" in line for line in text.splitlines()), f"they all wait for something: {text}")
+        put(home / "release", "")
+        (home / "hold-agents").unlink()
+    (home / "release").unlink()
+    (home / "done").unlink()
+
     # Only a lead starts agents, four at once.
     with Session(home, tools=TOOLS, settings=SETTINGS) as session:
         put(home / ".omp/agent/config.yml", json.dumps({"extensions": [str(package.resolve())]}))

@@ -48,29 +48,41 @@ in
   };
 
   services.caddy.virtualHosts = {
-    "myparcelle.tyrode.dev".extraConfig = ''
-      import dev_gate_traces
-      # The CI webhook: exactly this method and path, a 1 MB body at most, case-sensitive on the raw request URI, to the loopback receiver
-      # (myParcelle scripts/ci/status-hook.ts, the operator's user unit myparcelle-ci-hook). The receiver
-      # authenticates every delivery by GitHub's HMAC signature; nothing else of the host reaches it.
-      @ciHook {
-        expression `{http.request.method} == "POST" && {http.request.orig_uri} == "/_hooks/github"`
-      }
-      handle @ciHook {
-        request_body {
-          max_size 1MB
+    "myparcelle.tyrode.dev" = {
+      # Until 15 January 2027, then back to the default ten files: an old tab
+      # that asks without pause fills one of them (100 MB, about 5 MB once
+      # compressed) every 22 minutes. This holds more than three weeks of it in
+      # about 8 GB; nothing older than 30 days is kept.
+      logFormat = ''
+        output file /var/log/caddy/access-myparcelle.tyrode.dev.log {
+          roll_keep 1600
+          roll_keep_for 30d
         }
-        reverse_proxy 127.0.0.1:4310 {
-          import dev_gate_hook_refused
+      '';
+      extraConfig = ''
+        import dev_gate_traces
+        # The CI webhook: exactly this method and path, a 1 MB body at most, case-sensitive on the raw request URI, to the loopback receiver
+        # (myParcelle scripts/ci/status-hook.ts, the operator's user unit myparcelle-ci-hook). The receiver
+        # authenticates every delivery by GitHub's HMAC signature; nothing else of the host reaches it.
+        @ciHook {
+          expression `{http.request.method} == "POST" && {http.request.orig_uri} == "/_hooks/github"`
         }
-      }
-      import dev_gate_door
-      handle {
-        import dev_gate
-        encode zstd gzip
-        reverse_proxy 127.0.0.1:4173
-      }
-    '';
+        handle @ciHook {
+          request_body {
+            max_size 1MB
+          }
+          reverse_proxy 127.0.0.1:4310 {
+            import dev_gate_hook_refused
+          }
+        }
+        import dev_gate_door
+        handle {
+          import dev_gate
+          encode zstd gzip
+          reverse_proxy 127.0.0.1:4173
+        }
+      '';
+    };
     "auth.myparcelle.tyrode.dev".extraConfig = ''
       import dev_gate_traces
       import dev_gate_previews

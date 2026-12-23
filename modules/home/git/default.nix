@@ -122,7 +122,7 @@ in
       {
         "git/allowed_signers".source = ./allowed-signers;
         "git/hooks/commit-msg" = {
-          source = ./commit-msg;
+          text = hooks.commitMsg;
           executable = true;
         };
         # The scanners are store paths inside the hooks, not packages on PATH,

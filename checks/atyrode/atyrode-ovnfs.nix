@@ -173,6 +173,12 @@ pkgs.runCommand "check-atyrode-ovnfs"
     # Copied names: a mirror and a dropped branch nobody else holds, a mirror of a
     # commit the origin has, and an origin that cannot be asked.
     stray() { git -C "$TMPDIR/checkouts/$1" commit-tree -m "only here $1" -p HEAD 'HEAD^{tree}'; }
+    # An own branch the folder has only as a copy of a branch the origin dropped.
+    make_checkout "$TMPDIR/checkouts/own-under-origin"
+    own="$(stray own-under-origin)"
+    git -C "$TMPDIR/checkouts/own-under-origin" update-ref refs/heads/wip "$own"
+    git -C "$seed_repo" fetch -q "$TMPDIR/checkouts/own-under-origin" "$own"
+    git -C "$seed_repo" update-ref refs/remotes/origin/wip "$own"
     for name in last-mirror last-origin served-mirror unasked unasked-origin pair-b pair-c; do
       make_checkout "$TMPDIR/checkouts/$name"
     done
@@ -309,6 +315,7 @@ pkgs.runCommand "check-atyrode-ovnfs"
           {name:"last-origin",      id:"ID-ORIGIN",   path:($root+"/last-origin"),      git:true,  touched:$old_ts},
           {name:"served-mirror",    id:"ID-SERVED",   path:($root+"/served-mirror"),    git:true,  touched:$old_ts},
           {name:"unasked",          id:"ID-UNASKED",  path:($root+"/unasked"),          git:true,  touched:$old_ts},
+          {name:"own-under-origin", id:"ID-OWNORIGIN", path:($root+"/own-under-origin"), git:true, touched:$old_ts, source:$seed_repo},
           {name:"unasked-origin",   id:"ID-UNORIGIN", path:($root+"/unasked-origin"),   git:true,  touched:$old_ts},
           {name:"pair-b",           id:"ID-PAIRB",    path:($root+"/pair-b"),           git:true,  touched:$old_ts, source:$seed_repo},
           {name:"pair-c",           id:"ID-PAIRC",    path:($root+"/pair-c"),           git:true,  touched:$old_ts, source:$seed_repo},
@@ -450,6 +457,8 @@ pkgs.runCommand "check-atyrode-ovnfs"
       grep -q "^skip $name: remote-unknown" "$TMPDIR/dry.out" \
         || { echo "FAIL: $name: $(cat "$TMPDIR/dry.out")" >&2; exit 1; }
     done
+    grep -q "^skip own-under-origin: last copies (1 commits: $own)$" "$TMPDIR/dry.out" \
+      || { echo "FAIL: own-under-origin: $(cat "$TMPDIR/dry.out")" >&2; exit 1; }
     for name in pair-b pair-c; do
       grep -q "^skip $name: last copies (1 commits: $pair)$" "$TMPDIR/dry.out" \
         || { echo "FAIL: $name: $(cat "$TMPDIR/dry.out")" >&2; exit 1; }
@@ -471,12 +480,50 @@ pkgs.runCommand "check-atyrode-ovnfs"
     grep -qxF 'rm --if-id ID-OLD --if-touched '"$old_ts"' -- clean-old' "$TMPDIR/ovnfs-rm.log" \
       || { echo "FAIL: unexpected rm argv: $(cat "$TMPDIR/ovnfs-rm.log")" >&2; exit 1; }
     grep -q -- '-- served-mirror$' "$TMPDIR/ovnfs-rm.log"
-    ! grep -qE -- '-- (last-mirror|last-origin|unasked|unasked-origin|pair-b|pair-c)$' "$TMPDIR/ovnfs-rm.log"
+    ! grep -qE -- '-- (last-mirror|last-origin|unasked|unasked-origin|pair-b|pair-c|own-under-origin)$' "$TMPDIR/ovnfs-rm.log"
     test "$(wc -l < "$TMPDIR/ovnfs-rm.log")" = 7 \
       || { echo "FAIL: unexpected number of rm calls: $(cat "$TMPDIR/ovnfs-rm.log")" >&2; exit 1; }
 
     kill "$busy_pid" 2>/dev/null || true
     wait "$busy_pid" 2>/dev/null || true
+
+    # A private copy left broken by a killed run is made again.
+    for cache in "$HOME"/.cache/atyrode/ovnfs-remote/*.git; do
+      rm "$cache/HEAD"
+      : > "$cache/packed-refs.lock"
+    done
+    PATH="$TMPDIR/bin:$PATH" atyrode ovnfs clean --dry-run >"$TMPDIR/healed.out" 2>"$TMPDIR/healed.err"
+    grep -q '^would remove served-mirror ' "$TMPDIR/healed.out" \
+      || { echo "FAIL: broken copy not healed: $(cat "$TMPDIR/healed.out")" >&2; exit 1; }
+
+    # A branch written while the origin is fetched keeps the checkout. git runs
+    # this hook for the fetch of an empty private copy.
+    make_checkout "$TMPDIR/checkouts/late"
+    served="$(stray late)"
+    git -C "$TMPDIR/checkouts/late" push -q origin "$served:refs/pull/8/head" 2>/dev/null
+    git -C "$TMPDIR/checkouts/late" update-ref refs/remotes/ovnfs/gone/HEAD "$served"
+    cat > "$TMPDIR/late-hook" <<EOF
+    #!${pkgs.runtimeShell}
+    (
+      unset GIT_DIR GIT_OBJECT_DIRECTORY GIT_QUARANTINE_PATH
+      cd "$TMPDIR/checkouts/late"
+      git update-ref refs/heads/late "\$(git commit-tree -p HEAD -m late 'HEAD^{tree}')"
+    ) >/dev/null 2>&1
+    exec "\$@"
+    EOF
+    chmod +x "$TMPDIR/late-hook"
+    git config --global uploadpack.packObjectsHook "$TMPDIR/late-hook"
+    jq -n --arg path "$TMPDIR/checkouts/late" --arg ts "$old_ts" \
+      '{checkouts:[{name:"late", id:"ID-LATE", path:$path, git:true, touched:$ts}], snapshots:[]}' \
+      > "$TMPDIR/ovnfs-list.json"
+    rm -rf "$HOME/.cache/atyrode/ovnfs-remote"
+    : > "$TMPDIR/ovnfs-rm.log"
+    PATH="$TMPDIR/bin:$PATH" atyrode ovnfs clean >"$TMPDIR/late.out" 2>"$TMPDIR/late.err"
+    git config --global --unset uploadpack.packObjectsHook
+    git -C "$TMPDIR/checkouts/late" rev-parse -q --verify refs/heads/late >/dev/null \
+      || { echo "FAIL: the hook did not run" >&2; exit 1; }
+    test ! -s "$TMPDIR/ovnfs-rm.log" \
+      || { echo "FAIL: removed a branch written during the fetch: $(cat "$TMPDIR/late.out")" >&2; exit 1; }
 
     # Session lifecycle tests: PATH restoration, exit-code propagation, and safe exit cleanup.
     # Place a fake `git` in user-bin that delegates to real git so session's git calls work

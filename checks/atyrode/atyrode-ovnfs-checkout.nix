@@ -96,15 +96,18 @@ pkgs.runCommand "check-atyrode-ovnfs-checkout"
     FAKE_OVNFS_FINISHED=2099-01-01T00:00:00Z checkout slower >/dev/null || fail 'second checkout from a slow capture'
     test "$(grep -c '^new ' "$FAKE_OVNFS/calls.log")" = $((created + 1)) || fail 'a slow template was not forked'
 
-    # A template that is never clean: one is made, removed again, and the
-    # checkout opens on its own capture.
+    # A template that is never clean is kept, named, and no further one is made:
+    # the checkouts open on captures of their own.
     ovnfs rm -- "$tpl-2"
     created="$(grep -c '^new ' "$FAKE_OVNFS/calls.log")"
     own_capture="$(FAKE_OVNFS_UNCLEAN=1 checkout unclean)" || fail 'a bad template stopped the checkout'
     test "$(git -C "$own_capture" rev-parse HEAD)" = "$(tip)" || fail 'the fallback is not at the tip'
     test "$(grep -c '^new ' "$FAKE_OVNFS/calls.log")" = $((created + 2)) || fail 'more than one template was made'
-    grep -q 'it is not a clean checkout' "$TMPDIR/err" || fail 'the reason was not said'
-    [[ " $(names) " != *" $tpl-2 "* ]] || fail 'the unusable template was left'
+    grep -q "$tpl-2 (it is not a clean checkout)" "$TMPDIR/err" || fail 'the template was not named'
+    FAKE_OVNFS_UNCLEAN=1 checkout unclean-again >/dev/null || fail 'second checkout beside a bad template'
+    test "$(grep -c '^new ' "$FAKE_OVNFS/calls.log")" = $((created + 3)) || fail 'another template was made'
+    rm "$FAKE_OVNFS/co/$tpl-2/stray"
+    ovnfs rm -- "$tpl-2"
 
     # Refusals leave nothing behind.
     before="$(names)"
@@ -134,13 +137,22 @@ pkgs.runCommand "check-atyrode-ovnfs-checkout"
     echo "ID-OLD 0 $stamp" > "$records/tpl-app-20200101"
     echo "ID-WRITTEN 0 2020-01-02T00:00:00Z" > "$records/tpl-app-20200102"
     echo "ID-ELSE 0 $stamp" > "$records/tpl-app-20200103"
-    mkdir -p "$FAKE_OVNFS/gone"
-    jq --arg path "$FAKE_OVNFS/gone" '(.checkouts[] | select(.id == "ID-OLD")).path = $path' \
-      "$FAKE_OVNFS/state.json" > "$TMPDIR/state" && cp "$TMPDIR/state" "$FAKE_OVNFS/state.json"
+    # ID-OLD is a clean copy; ID-LAST holds the last copy of a commit under a mirror.
+    for dir in gone last; do
+      git clone -q "$url" "$FAKE_OVNFS/$dir"
+      git -C "$FAKE_OVNFS/$dir" checkout -q --detach
+    done
+    git -C "$FAKE_OVNFS/last" update-ref refs/remotes/ovnfs/gone/HEAD \
+      "$(git -C "$FAKE_OVNFS/last" commit-tree -m only -p HEAD 'HEAD^{tree}')"
+    echo "ID-LAST 0 $stamp" > "$records/tpl-app-20200106"
+    jq --arg gone "$FAKE_OVNFS/gone" --arg last "$FAKE_OVNFS/last" --arg now "$stamp" --arg source "$TMPDIR/app" '
+      (.checkouts[] | select(.id == "ID-OLD")).path = $gone
+      | .checkouts += [{name:"tpl-app-20200106", id:"ID-LAST", path:$last, source:$source, git:true, created:$now, touched:$now}]
+    ' "$FAKE_OVNFS/state.json" > "$TMPDIR/state" && cp "$TMPDIR/state" "$FAKE_OVNFS/state.json"
     checkout fifth >/dev/null || fail 'checkout with old templates about'
     left="$(names)"
     [[ " $left " != *" tpl-app-20200101 "* ]] || fail "an old template stayed: $left"
-    [[ " $left " == *" tpl-app-20200102 tpl-app-20200103 "* && " $left " == *" $tpl "* ]] || fail "a template was lost: $left"
+    [[ " $left " == *" tpl-app-20200102 tpl-app-20200103 tpl-app-20200106 "* && " $left " == *" $tpl "* ]] || fail "a template was lost: $left"
     test "$(jq -r '[.snapshots[].id | select(startswith("s-"))] | sort | join(" ")' "$FAKE_OVNFS/state.json")" = 's-other s-used' \
       || fail "snapshots: $(jq -c .snapshots "$FAKE_OVNFS/state.json")"
 

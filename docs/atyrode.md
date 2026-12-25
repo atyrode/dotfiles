@@ -486,15 +486,15 @@ template was made.
   under `~/.local/state/atyrode/ovnfs-templates`, and it is forked only while it
   still looks so (ignored writes move `touched`), is clean, detached on the
   default branch and holds no commit the folder lacks. An unusable one is
-  removed when nothing wrote through it and no process is in it, and is named
-  otherwise.
+  removed when nothing wrote through it and `ovnfs clean`'s checks let it go,
+  and is named otherwise.
 - A call makes at most one template. If none can be forked, `NAME` opens on a
   capture of its own, as `ovnfs new --rev`, and one line says why.
 - Callers at the same time make one template: the daemon gives a name to one
   of them, and the others wait for it.
 - A fork's source is the folder, not the template, and a fork does not need its
   template once made. The command removes the folder's untouched templates of
-  earlier days that no process is in, then the snapshots their forks left once
+  earlier days that pass the same checks, then the snapshots their forks left once
   nothing sits on them. A written template is kept.
 
 `atyrode session NAME --origin URL` opens its checkout the same way and launches
@@ -544,9 +544,13 @@ hours) removes eligible checkouts only when every safety guard passes:
   (`last copies`, with the ids). A checkout copies the folder's mirrors of other
   checkouts (`refs/remotes/ovnfs/*`) and names of branches GitHub may since have
   dropped. Those commits must be reachable from a name of the folder
-  (remote-tracking ones aside: a fetch or a removal drops them) or from a branch, tag or pull request head the
+  (remote-tracking ones aside: a fetch or a removal drops them), the checkout's
+  own branches and tags included, or from a branch, tag or pull request head the
   origin serves now, fetched into `~/.cache/atyrode/ovnfs-remote`. An origin
-  that cannot be asked keeps the checkout (`remote-unknown`).
+  that cannot be asked keeps the checkout (`remote-unknown`). The checkout's
+  names are read again after anything was fetched. Known limit: a commit that
+  only the reflog of `HEAD` or of a branch holds (amended, reset or rebased
+  away) is not looked for, and goes with the checkout.
 - Removal runs `ovnfs rm --if-id <id> --if-touched <ts> -- <name>`, never
   `--force` and never `ovnfs prune`.
 

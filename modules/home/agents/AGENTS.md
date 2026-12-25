@@ -145,6 +145,12 @@ reads its keys. Measured on 25 December 2026 over the same 30 seconds, helpers
 at work everywhere: a four-day-old chat with twelve agents hung eleven times for
 more than 0.1 s; three tabs with four to eight helpers each, once in all.
 
+Before building a workaround around OMP or Tern, or explaining why one of them is
+slow, read how they intend it: `omp://` holds OMP's manual and is allowed for
+this, and `tern docs search WORDS` and `tern docs PAGE` hold Tern's. Why: on 25
+December 2026 a hidden background setup with scripts of its own was nearly built
+for what an ordinary tab does.
+
 Write all code an agent authors (pilots and diagnostics included) in a checkout
 on a branch and push it; `/tmp` holds only disposable output. Why: approved
 pilot code that lived only in a `/tmp` directory was nearly lost.

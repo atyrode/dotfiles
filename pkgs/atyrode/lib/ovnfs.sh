@@ -165,9 +165,9 @@ _ovnfs_remote_copy() { # url source_objects
 }
 
 # Sets _ovnfs_lost to "N commits: ID ..." for those under the checkout's
-# remote-tracking refs that neither a name of the source folder (its copies of
-# remote branches aside) nor the remote reaches, empty when there are none. Fails
-# when that cannot be told.
+# remote-tracking refs that neither a name of the source folder (remote-tracking
+# ones aside) nor the remote reaches, empty when there are none. Fails when that
+# cannot be told.
 _ovnfs_last_copies() { # checkout_path source_path
   local tips names='' url objects source_objects='' left tip ref
   _ovnfs_lost=''
@@ -175,9 +175,10 @@ _ovnfs_last_copies() { # checkout_path source_path
   [[ -n "$tips" ]] || return 0
   if [[ -n "$2" ]]; then
     while read -r tip ref; do
-      # The folder's remote-tracking names go with any fetch once the remote has
-      # dropped the branch; the remote itself is asked below.
-      [[ "$ref" == refs/remotes/* && "$ref" != refs/remotes/ovnfs/* ]] || names+="^$tip"$'\n'
+      # The folder's remote-tracking names hold nothing for long: a fetch drops
+      # a branch the remote no longer has, and removing a checkout drops its
+      # mirror. The remote itself is asked below.
+      [[ "$ref" == refs/remotes/* ]] || names+="^$tip"$'\n'
     done < <(GIT_OPTIONAL_LOCKS=0 git -C "$2" for-each-ref --format='%(objectname) %(refname)' 2>/dev/null)
     for ref in refs/stash refs/omp/discarded; do
       while read -r tip; do names+="^$tip"$'\n'; done < <(_ovnfs_save_ids "$2" "$ref")

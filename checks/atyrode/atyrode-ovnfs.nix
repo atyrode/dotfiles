@@ -170,6 +170,17 @@ pkgs.runCommand "check-atyrode-ovnfs"
     git -C "$TMPDIR/checkouts/only-origin-head" update-ref -d refs/remotes/origin/main
     make_checkout "$TMPDIR/checkouts/busy-cwd"
     make_checkout "$TMPDIR/checkouts/refused"
+    # Copied names: a mirror and a dropped branch nobody else holds, a mirror of a
+    # commit the origin has, and an origin that cannot be asked.
+    stray() { git -C "$TMPDIR/checkouts/$1" commit-tree -m "only here $1" -p HEAD 'HEAD^{tree}'; }
+    for name in last-mirror last-origin served-mirror unasked; do make_checkout "$TMPDIR/checkouts/$name"; done
+    git -C "$TMPDIR/checkouts/last-mirror" update-ref refs/remotes/ovnfs/gone/HEAD "$(stray last-mirror)"
+    git -C "$TMPDIR/checkouts/last-origin" update-ref refs/remotes/origin/gone "$(stray last-origin)"
+    served="$(stray served-mirror)"
+    git -C "$TMPDIR/checkouts/served-mirror" push -q origin "$served:refs/pull/7/head" 2>/dev/null
+    git -C "$TMPDIR/checkouts/served-mirror" update-ref refs/remotes/ovnfs/gone/HEAD "$served"
+    git -C "$TMPDIR/checkouts/unasked" update-ref refs/remotes/ovnfs/gone/HEAD "$(stray unasked)"
+    git -C "$TMPDIR/checkouts/unasked" remote set-url origin "file://$TMPDIR/absent.git"
     mkdir -p "$TMPDIR/checkouts/non-git"
 
     # Commits and ignored files. The source has an unpushed side branch and
@@ -275,6 +286,10 @@ pkgs.runCommand "check-atyrode-ovnfs"
           {name:"unpushed",         id:"ID-UNPUSHED", path:($root+"/unpushed"),         git:true,  touched:$old_ts},
           {name:"only-origin-head", id:"ID-SYMREF",   path:($root+"/only-origin-head"), git:true,  touched:$old_ts},
           {name:"busy-cwd",         id:"ID-BUSY",     path:($root+"/busy-cwd"),         git:true,  touched:$old_ts},
+          {name:"last-mirror",      id:"ID-MIRROR",   path:($root+"/last-mirror"),      git:true,  touched:$old_ts},
+          {name:"last-origin",      id:"ID-ORIGIN",   path:($root+"/last-origin"),      git:true,  touched:$old_ts},
+          {name:"served-mirror",    id:"ID-SERVED",   path:($root+"/served-mirror"),    git:true,  touched:$old_ts},
+          {name:"unasked",          id:"ID-UNASKED",  path:($root+"/unasked"),          git:true,  touched:$old_ts},
           {name:"refused",          id:"ID-REFUSED",  path:($root+"/refused"),          git:true,  touched:$old_ts},
           {name:"non-git",          id:"ID-NONGIT",   path:($root+"/non-git"),          git:false, touched:$old_ts}
         ],
@@ -403,6 +418,14 @@ pkgs.runCommand "check-atyrode-ovnfs"
     grep -qxF 'skip only-origin-head: unpushed' "$TMPDIR/dry.out"
     grep -qxF 'skip busy-cwd: busy' "$TMPDIR/dry.out"
     grep -qxF 'skip non-git: non-git' "$TMPDIR/dry.out"
+    for name in last-mirror last-origin; do
+      grep -q "^skip $name: last copies (1 commits: [0-9a-f]\{40\})$" "$TMPDIR/dry.out" \
+        || { echo "FAIL: $name: $(cat "$TMPDIR/dry.out")" >&2; exit 1; }
+    done
+    grep -q '^would remove served-mirror ' "$TMPDIR/dry.out" \
+      || { echo "FAIL: served-mirror: $(cat "$TMPDIR/dry.out")" >&2; exit 1; }
+    grep -q '^skip unasked: remote-unknown' "$TMPDIR/dry.out" \
+      || { echo "FAIL: unasked: $(cat "$TMPDIR/dry.out")" >&2; exit 1; }
 
     index_mtime_after="$(python3 -c 'import os,sys; print(int(os.stat(sys.argv[1]).st_mtime))' "$TMPDIR/checkouts/clean-old/.git/index")"
     test "$index_mtime_before" = "$index_mtime_after" \
@@ -419,7 +442,9 @@ pkgs.runCommand "check-atyrode-ovnfs"
       || { echo "FAIL: expected refused skipped as rm-refused: $(cat "$TMPDIR/run.out")" >&2; exit 1; }
     grep -qxF 'rm --if-id ID-OLD --if-touched '"$old_ts"' -- clean-old' "$TMPDIR/ovnfs-rm.log" \
       || { echo "FAIL: unexpected rm argv: $(cat "$TMPDIR/ovnfs-rm.log")" >&2; exit 1; }
-    test "$(wc -l < "$TMPDIR/ovnfs-rm.log")" = 6 \
+    grep -q -- '-- served-mirror$' "$TMPDIR/ovnfs-rm.log"
+    ! grep -qE -- '-- (last-mirror|last-origin|unasked)$' "$TMPDIR/ovnfs-rm.log"
+    test "$(wc -l < "$TMPDIR/ovnfs-rm.log")" = 7 \
       || { echo "FAIL: unexpected number of rm calls: $(cat "$TMPDIR/ovnfs-rm.log")" >&2; exit 1; }
 
     kill "$busy_pid" 2>/dev/null || true

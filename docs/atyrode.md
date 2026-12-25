@@ -540,6 +540,13 @@ hours) removes eligible checkouts only when every safety guard passes:
   `.direnv`, `var/tsgo`, and in `test-results/` only `gate.json`, `gate/*.log`
   and `verify-receipt.json`. The folder names do not apply under `var/` and
   `test-results/`. Everything else, unknown folders included, counts.
+- It is not the last holder of a commit under its remote-tracking refs
+  (`last copies`, with the ids). A checkout copies the folder's mirrors of other
+  checkouts (`refs/remotes/ovnfs/*`) and names of branches GitHub may since have
+  dropped. Those commits must be reachable from a name of the folder (its
+  copies of remote branches aside) or from a branch, tag or pull request head the
+  origin serves now, fetched into `~/.cache/atyrode/ovnfs-remote`. An origin
+  that cannot be asked keeps the checkout (`remote-unknown`).
 - Removal runs `ovnfs rm --if-id <id> --if-touched <ts> -- <name>`, never
   `--force` and never `ovnfs prune`.
 

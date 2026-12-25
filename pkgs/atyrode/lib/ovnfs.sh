@@ -139,6 +139,65 @@ _ovnfs_commits_in_source() { # checkout_path source_path
     [[ -z "$missing" ]]
 }
 
+# A checkout starts from a copy of its source folder's remote-tracking refs: the
+# mirrors of other checkouts (refs/remotes/ovnfs/*) and names of branches GitHub
+# may since have dropped. When the folder and GitHub no longer hold a commit
+# under them, this checkout can be the last one that does.
+
+# Repositories fetched in this run, by URL.
+_ovnfs_fetched=""
+
+# A private copy of the refs URL serves now, pull request heads included, that
+# borrows the folder's objects. Sets _ovnfs_copy; fails when it cannot be asked.
+_ovnfs_remote_copy() { # url source_objects
+  local cache key
+  key="$(git hash-object --stdin <<<"$1")" || return 1
+  cache="${XDG_CACHE_HOME:-$HOME/.cache}/atyrode/ovnfs-remote/$key.git"
+  if [[ "$_ovnfs_fetched" != *" $key "* ]]; then
+    [[ -d "$cache" ]] || git init --quiet --bare "$cache" >/dev/null 2>&1 || return 1
+    [[ -z "$2" ]] || printf '%s\n' "$2" >"$cache/objects/info/alternates" || return 1
+    # --prune: a name the remote dropped holds nothing any more.
+    GIT_TERMINAL_PROMPT=0 git --git-dir="$cache" fetch --quiet --prune --no-tags --no-auto-gc "$1" \
+      '+refs/heads/*:refs/remotes/gh/*' '+refs/pull/*/head:refs/pull/*' '+refs/tags/*:refs/tags/*' >/dev/null 2>&1 || return 1
+    _ovnfs_fetched+=" $key "
+  fi
+  _ovnfs_copy="$cache"
+}
+
+# Sets _ovnfs_lost to "N commits: ID ..." for those under the checkout's
+# remote-tracking refs that neither a name of the source folder (its copies of
+# remote branches aside) nor the remote reaches, empty when there are none. Fails
+# when that cannot be told.
+_ovnfs_last_copies() { # checkout_path source_path
+  local tips names='' url objects source_objects='' left tip ref
+  _ovnfs_lost=''
+  tips="$(GIT_OPTIONAL_LOCKS=0 git -C "$1" for-each-ref --format='%(objectname)' refs/remotes/ 2>/dev/null)" || return 1
+  [[ -n "$tips" ]] || return 0
+  if [[ -n "$2" ]]; then
+    while read -r tip ref; do
+      # The folder's remote-tracking names go with any fetch once the remote has
+      # dropped the branch; the remote itself is asked below.
+      [[ "$ref" == refs/remotes/* && "$ref" != refs/remotes/ovnfs/* ]] || names+="^$tip"$'\n'
+    done < <(GIT_OPTIONAL_LOCKS=0 git -C "$2" for-each-ref --format='%(objectname) %(refname)' 2>/dev/null)
+    for ref in refs/stash refs/omp/discarded; do
+      while read -r tip; do names+="^$tip"$'\n'; done < <(_ovnfs_save_ids "$2" "$ref")
+    done
+    source_objects="$(git -C "$2" rev-parse --path-format=absolute --git-path objects 2>/dev/null)" || source_objects=''
+  fi
+  left="$(GIT_OPTIONAL_LOCKS=0 git -C "$1" rev-list --ignore-missing --stdin 2>/dev/null <<<"$tips"$'\n'"$names")" || return 1
+  [[ -n "$left" ]] || return 0
+
+  url="$(git -C "$1" remote get-url origin 2>/dev/null)" || return 1
+  _ovnfs_remote_copy "$url" "$source_objects" || return 1
+  objects="$(git -C "$1" rev-parse --path-format=absolute --git-path objects 2>/dev/null)" || return 1
+  names+="$(git --git-dir="$_ovnfs_copy" for-each-ref --format='^%(objectname)' 2>/dev/null)" || return 1
+  left="$(GIT_ALTERNATE_OBJECT_DIRECTORIES="$objects" git --git-dir="$_ovnfs_copy" rev-list --ignore-missing --stdin 2>/dev/null <<<"$tips"$'\n'"$names")" || return 1
+  [[ -n "$left" ]] || return 0
+  local -a lost
+  mapfile -t lost <<<"$left"
+  printf -v _ovnfs_lost '%d commits: %s' "${#lost[@]}" "${lost[*]:0:5}"
+}
+
 # Remove one checkout only if it is idle, clean (tracked and untracked), has no
 # stash or discarded-changes save its source folder does not list, has HEAD
 # reachable from a concrete remote-tracking ref, holds no commit or ignored file
@@ -246,6 +305,16 @@ _ovnfs_try_remove_checkout() { # ovnfs_bin name id path is_git touched min_age_s
   fi
   if [[ -n "$ignored" ]]; then
     _ovnfs_skip_reason="own ignored files ($ignored)"
+    return 1
+  fi
+
+  # Last, as it may fetch. Not in $(...), which would forget what was fetched.
+  if ! _ovnfs_last_copies "$path" "$source_path"; then
+    _ovnfs_skip_reason="remote-unknown (cannot tell whether its copied refs hold the last copy of a commit)"
+    return 1
+  fi
+  if [[ -n "$_ovnfs_lost" ]]; then
+    _ovnfs_skip_reason="last copies ($_ovnfs_lost)"
     return 1
   fi
 

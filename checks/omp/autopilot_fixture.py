@@ -192,11 +192,7 @@ class Session:
 
     def drain(self):
         """Reads the frames sent so far."""
-        self.rpc.counter += 1
-        request = f"away-{self.rpc.counter}"
-        self.rpc.process.stdin.write((json.dumps({"id": request, "type": "get_state"}) + "\n").encode())
-        self.rpc.process.stdin.flush()
-        self.until(lambda frame: frame.get("id") == request, "get_state")
+        self.rpc.request("get_state", allow_inference=True)
 
 
 def wait_for(done, what):

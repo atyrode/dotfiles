@@ -10,9 +10,9 @@ import uuid
 from autopilot_fixture import PROVIDER, Session, package, put, require, wait_for
 
 
-def checks(session):
-    """The lists in the latest request of the main agent."""
-    return [text for text in (session.requests() or [[]])[-1] if text.startswith("Check that no request")]
+def checks(session, request=-1):
+    """The lists in a request of the main agent, the latest unless another is named."""
+    return [text for text in (session.requests() or [[]])[request] if text.startswith("Check that no request")]
 
 
 def has(text, *parts, without=()):
@@ -337,8 +337,14 @@ with tempfile.TemporaryDirectory(prefix="autopilot-threads-") as temporary:
         wait_for(lambda: checks(session), "the first check")
         has(checks(session)[-1], "Below: 1 item,", "2 older items are left out", "do not say that it is", without=["The oldest."])
         nothing_new(session)
+        # What did not fit follows at the next look, in a list of its own. So read the request that
+        # brought this one, not the latest.
+        count = len(session.requests())
         session.send("/threads since 2026-01-01T00:00Z")
-        wait_for(lambda: "The oldest." in checks(session)[-1], "the check from a time on")
+        wait_for(lambda: len(session.requests()) > count, "the check from a time on")
+        has(checks(session, count)[-1], "The oldest.", "comes in the next list")
+        wait_for(lambda: len(session.requests()) > count + 1, "the rest of that check")
+        nothing_new(session)
         hears(session, "/threads since yesterday", "such as 2026-12-23T06:14Z")
 
         # Everything is older than the first check goes back: it says so, and does not claim a check.

@@ -306,6 +306,10 @@ pkgs.runCommand "check-atyrode-ovnfs"
         echo "\$!" > "$TMPDIR/omp-bg.pid"
         ;;
       fail) exit 42 ;;
+      HUP | TERM | KILL) kill -s "\$TEST_OMP_MODE" "\$\$" ;;
+      # What OMP's own handler does with SIGTERM.
+      caught) exit 143 ;;
+      wrapper) kill -s TERM "\$PPID" ;;
     esac
     exit 0
     EOF

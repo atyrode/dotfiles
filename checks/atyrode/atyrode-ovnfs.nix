@@ -469,6 +469,9 @@ pkgs.runCommand "check-atyrode-ovnfs"
         make_checkout "$TMPDIR/$template"
         git -C "$TMPDIR/$template" checkout -q --detach origin/main
       fi
+      local records="$HOME/.local/state/atyrode/ovnfs-templates"
+      mkdir -p "$records"
+      echo "ID-TPL $(git -C "$TMPDIR/$template" rev-parse HEAD) $new_ts" > "$records/$template"
       jq -n --arg name "$name" --arg id "ID-$name" --arg path "$dest" --arg ts "$new_ts" \
         --arg template "$template" --arg tpl_path "$TMPDIR/$template" --arg source "$seed_repo" \
         '{checkouts:[

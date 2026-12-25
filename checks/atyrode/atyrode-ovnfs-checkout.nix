@@ -74,16 +74,37 @@ pkgs.runCommand "check-atyrode-ovnfs-checkout"
     test "$(grep -c '^new ' "$FAKE_OVNFS/calls.log")" -ge 1
     ! grep -q '^new .*--name \(first\|second\|later\)' "$FAKE_OVNFS/calls.log" || fail 'a checkout was not a fork'
 
-    # A written template is not forked: untracked work in it, then an ignored
-    # file the daemon reports through `touched`.
+    # A changed template is not forked and, being someone's work, stays and is named.
     echo stray > "$FAKE_OVNFS/co/$tpl/stray"
-    third="$(checkout third)" || fail 'checkout beside a dirty template'
-    test ! -e "$third/stray" || fail 'a fork carries what was written in the template'
-    jq -e --arg name "$tpl-2" '.checkouts[] | select(.name == $name)' "$FAKE_OVNFS/state.json" >/dev/null || fail 'no second template'
-    jq --arg name "$tpl-2" '(.checkouts[] | select(.name == $name)).touched = "2099-01-01T00:00:00Z"' \
+    jq --arg name "$tpl" '(.checkouts[] | select(.name == $name)).touched = "2099-01-01T00:00:00Z"' \
       "$FAKE_OVNFS/state.json" > "$TMPDIR/state" && cp "$TMPDIR/state" "$FAKE_OVNFS/state.json"
-    checkout fourth >/dev/null || fail 'checkout beside a touched template'
-    jq -e --arg name "$tpl-3" '.checkouts[] | select(.name == $name)' "$FAKE_OVNFS/state.json" >/dev/null || fail 'a touched template was forked'
+    third="$(checkout third)" || fail 'checkout beside a changed template'
+    test ! -e "$third/stray" || fail 'a fork carries what was written in the template'
+    grep -q "$tpl (it was written since it was made)" "$TMPDIR/err" || fail 'the changed template was not named'
+    test "$(names)" = "first later second third $tpl $tpl-2" || fail "one new template expected: $(names)"
+
+    # A ref written into a template moves neither HEAD nor touched.
+    own="$(git -C "$FAKE_OVNFS/co/$tpl-2" commit-tree -m stray -p HEAD 'HEAD^{tree}')"
+    git -C "$FAKE_OVNFS/co/$tpl-2" update-ref refs/tags/stray "$own"
+    fourth="$(checkout fourth)" || fail 'checkout beside a template with a stray tag'
+    ! git -C "$fourth" rev-parse -q --verify refs/tags/stray >/dev/null || fail 'a fork carries a stray ref'
+
+    # A capture finished long after it was created is still forked.
+    ovnfs rm -- "$tpl-2"
+    created="$(grep -c '^new ' "$FAKE_OVNFS/calls.log")"
+    FAKE_OVNFS_FINISHED=2099-01-01T00:00:00Z checkout slow >/dev/null || fail 'checkout from a slow capture'
+    FAKE_OVNFS_FINISHED=2099-01-01T00:00:00Z checkout slower >/dev/null || fail 'second checkout from a slow capture'
+    test "$(grep -c '^new ' "$FAKE_OVNFS/calls.log")" = $((created + 1)) || fail 'a slow template was not forked'
+
+    # A template that is never clean: one is made, removed again, and the
+    # checkout opens on its own capture.
+    ovnfs rm -- "$tpl-2"
+    created="$(grep -c '^new ' "$FAKE_OVNFS/calls.log")"
+    own_capture="$(FAKE_OVNFS_UNCLEAN=1 checkout unclean)" || fail 'a bad template stopped the checkout'
+    test "$(git -C "$own_capture" rev-parse HEAD)" = "$(tip)" || fail 'the fallback is not at the tip'
+    test "$(grep -c '^new ' "$FAKE_OVNFS/calls.log")" = $((created + 2)) || fail 'more than one template was made'
+    grep -q 'it is not a clean checkout' "$TMPDIR/err" || fail 'the reason was not said'
+    [[ " $(names) " != *" $tpl-2 "* ]] || fail 'the unusable template was left'
 
     # Refusals leave nothing behind.
     before="$(names)"
@@ -107,6 +128,12 @@ pkgs.runCommand "check-atyrode-ovnfs-checkout"
         {id:"s-used", checkout:"tpl-app-20200105", created:$now, orphan:true, dependent_checkouts:["first"]},
         {id:"s-other", checkout:"tpl-web-20200101", created:$now, orphan:true}
       ]' "$FAKE_OVNFS/state.json" > "$TMPDIR/state" && cp "$TMPDIR/state" "$FAKE_OVNFS/state.json"
+    records="$HOME/.local/state/atyrode/ovnfs-templates"
+    mkdir -p "$records"
+    stamp="$(jq -r '.checkouts[] | select(.id == "ID-OLD").touched' "$FAKE_OVNFS/state.json")"
+    echo "ID-OLD 0 $stamp" > "$records/tpl-app-20200101"
+    echo "ID-WRITTEN 0 2020-01-02T00:00:00Z" > "$records/tpl-app-20200102"
+    echo "ID-ELSE 0 $stamp" > "$records/tpl-app-20200103"
     mkdir -p "$FAKE_OVNFS/gone"
     jq --arg path "$FAKE_OVNFS/gone" '(.checkouts[] | select(.id == "ID-OLD")).path = $path' \
       "$FAKE_OVNFS/state.json" > "$TMPDIR/state" && cp "$TMPDIR/state" "$FAKE_OVNFS/state.json"
@@ -139,8 +166,8 @@ pkgs.runCommand "check-atyrode-ovnfs-checkout"
     atyrode ovnfs clean --dry-run --min-age-hours 0 >"$TMPDIR/clean" 2>"$TMPDIR/err" || fail 'clean'
     grep -q "^would remove sixth " "$TMPDIR/clean" || fail "a fork was not removable: $(cat "$TMPDIR/clean")"
     grep -qxF "skip $tpl: template" "$TMPDIR/clean" || fail "today's template: $(cat "$TMPDIR/clean")"
-    # sixth was forked from the third template; the first two are written.
-    ovnfs rm -- "$tpl-3" 2>/dev/null || fail 'remove the template'
+    used="$(sed -n 's/^fork \(tpl-[^ ]*\) --name sixth$/\1/p' "$FAKE_OVNFS/calls.log")"
+    ovnfs rm -- "$used" 2>/dev/null || fail 'remove the template'
     atyrode ovnfs clean --dry-run --min-age-hours 0 >"$TMPDIR/clean" 2>"$TMPDIR/err" || fail 'clean'
     grep -q "^would remove sixth " "$TMPDIR/clean" || fail "removing the template kept the fork: $(cat "$TMPDIR/clean")"
 

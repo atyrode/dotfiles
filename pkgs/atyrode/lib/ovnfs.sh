@@ -407,29 +407,55 @@ cmd_ovnfs_clean() {
 # is a fork of it, moved to the branch just fetched.
 #
 # Nobody works in a template: its name is reserved, and it is forked only while
-# nothing has written through it. A fork does not need its template once made.
+# nothing has written through it since it was made. A fork does not need its
+# template once made.
 
 _OVNFS_TEMPLATE_NAME='^tpl-[a-z0-9._-]*-([0-9]{8})(-[0-9]+)?$'
 
-# Nothing wrote through the checkout since it was made. The daemon moves
-# `touched` with any write, ignored files and Git state included, and not with a
-# read or a fork.
-_ovnfs_untouched() { # created touched
-  jq -ne --arg created "$1" --arg touched "$2" '
-    def seconds: sub("\\.[0-9]+"; "") | fromdateiso8601;
-    ($touched | seconds) - ($created | seconds) <= 2
-  ' >/dev/null 2>&1
+# What a template looked like when it was finished: its id, commit and `touched`
+# time. The daemon moves `touched` with any write, ignored files and Git state
+# included, and not with a read or a fork; comparing with what was recorded
+# needs no clock, however long the capture took.
+_ovnfs_template_record() { # template
+  printf '%s/atyrode/ovnfs-templates/%s' "${XDG_STATE_HOME:-$HOME/.local/state}" "$1"
 }
 
-# A fork of this checkout starts clean at a commit of the fetched branch.
-_ovnfs_template_usable() { # path root branch created touched
-  local status_out
-  _ovnfs_untouched "$4" "$5" || return 1
-  ! GIT_OPTIONAL_LOCKS=0 git -C "$1" symbolic-ref --quiet HEAD >/dev/null 2>&1 || return 1
-  status_out="$(GIT_OPTIONAL_LOCKS=0 git -C "$1" status --porcelain=v1 -uall 2>/dev/null)" || return 1
-  [[ -z "$status_out" ]] || return 1
-  git -C "$2" merge-base --is-ancestor \
-    "$(GIT_OPTIONAL_LOCKS=0 git -C "$1" rev-parse HEAD 2>/dev/null)" "refs/remotes/origin/$3" 2>/dev/null
+_ovnfs_record_template() { # ovnfs_bin template
+  local record row id path touched commit
+  record="$(_ovnfs_template_record "$2")"
+  row="$("$1" ls --json | jq -r --arg name "$2" '.checkouts[] | select(.name == $name) | [.id, .path, .touched] | join("\u001f")')" || return 1
+  IFS=$'\x1f' read -r id path touched <<<"$row"
+  commit="$(GIT_OPTIONAL_LOCKS=0 git -C "$path" rev-parse --verify HEAD)" || return 1
+  mkdir -p -- "${record%/*}" && printf '%s %s %s\n' "$id" "$commit" "$touched" >"$record.$$" && mv -f -- "$record.$$" "$record"
+}
+
+# Nothing wrote through it since it was finished. False too when nobody recorded
+# how it looked then.
+_ovnfs_template_unwritten() { # template id touched
+  local id commit touched
+  read -r id commit touched 2>/dev/null <"$(_ovnfs_template_record "$1")" || return 1
+  [[ "$id" == "$2" && "$touched" == "$3" ]]
+}
+
+# Prints why a fork of this template would not start clean at a commit of the
+# fetched branch; prints nothing when it would.
+_ovnfs_template_fault() { # template path id touched root branch
+  local id commit touched head status_out
+  if ! read -r id commit touched 2>/dev/null <"$(_ovnfs_template_record "$1")" || [[ "$id" != "$3" ]]; then
+    printf 'nothing says how it looked when made'
+  elif [[ "$touched" != "$4" ]]; then
+    printf 'it was written since it was made'
+  elif GIT_OPTIONAL_LOCKS=0 git -C "$2" symbolic-ref --quiet HEAD >/dev/null 2>&1 ||
+    ! head="$(GIT_OPTIONAL_LOCKS=0 git -C "$2" rev-parse --verify HEAD 2>/dev/null)" || [[ "$head" != "$commit" ]]; then
+    printf 'its HEAD moved'
+  elif ! status_out="$(GIT_OPTIONAL_LOCKS=0 git -C "$2" status --porcelain=v1 -uall 2>/dev/null)" || [[ -n "$status_out" ]]; then
+    printf 'it is not a clean checkout'
+  elif ! git -C "$5" merge-base --is-ancestor "$head" "refs/remotes/origin/$6" 2>/dev/null; then
+    printf 'its commit is not on origin/%s' "$6"
+  # A ref that HEAD does not follow moves no `touched`, and every fork would carry it.
+  elif ! _ovnfs_commits_in_source "$2" "$5"; then
+    printf 'a ref of it holds commits the folder lacks'
+  fi
 }
 
 _ovnfs_template_prefix() { # root
@@ -438,66 +464,108 @@ _ovnfs_template_prefix() { # root
   printf 'tpl-%s' "${slug:0:40}"
 }
 
-# Sets _ovnfs_fork_path. Two callers at once make one template: the daemon
-# gives a name to one of them, and lists a checkout only once it is complete;
-# the others wait for it.
-_ovnfs_fork_from_template() { # ovnfs_bin root branch name
-  local ovnfs="$1" root="$2" branch="$3" name="$4"
-  local prefix template suffix listing row path source_path created touched attempt error=''
+_ovnfs_remove_idle() { # ovnfs_bin name id path touched
+  [[ -x "$ovnfs_procs" && -z "$("$ovnfs_procs" "$4" 2>/dev/null || echo unknown)" ]] || return 1
+  "$1" rm --if-id "$3" --if-touched "$5" -- "$2" >/dev/null 2>&1 || return 1
+  rm -f -- "$(_ovnfs_template_record "$2")"
+}
 
-  for ((attempt = 0; attempt < 60; attempt++)); do
+# Sets _ovnfs_new_path: a fork of the day's template, else a checkout with a
+# capture of its own. Never fails only because of a template, and makes at most
+# one per call. Two callers at once make one: the daemon gives a name to one of
+# them, and the others wait for it to be finished.
+_ovnfs_open_checkout() { # ovnfs_bin root branch name new_branch
+  local ovnfs="$1" root="$2" branch="$3" name="$4" new_branch="$5"
+  local prefix template='' suffix listing row path source_path id touched attempt
+  local made='' made_fault='' waited=0 usable=0 reason='' fault error left=''
+
+  for ((attempt = 0; attempt < 120 && !usable; attempt++)); do
     prefix="$(_ovnfs_template_prefix "$root")-$(date -u +%Y%m%d)"
     listing="$("$ovnfs" ls --json)" || return 1
-    # The first of PREFIX, PREFIX-2, ... that is free or still usable.
+    left=''
+    # The first of PREFIX, PREFIX-2, ... that is free or usable.
     for ((suffix = 1; ; suffix++)); do
       template="$prefix"
       ((suffix == 1)) || template="$prefix-$suffix"
       row="$(jq -r --arg name "$template" '
         .checkouts[] | select(.name == $name)
-        | [.path, .source, .created, .touched] | join("\u001f")
+        | [.path, .source, .id, .touched] | join("\u001f")
       ' <<<"$listing")" || return 1
       [[ -n "$row" ]] || break
-      IFS=$'\x1f' read -r path source_path created touched <<<"$row"
-      if [[ "$source_path" == "$root" ]] &&
-        _ovnfs_template_usable "$path" "$root" "$branch" "$created" "$touched"; then
+      IFS=$'\x1f' read -r path source_path id touched <<<"$row"
+      # Another folder of the same name has the template of this one.
+      [[ "$source_path" -ef "$root" ]] || continue
+      # Its maker may still be writing the record.
+      if [[ ! -e "$(_ovnfs_template_record "$template")" ]] && ((waited < 20)); then
+        waited=$((waited + 1))
+        sleep 0.5
+        continue 2
+      fi
+      fault="$(_ovnfs_template_fault "$template" "$path" "$id" "$touched" "$root" "$branch")"
+      if [[ -z "$fault" ]]; then
+        usable=1
         break
       fi
-    done
-
-    if [[ -z "$row" ]]; then
-      if ! error="$("$ovnfs" new --rev "refs/remotes/origin/$branch" --name "$template" -- "$root" 2>&1 >/dev/null)"; then
-        sleep 1
+      reason="$fault"
+      [[ "$template" != "$made" ]] || made_fault="$fault"
+      if _ovnfs_template_unwritten "$template" "$id" "$touched" &&
+        _ovnfs_remove_idle "$ovnfs" "$template" "$id" "$path" "$touched"; then
+        continue 2
       fi
-      continue
+      left+=" $template ($fault)"
+    done
+    ((!usable)) || break
+    [[ -z "$made" ]] || break
+    # A taken NAME would fail anyway; do not capture a template for it.
+    if jq -e --arg name "$name" 'any(.checkouts[]; .name == $name)' <<<"$listing" >/dev/null; then
+      say "checkout $name already exists"
+      return 1
     fi
-    if _ovnfs_fork_path="$("$ovnfs" fork "$template" --name "$name")"; then
-      _ovnfs_fork_path="${_ovnfs_fork_path##*$'\n'}"
-      return 0
+    if error="$("$ovnfs" new --rev "refs/remotes/origin/$branch" --name "$template" -- "$root" 2>&1 >/dev/null)"; then
+      made="$template"
+      _ovnfs_record_template "$ovnfs" "$template" || reason='how it looked when made could not be recorded'
+    elif [[ "$error" == *'already exists'* ]]; then
+      sleep 0.5
+    else
+      reason="${error##*$'\n'}"
+      break
     fi
-    return 1
   done
-  [[ -z "$error" ]] || printf '%s\n' "$error" >&2
-  return 1
+
+  if ((usable)) && [[ -n "$new_branch" ]] &&
+    GIT_OPTIONAL_LOCKS=0 git -C "$path" show-ref --verify --quiet "refs/heads/$new_branch"; then
+    usable=0 reason="it has a branch $new_branch the folder has since deleted"
+  fi
+  if ((usable)) && _ovnfs_new_path="$("$ovnfs" fork "$template" --name "$name")"; then
+    _ovnfs_new_path="${_ovnfs_new_path##*$'\n'}"
+    [[ -z "$left" ]] || say "Left unused templates:$left"
+    return 0
+  fi
+  ((!usable)) || reason="it could not be forked"
+  # What was wrong with the one made now says more than an older one's.
+  reason="${made_fault:-$reason}"
+  say "No usable template (${reason:-none could be made})${left:+, left:$left}: opening $name on a capture of its own"
+  _ovnfs_new_path="$("$ovnfs" new --rev "refs/remotes/origin/$branch" --name "$name" -- "$root")" || return 1
+  _ovnfs_new_path="${_ovnfs_new_path##*$'\n'}"
 }
 
 # Best effort: remove this folder's templates of earlier days, which no fork
 # needs, and the snapshots their forks left once nothing sits on them. A
 # template someone wrote through is work of theirs and stays.
 _ovnfs_template_gc() { # ovnfs_bin root
-  local ovnfs="$1" prefix today listing name id path created touched pass ids
+  local ovnfs="$1" prefix today listing name id path touched pass ids
   prefix="$(_ovnfs_template_prefix "$2")"
   today="$(date -u +%Y%m%d)"
   listing="$("$ovnfs" ls --json 2>/dev/null)" || return 0
-  while IFS=$'\x1f' read -r name id path created touched; do
+  while IFS=$'\x1f' read -r name id path touched; do
     [[ "$name" =~ $_OVNFS_TEMPLATE_NAME && "${name%-"${BASH_REMATCH[1]}"*}" == "$prefix" ]] || continue
     ((10#${BASH_REMATCH[1]} < 10#$today)) || continue
-    _ovnfs_untouched "$created" "$touched" || continue
-    [[ -x "$ovnfs_procs" && -z "$("$ovnfs_procs" "$path" 2>/dev/null || echo unknown)" ]] || continue
-    "$ovnfs" rm --if-id "$id" --if-touched "$touched" -- "$name" >/dev/null 2>&1 || true
+    _ovnfs_template_unwritten "$name" "$id" "$touched" || continue
+    _ovnfs_remove_idle "$ovnfs" "$name" "$id" "$path" "$touched" || true
   done < <(
     jq -r --arg root "$2" '
       .checkouts[] | select(.source == $root and (.name | startswith("tpl-")))
-      | [.name, .id, .path, .created, .touched] | join("\u001f")
+      | [.name, .id, .path, .touched] | join("\u001f")
     ' <<<"$listing"
   )
 
@@ -579,13 +647,13 @@ ovnfs_checkout() { # name expected_origin repo new_branch caller
   step_ok "origin/$branch"
 
   step_begin "${ovnfs_checkout_steps[1]}"
-  if ! _ovnfs_fork_from_template "$ovnfs" "$root" "$branch" "$name"; then
+  if ! _ovnfs_open_checkout "$ovnfs" "$root" "$branch" "$name" "$new_branch"; then
     step_fail "ovnfs could not create checkout $name"
     return "$EX_UNAVAILABLE"
   fi
-  local path="$_ovnfs_fork_path" switch=(switch --quiet --detach)
+  local path="$_ovnfs_new_path" switch=(switch --quiet --detach)
   [[ -z "$new_branch" ]] || switch=(switch --quiet --no-track -c "$new_branch")
-  # The fork's refs are the template's: take the tip fetched above, and nothing else.
+  # A fork's refs are the template's: take the tip fetched above, and nothing else.
   if ! { git -C "$path" fetch --quiet --no-tags --no-recurse-submodules --refmap= "$root" \
     "+refs/remotes/origin/$branch:refs/remotes/origin/$branch" &&
     git -C "$path" "${switch[@]}" "refs/remotes/origin/$branch"; }; then

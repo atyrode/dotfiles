@@ -91,6 +91,13 @@ try:
                  "dependent_checkouts": [name]}
             )
         add(data, name, source, path)
+        if verb == "new" and name.startswith("tpl-"):
+            # A slow capture: the daemon records `created` first and `touched`
+            # when the checkout is finished.
+            data["checkouts"][-1]["touched"] = os.environ.get("FAKE_OVNFS_FINISHED") or data["checkouts"][-1]["touched"]
+            # A template that is never clean, as some repositories leave a fresh checkout.
+            if os.environ.get("FAKE_OVNFS_UNCLEAN"):
+                (path / "stray").write_text("x")
         save(data)
         print(path)
     elif verb == "rm":

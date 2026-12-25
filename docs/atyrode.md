@@ -481,10 +481,15 @@ all of a day's checkouts share one record. Then it moves the fork to the branch
 it just fetched, which writes into the fork the files that changed since the
 template was made.
 
-- Nobody works in a template. The name `tpl-*` is refused as `NAME`, and a
-  template is forked only if nothing has written through it (ignored files
-  included), it is clean, detached and at a commit of the default branch.
-  Otherwise the next one (`tpl-FOLDER-DATE-2`, ...) is made or used.
+- Nobody works in a template. The name `tpl-*` is refused as `NAME`. How a
+  template looked when it was finished (id, commit, `touched` time) is recorded
+  under `~/.local/state/atyrode/ovnfs-templates`, and it is forked only while it
+  still looks so (ignored writes move `touched`), is clean, detached on the
+  default branch and holds no commit the folder lacks. An unusable one is
+  removed when nothing wrote through it and no process is in it, and is named
+  otherwise.
+- A call makes at most one template. If none can be forked, `NAME` opens on a
+  capture of its own, as `ovnfs new --rev`, and one line says why.
 - Callers at the same time make one template: the daemon gives a name to one
   of them, and the others wait for it.
 - A fork's source is the folder, not the template, and a fork does not need its

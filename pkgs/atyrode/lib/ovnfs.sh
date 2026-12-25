@@ -126,8 +126,13 @@ _ovnfs_own_ignored() { # checkout_path source_path
 # folder reaches them, as it does for what the copy started with.
 # refs/remotes/ovnfs/* name other checkouts and go away with them, so they hold
 # nothing on either side. The saves are compared by reflog, not here.
+#
+# Sets _ovnfs_only_fetched to those of them the folder holds under copies of
+# remote branches alone: a fetch drops such a name, so the remote has to confirm
+# them (_ovnfs_last_copies).
 _ovnfs_commits_in_source() { # checkout_path source_path
   local local_only missing
+  _ovnfs_only_fetched=''
   local_only="$(GIT_OPTIONAL_LOCKS=0 git -C "$1" rev-list HEAD \
     --exclude=refs/stash --exclude=refs/omp/discarded --exclude='refs/remotes/*' --all \
     --not --exclude='ovnfs/*' --remotes -- 2>/dev/null)" || return 1
@@ -136,55 +141,114 @@ _ovnfs_commits_in_source() { # checkout_path source_path
   # --not on the command line leaves the revisions read from stdin positive.
   missing="$(GIT_OPTIONAL_LOCKS=0 git -C "$2" rev-list --max-count=1 --stdin \
     --not --exclude='refs/remotes/ovnfs/*' --all 2>/dev/null <<<"$local_only")" &&
-    [[ -z "$missing" ]]
+    [[ -z "$missing" ]] || return 1
+  _ovnfs_only_fetched="$(GIT_OPTIONAL_LOCKS=0 git -C "$2" rev-list --stdin \
+    --not --exclude='refs/remotes/*' --all 2>/dev/null <<<"$local_only")"
 }
 
-# Remove one checkout only if it is idle, clean (tracked and untracked), has no
-# stash or discarded-changes save its source folder does not list, has HEAD
-# reachable from a concrete remote-tracking ref, holds no commit or ignored file
-# of its own, and matches the exact (id, touched) instance reported by
-# `ovnfs ls --json`. Never passes --force and never invokes `ovnfs prune`.
-#
-# Returns 0 when removed (or would be removed in dry-run mode), 1 when skipped
-# (setting _ovnfs_skip_reason).
-_ovnfs_try_remove_checkout() { # ovnfs_bin name id path is_git touched min_age_seconds dry_run now_epoch source
-  local ovnfs="$1" name="$2" id="$3" path="$4" is_git="$5" touched="$6"
-  local min_age_seconds="$7" dry_run="$8" now_epoch="$9" source_path="${10}"
-  local age_seconds procs head_sha status_out remote_refs ignored
-  _ovnfs_skip_reason=""
+# A checkout starts from a copy of its source folder's remote-tracking refs: the
+# mirrors of other checkouts (refs/remotes/ovnfs/*) and names of branches GitHub
+# may since have dropped. When the folder and GitHub no longer hold a commit
+# under them, this checkout can be the last one that does.
 
-  if [[ -z "$id" || -z "$touched" ]]; then
-    _ovnfs_skip_reason="missing-metadata"
-    return 1
+# Repositories fetched in this run, by URL.
+_ovnfs_fetched=""
+
+_ovnfs_fetch_into() { # git_dir url source_objects
+  [[ -z "$3" ]] || printf '%s\n' "$3" >"$1/objects/info/alternates" || return 1
+  # --prune: a name the remote dropped holds nothing any more.
+  GIT_TERMINAL_PROMPT=0 git --git-dir="$1" fetch --quiet --prune --no-tags --no-auto-gc "$2" \
+    '+refs/heads/*:refs/remotes/gh/*' '+refs/pull/*/head:refs/pull/*' '+refs/tags/*:refs/tags/*' >/dev/null 2>&1 &&
+    git --git-dir="$1" for-each-ref >/dev/null 2>&1
+}
+
+# A private copy of the refs URL serves now, pull request heads included, that
+# borrows the folder's objects. It is refreshed beside itself and moved into
+# place only when complete, so an interrupted run leaves nothing to delete; a
+# copy that cannot be fetched into is made anew once. Sets _ovnfs_copy; fails
+# when the remote cannot be asked.
+_ovnfs_remote_copy() { # url source_objects
+  local cache key next lock='' from done_=0
+  # One copy per folder too: it borrows that folder's objects.
+  key="$(git hash-object --stdin <<<"$1"$'\n'"$2")" || return 1
+  cache="${XDG_CACHE_HOME:-$HOME/.cache}/atyrode/ovnfs-remote/$key.git"
+  _ovnfs_copy="$cache"
+  [[ "$_ovnfs_fetched" != *" $key "* ]] || return 0
+  mkdir -p -- "${cache%/*}" || return 1
+  # The kernel drops the lock with the process. macOS has no flock; there two
+  # runs each build their own and the later move wins.
+  if command -v flock >/dev/null; then
+    exec {lock}>"$cache.lock" && flock "$lock" || return 1
+    rm -rf -- "$cache".next.*
   fi
-
-  # Today's templates are about to be forked. An older untouched one is rubbish
-  # like any clean checkout.
-  if [[ "$name" =~ $_OVNFS_TEMPLATE_NAME ]] && ((10#${BASH_REMATCH[1]} >= 10#$(date -u -d "@$now_epoch" +%Y%m%d))); then
-    _ovnfs_skip_reason="template"
-    return 1
-  fi
-
-  if ((min_age_seconds > 0)); then
-    if ! age_seconds="$(_ovnfs_age_seconds "$touched" "$now_epoch")" || [[ ! "$age_seconds" =~ ^-?[0-9]+$ ]]; then
-      _ovnfs_skip_reason="unknown-age"
-      return 1
+  next="$cache.next.$$"
+  for from in copy nothing; do
+    rm -rf -- "$next"
+    if [[ "$from" == copy ]]; then
+      [[ -d "$cache" ]] && cp -al -- "$cache" "$next" 2>/dev/null || continue
+      find "$next" -name '*.lock' -delete
+    else
+      git init --quiet --bare "$next" >/dev/null 2>&1 || break
     fi
-    if ((age_seconds < min_age_seconds)); then
-      _ovnfs_skip_reason="recent"
-      return 1
+    if _ovnfs_fetch_into "$next" "$1" "$2"; then
+      rm -rf -- "$cache" && mv -- "$next" "$cache" && done_=1
+      break
     fi
-  fi
+  done
+  rm -rf -- "$next"
+  [[ -z "$lock" ]] || exec {lock}>&-
+  ((done_)) || return 1
+  _ovnfs_fetched+=" $key "
+}
 
-  if [[ "$is_git" != true ]]; then
-    _ovnfs_skip_reason="non-git"
-    return 1
+# Sets _ovnfs_lost to "N commits: ID ..." for those under the checkout's
+# remote-tracking refs that neither a name of the source folder (remote-tracking
+# ones aside) nor the remote reaches, empty when there are none. Fails when that
+# cannot be told.
+_ovnfs_last_copies() { # checkout_path source_path [more_tips]
+  local tips names='' url objects source_objects='' left tip ref
+  _ovnfs_lost=''
+  tips="$(GIT_OPTIONAL_LOCKS=0 git -C "$1" for-each-ref --format='%(objectname)' refs/remotes/ 2>/dev/null)" || return 1
+  tips+="${3:+$'\n'$3}"
+  [[ -n "${tips//$'\n'/}" ]] || return 0
+  if [[ -n "$2" ]]; then
+    while read -r tip ref; do
+      # The folder's remote-tracking names hold nothing for long: a fetch drops
+      # a branch the remote no longer has, and removing a checkout drops its
+      # mirror. The remote itself is asked below.
+      [[ "$ref" == refs/remotes/* ]] || names+="^$tip"$'\n'
+    done < <(GIT_OPTIONAL_LOCKS=0 git -C "$2" for-each-ref --format='%(objectname) %(refname)' 2>/dev/null)
+    for ref in refs/stash refs/omp/discarded; do
+      while read -r tip; do names+="^$tip"$'\n'; done < <(_ovnfs_save_ids "$2" "$ref")
+    done
+    source_objects="$(git -C "$2" rev-parse --path-format=absolute --git-path objects 2>/dev/null)" || source_objects=''
   fi
+  left="$(GIT_OPTIONAL_LOCKS=0 git -C "$1" rev-list --ignore-missing --stdin 2>/dev/null <<<"$tips"$'\n'"$names")" || return 1
+  [[ -n "$left" ]] || return 0
 
-  if [[ ! -d "$path" ]]; then
-    _ovnfs_skip_reason="missing-path"
-    return 1
-  fi
+  url="$(git -C "$1" remote get-url origin 2>/dev/null)" || return 1
+  _ovnfs_remote_copy "$url" "$source_objects" || return 1
+  objects="$(git -C "$1" rev-parse --path-format=absolute --git-path objects 2>/dev/null)" || return 1
+  names+="$(git --git-dir="$_ovnfs_copy" for-each-ref --format='^%(objectname)' 2>/dev/null)" || return 1
+  left="$(GIT_ALTERNATE_OBJECT_DIRECTORIES="$objects" git --git-dir="$_ovnfs_copy" rev-list --ignore-missing --stdin 2>/dev/null <<<"$tips"$'\n'"$names")" || return 1
+  [[ -n "$left" ]] || return 0
+  local -a lost
+  mapfile -t lost <<<"$left"
+  printf -v _ovnfs_lost '%d commits: %s' "${#lost[@]}" "${lost[*]:0:5}"
+}
+
+# Every name and save of a checkout, to tell whether any changed.
+_ovnfs_names() { # checkout_path
+  GIT_OPTIONAL_LOCKS=0 git -C "$1" for-each-ref --format='%(objectname) %(refname)' 2>/dev/null
+  GIT_OPTIONAL_LOCKS=0 git -C "$1" rev-parse HEAD 2>/dev/null
+  _ovnfs_save_ids "$1" refs/stash
+  _ovnfs_save_ids "$1" refs/omp/discarded
+}
+
+# Succeeds when nothing in or about the checkout speaks for keeping it; else
+# sets _ovnfs_skip_reason.
+_ovnfs_keeps() { # path source_path
+  local path="$1" source_path="$2" procs head_sha status_out remote_refs ignored
 
   if [[ ! -x "$ovnfs_procs" ]]; then
     _ovnfs_skip_reason="proc-check-unavailable"
@@ -246,6 +310,78 @@ _ovnfs_try_remove_checkout() { # ovnfs_bin name id path is_git touched min_age_s
   fi
   if [[ -n "$ignored" ]]; then
     _ovnfs_skip_reason="own ignored files ($ignored)"
+    return 1
+  fi
+
+  # Last, as it may fetch. Not in $(...), which would forget what was fetched.
+  if ! _ovnfs_last_copies "$path" "$source_path" "$_ovnfs_only_fetched"; then
+    _ovnfs_skip_reason="remote-unknown (cannot tell whether its copied refs hold the last copy of a commit)"
+    return 1
+  fi
+  if [[ -n "$_ovnfs_lost" ]]; then
+    _ovnfs_skip_reason="last copies ($_ovnfs_lost)"
+    return 1
+  fi
+
+}
+
+# Remove one checkout only if it is idle, clean (tracked and untracked), has no
+# stash or discarded-changes save its source folder does not list, has HEAD
+# reachable from a concrete remote-tracking ref, holds no commit or ignored file
+# of its own, and matches the exact (id, touched) instance reported by
+# `ovnfs ls --json`. Never passes --force and never invokes `ovnfs prune`.
+#
+# Returns 0 when removed (or would be removed in dry-run mode), 1 when skipped
+# (setting _ovnfs_skip_reason).
+_ovnfs_try_remove_checkout() { # ovnfs_bin name id path is_git touched min_age_seconds dry_run now_epoch source
+  local ovnfs="$1" name="$2" id="$3" path="$4" is_git="$5" touched="$6"
+  local min_age_seconds="$7" dry_run="$8" now_epoch="$9" source_path="${10}"
+  local age_seconds
+  _ovnfs_skip_reason=""
+
+  if [[ -z "$id" || -z "$touched" ]]; then
+    _ovnfs_skip_reason="missing-metadata"
+    return 1
+  fi
+
+  # Today's templates are about to be forked. An older untouched one is rubbish
+  # like any clean checkout.
+  if [[ -z "${_ovnfs_templates_too:-}" && "$name" =~ $_OVNFS_TEMPLATE_NAME ]] && ((10#${BASH_REMATCH[1]} >= 10#$(date -u -d "@$now_epoch" +%Y%m%d))); then
+    _ovnfs_skip_reason="template"
+    return 1
+  fi
+
+  if ((min_age_seconds > 0)); then
+    if ! age_seconds="$(_ovnfs_age_seconds "$touched" "$now_epoch")" || [[ ! "$age_seconds" =~ ^-?[0-9]+$ ]]; then
+      _ovnfs_skip_reason="unknown-age"
+      return 1
+    fi
+    if ((age_seconds < min_age_seconds)); then
+      _ovnfs_skip_reason="recent"
+      return 1
+    fi
+  fi
+
+  if [[ "$is_git" != true ]]; then
+    _ovnfs_skip_reason="non-git"
+    return 1
+  fi
+
+  if [[ ! -d "$path" ]]; then
+    _ovnfs_skip_reason="missing-path"
+    return 1
+  fi
+
+  # Names are read again once anything was fetched, which can take long; what
+  # was fetched is not asked for again.
+  local names fetched="$_ovnfs_fetched"
+  names="$(_ovnfs_names "$path")"
+  _ovnfs_keeps "$path" "$source_path" || return 1
+  if [[ "$_ovnfs_fetched" != "$fetched" ]]; then
+    _ovnfs_keeps "$path" "$source_path" || return 1
+  fi
+  if [[ "$(_ovnfs_names "$path")" != "$names" ]]; then
+    _ovnfs_skip_reason="changed while inspected"
     return 1
   fi
 
@@ -464,9 +600,11 @@ _ovnfs_template_prefix() { # root
   printf 'tpl-%s' "${slug:0:40}"
 }
 
-_ovnfs_remove_idle() { # ovnfs_bin name id path touched
-  [[ -x "$ovnfs_procs" && -z "$("$ovnfs_procs" "$4" 2>/dev/null || echo unknown)" ]] || return 1
-  "$1" rm --if-id "$3" --if-touched "$5" -- "$2" >/dev/null 2>&1 || return 1
+# A template copies the folder's names like any checkout, so removing one takes
+# the same check as clean.
+_ovnfs_remove_template() { # ovnfs_bin name id path touched source
+  local _ovnfs_templates_too=1
+  _ovnfs_try_remove_checkout "$1" "$2" "$3" "$4" true "$5" 0 0 "$(date -u +%s)" "$6" || return 1
   rm -f -- "$(_ovnfs_template_record "$2")"
 }
 
@@ -477,12 +615,12 @@ _ovnfs_remove_idle() { # ovnfs_bin name id path touched
 _ovnfs_open_checkout() { # ovnfs_bin root branch name new_branch
   local ovnfs="$1" root="$2" branch="$3" name="$4" new_branch="$5"
   local prefix template='' suffix listing row path source_path id touched attempt
-  local made='' made_fault='' waited=0 usable=0 reason='' fault error left=''
+  local made='' made_fault='' waited=0 usable=0 reason='' fault error left='' stuck
 
   for ((attempt = 0; attempt < 120 && ! usable; attempt++)); do
     prefix="$(_ovnfs_template_prefix "$root")-$(date -u +%Y%m%d)"
     listing="$("$ovnfs" ls --json)" || return 1
-    left=''
+    left='' stuck=0
     # The first of PREFIX, PREFIX-2, ... that is free or usable.
     for ((suffix = 1; ; suffix++)); do
       template="$prefix"
@@ -509,13 +647,15 @@ _ovnfs_open_checkout() { # ovnfs_bin root branch name new_branch
       reason="$fault"
       [[ "$template" != "$made" ]] || made_fault="$fault"
       if _ovnfs_template_unwritten "$template" "$id" "$touched" &&
-        _ovnfs_remove_idle "$ovnfs" "$template" "$id" "$path" "$touched"; then
+        _ovnfs_remove_template "$ovnfs" "$template" "$id" "$path" "$touched" "$root"; then
         continue 2
       fi
+      # One just as unwritten that has to stay: a fresh one would fare no better.
+      ! _ovnfs_template_unwritten "$template" "$id" "$touched" || stuck=1
       left+=" $template ($fault)"
     done
     ((! usable)) || break
-    [[ -z "$made" ]] || break
+    [[ -z "$made" ]] && ((! stuck)) || break
     # A taken NAME would fail anyway; do not capture a template for it.
     if jq -e --arg name "$name" 'any(.checkouts[]; .name == $name)' <<<"$listing" >/dev/null; then
       say "checkout $name already exists"
@@ -561,7 +701,7 @@ _ovnfs_template_gc() { # ovnfs_bin root
     [[ "$name" =~ $_OVNFS_TEMPLATE_NAME && "${name%-"${BASH_REMATCH[1]}"*}" == "$prefix" ]] || continue
     ((10#${BASH_REMATCH[1]} < 10#$today)) || continue
     _ovnfs_template_unwritten "$name" "$id" "$touched" || continue
-    _ovnfs_remove_idle "$ovnfs" "$name" "$id" "$path" "$touched" || true
+    _ovnfs_remove_template "$ovnfs" "$name" "$id" "$path" "$touched" "$2" || true
   done < <(
     jq -r --arg root "$2" '
       .checkouts[] | select(.source == $root and (.name | startswith("tpl-")))

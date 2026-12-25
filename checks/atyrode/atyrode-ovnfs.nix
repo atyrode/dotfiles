@@ -170,6 +170,37 @@ pkgs.runCommand "check-atyrode-ovnfs"
     git -C "$TMPDIR/checkouts/only-origin-head" update-ref -d refs/remotes/origin/main
     make_checkout "$TMPDIR/checkouts/busy-cwd"
     make_checkout "$TMPDIR/checkouts/refused"
+    # Copied names: a mirror and a dropped branch nobody else holds, a mirror of a
+    # commit the origin has, and an origin that cannot be asked.
+    stray() { git -C "$TMPDIR/checkouts/$1" commit-tree -m "only here $1" -p HEAD 'HEAD^{tree}'; }
+    # An own branch the folder has only as a copy of a branch the origin dropped.
+    make_checkout "$TMPDIR/checkouts/own-under-origin"
+    own="$(stray own-under-origin)"
+    git -C "$TMPDIR/checkouts/own-under-origin" update-ref refs/heads/wip "$own"
+    git -C "$seed_repo" fetch -q "$TMPDIR/checkouts/own-under-origin" "$own"
+    git -C "$seed_repo" update-ref refs/remotes/origin/wip "$own"
+    for name in last-mirror last-origin served-mirror unasked unasked-origin pair-b pair-c; do
+      make_checkout "$TMPDIR/checkouts/$name"
+    done
+    git -C "$TMPDIR/checkouts/unasked-origin" update-ref refs/remotes/origin/gone "$(stray unasked-origin)"
+    git -C "$TMPDIR/checkouts/unasked-origin" remote set-url origin "file://$TMPDIR/absent.git"
+    # Two checkouts whose copied mirrors name one commit the folder names only by
+    # their mirrors: neither may be let go on the other's word.
+    pair="$(stray pair-b)"
+    git -C "$seed_repo" fetch -q "$TMPDIR/checkouts/pair-b" "$pair"
+    for name in b c; do
+      git -C "$seed_repo" update-ref "refs/remotes/ovnfs/pair-$name/HEAD" "$pair"
+      git -C "$TMPDIR/checkouts/pair-$name" fetch -q "$seed_repo" "$pair"
+    done
+    git -C "$TMPDIR/checkouts/pair-b" update-ref refs/remotes/ovnfs/pair-c/HEAD "$pair"
+    git -C "$TMPDIR/checkouts/pair-c" update-ref refs/remotes/ovnfs/pair-b/HEAD "$pair"
+    git -C "$TMPDIR/checkouts/last-mirror" update-ref refs/remotes/ovnfs/gone/HEAD "$(stray last-mirror)"
+    git -C "$TMPDIR/checkouts/last-origin" update-ref refs/remotes/origin/gone "$(stray last-origin)"
+    served="$(stray served-mirror)"
+    git -C "$TMPDIR/checkouts/served-mirror" push -q origin "$served:refs/pull/7/head" 2>/dev/null
+    git -C "$TMPDIR/checkouts/served-mirror" update-ref refs/remotes/ovnfs/gone/HEAD "$served"
+    git -C "$TMPDIR/checkouts/unasked" update-ref refs/remotes/ovnfs/gone/HEAD "$(stray unasked)"
+    git -C "$TMPDIR/checkouts/unasked" remote set-url origin "file://$TMPDIR/absent.git"
     mkdir -p "$TMPDIR/checkouts/non-git"
 
     # Commits and ignored files. The source has an unpushed side branch and
@@ -193,7 +224,11 @@ pkgs.runCommand "check-atyrode-ovnfs"
     echo "copied" > "$keep_source/var/notes"
     ln -s notes "$keep_source/var/link"
 
-    copy_of_source() { cp -a "$keep_source" "$TMPDIR/checkouts/$1"; }
+    # Without the folder's mirror: that one holds nothing, and its case is below.
+    copy_of_source() {
+      cp -a "$keep_source" "$TMPDIR/checkouts/$1"
+      git -C "$TMPDIR/checkouts/$1" update-ref -d refs/remotes/ovnfs/peer/held
+    }
     add_file() { # checkout relative_path
       mkdir -p "$(dirname "$TMPDIR/checkouts/$1/$2")"
       echo "own" > "$TMPDIR/checkouts/$1/$2"
@@ -256,6 +291,7 @@ pkgs.runCommand "check-atyrode-ovnfs"
     # Build listing JSON consumed by our stub ovnfs binary.
     jq -n \
       --arg root "$TMPDIR/checkouts" \
+      --arg seed_repo "$seed_repo" \
       --arg old_ts "$old_ts" \
       --arg new_ts "$new_ts" \
       --arg stash_source "$stash_source" \
@@ -275,6 +311,14 @@ pkgs.runCommand "check-atyrode-ovnfs"
           {name:"unpushed",         id:"ID-UNPUSHED", path:($root+"/unpushed"),         git:true,  touched:$old_ts},
           {name:"only-origin-head", id:"ID-SYMREF",   path:($root+"/only-origin-head"), git:true,  touched:$old_ts},
           {name:"busy-cwd",         id:"ID-BUSY",     path:($root+"/busy-cwd"),         git:true,  touched:$old_ts},
+          {name:"last-mirror",      id:"ID-MIRROR",   path:($root+"/last-mirror"),      git:true,  touched:$old_ts},
+          {name:"last-origin",      id:"ID-ORIGIN",   path:($root+"/last-origin"),      git:true,  touched:$old_ts},
+          {name:"served-mirror",    id:"ID-SERVED",   path:($root+"/served-mirror"),    git:true,  touched:$old_ts},
+          {name:"unasked",          id:"ID-UNASKED",  path:($root+"/unasked"),          git:true,  touched:$old_ts},
+          {name:"own-under-origin", id:"ID-OWNORIGIN", path:($root+"/own-under-origin"), git:true, touched:$old_ts, source:$seed_repo},
+          {name:"unasked-origin",   id:"ID-UNORIGIN", path:($root+"/unasked-origin"),   git:true,  touched:$old_ts},
+          {name:"pair-b",           id:"ID-PAIRB",    path:($root+"/pair-b"),           git:true,  touched:$old_ts, source:$seed_repo},
+          {name:"pair-c",           id:"ID-PAIRC",    path:($root+"/pair-c"),           git:true,  touched:$old_ts, source:$seed_repo},
           {name:"refused",          id:"ID-REFUSED",  path:($root+"/refused"),          git:true,  touched:$old_ts},
           {name:"non-git",          id:"ID-NONGIT",   path:($root+"/non-git"),          git:false, touched:$old_ts}
         ],
@@ -403,6 +447,22 @@ pkgs.runCommand "check-atyrode-ovnfs"
     grep -qxF 'skip only-origin-head: unpushed' "$TMPDIR/dry.out"
     grep -qxF 'skip busy-cwd: busy' "$TMPDIR/dry.out"
     grep -qxF 'skip non-git: non-git' "$TMPDIR/dry.out"
+    for name in last-mirror last-origin; do
+      grep -q "^skip $name: last copies (1 commits: [0-9a-f]\{40\})$" "$TMPDIR/dry.out" \
+        || { echo "FAIL: $name: $(cat "$TMPDIR/dry.out")" >&2; exit 1; }
+    done
+    grep -q '^would remove served-mirror ' "$TMPDIR/dry.out" \
+      || { echo "FAIL: served-mirror: $(cat "$TMPDIR/dry.out")" >&2; exit 1; }
+    for name in unasked unasked-origin; do
+      grep -q "^skip $name: remote-unknown" "$TMPDIR/dry.out" \
+        || { echo "FAIL: $name: $(cat "$TMPDIR/dry.out")" >&2; exit 1; }
+    done
+    grep -q "^skip own-under-origin: last copies (1 commits: $own)$" "$TMPDIR/dry.out" \
+      || { echo "FAIL: own-under-origin: $(cat "$TMPDIR/dry.out")" >&2; exit 1; }
+    for name in pair-b pair-c; do
+      grep -q "^skip $name: last copies (1 commits: $pair)$" "$TMPDIR/dry.out" \
+        || { echo "FAIL: $name: $(cat "$TMPDIR/dry.out")" >&2; exit 1; }
+    done
 
     index_mtime_after="$(python3 -c 'import os,sys; print(int(os.stat(sys.argv[1]).st_mtime))' "$TMPDIR/checkouts/clean-old/.git/index")"
     test "$index_mtime_before" = "$index_mtime_after" \
@@ -419,11 +479,51 @@ pkgs.runCommand "check-atyrode-ovnfs"
       || { echo "FAIL: expected refused skipped as rm-refused: $(cat "$TMPDIR/run.out")" >&2; exit 1; }
     grep -qxF 'rm --if-id ID-OLD --if-touched '"$old_ts"' -- clean-old' "$TMPDIR/ovnfs-rm.log" \
       || { echo "FAIL: unexpected rm argv: $(cat "$TMPDIR/ovnfs-rm.log")" >&2; exit 1; }
-    test "$(wc -l < "$TMPDIR/ovnfs-rm.log")" = 6 \
+    grep -q -- '-- served-mirror$' "$TMPDIR/ovnfs-rm.log"
+    ! grep -qE -- '-- (last-mirror|last-origin|unasked|unasked-origin|pair-b|pair-c|own-under-origin)$' "$TMPDIR/ovnfs-rm.log"
+    test "$(wc -l < "$TMPDIR/ovnfs-rm.log")" = 7 \
       || { echo "FAIL: unexpected number of rm calls: $(cat "$TMPDIR/ovnfs-rm.log")" >&2; exit 1; }
 
     kill "$busy_pid" 2>/dev/null || true
     wait "$busy_pid" 2>/dev/null || true
+
+    # A private copy left broken by a killed run is made again.
+    for cache in "$HOME"/.cache/atyrode/ovnfs-remote/*.git; do
+      rm "$cache/HEAD"
+      : > "$cache/packed-refs.lock"
+    done
+    PATH="$TMPDIR/bin:$PATH" atyrode ovnfs clean --dry-run >"$TMPDIR/healed.out" 2>"$TMPDIR/healed.err"
+    grep -q '^would remove served-mirror ' "$TMPDIR/healed.out" \
+      || { echo "FAIL: broken copy not healed: $(cat "$TMPDIR/healed.out")" >&2; exit 1; }
+
+    # A branch written while the origin is fetched keeps the checkout. git runs
+    # this hook for the fetch of an empty private copy.
+    make_checkout "$TMPDIR/checkouts/late"
+    served="$(stray late)"
+    git -C "$TMPDIR/checkouts/late" push -q origin "$served:refs/pull/8/head" 2>/dev/null
+    git -C "$TMPDIR/checkouts/late" update-ref refs/remotes/ovnfs/gone/HEAD "$served"
+    cat > "$TMPDIR/late-hook" <<EOF
+    #!${pkgs.runtimeShell}
+    (
+      unset GIT_DIR GIT_OBJECT_DIRECTORY GIT_QUARANTINE_PATH
+      cd "$TMPDIR/checkouts/late"
+      git update-ref refs/heads/late "\$(git commit-tree -p HEAD -m late 'HEAD^{tree}')"
+    ) >/dev/null 2>&1
+    exec "\$@"
+    EOF
+    chmod +x "$TMPDIR/late-hook"
+    git config --global uploadpack.packObjectsHook "$TMPDIR/late-hook"
+    jq -n --arg path "$TMPDIR/checkouts/late" --arg ts "$old_ts" \
+      '{checkouts:[{name:"late", id:"ID-LATE", path:$path, git:true, touched:$ts}], snapshots:[]}' \
+      > "$TMPDIR/ovnfs-list.json"
+    rm -rf "$HOME/.cache/atyrode/ovnfs-remote"
+    : > "$TMPDIR/ovnfs-rm.log"
+    PATH="$TMPDIR/bin:$PATH" atyrode ovnfs clean >"$TMPDIR/late.out" 2>"$TMPDIR/late.err"
+    git config --global --unset uploadpack.packObjectsHook
+    git -C "$TMPDIR/checkouts/late" rev-parse -q --verify refs/heads/late >/dev/null \
+      || { echo "FAIL: the hook did not run" >&2; exit 1; }
+    test ! -s "$TMPDIR/ovnfs-rm.log" \
+      || { echo "FAIL: removed a branch written during the fetch: $(cat "$TMPDIR/late.out")" >&2; exit 1; }
 
     # Session lifecycle tests: PATH restoration, exit-code propagation, and safe exit cleanup.
     # Place a fake `git` in user-bin that delegates to real git so session's git calls work
@@ -444,6 +544,9 @@ pkgs.runCommand "check-atyrode-ovnfs"
         echo "commit" > c.txt
         git add c.txt
         git commit -m "unpushed" >/dev/null
+        ;;
+      lastcopy)
+        git update-ref refs/remotes/ovnfs/gone/HEAD "\$(git commit-tree -p HEAD -m mirrored 'HEAD^{tree}')"
         ;;
       busy)
         sleep 30 &
@@ -522,6 +625,13 @@ pkgs.runCommand "check-atyrode-ovnfs"
       || { echo "FAIL: unpushed session checkout was removed: $(cat "$TMPDIR/ovnfs-rm.log")" >&2; exit 1; }
 
     # Busy session: kept.
+    # The cleanup on exit judges copied names as clean does.
+    run_session_case sess-last lastcopy 0
+    test ! -s "$TMPDIR/ovnfs-rm.log" \
+      || { echo "FAIL: a session removed the last copy: $(cat "$TMPDIR/ovnfs-rm.log")" >&2; exit 1; }
+    grep -q 'last copies' "$TMPDIR/sess-sess-last.err" \
+      || { echo "FAIL: the session did not name it: $(cat "$TMPDIR/sess-sess-last.err")" >&2; exit 1; }
+
     run_session_case sess-busy busy 0
     bg_pid="$(cat "$TMPDIR/omp-bg.pid")"
     kill "$bg_pid" 2>/dev/null || true

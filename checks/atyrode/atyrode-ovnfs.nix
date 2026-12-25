@@ -319,7 +319,7 @@ pkgs.runCommand "check-atyrode-ovnfs"
         echo "FAIL: ovnfs prune must never be invoked" >&2
         exit 99
         ;;
-      new)
+      fork)
         name=""
         prev=""
         for arg in "\$@"; do
@@ -463,8 +463,18 @@ pkgs.runCommand "check-atyrode-ovnfs"
       local name="$1" mode="$2" expected_rc="$3"
       local dest="$TMPDIR/session-checkout-$name"
       make_checkout "$dest"
+      # The session forks the day's template of the source folder.
+      local template="tpl-seed-$(date -u +%Y%m%d)"
+      if [[ ! -d "$TMPDIR/$template" ]]; then
+        make_checkout "$TMPDIR/$template"
+        git -C "$TMPDIR/$template" checkout -q --detach origin/main
+      fi
       jq -n --arg name "$name" --arg id "ID-$name" --arg path "$dest" --arg ts "$new_ts" \
-        '{checkouts:[{name:$name, id:$id, path:$path, git:true, touched:$ts}], snapshots:[]}' \
+        --arg template "$template" --arg tpl_path "$TMPDIR/$template" --arg source "$seed_repo" \
+        '{checkouts:[
+          {name:$name, id:$id, path:$path, git:true, touched:$ts},
+          {name:$template, id:"ID-TPL", path:$tpl_path, source:$source, git:true, created:$ts, touched:$ts}
+        ], snapshots:[]}' \
         > "$TMPDIR/ovnfs-list.json"
       : > "$TMPDIR/ovnfs-rm.log"
       set +e

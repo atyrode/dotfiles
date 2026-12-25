@@ -119,8 +119,9 @@ not active or the mount is gone.
 Reuse a task's existing isolated checkout. For a single disposable command,
 prefer `ovnfs run -- COMMAND`: the output and exit status survive, but the
 checkout does not, even on failure. Never leave unpublished work there.
-Use `ovnfs new` when edits, a branch or evidence must survive commands,
-interruptions or review. Record the owner and name. Each open checkout costs
+Use `atyrode ovnfs checkout` (see [atyrode](atyrode.md#sessions-and-ovnfs-checkout-cleanup))
+when edits, a branch or evidence of a repository must survive commands,
+interruptions or review, and `ovnfs new` for anything else. Record the owner and name. Each open checkout costs
 daemon memory; only the opening session removes it, after it has finished,
 verified publication and cleanliness, and checked that no one still needs it.
 Follow the repository's handoff and removal checks.

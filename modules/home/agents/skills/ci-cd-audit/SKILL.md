@@ -73,8 +73,8 @@ repository:
    strictly; never sum overlapping speedups additively or equate correlation
    with proven causation.
 6. **Read-only until Wave 2.** Run Phase 2 inside an isolated read-only
-   checkout pinned to the resolved target SHA (`ovnfs new --rev "$TARGET_SHA"`
-   where available) with zero repository, issue-tracker, or live-system
+   checkout pinned to the resolved target SHA (`atyrode ovnfs checkout`, then
+   `git switch --detach "$TARGET_SHA"` inside it, where available) with zero repository, issue-tracker, or live-system
    mutations. Copy-on-write checkouts isolate files, not processes or network
    calls: inspect scripts/hooks before running and skip anything that cannot be
    proven side-effect-free, recording it as `unavailable`.
@@ -153,7 +153,7 @@ rules.
    re-audit) or resolve the repository's actual default branch
    (`git symbolic-ref refs/remotes/origin/HEAD` / `gh repo view --json defaultBranchRef`).
    Pin that exact resolved SHA (`TARGET_SHA`), open a clean read-only checkout
-   with `ovnfs new --rev "$TARGET_SHA"` (or an isolated detached worktree at
+   with `atyrode ovnfs checkout`, run `git switch --detach "$TARGET_SHA"` inside it (or use an isolated detached worktree at
    `TARGET_SHA`), and carry `TARGET_SHA` through every telemetry query, report,
    and checkpoint. Gather the repository map, workflow inventory, git/PR
    cadence statistics, local hooks and scripts, open CI/testing issues, and

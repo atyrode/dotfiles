@@ -31,8 +31,10 @@ When you need a second copy, use ovnfs instead of `git worktree add`,
    for work that needs to survive as unsaved edits or unpublished commits.
    Because each `--rev` checkout allocates a fresh base, disposable runs avoid
    leaving persistent bases behind in the daemon.
-3. **Use `ovnfs new --name NAME`** for work spanning commands, a branch,
-   review or later resumption. Record the owner, task and checkout name so
+3. **Keep a named checkout** for work spanning commands, a branch,
+   review or later resumption: `atyrode ovnfs checkout` for a repository
+   ([below](#working-in-a-named-checkout)), `ovnfs new --name NAME` for
+   anything else. Record the owner, task and checkout name so
    interrupted work can be resumed. Keep it while anyone still needs it.
 4. **Release your own checkout** with `ovnfs rm NAME` when the task ends,
    after confirming all intended work is published or otherwise preserved
@@ -62,11 +64,20 @@ use `jj` inside it directly, never `jj git init`.
 ## Working in a named checkout
 
 ```sh
-cd ~/src/app &&
-  checkout=$(ovnfs new --rev origin/main --name fix-auth) &&
-  cd "$checkout" &&
-  git switch -c fix-auth
+checkout=$(atyrode ovnfs checkout fix-auth --repo ~/src/app \
+    --origin https://github.com/OWNER/app.git --branch fix-auth) &&
+  cd "$checkout"
 ```
+
+It fetches the default branch and opens the checkout there, on `--branch` or
+detached, as a fork of the day's `tpl-*` template, so it costs the daemon no
+memory record of its own. For another commit, `git switch` inside the checkout.
+Never work in, fork by hand or remove a `tpl-*` checkout.
+
+Where `atyrode` answers `unknown subcommand: checkout` or is absent (a machine
+that has not applied it yet), and only there:
+`checkout=$(ovnfs new --rev origin/main --name fix-auth)` from the source
+folder after `git fetch`, then `git switch -c fix-auth` inside it.
 
 Only continue once setup succeeds. Edit, test, and commit inside that checkout,
 then inspect and push the branch for review:

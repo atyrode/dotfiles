@@ -6,7 +6,7 @@ Open the target repository **only after** `<work>/sota-baseline/` has passed the
 
 1. **Resolve the exact target revision and open an isolated read-only checkout:**
    - After the Phase 1 anti-bias firewall lifts, resolve the target revision explicitly: use the operator-requested commit or ref (including the target commit SHA on a Phase 4 longitudinal re-audit), or resolve the repository's actual default branch (`git symbolic-ref refs/remotes/origin/HEAD` or `gh repo view --json defaultBranchRef`).
-   - Pin the resolved full commit SHA (`TARGET_SHA`), open the checkout with `ovnfs new --rev "$TARGET_SHA" --name audit-<repo>` when `ovnfs` is available so the operator's working tree and uncommitted files stay untouched, and carry `TARGET_SHA` through every telemetry query, slice report, and checkpoint.
+   - Pin the resolved full commit SHA (`TARGET_SHA`), open the checkout with `atyrode ovnfs checkout audit-<repo> --origin <url>` and `git switch --detach "$TARGET_SHA"` inside it when `ovnfs` is available so the operator's working tree and uncommitted files stay untouched, and carry `TARGET_SHA` through every telemetry query, slice report, and checkpoint.
    - Where `ovnfs` is unavailable, use an isolated detached `git worktree` or temporary shallow clone pinned to `TARGET_SHA` outside the operator's checkout, and remove it only when no longer needed.
 2. **Collect the pre-flight inventory (read-only):**
    - **Repository map:** languages, workspaces/packages, build systems, test runners, task runners, lockfiles, container/Nix definitions.

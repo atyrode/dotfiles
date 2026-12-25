@@ -33,46 +33,11 @@ cmd_session() {
     esac
   done
 
-  command -v ovnfs >/dev/null || die "$EX_UNAVAILABLE" 'session: ovnfs is not installed or not on PATH'
   local omp_bin rc=0 stopped=''
   omp_bin="$(command -v omp)" || die "$EX_UNAVAILABLE" 'session: omp is not installed or not on PATH'
-  local root origin remote_head head_ref branch checkout
-  root="$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null)" || die "$EX_NOINPUT" "session: not a Git worktree: $repo"
-  cd -- "$root"
-  origin="$(git remote get-url origin 2>/dev/null)" || die "$EX_NOINPUT" 'session: the repository has no origin fetch URL'
-  [[ "$origin" == "$expected_origin" ]] || die "$EX_DATAERR" 'session: the origin fetch URL does not match --origin'
-
-  local fetch_step='Fetch the upstream default branch' checkout_step='Create an isolated checkout'
-  plan_steps "$fetch_step" "$checkout_step"
-  step_begin "$fetch_step"
-  if ! remote_head="$(run_visible git ls-remote --symref --exit-code origin HEAD)"; then
-    step_fail 'could not query the default branch on origin'
-    step_abandon_plan
-    return "$EX_UNAVAILABLE"
-  fi
-  IFS=$'\t' read -r head_ref _ <<<"$remote_head"
-  if [[ "$head_ref" != 'ref: refs/heads/'* ]]; then
-    step_fail 'origin HEAD does not identify a default branch'
-    step_abandon_plan
-    return "$EX_DATAERR"
-  fi
-  branch="${head_ref#ref: refs/heads/}"
-  # Override a narrow or custom fetch mapping; only update the tracking ref,
-  # never local branches or submodules in the source repository.
-  if ! run_visible git fetch --no-tags --no-recurse-submodules --refmap= origin \
-    "refs/heads/$branch:refs/remotes/origin/$branch"; then
-    step_fail "could not fetch origin/$branch"
-    step_abandon_plan
-    return "$EX_UNAVAILABLE"
-  fi
-  step_ok "origin/$branch"
-
-  step_begin "$checkout_step"
-  if ! checkout="$(run_visible ovnfs new --rev "origin/$branch" --name "$name")"; then
-    step_fail "ovnfs could not create checkout $name"
-    return "$EX_UNAVAILABLE"
-  fi
-  step_ok "$checkout"
+  plan_steps "${ovnfs_checkout_steps[@]}"
+  ovnfs_checkout "$name" "$expected_origin" "$repo" '' session || return $?
+  local root="$ovnfs_checkout_root" checkout="$ovnfs_checkout_path"
   cd -- "$checkout"
   # OMP arguments can include prompts or API keys; announce only the handoff.
   say "Starting OMP in $checkout"

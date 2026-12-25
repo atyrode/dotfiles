@@ -181,6 +181,15 @@ pkgs.runCommand "check-atyrode-ovnfs"
     git -C "$keep_source" commit -q --allow-empty -m "side"
     git -C "$keep_source" switch -q main
     mkdir -p "$keep_source/var"
+    git -C "$keep_source" update-ref refs/salvage/old "$(git -C "$keep_source" commit-tree -p HEAD -m salvage 'HEAD^{tree}')"
+    save() { # repo message: what the git guard does with discarded changes
+      git -C "$1" update-ref --create-reflog refs/omp/discarded \
+        "$(git -C "$1" commit-tree -p HEAD -m "$2" 'HEAD^{tree}')"
+    }
+    save "$keep_source" "source-save"
+    # Held by a tag, and in the source only by another checkout's ref.
+    held="$(git -C "$keep_source" commit-tree -p HEAD -m held 'HEAD^{tree}')"
+    git -C "$keep_source" update-ref refs/remotes/ovnfs/peer/held "$held"
     echo "copied" > "$keep_source/var/notes"
     ln -s notes "$keep_source/var/link"
 
@@ -191,10 +200,27 @@ pkgs.runCommand "check-atyrode-ovnfs"
     }
     copy_of_source side-copied
     copy_of_source side-own
+    # ovnfs copies the saves' ref without its reflog.
+    copy_of_source save-copied
+    rm "$TMPDIR/checkouts/save-copied/.git/logs/refs/omp/discarded"
+    copy_of_source save-own
+    save "$TMPDIR/checkouts/save-own" "own-save"
+    copy_of_source tag-in-other
+    git -C "$TMPDIR/checkouts/tag-in-other" tag held "$held"
+    copy_of_source ref-own
+    git -C "$TMPDIR/checkouts/ref-own" update-ref refs/rv/saved \
+      "$(git -C "$keep_source" rev-parse HEAD)"
+    git -C "$TMPDIR/checkouts/ref-own" update-ref refs/rv/saved \
+      "$(git -C "$TMPDIR/checkouts/ref-own" commit-tree -p HEAD -m mine 'HEAD^{tree}')"
+    copy_of_source ignored-dist-in-var
+    add_file ignored-dist-in-var var/captures/dist/x.png
+    # The source's save ref moves on; its reflog still lists the copied save.
+    save "$keep_source" "source-later-save"
     git -C "$TMPDIR/checkouts/side-own" switch -qc mine
     git -C "$TMPDIR/checkouts/side-own" commit -q --allow-empty -m "mine"
     git -C "$TMPDIR/checkouts/side-own" switch -q main
     copy_of_source side-unreadable
+    git -C "$TMPDIR/checkouts/side-unreadable" update-ref -d refs/omp/discarded
     copy_of_source tag-own
     git -C "$TMPDIR/checkouts/tag-own" switch -q --detach
     git -C "$TMPDIR/checkouts/tag-own" commit -q --allow-empty -m "tagged"
@@ -213,6 +239,8 @@ pkgs.runCommand "check-atyrode-ovnfs"
     echo "changed here" > "$TMPDIR/checkouts/ignored-changed/var/notes"
     copy_of_source ignored-unreadable
     git -C "$TMPDIR/checkouts/ignored-unreadable" branch -qD side
+    git -C "$TMPDIR/checkouts/ignored-unreadable" update-ref -d refs/omp/discarded
+    git -C "$TMPDIR/checkouts/ignored-unreadable" update-ref -d refs/salvage/old
     copy_of_source ignored-locked
     mkdir "$TMPDIR/checkouts/ignored-locked/var/locked"
     chmod 000 "$TMPDIR/checkouts/ignored-locked/var/locked"
@@ -253,7 +281,8 @@ pkgs.runCommand "check-atyrode-ovnfs"
         snapshots: []
       }
       | .checkouts += [
-          ["side-copied", "side-own", "side-unreadable", "tag-own", "other-checkout-ref",
+          ["side-copied", "side-own", "side-unreadable", "save-copied", "save-own",
+           "tag-in-other", "ref-own", "ignored-dist-in-var", "tag-own", "other-checkout-ref",
            "stash-broken", "ignored-own",
            "ignored-changed", "ignored-unreadable", "ignored-locked", "ignored-rebuildable",
            "ignored-report"][]
@@ -355,7 +384,12 @@ pkgs.runCommand "check-atyrode-ovnfs"
       'skip side-unreadable: unpushed-branch' \
       'skip tag-own: unpushed-branch' \
       'skip other-checkout-ref: unpushed-branch' \
-      'skip stash-broken: ' \
+      'skip stash-broken: stash' \
+      'would remove save-copied (' \
+      'skip save-own: discarded-saves' \
+      'skip tag-in-other: unpushed-branch' \
+      'skip ref-own: unpushed-branch' \
+      'skip ignored-dist-in-var: own ignored files (1 files, 4B)' \
       'would remove ignored-rebuildable (' \
       'skip ignored-own: own ignored files (1 files, 4B)' \
       'skip ignored-changed: own ignored files (1 files, 13B)' \
@@ -385,7 +419,7 @@ pkgs.runCommand "check-atyrode-ovnfs"
       || { echo "FAIL: expected refused skipped as rm-refused: $(cat "$TMPDIR/run.out")" >&2; exit 1; }
     grep -qxF 'rm --if-id ID-OLD --if-touched '"$old_ts"' -- clean-old' "$TMPDIR/ovnfs-rm.log" \
       || { echo "FAIL: unexpected rm argv: $(cat "$TMPDIR/ovnfs-rm.log")" >&2; exit 1; }
-    test "$(wc -l < "$TMPDIR/ovnfs-rm.log")" = 5 \
+    test "$(wc -l < "$TMPDIR/ovnfs-rm.log")" = 6 \
       || { echo "FAIL: unexpected number of rm calls: $(cat "$TMPDIR/ovnfs-rm.log")" >&2; exit 1; }
 
     kill "$busy_pid" 2>/dev/null || true

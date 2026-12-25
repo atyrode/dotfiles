@@ -21,20 +21,26 @@ _ovnfs_age_seconds() { # rfc3339_timestamp now_epoch
   ' 2>/dev/null
 }
 
-# The stash tip and every entry of its reflog (`git stash list`). Fails when the
-# repository has no stash or cannot be read.
-_ovnfs_stash_ids() { # repo_path
-  GIT_OPTIONAL_LOCKS=0 git -C "$1" rev-parse --verify --quiet refs/stash 2>/dev/null &&
-    GIT_OPTIONAL_LOCKS=0 git -C "$1" rev-list --walk-reflogs refs/stash -- 2>/dev/null
+# The tip of REF and every entry of its reflog. Fails when the repository has no
+# such ref or cannot be read.
+_ovnfs_save_ids() { # repo_path ref
+  GIT_OPTIONAL_LOCKS=0 git -C "$1" rev-parse --verify --quiet "$2" 2>/dev/null &&
+    GIT_OPTIONAL_LOCKS=0 git -C "$1" rev-list --walk-reflogs "$2" -- 2>/dev/null
 }
 
-# A checkout starts from a copy of its source folder's .git, stashes included.
-# True only when the source still lists every one of the checkout's stashes.
-_ovnfs_stashes_in_source() { # checkout_path source_path
-  local own theirs commit
-  [[ -n "$2" ]] || return 1
-  own="$(_ovnfs_stash_ids "$1")" || return 1
-  theirs="$(_ovnfs_stash_ids "$2")" || return 1
+# Saved work lives outside branches, in the reflog of one ref: stashes, and what
+# the git guard saves before a command discards it (refs/omp/discarded). A
+# checkout starts from a copy of its source folder's .git, saves included, and
+# the source's ref moves on; only its reflog still lists a copied save.
+# True when REF is absent, or the source still lists every one of its saves.
+_ovnfs_saves_in_source() { # checkout_path source_path ref
+  local own theirs commit state=0
+  # 2: there is no such ref. A broken one, or one git cannot read, is not known.
+  GIT_OPTIONAL_LOCKS=0 git -C "$1" show-ref --exists "$3" >/dev/null 2>&1 || state=$?
+  ((state != 2)) || return 0
+  ((state == 0)) && [[ -n "$2" ]] || return 1
+  own="$(_ovnfs_save_ids "$1" "$3")" || return 1
+  theirs="$(_ovnfs_save_ids "$2" "$3")" || return 1
   while IFS= read -r commit; do
     [[ $'\n'"$theirs"$'\n' == *$'\n'"$commit"$'\n'* ]] || return 1
   done <<<"$own"
@@ -43,7 +49,7 @@ _ovnfs_stashes_in_source() { # checkout_path source_path
 # Ignored content that is written again by any run, so losing it loses nothing.
 # Every other ignored file, in an unknown folder included, may be the checkout's
 # own, which removal would destroy silently. One list, kept narrow:
-#  - dependency, build output and tool caches, wherever they are;
+#  - dependency, build output and tool caches;
 #  - var/tsgo, the TypeScript (tsgo) build cache;
 #  - in test-results/, only the receipts and logs of a check of one commit
 #    (gate.json, gate/*.log, verify-receipt.json): any run writes them again and
@@ -51,9 +57,12 @@ _ovnfs_stashes_in_source() { # checkout_path source_path
 _ovnfs_rebuildable=()
 for _ovnfs_name in node_modules dist .cache __pycache__ .pytest_cache .mypy_cache \
   .ruff_cache .turbo .next .nuxt .gradle .direnv; do
-  _ovnfs_rebuildable+=(-type d -name "$_ovnfs_name" -o -path "*/$_ovnfs_name/*" -o)
+  _ovnfs_rebuildable+=(-o -type d -name "$_ovnfs_name" -o -path "*/$_ovnfs_name/*")
 done
-_ovnfs_rebuildable+=(
+# Those names count anywhere but under var/ and test-results/, where scripts
+# write what they are told to, a folder called dist included.
+_ovnfs_rebuildable=(
+  "(" "${_ovnfs_rebuildable[@]:1}" ")" ! -path './var/*' ! -path './test-results/*' -o
   -path ./var/tsgo -o -path './var/tsgo/*' -o
   -type f -path ./test-results/gate.json -o
   -type f -path ./test-results/verify-receipt.json -o
@@ -111,23 +120,28 @@ _ovnfs_own_ignored() { # checkout_path source_path
   printf '%d files, %s' "$count" "$(numfmt --to=iec --suffix=B "$bytes")"
 }
 
-# Commits of HEAD, a branch or a tag that no remote-tracking branch holds are the
-# checkout's own unless a ref of the source folder reaches them, as it does for
-# the branches the copy started with. refs/remotes/ovnfs/* name other checkouts,
-# not a server, so they hold nothing here.
+# Commits of HEAD or of any ref (branches, tags and the rest) that no
+# remote-tracking branch holds are the checkout's own unless a ref of the source
+# folder reaches them, as it does for what the copy started with.
+# refs/remotes/ovnfs/* name other checkouts and go away with them, so they hold
+# nothing on either side. The saves are compared by reflog, not here.
 _ovnfs_commits_in_source() { # checkout_path source_path
   local local_only missing
-  local_only="$(GIT_OPTIONAL_LOCKS=0 git -C "$1" rev-list HEAD --branches --tags --not --exclude='ovnfs/*' --remotes -- 2>/dev/null)" || return 1
+  local_only="$(GIT_OPTIONAL_LOCKS=0 git -C "$1" rev-list HEAD \
+    --exclude=refs/stash --exclude=refs/omp/discarded --exclude='refs/remotes/*' --all \
+    --not --exclude='ovnfs/*' --remotes -- 2>/dev/null)" || return 1
   [[ -n "$local_only" ]] || return 0
   [[ -n "$2" ]] || return 1
   # --not on the command line leaves the revisions read from stdin positive.
-  missing="$(GIT_OPTIONAL_LOCKS=0 git -C "$2" rev-list --max-count=1 --stdin --not --all 2>/dev/null <<<"$local_only")" &&
+  missing="$(GIT_OPTIONAL_LOCKS=0 git -C "$2" rev-list --max-count=1 --stdin \
+    --not --exclude='refs/remotes/ovnfs/*' --all 2>/dev/null <<<"$local_only")" &&
     [[ -z "$missing" ]]
 }
 
 # Remove one checkout only if it is idle, clean (tracked and untracked), has no
-# stash its source folder does not list, has HEAD reachable from a concrete
-# remote-tracking ref, holds no commit or ignored file of its own, and matches the exact (id, touched) instance reported by
+# stash or discarded-changes save its source folder does not list, has HEAD
+# reachable from a concrete remote-tracking ref, holds no commit or ignored file
+# of its own, and matches the exact (id, touched) instance reported by
 # `ovnfs ls --json`. Never passes --force and never invokes `ovnfs prune`.
 #
 # Returns 0 when removed (or would be removed in dry-run mode), 1 when skipped
@@ -135,7 +149,7 @@ _ovnfs_commits_in_source() { # checkout_path source_path
 _ovnfs_try_remove_checkout() { # ovnfs_bin name id path is_git touched min_age_seconds dry_run now_epoch source
   local ovnfs="$1" name="$2" id="$3" path="$4" is_git="$5" touched="$6"
   local min_age_seconds="$7" dry_run="$8" now_epoch="$9" source_path="${10}"
-  local age_seconds procs head_sha status_out remote_refs ignored stash_ref=0
+  local age_seconds procs head_sha status_out remote_refs ignored
   _ovnfs_skip_reason=""
 
   if [[ -z "$id" || -z "$touched" ]]; then
@@ -194,11 +208,12 @@ _ovnfs_try_remove_checkout() { # ovnfs_bin name id path is_git touched min_age_s
     return 1
   fi
 
-  # 2: there is no refs/stash. A broken one, or one git cannot read, keeps.
-  GIT_OPTIONAL_LOCKS=0 git -C "$path" show-ref --exists refs/stash >/dev/null 2>&1 || stash_ref=$?
-  if ((stash_ref != 2)) &&
-    { ((stash_ref != 0)) || ! _ovnfs_stashes_in_source "$path" "$source_path"; }; then
+  if ! _ovnfs_saves_in_source "$path" "$source_path" refs/stash; then
     _ovnfs_skip_reason="stash"
+    return 1
+  fi
+  if ! _ovnfs_saves_in_source "$path" "$source_path" refs/omp/discarded; then
+    _ovnfs_skip_reason="discarded-saves"
     return 1
   fi
 

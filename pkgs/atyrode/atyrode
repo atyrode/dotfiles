@@ -249,6 +249,7 @@ never secret values. Auth checks may contact providers (gh: up to 10s; Clever:
 up to two 15s calls). Undeclared clone/checkout paths remain null.
 session verifies the expected fetch URL, fetches the remote's default branch,
 and starts OMP in a fresh ovnfs checkout without switching the source tree.
+A stopped or failed OMP keeps its checkout, and a line says how to go back.
 When OMP exits, it removes that checkout only if it is idle, clean, and pushed;
 dirty, unpushed, stashed, or busy checkouts are kept. A stash the source folder
 also lists came with the copy and does not count.

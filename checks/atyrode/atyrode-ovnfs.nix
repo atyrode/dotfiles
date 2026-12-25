@@ -450,6 +450,10 @@ pkgs.runCommand "check-atyrode-ovnfs"
         echo "\$!" > "$TMPDIR/omp-bg.pid"
         ;;
       fail) exit 42 ;;
+      HUP | TERM | KILL) kill -s "\$TEST_OMP_MODE" "\$\$" ;;
+      # What OMP's own handler does with SIGTERM.
+      caught) exit 143 ;;
+      wrapper) kill -s TERM "\$PPID" ;;
     esac
     exit 0
     EOF
@@ -483,10 +487,16 @@ pkgs.runCommand "check-atyrode-ovnfs"
     ! grep -q 'git-minimal' "$TMPDIR/omp-path.txt" \
       || { echo "FAIL: omp inherited gitMinimal in PATH: $(cat "$TMPDIR/omp-path.txt")" >&2; exit 1; }
 
-    # Nonzero OMP exit code is preserved while still cleaning the clean checkout.
-    run_session_case sess-fail fail 42
-    grep -qxF 'rm --if-id ID-sess-fail --if-touched '"$new_ts"' -- sess-fail' "$TMPDIR/ovnfs-rm.log" \
-      || { echo "FAIL: failed-but-clean session did not remove checkout" >&2; exit 1; }
+    # OMP did not end by itself, or failed: the clean checkout is kept, the exit
+    # status preserved and the way back printed.
+    for end in fail:42 HUP:129 TERM:143 KILL:137 caught:143 wrapper:0; do
+      mode="''${end%:*}"
+      run_session_case "sess-$mode" "$mode" "''${end#*:}"
+      test ! -s "$TMPDIR/ovnfs-rm.log" \
+        || { echo "FAIL: $mode removed the checkout: $(cat "$TMPDIR/ovnfs-rm.log")" >&2; exit 1; }
+      grep -qF "cd $TMPDIR/session-checkout-sess-$mode && omp --continue" "$TMPDIR/sess-sess-$mode.err" "$TMPDIR/sess-sess-$mode.out" \
+        || { echo "FAIL: $mode did not say how to go back: $(cat "$TMPDIR/sess-sess-$mode.err")" >&2; exit 1; }
+    done
 
     # Dirty session: kept.
     run_session_case sess-dirty dirty 0

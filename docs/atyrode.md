@@ -473,6 +473,10 @@ checkout with `ATYRODE_ORIG_PATH` restored so the child session keeps the
 caller's `PATH` (rather than the CLI wrapper's `gitMinimal` prefix). When OMP
 exits, `atyrode session` leaves the checkout directory and runs the same safe
 cleanup helper as `atyrode ovnfs clean`, preserving OMP's exit status.
+It does so only when OMP ended with status 0 and the command itself got no
+`HUP`, `INT` or `TERM`. Otherwise (OMP stopped by a signal, a closed terminal, a
+failure, `SIGKILL`) it keeps the checkout and prints where it is and how to go
+back into it.
 
 `atyrode ovnfs clean [--dry-run] [--min-age-hours N]` (default minimum age: 24
 hours) removes eligible checkouts only when every safety guard passes:

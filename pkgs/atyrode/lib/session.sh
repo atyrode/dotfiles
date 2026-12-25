@@ -34,7 +34,7 @@ cmd_session() {
   done
 
   command -v ovnfs >/dev/null || die "$EX_UNAVAILABLE" 'session: ovnfs is not installed or not on PATH'
-  local omp_bin rc=0
+  local omp_bin rc=0 stopped=''
   omp_bin="$(command -v omp)" || die "$EX_UNAVAILABLE" 'session: omp is not installed or not on PATH'
   local root origin remote_head head_ref branch checkout
   root="$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null)" || die "$EX_NOINPUT" "session: not a Git worktree: $repo"
@@ -76,6 +76,9 @@ cmd_session() {
   cd -- "$checkout"
   # OMP arguments can include prompts or API keys; announce only the handoff.
   say "Starting OMP in $checkout"
+  # A trap keeps this shell alive past a stop signal until OMP returns (bash
+  # runs it only then), so it can say where the checkout is.
+  trap 'stopped=1' HUP INT TERM
   # Restore the caller's pre-wrapper PATH so OMP does not inherit gitMinimal
   # ahead of the user's git.
   if [[ -n "${ATYRODE_ORIG_PATH:-}" ]]; then
@@ -83,9 +86,19 @@ cmd_session() {
   else
     "$omp_bin" "$@" || rc=$?
   fi
+  trap - HUP INT TERM
   # Leave the checkout before inspecting or removing it so this shell does not
   # show up as a busy process holding cwd inside the mount.
   cd -- "$root" 2>/dev/null || cd -- /
-  ovnfs_cleanup_checkout_on_exit "$checkout" || true
+  # Only OMP ending by itself removes anything. Status 0 says so: a process a
+  # signal killed cannot report it, and OMP's own handlers for a stop signal
+  # report 128 plus its number. A terminal closed or a sleeping tab may leave
+  # work to come back to.
+  if ((rc == 0)) && [[ -z "$stopped" ]]; then
+    ovnfs_cleanup_checkout_on_exit "$checkout" || true
+  else
+    # The terminal may be gone.
+    say "Kept checkout $name: OMP did not end normally. Go back with: cd $(printf '%q' "$checkout") && omp --continue" || true
+  fi
   return "$rc"
 }

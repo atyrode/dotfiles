@@ -235,7 +235,8 @@ class Rpc:
         while True:
             frame = self.receive(deadline)
             kind = frame.get("type")
-            custom_start = self.extensions and frame.get("message", {}).get("role") == "custom"
+            message = frame.get("message")  # a notice carries its text here
+            custom_start = self.extensions and isinstance(message, dict) and message.get("role") == "custom"
             require(kind != "rpc_frame_error" and (allow_inference or
                     (kind != "agent_start" and (kind != "message_start" or custom_start))),
                     f"unexpected inference or RPC transport error: {kind}")

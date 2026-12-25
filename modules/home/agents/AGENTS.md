@@ -141,9 +141,9 @@ instructions.
 Keep the chat the operator types in light: it coordinates, runs at most two or
 three short helpers, and gives way to a fresh one when its task is done. Why:
 OMP runs a session's first eight agents on the thread that draws its screen and
-reads its keys. Measured on 25 December 2026 over the same 20 seconds: a
-four-day-old chat with twelve agents was busy 26% of the time and hung for up to
-1.2 s; three fresh tabs beside it, 2 to 8% and no hang over 0.1 s.
+reads its keys. Measured on 25 December 2026 over the same 30 seconds, helpers
+at work everywhere: a four-day-old chat with twelve agents hung eleven times for
+more than 0.1 s; three tabs with four to eight helpers each, once in all.
 
 Write all code an agent authors (pilots and diagnostics included) in a checkout
 on a branch and push it; `/tmp` holds only disposable output. Why: approved

@@ -172,6 +172,47 @@ pkgs.runCommand "check-atyrode-ovnfs"
     make_checkout "$TMPDIR/checkouts/refused"
     mkdir -p "$TMPDIR/checkouts/non-git"
 
+    # Commits and ignored files. The source has an unpushed side branch and
+    # ignored content; `cp -a` copies both, with modification times, as ovnfs does.
+    keep_source="$TMPDIR/keep-source"
+    make_checkout "$keep_source"
+    printf 'var/\ntest-results/\nnode_modules/\ndist/\n' >> "$keep_source/.git/info/exclude"
+    git -C "$keep_source" switch -qc side
+    git -C "$keep_source" commit -q --allow-empty -m "side"
+    git -C "$keep_source" switch -q main
+    mkdir -p "$keep_source/var"
+    echo "copied" > "$keep_source/var/notes"
+    ln -s notes "$keep_source/var/link"
+
+    copy_of_source() { cp -a "$keep_source" "$TMPDIR/checkouts/$1"; }
+    add_file() { # checkout relative_path
+      mkdir -p "$(dirname "$TMPDIR/checkouts/$1/$2")"
+      echo "own" > "$TMPDIR/checkouts/$1/$2"
+    }
+    copy_of_source side-copied
+    copy_of_source side-own
+    git -C "$TMPDIR/checkouts/side-own" switch -qc mine
+    git -C "$TMPDIR/checkouts/side-own" commit -q --allow-empty -m "mine"
+    git -C "$TMPDIR/checkouts/side-own" switch -q main
+    copy_of_source side-unreadable
+    copy_of_source ignored-own
+    add_file ignored-own var/captures/shot.png
+    copy_of_source ignored-changed
+    echo "changed here" > "$TMPDIR/checkouts/ignored-changed/var/notes"
+    copy_of_source ignored-unreadable
+    git -C "$TMPDIR/checkouts/ignored-unreadable" branch -qD side
+    copy_of_source ignored-locked
+    mkdir "$TMPDIR/checkouts/ignored-locked/var/locked"
+    chmod 000 "$TMPDIR/checkouts/ignored-locked/var/locked"
+    rebuildable="node_modules/m/i.js web/dist/a.js var/tsgo/b test-results/gate.json test-results/gate/types.log test-results/verify-receipt.json"
+    copy_of_source ignored-rebuildable
+    copy_of_source ignored-report
+    for file in $rebuildable; do
+      add_file ignored-rebuildable "$file"
+      add_file ignored-report "$file"
+    done
+    add_file ignored-report test-results/trace.zip
+
     # Build listing JSON consumed by our stub ovnfs binary.
     jq -n \
       --arg root "$TMPDIR/checkouts" \
@@ -179,6 +220,7 @@ pkgs.runCommand "check-atyrode-ovnfs"
       --arg new_ts "$new_ts" \
       --arg stash_source "$stash_source" \
       --arg dropped_source "$dropped_source" \
+      --arg keep_source "$keep_source" \
       '{
         checkouts: [
           {name:"clean-old",        id:"ID-OLD",      path:($root+"/clean-old"),        git:true,  touched:$old_ts},
@@ -197,7 +239,14 @@ pkgs.runCommand "check-atyrode-ovnfs"
           {name:"non-git",          id:"ID-NONGIT",   path:($root+"/non-git"),          git:false, touched:$old_ts}
         ],
         snapshots: []
-      }' > "$TMPDIR/ovnfs-list.json"
+      }
+      | .checkouts += [
+          ["side-copied", "side-own", "side-unreadable", "ignored-own",
+           "ignored-changed", "ignored-unreadable", "ignored-locked", "ignored-rebuildable",
+           "ignored-report"][]
+          | {name:., id:("ID-"+.), path:($root+"/"+.), git:true, touched:$old_ts,
+             source:(if endswith("-unreadable") then $root+"/gone" else $keep_source end)}
+        ]' > "$TMPDIR/ovnfs-list.json"
 
     cat > "$TMPDIR/bin/ovnfs" <<EOF
     #!${pkgs.runtimeShell}
@@ -287,6 +336,19 @@ pkgs.runCommand "check-atyrode-ovnfs"
     grep -qxF 'skip stash-both: stash' "$TMPDIR/dry.out"
     grep -qxF 'skip stash-dropped: stash' "$TMPDIR/dry.out"
     grep -qxF 'skip stash-unreadable: stash' "$TMPDIR/dry.out"
+    for verdict in \
+      'would remove side-copied (' \
+      'skip side-own: unpushed-branch' \
+      'skip side-unreadable: unpushed-branch' \
+      'would remove ignored-rebuildable (' \
+      'skip ignored-own: own ignored files (1 files, 4B)' \
+      'skip ignored-changed: own ignored files (1 files, 13B)' \
+      'skip ignored-report: own ignored files (1 files, 4B)' \
+      'skip ignored-unreadable: own ignored files (2 files, 7B)' \
+      'skip ignored-locked: ignored-unknown'; do
+      grep -qF "$verdict" "$TMPDIR/dry.out" \
+        || { echo "FAIL: expected '$verdict': $(cat "$TMPDIR/dry.out")" >&2; exit 1; }
+    done
     grep -qxF 'skip unpushed: unpushed' "$TMPDIR/dry.out"
     grep -qxF 'skip only-origin-head: unpushed' "$TMPDIR/dry.out"
     grep -qxF 'skip busy-cwd: busy' "$TMPDIR/dry.out"
@@ -307,7 +369,7 @@ pkgs.runCommand "check-atyrode-ovnfs"
       || { echo "FAIL: expected refused skipped as rm-refused: $(cat "$TMPDIR/run.out")" >&2; exit 1; }
     grep -qxF 'rm --if-id ID-OLD --if-touched '"$old_ts"' -- clean-old' "$TMPDIR/ovnfs-rm.log" \
       || { echo "FAIL: unexpected rm argv: $(cat "$TMPDIR/ovnfs-rm.log")" >&2; exit 1; }
-    test "$(wc -l < "$TMPDIR/ovnfs-rm.log")" = 3 \
+    test "$(wc -l < "$TMPDIR/ovnfs-rm.log")" = 5 \
       || { echo "FAIL: unexpected number of rm calls: $(cat "$TMPDIR/ovnfs-rm.log")" >&2; exit 1; }
 
     kill "$busy_pid" 2>/dev/null || true
@@ -394,5 +456,6 @@ pkgs.runCommand "check-atyrode-ovnfs"
     test ! -s "$TMPDIR/ovnfs-rm.log" \
       || { echo "FAIL: busy session checkout was removed: $(cat "$TMPDIR/ovnfs-rm.log")" >&2; exit 1; }
 
+    chmod 700 "$TMPDIR/checkouts/ignored-locked/var/locked"
     mkdir "$out"
   ''

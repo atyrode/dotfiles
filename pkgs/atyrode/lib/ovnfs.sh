@@ -40,9 +40,93 @@ _ovnfs_stashes_in_source() { # checkout_path source_path
   done <<<"$own"
 }
 
+# Ignored content that is written again by any run, so losing it loses nothing.
+# Every other ignored file, in an unknown folder included, may be the checkout's
+# own, which removal would destroy silently. One list, kept narrow:
+#  - dependency, build output and tool caches, wherever they are;
+#  - var/tsgo, the TypeScript (tsgo) build cache;
+#  - in test-results/, only the receipts and logs of a check of one commit
+#    (gate.json, gate/*.log, verify-receipt.json): any run writes them again and
+#    Playwright wipes the folder. Pictures, traces and notes there are own.
+_ovnfs_rebuildable=()
+for _ovnfs_name in node_modules dist .cache __pycache__ .pytest_cache .mypy_cache \
+  .ruff_cache .turbo .next .nuxt .gradle .direnv; do
+  _ovnfs_rebuildable+=(-type d -name "$_ovnfs_name" -o -path "*/$_ovnfs_name/*" -o)
+done
+_ovnfs_rebuildable+=(
+  -path ./var/tsgo -o -path './var/tsgo/*' -o
+  -type f -path ./test-results/gate.json -o
+  -type f -path ./test-results/verify-receipt.json -o
+  -type f -path './test-results/gate/*.log' ! -path './test-results/gate/*/*'
+)
+unset _ovnfs_name
+
+# One NUL-terminated line for each file and link under START..., outside the
+# rebuildable list: a file's size and modification time, a link's target.
+_ovnfs_file_lines() { # root start...
+  cd -- "$1" || return 1
+  shift
+  find "$@" \( "${_ovnfs_rebuildable[@]}" \) -prune -o \
+    \( -type f -printf 'f\t%s\t%T@\t%p\0' -o -type l -printf 'l\t%l\t%p\0' \)
+}
+
+# Ignored files the checkout holds and its source folder does not: prints
+# "N files, SIZE" when there are some. A checkout starts as a copy, so an
+# untouched file has the source's size and modification time; no file is opened.
+# Without a source, every one of them counts. Fails when that cannot be told.
+_ovnfs_own_ignored() { # checkout_path source_path
+  local entry line size count=0 bytes=0
+  local -a entries=() starts=() held=() lines=() own=()
+
+  mapfile -d '' -t entries < <(GIT_OPTIONAL_LOCKS=0 git -C "$1" ls-files -z --others --ignored --exclude-standard --directory 2>/dev/null)
+  wait "$!" || return 1
+  ((${#entries[@]})) || return 0
+  for entry in "${entries[@]}"; do
+    entry="./${entry%/}"
+    starts+=("$entry")
+    if [[ -n "$2" && (-e "$2/$entry" || -L "$2/$entry") ]]; then
+      held+=("$entry")
+    fi
+  done
+
+  mapfile -d '' -t lines < <(_ovnfs_file_lines "$1" "${starts[@]}" 2>/dev/null)
+  wait "$!" || return 1
+  ((${#lines[@]})) || return 0
+  # What the source cannot list stays on the checkout's side.
+  mapfile -d '' -t own < <(
+    LC_ALL=C comm -z -23 \
+      <(printf '%s\0' "${lines[@]}" | LC_ALL=C sort -z) \
+      <(if ((${#held[@]})); then _ovnfs_file_lines "$2" "${held[@]}" 2>/dev/null | LC_ALL=C sort -z; fi)
+  )
+  wait "$!" || return 1
+
+  for line in "${own[@]}"; do
+    count=$((count + 1))
+    if [[ "$line" == f$'\t'* ]]; then
+      size="${line#f$'\t'}"
+      bytes=$((bytes + ${size%%$'\t'*}))
+    fi
+  done
+  ((count)) || return 0
+  printf '%d files, %s' "$count" "$(numfmt --to=iec --suffix=B "$bytes")"
+}
+
+# Commits of HEAD, a branch or a tag that no remote-tracking branch holds are the
+# checkout's own unless a ref of the source folder reaches them, as it does for
+# the branches the copy started with.
+_ovnfs_commits_in_source() { # checkout_path source_path
+  local local_only missing
+  local_only="$(GIT_OPTIONAL_LOCKS=0 git -C "$1" rev-list HEAD --branches --tags --not --remotes -- 2>/dev/null)" || return 1
+  [[ -n "$local_only" ]] || return 0
+  [[ -n "$2" ]] || return 1
+  # --not on the command line leaves the revisions read from stdin positive.
+  missing="$(GIT_OPTIONAL_LOCKS=0 git -C "$2" rev-list --max-count=1 --stdin --not --all 2>/dev/null <<<"$local_only")" &&
+    [[ -z "$missing" ]]
+}
+
 # Remove one checkout only if it is idle, clean (tracked and untracked), has no
 # stash its source folder does not list, has HEAD reachable from a concrete
-# remote-tracking ref, and matches the exact (id, touched) instance reported by
+# remote-tracking ref, holds no commit or ignored file of its own, and matches the exact (id, touched) instance reported by
 # `ovnfs ls --json`. Never passes --force and never invokes `ovnfs prune`.
 #
 # Returns 0 when removed (or would be removed in dry-run mode), 1 when skipped
@@ -50,7 +134,7 @@ _ovnfs_stashes_in_source() { # checkout_path source_path
 _ovnfs_try_remove_checkout() { # ovnfs_bin name id path is_git touched min_age_seconds dry_run now_epoch source
   local ovnfs="$1" name="$2" id="$3" path="$4" is_git="$5" touched="$6"
   local min_age_seconds="$7" dry_run="$8" now_epoch="$9" source_path="${10}"
-  local age_seconds procs head_sha status_out remote_refs
+  local age_seconds procs head_sha status_out remote_refs ignored
   _ovnfs_skip_reason=""
 
   if [[ -z "$id" || -z "$touched" ]]; then
@@ -122,6 +206,20 @@ _ovnfs_try_remove_checkout() { # ovnfs_bin name id path is_git touched min_age_s
   # Require at least one concrete remote-tracking branch (not only */HEAD).
   if [[ -z "$remote_refs" ]] || ! grep -qv '/HEAD$' <<<"$remote_refs"; then
     _ovnfs_skip_reason="unpushed"
+    return 1
+  fi
+
+  if ! _ovnfs_commits_in_source "$path" "$source_path"; then
+    _ovnfs_skip_reason="unpushed-branch"
+    return 1
+  fi
+
+  if ! ignored="$(_ovnfs_own_ignored "$path" "$source_path")"; then
+    _ovnfs_skip_reason="ignored-unknown"
+    return 1
+  fi
+  if [[ -n "$ignored" ]]; then
+    _ovnfs_skip_reason="own ignored files ($ignored)"
     return 1
   fi
 

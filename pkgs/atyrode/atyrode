@@ -256,7 +256,10 @@ ovnfs clean scans idle checkouts and removes only those that are at least
 --min-age-hours old (default 24), have no active processes holding a cwd or open
 file descriptor inside them, have a clean working tree and no stash that their
 source folder does not also list, and have HEAD reachable from a remote-tracking
-branch. It checks daemon liveness without autostarting, passes
+branch. It keeps a checkout whose branches or tags hold commits found neither on
+a remote nor in the source folder, or whose ignored files differ from the source
+folder's, caches, build output and check reports aside. It checks daemon
+liveness without autostarting, passes
 GIT_OPTIONAL_LOCKS=0 to git reads, and removes via ovnfs rm --if-id --if-touched
 (never --force or ovnfs prune).
 operator is this device's own age identity, the one that edits secrets: every

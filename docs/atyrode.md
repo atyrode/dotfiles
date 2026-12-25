@@ -491,6 +491,17 @@ hours) removes eligible checkouts only when every safety guard passes:
   folder's `.git`, stashes included, so every commit in its stash list must also
   be in the source folder's (both read over the whole reflog). A source that
   cannot be read keeps the checkout, as does a copied stash since dropped there.
+- It has no commit of its own (`unpushed-branch`): every commit of `HEAD`, a
+  branch or a tag that no remote-tracking branch holds is reachable from a ref of
+  the source folder. A source that cannot be read keeps such a checkout.
+- It has no ignored file of its own (`own ignored files`, with their number and
+  size), since removal destroys ignored files too. An ignored file the source
+  folder holds with the same size and modification time came with the copy; no
+  file is opened. Not counted, because any run writes them again:
+  `node_modules`, `dist`, `.cache`, `__pycache__`, `.pytest_cache`,
+  `.mypy_cache`, `.ruff_cache`, `.turbo`, `.next`, `.nuxt`, `.gradle`,
+  `.direnv`, `var/tsgo`, and in `test-results/` only `gate.json`, `gate/*.log`
+  and `verify-receipt.json`. Everything else, unknown folders included, counts.
 - Removal runs `ovnfs rm --if-id <id> --if-touched <ts> -- <name>`, never
   `--force` and never `ovnfs prune`.
 

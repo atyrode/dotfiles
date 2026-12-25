@@ -1,6 +1,7 @@
 # shellcheck shell=bash
 #
-# Safe ovnfs checkout cleanup shared by `atyrode ovnfs clean` and `atyrode session`.
+# ovnfs checkouts: creation and safe cleanup, shared by `atyrode ovnfs` and
+# `atyrode session`.
 #
 # Sourced by bin/atyrode; every @substitution@ lives in that entry point.
 
@@ -154,6 +155,13 @@ _ovnfs_try_remove_checkout() { # ovnfs_bin name id path is_git touched min_age_s
 
   if [[ -z "$id" || -z "$touched" ]]; then
     _ovnfs_skip_reason="missing-metadata"
+    return 1
+  fi
+
+  # Today's templates are about to be forked. An older untouched one is rubbish
+  # like any clean checkout.
+  if [[ "$name" =~ $_OVNFS_TEMPLATE_NAME ]] && ((10#${BASH_REMATCH[1]} >= 10#$(date -u -d "@$now_epoch" +%Y%m%d))); then
+    _ovnfs_skip_reason="template"
     return 1
   fi
 
@@ -389,15 +397,320 @@ cmd_ovnfs_clean() {
   fi
 }
 
+# --- one checkout per task, forked from the day's template -------------------
+#
+# The daemon keeps, in memory, a record of every ignored file (node_modules
+# included) for each capture a checkout opens on; `ovnfs new --rev` makes a new
+# capture every time, about 8 MB for a large JavaScript folder. Forks of one
+# checkout share its capture and record. So each source folder gets one
+# template per UTC day, at the then current default branch, and every checkout
+# is a fork of it, moved to the branch just fetched.
+#
+# Nobody works in a template: its name is reserved, and it is forked only while
+# nothing has written through it since it was made. A fork does not need its
+# template once made.
+
+_OVNFS_TEMPLATE_NAME='^tpl-[a-z0-9._-]*-([0-9]{8})(-[0-9]+)?$'
+
+# What a template looked like when it was finished: its id, commit and `touched`
+# time. The daemon moves `touched` with any write, ignored files and Git state
+# included, and not with a read or a fork; comparing with what was recorded
+# needs no clock, however long the capture took.
+_ovnfs_template_record() { # template
+  printf '%s/atyrode/ovnfs-templates/%s' "${XDG_STATE_HOME:-$HOME/.local/state}" "$1"
+}
+
+_ovnfs_record_template() { # ovnfs_bin template
+  local record row id path touched commit
+  record="$(_ovnfs_template_record "$2")"
+  row="$("$1" ls --json | jq -r --arg name "$2" '.checkouts[] | select(.name == $name) | [.id, .path, .touched] | join("\u001f")')" || return 1
+  IFS=$'\x1f' read -r id path touched <<<"$row"
+  commit="$(GIT_OPTIONAL_LOCKS=0 git -C "$path" rev-parse --verify HEAD)" || return 1
+  mkdir -p -- "${record%/*}" && printf '%s %s %s\n' "$id" "$commit" "$touched" >"$record.$$" && mv -f -- "$record.$$" "$record"
+}
+
+# Nothing wrote through it since it was finished. False too when nobody recorded
+# how it looked then.
+_ovnfs_template_unwritten() { # template id touched
+  local id commit touched
+  read -r id commit touched 2>/dev/null <"$(_ovnfs_template_record "$1")" || return 1
+  [[ "$id" == "$2" && "$touched" == "$3" ]]
+}
+
+# Prints why a fork of this template would not start clean at a commit of the
+# fetched branch; prints nothing when it would.
+_ovnfs_template_fault() { # template path id touched root branch
+  local id commit touched head status_out
+  if ! read -r id commit touched 2>/dev/null <"$(_ovnfs_template_record "$1")" || [[ "$id" != "$3" ]]; then
+    printf 'nothing says how it looked when made'
+  elif [[ "$touched" != "$4" ]]; then
+    printf 'it was written since it was made'
+  elif GIT_OPTIONAL_LOCKS=0 git -C "$2" symbolic-ref --quiet HEAD >/dev/null 2>&1 ||
+    ! head="$(GIT_OPTIONAL_LOCKS=0 git -C "$2" rev-parse --verify HEAD 2>/dev/null)" || [[ "$head" != "$commit" ]]; then
+    printf 'its HEAD moved'
+  elif ! status_out="$(GIT_OPTIONAL_LOCKS=0 git -C "$2" status --porcelain=v1 -uall 2>/dev/null)" || [[ -n "$status_out" ]]; then
+    printf 'it is not a clean checkout'
+  elif ! git -C "$5" merge-base --is-ancestor "$head" "refs/remotes/origin/$6" 2>/dev/null; then
+    printf 'its commit is not on origin/%s' "$6"
+  # A ref that HEAD does not follow moves no `touched`, and every fork would carry it.
+  elif ! _ovnfs_commits_in_source "$2" "$5"; then
+    printf 'a ref of it holds commits the folder lacks'
+  fi
+}
+
+_ovnfs_template_prefix() { # root
+  local slug
+  slug="$(basename -- "$1" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9._\n-' '-')"
+  printf 'tpl-%s' "${slug:0:40}"
+}
+
+_ovnfs_remove_idle() { # ovnfs_bin name id path touched
+  [[ -x "$ovnfs_procs" && -z "$("$ovnfs_procs" "$4" 2>/dev/null || echo unknown)" ]] || return 1
+  "$1" rm --if-id "$3" --if-touched "$5" -- "$2" >/dev/null 2>&1 || return 1
+  rm -f -- "$(_ovnfs_template_record "$2")"
+}
+
+# Sets _ovnfs_new_path: a fork of the day's template, else a checkout with a
+# capture of its own. Never fails only because of a template, and makes at most
+# one per call. Two callers at once make one: the daemon gives a name to one of
+# them, and the others wait for it to be finished.
+_ovnfs_open_checkout() { # ovnfs_bin root branch name new_branch
+  local ovnfs="$1" root="$2" branch="$3" name="$4" new_branch="$5"
+  local prefix template='' suffix listing row path source_path id touched attempt
+  local made='' made_fault='' waited=0 usable=0 reason='' fault error left=''
+
+  for ((attempt = 0; attempt < 120 && ! usable; attempt++)); do
+    prefix="$(_ovnfs_template_prefix "$root")-$(date -u +%Y%m%d)"
+    listing="$("$ovnfs" ls --json)" || return 1
+    left=''
+    # The first of PREFIX, PREFIX-2, ... that is free or usable.
+    for ((suffix = 1; ; suffix++)); do
+      template="$prefix"
+      ((suffix == 1)) || template="$prefix-$suffix"
+      row="$(jq -r --arg name "$template" '
+        .checkouts[] | select(.name == $name)
+        | [.path, .source, .id, .touched] | join("\u001f")
+      ' <<<"$listing")" || return 1
+      [[ -n "$row" ]] || break
+      IFS=$'\x1f' read -r path source_path id touched <<<"$row"
+      # Another folder of the same name has the template of this one.
+      [[ "$source_path" -ef "$root" ]] || continue
+      # Its maker may still be writing the record.
+      if [[ ! -e "$(_ovnfs_template_record "$template")" ]] && ((waited < 20)); then
+        waited=$((waited + 1))
+        sleep 0.5
+        continue 2
+      fi
+      fault="$(_ovnfs_template_fault "$template" "$path" "$id" "$touched" "$root" "$branch")"
+      if [[ -z "$fault" ]]; then
+        usable=1
+        break
+      fi
+      reason="$fault"
+      [[ "$template" != "$made" ]] || made_fault="$fault"
+      if _ovnfs_template_unwritten "$template" "$id" "$touched" &&
+        _ovnfs_remove_idle "$ovnfs" "$template" "$id" "$path" "$touched"; then
+        continue 2
+      fi
+      left+=" $template ($fault)"
+    done
+    ((! usable)) || break
+    [[ -z "$made" ]] || break
+    # A taken NAME would fail anyway; do not capture a template for it.
+    if jq -e --arg name "$name" 'any(.checkouts[]; .name == $name)' <<<"$listing" >/dev/null; then
+      say "checkout $name already exists"
+      return 1
+    fi
+    if error="$("$ovnfs" new --rev "refs/remotes/origin/$branch" --name "$template" -- "$root" 2>&1 >/dev/null)"; then
+      made="$template"
+      _ovnfs_record_template "$ovnfs" "$template" || reason='how it looked when made could not be recorded'
+    elif [[ "$error" == *'already exists'* ]]; then
+      sleep 0.5
+    else
+      reason="${error##*$'\n'}"
+      break
+    fi
+  done
+
+  if ((usable)) && [[ -n "$new_branch" ]] &&
+    GIT_OPTIONAL_LOCKS=0 git -C "$path" show-ref --verify --quiet "refs/heads/$new_branch"; then
+    usable=0 reason="it has a branch $new_branch the folder has since deleted"
+  fi
+  if ((usable)) && _ovnfs_new_path="$("$ovnfs" fork "$template" --name "$name")"; then
+    _ovnfs_new_path="${_ovnfs_new_path##*$'\n'}"
+    [[ -z "$left" ]] || say "Left unused templates:$left"
+    return 0
+  fi
+  ((! usable)) || reason="it could not be forked"
+  # What was wrong with the one made now says more than an older one's.
+  reason="${made_fault:-$reason}"
+  say "No usable template (${reason:-none could be made})${left:+, left:$left}: opening $name on a capture of its own"
+  _ovnfs_new_path="$("$ovnfs" new --rev "refs/remotes/origin/$branch" --name "$name" -- "$root")" || return 1
+  _ovnfs_new_path="${_ovnfs_new_path##*$'\n'}"
+}
+
+# Best effort: remove this folder's templates of earlier days, which no fork
+# needs, and the snapshots their forks left once nothing sits on them. A
+# template someone wrote through is work of theirs and stays.
+_ovnfs_template_gc() { # ovnfs_bin root
+  local ovnfs="$1" prefix today listing name id path touched pass ids
+  prefix="$(_ovnfs_template_prefix "$2")"
+  today="$(date -u +%Y%m%d)"
+  listing="$("$ovnfs" ls --json 2>/dev/null)" || return 0
+  while IFS=$'\x1f' read -r name id path touched; do
+    [[ "$name" =~ $_OVNFS_TEMPLATE_NAME && "${name%-"${BASH_REMATCH[1]}"*}" == "$prefix" ]] || continue
+    ((10#${BASH_REMATCH[1]} < 10#$today)) || continue
+    _ovnfs_template_unwritten "$name" "$id" "$touched" || continue
+    _ovnfs_remove_idle "$ovnfs" "$name" "$id" "$path" "$touched" || true
+  done < <(
+    jq -r --arg root "$2" '
+      .checkouts[] | select(.source == $root and (.name | startswith("tpl-")))
+      | [.name, .id, .path, .touched] | join("\u001f")
+    ' <<<"$listing"
+  )
+
+  # Dropping one snapshot frees the one it was taken after.
+  for ((pass = 0; pass < 20; pass++)); do
+    listing="$("$ovnfs" ls --json 2>/dev/null)" || return 0
+    ids="$(jq -r --arg prefix "$prefix-" --arg today "$today" '
+      .snapshots[]
+      | select(.orphan == true
+          and ((.dependent_checkouts // []) | length) == 0
+          and ((.dependent_snapshots // []) | length) == 0
+          and (.checkout | startswith($prefix))
+          and (.checkout[($prefix | length):] | test("^[0-9]{8}(-[0-9]+)?$"))
+          and .checkout[($prefix | length):($prefix | length) + 8] < $today)
+      | .id
+    ' <<<"$listing")" || return 0
+    [[ -n "$ids" ]] || return 0
+    while read -r id; do
+      "$ovnfs" drop "$id" >/dev/null 2>&1 || return 0
+    done <<<"$ids"
+  done
+}
+
+# Open checkout NAME of the repository at REPO, at its just fetched default
+# branch, on a new branch when one is named. Sets ovnfs_checkout_root and
+# ovnfs_checkout_path. Narrates two steps of the caller's plan:
+# $ovnfs_checkout_steps.
+ovnfs_checkout_steps=('Fetch the upstream default branch' 'Create an isolated checkout')
+ovnfs_checkout() { # name expected_origin repo new_branch caller
+  local name="$1" expected_origin="$2" repo="$3" new_branch="$4" caller="$5"
+  local ovnfs root origin remote_head head_ref branch
+
+  [[ "$name" != tpl-* ]] || die "$EX_USAGE" "$caller: tpl- names are templates; nobody works in one"
+  ovnfs="$(command -v ovnfs 2>/dev/null)" || die "$EX_UNAVAILABLE" "$caller: ovnfs is not installed or not on PATH"
+  root="$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null)" || die "$EX_NOINPUT" "$caller: not a Git worktree: $repo"
+  ! git -C "$root" config --get ovnfs.checkout >/dev/null 2>&1 ||
+    die "$EX_USAGE" "$caller: $root is a checkout; pass --repo with its source folder"
+  cd -- "$root"
+  origin="$(git remote get-url origin 2>/dev/null)" || die "$EX_NOINPUT" "$caller: the repository has no origin fetch URL"
+  [[ "$origin" == "$expected_origin" ]] || die "$EX_DATAERR" "$caller: the origin fetch URL does not match --origin"
+  ovnfs_checkout_root="$root"
+
+  step_begin "${ovnfs_checkout_steps[0]}"
+  if ! remote_head="$(run_visible git ls-remote --symref --exit-code origin HEAD)"; then
+    step_fail 'could not query the default branch on origin'
+    step_abandon_plan
+    return "$EX_UNAVAILABLE"
+  fi
+  IFS=$'\t' read -r head_ref _ <<<"$remote_head"
+  if [[ "$head_ref" != 'ref: refs/heads/'* ]]; then
+    step_fail 'origin HEAD does not identify a default branch'
+    step_abandon_plan
+    return "$EX_DATAERR"
+  fi
+  branch="${head_ref#ref: refs/heads/}"
+  # A checkout starts with a copy of the folder's branches.
+  if [[ -n "$new_branch" ]] && git show-ref --verify --quiet "refs/heads/$new_branch"; then
+    step_fail "branch $new_branch already exists in $root"
+    step_abandon_plan
+    return "$EX_DATAERR"
+  fi
+  # Override a narrow or custom fetch mapping; only update the tracking ref,
+  # never local branches or submodules in the source repository.
+  # Another fetch of this folder moving the ref at the same moment fails this one.
+  local attempt fetched=0
+  for attempt in 1 2 3 4 5; do
+    if run_visible git fetch --no-tags --no-recurse-submodules --refmap= origin \
+      "+refs/heads/$branch:refs/remotes/origin/$branch"; then
+      fetched=1
+      break
+    fi
+    sleep "$attempt"
+  done
+  if ((! fetched)); then
+    step_fail "could not fetch origin/$branch"
+    step_abandon_plan
+    return "$EX_UNAVAILABLE"
+  fi
+  step_ok "origin/$branch"
+
+  step_begin "${ovnfs_checkout_steps[1]}"
+  if ! _ovnfs_open_checkout "$ovnfs" "$root" "$branch" "$name" "$new_branch"; then
+    step_fail "ovnfs could not create checkout $name"
+    return "$EX_UNAVAILABLE"
+  fi
+  local path="$_ovnfs_new_path" switch=(switch --quiet --detach)
+  [[ -z "$new_branch" ]] || switch=(switch --quiet --no-track -c "$new_branch")
+  # A fork's refs are the template's: take the tip fetched above, and nothing else.
+  if ! { git -C "$path" fetch --quiet --no-tags --no-recurse-submodules --refmap= "$root" \
+    "+refs/remotes/origin/$branch:refs/remotes/origin/$branch" &&
+    git -C "$path" "${switch[@]}" "refs/remotes/origin/$branch"; }; then
+    "$ovnfs" rm -- "$name" >/dev/null 2>&1 || true
+    step_fail "could not move $name to origin/$branch"
+    return "$EX_UNAVAILABLE"
+  fi
+  step_ok "$path"
+  ovnfs_checkout_path="$path"
+  _ovnfs_template_gc "$ovnfs" "$root" || true
+}
+
+cmd_ovnfs_checkout() {
+  local repo=. expected_origin='' name='' new_branch=''
+  while (($#)); do
+    case "$1" in
+      -h | --help)
+        printf '%s\n' 'Usage: atyrode ovnfs checkout NAME --origin URL [--repo PATH] [--branch BRANCH]'
+        return 0
+        ;;
+      --repo | --origin | --branch)
+        [[ -n "${2:-}" ]] || die "$EX_USAGE" "ovnfs checkout: $1 requires a value"
+        case "$1" in
+          --repo) repo="$2" ;;
+          --origin) expected_origin="$2" ;;
+          --branch) new_branch="$2" ;;
+        esac
+        shift 2
+        ;;
+      -*) die "$EX_USAGE" "ovnfs checkout: unknown option $1" ;;
+      *)
+        [[ -z "$name" ]] || die "$EX_USAGE" 'ovnfs checkout: specify one checkout name'
+        name="$1"
+        shift
+        ;;
+    esac
+  done
+  [[ -n "$name" && -n "$expected_origin" ]] || die "$EX_USAGE" 'ovnfs checkout: NAME and --origin URL are required'
+  plan_steps "${ovnfs_checkout_steps[@]}"
+  ovnfs_checkout "$name" "$expected_origin" "$repo" "$new_branch" 'ovnfs checkout' || return $?
+  printf '%s\n' "$ovnfs_checkout_path"
+}
+
 cmd_ovnfs() {
   local action="${1:-}"
   case "$action" in
+    checkout)
+      shift
+      cmd_ovnfs_checkout "$@"
+      ;;
     clean)
       shift
       cmd_ovnfs_clean "$@"
       ;;
     -h | --help | help)
-      printf '%s\n' 'Usage: atyrode ovnfs clean [--dry-run] [--min-age-hours N]'
+      printf '%s\n' 'Usage: atyrode ovnfs clean [--dry-run] [--min-age-hours N]' \
+        '       atyrode ovnfs checkout NAME --origin URL [--repo PATH] [--branch BRANCH]'
       return 0
       ;;
     "")

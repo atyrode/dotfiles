@@ -401,6 +401,10 @@ let
       inherit pkgs;
       atyrode = systemDoctorAtyrode;
     };
+    atyrode-ovnfs-checkout = import ./atyrode/atyrode-ovnfs-checkout.nix {
+      inherit pkgs;
+      inherit (pkgs) atyrode;
+    };
     atyrode-ovnfs = import ./atyrode/atyrode-ovnfs.nix {
       inherit pkgs;
       inherit (pkgs) atyrode;

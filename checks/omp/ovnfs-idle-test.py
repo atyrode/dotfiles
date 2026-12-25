@@ -62,7 +62,8 @@ with tempfile.TemporaryDirectory() as temporary:
         assert set(receipt.parent.iterdir()) == {receipt, marker}
 
     started = int(time.time())
-    observe({"checkouts": [first, second], "snapshots": [orphan, dict(orphan, id="s2", orphan=False, checkout=first["name"])]})
+    template = dict(first, id="instance-tpl", name="tpl-app-20200101")
+    observe({"checkouts": [first, second, template], "snapshots": [orphan, dict(orphan, id="s2", orphan=False, checkout=first["name"])]})
     expect(2)
     # A previous version left only a receipt. Preserve its episode even
     # after a missed observation, without sleeping or depending on clock ticks.

@@ -468,8 +468,37 @@ and provenance layout, but cannot establish whether a recorded revision is curre
 
 ## Sessions and `ovnfs` checkout cleanup
 
-`atyrode session NAME --origin URL` launches OMP inside a fresh `ovnfs`
-checkout with `ATYRODE_ORIG_PATH` restored so the child session keeps the
+`atyrode ovnfs checkout NAME --origin URL [--repo PATH] [--branch BRANCH]` is
+the way to open a checkout of a repository: it checks the folder's fetch URL,
+fetches the default branch and prints the path of checkout `NAME` at it,
+detached or on the new `BRANCH`.
+
+The ovnfs daemon keeps in memory, for every capture, a record of the folder's
+ignored files (about 8 MB for a large JavaScript repository), and every
+`ovnfs new --rev` is a capture of its own. So the command keeps one template
+per folder and UTC day, `tpl-FOLDER-DATE`, and `NAME` is an `ovnfs fork` of it:
+all of a day's checkouts share one record. Then it moves the fork to the branch
+it just fetched, which writes into the fork the files that changed since the
+template was made.
+
+- Nobody works in a template. The name `tpl-*` is refused as `NAME`. How a
+  template looked when it was finished (id, commit, `touched` time) is recorded
+  under `~/.local/state/atyrode/ovnfs-templates`, and it is forked only while it
+  still looks so (ignored writes move `touched`), is clean, detached on the
+  default branch and holds no commit the folder lacks. An unusable one is
+  removed when nothing wrote through it and no process is in it, and is named
+  otherwise.
+- A call makes at most one template. If none can be forked, `NAME` opens on a
+  capture of its own, as `ovnfs new --rev`, and one line says why.
+- Callers at the same time make one template: the daemon gives a name to one
+  of them, and the others wait for it.
+- A fork's source is the folder, not the template, and a fork does not need its
+  template once made. The command removes the folder's untouched templates of
+  earlier days that no process is in, then the snapshots their forks left once
+  nothing sits on them. A written template is kept.
+
+`atyrode session NAME --origin URL` opens its checkout the same way and launches
+OMP inside it, with `ATYRODE_ORIG_PATH` restored so the child session keeps the
 caller's `PATH` (rather than the CLI wrapper's `gitMinimal` prefix). When OMP
 exits, `atyrode session` leaves the checkout directory and runs the same safe
 cleanup helper as `atyrode ovnfs clean`, preserving OMP's exit status.
@@ -481,6 +510,7 @@ back into it.
 `atyrode ovnfs clean [--dry-run] [--min-age-hours N]` (default minimum age: 24
 hours) removes eligible checkouts only when every safety guard passes:
 
+- The checkout is not a template of today.
 - The daemon responds to `OVNFS_NO_AUTOSTART=1 ovnfs status` (preventing
   autostart stalls).
 - The checkout is a Git checkout with an existing mount path and valid `id` and

@@ -65,7 +65,9 @@ def idle_count(raw, now):
             raise ValueError
         if not row.get("orphan") and row["checkout"] not in names:
             raise ValueError
-    return len(ids)
+    # `atyrode ovnfs checkout` keeps a template per folder and day and removes
+    # it itself; nobody forgot work in one.
+    return sum(not re.fullmatch(r"tpl-.*-[0-9]{8}(-[0-9]+)?", name) for name in names)
 
 
 def private_file(path):

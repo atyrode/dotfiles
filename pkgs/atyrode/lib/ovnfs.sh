@@ -21,18 +21,36 @@ _ovnfs_age_seconds() { # rfc3339_timestamp now_epoch
   ' 2>/dev/null
 }
 
+# The stash tip and every entry of its reflog (`git stash list`). Fails when the
+# repository has no stash or cannot be read.
+_ovnfs_stash_ids() { # repo_path
+  GIT_OPTIONAL_LOCKS=0 git -C "$1" rev-parse --verify --quiet refs/stash 2>/dev/null &&
+    GIT_OPTIONAL_LOCKS=0 git -C "$1" rev-list --walk-reflogs refs/stash -- 2>/dev/null
+}
+
+# A checkout starts from a copy of its source folder's .git, stashes included.
+# True only when the source still lists every one of the checkout's stashes.
+_ovnfs_stashes_in_source() { # checkout_path source_path
+  local own theirs commit
+  [[ -n "$2" ]] || return 1
+  own="$(_ovnfs_stash_ids "$1")" || return 1
+  theirs="$(_ovnfs_stash_ids "$2")" || return 1
+  while IFS= read -r commit; do
+    [[ $'\n'"$theirs"$'\n' == *$'\n'"$commit"$'\n'* ]] || return 1
+  done <<<"$own"
+}
+
 # Remove one checkout only if it is idle, clean (tracked and untracked), has no
-# stash, has HEAD reachable from a concrete remote-tracking ref, and matches the
-# exact (id, touched) instance reported by `ovnfs ls --json`. Never passes
-# --force and never invokes `ovnfs prune`.
+# stash its source folder does not list, has HEAD reachable from a concrete
+# remote-tracking ref, and matches the exact (id, touched) instance reported by
+# `ovnfs ls --json`. Never passes --force and never invokes `ovnfs prune`.
 #
 # Returns 0 when removed (or would be removed in dry-run mode), 1 when skipped
 # (setting _ovnfs_skip_reason).
-_ovnfs_try_remove_checkout() { # ovnfs_bin name id path is_git touched min_age_seconds dry_run now_epoch
+_ovnfs_try_remove_checkout() { # ovnfs_bin name id path is_git touched min_age_seconds dry_run now_epoch source
   local ovnfs="$1" name="$2" id="$3" path="$4" is_git="$5" touched="$6"
-  local min_age_seconds="$7" dry_run="$8" now_epoch="$9"
+  local min_age_seconds="$7" dry_run="$8" now_epoch="$9" source_path="${10}"
   local age_seconds procs head_sha status_out remote_refs
-
   _ovnfs_skip_reason=""
 
   if [[ -z "$id" || -z "$touched" ]]; then
@@ -91,7 +109,8 @@ _ovnfs_try_remove_checkout() { # ovnfs_bin name id path is_git touched min_age_s
     return 1
   fi
 
-  if GIT_OPTIONAL_LOCKS=0 git -C "$path" rev-parse --verify --quiet refs/stash >/dev/null 2>&1; then
+  if GIT_OPTIONAL_LOCKS=0 git -C "$path" rev-parse --verify --quiet refs/stash >/dev/null 2>&1 &&
+    ! _ovnfs_stashes_in_source "$path" "$source_path"; then
     _ovnfs_skip_reason="stash"
     return 1
   fi
@@ -121,7 +140,7 @@ _ovnfs_try_remove_checkout() { # ovnfs_bin name id path is_git touched min_age_s
 # 0 so it never masks OMP's exit status.
 ovnfs_cleanup_checkout_on_exit() { # checkout_path
   local target_path="$1" ovnfs listing now_epoch
-  local name id path is_git touched found=0
+  local name id path is_git touched source_path found=0
 
   ovnfs="$(command -v ovnfs 2>/dev/null)" || return 0
   if ! _ovnfs_daemon_alive "$ovnfs"; then
@@ -142,10 +161,11 @@ ovnfs_cleanup_checkout_on_exit() { # checkout_path
     IFS= read -r -d '' id &&
     IFS= read -r -d '' path &&
     IFS= read -r -d '' is_git &&
-    IFS= read -r -d '' touched; do
+    IFS= read -r -d '' touched &&
+    IFS= read -r -d '' source_path; do
     [[ "$path" == "$target_path" ]] || continue
     found=1
-    if _ovnfs_try_remove_checkout "$ovnfs" "$name" "$id" "$path" "$is_git" "$touched" 0 0 "$now_epoch"; then
+    if _ovnfs_try_remove_checkout "$ovnfs" "$name" "$id" "$path" "$is_git" "$touched" 0 0 "$now_epoch" "$source_path"; then
       say "Removed clean checkout $name"
     else
       say "Kept checkout $name ($_ovnfs_skip_reason); run ovnfs rm $name when done"
@@ -158,7 +178,8 @@ ovnfs_cleanup_checkout_on_exit() { # checkout_path
          (.id // ""), "\u0000",
          (.path // ""), "\u0000",
          (if .git == true then "true" else "false" end), "\u0000",
-         (.touched // ""), "\u0000")
+         (.touched // ""), "\u0000",
+         (.source // ""), "\u0000")
     ' <<<"$listing"
   )
 
@@ -197,7 +218,7 @@ cmd_ovnfs_clean() {
   [[ "$min_age_hours" =~ ^[0-9]+$ ]] || die "$EX_USAGE" 'ovnfs clean: --min-age-hours expects a non-negative integer'
 
   local ovnfs listing now_epoch min_age_seconds
-  local name id path is_git touched
+  local name id path is_git touched source_path
   local removed=0 skipped=0
 
   ovnfs="$(command -v ovnfs 2>/dev/null)" || die "$EX_UNAVAILABLE" 'ovnfs clean: ovnfs is not installed or not on PATH'
@@ -220,8 +241,9 @@ cmd_ovnfs_clean() {
     IFS= read -r -d '' id &&
     IFS= read -r -d '' path &&
     IFS= read -r -d '' is_git &&
-    IFS= read -r -d '' touched; do
-    if _ovnfs_try_remove_checkout "$ovnfs" "$name" "$id" "$path" "$is_git" "$touched" "$min_age_seconds" "$dry_run" "$now_epoch"; then
+    IFS= read -r -d '' touched &&
+    IFS= read -r -d '' source_path; do
+    if _ovnfs_try_remove_checkout "$ovnfs" "$name" "$id" "$path" "$is_git" "$touched" "$min_age_seconds" "$dry_run" "$now_epoch" "$source_path"; then
       removed=$((removed + 1))
       if [[ "$dry_run" == 1 ]]; then
         printf 'would remove %s (id=%s touched=%s)\n' "$name" "$id" "$touched"
@@ -239,7 +261,8 @@ cmd_ovnfs_clean() {
          (.id // ""), "\u0000",
          (.path // ""), "\u0000",
          (if .git == true then "true" else "false" end), "\u0000",
-         (.touched // ""), "\u0000")
+         (.touched // ""), "\u0000",
+         (.source // ""), "\u0000")
     ' <<<"$listing"
   )
 

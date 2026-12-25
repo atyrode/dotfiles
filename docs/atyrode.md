@@ -485,9 +485,12 @@ hours) removes eligible checkouts only when every safety guard passes:
   (`libexec/atyrode/ovnfs-procs`, using `/proc` on Linux and
   `/usr/sbin/lsof -u <uid> -F pn` on macOS, never `lsof +D`).
 - Every Git read passes `GIT_OPTIONAL_LOCKS=0` so `.git/index` is never
-  touched; the working tree has no tracked or untracked changes, no stash exists,
-  and `HEAD` is reachable from a concrete remote-tracking branch (excluding
-  `*/HEAD`).
+  touched; the working tree has no tracked or untracked changes, and `HEAD` is
+  reachable from a concrete remote-tracking branch (excluding `*/HEAD`).
+- The checkout has no stash of its own. It starts from a copy of the source
+  folder's `.git`, stashes included, so every commit in its stash list must also
+  be in the source folder's (both read over the whole reflog). A source that
+  cannot be read keeps the checkout, as does a copied stash since dropped there.
 - Removal runs `ovnfs rm --if-id <id> --if-touched <ts> -- <name>`, never
   `--force` and never `ovnfs prune`.
 

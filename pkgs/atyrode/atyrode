@@ -250,13 +250,15 @@ up to two 15s calls). Undeclared clone/checkout paths remain null.
 session verifies the expected fetch URL, fetches the remote's default branch,
 and starts OMP in a fresh ovnfs checkout without switching the source tree.
 When OMP exits, it removes that checkout only if it is idle, clean, and pushed;
-dirty, unpushed, stashed, or busy checkouts are kept.
+dirty, unpushed, stashed, or busy checkouts are kept. A stash the source folder
+also lists came with the copy and does not count.
 ovnfs clean scans idle checkouts and removes only those that are at least
 --min-age-hours old (default 24), have no active processes holding a cwd or open
-file descriptor inside them, have a clean working tree and no stash, and have
-HEAD reachable from a remote-tracking branch. It checks daemon liveness without
-autostarting, passes GIT_OPTIONAL_LOCKS=0 to git reads, and removes via
-ovnfs rm --if-id --if-touched (never --force or ovnfs prune).
+file descriptor inside them, have a clean working tree and no stash that their
+source folder does not also list, and have HEAD reachable from a remote-tracking
+branch. It checks daemon liveness without autostarting, passes
+GIT_OPTIONAL_LOCKS=0 to git reads, and removes via ovnfs rm --if-id --if-touched
+(never --force or ovnfs prune).
 operator is this device's own age identity, the one that edits secrets: every
 fixed host holds one, minted where it is used and never copied. On a Mac it is
 minted inside the Secure Enclave by age-plugin-se and asks for Touch ID on every

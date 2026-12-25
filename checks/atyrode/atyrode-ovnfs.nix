@@ -138,9 +138,28 @@ pkgs.runCommand "check-atyrode-ovnfs"
     echo "edit" >> "$TMPDIR/checkouts/dirty-tracked/README.md"
     make_checkout "$TMPDIR/checkouts/dirty-untracked"
     echo "new" > "$TMPDIR/checkouts/dirty-untracked/untracked.txt"
+    stash_edit() { # repo message
+      echo "$2" >> "$1/README.md"
+      git -C "$1" stash push -m "$2" >/dev/null
+    }
+    # A source folder with two stashes, and checkouts that start as copies of it
+    # (.git and stash list included), as ovnfs opens them.
+    stash_source="$TMPDIR/stash-source"
+    make_checkout "$stash_source"
+    stash_edit "$stash_source" "source-one"
+    stash_edit "$stash_source" "source-two"
+    cp -r "$stash_source" "$TMPDIR/checkouts/stash-copied"
+    cp -r "$stash_source" "$TMPDIR/checkouts/stash-both"
+    stash_edit "$TMPDIR/checkouts/stash-both" "own"
+    cp -r "$stash_source" "$TMPDIR/checkouts/stash-unreadable"
+    # The source drops the older of two copied stashes: only the checkout's
+    # reflog still holds it, below a top entry the source does list.
+    dropped_source="$TMPDIR/dropped-source"
+    cp -r "$stash_source" "$dropped_source"
+    cp -r "$dropped_source" "$TMPDIR/checkouts/stash-dropped"
+    git -C "$dropped_source" stash drop 'stash@{1}' >/dev/null
     make_checkout "$TMPDIR/checkouts/stashed"
-    echo "wip" >> "$TMPDIR/checkouts/stashed/README.md"
-    git -C "$TMPDIR/checkouts/stashed" stash push -m "wip" >/dev/null
+    stash_edit "$TMPDIR/checkouts/stashed" "wip"
     make_checkout "$TMPDIR/checkouts/unpushed"
     echo "local" >> "$TMPDIR/checkouts/unpushed/README.md"
     git -C "$TMPDIR/checkouts/unpushed" commit -am "local only" >/dev/null
@@ -158,13 +177,19 @@ pkgs.runCommand "check-atyrode-ovnfs"
       --arg root "$TMPDIR/checkouts" \
       --arg old_ts "$old_ts" \
       --arg new_ts "$new_ts" \
+      --arg stash_source "$stash_source" \
+      --arg dropped_source "$dropped_source" \
       '{
         checkouts: [
           {name:"clean-old",        id:"ID-OLD",      path:($root+"/clean-old"),        git:true,  touched:$old_ts},
           {name:"clean-recent",     id:"ID-RECENT",   path:($root+"/clean-recent"),     git:true,  touched:$new_ts},
           {name:"dirty-tracked",    id:"ID-TRACKED",  path:($root+"/dirty-tracked"),    git:true,  touched:$old_ts},
           {name:"dirty-untracked",  id:"ID-UNTRACK",  path:($root+"/dirty-untracked"),  git:true,  touched:$old_ts},
-          {name:"stashed",          id:"ID-STASH",    path:($root+"/stashed"),          git:true,  touched:$old_ts},
+          {name:"stashed",          id:"ID-STASH",    path:($root+"/stashed"),          git:true,  touched:$old_ts, source:$stash_source},
+          {name:"stash-copied",     id:"ID-COPIED",   path:($root+"/stash-copied"),     git:true,  touched:$old_ts, source:$stash_source},
+          {name:"stash-both",       id:"ID-BOTH",     path:($root+"/stash-both"),       git:true,  touched:$old_ts, source:$stash_source},
+          {name:"stash-dropped",    id:"ID-DROPPED",  path:($root+"/stash-dropped"),    git:true,  touched:$old_ts, source:$dropped_source},
+          {name:"stash-unreadable", id:"ID-NOSOURCE", path:($root+"/stash-unreadable"), git:true,  touched:$old_ts, source:($root+"/gone")},
           {name:"unpushed",         id:"ID-UNPUSHED", path:($root+"/unpushed"),         git:true,  touched:$old_ts},
           {name:"only-origin-head", id:"ID-SYMREF",   path:($root+"/only-origin-head"), git:true,  touched:$old_ts},
           {name:"busy-cwd",         id:"ID-BUSY",     path:($root+"/busy-cwd"),         git:true,  touched:$old_ts},
@@ -257,6 +282,11 @@ pkgs.runCommand "check-atyrode-ovnfs"
     grep -qxF 'skip dirty-tracked: dirty' "$TMPDIR/dry.out"
     grep -qxF 'skip dirty-untracked: dirty' "$TMPDIR/dry.out"
     grep -qxF 'skip stashed: stash' "$TMPDIR/dry.out"
+    grep -qxF 'would remove stash-copied (id=ID-COPIED touched='"$old_ts"')' "$TMPDIR/dry.out" \
+      || { echo "FAIL: copied stash must not keep a checkout: $(cat "$TMPDIR/dry.out")" >&2; exit 1; }
+    grep -qxF 'skip stash-both: stash' "$TMPDIR/dry.out"
+    grep -qxF 'skip stash-dropped: stash' "$TMPDIR/dry.out"
+    grep -qxF 'skip stash-unreadable: stash' "$TMPDIR/dry.out"
     grep -qxF 'skip unpushed: unpushed' "$TMPDIR/dry.out"
     grep -qxF 'skip only-origin-head: unpushed' "$TMPDIR/dry.out"
     grep -qxF 'skip busy-cwd: busy' "$TMPDIR/dry.out"
@@ -266,16 +296,18 @@ pkgs.runCommand "check-atyrode-ovnfs"
     test "$index_mtime_before" = "$index_mtime_after" \
       || { echo "FAIL: git index mtime changed ($index_mtime_before -> $index_mtime_after)" >&2; exit 1; }
 
-    # Real run: removes only clean-old with --if-id and --if-touched, refuses `refused` without --force.
+    # Real run: removes only clean-old and stash-copied with --if-id and --if-touched, refuses `refused` without --force.
     : > "$TMPDIR/ovnfs-rm.log"
     PATH="$TMPDIR/bin:$PATH" atyrode ovnfs clean >"$TMPDIR/run.out" 2>"$TMPDIR/run.err"
     grep -qxF 'removed clean-old' "$TMPDIR/run.out" \
       || { echo "FAIL: expected clean-old removed: $(cat "$TMPDIR/run.out")" >&2; exit 1; }
+    grep -qxF 'removed stash-copied' "$TMPDIR/run.out" \
+      || { echo "FAIL: expected stash-copied removed: $(cat "$TMPDIR/run.out")" >&2; exit 1; }
     grep -qxF 'skip refused: rm-refused' "$TMPDIR/run.out" \
       || { echo "FAIL: expected refused skipped as rm-refused: $(cat "$TMPDIR/run.out")" >&2; exit 1; }
     grep -qxF 'rm --if-id ID-OLD --if-touched '"$old_ts"' -- clean-old' "$TMPDIR/ovnfs-rm.log" \
       || { echo "FAIL: unexpected rm argv: $(cat "$TMPDIR/ovnfs-rm.log")" >&2; exit 1; }
-    test "$(wc -l < "$TMPDIR/ovnfs-rm.log")" = 2 \
+    test "$(wc -l < "$TMPDIR/ovnfs-rm.log")" = 3 \
       || { echo "FAIL: unexpected number of rm calls: $(cat "$TMPDIR/ovnfs-rm.log")" >&2; exit 1; }
 
     kill "$busy_pid" 2>/dev/null || true

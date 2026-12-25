@@ -195,6 +195,18 @@ pkgs.runCommand "check-atyrode-ovnfs"
     git -C "$TMPDIR/checkouts/side-own" commit -q --allow-empty -m "mine"
     git -C "$TMPDIR/checkouts/side-own" switch -q main
     copy_of_source side-unreadable
+    copy_of_source tag-own
+    git -C "$TMPDIR/checkouts/tag-own" switch -q --detach
+    git -C "$TMPDIR/checkouts/tag-own" commit -q --allow-empty -m "tagged"
+    git -C "$TMPDIR/checkouts/tag-own" tag kept
+    git -C "$TMPDIR/checkouts/tag-own" switch -q main
+    copy_of_source other-checkout-ref
+    git -C "$TMPDIR/checkouts/other-checkout-ref" switch -qc mine
+    git -C "$TMPDIR/checkouts/other-checkout-ref" commit -q --allow-empty -m "mine"
+    git -C "$TMPDIR/checkouts/other-checkout-ref" update-ref refs/remotes/ovnfs/peer/mine mine
+    git -C "$TMPDIR/checkouts/other-checkout-ref" switch -q main
+    copy_of_source stash-broken
+    echo "0000000000000000000000000000000000000001" > "$TMPDIR/checkouts/stash-broken/.git/refs/stash"
     copy_of_source ignored-own
     add_file ignored-own var/captures/shot.png
     copy_of_source ignored-changed
@@ -241,7 +253,8 @@ pkgs.runCommand "check-atyrode-ovnfs"
         snapshots: []
       }
       | .checkouts += [
-          ["side-copied", "side-own", "side-unreadable", "ignored-own",
+          ["side-copied", "side-own", "side-unreadable", "tag-own", "other-checkout-ref",
+           "stash-broken", "ignored-own",
            "ignored-changed", "ignored-unreadable", "ignored-locked", "ignored-rebuildable",
            "ignored-report"][]
           | {name:., id:("ID-"+.), path:($root+"/"+.), git:true, touched:$old_ts,
@@ -340,6 +353,9 @@ pkgs.runCommand "check-atyrode-ovnfs"
       'would remove side-copied (' \
       'skip side-own: unpushed-branch' \
       'skip side-unreadable: unpushed-branch' \
+      'skip tag-own: unpushed-branch' \
+      'skip other-checkout-ref: unpushed-branch' \
+      'skip stash-broken: ' \
       'would remove ignored-rebuildable (' \
       'skip ignored-own: own ignored files (1 files, 4B)' \
       'skip ignored-changed: own ignored files (1 files, 13B)' \

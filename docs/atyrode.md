@@ -493,7 +493,8 @@ hours) removes eligible checkouts only when every safety guard passes:
   cannot be read keeps the checkout, as does a copied stash since dropped there.
 - It has no commit of its own (`unpushed-branch`): every commit of `HEAD`, a
   branch or a tag that no remote-tracking branch holds is reachable from a ref of
-  the source folder. A source that cannot be read keeps such a checkout.
+  the source folder. `refs/remotes/ovnfs/*` name other checkouts and do not count
+  as remotes. A source that cannot be read keeps such a checkout.
 - It has no ignored file of its own (`own ignored files`, with their number and
   size), since removal destroys ignored files too. An ignored file the source
   folder holds with the same size and modification time came with the copy; no

@@ -113,10 +113,11 @@ _ovnfs_own_ignored() { # checkout_path source_path
 
 # Commits of HEAD, a branch or a tag that no remote-tracking branch holds are the
 # checkout's own unless a ref of the source folder reaches them, as it does for
-# the branches the copy started with.
+# the branches the copy started with. refs/remotes/ovnfs/* name other checkouts,
+# not a server, so they hold nothing here.
 _ovnfs_commits_in_source() { # checkout_path source_path
   local local_only missing
-  local_only="$(GIT_OPTIONAL_LOCKS=0 git -C "$1" rev-list HEAD --branches --tags --not --remotes -- 2>/dev/null)" || return 1
+  local_only="$(GIT_OPTIONAL_LOCKS=0 git -C "$1" rev-list HEAD --branches --tags --not --exclude='ovnfs/*' --remotes -- 2>/dev/null)" || return 1
   [[ -n "$local_only" ]] || return 0
   [[ -n "$2" ]] || return 1
   # --not on the command line leaves the revisions read from stdin positive.
@@ -134,7 +135,7 @@ _ovnfs_commits_in_source() { # checkout_path source_path
 _ovnfs_try_remove_checkout() { # ovnfs_bin name id path is_git touched min_age_seconds dry_run now_epoch source
   local ovnfs="$1" name="$2" id="$3" path="$4" is_git="$5" touched="$6"
   local min_age_seconds="$7" dry_run="$8" now_epoch="$9" source_path="${10}"
-  local age_seconds procs head_sha status_out remote_refs ignored
+  local age_seconds procs head_sha status_out remote_refs ignored stash_ref=0
   _ovnfs_skip_reason=""
 
   if [[ -z "$id" || -z "$touched" ]]; then
@@ -193,8 +194,10 @@ _ovnfs_try_remove_checkout() { # ovnfs_bin name id path is_git touched min_age_s
     return 1
   fi
 
-  if GIT_OPTIONAL_LOCKS=0 git -C "$path" rev-parse --verify --quiet refs/stash >/dev/null 2>&1 &&
-    ! _ovnfs_stashes_in_source "$path" "$source_path"; then
+  # 2: there is no refs/stash. A broken one, or one git cannot read, keeps.
+  GIT_OPTIONAL_LOCKS=0 git -C "$path" show-ref --exists refs/stash >/dev/null 2>&1 || stash_ref=$?
+  if ((stash_ref != 2)) &&
+    { ((stash_ref != 0)) || ! _ovnfs_stashes_in_source "$path" "$source_path"; }; then
     _ovnfs_skip_reason="stash"
     return 1
   fi

@@ -485,9 +485,27 @@ hours) removes eligible checkouts only when every safety guard passes:
   (`libexec/atyrode/ovnfs-procs`, using `/proc` on Linux and
   `/usr/sbin/lsof -u <uid> -F pn` on macOS, never `lsof +D`).
 - Every Git read passes `GIT_OPTIONAL_LOCKS=0` so `.git/index` is never
-  touched; the working tree has no tracked or untracked changes, no stash exists,
-  and `HEAD` is reachable from a concrete remote-tracking branch (excluding
-  `*/HEAD`).
+  touched; the working tree has no tracked or untracked changes, and `HEAD` is
+  reachable from a concrete remote-tracking branch (excluding `*/HEAD`).
+- The checkout has no stash of its own. It starts from a copy of the source
+  folder's `.git`, stashes included, so every commit in its stash list must also
+  be in the source folder's (both read over the whole reflog). A source that
+  cannot be read keeps the checkout, as does a copied stash since dropped there.
+  The changes the git guard saves before a command discards them
+  (`refs/omp/discarded`, reason `discarded-saves`) are compared the same way.
+- It has no commit of its own (`unpushed-branch`): every commit of `HEAD` or of
+  any ref that no remote-tracking branch holds is reachable from a ref of the
+  source folder. `refs/remotes/ovnfs/*` name other checkouts and count on neither
+  side. A source that cannot be read keeps such a checkout.
+- It has no ignored file of its own (`own ignored files`, with their number and
+  size), since removal destroys ignored files too. An ignored file the source
+  folder holds with the same size and modification time came with the copy; no
+  file is opened. Not counted, because any run writes them again:
+  `node_modules`, `dist`, `.cache`, `__pycache__`, `.pytest_cache`,
+  `.mypy_cache`, `.ruff_cache`, `.turbo`, `.next`, `.nuxt`, `.gradle`,
+  `.direnv`, `var/tsgo`, and in `test-results/` only `gate.json`, `gate/*.log`
+  and `verify-receipt.json`. The folder names do not apply under `var/` and
+  `test-results/`. Everything else, unknown folders included, counts.
 - Removal runs `ovnfs rm --if-id <id> --if-touched <ts> -- <name>`, never
   `--force` and never `ovnfs prune`.
 

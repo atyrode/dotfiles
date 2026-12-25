@@ -138,9 +138,28 @@ pkgs.runCommand "check-atyrode-ovnfs"
     echo "edit" >> "$TMPDIR/checkouts/dirty-tracked/README.md"
     make_checkout "$TMPDIR/checkouts/dirty-untracked"
     echo "new" > "$TMPDIR/checkouts/dirty-untracked/untracked.txt"
+    stash_edit() { # repo message
+      echo "$2" >> "$1/README.md"
+      git -C "$1" stash push -m "$2" >/dev/null
+    }
+    # A source folder with two stashes, and checkouts that start as copies of it
+    # (.git and stash list included), as ovnfs opens them.
+    stash_source="$TMPDIR/stash-source"
+    make_checkout "$stash_source"
+    stash_edit "$stash_source" "source-one"
+    stash_edit "$stash_source" "source-two"
+    cp -r "$stash_source" "$TMPDIR/checkouts/stash-copied"
+    cp -r "$stash_source" "$TMPDIR/checkouts/stash-both"
+    stash_edit "$TMPDIR/checkouts/stash-both" "own"
+    cp -r "$stash_source" "$TMPDIR/checkouts/stash-unreadable"
+    # The source drops the older of two copied stashes: only the checkout's
+    # reflog still holds it, below a top entry the source does list.
+    dropped_source="$TMPDIR/dropped-source"
+    cp -r "$stash_source" "$dropped_source"
+    cp -r "$dropped_source" "$TMPDIR/checkouts/stash-dropped"
+    git -C "$dropped_source" stash drop 'stash@{1}' >/dev/null
     make_checkout "$TMPDIR/checkouts/stashed"
-    echo "wip" >> "$TMPDIR/checkouts/stashed/README.md"
-    git -C "$TMPDIR/checkouts/stashed" stash push -m "wip" >/dev/null
+    stash_edit "$TMPDIR/checkouts/stashed" "wip"
     make_checkout "$TMPDIR/checkouts/unpushed"
     echo "local" >> "$TMPDIR/checkouts/unpushed/README.md"
     git -C "$TMPDIR/checkouts/unpushed" commit -am "local only" >/dev/null
@@ -153,18 +172,106 @@ pkgs.runCommand "check-atyrode-ovnfs"
     make_checkout "$TMPDIR/checkouts/refused"
     mkdir -p "$TMPDIR/checkouts/non-git"
 
+    # Commits and ignored files. The source has an unpushed side branch and
+    # ignored content; `cp -a` copies both, with modification times, as ovnfs does.
+    keep_source="$TMPDIR/keep-source"
+    make_checkout "$keep_source"
+    printf 'var/\ntest-results/\nnode_modules/\ndist/\n' >> "$keep_source/.git/info/exclude"
+    git -C "$keep_source" switch -qc side
+    git -C "$keep_source" commit -q --allow-empty -m "side"
+    git -C "$keep_source" switch -q main
+    mkdir -p "$keep_source/var"
+    git -C "$keep_source" update-ref refs/salvage/old "$(git -C "$keep_source" commit-tree -p HEAD -m salvage 'HEAD^{tree}')"
+    save() { # repo message: what the git guard does with discarded changes
+      git -C "$1" update-ref --create-reflog refs/omp/discarded \
+        "$(git -C "$1" commit-tree -p HEAD -m "$2" 'HEAD^{tree}')"
+    }
+    save "$keep_source" "source-save"
+    # Held by a tag, and in the source only by another checkout's ref.
+    held="$(git -C "$keep_source" commit-tree -p HEAD -m held 'HEAD^{tree}')"
+    git -C "$keep_source" update-ref refs/remotes/ovnfs/peer/held "$held"
+    echo "copied" > "$keep_source/var/notes"
+    ln -s notes "$keep_source/var/link"
+
+    copy_of_source() { cp -a "$keep_source" "$TMPDIR/checkouts/$1"; }
+    add_file() { # checkout relative_path
+      mkdir -p "$(dirname "$TMPDIR/checkouts/$1/$2")"
+      echo "own" > "$TMPDIR/checkouts/$1/$2"
+    }
+    copy_of_source side-copied
+    copy_of_source side-own
+    # ovnfs copies the saves' ref without its reflog.
+    copy_of_source save-copied
+    rm "$TMPDIR/checkouts/save-copied/.git/logs/refs/omp/discarded"
+    copy_of_source save-own
+    save "$TMPDIR/checkouts/save-own" "own-save"
+    copy_of_source tag-in-other
+    git -C "$TMPDIR/checkouts/tag-in-other" tag held "$held"
+    copy_of_source ref-own
+    git -C "$TMPDIR/checkouts/ref-own" update-ref refs/rv/saved \
+      "$(git -C "$keep_source" rev-parse HEAD)"
+    git -C "$TMPDIR/checkouts/ref-own" update-ref refs/rv/saved \
+      "$(git -C "$TMPDIR/checkouts/ref-own" commit-tree -p HEAD -m mine 'HEAD^{tree}')"
+    copy_of_source ignored-dist-in-var
+    add_file ignored-dist-in-var var/captures/dist/x.png
+    # The source's save ref moves on; its reflog still lists the copied save.
+    save "$keep_source" "source-later-save"
+    git -C "$TMPDIR/checkouts/side-own" switch -qc mine
+    git -C "$TMPDIR/checkouts/side-own" commit -q --allow-empty -m "mine"
+    git -C "$TMPDIR/checkouts/side-own" switch -q main
+    copy_of_source side-unreadable
+    git -C "$TMPDIR/checkouts/side-unreadable" update-ref -d refs/omp/discarded
+    copy_of_source tag-own
+    git -C "$TMPDIR/checkouts/tag-own" switch -q --detach
+    git -C "$TMPDIR/checkouts/tag-own" commit -q --allow-empty -m "tagged"
+    git -C "$TMPDIR/checkouts/tag-own" tag kept
+    git -C "$TMPDIR/checkouts/tag-own" switch -q main
+    copy_of_source other-checkout-ref
+    git -C "$TMPDIR/checkouts/other-checkout-ref" switch -qc mine
+    git -C "$TMPDIR/checkouts/other-checkout-ref" commit -q --allow-empty -m "mine"
+    git -C "$TMPDIR/checkouts/other-checkout-ref" update-ref refs/remotes/ovnfs/peer/mine mine
+    git -C "$TMPDIR/checkouts/other-checkout-ref" switch -q main
+    copy_of_source stash-broken
+    echo "0000000000000000000000000000000000000001" > "$TMPDIR/checkouts/stash-broken/.git/refs/stash"
+    copy_of_source ignored-own
+    add_file ignored-own var/captures/shot.png
+    copy_of_source ignored-changed
+    echo "changed here" > "$TMPDIR/checkouts/ignored-changed/var/notes"
+    copy_of_source ignored-unreadable
+    git -C "$TMPDIR/checkouts/ignored-unreadable" branch -qD side
+    git -C "$TMPDIR/checkouts/ignored-unreadable" update-ref -d refs/omp/discarded
+    git -C "$TMPDIR/checkouts/ignored-unreadable" update-ref -d refs/salvage/old
+    copy_of_source ignored-locked
+    mkdir "$TMPDIR/checkouts/ignored-locked/var/locked"
+    chmod 000 "$TMPDIR/checkouts/ignored-locked/var/locked"
+    rebuildable="node_modules/m/i.js web/dist/a.js var/tsgo/b test-results/gate.json test-results/gate/types.log test-results/verify-receipt.json"
+    copy_of_source ignored-rebuildable
+    copy_of_source ignored-report
+    for file in $rebuildable; do
+      add_file ignored-rebuildable "$file"
+      add_file ignored-report "$file"
+    done
+    add_file ignored-report test-results/trace.zip
+
     # Build listing JSON consumed by our stub ovnfs binary.
     jq -n \
       --arg root "$TMPDIR/checkouts" \
       --arg old_ts "$old_ts" \
       --arg new_ts "$new_ts" \
+      --arg stash_source "$stash_source" \
+      --arg dropped_source "$dropped_source" \
+      --arg keep_source "$keep_source" \
       '{
         checkouts: [
           {name:"clean-old",        id:"ID-OLD",      path:($root+"/clean-old"),        git:true,  touched:$old_ts},
           {name:"clean-recent",     id:"ID-RECENT",   path:($root+"/clean-recent"),     git:true,  touched:$new_ts},
           {name:"dirty-tracked",    id:"ID-TRACKED",  path:($root+"/dirty-tracked"),    git:true,  touched:$old_ts},
           {name:"dirty-untracked",  id:"ID-UNTRACK",  path:($root+"/dirty-untracked"),  git:true,  touched:$old_ts},
-          {name:"stashed",          id:"ID-STASH",    path:($root+"/stashed"),          git:true,  touched:$old_ts},
+          {name:"stashed",          id:"ID-STASH",    path:($root+"/stashed"),          git:true,  touched:$old_ts, source:$stash_source},
+          {name:"stash-copied",     id:"ID-COPIED",   path:($root+"/stash-copied"),     git:true,  touched:$old_ts, source:$stash_source},
+          {name:"stash-both",       id:"ID-BOTH",     path:($root+"/stash-both"),       git:true,  touched:$old_ts, source:$stash_source},
+          {name:"stash-dropped",    id:"ID-DROPPED",  path:($root+"/stash-dropped"),    git:true,  touched:$old_ts, source:$dropped_source},
+          {name:"stash-unreadable", id:"ID-NOSOURCE", path:($root+"/stash-unreadable"), git:true,  touched:$old_ts, source:($root+"/gone")},
           {name:"unpushed",         id:"ID-UNPUSHED", path:($root+"/unpushed"),         git:true,  touched:$old_ts},
           {name:"only-origin-head", id:"ID-SYMREF",   path:($root+"/only-origin-head"), git:true,  touched:$old_ts},
           {name:"busy-cwd",         id:"ID-BUSY",     path:($root+"/busy-cwd"),         git:true,  touched:$old_ts},
@@ -172,7 +279,16 @@ pkgs.runCommand "check-atyrode-ovnfs"
           {name:"non-git",          id:"ID-NONGIT",   path:($root+"/non-git"),          git:false, touched:$old_ts}
         ],
         snapshots: []
-      }' > "$TMPDIR/ovnfs-list.json"
+      }
+      | .checkouts += [
+          ["side-copied", "side-own", "side-unreadable", "save-copied", "save-own",
+           "tag-in-other", "ref-own", "ignored-dist-in-var", "tag-own", "other-checkout-ref",
+           "stash-broken", "ignored-own",
+           "ignored-changed", "ignored-unreadable", "ignored-locked", "ignored-rebuildable",
+           "ignored-report"][]
+          | {name:., id:("ID-"+.), path:($root+"/"+.), git:true, touched:$old_ts,
+             source:(if endswith("-unreadable") then $root+"/gone" else $keep_source end)}
+        ]' > "$TMPDIR/ovnfs-list.json"
 
     cat > "$TMPDIR/bin/ovnfs" <<EOF
     #!${pkgs.runtimeShell}
@@ -257,6 +373,32 @@ pkgs.runCommand "check-atyrode-ovnfs"
     grep -qxF 'skip dirty-tracked: dirty' "$TMPDIR/dry.out"
     grep -qxF 'skip dirty-untracked: dirty' "$TMPDIR/dry.out"
     grep -qxF 'skip stashed: stash' "$TMPDIR/dry.out"
+    grep -qxF 'would remove stash-copied (id=ID-COPIED touched='"$old_ts"')' "$TMPDIR/dry.out" \
+      || { echo "FAIL: copied stash must not keep a checkout: $(cat "$TMPDIR/dry.out")" >&2; exit 1; }
+    grep -qxF 'skip stash-both: stash' "$TMPDIR/dry.out"
+    grep -qxF 'skip stash-dropped: stash' "$TMPDIR/dry.out"
+    grep -qxF 'skip stash-unreadable: stash' "$TMPDIR/dry.out"
+    for verdict in \
+      'would remove side-copied (' \
+      'skip side-own: unpushed-branch' \
+      'skip side-unreadable: unpushed-branch' \
+      'skip tag-own: unpushed-branch' \
+      'skip other-checkout-ref: unpushed-branch' \
+      'skip stash-broken: stash' \
+      'would remove save-copied (' \
+      'skip save-own: discarded-saves' \
+      'skip tag-in-other: unpushed-branch' \
+      'skip ref-own: unpushed-branch' \
+      'skip ignored-dist-in-var: own ignored files (1 files, 4B)' \
+      'would remove ignored-rebuildable (' \
+      'skip ignored-own: own ignored files (1 files, 4B)' \
+      'skip ignored-changed: own ignored files (1 files, 13B)' \
+      'skip ignored-report: own ignored files (1 files, 4B)' \
+      'skip ignored-unreadable: own ignored files (2 files, 7B)' \
+      'skip ignored-locked: ignored-unknown'; do
+      grep -qF "$verdict" "$TMPDIR/dry.out" \
+        || { echo "FAIL: expected '$verdict': $(cat "$TMPDIR/dry.out")" >&2; exit 1; }
+    done
     grep -qxF 'skip unpushed: unpushed' "$TMPDIR/dry.out"
     grep -qxF 'skip only-origin-head: unpushed' "$TMPDIR/dry.out"
     grep -qxF 'skip busy-cwd: busy' "$TMPDIR/dry.out"
@@ -266,16 +408,18 @@ pkgs.runCommand "check-atyrode-ovnfs"
     test "$index_mtime_before" = "$index_mtime_after" \
       || { echo "FAIL: git index mtime changed ($index_mtime_before -> $index_mtime_after)" >&2; exit 1; }
 
-    # Real run: removes only clean-old with --if-id and --if-touched, refuses `refused` without --force.
+    # Real run: removes only clean-old and stash-copied with --if-id and --if-touched, refuses `refused` without --force.
     : > "$TMPDIR/ovnfs-rm.log"
     PATH="$TMPDIR/bin:$PATH" atyrode ovnfs clean >"$TMPDIR/run.out" 2>"$TMPDIR/run.err"
     grep -qxF 'removed clean-old' "$TMPDIR/run.out" \
       || { echo "FAIL: expected clean-old removed: $(cat "$TMPDIR/run.out")" >&2; exit 1; }
+    grep -qxF 'removed stash-copied' "$TMPDIR/run.out" \
+      || { echo "FAIL: expected stash-copied removed: $(cat "$TMPDIR/run.out")" >&2; exit 1; }
     grep -qxF 'skip refused: rm-refused' "$TMPDIR/run.out" \
       || { echo "FAIL: expected refused skipped as rm-refused: $(cat "$TMPDIR/run.out")" >&2; exit 1; }
     grep -qxF 'rm --if-id ID-OLD --if-touched '"$old_ts"' -- clean-old' "$TMPDIR/ovnfs-rm.log" \
       || { echo "FAIL: unexpected rm argv: $(cat "$TMPDIR/ovnfs-rm.log")" >&2; exit 1; }
-    test "$(wc -l < "$TMPDIR/ovnfs-rm.log")" = 2 \
+    test "$(wc -l < "$TMPDIR/ovnfs-rm.log")" = 6 \
       || { echo "FAIL: unexpected number of rm calls: $(cat "$TMPDIR/ovnfs-rm.log")" >&2; exit 1; }
 
     kill "$busy_pid" 2>/dev/null || true
@@ -362,5 +506,6 @@ pkgs.runCommand "check-atyrode-ovnfs"
     test ! -s "$TMPDIR/ovnfs-rm.log" \
       || { echo "FAIL: busy session checkout was removed: $(cat "$TMPDIR/ovnfs-rm.log")" >&2; exit 1; }
 
+    chmod 700 "$TMPDIR/checkouts/ignored-locked/var/locked"
     mkdir "$out"
   ''

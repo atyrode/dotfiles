@@ -26,7 +26,7 @@ without switching or editing the source tree. Put OMP options and prompts
 after `--`; `--cwd` is not allowed because the checkout is the session's cwd.
 Choose a new name for each checkout. When OMP exits, `atyrode session` removes
 the checkout automatically only if it is idle, clean (no tracked edits,
-untracked files, or stash), and its `HEAD` is pushed to a remote; otherwise it
+untracked files, or stash the source folder does not also list), and its `HEAD` is pushed to a remote; otherwise it
 leaves the checkout in place and prints why. Run `ovnfs rm NAME` once you no
 longer need a kept checkout, or sweep stale eligible checkouts with:
 

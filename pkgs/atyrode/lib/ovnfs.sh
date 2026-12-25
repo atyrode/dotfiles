@@ -479,7 +479,7 @@ _ovnfs_open_checkout() { # ovnfs_bin root branch name new_branch
   local prefix template='' suffix listing row path source_path id touched attempt
   local made='' made_fault='' waited=0 usable=0 reason='' fault error left=''
 
-  for ((attempt = 0; attempt < 120 && !usable; attempt++)); do
+  for ((attempt = 0; attempt < 120 && ! usable; attempt++)); do
     prefix="$(_ovnfs_template_prefix "$root")-$(date -u +%Y%m%d)"
     listing="$("$ovnfs" ls --json)" || return 1
     left=''
@@ -514,7 +514,7 @@ _ovnfs_open_checkout() { # ovnfs_bin root branch name new_branch
       fi
       left+=" $template ($fault)"
     done
-    ((!usable)) || break
+    ((! usable)) || break
     [[ -z "$made" ]] || break
     # A taken NAME would fail anyway; do not capture a template for it.
     if jq -e --arg name "$name" 'any(.checkouts[]; .name == $name)' <<<"$listing" >/dev/null; then
@@ -541,7 +541,7 @@ _ovnfs_open_checkout() { # ovnfs_bin root branch name new_branch
     [[ -z "$left" ]] || say "Left unused templates:$left"
     return 0
   fi
-  ((!usable)) || reason="it could not be forked"
+  ((! usable)) || reason="it could not be forked"
   # What was wrong with the one made now says more than an older one's.
   reason="${made_fault:-$reason}"
   say "No usable template (${reason:-none could be made})${left:+, left:$left}: opening $name on a capture of its own"
@@ -639,7 +639,7 @@ ovnfs_checkout() { # name expected_origin repo new_branch caller
     fi
     sleep "$attempt"
   done
-  if ((!fetched)); then
+  if ((! fetched)); then
     step_fail "could not fetch origin/$branch"
     step_abandon_plan
     return "$EX_UNAVAILABLE"

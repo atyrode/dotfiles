@@ -151,7 +151,8 @@ _ovnfs_fetched=""
 # borrows the folder's objects. Sets _ovnfs_copy; fails when it cannot be asked.
 _ovnfs_remote_copy() { # url source_objects
   local cache key
-  key="$(git hash-object --stdin <<<"$1")" || return 1
+  # One copy per folder too: it borrows that folder's objects.
+  key="$(git hash-object --stdin <<<"$1"$'\n'"$2")" || return 1
   cache="${XDG_CACHE_HOME:-$HOME/.cache}/atyrode/ovnfs-remote/$key.git"
   if [[ "$_ovnfs_fetched" != *" $key "* ]]; then
     [[ -d "$cache" ]] || git init --quiet --bare "$cache" >/dev/null 2>&1 || return 1

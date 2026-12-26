@@ -266,6 +266,8 @@ branch. It keeps a checkout holding a save of discarded changes
 (refs/omp/discarded) of its own, one whose refs hold commits found neither on
 a remote nor in the source folder, or whose ignored files differ from the source
 folder's, caches, build output and check reports aside. It checks daemon
+It keeps one whose changes git status hides (a skip-worktree or
+assume-unchanged mark, or work an unfinished rebase or merge put aside).
 liveness without autostarting, passes
 GIT_OPTIONAL_LOCKS=0 to git reads, and removes via ovnfs rm --if-id --if-touched
 (never --force or ovnfs prune). --check-logs also keeps one whose reflogs or

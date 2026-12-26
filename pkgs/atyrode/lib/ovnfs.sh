@@ -263,7 +263,7 @@ _ovnfs_logged_ids() { # checkout_path
 # Succeeds when nothing in or about the checkout speaks for keeping it; else
 # sets _ovnfs_skip_reason.
 _ovnfs_keeps() { # path source_path
-  local path="$1" source_path="$2" procs head_sha status_out remote_refs ignored
+  local path="$1" source_path="$2" procs head_sha status_out remote_refs ignored marked git_dir aside
 
   if [[ ! -x "$ovnfs_procs" ]]; then
     _ovnfs_skip_reason="proc-check-unavailable"
@@ -294,6 +294,25 @@ _ovnfs_keeps() { # path source_path
     _ovnfs_skip_reason="dirty"
     return 1
   fi
+
+  # Work that `git status` does not show: an edit in a file marked to be
+  # skipped or assumed unchanged (`ls-files -v`: S, or a small letter), and
+  # what an unfinished rebase or merge has put aside.
+  if ! marked="$(GIT_OPTIONAL_LOCKS=0 git -C "$path" ls-files -v 2>/dev/null)" ||
+    ! git_dir="$(GIT_OPTIONAL_LOCKS=0 git -C "$path" rev-parse --absolute-git-dir 2>/dev/null)"; then
+    _ovnfs_skip_reason="git-error"
+    return 1
+  fi
+  if grep -q '^[S[:lower:]] ' <<<"$marked"; then
+    _ovnfs_skip_reason="hidden-changes"
+    return 1
+  fi
+  for aside in "$git_dir"/{,worktrees/*/}{rebase-merge/autostash,rebase-apply/autostash,MERGE_AUTOSTASH}; do
+    if [[ -e "$aside" ]]; then
+      _ovnfs_skip_reason="autostash"
+      return 1
+    fi
+  done
 
   if ! _ovnfs_saves_in_source "$path" "$source_path" refs/stash; then
     _ovnfs_skip_reason="stash"

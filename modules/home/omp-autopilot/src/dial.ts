@@ -170,31 +170,30 @@ export function registerDial(pi: ExtensionAPI, delivery: Delivery,
       return;
     }
     show(ctx);
-    if (all) ctx.ui.notify(`${mode}: every chat on this machine`, "info");
-    if (before === mode && (heard ?? heardInBranch(ctx)) === mode) {
-      if (!all) ctx.ui.notify(`Already ${mode}`, "info");
-      return;
-    }
+    const unchanged = before === mode && (heard ?? heardInBranch(ctx)) === mode;
+    ctx.ui.notify(all ? `${mode}: every chat on this machine`
+      : unchanged ? `Already ${mode} in this chat; no other chat was changed` : `${mode}: this chat only`, "info");
+    if (unchanged) return;
     typed = { wake: mode !== "away" };
     deliver(ctx, mode);
   }
 
   const flip = (mode: Mode) => async (args: string, ctx: ExtensionContext) => {
     const scope = args.trim().toLowerCase();
-    if (scope !== "" && scope !== "all") {
-      ctx.ui.notify("Use the command alone for this chat, or with `all` for every chat on this machine", "error");
+    if (scope !== "" && scope !== "all" && scope !== "chat") {
+      ctx.ui.notify("Use the command alone (or with `all`) for every chat on this machine, or with `chat` for this chat only", "error");
       return;
     }
-    choose(ctx, mode, scope === "all");
+    choose(ctx, mode, scope !== "chat");
   };
 
-  pi.registerCommand("away", { description: "I am away: go on without me, ask only if stuck or urgent (all: every chat)", handler: flip("away") });
-  pi.registerCommand("here", { description: "I am available: ask me what needs an answer (all: every chat)", handler: flip("available") });
-  pi.registerCommand("quick", { description: "I am here for quick rounds: show me work early (all: every chat)", handler: flip("fast") });
+  pi.registerCommand("away", { description: "I am away: go on without me, ask only if stuck or urgent (every chat; add chat: this one only)", handler: flip("away") });
+  pi.registerCommand("here", { description: "I am available: ask me what needs an answer (every chat; add chat: this one only)", handler: flip("available") });
+  pi.registerCommand("quick", { description: "I am here for quick rounds: show me work early (every chat; add chat: this one only)", handler: flip("fast") });
 
   // Phone keyboards capitalize the first letter; command names are case-sensitive.
   pi.on("input", (event) => {
-    if (/^\s*\/(?:(?:away|here|quick)(?:\s+all)?|waiting)\s*$/i.test(event.text)) return { text: event.text.trim().toLowerCase() };
+    if (/^\s*\/(?:(?:away|here|quick)(?:\s+(?:all|chat))?|waiting)\s*$/i.test(event.text)) return { text: event.text.trim().toLowerCase() };
   });
 
   function reset(_event: unknown, ctx: ExtensionContext) {

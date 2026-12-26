@@ -6,20 +6,20 @@
 }:
 
 let
-  version = "1.6.1";
-  build = "5833254750781440";
+  version = "1.6.4";
+  build = "4620199824064512";
   sources = {
     "x86_64-linux" = {
       asset = "linux-x64/cli_linux_x64";
-      hash = "sha256-dz1+a9zUjV1SLgn/oQC1bTJHqV1XD0Gtcv5M5N0vljs=";
+      hash = "sha256-ZwNMkPvYmlC/R0oQMcKu+KSvkjPum6sIWhA2Ns1Bf/A=";
     };
     "aarch64-linux" = {
       asset = "linux-arm/cli_linux_arm64";
-      hash = "sha256-ylB1redWA1wRHE56lDh+KKpR0H4uun883r1EoBrolao=";
+      hash = "sha256-7q3hsrTxO7lQwezuogK6PtNHbdwJo1buRCxxEpM2FWQ=";
     };
     "aarch64-darwin" = {
       asset = "darwin-arm/cli_mac_arm64";
-      hash = "sha256-kwi79gamUah7zjqlVMKarU9OP3zsOvDBsQmadEbfzK8=";
+      hash = "sha256-PvsteL2PDSL6gRSwTJFbJCUR/nyFfruharcKcSb6Wtg=";
     };
   };
   source =

@@ -368,9 +368,11 @@ commit it observed, taking the objects from its own repository and advancing
 `main`, `main` has no commit that `origin/main` lacks, no tracked file is
 changed, and no lock, merge, rebase, cherry-pick, revert or bisect holds the
 repository; git itself refuses a fast-forward that would overwrite an untracked
-or ignored file. In every other case it leaves the folder as it is and says why
-in `held`. It runs no hook, install, garbage collection or prune, so ignored
-files such as `node_modules` stay as they were and may lag behind `bun.lock`.
+or ignored file. In every other case it leaves `main` and every file as they are
+and says why in `held`; only a fast-forward that git itself refuses has already
+advanced `origin/main`. It runs no hook, install, garbage collection or prune, so
+ignored files such as `node_modules` stay as they were and may lag behind
+`bun.lock`.
 
 Open ovnfs checkouts of the folder keep their tracked and untracked files
 across such a move. Ignored files are not captured: a checkout reads the

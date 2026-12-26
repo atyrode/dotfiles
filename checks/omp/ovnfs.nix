@@ -116,6 +116,17 @@ assert lib.all (
   && !builtins.elem pkgs.ovnfs home.home.packages
   && idleSchedule home
 ) (builtins.attrValues homeConfigs);
+# The daily removal is on dev-01 alone, and off until somebody switches it on.
+assert lib.all (
+  { name, home }:
+  let
+    daily = home.systemd.user.services.atyrode-ovnfs-daily-clean or null;
+  in
+  if name == "dev-01" then
+    lib.toList (daily.Unit.ConditionPathExists or [ ]) == [ "%E/atyrode/daily-clean" ]
+  else
+    daily == null
+) (lib.mapAttrsToList (name: home: { inherit name home; }) homeConfigs);
 assert lib.all (
   { name, machine }:
   let

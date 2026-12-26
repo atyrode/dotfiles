@@ -36,8 +36,9 @@ in
   systemd.user.services.atyrode-ovnfs-daily-clean = lib.mkIf enabled {
     Unit = {
       Description = "Save what only old ovnfs checkouts hold, then remove them";
-      # The off switch, which survives an activation.
-      ConditionPathExists = "!%E/atyrode/no-daily-clean";
+      # Off until somebody switches it on by making this file: an activation for
+      # something else must not start removing folders.
+      ConditionPathExists = "%E/atyrode/daily-clean";
     };
     Service = {
       Type = "oneshot";

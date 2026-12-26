@@ -144,7 +144,7 @@ fi
 # and `prune` only keep the folder's Git remotes in step and are left alone.
 refuse() {
   echo "ovnfs: refusing: $1" >&2
-  echo "ovnfs: ${protected[*]} is not changed through ovnfs; publish by pushing a branch, and the operator updates it with 'git pull'." >&2
+  echo "ovnfs: ${protected[*]} is not changed through ovnfs; publish by pushing a branch, and the folder takes it from origin/main." >&2
   exit 77
 }
 

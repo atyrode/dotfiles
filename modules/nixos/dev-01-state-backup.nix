@@ -9,8 +9,11 @@
 #     workspace's state and native host key (every enrolled client re-pairs
 #     without it), ACME and Caddy state, the fleet-status signing key
 #     (registered with the admin by hand);
-#   - systemd's credential.secret and the sealed production dumps it opens: the
-#     dumps are undecryptable on a rebuilt host;
+#   - systemd's credential.secret and myparcelle-backup-keys (decryption keys).
+#     Encrypted production DB dumps (~/.local/state/myparcelle-production-backups)
+#     are intentionally EXCLUDED from this repository: a single compromise of
+#     the tyrode-dev-01-state bucket/credential and password must never yield
+#     both the ciphertext and the keys that decrypt it.
 #   - snapshots of the OMP and Mnemopi SQLite databases, taken with
 #     `sqlite3 .backup` as the owning user, because a copy of a live WAL
 #     database is not a consistent database;
@@ -22,6 +25,20 @@
 # One deliberate exception: the myparcelle-dev account's gh login
 # (~/.config/gh/hosts.yml), a fine-grained token no login flow can reissue.
 #
+# Retention and pruning plan:
+#   - `dev-01-state` stays append-only (no `forget`, `prune` or `unlock`).
+#     Excluding encrypted production dumps drops ongoing growth to ~13 MB/day
+#     from SQLite snapshots (~5 GB/year). If listing `v1/locks/` ever slows,
+#     the bucket owner can apply an offline lifecycle rule there
+#     (`NoncurrentVersionExpiration` + `ExpiredObjectDeleteMarker`).
+#   - Any future backup job for `~/.local/state/myparcelle-production-backups`
+#     must use a separate bucket, separate owner/writer add-on credentials, and
+#     a separate restic password generator, with its own owner-managed
+#     retention/pruning policy.
+#   - Historical snapshots written to `tyrode-dev-01-state/v1` before this
+#     exclusion still contain both keys and dumps; separating them going
+#     forward does not scrub prior snapshots.
+#
 # The credential cannot delete data, by construction on the bucket and by habit
 # in the job: the bucket is owned by an add-on whose key no fleet machine holds,
 # its policy (docs/hosts.md) lets this credential list, read and write, plus
@@ -31,10 +48,9 @@
 # once by the operator (`restic-dev-01-state init`), so a mistyped locator
 # never becomes a second, empty repository.
 #
-# The sealed production dumps and the hosted-dev Keycloak database are not
-# alike: the dumps are in, the database is out, because its realm is
-# provisioned from the myParcelle repository (`hosted-dev-identity.mjs`) and
-# holds no state that script does not recreate.
+# The hosted-dev Keycloak database is out because its realm is provisioned from
+# the myParcelle repository (`hosted-dev-identity.mjs`) and holds no state that
+# script does not recreate.
 {
   config,
   host,
@@ -64,11 +80,19 @@ let
       message = "${generator'} expects ${placed generator' name}, but sops-nix places it at ${reported}";
     };
 
+  # Decryption keys stay in dev-01-state; encrypted production DB dumps are
+  # explicitly excluded below so a single bucket/credential compromise cannot
+  # expose both ciphertext and the keys that decrypt it.
+  keyPaths = [
+    "/var/lib/systemd/credential.secret"
+    "${homeDirectory}/.local/share/myparcelle-backup-keys"
+  ];
+  productionDumpDir = "${homeDirectory}/.local/state/myparcelle-production-backups";
+
   # Only what exists is named: restic refuses a backup with a missing source.
   fixedPaths = [
     "/etc/ssh/ssh_host_ed25519_key"
     "/etc/ssh/ssh_host_ed25519_key.pub"
-    "/var/lib/systemd/credential.secret"
     "/var/lib/fleet-status/signing-key"
     "/var/lib/tern-workspace"
     "/var/lib/tern-workspace-native"
@@ -91,10 +115,9 @@ let
     "${homeDirectory}/.config/myparcelle"
     "${homeDirectory}/.config/systemd/user"
     "${homeDirectory}/.posthog/credentials.json"
-    "${homeDirectory}/.local/share/myparcelle-backup-keys"
-    "${homeDirectory}/.local/state/myparcelle-production-backups"
     stage
-  ];
+  ]
+  ++ keyPaths;
 
   databases = {
     "agent.db" = "${homeDirectory}/.omp/agent/agent.db";
@@ -143,6 +166,21 @@ in
     (agrees generator "repository")
     (agrees generator "environment")
     (agrees passwordGenerator "password")
+    {
+      assertion =
+        let
+          backup = config.services.restic.backups.dev-01-state;
+          configuredPaths = backup.paths;
+        in
+        !(builtins.elem productionDumpDir fixedPaths)
+        && builtins.elem productionDumpDir backup.exclude
+        && (configuredPaths == null || !(builtins.elem productionDumpDir configuredPaths));
+      message = "dev-01-state backup must exclude ${productionDumpDir}: encrypted production DB dumps must not share a repository, credential, or password with decryption keys";
+    }
+    {
+      assertion = lib.all (path: builtins.elem path fixedPaths) keyPaths;
+      message = "dev-01-state backup must retain decryption keys (${lib.concatStringsSep ", " keyPaths})";
+    }
   ];
 
   # Per machine, not shared: the set holds this host's keys, so the repository
@@ -191,7 +229,10 @@ in
     initialize = false;
     backupPrepareCommand = snapshotDatabases;
     dynamicFilesFrom = listPaths;
-    exclude = [ "*.sock" ];
+    exclude = [
+      "*.sock"
+      productionDumpDir
+    ];
     extraBackupArgs = [
       "--exclude-caches"
       "--tag dev-01-state"

@@ -57,39 +57,18 @@ let
   ];
   # Preview builds select slot 1 so they cannot occupy both operations slots.
   slotLabels = slot: labels ++ lib.optional (slot == 1) "dev-01-ops-build";
+  # Reserved non-public destination ranges shared with ci-01..03 and WSL.
+  ciAddress = import ../../fleet/machines/ci-01/address.nix;
+  # Every dedicated CI host's uplink: an ops job on dev-01 reaches no CI host.
+  ciHostAddresses = map (ciHost: import (../../fleet/machines + "/${ciHost}/address.nix")) (
+    import ../../fleet/ci-hosts.nix
+  );
   # Root-only; the operator places it, nothing in this repository holds it.
   tokenDirectory = "/var/lib/myparcelle-ci-runners";
   tokenFile = "${tokenDirectory}/github-token";
-  runnerBase = "ghcr.io/actions/actions-runner:2.338.2@sha256:6d0b2d80d80f143f77dcb676e50920100bbb547e39e883454d57f45ab8c31300";
-  composeBin = "docker/compose-bin:v2.40.3@sha256:e39da8206cc48c6e2c99ce371935eef9d7eff7db600a993fd357de8b75621edf";
-  dindImage = "docker:28.5.2-dind@sha256:2a232a42256f70d78e3cc5d2b5d6b3276710a0de0596c145f627ecfae90282ac";
-
-  # The upstream runner image plus what GitHub's hosted Ubuntu image gives the
-  # workflows and the runner image lacks: Compose, gh, Node on PATH, and
-  # Playwright's Chromium with its libraries. The browser lives at
-  # PLAYWRIGHT_BROWSERS_PATH, owned by the runner user, so a job's
-  # `playwright install --with-deps chromium` finds it present instead of
-  # restoring ~170 MB from the Actions cache in every browser lane; a version
-  # myParcelle's bun.lock moves to is downloaded by the job until this pin
-  # follows it.
-  dockerfile = pkgs.writeText "myparcelle-ci-runner.Dockerfile" ''
-    FROM ${runnerBase}
-    USER root
-    ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
-    COPY --from=${composeBin} /docker-compose /usr/local/lib/docker/cli-plugins/docker-compose
-    RUN apt-get update \
-     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-          gh xz-utils zstd openssh-client \
-     && ln -s /home/runner/externals/node24/bin/node /usr/local/bin/node \
-     && ln -s /home/runner/externals/node24/bin/npm /usr/local/bin/npm \
-     && ln -s /home/runner/externals/node24/bin/npx /usr/local/bin/npx \
-     && npx --yes playwright@1.60.0 install --with-deps chromium \
-     && chown -R runner:runner /ms-playwright \
-     && rm -rf /var/lib/apt/lists/* /root/.npm \
-     && install -d -o runner -g runner /home/runner/_work
-    USER runner
-  '';
-  runnerImage = "localhost/myparcelle-ci-runner:${builtins.substring 0 12 (baseNameOf dockerfile)}";
+  # Reuse the digest-pinned public runner and DinD images shared by ci-01..03
+  # and WSL instead of building an image locally with unpinned apt-get/npx.
+  inherit (import ./myparcelle-ci-images.nix) runnerImage dindImage;
 
   # The runner container holds the job's processes, and the engine holds its
   # services. Both are capped per slot and also share the account slice below.
@@ -196,18 +175,22 @@ let
       # engine for (compose files, build contexts) resolve to the same files.
       docker run --detach --rm --privileged --name "$name-engine" --network "$network" \
         ${lib.escapeShellArgs engineLimits} \
+        --sysctl net.ipv6.conf.all.disable_ipv6=1 \
+        --sysctl net.ipv6.conf.default.disable_ipv6=1 \
         --env DOCKER_TLS_CERTDIR= \
         --volume "$name-socket:/var/run/engine" --volume "$name-work:/home/runner/_work" \
         --entrypoint sh ${dindImage} -c \
         'chown 1001:1001 /home/runner/_work && exec dockerd-entrypoint.sh dockerd --host unix:///var/run/engine/docker.sock --group 123 --registry-mirror https://mirror.gcr.io' \
         >/dev/null
 
-      docker run --rm --name "$name" --network "container:$name-engine" \
+      # As root inside the rootless engine: the image's own entry gives the
+      # `runner` account its home and waits up to 60 s for the engine, then
+      # drops to `runner` (matching myparcelle-ci-host.nix).
+      docker run --rm --name "$name" --network "container:$name-engine" --user 0 \
         ${lib.escapeShellArgs runnerLimits} \
         --env ACTIONS_RUNNER_INPUT_JITCONFIG --env DOCKER_HOST=unix:///var/run/engine/docker.sock \
         --volume "$name-socket:/var/run/engine" --volume "$name-work:/home/runner/_work" \
-        --entrypoint bash ${runnerImage} -c \
-        'for _ in $(seq 60); do docker version >/dev/null 2>&1 && exec /home/runner/run.sh; sleep 1; done; echo "the job engine did not start" >&2; exit 1'
+        --entrypoint /usr/local/bin/myparcelle-ci-entry ${runnerImage} job
     '';
   };
 
@@ -216,16 +199,64 @@ let
     runtimeInputs = [ docker ];
     text = ''
       for network in ${lib.escapeShellArgs (map (slot: slot.network) slots)}; do
-        docker network inspect "$network" >/dev/null 2>&1 || docker network create "$network" >/dev/null
+        docker network inspect "$network" >/dev/null 2>&1 || docker network create --ipv6=false "$network" >/dev/null
       done
-      docker image inspect ${runnerImage} >/dev/null 2>&1 ||
-        docker build --pull --tag ${runnerImage} - <${dockerfile}
+      for image in ${runnerImage} ${dindImage}; do
+        docker image inspect "$image" >/dev/null 2>&1 || docker pull --quiet "$image" >/dev/null
+      done
     '';
   };
 
   dockerUnit = "user@${toString uid}.service";
 in
 {
+  assertions = [
+    {
+      assertion =
+        config.systemd.services."user@${toString uid}".serviceConfig.Delegate == "cpu io memory pids";
+      message = "myparcelle-ci-runners: user@${toString uid}.service must delegate cpu io memory pids for rootless Docker memory limits";
+    }
+    {
+      assertion = lib.all (
+        { slot, ... }:
+        let
+          unit = config.systemd.services."myparcelle-ci-runner-${toString slot}";
+        in
+        !(builtins.elem "myparcelle-ci-prepare.service" (unit.requires or [ ]))
+        && builtins.elem "myparcelle-ci-prepare.service" (unit.wants or [ ])
+        && builtins.elem "myparcelle-ci-prepare.service" (unit.after or [ ])
+        && unit.serviceConfig.RestartSteps == 6
+        && unit.serviceConfig.RestartMaxDelaySec == "5min"
+      ) slots;
+      message = "myparcelle-ci-runners: runner slots must use Wants/After on myparcelle-ci-prepare.service and exponential RestartSteps/RestartMaxDelaySec backoff";
+    }
+    {
+      assertion =
+        !config.networking.nftables.enable || config.networking.nftables.tables ? myparcelle-ci-egress;
+      message = "myparcelle-ci-runners: myparcelle-ci-egress nftables table must be configured when nftables is enabled";
+    }
+  ];
+
+  # Gate egress filtering on nftables.enable so this module stays compatible
+  # with dev-01 on origin/main and activates automatically once dev-01 cuts
+  # over to nftables. Unlike myparcelle-ci-host.nix, dev-01's own public
+  # address stays reachable so ops jobs can run the preview deploy-key SSH
+  # forced command on port 22 and reach hosted web endpoints on port 443.
+  networking.nftables.tables.myparcelle-ci-egress = lib.mkIf config.networking.nftables.enable {
+    family = "inet";
+    content = ''
+      chain output {
+        type filter hook output priority filter; policy accept;
+        meta skuid ${toString uid} ip daddr { ${
+          lib.concatStringsSep ", " (ciAddress.blockedJobIPv4 ++ map (a: a.ipv4) ciHostAddresses)
+        } } counter reject
+        meta skuid ${toString uid} ip6 daddr { ${
+          lib.concatStringsSep ", " (ciAddress.blockedJobIPv6 ++ map (a: a.ipv6) ciHostAddresses)
+        } } counter reject
+      }
+    '';
+  };
+
   users = {
     groups.${user}.gid = uid;
     users.${user} = {
@@ -268,6 +299,13 @@ in
     };
 
     services = {
+      # Rootless Docker applies --memory only to controllers its user
+      # manager was delegated.
+      "user@${toString uid}" = {
+        overrideStrategy = "asDropin";
+        serviceConfig.Delegate = "cpu io memory pids";
+      };
+
       myparcelle-ci-prepare = {
         description = "myParcelle CI runner image and network";
         after = [ dockerUnit ];
@@ -291,21 +329,28 @@ in
           description = "myParcelle CI runner ${toString slot} (one job, then re-registers)";
           after = [
             "network-online.target"
+            dockerUnit
+            "myparcelle-ci-prepare.service"
+          ]
+          ++ lib.optional config.networking.nftables.enable "nftables.service";
+          wants = [
+            "network-online.target"
             "myparcelle-ci-prepare.service"
           ];
-          wants = [ "network-online.target" ];
-          requires = [ "myparcelle-ci-prepare.service" ];
+          requires = [
+            dockerUnit
+          ]
+          ++ lib.optional config.networking.nftables.enable "nftables.service";
           wantedBy = [ "multi-user.target" ];
           # The slots themselves do not restart on a switch: these slots run the production deploy and the preview
           # jobs, and a restart would kill the job a slot is running. systemd reloads the changed definition, and
           # each slot mints its new registration at its next one-job restart. Cost: an idle slot keeps its old
           # registration until it takes a job. A change that must reach the slots at once restarts each idle slot
           # by hand, in a quiet window (see docs/hosts.md).
-          # This holds for a change to the slot units alone. Both slots `Require` myparcelle-ci-prepare, which keeps
-          # the default restartIfChanged: a change to it (the runner image, the slot networks) restarts it, and
-          # its stop stops both slots, killing a running deploy. Such a change needs a no-deploy, no-preview window.
+          # Using `wants` instead of `requires` on myparcelle-ci-prepare prevents a prepare update (e.g. a new
+          # digest-pinned runner image) from propagating a stop to active runner slots during `nixos-rebuild switch`.
           restartIfChanged = false;
-          # Waiting for the token file, or for GitHub, retries forever.
+          # Waiting for the token file, or for GitHub, retries forever with backoff.
           startLimitIntervalSec = 0;
           serviceConfig = {
             User = user;
@@ -321,6 +366,8 @@ in
             ];
             Restart = "always";
             RestartSec = 5;
+            RestartSteps = 6;
+            RestartMaxDelaySec = "5min";
             # A job's own ceiling is the workflow's timeout-minutes.
             TimeoutStopSec = 90;
             # Not ProtectHome: it would hide /run/user, the engine's socket.

@@ -47,6 +47,13 @@ let
   state = "${home}/.config/atyrode";
   envFile = "${state}/myparcelle-dev.env";
   relayCheckout = "${host.homeDirectory}/.local/share/myparcelle-ci-status/repo";
+  heavyLockDir = "/run/myparcelle-heavy";
+  heavyLockSuffixes = [
+    ""
+    ".dev-build"
+    ".gate"
+    ".handoff"
+  ];
   bunBin = lib.getExe pkgs.bun;
 
   # Everything the surface's scripts and `bun install` lifecycle steps call.
@@ -131,6 +138,20 @@ in
           && !(builtins.elem account config.nix.settings.trusted-users);
         message = "${account} must not be in wheel or a Nix trusted user";
       }
+      {
+        assertion =
+          !(lib.any (rule: lib.hasInfix "/tmp/myparcelle-heavy.lock" rule) config.systemd.tmpfiles.rules);
+        message = "myparcelle-dev-account must not declare world-writable /tmp/myparcelle-heavy.lock* tmpfiles rules";
+      }
+      {
+        assertion =
+          builtins.elem "d ${heavyLockDir} 2770 ${host.username} ${account} -" config.systemd.tmpfiles.rules
+          && lib.all (
+            suffix:
+            builtins.elem "f ${heavyLockDir}/myparcelle-heavy.lock${suffix} 0660 ${host.username} ${account} -" config.systemd.tmpfiles.rules
+          ) heavyLockSuffixes;
+        message = "myparcelle-dev-account must declare ${heavyLockDir} (2770 ${host.username}:${account}) with 0660 lock files";
+      }
     ];
 
     users = {
@@ -188,30 +209,27 @@ in
 
     # The machine-wide build lock (myParcelle deploy/dev-surface.md § Agents'
     # machine lock): the follow's builds queue behind the agents' heavy work, and
-    # agents hold off while the surface builds, so they must open the same
-    # files from two accounts. A lock file the other account created 0644 would
-    # make every build here fail to start; these four are the ones the
-    # surface's builds open (scripts/with-dev-build-lock.sh), pre-created
-    # world-writable and owned by root (the kernel's protected_regular refuses
-    # an O_CREAT open of another user's file in /tmp, but not of one owned by
-    # the directory's owner), and kept out of /tmp's ageing. A flock on them admits no
-    # one to anything but the queue, and the accounts that share this host are
-    # the operator's, CI's and this one.
-    systemd.tmpfiles.rules =
-      map (suffix: "f /tmp/myparcelle-heavy.lock${suffix} 0666 root root -") [
-        ""
-        ".dev-build"
-        ".gate"
-        ".handoff"
-      ]
-      ++ [ "x /tmp/myparcelle-heavy.lock*" ]
-      # The release proposal's heartbeat (myParcelle scripts/release-proposal-alert.ts
-      # writes it after every pass as the operator; scripts/watcher.ts reads it
-      # here). The watcher hears a proposal timer that stopped, which the
-      # operator's own units cannot, and this account cannot read his home.
-      # Only he writes it; only this account's group traverses it; setgid so
-      # each heartbeat is this group's, and nothing else is shared.
-      ++ [ "d /var/lib/myparcelle-release-proposal 2750 ${host.username} ${account} -" ];
+    # agents hold off while the surface builds, so both the operator account and
+    # this account must open the same lock files. Keep them in a dedicated
+    # setgid directory under /run (0770/2770, 0660 files) owned by the operator
+    # and grouped to this account instead of world-writable 0666 files in /tmp:
+    # other local accounts (such as myparcelle-ci) cannot open or hold the lock,
+    # and there is no /tmp ageing or fs.protected_regular hazard.
+    # myParcelle's scripts/with-dev-build-lock.sh must open
+    # /run/myparcelle-heavy/myparcelle-heavy.lock* in lockstep before cutover.
+    systemd.tmpfiles.rules = [
+      "d ${heavyLockDir} 2770 ${host.username} ${account} -"
+    ]
+    ++ map (
+      suffix: "f ${heavyLockDir}/myparcelle-heavy.lock${suffix} 0660 ${host.username} ${account} -"
+    ) heavyLockSuffixes
+    # The release proposal's heartbeat (myParcelle scripts/release-proposal-alert.ts
+    # writes it after every pass as the operator; scripts/watcher.ts reads it
+    # here). The watcher hears a proposal timer that stopped, which the
+    # operator's own units cannot, and this account cannot read his home.
+    # Only he writes it; only this account's group traverses it; setgid so
+    # each heartbeat is this group's, and nothing else is shared.
+    ++ [ "d /var/lib/myparcelle-release-proposal 2750 ${host.username} ${account} -" ];
 
     systemd.user.services = {
       # Both modes of the surface in one unit; scripts/dev-hosted.sh reads the

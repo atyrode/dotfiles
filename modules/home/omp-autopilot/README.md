@@ -5,11 +5,13 @@ dial. Design and reasons: [#1248](https://github.com/atyrode/dotfiles/issues/124
 
 ## Use
 
-| Command | This chat | With `all`, every chat on the machine |
+| Command | Effect, for every chat on the machine | For this chat only |
 | --- | --- | --- |
-| `/away` | Agents go on alone and ask only if stuck or for something urgent. | `/away all` |
-| `/here` | Agents ask as soon as something needs an answer. | `/here all` |
-| `/quick` | Fast: short rounds, work shown early. | `/quick all` |
+| `/away` | Agents go on alone and ask only if stuck or for something urgent. | `/away chat` |
+| `/here` | Agents ask as soon as something needs an answer. | `/here chat` |
+| `/quick` | Fast: short rounds, work shown early. | `/quick chat` |
+
+`all` behind a word (`/away all`) means the same as the word alone.
 
 | Command | Effect |
 | --- | --- |
@@ -44,8 +46,9 @@ In other terminals the same words are the status text, without a button.
 The machine has one state, the file
 `${XDG_STATE_HOME:-~/.local/state}/myparcelle/orchestration/presence.json`. The
 Tern widget and myParcelle's release timer read it. A new chat starts with it.
-A choice for one chat is kept in that chat's session, so a resumed chat still
-has it, and the release timer never sees it.
+A choice for one chat (`chat` behind the word, or **This chat** in the menu) is
+kept in that chat's session, so a resumed chat still has it, and the release
+timer never sees it.
 
 The latest choice wins for the chats it covers: a chat's own choice holds only
 while the file is the one it was made against. Any change for every chat, also

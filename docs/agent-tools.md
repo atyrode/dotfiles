@@ -411,8 +411,10 @@ independent clones and non-`dev-01` homes read `<repoRoot>/AGENTS.md` directly.
 ### Autopilot
 
 [`modules/home/omp-autopilot/`](../modules/home/omp-autopilot/README.md) is an
-OMP plugin. It adds the operator's autonomy dial (`/away`, `/here`, `/quick`,
-a button under the input box), says how many agents work and wait, names agents that wait too long, checks that no request was lost, and provides
+OMP plugin. It adds the operator's autonomy dial (`/away`, `/here` and `/quick`,
+which count for every chat of the machine, or with `chat` behind them for one,
+and a button under the input box), says how many agents work and wait, names
+agents that wait too long, checks that no request was lost, and provides
 the `lead` agent type. Its README has the behaviour, limits, files and tests.
 What agents do in each state is personal policy
 ([Questions to the operator](../modules/home/agents/AGENTS.md)).
@@ -433,8 +435,8 @@ What agents do in each state is personal policy
   myParcelle's release timer on `dev-01` reads `mode` and ignores the pace. A
   machine where nobody set the dial yet has no file and is available. A damaged
   file is `unknown`: agents act as if he is available, and the next change for
-  every chat repairs it. A chat can have a state of its own
-  until that next change; the release timer does not see it
+  every chat repairs it. `chat` behind a command gives one chat a state of its
+  own until that next change; the release timer does not see it
   ([how](../modules/home/omp-autopilot/README.md#one-state-for-the-machine-one-for-a-chat)).
 - **In Tern,** the `away-switch/switch` widget
   ([source](../modules/home/tern/away-switch/host.luau)) shows the dial and

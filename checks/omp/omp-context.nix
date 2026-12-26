@@ -204,5 +204,9 @@ pkgs.runCommand "check-omp-context"
       ${../../ci/check-agent-context.py} ${lib.getExe pkgs.omp} \
       ${../../modules/home/agent-tools/myparcelle-fetch.sh} \
       ${../../modules/home/agent-tools/rules-sync.js} ${lib.getExe pkgs.ovnfs}
+    python3 ${./myparcelle-follow-test.py} ${../../modules/home/agent-tools/myparcelle-fetch.sh}
+    python3 ${./launch-folder-guard-test.py} \
+      ${../../ci/check-agent-context.py} ${lib.getExe pkgs.omp} \
+      ${../../modules/home/agent-tools/launch-folder-guard.js}
     mkdir "$out"
   ''

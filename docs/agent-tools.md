@@ -97,7 +97,8 @@ It asks the daemon which folder a checkout was opened on, and refuses when it
 cannot tell. On every host, `apply`, `land`, `ctl` and `config` with a flag it
 does not know are refused before any lookup, including the `--flag=true`
 spelling of known boolean flags (use `--flag`). Publish by pushing a branch
-from the checkout; the operator updates the folder with `git pull`. `pull`,
+from the checkout; the folder takes its commits from `origin/main`, on `dev-01`
+[by itself](#session-rules-synchronization-rules-sync). `pull`,
 `diff`, `snap` and the other commands pass.
 
 It is a guard against accidents in the shell client, not a security boundary.
@@ -358,13 +359,30 @@ same 15-minute interval as the quota-guard sync. It checks the configured origin
 and fetches canonical main into its own bare repository at
 `${XDG_STATE_HOME:-$HOME/.local/state}/atyrode/myparcelle-freshness.git`.
 The observer refuses storage inside a worktree or Git directory, including
-through a symlink. It does not write objects, refs, the index or files in
-`~/myParcelle` or any linked worktree. Its private directory is not a boundary
-against another process deliberately modifying it as the same user.
+through a symlink. Its private directory is not a boundary against another
+process deliberately modifying it as the same user.
+
+It then fast-forwards `~/myParcelle`, the folder agent sessions start in, to the
+commit it observed, taking the objects from its own repository and advancing
+`refs/remotes/origin/main` with it. It writes there only when the folder is on
+`main`, `main` has no commit that `origin/main` lacks, no tracked file is
+changed, and no lock, merge, rebase, cherry-pick, revert or bisect holds the
+repository; git itself refuses a fast-forward that would overwrite an untracked
+or ignored file. In every other case it leaves `main` and every file as they are
+and says why in `held`; only a fast-forward that git itself refuses has already
+advanced `origin/main`. It runs no hook, install, garbage collection or prune, so
+ignored files such as `node_modules` stay as they were and may lag behind
+`bun.lock`.
+
+Open ovnfs checkouts of the folder keep their tracked and untracked files
+across such a move. Ignored files are not captured: a checkout reads the
+folder's `.env*` live and loses a cache file the folder rewrites
+([ovnfs classes](https://github.com/stencil-hq/ovnfs/blob/main/docs/configuration.md#classes)),
+which is why the timer must never install or build there.
 
 `systemctl --user status atyrode-myparcelle-fetch.service` shows the behind
-count and whether committed `AGENTS.md` differs, or why the check was unable
-to run. The current-boot receipt at
+count, whether committed `AGENTS.md` differs, the move or why there was none,
+or why the check was unable to run. The current-boot receipt at
 `$XDG_RUNTIME_DIR/atyrode-myparcelle/freshness.json` is invalidated as each
 check begins. `rules-sync.js` also requires a completed, successful run from
 the user service manager so a previous receipt left readable after a failed or
@@ -719,11 +737,29 @@ model provider. Home Manager installs two files on every managed machine:
 The guard reads command text, not what a started script does, and covers OMP
 only. It lowers accidents; it does not replace the written rule.
 
+### Launch folder guard
+
+On `dev-01`, Home Manager installs
+`~/.omp/agent/extensions/launch-folder-guard.js`
+([source](../modules/home/agent-tools/launch-folder-guard.js)). It refuses a
+`write`, `edit`, `ast_edit` or applying `lsp` call that names a path below
+`~/myParcelle`, the folder agent sessions start in, also from an `eval` cell's
+`tool.write` and from a subagent, and names the way instead: an own checkout,
+addressed by full path. The folder follows `origin/main` by itself
+([the timer](#session-rules-synchronization-rules-sync)), and one changed
+tracked file would stop it.
+
+It reads the paths a tool call names, so much still writes there: a `bash`
+command (redirection, `sed -i`, `cp`), an `eval` cell's own file calls, its
+`write()` helper included, the changes an isolated `task` applies to its
+parent, other harnesses (Claude Code, Codex, Antigravity) and the operator's
+own programs. A session already running takes the extension at its next start.
+
 ## State ownership
 
 | State | Owner |
 | --- | --- |
-| `~/.omp/agent/` and named profile roots | OMP/operator mutable configuration, authentication, sessions, and UI state. Home Manager supplies the default profile's `AGENTS.md` link, the [secret guard](#secret-guard) extension and `secrets.yml`, and the [rules synchronization extension](#session-rules-synchronization-rules-sync). |
+| `~/.omp/agent/` and named profile roots | OMP/operator mutable configuration, authentication, sessions, and UI state. Home Manager supplies the default profile's `AGENTS.md` link, the [secret guard](#secret-guard) extension and `secrets.yml`, the [rules synchronization extension](#session-rules-synchronization-rules-sync) and, on `dev-01`, the [launch folder guard](#launch-folder-guard). |
 | `~/.omp/auth-broker.token` | Home Manager link to the `omp-auth-broker` clan var sops-nix places; the shared bearer token the broker checks and every client sends, mode `0600` |
 | `$XDG_CACHE_HOME/atyrode/omp-auth-broker/` | Broker client snapshot cache |
 | `~/.omp/agent/managed-skills` | OMP; project-specific auto-learned mutable skills |

@@ -507,8 +507,10 @@ It does so only when OMP ended with status 0 and the command itself got no
 failure, `SIGKILL`) it keeps the checkout and prints where it is and how to go
 back into it.
 
-`atyrode ovnfs clean [--dry-run] [--min-age-hours N]` (default minimum age: 24
-hours) removes eligible checkouts only when every safety guard passes:
+`atyrode ovnfs clean [--dry-run] [--min-age-hours N] [--check-logs]
+[--source DIR]...` (default minimum age: 24 hours) removes eligible checkouts
+only when every safety guard passes. `--source` limits the run to the checkouts
+of the folders named; `--check-logs` adds the last guard of the list below:
 
 - The checkout is not a template of today.
 - The daemon responds to `OVNFS_NO_AUTOSTART=1 ovnfs status` (preventing
@@ -548,13 +550,58 @@ hours) removes eligible checkouts only when every safety guard passes:
   own branches and tags included, or from a branch, tag or pull request head the
   origin serves now, fetched into `~/.cache/atyrode/ovnfs-remote`. An origin
   that cannot be asked keeps the checkout (`remote-unknown`). The checkout's
-  names are read again after anything was fetched. Known limit: a commit that
-  only the reflog of `HEAD` or of a branch holds (amended, reset or rebased
-  away) is not looked for, and goes with the checkout.
+  names are read again after anything was fetched. Without `--check-logs`, a
+  commit that only the reflog of `HEAD` or of a branch holds (amended, reset or
+  rebased away) is not looked for, and goes with the checkout.
+- With `--check-logs`, the same holds for every commit a reflog or a `*_HEAD`
+  file of the checkout names (`last copies`, or `logs-unreadable`).
 - Removal runs `ovnfs rm --if-id <id> --if-touched <ts> -- <name>`, never
   `--force` and never `ovnfs prune`.
 
 Any failed or unreadable probe fails closed and keeps the checkout.
+
+### Daily removal of idle checkouts
+
+On `dev-01`, the user timer `atyrode-ovnfs-daily-clean` saves and then removes
+idle checkouts of `~/myParcelle` once a day
+([`daily-clean.py`](../modules/home/ovnfs/daily-clean.py), unit in
+[`daily-clean.nix`](../modules/home/ovnfs/daily-clean.nix)). Checkouts of other
+folders are left alone.
+
+1. **Save.** Every commit that the folder or one of its checkouts holds under a
+   name, a reflog or a `*_HEAD` file, and that neither a name of the folder nor
+   GitHub keeps for good (`main`, `ci-metrics` or a pull request head), is
+   copied into the folder. A branch on GitHub with no pull request does not
+   count: deleting it would drop the commit.
+2. **Name.** `refs/saved/last-copies` in the folder moves, from the value read
+   before saving, to a commit that descends from that value and from every saved
+   commit. It moves only when every saved commit and every file under it is
+   proven present.
+3. **Remove.** `atyrode ovnfs clean --check-logs --source ~/myParcelle`.
+
+Never saved: files that were not committed (their checkout is kept), and commits
+that no name and no log knows.
+
+A checkout that cannot be read, a left-over `.lock` under `refs/saved/` (reported,
+never deleted), a full disk or a failed proof ends the run before anything is
+removed, and the unit fails, which [operator alerts](hosts.md#operator-alerts)
+report. A slot with less than 16 GiB of memory available, no answer from GitHub
+or ovnfs, or the name moved by another run removes nothing and leaves the day to
+the next slot (03:00 UTC and every four hours); the unit fails only after three
+days without a completed run.
+
+```sh
+journalctl --user -u atyrode-ovnfs-daily-clean   # saved, removed, kept and why
+touch ~/.config/atyrode/no-daily-clean           # switch it off; remove the file to switch it on
+```
+
+An empty file in a checkout's root keeps that one: it counts as untracked.
+
+**Never `git push --mirror` from `~/myParcelle`**: it sends the name and every
+saved commit. Checkouts opened while the name exists carry it too. Undo with
+`git -C ~/myParcelle update-ref -d refs/saved/last-copies`; the objects stay
+while `git gc` stays off there, and checkouts that already carry the name keep
+their copy of it.
 
 ## Identities
 

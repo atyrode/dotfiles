@@ -39,6 +39,7 @@ ZERO = "0" * 40
 HEX = re.compile(r"[0-9a-f]{40}")
 MIN_AGE_HOURS = 24
 FETCH_SECONDS = 1800
+SUMMARY = re.compile(r"atyrode ovnfs clean: removed (\d+), skipped \d+")
 ENV = dict(os.environ, GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0", OVNFS_NO_AUTOSTART="1")
 
 
@@ -243,9 +244,6 @@ def copy_into(source, transfer, held_tips, wanted, held):
 
 def move_name(source, old, commits, label):
     """Put the name on a new commit above its old value and every saved commit, once all of it is proven there."""
-    absent = [x for x, kind in source.kinds(commits).items() if kind != "commit"]
-    if absent:
-        raise Failed(f"{len(absent)} saved commits did not arrive in the folder, first {absent[0]}")
     # The ids no other saved commit descends from are enough to reach them all. The old value stays the first parent.
     tips = git(source.git_dir, "rev-list", "--stdin", stdin=lines([*commits, *(f"^{x}^@" for x in commits)])).split()
     tree = git(source.git_dir, "hash-object", "-w", "-t", "tree", "--stdin", stdin="").strip()
@@ -326,23 +324,47 @@ def available_gib(meminfo):
 
 
 def run(args):
-    available = available_gib(args.meminfo)
-    if available < args.min_memory_gib:
-        raise Deferred(f"{available:.1f} GiB of memory available, {args.min_memory_gib:g} needed")
-    if subprocess.run([args.ovnfs, "status"], capture_output=True, env=ENV, timeout=300).returncode:
-        raise Deferred("the ovnfs daemon does not answer")
     try:
+        available = available_gib(args.meminfo)
+        if available < args.min_memory_gib:
+            raise Deferred(f"{available:.1f} GiB of memory available, {args.min_memory_gib:g} needed")
+        if not answers(args.ovnfs):
+            raise Deferred("the ovnfs daemon does not answer")
         saved = sum(save(source, args) for source in args.source)
-    except Deferred:
-        raise
+    except Deferred as reason:
+        raise Deferred(f"nothing removed: {reason}") from None
     except Exception as error:
         raise Failed(f"nothing removed: {error}") from error
     say(f"saved {saved} commits; removing")
-    command = [*args.clean, "--min-age-hours", str(MIN_AGE_HOURS), *(f"--source={s}" for s in args.source)]
-    done = subprocess.run(command, env=ENV)
-    if done.returncode:
-        raise Failed(f"the removal stopped with status {done.returncode}; what it removed is listed above")
+    remove(args)
     say("run completed")
+
+
+def answers(ovnfs):
+    return not subprocess.run([ovnfs, "status"], capture_output=True, env=ENV, timeout=300).returncode
+
+
+def remove(args):
+    """Run the removal, passing on what it says. Returns only when what it set out to remove could be removed."""
+    command = [*args.clean, "--min-age-hours", str(MIN_AGE_HOURS), *(f"--source={s}" for s in args.source)]
+    removed, refused = None, 0
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", env=ENV) as process:
+        for line in process.stdout:
+            line = line.rstrip("\n")
+            say(line)
+            if summary := SUMMARY.fullmatch(line):
+                removed = int(summary[1])
+            elif line.startswith("skip ") and line.endswith(": rm-refused"):
+                refused += 1
+    if process.returncode:
+        raise Failed(f"the removal stopped with status {process.returncode}; what it removed is listed above")
+    # Without a daemon `clean` ends well all the same: with no summary, or with every later removal counted as refused.
+    if removed is None:
+        raise Deferred("nothing removed: the ovnfs daemon stopped before the removal")
+    if refused and not answers(args.ovnfs):
+        raise Deferred(f"the ovnfs daemon stopped during the removal, after {removed} folders")
+    if refused and not removed:
+        raise Failed(f"ovnfs refused every removal ({refused} tried); nothing removed")
 
 
 def main(argv):
@@ -394,9 +416,9 @@ def main(argv):
             return 1
         days = (now - (state["success"] or state["first"])) / 86400
         if days >= args.max_days:
-            say(f"FAILED, nothing removed: no run has completed for {days:.0f} days: {reason}")
+            say(f"FAILED: no run has completed for {days:.0f} days: {reason}")
             return 1
-        say(f"nothing removed, tried again at the next slot: {reason}")
+        say(f"tried again at the next slot: {reason}")
         return 0
     except Exception as error:
         state["error"] = str(error)

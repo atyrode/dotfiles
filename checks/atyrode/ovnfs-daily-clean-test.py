@@ -54,13 +54,15 @@ elif command == "rm":
     assert sys.argv[2:6] == ["--if-id", row["id"], "--if-touched", row["touched"]], sys.argv
     if os.path.exists(registry + ".refuse"):
         with open(registry + ".refuse") as handle:
-            refuse = handle.read().split()
-        if name in refuse:
-            # "stopping": the daemon goes away on this very request.
-            if "stopping" in refuse:
-                open(registry + ".down", "w").close()
-            sys.exit(1)
+            if name in handle.read().split():
+                sys.exit(1)
     shutil.rmtree(row["path"])
+    if os.path.exists(registry + ".vanish"):
+        # The daemon goes away after this removal, and its folders with it.
+        open(registry + ".down", "w").close()
+        for other in checkouts:
+            if other["name"] != name:
+                os.rename(other["path"], other["path"] + ".gone")
     with open(registry, "w") as handle:
         json.dump([c for c in checkouts if c["name"] != name], handle)
 else:
@@ -441,12 +443,9 @@ class DailyClean(unittest.TestCase):
 
     def test_keeps_work_an_unfinished_rebase_or_merge_has_put_aside(self):
         world = self.world
-        places = {"rebasing": "rebase-merge/autostash", "applying": "rebase-apply/autostash", "merging": "MERGE_AUTOSTASH",
-                  "worktree": "worktrees/side/rebase-merge/autostash"}
+        places = {"rebasing": "rebase-merge/autostash", "applying": "rebase-apply/autostash", "merging": "MERGE_AUTOSTASH"}
         for name, place in places.items():
             path = world.checkout(name)
-            if name == "worktree":
-                world.git(path, "worktree", "add", "-q", "--detach", f"{world.root}/side")
             with open(f"{path}/README", "a") as handle:
                 handle.write("put aside\n")
             aside = world.git(path, "stash", "create")
@@ -471,12 +470,46 @@ class DailyClean(unittest.TestCase):
 
     def test_a_day_is_not_done_when_ovnfs_stops_during_the_removal(self):
         world = self.world
-        world.checkout("idle")
-        world.refuse("idle", "stopping")
-        self.assertRun(world.run(), says=["daemon stopped during the removal"])
-        world.refuse()
+        world.checkout("one")
+        world.checkout("two")
+        vanish = f"{world.registry}.vanish"
+        open(vanish, "w").close()
+        self.assertRun(world.run(), says=["removed one", "skip two: missing-path", "daemon stopped during the removal"])
+        # It comes back, with its folders.
+        os.remove(vanish)
         os.remove(f"{world.registry}.down")
-        self.assertRun(world.run(), says=["removed idle"])
+        os.rename(world.path("two") + ".gone", world.path("two"))
+        self.assertRun(world.run(), says=["removed two"])
+
+    def test_keeps_a_checkout_with_a_linked_worktree(self):
+        world = self.world
+        path = world.checkout("linked")
+        side = f"{world.root}/side"
+        world.git(path, "worktree", "add", "-q", "--detach", side)
+        with open(f"{side}/README", "a") as handle:
+            handle.write("staged\n")
+        world.git(side, "add", "README")
+        with open(f"{side}/README", "a") as handle:
+            handle.write("changed again\n")
+        self.assertRun(world.run(), says=["skip linked: linked-worktree"])
+        self.assertEqual(world.left(), {"linked"})
+        self.assertEqual(world.git(side, "show", ":README"), "hello\nstaged")
+
+    def test_the_name_stays_when_only_the_commit_graph_still_lists_a_parent(self):
+        world = self.world
+        parent = world.git(world.source, "commit-tree", "-p", "HEAD", "-m", "parent", "HEAD^{tree}")
+        tip = world.git(world.source, "commit-tree", "-p", parent, "-m", "tip", "HEAD^{tree}")
+        world.git(world.source, "update-ref", "refs/heads/kept", tip)
+        world.git(world.source, "commit-graph", "write", "--reachable")
+        holder = world.checkout("holder")
+        child = world.git(holder, "commit-tree", "-p", tip, "-m", "child", "HEAD^{tree}")
+        world.git(holder, "update-ref", "refs/heads/work", child)
+        # The folder loses the parent's object; its commit graph still lists it, and the checkout still holds it.
+        os.remove(f"{world.source}/.git/objects/{parent[:2]}/{parent[2:]}")
+        self.assertRun(world.run(), status=1, says=["nothing removed", "traverse parents"])
+        self.assertIsNone(world.name())
+        self.assertEqual(world.left(), {"holder"})
+        world.git(holder, "cat-file", "-e", parent)
 
     def test_fails_when_ovnfs_refuses_every_removal(self):
         world = self.world

@@ -537,6 +537,8 @@ of the folders named; `--check-logs` adds the last guard of the list below:
   `assume-unchanged` (`hidden-changes`), and nothing an unfinished rebase or
   merge has put aside (`rebase-merge/autostash`, `rebase-apply/autostash`,
   `MERGE_AUTOSTASH`; reason `autostash`).
+- It has no linked worktree (`linked-worktree`): a worktree has an index of its
+  own, which no check here reads.
 - It has no ignored file of its own (`own ignored files`, with their number and
   size), since removal destroys ignored files too. An ignored file the source
   folder holds with the same size and modification time came with the copy; no
@@ -588,7 +590,7 @@ journalctl --user -u atyrode-ovnfs-daily-clean   # saved, removed, kept and why
 2. **Name.** `refs/saved/last-copies` in the folder moves, from the value read
    before saving, to a commit that descends from that value and from every saved
    commit. It moves only when every saved commit and every file under it is
-   proven present.
+   proven present, read from the objects and not from git's commit graph.
 3. **Remove.** `atyrode ovnfs clean --check-logs --source ~/myParcelle`.
 
 Never saved: files that were not committed (their checkout is kept), and commits

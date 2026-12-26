@@ -57,7 +57,9 @@ def say(line):
 
 def git(git_dir, *args, stdin=None, stdout=subprocess.PIPE, timeout=None):
     """Output of one git command; every write is synced to disk and nothing is ever collected. `stdin` is text or a file."""
-    command = ["git", f"--git-dir={git_dir}", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "core.fsync=all", *args]
+    # The commit graph is a list beside the objects, and git believes it: a proof has to read the objects themselves.
+    command = ["git", f"--git-dir={git_dir}", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "core.fsync=all",
+               "-c", "core.commitGraph=false", *args]
     feed = {"input": stdin} if stdin is None or isinstance(stdin, str) else {"stdin": stdin}
     done = subprocess.run(command, **feed, stdout=stdout, stderr=subprocess.PIPE, text=True, errors="replace", env=ENV,
                           timeout=timeout)
@@ -358,10 +360,11 @@ def remove(args):
                 refused += 1
     if process.returncode:
         raise Failed(f"the removal stopped with status {process.returncode}; what it removed is listed above")
-    # Without a daemon `clean` ends well all the same: with no summary, or with every later removal counted as refused.
+    # Without a daemon `clean` ends well all the same: with no summary, or with what was left skipped.
     if removed is None:
         raise Deferred("nothing removed: the ovnfs daemon stopped before the removal")
-    if refused and not answers(args.ovnfs):
+    # A daemon that goes takes its folders with it, so what it left is not even refused: ask every time.
+    if not answers(args.ovnfs):
         raise Deferred(f"the ovnfs daemon stopped during the removal, after {removed} folders")
     if refused and not removed:
         raise Failed(f"ovnfs refused every removal ({refused} tried); nothing removed")

@@ -18,13 +18,27 @@ import unittest
 SCRIPT = os.path.abspath(sys.argv.pop(1))
 NAME = "refs/saved/last-copies"
 OLD = "2020-01-01T00:00:00.000000000Z"
+CLEAN = "exec atyrode ovnfs clean --check-logs \"$@\""
+
+# A git for the run alone that goes wrong in one step.
+FAULTY_GIT = """
+import os, subprocess, sys
+args = sys.argv[1:]
+if FAULT == "files do not arrive" and "pack-objects" in args:
+    args.insert(args.index("pack-objects") + 1, "--filter=blob:none")
+if FAULT == "a parent is left out" and "hash-object" in args and "commit" in args:
+    lines = sys.stdin.read().split("\\n")
+    del lines[max(i for i, line in enumerate(lines) if line.startswith("parent "))]
+    sys.exit(subprocess.run([REAL, *args], input="\\n".join(lines), text=True).returncode)
+os.execv(REAL, [REAL, *args])
+"""
 
 FAKE_OVNFS = """
 import json, os, shutil, subprocess, sys
 registry = os.environ["FAKE_OVNFS"]
 command = sys.argv[1]
 if command == "status":
-    sys.exit(0)
+    sys.exit(1 if os.path.exists(registry + ".down") else 0)
 if command == "ls" and os.path.exists(registry + ".hook"):
     with open(registry + ".hook") as handle:
         hook = handle.read()
@@ -38,6 +52,14 @@ elif command == "rm":
     name = sys.argv[-1]
     row = next(c for c in checkouts if c["name"] == name)
     assert sys.argv[2:6] == ["--if-id", row["id"], "--if-touched", row["touched"]], sys.argv
+    if os.path.exists(registry + ".refuse"):
+        with open(registry + ".refuse") as handle:
+            refuse = handle.read().split()
+        if name in refuse:
+            # "stopping": the daemon goes away on this very request.
+            if "stopping" in refuse:
+                open(registry + ".down", "w").close()
+            sys.exit(1)
     shutil.rmtree(row["path"])
     with open(registry, "w") as handle:
         json.dump([c for c in checkouts if c["name"] != name], handle)
@@ -125,7 +147,17 @@ class World:
     def left(self):
         return {row["name"] for row in self.rows()}
 
-    def run(self, clean="exec atyrode ovnfs clean --check-logs \"$@\"", memory_gib=64):
+    def refuse(self, *names):
+        with open(f"{self.registry}.refuse", "w") as handle:
+            handle.write(" ".join(names))
+
+    def faulty_git(self, fault):
+        path = f"{self.root}/bin/git"
+        with open(path, "w") as handle:
+            handle.write(f"#!{sys.executable}\nFAULT, REAL = {fault!r}, {shutil.which('git')!r}\n{FAULTY_GIT}")
+        os.chmod(path, 0o755)
+
+    def run(self, clean=CLEAN, memory_gib=64):
         with open(f"{self.root}/meminfo", "w") as handle:
             handle.write(f"MemTotal: 1 kB\nMemAvailable: {memory_gib * 1024 * 1024} kB\n")
         command = [
@@ -359,6 +391,105 @@ class DailyClean(unittest.TestCase):
             fcntl.flock(lock, fcntl.LOCK_EX)
             self.assertRun(world.run(), says=["another run is going"])
         self.assertEqual(world.left(), {"idle"})
+
+    def test_a_commit_only_a_head_file_names(self):
+        world = self.world
+        fetched = world.checkout("fetched")
+        commit = world.git(fetched, "commit-tree", "-p", "HEAD", "-m", "fetched once", "HEAD^{tree}")
+        with open(f"{fetched}/.git/FETCH_HEAD", "w") as handle:
+            handle.write(f"{commit}\t\tbranch 'gone' of elsewhere\n")
+        world.checkout("late")
+        # After the saving, so only the check before the removal can see it.
+        late = shlex.quote(world.path("late"))
+        clean = f"git -C {late} commit-tree -p HEAD -m late 'HEAD^{{tree}}' >{late}/.git/ORIG_HEAD && {CLEAN}"
+        self.assertRun(world.run(clean), says=[f"saved {commit} from fetched (FETCH_HEAD)", "removed fetched",
+                                               "skip late: last copies"])
+        self.assertEqual(world.left(), {"late"})
+        self.assertUnderName(commit)
+
+    def test_the_name_stays_when_a_file_did_not_arrive(self):
+        world = self.world
+        world.branch_commit("branch")
+        before = world.commits()
+        world.faulty_git("files do not arrive")
+        self.assertRun(world.run(), status=1, says=["nothing removed", "missing blob"])
+        self.assertIsNone(world.name())
+        self.assertEqual(world.left(), {"branch"})
+        self.assertNothingLost(before)
+
+    def test_the_name_stays_when_it_would_not_reach_every_saved_commit(self):
+        world = self.world
+        world.branch_commit("one")
+        world.branch_commit("two")
+        before = world.commits()
+        world.faulty_git("a parent is left out")
+        self.assertRun(world.run(), status=1, says=["nothing removed", "not reachable"])
+        self.assertIsNone(world.name())
+        self.assertEqual(world.left(), {"one", "two"})
+        self.assertNothingLost(before)
+
+    def test_keeps_a_folder_whose_change_git_status_hides(self):
+        world = self.world
+        for name, mark in (("skipped", "--skip-worktree"), ("assumed", "--assume-unchanged")):
+            path = world.checkout(name)
+            world.git(path, "update-index", mark, "README")
+            with open(f"{path}/README", "a") as handle:
+                handle.write("an edit git was told not to look at\n")
+            self.assertEqual(world.git(path, "status", "--porcelain"), "")
+        self.assertRun(world.run(), says=["skip skipped: hidden-changes", "skip assumed: hidden-changes"])
+        self.assertEqual(world.left(), {"skipped", "assumed"})
+
+    def test_keeps_work_an_unfinished_rebase_or_merge_has_put_aside(self):
+        world = self.world
+        places = {"rebasing": "rebase-merge/autostash", "applying": "rebase-apply/autostash", "merging": "MERGE_AUTOSTASH",
+                  "worktree": "worktrees/side/rebase-merge/autostash"}
+        for name, place in places.items():
+            path = world.checkout(name)
+            if name == "worktree":
+                world.git(path, "worktree", "add", "-q", "--detach", f"{world.root}/side")
+            with open(f"{path}/README", "a") as handle:
+                handle.write("put aside\n")
+            aside = world.git(path, "stash", "create")
+            with open(f"{path}/README", "w") as handle:
+                handle.write("hello\n")
+            os.makedirs(os.path.dirname(f"{path}/.git/{place}"), exist_ok=True)
+            with open(f"{path}/.git/{place}", "w") as handle:
+                handle.write(aside + "\n")
+            self.assertEqual(world.git(path, "status", "--porcelain"), "")
+        self.assertRun(world.run(), says=[f"skip {name}: autostash" for name in places])
+        self.assertEqual(world.left(), set(places))
+
+    def test_a_day_is_not_done_when_ovnfs_stops_before_the_removal(self):
+        world = self.world
+        world.checkout("idle")
+        down = f"{world.registry}.down"
+        self.assertRun(world.run(f"touch {shlex.quote(down)} && {CLEAN}"),
+                       says=["nothing removed: the ovnfs daemon stopped"])
+        self.assertEqual(world.left(), {"idle"})
+        os.remove(down)
+        self.assertRun(world.run(), says=["removed idle"])
+
+    def test_a_day_is_not_done_when_ovnfs_stops_during_the_removal(self):
+        world = self.world
+        world.checkout("idle")
+        world.refuse("idle", "stopping")
+        self.assertRun(world.run(), says=["daemon stopped during the removal"])
+        world.refuse()
+        os.remove(f"{world.registry}.down")
+        self.assertRun(world.run(), says=["removed idle"])
+
+    def test_fails_when_ovnfs_refuses_every_removal(self):
+        world = self.world
+        world.checkout("one")
+        world.checkout("two")
+        world.refuse("one")
+        # One refusal among removals that work is a kept folder, nothing more.
+        self.assertRun(world.run(), says=["skip one: rm-refused", "removed two", "run completed"])
+        world.new_day()
+        self.assertRun(world.run(), status=1, says=["refused every removal"])
+        self.assertEqual(world.left(), {"one"})
+        world.refuse()
+        self.assertRun(world.run(), says=["removed one"])
 
 
 if __name__ == "__main__":

@@ -149,9 +149,10 @@ assert lib.all (
   )
   && unit.User == username
   && daemon.environment.HOME == homeDirectory
-  # Keep Go's GC defaults unclamped; a low GOMEMLIMIT thrashes CPU when
-  # fragmented spans exceed the limit (stencil-hq/ovnfs#169).
-  && (daemon.environment.GOMEMLIMIT or null) == null
+  # The limit only cuts peaks and stays far above the live heap: a low one
+  # thrashes CPU when fragmented spans exceed it (stencil-hq/ovnfs#169).
+  # GOGC keeps Go's default.
+  && (daemon.environment.GOMEMLIMIT or null) == "24GiB"
   && (daemon.environment.GOGC or null) == null
   && builtins.head path == security.wrapperDir
   && builtins.elem "${lib.getBin pkgs.git}/bin" path

@@ -158,7 +158,10 @@ in
   # commit, and everything that addresses it keeps working. The account is
   # the operator's, not root: root has no password and no SSH login, and
   # activation escalates through sudo.
-  clan.core.networking.targetHost = "${username}@${config.networking.fqdn}";
+  # A host with `privateSsh` is reached by its name on the overlay instead.
+  clan.core.networking.targetHost = "${username}@${
+    if host.privateSsh or false then "${host.hostname}.fleet" else config.networking.fqdn
+  }";
 
   networking = {
     hostName = host.hostname;

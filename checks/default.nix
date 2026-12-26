@@ -547,6 +547,9 @@ let
     mac-tern-fleet = import ./fleet/mac-tern-fleet.nix {
       inherit pkgs;
     };
+    ssh-private = import ./fleet/ssh-private.nix {
+      inherit pkgs;
+    };
     machine-metrics = import ./fleet/machine-metrics.nix {
       inherit lib pkgs;
       nixosConfigs = canonicalNixosConfigs;

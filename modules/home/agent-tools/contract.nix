@@ -66,7 +66,9 @@ let
   myParcelleCanonicalUrl = "https://github.com/tyrode-dev/myParcelle.git";
   myParcelleSyncMinutes = 15;
   myParcelleSyncInterval = "${toString myParcelleSyncMinutes}m";
-  myParcelleFetchTimeoutSeconds = 120;
+  # Bounds one whole run: the observer's own fetch stops at 90 s, and a fast-forward
+  # of the launch checkout must not be cut off halfway through its files.
+  myParcelleFetchTimeoutSeconds = 600;
   myParcelleObservationDir = "atyrode-myparcelle";
   myParcelleObserverGit = "${config.xdg.stateHome}/atyrode/myparcelle-freshness.git";
   rulesSync = pkgs.replaceVars ./rules-sync.js {
@@ -76,6 +78,9 @@ let
     observationDir = myParcelleObservationDir;
     maxAgeSeconds = toString (myParcelleSyncMinutes * 60 + myParcelleFetchTimeoutSeconds);
     ovnfs = if ghGuardEnabled then lib.getExe pkgs.ovnfs else "";
+  };
+  launchFolderGuard = pkgs.replaceVars ./launch-folder-guard.js {
+    canonicalUrl = myParcelleCanonicalUrl;
   };
   myParcelleFetch = pkgs.writeShellApplication {
     name = "myparcelle-fetch";
@@ -296,9 +301,9 @@ in
           Install.WantedBy = [ "timers.target" ];
         };
 
-        # This is the operator's checkout, not the served or quota-guard copy.
+        # The folder agent sessions start in, not the served or quota-guard copy.
         systemd.user.services.atyrode-myparcelle-fetch = lib.mkIf ghGuardEnabled {
-          Unit.Description = "Fetch and check myParcelle main without changing the launch checkout";
+          Unit.Description = "Fetch myParcelle main and fast-forward the launch checkout when no tracked file is changed";
           Service = {
             Type = "oneshot";
             RuntimeDirectory = myParcelleObservationDir;
@@ -319,6 +324,12 @@ in
         };
 
         home.file.".omp/agent/extensions/rules-sync.js".source = rulesSync;
+
+        # Nothing is written below the folder that follows main; agents work in
+        # their own checkouts. docs/agent-tools.md#launch-folder-guard
+        home.file.".omp/agent/extensions/launch-folder-guard.js" = lib.mkIf ghGuardEnabled {
+          source = launchFolderGuard;
+        };
 
         # Refuses tool calls that would put a secret in argv, the session
         # trace or tool output, and masks credential shapes in results; the

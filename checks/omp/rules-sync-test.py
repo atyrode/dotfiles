@@ -592,6 +592,103 @@ export default (pi) => {
         unsafe_runtime.rename(state.parent)
     status = fetch(4, differs=True)
 
+    # A hold older than an hour is told to a session in the folder, once per cause.
+    def ago(hours):
+        return datetime.fromtimestamp(time.time() - hours * 3600, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def hold(cause, hours):
+        put(state, json.dumps({**status, "held": cause, "heldSince": None if cause is None else ago(hours)}))
+
+    notice = "has not followed origin/main since"
+    with rpc_session(persist=True) as rpc:
+        hold("tracked files are changed (first: src/a.ts)", 0.5)
+        request_model(rpc, expected_count=1, forbidden=(notice,))
+        hold("tracked files are changed (first: src/a.ts)", 2)
+        request_model(rpc, expected_count=2, expected=(notice, "src/a.ts", "puts it back, nobody else"))
+        request_model(rpc, expected_count=2)
+        hold("the checkout is not on main", 0.5)
+        request_model(rpc, expected_count=2)
+        hold("the checkout is not on main", 2)
+        request_model(rpc, expected_count=3, expected=(notice, "the checkout is not on main"))
+        hold(None, 0)
+        request_model(rpc, expected_count=3)
+        hold("the checkout is not on main", 1.5)
+        request_model(rpc, expected_count=4)
+    hold("tracked files are changed (first: src/a.ts)", 2)
+    check_turn(cwd=healthy, expected_count=0, forbidden=(notice,))
+    # The change that holds the folder can be the one that fails the rules checks.
+    put(repository / "AGENTS.md", "# Edited in the folder\n")
+    hold("tracked files are changed (first: AGENTS.md)", 2)
+    check_turn(expected_count=1, expected=(notice, "AGENTS.md"), expected_status="uncommitted local AGENTS.md edits")
+    git(repository, "restore", "AGENTS.md")
+
+    # So is a run that keeps failing: counted from the last run that observed the folder.
+    observed = state.with_name(state.name + ".ok")
+    successful = service_receipt.read_text()
+
+    def failing():
+        put(state, json.dumps({"checked": ago(0), "reason": "fetch-failed", "repository": status["repository"]}))
+
+    with rpc_session(persist=True) as rpc:
+        hold(None, 0)
+        put(observed, ago(0.5) + "\n")
+        request_model(rpc, expected_count=1, forbidden=(notice,))
+        failing()
+        request_model(rpc, expected_count=1)
+        put(observed, ago(2) + "\n")
+        request_model(rpc, expected_count=2, expected=(notice, "What fails: the last fetch failed", "tell the operator"))
+        request_model(rpc, expected_count=2)
+        put(state, json.dumps({**status, "checked": "2001-01-01T00:00:00Z"}))
+        request_model(rpc, expected_count=3, expected=("What fails: the timer result is overdue",))
+        # A run under way has no receipt yet.
+        state.unlink()
+        put(service_receipt, successful.replace("ActiveState=inactive", "ActiveState=activating"))
+        request_model(rpc, expected_count=3)
+        put(state, json.dumps(status))
+        put(service_receipt, successful.replace("Result=success", "Result=exit-code"))
+        request_model(rpc, expected_count=4, expected=("What fails: the latest timer service run did not complete",))
+        put(service_receipt, successful)
+        hold("the checkout is not on main", 2)
+        request_model(rpc, expected_count=5, expected=("What holds it: the checkout is not on main",))
+        # A cause already told stays told, whatever came in between.
+        failing()
+        request_model(rpc, expected_count=5)
+    put(observed, ago(2) + "\n")
+    git(repository, "remote", "rename", "origin", "old-origin")
+    check_turn(expected_count=1, expected=(notice, "What fails: origin is not the canonical repository"),
+               expected_status="origin is not the canonical repository")
+    git(repository, "remote", "rename", "old-origin", "origin")
+    put(state, json.dumps(status))
+    put(observed, ago(0) + "\n")
+
+    # A failure that nothing dates is counted from when the session first saw it: no file, an empty one,
+    # nonsense, or a date ahead must not leave it untold.
+    def saved(session_file):
+        entries = [json.loads(line) for line in session_file.read_text().splitlines() if line.strip()]
+        return [e["data"] for e in entries if e.get("customType") == "rules-sync-state"][-1]
+
+    for value in (None, "", "x\n", "2099-01-01T00:00:00Z\n"):
+        if value is None:
+            observed.unlink()
+        else:
+            put(observed, value)
+        failing()
+        with rpc_session(persist=True) as rpc:
+            request_model(rpc, expected_count=0, forbidden=(notice,))
+            session_file = Path(rpc.request("get_state")["sessionFile"])
+        # Date the first sight back, as if the session had waited an hour.
+        aged = ago(2)
+        session_file.write_text(session_file.read_text().replace(saved(session_file)["failingSince"], aged))
+        with rpc_session(persist=True) as rpc:
+            rpc.request("switch_session", sessionPath=str(session_file))
+            request_model(rpc, expected_count=1, expected=(f"{notice} {aged}", "What fails: the last fetch failed"))
+            request_model(rpc, expected_count=1)
+            # A run that succeeds ends the counting: the next failure starts its own.
+            put(state, json.dumps(status))
+            put(observed, ago(0) + "\n")
+            request_model(rpc, expected_count=2)
+        require("failingSince" not in saved(session_file), f"the count outlived the failure: {saved(session_file)}")
+
     # Corrupt/overdue/mismatched observer states -> UI-only warnings, 0 LLM messages.
     expired = {**status, "checked": "2001-01-01T00:00:00Z"}
     put(state, json.dumps(expired))

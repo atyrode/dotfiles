@@ -273,7 +273,7 @@ pkgs.runCommand "check-ovnfs" { nativeBuildInputs = [ pkgs.jq ]; } ''
     fi
     grep -Fq "$PROT" "$T/err"
     grep -Fq 'pushing a branch' "$T/err"
-    grep -Fq 'git pull' "$T/err"
+    grep -Fq 'from origin/main' "$T/err"
   }
   reaches() {
     want=$1

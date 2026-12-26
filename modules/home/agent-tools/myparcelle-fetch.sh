@@ -1,5 +1,8 @@
 # shellcheck shell=bash
 # The user service supplies the launch checkout, runtime receipt and observer cache.
+# Observes canonical main, then fast-forwards the launch checkout when it is on main and no tracked file
+# is changed; git stops if one changes before its own check. A change made during the move itself, to a
+# file the move rewrites, can be lost.
 set -euo pipefail
 umask 077
 checkout=$1
@@ -32,7 +35,7 @@ reject_receipt() {
 launch_path=$(realpath -m -- "$checkout") || reject_receipt
 receipt_dir=$(realpath -e -- "${state%/*}") || reject_receipt
 state="$receipt_dir/${state##*/}"
-if [[ "$receipt_dir/" == "$launch_path/"* || -L "$state" || -L "${state}.previous" ]] ||
+if [[ "$receipt_dir/" == "$launch_path/"* || -L "$state" || -L "${state}.previous" || -L "${state}.held" || -L "${state}.ok" ]] ||
   ! outside_git "$receipt_dir"; then
   reject_receipt
 fi
@@ -55,17 +58,32 @@ head=''
 repository=''
 behind=null
 rules_differ=null
+held=''
+held_since=''
+moved_from=''
+# When the folder was last observed, or else when the watching began: rules-sync tells from it how long
+# the runs have been failing.
+mark_observed() {
+  local temporary
+  temporary=$(mktemp "${state}.ok.XXXXXX")
+  printf '%s\n' "$started" >"$temporary"
+  mv -fT -- "$temporary" "${state}.ok"
+}
 publish() {
   local reason=${1:-} description=${2:-} temporary
   temporary=$(mktemp "${state}.XXXXXX")
   trap 'rm -f -- "${temporary:-}"' EXIT
   jq -n --arg checked "$started" --arg revision "$revision" --arg repository "${repository:-$previous_repository}" \
     --arg rules "$rules" --arg head "$head" --arg reason "$reason" \
+    --arg held "$held" --arg heldSince "$held_since" --arg movedFrom "$moved_from" \
     --argjson behind "$behind" --argjson rulesDiffer "$rules_differ" '
       if $reason != "" then {checked:$checked, reason:$reason}
         + (if $repository == "" then {} else {repository:$repository} end)
       else {checked:$checked, reason:null, revision:$revision, rules:$rules,
-            repository:$repository, head:$head, behind:$behind, rulesDiffer:$rulesDiffer} end
+            repository:$repository, head:$head, behind:$behind, rulesDiffer:$rulesDiffer,
+            held:(if $held == "" then null else $held end),
+            heldSince:(if $heldSince == "" then null else $heldSince end),
+            movedFrom:(if $movedFrom == "" then null else $movedFrom end)} end
     ' >"$temporary"
   mv -fT -- "$temporary" "$state"
   trap - EXIT
@@ -73,9 +91,11 @@ publish() {
     printf 'myParcelle start folder freshness is unknown: %s\n' "$description" >&2
     exit 1
   fi
+  mark_observed
 }
 
 started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+[[ -f "${state}.ok" ]] || mark_observed
 cd -P -- "$checkout" 2>/dev/null ||
   publish checkout-missing 'the launch checkout is missing or unreadable'
 launch_root=$PWD
@@ -163,5 +183,81 @@ repository=$observed_repository
 behind=$count
 rules_differ=false
 [[ "$local_rules" == "$entry" ]] || rules_differ=true
+
+# The only writes to the launch checkout: with the usual modes of its files and no housekeeping
+# (fetch and merge both start it on their own unless `maintenance.auto` is off).
+git_write() (
+  umask 022
+  git_here -C "$checkout" -c maintenance.auto=false "$@"
+)
+
+# Fast-forward `main` to the observed commit, or say in `held` why the checkout is left as it is.
+# git itself refuses a fast-forward that would overwrite a local change, an untracked or an ignored file.
+follow_main() {
+  local gitdir mark changed output
+  [[ "$head" != "$tip" ]] || return 0
+  [[ $(git_here -C "$checkout" symbolic-ref --quiet HEAD) == refs/heads/main ]] || {
+    held='the checkout is not on main'
+    return 0
+  }
+  GIT_ALTERNATE_OBJECT_DIRECTORIES="$alternate" git_cache merge-base --is-ancestor "$head" "$tip" 2>/dev/null || {
+    held='main has commits that origin/main does not'
+    return 0
+  }
+  gitdir=$(git_here -C "$checkout" rev-parse --absolute-git-dir)
+  for mark in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD BISECT_LOG rebase-merge rebase-apply sequencer; do
+    [[ ! -e "$gitdir/$mark" ]] || {
+      held="a git operation is in progress ($mark)"
+      return 0
+    }
+  done
+  changed=$(git_here -C "$checkout" status --porcelain --untracked-files=no) || {
+    held='git status failed'
+    return 0
+  }
+  [[ -z "$changed" ]] || {
+    changed=${changed%%$'\n'*}
+    held="tracked files are changed (first: ${changed:3})"
+    return 0
+  }
+  # Looked at last: a lock that passes by must not hide, and restart the clock of, a cause that stays.
+  for mark in "$gitdir/index.lock" "$gitdir/HEAD.lock" "$current_common/refs/heads/main.lock" "$current_common/packed-refs.lock"; do
+    [[ ! -e "$mark" ]] || {
+      held="the repository is locked (${mark##*/})"
+      return 0
+    }
+  done
+  # The observer already holds the canonical commit. Not forced: a tracking ref that went elsewhere stays.
+  # One ref by name: however the folder is set to prune, no other name can go.
+  git_write fetch --quiet --no-tags --no-recurse-submodules --no-write-fetch-head \
+    "$cache" "$ref:refs/remotes/origin/main" >/dev/null 2>&1 || {
+    held='refs/remotes/origin/main could not be advanced to the observed commit'
+    return 0
+  }
+  if output=$(git_write merge --ff-only --no-autostash --no-overwrite-ignore --no-stat --quiet "$tip" 2>&1); then
+    moved_from=$head
+    head=$tip
+    behind=0
+    rules_differ=false
+  else
+    output="git refused the fast-forward: ${output//[$'\n\t']/ }"
+    held=${output:0:500}
+  fi
+}
+
+follow_main
+
+# Since when the same cause has held the folder. Kept beside the receipt, so that a run
+# which cannot observe does not restart the clock.
+if [[ -n "$held" ]]; then
+  held_since=$(jq -er --arg held "$held" 'select(.held == $held) | .since | strings' "${state}.held" 2>/dev/null) ||
+    held_since=$started
+  temporary=$(mktemp "${state}.held.XXXXXX")
+  jq -n --arg held "$held" --arg since "$held_since" '{held:$held, since:$since}' >"$temporary"
+  mv -fT -- "$temporary" "${state}.held"
+else
+  rm -f -- "${state}.held"
+fi
 publish
-printf 'myParcelle start folder: %s commits behind main; AGENTS.md differs: %s\n' "$behind" "$rules_differ"
+printf 'myParcelle start folder: %s commits behind main; AGENTS.md differs: %s%s\n' "$behind" "$rules_differ" \
+  "${moved_from:+; moved forward from $moved_from}${held:+; left as it is: $held}"

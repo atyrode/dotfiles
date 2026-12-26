@@ -40,8 +40,8 @@ state with `GIT_OPTIONAL_LOCKS=0`, verifies no active process holds a cwd or
 open file descriptor inside the checkout, and removes only via
 `ovnfs rm --if-id --if-touched` (never `--force` or `ovnfs prune`).
 
-On `dev-01` a [daily run](atyrode.md#daily-removal-of-idle-checkouts) saves and
-removes idle `~/myParcelle` checkouts by itself.
+On `dev-01` a [daily run](atyrode.md#daily-removal-of-idle-checkouts), once
+switched on, saves and removes idle `~/myParcelle` checkouts by itself.
 
 A session whose OMP did not end by itself (stopped by a signal, its terminal
 closed, or failed) keeps its checkout whatever it holds, and prints the command

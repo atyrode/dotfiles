@@ -17,6 +17,7 @@ const STATE_TYPE = "rules-sync-state";
 const UPDATE_TYPE = "rules-sync-update";
 const STATUS_KEY = "rules-sync";
 const MAX_DELIVERY_BYTES = 48 * 1024;
+const HOLD_NOTICE_AFTER_MS = 60 * 60 * 1000;
 const stateReasons = {
   "checkout-missing": "the launch checkout is missing or unreadable",
   "checkout-changed": "the launch checkout changed during the observation",
@@ -71,6 +72,21 @@ function observe(state) {
     return { problem: "timer state is malformed" };
   }
   return { revision, rules, repository, checked: state.checked };
+}
+
+// The timer says why it cannot move the launch checkout. A short hold ends by itself; after an hour the
+// sessions in the folder are told, once per cause.
+function holdNotice({ held, heldSince }, folder) {
+  if (typeof held !== "string" || typeof heldSince !== "string"
+    || !(Date.now() - Date.parse(heldSince) >= HOLD_NOTICE_AFTER_MS)) return;
+  return {
+    key: `${heldSince} ${held}`,
+    text: `${folder} has not followed origin/main since ${heldSince}. What holds it: ${held}\n\n`
+      + "It stays where it is until that is undone, and whoever changed the folder puts it back, nobody else. "
+      + "If that was you or an agent you started, keep the work in a checkout of your own and put the folder back "
+      + "(a tracked file: `git show HEAD:PATH > PATH` there, as the git guards refuse `restore`). "
+      + "If it was not, change nothing there.",
+  };
 }
 
 function isHashOrNull(value) {
@@ -252,7 +268,8 @@ export default function rulesSync(pi) {
       };
     }
 
-    const fail = (statusProblem) => ({ local, target: null, skipProject: true, statusProblem });
+    let hold;
+    const fail = (statusProblem) => ({ local, target: null, skipProject: true, statusProblem, hold });
     const observation = observe(observedState);
     if (observation.problem) return fail(observation.problem);
     if (id !== observation.repository) return fail("the recorded result belongs to another clone");
@@ -269,6 +286,8 @@ export default function rulesSync(pi) {
       || service.get("Result") !== "success" || service.get("ExecMainCode") !== "1" || service.get("ExecMainStatus") !== "0") {
       return fail("the latest timer service run did not complete successfully");
     }
+    // Before the rules checks: what holds the folder can be the very change that fails one of them.
+    if (isLaunch) hold = holdNotice(observedState, root);
 
     const cache = `--git-dir=${observerGit}`;
     const tracking = await git(cache, "for-each-ref", "--format=%(refname) %(objectname) %(symref)", observedRef);
@@ -327,6 +346,7 @@ export default function rulesSync(pi) {
       },
       skipProject: false,
       statusProblem: undefined,
+      hold,
     };
   }
 
@@ -395,6 +415,10 @@ export default function rulesSync(pi) {
       }
       nextState.projectDeliveredHash = project.target.hash;
     }
+    if (project.hold && project.hold.key !== state.holdNotified) {
+      sections.push(project.hold.text);
+      nextState.holdNotified = project.hold.key;
+    }
 
     let statusText = project.statusProblem ? `rules-sync: ${project.statusProblem}` : undefined;
     if (sections.length > 0) {
@@ -420,6 +444,7 @@ export default function rulesSync(pi) {
         details: {
           personalHash: personal.hash,
           projectHash: project.skipProject ? undefined : project.target?.hash,
+          hold: project.hold?.key,
         },
       };
     }
@@ -451,7 +476,8 @@ export default function rulesSync(pi) {
       (message) => message?.role === "custom"
         && message.customType === UPDATE_TYPE
         && message.details?.personalHash === continuePayload.details.personalHash
-        && message.details?.projectHash === continuePayload.details.projectHash,
+        && message.details?.projectHash === continuePayload.details.projectHash
+        && message.details?.hold === continuePayload.details.hold,
     );
     if (alreadyPresent) return;
     return {

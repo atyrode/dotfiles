@@ -132,6 +132,15 @@ with tempfile.TemporaryDirectory(prefix="myparcelle-follow-") as temporary:
                     f"a ref was lost or moved: {refs} {now}")
             require(self.files() == files, "a file was touched")
             require(not self.hook_ran.exists(), "a hook ran")
+            return status
+
+        def held_record(self):
+            return self.state.with_name(self.state.name + ".held")
+
+        def age(self):
+            """Date the hold years back, so that a kept time cannot be mistaken for a new one."""
+            record = json.loads(self.held_record().read_text())
+            put(self.held_record(), json.dumps(record | {"since": "2001-01-01T00:00:00Z"}))
 
     folder = Folder("clean")
     folder.moves()
@@ -185,6 +194,34 @@ with tempfile.TemporaryDirectory(prefix="myparcelle-follow-") as temporary:
         require(path.exists(), f"{mark} was removed")
         shutil.rmtree(path.parent) if path.parent.name == "rebase-merge" else path.unlink()
     folder.moves()
+
+    # `heldSince` lasts as long as its cause, whatever main does meanwhile.
+    folder = Folder("since")
+    put(folder.path / "added", "mine\n")
+    first = folder.stays("git refused the fast-forward")
+    require(first["heldSince"] == first["checked"], f"a new hold is dated by its first run: {first}")
+    folder.age()
+    commit(folder.upstream, {"later": "1\n"})
+    require(folder.stays("git refused the fast-forward")["heldSince"] == "2001-01-01T00:00:00Z",
+            "a commit on main restarted the clock of the same cause")
+    folder.upstream.rename(folder.upstream.with_name("gone"))
+    require(folder.run()[1]["reason"] == "fetch-failed", "expected a run that cannot observe")
+    folder.upstream.with_name("gone").rename(folder.upstream)
+    require(folder.stays("git refused the fast-forward")["heldSince"] == "2001-01-01T00:00:00Z",
+            "a failed run restarted the clock")
+    put(folder.path / "kept", "local edit\n")
+    changed = folder.stays("tracked files are changed")
+    require(changed["heldSince"] == changed["checked"], f"another cause kept the old time: {changed}")
+    folder.age()
+    put(folder.path / ".git/index.lock", "")
+    require(folder.stays("tracked files are changed")["heldSince"] == "2001-01-01T00:00:00Z",
+            "a lock that passes by hid the cause that stays")
+    (folder.path / ".git/index.lock").unlink()
+    git(folder.path, "restore", "kept")
+    (folder.path / "added").unlink()
+    result, status = folder.run()
+    require(status["held"] is None and status["heldSince"] is None and status["movedFrom"] == folder.old
+            and not folder.held_record().exists(), f"a free folder kept its hold: {result.stdout} {status}")
 
     folder = Folder("offline")
     folder.upstream.rename(folder.upstream.with_name("gone"))

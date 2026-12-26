@@ -374,6 +374,12 @@ advanced `origin/main`. It runs no hook, install, garbage collection or prune, s
 ignored files such as `node_modules` stay as they were and may lag behind
 `bun.lock`.
 
+`heldSince` dates the cause in `held`. It survives runs that cannot observe and
+starts again when the cause changes. Once it is an hour old, `rules-sync.js`
+tells each main session that runs in the folder, once per cause, what holds the
+folder and since when, and that whoever changed it puts it back, nobody else.
+Sessions elsewhere are not told, and nothing is sent outside OMP.
+
 Open ovnfs checkouts of the folder keep their tracked and untracked files
 across such a move. Ignored files are not captured: a checkout reads the
 folder's `.env*` live and loses a cache file the folder rewrites

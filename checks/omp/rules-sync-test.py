@@ -592,6 +592,34 @@ export default (pi) => {
         unsafe_runtime.rename(state.parent)
     status = fetch(4, differs=True)
 
+    # A hold older than an hour is told to a session in the folder, once per cause.
+    def hold(cause, hours):
+        since = datetime.fromtimestamp(time.time() - hours * 3600, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        put(state, json.dumps({**status, "held": cause, "heldSince": None if cause is None else since}))
+
+    notice = "has not followed origin/main since"
+    with rpc_session(persist=True) as rpc:
+        hold("tracked files are changed (first: src/a.ts)", 0.5)
+        request_model(rpc, expected_count=1, forbidden=(notice,))
+        hold("tracked files are changed (first: src/a.ts)", 2)
+        request_model(rpc, expected_count=2, expected=(notice, "src/a.ts", "puts it back, nobody else"))
+        request_model(rpc, expected_count=2)
+        hold("the checkout is not on main", 0.5)
+        request_model(rpc, expected_count=2)
+        hold("the checkout is not on main", 2)
+        request_model(rpc, expected_count=3, expected=(notice, "the checkout is not on main"))
+        hold(None, 0)
+        request_model(rpc, expected_count=3)
+        hold("the checkout is not on main", 1.5)
+        request_model(rpc, expected_count=4)
+    hold("tracked files are changed (first: src/a.ts)", 2)
+    check_turn(cwd=healthy, expected_count=0, forbidden=(notice,))
+    # The change that holds the folder can be the one that fails the rules checks.
+    put(repository / "AGENTS.md", "# Edited in the folder\n")
+    hold("tracked files are changed (first: AGENTS.md)", 2)
+    check_turn(expected_count=1, expected=(notice, "AGENTS.md"), expected_status="uncommitted local AGENTS.md edits")
+    git(repository, "restore", "AGENTS.md")
+
     # Corrupt/overdue/mismatched observer states -> UI-only warnings, 0 LLM messages.
     expired = {**status, "checked": "2001-01-01T00:00:00Z"}
     put(state, json.dumps(expired))

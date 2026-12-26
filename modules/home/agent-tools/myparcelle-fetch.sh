@@ -33,7 +33,7 @@ reject_receipt() {
 launch_path=$(realpath -m -- "$checkout") || reject_receipt
 receipt_dir=$(realpath -e -- "${state%/*}") || reject_receipt
 state="$receipt_dir/${state##*/}"
-if [[ "$receipt_dir/" == "$launch_path/"* || -L "$state" || -L "${state}.previous" ]] ||
+if [[ "$receipt_dir/" == "$launch_path/"* || -L "$state" || -L "${state}.previous" || -L "${state}.held" ]] ||
   ! outside_git "$receipt_dir"; then
   reject_receipt
 fi
@@ -57,6 +57,7 @@ repository=''
 behind=null
 rules_differ=null
 held=''
+held_since=''
 moved_from=''
 publish() {
   local reason=${1:-} description=${2:-} temporary
@@ -64,13 +65,14 @@ publish() {
   trap 'rm -f -- "${temporary:-}"' EXIT
   jq -n --arg checked "$started" --arg revision "$revision" --arg repository "${repository:-$previous_repository}" \
     --arg rules "$rules" --arg head "$head" --arg reason "$reason" \
-    --arg held "$held" --arg movedFrom "$moved_from" \
+    --arg held "$held" --arg heldSince "$held_since" --arg movedFrom "$moved_from" \
     --argjson behind "$behind" --argjson rulesDiffer "$rules_differ" '
       if $reason != "" then {checked:$checked, reason:$reason}
         + (if $repository == "" then {} else {repository:$repository} end)
       else {checked:$checked, reason:null, revision:$revision, rules:$rules,
             repository:$repository, head:$head, behind:$behind, rulesDiffer:$rulesDiffer,
             held:(if $held == "" then null else $held end),
+            heldSince:(if $heldSince == "" then null else $heldSince end),
             movedFrom:(if $movedFrom == "" then null else $movedFrom end)} end
     ' >"$temporary"
   mv -fT -- "$temporary" "$state"
@@ -196,12 +198,6 @@ follow_main() {
       return 0
     }
   done
-  for mark in "$gitdir/index.lock" "$gitdir/HEAD.lock" "$current_common/refs/heads/main.lock" "$current_common/packed-refs.lock"; do
-    [[ ! -e "$mark" ]] || {
-      held="the repository is locked (${mark##*/})"
-      return 0
-    }
-  done
   changed=$(git_here -C "$checkout" status --porcelain --untracked-files=no) || {
     held='git status failed'
     return 0
@@ -211,6 +207,13 @@ follow_main() {
     held="tracked files are changed (first: ${changed:3})"
     return 0
   }
+  # Looked at last: a lock that passes by must not hide, and restart the clock of, a cause that stays.
+  for mark in "$gitdir/index.lock" "$gitdir/HEAD.lock" "$current_common/refs/heads/main.lock" "$current_common/packed-refs.lock"; do
+    [[ ! -e "$mark" ]] || {
+      held="the repository is locked (${mark##*/})"
+      return 0
+    }
+  done
   # The observer already holds the canonical commit. Not forced: a tracking ref that went elsewhere stays.
   git_write fetch --quiet --no-tags --no-prune --no-recurse-submodules --no-write-fetch-head --no-auto-maintenance \
     --refmap= "$cache" "$ref:refs/remotes/origin/main" >/dev/null 2>&1 || {
@@ -229,6 +232,18 @@ follow_main() {
 }
 
 follow_main
+
+# Since when the same cause has held the folder. Kept beside the receipt, so that a run
+# which cannot observe does not restart the clock.
+if [[ -n "$held" ]]; then
+  held_since=$(jq -er --arg held "$held" 'select(.held == $held) | .since | strings' "${state}.held" 2>/dev/null) ||
+    held_since=$started
+  temporary=$(mktemp "${state}.held.XXXXXX")
+  jq -n --arg held "$held" --arg since "$held_since" '{held:$held, since:$since}' >"$temporary"
+  mv -fT -- "$temporary" "${state}.held"
+else
+  rm -f -- "${state}.held"
+fi
 publish
 printf 'myParcelle start folder: %s commits behind main; AGENTS.md differs: %s%s\n' "$behind" "$rules_differ" \
   "${moved_from:+; moved forward from $moved_from}${held:+; left as it is: $held}"

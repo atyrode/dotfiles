@@ -822,7 +822,10 @@ active thinking level to the fallback model.
 
 The declaration also enables the Git guard to protect uncommitted work in
 shared main checkouts and automatic recall relevance filtering to keep
-unrelated memories out of the session.
+unrelated memories out of the session. It keeps the language-server check after
+a subagent's write off (`task.enableLsp`): for a script file, that check can
+start a TypeScript server of about 3 GB in the folder the session was started
+in, even when the file lies in another checkout. The `lsp` tool stays usable.
 
 Use `atyrode apply --dry-run` to compare declared settings with live values
 without writing. An unattended apply overwrites differences by default; pass

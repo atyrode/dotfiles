@@ -93,6 +93,11 @@ extensions:
   - ~/.local/share/atyrode/omp-plugins/autopilot
 task:
   maxRecursionDepth: 2
+  # OMP's own default, declared because a machine had it on. A subagent's write
+  # of a script file would otherwise start a TypeScript server of about 3 GB in
+  # the folder the session was started in, even when the file lies in another
+  # checkout, and it stays for minutes. The `lsp` tool stays usable.
+  enableLsp: false
   isolation:
     enabled: true
     merge: patch

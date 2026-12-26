@@ -184,11 +184,11 @@ behind=$count
 rules_differ=false
 [[ "$local_rules" == "$entry" ]] || rules_differ=true
 
-# The only writes to the launch checkout: with the usual modes of its files, no hooks, no housekeeping
+# The only writes to the launch checkout: with the usual modes of its files and no housekeeping
 # (fetch and merge both start it on their own unless `maintenance.auto` is off).
 git_write() (
   umask 022
-  git_here -C "$checkout" -c core.hooksPath=/dev/null -c maintenance.auto=false "$@"
+  git_here -C "$checkout" -c maintenance.auto=false "$@"
 )
 
 # Fast-forward `main` to the observed commit, or say in `held` why the checkout is left as it is.

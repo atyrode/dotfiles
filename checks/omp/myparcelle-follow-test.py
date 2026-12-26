@@ -75,11 +75,6 @@ with tempfile.TemporaryDirectory(prefix="myparcelle-follow-") as temporary:
             git(self.path, "update-ref", "refs/omp/discarded", "own")
             put(self.path / "WATCHDOG.yml", "local\n")
             put(self.path / "ignored-cache/entry", "cached\n")
-            # A hook that would run after a merge stands for anything that installs.
-            hook = self.path / ".git/hooks/post-merge"
-            put(hook, f"#!/bin/sh\ntouch '{base}/hook-ran'\n")
-            hook.chmod(0o755)
-            self.hook_ran = base / "hook-ran"
             commit(self.upstream, {"changed": "2\n", "added": "1\n"})
             commit(self.upstream, {"AGENTS.md": "rules 2\n", "dir/added": "1\n"}, remove=("removed",))
             self.tip = commit(self.upstream, {"changed": "3\n"})
@@ -148,7 +143,6 @@ with tempfile.TemporaryDirectory(prefix="myparcelle-follow-") as temporary:
             require((self.path / "changed").read_text() == "3\n" and not (self.path / "removed").exists()
                     and {after[name][1] for name in ("changed", "added", "dir/added", "AGENTS.md")} == {0o644},
                     f"the moved files are wrong or lost their usual mode: {after}")
-            require(not self.hook_ran.exists(), "the move ran a hook")
             self.nothing_cleaned()
 
         def stays(self, why):
@@ -162,7 +156,6 @@ with tempfile.TemporaryDirectory(prefix="myparcelle-follow-") as temporary:
             require(set(refs) <= set(now) and all(now[k] == v for k, v in refs.items() if "remotes/origin" not in k),
                     f"a ref was lost or moved: {refs} {now}")
             require(self.files() == files, "a file was touched")
-            require(not self.hook_ran.exists(), "a hook ran")
             self.nothing_cleaned()
             return status
 

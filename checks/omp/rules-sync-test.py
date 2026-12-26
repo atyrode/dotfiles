@@ -661,6 +661,34 @@ export default (pi) => {
     put(state, json.dumps(status))
     put(observed, ago(0) + "\n")
 
+    # A failure that nothing dates is counted from when the session first saw it: no file, an empty one,
+    # nonsense, or a date ahead must not leave it untold.
+    def saved(session_file):
+        entries = [json.loads(line) for line in session_file.read_text().splitlines() if line.strip()]
+        return [e["data"] for e in entries if e.get("customType") == "rules-sync-state"][-1]
+
+    for value in (None, "", "x\n", "2099-01-01T00:00:00Z\n"):
+        if value is None:
+            observed.unlink()
+        else:
+            put(observed, value)
+        failing()
+        with rpc_session(persist=True) as rpc:
+            request_model(rpc, expected_count=0, forbidden=(notice,))
+            session_file = Path(rpc.request("get_state")["sessionFile"])
+        # Date the first sight back, as if the session had waited an hour.
+        aged = ago(2)
+        session_file.write_text(session_file.read_text().replace(saved(session_file)["failingSince"], aged))
+        with rpc_session(persist=True) as rpc:
+            rpc.request("switch_session", sessionPath=str(session_file))
+            request_model(rpc, expected_count=1, expected=(f"{notice} {aged}", "What fails: the last fetch failed"))
+            request_model(rpc, expected_count=1)
+            # A run that succeeds ends the counting: the next failure starts its own.
+            put(state, json.dumps(status))
+            put(observed, ago(0) + "\n")
+            request_model(rpc, expected_count=2)
+        require("failingSince" not in saved(session_file), f"the count outlived the failure: {saved(session_file)}")
+
     # Corrupt/overdue/mismatched observer states -> UI-only warnings, 0 LLM messages.
     expired = {**status, "checked": "2001-01-01T00:00:00Z"}
     put(state, json.dumps(expired))

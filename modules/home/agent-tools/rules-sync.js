@@ -247,13 +247,15 @@ export default function rulesSync(pi) {
       ], { cwd: ctx.cwd, timeout: 2000 }).catch(() => undefined);
       if (status?.code === 0) return new Map(status.stdout.trimEnd().split("\n").map((line) => line.split("=", 2)));
     };
-    // The runs have failed since the last one that observed the folder, or since the first one.
+    // The runs have failed since the last one that observed the folder, or since the first one. `since` is
+    // left open when no past time says so: the session then counts from when it first saw the failure.
     const outage = async (problem) => {
       if (!isLaunch) return;
-      const since = (await readText(statePath && `${statePath}.ok`))?.trim();
       // While a run is under way its receipt is absent: that is no failure.
-      if (!since || (await serviceState())?.get("ActiveState") === "activating") return;
-      return standstill(root, since, `What fails: ${problem}`, failingAction);
+      if ((await serviceState())?.get("ActiveState") === "activating") return;
+      const since = (await readText(statePath && `${statePath}.ok`))?.trim();
+      return { folder: root, since: Date.parse(since) <= Date.now() ? since : undefined,
+        cause: `What fails: ${problem}`, action: failingAction };
     };
     if (!hasCanonicalOrigin) {
       if (isLaunch || (id && (id === repositoryId(observedState)
@@ -263,7 +265,7 @@ export default function rulesSync(pi) {
           target: null,
           skipProject: true,
           statusProblem: stateReasons["origin-mismatch"],
-          standstill: await outage(stateReasons["origin-mismatch"]),
+          halt: await outage(stateReasons["origin-mismatch"]),
         };
       }
       const launch = launchRoot && await locate("-C", launchRoot);
@@ -283,11 +285,12 @@ export default function rulesSync(pi) {
       };
     }
 
-    let notice;
-    const fail = (statusProblem) => ({ local, target: null, skipProject: true, statusProblem, standstill: notice });
+    let halt;
+    let observed = false;
+    const fail = (statusProblem) => ({ local, target: null, skipProject: true, statusProblem, halt, observed });
     const observation = observe(observedState);
     if (observation.problem) {
-      notice = await outage(observation.problem);
+      halt = await outage(observation.problem);
       return fail(observation.problem);
     }
     if (id !== observation.repository) return fail("the recorded result belongs to another clone");
@@ -299,13 +302,14 @@ export default function rulesSync(pi) {
     if (service.get("LoadState") !== "loaded" || service.get("ActiveState") !== "inactive"
       || service.get("Result") !== "success" || service.get("ExecMainCode") !== "1" || service.get("ExecMainStatus") !== "0") {
       const problem = "the latest timer service run did not complete successfully";
-      notice = await outage(problem);
+      halt = await outage(problem);
       return fail(problem);
     }
+    observed = true;
     // Before the rules checks: what holds the folder can be the very change that fails one of them.
     const { held, heldSince } = observedState;
     if (isLaunch && typeof held === "string" && typeof heldSince === "string") {
-      notice = standstill(root, heldSince, `What holds it: ${held}`, heldAction);
+      halt = { folder: root, since: heldSince, cause: `What holds it: ${held}`, action: heldAction };
     }
 
     const cache = `--git-dir=${observerGit}`;
@@ -365,7 +369,8 @@ export default function rulesSync(pi) {
       },
       skipProject: false,
       statusProblem: undefined,
-      standstill: notice,
+      halt,
+      observed,
     };
   }
 
@@ -413,6 +418,18 @@ export default function rulesSync(pi) {
       stateDirty = true;
     }
 
+    // A failure nothing dates is counted from when this session first saw it, until a run succeeds again.
+    const { halt } = project;
+    const firstSeen = halt && !halt.since ? state.failingSince ?? new Date().toISOString() : undefined;
+    if (firstSeen && firstSeen !== state.failingSince) {
+      state.failingSince = firstSeen;
+      stateDirty = true;
+    } else if (project.observed && state.failingSince) {
+      delete state.failingSince;
+      stateDirty = true;
+    }
+    const due = halt && standstill(halt.folder, halt.since ?? firstSeen, halt.cause, halt.action);
+
     const sections = [];
     const nextState = { ...state };
     if (personal.hash !== state.personalDeliveredHash) {
@@ -434,10 +451,10 @@ export default function rulesSync(pi) {
       }
       nextState.projectDeliveredHash = project.target.hash;
     }
-    if (project.standstill && !state.told?.includes(project.standstill.key)) {
-      sections.push(project.standstill.text);
+    if (due && !state.told?.includes(due.key)) {
+      sections.push(due.text);
       // Several causes can take turns: remember more than the last one.
-      nextState.told = [...(state.told ?? []), project.standstill.key].slice(-8);
+      nextState.told = [...(state.told ?? []), due.key].slice(-8);
     }
 
     let statusText = project.statusProblem ? `rules-sync: ${project.statusProblem}` : undefined;
@@ -464,7 +481,7 @@ export default function rulesSync(pi) {
         details: {
           personalHash: personal.hash,
           projectHash: project.skipProject ? undefined : project.target?.hash,
-          standstill: project.standstill?.key,
+          standstill: due?.key,
         },
       };
     }

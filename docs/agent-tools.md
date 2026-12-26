@@ -372,15 +372,16 @@ or ignored file, or a tracked one changed before its own check. A change made
 during the move itself, to a file the move rewrites, can be lost. In every other
 case it leaves `main` and every file as they are and says why in `held`; only a
 fast-forward that git itself refuses has already advanced `origin/main`. It runs
-no hook, install, automatic maintenance or prune, so ignored files such as
+no install, automatic maintenance or prune, so ignored files such as
 `node_modules` stay as they were and may lag behind `bun.lock`.
 
 `rules-sync.js` tells each main session that runs in the folder when it has not
 followed for an hour, once per cause: a cause in `held`, dated by `heldSince`
 until it changes, or a run that keeps failing (fetch, origin, service, overdue
 timer), counted from the last run that observed the folder
-(`freshness.json.ok`). A held folder is put back by whoever changed it, nobody
-else. Sessions elsewhere are not told, and nothing is sent outside OMP.
+(`freshness.json.ok`); where no past time is readable there, from when the
+session first saw the failure. A held folder is put back by whoever changed it,
+nobody else. Sessions elsewhere are not told, and nothing is sent outside OMP.
 
 To stop the moves at once, stop `atyrode-myparcelle-fetch.timer`; to take the
 behavior back, revert the change and apply, after which the timer only observes

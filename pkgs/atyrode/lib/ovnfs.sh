@@ -251,7 +251,7 @@ _ovnfs_logged_ids() { # checkout_path
   local dir file id
   dir="$(GIT_OPTIONAL_LOCKS=0 git -C "$1" rev-parse --absolute-git-dir 2>/dev/null)" || return 1
   GIT_OPTIONAL_LOCKS=0 git -C "$1" rev-list --all --reflog --no-walk=unsorted 2>/dev/null || return 1
-  for file in "$dir"/*HEAD "$dir"/worktrees/*/*HEAD; do
+  for file in "$dir"/*HEAD; do
     [[ -e "$file" ]] || continue
     [[ -r "$file" ]] || return 1
     while read -r id _ || [[ -n "$id" ]]; do
@@ -263,7 +263,7 @@ _ovnfs_logged_ids() { # checkout_path
 # Succeeds when nothing in or about the checkout speaks for keeping it; else
 # sets _ovnfs_skip_reason.
 _ovnfs_keeps() { # path source_path
-  local path="$1" source_path="$2" procs head_sha status_out remote_refs ignored marked git_dir aside
+  local path="$1" source_path="$2" procs head_sha status_out remote_refs ignored marked git_dir aside tree
 
   if [[ ! -x "$ovnfs_procs" ]]; then
     _ovnfs_skip_reason="proc-check-unavailable"
@@ -307,7 +307,15 @@ _ovnfs_keeps() { # path source_path
     _ovnfs_skip_reason="hidden-changes"
     return 1
   fi
-  for aside in "$git_dir"/{,worktrees/*/}{rebase-merge/autostash,rebase-apply/autostash,MERGE_AUTOSTASH}; do
+  # A linked worktree has an index and a HEAD of its own, which nothing here
+  # reads: a version staged there and changed again would be lost.
+  for tree in "$git_dir"/worktrees/*; do
+    if [[ -e "$tree" ]]; then
+      _ovnfs_skip_reason="linked-worktree"
+      return 1
+    fi
+  done
+  for aside in "$git_dir"/{rebase-merge/autostash,rebase-apply/autostash,MERGE_AUTOSTASH}; do
     if [[ -e "$aside" ]]; then
       _ovnfs_skip_reason="autostash"
       return 1

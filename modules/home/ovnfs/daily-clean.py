@@ -176,9 +176,10 @@ def unsaved(held, reached):
     """{commit: [places]} for the commits among the ids of `held` that are not reached."""
     wanted, gone = {}, set()
     for place, ids in held.items():
-        for value, kind in place.kinds(ids).items():
-            if kind == "tag":
-                value, kind = git(place.git_dir, "rev-parse", "--verify", f"{value}^{{commit}}").strip(), "commit"
+        kinds = place.kinds(ids)
+        # A tag keeps what it points at; one of a tree or a file keeps no commit.
+        kinds.update(place.kinds([f"{value}^{{}}" for value, kind in kinds.items() if kind == "tag"]))
+        for value, kind in kinds.items():
             if kind == "missing":
                 gone.add(value)
             elif kind == "commit" and value not in reached:

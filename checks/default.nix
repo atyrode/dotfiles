@@ -180,11 +180,11 @@ let
     name:
     if builtins.elem name (import ../fleet/ci-hosts.nix) then
       # Holds only osquery enrollment, CI credentials and its metrics key, no Git or overlay keys.
-      # ci-03 is the Phase 1 canary for atyrode/dotfiles#1198 (registrar SSH key instead of GitHub token).
+      # ci-01 still holds a GitHub token; the others register through dev-01 with an SSH key (atyrode/dotfiles#1198).
       [
         "fleet-osquery-${name}"
         "machine-metrics"
-        (if name == "ci-03" then "myparcelle-ci-registrar" else "myparcelle-ci-github-token")
+        (if name == "ci-01" then "myparcelle-ci-github-token" else "myparcelle-ci-registrar")
         "operator-alerts"
       ]
     else
@@ -215,7 +215,7 @@ let
           "macbook"
         ]) "tern-workspace-wireguard"
       );
-  # The CI hosts with their registrar on, as the slot checks below run them again: ci-03 sets it (Phase 1 canary),
+  # The CI hosts with their registrar on, as the slot checks below run them again: ci-02 and ci-03 set it,
   # and the slots' shape (names, networks, leases, labels, capacity) must not depend on it.
   registrarOnCiHosts = lib.genAttrs (import ../fleet/ci-hosts.nix) (
     name:

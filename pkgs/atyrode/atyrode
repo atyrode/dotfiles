@@ -266,13 +266,13 @@ branch. It keeps a checkout holding a save of discarded changes
 (refs/omp/discarded) of its own, one whose refs hold commits found neither on
 a remote nor in the source folder, or whose ignored files differ from the source
 folder's, caches, build output and check reports aside. It checks daemon
-It keeps one whose changes git status hides (a skip-worktree or
-assume-unchanged mark, or work an unfinished rebase or merge put aside).
 liveness without autostarting, passes
 GIT_OPTIONAL_LOCKS=0 to git reads, and removes via ovnfs rm --if-id --if-touched
-(never --force or ovnfs prune). --check-logs also keeps one whose reflogs or
-*_HEAD files name a commit held neither by the source folder nor on a remote;
---source limits the run to the checkouts of DIR.
+(never --force or ovnfs prune). It also keeps one whose changes git status hides
+(a skip-worktree or assume-unchanged mark, or work an unfinished rebase or merge
+put aside). --check-logs also keeps one whose reflogs or *_HEAD files name a
+commit held neither by the source folder nor on a remote; --source limits the
+run to the checkouts of DIR.
 operator is this device's own age identity, the one that edits secrets: every
 fixed host holds one, minted where it is used and never copied. On a Mac it is
 minted inside the Secure Enclave by age-plugin-se and asks for Touch ID on every

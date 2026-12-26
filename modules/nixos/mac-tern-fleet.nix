@@ -4,17 +4,17 @@
 # destination: the Mac's Tern QUIC port.
 #
 # Enforcement is here, never in a client's AllowedIPs:
-#   - `mac-tern-in` (ip6tables raw PREROUTING) passes only
+#   - `table ip6 mac_tern` (declarative nftables raw prerouting) passes only
 #     client -> Mac udp/<port> and Mac udp/<port> -> client, both on the
 #     overlay interface, and drops every other packet with the client as
 #     source or destination, whatever interface it arrives on. This covers
 #     traffic to the hub itself (SSH, anything) and any forwarding.
-#   - `mac-tern-out` (raw OUTPUT) stops the hub originating to the client.
+#   - `output` (raw OUTPUT) stops the hub originating to the client.
 #   - No firewall port is opened; the overlay's UDP port is already clan's.
 #
-# The peer is runtime state (`wg set`), so the guard is installed before it
-# exists and removed only after it is proved gone. Any failed read, removal
-# or verification leaves the guard in place. The unit is bound to the overlay
+# The peer is runtime state (`wg set`), so the declarative table is active
+# before it exists and stays in place even when the unit stops or fails to
+# prove the peer gone. The unit is bound to `nftables.service`, the overlay
 # device and, under networkd, follows systemd-networkd: generated WireGuard
 # netdevs replace their peers when networkd applies them, so a networkd
 # restart stops this unit and re-enrols the peer afterwards. A bare
@@ -37,15 +37,19 @@ let
     ;
   fw = config.networking.firewall;
   overlay = config.networking.wireguard.interfaces.${interface} or null;
-  inChain = "mac-tern-in";
-  outChain = "mac-tern-out";
+  tableName = "mac_tern";
   service = "mac-tern-fleet-peer";
   device = "sys-subsystem-net-devices-${interface}.device";
   wgUnit = "wireguard-${interface}.service";
   hasWgUnit = config.systemd.services ? "wireguard-${interface}";
   networkd = config.networking.useNetworkd;
   networkdUnits = lib.optional networkd "systemd-networkd.service";
-  guardUnits = [ device ] ++ lib.optional hasWgUnit wgUnit ++ networkdUnits;
+  guardUnits = [
+    "nftables.service"
+    device
+  ]
+  ++ lib.optional hasWgUnit wgUnit
+  ++ networkdUnits;
   wg = "${pkgs.wireguard-tools}/bin/wg";
   waitOnline = "${config.systemd.package}/lib/systemd/systemd-networkd-wait-online";
 
@@ -92,8 +96,8 @@ in
 {
   assertions = [
     {
-      assertion = fw.enable && fw.backend == "iptables";
-      message = "Mac Tern admission requires the iptables firewall backend.";
+      assertion = fw.enable && config.networking.nftables.enable && fw.backend == "nftables";
+      message = "Mac Tern admission requires the nftables firewall backend.";
     }
     {
       assertion = overlay != null;
@@ -104,6 +108,24 @@ in
       message = "The Windows peer key is already a declared fleet peer.";
     }
   ];
+
+  networking.nftables.tables.${tableName} = {
+    family = "ip6";
+    content = ''
+      chain prerouting {
+        type filter hook prerouting priority raw; policy accept;
+        iifname "${interface}" ip6 saddr ${clientAddress} ip6 daddr ${address} udp dport ${toString port} accept
+        iifname "${interface}" ip6 saddr ${address} ip6 daddr ${clientAddress} udp sport ${toString port} accept
+        ip6 saddr ${clientAddress} drop
+        ip6 daddr ${clientAddress} drop
+      }
+
+      chain output {
+        type filter hook output priority raw; policy accept;
+        ip6 daddr ${clientAddress} drop
+      }
+    '';
+  };
 
   systemd.services.${service} = {
     # A changed generated netdev replaces its peers when networkd applies
@@ -117,12 +139,21 @@ in
     description = "Restricted Windows peer on the fleet overlay for the Mac's Tern host";
     # Pulled in by networkd starting and by the device appearing, so a
     # recreated device or restarted networkd re-enrols even from inactive.
-    wantedBy = [ "multi-user.target" ] ++ networkdUnits ++ [ device ];
-    bindsTo = [ device ] ++ lib.optional hasWgUnit wgUnit;
+    wantedBy = [
+      "multi-user.target"
+      "nftables.service"
+    ]
+    ++ networkdUnits
+    ++ [ device ];
+    bindsTo = [
+      "nftables.service"
+      device
+    ]
+    ++ lib.optional hasWgUnit wgUnit;
     partOf = guardUnits;
     after = guardUnits;
     path = [
-      fw.package
+      pkgs.nftables
       pkgs.iproute2
       pkgs.python3
       pkgs.wireguard-tools
@@ -134,27 +165,11 @@ in
     script = ''
       set -eu
       ${helpers}
-      ensure_chain() {
-        ip6tables -w -t raw -S "$1" >/dev/null 2>&1 || ip6tables -w -t raw -N "$1"
-      }
-      ensure_jump() {
-        ip6tables -w -t raw -C "$1" -j "$2" 2>/dev/null || ip6tables -w -t raw -I "$1" 1 -j "$2"
-      }
 
-      # A stale peer must be gone before the chains are rebuilt in place.
+      # A stale peer must be gone and the declarative guard loaded before enrolling.
       detach_peer
-      ensure_chain ${inChain}
-      ensure_chain ${outChain}
-      ip6tables -w -t raw -F ${outChain}
-      ip6tables -w -t raw -A ${outChain} -d ${clientAddress}/128 -j DROP
-      ip6tables -w -t raw -F ${inChain}
-      ip6tables -w -t raw -A ${inChain} -i ${interface} -s ${clientAddress}/128 -d ${address}/128 -p udp --dport ${toString port} -j RETURN
-      ip6tables -w -t raw -A ${inChain} -i ${interface} -s ${address}/128 -d ${clientAddress}/128 -p udp --sport ${toString port} -j RETURN
-      ip6tables -w -t raw -A ${inChain} -s ${clientAddress}/128 -j DROP
-      ip6tables -w -t raw -A ${inChain} -d ${clientAddress}/128 -j DROP
-      ensure_jump PREROUTING ${inChain}
-      ensure_jump OUTPUT ${outChain}
-      # From here a failure detaches the peer; the guard stays regardless.
+      nft list table ip6 ${tableName} >/dev/null
+      # From here a failure detaches the peer; the declarative guard stays regardless.
       trap 'rc=$?; detach_peer || rc=1; exit $rc' EXIT
 
       ${lib.optionalString networkd "${waitOnline} --interface=${interface} --timeout=60"}
@@ -173,16 +188,8 @@ in
     postStop = ''
       set -u
       ${helpers}
-      # Only a proved-absent peer lets the guard go; otherwise it stays.
+      # The declarative nftables guard stays loaded regardless (fail closed).
       detach_peer || { echo "peer not proved detached; guard kept" >&2; exit 1; }
-      for pair in "PREROUTING ${inChain}" "OUTPUT ${outChain}"; do
-        set -- $pair
-        while ip6tables -w -t raw -D "$1" -j "$2" 2>/dev/null; do :; done
-        if ip6tables -w -t raw -S "$2" >/dev/null 2>&1; then
-          ip6tables -w -t raw -F "$2"
-          ip6tables -w -t raw -X "$2"
-        fi
-      done
     '';
   };
 }

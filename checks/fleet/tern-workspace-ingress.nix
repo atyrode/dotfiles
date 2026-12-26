@@ -104,9 +104,10 @@ pkgs.testers.runNixOSTest {
         networkConfig.DHCP = "ipv4";
       };
     };
+    networking.nftables.enable = true;
     networking.firewall = {
       enable = true;
-      backend = "iptables";
+      backend = "nftables";
       # Simulate the VPS's unrelated public listener, not the WG UDP rule.
       allowedTCPPorts = [ 443 ];
     };

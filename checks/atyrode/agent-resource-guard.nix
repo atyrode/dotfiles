@@ -23,6 +23,7 @@ let
   zramOf = name: nixosConfigs.${name}.config.zramSwap;
   sysctlOf = name: nixosConfigs.${name}.config.boot.kernel.sysctl;
   devConfig = nixosConfigs.dev-01.config;
+  wslConfig = nixosConfigs.wsl.config;
   serviceProtection = lib.importJSON ../../fleet/service-protection.json;
   ovnfsProtected = lib.any (
     entry:
@@ -40,6 +41,7 @@ let
   # The host-wide guard's argv, rendered by the standard NixOS module; a pure
   # string, so an aarch64-linux evaluation never builds dev-01's x86_64 closure.
   devArgs = pkgs.writeText "dev-01-earlyoom-args" devConfig.systemd.services.earlyoom.environment.EARLYOOM_ARGS;
+  wslArgs = pkgs.writeText "wsl-earlyoom-args" wslConfig.systemd.services.earlyoom.environment.EARLYOOM_ARGS;
   zramFieldsOf =
     name:
     let
@@ -54,7 +56,13 @@ let
         ;
     };
   swapOf = name: (zramOf name).enable || nixosConfigs.${name}.config.swapDevices != [ ];
-  otherHosts = lib.filter (name: name != "dev-01") (lib.attrNames nixosConfigs);
+  systemEarlyoomHosts = [
+    "dev-01"
+    "wsl"
+  ];
+  otherHosts = lib.filter (name: !(builtins.elem name systemEarlyoomHosts)) (
+    lib.attrNames nixosConfigs
+  );
   nonZramHosts = lib.filter (name: !(builtins.elem name zramHosts)) (lib.attrNames nixosConfigs);
   # The one value the sysctl evaluation must agree on, rendered for the shell.
   expectedSysctl = {
@@ -125,20 +133,25 @@ pkgs.runCommand "check-agent-resource-guard" { } ''
   test ${if linuxEarlyoomService.Service ? OOMScoreAdjust then "1" else "0"} = 0
   test ${lib.escapeShellArg (lib.concatStringsSep " " linuxEarlyoomService.Install.WantedBy)} = 'default.target'
 
-  # One host-wide guard on dev-01: the standard NixOS system service (it
-  # signals any owner's process, so nixbld builders and CI containers are
-  # reachable), with the user-level one off there and unchanged elsewhere. No
-  # notifications or hook, and not a protected service for the disruption
-  # preview: stopping the user unit and starting this one is a plain unit change.
+  # One host-wide guard on dev-01 and wsl: the standard NixOS system service
+  # (it signals any owner's process, so nixbld builders and CI containers are
+  # reachable), with the user-level one off there and unchanged on portable
+  # profiles. No notifications or hook, and not a protected service for the
+  # disruption preview.
   test ${if devConfig.services.earlyoom.enable then "1" else "0"} = 1
   test ${if devConfig.services.earlyoom.enableNotifications then "1" else "0"} = 0
   test ${if devConfig.services.earlyoom.killHook == null then "1" else "0"} = 1
+  test ${if wslConfig.services.earlyoom.enable then "1" else "0"} = 1
+  test ${if wslConfig.services.earlyoom.enableNotifications then "1" else "0"} = 0
+  test ${if wslConfig.services.earlyoom.killHook == null then "1" else "0"} = 1
+  test ${if wslConfig.systemd.oomd.enable then "1" else "0"} = 0
   test ${if userGuardOn "dev-01" then "1" else "0"} = 0
-  test ${if userGuardOn "wsl" then "1" else "0"} = 1
+  test ${if userGuardOn "wsl" then "1" else "0"} = 0
   test ${
     if lib.any (name: nixosConfigs.${name}.config.services.earlyoom.enable) otherHosts then "1" else "0"
   } = 0
   if grep -Fq earlyoom ${../../fleet/service-protection.json}; then exit 1; fi
+  cmp -s ${devArgs} ${wslArgs}
   # ovnfs.service serves every active ~/checkouts/* working tree; restarting or
   # stopping it unmounts them, so it stays protected without sessionsSurvive.
   test ${if ovnfsProtected then "1" else "0"} = 1

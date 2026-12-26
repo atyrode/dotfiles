@@ -46,9 +46,9 @@ function writeTargets(toolName, input) {
     case "apply_patch":
       return editTargets(input);
     case "ast_edit":
-      // A glob reaches everything below its fixed prefix.
+      // A pattern starts at the last directory named before its first wildcard.
       return [input.path, ...(input.paths ?? [])].map((path) =>
-        typeof path === "string" ? path.replace(/[*?[{].*$/s, "") || "." : path);
+        typeof path === "string" ? path.replace(/[^/]*[*?[{].*$/s, "") || "." : path);
     case "lsp":
       if (input.action === "rename" && input.apply !== false) return [input.file];
       if (input.action === "rename_file" && input.apply !== false) return [input.file, input.new_name];
@@ -74,13 +74,19 @@ export default function launchFolderGuard(pi) {
     if (targets.length === 0) return undefined;
     const folder = join(homedir(), "myParcelle");
     const roots = [folder, await realTarget(folder)];
-    const below = (path) => roots.some((root) => path === root || path.startsWith(root + sep));
+    const inside = (path, directory) => path === directory || path.startsWith(directory.endsWith(sep) ? directory : directory + sep);
+    const below = (path) => roots.some((root) => inside(path, root));
+    // `ast_edit` rewrites everything under where it starts, so starting above the folder reaches into it.
+    const above = (path) => event.toolName === "ast_edit" && roots.some((root) => inside(root, path));
     for (const target of targets) {
       const path = absolute(target, ctx.cwd);
-      if (path === undefined || !(below(path) || below(await realTarget(path)))) continue;
+      if (path === undefined) continue;
+      const real = await realTarget(path);
+      const within = below(path) || below(real);
+      if (!within && !above(path) && !above(real)) continue;
       return {
         block: true,
-        reason: `Launch folder guard: ${path} is inside ${folder}, which follows origin/main by itself; nothing is written there. `
+        reason: `Launch folder guard: ${path} ${within ? "is inside" : "reaches into"} ${folder}, which follows origin/main by itself; nothing is written there. `
           + "Work in a checkout of your own: "
           + `\`checkout=$(atyrode ovnfs checkout NAME --repo ${folder} --origin ${canonicalUrl} --branch BRANCH)\`, `
           + "then give this tool the full path below that checkout: a relative path still resolves against the "

@@ -17,7 +17,14 @@ const STATE_TYPE = "rules-sync-state";
 const UPDATE_TYPE = "rules-sync-update";
 const STATUS_KEY = "rules-sync";
 const MAX_DELIVERY_BYTES = 48 * 1024;
-const HOLD_NOTICE_AFTER_MS = 60 * 60 * 1000;
+const NOTICE_AFTER_MS = 60 * 60 * 1000;
+const heldAction = "It stays where it is until that is undone, and whoever changed the folder puts it back, nobody else. "
+  + "If that was you or an agent you started, keep the work in a checkout of your own and put the folder back "
+  + "(a tracked file: `git show HEAD:PATH > PATH` there, as the git guards refuse `restore`). "
+  + "If it was not, change nothing there.";
+const failingAction = "The timer that moves it keeps failing; `systemctl --user status atyrode-myparcelle-fetch.service` "
+  + "says more. If you or an agent you started changed the folder or its origin, put that back; if not, change "
+  + "nothing there and tell the operator.";
 const stateReasons = {
   "checkout-missing": "the launch checkout is missing or unreadable",
   "checkout-changed": "the launch checkout changed during the observation",
@@ -74,19 +81,11 @@ function observe(state) {
   return { revision, rules, repository, checked: state.checked };
 }
 
-// The timer says why it cannot move the launch checkout. A short hold ends by itself; after an hour the
-// sessions in the folder are told, once per cause.
-function holdNotice({ held, heldSince }, folder) {
-  if (typeof held !== "string" || typeof heldSince !== "string"
-    || !(Date.now() - Date.parse(heldSince) >= HOLD_NOTICE_AFTER_MS)) return;
-  return {
-    key: `${heldSince} ${held}`,
-    text: `${folder} has not followed origin/main since ${heldSince}. What holds it: ${held}\n\n`
-      + "It stays where it is until that is undone, and whoever changed the folder puts it back, nobody else. "
-      + "If that was you or an agent you started, keep the work in a checkout of your own and put the folder back "
-      + "(a tracked file: `git show HEAD:PATH > PATH` there, as the git guards refuse `restore`). "
-      + "If it was not, change nothing there.",
-  };
+// The launch checkout stops following main while something holds it or the timer's runs keep failing.
+// Either often ends by itself; after an hour the sessions in the folder are told, once per cause.
+function standstill(folder, since, cause, action) {
+  if (!(Date.now() - Date.parse(since) >= NOTICE_AFTER_MS)) return;
+  return { key: `${since} ${cause}`, text: `${folder} has not followed origin/main since ${since}. ${cause}\n\n${action}` };
 }
 
 function isHashOrNull(value) {
@@ -241,6 +240,21 @@ export default function rulesSync(pi) {
     const statePath = runtime && join(runtime, observationDir, "freshness.json");
     const observedState = await readJson(statePath);
     const isLaunch = root === launchRoot;
+    const serviceState = async () => {
+      const status = await pi.exec("systemctl", [
+        "--user", "show", "atyrode-myparcelle-fetch.service",
+        "--property=LoadState,ActiveState,Result,ExecMainCode,ExecMainStatus",
+      ], { cwd: ctx.cwd, timeout: 2000 }).catch(() => undefined);
+      if (status?.code === 0) return new Map(status.stdout.trimEnd().split("\n").map((line) => line.split("=", 2)));
+    };
+    // The runs have failed since the last one that observed the folder, or since the first one.
+    const outage = async (problem) => {
+      if (!isLaunch) return;
+      const since = (await readText(statePath && `${statePath}.ok`))?.trim();
+      // While a run is under way its receipt is absent: that is no failure.
+      if (!since || (await serviceState())?.get("ActiveState") === "activating") return;
+      return standstill(root, since, `What fails: ${problem}`, failingAction);
+    };
     if (!hasCanonicalOrigin) {
       if (isLaunch || (id && (id === repositoryId(observedState)
         || (statePath && id === repositoryId(await readJson(`${statePath}.previous`)))))) {
@@ -249,6 +263,7 @@ export default function rulesSync(pi) {
           target: null,
           skipProject: true,
           statusProblem: stateReasons["origin-mismatch"],
+          standstill: await outage(stateReasons["origin-mismatch"]),
         };
       }
       const launch = launchRoot && await locate("-C", launchRoot);
@@ -268,26 +283,30 @@ export default function rulesSync(pi) {
       };
     }
 
-    let hold;
-    const fail = (statusProblem) => ({ local, target: null, skipProject: true, statusProblem, hold });
+    let notice;
+    const fail = (statusProblem) => ({ local, target: null, skipProject: true, statusProblem, standstill: notice });
     const observation = observe(observedState);
-    if (observation.problem) return fail(observation.problem);
+    if (observation.problem) {
+      notice = await outage(observation.problem);
+      return fail(observation.problem);
+    }
     if (id !== observation.repository) return fail("the recorded result belongs to another clone");
 
     // A readable receipt can survive failure before rotation. Only the
     // manager can tell whether the latest service invocation completed.
-    const status = await pi.exec("systemctl", [
-      "--user", "show", "atyrode-myparcelle-fetch.service",
-      "--property=LoadState,ActiveState,Result,ExecMainCode,ExecMainStatus",
-    ], { cwd: ctx.cwd, timeout: 2000 }).catch(() => undefined);
-    if (status?.code !== 0) return fail("cannot verify the timer service result");
-    const service = new Map(status.stdout.trimEnd().split("\n").map((line) => line.split("=", 2)));
+    const service = await serviceState();
+    if (!service) return fail("cannot verify the timer service result");
     if (service.get("LoadState") !== "loaded" || service.get("ActiveState") !== "inactive"
       || service.get("Result") !== "success" || service.get("ExecMainCode") !== "1" || service.get("ExecMainStatus") !== "0") {
-      return fail("the latest timer service run did not complete successfully");
+      const problem = "the latest timer service run did not complete successfully";
+      notice = await outage(problem);
+      return fail(problem);
     }
     // Before the rules checks: what holds the folder can be the very change that fails one of them.
-    if (isLaunch) hold = holdNotice(observedState, root);
+    const { held, heldSince } = observedState;
+    if (isLaunch && typeof held === "string" && typeof heldSince === "string") {
+      notice = standstill(root, heldSince, `What holds it: ${held}`, heldAction);
+    }
 
     const cache = `--git-dir=${observerGit}`;
     const tracking = await git(cache, "for-each-ref", "--format=%(refname) %(objectname) %(symref)", observedRef);
@@ -346,7 +365,7 @@ export default function rulesSync(pi) {
       },
       skipProject: false,
       statusProblem: undefined,
-      hold,
+      standstill: notice,
     };
   }
 
@@ -415,9 +434,10 @@ export default function rulesSync(pi) {
       }
       nextState.projectDeliveredHash = project.target.hash;
     }
-    if (project.hold && project.hold.key !== state.holdNotified) {
-      sections.push(project.hold.text);
-      nextState.holdNotified = project.hold.key;
+    if (project.standstill && !state.told?.includes(project.standstill.key)) {
+      sections.push(project.standstill.text);
+      // Several causes can take turns: remember more than the last one.
+      nextState.told = [...(state.told ?? []), project.standstill.key].slice(-8);
     }
 
     let statusText = project.statusProblem ? `rules-sync: ${project.statusProblem}` : undefined;
@@ -444,7 +464,7 @@ export default function rulesSync(pi) {
         details: {
           personalHash: personal.hash,
           projectHash: project.skipProject ? undefined : project.target?.hash,
-          hold: project.hold?.key,
+          standstill: project.standstill?.key,
         },
       };
     }
@@ -477,7 +497,7 @@ export default function rulesSync(pi) {
         && message.customType === UPDATE_TYPE
         && message.details?.personalHash === continuePayload.details.personalHash
         && message.details?.projectHash === continuePayload.details.projectHash
-        && message.details?.hold === continuePayload.details.hold,
+        && message.details?.standstill === continuePayload.details.standstill,
     );
     if (alreadyPresent) return;
     return {

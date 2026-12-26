@@ -131,6 +131,21 @@ with tempfile.TemporaryDirectory(prefix="launch-folder-guard-") as temporary:
         allowed(result)
     require((own / "relative.txt").read_text() == "written\n", "a write outside the folder did not land")
 
+    # `ast_edit` rewrites all under where it starts: from above the folder it reaches in, beside it it does not.
+    put(home / "myParcelle-old/n.ts", "const x = 1;\n")
+    put(home / "myParcelle-old/deep/m.ts", "const x = 1;\n")
+
+    # An applied rewrite would ask the model to accept it: the allowed calls search for what no file holds.
+    def rewrite(path, pattern="const x = 1"):
+        return ["ast_edit", {"ops": [{"pat": pattern, "out": "const x = 2"}], "paths": [path]}]
+
+    results = run("hashline", [rewrite(path) for path in ("..", "~", "~/**/*.ts", "~/my*/src/*.ts")]
+                  + [rewrite(path, "const y = 1") for path in ("~/myParcelle-old/n.ts", "~/myParcelle-old/deep/**/*.ts")])
+    for result in results[:4]:
+        refused(result)
+    for result in results[4:]:
+        allowed(result)
+
     results = run("apply_patch", [
         edit("*** Begin Patch\n*** Add File: added.txt\n+x\n*** End Patch"),
         edit(f"*** Begin Patch\n*** Update File: {own}/a.txt\n*** Move to: moved.txt\n@@\n-alpha\n+beta\n*** End Patch"),

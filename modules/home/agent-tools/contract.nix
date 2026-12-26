@@ -303,7 +303,7 @@ in
 
         # The folder agent sessions start in, not the served or quota-guard copy.
         systemd.user.services.atyrode-myparcelle-fetch = lib.mkIf ghGuardEnabled {
-          Unit.Description = "Fetch myParcelle main and fast-forward the launch checkout when nothing there can be lost";
+          Unit.Description = "Fetch myParcelle main and fast-forward the launch checkout when no tracked file is changed";
           Service = {
             Type = "oneshot";
             RuntimeDirectory = myParcelleObservationDir;

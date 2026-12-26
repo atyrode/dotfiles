@@ -28,7 +28,9 @@ with tempfile.TemporaryDirectory(prefix="myparcelle-follow-") as temporary:
     }
 
     def git(cwd, *args):
-        return subprocess.check_output(["git", "-C", str(cwd), *args], env=env, text=True).strip()
+        # The fixture's own commands never clean up: what is found gone afterwards, the script lost.
+        return subprocess.check_output(["git", "-C", str(cwd), "-c", "maintenance.auto=false", *args],
+                                       env=env, text=True).strip()
 
     def put(path, text):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -44,7 +46,10 @@ with tempfile.TemporaryDirectory(prefix="myparcelle-follow-") as temporary:
         return git(repository, "rev-parse", "HEAD")
 
     class Folder:
-        """A launch checkout one commit old, holding work of every kind, and its upstream three commits ahead."""
+        """A launch checkout one commit old, holding work of every kind, and its upstream three commits ahead.
+
+        Its own settings ask git to prune, clean up and stash on its own, and it has something to lose to each.
+        """
 
         def __init__(self, name):
             base = root / name
@@ -57,7 +62,10 @@ with tempfile.TemporaryDirectory(prefix="myparcelle-follow-") as temporary:
                 "AGENTS.md": "rules 1\n", ".gitignore": "ignored*\n", "changed": "1\n",
                 "removed": "1\n", "kept": "1\n", "dir/kept": "1\n",
             })
+            git(self.upstream, "branch", "gone")
             git(base, "clone", "-q", "--template=", str(self.upstream), str(self.path))
+            git(self.upstream, "branch", "-q", "-D", "gone")
+            git(self.path, "tag", "mine")
             git(self.path, "branch", "own")
             git(self.path, "switch", "-q", "own")
             commit(self.path, {"own-work": "1\n"})
@@ -75,6 +83,26 @@ with tempfile.TemporaryDirectory(prefix="myparcelle-follow-") as temporary:
             commit(self.upstream, {"changed": "2\n", "added": "1\n"})
             commit(self.upstream, {"AGENTS.md": "rules 2\n", "dir/added": "1\n"}, remove=("removed",))
             self.tip = commit(self.upstream, {"changed": "3\n"})
+            for key, value in {
+                "fetch.prune": "true", "fetch.pruneTags": "true", "merge.autoStash": "true", "maintenance.auto": "true",
+                "maintenance.strategy": "gc", "maintenance.autoDetach": "false", "gc.auto": "1",
+                "gc.autoDetach": "false", "gc.pruneExpire": "now",
+            }.items():
+                git(self.path, "config", key, value)
+            # Two unnamed objects in `objects/17`, the directory `gc.auto` counts in: what a clean-up removes.
+            self.loose = []
+            number = 0
+            while len(self.loose) < 2:
+                text = f"unnamed {number}\n"
+                number += 1
+                if hashlib.sha1(f"blob {len(text)}\0{text}".encode()).hexdigest().startswith("17"):
+                    put(base / "blob", text)
+                    self.loose.append(git(self.path, "hash-object", "-w", str(base / "blob")))
+
+        def nothing_cleaned(self):
+            objects = self.path / ".git/objects"
+            require(all((objects / name[:2] / name[2:]).exists() for name in self.loose)
+                    and not list(objects.glob("pack/*.pack")), "a clean-up ran in the launch checkout")
 
         def files(self):
             """Every file outside .git, with what shows a rewrite even of equal bytes."""
@@ -93,10 +121,12 @@ with tempfile.TemporaryDirectory(prefix="myparcelle-follow-") as temporary:
             refs = dict(line.split(" ") for line in listed.splitlines())
             return refs | {"HEAD": git(self.path, "rev-parse", "HEAD"), "stash list": git(self.path, "stash", "list")}
 
-        def run(self):
+        def run(self, commands=None):
+            """One run of the helper, with `commands` searched before the usual PATH."""
+            path = env["PATH"] if commands is None else f"{commands}{os.pathsep}{env['PATH']}"
             result = subprocess.run(
                 ["bash", str(helper), str(self.path), str(self.state), str(self.cache), str(self.upstream)],
-                env=env, capture_output=True, text=True, timeout=60,
+                env=env | {"PATH": path}, capture_output=True, text=True, timeout=60,
             )
             status = json.loads(self.state.read_text())
             return result, status
@@ -119,6 +149,7 @@ with tempfile.TemporaryDirectory(prefix="myparcelle-follow-") as temporary:
                     and {after[name][1] for name in ("changed", "added", "dir/added", "AGENTS.md")} == {0o644},
                     f"the moved files are wrong or lost their usual mode: {after}")
             require(not self.hook_ran.exists(), "the move ran a hook")
+            self.nothing_cleaned()
 
         def stays(self, why):
             """The run succeeds as an observation, says why, and leaves HEAD, local refs and files alone."""
@@ -132,6 +163,7 @@ with tempfile.TemporaryDirectory(prefix="myparcelle-follow-") as temporary:
                     f"a ref was lost or moved: {refs} {now}")
             require(self.files() == files, "a file was touched")
             require(not self.hook_ran.exists(), "a hook ran")
+            self.nothing_cleaned()
             return status
 
         def held_record(self):
@@ -186,14 +218,33 @@ with tempfile.TemporaryDirectory(prefix="myparcelle-follow-") as temporary:
         require((folder.path / mine).read_text() == "mine\n", f"{mine} was overwritten")
 
     folder = Folder("held-repository")
-    for mark, why in (("index.lock", "locked"), ("refs/heads/main.lock", "locked"), ("MERGE_HEAD", "in progress"),
-                      ("rebase-merge/head-name", "in progress"), ("CHERRY_PICK_HEAD", "in progress")):
+    for mark, why in (("index.lock", "locked"), ("HEAD.lock", "locked"), ("refs/heads/main.lock", "locked"),
+                      ("packed-refs.lock", "locked"), ("MERGE_HEAD", "in progress"), ("CHERRY_PICK_HEAD", "in progress"),
+                      ("REVERT_HEAD", "in progress"), ("BISECT_LOG", "in progress"),
+                      ("rebase-merge/head-name", "in progress"), ("rebase-apply/head-name", "in progress"),
+                      ("sequencer/todo", "in progress")):
         path = folder.path / ".git" / mark
         put(path, folder.old + "\n")
         folder.stays(why)
         require(path.exists(), f"{mark} was removed")
-        shutil.rmtree(path.parent) if path.parent.name == "rebase-merge" else path.unlink()
+        shutil.rmtree(path.parent) if path.parent.name in ("rebase-merge", "rebase-apply", "sequencer") else path.unlink()
     folder.moves()
+
+    # A file that changes between the script's look and git's: the move stops, it does not stash the change.
+    folder = Folder("changed-late")
+    commands = root / "changed-late/commands"
+    put(commands / "git", "#!/bin/sh\n"
+        f"case \"$*\" in *refs/heads/main:refs/remotes/origin/main*) echo 'late edit' > '{folder.path}/changed';; esac\n"
+        f"exec '{shutil.which('git', path=env['PATH'])}' \"$@\"\n")
+    (commands / "git").chmod(0o755)
+    refs = folder.refs()
+    result, status = folder.run(commands)
+    require(result.returncode == 0 and status["movedFrom"] is None
+            and "git refused the fast-forward" in (status["held"] or "") and folder.refs()["HEAD"] == folder.old
+            and folder.refs()["stash list"] == refs["stash list"]
+            and (folder.path / "changed").read_text() == "late edit\n",
+            f"a late change did not stop the move: {result.stderr} {status}")
+    folder.nothing_cleaned()
 
     # `heldSince` lasts as long as its cause, whatever main does meanwhile.
     folder = Folder("since")
@@ -230,4 +281,14 @@ with tempfile.TemporaryDirectory(prefix="myparcelle-follow-") as temporary:
     require(result.returncode == 1 and status["reason"] == "fetch-failed", f"offline run: {status}")
     require(folder.files() == files and folder.refs() == refs, "an offline run changed the folder")
 
-    print("ok: myparcelle-fetch moves only what can lose nothing", flush=True)
+    # `.ok` dates the last run that observed the folder, or the first of them all: rules-sync counts from it.
+    observed = folder.state.with_name(folder.state.name + ".ok")
+    require(observed.read_text() == status["checked"] + "\n", "the first run of all did not start the clock")
+    observed.write_text("2001-01-01T00:00:00Z\n")
+    folder.run()
+    require(observed.read_text() == "2001-01-01T00:00:00Z\n", "a failing run restarted the clock")
+    folder.upstream.with_name("gone").rename(folder.upstream)
+    result, status = folder.run()
+    require(observed.read_text() == status["checked"] + "\n", f"an observing run left the clock: {status}")
+
+    print("ok: myparcelle-fetch moves only a folder with no tracked change", flush=True)

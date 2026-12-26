@@ -368,17 +368,27 @@ commit it observed, taking the objects from its own repository and advancing
 `main`, `main` has no commit that `origin/main` lacks, no tracked file is
 changed, and no lock, merge, rebase, cherry-pick, revert or bisect holds the
 repository; git itself refuses a fast-forward that would overwrite an untracked
-or ignored file. In every other case it leaves `main` and every file as they are
-and says why in `held`; only a fast-forward that git itself refuses has already
-advanced `origin/main`. It runs no hook, install, garbage collection or prune, so
-ignored files such as `node_modules` stay as they were and may lag behind
-`bun.lock`.
+or ignored file, or a tracked one changed before its own check. A change made
+during the move itself, to a file the move rewrites, can be lost. In every other
+case it leaves `main` and every file as they are and says why in `held`; only a
+fast-forward that git itself refuses has already advanced `origin/main`. It runs
+no hook, install, automatic maintenance or prune, so ignored files such as
+`node_modules` stay as they were and may lag behind `bun.lock`.
 
-`heldSince` dates the cause in `held`. It survives runs that cannot observe and
-starts again when the cause changes. Once it is an hour old, `rules-sync.js`
-tells each main session that runs in the folder, once per cause, what holds the
-folder and since when, and that whoever changed it puts it back, nobody else.
-Sessions elsewhere are not told, and nothing is sent outside OMP.
+`rules-sync.js` tells each main session that runs in the folder when it has not
+followed for an hour, once per cause: a cause in `held`, dated by `heldSince`
+until it changes, or a run that keeps failing (fetch, origin, service, overdue
+timer), counted from the last run that observed the folder
+(`freshness.json.ok`). A held folder is put back by whoever changed it, nobody
+else. Sessions elsewhere are not told, and nothing is sent outside OMP.
+
+To stop the moves at once, stop `atyrode-myparcelle-fetch.timer`; to take the
+behavior back, revert the change and apply, after which the timer only observes
+and sessions started from then on have neither the notice nor the
+[folder guard](#launch-folder-guard). With the timer stopped,
+`git -C ~/myParcelle reset --keep <commit>` puts the folder on an earlier commit
+(the receipt's `movedFrom` and the reflog name it) and refuses to overwrite a
+local change.
 
 Open ovnfs checkouts of the folder keep their tracked and untracked files
 across such a move. Ignored files are not captured: a checkout reads the
@@ -749,9 +759,10 @@ On `dev-01`, Home Manager installs
 `~/.omp/agent/extensions/launch-folder-guard.js`
 ([source](../modules/home/agent-tools/launch-folder-guard.js)). It refuses a
 `write`, `edit`, `ast_edit` or applying `lsp` call that names a path below
-`~/myParcelle`, the folder agent sessions start in, also from an `eval` cell's
-`tool.write` and from a subagent, and names the way instead: an own checkout,
-addressed by full path. The folder follows `origin/main` by itself
+`~/myParcelle`, the folder agent sessions start in, and an `ast_edit` that starts
+above it and so reaches into it; also from an `eval` cell's `tool.write` and from
+a subagent. The refusal names the way instead: an own checkout, addressed by full
+path. The folder follows `origin/main` by itself
 ([the timer](#session-rules-synchronization-rules-sync)), and one changed
 tracked file would stop it.
 

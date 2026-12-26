@@ -1,6 +1,8 @@
 # shellcheck shell=bash
 # The user service supplies the launch checkout, runtime receipt and observer cache.
-# Observes canonical main, then fast-forwards the launch checkout when nothing there can be lost.
+# Observes canonical main, then fast-forwards the launch checkout when it is on main and no tracked file
+# is changed; git stops if one changes before its own check. A change made during the move itself, to a
+# file the move rewrites, can be lost.
 set -euo pipefail
 umask 077
 checkout=$1
@@ -33,7 +35,7 @@ reject_receipt() {
 launch_path=$(realpath -m -- "$checkout") || reject_receipt
 receipt_dir=$(realpath -e -- "${state%/*}") || reject_receipt
 state="$receipt_dir/${state##*/}"
-if [[ "$receipt_dir/" == "$launch_path/"* || -L "$state" || -L "${state}.previous" || -L "${state}.held" ]] ||
+if [[ "$receipt_dir/" == "$launch_path/"* || -L "$state" || -L "${state}.previous" || -L "${state}.held" || -L "${state}.ok" ]] ||
   ! outside_git "$receipt_dir"; then
   reject_receipt
 fi
@@ -59,6 +61,14 @@ rules_differ=null
 held=''
 held_since=''
 moved_from=''
+# When the folder was last observed, or else when the watching began: rules-sync tells from it how long
+# the runs have been failing.
+mark_observed() {
+  local temporary
+  temporary=$(mktemp "${state}.ok.XXXXXX")
+  printf '%s\n' "$started" >"$temporary"
+  mv -fT -- "$temporary" "${state}.ok"
+}
 publish() {
   local reason=${1:-} description=${2:-} temporary
   temporary=$(mktemp "${state}.XXXXXX")
@@ -81,9 +91,11 @@ publish() {
     printf 'myParcelle start folder freshness is unknown: %s\n' "$description" >&2
     exit 1
   fi
+  mark_observed
 }
 
 started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+[[ -f "${state}.ok" ]] || mark_observed
 cd -P -- "$checkout" 2>/dev/null ||
   publish checkout-missing 'the launch checkout is missing or unreadable'
 launch_root=$PWD
@@ -172,10 +184,11 @@ behind=$count
 rules_differ=false
 [[ "$local_rules" == "$entry" ]] || rules_differ=true
 
-# The only writes to the launch checkout: with the usual modes of its files, no hooks, no housekeeping.
+# The only writes to the launch checkout: with the usual modes of its files, no hooks, no housekeeping
+# (fetch and merge both start it on their own unless `maintenance.auto` is off).
 git_write() (
   umask 022
-  git_here -C "$checkout" -c core.hooksPath=/dev/null -c gc.auto=0 -c maintenance.auto=false "$@"
+  git_here -C "$checkout" -c core.hooksPath=/dev/null -c maintenance.auto=false "$@"
 )
 
 # Fast-forward `main` to the observed commit, or say in `held` why the checkout is left as it is.
@@ -215,8 +228,9 @@ follow_main() {
     }
   done
   # The observer already holds the canonical commit. Not forced: a tracking ref that went elsewhere stays.
-  git_write fetch --quiet --no-tags --no-prune --no-recurse-submodules --no-write-fetch-head --no-auto-maintenance \
-    --refmap= "$cache" "$ref:refs/remotes/origin/main" >/dev/null 2>&1 || {
+  # One ref by name: however the folder is set to prune, no other name can go.
+  git_write fetch --quiet --no-tags --no-recurse-submodules --no-write-fetch-head \
+    "$cache" "$ref:refs/remotes/origin/main" >/dev/null 2>&1 || {
     held='refs/remotes/origin/main could not be advanced to the observed commit'
     return 0
   }

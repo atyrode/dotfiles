@@ -125,7 +125,7 @@ Usage:
   atyrode context [show] [--json]
   atyrode context render
   atyrode ovnfs checkout NAME --origin URL [--repo PATH] [--branch BRANCH]
-  atyrode ovnfs clean [--dry-run] [--min-age-hours N]
+  atyrode ovnfs clean [--dry-run] [--min-age-hours N] [--check-logs] [--source DIR]...
   atyrode session NAME --origin URL [--repo PATH] [-- OMP_ARGS...]
   atyrode operator show
   atyrode operator init
@@ -268,7 +268,9 @@ a remote nor in the source folder, or whose ignored files differ from the source
 folder's, caches, build output and check reports aside. It checks daemon
 liveness without autostarting, passes
 GIT_OPTIONAL_LOCKS=0 to git reads, and removes via ovnfs rm --if-id --if-touched
-(never --force or ovnfs prune).
+(never --force or ovnfs prune). --check-logs also keeps one whose reflogs or
+*_HEAD files name a commit held neither by the source folder nor on a remote;
+--source limits the run to the checkouts of DIR.
 operator is this device's own age identity, the one that edits secrets: every
 fixed host holds one, minted where it is used and never copied. On a Mac it is
 minted inside the Secure Enclave by age-plugin-se and asks for Touch ID on every

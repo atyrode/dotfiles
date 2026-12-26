@@ -245,6 +245,21 @@ _ovnfs_names() { # checkout_path
   _ovnfs_save_ids "$1" refs/omp/discarded
 }
 
+# Every commit a log or a *_HEAD file of the checkout's git directory names:
+# what an amend, a reset or a fetch left behind, under no ref.
+_ovnfs_logged_ids() { # checkout_path
+  local dir file id
+  dir="$(GIT_OPTIONAL_LOCKS=0 git -C "$1" rev-parse --absolute-git-dir 2>/dev/null)" || return 1
+  GIT_OPTIONAL_LOCKS=0 git -C "$1" rev-list --all --reflog --no-walk=unsorted 2>/dev/null || return 1
+  for file in "$dir"/*HEAD "$dir"/worktrees/*/*HEAD; do
+    [[ -e "$file" ]] || continue
+    [[ -r "$file" ]] || return 1
+    while read -r id _ || [[ -n "$id" ]]; do
+      [[ ! "$id" =~ ^[0-9a-f]{40}$ ]] || printf '%s\n' "$id"
+    done <"$file"
+  done
+}
+
 # Succeeds when nothing in or about the checkout speaks for keeping it; else
 # sets _ovnfs_skip_reason.
 _ovnfs_keeps() { # path source_path
@@ -313,8 +328,18 @@ _ovnfs_keeps() { # path source_path
     return 1
   fi
 
+  # rev-list --stdin stops at an empty line: the list must have none.
+  local more="$_ovnfs_only_fetched" logged
+  if [[ -n "${_ovnfs_check_logs:-}" ]]; then
+    if ! logged="$(_ovnfs_logged_ids "$path")"; then
+      _ovnfs_skip_reason="logs-unreadable"
+      return 1
+    fi
+    [[ -z "$logged" ]] || more+="${more:+$'\n'}$logged"
+  fi
+
   # Last, as it may fetch. Not in $(...), which would forget what was fetched.
-  if ! _ovnfs_last_copies "$path" "$source_path" "$_ovnfs_only_fetched"; then
+  if ! _ovnfs_last_copies "$path" "$source_path" "$more"; then
     _ovnfs_skip_reason="remote-unknown (cannot tell whether its copied refs hold the last copy of a commit)"
     return 1
   fi
@@ -450,10 +475,13 @@ ovnfs_cleanup_checkout_on_exit() { # checkout_path
 
 cmd_ovnfs_clean() {
   local dry_run=0 min_age_hours=24
+  # Read by _ovnfs_keeps, down the call chain.
+  local _ovnfs_check_logs=''
+  local -a sources=()
   while (($#)); do
     case "$1" in
       -h | --help)
-        printf '%s\n' 'Usage: atyrode ovnfs clean [--dry-run] [--min-age-hours N]'
+        printf '%s\n' 'Usage: atyrode ovnfs clean [--dry-run] [--min-age-hours N] [--check-logs] [--source DIR]...'
         return 0
         ;;
       -n | --dry-run)
@@ -469,6 +497,19 @@ cmd_ovnfs_clean() {
         min_age_hours="${1#--min-age-hours=}"
         shift
         ;;
+      --check-logs)
+        _ovnfs_check_logs=1
+        shift
+        ;;
+      --source)
+        [[ -n "${2:-}" ]] || die "$EX_USAGE" 'ovnfs clean: --source requires a value'
+        sources+=("$2")
+        shift 2
+        ;;
+      --source=?*)
+        sources+=("${1#--source=}")
+        shift
+        ;;
       *)
         die "$EX_USAGE" "ovnfs clean: unknown option: $1"
         ;;
@@ -477,7 +518,7 @@ cmd_ovnfs_clean() {
 
   [[ "$min_age_hours" =~ ^[0-9]+$ ]] || die "$EX_USAGE" 'ovnfs clean: --min-age-hours expects a non-negative integer'
 
-  local ovnfs listing now_epoch min_age_seconds
+  local ovnfs listing selected now_epoch min_age_seconds
   local name id path is_git touched source_path
   local removed=0 skipped=0
 
@@ -493,6 +534,7 @@ cmd_ovnfs_clean() {
   if ! jq -e 'type == "object" and ((.checkouts // []) | type == "array")' <<<"$listing" >/dev/null 2>&1; then
     die "$EX_UNAVAILABLE" 'ovnfs clean: malformed checkout listing'
   fi
+  selected="$(jq -nc '$ARGS.positional' --args "${sources[@]}")"
 
   now_epoch="$(date -u +%s)"
   min_age_seconds=$((min_age_hours * 3600))
@@ -515,8 +557,9 @@ cmd_ovnfs_clean() {
       printf 'skip %s: %s\n' "$name" "$_ovnfs_skip_reason"
     fi
   done < <(
-    jq -j '
+    jq -j --argjson sources "$selected" '
       (.checkouts // [])[]
+      | select($sources == [] or (.source as $source | any($sources[]; . == $source)))
       | (.name, "\u0000",
          (.id // ""), "\u0000",
          (.path // ""), "\u0000",
@@ -849,7 +892,7 @@ cmd_ovnfs() {
       cmd_ovnfs_clean "$@"
       ;;
     -h | --help | help)
-      printf '%s\n' 'Usage: atyrode ovnfs clean [--dry-run] [--min-age-hours N]' \
+      printf '%s\n' 'Usage: atyrode ovnfs clean [--dry-run] [--min-age-hours N] [--check-logs] [--source DIR]...' \
         '       atyrode ovnfs checkout NAME --origin URL [--repo PATH] [--branch BRANCH]'
       return 0
       ;;

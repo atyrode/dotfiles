@@ -661,6 +661,11 @@ let
     };
   }
   // lib.optionalAttrs isLinux {
+    # The daily run is a Linux user unit; its removals go through the built CLI.
+    atyrode-ovnfs-daily-clean = import ./atyrode/ovnfs-daily-clean.nix {
+      inherit pkgs;
+      inherit (pkgs) atyrode;
+    };
     # The resource guard evaluates the Linux module branch (earlyoom is a
     # Linux-only package), so it exists on Linux systems only.
     resource-guard = import ./atyrode/agent-resource-guard.nix {

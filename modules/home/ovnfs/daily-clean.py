@@ -159,11 +159,14 @@ def on_github(copy, source, url, keep):
         try:
             git(copy, "fetch", "-q", "--prune", "--no-tags", "--no-auto-gc", url, *specs, timeout=FETCH_SECONDS)
             break
-        except (Failed, subprocess.TimeoutExpired) as error:
-            reachable = subprocess.run(["git", "ls-remote", "--exit-code", url, "HEAD"], capture_output=True, env=ENV, timeout=300)
-            if reachable.returncode or attempt == 2:
+        except subprocess.TimeoutExpired as error:
+            raise Deferred(f"GitHub did not answer in time: {error}") from None
+        except Failed as error:
+            if subprocess.run(["git", "ls-remote", "--exit-code", url, "HEAD"], capture_output=True, env=ENV, timeout=300).returncode:
                 raise Deferred(f"GitHub did not answer: {error}") from None
-            # The remote answers, so the copy is what is broken: build it again.
+            # The remote answers, so the trouble is here: the copy is built again once, and then it is a full disk or worse.
+            if attempt == 2:
+                raise
             shutil.rmtree(copy)
     out = git(copy, "for-each-ref", "--format=%(objectname) %(refname)", "refs/pull/", *(f"refs/remotes/gh/{b}" for b in keep))
     tips = [line.split(" ", 1) for line in out.splitlines()]

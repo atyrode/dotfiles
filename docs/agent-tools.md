@@ -819,14 +819,22 @@ catching up.
 The primary agent, workers and small helpers have no chain, so none of them goes
 on with Luna, and OMP does not ask them at the reserve. With
 `retry.waitForUsageReset` they use Claude to its limit, wait for the first account
-that resets and go on by themselves. Nothing is held back meanwhile, and a refusal
-that names no reset time still stops the turn. The advisor, tiny, commit, widget,
-memory and vision keep Luna as their chain. The configured role values and
-fallback targets name subscription models only, never Fable or an API-credit
-provider; this is configuration, not a runtime exclusion (see
-[Deliberate Fable use](#deliberate-fable-use)). Model-specific chains take
-precedence over the role chain wherever the model is active and carry the
-active thinking level to the fallback model.
+that resets and go on by themselves. Nothing is held back meanwhile, and the wait
+has no limit of its own: with a single account it can last until the weekly reset.
+The turn stops only when neither the refusal nor the account's usage report gives
+a reset time.
+
+The missing chain counts for every failure, not only at a usage limit: in an
+outage, an overload or a safety refusal, and without a Claude login, nothing
+configured takes over for these roles. The same holds for a model picked by hand
+that relied on the primary agent's chain.
+
+The advisor, tiny, commit, widget, memory and vision keep Luna as their chain. The
+configured role values and fallback targets name subscription models only, never
+Fable or an API-credit provider; this is configuration, not a runtime exclusion
+(see [Deliberate Fable use](#deliberate-fable-use)). Model-specific chains take
+precedence over the role chain wherever the model is active and carry the active
+thinking level to the fallback model.
 
 The declaration also enables the Git guard to protect uncommitted work in
 shared main checkouts and automatic recall relevance filtering to keep
@@ -892,7 +900,8 @@ API key. The per-call allowlist still lists these selectors, but listing grants
 nothing: a per-call model also needs an independent grant, and the `plan` role
 no longer supplies one for the API Fable selectors, so a per-call Fable now
 needs an independently granted matching parent model. A per-call model opts the
-worker out of its role's fallback, so it fails instead of recovering.
+worker out of its role's fallback, so nothing takes over when it fails; at a usage
+limit it waits for the reset like the others.
 
 `anthropic-api` and `anthropic-api-2` hold one account's API key each. They are
 separate provider ids because OMP never uses an API key stored under

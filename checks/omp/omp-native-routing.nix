@@ -207,7 +207,7 @@ pkgs.runCommand "check-omp-native-routing"
       .value as $chains
       | $chains.default == ["openai-codex/gpt-6-luna:high"]
         and $chains.task == ["openai-codex/gpt-6-luna:high"]
-        and $chains.smol == ["openai-codex/gpt-6-luna:low"]
+        and $chains.smol == ["openai-codex/gpt-6-luna:high"]
         and $chains.vision == ["openai-codex/gpt-6-luna:low"]
         and $chains.advisor == ["openai-codex/gpt-6-luna:low"]
         and $chains.plan == ["anthropic/claude-opus-5-6:high", "openai-codex/gpt-6-luna:xhigh"]

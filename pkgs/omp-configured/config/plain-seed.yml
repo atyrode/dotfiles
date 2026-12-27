@@ -180,7 +180,7 @@ retry:
     task:
       - openai-codex/gpt-6-luna:high
     smol:
-      - openai-codex/gpt-6-luna:low
+      - openai-codex/gpt-6-luna:high
     advisor:
       - openai-codex/gpt-6-luna:low
     tiny:

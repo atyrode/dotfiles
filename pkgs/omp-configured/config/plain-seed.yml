@@ -150,14 +150,20 @@ modelRoles:
 
 # Chain keys and entries name only baseline models every login can serve
 # (Anthropic subscription models and Codex Luna): OMP warns at startup about a
-# key or entry the signed-in account's plan does not include. Every role's chain
-# reaches the other provider, including the single-entry widget, memory and
-# vision chains, so routing can continue when either provider or just the
-# primary model is unavailable.
+# key or entry the signed-in account's plan does not include. The primary agent,
+# workers and small helpers have no chain, and planning and review only Opus:
+# they use Claude to its limit and then wait for it instead of going on with
+# Luna. The advisor and the small service roles keep Luna, so that they never
+# wait.
 retry:
   enabled: true
   modelFallback: true
   fallbackRevertPolicy: cooldown-expiry
+  # At a hard usage limit with no model left to try, wait for the reset the
+  # refusal names, however far off, and go on. A refusal that names no time still
+  # stops the turn. A role without a chain has nothing to switch to, so OMP does
+  # not ask at the reserve either.
+  waitForUsageReset: true
   # Fall through to available accounts and then these model chains before
   # hard exhaustion. The reserve is a preference for when to switch models,
   # not a spending gate: with the confirm policy OMP asks before switching
@@ -168,19 +174,14 @@ retry:
   usageReservePct: 5
   usageReservePolicy: confirm
   fallbackChains:
-    default:
-      - openai-codex/gpt-6-luna:high
+    default: []
     # Keep planning and review's role-level chains identical.
     plan:
       - anthropic/claude-opus-5-6:high
-      - openai-codex/gpt-6-luna:xhigh
     slow:
       - anthropic/claude-opus-5-6:high
-      - openai-codex/gpt-6-luna:xhigh
-    task:
-      - openai-codex/gpt-6-luna:high
-    smol:
-      - openai-codex/gpt-6-luna:high
+    task: []
+    smol: []
     advisor:
       - openai-codex/gpt-6-luna:low
     tiny:

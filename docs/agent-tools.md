@@ -809,17 +809,21 @@ entry that names a model the account's plan does not include, so chains name
 only baseline models every login can serve, Anthropic subscription models and
 Codex Luna.
 
-The primary agent uses Opus at medium effort, with Luna at high as its
-alternative. Review and planning prefer Astra at xhigh and use Opus at High
-effort where Astra is not served; their chain is Opus, then Luna at xhigh. The
-advisor prefers Terra at low effort and uses Haiku at low effort otherwise,
-with Luna as its chain; it does not block the primary agent while catching up.
-Workers use Sonnet 5.6 at High effort, falling back to Luna. Small helpers
-(`scout` and `sonic`, role `smol`) use Haiku at medium effort, with Luna at high
-as their chain. Each role can fall back to the other provider, including widget,
-memory and vision. The configured role values and fallback targets name
-subscription models only, never Fable or an API-credit provider; this is
-configuration, not a runtime exclusion (see
+The primary agent uses Opus at medium effort. Review and planning prefer Astra at
+xhigh and use Opus at High effort where Astra is not served, which is also their
+chain. Workers use Sonnet 5.6 at High effort. Small helpers (`scout` and `sonic`,
+role `smol`) use Haiku at medium effort. The advisor prefers Terra at low effort
+and uses Haiku at low effort otherwise; it does not block the primary agent while
+catching up.
+
+The primary agent, workers and small helpers have no chain, so none of them goes
+on with Luna, and OMP does not ask them at the reserve. With
+`retry.waitForUsageReset` they use Claude to its limit, wait for the first account
+that resets and go on by themselves. Nothing is held back meanwhile, and a refusal
+that names no reset time still stops the turn. The advisor, tiny, commit, widget,
+memory and vision keep Luna as their chain. The configured role values and
+fallback targets name subscription models only, never Fable or an API-credit
+provider; this is configuration, not a runtime exclusion (see
 [Deliberate Fable use](#deliberate-fable-use)). Model-specific chains take
 precedence over the role chain wherever the model is active and carry the
 active thinking level to the fallback model.

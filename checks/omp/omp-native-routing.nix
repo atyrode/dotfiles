@@ -205,18 +205,20 @@ pkgs.runCommand "check-omp-native-routing"
     ' >/dev/null || { echo 'seed modelRoles: plan and slow must prefer Astra xhigh then Opus High, the advisor Terra low then Haiku low, task Sonnet 5.6 High, default unchanged, and no configured role may name Fable or an API-credit provider' >&2; exit 1; }
     seed_get retry.fallbackChains | jq -e '
       .value as $chains
-      | $chains.default == ["openai-codex/gpt-6-luna:high"]
-        and $chains.task == ["openai-codex/gpt-6-luna:high"]
-        and $chains.smol == ["openai-codex/gpt-6-luna:high"]
+      | $chains.default == []
+        and $chains.task == []
+        and $chains.smol == []
         and $chains.vision == ["openai-codex/gpt-6-luna:low"]
         and $chains.advisor == ["openai-codex/gpt-6-luna:low"]
-        and $chains.plan == ["anthropic/claude-opus-5-6:high", "openai-codex/gpt-6-luna:xhigh"]
+        and $chains.plan == ["anthropic/claude-opus-5-6:high"]
         and $chains.plan == $chains.slow
         and ([$chains | keys[], $chains[][]] | all(test("gpt-6\\.[0-9]") | not))
         and ([$chains[][]] | all(test("fable|anthropic-api") | not))
         and all($chains["anthropic-api/claude-fable-5-2", "anthropic-api-2/claude-fable-5-2", "anthropic/claude-fable-5-2"];
           . == ["anthropic/claude-opus-5-6", "openai-codex/gpt-6-luna"])
-    ' >/dev/null || { echo 'seed fallbacks: chain keys and entries name only baseline models (Anthropic and Codex Luna), never a plan-dependent Codex model; every role keeps a cross-provider target; plan matches slow; no Fable or API-credit targets; a hand-selected Fable keeps its subscription recovery chain' >&2; exit 1; }
+    ' >/dev/null || { echo 'seed fallbacks: chain keys and entries name only baseline models (Anthropic and Codex Luna), never a plan-dependent Codex model; the primary agent, workers and small helpers have no chain and planning and review only Opus; plan matches slow; no Fable or API-credit targets; a hand-selected Fable keeps its subscription recovery chain' >&2; exit 1; }
+    seed_get retry.waitForUsageReset | jq -e '.value == true' >/dev/null \
+      || { echo 'seed must wait for a usage reset: the primary agent and its workers have no other model to go on with' >&2; exit 1; }
     seed_get retry.usageReservePct | jq -e '.value == 5' >/dev/null \
       || { echo 'seed usage reserve must stay 5' >&2; exit 1; }
     seed_get retry.usageReservePolicy | jq -e '.value == "confirm"' >/dev/null \

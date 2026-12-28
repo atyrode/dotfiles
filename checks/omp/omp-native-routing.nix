@@ -200,9 +200,9 @@ pkgs.runCommand "check-omp-native-routing"
         and .default == "anthropic/claude-opus-5-6:medium"
         and .plan == "openai-codex/gpt-6.3-astra:xhigh, anthropic/claude-opus-5-6:high"
         and .plan == .slow
-        and .advisor == "openai-codex/gpt-6.1-terra:low, anthropic/claude-haiku-5-5:low"
+        and .advisor == "anthropic/claude-sonnet-5-6:high"
         and all(.[]; test("fable|anthropic-api") | not)
-    ' >/dev/null || { echo 'seed modelRoles: plan and slow must prefer Astra xhigh then Opus High, the advisor Terra low then Haiku low, task Sonnet 5.6 High, default unchanged, and no configured role may name Fable or an API-credit provider' >&2; exit 1; }
+    ' >/dev/null || { echo 'seed modelRoles: plan and slow must prefer Astra xhigh then Opus High, advisor and task Sonnet 5.6 High, default unchanged, and no configured role may name Fable or an API-credit provider' >&2; exit 1; }
     seed_get retry.fallbackChains | jq -e '
       .value as $chains
       | $chains.default == []

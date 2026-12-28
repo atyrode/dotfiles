@@ -60,10 +60,11 @@ Run `agy models` to see the IDs available to the current account and CLI.
 Check `agy usage` before a substantial batch, using the policy's decision-field
 projection; check both the weekly and five-hour windows for the relevant pool.
 The CLI has shown separate pools for **Gemini Models** and **Claude and GPT
-models**. Reuse one reading across the batch and its tiny dispatches; refresh it
-on a limit, a reset or a stale reading. Reduce or defer the batch if the
-relevant headroom is low against its time to reset. Use `agy changelog` to
-check CLI behavior for the installed version.
+models**. The policy's projection selects only the Gemini pool; for a Claude
+run, select the other one the same way. Reuse one reading across the batch and
+its tiny dispatches; refresh it on a limit, a reset or a stale reading. Reduce
+or defer the batch if the relevant headroom is low against its time to reset.
+Use `agy changelog` to check CLI behavior for the installed version.
 
 Example catalog from `agy models` on 2026-12-08; the live list takes precedence.
 The brace lists below describe ID suffixes, not arguments to pass verbatim.
@@ -83,9 +84,12 @@ Gemini and Orchestrator task fit, and
 Claude models. Choose a lower thinking level for quick work and a higher
 one when deeper reasoning is needed. Orchestrator's planner and executor
 effort are configured in `agy`, not by standalone `--effort`.
-Use Claude through OMP's configured providers for OMP workers, not as the
-delegated model inside `agy`. Pick from the live `agy models` catalog:
-Hydrogen for routine work, Neon for complex work.
+Claude inside `agy` draws on a pool of its own, apart from OMP's configured
+providers. Use it there for first drafts and first readings only, with the
+newest Opus or Sonnet that `agy models` lists and the same eligibility,
+supervision and independent OMP review as a Gemini run. OMP workers themselves
+and every final review stay on OMP's own providers. Among the Gemini models,
+pick Hydrogen for routine work and Neon for complex work.
 
 ## Give each task a visible OMP worker
 
@@ -109,7 +113,7 @@ supervision, final review and verification still run on OMP.
 For parallel work, assign independent tasks and ownership to named OMP
 workers, with separate isolated checkouts for parallel writes. The parent
 reconciles the results. Each worker supervises one `agy` process at a time,
-using a listed standalone Gemini model appropriate to its task.
+using a listed standalone model appropriate to its task.
 
 Only named OMP workers appear in OMP's agent tree. `agy`'s internal steps and
 subagents do not. Reserve Antigravity's
@@ -140,7 +144,7 @@ view, the operator can opt in with `agy remote-control start --session`.
 
 Hand off **one whole task** in one prompt. For example, delegate a read-only
 parser review and ask for file and line evidence for regressions. Set `task`
-to the handoff above and `model_id` to a listed standalone Gemini ID:
+to the handoff above and `model_id` to a listed standalone model ID:
 
 ```sh
 agy --mode plan --model "$model_id" -p "$task" --output-format stream-json

@@ -156,7 +156,7 @@ pkgs.runCommand "check-agent-resource-guard" { } ''
   test -n "$sysIgnore"
   test -n "$sysPrefer"
   # earlyoom matches the kernel comm, truncated to 15 characters.
-  for expendable in bun node chrome chromium MainThread nix qemu-system-x86 qemu-system-aarch64; do
+  for expendable in bun node chrome chromium MainThread nix tsgo qemu-system-x86 qemu-system-aarch64; do
     grep -Eq -- "$sysPrefer" <<<"$expendable"
   done
   # Session anchors and the machine services a root guard could now reach.

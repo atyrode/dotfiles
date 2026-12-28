@@ -70,11 +70,13 @@
 # are what actually grows, and each is recreated on demand: those are
 # preferred, largest first. `MainThread` is preferred because Node renames the
 # main thread of the TypeScript servers, which are routinely the single largest
-# processes here. Patterns are anchored to the whole process name (the kernel's
-# 15-character comm), so Chromium's `chromium` processes need their own entry
-# (`chrome` alone never matches) and QEMU's `qemu-system-x86_64` arrives
-# truncated, hence `qemu-system-.*`. `nix` is the client only; `nix-daemon` is
-# not matched.
+# processes here. `tsgo`, the native TypeScript compiler, runs under its own
+# name and holds over 3 GiB during a large type check; left neutral, a
+# preferred worker a fraction of its size goes first. Patterns are anchored to
+# the whole process name (the kernel's 15-character comm), so Chromium's
+# `chromium` processes need their own entry (`chrome` alone never matches) and
+# QEMU's `qemu-system-x86_64` arrives truncated, hence `qemu-system-.*`. `nix`
+# is the client only; `nix-daemon` is not matched.
 #
 # User guard. Unchanged by #955 on purpose: score-based selection with --avoid,
 # no --sort-by-rss and no `qemu-system-.*`. Unprivileged, it can only stop its
@@ -85,7 +87,7 @@
 # that from happening. A host where that matters moves to the system guard.
 let
   systemIgnore = "^(sshd|sshd-session|systemd.*|dbus.*|zsh|tmux.*|omp|tern|ovnfs|dockerd|containerd.*|rootlesskit|slirp4netns|caddy|nsncd)$";
-  systemPrefer = "^(bun|node|chrome|chromium|MainThread|nix|qemu-system-.*)$";
+  systemPrefer = "^(bun|node|chrome|chromium|MainThread|nix|tsgo|qemu-system-.*)$";
 in
 {
   memoryPercent = 15;

@@ -129,14 +129,15 @@ task:
 # change on an account needs no edit here. Review (slow) and planning
 # (plan) prefer Astra at xhigh, a different provider than the primary agent,
 # and use Opus at High effort where Astra is not served. The advisor and
-# workers (task) run Sonnet 5.6 at High effort. Role values name subscription
-# models only, never Fable or an API-credit provider. That is configuration,
-# not a runtime exclusion: if resolution fails, OMP can use whatever model is
-# available, and /plan keeps the current model when no listed model resolves.
+# workers (task) run Sonnet 5.6 at High effort, the small helpers (smol) at
+# Medium effort. Role values name subscription models only, never Fable or an
+# API-credit provider. That is configuration, not a runtime exclusion: if
+# resolution fails, OMP can use whatever model is available, and /plan keeps
+# the current model when no listed model resolves.
 modelRoles:
   default: anthropic/claude-opus-5-6:medium
   advisor: anthropic/claude-sonnet-5-6:high
-  smol: anthropic/claude-haiku-5-5:medium
+  smol: anthropic/claude-sonnet-5-6:medium
   slow: openai-codex/gpt-6.3-astra:xhigh, anthropic/claude-opus-5-6:high
   task: anthropic/claude-sonnet-5-6:high
   plan: openai-codex/gpt-6.3-astra:xhigh, anthropic/claude-opus-5-6:high

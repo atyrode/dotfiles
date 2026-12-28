@@ -223,7 +223,10 @@ in
           "fleet-reporter"
           "kroissant"
         ];
-        atyrode = [ "dotfiles" ];
+        atyrode = [
+          "dotfiles"
+          "tern-omp-quota"
+        ];
       };
       description = "Accounts the App is installed on (each gets a socket) and the repositories agents may use there.";
     };

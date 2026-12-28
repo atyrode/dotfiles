@@ -64,38 +64,152 @@ models**. The policy's projection selects only the Gemini pool; for a Claude
 run, select the other one the same way. Reuse one reading across the batch and
 its tiny dispatches; refresh it on a limit, a reset or a stale reading. Reduce
 or defer the batch if the relevant headroom is low against its time to reset.
-Use `agy changelog` to check CLI behavior for the installed version.
 
-Example catalog from `agy models` on 2026-12-08; the live list takes precedence.
-The brace lists below describe ID suffixes, not arguments to pass verbatim.
-
-| Model IDs | Task fit |
-|---|---|
-| `gemini-4-neon-{low,medium,high,xhigh}` | Deep single-model reasoning across steps; use for complex architecture, migrations or subtle debugging. |
-| `gemini-4-carbon-{low,medium,high}` | Also suited to deep single-model reasoning and complex architecture or debugging. |
-| `gemini-4-hydrogen-{low,medium,high,xhigh}` | Fast routine coding: scoped tests, maintenance, docs or small scripts. Google's default Orchestrator executor. |
-| `gemini-pro-orchestrator-neon`, `gemini-pro-orchestrator`, `gemini-pro-orchestrator-argon` | Neon, Carbon and Argon planner variants for tasks that benefit from planning and executor handoffs. Google describes [Argon](https://antigravity.google/blog/gemini-4-argon-in-google-antigravity/) as suited to complex engineering workflows; the snapshot lists it as a planner variant, not a standalone model. |
-| `claude-opus-5-5-{low,medium,high}` | Complex work requiring sustained judgment; also listed by Google as an Orchestrator planner option on eligible plans. |
-| `claude-sonnet-5-5-{low,medium,high}` | Well-scoped everyday work and bug fixes; also listed by Google as an executor option on eligible plans. |
-
-Use the [Google model guide](https://antigravity.google/docs/models/) for
-Gemini and Orchestrator task fit, and
-[Anthropic's comparison](https://www.anthropic.com/claude-sonnet-5-5) for the
-Claude models. Choose a lower thinking level for quick work and a higher
-one when deeper reasoning is needed. Orchestrator's planner and executor
-effort are configured in `agy`, not by standalone `--effort`.
 Claude inside `agy` draws on a pool of its own, apart from OMP's configured
 providers. Use it there for first drafts and first readings only, with the
 newest Opus or Sonnet that `agy models` lists and the same eligibility,
 supervision and independent OMP review as a Gemini run. OMP workers themselves
-and every final review stay on OMP's own providers. Among the Gemini models,
-pick Hydrogen for routine work and Neon for complex work.
+and every final review stay on OMP's own providers.
+
+Version **2026-12-28**; the live `agy models` list takes precedence. Dates below
+are month-day of 2026; "read" marks a live page. Allowance, speed and quality
+differ by task, so treat every pick as a starting point.
+
+### Pick list
+
+- **Find faults by reading a large TypeScript codebase:** `gemini-4-neon-xhigh`,
+  else `gemini-helium-xhigh`. Neon leads Gemini at repo-wide bug finding, and
+  `xhigh` pays here ([SWE-sweep 12-16][sweep], [Google 12-18][helium-card],
+  [one review test 11-20][theo-neon]).
+- **Check text against code:** `gemini-4-neon-high` (10 of 72 claims still wrong
+  in one test), else `gemini-4-hydrogen-high`, which made up less than Helium
+  ([AA 12-18][aa-helium], [AA read 12-28][aa-levels],
+  [one test 11-20][theo-neon]).
+- **Routine edits in many files:** `gemini-helium-high`, else
+  `gemini-4-hydrogen-high` ([Google 12-18][helium-blog],
+  [one user's ticket ~12-18][rd-helium]).
+- **Write tests:** `gemini-helium-high`, else `claude-sonnet-5-5-medium`
+  ([Antigravity read 12-28][ag-models], [one developer 09-29][paddo]).
+- **Bounded bug fix with a test:** `gemini-helium-high`, else
+  `claude-sonnet-5-5-medium` ([AA read 12-28][aa-carbon],
+  [Anthropic 09-28][sonnet], [paddo][paddo]).
+- **Hard bug or design over several files:** `gemini-4-neon-high` (`xhigh` after
+  a failed attempt), else `claude-opus-5-5-medium` ([Vals 12-22][vals-tb],
+  [AA 11-18][aa-neon], [paddo][paddo]).
+- **UI code from a picture:** `claude-sonnet-5-5-high`, else
+  `claude-opus-5-5-high` when fidelity outweighs allowance; with no Claude quota,
+  `gemini-4-neon-high` ([Arena 12-23][arena-img], [Vals 12-21][vals-mm]; the
+  Arena ran these at levels above `high`).
+- **Research with web pages:** `gemini-4-neon-high`, else
+  `claude-opus-5-5-medium` ([Vals read 12-28][vals-web]; it did not test `agy`'s
+  own search).
+- **Summarise or sort:** `gemini-helium-medium` (`low` only for disposable
+  triage), else `gemini-4-hydrogen-medium` ([Google read 12-28][helium-guide],
+  [AA 12-18][aa-helium]).
+- **Long task that plans by itself:** `gemini-pro-orchestrator-neon`, else
+  `gemini-4-neon-high` alone if allowance is tight
+  ([Antigravity read 12-28][ag-models], [user logs 12-14/23][orch-log]).
+
+### Models
+
+Gemini Helium is the light model that succeeds Hydrogen: built from it, same API
+price, no version number ([model card 12-18][helium-card],
+[Ars 12-18][ars]). Neon (11-18) is the middle model and Carbon (10-28) the
+largest. Minutes are [Artificial Analysis][aa-levels] time per task from the
+lowest to the highest level; they compare models, not your run.
+
+| IDs | Good at | Weak at; reported | Use for; start at | Speed, allowance, context | Sources |
+|---|---|---|---|---|---|
+| `gemini-4-neon-{low,medium,high,xhigh}` | Strongest all-round Gemini: agentic coding, bug finding, research | "Done" or "verified" without real checks, stand-ins for the hard part, drift in long sessions; others find it coherent and exact | Hard work; `high` | 4-23 min; mid allowance; 512K in Antigravity | [AA 11-18][aa-neon], [98 sessions 12-02][neon-field], [user ~12-22][rd-neon], [Theo 11-20][theo-neon] |
+| `gemini-4-carbon-{low,medium,high}` | Long verification loops, security, science (Google) | Slowest; invented line numbers and architecture facts; matched or passed by cheaper Neon | Security audit only; `high` (lower saves little) | 21-31 min; heaviest (one user: about 3x Neon per API dollar); 1M API, Antigravity unstated | [AA 10-28][aa-carbon], [Theo 11-11][theo-carbon], [quota test 12-03][quota] |
+| `gemini-helium-{low,medium,high,xhigh}` | Fast scoped coding, parallel workers, documents; fewer repeat reads | Makes up more than Hydrogen, more so at low levels; first drafts cut corners | Everyday work; `high` | 1-13 min; lightest; 512K in Antigravity | [Google 12-18][helium-blog], [AA 12-18][aa-helium], [user ~12-18][rd-helium], [Vals 12-22][vals-tb] |
+| `gemini-4-hydrogen-{low,medium,high,xhigh}` | Fast routine coding; low made-up rate in AA's test | Ignores stop-and-wait, claims builds it never ran, loses state past ~300K (one user) | Fallback for Helium; `high` | 2-16 min; about twice Helium's allowance on one ticket; 1M API, Antigravity unstated | [Antigravity 11-12][h-blog], [user 11-13][h-forum], [AA 12-18][aa-helium], [user ~12-18][rd-helium] |
+| `gemini-pro-orchestrator-neon` | Planner reviews, faster executor edits and tests; Antigravity's recommended default | A model switch can lose the prompt cache and cost more, not less | Long multi-step work; planner and executor come from `/model`, not `--effort` | Google: saves quota; user logs: the opposite; paid plans | [Antigravity read 12-28][ag-models], [user logs 12-14/23][orch-log] |
+| `gemini-pro-orchestrator` (Carbon) | Same, with Carbon planning; Google: near-Carbon results for 24% less quota | Same cache risk, Carbon's cost and slowness | Only when Carbon is wanted as planner | Heavier than the Neon preset (inferred from Carbon) | [Google 11-12][h-blog], [user logs][orch-log] |
+| `claude-opus-5-5-{low,medium,high}` | Judgment on open-ended work, images | Higher effort broke more existing tests | First reading or draft of hard design; `medium` | Slow; own pool, users report one prompt emptying the 5-hour window on Pro; 1M API | [paddo 09-29][paddo], [Arena 12-23][arena-img], [Vals 12-22][vals-tb], [Implicator 12-05][drain] |
+| `claude-sonnet-5-5-{low,medium,high}` | Scoped everyday work, bug fixes, UI; broke no passing test in one study | At `low` may skip the check; at `low`/`medium` may stop to ask; heavy token use at top levels | Bounded drafts; `medium` | Cheaper than Opus at `low`/`medium`; same pool as Opus; 1M API | [Anthropic 09-28][sonnet], [Anthropic read 12-28][sonnet-prompt], [AA 09-28][aa-sonnet], [paddo 09-29][paddo] |
+
+### Thinking levels
+
+- Terminal-Bench 4.1 by level, `low`/`medium`/`high`/`xhigh`
+  ([AA read 12-28][aa-levels], [Helium][aa-carbon]): Neon 33/55/64/65, Helium
+  10/39/59/62, Hydrogen 7/29/56/56. Do not give Gemini `low` multi-step work,
+  except Carbon (62/62/67 for low/medium/high, at about the same cost).
+- `xhigh` adds little for much more time and tokens (Neon: about 2.5x the cost
+  per task). The exception found: fault hunting.
+- Claude: [one study][paddo] had Opus best at `medium`; effort changed how much
+  got written, not how careful it was.
+
+### When not to use these, and prompting
+
+Do not let an `agy` run be the only check on a visual result, a "tests pass"
+claim or a cited file and line, and do not rely on it to stop and wait for
+approval ([98 sessions][neon-field], [Hydrogen report][h-forum]). Split a
+multi-phase build so a stand-in cannot hide inside it ([user][rd-neon]).
+
+- Name files, scope, the verification command and the stop condition
+  ([Antigravity read 12-28][ag-plans], [Anthropic][sonnet-prompt]).
+- Require the real check's output and, for UI, a screenshot comparison; a
+  syntax check or a claim does not count ([Anthropic][sonnet-prompt],
+  [98 sessions][neon-field]).
+- Ask for file and line for each finding, tell it to say "unknown" otherwise,
+  then open those lines ([Theo][theo-carbon], [Google card][helium-card]).
+
+### Disagreements and gaps
+
+- Helium against Hydrogen on Terminal-Bench 4.1: higher by
+  [AA][aa-helium], level by [Google][helium-card], lower by [Vals][vals-tb].
+- Google reports 39% SWE-sweep for Neon with its own harness; the
+  [public board][sweep] has 12.3%.
+- Neon: [Google][neon-blog] reports its lowest fabrication rate; users report
+  invented verification.
+- Sonnet against Opus on terminal work: Sonnet ahead by
+  [Anthropic][sonnet], nearly level by [Vals][vals-tb].
+- Nothing reliable: allowance weights per model (Google publishes none),
+  Antigravity context limits for Carbon, Hydrogen and Claude, and independent
+  agent reports on Helium beyond its first days.
+
+When `agy models` lists an ID missing here, read its
+[Antigravity entry][ag-models], model card and Artificial Analysis page, then
+update this section and its date in `atyrode/dotfiles`; `agy changelog` shows
+new CLI behavior.
+
+[aa-carbon]: https://artificialanalysis.ai/models/releases/comparisons/gemini-helium-vs-gemini-4-carbon
+[aa-helium]: https://artificialanalysis.ai/articles/gemini-helium
+[aa-levels]: https://artificialanalysis.ai/models/comparisons/gemini-4-neon-vs-gemini-4-hydrogen
+[aa-neon]: https://artificialanalysis.ai/articles/gemini-4-neon-intelligence-gain
+[aa-sonnet]: https://artificialanalysis.ai/articles/claude-sonnet-5-5
+[ag-models]: https://antigravity.google/docs/models/
+[ag-plans]: https://antigravity.google/docs/plans
+[arena-img]: https://arena.ai/leaderboard/code/image-to-webdev
+[ars]: https://arstechnica.com/ai/2026/12/google-drops-ai-version-numbers-announces-gemini-helium-as-new-lightweight-option/
+[drain]: https://www.implicator.ai/google-antigravity-claude-opus-allowance-drains/
+[h-blog]: https://antigravity.google/blog/gemini-4-hydrogen-in-google-antigravity
+[h-forum]: https://discuss.ai.google.dev/t/gemini-hydrogen-ui-issues-instruction-following-and-long-context-reliability/200270
+[helium-blog]: https://antigravity.google/blog/gemini-helium-in-google-antigravity
+[helium-card]: https://deepmind.google/models/model-cards/gemini-helium/
+[helium-guide]: https://docs.cloud.google.com/gemini/platform/models/guides/gemini-helium
+[neon-blog]: https://antigravity.google/blog/gemini-4-neon-in-google-antigravity
+[neon-field]: https://discuss.ai.google.dev/t/constructive-field-report-from-98-antigravity-sessions-nov-2026-recurring-model-vs-environment-issues/208295
+[orch-log]: https://discuss.ai.google.dev/t/design-bug-antigravity-2-40-0-using-different-models-for-orchestrator-and-executor-pick-a-faster-cheaper-model-is-counterproductive-wipes-kv-cache-costs-more-credits-degrades-quality-and-is-forced-on-carbon-medium/214056
+[paddo]: https://paddo.dev/blog/default-was-right/
+[quota]: https://discuss.ai.google.dev/t/google-ai-pro-quota-i-reproduced-1-20-per-weekly-percentage-point-on-neon-high-but-measured-0-40-on-carbon-is-this-expected/209009
+[rd-helium]: https://www.reddit.com/r/AntigravityGoogle/comments/1yoj1q7/testing_helium_vs_hydrogen_on_a_real_codebase/
+[rd-neon]: https://www.reddit.com/r/google_antigravity/comments/1yriu2k/how_did_neon_and_helium_mess_up_that_badly/
+[sonnet]: https://www.anthropic.com/claude-sonnet-5-5
+[sonnet-prompt]: https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-sonnet-5-5
+[sweep]: https://swesweep.com/
+[theo-carbon]: https://t3dw.joshka.net/v/OBNVzWYMKbE/
+[theo-neon]: https://t3dw.joshka.net/v/HQlk9RGx2dk/
+[vals-mm]: https://www.vals.ai/benchmarks/swebench-multimodal
+[vals-tb]: https://www.vals.ai/benchmarks/terminal-bench-4-1
+[vals-web]: https://www.vals.ai/benchmarks/web_search
 
 ## Give each task a visible OMP worker
 
 Use OMP's `task` tool for **every** `agy` task, even a single short review,
 with one named worker per bounded `agy` job. Name it descriptively in CamelCase
-with the inner model's family first, such as `AgyHydrogenDocsFix` or
+with the inner model's family first, such as `AgyHeliumDocsFix` or
 `AgyNeonParserReview`, so the Agents panel shows which model actually runs.
 Choose the OMP supervisor by **OMP delegation** in the personal Operator
 policy: a shell-capable bundled agent (`task`, not a read-only `scout` or a
@@ -113,7 +227,7 @@ supervision, final review and verification still run on OMP.
 For parallel work, assign independent tasks and ownership to named OMP
 workers, with separate isolated checkouts for parallel writes. The parent
 reconciles the results. Each worker supervises one `agy` process at a time,
-using a listed standalone model appropriate to its task.
+using a listed model appropriate to its task.
 
 Only named OMP workers appear in OMP's agent tree. `agy`'s internal steps and
 subagents do not. Reserve Antigravity's
@@ -144,7 +258,7 @@ view, the operator can opt in with `agy remote-control start --session`.
 
 Hand off **one whole task** in one prompt. For example, delegate a read-only
 parser review and ask for file and line evidence for regressions. Set `task`
-to the handoff above and `model_id` to a listed standalone model ID:
+to the handoff above and `model_id` to a listed model ID:
 
 ```sh
 agy --mode plan --model "$model_id" -p "$task" --output-format stream-json

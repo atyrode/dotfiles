@@ -811,10 +811,9 @@ Codex Luna.
 
 The primary agent uses Opus at medium effort. Review and planning prefer Astra at
 xhigh and use Opus at High effort where Astra is not served, which is also their
-chain. Workers use Sonnet 5.6 at High effort. Small helpers (`scout` and `sonic`,
-role `smol`) use Haiku at medium effort. The advisor prefers Terra at low effort
-and uses Haiku at low effort otherwise; it does not block the primary agent while
-catching up.
+chain. Workers and the advisor use Sonnet 5.6 at High effort; the advisor does not
+block the primary agent while catching up. Small helpers (`scout` and `sonic`,
+role `smol`) use Haiku at medium effort.
 
 The primary agent, workers and small helpers have no chain, so none of them goes
 on with Luna, and OMP does not ask them at the reserve. With

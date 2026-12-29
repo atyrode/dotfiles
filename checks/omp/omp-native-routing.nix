@@ -211,6 +211,7 @@ pkgs.runCommand "check-omp-native-routing"
         and $chains.smol == []
         and $chains.vision == ["openai-codex/gpt-6-luna:low"]
         and $chains.advisor == ["openai-codex/gpt-6-luna:low"]
+        and $chains.judge == ["openai-codex/gpt-6-luna:low"]
         and $chains.plan == ["anthropic/claude-opus-5-6:high"]
         and $chains.plan == $chains.slow
         and ([$chains | keys[], $chains[][]] | all(test("gpt-6\\.[0-9]") | not))

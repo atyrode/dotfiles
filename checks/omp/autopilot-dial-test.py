@@ -221,12 +221,13 @@ with tempfile.TemporaryDirectory(prefix="autopilot-dial-") as temporary:
     with Session(home, persist=True) as session:
         starts(session.ask("hello"))
         first = session.rpc.request("get_state")["sessionFile"]
-        before = switch.read_bytes()
+        before, seen = switch.read_bytes(), len(session.notes)
         session.send("/Away Chat ")
         session.drain()
         require(switch.read_bytes() == before, "a choice for one chat changed the machine's state")
         require(session.statuses[-1] == "away · only this chat", f"the difference is not shown: {session.statuses}")
-        require(session.notes[-1] == "away: this chat only", f"the reach is not named: {session.notes}")
+        # A change to away also starts the check for lost requests, which may add its own line.
+        require("away: this chat only" in session.notes[seen:], f"the reach is not named: {session.notes}")
         starts(session.ask("go on"), AWAY)
 
         # A new chat starts with the machine's state.
@@ -279,9 +280,12 @@ with tempfile.TemporaryDirectory(prefix="autopilot-dial-") as temporary:
         require(session.statuses[-1] == "available", f"the chat kept a state of its own: {session.statuses}")
 
         def say(text):
-            """Types a command and waits for the turn it may start."""
+            """Types a command, waits for the turn it may start, and returns the lines shown since.
+            After a change to away the check for lost requests may add its own."""
+            seen = len(session.notes)
             session.send(text)
             wait_for(lambda: not session.rpc.request("get_state", allow_inference=True)["isStreaming"], text)
+            return session.notes[seen:]
 
         def chat_with_its_own():
             """The machine in one state, the first chat with another of its own, the second one open."""
@@ -305,26 +309,26 @@ with tempfile.TemporaryDirectory(prefix="autopilot-dial-") as temporary:
                 if way == "button":
                     everywhere(content)
                 else:
-                    say(way)
+                    shown = say(way)
                     require(saved() == content, f"{way} did not set the machine's state: {switch.read_text()}")
-                    require(session.notes[-1] == f"{state}: every chat on this machine", f"{way}: {session.notes}")
+                    require(f"{state}: every chat on this machine" in shown, f"{way}: {shown}")
                     require(session.statuses[-1] == state, f"{way}: not {state} where typed: {session.statuses}")
                 open_chat(session, first, state)
 
             chat_with_its_own()
             before = switch.read_bytes()
-            say(f"{word} chat")
+            shown = say(f"{word} chat")
             require(switch.read_bytes() == before, f"{word} chat changed the machine's state")
-            require(session.notes[-1] == f"{state}: this chat only", f"{word} chat: {session.notes}")
+            require(f"{state}: this chat only" in shown, f"{word} chat: {shown}")
             require(session.statuses[-1] == f"{state} · only this chat", f"{word} chat: {session.statuses}")
             open_chat(session, first, f"{own_state} · only this chat")
 
         # An unknown word changes nothing, here or elsewhere, and says what is possible.
         for typed in ("/away everyone", "/here chat all", "/quick chats"):
             before = switch.read_bytes(), session.statuses[-1], len(session.requests())
-            say(typed)
+            shown = say(typed)
             require((switch.read_bytes(), session.statuses[-1], len(session.requests())) == before,
                     f"{typed} changed something: {session.statuses}")
-            require("`all`" in session.notes[-1] and "`chat`" in session.notes[-1], f"{typed}: {session.notes}")
+            require(any("`all`" in note and "`chat`" in note for note in shown), f"{typed}: {shown}")
 
 print("ok: autopilot dial in a real OMP", flush=True)

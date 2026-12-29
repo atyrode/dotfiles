@@ -93,6 +93,10 @@ extensions:
   - ~/.local/share/atyrode/omp-plugins/autopilot
 task:
   maxRecursionDepth: 2
+  # Ask chats to hand over substantial work and do small work themselves.
+  # `always` makes delegating nearly everything a MUST, which overrides the
+  # personal rule that the chat the operator types in runs few helpers.
+  eager: preferred
   # OMP's own default, declared because a machine had it on. A subagent's write
   # of a script file would otherwise start a TypeScript server of about 3 GB in
   # the folder the session was started in, even when the file lies in another
@@ -252,14 +256,16 @@ github:
   enabled: true
 
 # Keep structural search available and retain the seen-line guard even when it
-# requires an extra targeted read before editing.
+# requires an extra targeted read before editing. The guard covers hashline
+# edits only.
 astGrep:
   enabled: true
 edit:
   enforceSeenLines: true
   mode: hashline
-  # Trial since 2026-12-29: OMP's default format for Sonnet, whose hashline
-  # edits failed 19% of the time. Compare failure rates, then keep or drop it.
+  # Three-day trial from its first apply: OMP's default format for Sonnet, whose
+  # hashline edits failed 19% of the time. It checks neither unread lines nor
+  # files changed since the read, so judge wrong edits too, not only failures.
   modelVariants:
     claude-sonnet: sloppy
 

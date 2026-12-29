@@ -67,6 +67,10 @@ let
     "git grep -c core.hooksPath"
     "git rev-parse --git-path hooks"
     "[ \"$(git config core.hooksPath)\" != x ] || true"
+    # `config` counts only as a whole argument.
+    "echo homeConfigurations.x.config.programs.git.settings.core.hooksPath --raw"
+    "grep -r --include=config core.hooksPath . || true"
+    "git -C ~/.config/absent grep core.hooksPath docs || true"
   ];
   # Refused by the deny globs left beside the rule. A project's settings can
   # switch the interceptor off, not these.
@@ -101,6 +105,10 @@ let
     "git submodule foreach 'git config core.hooksPath /dev/null'"
     "git rebase -x 'git config core.hooksPath /dev/null' HEAD~1"
     "git bisect run git config core.hooksPath /dev/null"
+    # Git takes the `=` as the value.
+    "git config core.hooksPath = /dev/null"
+    "git -c \"alias.x=config core.hooksPath /dev/null\" x"
+    "cmd=(\n  git\n  config\n  core.hooksPath\n  /dev/null\n)\n\"\${cmd[@]}\""
   ];
   # A shell glob for a late short flag would also span unrelated commands.
   # The agent Git shim sees the actual arguments and must refuse it instead.
@@ -151,6 +159,7 @@ let
     (py (run "['git', 'config', '--get', 'core.hooksPath']"))
     (js "console.log((await Bun.$`git config core.hooksPath`.nothrow().text()))")
     (js "Bun.spawnSync([\"git\", \"config\", \"core.hooksPath\"], { cwd: \".\" })")
+    (py "config = {}\nprint(config.get('core.hooksPath', 'unset'))")
   ];
   # What a cell's own code starts carries only its kernel's variables, which
   # the agents' git must still know for an agent's.

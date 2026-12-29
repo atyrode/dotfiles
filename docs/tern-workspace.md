@@ -63,11 +63,13 @@ to verify writing there.
 
 The `omp-quota/usage` widget invokes `omp` and, when it is installed, `agy`
 where the session daemon runs, not on the desktop displaying it, and uses a
-saved reset only after a confirmed click on its card. The separate
+saved reset only after a confirmed click on its card. The switches on the card
+pause accounts through `auth.accountPolicies` in OMP's settings on that host,
+which this repository does not declare, so applies leave them alone. The separate
 `tern-workspace` account on `dev-01` is intentionally outside this operation;
 its hosted sessions do not gain this plugin from the primary user's settings
-step. Native Windows also
-needs `omp` on its own daemon host for quota data; the widget's display
+step. Native Windows also needs `omp` on its own daemon host for quota data; the
+widget's display
 without `omp` and Windows rendering of `material`, `opacity`, `blur` and
 `system_traffic_lights` have not been verified on hardware.
 

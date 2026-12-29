@@ -12,8 +12,8 @@ let
   plugin = fetchFromGitHub {
     owner = "atyrode";
     repo = "tern-omp-quota";
-    rev = "3cf191bc21d16946391703d0c50bdec51ff29454";
-    hash = "sha256-WzxWRiBQwFMdvhbURRvjyihUiXDuWzbWSs8aAXeJy70=";
+    rev = "01c4ea1239a9461a2e39ab4f6c3bd8e48bbf1e85";
+    hash = "sha256-D+mSZU7bft+PL1PH2NPmCJ1y/Y3Oucq0D5+fVCn26PM=";
   };
   # On a Mac the power-saver plugin chooses the material by the charger.
   settings =

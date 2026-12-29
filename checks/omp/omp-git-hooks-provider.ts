@@ -1,11 +1,18 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { AssistantMessageEventStream, type AssistantMessage, type ToolCall } from "@oh-my-pi/pi-ai";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+
+interface Entry {
+  call: { name: string; arguments: Record<string, unknown> };
+}
+
+// The subagent finds this in its assignment and runs the second list.
+const SUBAGENT = "GIT-HOOKS-SUBAGENT";
 
 export default function gitHooksProvider(pi: ExtensionAPI): void {
   const fixture = process.env.OMP_GIT_HOOKS_FIXTURE;
   if (!fixture) throw new Error("Missing Git-hook fixture directory");
-  const commands: string[] = JSON.parse(readFileSync(`${fixture}/commands.json`, "utf8"));
+  const commands: { main: Entry[]; sub: Entry[] } = JSON.parse(readFileSync(`${fixture}/commands.json`, "utf8"));
   globalThis.fetch = (() => { throw new Error("Network is forbidden in the Git-hook fixture"); }) as typeof fetch;
   pi.registerProvider("git-hooks-fixture", {
     baseUrl: "fixture://git-hooks",
@@ -21,17 +28,32 @@ export default function gitHooksProvider(pi: ExtensionAPI): void {
       maxTokens: 2048,
     }],
     streamSimple(model, context) {
-      if (!context.tools?.some(tool => tool.name === "bash")) throw new Error("Missing native bash tool");
+      const who = JSON.stringify(context.messages.find(message => message.role === "user")?.content).includes(SUBAGENT)
+        ? "sub"
+        : "main";
       const results = context.messages.filter(message => message.role === "toolResult" &&
-        message.toolName === "bash" && message.toolCallId.startsWith("git-hooks-"));
-      const command = commands[results.length];
-      const toolCall: ToolCall | undefined = command === undefined ? undefined : {
-        type: "toolCall",
-        id: `git-hooks-${results.length}`,
-        name: "bash",
-        arguments: { command },
-      };
-      if (!toolCall) writeFileSync(`${fixture}/results.json`, JSON.stringify(results));
+        message.toolCallId.startsWith("git-hooks-"));
+      const entry = commands[who][results.length];
+      let toolCall: ToolCall | undefined;
+      if (entry) {
+        for (const tool of ["bash", "eval"]) {
+          if (!context.tools?.some(t => t.name === tool)) throw new Error(`The ${who} agent has no ${tool} tool`);
+        }
+        toolCall = { type: "toolCall", id: `git-hooks-${results.length}`, ...entry.call };
+      } else {
+        writeFileSync(`${fixture}/results-${who}.json`, JSON.stringify(results));
+        const spawned = context.messages.some(message => message.role === "toolResult" && message.toolCallId === "spawn");
+        if (who === "main" && commands.sub.length > 0 && !spawned) {
+          toolCall = {
+            type: "toolCall",
+            id: "spawn",
+            name: "task",
+            arguments: { context: "fixture", tasks: [{ name: "Probe", task: SUBAGENT }] },
+          };
+        } else if (who === "main" && commands.sub.length > 0 && !existsSync(`${fixture}/results-sub.json`)) {
+          toolCall = { type: "toolCall", id: `wait-${context.messages.length}`, name: "wait", arguments: {} };
+        }
+      }
       const stream = new AssistantMessageEventStream();
       queueMicrotask(() => {
         const reason = toolCall ? "toolUse" : "stop";

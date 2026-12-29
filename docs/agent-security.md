@@ -23,27 +23,66 @@ merging them back into the trusted environment.
 ## Git hooks
 
 Fix what a hook refuses rather than bypassing it. Home Manager's personal
-instructions carry this rule. The declared OMP `bash.patterns` deny matches even
-in `yolo` approval mode:
+instructions carry this rule. Three layers back it up, none of them complete.
+
+**The agents' `git`.** The `git` that OMP puts first on its agents' `PATH` reads
+the actual arguments. It refuses `--no-verify` on `commit`, `push`, `merge`,
+`pull`, `rebase` and `am`, and `-n` on `commit`, bundled or not, and it keeps
+agents from changing the operator's `~/myParcelle` checkout. It acts for a
+process that carries OMP's shell markers or an `eval` kernel's variables, so for
+the `bash` tool and for what an `eval` cell starts. It does not look at
+`core.hooksPath`.
+
+**Denies in `bash.patterns`.** These match the text of a `bash` command, even in
+`yolo` approval mode, and a project's settings cannot loosen them:
 
 - `--no-veri` text (including `--no-verify`) following `git `.
 - `-n`, `-an`, `-sn`, `-qn`, `-vn`, `-asn`, or `-san` prefixes immediately
   after `commit ` following `git `, including when `git` has global options.
-- `core.hooksPath` overrides via Git's `-c` family, `git config`, or
-  `GIT_CONFIG_*`, in the spellings listed in the declaration, and Git config
-  matches for removing or renaming the `[core]` section.
+- `git -c core.hooksPath=…`, `GIT_CONFIG_*` naming it (reads with such a
+  variable in front included), and removing or renaming the `[core]` section
+  through `git config`.
 
-These case-sensitive text globs collapse whitespace, including newlines, and
-cannot see shell command boundaries. Short flags separated from `commit` by
-other arguments are deliberately not covered: a wildcard there could match
-unrelated options such as `git log -n 1` after a normal commit. Globs can still
-match harmless text and cannot inspect scripts or commands assembled at runtime.
-The written instruction still forbids bypassing hooks even when no glob matches;
-denials are a backstop, not containment.
+The globs are case-sensitive, collapse whitespace including newlines, and cannot
+see shell command boundaries. Short flags separated from `commit` by other
+arguments are deliberately not covered: a wildcard there could match unrelated
+options such as `git log -n 1` after a normal commit.
+
+**The `toolInterceptor` rule.** One regular expression over the text of a `bash`
+command or an `eval` cell, whatever stands before `git`, argument lists in
+Python and JavaScript included. It refuses a `-c`, `--config-env` or
+`clone -c` override of `core.hooksPath`, a `git config` that writes or unsets
+it, removing or renaming `[core]`, and `GIT_CONFIG_*` naming it. Reading it
+passes: `--get`, `get`, `--list`, `git config core.hooksPath`, `git grep` and
+`git rev-parse --git-path hooks`. The rule needs no judge model, and declaring it
+replaces OMP's judge-backed default rules.
+
+A project's settings can switch the interceptor off. A plain
+`git config core.hooksPath <value>` or `--unset`, and every write typed in an
+`eval` cell, depend on it.
+
+The text layers can refuse harmless text, also text that quotes a read, such as a
+message saying that `git config core.hooksPath` now passes. Write such text with
+the `write` or `edit` tool.
+
+Not covered:
+
+- What a script file or a command assembled at runtime does, its
+  `core.hooksPath` writes and overrides included.
+- A key name broken by quotes (`core."hooksPath"`), or a `$(…)` holding `;`,
+  `&` or `|` between `config` and the key.
+- A `git` reached around the agents' `PATH`, and a process started by a
+  JavaScript worker thread inside a cell, which carries none of the markers.
+- `git am -n`.
+- OMP's `commit` helper in `eval`: it commits without running `git commit`, so
+  `no_verify=True` skips the hooks unrefused.
+
+The written instruction forbids bypassing hooks in all of these too; denials are
+a backstop, not containment.
 
 Accepting settings reconciliation in `atyrode apply` replaces the whole
-`bash.patterns` list; add durable changes in the declaration rather than
-expecting local list edits to survive apply.
+`bash.patterns` and `toolInterceptor.rules` lists; add durable changes in the
+declaration rather than expecting local list edits to survive apply.
 
 ## Stop-by-name utilities
 

@@ -171,6 +171,16 @@ def apply_tool(root):
     assert live.read_text() == before.replace("\nlocal:", "\n  disabledAgents: []\nlocal:")
 
 
+def long_values(root):
+    # A rewrite must not fold a long quoted value: a fold after a backslash reads back as a space.
+    live, declared = root / "long.yml", root / "long-declared.yml"
+    live.write_text("local: keep\n")
+    declared.write_text('rule: "' + r"a b|core\\.x|" * 10 + '"\n')
+    assert_success(command(sys.executable, bundle / "apply_settings.py", "--target", live,
+                           "--settings", declared, "apply"))
+    assert YAML(typ="safe").load(live.read_text())["rule"] == r"a b|core\.x|" * 10
+
+
 def apply_paired(root):
     live, models = root / "paired.yml", root / "paired-models.yml"
     declared, declared_models = root / "paired-declared.yml", root / "paired-models-declared.yml"
@@ -420,6 +430,7 @@ with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     apply_tool(root)
     apply_paired(root)
+    long_values(root)
     windows_appdata(root)
     plugin_publication(root)
     combined_confirmation(root)

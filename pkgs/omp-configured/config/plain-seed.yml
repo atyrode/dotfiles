@@ -32,22 +32,16 @@ bash:
       approval: deny
     - match: "*git *commit -san*"
       approval: deny
-    # Git keys are case-insensitive; the shell globs are not.
-    - match: "*git *-c*.hooksPath*"
+    # The toolInterceptor rule below covers core.hooksPath. A project's settings
+    # can switch it off but cannot loosen these denies. Git keys are
+    # case-insensitive; the globs are not.
+    - match: "*git *-c *.hooksPath=*"
       approval: deny
-    - match: "*git *-c*.hookspath*"
+    - match: "*git *-c *.hookspath=*"
       approval: deny
-    - match: "*git *-c*.HooksPath*"
+    - match: "*git *-c *.HooksPath=*"
       approval: deny
-    - match: "*git *-c*.HOOKSPATH*"
-      approval: deny
-    - match: "*git *config*.hooksPath*"
-      approval: deny
-    - match: "*git *config*.hookspath*"
-      approval: deny
-    - match: "*git *config*.HooksPath*"
-      approval: deny
-    - match: "*git *config*.HOOKSPATH*"
+    - match: "*git *-c *.HOOKSPATH=*"
       approval: deny
     - match: "*GIT_CONFIG_*.hooksPath*"
       approval: deny
@@ -83,6 +77,31 @@ bash:
       approval: deny
     - match: "/*/killall *"
       approval: deny
+# Refuses typing an override or a write of core.hooksPath into bash or an eval
+# cell, whatever stands before git, argument lists included. Reading it passes.
+# It does not parse options: it skips anything within one command, from the
+# whole argument `config` on. In order: config with a value after the key, shell
+# then list form; config unset; removing or renaming [core]; -c and
+# --config[-env]; GIT_CONFIG_*; a shell array with one argument on each line.
+# A pattern-only rule needs no judge model and replaces OMP's judge-backed
+# default rules. See docs/agent-security.md#git-hooks.
+toolInterceptor:
+  enabled: true
+  rules:
+    - tools: [bash, eval]
+      flags: i
+      pattern: "(?:(?<![^\\s\"'`(\\[,\\\\])|(?<=alias\\.[\\w-]{1,40}=))config(?=[\\s\"'`\\\\,])(?:(?!core\\.hookspath|--get|--list\\b|[\\s\"'`]get[\\s\"'`])(?:[^\\n;|&]|\\\\\\r?\\n|(?<=[,\\[(][ \\t]{0,8})\\r?\\n)){0,300}core\\.hookspath(?![\\w.-])(?:(?:[\"'\\\\]*|[\"'`\\\\]*(?=\\s+(?!!?=)))(?:[ \\t]|\\\\\\r?\\n)+(?![ \\t\\r\\n;&|<>)#\\]}]|\\\\\\r?\\n|\\d+[<>])\\S\
+        |(?<=[\"'`]core\\.hookspath)\\\\?[\"'`]\\s*,\\s*(?![\\])}{]|\\*\\*|[a-z_]\\w*\\s*=(?!=))\\S)\
+        |(?:(?<![^\\s\"'`(\\[,\\\\])|(?<=alias\\.[\\w-]{1,40}=))config(?=[\\s\"'`\\\\,])(?:(?!core\\.hookspath|--uns|\\bunset\\b)(?:[^\\n;|&]|\\\\\\r?\\n|(?<=[,\\[(][ \\t]{0,8})\\r?\\n)){0,300}(?:--uns|\\bunset\\b)(?:(?!core\\.hookspath)(?:[^\\n;|&]|\\\\\\r?\\n|(?<=[,\\[(][ \\t]{0,8})\\r?\\n)){0,300}core\\.hookspath\
+        |(?:(?<![^\\s\"'`(\\[,\\\\])|(?<=alias\\.[\\w-]{1,40}=))config(?=[\\s\"'`\\\\,])(?:[^\\n;|&]|\\\\\\r?\\n|(?<=[,\\[(][ \\t]{0,8})\\r?\\n){0,300}?\\bre(?:move|name|m|n)[a-z]*-s[a-z]*(?:[^\\n;|&]|\\\\\\r?\\n|(?<=[,\\[(][ \\t]{0,8})\\r?\\n){0,80}?[\\s\"'`]core(?![\\w.-])\
+        |(?<!\\b(?:[ef]?grep|rg)(?:[ \\t]+-[\\w-]+)*)(?:[\\s\"'`]-[a-z]{0,3}c|--config(?:-env)?)[\\s\"'`,=\\\\rbfu]{0,12}core\\.hookspath(?:\\s*=|[\\s\"'`\\\\])\
+        |GIT_CONFIG_[^\\n;|&]{0,200}?core\\.hookspath\
+        |\\n[ \\t]*[\"']?config[\"']?[ \\t]*\\r?\\n(?:[ \\t]*-[^\\n]*\\n){0,6}[ \\t]*[\"']?core\\.hookspath[\"']?[ \\t]*\\r?\\n[ \\t]*[^\\s)#]"
+      message: >-
+        This overrides or rewrites core.hooksPath, which skips Git hooks: fix what
+        the hook refuses. `git rev-parse --git-path hooks` shows the hooks folder
+        and `git config --get core.hooksPath` the setting. To only write text that
+        mentions this, use the write or edit tool.
 secrets:
   enabled: "on"
 isolation:

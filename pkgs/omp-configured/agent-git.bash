@@ -3,10 +3,11 @@
 # git for omp's agents. The operator's own checkout, $HOME/myParcelle, is not
 # an agent's to change: a command that mutates it is refused with one line, and
 # agents work in worktrees (`git worktree add ~/myParcelle-wt/<name>`). Everywhere,
-# a commit or push that skips the hooks is refused too. Everything else, including
-# every read-only command, runs the real git unchanged. Like the gh shim this is a
-# guard against accidents on the agent's PATH, not a sandbox. Whatever reaches
-# this file is an agent's call, so it commits under the agents' identity.
+# a command that skips the hooks with --no-verify (or commit -n) is refused too.
+# Everything else, including every read-only command, runs the real git unchanged.
+# Like the gh shim this is a guard against accidents on the agent's PATH, not a
+# sandbox. Whatever reaches this file is an agent's call, so it commits under the
+# agents' identity.
 set -u
 # shellcheck source=/dev/null
 . @identity@
@@ -22,8 +23,10 @@ if [[ -z $real ]]; then
   printf '%s\n' 'git: no git on PATH besides the agent launcher.' >&2
   exit 127
 fi
-# Only an agent shell is guarded: omp's bash tool sets one of these.
-if [[ -z ${OMP_BASH_SESSION:-}${OMPCODE:-} ]]; then
+# Only an agent's call is guarded. omp's bash tool and an eval cell's sh() set OMP_BASH_SESSION or OMPCODE; what a
+# cell's own code starts has neither, only its kernel's variables (PI_TOUCH_ID in both kernels, and the Python
+# kernel's own). omp's own process sets none of these.
+if [[ -z ${OMP_BASH_SESSION:-}${OMPCODE:-}${PI_TOUCH_ID:-}${PI_SESSION_FILE:-}${PI_ARTIFACTS_DIR:-}${PI_TOOL_BRIDGE_URL:-} ]]; then
   exec "$real" "$@"
 fi
 
@@ -74,34 +77,36 @@ case $sub in
     ;;
 esac
 
-# Skipping the hooks: the long flag on commit and push, and on commit its short form too
-# (bundled as in -an or -nm; `push -n` is a dry run and stays allowed).
-if [[ $sub == commit || $sub == push ]]; then
-  skips=false
-  for ((k = 0; k < ${#rest[@]}; k++)); do
-    arg=${rest[k]}
-    [[ $arg == -- ]] && break
-    # An option that takes its value as the next word: that word is a value, whatever it looks like.
-    if [[ $arg =~ ^-[mFCct]$ || $arg =~ ^--(message|file|author|date|reuse-message|reedit-message|template|cleanup|trailer|fixup|squash|pathspec-from-file)$ ]]; then
-      ((k++))
-      continue
+# Skipping the hooks: the long flag wherever git has it, and on commit its short form too
+# (bundled as in -an or -nm; `push -n` is a dry run and `merge -n` hides the diffstat).
+case $sub in
+  commit | push | merge | pull | rebase | am)
+    skips=false
+    for ((k = 0; k < ${#rest[@]}; k++)); do
+      arg=${rest[k]}
+      [[ $arg == -- ]] && break
+      # A commit option that takes its value as the next word: that word is a value, whatever it looks like.
+      if [[ $sub == commit ]] && [[ $arg =~ ^-[mFCct]$ || $arg =~ ^--(message|file|author|date|reuse-message|reedit-message|template|cleanup|trailer|fixup|squash|pathspec-from-file)$ ]]; then
+        ((k++))
+        continue
+      fi
+      # git accepts any unambiguous prefix of a long option.
+      [[ $arg == --no-v* && --no-verify == "$arg"* ]] && skips=true
+      if [[ $sub == commit && $arg =~ ^-[A-Za-z]+$ ]]; then
+        letters=${arg#-}
+        for ((j = 0; j < ${#letters}; j++)); do
+          letter=${letters:j:1}
+          # A letter that takes a value ends the bundle: what follows is the value, not more flags.
+          [[ $letter == [mFCctuS] ]] && break
+          [[ $letter == n ]] && skips=true
+        done
+      fi
+    done
+    if [[ $skips == true ]]; then
+      refuse "git $sub without its hooks is not allowed; fix what the hook refuses."
     fi
-    # git accepts any unambiguous prefix of a long option.
-    [[ $arg == --no-v* && --no-verify == "$arg"* ]] && skips=true
-    if [[ $sub == commit && $arg =~ ^-[A-Za-z]+$ ]]; then
-      letters=${arg#-}
-      for ((j = 0; j < ${#letters}; j++)); do
-        letter=${letters:j:1}
-        # A letter that takes a value ends the bundle: what follows is the value, not more flags.
-        [[ $letter == [mFCctuS] ]] && break
-        [[ $letter == n ]] && skips=true
-      done
-    fi
-  done
-  if [[ $skips == true ]]; then
-    refuse "git $sub without its hooks is not allowed; fix what the hook refuses."
-  fi
-fi
+    ;;
+esac
 
 # Mutating commands in the operator's checkout.
 mutating=false

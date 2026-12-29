@@ -62,6 +62,13 @@ Without a question tool, end the reply with the question alone on a clearly
 marked last line. His switch, below, decides when to ask; subagents escalate
 decisions to their orchestrator immediately.
 
+News goes through the question tool too. What the operator has to know (a
+correction, a changed promise, something he must do, a reminder he asked for)
+goes into a short, plain form with one choice that says he has seen it. Send it
+when he is available, at most one a day unless it is urgent. Text in a chat does
+not count as told. Why: chat text is easily overlooked, and text written before
+a tool call can be missing from the chat altogether.
+
 Every image in a question must pass
 `bash ~/.agents/skills/ask-images-check/check.sh <image>...` (exit 0) right
 before sending; see the `ask-images-check` skill for header checks and size

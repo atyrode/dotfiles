@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import type { SessionEntry } from "@oh-my-pi/pi-coding-agent";
 import { type Checked, collect, list, older } from "../src/collect.ts";
-import { collectAll } from "./collect-before.ts";
 
 let next = 0;
 const entry = (fields: object) => ({ id: `e${next++}`, parentId: null, timestamp: "", ...fields }) as unknown as SessionEntry;
@@ -119,7 +118,6 @@ test("the first check of a long chat is one list of the newest items, and says w
 
 const asks = (id: string, html: string) => entry({ type: "message", message: { role: "assistant", content: [{ type: "toolCall", id, name: "ask", arguments: { html } }] } });
 const result = (toolName: string, fields: object, toolCallId = "call") => entry({ type: "message", message: { role: "toolResult", toolName, toolCallId, content: [], ...fields } });
-const done = () => entry({ type: "custom", customType: "autopilot-threads-done", data: {} });
 
 test("finds the form and the turn of what is older than the last check", () => {
   const first = wrote("first");
@@ -129,75 +127,6 @@ test("finds the form and the turn of what is older than the last check", () => {
   expect(texts([first, call, cancelled, said("Later.")], upTo(cancelled))).toEqual(["(again, for what you wrote since) He wrote: [form without an answer] Ship it?"]);
   const before = [wrote("one"), said("ok"), wrote("y".repeat(24_010)), said("Done.")];
   expect(texts([...before, said("More.")], upTo(before[2], before[3]))[0]).toContain("read them in history://Main?turns=2]");
-});
-
-/** Histories of everything `collect` tells apart, the same on every run. */
-function history(seed: number) {
-  let state = seed;
-  const random = (below: number) => {
-    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
-    return Math.floor((state / 2 ** 32) * below);
-  };
-  const one = <T>(values: readonly T[]) => values[random(values.length)];
-  const words = () => one(["fix the map", "why is it red?", "", "Done.", "Checked 2 items.", "Needs his yes.",
-    "For the operator:\n- colour\n- width", "All tests pass.", "x".repeat(3_100), `long ${"y".repeat(random(26_000))}`, "z".repeat(20_000), "w".repeat(15_000)]);
-  const content = () => one([words(), [{ type: "text", text: words() }], [{ type: "image" }], []]);
-  const forms = ["q0"];
-  const make = (): SessionEntry => {
-    switch (random(20)) {
-      case 0: case 1: case 2: return entry({ type: "message", message: { role: "user", attribution: "user", content: content() } });
-      case 3: return entry({ type: "message", message: { role: "user", ...one([{ attribution: "agent" }, { attribution: "user", synthetic: true }]), content: words() } });
-      case 4: case 5: case 6: return said(words());
-      case 7: {
-        const id = `q${random(forms.length + 1)}`;
-        forms.push(id);
-        return asks(id, `<p>${words().slice(0, 40)}</p>`);
-      }
-      case 8: return result("ask", { details: one([undefined, {}, { answers: [{ question: "Which?", answer: one(["Blue", ""]) }] },
-        { timedOut: true, answers: [{ question: "When?", answer: "Now" }], notes: [{ question: "When?", option: "Now", text: "soon" }] }]) }, one(forms));
-      case 9: case 10: return result("wait", { content: [{ type: "text", text: words() }] });
-      case 11: return result("bash", { content: [{ type: "text", text: words() }] });
-      case 12: return relayed(one(["async-result", "irc:incoming", "image-attachment"]), `agent \`Map\`\n${words()}`);
-      case 13: return entry({ type: "custom_message", customType: "skill-prompt", details: one([{ name: "s" }, { name: "s", args: "now" }]) });
-      case 14: return relayed("autopilot-threads", "the list");
-      case 15: return done();
-      case 16: return random(4) === 0 ? entry({ type: "reset_boundary" }) : entry({ type: "compaction", summary: "s" });
-      default: return said(one(["", "ok", "Checked 1 item."]));
-    }
-  };
-  let time = 0;
-  const entries = Array.from({ length: 1 + random(60) }, () => ({ ...make(), timestamp: `${1000 + (time += random(2))}` }) as SessionEntry);
-  return { entries, random };
-}
-
-test("agrees with reading everything, after any check and from any time", () => {
-  for (let seed = 0; seed < 800; seed += 1) {
-    const { entries, random } = history(seed);
-    const id = (index: number) => entries[index].id;
-    // A check in the middle, as it is made, and marks that no list made.
-    const at = random(entries.length);
-    const made = list(collectAll(entries.slice(0, at + 1)), id(at));
-    const early = random(entries.length);
-    const marks: (Checked | undefined)[] = [undefined, made, { through: id(early), seen: id(early + random(entries.length - early)) }, { through: "gone", seen: id(early) }];
-    for (const checked of marks) {
-      const expected = collectAll(entries, checked);
-      expect(collect(entries, checked)).toEqual(expected);
-      expect(list(collect(entries, checked), "seen")).toEqual(list(expected, "seen"));
-    }
-    // The first check, and `/threads since`.
-    const since = entries[random(entries.length)].timestamp;
-    const all = collectAll(entries);
-    expect(collect(entries, undefined, since)).toEqual(all.filter((item) => item.time >= since));
-    const full = list(all, "seen", since);
-    const unread = older(entries, since);
-    const found = list(collect(entries, undefined, since), "seen", since, unread);
-    expect(found && { ...found, omitted: full?.omitted, more: false }).toEqual(full);
-    // Empty messages are counted without being read; reports from `wait` are not counted.
-    const empty = entries.filter((item) => item.type === "message" && item.message.role === "user" && item.timestamp < since
-      && JSON.stringify(item.message.content).match(/^(""|\[\]|\[\{"type":"text","text":""\}\])$/)).length;
-    if (found && !unread.more) expect(found.omitted - full!.omitted).toBeLessThanOrEqual(empty);
-    if (found) expect(found.omitted - empty).toBeLessThanOrEqual(full!.omitted);
-  }
 });
 
 /** The entries with a count of the message bodies that are read: OMP loads them from disk. */

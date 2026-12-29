@@ -24,6 +24,8 @@ in
     # Native user context for OMP's default agent directory. Custom profiles
     # and discovery overrides may use different files.
     ".omp/agent/AGENTS.md".source = contextLink;
+    # OMP gives subagents no AGENTS.md, only this file.
+    ".omp/agent/RULES.md".source = ./RULES.md;
   };
 
   # Refresh policy and provenance on activation without probing machine/auth

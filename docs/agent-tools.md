@@ -221,6 +221,14 @@ link covers its default agent directory; named profiles or custom
 `PI_CODING_AGENT_DIR` roots are not covered merely because the default link
 exists. Codex configuration/authentication seeding remains separate and
 optional; see [Codex state](codex-state.md).
+
+OMP subagents receive no `AGENTS.md`, neither the personal one nor a
+repository's. Home Manager therefore also links
+[`modules/home/agents/RULES.md`](../modules/home/agents/RULES.md) to
+`~/.omp/agent/RULES.md`, which OMP adds to every session's system prompt,
+subagents included. Keep it to the few rules a helper must never miss, because
+every request carries it.
+
 Durable Claude permission rules belong in the Nix-managed user settings
 [`modules/home/claude/default.nix`](../modules/home/claude/default.nix), merged
 by key into `~/.claude/settings.json` during activation via

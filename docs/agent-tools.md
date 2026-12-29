@@ -414,8 +414,9 @@ independent clones and non-`dev-01` homes read `<repoRoot>/AGENTS.md` directly.
 OMP plugin. It adds the operator's autonomy dial (`/away`, `/here` and `/quick`,
 which count for every chat of the machine, or with `chat` behind them for one,
 and a button under the input box), says how many agents work and wait, names
-agents that wait too long, checks that no request was lost, and provides
-the `lead` agent type. Its README has the behaviour, limits, files and tests.
+agents that wait too long, checks that no request was lost, notes for Tern which
+account the chat on screen uses, and provides the `lead` agent type. Its README
+has the behaviour, limits, files and tests.
 What agents do in each state is personal policy
 ([Questions to the operator](../modules/home/agents/AGENTS.md)).
 

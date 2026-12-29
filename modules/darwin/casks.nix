@@ -13,6 +13,7 @@
   "plugdata"
   "signal"
   "sonos"
+  "spotify"
   "steam"
   "zen@twilight"
 ]

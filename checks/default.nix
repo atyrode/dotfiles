@@ -713,13 +713,6 @@ let
           package = pkgs.obsidian;
         }
         {
-          name = "spotify-signature";
-          app = "Spotify";
-          bundleId = "com.spotify.client";
-          teamId = "2FNC3A47ZF";
-          package = pkgs.spotify;
-        }
-        {
           name = "vlc-signature";
           app = "VLC";
           bundleId = "org.videolan.vlc";

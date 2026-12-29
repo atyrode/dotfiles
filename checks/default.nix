@@ -353,6 +353,7 @@ let
     omp-secret-guard = import ./omp/secret-guard.nix { inherit pkgs; };
     omp-autopilot = import ./omp/autopilot.nix { inherit lib pkgs; };
     omp-models-seed = import ./omp/omp-models-seed.nix { inherit pkgs; };
+    omp-seed-readback = import ./omp/omp-seed-readback.nix { inherit pkgs; };
     omp-native-routing = import ./omp/omp-native-routing.nix { inherit pkgs; };
     omp-git-hooks = import ./omp/omp-git-hooks.nix { inherit pkgs; };
     ovnfs =

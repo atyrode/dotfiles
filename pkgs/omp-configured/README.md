@@ -67,7 +67,7 @@ commands when Git resolves the target as the operator's `$HOME/myParcelle`
 checkout. Linked worktrees elsewhere are not protected by that checkout check.
 For those processes in any repository it also refuses `--no-verify` (including
 abbreviations it recognizes) on commit, push, merge, pull, rebase and am, and
-commit with `-n` as an option. `push -n` is a dry run, not a hook bypass. These
+commit and am with `-n` as an option. `push -n` is a dry run, not a hook bypass. These
 are guards against accidents, not a sandbox or a complete enforcement of the
 written hook rule; [agent security](../../docs/agent-security.md#git-hooks) says
 what else covers hooks and what nothing covers.

@@ -3,7 +3,7 @@
 # git for omp's agents. The operator's own checkout, $HOME/myParcelle, is not
 # an agent's to change: a command that mutates it is refused with one line, and
 # agents work in worktrees (`git worktree add ~/myParcelle-wt/<name>`). Everywhere,
-# a command that skips the hooks with --no-verify (or commit -n) is refused too.
+# a command that skips the hooks with --no-verify (or -n on commit and am) is refused too.
 # Everything else, including every read-only command, runs the real git unchanged.
 # Like the gh shim this is a guard against accidents on the agent's PATH, not a
 # sandbox. Whatever reaches this file is an agent's call, so it commits under the
@@ -77,8 +77,8 @@ case $sub in
     ;;
 esac
 
-# Skipping the hooks: the long flag wherever git has it, and on commit its short form too
-# (bundled as in -an or -nm; `push -n` is a dry run and `merge -n` hides the diffstat).
+# Skipping the hooks: the long flag wherever git has it, and on commit and am its short form too
+# (bundled as in -an, -nm or -3n; `push -n` is a dry run and `merge -n` hides the diffstat).
 case $sub in
   commit | push | merge | pull | rebase | am)
     skips=false
@@ -92,12 +92,17 @@ case $sub in
       fi
       # git accepts any unambiguous prefix of a long option.
       [[ $arg == --no-v* && --no-verify == "$arg"* ]] && skips=true
-      if [[ $sub == commit && $arg =~ ^-[A-Za-z]+$ ]]; then
+      # A letter that takes a value ends the bundle: what follows is the value, not more flags.
+      case $sub in
+        commit) valued=mFCctuS ;;
+        am) valued=CpS ;;
+        *) continue ;;
+      esac
+      if [[ $arg =~ ^-[A-Za-z0-9]+$ ]]; then
         letters=${arg#-}
         for ((j = 0; j < ${#letters}; j++)); do
           letter=${letters:j:1}
-          # A letter that takes a value ends the bundle: what follows is the value, not more flags.
-          [[ $letter == [mFCctuS] ]] && break
+          [[ $valued == *"$letter"* ]] && break
           [[ $letter == n ]] && skips=true
         done
       fi

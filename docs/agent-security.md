@@ -27,7 +27,7 @@ instructions carry this rule. Three layers back it up, none of them complete.
 
 **The agents' `git`.** The `git` that OMP puts first on its agents' `PATH` reads
 the actual arguments. It refuses `--no-verify` on `commit`, `push`, `merge`,
-`pull`, `rebase` and `am`, and `-n` on `commit`, bundled or not, and it keeps
+`pull`, `rebase` and `am`, and `-n` on `commit` and `am`, bundled or not, and it keeps
 agents from changing the operator's `~/myParcelle` checkout. It acts for a
 process that carries OMP's shell markers or an `eval` kernel's variables, so for
 the `bash` tool and for what an `eval` cell starts. It does not look at
@@ -73,7 +73,6 @@ Not covered:
   `&` or `|` between `config` and the key.
 - A `git` reached around the agents' `PATH`, and a process started by a
   JavaScript worker thread inside a cell, which carries none of the markers.
-- `git am -n`.
 - OMP's `commit` helper in `eval`: it commits without running `git commit`, so
   `no_verify=True` skips the hooks unrefused.
 

@@ -19,14 +19,14 @@ None receives the operator's agent broker, archive, custody, Git
 identity or fleet overlay secrets. Each is reached at its public name over SSH.
 Every CI host imports [`modules/nixos/myparcelle-ci-host.nix`](../modules/nixos/myparcelle-ci-host.nix),
 which declares six ephemeral runners (four engine-backed, two without an
-engine; `ci-03` has three engine-backed and five in all) under a local `myparcelle-ci` account with a
+engine) under a local `myparcelle-ci` account with a
 rootless Docker engine; only the runner names (`ci-01-<slot>-…`,
-`ci-02-<slot>-…`, `ci-03-<slot>-…`) and journal lines differ, and `ci-03` has one heavy slot fewer. The labels name the pool, not a
-machine: the heavy slots of every host (1–4; 1–3 on `ci-03`, see
+`ci-02-<slot>-…`, `ci-03-<slot>-…`) and journal lines differ. The labels name the pool, not a
+machine: the heavy slots of every host (1–4, see
 [CI host capacity](#ci-host-capacity)) carry `ci-01`, `ci-01-heavy`,
 `ci-01-small`, `ci-shared`, and `ci-01-host`, so every route naming them takes
 any host. Slots 1 and 2 also carry
-`ci-compare`, as does WSL. Slot 4 (absent on `ci-03`) carries `ci-01-production-image` and has a
+`ci-compare`, as does WSL. Slot 4 carries `ci-01-production-image` and has a
 6 GiB engine for the release qualification's image build; engines on slots
 1–3 are capped at 2.5 GiB. These declarations do not establish online capacity
 or the application's merge policy. CPU is shared by cgroup weight under the
@@ -41,8 +41,8 @@ on-request dispatch), 100 for the rest. The journal line
 The class is a scheduling hint, never release authority: the ref's shape and
 commit are what the dispatch says, not proof of protected ancestry.
 Every slot's unit sets `restartIfChanged = false`: `atyrode apply ci-01` (or `ci-02`, `ci-03`)
-updates the unit files without restarting a running job (the one exception is the first apply of the
-three-heavy-slot change on `ci-03`, which stops a still-active slot 4; see [CI host capacity](#ci-host-capacity)),
+updates the unit files without restarting a running job (the one exception is an apply that lowers
+a host's heavy slot count, which stops a dropped slot still active; see [CI host capacity](#ci-host-capacity)),
 and each slot mints its new labels, runner image and limits at its
 next one-job restart. Verify the fresh registration and labels in the runner
 list of `tyrode-dev/myParcelle`. An idle slot keeps its old registration until
@@ -51,9 +51,9 @@ wait for its running jobs, apply, then end the drain: each slot then starts from
 the applied definition. With the drain set a manual start or restart of a slot is
 skipped (it exits 0 and the slot stays down), so slots cannot be restarted one
 at a time under it.
-Each heavy runner gets `GATE_CORES=3` on `ci-01` and `ci-02` (`4 × 3 = 12`) and
-`GATE_CORES=4` on `ci-03` (`3 × 4 = 12`, via `ciGateCores` in `fleet/hosts.nix`)
-so concurrent jobs size their workers for the 12 vCPUs together, not 12 each.
+Each heavy runner gets `GATE_CORES=3` (`4 × 3 = 12`, unless the host's entry in
+`fleet/hosts.nix` says otherwise) so concurrent jobs size their workers for the
+12 vCPUs together, not 12 each.
 Runner containers have no memory limit of their own
 (the application under test reads its cgroup limit and refuses heavy work near it);
 the account's 29 GiB slice bounds them together. Every CI host enables compressed
@@ -77,7 +77,7 @@ carries protected joins and reports, nor bill GitHub-hosted minutes. It
 carries no `ci-01*` label, so no pool, light or protected route reaches it.
 The labels distinguish capacity, not privilege. The count and budget are a
 starting point to tune. Each slot runs one job in a fresh runner (with a
-Docker-in-Docker engine on the heavy slots, 1–4 or 1–3 on `ci-03`) on its own Docker network
+Docker-in-Docker engine on the heavy slots) on its own Docker network
 (`myparcelle-ci-<slot>`), with no writable state that another job can mount.
 Traffic between containers on one network would not meet the egress rule
 below, so no two slots share one. Jobs use GitHub's ref-scoped cache, not a persistent
@@ -293,95 +293,65 @@ The WSL pool (`ci-burst`) has its own, unrelated drain.
 
 ### CI host capacity
 
-Heavy (engine-backed) slots per host: `ci-01` four, `ci-02` four, `ci-03`
-three. The count is `ciHeavySlots` on the host's entry in
-[`fleet/hosts.nix`](../fleet/hosts.nix) (default four, one to four), read by
-[`modules/nixos/myparcelle-ci-host.nix`](../modules/nixos/myparcelle-ci-host.nix);
-a lower count drops the highest-numbered heavy slots, so the slots that
-remain keep their number, network (`myparcelle-ci-<slot>`), lease and state
-directory (`/var/lib/myparcelle-ci-slot-<slot>`) and runner names. The two
-light slots (5, 6) are unchanged. `ci-03` therefore runs slots 1, 2, 3, 5 and
-6, and slot 4 is the one it drops: slot 4 is the only slot with the
-`ci-01-production-image` label and the 6 GiB engine, so dropping it removes
-the largest memory limit (about 18.9 GiB of declared limits remain, against
-about 28.2 GiB with four slots). Dropping a lower slot would leave a gap in
-the numbering for no benefit, and would keep the 6 GiB slot.
+Every CI host runs four heavy (engine-backed) slots at `GATE_CORES=3`
+(`4 × 3 = 12`, within the `1200%` account slice quota). A host can run fewer:
+`ciHeavySlots` on its entry in [`fleet/hosts.nix`](../fleet/hosts.nix) (default
+four, one to four), read by
+[`modules/nixos/myparcelle-ci-host.nix`](../modules/nixos/myparcelle-ci-host.nix)
+and by dev-01's registrar, drops the highest-numbered heavy slots, so the slots
+that remain keep their number, network (`myparcelle-ci-<slot>`), lease, state
+directory (`/var/lib/myparcelle-ci-slot-<slot>`) and runner names. The two light
+slots (5, 6) are unchanged. `ciGateCores` (default 3) sets what each remaining
+heavy slot gets; evaluation rejects any host whose `ciGateCores × ciHeavySlots`
+exceeds 12, and myParcelle's `playwrightWorkers()` is `floor(GATE_CORES / 3)`.
 
-What stays served, fleet-wide (pinned by `ci-host-slot-capacity`):
+A host with three heavy slots loses slot 4, the only slot with the
+`ci-01-production-image` label and the 6 GiB engine (about 18.9 GiB of declared
+limits remain, against about 28.2 GiB with four), and can no longer build a
+release image. `ci-host-slot-capacity` pins each host's count, and that at least
+two hosts keep a production-image slot and every host keeps `ci-compare` on
+slots 1 and 2.
 
-- `ci-01`, `ci-01-heavy`, `ci-01-small`, `ci-shared`, `ci-01-host`: eleven
-  slots instead of twelve, three on `ci-03`.
-- `ci-compare`: unchanged, slots 1 and 2 of every host (six slots, plus WSL).
-- `ci-01-production-image`: slot 4 of `ci-01` and of `ci-02`, two slots
-  instead of three. `ci-03` can no longer build a release image; either of
-  the other hosts still can.
-- `ci-01-light` and `ci-untrusted-light`: slots 5 and 6, unchanged.
-- `GATE_CORES` is 4 on `ci-03` (`ciGateCores = 4` in
-  [`fleet/hosts.nix`](../fleet/hosts.nix), default 3 on four-slot hosts), so
-  `ci-03`'s three heavy jobs budget all 12 vCPUs (`3 × 4 = 12`, matching
-  `ci-01` and `ci-02`'s `4 × 3 = 12`) within the unchanged `1200%` account
-  slice quota while keeping myParcelle's `playwrightWorkers()` at
-  `floor(4 / 3) = 1`. Evaluation rejects any host whose
-  `ciGateCores × ciHeavySlots` exceeds 12.
+#### Changing a host's slot count
 
-**Prerequisites.** Apply `ci-03` only when both of these hold:
+A change of count is one change in three places, merged together:
 
-- the myParcelle change that stops assuming four heavy slots per host
-  (tyrode-dev/myParcelle#6271) has
-  landed at the same time (its health check, runner planner and CI host
-  contract and delivery docs count slots per host); applying this change alone
-  leaves myParcelle expecting a slot 4 on `ci-03` that no longer exists;
-- atyrode/dotfiles#1187 (the drain) is merged (b802fe6b), and `ci-03` already
-  runs a generation that includes it: `/etc/myparcelle-ci/drain` exists only
-  there. Apply `ci-03` from a revision with the drain but without this change
-  first, then drain and apply this change.
+1. `ciHeavySlots` and `ciGateCores` in `fleet/hosts.nix`, and the host's rows of
+   `expectedHeavy` and `expectedGateCores` in
+   `checks/fleet/ci-host-slot-capacity.nix`;
+2. the host's row of `CI_HOST_SLOTS` in myParcelle's `scripts/ci/ci-hosts.ts`,
+   which its runner planner and health reports count by;
+3. for a host that registers through the [registrar](#ci-host-registrar),
+   dev-01's slot list, which is rendered from the same entry: **dev-01 must be
+   applied too**, not only the host.
 
-**Applying the reduction (slot 4 teardown).** Drain `ci-03` first with the
-[admission drain](#ci-host-admission-drain): `/etc/myparcelle-ci/drain on`,
-then `wait`; `status` must show slot 4 as `inactive-by-drain` (or `inactive`).
-After `wait` returns, every slot is already inactive: the drain stopped slot 4
-and, when it stopped, the unit's own `ExecStopPost` ran. It removed the slot's
-runner and engine containers and its volumes (`myparcelle-ci-runner-4*`) and
-verified they were gone, deleted `/var/lib/myparcelle-ci-slot-4/lease`, and
-deleted the slot's just-minted GitHub registration if it never ran a job (one
-that ran its job is already gone; the drain also deleted each idle registration
-at GitHub).
-Then `atyrode apply ci-03`, then `drain off`. The switch stops nothing for
-slot 4: NixOS stops a unit the new generation no longer has only if it is
-active or activating, and slot 4 is not. `drain off` starts the slots the
-drain left inactive; slot 4 no longer exists, so it is not among them.
+**Adding a slot:** apply dev-01 first, then the host. A host applied first is
+refused the new slot's mint (`<host> has no slot <n>`) and that slot retries with
+back-off until dev-01 has the list.
 
-If the host was not drained, or `wait` timed out, slot 4 may still be active
-at the switch. The switch then stops `myparcelle-ci-runner-4` because the new
-generation has no such unit, even though `restartIfChanged = false` spares the
-units that remain. A job running there is killed after the 90 s stop timeout,
-and the same `ExecStopPost` cleanup then runs. Do not apply that way while
-slot 4 holds a job you care about.
+**Removing a slot:** apply the host first, then dev-01, so the registrar still
+accepts the slot's mint while it exists.
 
-Either way the apply leaves behind the now empty
-`/var/lib/myparcelle-ci-slot-4/` and the Docker network `myparcelle-ci-4` in
-the CI account's engine; neither is used again, and an administrator may
-remove them (`rmdir /var/lib/myparcelle-ci-slot-4`, and `docker network rm
-myparcelle-ci-4` as the CI account). If cleanup verification failed, the
-lease is still there and the journal has the critical `quarantined` line:
-inspect before removing the directory. Afterwards the runner list of
-`tyrode-dev/myParcelle` must show no online `ci-03-4-…` runner and
-`systemctl list-units 'myparcelle-ci-runner-*'` on `ci-03` must list 1, 2, 3,
-5 and 6. Not yet rehearsed on a host: the drained path and the fallback stop
-are inferred from the drain's design (#1187), the switch's behaviour and the
-unit's source.
+On the host, drain first with the [admission drain](#ci-host-admission-drain):
+`/etc/myparcelle-ci/drain on`, then `wait`. Apply (`atyrode fleet apply <host>
+--repo PATH` from another machine, or `atyrode apply` on it), then `drain off`,
+which starts every slot of the new generation, an added one included.
 
-**Rollback.** To restore `ci-03` to four heavy slots at `GATE_CORES=3`, delete
-both `ciHeavySlots` and `ciGateCores` from the `ci-03` entry of
-`fleet/hosts.nix`, set `ci-03 = 4` in `expectedHeavy` and `ci-03 = 3` in
-`expectedGateCores` in `checks/fleet/ci-host-slot-capacity.nix`, and run
-`atyrode apply ci-03`. Because every slot sets `restartIfChanged = false`,
-running jobs on slots 1–3 are not stopped: slots 1–3 pick up `GATE_CORES=3` at
-their next one-job restart, slots 5 and 6 are unchanged, and slot 4 is created
-and started like a new slot, with a fresh state directory and lease, and
-registers `ci-03-4-…` with `ci-01-production-image`. No drain is needed (drain
-first only if you want slots 1–3 to switch `GATE_CORES` immediately). To roll
-back `GATE_CORES=4` alone while keeping three heavy slots, delete only
-`ciGateCores = 4` from `fleet/hosts.nix`, set `ci-03 = 3` in
-`expectedGateCores`, and `atyrode apply ci-03`.
+A removed slot is stopped by the drain, and its `ExecStopPost` removes its runner
+and engine containers and volumes, its lease and its unused registration. NixOS
+then has nothing to stop at the switch. If the host was not drained, or `wait`
+timed out, the switch stops the dropped slot itself, even though
+`restartIfChanged = false` spares the units that remain: a job running there is
+killed after the 90 s stop timeout. The apply leaves behind the empty
+`/var/lib/myparcelle-ci-slot-<n>/` and the Docker network `myparcelle-ci-<n>` in
+the CI account's engine, which an administrator may remove; if cleanup
+verification failed, the lease is still there and the journal has the critical
+`quarantined` line. Afterwards the runner list of `tyrode-dev/myParcelle` must
+show no online runner of that slot.
+
+**Way back** from a change of count: revert it in both repositories and follow
+the same order. `sudo atyrode rollback <host>` on the drained host restores its
+previous generation at once, but leaves dev-01's list and myParcelle's count as
+merged until they are reverted too.
+
 

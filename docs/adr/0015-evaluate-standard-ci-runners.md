@@ -7,14 +7,13 @@
 ## Context
 
 This repository operates myParcelle's self-hosted GitHub Actions runners across
-three host classes totaling 22 concurrent slots:
+three host classes totaling 23 concurrent slots:
 
 - **Dedicated CI hosts** (`ci-01`, `ci-02`, `ci-03`, listed in
   [`fleet/ci-hosts.nix`](../../fleet/ci-hosts.nix)): three identically sized
   machines (12 vCPUs, 32 GiB RAM each) running
   [`modules/nixos/myparcelle-ci-host.nix`](../../modules/nixos/myparcelle-ci-host.nix).
-  `ci-01` and `ci-02` run 4 heavy slots + 2 light slots each; `ci-03` runs
-  3 heavy slots (`ciHeavySlots = 3`) + 2 light slots (17 slots total).
+  Each runs 4 heavy slots + 2 light slots (18 slots total).
 - **`dev-01` operations runners**
   ([`modules/nixos/myparcelle-ci-runners.nix`](../../modules/nixos/myparcelle-ci-runners.nix)):
   2 heavy slots (`dev-01-ops-1` with `dev-01-ops-build`, and `dev-01-ops-2`) for
@@ -79,14 +78,14 @@ or security requirement rather than accidental preference:
 3. **Weighted slot taxonomy and label-based concurrency caps.**
    [`myparcelle-ci-slots.nix`](../../modules/nixos/myparcelle-ci-slots.nix)
    encodes the pool contract shared between CI hosts and the registrar broker:
-   - Heavy slots 1–4 (1–3 on `ci-03`): `self-hosted`, `linux`, `x64`, `ci-01`,
+   - Heavy slots 1–4: `self-hosted`, `linux`, `x64`, `ci-01`,
      `ci-01-heavy`, `ci-01-small`, `ci-shared`, `ci-01-host`.
    - Slots 1–2 also carry `ci-compare` (capping advisory visual compares to 2
      per host without idling slots for ordinary work).
    - Slot 4 also carries `ci-01-production-image` with a `6g` DinD engine
-     (versus `2560m` on slots 1–3) for Vite release builds; dropping slot 4 on
-     `ci-03` keeps lower slot numbering and drops the largest memory ceiling
-     (~18.9 GiB vs ~28.2 GiB total declared limits).
+     (versus `2560m` on slots 1–3) for Vite release builds; a host with fewer
+     heavy slots (`ciHeavySlots`) drops slot 4 first and keeps the lower numbering
+     (~18.9 GiB vs ~28.2 GiB total declared limits at three).
    - Slot 5 (`ci-01-light`, `ci-01-host`): `1g` / `0.5` CPU, no engine, for
      short protected joins and reports.
    - Slot 6 (`ci-untrusted-light`): `512m` / `0.5` CPU, no engine, no `ci-01*`
@@ -95,10 +94,9 @@ or security requirement rather than accidental preference:
      for future `-rf` registrar registrations.
 4. **`GATE_CORES` sizing and dynamic `CPUWeight`.** Slots are not CPU-pinned;
    `user-940.slice` holds `CPUQuota = 1200%` and `CPUWeight = 50`. Heavy
-   runners pass `GATE_CORES` (`ciGateCores` default `3` on 4-slot `ci-01` and
-   `ci-02`, `4` on 3-slot `ci-03`, eval-asserted so
+   runners pass `GATE_CORES` (`ciGateCores`, default `3`, eval-asserted so
    `ciGateCores * heavySlotCount <= 12`) so jobs do not size worker pools for
-   all 12 host vCPUs while keeping `playwrightWorkers()` at `floor(4 / 3) = 1`.
+   all 12 host vCPUs, and `playwrightWorkers()` stays at `floor(3 / 3) = 1`.
    [`myparcelle-ci-job-weight.sh`](../../modules/nixos/myparcelle-ci-job-weight.sh)
    parses the Worker's initial `"Job message:"` JSON from container logs and
    applies runtime `CPUWeight` (`200` `full-check`, `25` `advisory`, `100`

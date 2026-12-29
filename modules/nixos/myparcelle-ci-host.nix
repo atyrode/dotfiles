@@ -2,8 +2,8 @@
 # CI (myParcelle's deploy/README.md § The CI host contract). The machines are
 # the same size and import this one module; the machine's name, in its
 # runner names and journal lines, its heavy slot count (`ciHeavySlots` in
-# fleet/hosts.nix: four, three on ci-03) and its per-slot core budget
-# (`ciGateCores`: three, four on ci-03) tell them apart. The runners follow the
+# fleet/hosts.nix: four unless its entry says fewer) and its per-slot core budget
+# (`ciGateCores`: three unless its entry says otherwise) tell them apart. The runners follow the
 # same shape as dev-01's (myparcelle-ci-runners.nix), which this module does
 # not touch; what differs is stated here so a reader of one need not diff the
 # other.
@@ -32,7 +32,7 @@
 #              (and deletes) the registrations over SSH with the host's own
 #              generated key, the verbs `mint NAME`, `find NAME`, `list` and `delete ID`.
 #   labels     slots 1–4 of every CI host carry (a host whose registry entry sets
-#              `ciHeavySlots` runs slots 1 to that count instead; ci-03 runs 1–3)
+#              `ciHeavySlots` runs slots 1 to that count instead)
 #              `self-hosted linux x64 ci-01 ci-01-heavy ci-01-small ci-shared ci-01-host`.
 #              These name the dedicated CI pool, not a machine: ci-02 registers
 #              the same labels, so every route that names them takes either
@@ -88,9 +88,8 @@
 # affinity mask every job would see 12 CPUs and size its workers (myParcelle's
 # GATE_CORES, else availableParallelism) for all of them, so each heavy runner
 # gets GATE_CORES (`gateCores` below, default 3, overridden via `ciGateCores`
-# in fleet/hosts.nix): four jobs at 3 (`ci-01`, `ci-02`) or three jobs at 4
-# (`ci-03`) each budget 12 cores together within the 12-core slice quota, while
-# myParcelle's playwrightWorkers() stays at floor(4 / 3) = 1. Counts and the
+# in fleet/hosts.nix): four jobs at 3 budget the 12 cores of the slice quota
+# together, while myParcelle's playwrightWorkers() stays at floor(3 / 3) = 1. Counts and the
 # budget remain a starting point to tune.
 #
 # Priority: when a heavy slot's runner receives its job, the slot sets the CPU

@@ -1,14 +1,14 @@
 # How many heavy (engine-backed) runner slots and per-slot GATE_CORES each CI
 # host declares, and that every label myParcelle's workflows route to is still
-# served by enough slots fleet-wide. ci-01 and ci-02 run four heavy slots at
-# GATE_CORES=3 (4 * 3 = 12); ci-03 runs three heavy slots (`ciHeavySlots` in
-# fleet/hosts.nix) at GATE_CORES=4 (`ciGateCores` in fleet/hosts.nix, 3 * 4 =
-# 12), which drops slot 4 and with it `ci-01-production-image` and the 6 GiB
-# engine from that host only. Slots 1-3 keep their number, network, lease,
-# state directory and runner names, so their registrations stay stable (the
-# networks and lease gate are ci-host-slot-networks and ci-host-slot-lease).
-# Restoring ci-03 to four slots edits `expectedHeavy` and `expectedGateCores`
-# here together with `ciHeavySlots` and `ciGateCores`.
+# served by enough slots fleet-wide. Every CI host runs four heavy slots at
+# GATE_CORES=3 (4 * 3 = 12). A host's registry entry (fleet/hosts.nix) may run
+# fewer with `ciHeavySlots`, and budget them with `ciGateCores`: the
+# highest-numbered slots go, so dropping slot 4 takes
+# `ci-01-production-image` and the 6 GiB engine from that host, and the slots
+# that remain keep their number, network, lease, state directory and runner
+# names (the networks and lease gate are ci-host-slot-networks and
+# ci-host-slot-lease). Changing a host's count edits `expectedHeavy` and
+# `expectedGateCores` here together with those two.
 {
   lib,
   pkgs,
@@ -19,12 +19,12 @@ let
   expectedHeavy = {
     ci-01 = 4;
     ci-02 = 4;
-    ci-03 = 3;
+    ci-03 = 4;
   };
   expectedGateCores = {
     ci-01 = 3;
     ci-02 = 3;
-    ci-03 = 4;
+    ci-03 = 3;
   };
   expectedSliceCores = 12;
   lightSlotNumbers = [
@@ -120,7 +120,6 @@ let
       heavyNumbers name
     )
   ) ciHosts;
-  # Either of ci-01 and ci-02 can build a release image without ci-03.
   productionHosts = hostsWith "ci-01-production-image";
   # Each CI host budgets heavy slots within its 12-core account slice quota.
   sliceBudget = lib.all (
@@ -157,7 +156,7 @@ assert lib.assertMsg (
 assert lib.assertMsg sliceBudget
   "every CI host must keep a 1200% account CPUQuota with heavySlotCount * GATE_CORES <= 12";
 assert lib.assertMsg declared
-  "each CI host must declare heavy slots 1..N (ci-01 and ci-02 four, ci-03 three) plus light slots 5 and 6, and no other slot";
+  "each CI host must declare heavy slots 1..N (N as stated here) plus light slots 5 and 6, and no other slot";
 assert lib.assertMsg identity
   "every CI slot N must keep StateDirectory myparcelle-ci-slot-N and RuntimeDirectory myparcelle-ci-runner-N";
 assert lib.assertMsg pooled "every heavy slot must carry every pool label";
@@ -168,8 +167,8 @@ assert lib.assertMsg compare "slots 1 and 2, and only they, must carry ci-compar
 assert lib.assertMsg production
   "only slot 4 may carry ci-01-production-image and the 6g engine, and only on hosts with four heavy slots";
 assert lib.assertMsg (
-  lib.elem "ci-01" productionHosts && lib.elem "ci-02" productionHosts
-) "ci-01 and ci-02 must keep a ci-01-production-image slot while ci-03 lacks one";
+  lib.length productionHosts >= 2
+) "at least two CI hosts must keep a ci-01-production-image slot";
 pkgs.runCommand "check-ci-host-slot-capacity" { } ''
   ${heavyGateCoresCheck}
   touch "$out"

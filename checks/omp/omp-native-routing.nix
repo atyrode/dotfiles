@@ -219,6 +219,8 @@ pkgs.runCommand "check-omp-native-routing"
     ' >/dev/null || { echo 'seed fallbacks: chain keys and entries name only baseline models (Anthropic and Codex Luna), never a plan-dependent Codex model; the primary agent, workers and small helpers have no chain and planning and review only Opus; plan matches slow; no Fable or API-credit targets; a hand-selected Fable keeps its subscription recovery chain' >&2; exit 1; }
     seed_get retry.waitForUsageReset | jq -e '.value == true' >/dev/null \
       || { echo 'seed must wait for a usage reset: the primary agent and its workers have no other model to go on with' >&2; exit 1; }
+    seed_get retry.maxRetries | jq -e '.value == 64' >/dev/null \
+      || { echo 'seed must keep trying through about an hour of outage: retry.maxRetries 64' >&2; exit 1; }
     seed_get retry.usageReservePct | jq -e '.value == 5' >/dev/null \
       || { echo 'seed usage reserve must stay 5' >&2; exit 1; }
     seed_get retry.usageReservePolicy | jq -e '.value == "confirm"' >/dev/null \

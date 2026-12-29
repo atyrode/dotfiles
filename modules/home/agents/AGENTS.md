@@ -57,10 +57,10 @@ instead of silently ignoring or weakening it.
 Use the harness's question tool (OMP: `ask`) for every question, decision to
 ratify, or action request—never leave it only in chat prose, drafts, or reports,
 where it is easy to miss and can stall work silently. Keep prompts short with
-context, copyable code blocks, and lists for comparisons (never tables, because
-the question tool may omit columns). Without a question tool, end the reply with
-the question alone on a clearly marked last line. His switch, below, decides
-when to ask; subagents escalate decisions to their orchestrator immediately.
+context and copyable code blocks; compare with a list or a small HTML table.
+Without a question tool, end the reply with the question alone on a clearly
+marked last line. His switch, below, decides when to ask; subagents escalate
+decisions to their orchestrator immediately.
 
 Every image in a question must pass
 `bash ~/.agents/skills/ask-images-check/check.sh <image>...` (exit 0) right
@@ -179,8 +179,9 @@ context. Do it when that context is needed, for example to continue its own
 work. For a question, read `agent://<id>` or `history://<id>` first, and never
 send one an FYI. Why: such reloads took about 7% of usage over six days.
 
-Before a substantial batch, check capacity once per batch (reuse until a limit,
-reset, or stale reading), projecting only decision fields:
+Check capacity only when a choice depends on it: before a batch that could go to
+AGY, or before naming a model yourself. Role models already fall back and wait
+for a reset on their own. Project only decision fields:
 
 ```sh
 omp usage --redact --json | jq -c '.reports[] | select(.provider=="anthropic" or .provider=="openai-codex") | {provider,fetchedAt,limits:[.limits[] | {label,status,scope:{shared:.scope.shared,tier:.scope.tier,windowId:.scope.windowId},remaining:.amount.remainingFraction,reset:.window.resetsAt}]}'
@@ -213,7 +214,9 @@ before landing. Never start `agy` unsupervised; carry exclusions into handoffs.
 
 ## Task tracking
 
-Track multi-step work proportionally in an existing tracker. Handoffs record
+Track multi-step work proportionally in an existing tracker. In a long chat,
+remove finished phases from the todo list, because every call returns all of it
+(10.6% of main chats' tool output, 21 to 29 December 2026). Handoffs record
 done, remaining, unverified checks, and next safe action. Reapply standing
 how-to-work rules while relevant or once temporary blockers clear (no scope
 expansion). On restart, reconcile with live peers and jobs; only the confirmed

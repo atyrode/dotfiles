@@ -102,8 +102,9 @@ task:
   # the effort of the chat that starts them, and a new chat here runs at medium,
   # so workers and reviewers would lose their High.
   capEffortAtParent: false
-  # OMP asks a helper to wrap up at 200 requests and stops it at 1.5 times that,
-  # which cut long work short. Raised for the two agents that carry whole tasks.
+  # OMP tells a helper to wrap up after 200 requests in one run, and stops the
+  # run at 1.5 times that. The notice made long work end early; stops were rare.
+  # Raised for the two agents that carry whole tasks.
   agentSoftRequestBudget:
     task: 400
     lead: 400

@@ -5,10 +5,12 @@
 -- and tools, at the current version. A new chat runs what was asked for.
 -- docs/tern-workspace.md#restored-chats
 
--- Runs "$@", or the installed omp with the same arguments when "$1" is the bare
--- package, however it is reached. Quoted into a command line below: no single
--- quotes.
-local SWAP = [[p=$(readlink -f -- "$1") || p=$1; case $p in /nix/store/*-omp-[0-9]*/libexec/omp | /nix/store/*-omp-[0-9]*/bin/omp) shift; exec omp "$@" ;; esac; exec "$@"]]
+-- Runs "$@". When "$1" is the bare package, however it is reached, the installed
+-- omp takes the same arguments: the one on the PATH, else the user profile's
+-- (the pane's PATH may be short). With neither, "$@" runs as Tern asked, so a
+-- chat never fails to come back for want of the swap. Quoted into a command line
+-- below: no single quotes.
+local SWAP = [[p=$(readlink -f -- "$1") || p=$1; case $p in /nix/store/*-omp-[0-9]*/libexec/omp | /nix/store/*-omp-[0-9]*/bin/omp) for o in "$(command -v omp)" "/etc/profiles/per-user/$USER/bin/omp"; do if [ -x "$o" ]; then shift; exec "$o" "$@"; fi; done ;; esac; exec "$@"]]
 
 local function session_flag(word: string?): boolean
 	return word == "--restore" or word == "--resume" or word == "--fork"

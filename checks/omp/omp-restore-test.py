@@ -15,6 +15,7 @@ from pathlib import Path
 import pty
 import re
 import selectors
+import shlex
 import shutil
 import signal
 import subprocess
@@ -33,8 +34,8 @@ RESOLVER = (
     'if [[ $1 == /* ]]; then r=$1; else r=$(builtin whence -p -- "$1" 2>/dev/null); fi; '
     '[[ -n $r ]] && builtin exec -a "$1" -- "$r" "${@:2}"'
 )
-FLAGS = ["--append-system-prompt", "two words", "--append-system-prompt=/rules.md"]
-SESSION = "/sessions/a b.jsonl"
+FLAGS = ["--append-system-prompt", "it's two words", "--append-system-prompt=/rules.md"]
+SESSION = "/sessions/a b's.jsonl"
 
 
 def filtered(plugin, args):
@@ -70,17 +71,21 @@ def check_plugin(plugin, bare, root):
     kept = root / "kept/omp-0.0.0"
     kept.parent.mkdir()
     kept.symlink_to(bare)
-    environment = dict(os.environ, PATH=f"{root / 'path'}:{os.environ['PATH']}")
+    # A user with no profile, so that only the PATH below can offer an omp.
+    environment = dict(os.environ, USER="omp-restore-nobody")
+    with_omp = f"{root / 'path'}:{os.environ['PATH']}"
+    zsh = shutil.which("zsh")
 
-    def ran(args):
+    def ran(args, path):
         # `-c SCRIPT tern ...`: what the pane's shell is given.
         return subprocess.run(
-            ["zsh", "-f", *args], check=True, capture_output=True, text=True, env=environment
+            [zsh, "-f", *args], check=True, capture_output=True, text=True,
+            env=dict(environment, PATH=path),
         ).stdout.splitlines()
 
-    def expect(args, label, arguments, name):
+    def expect(args, label, arguments, name, path=with_omp):
         after = filtered(plugin, args)
-        result = ran(after)
+        result = ran(after, path)
         assert result == [label, *arguments], f"{name}: {result}"
         again = filtered(plugin, after)
         assert again == after, f"{name}: wrapped twice: {again}"
@@ -100,15 +105,24 @@ def check_plugin(plugin, bare, root):
         (profile, "profile", "launcher path"),
     ]:
         expect(["-c", RESOLVER, "tern", program, *restore], label, restore, name)
+    for program in [f"{bare}/libexec/omp", f"{kept}/bin/omp"]:
+        expect(
+            ["-c", RESOLVER, "tern", program, *restore], "bare", restore,
+            f"no installed omp: {program} runs as asked", os.environ["PATH"],
+        )
 
     # A fork, and any chat that reported nothing, comes as the pane's own command.
-    for program, label, name in [
-        (f"{kept}/bin/omp", "installed", "fork of a bare chat"),
-        (chosen, "chosen", "fork of another chosen omp"),
+    forked = ["--append-system-prompt", "it's two words", "--fork", SESSION]
+
+    def command(program):
+        return f"{program} --append-system-prompt {shlex.quote(forked[1])} --fork \"$1\""
+
+    for program, label, name, path in [
+        (f"{kept}/bin/omp", "installed", "fork of a bare chat", with_omp),
+        (f"{kept}/bin/omp", "bare", "no installed omp: fork runs as asked", os.environ["PATH"]),
+        (chosen, "chosen", "fork of another chosen omp", with_omp),
     ]:
-        command = f"{program} --append-system-prompt 'two words' --fork \"$1\""
-        arguments = ["--append-system-prompt", "two words", "--fork", SESSION]
-        expect(["-c", command, "tern", SESSION], label, arguments, name)
+        expect(["-c", command(program), "tern", SESSION], label, forked, name, path)
 
     for args, name in [
         (["-c", f"{bare}/bin/omp --append-system-prompt=/rules.md"], "new bare chat"),

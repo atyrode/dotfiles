@@ -103,7 +103,9 @@ tools, at the current OMP version. Two parts give this on the desktop hosts:
 - the [`omp-launcher` plugin](../modules/home/tern/omp-launcher/host.luau) swaps
   the bare Nix package for `omp` when Tern brings back a chat that reported it
   or was started with it, keeping the chat's arguments. A new chat you start
-  with a bare build runs it, and any other omp is left alone.
+  with a bare build runs it, and any other omp is left alone. Where neither the
+  pane's `PATH` nor your user profile has an `omp`, the chat comes back with the
+  program Tern asked for.
 
 A chat in an agent block that was already open when this was activated changes at
 its next wake or restore. One typed at a shell prompt does not if it was opened

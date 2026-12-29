@@ -1069,6 +1069,36 @@ pkgs.runCommand "check-atyrode-apply"
     test "$archive_status" = 69
     grep -qE '^  \$ .*fake-systemctl --user start omp-session-archive\.timer$' "$TMPDIR/apply-archive-arm.err"
     grep -qF 'now?' "$TMPDIR/apply-archive-arm.err" && false
+    # A shell entered through wsl.exe names no user bus. The start must reach a
+    # manager that runs all the same, and still fail where there is none.
+    cat > "$TMPDIR/bin/bus-systemctl" <<'EOF'
+    #!${pkgs.runtimeShell}
+    case "$*" in
+      *'start omp-session-archive.timer')
+        [[ -n "''${XDG_RUNTIME_DIR:-}" ]] || exit 1
+        printf '%s\n' "$XDG_RUNTIME_DIR" > "$TMPDIR/armed-through" ;;
+      *) exec "$TMPDIR/bin/fake-systemctl" "$@" ;;
+    esac
+    EOF
+    chmod +x "$TMPDIR/bin/bus-systemctl"
+    arm_without_bus_variables() { # expected_status
+      local status=0
+      env -u XDG_RUNTIME_DIR -u DBUS_SESSION_BUS_ADDRESS \
+        _ATYRODE_TEST_SYSTEMD_AVAILABLE=0 _ATYRODE_TEST_RUN_USER_DIR="$TMPDIR/run-user" \
+        ATYRODE_SYSTEMCTL="$TMPDIR/bin/bus-systemctl" \
+        atyrode apply --repo "$HOME/nix-dotfiles" >/dev/null 2>"$TMPDIR/apply-archive-arm.err" || status="$?"
+      test "$status" = "$1" || { cat "$TMPDIR/apply-archive-arm.err" >&2; return 1; }
+    }
+    user_runtime="$TMPDIR/run-user/''${_ATYRODE_TEST_EUID:-$(id -u)}"
+    mkdir -p "$user_runtime"
+    arm_without_bus_variables 69
+    grep -qF 'could not arm the hourly archive timer' "$TMPDIR/apply-archive-arm.err"
+    test ! -e "$TMPDIR/armed-through"
+    # Bound by a relative name: a socket's path may be too long on Darwin.
+    (cd "$user_runtime" && ${pkgs.python3.interpreter} -c 'import socket; socket.socket(socket.AF_UNIX).bind("bus")')
+    arm_without_bus_variables 0
+    grep -qxF "$user_runtime" "$TMPDIR/armed-through"
+    rm -rf "$TMPDIR/run-user" "$TMPDIR/armed-through"
     rm -rf "$XDG_CONFIG_HOME/omp-session-archive" "$XDG_STATE_HOME/omp-session-archive"
 
     # The broker token is the same shape as the archive document: a shared

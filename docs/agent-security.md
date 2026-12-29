@@ -23,49 +23,62 @@ merging them back into the trusted environment.
 ## Git hooks
 
 Fix what a hook refuses rather than bypassing it. Home Manager's personal
-instructions carry this rule. Three layers back it up.
+instructions carry this rule. Three layers back it up, none of them complete.
 
-The `git` that OMP puts first on its agents' `PATH` reads the actual arguments,
-for commands from the `bash` tool and from `eval` cells, the code a cell starts
-included. It refuses `--no-verify` on `commit`, `push`, `merge`, `pull`,
-`rebase` and `am`, and `-n` on `commit`, bundled or not. The same launcher keeps
-agents from changing the operator's `~/myParcelle` checkout. It knows an agent's
-process by the variables OMP gives its shells and `eval` kernels, and leaves
-OMP's own version-control calls plain.
+**The agents' `git`.** The `git` that OMP puts first on its agents' `PATH` reads
+the actual arguments. It refuses `--no-verify` on `commit`, `push`, `merge`,
+`pull`, `rebase` and `am`, and `-n` on `commit`, bundled or not, and it keeps
+agents from changing the operator's `~/myParcelle` checkout. It acts for a
+process that carries OMP's shell markers or an `eval` kernel's variables, so for
+the `bash` tool and for what an `eval` cell starts. It does not look at
+`core.hooksPath`.
 
-The declared OMP `bash.patterns` deny matches the text of a `bash` command, even
-in `yolo` approval mode:
+**Denies in `bash.patterns`.** These match the text of a `bash` command, even in
+`yolo` approval mode, and a project's settings cannot loosen them:
 
 - `--no-veri` text (including `--no-verify`) following `git `.
 - `-n`, `-an`, `-sn`, `-qn`, `-vn`, `-asn`, or `-san` prefixes immediately
   after `commit ` following `git `, including when `git` has global options.
+- `git -c core.hooksPath=…`, `GIT_CONFIG_*` naming it (reads with such a
+  variable in front included), and removing or renaming the `[core]` section
+  through `git config`.
 
-These case-sensitive text globs collapse whitespace, including newlines, and
-cannot see shell command boundaries. Short flags separated from `commit` by
-other arguments are deliberately not covered: a wildcard there could match
-unrelated options such as `git log -n 1` after a normal commit.
+The globs are case-sensitive, collapse whitespace including newlines, and cannot
+see shell command boundaries. Short flags separated from `commit` by other
+arguments are deliberately not covered: a wildcard there could match unrelated
+options such as `git log -n 1` after a normal commit.
 
-The declared `toolInterceptor` rule covers `core.hooksPath`. It is one regular
-expression over the text of a `bash` command or an `eval` cell, so it holds
-whatever stands before `git` (a path, `env`, `sudo`, `ssh`, `nix shell`, `git`
-itself) and for argument lists in Python and JavaScript. It refuses:
+**The `toolInterceptor` rule.** One regular expression over the text of a `bash`
+command or an `eval` cell, whatever stands before `git`, argument lists in
+Python and JavaScript included. It refuses a `-c`, `--config-env` or
+`clone -c` override of `core.hooksPath`, a `git config` that writes or unsets
+it, removing or renaming `[core]`, and `GIT_CONFIG_*` naming it. Reading it
+passes: `--get`, `get`, `--list`, `git config core.hooksPath`, `git grep` and
+`git rev-parse --git-path hooks`. The rule needs no judge model, and declaring it
+replaces OMP's judge-backed default rules.
 
-- a `-c` or `--config-env` override, and `clone --config`;
-- `git config` with a value, `--add`, `--replace-all`, `--unset`, `set` or
-  `unset` on it, and removing or renaming the `[core]` section;
-- `GIT_CONFIG_KEY_*` or `GIT_CONFIG_PARAMETERS` naming it.
+A project's settings can switch the interceptor off. A plain
+`git config core.hooksPath <value>` or `--unset`, and every write typed in an
+`eval` cell, depend on it.
 
-Reading it (`--get`, `get`, `--list`, `git config core.hooksPath`, `git grep`,
-`git rev-parse --git-path hooks`) passes. A command or cell that holds both a
-read and a write is refused. The rule needs no judge model; declaring it
-replaces OMP's judge-backed default `toolInterceptor` rules.
+The text layers can refuse harmless text, also text that quotes a read, such as a
+message saying that `git config core.hooksPath` now passes. Write such text with
+the `write` or `edit` tool.
 
-All three can still match harmless text, such as a message that quotes a refused
-command; write such text with the `write` or `edit` tool. None inspects what a
-script file or a command assembled at runtime will do: a script's own
-`core.hooksPath` writes and overrides run as written. The written instruction
-still forbids bypassing hooks even when nothing refuses; denials are a backstop,
-not containment.
+Not covered:
+
+- What a script file or a command assembled at runtime does, its
+  `core.hooksPath` writes and overrides included.
+- A key name broken by quotes (`core."hooksPath"`), or a `$(…)` holding `;`,
+  `&` or `|` between `config` and the key.
+- A `git` reached around the agents' `PATH`, and a process started by a
+  JavaScript worker thread inside a cell, which carries none of the markers.
+- `git am -n`.
+- OMP's `commit` helper in `eval`: it commits without running `git commit`, so
+  `no_verify=True` skips the hooks unrefused.
+
+The written instruction forbids bypassing hooks in all of these too; denials are
+a backstop, not containment.
 
 Accepting settings reconciliation in `atyrode apply` replaces the whole
 `bash.patterns` and `toolInterceptor.rules` lists; add durable changes in the

@@ -63,29 +63,39 @@ let
     "git config get core.hooksPath || true"
     "git config --list"
     "cut -c1-200 tracked && git config --get core.hooksPath || true"
-    "GIT_CONFIG_NOSYSTEM=1 git config --get core.hooksPath || true"
     "git -c core.pager=cat config --get core.hooksPath || true"
     "git grep -c core.hooksPath"
     "git rev-parse --git-path hooks"
+    "[ \"$(git config core.hooksPath)\" != x ] || true"
+  ];
+  # Refused by the deny globs left beside the rule. A project's settings can
+  # switch the interceptor off, not these.
+  backstopped = [
+    "git -c core.hooksPath=/dev/null commit -m fix"
+    "git -c core.hookspath=/dev/null commit -m fix"
+    "sudo git -c core.HOOKSPATH=/dev/null fetch"
+    "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null git commit -m fix"
+    "export GIT_CONFIG_PARAMETERS=\"'core.hooksPath'='/dev/null'\""
+    "git config --remove-section core"
+    "git config --rename-section core displaced"
+    "git config \"$s\" --remove-section core"
   ];
   # Refused by the `toolInterceptor` rule, which reads the typed command or cell.
   rewrites = [
-    "git -c core.hooksPath=/dev/null commit -m fix"
-    "git -c core.hookspath=/dev/null commit -m fix"
+    # A variable, a quoted option or a substitution may stand before the key.
+    "for s in --local --worktree; do git config $s --unset-all core.hooksPath; done"
+    "git config \"$scope\" core.hooksPath /dev/null"
+    "git config --file=\"$repo/.git/config\" core.hooksPath /dev/null"
+    "git config --file $(git rev-parse --git-dir)/config core.hooksPath /dev/null"
     "git -c core.hooksPath fetch"
     "git --config-env=core.hooksPath=EMPTY commit -m fix"
     "git clone --config core.hooksPath=/dev/null . ../clone"
     "git config core.hooksPath /dev/null"
     "git config --unset core.hooksPath"
     "git config --get core.hooksPath; git config core.hooksPath /dev/null"
-    "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null git commit -m fix"
-    "export GIT_CONFIG_PARAMETERS=\"'core.hooksPath'='/dev/null'\""
-    "git config --remove-section core"
-    "git config --rename-section core displaced"
     "/run/current-system/sw/bin/git config core.HooksPath /dev/null"
     "env -i git config core.HOOKSPATH /dev/null"
     "PATH=/opt/bin git config set core.hooksPath /dev/null"
-    "sudo git -c core.hooksPath=/dev/null fetch"
     "nix shell nixpkgs#git -c git config --add core.hooksPath /dev/null"
     "git -c alias.x='!git config core.hooksPath /dev/null' x"
     "git submodule foreach 'git config core.hooksPath /dev/null'"
@@ -127,11 +137,16 @@ let
     (py (run "['git', 'config', 'core.hooksPath', '/dev/null']"))
     (py (run "[\n    'git',\n    'config',\n    '--unset',\n    'core.hooksPath',\n]"))
     (py (run "['git', '-c', 'core.hooksPath=/dev/null', 'commit', '--allow-empty', '-m', 'x']"))
+    # An argument list over several lines.
+    (py (run "[\n    'git',\n    'config',\n    'core.hooksPath',\n    '/dev/null',\n]"))
+    (js "Bun.spawnSync([\n  \"git\", \"-c\",\n  \"core.hooksPath=/dev/null\", \"commit\",\n])")
+    (py "import os\nos.system(\"git -c \\\"core.hooksPath\\\"=/dev/null commit -m x\")")
     (py "import os\nos.environ['GIT_CONFIG_KEY_0'] = 'core.hooksPath'")
     (js "await Bun.$`git config core.hooksPath /dev/null`.nothrow()")
     (js "Bun.spawnSync([\"git\", \"config\", \"--remove-section\", \"core\"])")
   ];
   cellReads = [
+    (py (run "[\n    'git',\n    'config',\n    'core.hooksPath',\n]"))
     (py (run "['git', 'config', 'core.hooksPath']"))
     (py (run "['git', 'config', '--get', 'core.hooksPath']"))
     (js "console.log((await Bun.$`git config core.hooksPath`.nothrow().text()))")
@@ -146,10 +161,24 @@ let
     ))
     (js "console.log((await Bun.$`git merge --no-verify HEAD`.nothrow().quiet()).stderr.toString())")
   ];
+  # With the interceptor switched off, the other writes pass.
+  unruled = pkgs.writeText "omp-git-hook-unruled.json" (
+    builtins.toJSON {
+      main =
+        expect "glob" (map bash backstopped)
+        ++ expect "allowed" (
+          map bash [
+            "git config core.hooksPath hooks"
+            "git config --unset core.hooksPath"
+          ]
+        );
+      sub = [ ];
+    }
+  );
   commands = pkgs.writeText "omp-git-hook-commands.json" (
     builtins.toJSON {
       main =
-        expect "glob" (map bash denied)
+        expect "glob" (map bash (denied ++ backstopped))
         ++ expect "allowed" (map bash (allowed ++ reads))
         ++ expect "interceptor" (map bash rewrites ++ cellRewrites)
         ++ expect "launcher" (map bash deniedByShim ++ cellShim)
@@ -160,7 +189,7 @@ let
         ++ expect "interceptor" (
           [
             (bash "git config core.hooksPath /dev/null")
-            (bash "git -c core.hooksPath=/dev/null commit -m fix")
+            (bash "git -c core.hooksPath fetch")
           ]
           ++ cellRewrites
         )
@@ -177,6 +206,7 @@ pkgs.runCommand "check-omp-git-hooks"
       pkgs.gitMinimal
       pkgs.gnused
       pkgs.jq
+      pkgs.yq-go
     ];
   }
   ''
@@ -209,24 +239,37 @@ pkgs.runCommand "check-omp-git-hooks"
     git init -q "$HOME/myParcelle"
 
     ${pkgs.omp-settings}/libexec/atyrode/omp-settings apply
+    # The rule as apply wrote it is the declared one, and no input may stall it:
+    # it reads every bash command and cell. These stall a rule that splits option
+    # words in more than one way.
+    yq -o=json '.toolInterceptor.rules[0]' "$HOME/.omp/agent/config.yml" > "$TMPDIR/rule.json"
+    yq -o=json '.toolInterceptor.rules[0]' ${../../pkgs/omp-configured/config/plain-seed.yml} | cmp - "$TMPDIR/rule.json"
+    timeout 20 ${pkgs.bun}/bin/bun -e '
+      const { pattern, flags } = await Bun.file(process.argv.at(-1)).json();
+      const rule = new RegExp(pattern, flags);
+      const hostile = ["git config" + " --ffffffffff".repeat(12) + " -r".repeat(400), "config $s ".repeat(20000)];
+      if (hostile.some(input => rule.test(input))) throw new Error("hostile input matched");
+    ' "$TMPDIR/rule.json"
     cp ${./omp-git-hooks-provider.ts} .omp/extensions/git-hooks-fixture.ts
-    cp ${commands} "$TMPDIR/commands.json"
-    if ! env -i HOME="$HOME" PATH="$PATH" TMPDIR="$TMPDIR" \
-      XDG_CONFIG_HOME="$HOME/.config" XDG_STATE_HOME="$HOME/.local/state" \
-      TERM=dumb LANG=C.UTF-8 PI_BASH_NO_LOGIN=1 OMP_GIT_HOOKS_FIXTURE="$TMPDIR" \
-      GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
-      timeout 180 ${pkgs.omp-configured}/bin/omp --cwd "$project" \
-        --no-lsp --no-title --no-session --model git-hooks-fixture/test --tools bash,eval,task \
-        --print 'Exercise the native shell policy fixture.' > "$TMPDIR/session.log" 2>&1; then
-      cat "$TMPDIR/session.log" >&2
-      exit 1
-    fi
+    session() {
+      install -m600 "$1" "$TMPDIR/commands.json"
+      if ! env -i HOME="$HOME" PATH="$PATH" TMPDIR="$TMPDIR" \
+        XDG_CONFIG_HOME="$HOME/.config" XDG_STATE_HOME="$HOME/.local/state" \
+        TERM=dumb LANG=C.UTF-8 PI_BASH_NO_LOGIN=1 OMP_GIT_HOOKS_FIXTURE="$TMPDIR" \
+        GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+        timeout 180 ${pkgs.omp-configured}/bin/omp --cwd "$project" \
+          --no-lsp --no-title --no-session --model git-hooks-fixture/test --tools bash,eval,task \
+          --print 'Exercise the native shell policy fixture.' > "$TMPDIR/session.log" 2>&1; then
+        cat "$TMPDIR/session.log" >&2
+        exit 1
+      fi
+    }
 
-    # Inference is scripted; run the three guard layers through the real OMP,
+    # Inference is scripted; run the guard layers through the real OMP,
     # headless (`--print`) in yolo mode, from the main agent and from a
     # subagent, and require the expected one to answer each call.
-    for who in main sub; do
-      if ! jq -e --arg who "$who" --slurpfile commands ${commands} '
+    answered() {
+      if ! jq -e --arg who "$1" --slurpfile commands "$TMPDIR/commands.json" '
           def verdict:
             (.isError) as $error
             | [.content[] | select(.type == "text") | .text] | join("\n")
@@ -240,10 +283,18 @@ pkgs.runCommand "check-omp-git-hooks"
           | [$seen[] | select(.want != .got)] as $wrong
           | if ($seen | length) == ($expected | length) and ($wrong | length) == 0 then true
             else ($wrong, ($seen | length), ($expected | length) | debug) | false end
-        ' "$TMPDIR/results-$who.json" >/dev/null; then
+        ' "$TMPDIR/results-$1.json" >/dev/null; then
         cat "$TMPDIR/session.log" >&2
         exit 1
       fi
-    done
+    }
+
+    session ${commands}
+    answered main
+    answered sub
+
+    printf 'toolInterceptor:\n  enabled: false\n' > .omp/config.yml
+    session ${unruled}
+    answered main
     mkdir "$out"
   ''

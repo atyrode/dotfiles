@@ -43,14 +43,14 @@ export default function gitHooksProvider(pi: ExtensionAPI): void {
       } else {
         writeFileSync(`${fixture}/results-${who}.json`, JSON.stringify(results));
         const spawned = context.messages.some(message => message.role === "toolResult" && message.toolCallId === "spawn");
-        if (who === "main" && !spawned) {
+        if (who === "main" && commands.sub.length > 0 && !spawned) {
           toolCall = {
             type: "toolCall",
             id: "spawn",
             name: "task",
             arguments: { context: "fixture", tasks: [{ name: "Probe", task: SUBAGENT }] },
           };
-        } else if (who === "main" && !existsSync(`${fixture}/results-sub.json`)) {
+        } else if (who === "main" && commands.sub.length > 0 && !existsSync(`${fixture}/results-sub.json`)) {
           toolCall = { type: "toolCall", id: `wait-${context.messages.length}`, name: "wait", arguments: {} };
         }
       }

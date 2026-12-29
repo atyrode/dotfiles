@@ -60,14 +60,17 @@ a sandbox: the operator's login stays readable to the user account.
 
 The same PATH directory provides a `git` shim. Whatever reaches it commits
 under the agents' App's bot identity, unsigned, also from a process that kept
-no `GIT_*` variable (OMP's Python kernel). In OMP tool shells (where
-`OMP_BASH_SESSION` or `OMPCODE` is set), it refuses recognized mutating commands
-when Git resolves the target as the operator's `$HOME/myParcelle` checkout.
-Linked worktrees elsewhere are not protected by that checkout check. In OMP
-tool shells in any repository, it also refuses commit or push with `--no-verify`
-(including abbreviations it recognizes) and commit with `-n` as an option.
-`push -n` is a dry run, not a hook bypass. These are guards against accidents,
-not a sandbox or a complete enforcement of the written hook rule.
+no `GIT_*` variable (OMP's Python kernel). For an agent's process, one that
+carries `OMP_BASH_SESSION`, `OMPCODE` or an `eval` kernel's variables, so OMP
+tool shells and what an `eval` cell starts, it refuses recognized mutating
+commands when Git resolves the target as the operator's `$HOME/myParcelle`
+checkout. Linked worktrees elsewhere are not protected by that checkout check.
+For those processes in any repository it also refuses `--no-verify` (including
+abbreviations it recognizes) on commit, push, merge, pull, rebase and am, and
+commit with `-n` as an option. `push -n` is a dry run, not a hook bypass. These
+are guards against accidents, not a sandbox or a complete enforcement of the
+written hook rule; [agent security](../../docs/agent-security.md#git-hooks) says
+what else covers hooks and what nothing covers.
 
 ## Install it standalone (Nix)
 

@@ -99,15 +99,15 @@ pkgs.runCommand "check-omp-agent-git"
 
     # What an eval cell's own code starts has neither marker of a shell, only its kernel's variables.
     cell() { env -u OMP_BASH_SESSION -u OMPCODE "$1" PATH="$shimdir:${pkgs.git}/bin:${pkgs.coreutils}/bin" ${agentGit} "''${@:2}"; }
-    for marker in PI_TOUCH_ID=step PI_SESSION_FILE=/session.jsonl PI_ARTIFACTS_DIR=/artifacts PI_TOOL_BRIDGE_URL=http://127.0.0.1:1 PI_TERMINAL_OWNER_PID=1; do
+    for marker in PI_TOUCH_ID=step PI_SESSION_FILE=/session.jsonl PI_ARTIFACTS_DIR=/artifacts PI_TOOL_BRIDGE_URL=http://127.0.0.1:1; do
       if cell "$marker" commit --allow-empty -m x 2>/dev/null; then echo "operator's checkout changed with only $marker" >&2; exit 1; fi
       if cell "$marker" -C "$TMPDIR/other" commit --allow-empty -m x ${skipFlag} 2>/dev/null; then echo "hooks skipped with only $marker" >&2; exit 1; fi
       cell "$marker" status >/dev/null
     done
-    # omp's own git carries the terminal claim too; its version control environment keeps it plain.
-    internal() { env -u OMP_BASH_SESSION -u OMPCODE PI_TERMINAL_OWNER_PID=1 GIT_OPTIONAL_LOCKS=0 SSH_ASKPASS=false "$@" PATH="$shimdir:${pkgs.git}/bin:${pkgs.coreutils}/bin" ${agentGit} -c core.fsmonitor= stash create; }
-    internal >/dev/null
-    if internal PI_TOUCH_ID=step 2>/dev/null; then echo "a cell passed as omp's own git" >&2; exit 1; fi
+    # The interactive omp's claim on its terminal alone marks no agent: omp's own git and an editor opened from it
+    # carry it.
+    cell PI_TERMINAL_OWNER_PID=1 commit -q --allow-empty -m "editor"
+    [[ "$(git -C "$HOME/myParcelle" log -1 --format=%s)" == editor ]]
 
     # Whatever reaches this git commits as the agents' App, unsigned and crediting the operator, also from a process
     # that kept no GIT_* variable (omp's Python kernel); what is set stays.

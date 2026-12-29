@@ -26,14 +26,7 @@ fi
 # Only an agent's call is guarded. omp's bash tool and an eval cell's sh() set OMP_BASH_SESSION or OMPCODE; what a
 # cell's own code starts has neither, only its kernel's variables (PI_TOUCH_ID in both kernels, and the Python
 # kernel's own). omp's own process sets none of these.
-agent=${OMP_BASH_SESSION:-}${OMPCODE:-}${PI_TOUCH_ID:-}${PI_SESSION_FILE:-}${PI_ARTIFACTS_DIR:-}${PI_TOOL_BRIDGE_URL:-}
-# A JavaScript cell can also start a process with nothing but the interactive omp's claim on its terminal, which
-# omp's own git calls carry too. Those (task isolation, patches, pushes) stay unguarded: omp's version control sets
-# the two other variables, and what it starts without them touches only its isolation checkouts.
-if [[ -z $agent && -n ${PI_TERMINAL_OWNER_PID:-} && ! (${GIT_OPTIONAL_LOCKS:-} == 0 && ${SSH_ASKPASS:-} == false) ]]; then
-  agent=1
-fi
-if [[ -z $agent ]]; then
+if [[ -z ${OMP_BASH_SESSION:-}${OMPCODE:-}${PI_TOUCH_ID:-}${PI_SESSION_FILE:-}${PI_ARTIFACTS_DIR:-}${PI_TOOL_BRIDGE_URL:-} ]]; then
   exec "$real" "$@"
 fi
 

@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import sys
 import tempfile
 
 
@@ -96,6 +97,9 @@ def round_trip_yaml():
     yaml.Constructor = Constructor
     yaml.Representer.add_representer(LiteralScalar, yaml.Representer.represent_tagged_scalar)
     yaml.preserve_quotes = True
+    # Never fold a long value: ruamel drops the continuation mark when a fold lands after a backslash, and the
+    # value reads back with a space in it.
+    yaml.width = sys.maxsize
     yaml.indent(mapping=2, sequence=4, offset=2)  # Match the OMP emitter.
     return yaml
 

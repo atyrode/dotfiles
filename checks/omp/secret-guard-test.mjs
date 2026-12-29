@@ -39,6 +39,38 @@ test("refuses commands that put a secret in argv, the trace or the output", () =
   ]) assert.ok(blocked(command), `not refused: ${command}`);
 });
 
+test("refuses through the forms matched in linear time", () => {
+  for (const command of [
+    "cat one two deploy/clever/.env",
+    "grep -l x grep .config/gh/hosts.yml",
+    "systemctl show myparcelle-dev.service",
+    "systemctl show -p Environment myparcelle-dev.service",
+    "curl https://example.test \\\n  --retry 2 -u deploy:$PASS",
+    "sudo -u sudo-user clever env",
+    "git commit -m x\n\n\n  clever env",
+    "cat <<EOF\nnote\nEOF\ncat ~/.config/gh/hosts.yml",
+    "jq . <<EOF > out; clever env\nnote\n",
+  ]) assert.ok(blocked(command), `not refused: ${command}`);
+  assert.ok(!blocked("cat <<'EOF' > notes\nclever env\nEOF"));
+});
+
+test("masks a JWT and a URL password that start inside a longer word, and keeps what precedes", () => {
+  const jwt = [fake("eyJ", 16), fake("eyJ", 16), fake("", 16)].join(".");
+  assert.equal(guard.mask(`id-${jwt} end`), "id-<secret masked> end");
+  const scheme = "postgresql:/" + "/";
+  assert.equal(guard.mask(`url=${scheme}app:${fake("", 12)}@db.example.test`), `url=${scheme}app:***@db.example.test`);
+});
+
+test("answers in bounded time on 100 KB made to make a pattern backtrack", () => {
+  for (const unit of ["cat ", "cat <<x ", "TOKEN", "(clever env ", "env a=", "sudo -a ", "eyJ-", "postgres:/" + "/a:"]) {
+    const command = unit.repeat(Math.ceil(100_000 / unit.length));
+    const started = performance.now();
+    guard.judge("bash", { command });
+    guard.mask(command);
+    assert.ok(performance.now() - started < 5000, `slow on ${unit}`);
+  }
+});
+
 test("lets ordinary and names-only commands through", () => {
   for (const command of [
     "clever env --format json --alias production | jq -r '.env[].name'",

@@ -61,14 +61,20 @@ settings helper. The first `atyrode windows plan` on the real host verifies
 profile discovery and reading over that path; an authorized apply is needed
 to verify writing there.
 
-The `omp-quota/usage` widget invokes `omp` where the session daemon runs,
-not on the desktop displaying it, and uses a saved reset only after a
-confirmed click on its card. The separate `tern-workspace` account on
-`dev-01` is intentionally outside this operation; its hosted sessions do not
-gain this plugin from the primary user's settings step. Native Windows also
-needs `omp` on its own daemon host for quota data; the widget's display
-without `omp` and Windows rendering of `material`, `opacity`, `blur` and
-`system_traffic_lights` have not been verified on hardware.
+The `omp-quota/usage` widget invokes `omp` and, when it is installed, `agy`
+where the session daemon runs, not on the desktop displaying it, and uses a
+saved reset only after a confirmed click on its card. The switches on the card
+pause accounts through `auth.accountPolicies` in OMP's settings on that host,
+which this repository does not declare, so applies leave them alone. The bar
+shows the account of the OMP chat on screen, which the
+[autopilot plugin](../modules/home/omp-autopilot/README.md) notes on that host;
+without its notes it shows only an icon. A desktop that attaches to another host
+needs this plugin too, to tell the host when it shows a pane from elsewhere. The
+separate `tern-workspace` account on `dev-01` is intentionally outside this
+operation; its hosted sessions do not gain this plugin from the primary user's
+settings step. Native Windows also needs `omp` on its own daemon host for quota
+data; the widget's display without `omp` and Windows rendering of `material`,
+`opacity`, `blur` and `system_traffic_lights` have not been verified on hardware.
 
 ### Lighter on battery
 

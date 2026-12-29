@@ -44,6 +44,8 @@ export interface List extends Checked {
   left: number;
   /** Older items that no list brings by itself. */
   omitted: number;
+  /** Whether there may be more of those than `omitted` says, because they were not read. */
+  more: boolean;
   /** Numbers of the items that are not given whole. */
   cut: number[];
 }
@@ -62,9 +64,9 @@ function plain(content: Content): string {
   return images === 0 ? text : `${text}\n[${images} image${images === 1 ? "" : "s"}]`.trim();
 }
 
-function form(details: FormDetails | undefined, html: unknown): string {
+function form(details: FormDetails | undefined, html: () => unknown): string {
   if (!details?.answers?.length) {
-    const asked = String(html ?? "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+    const asked = String(html() ?? "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
     return `[form without an answer] ${asked}`;
   }
   return [
@@ -94,26 +96,69 @@ function pointsForHim(text: string): string[] {
   return [...points];
 }
 
+/** A message of the user's side, which history:// counts as a turn. */
+const isTurn = (entry: SessionEntry) => entry.type === "message" && entry.message.role === "user";
+
+/** He typed it: messages from other agents, results and notices are other entry types. */
+const isHis = (entry: SessionEntry) => entry.type === "message" && entry.message.role === "user"
+  && entry.message.attribution === "user" && !entry.message.synthetic;
+
+/** The form of the `ask` call that a result answers. Looks back only as far as that call. */
+function formAsked(entries: readonly SessionEntry[], start: number, result: number, call: string): unknown {
+  for (let index = result - 1; index >= start; index -= 1) {
+    const entry = entries[index];
+    if (entry.type !== "message" || entry.message.role !== "assistant") continue;
+    const block = entry.message.content.findLast((block) => block.type === "toolCall" && block.name === "ask" && block.id === call);
+    if (block?.type === "toolCall") return block.arguments.html;
+  }
+}
+
 /**
  * All items after the last check, oldest first. His last item before it comes
  * again when the agent wrote more after that check. What /clear dropped stays
- * dropped.
+ * dropped. With `since`, only items from that time on.
+ *
+ * OMP keeps old bodies on disk and loads one when it is read, on the thread that
+ * draws the chat. So up to the last check, and before `since`, only types, roles
+ * and times are looked at, apart from what his last item needs.
  */
-export function collect(entries: readonly SessionEntry[], checked?: Checked): Item[] {
+export function collect(entries: readonly SessionEntry[], checked?: Checked, since?: string): Item[] {
   const start = entries.findLastIndex((entry) => entry.type === "reset_boundary") + 1;
   const through = Math.max(entries.findIndex((entry) => entry.id === checked?.through), start - 1);
   const seen = Math.max(entries.findIndex((entry) => entry.id === checked?.seen), start - 1);
   if (through === entries.length - 1) return [];
-  const forms = new Map<string, unknown>();
   let items: Item[] = [];
+  let turn = 0;
   let checking = false; // from a list to its end, where the agent reports the check itself
-  let turn = entries.slice(0, start).filter((entry) => entry.type === "message" && entry.message.role === "user").length;
+  const pass = (entry: SessionEntry) => {
+    if (isTurn(entry)) {
+      turn += 1;
+      checking = false;
+    } else if (entry.type === "reset_boundary" || (entry.type === "custom" && entry.customType === DONE_TYPE)) checking = false;
+    else if (entry.type === "custom_message" && entry.customType === LIST_TYPE) checking = true;
+  };
   const his = (entry: SessionEntry, text: string) => {
     if (!text) return;
     const missing = text.length - HIS_CHARACTERS;
     const where = `history://Main?turns=${turn}`;
     const note = missing > 0 ? ` [cut: ${missing} more characters; read them in ${where}]` : "";
     items.push({ id: entry.id, time: entry.timestamp, text: `He wrote: ${text.slice(0, HIS_CHARACTERS)}${note}`, answer: "", cut: missing > 0, where });
+  };
+  /** Adds what he wrote or answered in this entry, if anything. */
+  const hear = (index: number) => {
+    const entry = entries[index];
+    if (entry.type === "custom_message") {
+      if (entry.customType !== "skill-prompt") return;
+      const { name, args } = (entry.details ?? {}) as { name?: string; args?: string };
+      if (args) his(entry, `/skill:${name} ${args}`);
+    } else if (entry.type !== "message") {
+      return;
+    } else if (entry.message.role === "user") {
+      if (isHis(entry)) his(entry, plain(entry.message.content as Content));
+    } else if (entry.message.role === "toolResult" && entry.message.toolName === "ask") {
+      const { details, toolCallId } = entry.message;
+      his(entry, form(details as FormDetails | undefined, () => formAsked(entries, start, index, toolCallId)));
+    }
   };
   const report = (entry: SessionEntry, text: string) => {
     const from = [...text.matchAll(/<task-result id="([^"]+)"|agent `([^`]+)`/g)].map((match) => match[1] ?? match[2]);
@@ -129,49 +174,67 @@ export function collect(entries: readonly SessionEntry[], checked?: Checked): It
     });
   };
 
-  for (let index = start; index < entries.length; index += 1) {
+  for (let index = 0; index <= through; index += 1) pass(entries[index]);
+  // Everything up to here was listed. His last item stays, for what the agent writes to him from here on.
+  const turns = turn;
+  for (let index = through; index >= start && items.length === 0; index -= 1) {
+    hear(index);
+    if (isTurn(entries[index])) turn -= 1;
+  }
+  turn = turns;
+  if (items.length > 0) items = [{ ...items[0], id: entries[through].id, text: `(again, for what you wrote since) ${items[0].text}` }];
+
+  for (let index = through + 1; index < entries.length; index += 1) {
     const entry = entries[index];
-    if (index === through + 1) {
-      // Everything so far was listed. His last item stays, for what the agent writes to him from here on.
+    pass(entry);
+    if (since !== undefined && entry.timestamp < since) continue;
+    if (entry.type === "custom_message" && (entry.customType === "async-result" || entry.customType === "irc:incoming")) {
+      report(entry, plain(entry.content as Content));
+    } else if (entry.type === "message" && entry.message.role === "assistant") {
       const latest = items.findLast((item) => item.answer !== undefined);
-      items = latest ? [{ ...latest, id: entries[through].id, text: `(again, for what you wrote since) ${latest.text}`, answer: "" }] : [];
-    }
-    if (entry.type === "custom") {
-      if (entry.customType === DONE_TYPE) checking = false;
-    } else if (entry.type === "custom_message") {
-      if (entry.customType === LIST_TYPE) checking = true;
-      else if (entry.customType === "skill-prompt") {
-        const { name, args } = (entry.details ?? {}) as { name?: string; args?: string };
-        if (args) his(entry, `/skill:${name} ${args}`);
-      } else if (entry.customType === "async-result" || entry.customType === "irc:incoming") {
-        report(entry, plain(entry.content as Content));
-      }
-    } else if (entry.type !== "message") {
-      continue;
-    } else if (entry.message.role === "assistant") {
+      if (!latest) continue;
+      const repeated = latest === items[0] && latest.id === checked?.through;
+      if (repeated && index <= seen) continue; // It was in the last list.
       const text = entry.message.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n").trim();
-      const latest = items.findLast((item) => item.answer !== undefined);
-      const repeated = latest !== undefined && latest === items[0] && latest.id === checked?.through;
-      const report = checking && /\bChecked \d+ items?\b/.test(text);
-      if (text && latest && !(repeated && (index <= seen || report))) latest.answer += `${latest.answer ? "\n" : ""}${text}`;
-      for (const block of entry.message.content) {
-        if (block.type === "toolCall" && block.name === "ask") forms.set(block.id, block.arguments.html);
-      }
-    } else if (entry.message.role === "user") {
-      // Messages from other agents, results and notices are other entry types.
-      turn += 1;
-      checking = false;
-      if (entry.message.attribution === "user" && !entry.message.synthetic) his(entry, plain(entry.message.content as Content));
-    } else if (entry.message.role === "toolResult" && entry.message.toolName === "ask") {
-      his(entry, form(entry.message.details as FormDetails | undefined, forms.get(entry.message.toolCallId)));
-    } else if (entry.message.role === "toolResult" && entry.message.toolName === "wait") {
+      if (text && !(repeated && checking && /\bChecked \d+ items?\b/.test(text))) latest.answer += `${latest.answer ? "\n" : ""}${text}`;
+    } else if (entry.type === "message" && entry.message.role === "toolResult" && entry.message.toolName === "wait") {
       report(entry, plain(entry.message.content as Content));
-    }
+    } else hear(index);
   }
   if (items[0]?.id === checked?.through && !items[0]?.answer) items = items.slice(1);
   const latest = items.findLast((item) => item.answer !== undefined);
   if (latest) latest.latest = true;
   return items;
+}
+
+/** What a first check leaves out because it is older than it goes back. */
+export interface Older {
+  /** His items, and the reports that are known to leave a point for him. */
+  count: number;
+  /** Whether results of `wait` were not read, which may leave more. */
+  more: boolean;
+}
+
+/** Counts what `collect` with `since` passes over, without loading a body. */
+export function older(entries: readonly SessionEntry[], since: string): Older {
+  let count = 0;
+  let more = false;
+  for (let index = entries.findLastIndex((entry) => entry.type === "reset_boundary") + 1; index < entries.length; index += 1) {
+    const entry = entries[index];
+    if (entry.timestamp >= since) continue;
+    if (entry.type === "custom_message") {
+      // OMP keeps these in memory.
+      if (entry.customType === "skill-prompt") {
+        if ((entry.details as { args?: string } | undefined)?.args) count += 1;
+      } else if (entry.customType === "async-result" || entry.customType === "irc:incoming") {
+        if (pointsForHim(plain(entry.content as Content)).length > 0) count += 1;
+      }
+    } else if (entry.type === "message") {
+      if (isHis(entry) || (entry.message.role === "toolResult" && entry.message.toolName === "ask")) count += 1;
+      else if (entry.message.role === "toolResult" && entry.message.toolName === "wait") more = true;
+    }
+  }
+  return { count, more };
 }
 
 /** One item as the list shows it, and whether part of it is missing. */
@@ -190,9 +253,9 @@ function show(item: Item): { text: string; cut: boolean } {
 /**
  * The next list, numbered: as many of the oldest items as fit. The first check
  * of a chat is a single list, of the newest items since `newestSince`, so that
- * a long chat is not flooded.
+ * a long chat is not flooded. `unread` is what `items` does not hold for that.
  */
-export function list(items: readonly Item[], seen: string, newestSince?: string): List | undefined {
+export function list(items: readonly Item[], seen: string, newestSince?: string, unread?: Older): List | undefined {
   const shown = items.map(show);
   let first = 0;
   if (newestSince !== undefined) {
@@ -211,7 +274,8 @@ export function list(items: readonly Item[], seen: string, newestSince?: string)
   const fits = shown.slice(first, end);
   return {
     text: fits.map(({ text }, index) => `${index + 1}. ${text}`).join("\n\n"),
-    count: fits.length, through: items[end - 1].id, seen, left: items.length - end, omitted: first,
+    count: fits.length, through: items[end - 1].id, seen, left: items.length - end,
+    omitted: first + (unread?.count ?? 0), more: unread?.more ?? false,
     cut: fits.flatMap(({ cut }, index) => (cut ? [index + 1] : [])),
   };
 }

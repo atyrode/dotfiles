@@ -8,10 +8,10 @@
   does not establish abandonment.
 - Surface worthwhile out-of-scope discoveries instead of ignoring them: explain
   their relevance, tradeoffs and your recommendation, then ask whether to expand
-  scope through the harness's question tool. If the harness has no question
-  tool, end the reply with the question alone on a clearly marked last line.
-  A finding is not authorization to act on it; continue independent authorized
-  work meanwhile.
+  scope through the harness's question tool, at the time the operator's standing
+  policy sets for questions. If the harness has no question tool, end the reply
+  with the question alone on a clearly marked last line. A finding is not
+  authorization to act on it; continue independent authorized work meanwhile.
 - Where issues or PRs are used, reuse existing work and follow local requirements.
   For concurrent work, isolate branches/worktrees and coordinate overlapping
   ownership. Delegate substantial disjoint work when useful and available, with

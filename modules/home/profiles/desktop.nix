@@ -13,6 +13,9 @@ in
   # Nix package it was a multi-hour Electron compile on every fresh machine and
   # every CI run, for a bundle that then carried no vendor signature. The cask
   # is the vendor-signed release and installs in seconds.
+  # Spotify is another: nixpkgs fetches its image only from web.archive.org,
+  # because Spotify publishes no versioned file, so every Mac build stops when
+  # the archive refuses requests. The cask loads it from Spotify itself.
   home.packages = lib.optionals pkgs.stdenv.hostPlatform.isDarwin (
     (with pkgs; [
       chatgpt
@@ -20,7 +23,6 @@ in
       postman
       prismlauncher
       reaper
-      spotify
       vlc-bin
     ])
     ++ [ lichess ]

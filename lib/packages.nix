@@ -31,7 +31,6 @@ let
     "orbstack"
     "postman"
     "reaper"
-    "spotify"
   ];
   homebrewCasks = import ../modules/darwin/casks.nix;
   windowsPackageInventory = import ../fleet/windows-packages.nix;
@@ -103,12 +102,6 @@ let
               rm "$launcher"
               makeQtWrapper "$target" "$launcher"
             '';
-          });
-          # nixpkgs Darwin fixup replaces Spotify's Developer ID signature
-          # with an ad-hoc one, breaking macOS privacy identity (TN3179).
-          # The focused test in #89 validated that skipping fixup preserves it.
-          spotify = previous.spotify.overrideAttrs (_: {
-            dontFixup = true;
           });
           # nixpkgs Darwin fixup likewise replaces VLC's verified upstream
           # Developer ID signature even though the derivation only repacks

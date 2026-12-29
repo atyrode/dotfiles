@@ -119,8 +119,9 @@ so after a resume the note comes with the first answer to a prompt, not with
 ## Agents that start agents
 
 `task.maxRecursionDepth: 2` lets subagents start agents. The plugin allows it
-only to a [`lead`](agents/lead.md), with four helpers at once. Never apply that
-setting without the plugin.
+only to a [`lead`](agents/lead.md), with four helpers at once. Other subagents
+are not offered the `task` tool, and are refused when they start one from `eval`.
+Never apply that setting without the plugin.
 
 ## Commands run behind the chat
 

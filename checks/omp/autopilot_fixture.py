@@ -26,6 +26,7 @@ require, put = context.require, context.put
 # The answer reports the check for lost requests as done, unless "unfinished" exists.
 # "RUN [[tool, arguments], ...]" in a prompt makes the main agent call these
 # tools one after another, "DO [...]" in an assignment does so for a subagent.
+# "offered.jsonl" has the tools that each request of a subagent offers the model.
 PROVIDER = '''
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync } from "node:fs";
@@ -65,6 +66,7 @@ export default (pi) => {
       const toolCall = name && { type: "toolCall", id: `fixture-${randomUUID()}`, name, arguments: args };
       const log = summary ? "summaries.jsonl" : agent ? "agents.jsonl" : "requests.jsonl";
       appendFileSync(join(process.env.HOME, log), JSON.stringify(texts) + "\\n");
+      if (agent) appendFileSync(join(process.env.HOME, "offered.jsonl"), JSON.stringify({ text: texts.join("\\n"), tools: (context.tools ?? []).map((tool) => tool.name) }) + "\\n");
       const asked = [...texts.join("\\n").matchAll(/end with this line: (Checked \\d+ items?\\.)/g)].at(-1);
       const answer = asked && !existsSync(join(process.env.HOME, "unfinished")) ? `Fixture answer\\n${asked[1]}` : "Fixture answer";
       const input = !summary && existsSync(join(process.env.HOME, "full")) ? 128000 : 1;

@@ -23,23 +23,63 @@ merging them back into the trusted environment.
 ## Git hooks
 
 Fix what a hook refuses rather than bypassing it. Home Manager's personal
-instructions carry this rule. The declared OMP `bash.patterns` deny matches even
-in `yolo` approval mode:
+instructions carry this rule. Two layers back it up.
+
+The `git` that OMP puts first on its agents' `PATH` reads the actual arguments,
+for commands from the `bash` tool and from `eval` cells, the code a cell starts
+included. It refuses with one line:
+
+- `--no-verify` on `commit`, `push`, `merge`, `pull`, `rebase` and `am`, and
+  `-n` on `commit`, bundled or not.
+- A `-c` or `--config-env` override of `core.hooksPath` on `commit`, `push`,
+  `merge`, `pull`, `rebase`, `am`, `cherry-pick`, `revert` and `subtree`, whose
+  hooks guard a commit or a push. Other commands, such as `fetch`, `checkout`
+  and `worktree`, take the override: scripts use it so that a repository's own
+  hooks do not run.
+- Setting `core.hooksPath` with `clone -c`, and writing, unsetting or renaming
+  it, or the `[core]` section, with `git config`. A `git config` write is let
+  through only into a throwaway repository: the written file lies below `TMPDIR`
+  or `/tmp` and no remote is reached over the network. `--global` and `--system`
+  writes are always refused.
+
+Reading `core.hooksPath` is never refused. The same launcher keeps agents from
+changing the operator's `~/myParcelle` checkout. It knows an agent's process by
+the variables OMP gives its shells and `eval` kernels, and leaves OMP's own
+version-control calls plain.
+
+The declared OMP `bash.patterns` deny matches the text of a `bash` tool command,
+even in `yolo` approval mode:
 
 - `--no-veri` text (including `--no-verify`) following `git `.
 - `-n`, `-an`, `-sn`, `-qn`, `-vn`, `-asn`, or `-san` prefixes immediately
   after `commit ` following `git `, including when `git` has global options.
-- `core.hooksPath` overrides via Git's `-c` family, `git config`, or
-  `GIT_CONFIG_*`, in the spellings listed in the declaration, and Git config
-  matches for removing or renaming the `[core]` section.
+- A typed `-c` or `--config-env` override of `core.hooksPath` following `git `,
+  on any subcommand, and `GIT_CONFIG_*` naming it.
+- Git config matches for removing or renaming the `[core]` section.
+- Any mention of `.hooksPath`, reads included, after a `git` the launcher never
+  sees: named by its path, found on another `PATH` (`PATH=`, `command -p`,
+  `nix develop`, `nix shell`, `nix-shell`), run with the environment reset
+  (`env -…`, `unset`, `sudo`, `systemd-run`) or on another host (`ssh`).
+- The same after a command in which `git` starts `git`: a `!` alias,
+  `submodule foreach`, `rebase -x`.
+
+The `hooksPath` rules list the four spellings `hooksPath`, `hookspath`,
+`HooksPath` and `HOOKSPATH`.
 
 These case-sensitive text globs collapse whitespace, including newlines, and
 cannot see shell command boundaries. Short flags separated from `commit` by
 other arguments are deliberately not covered: a wildcard there could match
 unrelated options such as `git log -n 1` after a normal commit. Globs can still
 match harmless text and cannot inspect scripts or commands assembled at runtime.
-The written instruction still forbids bypassing hooks even when no glob matches;
-denials are a backstop, not containment.
+
+Neither layer is containment. The launcher sees only a `git` found on the
+agents' `PATH`: not one named by its path, run by `sudo` or on another host,
+started by Git itself (hooks, `!` aliases, `submodule foreach`), put first by
+`nix develop`, or started with the agent's variables removed. It does not read
+`GIT_CONFIG_*`, and OMP's `eval` `commit` helper commits without running it.
+The text rules cover those only in a `bash` tool command, not from `eval` or
+inside a script file. The written instruction still forbids bypassing hooks even
+where nothing refuses.
 
 Accepting settings reconciliation in `atyrode apply` replaces the whole
 `bash.patterns` list; add durable changes in the declaration rather than

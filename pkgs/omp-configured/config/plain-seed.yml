@@ -32,23 +32,69 @@ bash:
       approval: deny
     - match: "*git *commit -san*"
       approval: deny
-    # Git keys are case-insensitive; the shell globs are not.
-    - match: "*git *-c*.hooksPath*"
+    # The agents' git reads arguments and refuses skipping the hooks or rewriting
+    # core.hooksPath there, so reading it through plain `git` is not matched here.
+    # A typed `-c` override stays refused on every subcommand. Git keys are
+    # case-insensitive; the shell globs are not.
+    - match: "*git *-c *.hooksPath=*"
       approval: deny
-    - match: "*git *-c*.hookspath*"
+    - match: "*git *-c *.hookspath=*"
       approval: deny
-    - match: "*git *-c*.HooksPath*"
+    - match: "*git *-c *.HooksPath=*"
       approval: deny
-    - match: "*git *-c*.HOOKSPATH*"
+    - match: "*git *-c *.HOOKSPATH=*"
       approval: deny
-    - match: "*git *config*.hooksPath*"
+    - match: "*git *--config-env*.hooksPath=*"
       approval: deny
-    - match: "*git *config*.hookspath*"
+    - match: "*git *--config-env*.hookspath=*"
       approval: deny
-    - match: "*git *config*.HooksPath*"
+    - match: "*git *--config-env*.HooksPath=*"
       approval: deny
-    - match: "*git *config*.HOOKSPATH*"
+    - match: "*git *--config-env*.HOOKSPATH=*"
       approval: deny
+    # `-c` without a value sets it to "true", a hooks folder that does not exist.
+    - match: "*git *-c core.hooksPath *"
+      approval: deny
+    - match: "*git *-c core.hookspath *"
+      approval: deny
+    - match: "*git *-c core.HooksPath *"
+      approval: deny
+    - match: "*git *-c core.HOOKSPATH *"
+      approval: deny
+    # A git that git itself starts finds the real one first on its PATH.
+    - match: "*git *alias.*!*git *.hooksPath*"
+      approval: deny
+    - match: "*git *alias.*!*git *.hookspath*"
+      approval: deny
+    - match: "*git *alias.*!*git *.HooksPath*"
+      approval: deny
+    - match: "*git *alias.*!*git *.HOOKSPATH*"
+      approval: deny
+    - match: "*git *foreach*git *.hooksPath*"
+      approval: deny
+    - match: "*git *foreach*git *.hookspath*"
+      approval: deny
+    - match: "*git *foreach*git *.HooksPath*"
+      approval: deny
+    - match: "*git *foreach*git *.HOOKSPATH*"
+      approval: deny
+    - match: "*git *rebase* -x*git *.hooksPath*"
+      approval: deny
+    - match: "*git *rebase* -x*git *.hookspath*"
+      approval: deny
+    - match: "*git *rebase* -x*git *.HooksPath*"
+      approval: deny
+    - match: "*git *rebase* -x*git *.HOOKSPATH*"
+      approval: deny
+    - match: "*git *rebase*--exec*git *.hooksPath*"
+      approval: deny
+    - match: "*git *rebase*--exec*git *.hookspath*"
+      approval: deny
+    - match: "*git *rebase*--exec*git *.HooksPath*"
+      approval: deny
+    - match: "*git *rebase*--exec*git *.HOOKSPATH*"
+      approval: deny
+    # Config set through the environment, which the agents' git does not read.
     - match: "*GIT_CONFIG_*.hooksPath*"
       approval: deny
     - match: "*GIT_CONFIG_*.hookspath*"
@@ -56,6 +102,97 @@ bash:
     - match: "*GIT_CONFIG_*.HooksPath*"
       approval: deny
     - match: "*GIT_CONFIG_*.HOOKSPATH*"
+      approval: deny
+    # A git the agents' git never sees: named by its path, found on another PATH,
+    # or run with the agent's environment reset. A glob cannot tell a read from a
+    # write, so these refuse reads too.
+    - match: "*/git *.hooksPath*"
+      approval: deny
+    - match: "*/git *.hookspath*"
+      approval: deny
+    - match: "*/git *.HooksPath*"
+      approval: deny
+    - match: "*/git *.HOOKSPATH*"
+      approval: deny
+    - match: "*command -p *git *.hooksPath*"
+      approval: deny
+    - match: "*command -p *git *.hookspath*"
+      approval: deny
+    - match: "*command -p *git *.HooksPath*"
+      approval: deny
+    - match: "*command -p *git *.HOOKSPATH*"
+      approval: deny
+    - match: "*PATH=*git *.hooksPath*"
+      approval: deny
+    - match: "*PATH=*git *.hookspath*"
+      approval: deny
+    - match: "*PATH=*git *.HooksPath*"
+      approval: deny
+    - match: "*PATH=*git *.HOOKSPATH*"
+      approval: deny
+    - match: "*env -*git *.hooksPath*"
+      approval: deny
+    - match: "*env -*git *.hookspath*"
+      approval: deny
+    - match: "*env -*git *.HooksPath*"
+      approval: deny
+    - match: "*env -*git *.HOOKSPATH*"
+      approval: deny
+    - match: "*unset *git *.hooksPath*"
+      approval: deny
+    - match: "*unset *git *.hookspath*"
+      approval: deny
+    - match: "*unset *git *.HooksPath*"
+      approval: deny
+    - match: "*unset *git *.HOOKSPATH*"
+      approval: deny
+    - match: "*sudo *git *.hooksPath*"
+      approval: deny
+    - match: "*sudo *git *.hookspath*"
+      approval: deny
+    - match: "*sudo *git *.HooksPath*"
+      approval: deny
+    - match: "*sudo *git *.HOOKSPATH*"
+      approval: deny
+    - match: "*ssh *git *.hooksPath*"
+      approval: deny
+    - match: "*ssh *git *.hookspath*"
+      approval: deny
+    - match: "*ssh *git *.HooksPath*"
+      approval: deny
+    - match: "*ssh *git *.HOOKSPATH*"
+      approval: deny
+    - match: "*systemd-run *git *.hooksPath*"
+      approval: deny
+    - match: "*systemd-run *git *.hookspath*"
+      approval: deny
+    - match: "*systemd-run *git *.HooksPath*"
+      approval: deny
+    - match: "*systemd-run *git *.HOOKSPATH*"
+      approval: deny
+    - match: "*nix develop*git *.hooksPath*"
+      approval: deny
+    - match: "*nix develop*git *.hookspath*"
+      approval: deny
+    - match: "*nix develop*git *.HooksPath*"
+      approval: deny
+    - match: "*nix develop*git *.HOOKSPATH*"
+      approval: deny
+    - match: "*nix shell*git *.hooksPath*"
+      approval: deny
+    - match: "*nix shell*git *.hookspath*"
+      approval: deny
+    - match: "*nix shell*git *.HooksPath*"
+      approval: deny
+    - match: "*nix shell*git *.HOOKSPATH*"
+      approval: deny
+    - match: "*nix-shell*git *.hooksPath*"
+      approval: deny
+    - match: "*nix-shell*git *.hookspath*"
+      approval: deny
+    - match: "*nix-shell*git *.HooksPath*"
+      approval: deny
+    - match: "*nix-shell*git *.HOOKSPATH*"
       approval: deny
     # Dropping or renaming [core] would also remove its hooksPath.
     - match: "*git *config*-section*core*"

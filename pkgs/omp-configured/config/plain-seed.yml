@@ -263,6 +263,10 @@ providers:
   anthropic:
     serverSideFallback: false
     cacheKeepalive: true
+  # Search and read the web only through services with a login here. Otherwise
+  # each query goes first to a third party without an account. Searches then run
+  # on the model provider's hosted search and use its quota.
+  webKeyless: false
 
 # Never spend scarce reset credits without the operator.
 codexResets:

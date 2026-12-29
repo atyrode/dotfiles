@@ -30,13 +30,13 @@ Measured across the tracked files matching `modules/nixos/myparcelle-ci-*`
 
 | Surface | Files / lines | `writeShellApplication` call sites | Role |
 | --- | --- | --- | --- |
-| Dedicated CI hosts | [`myparcelle-ci-host.nix`](../../modules/nixos/myparcelle-ci-host.nix) (805 L) | 15 (13 active per host) | Rootless DinD slots, light slots, lease, egress, zram, canary tmpfs/mirror |
+| Dedicated CI hosts | [`myparcelle-ci-host.nix`](../../modules/nixos/myparcelle-ci-host.nix) (805 L) | 15 (13 active per host) | Rootless DinD slots, light slots, lease, egress, zram, optional tmpfs/mirror |
 | `dev-01` ops runners | [`myparcelle-ci-runners.nix`](../../modules/nixos/myparcelle-ci-runners.nix) (335 L) | 5 | Local Dockerfile DinD ops slots, static token |
 | WSL2 burst host | [`myparcelle-ci-wsl.nix`](../../modules/nixos/myparcelle-ci-wsl.nix) (1,331 L) | 7 (16 built executables via 10 `ci-burst-*` polkit wrappers) | Chrooted rootless DinD, dm-snapshot storage, bandwidth/cutoff shaping, attestation |
 | Shared CI host helpers | [`slots.nix`](../../modules/nixos/myparcelle-ci-slots.nix) (119 L), [`images.nix`](../../modules/nixos/myparcelle-ci-images.nix) (46 L), [`job-weight.sh`](../../modules/nixos/myparcelle-ci-job-weight.sh) (81 L) | 0 | Slot labels/weights, pinned image digests, dynamic `CPUWeight` parser |
 | Admission drain | [`drain.nix`](../../modules/nixos/myparcelle-ci-drain.nix) (94 L), `drain.bash` (380 L), `drain-registrar.bash` (76 L) | 1 | Safe host-change drain without killing running jobs |
 | Registrar client | [`registrar.nix`](../../modules/nixos/myparcelle-ci-registrar.nix) (114 L), `registrar-command.nix` (78 L), `registrar-mint.nix` (76 L) | 1 | Tokenless SSH client to `dev-01` broker (`ci-03` Phase 1 canary) |
-| Pull-through mirror | [`registry-mirror.nix`](../../modules/nixos/myparcelle-ci-registry-mirror.nix) (235 L), `registry-bridge.go` (103 L) | 0 | Localhost read-only Docker Hub proxy + static Go bridge (`ci-03` canary) |
+| Pull-through mirror | [`registry-mirror.nix`](../../modules/nixos/myparcelle-ci-registry-mirror.nix) (235 L), `registry-bridge.go` (103 L) | 0 | Localhost read-only Docker Hub proxy + static Go bridge (enabled on no host) |
 | WSL companion scripts | 11 `.sh`, 5 `.py`, 1 `.ps1` (6,630 L) + `attest.nix` (67 L), `budget.nix` (14 L), `storage-budget.nix` (6 L) | 2 (in `attest.nix`) | `control.sh` (2,246 L), `autoscale.py` (1,241 L), `slots.sh` (999 L), `auto.sh` (577 L), `images.py` (334 L), `report.sh` (252 L), probes/canaries |
 
 Across the three primary NixOS modules (`ci-host`, `ci-runners`, `ci-wsl`),
@@ -114,7 +114,7 @@ or security requirement rather than accidental preference:
    `MemoryMax=29G`, leaving ~3 GiB for the host), `zramSwap` (`zstd`, 25% of
    RAM plus four tuned `vm.*` sysctls), DinD engine limits (`2560m` / `6g`),
    light slot limits (`1g` / `512m`), and an optional bounded `/tmp` tmpfs
-   (`runnerTmpfsSize = "4g"` canary on `ci-03`).
+   (`runnerTmpfsSize`, enabled on no host).
 6. **`nftables` `meta skuid` egress isolation.** On `ci-01..03`, rootless
    Docker's userspace networking emits job traffic under UID 940; an
    `inet myparcelle-ci-egress` table rejects private, CGNAT, link-local
@@ -136,9 +136,10 @@ or security requirement rather than accidental preference:
    (`verifyCleanup`), gate every `Restart=always` cycle with `ExecCondition`
    against both `!lease` and `!drain`, set `restartIfChanged = false`, and
    expose `/etc/myparcelle-ci/drain`
-   ([`docs/hosts.md`](../hosts.md#ci-host-admission-drain)). `ci-03` also
-   pilots a localhost-only read-only Docker Hub pull-through mirror
-   ([`myparcelle-ci-registry-mirror.nix`](../../modules/nixos/myparcelle-ci-registry-mirror.nix)).
+   ([`docs/hosts.md`](../hosts.md#ci-host-admission-drain)). A localhost-only
+   read-only Docker Hub pull-through mirror
+   ([`myparcelle-ci-registry-mirror.nix`](../../modules/nixos/myparcelle-ci-registry-mirror.nix))
+   can be switched on per host; none enables it.
 
 ### Drift and duplication debt in the current stack
 

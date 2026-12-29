@@ -61,8 +61,8 @@ swap in RAM (`zramSwap`, zstd, 25% of 32 GiB = 8 GiB uncompressed, plus the same
 four zram `vm.*` sysctls used on `dev-01`) to absorb concurrent burst allocations
 without disk swap. Heavy runner containers can opt into a bounded `/tmp` tmpfs
 (`myparcelle.ciHost.runnerTmpfsSize`, capped at `4g`, requiring `zramSwap`, never
-applied to the DinD engine or light slots; enabled on `ci-03` as the Phase 1
-canary). Each heavy runner also mounts only the parent account slice's
+applied to the DinD engine or light slots). No host enables it (see [the two
+trials](#two-trials-switched-off)). Each heavy runner also mounts only the parent account slice's
 `cpu.max` and `cpu.stat` read-only at `/run/myparcelle-ci/cgroup-parent/` so
 runner telemetry reads real throttling counters from `user-940.slice` without
 opening `--cgroupns=host` or revealing sibling slots.
@@ -86,7 +86,7 @@ through the public registry mirror (`https://mirror.gcr.io`), or through the
 host-local read-only pull-through cache ahead of it when
 `myparcelle.ciHost.registryMirror.enable`
 ([`modules/nixos/myparcelle-ci-registry-mirror.nix`](../modules/nixos/myparcelle-ci-registry-mirror.nix),
-enabled on `ci-03` as the Phase 1 canary) is set. The mirror binds `127.0.0.1`
+enabled on no host, see [the two trials](#two-trials-switched-off)) is set. The mirror binds `127.0.0.1`
 only with no firewall port opened, rejects HTTP writes and deletes with 405,
 and is reached from DinD engines solely through a root-owned Unix socket relay
 (`systemd-socket-proxyd` restricted to `127.0.0.1/32`) and a static bridge under
@@ -107,6 +107,25 @@ verifies cleanup, removes `/var/lib/myparcelle-ci-slot-<n>/lease`, and runs
 `systemctl start myparcelle-ci-runner-<n>` again.
 myParcelle's workflow labels route CI jobs here. To follow a new runner image,
 bump its digest in the module.
+
+### Two trials, switched off
+
+`myparcelle.ciHost.runnerTmpfsSize` (a bounded `/tmp` in memory in the heavy job
+containers) and `myparcelle.ciHost.registryMirror` (the host-local image cache)
+were declared for `ci-03` as trials, with `ci-01` and `ci-02` as controls
+([myParcelle#6267](https://github.com/tyrode-dev/myParcelle/issues/6267)), and
+never ran there: `ci-03` was not applied after they merged. They are off on
+every host, so that the three run alike and `ci-03`'s fourth slot can be judged
+alone; `ci-host-runtime` asserts it, and still checks both on every host with
+them switched on.
+
+To try one later, set its option for the chosen host in
+`lib/configurations.nix` (`runnerTmpfsSize = "4g";` or
+`registryMirror.enable = true;`), change `trialsOff` in
+`checks/fleet/ci-host-runtime.nix` to say which host has it, then drain that host
+and apply it. Switch one on at a time and compare it with the other two. A
+`/tmp` in memory counts against the account slice's 29 GiB, which four heavy
+slots already reach.
 
 ### CI host registrar
 

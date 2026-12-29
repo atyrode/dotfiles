@@ -92,7 +92,8 @@ state and who holds it, and tells him only what was lost and what waits for him.
 - After `/away` or the footer button it starts at once in the chat where he chose
   it. In other chats, and after a compaction, it joins the next turn.
 - The first check of a chat is a single list with the newest items of the last
-  two days. It says how many older ones it leaves out; `/threads all` has them.
+  two days. It says how many older ones it leaves out (at least that many, as it
+  does not read old results of `wait`); `/threads all` has them.
 - His words are given whole. What does not fit comes in a next list, and the
   list says what is missing. A check counts as done when the agent ends it with
   "Checked 12 items"; one that was interrupted or not finished comes again.

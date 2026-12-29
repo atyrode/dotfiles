@@ -3,8 +3,10 @@
 # not answer, which an agent shell does while the unit is stopped or still
 # loading, and the private daemon (here without `fusermount3` on its PATH) takes
 # the socket or fails to mount. This wrapper waits for the unit while it loads
-# and otherwise refuses with the unit's state; where the unit does not exist
-# (macbook, portable profiles) it is the plain client. On every host, and for a
+# and otherwise refuses with the unit's state. `serve` and `restart` are always
+# refused there; `start`, which omp runs before each isolated task, is answered
+# from the unit's running daemon without running the client's own. Where the
+# unit does not exist (macbook, portable profiles) it is the plain client. On every host, and for a
 # private daemon too, it also refuses (exit 77) each command that would write
 # into a protected source folder: `apply` and `land` of a checkout opened on
 # it, `ctl apply|land`, and `config` edits of the folder's own file run

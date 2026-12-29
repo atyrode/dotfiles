@@ -41,13 +41,20 @@ let
     test ! -e "$HOME/unavailable"
   '';
   # The client homes install, aimed at fixtures: a unit file that exists, and a
-  # systemctl that reports whatever the check says the unit is doing.
+  # systemctl that reports whatever the check says the unit is doing and which
+  # process is its own (0: none).
   guardedBy =
-    state:
+    state: mainPid:
     pkgs.ovnfs-guard.override {
       unitFile = "${pkgs.writeText "ovnfs.service" ""}";
-      systemctl = "${pkgs.writeShellScript "systemctl" "echo ${state}"}";
+      systemctl = "${pkgs.writeShellScript "systemctl" ''
+        case "$*" in
+          *MainPID*) echo ${toString mainPid} ;;
+          *) echo ${state} ;;
+        esac
+      ''}";
     };
+  daemonFixture = "${pkgs.python3.interpreter} -I ${./ovnfs-daemon-fixture.py}";
   # An ovnfs whose daemon is a table of checkout name -> source folder (the
   # files in $FAKE_SOURCES): the real one needs a FUSE or NFS mount, which the
   # sandbox cannot give. It records the commands that reach it, which is what
@@ -207,19 +214,70 @@ pkgs.runCommand "check-ovnfs" { nativeBuildInputs = [ pkgs.jq ]; } ''
   export HOME="$TMPDIR/guard"
   mkdir -p "$HOME"
   set +e
-  ${lib.getExe' (guardedBy "inactive") "ovnfs"} ls 2>"$TMPDIR/guard.err"
+  ${lib.getExe' (guardedBy "inactive" 0) "ovnfs"} ls 2>"$TMPDIR/guard.err"
   status=$?
   set -e
   test "$status" = 69
   grep -Fq 'ovnfs.service is inactive' "$TMPDIR/guard.err"
   grep -Fq 'not starting a private daemon' "$TMPDIR/guard.err"
-  set +e
-  ${lib.getExe' (guardedBy "inactive") "ovnfs"} start 2>"$TMPDIR/guard.err"
-  test "$?" = 69
-  set -e
-  grep -Fq 'systemctl status ovnfs.service' "$TMPDIR/guard.err"
+  for verb in start '--json start' serve restart; do
+    rc=0
+    # shellcheck disable=SC2086
+    ${lib.getExe' (guardedBy "inactive" 0) "ovnfs"} $verb >"$TMPDIR/guard.out" 2>"$TMPDIR/guard.err" || rc=$?
+    test "$rc" = 69
+    test ! -s "$TMPDIR/guard.out"
+    grep -Fq "do not run 'ovnfs ''${verb#--json }'. Diagnose with: systemctl status ovnfs.service" "$TMPDIR/guard.err"
+  done
   test ! -e "$HOME/.local/state/ovnfs"
-  ${lib.getExe' (guardedBy "inactive") "ovnfs"} --json version | jq -e --arg version 'v${lib.getVersion pkgs.ovnfs}' '.version == $version'
+  ${lib.getExe' (guardedBy "inactive" 0) "ovnfs"} --json version | jq -e --arg version 'v${lib.getVersion pkgs.ovnfs}' '.version == $version'
+  # With the unit's daemon up, `--json start` (omp's call before an isolated
+  # task) prints its protocol version and socket. The daemon is a fixture the
+  # real client talks to; `serve.log` is what any spawned daemon would leave.
+  export HOME="$TMPDIR/start-up"
+  state="$HOME/.local/state/ovnfs"
+  mkdir -p "$state"
+  daemon() {
+    ${daemonFixture} "$state" "$@" &
+    daemon_pid=$!
+    for _ in $(seq 100); do
+      [ -S "$state/admin.sock" ] && return 0
+      sleep 0.1
+    done
+    echo "the daemon fixture did not start" >&2
+    exit 1
+  }
+  daemon 4242
+  up=${lib.getExe' (guardedBy "active" 4242) "ovnfs"}
+  "$up" --json start | jq -e --arg socket "$state/admin.sock" '.version == 5 and .socket == $socket and .pid == 4242'
+  "$up" start --json=true | jq -e '.version == 5'
+  "$up" start >"$TMPDIR/guard.out" 2>"$TMPDIR/guard.err"
+  test ! -s "$TMPDIR/guard.out"
+  grep -Fxq 'already running (pid 4242)' "$TMPDIR/guard.err"
+  refused_start() {
+    rc=0
+    "$@" >"$TMPDIR/guard.out" 2>"$TMPDIR/guard.err" || rc=$?
+    test "$rc" = 69
+    test ! -s "$TMPDIR/guard.out"
+  }
+  refused_start "$up" serve
+  refused_start "$up" restart
+  refused_start "$up" --json restart
+  # A daemon that answers but is not the unit's process took its socket.
+  refused_start ${lib.getExe' (guardedBy "active" 4243) "ovnfs"} --json start
+  refused_start ${lib.getExe' (guardedBy "inactive" 0) "ovnfs"} --json start
+  test ! -e "$state/serve.log"
+  kill "$daemon_pid"
+  rm "$state/admin.sock"
+  # A daemon that exits after the probe is not replaced.
+  daemon 4242 die
+  refused_start "$up" --json start
+  wait "$daemon_pid"
+  test ! -e "$state/admin.sock"
+  test ! -e "$state/serve.log"
+  # The client's own `start` would have spawned one there, OVNFS_NO_AUTOSTART
+  # or not, which is why the wrapper never runs it.
+  if OVNFS_NO_AUTOSTART=1 timeout 60 ${cli} start 2>/dev/null; then exit 1; fi
+  test -e "$state/serve.log"
   # The client itself never spawns a daemon when told not to (a daemon that
   # exits between the wrapper's probe and the request): it fails, leaving no
   # serve log or socket.
@@ -458,10 +516,9 @@ pkgs.runCommand "check-ovnfs" { nativeBuildInputs = [ pkgs.jq ]; } ''
   # A wrapper built with its folder baked in refuses it, and says so.
   guard=${lib.getExe (protectedBy [ "/nonexistent/protected/myParcelle" ])}
   checkout baked-co /nonexistent/protected/myParcelle/sub
-  set +e
-  "$guard" apply baked-co 2>"$T/err"
-  test "$?" = 77
-  set -e
+  rc=0
+  "$guard" apply baked-co 2>"$T/err" || rc=$?
+  test "$rc" = 77
   grep -Fq '/nonexistent/protected/myParcelle is not changed through ovnfs' "$T/err"
   touch "$out"
 ''

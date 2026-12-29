@@ -39,6 +39,7 @@ global_flag() {
 #   words          the verb and its arguments; words from a bare -- come last
 #   words_before   how many words precede the bare -- (all of them without one)
 #   has_help       -h or --help (not a global's value) before the bare --
+#   json           --json asks for the JSON reply
 #   has_global, has_local   config scopes
 #   unknown        a flag this wrapper does not know (it might take the next word)
 #   unknown_first  ... and it comes before the first word
@@ -47,6 +48,7 @@ parse() {
   words=()
   words_before=-1
   has_help=0
+  json=0
   has_global=0
   has_local=0
   unknown=0
@@ -70,6 +72,10 @@ parse() {
             shift
           fi
           [ "$global_name" = color ] || state_flags+=("--$global_name=$global_value")
+          ;;
+        json)
+          json=1
+          case $global_value in 0 | f | F | false | FALSE | False) json=0 ;; esac
           ;;
       esac
       continue
@@ -108,32 +114,57 @@ guarded() {
   return 0
 }
 
+managed_only() {
+  echo "ovnfs: this host's daemon belongs to ovnfs.service; do not run 'ovnfs $verb'. Diagnose with: systemctl status ovnfs.service" >&2
+  exit 69
+}
+
+# Succeeds once the daemon answers, waiting while the unit loads it; otherwise
+# leaves the unit's state in $active.
+daemon_answers() {
+  "$real" status >/dev/null 2>&1 && return 0
+  active=$("$systemctl" show -p ActiveState --value ovnfs.service 2>/dev/null || true)
+  # The unit is up while the daemon loads its state, which takes about
+  # half a minute for a couple of hundred checkouts and is not a failure.
+  if [ "$active" = active ] || [ "$active" = activating ]; then
+    echo "ovnfs: waiting for ovnfs.service to finish loading its state" >&2
+    for _ in $(seq 180); do
+      sleep 1
+      "$real" status >/dev/null 2>&1 && break
+    done
+  fi
+  "$real" status >/dev/null 2>&1
+}
+
 if guarded "$@"; then
   case $verb in
-    serve | start | restart)
-      echo "ovnfs: this host's daemon belongs to ovnfs.service; do not run 'ovnfs $verb'. Diagnose with: systemctl status ovnfs.service" >&2
-      exit 69
-      ;;
+    serve | restart) managed_only ;;
   esac
   # The probes below only narrow the window: this makes the client itself
   # refuse to spawn a private daemon if the managed one exits after them.
   export OVNFS_NO_AUTOSTART=1
-  if ! "$real" status >/dev/null 2>&1; then
-    active=$("$systemctl" show -p ActiveState --value ovnfs.service 2>/dev/null || true)
-    # The unit is up while the daemon loads its state, which takes about
-    # half a minute for a couple of hundred checkouts and is not a failure.
-    if [ "$active" = active ] || [ "$active" = activating ]; then
-      echo "ovnfs: waiting for ovnfs.service to finish loading its state" >&2
-      for _ in $(seq 180); do
-        sleep 1
-        "$real" status >/dev/null 2>&1 && break
-      done
+  if [ "$verb" = start ]; then
+    # omp runs `ovnfs --json start` before every isolated task, to learn the
+    # daemon's socket. The client's `start` spawns a daemon whatever
+    # OVNFS_NO_AUTOSTART says, so it never runs: `status`, which starts none,
+    # prints the reply `start` gives for a daemon already up. Only the unit's
+    # own daemon counts, not one that took its socket.
+    [ "${#words[@]}" = 1 ] && [ "$has_help" = 0 ] && [ "$unknown" = 0 ] || managed_only
+    daemon_answers || managed_only
+    reply=$("$real" --json status 2>/dev/null) || managed_only
+    pid=$("$jq" -er .pid <<<"$reply") || managed_only
+    [ "$pid" = "$("$systemctl" show -p MainPID --value ovnfs.service 2>/dev/null)" ] || managed_only
+    if [ "$json" = 1 ]; then
+      printf '%s\n' "$reply"
+    else
+      echo "already running (pid $pid)" >&2
     fi
-    if ! "$real" status >/dev/null 2>&1; then
-      echo "ovnfs: ovnfs.service is ${active:-unknown} and the daemon does not answer; not starting a private daemon." >&2
-      echo "ovnfs: nothing here can fix it from an agent shell. Tell the operator; check: systemctl status ovnfs.service" >&2
-      exit 69
-    fi
+    exit 0
+  fi
+  if ! daemon_answers; then
+    echo "ovnfs: ovnfs.service is ${active:-unknown} and the daemon does not answer; not starting a private daemon." >&2
+    echo "ovnfs: nothing here can fix it from an agent shell. Tell the operator; check: systemctl status ovnfs.service" >&2
+    exit 69
   fi
 fi
 

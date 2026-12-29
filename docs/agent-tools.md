@@ -75,8 +75,14 @@ v0.13.1 has no setting to disable client autostart, so the package patches in `O
 Manager installs is a wrapper (`pkgs/ovnfs-guard`) that, where the unit file
 exists, waits up to three minutes for a unit that is still loading its state
 (about half a minute for 200 checkouts) and otherwise exits 69 naming the
-unit's state, instead of starting a private daemon (it also sets `OVNFS_NO_AUTOSTART=1`, so a daemon that exits after its probe is not replaced by a private one); it refuses `serve`,
-`start` and `restart`. An explicit `OVNFS_STATE`/`OVNFS_MOUNT` (or `--state`,
+unit's state, instead of starting a private daemon (it also sets `OVNFS_NO_AUTOSTART=1`, so a daemon that exits after its probe is not replaced by a private one); it refuses `serve`
+and `restart`. `ovnfs start` succeeds only when the daemon that answers is the
+unit's own (its PID is the unit's `MainPID`): the wrapper prints that daemon's
+status, which is what the client's `start` prints for a daemon already up, and
+never runs the client's `start`, which spawns a daemon whatever
+`OVNFS_NO_AUTOSTART` says. OMP needs this: it runs `ovnfs --json start` before
+every isolated subagent, to find the admin socket it then opens and removes
+checkouts on. With the unit down, `start` is refused like `serve`. An explicit `OVNFS_STATE`/`OVNFS_MOUNT` (or `--state`,
 `--mount`) is a deliberate private daemon and passes through. Only a binary
 called by store path, or a shell that has not yet picked up the wrapper, can
 still start one; let any hand-started daemon on the default paths exit before
@@ -107,7 +113,8 @@ register and unregister the checkout's Git remote (`.git/ovnfs-remotes`, an
 include in `.git/config`, tracking refs), and a hook installer run inside a
 checkout (`pre-commit install`, with `git_hooks: true`) writes the folder's
 `.git/hooks`. The store binary, a raw call to the daemon's admin socket and any
-other process of the same user can write the folder too.
+other process of the same user can write the folder too, and OMP applies an
+isolated subagent's patch with Git to the folder its session runs in.
 
 The unit restarts always, not only on failure: earlyoom's SIGTERM makes the
 daemon unmount and exit 0, which `Restart=on-failure` treated as success

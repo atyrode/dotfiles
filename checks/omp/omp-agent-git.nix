@@ -88,6 +88,10 @@ pkgs.runCommand "check-omp-agent-git"
     git remote add origin "$TMPDIR/remote.git"
     allowed push -n origin main
 
+    for command in merge pull rebase am; do
+      refused "$command" ${skipFlag}
+    done
+
     # Outside an agent's process tree it is plain git, even in the operator's checkout.
     cd "$HOME/myParcelle"
     env -u OMP_BASH_SESSION -u OMPCODE PATH="$shimdir:${pkgs.git}/bin:${pkgs.coreutils}/bin" ${agentGit} commit -q --allow-empty -m "operator"
@@ -104,79 +108,6 @@ pkgs.runCommand "check-omp-agent-git"
     internal() { env -u OMP_BASH_SESSION -u OMPCODE PI_TERMINAL_OWNER_PID=1 GIT_OPTIONAL_LOCKS=0 SSH_ASKPASS=false "$@" PATH="$shimdir:${pkgs.git}/bin:${pkgs.coreutils}/bin" ${agentGit} -c core.fsmonitor= stash create; }
     internal >/dev/null
     if internal PI_TOUCH_ID=step 2>/dev/null; then echo "a cell passed as omp's own git" >&2; exit 1; fi
-
-    # Reading core.hooksPath passes everywhere, in every form.
-    git -C "$TMPDIR/other" config core.hooksPath hooks
-    cd "$TMPDIR/other"
-    for command in "config core.hooksPath" "config --get core.hooksPath" "config get core.hooksPath" "config --local --get-all core.HOOKSPATH" \
-      "config --get-regexp ^core\\.hooks" "config --type path core.hooksPath" "config --type=path --default x core.hooksPath" \
-      "config --list" "-c core.hooksPath=/dev/null config --get core.hooksPath"; do
-      # shellcheck disable=SC2086
-      allowed $command
-    done
-
-    # A one-command override skips a gate only where the command's hooks guard a commit or a push.
-    for command in commit push merge pull rebase am cherry-pick revert; do
-      refused -c core.hooksPath=/dev/null "$command"
-    done
-    refused -c CORE.HooksPath=/dev/null commit --allow-empty -m x
-    refused -c core.hooksPath commit --allow-empty -m x
-    refused --config-env=core.hooksPath=HOME commit --allow-empty -m x
-    refused --config-env core.hookspath=HOME commit --allow-empty -m x
-    refused -c core.hooksPath=/dev/null -c alias.ci=commit ci --allow-empty -m x
-    for command in merge pull rebase am; do
-      refused "$command" ${skipFlag}
-    done
-    # The shapes myParcelle's preview and asset scripts use.
-    allowed -c core.hooksPath=/dev/null -C "$TMPDIR/other" update-ref refs/preview/x HEAD
-    allowed -c core.hooksPath=/dev/null -C "$TMPDIR/other" checkout -q --detach HEAD
-    allowed -C "$TMPDIR/other" -c core.hooksPath=/dev/null worktree add -q --detach "$TMPDIR/preview" HEAD
-    allowed -c core.hooksPath=/dev/null -C "$TMPDIR/other" fetch -q "$HOME/myParcelle"
-    refused clone -c core.hooksPath=/dev/null "$TMPDIR/remote.git" "$TMPDIR/cloned"
-    refused clone --config=core.hooksPath=/dev/null "$TMPDIR/remote.git" "$TMPDIR/cloned"
-    refused clone -qccore.hooksPath=/dev/null "$TMPDIR/remote.git" "$TMPDIR/cloned"
-
-    # Writing it is refused, except in a throwaway repository: below the temporary directory, with no remote over the
-    # network. The build directory stands in for "elsewhere"; where it lies below /tmp there is no elsewhere.
-    scratch="$TMPDIR/scratch"
-    mkdir -p "$scratch"
-    git init -q -b main "$scratch/fixture"
-    git -C "$scratch/fixture" commit -q --allow-empty -m base
-    throwaway() { TMPDIR="$scratch" agent "$@"; }
-    write_refused() { if said="$(throwaway "$@" 2>&1)"; then echo "allowed: git $*" >&2; exit 1; fi; [[ "$said" == "git guard: "* ]] || { echo "not the guard: $said" >&2; exit 1; }; }
-    cd "$scratch/fixture"
-    throwaway config --local core.hooksPath hooks
-    [[ "$(git config core.hooksPath)" == hooks ]]
-    throwaway config --unset --local core.hooksPath
-    throwaway config set core.hooksPath hooks
-    throwaway config -f "$scratch/fixture/.git/config" core.hooksPath hooks
-    git remote add local "$TMPDIR/remote.git"
-    throwaway config core.hooksPath hooks
-    write_refused config --global core.hooksPath hooks
-    write_refused config --system core.hooksPath hooks
-    write_refused config -f .git/config core.hooksPath hooks
-    ln -s "$TMPDIR/other/.git/config" "$scratch/linked-config"
-    for url in https://example.invalid/x.git git@example.invalid:x.git ssh://example.invalid/x.git; do
-      git remote add net "$url"
-      write_refused config core.hooksPath hooks
-      git remote remove net
-    done
-    if [[ "$(readlink -f "$TMPDIR")" != "$(readlink -f /tmp)"/* ]]; then
-      write_refused config --file="$scratch/linked-config" core.hooksPath hooks
-      write_refused config -f "$TMPDIR/other/.git/config" core.hooksPath hooks
-      # A worktree inside the temporary directory writes into its repository outside it.
-      git -C "$TMPDIR/other" worktree add -q --detach "$scratch/borrowed" HEAD
-      write_refused -C "$scratch/borrowed" config core.hooksPath x
-      cd "$TMPDIR/other"
-      for command in "config core.hooksPath x" "config --local core.hooksPath x" "config --add core.hooksPath x" \
-        "config --unset core.hooksPath" "config --unset-all core.hooksPath" "config --replace-all core.hooksPath x" \
-        "config set core.hooksPath x" "config unset core.hooksPath" "config --type=path core.HooksPath x" \
-        "config --remove-section core" "config remove-section Core" "config --rename-section core displaced" \
-        "config rename-section other core" "-c alias.cfg=config cfg core.hooksPath x"; do
-        # shellcheck disable=SC2086
-        write_refused $command
-      done
-    fi
 
     # Whatever reaches this git commits as the agents' App, unsigned and crediting the operator, also from a process
     # that kept no GIT_* variable (omp's Python kernel); what is set stays.

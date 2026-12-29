@@ -32,171 +32,6 @@ bash:
       approval: deny
     - match: "*git *commit -san*"
       approval: deny
-    # The agents' git reads arguments and refuses skipping the hooks or rewriting
-    # core.hooksPath there, so reading it through plain `git` is not matched here.
-    # A typed `-c` override stays refused on every subcommand. Git keys are
-    # case-insensitive; the shell globs are not.
-    - match: "*git *-c *.hooksPath=*"
-      approval: deny
-    - match: "*git *-c *.hookspath=*"
-      approval: deny
-    - match: "*git *-c *.HooksPath=*"
-      approval: deny
-    - match: "*git *-c *.HOOKSPATH=*"
-      approval: deny
-    - match: "*git *--config-env*.hooksPath=*"
-      approval: deny
-    - match: "*git *--config-env*.hookspath=*"
-      approval: deny
-    - match: "*git *--config-env*.HooksPath=*"
-      approval: deny
-    - match: "*git *--config-env*.HOOKSPATH=*"
-      approval: deny
-    # `-c` without a value sets it to "true", a hooks folder that does not exist.
-    - match: "*git *-c core.hooksPath *"
-      approval: deny
-    - match: "*git *-c core.hookspath *"
-      approval: deny
-    - match: "*git *-c core.HooksPath *"
-      approval: deny
-    - match: "*git *-c core.HOOKSPATH *"
-      approval: deny
-    # A git that git itself starts finds the real one first on its PATH.
-    - match: "*git *alias.*!*git *.hooksPath*"
-      approval: deny
-    - match: "*git *alias.*!*git *.hookspath*"
-      approval: deny
-    - match: "*git *alias.*!*git *.HooksPath*"
-      approval: deny
-    - match: "*git *alias.*!*git *.HOOKSPATH*"
-      approval: deny
-    - match: "*git *foreach*git *.hooksPath*"
-      approval: deny
-    - match: "*git *foreach*git *.hookspath*"
-      approval: deny
-    - match: "*git *foreach*git *.HooksPath*"
-      approval: deny
-    - match: "*git *foreach*git *.HOOKSPATH*"
-      approval: deny
-    - match: "*git *rebase* -x*git *.hooksPath*"
-      approval: deny
-    - match: "*git *rebase* -x*git *.hookspath*"
-      approval: deny
-    - match: "*git *rebase* -x*git *.HooksPath*"
-      approval: deny
-    - match: "*git *rebase* -x*git *.HOOKSPATH*"
-      approval: deny
-    - match: "*git *rebase*--exec*git *.hooksPath*"
-      approval: deny
-    - match: "*git *rebase*--exec*git *.hookspath*"
-      approval: deny
-    - match: "*git *rebase*--exec*git *.HooksPath*"
-      approval: deny
-    - match: "*git *rebase*--exec*git *.HOOKSPATH*"
-      approval: deny
-    # Config set through the environment, which the agents' git does not read.
-    - match: "*GIT_CONFIG_*.hooksPath*"
-      approval: deny
-    - match: "*GIT_CONFIG_*.hookspath*"
-      approval: deny
-    - match: "*GIT_CONFIG_*.HooksPath*"
-      approval: deny
-    - match: "*GIT_CONFIG_*.HOOKSPATH*"
-      approval: deny
-    # A git the agents' git never sees: named by its path, found on another PATH,
-    # or run with the agent's environment reset. A glob cannot tell a read from a
-    # write, so these refuse reads too.
-    - match: "*/git *.hooksPath*"
-      approval: deny
-    - match: "*/git *.hookspath*"
-      approval: deny
-    - match: "*/git *.HooksPath*"
-      approval: deny
-    - match: "*/git *.HOOKSPATH*"
-      approval: deny
-    - match: "*command -p *git *.hooksPath*"
-      approval: deny
-    - match: "*command -p *git *.hookspath*"
-      approval: deny
-    - match: "*command -p *git *.HooksPath*"
-      approval: deny
-    - match: "*command -p *git *.HOOKSPATH*"
-      approval: deny
-    - match: "*PATH=*git *.hooksPath*"
-      approval: deny
-    - match: "*PATH=*git *.hookspath*"
-      approval: deny
-    - match: "*PATH=*git *.HooksPath*"
-      approval: deny
-    - match: "*PATH=*git *.HOOKSPATH*"
-      approval: deny
-    - match: "*env -*git *.hooksPath*"
-      approval: deny
-    - match: "*env -*git *.hookspath*"
-      approval: deny
-    - match: "*env -*git *.HooksPath*"
-      approval: deny
-    - match: "*env -*git *.HOOKSPATH*"
-      approval: deny
-    - match: "*unset *git *.hooksPath*"
-      approval: deny
-    - match: "*unset *git *.hookspath*"
-      approval: deny
-    - match: "*unset *git *.HooksPath*"
-      approval: deny
-    - match: "*unset *git *.HOOKSPATH*"
-      approval: deny
-    - match: "*sudo *git *.hooksPath*"
-      approval: deny
-    - match: "*sudo *git *.hookspath*"
-      approval: deny
-    - match: "*sudo *git *.HooksPath*"
-      approval: deny
-    - match: "*sudo *git *.HOOKSPATH*"
-      approval: deny
-    - match: "*ssh *git *.hooksPath*"
-      approval: deny
-    - match: "*ssh *git *.hookspath*"
-      approval: deny
-    - match: "*ssh *git *.HooksPath*"
-      approval: deny
-    - match: "*ssh *git *.HOOKSPATH*"
-      approval: deny
-    - match: "*systemd-run *git *.hooksPath*"
-      approval: deny
-    - match: "*systemd-run *git *.hookspath*"
-      approval: deny
-    - match: "*systemd-run *git *.HooksPath*"
-      approval: deny
-    - match: "*systemd-run *git *.HOOKSPATH*"
-      approval: deny
-    - match: "*nix develop*git *.hooksPath*"
-      approval: deny
-    - match: "*nix develop*git *.hookspath*"
-      approval: deny
-    - match: "*nix develop*git *.HooksPath*"
-      approval: deny
-    - match: "*nix develop*git *.HOOKSPATH*"
-      approval: deny
-    - match: "*nix shell*git *.hooksPath*"
-      approval: deny
-    - match: "*nix shell*git *.hookspath*"
-      approval: deny
-    - match: "*nix shell*git *.HooksPath*"
-      approval: deny
-    - match: "*nix shell*git *.HOOKSPATH*"
-      approval: deny
-    - match: "*nix-shell*git *.hooksPath*"
-      approval: deny
-    - match: "*nix-shell*git *.hookspath*"
-      approval: deny
-    - match: "*nix-shell*git *.HooksPath*"
-      approval: deny
-    - match: "*nix-shell*git *.HOOKSPATH*"
-      approval: deny
-    # Dropping or renaming [core] would also remove its hooksPath.
-    - match: "*git *config*-section*core*"
-      approval: deny
     # Stop-by-name utilities signal every process with that name, including
     # other sessions' jobs on a shared machine. A rule matches the whole
     # command or one shell segment from its first word, so text that only
@@ -220,6 +55,29 @@ bash:
       approval: deny
     - match: "/*/killall *"
       approval: deny
+# Refuses typing an override or a write of core.hooksPath into bash or an eval
+# cell, whatever stands before git, argument lists included. Reading it passes.
+# A pattern-only rule needs no judge model and replaces OMP's judge-backed
+# default rules. See docs/agent-security.md#git-hooks.
+toolInterceptor:
+  enabled: true
+  rules:
+    - tools: [bash, eval]
+      flags: i
+      pattern: "\\bconfig(?:[\\s\"'`\\\\,\\[rbfu]+(?:(?:-f|--file|--type|--comment|--value|--blob|--default)[\\s\"'`\\\\,\\[rbfu]+(?:\"[^\"\\n]*\"|'[^'\\n]*'|[^\\s\"'`;|&<>]+)|(?!--get|--list\\b|-l\\b)-[^\\s\"'`,;|&<>]*)){0,12}[\\s\"'`\\\\,\\[rbfu]+\
+        (?:core\\.hookspath(?![\\w.-])(?:[\"'`\\\\]*(?:[ \\t]|\\\\\\r?\\n)+(?![ \\t\\r\\n;&|<>)#\\]}]|\\\\\\r?\\n|\\d+[<>])\\S\
+        |(?<=[\"'`]core\\.hookspath)[\"'`]\\s*,\\s*(?![\\])}{]|[a-z_]\\w*\\s*=(?!=))\\S)\
+        |(?:--add|--rep[a-z-]*|--uns[a-z-]*|set|unset)(?:[\\s\"'`\\\\,\\[rbfu]+(?:(?:-f|--file|--type|--comment|--value|--blob|--default)[\\s\"'`\\\\,\\[rbfu]+(?:\"[^\"\\n]*\"|'[^'\\n]*'|[^\\s\"'`;|&<>]+)|(?!--get|--list\\b|-l\\b)-[^\\s\"'`,;|&<>]*)){0,12}[\\s\"'`\\\\,\\[rbfu]+core\\.hookspath\
+        |(?:--rem[a-z-]*|--ren[a-z-]*|remove-section|rename-section)(?:[\\s\"'`\\\\,\\[rbfu]+(?:(?:-f|--file|--type|--comment|--value|--blob|--default)[\\s\"'`\\\\,\\[rbfu]+(?:\"[^\"\\n]*\"|'[^'\\n]*'|[^\\s\"'`;|&<>]+)|(?!--get|--list\\b|-l\\b)-[^\\s\"'`,;|&<>]*)){0,12}[\\s\"'`\\\\,\\[rbfu]+(?:(?:\"[^\"\\n]*\"|'[^'\\n]*'|[^\\s\"'`;|&<>]+)[\\s\"'`\\\\,\\[rbfu]+)?core(?![\\w.-]))\
+        |--config(?:-env)?(?:=|[\\s\"'`\\\\,\\[rbfu]+)[\"'`\\\\]*core\\.hookspath\
+        |(?<![\\w-])(?<!\\b(?:[ef]?grep|rg)(?:[ \\t]+-[\\w-]+)*[ \\t]+)-[a-z]{0,3}c(?:[\\s\"'`\\\\,\\[rbfu]+)?core\\.hookspath[\"'`\\\\]*\\s*=\
+        |\\bgit(?:[\\s\"'`\\\\,\\[rbfu]+(?:-C[\\s\"'`\\\\,\\[rbfu]+(?:\"[^\"\\n]*\"|'[^'\\n]*'|[^\\s\"'`;|&<>]+)|-[^\\s\"'`,;|&]+)){0,12}[\\s\"'`\\\\,\\[rbfu]+-c[\\s\"'`\\\\,\\[rbfu]+core\\.hookspath[\"'`\\\\]*(?=[ \\t,])\
+        |GIT_CONFIG_(?:KEY|PARAMETERS)[^\\n=:,]{0,20}[=:,][^\\n]{0,80}?core\\.hookspath"
+      message: >-
+        This overrides or rewrites core.hooksPath, which skips Git hooks: fix what
+        the hook refuses. `git rev-parse --git-path hooks` shows the hooks folder
+        and `git config --get core.hooksPath` the setting. To only write text that
+        mentions this, use the write or edit tool.
 secrets:
   enabled: "on"
 isolation:

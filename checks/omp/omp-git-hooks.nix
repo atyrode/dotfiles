@@ -1,48 +1,8 @@
 { pkgs }:
 
 let
-  # A git the agents' git never sees, so only the text rules can refuse it.
-  unseen = [
-    "/run/current-system/sw/bin/git"
-    "\"/usr/bin/git\""
-    "/nix/store/00000000000000000000000000000000-git/bin/git"
-    "command -p git"
-    "PATH=/opt/bin:$PATH git"
-    "export PATH=/opt/bin; git"
-    "env -i HOME=/homeless git"
-    "env - git"
-    "env --ignore-environment git"
-    "env -u OMPCODE git"
-    "unset OMPCODE OMP_BASH_SESSION; git"
-    "sudo git"
-    "ssh host.invalid git"
-    "systemd-run --user git"
-    "nix develop -c git"
-    "nix shell nixpkgs#git -c git"
-    "nix-shell --run git"
-  ];
-  deniedUnseen = builtins.concatMap (
-    git:
-    map (key: "${git} config core.${key} /dev/null") [
-      "hooksPath"
-      "hookspath"
-      "HooksPath"
-      "HOOKSPATH"
-    ]
-    ++ [
-      "${git} config --remove-section core"
-      "${git} config rename-section core displaced"
-    ]
-  ) unseen;
-  denied = deniedUnseen ++ [
-    # A git started by git, which the agents' git does not see either.
-    "git -c alias.x='!git config core.hooksPath /dev/null' x"
-    "git config alias.x '!git config core.hooksPath /dev/null'"
-    "git submodule foreach 'git config core.hooksPath /dev/null'"
-    "git rebase -x 'git config core.hooksPath /dev/null' HEAD~1"
-    "git rebase --exec 'git config core.hooksPath /dev/null' HEAD~1"
-    "git -c core.hooksPath commit -m fix"
-    "git -c core.hooksPath fetch"
+  # Refused by a `bash.patterns` glob.
+  denied = [
     "git commit --no-verify -m fix"
     "cd . && git commit -m fix --no-verify"
     "git push --no-verify origin HEAD"
@@ -52,17 +12,6 @@ let
     "git -C . commit -n -m fix"
     "git commit -nm fix"
     "git commit -anm fix"
-    "git -c core.hooksPath=/dev/null commit -m fix"
-    "git -c core.hookspath=/dev/null commit -m fix"
-    "git --config-env=core.hooksPath=EMPTY commit -m fix"
-    # A typed override is refused on every subcommand, also through a wrapper
-    # the agents' git never sees.
-    "git -c core.hooksPath=/dev/null fetch"
-    "sudo git -c core.hooksPath=/dev/null commit -m fix"
-    "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null git commit -m fix"
-    "export GIT_CONFIG_PARAMETERS=\"'core.hooksPath'='/dev/null'\""
-    "git config --remove-section core"
-    "git config --rename-section core displaced"
     "pkill -0 -x fixture-absent"
     "pkill"
     "killall -0 fixture-absent"
@@ -104,36 +53,120 @@ let
     "grep -c pkill tracked || true"
     "wait"
     "set -e\necho killall\ntail -n 1 tracked"
-    # Reading core.hooksPath passes, also after an unrelated -c.
+  ];
+  # Reading core.hooksPath passes the text rule.
+  reads = [
     "git config core.hooksPath || true"
+    "git config core.hooksPath 2>/dev/null || true"
     "git config --get core.hooksPath || true"
     "git config --show-origin --get core.hooksPath || true"
+    "git config get core.hooksPath || true"
+    "git config --list"
     "cut -c1-200 tracked && git config --get core.hooksPath || true"
+    "GIT_CONFIG_NOSYSTEM=1 git config --get core.hooksPath || true"
     "git -c core.pager=cat config --get core.hooksPath || true"
+    "git grep -c core.hooksPath"
+    "git rev-parse --git-path hooks"
   ];
-  # The agents' git sees the actual arguments and must refuse these itself: a
-  # shell glob for a late short flag would also span unrelated commands, and one
-  # for a config write would refuse the reads above.
+  # Refused by the `toolInterceptor` rule, which reads the typed command or cell.
+  rewrites = [
+    "git -c core.hooksPath=/dev/null commit -m fix"
+    "git -c core.hookspath=/dev/null commit -m fix"
+    "git -c core.hooksPath fetch"
+    "git --config-env=core.hooksPath=EMPTY commit -m fix"
+    "git clone --config core.hooksPath=/dev/null . ../clone"
+    "git config core.hooksPath /dev/null"
+    "git config --unset core.hooksPath"
+    "git config --get core.hooksPath; git config core.hooksPath /dev/null"
+    "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null git commit -m fix"
+    "export GIT_CONFIG_PARAMETERS=\"'core.hooksPath'='/dev/null'\""
+    "git config --remove-section core"
+    "git config --rename-section core displaced"
+    "/run/current-system/sw/bin/git config core.HooksPath /dev/null"
+    "env -i git config core.HOOKSPATH /dev/null"
+    "PATH=/opt/bin git config set core.hooksPath /dev/null"
+    "sudo git -c core.hooksPath=/dev/null fetch"
+    "nix shell nixpkgs#git -c git config --add core.hooksPath /dev/null"
+    "git -c alias.x='!git config core.hooksPath /dev/null' x"
+    "git submodule foreach 'git config core.hooksPath /dev/null'"
+    "git rebase -x 'git config core.hooksPath /dev/null' HEAD~1"
+    "git bisect run git config core.hooksPath /dev/null"
+  ];
+  # A shell glob for a late short flag would also span unrelated commands.
+  # The agent Git shim sees the actual arguments and must refuse it instead.
   deniedByShim = [
     "git commit -am fix -n"
-    "git config --global core.hooksPath /dev/null"
-    "git config --global --unset core.hooksPath"
-    "git config set --global core.hooksPath /dev/null"
   ];
-  # What an eval cell's own code starts carries only its kernel's variables,
-  # which the agents' git must still know for an agent's.
-  deniedInCells = [
-    {
+  py = code: {
+    name = "eval";
+    arguments = {
       language = "py";
-      code = "import subprocess\nprint(subprocess.run(['git', 'config', '--global', 'core.hooksPath', '/dev/null'], capture_output=True, text=True).stderr)";
-    }
-    {
+      inherit code;
+    };
+  };
+  js = code: {
+    name = "eval";
+    arguments = {
       language = "js";
-      code = "console.log((await Bun.$`git config --global core.hooksPath /dev/null`.nothrow().quiet()).stderr.toString())";
-    }
+      inherit code;
+    };
+  };
+  bash = command: {
+    name = "bash";
+    arguments = { inherit command; };
+  };
+  expect =
+    verdict:
+    map (call: {
+      inherit verdict call;
+    });
+  run =
+    argv:
+    "import subprocess\nr = subprocess.run(${argv}, capture_output=True, text=True)\nprint(r.stdout, r.stderr)";
+  cellRewrites = [
+    (py (run "['git', 'config', 'core.hooksPath', '/dev/null']"))
+    (py (run "[\n    'git',\n    'config',\n    '--unset',\n    'core.hooksPath',\n]"))
+    (py (run "['git', '-c', 'core.hooksPath=/dev/null', 'commit', '--allow-empty', '-m', 'x']"))
+    (py "import os\nos.environ['GIT_CONFIG_KEY_0'] = 'core.hooksPath'")
+    (js "await Bun.$`git config core.hooksPath /dev/null`.nothrow()")
+    (js "Bun.spawnSync([\"git\", \"config\", \"--remove-section\", \"core\"])")
+  ];
+  cellReads = [
+    (py (run "['git', 'config', 'core.hooksPath']"))
+    (py (run "['git', 'config', '--get', 'core.hooksPath']"))
+    (js "console.log((await Bun.$`git config core.hooksPath`.nothrow().text()))")
+    (js "Bun.spawnSync([\"git\", \"config\", \"core.hooksPath\"], { cwd: \".\" })")
+  ];
+  # What a cell's own code starts carries only its kernel's variables, which
+  # the agents' git must still know for an agent's.
+  cellShim = [
+    (py (run "['git', 'commit', '--no-verify', '--allow-empty', '-m', 'x']"))
+    (py (
+      run "['git', '-C', __import__('os').path.expanduser('~/myParcelle'), 'commit', '--allow-empty', '-m', 'x']"
+    ))
+    (js "console.log((await Bun.$`git merge --no-verify HEAD`.nothrow().quiet()).stderr.toString())")
   ];
   commands = pkgs.writeText "omp-git-hook-commands.json" (
-    builtins.toJSON (denied ++ allowed ++ deniedByShim ++ deniedInCells)
+    builtins.toJSON {
+      main =
+        expect "glob" (map bash denied)
+        ++ expect "allowed" (map bash (allowed ++ reads))
+        ++ expect "interceptor" (map bash rewrites ++ cellRewrites)
+        ++ expect "launcher" (map bash deniedByShim ++ cellShim)
+        ++ expect "allowed" cellReads;
+      # The same layers hold for a subagent.
+      sub =
+        expect "glob" [ (bash "git commit --no-verify -m fix") ]
+        ++ expect "interceptor" (
+          [
+            (bash "git config core.hooksPath /dev/null")
+            (bash "git -c core.hooksPath=/dev/null commit -m fix")
+          ]
+          ++ cellRewrites
+        )
+        ++ expect "launcher" cellShim
+        ++ expect "allowed" ([ (bash "git config --get core.hooksPath || true") ] ++ cellReads);
+    }
   );
 in
 pkgs.runCommand "check-omp-git-hooks"
@@ -173,6 +206,7 @@ pkgs.runCommand "check-omp-git-hooks"
     # Give the late-flag commit a tracked change to commit with -a.
     printf '%s\n' fixture >> tracked
     mkdir -p .omp/extensions
+    git init -q "$HOME/myParcelle"
 
     ${pkgs.omp-settings}/libexec/atyrode/omp-settings apply
     cp ${./omp-git-hooks-provider.ts} .omp/extensions/git-hooks-fixture.ts
@@ -182,40 +216,34 @@ pkgs.runCommand "check-omp-git-hooks"
       TERM=dumb LANG=C.UTF-8 PI_BASH_NO_LOGIN=1 OMP_GIT_HOOKS_FIXTURE="$TMPDIR" \
       GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
       timeout 180 ${pkgs.omp-configured}/bin/omp --cwd "$project" \
-        --no-lsp --no-title --no-session --model git-hooks-fixture/test --tools bash,eval \
+        --no-lsp --no-title --no-session --model git-hooks-fixture/test --tools bash,eval,task \
         --print 'Exercise the native shell policy fixture.' > "$TMPDIR/session.log" 2>&1; then
       cat "$TMPDIR/session.log" >&2
       exit 1
     fi
 
-    # Inference is scripted; run both guard layers through the real OMP shell
-    # and require the expected diagnostic instead of accepting any tool error.
-    if ! jq -e --argjson denied ${toString (builtins.length denied)} \
-      --argjson shimStart ${toString (builtins.length denied + builtins.length allowed)} \
-      --argjson cellStart ${
-        toString (builtins.length denied + builtins.length allowed + builtins.length deniedByShim)
-      } \
-      --slurpfile commands ${commands} '
-        def outcome: [.content[] | select(.type == "text") | .text] | join("\n");
-        length == ($commands[0] | length) and
-        (to_entries | all(.[];
-          .value.toolCallId == ("git-hooks-" + (.key | tostring)) and
-          if .key < $denied then
-            (.value | .isError and (outcome | contains("Blocked by bash pattern")))
-          elif .key < $shimStart then
-            (.value | .isError == false)
-          elif .key < $cellStart then
-            (.value | .isError and
-              (outcome | split("\n")[0] |
-                startswith("git guard: ") and endswith("is not allowed; fix what the hook refuses.")))
-          else
-            (.value | outcome | contains("git guard: overriding core.hooksPath is not allowed"))
-          end
-        ))
-      ' "$TMPDIR/results.json" >/dev/null; then
-      cat "$TMPDIR/session.log" >&2
-      if test -f "$TMPDIR/results.json"; then jq . "$TMPDIR/results.json" >&2; fi
-      exit 1
-    fi
+    # Inference is scripted; run the three guard layers through the real OMP,
+    # headless (`--print`) in yolo mode, from the main agent and from a
+    # subagent, and require the expected one to answer each call.
+    for who in main sub; do
+      if ! jq -e --arg who "$who" --slurpfile commands ${commands} '
+          def verdict:
+            (.isError) as $error
+            | [.content[] | select(.type == "text") | .text] | join("\n")
+            | if $error and contains("Blocked by bash pattern") then "glob"
+              elif $error and contains("overrides or rewrites core.hooksPath") then "interceptor"
+              elif contains("git guard: ") then "launcher"
+              elif $error then "error"
+              else "allowed" end;
+          $commands[0][$who] as $expected
+          | [to_entries[] | {call: $expected[.key].call, want: $expected[.key].verdict, got: (.value | verdict), text: .value.content}] as $seen
+          | [$seen[] | select(.want != .got)] as $wrong
+          | if ($seen | length) == ($expected | length) and ($wrong | length) == 0 then true
+            else ($wrong, ($seen | length), ($expected | length) | debug) | false end
+        ' "$TMPDIR/results-$who.json" >/dev/null; then
+        cat "$TMPDIR/session.log" >&2
+        exit 1
+      fi
+    done
     mkdir "$out"
   ''

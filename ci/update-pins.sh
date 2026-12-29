@@ -2,6 +2,7 @@
 # Refresh selected repository-owned package pins to their latest releases.
 # With no package names, refresh OMP, Codex, ovnfs, and Antigravity CLI.
 # Prints one line per bump on stdout -- the manifest the workflow reads --
+# followed, for an OMP bump, by the report of what it changes in OMP's settings,
 # and narrates what it fetched and rewrote on stderr. Requires curl, jq, awk, and nix.
 set -euo pipefail
 
@@ -143,6 +144,17 @@ replace_hash() { # file asset new_hash
   cat "$out" >"$file"
 }
 
+# The pinned omp binary's path, built from the pin file as it stands.
+build_omp() {
+  local out
+  show_command nix build --no-link --print-out-paths "$repo_root#omp"
+  out="$(nix build --no-link --print-out-paths "$repo_root#omp")" || return 1
+  printf '%s/bin/omp\n' "$out"
+}
+
+omp_bumped=false
+old_omp=""
+
 bump() { # name file repo tag_prefix url_template assets...
   local name="$1" file="$2" repo="$3" tag_prefix="$4" url_template="$5"
   shift 5
@@ -156,6 +168,12 @@ bump() { # name file repo tag_prefix url_template assets...
   fi
   make_tmp_dir
   tmp="$LAST_TMP_DIR"
+  if [[ "$name" == omp ]]; then
+    # Only now does the file still name the old release. Failing to build it
+    # costs the settings report, never the bump.
+    omp_bumped=true
+    old_omp="$(build_omp)" || old_omp=""
+  fi
   say "rewriting ${file#"$repo_root"/} from $current to $version"
   replace_once "$file" "version = \"$current\";" "version = \"$version\";"
   for asset in "$@"; do
@@ -284,4 +302,16 @@ refresh_warm() {
 # time, so a bump is a pull request a person reads.
 if [[ ${#targets[@]} -gt 0 ]] && wants warm; then
   refresh_warm
+fi
+
+# Last, so the manifest lines stay together. Whatever fails here is said in the
+# pull request instead of stopping the bump.
+if "$omp_bumped"; then
+  if [[ -n "$old_omp" ]] && new_omp="$(build_omp)" &&
+    report="$(bash "$repo_root/ci/omp-settings-report.sh" "$old_omp" "$new_omp")"; then
+    printf '\n%s\n' "$report"
+  else
+    refuse "$NARRATE_NAME" "the OMP settings report failed"
+    printf '\n%s\n' "**OMP settings report failed**: new settings, removed settings and changed defaults are unknown. See the update-pins log, and compare \`omp config list --json\` from both releases before merging."
+  fi
 fi

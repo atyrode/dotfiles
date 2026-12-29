@@ -16,6 +16,7 @@ pkgs.runCommand "check-macos-bash"
       ../../bootstrap/install.sh
       ../../get.sh
       ../../ci/update-pins.sh
+      ../../ci/omp-settings-report.sh
       ../../ci/docs-drift-guard.sh
       ../../ci/classify-ci-paths.sh
       ../../modules/home/agents/skills/update-check/check.sh

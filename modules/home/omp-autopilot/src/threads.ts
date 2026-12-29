@@ -3,7 +3,7 @@
 // are open when it is installed can load it.
 import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import { type Checked, collect, DONE_TYPE, LIST_TYPE, type List, list } from "./collect.ts";
+import { type Checked, collect, DONE_TYPE, LIST_TYPE, type List, list, older } from "./collect.ts";
 import { trackDelivery } from "./delivery.ts";
 import { type DialState, lastChoice, readDial } from "./dial.ts";
 
@@ -19,9 +19,10 @@ const FIRST_CHECK = 2 * 24 * 60 * 60_000;
  */
 type Due = "typed" | "away" | "later" | "rest";
 
-function instruction({ text, count, left, cut, omitted }: List): string {
+function instruction({ text, count, left, cut, omitted, more }: List): string {
+  const leftOut = omitted === 0 ? "Older reports of agents may be" : `${more ? "At least " : ""}${omitted} older item${omitted === 1 ? " is" : "s are"}`;
   const missing = [
-    ...(omitted > 0 ? [`${omitted} older item${omitted === 1 ? " is" : "s are"} left out, because this is the first check of a long chat. Tell him so; \`/threads all\` lists them.`] : []),
+    ...(omitted > 0 || more ? [`${leftOut} left out, because this is the first check of a long chat. Tell him so; \`/threads all\` lists them.`] : []),
     ...(cut.length > 0 ? [`Not given whole: ${cut.join(", ")}. Read them where the item says.`] : []),
     ...(left > 0 ? [`${left} later item${left === 1 ? "" : "s"} did not fit and come${left === 1 ? "s" : ""} in the next list.`] : []),
   ];
@@ -51,12 +52,10 @@ export function threads(pi: ExtensionAPI, checkedEvery = AT_MOST_EVERY): void {
     const entries = ctx.sessionManager.getBranch();
     const done = entries.findLast((entry) => entry.type === "custom" && entry.customType === DONE_TYPE);
     const seen = entries.at(-1)?.id ?? "";
-    if (since !== undefined) {
-      const from = since;
-      return list(collect(entries).filter((item) => item.time >= from), seen);
-    }
+    if (since !== undefined) return list(collect(entries, undefined, since), seen);
     if (done?.type === "custom") return list(collect(entries, done.data as Checked), seen);
-    return list(collect(entries), seen, new Date(Date.now() - FIRST_CHECK).toISOString());
+    const newest = new Date(Date.now() - FIRST_CHECK).toISOString();
+    return list(collect(entries, undefined, newest), seen, newest, older(entries, newest));
   }
 
   /** Takes the list that is due now. Within the hour a check waits, unless he asked for it. */

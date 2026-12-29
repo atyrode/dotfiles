@@ -101,9 +101,12 @@ An agent's tool shell is not the operator's terminal, even when the tool
 allocates a PTY: the operator cannot see or answer a prompt raised there, and
 the command hangs on it. Never start a command that can stop for input without
 flags settling every decision up front. For `atyrode apply`, inspect
-`--preview-json` first, then pass `--settings declared` or `--settings keep`
-(and `--expected-disruption` where required). If the operator must run a
-command, send one copyable command through the question tool.
+`--preview-json` first. Pass `--settings declared` when every listed
+`settingsChanges` entry comes from merged dotfiles changes; otherwise pass
+`--settings keep` and ask about the rest (and `--expected-disruption` where
+required). Why: with `keep` as the habit, merged settings did not reach dev-01
+for a week. If the operator must run a command, send one copyable command
+through the question tool.
 
 ## Operator time
 
@@ -171,6 +174,11 @@ model and effort. Pass an exact per-call model or effort only as a justified
 exception: it loses the role's automatic fallback and must already be granted
 by operator routing. Never override explicit operator choices or settings.
 
+Messaging a helper that has been idle for over an hour reloads its whole
+context. Do it when that context is needed, for example to continue its own
+work. For a question, read `agent://<id>` or `history://<id>` first, and never
+send one an FYI. Why: such reloads took about 7% of usage over six days.
+
 Before a substantial batch, check capacity once per batch (reuse until a limit,
 reset, or stale reading), projecting only decision fields:
 
@@ -225,9 +233,9 @@ preconditions still apply.
 dev-01 is the preview machine. `atyrode apply dev-01` is authorized without
 asking for published dotfiles revisions when `--preview-json` reports `safe`
 disruption (pass its fingerprint as `--expected-disruption`). Pause named
-preview workloads first and verify services after. Without a terminal, pass
-`--settings keep` and report unrelated `settingsChanges`. Excludes prod, other
-machines, secrets, and non-`safe` disruptions.
+preview workloads first and verify services after. Settle live settings as
+described under [Questions to the operator](#questions-to-the-operator).
+Excludes prod, other machines, secrets, and non-`safe` disruptions.
 
 ## Credentials and tool state
 

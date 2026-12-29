@@ -221,6 +221,14 @@ link covers its default agent directory; named profiles or custom
 `PI_CODING_AGENT_DIR` roots are not covered merely because the default link
 exists. Codex configuration/authentication seeding remains separate and
 optional; see [Codex state](codex-state.md).
+
+OMP subagents receive no `AGENTS.md`, neither the personal one nor a
+repository's. Home Manager therefore also links
+[`modules/home/agents/RULES.md`](../modules/home/agents/RULES.md) to
+`~/.omp/agent/RULES.md`, which OMP adds to every session's system prompt,
+subagents included. Keep it to the few rules a helper must never miss, because
+every request carries it.
+
 Durable Claude permission rules belong in the Nix-managed user settings
 [`modules/home/claude/default.nix`](../modules/home/claude/default.nix), merged
 by key into `~/.claude/settings.json` during activation via
@@ -814,7 +822,8 @@ The primary agent uses Opus at medium effort. Review and planning prefer Astra a
 xhigh and use Opus at High effort where Astra is not served, which is also their
 chain. Workers and the advisor use Sonnet 5.6 at High effort; the advisor does not
 block the primary agent while catching up. Small helpers (`scout` and `sonic`,
-role `smol`) use Sonnet 5.6 at medium effort.
+role `smol`) use Sonnet 5.6 at medium effort. Helpers think at these efforts even
+when a chat at a lower one starts them (`task.capEffortAtParent: false`).
 
 The primary agent, workers and small helpers have no chain, so none of them goes
 on with Luna, and OMP does not ask them at the reserve. With
@@ -842,14 +851,16 @@ precedence over the role chain wherever the model is active and carry the active
 thinking level to the fallback model.
 
 The declaration also enables the Git guard to protect uncommitted work in
-shared main checkouts and automatic recall relevance filtering to keep
-unrelated memories out of the session. It keeps the language-server check after
+shared main checkouts. Recalled memories are included only when the `judge` role
+(Sonnet 5.6) finds them relevant (`mnemopi.recallRelevance: on`); if that check
+fails, the session starts without them. It keeps the language-server check after
 a subagent's write off (`task.enableLsp`): for a script file, that check can
 start a TypeScript server of about 3 GB in the folder the session was started
 in, even when the file lies in another checkout. The `lsp` tool stays usable.
 
 Use `atyrode apply --dry-run` to compare declared settings with live values
-without writing. An unattended apply overwrites differences by default; pass
+without writing. An unattended apply that no agent started overwrites
+differences; an agent's apply must pass `--settings declared` to do so, or
 `--settings keep` to leave them in place and list them. See
 [After activation](atyrode.md#after-activation) for both explicit settings modes.
 
@@ -1086,6 +1097,18 @@ and `aarch64-darwin` (`x86_64-darwin` was dropped in `#1240`).
 and Go dependency hashes. It does not update the installed skill. Review
 changes to the upstream skill separately, and keep the local branch-and-PR
 workflow and source-write restrictions when adopting them.
+
+A release can add, remove or change the default of a setting without saying so
+here. A `ci/update-pins.sh` run that moves the OMP pin, by hand or in the
+workflow, therefore runs `omp config list --json` on the old and the new release
+in an empty HOME and adds to its summary, and so to the pin pull request, the
+new settings with their default, the removed settings and the changed defaults,
+marking those `plain-seed.yml` declares. When the report cannot be produced, the
+summary says so and the bump goes on.
+`ci/omp-settings-report.sh <old-omp> <new-omp>` repeats it for any two
+binaries. The report only informs. A pin that no longer applies a declared
+setting fails `omp-seed-readback`, and one that no longer lists a model a role
+or fallback chain names fails `omp-models-seed`.
 
 Claude Code comes directly from the locked `nixpkgs` input (allowed in
 `allowedUnfreePackages` in [`lib/packages.nix`](../lib/packages.nix) and

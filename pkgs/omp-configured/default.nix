@@ -153,7 +153,8 @@ let
     name = "omp";
     runtimeInputs = [
       goplsCommand
-      python3
+      # Agents look at screenshots with Pillow from eval and bash.
+      (python3.withPackages (ps: [ ps.pillow ]))
       typescript-language-server
     ];
     text = ''
@@ -167,6 +168,10 @@ let
         # Where the agents' App signs, no agent process finds the operator's gh login by default.
         export GH_CONFIG_DIR=${agentGhConfig}
       ''}
+
+      # Rank what agents saved on purpose (retain, learn) above the raw chat
+      # transcripts kept automatically (0.8); OMP's default of 0.5 buries it.
+      export MNEMOPI_TOOL_WEIGHT="''${MNEMOPI_TOOL_WEIGHT:-1.0}"
       if [[ "''${1:-}" == update ]]; then
         printf '%s\n' "OMP is managed by Nix. Update the pinned derivation, then run 'atyrode apply'." >&2
         exit 2

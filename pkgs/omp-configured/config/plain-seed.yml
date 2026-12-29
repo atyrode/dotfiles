@@ -213,6 +213,8 @@ retry:
       - openai-codex/gpt-6-luna:medium
     vision:
       - openai-codex/gpt-6-luna:low
+    judge:
+      - openai-codex/gpt-6-luna:low
     # Model-selector keys: apply wherever the model is active (a session
     # switched to it by hand) and win over the role chain. They are recovery
     # for a deliberate Fable selection, not routes to Fable: every configured

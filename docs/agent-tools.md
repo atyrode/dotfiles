@@ -843,10 +843,10 @@ times (`retry.maxRetries`), which is about an hour of a Claude outage while each
 request is refused at once. A server that is slow to answer, or never does,
 stretches that to many hours or days; `Esc` ends the tries.
 
-The advisor, tiny, commit, widget, memory and vision keep Luna as their chain. The
-configured role values and fallback targets name subscription models only, never
-Fable or an API-credit provider; this is configuration, not a runtime exclusion
-(see [Deliberate Fable use](#deliberate-fable-use)). Model-specific chains take
+The advisor, tiny, commit, widget, memory, vision and judge keep Luna as their
+chain. The configured role values and fallback targets name subscription models
+only, never Fable or an API-credit provider; this is configuration, not a runtime
+exclusion (see [Deliberate Fable use](#deliberate-fable-use)). Model-specific chains take
 precedence over the role chain wherever the model is active and carry the active
 thinking level to the fallback model.
 

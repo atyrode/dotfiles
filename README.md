@@ -52,10 +52,10 @@ Apply verifies a pinned NixOS-WSL image, checks native Windows readiness before 
 
 ### macOS Apps
 - **Nix/Home Manager apps** - ChatGPT, Lichess, Obsidian, OrbStack,
-  Postman, Prism Launcher, REAPER, Spotify, and VLC
+  Postman, Prism Launcher, REAPER, and VLC
 - **Homebrew casks** - Arduino IDE, Bitwarden, Claude Desktop, Codex Desktop,
   Discord, Display Pilot, Godot, osquery, Parsec, PlugData, Signal, Sonos,
-  Steam, and Zen Browser Twilight, managed through nix-darwin
+  Spotify, Steam, and Zen Browser Twilight, managed through nix-darwin
 - **Manual/vendor-managed macOS apps** - ROLI Connect, ROLI Dashboard, ROLI
   Studio Player, and Vital stay outside the declarative setup until they have a
   stable public installer or package source.

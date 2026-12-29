@@ -91,6 +91,18 @@ pkgs.runCommand "check-omp-agent-git"
     for command in merge pull rebase am; do
       refused "$command" ${skipFlag}
     done
+    # am has the short flag too, also bundled; the value of -p or -C is not a flag.
+    echo text >patched
+    git add patched
+    git commit -q -m patched
+    git format-patch -q -1 -o "$TMPDIR/patches"
+    git reset -q --hard HEAD~1
+    for flags in "-n" "-3n" "-qn" "-3 -n"; do
+      # shellcheck disable=SC2086
+      refused am $flags "$TMPDIR"/patches/*.patch
+    done
+    allowed am -3 -p1 -C1 "$TMPDIR"/patches/*.patch
+    [[ "$(git log -1 --format=%s)" == patched ]]
 
     # Outside an agent's process tree it is plain git, even in the operator's checkout.
     cd "$HOME/myParcelle"

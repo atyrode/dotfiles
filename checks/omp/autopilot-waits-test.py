@@ -260,12 +260,14 @@ threading.Thread(target=work).start()
     (home / "release").unlink()
     (home / "done").unlink()
 
-    # Only a lead starts agents, four at once.
+    # Only a lead starts agents, four at once. Others are not offered the task
+    # tool, and are refused when they start one from eval.
     with Session(home, tools=TOOLS, settings=SETTINGS) as session:
         put(home / ".omp/agent/config.yml", json.dumps({"extensions": [str(package.resolve())]}))
-    with Session(home, tools=TOOLS, settings=SETTINGS) as session:
+    with Session(home, tools=f"{TOOLS},eval", settings=SETTINGS) as session:
         helpers = {f"Help{index}": WAITS for index in range(6)}
-        session.send(run(spawn(Boss=("lead", [spawn(**helpers), *[WAIT] * 12]), Plain=[spawn(Child=WAITS)]), WAIT))
+        child = ["eval", {"language": "js", "code": "try { await agent('Child') } catch (error) { print(String(error)) }"}]
+        session.send(run(spawn(Boss=("lead", [spawn(**helpers), *[WAIT] * 12]), Plain=[["bash", {"command": "echo plain"}], child]), WAIT))
         # The lead and four helpers, also at the second level.
         lists(session, "0 working · 5 waiting")
         time.sleep(4)  # The refused agent hears of it and ends.
@@ -276,6 +278,11 @@ threading.Thread(target=work).start()
         results = "\n".join(text for request in session.requests("agents") for text in request)
         require("Only the main agent and a lead start agents" in results, "an ordinary agent was not told why")
         require("A lead has at most 4 helpers" in results, "the lead was not told its limit")
+        offered = {}
+        for request in session.requests("offered"):
+            name = "Boss" if "Help0" in request["text"] else "Plain" if "echo plain" in request["text"] else "Help"
+            offered.setdefault(name, set()).add("task" in request["tools"])
+        require(offered == {"Boss": {True}, "Plain": {False}, "Help": {False}}, f"wrong agents are offered the task tool: {offered}")
 
     # A failure in the check is reported and leaves the session usable.
     install('new Proxy({}, { get() { throw new Error("broken limits"); } })')

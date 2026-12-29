@@ -330,6 +330,16 @@ test("lets ordinary and names-only commands through", () => {
   ]) assert.ok(!blocked(command), command);
 });
 
+test("refuses reading a process's environment through the read, grep and ast_grep tools", () => {
+  const judged = (tool, path) => guard.judge(tool, { path })?.block === true;
+  for (const tool of ["read", "grep", "ast_grep"]) {
+    for (const path of ["/proc/self/environ", "/proc/thread-self/environ:raw", "/proc/1234/environ:1-5", "src; /proc/1/environ", "/proc/1/task/2/environ"])
+      assert.ok(judged(tool, path), `not refused: ${tool} ${path}`);
+    for (const path of ["/proc/self/status", "/proc/self/environment", "docs/proc/self/environ", "proc://environ"])
+      assert.ok(!judged(tool, path), `refused: ${tool} ${path}`);
+  }
+});
+
 test("refuses reading secret files through the read and grep tools", () => {
   assert.equal(guard.judge("read", { path: "/home/alex/.config/clever-cloud/clever-tools.json" })?.block, true);
   assert.equal(guard.judge("read", { path: "src/app.ts" }), undefined);

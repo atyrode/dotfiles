@@ -310,6 +310,9 @@ function listsEnvironment(code, depth = 0) {
   return BARE_DUMP.test(skeleton) || readsEnvironment(skeleton);
 }
 
+// A process's environment as a file tool's path: alone or in a `;` list, with or without a line selector.
+const ENVIRON_PATH = /(?:^|;)\s*(?:file:\/\/)?\/proc\/(?:self|thread-self|\d+|\*)(?:\/task\/(?:\d+|\*))?\/environ(?=\s*(?:$|[:;]))/;
+
 /** `{ block, reason }` for a call that would expose a secret; undefined otherwise. */
 export function judge(toolName, input) {
   if (toolName === "bash") {
@@ -330,6 +333,7 @@ export function judge(toolName, input) {
   if (toolName === "read" || toolName === "grep" || toolName === "ast_grep") {
     const path = String(input?.path ?? "");
     if (new RegExp(SECRET_PATH).test(path)) return { block: true, reason: `Secret guard: that file holds only secrets and the result goes to the model provider. ${SAFE}` };
+    if (ENVIRON_PATH.test(path)) return { block: true, reason: `Secret guard: that file is a process's whole environment and the result goes to the model provider. ${SAFE}` };
   }
   return undefined;
 }

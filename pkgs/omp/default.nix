@@ -1,7 +1,7 @@
 {
   fetchurl,
   lib,
-  makeWrapper,
+  makeBinaryWrapper,
   patchelf,
   stdenv,
 }:
@@ -40,7 +40,7 @@ stdenv.mkDerivation {
   dontStrip = true;
 
   nativeBuildInputs = lib.optionals stdenv.hostPlatform.isLinux [
-    makeWrapper
+    makeBinaryWrapper
     patchelf
   ];
 
@@ -67,7 +67,10 @@ stdenv.mkDerivation {
           # loader those are not on the default search path. Expose them via
           # the wrapper -- the re-exec'd workers inherit the env, and execPath
           # stays correct because the wrapper execs the patched binary itself.
+          # A binary wrapper keeps the caller's argv0, which omp reports as the
+          # command that restores a chat.
           makeWrapper "$out/libexec/omp" "$out/bin/omp" \
+            --inherit-argv0 \
             --suffix LD_LIBRARY_PATH : ${lib.makeLibraryPath [ stdenv.cc.cc.lib ]}
         ''
       else

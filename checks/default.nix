@@ -345,6 +345,7 @@ let
           };
         };
     };
+    omp-restore = import ./omp/omp-restore.nix { inherit lib pkgs; };
     omp-wrapper = import ./omp/omp-wrapper.nix { inherit lib pkgs; };
     omp-agent-gh = import ./omp/omp-agent-gh.nix { inherit lib pkgs; };
     omp-agent-git = import ./omp/omp-agent-git.nix { inherit lib pkgs; };

@@ -19,6 +19,15 @@
     (config.home.sessionVariables.ATYRODE_HOST or null) == "dev-01"
   ) { text = "${./away-switch}\n"; };
 
+  # Tern brings a chat back with the bare omp binary it saw; this sends it
+  # through the launcher again. docs/tern-workspace.md#restored-chats
+  xdg.configFile."tern/plugins/omp-launcher.path" = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
+    text = "${./omp-launcher}\n";
+  };
+  home.file."Library/Application Support/Tern/plugins/omp-launcher.path" =
+    lib.mkIf pkgs.stdenv.hostPlatform.isDarwin
+      { text = "${./omp-launcher}\n"; };
+
   # Lightens the window on battery or a weak charger. It asks macOS, so it is
   # for Macs only. docs/tern-workspace.md#lighter-on-battery
   home.file."Library/Application Support/Tern/plugins/power-saver.path" =

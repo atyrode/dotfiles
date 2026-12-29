@@ -329,8 +329,9 @@ tier:
 
 # Long-context tiers bill a premium past the standard window: Haiku 5.5 bills
 # 5x input and output beyond 100K input, and OMP caps its window at 100K while
-# this is off. Compact at the standard-price boundary by default; use
-# /extended-context for the exceptional session that benefits from the premium tier.
+# this is off. Use /extended-context for the exceptional session that benefits
+# from the premium tier. This does not set when a chat compacts: by default that
+# is the window less its reserve, at most 690K tokens.
 extendedContext: false
 
 compaction:
@@ -370,6 +371,12 @@ eval:
 # Obsidian integration is deferred work; keep it out of the system prompt.
 vault:
   enabled: false
+
+# Agents' automatic reports about tool faults go to OMP's makers as free text
+# that nobody here reads first. Off, and consent refused, on every machine.
+dev:
+  autoqa: false
+  autoqaConsent: denied
 
 # Presentation.
 theme:

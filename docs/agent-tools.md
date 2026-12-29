@@ -765,9 +765,19 @@ model provider. Home Manager installs two files on every managed machine:
   tool wrapper applies a `tool_result` patch to the result it returns, before
   the result is saved or sent, and only when the patch carries `content`;
   the guard always includes it.
+
+  Two things are left alone. After a secret's name or an authorization header,
+  the result keeps a value that is only a reference (`$NAME`, `${NAME:-}`,
+  `${{ … }}`, `process.env.NAME`, `env.NAME`), followed at most by punctuation
+  and a content type; a word, a property, a call or a number is masked. The
+  bare `printenv`/`env` rule does not read the quoted arguments of `grep`,
+  `rg` and `git grep`, unless the command holds a here-document, `$'…'`, `$_`,
+  a substitution inside double quotes, a redefinition, an option that runs a
+  program or a `/proc/` path.
 - `~/.omp/agent/secrets.yml` ([source](../modules/home/agent-tools/secrets.yml))
   adds the shapes OMP's provider-side masking does not know (PostHog keys,
-  Discord webhooks, connection-URL passwords, `NAME_SECRET=value` lines).
+  Discord webhooks, connection-URL passwords, `NAME_SECRET=value` lines, the
+  last two skipping references).
 
 The guard reads command text, not what a started script does, and covers OMP
 only. It lowers accidents; it does not replace the written rule.

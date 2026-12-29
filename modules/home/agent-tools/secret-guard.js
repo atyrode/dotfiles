@@ -9,6 +9,10 @@
 // masks credential-shaped text in the result and drops a bash trace that
 // still carries one. It reads the command text, not what a script does once
 // started: it lowers accidents, it does not replace the written rule.
+//
+// Two false alarms are excepted: a reference after a secret's name is not
+// masked, and what `grep` or `rg` only searches for is not read as a command
+// that prints the environment. Anything else is masked or refused.
 
 const SECRET_WORD = String.raw`(?:SECRET|TOKEN|PASSWORD|PASSWD|API_KEY|PRIVATE_KEY|WEBHOOK_URL|CREDENTIALS?)`;
 // One pass over a name, however often the word repeats in it.
@@ -224,6 +228,38 @@ function withoutDataBodies(command) {
   return kept.join("\n");
 }
 
+// The environment rule does not read the quoted arguments of `grep`, `rg` and `git grep`: a search pattern is not
+// printed by itself, and `rg 'a|env)'` prints no environment. A command in which quoted text could run, or be
+// given to a program, is read as written.
+const PIECE = /\\[\s\S]|'[^']*'|"[^"\\]*(?:\\[\s\S][^"\\]*)*"|(?<=^|[\s;&|()`])#[^\n]*|[;&|()\n`]|[^\\'"#;&|()\n`]+|[\s\S]/g;
+const SEARCH = /^\s*(?:(?:!|if|while|until|then|do|else|time|\{)\s+|[A-Za-z_]\w*=\S*\s+)*(?:[ef]?grep|rg|git\s+(?:-C\s+\S+\s+)?grep)\s/;
+// Here-documents, `$'…'`, `$_`, options that run a program, redefinitions and environment files.
+const NOT_ONLY_SEARCH = /<<|\$'|\$_|--(?:pre|hostname-bin|op)|[\s'"]-[A-Za-z]*O|\b(?:grep|rg|git)\s*\(\)|\b(?:alias|function)\b|\benviron\b|\bENVIRON\b|\/proc\/|RIPGREP_CONFIG/;
+
+/** `command` with the quoted arguments of its searches emptied; `command` itself when unsure. */
+function withoutSearchPatterns(command) {
+  if (NOT_ONLY_SEARCH.test(command)) return command;
+  let kept = "";
+  let segment = "";
+  for (const [piece] of command.matchAll(PIECE)) {
+    if (/^[;&|()\n`]$/.test(piece)) segment = "";
+    else {
+      const quoted = piece.length > 1 && (piece[0] === "'" || piece[0] === '"');
+      if (quoted) {
+        if (piece[0] === '"' && /`|\$\(/.test(piece)) return command;
+        if (SEARCH.test(segment)) {
+          kept += "''";
+          continue;
+        }
+      }
+      // A search is told by how its segment starts: its first 200 characters or so are enough.
+      if (segment.length < 200) segment += quoted ? "''" : piece.slice(0, 200);
+    }
+    kept += piece;
+  }
+  return kept;
+}
+
 /** `{ block, reason }` for a call that would expose a secret; undefined otherwise. */
 export function judge(toolName, input) {
   if (toolName === "bash") {
@@ -232,7 +268,9 @@ export function judge(toolName, input) {
     // The tool's shell expands nothing between single quotes.
     const expanding = command.replace(/'[^']*'/g, "''");
     for (const [index, [pattern, why]] of BASH_RULES.entries()) {
-      if (pattern.test(index === 0 ? expanding : command)) return { block: true, reason: `Secret guard: ${why}. ${SAFE}` };
+      if (!pattern.test(index === 0 ? expanding : command)) continue;
+      if (pattern === ENVIRONMENT_DUMP && !pattern.test(withoutSearchPatterns(command))) continue;
+      return { block: true, reason: `Secret guard: ${why}. ${SAFE}` };
     }
     for (const shape of SECRET_SHAPES.slice(0, 12)) {
       shape.lastIndex = 0;
@@ -246,19 +284,73 @@ export function judge(toolName, input) {
   return undefined;
 }
 
-/** `text` with every credential shape masked; the same string when none matched. */
-export function mask(text) {
+// The only values left readable after a secret's name are references, which hold no value: `$NAME`, `${NAME}`,
+// `${NAME:-}`, `${{ … }}`, `process.env.NAME`, `env.NAME`, and quoted strings of the `$` forms with no more than
+// a scheme word and punctuation. A word, a property, a call or a number is masked.
+const DOLLAR_REFERENCE = String.raw`\$\{\{[ \t]*[\w.-]+(?:[ \t]*\|\|[ \t]*[\w.-]+)*[ \t]*\}\}|\$\{(?:(?:process\.env|env)\.)?[A-Za-z_]\w*(?::-)?\}|\$(?:[A-Z_][A-Z0-9_]*|[a-z_][a-z0-9_]*)(?![\w$])`;
+const SCHEME = "(?:Bearer|Basic|Token|token|OAuth|ApiKey|Bot)";
+const REFERENCE_TEXT = new RegExp(String.raw`^(?:${SCHEME} |[ \t:/@.,=_-])*(?:${DOLLAR_REFERENCE})(?:${SCHEME} |[ \t:/@.,=_-]|${DOLLAR_REFERENCE})*$`);
+const QUOTED = "\"[^\"\\\\\\n]*(?:\\\\.[^\"\\\\\\n]*)*\"|'[^'\\n]*'|`[^`\\\\\\n]*(?:\\\\.[^`\\\\\\n]*)*`";
+
+/** Whether a quoted string holds only references. Between single quotes, `$NAME` is text: a password can look like it. */
+const isQuotedReference = (value) => REFERENCE_TEXT.test(value.slice(1, -1)) && !(value[0] === "'" && /\$(?!\{)/.test(value));
+
+// The rest of a line may follow a reference only with closing punctuation, and in a set of headers with a content
+// type: `` authorization: `Bearer ${token}`, "content-type": "application/json" }, ``.
+const HEADER = String.raw`(?:[Cc]ontent-[Tt]ype|[Aa]ccept)`;
+const MEDIA_TYPE = String.raw`(?:application|text|image|multipart|audio|video)/[a-z0-9.+-]+`;
+const BARE_REFERENCE = String.raw`(?:${SCHEME} )?(?:${DOLLAR_REFERENCE}|(?:process\.env|env)\.[A-Za-z_]\w*(?![\w$])!?)`;
+/** A value that is a reference and nothing else, quoted or not, to the end of its line. */
+const REFERENCE_LINE = new RegExp(
+  String.raw`^(?:(?<quoted>${QUOTED})|${BARE_REFERENCE}(?:\\[nrt])?["'\x60]?)` +
+    String.raw`(?:[ \t]*[,;)}\]]|[ \t]*(?:"${HEADER}"|'${HEADER}'|${HEADER})[ \t]*:[ \t]*(?:"${MEDIA_TYPE}"|'${MEDIA_TYPE}'))*` +
+    String.raw`[ \t]*\\?$`,
+);
+/** `${NAME:-}`, an empty default, with no more than the end of a shell test after it. */
+const EMPTY_DEFAULT_TAIL = /^-\}"?[ \t]*(?:\]\]?[ \t]*)?(?:(?:;|&&|\|\|)[ \t]*(?:then|do)?[ \t]*)?\\?$/;
+
+function isReferenceLine(value) {
+  const found = REFERENCE_LINE.exec(value);
+  return found !== null && (found.groups.quoted === undefined || isQuotedReference(found.groups.quoted));
+}
+
+const isQuotedValue = (match, name) => isQuotedReference(match.slice(name.length));
+
+/** For the shapes that name a value: whether that match holds only references. */
+const HARMLESS = new Map([
+  [SECRET_SHAPES[11], (match, before, scheme, user) =>
+    new RegExp(`^(?:${DOLLAR_REFERENCE})$`).test(match.slice(before.length + scheme.length + user.length + 4, -1))],
+  [SECRET_SHAPES[12], (match, name) => isReferenceLine(match.slice(name.length))],
+  [SECRET_SHAPES[13], isQuotedValue],
+  [SECRET_SHAPES[14], (match, name, offset, text) => {
+    const value = match.slice(name.length);
+    return isReferenceLine(value) || (EMPTY_DEFAULT_TAIL.test(value) && /\$\{[#!]?$/.test(text.slice(Math.max(0, offset - 3), offset)));
+  }],
+  [SECRET_SHAPES[15], isQuotedValue],
+]);
+
+/**
+ * `text` with every credential shape masked; the same string when none matched.
+ * `strict` masks what a shape names even when it is a reference.
+ */
+export function mask(text, strict = false) {
   let masked = text;
   for (const shape of SECRET_SHAPES) {
     shape.lastIndex = 0;
-    masked = masked.replace(shape, REPLACEMENTS.get(shape) ?? "<secret masked>");
+    const replacement = REPLACEMENTS.get(shape) ?? "<secret masked>";
+    const harmless = strict ? undefined : HARMLESS.get(shape);
+    masked = masked.replace(shape, harmless
+      ? (match, ...found) => (harmless(match, ...found) ? match : replacement.replace(/\$([123])/g, (_, group) => found[group - 1]))
+      : replacement);
   }
   return masked;
 }
 
 /** Whether a bash trace still holds a secret: a shape anywhere, or a value bound to a secret-named variable. */
 export function traceHoldsSecret(trace) {
-  if (mask(JSON.stringify(trace)) !== JSON.stringify(trace)) return true;
+  const serialized = JSON.stringify(trace);
+  // The session file keeps the trace: there, anything a shape names goes.
+  if (mask(serialized, true) !== serialized) return true;
   for (const event of Array.isArray(trace?.history) ? trace.history : []) {
     if (typeof event?.name === "string" && SECRET_NAME_ONLY.test(event.name) && event.value) return true;
     for (const assign of Array.isArray(event?.assigns) ? event.assigns : []) {

@@ -107,7 +107,21 @@ let
           # nixpkgs Darwin fixup replaces Spotify's Developer ID signature
           # with an ad-hoc one, breaking macOS privacy identity (TN3179).
           # The focused test in #89 validated that skipping fixup preserves it.
+          # nixpkgs fetches the image only from web.archive.org, so a refusing
+          # archive stops every Mac build. Spotify's own server is the second
+          # address: fetchurl moves on when a download is refused, not when the
+          # hash differs, so the archived copy stays first and still works after
+          # Spotify replaces its unversioned file. Drop version and src once
+          # nixpkgs has this version, unless the archive is refusing again.
           spotify = previous.spotify.overrideAttrs (_: {
+            version = "1.3.14.3042";
+            src = previous.fetchurl {
+              urls = [
+                "https://web.archive.org/web/20261222180225/https://download.scdn.co/SpotifyARM64.dmg"
+                "https://download.scdn.co/SpotifyARM64.dmg"
+              ];
+              hash = "sha256-wQxHrI8XAaA3W2ogIptM2uVkZ9hnR3cau7UyWh0mhPI=";
+            };
             dontFixup = true;
           });
           # nixpkgs Darwin fixup likewise replaces VLC's verified upstream

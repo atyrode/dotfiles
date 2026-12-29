@@ -71,7 +71,7 @@ toolInterceptor:
         |(?:--rem[a-z-]*|--ren[a-z-]*|remove-section|rename-section)(?:[\\s\"'`\\\\,\\[rbfu]+(?:(?:-f|--file|--type|--comment|--value|--blob|--default)[\\s\"'`\\\\,\\[rbfu]+(?:\"[^\"\\n]*\"|'[^'\\n]*'|[^\\s\"'`;|&<>]+)|(?!--get|--list\\b|-l\\b)-[^\\s\"'`,;|&<>]*)){0,12}[\\s\"'`\\\\,\\[rbfu]+(?:(?:\"[^\"\\n]*\"|'[^'\\n]*'|[^\\s\"'`;|&<>]+)[\\s\"'`\\\\,\\[rbfu]+)?core(?![\\w.-]))\
         |--config(?:-env)?(?:=|[\\s\"'`\\\\,\\[rbfu]+)[\"'`\\\\]*core\\.hookspath\
         |(?<![\\w-])(?<!\\b(?:[ef]?grep|rg)(?:[ \\t]+-[\\w-]+)*[ \\t]+)-[a-z]{0,3}c(?:[\\s\"'`\\\\,\\[rbfu]+)?core\\.hookspath[\"'`\\\\]*\\s*=\
-        |\\bgit(?:[\\s\"'`\\\\,\\[rbfu]+(?:-C[\\s\"'`\\\\,\\[rbfu]+(?:\"[^\"\\n]*\"|'[^'\\n]*'|[^\\s\"'`;|&<>]+)|-[^\\s\"'`,;|&]+)){0,12}[\\s\"'`\\\\,\\[rbfu]+-c[\\s\"'`\\\\,\\[rbfu]+core\\.hookspath[\"'`\\\\]*(?=[ \\t,])\
+        |\\bgit(?:[\\s\"'`\\\\,\\[rbfu]+(?:(?:-C|--git-dir|--work-tree|--namespace)[\\s\"'`\\\\,\\[rbfu]+(?:\"[^\"\\n]*\"|'[^'\\n]*'|[^\\s\"'`;|&<>]+)|-[^\\s\"'`,;|&]+)){0,12}[\\s\"'`\\\\,\\[rbfu]+-c[\\s\"'`\\\\,\\[rbfu]+core\\.hookspath[\"'`\\\\]*(?=[ \\t,])\
         |GIT_CONFIG_(?:KEY|PARAMETERS)[^\\n=:,]{0,20}[=:,][^\\n]{0,80}?core\\.hookspath"
       message: >-
         This overrides or rewrites core.hooksPath, which skips Git hooks: fix what

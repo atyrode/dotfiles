@@ -30,6 +30,7 @@ let
       prewalk: false
       maxRuntimeMs: 30000
       disabledAgents: []
+      capEffortAtParent: false
     tools:
       approvalMode: yolo
   '';
@@ -234,6 +235,10 @@ pkgs.runCommand "check-omp-native-routing"
     ' >/dev/null || { echo 'seed per-call allowlist lost Sonnet, Opus or a Fable entry (membership is not a grant)' >&2; exit 1; }
     seed_get task.agentModelOverrides | jq -e '.value == {} or .value == null' >/dev/null \
       || { echo 'seed must not declare per-agent model overrides' >&2; exit 1; }
+    seed_get task.capEffortAtParent | jq -e '.value == false' >/dev/null \
+      || { echo 'seed must let helpers think at their role effort, not at the effort of the chat that starts them' >&2; exit 1; }
+    seed_get mnemopi.recallRelevance | jq -e '.value == "on"' >/dev/null \
+      || { echo 'seed must filter recalled memories with the judge role: auto needs a native judge no login here has' >&2; exit 1; }
 
     home="$fixture/home"
     project="$fixture/project"
@@ -242,13 +247,15 @@ pkgs.runCommand "check-omp-native-routing"
     cp ${./omp-native-routing-provider.ts} "$project/.omp/extensions/native-routing-fixture.ts"
     install -m600 ${gridConfig} "$project/.omp/config.yml"
     run_omp grid \
-      --model native-routing-fixture/main --thinking max --no-session \
+      --model native-routing-fixture/main --thinking minimal --no-session \
       'OMP_NATIVE_ROUTING:grid:parent'
 
     # Compare actual provider calls, not aliases, config rendering, source
     # strings or version text. Every continuation must retain its effort.
-    # Security inherits main's active model, but a fresh child's effort is
-    # the configured session default (low), not main's CLI-only max.
+    # The parent runs below every child's effort: a cap at the parent's effort
+    # would show here. Security inherits main's active model, but a fresh
+    # child's effort is the configured session default (low), not main's
+    # CLI-only minimal.
     assert_json 'five native child model/effort choices' -s '
       def calls($agent): [.[] | select(.scenario == "grid" and .kind == "child" and .agent == $agent)];
       . as $all
@@ -267,8 +274,8 @@ pkgs.runCommand "check-omp-native-routing"
               .provider == "native-routing-fixture"
               and [.model, .thinking] == $expected.value))
     ' "$trace"
-    assert_json 'main max control' -s '
-      any(.[]; .scenario == "grid" and .agent == "parent" and .model == "main" and .thinking == "max")
+    assert_json 'main minimal control' -s '
+      any(.[]; .scenario == "grid" and .agent == "parent" and .model == "main" and .thinking == "minimal")
     ' "$trace"
     # Native task UI labels are separate tiny-role requests with no tools;
     # they are not widget requests or child turns. Native utility inference

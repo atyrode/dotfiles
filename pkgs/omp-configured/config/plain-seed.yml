@@ -93,11 +93,25 @@ extensions:
   - ~/.local/share/atyrode/omp-plugins/autopilot
 task:
   maxRecursionDepth: 2
+  # Ask chats to hand over substantial work and do small work themselves.
+  # `always` makes delegating nearly everything a MUST, which overrides the
+  # personal rule that the chat the operator types in runs few helpers.
+  eager: preferred
   # OMP's own default, declared because a machine had it on. A subagent's write
   # of a script file would otherwise start a TypeScript server of about 3 GB in
   # the folder the session was started in, even when the file lies in another
   # checkout, and it stays for minutes. The `lsp` tool stays usable.
   enableLsp: false
+  # Helpers think at the effort their role declares. OMP's default lowers it to
+  # the effort of the chat that starts them, and a new chat here runs at medium,
+  # so workers and reviewers would lose their High.
+  capEffortAtParent: false
+  # OMP tells a helper to wrap up after 200 requests in one run, and stops the
+  # run at 1.5 times that. The notice made long work end early; stops were rare.
+  # Raised for the two agents that carry whole tasks.
+  agentSoftRequestBudget:
+    task: 400
+    lead: 400
   isolation:
     enabled: true
     merge: patch
@@ -130,7 +144,9 @@ task:
 # (plan) prefer Astra at xhigh, a different provider than the primary agent,
 # and use Opus at High effort where Astra is not served. The advisor and
 # workers (task) run Sonnet 5.6 at High effort, the small helpers (smol) at
-# Medium effort. Role values name subscription models only, never Fable or an
+# Medium effort. The judge answers OMP's own yes/no questions, such as whether
+# a recalled memory matters here; Haiku dropped relevant memories that Sonnet
+# kept. Role values name subscription models only, never Fable or an
 # API-credit provider. That is configuration, not a runtime exclusion: if
 # resolution fails, OMP can use whatever model is available, and /plan keeps
 # the current model when no listed model resolves.
@@ -146,6 +162,7 @@ modelRoles:
   widget: anthropic/claude-haiku-5-5:low
   memory: anthropic/claude-haiku-5-5:medium
   vision: anthropic/claude-sonnet-5-6:low
+  judge: anthropic/claude-sonnet-5-6:low
 
 # Chain keys and entries name only baseline models every login can serve
 # (Anthropic subscription models and Codex Luna): OMP warns at startup about a
@@ -238,13 +255,19 @@ checkpoint:
 github:
   enabled: true
 
-# Match the managed profile: keep structural search available and retain the
-# seen-line guard even when it requires an extra targeted read before editing.
+# Keep structural search available and retain the seen-line guard even when it
+# requires an extra targeted read before editing. The guard covers hashline
+# edits only.
 astGrep:
   enabled: true
 edit:
   enforceSeenLines: true
   mode: hashline
+  # Three-day trial from its first apply: OMP's default format for Sonnet, whose
+  # hashline edits failed 19% of the time. It checks neither unread lines nor
+  # files changed since the read, so judge wrong edits too, not only failures.
+  modelVariants:
+    claude-sonnet: sloppy
 
 # Local-first memory: mnemopi SQLite banks, one global bank so recall works
 # across projects (provenance stays in each memory's metadata). Hosted memory
@@ -257,7 +280,9 @@ mnemopi:
   llmMode: smol
   scoping: global
   # Filter unrelated recalled memories before including them in the session.
-  recallRelevance: auto
+  # `auto` filters only with a native judgment service, which no login here has,
+  # so it never ran; `on` asks the judge role. A failed check recalls nothing.
+  recallRelevance: "on"
   retainEveryNTurns: 3
 providers:
   anthropic:
@@ -268,6 +293,14 @@ providers:
 codexResets:
   autoRedeem5h: "no"
   autoRedeemWeekly: "no"
+claudeResets:
+  autoRedeem5h: "no"
+  autoRedeemWeekly: "no"
+  autoRedeemFable: "no"
+
+# Subagents never inherit a chat's fast mode, which spends quota faster.
+tier:
+  subagent: none
 
 # Long-context tiers bill a premium past the standard window: Haiku 5.5 bills
 # 5x input and output beyond 100K input, and OMP caps its window at 100K while

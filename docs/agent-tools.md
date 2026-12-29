@@ -814,7 +814,8 @@ The primary agent uses Opus at medium effort. Review and planning prefer Astra a
 xhigh and use Opus at High effort where Astra is not served, which is also their
 chain. Workers and the advisor use Sonnet 5.6 at High effort; the advisor does not
 block the primary agent while catching up. Small helpers (`scout` and `sonic`,
-role `smol`) use Sonnet 5.6 at medium effort.
+role `smol`) use Sonnet 5.6 at medium effort. Helpers think at these efforts even
+when a chat at a lower one starts them (`task.capEffortAtParent: false`).
 
 The primary agent, workers and small helpers have no chain, so none of them goes
 on with Luna, and OMP does not ask them at the reserve. With
@@ -842,14 +843,16 @@ precedence over the role chain wherever the model is active and carry the active
 thinking level to the fallback model.
 
 The declaration also enables the Git guard to protect uncommitted work in
-shared main checkouts and automatic recall relevance filtering to keep
-unrelated memories out of the session. It keeps the language-server check after
+shared main checkouts. Recalled memories are included only when the `judge` role
+(Sonnet 5.6) finds them relevant (`mnemopi.recallRelevance: on`); if that check
+fails, the session starts without them. It keeps the language-server check after
 a subagent's write off (`task.enableLsp`): for a script file, that check can
 start a TypeScript server of about 3 GB in the folder the session was started
 in, even when the file lies in another checkout. The `lsp` tool stays usable.
 
 Use `atyrode apply --dry-run` to compare declared settings with live values
-without writing. An unattended apply overwrites differences by default; pass
+without writing. An unattended apply that no agent started overwrites
+differences; an agent's apply must pass `--settings declared` to do so, or
 `--settings keep` to leave them in place and list them. See
 [After activation](atyrode.md#after-activation) for both explicit settings modes.
 

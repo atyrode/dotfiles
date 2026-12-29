@@ -368,8 +368,12 @@ verification failed, the lease is still there and the journal has the critical
 `quarantined` line. Afterwards the runner list of `tyrode-dev/myParcelle` must
 show no online runner of that slot.
 
-**Way back** from a change of count: revert it in both repositories and follow
-the same order. `sudo atyrode rollback <host>` on the drained host restores its
+**Way back** from a change of count: set the previous `ciHeavySlots` and
+`ciGateCores` again, with the two check rows and `CI_HOST_SLOTS`, in new
+commits, then follow the order for adding or removing a slot. Do not revert the
+change that brought ci-03 back to four slots (atyrode/dotfiles#1310) as a whole:
+it also switched the [two trials](#two-trials-switched-off) off, and a revert
+would switch them on. `sudo atyrode rollback <host>` on the drained host restores its
 previous generation at once, but leaves dev-01's list and myParcelle's count as
 merged until they are reverted too.
 

@@ -269,13 +269,27 @@ function withoutSearchPatterns(command) {
 // Other quoted text and comments are not read.
 const BARE_DUMP = /(?:^|[;&|(\n{])[ \t]*(?:(?:then|do|else)\s+)?(?:sudo\s+(?:-[^\s;&|()]+\s+)*)?(?:[^\s;&|()'"{=]*bin\/)?(?:env(?:[ \t]+(?:-[0v]+|--null|-u[ \t]*\w+|--unset=\w+))*|printenv(?:[ \t]+-[^\s;&|()<>]+)*|set|(?:export|declare|typeset)(?:[ \t]+-[px]+)?)[ \t]*(?=$|[;&\n]|\d*>|\|(?![ \t]*cut\s+-d\s*(?:=\s*)?-f\s*1\b))/;
 
+// A process's environment read by a printer or a redirection; a path quoted as a whole is kept in the skeleton.
+const ENVIRON_READ = /(?:<[ \t]*|(?:^|\$\()[ \t]*(?:(?:sudo|then|do|else)\s+(?:-\S+\s+)*)?(?:[^\s(]*bin\/)?(?:cat|strings|xxd|od|hexdump|base64|head|tail)\s(?:[^()]*\s)?)\/proc\/(?:self|\*|''|\d+|\$\$|\$\{?\w+\}?)\/environ(?![\w/])/;
+
+// The reading stage is a search or a count of its own, however it is reached.
+const READS_SELECTED = /(?:^|\()\s*(?:(?:if|while|until|then|do|else|!|sudo|[A-Za-z_]\w*=[^\s(]*)\s+)*(?:grep|rg|wc)\s[^()]*(?:<\([^()]*)?(?:\)[\s)]*)?$/;
+
+/** Whether a pipeline reads one and no later stage selects from it; those listed print their input. */
+const readsEnvironment = (skeleton) =>
+  skeleton.split(/;|&&|\|\||\n/).some((pipeline) => {
+    const stages = pipeline.split("|");
+    const read = stages.findIndex((stage) => ENVIRON_READ.test(stage) && !READS_SELECTED.test(stage));
+    return read >= 0 && stages.slice(read + 1).every((stage) => /^&?[ \t]*(?:tr|sort|uniq|cat|head|tail|less|more|nl|tee|strings|xxd|od|hexdump|base64|xargs)\b/.test(stage));
+  });
+
 /** Whether a shell runs a quoted string that follows `words`, with the tool's environment. */
 const runsQuoted = (words) =>
   !/\benv\s+(?:-i|-)\s/.test(words) &&
   (/^\s*(?:(?:[A-Za-z_]\w*=\S*|sudo|timeout\s+\S+|then|do|!)\s+)*(?:eval|ssh(?:\s+-\S+(?:\s+[^\s-]\S*)?)*\s+[^\s-]\S*(?:\s+-\S+)*)\s+$/.test(words) ||
     (/\s-[a-z]*c\s+$/.test(words) && /(?:^|[\s/])(?:(?:ba|z|da)?sh|su)\s/.test(words)));
 
-/** Whether `code`, or code it quotes for a shell, holds such a command. */
+/** Whether `code`, or code it quotes for a shell, holds such a command or such a read. */
 function listsEnvironment(code, depth = 0) {
   let skeleton = "";
   // The start of the current command, its first 600 characters.
@@ -287,12 +301,13 @@ function listsEnvironment(code, depth = 0) {
       if (listsEnvironment(piece[0] === "'" ? inner : inner.replace(/\\(["\\$`])/g, "$1"), depth + 1)) return true;
     }
     // Comments go, and a backslash before a newline with it, as the shell joins the lines.
-    const kept = quoted ? "''" : piece === "\\\n" || (piece.length > 1 && piece[0] === "#") ? "" : piece;
+    const path = quoted && /^.\/proc\/\S*\/environ.$/.test(piece);
+    const kept = quoted ? (path ? piece.slice(1, -1) : "''") : piece === "\\\n" || (piece.length > 1 && piece[0] === "#") ? "" : piece;
     skeleton += kept;
     if (/^[;&|()\n`]$/.test(piece)) words = "";
     else if (words.length < 600) words += kept.slice(0, 600);
   }
-  return BARE_DUMP.test(skeleton);
+  return BARE_DUMP.test(skeleton) || readsEnvironment(skeleton);
 }
 
 /** `{ block, reason }` for a call that would expose a secret; undefined otherwise. */

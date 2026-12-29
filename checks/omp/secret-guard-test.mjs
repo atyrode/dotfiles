@@ -69,7 +69,7 @@ test("masks a JWT and a URL password that start inside a longer word, and keeps 
 });
 
 test("answers in bounded time on 100 KB made to make a pattern backtrack", () => {
-  for (const unit of ["cat ", "cat <<x ", "TOKEN", "(clever env ", "env a=", "sudo -a ", "eyJ-", "postgres:/" + "/a:", "env -0 ", "ssh a ", "ssh a ''", "\nsudo -a", "-c '", "\"\\\"", "{bin/"]) {
+  for (const unit of ["cat ", "cat <<x ", "TOKEN", "(clever env ", "env a=", "sudo -a ", "eyJ-", "postgres:/" + "/a:", "env -0 ", "ssh a ", "ssh a ''", "\nsudo -a", "-c '", "\"\\\"", "{bin/", "$(cat ", "</proc/1/environ", "cat /proc/1/environ|", "(grep ", "<(grep x "]) {
     const command = unit.repeat(Math.ceil(100_000 / unit.length));
     const started = performance.now();
     guard.judge("bash", { command });
@@ -194,6 +194,49 @@ test("lets through a command run through env, one variable, and text that only m
     "python3 - <<'EOF'\nset\nEOF",
     "echo a\nenv | cut -d= -f1",
     "bash -c 'env | cut -d= -f1'",
+  ]) assert.ok(!blocked(command), `refused: ${command}`);
+});
+
+test("refuses a read of a process's environment that nothing selects from", () => {
+  for (const command of [
+    "cat /proc/self/environ",
+    "strings \"/proc/$p/environ\"",
+    "sudo cat /proc/1/environ",
+    "tr '\\0' '\\n' < /proc/1234/environ",
+    "cat /proc/1/environ | tr '\\0' '\\n' | sort",
+    "xargs -0 -n1 < /proc/$$/environ",
+    "mapfile -d '' -t v < /proc/12/environ && echo ok",
+    "ssh host 'cat /proc/1/environ'",
+    "x=$(cat /proc/self/environ)",
+    "cat \\\n /proc/1/environ",
+    // Later stages that print their input.
+    "cat /proc/1/environ | cat",
+    "cat /proc/1/environ | tr '\\0' '\\n' | head -50",
+    "cat /proc/1/environ | tr '\\0' '\\n' | sort | uniq",
+    "cat /proc/1/environ | xargs -0 -n1",
+    "cat /proc/1/environ | base64",
+    "cat /proc/1/environ | less",
+  ]) assert.ok(blocked(command), `not refused: ${command}`);
+});
+
+test("lets through a process's environment that is selected, counted or only named", () => {
+  for (const command of [
+    "tr '\\0' '\\n' </proc/1/environ | grep ^PATH=",
+    "cat /proc/1/environ | tr '\\0' '\\n' | cut -d= -f1",
+    "tr '\\0' '\\n' 2>&1 </proc/1/environ | sed -n 's/^PATH=//p'",
+    "wc -c < /proc/1/environ",
+    "ls -l /proc/self/environ",
+    "rg /proc/self/environ docs",
+    "echo /proc/self/environ",
+    "tr '\\0' '\\n' < /proc/1/environ \\\n | grep ^PATH=",
+    // A search of its own, however the command reaches it.
+    "if grep -qz X < /proc/1/environ; then echo y; fi",
+    "! grep -qz X < /proc/1/environ",
+    "while grep -qz X < /proc/1/environ; do sleep 1; done",
+    "x=$(grep -z X < /proc/1/environ)",
+    "sudo grep -z X < /proc/1/environ",
+    "LC_ALL=C grep -z X < /proc/1/environ",
+    "for p in 1 2; do grep -z X < /proc/$p/environ; done",
   ]) assert.ok(!blocked(command), `refused: ${command}`);
 });
 

@@ -1090,6 +1090,18 @@ and Go dependency hashes. It does not update the installed skill. Review
 changes to the upstream skill separately, and keep the local branch-and-PR
 workflow and source-write restrictions when adopting them.
 
+A release can add, remove or change the default of a setting without saying so
+here. A `ci/update-pins.sh` run that moves the OMP pin, by hand or in the
+workflow, therefore runs `omp config list --json` on the old and the new release
+in an empty HOME and adds to its summary, and so to the pin pull request, the
+new settings with their default, the removed settings and the changed defaults,
+marking those `plain-seed.yml` declares. When the report cannot be produced, the
+summary says so and the bump goes on.
+`ci/omp-settings-report.sh <old-omp> <new-omp>` repeats it for any two
+binaries. The report only informs. A pin that no longer applies a declared
+setting fails `omp-seed-readback`, and one that no longer lists a model a role
+or fallback chain names fails `omp-models-seed`.
+
 Claude Code comes directly from the locked `nixpkgs` input (allowed in
 `allowedUnfreePackages` in [`lib/packages.nix`](../lib/packages.nix) and
 installed by [`modules/home/profiles/agent-tools.nix`](../modules/home/profiles/agent-tools.nix)),

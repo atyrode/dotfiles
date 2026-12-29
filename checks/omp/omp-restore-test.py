@@ -184,7 +184,9 @@ def main():
     parser.add_argument("--raw", required=True)
     parser.add_argument("--configured", required=True)
     options = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix="omp-restore-") as temporary:
+    # OMP's worker daemon runs in a session of its own, so it can outlive the kill
+    # in restore_report and still write while the directory is removed.
+    with tempfile.TemporaryDirectory(prefix="omp-restore-", ignore_cleanup_errors=True) as temporary:
         root = Path(temporary)
         check_plugin(options.plugin, options.bare, root)
 

@@ -105,12 +105,15 @@ state and who holds it, and tells him only what was lost and what waits for him.
 Tern shows the quota of the account that the chat on screen uses, which OMP does
 not publish. For that the plugin keeps one file per pane,
 `${XDG_STATE_HOME:-~/.local/state}/omp-quota/panes/<TERN_PANE>.json`, holding
-`{"provider":"…","credentialId":…}` and nothing else: the stored account that
-signed the latest answer, with the number that `omp usage --json` gives it.
-There is no file before the first answer of a conversation or after the chat
-closes; a chat that is killed leaves it until the next chat in that pane.
-Helpers, `omp -p` and requests beside the chat, such as titles or the advisor,
-do not count.
+`{"provider":"…","credentialId":…,"pid":…}` and nothing else: the stored account
+that signed the latest answer, with the number that `omp usage --json` gives it,
+and the chat's process. There is no file before the first answer of a
+conversation or after the chat closes. A chat that is killed or crashes leaves
+it, so a reader ignores a file whose process is gone. Helpers, `omp -p` and
+requests beside the chat, such as titles or the advisor, do not count. Nor does
+what a collab guest sees: only answers to turns that this chat prepared count,
+so after a resume the note comes with the first answer to a prompt, not with
+`/retry`.
 
 ## Agents that start agents
 

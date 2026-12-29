@@ -229,12 +229,16 @@ function withoutDataBodies(command) {
 }
 
 // The environment rule does not read the quoted arguments of `grep`, `rg` and `git grep`: a search pattern is not
-// printed by itself, and `rg 'a|env)'` prints no environment. A command in which quoted text could run, or be
-// given to a program, is read as written.
+// printed by itself, and `rg 'a|env)'` prints no environment. A command in which quoted text could run, be given
+// to a program, or that names a way to print the environment outside those patterns is read as written.
 const PIECE = /\\[\s\S]|'[^']*'|"[^"\\]*(?:\\[\s\S][^"\\]*)*"|(?<=^|[\s;&|()`])#[^\n]*|[;&|()\n`]|[^\\'"#;&|()\n`]+|[\s\S]/g;
-const SEARCH = /^\s*(?:(?:!|if|while|until|then|do|else|time|\{)\s+|[A-Za-z_]\w*=\S*\s+)*(?:[ef]?grep|rg|git\s+(?:-C\s+\S+\s+)?grep)\s/;
+// An assignment's value holds no `\`, `{` or `[`: `A=x\ grep bash -c …` and `A=${x:-a grep } bash -c …` run `bash`.
+const SEARCH = /^\s*(?:(?:!|if|while|until|then|do|else|time|\{)\s+|[A-Za-z_]\w*=[^\s\\{[]*\s+)*(?:[ef]?grep|rg|git\s+(?:-C\s+\S+\s+)?grep)\s/;
 // Here-documents, `$'…'`, `$_`, options that run a program, redefinitions and environment files.
-const NOT_ONLY_SEARCH = /<<|\$'|\$_|--(?:pre|hostname-bin|op)|[\s'"]-[A-Za-z]*O|\b(?:grep|rg|git)\s*\(\)|\b(?:alias|function)\b|\benviron\b|\bENVIRON\b|\/proc\/|RIPGREP_CONFIG/;
+const NOT_ONLY_SEARCH = /<<|\$'|\$\{?_\b|--(?:pre|hostname-bin|op)|[\s'"]-[A-Za-z]*O|\b(?:grep|rg|git)\s*\(\s*\)|\b(?:alias|function)\b|\benviron\b|\bENVIRON\b|\/proc\/|RIPGREP_CONFIG/;
+// `env` or `printenv` in any position, a `set`, `export`, `declare` or `typeset` with nothing to set, and a
+// language's own name for the environment. The rule misses some of these: a search pattern must not hide them.
+const PRINTS_ENVIRONMENT = /(?<![\w.$-])(?:(?:print)?env(?![\w.\/=-])|(?:set|export|declare|typeset)(?:\s+-\w+)*\s*(?:$|[|;&<>)}\n]))|\bprocess\.env\b(?![.[])|[$%]ENV\b/;
 
 /** `command` with the quoted arguments of its searches emptied; `command` itself when unsure. */
 function withoutSearchPatterns(command) {
@@ -257,7 +261,7 @@ function withoutSearchPatterns(command) {
     }
     kept += piece;
   }
-  return kept;
+  return PRINTS_ENVIRONMENT.test(kept) ? command : kept;
 }
 
 /** `{ block, reason }` for a call that would expose a secret; undefined otherwise. */

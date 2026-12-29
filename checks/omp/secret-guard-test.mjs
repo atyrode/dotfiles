@@ -114,6 +114,17 @@ test("refuses printing the environment through quoted text that runs or reaches 
     "grep() { eval \"$2\"; }; grep -e 'env;'",
     "# it's here\ntrue; grep x notes.txt; env",
     "grep 'a|env)' notes.txt; env",
+    "echo 'env|sort'; bash -c \"${_}\"",
+    "grep ( ) { eval \"$2\"; }; grep -e 'env;'",
+    // An assignment whose value goes on past a space is not the start of a search.
+    "A=x\\ grep bash -c 'env|sort'",
+    "A=${x:-a grep } bash -c 'env|sort'",
+    // The environment is printed outside the pattern, in a form the rule itself does not match.
+    "/usr/bin/env | grep -E 'MARK|env|port'",
+    "echo start\nenv | grep -E 'MARK|env|port'",
+    "if true; then env | grep -E 'MARK|env|port'; fi",
+    "env -0 | grep -zE 'MARK|env|port'",
+    "export | grep -E 'MARK|env|port'",
   ]) assert.ok(blocked(command), `not refused: ${command}`);
 });
 

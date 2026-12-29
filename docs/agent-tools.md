@@ -773,7 +773,8 @@ model provider. Home Manager installs two files on every managed machine:
   bare `printenv`/`env` rule does not read the quoted arguments of `grep`,
   `rg` and `git grep`, unless the command holds a here-document, `$'…'`, `$_`,
   a substitution inside double quotes, a redefinition, an option that runs a
-  program or a `/proc/` path.
+  program or a `/proc/` path, or still names `env`, `printenv` or a bare
+  `set`/`export`/`declare` outside those arguments.
 - `~/.omp/agent/secrets.yml` ([source](../modules/home/agent-tools/secrets.yml))
   adds the shapes OMP's provider-side masking does not know (PostHog keys,
   Discord webhooks, connection-URL passwords, `NAME_SECRET=value` lines, the

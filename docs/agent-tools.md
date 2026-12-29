@@ -758,8 +758,12 @@ model provider. Home Manager installs two files on every managed machine:
   `source`, `$(cat …)` or a reader on a secret file, `clever env` beyond
   names, `clever profile`/`curl`, `gh auth token`, `printenv` or a bare `env`,
   `systemctl cat`/full `show` of `myparcelle-dev`, a credential in `curl`
-  arguments, or a credential literal. The refusal names the safe form: only a
-  child process reads the secret, from its file or stdin. After a call it
+  arguments, or a credential literal. A command that only lists the environment
+  (`env` with only `-0`, `-v` or `-u <name>`, `printenv` with options only, a
+  bare `set`, `export`, `declare` or `typeset`) is refused on a later line, by a
+  `bin` path and in code quoted for `sh -c`, `su -c`, `eval` or `ssh`. The
+  refusal names the safe form: only a child process reads the secret, from its
+  file or stdin. After a call it
   masks credential shapes in the result and drops a bash trace that still
   binds or carries one, so the session file keeps neither. OMP's extension
   tool wrapper applies a `tool_result` patch to the result it returns, before

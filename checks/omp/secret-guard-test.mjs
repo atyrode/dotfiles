@@ -69,12 +69,18 @@ test("masks a JWT and a URL password that start inside a longer word, and keeps 
 });
 
 test("answers in bounded time on 100 KB made to make a pattern backtrack", () => {
-  for (const unit of ["cat ", "cat <<x ", "TOKEN", "(clever env ", "env a=", "sudo -a ", "eyJ-", "postgres:/" + "/a:"]) {
+  for (const unit of ["cat ", "cat <<x ", "TOKEN", "(clever env ", "env a=", "sudo -a ", "eyJ-", "postgres:/" + "/a:", "env -0 ", "ssh a ", "ssh a ''", "\nsudo -a", "-c '", "\"\\\"", "{bin/"]) {
     const command = unit.repeat(Math.ceil(100_000 / unit.length));
     const started = performance.now();
     guard.judge("bash", { command });
     guard.mask(command);
     assert.ok(performance.now() - started < 5000, `slow on ${unit}`);
+  }
+  // A long run of blanks inside the names-only exception, on the first line and on a later one.
+  for (const start of ["env | cut -d", "echo a\nenv | cut -d", "env -0 | cut -d", "printenv | cut -d"]) {
+    const started = performance.now();
+    guard.judge("bash", { command: `${start}${" ".repeat(100_000)}x` });
+    assert.ok(performance.now() - started < 5000, `slow on blanks after ${start}`);
   }
 });
 
@@ -126,6 +132,69 @@ test("refuses printing the environment through quoted text that runs or reaches 
     "env -0 | grep -zE 'MARK|env|port'",
     "export | grep -E 'MARK|env|port'",
   ]) assert.ok(blocked(command), `not refused: ${command}`);
+});
+
+test("refuses a command that lists the environment in quoted shell code, on a later line or by its path", () => {
+  for (const command of [
+    "bash -c 'env'",
+    'sh -c "set"',
+    "zsh -lc 'export -p'",
+    "sudo -u deploy bash -c 'cd /; env'",
+    "bash -c '\nenv\n'",
+    "eval 'env'",
+    "ssh host 'env'",
+    "ssh -o ConnectTimeout=5 host 'cd /\nenv | sort'",
+    "timeout 5 ssh host \"bash -c 'env'\"",
+    "bash <<'EOF'\nenv\nEOF",
+    "echo a\nenv",
+    "echo a\nprintenv",
+    "echo a\nset",
+    "echo a\ndeclare -x",
+    "if true; then env; fi",
+    "echo a\nenv | grep MARK",
+    "echo a\nenv 2>&1",
+    "/usr/bin/env",
+    "/run/current-system/sw/bin/printenv",
+    "env -0",
+    "env --null",
+    "env -u HOME",
+    // A backslash before a newline joins the lines.
+    "echo a\nenv \\\n | sort",
+    "bash -c \\\n 'env'",
+    "ssh host \\\n 'env'",
+    // A long connection command.
+    `ssh -i ~/.ssh/id_ed25519 ${"-o ConnectTimeout=5 ".repeat(12)}host 'env'`,
+  ]) assert.ok(blocked(command), `not refused: ${command}`);
+});
+
+test("lets through a command run through env, one variable, and text that only mentions the environment", () => {
+  for (const command of [
+    "env NAME=value command",
+    "env -i command",
+    "env -i bash --norc -c 'set'",
+    "/usr/bin/env python3 script.py",
+    "cat > run.sh <<'EOF'\n#!/usr/bin/env bash\nset -euo pipefail\nenv\nEOF",
+    "# /usr/bin/env\nls",
+    "set -e",
+    "set -o pipefail",
+    "echo a\nset -- x y",
+    "echo a\nprintenv HOME",
+    "echo a\nexport A=1",
+    "command -v env",
+    "tool=/usr/bin/env; echo ok",
+    "for x in a \\\n env; do ls; done",
+    "env -i\\\n A=1 bash -c 'set'",
+    "echo then env",
+    "rg then env",
+    "echo please do set\nls",
+    "ssh host uptime",
+    "echo a\ngrep -nE 'host|env|port' server.ts",
+    "grep -c 'env' notes.txt",
+    "git commit -m 'notes\nenv\nset\n'",
+    "python3 - <<'EOF'\nset\nEOF",
+    "echo a\nenv | cut -d= -f1",
+    "bash -c 'env | cut -d= -f1'",
+  ]) assert.ok(!blocked(command), `refused: ${command}`);
 });
 
 // The installed guard rewrites a source line that pairs a secret's name with a

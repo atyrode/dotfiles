@@ -1,0 +1,6 @@
+schema = 1
+id = "omp-launcher"
+name = "OMP launcher"
+version = "1.0.0"
+description = "Brings restored, woken and forked chats back through the installed omp."
+host = "host.luau"

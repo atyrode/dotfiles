@@ -92,6 +92,27 @@ power changes. A look chosen by hand in between stays until then. A charger that
 does not report its power changes nothing. `atyrode apply` leaves `material` to
 the plugin on the Mac; the value in the shared JSON is for the other machines.
 
+### Restored chats
+
+A chat that Tern wakes, restores after a daemon restart, reopens or forks runs
+the installed `omp` launcher, so it has the agents' Git identity, `gh` guard and
+tools, at the current OMP version. Two parts give this on the desktop hosts:
+
+- the launcher starts OMP under its own path, which OMP reports to Tern as the
+  command that restores the chat;
+- the [`omp-launcher` plugin](../modules/home/tern/omp-launcher/host.luau) swaps
+  the bare Nix package for `omp` when Tern brings back a chat that reported it
+  or was started with it, keeping the chat's arguments. A new chat you start
+  with a bare build runs it, and any other omp is left alone. Where neither the
+  pane's `PATH` nor your user profile has an `omp`, the chat comes back with the
+  program Tern asked for.
+
+A chat in an agent block that was already open when this was activated changes at
+its next wake or restore. One typed at a shell prompt does not if it was opened
+before then, or runs a bare build: Tern types its command at that prompt, where
+no plugin sees it. Quit it once and run `omp --resume`.
+`checks/omp/omp-restore.nix` covers both parts.
+
 ### Windows browser blocks: WebGL
 
 Tern 0.9.39 with ABKit 0.2.6 cannot render WebGL maps in Windows browser

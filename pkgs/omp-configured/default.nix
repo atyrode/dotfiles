@@ -177,7 +177,12 @@ let
         exit 2
       fi
 
-      exec ${lib.getExe omp} "$@"
+      # OMP reports its argv0 to the terminal as the command that restores this
+      # chat: name this launcher, not the bare binary. Absolute, since a restore
+      # runs from the chat's folder.
+      self=$0
+      [[ $self == /* ]] || self=$PWD/$self
+      exec -a "$self" ${lib.getExe omp} "$@"
     '';
   };
 in

@@ -100,6 +100,18 @@ state and who holds it, and tells him only what was lost and what waits for him.
 - The points in agents' reports are found by wording, so some can be missed.
   Requests made in another chat are not included.
 
+## The account of a chat
+
+Tern shows the quota of the account that the chat on screen uses, which OMP does
+not publish. For that the plugin keeps one file per pane,
+`${XDG_STATE_HOME:-~/.local/state}/omp-quota/panes/<TERN_PANE>.json`, holding
+`{"provider":"…","credentialId":…}` and nothing else: the stored account that
+signed the latest answer, with the number that `omp usage --json` gives it.
+There is no file before the first answer of a conversation or after the chat
+closes; a chat that is killed leaves it until the next chat in that pane.
+Helpers, `omp -p` and requests beside the chat, such as titles or the advisor,
+do not count.
+
 ## Agents that start agents
 
 `task.maxRecursionDepth: 2` lets subagents start agents. The plugin allows it
@@ -133,6 +145,7 @@ I/O scheduler that reads it.
 | `src/collect.ts` | What that check lists, pure functions |
 | `src/priority.ts` | Lower priority for commands |
 | `src/spawns.ts` | Limits on agents that start agents |
+| `src/account.ts` | Which account the chat on screen uses, noted for Tern |
 
 One process with several main sessions, as in `omp acp`, is not supported: they
 would see each other's agents.

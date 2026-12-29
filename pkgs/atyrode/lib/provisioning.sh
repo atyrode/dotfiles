@@ -432,12 +432,19 @@ cmd_archive() {
 # leaves the timer inactive until something starts it -- and without this,
 # that something would be the next login. Starting a running timer is a
 # no-op, so this is safe to repeat. A host with no systemd (macOS runs the
-# same wrapper from launchd) has nothing to arm.
+# same wrapper from launchd) has nothing to arm. A shell entered through
+# wsl.exe has no variable that names the user bus although the manager runs,
+# so the start names the manager's directory itself when its socket is there.
 archive_arm_timer() {
-  local systemctl
+  local systemctl runtime_dir=/run/user
   local -a arm
   systemctl="$(optional_host_command ATYRODE_SYSTEMCTL systemctl)" || return 0
   arm=("$systemctl" --user start omp-session-archive.timer)
+  [[ "$test_hooks" != 1 || -z "${_ATYRODE_TEST_RUN_USER_DIR:-}" ]] || runtime_dir="$_ATYRODE_TEST_RUN_USER_DIR"
+  runtime_dir+="/$(effective_uid)"
+  if [[ -z "${XDG_RUNTIME_DIR:-}${DBUS_SESSION_BUS_ADDRESS:-}" && -S "$runtime_dir/bus" ]]; then
+    arm=(env "XDG_RUNTIME_DIR=$runtime_dir" "${arm[@]}")
+  fi
   # Keep the service's real error alongside the command that retries arming.
   show_command "${arm[@]}"
   if ! "${arm[@]}"; then

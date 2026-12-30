@@ -1,9 +1,16 @@
 // Contract of modules/home/agent-tools/secret-guard.js: the commands it refuses,
-// the ordinary ones it lets through, and what it masks in results.
+// the ordinary ones it lets through, and what it masks in results; and of the
+// shapes in secrets.yml beside it.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 const guard = await import(process.env.SECRET_GUARD ?? new URL("../../modules/home/agent-tools/secret-guard.js", import.meta.url).href);
+// The quoted `content:` scalars are JSON strings too.
+const shapes = readFileSync(process.env.SECRET_SHAPES_YML ?? new URL("../../modules/home/agent-tools/secrets.yml", import.meta.url), "utf8")
+  .split("\n")
+  .filter((line) => line.startsWith("  content: "))
+  .map((line) => new RegExp(JSON.parse(line.slice("  content: ".length)), "g"));
 const blocked = (command) => guard.judge("bash", { command })?.block === true;
 // Synthetic shapes only: assembled at run time so no credential-shaped literal sits in this file.
 const fake = (prefix, length) => prefix + "a1B2c3D4".repeat(8).slice(0, length);
@@ -69,6 +76,124 @@ test("answers in bounded time on 100 KB made to make a pattern backtrack", () =>
     guard.mask(command);
     assert.ok(performance.now() - started < 5000, `slow on ${unit}`);
   }
+});
+
+test("lets a command name the environment inside a search pattern", () => {
+  for (const command of [
+    "grep -nE 'host|env|port' server.ts",
+    "rg 'value\\.(set|get)' src",
+    'git grep -n "(env)" -- src | head -5',
+    "cd app && grep -rn \"declare -p|printenv\" scripts 2>/dev/null | sort | uniq",
+    "if grep -q 'a|env)' notes.txt; then echo found; fi",
+    "LC_ALL=C egrep -c '(set|unset)' notes.txt # it's counted",
+  ]) assert.ok(!blocked(command), `refused: ${command}`);
+});
+
+test("refuses printing the environment through quoted text that runs or reaches a program", () => {
+  for (const command of [
+    "bash -c 'env | sort'",
+    'sh -c "env | grep x"',
+    'eval "printenv"',
+    "ssh host 'env | grep x'",
+    "nix develop -c bash -c 'env | grep x'",
+    'echo "$(env)"',
+    'grep "$(printenv)" notes.txt',
+    "grep x `sh -c 'env|sort'`",
+    "'bash' grep 'x;env|sort'",
+    "bash <<'EOF'\ncd /; env | sort\nEOF",
+    "echo 'env;' | sh",
+    "echo 'env|sort' | { cat /dev/null; bash; }",
+    "printf -vc 'env|sort'; eval \"$c\"",
+    "echo 'env|sort'; bash -c \"$_\"",
+    "echo 'env|sort' | sort --out=run.sh; sh run.sh",
+    "awk 'BEGIN{for(k in ENVIRON)print k\"=\"ENVIRON[k]}' | grep -vE 'host|env|port'",
+    "awk '{x=/\"/;print \"\"|\"env|sort\"}' notes.txt",
+    "grep -aE 'host|env|.' /proc/self/environ",
+    "git grep '-O' 'env|cat' x",
+    "rg --pre 'env|cat' x",
+    "grep() { eval \"$2\"; }; grep -e 'env;'",
+    "# it's here\ntrue; grep x notes.txt; env",
+    "grep 'a|env)' notes.txt; env",
+    "echo 'env|sort'; bash -c \"${_}\"",
+    "grep ( ) { eval \"$2\"; }; grep -e 'env;'",
+    // An assignment whose value goes on past a space is not the start of a search.
+    "A=x\\ grep bash -c 'env|sort'",
+    "A=${x:-a grep } bash -c 'env|sort'",
+    // The environment is printed outside the pattern, in a form the rule itself does not match.
+    "/usr/bin/env | grep -E 'MARK|env|port'",
+    "echo start\nenv | grep -E 'MARK|env|port'",
+    "if true; then env | grep -E 'MARK|env|port'; fi",
+    "env -0 | grep -zE 'MARK|env|port'",
+    "export | grep -E 'MARK|env|port'",
+  ]) assert.ok(blocked(command), `not refused: ${command}`);
+});
+
+// The installed guard rewrites a source line that pairs a secret's name with a
+// value, so the lines below split each name with `·`, removed at run time.
+const joined = (line) => line.replaceAll("·", "");
+
+test("leaves references readable in results", () => {
+  for (const line of [
+    "const API_·KEY = process.env.API_·KEY;",
+    "  SERVICE_TO·KEN: env.SERVICE_TO·KEN,",
+    'export API_TO·KEN="$VAULT_TO·KEN"',
+    "  API_TO·KEN: ${{ secrets.API_TO·KEN }}",
+    '  -H "Authoriza·tion: Bearer $API_TO·KEN" \\',
+    '  headers: { authoriza·tion: `Bearer ${token}`, "content-type": "application/json" },',
+    "url = `postgresql:/·/app:${password}@db.example.test/app`;",
+    '  "pass·word": "${DB_PASS·WORD}",',
+    '[[ -n "${API_TO·KEN:-}" ]]; then',
+    "lines.push(`API_TO·KEN=${token}`);",
+  ].map(joined)) assert.equal(guard.mask(line), line);
+});
+
+test("masks a word, a property, a call, a number, and a literal beside a reference", () => {
+  const value = fake("", 24);
+  for (const [line, ...literals] of [
+    ["DB_PASS·WORD=hunter2horse", "hunter2horse"],
+    ["DB_PASS·WORD: correcthorsebattery,", "correcthorsebattery"],
+    ["DB_PASS·WORD: correcthorsebattery - staging", "correcthorsebattery"],
+    ["DB_PASS·WORD: correcthorsebattery (staging)", "correcthorsebattery"],
+    ["DB_PASS·WORD: correcthorsebattery ; old", "correcthorsebattery"],
+    ["INFO DB_PASS·WORD: hunter2word | DB_HOST: db1", "hunter2word"],
+    ["environment: { DB_USER: app, DB_PASS·WORD: correcthorsebattery }", "correcthorsebattery"],
+    ["X-Api-Key: correcthorsebattery,", "correcthorsebattery"],
+    ["API_TO·KEN: qhwnrkzpmvtlbyxd,", "qhwnrkzpmvtlbyxd"],
+    ["API_TO·KEN: Tq7bLmXcRvKpWzNh,", "Tq7bLmXcRvKpWzNh"],
+    ["const API_TO·KEN = config.session.secret;", "config.session.secret"],
+    ["const API_TO·KEN = loadToken(vault);", "loadToken"],
+    ["const TO·KEN_LIFETIME = 60 * 60 * 24;", "60 * 60"],
+    ["DB_PASS·WORD='$ECRET_WORDS'", "ECRET_WORDS"],
+    ["DB_PASS·WORD=$ecretPassw0rd", "ecretPassw0rd"],
+    ["DB_PASS·WORD=${OTHER:-hunter2horse}", "hunter2horse"],
+    [`const API_TO·KEN = process.env.API_TO·KEN ?? "${value}";`, value],
+    [`const API_TO·KEN = env.API_TO·KEN || 'hunter2';`, "hunter2"],
+    [`  authoriza·tion: \`Bearer \${token}\`, "x-api-key": "${value}" },`, value],
+    [`-H "Authoriza·tion: Bearer $API_TO·KEN" -d ${value}`, value],
+    [`Authoriza·tion: Bearer $API_TO·KEN${value}`, value],
+    [`{"name":"API_TO·KEN","value":"$X ${value}"}`, value],
+  ]) {
+    const masked = guard.mask(joined(line));
+    for (const literal of literals) assert.ok(!masked.includes(literal), `not masked: ${line} -> ${masked}`);
+  }
+  // The session trace is stored: there, what a shape names goes even when it is a reference.
+  assert.equal(guard.traceHoldsSecret({ history: [{ text: joined("const API_·KEY = process.env.API_·KEY;") }] }), true);
+});
+
+test("the provider-side shapes skip environment references, not words or literals", () => {
+  const matches = (text) => shapes.some((shape) => (shape.lastIndex = 0, shape.test(text)));
+  for (const line of [
+    "const API_·KEY = process.env.API_·KEY;",
+    "  SERVICE_TO·KEN: env.SERVICE_TO·KEN,",
+    "url = `postgresql:/·/app:${password}@db.example.test/app`;",
+  ].map(joined)) assert.ok(!matches(line), line);
+  for (const line of [
+    "DB_PASS·WORD: correcthorsebattery,",
+    "const SESSION_SEC·RET = config.session.secret;",
+    "DB_PASS·WORD=env.hunter2.horse",
+    `{"name":"API_TO·KEN","value":"${fake("", 24)}"}`,
+    `postgresql:/·/app:${fake("", 16)}@db.example.test/app`,
+  ].map(joined)) assert.ok(matches(line), line);
 });
 
 test("lets ordinary and names-only commands through", () => {

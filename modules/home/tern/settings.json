@@ -1,6 +1,6 @@
 {
   "theme": "Dark",
-  "theme_dark": "dark-ember",
+  "theme_dark": "ember",
   "layout": "Rail",
   "tab_slide": false,
   "font_size": 12,
@@ -26,7 +26,6 @@
   "opacity": 65,
   "blur": 40,
   "density": "Islands",
-  "expand_thoughts": true,
   "agents_tray": false,
   "composer_text": "Markdown",
   "surface_chat": "Spine",

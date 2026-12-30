@@ -136,7 +136,7 @@ const DROP_INS = {
   },
 };
 
-const ENVIRONMENT_DUMP = /(?:^|[;&|('"]\s*|\s-c\s+|\bsudo\s+(?:-\S+\s+)*)(?:gh\s+auth\s+(?:token|status\b(?:(?![('"]\s*gh\s+auth\s+status\b)[^|;&])*(?:\s-t\b|--show-token))|printenv\b(?!\s*\|\s*cut\s+-d\s*=?\s*-f\s*1\b)|(?:env|set|export\s+-p|declare\s+-[px])\s*(?:$|[;&>)]|\|(?!\s*cut\s+-d\s*=?\s*-f\s*1\b)))/;
+const ENVIRONMENT_DUMP = /(?:^|[;&|('"]\s*|\s-c\s+|\bsudo\s+(?:-\S+\s+)*)(?:gh\s+auth\s+(?:token|status\b(?:(?![('"]\s*gh\s+auth\s+status\b)[^|;&])*(?:\s-t\b|--show-token))|printenv\b(?!\s*\|\s*cut\s+-d\s*(?:=\s*)?-f\s*1\b)|(?:env|set|export\s+-p|declare\s+-[px])\s*(?:$|[;&>)]|\|(?!\s*cut\s+-d\s*(?:=\s*)?-f\s*1\b)))/;
 
 const BASH_RULES = [
   [new RegExp(String.raw`\$\{?#?!?${SECRET_NAME}\b`), "a secret-named variable is expanded by the tool's shell, so its value lands in the session trace"],
@@ -150,6 +150,7 @@ const BASH_RULES = [
   [new RegExp(String.raw`${AT_COMMAND}clever\s+(?:env|addon\s+env|published-config)\b(?![^|;&\n]*--help\b)(?!\s+rm\s)(?!(?:\s+(?:--format[= ]json|(?:-a|--alias|--app)[= ][\w.-]+))+\s*\|\s*jq\s+-r\s+'\.env\[\]\.name'\s*(?:$|[|;&)\n]))`), "`clever env` prints every value (`set` puts one in argv, `import` replaces them all); read names only with exactly `clever env --format json --alias <app> | jq -r '.env[].name'`"],
   [new RegExp(String.raw`${AT_COMMAND}clever\s+(?:profile|diag|tokens?\b|curl\b)(?![^|;&\n]*--help\b)`), "`clever profile`/`diag` print the login, and `clever curl` puts it in curl's argv; use `bun deploy/clever/app-env.ts` for writes"],
   [ENVIRONMENT_DUMP, "this prints tokens or the whole environment"],
+  [{ test: listsEnvironment }, "this prints the whole environment"],
   [DROP_INS, "`systemctl cat` and a full `systemctl show` of myparcelle-dev print its drop-ins' secrets; ask for named properties (`systemctl show <unit> -p ActiveState`)"],
   // A user:password pair, or a credential header whose value is expanded or token-long; placeholders and public headers pass.
   [inOnePart(/[|;&]/, endOf(/\bcurl\b/i), /(?:\s(?:-u|--user)[\s=]*['"]?[^\s'":]*:(?:\$|[^\s'"<]{6,})|\s(?:-H|--header)[\s=]*['"]?(?:Authorization:\s*(?:Bearer|Basic|token|OAuth)\s+|X-Api-Key:\s*|Private-Token:\s*)(?:\$|[A-Za-z0-9._~+/=-]{12,}))/gi), "a credential in curl's arguments is visible in `/proc` and the trace; pass the header with `-H @<file>` or `--config -` on stdin"],
@@ -264,6 +265,54 @@ function withoutSearchPatterns(command) {
   return PRINTS_ENVIRONMENT.test(kept) ? command : kept;
 }
 
+// A command that only lists the environment is refused on any line, by a `bin` path and in code quoted for a shell.
+// Other quoted text and comments are not read.
+const BARE_DUMP = /(?:^|[;&|(\n{])[ \t]*(?:(?:then|do|else)\s+)?(?:sudo\s+(?:-[^\s;&|()]+\s+)*)?(?:[^\s;&|()'"{=]*bin\/)?(?:env(?:[ \t]+(?:-[0v]+|--null|-u[ \t]*\w+|--unset=\w+))*|printenv(?:[ \t]+-[^\s;&|()<>]+)*|set|(?:export|declare|typeset)(?:[ \t]+-[px]+)?)[ \t]*(?=$|[;&\n]|\d*>|\|(?![ \t]*cut\s+-d\s*(?:=\s*)?-f\s*1\b))/;
+
+// A process's environment read by a printer or a redirection; a path quoted as a whole is kept in the skeleton.
+const ENVIRON_READ = /(?:<[ \t]*|(?:^|\$\()[ \t]*(?:(?:sudo|then|do|else)\s+(?:-\S+\s+)*)?(?:[^\s(]*bin\/)?(?:cat|strings|xxd|od|hexdump|base64|head|tail)\s(?:[^()]*\s)?)\/proc\/(?:self|\*|''|\d+|\$\$|\$\{?\w+\}?)\/environ(?![\w/])/;
+
+// The reading stage is a search or a count of its own, however it is reached.
+const READS_SELECTED = /(?:^|\()\s*(?:(?:if|while|until|then|do|else|!|sudo|[A-Za-z_]\w*=[^\s(]*)\s+)*(?:grep|rg|wc)\s[^()]*(?:<\([^()]*)?(?:\)[\s)]*)?$/;
+
+/** Whether a pipeline reads one and no later stage selects from it; those listed print their input. */
+const readsEnvironment = (skeleton) =>
+  skeleton.split(/;|&&|\|\||\n/).some((pipeline) => {
+    const stages = pipeline.split("|");
+    const read = stages.findIndex((stage) => ENVIRON_READ.test(stage) && !READS_SELECTED.test(stage));
+    return read >= 0 && stages.slice(read + 1).every((stage) => /^&?[ \t]*(?:tr|sort|uniq|cat|head|tail|less|more|nl|tee|strings|xxd|od|hexdump|base64|xargs)\b/.test(stage));
+  });
+
+/** Whether a shell runs a quoted string that follows `words`, with the tool's environment. */
+const runsQuoted = (words) =>
+  !/\benv\s+(?:-i|-)\s/.test(words) &&
+  (/^\s*(?:(?:[A-Za-z_]\w*=\S*|sudo|timeout\s+\S+|then|do|!)\s+)*(?:eval|ssh(?:\s+-\S+(?:\s+[^\s-]\S*)?)*\s+[^\s-]\S*(?:\s+-\S+)*)\s+$/.test(words) ||
+    (/\s-[a-z]*c\s+$/.test(words) && /(?:^|[\s/])(?:(?:ba|z|da)?sh|su)\s/.test(words)));
+
+/** Whether `code`, or code it quotes for a shell, holds such a command or such a read. */
+function listsEnvironment(code, depth = 0) {
+  let skeleton = "";
+  // The start of the current command, its first 600 characters.
+  let words = "";
+  for (const [piece] of code.matchAll(PIECE)) {
+    const quoted = piece.length > 1 && (piece[0] === "'" || piece[0] === '"');
+    if (quoted && depth < 4 && words.length < 600 && runsQuoted(words)) {
+      const inner = piece.slice(1, -1);
+      if (listsEnvironment(piece[0] === "'" ? inner : inner.replace(/\\(["\\$`])/g, "$1"), depth + 1)) return true;
+    }
+    // Comments go, and a backslash before a newline with it, as the shell joins the lines.
+    const path = quoted && /^.\/proc\/\S*\/environ.$/.test(piece);
+    const kept = quoted ? (path ? piece.slice(1, -1) : "''") : piece === "\\\n" || (piece.length > 1 && piece[0] === "#") ? "" : piece;
+    skeleton += kept;
+    if (/^[;&|()\n`]$/.test(piece)) words = "";
+    else if (words.length < 600) words += kept.slice(0, 600);
+  }
+  return BARE_DUMP.test(skeleton) || readsEnvironment(skeleton);
+}
+
+// A process's environment as a file tool's path: alone or in a `;` list, with or without a line selector.
+const ENVIRON_PATH = /(?:^|;)\s*(?:file:\/\/)?\/+proc\/(?:[^\s;]*\/)?environ\*?(?=\s*(?:$|[:;]))/;
+
 /** `{ block, reason }` for a call that would expose a secret; undefined otherwise. */
 export function judge(toolName, input) {
   if (toolName === "bash") {
@@ -284,6 +333,7 @@ export function judge(toolName, input) {
   if (toolName === "read" || toolName === "grep" || toolName === "ast_grep") {
     const path = String(input?.path ?? "");
     if (new RegExp(SECRET_PATH).test(path)) return { block: true, reason: `Secret guard: that file holds only secrets and the result goes to the model provider. ${SAFE}` };
+    if (ENVIRON_PATH.test(path)) return { block: true, reason: `Secret guard: that file is a process's whole environment and the result goes to the model provider. ${SAFE}` };
   }
   return undefined;
 }

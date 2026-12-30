@@ -758,13 +758,21 @@ model provider. Home Manager installs two files on every managed machine:
   `source`, `$(cat …)` or a reader on a secret file, `clever env` beyond
   names, `clever profile`/`curl`, `gh auth token`, `printenv` or a bare `env`,
   `systemctl cat`/full `show` of `myparcelle-dev`, a credential in `curl`
-  arguments, or a credential literal. The refusal names the safe form: only a
-  child process reads the secret, from its file or stdin. After a call it
-  masks credential shapes in the result and drops a bash trace that still
-  binds or carries one, so the session file keeps neither. OMP's extension
-  tool wrapper applies a `tool_result` patch to the result it returns, before
-  the result is saved or sent, and only when the patch carries `content`;
-  the guard always includes it.
+  arguments, or a credential literal. A command that only lists the environment
+  (`env` with only `-0`, `-v` or `-u <name>`, `printenv` with options only, a
+  bare `set`, `export`, `declare` or `typeset`) is refused on a later line, by a
+  `bin` path and in code quoted for `sh -c`, `su -c`, `eval` or `ssh`. So is a
+  read of `/proc/<pid>/environ` by `cat`, `strings`, a dump program, or a
+  redirection into anything but `grep`, `rg` or `wc`, when it is not piped on,
+  or only into `tr`, `sort`, `uniq`, `cat`, `head`, `tail`, `nl`, `tee`, `xargs`,
+  `less`, `more`, `strings` or a dump program.
+  The `read`, `grep` and `ast_grep` tools refuse `/proc/<pid>/environ` as a
+  path. The refusal names the safe form: only a child process reads the secret,
+  from its file or stdin. After a call it masks credential shapes in the result
+  and drops a bash trace that still binds or carries one, so the session file
+  keeps neither. OMP's extension tool wrapper applies a `tool_result` patch to
+  the result it returns, before the result is saved or sent, and only when the
+  patch carries `content`; the guard always includes it.
 
   Two things are left alone. After a secret's name or an authorization header,
   the result keeps a value that is only a reference (`$NAME`, `${NAME:-}`,

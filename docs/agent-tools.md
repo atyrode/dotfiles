@@ -764,7 +764,8 @@ model provider. Home Manager installs two files on every managed machine:
   `bin` path and in code quoted for `sh -c`, `su -c`, `eval` or `ssh`. So is a
   read of `/proc/<pid>/environ` by `cat`, `strings`, a dump program, or a
   redirection into anything but `grep`, `rg` or `wc`, when it is not piped on,
-  or only into commands that print their input, such as `tr`, `sort` or `head`.
+  or only into `tr`, `sort`, `uniq`, `cat`, `head`, `tail`, `nl`, `tee`, `xargs`,
+  `less`, `more`, `strings` or a dump program.
   The `read`, `grep` and `ast_grep` tools refuse `/proc/<pid>/environ` as a
   path. The refusal names the safe form: only a child process reads the secret,
   from its file or stdin. After a call it masks credential shapes in the result

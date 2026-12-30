@@ -311,7 +311,7 @@ function listsEnvironment(code, depth = 0) {
 }
 
 // A process's environment as a file tool's path: alone or in a `;` list, with or without a line selector.
-const ENVIRON_PATH = /(?:^|;)\s*(?:file:\/\/)?\/proc\/(?:self|thread-self|\d+|\*)(?:\/task\/(?:\d+|\*))?\/environ(?=\s*(?:$|[:;]))/;
+const ENVIRON_PATH = /(?:^|;)\s*(?:file:\/\/)?\/+proc\/(?:[^\s;]*\/)?environ\*?(?=\s*(?:$|[:;]))/;
 
 /** `{ block, reason }` for a call that would expose a secret; undefined otherwise. */
 export function judge(toolName, input) {

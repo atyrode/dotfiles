@@ -2454,6 +2454,32 @@ pkgs.runCommand "check-atyrode-apply"
     grep -Fx "os switch ${wslCandidate} --diff always" "$TMPDIR/nh-activations" >/dev/null
     grep -q '^Apply ' "$TUNNEL_LOG"
     test -f "$WINGET_STATE/twilight"
+
+    # NixOS runs the new system before it moves the boot profile. A failure in
+    # between is not an unchanged machine, and one before it still is.
+    (
+      export ATYRODE_NH_FAIL_SWITCH=1
+      export _ATYRODE_TEST_CURRENT_SYSTEM="$TMPDIR/half-running"
+      export ATYRODE_GEN_PROFILE="$TMPDIR/half-profile"
+      ln -sfn "$ATYRODE_TEST_CURRENT" "$ATYRODE_GEN_PROFILE"
+      for moved in 0 1; do
+        ln -sfn "$ATYRODE_TEST_CURRENT" "$_ATYRODE_TEST_CURRENT_SYSTEM"
+        half_link=""
+        [[ "$moved" == 0 ]] || half_link="$_ATYRODE_TEST_CURRENT_SYSTEM"
+        half_status=0
+        ATYRODE_NH_RUNNING_LINK="$half_link" atyrode apply wsl --repo "$HOME/nix-dotfiles" \
+          >"$TMPDIR/half-$moved.out" 2>&1 || half_status=$?
+        test "$half_status" = 70
+        test "$(readlink "$ATYRODE_GEN_PROFILE")" = "$ATYRODE_TEST_CURRENT"
+      done
+      grep -qF 'nothing was activated: this machine is unchanged' "$TMPDIR/half-0.out"
+      grep -qF 'this machine runs the new system, but its next boot starts the previous one' "$TMPDIR/half-1.out"
+      if grep -qF 'this machine is unchanged' "$TMPDIR/half-1.out"; then
+        echo 'a half-switched machine was reported as unchanged' >&2
+        exit 1
+      fi
+    )
+
     # A spoke applies a published revision, not a checkout: the key is read
     # from the flake's fetched tree -- the bytes nh builds -- and never from
     # whatever ~/nix-dotfiles happens to hold. Here the checkout is stale

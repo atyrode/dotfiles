@@ -985,6 +985,13 @@ apply_config_run() {
   activate_closure "$activation" "$candidate" "$nh_locale" "$nh_command" >&"$activation_output" || {
     profile_after="$(readlink "$profile_link" 2>/dev/null || true)"
     if [[ "$profile_before" == "$profile_after" ]]; then
+      # NixOS runs the new system before it moves the profile, so a failure in
+      # between leaves the two apart.
+      if [[ "$activation" == nixos* && "$(readlink -f "$(current_system_link)")" == "$(readlink -f "$candidate")" &&
+      "$(readlink -f "$profile_link")" != "$(readlink -f "$candidate")" ]]; then
+        step_fail "$backend did not complete: this machine runs the new system, but its next boot starts the previous one"
+        die "$EX_SOFTWARE" "$backend failed while activating $host; fix what failed above, then apply again"
+      fi
       step_fail "$backend did not complete, and nothing was activated: this machine is unchanged"
       die "$EX_SOFTWARE" "$backend failed before it switched $host"
     fi

@@ -39,6 +39,10 @@ in
       # Off until somebody switches it on by making this file: an activation for
       # something else must not start removing folders.
       ConditionPathExists = "%E/atyrode/daily-clean";
+      # A run takes longer than the five minutes an activation may take, and a
+      # restart makes the activation wait for the whole run. A switch leaves a
+      # running one alone; the next slot starts the new version.
+      X-SwitchMethod = "keep-old";
     };
     Service = {
       Type = "oneshot";

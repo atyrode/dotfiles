@@ -93,7 +93,10 @@ in
       printf 'PATHS: 7529 -> 7536 (+5054, -5047)\nSIZE: 1.50 GiB -> 1.49 GiB\nDIFF: -5.59 MiB\033[?25h\n'
     fi
     # Fails only the activation of an exact store path: the build succeeded.
+    # With a link named, the running system has moved before the failure, as
+    # NixOS does it.
     if [[ "''${ATYRODE_NH_FAIL_SWITCH:-0}" == 1 && "''${2:-}" == switch && "''${3:-}" == /nix/store/* ]]; then
+      [[ -z "''${ATYRODE_NH_RUNNING_LINK:-}" ]] || ln -sfn "$3" "$ATYRODE_NH_RUNNING_LINK"
       exit 1
     fi
     [[ "''${ATYRODE_NH_FAIL:-0}" != 1 ]]

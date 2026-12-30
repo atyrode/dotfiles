@@ -224,7 +224,10 @@ that aborts still owes a verdict on the steps it promised:
 
 That verdict is read rather than guessed. The backend builds the closure
 before it switches, so most failures there never reached the machine at all;
-the profile link says which happened, and an exit code cannot.
+the profile link says which happened, and an exit code cannot. NixOS runs the
+new system before it moves that link, so there the running system is read too:
+a failure in between is reported as a machine that runs the new system and
+boots the previous one.
 
 **A durable log.** Every run of a mutating verb writes a timestamped, mode-600
 transcript of the same story to

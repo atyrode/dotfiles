@@ -1153,8 +1153,9 @@ The generic [`update-check`](../modules/home/agents/skills/update-check/SKILL.md
 skill checks the OMP, Codex and ovnfs pins against the latest releases,
 checks this machine's OMP and Codex versions, and reports a pending pin PR.
 Only the agent talking to the operator runs it, at most once per substantial
-session. Ask before changing pins. If no question can be put, report the
-blocker once.
+session. Ask before changing pins. While the operator is away, the lines go into
+the session's notes and the question follows once they are available; without a
+question tool, the question stands alone on the last line of the reply.
 
 Where ovnfs is installed, a six-hour background check counts checkouts with
 no writes for 24 hours. It records only a timestamp, count and the start of

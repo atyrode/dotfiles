@@ -606,6 +606,8 @@ slot (03:00 UTC and every four hours), and so does a daemon that stops before or
 during the removal; the unit fails only after three days without a completed
 run.
 
+An apply leaves a run in progress alone, and the next slot uses the new version.
+
 Two limits:
 
 - Nobody is told if the timer itself never fires: the three-day alarm counts

@@ -123,7 +123,8 @@ assert lib.all (
   && !builtins.elem pkgs.ovnfs home.home.packages
   && idleSchedule home
 ) (builtins.attrValues homeConfigs);
-# The daily removal is on dev-01 alone, and off until somebody switches it on.
+# The daily removal is on dev-01 alone, off until somebody switches it on, and a
+# run in progress outlives a switch.
 assert lib.all (
   { name, home }:
   let
@@ -131,6 +132,7 @@ assert lib.all (
   in
   if name == "dev-01" then
     lib.toList (daily.Unit.ConditionPathExists or [ ]) == [ "%E/atyrode/daily-clean" ]
+    && (daily.Unit.X-SwitchMethod or null) == "keep-old"
   else
     daily == null
 ) (lib.mapAttrsToList (name: home: { inherit name home; }) homeConfigs);

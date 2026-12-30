@@ -27,6 +27,15 @@ CHANGE = {
     "hashline": re.compile(r"^(?:PUT|CUT|REM|MV)\b", re.M),
     "sloppy": re.compile(r"^@@:(?:rep|repn|before|after)\b", re.M),
 }
+# Bash calls that write files, matched roughly and the same way for both arms.
+SHELL_WRITES = {
+    "sed or perl in place": re.compile(r"\b(?:sed\s+(?:-[a-zA-Z]*\s+)*-[a-zA-Z]*i|perl\s+(?:-\S+\s+)*-[a-zA-Z]*i)"),
+    "script that writes": re.compile(
+        r"\b(?:python3?|node|bun)\b[\s\S]*?(?:write_text\(|open\([^)]*['\"][wa]\+?['\"]|writeFileSync\(|Bun\.write\()"
+    ),
+    "here-document to a file": re.compile(r"\bcat\s*(?:>>?\s*\S+\s*<<|<<-?\s*\S+\s*>>?\s*\S+)"),
+}
+SCRATCH = re.compile(r"/tmp/|/dev/shm|\$TMPDIR|mktemp")
 
 
 def load():
@@ -82,29 +91,29 @@ def equal_exposure(calls):
             print(limit, arm, agents, edits, ratio(failed, edits), ratio(edits - failed, agents * limit), sep=" | ")
 
 
-def entries(session):
+def entries(session, tool="edit"):
     path = session if os.path.isabs(session) else os.path.join(SESSIONS, session)
     if os.path.exists(path):
         with open(path, errors="ignore") as lines:
             for line in lines:
-                if '"edit"' in line:
+                if f'"{tool}"' in line:
                     try:
                         yield json.loads(line).get("message") or {}
                     except ValueError:
                         continue
 
 
-def good_edits(calls):
-    """(arm, session, call id, time, request) of every successful edit whose session file is still there."""
+def good_requests(calls, tool, field):
+    """(arm, session, call id, time, request) of every successful call whose session file is still there."""
     for (arm, session), made in calls.items():
-        good = {call: at for name, error, at, call in made if name == "edit" and not error}
+        good = {call: at for name, error, at, call in made if name == tool and not error}
         if not good:
             continue
-        for message in entries(session):
+        for message in entries(session, tool):
             content = message.get("content")
             for part in content if isinstance(content, list) else []:
                 if isinstance(part, dict) and part.get("type") == "toolCall" and part.get("id") in good:
-                    yield arm, session, part["id"], good.pop(part["id"]), str((part.get("arguments") or {}).get("input", ""))
+                    yield arm, session, part["id"], good.pop(part["id"]), str((part.get("arguments") or {}).get(field, ""))
 
 
 def changes(calls, edits):
@@ -114,6 +123,22 @@ def changes(calls, edits):
         bash = sum(name == "bash" for (a, _), c in calls.items() if a == arm for name, *_ in c)
         mean = round(sum(counts) / len(counts), 2) if counts else None
         print(arm, len(counts), sum(counts), f"{mean}, {statistics.median(counts or [0])}", ratio(sum(counts), bash), sep=" | ")
+
+
+def shell_rewrites(calls):
+    kinds, agents = collections.Counter(), collections.defaultdict(set)
+    writes = collections.Counter()
+    for arm, session, _, _, command in good_requests(calls, "bash", "command"):
+        found = [kind for kind, pattern in SHELL_WRITES.items() if pattern.search(command)]
+        if found and not SCRATCH.search(command):
+            writes[arm] += 1
+            agents[arm].add(session)
+            kinds.update((arm, kind) for kind in found)
+    print("\narm | bash calls that write files outside /tmp | per 100 bash | agents | by kind")
+    for arm in ARMS:
+        bash = sum(name == "bash" for (a, _), c in calls.items() if a == arm for name, *_ in c)
+        by_kind = ", ".join(f"{kind} {kinds[arm, kind]}" for kind in SHELL_WRITES)
+        print(arm, writes[arm], ratio(writes[arm], bash), len(agents[arm]), by_kind, sep=" | ")
 
 
 def draw(edits, count, since, out):
@@ -143,10 +168,11 @@ def main():
     if args.draw and not args.out:
         parser.error("--draw needs --out")
     calls = load()
-    edits = list(good_edits(calls))
+    edits = list(good_requests(calls, "edit", "input"))
     summary(calls)
     equal_exposure(calls)
     changes(calls, edits)
+    shell_rewrites(calls)
     if args.draw:
         draw(edits, args.draw, args.since, args.out)
 

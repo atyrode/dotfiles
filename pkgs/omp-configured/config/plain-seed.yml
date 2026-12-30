@@ -284,9 +284,9 @@ astGrep:
 edit:
   enforceSeenLines: true
   mode: hashline
-  # Three-day trial from its first apply: OMP's default format for Sonnet, whose
-  # hashline edits failed 19% of the time. It checks neither unread lines nor
-  # files changed since the read, so judge wrong edits too, not only failures.
+  # Sonnet uses OMP's default format, because its hashline edits failed 19% of
+  # the time. This format checks neither unread lines nor files changed since
+  # the read.
   modelVariants:
     claude-sonnet: sloppy
 

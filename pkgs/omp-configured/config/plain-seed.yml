@@ -358,8 +358,10 @@ todo:
 stt:
   enabled: true
   submitTrigger: say-submit
-speechgen:
-  enabled: true
+# One switch for image, speech, audio, video and 3D generation in eval. OMP
+# turns it on by default, and hosted models can draw on a paid budget.
+media:
+  enabled: false
 
 # Pass gh's configuration folder to the Python kernel, as the shell and
 # JavaScript kernels already receive it.

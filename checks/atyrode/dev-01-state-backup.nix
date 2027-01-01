@@ -11,6 +11,7 @@ let
   timer = clanMachine.systemd.timers.restic-backups-dev-01-state;
   checkService = clanMachine.systemd.services.restic-check-dev-01-state;
   checkTimer = clanMachine.systemd.timers.restic-check-dev-01-state;
+  notesCopy = clanMachine.systemd.services.dev-01-notes-copy;
   generator = clanMachine.clan.core.vars.generators.dev-01-state-backup;
   passwordGenerator = clanMachine.clan.core.vars.generators.dev-01-state-backup-password;
   commands = lib.concatStringsSep "\n" (
@@ -49,6 +50,13 @@ pkgs.runCommand "check-dev-01-state-backup"
     esac
 
     python3 ${./dev-01-notes-copy-test.py} ${../../modules/nixos/dev-01-notes-copy.py}
+    # It runs ahead of every backup, as the notes' owner, and can write nothing
+    # but its own folder in the stage.
+    test ${lib.escapeShellArg (toString notesCopy.wantedBy)} = restic-backups-dev-01-state.service
+    test ${lib.escapeShellArg (toString notesCopy.before)} = restic-backups-dev-01-state.service
+    test ${lib.escapeShellArg notesCopy.serviceConfig.User} = alex
+    test ${lib.escapeShellArg notesCopy.serviceConfig.StateDirectory} = dev-01-state-backup/notes
+    test ${lib.escapeShellArg notesCopy.serviceConfig.ProtectSystem} = strict
 
     # The generator is per machine (the set holds this host's keys, so the
     # password is not the fleet's) and renders three files from one prompt.

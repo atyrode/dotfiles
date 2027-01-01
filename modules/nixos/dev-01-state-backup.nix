@@ -228,6 +228,8 @@ in
     before = [ "restic-backups-dev-01-state.service" ];
     serviceConfig = {
       Type = "oneshot";
+      # The backup waits for it, and a oneshot has no time limit of its own.
+      TimeoutStartSec = "10min";
       User = username;
       StateDirectory = "dev-01-state-backup/notes";
       StateDirectoryMode = "0700";

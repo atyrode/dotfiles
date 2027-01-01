@@ -6,11 +6,14 @@ A PLACE is a folder below NOTES, "." for NOTES itself. Its own files are taken;
 with "/**" at its end, those of every folder below it as well.
 
 The backup's storage cannot delete, so what reaches it is decided here. Only
-text is taken and no link is followed. Plot numbers and mail addresses are
-masked, in names as in contents, because either can lead to a person.
+text is taken and no link is followed. Plot numbers, mail addresses and files
+embedded in text are masked, in names as in contents, because each can lead to
+a person.
 
-What is gone from NOTES goes from STAGE too; earlier snapshots keep it. A PLACE
-that does not exist is a fault: nothing is dropped then, and the run fails.
+What is gone from NOTES goes from STAGE too; earlier snapshots keep it. After a
+fault the run goes on and fails at its end: a folder that is missing or cannot
+be listed means that nothing is dropped, and a file that cannot be read keeps
+its last copy.
 """
 
 import os
@@ -36,17 +39,30 @@ TEXT = {
 # Above this, text is data somebody collected. A note (.md) is taken at any size.
 LARGEST = 4 * 1024 * 1024
 MASKS = [
+    # A picture or another file written into text, up to the quote, bracket or
+    # blank that ends it.
+    (
+        re.compile(rb"data:[^\s,\"'()<>]{0,99};base64,(?:[^\s\"'()<>\\]++|\\/)++"),
+        b"[embedded file]",
+    ),
     # A plot as the land registry writes it, in 14 signs: department, town,
-    # prefix, section, number. There is no department 20, so a date with its
-    # time stays readable.
+    # prefix, section, number, also with a sign between two of them. It may
+    # follow a letter or an encoded sign (\n, %3D, \u003d), but no other
+    # hexadecimal digit: the end of a commit's number can look like a plot.
+    # There is no department 20, so a date with its time stays readable.
     (
         re.compile(
-            rb"(?<![0-9A-Za-z])(?!20)[0-9][0-9ABab][0-9]{6}[0-9A-Za-z]{2}[0-9]{4}(?![0-9A-Za-z])"
+            rb"(?:(?<![0-9A-Fa-f])|(?<=%[0-9A-Fa-f]{2})|(?<=\\u[0-9A-Fa-f]{4}))"
+            rb"(?!20)[0-9][0-9ABab][0-9]{3}[-_/ ]?[0-9]{3}[-_/ ]?"
+            rb"[0-9A-Za-z]{2}[-_/ ]?[0-9]{4}(?![0-9A-Za-z])"
         ),
         b"[plot]",
     ),
     (
-        re.compile(rb"(?<![\w.%+-])[\w.%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"),
+        re.compile(
+            rb"(?<![\w.%+-])[\w.%+-]+(?:@|%40|&#(?:64|x40);|\\u0040)"
+            rb"[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
+        ),
         b"[mail address]",
     ),
 ]
@@ -58,20 +74,32 @@ def masked(text):
     return text
 
 
-def unreadable(error):
-    """The notes are in use while this runs: a folder may go, but not refuse to be read."""
-    if not isinstance(error, FileNotFoundError):
-        raise error
+def name_for(path, notes, taken):
+    """The masked name of a file. Two that become the same get a number."""
+    name = Path(os.fsdecode(masked(os.fsencode(path.relative_to(notes)))))
+    free, number = name, 1
+    while taken.get(free, path) != path:
+        number += 1
+        free = name.with_name(f"{name.stem} ({number}){name.suffix}")
+    return free
 
 
 def listed(notes, places):
-    """Each file to take under its masked name, what is too large, and the places that are missing."""
-    taken, large, missing = {}, [], []
+    """Each file to take under its masked name, what is left out, and the faults."""
+    taken, left_out, faults = {}, [], []
+
+    def unreadable(error):
+        # The notes are in use while this runs: something may go meanwhile.
+        if not isinstance(error, FileNotFoundError):
+            faults.append(f"{error.strerror}: {error.filename}")
+
     for place in places:
         top = notes / place.removesuffix("/**")
-        if not top.is_dir():
-            missing.append(top)
+        if os.path.realpath(top) != str(top) or not top.is_dir():
+            faults.append(f"missing, or a link: {top}")
+            continue
         for folder, below, names in os.walk(top, onerror=unreadable):
+            below.sort()
             if not place.endswith("/**"):
                 below.clear()
             for path in (Path(folder, name) for name in sorted(names)):
@@ -79,16 +107,17 @@ def listed(notes, places):
                     continue
                 try:
                     state = path.lstat()
-                except FileNotFoundError:
+                except OSError as error:
+                    unreadable(error)
                     continue
                 if not stat.S_ISREG(state.st_mode):
                     continue
-                name = Path(os.fsdecode(masked(os.fsencode(path.relative_to(notes)))))
+                name = name_for(path, notes, taken)
                 if path.suffix == ".md" or state.st_size <= LARGEST:
                     taken[name] = path
                 else:
-                    large.append(name)
-    return taken, large, missing
+                    left_out.append(f"over {LARGEST // 1024**2} MiB: {name}")
+    return taken, left_out, faults
 
 
 def drop(stage, taken):
@@ -104,17 +133,13 @@ def drop(stage, taken):
     return dropped
 
 
-def copy(source, target):
-    """Writes SOURCE, masked and with its date, unless TARGET holds it already."""
-    try:
-        when, text = source.stat().st_mtime_ns, masked(source.read_bytes())
-    except FileNotFoundError:  # gone since it was listed: the next run drops it
-        return False
+def store(target, text, when):
+    """Writes TEXT with its note's date, unless TARGET holds it already."""
     # An unchanged file keeps its inode and date, so restic does not read it again.
     if target.is_file() and target.read_bytes() == text:
         return False
     target.parent.mkdir(parents=True, exist_ok=True)
-    fresh = target.with_name(f"{target.name}.new")
+    fresh = target.with_name(".new")
     fresh.write_bytes(text)
     os.utime(fresh, ns=(when, when))
     fresh.replace(target)
@@ -123,15 +148,28 @@ def copy(source, target):
 
 def main(notes, stage, *places):
     notes, stage = Path(notes), Path(stage)
-    taken, large, missing = listed(notes, places)
-    dropped = 0 if missing else drop(stage, taken)
-    written = sum(copy(path, stage / name) for name, path in taken.items())
+    taken, left_out, faults = listed(notes, places)
+    dropped = 0 if faults else drop(stage, taken)
+    written = 0
+    for name, path in taken.items():
+        try:
+            when, text = path.stat().st_mtime_ns, path.read_bytes()
+        except FileNotFoundError:  # gone since it was listed: the next run drops it
+            continue
+        except OSError as error:
+            faults.append(f"{error.strerror}: {name}")
+            continue
+        if b"\0" in text:  # UTF-16, for example, which the masks cannot read
+            (stage / name).unlink(missing_ok=True)
+            left_out.append(f"no plain text: {name}")
+            continue
+        written += store(stage / name, masked(text), when)
     print(f"{len(taken)} files: {written} written, {dropped} dropped")
-    for name in large:
-        print(f"left out, over {LARGEST // 1024**2} MiB: {name}")
-    for place in missing:
-        print(f"no such folder: {place}", file=sys.stderr)
-    return 1 if missing else 0
+    for line in left_out:
+        print(f"left out, {line}")
+    for line in faults:
+        print(line, file=sys.stderr)
+    return 1 if faults else 0
 
 
 if __name__ == "__main__":

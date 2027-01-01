@@ -206,10 +206,10 @@ minted again at install, as for any rebuilt machine.
 No repository holds those notes. Right before each backup,
 `dev-01-notes-copy.service` writes the text of the folders that the module names
 to `/var/lib/dev-01-state-backup/notes`. Pictures, databases and collected data
-over 4 MiB stay out, and plot numbers and mail addresses are masked, because
-either can lead to a person and nothing can be deleted from this backup later.
-If one of the folders is missing, the copy fails and drops nothing; the backup
-runs all the same.
+over 4 MiB stay out. Plot numbers, mail addresses and files embedded in text are
+masked, because each can lead to a person and nothing can be deleted from this
+backup later; a plot written in words is not masked. If a folder is missing or
+cannot be read, the copy fails and drops nothing; the backup runs all the same.
 
 The backup credential cannot delete data, and no key on a fleet machine can
 delete the backup. Cellar has no per-key scopes, but it enforces S3 bucket
@@ -263,12 +263,15 @@ sudo rm -rf /tmp/restore
 ```
 
 On a rebuilt machine, restore the host key, `credential.secret`, the workspace
-directories and the signing key the same way with `--target / --ownership-by-name`
-(the workspace and ACME accounts' numeric IDs are not fixed) before the first
-apply, with the password from `clan vars get dev-01 dev-01-state-backup-password/password`.
+directories, the signing key and `/var/lib/dev-01-state-backup` the same way with
+`--target / --ownership-by-name` (the workspace and ACME accounts' numeric IDs
+are not fixed) before the first apply, with the password from
+`clan vars get dev-01 dev-01-state-backup-password/password`. Without the last
+one the next backup holds no notes; the snapshots before it still do.
 A restored database snapshot is `/var/lib/dev-01-state-backup/sqlite/<name>.db`.
 The notes' text is in `/var/lib/dev-01-state-backup/notes`: copy it back to
-`~/ratify`. Until then `dev-01-notes-copy` fails, as it should.
+`~/ratify` and make the scripts executable again. Until then `dev-01-notes-copy`
+fails, as it should, and drops nothing.
 
 The parcel development edge serves `myparcelle.tyrode.dev` from port 4173
 and `auth.myparcelle.tyrode.dev` from port 8082. Caddy owns TLS; the

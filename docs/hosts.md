@@ -189,7 +189,8 @@ comes with the base profile (`modules/home/profiles/base.nix`).
 The root partition and its ext4 file system take all the room the drive has
 (`fleet/machines/dev-01/boot.nix`). Activating the configuration grows them
 while they are in use. Every start looks again, so a drive enlarged later is
-taken in by the next restart. One percent stays reserved for root.
+taken in by the next restart. One percent stays reserved for root. `df -h /` and
+`systemctl status growpart systemd-growfs-root root-reserve` show the result.
 
 There is no way back in place: a mounted ext4 cannot shrink. Take a snapshot of
 the whole drive first, with the machine off, or accept a rebuild as the way
@@ -198,7 +199,7 @@ so a new size is written there in the same change.
 
 `nix build .#checks.x86_64-linux.dev-01-root-growth` does it on a made-up
 machine: the same layout on a drive that has doubled, activation without a
-restart, then a start.
+restart, then a start on a drive enlarged once more.
 
 ### State backup on dev-01
 

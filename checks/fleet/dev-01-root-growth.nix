@@ -1,6 +1,6 @@
 # dev-01's root after its drive has grown: activating the configuration gives
 # the new room to the partition and to the file system in use, without a
-# restart, and the next start finds nothing left to do.
+# restart, and a drive enlarged later is taken in by the next start.
 { pkgs, hostConfig }:
 let
   host = hostConfig.config;
@@ -71,6 +71,7 @@ pkgs.testers.runNixOSTest {
   testScript = ''
     import os
     import shutil
+    import subprocess
 
     GIB = 1024**3
 
@@ -102,10 +103,17 @@ pkgs.testers.runNixOSTest {
         assert switched.succeed("cat /proc/sys/kernel/random/boot_id") == boot
     switched.shutdown()
 
-    with subtest("the next start leaves it as it is"):
+    with subtest("a drive enlarged later is taken in by the next start"):
+        subprocess.run(["${pkgs.qemu-utils}/bin/qemu-img", "resize", drive, "40G"], check=True)
         started.wait_for_unit("multi-user.target")
-        assert root(started)[0] == size
-        assert "NOCHANGE" in started.succeed("journalctl --boot --unit growpart.service")
+        size, reserve = root(started)
+        assert size > 38 * GIB, f"{size} bytes after the start"
+        assert 0 < reserve < 0.02, f"{reserve:.1%} kept for root after the start"
         started.succeed("grep -x kept /root/kept")
+
+    with subtest("where nothing is left to take, the root stays as it is"):
+        started.succeed("systemctl restart growpart.service")
+        assert "NOCHANGE" in started.succeed("journalctl --boot --unit growpart.service")
+        assert root(started)[0] == size
   '';
 }

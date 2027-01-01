@@ -247,7 +247,9 @@ Operating it: `systemctl list-timers restic-backups-dev-01-state` and
 weekly `restic-check-dev-01-state` runs `restic check` over a tenth of the pack
 data. The repository is never pruned: the set is about 330 MB today, mostly the
 sealed dumps, and a new dump adds about its own size because encrypted data does
-not deduplicate; databases add about 13 MB a day, so roughly 5 GB a year. If listing `v1/locks/` ever slows, the owner can add a
+not deduplicate; databases add about 13 MB a day, so roughly 5 GB a year. The
+notes' text took 12 MB at first, then 1.4 MB for an hour of work. If listing
+`v1/locks/` ever slows, the owner can add a
 lifecycle rule there (`NoncurrentVersionExpiration` and
 `ExpiredObjectDeleteMarker`) to drop the old lock versions and markers.
 Restore drill, quarterly and after any change here, one file into a scratch

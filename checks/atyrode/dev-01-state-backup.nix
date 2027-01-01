@@ -21,6 +21,7 @@ pkgs.runCommand "check-dev-01-state-backup"
   {
     nativeBuildInputs = [
       pkgs.jq
+      pkgs.python3
       pkgs.restic
     ];
   }
@@ -46,6 +47,8 @@ pkgs.runCommand "check-dev-01-state-backup"
       *--read-data-subset=*) ;;
       *) echo 'the integrity check reads no pack data' >&2; exit 1 ;;
     esac
+
+    python3 ${./dev-01-notes-copy-test.py} ${../../modules/nixos/dev-01-notes-copy.py}
 
     # The generator is per machine (the set holds this host's keys, so the
     # password is not the fleet's) and renders three files from one prompt.

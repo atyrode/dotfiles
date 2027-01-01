@@ -12,6 +12,7 @@ from pathlib import Path
 
 SCRIPT = os.path.abspath(sys.argv.pop(1))
 TOO_LARGE = " " * (4 * 1024 * 1024 + 1)
+LINE = "iVBORw0KGgo" + "A" * 65  # the first line of an embedded picture
 
 
 class NotesCopy(unittest.TestCase):
@@ -38,9 +39,12 @@ class NotesCopy(unittest.TestCase):
         self.assertEqual(run.returncode, code, run.stderr)
         return run.stdout + run.stderr
 
-    def staged(self):
+    def texts(self):
         files = (path for path in self.stage.rglob("*") if path.is_file())
-        return {str(path.relative_to(self.stage)) for path in files}
+        return {str(path.relative_to(self.stage)): path.read_text() for path in files}
+
+    def staged(self):
+        return set(self.texts())
 
     def test_takes_only_text_and_only_from_the_places_named(self):
         for path in (
@@ -60,45 +64,59 @@ class NotesCopy(unittest.TestCase):
             self.staged(), {"top.md", "state/rules.txt", "forms/a/b/page.html"}
         )
 
-    def test_masks_what_can_lead_to_a_person_in_every_spelling(self):
+    def test_masks_what_can_lead_to_a_person_in_its_usual_spellings(self):
         masked = {
             "?plot=01001000AA0001&x": "?plot=[plot]&x",
+            "parcelle01001000AA0001v2": "parcelle[plot]v2",
             r"\n2A004000ab0012": r"\n[plot]",
-            "%3D01001000AA0001": "%3D[plot]",
-            r"\u003d01001000AA0001": r"\u003d[plot]",
-            "plot01001000AA0001.": "plot[plot].",
+            "%2001001000AA0001": "%20[plot]",
+            r"\x2001001000AA0001": r"\x20[plot]",
+            r"\u002001001000AA0001": r"\u0020[plot]",
             "01001-000-AA-0001": "[plot]",
             "(01001 000 12 0034)": "([plot])",
-            "01001000_AA_0001": "[plot]",
+            "01 001 000 AA 0001": "[plot]",
+            "01001;000;0A;0001": "[plot]",
+            "01001\u00a0000\u202fAA\u20130001": "[plot]",
+            "01001%20000%20AA%200001": "[plot]",
             "<jean.dupont+x@mail.example.org>": "<[mail address]>",
+            "jérôme@mairie-évry.fr": "[mail address]",
             "jean%40example.org": "[mail address]",
-            "jean&#64;example.org": "[mail address]",
+            "jean%2540example.org": "[mail address]",
+            "jean&#064;example.org": "[mail address]",
+            "jean&#x40;example.org": "[mail address]",
+            "jean&commat;example.org": "[mail address]",
             r"jean\u0040example.org": "[mail address]",
+            r"jean\x40example.org": "[mail address]",
             'src="data:image/png;base64,iVBORw0KGgo="': 'src="[embedded file]"',
+            "url(data:image/png;base64, iVBORw0KGgo=)": "url([embedded file])",
             r"\"data:image/png;base64,iVB\/w0K\"": r"\"[embedded file]\"",
+            f'"data:image/png;base64,{LINE}\\n{LINE}"': '"[embedded file]"',
+            f'{{"type":"image","data":"{LINE}"}}': '{"type":"image","data":"[embedded file]"}',
         }
         kept = [
             "20261231235959",
             "01001000AA00012",
+            "0.01001000120001",
+            "12345;678;12;3456",
             "48f41693dc0a5327845a1eea1fd47409b74fb9e8",
             "48f41693dc0a5327845a1eea1f01001000120001",
             "restic@0.20.0",
             "unit@.service",
+            "`data:image/png;base64,${picture}`",
         ]
         self.note("found.md", "\n".join([*masked, *kept]))
+        self.note("wrapped.md", f"(data:image/png;base64,{LINE}\n{LINE}\nthe next line)")
         self.copy(".")
-        self.assertEqual(
-            (self.stage / "found.md").read_text().split("\n"),
-            [*masked.values(), *kept],
-        )
+        texts = self.texts()
+        self.assertEqual(texts["found.md"].split("\n"), [*masked.values(), *kept])
+        self.assertEqual(texts["wrapped.md"], "([embedded file]\nthe next line)")
 
     def test_masks_names_and_keeps_two_files_apart(self):
         self.note("report-01001000AA0001.json", "1")
         self.note("report-01001000AA0002.json", "2")
         self.copy(".")
         self.assertEqual(
-            {name: (self.stage / name).read_text() for name in self.staged()},
-            {"report-[plot].json": "1", "report-[plot] (2).json": "2"},
+            self.texts(), {"report-[plot].json": "1", "report-[plot] (2).json": "2"}
         )
 
     def test_one_endless_word_does_not_slow_it_down(self):
@@ -106,8 +124,9 @@ class NotesCopy(unittest.TestCase):
         self.note("blob.json", word)
         self.note("picture.md", f"(data:image/png;base64,{word})")
         self.copy(".")  # the time limit of the run is the check
-        self.assertEqual(self.staged(), {"blob.json", "picture.md"})
-        self.assertEqual((self.stage / "picture.md").read_text(), "([embedded file])")
+        self.assertEqual(
+            self.texts(), {"blob.json": word, "picture.md": "([embedded file])"}
+        )
 
     def test_follows_the_notes_and_leaves_what_did_not_change(self):
         same, changed = self.note("same.md"), self.note("changed.md")
@@ -131,16 +150,10 @@ class NotesCopy(unittest.TestCase):
             ["changed.md", "same.md"],
         )
 
-    def test_leaves_out_large_data_and_what_the_masks_cannot_read(self):
+    def test_leaves_out_large_data_by_name_but_never_a_note(self):
         self.note("data.json", TOO_LARGE)
         self.note("long.md", TOO_LARGE)
-        wide = self.note("wide.txt")
-        self.copy(".")
-        self.assertEqual(self.staged(), {"long.md", "wide.txt"})
-        wide.write_text("01001000AA0001", encoding="utf-16")
-        said = self.copy(".")
-        self.assertIn("data.json", said)
-        self.assertIn("wide.txt", said)
+        self.assertIn("data.json", self.copy("."))
         self.assertEqual(self.staged(), {"long.md"})
 
     def test_a_folder_it_cannot_list_is_a_fault_that_drops_nothing(self):
@@ -163,14 +176,37 @@ class NotesCopy(unittest.TestCase):
         self.assertEqual(self.staged(), before | {"new.md"})
 
     def test_a_file_it_cannot_read_keeps_its_last_copy_and_stops_nothing(self):
-        first = self.note("a.md", "before")
+        closed, wide = self.note("closed.md", "before"), self.note("wide.md", "before")
         self.copy(".")
-        first.write_text("after")
+        closed.write_text("after")
+        self.close(closed)
+        wide.write_text("01001000AA0001", encoding="utf-16")
+        self.note("z.md", "new")
+        said = self.copy(".", code=1)
+        self.assertIn("closed.md", said)
+        self.assertIn("wide.md", said)
+        self.assertEqual(
+            self.texts(), {"closed.md": "before", "wide.md": "before", "z.md": "new"}
+        )
+
+    def test_after_a_fault_no_file_takes_the_place_of_another(self):
+        first = self.note("all/01001000AA0001/x.md", "first").parent
+        self.note("all/01001000AA0002/x.md", "second")
+        page = self.note("all/page.md", "a page")
+        self.copy("all/**")
+        before = {
+            "all/[plot]/x.md": "first",
+            "all/[plot]/x (2).md": "second",
+            "all/page.md": "a page",
+        }
+        self.assertEqual(self.texts(), before)
+
         self.close(first)
-        self.note("b.md")
-        self.assertIn("a.md", self.copy(".", code=1))
-        self.assertEqual(self.staged(), {"a.md", "b.md"})
-        self.assertEqual((self.stage / "a.md").read_text(), "before")
+        page.unlink()
+        self.note("all/page.md/in.md")  # a folder now, where the stage has a file
+        self.note("all/z/new.md", "new")
+        self.assertIn("all/page.md/in.md", self.copy("all/**", code=1))
+        self.assertEqual(self.texts(), before | {"all/z/new.md": "new"})
 
 
 if __name__ == "__main__":

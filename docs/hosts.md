@@ -206,10 +206,11 @@ minted again at install, as for any rebuilt machine.
 No repository holds those notes. Right before each backup,
 `dev-01-notes-copy.service` writes the text of the folders that the module names
 to `/var/lib/dev-01-state-backup/notes`. Pictures, databases and collected data
-over 4 MiB stay out. Plot numbers, mail addresses and files embedded in text are
-masked, because each can lead to a person and nothing can be deleted from this
-backup later; a plot written in words is not masked. If a folder is missing or
-cannot be read, the copy fails and drops nothing; the backup runs all the same.
+over 4 MiB stay out. Plot numbers and mail addresses in their usual spellings,
+and files embedded in text, are masked, because each can lead to a person and
+nothing can be deleted from this backup later; a plot written in words is not.
+If a folder is missing or cannot be read, the copy fails and drops nothing; a
+file that cannot be read keeps its last copy. The backup runs all the same.
 
 The backup credential cannot delete data, and no key on a fleet machine can
 delete the backup. Cellar has no per-key scopes, but it enforces S3 bucket

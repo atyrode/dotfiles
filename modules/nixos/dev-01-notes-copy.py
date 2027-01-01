@@ -6,9 +6,9 @@ A PLACE is a folder below NOTES, "." for NOTES itself. Its own files are taken;
 with "/**" at its end, those of every folder below it as well.
 
 The backup's storage cannot delete, so what reaches it is decided here. Only
-text is taken and no link is followed. Plot numbers, mail addresses and files
-embedded in text are masked, in names as in contents, because each can lead to
-a person.
+text is taken and no link is followed. Plot numbers and mail addresses in their
+usual spellings, and files embedded in text, are masked, in names as in
+contents, because each can lead to a person.
 
 What is gone from NOTES goes from STAGE too; earlier snapshots keep it. After a
 fault the run goes on and fails at its end: a folder that is missing or cannot
@@ -38,30 +38,52 @@ TEXT = {
 }
 # Above this, text is data somebody collected. A note (.md) is taken at any size.
 LARGEST = 4 * 1024 * 1024
+# What lists and sentences put between the parts of a plot number.
+GAP = rb"(?:[-_/ .,;:|\t]|\xc2\xa0|\xe2\x80[\x90-\x94\xaf]|%20)?"
+# A line break inside an embedded file: the next line goes on with it.
+WRAP = rb"(?:\\[nr]|\s)++(?=[A-Za-z0-9+/]{40})"
 MASKS = [
-    # A picture or another file written into text, up to the quote, bracket or
-    # blank that ends it.
+    # A picture or another file written into text.
     (
-        re.compile(rb"data:[^\s,\"'()<>]{0,99};base64,(?:[^\s\"'()<>\\]++|\\/)++"),
+        re.compile(
+            rb"data:[^\s,\"'()<>]{0,99};base64,\s?"
+            rb"(?:[A-Za-z0-9+/=_-]|\\/|\\u00[0-9A-Fa-f]{2}|" + WRAP + rb")++",
+            re.IGNORECASE,
+        ),
+        b"[embedded file]",
+    ),
+    # The same without « data: »: PNG, JPEG, GIF, WebP and PDF by their first signs.
+    (
+        re.compile(
+            rb"(?<![A-Za-z0-9+/])(?:iVBORw0KGgo|/9j/|R0lGOD|UklGR|JVBERi0)"
+            rb"(?:[A-Za-z0-9+/=]|\\/|" + WRAP + rb"){40,}+"
+        ),
         b"[embedded file]",
     ),
     # A plot as the land registry writes it, in 14 signs: department, town,
-    # prefix, section, number, also with a sign between two of them. It may
-    # follow a letter or an encoded sign (\n, %3D, \u003d), but no other
-    # hexadecimal digit: the end of a commit's number can look like a plot.
-    # There is no department 20, so a date with its time stays readable.
+    # prefix, section, number. A sign may stand between them; where it is one
+    # that rows of numbers use too, the section has to hold a letter. The plot
+    # may follow an encoded sign, such as %20. What stays readable: a long
+    # hexadecimal number, such as a commit's, the digits after a decimal point,
+    # and a date with its time, because there is no department 20.
     (
         re.compile(
-            rb"(?:(?<![0-9A-Fa-f])|(?<=%[0-9A-Fa-f]{2})|(?<=\\u[0-9A-Fa-f]{4}))"
-            rb"(?!20)[0-9][0-9ABab][0-9]{3}[-_/ ]?[0-9]{3}[-_/ ]?"
-            rb"[0-9A-Za-z]{2}[-_/ ]?[0-9]{4}(?![0-9A-Za-z])"
+            rb"(?P<hex>(?<![0-9A-Za-z])[0-9a-f]{20,}+(?![0-9A-Za-z]))|"
+            rb"(?:(?<![0-9])(?<![0-9]\.)|(?<=%[0-9A-Fa-f]{2})"
+            rb"|(?<=\\x[0-9A-Fa-f]{2})|(?<=\\u[0-9A-Fa-f]{4}))"
+            rb"(?!20)[0-9][0-9ABab]"
+            rb"(?:[0-9]{3}[-_/ ]?[0-9]{3}[-_/ ]?[0-9A-Za-z]{2}[-_/ ]?"
+            rb"|[- ]?[0-9]{3}" + GAP + rb"[0-9]{3}" + GAP
+            + rb"(?:0[A-Za-z]|[A-Za-z]{2})" + GAP + rb")"
+            rb"[0-9]{4}(?![0-9])"
         ),
-        b"[plot]",
+        lambda found: found["hex"] or b"[plot]",
     ),
     (
         re.compile(
-            rb"(?<![\w.%+-])[\w.%+-]+(?:@|%40|&#(?:64|x40);|\\u0040)"
-            rb"[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
+            rb"(?<![\w.%+\x80-\xff-])[\w.%+\x80-\xff-]+"
+            rb"(?:@|%(?:25)?40|&#0*(?:64|[xX]40);|&commat;|\\u0040|\\x40)"
+            rb"[A-Za-z0-9.\x80-\xff-]+\.[A-Za-z]{2,}"
         ),
         b"[mail address]",
     ),
@@ -85,8 +107,8 @@ def name_for(path, notes, taken):
 
 
 def listed(notes, places):
-    """Each file to take under its masked name, what is left out, and the faults."""
-    taken, left_out, faults = {}, [], []
+    """Each file to take under its masked name, what is too large, and the faults."""
+    taken, large, faults = {}, [], []
 
     def unreadable(error):
         # The notes are in use while this runs: something may go meanwhile.
@@ -116,8 +138,8 @@ def listed(notes, places):
                 if path.suffix == ".md" or state.st_size <= LARGEST:
                     taken[name] = path
                 else:
-                    left_out.append(f"over {LARGEST // 1024**2} MiB: {name}")
-    return taken, left_out, faults
+                    large.append(name)
+    return taken, large, faults
 
 
 def drop(stage, taken):
@@ -148,25 +170,27 @@ def store(target, text, when):
 
 def main(notes, stage, *places):
     notes, stage = Path(notes), Path(stage)
-    taken, left_out, faults = listed(notes, places)
-    dropped = 0 if faults else drop(stage, taken)
+    taken, large, faults = listed(notes, places)
+    incomplete = bool(faults)
+    dropped = 0 if incomplete else drop(stage, taken)
     written = 0
     for name, path in taken.items():
+        # With a folder missing, a masked name may be another file's until now.
+        if incomplete and name != path.relative_to(notes) and (stage / name).exists():
+            continue
         try:
             when, text = path.stat().st_mtime_ns, path.read_bytes()
+            if b"\0" in text:  # UTF-16, for example, which the masks cannot read
+                faults.append(f"no plain text: {name}")
+            else:
+                written += store(stage / name, masked(text), when)
         except FileNotFoundError:  # gone since it was listed: the next run drops it
             continue
         except OSError as error:
             faults.append(f"{error.strerror}: {name}")
-            continue
-        if b"\0" in text:  # UTF-16, for example, which the masks cannot read
-            (stage / name).unlink(missing_ok=True)
-            left_out.append(f"no plain text: {name}")
-            continue
-        written += store(stage / name, masked(text), when)
     print(f"{len(taken)} files: {written} written, {dropped} dropped")
-    for line in left_out:
-        print(f"left out, {line}")
+    for name in large:
+        print(f"left out, over {LARGEST // 1024**2} MiB: {name}")
     for line in faults:
         print(line, file=sys.stderr)
     return 1 if faults else 0

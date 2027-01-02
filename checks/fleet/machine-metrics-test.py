@@ -27,6 +27,10 @@ first = metrics.group_processes(now, {}, None)
 assert first["cpu"] == [] and first["memory"][1]["cpuPct"] is None, first
 
 assert metrics.label("Web Content<x>\x01") == "Web Content?x??", metrics.label("Web Content<x>\x01")
+for skipped in ("lo", "fleet", "mpreview-host", "mpreview-peer", "wg0", "veth123"):
+    assert metrics.SKIP_LINKS.match(skipped), skipped
+for kept in ("eth0", "ens3", "enp1s0"):
+    assert not metrics.SKIP_LINKS.match(kept), kept
 # A name that is not UTF-8, with a parenthesis of its own, still yields its process.
 fields = " ".join(["S"] + ["0"] * 10 + ["7", "3"] + ["0"] * 6 + ["123", "0", "2"])
 parsed = metrics.parse_stat(b"42 (bad\xff) name) " + fields.encode())

@@ -75,5 +75,7 @@ in
     MulticastDNS = "no";
   };
 
+  networking.nftables.enable = true;
+
   systemd.oomd.enable = false;
 }
